@@ -1,0 +1,329 @@
+import { realpath, stat, open } from "node:fs/promises";
+import { resolve, relative, isAbsolute, sep, dirname } from "node:path";
+import { HarnessProjects } from "../harness-projects";
+import { runTerminal } from "../../runtime/terminal.mjs";
+import type { KernelTool } from "./runtime";
+import { withFileLock } from "./file-locks";
+import { atomicFileWrite } from "../atomic-file";
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import picomatch from "picomatch";
+const execute = promisify(execFile);
+
+const text = (input: Record<string, unknown>, key: string) => {
+  if (typeof input[key] !== "string") throw new Error(`Missing string: ${key}`);
+  return input[key] as string;
+};
+const schema = (properties: Record<string, unknown>, required: string[]) => ({
+  type: "object",
+  properties,
+  required,
+  additionalProperties: false,
+});
+const string = { type: "string" };
+export function workspaceTools(
+  cwd: string,
+  permission: "ask" | "workspace" | "full",
+  protectedPaths: string[] = [],
+): KernelTool[] {
+  const projects = new HarnessProjects("", cwd);
+  const observations = new Map<string, string>();
+  const fingerprint = (text: string) =>
+    createHash("sha256").update(text).digest("hex");
+  const inside = async (path: string, creating = false) => {
+    const root = await realpath(cwd),
+      target = resolve(root, path);
+    const full = creating
+      ? resolve(
+          await realpath(dirname(target)),
+          target.slice(dirname(target).length + 1),
+        )
+      : await realpath(target);
+    const rel = relative(root, full);
+    if (isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep))
+      throw new Error("Path outside project");
+    for (const path of [...protectedPaths, resolve(cwd, ".git")]) {
+      let canonical: string;
+      try {
+        canonical = await realpath(path);
+      } catch (error: any) {
+        if (error.code !== "ENOENT") throw error;
+        canonical = resolve(path);
+      }
+      const within = relative(canonical, full);
+      if (
+        !isAbsolute(within) &&
+        within !== ".." &&
+        !within.startsWith(".." + sep)
+      )
+        throw new Error("Path is reserved for kernel or version-control state");
+    }
+    return full;
+  };
+  const tools: KernelTool[] = [
+    {
+      name: "glob",
+      description:
+        "Find project files by glob pattern, e.g. **/*.ts. Paths are relative to project root. Respects ignore files, skips hidden paths, dependencies and kernel state; returns bounded results with explicit truncation.",
+      parameters: schema(
+        { pattern: { type: "string", minLength: 1, maxLength: 500 } },
+        ["pattern"],
+      ),
+      approval: false,
+      async execute(input, signal) {
+        const pattern = text(input, "pattern");
+        if (!pattern.trim() || pattern.length > 500 || pattern.includes("\0"))
+          throw new Error("Invalid glob pattern");
+        signal.throwIfAborted();
+        const matches = picomatch(pattern, { nonegate: true });
+        let stdout: string;
+        try {
+          ({ stdout } = await execute(
+            "rg",
+            [
+              "--files",
+              "--null",
+              "--glob",
+              "!node_modules/**",
+              "--glob",
+              "!.git/**",
+              "--glob",
+              "!.local/**",
+              "--",
+              ".",
+            ],
+            {
+              cwd,
+              signal,
+              timeout: 10000,
+              maxBuffer: 1024 * 1024,
+              windowsHide: true,
+            },
+          ));
+        } catch (error: any) {
+          signal.throwIfAborted();
+          if (error.code === 1 && !error.stdout && !error.stderr)
+            return JSON.stringify({ paths: [], truncated: false });
+          throw new Error(
+            "File discovery failed or exceeded its 1 MiB/10 second budget; narrow the pattern and verify ripgrep is installed",
+          );
+        }
+        const paths: string[] = [];
+        let truncated = false,
+          scanned = 0;
+        for (const path of stdout.split("\0").filter(Boolean)) {
+          signal.throwIfAborted();
+          if (++scanned > 10000) {
+            truncated = true;
+            break;
+          }
+          if (
+            !matches(
+              path
+                .replace(/^\.([\\/])/, "")
+                .split(sep)
+                .join("/"),
+            )
+          )
+            continue;
+          try {
+            const full = await inside(path);
+            if ((await stat(full)).isFile()) {
+              if (paths.length >= 200) {
+                truncated = true;
+                break;
+              }
+              paths.push(relative(cwd, full).split(sep).join("/"));
+            }
+          } catch (error: any) {
+            if (error.code && !["ENOENT", "ENOTDIR"].includes(error.code))
+              throw error;
+          }
+        }
+        return JSON.stringify({ paths, truncated });
+      },
+    },
+    {
+      name: "read",
+      description: "Read UTF-8 text in project. Files up to 1 MiB.",
+      parameters: schema({ path: string }, ["path"]),
+      approval: false,
+      async execute(input) {
+        const target = await inside(text(input, "path"));
+        const value = (await projects.fileText("kernel", text(input, "path")))
+          .text;
+        observations.set(target, fingerprint(value));
+        return value;
+      },
+    },
+    {
+      name: "list",
+      description:
+        "List project directory; excludes dependencies and internal storage.",
+      parameters: schema({ path: string }, []),
+      approval: false,
+      async execute(input) {
+        const path = typeof input.path === "string" ? input.path : "";
+        await inside(path);
+        const tree = await projects.tree("kernel", path);
+        const visible = await Promise.all(
+          tree.entries.map(async (entry) => {
+            try {
+              await inside(entry.path);
+              return entry;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        return JSON.stringify({ ...tree, entries: visible.filter(Boolean) });
+      },
+    },
+    {
+      name: "search",
+      description: "Search literal text in project with ripgrep.",
+      parameters: schema({ query: string }, ["query"]),
+      approval: false,
+      async execute(input) {
+        const matches = await projects.search("kernel", text(input, "query"));
+        const visible = await Promise.all(
+          matches.map(async (match) => {
+            try {
+              await inside(match.path);
+              return match;
+            } catch {
+              return null;
+            }
+          }),
+        );
+        return JSON.stringify(visible.filter(Boolean));
+      },
+    },
+    {
+      name: "write",
+      description:
+        "Create or replace a UTF-8 project file. Parent directory must exist. Before replacing, use read in this run, then provide expected text. Changed files must be read again.",
+      parameters: schema({ path: string, text: string, expected: string }, [
+        "path",
+        "text",
+      ]),
+      approval: permission === "ask",
+      async execute(input, signal) {
+        const path = text(input, "path"),
+          content = text(input, "text");
+        if (Buffer.byteLength(content) > 1024 * 1024)
+          throw new Error("File exceeds 1 MiB");
+        let existing = false;
+        try {
+          await stat(await inside(path));
+          existing = true;
+        } catch (error: any) {
+          if (error.code !== "ENOENT") throw error;
+        }
+        const target = await inside(path, !existing);
+        return withFileLock(target, async () => {
+          let mode = 0o666;
+          if (existing) {
+            const handle = await open(target, "r");
+            try {
+              const info = await handle.stat();
+              mode = info.mode & 0o777;
+              if (info.size > 1024 * 1024)
+                throw new Error("File exceeds 1 MiB");
+              const bytes = await handle.readFile();
+              if (bytes.includes(0)) throw new Error("File is not text");
+              const previous = new TextDecoder("utf-8", { fatal: true }).decode(
+                bytes,
+              );
+              if (observations.get(target) !== fingerprint(previous))
+                throw new Error(
+                  "Read this file before replacing it; it may have changed since your last read",
+                );
+              if (
+                typeof input.expected !== "string" ||
+                previous !== input.expected
+              )
+                throw new Error(
+                  "File changed or expected content missing; read again before writing",
+                );
+            } finally {
+              await handle.close();
+            }
+          }
+          await atomicFileWrite(target, content, {
+            mode,
+            createOnly: !existing,
+            signal,
+          });
+          observations.set(target, fingerprint(content));
+          return `Written ${Buffer.byteLength(content)} bytes to ${path}`;
+        });
+      },
+    },
+    {
+      name: "edit",
+      description:
+        "Replace exactly one matching text occurrence in a project file; ambiguity fails.",
+      parameters: schema({ path: string, old: string, replacement: string }, [
+        "path",
+        "old",
+        "replacement",
+      ]),
+      approval: permission === "ask",
+      async execute(input, signal) {
+        const path = text(input, "path"),
+          target = await inside(path);
+        if ((await stat(target)).size > 1024 * 1024)
+          throw new Error("File exceeds 1 MiB");
+        const previous = (await projects.fileText("kernel", path)).text,
+          old = text(input, "old");
+        const index = previous.indexOf(old);
+        if (!old || index < 0 || previous.indexOf(old, index + 1) >= 0)
+          throw new Error("Edit anchor must match exactly once");
+        const write = tools.find((t) => t.name === "write")!;
+        return write.execute(
+          {
+            path,
+            text:
+              previous.slice(0, index) +
+              text(input, "replacement") +
+              previous.slice(index + old.length),
+            expected: previous,
+          },
+          signal,
+        );
+      },
+    },
+    {
+      name: "terminal",
+      description: `Execute a command in project after explicit approval. Runs as host user, without OS sandbox. ${process.platform === "win32" ? "Use cmd.exe syntax." : "Use bash syntax."}`,
+      parameters: schema(
+        {
+          command: string,
+          timeout_ms: { type: "integer", minimum: 1, maximum: 300000 },
+        },
+        ["command"],
+      ),
+      approval: true,
+      async execute(input, signal) {
+        const timeout = input.timeout_ms ?? 60000;
+        if (
+          !Number.isInteger(timeout) ||
+          Number(timeout) < 1 ||
+          Number(timeout) > 300000
+        )
+          throw new Error("Invalid terminal timeout");
+        const result = await runTerminal(text(input, "command"), {
+          cwd,
+          signal,
+          timeout: Number(timeout),
+        });
+        if (result.exitCode !== 0)
+          throw new Error(`Exit ${result.exitCode}\n${result.output}`);
+        return result.output;
+      },
+    },
+  ];
+  return tools;
+}
