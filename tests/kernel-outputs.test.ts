@@ -61,6 +61,15 @@ test("truncated output survives store recreation and supports scoped readback wi
     assert.equal(page.totalChars, text.length);
     assert.equal(page.nextOffset, 15000);
     assert.equal(calls, 1);
+    const unicode = "a".repeat(65535) + "😀中文".repeat(20000);
+    const unicodeId = await store.preserve(unicode, signal);
+    const boundary = JSON.parse(await tool.execute({ id: unicodeId, offset: 65534, limit: 12 }, signal));
+    assert.equal(boundary.text, unicode.slice(65534, 65546));
+    assert.equal(boundary.totalChars, unicode.length);
+    const cancelled = new AbortController();
+    const reading = tool.execute({ id: unicodeId }, cancelled.signal);
+    cancelled.abort();
+    await assert.rejects(reading);
     await assert.rejects(tool.execute({ id: "../outside" }, signal));
     await assert.rejects(
       new OutputStore(directory, "other-project")

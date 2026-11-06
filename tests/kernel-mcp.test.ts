@@ -3,6 +3,16 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { McpConnections } from "../scripts/kernel/mcp";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { randomUUID } from "node:crypto";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+import { ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema,
+  ListPromptsRequestSchema, GetPromptRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
 test("MCP stdio handshake, discovery, approved invocation and cleanup use the real SDK", async () => {
   await mkdir(".local/tmp", { recursive: true });
@@ -15,18 +25,26 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 const server = new Server({name:'fixture',version:'1.0.0'},{capabilities:{tools:{}}});
-server.setRequestHandler(ListToolsRequestSchema, async()=>({tools:[{name:'echo',description:'Echo',inputSchema:{type:'object',properties:{text:{type:'string'}},required:['text']}}]}));
+server.setRequestHandler(ListToolsRequestSchema, async()=>({tools:[{name:'echo',description:'Echo',inputSchema:{type:'object',properties:{text:{type:'string'}},required:['text']}},{name:'hidden',inputSchema:{type:'object'}}]}));
 server.setRequestHandler(CallToolRequestSchema, async request=>({content:[{type:'text',text:request.params.arguments.text}]}));
 await server.connect(new StdioServerTransport());
 `,
   );
   const connections = new McpConnections();
   try {
+    const servers = [
+      { name: "broken", command: resolve(directory, "missing-executable") },
+      { name: "disabled", command: process.execPath, enabled: false },
+      { name: "fixture", command: process.execPath, args: [script], allowTools: ["echo"] },
+    ];
+    const statuses: string[] = [];
     await connections.connect(
-      [{ name: "fixture", command: process.execPath, args: [script] }],
+      servers,
       directory,
       new AbortController().signal,
+      result => statuses.push(result.status),
     );
+    assert.deepEqual(statuses, ["failed", "disabled", "ready"]);
     const tools = connections.tools();
     assert.equal(tools.length, 1);
     assert.equal(tools[0].approval, true);
@@ -37,10 +55,115 @@ await server.connect(new StdioServerTransport());
       ),
       "real MCP result",
     );
+    const config = resolve(directory, "harness.yml");
+    await writeFile(config, JSON.stringify({ mcpServers: servers }));
+    const cli = async (...args: string[]) => JSON.parse((await promisify(execFile)(
+      process.execPath, ["bin/harness.mjs", ...args, "--cd", directory],
+      { env: { ...process.env, HARNESS_CONFIG: config }, windowsHide: true },
+    )).stdout);
+    const listed = await cli("mcp-list");
+    assert.deepEqual(listed.map((server: { name: string }) => server.name), ["broken", "disabled", "fixture"]);
+    assert(!JSON.stringify(listed).includes(script));
+    const inspected = await cli("mcp-inspect", "fixture");
+    assert.deepEqual(inspected.tools, [tools[0].name]);
   } finally {
     await connections.close();
     assert(directory.startsWith(resolve(".local/tmp") + sep));
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("MCP HTTP and legacy SSE expose approved tools with environment bearer auth", async () => {
+  const serverFor = () => {
+    const server = new Server({ name: "network-fixture", version: "1.0.0" }, { capabilities: { tools: {}, resources: {}, prompts: {} } });
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{
+      name: "echo", inputSchema: { type: "object", properties: { text: { type: "string" } } },
+    }] }));
+    server.setRequestHandler(CallToolRequestSchema, async ({ params }) => ({
+      content: [{ type: "text", text: String(params.arguments?.text) }],
+    }));
+    server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+      resources: [{ name: "fixture", uri: "fixture://source" }],
+    }));
+    server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => ({
+      contents: [{ uri: params.uri, text: "resource text" }, { uri: params.uri, blob: "YWJj" }],
+    }));
+    server.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts: [{ name: "review" }] }));
+    server.setRequestHandler(GetPromptRequestSchema, async ({ params }) => ({
+      messages: [{ role: "user", content: { type: "text", text: String(params.arguments?.topic) } }],
+    }));
+    return server;
+  };
+  const streamable = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true });
+  const httpMcp = serverFor();
+  await httpMcp.connect(streamable);
+  let sse: SSEServerTransport | undefined;
+  const sseMcp = serverFor();
+  let sinkHits = 0;
+  const errors: unknown[] = [];
+  const server = createServer(async (req, res) => {
+    try {
+      if (req.url === "/sink") { sinkHits++; res.writeHead(400).end(); return; }
+      assert.equal(req.headers.authorization, "Bearer local-fixture-token");
+      if (req.url === "/redirect") { res.writeHead(307, { location: "/sink" }).end(); return; }
+      if (req.url === "/mcp") await streamable.handleRequest(req, res);
+      else if (req.url === "/sse" && req.method === "GET") {
+        sse = new SSEServerTransport("/messages", res);
+        await sseMcp.connect(sse);
+      } else if (req.url?.startsWith("/messages?") && sse) await sse.handlePostMessage(req, res);
+      else res.writeHead(404).end();
+    } catch (error) {
+      errors.push(error);
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const env = "HARNESS_MCP_TEST_TOKEN";
+  const prior = process.env[env];
+  process.env[env] = "local-fixture-token";
+  const client = new McpConnections();
+  try {
+    const statuses: string[] = [];
+    await client.connect([
+      { name: "redirect", transport: "http", url: origin + "/redirect", bearerEnv: env },
+      { name: "streamable", transport: "http", url: origin + "/mcp", bearerEnv: env, resources: true, prompts: true, maxResponseBytes: 8192 },
+      { name: "legacy", transport: "sse", url: origin + "/sse", bearerEnv: env },
+    ], process.cwd(), AbortSignal.timeout(10000), status => statuses.push(status.status));
+    assert.deepEqual(statuses, ["failed", "ready", "ready"]);
+    const tools = client.tools();
+    assert.equal(tools.length, 6);
+    for (const tool of tools.filter(tool => /_[a-f0-9]{12}$/.test(tool.name))) {
+      assert.equal(tool.approval, true);
+      assert.equal(await tool.execute({ text: "remote result" }, AbortSignal.timeout(5000)), "remote result");
+    }
+    const invoke = async (name: string, input: Record<string, unknown>) => {
+      const tool = tools.find(tool => tool.name === "mcp_streamable_" + name)!;
+      assert.equal(tool.approval, true);
+      return JSON.parse(await tool.execute(input, AbortSignal.timeout(5000)));
+    };
+    assert.deepEqual((await invoke("list_resources", {})).resources, [{ name: "fixture", uri: "fixture://source" }]);
+    const resource = await invoke("read_resource", { uri: "fixture://source" });
+    assert.equal(resource.contents[0].text, "resource text");
+    assert.deepEqual(resource.contents[1], { uri: "fixture://source", omitted: "binary resource" });
+    assert.deepEqual((await invoke("list_prompts", {})).prompts, [{ name: "review" }]);
+    assert.deepEqual((await invoke("get_prompt", { name: "review", arguments: { topic: "Review a fixture" } })).messages,
+      [{ role: "user", text: "Review a fixture" }]);
+    const echo = tools.find(tool => /^mcp_streamable_[a-f0-9]{12}$/.test(tool.name))!;
+    await assert.rejects(echo.execute({ text: "x".repeat(10000) }, AbortSignal.timeout(2000)), /configured byte limit/);
+    const sibling = tools.find(tool => /^mcp_legacy_[a-f0-9]{12}$/.test(tool.name))!;
+    assert.equal(await sibling.execute({ text: "still available" }, AbortSignal.timeout(2000)), "still available");
+    assert.equal(sinkHits, 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    if (prior === undefined) delete process.env[env]; else process.env[env] = prior;
+    await client.close();
+    await httpMcp.close();
+    await sseMcp.close();
+    server.close();
+    server.closeAllConnections();
   }
 });
 

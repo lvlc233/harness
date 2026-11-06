@@ -110,7 +110,9 @@ test("native loop bounds tool rounds and cancellation expires pending approvals"
 test("native HTTP service executes project tools through its own provider loop without DSH", async () => {
   const { createNativeServer } = await import("../scripts/serve-native");
   const { createServer } = await import("node:http");
-  const { mkdir, mkdtemp, readFile, rm } = await import("node:fs/promises");
+  const { mkdir, mkdtemp, readFile, writeFile, rm } = await import("node:fs/promises");
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
   const { resolve, sep } = await import("node:path");
   await mkdir(".local/tmp", { recursive: true });
   const directory = await mkdtemp(resolve(".local/tmp/native-"));
@@ -197,6 +199,29 @@ test("native HTTP service executes project tools through its own provider loop w
       "native-tool-result",
     );
     assert.equal(calls, 2);
+    const cli = async (...args: string[]) => JSON.parse((await promisify(execFile)(
+      process.execPath, ["bin/harness.mjs", ...args, "--url", origin, "--format", "json"],
+    )).stdout);
+    const { entries } = await cli("checkpoints", id);
+    assert.equal(entries.length, 1);
+    const target = resolve(directory, "result.txt");
+    const restore = ["restore", id, "--checkpoint", entries[0].id];
+    const preview = await cli(...restore);
+    assert.equal(preview.applied, false);
+    assert.equal(await readFile(target, "utf8"), "native-tool-result");
+    await writeFile(target, "external change");
+    await assert.rejects(cli(...restore, "--confirm", preview.confirmation), /File changed after checkpoint/);
+    assert.equal(await readFile(target, "utf8"), "external change");
+    await writeFile(target, "native-tool-result");
+    assert.equal((await cli(...restore, "--confirm", preview.confirmation)).applied, true);
+    await assert.rejects(readFile(target), { code: "ENOENT" });
+    const redo = await cli("restore-run", id, "--direction", "redo");
+    const redone = await cli("restore-run", id, "--direction", "redo", "--confirm", redo.confirmation);
+    assert.equal(redone.applied, true);
+    const receipt = await (await fetch(origin + `/api/harness/runs/${id}/restores/${redone.operationId}`)).json();
+    assert.deepEqual(receipt.completed, ["result.txt"]);
+    assert.equal(await readFile(target, "utf8"), "native-tool-result");
+    assert.equal(calls, 2);
     const resumed = await runs.resume(
       id,
       "Continue without repeating the write",
@@ -207,6 +232,10 @@ test("native HTTP service executes project tools through its own provider loop w
     assert.equal(runs.get(resumed.id).status, "completed");
     assert.equal(runs.get(resumed.id).resumedFrom, id);
     assert.equal(calls, 3);
+    const range = await cli("restore-run", resumed.id, "--from", id);
+    assert.deepEqual(range.runIds, [id, resumed.id]);
+    assert.equal(range.files[0].path, "result.txt");
+    await assert.rejects(cli("restore-run", id, "--from", resumed.id), /Start run is not/);
     assert(
       runs
         .get(resumed.id)
@@ -451,6 +480,8 @@ test("context compaction reduces model input while preserving original transcrip
     },
     async generate(messages) {
       assert(JSON.stringify(messages).length < 3000);
+      assert(messages.some(message => message.role === "user" && message.content === "recent"));
+      assert(messages.some(message => message.role === "assistant" && message.content === "recent answer"));
       return { role: "assistant", content: "continued" };
     },
   });
@@ -649,10 +680,14 @@ test("steering received while an ordinary final answer is generated forces a nex
     tools: [],
     async generate(messages) {
       if (++rounds === 1) {
+        await runtime.steer("withdraw this", "discarded");
         await runtime.steer("new direction", "instruction");
+        assert.equal(runtime.withdrawSteering("discarded"), true);
         return { role: "assistant", content: "old answer" };
       }
       assert.equal(messages.at(-1)?.content, "new direction");
+      assert(!messages.some(message => message.instructionId === "discarded"));
+      assert.equal(runtime.withdrawSteering("instruction"), false);
       return { role: "assistant", content: "updated answer" };
     },
   });

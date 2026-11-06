@@ -1,8 +1,6 @@
 import {
   mkdir,
   readFile,
-  writeFile,
-  rename,
   stat,
   readdir,
   realpath,
@@ -10,6 +8,7 @@ import {
 import { resolve, relative, isAbsolute, sep } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { atomicFileWrite } from "./atomic-file";
 const execute = promisify(execFile);
 
 export class HarnessProjects {
@@ -45,12 +44,11 @@ export class HarnessProjects {
     const canonical = await realpath(path);
     if (!(await stat(canonical)).isDirectory())
       throw new Error("请选择文件夹。");
-    this.projects = { ...this.projects, [workspaceId]: canonical };
-    const data = JSON.stringify(this.projects);
     const task = this.saving.then(async () => {
+      const next = { ...this.projects, [workspaceId]: canonical };
       await mkdir(resolve(this.file, ".."), { recursive: true });
-      await writeFile(this.file + ".tmp", data, "utf8");
-      await rename(this.file + ".tmp", this.file);
+      await atomicFileWrite(this.file, JSON.stringify(next));
+      this.projects = next;
     });
     this.saving = task.catch(() => {});
     await task;
@@ -145,35 +143,35 @@ export class HarnessProjects {
   }
   async changes(workspaceId: string, path?: string) {
     const cwd = await this.root(workspaceId);
+    const git = (args: string[]) => execute("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args], {
+      cwd, windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024,
+    });
     try {
       if (path !== undefined) {
         const full = resolve(cwd, path),
           rel = relative(cwd, full);
-        if (rel.startsWith("..") || isAbsolute(rel)) throw new Error();
-        const unstaged = await execute(
-          "git",
-          ["diff", "--no-ext-diff", "--", rel],
-          { cwd, windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024 },
-        );
-        const staged = await execute(
-          "git",
-          ["diff", "--cached", "--no-ext-diff", "--", rel],
-          { cwd, windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024 },
-        );
-        return { text: unstaged.stdout + staged.stdout };
+        if (rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) throw new Error();
+        const [unstaged, staged] = await Promise.all([
+          git(["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--", rel || "."]),
+          git(["--literal-pathspecs", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--", rel || "."]),
+        ]);
+        return { text: unstaged.stdout + staged.stdout, unstaged: unstaged.stdout, staged: staged.stdout };
       }
-      const { stdout } = await execute(
-        "git",
-        ["status", "--porcelain=v1", "-z"],
-        { cwd, windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024 },
-      );
+      const [prefixResult, { stdout }] = await Promise.all([
+        git(["rev-parse", "--show-prefix"]),
+        git(["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--", "."]),
+      ]);
+      // Porcelain v1 paths are always relative to the repository root.
+      const prefix = prefixResult.stdout.replace(/\r?\n$/, "");
       const rows = stdout.split("\0");
       const entries = [];
       for (let i = 0; i < rows.length; i++)
         if (rows[i]) {
           const row = rows[i];
-          entries.push({ status: row.slice(0, 2), path: row.slice(3) });
-          if (/[RC]/.test(row.slice(0, 2))) i++;
+          const status = row.slice(0, 2), name = row.slice(3);
+          if (name.startsWith(prefix) && name.length > prefix.length)
+            entries.push({ status, path: name.slice(prefix.length) });
+          if (/[RC]/.test(status)) i++;
         }
       return { entries };
     } catch {

@@ -17,6 +17,9 @@ test("restored runs validate permissions, event order and transcript shape befor
     events: [{ seq: 1, time: 1, event: { type: "done" } }],
   };
   assert(validRunRecord(record));
+  assert(validRunRecord({ ...record, schemaVersion: 1 }));
+  assert.equal(validRunRecord({ ...record, schemaVersion: 2 }), false);
+  assert.equal(validRunRecord({ ...record, schemaVersion: "1" }), false);
   for (const corrupted of [
     { ...record, permission: "yolo" },
     { ...record, cwd: "../outside" },

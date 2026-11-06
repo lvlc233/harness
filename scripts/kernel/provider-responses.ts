@@ -1,0 +1,36 @@
+import type { KernelOptions } from "./runtime";
+import { modelEndpoint, openCodeSessionHeader, sendModelRequest, type ProviderConfig } from "./provider";
+import { readResponsesStream, responsesInput } from "./responses-codec";
+import { PublicRuntimeError } from "../runtime-contract";
+
+export function responsesProvider(config: ProviderConfig): KernelOptions["generate"] {
+  const url = modelEndpoint(config, "/responses");
+  const routing = openCodeSessionHeader(url, config.sessionId);
+  return async (messages, tools, signal, onText, onRetry, outputSchema) => {
+    const response = await sendModelRequest(url, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        "content-type": "application/json",
+        ...routing,
+        ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}),
+      },
+      body: JSON.stringify({
+        model: config.model,
+        max_output_tokens: config.maxTokens,
+        stream: true,
+        store: false,
+        ...(config.reasoningEffort ? { reasoning: { effort: config.reasoningEffort } } : {}),
+        ...(outputSchema ? { text: { format: {
+          type: "json_schema", name: "harness_output", strict: true, schema: outputSchema,
+        } } } : {}),
+        ...responsesInput(messages, tools),
+      }),
+    }, config, signal, onRetry);
+    if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+      await response.body?.cancel();
+      throw new PublicRuntimeError("Responses endpoint did not return an SSE stream");
+    }
+    return readResponsesStream(response.body, onText);
+  };
+}

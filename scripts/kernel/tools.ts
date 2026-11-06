@@ -1,4 +1,4 @@
-import { realpath, stat, open } from "node:fs/promises";
+import { realpath, stat, open, mkdir } from "node:fs/promises";
 import { resolve, relative, isAbsolute, sep, dirname } from "node:path";
 import { HarnessProjects } from "../harness-projects";
 import { runTerminal } from "../../runtime/terminal.mjs";
@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import picomatch from "picomatch";
+import type { FileCheckpoints } from "./file-checkpoints";
 const execute = promisify(execFile);
 
 const text = (input: Record<string, unknown>, key: string) => {
@@ -26,6 +27,7 @@ export function workspaceTools(
   cwd: string,
   permission: "ask" | "workspace" | "full",
   protectedPaths: string[] = [],
+  checkpoints?: FileCheckpoints,
 ): KernelTool[] {
   const projects = new HarnessProjects("", cwd);
   const observations = new Map<string, string>();
@@ -62,6 +64,34 @@ export function workspaceTools(
     return full;
   };
   const tools: KernelTool[] = [
+    {
+      name: "mkdir",
+      sideEffect: true,
+      description: "Create one project directory. Its parent must exist. Existing paths fail; kernel and version-control directories are protected.",
+      parameters: schema({ path: string }, ["path"]),
+      approval: permission === "ask",
+      async execute(input, signal) {
+        signal.throwIfAborted();
+        const path = text(input, "path"), target = await inside(path, true);
+        return withFileLock(target, async () => {
+          signal.throwIfAborted();
+          await mkdir(target);
+          return JSON.stringify({ path, created: true });
+        });
+      },
+    },
+    {
+      name: "stat",
+      description: "Inspect size, modification time and file/directory kind within the project without reading the body.",
+      parameters: schema({ path: string }, ["path"]),
+      approval: false,
+      async execute(input, signal) {
+        signal.throwIfAborted();
+        const path = text(input, "path"), info = await stat(await inside(path));
+        signal.throwIfAborted();
+        return JSON.stringify({ path, size: info.size, modifiedAt: info.mtime.toISOString(), kind: info.isDirectory() ? "directory" : info.isFile() ? "file" : "other" });
+      },
+    },
     {
       name: "glob",
       description:
@@ -202,6 +232,7 @@ export function workspaceTools(
     },
     {
       name: "write",
+      sideEffect: true,
       description:
         "Create or replace a UTF-8 project file. Parent directory must exist. Before replacing, use read in this run, then provide expected text. Changed files must be read again.",
       parameters: schema({ path: string, text: string, expected: string }, [
@@ -224,6 +255,7 @@ export function workspaceTools(
         const target = await inside(path, !existing);
         return withFileLock(target, async () => {
           let mode = 0o666;
+          let before: string | null = null;
           if (existing) {
             const handle = await open(target, "r");
             try {
@@ -247,8 +279,25 @@ export function workspaceTools(
                 throw new Error(
                   "File changed or expected content missing; read again before writing",
                 );
+              before = bytes.toString("utf8");
             } finally {
               await handle.close();
+            }
+          }
+          const checkpoint = await checkpoints?.prepare(relative(await realpath(cwd), target), before, content, mode, signal);
+          if (checkpoint && before !== null) {
+            if (await inside(path) !== target) throw new Error("File path changed during checkpoint preparation");
+            const expected = Buffer.from(before, "utf8");
+            const current = await open(target, "r");
+            try {
+              const info = await current.stat();
+              const actual = Buffer.alloc(expected.length);
+              const { bytesRead } = await current.read(actual, 0, actual.length, 0);
+              if (info.size !== expected.length || (info.mode & 0o777) !== mode ||
+                  bytesRead !== expected.length || !actual.equals(expected))
+                throw new Error("File changed during checkpoint preparation");
+            } finally {
+              await current.close();
             }
           }
           await atomicFileWrite(target, content, {
@@ -257,12 +306,14 @@ export function workspaceTools(
             signal,
           });
           observations.set(target, fingerprint(content));
+          if (checkpoint) await checkpoints!.applied(checkpoint);
           return `Written ${Buffer.byteLength(content)} bytes to ${path}`;
         });
       },
     },
     {
       name: "edit",
+      sideEffect: true,
       description:
         "Replace exactly one matching text occurrence in a project file; ambiguity fails.",
       parameters: schema({ path: string, old: string, replacement: string }, [

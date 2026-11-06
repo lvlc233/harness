@@ -3,6 +3,77 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { workspaceTools } from "../scripts/kernel/tools";
+import { FileCheckpoints } from "../scripts/kernel/file-checkpoints";
+import { OutputStore } from "../scripts/kernel/outputs";
+
+test("native writes keep exact prior UTF-8 bytes and distinguish new files", async () => {
+  await mkdir(".local/tmp", { recursive: true });
+  const cwd = await mkdtemp(resolve(".local/tmp/file-checkpoint-"));
+  try {
+    const storage = resolve(cwd, "state");
+    const firstRun = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const checkpoints = new FileCheckpoints(storage, firstRun, cwd);
+    const tools = workspaceTools(cwd, "workspace", [storage], checkpoints);
+    const signal = new AbortController().signal;
+    await writeFile(resolve(cwd, "existing.txt"), "\ufeffbefore\r\n");
+    await tools.find(tool => tool.name === "read")!.execute({ path: "existing.txt" }, signal);
+    const write = tools.find(tool => tool.name === "write")!;
+    await write.execute({ path: "existing.txt", expected: "before\r\n", text: "after" }, signal);
+    await write.execute({ path: "new.txt", text: "created" }, signal);
+    const { entries } = await checkpoints.list();
+    const changed = entries.find(entry => entry.path === "existing.txt")!;
+    const created = entries.find(entry => entry.path === "new.txt")!;
+    assert.equal(changed.status, "applied");
+    assert.equal(created.status, "applied");
+    assert.equal(created.before, null);
+    const output = new OutputStore(storage, cwd).tool();
+    assert.equal(JSON.parse(await output.execute({ id: changed.before }, signal)).text, "\ufeffbefore\r\n");
+    assert.equal(JSON.parse(await output.execute({ id: changed.after }, signal)).text, "after");
+    const undo = await checkpoints.restore(changed.id, "undo");
+    assert.equal(undo.applied, false);
+    assert.equal(await readFile(resolve(cwd, "existing.txt"), "utf8"), "after");
+    await writeFile(resolve(cwd, "existing.txt"), "external edit");
+    await assert.rejects(checkpoints.restore(changed.id, "undo", undo.confirmation), /File changed/);
+    assert.equal(await readFile(resolve(cwd, "existing.txt"), "utf8"), "external edit");
+    await writeFile(resolve(cwd, "existing.txt"), "after");
+    assert.equal((await checkpoints.restore(changed.id, "undo", undo.confirmation)).applied, true);
+    assert.equal(await readFile(resolve(cwd, "existing.txt"), "utf8"), "\ufeffbefore\r\n");
+    const remove = await checkpoints.restore(created.id, "undo");
+    assert.equal(remove.applied, false);
+    await checkpoints.restore(created.id, "undo", remove.confirmation);
+    await assert.rejects(readFile(resolve(cwd, "new.txt")), { code: "ENOENT" });
+    const redo = await checkpoints.restore(created.id, "redo");
+    assert.equal(redo.applied, false);
+    await checkpoints.restore(created.id, "redo", redo.confirmation);
+    assert.equal(await readFile(resolve(cwd, "new.txt"), "utf8"), "created");
+    const redoExisting = await checkpoints.restore(changed.id, "redo");
+    assert.equal(redoExisting.applied, false);
+    await checkpoints.restore(changed.id, "redo", redoExisting.confirmation);
+    const continued = new FileCheckpoints(storage, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", cwd);
+    const nextTools = workspaceTools(cwd, "workspace", [storage], continued);
+    await nextTools.find(tool => tool.name === "read")!.execute({ path: "existing.txt" }, signal);
+    await nextTools.find(tool => tool.name === "write")!.execute({ path: "existing.txt", expected: "after", text: "final" }, signal);
+    const preview = await continued.restoreRun("undo", undefined, [], [firstRun]);
+    assert.ok("confirmation" in preview && typeof preview.confirmation === "string");
+    await writeFile(resolve(cwd, "new.txt"), "conflict");
+    await assert.rejects(continued.restoreRun("undo", preview.confirmation, [], [firstRun]), /File changed/);
+    assert.equal(await readFile(resolve(cwd, "existing.txt"), "utf8"), "final");
+    await writeFile(resolve(cwd, "new.txt"), "created");
+    const restored = await continued.restoreRun("undo", preview.confirmation, [], [firstRun]);
+    assert.ok("operationId" in restored && typeof restored.operationId === "string");
+    assert.equal((await continued.receipt(restored.operationId)).pending, null);
+    assert.equal(await readFile(resolve(cwd, "existing.txt"), "utf8"), "\ufeffbefore\r\n");
+    await assert.rejects(readFile(resolve(cwd, "new.txt")), { code: "ENOENT" });
+    const redoBatch = await continued.restoreRun("redo", undefined, [], [firstRun]);
+    assert.ok("confirmation" in redoBatch && typeof redoBatch.confirmation === "string");
+    await continued.restoreRun("redo", redoBatch.confirmation, [], [firstRun]);
+    assert.equal(await readFile(resolve(cwd, "existing.txt"), "utf8"), "final");
+    assert.equal(await readFile(resolve(cwd, "new.txt"), "utf8"), "created");
+  } finally {
+    assert(cwd.startsWith(resolve(".local/tmp") + sep));
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
 
 test("concurrent native writers cannot both replace the same expected version; binary edits fail", async () => {
   await mkdir(".local/tmp", { recursive: true });

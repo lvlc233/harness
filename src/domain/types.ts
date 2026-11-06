@@ -1,3 +1,5 @@
+import type { RequestCard, HostEvent } from "./protocol";
+export type { RequestCard, HostEvent } from "./protocol";
 export type ID = string;
 export type Point = { x: number; y: number };
 export type Viewport = Point & { zoom: number };
@@ -15,33 +17,6 @@ export type Attachment = {
   type: string;
   dataUrl?: string;
 };
-export type RequestCard = {
-  id: string;
-  status: "pending" | "resolved" | "expired";
-  error?: string;
-} & (
-  | {
-      kind: "approval";
-      title: string;
-      description: string;
-      command?: string;
-      decision?: "allow-once" | "deny";
-    }
-  | {
-      kind: "input";
-      title: string;
-      description?: string;
-      fields: {
-        id: string;
-        label: string;
-        description?: string;
-        options?: { value: string; label: string }[];
-        required?: boolean;
-        multiline?: boolean;
-      }[];
-      answers?: Record<string, string>;
-    }
-);
 export type Message = {
   id: ID;
   runId?: string;
@@ -152,18 +127,6 @@ export type UIPresentation = {
 export type UIPresentationPatch = Omit<Partial<UIPresentation>, "safeArea"> & {
   safeArea?: Partial<UIPresentation["safeArea"]>;
 };
-export type HostEvent =
-  | { type: "run"; id: string }
-  | { type: "text"; text: string }
-  | {
-      type: "activity";
-      label: string;
-      detail: string;
-      status: "running" | "done" | "error";
-    }
-  | { type: "request"; request: RequestCard }
-  | { type: "error"; message: string }
-  | { type: "done" };
 export interface ConversationHost {
   label?: string;
   capabilities: HostCapabilities;

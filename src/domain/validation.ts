@@ -1,3 +1,5 @@
+import { validRequest } from "./protocol-validation";
+export { validRequest } from "./protocol-validation";
 import type { AppData, Message } from "./types";
 import { compactVisits } from "./navigation";
 import { validReplyLinks } from "./replies";
@@ -32,59 +34,6 @@ const attachment = (value: unknown) =>
     (text(value.dataUrl) && /^(data:|blob:)/.test(value.dataUrl)));
 const arrayOf = (value: unknown, validate: (item: unknown) => boolean) =>
   Array.isArray(value) && value.every(validate);
-const optionalText = (value: unknown) => value === undefined || text(value);
-export const validRequest = (value: unknown) => {
-  if (
-    !object(value) ||
-    !id(value.id) ||
-    !member(value.status, ["pending", "resolved", "expired"]) ||
-    !optionalText(value.error) ||
-    !text(value.title)
-  )
-    return false;
-  if (value.kind === "approval")
-    return (
-      text(value.description) &&
-      optionalText(value.command) &&
-      (value.decision === undefined ||
-        member(value.decision, ["allow-once", "deny"]))
-    );
-  if (
-    value.kind !== "input" ||
-    !optionalText(value.description) ||
-    !Array.isArray(value.fields) ||
-    value.fields.length > 100
-  )
-    return false;
-  if (
-    !value.fields.every(
-      (field) =>
-        object(field) &&
-        id(field.id) &&
-        text(field.label) &&
-        optionalText(field.description) &&
-        (field.required === undefined || typeof field.required === "boolean") &&
-        (field.multiline === undefined ||
-          typeof field.multiline === "boolean") &&
-        (field.options === undefined ||
-          arrayOf(
-            field.options,
-            (option) =>
-              object(option) && text(option.value) && text(option.label),
-          )),
-    )
-  )
-    return false;
-  if (
-    new Set(value.fields.map((field) => (field as RecordValue).id)).size !==
-    value.fields.length
-  )
-    return false;
-  return (
-    value.answers === undefined ||
-    (object(value.answers) && Object.values(value.answers).every(text))
-  );
-};
 const source = (value: unknown) =>
   object(value) &&
   id(value.boxId) &&

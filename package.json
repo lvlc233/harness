@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "bin": { "harness": "bin/harness.mjs" },
+  "engines": { "node": ">=22" },
+  "files": ["bin", "scripts", "runtime", "src/domain", "clients/terminal", "clients/web/public", "docs", "README.md", "harness.config.example.yml"],
   "scripts": {
     "harness": "tsx scripts/harness-cli.ts",
     "start": "tsx scripts/serve-native.ts",
@@ -15,13 +18,13 @@
     "ajv-formats": "^3.0.1",
     "picomatch": "^4.0.7",
     "proper-lockfile": "^4.1.2",
+    "tsx": "^4.20.0",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/picomatch": "^4.0.3",
     "@types/proper-lockfile": "^4.1.4",
-    "tsx": "^4.20.0",
     "typescript": "^5.9.0"
   }
 }

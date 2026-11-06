@@ -1,0 +1,143 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { resolve, sep } from "node:path";
+import { EventEmitter, once } from "node:events";
+import { createNativeServer } from "../scripts/serve-native";
+
+test("parent delegates into a separate read-only run even with only one parent slot", async () => {
+  await mkdir(".local/tmp", { recursive: true });
+  const cwd = await mkdtemp(resolve(".local/tmp/delegate-"));
+  await writeFile(resolve(cwd, "facts.txt"), "verified delegated contents");
+  const requests: string[][] = [];
+  const errors: unknown[] = [];
+  const cancellation = new EventEmitter();
+  const provider = createServer(async (req, res) => {
+    try {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const input = JSON.parse(body);
+      const names = input.tools.map((tool: any) => tool.function.name);
+      requests.push(names);
+      const child = !names.includes("delegate_readonly");
+      assert.equal(input.model, child ? "fixture-reader" : "fixture");
+      const last = input.messages.at(-1);
+      const budgetChild = input.messages.some((message: any) => message.content === "Budget child");
+      let call;
+      let content = "";
+      if (child) {
+        assert.deepEqual([...names].sort(), ["glob", "list", "read", "read_output", "search", "stat"]);
+        assert(!JSON.stringify(input.messages).includes("PARENT_PRIVATE_MARKER"));
+        if (input.messages.some((message: any) => message.content === "Hold the child request")) {
+          res.once("close", () => cancellation.emit("closed"));
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.flushHeaders();
+          cancellation.emit("started");
+          return;
+        }
+        if (last.role === "tool") {
+          assert.match(last.content, /verified delegated contents/);
+          content = "read-only finding";
+        } else call = { name: "read", arguments: '{"path":"facts.txt"}' };
+      } else if (last.role === "tool") {
+        assert.match(last.content, /read-only finding/);
+        content = "parent received finding";
+      } else call = { name: "delegate_readonly", arguments: JSON.stringify({
+        prompt: last.content === "Cancel the parent" ? "Hold the child request" :
+          last.content === "Budget stop" ? "Budget child" : "Read facts.txt and report what you saw",
+      }) };
+      res.setHeader("content-type", "application/json");
+      const outputTokens = budgetChild && !call ? 9 : 2;
+      res.end(JSON.stringify({ usage: { prompt_tokens: 3, completion_tokens: outputTokens, total_tokens: 3 + outputTokens }, choices: [{ finish_reason: call ? "tool_calls" : "stop",
+        message: { role: "assistant", content,
+          ...(call ? { tool_calls: [{ id: "call-" + requests.length, type: "function", function: call }] } : {}) } }] }));
+    } catch (error) {
+      errors.push(error);
+      res.writeHead(400).end();
+    }
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const service = await createNativeServer({
+    cwd, storage: resolve(cwd, "state"), port: 0, maxSteps: 4, maxConcurrentRuns: 1, maxConcurrentModelRequests: 1, maxTokens: 512,
+    maxTotalTokens: 22, maxCostUsd: 0.001,
+    modelPrices: { fixture: { input: 1, output: 2 }, "fixture-reader": { input: 2, output: 3 } },
+    delegationModel: "fixture-reader",
+    model: "fixture", baseUrl: `http://127.0.0.1:${(provider.address() as { port: number }).port}`, timeoutMs: 2000,
+  });
+  try {
+    service.server.listen(0, "127.0.0.1");
+    await once(service.server, "listening");
+    const base = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/`;
+    const waitForRun = async (id: string, stage: string) => {
+      try {
+        const response = await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(15000) });
+        assert.equal(response.status, 200);
+        await response.text();
+      } catch (error) {
+        throw new Error(`Delegation fixture failed at ${stage}`, { cause: error });
+      }
+    };
+    const parent = await service.runs.create({ workspaceId: "w", boxId: "parent", cwd,
+      prompt: "PARENT_PRIVATE_MARKER", permission: "ask" });
+    await waitForRun(parent.id, "initial delegated run");
+    assert.deepEqual(errors, []);
+    assert.equal(service.runs.get(parent.id).transcript?.at(-1)?.content, "parent received finding");
+    const children = await (await fetch(base + "runs/" + parent.id + "/children")).json();
+    assert.equal(children.length, 1);
+    assert.equal(children[0].delegatedFrom, parent.id);
+    assert.equal(children[0].model, "fixture-reader");
+    assert.equal(service.runs.get(children[0].id).status, "completed");
+    assert.equal(children[0].delegationBudget.maxTokens, 17);
+    assert.equal(children[0].delegationBudget.maxCostUsd, 0.001 - 0.000007);
+    assert.equal(requests.length, 4);
+    const started = once(cancellation, "started", { signal: AbortSignal.timeout(6000) });
+    const closed = once(cancellation, "closed", { signal: AbortSignal.timeout(6000) });
+    const stoppable = await service.runs.create({ workspaceId: "w", boxId: "stoppable", cwd,
+      prompt: "Cancel the parent", permission: "ask" });
+    await started;
+    await service.runs.cancel(stoppable.id);
+    await closed;
+    await waitForRun(stoppable.id, "cancelled parent");
+    assert.equal(service.runs.get(stoppable.id).status, "stopped");
+    assert.deepEqual(service.runs.children(stoppable.id).map(child => child.status), ["stopped"]);
+    assert.equal(requests.length, 6);
+    const limited = await service.runs.create({ workspaceId: "w", boxId: "limited", cwd, prompt: "Budget stop", permission: "ask" });
+    await waitForRun(limited.id, "delegated token budget");
+    const stopped = service.runs.get(limited.id);
+    assert.equal(stopped.status, "failed");
+    assert(stopped.events.some(row => row.event.type === "error" && row.event.message.startsWith("Run token budget reached")));
+    const usage = await (await fetch(base + "runs/" + limited.id + "/usage")).json();
+    assert.equal(usage.delegated.totalTokens, 17);
+    assert(Math.abs(usage.delegated.usd - 0.000045) < 1e-12);
+    assert.equal(usage.totalTokens, 5);
+    assert.equal(requests.length, 9);
+    const post = async (route: string, body: unknown) => {
+      const response = await fetch(base + route, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      assert.equal(response.status, 201);
+      return response.json();
+    };
+    const goal = await post("goals", { workspaceId: "w", objective: "Read using a delegate", maxTokens: 21, maxCostUsd: 0.0001 });
+    const goalRound = await post(`goals/${goal.id}/next`, { revision: 1, round: 1, instruction: "Delegate the reading" });
+    await waitForRun(goalRound.id, "goal round");
+    assert.equal(service.runs.get(goalRound.id).status, "completed");
+    const goalView = await (await fetch(base + "goals/" + goal.id)).json();
+    assert.equal(goalView.rounds.length, 1);
+    assert.equal(goalView.budget.tokens, 20);
+    assert.equal(goalView.budget.remainingTokens, 1);
+    assert(Math.abs(goalView.budget.usd - 0.000038) < 1e-12);
+    assert.equal(service.runs.children(goalRound.id)[0].delegationBudget?.maxTokens, 16);
+    const planned = await service.runs.create({ workspaceId: "w", boxId: "plan", cwd,
+      prompt: "Read only through a delegate", permission: "ask", mode: "plan" });
+    await waitForRun(planned.id, "plan mode");
+    assert.equal(service.runs.get(planned.id).status, "completed");
+    assert.equal(service.runs.children(planned.id).length, 1);
+  } finally {
+    await service.close();
+    provider.close();
+    provider.closeAllConnections();
+    assert(cwd.startsWith(resolve(".local/tmp") + sep));
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

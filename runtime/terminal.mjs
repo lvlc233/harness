@@ -2,7 +2,7 @@ import { spawn, execFile } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 
 /** Host execution, not an OS sandbox. The calling tool must obtain explicit approval. */
-export function runTerminal(command, { cwd, signal, timeout = 60000 }) {
+export function runTerminal(command, { cwd, signal, timeout = 60000, onOutput }) {
   signal?.throwIfAborted();
   if (typeof command !== "string" || !command.trim() || command.length > 12000)
     throw new Error("Invalid command");
@@ -57,8 +57,10 @@ export function runTerminal(command, { cwd, signal, timeout = 60000 }) {
     );
     let output = "",
       stopped = false,
+      stopReason = "",
       settled = false;
-    const kill = () => {
+    const kill = (reason) => {
+      if (!stopReason) stopReason = reason;
       stopped = true;
       if (!child.pid || child.exitCode !== null) return;
       if (process.platform === "win32")
@@ -74,13 +76,19 @@ export function runTerminal(command, { cwd, signal, timeout = 60000 }) {
         } catch {}
       }
     };
-    const timer = setTimeout(kill, Math.max(1000, Math.min(timeout, 300000)));
-    signal?.addEventListener("abort", kill, { once: true });
+    const timer = setTimeout(() => kill("Command timed out."), Math.max(1000, Math.min(timeout, 300000)));
+    const abort = () => kill("Command cancelled.");
+    signal?.addEventListener("abort", abort, { once: true });
     const append = (text) => {
+      const retained = text.slice(0, Math.max(0, 128000 - output.length));
       output += text;
+      if (retained && onOutput) {
+        try { onOutput(retained); }
+        catch { kill("Command output consumer failed."); }
+      }
       if (output.length > 128000) {
         output = output.slice(0, 128000);
-        kill();
+        kill("Command output limit exceeded; retained first 128000 characters. Later output was not collected.");
       }
     };
     // Each pipe has independent UTF-8 framing; byte chunks can split a character.
@@ -94,12 +102,12 @@ export function runTerminal(command, { cwd, signal, timeout = 60000 }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      signal?.removeEventListener("abort", kill);
+      signal?.removeEventListener("abort", abort);
       if (error || stopped)
         reject(
           new Error(
             (stopped
-              ? "Command stopped, timed out or exceeded output limit."
+              ? stopReason
               : "Command could not start.") +
               "\n" +
               output,

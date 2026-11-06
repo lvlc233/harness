@@ -2,6 +2,41 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NativeRuntime } from "../scripts/kernel/runtime";
 
+test("a failed command cannot be repeated through another terminal tool or timeout", async () => {
+  const executed: string[] = [];
+  let step = 0;
+  const tool = (name: string) => ({
+    name, description: "fixture", approval: false, sideEffect: true,
+    parameters: { type: "object" },
+    async execute(input: Record<string, unknown>) {
+      const command = String(input.command);
+      executed.push(command);
+      if (command === "mutate") throw new Error("Outcome unknown");
+      return "alternative completed";
+    },
+  });
+  const runtime = new NativeRuntime({
+    maxSteps: 4,
+    tools: [tool("terminal"), tool("start_job")],
+    async generate(messages) {
+      if (step === 3) {
+        assert.deepEqual(messages.filter(message => message.role === "tool").map(message =>
+          message.content?.startsWith("{") ? JSON.parse(message.content).error.code : message.content),
+        ["tool_execution_failed", "duplicate_failed_action", "alternative completed"]);
+        return { role: "assistant", content: "Used another approach" };
+      }
+      const call = [
+        { name: "terminal", arguments: '{"command":"mutate","timeout_ms":1000}' },
+        { name: "start_job", arguments: '{"timeout_ms":2000,"command":"mutate"}' },
+        { name: "terminal", arguments: '{"command":"inspect"}' },
+      ][step++];
+      return { role: "assistant", content: "", tool_calls: [{ id: "tool-" + step, type: "function", function: call }] };
+    },
+  });
+  await runtime.run("test", () => {}, new AbortController().signal);
+  assert.deepEqual(executed, ["mutate", "inspect"]);
+});
+
 test("long execution errors remain valid bounded JSON and preserve error identity", async () => {
   let round = 0;
   let retained = "";

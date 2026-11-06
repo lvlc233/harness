@@ -4,9 +4,30 @@ skillRoots: []
 resourceRoots: []
 instructionFiles: []
 mcpServers: []
+# Select at service startup with HARNESS_PROFILE=review.
+# profiles:
+#   review:
+#     model: your-model-id
+#     toolPolicy: { terminal: deny }
+# Optional stricter tool policy. Existing mandatory approvals remain in force.
+# toolPolicy:
+#   terminal: deny
+#   read: ask
+# Optional final-answer validation (intermediate tools remain available):
+# outputSchema:
+#   type: object
+#   properties:
+#     answer: { type: string }
+#   required: [answer]
+#   additionalProperties: false
 # Example server shape (enable only a server you own or trust):
 # mcpServers:
 #   - name: example
 #     command: 'C:/absolute/path/to/node.exe'
 #     args: ['C:/absolute/path/to/server.mjs']
 #     envVars: ['EXAMPLE_API_KEY']
+#   - name: remote
+#     transport: http
+#     url: 'https://mcp.example.com/mcp'
+#     bearerEnv: 'EXAMPLE_MCP_TOKEN'
+#     allowTools: ['search']

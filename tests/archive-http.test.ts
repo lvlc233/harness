@@ -1,0 +1,69 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { once } from "node:events";
+import { createHarnessServer } from "../scripts/serve-harness";
+import { OutputStore } from "../scripts/kernel/outputs";
+import { TerminalJobs } from "../runtime/terminal-jobs";
+import { request } from "node:http";
+
+test("HTTP archives import without execution and remain searchable and resumable", async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "harness-archive-http-")));
+  let executions = 0;
+  const { server, runs } = await createHarnessServer({ cwd: directory, env: {}, model: "test", provider: "test" }, directory,
+    () => { executions++; throw new Error("unexpected execution"); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${(server.address() as {port:number}).port}/api/harness/`;
+  const archive = { schemaVersion: 1, run: { id: "12345678-1234-1234-1234-123456789abc", cwd: directory, workspaceId: "archive-workspace", boxId: "b", permission: "ask", model: "test", prompt: "needle", status: "completed", createdAt: 1, updatedAt: 1, events: [], transcript: [{ role: "user", content: "needle" }] } };
+  const send = (value: unknown) => fetch(base + "runs/import", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
+  try {
+    const response = await send(archive);
+    assert.equal(response.status, 201);
+    const { id } = await response.json();
+    const projected = await (await fetch(base + `runs/${id}/plan`)).json();
+    assert.equal(projected.schemaVersion, 1);
+    assert.deepEqual(projected.plan.steps, []);
+    const jobRegistry = new TerminalJobs(join(directory, "jobs", id), directory);
+    await jobRegistry.initialize();
+    const job = await jobRegistry.start("echo HTTP_JOB_OUTPUT");
+    await jobRegistry.wait(job.id); await jobRegistry.close();
+    const listing = await (await fetch(base + `runs/${id}/jobs`)).json();
+    assert.equal(listing.record.jobs.length, 1);
+    assert.equal(listing.record.jobs[0].output, undefined);
+    const detail = await (await fetch(base + `runs/${id}/jobs/${job.id}`)).json();
+    assert.equal(detail.record.status, "completed");
+    assert(detail.record.output.includes("HTTP_JOB_OUTPUT"));
+    const outputId = await new OutputStore(directory, directory).preserve("retained-output", new AbortController().signal);
+    const outputResponse = await fetch(base + `runs/${id}/outputs/${outputId}?offset=9&limit=6`);
+    assert.equal(outputResponse.status, 200);
+    assert.equal((await outputResponse.json()).text, "output");
+    assert.equal(executions, 0);
+    assert.equal((await (await fetch(base + "runs/latest?workspaceId=archive-workspace")).json()).id, id);
+    assert.equal((await (await fetch(base + "runs/search?q=needle")).json())[0].id, id);
+    assert.equal((await send({ ...archive, schemaVersion: 2 })).status, 400);
+    assert.equal((await send({ ...archive, run: { ...archive.run, cwd: join(directory, "other") } })).status, 400);
+    assert.equal(runs.list().length, 1);
+    assert.equal(executions, 0);
+  } finally { await runs.close(); server.close(); server.closeAllConnections(); }
+});
+
+test("a delayed bind request cannot switch a project after a run starts", async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "harness-bind-race-")));
+  const { server, runs } = await createHarnessServer({ cwd: directory, env: {}, model: "test", provider: "test" }, directory,
+    () => ({ async run(_prompt, _emit, signal) { if (signal.aborted) return; await new Promise<void>(accept => signal.addEventListener("abort", () => accept(), { once: true })); }, async stop() {}, async respond() {} }));
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const origin = `http://127.0.0.1:${(server.address() as {port:number}).port}`;
+  const bind = request(origin + "/api/harness/project?workspaceId=w", { method: "PUT", headers: { "content-type": "application/json" } });
+  const response = new Promise<number>(accept => bind.once("response", res => { res.resume(); accept(res.statusCode!); }));
+  bind.flushHeaders();
+  try {
+    const created = await fetch(origin + "/api/harness/runs", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: "w", boxId: "b", prompt: "wait", permission: "ask" }) });
+    assert.equal(created.status, 201);
+    bind.end(JSON.stringify({ path: directory }));
+    assert.equal(await response, 400);
+  } finally { bind.destroy(); await runs.close(); server.close(); server.closeAllConnections(); }
+});

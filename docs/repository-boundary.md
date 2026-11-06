@@ -7,3 +7,7 @@
 clients/web/reference 是从用户现有项目按文件复制的候选界面源码：运行工作面、权限选择与连接配置。它们尚未接成独立客户端，仍包含原工程的状态或组件依赖；不能以文件存在宣称 Web UI 已交付。后续只在 Harness 内按实际需要适配，不维护原 agent-ui。画布和非线性导航不搬入核心。
 
 现有领域 types.ts 仍包含迁移时带入的讨论空间类型，运行协议仍有 boxId/workspaceId 兼容字段；这是尚待拆分的遗留，不代表 Harness 必须拥有画布语义。迁移不删除原作品或真实运行记录，不推送或重命名远端仓库。
+
+运行事件 HostEvent 与审批/输入 RequestCard 已从 types.ts 原定义搬入 src/domain/protocol.ts。内核、运行管理、运行契约和终端客户端直接引用该协议；types.ts 仅兼容重导出。画布相关类型仍留在旧文件，不进入新协议模块。运行记录的 workspaceId/boxId 字段暂保留兼容，尚未完成命名迁移。
+
+审批请求校验同步拆到 protocol-validation.ts，运行记录校验直接依赖它。旧 validation.ts 重导出同一 validRequest 函数供候选客户端使用，内核恢复路径不再加载画布导航或回复链接校验。

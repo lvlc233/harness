@@ -1,4 +1,5 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, open } from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { atomicFileWrite } from "../atomic-file";
@@ -22,6 +23,23 @@ export class OutputStore {
       signal,
     });
     return id;
+  }
+  async readFileImage(id: string) {
+    if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("Invalid file image ID");
+    const handle = await open(resolve(this.directory, id + ".txt"), "r");
+    try {
+      const data = Buffer.alloc(1024 * 1024 + 1);
+      let offset = 0;
+      while (offset < data.length) {
+        const { bytesRead } = await handle.read(data, offset, data.length - offset, offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      const bytes = data.subarray(0, offset);
+      if (offset === data.length || createHash("sha256").update(bytes).digest("hex") !== id)
+        throw new Error("File image failed integrity verification");
+      return bytes.toString("utf8");
+    } finally { await handle.close(); }
   }
   tool(): KernelTool {
     return {
@@ -52,16 +70,24 @@ export class OutputStore {
           limit > 3000
         )
           throw new Error("Invalid output page");
-        const text = await readFile(resolve(this.directory, id + ".txt"), {
-          encoding: "utf8",
-          signal,
-        });
+        signal.throwIfAborted();
+        const stream = createReadStream(resolve(this.directory, id + ".txt"), { encoding: "utf8", signal });
+        let totalChars = 0;
+        let text = "";
+        for await (const value of stream) {
+          signal.throwIfAborted();
+          const chunk = String(value);
+          const start = Math.max(0, offset - totalChars);
+          const end = Math.min(chunk.length, offset + limit - totalChars);
+          if (end > start) text += chunk.slice(start, end);
+          totalChars += chunk.length;
+        }
         return JSON.stringify({
           id,
           offset,
-          totalChars: text.length,
-          text: text.slice(offset, offset + limit),
-          nextOffset: offset + limit < text.length ? offset + limit : null,
+          totalChars,
+          text,
+          nextOffset: offset + limit < totalChars ? offset + limit : null,
         });
       },
     };

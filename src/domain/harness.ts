@@ -1,4 +1,10 @@
-import type { HostEvent } from "./types";
+import type { HostEvent } from "./protocol";
+const reasoningEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ReasoningEffort = (typeof reasoningEfforts)[number];
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
+  return typeof value === "string" && reasoningEfforts.some(effort => effort === value);
+}
+export type ExecutionPolicy = { mode: "execute" | "plan"; osSandbox: false; toolPolicy: Record<string, "ask" | "deny">; profile?: string };
 export type RunStatus =
   | "queued"
   | "running"
@@ -8,7 +14,12 @@ export type RunStatus =
   | "stopped"
   | "interrupted";
 export type RunEvent = { seq: number; time: number; event: HostEvent };
+export type TokenEstimate = { method: "utf8-bytes-v1"; inputTokens: number; outputTokens: number; totalTokens: number };
 export type RunMessage = {
+  compactedContext?: { keepMessages: number };
+  origin?: "host";
+  usage?: { inputTokens: number; outputTokens: number; totalTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; reasoningTokens?: number };
+  estimatedUsage?: TokenEstimate;
   role: "system" | "user" | "assistant" | "tool";
   content: string | null;
   tool_calls?: {
@@ -20,6 +31,16 @@ export type RunMessage = {
   instructionId?: string;
 };
 export type HarnessRun = {
+  reasoningEffort?: ReasoningEffort;
+  outputSchema?: Record<string, unknown>;
+  delegatedFrom?: string;
+  delegationBudget?: { maxTokens?: number; maxCostUsd?: number };
+  goal?: { id: string; round: number; revision: number; automatic?: true; maxTokens?: number; maxCostUsd?: number };
+  compactOnly?: true;
+  mode?: "execute" | "plan";
+  title?: string;
+  metadata?: { harnessVersion: string; provider: string; nodeVersion: string; platform: string; gitHead?: string; executionPolicy?: ExecutionPolicy };
+  schemaVersion?: 1;
   id: string;
   workspaceId: string;
   boxId: string;
@@ -33,12 +54,14 @@ export type HarnessRun = {
   events: RunEvent[];
   transcript?: RunMessage[];
   resumedFrom?: string;
+  importedFrom?: string;
+  forkMessageIndex?: number;
   capabilities?: { steering: boolean };
   steering?: {
     id: string;
     text: string;
     queuedAt: number;
-    status: "queued" | "delivered" | "rejected";
+    status: "queued" | "delivered" | "rejected" | "withdrawn";
   }[];
 };
 export const activeRun = (status: RunStatus) =>

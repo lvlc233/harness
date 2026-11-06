@@ -772,6 +772,7 @@ test("queued user steering survives interruption and is included in explicit con
               (message) => message.content === "retain this steering",
             ),
           );
+          assert(!messages.some(message => message.content?.startsWith("withdraw this")));
           return { role: "assistant", content: "continued" };
         },
       });
@@ -788,8 +789,14 @@ test("queued user steering survives interruption and is included in explicit con
     });
     await wait(() => started);
     await manager.steer(run.id, "retain this steering");
+    const live = await manager.steer(run.id, "withdraw this while live");
+    assert.equal((await manager.withdrawSteering(run.id, live.id)).status, "withdrawn");
+    await assert.rejects(manager.withdrawSteering(run.id, live.id), /no longer queued/);
+    const archived = await manager.steer(run.id, "withdraw this after stop");
     await manager.cancel(run.id);
     await wait(() => manager.get(run.id).status === "stopped");
+    assert.equal((await manager.withdrawSteering(run.id, archived.id)).status, "withdrawn");
+    assert.equal(manager.get(run.id).events.at(-1)?.event.type, "done");
     const next = await manager.resume(run.id, "continue");
     await wait(() =>
       ["completed", "failed"].includes(manager.get(next.id).status),

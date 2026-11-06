@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 export async function atomicFileWrite(
   file: string,
   text: string,
-  options: { mode?: number; createOnly?: boolean; signal?: AbortSignal } = {},
+  options: { mode?: number; createOnly?: boolean; signal?: AbortSignal; beforePublish?: () => Promise<void> } = {},
 ) {
   options.signal?.throwIfAborted();
   const directory = dirname(file),
@@ -15,10 +15,13 @@ export async function atomicFileWrite(
   try {
     try {
       await handle.writeFile(text, "utf8");
+      if (process.platform !== "win32" && options.mode !== undefined && !options.createOnly)
+        await handle.chmod(options.mode);
       await handle.sync();
     } finally {
       await handle.close();
     }
+    await options.beforePublish?.();
     options.signal?.throwIfAborted();
     if (options.createOnly) await link(temporary, file);
     else await rename(temporary, file);

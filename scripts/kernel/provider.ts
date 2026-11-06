@@ -1,7 +1,12 @@
-import type { KernelMessage, KernelTool, ToolCall } from "./runtime";
+import { readModelEvents } from "./model-sse";
+import type { KernelMessage, KernelTool, ModelRetry, ToolCall } from "./runtime";
 import { createHash, randomUUID } from "node:crypto";
 import { PublicRuntimeError } from "../runtime-contract";
 import { setTimeout as delay } from "node:timers/promises";
+import { isTokenCount } from "../../src/domain/run-usage";
+import { providerLimits, type ProviderLimits } from "./provider-limits";
+
+import { isReasoningEffort, type ReasoningEffort } from "../../src/domain/harness";
 
 export type ProviderConfig = {
   baseUrl: string;
@@ -11,11 +16,26 @@ export type ProviderConfig = {
   timeoutMs: number;
   sessionId?: string;
   maxRetries?: number;
+  reasoningEffort?: ReasoningEffort;
+  beforeRequest?: (signal: AbortSignal) => Promise<void>;
+  observeLimits?: (limits: ProviderLimits) => void;
 };
-export function compatibleProvider(config: ProviderConfig) {
+function reportedUsage(value: any): KernelMessage["usage"] {
+  if (!value) return undefined;
+  const counts = [value.prompt_tokens, value.completion_tokens, value.total_tokens];
+  if (!counts.every(count => Number.isSafeInteger(count) && count >= 0)) return undefined;
+  const cached = value.prompt_tokens_details?.cached_tokens;
+  const reasoning = value.completion_tokens_details?.reasoning_tokens;
+  return { inputTokens: counts[0], outputTokens: counts[1], totalTokens: counts[2],
+    ...(isTokenCount(cached) && cached <= counts[0] ? { cacheReadTokens: cached } : {}),
+    ...(isTokenCount(reasoning) && reasoning <= counts[1] ? { reasoningTokens: reasoning } : {}) };
+}
+export function modelEndpoint(config: ProviderConfig, endpoint: string) {
   const retries = config.maxRetries ?? 2;
   if (!Number.isSafeInteger(retries) || retries < 0 || retries > 5)
     throw new Error("Invalid provider retry budget");
+  if (config.reasoningEffort !== undefined && !isReasoningEffort(config.reasoningEffort))
+    throw new Error("Invalid reasoning effort");
   const url = new URL(config.baseUrl);
   if (
     !["https:", "http:"].includes(url.protocol) ||
@@ -30,17 +50,116 @@ export function compatibleProvider(config: ProviderConfig) {
     !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
   )
     throw new Error("Remote model services require HTTPS");
-  url.pathname = url.pathname.replace(/\/$/, "") + "/chat/completions";
-  const session =
-    "nonlinear-" +
-    createHash("sha256")
-      .update(config.sessionId ?? randomUUID())
-      .digest("hex");
+  url.pathname = url.pathname.replace(/\/$/, "") + endpoint;
+  return url;
+}
+
+async function modelErrorKind(response: Response) {
+  if (response.status === 402) return "quota";
+  if (![400, 403, 429].includes(response.status) ||
+      !response.headers.get("content-type")?.includes("application/json")) return;
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  try {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > 16 * 1024) return;
+      chunks.push(value);
+    }
+    const error = JSON.parse(Buffer.concat(chunks).toString("utf8"))?.error;
+    const codes = [error?.code, error?.type];
+    if (codes.some(code => code === "insufficient_quota" || code === "billing_hard_limit_reached")) return "quota";
+    if (codes.includes("model_not_found")) return "model";
+  } catch {
+    // Keep the status-based diagnosis when a provider sends an unreadable body.
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function modelErrorHint(status: number, kind: Awaited<ReturnType<typeof modelErrorKind>>) {
+  if (kind === "quota") return "account quota or billing limit exhausted; check billing or switch to a funded model endpoint";
+  if (kind === "model" || status === 404) return "model or API route unavailable; check the configured model ID and endpoint, or select an available model";
+  if (status === 401) return "authentication failed; update the configured credential or sign in again";
+  if (status === 403) return "access denied; check account permissions for this model or select a model your account can access";
+  if (status === 429) return "request rate limit reached; wait before trying again or reduce request concurrency";
+  if (status >= 500) return "provider unavailable; retry later or switch endpoints";
+  return "request rejected; check the model and its supported parameters";
+}
+
+export async function sendModelRequest(
+  url: URL, request: RequestInit, config: ProviderConfig, signal: AbortSignal,
+  onRetry?: (retry: ModelRetry) => void,
+) {
+  const retries = config.maxRetries ?? 2;
+  const backoff = async (attempt: number, reason: ModelRetry["reason"], retryAfter?: string | null) => {
+    const hint = retryAfter?.trim();
+    const seconds = hint ? Number(hint) : NaN;
+    const serverDelay = !hint ? NaN : Number.isFinite(seconds) ? seconds * 1000 : Date.parse(hint) - Date.now();
+    const jitteredDelay = Math.min(500 * 2 ** attempt, 10000) * (0.5 + Math.random());
+    const waitMs = Math.round(Math.max(0, Math.min(Number.isFinite(serverDelay) ? serverDelay : jitteredDelay, 30000)));
+    signal.throwIfAborted();
+    onRetry?.({ attempt: attempt + 2, waitMs, reason });
+    await delay(waitMs, undefined, { signal });
+  };
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    await config.beforeRequest?.(signal);
+    signal.throwIfAborted();
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        ...request,
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(config.timeoutMs),
+        ]),
+      });
+    } catch {
+      signal.throwIfAborted();
+      if (attempt >= retries)
+        throw new PublicRuntimeError(
+          "Model connection failed or timed out; check service address and network",
+        );
+      await backoff(attempt, "connection");
+      continue;
+    }
+    if (config.observeLimits) {
+      const limits = providerLimits(response.headers);
+      if (limits) config.observeLimits(limits);
+    }
+    if (response.ok) return response;
+    const kind = await modelErrorKind(response);
+    signal.throwIfAborted();
+    await response.body?.cancel().catch(() => {});
+    if (kind === "quota" || (response.status !== 429 && response.status < 500) || attempt >= retries)
+      throw new PublicRuntimeError(`Model service HTTP ${response.status}: ${modelErrorHint(response.status, kind)}`);
+    const retryAfter = response.headers.get("retry-after");
+    await backoff(attempt, response.status, retryAfter);
+  }
+}
+
+export function openCodeSessionHeader(url: URL, sessionId?: string): Record<string, string> {
+  if (url.hostname !== "opencode.ai") return {};
+  const hash = createHash("sha256").update(sessionId ?? randomUUID()).digest("hex");
+  return { "x-opencode-session": "nonlinear-" + hash };
+}
+
+export function compatibleProvider(config: ProviderConfig) {
+  const url = modelEndpoint(config, "/chat/completions");
+  const routing = openCodeSessionHeader(url, config.sessionId);
   return async (
     messages: KernelMessage[],
     tools: KernelTool[],
     signal: AbortSignal,
     onText?: (text: string) => void,
+    onRetry?: (retry: ModelRetry) => void,
+    outputSchema?: Record<string, unknown>,
   ): Promise<KernelMessage> => {
     const request: RequestInit = {
       method: "POST",
@@ -48,9 +167,7 @@ export function compatibleProvider(config: ProviderConfig) {
       headers: {
         "content-type": "application/json",
         "user-agent": "nonlinear-harness/1.0",
-        ...(url.hostname === "opencode.ai"
-          ? { "x-opencode-session": session }
-          : {}),
+        ...routing,
         ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}),
       },
       body: JSON.stringify({
@@ -65,6 +182,11 @@ export function compatibleProvider(config: ProviderConfig) {
         ),
         max_tokens: config.maxTokens,
         stream: true,
+        stream_options: { include_usage: true },
+        ...(config.reasoningEffort ? { reasoning_effort: config.reasoningEffort } : {}),
+        ...(outputSchema ? { response_format: { type: "json_schema", json_schema: {
+          name: "harness_output", strict: true, schema: outputSchema,
+        } } } : {}),
         ...(tools.length
           ? {
               tools: tools.map((tool) => ({
@@ -79,48 +201,7 @@ export function compatibleProvider(config: ProviderConfig) {
           : {}),
       }),
     };
-    let response!: Response;
-    for (let attempt = 0; ; attempt++) {
-      signal.throwIfAborted();
-      try {
-        response = await fetch(url, {
-          ...request,
-          signal: AbortSignal.any([
-            signal,
-            AbortSignal.timeout(config.timeoutMs),
-          ]),
-        });
-      } catch {
-        signal.throwIfAborted();
-        if (attempt >= retries)
-          throw new PublicRuntimeError(
-            "Model connection failed or timed out; check service address and network",
-          );
-        await delay(Math.min(500 * 2 ** attempt, 10000), undefined, { signal });
-        continue;
-      }
-      if (![429, 502, 503, 504].includes(response.status) || attempt >= retries)
-        break;
-      const retryAfter = response.headers.get("retry-after");
-      const seconds = retryAfter === null ? NaN : Number(retryAfter);
-      const wait = Number.isFinite(seconds)
-        ? seconds * 1000
-        : retryAfter
-          ? Date.parse(retryAfter) - Date.now()
-          : 500 * 2 ** attempt;
-      await response.body?.cancel();
-      await delay(
-        Math.max(0, Math.min(Number.isFinite(wait) ? wait : 1000, 30000)),
-        undefined,
-        { signal },
-      );
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new PublicRuntimeError(
-        `Model service HTTP ${response.status}; check model, authorization and quota`,
-      );
-    }
+    const response = await sendModelRequest(url, request, config, signal, onRetry);
     if (!response.body) throw new Error("Empty model response");
     if (response.headers.get("content-type")?.includes("text/event-stream"))
       return readStream(response.body, onText);
@@ -143,6 +224,8 @@ export function compatibleProvider(config: ProviderConfig) {
     const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const choice = payload.choices?.[0],
       message = choice?.message;
+    if (choice?.finish_reason === "length")
+      throw new PublicRuntimeError("Model reached its output token limit; increase the configured limit or shorten the request");
     if (
       !message ||
       message.role !== "assistant" ||
@@ -164,6 +247,7 @@ export function compatibleProvider(config: ProviderConfig) {
     return {
       role: "assistant",
       content: message.content ?? "",
+      ...(reportedUsage(payload.usage) ? { usage: reportedUsage(payload.usage) } : {}),
       ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}),
     };
   };
@@ -173,22 +257,15 @@ async function readStream(
   body: ReadableStream<Uint8Array>,
   onText?: (text: string) => void,
 ): Promise<KernelMessage> {
-  const reader = body.getReader(),
-    decoder = new TextDecoder();
   const calls = new Map<number, ToolCall>();
-  let buffer = "",
-    content = "",
-    finish: string | undefined,
-    size = 0;
-  const frame = (block: string) => {
-    const data = block
-      .split("\n")
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).trimStart())
-      .join("\n");
-    if (!data || data === "[DONE]") return;
+  let usage: KernelMessage["usage"];
+  let content = "";
+  let finish: string | undefined;
+  await readModelEvents(body, data => {
+    if (data === "[DONE]") return false;
     const payload = JSON.parse(data);
     if (payload.error) throw new Error("Model stream returned an error");
+    usage = reportedUsage(payload.usage) ?? usage;
     const choice = payload.choices?.[0];
     if (!choice) return;
     if (choice.finish_reason) finish = choice.finish_reason;
@@ -219,38 +296,20 @@ async function readStream(
         calls.set(part.index, call);
       }
     }
+  });
+  if (finish === "length")
+    throw new PublicRuntimeError("Model reached its output token limit; increase the configured limit or shorten the request");
+  if (!["stop", "tool_calls"].includes(finish ?? ""))
+    throw new PublicRuntimeError("Model stream ended before a complete response");
+  const tool_calls = [...calls.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, call]) => call);
+  if (tool_calls.some((call) => !call.id || !call.function.name))
+    throw new Error("Incomplete streamed tool call");
+  return {
+    role: "assistant",
+    content,
+    ...(usage ? { usage } : {}),
+    ...(tool_calls.length ? { tool_calls } : {}),
   };
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > 8 * 1024 * 1024) throw new Error("Model stream exceeds 8 MiB");
-      buffer += decoder.decode(value, { stream: true });
-      // Normalize complete line endings, retaining a trailing CR across chunks.
-      buffer = buffer.replace(/\r\n/g, "\n");
-      let end: number;
-      while ((end = buffer.indexOf("\n\n")) >= 0) {
-        frame(buffer.slice(0, end));
-        buffer = buffer.slice(end + 2);
-      }
-    }
-    buffer += decoder.decode();
-    if (buffer.trim()) frame(buffer);
-    if (!["stop", "tool_calls"].includes(finish ?? ""))
-      throw new Error("Model stream incomplete or token budget exhausted");
-    const tool_calls = [...calls.entries()]
-      .sort(([a], [b]) => a - b)
-      .map(([, call]) => call);
-    if (tool_calls.some((call) => !call.id || !call.function.name))
-      throw new Error("Incomplete streamed tool call");
-    return {
-      role: "assistant",
-      content,
-      ...(tool_calls.length ? { tool_calls } : {}),
-    };
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
 }

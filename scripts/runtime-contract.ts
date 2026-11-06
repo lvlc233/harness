@@ -1,7 +1,11 @@
-import type { HostEvent } from "../src/domain/types";
-import type { RunMessage } from "../src/domain/harness";
+import type { HostEvent } from "../src/domain/protocol";
+import type { RunMessage, ExecutionPolicy, ReasoningEffort } from "../src/domain/harness";
+import type { ProviderLimits } from "./kernel/provider-limits";
 /** Only controlled diagnostics may cross into persistent/UI errors. */
 export class PublicRuntimeError extends Error {}
+export type DelegationBudget = { maxTokens?: number; maxCostUsd?: number };
+export type Delegate = (prompt: string, signal: AbortSignal, budget: DelegationBudget) =>
+  Promise<{ id: string; status: string; text: string; tokens: number | null; usd: number | null }>;
 export type RuntimeOptions = {
   cwd: string;
   provider: string;
@@ -12,11 +16,34 @@ export type RuntimeOptions = {
   harness?: boolean;
   permission?: "ask" | "workspace" | "full";
   sessionId?: string;
+  runId?: string;
   history?: RunMessage[];
   maxConcurrentRuns?: number;
+  modelAdmissionStatus?: () => {
+    concurrency: { limit: number; active: number; waiting: number };
+    rateWindow: { windowMs: number; limit: number; remaining: number; nextSlotInMs: number } | null;
+    providerLimits: (ProviderLimits & { model: string })[];
+  };
   maxQueuedRuns?: number;
   runTimeoutMs?: number;
   supportsSteering?: boolean;
+  supportsCompaction?: boolean;
+  supportsOutputSchema?: boolean;
+  supportsReasoningEffort?: boolean;
+  reasoningEffort?: ReasoningEffort;
+  outputSchema?: Record<string, unknown>;
+  supportsGoalTokenBudget?: boolean;
+  supportsGoalCostBudget?: boolean;
+  goalBudget?: { maxTokens?: number; maxCostUsd?: number };
+  delegatedFrom?: string;
+  delegate?: Delegate;
+  supportsDelegation?: boolean;
+  delegationModel?: string;
+  selectModel?: (value: unknown, resolveAlias: boolean) => string;
+  compactOnly?: true;
+  executionPolicy?: ExecutionPolicy;
+  staticDirectory?: string;
+  protectedPaths?: string[];
 };
 export type RuntimeFactory = (
   options: RuntimeOptions,
@@ -24,6 +51,7 @@ export type RuntimeFactory = (
 ) => AgentRuntime;
 export interface AgentRuntime {
   steer?(text: string, id?: string): Promise<void>;
+  withdrawSteering?(id: string): boolean;
   run(
     prompt: string,
     emit: (event: HostEvent) => void,

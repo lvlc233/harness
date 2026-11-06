@@ -3,6 +3,56 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { parseHarnessArgs } from "../scripts/harness-cli";
 
+test("resume accepts latest selection with an explicit workspace and new instruction", () => {
+  const args = parseHarnessArgs(["resume", "--workspace", "w", "--prompt", "continue"]);
+  assert.equal(args.id, undefined);
+  assert.equal(args.workspace, "w");
+  assert.throws(() => parseHarnessArgs(["resume", "--prompt", "continue"]));
+});
+
+test("project commands require an explicit workspace and bind path", () => {
+  assert.equal(parseHarnessArgs(["project", "--workspace", "w"]).command, "project");
+  assert.equal(parseHarnessArgs(["bind", "--workspace", "w", "--path", process.cwd()]).command, "bind");
+  assert.throws(() => parseHarnessArgs(["bind", "--workspace", "w"]));
+  assert.throws(() => parseHarnessArgs(["project"]));
+});
+
+test("serve exposes a single service entry and rejects irrelevant client options", () => {
+  assert.equal(parseHarnessArgs(["serve"]).command, "serve");
+  assert.equal(parseHarnessArgs(["serve", "--cd", process.cwd(), "--profile", "review"]).profile, "review");
+  assert.throws(() => parseHarnessArgs(["serve", "--url", "http://127.0.0.1:1"]));
+  assert.throws(() => parseHarnessArgs(["serve", "unexpected"]));
+});
+
+test("chat selects the protocol workspace without accepting a one-shot prompt", () => {
+  assert.equal(parseHarnessArgs(["chat", "--workspace", "w"]).command, "chat");
+  const id = "12345678-1234-1234-1234-123456789abc";
+  assert.equal(parseHarnessArgs(["chat", "--resume", id]).resume, id);
+  assert.throws(() => parseHarnessArgs(["chat", "--resume", "invalid"]));
+  assert.throws(() => parseHarnessArgs(["chat", "--resume", id, "--permission", "full"]));
+  assert.throws(() => parseHarnessArgs(["chat", "unexpected"]));
+});
+
+test("job inspection requires a run ID and validates an optional job ID", () => {
+  const id = "12345678-1234-1234-1234-123456789abc";
+  assert.equal(parseHarnessArgs(["jobs", id, "--job-id", id])["job-id"], id);
+  assert.throws(() => parseHarnessArgs(["jobs"]));
+  assert.throws(() => parseHarnessArgs(["jobs", id, "--job-id", "../outside"]));
+});
+
+test("CLI rejects options belonging to other commands and duplicate prompt sources", () => {
+  const id = "12345678-1234-1234-1234-123456789abc";
+  for (const args of [
+    ["cancel", id, "--permission", "full"],
+    ["show", id, "--prompt", "ignored"],
+    ["list", "--decision", "allow-once"],
+    ["run", "hello", "--request", "ignored"],
+    ["run", "hello", "--prompt", "replacement"],
+    ["run", "--prompt", "hello", "replacement"],
+    ["help", "--answers", "{}"],
+  ]) assert.throws(() => parseHarnessArgs(args), args.join(" "));
+});
+
 test("CLI parses piped runs and rejects ambiguous or unsafe arguments", () => {
   assert.deepEqual(
     parseHarnessArgs([

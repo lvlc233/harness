@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
-import { validRequest } from "../src/domain/validation";
-import type { HarnessRun } from "../src/domain/harness";
+import { validRequest } from "../src/domain/protocol-validation";
+import { isReasoningEffort, type HarnessRun } from "../src/domain/harness";
+import { validTokenEstimate, validTokenUsage } from "../src/domain/run-usage";
 
 const object = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
@@ -16,6 +17,13 @@ function message(value: unknown) {
     object(value) &&
     member(value.role, ["system", "user", "assistant", "tool"]) &&
     (value.content === null || text(value.content)) &&
+    (value.origin === undefined || value.origin === "host") &&
+    (value.compactedContext === undefined || (value.role === "user" && value.origin === "host" &&
+      text(value.content) && value.content.trim().length > 0 && value.content.length <= 128000 &&
+      object(value.compactedContext) && Number.isSafeInteger(value.compactedContext.keepMessages) &&
+      (value.compactedContext.keepMessages as number) > 0)) &&
+    (value.usage === undefined || validTokenUsage(value.usage)) &&
+    (value.estimatedUsage === undefined || (value.role === "assistant" && value.usage === undefined && validTokenEstimate(value.estimatedUsage))) &&
     (value.role !== "tool" || id(value.tool_call_id)) &&
     (value.instructionId === undefined ||
       (value.role === "user" && id(value.instructionId))) &&
@@ -45,6 +53,12 @@ function event(value: unknown) {
     value.type === "activity" &&
     text(value.label) &&
     text(value.detail) &&
+    (value.callId === undefined || id(value.callId)) &&
+    (value.toolName === undefined || id(value.toolName)) &&
+    (value.durationMs === undefined || number(value.durationMs)) &&
+    (value.spanId === undefined || id(value.spanId)) &&
+    (value.parentSpanId === undefined || id(value.parentSpanId)) &&
+    (value.errorCode === undefined || id(value.errorCode)) &&
     member(value.status, ["running", "done", "error"])
   );
 }
@@ -52,6 +66,17 @@ export function validRunRecord(value: unknown): value is HarnessRun {
   return (
     object(value) &&
     text(value.id) &&
+    (value.mode === undefined || member(value.mode, ["execute", "plan"])) &&
+    (value.title === undefined || (text(value.title) && value.title.trim().length > 0 && value.title.length <= 200)) &&
+    (value.schemaVersion === undefined || value.schemaVersion === 1) &&
+    (value.forkMessageIndex === undefined || (Number.isSafeInteger(value.forkMessageIndex) && (value.forkMessageIndex as number) >= 0 && text(value.resumedFrom))) &&
+    (value.metadata === undefined || (object(value.metadata) &&
+      (value.metadata.executionPolicy === undefined || (object(value.metadata.executionPolicy) &&
+        member(value.metadata.executionPolicy.mode, ["execute", "plan"]) && value.metadata.executionPolicy.osSandbox === false &&
+        object(value.metadata.executionPolicy.toolPolicy) && Object.values(value.metadata.executionPolicy.toolPolicy).every(policy => member(policy, ["ask", "deny"])) &&
+        (value.metadata.executionPolicy.profile === undefined || id(value.metadata.executionPolicy.profile)))) &&
+      [value.metadata.harnessVersion, value.metadata.provider, value.metadata.nodeVersion, value.metadata.platform].every(id) &&
+      (value.metadata.gitHead === undefined || (text(value.metadata.gitHead) && /^[a-f\d]{40,64}$/.test(value.metadata.gitHead))))) &&
     /^[a-f\d-]{36}$/.test(value.id) &&
     id(value.workspaceId) &&
     id(value.boxId) &&
@@ -70,6 +95,21 @@ export function validRunRecord(value: unknown): value is HarnessRun {
       "interrupted",
     ]) &&
     number(value.createdAt) &&
+    (value.outputSchema === undefined || (object(value.outputSchema) &&
+      Buffer.byteLength(JSON.stringify(value.outputSchema)) <= 128 * 1024)) &&
+    (value.reasoningEffort === undefined || isReasoningEffort(value.reasoningEffort)) &&
+    (value.delegatedFrom === undefined || id(value.delegatedFrom)) &&
+    (value.delegationBudget === undefined || (id(value.delegatedFrom) && object(value.delegationBudget) &&
+      (value.delegationBudget.maxTokens === undefined || (Number.isSafeInteger(value.delegationBudget.maxTokens) && (value.delegationBudget.maxTokens as number) > 0)) &&
+      (value.delegationBudget.maxCostUsd === undefined || (number(value.delegationBudget.maxCostUsd) && (value.delegationBudget.maxCostUsd as number) > 0)))) &&
+    (value.goal === undefined || (object(value.goal) && id(value.goal.id) &&
+      (value.goal.automatic === undefined || value.goal.automatic === true) &&
+      (value.goal.maxTokens === undefined || (Number.isSafeInteger(value.goal.maxTokens) && (value.goal.maxTokens as number) > 0)) &&
+      (value.goal.maxCostUsd === undefined || (number(value.goal.maxCostUsd) && (value.goal.maxCostUsd as number) > 0)) &&
+      Number.isSafeInteger(value.goal.round) && (value.goal.round as number) > 0 &&
+      Number.isSafeInteger(value.goal.revision) && (value.goal.revision as number) > 0)) &&
+    (value.compactOnly === undefined || value.compactOnly === true) &&
+    (value.importedFrom === undefined || id(value.importedFrom)) &&
     number(value.updatedAt) &&
     Array.isArray(value.events) &&
     value.events.every(
@@ -93,7 +133,7 @@ export function validRunRecord(value: unknown): value is HarnessRun {
             text(instruction.text) &&
             instruction.text.length <= 32000 &&
             number(instruction.queuedAt) &&
-            member(instruction.status, ["queued", "delivered", "rejected"]),
+            member(instruction.status, ["queued", "delivered", "rejected", "withdrawn"]),
         ))) &&
     (value.resumedFrom === undefined ||
       (text(value.resumedFrom) && /^[a-f\d-]{36}$/.test(value.resumedFrom)))
