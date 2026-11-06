@@ -1,0 +1,12 @@
+﻿import { chromium } from "file:///G:/work/support/npm-cache/_npx/31e32ef8478fbf80/node_modules/playwright-core/index.mjs";
+const b = await chromium.launch({ executablePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", headless: true });
+const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
+const errs = [];
+p.on("pageerror", e => errs.push(e.message));
+await p.goto("http://127.0.0.1:57411/", { waitUntil: "networkidle" });
+await p.waitForTimeout(1200);
+const first = await p.locator(".run").nth(1).click().catch(() => null);
+await p.waitForTimeout(1500);
+console.log(errs.length ? errs.join("\n") : "no page errors");
+console.log(await p.evaluate(() => JSON.stringify({ title: document.querySelector("#run-title")?.textContent, chip: document.querySelector("#run-mode")?.textContent })));
+await b.close();

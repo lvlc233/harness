@@ -1,0 +1,18 @@
+﻿import { chromium } from "file:///G:/work/support/npm-cache/_npx/31e32ef8478fbf80/node_modules/playwright-core/index.mjs";
+const b = await chromium.launch({ executablePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", headless: true });
+const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
+const errs = [];
+p.on("pageerror", e => errs.push(e.message));
+await p.goto("http://127.0.0.1:57411/", { waitUntil: "networkidle" });
+await p.waitForTimeout(1000);
+const before = await p.locator(".run").count();
+await p.locator("#run-filter").fill("again");
+await p.waitForTimeout(300);
+const after = await p.locator(".run").count();
+await p.locator("#run-filter").fill("");
+await p.waitForTimeout(300);
+const restored = await p.locator(".run").count();
+console.log(errs.length ? errs.join("\n") : "no page errors");
+console.log(JSON.stringify({ before, after, restored }));
+await p.screenshot({ path: "G:/work/harness/tmp/ui-baseline/filter.png" });
+await b.close();
