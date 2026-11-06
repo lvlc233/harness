@@ -583,6 +583,7 @@ export async function serveNative(selection: ConfigSelection = {}): Promise<numb
     console.log(
       `Native Harness: http://127.0.0.1:${address.port}/\nProject: ${config.cwd}\nModel: ${config.model}`,
     );
+    console.error("No OS sandbox (无沙箱). Approved terminal commands run with the host user's permissions.");
     let closing = false;
     const stop = () => {
       if (closing) return;
