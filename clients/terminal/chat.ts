@@ -12,15 +12,22 @@ export async function terminalChat(options: { url: string; workspace?: string; p
   let previous = options.resume;
   let nextModel: string | undefined;
   let current: string | undefined, active: AbortController | undefined;
-  let closed = false;
+  const session = new AbortController();
   const api = async (path: string, body?: unknown) => {
     const response = await fetch(options.url + "/api/harness/" + path, { method: body === undefined ? "GET" : "POST",
       headers: body === undefined ? {} : { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error((await response.text()).slice(0, 1000));
     return response.json();
   };
-  rl.on("close", () => { closed = true; active?.abort(); if (current) void api(`runs/${current}/cancel`, {}).catch(() => {}); });
-  rl.on("SIGINT", () => { if (active) { active.abort(); if (current) void api(`runs/${current}/cancel`, {}).catch(() => {}); } else rl.close(); });
+  rl.on("close", () => { session.abort(); active?.abort(); });
+  rl.on("SIGINT", () => {
+    if (!active || active.signal.aborted) {
+      rl.close();
+      return;
+    }
+    active.abort();
+    console.error("Cancelling the current turn. Press Ctrl-C again to exit.");
+  });
   const answer = async (request: RequestCard, signal: AbortSignal) => {
     console.log(terminalText(`\n${request.title}\n${request.description ?? ""}`));
     let response: unknown;
@@ -41,6 +48,7 @@ export async function terminalChat(options: { url: string; workspace?: string; p
       }
       response = { answers };
     }
+    signal.throwIfAborted();
     await api(`runs/${current}/respond`, { requestId: request.id, response });
   };
   console.log("Harness terminal chat. /model <id> selects the next model. /stats shows usage. /compact summarizes context. /undo and /redo restore files. /exit closes.");
@@ -50,8 +58,11 @@ export async function terminalChat(options: { url: string; workspace?: string; p
       const saved = await api(`runs/${previous}`);
       workspaceId = saved.workspaceId;
     }
-    while (!closed) {
-      const prompt = await rl.question("\n> ");
+    while (!session.signal.aborted) {
+      const prompt = await rl.question("\n> ", { signal: session.signal }).catch(error => {
+        if (session.signal.aborted) return "/exit";
+        throw error;
+      });
       const command = prompt.trim();
       if (command === "/exit") break;
       if (!command) continue;
@@ -116,7 +127,7 @@ export async function terminalChat(options: { url: string; workspace?: string; p
           previous ? await api(`runs/${previous}/resume`, { prompt, model: nextModel }) : await api("runs", { workspaceId, boxId, prompt, permission: options.permission });
         current = created.id;
         if (!compact) { previous = current; nextModel = undefined; }
-        if (active.signal.aborted) { await api(`runs/${current}/cancel`, {}); continue; }
+        active.signal.throwIfAborted();
         const handled = new Set<string>();
         await readRunEvents(options.url + `/api/harness/runs/${current}/events`, active.signal, row => {
           if (row.event.type === "text") process.stdout.write(terminalText(row.event.text));
