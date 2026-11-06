@@ -14,7 +14,7 @@ import { resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { HarnessRuns } from "../scripts/harness-runs";
 import { HarnessProjects } from "../scripts/harness-projects";
-import type { HostEvent } from "../src/domain/types";
+import type { HostEvent } from "../src/domain/protocol";
 import type { HarnessRun } from "../src/domain/harness";
 import { runTerminal } from "../runtime/terminal.mjs";
 

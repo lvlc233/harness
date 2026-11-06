@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { NativeRuntime } from "../scripts/kernel/runtime";
-import type { HostEvent } from "../src/domain/types";
+import type { HostEvent } from "../src/domain/protocol";
 
 test("native loop returns tool results to model and never executes a denied call", async () => {
   const events: HostEvent[] = [];

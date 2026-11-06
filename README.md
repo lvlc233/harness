@@ -36,10 +36,10 @@ npm run harness -- list --workspace my-project
 
 `scripts/kernel/` 是模型与工具循环；`scripts/` 包含运行服务、项目管理和 CLI；`runtime/` 是终端执行层；`src/domain/` 是当前协议类型与纯逻辑；`tests/` 验证内核与服务。`clients/` 放客户端，不能成为核心运行能力的归属。
 
-[全量需求](docs/requirements.md)、[原始承诺与预设](docs/commitments.md)、[仓库关系和迁移限制](docs/repository-boundary.md) 保留范围与判断依据。
+[全量需求](docs/requirements.md) 是范围依据；[仓库关系和迁移限制](docs/repository-boundary.md) 说明归属边界。
 
 ## 当前限制
 
-已有真实内核和 HTTP/CLI 执行链，完整清单尚未实现。clients/web/public 是对话式界面骨架，尚未接运行协议；接法与边界见 docs/web.md。领域类型仍有作品集迁移带入的冗余，boxId/workspaceId 暂为兼容协议。没有 OS 沙箱，不把宿主终端当成隔离环境。
+已有真实内核、HTTP/CLI 执行链和可用的 Web 工作台：页面直接读运行协议，真实模型下跑通新建 → 审批 → 续接 → 导出，接法与边界见 [Web 工作台](docs/web.md)。运行记录仍保留 boxId/workspaceId 兼容字段，尚未完成命名迁移。没有 OS 沙箱，不把宿主终端当成隔离环境。
 
-逐项范围和证据缺口记录在 [验收工作表](docs/acceptance.md)。目前仍缺完整多协议模型适配、持久后台作业、子代理调度、目标续跑、文件检查点回滚、费用预算、发布更新和完整客户端；当前测试通过不代表这些能力已交付。
+仍缺全屏 TUI、发布与自更新、多平台消息网关，以及清单中其余没有证据的能力。有证据的条目记录在 [验收证据](docs/acceptance.md)；完整范围见 [全量需求](docs/requirements.md)。当前测试通过不代表未列出的能力已交付。

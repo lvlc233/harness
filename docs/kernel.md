@@ -66,9 +66,9 @@ YAML 可配置 model、baseUrl 和 profiles 映射。HARNESS_PROFILE 选择命�
 
 Messages 适配将工具调用和结果映射为原生内容块，保留工具 schema 与调用 ID。流式工具调用在完整结束后交给内核。模型报告的缓存读写 token 纳入输入总数。协议测试覆盖本地 HTTP 上的调用往返、断流与取消。当前适配处理文本与客户端工具，跨协议续接时历史工具参数必须能解析为 JSON 对象。参见 [Messages 流式协议](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
-已通过 OpenCode Go 的 MiniMax M3 在本机运行 `read_file`，返回 `GO_MESSAGES_OK harness`，并保存工具结果与模型用量。运行 ID 为 `ff38c82a-4226-4ae2-bebe-c3f5be16a076`。Go 模型与路由见 [OpenCode Go 文档](https://opencode.ai/v2/docs/console/go/)。
+已通过 OpenCode Go 的 MiniMax M3 在本机运行 `read_file`，返回 `GO_MESSAGES_OK harness`，并保存工具结果与模型用量。Go 模型与路由见 [OpenCode Go 文档](https://opencode.ai/v2/docs/console/go/)。
 
-使用 `modelProtocol: responses` 或 `HARNESS_MODEL_PROTOCOL=responses`，并显式指定模型。默认使用 OpenCode Go Responses，复用该服务的现有凭据。自定义地址通过 `HARNESS_BASE_URL` 和 `HARNESS_API_KEY` 配置。适配发送本地保存的消息和调用结果，设置 `store: false`，从完成事件提取工具调用和 usage。当前转译保留文本和函数调用，不保留供应商推理项。已通过 OpenCode Go 的 Grok 4.7 在本机运行 `read_file` 并获得 `GO_KERNEL_OK harness`，运行 ID 为 `8eca0c8a-e3e1-442f-a240-8d6d54fe2284`。
+使用 `modelProtocol: responses` 或 `HARNESS_MODEL_PROTOCOL=responses`，并显式指定模型。默认使用 OpenCode Go Responses，复用该服务的现有凭据。自定义地址通过 `HARNESS_BASE_URL` 和 `HARNESS_API_KEY` 配置。适配发送本地保存的消息和调用结果，设置 `store: false`，从完成事件提取工具调用和 usage。当前转译保留文本和函数调用，不保留供应商推理项。已通过 OpenCode Go 的 Grok 4.7 在本机运行 `read_file` 并获得 `GO_KERNEL_OK harness`。
 
 对支持严格结构化输出的端点，可在 YAML 中设置 `nativeOutputSchema: true`。有 schema 的运行会通过 Chat Completions 的 `response_format` 或 Responses 的 `text.format` 发送 `json_schema`，最终回复仍经本地校验。供应商拒绝 schema 时运行失败。兼容端点默认采用提示词加本地校验。压缩请求不发送回复 schema。
 
