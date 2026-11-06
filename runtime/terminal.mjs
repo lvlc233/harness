@@ -59,18 +59,24 @@ export function runTerminal(command, { cwd, signal, timeout = 60000, onOutput })
       stopped = false,
       stopReason = "",
       settled = false;
+    let treeCleanup;
     const kill = (reason) => {
-      if (!stopReason) stopReason = reason;
+      if (stopped) return;
+      stopReason = reason;
       stopped = true;
-      if (!child.pid || child.exitCode !== null) return;
-      if (process.platform === "win32")
-        execFile(
-          "taskkill",
-          ["/PID", String(child.pid), "/T", "/F"],
-          { windowsHide: true },
-          () => {},
-        );
-      else {
+      if (!child.pid) return;
+      if (process.platform === "win32") {
+        if (child.exitCode !== null) return;
+        treeCleanup = new Promise((done) => {
+          execFile(
+            "taskkill",
+            ["/PID", String(child.pid), "/T", "/F"],
+            { windowsHide: true },
+            done,
+          );
+        });
+      } else {
+        // Descendants can still hold the pipes open after the shell exits.
         try {
           process.kill(-child.pid, "SIGKILL");
         } catch {}
@@ -98,11 +104,12 @@ export function runTerminal(command, { cwd, signal, timeout = 60000, onOutput })
     child.stderr.on("data", (bytes) => append(stderrDecoder.write(bytes)));
     child.stdout.on("end", () => append(stdoutDecoder.end()));
     child.stderr.on("end", () => append(stderrDecoder.end()));
-    const finish = (error, code) => {
+    const finish = async (error, code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
+      await treeCleanup;
       if (error || stopped)
         reject(
           new Error(
