@@ -40,6 +40,6 @@ npm run harness -- list --workspace my-project
 
 ## 当前限制
 
-已有真实内核和 HTTP/CLI 执行链，完整清单尚未实现。原生服务已有 clients/web/public 独立 Web 工作台；clients/web/reference 仍为未适配的旧组件候选。Web 能力与验收边界见 docs/web.md。领域类型仍有作品集迁移带入的冗余，boxId/workspaceId 暂为兼容协议。没有 OS 沙箱，不把宿主终端当成隔离环境。
+已有真实内核和 HTTP/CLI 执行链，完整清单尚未实现。clients/web/public 是对话式界面骨架，尚未接运行协议；接法与边界见 docs/web.md。领域类型仍有作品集迁移带入的冗余，boxId/workspaceId 暂为兼容协议。没有 OS 沙箱，不把宿主终端当成隔离环境。
 
 逐项范围和证据缺口记录在 [验收工作表](docs/acceptance.md)。目前仍缺完整多协议模型适配、持久后台作业、子代理调度、目标续跑、文件检查点回滚、费用预算、发布更新和完整客户端；当前测试通过不代表这些能力已交付。
