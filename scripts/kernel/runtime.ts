@@ -28,6 +28,8 @@ export type KernelTool = {
   execute(input: Record<string, unknown>, signal: AbortSignal): Promise<string>;
 };
 
+export class ToolPermissionError extends Error {}
+
 function failedActionKey(name: string, input: Record<string, unknown>) {
   if ((name === "terminal" || name === "start_job") && typeof input.command === "string")
     return "terminal:" + createHash("sha256").update(input.command.trim()).digest("hex");
@@ -689,6 +691,7 @@ export class NativeRuntime {
                 errorCode = "tool_timeout";
                 throw new Error("Tool execution deadline exceeded; inspect any completed side effects before retrying");
               }
+              if (error instanceof ToolPermissionError) errorCode = "permission_denied";
               throw error;
             }
           } catch (error) {

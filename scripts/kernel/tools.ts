@@ -2,7 +2,7 @@ import { realpath, stat, open, mkdir } from "node:fs/promises";
 import { resolve, relative, isAbsolute, sep, dirname } from "node:path";
 import { HarnessProjects } from "../harness-projects";
 import { runTerminal } from "../../runtime/terminal.mjs";
-import type { KernelTool } from "./runtime";
+import { ToolPermissionError, type KernelTool } from "./runtime";
 import { withFileLock } from "./file-locks";
 import { atomicFileWrite } from "../atomic-file";
 import { createHash } from "node:crypto";
@@ -33,18 +33,27 @@ export function workspaceTools(
   const observations = new Map<string, string>();
   const fingerprint = (text: string) =>
     createHash("sha256").update(text).digest("hex");
+  const assertInside = (root: string, target: string) => {
+    const rel = relative(root, target);
+    if (isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep))
+      throw new ToolPermissionError("Workspace boundary denied: Path outside project");
+  };
   const inside = async (path: string, creating = false) => {
     const root = await realpath(cwd),
       target = resolve(root, path);
-    const full = creating
-      ? resolve(
-          await realpath(dirname(target)),
-          target.slice(dirname(target).length + 1),
-        )
-      : await realpath(target);
-    const rel = relative(root, full);
-    if (isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep))
-      throw new Error("Path outside project");
+    let full: string;
+    try {
+      full = creating
+        ? resolve(
+            await realpath(dirname(target)),
+            target.slice(dirname(target).length + 1),
+          )
+        : await realpath(target);
+    } catch (error) {
+      if (creating && (error as NodeJS.ErrnoException).code === "ENOENT") assertInside(root, target);
+      throw error;
+    }
+    assertInside(root, full);
     for (const path of [...protectedPaths, resolve(cwd, ".git")]) {
       let canonical: string;
       try {
@@ -59,7 +68,7 @@ export function workspaceTools(
         within !== ".." &&
         !within.startsWith(".." + sep)
       )
-        throw new Error("Path is reserved for kernel or version-control state");
+        throw new ToolPermissionError("Path is reserved for kernel or version-control state");
     }
     return full;
   };
