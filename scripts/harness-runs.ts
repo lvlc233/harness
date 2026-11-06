@@ -102,8 +102,9 @@ export class HarnessRuns {
     return [...this.runs.values()]
       .filter((r) => !workspaceId || r.workspaceId === workspaceId)
       .sort((a, b) => b.createdAt - a.createdAt)
-      .map(({ prompt: _prompt, transcript: _transcript, events, ...run }) => ({
+      .map(({ prompt, transcript: _transcript, events, ...run }) => ({
         ...run,
+        prompt: prompt.slice(0, 200),
         eventCount: events.length,
         pending: this.requests(run.id),
       }));
