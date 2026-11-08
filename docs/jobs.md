@@ -1,6 +1,6 @@
 # 终端作业
 
-runtime/terminal-jobs.ts 提供单运行所有的终端作业登记基础。start 保存命令意图后调用真实终端执行，get/list 查询状态，wait 等待结果，cancel/close 传递取消并等待清理。并发上限为四个，每条命令最长五分钟，沿用终端环境清理和输出上限。
+终端作业按运行登记。start 保存命令意图后调用真实终端执行，get/list 查询状态，wait 等待结果，cancel/close 传递取消并等待清理。并发上限为四个，每条命令最长五分钟，沿用终端环境清理和输出上限。
 
 基础 YAML 或 profile 可配置 jobLimits：maxConcurrent 默认4（1–32），maxJobs 默认200（1–1000），timeoutMs 默认300000（1000–300000）。总量包含已完成作业，达到后拒绝新启动，不自动删除历史结果。diagnose 展示生效值。
 

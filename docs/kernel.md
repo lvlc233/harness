@@ -6,7 +6,7 @@
 
 `npm start` 启动 `scripts/serve-native.ts`。模型调用、工具循环、参数校验、审批等待与工具执行均由 `scripts/kernel/` 实现。本仓库不调用 DSH SDK 或可执行文件，也不提供旧 DSH 兼容启动入口。
 
-`local-server.ts` 从本项目已有 HTTP 传输按文件搬运后裁剪而来；保留本机 Host/Origin 检查和生产静态资源服务，删除旧 DSH 执行路由。运行管理只依赖 `runtime-contract.ts`。
+HTTP 传输保留本机 Host/Origin 检查和生产静态资源服务；运行管理只依赖运行契约。
 
 ## 模型与工具
 
@@ -66,9 +66,9 @@ YAML 可配置 model、baseUrl 和 profiles 映射。HARNESS_PROFILE 选择命�
 
 Messages 适配将工具调用和结果映射为原生内容块，保留工具 schema 与调用 ID。流式工具调用在完整结束后交给内核。模型报告的缓存读写 token 纳入输入总数。协议测试覆盖本地 HTTP 上的调用往返、断流与取消。当前适配处理文本与客户端工具，跨协议续接时历史工具参数必须能解析为 JSON 对象。参见 [Messages 流式协议](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
-已通过 OpenCode Go 的 MiniMax M3 在本机运行 `read_file`，返回 `GO_MESSAGES_OK harness`，并保存工具结果与模型用量。Go 模型与路由见 [OpenCode Go 文档](https://opencode.ai/v2/docs/console/go/)。
+Go 模型与路由见 [OpenCode Go 文档](https://opencode.ai/v2/docs/console/go/)。
 
-使用 `modelProtocol: responses` 或 `HARNESS_MODEL_PROTOCOL=responses`，并显式指定模型。默认使用 OpenCode Go Responses，复用该服务的现有凭据。自定义地址通过 `HARNESS_BASE_URL` 和 `HARNESS_API_KEY` 配置。适配发送本地保存的消息和调用结果，设置 `store: false`，从完成事件提取工具调用和 usage。当前转译保留文本和函数调用，不保留供应商推理项。已通过 OpenCode Go 的 Grok 4.7 在本机运行 `read_file` 并获得 `GO_KERNEL_OK harness`。
+使用 `modelProtocol: responses` 或 `HARNESS_MODEL_PROTOCOL=responses`，并显式指定模型。默认使用 OpenCode Go Responses，复用该服务的现有凭据。自定义地址通过 `HARNESS_BASE_URL` 和 `HARNESS_API_KEY` 配置。适配发送本地保存的消息和调用结果，设置 `store: false`，从完成事件提取工具调用和 usage。当前转译保留文本和函数调用，不保留供应商推理项。
 
 对支持严格结构化输出的端点，可在 YAML 中设置 `nativeOutputSchema: true`。有 schema 的运行会通过 Chat Completions 的 `response_format` 或 Responses 的 `text.format` 发送 `json_schema`，最终回复仍经本地校验。供应商拒绝 schema 时运行失败。兼容端点默认采用提示词加本地校验。压缩请求不发送回复 schema。
 
@@ -94,7 +94,7 @@ Chat Completions 和 Responses 可通过 YAML 的 `reasoningEffort` 或环境变
 
 终端 `/compact` 和 `harness compact <run-id>` 对已结束的记录发起一次摘要运行。通过 `compactKeepTurns` 或 `HARNESS_COMPACT_KEEP_TURNS` 设置保留轮数，默认 2，范围 1 至 32。需要有更早的用户轮次且没有待续接的补充指令。原运行保留，摘要运行也保存完整 transcript 并附上摘要。续接时，模型读取摘要、保留的完整轮次和当前系统规则。自动压缩另外保留当前轮次。压缩前后尺寸和 token 粗估写入 `Compaction context size` 活动。
 
-模型请求在收到成功响应前遇到连接错误、HTTP 429 或 5xx 时，可按 `HARNESS_MODEL_RETRIES` 重试。退避采用带抖动的指数延迟，有效的 `Retry-After` 优先，最多等待 30 秒。普通模型步骤在运行活动里记录下一次尝试的序号、等待时间及原因。取消会中断等待，已开始读取的响应流不会自动重试。
+模型请求在收到成功响应前遇到连接错误、HTTP 429 或 5xx 时，可按 `HARNESS_MODEL_RETRIES` 重试。退避采用带抖动的指数延迟，有效的 `Retry-After` 优先，最多等待 30 秒。普通模型步骤在运行活动里记录下一次尝试的序号、等待时间及原因。取消会中断等待，已开始读取的响应流不会自动重试；工具执行不会被这个请求重试器重新调用。受控 HTTP 错误进入用户可见错误，服务响应正文不写入错误记录。
 
 `maxConcurrentModelRequests` 或 `HARNESS_MODEL_CONCURRENCY` 控制每个服务的模型请求并发，默认 3，范围 1 至 32。普通模型步骤、摘要和子代理请求共用 FIFO 队列。取消排队不会发出网络请求；占用的槽在请求及重试处理结束后释放。
 
@@ -102,19 +102,17 @@ Chat Completions 和 Responses 可通过 YAML 的 `reasoningEffort` 或环境变
 
 工作目录优先读取 HARNESS_WORKSPACE，未配置时兼容 NONLINEAR_WORKSPACE，再回退到 Harness 仓库目录。
 
-OpenCode 适配按工作区和讨论标识生成稳定的 x-opencode-session，并声明自身 user-agent。依据：https://opencode.ai/v2/docs/console/go/#where-can-i-use-it 。该服务真实返回过缺失会话头的 HTTP 400，不把它混同于余额或授权失败。
+OpenCode 适配发送稳定的会话头；缺失时该服务返回 HTTP 400，不混同于余额或授权失败。依据：https://opencode.ai/v2/docs/console/go/#where-can-i-use-it 。
 
-本机配置位于被忽略的 .local/harness.config.yml，可用 HARNESS_CONFIG 指定其他文件。skillRoots 配置技能源；instructionFiles 配置显式指令文件；resourceRoots 配置只读外部知识目录。当前本机配置连接用户指定的 skill-hub/data/learnning、learning 与 my-create-skill.md，不复制资料库。配置路径属于本机设置，不提交个人路径副本。
+本机配置位于被忽略的 .local/harness.config.yml，可用 HARNESS_CONFIG 指定其他文件。skillRoots 配置技能源；instructionFiles 配置显式指令文件；resourceRoots 配置只读外部知识目录。配置路径属于本机设置，不提交个人路径副本。
 
 技能只先披露名称与触发描述，通过 read_skill 按需读取正文和包内引用；解析错误进入诊断。引用用真实路径限制在包内。配置的外部知识由独立只读工具访问；项目文件写工具仍限制在项目内。
 
-## 仍需补足
+## 用量与预算
 
 HARNESS_MAX_TOTAL_TOKENS 可限制一次新运行中普通模型步骤与自动压缩的累计 reported totalTokens。达到上限后停止，后续工具不执行。配置上限而服务未返回有效 usage 时明确失败。压缩用量记录为 Compaction token usage 活动。该机制在响应后检查，无法撤回当前请求已经消耗的 token；不含历史运行或货币成本，尚不能作为账户费用硬限额。
 
-Chat Completions 请求携带 stream_options.include_usage，读取 JSON 响应或流末尾独立 usage 帧中的 prompt_tokens、completion_tokens、total_tokens。有效非负整数记录为 assistant 消息的 usage，并发布 Model token usage 活动事件；原始记录、续接和导出保留该字段，发回模型时排除。缺失或非法值不伪造为零。尚未记录缓存细分和费用，也未实现货币成本预算。
-
-当前尚无 OS 沙箱、完整多 provider 协议、持久后台作业、子代理调度、目标续跑、检查点文件回滚、成本预算和发布更新体系。不能以此文档或当前测试覆盖代替这些清单条目的完成。
+Chat Completions 请求携带 stream_options.include_usage，读取 JSON 响应或流末尾独立 usage 帧中的 prompt_tokens、completion_tokens、total_tokens。有效非负整数记录为 assistant 消息的 usage，并发布 Model token usage 活动事件；原始记录、续接和导出保留该字段，发回模型时排除。缺失或非法值不伪造为零。
 
 ## 上下文压缩与扩展
 
@@ -128,22 +126,19 @@ HARNESS_CAPTURE_MODEL_INPUT=1 可选保存每次普通模型步骤的压缩后�
 
 HARNESS_MAX_CONTEXT_CHARS 限制估算字符预算（不是精确 token 计数）。接近预算时，单独向模型请求较早内容的事实摘要，保留系统指令和最近完整调用组；摘要只进入当前模型上下文，不覆盖原始 transcript。摘要失败或保留内容仍超预算时明确停止，不默默丢弃最近工具结果。
 
-mcpServers 支持 stdio、Streamable HTTP 和旧版 SSE。stdio 配置绝对 command、args 和可选 envVars。远程配置使用 `transport: http|sse`、`url` 和可选 `bearerEnv`。远程连接要求 HTTPS，回环地址允许 HTTP。请求拒绝重定向。凭据从指定环境变量读取。工具发现和调用复用 SDK，映射后的工具均要求单次批准，输入由内核校验。服务器可配置 `resources: true` 和 `prompts: true`，启用相应内容的分页列出和读取。返回的文本作为工具数据，二进制块仅标记省略。OAuth 和资源模板仍待接入。
+mcpServers 支持 stdio、Streamable HTTP 和旧版 SSE。stdio 配置绝对 command、args 和可选 envVars。远程配置使用 `transport: http|sse`、`url` 和可选 `bearerEnv`。远程连接要求 HTTPS，回环地址允许 HTTP。请求拒绝重定向。凭据从指定环境变量读取。工具发现和调用复用 SDK，映射后的工具均要求单次批准，输入由内核校验。服务器可配置 `resources: true` 和 `prompts: true`，启用相应内容的分页列出和读取。返回的文本作为工具数据，二进制块仅标记省略。OAuth 和资源模板未接入。
 
 ask_user 是内核内置工具：生成真实 input request，等待用户逐字段回答，回答交回模型作为工具结果。缺失回答与迟到响应不能伪造为用户确认。
 
 同一存储目录由 proper-lockfile 单实例持有。项目文件写操作通过进程内路径锁串行检查 expected 版本；不把这一机制表述为针对外部进程的文件系统事务。内核存储、锁和本机配置被文件工具隔离，terminal/MCP 的显式授权仍属于宿主权限执行。
+
+运行调度通过 HARNESS_CONCURRENCY、HARNESS_QUEUE_LIMIT、HARNESS_RUN_TIMEOUT_MS 配置并发、排队容量和时限。文件修改细节见 [files.md](files.md)，运行中补充指令见 [steering.md](steering.md)。
 
 ## 复用来源
 
 - 本项目原 HTTP 传输与项目读搜/Git 逻辑：按文件搬运和直接复用，来源注释保留。
 - Ajv：MIT，JSON Schema 校验；yaml：ISC，解析技能和本机配置；proper-lockfile：MIT，持久目录所有权。
 - @modelcontextprotocol/sdk：MIT，使用依赖中的官方实现，不复制协议实现；适配依据官方 TypeScript SDK 的 client/stdio 与 Client 类型声明。
-
-模型请求在尚未收到有效响应时，可按 HARNESS_MODEL_RETRIES 有界重试网络失败与 HTTP 429/502/503/504，遵守有上限的 Retry-After 并允许取消；已经开始读取的流不自动重试，工具执行不会被这个请求重试器重新调用。受控 HTTP 错误进入用户可见错误，服务任意响应正文不写入错误记录。
-
-
-运行调度通过 HARNESS_CONCURRENCY、HARNESS_QUEUE_LIMIT、HARNESS_RUN_TIMEOUT_MS 配置并发、排队容量和时限。文件修改细节见 [files.md](files.md)，运行中补充指令见 [steering.md](steering.md)。
 
 ## 持久目标
 

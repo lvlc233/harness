@@ -52,6 +52,4 @@ npm run harness -- list --workspace my-project
 
 ## 当前限制
 
-已有真实内核、HTTP/CLI 执行链和可用的 Web 工作台：页面直接读运行协议，真实模型下跑通新建 → 审批 → 续接 → 导出，接法与边界见 [Web 工作台](docs/web.md)。运行记录仍保留 boxId/workspaceId 兼容字段，尚未完成命名迁移。没有 OS 沙箱，不把宿主终端当成隔离环境。
-
-仍缺全屏 TUI、发布与自更新、多平台消息网关，以及清单中其余没有证据的能力。有证据的条目记录在 [验收证据](docs/acceptance.md)；完整范围见 [全量需求](docs/requirements.md)。当前测试通过不代表未列出的能力已交付。
+能力边界以 [验收证据](docs/acceptance.md) 为准；测试通过不代表未列出的能力已交付。没有 OS 沙箱，不把宿主终端当成隔离环境。

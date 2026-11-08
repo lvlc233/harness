@@ -2,15 +2,11 @@
 
 先在 Harness 仓库根目录执行 npm start，另一个终端使用 npm run harness -- <command>。
 
-chat [--workspace id] [--permission ask|workspace|full] 是 clients/terminal 下的文本客户端，需真实 TTY；逐轮通过 resume 接续，展示流式文本并收集审批/问题回答。/exit 退出，Ctrl-C 取消当前运行。客户端无本地调度事实。已抽样验证下述真实交互，不宣称全屏 TUI、快捷键体系或所有取消竞态均已验收。
+chat [--workspace id] [--permission ask|workspace|full] 是 clients/terminal 下的文本客户端，需真实 TTY；逐轮通过 resume 接续，展示流式文本并收集审批/问题回答。/exit 退出，Ctrl-C 取消当前运行。客户端无本地调度事实。不宣称全屏 TUI、快捷键体系或所有取消竞态均已验收。
 
 真实 TTY 中无参数启动默认进入 chat；无 TTY 时继续输出帮助。chat --resume <运行ID> 可在下一条输入时从指定历史记录续接，沿用源记录的项目与权限，不通过 --workspace/--permission 改写历史绑定。源记录必须处于终态；活动运行需先 cancel 后再继续。
 
 chat 与 CLI text 事件输出会去除 ANSI/OSC 及终端控制字符，保留普通换行和 tab，避免模型或工具内容控制终端。JSON/NDJSON、输出文件和 transcript 保留原文；显示过滤不改变历史事实。
-
-2026-11-05 已在 Windows 真 TTY 与配置中的 deepseek-v4.1-flash 跑通两轮：普通流式回复，续接后 ask_user 展示必填字段、回答交回模型、最终回复与 /exit。隔离项目中的两个运行均 completed，第二个 resumedFrom 指向首轮，输入请求为 resolved 且无 pending。此证据尚不覆盖审批、中断、窄终端和全屏 TUI。
-
-后续真实 TTY 验证：terminal 的 echo 测试命令展示原始参数，输入 allow-once 后 transcript 保存实际输出；等待 ask_user 时 Ctrl-C，运行 stopped，请求 expired，随后继续一轮模型回复成功。记录在同一次隔离验证的 terminal-approval-smoke 项目中。客户端补了必填/选项本地检查，以及创建期间取消后的补发取消；不据此宣称跨平台终端体验全部通过。
 
 也可用 `npm run harness -- serve` 启动同一原生服务；配置、存储锁、监听地址与信号关闭流程与 npm start 共用实现，不启动第二套内核。
 
