@@ -42,7 +42,6 @@ export type RuntimeOptions = {
   selectModel?: (value: unknown, resolveAlias: boolean) => string;
   compactOnly?: true;
   executionPolicy?: ExecutionPolicy;
-  staticDirectory?: string;
   protectedPaths?: string[];
 };
 export type RuntimeFactory = (

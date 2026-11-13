@@ -137,7 +137,6 @@ export async function createHarnessServer(
   const shares = new Map<string, { expiresAt: number; record: ReturnType<typeof shareRecord> }>();
   const server = createLocalServer({
     ...options,
-    directory: options.staticDirectory,
     discovery: {
       provider: "harness",
       mode: "agent",
