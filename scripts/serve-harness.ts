@@ -40,6 +40,7 @@ export async function createHarnessServer(
   options: RuntimeOptions,
   storage: string,
   factory?: RuntimeFactory,
+  staticDirectory?: string,
 ) {
   const projects = new HarnessProjects(
     resolve(storage, "projects.json"),
@@ -137,10 +138,12 @@ export async function createHarnessServer(
   const shares = new Map<string, { expiresAt: number; record: ReturnType<typeof shareRecord> }>();
   const server = createLocalServer({
     ...options,
+    ...(staticDirectory ? { directory: staticDirectory } : {}),
     discovery: {
       provider: "harness",
       mode: "agent",
       basePath: "/api/harness",
+      models: options.models ?? [options.model],
       capabilities: { approvals: true, files: true, runs: true },
     },
     extension: async (req, res, url) => {
@@ -253,6 +256,7 @@ export async function createHarnessServer(
             schemaVersion: 1,
             provider: options.provider,
             model: options.model,
+            models: options.models ?? [options.model],
             mode: options.executionPolicy?.mode ?? "execute",
             startedAt,
             ...runs.status(),
@@ -262,6 +266,11 @@ export async function createHarnessServer(
               files: true,
               runs: true,
               steering: options.supportsSteering === true,
+              reasoningEffort: options.supportsReasoningEffort === true,
+              compaction: options.supportsCompaction === true,
+              goalTokenBudget: options.supportsGoalTokenBudget === true,
+              goalCostBudget: options.supportsGoalCostBudget === true,
+              delegation: options.supportsDelegation === true,
               osSandbox: false,
             },
           });
@@ -312,6 +321,7 @@ export async function createHarnessServer(
             prompt: input.prompt,
             permission: input.permission,
             mode: input.mode,
+            model: typeof input.model === "string" && input.model.trim() ? input.model : undefined,
             outputSchema: input.outputSchema,
             reasoningEffort: input.reasoningEffort,
             cwd: await projects.root(input.workspaceId),

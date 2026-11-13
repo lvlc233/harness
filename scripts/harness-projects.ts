@@ -77,7 +77,7 @@ export class HarnessProjects {
         .slice(0, 300)
         .map((e) => ({
           name: e.name,
-          path: relative(target.root, resolve(target.full, e.name)),
+          path: relative(target.root, resolve(target.full, e.name)).replace(/\\/g, "/"),
           directory: e.isDirectory(),
           link: e.isSymbolicLink(),
         })),
@@ -136,7 +136,7 @@ export class HarnessProjects {
       .filter((r) => r.type === "match")
       .slice(0, 200)
       .map((r) => ({
-        path: r.data.path.text,
+        path: String(r.data.path.text).replace(/\\/g, "/").replace(/^\.\//, ""),
         line: r.data.line_number,
         text: String(r.data.lines.text).trimEnd().slice(0, 300),
       }));

@@ -365,12 +365,14 @@ export async function createNativeServer(config: NativeConfig) {
   let releasing: Promise<void> | undefined;
   const releaseOnce = () => (releasing ??= release());
   try {
+    const webDirectory = fileURLToPath(new URL("../clients/web/dist/", import.meta.url));
     const service = await createHarnessServer(
       {
         cwd: config.cwd,
         env: {},
         provider: config.modelProtocol ?? "chat-completions",
         model: config.model,
+        models: Array.from(new Set([config.model, ...Object.values(config.modelAliases ?? {})])),
         delegationModel: config.delegationModel,
         selectModel: (value, resolveAlias) => {
           if (typeof value !== "string" || !value.length || value.length > 256 || /[\s\x00-\x1f\x7f]/.test(value))
@@ -554,6 +556,7 @@ export async function createNativeServer(config: NativeConfig) {
           },
         };
       },
+      webDirectory,
     );
     let closing: Promise<void> | undefined;
     const close = () =>

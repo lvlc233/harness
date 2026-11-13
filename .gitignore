@@ -6,3 +6,6 @@ dist/
 .oil-ui/
 /output/
 /tmp/
+clients/web/test-results/
+clients/web/playwright-report/
+clients/web/tmp/
