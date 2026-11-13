@@ -2,17 +2,6 @@
 
 独立 Agent Harness。核心循环、上下文、模型适配、工具、权限、运行管理与持久记录由本仓库负责。CLI、TUI、Web UI 和 App 都是它的客户端。
 
-## 产品主路径
-
-交付的不是功能清单，是几条能独立走通的用户路径；[全量需求](docs/requirements.md) 只判边界和查漏，不当待办队列。
-
-1. **本机一轮**：`harness run` 起一轮，模型读文件、改文件、跑命令；需要审批时停住等人，允许后继续，拒绝作为工具错误回给模型；结果落盘。
-2. **中断与续接**：运行中 `cancel` 或 Ctrl-C 停止；重启后 `resume` 回到原记录继续，`fork` 按消息位置分叉，两者都不重放历史副作用。
-3. **多项目回查**：`bind` 绑定目录，`list` 列运行，`search`、`tree`、`usage`、`output` 回查记录与花费。
-4. **归档往返**：`export` 带出一条运行，`import` 带回；`diagnose` 在服务未启动时检查配置。
-
-一条路径算完成，要有真实运行留档（输出、截图或记录）；类型检查与测试通过只是准入。四条同时成立才算产品完整，一条走通不算。
-
 ## 运行
 
 本地源码安装可执行 `npm install -g .`，随后使用 `harness help`、`harness serve`。命令包装与 npm 脚本调用同一 CLI；需要 Node.js 和运行时 TypeScript 加载器依赖，不是独立二进制。仓库尚未发布到 npm。
@@ -47,8 +36,8 @@ npm run harness -- list --workspace my-project
 
 `scripts/kernel/` 是模型与工具循环；`scripts/` 包含运行服务、项目管理和 CLI；`runtime/` 是终端执行层；`src/domain/` 是当前协议类型与纯逻辑；`tests/` 验证内核与服务。`clients/` 放客户端，不能成为核心运行能力的归属。
 
-[全量需求](docs/requirements.md) 是范围依据；[仓库关系和迁移限制](docs/repository-boundary.md) 说明归属边界。
+[仓库关系和迁移限制](docs/repository-boundary.md) 说明归属边界。
 
 ## 当前限制
 
-能力边界以 [验收证据](docs/acceptance.md) 为准；测试通过不代表未列出的能力已交付。没有 OS 沙箱，不把宿主终端当成隔离环境。
+没有 OS 沙箱，不把宿主终端当成隔离环境。
