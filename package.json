@@ -4,19 +4,13 @@
   "private": true,
   "type": "module",
   "bin": { "harness": "bin/harness.mjs" },
-  "workspaces": ["clients/web"],
   "engines": { "node": ">=22" },
-  "files": ["bin", "scripts", "runtime", "src/domain", "clients/terminal", "clients/web/dist", "docs", "README.md", "harness.config.example.yml"],
+  "files": ["bin", "scripts", "runtime", "src/domain", "clients/terminal", "docs", "README.md", "harness.config.example.yml"],
   "scripts": {
     "harness": "tsx scripts/harness-cli.ts",
-    "prepack": "npm run web:build",
-    "prestart": "npm run web:build",
     "start": "tsx scripts/serve-native.ts",
-    "check": "tsc --noEmit && npm run check -w @harness/web",
-    "test": "tsx --test tests/*.test.ts",
-    "web:dev": "npm run dev -w @harness/web",
-    "web:build": "npm run build -w @harness/web",
-    "web:e2e": "npm run web:build && npm run e2e -w @harness/web"
+    "check": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

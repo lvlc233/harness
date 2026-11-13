@@ -10,8 +10,6 @@ export type RuntimeOptions = {
   cwd: string;
   provider: string;
   model: string;
-  /** Selectable model IDs or aliases exposed to clients. */
-  models?: string[];
   env: NodeJS.ProcessEnv;
   executable?: string;
   args?: string[];
