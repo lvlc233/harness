@@ -10,7 +10,10 @@
     "harness": "tsx scripts/harness-cli.ts",
     "start": "tsx scripts/serve-native.ts",
     "check": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "tsx --test tests/*.test.ts",
+    "web:dev": "npm --prefix clients/web run dev",
+    "web:check": "npm --prefix clients/web run check",
+    "web:build": "npm --prefix clients/web run build"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

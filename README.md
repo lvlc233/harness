@@ -2,6 +2,19 @@
 
 独立 Agent Harness。核心循环、上下文、模型适配、工具、权限、运行管理与持久记录由本仓库负责。CLI 与 TUI 接运行协议。
 
+## Web 工作台
+
+`clients/web` 是独立设计的 Web 前端，不引用内核、运行管理或服务协议。它用本地演示运行时覆盖完整工作台交互：会话、流式输出、工具调用、审批与选择、计划模式、子智能体、文件与 diff、终端、上下文、用量、MCP/技能/钩子、设置与命令面板。演示数据与运行状态保存在浏览器本地。
+
+```powershell
+npm --prefix clients/web install
+npm run web:dev      # http://127.0.0.1:5178
+npm run web:check
+npm run web:build
+```
+
+它目前不是运行协议客户端；接入真实运行需要另写适配层。
+
 ## 运行
 
 本地源码安装可执行 `npm install -g .`，随后使用 `harness help`、`harness serve`。命令包装与 npm 脚本调用同一 CLI；需要 Node.js 和运行时 TypeScript 加载器依赖，不是独立二进制。仓库尚未发布到 npm。
