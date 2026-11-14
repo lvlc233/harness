@@ -20,6 +20,7 @@ export function PlanCard({ plan, live = false }: { plan: Plan; live?: boolean })
         </span>
         <span className="plan-count mono">
           {done}/{plan.steps.length}
+          {plan.stopped && <span className="chip plan-stopped">已停止</span>}
         </span>
         <ChevronRight size={13} className={open ? 'tool-chev open' : 'tool-chev'} />
       </button>
@@ -44,7 +45,7 @@ export function PlanCard({ plan, live = false }: { plan: Plan; live?: boolean })
       )}
       <div className="plan-progress" aria-hidden="true">
         <i style={{ width: `${percent}%` }} />
-        {active > 0 && <span className="plan-active-hint">自动推进</span>}
+        {active > 0 && !plan.stopped && <span className="plan-active-hint">自动推进</span>}
       </div>
     </section>
   )

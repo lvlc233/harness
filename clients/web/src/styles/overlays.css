@@ -231,7 +231,7 @@
   grid-template-columns: 212px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   width: min(1000px, 100%);
-  height: min(760px, 94dvh);
+  height: min(800px, 94dvh);
   border: 1px solid var(--line-strong);
   border-radius: 14px;
   background: var(--bg-panel);

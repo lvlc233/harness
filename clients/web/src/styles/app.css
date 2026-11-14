@@ -1,5 +1,25 @@
 /* ================================================================ app shell */
 
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 900;
+  padding: 7px 11px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: var(--text-xs);
+  transform: translateY(-160%);
+  transition: transform var(--dur) var(--ease);
+}
+
+.skip-link:focus {
+  transform: translateY(0);
+  outline: 1px solid var(--accent);
+}
+
 .app-shell {
   position: relative;
   display: grid;
@@ -130,7 +150,7 @@
 
 .rail-item .rail-tip {
   position: absolute;
-  left: calc(100% + 12px);
+  left: calc(100% + 18px);
   top: 50%;
   z-index: 90;
   transform: translate(-4px, -50%);
@@ -1217,11 +1237,16 @@ button.status-seg:hover {
   font-weight: 500;
 }
 
+.notif-item[data-unread='true'] {
+  background: var(--accent-soft);
+}
+
 .notif-title .unread {
-  width: 4px;
-  height: 4px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(224, 175, 104, 0.16);
   flex: none;
 }
 
@@ -1284,11 +1309,14 @@ button.status-seg:hover {
     box-shadow: var(--shadow-lg);
   }
 
-  .sidebar-close {
+  .sidebar-close,
+  .sidebar-close.icon-btn.sm {
     position: absolute;
-    top: 8px;
-    right: 8px;
+    top: 6px;
+    right: 6px;
     display: grid;
+    width: 36px;
+    height: 36px;
   }
 
   .sidebar-top .project-switch {

@@ -34,6 +34,8 @@ type Scenario = 'feature' | 'fix' | 'research' | 'summary' | 'structure'
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+class DemoCancelled extends Error {}
+
 function pickScenario(prompt: string): Scenario {
   if (/修复|修一下|修掉|修好|bug|失败|重连|报错|崩溃|异常|出错|不工作|error/i.test(prompt)) return 'fix'
   if (/项目(的)?结构|目录结构|前端入口|入口文件|从哪(里|儿)开始|怎么启动|如何运行|架构|project structure|codebase/i.test(prompt)) return 'structure'
@@ -128,7 +130,17 @@ function sourceList(): Source[] {
   ]
 }
 
+function stabilizeStreamingMarkdown(text: string) {
+  const marks = [...text.matchAll(/\*\*/g)]
+  if (marks.length % 2 === 1) {
+    const last = marks[marks.length - 1]
+    return text.slice(0, last.index) + text.slice((last.index ?? 0) + 2)
+  }
+  return text
+}
+
 async function streamAssistant(port: SimPort, sessionId: string, text: string, model?: string, citations?: Source[]) {
+  if (port.isCancelled(sessionId)) throw new DemoCancelled()
   const id = uid('msg')
   port.appendItem(sessionId, {
     kind: 'assistant',
@@ -141,9 +153,9 @@ async function streamAssistant(port: SimPort, sessionId: string, text: string, m
   })
   let buffer = ''
   for (const chunk of chunksOf(text)) {
-    if (port.isCancelled(sessionId)) return id
+    if (port.isCancelled(sessionId)) throw new DemoCancelled()
     buffer += chunk
-    const snapshot = buffer
+    const snapshot = stabilizeStreamingMarkdown(buffer)
     port.updateItem(sessionId, id, (item) =>
       item.kind === 'assistant' ? { ...item, text: snapshot } : item,
     )
@@ -173,6 +185,7 @@ async function runTool(
     progress?: number
   },
 ) {
+  if (port.isCancelled(sessionId)) throw new DemoCancelled()
   const id = uid('tool')
   const itemId = uid('msg')
   const activityId = uid('ev')
@@ -205,7 +218,7 @@ async function runTool(
   const slices = 6
   for (let index = 1; index <= slices; index += 1) {
     await wait(duration / slices)
-    if (port.isCancelled(sessionId)) return tool
+    if (port.isCancelled(sessionId)) throw new DemoCancelled()
     if (options.kind === 'subagent') {
       port.updateItem(sessionId, itemId, (item) =>
         item.kind === 'tool' && item.tool.id === tool.id
@@ -602,16 +615,20 @@ export function startDemoRun(port: SimPort, sessionId: string, prompt: string, p
       setStep(port, sessionId, 0, 'active')
     }
 
-    if (scenario === 'feature') {
-      await runFeature(port, sessionId, prompt, session, startedAt)
-    } else if (scenario === 'fix') {
-      await runFix(port, sessionId, prompt, session, startedAt)
-    } else if (scenario === 'research') {
-      await runResearch(port, sessionId, prompt, session, startedAt)
-    } else if (scenario === 'structure') {
-      await runStructure(port, sessionId, prompt, session, startedAt)
-    } else {
-      await runSummary(port, sessionId, prompt, session, startedAt)
+    try {
+      if (scenario === 'feature') {
+        await runFeature(port, sessionId, prompt, session, startedAt)
+      } else if (scenario === 'fix') {
+        await runFix(port, sessionId, prompt, session, startedAt)
+      } else if (scenario === 'research') {
+        await runResearch(port, sessionId, prompt, session, startedAt)
+      } else if (scenario === 'structure') {
+        await runStructure(port, sessionId, prompt, session, startedAt)
+      } else {
+        await runSummary(port, sessionId, prompt, session, startedAt)
+      }
+    } catch (error) {
+      if (!(error instanceof DemoCancelled)) throw error
     }
   })()
 }

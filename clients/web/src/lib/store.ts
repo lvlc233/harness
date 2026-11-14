@@ -135,6 +135,7 @@ interface UIState {
   setSettingsTab: (tab: SettingsTab) => void
   setNotificationsOpen: (open: boolean) => void
   markAllRead: () => void
+  markNotificationRead: (id: string) => void
   setComposerDraft: (value: string) => void
   addAttachment: (attachment: Attachment) => void
   removeAttachment: (id: string) => void
@@ -708,6 +709,12 @@ export const useUIStore = create<UIState>()((set, get) => {
       set((state) => ({
         notifications: state.notifications.map((notification) => ({ ...notification, read: true })),
       })),
+    markNotificationRead: (id) =>
+      set((state) => ({
+        notifications: state.notifications.map((notification) =>
+          notification.id === id ? { ...notification, read: true } : notification,
+        ),
+      })),
     setComposerDraft: (value) => set({ composerDraft: value }),
     addAttachment: (attachment) =>
       set((state) => ({ composerAttachments: [...state.composerAttachments, attachment] })),
@@ -856,7 +863,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       const id = sessionId ?? state.activeSessionId
       const control = runControls.get(id)
       if (control) control.cancelled = true
-      runControls.delete(id)
+      else runControls.set(id, { cancelled: true })
       const now = Date.now()
       set((current) => ({
         sessions: current.sessions.map((session) => {
@@ -866,13 +873,33 @@ export const useUIStore = create<UIState>()((set, get) => {
             status: 'idle',
             runStartedAt: undefined,
             lastEvent: '已停止',
+            plan: session.plan
+              ? {
+                  ...session.plan,
+                  stopped: true,
+                  steps: session.plan.steps.map((step) =>
+                    step.status === 'active' ? { ...step, status: 'pending' as const } : step,
+                  ),
+                }
+              : undefined,
             messages: [
               ...session.messages.map((item) =>
                 item.kind === 'assistant' && item.streaming
                   ? { ...item, streaming: false }
                   : item.kind === 'tool' && item.tool.status === 'running'
                     ? { ...item, tool: { ...item.tool, status: 'error' as const, meta: '已停止' } }
-                    : item,
+                    : item.kind === 'plan'
+                      ? {
+                          ...item,
+                          plan: {
+                            ...item.plan,
+                            stopped: true,
+                            steps: item.plan.steps.map((step) =>
+                              step.status === 'active' ? { ...step, status: 'pending' as const } : step,
+                            ),
+                          },
+                        }
+                      : item,
               ),
               {
                 kind: 'notice',

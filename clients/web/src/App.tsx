@@ -142,10 +142,13 @@ export function App() {
 
   return (
     <div className="app-shell" data-sidebar={sidebarOpen}>
+      <a className="skip-link" href="#main-content">
+        跳到主内容
+      </a>
       <Rail />
       <Sidebar />
       {sidebarOpen && <div className="sidebar-scrim" onClick={() => useUIStore.getState().setSidebarOpen(false)} />}
-      <div className="main">
+      <div className="main" id="main-content" tabIndex={-1}>
         <TopBar />
         <div className="main-body">
           <div className="workspace">

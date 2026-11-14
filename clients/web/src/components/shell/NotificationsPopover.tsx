@@ -15,6 +15,7 @@ export function NotificationsPopover() {
   const setOpen = useUIStore((state) => state.setNotificationsOpen)
   const notifications = useUIStore((state) => state.notifications)
   const markAllRead = useUIStore((state) => state.markAllRead)
+  const markNotificationRead = useUIStore((state) => state.markNotificationRead)
   const setActiveSession = useUIStore((state) => state.setActiveSession)
   const unread = notifications.filter((item) => !item.read).length
   const ref = useRef<HTMLDivElement>(null)
@@ -76,8 +77,10 @@ export function NotificationsPopover() {
                 <button
                   type="button"
                   className="notif-item"
+                  data-unread={!item.read}
                   key={item.id}
                   onClick={() => {
+                    markNotificationRead(item.id)
                     if (item.sessionId) setActiveSession(item.sessionId)
                     setOpen(false)
                   }}

@@ -987,8 +987,8 @@ function ShortcutsSection() {
               <div className="shortcut-row" key={label}>
                 <span>{label}</span>
                 <span className="shortcut-keys">
-                  {keys.split(' ').map((key) => (
-                    <span className="kbd" key={key}>{key}</span>
+                  {keys.split(' ').map((key, index) => (
+                    <span className="kbd" key={`${key}-${index}`}>{key}</span>
                   ))}
                 </span>
               </div>

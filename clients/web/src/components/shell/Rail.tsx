@@ -1,6 +1,5 @@
 import {
   BarChart3,
-  Bell,
   Blocks,
   Command,
   FolderTree,
@@ -25,11 +24,8 @@ const navItems: Array<{ id: ViewId; label: string; icon: typeof MessageSquare }>
 export function Rail() {
   const view = useUIStore((state) => state.view)
   const setView = useUIStore((state) => state.setView)
-  const unread = useUIStore((state) => state.notifications.filter((item) => !item.read).length)
   const setPaletteOpen = useUIStore((state) => state.setPaletteOpen)
   const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
-  const setNotificationsOpen = useUIStore((state) => state.setNotificationsOpen)
-  const notificationsOpen = useUIStore((state) => state.notificationsOpen)
 
   return (
     <nav className="rail" aria-label="主导航">
@@ -73,17 +69,6 @@ export function Rail() {
           <span className="rail-tip">
             命令面板 <span className="mono">{modKey('K')}</span>
           </span>
-        </button>
-        <button
-          type="button"
-          className="rail-item"
-          data-active={notificationsOpen}
-          onClick={() => setNotificationsOpen(!notificationsOpen)}
-          aria-label="通知"
-        >
-          <Bell size={17} strokeWidth={1.7} />
-          {unread > 0 && <span className="rail-badge">{unread}</span>}
-          <span className="rail-tip">通知</span>
         </button>
         <div className="rail-divider" />
         <button

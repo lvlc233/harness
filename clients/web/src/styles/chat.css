@@ -931,6 +931,16 @@
   font-size: 9px;
 }
 
+.plan-stopped {
+  height: 16px;
+  margin-left: 5px;
+  padding: 0 5px;
+  color: var(--warning);
+  border-color: rgba(224, 175, 104, 0.28);
+  background: var(--warning-soft);
+  font-size: 8px;
+}
+
 .plan-steps {
   margin: 0;
   padding: 1px 11px 9px;
@@ -2448,8 +2458,8 @@
   }
 
   .topbar .icon-btn {
-    width: 34px;
-    height: 34px;
+    width: 36px;
+    height: 36px;
   }
 
   .composer-dock {
@@ -2576,9 +2586,35 @@
     font-size: 9px;
   }
 
+  .composer-hints-left span:nth-child(1),
   .composer-hints-left span:nth-child(2),
   .composer-hints-right .mono {
     display: none;
+  }
+
+  .composer-tool {
+    width: 40px;
+    height: 40px;
+  }
+
+  .composer-toggle {
+    height: 36px;
+  }
+
+  .composer-run .composer-pill {
+    min-height: 34px;
+  }
+
+  .send-btn {
+    width: 38px;
+    height: 38px;
+  }
+
+  .hint-jump {
+    height: 28px;
+    padding: 0 7px;
+    border: 1px solid var(--line-soft);
+    border-radius: 6px;
   }
 
   .suggestion-grid {

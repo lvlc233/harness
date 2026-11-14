@@ -105,6 +105,7 @@ export interface PlanStep {
 export interface Plan {
   id: string
   title: string
+  stopped?: boolean
   steps: PlanStep[]
 }
 
