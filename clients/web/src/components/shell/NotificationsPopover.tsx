@@ -45,7 +45,7 @@ export function NotificationsPopover() {
         aria-label={`通知${unread > 0 ? `，${unread} 条未读` : ''}`}
       >
         <Bell size={16} />
-        {unread > 0 && <span className="notif-dot" />}
+        {unread > 0 && <span className="notif-count">{unread > 9 ? '9+' : unread}</span>}
       </button>
       {open && (
         <div className="notif-pop">

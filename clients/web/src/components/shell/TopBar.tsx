@@ -131,7 +131,7 @@ export function TopBar() {
             </button>
           )}
           {view === 'chat' && statusChip && (
-            <span className="chip" data-tone={statusChip.tone} style={{ height: 20 }}>
+            <span className="chip status-chip" data-tone={statusChip.tone} style={{ height: 20 }}>
               <span className={session.status === 'running' ? 'dot pulse' : 'dot'} />
               {statusChip.label}
             </span>
@@ -150,8 +150,14 @@ export function TopBar() {
       </div>
 
       <div className="topbar-right">
-        <button type="button" className="tasks-pill" onClick={() => setView('tasks')}>
+        <button
+          type="button"
+          className="tasks-pill"
+          onClick={() => setView('tasks')}
+          aria-label={runningJobs > 0 ? `${runningJobs} 个后台任务运行中` : '任务'}
+        >
           {runningJobs > 0 ? <Loader2 size={11} className="spin" style={{ color: 'var(--info)' }} /> : null}
+          {runningJobs > 0 && <b className="tasks-pill-count">{runningJobs} 运行</b>}
           <span>{runningJobs > 0 ? `${runningJobs} 个任务运行中` : '任务'}</span>
         </button>
         <NotificationsPopover />

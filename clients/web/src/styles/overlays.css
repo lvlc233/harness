@@ -1704,8 +1704,15 @@
     gap: 2px 3px;
   }
 
+  .settings-nav nav {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
   .settings-nav-item {
     width: auto;
+    flex: none;
     height: 27px;
     padding: 0 7px;
     font-size: 10px;
@@ -1718,6 +1725,10 @@
 
   .settings-head {
     padding: 13px 14px 10px;
+  }
+
+  .settings-head .icon-btn {
+    display: none;
   }
 
   .settings-head h2 {

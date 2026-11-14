@@ -217,8 +217,13 @@
 }
 
 .sidebar-top {
+  position: relative;
   flex: none;
   padding: 13px 12px 8px;
+}
+
+.sidebar-close {
+  display: none;
 }
 
 .project-switch {
@@ -795,8 +800,33 @@
   color: var(--info);
 }
 
+.tasks-pill-count {
+  display: none;
+  color: var(--text-2);
+  font-size: 9px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
 .notif-anchor {
   position: relative;
+}
+
+.notif-count {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  line-height: 1;
 }
 
 .notif-dot {
@@ -1220,6 +1250,10 @@ button.status-seg:hover {
 /* -------------------------------------------------------------- responsive */
 
 @media (max-width: 1240px) {
+  .topbar {
+    z-index: 50;
+  }
+
   .inspector {
     position: absolute;
     top: 0;
@@ -1248,6 +1282,17 @@ button.status-seg:hover {
     z-index: 55;
     width: var(--sidebar-w);
     box-shadow: var(--shadow-lg);
+  }
+
+  .sidebar-close {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: grid;
+  }
+
+  .sidebar-top .project-switch {
+    padding-right: 36px;
   }
 
   .app-shell[data-sidebar='false'] .sidebar {
@@ -1318,8 +1363,13 @@ button.status-seg:hover {
 
   .topbar-sep,
   .tasks-pill span,
-  .topbar .share-btn {
+  .topbar .share-btn,
+  .topbar .status-chip {
     display: none;
+  }
+
+  .tasks-pill-count {
+    display: inline;
   }
 
   .statusbar {

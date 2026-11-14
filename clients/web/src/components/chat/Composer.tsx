@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  ArrowDown,
   ArrowUp,
   AtSign,
   Check,
@@ -48,7 +49,13 @@ const slashCommands = [
   { command: '/export', label: '导出会话', desc: '把当前会话导出为 Markdown' },
 ]
 
-export function Composer() {
+export function Composer({
+  showJump = false,
+  onJump,
+}: {
+  showJump?: boolean
+  onJump?: () => void
+} = {}) {
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const models = useUIStore((state) => state.models)
@@ -268,10 +275,13 @@ export function Composer() {
             className="composer-input"
             value={draft}
             rows={1}
+            readOnly={waiting}
             placeholder={
-              planMode
-                ? '描述目标，Harness 会先给出计划…'
-                : '给 Harness 下达任务…  / 查看命令   @ 引用文件'
+              waiting
+                ? '等待批准或选择后继续…'
+                : planMode
+                  ? '描述目标，Harness 会先给出计划…'
+                  : '给 Harness 下达任务…  / 查看命令   @ 引用文件'
             }
             onChange={(event) => {
               const value = event.target.value
@@ -281,6 +291,7 @@ export function Composer() {
             }}
             onKeyDown={onKeyDown}
             aria-label="消息输入"
+            aria-disabled={waiting}
           />
 
           {running && (
@@ -419,7 +430,14 @@ export function Composer() {
                   <span>{model ? model.name.replace('DeepSeek ', 'DS ') : '模型'}</span>
                   <ChevronDown size={10} />
                 </button>
-                <Menu open={menu === 'model'} onClose={() => setMenu(null)} align="right" up width={296}>
+                <Menu
+                  open={menu === 'model'}
+                  onClose={() => setMenu(null)}
+                  align="right"
+                  up
+                  width={296}
+                  className="model-menu"
+                >
                   <div className="menu-label">模型</div>
                   {models.map((entry) => (
                     <button
@@ -551,6 +569,11 @@ export function Composer() {
               </span>
               {contextPercent}% 上下文
             </span>
+            {showJump && onJump && (
+              <button type="button" className="hint-jump" onClick={onJump}>
+                <ArrowDown size={11} /> 回到最新
+              </button>
+            )}
           </div>
           <div className="composer-hints-right">
             {planMode && <span className="plan-hint">计划模式 · 批准后再执行</span>}

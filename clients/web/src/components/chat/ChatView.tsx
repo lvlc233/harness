@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown } from 'lucide-react'
+import { Info } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { clockTime } from '../../lib/format'
 import { MessageItem } from './MessageItem'
@@ -93,6 +93,10 @@ export function ChatView() {
 
   return (
     <div className="chat-view">
+      <div className="demo-banner" role="note">
+        <Info size={12} />
+        <span>演示运行时 · 回复、工具与审批结果为预置内容</span>
+      </div>
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         {session.messages.length === 0 ? (
           <EmptyState project={project} />
@@ -123,13 +127,7 @@ export function ChatView() {
         )}
       </div>
 
-      {showJump && (
-        <button type="button" className="jump-latest" onClick={() => scrollToBottom('smooth')}>
-          <ArrowDown size={12} /> 回到最新
-        </button>
-      )}
-
-      <Composer />
+      <Composer showJump={showJump} onJump={() => scrollToBottom('smooth')} />
     </div>
   )
 }

@@ -13,6 +13,7 @@ import {
   Plus,
   Search,
   Trash2,
+  X,
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { compactNumber, relativeTime } from '../../lib/format'
@@ -198,6 +199,14 @@ export function Sidebar() {
               </MenuItem>
             </Menu>
           </div>
+          <button
+            type="button"
+            className="sidebar-close icon-btn sm"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="关闭侧栏"
+          >
+            <X size={15} />
+          </button>
         </div>
 
         <button type="button" className="new-session" onClick={() => createSession()}>
