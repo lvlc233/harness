@@ -434,7 +434,7 @@ function ModelsSection() {
               <Switch
                 checked={model.enabled}
                 onChange={() => toggleModel(model.id)}
-                label={`启用 ${model.name}`}
+                label={`${model.enabled ? '停用' : '启用'} ${model.name}`}
               />
             </div>
           ))}
@@ -617,7 +617,7 @@ function McpSection() {
               <button type="button" className="chip mono" style={{ height: 19 }} onClick={() => pushToast('日志已打开', 'info')}>
                 日志
               </button>
-              <Switch checked={server.status !== 'disabled'} onChange={() => toggle(server.id)} label={`启用 ${server.name}`} />
+              <Switch checked={server.status !== 'disabled'} onChange={() => toggle(server.id)} label={`${server.status !== 'disabled' ? '停用' : '启用'} ${server.name}`} />
             </div>
           ))}
         </div>
@@ -647,7 +647,7 @@ function SkillsSection() {
                 </span>
               </div>
               <span className="chip mono" style={{ height: 18 }}>{skill.uses} 次</span>
-              <Switch checked={skill.enabled} onChange={() => toggle(skill.id)} label={`启用 ${skill.name}`} />
+              <Switch checked={skill.enabled} onChange={() => toggle(skill.id)} label={`${skill.enabled ? '停用' : '启用'} ${skill.name}`} />
             </div>
           ))}
         </div>
@@ -678,7 +678,7 @@ function HooksSection() {
                 <code>{hook.action}</code>
               </div>
               <span className="hook-last">最近 {hook.lastRun ?? '从未'}</span>
-              <Switch checked={hook.enabled} onChange={() => toggle(hook.id)} label={`启用 ${hook.name}`} />
+              <Switch checked={hook.enabled} onChange={() => toggle(hook.id)} label={`${hook.enabled ? '停用' : '启用'} ${hook.name}`} />
             </div>
           ))}
         </div>

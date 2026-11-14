@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { compactNumber, formatDuration, relativeTime, statusLabel } from '../../lib/format'
+import { Modal } from '../ui/Modal'
 
 type TaskTab = 'jobs' | 'agents' | 'automations'
 
@@ -34,7 +35,12 @@ export function TasksView() {
   const setActiveSession = useUIStore((state) => state.setActiveSession)
   const setView = useUIStore((state) => state.setView)
   const pushToast = useUIStore((state) => state.pushToast)
+  const addJob = useUIStore((state) => state.addJob)
   const [tab, setTab] = useState<TaskTab>('jobs')
+  const [newTaskOpen, setNewTaskOpen] = useState(false)
+  const [taskTitle, setTaskTitle] = useState('')
+  const [taskAgent, setTaskAgent] = useState('harness')
+  const [taskDetail, setTaskDetail] = useState('')
 
   const running = jobs.filter((job) => job.status === 'running').length
   const done = jobs.filter((job) => job.status === 'done').length
@@ -53,7 +59,7 @@ export function TasksView() {
           <button type="button" className="btn btn-sm" onClick={() => pushToast('已打开任务日志', 'info')}>
             <Activity size={12} /> 运行日志
           </button>
-          <button type="button" className="btn btn-sm btn-primary" onClick={() => pushToast('新建任务需要选择工作区与会话', 'info')}>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => setNewTaskOpen(true)}>
             <Plus size={12} /> 新建任务
           </button>
         </div>
@@ -70,8 +76,13 @@ export function TasksView() {
 
           <div className="tasks-toolbar">
             <div className="view-tabs">
-              <button type="button" data-active={tab === 'jobs'} onClick={() => setTab('jobs')}>
-                <ListChecks size={13} /> 后台任务 <span className="tab-count">{jobs.length}</span>
+              <button
+                type="button"
+                data-active={tab === 'jobs'}
+                onClick={() => setTab('jobs')}
+                title="全部任务：后台作业、子智能体与自动化记录的混合列表"
+              >
+                <ListChecks size={13} /> 全部任务 <span className="tab-count">{jobs.length}</span>
               </button>
               <button type="button" data-active={tab === 'agents'} onClick={() => setTab('agents')}>
                 <Bot size={13} /> 子智能体 <span className="tab-count">{subAgents.length}</span>
@@ -106,7 +117,18 @@ export function TasksView() {
                   <div className="job-main">
                     <div className="job-title-row">
                       <b>{job.title}</b>
-                      <span className="chip mono" data-tone={job.status === 'failed' ? 'danger' : job.status === 'running' ? 'info' : 'success'}>
+                      <span
+                        className="chip mono"
+                        data-tone={
+                          job.status === 'failed'
+                            ? 'danger'
+                            : job.status === 'running'
+                              ? 'info'
+                              : job.status === 'queued'
+                                ? 'warning'
+                                : 'success'
+                        }
+                      >
                         {statusLabel(job.status)}
                       </span>
                       <span className="job-agent mono">@{job.agent}</span>
@@ -248,6 +270,74 @@ export function TasksView() {
           )}
         </div>
       </div>
+
+      <Modal
+        open={newTaskOpen}
+        onClose={() => setNewTaskOpen(false)}
+        title="新建任务"
+        description="任务会加入当前工作区的本地演示队列；不会执行真实命令。"
+        width={470}
+      >
+        <div className="form-field">
+          <label htmlFor="task-title">任务名称</label>
+          <input
+            id="task-title"
+            value={taskTitle}
+            onChange={(event) => setTaskTitle(event.target.value)}
+            placeholder="例如：检查窄屏下的审批卡片"
+            autoFocus
+          />
+        </div>
+        <div className="form-field">
+          <label htmlFor="task-agent">执行者</label>
+          <input
+            id="task-agent"
+            className="mono"
+            value={taskAgent}
+            onChange={(event) => setTaskAgent(event.target.value)}
+            placeholder="harness"
+          />
+        </div>
+        <div className="form-field">
+          <label htmlFor="task-detail">任务说明</label>
+          <input
+            id="task-detail"
+            value={taskDetail}
+            onChange={(event) => setTaskDetail(event.target.value)}
+            placeholder="要检查什么、交付什么"
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && taskTitle.trim()) {
+                addJob({ title: taskTitle.trim(), agent: taskAgent.trim() || 'harness', detail: taskDetail.trim() || '等待 worker 接单' })
+                setNewTaskOpen(false)
+                setTaskTitle('')
+                setTaskDetail('')
+              }
+            }}
+          />
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={() => setNewTaskOpen(false)}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!taskTitle.trim()}
+            onClick={() => {
+              addJob({
+                title: taskTitle.trim(),
+                agent: taskAgent.trim() || 'harness',
+                detail: taskDetail.trim() || '等待 worker 接单',
+              })
+              setNewTaskOpen(false)
+              setTaskTitle('')
+              setTaskDetail('')
+            }}
+          >
+            加入队列
+          </button>
+        </div>
+      </Modal>
     </div>
   )
 }

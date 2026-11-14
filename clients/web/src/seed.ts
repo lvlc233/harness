@@ -1168,6 +1168,22 @@ export const modelSeed: ModelInfo[] = [
 ]
 
 export const usageSeed: UsageDay[] = [
+  { day: '10-15', input: 118000, output: 32000, cache: 46000, sessions: 7 },
+  { day: '10-16', input: 96000, output: 27000, cache: 38000, sessions: 5 },
+  { day: '10-17', input: 142000, output: 39000, cache: 58000, sessions: 8 },
+  { day: '10-18', input: 86000, output: 24000, cache: 33000, sessions: 4 },
+  { day: '10-19', input: 154000, output: 44000, cache: 64000, sessions: 9 },
+  { day: '10-20', input: 128000, output: 36000, cache: 52000, sessions: 7 },
+  { day: '10-21', input: 72000, output: 21000, cache: 28000, sessions: 4 },
+  { day: '10-22', input: 166000, output: 46000, cache: 70000, sessions: 10 },
+  { day: '10-23', input: 108000, output: 30000, cache: 44000, sessions: 6 },
+  { day: '10-24', input: 92000, output: 26000, cache: 36000, sessions: 5 },
+  { day: '10-25', input: 148000, output: 41000, cache: 61000, sessions: 8 },
+  { day: '10-26', input: 134000, output: 37000, cache: 55000, sessions: 7 },
+  { day: '10-27', input: 78000, output: 23000, cache: 31000, sessions: 4 },
+  { day: '10-28', input: 172000, output: 48000, cache: 73000, sessions: 10 },
+  { day: '10-29', input: 120000, output: 33000, cache: 49000, sessions: 6 },
+  { day: '10-30', input: 158000, output: 43000, cache: 66000, sessions: 9 },
   { day: '10-31', input: 88000, output: 24000, cache: 32000, sessions: 6 },
   { day: '11-01', input: 62000, output: 18000, cache: 28000, sessions: 4 },
   { day: '11-02', input: 124000, output: 36000, cache: 52000, sessions: 8 },

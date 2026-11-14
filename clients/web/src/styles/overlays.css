@@ -1644,17 +1644,21 @@
     height: 100dvh;
     border: 0;
     border-radius: 0;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
+    min-width: 0;
   }
 
   .settings-nav {
+    width: 100%;
+    min-width: 0;
     flex-direction: row;
-    align-items: center;
+    align-items: flex-start;
+    flex-wrap: wrap;
     padding: 8px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
-    overflow-x: auto;
+    overflow: visible;
   }
 
   .settings-brand,
@@ -1663,12 +1667,18 @@
   }
 
   .settings-nav nav {
+    width: 100%;
+    min-width: 0;
     flex-direction: row;
-    gap: 2px;
+    flex-wrap: wrap;
+    gap: 2px 3px;
   }
 
   .settings-nav-item {
     width: auto;
+    height: 27px;
+    padding: 0 7px;
+    font-size: 10px;
     white-space: nowrap;
   }
 

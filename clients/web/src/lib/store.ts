@@ -162,6 +162,7 @@ interface UIState {
   toggleSkill: (id: string) => void
   toggleHook: (id: string) => void
   toggleAutomation: (id: string) => void
+  addJob: (input: { title: string; agent: string; detail: string }) => void
   cancelJob: (id: string) => void
   compactContext: () => void
   revertChanges: () => void
@@ -631,7 +632,14 @@ export const useUIStore = create<UIState>()((set, get) => {
     setAccent: (accent) => set({ accent }),
     setDensity: (density) => set({ density }),
     toggleMotion: () => set((state) => ({ motion: !state.motion })),
-    setView: (view) => set({ view, paletteOpen: false, settingsOpen: false, notificationsOpen: false }),
+    setView: (view) =>
+      set((state) => ({
+        view,
+        paletteOpen: false,
+        settingsOpen: false,
+        notificationsOpen: false,
+        sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
+      })),
     setActiveProject: (projectId) => {
       set({ activeProjectId: projectId })
       const sessions = get().sessions.filter((session) => session.projectId === projectId)
@@ -1132,6 +1140,25 @@ export const useUIStore = create<UIState>()((set, get) => {
       }))
       const automation = get().automations.find((entry) => entry.id === id)
       if (automation) get().pushToast(`${automation.name} ${automation.enabled ? '已启用' : '已暂停'}`, 'info')
+    },
+    addJob: ({ title, agent, detail }) => {
+      const now = Date.now()
+      const job: Job = {
+        id: uid('job'),
+        title,
+        kind: 'background',
+        status: 'queued',
+        agent,
+        startedAt: now,
+        durationSec: 0,
+        tokens: 0,
+        progress: 0,
+        detail,
+        sessionId: get().activeSessionId,
+        startedLabel: '刚刚',
+      }
+      set((state) => ({ jobs: [job, ...state.jobs] }))
+      get().pushToast('任务已加入本地队列', 'success')
     },
     cancelJob: (id) => {
       set((state) => ({

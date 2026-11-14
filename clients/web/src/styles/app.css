@@ -1236,6 +1236,10 @@ button.status-seg:hover {
     z-index: 60;
   }
 
+  .rail-item .rail-tip {
+    display: none;
+  }
+
   .sidebar-scrim {
     display: block;
     position: fixed;

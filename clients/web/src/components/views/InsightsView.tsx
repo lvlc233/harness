@@ -77,6 +77,7 @@ export function InsightsView() {
 
   const activeDay = hover !== null ? data[hover] : null
   const activeX = hover !== null ? chart.x(hover) : 0
+  const labelEvery = data.length > 20 ? 3 : data.length > 10 ? 2 : 1
 
   const modelBreakdown = useMemo(() => {
     const weights = [
@@ -175,7 +176,7 @@ export function InsightsView() {
                 <path d={chart.line} fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeLinejoin="round" />
                 <path d={chart.outputLine} fill="none" stroke="var(--violet)" strokeWidth="1.2" strokeDasharray="3 4" opacity="0.8" />
                 {data.map((day, index) => {
-                  const showLabel = data.length <= 8 || index % 2 === 0 || index === data.length - 1
+                  const showLabel = data.length <= 8 || index % labelEvery === 0 || index === data.length - 1
                   return (
                     <g key={day.day}>
                       {showLabel && (

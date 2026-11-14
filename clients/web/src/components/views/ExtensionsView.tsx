@@ -178,7 +178,7 @@ export function ExtensionsView() {
                         onClick={() => toggle(hook.id)}
                         role="switch"
                         aria-checked={hook.enabled}
-                        aria-label={`启用 ${hook.name}`}
+                        aria-label={`${hook.enabled ? '停用' : '启用'} ${hook.name}`}
                       >
                         <span />
                       </button>
@@ -224,7 +224,7 @@ function McpCard({ server }: { server: McpServer }) {
           onClick={() => toggle(server.id)}
           role="switch"
           aria-checked={enabled}
-          aria-label={`启用 ${server.name}`}
+          aria-label={`${enabled ? '停用' : '启用'} ${server.name}`}
         >
           <span />
         </button>
