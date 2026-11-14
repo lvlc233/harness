@@ -411,7 +411,7 @@
   flex: none;
   width: 92px;
   color: var(--text-4);
-  font-size: 8.5px;
+  font-size: 9px;
 }
 
 .job-actions {
@@ -706,6 +706,68 @@
 .automation-add:hover {
   border-color: var(--accent-line);
   color: var(--accent);
+}
+
+.task-log {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 390px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.task-log-block {
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg-panel);
+}
+
+.task-log-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.task-log-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-log-agent {
+  flex: none;
+  color: var(--text-3);
+  font-size: 8.5px;
+}
+
+.task-log-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 6px;
+  padding-left: 3px;
+  color: var(--text-3);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.task-log-lines span::before {
+  content: '›';
+  margin-right: 5px;
+  color: var(--accent);
+}
+
+.task-log-lines .mono {
+  color: var(--text-4);
+  font-size: 8.5px;
 }
 
 /* ------------------------------------------------------------------ files */
@@ -1277,7 +1339,7 @@
 .chart-axis {
   fill: var(--text-4);
   font-family: var(--font-mono);
-  font-size: 7.5px;
+  font-size: 8px;
 }
 
 .chart-tooltip {

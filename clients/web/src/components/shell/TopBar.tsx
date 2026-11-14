@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { relativeTime } from '../../lib/format'
+import { modKey } from '../../lib/platform'
 import { Menu, MenuItem } from '../ui/Logo'
 import { NotificationsPopover } from './NotificationsPopover'
 
@@ -178,7 +179,7 @@ export function TopBar() {
             }}>
               会话设置
             </MenuItem>
-            <MenuItem icon={<Terminal size={14} />} hint="⌘`" onClick={() => {
+            <MenuItem icon={<Terminal size={14} />} hint={modKey('`')} onClick={() => {
               setTerminalOpen(!terminalOpen)
               setMoreOpen(false)
             }}>

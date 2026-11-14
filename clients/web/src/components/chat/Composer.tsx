@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { cn, compactNumber, flattenFiles } from '../../lib/format'
+import { modKey } from '../../lib/platform'
 import type { Attachment, Effort, Mention, PermissionMode } from '../../types'
 import { Menu, MenuItem } from '../ui/Logo'
 
@@ -553,7 +554,7 @@ export function Composer() {
           </div>
           <div className="composer-hints-right">
             {planMode && <span className="plan-hint">计划模式 · 批准后再执行</span>}
-            <span className="mono">⌘K</span>
+            <span className="mono">{modKey('K')}</span>
           </div>
         </div>
       </div>

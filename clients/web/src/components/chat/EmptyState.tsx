@@ -1,6 +1,7 @@
 import { LayoutTemplate, Plug, ScrollText, ShieldCheck } from 'lucide-react'
 import { suggestions } from '../../seed'
 import { useUIStore } from '../../lib/store'
+import { modKey } from '../../lib/platform'
 import type { Project } from '../../types'
 import { Logo } from '../ui/Logo'
 
@@ -74,10 +75,10 @@ export function EmptyState({ project }: { project: Project | undefined }) {
           <span className="kbd">@</span> 引用文件
         </span>
         <span>
-          <span className="kbd">⌘K</span> 命令面板
+          <span className="kbd">{modKey('K')}</span> 命令面板
         </span>
         <span>
-          <span className="kbd">⌘N</span> 新会话
+          <span className="kbd">{modKey('N')}</span> 新会话
         </span>
       </div>
     </div>

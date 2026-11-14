@@ -74,7 +74,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
 
       <footer className="approval-actions">
         <button type="button" className="btn btn-sm btn-danger" onClick={() => respond(approval.id, 'denied')}>
-          <X size={12} /> {isPlan ? '调整计划' : '拒绝'}
+          <X size={12} /> {isPlan ? '拒绝执行' : '拒绝'}
         </button>
         <div className="approval-spacer" />
         {!isPlan && (
@@ -90,7 +90,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
       <div className="approval-footnote">
         <ShieldCheck size={10} />
         {isPlan
-          ? '批准后 Harness 会开始执行计划；执行中仍可随时停止。'
+          ? '批准后 Harness 会开始执行计划；拒绝则不修改工作区，可改目标重发。'
           : '批准只作用于这次运行；审批记录会写入会话轨迹。'}
       </div>
     </section>

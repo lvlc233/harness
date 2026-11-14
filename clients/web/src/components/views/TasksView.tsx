@@ -7,6 +7,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock3,
+  Download,
   ListChecks,
   MoreHorizontal,
   Pause,
@@ -21,7 +22,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
-import { compactNumber, formatDuration, relativeTime, statusLabel } from '../../lib/format'
+import { compactNumber, downloadText, formatDuration, relativeTime, statusLabel } from '../../lib/format'
 import { Modal } from '../ui/Modal'
 
 type TaskTab = 'jobs' | 'agents' | 'automations'
@@ -41,6 +42,8 @@ export function TasksView() {
   const [taskTitle, setTaskTitle] = useState('')
   const [taskAgent, setTaskAgent] = useState('harness')
   const [taskDetail, setTaskDetail] = useState('')
+  const [logsOpen, setLogsOpen] = useState(false)
+  const [logJobId, setLogJobId] = useState<string | null>(null)
 
   const running = jobs.filter((job) => job.status === 'running').length
   const done = jobs.filter((job) => job.status === 'done').length
@@ -56,8 +59,47 @@ export function TasksView() {
           <span className="view-path">后台作业、子智能体与自动化</span>
         </div>
         <div className="view-actions">
-          <button type="button" className="btn btn-sm" onClick={() => pushToast('已打开任务日志', 'info')}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              setLogJobId(null)
+              setLogsOpen(true)
+            }}
+          >
             <Activity size={12} /> 运行日志
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="导出任务 CSV"
+            aria-label="导出任务 CSV"
+            onClick={() => {
+              const cell = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`
+              const rows = [
+                ['id', 'title', 'status', 'agent', 'kind', 'started', 'durationSec', 'tokens', 'progress', 'detail'].join(','),
+                ...jobs.map((job) =>
+                  [
+                    job.id,
+                    job.title,
+                    job.status,
+                    job.agent,
+                    job.kind,
+                    job.startedLabel,
+                    job.durationSec,
+                    job.tokens,
+                    job.progress,
+                    job.detail,
+                  ]
+                    .map(cell)
+                    .join(','),
+                ),
+              ]
+              downloadText('harness-tasks.csv', rows.join('\n'), 'text/csv;charset=utf-8')
+              pushToast('任务数据已导出为 CSV', 'success')
+            }}
+          >
+            <Download size={13} />
           </button>
           <button type="button" className="btn btn-sm btn-primary" onClick={() => setNewTaskOpen(true)}>
             <Plus size={12} /> 新建任务
@@ -168,7 +210,15 @@ export function TasksView() {
                         <ArrowUpRight size={12} />
                       </button>
                     )}
-                    <button type="button" className="icon-btn sm" onClick={() => pushToast('任务详情已打开', 'info')}>
+                    <button
+                      type="button"
+                      className="icon-btn sm"
+                      title="查看任务日志"
+                      onClick={() => {
+                        setLogJobId(job.id)
+                        setLogsOpen(true)
+                      }}
+                    >
                       <MoreHorizontal size={13} />
                     </button>
                   </div>
@@ -338,7 +388,87 @@ export function TasksView() {
           </button>
         </div>
       </Modal>
+
+      <TaskLogModal
+        open={logsOpen}
+        jobId={logJobId}
+        onClose={() => {
+          setLogsOpen(false)
+          setLogJobId(null)
+        }}
+      />
     </div>
+  )
+}
+
+function TaskLogModal({
+  open,
+  jobId,
+  onClose,
+}: {
+  open: boolean
+  jobId: string | null
+  onClose: () => void
+}) {
+  const jobs = useUIStore((state) => state.jobs)
+  const pushToast = useUIStore((state) => state.pushToast)
+  const selected = jobId ? jobs.filter((job) => job.id === jobId) : jobs
+  const title = jobId ? (selected[0]?.title ?? '任务日志') : '运行日志'
+  const text = selected
+    .map(
+      (job) =>
+        `[${job.startedLabel}] ${statusLabel(job.status)} · ${job.title} · @${job.agent}\n${job.detail}`,
+    )
+    .join('\n\n')
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={title}
+      description={jobId ? '该任务在本地的运行记录与状态变化。' : '当前工作区最近的任务事件（本地演示记录）。'}
+      width={600}
+    >
+      <div className="task-log">
+        {selected.length === 0 && <div className="inspector-empty">没有可显示的任务记录。</div>}
+        {selected.map((job) => (
+          <div className="task-log-block" key={job.id}>
+            <div className="task-log-head">
+              <span className="chip mono" data-tone={job.status === 'failed' ? 'danger' : job.status === 'running' ? 'info' : job.status === 'queued' ? 'warning' : 'success'}>
+                {statusLabel(job.status)}
+              </span>
+              <b className="task-log-title">{job.title}</b>
+              <span className="task-log-agent mono">@{job.agent}</span>
+            </div>
+            <div className="task-log-lines">
+              <span>{job.startedLabel} · {statusLabel(job.status)}</span>
+              <span>{job.detail}</span>
+              <span className="mono">
+                {job.durationSec}s · {compactNumber(job.tokens)} tokens · {job.kind}
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="modal-actions">
+        <button
+          type="button"
+          className="btn"
+          disabled={selected.length === 0}
+          onClick={() => {
+            navigator.clipboard
+              .writeText(text)
+              .then(() => pushToast('日志已复制', 'success'))
+              .catch(() => pushToast('无法访问剪贴板', 'warning'))
+          }}
+        >
+          复制日志
+        </button>
+        <button type="button" className="btn btn-primary" onClick={onClose}>
+          关闭
+        </button>
+      </div>
+    </Modal>
   )
 }
 

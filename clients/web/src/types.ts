@@ -1,3 +1,12 @@
+export interface Preferences {
+  restoreSession: boolean
+  confirmPlan: boolean
+  inAppNotifications: boolean
+  showUsage: boolean
+  askOutsideWrite: boolean
+  askNetwork: boolean
+}
+
 export type ThemeMode = 'dark' | 'light'
 export type AccentName = 'ember' | 'moss' | 'tide'
 export type Density = 'compact' | 'comfortable'

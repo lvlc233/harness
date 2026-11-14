@@ -9,6 +9,7 @@ export function StatusBar() {
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const jobs = useUIStore((state) => state.jobs)
   const models = useUIStore((state) => state.models)
+  const showUsage = useUIStore((state) => state.preferences.showUsage)
   const setView = useUIStore((state) => state.setView)
   const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
   const setInspectorTab = useUIStore((state) => state.setInspectorTab)
@@ -57,7 +58,7 @@ export function StatusBar() {
 
       <button
         type="button"
-        className="status-seg"
+        className="status-seg status-hide-sm"
         title={model ? `${model.provider} · ${compactNumber(model.context)} 上下文` : '模型'}
         onClick={() => setSettingsOpen(true, 'models')}
       >
@@ -65,20 +66,24 @@ export function StatusBar() {
         {model?.name.replace('DeepSeek ', 'DS ') ?? '模型'}
       </button>
 
-      <button
-        type="button"
-        className="status-seg"
-        title="上下文占用"
-        onClick={() => {
-          setInspectorTab('context')
-        }}
-      >
-        ctx <b>{contextPercent}%</b>
-      </button>
+      {showUsage && (
+        <button
+          type="button"
+          className="status-seg"
+          title="上下文占用"
+          onClick={() => {
+            setInspectorTab('context')
+          }}
+        >
+          ctx <b>{contextPercent}%</b>
+        </button>
+      )}
 
-      <span className="status-seg status-hide-sm" title="本会话输入 / 输出总量">
-        <b>{compactNumber(tokens)}</b> tok
-      </span>
+      {showUsage && (
+        <span className="status-seg status-hide-sm" title="本会话输入 / 输出总量">
+          <b>{compactNumber(tokens)}</b> tok
+        </span>
+      )}
 
       <span className="status-badge">LOCAL</span>
     </footer>

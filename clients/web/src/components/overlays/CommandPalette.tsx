@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { flattenFiles, relativeTime } from '../../lib/format'
+import { modKey } from '../../lib/platform'
 
 interface PaletteResult {
   id: string
@@ -54,7 +55,7 @@ export function CommandPalette() {
         title: '新建会话',
         subtitle: '在当前工作区开始一条新的线程',
         icon: Plus,
-        hint: '⌘N',
+        hint: modKey('N'),
         keywords: 'new session chat 新建 会话',
         action: () => useUIStore.getState().createSession(),
       },
@@ -100,7 +101,7 @@ export function CommandPalette() {
         title: '打开设置',
         subtitle: '外观、模型、权限与数据',
         icon: Settings2,
-        hint: '⌘,',
+        hint: modKey(','),
         keywords: 'settings preferences 设置',
         action: () => useUIStore.getState().setSettingsOpen(true),
       },
@@ -119,7 +120,7 @@ export function CommandPalette() {
         title: state.terminalOpen ? '关闭终端' : '打开终端',
         subtitle: '在当前工作区执行命令',
         icon: Terminal,
-        hint: '⌘`',
+        hint: modKey('`'),
         keywords: 'terminal shell 终端',
         action: () => useUIStore.getState().toggleTerminal(),
       },
@@ -250,7 +251,7 @@ export function CommandPalette() {
               <X size={13} />
             </button>
           ) : (
-            <span className="palette-mode mono">⌘K</span>
+            <span className="palette-mode mono">{modKey('K')}</span>
           )}
         </div>
 

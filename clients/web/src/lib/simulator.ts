@@ -35,10 +35,56 @@ type Scenario = 'feature' | 'fix' | 'research' | 'summary'
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 function pickScenario(prompt: string): Scenario {
-  if (/修|bug|失败|重连|重复|测试|test|error/i.test(prompt)) return 'fix'
+  if (/修复|修一下|修掉|修好|bug|失败|重连|报错|崩溃|异常|出错|不工作|error/i.test(prompt)) return 'fix'
   if (/调研|研究|搜索|资料|参考|research|查一下|对比/i.test(prompt)) return 'research'
   if (/总结|摘要|日报|汇总|summary/i.test(prompt)) return 'summary'
   return 'feature'
+}
+
+function featureSteps(prompt: string): string[] {
+  if (/文件|排序|空状态|面板/i.test(prompt)) {
+    return [
+      '读取文件面板与相关组件',
+      '实现按修改时间排序的开关',
+      '去掉重复的空状态文案',
+      '运行类型检查与测试',
+      '汇总变更与风险',
+    ]
+  }
+  if (/快捷键|键盘|keyboard/i.test(prompt)) {
+    return [
+      '读取快捷键监听与设置页',
+      '补齐平台键位说明',
+      '处理快捷键冲突',
+      '验证键盘路径',
+      '汇总变更与风险',
+    ]
+  }
+  if (/导出|CSV|csv/i.test(prompt)) {
+    return [
+      '定位导出入口与筛选行',
+      '调整导出按钮布局',
+      '补齐空状态与提示',
+      '验证下载与筛选',
+      '汇总变更与风险',
+    ]
+  }
+  if (/终端|清屏|terminal|clear/i.test(prompt)) {
+    return [
+      '检查终端头部与焦点',
+      '加入清屏入口',
+      '补充键盘说明',
+      '验证输入与滚动',
+      '汇总变更与风险',
+    ]
+  }
+  return [
+    '读取项目规则与相关组件',
+    '实现输入框与运行状态',
+    '更新会话流卡片',
+    '运行类型检查与测试',
+    '汇总变更与风险',
+  ]
 }
 
 function chunksOf(text: string): string[] {
@@ -197,7 +243,7 @@ async function runTool(
   return finished
 }
 
-function planTemplate(scenario: Scenario): Plan {
+function planTemplate(scenario: Scenario, prompt = ''): Plan {
   if (scenario === 'fix') {
     return {
       id: uid('plan'),
@@ -236,13 +282,11 @@ function planTemplate(scenario: Scenario): Plan {
   return {
     id: uid('plan'),
     title: '实现这次改动',
-    steps: [
-      { id: 'p1', text: '读取项目规则与相关组件', status: 'active' },
-      { id: 'p2', text: '实现输入框与运行状态', status: 'pending' },
-      { id: 'p3', text: '更新会话流卡片', status: 'pending' },
-      { id: 'p4', text: '运行类型检查与测试', status: 'pending' },
-      { id: 'p5', text: '汇总变更与风险', status: 'pending' },
-    ],
+    steps: featureSteps(prompt).map((text, index) => ({
+      id: `p${index + 1}`,
+      text,
+      status: index === 0 ? ('active' as const) : ('pending' as const),
+    })),
   }
 }
 
@@ -511,13 +555,18 @@ export function startDemoRun(port: SimPort, sessionId: string, prompt: string, p
     await wait(780)
     if (port.isCancelled(sessionId)) return
 
-    const plan = planTemplate(scenario)
+    const plan = planTemplate(scenario, prompt)
     port.setPlan(sessionId, plan)
     port.appendItem(sessionId, { kind: 'plan', id: uid('msg'), ts: Date.now(), plan })
     port.patchSession(sessionId, { lastEvent: '已生成执行计划' })
 
     if (planMode) {
-      const approved = await reviewPlan(port, sessionId, plan)
+      const pendingPlan = {
+        ...plan,
+        steps: plan.steps.map((step) => ({ ...step, status: 'pending' as const })),
+      }
+      port.setPlan(sessionId, pendingPlan)
+      const approved = await reviewPlan(port, sessionId, pendingPlan)
       if (port.isCancelled(sessionId)) return
       if (!approved) {
         await streamAssistant(
@@ -536,6 +585,7 @@ export function startDemoRun(port: SimPort, sessionId: string, prompt: string, p
         finish(port, sessionId, session, { lastEvent: '计划未执行', contextDelta: 800 })
         return
       }
+      setStep(port, sessionId, 0, 'active')
     }
 
     if (scenario === 'feature') {

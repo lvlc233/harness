@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { compactNumber, relativeTime } from '../../lib/format'
+import { modKey } from '../../lib/platform'
 import type { Session } from '../../types'
 import { Menu, MenuItem } from '../ui/Logo'
 import { Modal } from '../ui/Modal'
@@ -204,7 +205,7 @@ export function Sidebar() {
             <Plus size={13} strokeWidth={2.2} />
           </span>
           新建会话
-          <span className="kbd">⌘N</span>
+          <span className="kbd">{modKey('N')}</span>
         </button>
 
         <label className="sidebar-search">
@@ -227,7 +228,7 @@ export function Sidebar() {
             </button>
           ) : (
             <span className="search-hint kbd" style={{ border: 0, background: 'transparent' }}>
-              ⌘F
+              {modKey('F')}
             </span>
           )}
         </label>

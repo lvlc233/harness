@@ -124,7 +124,7 @@
   padding-bottom: 3px;
   color: var(--text-4);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 9.5px;
   opacity: 0;
   transition: opacity var(--dur) var(--ease);
 }
@@ -184,7 +184,7 @@
 .assistant-time {
   color: var(--text-4);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 9.5px;
   opacity: 0;
   transition: opacity var(--dur) var(--ease);
 }
@@ -616,7 +616,7 @@
 .tool-meta {
   color: var(--text-3);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 9.5px;
   white-space: nowrap;
 }
 
@@ -626,7 +626,7 @@
   gap: 4px;
   color: var(--text-3);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 9.5px;
   white-space: nowrap;
 }
 
@@ -650,6 +650,7 @@
 
 .tool-duration {
   color: var(--text-4);
+  font-size: 9.5px;
 }
 
 .tool-card[data-status='running'] .tool-head::after {
@@ -2478,6 +2479,25 @@
 
   .question-hint {
     margin-left: 0;
+  }
+
+  .approval-actions {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .approval-actions .btn {
+    flex: 1;
+    height: 40px;
+    padding: 0 8px;
+  }
+
+  .approval-actions .btn-danger {
+    flex: 0 0 auto;
+  }
+
+  .approval-spacer {
+    display: none;
   }
 
   .composer {

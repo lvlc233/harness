@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Blocks,
@@ -29,6 +29,7 @@ import {
 import { useUIStore } from '../../lib/store'
 import type { SettingsTab } from '../../types'
 import { compactNumber, downloadText, formatTokens, relativeTime } from '../../lib/format'
+import { altLabel, modKey } from '../../lib/platform'
 import { Logo } from '../ui/Logo'
 
 const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Settings2; title: string; description: string }> = [
@@ -89,6 +90,11 @@ export function SettingsModal() {
   const setTab = useUIStore((state) => state.setSettingsTab)
   const close = () => useUIStore.getState().setSettingsOpen(false)
   const meta = tabs.find((entry) => entry.id === tab) ?? tabs[0]
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 })
+  }, [tab])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -145,7 +151,7 @@ export function SettingsModal() {
             </button>
           </header>
 
-          <div className="settings-scroll">
+          <div className="settings-scroll" ref={scrollRef}>
             {tab === 'general' && <GeneralSection />}
             {tab === 'appearance' && <AppearanceSection />}
             {tab === 'models' && <ModelsSection />}
@@ -178,9 +184,8 @@ function GeneralSection() {
   const setDefaultModel = useUIStore((state) => state.setDefaultModel)
   const resetDemo = useUIStore((state) => state.resetDemo)
   const pushToast = useUIStore((state) => state.pushToast)
-  const [restore, setRestore] = useState(true)
-  const [confirm, setConfirm] = useState(false)
-  const [notifications, setNotifications] = useState(true)
+  const preferences = useUIStore((state) => state.preferences)
+  const setPreference = useUIStore((state) => state.setPreference)
 
   const defaultModel = models.find((model) => model.isDefault) ?? models[0]
 
@@ -221,17 +226,33 @@ function GeneralSection() {
 
       <section className="settings-card">
         <h3>启动与通知</h3>
-        <SettingRow title="恢复上次会话" description="打开应用时回到上次停留的会话与滚动位置。">
-          <Switch checked={restore} onChange={setRestore} label="恢复上次会话" />
+        <SettingRow title="恢复上次会话" description="打开应用时回到上次停留的会话；关闭后从首条会话开始。">
+          <Switch
+            checked={preferences.restoreSession}
+            onChange={(value) => setPreference('restoreSession', value)}
+            label="恢复上次会话"
+          />
         </SettingRow>
-        <SettingRow title="发送前确认计划" description="开启计划模式时，先审阅计划再开始执行。">
-          <Switch checked={confirm} onChange={setConfirm} label="发送前确认计划" />
+        <SettingRow title="发送前确认计划" description="开启计划模式时，先审阅计划再开始执行；关闭则生成计划后直接执行。">
+          <Switch
+            checked={preferences.confirmPlan}
+            onChange={(value) => setPreference('confirmPlan', value)}
+            label="发送前确认计划"
+          />
         </SettingRow>
-        <SettingRow title="系统通知" description="审批请求与后台任务完成时提醒。">
-          <Switch checked={notifications} onChange={setNotifications} label="系统通知" />
+        <SettingRow title="应用内通知" description="审批请求与后台任务完成时写入通知中心。">
+          <Switch
+            checked={preferences.inAppNotifications}
+            onChange={(value) => setPreference('inAppNotifications', value)}
+            label="应用内通知"
+          />
         </SettingRow>
-        <SettingRow title="在状态栏显示用量" description="常驻显示上下文占用与 token 总量。">
-          <Switch checked onChange={() => pushToast('状态栏用量始终可见', 'info')} label="状态栏用量" />
+        <SettingRow title="在状态栏显示用量" description="显示上下文占用与 token 总量；关闭后状态栏只保留运行状态。">
+          <Switch
+            checked={preferences.showUsage}
+            onChange={(value) => setPreference('showUsage', value)}
+            label="状态栏显示用量"
+          />
         </SettingRow>
       </section>
 
@@ -477,8 +498,8 @@ function PermissionsSection() {
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const setPermission = useUIStore((state) => state.setPermission)
   const pushToast = useUIStore((state) => state.pushToast)
-  const [outsideWrite, setOutsideWrite] = useState(true)
-  const [networkAsk, setNetworkAsk] = useState(true)
+  const preferences = useUIStore((state) => state.preferences)
+  const setPreference = useUIStore((state) => state.setPreference)
   const session = sessions.find((entry) => entry.id === activeSessionId)
 
   const options = [
@@ -548,10 +569,18 @@ function PermissionsSection() {
       <section className="settings-card">
         <h3>审批规则</h3>
         <SettingRow title="工作区外写入" description="写入项目目录之外的路径时强制二次确认。">
-          <Switch checked={outsideWrite} onChange={setOutsideWrite} label="工作区外写入" />
+          <Switch
+            checked={preferences.askOutsideWrite}
+            onChange={(value) => setPreference('askOutsideWrite', value)}
+            label="工作区外写入"
+          />
         </SettingRow>
         <SettingRow title="网络请求" description="工具发起外部网络请求时需要批准。">
-          <Switch checked={networkAsk} onChange={setNetworkAsk} label="网络请求" />
+          <Switch
+            checked={preferences.askNetwork}
+            onChange={(value) => setPreference('askNetwork', value)}
+            label="网络请求"
+          />
         </SettingRow>
         <SettingRow title="命令白名单" description="只读命令自动放行，其余命令进入审批。" badge="3 条">
           <button type="button" className="btn btn-sm" onClick={() => pushToast('规则编辑器将在接入内核后启用', 'info')}>
@@ -695,11 +724,11 @@ function ShortcutsSection() {
     {
       title: '全局',
       items: [
-        ['命令面板', '⌘ K'],
-        ['新建会话', '⌘ N'],
-        ['切换侧栏', '⌘ B'],
-        ['设置', '⌘ ,'],
-        ['终端', '⌘ `'],
+        ['命令面板', modKey('K')],
+        ['新建会话', modKey('N')],
+        ['切换侧栏', modKey('B')],
+        ['设置', modKey(',')],
+        ['终端', modKey('`')],
       ],
     },
     {
@@ -708,17 +737,17 @@ function ShortcutsSection() {
         ['发送消息', 'Enter'],
         ['换行', 'Shift Enter'],
         ['停止运行', 'Esc Esc'],
-        ['搜索会话', '⌘ F'],
-        ['回到最新', '⌘ ↓'],
+        ['搜索会话', modKey('F')],
+        ['回到最新', modKey('↓')],
       ],
     },
     {
       title: '运行面板',
       items: [
-        ['轨迹', '⌥ 1'],
-        ['文件', '⌥ 2'],
-        ['变更', '⌥ 3'],
-        ['上下文', '⌥ 4'],
+        ['轨迹', `${altLabel} 1`],
+        ['文件', `${altLabel} 2`],
+        ['变更', `${altLabel} 3`],
+        ['上下文', `${altLabel} 4`],
       ],
     },
   ]

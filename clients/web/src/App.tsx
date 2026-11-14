@@ -56,6 +56,7 @@ export function App() {
   }, [])
 
   useEffect(() => {
+    let lastEscapeAt = 0
     const onKeyDown = (event: KeyboardEvent) => {
       const meta = event.metaKey || event.ctrlKey
       const key = event.key.toLowerCase()
@@ -100,8 +101,32 @@ export function App() {
         state.toggleTerminal()
         return
       }
+      if (meta && event.key === 'ArrowDown') {
+        event.preventDefault()
+        const scroll = document.querySelector('.chat-scroll')
+        scroll?.scrollTo({ top: scroll.scrollHeight, behavior: 'smooth' })
+        return
+      }
+      if (event.altKey && !meta && ['1', '2', '3', '4'].includes(event.key)) {
+        if (state.view === 'chat') {
+          event.preventDefault()
+          const tabs = ['activity', 'files', 'changes', 'context'] as const
+          state.setInspectorTab(tabs[Number(event.key) - 1])
+        }
+        return
+      }
       if (event.key === 'Escape') {
-        if (state.paletteOpen || state.settingsOpen || state.notificationsOpen) {
+        const now = Date.now()
+        const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
+        const overlaysOpen = state.paletteOpen || state.settingsOpen || state.notificationsOpen
+        if (!overlaysOpen && now - lastEscapeAt < 650 && session?.status === 'running') {
+          event.preventDefault()
+          state.stopRun(session.id)
+          lastEscapeAt = 0
+          return
+        }
+        lastEscapeAt = now
+        if (overlaysOpen) {
           event.preventDefault()
           state.setPaletteOpen(false)
           state.setSettingsOpen(false)

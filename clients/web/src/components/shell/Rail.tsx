@@ -10,6 +10,7 @@ import {
   Settings2,
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
+import { modKey } from '../../lib/platform'
 import type { ViewId } from '../../types'
 import { Logo } from '../ui/Logo'
 
@@ -70,7 +71,7 @@ export function Rail() {
         >
           <Command size={17} strokeWidth={1.7} />
           <span className="rail-tip">
-            命令面板 <span className="mono">⌘K</span>
+            命令面板 <span className="mono">{modKey('K')}</span>
           </span>
         </button>
         <button
@@ -102,7 +103,7 @@ export function Rail() {
         >
           <Settings2 size={17} strokeWidth={1.7} />
           <span className="rail-tip">
-            设置 <span className="mono">⌘,</span>
+            设置 <span className="mono">{modKey(',')}</span>
           </span>
         </button>
         <button type="button" className="rail-avatar" aria-label="本地账户" title="本地账户 · 无云端同步">

@@ -1304,7 +1304,8 @@ button.status-seg:hover {
     gap: 8px;
   }
 
-  .statusbar .status-hide-sm {
+  .statusbar .status-hide-sm,
+  .statusbar .status-badge {
     display: none;
   }
 

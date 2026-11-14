@@ -27,6 +27,7 @@ import type {
   ViewId,
   FileNode,
   Plan,
+  Preferences,
 } from '../types'
 import {
   activitySeed,
@@ -69,6 +70,7 @@ interface Persisted {
   activityBySession: Record<string, ActivityEvent[]>
   activeProjectId: string
   activeSessionId: string
+  preferences: Preferences
 }
 
 interface UIState {
@@ -76,6 +78,7 @@ interface UIState {
   accent: AccentName
   density: Density
   motion: boolean
+  preferences: Preferences
   view: ViewId
   activeProjectId: string
   activeSessionId: string
@@ -114,6 +117,7 @@ interface UIState {
   setAccent: (accent: AccentName) => void
   setDensity: (density: Density) => void
   toggleMotion: () => void
+  setPreference: <K extends keyof Preferences>(key: K, value: Preferences[K]) => void
   setView: (view: ViewId) => void
   setActiveProject: (projectId: string) => void
   setActiveSession: (sessionId: string) => void
@@ -190,6 +194,17 @@ function readSaved(): Partial<Persisted> | null {
 }
 
 const saved = readSaved()
+
+const defaultPreferences: Preferences = {
+  restoreSession: true,
+  confirmPlan: true,
+  inAppNotifications: true,
+  showUsage: true,
+  askOutsideWrite: true,
+  askNetwork: true,
+}
+
+const savedPreferences: Preferences = { ...defaultPreferences, ...(saved?.preferences ?? {}) }
 
 const sanitizedSessions: Session[] = (saved?.sessions ?? sessionSeed).map((session) => ({
   ...session,
@@ -278,7 +293,9 @@ const seedActivity = {
 } as Record<string, ActivityEvent[]>
 
 const initialActiveSession =
-  saved?.activeSessionId && sanitizedSessions.some((session) => session.id === saved.activeSessionId)
+  savedPreferences.restoreSession &&
+  saved?.activeSessionId &&
+  sanitizedSessions.some((session) => session.id === saved.activeSessionId)
     ? saved.activeSessionId
     : (sanitizedSessions.find((session) => session.id === 's1') ?? sanitizedSessions[0]).id
 const initialActiveProject =
@@ -392,6 +409,7 @@ export const useUIStore = create<UIState>()((set, get) => {
   }
 
   const pushNotification = (notification: Omit<Notification, 'id' | 'ts' | 'read'>) => {
+    if (!get().preferences.inAppNotifications) return
     set((state) => ({
       notifications: [
         {
@@ -594,6 +612,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     accent: saved?.accent ?? 'ember',
     density: saved?.density ?? 'compact',
     motion: saved?.motion ?? true,
+    preferences: savedPreferences,
     view: 'chat',
     activeProjectId: initialActiveProject,
     activeSessionId: initialActiveSession,
@@ -632,6 +651,8 @@ export const useUIStore = create<UIState>()((set, get) => {
     setAccent: (accent) => set({ accent }),
     setDensity: (density) => set({ density }),
     toggleMotion: () => set((state) => ({ motion: !state.motion })),
+    setPreference: (key, value) =>
+      set((state) => ({ preferences: { ...state.preferences, [key]: value } })),
     setView: (view) =>
       set((state) => ({
         view,
@@ -710,7 +731,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         activeSessionId: session.id,
         activeProjectId: targetProject,
         view: 'chat',
-        sidebarOpen: true,
+        sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
       }))
       state.pushToast('已创建新会话', 'success')
     },
@@ -822,7 +843,7 @@ export const useUIStore = create<UIState>()((set, get) => {
 
       runControls.set(session.id, { cancelled: false })
       const live = get().sessions.find((entry) => entry.id === session.id)
-      if (live) startDemoRun(port, session.id, prompt, state.planMode)
+      if (live) startDemoRun(port, session.id, prompt, state.planMode && state.preferences.confirmPlan)
     },
     stopRun: (sessionId) => {
       const state = get()
@@ -1247,9 +1268,25 @@ export const useUIStore = create<UIState>()((set, get) => {
         outputs.push({ id: uid('tl'), kind, text })
 
       if (trimmed === 'help') {
-        add('output', '可用命令：help, ls, pwd, git status, git diff --stat, npm run check, npm test, cat <file>, open <file>, clear')
-      } else if (trimmed === 'ls') {
-        add('output', 'AGENTS.md  README.md  artifact/  docs/  package.json  src/  tests/')
+        add('output', '可用命令：help, ls [-la], pwd, git status, git diff --stat, npm run check, npm test, cat <file>, open <file>, clear')
+      } else if (/^ls(\s|$)/.test(trimmed)) {
+        if (trimmed.includes('-l')) {
+          add(
+            'output',
+            'total 8\n' +
+              'drwxr-xr-x  1 local  staff   192 Nov 14 10:20 .\n' +
+              'drwxr-xr-x  1 local  staff   128 Nov 14 09:45 ..\n' +
+              '-rw-r--r--  1 local  staff  1288 Nov 14 10:19 AGENTS.md\n' +
+              '-rw-r--r--  1 local  staff  2330 Nov 14 10:19 README.md\n' +
+              'drwxr-xr-x  4 local  staff   128 Nov 14 10:15 artifacts\n' +
+              'drwxr-xr-x  3 local  staff    96 Nov 14 09:50 docs\n' +
+              '-rw-r--r--  1 local  staff   879 Nov 14 09:44 package.json\n' +
+              'drwxr-xr-x  6 local  staff   192 Nov 14 10:18 src\n' +
+              'drwxr-xr-x  3 local  staff    96 Nov 14 10:17 tests',
+          )
+        } else {
+          add('output', 'AGENTS.md  README.md  artifacts/  docs/  package.json  src/  tests/')
+        }
       } else if (trimmed === 'pwd') {
         add('output', 'G:\\work\\harness')
       } else if (trimmed === 'whoami') {
@@ -1334,6 +1371,7 @@ useUIStore.subscribe((state) => {
       activityBySession: state.activityBySession,
       activeProjectId: state.activeProjectId,
       activeSessionId: state.activeSessionId,
+      preferences: state.preferences,
     }
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot))
