@@ -19,8 +19,8 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import type { McpServer } from '../../types'
+import { AddMcpModal } from '../ui/AddMcpModal'
 import { McpLogModal } from '../ui/McpLogModal'
-import { Modal } from '../ui/Modal'
 
 type ExtTab = 'mcp' | 'skills' | 'hooks'
 
@@ -273,61 +273,4 @@ function McpCard({ server, onLog }: { server: McpServer; onLog: () => void }) {
   )
 }
 
-function AddMcpModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const add = useUIStore((state) => state.addMcpServer)
-  const [name, setName] = useState('')
-  const [command, setCommand] = useState('')
-  const [transport, setTransport] = useState<McpServer['transport']>('stdio')
 
-  const submit = () => {
-    if (!name.trim() || !command.trim()) return
-    add(name.trim(), command.trim(), transport)
-    setName('')
-    setCommand('')
-    onClose()
-  }
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="添加 MCP 服务器"
-      description="连接一个本地进程或远程端点。服务器会在添加后自动握手并列出工具。"
-      width={520}
-    >
-      <div className="form-field">
-        <label htmlFor="mcp-name">名称</label>
-        <input id="mcp-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 sentry" autoFocus />
-      </div>
-      <div className="form-field">
-        <label htmlFor="mcp-command">启动命令或 URL</label>
-        <input
-          id="mcp-command"
-          className="mono"
-          value={command}
-          onChange={(event) => setCommand(event.target.value)}
-          placeholder="npx -y @modelcontextprotocol/server-sentry"
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') submit()
-          }}
-        />
-      </div>
-      <div className="form-field">
-        <label>传输方式</label>
-        <div className="segmented" style={{ width: 'fit-content' }}>
-          {(['stdio', 'http', 'sse'] as const).map((item) => (
-            <button type="button" key={item} data-active={transport === item} onClick={() => setTransport(item)}>
-              {item}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="modal-actions">
-        <button type="button" className="btn" onClick={onClose}>取消</button>
-        <button type="button" className="btn btn-primary" onClick={submit} disabled={!name.trim() || !command.trim()}>
-          添加并连接
-        </button>
-      </div>
-    </Modal>
-  )
-}

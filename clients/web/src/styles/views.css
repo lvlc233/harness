@@ -812,6 +812,19 @@
   color: var(--danger);
 }
 
+.mcp-connect-progress {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 2px;
+  padding: 8px 9px;
+  border: 1px solid var(--accent-line);
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9.5px;
+}
+
 /* ------------------------------------------------------------------ files */
 
 .files-layout {
@@ -2253,6 +2266,11 @@
 
   .job-card {
     flex-wrap: wrap;
+  }
+
+  .job-main {
+    flex: 1 1 calc(100% - 32px);
+    min-width: 0;
   }
 
   .job-meta {

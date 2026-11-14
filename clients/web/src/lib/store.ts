@@ -166,6 +166,7 @@ interface UIState {
   removeMcpServer: (id: string) => void
   toggleSkill: (id: string) => void
   toggleHook: (id: string) => void
+  runHook: (id: string) => void
   toggleAutomation: (id: string) => void
   addJob: (input: { title: string; agent: string; detail: string }) => void
   cancelJob: (id: string) => void
@@ -1134,7 +1135,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         description: '本地添加的 MCP 服务器',
         command,
       }
-      set((state) => ({ mcpServers: [...state.mcpServers, server] }))
+      set((state) => ({ mcpServers: [server, ...state.mcpServers] }))
       setTimeout(() => {
         set((state) => ({
           mcpServers: state.mcpServers.map((entry) =>
@@ -1142,7 +1143,7 @@ export const useUIStore = create<UIState>()((set, get) => {
           ),
         }))
         get().pushToast(`${name} 已连接`, 'success')
-      }, 1500)
+      }, 2500)
     },
     removeMcpServer: (id) => {
       set((state) => ({ mcpServers: state.mcpServers.filter((entry) => entry.id !== id) }))
@@ -1163,6 +1164,16 @@ export const useUIStore = create<UIState>()((set, get) => {
           entry.id === id ? { ...entry, enabled: !entry.enabled } : entry,
         ),
       }))
+    },
+    runHook: (id) => {
+      const hook = get().hooks.find((entry) => entry.id === id)
+      if (!hook) return
+      set((state) => ({
+        hooks: state.hooks.map((entry) =>
+          entry.id === id ? { ...entry, lastRun: '刚刚' } : entry,
+        ),
+      }))
+      get().pushToast(`${hook.name} 已运行`, 'success')
     },
     toggleAutomation: (id) => {
       set((state) => ({

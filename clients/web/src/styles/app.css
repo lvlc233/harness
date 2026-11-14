@@ -1024,6 +1024,10 @@ button.status-seg:hover {
   max-width: min(560px, calc(100vw - 32px));
 }
 
+.toast-stack[data-over-terminal='true'] {
+  bottom: calc(var(--status-h) + 300px);
+}
+
 .toast {
   display: flex;
   align-items: flex-start;
@@ -1335,9 +1339,22 @@ button.status-seg:hover {
   }
 
   .toast-stack {
+    top: calc(var(--header-h) + 8px);
     right: 10px;
+    bottom: auto;
     left: 10px;
     align-items: stretch;
+  }
+
+  .toast-stack[data-over-terminal='true'] {
+    bottom: auto;
+  }
+
+  .toast-stack[data-over-modal='true'] {
+    top: 16px;
+    right: auto;
+    left: 50%;
+    width: auto;
   }
 
   .toast {

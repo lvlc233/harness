@@ -231,7 +231,7 @@
   grid-template-columns: 212px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   width: min(1000px, 100%);
-  height: min(720px, 92dvh);
+  height: min(760px, 94dvh);
   border: 1px solid var(--line-strong);
   border-radius: 14px;
   background: var(--bg-panel);
@@ -383,7 +383,8 @@
 .settings-scroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
   padding: 15px 20px 30px;
 }
 
@@ -1725,6 +1726,70 @@
 
   .settings-scroll {
     padding: 12px 14px 24px;
+  }
+
+  .settings .switch {
+    width: 40px;
+    height: 24px;
+    padding: 3px;
+  }
+
+  .settings .switch span {
+    width: 15px;
+    height: 15px;
+  }
+
+  .settings .switch[data-on='true'] span {
+    transform: translateX(16px);
+  }
+
+  .settings .btn-sm {
+    min-height: 34px;
+    padding: 0 10px;
+  }
+
+  .settings-list-row .settings-log-chip {
+    height: 28px;
+    padding: 0 9px;
+  }
+
+  .settings .model-info-meta {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .settings .model-info-meta span:last-child {
+    flex-basis: 100%;
+    color: var(--text-3);
+  }
+
+  .skill-settings-row,
+  .hook-row {
+    flex-wrap: wrap;
+  }
+
+  .skill-settings-main {
+    flex-basis: calc(100% - 36px);
+  }
+
+  .skill-settings-row > .chip {
+    display: none;
+  }
+
+  .skill-run-btn {
+    margin-left: auto;
+  }
+
+  .hook-event {
+    width: 100%;
+  }
+
+  .hook-main {
+    flex-basis: calc(100% - 36px);
+  }
+
+  .hook-last {
+    margin-left: auto;
   }
 
   .settings-foot {

@@ -12,6 +12,7 @@ import {
   Monitor,
   Moon,
   Palette,
+  Play,
   Plug,
   RefreshCw,
   RotateCcw,
@@ -31,6 +32,7 @@ import type { SettingsTab } from '../../types'
 import { compactNumber, downloadText, formatTokens, relativeTime, statusLabel } from '../../lib/format'
 import { altLabel, modKey } from '../../lib/platform'
 import { Logo } from '../ui/Logo'
+import { AddMcpModal } from '../ui/AddMcpModal'
 import { McpLogModal } from '../ui/McpLogModal'
 import { hasOpenModal, Modal } from '../ui/Modal'
 
@@ -534,12 +536,12 @@ function ModelsSection() {
 
       <section className="settings-card">
         <h3>提供方</h3>
-        <SettingRow title="DeepSeek" description="已配置 API Key · 2 个模型" badge="已连接">
+        <SettingRow title="DeepSeek" description="已配置 API Key · 2 个模型" badge="已配置">
           <button type="button" className="btn btn-sm" onClick={() => openCredential('DeepSeek')}>
             管理凭据
           </button>
         </SettingRow>
-        <SettingRow title="OpenAI" description="已配置 API Key · 1 个模型" badge="已连接">
+        <SettingRow title="OpenAI" description="已配置 API Key · 1 个模型" badge="已配置">
           <button type="button" className="btn btn-sm" onClick={() => openCredential('OpenAI')}>
             管理凭据
           </button>
@@ -547,7 +549,7 @@ function ModelsSection() {
         <SettingRow
           title="Anthropic"
           description={anthropicReady ? '已配置 API Key · 1 个模型' : '未配置 API Key，模型不可用'}
-          badge={anthropicReady ? '已连接' : '未配置'}
+          badge={anthropicReady ? '已配置' : '未配置'}
         >
           <button type="button" className="btn btn-sm" onClick={() => openCredential('Anthropic')}>
             {anthropicReady ? '管理凭据' : '添加 Key'}
@@ -556,14 +558,14 @@ function ModelsSection() {
         <SettingRow
           title="本地 llama.cpp"
           description={localReady ? '本地模型端点已连接' : '未检测到运行中的本地模型端点'}
-          badge={localReady ? '已连接' : '未启动'}
+          badge={localReady ? '已配置' : '未启动'}
         >
           <button type="button" className="btn btn-sm" onClick={() => openCredential('本地')}>
             {localReady ? '管理端点' : '配置端点'}
           </button>
         </SettingRow>
         {extraProviders.map((provider) => (
-          <SettingRow key={provider} title={provider} description="本地添加的提供方（演示）" badge="已添加">
+          <SettingRow key={provider} title={provider} description="本地添加的提供方（演示）" badge="已配置">
             <button type="button" className="btn btn-sm" onClick={() => openCredential(provider)}>
               管理凭据
             </button>
@@ -678,6 +680,7 @@ function PermissionsSection() {
   const preferences = useUIStore((state) => state.preferences)
   const setPreference = useUIStore((state) => state.setPreference)
   const session = sessions.find((entry) => entry.id === activeSessionId)
+  const fullAccess = session?.permission === 'full'
 
   const options = [
     { id: 'ask' as const, label: '每次询问', desc: '所有命令与写入前都停下来等待批准。最安全，也最慢。', icon: Shield },
@@ -756,6 +759,7 @@ function PermissionsSection() {
             checked={preferences.askOutsideWrite}
             onChange={(value) => setPreference('askOutsideWrite', value)}
             label="工作区外写入"
+            disabled={fullAccess}
           />
         </SettingRow>
         <SettingRow title="网络请求" description="工具发起外部网络请求时需要批准。">
@@ -763,10 +767,16 @@ function PermissionsSection() {
             checked={preferences.askNetwork}
             onChange={(value) => setPreference('askNetwork', value)}
             label="网络请求"
+            disabled={fullAccess}
           />
         </SettingRow>
         <SettingRow title="命令白名单" description="只读命令自动放行，其余命令进入审批。" badge="3 条">
-          <button type="button" className="btn btn-sm" onClick={() => pushToast('规则编辑器将在接入内核后启用', 'info')}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={fullAccess}
+            onClick={() => pushToast('规则编辑器将在接入内核后启用', 'info')}
+          >
             编辑
           </button>
         </SettingRow>
@@ -786,9 +796,8 @@ function PermissionsSection() {
 function McpSection() {
   const servers = useUIStore((state) => state.mcpServers)
   const toggle = useUIStore((state) => state.toggleMcp)
-  const setView = useUIStore((state) => state.setView)
-  const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
   const [logServerId, setLogServerId] = useState<string | null>(null)
+  const [addServerOpen, setAddServerOpen] = useState(false)
   const connected = servers.filter((server) => server.status === 'connected').length
   const tools = servers.reduce((total, server) => total + server.tools.length, 0)
 
@@ -807,10 +816,7 @@ function McpSection() {
           <b>{tools}</b>
           <span>个工具</span>
         </div>
-        <button type="button" className="btn btn-sm" onClick={() => {
-          setSettingsOpen(false)
-          setView('extensions')
-        }}>
+        <button type="button" className="btn btn-sm" onClick={() => setAddServerOpen(true)}>
           <PlusIcon /> 添加服务器
         </button>
       </div>
@@ -829,8 +835,7 @@ function McpSection() {
               <span className="settings-status-label mono">{statusLabel(server.status)}</span>
               <button
                 type="button"
-                className="chip mono"
-                style={{ height: 19 }}
+                className="chip mono settings-log-chip"
                 onClick={() => setLogServerId(server.id)}
               >
                 日志
@@ -844,6 +849,7 @@ function McpSection() {
         server={servers.find((server) => server.id === logServerId) ?? null}
         onClose={() => setLogServerId(null)}
       />
+      <AddMcpModal open={addServerOpen} onClose={() => setAddServerOpen(false)} />
     </div>
   )
 }
@@ -851,6 +857,9 @@ function McpSection() {
 function SkillsSection() {
   const skills = useUIStore((state) => state.skills)
   const toggle = useUIStore((state) => state.toggleSkill)
+  const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
+  const setComposerDraft = useUIStore((state) => state.setComposerDraft)
+  const setView = useUIStore((state) => state.setView)
   const pushToast = useUIStore((state) => state.pushToast)
 
   return (
@@ -869,6 +878,20 @@ function SkillsSection() {
                 </span>
               </div>
               <span className="chip mono" style={{ height: 18 }}>{skill.uses} 次</span>
+              <button
+                type="button"
+                className="btn btn-sm skill-run-btn"
+                disabled={!skill.enabled}
+                onClick={() => {
+                  setSettingsOpen(false)
+                  setComposerDraft(`${skill.command} `)
+                  setView('chat')
+                  window.dispatchEvent(new Event('harness:focus-composer'))
+                  pushToast(`已填入 ${skill.command}`, 'info')
+                }}
+              >
+                <Play size={10} /> 运行
+              </button>
               <Switch checked={skill.enabled} onChange={() => toggle(skill.id)} label={`${skill.enabled ? '停用' : '启用'} ${skill.name}`} />
             </div>
           ))}
@@ -884,6 +907,7 @@ function SkillsSection() {
 function HooksSection() {
   const hooks = useUIStore((state) => state.hooks)
   const toggle = useUIStore((state) => state.toggleHook)
+  const runHook = useUIStore((state) => state.runHook)
   const pushToast = useUIStore((state) => state.pushToast)
 
   return (
@@ -900,6 +924,14 @@ function HooksSection() {
                 <code>{hook.action}</code>
               </div>
               <span className="hook-last">最近 {hook.lastRun ?? '从未'}</span>
+              <button
+                type="button"
+                className="btn btn-sm hook-run-btn"
+                disabled={!hook.enabled}
+                onClick={() => runHook(hook.id)}
+              >
+                <Play size={10} /> 运行
+              </button>
               <Switch checked={hook.enabled} onChange={() => toggle(hook.id)} label={`${hook.enabled ? '停用' : '启用'} ${hook.name}`} />
             </div>
           ))}
@@ -1025,7 +1057,7 @@ function DataSection() {
             <Download size={12} /> 导出 JSON
           </button>
         </SettingRow>
-        <SettingRow title="清理会话缓存" description="删除可重新生成的上下文快照，保留消息与变更记录。">
+        <SettingRow title="清理运行缓存" description="删除可重新生成的缓存文件，保留会话、检查点与变更记录。">
           <button
             type="button"
             className="btn btn-sm"
