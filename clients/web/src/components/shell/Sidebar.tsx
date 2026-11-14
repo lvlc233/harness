@@ -53,6 +53,7 @@ export function Sidebar() {
   const forkSession = useUIStore((state) => state.forkSession)
   const exportSession = useUIStore((state) => state.exportSession)
   const setView = useUIStore((state) => state.setView)
+  const setUsageRange = useUIStore((state) => state.setUsageRange)
   const setSidebarOpen = useUIStore((state) => state.setSidebarOpen)
   const pushToast = useUIStore((state) => state.pushToast)
 
@@ -321,7 +322,14 @@ export function Sidebar() {
         </div>
 
         <div className="sidebar-foot">
-          <button type="button" className="sidebar-usage" onClick={() => setView('insights')}>
+          <button
+            type="button"
+            className="sidebar-usage"
+            onClick={() => {
+              setUsageRange('7')
+              setView('insights')
+            }}
+          >
             <span className="sidebar-usage-top">
               <span>最近 7 天用量</span>
               <b>{compactNumber(weeklyTokens)}</b>

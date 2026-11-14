@@ -30,12 +30,13 @@ export interface SimPort {
   isCancelled(sessionId: string): boolean
 }
 
-type Scenario = 'feature' | 'fix' | 'research' | 'summary'
+type Scenario = 'feature' | 'fix' | 'research' | 'summary' | 'structure'
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 function pickScenario(prompt: string): Scenario {
   if (/修复|修一下|修掉|修好|bug|失败|重连|报错|崩溃|异常|出错|不工作|error/i.test(prompt)) return 'fix'
+  if (/项目(的)?结构|目录结构|前端入口|入口文件|从哪(里|儿)开始|怎么启动|如何运行|架构|project structure|codebase/i.test(prompt)) return 'structure'
   if (/调研|研究|搜索|资料|参考|research|查一下|对比/i.test(prompt)) return 'research'
   if (/总结|摘要|日报|汇总|summary/i.test(prompt)) return 'summary'
   return 'feature'
@@ -265,6 +266,18 @@ function planTemplate(scenario: Scenario, prompt = ''): Plan {
         { id: 'r2', text: '检索并读取来源', status: 'pending' },
         { id: 'r3', text: '交叉验证结论', status: 'pending' },
         { id: 'r4', text: '输出可落地的建议', status: 'pending' },
+      ],
+    }
+  }
+  if (scenario === 'structure') {
+    return {
+      id: uid('plan'),
+      title: '梳理项目结构与入口',
+      steps: [
+        { id: 'p1', text: '读取项目规则与目录', status: 'active' },
+        { id: 'p2', text: '定位前端入口与壳层', status: 'pending' },
+        { id: 'p3', text: '说明视图与状态边界', status: 'pending' },
+        { id: 'p4', text: '汇总启动路径', status: 'pending' },
       ],
     }
   }
@@ -543,6 +556,7 @@ export function startDemoRun(port: SimPort, sessionId: string, prompt: string, p
       fix: '先找游标写错的位置，再补一条能复现重连的测试。修完要跑完整测试，而不是只跑新增用例。',
       research: '把问题拆成「信息架构」「运行可见性」「审批位置」三块，分别找可验证的实现，再判断哪些适合我们。',
       summary: '先读工作树与 diff，再按文件和风险分组。摘要要能回答「改了什么、为什么、还剩什么」。',
+      structure: '先找入口和目录边界，再看壳层如何挂载视图。这次只读，不改任何文件。',
     }[scenario]
     port.appendItem(sessionId, {
       kind: 'reasoning',
@@ -594,10 +608,75 @@ export function startDemoRun(port: SimPort, sessionId: string, prompt: string, p
       await runFix(port, sessionId, prompt, session, startedAt)
     } else if (scenario === 'research') {
       await runResearch(port, sessionId, prompt, session, startedAt)
+    } else if (scenario === 'structure') {
+      await runStructure(port, sessionId, prompt, session, startedAt)
     } else {
       await runSummary(port, sessionId, prompt, session, startedAt)
     }
   })()
+}
+
+async function runStructure(port: SimPort, sessionId: string, prompt: string, session: Session, startedAt: number) {
+  const compact = prompt.replace(/\s+/g, ' ').slice(0, 34)
+  await runTool(port, sessionId, {
+    kind: 'read',
+    label: '读取项目规则',
+    target: 'AGENTS.md',
+    duration: 380,
+    output: '## Harness 开发边界\n\n前端在 clients/web；内核、模型适配与运行协议在仓库其他位置。Web 只消费运行事件，不维护第二份运行事实。',
+  })
+  setStep(port, sessionId, 0, 'done')
+  setStep(port, sessionId, 1, 'active')
+
+  await runTool(port, sessionId, {
+    kind: 'glob',
+    label: '扫描前端目录',
+    target: 'clients/web/src/**/*.{ts,tsx,css}',
+    duration: 240,
+    output: 'App.tsx\nmain.tsx\ncomponents/shell/*\ncomponents/chat/*\ncomponents/views/*\ncomponents/inspector/*\nlib/store.ts\nlib/simulator.ts\nstyles/*.css',
+  })
+  await runTool(port, sessionId, {
+    kind: 'read',
+    label: '读取前端入口',
+    target: 'clients/web/src/App.tsx',
+    duration: 460,
+    output: 'App 负责壳层：Rail + Sidebar + TopBar + Stage + StatusBar；二级视图按 view 懒加载；设置、命令面板和通知是全局浮层。',
+  })
+  setStep(port, sessionId, 1, 'done')
+  setStep(port, sessionId, 2, 'active')
+
+  await streamAssistant(
+    port,
+    sessionId,
+    `针对「${compact}」，这是演示工作区的结构。**只读说明，没有修改文件。**
+
+- 入口：\`clients/web/src/main.tsx\` 挂载 \`App\`；\`App.tsx\` 负责壳层与视图切换。
+- 壳层：\`components/shell\` 放 Rail、Sidebar、TopBar、StatusBar；\`components/chat\` 放会话流、输入框、审批卡和计划卡。
+- 视图：\`components/views\` 是任务、用量、扩展、文件等二级页；\`components/inspector\` 是右侧轨迹、文件、变更与上下文。
+- 状态与运行：\`lib/store.ts\` 管会话与 UI 状态，\`lib/simulator.ts\` 提供演示运行；真实内核接入后替换这一层。
+- 样式：\`styles/tokens.css\` 定义主题与密度，其余样式按壳层、会话、视图拆分。
+- 启动：在 \`clients/web\` 运行 \`npm run dev\`；构建用 \`npm run build\`。
+
+需要的话，我可以继续展开某个目录，或按一条请求路径从入口讲到工具调用。`,
+    session.model,
+  )
+  setStep(port, sessionId, 2, 'done')
+  setStep(port, sessionId, 3, 'active')
+  setStep(port, sessionId, 3, 'done')
+
+  port.appendItem(sessionId, {
+    kind: 'notice',
+    id: uid('msg'),
+    ts: Date.now(),
+    text: '结构说明完成 · 未修改文件',
+    tone: 'info',
+  })
+  finish(port, sessionId, session, {
+    lastEvent: '结构说明完成 · 只读',
+    contextDelta: 1400,
+    inputTokens: 1800,
+    outputTokens: 980,
+  })
 }
 
 async function runFeature(port: SimPort, sessionId: string, prompt: string, session: Session, startedAt: number) {

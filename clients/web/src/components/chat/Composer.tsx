@@ -36,7 +36,7 @@ const effortOptions: Array<{ id: Effort; label: string; desc: string }> = [
 
 const permissionOptions: Array<{ id: PermissionMode; label: string; desc: string; icon: typeof Shield }> = [
   { id: 'ask', label: '每次询问', desc: '执行命令前停下来确认', icon: Shield },
-  { id: 'auto', label: '仅风险操作', desc: '只读工具自动放行', icon: ShieldCheck },
+  { id: 'auto', label: '仅风险操作', desc: '只读工具自动放行，写入与网络仍需批准', icon: ShieldCheck },
   { id: 'full', label: '完全访问', desc: '不再询问，直接执行', icon: ShieldAlert },
 ]
 

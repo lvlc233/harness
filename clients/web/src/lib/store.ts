@@ -80,6 +80,7 @@ interface UIState {
   motion: boolean
   preferences: Preferences
   view: ViewId
+  usageRange: '7' | '14' | '30'
   activeProjectId: string
   activeSessionId: string
   inspectorOpen: boolean
@@ -119,6 +120,7 @@ interface UIState {
   toggleMotion: () => void
   setPreference: <K extends keyof Preferences>(key: K, value: Preferences[K]) => void
   setView: (view: ViewId) => void
+  setUsageRange: (range: '7' | '14' | '30') => void
   setActiveProject: (projectId: string) => void
   setActiveSession: (sessionId: string) => void
   setSidebarOpen: (open: boolean) => void
@@ -616,6 +618,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     motion: saved?.motion ?? true,
     preferences: savedPreferences,
     view: 'chat',
+    usageRange: '14',
     activeProjectId: initialActiveProject,
     activeSessionId: initialActiveSession,
     inspectorOpen: true,
@@ -663,6 +666,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         notificationsOpen: false,
         sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
       })),
+    setUsageRange: (usageRange) => set({ usageRange }),
     setActiveProject: (projectId) => {
       set({ activeProjectId: projectId })
       const sessions = get().sessions.filter((session) => session.projectId === projectId)

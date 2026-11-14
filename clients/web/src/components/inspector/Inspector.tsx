@@ -294,6 +294,10 @@ function FilesTab({ session }: { session: Session }) {
         ))}
       </div>
 
+      <div className="inspector-section-head" style={{ marginTop: 18 }}>
+        <span className="eyebrow">工作区根目录</span>
+      </div>
+
       <div className="workspace-mini">
         {files[0]?.children?.slice(0, 5).map((node) => (
           <button
@@ -451,6 +455,9 @@ function ContextTab({ session }: { session: Session }) {
           <div className="context-big mono">{formatTokens(session.contextUsed)}</div>
           <div className="context-sub mono">/ {formatTokens(session.contextWindow)} tokens</div>
           <div className="context-remain">剩余 {formatTokens(remaining)}</div>
+          <div className="context-round mono">
+            本轮输入 / 输出 {compactNumber(session.tokens.input + session.tokens.output)} tok
+          </div>
         </div>
       </div>
 

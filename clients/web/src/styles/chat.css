@@ -2447,10 +2447,9 @@
     gap: 2px;
   }
 
-  .notif-anchor .icon-btn,
-  .topbar-right > .icon-btn {
-    width: 26px;
-    height: 26px;
+  .topbar .icon-btn {
+    width: 34px;
+    height: 34px;
   }
 
   .composer-dock {

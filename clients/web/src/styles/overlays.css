@@ -1680,6 +1680,7 @@
   }
 
   .settings-nav {
+    position: relative;
     width: 100%;
     min-width: 0;
     flex-direction: row;
@@ -1689,6 +1690,21 @@
     border-right: 0;
     border-bottom: 1px solid var(--line);
     overflow: visible;
+  }
+
+  .settings-nav::after {
+    content: '›';
+    position: absolute;
+    top: 8px;
+    right: 4px;
+    display: flex;
+    align-items: center;
+    height: 29px;
+    padding: 0 8px 0 18px;
+    background: linear-gradient(90deg, transparent, var(--bg-panel) 45%);
+    color: var(--text-3);
+    font-size: 16px;
+    pointer-events: none;
   }
 
   .settings-brand,
@@ -1804,6 +1820,7 @@
   }
 
   .settings-foot {
+    justify-content: flex-end;
     padding: 9px 14px;
   }
 
@@ -1812,7 +1829,8 @@
   }
 
   .settings-foot .btn {
-    width: 100%;
+    width: auto;
+    min-width: 92px;
   }
 
   .settings-summary {

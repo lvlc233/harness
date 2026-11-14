@@ -714,6 +714,12 @@
   font-size: 9.5px;
 }
 
+.context-round {
+  margin-top: 4px;
+  color: var(--text-4);
+  font-size: 8px;
+}
+
 .context-segments {
   display: flex;
   flex-direction: column;

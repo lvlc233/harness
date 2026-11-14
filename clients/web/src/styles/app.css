@@ -1343,8 +1343,12 @@ button.status-seg:hover {
   }
 
   .rail-item {
-    width: 34px;
-    height: 34px;
+    width: 40px;
+    height: 40px;
+  }
+
+  .rail-item[data-active='true']::before {
+    left: calc((var(--rail-w) - 40px) / -2);
   }
 
   .topbar {
@@ -1358,18 +1362,14 @@ button.status-seg:hover {
   }
 
   .thread-title {
-    max-width: 42vw;
+    max-width: 56vw;
   }
 
   .topbar-sep,
-  .tasks-pill span,
+  .tasks-pill,
   .topbar .share-btn,
   .topbar .status-chip {
     display: none;
-  }
-
-  .tasks-pill-count {
-    display: inline;
   }
 
   .statusbar {

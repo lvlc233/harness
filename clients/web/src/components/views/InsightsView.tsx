@@ -42,7 +42,8 @@ export function InsightsView() {
   const setActiveSession = useUIStore((state) => state.setActiveSession)
   const setView = useUIStore((state) => state.setView)
   const pushToast = useUIStore((state) => state.pushToast)
-  const [range, setRange] = useState<'7' | '14' | '30'>('14')
+  const range = useUIStore((state) => state.usageRange)
+  const setRange = useUIStore((state) => state.setUsageRange)
   const [hover, setHover] = useState<number | null>(null)
 
   const data = useMemo(() => usage.slice(-Number(range)), [usage, range])

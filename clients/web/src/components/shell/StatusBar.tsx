@@ -80,8 +80,8 @@ export function StatusBar() {
       )}
 
       {showUsage && (
-        <span className="status-seg status-hide-sm" title="本会话输入 / 输出总量">
-          <b>{compactNumber(tokens)}</b> tok
+        <span className="status-seg status-hide-sm" title="本轮输入 / 输出 token；不是上下文占用">
+          本轮 <b>{compactNumber(tokens)}</b> tok
         </span>
       )}
 
