@@ -155,6 +155,11 @@
   color: var(--text);
 }
 
+.view-actions .segmented button[data-active='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 /* ---------------------------------------------------------------- metrics */
 
 .metric-grid {

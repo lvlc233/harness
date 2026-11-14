@@ -158,9 +158,24 @@ export function SettingsModal() {
         <main className="settings-main">
           <header className="settings-head">
             <div>
+              <span className="settings-mobile-kicker">设置</span>
               <h2>{meta.title}</h2>
               <p>{meta.description}</p>
             </div>
+            <label className="settings-mobile-select">
+              <span>分组</span>
+              <select
+                value={tab}
+                aria-label="设置分组"
+                onChange={(event) => setTab(event.target.value as SettingsTab)}
+              >
+                {tabs.map((entry) => (
+                  <option value={entry.id} key={entry.id}>
+                    {entry.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button type="button" className="icon-btn" onClick={close} aria-label="关闭设置">
               <X size={16} />
             </button>

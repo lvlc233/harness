@@ -1,3 +1,4 @@
+import { modKey } from './lib/platform'
 import type {
   ActivityEvent,
   Automation,
@@ -260,7 +261,7 @@ const s1Messages: ChatItem[] = [
     kind: 'assistant',
     id: 'm1-15',
     ts: now - 4 * MIN,
-    text: '第一版壳层已经可运行。下一步是把右侧观测面板接到真实运行事件，并补齐窄屏下的折叠逻辑。你可以直接在左侧切换视图，或用 `⌘K` 打开命令面板。',
+    text: `第一版壳层已经可运行。下一步是把右侧观测面板接到真实运行事件，并补齐窄屏下的折叠逻辑。你可以直接在左侧切换视图，或用 \`${modKey('K')}\` 打开命令面板。`,
   },
 ]
 

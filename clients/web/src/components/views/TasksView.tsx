@@ -122,9 +122,9 @@ export function TasksView() {
                 type="button"
                 data-active={tab === 'jobs'}
                 onClick={() => setTab('jobs')}
-                title="全部任务：后台作业、子智能体与自动化记录的混合列表"
+                title="任务记录：后台作业、子智能体与自动化的混合列表；右侧标签是独立管理页"
               >
-                <ListChecks size={13} /> 全部任务 <span className="tab-count">{jobs.length}</span>
+                <ListChecks size={13} /> 任务记录 <span className="tab-count">{jobs.length}</span>
               </button>
               <button type="button" data-active={tab === 'agents'} onClick={() => setTab('agents')}>
                 <Bot size={13} /> 子智能体 <span className="tab-count">{subAgents.length}</span>

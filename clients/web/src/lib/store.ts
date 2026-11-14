@@ -345,7 +345,8 @@ function deriveTitle(text: string) {
     .replace(/[#*`>]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-  return cleaned.slice(0, 24) || '新任务'
+  if (!cleaned) return '新任务'
+  return cleaned.length > 24 ? `${cleaned.slice(0, 23).trimEnd()}…` : cleaned
 }
 
 function sessionToMarkdown(session: Session, project: Project | undefined): string {

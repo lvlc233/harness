@@ -92,6 +92,12 @@ export function Composer({
   }, [])
 
   useEffect(() => {
+    if (!session || session.messages.length > 0) return
+    const frame = requestAnimationFrame(() => textareaRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [activeSessionId, session?.messages.length])
+
+  useEffect(() => {
     const el = textareaRef.current
     if (!el) return
     el.style.height = '0px'
