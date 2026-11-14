@@ -770,6 +770,48 @@
   font-size: 8.5px;
 }
 
+.mcp-log-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+  color: var(--text-2);
+  font-size: 10px;
+}
+
+.mcp-log-head b {
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.mcp-log-head .mono {
+  color: var(--text-3);
+  font-size: 8.5px;
+}
+
+.mcp-log {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 330px;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: var(--code-bg);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 1.65;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.mcp-log-line.error {
+  color: var(--danger);
+}
+
 /* ------------------------------------------------------------------ files */
 
 .files-layout {
@@ -1717,6 +1759,11 @@
 .switch[data-on='true'] span {
   transform: translateX(12px);
   background: var(--accent);
+}
+
+.switch:disabled {
+  opacity: 0.35;
+  pointer-events: none;
 }
 
 .mcp-grid {

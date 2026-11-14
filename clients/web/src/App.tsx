@@ -7,6 +7,7 @@ import { ToastStack } from './components/shell/ToastStack'
 import { ChatView } from './components/chat/ChatView'
 import { Inspector } from './components/inspector/Inspector'
 import { useUIStore } from './lib/store'
+import { hasOpenModal } from './components/ui/Modal'
 
 const FilesView = lazy(() => import('./components/views/FilesView').then((module) => ({ default: module.FilesView })))
 const TasksView = lazy(() => import('./components/views/TasksView').then((module) => ({ default: module.TasksView })))
@@ -116,6 +117,7 @@ export function App() {
         return
       }
       if (event.key === 'Escape') {
+        if (hasOpenModal()) return
         const now = Date.now()
         const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
         const overlaysOpen = state.paletteOpen || state.settingsOpen || state.notificationsOpen

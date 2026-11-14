@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import type { McpServer } from '../../types'
+import { McpLogModal } from '../ui/McpLogModal'
 import { Modal } from '../ui/Modal'
 
 type ExtTab = 'mcp' | 'skills' | 'hooks'
@@ -29,6 +30,7 @@ export function ExtensionsView() {
   const hooks = useUIStore((state) => state.hooks)
   const [tab, setTab] = useState<ExtTab>('mcp')
   const [addOpen, setAddOpen] = useState(false)
+  const [logServerId, setLogServerId] = useState<string | null>(null)
 
   const connected = servers.filter((server) => server.status === 'connected').length
   const tools = servers.reduce((total, server) => total + server.tools.length, 0)
@@ -82,7 +84,7 @@ export function ExtensionsView() {
               </div>
               <div className="mcp-grid">
                 {servers.map((server) => (
-                  <McpCard server={server} key={server.id} />
+                  <McpCard server={server} key={server.id} onLog={() => setLogServerId(server.id)} />
                 ))}
                 <button type="button" className="mcp-add" onClick={() => setAddOpen(true)}>
                   <span className="mcp-add-icon"><Plus size={16} /></span>
@@ -195,11 +197,15 @@ export function ExtensionsView() {
       </div>
 
       <AddMcpModal open={addOpen} onClose={() => setAddOpen(false)} />
+      <McpLogModal
+        server={servers.find((server) => server.id === logServerId) ?? null}
+        onClose={() => setLogServerId(null)}
+      />
     </div>
   )
 }
 
-function McpCard({ server }: { server: McpServer }) {
+function McpCard({ server, onLog }: { server: McpServer; onLog: () => void }) {
   const toggle = useUIStore((state) => state.toggleMcp)
   const restart = useUIStore((state) => state.restartMcp)
   const remove = useUIStore((state) => state.removeMcpServer)
@@ -252,7 +258,7 @@ function McpCard({ server }: { server: McpServer }) {
         <button type="button" className="btn btn-sm" onClick={() => restart(server.id)}>
           <RefreshCw size={11} /> 重启
         </button>
-        <button type="button" className="btn btn-sm" onClick={() => pushToast('服务器日志已打开', 'info')}>
+        <button type="button" className="btn btn-sm" onClick={onLog}>
           日志
         </button>
         <span className="mcp-actions-space" />

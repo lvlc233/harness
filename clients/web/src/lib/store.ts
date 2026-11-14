@@ -152,6 +152,7 @@ interface UIState {
   setModel: (modelId: string) => void
   setDefaultModel: (modelId: string) => void
   toggleModel: (modelId: string) => void
+  configureProvider: (provider: string) => void
   setEffort: (effort: Effort) => void
   setPermission: (permission: PermissionMode) => void
   addProject: (name: string, path: string) => void
@@ -1019,9 +1020,21 @@ export const useUIStore = create<UIState>()((set, get) => {
       get().pushToast('默认模型已更新', 'success')
     },
     toggleModel: (modelId) => {
+      const model = get().models.find((entry) => entry.id === modelId)
+      if (model && !model.enabled && /未配置|未启动/.test(model.note ?? '')) {
+        get().pushToast('请先配置该模型的凭据或端点', 'warning')
+        return
+      }
       set((state) => ({
         models: state.models.map((model) =>
           model.id === modelId ? { ...model, enabled: !model.enabled } : model,
+        ),
+      }))
+    },
+    configureProvider: (provider) => {
+      set((state) => ({
+        models: state.models.map((model) =>
+          model.provider.includes(provider) ? { ...model, note: '已配置凭据' } : model,
         ),
       }))
     },
@@ -1337,7 +1350,9 @@ export const useUIStore = create<UIState>()((set, get) => {
     dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),
     resetDemo: () => {
       try {
-        localStorage.removeItem(STORAGE_KEY)
+        Object.keys(localStorage)
+          .filter((key) => key.startsWith('harness.'))
+          .forEach((key) => localStorage.removeItem(key))
       } catch {
         // storage might be unavailable
       }

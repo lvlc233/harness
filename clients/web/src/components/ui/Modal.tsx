@@ -2,6 +2,12 @@ import { useEffect, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 
+let openModalCount = 0
+
+export function hasOpenModal() {
+  return openModalCount > 0
+}
+
 interface ModalProps {
   open: boolean
   onClose: () => void
@@ -15,11 +21,18 @@ interface ModalProps {
 export function Modal({ open, onClose, title, description, children, width = 460, footer }: ModalProps) {
   useEffect(() => {
     if (!open) return
+    openModalCount += 1
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        onClose()
+      }
     }
     document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
+    return () => {
+      openModalCount = Math.max(0, openModalCount - 1)
+      document.removeEventListener('keydown', onKey)
+    }
   }, [open, onClose])
 
   if (!open) return null

@@ -11,9 +11,12 @@ const toneIcon = {
 export function ToastStack() {
   const toasts = useUIStore((state) => state.toasts)
   const dismiss = useUIStore((state) => state.dismissToast)
+  const overModal = useUIStore(
+    (state) => state.settingsOpen || state.paletteOpen || state.notificationsOpen,
+  )
 
   return (
-    <div className="toast-stack" aria-live="polite">
+    <div className="toast-stack" data-over-modal={overModal} aria-live="polite">
       {toasts.map((toast) => {
         const Icon = toneIcon[toast.tone]
         return (

@@ -28,9 +28,11 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import type { SettingsTab } from '../../types'
-import { compactNumber, downloadText, formatTokens, relativeTime } from '../../lib/format'
+import { compactNumber, downloadText, formatTokens, relativeTime, statusLabel } from '../../lib/format'
 import { altLabel, modKey } from '../../lib/platform'
 import { Logo } from '../ui/Logo'
+import { McpLogModal } from '../ui/McpLogModal'
+import { hasOpenModal, Modal } from '../ui/Modal'
 
 const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Settings2; title: string; description: string }> = [
   { id: 'general', label: '常规', icon: Settings2, title: '常规', description: '语言、默认工作区与启动行为。' },
@@ -44,7 +46,17 @@ const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Settings2; titl
   { id: 'data', label: '数据', icon: Database, title: '数据与存储', description: '会话、运行记录与本地缓存的存放位置。' },
 ]
 
-function Switch({ checked, onChange, label }: { checked: boolean; onChange: (value: boolean) => void; label: string }) {
+function Switch({
+  checked,
+  onChange,
+  label,
+  disabled = false,
+}: {
+  checked: boolean
+  onChange: (value: boolean) => void
+  label: string
+  disabled?: boolean
+}) {
   return (
     <button
       type="button"
@@ -53,6 +65,7 @@ function Switch({ checked, onChange, label }: { checked: boolean; onChange: (val
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
     >
       <span />
@@ -98,7 +111,7 @@ export function SettingsModal() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close()
+      if (event.key === 'Escape' && !hasOpenModal()) close()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
@@ -401,8 +414,64 @@ function ModelsSection() {
   const models = useUIStore((state) => state.models)
   const setDefaultModel = useUIStore((state) => state.setDefaultModel)
   const toggleModel = useUIStore((state) => state.toggleModel)
+  const configureProvider = useUIStore((state) => state.configureProvider)
   const pushToast = useUIStore((state) => state.pushToast)
+  const [credentialProvider, setCredentialProvider] = useState<string | null>(null)
+  const [credentialValue, setCredentialValue] = useState('')
+  const [addProviderOpen, setAddProviderOpen] = useState(false)
+  const [providerName, setProviderName] = useState('')
+  const [providerBase, setProviderBase] = useState('')
+  const [providerKey, setProviderKey] = useState('')
+  const [extraProviders, setExtraProviders] = useState<string[]>(() => {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('harness.extraProviders') ?? '[]')
+      return Array.isArray(parsed) ? parsed.filter((entry) => typeof entry === 'string') : []
+    } catch {
+      return []
+    }
+  })
+
   const enabled = models.filter((model) => model.enabled).length
+  const anthropicReady = models.find((model) => model.id === 'claude-sonnet-4.6')?.note !== '未配置 API Key'
+  const localReady = models.find((model) => model.id === 'qwen3.5-32b')?.note !== '本机模型未启动'
+  const configuredProviders = 2 + (anthropicReady ? 1 : 0) + (localReady ? 1 : 0) + extraProviders.length
+
+  const openCredential = (provider: string) => {
+    setCredentialProvider(provider)
+    setCredentialValue('')
+  }
+
+  const saveCredential = () => {
+    if (!credentialProvider || !credentialValue.trim()) return
+    try {
+      localStorage.setItem(`harness.credential.${credentialProvider}`, 'configured')
+    } catch {
+      /* storage might be unavailable */
+    }
+    if (credentialProvider === 'Anthropic' || credentialProvider === '本地') {
+      configureProvider(credentialProvider)
+    }
+    pushToast(`${credentialProvider} 凭据已保存（演示）`, 'success')
+    setCredentialProvider(null)
+    setCredentialValue('')
+  }
+
+  const saveProvider = () => {
+    const name = providerName.trim()
+    if (!name) return
+    const next = [...extraProviders, name]
+    setExtraProviders(next)
+    try {
+      localStorage.setItem('harness.extraProviders', JSON.stringify(next))
+    } catch {
+      /* storage might be unavailable */
+    }
+    setAddProviderOpen(false)
+    setProviderName('')
+    setProviderBase('')
+    setProviderKey('')
+    pushToast('提供方已添加（演示）', 'success')
+  }
 
   return (
     <div className="settings-stack">
@@ -416,10 +485,10 @@ function ModelsSection() {
           <span>个默认模型</span>
         </div>
         <div>
-          <b>2</b>
+          <b>{configuredProviders}</b>
           <span>个提供方已配置</span>
         </div>
-        <button type="button" className="btn btn-sm" onClick={() => pushToast('模型提供方配置需要 API Key', 'info')}>
+        <button type="button" className="btn btn-sm" onClick={() => setAddProviderOpen(true)}>
           <PlusIcon /> 添加提供方
         </button>
       </div>
@@ -456,6 +525,7 @@ function ModelsSection() {
                 checked={model.enabled}
                 onChange={() => toggleModel(model.id)}
                 label={`${model.enabled ? '停用' : '启用'} ${model.name}`}
+                disabled={!model.enabled && /未配置|未启动/.test(model.note ?? '')}
               />
             </div>
           ))}
@@ -465,26 +535,133 @@ function ModelsSection() {
       <section className="settings-card">
         <h3>提供方</h3>
         <SettingRow title="DeepSeek" description="已配置 API Key · 2 个模型" badge="已连接">
-          <button type="button" className="btn btn-sm" onClick={() => pushToast('凭据已保存在本机钥匙串', 'info')}>
+          <button type="button" className="btn btn-sm" onClick={() => openCredential('DeepSeek')}>
             管理凭据
           </button>
         </SettingRow>
         <SettingRow title="OpenAI" description="已配置 API Key · 1 个模型" badge="已连接">
-          <button type="button" className="btn btn-sm" onClick={() => pushToast('凭据已保存在本机钥匙串', 'info')}>
+          <button type="button" className="btn btn-sm" onClick={() => openCredential('OpenAI')}>
             管理凭据
           </button>
         </SettingRow>
-        <SettingRow title="Anthropic" description="未配置 API Key，模型不可用" badge="未配置">
-          <button type="button" className="btn btn-sm" onClick={() => pushToast('请添加 Anthropic API Key', 'warning')}>
-            添加 Key
+        <SettingRow
+          title="Anthropic"
+          description={anthropicReady ? '已配置 API Key · 1 个模型' : '未配置 API Key，模型不可用'}
+          badge={anthropicReady ? '已连接' : '未配置'}
+        >
+          <button type="button" className="btn btn-sm" onClick={() => openCredential('Anthropic')}>
+            {anthropicReady ? '管理凭据' : '添加 Key'}
           </button>
         </SettingRow>
-        <SettingRow title="本地 llama.cpp" description="未检测到运行中的本地模型端点" badge="未启动">
-          <button type="button" className="btn btn-sm" onClick={() => pushToast('本地模型端点未启动', 'warning')}>
-            检测端点
+        <SettingRow
+          title="本地 llama.cpp"
+          description={localReady ? '本地模型端点已连接' : '未检测到运行中的本地模型端点'}
+          badge={localReady ? '已连接' : '未启动'}
+        >
+          <button type="button" className="btn btn-sm" onClick={() => openCredential('本地')}>
+            {localReady ? '管理端点' : '配置端点'}
           </button>
         </SettingRow>
+        {extraProviders.map((provider) => (
+          <SettingRow key={provider} title={provider} description="本地添加的提供方（演示）" badge="已添加">
+            <button type="button" className="btn btn-sm" onClick={() => openCredential(provider)}>
+              管理凭据
+            </button>
+          </SettingRow>
+        ))}
       </section>
+
+      <Modal
+        open={Boolean(credentialProvider)}
+        onClose={() => setCredentialProvider(null)}
+        title={`${credentialProvider ?? ''} 凭据`}
+        description="凭据只保存在本机；演示环境不会发起真实请求。"
+        width={460}
+      >
+        <div className="form-field">
+          <label htmlFor="provider-credential">API Key</label>
+          <input
+            id="provider-credential"
+            type="password"
+            value={credentialValue}
+            onChange={(event) => setCredentialValue(event.target.value)}
+            placeholder="sk-…"
+            autoFocus
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') saveCredential()
+            }}
+          />
+          <span className="form-hint">保存后会出现在本机凭据列表；不会上传。</span>
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={() => setCredentialProvider(null)}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!credentialValue.trim()}
+            onClick={saveCredential}
+          >
+            保存凭据
+          </button>
+        </div>
+      </Modal>
+
+      <Modal
+        open={addProviderOpen}
+        onClose={() => setAddProviderOpen(false)}
+        title="添加提供方"
+        description="只保存到本机；演示环境不会发起真实请求。"
+        width={480}
+      >
+        <div className="form-field">
+          <label htmlFor="provider-name">名称</label>
+          <input
+            id="provider-name"
+            value={providerName}
+            onChange={(event) => setProviderName(event.target.value)}
+            placeholder="例如 Together"
+            autoFocus
+          />
+        </div>
+        <div className="form-field">
+          <label htmlFor="provider-base">基础 URL（可选）</label>
+          <input
+            id="provider-base"
+            className="mono"
+            value={providerBase}
+            onChange={(event) => setProviderBase(event.target.value)}
+            placeholder="https://api.example.com/v1"
+          />
+        </div>
+        <div className="form-field">
+          <label htmlFor="provider-key">API Key</label>
+          <input
+            id="provider-key"
+            type="password"
+            value={providerKey}
+            onChange={(event) => setProviderKey(event.target.value)}
+            placeholder="sk-…"
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') saveProvider()
+            }}
+          />
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={() => setAddProviderOpen(false)}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!providerName.trim()}
+            onClick={saveProvider}
+          >
+            添加
+          </button>
+        </div>
+      </Modal>
     </div>
   )
 }
@@ -568,6 +745,12 @@ function PermissionsSection() {
 
       <section className="settings-card">
         <h3>审批规则</h3>
+        {session?.permission === 'full' && (
+          <div className="permission-warning">
+            <ShieldAlert size={12} />
+            当前是「完全访问」，下列审批规则不会拦截工具调用；切回其他模式后恢复。
+          </div>
+        )}
         <SettingRow title="工作区外写入" description="写入项目目录之外的路径时强制二次确认。">
           <Switch
             checked={preferences.askOutsideWrite}
@@ -605,7 +788,7 @@ function McpSection() {
   const toggle = useUIStore((state) => state.toggleMcp)
   const setView = useUIStore((state) => state.setView)
   const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
-  const pushToast = useUIStore((state) => state.pushToast)
+  const [logServerId, setLogServerId] = useState<string | null>(null)
   const connected = servers.filter((server) => server.status === 'connected').length
   const tools = servers.reduce((total, server) => total + server.tools.length, 0)
 
@@ -643,7 +826,13 @@ function McpSection() {
                   {server.transport} · {server.tools.length} tools · {server.resources} resources
                 </span>
               </div>
-              <button type="button" className="chip mono" style={{ height: 19 }} onClick={() => pushToast('日志已打开', 'info')}>
+              <span className="settings-status-label mono">{statusLabel(server.status)}</span>
+              <button
+                type="button"
+                className="chip mono"
+                style={{ height: 19 }}
+                onClick={() => setLogServerId(server.id)}
+              >
                 日志
               </button>
               <Switch checked={server.status !== 'disabled'} onChange={() => toggle(server.id)} label={`${server.status !== 'disabled' ? '停用' : '启用'} ${server.name}`} />
@@ -651,6 +840,10 @@ function McpSection() {
           ))}
         </div>
       </section>
+      <McpLogModal
+        server={servers.find((server) => server.id === logServerId) ?? null}
+        onClose={() => setLogServerId(null)}
+      />
     </div>
   )
 }
@@ -782,7 +975,16 @@ function DataSection() {
   const notifications = useUIStore((state) => state.notifications)
   const resetDemo = useUIStore((state) => state.resetDemo)
   const pushToast = useUIStore((state) => state.pushToast)
+  const [cacheCleared, setCacheCleared] = useState(() => {
+    try {
+      return localStorage.getItem('harness.cacheCleared') === '1'
+    } catch {
+      return false
+    }
+  })
   const messages = sessions.reduce((total, session) => total + session.messages.length, 0)
+  const cacheSize = cacheCleared ? 0 : 4.8
+  const totalSize = 18.4 - (cacheCleared ? 4.8 : 0)
   const exportAll = () => {
     downloadText(
       'harness-workspace-export.json',
@@ -800,19 +1002,19 @@ function DataSection() {
           <span className="storage-icon"><HardDrive size={18} /></span>
           <div>
             <b className="mono">G:\work\harness\.local</b>
-            <span>会话 {sessions.length} 个 · 消息 {messages} 条 · 约 18.4 MB</span>
+            <span>会话 {sessions.length} 个 · 消息 {messages} 条 · 约 {totalSize.toFixed(1)} MB</span>
           </div>
           <span className="chip mono">本地</span>
         </div>
         <div className="storage-bar">
-          <span style={{ width: '34%' }} />
-          <span style={{ width: '22%', opacity: 0.7 }} />
-          <span style={{ width: '12%', opacity: 0.4 }} />
+          <span style={{ width: cacheCleared ? '48%' : '34%' }} />
+          <span style={{ width: cacheCleared ? '30%' : '22%', opacity: 0.7 }} />
+          <span style={{ width: cacheCleared ? '0%' : '12%', opacity: 0.4 }} />
         </div>
         <div className="storage-legend">
           <span><i style={{ background: 'var(--accent)' }} /> 会话与运行记录 · 8.2 MB</span>
           <span><i style={{ background: 'var(--info)' }} /> 检查点与快照 · 5.4 MB</span>
-          <span><i style={{ background: 'var(--violet)' }} /> 缓存 · 4.8 MB</span>
+          <span><i style={{ background: 'var(--violet)' }} /> 缓存 · {cacheSize.toFixed(1)} MB</span>
         </div>
       </section>
 
@@ -824,8 +1026,21 @@ function DataSection() {
           </button>
         </SettingRow>
         <SettingRow title="清理会话缓存" description="删除可重新生成的上下文快照，保留消息与变更记录。">
-          <button type="button" className="btn btn-sm" onClick={() => pushToast('缓存已清理 · 释放 4.8 MB', 'success')}>
-            <RefreshCw size={12} /> 清理
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={cacheCleared}
+            onClick={() => {
+              try {
+                localStorage.setItem('harness.cacheCleared', '1')
+              } catch {
+                /* storage might be unavailable */
+              }
+              setCacheCleared(true)
+              pushToast('缓存已清理 · 释放 4.8 MB', 'success')
+            }}
+          >
+            <RefreshCw size={12} /> {cacheCleared ? '已清理' : '清理'}
           </button>
         </SettingRow>
         <SettingRow title="删除所有本地数据" description="会话、设置、检查点与缓存都会被移除。">

@@ -1003,11 +1003,25 @@ button.status-seg:hover {
   position: fixed;
   right: 18px;
   bottom: calc(var(--status-h) + 16px);
-  z-index: 300;
+  z-index: 500;
   display: flex;
   flex-direction: column;
   gap: 8px;
   pointer-events: none;
+}
+
+.toast-stack[data-over-modal='true'] {
+  top: 16px;
+  right: auto;
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%);
+  align-items: center;
+}
+
+.toast-stack[data-over-modal='true'] .toast {
+  width: auto;
+  max-width: min(560px, calc(100vw - 32px));
 }
 
 .toast {
@@ -1023,8 +1037,12 @@ button.status-seg:hover {
   color: var(--text-2);
   font-size: var(--text-base);
   line-height: 1.45;
-  pointer-events: auto;
+  pointer-events: none;
   animation: fade-up 220ms var(--ease-out);
+}
+
+.toast .toast-close {
+  pointer-events: auto;
 }
 
 .toast[data-tone='success'] svg {
