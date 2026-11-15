@@ -88,8 +88,12 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
   if (process.env.HARNESS_CAPTURE_MODEL_INPUT !== undefined && !["0", "1"].includes(process.env.HARNESS_CAPTURE_MODEL_INPUT))
     throw new Error("HARNESS_CAPTURE_MODEL_INPUT must be 0 or 1");
   const cwd = resolve(selection.cwd || process.env.HARNESS_WORKSPACE || process.env.NONLINEAR_WORKSPACE || (sourceCheckout ? project : process.cwd()));
-  if (!(await stat(cwd)).isDirectory())
-    throw new Error("Project directory does not exist");
+  const projectStats = await stat(cwd).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") throw new Error(`Project directory does not exist: ${cwd}`);
+    if (error.code === "ENOTDIR") throw new Error(`Project path contains a non-directory component: ${cwd}`);
+    throw error;
+  });
+  if (!projectStats.isDirectory()) throw new Error(`Project path is not a directory: ${cwd}`);
   let local: Record<string, unknown> = {};
   try {
     const configPath = configFile;

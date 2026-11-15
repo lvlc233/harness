@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nativeConfig } from "../scripts/serve-native";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,6 +12,20 @@ test("standalone defaults belong to the Harness repository", async () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
   if (!process.env.HARNESS_WORKSPACE && !process.env.NONLINEAR_WORKSPACE) assert.equal(config.cwd, resolve(root));
   if (!process.env.HARNESS_STORAGE) assert.equal(config.storage, resolve(root, ".local/native-harness"));
+});
+
+test("project directory diagnostics distinguish a missing path from a file", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "harness-project-"));
+  const file = join(directory, "file");
+  const missing = join(directory, "missing");
+  try {
+    await writeFile(file, "");
+    await assert.rejects(nativeConfig({ cwd: file }), { message: `Project path is not a directory: ${file}` });
+    await assert.rejects(nativeConfig({ cwd: missing }), { message: `Project directory does not exist: ${missing}` });
+  } finally {
+    await rm(file, { force: true });
+    await rmdir(directory);
+  }
 });
 
 test("local model presets use loopback and allow a longer model request deadline", async () => {
