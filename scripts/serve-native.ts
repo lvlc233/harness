@@ -285,7 +285,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     mcpServers,
     toolPolicy: local.toolPolicy as NativeConfig["toolPolicy"],
     ...(local.outputSchema === undefined ? {} : { outputSchema: local.outputSchema as Record<string, unknown> }),
-    skillRoots: paths("skillRoots", [resolve(homedir(), ".codex/skills")]),
+    skillRoots: paths("skillRoots", [resolve(project, "skills"), resolve(homedir(), ".codex/skills")]),
     instructionFiles: paths("instructionFiles", [
       resolve(homedir(), ".codex/AGENTS.md"),
     ]),

@@ -1,0 +1,8 @@
+interface:
+  display_name: "Copy and Adapt"
+  short_description: "复制已有代码再改，不从零生成"
+  brand_color: "#2F6F4E"
+  default_prompt: "Use $copy-and-adapt to lift this component into the project and patch it instead of rewriting it."
+
+policy:
+  allow_implicit_invocation: true

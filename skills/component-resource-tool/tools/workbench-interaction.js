@@ -1,0 +1,27 @@
+// Single workbench: project storage, per-layer controls and direct manipulation.
+for(const id of ['templateChoice','useTemplate','saveTemplate','example'])$(id).hidden=true;
+document.querySelector('.configuration>h2').textContent='图层';
+document.querySelector('.configuration>.config-help').hidden=true;
+const bar=document.querySelector('.modebar');bar.replaceChildren();
+for(const [cls,label]of [['hide-library','素材栏'],['hide-layers','图层栏']]){const b=el('button','',label);b.setAttribute('aria-expanded','true');b.onclick=()=>{const hidden=document.body.classList.toggle(cls);b.setAttribute('aria-expanded',!hidden);requestAnimationFrame(fit);};bar.append(b);}
+const count=el('span');bar.append(count);
+for(const id of ['width','height']){$(id).type='text';$(id).inputMode='numeric';$(id).setAttribute('aria-label',id==='width'?'画布宽度（像素）':'画布高度（像素）');}
+const presets=el('select');presets.setAttribute('aria-label','画布尺寸预设');presets.add(new Option('尺寸预设…',''));
+for(const [name,w,h]of [['卡面 / 身份牌 / 技能卡 / 卡背',1024,1536],['单图 / 角色设定 / 道具',1024,1024],['货币',1830,900],['手机封面',720,546],['网页封面',1200,650],['项目列表图',686,280],['项目头图',400,400]])presets.add(new Option(`${name} · ${w} × ${h}`,`${w},${h}`));
+presets.title='依据：文档/小拍卖资产生成规则.md；仅更改画布尺寸';presets.onchange=()=>{if(!presets.value)return;const[w,h]=presets.value.split(',');$('width').value=w;$('height').value=h;$('resize').click();};document.querySelector('.canvas-tools').prepend(presets);
+const sourceFilter=el('select');sourceFilter.setAttribute('aria-label','按来源筛选素材');sourceFilter.add(new Option('全部原图',''));$('category').after(sourceFilter);
+const renderList=renderAssets;renderAssets=function(){renderList();const used=new Map();for(const i of state.items)if(i.assetId)used.set(i.assetId,(used.get(i.assetId)||0)+1);const groups=new Map();for(const b of [...$('assets').children]){const a=assets.find(a=>b.getAttribute('aria-label')==='添加 '+a.name);if(!a)continue;if(sourceFilter.value&&a.sourceId!==sourceFilter.value){b.remove();continue;}if(![...sourceFilter.options].some(o=>o.value===a.sourceId)&&a.sourceId)sourceFilter.add(new Option(a.sourceId,a.sourceId));const label=a.category||'未分类';if(!groups.has(label))groups.set(label,[]);const n=used.get(a.id)||0;if(n)b.append(el('small','used-count','已用 '+n));groups.get(label).push(b);} $('assets').replaceChildren();for(const [name,buttons]of groups){$('assets').append(el('h3','asset-group',name),...buttons);}};
+sourceFilter.onchange=$('search').oninput=$('category').onchange=renderAssets;
+fetch('/api/sources').then(r=>r.json()).then(list=>{for(const s of list){let o=[...sourceFilter.options].find(o=>o.value===s.id);if(!o){o=new Option(s.name,s.id);sourceFilter.add(o);}o.textContent=s.name;}}).catch(()=>{});
+const badges=el('div','canvas-badges');$('surface').append(badges);
+function paintBadges(){badges.replaceChildren();state.items.forEach((item,n)=>{if(!item.visible)return;const b=el('button','canvas-badge'+(item.id===selected?' active':''),String(n+1));b.title=item.name;b.setAttribute('aria-label','选中第 '+(n+1)+' 层 '+item.name);b.style.left=Math.max(0,Math.min(95,item.x/state.width*100))+'%';b.style.top=Math.max(0,Math.min(96,item.y/state.height*100))+'%';b.onclick=()=>{selected=item.id;refresh();};badges.append(b);});}
+const oldSelect=selectionBox;selectionBox=function(){oldSelect();paintBadges();};
+const updateWorkbench=refresh;refresh=function(){updateWorkbench();count.textContent=`${state.items.length} 个组件 · ${state.items.filter(i=>i.visible).length} 层可见`;renderAssets();paintBadges();};
+const movePointer=$('canvas').onpointermove;$('canvas').onpointermove=e=>{movePointer(e);if(drag?.moved){properties();renderConfiguration();paintBadges();}};
+let wheelTimer=null,wheelActive=false;
+$('canvas').addEventListener('wheel',e=>{if(!current())return;e.preventDefault();if(!wheelActive){history.push(clone(state));future=[];wheelActive=true;}const i=current(),factor=e.deltaY<0?1.05:1/1.05,w=Math.max(1,Math.min(16000,i.w*factor)),h=Math.max(1,Math.min(16000,i.h*factor));i.x+=(i.w-w)/2;i.y+=(i.h-h)/2;i.w=w;i.h=h;mark();refresh();clearTimeout(wheelTimer);wheelTimer=setTimeout(()=>wheelActive=false,250);},{passive:false});
+const menu=el('div','canvas-menu');menu.hidden=true;document.body.append(menu);
+$('canvas').oncontextmenu=e=>{e.preventDefault();const p=point(e);const item=[...state.items].reverse().find(i=>{if(!i.visible)return false;const dx=p.x-i.x-i.w/2,dy=p.y-i.y-i.h/2,a=-i.rotation*Math.PI/180;return Math.abs(dx*Math.cos(a)-dy*Math.sin(a))<=i.w/2&&Math.abs(dx*Math.sin(a)+dy*Math.cos(a))<=i.h/2;});selected=item?.id||null;refresh();menu.replaceChildren();if(!item){menu.hidden=true;return;}menu.append(el('strong','',item.name));for(const[id,label]of [['center','水平居中'],['raise','向前一层'],['lower','向后一层'],['duplicate','复制'],['remove','移除']]){const b=el('button','',label);b.onclick=()=>{$(id).click();menu.hidden=true;};menu.append(b);}const settings=el('button','','位置、尺寸与外观…');settings.onclick=()=>{document.body.classList.remove('hide-layers');fineDock.open=true;fineDock.scrollIntoView({block:'nearest'});menu.hidden=true;fit();};menu.append(settings);menu.hidden=false;menu.style.left=Math.min(e.clientX,innerWidth-210)+'px';menu.style.top=Math.min(e.clientY,innerHeight-310)+'px';};
+document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))menu.hidden=true;});document.addEventListener('keydown',e=>{if(e.key==='Escape')menu.hidden=true;});
+document.querySelector('.stage-bottom>span').textContent='拖动摆放 · 滚轮缩放选中层 · 右键设置';
+refresh();
