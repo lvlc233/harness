@@ -718,6 +718,11 @@ export async function harnessCli(argv: string[]): Promise<number> {
       process.stderr.write(`Run: ${id}\n`);
     } else if (args.command === "cancel") {
       output(await api(`runs/${id}/cancel`, "POST"));
+      if (args.format === "text") {
+        const observed = await api(`runs/${id}`).catch(() => undefined);
+        const status = typeof observed?.status === "string" ? terminalText(observed.status) : "unavailable";
+        process.stderr.write(`Cancel request acknowledged. Observed run status: ${status}. The run may already have finished; check its latest status: ${cliCommandPrefix()} show "${id}" --url "${args.url}"\n`);
+      }
       return 0;
     } else if (args.command === "steer") {
       const instruction = await api(`runs/${id}/steer`, "POST", { prompt: args.prompt });
