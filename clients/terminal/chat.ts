@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { readRunEvents } from "../../scripts/event-reader";
+import { serviceFetch } from "../../scripts/service-fetch";
 import type { RequestCard } from "../../src/domain/protocol";
 import { terminalText } from "./text";
 
@@ -14,7 +15,7 @@ export async function terminalChat(options: { url: string; workspace?: string; p
   let current: string | undefined, active: AbortController | undefined;
   const session = new AbortController();
   const api = async (path: string, body?: unknown) => {
-    const response = await fetch(options.url + "/api/harness/" + path, { method: body === undefined ? "GET" : "POST",
+    const response = await serviceFetch(options.url + "/api/harness/" + path, { method: body === undefined ? "GET" : "POST",
       headers: body === undefined ? {} : { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error((await response.text()).slice(0, 1000));
     return response.json();

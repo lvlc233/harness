@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { RunEvent } from "../src/domain/harness";
+import { serviceFetch } from "./service-fetch";
 
 export async function readRunEvents(url: string, signal: AbortSignal, emit: (row: RunEvent) => void) {
   let last = 0;
@@ -7,7 +8,7 @@ export async function readRunEvents(url: string, signal: AbortSignal, emit: (row
     signal.throwIfAborted();
     const target = new URL(url); target.searchParams.set("after", String(last));
     try {
-      const response = await fetch(target, { signal });
+      const response = await serviceFetch(target, { signal });
       if (!response.ok || !response.body) throw new Error("Unable to read run events");
       const decoder = new TextDecoder();
       let pending = "";

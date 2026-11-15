@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { harnessVersion } from "./version";
 import { exportRun } from "./run-export";
 import { readRunEvents } from "./event-reader";
+import { serviceFetch } from "./service-fetch";
 import { auditTranscript } from "../src/domain/run-audit";
 import { terminalText } from "../clients/terminal/text";
 import {
@@ -490,7 +491,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
   let ownedId: string | undefined;
   const controller = new AbortController();
   const api = async (path: string, method = "GET", body?: unknown) => {
-    const response = await fetch(args.url + "/api/harness/" + path, {
+    const response = await serviceFetch(args.url + "/api/harness/" + path, {
       method,
       headers: body === undefined ? {} : { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),

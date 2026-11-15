@@ -28,7 +28,7 @@ npm ci
 npm run check
 npm test
 npm start
-npm run harness -- help
+node bin/harness.mjs help
 ```
 
 默认项目目录为本仓库，配置在 `.local/harness.config.yml`，运行存储在 `.local/native-harness`；可用环境变量覆盖。模型配置与限制见 [内核协议](docs/kernel.md)。
@@ -36,14 +36,14 @@ npm run harness -- help
 服务启动后，可以用同一项目 ID 绑定目录并执行：
 
 ```powershell
-npm run harness -- bind --workspace my-project --path G:/work/my-project
-npm run harness -- run "查看项目并说明下一步" --workspace my-project --format ndjson
-npm run harness -- list --workspace my-project
+node bin/harness.mjs bind --workspace my-project --path G:/work/my-project
+node bin/harness.mjs run "查看项目并说明下一步" --workspace my-project --format ndjson
+node bin/harness.mjs list --workspace my-project
 ```
 
 运行 ID 写入 stderr；工具需要审批时，用 `respond` 命令明确批准或拒绝。`resume` 续接原始记录，`fork` 按消息位置分叉；两者不重放历史调用。`export`/`import` 提供 JSON 归档往返，`search`、`tree`、`usage` 和 `output` 用于回查。完整参数见 [CLI 协议](docs/cli.md)。
 
-`npm run harness -- diagnose --format json` 可在服务未启动时检查配置，不请求模型。通过 `HARNESS_PROFILE` 选择配置组合；`toolPolicy` 设置更严格的工具限制，`outputSchema` 校验最终 JSON。运行与工具预算见内核文档。
+`node bin/harness.mjs diagnose --format json` 可在服务未启动时检查配置，不请求模型。通过 `HARNESS_PROFILE` 选择配置组合；`toolPolicy` 设置更严格的工具限制，`outputSchema` 校验最终 JSON。运行与工具预算见内核文档。
 
 ## 源码
 

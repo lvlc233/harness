@@ -1,6 +1,6 @@
 # 命令行协议
 
-先在 Harness 仓库根目录执行 npm start，另一个终端使用 npm run harness -- <command>。
+先在 Harness 仓库根目录执行 npm start，另一个终端使用 `node bin/harness.mjs <command>`。
 
 chat [--workspace id] [--permission ask|workspace|full] 是 clients/terminal 下的文本客户端，需真实 TTY；逐轮通过 resume 接续，展示流式文本并收集审批/问题回答。/exit 退出，Ctrl-C 取消当前运行。客户端无本地调度事实。不宣称全屏 TUI、快捷键体系或所有取消竞态均已验收。
 
@@ -8,7 +8,7 @@ chat [--workspace id] [--permission ask|workspace|full] 是 clients/terminal 下
 
 chat 与 CLI text 事件输出会去除 ANSI/OSC 及终端控制字符，保留普通换行和 tab，避免模型或工具内容控制终端。JSON/NDJSON、输出文件和 transcript 保留原文；显示过滤不改变历史事实。
 
-也可用 `npm run harness -- serve` 启动同一原生服务；配置、存储锁、监听地址与信号关闭流程与 npm start 共用实现，不启动第二套内核。
+也可用 `node bin/harness.mjs serve` 启动同一原生服务；配置、存储锁、监听地址与信号关闭流程与 npm start 共用实现，不启动第二套内核。
 
 serve 和 diagnose 支持 --cd <目录>、--profile <名称>。命令参数优先于 HARNESS_WORKSPACE/HARNESS_PROFILE，目录按调用进程位置解析；不会修改进程环境变量或写回配置。其他客户端命令继续连接已运行服务，不通过这些参数偷偷切换服务配置。
 
