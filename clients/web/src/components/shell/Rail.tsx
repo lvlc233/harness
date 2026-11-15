@@ -26,6 +26,7 @@ export function Rail() {
   const setView = useUIStore((state) => state.setView)
   const setPaletteOpen = useUIStore((state) => state.setPaletteOpen)
   const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
+  const setSidebarOpen = useUIStore((state) => state.setSidebarOpen)
 
   return (
     <nav className="rail" aria-label="主导航">
@@ -47,7 +48,10 @@ export function Rail() {
               key={item.id}
               className="rail-item"
               data-active={view === item.id}
-              onClick={() => setView(item.id)}
+              onClick={() => {
+                setView(item.id)
+                if (item.id === 'chat' && window.innerWidth <= 960) setSidebarOpen(true)
+              }}
               aria-label={item.label}
               aria-current={view === item.id ? 'page' : undefined}
             >

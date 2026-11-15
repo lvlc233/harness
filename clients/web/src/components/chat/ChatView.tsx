@@ -34,10 +34,13 @@ export function ChatView() {
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
-    el.scrollTop = 0
-    atBottomRef.current = false
-    setAtBottom(false)
+    const frame = requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight
+      atBottomRef.current = true
+      setAtBottom(true)
+    })
     lastLengthRef.current = session?.messages.length ?? 0
+    return () => cancelAnimationFrame(frame)
   }, [activeSessionId])
 
   useEffect(() => {

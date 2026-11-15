@@ -143,7 +143,7 @@ export function InsightsView() {
             <div className="chart-head">
               <div>
                 <h3>Token 用量</h3>
-                <p>输入与输出按天汇总 · 悬停查看明细</p>
+                <p>输入与输出按天汇总 · 悬停或点按查看明细</p>
               </div>
               <div className="chart-legend">
                 <span><i style={{ background: 'var(--accent)' }} /> 总量</span>
@@ -193,6 +193,8 @@ export function InsightsView() {
                         fill="transparent"
                         onMouseEnter={() => setHover(index)}
                         onMouseLeave={() => setHover(null)}
+                        onClick={() => setHover(index)}
+                        onPointerDown={() => setHover(index)}
                       />
                     </g>
                   )

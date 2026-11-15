@@ -1099,6 +1099,10 @@
   background: var(--chat-bg);
 }
 
+.editor-back {
+  display: none;
+}
+
 .editor-tabs {
   display: flex;
   align-items: stretch;
@@ -2290,16 +2294,57 @@
 
   .files-layout {
     grid-template-columns: 1fr;
-    grid-template-rows: 194px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .chart-axis {
+    font-size: 10px;
+  }
+
+  .files-layout[data-mobile-pane='tree'] .editor,
+  .files-layout[data-mobile-pane='editor'] .explorer {
+    display: none;
   }
 
   .explorer {
     border-right: 0;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 0;
   }
 
   .explorer-foot {
     display: none;
+  }
+
+  .editor-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    padding: 0 10px;
+    border-right: 1px solid var(--line);
+    color: var(--accent);
+    font-size: 10px;
+    white-space: nowrap;
+  }
+
+  .editor-code {
+    padding: 12px 14px 24px;
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .editor-code-row {
+    min-width: 0;
+  }
+
+  .editor-gutter {
+    display: none;
+  }
+
+  .editor-scroll {
+    overflow-x: hidden;
+    overflow-y: auto;
   }
 
   .sessions-table-head,

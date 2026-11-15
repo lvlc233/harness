@@ -91,7 +91,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
         <ShieldCheck size={10} />
         {isPlan
           ? '批准后 Harness 会开始执行计划；拒绝则不修改工作区，可改目标重发。'
-          : '批准只作用于这次运行；审批记录会写入会话轨迹。'}
+          : '允许一次只作用于这次运行；始终允许会记住该命令。审批记录会写入会话轨迹。'}
       </div>
     </section>
   )

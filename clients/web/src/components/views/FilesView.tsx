@@ -46,6 +46,7 @@ export function FilesView() {
   )
   const [showDiff, setShowDiff] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [mobilePane, setMobilePane] = useState<'tree' | 'editor'>('tree')
 
   const session = sessions.find((entry) => entry.id === activeSessionId)
   const changes = session?.changes ?? []
@@ -68,6 +69,11 @@ export function FilesView() {
     walk(files)
     return out.slice(0, 60)
   }, [files, query])
+
+  const openMobileFile = (path: string) => {
+    openFile(path)
+    setMobilePane('editor')
+  }
 
   const toggleDir = (path: string) => {
     setOpenDirs((current) => {
@@ -122,7 +128,7 @@ export function FilesView() {
         </div>
       </header>
 
-      <div className="files-layout">
+      <div className="files-layout" data-mobile-pane={mobilePane}>
         <aside className="explorer">
           <div className="explorer-head">
             <span className="eyebrow">资源管理器</span>
@@ -151,7 +157,7 @@ export function FilesView() {
                     key={node.id}
                     className="tree-row"
                     data-active={node.path === activeFile}
-                    onClick={() => openFile(node.path)}
+                    onClick={() => openMobileFile(node.path)}
                   >
                     <span className="tree-icon"><FileGlyph path={node.path} /></span>
                     <span className="tree-name">{node.name}</span>
@@ -166,7 +172,7 @@ export function FilesView() {
                 depth={0}
                 openDirs={openDirs}
                 toggleDir={toggleDir}
-                onOpen={openFile}
+                onOpen={openMobileFile}
                 activeFile={activeFile}
                 changeMap={changeMap}
               />
@@ -186,7 +192,7 @@ export function FilesView() {
                 className="explorer-change-row"
                 key={change.path}
                 onClick={() => {
-                  openFile(change.path)
+                  openMobileFile(change.path)
                   setShowDiff(true)
                 }}
               >
@@ -199,6 +205,14 @@ export function FilesView() {
 
         <section className="editor">
           <div className="editor-tabs">
+            <button
+              type="button"
+              className="editor-back"
+              onClick={() => setMobilePane('tree')}
+              aria-label="返回文件列表"
+            >
+              ‹ 文件
+            </button>
             {openFiles.map((path) => {
               const node = findFile(files, path)
               const change = changeMap.get(path)

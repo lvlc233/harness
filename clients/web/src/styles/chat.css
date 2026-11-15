@@ -2449,6 +2449,10 @@
 }
 
 @media (max-width: 640px) {
+  .chat-scroll {
+    padding-bottom: 14px;
+  }
+
   .chat-inner {
     padding: 16px 13px 2px;
   }
