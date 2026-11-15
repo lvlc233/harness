@@ -233,3 +233,54 @@ test("CLI streams a real HTTP run, returns terminal JSON and persists the same r
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("CLI previews an interrupted run without creating another run", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const { mkdir, mkdtemp, realpath, rm, writeFile } = await import("node:fs/promises");
+  const { resolve } = await import("node:path");
+  const { createHarnessServer } = await import("../scripts/serve-harness");
+  await mkdir(".local/tmp", { recursive: true });
+  const directory = await realpath(await mkdtemp(resolve(".local/tmp/resume-preview-")));
+  const id = randomUUID();
+  await mkdir(resolve(directory, "runs"));
+  await writeFile(resolve(directory, "runs", id + ".json"), JSON.stringify({
+    id, workspaceId: "test", boxId: "box", cwd: directory, model: "fixture",
+    permission: "ask", prompt: "test", status: "running", createdAt: 1, updatedAt: 1, events: [],
+    transcript: [{ role: "assistant", content: null, tool_calls: [{
+      id: "call", type: "function", function: { name: "write", arguments: "{}" },
+    }] }],
+  }));
+  let executions = 0;
+  const { server, runs } = await createHarnessServer({
+    executable: "fixture", args: [], cwd: directory, env: {}, provider: "fixture", model: "fixture",
+  }, directory, () => {
+    executions++;
+    throw new Error("Preview must not construct a runtime");
+  });
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as { port: number };
+    const origin = "http://127.0.0.1:" + port;
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      "bin/harness.mjs", "resume", id, "--preview", "--url", origin,
+    ]);
+    const preview = JSON.parse(stdout);
+    assert.equal(preview.sourceRunId, id);
+    assert.equal(preview.sourceStatus, "interrupted");
+    assert.equal(preview.eligible, true);
+    assert.equal(preview.permission, "ask");
+    assert.deepEqual(preview.unknownOutcomes, [{ callId: "call", toolName: "write", messageIndex: 0 }]);
+    const status = await (await fetch(origin + "/api/harness/status")).json();
+    assert.equal(status.counts.interrupted, 1);
+    assert.equal(Object.values(status.counts).reduce((sum: number, count) => sum + Number(count), 0), 1);
+    assert.equal(executions, 0);
+  } finally {
+    await runs.close();
+    server.close();
+    server.closeAllConnections();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

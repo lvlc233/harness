@@ -18,6 +18,7 @@ import { PublicRuntimeError } from "./runtime-contract";
 import { validRunRecord } from "./run-record";
 import { atomicFileWrite } from "./atomic-file";
 import { runMetadata } from "./run-metadata";
+import { auditTranscript } from "../src/domain/run-audit";
 import { runStats } from "../src/domain/run-stats";
 import { goalBudget } from "./harness-goals";
 import { withFileLock } from "./kernel/file-locks";
@@ -357,11 +358,31 @@ export class HarnessRuns {
   continuationModel(run: HarnessRun) {
     return this.options.selectModel && run.metadata?.provider === this.options.provider ? run.model : undefined;
   }
+  private resumeBlocker(run: HarnessRun) {
+    if (activeRun(run.status)) return "请先结束原运行。";
+    if (!run.transcript?.length) return "原运行没有可续接的原始上下文。";
+    return null;
+  }
+  previewResume(id: string, workspaceBlocker: string | null) {
+    const source = this.get(id);
+    const blockedReason = workspaceBlocker ?? this.resumeBlocker(source);
+    return {
+      sourceRunId: source.id,
+      sourceStatus: source.status,
+      eligible: blockedReason === null,
+      blockedReason,
+      workspaceId: source.workspaceId,
+      permission: source.permission,
+      mode: source.mode === "plan" ? "plan" : this.options.executionPolicy?.mode ?? "execute",
+      inheritedModel: this.continuationModel(source) ?? null,
+      queuedSteeringCount: source.steering?.filter(instruction => instruction.status === "queued").length ?? 0,
+      unknownOutcomes: source.transcript?.length ? auditTranscript(source.transcript).unknownOutcomes : null,
+    };
+  }
   async resume(id: string, prompt: string, mode?: "plan" | "execute", selection?: unknown) {
     const previous = this.get(id);
-    if (activeRun(previous.status)) throw new Error("请先结束原运行。");
-    if (!previous.transcript?.length)
-      throw new Error("原运行没有可续接的原始上下文。");
+    const blockedReason = this.resumeBlocker(previous);
+    if (blockedReason) throw new Error(blockedReason);
     if (typeof prompt !== "string" || !prompt.trim())
       throw new Error("续接需要明确的新指令。");
     let model = this.continuationModel(previous);
@@ -380,7 +401,7 @@ export class HarnessRuns {
       reasoningEffort: previous.reasoningEffort,
       mode: mode ?? (previous.mode === "plan" ? "plan" : undefined),
       transcript: [
-        ...previous.transcript,
+        ...previous.transcript!,
         ...(model && model !== previous.model ? [{
           role: "user" as const, origin: "host" as const,
           content: "Harness model changed from " + JSON.stringify(previous.model) + " to " + JSON.stringify(model),

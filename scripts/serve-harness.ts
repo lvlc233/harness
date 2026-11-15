@@ -439,13 +439,21 @@ export async function createHarnessServer(
             reply(res, 200, await projectMutation(() => runs.withdrawSteering(id, input.instructionId)));
             return true;
           }
-          if (match[2] === "resume" && method === "POST") {
-            const previous = runs.get(id),
-              input = await body(req);
+          if (match[2] === "resume" && (method === "GET" || method === "POST")) {
+            const previous = runs.get(id);
+            const workspaceBlocker = async () => {
+              const root = await projects.root(previous.workspaceId).catch(() => null);
+              return root === previous.cwd ? null : "项目目录不可用或已改变，请先恢复原目录再续接。";
+            };
+            if (method === "GET") {
+              reply(res, 200, runs.previewResume(id, await workspaceBlocker()));
+              return true;
+            }
+            const input = await body(req);
             const next = await projectMutation(async () => {
-            if ((await projects.root(previous.workspaceId)) !== previous.cwd)
-              throw new Error("项目目录已改变，请先恢复原目录再续接。");
-            return runs.resume(id, input.prompt, input.mode, input.model);
+              const blocker = await workspaceBlocker();
+              if (blocker) throw new Error(blocker);
+              return runs.resume(id, input.prompt, input.mode, input.model);
             });
             reply(res, 201, { id: next.id });
             return true;

@@ -57,7 +57,7 @@ const commandOptions: Record<string, string[]> = {
   events: ["url", "format"],
   cancel: ["url", "format"],
   retry: ["url", "format"],
-  resume: ["url", "format", "prompt", "workspace", "mode", "model"],
+  resume: ["url", "format", "prompt", "workspace", "mode", "model", "preview"],
   fork: ["url", "format", "prompt", "message"],
   steer: ["url", "format", "prompt"],
   steering: ["url", "format"],
@@ -106,6 +106,7 @@ const usageLines = `
   import <archive.json>
   search <text> [--workspace id]
   resume [run-id] [--workspace id] --prompt <new-instruction> [--model id-or-alias]
+  resume <run-id> --preview
   fork <run-id> --message <zero-based-index> --prompt <new-instruction>
   steer <run-id> --prompt <new-instruction>
   steering <run-id>
@@ -166,6 +167,7 @@ type Args = {
   cd?: string;
   profile?: string;
   resume?: string;
+  preview?: boolean;
   mode?: "execute" | "plan";
   "job-id"?: string;
   view?: "archive" | "share";
@@ -254,8 +256,13 @@ export function parseHarnessArgs(argv: string[]): Args {
   for (let i = 0; i < input.length; i++) {
     const value = input[i];
     if (value.startsWith("--")) {
-      const name = value.slice(2),
-        next = input[++i];
+      const name = value.slice(2);
+      if (name === "preview" && !seen.has(name)) {
+        seen.add(name);
+        result.preview = true;
+        continue;
+      }
+      const next = input[++i];
       if (
         !options.has(name) ||
         seen.has(name) ||
@@ -390,7 +397,9 @@ export function parseHarnessArgs(argv: string[]): Args {
       !Number.isSafeInteger(Number(result.offset ?? 0)) || Number(result.offset ?? 0) < 0 ||
       !Number.isSafeInteger(Number(result.limit ?? 3000)) || Number(result.limit ?? 3000) < 1 || Number(result.limit ?? 3000) > 3000))
     throw new Error("Output requires a valid ID, nonnegative offset and limit 1–3000");
-  if (["resume", "steer", "fork"].includes(result.command) && !result.prompt?.trim())
+  if (result.preview && (!result.id || ["prompt", "workspace", "mode", "model"].some(name => seen.has(name))))
+    throw new Error("Resume preview requires a run ID without continuation options");
+  if (!result.preview && ["resume", "steer", "fork"].includes(result.command) && !result.prompt?.trim())
     throw new Error("Resume requires --prompt");
   if (
     result.command === "respond" &&
@@ -597,6 +606,10 @@ export async function harnessCli(argv: string[]): Promise<number> {
     if (args.command === "resume" && !id) {
       const latest = await api("runs/latest?workspaceId=" + encodeURIComponent(args.workspace!));
       id = latest.id;
+    }
+    if (args.command === "resume" && args.preview) {
+      output(await api("runs/" + id + "/resume"));
+      return 0;
     }
     if (args.command === "run") {
       let prompt = args.prompt!;
