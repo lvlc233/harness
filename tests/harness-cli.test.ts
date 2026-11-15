@@ -16,10 +16,18 @@ test("text progress arrives before tool completion without mixing into the answe
       const emit = (seq: number, event: object) => res.write(JSON.stringify({ seq, event }) + "\n");
       emit(1, { type: "activity", label: "Model step 1", detail: "started", status: "running" });
       emit(2, { type: "activity", label: "tool", detail: "started", toolName: "read_file", status: "running" });
+      emit(3, { type: "request", request: {
+        id: "approval-1", kind: "approval", status: "pending", title: "Run a command",
+        description: "Run the checks in the project", command: "npm test",
+      } });
+      emit(4, { type: "request", request: {
+        id: "approval-$(echo bad)", kind: "approval", status: "pending", title: "Unusual request ID",
+        description: "No copyable command for an unsafe ID",
+      } });
       await gate;
-      emit(3, { type: "activity", label: "tool", detail: "done", toolName: "read_file", status: "done" });
-      emit(4, { type: "text", text: "answer" });
-      emit(5, { type: "done" }); res.end(); return;
+      emit(5, { type: "activity", label: "tool", detail: "done", toolName: "read_file", status: "done" });
+      emit(6, { type: "text", text: "answer" });
+      emit(7, { type: "done" }); res.end(); return;
     }
     res.end(JSON.stringify({ status: "completed" }));
   });
@@ -31,10 +39,17 @@ test("text progress arrives before tool completion without mixing into the answe
   try {
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error("progress did not arrive")), 10000);
-      child.stderr.on("data", chunk => { stderr += chunk; if (stderr.includes("Tool read_file: running")) { clearTimeout(timeout); resolve(); } });
+      child.stderr.on("data", chunk => { stderr += chunk; if (stderr.includes("See harness help respond")) { clearTimeout(timeout); resolve(); } });
       child.once("error", reject);
     });
     assert.match(stderr, /Model step 1: running/);
+    assert.match(stderr, /Tool read_file: running/);
+    assert.match(stderr, /Approval required: Run a command\nRequest ID: approval-1\nRun the checks in the project\nCommand: npm test/);
+    for (const decision of ["allow-once", "deny"]) {
+      assert(stderr.includes(`harness respond "${id}" --request "approval-1" --url "http://127.0.0.1:${port}" --decision ${decision}`));
+    }
+    assert.match(stderr, /Request ID: "approval-\$\(echo bad\)"/);
+    assert.doesNotMatch(stderr, /harness respond [^\n]*echo bad/);
     assert.equal(stdout, "");
     release();
     const [code] = await once(child, "exit");

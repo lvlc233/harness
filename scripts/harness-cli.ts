@@ -525,7 +525,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
   process.once("SIGTERM", interrupt);
   const output = (value: unknown) =>
     process.stdout.write(JSON.stringify(value) + "\n");
-  const event = (row: RunEvent) => {
+  const event = (row: RunEvent, runId?: string) => {
     if (args.format === "ndjson") output(row);
     else if (args.format === "text") {
       if (row.event.type === "text") process.stdout.write(terminalText(row.event.text));
@@ -538,10 +538,29 @@ export async function harnessCli(argv: string[]): Promise<number> {
       else if (
         row.event.type === "request" &&
         row.event.request.status === "pending"
-      )
-        process.stderr.write(
-          `\nPending request: ${JSON.stringify(row.event.request)}\n`,
-        );
+      ) {
+        const request = row.event.request;
+        if (request.kind !== "approval") {
+          process.stderr.write(`\nPending request: ${JSON.stringify(request)}\n`);
+          return;
+        }
+        const safeRequestId = /^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/.test(request.id);
+        const lines = [
+          `Approval required: ${request.title}`,
+          `Request ID: ${safeRequestId ? request.id : JSON.stringify(request.id)}`,
+          request.description,
+        ];
+        if (request.command) lines.push(`Command: ${request.command}`);
+        if (request.error) lines.push(`Error: ${request.error}`);
+        lines.push("In another terminal, use harness respond to approve once or deny this request.");
+        if (runId && /^[a-f\d-]{36}$/.test(runId) && safeRequestId) {
+          const respond = `harness respond "${runId}" --request "${request.id}" --url "${args.url}" --decision`;
+          lines.push(`  ${respond} allow-once`, `  ${respond} deny`);
+        } else {
+          lines.push("See harness help respond for the run ID, request ID, and decision options.");
+        }
+        process.stderr.write(terminalText(`\n${lines.join("\n")}\n`));
+      }
     }
   };
   try {
@@ -762,7 +781,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
       if (ownedId) await api(`runs/${ownedId}/cancel`, "POST");
       return 130;
     }
-    await readRunEvents(args.url + `/api/harness/runs/${id}/events`, controller.signal, event);
+    await readRunEvents(args.url + `/api/harness/runs/${id}/events`, controller.signal, row => event(row, id));
     const run: HarnessRun = await api(`runs/${id}`);
     if (args.format === "text" && !activeRun(run.status)) process.stderr.write(terminalText(`\nRun ${run.status}\n`));
     if (args.format === "json") output(run);
