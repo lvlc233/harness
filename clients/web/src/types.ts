@@ -38,7 +38,7 @@ export type ToolKind =
   | 'todo'
   | 'think'
   | 'artifact'
-export type ToolStatus = 'running' | 'done' | 'error' | 'waiting'
+export type ToolStatus = 'running' | 'done' | 'error' | 'waiting' | 'stopped'
 
 export interface Project {
   id: string

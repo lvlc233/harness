@@ -98,6 +98,10 @@ export function ToolCard({ tool, defaultOpen = false }: { tool: ToolRun; default
               <Loader2 size={11} className="spin" />
               {tool.kind === 'subagent' && tool.progress ? `${tool.progress}%` : '运行中'}
             </span>
+          ) : tool.status === 'stopped' ? (
+            <span className="tool-state stopped">
+              <span className="dot" /> 已停止
+            </span>
           ) : tool.status === 'error' ? (
             <span className="tool-state error">
               <CircleAlert size={11} /> 失败

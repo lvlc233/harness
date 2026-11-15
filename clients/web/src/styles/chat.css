@@ -532,6 +532,11 @@
   border-color: rgba(232, 117, 106, 0.22);
 }
 
+.tool-card[data-status='stopped'] {
+  border-color: var(--line);
+  opacity: 0.72;
+}
+
 .tool-card[data-status='running'] {
   border-color: var(--line-strong);
 }
@@ -642,6 +647,10 @@
 
 .tool-state.error {
   color: var(--danger);
+}
+
+.tool-state.stopped {
+  color: var(--text-3);
 }
 
 .tool-state.waiting {
@@ -999,8 +1008,12 @@
 .step-now {
   color: var(--accent);
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 9.5px;
   letter-spacing: 0.03em;
+}
+
+[data-theme='light'] .step-now {
+  color: #8a4a1f;
 }
 
 .plan-progress {
@@ -2301,6 +2314,7 @@
   color: var(--text-2);
   font-size: var(--text-md);
   line-height: 1.65;
+  text-wrap: balance;
 }
 
 .empty-meta {
@@ -2672,7 +2686,15 @@
   }
 
   .empty-hints {
-    gap: 10px;
+    display: none;
+  }
+
+  .topbar .menu-item {
+    min-height: 44px;
+  }
+
+  .topbar .menu-hint {
+    display: none;
   }
 
   .jump-latest {

@@ -226,6 +226,12 @@ export function Sidebar() {
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索会话与消息"
             aria-label="搜索会话与消息"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                setQuery('')
+                event.currentTarget.blur()
+              }
+            }}
           />
           {query ? (
             <button

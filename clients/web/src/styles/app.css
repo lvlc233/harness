@@ -188,6 +188,12 @@
   transform: translate(0, -50%);
 }
 
+@media (min-width: 961px) {
+  .app-shell[data-sidebar='true'] .rail-item .rail-tip {
+    display: none;
+  }
+}
+
 .rail-divider {
   width: 22px;
   height: 1px;
@@ -1422,10 +1428,10 @@ button.status-seg:hover {
   }
 
   .toast-stack {
-    top: calc(var(--header-h) + 8px);
-    right: 10px;
+    top: calc(var(--header-h) + 37px);
+    right: 8px;
     bottom: auto;
-    left: 10px;
+    left: calc(var(--rail-w) + 8px);
     align-items: stretch;
   }
 

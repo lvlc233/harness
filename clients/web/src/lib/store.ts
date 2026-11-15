@@ -888,7 +888,7 @@ export const useUIStore = create<UIState>()((set, get) => {
                 item.kind === 'assistant' && item.streaming
                   ? { ...item, streaming: false }
                   : item.kind === 'tool' && item.tool.status === 'running'
-                    ? { ...item, tool: { ...item.tool, status: 'error' as const, meta: '已停止' } }
+                    ? { ...item, tool: { ...item.tool, status: 'stopped' as const, meta: '已停止' } }
                     : item.kind === 'plan'
                       ? {
                           ...item,
