@@ -25,15 +25,18 @@ npm run web:build
 
 ```powershell
 npm ci
-npm run check
-npm test
-npm start
-node bin/harness.mjs help
+node bin/harness.mjs diagnose --format json
 ```
 
-默认项目目录为本仓库，配置在 `.local/harness.config.yml`，运行存储在 `.local/native-harness`；可用环境变量覆盖。模型配置与限制见 [内核协议](docs/kernel.md)。
+默认项目目录为本仓库，配置在 `.local/harness.config.yml`，运行存储在 `.local/native-harness`；可用环境变量覆盖。先按 [内核协议](docs/kernel.md) 配置模型和凭据。`diagnose` 不请求模型，不能验证模型服务是否可达。
 
-服务启动后，可以用同一项目 ID 绑定目录并执行：
+在仓库根目录启动服务，并保持该终端运行：
+
+```powershell
+npm start
+```
+
+打开另一个终端，在仓库根目录执行以下命令。将路径替换为要操作的已有目录的绝对路径；绑定与运行使用相同的项目 ID：
 
 ```powershell
 node bin/harness.mjs bind --workspace my-project --path G:/work/my-project
@@ -41,7 +44,7 @@ node bin/harness.mjs run "查看项目并说明下一步" --workspace my-project
 node bin/harness.mjs list --workspace my-project
 ```
 
-运行 ID 写入 stderr；工具需要审批时，用 `respond` 命令明确批准或拒绝。`resume` 续接原始记录，`fork` 按消息位置分叉；两者不重放历史调用。`export`/`import` 提供 JSON 归档往返，`search`、`tree`、`usage` 和 `output` 用于回查。完整参数见 [CLI 协议](docs/cli.md)。
+运行 ID 写入 stderr；可用 `node bin/harness.mjs show <运行ID>` 回查记录。工具需要审批时，在另一个终端使用 `node bin/harness.mjs respond <运行ID> --request <请求ID> --decision allow-once|deny` 明确批准或拒绝。`resume` 续接原始记录，`fork` 按消息位置分叉；两者不重放历史调用。`export`/`import` 提供 JSON 归档往返，`search`、`tree`、`usage` 和 `output` 用于回查。完整参数见 [CLI 协议](docs/cli.md)。
 
 `node bin/harness.mjs diagnose --format json` 可在服务未启动时检查配置，不请求模型。通过 `HARNESS_PROFILE` 选择配置组合；`toolPolicy` 设置更严格的工具限制，`outputSchema` 校验最终 JSON。运行与工具预算见内核文档。
 
