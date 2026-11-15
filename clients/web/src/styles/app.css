@@ -1416,9 +1416,16 @@ button.status-seg:hover {
     gap: 8px;
   }
 
-  .statusbar .status-hide-sm,
-  .statusbar .status-badge {
+  .statusbar .status-hide-sm {
     display: none;
+  }
+
+  .statusbar > .status-seg:first-child {
+    display: none;
+  }
+
+  .statusbar .status-badge {
+    display: inline-flex;
   }
 
   .notif-pop {

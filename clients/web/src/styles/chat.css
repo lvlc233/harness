@@ -2119,9 +2119,21 @@
   }
 }
 
+.composer .composer-menu.up {
+  bottom: calc(100% + 78px);
+}
+
 .menu-scroll {
   max-height: 260px;
+  padding-bottom: 10px;
   overflow-y: auto;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
+}
+
+@media (max-width: 640px) {
+  .composer .composer-menu.up {
+    bottom: calc(100% + 122px);
+  }
 }
 
 .menu-foot {
@@ -2322,6 +2334,10 @@
   text-wrap: balance;
 }
 
+.nowrap {
+  white-space: nowrap;
+}
+
 .empty-meta {
   display: flex;
   align-items: center;
@@ -2344,8 +2360,10 @@
   gap: 6px;
   flex: none;
   height: 27px;
-  padding: 0 14px;
-  border-bottom: 1px solid rgba(224, 175, 104, 0.18);
+  margin: 6px 12px 0;
+  padding: 0 12px;
+  border: 1px solid rgba(224, 175, 104, 0.18);
+  border-radius: 7px;
   background: var(--warning-soft);
   color: var(--warning);
   font-size: 9.5px;

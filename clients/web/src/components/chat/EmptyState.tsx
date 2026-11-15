@@ -33,7 +33,7 @@ export function EmptyState({ project }: { project: Project | undefined }) {
       </div>
       <h1>把下一件事交给 Harness</h1>
       <p className="empty-sub">
-        描述目标，Harness 会读取工作区、拆解计划、调用工具，并在需要时停下来问你。
+        描述目标，Harness 会读取工作区、<span className="nowrap">拆解计划</span>、调用工具，并在需要时停下来问你。
       </p>
       <div className="empty-meta">
         <span className="mono">{project?.path}</span>

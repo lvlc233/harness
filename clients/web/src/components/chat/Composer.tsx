@@ -381,7 +381,14 @@ export function Composer({
                 >
                   <AtSign size={15} />
                 </button>
-                <Menu open={menu === 'mention'} onClose={() => setMenu(null)} align="left" up width={286}>
+                <Menu
+                  open={menu === 'mention'}
+                  onClose={() => setMenu(null)}
+                  align="left"
+                  up
+                  width={286}
+                  className="composer-menu mention-menu"
+                >
                   <div className="menu-label">引用工作区文件</div>
                   <div className="menu-scroll">
                     {mentionFiles.map((file, index) => (
@@ -417,7 +424,14 @@ export function Composer({
                 >
                   <Slash size={14} />
                 </button>
-                <Menu open={menu === 'slash'} onClose={() => setMenu(null)} align="left" up width={300}>
+                <Menu
+                  open={menu === 'slash'}
+                  onClose={() => setMenu(null)}
+                  align="left"
+                  up
+                  width={300}
+                  className="composer-menu slash-menu"
+                >
                   <div className="menu-label">命令</div>
                   {slashCommands.map((command, index) => (
                     <button
