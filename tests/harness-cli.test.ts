@@ -46,7 +46,7 @@ test("text progress arrives before tool completion without mixing into the answe
     assert.match(stderr, /Tool read_file: running/);
     assert.match(stderr, /Approval required: Run a command\nRequest ID: approval-1\nRun the checks in the project\nCommand: npm test/);
     for (const decision of ["allow-once", "deny"]) {
-      assert(stderr.includes(`harness respond "${id}" --request "approval-1" --url "http://127.0.0.1:${port}" --decision ${decision}`));
+      assert(stderr.includes(`node bin/harness.mjs respond "${id}" --request "approval-1" --url "http://127.0.0.1:${port}" --decision ${decision}`));
     }
     assert.match(stderr, /Request ID: "approval-\$\(echo bad\)"/);
     assert.doesNotMatch(stderr, /harness respond [^\n]*echo bad/);
@@ -319,10 +319,10 @@ test("CLI previews an interrupted run without creating another run", async () =>
     assert.match(previewText, /请求的目标文件 src\/example\.txt/);
     assert.doesNotMatch(previewText, /hidden write contents|outside\.txt|opaque\.txt/);
     assert.match(previewText, /请先核对工作区/);
-    const commandStart = previewText.indexOf("harness resume");
+    const commandStart = previewText.indexOf("node bin/harness.mjs resume");
     assert(commandStart > previewText.indexOf("请先核对工作区"));
     const command = previewText.slice(commandStart).trim();
-    const parts = /^harness resume "([^"]+)" --prompt "([^"]+)" --url "([^"]+)"$/.exec(command);
+    const parts = /^node bin\/harness\.mjs resume "([^"]+)" --prompt "([^"]+)" --url "([^"]+)"$/.exec(command);
     assert(parts);
     const continuation = parseHarnessArgs(["resume", parts[1], "--prompt", parts[2], "--url", parts[3]]);
     assert.equal(continuation.id, id);
@@ -341,7 +341,7 @@ test("CLI previews an interrupted run without creating another run", async () =>
       "bin/harness.mjs", "resume", id, "--preview", "--url", origin,
     ]);
     assert.match(blockedText, /无法续接/);
-    assert.doesNotMatch(blockedText, /harness resume/);
+    assert(!blockedText.includes("node bin/harness.mjs resume"));
     const status = await (await fetch(origin + "/api/harness/status")).json();
     assert.equal(status.counts.interrupted, 1);
     assert.equal(Object.values(status.counts).reduce((sum: number, count) => sum + Number(count), 0), 1);

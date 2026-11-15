@@ -16,6 +16,12 @@ import {
   type RunEvent,
 } from "../src/domain/harness";
 
+export function cliCommandPrefix(): string {
+  return process.argv[1] && resolve(process.argv[1]) === resolve("bin/harness.mjs")
+    ? "node bin/harness.mjs"
+    : "harness";
+}
+
 const commandOptions: Record<string, string[]> = {
   audit: ["url", "format"],
   jobs: ["url", "format", "job-id"],
@@ -552,9 +558,9 @@ export async function harnessCli(argv: string[]): Promise<number> {
         ];
         if (request.command) lines.push(`Command: ${request.command}`);
         if (request.error) lines.push(`Error: ${request.error}`);
-        lines.push("In another terminal, use harness respond to approve once or deny this request.");
+        lines.push(`In another terminal, use ${cliCommandPrefix()} respond to approve once or deny this request.`);
         if (runId && /^[a-f\d-]{36}$/.test(runId) && safeRequestId) {
-          const respond = `harness respond "${runId}" --request "${request.id}" --url "${args.url}" --decision`;
+          const respond = `${cliCommandPrefix()} respond "${runId}" --request "${request.id}" --url "${args.url}" --decision`;
           lines.push(`  ${respond} allow-once`, `  ${respond} deny`);
         } else {
           lines.push("See harness help respond for the run ID, request ID, and decision options.");
@@ -659,7 +665,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
       }
       if (preview.eligible) {
         lines.push("将示例中的新指令替换为你要执行的下一步：");
-        lines.push(`  harness resume "${id}" --prompt "在已核对的状态上继续" --url "${args.url}"`);
+        lines.push(`  ${cliCommandPrefix()} resume "${id}" --prompt "在已核对的状态上继续" --url "${args.url}"`);
       }
       process.stdout.write(terminalText(lines.join("\n")) + "\n");
       return 0;
