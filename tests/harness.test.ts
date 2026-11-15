@@ -201,6 +201,48 @@ test("an approval acknowledgement cannot revive a task that finishes concurrentl
   }
 });
 
+test("cancelling during pending request expiry preserves the sole terminal event", async () => {
+  const f = await fixture();
+  const directory = resolve(f.path, "runs");
+  let finish!: () => void;
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+  const manager = new HarnessRuns(directory, {
+    executable: "fixture", args: [], cwd: f.path, env: {}, provider: "fixture", model: "m",
+  }, () => ({
+    async run(_prompt, emit) {
+      emit({ type: "request", request: {
+        id: "approve", kind: "approval", title: "test", description: "fixture", status: "pending",
+      } });
+      await finished;
+    },
+    async stop() { finish(); },
+    async respond() {},
+  }));
+  try {
+    await manager.initialize();
+    const run = await manager.create({ workspaceId: "w", boxId: "b", prompt: "fixture", cwd: f.path, permission: "ask" });
+    let cancellation: Promise<void> | undefined;
+    manager.subscribe(run.id, ({ event }) => {
+      if (event.type === "request" && event.request.status === "expired")
+        cancellation = manager.cancel(run.id);
+    });
+    await wait(() => manager.get(run.id).status === "waiting");
+    finish();
+    await wait(() => cancellation !== undefined);
+    await cancellation;
+    await manager.close();
+    const saved = JSON.parse(await readFile(resolve(directory, run.id + ".json"), "utf8")) as HarnessRun;
+    assert.equal(saved.status, "completed");
+    assert.equal(saved.events.at(-1)?.event.type, "done");
+    assert.equal(saved.events.filter(({ event }) => event.type === "done").length, 1);
+    assert(!saved.events.some(({ event }) => event.type === "error" && event.message === "已取消排队。"));
+  } finally {
+    finish();
+    await manager.close();
+    await f.dispose();
+  }
+});
+
 test("queued cancellation cannot be started by a concurrent drain", async () => {
   const f = await fixture();
   const finish: Array<() => void> = [];

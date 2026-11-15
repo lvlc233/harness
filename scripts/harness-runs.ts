@@ -765,7 +765,7 @@ export class HarnessRuns {
     if (live) {
       live.controller.abort(new Error("用户已停止运行。"));
       await live.runtime.stop();
-    } else {
+    } else if (run.status === "queued") {
       this.cancelling.add(id);
       try {
         await this.record(run, { type: "error", message: "已取消排队。" });
