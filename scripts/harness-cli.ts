@@ -133,6 +133,7 @@ ${helpGroups.map(([group, ...names]) =>
 
 Use harness help <command> for command options.
 Start the local service first: npm start. '-' reads a UTF-8 prompt from stdin.
+Set HARNESS_URL to reuse a local service origin across commands. --url overrides it.
 Approvals require an explicit respond command.
 Exit codes: 0 success, 1 failed/unavailable, 2 usage, 130 interrupted.
 `;
@@ -143,7 +144,7 @@ function commandHelp(command?: string) {
   const options = commandOptions[command].map(option => "--" + option).join(", ");
   const format = !commandOptions[command].includes("format") ? "" :
     command === "export" ? "\nFormats: json, md, html.\n" : "\nFormats: text, json, ndjson.\n";
-  const service = commandOptions[command].includes("url") ? "\nService origin: http://127.0.0.1:4173 by default.\n" : "";
+  const service = commandOptions[command].includes("url") ? "\nService origin: --url overrides HARNESS_URL. Default: http://127.0.0.1:4173.\n" : "";
   return `Usage:\n${usage}\n${options ? "\nOptions: " + options + "\n" : ""}${format}${service}`;
 }
 type Args = {
@@ -192,7 +193,7 @@ type Args = {
   "reasoning-effort"?: string;
   model?: string;
 };
-export function parseHarnessArgs(argv: string[]): Args {
+export function parseHarnessArgs(argv: string[], serviceOrigin?: string): Args {
   const input = [...argv];
   const command = input.shift() ?? "help";
   const result: Args = {
@@ -300,6 +301,8 @@ export function parseHarnessArgs(argv: string[]): Args {
   if (result.command === "mcp-serve" && (result.id || !result.workspace?.trim() || result.workspace.length > 256))
     throw new Error("MCP serving requires an explicit workspace");
   const url = new URL(result.url);
+  if (!seen.has("url") && commandOptions[result.command].includes("url") && serviceOrigin !== undefined)
+    result.url = serviceOrigin;
   if (
     url.protocol !== "http:" ||
     !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
@@ -424,7 +427,10 @@ export function parseHarnessArgs(argv: string[]): Args {
 export async function harnessCli(argv: string[]): Promise<number> {
   let args: Args;
   try {
-    args = parseHarnessArgs(argv.length === 0 && process.stdin.isTTY && process.stdout.isTTY ? ["chat"] : argv);
+    args = parseHarnessArgs(
+      argv.length === 0 && process.stdin.isTTY && process.stdout.isTTY ? ["chat"] : argv,
+      process.env.HARNESS_URL,
+    );
   } catch (error) {
     process.stderr.write(String((error as Error).message) + "\n" + commandHelp(argv[0]));
     return 2;

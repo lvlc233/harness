@@ -133,6 +133,18 @@ test("CLI parses piped runs and rejects ambiguous or unsafe arguments", () => {
   );
 });
 
+test("service origin uses the flag, environment, then built-in default", () => {
+  const environment = "http://localhost:4180/";
+  assert.equal(parseHarnessArgs(["status"], environment).url, "http://localhost:4180");
+  assert.equal(
+    parseHarnessArgs(["status", "--url", "http://127.0.0.1:4181"], "https://invalid.example").url,
+    "http://127.0.0.1:4181",
+  );
+  assert.equal(parseHarnessArgs(["status"]).url, "http://127.0.0.1:4173");
+  assert.throws(() => parseHarnessArgs(["status"], "http://example.com"), /local HTTP service origin/);
+  assert.equal(parseHarnessArgs(["serve"], "invalid").command, "serve");
+});
+
 test("CLI streams a real HTTP run, returns terminal JSON and persists the same run", async () => {
   const { createHarnessServer } = await import("../scripts/serve-harness");
   const { mkdtemp, mkdir, rm } = await import("node:fs/promises");

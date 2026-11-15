@@ -47,7 +47,7 @@ diagnose [--format json] 不需要启动服务，打印当前进程环境解析�
 - fork <id> --message <索引> --prompt "新指令"：按从零开始的 transcript 消息索引分叉（包含该消息），新建独立会话标识和运行，原记录不变。沿用当前项目与权限；不回滚文件。切在工具调用中间时由恢复协议补 outcome unknown，不重放旧调用。
 - resume --workspace <id> --prompt "后续指令"：选择该项目 updatedAt 最近的终态且具有 transcript 的记录，然后执行同一续接协议。找不到时明确失败；不跨项目回退，也不自动接管活跃运行。当前仍要求显式项目 ID，尚无按终端 cwd 自动识别项目的入口。
 
-run 支持 --workspace、--box、--permission ask|workspace|full。通用 --url 仅接受本机 HTTP origin；--format text|json|ndjson 控制正文、最终原始结果或实时事件。运行 ID 另写 stderr，便于其他终端审批与取消。缺省不会自动批准请求。
+run 支持 --workspace、--box、--permission ask|workspace|full。连接服务时，可在当前 PowerShell 会话设置 `$env:HARNESS_URL = "http://127.0.0.1:4180"`，后续命令共享该地址。显式 `--url` 优先于 `HARNESS_URL`，两者都只接受本机 HTTP origin，均未设置时使用 `http://127.0.0.1:4173`。 `--format text|json|ndjson` 控制正文、最终原始结果或实时事件。运行 ID 另写 stderr，便于其他终端审批与取消。缺省不会自动批准请求。
 
 `usage` 和 `stats` 会单列供应商报告的 `reasoningTokens`。它们已计入 `outputTokens`，费用和预算均按原输出总数计算。供应商未报告时省略该字段，汇总只累加实际报告的数值。
 
