@@ -720,13 +720,19 @@ export async function harnessCli(argv: string[]): Promise<number> {
       output(await api(`runs/${id}/cancel`, "POST"));
       return 0;
     } else if (args.command === "steer") {
-      output(await api(`runs/${id}/steer`, "POST", { prompt: args.prompt }));
+      const instruction = await api(`runs/${id}/steer`, "POST", { prompt: args.prompt });
+      output(instruction);
+      if (args.format === "text") {
+        process.stderr.write(`Instruction queued. Inspect: ${cliCommandPrefix()} steering "${id}" --url "${args.url}"\n`);
+        process.stderr.write(`Withdraw while queued: ${cliCommandPrefix()} withdraw-steer "${id}" --instruction "${instruction.id}" --url "${args.url}"\n`);
+      }
       return 0;
     } else if (args.command === "steering") {
       output(await api(`runs/${id}/steer`));
       return 0;
     } else if (args.command === "withdraw-steer") {
       output(await api(`runs/${id}/steer`, "DELETE", { instructionId: args.instruction }));
+      if (args.format === "text") process.stderr.write("Instruction withdrawn; it will not be delivered.\n");
       return 0;
     } else if (args.command === "respond") {
       output(
