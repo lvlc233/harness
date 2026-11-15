@@ -40,11 +40,33 @@ npm start
 
 ```powershell
 node bin/harness.mjs bind --workspace my-project --path G:/work/my-project
-node bin/harness.mjs run "查看项目并说明下一步" --workspace my-project --format ndjson
+node bin/harness.mjs run "查看项目并说明下一步" --workspace my-project
 node bin/harness.mjs list --workspace my-project
 ```
 
-运行 ID 写入 stderr；可用 `node bin/harness.mjs show <运行ID>` 回查记录。工具需要审批时，在另一个终端使用 `node bin/harness.mjs respond <运行ID> --request <请求ID> --decision allow-once|deny` 明确批准或拒绝。`resume` 续接原始记录，`fork` 按消息位置分叉；两者不重放历史调用。`export`/`import` 提供 JSON 归档往返，`search`、`tree`、`usage` 和 `output` 用于回查。完整参数见 [CLI 协议](docs/cli.md)。
+默认文本格式适合直接阅读；集成程序需要实时事件时可为 `run` 添加 `--format ndjson`。运行 ID 写入 stderr，下面将它保存为变量后回查和预览续接（替换示例值）：
+
+```powershell
+$runId = "替换为运行ID"
+node bin/harness.mjs show $runId
+node bin/harness.mjs audit $runId
+node bin/harness.mjs resume $runId --preview
+```
+
+续接前检查记录和预览；若工具调用结果未知，先核对实际副作用。确认后可续接：
+
+```powershell
+node bin/harness.mjs resume $runId --prompt "继续分析这个项目"
+```
+
+`resume` 续接原始记录，`fork` 按消息位置分叉；两者不重放历史调用。工具需要审批时，在另一个终端替换 ID 并明确响应，只批准已确认的请求，例如批准一次：
+
+```powershell
+$runId = "替换为运行ID"
+node bin/harness.mjs respond $runId --request "替换为请求ID" --decision allow-once
+```
+
+要拒绝则将 `allow-once` 改为 `deny`。`export`/`import` 提供 JSON 归档往返，`search`、`tree`、`usage` 和 `output` 用于回查。完整参数见 [CLI 协议](docs/cli.md)。
 
 `node bin/harness.mjs diagnose --format json` 可在服务未启动时检查配置，不请求模型。通过 `HARNESS_PROFILE` 选择配置组合；`toolPolicy` 设置更严格的工具限制，`outputSchema` 校验最终 JSON。运行与工具预算见内核文档。
 
