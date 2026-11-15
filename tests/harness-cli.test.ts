@@ -261,7 +261,14 @@ test("CLI previews an interrupted run without creating another run", async () =>
     id, workspaceId: "test", boxId: "box", cwd: directory, model: "fixture",
     permission: "ask", prompt: "test", status: "running", createdAt: 1, updatedAt: 1, events: [],
     transcript: [{ role: "assistant", content: null, tool_calls: [{
-      id: "call", type: "function", function: { name: "write", arguments: "{}" },
+      id: "call", type: "function",
+      function: { name: "write", arguments: JSON.stringify({ path: "src/example.txt", text: "hidden write contents" }) },
+    }, {
+      id: "unsafe", type: "function",
+      function: { name: "edit", arguments: JSON.stringify({ path: "../outside.txt" }) },
+    }, {
+      id: "external", type: "function",
+      function: { name: "mcp_write", arguments: JSON.stringify({ path: "opaque.txt" }) },
     }] }],
   }));
   let executions = 0;
@@ -284,12 +291,18 @@ test("CLI previews an interrupted run without creating another run", async () =>
     assert.equal(preview.sourceStatus, "interrupted");
     assert.equal(preview.eligible, true);
     assert.equal(preview.permission, "ask");
-    assert.deepEqual(preview.unknownOutcomes, [{ callId: "call", toolName: "write", messageIndex: 0 }]);
+    assert.deepEqual(preview.unknownOutcomes, [
+      { callId: "call", toolName: "write", messageIndex: 0, targetPath: "src/example.txt" },
+      { callId: "unsafe", toolName: "edit", messageIndex: 0 },
+      { callId: "external", toolName: "mcp_write", messageIndex: 0 },
+    ]);
     const { stdout: previewText } = await promisify(execFile)(process.execPath, [
       "bin/harness.mjs", "resume", id, "--preview", "--url", origin,
     ]);
     assert.match(previewText, /可发起续接/);
     assert.match(previewText, /write（调用 call，消息索引 0）/);
+    assert.match(previewText, /请求的目标文件 src\/example\.txt/);
+    assert.doesNotMatch(previewText, /hidden write contents|outside\.txt|opaque\.txt/);
     assert.match(previewText, /请先核对工作区/);
     const commandStart = previewText.indexOf("harness resume");
     assert(commandStart > previewText.indexOf("请先核对工作区"));

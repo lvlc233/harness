@@ -634,6 +634,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
         lines.push("以下工具调用的结果未记录：");
         for (const call of preview.unknownOutcomes) {
           lines.push(`  - ${call.toolName}（调用 ${call.callId}，消息索引 ${call.messageIndex}）`);
+          if (call.targetPath) lines.push(`    请求的目标文件 ${call.targetPath}`);
         }
         lines.push("这些调用可能已产生影响。请先核对工作区或相关外部状态，再决定如何续接。");
       }

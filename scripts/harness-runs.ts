@@ -24,6 +24,19 @@ import { goalBudget } from "./harness-goals";
 import { withFileLock } from "./kernel/file-locks";
 import { validateOutputSchema } from "./kernel/tool-schema";
 
+function recoveryTarget(toolName: string, input: string): string | undefined {
+  if (toolName !== "write" && toolName !== "edit") return;
+  try {
+    const path: unknown = JSON.parse(input)?.path;
+    if (typeof path !== "string" || path.length > 240) return;
+    const parts = path.split(/[\\/]/);
+    if (parts.every(part => /^[\p{L}\p{N}_. -]+$/u.test(part) && part !== "." && part !== ".." && part.trim() === part))
+      return parts.join("/");
+  } catch {
+    // Incomplete tool arguments may have been recorded before interruption.
+  }
+}
+
 type Runtime = AgentRuntime;
 export class HarnessRuns {
   private runs = new Map<string, HarnessRun>();
@@ -366,6 +379,7 @@ export class HarnessRuns {
   previewResume(id: string, workspaceBlocker: string | null) {
     const source = this.get(id);
     const blockedReason = workspaceBlocker ?? this.resumeBlocker(source);
+    const transcript = source.transcript;
     return {
       sourceRunId: source.id,
       sourceStatus: source.status,
@@ -376,7 +390,11 @@ export class HarnessRuns {
       mode: source.mode === "plan" ? "plan" : this.options.executionPolicy?.mode ?? "execute",
       inheritedModel: this.continuationModel(source) ?? null,
       queuedSteeringCount: source.steering?.filter(instruction => instruction.status === "queued").length ?? 0,
-      unknownOutcomes: source.transcript?.length ? auditTranscript(source.transcript).unknownOutcomes : null,
+      unknownOutcomes: transcript?.length ? auditTranscript(transcript).unknownOutcomes.map(call => {
+        const calls = transcript[call.messageIndex]?.tool_calls?.filter(candidate => candidate.id === call.callId);
+        const targetPath = calls?.length === 1 ? recoveryTarget(call.toolName, calls[0].function.arguments) : undefined;
+        return { ...call, targetPath };
+      }) : null,
     };
   }
   async resume(id: string, prompt: string, mode?: "plan" | "execute", selection?: unknown) {
