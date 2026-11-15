@@ -1864,6 +1864,11 @@
   color: var(--text-3);
 }
 
+.composer-input:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+
 .composer-runner {
   display: flex;
   align-items: center;

@@ -38,7 +38,7 @@ export function StatusBar() {
         onClick={() => setSettingsOpen(true, 'permissions')}
       >
         <ShieldAlert size={10} style={{ color: 'var(--warning)' }} />
-        无沙箱
+        无 OS 沙箱
       </button>
 
       <span className="status-spacer" />
@@ -63,7 +63,7 @@ export function StatusBar() {
         onClick={() => setSettingsOpen(true, 'models')}
       >
         <Cpu size={10} />
-        {model?.name.replace('DeepSeek ', 'DS ') ?? '模型'}
+        {model?.name ?? '模型'}
       </button>
 
       {showUsage && (

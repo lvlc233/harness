@@ -87,11 +87,11 @@
 }
 
 .mini-tabs button {
-  height: 18px;
-  padding: 0 6px;
+  height: 22px;
+  padding: 0 7px;
   border-radius: 3px;
   color: var(--text-3);
-  font-size: 8.5px;
+  font-size: 9.5px;
 }
 
 .mini-tabs button:hover {
@@ -316,7 +316,7 @@
   gap: 6px;
   margin-top: 1px;
   color: var(--text-4);
-  font-size: 9.5px;
+  font-size: 10px;
 }
 
 .activity-meta .mono {
@@ -326,7 +326,7 @@
 .activity-duration {
   flex: none;
   color: var(--text-4);
-  font-size: 9px;
+  font-size: 10px;
   padding-top: 2px;
 }
 

@@ -303,7 +303,7 @@ export function Composer({
             className="composer-input"
             value={draft}
             rows={1}
-            readOnly={waiting}
+            disabled={waiting}
             placeholder={
               waiting
                 ? '等待批准或选择后继续…'
@@ -332,9 +332,6 @@ export function Composer({
                 </span>
               )}
               <span className="mono">{elapsedLabel}</span>
-              <button type="button" onClick={() => stopRun(session.id)}>
-                停止
-              </button>
             </div>
           )}
 
@@ -459,7 +456,7 @@ export function Composer({
                   onClick={() => setMenu(menu === 'model' ? null : 'model')}
                 >
                   <Cpu size={12} />
-                  <span>{model ? model.name.replace('DeepSeek ', 'DS ') : '模型'}</span>
+                  <span>{model ? model.name : '模型'}</span>
                   <ChevronDown size={10} />
                 </button>
                 <Menu

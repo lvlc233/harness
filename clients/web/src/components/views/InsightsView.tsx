@@ -361,7 +361,7 @@ function InsightMetric({
         <span className="metric-icon">{icon}</span>
         <span>{label}</span>
         <span className="metric-delta" data-positive={positive}>
-          {positive ? <ArrowUpRight size={10} /> : <ArrowDownRight size={10} />}
+          {/^[−-]/.test(delta.trim()) ? <ArrowDownRight size={10} /> : <ArrowUpRight size={10} />}
           {delta}
         </span>
       </div>

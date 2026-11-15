@@ -62,6 +62,29 @@ export function App() {
       const meta = event.metaKey || event.ctrlKey
       const key = event.key.toLowerCase()
       const state = useUIStore.getState()
+      const target = event.target as HTMLElement | null
+      const typing = Boolean(target?.closest?.('input, textarea, select, button, [contenteditable="true"]'))
+      if (
+        event.key === 'Enter' &&
+        !event.shiftKey &&
+        !meta &&
+        !event.altKey &&
+        !typing &&
+        !hasOpenModal() &&
+        !state.paletteOpen &&
+        !state.settingsOpen &&
+        !state.notificationsOpen
+      ) {
+        const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
+        const pending = session?.messages.find(
+          (item) => item.kind === 'approval' && item.approval.status === 'pending',
+        )
+        if (pending && pending.kind === 'approval') {
+          event.preventDefault()
+          state.respondApproval(pending.approval.id, 'approved')
+          return
+        }
+      }
       if (meta && key === 'k') {
         event.preventDefault()
         state.setPaletteOpen(!state.paletteOpen)
@@ -121,6 +144,11 @@ export function App() {
         const now = Date.now()
         const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
         const overlaysOpen = state.paletteOpen || state.settingsOpen || state.notificationsOpen
+        if (!overlaysOpen && window.innerWidth <= 960 && state.sidebarOpen) {
+          event.preventDefault()
+          state.setSidebarOpen(false)
+          return
+        }
         if (!overlaysOpen && now - lastEscapeAt < 650 && session?.status === 'running') {
           event.preventDefault()
           state.stopRun(session.id)

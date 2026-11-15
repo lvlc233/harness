@@ -32,6 +32,16 @@ export interface SimPort {
 
 type Scenario = 'feature' | 'fix' | 'research' | 'summary' | 'structure'
 
+const modelLabels: Record<string, string> = {
+  'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash',
+  'deepseek-v4.1-pro': 'DeepSeek V4.1 Pro',
+  'gpt-5.2-codex': 'GPT-5.2 Codex',
+  'claude-sonnet-4.6': 'Claude Sonnet 4.6',
+  'qwen3.5-32b': 'Qwen 3.5 32B',
+}
+
+const modelLabel = (id: string) => modelLabels[id] ?? id
+
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 class DemoCancelled extends Error {}
@@ -557,7 +567,7 @@ export function startDemoRun(port: SimPort, sessionId: string, prompt: string, p
       ts: startedAt,
       kind: 'run',
       label: '开始运行',
-      detail: `${session.model} · ${session.effort} 推理`,
+      detail: `${modelLabel(session.model)} · ${session.effort} 推理`,
       status: 'running',
     })
 

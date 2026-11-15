@@ -991,7 +991,7 @@
   background: var(--bg-panel);
   color: var(--text-3);
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 11px;
   letter-spacing: 0.015em;
   white-space: nowrap;
   overflow: hidden;
@@ -1001,6 +1001,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-height: 22px;
   color: var(--text-3);
 }
 
@@ -1041,7 +1042,7 @@ button.status-seg:hover {
   border: 1px solid var(--line);
   border-radius: 3px;
   color: var(--text-3);
-  font-size: 8.5px;
+  font-size: 9.5px;
   letter-spacing: 0.03em;
 }
 

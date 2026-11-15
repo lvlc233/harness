@@ -69,7 +69,18 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
             <ChevronDown size={11} className={expanded ? 'open' : ''} />
           </button>
         )}
-        {expanded && approval.detail && <div className="approval-detail mono">{approval.detail}</div>}
+        {expanded && approval.detail && (
+          <div className="approval-detail mono">
+            {approval.command ? `$ ${approval.command}\n\n` : ''}
+            {approval.detail}
+            {'\n\n'}
+            {`工具 ${approval.toolKind} · 风险 ${
+              approval.risk === 'high' ? '高' : approval.risk === 'medium' ? '中' : '低'
+            } · 范围 本次运行`}
+            {'\n'}
+            环境 本地工作区 · 写入与网络遵循当前权限模式
+          </div>
+        )}
       </div>
 
       <footer className="approval-actions">

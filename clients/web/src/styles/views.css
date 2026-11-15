@@ -1403,7 +1403,7 @@
 .chart-axis {
   fill: var(--text-4);
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 10px;
 }
 
 .chart-tooltip {

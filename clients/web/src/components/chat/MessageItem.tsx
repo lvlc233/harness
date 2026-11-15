@@ -177,7 +177,7 @@ export function MessageItem({
       <div className="assistant-content">
         <div className="assistant-head">
           <span className="assistant-name">Harness</span>
-          {model && <span className="assistant-model mono">{model.name.replace('DeepSeek ', 'DS ')}</span>}
+          {model && <span className="assistant-model mono">{model.name}</span>}
           <span className="assistant-time">{clockTime(item.ts)}</span>
           {item.streaming && <span className="streaming-dot" title="正在生成" />}
         </div>

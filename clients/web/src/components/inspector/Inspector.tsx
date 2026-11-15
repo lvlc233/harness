@@ -102,6 +102,8 @@ function useRunClock(session: Session) {
 
 function RunSummary({ session }: { session: Session }) {
   const elapsed = useRunClock(session)
+  const models = useUIStore((state) => state.models)
+  const modelName = models.find((model) => model.id === session.model)?.name ?? session.model
   const running = session.status === 'running'
   const waiting = session.status === 'waiting'
   const waitingOnQuestion = session.messages.some(
@@ -132,7 +134,7 @@ function RunSummary({ session }: { session: Session }) {
       <div className="run-summary-stats">
         <div>
           <span>模型</span>
-          <b className="mono">{session.model.replace('deepseek-', 'DS ')}</b>
+          <b className="mono">{modelName}</b>
         </div>
         <div>
           <span>Tokens</span>
