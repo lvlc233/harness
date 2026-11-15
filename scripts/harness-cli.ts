@@ -513,6 +513,10 @@ export async function harnessCli(argv: string[]): Promise<number> {
     if (args.format === "ndjson") output(row);
     else if (args.format === "text") {
       if (row.event.type === "text") process.stdout.write(terminalText(row.event.text));
+      else if (row.event.type === "activity" && (row.event.toolName || /^Model step \d+$/.test(row.event.label))) {
+        const name = row.event.toolName ? `Tool ${row.event.toolName}` : row.event.label;
+        process.stderr.write(terminalText(`\n${name}: ${row.event.status}\n`));
+      }
       else if (row.event.type === "error")
         process.stderr.write(terminalText(row.event.message) + "\n");
       else if (
@@ -713,6 +717,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
     }
     await readRunEvents(args.url + `/api/harness/runs/${id}/events`, controller.signal, event);
     const run: HarnessRun = await api(`runs/${id}`);
+    if (args.format === "text" && !activeRun(run.status)) process.stderr.write(terminalText(`\nRun ${run.status}\n`));
     if (args.format === "json") output(run);
     if (activeRun(run.status))
       throw new Error(

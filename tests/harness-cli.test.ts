@@ -3,6 +3,46 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { parseHarnessArgs } from "../scripts/harness-cli";
 
+test("text progress arrives before tool completion without mixing into the answer", async () => {
+  const { createServer } = await import("node:http");
+  const { spawn } = await import("node:child_process");
+  const id = "12345678-1234-1234-1234-123456789abc";
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const server = createServer(async (req, res) => {
+    if (req.url === "/api/harness/runs" && req.method === "POST") { res.end(JSON.stringify({ id })); return; }
+    if (req.url?.includes("/events")) {
+      res.writeHead(200, { "content-type": "application/x-ndjson" });
+      const emit = (seq: number, event: object) => res.write(JSON.stringify({ seq, event }) + "\n");
+      emit(1, { type: "activity", label: "Model step 1", detail: "started", status: "running" });
+      emit(2, { type: "activity", label: "tool", detail: "started", toolName: "read_file", status: "running" });
+      await gate;
+      emit(3, { type: "activity", label: "tool", detail: "done", toolName: "read_file", status: "done" });
+      emit(4, { type: "text", text: "answer" });
+      emit(5, { type: "done" }); res.end(); return;
+    }
+    res.end(JSON.stringify({ status: "completed" }));
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const port = (server.address() as import("node:net").AddressInfo).port;
+  const child = spawn(process.execPath, ["bin/harness.mjs", "run", "test", "--url", `http://127.0.0.1:${port}`]);
+  let stdout = "", stderr = "";
+  child.stdout.on("data", chunk => { stdout += chunk; });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("progress did not arrive")), 10000);
+      child.stderr.on("data", chunk => { stderr += chunk; if (stderr.includes("Tool read_file: running")) { clearTimeout(timeout); resolve(); } });
+      child.once("error", reject);
+    });
+    assert.match(stderr, /Model step 1: running/);
+    assert.equal(stdout, "");
+    release();
+    const [code] = await once(child, "exit");
+    assert.equal(code, 0); assert.equal(stdout, "answer");
+    assert.match(stderr, /Tool read_file: done/); assert.match(stderr, /Run completed/);
+  } finally { release(); child.kill(); server.close(); }
+});
+
 test("resume accepts latest selection with an explicit workspace and new instruction", () => {
   const args = parseHarnessArgs(["resume", "--workspace", "w", "--prompt", "continue"]);
   assert.equal(args.id, undefined);

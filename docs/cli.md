@@ -60,4 +60,6 @@ run 支持 --workspace、--box、--permission ask|workspace|full。通用 --url 
 
 这里只提供 CLI 接口，不宣称已具备交互 TUI、独立二进制安装或自更新。
 
+文本格式将模型和工具活动及运行终态输出到 stderr，答案正文仍输出到 stdout。
+
 `harness steer <run-id> --prompt <指令>` 返回指令 ID。用 `harness steering <run-id>` 查看队列状态，或用 `harness withdraw-steer <run-id> --instruction <指令 ID>` 撤回仍在排队的指令。已经进入模型上下文的指令无法撤回。运行停止后，未交付项可在续接前撤回。
