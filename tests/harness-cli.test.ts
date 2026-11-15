@@ -277,7 +277,7 @@ test("CLI previews an interrupted run without creating another run", async () =>
     const { port } = server.address() as { port: number };
     const origin = "http://127.0.0.1:" + port;
     const { stdout } = await promisify(execFile)(process.execPath, [
-      "bin/harness.mjs", "resume", id, "--preview", "--url", origin,
+      "bin/harness.mjs", "resume", id, "--preview", "--format", "json", "--url", origin,
     ]);
     const preview = JSON.parse(stdout);
     assert.equal(preview.sourceRunId, id);
@@ -285,6 +285,12 @@ test("CLI previews an interrupted run without creating another run", async () =>
     assert.equal(preview.eligible, true);
     assert.equal(preview.permission, "ask");
     assert.deepEqual(preview.unknownOutcomes, [{ callId: "call", toolName: "write", messageIndex: 0 }]);
+    const { stdout: previewText } = await promisify(execFile)(process.execPath, [
+      "bin/harness.mjs", "resume", id, "--preview", "--url", origin,
+    ]);
+    assert.match(previewText, /可发起续接/);
+    assert.match(previewText, /write（调用 call，消息索引 0）/);
+    assert.match(previewText, /请先核对工作区/);
     const status = await (await fetch(origin + "/api/harness/status")).json();
     assert.equal(status.counts.interrupted, 1);
     assert.equal(Object.values(status.counts).reduce((sum: number, count) => sum + Number(count), 0), 1);

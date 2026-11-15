@@ -6,6 +6,7 @@ import { harnessVersion } from "./version";
 import { exportRun } from "./run-export";
 import { readRunEvents } from "./event-reader";
 import { serviceFetch } from "./service-fetch";
+import type { HarnessRuns } from "./harness-runs";
 import { auditTranscript } from "../src/domain/run-audit";
 import { terminalText } from "../clients/terminal/text";
 import {
@@ -132,8 +133,8 @@ ${helpGroups.map(([group, ...names]) =>
 ).join("\n\n")}
 
 Use harness help <command> for command options.
-Start the local service first: npm start. '-' reads a UTF-8 prompt from stdin.
 Set HARNESS_URL to reuse a local service origin across commands. --url overrides it.
+Start the local service first: npm start. '-' reads a UTF-8 prompt from stdin.
 Approvals require an explicit respond command.
 Exit codes: 0 success, 1 failed/unavailable, 2 usage, 130 interrupted.
 `;
@@ -300,9 +301,9 @@ export function parseHarnessArgs(argv: string[], serviceOrigin?: string): Args {
     throw new Error("MCP inspect requires a configured server name");
   if (result.command === "mcp-serve" && (result.id || !result.workspace?.trim() || result.workspace.length > 256))
     throw new Error("MCP serving requires an explicit workspace");
-  const url = new URL(result.url);
   if (!seen.has("url") && commandOptions[result.command].includes("url") && serviceOrigin !== undefined)
     result.url = serviceOrigin;
+  const url = new URL(result.url);
   if (
     url.protocol !== "http:" ||
     !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
@@ -614,7 +615,30 @@ export async function harnessCli(argv: string[]): Promise<number> {
       id = latest.id;
     }
     if (args.command === "resume" && args.preview) {
-      output(await api("runs/" + id + "/resume"));
+      const preview: ReturnType<HarnessRuns["previewResume"]> = await api("runs/" + id + "/resume");
+      if (args.format !== "text") {
+        output(preview);
+        return 0;
+      }
+      const lines = [
+        `原运行 ${preview.sourceRunId}（${preview.sourceStatus}）`,
+        preview.eligible ? "可发起续接。" : `无法续接。${preview.blockedReason}`,
+        `工作区 ${preview.workspaceId} · 权限 ${preview.permission} · 模式 ${preview.mode}`,
+        `模型 ${preview.inheritedModel ?? "使用当前默认模型"} · 排队指令 ${preview.queuedSteeringCount} 条`,
+      ];
+      if (preview.unknownOutcomes === null) {
+        lines.push("没有可供核对的原始上下文。");
+      } else if (preview.unknownOutcomes.length === 0) {
+        lines.push("原始上下文中没有缺失结果的工具调用。");
+      } else {
+        lines.push("以下工具调用的结果未记录：");
+        for (const call of preview.unknownOutcomes) {
+          lines.push(`  - ${call.toolName}（调用 ${call.callId}，消息索引 ${call.messageIndex}）`);
+        }
+        lines.push("这些调用可能已产生影响。请先核对工作区或相关外部状态，再决定如何续接。");
+      }
+      if (preview.eligible) lines.push("续接时请提供一条新的指令。");
+      process.stdout.write(terminalText(lines.join("\n")) + "\n");
       return 0;
     }
     if (args.command === "run") {
