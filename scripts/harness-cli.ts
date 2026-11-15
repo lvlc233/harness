@@ -637,7 +637,10 @@ export async function harnessCli(argv: string[]): Promise<number> {
         }
         lines.push("这些调用可能已产生影响。请先核对工作区或相关外部状态，再决定如何续接。");
       }
-      if (preview.eligible) lines.push("续接时请提供一条新的指令。");
+      if (preview.eligible) {
+        lines.push("将示例中的新指令替换为你要执行的下一步：");
+        lines.push(`  harness resume "${id}" --prompt "在已核对的状态上继续" --url "${args.url}"`);
+      }
       process.stdout.write(terminalText(lines.join("\n")) + "\n");
       return 0;
     }

@@ -291,6 +291,29 @@ test("CLI previews an interrupted run without creating another run", async () =>
     assert.match(previewText, /可发起续接/);
     assert.match(previewText, /write（调用 call，消息索引 0）/);
     assert.match(previewText, /请先核对工作区/);
+    const commandStart = previewText.indexOf("harness resume");
+    assert(commandStart > previewText.indexOf("请先核对工作区"));
+    const command = previewText.slice(commandStart).trim();
+    const parts = /^harness resume "([^"]+)" --prompt "([^"]+)" --url "([^"]+)"$/.exec(command);
+    assert(parts);
+    const continuation = parseHarnessArgs(["resume", parts[1], "--prompt", parts[2], "--url", parts[3]]);
+    assert.equal(continuation.id, id);
+    assert.equal(continuation.url, origin);
+    assert(continuation.prompt?.trim());
+
+    const otherProject = resolve(directory, "other");
+    await mkdir(otherProject);
+    const bind = await fetch(origin + "/api/harness/project?workspaceId=test", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: otherProject }),
+    });
+    assert.equal(bind.status, 200);
+    const { stdout: blockedText } = await promisify(execFile)(process.execPath, [
+      "bin/harness.mjs", "resume", id, "--preview", "--url", origin,
+    ]);
+    assert.match(blockedText, /无法续接/);
+    assert.doesNotMatch(blockedText, /harness resume/);
     const status = await (await fetch(origin + "/api/harness/status")).json();
     assert.equal(status.counts.interrupted, 1);
     assert.equal(Object.values(status.counts).reduce((sum: number, count) => sum + Number(count), 0), 1);
