@@ -1,6 +1,6 @@
 ---
 name: reviewing-in-chaos
-description: "Use when auditing or reviewing an EXISTING skill's architecture for defects. Triggers: 审视 skill、这个 skill 哪里不好、skill 缺陷、复审 skill、skill 架构、review a skill、audit a skill、skill architecture review. NOT for writing a brand-new skill (use writing-skills / skill-creator instead)."
+description: Use when auditing or reviewing an EXISTING skill's architecture for defects. Triggers: 审视 skill、这个 skill 哪里不好、skill 缺陷、复审 skill、skill 架构、review a skill、audit a skill、skill architecture review. NOT for writing a brand-new skill (use writing-skills / skill-creator instead).
 ---
 
 # reviewing-in-chaos

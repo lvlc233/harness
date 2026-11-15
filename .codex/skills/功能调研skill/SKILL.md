@@ -1,5 +1,5 @@
 ---
-name: functional-discovery
+name: 全域功能调研模板
 description: 做功能调研的。
 version: 0.0.1
 ---

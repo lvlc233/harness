@@ -1,6 +1,6 @@
 ---
 name: image2md
-description: "Use when the user wants to convert an image (screenshot, document scan, table) to markdown text via OCR. Trigger words: 图片转md, 图片转markdown, OCR, 提取文字."
+description: Use when the user wants to convert an image (screenshot, document scan, table) to markdown text via OCR. Trigger words: 图片转md, 图片转markdown, OCR, 提取文字.
 ---
 
 # Image to Markdown (image2md)

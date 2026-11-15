@@ -1,6 +1,6 @@
 ---
 name: preference-in-chaos
-description: "Use when the user triggers preference management: 记下偏好, 看看偏好, 我的偏好, 我的习惯, 我倾向于, 偏好是什么, 改一下偏好, 记录偏好, preference. NOT general note-taking (→ capture-knowledge) or concept derivation (→ derive-knowledge)."
+description: Use when the user triggers preference management: 记下偏好, 看看偏好, 我的偏好, 我的习惯, 我倾向于, 偏好是什么, 改一下偏好, 记录偏好, preference. NOT general note-taking (→ capture-knowledge) or concept derivation (→ derive-knowledge).
 ---
 
 # preference-in-chaos

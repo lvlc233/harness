@@ -1,6 +1,6 @@
 ---
 name: lazy-in-chaos
-description: "Use when running the 3-skill mutual-iteration cycle (reviewing + evaluating → iteration → rotate). Triggers: 互驱迭代 / 三轮互驱 / lazy iterate / 懒人迭代 / 跑一轮互驱 / 懒人版. NOT for single-skill auditing or one-off fixes."
+description: Use when running the 3-skill mutual-iteration cycle (reviewing + evaluating → iteration → rotate). Triggers: 互驱迭代 / 三轮互驱 / lazy iterate / 懒人迭代 / 跑一轮互驱 / 懒人版. NOT for single-skill auditing or one-off fixes.
 ---
 
 # lazy-in-chaos
