@@ -787,7 +787,18 @@ export async function harnessCli(argv: string[]): Promise<number> {
       if (ownedId) await api(`runs/${ownedId}/cancel`, "POST");
       return 130;
     }
-    await readRunEvents(args.url + `/api/harness/runs/${id}/events`, controller.signal, row => event(row, id));
+    try {
+      await readRunEvents(args.url + `/api/harness/runs/${id}/events`, controller.signal, row => event(row, id));
+    } catch (error) {
+      if (controller.signal.aborted) return 130;
+      const detail = error instanceof Error ? error.message : String(error);
+      const lines = [`Unable to observe run events: ${detail}`, "The run may still be active on the service."];
+      if (id && /^[a-f\d-]{36}$/.test(id)) {
+        lines.push(`Reconnect: ${cliCommandPrefix()} events "${id}" --url "${args.url}"`);
+      }
+      process.stderr.write(terminalText(lines.join("\n")) + "\n");
+      return 1;
+    }
     const run: HarnessRun = await api(`runs/${id}`);
     if (args.format === "text" && !activeRun(run.status)) process.stderr.write(terminalText(`\nRun ${run.status}\n`));
     if (args.format === "json") output(run);

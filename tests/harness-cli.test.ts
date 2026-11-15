@@ -58,6 +58,47 @@ test("text progress arrives before tool completion without mixing into the answe
   } finally { release(); child.kill(); server.close(); }
 });
 
+test("an exhausted CLI event connection reports how to observe the same run", async () => {
+  const { createServer } = await import("node:http");
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const id = "12345678-1234-1234-1234-123456789abc";
+  const requests: string[] = [];
+  const event = { seq: 1, event: { type: "text", text: "partial" } };
+  const server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    if (req.method === "POST" && req.url === "/api/harness/runs") {
+      res.end(JSON.stringify({ id }));
+    } else if (req.url === `/api/harness/runs/${id}/events?after=0`) {
+      res.end(JSON.stringify(event) + "\n");
+    } else {
+      res.writeHead(503).end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as import("node:net").AddressInfo;
+  const origin = `http://127.0.0.1:${port}`;
+  try {
+    await assert.rejects(promisify(execFile)(process.execPath, [
+      "bin/harness.mjs", "run", "test", "--format", "ndjson", "--url", origin,
+    ]), {
+      code: 1,
+      stdout: JSON.stringify(event) + "\n",
+      stderr: `Run: ${id}\nUnable to observe run events: Unable to read run events\n` +
+        `The run may still be active on the service.\nReconnect: node bin/harness.mjs events "${id}" --url "${origin}"\n`,
+    });
+    assert.deepEqual(requests, [
+      "POST /api/harness/runs",
+      `GET /api/harness/runs/${id}/events?after=0`,
+      ...Array(3).fill(`GET /api/harness/runs/${id}/events?after=1`),
+    ]);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
 test("resume accepts latest selection with an explicit workspace and new instruction", () => {
   const args = parseHarnessArgs(["resume", "--workspace", "w", "--prompt", "continue"]);
   assert.equal(args.id, undefined);
