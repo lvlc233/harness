@@ -80,6 +80,7 @@ export function Composer({
 
   const session = sessions.find((entry) => entry.id === activeSessionId)
   const [menu, setMenu] = useState<MenuName>(null)
+  const [menuIndex, setMenuIndex] = useState(0)
   const [dragging, setDragging] = useState(false)
   const [now, setNow] = useState(Date.now())
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -96,6 +97,10 @@ export function Composer({
     const frame = requestAnimationFrame(() => textareaRef.current?.focus())
     return () => cancelAnimationFrame(frame)
   }, [activeSessionId, session?.messages.length])
+
+  useEffect(() => {
+    setMenuIndex(0)
+  }, [menu])
 
   useEffect(() => {
     const el = textareaRef.current
@@ -159,8 +164,25 @@ export function Composer({
       setMenu(null)
       return
     }
+    if ((menu === 'slash' || menu === 'mention') && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault()
+      const length = menu === 'slash' ? slashCommands.length : mentionFiles.length
+      if (length === 0) return
+      setMenuIndex((current) => (current + (event.key === 'ArrowDown' ? 1 : -1) + length) % length)
+      return
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
+      if (menu === 'slash') {
+        const command = slashCommands[menuIndex]
+        if (command) insertSlash(command.command)
+        return
+      }
+      if (menu === 'mention') {
+        const file = mentionFiles[menuIndex]
+        if (file) quoteMention(file.path)
+        return
+      }
       if (menu) {
         setMenu(null)
         return
@@ -365,11 +387,12 @@ export function Composer({
                 <Menu open={menu === 'mention'} onClose={() => setMenu(null)} align="left" up width={286}>
                   <div className="menu-label">引用工作区文件</div>
                   <div className="menu-scroll">
-                    {mentionFiles.map((file) => (
+                    {mentionFiles.map((file, index) => (
                       <MenuItem
                         key={file.id}
                         icon={<FileIcon size={14} />}
                         hint={file.path.split('/').slice(-2, -1)[0]}
+                        active={index === menuIndex}
                         onClick={() => quoteMention(file.path)}
                       >
                         {file.name}
@@ -383,6 +406,7 @@ export function Composer({
                   }}>
                     浏览全部文件
                   </MenuItem>
+                  <div className="menu-foot">↑↓ 选择 · ↵ 打开 · esc 关闭</div>
                 </Menu>
               </div>
 
@@ -398,17 +422,19 @@ export function Composer({
                 </button>
                 <Menu open={menu === 'slash'} onClose={() => setMenu(null)} align="left" up width={300}>
                   <div className="menu-label">命令</div>
-                  {slashCommands.map((command) => (
+                  {slashCommands.map((command, index) => (
                     <button
                       type="button"
                       className="menu-item command-item"
                       key={command.command}
+                      data-active={index === menuIndex}
                       onClick={() => insertSlash(command.command)}
                     >
                       <span className="command-name mono">{command.command}</span>
                       <span className="command-desc">{command.desc}</span>
                     </button>
                   ))}
+                  <div className="menu-foot">↑↓ 选择 · ↵ 打开 · esc 关闭</div>
                 </Menu>
               </div>
 

@@ -1319,6 +1319,11 @@ button.status-seg:hover {
     height: 36px;
   }
 
+  .sidebar .kbd,
+  .sidebar .search-hint {
+    display: none;
+  }
+
   .sidebar-top .project-switch {
     padding-right: 36px;
   }

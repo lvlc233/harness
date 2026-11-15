@@ -1407,36 +1407,53 @@ export const useUIStore = create<UIState>()((set, get) => {
 // Persist the durable parts of the workspace. Streaming updates are debounced so
 // an in-flight run does not cause a write on every token.
 let saveTimer: number | undefined
-useUIStore.subscribe((state) => {
-  window.clearTimeout(saveTimer)
+
+function persistWorkspace() {
+  const state = useUIStore.getState()
+  const snapshot: Persisted = {
+    version: 1,
+    theme: state.theme,
+    accent: state.accent,
+    density: state.density,
+    motion: state.motion,
+    projects: state.projects,
+    sessions: state.sessions,
+    models: state.models,
+    mcpServers: state.mcpServers,
+    skills: state.skills,
+    hooks: state.hooks,
+    automations: state.automations,
+    jobs: state.jobs,
+    subAgents: state.subAgents,
+    notifications: state.notifications,
+    activityBySession: state.activityBySession,
+    activeProjectId: state.activeProjectId,
+    activeSessionId: state.activeSessionId,
+    preferences: state.preferences,
+  }
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot))
+  } catch {
+    // Quota errors are non-fatal for the demo workspace.
+  }
+}
+
+useUIStore.subscribe(() => {
+  // Throttle rather than debounce: a streaming run updates very frequently,
+  // but the workspace still needs a durable snapshot while it is in flight.
+  if (saveTimer !== undefined) return
   saveTimer = window.setTimeout(() => {
-    const snapshot: Persisted = {
-      version: 1,
-      theme: state.theme,
-      accent: state.accent,
-      density: state.density,
-      motion: state.motion,
-      projects: state.projects,
-      sessions: state.sessions,
-      models: state.models,
-      mcpServers: state.mcpServers,
-      skills: state.skills,
-      hooks: state.hooks,
-      automations: state.automations,
-      jobs: state.jobs,
-      subAgents: state.subAgents,
-      notifications: state.notifications,
-      activityBySession: state.activityBySession,
-      activeProjectId: state.activeProjectId,
-      activeSessionId: state.activeSessionId,
-      preferences: state.preferences,
-    }
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot))
-    } catch {
-      // Quota errors are non-fatal for the demo workspace.
-    }
+    saveTimer = undefined
+    persistWorkspace()
   }, 420)
+})
+
+window.addEventListener('beforeunload', () => {
+  if (saveTimer !== undefined) {
+    window.clearTimeout(saveTimer)
+    saveTimer = undefined
+  }
+  persistWorkspace()
 })
 
 export const contextSegmentsFor = (session: Session) => {

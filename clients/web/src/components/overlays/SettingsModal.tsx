@@ -1011,7 +1011,6 @@ function ShortcutsSection() {
           </div>
         </section>
       ))}
-      <p className="settings-note">快捷键目前为固定布局，自定义绑定将在后续版本开放。</p>
     </div>
   )
 }

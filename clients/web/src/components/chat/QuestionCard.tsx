@@ -1,4 +1,4 @@
-import { Check, HelpCircle, MessageSquareQuote } from 'lucide-react'
+import { Check, ChevronRight, HelpCircle } from 'lucide-react'
 import type { AskQuestion } from '../../types'
 import { useUIStore } from '../../lib/store'
 
@@ -35,11 +35,12 @@ export function QuestionCard({ question }: { question: AskQuestion }) {
                 <b>{option.label}</b>
                 {option.description && <span>{option.description}</span>}
               </span>
-              {pending && <MessageSquareQuote size={12} className="question-arrow" />}
+              {pending && <ChevronRight size={13} className="question-arrow" />}
             </button>
           )
         })}
       </div>
+      {pending && <div className="question-options-hint">点击一行继续</div>}
       {!pending && (
         <div className="question-answer mono">已选择 · {question.answer?.join(' / ') || '未选择'}</div>
       )}

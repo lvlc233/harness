@@ -52,7 +52,6 @@ export function InsightsView() {
   const totalCache = data.reduce((total, day) => total + day.cache, 0)
   const totalSessions = data.reduce((total, day) => total + day.sessions, 0)
   const totalTokens = totalInput + totalOutput
-  const cost = (totalInput / 1_000_000) * 0.14 + (totalOutput / 1_000_000) * 0.28
   const cacheRate = totalInput > 0 ? Math.round((totalCache / totalInput) * 100) : 0
 
   const chart = useMemo(() => {
@@ -96,6 +95,7 @@ export function InsightsView() {
       return { ...entry, tokens, cost: modelCost }
     })
   }, [models, totalTokens])
+  const cost = modelBreakdown.reduce((total, entry) => total + entry.cost, 0)
 
   const exportCsv = () => {
     const rows = ['day,input,output,cache,sessions', ...usage.map((day) => `${day.day},${day.input},${day.output},${day.cache},${day.sessions}`)]

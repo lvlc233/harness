@@ -1287,6 +1287,14 @@
 .question-option:hover:not(:disabled) {
   border-color: var(--accent-line);
   background: var(--accent-softer);
+  transform: translateX(2px);
+}
+
+.question-option {
+  transition:
+    border-color var(--dur) var(--ease),
+    background var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
 }
 
 .question-option[data-selected='true'] {
@@ -1330,6 +1338,13 @@
 .question-option-text span {
   color: var(--text-3);
   font-size: var(--text-2xs);
+}
+
+.question-options-hint {
+  margin-top: 7px;
+  color: var(--text-4);
+  font-size: 8.5px;
+  text-align: right;
 }
 
 .question-arrow {
@@ -2091,6 +2106,21 @@
   overflow-y: auto;
 }
 
+.menu-foot {
+  margin: 4px 2px 0;
+  padding: 6px 8px 2px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--text-4);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  text-align: right;
+}
+
+.composer .menu-item[data-active='true'] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
 .command-item {
   flex-direction: column;
   align-items: flex-start;
@@ -2561,8 +2591,12 @@
   }
 
   .composer-input {
-    font-size: var(--text-base);
+    font-size: 16px;
     min-height: 46px;
+  }
+
+  .composer-hints-left .composer-context-meter {
+    display: none;
   }
 
   .composer-bar {

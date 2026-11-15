@@ -114,7 +114,15 @@ function RunSummary({ session }: { session: Session }) {
           {running ? <Loader2 size={14} className="spin" /> : waiting ? <ShieldCheck size={14} /> : <CheckCircle2 size={14} />}
         </span>
         <div className="run-summary-text">
-          <b>{waiting ? (waitingOnQuestion ? '等待选择' : '等待批准') : statusLabel(session.status)}</b>
+          <b>
+            {waiting
+              ? waitingOnQuestion
+                ? '等待选择'
+                : '等待批准'
+              : session.status === 'idle'
+                ? '会话空闲'
+                : statusLabel(session.status)}
+          </b>
           <span>{session.lastEvent ?? '等待下一条消息'}</span>
         </div>
         <span className="run-summary-time mono">
