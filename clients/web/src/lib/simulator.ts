@@ -581,16 +581,23 @@ export function startDemoRun(port: SimPort, sessionId: string, prompt: string, p
       summary: '先读工作树与 diff，再按文件和风险分组。摘要要能回答「改了什么、为什么、还剩什么」。',
       structure: '先找入口和目录边界，再看壳层如何挂载视图。这次只读，不改任何文件。',
     }[scenario]
+    const reasoningId = uid('msg')
+    const reasoningStarted = Date.now()
     port.appendItem(sessionId, {
       kind: 'reasoning',
-      id: uid('msg'),
-      ts: Date.now(),
+      id: reasoningId,
+      ts: reasoningStarted,
       text: reasoning,
-      durationSec: 6 + Math.round(Math.random() * 5),
+      durationSec: undefined,
     })
 
     await wait(780)
     if (port.isCancelled(sessionId)) return
+    port.updateItem(sessionId, reasoningId, (item) =>
+      item.kind === 'reasoning'
+        ? { ...item, durationSec: Math.max(1, Math.round((Date.now() - reasoningStarted) / 1000)) }
+        : item,
+    )
 
     const plan = planTemplate(scenario, prompt)
     port.setPlan(sessionId, plan)
