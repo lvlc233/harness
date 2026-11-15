@@ -778,6 +778,53 @@ test("configured concurrency and queue limits constrain admission without starti
   }
 });
 
+test("a steering result arriving after done preserves the terminal event and saved instruction status", async () => {
+  const f = await fixture();
+  const directory = resolve(f.path, "runs");
+  let finish = () => {};
+  let settle = (_error?: Error) => {};
+  let steerStarted = false;
+  const manager = new HarnessRuns(directory, {
+    executable: "fixture", args: [], cwd: f.path, env: {}, provider: "fixture", model: "m",
+  }, () => ({
+    async run() { await new Promise<void>(resolve => { finish = resolve; }); },
+    async stop() { finish(); },
+    async respond() {},
+    async steer() {
+      await new Promise<void>((resolve, reject) => {
+        settle = error => error ? reject(error) : resolve();
+        steerStarted = true;
+      });
+    },
+  }));
+  try {
+    await manager.initialize();
+    for (const rejection of [undefined, new Error("Adapter refused steering")]) {
+      steerStarted = false;
+      const run = await manager.create({ workspaceId: "w", boxId: "b", prompt: "fixture", cwd: f.path, permission: "ask" });
+      const done = new Promise<void>(resolve => {
+        manager.subscribe(run.id, ({ event }) => { if (event.type === "done") resolve(); });
+      });
+      const steering = manager.steer(run.id, "follow up");
+      const steeringSettled = rejection ? assert.rejects(steering, rejection) : steering;
+      await wait(() => steerStarted);
+      finish();
+      await done;
+      settle(rejection);
+      await steeringSettled;
+      const saved = JSON.parse(await readFile(resolve(directory, run.id + ".json"), "utf8")) as HarnessRun;
+      assert.equal(saved.status, "completed");
+      assert.equal(saved.events.at(-1)?.event.type, "done");
+      assert.equal(saved.events.filter(({ event }) => event.type === "done").length, 1);
+      assert.equal(saved.steering?.[0].status, rejection ? "rejected" : "queued");
+    }
+  } finally {
+    finish();
+    await manager.close();
+    await f.dispose();
+  }
+});
+
 test("queued user steering survives interruption and is included in explicit continuation", async () => {
   const { NativeRuntime } = await import("../scripts/kernel/runtime");
   const f = await fixture();

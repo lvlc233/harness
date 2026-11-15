@@ -486,24 +486,33 @@ export class HarnessRuns {
       status: "running",
     });
     try {
-      if (!activeRun(run.status) || live.controller.signal.aborted)
+      if (!activeRun(run.status) || this.live.get(id) !== live || live.controller.signal.aborted)
         throw new Error("运行已结束，补充指令未交付。");
       await live.runtime.steer(text, instruction.id);
+    } catch (error) {
+      if (instruction.status === "queued") {
+        instruction.status = "rejected";
+        if (activeRun(run.status) && this.live.get(id) === live) {
+          await this.record(run, {
+            type: "activity",
+            label,
+            detail: "补充指令未交付，请检查运行状态。",
+            status: "error",
+          });
+        } else {
+          // Finalization owns the event tail, but the adapter rejection still changes the saved instruction.
+          await this.persist(run);
+        }
+      }
+      throw error;
+    }
+    if (activeRun(run.status) && this.live.get(id) === live) {
       await this.record(run, {
         type: "activity",
         label,
         detail: "已排队，将在下一次模型推理前应用：\n" + text,
         status: "done",
       });
-    } catch (error) {
-      instruction.status = "rejected";
-      await this.record(run, {
-        type: "activity",
-        label,
-        detail: "补充指令未交付，请检查运行状态。",
-        status: "error",
-      });
-      throw error;
     }
     return { ...instruction };
   }
