@@ -36,7 +36,7 @@ import {
 export type NativeConfig = ProviderConfig & {
   localModelBackend?: "ollama" | "llama.cpp";
   modelProtocol?: "chat-completions" | "anthropic-messages" | "responses";
-  fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & { cooldownMs?: number };
+  fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & { cooldownMs?: number; tokenPrice?: TokenPrice };
   nativeOutputSchema?: boolean;
   delegationModel?: string;
   delegationRoles?: Record<string, DelegationRoles[string] & { provider?: NativeConfig["delegationProvider"]; tokenPrice?: TokenPrice }>;
@@ -415,9 +415,9 @@ function parseFallbackProvider(value: unknown): NativeConfig["fallbackProvider"]
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid fallbackProvider configuration");
-  const { baseUrl, apiKeyEnv, cooldownMs } = value as Record<string, unknown>;
+  const { baseUrl, apiKeyEnv, cooldownMs, tokenPrice } = value as Record<string, unknown>;
   if (typeof baseUrl !== "string" || !baseUrl.trim() ||
-      Object.keys(value).some(key => !["baseUrl", "apiKeyEnv", "cooldownMs"].includes(key)))
+      Object.keys(value).some(key => !["baseUrl", "apiKeyEnv", "cooldownMs", "tokenPrice"].includes(key)))
     throw new Error("fallbackProvider requires a baseUrl");
   if (apiKeyEnv !== undefined && (typeof apiKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)))
     throw new Error("Invalid fallbackProvider apiKeyEnv");
@@ -425,7 +425,8 @@ function parseFallbackProvider(value: unknown): NativeConfig["fallbackProvider"]
   if (apiKeyEnv !== undefined && !apiKey?.trim())
     throw new Error("Configured fallbackProvider credential environment variable is empty");
   validateFallbackCooldown(cooldownMs);
-  return { baseUrl, apiKey, cooldownMs };
+  if (tokenPrice !== undefined && !validTokenPrice(tokenPrice)) throw new Error("Invalid fallbackProvider tokenPrice");
+  return { baseUrl, apiKey, cooldownMs, tokenPrice };
 }
 
 export async function createNativeServer(config: NativeConfig) {
@@ -443,6 +444,7 @@ export async function createNativeServer(config: NativeConfig) {
   const provider = providers[config.modelProtocol ?? "chat-completions"];
   provider(config); // Validate service configuration before claiming storage ownership.
   const fallback = config.fallbackProvider;
+  if (fallback?.tokenPrice !== undefined && !validTokenPrice(fallback.tokenPrice)) throw new Error("Invalid fallbackProvider tokenPrice");
   const cooldownMs = fallback?.cooldownMs;
   validateFallbackCooldown(cooldownMs);
   const primaryCooldowns = new Map<string, { until: number; status: number }>();
@@ -568,7 +570,11 @@ export async function createNativeServer(config: NativeConfig) {
           });
         };
         const send = sender(options.model, route);
-        const sendFallback = fallback && !options.delegatedFrom ? sender(options.model, undefined, fallback) : undefined;
+        const fallbackSender = fallback && !options.delegatedFrom ? sender(options.model, undefined, fallback) : undefined;
+        const sendFallback = fallbackSender && fallback ? async (...args: Parameters<typeof send>) => ({
+          ...await fallbackSender(...args),
+          billingRoute: { route: "fallback" as const, tokenPrice: fallback.tokenPrice ?? priceFor(options.model) },
+        }) : undefined;
         const routedModel = route || config.compactionModel !== options.model ? config.compactionModel : undefined;
         const sendCompaction = routedModel ? sender(routedModel) : send;
         const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema) =>

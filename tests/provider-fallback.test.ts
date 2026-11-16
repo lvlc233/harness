@@ -11,15 +11,15 @@ test("native primary falls back after transient HTTP exhaustion and can cool dow
     await exerciseFallback(t, modelProtocol);
 });
 
-function modelEvents(protocol: NonNullable<NativeConfig["modelProtocol"]>, content: string, partial = false) {
+function modelEvents(protocol: NonNullable<NativeConfig["modelProtocol"]>, content: string, partial = false, inputTokens = 10, outputTokens = 5) {
   if (protocol === "anthropic-messages") {
     const opening = [
-      { type: "message_start", message: {} },
+      { type: "message_start", message: { usage: { input_tokens: inputTokens } } },
       { type: "content_block_start", index: 0, content_block: { type: "text", text: content } },
     ];
     return partial ? opening : [...opening,
       { type: "content_block_stop", index: 0 },
-      { type: "message_delta", delta: { stop_reason: "end_turn" } },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: outputTokens } },
       { type: "message_stop" },
     ];
   }
@@ -27,6 +27,7 @@ function modelEvents(protocol: NonNullable<NativeConfig["modelProtocol"]>, conte
     const opening = [{ type: "response.output_text.delta", delta: content }];
     return partial ? opening : [...opening, { type: "response.completed", response: {
       status: "completed",
+      usage: { input_tokens: inputTokens, output_tokens: outputTokens, total_tokens: inputTokens + outputTokens },
       output: [{ type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: content }] }],
     } }];
   }
@@ -56,12 +57,15 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     const userText = typeof prompt === "string" ? prompt : prompt[0]?.text;
     const fallbackRequest = req.url === "/fallback" + endpointPath;
     const content = fallbackRequest ? "fallback answer" : primaryRecovered ? "primary recovered" : undefined;
+    const inputTokens = userText === "over budget" ? 100 : 10;
+    const outputTokens = userText === "over budget" ? 50 : 5;
     if (content && modelProtocol === "chat-completions") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content } }] }));
+      res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content } }],
+        usage: { prompt_tokens: inputTokens, completion_tokens: outputTokens, total_tokens: inputTokens + outputTokens } }));
     } else if (content || userText === "partial stream") {
       res.writeHead(200, { "content-type": "text/event-stream" });
-      res.end(modelEvents(modelProtocol, content ?? "partial", !content)
+      res.end(modelEvents(modelProtocol, content ?? "partial", !content, inputTokens, outputTokens)
         .map(event => "data: " + JSON.stringify(event) + "\n\n").join(""));
     } else {
       res.writeHead(userText === "quota" ? 429 : userText === "auth" ? 401 : 503,
@@ -77,7 +81,8 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     service = await createNativeServer({
       cwd, storage: resolve(cwd, "state"), port: 0, model: "fixture-model", modelProtocol,
       baseUrl: endpoint + "/primary", apiKey: "fixture-first",
-      fallbackProvider: { baseUrl: endpoint + "/fallback", apiKey: "fixture-second", cooldownMs: 60000 },
+      fallbackProvider: { baseUrl: endpoint + "/fallback", apiKey: "fixture-second", cooldownMs: 60000, tokenPrice: { input: 2, output: 4 } },
+      modelPrices: { "fixture-model": { input: 1, output: 1 } }, maxCostUsd: 0.0001,
       maxSteps: 2, maxTokens: 512, timeoutMs: 2000, maxRetries: 1,
     });
     service.server.listen(0, "127.0.0.1");
@@ -91,6 +96,10 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
       await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
       return service!.runs.get(id);
     }
+    function prices(run: ReturnType<NonNullable<typeof service>["runs"]["get"]>) {
+      return run.events.flatMap(({ event }) => event.type === "activity" && event.label === "Model cost (USD)"
+        ? [JSON.parse(event.detail)] : []);
+    }
     for (const prompt of ["auth", "quota", "partial stream"]) {
       assert.equal((await run(prompt)).status, "failed");
       assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/primary" + endpointPath]);
@@ -99,6 +108,7 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     assert.equal(completed.status, "completed");
     assert.equal(completed.transcript?.at(-1)?.content, "fallback answer");
     assert(completed.events.some(({ event }) => event.type === "activity" && /fallback endpoint after HTTP 503/.test(event.detail)));
+    assert.deepEqual(prices(completed), [{ usd: 0.00004, route: "fallback" }]);
     const credentialPrefix = modelProtocol === "anthropic-messages" ? "" : "Bearer ";
     const version = modelProtocol === "anthropic-messages" ? "2023-06-01" : undefined;
     assert.deepEqual(traffic.splice(0), [
@@ -111,8 +121,16 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     assert.equal(cooled.transcript?.at(-1)?.content, "fallback answer");
     assert(cooled.events.some(({ event }) => event.type === "activity" && /primary is cooling down after HTTP 503/.test(event.detail)));
     assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/fallback" + endpointPath]);
+    assert.deepEqual(prices(cooled), [{ usd: 0.00004, route: "fallback" }]);
+    const capped = await run("over budget");
+    assert.equal(capped.status, "failed");
+    assert.deepEqual(prices(capped), [{ usd: 0.0004, route: "fallback" }]);
+    assert(capped.events.some(({ event }) => event.type === "error" && /cost budget reached/i.test(event.message)));
+    assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/fallback" + endpointPath]);
     elapsed = 60001;
-    assert.equal((await run("after cooldown")).transcript?.at(-1)?.content, "primary recovered");
+    const returned = await run("after cooldown");
+    assert.equal(returned.transcript?.at(-1)?.content, "primary recovered");
+    assert.deepEqual(prices(returned), [{ usd: 0.000015 }]);
     assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/primary" + endpointPath]);
   } finally {
     mockedClock.mock.restore();

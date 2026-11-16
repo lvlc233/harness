@@ -85,8 +85,9 @@ export type KernelOptions = {
     onText?: (text: string) => void,
     onRetry?: (retry: ModelRetry) => void,
     outputSchema?: Record<string, unknown>,
-  ): Promise<KernelMessage>;
+  ): Promise<KernelMessage & { billingRoute?: FallbackBillingRoute }>;
 };
+type FallbackBillingRoute = { route: "fallback"; tokenPrice?: TokenPrice };
 
 /** Project-owned model/tool loop. Providers supply data; tools never execute inside providers. */
 export class NativeRuntime {
@@ -405,11 +406,11 @@ export class NativeRuntime {
       tools.push(tool);
       this.validators.set(tool.name, compileToolSchema(tool.parameters));
     }
-    const recordCost = (usage: KernelMessage["usage"], spanId: string, route?: KernelOptions["compactionRoute"]) => {
+    const recordCost = (usage: KernelMessage["usage"], spanId: string, route?: KernelOptions["compactionRoute"] | FallbackBillingRoute) => {
       const price = route ? route.tokenPrice : this.options.tokenPrice;
       if (!price && !route) return;
       const usd = price && validTokenUsage(usage) ? tokenCostUsd(price, usage) : undefined;
-      emit({ type: "activity", label: "Model cost (USD)", detail: JSON.stringify({ usd: usd ?? null, model: route?.model }), status: "done", parentSpanId: spanId });
+      emit({ type: "activity", label: "Model cost (USD)", detail: JSON.stringify({ usd: usd ?? null, ...(route && ("model" in route ? { model: route.model } : { route: route.route })) }), status: "done", parentSpanId: spanId });
       if (usd !== undefined) spentUsd += usd;
       if (this.options.maxCostUsd !== undefined && (usd === undefined || spentUsd >= this.options.maxCostUsd)) {
         const detail = usd === undefined ? "Cost budget cannot be enforced: usage or cache breakdown missing" : "Run cost budget reached";
@@ -559,8 +560,8 @@ export class NativeRuntime {
         let streamed = false;
         const modelSpan = randomUUID(), modelStarted = performance.now(), modelLabel = `Model step ${step + 1}`;
         emit({ type: "activity", label: modelLabel, detail: "Model request started", status: "running", spanId: modelSpan });
-        let message: KernelMessage;
-        try { message = await this.options.generate(
+        let generated: Awaited<ReturnType<KernelOptions["generate"]>>;
+        try { generated = await this.options.generate(
           structuredClone(modelInput),
           tools,
           signal,
@@ -580,6 +581,7 @@ export class NativeRuntime {
         emit({ type: "activity", label: modelLabel, detail: "Model response received", status: "done", spanId: modelSpan,
           durationMs: Math.max(0, performance.now() - modelStarted) });
         signal.throwIfAborted();
+        let { billingRoute, ...message } = generated;
         if (
           message.role !== "assistant" ||
           (message.content !== null && typeof message.content !== "string")
@@ -594,7 +596,7 @@ export class NativeRuntime {
         else emit({ type: "activity", label: "Estimated model token usage",
           detail: JSON.stringify(message.estimatedUsage), status: "done" });
         if (message.usage) usedTokens += message.usage.totalTokens;
-        recordCost(message.usage, modelSpan);
+        recordCost(message.usage, modelSpan, billingRoute);
         if (this.options.maxTotalTokens !== undefined && !message.usage)
           throw new PublicRuntimeError("Run token budget cannot be enforced: model service did not report usage");
         if (this.options.maxTotalTokens !== undefined && usedTokens >= this.options.maxTotalTokens)

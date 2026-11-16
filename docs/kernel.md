@@ -84,7 +84,7 @@ Go 模型与路由见 [OpenCode Go 文档](https://opencode.ai/v2/docs/console/g
 
 如需让只读子运行使用独立供应商，配置 `delegationModel` 及 `delegationProvider: { modelProtocol: anthropic-messages, baseUrl: 'https://api.anthropic.com/v1', apiKeyEnv: ANTHROPIC_API_KEY }`。子运行从指定环境变量读取凭据，未设置 `apiKeyEnv` 时无认证，适用于允许匿名访问的本机服务。主运行沿用顶层供应商配置。显式配置的 `compactionModel` 仍使用顶层供应商，省略时随当前运行的路由。运行记录中的 `metadata.provider` 记录所选协议，`delegatedFrom` 标识子运行。并发槽和请求速率规则由两条路由共享，提供方返回的限额按路由和模型分别记录。
 
-主运行使用 Chat Completions、Anthropic Messages 或 Responses 时，可配置 `fallbackProvider: { baseUrl: 'https://backup.example/v1', apiKeyEnv: HARNESS_BACKUP_KEY }`。两端使用同一个已配置的协议，应支持相同模型 ID 和请求能力，并按该模型的配置价格计费。主端重试耗尽且在成功响应前返回 HTTP 429、500、502、503 或 504 时，单次尝试备用端。账户额度、认证错误、连接错误和流中断直接保留原有失败行为。备用凭据独立，省略 `apiKeyEnv` 时使用匿名请求。备用请求与主端共享准入配额，运行事件会记录切换。只读委派和上下文压缩沿用各自路由。
+主运行使用 Chat Completions、Anthropic Messages 或 Responses 时，可配置 `fallbackProvider: { baseUrl: 'https://backup.example/v1', apiKeyEnv: HARNESS_BACKUP_KEY }`。两端使用同一个已配置的协议，应支持相同模型 ID 和请求能力。备用端可用 `tokenPrice` 配置独立的价格（单位与 `modelPrices` 一致），省略时沿用该模型的配置价格。实际由备用端返回的响应按备用费率记账，费用事件标记 `route: fallback`。主端重试耗尽且在成功响应前返回 HTTP 429、500、502、503 或 504 时，单次尝试备用端。账户额度、认证错误、连接错误和流中断直接保留原有失败行为。备用凭据独立，省略 `apiKeyEnv` 时使用匿名请求。备用请求与主端共享准入配额，运行事件会记录切换。只读委派和上下文压缩沿用各自路由。
 
 可在 `fallbackProvider` 中设置 `cooldownMs`（1 至 300000 毫秒）。触发切换后，同一模型的后续主运行请求在这段时间内直接尝试备用端，期满恢复主端优先。冷却只保存在当前服务中，省略设置时每次生成仍先尝试主端。
 
