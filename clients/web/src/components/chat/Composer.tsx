@@ -232,7 +232,7 @@ export function Composer({
   }
 
   return (
-    <div className="composer-dock">
+    <div className="composer-dock" data-waiting={waiting}>
       <input
         ref={fileInputRef}
         type="file"
@@ -342,6 +342,7 @@ export function Composer({
                   type="button"
                   className="composer-tool"
                   data-active={menu === 'attach'}
+                  disabled={waiting}
                   onClick={() => setMenu(menu === 'attach' ? null : 'attach')}
                   aria-label="添加附件"
                 >
@@ -376,6 +377,7 @@ export function Composer({
                   type="button"
                   className="composer-tool"
                   data-active={menu === 'mention'}
+                  disabled={waiting}
                   onClick={() => setMenu(menu === 'mention' ? null : 'mention')}
                   aria-label="引用文件"
                 >
@@ -453,6 +455,7 @@ export function Composer({
                 type="button"
                 className="composer-toggle"
                 data-active={planMode}
+                disabled={waiting}
                 onClick={() => setPlanMode(!planMode)}
                 title="计划模式：先产出计划，批准后再执行"
               >
@@ -467,6 +470,7 @@ export function Composer({
                 <button
                   type="button"
                   className="composer-pill"
+                  disabled={waiting}
                   onClick={() => setMenu(menu === 'model' ? null : 'model')}
                 >
                   <Cpu size={12} />
@@ -521,6 +525,7 @@ export function Composer({
                 <button
                   type="button"
                   className="composer-pill"
+                  disabled={waiting}
                   onClick={() => setMenu(menu === 'effort' ? null : 'effort')}
                 >
                   <Zap size={11} />
@@ -554,6 +559,7 @@ export function Composer({
                 <button
                   type="button"
                   className={cn('composer-pill', session.permission === 'full' && 'danger')}
+                  disabled={waiting}
                   onClick={() => setMenu(menu === 'permission' ? null : 'permission')}
                 >
                   {session.permission === 'ask' ? (

@@ -1451,15 +1451,15 @@ button.status-seg:hover {
   }
 
   .toast-stack {
-    top: calc(var(--header-h) + 37px);
+    top: auto;
     right: 8px;
-    bottom: auto;
+    bottom: calc(var(--status-h) + 12px);
     left: calc(var(--rail-w) + 8px);
     align-items: stretch;
   }
 
   .toast-stack[data-over-terminal='true'] {
-    bottom: auto;
+    bottom: calc(var(--status-h) + 12px);
   }
 
   .toast-stack[data-over-modal='true'] {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import hljs from '../../lib/highlight'
 import {
   Check,
@@ -47,6 +47,10 @@ export function FilesView() {
   const [showDiff, setShowDiff] = useState(false)
   const [copied, setCopied] = useState(false)
   const [mobilePane, setMobilePane] = useState<'tree' | 'editor'>('tree')
+
+  useEffect(() => {
+    if (window.innerWidth <= 960 && activeFile) setMobilePane('editor')
+  }, [])
 
   const session = sessions.find((entry) => entry.id === activeSessionId)
   const changes = session?.changes ?? []

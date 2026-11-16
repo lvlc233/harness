@@ -161,19 +161,23 @@ export function TopBar() {
           <span>{runningJobs > 0 ? `${runningJobs} 个任务运行中` : '任务'}</span>
         </button>
         <NotificationsPopover />
-        <span className="topbar-sep" />
-        <button type="button" className="icon-btn share-btn" onClick={share} aria-label="复制会话链接">
-          <Share2 size={15} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          data-active={inspectorOpen}
-          onClick={toggleInspector}
-          aria-label="切换运行面板"
-        >
-          <PanelRight size={16} />
-        </button>
+        {view === 'chat' && (
+          <>
+            <span className="topbar-sep" />
+            <button type="button" className="icon-btn share-btn" onClick={share} aria-label="复制会话链接">
+              <Share2 size={15} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              data-active={inspectorOpen}
+              onClick={toggleInspector}
+              aria-label="切换运行面板"
+            >
+              <PanelRight size={16} />
+            </button>
+          </>
+        )}
         <div className="menu-anchor">
           <button type="button" className="icon-btn" onClick={() => setMoreOpen((open) => !open)} aria-label="更多操作">
             <MoreHorizontal size={17} />

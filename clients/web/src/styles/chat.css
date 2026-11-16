@@ -1629,6 +1629,8 @@
 .artifact-open {
   display: inline-flex;
   align-items: center;
+  min-height: 28px;
+  padding: 0 4px;
   gap: 4px;
   color: var(--text-3);
   font-size: 9px;
@@ -1867,6 +1869,16 @@
 .composer-input:disabled {
   opacity: 0.62;
   cursor: not-allowed;
+}
+
+.composer-dock[data-waiting='true'] .composer-tools button,
+.composer-dock[data-waiting='true'] .composer-run button {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.composer-dock[data-waiting='true'] .composer-hints {
+  display: none;
 }
 
 .composer-runner {
@@ -2389,8 +2401,8 @@
   flex: none;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
   margin-left: auto;
   border-radius: 4px;
   color: var(--warning);
@@ -2715,7 +2727,7 @@
   }
 
   .composer-run .composer-pill {
-    min-height: 34px;
+    min-height: 40px;
   }
 
   .send-btn {

@@ -1407,7 +1407,7 @@
 .chart-axis {
   fill: var(--text-4);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .chart-tooltip {
@@ -2302,7 +2302,7 @@
   }
 
   .chart-axis {
-    font-size: 10px;
+    font-size: 20px;
   }
 
   .files-layout[data-mobile-pane='tree'] .editor,
