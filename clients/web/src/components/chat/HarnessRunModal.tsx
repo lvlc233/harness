@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { HarnessRun } from '../../../../../src/domain/harness'
 import type { RequestCard } from '../../../../../src/domain/protocol'
+import { projectPlan } from '../../../../../src/domain/task-plan'
 import { bindHarnessWorkspace, listHarnessWorkspaces, listRecentHarnessRuns, readHarnessRun, startHarnessRun, stopHarnessRun, streamHarnessEvents, type HarnessRunSummary, type HarnessWorkspace } from '../../lib/harness-runtime'
 import { Modal } from '../ui/Modal'
 import { HarnessSteering } from './HarnessSteering'
@@ -33,6 +34,7 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
   const [binding, setBinding] = useState(false)
   const [bindError, setBindError] = useState('')
   const [prompt, setPrompt] = useState('')
+  const [planMode, setPlanMode] = useState(false)
   const [lookupId, setLookupId] = useState('')
   const [selected, setSelected] = useState<{ id: string }>()
   const [record, setRecord] = useState<HarnessRun>()
@@ -212,7 +214,7 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
     setError('')
     setStarting(true)
     try {
-      const { id } = await startHarnessRun(boundWorkspace, prompt.trim())
+      const { id } = await startHarnessRun(boundWorkspace, prompt.trim(), planMode ? 'plan' : undefined)
       setLookupId(id)
       load(id)
     } catch (cause) {
@@ -223,6 +225,8 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
   }
 
   const text = record?.events.flatMap(({ event }) => (event.type === 'text' ? [event.text] : [])).join('')
+  const plan = useMemo(() => projectPlan(record?.transcript), [record?.transcript])
+  const effectiveMode = record?.metadata?.executionPolicy?.mode ?? record?.mode
   const requests = new Map<string, RequestCard>()
   if (record?.status === 'waiting') {
     for (const { event } of record.events) {
@@ -267,6 +271,11 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
           {workspaces?.length === 0 && <p role="status">暂无已绑定的工作区。</p>}
           <label htmlFor="harness-run-prompt">任务</label>
           <textarea id="harness-run-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} required maxLength={32000} rows={3} />
+          <label htmlFor="harness-run-mode">运行模式</label>
+          <select id="harness-run-mode" value={planMode ? 'plan' : 'default'} onChange={(event) => setPlanMode(event.target.value === 'plan')}>
+            <option value="default">服务默认模式</option>
+            <option value="plan">计划模式</option>
+          </select>
           <button type="submit" className="btn" disabled={starting || !boundWorkspace || !prompt.trim()}>
             {starting ? '正在提交…' : '发起真实运行'}
           </button>
@@ -307,7 +316,20 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
         {record && (
           <section aria-label="运行记录" className="harness-live-result">
             <strong role="status">{statusLabels[record.status]}</strong>
-            <span>{record.workspaceId} · {record.model}</span>
+            <span>{record.workspaceId} · {record.model}{effectiveMode && (effectiveMode === 'plan' ? ' · 计划模式' : ' · 执行模式')}</span>
+            {(plan.version > 0 || effectiveMode === 'plan') && (
+              <section aria-label="运行计划" className="harness-live-request">
+                <strong>运行计划</strong>
+                {plan.explanation && <p>{plan.explanation}</p>}
+                {plan.steps.length ? (
+                  <ol>
+                    {plan.steps.map(({ step, status }) => (
+                      <li key={step}>{step} · {status === 'completed' ? '已完成' : status === 'in_progress' ? '进行中' : '待处理'}</li>
+                    ))}
+                  </ol>
+                ) : <p>服务尚未记录计划步骤。</p>}
+              </section>
+            )}
             {!isActive(record.status) && (
               <HarnessResume key={record.id} runId={record.id} onResumed={(id) => {
                 setLookupId(id)

@@ -33,7 +33,7 @@ export async function listHarnessWorkspaces(signal: AbortSignal) {
   return projects.sort((a, b) => a.id.localeCompare(b.id))
 }
 
-export async function startHarnessRun(workspace: HarnessWorkspace, prompt: string) {
+export async function startHarnessRun(workspace: HarnessWorkspace, prompt: string, mode?: 'plan') {
   return request<{ id: string }>('/runs', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -42,6 +42,7 @@ export async function startHarnessRun(workspace: HarnessWorkspace, prompt: strin
       expectedProjectPath: workspace.path,
       boxId: crypto.randomUUID(),
       prompt,
+      mode,
       permission: 'ask',
     }),
   })
