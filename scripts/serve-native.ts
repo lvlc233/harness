@@ -393,6 +393,7 @@ type PrimaryProviderRoute = NonNullable<NativeConfig["delegationProvider"]> & {
   model: string;
   tokenPrice?: TokenPrice;
   delegationRoles?: string[];
+  fallbackProvider?: NativeConfig["fallbackProvider"];
 };
 
 function validatePrimaryDelegationRoles(value: unknown, roles?: DelegationRoles): asserts value is string[] | undefined {
@@ -409,13 +410,14 @@ function parsePrimaryRoutes(value: unknown, resolveModel: (model: string) => str
   return Object.fromEntries(Object.entries(value).map(([name, config]) => {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !config || typeof config !== "object" || Array.isArray(config))
       throw new Error("Invalid primary provider route");
-    const { model, tokenPrice, delegationRoles, ...provider } = config;
+    const { model, tokenPrice, delegationRoles, fallbackProvider, ...provider } = config;
     if (typeof model !== "string" || !model || model.length > 256 || /[\s\x00-\x1f\x7f]/.test(model))
       throw new Error("Invalid primary provider route model");
     if (tokenPrice !== undefined && !validTokenPrice(tokenPrice))
       throw new Error("Invalid primary provider route tokenPrice");
     validatePrimaryDelegationRoles(delegationRoles, roles);
-    return [name, { ...parseDelegationProvider(provider, model, "primaryRoutes")!, model: resolveModel(model)!, tokenPrice, delegationRoles }];
+    return [name, { ...parseDelegationProvider(provider, model, "primaryRoutes")!, model: resolveModel(model)!, tokenPrice, delegationRoles,
+      fallbackProvider: parseFallbackProvider(fallbackProvider) }];
   }));
 }
 
@@ -477,12 +479,15 @@ export async function createNativeServer(config: NativeConfig) {
   const provider = providers[config.modelProtocol ?? "chat-completions"];
   provider(config); // Validate service configuration before claiming storage ownership.
   const fallback = config.fallbackProvider;
-  if (fallback?.tokenPrice !== undefined && !validTokenPrice(fallback.tokenPrice)) throw new Error("Invalid fallbackProvider tokenPrice");
-  const cooldownMs = fallback?.cooldownMs;
-  validateFallbackCooldown(cooldownMs);
   const primaryCooldowns = new Map<string, { until: number; status: number }>();
-  if (fallback)
-    provider({ ...config, baseUrl: fallback.baseUrl, apiKey: fallback.apiKey, maxRetries: 0 });
+  const validateFallback = (main: ProviderConfig, adapter: typeof provider, alternate: typeof fallback) => {
+    if (!alternate) return;
+    if (alternate.tokenPrice !== undefined && !validTokenPrice(alternate.tokenPrice))
+      throw new Error("Invalid fallbackProvider tokenPrice");
+    validateFallbackCooldown(alternate.cooldownMs);
+    adapter({ ...main, baseUrl: alternate.baseUrl, apiKey: alternate.apiKey, maxRetries: 0 });
+  };
+  validateFallback(config, provider, fallback);
   const secondary = config.delegationProvider;
   if (secondary) {
     if (!config.delegationModel || !isModelProtocol(secondary.modelProtocol))
@@ -495,7 +500,9 @@ export async function createNativeServer(config: NativeConfig) {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !isModelProtocol(route.modelProtocol) ||
         (route.tokenPrice !== undefined && !validTokenPrice(route.tokenPrice)))
       throw new Error("Invalid primary provider route");
-    providers[route.modelProtocol]({ ...config, ...route, reasoningEffort: undefined });
+    const routeConfig = { ...config, ...route, reasoningEffort: undefined };
+    providers[route.modelProtocol](routeConfig);
+    validateFallback(routeConfig, providers[route.modelProtocol], route.fallbackProvider);
   }
   const roles = Object.entries(config.delegationRoles ?? {});
   const rolePrice = (role: NonNullable<NativeConfig["delegationRoles"]>[string]) => role.tokenPrice ?? priceFor(role.model);
@@ -604,7 +611,8 @@ export async function createNativeServer(config: NativeConfig) {
           const routeName = selectedRoute ? (primaryRoute ? "named-primary" : "delegation") : fallbackRoute ? "fallback" : undefined;
           const limitRole = selectedRoute && roleRoute ? roleName : undefined;
           const limitKey = JSON.stringify([routeName ?? "primary", primaryRouteName ?? limitRole, model]);
-          return (selectedRoute ? providers[selectedRoute.modelProtocol] : provider)({
+          const protocol = selectedRoute?.modelProtocol ?? (fallbackRoute ? primaryRoute?.modelProtocol : undefined);
+          return (protocol ? providers[protocol] : provider)({
             ...config,
             ...(alternate && { baseUrl: alternate.baseUrl, apiKey: alternate.apiKey }),
             ...(fallbackRoute && { maxRetries: 0 }),
@@ -616,29 +624,32 @@ export async function createNativeServer(config: NativeConfig) {
               if (reportedLimits.size > 100) reportedLimits.delete(reportedLimits.keys().next().value!);
             },
             model,
-            reasoningEffort: selectedRoute ? undefined : options.reasoningEffort ?? config.reasoningEffort,
+            reasoningEffort: selectedRoute || primaryRoute ? undefined : options.reasoningEffort ?? config.reasoningEffort,
             sessionId: options.sessionId,
           });
         };
         const send = sender(options.model, route);
-        const fallbackSender = fallback && !primaryRoute && !options.delegatedFrom ? sender(options.model, undefined, fallback) : undefined;
-        const sendFallback = fallbackSender && fallback ? async (...args: Parameters<typeof send>) => ({
+        const runFallback = options.delegatedFrom ? undefined : primaryRoute ? primaryRoute.fallbackProvider : fallback;
+        const fallbackSender = runFallback ? sender(options.model, undefined, runFallback) : undefined;
+        const cooldownKey = JSON.stringify([primaryRouteName ?? null, options.model]);
+        const cooldownMs = runFallback?.cooldownMs;
+        const sendFallback = fallbackSender && runFallback ? async (...args: Parameters<typeof send>) => ({
           ...await fallbackSender(...args),
-          billingRoute: { route: "fallback" as const, tokenPrice: fallback.tokenPrice ?? priceFor(options.model) },
+          billingRoute: { route: "fallback" as const, tokenPrice: runFallback.tokenPrice ?? primaryRoute?.tokenPrice ?? priceFor(options.model) },
         }) : undefined;
         const routedModel = !primaryRoute && (route || config.compactionModel !== options.model) ? config.compactionModel : undefined;
         const sendCompaction = routedModel ? sender(routedModel) : send;
         const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema) =>
           modelQueue.run(signal, async () => {
             const schema = !route && config.nativeOutputSchema ? outputSchema : undefined;
-            const cooldown = sendFallback && primaryCooldowns.get(options.model);
+            const cooldown = sendFallback && primaryCooldowns.get(cooldownKey);
             if (cooldown && sendFallback) {
               if (cooldown.until > performance.now()) {
                 signal.throwIfAborted();
                 onRetry?.({ attempt: 1, waitMs: 0, reason: cooldown.status, fallback: "cooldown" });
                 return sendFallback(messages, tools, signal, onText, onRetry, schema);
               }
-              primaryCooldowns.delete(options.model);
+              primaryCooldowns.delete(cooldownKey);
             }
             try {
               return await send(messages, tools, signal, onText, onRetry, schema);
@@ -646,8 +657,8 @@ export async function createNativeServer(config: NativeConfig) {
               if (!sendFallback || !(error instanceof TransientModelHttpError)) throw error;
               signal.throwIfAborted();
               if (cooldownMs !== undefined) {
-                primaryCooldowns.delete(options.model);
-                primaryCooldowns.set(options.model, { until: performance.now() + cooldownMs, status: error.status });
+                primaryCooldowns.delete(cooldownKey);
+                primaryCooldowns.set(cooldownKey, { until: performance.now() + cooldownMs, status: error.status });
                 if (primaryCooldowns.size > 100) primaryCooldowns.delete(primaryCooldowns.keys().next().value!);
               }
               onRetry?.({ attempt: (config.maxRetries ?? 2) + 2, waitMs: 0, reason: error.status, fallback: true });
