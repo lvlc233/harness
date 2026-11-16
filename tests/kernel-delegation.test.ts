@@ -154,8 +154,13 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     requests.push(input);
     const child = req.url === "/child/messages";
     traffic.push({ path: req.url, model: input.model, key: child ? String(req.headers["x-api-key"]) : req.headers.authorization });
+    if (req.url === "/explore/chat/completions") {
+      res.writeHead(200, { "content-type": "application/json", "x-ratelimit-remaining-requests": "3" });
+      res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "explorer finding" } }] }));
+      return;
+    }
     if (child) {
-      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.writeHead(200, { "content-type": "text/event-stream", "x-ratelimit-remaining-requests": "7" });
       for (const event of [
         { type: "message_start", message: { usage: { input_tokens: 1 } } },
         { type: "content_block_start", index: 0, content_block: { type: "text", text: "secondary finding" } },
@@ -167,11 +172,12 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
       return;
     }
     const result = input.messages.at(-1);
+    const role = result.content === "Explore" ? "explorer" : "reviewer";
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ choices: [{ finish_reason: result.role === "tool" ? "stop" : "tool_calls",
       message: result.role === "tool" ? { role: "assistant", content: String(result.content) } :
         { role: "assistant", tool_calls: [{ id: "delegate-1", type: "function",
-          function: { name: "delegate_readonly", arguments: '{"prompt":"Report a finding","role":"reviewer"}' } }] } }] }));
+          function: { name: "delegate_readonly", arguments: JSON.stringify({ prompt: "Report a finding", role }) } }] } }] }));
   });
   let service: Awaited<ReturnType<typeof createNativeServer>> | undefined;
   try {
@@ -181,21 +187,26 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     service = await createNativeServer({
       cwd, storage: resolve(cwd, "state"), port: 0, model: "builder", delegationModel: "default-reviewer",
       delegationRoles: {
-        reviewer: { description: "Review implementation", instructions: "Inspect invariants before reporting", model: "reviewer" },
-        explorer: { description: "Locate code", instructions: "Find entry points", model: "explorer" },
+        reviewer: { description: "Review implementation", instructions: "Inspect invariants before reporting", model: "shared-child",
+          provider: { modelProtocol: "anthropic-messages", baseUrl: endpoint + "/child", apiKey: "fixture-secondary" } },
+        explorer: { description: "Locate code", instructions: "Find entry points", model: "shared-child",
+          provider: { modelProtocol: "chat-completions", baseUrl: endpoint + "/explore", apiKey: "fixture-explorer" } },
       },
       modelProtocol: "chat-completions", baseUrl: endpoint + "/primary", apiKey: "fixture-primary",
-      delegationProvider: { modelProtocol: "anthropic-messages", baseUrl: endpoint + "/child", apiKey: "fixture-secondary" },
       maxSteps: 4, maxTokens: 512, timeoutMs: 2000,
     });
     service.server.listen(0, "127.0.0.1");
     await once(service.server, "listening");
     const base = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/`;
-    const response = await fetch(base + "runs", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ workspaceId: "w", boxId: "parent", prompt: "Ask for a finding", permission: "ask" }) });
-    assert.equal(response.status, 201);
-    const { id } = await response.json();
-    await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
+    const run = async (prompt: string) => {
+      const response = await fetch(base + "runs", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId: "w", boxId: prompt, prompt, permission: "ask" }) });
+      assert.equal(response.status, 201);
+      const { id } = await response.json();
+      await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
+      return id;
+    };
+    const id = await run("Ask for a finding");
     const parent = service.runs.get(id);
     const [child] = service.runs.children(id);
     assert.equal(parent.status, "completed");
@@ -207,9 +218,23 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     assert.match(JSON.stringify(requests[1].system), /Inspect invariants before reporting/);
     assert.doesNotMatch(JSON.stringify(requests[0].messages), /Inspect invariants before reporting/);
     assert(!JSON.stringify([parent.metadata, child.metadata]).includes("fixture-"));
+    const exploration = await run("Explore");
+    const [explorer] = service.runs.children(exploration);
+    assert.equal(explorer?.metadata?.provider, "chat-completions");
+    assert.equal(explorer?.delegationRole, "explorer");
+    assert.match(service.runs.get(exploration).transcript?.at(-1)?.content ?? "", /explorer finding/);
+    const status = await (await fetch(base + "status")).json();
+    assert.deepEqual(status.modelAdmission.providerLimits.map(({ model, route, role }: Record<string, unknown>) =>
+      ({ model, route, role })), [
+      { model: "shared-child", route: "delegation", role: "reviewer" },
+      { model: "shared-child", route: "delegation", role: "explorer" },
+    ]);
     assert.deepEqual(traffic, [
       { path: "/primary/chat/completions", model: "builder", key: "Bearer fixture-primary" },
-      { path: "/child/messages", model: "reviewer", key: "fixture-secondary" },
+      { path: "/child/messages", model: "shared-child", key: "fixture-secondary" },
+      { path: "/primary/chat/completions", model: "builder", key: "Bearer fixture-primary" },
+      { path: "/primary/chat/completions", model: "builder", key: "Bearer fixture-primary" },
+      { path: "/explore/chat/completions", model: "shared-child", key: "Bearer fixture-explorer" },
       { path: "/primary/chat/completions", model: "builder", key: "Bearer fixture-primary" },
     ]);
   } finally {

@@ -88,7 +88,7 @@ Go 模型与路由见 [OpenCode Go 文档](https://opencode.ai/v2/docs/console/g
 
 可在 `fallbackProvider` 中设置 `cooldownMs`（1 至 300000 毫秒）。触发切换后，同一模型的后续主运行请求在这段时间内直接尝试备用端，期满恢复主端优先。冷却只保存在当前服务中，省略设置时每次生成仍先尝试主端。
 
-可用 `delegationRoles` 命名只读子 Agent，例如 `delegationRoles: { reviewer: { description: '审查改动', instructions: '优先检查回归', model: fast } }`。模型接受已配置的别名，供应商沿用委派路由。父运行从工具参数中的候选角色选择，角色指令进入子运行的系统上下文，子运行记录以 `delegationRole` 保存角色名。省略角色则沿用默认委派行为。启用费用上限时，角色使用的模型须配置价格。
+可用 `delegationRoles` 命名只读子 Agent，例如 `delegationRoles: { reviewer: { description: '审查改动', instructions: '优先检查回归', model: fast } }`。模型接受已配置的别名。角色可添加 `provider: { modelProtocol: anthropic-messages, baseUrl: https://api.anthropic.com/v1, apiKeyEnv: ANTHROPIC_API_KEY }`，凭据从指定环境变量独立读取。未指定时沿用服务的委派路由，若也未配置委派路由，则使用主供应商。显式角色路由的供应商限额按角色和模型分别报告。父运行从工具参数中的候选角色选择，角色指令进入子运行的系统上下文，子运行记录以 `delegationRole` 保存角色名。省略角色则沿用默认委派行为。启用费用上限时，角色使用的模型须配置价格。价格按实际模型 ID 查找，因此不同端点共用同一模型 ID 时应使用相同的配置价格。
 
 在 YAML 的 `textOnlyModels` 中列出不支持工具调用的实际模型 ID。切换到这些模型时，Harness 在活动记录中显示文本模式，省略工具声明，并把历史工具消息转为供模型阅读的文本。原 transcript 保留工具调用与结果，之后切回支持工具的模型仍可读取原始记录。
 

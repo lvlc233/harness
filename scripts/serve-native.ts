@@ -39,7 +39,7 @@ export type NativeConfig = ProviderConfig & {
   fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & { cooldownMs?: number };
   nativeOutputSchema?: boolean;
   delegationModel?: string;
-  delegationRoles?: DelegationRoles;
+  delegationRoles?: Record<string, DelegationRoles[string] & { provider?: NativeConfig["delegationProvider"] }>;
   delegationProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & {
     modelProtocol: ModelProtocol;
   };
@@ -366,20 +366,21 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
   };
 }
 const providers = { "chat-completions": compatibleProvider, "anthropic-messages": anthropicProvider, responses: responsesProvider };
-function parseDelegationRoles(value: unknown, resolveModel: (model: string) => string | undefined): DelegationRoles | undefined {
+function parseDelegationRoles(value: unknown, resolveModel: (model: string) => string | undefined): NativeConfig["delegationRoles"] {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 16)
     throw new Error("delegationRoles must map up to 16 names to read-only agent roles");
   return Object.fromEntries(Object.entries(value).map(([name, role]) => {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !role || typeof role !== "object" || Array.isArray(role) ||
-        Object.keys(role).some(key => !["description", "instructions", "model"].includes(key)))
+        Object.keys(role).some(key => !["description", "instructions", "model", "provider"].includes(key)))
       throw new Error("Invalid delegation role");
     const { description, instructions, model } = role;
     if (typeof description !== "string" || !description.trim() || description.length > 250 ||
         typeof instructions !== "string" || !instructions.trim() || instructions.length > 8000 ||
         typeof model !== "string" || !model || model.length > 256 || /[\s\x00-\x1f\x7f]/.test(model))
       throw new Error("Delegation roles require a description, instructions, and model");
-    return [name, { description, instructions, model: resolveModel(model)! }];
+    return [name, { description, instructions, model: resolveModel(model)!,
+      provider: parseDelegationProvider(role.provider, model, "delegationRoles provider") }];
   }));
 }
 type ModelProtocol = keyof typeof providers;
@@ -388,19 +389,19 @@ function isModelProtocol(value: unknown): value is ModelProtocol {
   return typeof value === "string" && Object.hasOwn(providers, value);
 }
 
-function parseDelegationProvider(value: unknown, model: string | undefined): NativeConfig["delegationProvider"] {
+function parseDelegationProvider(value: unknown, model: string | undefined, field = "delegationProvider"): NativeConfig["delegationProvider"] {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new Error("Invalid delegationProvider configuration");
+    throw new Error("Invalid " + field + " configuration");
   const { modelProtocol, baseUrl, apiKeyEnv } = value as Record<string, unknown>;
   if (!model || !isModelProtocol(modelProtocol) || typeof baseUrl !== "string" || !baseUrl.trim() ||
       Object.keys(value).some(key => !["modelProtocol", "baseUrl", "apiKeyEnv"].includes(key)))
-    throw new Error("delegationProvider requires delegationModel, modelProtocol and baseUrl");
+    throw new Error(field + " requires a model, modelProtocol and baseUrl");
   if (apiKeyEnv !== undefined && (typeof apiKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)))
-    throw new Error("Invalid delegationProvider apiKeyEnv");
+    throw new Error("Invalid " + field + " apiKeyEnv");
   const apiKey = typeof apiKeyEnv === "string" ? process.env[apiKeyEnv] : undefined;
   if (apiKeyEnv !== undefined && !apiKey?.trim())
-    throw new Error("Configured delegationProvider credential environment variable is empty");
+    throw new Error("Configured " + field + " credential environment variable is empty");
   return { modelProtocol, baseUrl, apiKey };
 }
 
@@ -433,7 +434,7 @@ export async function createNativeServer(config: NativeConfig) {
     throw new Error("nativeOutputSchema requires chat-completions or responses");
   const modelQueue = new ModelQueue(config.maxConcurrentModelRequests ?? 3);
   const rateWindow = config.modelRequestsPerMinute === undefined ? undefined : new ModelRateWindow(config.modelRequestsPerMinute);
-  const reportedLimits = new Map<string, ProviderLimits & { model: string; route?: "delegation" | "fallback" }>();
+  const reportedLimits = new Map<string, ProviderLimits & { model: string; route?: "delegation" | "fallback"; role?: string }>();
   const priceFor = (model: string) => config.modelPrices && Object.hasOwn(config.modelPrices, model) ? config.modelPrices[model] : undefined;
   const delegationPriced = priceFor(config.delegationModel ?? config.model) !== undefined;
   const tighter = (first?: number, second?: number) =>
@@ -451,6 +452,13 @@ export async function createNativeServer(config: NativeConfig) {
     if (!config.delegationModel || !isModelProtocol(secondary.modelProtocol))
       throw new Error("delegationProvider requires a delegation model and a supported protocol");
     providers[secondary.modelProtocol]({ ...config, ...secondary, model: config.delegationModel, reasoningEffort: undefined });
+  }
+  const roles = Object.entries(config.delegationRoles ?? {});
+  for (const [, role] of roles) {
+    const route = role.provider;
+    if (!route) continue;
+    if (!isModelProtocol(route.modelProtocol)) throw new Error("Unsupported delegation role provider protocol");
+    providers[route.modelProtocol]({ ...config, baseUrl: route.baseUrl, apiKey: route.apiKey, model: role.model, reasoningEffort: undefined });
   }
   await mkdir(config.storage, { recursive: true });
   let compromised = false;
@@ -492,7 +500,10 @@ export async function createNativeServer(config: NativeConfig) {
         provider: config.modelProtocol ?? "chat-completions",
         model: config.model,
         delegationModel: config.delegationModel,
-        delegationRoles: config.delegationRoles,
+        delegationRoles: Object.fromEntries(roles.map(([name, { description, instructions, model }]) =>
+          [name, { description, instructions, model }])),
+        delegationRoleProviders: Object.fromEntries(roles.flatMap(([name, role]) =>
+          role.provider ? [[name, role.provider.modelProtocol]] : [])),
         delegationProvider: secondary?.modelProtocol,
         selectModel: (value, resolveAlias) => {
           if (typeof value !== "string" || !value.length || value.length > 256 || /[\s\x00-\x1f\x7f]/.test(value))
@@ -526,11 +537,15 @@ export async function createNativeServer(config: NativeConfig) {
       (options, checkpoint) => {
         const outputs = new OutputStore(config.storage, options.cwd);
         const textOnly = config.textOnlyModels?.includes(options.model) ?? false;
-        const route = options.delegatedFrom ? secondary : undefined;
+        const roleName = options.delegationRole;
+        const roleRoute = roleName && Object.hasOwn(config.delegationRoles ?? {}, roleName)
+          ? config.delegationRoles?.[roleName]?.provider : undefined;
+        const route = options.delegatedFrom ? roleRoute ?? secondary : undefined;
         const sender = (model: string, selectedRoute?: typeof secondary, fallbackRoute?: typeof fallback) => {
           const alternate = selectedRoute ?? fallbackRoute;
           const routeName = selectedRoute ? "delegation" : fallbackRoute ? "fallback" : undefined;
-          const limitKey = JSON.stringify([routeName ?? "primary", model]);
+          const limitRole = selectedRoute && roleRoute ? roleName : undefined;
+          const limitKey = JSON.stringify([routeName ?? "primary", limitRole, model]);
           return (selectedRoute ? providers[selectedRoute.modelProtocol] : provider)({
             ...config,
             ...(alternate && { baseUrl: alternate.baseUrl, apiKey: alternate.apiKey }),
@@ -538,7 +553,8 @@ export async function createNativeServer(config: NativeConfig) {
             beforeRequest: rateWindow ? signal => rateWindow.admit(signal) : config.beforeRequest,
             observeLimits: limits => {
               reportedLimits.delete(limitKey);
-              reportedLimits.set(limitKey, { model, ...limits, ...(routeName && { route: routeName }) });
+              reportedLimits.set(limitKey, { model, ...limits, ...(routeName && { route: routeName }),
+                ...(limitRole && { role: limitRole }) });
               if (reportedLimits.size > 100) reportedLimits.delete(reportedLimits.keys().next().value!);
             },
             model,

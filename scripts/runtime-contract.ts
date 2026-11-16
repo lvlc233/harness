@@ -23,7 +23,7 @@ export type RuntimeOptions = {
   modelAdmissionStatus?: () => {
     concurrency: { limit: number; active: number; waiting: number };
     rateWindow: { windowMs: number; limit: number; remaining: number; nextSlotInMs: number } | null;
-    providerLimits: (ProviderLimits & { model: string; route?: "delegation" | "fallback" })[];
+    providerLimits: (ProviderLimits & { model: string; route?: "delegation" | "fallback"; role?: string })[];
   };
   maxQueuedRuns?: number;
   runTimeoutMs?: number;
@@ -43,6 +43,7 @@ export type RuntimeOptions = {
   supportsDelegation?: boolean;
   delegationModel?: string;
   delegationProvider?: string;
+  delegationRoleProviders?: Record<string, string>;
   selectModel?: (value: unknown, resolveAlias: boolean) => string;
   compactOnly?: true;
   executionPolicy?: ExecutionPolicy;

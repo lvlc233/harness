@@ -280,7 +280,10 @@ export class HarnessRuns {
     if (input.mode !== undefined && !["plan", "execute"].includes(input.mode)) throw new Error("Invalid run mode");
     if (input.mode === "execute" && this.options.executionPolicy?.mode === "plan") throw new Error("Service plan mode forbids execution mode");
     const mode = input.mode ?? this.options.executionPolicy?.mode ?? "execute";
-    const provider = (input.delegatedFrom && this.options.delegationProvider) || this.options.provider;
+    const roleProviders = this.options.delegationRoleProviders;
+    const roleProvider = input.delegationRole && roleProviders && Object.hasOwn(roleProviders, input.delegationRole)
+      ? roleProviders[input.delegationRole] : undefined;
+    const provider = (input.delegatedFrom && (roleProvider ?? this.options.delegationProvider)) || this.options.provider;
     const metadata = await runMetadata(input.cwd, provider);
     signal?.throwIfAborted();
     metadata.executionPolicy = { ...structuredClone(this.options.executionPolicy ?? { osSandbox: false as const, toolPolicy: {} }), mode };
