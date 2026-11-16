@@ -20,9 +20,11 @@ export default defineConfig({
             (origin && origin !== `http://${host}`) ||
             (site && site !== 'same-origin' && site !== 'none')
           ) return false
-          const path = req.url?.split('?')[0] ?? ''
+          const [path, query] = (req.url ?? '').split('?', 2)
+          const workspaceIds = new URLSearchParams(query).getAll('workspaceId')
           const canRead = req.method === 'GET' &&
-            /^\/api\/harness\/(?:project|runs\/[a-f\d-]{36})$/.test(path)
+            (/^\/api\/harness\/(?:project|runs\/[a-f\d-]{36})$/.test(path) ||
+              (path === '/api/harness/runs' && workspaceIds.length === 1 && !!workspaceIds[0].trim()))
           const canWrite = req.method === 'POST' &&
             /^\/api\/harness\/runs(?:\/[a-f\d-]{36}\/respond)?$/.test(path)
           if (!canRead && !canWrite) return false

@@ -32,6 +32,15 @@ export function readHarnessRun(id: string, signal?: AbortSignal) {
   return request<HarnessRun>('/runs/' + id, { signal })
 }
 
+export type HarnessRunSummary = Pick<HarnessRun, 'id' | 'title' | 'prompt' | 'status' | 'createdAt'>
+
+export async function listRecentHarnessRuns(workspaceId: string, signal: AbortSignal) {
+  if (!workspaceId.trim()) throw new Error('请输入已绑定的工作区 ID。')
+  const query = '?' + new URLSearchParams({ workspaceId })
+  await request<{ path: string }>('/project' + query, { signal })
+  return (await request<HarnessRunSummary[]>('/runs' + query, { signal })).slice(0, 10)
+}
+
 export type HarnessResponse = { decision: 'allow-once' | 'deny' } | { answers: Record<string, string> }
 
 export function respondToHarnessRequest(id: string, requestId: string, response: HarnessResponse) {

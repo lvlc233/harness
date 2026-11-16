@@ -42,6 +42,36 @@
   flex-shrink: 0;
 }
 
+.harness-live-history {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.harness-live-history p,
+.harness-live-history ol {
+  margin: 0;
+}
+
+.harness-live-history ol {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  list-style: none;
+}
+
+.harness-live-history li button {
+  display: grid;
+  justify-items: start;
+  width: 100%;
+  height: auto;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .harness-live-result {
   overflow-wrap: anywhere;
   border-top: 1px solid var(--line);

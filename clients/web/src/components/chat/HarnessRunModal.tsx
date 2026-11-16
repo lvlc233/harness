@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { HarnessRun } from '../../../../../src/domain/harness'
 import type { RequestCard } from '../../../../../src/domain/protocol'
-import { readHarnessRun, startHarnessRun } from '../../lib/harness-runtime'
+import { listRecentHarnessRuns, readHarnessRun, startHarnessRun, type HarnessRunSummary } from '../../lib/harness-runtime'
 import { Modal } from '../ui/Modal'
 import { HarnessRequest } from './HarnessRequest'
 import '../../styles/harness-live.css'
@@ -29,6 +29,25 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
   const [starting, setStarting] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [historyRequest, setHistoryRequest] = useState<{ workspace: string }>()
+  const [history, setHistory] = useState<HarnessRunSummary[]>()
+  const [historyError, setHistoryError] = useState('')
+
+  useEffect(() => {
+    if (!open || !historyRequest) return
+    const controller = new AbortController()
+    listRecentHarnessRuns(historyRequest.workspace, controller.signal).then(
+      (runs) => { if (!controller.signal.aborted) setHistory(runs) },
+      (cause) => { if (!controller.signal.aborted) setHistoryError(errorMessage(cause)) },
+    )
+    return () => controller.abort()
+  }, [open, historyRequest])
+
+  function loadHistory() {
+    setHistory(undefined)
+    setHistoryError('')
+    setHistoryRequest({ workspace: workspace.trim() })
+  }
 
   useEffect(() => {
     if (!open || !selected) return
@@ -95,13 +114,39 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
       <div className="harness-live">
         <form onSubmit={start}>
           <label htmlFor="harness-workspace">已绑定的工作区 ID</label>
-          <input id="harness-workspace" value={workspace} onChange={(event) => setWorkspace(event.target.value)} required maxLength={256} />
+          <input id="harness-workspace" value={workspace} onChange={(event) => {
+            setWorkspace(event.target.value)
+            setHistoryRequest(undefined)
+            setHistory(undefined)
+            setHistoryError('')
+          }} required maxLength={256} />
           <label htmlFor="harness-run-prompt">任务</label>
           <textarea id="harness-run-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} required maxLength={32000} rows={3} />
           <button type="submit" className="btn" disabled={starting || !workspace.trim() || !prompt.trim()}>
             {starting ? '正在提交…' : '发起真实运行'}
           </button>
         </form>
+        <section aria-label="近期运行" className="harness-live-history">
+          <button type="button" className="btn" disabled={!workspace.trim() || starting} onClick={loadHistory}>加载近期运行</button>
+          {historyRequest && !history && !historyError && <p role="status">正在加载近期运行…</p>}
+          {historyError && <p role="alert">{historyError}</p>}
+          {history?.length === 0 && <p role="status">该工作区暂无运行记录。</p>}
+          {!!history?.length && (
+            <ol>
+              {history.map((run) => (
+                <li key={run.id}>
+                  <button type="button" className="btn" disabled={starting} onClick={() => {
+                    setLookupId(run.id)
+                    load(run.id)
+                  }}>
+                    <strong>{run.title || run.prompt || run.id}</strong>
+                    <span>{statusLabels[run.status]} · <time dateTime={new Date(run.createdAt).toISOString()}>{new Date(run.createdAt).toLocaleString()}</time></span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
         <form onSubmit={(event) => {
           event.preventDefault()
           if (!starting && lookupId.trim()) load(lookupId.trim())
