@@ -35,7 +35,7 @@ await server.connect(new StdioServerTransport());
     const servers = [
       { name: "broken", command: resolve(directory, "missing-executable") },
       { name: "disabled", command: process.execPath, enabled: false },
-      { name: "fixture", command: process.execPath, args: [script], allowTools: ["echo"] },
+      { name: "fixture", command: process.execPath, args: [script], required: true, allowTools: ["echo"] },
     ];
     const statuses: string[] = [];
     await connections.connect(
@@ -66,6 +66,15 @@ await server.connect(new StdioServerTransport());
     assert(!JSON.stringify(listed).includes(script));
     const inspected = await cli("mcp-inspect", "fixture");
     assert.deepEqual(inspected.tools, [tools[0].name]);
+    const required = new McpConnections();
+    await assert.rejects(required.connect([
+      { ...servers[2], allowTools: ["echo", "missing"] },
+    ], directory, AbortSignal.timeout(10000)), /Required MCP server "fixture" did not provide all configured tools/);
+    assert.deepEqual(required.tools(), []);
+    const unavailable = new McpConnections();
+    await assert.rejects(unavailable.connect([
+      { ...servers[0], required: true },
+    ], directory, AbortSignal.timeout(10000)), /Required MCP server "broken" is unavailable/);
   } finally {
     await connections.close();
     assert(directory.startsWith(resolve(".local/tmp") + sep));

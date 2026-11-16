@@ -174,7 +174,9 @@ ask_user 是内核内置工具：生成真实 input request，等待用户逐字
 
 通过 `delegationModel` 或 `HARNESS_DELEGATION_MODEL` 指定子代理模型，默认使用主模型。子模型沿用服务协议、端点和认证，运行记录保存实际模型。父运行有费用预算时，子模型必须在 `modelPrices` 中配置单价才提供委派。
 
-`harness mcp-list` 查看本机配置中的服务器名称、传输、开关和工具白名单。`harness mcp-inspect <名称>` 连接指定服务器，完成发现后输出实际暴露的工具名并关闭连接。两个命令都支持 `--profile` 和 `--cd`。配置项 `enabled: false` 跳过连接，`allowTools` 按服务器原始工具名筛选。运行记录显示发现结果。单个服务器启动、握手或 schema 校验失败时，其他服务器可继续加载。
+`harness mcp-list` 查看本机配置中的服务器名称、传输、开关和工具白名单。`harness mcp-inspect <名称>` 连接指定服务器，完成发现后输出实际暴露的工具名并关闭连接。两个命令都支持 `--profile` 和 `--cd`。配置项 `enabled: false` 跳过连接，`allowTools` 按服务器原始工具名筛选。运行记录显示发现结果。默认情况下，单个服务器启动、握手或 schema 校验失败时，其他服务器可继续加载。
+
+为运行依赖的服务器配置 `required: true`。工具执行模式下，如果该服务器无法完成连接和发现，或缺少 `allowTools` 指定的任一工具，运行在调用模型前失败并记录服务器名称。工具仍需逐次批准。计划、纯文本、上下文压缩和只读委派等不连接 MCP 的运行不受影响。`mcp-inspect` 在同样的发现失败时输出失败状态。
 
 每台 MCP 服务器可配置 `maxResponseBytes`，范围 1024 字节至 8 MiB，默认 8 MiB。stdio 使用 SDK 的读缓冲限制，远程连接在解析前限制每个 HTTP 响应体的解码字节数。SSE 长连接同样受单响应上限约束。
 

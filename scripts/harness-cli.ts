@@ -466,7 +466,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
       if (args.command === "mcp-list") {
         process.stdout.write(JSON.stringify(servers.map(server => ({
           name: server.name, transport: server.transport ?? "stdio", enabled: server.enabled !== false,
-          allowTools: server.allowTools ?? null,
+          allowTools: server.allowTools ?? null, required: server.required === true,
           resources: server.resources === true, prompts: server.prompts === true,
           maxResponseBytes: server.maxResponseBytes ?? 8 * 1024 * 1024,
         })), null, 2) + "\n");
@@ -481,7 +481,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
         await connections.connect([server], config.cwd, AbortSignal.timeout(25000), result => {
           status = result.status;
           process.stdout.write(JSON.stringify(result, null, 2) + "\n");
-        });
+        }, { enforceRequired: false });
       } finally {
         await connections.close();
       }

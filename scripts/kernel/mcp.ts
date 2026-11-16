@@ -9,11 +9,13 @@ import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import type { KernelTool } from "./runtime";
 import { harnessVersion } from "../version";
+import { PublicRuntimeError } from "../runtime-contract";
 import { compileToolSchema } from "./tool-schema";
 
 type McpServerOptions = {
   name: string;
   enabled?: boolean;
+  required?: boolean;
   allowTools?: string[];
   resources?: boolean;
   prompts?: boolean;
@@ -48,7 +50,7 @@ export function validateMcpServers(
       typeof server !== "object" ||
       Array.isArray(server) ||
       Object.keys(server).some(
-        (key) => !["name", "transport", "enabled", "allowTools", "resources", "prompts", "maxResponseBytes", ...transportKeys].includes(key),
+        (key) => !["name", "transport", "enabled", "required", "allowTools", "resources", "prompts", "maxResponseBytes", ...transportKeys].includes(key),
       ) ||
       typeof server.name !== "string" ||
       !/^[a-zA-Z0-9_-]{1,32}$/.test(server.name) ||
@@ -58,6 +60,8 @@ export function validateMcpServers(
         (server.transport !== undefined && server.transport !== "stdio") ||
         typeof server.command !== "string" || !isAbsolute(server.command)) ||
       (server.enabled !== undefined && typeof server.enabled !== "boolean") ||
+      (server.required !== undefined && typeof server.required !== "boolean") ||
+      (server.required === true && server.enabled === false) ||
       (server.resources !== undefined && typeof server.resources !== "boolean") ||
       (server.prompts !== undefined && typeof server.prompts !== "boolean") ||
       (server.maxResponseBytes !== undefined && (!Number.isSafeInteger(server.maxResponseBytes) ||
@@ -178,7 +182,8 @@ export class McpConnections {
   private definitions: KernelTool[] = [];
   private closed = false;
   private closing?: Promise<void>;
-  async connect(servers: McpServerConfig[], cwd: string, signal: AbortSignal, onDiscovery?: (result: McpDiscovery) => void) {
+  async connect(servers: McpServerConfig[], cwd: string, signal: AbortSignal, onDiscovery?: (result: McpDiscovery) => void,
+    { enforceRequired = true }: { enforceRequired?: boolean } = {}) {
     if (this.closed) throw new Error("MCP connections closed");
     validateMcpServers(servers);
     try {
@@ -193,6 +198,7 @@ export class McpConnections {
           version: harnessVersion,
         });
         const start = this.definitions.length;
+        const missingTools = new Set(server.required ? server.allowTools : []);
         this.clients.push(client);
         try {
           await client.connect(mcpTransport(server, cwd), { signal, timeout: 15000 });
@@ -211,6 +217,7 @@ export class McpConnections {
               if (this.definitions.some((existing) => existing.name === name))
                 throw new Error("Duplicate MCP tool");
               compileToolSchema(tool.inputSchema);
+              missingTools.delete(tool.name);
               this.definitions.push({
                 name,
                 description: `${server.name}/${tool.name}: ${(tool.description ?? "").slice(0, 4000)}`,
@@ -241,15 +248,20 @@ export class McpConnections {
             cursor = response.nextCursor;
             if (!cursor) break;
           }
+          if (missingTools.size) throw new PublicRuntimeError(`Required MCP server "${server.name}" did not provide all configured tools`);
           const content = contentTools(server, client);
           if (this.definitions.length + content.length > 256) throw new Error("MCP tool catalog exceeds budget");
           this.definitions.push(...content);
-        } catch {
+        } catch (error) {
           this.definitions.splice(start);
           await client.close();
           this.clients = this.clients.filter(existing => existing !== client);
           signal.throwIfAborted();
           onDiscovery?.({ name: server.name, status: "failed", tools: [] });
+          if (enforceRequired && server.required) {
+            if (error instanceof PublicRuntimeError) throw error;
+            throw new PublicRuntimeError(`Required MCP server "${server.name}" is unavailable`);
+          }
           continue;
         }
         onDiscovery?.({ name: server.name, status: "ready", tools: this.definitions.slice(start).map(tool => tool.name) });
