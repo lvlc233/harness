@@ -444,10 +444,8 @@ export async function createNativeServer(config: NativeConfig) {
   const cooldownMs = fallback?.cooldownMs;
   validateFallbackCooldown(cooldownMs);
   const primaryCooldowns = new Map<string, { until: number; status: number }>();
-  if (fallback) {
-    if (provider !== compatibleProvider) throw new Error("fallbackProvider requires chat-completions");
-    compatibleProvider({ ...config, ...fallback, apiKey: fallback.apiKey, maxRetries: 0 });
-  }
+  if (fallback)
+    provider({ ...config, baseUrl: fallback.baseUrl, apiKey: fallback.apiKey, maxRetries: 0 });
   const secondary = config.delegationProvider;
   if (secondary) {
     if (!config.delegationModel || !isModelProtocol(secondary.modelProtocol))
