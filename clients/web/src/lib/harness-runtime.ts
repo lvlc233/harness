@@ -91,6 +91,8 @@ export function stopHarnessRun(id: string) {
 export type HarnessResumePreview = {
   eligible: boolean
   blockedReason: string | null
+  mode: 'plan' | 'execute'
+  canSwitchToExecution?: boolean
   unknownOutcomes: { callId: string; toolName: string; messageIndex: number; targetPath?: string }[] | null
 }
 
@@ -98,11 +100,11 @@ export function previewHarnessResume(id: string) {
   return request<HarnessResumePreview>('/runs/' + id + '/resume')
 }
 
-export function resumeHarnessRun(id: string, prompt: string) {
+export function resumeHarnessRun(id: string, prompt: string, mode?: 'execute') {
   return request<{ id: string }>('/runs/' + id + '/resume', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ prompt }),
+    body: JSON.stringify({ prompt, mode }),
   })
 }
 

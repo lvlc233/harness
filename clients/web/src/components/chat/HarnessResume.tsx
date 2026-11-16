@@ -6,6 +6,7 @@ export function HarnessResume({ runId, onResumed }: { runId: string; onResumed: 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [prompt, setPrompt] = useState('')
+  const [execute, setExecute] = useState(false)
   const [acknowledged, setAcknowledged] = useState(false)
   const inFlight = useRef(false)
   const mounted = useRef(true)
@@ -16,6 +17,7 @@ export function HarnessResume({ runId, onResumed }: { runId: string; onResumed: 
 
   const unknown = preview?.unknownOutcomes ?? []
   const canResume = preview?.eligible && (!unknown.length || acknowledged)
+  const switchToExecution = execute && preview?.canSwitchToExecution
 
   async function perform(operation: () => Promise<void>) {
     if (inFlight.current) return
@@ -35,6 +37,7 @@ export function HarnessResume({ runId, onResumed }: { runId: string; onResumed: 
   function inspect() {
     setPreview(undefined)
     setAcknowledged(false)
+    setExecute(false)
     void perform(async () => {
       const result = await previewHarnessResume(runId)
       if (mounted.current) setPreview(result)
@@ -45,7 +48,7 @@ export function HarnessResume({ runId, onResumed }: { runId: string; onResumed: 
     event.preventDefault()
     if (!canResume || !prompt.trim()) return
     void perform(async () => {
-      const { id } = await resumeHarnessRun(runId, prompt.trim())
+      const { id } = await resumeHarnessRun(runId, prompt.trim(), switchToExecution ? 'execute' : undefined)
       if (mounted.current) onResumed(id)
     })
   }
@@ -72,6 +75,17 @@ export function HarnessResume({ runId, onResumed }: { runId: string; onResumed: 
       )}
       {preview?.eligible && (
         <form onSubmit={submit}>
+          {preview.canSwitchToExecution && (
+            <>
+              <label htmlFor="harness-resume-mode">续接模式</label>
+              <select id="harness-resume-mode" value={execute ? 'execute' : 'plan'} disabled={busy}
+                onChange={(event) => setExecute(event.target.value === 'execute')}>
+                <option value="plan">继续计划</option>
+                <option value="execute">转入执行</option>
+              </select>
+            </>
+          )}
+          {preview.mode === 'plan' && preview.canSwitchToExecution === false && <p>当前服务仅允许继续计划。</p>}
           <label htmlFor="harness-resume-prompt">后续指令</label>
           <textarea id="harness-resume-prompt" rows={3} maxLength={32000} value={prompt} required
             onChange={(event) => setPrompt(event.target.value)} />
@@ -82,7 +96,9 @@ export function HarnessResume({ runId, onResumed }: { runId: string; onResumed: 
               我已核实这些调用的实际副作用
             </label>
           )}
-          <button type="submit" className="btn" disabled={busy || !canResume || !prompt.trim()}>续接运行</button>
+          <button type="submit" className="btn" disabled={busy || !canResume || !prompt.trim()}>
+            {switchToExecution ? '转入执行' : '续接运行'}
+          </button>
         </form>
       )}
     </section>

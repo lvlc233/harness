@@ -388,6 +388,7 @@ export class HarnessRuns {
       workspaceId: source.workspaceId,
       permission: source.permission,
       mode: source.mode === "plan" ? "plan" : this.options.executionPolicy?.mode ?? "execute",
+      canSwitchToExecution: source.mode === "plan" && this.options.executionPolicy?.mode !== "plan",
       inheritedModel: this.continuationModel(source) ?? null,
       queuedSteeringCount: source.steering?.filter(instruction => instruction.status === "queued").length ?? 0,
       unknownOutcomes: transcript?.length ? auditTranscript(transcript).unknownOutcomes.map(call => {
