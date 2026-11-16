@@ -554,6 +554,20 @@ export async function createHarnessServer(
           reply(res, 200, projects.bindings());
           return true;
         }
+        if (route === "projects" && method === "POST") {
+          const input = await body(req);
+          const id = typeof input.id === "string" ? input.id.trim() : "";
+          if (!id || id.length > 256) throw new Error("缺少有效的工作区标识。");
+          if (typeof input.path !== "string") throw new Error("缺少项目目录。");
+          const path = await projectMutation(() => {
+            if (projects.hasBinding(id)) throw new Error("该工作区 ID 已绑定，请选择现有工作区或输入其他 ID。");
+            if (runs.list(id).some((run) => activeRun(run.status)))
+              throw new Error("请先停止当前工作区的运行，再绑定目录。");
+            return projects.bind(id, input.path);
+          });
+          reply(res, 201, { id, path });
+          return true;
+        }
         if (["project", "tree", "file", "search", "changes"].includes(route)) {
           if (!workspaceId || workspaceId.length > 256)
             throw new Error("缺少工作区标识。");

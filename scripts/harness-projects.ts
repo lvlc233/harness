@@ -35,6 +35,9 @@ export class HarnessProjects {
   bindings() {
     return Object.entries(this.projects).map(([id, path]) => ({ id, path }));
   }
+  hasBinding(id: string) {
+    return Object.hasOwn(this.projects, id);
+  }
   async root(workspaceId: string) {
     return realpath(
       Object.hasOwn(this.projects, workspaceId)

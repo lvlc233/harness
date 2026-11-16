@@ -20,6 +20,14 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export type HarnessWorkspace = { id: string; path: string }
 
+export function bindHarnessWorkspace(id: string, path: string) {
+  return request<HarnessWorkspace>('/projects', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id, path }),
+  })
+}
+
 export async function listHarnessWorkspaces(signal: AbortSignal) {
   const projects = await request<HarnessWorkspace[]>('/projects', { signal })
   return projects.sort((a, b) => a.id.localeCompare(b.id))

@@ -92,3 +92,23 @@ test("a run with a stale expected project path is rejected after rebinding", asy
     assert.equal(executions, 0);
   } finally { await runs.close(); server.close(); server.closeAllConnections(); }
 });
+
+test("concurrent project creation binds a workspace only once", async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "harness-create-project-")));
+  const second = await realpath(await mkdtemp(join(directory, "second-")));
+  const { server, runs } = await createHarnessServer({ cwd: directory, env: {}, model: "test", provider: "test" }, directory,
+    () => { throw new Error("unexpected execution"); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/harness/projects`;
+  try {
+    const responses = await Promise.all([directory, second].map(path => fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: "w", path }),
+    })));
+    assert.deepEqual(responses.map(response => response.status).sort(), [201, 400]);
+    const binding = await responses.find(response => response.status === 201)!.json();
+    assert.deepEqual(await (await fetch(url)).json(), [binding]);
+  } finally { await runs.close(); server.close(); server.closeAllConnections(); }
+});

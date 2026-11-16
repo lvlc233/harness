@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { HarnessRun } from '../../../../../src/domain/harness'
 import type { RequestCard } from '../../../../../src/domain/protocol'
-import { listHarnessWorkspaces, listRecentHarnessRuns, readHarnessRun, startHarnessRun, stopHarnessRun, type HarnessRunSummary, type HarnessWorkspace } from '../../lib/harness-runtime'
+import { bindHarnessWorkspace, listHarnessWorkspaces, listRecentHarnessRuns, readHarnessRun, startHarnessRun, stopHarnessRun, type HarnessRunSummary, type HarnessWorkspace } from '../../lib/harness-runtime'
 import { Modal } from '../ui/Modal'
 import { HarnessRequest } from './HarnessRequest'
 import { HarnessResume } from './HarnessResume'
@@ -29,6 +29,8 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
   const [workspace, setWorkspace] = useState('')
   const [workspaces, setWorkspaces] = useState<HarnessWorkspace[]>()
   const [workspaceError, setWorkspaceError] = useState('')
+  const [binding, setBinding] = useState(false)
+  const [bindError, setBindError] = useState('')
   const [prompt, setPrompt] = useState('')
   const [lookupId, setLookupId] = useState('')
   const [selected, setSelected] = useState<{ id: string }>()
@@ -70,6 +72,34 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
     setHistory(undefined)
     setHistoryError('')
     setHistoryRequest({ workspace: boundWorkspace.id })
+  }
+
+  function chooseWorkspace(id: string) {
+    setWorkspace(id)
+    setHistoryRequest(undefined)
+    setHistory(undefined)
+    setHistoryError('')
+  }
+
+  async function bind(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (binding) return
+    const form = event.currentTarget
+    const data = new FormData(form)
+    setBinding(true)
+    setBindError('')
+    try {
+      const added = await bindHarnessWorkspace(String(data.get('id')).trim(), String(data.get('path')).trim())
+      setWorkspaces((current) => [...(current ?? []).filter(({ id }) => id !== added.id), added]
+        .sort((a, b) => a.id.localeCompare(b.id)))
+      chooseWorkspace(added.id)
+      form.reset()
+      form.closest('details')?.removeAttribute('open')
+    } catch (cause) {
+      setBindError(errorMessage(cause))
+    } finally {
+      setBinding(false)
+    }
   }
 
   useEffect(() => {
@@ -162,17 +192,27 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
       setConfirmStop(undefined)
       setWorkspaces(undefined)
       setWorkspaceError('')
+      setBindError('')
       onClose()
     }} title="本地 Harness 运行" width={640}>
       <div className="harness-live">
+        {workspaces && (
+          <details>
+            <summary>绑定新工作区</summary>
+            <form onSubmit={bind}>
+              <label htmlFor="harness-bind-id">工作区 ID</label>
+              <input id="harness-bind-id" name="id" maxLength={256} required />
+              <label htmlFor="harness-bind-path">本机目录绝对路径</label>
+              <input id="harness-bind-path" name="path" required />
+              <button type="submit" className="btn" disabled={binding}>{binding ? '正在绑定…' : '确认绑定'}</button>
+              {bindError && <p role="alert">{bindError}</p>}
+            </form>
+          </details>
+        )}
         <form onSubmit={start}>
           <label htmlFor="harness-workspace">已绑定的工作区</label>
-          <select id="harness-workspace" value={boundWorkspace?.id ?? ''} onChange={(event) => {
-            setWorkspace(event.target.value)
-            setHistoryRequest(undefined)
-            setHistory(undefined)
-            setHistoryError('')
-          }} aria-describedby={boundWorkspace ? 'harness-workspace-path' : undefined}
+          <select id="harness-workspace" value={boundWorkspace?.id ?? ''} onChange={(event) => chooseWorkspace(event.target.value)}
+            aria-describedby={boundWorkspace ? 'harness-workspace-path' : undefined}
             required disabled={starting || !workspaces?.length}>
             <option value="">请选择工作区</option>
             {workspaces?.map(({ id }) => <option key={id} value={id}>{id}</option>)}
@@ -180,7 +220,7 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
           {boundWorkspace && <p id="harness-workspace-path">目录 · {boundWorkspace.path}</p>}
           {!workspaces && !workspaceError && <p role="status">正在加载工作区…</p>}
           {workspaceError && <p role="alert">{workspaceError}</p>}
-          {workspaces?.length === 0 && <p role="status">暂无已绑定的工作区。请先使用 CLI 的 bind 命令绑定目录。</p>}
+          {workspaces?.length === 0 && <p role="status">暂无已绑定的工作区。</p>}
           <label htmlFor="harness-run-prompt">任务</label>
           <textarea id="harness-run-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} required maxLength={32000} rows={3} />
           <button type="submit" className="btn" disabled={starting || !boundWorkspace || !prompt.trim()}>
