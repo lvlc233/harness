@@ -1383,12 +1383,12 @@ button.status-seg:hover {
   }
 
   .rail-item {
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
   }
 
   .rail-item[data-active='true']::before {
-    left: calc((var(--rail-w) - 40px) / -2);
+    left: calc((var(--rail-w) - 44px) / -2);
   }
 
   .topbar {
@@ -1414,6 +1414,10 @@ button.status-seg:hover {
 
   .statusbar {
     gap: 8px;
+  }
+
+  .statusbar .status-seg {
+    min-height: 26px;
   }
 
   .statusbar .status-hide-sm {

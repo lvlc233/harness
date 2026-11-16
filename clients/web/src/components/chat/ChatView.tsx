@@ -108,7 +108,7 @@ export function ChatView() {
             <div className="chat-date">
               <span>{dayLabel(firstTs)}</span>
               <i />
-              <span className="chat-date-project mono">{project?.name}</span>
+              <span className="chat-date-project mono">工作区 · {project?.name}</span>
               {session.checkpoint && <span className="chat-checkpoint mono">{session.checkpoint}</span>}
             </div>
             {session.messages.map((item) => (

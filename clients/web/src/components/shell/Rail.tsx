@@ -55,6 +55,7 @@ export function Rail() {
                 if (item.id === 'chat' && window.innerWidth <= 960) setSidebarOpen(true)
               }}
               aria-label={item.label}
+              title={item.label}
               aria-current={view === item.id ? 'page' : undefined}
             >
               <Icon size={18} strokeWidth={1.7} />
@@ -70,6 +71,7 @@ export function Rail() {
           className="rail-item"
           onClick={() => setPaletteOpen(true)}
           aria-label="命令面板"
+          title="命令面板"
         >
           <Command size={17} strokeWidth={1.7} />
           <span className="rail-tip">
@@ -82,6 +84,7 @@ export function Rail() {
           className="rail-item"
           onClick={() => setSettingsOpen(true, 'shortcuts')}
           aria-label="帮助与快捷键"
+          title="帮助与快捷键"
         >
           <HelpCircle size={17} strokeWidth={1.7} />
           <span className="rail-tip">帮助与快捷键</span>
@@ -91,6 +94,7 @@ export function Rail() {
           className="rail-item"
           onClick={() => setSettingsOpen(true)}
           aria-label="设置"
+          title="设置"
         >
           <Settings2 size={17} strokeWidth={1.7} />
           <span className="rail-tip">

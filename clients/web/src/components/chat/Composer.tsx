@@ -309,7 +309,7 @@ export function Composer({
                 ? '等待批准或选择后继续…'
                 : planMode
                   ? '描述目标，Harness 会先给出计划…'
-                  : '给 Harness 下达任务…  / 命令  @ 文件'
+                  : '给 Harness 下达任务…'
             }
             onChange={(event) => {
               const value = event.target.value

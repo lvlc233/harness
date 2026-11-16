@@ -42,9 +42,17 @@ export function CommandPalette() {
   const [active, setActive] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     inputRef.current?.focus()
+    return () => {
+      const previous = previousFocusRef.current
+      requestAnimationFrame(() => {
+        if (previous?.isConnected) previous.focus()
+      })
+    }
   }, [])
 
   const results = useMemo<PaletteResult[]>(() => {
