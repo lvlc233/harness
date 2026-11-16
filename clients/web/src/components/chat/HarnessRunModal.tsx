@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { HarnessRun } from '../../../../../src/domain/harness'
 import type { RequestCard } from '../../../../../src/domain/protocol'
-import { bindHarnessWorkspace, listHarnessWorkspaces, listRecentHarnessRuns, readHarnessRun, startHarnessRun, stopHarnessRun, type HarnessRunSummary, type HarnessWorkspace } from '../../lib/harness-runtime'
+import { bindHarnessWorkspace, listHarnessWorkspaces, listRecentHarnessRuns, readHarnessRun, startHarnessRun, stopHarnessRun, streamHarnessEvents, type HarnessRunSummary, type HarnessWorkspace } from '../../lib/harness-runtime'
 import { Modal } from '../ui/Modal'
 import { HarnessRequest } from './HarnessRequest'
 import { HarnessResume } from './HarnessResume'
@@ -104,31 +104,74 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
 
   useEffect(() => {
     if (!open || !selected) return
+    const { id } = selected
     const controller = new AbortController()
-    let timer: number | undefined
-    const read = async () => {
-      try {
-        const result = await readHarnessRun(selected.id, controller.signal)
-        if (controller.signal.aborted) return
-        setRecord(result)
-        setHistory((current) => current?.some((run) => run.id === result.id && run.status !== result.status)
-          ? current.map((run) => run.id === result.id ? { ...run, status: result.status } : run)
-          : current)
-        if (isActive(result.status)) {
-          timer = window.setTimeout(read, 1000)
-        } else {
-          setStopping((current) => current === result.id ? undefined : current)
+    const { signal } = controller
+    let view: HarnessRun | undefined
+    let statusTimer: number | undefined
+    let snapshotVersion = 0
+
+    async function refresh() {
+      const version = ++snapshotVersion
+      const result = await readHarnessRun(id, signal)
+      if (signal.aborted || version !== snapshotVersion) return
+      const last = result.events.at(-1)?.seq ?? 0
+      const streamed = view?.events.filter(({ seq }) => seq > last) ?? []
+      view = streamed.length ? { ...result, events: [...result.events, ...streamed] } : result
+      setRecord(view)
+      setLoading(false)
+      setHistory((current) => current?.some((run) => run.id === result.id && run.status !== result.status)
+        ? current.map((run) => run.id === result.id ? { ...run, status: result.status } : run)
+        : current)
+      if (!isActive(result.status)) setStopping((current) => current === result.id ? undefined : current)
+    }
+
+    async function follow() {
+      await refresh()
+      for (let reconnects = 0; view && isActive(view.status) && !signal.aborted; reconnects++) {
+        if (reconnects > 2) throw new Error('运行事件连接已中断。请重新打开运行记录。')
+        const after = view.events.at(-1)?.seq ?? 0
+        try {
+          await streamHarnessEvents(id, after, signal, (rows) => {
+            if (!view || signal.aborted) return
+            const last = view.events.at(-1)?.seq ?? 0
+            const added = rows.filter(({ seq }) => seq > last)
+            if (!added.length) return
+            const status = view.status
+            view = { ...view, events: [...view.events, ...added] }
+            setRecord(view)
+            if (statusTimer === undefined && added.some(({ event }) =>
+              event.type === 'request' || event.type === 'run' || (status === 'queued' && event.type === 'activity'))) {
+              statusTimer = window.setTimeout(() => {
+                statusTimer = undefined
+                void refresh().catch(() => {})
+              }, 250)
+            }
+          })
+        } catch {
+          if (signal.aborted) return
         }
-      } catch (cause) {
-        if (!controller.signal.aborted) setError(errorMessage(cause))
-      } finally {
-        if (!controller.signal.aborted) setLoading(false)
+        window.clearTimeout(statusTimer)
+        statusTimer = undefined
+        if (signal.aborted) return
+        try {
+          await refresh()
+        } catch (cause) {
+          if (signal.aborted) return
+          if (reconnects === 2) throw cause
+        }
+        if (view && isActive(view.status)) await new Promise((resolve) => window.setTimeout(resolve, 400))
       }
     }
-    void read()
+
+    void follow().catch((cause: unknown) => {
+      if (signal.aborted) return
+      setError(errorMessage(cause))
+      setLoading(false)
+    })
     return () => {
-      window.clearTimeout(timer)
       controller.abort()
+      window.clearTimeout(statusTimer)
     }
   }, [open, selected])
 

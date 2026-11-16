@@ -1,4 +1,4 @@
-import type { HarnessRun } from '../../../../src/domain/harness'
+import type { HarnessRun, RunEvent } from '../../../../src/domain/harness'
 
 const basePath = '/api/harness'
 
@@ -50,6 +50,28 @@ export async function startHarnessRun(workspace: HarnessWorkspace, prompt: strin
 export function readHarnessRun(id: string, signal?: AbortSignal) {
   if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
   return request<HarnessRun>('/runs/' + id, { signal })
+}
+
+export async function streamHarnessEvents(id: string, after: number, signal: AbortSignal, receive: (rows: RunEvent[]) => void) {
+  const response = await fetch(`${basePath}/runs/${id}/events?after=${after}`, { signal, cache: 'no-store' })
+  if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('application/x-ndjson')) {
+    throw new Error('无法读取 Harness 运行事件。')
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let partial = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const lines = (partial + value).split('\n')
+      partial = lines.pop() ?? ''
+      const rows = lines.filter((line) => line.trim()).map((line) => JSON.parse(line) as RunEvent)
+      if (rows.length) receive(rows)
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
 }
 
 export function stopHarnessRun(id: string) {
