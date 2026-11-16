@@ -4,6 +4,7 @@ import type { RequestCard } from '../../../../../src/domain/protocol'
 import { listRecentHarnessRuns, readHarnessRun, startHarnessRun, stopHarnessRun, type HarnessRunSummary } from '../../lib/harness-runtime'
 import { Modal } from '../ui/Modal'
 import { HarnessRequest } from './HarnessRequest'
+import { HarnessResume } from './HarnessResume'
 import '../../styles/harness-live.css'
 
 const statusLabels: Record<HarnessRun['status'], string> = {
@@ -199,6 +200,13 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
           <section aria-label="运行记录" className="harness-live-result">
             <strong role="status">{statusLabels[record.status]}</strong>
             <span>{record.workspaceId} · {record.model}</span>
+            {!isActive(record.status) && (
+              <HarnessResume key={record.id} runId={record.id} onResumed={(id) => {
+                setLookupId(id)
+                load(id)
+                setHistoryRequest((current) => current?.workspace === record.workspaceId ? { ...current } : current)
+              }} />
+            )}
             {isActive(record.status) && (
               <div className="harness-live-actions">
                 {confirmStop === record.id ? (

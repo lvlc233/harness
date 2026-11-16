@@ -100,6 +100,16 @@
   gap: 4px;
 }
 
+.harness-live-request .harness-live-resume-ack {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.harness-live-resume-ack input {
+  width: auto;
+}
+
 .harness-live-actions {
   display: flex;
   flex-wrap: wrap;

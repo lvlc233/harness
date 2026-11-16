@@ -37,6 +37,24 @@ export function stopHarnessRun(id: string) {
   return request<Record<string, never>>('/runs/' + id + '/cancel', { method: 'POST' })
 }
 
+export type HarnessResumePreview = {
+  eligible: boolean
+  blockedReason: string | null
+  unknownOutcomes: { callId: string; toolName: string; messageIndex: number; targetPath?: string }[] | null
+}
+
+export function previewHarnessResume(id: string) {
+  return request<HarnessResumePreview>('/runs/' + id + '/resume')
+}
+
+export function resumeHarnessRun(id: string, prompt: string) {
+  return request<{ id: string }>('/runs/' + id + '/resume', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt }),
+  })
+}
+
 export type HarnessRunSummary = Pick<HarnessRun, 'id' | 'title' | 'prompt' | 'status' | 'createdAt'>
 
 export async function listRecentHarnessRuns(workspaceId: string, signal: AbortSignal) {
