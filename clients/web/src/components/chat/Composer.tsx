@@ -621,11 +621,11 @@ export function Composer({
             <span>
               <span className="kbd">⇧↵</span> 换行
             </span>
-            <span className="composer-context-meter">
+            <span className="composer-context-meter" title={`上下文占用 ${contextPercent}%`}>
               <span className="meter">
                 <i style={{ width: `${Math.min(100, contextPercent)}%` }} />
               </span>
-              {contextPercent}% 上下文
+              上下文 {contextPercent}%
             </span>
             {showJump && onJump && (
               <button type="button" className="hint-jump" onClick={onJump}>

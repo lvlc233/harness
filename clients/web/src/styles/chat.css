@@ -2042,7 +2042,10 @@
 }
 
 .send-btn:disabled {
-  opacity: 0.3;
+  background: var(--bg-raised);
+  color: var(--text-4);
+  border: 1px solid var(--line);
+  opacity: 1;
   cursor: not-allowed;
 }
 
@@ -2712,6 +2715,7 @@
     order: 2;
     width: 100%;
     justify-content: flex-end;
+    gap: 2px;
   }
 
   .composer-toggle {
@@ -2720,8 +2724,8 @@
   }
 
   .composer-pill {
-    max-width: 150px;
-    font-size: 8.5px;
+    max-width: 136px;
+    font-size: 8px;
   }
 
   .composer-hints-left span:nth-child(1),
@@ -2741,6 +2745,10 @@
 
   .composer-run .composer-pill {
     min-height: 40px;
+  }
+
+  .composer-run .composer-pill svg:last-child {
+    display: none;
   }
 
   .send-btn {

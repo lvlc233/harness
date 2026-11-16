@@ -1388,6 +1388,10 @@ button.status-seg:hover {
     --header-h: 52px;
   }
 
+  .session-row {
+    min-height: 44px;
+  }
+
   .rail {
     padding-top: 9px;
   }

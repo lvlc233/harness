@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, ChevronDown, ListChecks, ShieldAlert, ShieldCheck, X } from 'lucide-react'
 import type { Approval } from '../../types'
 import { useUIStore } from '../../lib/store'
@@ -9,6 +9,19 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
   const isPlan = approval.toolKind === 'todo'
   const [expanded, setExpanded] = useState(isPlan)
   const pending = approval.status === 'pending'
+
+  useEffect(() => {
+    if (!pending) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' || event.shiftKey || event.metaKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      if (!target?.closest('input, textarea')) return
+      event.preventDefault()
+      respond(approval.id, 'approved')
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [approval.id, pending, respond])
 
   const tone =
     approval.risk === 'high' ? 'danger' : approval.risk === 'medium' ? 'warning' : 'info'
