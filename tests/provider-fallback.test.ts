@@ -108,6 +108,7 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
         ? [JSON.parse(event.detail)] : []);
     }
     let namedRunId: string | undefined;
+    let namedGoalId: string | undefined;
     if (modelProtocol === "chat-completions") {
       const named = await run("named run", "reviewer");
       namedRunId = named.id;
@@ -151,6 +152,25 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
         fork: { prompt: "later", messageIndex: 0 }, retry: {}, compact: {} }))
         assert.match(await (await nextRequest(importedId, action, body)).text(), /Imported named primary route runs cannot be continued/);
       assert.equal(traffic.length, 0);
+      const post = (path: string, body: unknown) => fetch(base + path, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      const createdGoal = await post("goals", {
+        primaryRoute: "reviewer", workspaceId: "w", objective: "review project", maxCostUsd: 0.0001,
+      });
+      assert.equal(createdGoal.status, 201);
+      const savedGoal = await createdGoal.json();
+      namedGoalId = savedGoal.id;
+      assert.deepEqual(savedGoal.primaryRoute, { name: "reviewer", model: "named-model", provider: "anthropic-messages" });
+      for (const round of [1, 2]) {
+        const launched = await post(`goals/${savedGoal.id}/next`, { revision: 1, round, instruction: "inspect" });
+        assert.equal(launched.status, 201);
+        const { id } = await launched.json();
+        await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
+        assert.equal(service.runs.get(id).status, "completed");
+        assert.equal(service.runs.get(id).primaryRoute, "reviewer");
+        assert.deepEqual(traffic.splice(0).map(entry => [entry.path, entry.model]), [["/named/messages", "named-model"]]);
+      }
     }
     for (const prompt of ["auth", "quota", "partial stream"]) {
       assert.equal((await run(prompt)).status, "failed");
@@ -197,6 +217,11 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: "later" }),
       });
       assert.match(await response.text(), /model or protocol changed/);
+      const goalResponse = await fetch(new URL(`../goals/${namedGoalId}/next`, changedBase), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ revision: 1, round: 3, instruction: "continue" }),
+      });
+      assert.match(await goalResponse.text(), /model or protocol changed/);
       assert.equal(traffic.length, 0);
     }
   } finally {

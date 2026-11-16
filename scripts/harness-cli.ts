@@ -49,7 +49,7 @@ const commandOptions: Record<string, string[]> = {
   stats: ["url", "format", "workspace"],
   goals: ["url", "format", "workspace"],
   goal: ["url", "format"],
-  "goal-create": ["url", "format", "workspace", "prompt", "max-rounds", "completion-file", "sha256", "max-tokens", "max-cost-usd", "parent"],
+  "goal-create": ["url", "format", "workspace", "prompt", "max-rounds", "completion-file", "sha256", "max-tokens", "max-cost-usd", "parent", "route"],
   "goal-next": ["url", "format", "revision", "round", "prompt", "automatic"],
   "goal-status": ["url", "format", "revision", "state", "evidence"],
   "goal-budget": ["url", "format", "revision", "max-tokens", "max-cost-usd"],
@@ -85,7 +85,7 @@ const usageLines = `
   stats [--workspace id]
   goals [--workspace id]
   goal <goal-id>
-  goal-create --workspace id --prompt <objective> [--parent goal-id] [--max-rounds n] [--max-tokens n] [--max-cost-usd amount] [--completion-file path --sha256 digest]
+  goal-create --workspace id --prompt <objective> [--route name] [--parent goal-id] [--max-rounds n] [--max-tokens n] [--max-cost-usd amount] [--completion-file path --sha256 digest]
   goal-next <goal-id> --revision n --round n --prompt <instruction> [--automatic yes]
   goal-status <goal-id> --revision n --state active|paused|complete|blocked [--evidence text]
   goal-budget <goal-id> --revision n [--max-tokens n] [--max-cost-usd amount]
@@ -602,7 +602,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
       return 0;
     }
     if (args.command === "goal-create") {
-      output(await api("goals", "POST", { workspaceId: args.workspace, objective: args.prompt, maxRounds: args["max-rounds"] ? Number(args["max-rounds"]) : undefined,
+      output(await api("goals", "POST", { workspaceId: args.workspace, objective: args.prompt, primaryRoute: args.route, maxRounds: args["max-rounds"] ? Number(args["max-rounds"]) : undefined,
         parentId: args.parent,
         maxTokens: args["max-tokens"] ? Number(args["max-tokens"]) : undefined,
         maxCostUsd: args["max-cost-usd"] ? Number(args["max-cost-usd"]) : undefined,

@@ -10,11 +10,16 @@ import { validTokenUsage } from "../src/domain/run-usage";
 import { summarizeCost } from "../src/domain/run-cost";
 
 const idPattern = /^[a-f\d-]{36}$/;
+type GoalRoute = { name: string; model: string; provider: string };
+const validRoute = (route: GoalRoute) => !!route && /^[a-z][a-z0-9_-]{0,63}$/.test(route.name) &&
+  typeof route.name === "string" && typeof route.model === "string" && !!route.model &&
+  typeof route.provider === "string" && !!route.provider;
 type GoalStatus = "active" | "paused" | "complete" | "blocked";
 export type HarnessGoal = {
   schemaVersion: 1;
   id: string;
   parentId?: string;
+  primaryRoute?: GoalRoute;
   workspaceId: string;
   cwd: string;
   objective: string;
@@ -33,7 +38,7 @@ export class HarnessGoals {
   constructor(private readonly directory: string) {}
 
   async create(workspaceId: string, cwd: string, objective: unknown, maxRounds: unknown, completion?: unknown,
-    maxTokens?: unknown, maxCostUsd?: unknown, parentId?: string) {
+    maxTokens?: unknown, maxCostUsd?: unknown, parentId?: string, primaryRoute?: GoalRoute) {
     if (!workspaceId.trim() || workspaceId.length > 256 || typeof objective !== "string" ||
         !objective.trim() || objective.length > 32000)
       throw new Error("Goal requires a workspace and a 1–32000 character objective");
@@ -44,6 +49,7 @@ export class HarnessGoals {
     if (maxTokens !== undefined && !validMaxTokens(maxTokens)) throw new Error("Invalid goal token budget");
     if (maxCostUsd !== undefined && !validMaxCost(maxCostUsd)) throw new Error("Invalid goal cost budget");
     if (parentId !== undefined && !idPattern.test(parentId)) throw new Error("Invalid parent goal ID");
+    if (primaryRoute !== undefined && !validRoute(primaryRoute)) throw new Error("Invalid goal primary route");
     const now = Date.now();
     const goal: HarnessGoal = {
       schemaVersion: 1, id: randomUUID(), workspaceId, cwd, objective: objective.trim(),
@@ -52,6 +58,7 @@ export class HarnessGoals {
       ...(validMaxTokens(maxTokens) ? { maxTokens } : {}),
       ...(validMaxCost(maxCostUsd) ? { maxCostUsd } : {}),
       ...(parentId ? { parentId } : {}),
+      ...(primaryRoute ? { primaryRoute } : {}),
     };
     await mkdir(this.directory, { recursive: true });
     await atomicFileWrite(this.file(goal.id), JSON.stringify(goal), { createOnly: true });
@@ -69,6 +76,7 @@ export class HarnessGoals {
         typeof record.workspaceId !== "string" || typeof record.cwd !== "string" ||
         !Number.isSafeInteger(record.maxRounds) || record.maxRounds < 1 || record.maxRounds > 100 ||
         !Number.isSafeInteger(record.revision) || record.revision < 1 ||
+        (record.primaryRoute !== undefined && !validRoute(record.primaryRoute)) ||
         (record.completion !== undefined && !validCompletion(record.completion)) ||
         (record.maxTokens !== undefined && !validMaxTokens(record.maxTokens)) ||
         (record.maxCostUsd !== undefined && !validMaxCost(record.maxCostUsd)) ||

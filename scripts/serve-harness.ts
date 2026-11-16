@@ -63,6 +63,20 @@ export async function createHarnessServer(
   const budgetProblem = (budget: ReturnType<typeof goalBudget>) =>
     budget.remainingTokens === 0 || budget.remainingCostUsd === 0 ? "Goal budget exhausted" :
       budget.remainingTokens === null || budget.remainingCostUsd === null ? "Goal budget cannot be verified from saved usage" : undefined;
+  const configuredGoalRoute = (name: unknown) => {
+    const routes = options.primaryRoutes;
+    const route = typeof name === "string" && routes && Object.hasOwn(routes, name) ? routes[name] : undefined;
+    if (!route || !route.priced) throw new Error("Named primary route is unavailable for this goal");
+    return route;
+  };
+  const currentGoalRoute = (goal: HarnessGoal) => {
+    const binding = goal.primaryRoute;
+    if (!binding) return undefined;
+    const route = configuredGoalRoute(binding.name);
+    if (route.model !== binding.model || route.provider !== binding.provider)
+      throw new Error("Named primary route model or protocol changed since goal creation");
+    return route;
+  };
   const launchGoalRound = async (goal: HarnessGoal, round: number, instruction: string, previous?: HarnessRun, automatic = false) => {
     const parents = await goals.ancestors(goal);
     if (parents.some(parent => parent.status !== "active")) throw new Error("A parent goal is inactive");
@@ -70,10 +84,12 @@ export async function createHarnessServer(
     if ((await goalTreeRuns(goal)).some(run => activeRun(run.status)) ||
         runs.list(goal.workspaceId).some(run => run.goal && parentIds.has(run.goal.id) && activeRun(run.status)))
       throw new Error("A parent or child goal round is already running");
+    const providerRoute = currentGoalRoute(goal);
+    const supportsCostBudget = providerRoute ? providerRoute.supportsCostBudget : options.supportsGoalCostBudget;
     const limits: { maxTokens?: number; maxCostUsd?: number } = {};
     for (const scope of [goal, ...parents]) {
       if ((scope.maxTokens !== undefined && !options.supportsGoalTokenBudget) ||
-          (scope.maxCostUsd !== undefined && !options.supportsGoalCostBudget))
+          (scope.maxCostUsd !== undefined && !supportsCostBudget))
         throw new Error("Runtime cannot enforce the configured goal budget");
       if (scope.maxTokens === undefined && scope.maxCostUsd === undefined) continue;
       const budget = await readGoalBudget(scope);
@@ -87,6 +103,7 @@ export async function createHarnessServer(
       : "";
     const run = await runs.create({
       workspaceId: goal.workspaceId, boxId: goal.id, cwd: goal.cwd, permission: "ask",
+      primaryRoute: goal.primaryRoute?.name,
       prompt: `Goal: ${goal.objective}${completion}\nRound ${round}: ${instruction}`,
       goal: { id: goal.id, round, revision: goal.revision, ...(automatic ? { automatic: true as const } : {}),
         ...limits },
@@ -156,8 +173,10 @@ export async function createHarnessServer(
         if (route === "goals" && method === "POST") {
           const input = await body(req);
           if (typeof input.workspaceId !== "string") throw new Error("Goal workspace required");
+          const selectedRoute = input.primaryRoute === undefined ? undefined : configuredGoalRoute(input.primaryRoute);
+          const supportsCostBudget = selectedRoute ? selectedRoute.supportsCostBudget : options.supportsGoalCostBudget;
           if ((input.maxTokens !== undefined && !options.supportsGoalTokenBudget) ||
-              (input.maxCostUsd !== undefined && !options.supportsGoalCostBudget))
+              (input.maxCostUsd !== undefined && !supportsCostBudget))
             throw new Error("Runtime cannot enforce the configured goal budget");
           const goal = await projectMutation(async () => {
             const cwd = await projects.root(input.workspaceId);
@@ -171,7 +190,9 @@ export async function createHarnessServer(
               if ((await goals.descendants(ancestors.at(-1) ?? parent)).length >= 100) throw new Error("Goal tree has too many descendants");
             }
             return goals.create(input.workspaceId, cwd, input.objective, input.maxRounds, input.completion,
-              input.maxTokens, input.maxCostUsd, input.parentId);
+              input.maxTokens, input.maxCostUsd, input.parentId, selectedRoute && {
+                name: input.primaryRoute, model: selectedRoute.model, provider: selectedRoute.provider,
+              });
           });
           reply(res, 201, goal);
           return true;
@@ -195,8 +216,10 @@ export async function createHarnessServer(
             const activeTree = (await goalTreeRuns(goal)).filter(run => activeRun(run.status));
             if (goalRoute[2] === "budget") {
               if (activeTree.length) throw new Error("Stop current goal rounds before extending the budget");
+              const providerRoute = currentGoalRoute(goal);
+              const supportsCostBudget = providerRoute ? providerRoute.supportsCostBudget : options.supportsGoalCostBudget;
               if ((input.maxTokens !== undefined && !options.supportsGoalTokenBudget) ||
-                  (input.maxCostUsd !== undefined && !options.supportsGoalCostBudget))
+                  (input.maxCostUsd !== undefined && !supportsCostBudget))
                 throw new Error("Runtime cannot enforce the configured goal budget");
               const updated = await goals.extendBudget(goal.id, input.revision, input.maxTokens, input.maxCostUsd);
               return { ...updated, budget: await readGoalBudget(updated) };

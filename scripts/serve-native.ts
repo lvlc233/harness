@@ -555,6 +555,7 @@ export async function createNativeServer(config: NativeConfig) {
         primaryRoutes: Object.fromEntries(primaryRoutes.map(([name, route]) => [name, {
           model: route.model, provider: route.modelProtocol,
           priced: config.maxCostUsd === undefined || !!(route.tokenPrice ?? priceFor(route.model)),
+          supportsCostBudget: !!(route.tokenPrice ?? priceFor(route.model)),
           delegationRoles: route.delegationRoles,
         }])),
         selectModel: (value, resolveAlias) => {
