@@ -225,6 +225,10 @@
   background: var(--danger-soft);
 }
 
+.metric-card[data-tone='danger'] .metric-value {
+  color: var(--danger);
+}
+
 .metric-card[data-tone='accent'] .metric-icon {
   color: var(--accent);
   background: var(--accent-soft);

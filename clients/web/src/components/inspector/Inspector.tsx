@@ -52,6 +52,17 @@ export function Inspector() {
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const session = sessions.find((entry) => entry.id === activeSessionId)
 
+  useEffect(() => {
+    if (window.innerWidth > 1240) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.stopPropagation()
+      setOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [setOpen])
+
   if (!session) return null
 
   return (

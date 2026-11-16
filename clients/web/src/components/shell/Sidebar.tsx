@@ -73,7 +73,9 @@ export function Sidebar() {
     return scoped.filter((session) => {
       if (session.title.toLowerCase().includes(needle)) return true
       return session.messages.some(
-        (item) => (item.kind === 'user' || item.kind === 'assistant') && item.text.toLowerCase().includes(needle),
+        (item) =>
+          (item.kind === 'user' || item.kind === 'assistant' || item.kind === 'reasoning') &&
+          item.text.toLowerCase().includes(needle),
       )
     })
   }, [sessions, activeProjectId, query])

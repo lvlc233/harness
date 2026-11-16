@@ -23,6 +23,7 @@ export function ChatView() {
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const projects = useUIStore((state) => state.projects)
+  const createSession = useUIStore((state) => state.createSession)
   const session = sessions.find((entry) => entry.id === activeSessionId)
   const project = projects.find((entry) => entry.id === session?.projectId)
 
@@ -99,6 +100,9 @@ export function ChatView() {
       <div className="demo-banner" role="note">
         <Info size={12} />
         <span>演示运行时 · 回复、工具与审批结果为预置内容</span>
+        <button type="button" className="demo-new" onClick={() => createSession()}>
+          新建会话
+        </button>
       </div>
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         {session.messages.length === 0 ? (

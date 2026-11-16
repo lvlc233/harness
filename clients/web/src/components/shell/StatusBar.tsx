@@ -23,17 +23,17 @@ export function StatusBar() {
 
   return (
     <footer className="statusbar">
-      <span className="status-seg status-hide-sm" title="Harness 0.1.0 · 本地运行">
+      <span className="status-seg status-hide-sm status-hide-md" title="Harness 0.1.0 · 本地运行">
         <span className="live" />
         <b>harness</b>
         <span>0.1.0</span>
       </span>
-      <span className="status-seg status-hide-sm">
+      <span className="status-seg status-hide-sm status-hide-md">
         <span className="mono">{project?.branch}</span>
       </span>
       <button
         type="button"
-        className="status-seg status-hide-sm"
+        className="status-seg status-hide-sm status-hide-md"
         title="本地执行，没有操作系统沙箱。命令以当前用户权限运行。"
         onClick={() => setSettingsOpen(true, 'permissions')}
       >

@@ -144,6 +144,11 @@ export function App() {
         const now = Date.now()
         const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
         const overlaysOpen = state.paletteOpen || state.settingsOpen || state.notificationsOpen
+        if (!overlaysOpen && window.innerWidth <= 1240 && state.inspectorOpen) {
+          event.preventDefault()
+          state.setInspectorOpen(false)
+          return
+        }
         if (!overlaysOpen && window.innerWidth <= 960 && state.sidebarOpen) {
           event.preventDefault()
           state.setSidebarOpen(false)

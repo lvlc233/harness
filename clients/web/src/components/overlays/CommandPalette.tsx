@@ -185,7 +185,7 @@ export function CommandPalette() {
         id: `f-${file.id}`,
         group: '文件',
         title: file.name,
-        subtitle: file.path,
+        subtitle: file.path === file.name ? '工作区根目录' : file.path,
         icon: FileText,
         keywords: `${file.path} ${file.name}`,
         action: () => useUIStore.getState().openFile(file.path),

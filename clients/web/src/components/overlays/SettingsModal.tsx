@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom'
 import {
   Blocks,
   Check,
-  ChevronRight,
   Cpu,
   Database,
   Download,
@@ -143,7 +142,6 @@ export function SettingsModal() {
                 >
                   <Icon size={14} />
                   {entry.label}
-                  {tab === entry.id && <ChevronRight size={11} className="settings-nav-chev" />}
                 </button>
               )
             })}
