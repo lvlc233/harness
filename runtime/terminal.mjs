@@ -6,14 +6,51 @@ import { realpath } from "node:fs/promises";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
+const ownerLabel = "io.harness.terminal-owner";
+const sandboxName = "harness-terminal-";
+
+function dockerHost() {
+  const host = process.platform === "win32" ? "npipe:////./pipe/dockerDesktopLinuxEngine" :
+    process.platform === "linux" ? "unix:///var/run/docker.sock" : undefined;
+  if (!host) throw new Error("Terminal sandbox requires local Docker on Windows or Linux");
+  return ["--host", host];
+}
+
+function dockerCommand(host, args) {
+  return exec("docker", [...host, ...args], { env: terminalEnvironment(), timeout: 15000, windowsHide: true });
+}
+
+async function removeSandbox(host, container) {
+  try {
+    await dockerCommand(host, ["rm", "--force", "--volumes", container]);
+  } catch (error) {
+    if (!String(error.stderr).includes("No such container"))
+      throw new Error("Could not remove the terminal sandbox container: " + container, { cause: error });
+  }
+}
+
+/** Call only while holding the storage owner's exclusive lock. */
+export async function recoverTerminalSandboxes(owner) {
+  try {
+    const host = dockerHost();
+    const { stdout } = await dockerCommand(host, ["ps", "--all", "--no-trunc",
+      "--filter", "label=" + ownerLabel + "=" + owner, "--format", "{{.ID}} {{.Names}}"]);
+    for (const line of stdout.trim().split(/\r?\n/)) {
+      const match = /^([a-f0-9]{64}) harness-terminal-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.exec(line);
+      if (match) await removeSandbox(host, match[1]);
+    }
+  } catch (error) {
+    throw new Error("Could not recover terminal sandboxes. Check the local Linux Docker engine.", { cause: error });
+  }
+}
 
 /** The calling tool must obtain explicit approval regardless of backend. */
-export async function runTerminal(command, { cwd, signal, timeout = 60000, onOutput, sandboxImage, protectedPaths = [] }) {
+export async function runTerminal(command, { cwd, signal, timeout = 60000, onOutput, sandboxImage, sandboxOwner, protectedPaths = [] }) {
   signal?.throwIfAborted();
   if (typeof command !== "string" || !command.trim() || command.length > 12000)
     throw new Error("Invalid command");
   const options = { cwd, signal, timeout, onOutput };
-  if (sandboxImage !== undefined) return runDocker(command, sandboxImage, options, protectedPaths);
+  if (sandboxImage !== undefined) return runDocker(command, sandboxImage, options, protectedPaths, sandboxOwner);
   return captureTerminal(
     process.platform === "win32" ? process.env.ComSpec || "C:/Windows/System32/cmd.exe" : "/bin/bash",
     process.platform === "win32" ? ["/d", "/s", "/c", `"${command}"`] : ["--noprofile", "--norc", "-c", command],
@@ -21,7 +58,7 @@ export async function runTerminal(command, { cwd, signal, timeout = 60000, onOut
   );
 }
 
-async function runDocker(command, image, options, protectedPaths) {
+async function runDocker(command, image, options, protectedPaths, owner) {
   if (typeof image !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,254}$/.test(image))
     throw new Error("Invalid terminal sandbox image");
   const workspace = await realpath(options.cwd);
@@ -41,27 +78,16 @@ async function runDocker(command, image, options, protectedPaths) {
       throw new Error("Terminal sandbox requires a workspace separate from Harness storage and configuration");
   }
   options.signal?.throwIfAborted();
-  const host = process.platform === "win32" ? "npipe:////./pipe/dockerDesktopLinuxEngine" :
-    process.platform === "linux" ? "unix:///var/run/docker.sock" : undefined;
-  if (!host) throw new Error("Terminal sandbox requires local Docker on Windows or Linux");
-  const docker = ["--host", host];
-  const name = "harness-terminal-" + randomUUID();
-  const remove = async () => {
-    try {
-      await exec("docker", [...docker, "rm", "--force", "--volumes", name],
-        { env: terminalEnvironment(), timeout: 15000, windowsHide: true });
-    } catch (error) {
-      if (!String(error.stderr).includes("No such container"))
-        throw new Error("Could not remove the terminal sandbox container: " + name, { cause: error });
-    }
-  };
+  const docker = dockerHost();
+  const name = sandboxName + randomUUID();
+  const remove = () => removeSandbox(docker, name);
   try {
-    await exec("docker", [...docker, "create", "--name", name, "--pull", "never", "--platform", "linux",
+    await dockerCommand(docker, ["create", "--name", name, "--pull", "never", "--platform", "linux",
+        ...(owner ? ["--label", ownerLabel + "=" + owner] : []),
         "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--no-healthcheck", "--mount",
         `type=bind,source=${workspace},target=/workspace,bind-recursive=disabled`, "--workdir", "/workspace",
-        "--entrypoint", "/bin/sh", image, "-c", command],
-      { env: terminalEnvironment(), timeout: 15000, windowsHide: true });
+        "--entrypoint", "/bin/sh", image, "-c", command]);
   } catch (error) {
     // A timed-out create may have created a container, but it was never started.
     if (error.killed) await remove();

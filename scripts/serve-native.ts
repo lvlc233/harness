@@ -1,4 +1,4 @@
-import { readFile, mkdir, stat } from "node:fs/promises";
+import { readFile, mkdir, realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -21,7 +21,7 @@ import { planTools } from "./kernel/plan";
 import { webTools } from "./kernel/web";
 import { jobTools } from "./kernel/jobs";
 import { TerminalJobs, type JobLimits } from "../runtime/terminal-jobs";
-import { runTerminal } from "../runtime/terminal.mjs";
+import { recoverTerminalSandboxes, runTerminal } from "../runtime/terminal.mjs";
 import type { DelegationRoles } from "./runtime-contract";
 import { randomUUID } from "node:crypto";
 import { compileToolSchema } from "./kernel/tool-schema";
@@ -420,8 +420,6 @@ function parseFallbackProvider(value: unknown): NativeConfig["fallbackProvider"]
 export async function createNativeServer(config: NativeConfig) {
   const protectedPaths = [config.storage, config.storage + ".lock", config.configFile || process.env.HARNESS_CONFIG ||
     fileURLToPath(new URL("../.local/harness.config.yml", import.meta.url))];
-  const executeTerminal: typeof runTerminal = (command, options) =>
-    runTerminal(command, { ...options, sandboxImage: config.terminalSandboxImage, protectedPaths });
   if (config.nativeOutputSchema && config.modelProtocol === "anthropic-messages")
     throw new Error("nativeOutputSchema requires chat-completions or responses");
   const modelQueue = new ModelQueue(config.maxConcurrentModelRequests ?? 3);
@@ -458,6 +456,25 @@ export async function createNativeServer(config: NativeConfig) {
   let releasing: Promise<void> | undefined;
   const releaseOnce = () => (releasing ??= release());
   try {
+    const sandboxImage = config.terminalSandboxImage;
+    const sandboxOwner = sandboxImage ? await realpath(config.storage) : undefined;
+    let sandboxRecovery: Promise<void> | undefined;
+    const ensureSandboxRecovery = (owner: string) =>
+      sandboxRecovery ??= recoverTerminalSandboxes(owner).catch(error => {
+        sandboxRecovery = undefined;
+        throw error;
+      });
+    if (sandboxOwner) await ensureSandboxRecovery(sandboxOwner).catch(() => {});
+    if (compromised) throw new Error("Harness storage lock is unavailable");
+    const executeTerminal: typeof runTerminal = async (command, options) => {
+      if (sandboxOwner) {
+        options.signal?.throwIfAborted();
+        if (compromised) throw new Error("Harness storage lock is unavailable");
+        await ensureSandboxRecovery(sandboxOwner);
+        if (compromised) throw new Error("Harness storage lock is unavailable");
+      }
+      return runTerminal(command, { ...options, sandboxImage, sandboxOwner, protectedPaths });
+    };
     const service = await createHarnessServer(
       {
         cwd: config.cwd,
