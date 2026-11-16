@@ -32,6 +32,11 @@ export function readHarnessRun(id: string, signal?: AbortSignal) {
   return request<HarnessRun>('/runs/' + id, { signal })
 }
 
+export function stopHarnessRun(id: string) {
+  if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
+  return request<Record<string, never>>('/runs/' + id + '/cancel', { method: 'POST' })
+}
+
 export type HarnessRunSummary = Pick<HarnessRun, 'id' | 'title' | 'prompt' | 'status' | 'createdAt'>
 
 export async function listRecentHarnessRuns(workspaceId: string, signal: AbortSignal) {

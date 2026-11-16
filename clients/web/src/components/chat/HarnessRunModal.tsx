@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { HarnessRun } from '../../../../../src/domain/harness'
 import type { RequestCard } from '../../../../../src/domain/protocol'
-import { listRecentHarnessRuns, readHarnessRun, startHarnessRun, type HarnessRunSummary } from '../../lib/harness-runtime'
+import { listRecentHarnessRuns, readHarnessRun, startHarnessRun, stopHarnessRun, type HarnessRunSummary } from '../../lib/harness-runtime'
 import { Modal } from '../ui/Modal'
 import { HarnessRequest } from './HarnessRequest'
 import '../../styles/harness-live.css'
@@ -20,6 +20,10 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
+function isActive(status: HarnessRun['status']) {
+  return status === 'queued' || status === 'running' || status === 'waiting'
+}
+
 export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [workspace, setWorkspace] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -32,6 +36,10 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
   const [historyRequest, setHistoryRequest] = useState<{ workspace: string }>()
   const [history, setHistory] = useState<HarnessRunSummary[]>()
   const [historyError, setHistoryError] = useState('')
+  const [confirmStop, setConfirmStop] = useState<string>()
+  const [stopping, setStopping] = useState<string>()
+  const [stopError, setStopError] = useState<{ id: string; message: string }>()
+  const stopInFlight = useRef(false)
 
   useEffect(() => {
     if (!open || !historyRequest) return
@@ -58,8 +66,13 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
         const result = await readHarnessRun(selected.id, controller.signal)
         if (controller.signal.aborted) return
         setRecord(result)
-        if (['queued', 'running', 'waiting'].includes(result.status)) {
+        setHistory((current) => current?.some((run) => run.id === result.id && run.status !== result.status)
+          ? current.map((run) => run.id === result.id ? { ...run, status: result.status } : run)
+          : current)
+        if (isActive(result.status)) {
           timer = window.setTimeout(read, 1000)
+        } else {
+          setStopping((current) => current === result.id ? undefined : current)
         }
       } catch (cause) {
         if (!controller.signal.aborted) setError(errorMessage(cause))
@@ -75,10 +88,30 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
   }, [open, selected])
 
   function load(id: string) {
+    setConfirmStop(undefined)
+    setStopError(undefined)
     setError('')
     setRecord(undefined)
     setLoading(true)
     setSelected({ id })
+  }
+
+  async function stop(run: HarnessRun) {
+    if (stopInFlight.current) return
+    stopInFlight.current = true
+    setConfirmStop(undefined)
+    setStopError(undefined)
+    setStopping(run.id)
+    try {
+      await stopHarnessRun(run.id)
+      setHistoryRequest((current) => current?.workspace === run.workspaceId ? { ...current } : current)
+    } catch (cause) {
+      setStopError({ id: run.id, message: errorMessage(cause) })
+      setStopping(undefined)
+    } finally {
+      setSelected((current) => current?.id === run.id ? { ...current } : current)
+      stopInFlight.current = false
+    }
   }
 
   async function start(event: FormEvent<HTMLFormElement>) {
@@ -110,7 +143,10 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
   const pending = [...requests.values()].filter((request) => request.status === 'pending')
 
   return (
-    <Modal open={open} onClose={onClose} title="本地 Harness 运行" width={640}>
+    <Modal open={open} onClose={() => {
+      setConfirmStop(undefined)
+      onClose()
+    }} title="本地 Harness 运行" width={640}>
       <div className="harness-live">
         <form onSubmit={start}>
           <label htmlFor="harness-workspace">已绑定的工作区 ID</label>
@@ -163,7 +199,22 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
           <section aria-label="运行记录" className="harness-live-result">
             <strong role="status">{statusLabels[record.status]}</strong>
             <span>{record.workspaceId} · {record.model}</span>
-            {pending.map((request) => (
+            {isActive(record.status) && (
+              <div className="harness-live-actions">
+                {confirmStop === record.id ? (
+                  <>
+                    <button type="button" className="btn" onClick={() => setConfirmStop(undefined)}>继续运行</button>
+                    <button type="button" className="btn" onClick={() => void stop(record)}>确认停止</button>
+                  </>
+                ) : (
+                  <button type="button" className="btn" disabled={stopping === record.id} onClick={() => setConfirmStop(record.id)}>
+                    {stopping === record.id ? '正在停止…' : '停止运行'}
+                  </button>
+                )}
+              </div>
+            )}
+            {stopError?.id === record.id && <p role="alert">{stopError.message}</p>}
+            {stopping !== record.id && pending.map((request) => (
               <HarnessRequest key={record.id + ':' + request.id} runId={record.id} request={request} />
             ))}
             {text && <pre>{text}</pre>}
