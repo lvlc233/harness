@@ -356,6 +356,8 @@ export class HarnessRuns {
     const live = this.live.get(parent.id);
     if (parent.delegatedFrom || !live || !activeRun(parent.status))
       throw new Error("Delegation is unavailable for this run");
+    if (parent.primaryRoute && (!role || !this.options.primaryRoutes?.[parent.primaryRoute]?.delegationRoles?.includes(role)))
+      throw new Error("Delegation role is not enabled for this primary route");
     signal = AbortSignal.any([signal, live.controller.signal]);
     signal.throwIfAborted();
     if ([...this.runs.values()].filter(run => run.delegatedFrom === parent.id).length >= 4)
@@ -628,7 +630,8 @@ export class HarnessRuns {
             primaryRoute: run.primaryRoute,
             delegatedFrom: run.delegatedFrom,
             delegationRole: run.delegationRole,
-            delegate: this.options.supportsDelegation && !run.primaryRoute && !run.delegatedFrom && !run.compactOnly
+            delegate: this.options.supportsDelegation && !run.delegatedFrom && !run.compactOnly &&
+              (!run.primaryRoute || this.options.primaryRoutes?.[run.primaryRoute]?.delegationRoles?.length)
               ? (prompt, signal, budget, role) => this.delegate(run, prompt, signal, budget, role) : undefined,
             goalBudget: run.delegationBudget ?? (run.goal ? { maxTokens: run.goal.maxTokens, maxCostUsd: run.goal.maxCostUsd } : undefined),
             env: this.options.env,

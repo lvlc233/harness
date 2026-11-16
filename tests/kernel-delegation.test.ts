@@ -197,14 +197,16 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
         unpriced: { description: "Unpriced role", instructions: "Review the code", model: "unpriced-child" },
       },
       modelProtocol: "chat-completions", baseUrl: endpoint + "/primary", apiKey: "fixture-primary",
+      primaryRoutes: { routed: { model: "builder", modelProtocol: "chat-completions", baseUrl: endpoint + "/named",
+        apiKey: "fixture-named", delegationRoles: ["reviewer", "unpriced"] } },
       maxSteps: 4, maxTokens: 512, timeoutMs: 2000,
     });
     service.server.listen(0, "127.0.0.1");
     await once(service.server, "listening");
     const base = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/`;
-    const run = async (prompt: string) => {
+    const run = async (prompt: string, primaryRoute?: string) => {
       const response = await fetch(base + "runs", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ workspaceId: "w", boxId: prompt, prompt, permission: "ask" }) });
+        body: JSON.stringify({ workspaceId: "w", boxId: prompt, prompt, permission: "ask", primaryRoute }) });
       assert.equal(response.status, 201);
       const { id } = await response.json();
       await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
@@ -244,6 +246,26 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
       { path: "/explore/chat/completions", model: "shared-child", key: "Bearer fixture-explorer" },
       { path: "/primary/chat/completions", model: "builder", key: "Bearer fixture-primary" },
     ]);
+    const routedStart = traffic.length;
+    const routedId = await run("Routed run", "routed");
+    const routedParent = service.runs.get(routedId);
+    const [routedChild] = service.runs.children(routedId);
+    assert.equal(routedParent.primaryRoute, "routed");
+    assert.equal(routedParent.status, "completed");
+    assert.match(routedParent.transcript?.at(-1)?.content ?? "", /secondary finding/);
+    assert.equal(routedChild.delegationRole, "reviewer");
+    assert.equal(routedChild.metadata?.provider, "anthropic-messages");
+    assert.match(JSON.stringify(requests[routedStart].tools), /"enum":\["reviewer"\]/);
+    assert.match(JSON.stringify(requests[routedStart].tools), /"required":\["prompt","role"\]/);
+    assert.deepEqual(traffic.slice(routedStart), [
+      { path: "/named/chat/completions", model: "builder", key: "Bearer fixture-named" },
+      { path: "/child/messages", model: "shared-child", key: "fixture-secondary" },
+      { path: "/named/chat/completions", model: "builder", key: "Bearer fixture-named" },
+    ]);
+    const deniedStart = traffic.length;
+    const denied = await run("Explore", "routed");
+    assert.equal(service.runs.children(denied).length, 0);
+    assert(traffic.slice(deniedStart).every(request => request.path === "/named/chat/completions"));
   } finally {
     await service?.close();
     provider.close();

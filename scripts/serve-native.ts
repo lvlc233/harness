@@ -293,6 +293,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
       throw new Error("outputSchema must be a JSON Schema object");
     compileToolSchema(local.outputSchema as Record<string, unknown>);
   }
+  const delegationRoles = parseDelegationRoles(local.delegationRoles, resolveModel);
   return {
     cwd,
     jobLimits: local.jobLimits as JobLimits | undefined,
@@ -306,7 +307,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     baseUrl,
     modelProtocol,
     fallbackProvider: parseFallbackProvider(local.fallbackProvider),
-    primaryRoutes: parsePrimaryRoutes(local.primaryRoutes, resolveModel),
+    primaryRoutes: parsePrimaryRoutes(local.primaryRoutes, resolveModel, delegationRoles),
     localModelBackend,
     reasoningEffort,
     nativeOutputSchema: local.nativeOutputSchema as boolean | undefined,
@@ -320,7 +321,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     resourceRoots: paths("resourceRoots", []),
     model,
     delegationModel: resolveModel(delegationModel),
-    delegationRoles: parseDelegationRoles(local.delegationRoles, resolveModel),
+    delegationRoles,
     delegationProvider: parseDelegationProvider(local.delegationProvider, resolveModel(delegationModel)),
     compactionModel: resolveModel(compactionModel),
     modelAliases,
@@ -391,21 +392,30 @@ type ModelProtocol = keyof typeof providers;
 type PrimaryProviderRoute = NonNullable<NativeConfig["delegationProvider"]> & {
   model: string;
   tokenPrice?: TokenPrice;
+  delegationRoles?: string[];
 };
 
-function parsePrimaryRoutes(value: unknown, resolveModel: (model: string) => string | undefined): NativeConfig["primaryRoutes"] {
+function validatePrimaryDelegationRoles(value: unknown, roles?: DelegationRoles): asserts value is string[] | undefined {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.length > 16 || new Set(value).size !== value.length ||
+      value.some(role => typeof role !== "string" || !roles || !Object.hasOwn(roles, role)))
+    throw new Error("Primary provider route delegationRoles must list distinct configured delegation roles");
+}
+
+function parsePrimaryRoutes(value: unknown, resolveModel: (model: string) => string | undefined, roles?: DelegationRoles): NativeConfig["primaryRoutes"] {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 16)
     throw new Error("primaryRoutes must map up to 16 names to primary provider routes");
   return Object.fromEntries(Object.entries(value).map(([name, config]) => {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !config || typeof config !== "object" || Array.isArray(config))
       throw new Error("Invalid primary provider route");
-    const { model, tokenPrice, ...provider } = config;
+    const { model, tokenPrice, delegationRoles, ...provider } = config;
     if (typeof model !== "string" || !model || model.length > 256 || /[\s\x00-\x1f\x7f]/.test(model))
       throw new Error("Invalid primary provider route model");
     if (tokenPrice !== undefined && !validTokenPrice(tokenPrice))
       throw new Error("Invalid primary provider route tokenPrice");
-    return [name, { ...parseDelegationProvider(provider, model, "primaryRoutes")!, model: resolveModel(model)!, tokenPrice }];
+    validatePrimaryDelegationRoles(delegationRoles, roles);
+    return [name, { ...parseDelegationProvider(provider, model, "primaryRoutes")!, model: resolveModel(model)!, tokenPrice, delegationRoles }];
   }));
 }
 
@@ -481,6 +491,7 @@ export async function createNativeServer(config: NativeConfig) {
   }
   const primaryRoutes = Object.entries(config.primaryRoutes ?? {});
   for (const [name, route] of primaryRoutes) {
+    validatePrimaryDelegationRoles(route.delegationRoles, config.delegationRoles);
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !isModelProtocol(route.modelProtocol) ||
         (route.tokenPrice !== undefined && !validTokenPrice(route.tokenPrice)))
       throw new Error("Invalid primary provider route");
@@ -544,6 +555,7 @@ export async function createNativeServer(config: NativeConfig) {
         primaryRoutes: Object.fromEntries(primaryRoutes.map(([name, route]) => [name, {
           model: route.model, provider: route.modelProtocol,
           priced: config.maxCostUsd === undefined || !!(route.tokenPrice ?? priceFor(route.model)),
+          delegationRoles: route.delegationRoles,
         }])),
         selectModel: (value, resolveAlias) => {
           if (typeof value !== "string" || !value.length || value.length > 256 || /[\s\x00-\x1f\x7f]/.test(value))
@@ -677,8 +689,11 @@ export async function createNativeServer(config: NativeConfig) {
             };
             const system = await loadSystem();
             const costLimited = config.maxCostUsd !== undefined || options.goalBudget?.maxCostUsd !== undefined;
-            const availableRoles = costLimited ? pricedRoles : roles;
-            const defaultDelegationAllowed = !costLimited || delegationPriced;
+            const eligibleRoles = costLimited ? pricedRoles : roles;
+            const availableRoles = primaryRoute
+              ? eligibleRoles.filter(([name]) => primaryRoute.delegationRoles?.includes(name))
+              : eligibleRoles;
+            const defaultDelegationAllowed = !primaryRoute && (!costLimited || delegationPriced);
             combined.throwIfAborted();
             try {
               await jobs.initialize();
