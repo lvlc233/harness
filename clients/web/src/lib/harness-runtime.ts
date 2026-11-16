@@ -1,4 +1,6 @@
 import type { HarnessRun, RunEvent } from '../../../../src/domain/harness'
+import type { summarizeCost } from '../../../../src/domain/run-cost'
+import type { summarizeUsage } from '../../../../src/domain/run-usage'
 
 const basePath = '/api/harness'
 
@@ -51,6 +53,14 @@ export async function startHarnessRun(workspace: HarnessWorkspace, prompt: strin
 export function readHarnessRun(id: string, signal?: AbortSignal) {
   if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
   return request<HarnessRun>('/runs/' + id, { signal })
+}
+
+export type HarnessRunUsage = ReturnType<typeof summarizeUsage> & {
+  cost?: ReturnType<typeof summarizeCost>
+}
+
+export function readHarnessUsage(id: string) {
+  return request<HarnessRunUsage>('/runs/' + id + '/usage')
 }
 
 export async function streamHarnessEvents(id: string, after: number, signal: AbortSignal, receive: (rows: RunEvent[]) => void) {

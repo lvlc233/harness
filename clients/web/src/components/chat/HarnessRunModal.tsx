@@ -7,6 +7,7 @@ import { Modal } from '../ui/Modal'
 import { HarnessSteering } from './HarnessSteering'
 import { HarnessRequest } from './HarnessRequest'
 import { HarnessResume } from './HarnessResume'
+import { HarnessUsage } from './HarnessUsage'
 import '../../styles/harness-live.css'
 
 const statusLabels: Record<HarnessRun['status'], string> = {
@@ -337,6 +338,7 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
                 setHistoryRequest((current) => current?.workspace === record.workspaceId ? { ...current } : current)
               }} />
             )}
+            {!isActive(record.status) && <HarnessUsage key={record.id} runId={record.id} />}
             {isActive(record.status) && (
               <div className="harness-live-actions">
                 {confirmStop === record.id ? (

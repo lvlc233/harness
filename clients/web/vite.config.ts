@@ -23,7 +23,7 @@ export default defineConfig({
           const [path, query] = (req.url ?? '').split('?', 2)
           const workspaceIds = new URLSearchParams(query).getAll('workspaceId')
           const canRead = req.method === 'GET' &&
-            (/^\/api\/harness\/(?:projects?|runs\/[a-f\d-]{36}(?:\/(?:resume|events))?)$/.test(path) ||
+            (/^\/api\/harness\/(?:projects?|runs\/[a-f\d-]{36}(?:\/(?:resume|events|usage))?)$/.test(path) ||
               (path === '/api/harness/runs' && workspaceIds.length === 1 && !!workspaceIds[0].trim()))
           const canWrite = req.method === 'POST' &&
             (path === '/api/harness/projects' ||
