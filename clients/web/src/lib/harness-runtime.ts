@@ -169,3 +169,15 @@ export function respondToHarnessRequest(id: string, requestId: string, response:
     body: JSON.stringify({ requestId, response }),
   })
 }
+
+export type HarnessOutputPage = {
+  id: string
+  offset: number
+  totalChars: number
+  text: string
+  nextOffset: number | null
+}
+
+export function readHarnessOutput(runId: string, outputId: string, offset: number) {
+  return request<HarnessOutputPage>(`/runs/${runId}/outputs/${outputId}?offset=${offset}`)
+}

@@ -8,6 +8,7 @@ import { HarnessSteering } from './HarnessSteering'
 import { HarnessRequest } from './HarnessRequest'
 import { HarnessResume } from './HarnessResume'
 import { HarnessRunSearch } from './HarnessRunSearch'
+import { HarnessOutputs } from './HarnessOutputs'
 import { HarnessUsage } from './HarnessUsage'
 import '../../styles/harness-live.css'
 
@@ -366,13 +367,14 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
               </section>
             )}
             {!isActive(record.status) && (
-              <HarnessResume key={record.id} runId={record.id} onResumed={(id) => {
+              <HarnessResume key={'resume:' + record.id} runId={record.id} onResumed={(id) => {
                 setLookupId(id)
                 load(id)
                 setHistoryRequest((current) => current?.workspace === record.workspaceId ? { ...current } : current)
               }} />
             )}
-            {!isActive(record.status) && <HarnessUsage key={record.id} runId={record.id} />}
+            <HarnessOutputs key={'outputs:' + record.id} run={record} />
+            {!isActive(record.status) && <HarnessUsage key={'usage:' + record.id} runId={record.id} />}
             {isActive(record.status) && (
               <div className="harness-live-actions">
                 {confirmStop === record.id ? (
@@ -391,7 +393,7 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
             {stopping !== record.id && pending.map((request) => (
               <HarnessRequest key={record.id + ':' + request.id} runId={record.id} request={request} />
             ))}
-            <HarnessSteering key={record.id} run={record} stopping={stopping === record.id} />
+            <HarnessSteering key={'steering:' + record.id} run={record} stopping={stopping === record.id} />
             {text && <pre>{text}</pre>}
             <details>
               <summary>服务事件（{record.events.length}）</summary>
