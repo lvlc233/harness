@@ -2580,11 +2580,11 @@
   }
 
   .model-full {
-    display: none;
+    display: inline;
   }
 
   .model-short {
-    display: inline;
+    display: none;
   }
 
   .composer-dock {
@@ -2711,8 +2711,8 @@
   }
 
   .composer-pill {
-    max-width: 118px;
-    font-size: 9px;
+    max-width: 150px;
+    font-size: 8.5px;
   }
 
   .composer-hints-left span:nth-child(1),

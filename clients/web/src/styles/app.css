@@ -1453,7 +1453,7 @@ button.status-seg:hover {
   .toast-stack {
     top: auto;
     right: 8px;
-    bottom: calc(var(--status-h) + 12px);
+    bottom: calc(var(--status-h) + 200px);
     left: calc(var(--rail-w) + 8px);
     align-items: stretch;
   }

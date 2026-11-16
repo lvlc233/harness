@@ -74,7 +74,8 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px 6px 14px;
+  padding: 6px 6px 40px;
+  scroll-padding-bottom: 40px;
   mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
 }
 
@@ -1805,7 +1806,7 @@
   }
 
   .settings-head h2 {
-    font-size: 16px;
+    display: none;
   }
 
   .settings-scroll {
