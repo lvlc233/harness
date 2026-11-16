@@ -80,6 +80,8 @@ Go 模型与路由见 [OpenCode Go 文档](https://opencode.ai/v2/docs/console/g
 
 如需让只读子运行使用独立供应商，配置 `delegationModel` 及 `delegationProvider: { modelProtocol: anthropic-messages, baseUrl: 'https://api.anthropic.com/v1', apiKeyEnv: ANTHROPIC_API_KEY }`。子运行从指定环境变量读取凭据，未设置 `apiKeyEnv` 时无认证，适用于允许匿名访问的本机服务。主运行沿用顶层供应商配置。显式配置的 `compactionModel` 仍使用顶层供应商，省略时随当前运行的路由。运行记录中的 `metadata.provider` 记录所选协议，`delegatedFrom` 标识子运行。并发槽和请求速率规则由两条路由共享，提供方返回的限额按路由和模型分别记录。
 
+主运行使用 Chat Completions 时，可配置 `fallbackProvider: { baseUrl: 'https://backup.example/v1', apiKeyEnv: HARNESS_BACKUP_KEY }`。两端应支持相同模型 ID、请求能力，并按该模型的配置价格计费。主端重试耗尽且在成功响应前返回 HTTP 429、500、502、503 或 504 时，单次尝试备用端。账户额度、认证错误、连接错误和流中断直接保留原有失败行为。备用凭据独立，省略 `apiKeyEnv` 时使用匿名请求。备用请求与主端共享准入配额，运行事件会记录切换。只读委派和上下文压缩沿用各自路由。
+
 可用 `delegationRoles` 命名只读子 Agent，例如 `delegationRoles: { reviewer: { description: '审查改动', instructions: '优先检查回归', model: fast } }`。模型接受已配置的别名，供应商沿用委派路由。父运行从工具参数中的候选角色选择，角色指令进入子运行的系统上下文，子运行记录以 `delegationRole` 保存角色名。省略角色则沿用默认委派行为。启用费用上限时，角色使用的模型须配置价格。
 
 在 YAML 的 `textOnlyModels` 中列出不支持工具调用的实际模型 ID。切换到这些模型时，Harness 在活动记录中显示文本模式，省略工具声明，并把历史工具消息转为供模型阅读的文本。原 transcript 保留工具调用与结果，之后切回支持工具的模型仍可读取原始记录。

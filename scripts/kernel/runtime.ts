@@ -14,10 +14,10 @@ export type ToolCall = {
   function: { name: string; arguments: string };
 };
 export type KernelMessage = RunMessage;
-export type ModelRetry = { attempt: number; waitMs: number; reason: number | "connection" };
-function retryActivity(label: string, parentSpanId: string, { attempt, waitMs, reason }: ModelRetry): HostEvent {
+export type ModelRetry = { attempt: number; waitMs: number; reason: number | "connection"; fallback?: true };
+function retryActivity(label: string, parentSpanId: string, { attempt, waitMs, reason, fallback }: ModelRetry): HostEvent {
   const cause = typeof reason === "number" ? `HTTP ${reason}` : "connection failure";
-  return { type: "activity", label, detail: `Attempt ${attempt} in ${waitMs} ms after ${cause}`, status: "running", parentSpanId };
+  return { type: "activity", label, detail: fallback ? `Switching to the configured fallback endpoint after ${cause}` : `Attempt ${attempt} in ${waitMs} ms after ${cause}`, status: "running", parentSpanId };
 }
 export type KernelTool = {
   name: string;

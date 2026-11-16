@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { once } from "node:events";
 import { createHarnessServer } from "./serve-harness";
 import { estimateTokenUsage, NativeRuntime, type KernelMessage, type KernelOptions } from "./kernel/runtime";
-import { compatibleProvider, type ProviderConfig } from "./kernel/provider";
+import { compatibleProvider, TransientModelHttpError, type ProviderConfig } from "./kernel/provider";
 import { isReasoningEffort } from "../src/domain/harness";
 import type { ProviderLimits } from "./kernel/provider-limits";
 import { anthropicProvider } from "./kernel/provider-anthropic";
@@ -36,6 +36,7 @@ import {
 export type NativeConfig = ProviderConfig & {
   localModelBackend?: "ollama" | "llama.cpp";
   modelProtocol?: "chat-completions" | "anthropic-messages" | "responses";
+  fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey">;
   nativeOutputSchema?: boolean;
   delegationModel?: string;
   delegationRoles?: DelegationRoles;
@@ -141,6 +142,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
             "model",
             "baseUrl",
             "modelProtocol",
+            "fallbackProvider",
             "localModelBackend",
             "reasoningEffort",
             "delegationModel",
@@ -298,6 +300,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     apiKey,
     baseUrl,
     modelProtocol,
+    fallbackProvider: parseFallbackProvider(local.fallbackProvider),
     localModelBackend,
     reasoningEffort,
     nativeOutputSchema: local.nativeOutputSchema as boolean | undefined,
@@ -398,6 +401,22 @@ function parseDelegationProvider(value: unknown, model: string | undefined): Nat
   return { modelProtocol, baseUrl, apiKey };
 }
 
+function parseFallbackProvider(value: unknown): NativeConfig["fallbackProvider"] {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Invalid fallbackProvider configuration");
+  const { baseUrl, apiKeyEnv } = value as Record<string, unknown>;
+  if (typeof baseUrl !== "string" || !baseUrl.trim() ||
+      Object.keys(value).some(key => !["baseUrl", "apiKeyEnv"].includes(key)))
+    throw new Error("fallbackProvider requires a baseUrl");
+  if (apiKeyEnv !== undefined && (typeof apiKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)))
+    throw new Error("Invalid fallbackProvider apiKeyEnv");
+  const apiKey = typeof apiKeyEnv === "string" ? process.env[apiKeyEnv] : undefined;
+  if (apiKeyEnv !== undefined && !apiKey?.trim())
+    throw new Error("Configured fallbackProvider credential environment variable is empty");
+  return { baseUrl, apiKey };
+}
+
 export async function createNativeServer(config: NativeConfig) {
   const protectedPaths = [config.storage, config.storage + ".lock", config.configFile || process.env.HARNESS_CONFIG ||
     fileURLToPath(new URL("../.local/harness.config.yml", import.meta.url))];
@@ -407,13 +426,18 @@ export async function createNativeServer(config: NativeConfig) {
     throw new Error("nativeOutputSchema requires chat-completions or responses");
   const modelQueue = new ModelQueue(config.maxConcurrentModelRequests ?? 3);
   const rateWindow = config.modelRequestsPerMinute === undefined ? undefined : new ModelRateWindow(config.modelRequestsPerMinute);
-  const reportedLimits = new Map<string, ProviderLimits & { model: string; route?: "delegation" }>();
+  const reportedLimits = new Map<string, ProviderLimits & { model: string; route?: "delegation" | "fallback" }>();
   const priceFor = (model: string) => config.modelPrices && Object.hasOwn(config.modelPrices, model) ? config.modelPrices[model] : undefined;
   const delegationPriced = priceFor(config.delegationModel ?? config.model) !== undefined;
   const tighter = (first?: number, second?: number) =>
     first === undefined ? second : second === undefined ? first : Math.min(first, second);
   const provider = providers[config.modelProtocol ?? "chat-completions"];
   provider(config); // Validate service configuration before claiming storage ownership.
+  const fallback = config.fallbackProvider;
+  if (fallback) {
+    if (provider !== compatibleProvider) throw new Error("fallbackProvider requires chat-completions");
+    compatibleProvider({ ...config, ...fallback, apiKey: fallback.apiKey, maxRetries: 0 });
+  }
   const secondary = config.delegationProvider;
   if (secondary) {
     if (!config.delegationModel || !isModelProtocol(secondary.modelProtocol))
@@ -476,15 +500,18 @@ export async function createNativeServer(config: NativeConfig) {
         const outputs = new OutputStore(config.storage, options.cwd);
         const textOnly = config.textOnlyModels?.includes(options.model) ?? false;
         const route = options.delegatedFrom ? secondary : undefined;
-        const sender = (model: string, selectedRoute?: typeof secondary) => {
-          const limitKey = JSON.stringify([selectedRoute ? "delegation" : "primary", model]);
+        const sender = (model: string, selectedRoute?: typeof secondary, fallbackRoute?: typeof fallback) => {
+          const alternate = selectedRoute ?? fallbackRoute;
+          const routeName = selectedRoute ? "delegation" : fallbackRoute ? "fallback" : undefined;
+          const limitKey = JSON.stringify([routeName ?? "primary", model]);
           return (selectedRoute ? providers[selectedRoute.modelProtocol] : provider)({
             ...config,
-            ...(selectedRoute && { baseUrl: selectedRoute.baseUrl, apiKey: selectedRoute.apiKey }),
+            ...(alternate && { baseUrl: alternate.baseUrl, apiKey: alternate.apiKey }),
+            ...(fallbackRoute && { maxRetries: 0 }),
             beforeRequest: rateWindow ? signal => rateWindow.admit(signal) : config.beforeRequest,
             observeLimits: limits => {
               reportedLimits.delete(limitKey);
-              reportedLimits.set(limitKey, { model, ...limits, ...(selectedRoute && { route: "delegation" }) });
+              reportedLimits.set(limitKey, { model, ...limits, ...(routeName && { route: routeName }) });
               if (reportedLimits.size > 100) reportedLimits.delete(reportedLimits.keys().next().value!);
             },
             model,
@@ -493,11 +520,21 @@ export async function createNativeServer(config: NativeConfig) {
           });
         };
         const send = sender(options.model, route);
+        const sendFallback = fallback && !options.delegatedFrom ? sender(options.model, undefined, fallback) : undefined;
         const routedModel = route || config.compactionModel !== options.model ? config.compactionModel : undefined;
         const sendCompaction = routedModel ? sender(routedModel) : send;
         const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema) =>
-          modelQueue.run(signal, () => send(messages, tools, signal, onText, onRetry,
-            !route && config.nativeOutputSchema ? outputSchema : undefined));
+          modelQueue.run(signal, async () => {
+            const schema = !route && config.nativeOutputSchema ? outputSchema : undefined;
+            try {
+              return await send(messages, tools, signal, onText, onRetry, schema);
+            } catch (error) {
+              if (!sendFallback || !(error instanceof TransientModelHttpError)) throw error;
+              signal.throwIfAborted();
+              onRetry?.({ attempt: (config.maxRetries ?? 2) + 2, waitMs: 0, reason: error.status, fallback: true });
+              return sendFallback(messages, tools, signal, onText, onRetry, schema);
+            }
+          });
         let runtime: NativeRuntime | undefined;
         const jobs = new TerminalJobs(resolve(config.storage, "jobs", options.runId ?? randomUUID()), options.cwd, config.jobLimits, executeTerminal);
         const mcp = new McpConnections();

@@ -92,6 +92,13 @@ function modelErrorHint(status: number, kind: Awaited<ReturnType<typeof modelErr
   return "request rejected; check the model and its supported parameters";
 }
 
+/** HTTP failure exhausted before a successful response body was opened. */
+export class TransientModelHttpError extends PublicRuntimeError {
+  constructor(readonly status: number) {
+    super(`Model service HTTP ${status}: ${modelErrorHint(status, undefined)}`);
+  }
+}
+
 export async function sendModelRequest(
   url: URL, request: RequestInit, config: ProviderConfig, signal: AbortSignal,
   onRetry?: (retry: ModelRetry) => void,
@@ -137,7 +144,9 @@ export async function sendModelRequest(
     const kind = await modelErrorKind(response);
     signal.throwIfAborted();
     await response.body?.cancel().catch(() => {});
-    if (kind === "quota" || (response.status !== 429 && response.status < 500) || attempt >= retries)
+    if (attempt >= retries && !kind && [429, 500, 502, 503, 504].includes(response.status))
+      throw new TransientModelHttpError(response.status);
+    if (kind || (response.status !== 429 && response.status < 500) || attempt >= retries)
       throw new PublicRuntimeError(`Model service HTTP ${response.status}: ${modelErrorHint(response.status, kind)}`);
     const retryAfter = response.headers.get("retry-after");
     await backoff(attempt, response.status, retryAfter);
