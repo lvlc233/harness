@@ -2666,6 +2666,15 @@
     flex: 1;
     height: 40px;
     padding: 0 8px;
+    font-size: 13px;
+  }
+
+  .approval-enter {
+    display: none;
+  }
+
+  .approval-detail-toggle {
+    font-size: 12px;
   }
 
   .approval-actions .btn-danger {

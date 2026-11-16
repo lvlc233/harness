@@ -136,7 +136,9 @@ function RunSummary({ session }: { session: Session }) {
                 ? '会话空闲'
                 : statusLabel(session.status)}
           </b>
-          <span>{session.lastEvent ?? '等待下一条消息'}</span>
+          <span>
+            {(session.lastEvent ?? '等待下一条消息').replace(/^等待批准(?: · )?/, '') || '等待审批命令'}
+          </span>
         </div>
         <span className="run-summary-time mono">
           {running ? `${String(Math.floor(elapsed / 60)).padStart(2, '0')}:${String(elapsed % 60).padStart(2, '0')}` : relativeTime(session.updatedAt)}

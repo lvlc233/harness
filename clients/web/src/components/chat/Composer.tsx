@@ -155,6 +155,8 @@ export function Composer({
     }
     if (!draft.trim() && attachments.length === 0) return
     sendMessage()
+    const store = useUIStore.getState()
+    store.toasts.slice().forEach((toast) => store.dismissToast(toast.id))
     setMenu(null)
     requestAnimationFrame(() => textareaRef.current?.focus())
   }

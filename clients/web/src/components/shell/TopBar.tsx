@@ -169,7 +169,7 @@ export function TopBar() {
             </button>
             <button
               type="button"
-              className="icon-btn"
+              className="icon-btn inspector-btn"
               data-active={inspectorOpen}
               onClick={toggleInspector}
               aria-label="切换运行面板"
@@ -188,6 +188,18 @@ export function TopBar() {
               setMoreOpen(false)
             }}>
               会话设置
+            </MenuItem>
+            <MenuItem icon={<Share2 size={14} />} onClick={() => {
+              share()
+              setMoreOpen(false)
+            }}>
+              复制会话链接
+            </MenuItem>
+            <MenuItem icon={<PanelRight size={14} />} onClick={() => {
+              toggleInspector()
+              setMoreOpen(false)
+            }}>
+              {inspectorOpen ? '关闭运行面板' : '打开运行面板'}
             </MenuItem>
             <MenuItem icon={<Terminal size={14} />} hint={modKey('`')} onClick={() => {
               setTerminalOpen(!terminalOpen)

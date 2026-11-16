@@ -44,6 +44,7 @@ export function Sidebar() {
   const activeProjectId = useUIStore((state) => state.activeProjectId)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const usage = useUIStore((state) => state.usage)
+  const sidebarOpen = useUIStore((state) => state.sidebarOpen)
   const setActiveProject = useUIStore((state) => state.setActiveProject)
   const setActiveSession = useUIStore((state) => state.setActiveSession)
   const createSession = useUIStore((state) => state.createSession)
@@ -135,7 +136,7 @@ export function Sidebar() {
 
   return (
     <>
-      <aside className="sidebar" aria-label="工作区与会话">
+      <aside className="sidebar" aria-label="工作区与会话" inert={!sidebarOpen}>
         <div className="sidebar-top">
           <div className="menu-anchor">
             <button
