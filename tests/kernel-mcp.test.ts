@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
-import { ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema,
+import { ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSchema, ListResourceTemplatesRequestSchema, ReadResourceRequestSchema,
   ListPromptsRequestSchema, GetPromptRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 
 test("MCP stdio handshake, discovery, approved invocation and cleanup use the real SDK", async () => {
@@ -94,8 +94,18 @@ test("MCP HTTP and legacy SSE expose approved tools with environment bearer auth
     server.setRequestHandler(ListResourcesRequestSchema, async () => ({
       resources: [{ name: "fixture", uri: "fixture://source" }],
     }));
+    server.setRequestHandler(ListResourceTemplatesRequestSchema, async ({ params }) => {
+      if (params?.cursor === "next-template") return {
+        resourceTemplates: [{ name: "item", uriTemplate: "fixture://items/{id}", description: "Find a fixture item", mimeType: "text/plain" }],
+      };
+      assert.equal(params?.cursor, undefined);
+      return {
+        resourceTemplates: [{ name: "group", uriTemplate: "fixture://groups/{group}" }],
+        nextCursor: "next-template",
+      };
+    });
     server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => ({
-      contents: [{ uri: params.uri, text: "resource text" }, { uri: params.uri, blob: "YWJj" }],
+      contents: [{ uri: params.uri, text: params.uri === "fixture://items/example" ? "example fixture item" : "resource text" }, { uri: params.uri, blob: "YWJj" }],
     }));
     server.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts: [{ name: "review" }] }));
     server.setRequestHandler(GetPromptRequestSchema, async ({ params }) => ({
@@ -143,7 +153,7 @@ test("MCP HTTP and legacy SSE expose approved tools with environment bearer auth
     ], process.cwd(), AbortSignal.timeout(10000), status => statuses.push(status.status));
     assert.deepEqual(statuses, ["failed", "ready", "ready"]);
     const tools = client.tools();
-    assert.equal(tools.length, 6);
+    assert.equal(tools.length, 7);
     for (const tool of tools.filter(tool => /_[a-f0-9]{12}$/.test(tool.name))) {
       assert.equal(tool.approval, true);
       assert.equal(await tool.execute({ text: "remote result" }, AbortSignal.timeout(5000)), "remote result");
@@ -157,6 +167,16 @@ test("MCP HTTP and legacy SSE expose approved tools with environment bearer auth
     const resource = await invoke("read_resource", { uri: "fixture://source" });
     assert.equal(resource.contents[0].text, "resource text");
     assert.deepEqual(resource.contents[1], { uri: "fixture://source", omitted: "binary resource" });
+    const templates = await invoke("list_resource_templates", {});
+    assert.deepEqual(templates, {
+      resourceTemplates: [{ name: "group", uriTemplate: "fixture://groups/{group}" }], nextCursor: "next-template",
+    });
+    assert.deepEqual(await invoke("list_resource_templates", { cursor: templates.nextCursor }), {
+      resourceTemplates: [{ name: "item", uriTemplate: "fixture://items/{id}", description: "Find a fixture item", mimeType: "text/plain" }],
+      nextCursor: null,
+    });
+    assert.equal((await invoke("read_resource", { uri: "fixture://items/example" })).contents[0].text, "example fixture item");
+    assert(!tools.some(tool => tool.name === "mcp_legacy_list_resource_templates"));
     assert.deepEqual((await invoke("list_prompts", {})).prompts, [{ name: "review" }]);
     assert.deepEqual((await invoke("get_prompt", { name: "review", arguments: { topic: "Review a fixture" } })).messages,
       [{ role: "user", text: "Review a fixture" }]);
