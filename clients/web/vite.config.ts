@@ -27,7 +27,7 @@ export default defineConfig({
               (path === '/api/harness/runs' && workspaceIds.length === 1 && !!workspaceIds[0].trim()))
           const canWrite = req.method === 'POST' &&
             (path === '/api/harness/projects' ||
-              /^\/api\/harness\/runs(?:\/[a-f\d-]{36}\/(?:respond|cancel|resume))?$/.test(path))
+              /^\/api\/harness\/runs(?:\/[a-f\d-]{36}\/(?:respond|cancel|resume|steer))?$/.test(path))
           if (!canRead && !canWrite) return false
           if (origin) req.headers.origin = 'http://127.0.0.1:4173'
         },

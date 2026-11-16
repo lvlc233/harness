@@ -3,6 +3,7 @@ import type { HarnessRun } from '../../../../../src/domain/harness'
 import type { RequestCard } from '../../../../../src/domain/protocol'
 import { bindHarnessWorkspace, listHarnessWorkspaces, listRecentHarnessRuns, readHarnessRun, startHarnessRun, stopHarnessRun, streamHarnessEvents, type HarnessRunSummary, type HarnessWorkspace } from '../../lib/harness-runtime'
 import { Modal } from '../ui/Modal'
+import { HarnessSteering } from './HarnessSteering'
 import { HarnessRequest } from './HarnessRequest'
 import { HarnessResume } from './HarnessResume'
 import '../../styles/harness-live.css'
@@ -141,7 +142,7 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
             view = { ...view, events: [...view.events, ...added] }
             setRecord(view)
             if (statusTimer === undefined && added.some(({ event }) =>
-              event.type === 'request' || event.type === 'run' || (status === 'queued' && event.type === 'activity'))) {
+              event.type === 'request' || event.type === 'run' || (event.type === 'activity' && (status === 'queued' || event.label.startsWith('补充指令'))))) {
               statusTimer = window.setTimeout(() => {
                 statusTimer = undefined
                 void refresh().catch(() => {})
@@ -332,6 +333,7 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
             {stopping !== record.id && pending.map((request) => (
               <HarnessRequest key={record.id + ':' + request.id} runId={record.id} request={request} />
             ))}
+            <HarnessSteering key={record.id} run={record} stopping={stopping === record.id} />
             {text && <pre>{text}</pre>}
             <details>
               <summary>服务事件（{record.events.length}）</summary>

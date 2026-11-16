@@ -74,6 +74,14 @@ export async function streamHarnessEvents(id: string, after: number, signal: Abo
   }
 }
 
+export function steerHarnessRun(id: string, prompt: string) {
+  return request<NonNullable<HarnessRun['steering']>[number]>('/runs/' + id + '/steer', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt }),
+  })
+}
+
 export function stopHarnessRun(id: string) {
   if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
   return request<Record<string, never>>('/runs/' + id + '/cancel', { method: 'POST' })
