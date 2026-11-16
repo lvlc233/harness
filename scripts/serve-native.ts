@@ -22,6 +22,7 @@ import { webTools } from "./kernel/web";
 import { jobTools } from "./kernel/jobs";
 import { TerminalJobs, type JobLimits } from "../runtime/terminal-jobs";
 import { runTerminal } from "../runtime/terminal.mjs";
+import type { DelegationRoles } from "./runtime-contract";
 import { randomUUID } from "node:crypto";
 import { compileToolSchema } from "./kernel/tool-schema";
 import { parseDocument } from "yaml";
@@ -37,6 +38,7 @@ export type NativeConfig = ProviderConfig & {
   modelProtocol?: "chat-completions" | "anthropic-messages" | "responses";
   nativeOutputSchema?: boolean;
   delegationModel?: string;
+  delegationRoles?: DelegationRoles;
   delegationProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & {
     modelProtocol: ModelProtocol;
   };
@@ -142,6 +144,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
             "localModelBackend",
             "reasoningEffort",
             "delegationModel",
+            "delegationRoles",
             "delegationProvider",
             "compactionModel",
             "modelAliases",
@@ -308,6 +311,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     resourceRoots: paths("resourceRoots", []),
     model,
     delegationModel: resolveModel(delegationModel),
+    delegationRoles: parseDelegationRoles(local.delegationRoles, resolveModel),
     delegationProvider: parseDelegationProvider(local.delegationProvider, resolveModel(delegationModel)),
     compactionModel: resolveModel(compactionModel),
     modelAliases,
@@ -356,6 +360,22 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
   };
 }
 const providers = { "chat-completions": compatibleProvider, "anthropic-messages": anthropicProvider, responses: responsesProvider };
+function parseDelegationRoles(value: unknown, resolveModel: (model: string) => string | undefined): DelegationRoles | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 16)
+    throw new Error("delegationRoles must map up to 16 names to read-only agent roles");
+  return Object.fromEntries(Object.entries(value).map(([name, role]) => {
+    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !role || typeof role !== "object" || Array.isArray(role) ||
+        Object.keys(role).some(key => !["description", "instructions", "model"].includes(key)))
+      throw new Error("Invalid delegation role");
+    const { description, instructions, model } = role;
+    if (typeof description !== "string" || !description.trim() || description.length > 250 ||
+        typeof instructions !== "string" || !instructions.trim() || instructions.length > 8000 ||
+        typeof model !== "string" || !model || model.length > 256 || /[\s\x00-\x1f\x7f]/.test(model))
+      throw new Error("Delegation roles require a description, instructions, and model");
+    return [name, { description, instructions, model: resolveModel(model)! }];
+  }));
+}
 type ModelProtocol = keyof typeof providers;
 
 function isModelProtocol(value: unknown): value is ModelProtocol {
@@ -421,6 +441,7 @@ export async function createNativeServer(config: NativeConfig) {
         provider: config.modelProtocol ?? "chat-completions",
         model: config.model,
         delegationModel: config.delegationModel,
+        delegationRoles: config.delegationRoles,
         delegationProvider: secondary?.modelProtocol,
         selectModel: (value, resolveAlias) => {
           if (typeof value !== "string" || !value.length || value.length > 256 || /[\s\x00-\x1f\x7f]/.test(value))
@@ -505,11 +526,14 @@ export async function createNativeServer(config: NativeConfig) {
             const catalog = await SkillCatalog.discover(
               config.skillRoots ?? [],
             );
-            const system = await instructions(
-              options.cwd,
-              config.instructionFiles,
-              options.model,
-            );
+            const role = options.delegationRole;
+            const roleInstructions = role && config.delegationRoles?.[role]?.instructions;
+            const loadSystem = async () => {
+              const base = await instructions(options.cwd, config.instructionFiles, options.model);
+              return roleInstructions ? base + "\n\nConfigured read-only agent role " + role + ":\n" + roleInstructions : base;
+            };
+            const system = await loadSystem();
+            const costLimited = config.maxCostUsd !== undefined || options.goalBudget?.maxCostUsd !== undefined;
             combined.throwIfAborted();
             try {
               await jobs.initialize();
@@ -526,13 +550,15 @@ export async function createNativeServer(config: NativeConfig) {
                 textOnly,
                 compactOnly: options.compactOnly,
                 allowQuestions: !options.delegatedFrom,
-                delegate: delegationPriced || (config.maxCostUsd === undefined && options.goalBudget?.maxCostUsd === undefined)
-                  ? options.delegate : undefined,
+                delegate: delegationPriced || !costLimited ? options.delegate : undefined,
+                delegationRoles: Object.fromEntries(Object.entries(config.delegationRoles ?? {})
+                  .filter(([, role]) => !costLimited || priceFor(role.model))
+                  .map(([name, role]) => [name, role.description])),
                 checkpoint,
                 system,
                 mode: options.executionPolicy?.mode ?? config.mode,
                 captureModelInput: config.captureModelInput,
-                refreshSystem: () => instructions(options.cwd, config.instructionFiles, options.model),
+                refreshSystem: loadSystem,
                 history: options.history,
                 maxContextChars: config.maxContextChars,
                 compactKeepTurns: config.compactKeepTurns,

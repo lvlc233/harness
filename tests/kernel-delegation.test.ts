@@ -146,10 +146,12 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
   await mkdir(".local/tmp", { recursive: true });
   const cwd = await mkdtemp(resolve(".local/tmp/provider-routing-"));
   const traffic: { path?: string; model: string; key?: string }[] = [];
+  const requests: Record<string, unknown>[] = [];
   const provider = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
     const input = JSON.parse(body);
+    requests.push(input);
     const child = req.url === "/child/messages";
     traffic.push({ path: req.url, model: input.model, key: child ? String(req.headers["x-api-key"]) : req.headers.authorization });
     if (child) {
@@ -169,7 +171,7 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     res.end(JSON.stringify({ choices: [{ finish_reason: result.role === "tool" ? "stop" : "tool_calls",
       message: result.role === "tool" ? { role: "assistant", content: String(result.content) } :
         { role: "assistant", tool_calls: [{ id: "delegate-1", type: "function",
-          function: { name: "delegate_readonly", arguments: '{"prompt":"Report a finding"}' } }] } }] }));
+          function: { name: "delegate_readonly", arguments: '{"prompt":"Report a finding","role":"reviewer"}' } }] } }] }));
   });
   let service: Awaited<ReturnType<typeof createNativeServer>> | undefined;
   try {
@@ -177,7 +179,11 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     await once(provider, "listening");
     const endpoint = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
     service = await createNativeServer({
-      cwd, storage: resolve(cwd, "state"), port: 0, model: "builder", delegationModel: "reviewer",
+      cwd, storage: resolve(cwd, "state"), port: 0, model: "builder", delegationModel: "default-reviewer",
+      delegationRoles: {
+        reviewer: { description: "Review implementation", instructions: "Inspect invariants before reporting", model: "reviewer" },
+        explorer: { description: "Locate code", instructions: "Find entry points", model: "explorer" },
+      },
       modelProtocol: "chat-completions", baseUrl: endpoint + "/primary", apiKey: "fixture-primary",
       delegationProvider: { modelProtocol: "anthropic-messages", baseUrl: endpoint + "/child", apiKey: "fixture-secondary" },
       maxSteps: 4, maxTokens: 512, timeoutMs: 2000,
@@ -196,6 +202,10 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     assert.match(parent.transcript?.at(-1)?.content ?? "", /secondary finding/);
     assert.equal(parent.metadata?.provider, "chat-completions");
     assert.equal(child?.metadata?.provider, "anthropic-messages");
+    assert.equal(child?.delegationRole, "reviewer");
+    assert.match(JSON.stringify(requests[0].tools), /"enum":\["reviewer","explorer"\]/);
+    assert.match(JSON.stringify(requests[1].system), /Inspect invariants before reporting/);
+    assert.doesNotMatch(JSON.stringify(requests[0].messages), /Inspect invariants before reporting/);
     assert(!JSON.stringify([parent.metadata, child.metadata]).includes("fixture-"));
     assert.deepEqual(traffic, [
       { path: "/primary/chat/completions", model: "builder", key: "Bearer fixture-primary" },

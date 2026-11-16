@@ -4,7 +4,8 @@ import type { ProviderLimits } from "./kernel/provider-limits";
 /** Only controlled diagnostics may cross into persistent/UI errors. */
 export class PublicRuntimeError extends Error {}
 export type DelegationBudget = { maxTokens?: number; maxCostUsd?: number };
-export type Delegate = (prompt: string, signal: AbortSignal, budget: DelegationBudget) =>
+export type DelegationRoles = Record<string, { description: string; instructions: string; model: string }>;
+export type Delegate = (prompt: string, signal: AbortSignal, budget: DelegationBudget, role?: string) =>
   Promise<{ id: string; status: string; text: string; tokens: number | null; usd: number | null }>;
 export type RuntimeOptions = {
   cwd: string;
@@ -36,6 +37,8 @@ export type RuntimeOptions = {
   supportsGoalCostBudget?: boolean;
   goalBudget?: { maxTokens?: number; maxCostUsd?: number };
   delegatedFrom?: string;
+  delegationRole?: string;
+  delegationRoles?: DelegationRoles;
   delegate?: Delegate;
   supportsDelegation?: boolean;
   delegationModel?: string;

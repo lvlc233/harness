@@ -34,6 +34,7 @@ export type HarnessRun = {
   reasoningEffort?: ReasoningEffort;
   outputSchema?: Record<string, unknown>;
   delegatedFrom?: string;
+  delegationRole?: string;
   delegationBudget?: { maxTokens?: number; maxCostUsd?: number };
   goal?: { id: string; round: number; revision: number; automatic?: true; maxTokens?: number; maxCostUsd?: number };
   compactOnly?: true;

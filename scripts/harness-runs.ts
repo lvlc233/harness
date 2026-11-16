@@ -217,6 +217,7 @@ export class HarnessRuns {
     run.importedFrom = source.id;
     delete run.goal;
     delete run.delegatedFrom;
+    delete run.delegationRole;
     delete run.delegationBudget;
     delete run.forkMessageIndex;
     run.id = randomUUID();
@@ -258,7 +259,7 @@ export class HarnessRuns {
       HarnessRun,
       "workspaceId" | "boxId" | "prompt" | "cwd" | "permission"
     > &
-      Pick<HarnessRun, "transcript" | "resumedFrom" | "forkMessageIndex" | "mode" | "compactOnly" | "goal" | "delegatedFrom" | "delegationBudget" | "outputSchema" | "reasoningEffort"> &
+      Pick<HarnessRun, "transcript" | "resumedFrom" | "forkMessageIndex" | "mode" | "compactOnly" | "goal" | "delegatedFrom" | "delegationRole" | "delegationBudget" | "outputSchema" | "reasoningEffort"> &
       { model?: string },
     signal?: AbortSignal,
   ) {
@@ -306,7 +307,7 @@ export class HarnessRuns {
       schemaVersion: 1,
       metadata,
       id: randomUUID(),
-      model: input.delegatedFrom ? this.options.delegationModel ?? this.options.model : selectedModel ?? this.options.model,
+      model: selectedModel ?? (input.delegatedFrom ? this.options.delegationModel : undefined) ?? this.options.model,
       status: "queued",
       createdAt: now,
       updatedAt: now,
@@ -332,7 +333,7 @@ export class HarnessRuns {
     return this.list(parent.workspaceId).filter(run => run.delegatedFrom === id);
   }
 
-  private async delegate(parent: HarnessRun, prompt: string, signal: AbortSignal, budget: DelegationBudget) {
+  private async delegate(parent: HarnessRun, prompt: string, signal: AbortSignal, budget: DelegationBudget, role?: string) {
     const live = this.live.get(parent.id);
     if (parent.delegatedFrom || !live || !activeRun(parent.status))
       throw new Error("Delegation is unavailable for this run");
@@ -340,9 +341,13 @@ export class HarnessRuns {
     signal.throwIfAborted();
     if ([...this.runs.values()].filter(run => run.delegatedFrom === parent.id).length >= 4)
       throw new Error("Run delegation limit reached");
+    const roles = this.options.delegationRoles;
+    const selectedRole = role !== undefined && roles && Object.hasOwn(roles, role) ? roles[role] : undefined;
+    if (role !== undefined && !selectedRole) throw new Error("Unknown read-only agent role");
     const child = await this.create({
       workspaceId: parent.workspaceId, boxId: randomUUID(), cwd: parent.cwd, permission: "ask",
       mode: "plan", prompt, delegatedFrom: parent.id, delegationBudget: budget,
+      delegationRole: role, model: selectedRole?.model,
     }, signal);
     try {
       if (activeRun(this.get(child.id).status)) await new Promise<void>((resolve, reject) => {
@@ -585,8 +590,9 @@ export class HarnessRuns {
             outputSchema: run.outputSchema,
             reasoningEffort: run.reasoningEffort,
             delegatedFrom: run.delegatedFrom,
+            delegationRole: run.delegationRole,
             delegate: this.options.supportsDelegation && !run.delegatedFrom && !run.compactOnly
-              ? (prompt, signal, budget) => this.delegate(run, prompt, signal, budget) : undefined,
+              ? (prompt, signal, budget, role) => this.delegate(run, prompt, signal, budget, role) : undefined,
             goalBudget: run.delegationBudget ?? (run.goal ? { maxTokens: run.goal.maxTokens, maxCostUsd: run.goal.maxCostUsd } : undefined),
             env: this.options.env,
           },

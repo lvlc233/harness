@@ -53,6 +53,7 @@ export type KernelOptions = {
   allowQuestions?: boolean;
   textOnly?: boolean;
   delegate?: Delegate;
+  delegationRoles?: Record<string, string>;
   maxSteps: number;
   tools: KernelTool[];
   system?: string;
@@ -356,11 +357,16 @@ export class NativeRuntime {
     const failedActions = new Set<string>();
     if (!this.options.textOnly && this.options.delegate) {
       const delegate = this.options.delegate;
+      const roles = Object.entries(this.options.delegationRoles ?? {});
       const tool: KernelTool = {
         name: "delegate_readonly",
         description: "Ask a separate read-only agent to inspect the same project. Supply a self-contained question. Returns its run ID and answer.",
         parameters: {
-          type: "object", properties: { prompt: { type: "string", minLength: 1, maxLength: 8000 } },
+          type: "object", properties: {
+            prompt: { type: "string", minLength: 1, maxLength: 8000 },
+            ...(roles.length ? { role: { type: "string", enum: roles.map(([name]) => name),
+              description: roles.map(([name, description]) => name + ": " + description).join("\n") } } : {}),
+          },
           required: ["prompt"], additionalProperties: false,
         },
         approval: false,
@@ -372,7 +378,7 @@ export class NativeRuntime {
             child = await delegate(String(input.prompt), childSignal, {
               maxTokens: maxTokens === undefined ? undefined : maxTokens - usedTokens,
               maxCostUsd: maxCostUsd === undefined ? undefined : maxCostUsd - spentUsd,
-            });
+            }, typeof input.role === "string" ? input.role : undefined);
           } catch (error) {
             if (maxTokens !== undefined || maxCostUsd !== undefined)
               delegationBudgetStop = "Run budget cannot be verified after delegation";
