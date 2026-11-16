@@ -1,11 +1,81 @@
 import { spawn, execFile } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
+import { randomUUID } from "node:crypto";
+import { isAbsolute, parse, relative, resolve, sep } from "node:path";
+import { realpath } from "node:fs/promises";
+import { promisify } from "node:util";
 
-/** Host execution, not an OS sandbox. The calling tool must obtain explicit approval. */
-export function runTerminal(command, { cwd, signal, timeout = 60000, onOutput }) {
+const exec = promisify(execFile);
+
+/** The calling tool must obtain explicit approval regardless of backend. */
+export async function runTerminal(command, { cwd, signal, timeout = 60000, onOutput, sandboxImage, protectedPaths = [] }) {
   signal?.throwIfAborted();
   if (typeof command !== "string" || !command.trim() || command.length > 12000)
     throw new Error("Invalid command");
+  const options = { cwd, signal, timeout, onOutput };
+  if (sandboxImage !== undefined) return runDocker(command, sandboxImage, options, protectedPaths);
+  return captureTerminal(
+    process.platform === "win32" ? process.env.ComSpec || "C:/Windows/System32/cmd.exe" : "/bin/bash",
+    process.platform === "win32" ? ["/d", "/s", "/c", `"${command}"`] : ["--noprofile", "--norc", "-c", command],
+    options,
+  );
+}
+
+async function runDocker(command, image, options, protectedPaths) {
+  if (typeof image !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,254}$/.test(image))
+    throw new Error("Invalid terminal sandbox image");
+  const workspace = await realpath(options.cwd);
+  if (workspace === parse(workspace).root || /[,\r\n"]/.test(workspace) ||
+      (process.platform === "win32" && !/^[a-z]:[\\/]/i.test(workspace)))
+    throw new Error("Workspace path cannot be mounted by the terminal sandbox");
+  const contains = (root, target) => {
+    const path = relative(root, target);
+    return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep);
+  };
+  for (const path of protectedPaths) {
+    const target = await realpath(path).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return resolve(path);
+    });
+    if (contains(workspace, target) || contains(target, workspace))
+      throw new Error("Terminal sandbox requires a workspace separate from Harness storage and configuration");
+  }
+  options.signal?.throwIfAborted();
+  const host = process.platform === "win32" ? "npipe:////./pipe/dockerDesktopLinuxEngine" :
+    process.platform === "linux" ? "unix:///var/run/docker.sock" : undefined;
+  if (!host) throw new Error("Terminal sandbox requires local Docker on Windows or Linux");
+  const docker = ["--host", host];
+  const name = "harness-terminal-" + randomUUID();
+  const remove = async () => {
+    try {
+      await exec("docker", [...docker, "rm", "--force", "--volumes", name],
+        { env: terminalEnvironment(), timeout: 15000, windowsHide: true });
+    } catch (error) {
+      if (!String(error.stderr).includes("No such container"))
+        throw new Error("Could not remove the terminal sandbox container: " + name, { cause: error });
+    }
+  };
+  try {
+    await exec("docker", [...docker, "create", "--name", name, "--pull", "never", "--platform", "linux",
+        "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--no-healthcheck", "--mount",
+        `type=bind,source=${workspace},target=/workspace,bind-recursive=disabled`, "--workdir", "/workspace",
+        "--entrypoint", "/bin/sh", image, "-c", command],
+      { env: terminalEnvironment(), timeout: 15000, windowsHide: true });
+  } catch (error) {
+    // A timed-out create may have created a container, but it was never started.
+    if (error.killed) await remove();
+    throw new Error("Could not create terminal sandbox. Check the local Linux Docker engine and installed image.", { cause: error });
+  }
+  try {
+    options.signal?.throwIfAborted();
+    return await captureTerminal("docker", [...docker, "start", "--attach", name], options, remove);
+  } finally {
+    await remove();
+  }
+}
+
+function terminalEnvironment() {
   const inherited = new Set([
     "PATH",
     "PATHEXT",
@@ -33,24 +103,23 @@ export function runTerminal(command, { cwd, signal, timeout = 60000, onOutput })
     "NUMBER_OF_PROCESSORS",
     "PROCESSOR_ARCHITECTURE",
   ]);
-  const env = Object.fromEntries(
+  return Object.fromEntries(
     Object.entries(process.env).filter(([key]) =>
       inherited.has(key.toUpperCase()),
     ),
   );
+}
+
+function captureTerminal(executable, args, { cwd, signal, timeout, onOutput }, stopContainer) {
   return new Promise((resolve, reject) => {
     const child = spawn(
-      process.platform === "win32"
-        ? process.env.ComSpec || "C:/Windows/System32/cmd.exe"
-        : "/bin/bash",
-      process.platform === "win32"
-        ? ["/d", "/s", "/c", `"${command}"`]
-        : ["--noprofile", "--norc", "-c", command],
+      executable,
+      args,
       {
         cwd,
-        env,
+        env: terminalEnvironment(),
         windowsHide: true,
-        windowsVerbatimArguments: process.platform === "win32",
+        windowsVerbatimArguments: !stopContainer && process.platform === "win32",
         stdio: ["ignore", "pipe", "pipe"],
         detached: process.platform !== "win32",
       },
@@ -65,6 +134,10 @@ export function runTerminal(command, { cwd, signal, timeout = 60000, onOutput })
       stopReason = reason;
       stopped = true;
       if (!child.pid) return;
+      if (stopContainer) {
+        treeCleanup = stopContainer().catch((error) => error).finally(() => child.kill());
+        return;
+      }
       if (process.platform === "win32") {
         if (child.exitCode !== null) return;
         treeCleanup = new Promise((done) => {

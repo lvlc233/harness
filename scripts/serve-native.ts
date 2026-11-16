@@ -21,6 +21,7 @@ import { planTools } from "./kernel/plan";
 import { webTools } from "./kernel/web";
 import { jobTools } from "./kernel/jobs";
 import { TerminalJobs, type JobLimits } from "../runtime/terminal-jobs";
+import { runTerminal } from "../runtime/terminal.mjs";
 import { randomUUID } from "node:crypto";
 import { compileToolSchema } from "./kernel/tool-schema";
 import { parseDocument } from "yaml";
@@ -64,6 +65,7 @@ export type NativeConfig = ProviderConfig & {
   mode?: "execute" | "plan";
   configFile?: string;
   jobLimits?: JobLimits;
+  terminalSandboxImage?: string;
   skillRoots?: string[];
   resourceRoots?: string[];
   instructionFiles?: string[];
@@ -157,6 +159,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
             "toolTimeoutMs",
             "mode",
             "jobLimits",
+            "terminalSandboxImage",
           ].includes(key),
       )
     )
@@ -264,6 +267,10 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
   }
   const mcpServers = local.mcpServers ?? [];
   if (local.jobLimits !== undefined) new TerminalJobs("", "", local.jobLimits as JobLimits);
+  const terminalSandboxImage = process.env.HARNESS_TERMINAL_SANDBOX_IMAGE ?? local.terminalSandboxImage;
+  if (terminalSandboxImage !== undefined && (typeof terminalSandboxImage !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,254}$/.test(terminalSandboxImage)))
+    throw new Error("Invalid terminalSandboxImage");
   const mode = process.env.HARNESS_MODE ?? local.mode ?? "execute";
   if (mode !== "execute" && mode !== "plan") throw new Error("Invalid Harness mode");
   validateMcpServers(mcpServers);
@@ -280,6 +287,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
   return {
     cwd,
     jobLimits: local.jobLimits as JobLimits | undefined,
+    terminalSandboxImage,
     configFile,
     mode,
     captureModelInput: process.env.HARNESS_CAPTURE_MODEL_INPUT === "1",
@@ -371,6 +379,10 @@ function parseDelegationProvider(value: unknown, model: string | undefined): Nat
 }
 
 export async function createNativeServer(config: NativeConfig) {
+  const protectedPaths = [config.storage, config.storage + ".lock", config.configFile || process.env.HARNESS_CONFIG ||
+    fileURLToPath(new URL("../.local/harness.config.yml", import.meta.url))];
+  const executeTerminal: typeof runTerminal = (command, options) =>
+    runTerminal(command, { ...options, sandboxImage: config.terminalSandboxImage, protectedPaths });
   if (config.nativeOutputSchema && config.modelProtocol === "anthropic-messages")
     throw new Error("nativeOutputSchema requires chat-completions or responses");
   const modelQueue = new ModelQueue(config.maxConcurrentModelRequests ?? 3);
@@ -466,7 +478,7 @@ export async function createNativeServer(config: NativeConfig) {
           modelQueue.run(signal, () => send(messages, tools, signal, onText, onRetry,
             !route && config.nativeOutputSchema ? outputSchema : undefined));
         let runtime: NativeRuntime | undefined;
-        const jobs = new TerminalJobs(resolve(config.storage, "jobs", options.runId ?? randomUUID()), options.cwd, config.jobLimits);
+        const jobs = new TerminalJobs(resolve(config.storage, "jobs", options.runId ?? randomUUID()), options.cwd, config.jobLimits, executeTerminal);
         const mcp = new McpConnections();
         const controller = new AbortController();
         const queuedSteering: { text: string; id?: string }[] = [];
@@ -561,17 +573,8 @@ export async function createNativeServer(config: NativeConfig) {
                   ...webTools(),
                   ...jobTools(jobs),
                   ...planTools(options.history),
-                  ...workspaceTools(options.cwd, options.permission ?? "ask", [
-                    config.storage,
-                    config.storage + ".lock",
-                    config.configFile || process.env.HARNESS_CONFIG ||
-                      fileURLToPath(
-                        new URL(
-                          "../.local/harness.config.yml",
-                          import.meta.url,
-                        ),
-                      ),
-                  ], options.runId ? new FileCheckpoints(config.storage, options.runId, options.cwd) : undefined),
+                  ...workspaceTools(options.cwd, options.permission ?? "ask", protectedPaths,
+                    options.runId ? new FileCheckpoints(config.storage, options.runId, options.cwd) : undefined, executeTerminal),
                   ...catalog.tools(),
                   ...resourceTools(config.resourceRoots ?? []),
                   ...mcp.tools(),
@@ -625,7 +628,9 @@ export async function serveNative(selection: ConfigSelection = {}): Promise<numb
     console.log(
       `Native Harness: http://127.0.0.1:${address.port}/\nProject: ${config.cwd}\nModel: ${config.model}`,
     );
-    console.error("No OS sandbox (无沙箱). Approved terminal commands run with the host user's permissions.");
+    console.error(config.terminalSandboxImage
+      ? "Approved terminal commands use a Docker sandbox; native file tools and MCP remain outside the container."
+      : "No OS sandbox (无沙箱). Approved terminal commands run with the host user's permissions.");
     let closing = false;
     const stop = () => {
       if (closing) return;

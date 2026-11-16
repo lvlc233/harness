@@ -26,7 +26,9 @@ toolPolicy 可在本机 YAML 中按完整工具名配置 ask 或 deny。deny 返
 
 每轮向兼容 Chat Completions 服务提交原始消息与工具 schema。SSE 文本即时发布，工具参数按索引组装；流未完整结束或达到模型输出上限时不能视为成功。工具结果必须返回模型，模型结束后运行管理才在清理完成后发布最终 done。
 
-工具参数由 Ajv 校验，失败不进入审批或执行。read/list/search 限项目目录；write/edit 以真实路径检查边界，覆盖已有文件必须匹配 expected 内容；edit 要求唯一锚点。ask 档文件修改需要单次审批，workspace/full 档允许项目内文件修改。terminal 始终单次审批，以宿主用户身份执行，清除凭据环境变量并限制时间和输出；不是 OS 沙箱。路径检查不能替代操作系统沙箱对恶意并发文件系统变更的隔离。
+工具参数由 Ajv 校验，失败不进入审批或执行。read/list/search 限项目目录；write/edit 以真实路径检查边界，覆盖已有文件必须匹配 expected 内容；edit 要求唯一锚点。ask 档文件修改需要单次审批，workspace/full 档允许项目内文件修改。terminal 始终单次审批，限制时间和输出；默认以宿主用户身份执行，过滤继承的环境变量。路径检查不能替代操作系统沙箱对恶意并发文件系统变更的隔离。
+
+在 YAML 设置 `terminalSandboxImage: alpine:3.20`，或设置环境变量 `HARNESS_TERMINAL_SANDBOX_IMAGE`，可让前台 terminal 和后台 terminal job 一律使用 Docker。要求 Windows Docker Desktop 的本机 Linux 引擎或 Linux 的本机 Docker socket，以及已安装、带 `/bin/sh` 的可信 Linux 镜像。启动服务不拉取镜像。项目目录映射为可写的 `/workspace`，容器根文件系统只读，临时文件写入 `/tmp`，禁用网络，宿主环境变量不传入容器。项目目录须与 Harness 运行存储及配置分开；该目录里已有的其他文件仍可被容器读取。取消或超时会强制移除容器，Docker 不可用时工具报错。此设置只覆盖终端执行，原生文件工具和 MCP 仍在容器之外。
 
 非法工具调用以 JSON `error` 返回模型，包含 `code` 和 `message`。未知工具与非法参数附带当前 `availableTools` 名称，分别使用 `unknown_tool`、`invalid_arguments`；审批拒绝使用 `permission_denied`。错误作为原调用的工具结果落盘，继续模型循环；不会因未知名称或参数错误进入审批或执行。工具执行错误和审批内部失败分别标为 `tool_execution_failed`、`approval_failed`。
 
@@ -132,7 +134,7 @@ mcpServers 支持 stdio、Streamable HTTP 和旧版 SSE。stdio 配置绝对 com
 
 ask_user 是内核内置工具：生成真实 input request，等待用户逐字段回答，回答交回模型作为工具结果。缺失回答与迟到响应不能伪造为用户确认。
 
-同一存储目录由 proper-lockfile 单实例持有。项目文件写操作通过进程内路径锁串行检查 expected 版本；不把这一机制表述为针对外部进程的文件系统事务。内核存储、锁和本机配置被文件工具隔离，terminal/MCP 的显式授权仍属于宿主权限执行。
+同一存储目录由 proper-lockfile 单实例持有。项目文件写操作通过进程内路径锁串行检查 expected 版本；不把这一机制表述为针对外部进程的文件系统事务。内核存储、锁和本机配置被文件工具隔离。MCP 始终在终端容器之外，未配置 Docker 时 terminal 也以宿主权限执行。
 
 运行调度通过 HARNESS_CONCURRENCY、HARNESS_QUEUE_LIMIT、HARNESS_RUN_TIMEOUT_MS 配置并发、排队容量和时限。文件修改细节见 [files.md](files.md)，运行中补充指令见 [steering.md](steering.md)。
 

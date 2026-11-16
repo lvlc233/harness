@@ -13,6 +13,7 @@ export function configDiagnostics(config: NativeConfig) {
     configFile: config.configFile,
     baseUrl: endpoint.toString(), model: config.model, credentialsConfigured: !!config.apiKey,
     localModelBackend: config.localModelBackend ?? null,
+    terminalSandboxImage: config.terminalSandboxImage ?? null,
     delegationModel: config.delegationModel ?? config.model,
     compactionModel: config.compactionModel ?? config.model,
     modelAliases: config.modelAliases ?? {},

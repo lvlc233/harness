@@ -33,7 +33,7 @@ export class TerminalJobs {
   private live = new Map<string, { controller: AbortController; task: Promise<void> }>();
   private closing = false;
   private storageFailure: unknown;
-  constructor(private directory: string, private cwd: string, private limits: JobLimits = {}) {
+  constructor(private directory: string, private cwd: string, private limits: JobLimits = {}, private execute: typeof runTerminal = runTerminal) {
     if (!limits || typeof limits !== "object" || Array.isArray(limits) || Object.keys(limits).some(key => !["maxConcurrent", "maxJobs", "timeoutMs"].includes(key)))
       throw new Error("Invalid job limits");
     for (const [value, min, max] of [[limits.maxConcurrent ?? 4, 1, 32], [limits.maxJobs ?? 200, 1, 1000], [limits.timeoutMs ?? 300000, 1000, 300000]])
@@ -75,7 +75,7 @@ export class TerminalJobs {
         await intent;
         const finished = structuredClone(job);
         try {
-        const result = await runTerminal(command, { cwd: this.cwd, signal: controller.signal, timeout: this.limits.timeoutMs ?? 300000,
+        const result = await this.execute(command, { cwd: this.cwd, signal: controller.signal, timeout: this.limits.timeoutMs ?? 300000,
           onOutput: text => { job.output += text; } });
         finished.output = result.output; finished.exitCode = result.exitCode;
         finished.status = result.exitCode === 0 ? "completed" : "failed";

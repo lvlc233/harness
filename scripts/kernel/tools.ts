@@ -28,6 +28,7 @@ export function workspaceTools(
   permission: "ask" | "workspace" | "full",
   protectedPaths: string[] = [],
   checkpoints?: FileCheckpoints,
+  executeTerminal: typeof runTerminal = runTerminal,
 ): KernelTool[] {
   const projects = new HarnessProjects("", cwd);
   const observations = new Map<string, string>();
@@ -374,7 +375,7 @@ export function workspaceTools(
           Number(timeout) > 300000
         )
           throw new Error("Invalid terminal timeout");
-        const result = await runTerminal(text(input, "command"), {
+        const result = await executeTerminal(text(input, "command"), {
           cwd,
           signal,
           timeout: Number(timeout),

@@ -15,3 +15,14 @@ test("terminal output limit reports the cause and retained character count", asy
     },
   );
 });
+
+test("terminal sandbox refuses to mount a workspace containing Harness storage", async () => {
+  await assert.rejects(
+    runTerminal("echo should-not-run", {
+      cwd: process.cwd(),
+      sandboxImage: "fixture",
+      protectedPaths: [process.cwd()],
+    }),
+    /requires a workspace separate from Harness storage and configuration/,
+  );
+});
