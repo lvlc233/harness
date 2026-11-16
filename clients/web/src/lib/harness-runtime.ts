@@ -31,3 +31,14 @@ export function readHarnessRun(id: string, signal?: AbortSignal) {
   if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
   return request<HarnessRun>('/runs/' + id, { signal })
 }
+
+export type HarnessResponse = { decision: 'allow-once' | 'deny' } | { answers: Record<string, string> }
+
+export function respondToHarnessRequest(id: string, requestId: string, response: HarnessResponse) {
+  if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
+  return request<Record<string, never>>('/runs/' + id + '/respond', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ requestId, response }),
+  })
+}

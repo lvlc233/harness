@@ -23,8 +23,9 @@ export default defineConfig({
           const path = req.url?.split('?')[0] ?? ''
           const canRead = req.method === 'GET' &&
             /^\/api\/harness\/(?:project|runs\/[a-f\d-]{36})$/.test(path)
-          const canStart = req.method === 'POST' && path === '/api/harness/runs'
-          if (!canRead && !canStart) return false
+          const canWrite = req.method === 'POST' &&
+            /^\/api\/harness\/runs(?:\/[a-f\d-]{36}\/respond)?$/.test(path)
+          if (!canRead && !canWrite) return false
           if (origin) req.headers.origin = 'http://127.0.0.1:4173'
         },
       },

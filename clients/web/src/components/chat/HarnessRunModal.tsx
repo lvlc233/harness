@@ -1,7 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { HarnessRun } from '../../../../../src/domain/harness'
+import type { RequestCard } from '../../../../../src/domain/protocol'
 import { readHarnessRun, startHarnessRun } from '../../lib/harness-runtime'
 import { Modal } from '../ui/Modal'
+import { HarnessRequest } from './HarnessRequest'
 import '../../styles/harness-live.css'
 
 const statusLabels: Record<HarnessRun['status'], string> = {
@@ -80,6 +82,13 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
   }
 
   const text = record?.events.flatMap(({ event }) => (event.type === 'text' ? [event.text] : [])).join('')
+  const requests = new Map<string, RequestCard>()
+  if (record?.status === 'waiting') {
+    for (const { event } of record.events) {
+      if (event.type === 'request') requests.set(event.request.id, event.request)
+    }
+  }
+  const pending = [...requests.values()].filter((request) => request.status === 'pending')
 
   return (
     <Modal open={open} onClose={onClose} title="本地 Harness 运行" width={640}>
@@ -109,9 +118,9 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
           <section aria-label="运行记录" className="harness-live-result">
             <strong role="status">{statusLabels[record.status]}</strong>
             <span>{record.workspaceId} · {record.model}</span>
-            {record.status === 'waiting' && (
-              <p>可用 CLI 的 respond 命令处理待响应请求。展开服务事件查看请求 ID。</p>
-            )}
+            {pending.map((request) => (
+              <HarnessRequest key={record.id + ':' + request.id} runId={record.id} request={request} />
+            ))}
             {text && <pre>{text}</pre>}
             <details>
               <summary>服务事件（{record.events.length}）</summary>

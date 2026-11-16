@@ -21,7 +21,8 @@
 }
 
 .harness-live input,
-.harness-live textarea {
+.harness-live textarea,
+.harness-live select {
   width: 100%;
   min-width: 0;
   padding: 8px;
@@ -49,4 +50,28 @@
 
 .harness-live-result pre {
   white-space: pre-wrap;
+}
+
+.harness-live-request {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+}
+
+.harness-live-request p,
+.harness-live-request pre {
+  margin: 0;
+}
+
+.harness-live-request label {
+  display: grid;
+  gap: 4px;
+}
+
+.harness-live-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
