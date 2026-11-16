@@ -1809,6 +1809,10 @@
     display: none;
   }
 
+  .settings-mobile-kicker {
+    display: none;
+  }
+
   .settings-scroll {
     padding: 12px 14px 24px;
   }

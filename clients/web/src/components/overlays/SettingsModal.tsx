@@ -161,7 +161,7 @@ export function SettingsModal() {
               <p>{meta.description}</p>
             </div>
             <label className="settings-mobile-select">
-              <span>分组</span>
+              <span>设置分类</span>
               <select
                 value={tab}
                 aria-label="设置分组"

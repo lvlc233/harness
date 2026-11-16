@@ -2289,11 +2289,25 @@
   .job-meta {
     width: auto;
     flex-direction: row;
+    align-items: center;
+    gap: 8px;
     margin-left: 33px;
+  }
+
+  .job-meta span + span::before {
+    content: '·';
+    margin-right: 6px;
+    color: var(--text-4);
   }
 
   .job-actions {
     margin-left: auto;
+    gap: 6px;
+  }
+
+  .job-actions .icon-btn.sm {
+    width: 34px;
+    height: 34px;
   }
 
   .files-layout {
@@ -2324,7 +2338,8 @@
     align-items: center;
     gap: 4px;
     flex: none;
-    padding: 0 10px;
+    min-height: 44px;
+    padding: 0 12px;
     border-right: 1px solid var(--line);
     color: var(--accent);
     font-size: 10px;

@@ -215,7 +215,7 @@ export function FilesView() {
               onClick={() => setMobilePane('tree')}
               aria-label="返回文件列表"
             >
-              ‹ 文件
+              ‹ 文件树
             </button>
             {openFiles.map((path) => {
               const node = findFile(files, path)

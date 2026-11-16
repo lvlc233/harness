@@ -761,7 +761,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         view: 'chat',
         sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
       }))
-      state.pushToast('已创建新会话', 'success')
     },
     deleteSession: (sessionId) => {
       const state = get()
