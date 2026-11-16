@@ -76,6 +76,8 @@ Go 模型与路由见 [OpenCode Go 文档](https://opencode.ai/v2/docs/console/g
 
 可在团队 YAML 配置中用 `modelAliases` 为模型 ID 定义别名，例如 `modelAliases: { fast: model-a, smart: model-b }`。主模型、委派和压缩均接受别名，包括对应的环境变量。每个别名直接指向一个模型 ID，价格表使用实际 ID。选中的 profile 若定义 `modelAliases`，会替换基础映射。
 
+如需让只读子运行使用独立供应商，配置 `delegationModel` 及 `delegationProvider: { modelProtocol: anthropic-messages, baseUrl: 'https://api.anthropic.com/v1', apiKeyEnv: ANTHROPIC_API_KEY }`。子运行从指定环境变量读取凭据，未设置 `apiKeyEnv` 时无认证，适用于允许匿名访问的本机服务。主运行沿用顶层供应商配置。显式配置的 `compactionModel` 仍使用顶层供应商，省略时随当前运行的路由。运行记录中的 `metadata.provider` 记录所选协议，`delegatedFrom` 标识子运行。并发槽和请求速率规则由两条路由共享，提供方返回的限额按路由和模型分别记录。
+
 在 YAML 的 `textOnlyModels` 中列出不支持工具调用的实际模型 ID。切换到这些模型时，Harness 在活动记录中显示文本模式，省略工具声明，并把历史工具消息转为供模型阅读的文本。原 transcript 保留工具调用与结果，之后切回支持工具的模型仍可读取原始记录。
 
 本机模型服务启动后，可在 YAML 用 `localModelBackend: ollama` 或 `localModelBackend: llama.cpp` 选择 Chat Completions 预设，并用 `model` 指定服务上的模型 ID。默认地址分别为 `http://127.0.0.1:11434/v1` 和 `http://127.0.0.1:8080/v1`，可通过 `baseUrl` 覆盖。预设的请求超时为 10 分钟，可用 `HARNESS_MODEL_TIMEOUT_MS` 覆盖；`HARNESS_LOCAL_MODEL_BACKEND` 可覆盖 YAML 预设。

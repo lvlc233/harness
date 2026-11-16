@@ -141,3 +141,72 @@ test("parent delegates into a separate read-only run even with only one parent s
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+test("native primary and delegated runs use distinct protocol endpoints", async () => {
+  await mkdir(".local/tmp", { recursive: true });
+  const cwd = await mkdtemp(resolve(".local/tmp/provider-routing-"));
+  const traffic: { path?: string; model: string; key?: string }[] = [];
+  const provider = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const input = JSON.parse(body);
+    const child = req.url === "/child/messages";
+    traffic.push({ path: req.url, model: input.model, key: child ? String(req.headers["x-api-key"]) : req.headers.authorization });
+    if (child) {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const event of [
+        { type: "message_start", message: { usage: { input_tokens: 1 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "secondary finding" } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      ]) res.write("data: " + JSON.stringify(event) + "\n\n");
+      res.end();
+      return;
+    }
+    const result = input.messages.at(-1);
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ choices: [{ finish_reason: result.role === "tool" ? "stop" : "tool_calls",
+      message: result.role === "tool" ? { role: "assistant", content: String(result.content) } :
+        { role: "assistant", tool_calls: [{ id: "delegate-1", type: "function",
+          function: { name: "delegate_readonly", arguments: '{"prompt":"Report a finding"}' } }] } }] }));
+  });
+  let service: Awaited<ReturnType<typeof createNativeServer>> | undefined;
+  try {
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    const endpoint = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
+    service = await createNativeServer({
+      cwd, storage: resolve(cwd, "state"), port: 0, model: "builder", delegationModel: "reviewer",
+      modelProtocol: "chat-completions", baseUrl: endpoint + "/primary", apiKey: "fixture-primary",
+      delegationProvider: { modelProtocol: "anthropic-messages", baseUrl: endpoint + "/child", apiKey: "fixture-secondary" },
+      maxSteps: 4, maxTokens: 512, timeoutMs: 2000,
+    });
+    service.server.listen(0, "127.0.0.1");
+    await once(service.server, "listening");
+    const base = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/`;
+    const response = await fetch(base + "runs", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: "w", boxId: "parent", prompt: "Ask for a finding", permission: "ask" }) });
+    assert.equal(response.status, 201);
+    const { id } = await response.json();
+    await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
+    const parent = service.runs.get(id);
+    const [child] = service.runs.children(id);
+    assert.equal(parent.status, "completed");
+    assert.match(parent.transcript?.at(-1)?.content ?? "", /secondary finding/);
+    assert.equal(parent.metadata?.provider, "chat-completions");
+    assert.equal(child?.metadata?.provider, "anthropic-messages");
+    assert(!JSON.stringify([parent.metadata, child.metadata]).includes("fixture-"));
+    assert.deepEqual(traffic, [
+      { path: "/primary/chat/completions", model: "builder", key: "Bearer fixture-primary" },
+      { path: "/child/messages", model: "reviewer", key: "fixture-secondary" },
+      { path: "/primary/chat/completions", model: "builder", key: "Bearer fixture-primary" },
+    ]);
+  } finally {
+    await service?.close();
+    provider.close();
+    provider.closeAllConnections();
+    assert(cwd.startsWith(resolve(".local/tmp") + sep));
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

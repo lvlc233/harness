@@ -36,6 +36,9 @@ export type NativeConfig = ProviderConfig & {
   modelProtocol?: "chat-completions" | "anthropic-messages" | "responses";
   nativeOutputSchema?: boolean;
   delegationModel?: string;
+  delegationProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & {
+    modelProtocol: ModelProtocol;
+  };
   compactionModel?: string;
   modelAliases?: Record<string, string>;
   textOnlyModels?: string[];
@@ -137,6 +140,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
             "localModelBackend",
             "reasoningEffort",
             "delegationModel",
+            "delegationProvider",
             "compactionModel",
             "modelAliases",
             "textOnlyModels",
@@ -180,7 +184,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     if (local[key] !== undefined && (typeof local[key] !== "string" || !String(local[key]).trim()))
       throw new Error("Invalid configuration field: " + key);
   const modelProtocol = process.env.HARNESS_MODEL_PROTOCOL ?? local.modelProtocol ?? "chat-completions";
-  if (modelProtocol !== "chat-completions" && modelProtocol !== "anthropic-messages" && modelProtocol !== "responses")
+  if (!isModelProtocol(modelProtocol))
     throw new Error("Invalid model protocol");
   const localModelBackend = process.env.HARNESS_LOCAL_MODEL_BACKEND ?? local.localModelBackend;
   if (localModelBackend !== undefined && localModelBackend !== "ollama" && localModelBackend !== "llama.cpp")
@@ -296,6 +300,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     resourceRoots: paths("resourceRoots", []),
     model,
     delegationModel: resolveModel(delegationModel),
+    delegationProvider: parseDelegationProvider(local.delegationProvider, resolveModel(delegationModel)),
     compactionModel: resolveModel(compactionModel),
     modelAliases,
     textOnlyModels: textOnlyModels as string[] | undefined,
@@ -342,19 +347,47 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     ),
   };
 }
+const providers = { "chat-completions": compatibleProvider, "anthropic-messages": anthropicProvider, responses: responsesProvider };
+type ModelProtocol = keyof typeof providers;
+
+function isModelProtocol(value: unknown): value is ModelProtocol {
+  return typeof value === "string" && Object.hasOwn(providers, value);
+}
+
+function parseDelegationProvider(value: unknown, model: string | undefined): NativeConfig["delegationProvider"] {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Invalid delegationProvider configuration");
+  const { modelProtocol, baseUrl, apiKeyEnv } = value as Record<string, unknown>;
+  if (!model || !isModelProtocol(modelProtocol) || typeof baseUrl !== "string" || !baseUrl.trim() ||
+      Object.keys(value).some(key => !["modelProtocol", "baseUrl", "apiKeyEnv"].includes(key)))
+    throw new Error("delegationProvider requires delegationModel, modelProtocol and baseUrl");
+  if (apiKeyEnv !== undefined && (typeof apiKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)))
+    throw new Error("Invalid delegationProvider apiKeyEnv");
+  const apiKey = typeof apiKeyEnv === "string" ? process.env[apiKeyEnv] : undefined;
+  if (apiKeyEnv !== undefined && !apiKey?.trim())
+    throw new Error("Configured delegationProvider credential environment variable is empty");
+  return { modelProtocol, baseUrl, apiKey };
+}
+
 export async function createNativeServer(config: NativeConfig) {
   if (config.nativeOutputSchema && config.modelProtocol === "anthropic-messages")
     throw new Error("nativeOutputSchema requires chat-completions or responses");
   const modelQueue = new ModelQueue(config.maxConcurrentModelRequests ?? 3);
   const rateWindow = config.modelRequestsPerMinute === undefined ? undefined : new ModelRateWindow(config.modelRequestsPerMinute);
-  const reportedLimits = new Map<string, ProviderLimits>();
+  const reportedLimits = new Map<string, ProviderLimits & { model: string; route?: "delegation" }>();
   const priceFor = (model: string) => config.modelPrices && Object.hasOwn(config.modelPrices, model) ? config.modelPrices[model] : undefined;
   const delegationPriced = priceFor(config.delegationModel ?? config.model) !== undefined;
   const tighter = (first?: number, second?: number) =>
     first === undefined ? second : second === undefined ? first : Math.min(first, second);
-  const providers = { "chat-completions": compatibleProvider, "anthropic-messages": anthropicProvider, responses: responsesProvider };
   const provider = providers[config.modelProtocol ?? "chat-completions"];
   provider(config); // Validate service configuration before claiming storage ownership.
+  const secondary = config.delegationProvider;
+  if (secondary) {
+    if (!config.delegationModel || !isModelProtocol(secondary.modelProtocol))
+      throw new Error("delegationProvider requires a delegation model and a supported protocol");
+    providers[secondary.modelProtocol]({ ...config, ...secondary, model: config.delegationModel, reasoningEffort: undefined });
+  }
   await mkdir(config.storage, { recursive: true });
   let compromised = false;
   const release = await lock(config.storage, {
@@ -376,6 +409,7 @@ export async function createNativeServer(config: NativeConfig) {
         provider: config.modelProtocol ?? "chat-completions",
         model: config.model,
         delegationModel: config.delegationModel,
+        delegationProvider: secondary?.modelProtocol,
         selectModel: (value, resolveAlias) => {
           if (typeof value !== "string" || !value.length || value.length > 256 || /[\s\x00-\x1f\x7f]/.test(value))
             throw new Error("Invalid model selection");
@@ -389,7 +423,7 @@ export async function createNativeServer(config: NativeConfig) {
         modelAdmissionStatus: () => ({
           concurrency: modelQueue.status(),
           rateWindow: rateWindow?.status() ?? null,
-          providerLimits: Array.from(reportedLimits, ([model, limits]) => ({ model, ...limits })),
+          providerLimits: Array.from(reportedLimits.values()),
         }),
         maxQueuedRuns: config.maxQueuedRuns,
         runTimeoutMs: config.runTimeoutMs,
@@ -408,24 +442,29 @@ export async function createNativeServer(config: NativeConfig) {
       (options, checkpoint) => {
         const outputs = new OutputStore(config.storage, options.cwd);
         const textOnly = config.textOnlyModels?.includes(options.model) ?? false;
-        const sender = (model: string) => provider({
-          ...config,
-          beforeRequest: rateWindow ? signal => rateWindow.admit(signal) : config.beforeRequest,
-          observeLimits: limits => {
-            reportedLimits.delete(model);
-            reportedLimits.set(model, limits);
-            if (reportedLimits.size > 100) reportedLimits.delete(reportedLimits.keys().next().value!);
-          },
-          model,
-          reasoningEffort: options.reasoningEffort ?? config.reasoningEffort,
-          sessionId: options.sessionId,
-        });
-        const send = sender(options.model);
-        const routedModel = config.compactionModel !== options.model ? config.compactionModel : undefined;
+        const route = options.delegatedFrom ? secondary : undefined;
+        const sender = (model: string, selectedRoute?: typeof secondary) => {
+          const limitKey = JSON.stringify([selectedRoute ? "delegation" : "primary", model]);
+          return (selectedRoute ? providers[selectedRoute.modelProtocol] : provider)({
+            ...config,
+            ...(selectedRoute && { baseUrl: selectedRoute.baseUrl, apiKey: selectedRoute.apiKey }),
+            beforeRequest: rateWindow ? signal => rateWindow.admit(signal) : config.beforeRequest,
+            observeLimits: limits => {
+              reportedLimits.delete(limitKey);
+              reportedLimits.set(limitKey, { model, ...limits, ...(selectedRoute && { route: "delegation" }) });
+              if (reportedLimits.size > 100) reportedLimits.delete(reportedLimits.keys().next().value!);
+            },
+            model,
+            reasoningEffort: selectedRoute ? undefined : options.reasoningEffort ?? config.reasoningEffort,
+            sessionId: options.sessionId,
+          });
+        };
+        const send = sender(options.model, route);
+        const routedModel = route || config.compactionModel !== options.model ? config.compactionModel : undefined;
         const sendCompaction = routedModel ? sender(routedModel) : send;
         const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema) =>
           modelQueue.run(signal, () => send(messages, tools, signal, onText, onRetry,
-            config.nativeOutputSchema ? outputSchema : undefined));
+            !route && config.nativeOutputSchema ? outputSchema : undefined));
         let runtime: NativeRuntime | undefined;
         const jobs = new TerminalJobs(resolve(config.storage, "jobs", options.runId ?? randomUUID()), options.cwd, config.jobLimits);
         const mcp = new McpConnections();
