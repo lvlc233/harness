@@ -23,6 +23,16 @@ npm run web:build
 
 本地源码安装可执行 `npm install -g .`，随后使用 `harness help`、`harness serve`。命令包装与 npm 脚本调用同一 CLI；需要 Node.js 和运行时 TypeScript 加载器依赖，不是独立二进制。仓库尚未发布到 npm。
 
+要生成包含 Web 工作台的本地安装包，在源码目录运行：
+
+```powershell
+npm --prefix clients/web ci
+npm run web:build
+npm pack
+```
+
+在目标机器上用 `npm install -g ./harness-0.1.0.tgz` 安装，将文件名替换为 `npm pack` 输出的名称。配置运行服务后执行 `harness serve`，再打开 http://127.0.0.1:4173/。安装包包含构建好的工作台，目标机器只需 Harness 的运行依赖。未构建工作台也可打包供 CLI 和 API 使用。
+
 打包安装后默认工作目录为调用目录，配置与运行记录位于用户的 `~/.harness`；源码 Git 仓库运行继续使用仓库 `.local`。可通过 --cd 与 HARNESS_CONFIG/HARNESS_STORAGE 覆盖。
 
 需要 Node.js 22+，文件搜索需要本机 ripgrep。
