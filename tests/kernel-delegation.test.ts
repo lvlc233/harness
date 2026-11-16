@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { EventEmitter, once } from "node:events";
 import { createNativeServer } from "../scripts/serve-native";
+import { summarizeCost } from "../src/domain/run-cost";
 
 test("parent delegates into a separate read-only run even with only one parent slot", async () => {
   await mkdir(".local/tmp", { recursive: true });
@@ -147,6 +148,7 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
   const cwd = await mkdtemp(resolve(".local/tmp/provider-routing-"));
   const traffic: { path?: string; model: string; key?: string }[] = [];
   const requests: Record<string, unknown>[] = [];
+  const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
   const provider = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -156,7 +158,7 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     traffic.push({ path: req.url, model: input.model, key: child ? String(req.headers["x-api-key"]) : req.headers.authorization });
     if (req.url === "/explore/chat/completions") {
       res.writeHead(200, { "content-type": "application/json", "x-ratelimit-remaining-requests": "3" });
-      res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "explorer finding" } }] }));
+      res.end(JSON.stringify({ usage, choices: [{ finish_reason: "stop", message: { role: "assistant", content: "explorer finding" } }] }));
       return;
     }
     if (child) {
@@ -174,7 +176,7 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     const result = input.messages.at(-1);
     const role = result.content === "Explore" ? "explorer" : "reviewer";
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ choices: [{ finish_reason: result.role === "tool" ? "stop" : "tool_calls",
+    res.end(JSON.stringify({ usage, choices: [{ finish_reason: result.role === "tool" ? "stop" : "tool_calls",
       message: result.role === "tool" ? { role: "assistant", content: String(result.content) } :
         { role: "assistant", tool_calls: [{ id: "delegate-1", type: "function",
           function: { name: "delegate_readonly", arguments: JSON.stringify({ prompt: "Report a finding", role }) } }] } }] }));
@@ -186,11 +188,13 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     const endpoint = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
     service = await createNativeServer({
       cwd, storage: resolve(cwd, "state"), port: 0, model: "builder", delegationModel: "default-reviewer",
+      maxCostUsd: 1, modelPrices: { builder: { input: 10, output: 20 } },
       delegationRoles: {
-        reviewer: { description: "Review implementation", instructions: "Inspect invariants before reporting", model: "shared-child",
+        reviewer: { description: "Review implementation", instructions: "Inspect invariants before reporting", model: "shared-child", tokenPrice: { input: 100, output: 200 },
           provider: { modelProtocol: "anthropic-messages", baseUrl: endpoint + "/child", apiKey: "fixture-secondary" } },
-        explorer: { description: "Locate code", instructions: "Find entry points", model: "shared-child",
+        explorer: { description: "Locate code", instructions: "Find entry points", model: "shared-child", tokenPrice: { input: 300, output: 400 },
           provider: { modelProtocol: "chat-completions", baseUrl: endpoint + "/explore", apiKey: "fixture-explorer" } },
+        unpriced: { description: "Unpriced role", instructions: "Review the code", model: "unpriced-child" },
       },
       modelProtocol: "chat-completions", baseUrl: endpoint + "/primary", apiKey: "fixture-primary",
       maxSteps: 4, maxTokens: 512, timeoutMs: 2000,
@@ -215,6 +219,8 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     assert.equal(child?.metadata?.provider, "anthropic-messages");
     assert.equal(child?.delegationRole, "reviewer");
     assert.match(JSON.stringify(requests[0].tools), /"enum":\["reviewer","explorer"\]/);
+    assert.match(JSON.stringify(requests[0].tools), /"required":\["prompt","role"\]/);
+    assert.equal(summarizeCost(service.runs.get(child.id))?.usd, 0.0003);
     assert.match(JSON.stringify(requests[1].system), /Inspect invariants before reporting/);
     assert.doesNotMatch(JSON.stringify(requests[0].messages), /Inspect invariants before reporting/);
     assert(!JSON.stringify([parent.metadata, child.metadata]).includes("fixture-"));
@@ -222,6 +228,7 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     const [explorer] = service.runs.children(exploration);
     assert.equal(explorer?.metadata?.provider, "chat-completions");
     assert.equal(explorer?.delegationRole, "explorer");
+    assert.equal(summarizeCost(service.runs.get(explorer.id))?.usd, 0.0007);
     assert.match(service.runs.get(exploration).transcript?.at(-1)?.content ?? "", /explorer finding/);
     const status = await (await fetch(base + "status")).json();
     assert.deepEqual(status.modelAdmission.providerLimits.map(({ model, route, role }: Record<string, unknown>) =>

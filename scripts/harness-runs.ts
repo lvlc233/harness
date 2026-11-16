@@ -265,7 +265,12 @@ export class HarnessRuns {
   ) {
     signal?.throwIfAborted();
     let selectedModel: string | undefined;
-    if (input.model !== undefined) {
+    if (input.delegationRole !== undefined) {
+      const roles = this.options.delegationRoles;
+      if (!input.delegatedFrom || !roles || !Object.hasOwn(roles, input.delegationRole))
+        throw new Error("Unknown read-only agent role");
+      selectedModel = roles[input.delegationRole].model;
+    } else if (input.model !== undefined) {
       if (!this.options.selectModel) throw new Error("Runtime does not support model selection");
       selectedModel = this.options.selectModel(input.model, false);
     }
@@ -344,13 +349,10 @@ export class HarnessRuns {
     signal.throwIfAborted();
     if ([...this.runs.values()].filter(run => run.delegatedFrom === parent.id).length >= 4)
       throw new Error("Run delegation limit reached");
-    const roles = this.options.delegationRoles;
-    const selectedRole = role !== undefined && roles && Object.hasOwn(roles, role) ? roles[role] : undefined;
-    if (role !== undefined && !selectedRole) throw new Error("Unknown read-only agent role");
     const child = await this.create({
       workspaceId: parent.workspaceId, boxId: randomUUID(), cwd: parent.cwd, permission: "ask",
       mode: "plan", prompt, delegatedFrom: parent.id, delegationBudget: budget,
-      delegationRole: role, model: selectedRole?.model,
+      delegationRole: role,
     }, signal);
     try {
       if (activeRun(this.get(child.id).status)) await new Promise<void>((resolve, reject) => {

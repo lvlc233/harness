@@ -57,6 +57,7 @@ export type KernelOptions = {
   textOnly?: boolean;
   delegate?: Delegate;
   delegationRoles?: Record<string, string>;
+  delegationRequiresRole?: boolean;
   maxSteps: number;
   tools: KernelTool[];
   system?: string;
@@ -370,7 +371,7 @@ export class NativeRuntime {
             ...(roles.length ? { role: { type: "string", enum: roles.map(([name]) => name),
               description: roles.map(([name, description]) => name + ": " + description).join("\n") } } : {}),
           },
-          required: ["prompt"], additionalProperties: false,
+          required: this.options.delegationRequiresRole ? ["prompt", "role"] : ["prompt"], additionalProperties: false,
         },
         approval: false,
         execute: async (input, childSignal) => {

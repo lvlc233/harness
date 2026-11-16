@@ -39,7 +39,7 @@ export type NativeConfig = ProviderConfig & {
   fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & { cooldownMs?: number };
   nativeOutputSchema?: boolean;
   delegationModel?: string;
-  delegationRoles?: Record<string, DelegationRoles[string] & { provider?: NativeConfig["delegationProvider"] }>;
+  delegationRoles?: Record<string, DelegationRoles[string] & { provider?: NativeConfig["delegationProvider"]; tokenPrice?: TokenPrice }>;
   delegationProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & {
     modelProtocol: ModelProtocol;
   };
@@ -372,14 +372,15 @@ function parseDelegationRoles(value: unknown, resolveModel: (model: string) => s
     throw new Error("delegationRoles must map up to 16 names to read-only agent roles");
   return Object.fromEntries(Object.entries(value).map(([name, role]) => {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !role || typeof role !== "object" || Array.isArray(role) ||
-        Object.keys(role).some(key => !["description", "instructions", "model", "provider"].includes(key)))
+        Object.keys(role).some(key => !["description", "instructions", "model", "provider", "tokenPrice"].includes(key)))
       throw new Error("Invalid delegation role");
-    const { description, instructions, model } = role;
+    const { description, instructions, model, tokenPrice } = role;
     if (typeof description !== "string" || !description.trim() || description.length > 250 ||
         typeof instructions !== "string" || !instructions.trim() || instructions.length > 8000 ||
         typeof model !== "string" || !model || model.length > 256 || /[\s\x00-\x1f\x7f]/.test(model))
       throw new Error("Delegation roles require a description, instructions, and model");
-    return [name, { description, instructions, model: resolveModel(model)!,
+    if (tokenPrice !== undefined && !validTokenPrice(tokenPrice)) throw new Error("Invalid delegation role tokenPrice");
+    return [name, { description, instructions, model: resolveModel(model)!, tokenPrice,
       provider: parseDelegationProvider(role.provider, model, "delegationRoles provider") }];
   }));
 }
@@ -454,7 +455,10 @@ export async function createNativeServer(config: NativeConfig) {
     providers[secondary.modelProtocol]({ ...config, ...secondary, model: config.delegationModel, reasoningEffort: undefined });
   }
   const roles = Object.entries(config.delegationRoles ?? {});
+  const rolePrice = (role: NonNullable<NativeConfig["delegationRoles"]>[string]) => role.tokenPrice ?? priceFor(role.model);
+  const pricedRoles = roles.filter(([, role]) => rolePrice(role) !== undefined);
   for (const [, role] of roles) {
+    if (role.tokenPrice !== undefined && !validTokenPrice(role.tokenPrice)) throw new Error("Invalid delegation role tokenPrice");
     const route = role.provider;
     if (!route) continue;
     if (!isModelProtocol(route.modelProtocol)) throw new Error("Unsupported delegation role provider protocol");
@@ -538,8 +542,9 @@ export async function createNativeServer(config: NativeConfig) {
         const outputs = new OutputStore(config.storage, options.cwd);
         const textOnly = config.textOnlyModels?.includes(options.model) ?? false;
         const roleName = options.delegationRole;
-        const roleRoute = roleName && Object.hasOwn(config.delegationRoles ?? {}, roleName)
-          ? config.delegationRoles?.[roleName]?.provider : undefined;
+        const roleConfig = roleName && Object.hasOwn(config.delegationRoles ?? {}, roleName)
+          ? config.delegationRoles?.[roleName] : undefined;
+        const roleRoute = roleConfig?.provider;
         const route = options.delegatedFrom ? roleRoute ?? secondary : undefined;
         const sender = (model: string, selectedRoute?: typeof secondary, fallbackRoute?: typeof fallback) => {
           const alternate = selectedRoute ?? fallbackRoute;
@@ -621,13 +626,15 @@ export async function createNativeServer(config: NativeConfig) {
               config.skillRoots ?? [],
             );
             const role = options.delegationRole;
-            const roleInstructions = role && config.delegationRoles?.[role]?.instructions;
+            const roleInstructions = roleConfig?.instructions;
             const loadSystem = async () => {
               const base = await instructions(options.cwd, config.instructionFiles, options.model);
               return roleInstructions ? base + "\n\nConfigured read-only agent role " + role + ":\n" + roleInstructions : base;
             };
             const system = await loadSystem();
             const costLimited = config.maxCostUsd !== undefined || options.goalBudget?.maxCostUsd !== undefined;
+            const availableRoles = costLimited ? pricedRoles : roles;
+            const defaultDelegationAllowed = !costLimited || delegationPriced;
             combined.throwIfAborted();
             try {
               await jobs.initialize();
@@ -644,10 +651,9 @@ export async function createNativeServer(config: NativeConfig) {
                 textOnly,
                 compactOnly: options.compactOnly,
                 allowQuestions: !options.delegatedFrom,
-                delegate: delegationPriced || !costLimited ? options.delegate : undefined,
-                delegationRoles: Object.fromEntries(Object.entries(config.delegationRoles ?? {})
-                  .filter(([, role]) => !costLimited || priceFor(role.model))
-                  .map(([name, role]) => [name, role.description])),
+                delegate: defaultDelegationAllowed || availableRoles.length ? options.delegate : undefined,
+                delegationRoles: Object.fromEntries(availableRoles.map(([name, role]) => [name, role.description])),
+                delegationRequiresRole: !defaultDelegationAllowed,
                 checkpoint,
                 system,
                 mode: options.executionPolicy?.mode ?? config.mode,
@@ -658,7 +664,7 @@ export async function createNativeServer(config: NativeConfig) {
                 compactKeepTurns: config.compactKeepTurns,
                 maxSteps: options.delegatedFrom ? Math.min(8, config.maxSteps) : config.maxSteps,
                 maxTotalTokens: tighter(config.maxTotalTokens, options.goalBudget?.maxTokens),
-                tokenPrice: priceFor(options.model),
+                tokenPrice: roleConfig ? rolePrice(roleConfig) : priceFor(options.model),
                 compactionRoute: routedModel ? { model: routedModel, tokenPrice: priceFor(routedModel) } : undefined,
                 maxCostUsd: tighter(config.maxCostUsd, options.goalBudget?.maxCostUsd),
                 outputSchema: options.delegatedFrom ? undefined : options.outputSchema ?? config.outputSchema,
