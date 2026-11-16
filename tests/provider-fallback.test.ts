@@ -82,15 +82,16 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     provider.listen(0, "127.0.0.1");
     await once(provider, "listening");
     const endpoint = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
-    service = await createNativeServer({
+    const config: NativeConfig = {
       cwd, storage: resolve(cwd, "state"), port: 0, model: "fixture-model", modelProtocol,
       baseUrl: endpoint + "/primary", apiKey: "fixture-first",
       fallbackProvider: { baseUrl: endpoint + "/fallback", apiKey: "fixture-second", cooldownMs: 60000, tokenPrice: { input: 2, output: 4 } },
       primaryRoutes: { reviewer: { model: "named-model", modelProtocol: "anthropic-messages", baseUrl: endpoint + "/named",
         apiKey: "fixture-named", tokenPrice: { input: 1, output: 1 } } },
       modelPrices: { "fixture-model": { input: 1, output: 1 } }, maxCostUsd: 0.0001,
-      maxSteps: 2, maxTokens: 512, timeoutMs: 2000, maxRetries: 1,
-    });
+      maxSteps: 2, maxTokens: 512, timeoutMs: 2000, maxRetries: 1, compactKeepTurns: 1,
+    };
+    service = await createNativeServer(config);
     service.server.listen(0, "127.0.0.1");
     await once(service.server, "listening");
     const base = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/`;
@@ -106,8 +107,10 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
       return run.events.flatMap(({ event }) => event.type === "activity" && event.label === "Model cost (USD)"
         ? [JSON.parse(event.detail)] : []);
     }
+    let namedRunId: string | undefined;
     if (modelProtocol === "chat-completions") {
       const named = await run("named run", "reviewer");
+      namedRunId = named.id;
       assert.equal(named.status, "completed");
       assert.equal(named.primaryRoute, "reviewer");
       assert.equal(named.model, "named-model");
@@ -116,13 +119,37 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
       assert.deepEqual(traffic.splice(0), [
         { path: "/named/messages", key: "fixture-named", model: "named-model", version: "2023-06-01" },
       ]);
-      for (const [action, body] of Object.entries({ resume: { prompt: "later" },
-        fork: { prompt: "later", messageIndex: 0 }, retry: {}, compact: {} })) {
-        const response = await fetch(base + "runs/" + named.id + "/" + action, {
+      const nextRequest = (id: string, action: string, body: unknown) =>
+        fetch(base + "runs/" + id + "/" + action, {
           method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
         });
-        assert(!response.ok, action);
+      const preview = await (await fetch(base + "runs/" + named.id + "/resume")).json();
+      assert.equal(preview.eligible, true);
+      assert.equal(preview.inheritedModel, "named-model");
+      let resumedId = named.id;
+      for (const [action, body] of Object.entries({ resume: { prompt: "later" },
+        fork: { prompt: "later", messageIndex: 0 }, retry: {}, compact: {} })) {
+        const response = await nextRequest(action === "compact" ? resumedId : named.id, action, body);
+        assert.equal(response.status, 201, action);
+        const { id } = await response.json();
+        if (action === "resume") resumedId = id;
+        await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
+        const next = service.runs.get(id);
+        assert.equal(next.status, "completed", action);
+        assert.equal(next.primaryRoute, "reviewer");
+        assert.equal(next.metadata?.provider, "anthropic-messages");
+        assert.deepEqual(traffic.splice(0).map(entry => [entry.path, entry.model]), [["/named/messages", "named-model"]]);
       }
+      assert.match(await (await nextRequest(named.id, "resume", { prompt: "later", model: "different" })).text(), /cannot override the model/);
+      const imported = await fetch(base + "runs/import", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ schemaVersion: 1, run: named }),
+      });
+      assert.equal(imported.status, 201);
+      const importedId = (await imported.json()).id;
+      for (const [action, body] of Object.entries({ resume: { prompt: "later" },
+        fork: { prompt: "later", messageIndex: 0 }, retry: {}, compact: {} }))
+        assert.match(await (await nextRequest(importedId, action, body)).text(), /Imported named primary route runs cannot be continued/);
       assert.equal(traffic.length, 0);
     }
     for (const prompt of ["auth", "quota", "partial stream"]) {
@@ -157,6 +184,21 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     assert.equal(returned.transcript?.at(-1)?.content, "primary recovered");
     assert.deepEqual(prices(returned), [{ usd: 0.000015 }]);
     assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/primary" + endpointPath]);
+    if (namedRunId) {
+      await service.close();
+      service = await createNativeServer({
+        ...config,
+        primaryRoutes: { reviewer: { ...config.primaryRoutes!.reviewer, model: "replacement-model" } },
+      });
+      service.server.listen(0, "127.0.0.1");
+      await once(service.server, "listening");
+      const changedBase = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/runs/`;
+      const response = await fetch(changedBase + namedRunId + "/resume", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: "later" }),
+      });
+      assert.match(await response.text(), /model or protocol changed/);
+      assert.equal(traffic.length, 0);
+    }
   } finally {
     mockedClock.mock.restore();
     await service?.close();

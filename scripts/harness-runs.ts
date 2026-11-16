@@ -264,9 +264,8 @@ export class HarnessRuns {
     signal?: AbortSignal,
   ) {
     signal?.throwIfAborted();
-    if (input.resumedFrom && this.runs.get(input.resumedFrom)?.primaryRoute)
-      throw new Error("Continuation is unavailable for named primary routes");
-    const routeName = input.primaryRoute;
+    const source = input.resumedFrom ? this.runs.get(input.resumedFrom) : undefined;
+    const routeName = source?.primaryRoute ? this.continuationRoute(source) : input.primaryRoute;
     const routes = this.options.primaryRoutes;
     const route = typeof routeName === "string" && routes && Object.hasOwn(routes, routeName) ? routes[routeName] : undefined;
     if (routeName !== undefined) {
@@ -322,6 +321,7 @@ export class HarnessRuns {
     const now = Date.now();
     const run: HarnessRun = {
       ...input,
+      ...(routeName !== undefined && { primaryRoute: routeName }),
       mode,
       schemaVersion: 1,
       metadata,
@@ -396,13 +396,27 @@ export class HarnessRuns {
   }
 
   continuationModel(run: HarnessRun) {
-    return this.options.selectModel && run.metadata?.provider === this.options.provider ? run.model : undefined;
+    return !run.primaryRoute && this.options.selectModel && run.metadata?.provider === this.options.provider ? run.model : undefined;
+  }
+  private routeContinuationBlocker(run: HarnessRun) {
+    if (!run.primaryRoute) return null;
+    if (run.importedFrom) return "Imported named primary route runs cannot be continued";
+    const routes = this.options.primaryRoutes;
+    const route = routes && Object.hasOwn(routes, run.primaryRoute) ? routes[run.primaryRoute] : undefined;
+    if (!route || route.model !== run.model || route.provider !== run.metadata?.provider)
+      return "Named primary route is unavailable or its model or protocol changed";
+    if (!route.priced) return "Cost budget requires a price for the primary route";
+    return null;
+  }
+  continuationRoute(run: HarnessRun) {
+    const blockedReason = this.routeContinuationBlocker(run);
+    if (blockedReason) throw new Error(blockedReason);
+    return run.primaryRoute;
   }
   private resumeBlocker(run: HarnessRun) {
-    if (run.primaryRoute) return "Continuation is unavailable for named primary routes";
     if (activeRun(run.status)) return "请先结束原运行。";
     if (!run.transcript?.length) return "原运行没有可续接的原始上下文。";
-    return null;
+    return this.routeContinuationBlocker(run);
   }
   previewResume(id: string, workspaceBlocker: string | null) {
     const source = this.get(id);
@@ -417,7 +431,7 @@ export class HarnessRuns {
       permission: source.permission,
       mode: source.mode === "plan" ? "plan" : this.options.executionPolicy?.mode ?? "execute",
       canSwitchToExecution: source.mode === "plan" && this.options.executionPolicy?.mode !== "plan",
-      inheritedModel: this.continuationModel(source) ?? null,
+      inheritedModel: source.primaryRoute ? (blockedReason ? null : source.model) : this.continuationModel(source) ?? null,
       queuedSteeringCount: source.steering?.filter(instruction => instruction.status === "queued").length ?? 0,
       unknownOutcomes: transcript?.length ? auditTranscript(transcript).unknownOutcomes.map(call => {
         const calls = transcript[call.messageIndex]?.tool_calls?.filter(candidate => candidate.id === call.callId);
@@ -433,7 +447,10 @@ export class HarnessRuns {
     if (typeof prompt !== "string" || !prompt.trim())
       throw new Error("续接需要明确的新指令。");
     let model = this.continuationModel(previous);
-    if (selection !== undefined) model = this.resolveRequestedModel(selection);
+    if (selection !== undefined) {
+      if (previous.primaryRoute) throw new Error("Named primary route runs cannot override the model on resume");
+      model = this.resolveRequestedModel(selection);
+    }
     return this.create({
       workspaceId: previous.workspaceId,
       boxId: previous.boxId,

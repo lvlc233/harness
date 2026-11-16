@@ -486,7 +486,6 @@ export async function createHarnessServer(
           }
           if (match[2] === "retry" && method === "POST") {
             const previous = runs.get(id);
-            if (previous.primaryRoute) throw new Error("Retry is unavailable for named primary routes");
             if (activeRun(previous.status)) throw new Error("请先结束原运行。");
             const next = await projectMutation(async () => {
             if ((await projects.root(previous.workspaceId)) !== previous.cwd)
@@ -500,6 +499,7 @@ export async function createHarnessServer(
               outputSchema: previous.outputSchema,
               reasoningEffort: previous.reasoningEffort,
               model: runs.continuationModel(previous),
+              primaryRoute: runs.continuationRoute(previous),
               prompt: previous.prompt,
             });
             });
