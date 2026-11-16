@@ -1786,8 +1786,16 @@
     padding: 13px 14px 10px;
   }
 
+  .settings-head {
+    position: relative;
+    padding-right: 44px;
+  }
+
   .settings-head .icon-btn {
-    display: none;
+    position: absolute;
+    top: 10px;
+    right: 12px;
+    display: grid;
   }
 
   .settings-head h2 {
@@ -1863,17 +1871,7 @@
   }
 
   .settings-foot {
-    justify-content: flex-end;
-    padding: 9px 14px;
-  }
-
-  .settings-foot span {
     display: none;
-  }
-
-  .settings-foot .btn {
-    width: auto;
-    min-width: 92px;
   }
 
   .settings-summary {

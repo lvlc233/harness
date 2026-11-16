@@ -30,7 +30,7 @@ export interface SimPort {
   isCancelled(sessionId: string): boolean
 }
 
-type Scenario = 'feature' | 'fix' | 'research' | 'summary' | 'structure'
+type Scenario = 'feature' | 'fix' | 'research' | 'summary' | 'structure' | 'ui'
 
 const modelLabels: Record<string, string> = {
   'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash',
@@ -49,7 +49,8 @@ class DemoCancelled extends Error {}
 function pickScenario(prompt: string): Scenario {
   if (/修复|修一下|修掉|修好|bug|失败|重连|报错|崩溃|异常|出错|不工作|error/i.test(prompt)) return 'fix'
   if (/项目(的)?结构|目录结构|前端入口|入口文件|从哪(里|儿)开始|怎么启动|如何运行|架构|project structure|codebase/i.test(prompt)) return 'structure'
-  if (/调研|研究|搜索|资料|参考|research|查一下|对比/i.test(prompt)) return 'research'
+  if (/移动端|响应式|窄屏|适配|断点|布局|界面|UI|样式/i.test(prompt)) return 'ui'
+  if (/调研|研究|搜索资料|参考资料|research|对比|帮我查/i.test(prompt)) return 'research'
   if (/总结|摘要|日报|汇总|summary/i.test(prompt)) return 'summary'
   return 'feature'
 }
@@ -301,6 +302,18 @@ function planTemplate(scenario: Scenario, prompt = ''): Plan {
         { id: 'p2', text: '定位前端入口与壳层', status: 'pending' },
         { id: 'p3', text: '说明视图与状态边界', status: 'pending' },
         { id: 'p4', text: '汇总启动路径', status: 'pending' },
+      ],
+    }
+  }
+  if (scenario === 'ui') {
+    return {
+      id: uid('plan'),
+      title: '检查界面与窄屏适配',
+      steps: [
+        { id: 'p1', text: '读取壳层与断点规则', status: 'active' },
+        { id: 'p2', text: '核对顶栏、抽屉与设置', status: 'pending' },
+        { id: 'p3', text: '核对文件与输入区窄屏布局', status: 'pending' },
+        { id: 'p4', text: '汇总可改进项', status: 'pending' },
       ],
     }
   }
@@ -580,6 +593,7 @@ export function startDemoRun(port: SimPort, sessionId: string, prompt: string, p
       research: '把问题拆成「信息架构」「运行可见性」「审批位置」三块，分别找可验证的实现，再判断哪些适合我们。',
       summary: '先读工作树与 diff，再按文件和风险分组。摘要要能回答「改了什么、为什么、还剩什么」。',
       structure: '先找入口和目录边界，再看壳层如何挂载视图。这次只读，不改任何文件。',
+      ui: '先看断点和壳层，再逐项核对抽屉、设置、文件与输入区；演示运行时只做只读说明。',
     }[scenario]
     const reasoningId = uid('msg')
     const reasoningStarted = Date.now()
@@ -641,6 +655,8 @@ export function startDemoRun(port: SimPort, sessionId: string, prompt: string, p
         await runResearch(port, sessionId, prompt, session, startedAt)
       } else if (scenario === 'structure') {
         await runStructure(port, sessionId, prompt, session, startedAt)
+      } else if (scenario === 'ui') {
+        await runUi(port, sessionId, prompt, session, startedAt)
       } else {
         await runSummary(port, sessionId, prompt, session, startedAt)
       }
@@ -710,6 +726,55 @@ async function runStructure(port: SimPort, sessionId: string, prompt: string, se
     contextDelta: 1400,
     inputTokens: 1800,
     outputTokens: 980,
+  })
+}
+
+async function runUi(port: SimPort, sessionId: string, prompt: string, session: Session, startedAt: number) {
+  const compact = prompt.replace(/\s+/g, ' ').slice(0, 34)
+  await runTool(port, sessionId, {
+    kind: 'read',
+    label: '读取断点与壳层规则',
+    target: 'src/styles/app.css',
+    duration: 360,
+    output: '断点：960 抽屉与侧栏、720 顶栏与状态栏精简、640 输入区触控与提示。',
+  })
+  setStep(port, sessionId, 0, 'done')
+  setStep(port, sessionId, 1, 'active')
+  await runTool(port, sessionId, {
+    kind: 'glob',
+    label: '扫描界面样式',
+    target: 'src/styles/*.css',
+    duration: 240,
+    output: 'app.css\nchat.css\noverlays.css\nviews.css\ninspector.css\ntokens.css',
+  })
+  setStep(port, sessionId, 1, 'done')
+  setStep(port, sessionId, 2, 'active')
+  await streamAssistant(
+    port,
+    sessionId,
+    `针对「${compact}」，演示运行时不能真的打开 390 视口逐像素检查，但按当前实现可以先给你一份只读核对：
+
+- 壳层：960 以下切抽屉，设置改成整页 + 分组下拉；文件页在 390 使用资源管理器/编辑器单栏切换。
+- 对话：顶栏、左栏和输入区已放大触控目标；状态栏在窄屏隐藏版本/沙箱段，只保留任务、ctx 与 LOCAL。
+- 仍需注意：顶栏图标还没有到 44px；输入区占高、代码视图与终端的窄屏滚动方式仍值得再验。
+- 这份结论来自预置演示，不是真实浏览器扫描；真实适配问题仍应以 1600/390 截图为准。`,
+    session.model,
+  )
+  setStep(port, sessionId, 2, 'done')
+  setStep(port, sessionId, 3, 'active')
+  setStep(port, sessionId, 3, 'done')
+  port.appendItem(sessionId, {
+    kind: 'notice',
+    id: uid('msg'),
+    ts: Date.now(),
+    text: '窄屏核对完成 · 未修改文件',
+    tone: 'info',
+  })
+  finish(port, sessionId, session, {
+    lastEvent: '窄屏核对完成 · 只读',
+    contextDelta: 1200,
+    inputTokens: 1600,
+    outputTokens: 860,
   })
 }
 

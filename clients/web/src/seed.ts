@@ -459,6 +459,12 @@ export const sessionSeed: Session[] = [
         diff: [
           diffLine('hunk', '@@ -41,12 +41,24 @@ export function Composer() {'),
           diffLine('ctx', '  return ('),
+          diffLine('del', '    <div className="composer legacy">'),
+          diffLine('del', '      <textarea className="input" />'),
+          diffLine('del', '      <div className="composer-bar">'),
+          diffLine('del', '        <SendButton />'),
+          diffLine('del', '      </div>'),
+          diffLine('del', '    </div>'),
           diffLine('add', '    <div className="composer">'),
           diffLine('add', '      <ContextChips />'),
           diffLine('add', '      <textarea onKeyDown={submitOnEnter} />'),

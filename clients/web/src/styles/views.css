@@ -2330,12 +2330,12 @@
   .editor-code {
     padding: 12px 14px 24px;
     font-size: 12px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
+    white-space: pre;
+    overflow-wrap: normal;
   }
 
   .editor-code-row {
-    min-width: 0;
+    min-width: max-content;
   }
 
   .editor-gutter {
@@ -2343,7 +2343,7 @@
   }
 
   .editor-scroll {
-    overflow-x: hidden;
+    overflow-x: auto;
     overflow-y: auto;
   }
 

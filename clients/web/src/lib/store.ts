@@ -200,6 +200,20 @@ function readSaved(): Partial<Persisted> | null {
 
 const saved = readSaved()
 
+function recentUsage(days: UsageDay[]): UsageDay[] {
+  const today = new Date()
+  return days.map((entry, index) => {
+    const date = new Date(today)
+    date.setDate(today.getDate() - (days.length - 1 - index))
+    return {
+      ...entry,
+      day: `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
+    }
+  })
+}
+
+const seededUsage = recentUsage(usageSeed)
+
 const defaultPreferences: Preferences = {
   restoreSession: true,
   confirmPlan: true,
@@ -645,7 +659,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     activityBySession: { ...seedActivity, ...(saved?.activityBySession ?? {}) },
     files: fileTreeSeed,
     terminalLines: terminalSeed,
-    usage: usageSeed,
+    usage: seededUsage,
     openFiles: ['src/components/Composer.tsx', 'src/lib/events.ts'],
     activeFile: 'src/components/Composer.tsx',
     fileQuery: '',
