@@ -1,0 +1,52 @@
+.harness-live-entry {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 12px;
+}
+
+.harness-live,
+.harness-live form,
+.harness-live-result {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.harness-live {
+  gap: 16px;
+}
+
+.harness-live form > button {
+  justify-self: start;
+}
+
+.harness-live input,
+.harness-live textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.harness-live-lookup {
+  display: flex;
+  gap: 8px;
+}
+
+.harness-live-lookup button {
+  flex-shrink: 0;
+}
+
+.harness-live-result {
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.harness-live-result pre {
+  white-space: pre-wrap;
+}

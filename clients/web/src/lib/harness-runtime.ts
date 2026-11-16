@@ -1,0 +1,33 @@
+import type { HarnessRun } from '../../../../src/domain/harness'
+
+const basePath = '/api/harness'
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(basePath + path, { ...options, cache: 'no-store' })
+  } catch {
+    throw new Error('无法连接本地 Harness 服务。请检查服务是否启动。')
+  }
+  const body = response.headers.get('content-type')?.includes('application/json')
+    ? await response.json()
+    : null
+  if (!response.ok || !body) {
+    throw new Error(body?.error ?? '无法连接本地 Harness 服务。请运行 npm start 并使用开发工作台。')
+  }
+  return body
+}
+
+export async function startHarnessRun(workspaceId: string, prompt: string) {
+  await request<{ path: string }>('/project?' + new URLSearchParams({ workspaceId }))
+  return request<{ id: string }>('/runs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ workspaceId, boxId: crypto.randomUUID(), prompt, permission: 'ask' }),
+  })
+}
+
+export function readHarnessRun(id: string, signal?: AbortSignal) {
+  if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
+  return request<HarnessRun>('/runs/' + id, { signal })
+}

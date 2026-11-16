@@ -288,8 +288,8 @@ function GeneralSection() {
         <div className="demo-head">
           <span className="demo-badge">DEMO</span>
           <div>
-            <h3>这个前端是独立演示</h3>
-            <p>界面不连接后端内核。消息、工具调用、审批与用量由本地演示运行时驱动，用于检视完整交互。</p>
+            <h3>演示数据</h3>
+            <p>演示会话、工具调用、审批与用量保存在浏览器本地。会话页的「本地 Harness 运行」连接独立的本机服务。</p>
           </div>
         </div>
         <div className="demo-actions">
@@ -1101,7 +1101,7 @@ function DataSection() {
         <SettingRow title="Harness" description="独立 Agent Harness · 前端原型" badge="0.1.0">
           <span className="mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>build 2026.11.14</span>
         </SettingRow>
-        <SettingRow title="运行方式" description="没有后端连接；运行为本地演示。" badge="DEMO">
+        <SettingRow title="运行方式" description="此处设置用于演示会话。真实运行使用本机服务的配置。" badge="DEMO">
           <span className="mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>offline</span>
         </SettingRow>
         <SettingRow title="最近写入" description="本地状态最后保存的时间。">

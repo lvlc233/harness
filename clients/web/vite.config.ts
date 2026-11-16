@@ -7,6 +7,28 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5178,
     strictPort: true,
+    proxy: {
+      '/api/harness/': {
+        target: 'http://127.0.0.1:4173',
+        changeOrigin: true,
+        bypass(req) {
+          const host = req.headers.host
+          const origin = req.headers.origin
+          const site = req.headers['sec-fetch-site']
+          if (
+            !host || !['127.0.0.1:5178', 'localhost:5178'].includes(host) ||
+            (origin && origin !== `http://${host}`) ||
+            (site && site !== 'same-origin' && site !== 'none')
+          ) return false
+          const path = req.url?.split('?')[0] ?? ''
+          const canRead = req.method === 'GET' &&
+            /^\/api\/harness\/(?:project|runs\/[a-f\d-]{36})$/.test(path)
+          const canStart = req.method === 'POST' && path === '/api/harness/runs'
+          if (!canRead && !canStart) return false
+          if (origin) req.headers.origin = 'http://127.0.0.1:4173'
+        },
+      },
+    },
   },
   build: {
     outDir: 'dist',
