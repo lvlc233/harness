@@ -346,6 +346,22 @@ function ChangesTab({ session }: { session: Session }) {
   const commit = useUIStore((state) => state.commitChanges)
   const stats = totalDiff(session.changes)
   const max = Math.max(1, ...session.changes.map((change) => change.additions + change.deletions))
+  const confirmRevert = () => {
+    if (
+      session.changes.length > 0 &&
+      window.confirm(`还原全部 ${session.changes.length} 个文件？这会丢弃当前工作区里的这些改动。`)
+    ) {
+      revert()
+    }
+  }
+  const confirmCommit = () => {
+    if (
+      session.changes.length > 0 &&
+      window.confirm(`提交 ${session.changes.length} 个文件到当前工作区？`)
+    ) {
+      commit()
+    }
+  }
 
   return (
     <div className="inspector-scroll">
@@ -382,7 +398,7 @@ function ChangesTab({ session }: { session: Session }) {
             <b>{session.checkpoint}</b>
             <span>可以还原到此检查点</span>
           </div>
-          <button type="button" className="icon-btn sm" onClick={revert} title="还原所有变更">
+          <button type="button" className="icon-btn sm" onClick={confirmRevert} title="还原所有变更">
             <RotateCcw size={12} />
           </button>
         </div>
@@ -390,9 +406,6 @@ function ChangesTab({ session }: { session: Session }) {
 
       <div className="inspector-section-head">
         <span className="eyebrow">文件</span>
-        <button type="button" className="inspector-link" onClick={checkpoint}>
-          创建检查点
-        </button>
       </div>
 
       {session.changes.length === 0 && <div className="inspector-empty">没有未提交变更。</div>}
@@ -425,12 +438,17 @@ function ChangesTab({ session }: { session: Session }) {
         <button type="button" className="btn btn-sm" onClick={checkpoint}>
           <Camera size={12} /> 创建检查点
         </button>
-        <button type="button" className="btn btn-sm btn-danger" onClick={revert} disabled={session.changes.length === 0}>
+        <button
+          type="button"
+          className="btn btn-sm btn-danger"
+          onClick={confirmRevert}
+          disabled={session.changes.length === 0}
+        >
           <RotateCcw size={12} /> 还原全部
         </button>
       </div>
       {session.changes.length > 0 && (
-        <button type="button" className="btn btn-sm btn-primary changes-commit" onClick={commit}>
+        <button type="button" className="btn btn-sm btn-primary changes-commit" onClick={confirmCommit}>
           <CheckCircle2 size={12} /> 提交 {session.changes.length} 个文件
         </button>
       )}

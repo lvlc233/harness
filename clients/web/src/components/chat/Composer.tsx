@@ -470,7 +470,14 @@ export function Composer({
                   onClick={() => setMenu(menu === 'model' ? null : 'model')}
                 >
                   <Cpu size={12} />
-                  <span>{model ? model.name : '模型'}</span>
+                  {model ? (
+                    <>
+                      <span className="model-full">{model.name}</span>
+                      <span className="model-short">{model.name.replace('DeepSeek ', '')}</span>
+                    </>
+                  ) : (
+                    <span>模型</span>
+                  )}
                   <ChevronDown size={10} />
                 </button>
                 <Menu

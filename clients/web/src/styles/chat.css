@@ -1931,6 +1931,14 @@
   background: var(--bg-hover);
 }
 
+.model-short {
+  display: none;
+}
+
+.model-full {
+  display: inline;
+}
+
 .composer-toggle {
   display: inline-flex;
   align-items: center;
@@ -2377,18 +2385,18 @@
   white-space: nowrap;
 }
 
-.demo-new {
+.demo-close {
   flex: none;
-  height: 20px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
   margin-left: auto;
-  padding: 0 8px;
-  border: 1px solid rgba(224, 175, 104, 0.28);
   border-radius: 4px;
   color: var(--warning);
-  font-size: 9px;
 }
 
-.demo-new:hover {
+.demo-close:hover {
   background: rgba(224, 175, 104, 0.1);
 }
 
@@ -2553,6 +2561,14 @@
   .topbar .icon-btn {
     width: 44px;
     height: 44px;
+  }
+
+  .model-full {
+    display: none;
+  }
+
+  .model-short {
+    display: inline;
   }
 
   .composer-dock {

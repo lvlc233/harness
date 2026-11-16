@@ -1786,6 +1786,10 @@
     padding: 13px 14px 10px;
   }
 
+  .settings-brand {
+    display: none;
+  }
+
   .settings-head {
     position: relative;
     padding-right: 44px;

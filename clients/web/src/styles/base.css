@@ -201,14 +201,14 @@ ol {
 }
 
 .btn-primary {
-  background: var(--text);
+  background: var(--accent);
   border-color: transparent;
-  color: var(--bg-app);
+  color: var(--on-accent);
 }
 
 .btn-primary:hover {
-  background: var(--text);
-  color: var(--bg-app);
+  background: var(--accent);
+  color: var(--on-accent);
   opacity: 0.9;
 }
 
