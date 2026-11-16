@@ -22,6 +22,32 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 
 export type HarnessWorkspace = { id: string; path: string }
 
+export type HarnessServiceStatus =
+  | { kind: 'connected'; model: string; accepting: boolean; closing: boolean; storageHealthy: boolean }
+  | { kind: 'disconnected' | 'invalid' }
+
+export async function readHarnessServiceStatus(signal: AbortSignal): Promise<HarnessServiceStatus> {
+  let response: Response
+  try {
+    response = await fetch(basePath + '/status', { cache: 'no-store', signal })
+  } catch (error) {
+    if (signal.aborted) throw error
+    return { kind: 'disconnected' }
+  }
+  if (response.status >= 500) return { kind: 'disconnected' }
+  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
+    return { kind: 'invalid' }
+  }
+  const body = await response.json().catch(() => null)
+  if (body?.schemaVersion !== 1 || typeof body.model !== 'string' ||
+      typeof body.accepting !== 'boolean' || typeof body.closing !== 'boolean' ||
+      typeof body.storageHealthy !== 'boolean') {
+    return { kind: 'invalid' }
+  }
+  const { model, accepting, closing, storageHealthy } = body
+  return { kind: 'connected', model, accepting, closing, storageHealthy }
+}
+
 export function bindHarnessWorkspace(id: string, path: string) {
   return request<HarnessWorkspace>('/projects', {
     method: 'POST',

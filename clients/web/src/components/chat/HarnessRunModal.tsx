@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { HarnessRun } from '../../../../../src/domain/harness'
 import type { RequestCard } from '../../../../../src/domain/protocol'
 import { projectPlan } from '../../../../../src/domain/task-plan'
-import { bindHarnessWorkspace, listHarnessWorkspaces, listRecentHarnessRuns, readHarnessRun, startHarnessRun, stopHarnessRun, streamHarnessEvents, type HarnessRunSummary, type HarnessWorkspace } from '../../lib/harness-runtime'
+import { bindHarnessWorkspace, listHarnessWorkspaces, listRecentHarnessRuns, readHarnessRun, readHarnessServiceStatus, startHarnessRun, stopHarnessRun, streamHarnessEvents, type HarnessRunSummary, type HarnessServiceStatus, type HarnessWorkspace } from '../../lib/harness-runtime'
 import { Modal } from '../ui/Modal'
 import { HarnessSteering } from './HarnessSteering'
 import { HarnessRequest } from './HarnessRequest'
@@ -29,7 +29,19 @@ function isActive(status: HarnessRun['status']) {
   return status === 'queued' || status === 'running' || status === 'waiting'
 }
 
+function serviceMessage(status?: HarnessServiceStatus) {
+  if (!status) return '正在检查本地 Harness 服务…'
+  if (status.kind === 'disconnected') return '无法连接本地 Harness 服务。请运行 npm start 或 harness serve，再重新检查。'
+  if (status.kind !== 'connected') return '当前地址未返回有效的 Harness 服务状态。请从本地 Harness 服务或开发代理打开工作台。'
+  if (status.closing) return '服务正在关闭，请重新启动后再检查。'
+  if (!status.storageHealthy) return '运行存储不可用。请查看服务终端中的错误，修复后再检查。'
+  if (!status.accepting) return '服务当前不接收新运行，请稍后重新检查。'
+  return '服务可接收新运行。'
+}
+
 export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [serviceStatus, setServiceStatus] = useState<HarnessServiceStatus>()
+  const [serviceCheck, setServiceCheck] = useState(0)
   const [workspace, setWorkspace] = useState('')
   const [workspaces, setWorkspaces] = useState<HarnessWorkspace[]>()
   const [workspaceError, setWorkspaceError] = useState('')
@@ -51,16 +63,24 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
   const [stopError, setStopError] = useState<{ id: string; message: string }>()
   const stopInFlight = useRef(false)
   const boundWorkspace = workspaces?.find(({ id }) => id === workspace)
+  const serviceUnavailable = serviceStatus !== undefined && (serviceStatus.kind !== 'connected' ||
+    !serviceStatus.accepting || serviceStatus.closing || !serviceStatus.storageHealthy)
 
   useEffect(() => {
     if (!open) return
     const controller = new AbortController()
+    setWorkspaceError('')
+    void readHarnessServiceStatus(controller.signal).then((status) => {
+      if (!controller.signal.aborted) setServiceStatus(status)
+    }, () => {
+      if (!controller.signal.aborted) setServiceStatus({ kind: 'invalid' })
+    })
     listHarnessWorkspaces(controller.signal).then(
       (bindings) => { if (!controller.signal.aborted) setWorkspaces(bindings) },
       (cause) => { if (!controller.signal.aborted) setWorkspaceError(errorMessage(cause)) },
     )
     return () => controller.abort()
-  }, [open])
+  }, [open, serviceCheck])
 
   useEffect(() => {
     if (!open || !historyRequest) return
@@ -209,7 +229,7 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (starting || !boundWorkspace || !prompt.trim()) return
+    if (starting || serviceUnavailable || !boundWorkspace || !prompt.trim()) return
     setSelected(undefined)
     setRecord(undefined)
     setLoading(false)
@@ -246,6 +266,13 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
       onClose()
     }} title="本地 Harness 运行" width={640}>
       <div className="harness-live">
+        <div>
+          <p role="status" id="harness-service-status">
+            {serviceStatus?.kind === 'connected' && <>模型 · {serviceStatus.model}。 </>}
+            {serviceMessage(serviceStatus)}
+          </p>
+          <button type="button" className="btn" onClick={() => setServiceCheck((check) => check + 1)}>重新检查服务</button>
+        </div>
         {workspaces && (
           <details>
             <summary>绑定新工作区</summary>
@@ -278,7 +305,7 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
             <option value="default">服务默认模式</option>
             <option value="plan">计划模式</option>
           </select>
-          <button type="submit" className="btn" disabled={starting || !boundWorkspace || !prompt.trim()}>
+          <button type="submit" className="btn" disabled={starting || serviceUnavailable || !boundWorkspace || !prompt.trim()}>
             {starting ? '正在提交…' : '发起真实运行'}
           </button>
         </form>
