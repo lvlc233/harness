@@ -7,6 +7,7 @@ import { Modal } from '../ui/Modal'
 import { HarnessSteering } from './HarnessSteering'
 import { HarnessRequest } from './HarnessRequest'
 import { HarnessResume } from './HarnessResume'
+import { HarnessRunSearch } from './HarnessRunSearch'
 import { HarnessUsage } from './HarnessUsage'
 import '../../styles/harness-live.css'
 
@@ -302,6 +303,12 @@ export function HarnessRunModal({ open, onClose }: { open: boolean; onClose: () 
             </ol>
           )}
         </section>
+        {open && boundWorkspace && (
+          <HarnessRunSearch key={boundWorkspace.id} workspaceId={boundWorkspace.id} disabled={starting} onSelect={(id) => {
+            setLookupId(id)
+            load(id)
+          }} />
+        )}
         <form onSubmit={(event) => {
           event.preventDefault()
           if (!starting && lookupId.trim()) load(lookupId.trim())

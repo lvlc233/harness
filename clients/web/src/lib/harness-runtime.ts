@@ -120,6 +120,12 @@ export function resumeHarnessRun(id: string, prompt: string, mode?: 'execute') {
 
 export type HarnessRunSummary = Pick<HarnessRun, 'id' | 'title' | 'prompt' | 'status' | 'createdAt'>
 
+export type HarnessRunMatch = { id: string; excerpt: string }
+
+export function searchHarnessRuns(workspaceId: string, q: string, signal: AbortSignal) {
+  return request<HarnessRunMatch[]>('/runs/search?' + new URLSearchParams({ workspaceId, q }), { signal })
+}
+
 export async function listRecentHarnessRuns(workspaceId: string, signal: AbortSignal) {
   if (!workspaceId.trim()) throw new Error('请输入已绑定的工作区 ID。')
   const query = '?' + new URLSearchParams({ workspaceId })
