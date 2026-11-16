@@ -30,6 +30,8 @@ toolPolicy 可在本机 YAML 中按完整工具名配置 ask 或 deny。deny 返
 
 在 YAML 设置 `terminalSandboxImage: alpine:3.20`，或设置环境变量 `HARNESS_TERMINAL_SANDBOX_IMAGE`，可让前台 terminal 和后台 terminal job 一律使用 Docker。要求 Windows Docker Desktop 的本机 Linux 引擎或 Linux 的本机 Docker socket，以及已安装、带 `/bin/sh` 的可信 Linux 镜像。启动服务不拉取镜像。项目目录映射为可写的 `/workspace`，容器根文件系统只读，临时文件写入 `/tmp`，禁用网络，宿主环境变量不传入容器。项目目录须与 Harness 运行存储及配置分开；该目录里已有的其他文件仍可被容器读取。取消或超时会强制移除容器，Docker 不可用时工具报错。此设置只覆盖终端执行，原生文件工具和 MCP 仍在容器之外。
 
+每个终端容器默认最多使用 2 个 CPU、1024 MiB 内存和 128 个进程，禁用交换空间。可在 YAML 中按需覆盖，例如 `terminalSandboxLimits: { cpus: 1.5, memoryMiB: 768, pids: 64 }`，省略项沿用默认值。CPU 范围为 0.1–64，内存与进程上限分别为 64–65536 MiB 和 16–4096，后两项须为整数。
+
 启用 Docker 终端隔离后，服务启动时会在持有存储锁后清理同一存储目录上次遗留的沙箱容器。其他实例的容器不受影响，旧命令不会重放。Docker 暂时不可用时，服务仍可启动。每次终端调用会先重试清理，成功后才启动命令。升级前未标记归属的旧容器不会被自动清理。
 
 非法工具调用以 JSON `error` 返回模型，包含 `code` 和 `message`。未知工具与非法参数附带当前 `availableTools` 名称，分别使用 `unknown_tool`、`invalid_arguments`；审批拒绝使用 `permission_denied`。错误作为原调用的工具结果落盘，继续模型循环；不会因未知名称或参数错误进入审批或执行。工具执行错误和审批内部失败分别标为 `tool_execution_failed`、`approval_failed`。

@@ -44,13 +44,26 @@ export async function recoverTerminalSandboxes(owner) {
   }
 }
 
+export function terminalSandboxLimits(value = {}) {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some(key => !["cpus", "memoryMiB", "pids"].includes(key)))
+    throw new Error("Invalid terminalSandboxLimits");
+  const { cpus = 2, memoryMiB = 1024, pids = 128 } = value;
+  if (!Number.isFinite(cpus) || cpus < 0.1 || cpus > 64 ||
+      !Number.isInteger(memoryMiB) || memoryMiB < 64 || memoryMiB > 65536 ||
+      !Number.isInteger(pids) || pids < 16 || pids > 4096)
+    throw new Error("Invalid terminalSandboxLimits: cpus must be 0.1–64, memoryMiB 64–65536 and pids 16–4096");
+  return { cpus, memoryMiB, pids };
+}
+
 /** The calling tool must obtain explicit approval regardless of backend. */
-export async function runTerminal(command, { cwd, signal, timeout = 60000, onOutput, sandboxImage, sandboxOwner, protectedPaths = [] }) {
+export async function runTerminal(command, { cwd, signal, timeout = 60000, onOutput, sandboxImage, sandboxOwner, sandboxLimits, protectedPaths = [] }) {
   signal?.throwIfAborted();
   if (typeof command !== "string" || !command.trim() || command.length > 12000)
     throw new Error("Invalid command");
   const options = { cwd, signal, timeout, onOutput };
-  if (sandboxImage !== undefined) return runDocker(command, sandboxImage, options, protectedPaths, sandboxOwner);
+  if (sandboxImage !== undefined)
+    return runDocker(command, sandboxImage, options, protectedPaths, sandboxOwner, terminalSandboxLimits(sandboxLimits));
   return captureTerminal(
     process.platform === "win32" ? process.env.ComSpec || "C:/Windows/System32/cmd.exe" : "/bin/bash",
     process.platform === "win32" ? ["/d", "/s", "/c", `"${command}"`] : ["--noprofile", "--norc", "-c", command],
@@ -58,7 +71,7 @@ export async function runTerminal(command, { cwd, signal, timeout = 60000, onOut
   );
 }
 
-async function runDocker(command, image, options, protectedPaths, owner) {
+async function runDocker(command, image, options, protectedPaths, owner, { cpus, memoryMiB, pids }) {
   if (typeof image !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,254}$/.test(image))
     throw new Error("Invalid terminal sandbox image");
   const workspace = await realpath(options.cwd);
@@ -84,6 +97,8 @@ async function runDocker(command, image, options, protectedPaths, owner) {
   try {
     await dockerCommand(docker, ["create", "--name", name, "--pull", "never", "--platform", "linux",
         ...(owner ? ["--label", ownerLabel + "=" + owner] : []),
+        "--cpus", String(cpus), "--memory", memoryMiB + "m", "--memory-swap", memoryMiB + "m",
+        "--pids-limit", String(pids),
         "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--no-healthcheck", "--mount",
         `type=bind,source=${workspace},target=/workspace,bind-recursive=disabled`, "--workdir", "/workspace",

@@ -21,7 +21,7 @@ import { planTools } from "./kernel/plan";
 import { webTools } from "./kernel/web";
 import { jobTools } from "./kernel/jobs";
 import { TerminalJobs, type JobLimits } from "../runtime/terminal-jobs";
-import { recoverTerminalSandboxes, runTerminal } from "../runtime/terminal.mjs";
+import { recoverTerminalSandboxes, runTerminal, terminalSandboxLimits, type TerminalSandboxLimits } from "../runtime/terminal.mjs";
 import type { DelegationRoles } from "./runtime-contract";
 import { randomUUID } from "node:crypto";
 import { compileToolSchema } from "./kernel/tool-schema";
@@ -69,6 +69,7 @@ export type NativeConfig = ProviderConfig & {
   configFile?: string;
   jobLimits?: JobLimits;
   terminalSandboxImage?: string;
+  terminalSandboxLimits?: TerminalSandboxLimits;
   skillRoots?: string[];
   resourceRoots?: string[];
   instructionFiles?: string[];
@@ -165,6 +166,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
             "mode",
             "jobLimits",
             "terminalSandboxImage",
+            "terminalSandboxLimits",
           ].includes(key),
       )
     )
@@ -293,6 +295,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     cwd,
     jobLimits: local.jobLimits as JobLimits | undefined,
     terminalSandboxImage,
+    terminalSandboxLimits: local.terminalSandboxLimits === undefined ? undefined : terminalSandboxLimits(local.terminalSandboxLimits),
     configFile,
     mode,
     captureModelInput: process.env.HARNESS_CAPTURE_MODEL_INPUT === "1",
@@ -473,7 +476,7 @@ export async function createNativeServer(config: NativeConfig) {
         await ensureSandboxRecovery(sandboxOwner);
         if (compromised) throw new Error("Harness storage lock is unavailable");
       }
-      return runTerminal(command, { ...options, sandboxImage, sandboxOwner, protectedPaths });
+      return runTerminal(command, { ...options, sandboxImage, sandboxOwner, sandboxLimits: config.terminalSandboxLimits, protectedPaths });
     };
     const service = await createHarnessServer(
       {
