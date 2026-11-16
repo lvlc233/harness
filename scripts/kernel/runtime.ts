@@ -27,6 +27,7 @@ export type KernelTool = {
   description: string;
   parameters: Record<string, unknown>;
   approval: boolean;
+  approvalContext?: string;
   sideEffect?: boolean;
   execute(input: Record<string, unknown>, signal: AbortSignal): Promise<string>;
 };
@@ -277,7 +278,8 @@ export class NativeRuntime {
           kind: "approval",
           title: `允许本次 ${tool.name} 操作？`,
           command: JSON.stringify(input, null, 2),
-          description: "由本项目内核执行，请核对实际参数。" + (policySource ? ` Configured policy: ${policySource}=ask.` : " Tool default requires approval."),
+          description: "由本项目内核执行，请核对实际参数。" + (policySource ? ` Configured policy: ${policySource}=ask.` : " Tool default requires approval.") +
+            (tool.approvalContext ? " " + tool.approvalContext : ""),
           status: "pending",
         },
       });

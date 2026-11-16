@@ -1,3 +1,4 @@
+export const dockerTerminalContext: string;
 export function recoverTerminalSandboxes(owner: string): Promise<void>;
 export type TerminalSandboxLimits = { cpus?: number; memoryMiB?: number; pids?: number };
 export function terminalSandboxLimits(value?: unknown): Required<TerminalSandboxLimits>;

@@ -5,6 +5,8 @@ import { isAbsolute, parse, relative, resolve, sep } from "node:path";
 import { realpath } from "node:fs/promises";
 import { promisify } from "node:util";
 
+export const dockerTerminalContext = "Runs in a Linux Docker container with networking disabled. Use /bin/sh syntax. The project is mounted at /workspace, which is the working directory. The container does not mount the rest of the host filesystem.";
+
 const exec = promisify(execFile);
 const ownerLabel = "io.harness.terminal-owner";
 const sandboxName = "harness-terminal-";

@@ -634,7 +634,7 @@ export async function createNativeServer(config: NativeConfig) {
             const role = options.delegationRole;
             const roleInstructions = roleConfig?.instructions;
             const loadSystem = async () => {
-              const base = await instructions(options.cwd, config.instructionFiles, options.model);
+              const base = await instructions(options.cwd, config.instructionFiles, options.model, sandboxImage !== undefined);
               return roleInstructions ? base + "\n\nConfigured read-only agent role " + role + ":\n" + roleInstructions : base;
             };
             const system = await loadSystem();
@@ -703,10 +703,10 @@ export async function createNativeServer(config: NativeConfig) {
                 tools: textOnly ? [] : [
                   outputs.tool(),
                   ...webTools(),
-                  ...jobTools(jobs),
+                  ...jobTools(jobs, sandboxImage !== undefined),
                   ...planTools(options.history),
                   ...workspaceTools(options.cwd, options.permission ?? "ask", protectedPaths,
-                    options.runId ? new FileCheckpoints(config.storage, options.runId, options.cwd) : undefined, executeTerminal),
+                    options.runId ? new FileCheckpoints(config.storage, options.runId, options.cwd) : undefined, executeTerminal, sandboxImage !== undefined),
                   ...catalog.tools(),
                   ...resourceTools(config.resourceRoots ?? []),
                   ...mcp.tools(),

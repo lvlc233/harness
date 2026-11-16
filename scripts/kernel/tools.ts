@@ -1,7 +1,7 @@
 import { realpath, stat, open, mkdir } from "node:fs/promises";
 import { resolve, relative, isAbsolute, sep, dirname } from "node:path";
 import { HarnessProjects } from "../harness-projects";
-import { runTerminal } from "../../runtime/terminal.mjs";
+import { dockerTerminalContext, runTerminal } from "../../runtime/terminal.mjs";
 import { ToolPermissionError, type KernelTool } from "./runtime";
 import { withFileLock } from "./file-locks";
 import { atomicFileWrite } from "../atomic-file";
@@ -29,6 +29,7 @@ export function workspaceTools(
   protectedPaths: string[] = [],
   checkpoints?: FileCheckpoints,
   executeTerminal: typeof runTerminal = runTerminal,
+  dockerTerminal = false,
 ): KernelTool[] {
   const projects = new HarnessProjects("", cwd);
   const observations = new Map<string, string>();
@@ -358,7 +359,10 @@ export function workspaceTools(
     },
     {
       name: "terminal",
-      description: `Execute a command in project after explicit approval. Runs as host user, without OS sandbox. ${process.platform === "win32" ? "Use cmd.exe syntax." : "Use bash syntax."}`,
+      description: "Execute a command in project after explicit approval. " + (dockerTerminal
+        ? dockerTerminalContext
+        : `Runs as host user, without OS sandbox. ${process.platform === "win32" ? "Use cmd.exe syntax." : "Use bash syntax."}`),
+      ...(dockerTerminal && { approvalContext: dockerTerminalContext }),
       parameters: schema(
         {
           command: string,
