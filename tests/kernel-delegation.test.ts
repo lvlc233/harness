@@ -149,6 +149,9 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
   const traffic: { path?: string; model: string; key?: string }[] = [];
   const requests: Record<string, unknown>[] = [];
   const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
+  let batchInFlight = 0;
+  let releaseBatch!: () => void;
+  const batchOverlap = new Promise<void>(done => { releaseBatch = done; });
   const provider = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -156,6 +159,10 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     requests.push(input);
     const child = req.url === "/child/messages";
     traffic.push({ path: req.url, model: input.model, key: child ? String(req.headers["x-api-key"]) : req.headers.authorization });
+    if (input.model === "shared-child" && JSON.stringify(input.messages).includes("batch overlap marker")) {
+      if (++batchInFlight === 2) releaseBatch();
+      await batchOverlap;
+    }
     if (req.url === "/explore/chat/completions") {
       res.writeHead(200, { "content-type": "application/json", "x-ratelimit-remaining-requests": "3" });
       res.end(JSON.stringify({ usage, choices: [{ finish_reason: "stop", message: { role: "assistant", content: "explorer finding" } }] }));
@@ -179,7 +186,12 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     res.end(JSON.stringify({ usage, choices: [{ finish_reason: result.role === "tool" ? "stop" : "tool_calls",
       message: result.role === "tool" ? { role: "assistant", content: String(result.content) } :
         { role: "assistant", tool_calls: [{ id: "delegate-1", type: "function",
-          function: { name: "delegate_readonly", arguments: JSON.stringify({ prompt: "Report a finding", role }) } }] } }] }));
+          function: result.content === "Batch review" ? { name: "delegate_readonly_batch", arguments: JSON.stringify({
+            tasks: [
+              { prompt: "First batch overlap marker", role: "explorer" },
+              { prompt: "Second batch overlap marker", role: "reviewer" },
+            ],
+          }) } : { name: "delegate_readonly", arguments: JSON.stringify({ prompt: "Report a finding", role }) } }] } }] }));
   });
   let service: Awaited<ReturnType<typeof createNativeServer>> | undefined;
   try {
@@ -266,7 +278,19 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     const denied = await run("Explore", "routed");
     assert.equal(service.runs.children(denied).length, 0);
     assert(traffic.slice(deniedStart).every(request => request.path === "/named/chat/completions"));
+    const batch = await run("Batch review");
+    const batchParent = service.runs.get(batch);
+    const children = service.runs.children(batch);
+    assert.equal(batchInFlight, 2);
+    assert.equal(batchParent.status, "completed");
+    assert.equal(children.length, 2);
+    const results = JSON.parse(batchParent.transcript?.at(-1)?.content ?? "[]");
+    assert.deepEqual(results.map(({ text }: { text: string }) => text), ["explorer finding", "secondary finding"]);
+    assert.deepEqual(results.map(({ id }: { id: string }) => children.find(child => child.id === id)?.delegationRole),
+      ["explorer", "reviewer"]);
+    assert(children.every(child => child.delegationBudget?.maxCostUsd === 0.499985));
   } finally {
+    releaseBatch();
     await service?.close();
     provider.close();
     provider.closeAllConnections();

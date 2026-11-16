@@ -188,6 +188,8 @@ ask_user 是内核内置工具：生成真实 input request，等待用户逐字
 
 执行、计划和目标运行可用 `delegate_readonly` 让独立子运行检查同一项目。子运行从委派指令和当前系统规则开始，只提供 read、list、search、glob、stat、read_output。父运行等待子结果，取消时会取消尚在执行的子运行。子运行有独立记录，通过 `harness children <run-id>` 查找，再用 `show` 查看。
 
+`delegate_readonly_batch` 可并行提交两个独立的只读检查。结果按输入顺序返回，包含子运行 ID。每个子运行最多使用剩余 token 和费用预算的一半，token 向下取整。角色授权和子运行上限与单次委派一致。
+
 每个父运行最多创建四个子运行，整个服务有两个独立的子代理执行槽，子代理不再委派。token 和费用预算由父子共享。子运行获得剩余额度，父运行扣除其已报告用量后才继续。无法核实用量时，启用预算的父运行停止。父运行用量报告单列 `delegated`。日统计和目标预算从实际子运行记录计入一次。
 
 通过 `delegationModel` 或 `HARNESS_DELEGATION_MODEL` 指定子代理模型，默认使用主模型。子模型沿用服务协议、端点和认证，运行记录保存实际模型。父运行有费用预算时，子模型必须在 `modelPrices` 中配置单价才提供委派。

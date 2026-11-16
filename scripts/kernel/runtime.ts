@@ -365,48 +365,82 @@ export class NativeRuntime {
     if (!this.options.textOnly && this.options.delegate) {
       const delegate = this.options.delegate;
       const roles = Object.entries(this.options.delegationRoles ?? {});
-      const tool: KernelTool = {
+      const item = {
+        type: "object", properties: {
+          prompt: { type: "string", minLength: 1, maxLength: 8000 },
+          ...(roles.length ? { role: { type: "string", enum: roles.map(([name]) => name),
+            description: roles.map(([name, description]) => name + ": " + description).join("\n") } } : {}),
+        },
+        required: this.options.delegationRequiresRole ? ["prompt", "role"] : ["prompt"], additionalProperties: false,
+      };
+      const maxTokens = this.options.maxTotalTokens;
+      const maxCostUsd = this.options.maxCostUsd;
+      const remainingBudget = () => ({
+        maxTokens: maxTokens === undefined ? undefined : maxTokens - usedTokens,
+        maxCostUsd: maxCostUsd === undefined ? undefined : maxCostUsd - spentUsd,
+      });
+      const account = (child: Awaited<ReturnType<typeof delegate>>) => {
+        emit({ type: "activity", label: "Delegated usage", status: "done",
+          detail: JSON.stringify({ runId: child.id, tokens: child.tokens, usd: child.usd }) });
+        usedTokens += child.tokens ?? 0;
+        spentUsd += child.usd ?? 0;
+        if ((maxTokens !== undefined && child.tokens === null) || (maxCostUsd !== undefined && child.usd === null))
+          delegationBudgetStop = "Run budget cannot be verified after delegation";
+        else if (!delegationBudgetStop && maxTokens !== undefined && usedTokens >= maxTokens)
+          delegationBudgetStop = "Run token budget reached; no further tools or model calls will execute";
+        else if (!delegationBudgetStop && maxCostUsd !== undefined && spentUsd >= maxCostUsd)
+          delegationBudgetStop = "Run cost budget reached";
+        return child;
+      };
+      const unknownUsage = () => {
+        if (maxTokens !== undefined || maxCostUsd !== undefined)
+          delegationBudgetStop = "Run budget cannot be verified after delegation";
+      };
+      const delegationTools: KernelTool[] = [{
         name: "delegate_readonly",
         description: "Ask a separate read-only agent to inspect the same project. Supply a self-contained question. Returns its run ID and answer.",
+        parameters: item,
+        approval: false,
+        execute: async (input, childSignal) => {
+          try {
+            return JSON.stringify(account(await delegate(String(input.prompt), childSignal, remainingBudget(),
+              typeof input.role === "string" ? input.role : undefined)));
+          } catch (error) {
+            unknownUsage();
+            throw error;
+          }
+        },
+      }, {
+        name: "delegate_readonly_batch",
+        description: "Ask two independent read-only agents to inspect the same project in parallel. Returns run IDs and answers in input order. Each child receives half of any remaining parent budget.",
         parameters: {
-          type: "object", properties: {
-            prompt: { type: "string", minLength: 1, maxLength: 8000 },
-            ...(roles.length ? { role: { type: "string", enum: roles.map(([name]) => name),
-              description: roles.map(([name, description]) => name + ": " + description).join("\n") } } : {}),
-          },
-          required: this.options.delegationRequiresRole ? ["prompt", "role"] : ["prompt"], additionalProperties: false,
+          type: "object", properties: { tasks: { type: "array", minItems: 2, maxItems: 2, items: item } },
+          required: ["tasks"], additionalProperties: false,
         },
         approval: false,
         execute: async (input, childSignal) => {
-          const maxTokens = this.options.maxTotalTokens;
-          const maxCostUsd = this.options.maxCostUsd;
-          let child;
-          try {
-            child = await delegate(String(input.prompt), childSignal, {
-              maxTokens: maxTokens === undefined ? undefined : maxTokens - usedTokens,
-              maxCostUsd: maxCostUsd === undefined ? undefined : maxCostUsd - spentUsd,
-            }, typeof input.role === "string" ? input.role : undefined);
-          } catch (error) {
-            if (maxTokens !== undefined || maxCostUsd !== undefined)
-              delegationBudgetStop = "Run budget cannot be verified after delegation";
-            throw error;
-          }
-          emit({ type: "activity", label: "Delegated usage", status: "done",
-            detail: JSON.stringify({ runId: child.id, tokens: child.tokens, usd: child.usd }) });
-          usedTokens += child.tokens ?? 0;
-          spentUsd += child.usd ?? 0;
-          if ((maxTokens !== undefined && child.tokens === null) || (maxCostUsd !== undefined && child.usd === null))
-            delegationBudgetStop = "Run budget cannot be verified after delegation";
-          else if (maxTokens !== undefined && usedTokens >= maxTokens)
-            delegationBudgetStop = "Run token budget reached; no further tools or model calls will execute";
-          else if (maxCostUsd !== undefined && spentUsd >= maxCostUsd)
-            delegationBudgetStop = "Run cost budget reached";
-          return JSON.stringify(child);
+          const remaining = remainingBudget();
+          const budget = {
+            maxTokens: remaining.maxTokens === undefined ? undefined : Math.floor(remaining.maxTokens / 2),
+            maxCostUsd: remaining.maxCostUsd === undefined ? undefined : remaining.maxCostUsd / 2,
+          };
+          if ((budget.maxTokens !== undefined && budget.maxTokens < 1) ||
+              (budget.maxCostUsd !== undefined && budget.maxCostUsd <= 0))
+            throw new Error("Remaining run budget cannot be split between two delegated agents");
+          const tasks = input.tasks as { prompt: string; role?: string }[];
+          const results = await Promise.allSettled(tasks.map(async ({ prompt, role }) => delegate(prompt, childSignal, budget, role)));
+          return JSON.stringify(results.map(result => {
+            if (result.status === "fulfilled") return account(result.value);
+            unknownUsage();
+            return { id: null, status: "failed", text: "", tokens: null, usd: null };
+          }));
         },
-      };
-      if (tools.some(candidate => candidate.name === tool.name)) throw new Error("Reserved delegation tool name");
-      tools.push(tool);
-      this.validators.set(tool.name, compileToolSchema(tool.parameters));
+      }];
+      for (const tool of delegationTools) {
+        if (tools.some(candidate => candidate.name === tool.name)) throw new Error("Reserved delegation tool name");
+        tools.push(tool);
+        this.validators.set(tool.name, compileToolSchema(tool.parameters));
+      }
     }
     const recordCost = (usage: KernelMessage["usage"], spanId: string, route?: KernelOptions["compactionRoute"] | FallbackBillingRoute) => {
       const price = route ? route.tokenPrice : this.options.tokenPrice;
@@ -652,7 +686,7 @@ export class NativeRuntime {
             const tool = tools.find((t) => t.name === call.function.name);
             errorCode = "unknown_tool";
             if (!tool) throw new Error("Unknown tool");
-            if (this.options.mode === "plan" && !new Set(["read", "list", "search", "glob", "stat", "get_plan", "update_plan", "ask_user", "read_output", "list_skills", "read_skill", "list_resources", "read_resource", "search_resources", ...(this.options.delegate ? ["delegate_readonly"] : [])]).has(tool.name)) {
+            if (this.options.mode === "plan" && !new Set(["read", "list", "search", "glob", "stat", "get_plan", "update_plan", "ask_user", "read_output", "list_skills", "read_skill", "list_resources", "read_resource", "search_resources", ...(this.options.delegate ? ["delegate_readonly", "delegate_readonly_batch"] : [])]).has(tool.name)) {
               errorCode = "permission_denied";
               throw new Error("Plan mode forbids this tool: " + tool.name);
             }

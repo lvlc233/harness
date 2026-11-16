@@ -360,13 +360,16 @@ export class HarnessRuns {
       throw new Error("Delegation role is not enabled for this primary route");
     signal = AbortSignal.any([signal, live.controller.signal]);
     signal.throwIfAborted();
-    if ([...this.runs.values()].filter(run => run.delegatedFrom === parent.id).length >= 4)
-      throw new Error("Run delegation limit reached");
-    const child = await this.create({
-      workspaceId: parent.workspaceId, boxId: randomUUID(), cwd: parent.cwd, permission: "ask",
-      mode: "plan", prompt, delegatedFrom: parent.id, delegationBudget: budget,
-      delegationRole: role,
-    }, signal);
+    const child = await withFileLock("delegation:" + parent.id, () => {
+      signal.throwIfAborted();
+      if ([...this.runs.values()].filter(run => run.delegatedFrom === parent.id).length >= 4)
+        throw new Error("Run delegation limit reached");
+      return this.create({
+        workspaceId: parent.workspaceId, boxId: randomUUID(), cwd: parent.cwd, permission: "ask",
+        mode: "plan", prompt, delegatedFrom: parent.id, delegationBudget: budget,
+        delegationRole: role,
+      }, signal);
+    });
     try {
       if (activeRun(this.get(child.id).status)) await new Promise<void>((resolve, reject) => {
         const abort = () => { clean(); reject(signal.reason); };
