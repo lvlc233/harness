@@ -13,7 +13,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     ? await response.json()
     : null
   if (!response.ok || !body) {
-    throw new Error(body?.error ?? '无法连接本地 Harness 服务。请运行 npm start 并使用开发工作台。')
+    throw new Error(body?.error ?? '无法连接本地 Harness 服务。请运行 npm start，并通过本地服务或开发代理打开工作台。')
   }
   return body
 }
