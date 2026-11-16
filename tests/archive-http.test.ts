@@ -67,3 +67,28 @@ test("a delayed bind request cannot switch a project after a run starts", async 
     assert.equal(await response, 400);
   } finally { bind.destroy(); await runs.close(); server.close(); server.closeAllConnections(); }
 });
+
+test("a run with a stale expected project path is rejected after rebinding", async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "harness-stale-project-")));
+  const rebound = await realpath(await mkdtemp(join(directory, "rebound-")));
+  let executions = 0;
+  const { server, runs } = await createHarnessServer({ cwd: directory, env: {}, model: "test", provider: "test" }, directory,
+    () => { executions++; throw new Error("unexpected execution"); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/api/harness/`;
+  const send = (route: string, method: string, value: unknown) =>
+    fetch(base + route, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(value) });
+  try {
+    assert.equal((await send("project?workspaceId=w", "PUT", { path: directory })).status, 200);
+    const [binding] = await (await fetch(base + "projects")).json();
+    assert.deepEqual(binding, { id: "w", path: directory });
+    assert.equal((await send("project?workspaceId=w", "PUT", { path: rebound })).status, 200);
+    const response = await send("runs", "POST", {
+      workspaceId: "w", expectedProjectPath: binding.path, boxId: "b", prompt: "run", permission: "ask",
+    });
+    assert.equal(response.status, 400);
+    assert.equal(runs.list().length, 0);
+    assert.equal(executions, 0);
+  } finally { await runs.close(); server.close(); server.closeAllConnections(); }
+});

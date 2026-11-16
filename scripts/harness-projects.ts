@@ -32,6 +32,9 @@ export class HarnessProjects {
       if (error.code !== "ENOENT") throw error;
     }
   }
+  bindings() {
+    return Object.entries(this.projects).map(([id, path]) => ({ id, path }));
+  }
   async root(workspaceId: string) {
     return realpath(
       Object.hasOwn(this.projects, workspaceId)

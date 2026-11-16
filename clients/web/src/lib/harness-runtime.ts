@@ -18,12 +18,24 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return body
 }
 
-export async function startHarnessRun(workspaceId: string, prompt: string) {
-  await request<{ path: string }>('/project?' + new URLSearchParams({ workspaceId }))
+export type HarnessWorkspace = { id: string; path: string }
+
+export async function listHarnessWorkspaces(signal: AbortSignal) {
+  const projects = await request<HarnessWorkspace[]>('/projects', { signal })
+  return projects.sort((a, b) => a.id.localeCompare(b.id))
+}
+
+export async function startHarnessRun(workspace: HarnessWorkspace, prompt: string) {
   return request<{ id: string }>('/runs', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ workspaceId, boxId: crypto.randomUUID(), prompt, permission: 'ask' }),
+    body: JSON.stringify({
+      workspaceId: workspace.id,
+      expectedProjectPath: workspace.path,
+      boxId: crypto.randomUUID(),
+      prompt,
+      permission: 'ask',
+    }),
   })
 }
 

@@ -20,6 +20,11 @@
   justify-self: start;
 }
 
+#harness-workspace-path {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .harness-live input,
 .harness-live textarea,
 .harness-live select {

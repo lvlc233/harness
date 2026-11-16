@@ -306,16 +306,21 @@ export async function createHarnessServer(
             !["ask", "workspace", "full"].includes(input.permission)
           )
             throw new Error("运行缺少有效会话、提问或权限。");
-          const run = await projectMutation(async () => runs.create({
-            workspaceId: input.workspaceId,
-            boxId: input.boxId,
-            prompt: input.prompt,
-            permission: input.permission,
-            mode: input.mode,
-            outputSchema: input.outputSchema,
-            reasoningEffort: input.reasoningEffort,
-            cwd: await projects.root(input.workspaceId),
-          }));
+          const run = await projectMutation(async () => {
+            const cwd = await projects.root(input.workspaceId);
+            if (input.expectedProjectPath !== undefined && input.expectedProjectPath !== cwd)
+              throw new Error("工作区目录已变更。请重新打开面板并选择工作区。");
+            return runs.create({
+              workspaceId: input.workspaceId,
+              boxId: input.boxId,
+              prompt: input.prompt,
+              permission: input.permission,
+              mode: input.mode,
+              outputSchema: input.outputSchema,
+              reasoningEffort: input.reasoningEffort,
+              cwd,
+            });
+          });
           reply(res, 201, { id: run.id });
           return true;
         }
@@ -544,6 +549,10 @@ export async function createHarnessServer(
             if (!activeRun(snapshot.status)) res.end();
             return true;
           }
+        }
+        if (route === "projects" && method === "GET") {
+          reply(res, 200, projects.bindings());
+          return true;
         }
         if (["project", "tree", "file", "search", "changes"].includes(route)) {
           if (!workspaceId || workspaceId.length > 256)
