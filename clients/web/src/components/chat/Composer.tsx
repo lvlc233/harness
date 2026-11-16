@@ -175,6 +175,7 @@ export function Composer({
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
+      if (running) return
       if (menu === 'slash') {
         const command = slashCommands[menuIndex]
         if (command) insertSlash(command.command)

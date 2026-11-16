@@ -1882,7 +1882,18 @@
   }
 
   .settings-foot {
+    display: flex;
+    justify-content: flex-end;
+    padding: 8px 14px;
+  }
+
+  .settings-foot span {
     display: none;
+  }
+
+  .settings-foot .btn {
+    width: auto;
+    min-width: 92px;
   }
 
   .settings-summary {

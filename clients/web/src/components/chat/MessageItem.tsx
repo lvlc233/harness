@@ -43,7 +43,9 @@ function Reasoning({ item }: { item: Extract<ChatItem, { kind: 'reasoning' }> })
     <div className="reasoning" data-open={open}>
       <button type="button" className="reasoning-head" onClick={() => setOpen((value) => !value)}>
         <Sparkles size={13} />
-        <span>{item.durationSec == null ? '思考中…' : `思考了 ${item.durationSec} 秒`}</span>
+        <span>
+          {item.stopped ? '思考已停止' : item.durationSec == null ? '思考中…' : `思考了 ${item.durationSec} 秒`}
+        </span>
         <span className="reasoning-preview">
           {item.text.replace(/\s+/g, ' ').slice(0, 46)}
           {item.text.length > 46 ? '…' : ''}

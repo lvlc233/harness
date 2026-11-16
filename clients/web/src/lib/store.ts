@@ -902,6 +902,8 @@ export const useUIStore = create<UIState>()((set, get) => {
                   ? { ...item, streaming: false }
                   : item.kind === 'tool' && item.tool.status === 'running'
                     ? { ...item, tool: { ...item.tool, status: 'stopped' as const, meta: '已停止' } }
+                    : item.kind === 'reasoning' && item.durationSec == null
+                      ? { ...item, stopped: true }
                     : item.kind === 'plan'
                       ? {
                           ...item,

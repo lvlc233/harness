@@ -159,6 +159,7 @@ export interface ChatReasoningItem {
   ts: number
   text: string
   durationSec?: number
+  stopped?: boolean
   collapsed?: boolean
 }
 export interface ChatToolItem {
