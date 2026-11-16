@@ -21,6 +21,7 @@ diagnose [--format json] 不需要启动服务，打印当前进程环境解析�
 
 - `run --reasoning-effort <档位>` 覆盖 Chat Completions 或 Responses 服务的默认推理档位。显式档位写入运行记录，续接、分叉、重试与手动压缩沿用。接受的档位取决于所用模型。
 - `run --model <ID或别名>` 为新运行选择模型。服务使用已有主供应商，并在运行记录中保存解析后的模型 ID。
+- `run --route <路由名>` 使用服务配置的 `primaryRoutes` 命名主路由，适用于新运行。
 - list：列运行，可用 --workspace 限定。
 - jobs <运行ID> [--job-id <作业ID>]：查看所属终端作业的持久记录。列表省略输出正文，指定作业 ID 返回结果。仅回查，不启动或重放命令；历史 running 不代表进程当前仍在运行，需结合 runActive 判断。
 - project --workspace <id>：查询项目当前绑定的根目录。

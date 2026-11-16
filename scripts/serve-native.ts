@@ -40,6 +40,7 @@ export type NativeConfig = ProviderConfig & {
   nativeOutputSchema?: boolean;
   delegationModel?: string;
   delegationRoles?: Record<string, DelegationRoles[string] & { provider?: NativeConfig["delegationProvider"]; tokenPrice?: TokenPrice }>;
+  primaryRoutes?: Record<string, PrimaryProviderRoute>;
   delegationProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & {
     modelProtocol: ModelProtocol;
   };
@@ -144,6 +145,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
             "baseUrl",
             "modelProtocol",
             "fallbackProvider",
+            "primaryRoutes",
             "localModelBackend",
             "reasoningEffort",
             "delegationModel",
@@ -304,6 +306,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     baseUrl,
     modelProtocol,
     fallbackProvider: parseFallbackProvider(local.fallbackProvider),
+    primaryRoutes: parsePrimaryRoutes(local.primaryRoutes, resolveModel),
     localModelBackend,
     reasoningEffort,
     nativeOutputSchema: local.nativeOutputSchema as boolean | undefined,
@@ -385,6 +388,26 @@ function parseDelegationRoles(value: unknown, resolveModel: (model: string) => s
   }));
 }
 type ModelProtocol = keyof typeof providers;
+type PrimaryProviderRoute = NonNullable<NativeConfig["delegationProvider"]> & {
+  model: string;
+  tokenPrice?: TokenPrice;
+};
+
+function parsePrimaryRoutes(value: unknown, resolveModel: (model: string) => string | undefined): NativeConfig["primaryRoutes"] {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 16)
+    throw new Error("primaryRoutes must map up to 16 names to primary provider routes");
+  return Object.fromEntries(Object.entries(value).map(([name, config]) => {
+    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !config || typeof config !== "object" || Array.isArray(config))
+      throw new Error("Invalid primary provider route");
+    const { model, tokenPrice, ...provider } = config;
+    if (typeof model !== "string" || !model || model.length > 256 || /[\s\x00-\x1f\x7f]/.test(model))
+      throw new Error("Invalid primary provider route model");
+    if (tokenPrice !== undefined && !validTokenPrice(tokenPrice))
+      throw new Error("Invalid primary provider route tokenPrice");
+    return [name, { ...parseDelegationProvider(provider, model, "primaryRoutes")!, model: resolveModel(model)!, tokenPrice }];
+  }));
+}
 
 function isModelProtocol(value: unknown): value is ModelProtocol {
   return typeof value === "string" && Object.hasOwn(providers, value);
@@ -436,7 +459,7 @@ export async function createNativeServer(config: NativeConfig) {
     throw new Error("nativeOutputSchema requires chat-completions or responses");
   const modelQueue = new ModelQueue(config.maxConcurrentModelRequests ?? 3);
   const rateWindow = config.modelRequestsPerMinute === undefined ? undefined : new ModelRateWindow(config.modelRequestsPerMinute);
-  const reportedLimits = new Map<string, ProviderLimits & { model: string; route?: "delegation" | "fallback"; role?: string }>();
+  const reportedLimits = new Map<string, ProviderLimits & { model: string; route?: "delegation" | "fallback" | "named-primary"; role?: string; primaryRoute?: string }>();
   const priceFor = (model: string) => config.modelPrices && Object.hasOwn(config.modelPrices, model) ? config.modelPrices[model] : undefined;
   const delegationPriced = priceFor(config.delegationModel ?? config.model) !== undefined;
   const tighter = (first?: number, second?: number) =>
@@ -455,6 +478,13 @@ export async function createNativeServer(config: NativeConfig) {
     if (!config.delegationModel || !isModelProtocol(secondary.modelProtocol))
       throw new Error("delegationProvider requires a delegation model and a supported protocol");
     providers[secondary.modelProtocol]({ ...config, ...secondary, model: config.delegationModel, reasoningEffort: undefined });
+  }
+  const primaryRoutes = Object.entries(config.primaryRoutes ?? {});
+  for (const [name, route] of primaryRoutes) {
+    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !isModelProtocol(route.modelProtocol) ||
+        (route.tokenPrice !== undefined && !validTokenPrice(route.tokenPrice)))
+      throw new Error("Invalid primary provider route");
+    providers[route.modelProtocol]({ ...config, ...route, reasoningEffort: undefined });
   }
   const roles = Object.entries(config.delegationRoles ?? {});
   const rolePrice = (role: NonNullable<NativeConfig["delegationRoles"]>[string]) => role.tokenPrice ?? priceFor(role.model);
@@ -511,6 +541,10 @@ export async function createNativeServer(config: NativeConfig) {
         delegationRoleProviders: Object.fromEntries(roles.flatMap(([name, role]) =>
           role.provider ? [[name, role.provider.modelProtocol]] : [])),
         delegationProvider: secondary?.modelProtocol,
+        primaryRoutes: Object.fromEntries(primaryRoutes.map(([name, route]) => [name, {
+          model: route.model, provider: route.modelProtocol,
+          priced: config.maxCostUsd === undefined || !!(route.tokenPrice ?? priceFor(route.model)),
+        }])),
         selectModel: (value, resolveAlias) => {
           if (typeof value !== "string" || !value.length || value.length > 256 || /[\s\x00-\x1f\x7f]/.test(value))
             throw new Error("Invalid model selection");
@@ -547,12 +581,16 @@ export async function createNativeServer(config: NativeConfig) {
         const roleConfig = roleName && Object.hasOwn(config.delegationRoles ?? {}, roleName)
           ? config.delegationRoles?.[roleName] : undefined;
         const roleRoute = roleConfig?.provider;
-        const route = options.delegatedFrom ? roleRoute ?? secondary : undefined;
+        const primaryRouteName = options.primaryRoute;
+        const primaryRoute = primaryRouteName && Object.hasOwn(config.primaryRoutes ?? {}, primaryRouteName)
+          ? config.primaryRoutes?.[primaryRouteName] : undefined;
+        if (primaryRouteName && !primaryRoute) throw new Error("Unknown primary provider route");
+        const route = primaryRoute ?? (options.delegatedFrom ? roleRoute ?? secondary : undefined);
         const sender = (model: string, selectedRoute?: typeof secondary, fallbackRoute?: typeof fallback) => {
           const alternate = selectedRoute ?? fallbackRoute;
-          const routeName = selectedRoute ? "delegation" : fallbackRoute ? "fallback" : undefined;
+          const routeName = selectedRoute ? (primaryRoute ? "named-primary" : "delegation") : fallbackRoute ? "fallback" : undefined;
           const limitRole = selectedRoute && roleRoute ? roleName : undefined;
-          const limitKey = JSON.stringify([routeName ?? "primary", limitRole, model]);
+          const limitKey = JSON.stringify([routeName ?? "primary", primaryRouteName ?? limitRole, model]);
           return (selectedRoute ? providers[selectedRoute.modelProtocol] : provider)({
             ...config,
             ...(alternate && { baseUrl: alternate.baseUrl, apiKey: alternate.apiKey }),
@@ -561,7 +599,7 @@ export async function createNativeServer(config: NativeConfig) {
             observeLimits: limits => {
               reportedLimits.delete(limitKey);
               reportedLimits.set(limitKey, { model, ...limits, ...(routeName && { route: routeName }),
-                ...(limitRole && { role: limitRole }) });
+                ...(limitRole && { role: limitRole }), ...(primaryRouteName && { primaryRoute: primaryRouteName }) });
               if (reportedLimits.size > 100) reportedLimits.delete(reportedLimits.keys().next().value!);
             },
             model,
@@ -570,12 +608,12 @@ export async function createNativeServer(config: NativeConfig) {
           });
         };
         const send = sender(options.model, route);
-        const fallbackSender = fallback && !options.delegatedFrom ? sender(options.model, undefined, fallback) : undefined;
+        const fallbackSender = fallback && !primaryRoute && !options.delegatedFrom ? sender(options.model, undefined, fallback) : undefined;
         const sendFallback = fallbackSender && fallback ? async (...args: Parameters<typeof send>) => ({
           ...await fallbackSender(...args),
           billingRoute: { route: "fallback" as const, tokenPrice: fallback.tokenPrice ?? priceFor(options.model) },
         }) : undefined;
-        const routedModel = route || config.compactionModel !== options.model ? config.compactionModel : undefined;
+        const routedModel = !primaryRoute && (route || config.compactionModel !== options.model) ? config.compactionModel : undefined;
         const sendCompaction = routedModel ? sender(routedModel) : send;
         const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema) =>
           modelQueue.run(signal, async () => {
@@ -670,7 +708,7 @@ export async function createNativeServer(config: NativeConfig) {
                 compactKeepTurns: config.compactKeepTurns,
                 maxSteps: options.delegatedFrom ? Math.min(8, config.maxSteps) : config.maxSteps,
                 maxTotalTokens: tighter(config.maxTotalTokens, options.goalBudget?.maxTokens),
-                tokenPrice: roleConfig ? rolePrice(roleConfig) : priceFor(options.model),
+                tokenPrice: primaryRoute?.tokenPrice ?? (roleConfig ? rolePrice(roleConfig) : priceFor(options.model)),
                 compactionRoute: routedModel ? { model: routedModel, tokenPrice: priceFor(routedModel) } : undefined,
                 maxCostUsd: tighter(config.maxCostUsd, options.goalBudget?.maxCostUsd),
                 outputSchema: options.delegatedFrom ? undefined : options.outputSchema ?? config.outputSchema,

@@ -86,6 +86,21 @@ Go 模型与路由见 [OpenCode Go 文档](https://opencode.ai/v2/docs/console/g
 
 主运行使用 Chat Completions、Anthropic Messages 或 Responses 时，可配置 `fallbackProvider: { baseUrl: 'https://backup.example/v1', apiKeyEnv: HARNESS_BACKUP_KEY }`。两端使用同一个已配置的协议，应支持相同模型 ID 和请求能力。备用端可用 `tokenPrice` 配置独立的价格（单位与 `modelPrices` 一致），省略时沿用该模型的配置价格。实际由备用端返回的响应按备用费率记账，费用事件标记 `route: fallback`。主端重试耗尽且在成功响应前返回 HTTP 429、500、502、503 或 504 时，单次尝试备用端。账户额度、认证错误、连接错误和流中断直接保留原有失败行为。备用凭据独立，省略 `apiKeyEnv` 时使用匿名请求。备用请求与主端共享准入配额，运行事件会记录切换。只读委派和上下文压缩沿用各自路由。
 
+可配置命名主路由，让同一个服务为不同的新运行使用各自的协议、模型、端点和凭据。示例：
+
+```yaml
+primaryRoutes:
+  team-review:
+    model: example-model
+    modelProtocol: anthropic-messages
+    baseUrl: https://api.anthropic.com/v1
+    apiKeyEnv: ANTHROPIC_API_KEY
+    tokenPrice: { input: 1, output: 5 }
+```
+
+使用 `harness run "检查项目" --route team-review`，或在 `POST /runs` 中指定 `primaryRoute`。路由采用声明的模型，运行记录保存路由名和实际模型协议。费率沿用 `modelPrices`，可用路由内的 `tokenPrice` 覆盖。自动上下文压缩使用同一路由。此版本仅支持新运行，续接、分叉、重试和手动压缩会拒绝；命名主路由不使用默认备用端点或委派路由，也不接受单次运行的模型、输出结构或推理强度覆盖。
+
+
 可在 `fallbackProvider` 中设置 `cooldownMs`（1 至 300000 毫秒）。触发切换后，同一模型的后续主运行请求在这段时间内直接尝试备用端，期满恢复主端优先。冷却只保存在当前服务中，省略设置时每次生成仍先尝试主端。
 
 可用 `delegationRoles` 命名只读子 Agent，例如 `delegationRoles: { reviewer: { description: '审查改动', instructions: '优先检查回归', model: fast } }`。模型接受已配置的别名。角色可添加 `provider: { modelProtocol: anthropic-messages, baseUrl: https://api.anthropic.com/v1, apiKeyEnv: ANTHROPIC_API_KEY }`，凭据从指定环境变量独立读取。未指定时沿用服务的委派路由，若也未配置委派路由，则使用主供应商。显式角色路由的供应商限额按角色和模型分别报告。父运行从工具参数中的候选角色选择，角色指令进入子运行的系统上下文，子运行记录以 `delegationRole` 保存角色名。省略角色则沿用默认委派行为。角色可配置 `tokenPrice: { input: 1, output: 2 }`，格式和单位与 `modelPrices` 相同，未设置时按实际模型 ID 查找。启用费用上限时，只向父运行提供有价格的角色。如果默认委派未配置价格，则必须明确选择一个有价格的角色。

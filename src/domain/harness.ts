@@ -33,6 +33,7 @@ export type RunMessage = {
 export type HarnessRun = {
   reasoningEffort?: ReasoningEffort;
   outputSchema?: Record<string, unknown>;
+  primaryRoute?: string;
   delegatedFrom?: string;
   delegationRole?: string;
   delegationBudget?: { maxTokens?: number; maxCostUsd?: number };

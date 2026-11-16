@@ -98,6 +98,7 @@ export function validRunRecord(value: unknown): value is HarnessRun {
     (value.outputSchema === undefined || (object(value.outputSchema) &&
       Buffer.byteLength(JSON.stringify(value.outputSchema)) <= 128 * 1024)) &&
     (value.reasoningEffort === undefined || isReasoningEffort(value.reasoningEffort)) &&
+    (value.primaryRoute === undefined || (text(value.primaryRoute) && /^[a-z][a-z0-9_-]{0,63}$/.test(value.primaryRoute))) &&
     (value.delegatedFrom === undefined || id(value.delegatedFrom)) &&
     (value.delegationRole === undefined || (id(value.delegatedFrom) &&
       typeof value.delegationRole === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(value.delegationRole))) &&

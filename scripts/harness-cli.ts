@@ -44,7 +44,7 @@ const commandOptions: Record<string, string[]> = {
   "mcp-list": ["format", "cd", "profile"],
   "mcp-inspect": ["format", "cd", "profile"],
   "mcp-serve": ["url", "workspace"],
-  run: ["url", "format", "workspace", "box", "permission", "prompt", "mode", "output-schema", "reasoning-effort", "model"],
+  run: ["url", "format", "workspace", "box", "permission", "prompt", "mode", "output-schema", "reasoning-effort", "model", "route"],
   list: ["url", "format", "workspace"],
   stats: ["url", "format", "workspace"],
   goals: ["url", "format", "workspace"],
@@ -100,7 +100,7 @@ const usageLines = `
   mcp-list [--cd directory] [--profile name]
   mcp-inspect <server-name> [--cd directory] [--profile name]
   mcp-serve --workspace id [--url origin]
-  run <prompt|-> [--workspace id] [--box id] [--permission ask|workspace|full] [--mode execute|plan] [--output-schema file] [--reasoning-effort level] [--model id-or-alias]
+  run <prompt|-> [--workspace id] [--box id] [--permission ask|workspace|full] [--mode execute|plan] [--output-schema file] [--reasoning-effort level] [--model id-or-alias | --route name]
   list [--workspace id]
   tree [--workspace id]
   show <run-id>
@@ -199,6 +199,7 @@ type Args = {
   "output-schema"?: string;
   "reasoning-effort"?: string;
   model?: string;
+  route?: string;
 };
 export function parseHarnessArgs(argv: string[], serviceOrigin?: string): Args {
   const input = [...argv];
@@ -259,6 +260,7 @@ export function parseHarnessArgs(argv: string[], serviceOrigin?: string): Args {
     "output-schema",
     "reasoning-effort",
     "model",
+    "route",
   ]);
   const seen = new Set<string>();
   for (let i = 0; i < input.length; i++) {
@@ -705,6 +707,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
         outputSchema,
         reasoningEffort: args["reasoning-effort"],
         model: args.model,
+        primaryRoute: args.route,
         prompt,
       });
       id = ownedId = value.id;

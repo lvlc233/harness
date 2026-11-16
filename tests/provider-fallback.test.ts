@@ -50,7 +50,7 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     for await (const chunk of req) body += chunk;
     const input = JSON.parse(body);
     traffic.push({ path: req.url, model: input.model,
-      key: modelProtocol === "anthropic-messages" && !req.headers.authorization
+      key: (modelProtocol === "anthropic-messages" || req.url === "/named/messages") && !req.headers.authorization
         ? req.headers["x-api-key"] as string | undefined : req.headers.authorization,
       version: req.headers["anthropic-version"] as string | undefined });
     const prompt = (input.messages ?? input.input).at(-1).content;
@@ -59,7 +59,11 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     const content = fallbackRequest ? "fallback answer" : primaryRecovered ? "primary recovered" : undefined;
     const inputTokens = userText === "over budget" ? 100 : 10;
     const outputTokens = userText === "over budget" ? 50 : 5;
-    if (content && modelProtocol === "chat-completions") {
+    if (req.url === "/named/messages") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(modelEvents("anthropic-messages", "named answer")
+        .map(event => "data: " + JSON.stringify(event) + "\n\n").join(""));
+    } else if (content && modelProtocol === "chat-completions") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content } }],
         usage: { prompt_tokens: inputTokens, completion_tokens: outputTokens, total_tokens: inputTokens + outputTokens } }));
@@ -82,15 +86,17 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
       cwd, storage: resolve(cwd, "state"), port: 0, model: "fixture-model", modelProtocol,
       baseUrl: endpoint + "/primary", apiKey: "fixture-first",
       fallbackProvider: { baseUrl: endpoint + "/fallback", apiKey: "fixture-second", cooldownMs: 60000, tokenPrice: { input: 2, output: 4 } },
+      primaryRoutes: { reviewer: { model: "named-model", modelProtocol: "anthropic-messages", baseUrl: endpoint + "/named",
+        apiKey: "fixture-named", tokenPrice: { input: 1, output: 1 } } },
       modelPrices: { "fixture-model": { input: 1, output: 1 } }, maxCostUsd: 0.0001,
       maxSteps: 2, maxTokens: 512, timeoutMs: 2000, maxRetries: 1,
     });
     service.server.listen(0, "127.0.0.1");
     await once(service.server, "listening");
     const base = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/`;
-    async function run(prompt: string) {
+    async function run(prompt: string, primaryRoute?: string) {
       const response = await fetch(base + "runs", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ workspaceId: "w", boxId: prompt, prompt, permission: "ask" }) });
+        body: JSON.stringify({ workspaceId: "w", boxId: prompt, prompt, permission: "ask", primaryRoute }) });
       assert.equal(response.status, 201);
       const { id } = await response.json();
       await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
@@ -99,6 +105,25 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     function prices(run: ReturnType<NonNullable<typeof service>["runs"]["get"]>) {
       return run.events.flatMap(({ event }) => event.type === "activity" && event.label === "Model cost (USD)"
         ? [JSON.parse(event.detail)] : []);
+    }
+    if (modelProtocol === "chat-completions") {
+      const named = await run("named run", "reviewer");
+      assert.equal(named.status, "completed");
+      assert.equal(named.primaryRoute, "reviewer");
+      assert.equal(named.model, "named-model");
+      assert.equal(named.metadata?.provider, "anthropic-messages");
+      assert.equal(named.transcript?.at(-1)?.content, "named answer");
+      assert.deepEqual(traffic.splice(0), [
+        { path: "/named/messages", key: "fixture-named", model: "named-model", version: "2023-06-01" },
+      ]);
+      for (const [action, body] of Object.entries({ resume: { prompt: "later" },
+        fork: { prompt: "later", messageIndex: 0 }, retry: {}, compact: {} })) {
+        const response = await fetch(base + "runs/" + named.id + "/" + action, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+        });
+        assert(!response.ok, action);
+      }
+      assert.equal(traffic.length, 0);
     }
     for (const prompt of ["auth", "quota", "partial stream"]) {
       assert.equal((await run(prompt)).status, "failed");

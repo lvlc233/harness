@@ -260,10 +260,21 @@ export class HarnessRuns {
       "workspaceId" | "boxId" | "prompt" | "cwd" | "permission"
     > &
       Pick<HarnessRun, "transcript" | "resumedFrom" | "forkMessageIndex" | "mode" | "compactOnly" | "goal" | "delegatedFrom" | "delegationRole" | "delegationBudget" | "outputSchema" | "reasoningEffort"> &
-      { model?: string },
+      { model?: string; primaryRoute?: string },
     signal?: AbortSignal,
   ) {
     signal?.throwIfAborted();
+    if (input.resumedFrom && this.runs.get(input.resumedFrom)?.primaryRoute)
+      throw new Error("Continuation is unavailable for named primary routes");
+    const routeName = input.primaryRoute;
+    const routes = this.options.primaryRoutes;
+    const route = typeof routeName === "string" && routes && Object.hasOwn(routes, routeName) ? routes[routeName] : undefined;
+    if (routeName !== undefined) {
+      if (!route) throw new Error("Unknown primary provider route");
+      if (input.model !== undefined || input.delegatedFrom || input.outputSchema !== undefined || input.reasoningEffort !== undefined)
+        throw new Error("Named primary routes use their configured model and do not accept per-run schema or reasoning options");
+      if (!route.priced) throw new Error("Cost budget requires a price for the primary route");
+    }
     let selectedModel: string | undefined;
     if (input.delegationRole !== undefined) {
       const roles = this.options.delegationRoles;
@@ -288,7 +299,7 @@ export class HarnessRuns {
     const roleProviders = this.options.delegationRoleProviders;
     const roleProvider = input.delegationRole && roleProviders && Object.hasOwn(roleProviders, input.delegationRole)
       ? roleProviders[input.delegationRole] : undefined;
-    const provider = (input.delegatedFrom && (roleProvider ?? this.options.delegationProvider)) || this.options.provider;
+    const provider = route?.provider ?? ((input.delegatedFrom && (roleProvider ?? this.options.delegationProvider)) || this.options.provider);
     const metadata = await runMetadata(input.cwd, provider);
     signal?.throwIfAborted();
     metadata.executionPolicy = { ...structuredClone(this.options.executionPolicy ?? { osSandbox: false as const, toolPolicy: {} }), mode };
@@ -315,7 +326,7 @@ export class HarnessRuns {
       schemaVersion: 1,
       metadata,
       id: randomUUID(),
-      model: selectedModel ?? (input.delegatedFrom ? this.options.delegationModel : undefined) ?? this.options.model,
+      model: route?.model ?? selectedModel ?? (input.delegatedFrom ? this.options.delegationModel : undefined) ?? this.options.model,
       status: "queued",
       createdAt: now,
       updatedAt: now,
@@ -388,6 +399,7 @@ export class HarnessRuns {
     return this.options.selectModel && run.metadata?.provider === this.options.provider ? run.model : undefined;
   }
   private resumeBlocker(run: HarnessRun) {
+    if (run.primaryRoute) return "Continuation is unavailable for named primary routes";
     if (activeRun(run.status)) return "请先结束原运行。";
     if (!run.transcript?.length) return "原运行没有可续接的原始上下文。";
     return null;
@@ -596,9 +608,10 @@ export class HarnessRuns {
             compactOnly: run.compactOnly,
             outputSchema: run.outputSchema,
             reasoningEffort: run.reasoningEffort,
+            primaryRoute: run.primaryRoute,
             delegatedFrom: run.delegatedFrom,
             delegationRole: run.delegationRole,
-            delegate: this.options.supportsDelegation && !run.delegatedFrom && !run.compactOnly
+            delegate: this.options.supportsDelegation && !run.primaryRoute && !run.delegatedFrom && !run.compactOnly
               ? (prompt, signal, budget, role) => this.delegate(run, prompt, signal, budget, role) : undefined,
             goalBudget: run.delegationBudget ?? (run.goal ? { maxTokens: run.goal.maxTokens, maxCostUsd: run.goal.maxCostUsd } : undefined),
             env: this.options.env,

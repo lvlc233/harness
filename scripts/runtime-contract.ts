@@ -23,7 +23,7 @@ export type RuntimeOptions = {
   modelAdmissionStatus?: () => {
     concurrency: { limit: number; active: number; waiting: number };
     rateWindow: { windowMs: number; limit: number; remaining: number; nextSlotInMs: number } | null;
-    providerLimits: (ProviderLimits & { model: string; route?: "delegation" | "fallback"; role?: string })[];
+    providerLimits: (ProviderLimits & { model: string; route?: "delegation" | "fallback" | "named-primary"; role?: string; primaryRoute?: string })[];
   };
   maxQueuedRuns?: number;
   runTimeoutMs?: number;
@@ -36,6 +36,8 @@ export type RuntimeOptions = {
   supportsGoalTokenBudget?: boolean;
   supportsGoalCostBudget?: boolean;
   goalBudget?: { maxTokens?: number; maxCostUsd?: number };
+  primaryRoute?: string;
+  primaryRoutes?: Record<string, { model: string; provider: string; priced: boolean }>;
   delegatedFrom?: string;
   delegationRole?: string;
   delegationRoles?: DelegationRoles;
