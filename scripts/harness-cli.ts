@@ -44,7 +44,7 @@ const commandOptions: Record<string, string[]> = {
   "mcp-list": ["format", "cd", "profile"],
   "mcp-inspect": ["format", "cd", "profile"],
   "mcp-serve": ["url", "workspace"],
-  run: ["url", "format", "workspace", "box", "permission", "prompt", "mode", "output-schema", "reasoning-effort"],
+  run: ["url", "format", "workspace", "box", "permission", "prompt", "mode", "output-schema", "reasoning-effort", "model"],
   list: ["url", "format", "workspace"],
   stats: ["url", "format", "workspace"],
   goals: ["url", "format", "workspace"],
@@ -100,7 +100,7 @@ const usageLines = `
   mcp-list [--cd directory] [--profile name]
   mcp-inspect <server-name> [--cd directory] [--profile name]
   mcp-serve --workspace id [--url origin]
-  run <prompt|-> [--workspace id] [--box id] [--permission ask|workspace|full] [--mode execute|plan] [--output-schema file] [--reasoning-effort level]
+  run <prompt|-> [--workspace id] [--box id] [--permission ask|workspace|full] [--mode execute|plan] [--output-schema file] [--reasoning-effort level] [--model id-or-alias]
   list [--workspace id]
   tree [--workspace id]
   show <run-id>
@@ -704,6 +704,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
         mode: args.mode,
         outputSchema,
         reasoningEffort: args["reasoning-effort"],
+        model: args.model,
         prompt,
       });
       id = ownedId = value.id;

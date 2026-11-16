@@ -379,6 +379,11 @@ export class HarnessRuns {
       }
     }
   }
+  resolveRequestedModel(selection: unknown) {
+    if (!this.options.selectModel) throw new Error("Runtime does not support model selection");
+    return this.options.selectModel(selection, true);
+  }
+
   continuationModel(run: HarnessRun) {
     return this.options.selectModel && run.metadata?.provider === this.options.provider ? run.model : undefined;
   }
@@ -416,10 +421,7 @@ export class HarnessRuns {
     if (typeof prompt !== "string" || !prompt.trim())
       throw new Error("续接需要明确的新指令。");
     let model = this.continuationModel(previous);
-    if (selection !== undefined) {
-      if (!this.options.selectModel) throw new Error("Runtime does not support model selection");
-      model = this.options.selectModel(selection, true);
-    }
+    if (selection !== undefined) model = this.resolveRequestedModel(selection);
     return this.create({
       workspaceId: previous.workspaceId,
       boxId: previous.boxId,

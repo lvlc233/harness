@@ -318,6 +318,7 @@ export async function createHarnessServer(
               mode: input.mode,
               outputSchema: input.outputSchema,
               reasoningEffort: input.reasoningEffort,
+              model: input.model === undefined ? undefined : runs.resolveRequestedModel(input.model),
               cwd,
             });
           });

@@ -88,7 +88,12 @@ test("CLI applies a per-run output schema and rejects invalid schemas before inf
       modelAliases: { review: "fixture-review" },
       textOnlyModels: ["fixture-review"],
       compactKeepTurns: 1,
-      modelPrices: { "fixture-summary": { input: 2, output: 4 } },
+      modelPrices: {
+        fixture: { input: 1, output: 1 },
+        "fixture-review": { input: 1, output: 1 },
+        "fixture-summary": { input: 2, output: 4 },
+      },
+      maxCostUsd: 1,
       reasoningEffort: "low",
       outputSchema: { type: "object", required: ["default"] },
     });
@@ -158,6 +163,14 @@ test("CLI applies a per-run output schema and rejects invalid schemas before inf
     assert.equal(compaction.usd, 40 / 1_000_000);
     for (const model of ["fixture", "fixture-review"])
       assert.equal(stats.models.find((row: { model: string }) => row.model === model).totalTokens, 15);
+    await writeFile(schemaFile, JSON.stringify(schema));
+    const selected = JSON.parse((await cli("run", "Return the answer", "--model", "review",
+      "--output-schema", schemaFile)).stdout);
+    assert.equal(selected.model, "fixture-review");
+    assert.equal(requests[4].model, "fixture-review");
+    await assert.rejects(cli("run", "Return the answer", "--model", "invalid model"), /Invalid model selection/);
+    await assert.rejects(cli("run", "Return the answer", "--model", "unpriced"), /Cost budget requires a price/);
+    assert.equal(requests.length, 5);
   } finally {
     await service?.close();
     await new Promise<void>(done => provider.close(() => done()));
