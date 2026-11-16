@@ -13,6 +13,7 @@ dist/
 !.env.template
 
 # Local tools and temporary output
+/.codex/
 .playwright-cli/
 .oil-ui/
 /output/
