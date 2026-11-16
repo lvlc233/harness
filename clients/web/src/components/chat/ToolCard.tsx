@@ -53,16 +53,22 @@ export function DiffView({ lines, compact = false }: { lines: DiffLine[]; compac
   const visible = useMemo(() => (compact ? lines.slice(0, 10) : lines), [lines, compact])
   return (
     <div className={cn('diff-view', compact && 'compact')}>
-      {visible.map((line, index) => (
-        <div className={cn('diff-line', line.type)} key={`${index}-${line.text.slice(0, 12)}`}>
-          <span className="diff-no">{line.type === 'add' ? '' : (line.oldNo ?? '')}</span>
-          <span className="diff-no">{line.type === 'del' ? '' : (line.newNo ?? '')}</span>
-          <span className="diff-sign">
-            {line.type === 'add' ? '+' : line.type === 'del' ? '−' : line.type === 'hunk' ? '' : ' '}
-          </span>
-          <span className="diff-text">{line.text || ' '}</span>
-        </div>
-      ))}
+      {visible.map((line, index) => {
+        const blank = line.text.trim() === ''
+        return (
+          <div
+            className={cn('diff-line', line.type, blank && 'blank')}
+            key={`${index}-${line.text.slice(0, 12)}`}
+          >
+            <span className="diff-no">{line.type === 'add' ? '' : (line.oldNo ?? '')}</span>
+            <span className="diff-no">{line.type === 'del' ? '' : (line.newNo ?? '')}</span>
+            <span className="diff-sign">
+              {blank ? '' : line.type === 'add' ? '+' : line.type === 'del' ? '−' : line.type === 'hunk' ? '' : ' '}
+            </span>
+            <span className="diff-text">{line.text || ' '}</span>
+          </div>
+        )
+      })}
       {compact && lines.length > visible.length && (
         <div className="diff-more">还有 {lines.length - visible.length} 行…</div>
       )}

@@ -221,7 +221,13 @@ function McpCard({ server, onLog }: { server: McpServer; onLog: () => void }) {
           <span className="mono">{server.transport} · v{server.version}</span>
         </div>
         <span className="mcp-state mono">
-          {server.status === 'connected' ? 'CONNECTED' : server.status === 'error' ? 'ERROR' : server.status === 'connecting' ? 'CONNECTING' : 'DISABLED'}
+          {server.status === 'connected'
+            ? '已连接'
+            : server.status === 'error'
+              ? '连接错误'
+              : server.status === 'connecting'
+                ? '连接中'
+                : '已停用'}
         </span>
         <button
           type="button"
@@ -238,9 +244,9 @@ function McpCard({ server, onLog }: { server: McpServer; onLog: () => void }) {
       <p className="mcp-desc">{server.description}</p>
       <pre className="mcp-command">{server.command}</pre>
       <div className="mcp-stats">
-        <span><Wrench size={10} /> {server.tools.length} tools</span>
-        <span><FileCode2 size={10} /> {server.resources} resources</span>
-        <span><Code2 size={10} /> {server.prompts} prompts</span>
+        <span><Wrench size={10} /> {server.tools.length} 工具</span>
+        <span><FileCode2 size={10} /> {server.resources} 资源</span>
+        <span><Code2 size={10} /> {server.prompts} 提示</span>
       </div>
       <div className="mcp-tools">
         {server.tools.slice(0, 5).map((tool) => (
@@ -251,7 +257,9 @@ function McpCard({ server, onLog }: { server: McpServer; onLog: () => void }) {
       {server.lastError && (
         <div className="mcp-error">
           <X size={11} />
-          <span>{server.lastError}</span>
+          <span>
+            <b>连接失败</b> · {server.lastError}
+          </span>
         </div>
       )}
       <div className="mcp-actions">

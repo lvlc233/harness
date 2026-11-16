@@ -835,6 +835,10 @@
   background: var(--info-soft);
 }
 
+.diff-line.blank {
+  background: transparent;
+}
+
 .diff-line.meta {
   color: var(--text-3);
 }
@@ -2723,7 +2727,7 @@
   }
 
   .composer-toggle {
-    height: 36px;
+    height: 40px;
   }
 
   .composer-run .composer-pill {

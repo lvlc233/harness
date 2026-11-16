@@ -5,8 +5,8 @@ import {
   GitBranch,
   GitFork,
   Loader2,
+  Menu as MenuIcon,
   MoreHorizontal,
-  PanelLeft,
   PanelRight,
   Pin,
   Settings2,
@@ -95,7 +95,7 @@ export function TopBar() {
     <header className="topbar">
       <div className="topbar-left">
         <button type="button" className="icon-btn" onClick={toggleSidebar} aria-label="切换侧栏">
-          <PanelLeft size={16} />
+          <MenuIcon size={17} />
         </button>
         <div className="crumbs">
           <span className="crumb-project">
@@ -121,7 +121,7 @@ export function TopBar() {
             <button
               type="button"
               className="thread-title"
-              title="点击重命名"
+              title={`${session.title} · 点击重命名`}
               onClick={() => {
                 setTitleDraft(session.title)
                 setEditing(true)
