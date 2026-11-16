@@ -36,7 +36,7 @@ import {
 export type NativeConfig = ProviderConfig & {
   localModelBackend?: "ollama" | "llama.cpp";
   modelProtocol?: "chat-completions" | "anthropic-messages" | "responses";
-  fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey">;
+  fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & { cooldownMs?: number };
   nativeOutputSchema?: boolean;
   delegationModel?: string;
   delegationRoles?: DelegationRoles;
@@ -404,20 +404,26 @@ function parseDelegationProvider(value: unknown, model: string | undefined): Nat
   return { modelProtocol, baseUrl, apiKey };
 }
 
+function validateFallbackCooldown(value: unknown): asserts value is number | undefined {
+  if (value !== undefined && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 300000))
+    throw new Error("fallbackProvider cooldownMs must be an integer from 1 to 300000");
+}
+
 function parseFallbackProvider(value: unknown): NativeConfig["fallbackProvider"] {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid fallbackProvider configuration");
-  const { baseUrl, apiKeyEnv } = value as Record<string, unknown>;
+  const { baseUrl, apiKeyEnv, cooldownMs } = value as Record<string, unknown>;
   if (typeof baseUrl !== "string" || !baseUrl.trim() ||
-      Object.keys(value).some(key => !["baseUrl", "apiKeyEnv"].includes(key)))
+      Object.keys(value).some(key => !["baseUrl", "apiKeyEnv", "cooldownMs"].includes(key)))
     throw new Error("fallbackProvider requires a baseUrl");
   if (apiKeyEnv !== undefined && (typeof apiKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)))
     throw new Error("Invalid fallbackProvider apiKeyEnv");
   const apiKey = typeof apiKeyEnv === "string" ? process.env[apiKeyEnv] : undefined;
   if (apiKeyEnv !== undefined && !apiKey?.trim())
     throw new Error("Configured fallbackProvider credential environment variable is empty");
-  return { baseUrl, apiKey };
+  validateFallbackCooldown(cooldownMs);
+  return { baseUrl, apiKey, cooldownMs };
 }
 
 export async function createNativeServer(config: NativeConfig) {
@@ -435,6 +441,9 @@ export async function createNativeServer(config: NativeConfig) {
   const provider = providers[config.modelProtocol ?? "chat-completions"];
   provider(config); // Validate service configuration before claiming storage ownership.
   const fallback = config.fallbackProvider;
+  const cooldownMs = fallback?.cooldownMs;
+  validateFallbackCooldown(cooldownMs);
+  const primaryCooldowns = new Map<string, { until: number; status: number }>();
   if (fallback) {
     if (provider !== compatibleProvider) throw new Error("fallbackProvider requires chat-completions");
     compatibleProvider({ ...config, ...fallback, apiKey: fallback.apiKey, maxRetries: 0 });
@@ -546,11 +555,25 @@ export async function createNativeServer(config: NativeConfig) {
         const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema) =>
           modelQueue.run(signal, async () => {
             const schema = !route && config.nativeOutputSchema ? outputSchema : undefined;
+            const cooldown = sendFallback && primaryCooldowns.get(options.model);
+            if (cooldown && sendFallback) {
+              if (cooldown.until > performance.now()) {
+                signal.throwIfAborted();
+                onRetry?.({ attempt: 1, waitMs: 0, reason: cooldown.status, fallback: "cooldown" });
+                return sendFallback(messages, tools, signal, onText, onRetry, schema);
+              }
+              primaryCooldowns.delete(options.model);
+            }
             try {
               return await send(messages, tools, signal, onText, onRetry, schema);
             } catch (error) {
               if (!sendFallback || !(error instanceof TransientModelHttpError)) throw error;
               signal.throwIfAborted();
+              if (cooldownMs !== undefined) {
+                primaryCooldowns.delete(options.model);
+                primaryCooldowns.set(options.model, { until: performance.now() + cooldownMs, status: error.status });
+                if (primaryCooldowns.size > 100) primaryCooldowns.delete(primaryCooldowns.keys().next().value!);
+              }
               onRetry?.({ attempt: (config.maxRetries ?? 2) + 2, waitMs: 0, reason: error.status, fallback: true });
               return sendFallback(messages, tools, signal, onText, onRetry, schema);
             }

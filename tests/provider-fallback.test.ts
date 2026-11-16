@@ -6,7 +6,11 @@ import { resolve, sep } from "node:path";
 import { once } from "node:events";
 import { createNativeServer } from "../scripts/serve-native";
 
-test("native primary falls back once after transient HTTP exhaustion, before any streamed result", async () => {
+test("native primary falls back after transient HTTP exhaustion and can cool down", async (t) => {
+  const clock = performance.now.bind(performance);
+  let primaryRecovered = false;
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => clock() + elapsed);
   const tmp = resolve(".local/tmp");
   await mkdir(tmp, { recursive: true });
   const cwd = await mkdtemp(resolve(tmp, "provider-fallback-"));
@@ -20,6 +24,9 @@ test("native primary falls back once after transient HTTP exhaustion, before any
     if (req.url === "/fallback/chat/completions") {
       res.writeHead(200, { "content-type": "application/json", "x-ratelimit-remaining-requests": "9" });
       res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "fallback answer" } }] }));
+    } else if (primaryRecovered) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "primary recovered" } }] }));
     } else if (prompt === "partial stream") {
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.end('data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}\n\n');
@@ -37,7 +44,7 @@ test("native primary falls back once after transient HTTP exhaustion, before any
     service = await createNativeServer({
       cwd, storage: resolve(cwd, "state"), port: 0, model: "fixture-model",
       baseUrl: endpoint + "/primary", apiKey: "fixture-first",
-      fallbackProvider: { baseUrl: endpoint + "/fallback", apiKey: "fixture-second" },
+      fallbackProvider: { baseUrl: endpoint + "/fallback", apiKey: "fixture-second", cooldownMs: 60000 },
       maxSteps: 2, maxTokens: 512, timeoutMs: 2000, maxRetries: 1,
     });
     service.server.listen(0, "127.0.0.1");
@@ -51,6 +58,10 @@ test("native primary falls back once after transient HTTP exhaustion, before any
       await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
       return service!.runs.get(id);
     }
+    for (const prompt of ["auth", "quota", "partial stream"]) {
+      assert.equal((await run(prompt)).status, "failed");
+      assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/primary/chat/completions"]);
+    }
     const completed = await run("temporary failure");
     assert.equal(completed.status, "completed");
     assert.equal(completed.transcript?.at(-1)?.content, "fallback answer");
@@ -60,10 +71,14 @@ test("native primary falls back once after transient HTTP exhaustion, before any
       { path: "/primary/chat/completions", key: "Bearer fixture-first", model: "fixture-model" },
       { path: "/fallback/chat/completions", key: "Bearer fixture-second", model: "fixture-model" },
     ]);
-    for (const prompt of ["auth", "quota", "partial stream"]) {
-      assert.equal((await run(prompt)).status, "failed");
-      assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/primary/chat/completions"]);
-    }
+    primaryRecovered = true;
+    const cooled = await run("during cooldown");
+    assert.equal(cooled.transcript?.at(-1)?.content, "fallback answer");
+    assert(cooled.events.some(({ event }) => event.type === "activity" && /primary is cooling down after HTTP 503/.test(event.detail)));
+    assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/fallback/chat/completions"]);
+    elapsed = 60001;
+    assert.equal((await run("after cooldown")).transcript?.at(-1)?.content, "primary recovered");
+    assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/primary/chat/completions"]);
   } finally {
     await service?.close();
     provider.close();
