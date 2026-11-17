@@ -2,6 +2,43 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NativeRuntime, type KernelMessage } from "../scripts/kernel/runtime";
 
+test("repeated manual compaction sends only the prior summary and newly eligible history", async () => {
+  const history: KernelMessage[] = [
+    { role: "system", content: "rules" },
+    { role: "user", content: "old request" },
+    { role: "assistant", content: "old answer" },
+    { role: "user", content: "newly eligible request" },
+    { role: "assistant", content: "newly eligible answer" },
+    { role: "user", origin: "host", content: "previous summary", compactedContext: { keepMessages: 2 } },
+    { role: "user", content: "latest request" },
+    { role: "assistant", content: "latest answer" },
+    { role: "user", origin: "host", content: "invalid newer summary", compactedContext: { keepMessages: 1 } },
+  ];
+  let saved = history;
+  let compactions = 0;
+  for (let run = 0; run < 2; run++) {
+    const replies: string[] = [];
+    const runtime = new NativeRuntime({
+      history: saved, compactOnly: true, compactKeepTurns: 1, tools: [], maxSteps: 1,
+      async compact(messages) {
+        compactions++;
+        assert.deepEqual(messages.map(message => message.content),
+          ["previous summary", "newly eligible request", "newly eligible answer"]);
+        return "updated summary";
+      },
+      async generate() { throw Error("manual compaction started a normal model step"); },
+      async checkpoint(messages) { saved = structuredClone(messages); },
+    });
+    await runtime.run("Compact", event => { if (event.type === "text") replies.push(event.text); }, AbortSignal.timeout(5000));
+    assert.equal(saved.length, history.length + 1);
+    assert.equal(saved.at(-1)?.compactedContext?.keepMessages, 3);
+    assert.deepEqual(saved.slice(0, 8), history.slice(0, 8));
+    assert.deepEqual(replies, [run === 0 ? "updated summary" :
+      "No new history can be compacted while preserving the configured recent turns."]);
+  }
+  assert.equal(compactions, 1);
+});
+
 test("steering compaction keeps current plan and schema tags without reviving historical constraints", async () => {
   const schema = { type: "object", properties: { current: { type: "boolean" } }, required: ["current"] };
   const stale = 'Return your final answer as JSON matching this schema.\n{"stale":true}';

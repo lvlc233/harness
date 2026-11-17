@@ -163,7 +163,7 @@ HARNESS_CAPTURE_MODEL_INPUT=1 可选保存每次普通模型步骤的压缩后�
 
 指令正文总量限 256 KiB（UTF-8 字节），超过时报告触发上限的文件并停止上下文构建，不截断或静默遗漏规则。读取后再次核对正文大小，避免仅依赖读取前的文件大小检查。
 
-HARNESS_MAX_CONTEXT_CHARS 限制估算字符预算（不是精确 token 计数）。接近预算时，单独向模型请求较早内容的事实摘要，保留系统指令和最近完整调用组；摘要只进入当前模型上下文，不覆盖原始 transcript。摘要失败或保留内容仍超预算时明确停止，不默默丢弃最近工具结果。
+HARNESS_MAX_CONTEXT_CHARS 限制估算字符预算（不是精确 token 计数）。接近预算时，单独向模型请求较早内容的事实摘要，保留系统指令和最近完整调用组。成功的自动和手动压缩都会保存摘要及保留边界，原始 transcript 仍可审计。再次手动压缩时，只将最新有效摘要和新增可压缩内容发送给模型；若没有新增可压缩内容，则直接完成，不发起模型请求或写入新摘要。摘要失败或保留内容仍超预算时明确停止，不默默丢弃最近工具结果。
 
 mcpServers 支持 stdio、Streamable HTTP 和旧版 SSE。stdio 配置绝对 command、args 和可选 envVars。远程配置使用 `transport: http|sse`、`url` 和可选 `bearerEnv`。远程连接要求 HTTPS，回环地址允许 HTTP。请求拒绝重定向。凭据从指定环境变量读取。工具发现和调用复用 SDK，映射后的工具均要求单次批准，输入由内核校验。服务器可配置 `resources: true` 和 `prompts: true`，启用相应内容的分页列出和读取。启用资源后，`mcp_<name>_list_resource_templates` 可分页列出 URI 模板，填入模板参数后，将具体 URI 交给同一服务器的 `mcp_<name>_read_resource`。返回的文本作为工具数据，二进制块仅标记省略。OAuth 未接入。
 
