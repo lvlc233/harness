@@ -131,7 +131,7 @@ Chat Completions 和 Responses 可通过 YAML 的 `reasoningEffort` 或环境变
 
 `harness stats [--workspace id]` 调用 `GET /api/harness/stats`，按 UTC 日期、供应商协议和模型、项目和会话分别汇总 token 与美元费用。统计读取本次运行产生的活动事件，估算和供应商报告单列，续接继承的消息不会重复计入。新导入记录保存来源标识并跳过聚合。旧归档没有来源标识，无法可靠区分导入副本。
 
-终端 `/compact` 和 `harness compact <run-id>` 对已结束的记录发起一次摘要运行。通过 `compactKeepTurns` 或 `HARNESS_COMPACT_KEEP_TURNS` 设置保留轮数，默认 2，范围 1 至 32。需要有更早的用户轮次且没有待续接的补充指令。原运行保留，摘要运行也保存完整 transcript 并附上摘要。续接时，模型读取摘要、保留的完整轮次和当前系统规则。自动压缩另外保留当前轮次。压缩前后尺寸和 token 粗估写入 `Compaction context size` 活动。
+终端 `/compact` 和 `harness compact <run-id>` 对已结束的记录发起一次摘要运行。通过 `compactKeepTurns` 或 `HARNESS_COMPACT_KEEP_TURNS` 设置保留轮数，默认 2，范围 1 至 32。需要有更早的用户轮次且没有待续接的补充指令。原运行保留，摘要运行也保存完整 transcript 并附上摘要。续接时，模型读取摘要、保留的完整轮次和当前系统规则。自动压缩优先保留配置的近期轮次和当前请求。普通轮次不足时，可以缩小保留范围，让更早的完整轮次进入摘要，当前请求和新送达的补充指令仍完整保留。由补充指令形成压缩边界时，较早的目标也可进入摘要。压缩前后尺寸和 token 粗估写入 `Compaction context size` 活动。
 
 模型请求在收到成功响应前遇到连接错误、HTTP 429 或 5xx 时，可按 `HARNESS_MODEL_RETRIES` 重试。退避采用带抖动的指数延迟，有效的 `Retry-After` 优先，最多等待 30 秒。普通模型步骤在运行活动里记录下一次尝试的序号、等待时间及原因。取消会中断等待，已开始读取的响应流不会自动重试；工具执行不会被这个请求重试器重新调用。受控 HTTP 错误进入用户可见错误，服务响应正文不写入错误记录。
 

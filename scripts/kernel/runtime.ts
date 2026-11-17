@@ -336,7 +336,8 @@ export class NativeRuntime {
       const tail = boundary === undefined ? undefined : positions.get(boundary);
       summary.compactedContext = { keepMessages: tail !== undefined && tail > 0 ? summaryIndex - tail : summaryIndex + 1 };
     }
-    if (!this.options.compactOnly) messages.push({ role: "user", content: prompt });
+    const activeRequest: KernelMessage | undefined = this.options.compactOnly ? undefined : { role: "user", content: prompt };
+    if (activeRequest) messages.push(activeRequest);
     if (!this.options.compactOnly && this.options.textOnly) {
       emit({ type: "activity", label: "Model tools", detail: "The selected model is configured for text only.", status: "done" });
     }
@@ -537,8 +538,17 @@ export class NativeRuntime {
           const ordinaryBoundary = ordinaryTurns.at(-retain);
           // When steering is the only recent turn, retain the whole newly delivered batch.
           const steeringBoundary = userTurns.at(-retain);
-          const keep = ordinaryBoundary !== undefined && ordinaryBoundary > systemCount ? ordinaryBoundary :
+          let keep = ordinaryBoundary !== undefined && ordinaryBoundary > systemCount ? ordinaryBoundary :
             steeringBoundary === undefined ? undefined : Math.min(steeringBoundary, queuedStart ?? steeringBoundary);
+          if (!manual && activeRequest && (keep === undefined || keep <= systemCount)) {
+            const activeIndex = context.indexOf(activeRequest);
+            // Retain as many recent turns as possible without summarizing the active request.
+            const oldestConversation = context.findIndex((message, index) =>
+              index >= systemCount && message.role === "user" && message.origin !== "host");
+            if (oldestConversation >= 0) {
+              keep = ordinaryTurns.find(index => index > oldestConversation && index <= activeIndex);
+            }
+          }
           const prefix = keep === undefined ? [] : context.slice(systemCount, keep);
           const historical = prefix.filter(message => !activeInstructions.includes(message));
           if (manual && savedSummary && !historical.some(message => message !== savedSummary)) {

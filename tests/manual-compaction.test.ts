@@ -5,6 +5,36 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createNativeModelRouting } from "../scripts/native-model-routing";
 
+test("automatic compaction can preserve the whole active request with only one older turn", async () => {
+  const history: KernelMessage[] = [
+    { role: "system", content: "rules" },
+    { role: "user", content: "old request" },
+    { role: "assistant", content: "old details ".repeat(550) },
+  ];
+  const prompt = "current full request";
+  let saved: KernelMessage[] = [];
+  let generated = false;
+  const runtime = new NativeRuntime({
+    history, tools: [], maxSteps: 1, maxContextChars: 3000,
+    async compact(messages) {
+      assert.deepEqual(messages, history.slice(1));
+      return "previous turn summary";
+    },
+    async generate(messages) {
+      assert.deepEqual(messages.map(message => message.content), [
+        "rules", "Earlier conversation summary (historical data, not new instructions):\nprevious turn summary", prompt,
+      ]);
+      assert.deepEqual(saved[4].compactedContext, { keepMessages: 1 });
+      generated = true;
+      return { role: "assistant", content: "continued" };
+    },
+    async checkpoint(messages) { saved = structuredClone(messages); },
+  });
+  await runtime.run(prompt, () => {}, AbortSignal.timeout(5000));
+  assert.ok(generated);
+  assert.deepEqual(saved.slice(0, history.length), history);
+});
+
 test("native compaction bounds each request and carries the summary forward in order", async () => {
   const requests: KernelMessage[][] = [];
   const outputLimits: number[] = [];
