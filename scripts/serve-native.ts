@@ -44,6 +44,7 @@ export type NativeConfig = ProviderConfig & {
   };
   compactionModel?: string;
   compactionMaxTokens?: number;
+  compactionMaxContextChars?: number;
   modelAliases?: Record<string, string>;
   textOnlyModels?: string[];
   cwd: string;
@@ -152,6 +153,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
             "delegationProvider",
             "compactionModel",
             "compactionMaxTokens",
+            "compactionMaxContextChars",
             "modelAliases",
             "textOnlyModels",
             "maxSteps",
@@ -336,6 +338,9 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     maxTokens: configuredInteger("maxTokens", "HARNESS_MAX_TOKENS", 8192, 1, 131072),
     ...(process.env.HARNESS_COMPACTION_MAX_TOKENS === undefined && local.compactionMaxTokens === undefined ? {} : {
       compactionMaxTokens: configuredInteger("compactionMaxTokens", "HARNESS_COMPACTION_MAX_TOKENS", 8192, 1, 131072),
+    }),
+    ...(process.env.HARNESS_COMPACTION_MAX_CONTEXT_CHARS === undefined && local.compactionMaxContextChars === undefined ? {} : {
+      compactionMaxContextChars: configuredInteger("compactionMaxContextChars", "HARNESS_COMPACTION_MAX_CONTEXT_CHARS", 512000, 1000, 32000000),
     }),
     maxSteps: configuredInteger("maxSteps", "HARNESS_MAX_STEPS", 64, 1, 1000),
     compactKeepTurns: configuredInteger("compactKeepTurns", "HARNESS_COMPACT_KEEP_TURNS", 2, 1, 32),

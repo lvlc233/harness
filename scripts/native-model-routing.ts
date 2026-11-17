@@ -29,6 +29,9 @@ export function createNativeModelRouting(config: NativeConfig) {
   if (config.compactionMaxTokens !== undefined && (!Number.isSafeInteger(config.compactionMaxTokens) ||
     config.compactionMaxTokens < 1 || config.compactionMaxTokens > 131072))
     throw new Error("Invalid compactionMaxTokens");
+  if (config.compactionMaxContextChars !== undefined && (!Number.isSafeInteger(config.compactionMaxContextChars) ||
+    config.compactionMaxContextChars < 1000 || config.compactionMaxContextChars > 32000000))
+    throw new Error("Invalid compactionMaxContextChars");
   if (config.nativeOutputSchema && config.modelProtocol === "anthropic-messages")
     throw new Error("nativeOutputSchema requires chat-completions or responses");
   const modelQueue = new ModelQueue(config.maxConcurrentModelRequests ?? 3);
@@ -230,7 +233,7 @@ export function createNativeModelRouting(config: NativeConfig) {
         },
         { role: "user", content: source },
       ];
-      const contextLimit = config.maxContextChars ?? 512000;
+      const contextLimit = config.compactionMaxContextChars ?? config.maxContextChars ?? 512000;
       const oversized = () => new PublicRuntimeError("Compaction input exceeds the configured context budget; increase the context budget or start with less history");
       const batch = async (input: KernelMessage[]) => {
         compactSignal.throwIfAborted();

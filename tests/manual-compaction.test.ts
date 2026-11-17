@@ -5,6 +5,53 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createNativeModelRouting } from "../scripts/native-model-routing";
 
+test("compaction uses its own smaller input window while ordinary generation retains its budget", async () => {
+  const requests: KernelMessage[][] = [];
+  const provider = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body).messages);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: "summary" } }],
+      usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+    }));
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  try {
+    const config = {
+      cwd: process.cwd(), storage: ".local/tmp", port: 0, model: "fixture", maxSteps: 1,
+      baseUrl: `http://127.0.0.1:${(provider.address() as { port: number }).port}`,
+      maxTokens: 200, timeoutMs: 2000, maxContextChars: 10000, compactionMaxContextChars: 1000,
+    };
+    const history: KernelMessage[] = Array.from({ length: 5 }, (_, index) => ({
+      role: "user", content: index + ": " + "x".repeat(290),
+    }));
+    const run = createNativeModelRouting(config).forRun({
+      cwd: config.cwd, env: {}, provider: "chat-completions", model: config.model,
+    });
+    await run.generate(history, [], AbortSignal.timeout(5000));
+    assert(JSON.stringify(requests[0]).length > config.compactionMaxContextChars);
+    assert(JSON.stringify(requests[0]).length < config.maxContextChars);
+    let tokens = 0;
+    await run.compact(history, AbortSignal.timeout(5000), undefined, undefined, ({ usage }) => {
+      tokens += usage?.totalTokens ?? 0;
+      return undefined;
+    });
+    const batches = requests.slice(1);
+    assert(batches.length > 1);
+    assert(batches.every(messages => JSON.stringify(messages).length <= config.compactionMaxContextChars));
+    assert.deepEqual(batches.flatMap(messages => JSON.parse(messages[1].content ?? "[]") as KernelMessage[])
+      .filter(message => message.origin !== "host"), history);
+    assert.equal(tokens, batches.length * 12);
+    assert.throws(() => createNativeModelRouting({ ...config, compactionMaxContextChars: 999 }), /Invalid compactionMaxContextChars/);
+  } finally {
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+  }
+});
+
 test("summary output limits are independent of generation and remaining batch budgets", async () => {
   const requests: { max_tokens: number; messages: KernelMessage[] }[] = [];
   const provider = createServer(async (req, res) => {
