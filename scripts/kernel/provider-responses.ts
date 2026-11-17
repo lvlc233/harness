@@ -3,6 +3,8 @@ import { modelEndpoint, openCodeSessionHeader, requestOutputTokens, sendModelReq
 import { readResponsesStream, responsesInput } from "./responses-codec";
 import { PublicRuntimeError } from "../runtime-contract";
 
+export const responsesMinimumOutputTokens = 16;
+
 export function responsesProvider(config: ProviderConfig): KernelOptions["generate"] {
   const url = modelEndpoint(config, "/responses");
   const routing = openCodeSessionHeader(url, config.sessionId);
@@ -16,7 +18,7 @@ export function responsesProvider(config: ProviderConfig): KernelOptions["genera
       },
       body: JSON.stringify({
         model: config.model,
-        max_output_tokens: requestOutputTokens(config.maxTokens, remainingTokens, 16),
+        max_output_tokens: requestOutputTokens(config.maxTokens, remainingTokens, responsesMinimumOutputTokens),
         stream: true,
         store: false,
         ...(config.reasoningEffort ? { reasoning: { effort: config.reasoningEffort } } : {}),

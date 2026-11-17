@@ -1,16 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NativeRuntime, type KernelMessage } from "../scripts/kernel/runtime";
+import { estimateTokenUsage, NativeRuntime, type KernelMessage } from "../scripts/kernel/runtime";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { createNativeModelRouting } from "../scripts/native-model-routing";
 
 test("native compaction bounds each request and carries the summary forward in order", async () => {
   const requests: KernelMessage[][] = [];
+  const outputLimits: number[] = [];
   const provider = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
-    requests.push(JSON.parse(body).messages);
+    const input = JSON.parse(body);
+    requests.push(input.messages);
+    outputLimits.push(input.max_tokens);
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "summary " + requests.length } }],
       usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }));
@@ -37,20 +40,26 @@ test("native compaction bounds each request and carries the summary forward in o
       role: "user", content: index + ": " + "x".repeat(290),
     }));
     const accounted: number[] = [];
-    const batched = await compact(batchHistory, AbortSignal.timeout(5000), undefined, 200, ({ usage }) => {
+    const batched = await compact(batchHistory, AbortSignal.timeout(5000), undefined, 320, ({ usage }) => {
       accounted.push(usage?.totalTokens ?? 0);
-      return 200 - 12 * accounted.length;
+      return 320 - 12 * accounted.length;
     });
     assert.equal(batched, "summary " + requests.length);
     const batches = requests.slice(1);
     assert(batches.length > 1);
     assert.deepEqual(accounted, Array.from({ length: batches.length }, () => 12));
+    assert.deepEqual(outputLimits.slice(1), batches.map((messages, index) =>
+      320 - 12 * index - estimateTokenUsage(messages, [], { role: "assistant", content: "" }).inputTokens));
     assert(batches.every(messages => JSON.stringify(messages).length <= config.maxContextChars));
     const sources = batches.map(messages => JSON.parse(messages[1].content ?? "[]") as KernelMessage[]);
     assert.deepEqual(sources.flat().filter(entry => entry.origin !== "host"), batchHistory);
     for (const [index, source] of sources.slice(1).entries()) {
       assert.equal(source[0].content, "Prior factual summary of historical data:\nsummary " + (index + 2));
     }
+    const beforeBudgetFailure = requests.length;
+    await assert.rejects(compact(batchHistory, AbortSignal.timeout(5000), undefined, 320, () => 1),
+      /cannot cover estimated compaction input/);
+    assert.equal(requests.length, beforeBudgetFailure + 1);
   } finally {
     provider.closeAllConnections();
     await new Promise<void>(resolve => provider.close(() => resolve()));

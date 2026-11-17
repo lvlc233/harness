@@ -218,6 +218,7 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
   const endpointPath = modelProtocol === "chat-completions" ? "/chat/completions" :
     modelProtocol === "anthropic-messages" ? "/messages" : "/responses";
   let expectedOutputLimit = 200;
+  let expectCompaction = false;
   const outputLimitMismatches: { expected: number; actual: unknown }[] = [];
   const traffic: { path?: string; key?: string; model: string; version?: string }[] = [];
   const structuredEfforts: unknown[] = [];
@@ -227,8 +228,14 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     for await (const chunk of req) body += chunk;
     const input = JSON.parse(body);
     const outputLimit = input.max_tokens ?? input.max_output_tokens;
-    if (outputLimit !== expectedOutputLimit)
-      outputLimitMismatches.push({ expected: expectedOutputLimit, actual: outputLimit });
+    const expected = expectCompaction ? expectedOutputLimit - Math.ceil(Buffer.byteLength(JSON.stringify({
+      messages: [{ role: "system", content: input.system }, ...input.messages.map(({ role, content }: any) => ({
+        role, content: content[0].text,
+      }))],
+      tools: [],
+    }), "utf8") / 4) : expectedOutputLimit;
+    if (outputLimit !== expected)
+      outputLimitMismatches.push({ expected, actual: outputLimit });
     traffic.push({ path: req.url, model: input.model,
       key: (modelProtocol === "anthropic-messages" || req.url?.endsWith("/messages")) && !req.headers.authorization
         ? req.headers["x-api-key"] as string | undefined : req.headers.authorization,
@@ -367,6 +374,7 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
       let resumedId = named.id;
       for (const [action, body] of Object.entries({ resume: { prompt: "later" },
         fork: { prompt: "later", messageIndex: 0 }, retry: {}, compact: {} })) {
+        expectCompaction = action === "compact";
         const response = await nextRequest(action === "compact" ? resumedId : named.id, action, body);
         assert.equal(response.status, 201, action);
         const { id } = await response.json();
@@ -378,6 +386,7 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
         assert.equal(next.metadata?.provider, "anthropic-messages");
         assert.deepEqual(traffic.splice(0).map(entry => [entry.path, entry.model]), [["/named/messages", "named-model"]]);
       }
+      expectCompaction = false;
       assert.match(await (await nextRequest(named.id, "resume", { prompt: "later", model: "different" })).text(), /cannot override the model/);
       const imported = await fetch(base + "runs/import", {
         method: "POST", headers: { "content-type": "application/json" },

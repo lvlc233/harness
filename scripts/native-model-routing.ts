@@ -1,10 +1,10 @@
 import type { NativeConfig } from "./serve-native";
 import { PublicRuntimeError, type RuntimeOptions } from "./runtime-contract";
 import { estimateTokenUsage, type KernelMessage, type KernelOptions } from "./kernel/runtime";
-import { compatibleProvider, ModelConnectionError, TransientModelHttpError, type ProviderConfig } from "./kernel/provider";
+import { compatibleProvider, ModelConnectionError, requestOutputTokens, TransientModelHttpError, type ProviderConfig } from "./kernel/provider";
 import type { ProviderLimits } from "./kernel/provider-limits";
 import { anthropicProvider } from "./kernel/provider-anthropic";
-import { responsesProvider } from "./kernel/provider-responses";
+import { responsesMinimumOutputTokens, responsesProvider } from "./kernel/provider-responses";
 import { ModelQueue, ModelRateWindow } from "./kernel/model-queue";
 import { validTokenPrice } from "../src/domain/run-cost";
 
@@ -183,6 +183,7 @@ export function createNativeModelRouting(config: NativeConfig) {
     }) : undefined;
     const routedModel = !primaryRoute && (route || config.compactionModel !== options.model) ? config.compactionModel : undefined;
     const sendCompaction = routedModel ? sender(routedModel) : send;
+    const compactionProtocol = (routedModel ? undefined : route?.modelProtocol) ?? config.modelProtocol;
     const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema, remainingTokens) =>
       admit(signal, async () => {
         const schema = !route && config.nativeOutputSchema ? outputSchema : undefined;
@@ -227,8 +228,18 @@ export function createNativeModelRouting(config: NativeConfig) {
       const oversized = () => new PublicRuntimeError("Compaction input exceeds the configured context budget; increase the context budget or start with less history");
       const batch = async (input: KernelMessage[]) => {
         compactSignal.throwIfAborted();
+        let outputBudget: number | undefined;
+        if (remainingTokens !== undefined) {
+          const estimatedInput = estimateTokenUsage(input, [], { role: "assistant", content: "" }).inputTokens;
+          outputBudget = remainingTokens - estimatedInput;
+          const minimum = compactionProtocol === "responses" ? responsesMinimumOutputTokens : 1;
+          if (outputBudget < minimum) {
+            throw new PublicRuntimeError(`Run token budget cannot cover estimated compaction input and the protocol minimum of ${minimum} output tokens`);
+          }
+          outputBudget = requestOutputTokens(config.maxTokens, outputBudget, minimum);
+        }
         const result = await admit(compactSignal, () => sendCompaction(
-          input, [], compactSignal, undefined, onRetry, undefined, remainingTokens,
+          input, [], compactSignal, undefined, onRetry, undefined, outputBudget,
         ));
         const usage = result.usage ? { usage: result.usage } : { estimatedUsage: estimateTokenUsage(input, [], result) };
         if (accountBatch) remainingTokens = accountBatch(usage);
