@@ -35,7 +35,7 @@ const commandOptions: Record<string, string[]> = {
   status: ["url", "format"],
   models: ["url", "format"],
   serve: ["cd", "profile"],
-  chat: ["url", "workspace", "permission", "resume"],
+  chat: ["url", "workspace", "permission", "resume", "route", "require-terminal-sandbox"],
   project: ["url", "format", "workspace"],
   bind: ["url", "format", "workspace", "path"],
   usage: ["url", "format"],
@@ -81,7 +81,7 @@ const usageLines = `
   restore <run-id> --checkpoint id [--direction undo|redo] [--confirm preview-token]
   restore-run <run-id> [--from start-run-id] [--direction undo|redo] [--confirm preview-token]
   restores <run-id> [--receipt id]
-  chat [--workspace id] [--resume run-id] [--permission ask|workspace|full]
+  chat [--workspace id] [--resume run-id] [--permission ask|workspace|full] [--route name] [--require-terminal-sandbox]
   status [--format json]
   models [--format json]
   stats [--workspace id]

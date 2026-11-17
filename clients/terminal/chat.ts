@@ -5,12 +5,13 @@ import { serviceFetch } from "../../scripts/service-fetch";
 import type { RequestCard } from "../../src/domain/protocol";
 import { terminalText } from "./text";
 
-export async function terminalChat(options: { url: string; workspace?: string; permission: string; resume?: string }) {
+export async function terminalChat(options: { url: string; workspace?: string; permission: string; resume?: string; route?: string; "require-terminal-sandbox"?: true }) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("chat requires an interactive terminal; use run - for pipelines");
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   let workspaceId = options.workspace ?? "terminal";
   const boxId = randomUUID();
   let previous = options.resume;
+  let primaryRoute = options.route;
   let nextModel: string | undefined;
   let current: string | undefined, active: AbortController | undefined;
   const session = new AbortController();
@@ -57,6 +58,11 @@ export async function terminalChat(options: { url: string; workspace?: string; p
   try {
     if (previous) {
       const saved = await api(`runs/${previous}`);
+      if (options.route !== undefined && options.route !== saved.primaryRoute)
+        throw new Error("The requested route does not match the saved run's route.");
+      if (options["require-terminal-sandbox"] && saved.metadata?.executionPolicy?.terminalBackend !== "docker")
+        throw new Error("The saved run does not record a Docker terminal sandbox. Start a new chat to require it.");
+      primaryRoute = saved.primaryRoute;
       workspaceId = saved.workspaceId;
     }
     while (!session.signal.aborted) {
@@ -69,7 +75,9 @@ export async function terminalChat(options: { url: string; workspace?: string; p
       if (!command) continue;
       if (command === "/model" || command.startsWith("/model ")) {
         const selection = command.slice("/model".length).trim();
-        if (!previous || !selection) {
+        if (primaryRoute) {
+          console.error(terminalText(`Route ${primaryRoute} binds the model for this chat. Start a new chat to choose a different route.`));
+        } else if (!previous || !selection) {
           console.error("After the first turn, use /model <id-or-alias>.");
         } else {
           nextModel = selection;
@@ -125,7 +133,10 @@ export async function terminalChat(options: { url: string; workspace?: string; p
       const pending = new Set<Promise<void>>();
       try {
         const created = compact ? await api(`runs/${previous}/compact`, {}) :
-          previous ? await api(`runs/${previous}/resume`, { prompt, model: nextModel }) : await api("runs", { workspaceId, boxId, prompt, permission: options.permission });
+          previous ? await api(`runs/${previous}/resume`, { prompt, model: nextModel }) : await api("runs", {
+            workspaceId, boxId, prompt, permission: options.permission, primaryRoute,
+            requireTerminalSandbox: options["require-terminal-sandbox"],
+          });
         current = created.id;
         if (!compact) { previous = current; nextModel = undefined; }
         active.signal.throwIfAborted();
