@@ -2,6 +2,37 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NativeRuntime, type KernelMessage } from "../scripts/kernel/runtime";
 
+test("continuation reuses the latest automatic compaction from the checkpoint", async () => {
+  const history: KernelMessage[] = [
+    { role: "system", content: "rules" },
+    { role: "user", content: "older detail ".repeat(600) },
+    { role: "assistant", content: "older answer" },
+    { role: "user", content: "recent request" },
+    { role: "assistant", content: "recent answer" },
+  ];
+  let saved: KernelMessage[] = [];
+  let summaries = 0;
+  for (let run = 0; run < 2; run++) {
+    const runtime = new NativeRuntime({
+      history: run === 0 ? history : saved,
+      tools: [], maxSteps: 1, maxContextChars: 3000, compactKeepTurns: 1,
+      async compact() { summaries++; return "cached summary"; },
+      async generate(messages) {
+        assert.equal(saved[5 + 1]?.origin, "host");
+        assert.equal(saved[5 + 1]?.compactedContext?.keepMessages, 3);
+        assert.equal(messages.filter(message => message.content?.includes("cached summary")).length, 1);
+        assert(messages.some(message => message.content === "recent request"));
+        assert(!messages.some(message => message.content?.startsWith("older detail ")));
+        return { role: "assistant", content: "continued" };
+      },
+      async checkpoint(messages) { saved = structuredClone(messages); },
+    });
+    await runtime.run("continue " + run, () => {}, AbortSignal.timeout(5000));
+  }
+  assert.equal(summaries, 1);
+  assert.deepEqual(saved.slice(0, history.length), history);
+});
+
 test("saved compaction keeps its original user boundary after tool result repair", async () => {
   const history: KernelMessage[] = [
     { role: "system", content: "old rules" },

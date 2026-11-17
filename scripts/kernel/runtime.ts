@@ -529,6 +529,9 @@ export class NativeRuntime {
               manual ? `Compaction needs older history and ${retain} recent user turns to preserve` :
                 "Context budget exceeded; reduce input or configure a larger context budget",
             );
+          const boundary = messages.indexOf(context[keep]);
+          if (boundary <= 0) throw new Error("Compaction boundary is missing from the transcript");
+          const keepMessages = messages.length - boundary;
           const route = this.options.compactionRoute;
           if (route && !route.tokenPrice && this.options.maxCostUsd !== undefined)
             throw new PublicRuntimeError("Cost budget requires a price for the configured compaction model");
@@ -578,6 +581,9 @@ export class NativeRuntime {
             throw new PublicRuntimeError(
               "Context still exceeds budget after compaction; preserved recent context was not discarded",
             );
+          const beforeChars = manual ? JSON.stringify(messages).length : undefined;
+          messages.push({ ...summaryMessage, compactedContext: { keepMessages } });
+          await this.options.checkpoint?.(messages);
           emit({
             type: "activity",
             label: "上下文压缩",
@@ -586,9 +592,6 @@ export class NativeRuntime {
             spanId: compactionSpan,
           });
           if (manual) {
-            const beforeChars = JSON.stringify(messages).length;
-            messages.push({ ...summaryMessage, compactedContext: { keepMessages: messages.length - keep } });
-            await this.options.checkpoint?.(messages);
             emit({ type: "activity", label: "Compaction context size", detail: JSON.stringify({
               beforeChars, afterChars: JSON.stringify(context).length,
               beforeEstimatedTokens: estimateTokenUsage(messages.slice(0, -1), tools, summaryMessage).inputTokens,
