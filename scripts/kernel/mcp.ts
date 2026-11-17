@@ -109,7 +109,39 @@ function mcpFetch(limit: number): typeof fetch {
   };
 }
 
-async function dockerTransport(server: Extract<McpServerConfig, { transport: "docker" }>, signal: AbortSignal) {
+const mcpOwnerLabel = "io.harness.mcp-owner";
+
+type OwnedDockerMcp = { owner: string; ensureReady: () => Promise<void>; assertLease: () => void };
+
+/** Only the native service holding this storage owner's lease may reconcile its containers. */
+export async function recoverDockerMcp(owner: string, assertLease: () => void) {
+  assertLease();
+  const host = dockerHost();
+  const { stdout } = await dockerCommand(host, ["ps", "--all", "--no-trunc", "--filter",
+    "label=" + mcpOwnerLabel + "=" + owner, "--format", "{{.ID}} {{.Names}}"]);
+  assertLease();
+  for (const line of stdout.trim().split(/\r?\n/)) {
+    const match = /^([a-f0-9]{64}) harness-mcp-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.exec(line);
+    if (!match) continue;
+    assertLease();
+    await removeDockerMcp(host, match[1]);
+    assertLease();
+  }
+}
+
+async function removeDockerMcp(host: string[], container: string) {
+  try {
+    await dockerCommand(host, ["rm", "--force", "--volumes", container]);
+  } catch (error) {
+    if (!String((error as { stderr?: string }).stderr).includes("No such container"))
+      throw new Error("Could not remove MCP container " + container, { cause: error });
+  }
+}
+
+async function dockerTransport(server: Extract<McpServerConfig, { transport: "docker" }>, signal: AbortSignal, owned?: OwnedDockerMcp) {
+  await owned?.ensureReady();
+  signal.throwIfAborted();
+  owned?.assertLease();
   const host = dockerHost();
   const name = "harness-mcp-" + randomUUID();
   const { stdout } = await dockerCommand(host, ["image", "inspect", "--format", "{{json .}}", server.image]);
@@ -117,20 +149,15 @@ async function dockerTransport(server: Extract<McpServerConfig, { transport: "do
   if (!/^sha256:[a-f0-9]{64}$/.test(Id) || Os !== "linux" || Object.keys(Config?.Volumes ?? {}).length)
     throw new Error("MCP Docker image must be Linux and must not declare volumes");
   signal.throwIfAborted();
-  const remove = async () => {
-    try {
-      await dockerCommand(host, ["rm", "--force", "--volumes", name]);
-    } catch (error) {
-      if (!String((error as { stderr?: string }).stderr).includes("No such container"))
-        throw new Error("Could not remove MCP container " + name, { cause: error });
-    }
-  };
+  const remove = () => removeDockerMcp(host, name);
   try {
     // Docker CLI can inject proxies from the user's config even with no --env flags.
     const config = await mkdtemp(join(tmpdir(), "harness-mcp-docker-"));
     try {
       signal.throwIfAborted();
+      owned?.assertLease();
       await dockerCommand([...host, "--config", config], ["create", "--name", name, "--pull", "never", "--platform", "linux",
+        ...(owned ? ["--label", mcpOwnerLabel + "=" + owned.owner] : []),
         "--interactive", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--no-healthcheck",
         "--cpus", "2", "--memory", "1024m", "--memory-swap", "1024m", "--pids-limit", "128",
@@ -139,6 +166,7 @@ async function dockerTransport(server: Extract<McpServerConfig, { transport: "do
       await rmdir(config);
     }
     signal.throwIfAborted();
+    owned?.assertLease();
   } catch (error) {
     await remove();
     throw error;
@@ -238,7 +266,7 @@ export class McpConnections {
   private closed = false;
   private closing?: Promise<void>;
   async connect(servers: McpServerConfig[], cwd: string, signal: AbortSignal, onDiscovery?: (result: McpDiscovery) => void,
-    { enforceRequired = true }: { enforceRequired?: boolean } = {}) {
+    { enforceRequired = true, ownedDocker }: { enforceRequired?: boolean; ownedDocker?: OwnedDockerMcp } = {}) {
     if (this.closed) throw new Error("MCP connections closed");
     validateMcpServers(servers);
     try {
@@ -254,7 +282,7 @@ export class McpConnections {
         });
         const start = this.definitions.length;
         const missingTools = new Set(server.required ? server.allowTools : []);
-        const docker = server.transport === "docker" ? dockerTransport(server, signal) : undefined;
+        const docker = server.transport === "docker" ? dockerTransport(server, signal, ownedDocker) : undefined;
         let closing: Promise<void> | undefined;
         const close = () => closing ??= (async () => {
           try { await (await docker?.catch(() => undefined))?.remove(); }
@@ -264,6 +292,7 @@ export class McpConnections {
         try {
           const transport = server.transport === "docker" ? (await docker!).transport : mcpTransport(server, cwd);
           if (this.closed) throw new Error("MCP connections closed");
+          if (docker) ownedDocker?.assertLease();
           await client.connect(transport, { signal, timeout: 15000 });
           let cursor: string | undefined;
           for (let page = 0; client.getServerCapabilities()?.tools; page++) {

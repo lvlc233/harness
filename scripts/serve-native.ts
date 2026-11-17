@@ -26,6 +26,7 @@ import { parseDocument } from "yaml";
 import { lock } from "proper-lockfile";
 import {
   McpConnections,
+  recoverDockerMcp,
   validateMcpServers,
   type McpServerConfig,
 } from "./kernel/mcp";
@@ -513,7 +514,24 @@ export async function createNativeServer(config: NativeConfig) {
   const releaseOnce = () => (releasing ??= release());
   try {
     const sandboxImage = config.terminalSandboxImage;
-    const sandboxOwner = sandboxImage ? await realpath(config.storage) : undefined;
+    const usesDockerMcp = mcpServers.some(server => server.enabled !== false && server.transport === "docker");
+    const dockerOwner = sandboxImage || usesDockerMcp ? await realpath(config.storage) : undefined;
+    const sandboxOwner = sandboxImage ? dockerOwner : undefined;
+    const assertLease = () => {
+      if (compromised) throw new Error("Harness storage lock is unavailable");
+    };
+    let mcpRecovery: Promise<void> | undefined;
+    const ownedDocker = usesDockerMcp && dockerOwner ? {
+      owner: dockerOwner, assertLease,
+      ensureReady: async () => {
+        assertLease();
+        await (mcpRecovery ??= recoverDockerMcp(dockerOwner, assertLease).catch(error => {
+          mcpRecovery = undefined;
+          throw error;
+        }));
+        assertLease();
+      },
+    } : undefined;
     let sandboxRecovery: Promise<void> | undefined;
     const ensureSandboxRecovery = (owner: string) =>
       sandboxRecovery ??= recoverTerminalSandboxes(owner).catch(error => {
@@ -521,7 +539,8 @@ export async function createNativeServer(config: NativeConfig) {
         throw error;
       });
     if (sandboxOwner) await ensureSandboxRecovery(sandboxOwner).catch(() => {});
-    if (compromised) throw new Error("Harness storage lock is unavailable");
+    await ownedDocker?.ensureReady().catch(() => {});
+    assertLease();
     const executeTerminal: typeof runTerminal = async (command, options) => {
       if (sandboxOwner) {
         options.signal?.throwIfAborted();
@@ -604,7 +623,7 @@ export async function createNativeServer(config: NativeConfig) {
                 await mcp.connect(servers, options.cwd, combined, result => {
                   emit({ type: "activity", label: "MCP discovery · " + result.name,
                     detail: JSON.stringify(result), status: result.status === "failed" ? "error" : "done" });
-                });
+                }, { ownedDocker });
               }
               runtime = new NativeRuntime({
                 preserveOutput: (text, signal) =>
