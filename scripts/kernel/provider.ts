@@ -254,6 +254,8 @@ export function compatibleProvider(config: ProviderConfig) {
       message = choice?.message;
     if (choice?.finish_reason === "length")
       throw new PublicRuntimeError("Model reached its output token limit; increase the configured limit or shorten the request");
+    if (choice?.finish_reason === "content_filter")
+      throw new PublicRuntimeError("Model response was blocked by the provider content filter");
     if (
       !message ||
       message.role !== "assistant" ||
@@ -273,9 +275,13 @@ export function compatibleProvider(config: ProviderConfig) {
     )
       throw new Error("Invalid model tool calls");
     validateToolCallFinish(choice.finish_reason, message.tool_calls ?? []);
+    if (message.refusal != null && typeof message.refusal !== "string")
+      throw new PublicRuntimeError("Invalid model refusal");
+    if (message.refusal?.length && message.tool_calls?.length)
+      throw new PublicRuntimeError("Model refusal cannot include tool calls");
     return {
       role: "assistant",
-      content: message.content ?? "",
+      content: (message.content ?? "") + (message.refusal ?? ""),
       ...(reportedUsage(payload.usage) ? { usage: reportedUsage(payload.usage) } : {}),
       ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}),
     };
@@ -296,6 +302,7 @@ async function readStream(
   const calls = new Map<number, ToolCall>();
   let usage: KernelMessage["usage"];
   let content = "";
+  let refused = false;
   let finish: string | undefined;
   await readModelEvents(body, data => {
     if (data === "[DONE]") return false;
@@ -309,6 +316,12 @@ async function readStream(
     if (typeof delta?.content === "string") {
       content += delta.content;
       onText?.(delta.content);
+    }
+    if (delta?.refusal != null) {
+      if (typeof delta.refusal !== "string") throw new PublicRuntimeError("Invalid model refusal");
+      if (delta.refusal.length) refused = true;
+      content += delta.refusal;
+      onText?.(delta.refusal);
     }
     if (delta?.tool_calls != null) {
       if (!Array.isArray(delta.tool_calls))
@@ -339,12 +352,15 @@ async function readStream(
   });
   if (finish === "length")
     throw new PublicRuntimeError("Model reached its output token limit; increase the configured limit or shorten the request");
+  if (finish === "content_filter")
+    throw new PublicRuntimeError("Model response was blocked by the provider content filter");
   if (finish !== "stop" && finish !== "tool_calls")
     throw new PublicRuntimeError("Model stream ended before a complete response");
   const tool_calls = [...calls.entries()]
     .sort(([a], [b]) => a - b)
     .map(([, call]) => call);
   validateToolCallFinish(finish, tool_calls);
+  if (refused && tool_calls.length) throw new PublicRuntimeError("Model refusal cannot include tool calls");
   return {
     role: "assistant",
     content,

@@ -4,6 +4,53 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { compatibleProvider } from "../scripts/kernel/provider";
 
+test("Chat Completions exposes refusals and rejects refused tool calls in JSON and SSE", async () => {
+  let stream = false;
+  let finish = "stop";
+  let calls = false;
+  let requests = 0;
+  const refusal = "This operation cannot be performed.";
+  const server = createServer((req, res) => {
+    req.resume();
+    requests++;
+    const tool = { id: "call", type: "function", function: { name: "mutate", arguments: "{}" } };
+    const message = { content: null, refusal, ...(calls ? { tool_calls: [tool] } : {}) };
+    if (stream) {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const delta = { ...message, ...(calls ? { tool_calls: [{ ...tool, index: 0 }] } : {}) };
+      res.end("data: " + JSON.stringify({ choices: [{ delta, finish_reason: finish }] }) + "\n\ndata: [DONE]\n\n");
+    } else {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { role: "assistant", ...message }, finish_reason: finish }] }));
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const baseUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const generate = compatibleProvider({ baseUrl, model: "test", maxTokens: 100, timeoutMs: 5000 });
+    for (const mode of [false, true]) {
+      stream = mode;
+      finish = "stop";
+      calls = false;
+      const chunks: string[] = [];
+      const result = await generate([], [], AbortSignal.timeout(5000), text => chunks.push(text));
+      assert.equal(result.content, refusal);
+      if (stream) assert.equal(chunks.join(""), refusal);
+      calls = true;
+      finish = "tool_calls";
+      await assert.rejects(generate([], [], AbortSignal.timeout(5000)), /refusal cannot include tool calls/);
+      calls = false;
+      finish = "content_filter";
+      await assert.rejects(generate([], [], AbortSignal.timeout(5000)), /blocked by the provider content filter/);
+    }
+    assert.equal(requests, 6);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
 test("provider rejects Chat Completions tool calls inconsistent with the finish reason", async () => {
   const call = { id: "tool-id", type: "function", function: { name: "tool", arguments: "{}" } };
   const malformed = [
