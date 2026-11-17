@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { EventEmitter, once } from "node:events";
 import { createNativeServer } from "../scripts/serve-native";
+import { readRunEvents } from "../scripts/event-reader";
 import { summarizeCost } from "../src/domain/run-cost";
 
 test("parent delegates into a separate read-only run even with only one parent slot", async () => {
@@ -102,7 +103,11 @@ test("parent delegates into a separate read-only run even with only one parent s
     await closed;
     await waitForRun(stoppable.id, "cancelled parent");
     assert.equal(service.runs.get(stoppable.id).status, "stopped");
-    assert.deepEqual(service.runs.children(stoppable.id).map(child => child.status), ["stopped"]);
+    const [stoppedChild] = service.runs.children(stoppable.id);
+    assert.equal(stoppedChild.status, "stopped");
+    assert(service.runs.get(stoppable.id).events.some(({ event }) => event.type === "activity" &&
+      event.label === "Delegated run" && event.status === "error" && event.spanId === stoppedChild.id &&
+      JSON.parse(event.detail).status === "stopped"));
     assert.equal(requests.length, 6);
     const limited = await service.runs.create({ workspaceId: "w", boxId: "limited", cwd, prompt: "Budget stop", permission: "ask" });
     await waitForRun(limited.id, "delegated token budget");
@@ -150,7 +155,9 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
   const requests: Record<string, unknown>[] = [];
   const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
   let batchInFlight = 0;
+  let markBatchReady!: () => void;
   let releaseBatch!: () => void;
+  const batchReady = new Promise<void>(done => { markBatchReady = done; });
   const batchOverlap = new Promise<void>(done => { releaseBatch = done; });
   const provider = createServer(async (req, res) => {
     let body = "";
@@ -160,7 +167,7 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     const child = req.url === "/child/messages";
     traffic.push({ path: req.url, model: input.model, key: child ? String(req.headers["x-api-key"]) : req.headers.authorization });
     if (input.model === "shared-child" && JSON.stringify(input.messages).includes("batch overlap marker")) {
-      if (++batchInFlight === 2) releaseBatch();
+      if (++batchInFlight === 2) markBatchReady();
       await batchOverlap;
     }
     if (req.url === "/explore/chat/completions") {
@@ -226,11 +233,15 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     service.server.listen(0, "127.0.0.1");
     await once(service.server, "listening");
     const base = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/`;
-    const run = async (prompt: string, primaryRoute?: string) => {
+    const start = async (prompt: string, primaryRoute?: string) => {
       const response = await fetch(base + "runs", { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ workspaceId: "w", boxId: prompt, prompt, permission: "ask", primaryRoute }) });
       assert.equal(response.status, 201);
       const { id } = await response.json();
+      return id;
+    };
+    const run = async (prompt: string, primaryRoute?: string) => {
+      const id = await start(prompt, primaryRoute);
       await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
       return id;
     };
@@ -294,12 +305,34 @@ test("native primary and delegated runs use distinct protocol endpoints", async 
     const denied = await run("Explore", "routed");
     assert.equal(service.runs.children(denied).length, 0);
     assert(traffic.slice(deniedStart).every(request => request.path === "/named/chat/completions"));
-    const batch = await run("Batch review");
+    const batch = await start("Batch review");
+    const lifecycle: { span?: string; phase: string; child: { runId: string; role: string; model: string; status: string } }[] = [];
+    let markVisible!: () => void;
+    const visible = new Promise<void>(done => { markVisible = done; });
+    const stream = readRunEvents(base + "runs/" + batch + "/events", AbortSignal.timeout(10000), ({ event }) => {
+      if (event.type !== "activity" || event.label !== "Delegated run") return;
+      lifecycle.push({ span: event.spanId, phase: event.status, child: JSON.parse(event.detail) });
+      if (lifecycle.filter(entry => entry.phase === "running").length === 2) markVisible();
+    });
+    await Promise.race([Promise.all([visible, batchReady]), stream.then(() => { throw new Error("Run ended before both children were visible"); })]);
+    assert.equal(lifecycle.length, 2);
+    for (const { span, child } of lifecycle) {
+      assert.equal(span, child.runId);
+      const { delegationRole, model, status } = service.runs.get(child.runId);
+      assert.equal(status, "running");
+      assert(["queued", "running"].includes(child.status));
+      assert.deepEqual(child, { runId: child.runId, role: delegationRole, model, status: child.status });
+    }
+    releaseBatch();
+    await stream;
     const batchParent = service.runs.get(batch);
     const children = service.runs.children(batch);
     assert.equal(batchInFlight, 2);
     assert.equal(batchParent.status, "completed");
     assert.equal(children.length, 2);
+    assert.deepEqual(lifecycle.filter(entry => entry.phase === "done")
+      .map(({ span, child }) => [span, child.runId, child.status]).sort(),
+      children.map(child => [child.id, child.id, child.status]).sort());
     const results = JSON.parse(batchParent.transcript?.at(-1)?.content ?? "[]");
     assert.deepEqual(results.map(({ text }: { text: string }) => text), ["explorer finding", "secondary finding"]);
     assert.deepEqual(results.map(({ id }: { id: string }) => children.find(child => child.id === id)?.delegationRole),

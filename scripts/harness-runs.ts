@@ -371,7 +371,15 @@ export class HarnessRuns {
         delegationRole: role,
       }, signal);
     });
+    const recordChild = async (result: HarnessRun, status: "running" | "done" | "error") => {
+      if (!activeRun(parent.status) || this.storageFailed) return;
+      await this.record(parent, {
+        type: "activity", label: "Delegated run", status, spanId: child.id,
+        detail: JSON.stringify({ runId: child.id, role: result.delegationRole ?? null, model: result.model, status: result.status }),
+      });
+    };
     try {
+      await recordChild(child, "running");
       if (activeRun(this.get(child.id).status)) await new Promise<void>((resolve, reject) => {
         const abort = () => { clean(); reject(signal.reason); };
         const unsubscribe = this.subscribe(child.id, ({ event }) => {
@@ -394,6 +402,8 @@ export class HarnessRuns {
         if (activeRun(this.get(child.id).status)) await this.cancel(child.id);
         await this.tasks.get(child.id);
       }
+      const result = this.get(child.id);
+      if (!activeRun(result.status)) await recordChild(result, result.status === "completed" ? "done" : "error");
     }
   }
   resolveRequestedModel(selection: unknown) {
