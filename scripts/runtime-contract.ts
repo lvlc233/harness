@@ -22,6 +22,7 @@ export type RuntimeOptions = {
   maxConcurrentRuns?: number;
   modelAdmissionStatus?: () => {
     concurrency: { limit: number; active: number; waiting: number };
+    primaryRouteConcurrency?: Record<string, { limit: number; active: number; waiting: number }>;
     rateWindow: { windowMs: number; limit: number; remaining: number; nextSlotInMs: number } | null;
     providerLimits: (ProviderLimits & { model: string; route?: "delegation" | "fallback" | "named-primary"; role?: string; primaryRoute?: string })[];
   };

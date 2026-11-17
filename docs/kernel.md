@@ -96,11 +96,14 @@ primaryRoutes:
     baseUrl: https://api.anthropic.com/v1
     apiKeyEnv: ANTHROPIC_API_KEY
     tokenPrice: { input: 1, output: 5 }
+    maxConcurrentModelRequests: 2
     fallbackProvider: { baseUrl: https://backup.example/v1, apiKeyEnv: TEAM_REVIEW_BACKUP_KEY, cooldownMs: 30000 }
 ```
 
 使用 `harness run "检查项目" --route team-review`，或在 `POST /runs` 中指定 `primaryRoute`。路由采用声明的模型，运行记录保存路由名和实际模型协议。费率沿用 `modelPrices`，可用路由内的 `tokenPrice` 覆盖。续接、分叉、重试和上下文压缩沿用原路由，要求服务当前配置的名称、模型和协议与原记录一致。管理员可保留这三个字段并更新部署端点或凭据。导入的命名路由记录只供查看。命名主路由可在该路由内单独配置 `fallbackProvider`，备用端沿用该路由的协议，模型与费率的选择规则同上，冷却与限额按路由分别记录。省略时不切换备用端，也不继承服务默认备用端点。命名主路由使用声明的模型。每次运行可指定输出 schema，由内核本地校验。Chat Completions 和 Responses 路由还接受推理强度，Anthropic Messages 路由会在模型请求前拒绝该选项。默认不开放委派。若在路由内配置 `delegationRoles: [reviewer]`，父运行只能显式委派给列出的只读角色。列表须引用已配置的角色，且费用受限时仅开放已定价的角色。空列表与省略等效。
 
+
+命名主路由可单独配置 `maxConcurrentModelRequests`（1 至 32）。生成与压缩先获得路由槽位，再受服务级并发上限约束；同一次生成的重试与备用请求共享这一槽位。省略时只应用服务级上限。`harness status` 的 `modelAdmission.primaryRouteConcurrency` 显示设有限额的路由及其使用和等待情况。
 
 可在 `fallbackProvider` 中设置 `cooldownMs`（1 至 300000 毫秒）。触发切换后，同一模型的后续主运行请求在这段时间内直接尝试备用端，期满恢复主端优先。冷却只保存在当前服务中，省略设置时每次生成仍先尝试主端。
 

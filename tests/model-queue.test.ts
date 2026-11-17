@@ -1,10 +1,83 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { once, EventEmitter } from "node:events";
 import { ModelQueue, ModelRateWindow } from "../scripts/kernel/model-queue";
 import { compatibleProvider } from "../scripts/kernel/provider";
 import { providerLimits } from "../scripts/kernel/provider-limits";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createNativeServer } from "../scripts/serve-native";
+
+test("named route admission leaves global slots available and releases them on cancellation", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "harness-route-queue-"));
+  const received = new Map<string, ServerResponse>();
+  const provider = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { messages } = JSON.parse(body);
+    received.set(messages.findLast((message: { role: string }) => message.role === "user").content, res);
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const baseUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
+  let service: Awaited<ReturnType<typeof createNativeServer>> | undefined;
+  try {
+    service = await createNativeServer({
+      cwd, storage: join(cwd, "state"), port: 0, baseUrl, model: "default",
+      maxConcurrentModelRequests: 2, maxConcurrentRuns: 4, maxTokens: 100, timeoutMs: 10000, maxSteps: 2,
+      primaryRoutes: {
+        limited: { baseUrl, model: "limited", modelProtocol: "chat-completions", maxConcurrentModelRequests: 1 },
+        other: { baseUrl, model: "other", modelProtocol: "chat-completions" },
+      },
+    });
+    service.server.listen(0, "127.0.0.1");
+    await once(service.server, "listening");
+    const origin = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness`;
+    const status = async () => (await (await fetch(origin + "/status")).json()).modelAdmission;
+    const runs = service.runs;
+    const start = (prompt: string, primaryRoute?: string) => runs.create({
+      cwd, workspaceId: "test", boxId: prompt, prompt, primaryRoute, permission: "ask",
+    });
+    const waitUntil = async (check: () => boolean | Promise<boolean>) => {
+      const deadline = Date.now() + 5000;
+      while (!await check()) {
+        assert(Date.now() < deadline, "Timed out waiting for model admission");
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    };
+    const reply = (prompt: string) => received.get(prompt)!.writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "done" } }] }));
+
+    const first = await start("first", "limited");
+    await waitUntil(() => received.has("first"));
+    const next = await start("next", "limited");
+    await waitUntil(async () => (await status()).primaryRouteConcurrency.limited.waiting === 1);
+    await start("other", "other");
+    await waitUntil(() => received.has("other"));
+    const last = await start("last");
+    await waitUntil(async () => (await status()).concurrency.waiting === 1);
+    assert.deepEqual([...received.keys()], ["first", "other"]);
+    assert.deepEqual((await status()).concurrency, { limit: 2, active: 2, waiting: 1 });
+    assert.deepEqual((await status()).primaryRouteConcurrency, { limited: { limit: 1, active: 1, waiting: 1 } });
+
+    await runs.cancel(first.id);
+    await waitUntil(() => received.has("last"));
+    assert(!received.has("next"));
+    reply("other");
+    await waitUntil(() => received.has("next"));
+    reply("last");
+    reply("next");
+    await waitUntil(() => [last, next].every(run => runs.get(run.id).status === "completed"));
+    assert.equal((await status()).primaryRouteConcurrency.limited.active, 0);
+  } finally {
+    await service?.close();
+    provider.close();
+    provider.closeAllConnections();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
 
 test("provider limit snapshots normalize Anthropic reset times and omit invalid fields", () => {
   const observedAt = Date.parse("2026-11-06T00:00:00Z");
