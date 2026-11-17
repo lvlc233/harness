@@ -282,116 +282,163 @@ async function connectForDiscovery(client: Client, transport: Parameters<Client[
 export class McpConnections {
   private clients = new Map<Client, () => Promise<void>>();
   private definitions: KernelTool[] = [];
+  private lifecycle = new AbortController();
   private closed = false;
   private closing?: Promise<void>;
   async connect(servers: McpServerConfig[], cwd: string, signal: AbortSignal, onDiscovery?: (result: McpDiscovery) => void,
     { enforceRequired = true, ownedDocker }: { enforceRequired?: boolean; ownedDocker?: OwnedDockerMcp } = {}) {
     if (this.closed) throw new Error("MCP connections closed");
     validateMcpServers(servers);
-    try {
-      for (const server of servers) {
-        signal.throwIfAborted();
-        if (server.enabled === false) {
-          onDiscovery?.({ name: server.name, status: "disabled", tools: [] });
-          continue;
-        }
-        const client = new Client({
-          name: "nonlinear-harness",
-          version: harnessVersion,
-        });
-        const start = this.definitions.length;
-        const missingTools = new Set(server.required ? server.allowTools : []);
-        const deadline = AbortSignal.timeout(server.discoveryTimeoutMs ?? defaultDiscoveryTimeoutMs);
-        const discoverySignal = AbortSignal.any([signal, deadline]);
-        const docker = server.transport === "docker" ? dockerTransport(server, discoverySignal, ownedDocker) : undefined;
-        let closing: Promise<void> | undefined;
-        const close = () => closing ??= (async () => {
-          try { await (await docker?.catch(() => undefined))?.remove(); }
-          finally { await client.close(); }
-        })();
-        this.clients.set(client, close);
-        try {
-          const transport = server.transport === "docker" ? (await docker!).transport : mcpTransport(server, cwd);
-          if (this.closed) throw new Error("MCP connections closed");
-          if (docker) ownedDocker?.assertLease();
-          await connectForDiscovery(client, transport, discoverySignal);
-          let cursor: string | undefined;
-          for (let page = 0; client.getServerCapabilities()?.tools; page++) {
-            if (page >= 32) throw new Error("MCP tool pagination exceeds budget");
-            const response = await client.listTools(
-              cursor ? { cursor } : undefined,
-              // The SDK retains each request's abort listener, so keep them off the shared signal.
-              { signal: AbortSignal.any([discoverySignal]), timeout: 15000 },
-            );
-            for (const tool of response.tools) {
-              if (server.allowTools && !server.allowTools.includes(tool.name)) continue;
-              if (this.definitions.length >= 256)
-                throw new Error("MCP tool catalog exceeds budget");
-              const name = `mcp_${server.name}_${createHash("sha256").update(tool.name).digest("hex").slice(0, 12)}`;
-              if (this.definitions.some((existing) => existing.name === name))
-                throw new Error("Duplicate MCP tool");
-              compileToolSchema(tool.inputSchema);
-              missingTools.delete(tool.name);
-              this.definitions.push({
-                name,
-                description: `${server.name}/${tool.name}: ${(tool.description ?? "").slice(0, 4000)}`,
-                parameters: tool.inputSchema,
-                approval: true,
-                execute: async (input, callSignal, onProgress) => {
-                  if (this.closed) throw new Error("MCP connection closed");
-                  const result = await client.callTool(
-                    { name: tool.name, arguments: input },
-                    undefined,
-                    {
-                      signal: callSignal,
-                      timeout: 120000,
-                      onprogress: onProgress && (({ progress, total, message }) => {
-                        const position = total === undefined ? String(progress) : `${progress}/${total}`;
-                        onProgress(message ? `${position} · ${message}` : position);
-                      }),
-                    },
-                  );
-                  const content = Array.isArray(result.content)
-                    ? result.content
-                    : [];
-                  const text = content
-                    .map((block) =>
-                      block.type === "text"
-                        ? String(block.text)
-                        : `[MCP ${String(block.type)} content omitted: this tool surface is text-only]`,
-                    )
-                    .join("\n");
-                  if (result.isError) throw new Error(text || "MCP tool failed");
-                  if (result.structuredContent === undefined) return text;
-                  return JSON.stringify({ structuredContent: result.structuredContent, ...(text && { text }) });
-                },
-              });
-            }
-            cursor = response.nextCursor;
-            if (!cursor) break;
+    const failure = new AbortController();
+    const pending = AbortSignal.any([signal, failure.signal, this.lifecycle.signal]);
+    const catalogs: { result: McpDiscovery; tools: KernelTool[]; discard?: () => Promise<void> }[] = [];
+    let next = 0;
+    const discover = async (server: McpServerConfig): Promise<(typeof catalogs)[number]> => {
+      if (server.enabled === false) {
+        return { result: { name: server.name, status: "disabled", tools: [] }, tools: [] };
+      }
+      const client = new Client({
+        name: "nonlinear-harness",
+        version: harnessVersion,
+      });
+      const tools: KernelTool[] = [];
+      const missingTools = new Set(server.required ? server.allowTools : []);
+      const deadline = AbortSignal.timeout(server.discoveryTimeoutMs ?? defaultDiscoveryTimeoutMs);
+      const discoverySignal = AbortSignal.any([pending, deadline]);
+      const docker = server.transport === "docker" ? dockerTransport(server, discoverySignal, ownedDocker) : undefined;
+      let closing: Promise<void> | undefined;
+      const close = () => closing ??= (async () => {
+        try { await (await docker?.catch(() => undefined))?.remove(); }
+        finally { await client.close(); }
+      })();
+      const discard = async () => {
+        await close();
+        this.clients.delete(client);
+      };
+      this.clients.set(client, close);
+      try {
+        const transport = server.transport === "docker" ? (await docker!).transport : mcpTransport(server, cwd);
+        if (this.closed) throw new Error("MCP connections closed");
+        if (docker) ownedDocker?.assertLease();
+        await connectForDiscovery(client, transport, discoverySignal);
+        let cursor: string | undefined;
+        for (let page = 0; client.getServerCapabilities()?.tools; page++) {
+          if (page >= 32) throw new Error("MCP tool pagination exceeds budget");
+          const response = await client.listTools(
+            cursor ? { cursor } : undefined,
+            // The SDK retains each request's abort listener, so keep them off the shared signal.
+            { signal: AbortSignal.any([discoverySignal]), timeout: 15000 },
+          );
+          for (const tool of response.tools) {
+            if (server.allowTools && !server.allowTools.includes(tool.name)) continue;
+            if (tools.length >= 256)
+              throw new Error("MCP tool catalog exceeds budget");
+            const name = `mcp_${server.name}_${createHash("sha256").update(tool.name).digest("hex").slice(0, 12)}`;
+            if (tools.some((existing) => existing.name === name))
+              throw new Error("Duplicate MCP tool");
+            compileToolSchema(tool.inputSchema);
+            missingTools.delete(tool.name);
+            tools.push({
+              name,
+              description: `${server.name}/${tool.name}: ${(tool.description ?? "").slice(0, 4000)}`,
+              parameters: tool.inputSchema,
+              approval: true,
+              execute: async (input, callSignal, onProgress) => {
+                if (this.closed) throw new Error("MCP connection closed");
+                const result = await client.callTool(
+                  { name: tool.name, arguments: input },
+                  undefined,
+                  {
+                    signal: callSignal,
+                    timeout: 120000,
+                    onprogress: onProgress && (({ progress, total, message }) => {
+                      const position = total === undefined ? String(progress) : `${progress}/${total}`;
+                      onProgress(message ? `${position} · ${message}` : position);
+                    }),
+                  },
+                );
+                const content = Array.isArray(result.content)
+                  ? result.content
+                  : [];
+                const text = content
+                  .map((block) =>
+                    block.type === "text"
+                      ? String(block.text)
+                      : `[MCP ${String(block.type)} content omitted: this tool surface is text-only]`,
+                  )
+                  .join("\n");
+                if (result.isError) throw new Error(text || "MCP tool failed");
+                if (result.structuredContent === undefined) return text;
+                return JSON.stringify({ structuredContent: result.structuredContent, ...(text && { text }) });
+              },
+            });
           }
-          discoverySignal.throwIfAborted();
-          if (missingTools.size) throw new PublicRuntimeError(`Required MCP server "${server.name}" did not provide all configured tools`);
-          const content = contentTools(server, client);
-          if (this.definitions.length + content.length > 256) throw new Error("MCP tool catalog exceeds budget");
-          this.definitions.push(...content);
-        } catch (error) {
-          this.definitions.splice(start);
-          await close();
-          this.clients.delete(client);
-          signal.throwIfAborted();
+          cursor = response.nextCursor;
+          if (!cursor) break;
+        }
+        discoverySignal.throwIfAborted();
+        if (missingTools.size) throw new PublicRuntimeError(`Required MCP server "${server.name}" did not provide all configured tools`);
+        const content = contentTools(server, client);
+        if (tools.length + content.length > 256) throw new Error("MCP tool catalog exceeds budget");
+        tools.push(...content);
+      } catch (error) {
+        if (!pending.aborted && enforceRequired && server.required) {
+          let reason: Error;
+          if (deadline.aborted && error === deadline.reason) {
+            reason = new PublicRuntimeError(`Required MCP server "${server.name}" exceeded its discovery deadline`);
+          } else {
+            reason = error instanceof PublicRuntimeError ? error :
+              new PublicRuntimeError(`Required MCP server "${server.name}" is unavailable`);
+          }
+          failure.abort(reason);
+          onDiscovery?.({ name: server.name, status: "failed", tools: [] });
+        }
+        await discard();
+        pending.throwIfAborted();
+        return { result: { name: server.name, status: "failed", tools: [] }, tools: [] };
+      }
+      return { result: { name: server.name, status: "ready", tools: tools.map(tool => tool.name) }, tools, discard };
+    };
+    const worker = async () => {
+      try {
+        while (!pending.aborted && next < servers.length) {
+          const index = next++;
+          catalogs[index] = await discover(servers[index]);
+        }
+      } catch (error) {
+        failure.abort(error);
+        throw error;
+      }
+    };
+    try {
+      const workers = await Promise.allSettled(Array.from({ length: Math.min(4, servers.length) }, worker));
+      signal.throwIfAborted();
+      const rejected = workers.find(result => result.status === "rejected");
+      if (rejected) throw failure.signal.reason ?? rejected.reason;
+      pending.throwIfAborted();
+      const accepted: KernelTool[] = [];
+      const names = new Set(this.definitions.map(tool => tool.name));
+      for (const [index, catalog] of catalogs.entries()) {
+        pending.throwIfAborted();
+        const exceedsBudget = catalog.tools.length + accepted.length + this.definitions.length > 256;
+        const duplicates = catalog.tools.some(tool => names.has(tool.name));
+        if (exceedsBudget || duplicates) {
+          await catalog.discard?.();
+          pending.throwIfAborted();
+          const server = servers[index];
           onDiscovery?.({ name: server.name, status: "failed", tools: [] });
           if (enforceRequired && server.required) {
-            if (deadline.aborted && error === deadline.reason) {
-              throw new PublicRuntimeError(`Required MCP server "${server.name}" exceeded its discovery deadline`);
-            }
-            if (error instanceof PublicRuntimeError) throw error;
-            throw new PublicRuntimeError(`Required MCP server "${server.name}" is unavailable`);
+            const reason = exceedsBudget ? "exceeded the total tool catalog budget" : "provided a duplicate tool";
+            throw new PublicRuntimeError(`Required MCP server "${server.name}" ${reason}`);
           }
           continue;
         }
-        onDiscovery?.({ name: server.name, status: "ready", tools: this.definitions.slice(start).map(tool => tool.name) });
+        accepted.push(...catalog.tools);
+        for (const tool of catalog.tools) names.add(tool.name);
+        onDiscovery?.(catalog.result);
       }
+      pending.throwIfAborted();
+      this.definitions.push(...accepted);
     } catch (error) {
       await this.close();
       throw error;
@@ -403,6 +450,7 @@ export class McpConnections {
   async close() {
     return (this.closing ??= (async () => {
       this.closed = true;
+      this.lifecycle.abort(new Error("MCP connections closed"));
       const results = await Promise.allSettled(
         [...this.clients.values()].map(close => close()),
       );

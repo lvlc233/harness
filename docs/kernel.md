@@ -219,6 +219,8 @@ ask_user 是内核内置工具：生成真实 input request，等待用户逐字
 
 已批准的 MCP 工具调用可通过进度通知更新运行活动。进度沿用该次工具调用的 ID 和 span，每次调用最多记录 32 条。进度是运行事件，工具的最终结果仍单独传给模型。
 
+每次运行最多同时发现四台 MCP 服务器，按配置顺序合并发现的工具，工具目录总上限为 256 条。必需服务器在连接或发现期间失败会取消其余待发现连接，并等待已启动的连接清理。
+
 `harness mcp-serve --workspace <id> [--url <本机服务地址>]` 把已有的 Harness 服务暴露为 stdio MCP 工具。客户端可以列出、启动、查看和取消指定项目内的运行。启动默认使用计划模式，执行模式也使用 ask 权限。查看工具返回待处理请求的摘要，审批和回答继续通过 Harness 客户端完成。
 
 `harness_list_models` 返回服务的默认模型与命名路由，无需请求模型供应商。`harness_start_run` 可通过 `primaryRoute` 选择其中的命名路由，通过 `requireTerminalSandbox: true` 要求服务配置 Docker 终端后端。`harness_get_run` 返回实际模型、协议、路由和终端后端记录。

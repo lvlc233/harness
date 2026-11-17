@@ -289,6 +289,48 @@ test("MCP HTTP and legacy SSE expose approved tools with environment bearer auth
   }
 });
 
+test("MCP discovers independent servers concurrently and admits their tools in configuration order", async () => {
+  let markSecondListed!: () => void;
+  const secondListed = new Promise<void>(resolve => { markSecondListed = resolve; });
+  const makePlugin = async (name: string, beforeList: () => Promise<void> | void) => {
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true });
+    const plugin = new Server({ name, version: "1" }, { capabilities: { tools: {} } });
+    plugin.setRequestHandler(ListToolsRequestSchema, async () => {
+      await beforeList();
+      return { tools: [{ name, inputSchema: { type: "object" } }] };
+    });
+    await plugin.connect(transport);
+    return { plugin, transport };
+  };
+  const first = await makePlugin("first", () => secondListed);
+  const second = await makePlugin("second", markSecondListed);
+  const server = createServer((req, res) => {
+    const endpoint = req.url === "/first" ? first : second;
+    void endpoint.transport.handleRequest(req, res);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const client = new McpConnections();
+  try {
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const results: string[] = [];
+    await client.connect(["first", "second"].map(name => ({
+      name, transport: "http" as const, url: origin + "/" + name, required: true,
+    })), process.cwd(), AbortSignal.timeout(10000), result => results.push(result.name + ":" + result.status));
+    assert.deepEqual(results, ["first:ready", "second:ready"]);
+    assert.deepEqual(client.tools().map(tool => tool.description.trim()), ["first/first:", "second/second:"]);
+  } finally {
+    markSecondListed();
+    try {
+      await client.close();
+      await Promise.all([first.plugin.close(), second.plugin.close()]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
+});
+
 test("MCP discovery discards tools when pagination exhausts the total deadline", async () => {
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true });
   const plugin = new Server({ name: "paged", version: "1" }, { capabilities: { tools: {} } });
