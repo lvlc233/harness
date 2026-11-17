@@ -2,6 +2,35 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NativeRuntime, type KernelMessage } from "../scripts/kernel/runtime";
 
+test("delivered steering lets a long single-request run compact while keeping the latest batch", async () => {
+  let steps = 0;
+  let summaries = 0;
+  const runtime = new NativeRuntime({
+    tools: [], maxSteps: 2, maxContextChars: 3000, compactKeepTurns: 1,
+    async compact(messages) {
+      summaries++;
+      assert.equal(messages[0].content, "original objective");
+      assert(messages.some(message => message.content?.startsWith("older detail ")));
+      return "Summary of original objective";
+    },
+    async generate(messages) {
+      if (steps++ === 0) {
+        await runtime.steer("first adjustment", "steer-1");
+        await runtime.steer("second adjustment", "steer-2");
+        await runtime.steer("latest adjustment", "steer-3");
+        return { role: "assistant", content: "older detail ".repeat(600) };
+      }
+      assert(messages.some(message => message.origin === "host" && message.content?.includes("Summary of original objective")));
+      assert.deepEqual(messages.filter(message => message.instructionId).map(message => message.content),
+        ["first adjustment", "second adjustment", "latest adjustment"]);
+      return { role: "assistant", content: "continued" };
+    },
+  });
+  await runtime.run("original objective", () => {}, AbortSignal.timeout(5000));
+  assert.equal(steps, 2);
+  assert.equal(summaries, 1);
+});
+
 test("continuation reuses the latest automatic compaction from the checkpoint", async () => {
   const history: KernelMessage[] = [
     { role: "system", content: "rules" },

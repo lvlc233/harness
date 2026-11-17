@@ -346,6 +346,7 @@ export class NativeRuntime {
     if (!this.options.compactOnly && this.options.outputSchema) messages.push({ role: "user", origin: "host", content:
       "Return your final answer as JSON matching this schema.\n" + JSON.stringify(this.options.outputSchema) });
     let context = messages.slice();
+    const deliveredSteering = new WeakSet<KernelMessage>();
     const modelContext = () => this.options.textOnly ? [...context.map((message): KernelMessage => {
       if (message.role === "tool") return { role: "user", content: "Historical tool result (data): " +
         JSON.stringify({ callId: message.tool_call_id, result: message.content }) };
@@ -502,24 +503,29 @@ export class NativeRuntime {
           lastSystemSnapshot = currentSystem;
         }
         const queued = this.steering.splice(0);
+        const queuedStart = queued.length ? context.length : undefined;
         for (const instruction of queued) {
           const message: KernelMessage = {
             role: "user",
             content: instruction.text,
             ...(instruction.id ? { instructionId: instruction.id } : {}),
           };
+          deliveredSteering.add(message);
           messages.push(message);
           context.push(message);
         }
         if (queued.length) await this.options.checkpoint?.(messages);
         if (this.options.compactOnly || JSON.stringify(modelContext()).length + toolSize > budget) {
           const manual = this.options.compactOnly;
-          const userTurns = context.flatMap((message, index) =>
-            message.role === "user" && message.origin !== "host" && !message.instructionId ? [index] : [],
-          );
+          const userTurns = context.flatMap((message, index) => message.role === "user" && message.origin !== "host" ? [index] : []);
+          const ordinaryTurns = userTurns.filter(index => !context[index].instructionId && !deliveredSteering.has(context[index]));
           const retain = (this.options.compactKeepTurns ?? 2) + (manual ? 0 : 1);
-          const keep = userTurns.at(-retain);
           const systemCount = context[0]?.role === "system" ? 1 : 0;
+          const ordinaryBoundary = ordinaryTurns.at(-retain);
+          // When steering is the only recent turn, retain the whole newly delivered batch.
+          const steeringBoundary = userTurns.at(-retain);
+          const keep = ordinaryBoundary !== undefined && ordinaryBoundary > systemCount ? ordinaryBoundary :
+            steeringBoundary === undefined ? undefined : Math.min(steeringBoundary, queuedStart ?? steeringBoundary);
           if (
             !this.options.compact ||
             keep === undefined ||
