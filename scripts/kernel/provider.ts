@@ -264,13 +264,14 @@ export function compatibleProvider(config: ProviderConfig) {
       (!Array.isArray(message.tool_calls) ||
         message.tool_calls.some(
           (call: any) =>
-            typeof call.id !== "string" ||
+            typeof call?.id !== "string" ||
             call.type !== "function" ||
             typeof call.function?.name !== "string" ||
             typeof call.function?.arguments !== "string",
         ))
     )
       throw new Error("Invalid model tool calls");
+    validateToolCallFinish(choice.finish_reason, message.tool_calls ?? []);
     return {
       role: "assistant",
       content: message.content ?? "",
@@ -278,6 +279,19 @@ export function compatibleProvider(config: ProviderConfig) {
       ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}),
     };
   };
+}
+
+function validateToolCallFinish(finish: string, calls: ToolCall[]) {
+  if ((finish === "tool_calls") !== (calls.length > 0)) {
+    throw new PublicRuntimeError("Model finish reason does not match the tool calls");
+  }
+  const ids = new Set<string>();
+  for (const call of calls) {
+    if (!call.id.trim() || !call.function.name.trim() || ids.has(call.id)) {
+      throw new PublicRuntimeError("Model response has invalid or duplicate tool call identifiers");
+    }
+    ids.add(call.id);
+  }
 }
 
 async function readStream(
@@ -301,16 +315,20 @@ async function readStream(
       content += delta.content;
       onText?.(delta.content);
     }
-    if (delta?.tool_calls) {
+    if (delta?.tool_calls != null) {
       if (!Array.isArray(delta.tool_calls))
         throw new Error("Invalid streamed tool calls");
       for (const part of delta.tool_calls) {
         if (
-          !Number.isSafeInteger(part.index) ||
+          !Number.isSafeInteger(part?.index) ||
           part.index < 0 ||
           part.index >= 64
         )
           throw new Error("Invalid streamed tool index");
+        if ((part.id != null && typeof part.id !== "string") ||
+          (part.function?.name != null && typeof part.function.name !== "string") ||
+          (part.function?.arguments != null && typeof part.function.arguments !== "string"))
+          throw new Error("Invalid streamed tool calls");
         const call = calls.get(part.index) ?? {
           id: "",
           type: "function" as const,
@@ -326,13 +344,12 @@ async function readStream(
   });
   if (finish === "length")
     throw new PublicRuntimeError("Model reached its output token limit; increase the configured limit or shorten the request");
-  if (!["stop", "tool_calls"].includes(finish ?? ""))
+  if (finish !== "stop" && finish !== "tool_calls")
     throw new PublicRuntimeError("Model stream ended before a complete response");
   const tool_calls = [...calls.entries()]
     .sort(([a], [b]) => a - b)
     .map(([, call]) => call);
-  if (tool_calls.some((call) => !call.id || !call.function.name))
-    throw new Error("Incomplete streamed tool call");
+  validateToolCallFinish(finish, tool_calls);
   return {
     role: "assistant",
     content,
