@@ -8,6 +8,49 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createNativeServer, type NativeConfig } from "../scripts/serve-native";
 
+test("native model redirects never reach the redirect target or standby", async () => {
+  await mkdir(".local/tmp", { recursive: true });
+  const cwd = await mkdtemp(resolve(".local/tmp/redirect-fallback-"));
+  const traffic: string[] = [];
+  const provider = createServer((req, res) => {
+    traffic.push(req.url ?? "");
+    req.resume();
+    if (req.url === "/primary/chat/completions") {
+      res.writeHead(307, { location: "/redirect-target?secret=fixture-location-secret" }).end();
+      return;
+    }
+    res.writeHead(500).end();
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  let service: Awaited<ReturnType<typeof createNativeServer>> | undefined;
+  try {
+    const endpoint = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
+    service = await createNativeServer({
+      cwd, storage: resolve(cwd, "state"), port: 0, model: "fixture", baseUrl: endpoint + "/primary",
+      apiKey: "fixture-primary-key", fallbackProvider: { baseUrl: endpoint + "/standby" },
+      maxSteps: 2, maxTokens: 512, timeoutMs: 2000, maxRetries: 1,
+    });
+    service.server.listen(0, "127.0.0.1");
+    await once(service.server, "listening");
+    const base = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/runs`;
+    const response = await fetch(base, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId: "w", boxId: "redirect", prompt: "answer", permission: "ask" }) });
+    assert.equal(response.status, 201);
+    const { id } = await response.json();
+    const events = await (await fetch(base + "/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
+    assert.match(events, /HTTP 307: redirects are not supported/);
+    assert.doesNotMatch(events, /fixture-location-secret|fixture-primary-key|redirect-target/);
+    assert.equal(service.runs.get(id).status, "failed");
+    assert.deepEqual(traffic, ["/primary/chat/completions"]);
+  } finally {
+    await service?.close();
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 test("native primary falls back when the connection closes before response headers", async () => {
   await mkdir(".local/tmp", { recursive: true });
   const cwd = await mkdtemp(resolve(".local/tmp/connection-fallback-"));

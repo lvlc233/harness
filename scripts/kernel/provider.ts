@@ -137,6 +137,7 @@ export async function sendModelRequest(
     try {
       response = await fetch(url, {
         ...request,
+        redirect: "manual",
         signal: AbortSignal.any([
           signal,
           AbortSignal.timeout(config.timeoutMs),
@@ -147,6 +148,11 @@ export async function sendModelRequest(
       if (attempt >= retries) throw new ModelConnectionError();
       await backoff(attempt, "connection");
       continue;
+    }
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      await response.body?.cancel().catch(() => {});
+      signal.throwIfAborted();
+      throw new PublicRuntimeError(`Model service HTTP ${response.status}: redirects are not supported; check the configured endpoint`);
     }
     if (config.observeLimits) {
       const limits = providerLimits(response.headers);
@@ -185,7 +191,6 @@ export function compatibleProvider(config: ProviderConfig) {
   ): Promise<KernelMessage> => {
     const request: RequestInit = {
       method: "POST",
-      redirect: "error",
       headers: {
         "content-type": "application/json",
         "user-agent": "nonlinear-harness/1.0",

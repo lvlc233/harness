@@ -58,7 +58,6 @@ export function anthropicProvider(config: ProviderConfig): KernelOptions["genera
   return async (messages, tools, signal, onText, onRetry, _outputSchema, remainingTokens) => {
     const response = await sendModelRequest(url, {
       method: "POST",
-      redirect: "error",
       headers: {
         "content-type": "application/json",
         "anthropic-version": "2023-06-01",

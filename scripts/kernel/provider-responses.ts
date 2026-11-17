@@ -9,7 +9,6 @@ export function responsesProvider(config: ProviderConfig): KernelOptions["genera
   return async (messages, tools, signal, onText, onRetry, outputSchema, remainingTokens) => {
     const response = await sendModelRequest(url, {
       method: "POST",
-      redirect: "error",
       headers: {
         "content-type": "application/json",
         ...routing,
