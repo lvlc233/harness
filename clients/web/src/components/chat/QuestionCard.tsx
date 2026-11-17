@@ -40,7 +40,11 @@ export function QuestionCard({ question }: { question: AskQuestion }) {
           )
         })}
       </div>
-      {pending && <div className="question-options-hint">点击一行继续</div>}
+      {pending && (
+        <div className="question-options-hint">
+          {question.options.length === 0 ? '在下方输入框回答' : '点击一行继续'}
+        </div>
+      )}
       {!pending && (
         <div className="question-answer mono">已选择 · {question.answer?.join(' / ') || '未选择'}</div>
       )}

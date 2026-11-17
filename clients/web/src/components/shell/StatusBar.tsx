@@ -1,6 +1,7 @@
 import { Cpu, ShieldAlert } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { compactNumber } from '../../lib/format'
+import { displayModelName } from '../../lib/harness-session'
 
 export function StatusBar() {
   const projects = useUIStore((state) => state.projects)
@@ -9,6 +10,7 @@ export function StatusBar() {
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const jobs = useUIStore((state) => state.jobs)
   const models = useUIStore((state) => state.models)
+  const service = useUIStore((state) => state.service)
   const showUsage = useUIStore((state) => state.preferences.showUsage)
   const setView = useUIStore((state) => state.setView)
   const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
@@ -17,7 +19,21 @@ export function StatusBar() {
   const project = projects.find((entry) => entry.id === activeProjectId)
   const session = sessions.find((entry) => entry.id === activeSessionId)
   const running = jobs.filter((job) => job.status === 'running').length
-  const model = models.find((entry) => entry.id === session?.model)
+  const model = models.find((entry) => entry.id === session?.model) ??
+    models.find((entry) => entry.isDefault) ??
+    models[0]
+  const serviceModel = service.model ? displayModelName(service.model) : ''
+  const modelName = model?.name ?? serviceModel
+  const serviceLabel = service.status === 'connected'
+    ? serviceModel ? `本地服务 · ${serviceModel}` : '已连接'
+    : service.status === 'offline'
+      ? '服务未启动'
+      : '连接中'
+  const serviceTitle = service.status === 'connected'
+    ? '已连接本地 Harness 服务。回复、工具调用与审批来自服务运行记录。'
+    : service.status === 'offline'
+      ? service.error || '本地 Harness 服务未启动或无法访问。'
+      : '正在检查本地 Harness 服务。'
   const contextPercent = session ? Math.round((session.contextUsed / session.contextWindow) * 100) : 0
   const tokens = session ? session.tokens.input + session.tokens.output : 0
 
@@ -50,10 +66,10 @@ export function StatusBar() {
 
       <span
         className="status-seg status-hide-sm"
-        title="UI 原型：运行动画与数据由本地演示驱动，未连接模型。"
+        title={serviceTitle}
         style={{ cursor: 'help' }}
       >
-        演示运行
+        {serviceLabel}
       </span>
 
       <button
@@ -63,7 +79,7 @@ export function StatusBar() {
         onClick={() => setSettingsOpen(true, 'models')}
       >
         <Cpu size={10} />
-        {model?.name ?? '模型'}
+        {modelName || '模型'}
       </button>
 
       {showUsage && (

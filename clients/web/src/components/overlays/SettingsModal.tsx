@@ -289,7 +289,7 @@ function GeneralSection() {
           <span className="demo-badge">DEMO</span>
           <div>
             <h3>演示数据</h3>
-            <p>演示会话、工具调用、审批与用量保存在浏览器本地。会话页的「本地 Harness 运行」连接独立的本机服务。</p>
+            <p>任务、文件、洞察与扩展仍是演示数据，保存在浏览器本地；会话与运行记录来自本地 Harness 服务。</p>
           </div>
         </div>
         <div className="demo-actions">
@@ -1087,7 +1087,7 @@ function DataSection() {
             <RefreshCw size={12} /> {cacheCleared ? '已清理' : '清理'}
           </button>
         </SettingRow>
-        <SettingRow title="删除所有本地数据" description="会话、设置、检查点与缓存都会被移除。">
+        <SettingRow title="删除所有本地数据" description="浏览器本地保存的设置、演示数据与缓存会被移除；服务运行记录不受影响。">
           <button type="button" className="btn btn-sm btn-danger" onClick={() => {
             if (window.confirm('删除所有本地数据并恢复初始状态？')) resetDemo()
           }}>
@@ -1101,7 +1101,7 @@ function DataSection() {
         <SettingRow title="Harness" description="独立 Agent Harness · 前端原型" badge="0.1.0">
           <span className="mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>build 2026.11.14</span>
         </SettingRow>
-        <SettingRow title="运行方式" description="此处设置用于演示会话。真实运行使用本机服务的配置。" badge="DEMO">
+        <SettingRow title="运行方式" description="真实运行使用本机服务的配置；此处的模型选择只影响本地显示。" badge="DEMO">
           <span className="mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>offline</span>
         </SettingRow>
         <SettingRow title="最近写入" description="本地状态最后保存的时间。">

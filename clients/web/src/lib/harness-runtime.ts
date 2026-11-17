@@ -61,7 +61,28 @@ export async function listHarnessWorkspaces(signal: AbortSignal) {
   return projects.sort((a, b) => a.id.localeCompare(b.id))
 }
 
-export async function startHarnessRun(workspace: HarnessWorkspace, prompt: string, mode?: 'plan') {
+export type HarnessModelCatalog = {
+  schemaVersion: number
+  default: { model: string; provider: string }
+  primaryRoutes: { name: string; model: string; provider: string }[]
+}
+
+export async function listHarnessModels(signal?: AbortSignal) {
+  return request<HarnessModelCatalog>('/models', { signal })
+}
+
+export type HarnessRunOptions = {
+  mode?: 'plan'
+  permission?: 'ask' | 'workspace' | 'full'
+  reasoningEffort?: 'low' | 'medium' | 'high'
+}
+
+export async function startHarnessRun(
+  workspace: HarnessWorkspace,
+  prompt: string,
+  options?: 'plan' | HarnessRunOptions,
+) {
+  const settings: HarnessRunOptions = typeof options === 'string' ? { mode: options } : (options ?? {})
   return request<{ id: string }>('/runs', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -70,8 +91,9 @@ export async function startHarnessRun(workspace: HarnessWorkspace, prompt: strin
       expectedProjectPath: workspace.path,
       boxId: crypto.randomUUID(),
       prompt,
-      mode,
-      permission: 'ask',
+      mode: settings.mode,
+      permission: settings.permission ?? 'ask',
+      reasoningEffort: settings.reasoningEffort,
     }),
   })
 }
@@ -136,7 +158,7 @@ export function previewHarnessResume(id: string) {
   return request<HarnessResumePreview>('/runs/' + id + '/resume')
 }
 
-export function resumeHarnessRun(id: string, prompt: string, mode?: 'execute') {
+export function resumeHarnessRun(id: string, prompt: string, mode?: 'plan' | 'execute') {
   return request<{ id: string }>('/runs/' + id + '/resume', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -144,7 +166,29 @@ export function resumeHarnessRun(id: string, prompt: string, mode?: 'execute') {
   })
 }
 
-export type HarnessRunSummary = Pick<HarnessRun, 'id' | 'title' | 'prompt' | 'status' | 'createdAt'>
+export type HarnessRunSummary = Pick<
+  HarnessRun,
+  | 'id'
+  | 'workspaceId'
+  | 'title'
+  | 'prompt'
+  | 'status'
+  | 'model'
+  | 'mode'
+  | 'permission'
+  | 'reasoningEffort'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'resumedFrom'
+> & {
+  eventCount?: number
+  pending?: { id: string; kind: 'approval' | 'input'; title: string }[]
+}
+
+export async function listHarnessRuns(workspaceId: string, signal?: AbortSignal) {
+  const query = '?' + new URLSearchParams({ workspaceId })
+  return request<HarnessRunSummary[]>('/runs' + query, { signal })
+}
 
 export type HarnessRunMatch = { id: string; excerpt: string }
 

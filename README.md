@@ -6,7 +6,7 @@
 
 「本地 Harness 运行」面板会显示服务配置的模型以及服务是否接收新运行。启动服务或修复存储后，可点击「重新检查服务」，继续使用当前页面。
 
-`clients/web` 是独立设计的 Web 前端。演示会话、工具调用、审批、文件和其他工作台交互由浏览器本地演示运行时驱动。会话页的「本地 Harness 运行」通过独立 HTTP 适配层访问真实服务。
+`clients/web` 是独立设计的 Web 前端。主对话通过 `/api/harness` 使用真实 Harness 运行，回复、工具调用、审批与状态来自服务运行记录；任务、文件、洞察、扩展视图仍用浏览器本地演示数据。会话页的「本地 Harness 运行」通过独立 HTTP 适配层访问真实服务。运行事实归 Harness 服务所有。
 
 ```powershell
 npm --prefix clients/web install

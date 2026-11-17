@@ -57,6 +57,10 @@ export function App() {
   }, [])
 
   useEffect(() => {
+    void useUIStore.getState().connectHarness()
+  }, [])
+
+  useEffect(() => {
     let lastEscapeAt = 0
     const onKeyDown = (event: KeyboardEvent) => {
       const meta = event.metaKey || event.ctrlKey

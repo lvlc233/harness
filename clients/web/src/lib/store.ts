@@ -26,28 +26,51 @@ import type {
   UsageDay,
   ViewId,
   FileNode,
-  Plan,
   Preferences,
+  ServiceState,
 } from '../types'
 import {
-  activitySeed,
   automationSeed,
-  contextSeed,
   fileTreeSeed,
   hookSeed,
   jobSeed,
   mcpSeed,
-  modelSeed,
   notificationSeed,
   projectSeed,
-  sessionSeed,
   skillSeed,
   subAgentSeed,
   terminalSeed,
   usageSeed,
 } from '../seed'
 import { downloadText, findFile, uid } from './format'
-import { startDemoRun, type SimPort } from './simulator'
+import {
+  bindHarnessWorkspace,
+  listHarnessModels,
+  listHarnessRuns,
+  listHarnessWorkspaces,
+  readHarnessRun,
+  readHarnessServiceStatus,
+  readHarnessUsage,
+  respondToHarnessRequest,
+  resumeHarnessRun,
+  startHarnessRun,
+  stopHarnessRun,
+  streamHarnessEvents,
+  type HarnessRunSummary,
+  type HarnessWorkspace,
+} from './harness-runtime'
+import {
+  CONTEXT_WINDOW,
+  RunItemReducer,
+  activityFromItems,
+  displayModelName,
+  effortOf,
+  lastEventOf,
+  permissionOf,
+  sessionFromChain,
+  sessionStatusOf,
+} from './harness-session'
+import type { HarnessRun, RunEvent } from '../../../../src/domain/harness'
 
 const STORAGE_KEY = 'harness.workspace.v1'
 
@@ -58,8 +81,6 @@ interface Persisted {
   density: Density
   motion: boolean
   projects: Project[]
-  sessions: Session[]
-  models: ModelInfo[]
   mcpServers: McpServer[]
   skills: Skill[]
   hooks: Hook[]
@@ -67,7 +88,6 @@ interface Persisted {
   jobs: Job[]
   subAgents: SubAgentRun[]
   notifications: Notification[]
-  activityBySession: Record<string, ActivityEvent[]>
   activeProjectId: string
   activeSessionId: string
   preferences: Preferences
@@ -113,7 +133,10 @@ interface UIState {
   composerAttachments: Attachment[]
   composerMentions: Mention[]
   planMode: boolean
+  service: ServiceState
+  workspaces: HarnessWorkspace[]
 
+  connectHarness: () => Promise<void>
   setTheme: (theme: ThemeMode) => void
   setAccent: (accent: AccentName) => void
   setDensity: (density: Density) => void
@@ -184,7 +207,15 @@ interface UIState {
   resetDemo: () => void
 }
 
-const runControls = new Map<string, { cancelled: boolean }>()
+type LiveRun = {
+  reducer: RunItemReducer
+  controller: AbortController
+  runId: string
+  baseMessages: ChatItem[]
+}
+
+const liveRuns = new Map<string, LiveRun>()
+const notifiedRequests = new Set<string>()
 
 function readSaved(): Partial<Persisted> | null {
   try {
@@ -225,102 +256,12 @@ const defaultPreferences: Preferences = {
 
 const savedPreferences: Preferences = { ...defaultPreferences, ...(saved?.preferences ?? {}) }
 
-const sanitizedSessions: Session[] = (saved?.sessions ?? sessionSeed).map((session) => ({
-  ...session,
-  status: session.status === 'running' ? 'idle' : session.status,
-  messages: (session.messages ?? []).map((item) => {
-    if (item.kind === 'assistant') return { ...item, streaming: false }
-    if (item.kind === 'tool' && item.tool.status === 'running') {
-      return {
-        ...item,
-        tool: { ...item.tool, status: 'error' as const, meta: '上次运行已中断', progress: 0 },
-      }
-    }
-    return item
-  }),
-}))
-
-function seedActivityFor(session: Session): ActivityEvent[] {
-  const events: ActivityEvent[] = []
-  if (session.messages.length === 0) return events
-  events.push({
-    id: `${session.id}-start`,
-    ts: session.createdAt,
-    kind: 'run',
-    label: '会话开始',
-    status: 'done',
-  })
-  for (const item of session.messages) {
-    if (item.kind === 'tool') {
-      events.push({
-        id: `${session.id}-${item.id}`,
-        ts: item.tool.startedAt,
-        kind: item.tool.kind === 'subagent' ? 'subagent' : 'tool',
-        label: `${item.tool.label}${item.tool.target ? ` · ${item.tool.target}` : ''}`,
-        durationMs: item.tool.endedAt ? item.tool.endedAt - item.tool.startedAt : undefined,
-        status:
-          item.tool.status === 'running'
-            ? 'running'
-            : item.tool.status === 'error'
-              ? 'error'
-              : 'done',
-      })
-    } else if (item.kind === 'approval') {
-      events.push({
-        id: `${session.id}-${item.id}`,
-        ts: item.ts,
-        kind: 'approval',
-        label:
-          item.approval.status === 'pending'
-            ? `等待批准 · ${item.approval.command}`
-            : `${item.approval.status === 'denied' ? '拒绝' : '批准'} · ${item.approval.command}`,
-        status:
-          item.approval.status === 'pending'
-            ? 'waiting'
-            : item.approval.status === 'denied'
-              ? 'error'
-              : 'done',
-      })
-    } else if (item.kind === 'plan') {
-      events.push({
-        id: `${session.id}-${item.id}`,
-        ts: item.ts,
-        kind: 'plan',
-        label: `生成计划 · ${item.plan.title}`,
-        status: 'done',
-      })
-    } else if (item.kind === 'notice') {
-      events.push({
-        id: `${session.id}-${item.id}`,
-        ts: item.ts,
-        kind: 'system',
-        label: item.text,
-        status: 'done',
-      })
-    }
-  }
-  return events
-}
-
-const seedActivity = {
-  s1: activitySeed,
-  ...Object.fromEntries(
-    sessionSeed
-      .filter((session) => session.id !== 's1')
-      .map((session) => [session.id, seedActivityFor(session)]),
-  ),
-} as Record<string, ActivityEvent[]>
-
 const initialActiveSession =
-  savedPreferences.restoreSession &&
-  saved?.activeSessionId &&
-  sanitizedSessions.some((session) => session.id === saved.activeSessionId)
-    ? saved.activeSessionId
-    : (sanitizedSessions.find((session) => session.id === 's1') ?? sanitizedSessions[0]).id
+  savedPreferences.restoreSession && saved?.activeSessionId ? saved.activeSessionId : ''
 const initialActiveProject =
   saved?.activeProjectId && (saved?.projects ?? projectSeed).some((project) => project.id === saved.activeProjectId)
     ? saved.activeProjectId
-    : (sanitizedSessions.find((session) => session.id === initialActiveSession)?.projectId ?? 'harness')
+    : projectSeed[0].id
 
 function makeSession(projectId: string, model: ModelInfo | undefined): Session {
   const now = Date.now()
@@ -334,23 +275,13 @@ function makeSession(projectId: string, model: ModelInfo | undefined): Session {
     status: 'idle',
     messages: [],
     changes: [],
-    model: model?.id ?? 'deepseek-v4.1-flash',
+    model: model?.id ?? '',
     effort: 'high',
     permission: 'ask',
     tokens: { input: 0, output: 0 },
     contextUsed: 0,
-    contextWindow: model?.context ?? 200000,
+    contextWindow: model?.context ?? CONTEXT_WINDOW,
     lastEvent: '新会话',
-  }
-}
-
-function updatePlanMessage(session: Session, plan: Plan): Session {
-  return {
-    ...session,
-    plan,
-    messages: session.messages.map((item) =>
-      item.kind === 'plan' && item.plan.id === plan.id ? { ...item, plan } : item,
-    ),
   }
 }
 
@@ -419,6 +350,99 @@ function sessionToMarkdown(session: Session, project: Project | undefined): stri
   return lines.join('\n')
 }
 
+function normalizePath(path: string) {
+  return path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+}
+
+function chainGroups(runs: HarnessRunSummary[]) {
+  const byId = new Map(runs.map((run) => [run.id, run]))
+  const groups = new Map<string, HarnessRunSummary[]>()
+  for (const run of runs) {
+    let root = run
+    const seen = new Set<string>()
+    while (root.resumedFrom) {
+      if (seen.has(root.id)) break
+      seen.add(root.id)
+      const parent = byId.get(root.resumedFrom)
+      if (!parent) break
+      root = parent
+    }
+    const group = groups.get(root.id)
+    if (group) group.push(run)
+    else groups.set(root.id, [run])
+  }
+  return [...groups.values()].map((group) => [...group].sort((a, b) => a.createdAt - b.createdAt))
+}
+
+function titleFromPrompt(prompt: string) {
+  const cleaned = prompt.replace(/\s+/g, ' ').trim()
+  if (!cleaned) return '新会话'
+  return cleaned.length > 40 ? `${cleaned.slice(0, 40).trimEnd()}…` : cleaned
+}
+
+function sessionFromSummaries(projectId: string, chain: HarnessRunSummary[]): Session {
+  const first = chain[0]
+  const latest = chain[chain.length - 1]
+  return {
+    id: first.id,
+    projectId,
+    title: latest.title?.trim() || titleFromPrompt(first.prompt),
+    createdAt: first.createdAt,
+    updatedAt: latest.updatedAt,
+    pinned: false,
+    status: sessionStatusOf(latest.status),
+    messages: [],
+    changes: [],
+    model: latest.model ?? '',
+    effort: effortOf(latest.reasoningEffort),
+    permission: permissionOf(latest.permission),
+    tokens: { input: 0, output: 0 },
+    contextUsed: 0,
+    contextWindow: CONTEXT_WINDOW,
+    lastEvent: lastEventOf(latest.status),
+    runId: latest.id,
+    runChain: chain.map((run) => run.id),
+  }
+}
+
+const projectPalette = ['#E8A46B', '#8FB2E8', '#9FC49A', '#B8A2E8', '#E0AF68']
+
+function projectForWorkspace(workspace: HarnessWorkspace, projects: Project[]): Project {
+  const normalized = normalizePath(workspace.path)
+  return (
+    projects.find((project) => project.id === workspace.id || normalizePath(project.path) === normalized) ?? {
+      id: workspace.id,
+      name: workspace.id,
+      path: workspace.path,
+      branch: 'main',
+      color: projectPalette[projects.length % projectPalette.length],
+      description: '本地 Harness 工作区',
+      addedAt: Date.now(),
+    }
+  )
+}
+
+function modelsFromCatalog(catalog: { default: { model: string; provider: string }; primaryRoutes: { model: string; provider: string }[] }): ModelInfo[] {
+  const seen = new Set<string>()
+  const entries = [catalog.default, ...(catalog.primaryRoutes ?? [])]
+  const models: ModelInfo[] = []
+  for (const entry of entries) {
+    if (!entry?.model || seen.has(entry.model)) continue
+    seen.add(entry.model)
+    models.push({
+      id: entry.model,
+      name: displayModelName(entry.model),
+      provider: entry.provider ?? '',
+      context: CONTEXT_WINDOW,
+      priceIn: 0,
+      priceOut: 0,
+      enabled: true,
+      isDefault: entry === catalog.default,
+    })
+  }
+  return models
+}
+
 export const useUIStore = create<UIState>()((set, get) => {
   const patchSession = (sessionId: string, patch: Partial<Session>) => {
     set((state) => ({
@@ -452,179 +476,179 @@ export const useUIStore = create<UIState>()((set, get) => {
     }))
   }
 
-  const port: SimPort = {
-    getSession: (sessionId) => get().sessions.find((session) => session.id === sessionId),
-    appendItem: (sessionId, item) => {
-      set((state) => ({
-        sessions: state.sessions.map((session) =>
-          session.id === sessionId
-            ? { ...session, updatedAt: Date.now(), messages: [...session.messages, item] }
-            : session,
-        ),
-      }))
-      return item.id
-    },
-    updateItem: (sessionId, itemId, updater) => {
-      set((state) => ({
-        sessions: state.sessions.map((session) =>
-          session.id === sessionId
-            ? {
-                ...session,
-                updatedAt: Date.now(),
-                messages: session.messages.map((item) => (item.id === itemId ? updater(item) : item)),
-              }
-            : session,
-        ),
-      }))
-    },
-    patchSession,
-    setPlan: (sessionId, plan) => {
-      set((state) => ({
-        sessions: state.sessions.map((session) =>
-          session.id === sessionId ? updatePlanMessage({ ...session, updatedAt: Date.now() }, plan) : session,
-        ),
-      }))
-    },
-    addChange: (sessionId, change) => {
-      set((state) => ({
-        sessions: state.sessions.map((session) => {
-          if (session.id !== sessionId) return session
-          const exists = session.changes.some((entry) => entry.path === change.path)
-          const changes = exists
-            ? session.changes.map((entry) => (entry.path === change.path ? change : entry))
-            : [...session.changes, change]
-          return { ...session, changes, updatedAt: Date.now() }
-        }),
-      }))
-    },
-    addActivity,
-    updateActivity: (sessionId, eventId, patch) => {
-      set((state) => ({
-        activityBySession: {
-          ...state.activityBySession,
-          [sessionId]: (state.activityBySession[sessionId] ?? []).map((event) =>
-            event.id === eventId ? { ...event, ...patch } : event,
-          ),
-        },
-      }))
-    },
-    pushNotification,
-    toast: (text, tone = 'info') => get().pushToast(text, tone),
-    finishRun: (sessionId) => {
-      runControls.delete(sessionId)
-      patchSession(sessionId, { status: 'idle', runStartedAt: undefined })
-    },
-    isCancelled: (sessionId) => runControls.get(sessionId)?.cancelled === true,
+  const updateSession = (sessionId: string, updater: (session: Session) => Session) => {
+    set((state) => ({
+      sessions: state.sessions.map((session) =>
+        session.id === sessionId ? { ...updater(session), updatedAt: Date.now() } : session,
+      ),
+    }))
   }
 
-  const continueSeededApproval = (approvalId: string, decision: 'approved' | 'denied' | 'always') => {
-    if (approvalId !== 'ap-s2') return
-    setTimeout(() => {
-      const session = get().sessions.find((entry) => entry.id === 's2')
-      if (!session) return
-      const now = Date.now()
-      if (decision === 'denied') {
-        set((state) => ({
-          sessions: state.sessions.map((entry) =>
-            entry.id === 's2'
-              ? {
-                  ...entry,
-                  status: 'idle',
-                  lastEvent: '测试被拒绝 · 变更未验证',
-                  updatedAt: now,
-                  messages: [
-                    ...entry.messages,
-                    {
-                      kind: 'assistant',
-                      id: uid('msg'),
-                      ts: now,
-                      text: '测试没有运行。游标修复已经写入，但这条变更仍然标记为「未验证」。需要时再让我跑一次。',
-                      model: entry.model,
-                    },
-                    {
-                      kind: 'notice',
-                      id: uid('msg'),
-                      ts: now,
-                      text: '变更未验证 · 测试命令被拒绝',
-                      tone: 'warning',
-                    },
-                  ],
-                }
-              : entry,
-          ),
-        }))
-        addActivity('s2', {
-          id: uid('ev'),
-          ts: now,
-          kind: 'approval',
-          label: '拒绝 · npm test',
-          status: 'error',
-        })
-        return
-      }
+  // Composer clears visible toasts right after a submit; queue the message so a
+  // rejected send stays readable instead of being dismissed in the same tick.
+  const notify = (text: string, tone: Toast['tone'] = 'info') => {
+    setTimeout(() => get().pushToast(text, tone), 30)
+  }
 
-      const tool = {
-        id: uid('tool'),
-        kind: 'bash' as const,
-        label: '运行测试',
-        target: 'npm test -- tests/stream.test.ts',
-        status: 'done' as const,
-        startedAt: now - 2040,
-        endedAt: now,
-        input: '$ npm test -- tests/stream.test.ts',
-        output: '▶ stream replay\n  ✔ replays only events after the cursor (3.2ms)\n  ✔ keeps the cursor monotonic after reconnect (1.8ms)\n\n2 passing · 0 failing · 5.0ms',
-        meta: decision === 'always' ? '始终允许' : '已批准',
+  const setActivity = (sessionId: string, events: ActivityEvent[]) => {
+    set((state) => ({ activityBySession: { ...state.activityBySession, [sessionId]: events.slice(-120) } }))
+  }
+
+  const chainIdsOf = (session: Session) =>
+    session.runChain?.length ? session.runChain : session.runId ? [session.runId] : []
+
+  const loadRunChain = async (session: Session): Promise<Session | null> => {
+    const ids = chainIdsOf(session)
+    if (ids.length === 0) return null
+    try {
+      const records: HarnessRun[] = []
+      for (const id of ids) records.push(await readHarnessRun(id))
+      const chain = sessionFromChain(records)
+      if (!chain) return null
+      return {
+        ...session,
+        title: session.title && session.title !== '新会话' ? session.title : chain.title,
+        messages: chain.messages,
+        status: chain.status,
+        model: chain.model,
+        tokens: chain.tokens,
+        contextUsed: chain.contextUsed,
+        contextWindow: chain.contextWindow,
+        createdAt: chain.createdAt,
+        updatedAt: Math.max(session.updatedAt, chain.updatedAt),
+        lastEvent: chain.lastEvent,
+        permission: chain.permission,
+        effort: chain.effort,
+        runChain: chain.runChain,
+        runId: chain.latestRunId,
+        runStartedAt: chain.status === 'running' ? (session.runStartedAt ?? Date.now()) : undefined,
       }
-      set((state) => ({
-        sessions: state.sessions.map((entry) => {
-          if (entry.id !== 's2') return entry
-          const plan = entry.plan
-            ? {
-                ...entry.plan,
-                steps: entry.plan.steps.map((step) =>
-                  step.id === 'r4' ? { ...step, status: 'done' as const } : step,
-                ),
-              }
-            : undefined
-          const next = plan ? updatePlanMessage(entry, plan) : entry
-          return {
-            ...next,
-            status: 'idle',
-            lastEvent: '测试通过 · 2 个文件',
-            updatedAt: now,
-            tokens: { input: next.tokens.input + 2640, output: next.tokens.output + 980 },
-            contextUsed: Math.min(next.contextWindow - 1600, next.contextUsed + 4200),
-            messages: [
-              ...next.messages,
-              { kind: 'tool', id: uid('msg'), ts: now, tool },
-              {
-                kind: 'assistant',
-                id: uid('msg'),
-                ts: now,
-                text: '测试通过。重放游标现在按事件序号推进，旧记录走兼容回退；断线重连不会再把最后一个事件补发两次。',
-                model: next.model,
-              },
-              {
-                kind: 'notice',
-                id: uid('msg'),
-                ts: now,
-                text: '2 条测试通过 · 变更已验证 · 检查点 checkpoint-14-21',
-                tone: 'success',
-              },
-            ],
-          }
-        }),
+    } catch {
+      return null
+    }
+  }
+
+  const applyLoadedChain = (session: Session) => {
+    set((state) => ({
+      sessions: state.sessions.map((entry) => (entry.id === session.id ? { ...session, id: entry.id } : entry)),
+      activityBySession: {
+        ...state.activityBySession,
+        [session.id]: activityFromItems(session.id, session.messages),
+      },
+    }))
+  }
+
+  const finalizeRun = async (sessionId: string, runId: string) => {
+    const session = get().sessions.find((entry) => entry.id === sessionId)
+    if (!session) return
+    let record: HarnessRun | undefined
+    try {
+      record = await readHarnessRun(runId)
+    } catch {
+      record = undefined
+    }
+    const refreshed = await loadRunChain(session)
+    if (refreshed) applyLoadedChain(refreshed)
+    if (!record) return
+    const status = sessionStatusOf(record.status)
+    updateSession(sessionId, (entry) => ({
+      ...entry,
+      status,
+      runStartedAt: status === 'running' ? entry.runStartedAt : undefined,
+      lastEvent: lastEventOf(record.status),
+    }))
+    try {
+      const usage = await readHarnessUsage(runId)
+      updateSession(sessionId, (entry) => ({
+        ...entry,
+        tokens: { input: usage.inputTokens, output: usage.outputTokens },
       }))
-      addActivity('s2', {
-        id: uid('ev'),
-        ts: now,
-        kind: 'run',
-        label: '本轮完成',
-        detail: '2 条测试通过',
-        status: 'done',
+    } catch {
+      // Usage is informational; the event-derived totals stay in place.
+    }
+  }
+
+  const streamRun = async (
+    sessionId: string,
+    runId: string,
+    baseMessages: ChatItem[],
+    baseTokens: Session['tokens'],
+    baseContextUsed: number,
+    reducer: RunItemReducer,
+  ) => {
+    const controller = new AbortController()
+    liveRuns.set(sessionId, { reducer, controller, runId, baseMessages })
+    const flush = () => {
+      const items = [...baseMessages, ...reducer.items]
+      const waiting = items.some(
+        (item) =>
+          (item.kind === 'approval' && item.approval.status === 'pending') ||
+          (item.kind === 'question' && item.question.status === 'pending'),
+      )
+      updateSession(sessionId, (session) => ({
+        ...session,
+        status: waiting ? 'waiting' : session.status,
+        lastEvent: waiting ? '等待你的响应' : session.lastEvent,
+        messages: items,
+        tokens: {
+          input: baseTokens.input + reducer.tokens.input,
+          output: baseTokens.output + reducer.tokens.output,
+        },
+        contextUsed: reducer.contextUsed > 0 ? reducer.contextUsed : baseContextUsed,
+      }))
+      setActivity(sessionId, activityFromItems(sessionId, items))
+      for (const item of items) {
+        if (item.kind === 'approval' && item.approval.status === 'pending' && !notifiedRequests.has(item.approval.id)) {
+          notifiedRequests.add(item.approval.id)
+          pushNotification({
+            title: '等待批准',
+            detail: item.approval.command ?? item.approval.title,
+            tone: 'warning',
+            sessionId,
+          })
+        } else if (
+          item.kind === 'question' &&
+          item.question.status === 'pending' &&
+          !notifiedRequests.has(item.question.id)
+        ) {
+          notifiedRequests.add(item.question.id)
+          pushNotification({
+            title: 'Harness 在等你',
+            detail: item.question.question,
+            tone: 'info',
+            sessionId,
+          })
+        }
+      }
+    }
+    try {
+      await streamHarnessEvents(runId, 0, controller.signal, (rows: RunEvent[]) => {
+        reducer.apply(rows)
+        flush()
       })
-      get().pushToast('测试通过，变更已验证', 'success')
-    }, 650)
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        updateSession(sessionId, (session) => ({
+          ...session,
+          status: 'error',
+          runStartedAt: undefined,
+          lastEvent: '无法读取运行事件',
+          messages: [
+            ...session.messages,
+            {
+              kind: 'notice',
+              id: uid('msg'),
+              ts: Date.now(),
+              text: `无法读取运行事件：${error instanceof Error ? error.message : String(error)}`,
+              tone: 'error',
+            },
+          ],
+        }))
+      }
+    } finally {
+      liveRuns.delete(sessionId)
+      await finalizeRun(sessionId, runId)
+    }
   }
 
   return {
@@ -647,8 +671,8 @@ export const useUIStore = create<UIState>()((set, get) => {
     notificationsOpen: false,
     toasts: [],
     projects: saved?.projects ?? projectSeed,
-    sessions: sanitizedSessions,
-    models: saved?.models ?? modelSeed,
+    sessions: [],
+    models: [],
     mcpServers: saved?.mcpServers ?? mcpSeed,
     skills: saved?.skills ?? skillSeed,
     hooks: saved?.hooks ?? hookSeed,
@@ -656,7 +680,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     jobs: saved?.jobs ?? jobSeed,
     subAgents: saved?.subAgents ?? subAgentSeed,
     notifications: saved?.notifications ?? notificationSeed,
-    activityBySession: { ...seedActivity, ...(saved?.activityBySession ?? {}) },
+    activityBySession: {},
     files: fileTreeSeed,
     terminalLines: terminalSeed,
     usage: seededUsage,
@@ -667,6 +691,111 @@ export const useUIStore = create<UIState>()((set, get) => {
     composerAttachments: [],
     composerMentions: [],
     planMode: false,
+    service: { status: 'connecting', model: '' },
+    workspaces: [],
+
+    connectHarness: async () => {
+      const status = await readHarnessServiceStatus(new AbortController().signal)
+      if (status.kind !== 'connected') {
+        set({
+          service: {
+            status: 'offline',
+            model: '',
+            error:
+              status.kind === 'invalid'
+                ? '当前地址未返回有效的 Harness 服务状态。'
+                : '本地 Harness 服务未启动或无法访问。',
+          },
+        })
+        return
+      }
+      const modelName = status.model
+
+      try {
+        const catalog = await listHarnessModels()
+        set({ models: modelsFromCatalog(catalog) })
+      } catch {
+        // Keep going; models stay empty until a later retry.
+      }
+
+      let workspaces: HarnessWorkspace[] = []
+      try {
+        workspaces = await listHarnessWorkspaces(new AbortController().signal)
+      } catch {
+        workspaces = []
+      }
+      if (!Array.isArray(workspaces)) workspaces = []
+      set((state) => {
+        let projects = state.projects
+        for (const workspace of workspaces) {
+          const project = projectForWorkspace(workspace, projects)
+          if (!projects.some((entry) => entry.id === project.id)) projects = [...projects, project]
+        }
+        return { workspaces, projects }
+      })
+
+      const loaded: Session[] = []
+      for (const workspace of workspaces) {
+        const project = get().projects.find((entry) => entry.id === workspace.id) ??
+          get().projects.find((entry) => normalizePath(entry.path) === normalizePath(workspace.path))
+        if (!project) continue
+        let runs: HarnessRunSummary[] = []
+        try {
+          runs = await listHarnessRuns(workspace.id)
+        } catch {
+          continue
+        }
+        for (const group of chainGroups(runs)) {
+          const summaries = sessionFromSummaries(project.id, group)
+          let session = summaries
+          try {
+            const records: HarnessRun[] = []
+            for (const id of group.map((run) => run.id)) records.push(await readHarnessRun(id))
+            const chain = sessionFromChain(records)
+            if (chain) {
+              session = {
+                ...summaries,
+                title: summaries.title || chain.title,
+                messages: chain.messages,
+                status: chain.status,
+                model: chain.model,
+                tokens: chain.tokens,
+                contextUsed: chain.contextUsed,
+                contextWindow: chain.contextWindow,
+                createdAt: chain.createdAt,
+                updatedAt: chain.updatedAt,
+                lastEvent: chain.lastEvent,
+                permission: chain.permission,
+                effort: chain.effort,
+                runChain: chain.runChain,
+                runId: chain.latestRunId,
+              }
+            }
+          } catch {
+            // Keep the summary: the chain can be reloaded when the session opens.
+          }
+          loaded.push(session)
+        }
+      }
+
+      const sessions = loaded.sort((a, b) => b.updatedAt - a.updatedAt)
+      const current = get().sessions
+      const drafts = current.filter((session) => !session.runId && session.id === get().activeSessionId)
+      const merged = [...drafts, ...sessions.filter((session) => !drafts.some((draft) => draft.id === session.id))]
+      const activeSessionId = merged.some((session) => session.id === get().activeSessionId)
+        ? get().activeSessionId
+        : (merged[0]?.id ?? '')
+      set({
+        sessions: merged,
+        activeSessionId,
+        activeProjectId:
+          merged.find((session) => session.id === activeSessionId)?.projectId ?? get().activeProjectId,
+        activityBySession: Object.fromEntries(
+          merged.map((session) => [session.id, activityFromItems(session.id, session.messages)]),
+        ),
+        service: { status: 'connected', model: modelName },
+      })
+    },
 
     setTheme: (theme) => set({ theme }),
     setAccent: (accent) => set({ accent }),
@@ -707,6 +836,11 @@ export const useUIStore = create<UIState>()((set, get) => {
           entry.id === sessionId ? { ...entry, unread: false } : entry,
         ),
       }))
+      if (session.runChain?.length && session.messages.length === 0) {
+        void loadRunChain(session).then((loaded) => {
+          if (loaded) applyLoadedChain(loaded)
+        })
+      }
     },
     setSidebarOpen: (open) => set({ sidebarOpen: open }),
     toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
@@ -822,62 +956,142 @@ export const useUIStore = create<UIState>()((set, get) => {
       const state = get()
       const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
       if (!session) return
+      if (state.service.status === 'offline') {
+        notify('本地 Harness 服务未启动', 'warning')
+        return
+      }
+      if (state.service.status === 'connecting') {
+        notify('正在连接本地 Harness 服务，请稍后重试', 'info')
+        return
+      }
       if (session.status === 'running') {
-        state.pushToast('当前运行还未结束，请先停止', 'warning')
+        notify('当前运行还未结束，请先停止', 'warning')
         return
       }
       if (session.status === 'waiting') {
-        state.pushToast('先处理待批准的请求，再继续', 'warning')
+        const pendingQuestion = session.messages.find(
+          (item): item is Extract<ChatItem, { kind: 'question' }> =>
+            item.kind === 'question' && item.question.status === 'pending',
+        )
+        if (pendingQuestion) {
+          const answer = (text ?? state.composerDraft).trim()
+          if (!answer) return
+          get().answerQuestion(pendingQuestion.question.id, [answer])
+          set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
+          return
+        }
+        notify('先处理待批准的请求，再继续', 'warning')
         return
       }
       const raw = (text ?? state.composerDraft).trim()
       const attachments = state.composerAttachments
       const mentions = state.composerMentions
       if (!raw && attachments.length === 0) return
-      const prompt =
+      const body =
         raw ||
         `请查看附件：${attachments.map((attachment) => attachment.name).join('、')}。`
+      const prompt =
+        mentions.length > 0
+          ? `${body}\n[引用文件] ${mentions.map((mention) => mention.path).join('、')}`
+          : body
+      if (attachments.length > 0) {
+        notify('附件内容不会上传到本地服务，只随消息显示', 'info')
+      }
+      const project =
+        state.projects.find((entry) => entry.id === session.projectId) ??
+        state.projects.find((entry) => entry.id === state.activeProjectId)
+      if (!project) {
+        notify('当前会话没有可用的工作区', 'warning')
+        return
+      }
 
-      set((current) => ({
-        sessions: current.sessions.map((entry) =>
-          entry.id === session.id
-            ? {
-                ...entry,
-                title: entry.messages.length === 0 ? deriveTitle(prompt) : entry.title,
-                messages: [
-                  ...entry.messages,
-                  {
-                    kind: 'user',
-                    id: uid('msg'),
-                    ts: Date.now(),
-                    text: prompt,
-                    attachments: attachments.length > 0 ? attachments : undefined,
-                    mentions: mentions.length > 0 ? mentions : undefined,
-                  },
-                ],
-                status: 'running',
-                updatedAt: Date.now(),
-                runStartedAt: Date.now(),
-                lastEvent: '正在分析请求',
-              }
-            : entry,
-        ),
-        composerDraft: '',
-        composerAttachments: [],
-        composerMentions: [],
-        view: 'chat',
+      const baseMessages: ChatItem[] = [
+        ...session.messages,
+        {
+          kind: 'user',
+          id: uid('msg'),
+          ts: Date.now(),
+          text: prompt,
+          attachments: attachments.length > 0 ? attachments : undefined,
+          mentions: mentions.length > 0 ? mentions : undefined,
+        },
+      ]
+      const baseTokens = { ...session.tokens }
+      const baseContextUsed = session.contextUsed
+      const permission: 'ask' | 'workspace' | 'full' =
+        session.permission === 'full' ? 'full' : session.permission === 'auto' ? 'workspace' : 'ask'
+      const mode: 'plan' | undefined = state.planMode ? 'plan' : undefined
+      const effort = session.effort
+
+      updateSession(session.id, (entry) => ({
+        ...entry,
+        title: entry.messages.length === 0 ? deriveTitle(prompt) : entry.title,
+        messages: baseMessages,
+        status: 'running',
+        runStartedAt: Date.now(),
+        lastEvent: '正在分析请求',
       }))
+      set({ composerDraft: '', composerAttachments: [], composerMentions: [], view: 'chat' })
 
-      runControls.set(session.id, { cancelled: false })
-      const live = get().sessions.find((entry) => entry.id === session.id)
-      if (live) startDemoRun(port, session.id, prompt, state.planMode && state.preferences.confirmPlan)
+      void (async () => {
+        try {
+          let workspace = get().workspaces.find(
+            (entry) => entry.id === project.id || normalizePath(entry.path) === normalizePath(project.path),
+          )
+          if (!workspace) {
+            const bound = await bindHarnessWorkspace(project.id, project.path)
+            set((current) => ({
+              workspaces: [...current.workspaces.filter((entry) => entry.id !== bound.id), bound],
+            }))
+            workspace = bound
+          }
+          const current = get().sessions.find((entry) => entry.id === session.id) ?? session
+          const previousRunId = current.runId
+          const created = previousRunId
+            ? await resumeHarnessRun(previousRunId, prompt, mode)
+            : await startHarnessRun(
+                { id: workspace.id, path: workspace.path },
+                prompt,
+                { mode, permission, reasoningEffort: effort },
+              )
+          const reducer = new RunItemReducer({
+            scope: created.id,
+            active: true,
+            model: current.model || undefined,
+          })
+          const chain = [...(current.runChain ?? (previousRunId ? [previousRunId] : [])), created.id]
+          updateSession(session.id, (entry) => ({ ...entry, runId: created.id, runChain: chain }))
+          await streamRun(session.id, created.id, baseMessages, baseTokens, baseContextUsed, reducer)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          updateSession(session.id, (entry) => ({
+            ...entry,
+            status: 'error',
+            runStartedAt: undefined,
+            lastEvent: '运行没有启动',
+            messages: [
+              ...entry.messages,
+              {
+                kind: 'notice',
+                id: uid('msg'),
+                ts: Date.now(),
+                text: `运行没有启动：${message}`,
+                tone: 'error',
+              },
+            ],
+          }))
+          notify('无法启动 Harness 运行', 'error')
+        }
+      })()
     },
     stopRun: (sessionId) => {
       const state = get()
       const id = sessionId ?? state.activeSessionId
-      const control = runControls.get(id)
-      if (control) control.cancelled = true
-      else runControls.set(id, { cancelled: true })
+      const target = state.sessions.find((entry) => entry.id === id)
+      if (!target || !target.runId) return
+      void stopHarnessRun(target.runId).catch(() => {
+        get().pushToast('无法停止该运行', 'error')
+      })
       const now = Date.now()
       set((current) => ({
         sessions: current.sessions.map((session) => {
@@ -921,7 +1135,7 @@ export const useUIStore = create<UIState>()((set, get) => {
                 kind: 'notice',
                 id: uid('msg'),
                 ts: now,
-                text: '运行已停止 · 已产生的变更保留在工作区',
+                text: '运行已停止',
                 tone: 'warning',
               },
             ],
@@ -940,6 +1154,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     respondApproval: (approvalId, decision) => {
       const state = get()
       let sessionId: string | undefined
+      let runId: string | undefined
       for (const session of state.sessions) {
         const item = session.messages.find(
           (entry): entry is Extract<ChatItem, { kind: 'approval' }> =>
@@ -947,30 +1162,40 @@ export const useUIStore = create<UIState>()((set, get) => {
         )
         if (item) {
           sessionId = session.id
+          runId = session.runId
           break
         }
       }
-      if (!sessionId) return
+      if (!sessionId || !runId) return
+      // The service only grants one-shot approval; "always" stays a local card state.
+      const localStatus = decision === 'always' ? 'approved' : decision
+      liveRuns.get(sessionId)?.reducer.resolveApproval(approvalId, localStatus)
+      void respondToHarnessRequest(
+        runId,
+        approvalId,
+        decision === 'denied' ? { decision: 'deny' } : { decision: 'allow-once' },
+      ).catch((error) => {
+        get().pushToast(
+          `无法响应请求：${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        )
+      })
       const now = Date.now()
-      set((current) => ({
-        sessions: current.sessions.map((session) =>
-          session.id === sessionId
+      updateSession(sessionId, (session) => ({
+        ...session,
+        status: 'running',
+        lastEvent: '已响应请求，继续运行',
+        messages: session.messages.map((item) =>
+          item.kind === 'approval' && item.approval.id === approvalId
             ? {
-                ...session,
-                messages: session.messages.map((item) =>
-                  item.kind === 'approval' && item.approval.id === approvalId
-                    ? {
-                        ...item,
-                        approval: {
-                          ...item.approval,
-                          status: decision,
-                          resolvedAt: now,
-                        },
-                      }
-                    : item,
-                ),
+                ...item,
+                approval: {
+                  ...item.approval,
+                  status: localStatus,
+                  resolvedAt: now,
+                },
               }
-            : session,
+            : item,
         ),
       }))
       set((current) => ({
@@ -992,53 +1217,51 @@ export const useUIStore = create<UIState>()((set, get) => {
         ),
       }))
       if (decision === 'always') {
-        const session = get().sessions.find((entry) => entry.id === sessionId)
-        const item = session?.messages.find(
-          (entry): entry is Extract<ChatItem, { kind: 'approval' }> =>
-            entry.kind === 'approval' && entry.approval.id === approvalId,
-        )
-        if (session && item?.approval.command) {
-          patchSession(session.id, {
-            autoApproved: [...new Set([...(session.autoApproved ?? []), item.approval.command])],
-          })
-        }
-        get().pushToast('已允许，并记住这类操作', 'success')
+        get().pushToast('服务只支持本次允许，已按本次批准发送', 'info')
       } else if (decision === 'denied') {
         get().pushToast('已拒绝该操作', 'info')
       } else {
         get().pushToast('已允许本次操作', 'success')
       }
-      if (!runControls.has(sessionId)) {
-        continueSeededApproval(approvalId, decision)
-      }
     },
     answerQuestion: (questionId, answers) => {
       const state = get()
       let sessionId: string | undefined
+      let runId: string | undefined
+      let fieldId = 'answer'
       for (const session of state.sessions) {
-        const found = session.messages.some(
-          (item) => item.kind === 'question' && item.question.id === questionId,
+        const found = session.messages.find(
+          (item): item is Extract<ChatItem, { kind: 'question' }> =>
+            item.kind === 'question' && item.question.id === questionId,
         )
         if (found) {
           sessionId = session.id
+          runId = session.runId
+          fieldId = found.question.fieldId ?? fieldId
           break
         }
       }
-      if (!sessionId) return
-      set((current) => ({
-        sessions: current.sessions.map((session) =>
-          session.id === sessionId
-            ? {
-                ...session,
-                messages: session.messages.map((item) =>
-                  item.kind === 'question' && item.question.id === questionId
-                    ? { ...item, question: { ...item.question, status: 'answered', answer: answers } }
-                    : item,
-                ),
-                updatedAt: Date.now(),
-              }
-            : session,
+      if (!sessionId || !runId) return
+      liveRuns.get(sessionId)?.reducer.resolveQuestion(questionId, answers)
+      void respondToHarnessRequest(runId, questionId, {
+        answers: { [fieldId]: answers[0] ?? '' },
+      }).catch((error) => {
+        get().pushToast(
+          `无法提交回答：${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        )
+      })
+      updateSession(sessionId, (session) => ({
+        ...session,
+        status: 'running',
+        lastEvent: '已提交回答，继续运行',
+        messages: session.messages.map((item) =>
+          item.kind === 'question' && item.question.id === questionId
+            ? { ...item, question: { ...item.question, status: 'answered', answer: answers } }
+            : item,
         ),
+      }))
+      set((current) => ({
         activityBySession: Object.fromEntries(
           Object.entries(current.activityBySession).map(([sid, events]) => [
             sid,
@@ -1432,8 +1655,6 @@ function persistWorkspace() {
     density: state.density,
     motion: state.motion,
     projects: state.projects,
-    sessions: state.sessions,
-    models: state.models,
     mcpServers: state.mcpServers,
     skills: state.skills,
     hooks: state.hooks,
@@ -1441,7 +1662,6 @@ function persistWorkspace() {
     jobs: state.jobs,
     subAgents: state.subAgents,
     notifications: state.notifications,
-    activityBySession: state.activityBySession,
     activeProjectId: state.activeProjectId,
     activeSessionId: state.activeSessionId,
     preferences: state.preferences,
@@ -1472,10 +1692,14 @@ window.addEventListener('beforeunload', () => {
 })
 
 export const contextSegmentsFor = (session: Session) => {
-  if (session.id === 's1') return contextSeed
-  const scale = session.contextUsed / contextSeed.reduce((total, segment) => total + segment.tokens, 0)
-  return contextSeed.map((segment) => ({
-    ...segment,
-    tokens: Math.round(segment.tokens * scale),
-  }))
+  if (!session.runId) return []
+  return [
+    {
+      id: 'context',
+      label: '本轮上下文',
+      tokens: session.contextUsed,
+      color: '#8FB2E8',
+      description: '服务报告的上下文占用（按本轮模型调用）',
+    },
+  ]
 }

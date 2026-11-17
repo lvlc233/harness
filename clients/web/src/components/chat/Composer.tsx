@@ -120,7 +120,10 @@ export function Composer({
   const model = models.find((entry) => entry.id === session.model)
   const running = session.status === 'running'
   const waiting = session.status === 'waiting'
-  const disabled = waiting || (!draft.trim() && attachments.length === 0)
+  const pendingQuestion = session.messages.some(
+    (item) => item.kind === 'question' && item.question.status === 'pending',
+  )
+  const disabled = (waiting && !pendingQuestion) || (!draft.trim() && attachments.length === 0)
   const doneSteps = session.plan?.steps.filter((step) => step.status === 'done').length ?? 0
   const totalSteps = session.plan?.steps.length ?? 0
   const elapsed = session.runStartedAt ? Math.max(0, Math.floor((now - session.runStartedAt) / 1000)) : 0
@@ -149,7 +152,7 @@ export function Composer({
       stopRun(session.id)
       return
     }
-    if (waiting) {
+    if (waiting && !pendingQuestion) {
       pushToast('先处理待批准的请求', 'warning')
       return
     }
@@ -306,10 +309,12 @@ export function Composer({
             className="composer-input"
             value={draft}
             rows={1}
-            disabled={waiting}
+            disabled={waiting && !pendingQuestion}
             placeholder={
               waiting
-                ? '等待批准或选择后继续…'
+                ? pendingQuestion
+                  ? '回答 Harness 的问题…'
+                  : '等待批准或选择后继续…'
                 : planMode
                   ? '描述目标，Harness 会先给出计划…'
                   : '给 Harness 下达任务…'
@@ -322,7 +327,7 @@ export function Composer({
             }}
             onKeyDown={onKeyDown}
             aria-label="消息输入"
-            aria-disabled={waiting}
+            aria-disabled={waiting && !pendingQuestion}
           />
 
           {running && (
@@ -605,7 +610,7 @@ export function Composer({
                 type="button"
                 className={cn('send-btn', running ? 'stop' : planMode && 'plan')}
                 onClick={submit}
-                disabled={waiting || (!running && disabled)}
+                disabled={!running && disabled}
                 aria-label={running ? '停止运行' : '发送消息'}
               >
                 {running ? <Square size={11} fill="currentColor" /> : <ArrowUp size={16} strokeWidth={2.2} />}

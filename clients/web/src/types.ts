@@ -134,6 +134,8 @@ export interface AskQuestion {
   multi?: boolean
   status: 'pending' | 'answered'
   answer?: string[]
+  /** Service request field id; answers are posted back keyed by it. */
+  fieldId?: string
 }
 
 export interface ChatUserItem {
@@ -244,6 +246,16 @@ export interface Session {
   runStartedAt?: number
   unread?: boolean
   autoApproved?: string[]
+  /** Latest Harness run bound to this session; absent for a draft session. */
+  runId?: string
+  /** Run ids from the session's first run to runId; events live in each run. */
+  runChain?: string[]
+}
+
+export interface ServiceState {
+  status: 'connecting' | 'connected' | 'offline'
+  model: string
+  error?: string
 }
 
 export interface FileNode {

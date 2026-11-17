@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Check, ChevronDown, ListChecks, ShieldAlert, ShieldCheck, X } from 'lucide-react'
+import { ChevronDown, ListChecks, ShieldAlert, ShieldCheck, X } from 'lucide-react'
 import type { Approval } from '../../types'
 import { useUIStore } from '../../lib/store'
 import { clockTime } from '../../lib/format'
@@ -40,9 +40,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
               ? '计划已批准，开始执行'
               : '计划未执行'
             : approved
-              ? approval.status === 'always'
-                ? '已允许，并记住这类操作'
-                : '已允许本次操作'
+              ? '已允许本次操作'
               : '已拒绝该操作'}
           {approval.command && <span className="mono">{approval.command}</span>}
         </span>
@@ -101,11 +99,6 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
           <X size={12} /> {isPlan ? '拒绝执行' : '拒绝'}
         </button>
         <div className="approval-spacer" />
-        {!isPlan && (
-          <button type="button" className="btn btn-sm" onClick={() => respond(approval.id, 'always')}>
-            <Check size={12} /> 始终允许
-          </button>
-        )}
         <button type="button" className="btn btn-sm btn-primary" onClick={() => respond(approval.id, 'approved')}>
           {isPlan ? '批准并执行' : '允许一次'}
           <span className="approval-enter">↵</span>
@@ -115,7 +108,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
         <ShieldCheck size={10} />
         {isPlan
           ? '批准后 Harness 会开始执行计划；拒绝则不修改工作区，可改目标重发。'
-          : '允许一次只作用于这次运行；始终允许会记住该命令。审批记录会写入会话轨迹。'}
+          : '允许一次只作用于这次运行；审批记录会写入会话轨迹。'}
       </div>
     </section>
   )
