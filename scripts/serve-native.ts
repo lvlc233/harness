@@ -36,7 +36,7 @@ import {
 export type NativeConfig = ProviderConfig & {
   localModelBackend?: "ollama" | "llama.cpp";
   modelProtocol?: "chat-completions" | "anthropic-messages" | "responses";
-  fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & { model?: string; cooldownMs?: number; tokenPrice?: TokenPrice };
+  fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & { model?: string; modelProtocol?: ModelProtocol; cooldownMs?: number; tokenPrice?: TokenPrice };
   nativeOutputSchema?: boolean;
   delegationModel?: string;
   delegationRoles?: Record<string, DelegationRoles[string] & { provider?: NativeConfig["delegationProvider"]; tokenPrice?: TokenPrice; allowTools?: string[] }>;
@@ -467,9 +467,9 @@ function parseFallbackProvider(value: unknown, resolveModel: (model: string) => 
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid fallbackProvider configuration");
-  const { baseUrl, apiKeyEnv, cooldownMs, tokenPrice, model } = value as Record<string, unknown>;
+  const { baseUrl, apiKeyEnv, cooldownMs, tokenPrice, model, modelProtocol } = value as Record<string, unknown>;
   if (typeof baseUrl !== "string" || !baseUrl.trim() ||
-      Object.keys(value).some(key => !["baseUrl", "apiKeyEnv", "cooldownMs", "tokenPrice", "model"].includes(key)))
+      Object.keys(value).some(key => !["baseUrl", "apiKeyEnv", "cooldownMs", "tokenPrice", "model", "modelProtocol"].includes(key)))
     throw new Error("fallbackProvider requires a baseUrl");
   if (apiKeyEnv !== undefined && (typeof apiKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)))
     throw new Error("Invalid fallbackProvider apiKeyEnv");
@@ -479,7 +479,8 @@ function parseFallbackProvider(value: unknown, resolveModel: (model: string) => 
   validateFallbackCooldown(cooldownMs);
   if (tokenPrice !== undefined && !validTokenPrice(tokenPrice)) throw new Error("Invalid fallbackProvider tokenPrice");
   if (model !== undefined && !validFallbackModel(model)) throw new Error("Invalid fallbackProvider model");
-  return { baseUrl, apiKey, cooldownMs, tokenPrice, model: model === undefined ? undefined : resolveModel(model) };
+  if (modelProtocol !== undefined && !isModelProtocol(modelProtocol)) throw new Error("Invalid fallbackProvider modelProtocol");
+  return { baseUrl, apiKey, cooldownMs, tokenPrice, modelProtocol, model: model === undefined ? undefined : resolveModel(model) };
 }
 
 export async function createNativeServer(config: NativeConfig) {
@@ -507,7 +508,12 @@ export async function createNativeServer(config: NativeConfig) {
       throw new Error("Invalid fallbackProvider model");
     if (alternate.model && config.textOnlyModels?.includes(alternate.model) && !config.textOnlyModels.includes(main.model))
       throw new Error("A text-only fallback model requires a text-only primary model");
-    adapter({ ...main, baseUrl: alternate.baseUrl, apiKey: alternate.apiKey, model: alternate.model ?? main.model, maxRetries: 0 });
+    if (alternate.modelProtocol !== undefined && !isModelProtocol(alternate.modelProtocol))
+      throw new Error("Invalid fallbackProvider modelProtocol");
+    (alternate.modelProtocol ? providers[alternate.modelProtocol] : adapter)({
+      ...main, baseUrl: alternate.baseUrl, apiKey: alternate.apiKey, model: alternate.model ?? main.model,
+      maxRetries: 0, reasoningEffort: alternate.modelProtocol === "anthropic-messages" ? undefined : main.reasoningEffort,
+    });
   };
   validateFallback(config, provider, fallback);
   const secondary = config.delegationProvider;
@@ -646,7 +652,7 @@ export async function createNativeServer(config: NativeConfig) {
           const routeName = selectedRoute ? (primaryRoute ? "named-primary" : "delegation") : fallbackRoute ? "fallback" : undefined;
           const limitRole = selectedRoute && roleRoute ? roleName : undefined;
           const limitKey = JSON.stringify([routeName ?? "primary", primaryRouteName ?? limitRole, model]);
-          const protocol = selectedRoute?.modelProtocol ?? (fallbackRoute ? primaryRoute?.modelProtocol : undefined);
+          const protocol = selectedRoute?.modelProtocol ?? (fallbackRoute ? fallbackRoute.modelProtocol ?? primaryRoute?.modelProtocol : undefined);
           return (protocol ? providers[protocol] : provider)({
             ...config,
             ...(alternate && { baseUrl: alternate.baseUrl, apiKey: alternate.apiKey }),
@@ -659,7 +665,7 @@ export async function createNativeServer(config: NativeConfig) {
               if (reportedLimits.size > 100) reportedLimits.delete(reportedLimits.keys().next().value!);
             },
             model,
-            reasoningEffort: primaryRoute ? options.reasoningEffort :
+            reasoningEffort: fallbackRoute && protocol === "anthropic-messages" ? undefined : primaryRoute ? options.reasoningEffort :
               selectedRoute ? undefined : options.reasoningEffort ?? config.reasoningEffort,
             sessionId: options.sessionId,
           });
@@ -670,25 +676,30 @@ export async function createNativeServer(config: NativeConfig) {
         const fallbackPrice = runFallback?.tokenPrice ??
           (fallbackModel === options.model ? primaryRoute?.tokenPrice ?? priceFor(options.model) : priceFor(fallbackModel));
         const costLimitedFallback = config.maxCostUsd !== undefined || options.goalBudget?.maxCostUsd !== undefined;
+        const fallbackProtocol = runFallback?.modelProtocol ?? primaryRoute?.modelProtocol ?? config.modelProtocol ?? "chat-completions";
+        const reportedFallbackModel = runFallback?.model ?? (runFallback?.modelProtocol ? fallbackModel : undefined);
+        const reasoningEffort = options.reasoningEffort ?? (primaryRoute ? undefined : config.reasoningEffort);
         const fallbackSender = runFallback && (!costLimitedFallback || fallbackPrice) &&
+          (fallbackProtocol !== "anthropic-messages" || reasoningEffort === undefined) &&
           (textOnly || !config.textOnlyModels?.includes(fallbackModel))
           ? sender(fallbackModel, undefined, runFallback) : undefined;
         const cooldownKey = JSON.stringify([primaryRouteName ?? null, options.model]);
         const cooldownMs = runFallback?.cooldownMs;
-        const sendFallback = fallbackSender && runFallback ? async (...args: Parameters<typeof send>) => ({
+        const sendStandby = fallbackSender && runFallback ? async (...args: Parameters<typeof send>) => ({
           ...await fallbackSender(...args),
-          billingRoute: { route: "fallback" as const, tokenPrice: fallbackPrice, model: runFallback.model },
+          billingRoute: { route: "fallback" as const, tokenPrice: fallbackPrice, model: reportedFallbackModel, protocol: runFallback.modelProtocol },
         }) : undefined;
         const routedModel = !primaryRoute && (route || config.compactionModel !== options.model) ? config.compactionModel : undefined;
         const sendCompaction = routedModel ? sender(routedModel) : send;
         const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema, remainingTokens) =>
           admit(signal, async () => {
             const schema = !route && config.nativeOutputSchema ? outputSchema : undefined;
+            const sendFallback = schema && fallbackProtocol === "anthropic-messages" ? undefined : sendStandby;
             const cooldown = sendFallback && primaryCooldowns.get(cooldownKey);
             if (cooldown && sendFallback) {
               if (cooldown.until > performance.now()) {
                 signal.throwIfAborted();
-                onRetry?.({ attempt: 1, waitMs: 0, reason: cooldown.status, fallback: "cooldown", fallbackModel: runFallback?.model });
+                onRetry?.({ attempt: 1, waitMs: 0, reason: cooldown.status, fallback: "cooldown", fallbackModel: reportedFallbackModel, fallbackProtocol: runFallback?.modelProtocol });
                 return sendFallback(messages, tools, signal, onText, onRetry, schema, remainingTokens);
               }
               primaryCooldowns.delete(cooldownKey);
@@ -703,7 +714,7 @@ export async function createNativeServer(config: NativeConfig) {
                 primaryCooldowns.set(cooldownKey, { until: performance.now() + cooldownMs, status: error.status });
                 if (primaryCooldowns.size > 100) primaryCooldowns.delete(primaryCooldowns.keys().next().value!);
               }
-              onRetry?.({ attempt: (config.maxRetries ?? 2) + 2, waitMs: 0, reason: error.status, fallback: true, fallbackModel: runFallback?.model });
+              onRetry?.({ attempt: (config.maxRetries ?? 2) + 2, waitMs: 0, reason: error.status, fallback: true, fallbackModel: reportedFallbackModel, fallbackProtocol: runFallback?.modelProtocol });
               return sendFallback(messages, tools, signal, onText, onRetry, schema, remainingTokens);
             }
           });

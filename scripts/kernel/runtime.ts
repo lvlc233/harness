@@ -14,13 +14,14 @@ export type ToolCall = {
   function: { name: string; arguments: string };
 };
 export type KernelMessage = RunMessage;
-export type ModelRetry = { attempt: number; waitMs: number; reason: number | "connection"; fallback?: true | "cooldown"; fallbackModel?: string };
-function retryActivity(label: string, parentSpanId: string, { attempt, waitMs, reason, fallback, fallbackModel }: ModelRetry): HostEvent {
+export type ModelRetry = { attempt: number; waitMs: number; reason: number | "connection"; fallback?: true | "cooldown"; fallbackModel?: string; fallbackProtocol?: string };
+function retryActivity(label: string, parentSpanId: string, { attempt, waitMs, reason, fallback, fallbackModel, fallbackProtocol }: ModelRetry): HostEvent {
   const cause = typeof reason === "number" ? `HTTP ${reason}` : "connection failure";
   const detail = fallback === "cooldown" ? `Using the configured fallback endpoint while primary is cooling down after ${cause}`
     : fallback ? `Switching to the configured fallback endpoint after ${cause}`
     : `Attempt ${attempt} in ${waitMs} ms after ${cause}`;
-  return { type: "activity", label, detail: fallbackModel ? detail + "; model: " + fallbackModel : detail, status: "running", parentSpanId };
+  return { type: "activity", label, detail: detail + (fallbackModel ? "; model: " + fallbackModel : "") +
+    (fallbackProtocol ? "; protocol: " + fallbackProtocol : ""), status: "running", parentSpanId };
 }
 export type KernelTool = {
   name: string;
@@ -89,7 +90,7 @@ export type KernelOptions = {
     remainingTokens?: number,
   ): Promise<KernelMessage & { billingRoute?: FallbackBillingRoute }>;
 };
-type FallbackBillingRoute = { route: "fallback"; tokenPrice?: TokenPrice; model?: string };
+type FallbackBillingRoute = { route: "fallback"; tokenPrice?: TokenPrice; model?: string; protocol?: string };
 
 /** Project-owned model/tool loop. Providers supply data; tools never execute inside providers. */
 export class NativeRuntime {
@@ -451,6 +452,7 @@ export class NativeRuntime {
       const usd = price && validTokenUsage(usage) ? tokenCostUsd(price, usage) : undefined;
       emit({ type: "activity", label: "Model cost (USD)", detail: JSON.stringify({
         usd: usd ?? null, model: route?.model, route: route && "route" in route ? route.route : undefined,
+        protocol: route && "route" in route ? route.protocol : undefined,
       }), status: "done", parentSpanId: spanId });
       if (usd !== undefined) spentUsd += usd;
       if (this.options.maxCostUsd !== undefined && (usd === undefined || spentUsd >= this.options.maxCostUsd)) {

@@ -13,6 +13,73 @@ test("native primary falls back after transient HTTP exhaustion and can cool dow
     await exerciseFallback(t, modelProtocol);
 });
 
+test("cross-protocol fallback translates completed tool history and preserves request requirements", async () => {
+  const tmp = resolve(".local/tmp");
+  await mkdir(tmp, { recursive: true });
+  const cwd = await mkdtemp(resolve(tmp, "cross-protocol-fallback-"));
+  const requests: { path?: string; auth?: string; input: any }[] = [];
+  const upstream = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const input = JSON.parse(body);
+    requests.push({ path: req.url, auth: req.headers.authorization ?? req.headers["x-api-key"] as string | undefined, input });
+    if (req.url === "/messages") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(modelEvents("anthropic-messages", "cross-protocol answer")
+        .map(event => "data: " + JSON.stringify(event) + "\n\n").join(""));
+    } else if (!input.reasoning_effort && !input.response_format && !input.messages.some((message: { role: string }) => message.role === "tool")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ finish_reason: "tool_calls", message: {
+        role: "assistant", content: null,
+        tool_calls: [{ id: "call_list", type: "function", function: { name: "list", arguments: "{}" } }],
+      } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
+    } else {
+      res.writeHead(503).end();
+    }
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const baseUrl = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
+  let service: Awaited<ReturnType<typeof createNativeServer>> | undefined;
+  try {
+    service = await createNativeServer({
+      cwd, storage: resolve(cwd, "state"), port: 0, baseUrl, model: "primary", apiKey: "primary-fixture",
+      nativeOutputSchema: true, maxTokens: 512, maxTotalTokens: 100, maxSteps: 3, timeoutMs: 3000, maxRetries: 0,
+      fallbackProvider: { baseUrl, modelProtocol: "anthropic-messages", model: "standby", apiKey: "standby-fixture" },
+    });
+    service.server.listen(0, "127.0.0.1");
+    await once(service.server, "listening");
+    const runsUrl = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/runs`;
+    async function run(boxId: string, settings: object = {}) {
+      const res = await fetch(runsUrl, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId: "qa", boxId, prompt: "List the project", permission: "ask", ...settings }) });
+      assert.equal(res.status, 201);
+      const { id } = await res.json();
+      await (await fetch(runsUrl + "/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
+      return service!.runs.get(id);
+    }
+    const completed = await run("ordinary");
+    assert.equal(completed.status, "completed");
+    assert.equal(completed.transcript?.at(-1)?.content, "cross-protocol answer");
+    assert.deepEqual(requests.map(({ path, auth }) => [path, auth]), [
+      ["/chat/completions", "Bearer primary-fixture"], ["/chat/completions", "Bearer primary-fixture"], ["/messages", "standby-fixture"],
+    ]);
+    const standby = requests.at(-1)!.input;
+    assert.equal(standby.model, "standby");
+    assert.equal(standby.max_tokens, 85);
+    assert(standby.messages.some((message: any) => message.content.some((block: any) => block.type === "tool_result" && block.tool_use_id === "call_list")));
+    assert(completed.events.some(({ event }) => event.type === "activity" && event.detail.includes("protocol: anthropic-messages")));
+    requests.length = 0;
+    assert.equal((await run("reasoning", { reasoningEffort: "high" })).status, "failed");
+    assert.equal((await run("schema", { outputSchema: { type: "object" } })).status, "failed");
+    assert.deepEqual(requests.map(({ path }) => path), ["/chat/completions", "/chat/completions"]);
+  } finally {
+    await service?.close();
+    upstream.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 function modelEvents(protocol: NonNullable<NativeConfig["modelProtocol"]>, content: string, partial = false, inputTokens = 10, outputTokens = 5) {
   if (protocol === "anthropic-messages") {
     const opening = [
