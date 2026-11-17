@@ -29,7 +29,7 @@ test("parent delegates into a separate read-only run even with only one parent s
       let call;
       let content = "";
       if (child) {
-        assert.deepEqual([...names].sort(), ["glob", "list", "read", "read_output", "search", "stat"]);
+        assert.deepEqual([...names].sort(), ["glob", "list", "read", "read_output", "search", "search_output", "stat"]);
         assert(!JSON.stringify(input.messages).includes("PARENT_PRIVATE_MARKER"));
         if (input.messages.some((message: any) => message.content === "Hold the child request")) {
           res.once("close", () => cancellation.emit("closed"));

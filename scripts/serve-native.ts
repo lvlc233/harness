@@ -367,7 +367,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     ),
   };
 }
-const delegatedTools = ["read", "list", "search", "glob", "stat", "read_output"];
+const delegatedTools = ["read", "list", "search", "glob", "stat", "read_output", "search_output"];
 
 function validateDelegatedTools(value: unknown): asserts value is string[] | undefined {
   if (value !== undefined && (!Array.isArray(value) || value.length > delegatedTools.length ||
@@ -654,6 +654,7 @@ export async function createNativeServer(config: NativeConfig) {
                 compact,
                 tools: textOnly ? [] : [
                   outputs.tool(),
+                  outputs.searchTool(),
                   ...webTools(),
                   ...jobTools(jobs, sandboxImage !== undefined),
                   ...planTools(options.history),

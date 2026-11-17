@@ -775,7 +775,7 @@ export class NativeRuntime {
             const tool = tools.find((t) => t.name === call.function.name);
             errorCode = "unknown_tool";
             if (!tool) throw new Error("Unknown tool");
-            if (this.options.mode === "plan" && !new Set(["read", "list", "search", "glob", "stat", "get_plan", "update_plan", "ask_user", "read_output", "list_skills", "read_skill", "list_resources", "read_resource", "search_resources", ...(this.options.delegate ? ["delegate_readonly", "delegate_readonly_batch"] : [])]).has(tool.name)) {
+            if (this.options.mode === "plan" && !new Set(["read", "list", "search", "glob", "stat", "get_plan", "update_plan", "ask_user", "read_output", "search_output", "list_skills", "read_skill", "list_resources", "read_resource", "search_resources", ...(this.options.delegate ? ["delegate_readonly", "delegate_readonly_batch"] : [])]).has(tool.name)) {
               errorCode = "permission_denied";
               throw new Error("Plan mode forbids this tool: " + tool.name);
             }
