@@ -6,6 +6,7 @@ import {
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { createHash, randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { mkdtemp, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -23,6 +24,7 @@ type McpServerOptions = {
   resources?: boolean;
   prompts?: boolean;
   maxResponseBytes?: number;
+  discoveryTimeoutMs?: number;
 };
 export type McpServerConfig = McpServerOptions & (
   | { transport?: "stdio"; command: string; args?: string[]; envVars?: string[] }
@@ -32,6 +34,7 @@ export type McpServerConfig = McpServerOptions & (
 export type McpDiscovery = { name: string; status: "disabled" | "ready" | "failed"; tools: string[] };
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const maxResponseBytes = 8 * 1024 * 1024;
+const defaultDiscoveryTimeoutMs = 30000;
 function validMcpUrl(value: unknown) {
   if (typeof value !== "string" || value.length > 2048) return false;
   try {
@@ -55,7 +58,7 @@ export function validateMcpServers(
       typeof server !== "object" ||
       Array.isArray(server) ||
       Object.keys(server).some(
-        (key) => !["name", "transport", "enabled", "required", "allowTools", "resources", "prompts", "maxResponseBytes", ...transportKeys].includes(key),
+        (key) => !["name", "transport", "enabled", "required", "allowTools", "resources", "prompts", "maxResponseBytes", "discoveryTimeoutMs", ...transportKeys].includes(key),
       ) ||
       typeof server.name !== "string" ||
       !/^[a-zA-Z0-9_-]{1,32}$/.test(server.name) ||
@@ -72,6 +75,8 @@ export function validateMcpServers(
       (server.prompts !== undefined && typeof server.prompts !== "boolean") ||
       (server.maxResponseBytes !== undefined && (!Number.isSafeInteger(server.maxResponseBytes) ||
         server.maxResponseBytes < 1024 || server.maxResponseBytes > maxResponseBytes)) ||
+      (server.discoveryTimeoutMs !== undefined && (!Number.isSafeInteger(server.discoveryTimeoutMs) ||
+        server.discoveryTimeoutMs < 100 || server.discoveryTimeoutMs > 120000)) ||
       (server.allowTools !== undefined && (!Array.isArray(server.allowTools) ||
         server.allowTools.length > 256 || new Set(server.allowTools).size !== server.allowTools.length ||
         server.allowTools.some((name: unknown) => typeof name !== "string" || !name.trim() || name.length > 256))) ||
@@ -260,6 +265,20 @@ function contentTools(server: McpServerConfig, client: Client): KernelTool[] {
   }
   return result;
 }
+async function connectForDiscovery(client: Client, transport: Parameters<Client["connect"]>[0], signal: AbortSignal) {
+  signal.throwIfAborted();
+  let listener: ReturnType<typeof addAbortListener> | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    listener = addAbortListener(signal, () => reject(signal.reason));
+  });
+  try {
+    // Legacy SSE starts listening before SDK request options take effect.
+    await Promise.race([client.connect(transport, { signal, timeout: 15000 }), aborted]);
+  } finally {
+    listener?.[Symbol.dispose]();
+  }
+}
+
 export class McpConnections {
   private clients = new Map<Client, () => Promise<void>>();
   private definitions: KernelTool[] = [];
@@ -282,7 +301,9 @@ export class McpConnections {
         });
         const start = this.definitions.length;
         const missingTools = new Set(server.required ? server.allowTools : []);
-        const docker = server.transport === "docker" ? dockerTransport(server, signal, ownedDocker) : undefined;
+        const deadline = AbortSignal.timeout(server.discoveryTimeoutMs ?? defaultDiscoveryTimeoutMs);
+        const discoverySignal = AbortSignal.any([signal, deadline]);
+        const docker = server.transport === "docker" ? dockerTransport(server, discoverySignal, ownedDocker) : undefined;
         let closing: Promise<void> | undefined;
         const close = () => closing ??= (async () => {
           try { await (await docker?.catch(() => undefined))?.remove(); }
@@ -293,13 +314,14 @@ export class McpConnections {
           const transport = server.transport === "docker" ? (await docker!).transport : mcpTransport(server, cwd);
           if (this.closed) throw new Error("MCP connections closed");
           if (docker) ownedDocker?.assertLease();
-          await client.connect(transport, { signal, timeout: 15000 });
+          await connectForDiscovery(client, transport, discoverySignal);
           let cursor: string | undefined;
           for (let page = 0; client.getServerCapabilities()?.tools; page++) {
             if (page >= 32) throw new Error("MCP tool pagination exceeds budget");
             const response = await client.listTools(
               cursor ? { cursor } : undefined,
-              { signal, timeout: 15000 },
+              // The SDK retains each request's abort listener, so keep them off the shared signal.
+              { signal: AbortSignal.any([discoverySignal]), timeout: 15000 },
             );
             for (const tool of response.tools) {
               if (server.allowTools && !server.allowTools.includes(tool.name)) continue;
@@ -348,6 +370,7 @@ export class McpConnections {
             cursor = response.nextCursor;
             if (!cursor) break;
           }
+          discoverySignal.throwIfAborted();
           if (missingTools.size) throw new PublicRuntimeError(`Required MCP server "${server.name}" did not provide all configured tools`);
           const content = contentTools(server, client);
           if (this.definitions.length + content.length > 256) throw new Error("MCP tool catalog exceeds budget");
@@ -359,6 +382,9 @@ export class McpConnections {
           signal.throwIfAborted();
           onDiscovery?.({ name: server.name, status: "failed", tools: [] });
           if (enforceRequired && server.required) {
+            if (deadline.aborted && error === deadline.reason) {
+              throw new PublicRuntimeError(`Required MCP server "${server.name}" exceeded its discovery deadline`);
+            }
             if (error instanceof PublicRuntimeError) throw error;
             throw new PublicRuntimeError(`Required MCP server "${server.name}" is unavailable`);
           }

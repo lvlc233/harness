@@ -289,6 +289,42 @@ test("MCP HTTP and legacy SSE expose approved tools with environment bearer auth
   }
 });
 
+test("MCP discovery discards tools when pagination exhausts the total deadline", async () => {
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true });
+  const plugin = new Server({ name: "paged", version: "1" }, { capabilities: { tools: {} } });
+  let pages = 0;
+  plugin.setRequestHandler(ListToolsRequestSchema, async () => {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const page = ++pages;
+    return {
+      tools: [{ name: "tool" + page, inputSchema: { type: "object" } }],
+      nextCursor: page < 20 ? String(page) : undefined,
+    };
+  });
+  await plugin.connect(transport);
+  const server = createServer((req, res) => void transport.handleRequest(req, res));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const client = new McpConnections();
+  try {
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`;
+    const results: unknown[] = [];
+    await client.connect([{ name: "paged", transport: "http", url, discoveryTimeoutMs: 1000 }],
+      process.cwd(), AbortSignal.timeout(10000), result => results.push(result));
+    assert.ok(pages > 0 && pages < 20);
+    assert.deepEqual(results, [{ name: "paged", status: "failed", tools: [] }]);
+    assert.deepEqual(client.tools(), []);
+  } finally {
+    try {
+      await client.close();
+      await plugin.close();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
+});
+
 test("invalid MCP configuration is rejected before launching any configured process", async () => {
   await mkdir(".local/tmp", { recursive: true });
   const directory = await mkdtemp(resolve(".local/tmp/mcp-invalid-"));
