@@ -75,7 +75,8 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
         role: "assistant", content: input.messages.some((message: { role: string; content: unknown }) =>
           message.role === "user" && message.content === "valid structured result") ? '{"ok":true}' : '{"ok":"invalid"}',
       } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
-    } else if (namedUnavailable && ["/named/messages", "/without-backup/messages"].includes(req.url ?? "")) {
+    } else if ((namedUnavailable && ["/named/messages", "/without-backup/messages"].includes(req.url ?? "")) ||
+      (req.url === "/peer/messages" && userText === "unpriced fallback")) {
       res.writeHead(503, { "retry-after": "0" });
       res.end();
     } else if (["/named/messages", "/named-backup/messages", "/peer/messages"].includes(req.url ?? "")) {
@@ -108,15 +109,15 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
       delegationRoles: { reader: { model: "fixture-model", description: "Read-only review", instructions: "Inspect only." } },
       primaryRoutes: { reviewer: { model: "named-model", modelProtocol: "anthropic-messages", baseUrl: endpoint + "/named",
         apiKey: "fixture-named", tokenPrice: { input: 1, output: 1 }, delegationRoles: ["reader"],
-        fallbackProvider: { baseUrl: endpoint + "/named-backup", apiKey: "fixture-named-backup", cooldownMs: 60000, tokenPrice: { input: 2, output: 4 } } },
+        fallbackProvider: { baseUrl: endpoint + "/named-backup", apiKey: "fixture-named-backup", cooldownMs: 60000, model: "backup-model" } },
         peer: { model: "named-model", modelProtocol: "anthropic-messages", baseUrl: endpoint + "/peer", tokenPrice: { input: 1, output: 1 },
-          fallbackProvider: { baseUrl: endpoint + "/peer-backup" } },
+          fallbackProvider: { baseUrl: endpoint + "/peer-backup", model: "unpriced-model" } },
         "without-backup": { model: "named-model", modelProtocol: "anthropic-messages", baseUrl: endpoint + "/without-backup",
           tokenPrice: { input: 1, output: 1 } },
         unpriced: { model: "unpriced-model", modelProtocol, baseUrl: endpoint + "/unpriced" },
         structured: { model: "named-model", modelProtocol: "chat-completions", baseUrl: endpoint + "/structured",
           tokenPrice: { input: 1, output: 1 } } },
-      modelPrices: { "fixture-model": { input: 1, output: 1 } }, maxCostUsd: 0.0001,
+      modelPrices: { "fixture-model": { input: 1, output: 1 }, "backup-model": { input: 2, output: 4 } }, maxCostUsd: 0.0001,
       maxSteps: 2, maxTokens: 512, maxTotalTokens: 200, timeoutMs: 2000, maxRetries: 1, compactKeepTurns: 1,
     };
     service = await createNativeServer(config);
@@ -241,16 +242,21 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
       namedUnavailable = true;
       const namedFallback = await run("named failure", "reviewer");
       assert.equal(namedFallback.status, "completed");
-      assert.deepEqual(prices(namedFallback), [{ usd: 0.00004, route: "fallback" }]);
+      assert.equal(namedFallback.model, "named-model");
+      assert.deepEqual(prices(namedFallback), [{ usd: 0.00004, route: "fallback", model: "backup-model" }]);
+      assert(namedFallback.events.some(({ event }) => event.type === "activity" && event.label === "Model retry" &&
+        event.detail.includes("model: backup-model")));
       assert.deepEqual(traffic.splice(0).map(entry => [entry.path, entry.key, entry.model]), [
         ["/named/messages", "fixture-named", "named-model"],
         ["/named/messages", "fixture-named", "named-model"],
-        ["/named-backup/messages", "fixture-named-backup", "named-model"],
+        ["/named-backup/messages", "fixture-named-backup", "backup-model"],
       ]);
       assert.equal((await run("cooled named", "reviewer")).status, "completed");
       assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/named-backup/messages"]);
       assert.equal((await run("isolated peer", "peer")).status, "completed");
       assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/peer/messages"]);
+      assert.equal((await run("unpriced fallback", "peer")).status, "failed");
+      assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/peer/messages", "/peer/messages"]);
       assert.equal((await run("unconfigured backup", "without-backup")).status, "failed");
       assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/without-backup/messages", "/without-backup/messages"]);
       const status = await (await fetch(base + "status")).json();

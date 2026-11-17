@@ -36,7 +36,7 @@ import {
 export type NativeConfig = ProviderConfig & {
   localModelBackend?: "ollama" | "llama.cpp";
   modelProtocol?: "chat-completions" | "anthropic-messages" | "responses";
-  fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & { cooldownMs?: number; tokenPrice?: TokenPrice };
+  fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & { model?: string; cooldownMs?: number; tokenPrice?: TokenPrice };
   nativeOutputSchema?: boolean;
   delegationModel?: string;
   delegationRoles?: Record<string, DelegationRoles[string] & { provider?: NativeConfig["delegationProvider"]; tokenPrice?: TokenPrice; allowTools?: string[] }>;
@@ -306,7 +306,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     apiKey,
     baseUrl,
     modelProtocol,
-    fallbackProvider: parseFallbackProvider(local.fallbackProvider),
+    fallbackProvider: parseFallbackProvider(local.fallbackProvider, resolveModel),
     primaryRoutes: parsePrimaryRoutes(local.primaryRoutes, resolveModel, delegationRoles),
     localModelBackend,
     reasoningEffort,
@@ -426,7 +426,7 @@ function parsePrimaryRoutes(value: unknown, resolveModel: (model: string) => str
       throw new Error("Invalid primary provider route tokenPrice");
     validatePrimaryDelegationRoles(delegationRoles, roles);
     return [name, { ...parseDelegationProvider(provider, model, "primaryRoutes")!, model: resolveModel(model)!, tokenPrice, delegationRoles,
-      fallbackProvider: parseFallbackProvider(fallbackProvider) }];
+      fallbackProvider: parseFallbackProvider(fallbackProvider, resolveModel) }];
   }));
 }
 
@@ -455,13 +455,17 @@ function validateFallbackCooldown(value: unknown): asserts value is number | und
     throw new Error("fallbackProvider cooldownMs must be an integer from 1 to 300000");
 }
 
-function parseFallbackProvider(value: unknown): NativeConfig["fallbackProvider"] {
+function validFallbackModel(model: unknown): model is string {
+  return typeof model === "string" && model.length > 0 && model.length <= 256 && !/[\s\x00-\x1f\x7f]/.test(model);
+}
+
+function parseFallbackProvider(value: unknown, resolveModel: (model: string) => string | undefined): NativeConfig["fallbackProvider"] {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid fallbackProvider configuration");
-  const { baseUrl, apiKeyEnv, cooldownMs, tokenPrice } = value as Record<string, unknown>;
+  const { baseUrl, apiKeyEnv, cooldownMs, tokenPrice, model } = value as Record<string, unknown>;
   if (typeof baseUrl !== "string" || !baseUrl.trim() ||
-      Object.keys(value).some(key => !["baseUrl", "apiKeyEnv", "cooldownMs", "tokenPrice"].includes(key)))
+      Object.keys(value).some(key => !["baseUrl", "apiKeyEnv", "cooldownMs", "tokenPrice", "model"].includes(key)))
     throw new Error("fallbackProvider requires a baseUrl");
   if (apiKeyEnv !== undefined && (typeof apiKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(apiKeyEnv)))
     throw new Error("Invalid fallbackProvider apiKeyEnv");
@@ -470,7 +474,8 @@ function parseFallbackProvider(value: unknown): NativeConfig["fallbackProvider"]
     throw new Error("Configured fallbackProvider credential environment variable is empty");
   validateFallbackCooldown(cooldownMs);
   if (tokenPrice !== undefined && !validTokenPrice(tokenPrice)) throw new Error("Invalid fallbackProvider tokenPrice");
-  return { baseUrl, apiKey, cooldownMs, tokenPrice };
+  if (model !== undefined && !validFallbackModel(model)) throw new Error("Invalid fallbackProvider model");
+  return { baseUrl, apiKey, cooldownMs, tokenPrice, model: model === undefined ? undefined : resolveModel(model) };
 }
 
 export async function createNativeServer(config: NativeConfig) {
@@ -494,7 +499,11 @@ export async function createNativeServer(config: NativeConfig) {
     if (alternate.tokenPrice !== undefined && !validTokenPrice(alternate.tokenPrice))
       throw new Error("Invalid fallbackProvider tokenPrice");
     validateFallbackCooldown(alternate.cooldownMs);
-    adapter({ ...main, baseUrl: alternate.baseUrl, apiKey: alternate.apiKey, maxRetries: 0 });
+    if (alternate.model !== undefined && !validFallbackModel(alternate.model))
+      throw new Error("Invalid fallbackProvider model");
+    if (alternate.model && config.textOnlyModels?.includes(alternate.model) && !config.textOnlyModels.includes(main.model))
+      throw new Error("A text-only fallback model requires a text-only primary model");
+    adapter({ ...main, baseUrl: alternate.baseUrl, apiKey: alternate.apiKey, model: alternate.model ?? main.model, maxRetries: 0 });
   };
   validateFallback(config, provider, fallback);
   const secondary = config.delegationProvider;
@@ -644,12 +653,18 @@ export async function createNativeServer(config: NativeConfig) {
         };
         const send = sender(options.model, route);
         const runFallback = options.delegatedFrom ? undefined : primaryRoute ? primaryRoute.fallbackProvider : fallback;
-        const fallbackSender = runFallback ? sender(options.model, undefined, runFallback) : undefined;
+        const fallbackModel = runFallback?.model ?? options.model;
+        const fallbackPrice = runFallback?.tokenPrice ??
+          (fallbackModel === options.model ? primaryRoute?.tokenPrice ?? priceFor(options.model) : priceFor(fallbackModel));
+        const costLimitedFallback = config.maxCostUsd !== undefined || options.goalBudget?.maxCostUsd !== undefined;
+        const fallbackSender = runFallback && (!costLimitedFallback || fallbackPrice) &&
+          (textOnly || !config.textOnlyModels?.includes(fallbackModel))
+          ? sender(fallbackModel, undefined, runFallback) : undefined;
         const cooldownKey = JSON.stringify([primaryRouteName ?? null, options.model]);
         const cooldownMs = runFallback?.cooldownMs;
         const sendFallback = fallbackSender && runFallback ? async (...args: Parameters<typeof send>) => ({
           ...await fallbackSender(...args),
-          billingRoute: { route: "fallback" as const, tokenPrice: runFallback.tokenPrice ?? primaryRoute?.tokenPrice ?? priceFor(options.model) },
+          billingRoute: { route: "fallback" as const, tokenPrice: fallbackPrice, model: runFallback.model },
         }) : undefined;
         const routedModel = !primaryRoute && (route || config.compactionModel !== options.model) ? config.compactionModel : undefined;
         const sendCompaction = routedModel ? sender(routedModel) : send;
@@ -660,7 +675,7 @@ export async function createNativeServer(config: NativeConfig) {
             if (cooldown && sendFallback) {
               if (cooldown.until > performance.now()) {
                 signal.throwIfAborted();
-                onRetry?.({ attempt: 1, waitMs: 0, reason: cooldown.status, fallback: "cooldown" });
+                onRetry?.({ attempt: 1, waitMs: 0, reason: cooldown.status, fallback: "cooldown", fallbackModel: runFallback?.model });
                 return sendFallback(messages, tools, signal, onText, onRetry, schema, remainingTokens);
               }
               primaryCooldowns.delete(cooldownKey);
@@ -675,7 +690,7 @@ export async function createNativeServer(config: NativeConfig) {
                 primaryCooldowns.set(cooldownKey, { until: performance.now() + cooldownMs, status: error.status });
                 if (primaryCooldowns.size > 100) primaryCooldowns.delete(primaryCooldowns.keys().next().value!);
               }
-              onRetry?.({ attempt: (config.maxRetries ?? 2) + 2, waitMs: 0, reason: error.status, fallback: true });
+              onRetry?.({ attempt: (config.maxRetries ?? 2) + 2, waitMs: 0, reason: error.status, fallback: true, fallbackModel: runFallback?.model });
               return sendFallback(messages, tools, signal, onText, onRetry, schema, remainingTokens);
             }
           });

@@ -14,13 +14,13 @@ export type ToolCall = {
   function: { name: string; arguments: string };
 };
 export type KernelMessage = RunMessage;
-export type ModelRetry = { attempt: number; waitMs: number; reason: number | "connection"; fallback?: true | "cooldown" };
-function retryActivity(label: string, parentSpanId: string, { attempt, waitMs, reason, fallback }: ModelRetry): HostEvent {
+export type ModelRetry = { attempt: number; waitMs: number; reason: number | "connection"; fallback?: true | "cooldown"; fallbackModel?: string };
+function retryActivity(label: string, parentSpanId: string, { attempt, waitMs, reason, fallback, fallbackModel }: ModelRetry): HostEvent {
   const cause = typeof reason === "number" ? `HTTP ${reason}` : "connection failure";
   const detail = fallback === "cooldown" ? `Using the configured fallback endpoint while primary is cooling down after ${cause}`
     : fallback ? `Switching to the configured fallback endpoint after ${cause}`
     : `Attempt ${attempt} in ${waitMs} ms after ${cause}`;
-  return { type: "activity", label, detail, status: "running", parentSpanId };
+  return { type: "activity", label, detail: fallbackModel ? detail + "; model: " + fallbackModel : detail, status: "running", parentSpanId };
 }
 export type KernelTool = {
   name: string;
@@ -89,7 +89,7 @@ export type KernelOptions = {
     remainingTokens?: number,
   ): Promise<KernelMessage & { billingRoute?: FallbackBillingRoute }>;
 };
-type FallbackBillingRoute = { route: "fallback"; tokenPrice?: TokenPrice };
+type FallbackBillingRoute = { route: "fallback"; tokenPrice?: TokenPrice; model?: string };
 
 /** Project-owned model/tool loop. Providers supply data; tools never execute inside providers. */
 export class NativeRuntime {
@@ -449,7 +449,9 @@ export class NativeRuntime {
       const price = route ? route.tokenPrice : this.options.tokenPrice;
       if (!price && !route) return;
       const usd = price && validTokenUsage(usage) ? tokenCostUsd(price, usage) : undefined;
-      emit({ type: "activity", label: "Model cost (USD)", detail: JSON.stringify({ usd: usd ?? null, ...(route && ("model" in route ? { model: route.model } : { route: route.route })) }), status: "done", parentSpanId: spanId });
+      emit({ type: "activity", label: "Model cost (USD)", detail: JSON.stringify({
+        usd: usd ?? null, model: route?.model, route: route && "route" in route ? route.route : undefined,
+      }), status: "done", parentSpanId: spanId });
       if (usd !== undefined) spentUsd += usd;
       if (this.options.maxCostUsd !== undefined && (usd === undefined || spentUsd >= this.options.maxCostUsd)) {
         const detail = usd === undefined ? "Cost budget cannot be enforced: usage or cache breakdown missing" : "Run cost budget reached";
