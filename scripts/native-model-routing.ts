@@ -71,6 +71,7 @@ export function createNativeModelRouting(config: NativeConfig) {
   for (const [name, route] of primaryRoutes) {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !isModelProtocol(route.modelProtocol) ||
         (route.maxTokens !== undefined && (!Number.isSafeInteger(route.maxTokens) || route.maxTokens < 1 || route.maxTokens > 131072)) ||
+        (route.timeoutMs !== undefined && (!Number.isSafeInteger(route.timeoutMs) || route.timeoutMs < 1000 || route.timeoutMs > 1800000)) ||
         (route.tokenPrice !== undefined && !validTokenPrice(route.tokenPrice)))
       throw new Error("Invalid primary provider route");
     const routeConfig = { ...config, ...route, reasoningEffort: undefined };
@@ -156,6 +157,7 @@ export function createNativeModelRouting(config: NativeConfig) {
       const generate = (protocol ? providers[protocol] : provider)({
         ...config,
         maxTokens,
+        timeoutMs: primaryRoute?.timeoutMs ?? config.timeoutMs,
         ...(alternate && { baseUrl: alternate.baseUrl, apiKey: alternate.apiKey }),
         ...(fallbackRoute && { maxRetries: 0 }),
         beforeRequest: rateWindow ? signal => rateWindow.admit(signal) : config.beforeRequest,

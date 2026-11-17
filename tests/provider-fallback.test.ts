@@ -7,6 +7,55 @@ import { once } from "node:events";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createNativeServer, type NativeConfig } from "../scripts/serve-native";
+import { createNativeModelRouting } from "../scripts/native-model-routing";
+
+test("named routes use their own per-attempt timeout for primary standby and compaction", async () => {
+  const paths: string[] = [];
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const provider = createServer((req, res) => {
+    req.resume();
+    paths.push(req.url ?? "");
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "answer" } }] }));
+    }, req.url?.startsWith("/standby") ? 0 : 1300);
+    timers.add(timer);
+    res.once("close", () => { clearTimeout(timer); timers.delete(timer); });
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  try {
+    const baseUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
+    const config = {
+      cwd: process.cwd(), storage: ".local/tmp", port: 0, model: "fixture", maxSteps: 1,
+      baseUrl: baseUrl + "/default", maxTokens: 200, timeoutMs: 3000, maxRetries: 0,
+      primaryRoutes: {
+        quick: { model: "fixture", modelProtocol: "chat-completions" as const, baseUrl: baseUrl + "/quick",
+          timeoutMs: 1000, fallbackProvider: { baseUrl: baseUrl + "/standby" } },
+        patient: { model: "fixture", modelProtocol: "chat-completions" as const, baseUrl: baseUrl + "/patient", timeoutMs: 3000 },
+      },
+    };
+    const routing = createNativeModelRouting(config);
+    const options = { cwd: config.cwd, env: {}, provider: "chat-completions", model: config.model };
+    const history = [{ role: "user" as const, content: "test" }];
+    const [ordinary, quick, patient] = await Promise.all([undefined, "quick", "patient"].map(primaryRoute =>
+      routing.forRun({ ...options, primaryRoute }).generate(history, [], AbortSignal.timeout(6000))));
+    assert.equal(ordinary.content, "answer");
+    assert.equal(quick.content, "answer");
+    assert.equal(patient.content, "answer");
+    await assert.rejects(routing.forRun({ ...options, primaryRoute: "quick" }).compact(history, AbortSignal.timeout(6000)),
+      /Model connection failed or timed out/);
+    assert.deepEqual(paths.sort(), [
+      "/default/chat/completions", "/patient/chat/completions",
+      "/quick/chat/completions", "/quick/chat/completions", "/standby/chat/completions",
+    ]);
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+  }
+});
 
 test("native model redirects never reach the redirect target or standby", async () => {
   await mkdir(".local/tmp", { recursive: true });
