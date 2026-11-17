@@ -5,6 +5,57 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createNativeModelRouting } from "../scripts/native-model-routing";
 
+test("an explicit same-model compactor uses service pricing instead of a delegated role override", async () => {
+  const servicePrice = { input: 1, output: 2 };
+  const rolePrice = { input: 9, output: 10 };
+  const paths: string[] = [];
+  const provider = createServer((req, res) => {
+    paths.push(req.url ?? "");
+    req.resume();
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "summary" } }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const baseUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
+  try {
+    const routing = createNativeModelRouting({
+      cwd: process.cwd(), storage: ".local/tmp", port: 0, model: "shared", compactionModel: "shared",
+      baseUrl: baseUrl + "/service", maxSteps: 1, maxTokens: 100, timeoutMs: 1000,
+      modelPrices: { shared: servicePrice },
+      delegationRoles: {
+        reviewer: { model: "shared", description: "Review", instructions: "Read", tokenPrice: rolePrice },
+        external: { model: "shared", description: "Review", instructions: "Read", tokenPrice: rolePrice,
+          provider: { modelProtocol: "chat-completions", baseUrl: baseUrl + "/external" } },
+      },
+    });
+    for (const delegationRole of ["reviewer", "external"]) {
+      const run = routing.forRun({
+        cwd: process.cwd(), env: {}, provider: "chat-completions", model: "shared",
+        delegatedFrom: "parent", delegationRole,
+      });
+      assert.deepEqual(run.tokenPrice, rolePrice);
+      assert.deepEqual(run.compactionRoute, { model: "shared", tokenPrice: servicePrice });
+      let usd: number | undefined;
+      const runtime = new NativeRuntime({
+        history: [{ role: "user", content: "old" }, { role: "assistant", content: "answer" }, { role: "user", content: "recent" }],
+        compactOnly: true, compactKeepTurns: 1, tools: [], maxSteps: 1,
+        compact: run.compact, tokenPrice: run.tokenPrice, compactionRoute: run.compactionRoute,
+        async generate() { throw Error("Unexpected model step"); },
+      });
+      await runtime.run("compact", event => {
+        if (event.type === "activity" && event.label === "Model cost (USD)") usd = JSON.parse(event.detail).usd;
+      }, AbortSignal.timeout(5000));
+      assert.equal(usd, 0.00002);
+    }
+    assert.deepEqual(paths, ["/service/chat/completions", "/service/chat/completions"]);
+  } finally {
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+  }
+});
+
 test("a growing single-turn tool group retains readable output without changing the transcript", async () => {
   const content = "output detail ".repeat(300);
   const id = "a".repeat(64);

@@ -181,7 +181,7 @@ export function createNativeModelRouting(config: NativeConfig) {
       ...await fallbackSender(...args),
       billingRoute: { route: "fallback" as const, tokenPrice: fallbackPrice, model: reportedFallbackModel, protocol: runFallback.modelProtocol },
     }) : undefined;
-    const routedModel = !primaryRoute && (route || config.compactionModel !== options.model) ? config.compactionModel : undefined;
+    const routedModel = !primaryRoute && (options.delegatedFrom || config.compactionModel !== options.model) ? config.compactionModel : undefined;
     const sendCompaction = routedModel ? sender(routedModel) : send;
     const compactionProtocol = (routedModel ? undefined : route?.modelProtocol) ?? config.modelProtocol;
     const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema, remainingTokens) =>
