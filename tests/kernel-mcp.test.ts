@@ -26,7 +26,12 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 const server = new Server({name:'fixture',version:'1.0.0'},{capabilities:{tools:{}}});
 server.setRequestHandler(ListToolsRequestSchema, async()=>({tools:[{name:'echo',description:'Echo',inputSchema:{type:'object',properties:{text:{type:'string'}},required:['text']}},{name:'hidden',inputSchema:{type:'object'}}]}));
-server.setRequestHandler(CallToolRequestSchema, async request=>({content:[{type:'text',text:request.params.arguments.text}]}));
+server.setRequestHandler(CallToolRequestSchema, async request=>{
+  const text = request.params.arguments.text;
+  if (text === 'structured only') return {content:[],structuredContent:{count:2,items:['one','two']}};
+  if (text === 'mixed') return {content:[{type:'text',text:'summary'},{type:'image',data:'YWJj',mimeType:'image/png'}],structuredContent:{count:1}};
+  return {content:[{type:'text',text}]};
+});
 await server.connect(new StdioServerTransport());
 `,
   );
@@ -55,6 +60,10 @@ await server.connect(new StdioServerTransport());
       ),
       "real MCP result",
     );
+    assert.deepEqual(JSON.parse(await tools[0].execute({ text: "structured only" }, AbortSignal.timeout(2000))),
+      { structuredContent: { count: 2, items: ["one", "two"] } });
+    assert.deepEqual(JSON.parse(await tools[0].execute({ text: "mixed" }, AbortSignal.timeout(2000))),
+      { structuredContent: { count: 1 }, text: "summary\n[MCP image content omitted: this tool surface is text-only]" });
     const config = resolve(directory, "harness.yml");
     await writeFile(config, JSON.stringify({ mcpServers: servers }));
     const cli = async (...args: string[]) => JSON.parse((await promisify(execFile)(

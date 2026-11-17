@@ -163,6 +163,8 @@ HARNESS_MAX_CONTEXT_CHARS 限制估算字符预算（不是精确 token 计数�
 
 mcpServers 支持 stdio、Streamable HTTP 和旧版 SSE。stdio 配置绝对 command、args 和可选 envVars。远程配置使用 `transport: http|sse`、`url` 和可选 `bearerEnv`。远程连接要求 HTTPS，回环地址允许 HTTP。请求拒绝重定向。凭据从指定环境变量读取。工具发现和调用复用 SDK，映射后的工具均要求单次批准，输入由内核校验。服务器可配置 `resources: true` 和 `prompts: true`，启用相应内容的分页列出和读取。启用资源后，`mcp_<name>_list_resource_templates` 可分页列出 URI 模板，填入模板参数后，将具体 URI 交给同一服务器的 `mcp_<name>_read_resource`。返回的文本作为工具数据，二进制块仅标记省略。OAuth 未接入。
 
+工具成功返回 `structuredContent` 时，内核收到 JSON 对象，保留该字段，并在有文本或二进制省略标记时附加 `text`。仅有文本的返回沿用原格式。两种结果均作为工具数据处理，沿用工具输出的截断和保留规则。
+
 ask_user 是内核内置工具：生成真实 input request，等待用户逐字段回答，回答交回模型作为工具结果。缺失回答与迟到响应不能伪造为用户确认。
 
 同一存储目录由 proper-lockfile 单实例持有。项目文件写操作通过进程内路径锁串行检查 expected 版本；不把这一机制表述为针对外部进程的文件系统事务。内核存储、锁和本机配置被文件工具隔离。MCP 始终在终端容器之外，未配置 Docker 时 terminal 也以宿主权限执行。

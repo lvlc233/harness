@@ -247,7 +247,8 @@ export class McpConnections {
                     )
                     .join("\n");
                   if (result.isError) throw new Error(text || "MCP tool failed");
-                  return text;
+                  if (result.structuredContent === undefined) return text;
+                  return JSON.stringify({ structuredContent: result.structuredContent, ...(text && { text }) });
                 },
               });
             }
