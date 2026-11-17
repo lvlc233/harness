@@ -304,8 +304,9 @@ export class NativeRuntime {
     const stampSystem = (text: string) => this.options.mode === undefined ? text : text +
       `\n\nCurrent host mode: ${this.options.mode}. This current setting supersedes historical host-mode messages. ` +
       (this.options.mode === "plan" ? "Only read-only exploration and planning tools are permitted." : "Execution tools remain subject to current permissions and explicit approvals.");
-    const messages: KernelMessage[] = this.options.history?.length
-      ? recoverTranscript(this.options.history)
+    const recovered = this.options.history?.length ? recoverTranscript(this.options.history) : undefined;
+    const messages: KernelMessage[] = recovered
+      ? recovered.messages
       : [
           {
             role: "system",
@@ -324,6 +325,15 @@ export class NativeRuntime {
       const index = messages.findIndex(message => message.role === "system");
       if (index >= 0) messages[index] = { ...messages[index], content: stampSystem(messages[index].content ?? "") };
       else messages.unshift({ role: "system", content: stampSystem("") });
+    }
+    // Persisted counts refer to the source positions. Rebase them after repair
+    // so later checkpoints use the same boundary in their own transcript.
+    const positions = new Map(messages.map((message, index) => [message, index]));
+    for (const [summary, boundary] of recovered?.compactionBoundaries ?? []) {
+      const summaryIndex = positions.get(summary);
+      if (summaryIndex === undefined) continue;
+      const tail = boundary === undefined ? undefined : positions.get(boundary);
+      summary.compactedContext = { keepMessages: tail !== undefined && tail > 0 ? summaryIndex - tail : summaryIndex + 1 };
     }
     if (!this.options.compactOnly) messages.push({ role: "user", content: prompt });
     if (!this.options.compactOnly && this.options.textOnly) {
@@ -851,8 +861,10 @@ export class NativeRuntime {
 }
 
 /** Repair protocol gaps, never re-run an operation whose outcome may already exist. */
-function recoverTranscript(history: KernelMessage[]): KernelMessage[] {
+function recoverTranscript(history: KernelMessage[]) {
   const messages: KernelMessage[] = [];
+  const source = structuredClone(history);
+  const compactionBoundaries = new Map<KernelMessage, KernelMessage | undefined>();
   const pending = new Set<string>();
   const flush = () => {
     for (const id of pending)
@@ -864,7 +876,7 @@ function recoverTranscript(history: KernelMessage[]): KernelMessage[] {
       });
     pending.clear();
   };
-  for (const message of structuredClone(history)) {
+  for (const [index, message] of source.entries()) {
     if (message.role === "tool") {
       // Unmatched results remain in the source transcript for audit.
       if (!message.tool_call_id || !pending.delete(message.tool_call_id)) continue;
@@ -872,9 +884,15 @@ function recoverTranscript(history: KernelMessage[]): KernelMessage[] {
       flush();
     }
     messages.push(message);
+    if (message.compactedContext) {
+      const tail = index - message.compactedContext.keepMessages;
+      const boundary = source[tail];
+      compactionBoundaries.set(message, tail > 0 && boundary?.role === "user" && boundary.origin !== "host"
+        ? boundary : undefined);
+    }
     if (message.role === "assistant")
       for (const call of message.tool_calls ?? []) pending.add(call.id);
   }
   flush();
-  return messages;
+  return { messages, compactionBoundaries };
 }
