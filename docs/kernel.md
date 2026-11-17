@@ -106,6 +106,8 @@ primaryRoutes:
 
 可用 `delegationRoles` 命名只读子 Agent，例如 `delegationRoles: { reviewer: { description: '审查改动', instructions: '优先检查回归', model: fast } }`。模型接受已配置的别名。角色可添加 `provider: { modelProtocol: anthropic-messages, baseUrl: https://api.anthropic.com/v1, apiKeyEnv: ANTHROPIC_API_KEY }`，凭据从指定环境变量独立读取。未指定时沿用服务的委派路由，若也未配置委派路由，则使用主供应商。显式角色路由的供应商限额按角色和模型分别报告。父运行从工具参数中的候选角色选择，角色指令进入子运行的系统上下文，子运行记录以 `delegationRole` 保存角色名。省略角色则沿用默认委派行为。角色可配置 `tokenPrice: { input: 1, output: 2 }`，格式和单位与 `modelPrices` 相同，未设置时按实际模型 ID 查找。启用费用上限时，只向父运行提供有价格的角色。如果默认委派未配置价格，则必须明确选择一个有价格的角色。
 
+角色可通过 `allowTools: [list, search]` 限定可调用的工具。可选工具为 `read`、`list`、`search`、`glob`、`stat` 和 `read_output`。省略时提供全部六项，空列表表示不给该角色提供项目工具。
+
 在 YAML 的 `textOnlyModels` 中列出不支持工具调用的实际模型 ID。切换到这些模型时，Harness 在活动记录中显示文本模式，省略工具声明，并把历史工具消息转为供模型阅读的文本。原 transcript 保留工具调用与结果，之后切回支持工具的模型仍可读取原始记录。
 
 本机模型服务启动后，可在 YAML 用 `localModelBackend: ollama` 或 `localModelBackend: llama.cpp` 选择 Chat Completions 预设，并用 `model` 指定服务上的模型 ID。默认地址分别为 `http://127.0.0.1:11434/v1` 和 `http://127.0.0.1:8080/v1`，可通过 `baseUrl` 覆盖。预设的请求超时为 10 分钟，可用 `HARNESS_MODEL_TIMEOUT_MS` 覆盖；`HARNESS_LOCAL_MODEL_BACKEND` 可覆盖 YAML 预设。

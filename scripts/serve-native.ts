@@ -39,7 +39,7 @@ export type NativeConfig = ProviderConfig & {
   fallbackProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & { cooldownMs?: number; tokenPrice?: TokenPrice };
   nativeOutputSchema?: boolean;
   delegationModel?: string;
-  delegationRoles?: Record<string, DelegationRoles[string] & { provider?: NativeConfig["delegationProvider"]; tokenPrice?: TokenPrice }>;
+  delegationRoles?: Record<string, DelegationRoles[string] & { provider?: NativeConfig["delegationProvider"]; tokenPrice?: TokenPrice; allowTools?: string[] }>;
   primaryRoutes?: Record<string, PrimaryProviderRoute>;
   delegationProvider?: Pick<ProviderConfig, "baseUrl" | "apiKey"> & {
     modelProtocol: ModelProtocol;
@@ -370,21 +370,30 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
   };
 }
 const providers = { "chat-completions": compatibleProvider, "anthropic-messages": anthropicProvider, responses: responsesProvider };
+const delegatedTools = ["read", "list", "search", "glob", "stat", "read_output"];
+
+function validateDelegatedTools(value: unknown): asserts value is string[] | undefined {
+  if (value !== undefined && (!Array.isArray(value) || value.length > delegatedTools.length ||
+      new Set(value).size !== value.length || value.some(tool => !delegatedTools.includes(tool))))
+    throw new Error("Delegation role allowTools must list distinct read-only tools");
+}
+
 function parseDelegationRoles(value: unknown, resolveModel: (model: string) => string | undefined): NativeConfig["delegationRoles"] {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 16)
     throw new Error("delegationRoles must map up to 16 names to read-only agent roles");
   return Object.fromEntries(Object.entries(value).map(([name, role]) => {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !role || typeof role !== "object" || Array.isArray(role) ||
-        Object.keys(role).some(key => !["description", "instructions", "model", "provider", "tokenPrice"].includes(key)))
+        Object.keys(role).some(key => !["description", "instructions", "model", "provider", "tokenPrice", "allowTools"].includes(key)))
       throw new Error("Invalid delegation role");
-    const { description, instructions, model, tokenPrice } = role;
+    const { description, instructions, model, tokenPrice, allowTools } = role;
     if (typeof description !== "string" || !description.trim() || description.length > 250 ||
         typeof instructions !== "string" || !instructions.trim() || instructions.length > 8000 ||
         typeof model !== "string" || !model || model.length > 256 || /[\s\x00-\x1f\x7f]/.test(model))
       throw new Error("Delegation roles require a description, instructions, and model");
     if (tokenPrice !== undefined && !validTokenPrice(tokenPrice)) throw new Error("Invalid delegation role tokenPrice");
-    return [name, { description, instructions, model: resolveModel(model)!, tokenPrice,
+    validateDelegatedTools(allowTools);
+    return [name, { description, instructions, model: resolveModel(model)!, tokenPrice, allowTools,
       provider: parseDelegationProvider(role.provider, model, "delegationRoles provider") }];
   }));
 }
@@ -509,6 +518,7 @@ export async function createNativeServer(config: NativeConfig) {
   const pricedRoles = roles.filter(([, role]) => rolePrice(role) !== undefined);
   for (const [, role] of roles) {
     if (role.tokenPrice !== undefined && !validTokenPrice(role.tokenPrice)) throw new Error("Invalid delegation role tokenPrice");
+    validateDelegatedTools(role.allowTools);
     const route = role.provider;
     if (!route) continue;
     if (!isModelProtocol(route.modelProtocol)) throw new Error("Unsupported delegation role provider protocol");
@@ -775,7 +785,7 @@ export async function createNativeServer(config: NativeConfig) {
                   ...catalog.tools(),
                   ...resourceTools(config.resourceRoots ?? []),
                   ...mcp.tools(),
-                ].filter(tool => !options.delegatedFrom || ["read", "list", "search", "glob", "stat", "read_output"].includes(tool.name)),
+                ].filter(tool => !options.delegatedFrom || (roleConfig?.allowTools ?? delegatedTools).includes(tool.name)),
               });
               const running = runtime.run(prompt, emit, combined);
               for (const instruction of queuedSteering.splice(0))
