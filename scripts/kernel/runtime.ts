@@ -78,7 +78,8 @@ export type KernelOptions = {
   outputSchema?: Record<string, unknown>;
   toolPolicy?: Record<string, "ask" | "deny">;
   toolTimeoutMs?: number;
-  compact?: (messages: KernelMessage[], signal: AbortSignal, onRetry?: (retry: ModelRetry) => void, remainingTokens?: number) =>
+  compact?: (messages: KernelMessage[], signal: AbortSignal, onRetry?: (retry: ModelRetry) => void, remainingTokens?: number,
+    accountBatch?: (batch: { usage?: KernelMessage["usage"]; estimatedUsage?: TokenEstimate }) => number | undefined) =>
     Promise<string | { summary: string; usage?: KernelMessage["usage"]; estimatedUsage?: TokenEstimate }>;
   generate(
     messages: KernelMessage[],
@@ -568,26 +569,34 @@ export class NativeRuntime {
             status: "running",
             spanId: compactionSpan,
           });
+          const account = ({ usage, estimatedUsage }: { usage?: KernelMessage["usage"]; estimatedUsage?: TokenEstimate }) => {
+            if (usage) {
+              usedTokens += usage.totalTokens;
+              emit({ type: "activity", label: "Compaction token usage", detail: JSON.stringify({ ...usage, model: route?.model }), status: "done", parentSpanId: compactionSpan });
+            } else if (estimatedUsage) {
+              emit({ type: "activity", label: "Estimated compaction token usage", detail: JSON.stringify({ ...estimatedUsage, model: route?.model }), status: "done", parentSpanId: compactionSpan });
+            }
+            recordCost(usage, compactionSpan, route);
+            if (this.options.maxTotalTokens !== undefined) {
+              if (!usage) throw new PublicRuntimeError("Run token budget cannot be enforced: compaction did not report usage");
+              if (usedTokens >= this.options.maxTotalTokens)
+                throw new PublicRuntimeError("Run token budget reached during compaction");
+            }
+            return remainingTokens();
+          };
+          let accountedInBatches = false;
           const compacted = await this.options.compact(
             structuredClone(historical),
             signal,
             retry => emit(retryActivity("Compaction retry", compactionSpan, retry)),
             remainingTokens(),
+            batch => {
+              accountedInBatches = true;
+              return account(batch);
+            },
           );
+          if (!accountedInBatches) account(typeof compacted === "string" ? {} : compacted);
           const summary = typeof compacted === "string" ? compacted : compacted.summary;
-          const usage = typeof compacted === "string" ? undefined : compacted.usage;
-          if (usage) {
-            usedTokens += usage.totalTokens;
-            emit({ type: "activity", label: "Compaction token usage", detail: JSON.stringify({ ...usage, model: route?.model }), status: "done" });
-          } else if (typeof compacted !== "string" && compacted.estimatedUsage) {
-            emit({ type: "activity", label: "Estimated compaction token usage", detail: JSON.stringify({ ...compacted.estimatedUsage, model: route?.model }), status: "done" });
-          }
-          recordCost(usage, compactionSpan, route);
-          if (this.options.maxTotalTokens !== undefined) {
-            if (!usage) throw new PublicRuntimeError("Run token budget cannot be enforced: compaction did not report usage");
-            if (usedTokens >= this.options.maxTotalTokens)
-              throw new PublicRuntimeError("Run token budget reached during compaction");
-          }
           signal.throwIfAborted();
           if (!summary.trim() || summary.length > 127900)
             throw new PublicRuntimeError("Compaction summary is empty or too large");

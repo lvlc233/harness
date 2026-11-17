@@ -5,13 +5,15 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createNativeModelRouting } from "../scripts/native-model-routing";
 
-test("oversized native compaction input fails before reaching its model provider", async () => {
-  let requests = 0;
-  const provider = createServer((req, res) => {
-    requests++;
-    req.resume();
+test("native compaction bounds each request and carries the summary forward in order", async () => {
+  const requests: KernelMessage[][] = [];
+  const provider = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body).messages);
     res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "summary" } }] }));
+    res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "summary " + requests.length } }],
+      usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }));
   });
   provider.listen(0, "127.0.0.1");
   await once(provider, "listening");
@@ -28,10 +30,27 @@ test("oversized native compaction input fails before reaching its model provider
     const history: KernelMessage[] = [{ role: "user", content: '"'.repeat(300) }];
     assert(JSON.stringify(history).length < config.maxContextChars);
     await assert.rejects(compact(history, AbortSignal.timeout(5000)), /Compaction input exceeds the configured context budget/);
-    assert.equal(requests, 0);
+    assert.equal(requests.length, 0);
     const result = await compact([{ role: "user", content: "small history" }], AbortSignal.timeout(5000));
-    assert.equal(typeof result === "string" ? result : result.summary, "summary");
-    assert.equal(requests, 1);
+    assert.equal(typeof result === "string" ? result : result.summary, "summary 1");
+    const batchHistory: KernelMessage[] = Array.from({ length: 5 }, (_, index) => ({
+      role: "user", content: index + ": " + "x".repeat(290),
+    }));
+    const accounted: number[] = [];
+    const batched = await compact(batchHistory, AbortSignal.timeout(5000), undefined, 200, ({ usage }) => {
+      accounted.push(usage?.totalTokens ?? 0);
+      return 200 - 12 * accounted.length;
+    });
+    assert.equal(batched, "summary " + requests.length);
+    const batches = requests.slice(1);
+    assert(batches.length > 1);
+    assert.deepEqual(accounted, Array.from({ length: batches.length }, () => 12));
+    assert(batches.every(messages => JSON.stringify(messages).length <= config.maxContextChars));
+    const sources = batches.map(messages => JSON.parse(messages[1].content ?? "[]") as KernelMessage[]);
+    assert.deepEqual(sources.flat().filter(entry => entry.origin !== "host"), batchHistory);
+    for (const [index, source] of sources.slice(1).entries()) {
+      assert.equal(source[0].content, "Prior factual summary of historical data:\nsummary " + (index + 2));
+    }
   } finally {
     provider.closeAllConnections();
     await new Promise<void>(resolve => provider.close(() => resolve()));
