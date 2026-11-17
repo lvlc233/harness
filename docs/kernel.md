@@ -64,7 +64,7 @@ resume 创建新运行，保留 resumedFrom 与原 transcript；新增用户指�
 
 YAML 可配置 model、baseUrl 和 profiles 映射。HARNESS_PROFILE 选择命名配置，按顶层字段覆盖基础配置；数组与 toolPolicy 整体替换，不隐式深合并。HARNESS_MODEL/HARNESS_BASE_URL 优先于 profile。诊断显示所选名称；未知 profile 或不存在的显式配置失败。profile 不承载密钥，也尚未包括沙箱、审批档位和全部运行限制；更换 profile 需重启服务。
 
-基础配置与 profile 均支持 maxSteps、maxTokens、maxTotalTokens、maxConcurrentRuns、maxQueuedRuns、toolTimeoutMs；使用对应环境变量时覆盖配置值。YAML 中这些字段必须是范围内整数，不接受字符串或零值绕过校验。
+基础配置与 profile 均支持 maxSteps、maxTokens、maxTotalTokens、maxConcurrentRuns、maxQueuedRuns、toolTimeoutMs；使用对应环境变量时覆盖配置值。YAML 中这些字段必须是范围内整数，不接受字符串或零值绕过校验。 启用 token 预算时，生成与压缩请求的输出上限取配置上限和剩余 token 预算中的较小值。低于 Responses 协议要求的 16 个输出 token 时，Harness 在发请求前报错。输入 token 仍可能使该请求超出预算，Harness 收到服务实际用量后会再次检查。
 
 默认模型服务沿用项目已有 OpenCode Go，使用 OPENCODE_API_KEY / OPENCODE_GO_API_KEY 或该服务现有本机凭据。自定义 HARNESS_BASE_URL 时不会自动向其他地址发送 OpenCode 凭据；可显式配置 HARNESS_API_KEY。密钥不进入 UI 或运行文件。
 

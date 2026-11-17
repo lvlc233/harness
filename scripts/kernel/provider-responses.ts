@@ -1,12 +1,12 @@
 import type { KernelOptions } from "./runtime";
-import { modelEndpoint, openCodeSessionHeader, sendModelRequest, type ProviderConfig } from "./provider";
+import { modelEndpoint, openCodeSessionHeader, requestOutputTokens, sendModelRequest, type ProviderConfig } from "./provider";
 import { readResponsesStream, responsesInput } from "./responses-codec";
 import { PublicRuntimeError } from "../runtime-contract";
 
 export function responsesProvider(config: ProviderConfig): KernelOptions["generate"] {
   const url = modelEndpoint(config, "/responses");
   const routing = openCodeSessionHeader(url, config.sessionId);
-  return async (messages, tools, signal, onText, onRetry, outputSchema) => {
+  return async (messages, tools, signal, onText, onRetry, outputSchema, remainingTokens) => {
     const response = await sendModelRequest(url, {
       method: "POST",
       redirect: "error",
@@ -17,7 +17,7 @@ export function responsesProvider(config: ProviderConfig): KernelOptions["genera
       },
       body: JSON.stringify({
         model: config.model,
-        max_output_tokens: config.maxTokens,
+        max_output_tokens: requestOutputTokens(config.maxTokens, remainingTokens, 16),
         stream: true,
         store: false,
         ...(config.reasoningEffort ? { reasoning: { effort: config.reasoningEffort } } : {}),

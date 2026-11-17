@@ -1,5 +1,5 @@
 import type { KernelOptions, KernelMessage, ToolCall } from "./runtime";
-import { modelEndpoint, openCodeSessionHeader, sendModelRequest, type ProviderConfig } from "./provider";
+import { modelEndpoint, openCodeSessionHeader, requestOutputTokens, sendModelRequest, type ProviderConfig } from "./provider";
 import { readModelEvents } from "./model-sse";
 import { PublicRuntimeError } from "../runtime-contract";
 import { isTokenCount } from "../../src/domain/run-usage";
@@ -55,7 +55,7 @@ export function anthropicProvider(config: ProviderConfig): KernelOptions["genera
     if (go) auth.authorization = `Bearer ${config.apiKey}`;
     else auth["x-api-key"] = config.apiKey;
   }
-  return async (messages, tools, signal, onText, onRetry) => {
+  return async (messages, tools, signal, onText, onRetry, _outputSchema, remainingTokens) => {
     const response = await sendModelRequest(url, {
       method: "POST",
       redirect: "error",
@@ -67,7 +67,7 @@ export function anthropicProvider(config: ProviderConfig): KernelOptions["genera
       },
       body: JSON.stringify({
         model: config.model,
-        max_tokens: config.maxTokens,
+        max_tokens: requestOutputTokens(config.maxTokens, remainingTokens),
         stream: true,
         ...encodeHistory(messages),
         ...(tools.length ? { tools: tools.map(({ name, description, parameters }) =>

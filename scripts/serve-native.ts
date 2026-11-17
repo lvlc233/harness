@@ -653,7 +653,7 @@ export async function createNativeServer(config: NativeConfig) {
         }) : undefined;
         const routedModel = !primaryRoute && (route || config.compactionModel !== options.model) ? config.compactionModel : undefined;
         const sendCompaction = routedModel ? sender(routedModel) : send;
-        const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema) =>
+        const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema, remainingTokens) =>
           modelQueue.run(signal, async () => {
             const schema = !route && config.nativeOutputSchema ? outputSchema : undefined;
             const cooldown = sendFallback && primaryCooldowns.get(cooldownKey);
@@ -661,12 +661,12 @@ export async function createNativeServer(config: NativeConfig) {
               if (cooldown.until > performance.now()) {
                 signal.throwIfAborted();
                 onRetry?.({ attempt: 1, waitMs: 0, reason: cooldown.status, fallback: "cooldown" });
-                return sendFallback(messages, tools, signal, onText, onRetry, schema);
+                return sendFallback(messages, tools, signal, onText, onRetry, schema, remainingTokens);
               }
               primaryCooldowns.delete(cooldownKey);
             }
             try {
-              return await send(messages, tools, signal, onText, onRetry, schema);
+              return await send(messages, tools, signal, onText, onRetry, schema, remainingTokens);
             } catch (error) {
               if (!sendFallback || !(error instanceof TransientModelHttpError)) throw error;
               signal.throwIfAborted();
@@ -676,7 +676,7 @@ export async function createNativeServer(config: NativeConfig) {
                 if (primaryCooldowns.size > 100) primaryCooldowns.delete(primaryCooldowns.keys().next().value!);
               }
               onRetry?.({ attempt: (config.maxRetries ?? 2) + 2, waitMs: 0, reason: error.status, fallback: true });
-              return sendFallback(messages, tools, signal, onText, onRetry, schema);
+              return sendFallback(messages, tools, signal, onText, onRetry, schema, remainingTokens);
             }
           });
         let runtime: NativeRuntime | undefined;
@@ -755,7 +755,7 @@ export async function createNativeServer(config: NativeConfig) {
                 outputSchema: options.delegatedFrom ? undefined : options.outputSchema ?? config.outputSchema,
                 toolPolicy: config.toolPolicy,
                 toolTimeoutMs: config.toolTimeoutMs,
-                compact: async (messages, compactSignal, onRetry) => {
+                compact: async (messages, compactSignal, onRetry, remainingTokens) => {
                   const input: KernelMessage[] = [
                     {
                       role: "system",
@@ -770,6 +770,8 @@ export async function createNativeServer(config: NativeConfig) {
                     compactSignal,
                     undefined,
                     onRetry,
+                    undefined,
+                    remainingTokens,
                   ));
                   if (result.tool_calls?.length || !result.content?.trim())
                     throw new Error(

@@ -30,6 +30,14 @@ function reportedUsage(value: any): KernelMessage["usage"] {
     ...(isTokenCount(cached) && cached <= counts[0] ? { cacheReadTokens: cached } : {}),
     ...(isTokenCount(reasoning) && reasoning <= counts[1] ? { reasoningTokens: reasoning } : {}) };
 }
+export function requestOutputTokens(configured: number, remaining: number | undefined, minimum = 1) {
+  if (remaining === undefined) return configured;
+  const ceiling = Math.min(configured, remaining);
+  if (ceiling < minimum)
+    throw new PublicRuntimeError(`Run token budget cannot allow the protocol minimum of ${minimum} output tokens`);
+  return ceiling;
+}
+
 export function modelEndpoint(config: ProviderConfig, endpoint: string) {
   const retries = config.maxRetries ?? 2;
   if (!Number.isSafeInteger(retries) || retries < 0 || retries > 5)
@@ -169,6 +177,7 @@ export function compatibleProvider(config: ProviderConfig) {
     onText?: (text: string) => void,
     onRetry?: (retry: ModelRetry) => void,
     outputSchema?: Record<string, unknown>,
+    remainingTokens?: number,
   ): Promise<KernelMessage> => {
     const request: RequestInit = {
       method: "POST",
@@ -189,7 +198,7 @@ export function compatibleProvider(config: ProviderConfig) {
             ...(tool_call_id ? { tool_call_id } : {}),
           }),
         ),
-        max_tokens: config.maxTokens,
+        max_tokens: requestOutputTokens(config.maxTokens, remainingTokens),
         stream: true,
         stream_options: { include_usage: true },
         ...(config.reasoningEffort ? { reasoning_effort: config.reasoningEffort } : {}),

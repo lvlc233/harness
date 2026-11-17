@@ -46,6 +46,8 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
   const cwd = await mkdtemp(resolve(tmp, "provider-fallback-"));
   const endpointPath = modelProtocol === "chat-completions" ? "/chat/completions" :
     modelProtocol === "anthropic-messages" ? "/messages" : "/responses";
+  let expectedOutputLimit = 200;
+  const outputLimitMismatches: { expected: number; actual: unknown }[] = [];
   const traffic: { path?: string; key?: string; model: string; version?: string }[] = [];
   const structuredEfforts: unknown[] = [];
   let namedUnavailable = false;
@@ -53,6 +55,9 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     let body = "";
     for await (const chunk of req) body += chunk;
     const input = JSON.parse(body);
+    const outputLimit = input.max_tokens ?? input.max_output_tokens;
+    if (outputLimit !== expectedOutputLimit)
+      outputLimitMismatches.push({ expected: expectedOutputLimit, actual: outputLimit });
     traffic.push({ path: req.url, model: input.model,
       key: (modelProtocol === "anthropic-messages" || req.url?.endsWith("/messages")) && !req.headers.authorization
         ? req.headers["x-api-key"] as string | undefined : req.headers.authorization,
@@ -112,7 +117,7 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
         structured: { model: "named-model", modelProtocol: "chat-completions", baseUrl: endpoint + "/structured",
           tokenPrice: { input: 1, output: 1 } } },
       modelPrices: { "fixture-model": { input: 1, output: 1 } }, maxCostUsd: 0.0001,
-      maxSteps: 2, maxTokens: 512, timeoutMs: 2000, maxRetries: 1, compactKeepTurns: 1,
+      maxSteps: 2, maxTokens: 512, maxTotalTokens: 200, timeoutMs: 2000, maxRetries: 1, compactKeepTurns: 1,
     };
     service = await createNativeServer(config);
     service.server.listen(0, "127.0.0.1");
@@ -216,13 +221,14 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
       });
       const createdGoal = await post("goals", {
-        primaryRoute: "reviewer", workspaceId: "w", objective: "review project", maxCostUsd: 0.0001,
+        primaryRoute: "reviewer", workspaceId: "w", objective: "review project", maxCostUsd: 0.0001, maxTokens: 40,
       });
       assert.equal(createdGoal.status, 201);
       const savedGoal = await createdGoal.json();
       namedGoalId = savedGoal.id;
       assert.deepEqual(savedGoal.primaryRoute, { name: "reviewer", model: "named-model", provider: "anthropic-messages" });
       for (const round of [1, 2]) {
+        expectedOutputLimit = round === 1 ? 40 : 25;
         const launched = await post(`goals/${savedGoal.id}/next`, { revision: 1, round, instruction: "inspect" });
         assert.equal(launched.status, 201);
         const { id } = await launched.json();
@@ -231,6 +237,7 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
         assert.equal(service.runs.get(id).primaryRoute, "reviewer");
         assert.deepEqual(traffic.splice(0).map(entry => [entry.path, entry.model]), [["/named/messages", "named-model"]]);
       }
+      expectedOutputLimit = 200;
       namedUnavailable = true;
       const namedFallback = await run("named failure", "reviewer");
       assert.equal(namedFallback.status, "completed");
@@ -283,6 +290,22 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     assert.equal(returned.transcript?.at(-1)?.content, "primary recovered");
     assert.deepEqual(prices(returned), [{ usd: 0.000015 }]);
     assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/primary" + endpointPath]);
+    if (modelProtocol === "responses") {
+      const goalResponse = await fetch(base + "goals", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId: "w", objective: "minimum output cap", maxTokens: 15 }) });
+      assert.equal(goalResponse.status, 201);
+      const goal = await goalResponse.json();
+      const launched = await fetch(base + `goals/${goal.id}/next`, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ revision: 1, round: 1, instruction: "do not exceed budget" }) });
+      assert.equal(launched.status, 201);
+      const { id } = await launched.json();
+      await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
+      const blocked = service.runs.get(id);
+      assert.equal(blocked.status, "failed");
+      assert(blocked.events.some(({ event }) => event.type === "error" && /minimum of 16 output tokens/.test(event.message)));
+      assert.equal(traffic.length, 0);
+    }
+    assert.deepEqual(outputLimitMismatches, []);
     if (namedRunId) {
       await service.close();
       service = await createNativeServer({

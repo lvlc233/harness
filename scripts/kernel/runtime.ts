@@ -77,7 +77,7 @@ export type KernelOptions = {
   outputSchema?: Record<string, unknown>;
   toolPolicy?: Record<string, "ask" | "deny">;
   toolTimeoutMs?: number;
-  compact?: (messages: KernelMessage[], signal: AbortSignal, onRetry?: (retry: ModelRetry) => void) =>
+  compact?: (messages: KernelMessage[], signal: AbortSignal, onRetry?: (retry: ModelRetry) => void, remainingTokens?: number) =>
     Promise<string | { summary: string; usage?: KernelMessage["usage"]; estimatedUsage?: TokenEstimate }>;
   generate(
     messages: KernelMessage[],
@@ -86,6 +86,7 @@ export type KernelOptions = {
     onText?: (text: string) => void,
     onRetry?: (retry: ModelRetry) => void,
     outputSchema?: Record<string, unknown>,
+    remainingTokens?: number,
   ): Promise<KernelMessage & { billingRoute?: FallbackBillingRoute }>;
 };
 type FallbackBillingRoute = { route: "fallback"; tokenPrice?: TokenPrice };
@@ -359,6 +360,8 @@ export class NativeRuntime {
       }
     }
     let usedTokens = 0;
+    const remainingTokens = () => this.options.maxTotalTokens === undefined
+      ? undefined : this.options.maxTotalTokens - usedTokens;
     let spentUsd = 0;
     let delegationBudgetStop: string | undefined;
     const failedActions = new Set<string>();
@@ -528,6 +531,7 @@ export class NativeRuntime {
             structuredClone(historical),
             signal,
             retry => emit(retryActivity("Compaction retry", compactionSpan, retry)),
+            remainingTokens(),
           );
           const summary = typeof compacted === "string" ? compacted : compacted.summary;
           const usage = typeof compacted === "string" ? undefined : compacted.usage;
@@ -608,6 +612,7 @@ export class NativeRuntime {
           },
           retry => emit(retryActivity("Model retry", modelSpan, retry)),
           this.options.outputSchema,
+          remainingTokens(),
         );
         } catch (error) {
           emit({ type: "activity", label: modelLabel, detail: "Model request did not complete", status: "error", spanId: modelSpan,
