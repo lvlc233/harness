@@ -47,6 +47,7 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
   const endpointPath = modelProtocol === "chat-completions" ? "/chat/completions" :
     modelProtocol === "anthropic-messages" ? "/messages" : "/responses";
   const traffic: { path?: string; key?: string; model: string; version?: string }[] = [];
+  const structuredEfforts: unknown[] = [];
   let namedUnavailable = false;
   const provider = createServer(async (req, res) => {
     let body = "";
@@ -62,7 +63,14 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     const content = fallbackRequest ? "fallback answer" : primaryRecovered ? "primary recovered" : undefined;
     const inputTokens = userText === "over budget" ? 100 : 10;
     const outputTokens = userText === "over budget" ? 50 : 5;
-    if (namedUnavailable && ["/named/messages", "/without-backup/messages"].includes(req.url ?? "")) {
+    if (req.url === "/structured/chat/completions") {
+      structuredEfforts.push(input.reasoning_effort);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: {
+        role: "assistant", content: input.messages.some((message: { role: string; content: unknown }) =>
+          message.role === "user" && message.content === "valid structured result") ? '{"ok":true}' : '{"ok":"invalid"}',
+      } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
+    } else if (namedUnavailable && ["/named/messages", "/without-backup/messages"].includes(req.url ?? "")) {
       res.writeHead(503, { "retry-after": "0" });
       res.end();
     } else if (["/named/messages", "/named-backup/messages", "/peer/messages"].includes(req.url ?? "")) {
@@ -100,7 +108,9 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
           fallbackProvider: { baseUrl: endpoint + "/peer-backup" } },
         "without-backup": { model: "named-model", modelProtocol: "anthropic-messages", baseUrl: endpoint + "/without-backup",
           tokenPrice: { input: 1, output: 1 } },
-        unpriced: { model: "unpriced-model", modelProtocol, baseUrl: endpoint + "/unpriced" } },
+        unpriced: { model: "unpriced-model", modelProtocol, baseUrl: endpoint + "/unpriced" },
+        structured: { model: "named-model", modelProtocol: "chat-completions", baseUrl: endpoint + "/structured",
+          tokenPrice: { input: 1, output: 1 } } },
       modelPrices: { "fixture-model": { input: 1, output: 1 } }, maxCostUsd: 0.0001,
       maxSteps: 2, maxTokens: 512, timeoutMs: 2000, maxRetries: 1, compactKeepTurns: 1,
     };
@@ -131,9 +141,9 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
       assert(!stdout.includes("fixture-named"));
       assert.deepEqual(traffic, []);
     }
-    async function run(prompt: string, primaryRoute?: string) {
+    async function run(prompt: string, primaryRoute?: string, settings?: Record<string, unknown>) {
       const response = await fetch(base + "runs", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ workspaceId: "w", boxId: prompt, prompt, permission: "ask", primaryRoute }) });
+        body: JSON.stringify({ workspaceId: "w", boxId: prompt, prompt, permission: "ask", primaryRoute, ...settings }) });
       assert.equal(response.status, 201);
       const { id } = await response.json();
       await (await fetch(base + "runs/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
@@ -145,6 +155,20 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     }
     let namedRunId: string | undefined;
     let namedGoalId: string | undefined;
+    if (modelProtocol === "anthropic-messages") {
+      const unsupported = await fetch(base + "runs", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId: "w", boxId: "unsupported", prompt: "unsupported", permission: "ask",
+          primaryRoute: "reviewer", reasoningEffort: "high" }) });
+      assert.equal(unsupported.status, 400);
+      assert.match(await unsupported.text(), /does not support per-run reasoning effort/);
+      assert.equal(traffic.length, 0);
+      const outputSchema = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] };
+      const settings = { outputSchema, reasoningEffort: "high" };
+      assert.equal((await run("valid structured result", "structured", settings)).status, "completed");
+      assert.equal((await run("invalid structured result", "structured", settings)).status, "failed");
+      assert.deepEqual(structuredEfforts, ["high", "high"]);
+      assert.deepEqual(traffic.splice(0).map(entry => entry.path), ["/structured/chat/completions", "/structured/chat/completions"]);
+    }
     if (modelProtocol === "chat-completions") {
       const named = await run("named run", "reviewer");
       namedRunId = named.id;

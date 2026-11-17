@@ -270,8 +270,8 @@ export class HarnessRuns {
     const route = typeof routeName === "string" && routes && Object.hasOwn(routes, routeName) ? routes[routeName] : undefined;
     if (routeName !== undefined) {
       if (!route) throw new Error("Unknown primary provider route");
-      if (input.model !== undefined || input.delegatedFrom || input.outputSchema !== undefined || input.reasoningEffort !== undefined)
-        throw new Error("Named primary routes use their configured model and do not accept per-run schema or reasoning options");
+      if (input.model !== undefined || input.delegatedFrom)
+        throw new Error("Named primary routes use their configured model and cannot be used for delegated runs");
       if (!route.priced) throw new Error("Cost budget requires a price for the primary route");
     }
     let selectedModel: string | undefined;
@@ -290,7 +290,8 @@ export class HarnessRuns {
     }
     if (input.reasoningEffort !== undefined) {
       if (!isReasoningEffort(input.reasoningEffort)) throw new Error("Invalid reasoning effort");
-      if (!this.options.supportsReasoningEffort) throw new Error("Runtime does not support per-run reasoning effort");
+      if (!(route ? route.provider !== "anthropic-messages" : this.options.supportsReasoningEffort))
+        throw new Error("Runtime does not support per-run reasoning effort on the selected route");
     }
     if (input.mode !== undefined && !["plan", "execute"].includes(input.mode)) throw new Error("Invalid run mode");
     if (input.mode === "execute" && this.options.executionPolicy?.mode === "plan") throw new Error("Service plan mode forbids execution mode");

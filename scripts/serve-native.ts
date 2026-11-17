@@ -637,7 +637,8 @@ export async function createNativeServer(config: NativeConfig) {
               if (reportedLimits.size > 100) reportedLimits.delete(reportedLimits.keys().next().value!);
             },
             model,
-            reasoningEffort: selectedRoute || primaryRoute ? undefined : options.reasoningEffort ?? config.reasoningEffort,
+            reasoningEffort: primaryRoute ? options.reasoningEffort :
+              selectedRoute ? undefined : options.reasoningEffort ?? config.reasoningEffort,
             sessionId: options.sessionId,
           });
         };
