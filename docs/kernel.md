@@ -113,7 +113,7 @@ primaryRoutes:
 
 可用 `delegationRoles` 命名只读子 Agent，例如 `delegationRoles: { reviewer: { description: '审查改动', instructions: '优先检查回归', model: fast } }`。模型接受已配置的别名。角色可添加 `provider: { modelProtocol: anthropic-messages, baseUrl: https://api.anthropic.com/v1, apiKeyEnv: ANTHROPIC_API_KEY }`，凭据从指定环境变量独立读取。未指定时沿用服务的委派路由，若也未配置委派路由，则使用主供应商。显式角色路由的供应商限额按角色和模型分别报告。父运行从工具参数中的候选角色选择，角色指令进入子运行的系统上下文，子运行记录以 `delegationRole` 保存角色名。省略角色则沿用默认委派行为。角色可配置 `tokenPrice: { input: 1, output: 2 }`，格式和单位与 `modelPrices` 相同，未设置时按实际模型 ID 查找。启用费用上限时，只向父运行提供有价格的角色。如果默认委派未配置价格，则必须明确选择一个有价格的角色。
 
-角色可通过 `allowTools: [list, search]` 限定可调用的工具。可选工具为 `read`、`list`、`search`、`glob`、`stat` 和 `read_output`。省略时提供全部六项，空列表表示不给该角色提供项目工具。
+角色可通过 `allowTools: [list, search]` 限定可调用的工具。可选工具为 `read`、`list`、`search`、`glob`、`stat` 、`read_output` 和 `search_output`。省略时提供全部七项，空列表表示不给该角色提供项目工具。
 
 在 YAML 的 `textOnlyModels` 中列出不支持工具调用的实际模型 ID。切换到这些模型时，Harness 在活动记录中显示文本模式，省略工具声明，并把历史工具消息转为供模型阅读的文本。原 transcript 保留工具调用与结果，之后切回支持工具的模型仍可读取原始记录。
 
@@ -197,7 +197,7 @@ ask_user 是内核内置工具：生成真实 input request，等待用户逐字
 
 ## 只读子代理
 
-执行、计划和目标运行可用 `delegate_readonly` 让独立子运行检查同一项目。子运行从委派指令和当前系统规则开始，只提供 read、list、search、glob、stat、read_output。父运行等待子结果，取消时会取消尚在执行的子运行。子运行有独立记录，通过 `harness children <run-id>` 查找，再用 `show` 查看。
+执行、计划和目标运行可用 `delegate_readonly` 让独立子运行检查同一项目。子运行从委派指令和当前系统规则开始，只提供 read、list、search、glob、stat、read_output、search_output。父运行等待子结果，取消时会取消尚在执行的子运行。子运行有独立记录，通过 `harness children <run-id>` 查找，再用 `show` 查看。
 
 `delegate_readonly_batch` 可并行提交两个独立的只读检查。结果按输入顺序返回，包含子运行 ID。每个子运行最多使用剩余 token 和费用预算的一半，token 向下取整。角色授权和子运行上限与单次委派一致。
 
@@ -226,3 +226,5 @@ ask_user 是内核内置工具：生成真实 input request，等待用户逐字
 `harness_list_models` 返回服务的默认模型与命名路由，无需请求模型供应商。`harness_start_run` 可通过 `primaryRoute` 选择其中的命名路由，通过 `requireTerminalSandbox: true` 要求服务配置 Docker 终端后端。`harness_get_run` 返回实际模型、协议、路由和终端后端记录。
 
 外部客户端可用 `harness_steer_run` 给同一项目的活动运行提交事件或指令。它返回队列 ID，随后可用 `harness_get_run` 查询交付状态，或通过 `harness_withdraw_instruction` 撤回尚未交付的指令。补充内容在下一次推理前进入上下文。
+
+保留输出可用 `search_output` 按 ID 搜索区分大小写的字面文本，返回可交给 `read_output` 的 UTF-16 字符偏移。每页最多 20 个命中，单条片段最多 256 字符，每页搜索窗口最多 1 Mi 字符。未完成时返回 `complete: false` 和 `nextOffset`，读到文件末尾才返回总字符数。

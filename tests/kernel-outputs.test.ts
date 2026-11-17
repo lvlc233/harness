@@ -5,6 +5,36 @@ import { resolve, sep } from "node:path";
 import { OutputStore } from "../scripts/kernel/outputs";
 import { NativeRuntime } from "../scripts/kernel/runtime";
 
+test("retained output search crosses chunks and pages into readable UTF16 offsets", async () => {
+  await mkdir(".local/tmp", { recursive: true });
+  const directory = await mkdtemp(resolve(".local/tmp/output-search-"));
+  try {
+    const signal = AbortSignal.timeout(5000);
+    const store = new OutputStore(directory, resolve(directory, "project"));
+    const query = "🛰literal";
+    const prefix = "x".repeat(65534);
+    const text = prefix + query + " ".repeat(70000) + query + "tail";
+    const id = await store.preserve(text, signal);
+    const first = JSON.parse(await store.searchTool().execute({ id, query, limit: 1 }, signal));
+    assert.equal(first.complete, false);
+    assert.equal(first.matches[0].offset, prefix.length);
+    const second = JSON.parse(await store.searchTool().execute({ id, query, offset: first.nextOffset }, signal));
+    assert.equal(second.complete, true);
+    assert.equal(second.totalChars, text.length);
+    assert.equal(second.matches.length, 1);
+    const page = JSON.parse(await store.tool().execute({ id, offset: second.matches[0].offset, limit: query.length }, signal));
+    assert.equal(page.text, query);
+    const wrongProject = new OutputStore(directory, resolve(directory, "other"));
+    await assert.rejects(wrongProject.searchTool().execute({ id, query }, signal), /ENOENT/);
+    const cancel = new AbortController();
+    cancel.abort();
+    await assert.rejects(store.searchTool().execute({ id, query }, cancel.signal));
+  } finally {
+    assert(directory.startsWith(resolve(".local/tmp") + sep));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("truncated output survives store recreation and supports scoped readback without re-execution", async () => {
   await mkdir(".local/tmp", { recursive: true });
   const directory = await mkdtemp(resolve(".local/tmp/outputs-"));
