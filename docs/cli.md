@@ -22,6 +22,7 @@ diagnose [--format json] 不需要启动服务，打印当前进程环境解析�
 - `run --reasoning-effort <档位>` 覆盖 Chat Completions 或 Responses 服务的默认推理档位。显式档位写入运行记录，续接、分叉、重试与手动压缩沿用。接受的档位取决于所用模型。
 - `run --model <ID或别名>` 为新运行选择模型。服务使用已有主供应商，并在运行记录中保存解析后的模型 ID。
 - `run --route <路由名>` 使用服务配置的 `primaryRoutes` 命名主路由，适用于新运行。
+- `models` 通过 `GET /api/harness/models` 查看运行中服务的默认模型和命名主路由。结果列出协议、费用预算支持、备用端点是否配置及命名路由配置的委派角色。可选路由的 `availableUnderServiceBudget` 表示当前服务总费用配置是否允许选择。此操作只读本机服务配置，不请求模型，也不返回端点地址或凭据。
 - `goal-create --route <路由名>` 为目标保存路由名、模型和协议。手动及自动轮次沿用绑定，路由失效或模型、协议变更时拒绝启动。子目标独立选择，未指定时使用服务默认路由。
 - list：列运行，可用 --workspace 限定。
 - jobs <运行ID> [--job-id <作业ID>]：查看所属终端作业的持久记录。列表省略输出正文，指定作业 ID 返回结果。仅回查，不启动或重放命令；历史 running 不代表进程当前仍在运行，需结合 runActive 判断。

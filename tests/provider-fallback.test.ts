@@ -4,6 +4,8 @@ import { createServer } from "node:http";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { once } from "node:events";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createNativeServer, type NativeConfig } from "../scripts/serve-native";
 
 test("native primary falls back after transient HTTP exhaustion and can cool down", async (t) => {
@@ -90,13 +92,15 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
       cwd, storage: resolve(cwd, "state"), port: 0, model: "fixture-model", modelProtocol,
       baseUrl: endpoint + "/primary", apiKey: "fixture-first",
       fallbackProvider: { baseUrl: endpoint + "/fallback", apiKey: "fixture-second", cooldownMs: 60000, tokenPrice: { input: 2, output: 4 } },
+      delegationRoles: { reader: { model: "fixture-model", description: "Read-only review", instructions: "Inspect only." } },
       primaryRoutes: { reviewer: { model: "named-model", modelProtocol: "anthropic-messages", baseUrl: endpoint + "/named",
-        apiKey: "fixture-named", tokenPrice: { input: 1, output: 1 },
+        apiKey: "fixture-named", tokenPrice: { input: 1, output: 1 }, delegationRoles: ["reader"],
         fallbackProvider: { baseUrl: endpoint + "/named-backup", apiKey: "fixture-named-backup", cooldownMs: 60000, tokenPrice: { input: 2, output: 4 } } },
         peer: { model: "named-model", modelProtocol: "anthropic-messages", baseUrl: endpoint + "/peer", tokenPrice: { input: 1, output: 1 },
           fallbackProvider: { baseUrl: endpoint + "/peer-backup" } },
         "without-backup": { model: "named-model", modelProtocol: "anthropic-messages", baseUrl: endpoint + "/without-backup",
-          tokenPrice: { input: 1, output: 1 } } },
+          tokenPrice: { input: 1, output: 1 } },
+        unpriced: { model: "unpriced-model", modelProtocol, baseUrl: endpoint + "/unpriced" } },
       modelPrices: { "fixture-model": { input: 1, output: 1 } }, maxCostUsd: 0.0001,
       maxSteps: 2, maxTokens: 512, timeoutMs: 2000, maxRetries: 1, compactKeepTurns: 1,
     };
@@ -104,6 +108,29 @@ async function exerciseFallback(t: TestContext, modelProtocol: NonNullable<Nativ
     service.server.listen(0, "127.0.0.1");
     await once(service.server, "listening");
     const base = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/`;
+    if (modelProtocol === "chat-completions") {
+      const response = await fetch(base + "models");
+      assert.equal(response.status, 200);
+      const inventory = await response.json();
+      assert.deepEqual(inventory.default, {
+        model: "fixture-model", provider: modelProtocol, supportsCostBudget: true, hasFallbackProvider: true,
+      });
+      assert.deepEqual(inventory.primaryRoutes.find(({ name }: { name: string }) => name === "reviewer"), {
+        name: "reviewer", model: "named-model", provider: "anthropic-messages", availableUnderServiceBudget: true,
+        supportsCostBudget: true, hasFallbackProvider: true, delegationRoles: ["reader"],
+      });
+      assert.deepEqual(inventory.primaryRoutes.find(({ name }: { name: string }) => name === "unpriced"), {
+        name: "unpriced", model: "unpriced-model", provider: modelProtocol, availableUnderServiceBudget: false,
+        supportsCostBudget: false, hasFallbackProvider: false, delegationRoles: [],
+      });
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        "bin/harness.mjs", "models", "--format", "json", "--url", new URL(base).origin,
+      ]);
+      assert.deepEqual(JSON.parse(stdout), inventory);
+      assert(!stdout.includes(endpoint));
+      assert(!stdout.includes("fixture-named"));
+      assert.deepEqual(traffic, []);
+    }
     async function run(prompt: string, primaryRoute?: string) {
       const response = await fetch(base + "runs", { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ workspaceId: "w", boxId: prompt, prompt, permission: "ask", primaryRoute }) });

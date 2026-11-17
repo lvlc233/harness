@@ -33,6 +33,7 @@ const commandOptions: Record<string, string[]> = {
   help: [],
   version: ["format"],
   status: ["url", "format"],
+  models: ["url", "format"],
   serve: ["cd", "profile"],
   chat: ["url", "workspace", "permission", "resume"],
   project: ["url", "format", "workspace"],
@@ -82,6 +83,7 @@ const usageLines = `
   restores <run-id> [--receipt id]
   chat [--workspace id] [--resume run-id] [--permission ask|workspace|full]
   status [--format json]
+  models [--format json]
   stats [--workspace id]
   goals [--workspace id]
   goal <goal-id>
@@ -124,7 +126,7 @@ const usageLines = `
   version [--format json]
 `.trim().split("\n").map(line => line.trim());
 const helpGroups = [
-  ["Service and projects", "serve", "status", "diagnose", "project", "bind"],
+  ["Service and projects", "serve", "status", "models", "diagnose", "project", "bind"],
   ["MCP tools", "mcp-list", "mcp-inspect", "mcp-serve"],
   ["Run and interact", "chat", "run", "events", "cancel", "respond", "steer", "steering", "withdraw-steer", "jobs", "children"],
   ["History and archives", "list", "show", "search", "tree", "resume", "fork", "retry", "title", "compact", "export", "import", "share", "revoke-share"],
@@ -296,7 +298,7 @@ export function parseHarnessArgs(argv: string[], serviceOrigin?: string): Args {
   )
     throw new Error("Invalid permission or format");
   if (
-    ["status", "diagnose", "version", "list", "tree", "project", "bind", "serve", "chat", "mcp-list"].includes(result.command) &&
+    ["status", "models", "diagnose", "version", "list", "tree", "project", "bind", "serve", "chat", "mcp-list"].includes(result.command) &&
     result.id
   )
     throw new Error("Unexpected positional argument");
@@ -591,6 +593,10 @@ export async function harnessCli(argv: string[]): Promise<number> {
     }
     if (args.command === "status") {
       output(await api("status"));
+      return 0;
+    }
+    if (args.command === "models") {
+      output(await api("models"));
       return 0;
     }
     if (args.command === "tree") {

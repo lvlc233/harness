@@ -574,7 +574,9 @@ export async function createNativeServer(config: NativeConfig) {
           priced: config.maxCostUsd === undefined || !!(route.tokenPrice ?? priceFor(route.model)),
           supportsCostBudget: !!(route.tokenPrice ?? priceFor(route.model)),
           delegationRoles: route.delegationRoles,
+          hasFallbackProvider: route.fallbackProvider !== undefined,
         }])),
+        hasFallbackProvider: fallback !== undefined,
         selectModel: (value, resolveAlias) => {
           if (typeof value !== "string" || !value.length || value.length > 256 || /[\s\x00-\x1f\x7f]/.test(value))
             throw new Error("Invalid model selection");

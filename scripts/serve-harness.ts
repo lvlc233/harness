@@ -271,6 +271,27 @@ export async function createHarnessServer(
           }
           return true;
         }
+        if (route === "models" && method === "GET") {
+          reply(res, 200, {
+            schemaVersion: 1,
+            default: {
+              model: options.model,
+              provider: options.provider,
+              supportsCostBudget: options.supportsGoalCostBudget === true,
+              hasFallbackProvider: options.hasFallbackProvider === true,
+            },
+            primaryRoutes: Object.entries(options.primaryRoutes ?? {}).map(([name, configured]) => ({
+              name,
+              model: configured.model,
+              provider: configured.provider,
+              availableUnderServiceBudget: configured.priced,
+              supportsCostBudget: configured.supportsCostBudget === true,
+              hasFallbackProvider: configured.hasFallbackProvider === true,
+              delegationRoles: configured.delegationRoles ?? [],
+            })),
+          });
+          return true;
+        }
         if (route === "status" && method === "GET") {
           reply(res, 200, {
             schemaVersion: 1,
