@@ -107,6 +107,13 @@ export class TransientModelHttpError extends PublicRuntimeError {
   }
 }
 
+/** Fetch failed before receiving response headers and exhausted primary retries. */
+export class ModelConnectionError extends PublicRuntimeError {
+  constructor() {
+    super("Model connection failed or timed out; check service address and network");
+  }
+}
+
 export async function sendModelRequest(
   url: URL, request: RequestInit, config: ProviderConfig, signal: AbortSignal,
   onRetry?: (retry: ModelRetry) => void,
@@ -137,10 +144,7 @@ export async function sendModelRequest(
       });
     } catch {
       signal.throwIfAborted();
-      if (attempt >= retries)
-        throw new PublicRuntimeError(
-          "Model connection failed or timed out; check service address and network",
-        );
+      if (attempt >= retries) throw new ModelConnectionError();
       await backoff(attempt, "connection");
       continue;
     }

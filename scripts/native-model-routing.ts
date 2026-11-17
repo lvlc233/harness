@@ -1,7 +1,7 @@
 import type { NativeConfig } from "./serve-native";
 import type { RuntimeOptions } from "./runtime-contract";
 import { estimateTokenUsage, type KernelMessage, type KernelOptions } from "./kernel/runtime";
-import { compatibleProvider, TransientModelHttpError, type ProviderConfig } from "./kernel/provider";
+import { compatibleProvider, ModelConnectionError, TransientModelHttpError, type ProviderConfig } from "./kernel/provider";
 import type { ProviderLimits } from "./kernel/provider-limits";
 import { anthropicProvider } from "./kernel/provider-anthropic";
 import { responsesProvider } from "./kernel/provider-responses";
@@ -36,7 +36,7 @@ export function createNativeModelRouting(config: NativeConfig) {
   const provider = providers[config.modelProtocol ?? "chat-completions"];
   provider(config); // Validate service configuration before claiming storage ownership.
   const fallback = config.fallbackProvider;
-  const primaryCooldowns = new Map<string, { until: number; status: number }>();
+  const primaryCooldowns = new Map<string, { until: number; reason: number | "connection" }>();
   const validateFallback = (main: ProviderConfig, adapter: typeof provider, alternate: typeof fallback) => {
     if (!alternate) return;
     if (alternate.tokenPrice !== undefined && !validTokenPrice(alternate.tokenPrice))
@@ -191,7 +191,7 @@ export function createNativeModelRouting(config: NativeConfig) {
         if (cooldown && sendFallback) {
           if (cooldown.until > performance.now()) {
             signal.throwIfAborted();
-            onRetry?.({ attempt: 1, waitMs: 0, reason: cooldown.status, fallback: "cooldown", fallbackModel: reportedFallbackModel, fallbackProtocol: runFallback?.modelProtocol });
+            onRetry?.({ attempt: 1, waitMs: 0, reason: cooldown.reason, fallback: "cooldown", fallbackModel: reportedFallbackModel, fallbackProtocol: runFallback?.modelProtocol });
             return sendFallback(messages, tools, signal, onText, onRetry, schema, remainingTokens);
           }
           primaryCooldowns.delete(cooldownKey);
@@ -199,14 +199,15 @@ export function createNativeModelRouting(config: NativeConfig) {
         try {
           return await send(messages, tools, signal, onText, onRetry, schema, remainingTokens);
         } catch (error) {
-          if (!sendFallback || !(error instanceof TransientModelHttpError)) throw error;
+          if (!sendFallback || !(error instanceof TransientModelHttpError || error instanceof ModelConnectionError)) throw error;
           signal.throwIfAborted();
+          const reason = error instanceof TransientModelHttpError ? error.status : "connection";
           if (cooldownMs !== undefined) {
             primaryCooldowns.delete(cooldownKey);
-            primaryCooldowns.set(cooldownKey, { until: performance.now() + cooldownMs, status: error.status });
+            primaryCooldowns.set(cooldownKey, { until: performance.now() + cooldownMs, reason });
             if (primaryCooldowns.size > 100) primaryCooldowns.delete(primaryCooldowns.keys().next().value!);
           }
-          onRetry?.({ attempt: (config.maxRetries ?? 2) + 2, waitMs: 0, reason: error.status, fallback: true, fallbackModel: reportedFallbackModel, fallbackProtocol: runFallback?.modelProtocol });
+          onRetry?.({ attempt: (config.maxRetries ?? 2) + 2, waitMs: 0, reason, fallback: true, fallbackModel: reportedFallbackModel, fallbackProtocol: runFallback?.modelProtocol });
           return sendFallback(messages, tools, signal, onText, onRetry, schema, remainingTokens);
         }
       });

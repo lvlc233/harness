@@ -8,6 +8,56 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createNativeServer, type NativeConfig } from "../scripts/serve-native";
 
+test("native primary falls back when the connection closes before response headers", async () => {
+  await mkdir(".local/tmp", { recursive: true });
+  const cwd = await mkdtemp(resolve(".local/tmp/connection-fallback-"));
+  const traffic: string[] = [];
+  const provider = createServer((req, res) => {
+    traffic.push(req.url ?? "");
+    req.resume();
+    req.once("end", () => {
+      if (req.url === "/primary/chat/completions") {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "standby answer" } }] }));
+    });
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  let service: Awaited<ReturnType<typeof createNativeServer>> | undefined;
+  try {
+    const endpoint = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
+    service = await createNativeServer({
+      cwd, storage: resolve(cwd, "state"), port: 0, model: "fixture", baseUrl: endpoint + "/primary",
+      fallbackProvider: { baseUrl: endpoint + "/standby", cooldownMs: 60000 },
+      maxSteps: 2, maxTokens: 512, timeoutMs: 2000, maxRetries: 1,
+    });
+    service.server.listen(0, "127.0.0.1");
+    await once(service.server, "listening");
+    const base = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/runs`;
+    for (const index of [0, 1]) {
+      const response = await fetch(base, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId: "w", boxId: String(index), prompt: "answer", permission: "ask" }) });
+      assert.equal(response.status, 201);
+      const { id } = await response.json();
+      await (await fetch(base + "/" + id + "/events", { signal: AbortSignal.timeout(10000) })).text();
+      const completed = service.runs.get(id);
+      assert.equal(completed.transcript?.at(-1)?.content, "standby answer");
+      const phrase = index === 0 ? "Switching to the configured fallback endpoint after connection failure" : "cooling down after connection failure";
+      assert(completed.events.some(({ event }) => event.type === "activity" && event.detail.includes(phrase)));
+    }
+    assert.deepEqual(traffic, ["/primary/chat/completions", "/primary/chat/completions",
+      "/standby/chat/completions", "/standby/chat/completions"]);
+  } finally {
+    await service?.close();
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 test("native primary falls back after transient HTTP exhaustion and can cool down", async (t) => {
   for (const modelProtocol of ["chat-completions", "anthropic-messages", "responses"] as const)
     await exerciseFallback(t, modelProtocol);
