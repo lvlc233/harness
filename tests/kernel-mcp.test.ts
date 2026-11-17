@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { McpConnections } from "../scripts/kernel/mcp";
+import { createNativeServer } from "../scripts/serve-native";
 import { NativeRuntime } from "../scripts/kernel/runtime";
 import type { HostEvent } from "../src/domain/protocol";
 import { execFile } from "node:child_process";
@@ -26,6 +27,8 @@ test("MCP stdio handshake, discovery, approved invocation and cleanup use the re
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { appendFile } from 'node:fs/promises';
+if (process.argv[2]) await appendFile(process.argv[2], 'started');
 const server = new Server({name:'fixture',version:'1.0.0'},{capabilities:{tools:{}}});
 server.setRequestHandler(ListToolsRequestSchema, async()=>({tools:[{name:'echo',description:'Echo',inputSchema:{type:'object',properties:{text:{type:'string'}},required:['text']}},{name:'hidden',inputSchema:{type:'object'}}]}));
 server.setRequestHandler(CallToolRequestSchema, async (request, extra)=>{
@@ -122,6 +125,49 @@ await server.connect(new StdioServerTransport());
     await assert.rejects(unavailable.connect([
       { ...servers[0], required: true },
     ], directory, AbortSignal.timeout(10000)), /Required MCP server "broken" is unavailable/);
+    const marker = resolve(directory, "optional-started");
+    const advertised: string[][] = [];
+    const provider = createServer(async (request, response) => {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const input = JSON.parse(Buffer.concat(chunks).toString());
+      advertised.push(input.tools.map((tool: { function: { name: string } }) => tool.function.name)
+        .filter((name: string) => name.startsWith("mcp_")));
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "done" } }] }));
+    });
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    const baseUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
+    let native;
+    try {
+      native = await createNativeServer({
+        cwd: directory, storage: resolve(directory, "state"), port: 0, baseUrl, model: "fixture", maxSteps: 2,
+        maxTokens: 128, timeoutMs: 3000,
+        primaryRoutes: { minimal: { baseUrl, model: "fixture", modelProtocol: "chat-completions", mcpServers: [] } },
+        mcpServers: [servers[2], { name: "optional", command: process.execPath, args: [script, marker], allowTools: ["echo"] }],
+      });
+      for (const primaryRoute of ["minimal", undefined]) {
+        const run = await native.runs.create({
+          cwd: directory, workspaceId: "fixture", boxId: primaryRoute ?? "default",
+          prompt: "inspect advertised tools", primaryRoute, permission: "ask",
+        });
+        const deadline = Date.now() + 10000;
+        while (["queued", "running", "waiting"].includes(native.runs.get(run.id).status)) {
+          assert(Date.now() < deadline, "MCP route fixture did not finish");
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        assert.equal(native.runs.get(run.id).status, "completed");
+        if (primaryRoute) await assert.rejects(readFile(marker), { code: "ENOENT" });
+      }
+      assert.equal(await readFile(marker, "utf8"), "started");
+      assert.deepEqual(advertised[0], [tools[0].name]);
+      assert.equal(advertised[1].length, 2);
+      assert(advertised[1].some(name => name.startsWith("mcp_optional_")));
+    } finally {
+      await native?.close();
+      provider.close();
+    }
   } finally {
     await connections.close();
     assert(directory.startsWith(resolve(".local/tmp") + sep));

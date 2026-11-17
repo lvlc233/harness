@@ -307,7 +307,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     baseUrl,
     modelProtocol,
     fallbackProvider: parseFallbackProvider(local.fallbackProvider, resolveModel),
-    primaryRoutes: parsePrimaryRoutes(local.primaryRoutes, resolveModel, delegationRoles),
+    primaryRoutes: parsePrimaryRoutes(local.primaryRoutes, resolveModel, delegationRoles, mcpServers),
     localModelBackend,
     reasoningEffort,
     nativeOutputSchema: local.nativeOutputSchema as boolean | undefined,
@@ -404,6 +404,7 @@ type PrimaryProviderRoute = NonNullable<NativeConfig["delegationProvider"]> & {
   tokenPrice?: TokenPrice;
   delegationRoles?: string[];
   denyTools?: string[];
+  mcpServers?: string[];
   fallbackProvider?: NativeConfig["fallbackProvider"];
 };
 
@@ -421,24 +422,33 @@ function validatePrimaryDenyTools(value: unknown): asserts value is string[] | u
     throw new Error("Primary provider route denyTools must list distinct exact tool names");
 }
 
-function parsePrimaryRoutes(value: unknown, resolveModel: (model: string) => string | undefined, roles?: DelegationRoles): NativeConfig["primaryRoutes"] {
+function validatePrimaryMcpServers(value: unknown, servers: McpServerConfig[]): asserts value is string[] | undefined {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.length > servers.length || new Set(value).size !== value.length ||
+      value.some(name => typeof name !== "string" || !servers.some(server => server.name === name)))
+    throw new Error("Primary provider route mcpServers must list distinct configured MCP server names");
+}
+
+function parsePrimaryRoutes(value: unknown, resolveModel: (model: string) => string | undefined,
+  roles: DelegationRoles | undefined, servers: McpServerConfig[]): NativeConfig["primaryRoutes"] {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 16)
     throw new Error("primaryRoutes must map up to 16 names to primary provider routes");
   return Object.fromEntries(Object.entries(value).map(([name, config]) => {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !config || typeof config !== "object" || Array.isArray(config))
       throw new Error("Invalid primary provider route");
-    const { model, tokenPrice, delegationRoles, denyTools, fallbackProvider, maxConcurrentModelRequests, ...provider } = config;
+    const { model, tokenPrice, delegationRoles, denyTools, mcpServers, fallbackProvider, maxConcurrentModelRequests, ...provider } = config;
     if (typeof model !== "string" || !model || model.length > 256 || /[\s\x00-\x1f\x7f]/.test(model))
       throw new Error("Invalid primary provider route model");
     if (tokenPrice !== undefined && !validTokenPrice(tokenPrice))
       throw new Error("Invalid primary provider route tokenPrice");
     validatePrimaryDelegationRoles(delegationRoles, roles);
     validatePrimaryDenyTools(denyTools);
+    validatePrimaryMcpServers(mcpServers, servers);
     if (maxConcurrentModelRequests !== undefined &&
         (!Number.isSafeInteger(maxConcurrentModelRequests) || maxConcurrentModelRequests < 1 || maxConcurrentModelRequests > 32))
       throw new Error("Invalid primary provider route model request concurrency");
-    return [name, { ...parseDelegationProvider(provider, model, "primaryRoutes")!, model: resolveModel(model)!, tokenPrice, delegationRoles, denyTools,
+    return [name, { ...parseDelegationProvider(provider, model, "primaryRoutes")!, model: resolveModel(model)!, tokenPrice, delegationRoles, denyTools, mcpServers,
       maxConcurrentModelRequests, fallbackProvider: parseFallbackProvider(fallbackProvider, resolveModel) }];
   }));
 }
@@ -532,10 +542,12 @@ export async function createNativeServer(config: NativeConfig) {
     providers[secondary.modelProtocol]({ ...config, ...secondary, model: config.delegationModel, reasoningEffort: undefined });
   }
   const primaryRoutes = Object.entries(config.primaryRoutes ?? {});
+  const mcpServers = config.mcpServers ?? [];
   const routeQueues = new Map<string, ModelQueue>();
   for (const [name, route] of primaryRoutes) {
     validatePrimaryDelegationRoles(route.delegationRoles, config.delegationRoles);
     validatePrimaryDenyTools(route.denyTools);
+    validatePrimaryMcpServers(route.mcpServers, mcpServers);
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !isModelProtocol(route.modelProtocol) ||
         (route.tokenPrice !== undefined && !validTokenPrice(route.tokenPrice)))
       throw new Error("Invalid primary provider route");
@@ -774,7 +786,10 @@ export async function createNativeServer(config: NativeConfig) {
             try {
               await jobs.initialize();
               if (!textOnly && !options.compactOnly && options.executionPolicy?.mode !== "plan") {
-                await mcp.connect(config.mcpServers ?? [], options.cwd, combined, result => {
+                const selected = primaryRoute?.mcpServers;
+                const servers = selected === undefined ? mcpServers :
+                  mcpServers.filter(server => server.required || selected.includes(server.name));
+                await mcp.connect(servers, options.cwd, combined, result => {
                   emit({ type: "activity", label: "MCP discovery · " + result.name,
                     detail: JSON.stringify(result), status: result.status === "failed" ? "error" : "done" });
                 });

@@ -99,6 +99,8 @@ primaryRoutes:
     maxConcurrentModelRequests: 2
 
 命名主路由可配置 `denyTools: [terminal, start_job]`，按工具的准确名称追加拒绝规则。全局工具规则仍然生效，这个列表只能收紧权限。运行记录保存创建时的有效工具规则，继续运行时使用服务当前配置。此列表只约束该主运行，委派的子运行沿用相应角色和全局规则。
+
+命名主路由可使用 `mcpServers: [server-name]` 选择要连接的可选 MCP 服务。省略时沿用顶层列表，空列表时跳过所有可选服务。顶层标记为 `required: true` 的服务仍会连接，已禁用的服务保持禁用。名单按服务名匹配，未知名称和重复名称会被拒绝。
     fallbackProvider: { baseUrl: https://backup.example/v1, apiKeyEnv: TEAM_REVIEW_BACKUP_KEY, cooldownMs: 30000 }
 ```
 
