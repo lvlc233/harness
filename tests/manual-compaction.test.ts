@@ -2,6 +2,52 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NativeRuntime, type KernelMessage } from "../scripts/kernel/runtime";
 
+test("steering compaction keeps current plan and schema tags without reviving historical constraints", async () => {
+  const schema = { type: "object", properties: { current: { type: "boolean" } }, required: ["current"] };
+  const stale = 'Return your final answer as JSON matching this schema.\n{"stale":true}';
+  let saved: KernelMessage[] = [];
+  let steps = 0;
+  const verify = (messages: KernelMessage[], plan: boolean) => {
+    assert.equal(messages.filter(message => message.content?.startsWith("Host mode: plan.")).length, Number(plan));
+    assert.deepEqual(messages.filter(message => message.content?.startsWith("Return your final answer as JSON")),
+      [{ role: "user", origin: "host", content: "Return your final answer as JSON matching this schema.\n" + JSON.stringify(schema) }]);
+  };
+  const runtime = new NativeRuntime({
+    mode: "plan", outputSchema: schema, tools: [], maxSteps: 2, maxContextChars: 5000, compactKeepTurns: 2,
+    history: [{ role: "user", origin: "host", content: stale }],
+    async compact(messages) {
+      assert(!messages.some(message => message.content?.startsWith("Host mode: plan.") ||
+        message.content?.startsWith("Return your final answer as JSON")));
+      return "Summary of objective";
+    },
+    async generate(messages) {
+      verify(messages, true);
+      if (steps++ === 0) {
+        for (const id of ["one", "two", "three"]) await runtime.steer(id, id);
+        return { role: "assistant", content: "older detail ".repeat(600) };
+      }
+      assert(messages.some(message => message.content?.includes("Summary of objective")));
+      return { role: "assistant", content: '{"current":true}' };
+    },
+    async checkpoint(messages) { saved = structuredClone(messages); },
+  });
+  await runtime.run("original objective", () => {}, AbortSignal.timeout(5000));
+  assert.equal(steps, 2);
+  assert(saved.some(message => message.content === stale));
+  assert.equal(saved.filter(message => message.content?.startsWith("Host mode: plan.")).length, 1);
+  let resumedVerified = false;
+  const resumed = new NativeRuntime({
+    history: saved, mode: "execute", outputSchema: schema, tools: [], maxSteps: 1,
+    async generate(messages) {
+      verify(messages, false);
+      resumedVerified = true;
+      return { role: "assistant", content: '{"current":true}' };
+    },
+  });
+  await resumed.run("continue", () => {}, AbortSignal.timeout(5000));
+  assert.ok(resumedVerified);
+});
+
 test("delivered steering lets a long single-request run compact while keeping the latest batch", async () => {
   let steps = 0;
   let summaries = 0;

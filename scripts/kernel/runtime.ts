@@ -339,12 +339,19 @@ export class NativeRuntime {
     if (!this.options.compactOnly && this.options.textOnly) {
       emit({ type: "activity", label: "Model tools", detail: "The selected model is configured for text only.", status: "done" });
     }
-    if (!this.options.compactOnly && !this.options.textOnly && this.options.mode === "plan") messages.push({ role: "user", origin: "host", content:
-      this.options.allowQuestions === false
-        ? "Read-only delegation. Inspect project files and return findings to the parent. Only the listed read tools are available."
-        : "Host mode: plan. Inspect project files and develop a plan. File mutation, terminal, network fetch and external tools are disabled by the kernel. Use update_plan to record planning steps." });
-    if (!this.options.compactOnly && this.options.outputSchema) messages.push({ role: "user", origin: "host", content:
-      "Return your final answer as JSON matching this schema.\n" + JSON.stringify(this.options.outputSchema) });
+    const planInstruction = "Host mode: plan. Inspect project files and develop a plan. File mutation, terminal, network fetch and external tools are disabled by the kernel. Use update_plan to record planning steps.";
+    const delegationInstruction = "Read-only delegation. Inspect project files and return findings to the parent. Only the listed read tools are available.";
+    const schemaInstruction = "Return your final answer as JSON matching this schema.\n";
+    const activeInstructions: KernelMessage[] = [];
+    if (!this.options.compactOnly && !this.options.textOnly && this.options.mode === "plan") {
+      activeInstructions.push({ role: "user", origin: "host", content:
+        this.options.allowQuestions === false ? delegationInstruction : planInstruction });
+    }
+    if (!this.options.compactOnly && this.options.outputSchema) {
+      activeInstructions.push({ role: "user", origin: "host", content:
+        schemaInstruction + JSON.stringify(this.options.outputSchema) });
+    }
+    messages.push(...activeInstructions);
     let context = messages.slice();
     const deliveredSteering = new WeakSet<KernelMessage>();
     const modelContext = () => this.options.textOnly ? [...context.map((message): KernelMessage => {
@@ -371,6 +378,10 @@ export class NativeRuntime {
         context = context.filter(message => !message.compactedContext);
       }
     }
+    context = context.filter(message => activeInstructions.includes(message) ||
+      message.role !== "user" || message.origin !== "host" ||
+      (message.content !== planInstruction && message.content !== delegationInstruction &&
+        !message.content?.startsWith(schemaInstruction)));
     let usedTokens = 0;
     const remainingTokens = () => this.options.maxTotalTokens === undefined
       ? undefined : this.options.maxTotalTokens - usedTokens;
@@ -549,7 +560,9 @@ export class NativeRuntime {
             status: "running",
             spanId: compactionSpan,
           });
-          const historical = context.slice(systemCount, keep).filter(message => !message.compactedContext || !manual);
+          const prefix = context.slice(systemCount, keep);
+          const historical = prefix.filter(message => !activeInstructions.includes(message) &&
+            (!message.compactedContext || !manual));
           const compacted = await this.options.compact(
             structuredClone(historical),
             signal,
@@ -581,6 +594,7 @@ export class NativeRuntime {
           context = [
             ...context.slice(0, systemCount),
             summaryMessage,
+            ...activeInstructions.filter(message => prefix.includes(message)),
             ...context.slice(keep).filter(message => !message.compactedContext),
           ];
           if (JSON.stringify(modelContext()).length + toolSize > budget)
