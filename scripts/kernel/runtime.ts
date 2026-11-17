@@ -472,6 +472,14 @@ export class NativeRuntime {
         this.validators.set(tool.name, compileToolSchema(tool.parameters));
       }
     }
+    const planTools = new Set(["read", "list", "search", "glob", "stat", "get_plan", "update_plan", "ask_user",
+      "read_output", "search_output", "list_skills", "read_skill", "list_resources", "read_resource", "search_resources",
+      ...(this.options.delegate ? ["delegate_readonly", "delegate_readonly_batch"] : [])]);
+    const toolPolicy = (name: string) => this.options.toolPolicy?.[
+      Object.hasOwn(this.options.toolPolicy ?? {}, name) ? name : "*"
+    ];
+    const modelTools = tools.filter(tool => (this.options.mode !== "plan" || planTools.has(tool.name)) &&
+      toolPolicy(tool.name) !== "deny");
     const recordCost = (usage: KernelMessage["usage"], spanId: string, route?: KernelOptions["compactionRoute"] | FallbackBillingRoute) => {
       const price = route ? route.tokenPrice : this.options.tokenPrice;
       if (!price && !route) return;
@@ -490,7 +498,7 @@ export class NativeRuntime {
     let lastSystemSnapshot: string | undefined;
     const budget = this.options.maxContextChars ?? 512000;
     const toolSize = JSON.stringify(
-      tools.map(({ name, description, parameters }) => ({
+      modelTools.map(({ name, description, parameters }) => ({
         name,
         description,
         parameters,
@@ -551,8 +559,7 @@ export class NativeRuntime {
             }
           }
           if (!manual && (keep === undefined || keep <= systemCount) &&
-              this.options.preserveOutput && tools.some(tool => tool.name === "read_output") &&
-              this.options.toolPolicy?.read_output !== "deny") {
+              this.options.preserveOutput && modelTools.some(tool => tool.name === "read_output")) {
             let currentSize = JSON.stringify(modelContext()).length + toolSize;
             for (let index = 0; index < context.length && currentSize > budget; index++) {
               signal.throwIfAborted();
@@ -660,8 +667,8 @@ export class NativeRuntime {
             if (beforeContext) {
               emit({ type: "activity", label: "Compaction context size", detail: JSON.stringify({
                 beforeChars: JSON.stringify(beforeContext).length, afterChars: JSON.stringify(context).length,
-                beforeEstimatedTokens: estimateTokenUsage(beforeContext, tools, summaryMessage).inputTokens,
-                afterEstimatedTokens: estimateTokenUsage(context, tools, summaryMessage).inputTokens,
+                beforeEstimatedTokens: estimateTokenUsage(beforeContext, modelTools, summaryMessage).inputTokens,
+                afterEstimatedTokens: estimateTokenUsage(context, modelTools, summaryMessage).inputTokens,
                 method: "utf8-bytes-v1",
               }), status: "done", parentSpanId: compactionSpan });
               emit({ type: "text", text: summary });
@@ -676,7 +683,7 @@ export class NativeRuntime {
           const input = JSON.stringify({ schemaVersion: 1, messages: modelInput.map(({ role, content, tool_calls, tool_call_id }) => ({
             role, content, ...(tool_calls ? { tool_calls } : {}), ...(tool_call_id ? { tool_call_id } : {}),
           })),
-            tools: tools.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } })) });
+            tools: modelTools.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } })) });
           const outputId = await this.options.preserveOutput(input, signal);
           emit({ type: "activity", label: "Model input snapshot", status: "done",
             detail: JSON.stringify({ step: step + 1, outputId, readWith: "read_output", totalChars: input.length }) });
@@ -687,7 +694,7 @@ export class NativeRuntime {
         let generated: Awaited<ReturnType<KernelOptions["generate"]>>;
         try { generated = await this.options.generate(
           structuredClone(modelInput),
-          tools,
+          modelTools,
           signal,
           (text) => {
             signal.throwIfAborted();
@@ -712,7 +719,7 @@ export class NativeRuntime {
           (message.content !== null && typeof message.content !== "string")
         )
           throw new Error("Invalid model response");
-        if (!message.usage) message = { ...message, estimatedUsage: estimateTokenUsage(modelInput, tools, message) };
+        if (!message.usage) message = { ...message, estimatedUsage: estimateTokenUsage(modelInput, modelTools, message) };
         messages.push(message);
         context.push(message);
         await this.options.checkpoint?.(messages);
@@ -775,7 +782,7 @@ export class NativeRuntime {
             const tool = tools.find((t) => t.name === call.function.name);
             errorCode = "unknown_tool";
             if (!tool) throw new Error("Unknown tool");
-            if (this.options.mode === "plan" && !new Set(["read", "list", "search", "glob", "stat", "get_plan", "update_plan", "ask_user", "read_output", "search_output", "list_skills", "read_skill", "list_resources", "read_resource", "search_resources", ...(this.options.delegate ? ["delegate_readonly", "delegate_readonly_batch"] : [])]).has(tool.name)) {
+            if (this.options.mode === "plan" && !planTools.has(tool.name)) {
               errorCode = "permission_denied";
               throw new Error("Plan mode forbids this tool: " + tool.name);
             }
@@ -860,7 +867,7 @@ export class NativeRuntime {
                 : undefined;
             const availableTools: string[] = [];
             let nameBytes = 0;
-            for (const tool of tools) {
+            for (const tool of modelTools) {
               nameBytes += JSON.stringify(tool.name).length + 1;
               if (nameBytes > 12000) break;
               availableTools.push(tool.name);
@@ -877,7 +884,7 @@ export class NativeRuntime {
                 errorCode === "invalid_arguments"
                   ? {
                       availableTools,
-                      omittedTools: tools.length - availableTools.length,
+                      omittedTools: modelTools.length - availableTools.length,
                     }
                   : {}),
               },

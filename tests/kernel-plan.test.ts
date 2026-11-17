@@ -3,6 +3,35 @@ import assert from "node:assert/strict";
 import { planTools } from "../scripts/kernel/plan";
 import { NativeRuntime, type KernelMessage } from "../scripts/kernel/runtime";
 
+test("model tool projection follows plan and policy while denied guesses remain blocked", async () => {
+  for (const mode of ["plan", "execute"] as const) {
+    let sideEffects = 0;
+    let rounds = 0;
+    const errors: string[] = [];
+    const runtime = new NativeRuntime({
+      mode, maxSteps: 2, allowQuestions: false,
+      toolPolicy: { "*": "deny", read: "ask", write: "ask" },
+      tools: ["read", "write", "search"].map(name => ({
+        name, description: name, parameters: { type: "object" }, approval: false,
+        async execute() { sideEffects++; return "executed"; },
+      })),
+      async generate(_messages, tools) {
+        assert.deepEqual(tools.map(tool => tool.name), mode === "plan" ? ["read"] : ["read", "write"]);
+        if (rounds++ === 0) return { role: "assistant", content: "", tool_calls: [{
+          id: "guessed", type: "function", function: { name: mode === "plan" ? "write" : "search", arguments: "{}" },
+        }] };
+        return { role: "assistant", content: "denied as expected" };
+      },
+    });
+    await runtime.run("inspect", event => {
+      if (event.type === "activity" && event.errorCode) errors.push(event.errorCode);
+    }, AbortSignal.timeout(5000));
+    assert.equal(rounds, 2);
+    assert.deepEqual(errors, ["permission_denied"]);
+    assert.equal(sideEffects, 0);
+  }
+});
+
 test("plan updates survive transcript restore, reject stale versions and do not invent completed work", async () => {
   let history: KernelMessage[] = [],
     round = 0;
