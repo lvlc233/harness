@@ -46,6 +46,8 @@ test("cross-protocol fallback translates completed tool history and preserves re
       cwd, storage: resolve(cwd, "state"), port: 0, baseUrl, model: "primary", apiKey: "primary-fixture",
       nativeOutputSchema: true, maxTokens: 512, maxTotalTokens: 100, maxSteps: 3, timeoutMs: 3000, maxRetries: 0,
       fallbackProvider: { baseUrl, modelProtocol: "anthropic-messages", model: "standby", apiKey: "standby-fixture" },
+      toolPolicy: { read: "ask" },
+      primaryRoutes: { restricted: { baseUrl, model: "primary", modelProtocol: "chat-completions", denyTools: ["list"] } },
     });
     service.server.listen(0, "127.0.0.1");
     await once(service.server, "listening");
@@ -73,6 +75,15 @@ test("cross-protocol fallback translates completed tool history and preserves re
     assert.equal((await run("reasoning", { reasoningEffort: "high" })).status, "failed");
     assert.equal((await run("schema", { outputSchema: { type: "object" } })).status, "failed");
     assert.deepEqual(requests.map(({ path }) => path), ["/chat/completions", "/chat/completions"]);
+    requests.length = 0;
+    const restricted = await run("restricted", { primaryRoute: "restricted" });
+    assert.equal(restricted.metadata?.executionPolicy?.toolPolicy.list, "deny");
+    assert.equal(restricted.metadata?.executionPolicy?.toolPolicy.read, "ask");
+    assert(restricted.events.some(({ event }) =>
+      event.type === "activity" && event.toolName === "list" && event.errorCode === "permission_denied"));
+    assert(!completed.events.some(({ event }) =>
+      event.type === "activity" && event.toolName === "list" && event.errorCode === "permission_denied"));
+
   } finally {
     await service?.close();
     upstream.close();

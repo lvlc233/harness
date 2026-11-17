@@ -403,6 +403,7 @@ type PrimaryProviderRoute = NonNullable<NativeConfig["delegationProvider"]> & {
   maxConcurrentModelRequests?: number;
   tokenPrice?: TokenPrice;
   delegationRoles?: string[];
+  denyTools?: string[];
   fallbackProvider?: NativeConfig["fallbackProvider"];
 };
 
@@ -413,6 +414,13 @@ function validatePrimaryDelegationRoles(value: unknown, roles?: DelegationRoles)
     throw new Error("Primary provider route delegationRoles must list distinct configured delegation roles");
 }
 
+function validatePrimaryDenyTools(value: unknown): asserts value is string[] | undefined {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.length > 256 || new Set(value).size !== value.length ||
+      value.some(name => typeof name !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(name)))
+    throw new Error("Primary provider route denyTools must list distinct exact tool names");
+}
+
 function parsePrimaryRoutes(value: unknown, resolveModel: (model: string) => string | undefined, roles?: DelegationRoles): NativeConfig["primaryRoutes"] {
   if (value === undefined) return undefined;
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 16)
@@ -420,16 +428,17 @@ function parsePrimaryRoutes(value: unknown, resolveModel: (model: string) => str
   return Object.fromEntries(Object.entries(value).map(([name, config]) => {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !config || typeof config !== "object" || Array.isArray(config))
       throw new Error("Invalid primary provider route");
-    const { model, tokenPrice, delegationRoles, fallbackProvider, maxConcurrentModelRequests, ...provider } = config;
+    const { model, tokenPrice, delegationRoles, denyTools, fallbackProvider, maxConcurrentModelRequests, ...provider } = config;
     if (typeof model !== "string" || !model || model.length > 256 || /[\s\x00-\x1f\x7f]/.test(model))
       throw new Error("Invalid primary provider route model");
     if (tokenPrice !== undefined && !validTokenPrice(tokenPrice))
       throw new Error("Invalid primary provider route tokenPrice");
     validatePrimaryDelegationRoles(delegationRoles, roles);
+    validatePrimaryDenyTools(denyTools);
     if (maxConcurrentModelRequests !== undefined &&
         (!Number.isSafeInteger(maxConcurrentModelRequests) || maxConcurrentModelRequests < 1 || maxConcurrentModelRequests > 32))
       throw new Error("Invalid primary provider route model request concurrency");
-    return [name, { ...parseDelegationProvider(provider, model, "primaryRoutes")!, model: resolveModel(model)!, tokenPrice, delegationRoles,
+    return [name, { ...parseDelegationProvider(provider, model, "primaryRoutes")!, model: resolveModel(model)!, tokenPrice, delegationRoles, denyTools,
       maxConcurrentModelRequests, fallbackProvider: parseFallbackProvider(fallbackProvider, resolveModel) }];
   }));
 }
@@ -526,6 +535,7 @@ export async function createNativeServer(config: NativeConfig) {
   const routeQueues = new Map<string, ModelQueue>();
   for (const [name, route] of primaryRoutes) {
     validatePrimaryDelegationRoles(route.delegationRoles, config.delegationRoles);
+    validatePrimaryDenyTools(route.denyTools);
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !isModelProtocol(route.modelProtocol) ||
         (route.tokenPrice !== undefined && !validTokenPrice(route.tokenPrice)))
       throw new Error("Invalid primary provider route");
@@ -597,6 +607,7 @@ export async function createNativeServer(config: NativeConfig) {
           supportsCostBudget: !!(route.tokenPrice ?? priceFor(route.model)),
           delegationRoles: route.delegationRoles,
           hasFallbackProvider: route.fallbackProvider !== undefined,
+          denyTools: route.denyTools,
         }])),
         hasFallbackProvider: fallback !== undefined,
         selectModel: (value, resolveAlias) => {
@@ -792,7 +803,7 @@ export async function createNativeServer(config: NativeConfig) {
                 compactionRoute: routedModel ? { model: routedModel, tokenPrice: priceFor(routedModel) } : undefined,
                 maxCostUsd: tighter(config.maxCostUsd, options.goalBudget?.maxCostUsd),
                 outputSchema: options.delegatedFrom ? undefined : options.outputSchema ?? config.outputSchema,
-                toolPolicy: config.toolPolicy,
+                toolPolicy: options.executionPolicy?.toolPolicy,
                 toolTimeoutMs: config.toolTimeoutMs,
                 compact: async (messages, compactSignal, onRetry, remainingTokens) => {
                   const input: KernelMessage[] = [

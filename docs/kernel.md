@@ -97,6 +97,8 @@ primaryRoutes:
     apiKeyEnv: ANTHROPIC_API_KEY
     tokenPrice: { input: 1, output: 5 }
     maxConcurrentModelRequests: 2
+
+命名主路由可配置 `denyTools: [terminal, start_job]`，按工具的准确名称追加拒绝规则。全局工具规则仍然生效，这个列表只能收紧权限。运行记录保存创建时的有效工具规则，继续运行时使用服务当前配置。此列表只约束该主运行，委派的子运行沿用相应角色和全局规则。
     fallbackProvider: { baseUrl: https://backup.example/v1, apiKeyEnv: TEAM_REVIEW_BACKUP_KEY, cooldownMs: 30000 }
 ```
 

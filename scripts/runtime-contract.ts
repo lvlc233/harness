@@ -39,7 +39,7 @@ export type RuntimeOptions = {
   hasFallbackProvider?: boolean;
   goalBudget?: { maxTokens?: number; maxCostUsd?: number };
   primaryRoute?: string;
-  primaryRoutes?: Record<string, { model: string; provider: string; priced: boolean; supportsCostBudget?: boolean; delegationRoles?: string[]; hasFallbackProvider?: boolean }>;
+  primaryRoutes?: Record<string, { model: string; provider: string; priced: boolean; supportsCostBudget?: boolean; delegationRoles?: string[]; hasFallbackProvider?: boolean; denyTools?: string[] }>;
   delegatedFrom?: string;
   delegationRole?: string;
   delegationRoles?: DelegationRoles;

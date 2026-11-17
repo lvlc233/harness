@@ -302,7 +302,7 @@ export class HarnessRuns {
     const provider = route?.provider ?? ((input.delegatedFrom && (roleProvider ?? this.options.delegationProvider)) || this.options.provider);
     const metadata = await runMetadata(input.cwd, provider);
     signal?.throwIfAborted();
-    metadata.executionPolicy = { ...structuredClone(this.options.executionPolicy ?? { osSandbox: false as const, toolPolicy: {} }), mode };
+    metadata.executionPolicy = { ...structuredClone(this.options.executionPolicy ?? { osSandbox: false as const, toolPolicy: {} }), mode, toolPolicy: this.effectiveToolPolicy(routeName) };
     if (this.closing || this.storageFailed)
       throw new Error("服务正在关闭或运行记录无法保存，暂不启动新任务。");
     if (
@@ -409,6 +409,15 @@ export class HarnessRuns {
   resolveRequestedModel(selection: unknown) {
     if (!this.options.selectModel) throw new Error("Runtime does not support model selection");
     return this.options.selectModel(selection, true);
+  }
+
+  private effectiveToolPolicy(primaryRoute?: string) {
+    const routes = this.options.primaryRoutes;
+    const denied = primaryRoute && routes && Object.hasOwn(routes, primaryRoute) ? routes[primaryRoute].denyTools : undefined;
+    return {
+      ...this.options.executionPolicy?.toolPolicy,
+      ...Object.fromEntries((denied ?? []).map(name => [name, "deny" as const])),
+    };
   }
 
   continuationModel(run: HarnessRun) {
@@ -632,7 +641,7 @@ export class HarnessRuns {
         runtime = this.factory(
           {
             ...this.options,
-            executionPolicy: { ...this.options.executionPolicy, osSandbox: false, toolPolicy: this.options.executionPolicy?.toolPolicy ?? {},
+            executionPolicy: { ...this.options.executionPolicy, osSandbox: false, toolPolicy: this.effectiveToolPolicy(run.primaryRoute),
               mode: this.options.executionPolicy?.mode === "plan" || run.mode === "plan" ? "plan" : "execute" },
             cwd: run.cwd,
             permission: run.permission,
