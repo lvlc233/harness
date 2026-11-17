@@ -5,6 +5,42 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createNativeModelRouting } from "../scripts/native-model-routing";
 
+test("summary output limits are independent of generation and remaining batch budgets", async () => {
+  const requests: { max_tokens: number; messages: KernelMessage[] }[] = [];
+  const provider = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push(JSON.parse(body));
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "summary" } }],
+      usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }));
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  try {
+    const config = {
+      cwd: process.cwd(), storage: ".local/tmp", port: 0, model: "fixture", maxSteps: 1,
+      baseUrl: `http://127.0.0.1:${(provider.address() as { port: number }).port}`,
+      maxTokens: 200, compactionMaxTokens: 30, timeoutMs: 2000,
+    };
+    const options = { cwd: config.cwd, env: {}, provider: "chat-completions", model: config.model };
+    const run = createNativeModelRouting(config).forRun(options);
+    const history: KernelMessage[] = [{ role: "user", content: "history" }];
+    await run.generate(history, [], AbortSignal.timeout(5000));
+    await run.compact(history, AbortSignal.timeout(5000));
+    assert.deepEqual(requests.map(request => request.max_tokens), [200, 30]);
+    const inputEstimate = estimateTokenUsage(requests[1].messages, [], { role: "assistant", content: "" }).inputTokens;
+    await run.compact(history, AbortSignal.timeout(5000), undefined, inputEstimate + 7);
+    assert.equal(requests[2].max_tokens, 7);
+    const responses = createNativeModelRouting({ ...config, modelProtocol: "responses", compactionMaxTokens: 15 }).forRun(options);
+    await assert.rejects(responses.compact(history, AbortSignal.timeout(5000)), /minimum of 16 output tokens/);
+    assert.equal(requests.length, 3);
+  } finally {
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+  }
+});
+
 test("an explicit same-model compactor uses service pricing instead of a delegated role override", async () => {
   const servicePrice = { input: 1, output: 2 };
   const rolePrice = { input: 9, output: 10 };

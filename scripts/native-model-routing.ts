@@ -26,6 +26,9 @@ export function validFallbackModel(model: unknown): model is string {
 }
 
 export function createNativeModelRouting(config: NativeConfig) {
+  if (config.compactionMaxTokens !== undefined && (!Number.isSafeInteger(config.compactionMaxTokens) ||
+    config.compactionMaxTokens < 1 || config.compactionMaxTokens > 131072))
+    throw new Error("Invalid compactionMaxTokens");
   if (config.nativeOutputSchema && config.modelProtocol === "anthropic-messages")
     throw new Error("nativeOutputSchema requires chat-completions or responses");
   const modelQueue = new ModelQueue(config.maxConcurrentModelRequests ?? 3);
@@ -139,7 +142,7 @@ export function createNativeModelRouting(config: NativeConfig) {
     const admit = <T>(signal: AbortSignal, call: () => Promise<T>) =>
       routeQueue ? routeQueue.run(signal, () => modelQueue.run(signal, call)) : modelQueue.run(signal, call);
     const route = primaryRoute ?? (options.delegatedFrom ? roleRoute ?? secondary : undefined);
-    const sender = (model: string, selectedRoute?: typeof secondary, fallbackRoute?: typeof fallback) => {
+    const sender = (model: string, selectedRoute?: typeof secondary, fallbackRoute?: typeof fallback, maxTokens = config.maxTokens) => {
       const alternate = selectedRoute ?? fallbackRoute;
       const routeName = selectedRoute ? (primaryRoute ? "named-primary" : "delegation") : fallbackRoute ? "fallback" : undefined;
       const limitRole = selectedRoute && roleRoute ? roleName : undefined;
@@ -147,6 +150,7 @@ export function createNativeModelRouting(config: NativeConfig) {
       const protocol = selectedRoute?.modelProtocol ?? (fallbackRoute ? fallbackRoute.modelProtocol ?? primaryRoute?.modelProtocol : undefined);
       return (protocol ? providers[protocol] : provider)({
         ...config,
+        maxTokens,
         ...(alternate && { baseUrl: alternate.baseUrl, apiKey: alternate.apiKey }),
         ...(fallbackRoute && { maxRetries: 0 }),
         beforeRequest: rateWindow ? signal => rateWindow.admit(signal) : config.beforeRequest,
@@ -182,7 +186,9 @@ export function createNativeModelRouting(config: NativeConfig) {
       billingRoute: { route: "fallback" as const, tokenPrice: fallbackPrice, model: reportedFallbackModel, protocol: runFallback.modelProtocol },
     }) : undefined;
     const routedModel = !primaryRoute && (options.delegatedFrom || config.compactionModel !== options.model) ? config.compactionModel : undefined;
-    const sendCompaction = routedModel ? sender(routedModel) : send;
+    const compactionMaxTokens = config.compactionMaxTokens ?? config.maxTokens;
+    const sendCompaction = routedModel ? sender(routedModel, undefined, undefined, compactionMaxTokens) :
+      sender(options.model, route, undefined, compactionMaxTokens);
     const compactionProtocol = (routedModel ? undefined : route?.modelProtocol) ?? config.modelProtocol;
     const generate: KernelOptions["generate"] = (messages, tools, signal, onText, onRetry, outputSchema, remainingTokens) =>
       admit(signal, async () => {
@@ -228,15 +234,16 @@ export function createNativeModelRouting(config: NativeConfig) {
       const oversized = () => new PublicRuntimeError("Compaction input exceeds the configured context budget; increase the context budget or start with less history");
       const batch = async (input: KernelMessage[]) => {
         compactSignal.throwIfAborted();
+        const minimum = compactionProtocol === "responses" ? responsesMinimumOutputTokens : 1;
+        requestOutputTokens(compactionMaxTokens, compactionMaxTokens, minimum);
         let outputBudget: number | undefined;
         if (remainingTokens !== undefined) {
           const estimatedInput = estimateTokenUsage(input, [], { role: "assistant", content: "" }).inputTokens;
           outputBudget = remainingTokens - estimatedInput;
-          const minimum = compactionProtocol === "responses" ? responsesMinimumOutputTokens : 1;
           if (outputBudget < minimum) {
             throw new PublicRuntimeError(`Run token budget cannot cover estimated compaction input and the protocol minimum of ${minimum} output tokens`);
           }
-          outputBudget = requestOutputTokens(config.maxTokens, outputBudget, minimum);
+          outputBudget = requestOutputTokens(compactionMaxTokens, outputBudget, minimum);
         }
         const result = await admit(compactSignal, () => sendCompaction(
           input, [], compactSignal, undefined, onRetry, undefined, outputBudget,

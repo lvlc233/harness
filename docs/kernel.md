@@ -78,7 +78,7 @@ Go 模型与路由见 [OpenCode Go 文档](https://opencode.ai/v2/docs/console/g
 
 对支持严格结构化输出的端点，可在 YAML 中设置 `nativeOutputSchema: true`。有 schema 的运行会通过 Chat Completions 的 `response_format` 或 Responses 的 `text.format` 发送 `json_schema`，最终回复仍经本地校验。供应商拒绝 schema 时运行失败。兼容端点默认采用提示词加本地校验。压缩请求不发送回复 schema。
 
-通过 YAML 的 `compactionModel` 或环境变量 `HARNESS_COMPACTION_MODEL` 为自动和手动压缩指定同一端点上的摘要模型。摘要请求与普通推理共享并发和限流配置。用量和费用归入实际执行的模型，且计入运行预算。启用费用上限时，需要在 `modelPrices` 提供摘要模型的价格才能执行压缩。
+通过 YAML 的 `compactionModel` 或环境变量 `HARNESS_COMPACTION_MODEL` 为自动和手动压缩指定同一端点上的摘要模型。可通过 YAML/profile 的 `compactionMaxTokens` 或环境变量 `HARNESS_COMPACTION_MAX_TOKENS` 独立设置每批摘要的输出上限，范围 1 至 131072，省略时沿用 `maxTokens`。Responses 摘要要求至少 16 个输出 token。摘要请求与普通推理共享并发和限流配置。用量和费用归入实际执行的模型，且计入运行预算。启用费用上限时，需要在 `modelPrices` 提供摘要模型的价格才能执行压缩。
 
 可在团队 YAML 配置中用 `modelAliases` 为模型 ID 定义别名，例如 `modelAliases: { fast: model-a, smart: model-b }`。主模型、委派和压缩均接受别名，包括对应的环境变量。每个别名直接指向一个模型 ID，价格表使用实际 ID。选中的 profile 若定义 `modelAliases`，会替换基础映射。
 
