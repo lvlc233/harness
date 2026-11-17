@@ -30,7 +30,7 @@ export type KernelTool = {
   approval: boolean;
   approvalContext?: string;
   sideEffect?: boolean;
-  execute(input: Record<string, unknown>, signal: AbortSignal): Promise<string>;
+  execute(input: Record<string, unknown>, signal: AbortSignal, onProgress?: (detail: string) => void): Promise<string>;
 };
 
 export class ToolPermissionError extends Error {}
@@ -740,8 +740,23 @@ export class NativeRuntime {
             const deadline = this.options.toolTimeoutMs === undefined ? undefined : AbortSignal.timeout(this.options.toolTimeoutMs);
             const executionSignal = deadline ? AbortSignal.any([signal, deadline]) : signal;
             rememberFailure = true;
+            let progressOpen = true;
+            let progressCount = 0;
             try {
-              result = await tool.execute(input as Record<string, unknown>, executionSignal);
+              result = await tool.execute(input as Record<string, unknown>, executionSignal, detail => {
+                if (!progressOpen || executionSignal.aborted || progressCount >= 32) return;
+                progressCount++;
+                emit({
+                  type: "activity",
+                  label,
+                  detail: detail.slice(0, 1024).replace(/[\u0000-\u001f\u007f-\u009f]/g, " "),
+                  status: "running",
+                  callId: call.id,
+                  toolName: tool.name,
+                  spanId: toolSpan,
+                  parentSpanId: modelSpan,
+                });
+              });
               executionSignal.throwIfAborted();
             } catch (error) {
               if (deadline?.aborted && !signal.aborted) {
@@ -750,6 +765,8 @@ export class NativeRuntime {
               }
               if (error instanceof ToolPermissionError) errorCode = "permission_denied";
               throw error;
+            } finally {
+              progressOpen = false;
             }
           } catch (error) {
             signal.throwIfAborted();

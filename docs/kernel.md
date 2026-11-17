@@ -207,6 +207,8 @@ ask_user 是内核内置工具：生成真实 input request，等待用户逐字
 
 每台 MCP 服务器可配置 `maxResponseBytes`，范围 1024 字节至 8 MiB，默认 8 MiB。stdio 使用 SDK 的读缓冲限制，远程连接在解析前限制每个 HTTP 响应体的解码字节数。SSE 长连接同样受单响应上限约束。
 
+已批准的 MCP 工具调用可通过进度通知更新运行活动。进度沿用该次工具调用的 ID 和 span，每次调用最多记录 32 条。进度是运行事件，工具的最终结果仍单独传给模型。
+
 `harness mcp-serve --workspace <id> [--url <本机服务地址>]` 把已有的 Harness 服务暴露为 stdio MCP 工具。客户端可以列出、启动、查看和取消指定项目内的运行。启动默认使用计划模式，执行模式也使用 ask 权限。查看工具返回待处理请求的摘要，审批和回答继续通过 Harness 客户端完成。
 
 外部客户端可用 `harness_steer_run` 给同一项目的活动运行提交事件或指令。它返回队列 ID，随后可用 `harness_get_run` 查询交付状态，或通过 `harness_withdraw_instruction` 撤回尚未交付的指令。补充内容在下一次推理前进入上下文。

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { McpConnections } from "../scripts/kernel/mcp";
+import { NativeRuntime } from "../scripts/kernel/runtime";
+import type { HostEvent } from "../src/domain/protocol";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
@@ -26,8 +28,16 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 const server = new Server({name:'fixture',version:'1.0.0'},{capabilities:{tools:{}}});
 server.setRequestHandler(ListToolsRequestSchema, async()=>({tools:[{name:'echo',description:'Echo',inputSchema:{type:'object',properties:{text:{type:'string'}},required:['text']}},{name:'hidden',inputSchema:{type:'object'}}]}));
-server.setRequestHandler(CallToolRequestSchema, async request=>{
+server.setRequestHandler(CallToolRequestSchema, async (request, extra)=>{
   const text = request.params.arguments.text;
+  const progressToken = request.params._meta?.progressToken;
+  if (text === 'with progress' && progressToken !== undefined) {
+    for (let progress = 1; progress <= 40; progress++) {
+      await extra.sendNotification({ method: 'notifications/progress',
+        params: { progressToken, progress, total: 40, message: 'step' + String.fromCharCode(27) + 'ok' } });
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
   if (text === 'structured only') return {content:[],structuredContent:{count:2,items:['one','two']}};
   if (text === 'mixed') return {content:[{type:'text',text:'summary'},{type:'image',data:'YWJj',mimeType:'image/png'}],structuredContent:{count:1}};
   return {content:[{type:'text',text}]};
@@ -64,6 +74,34 @@ await server.connect(new StdioServerTransport());
       { structuredContent: { count: 2, items: ["one", "two"] } });
     assert.deepEqual(JSON.parse(await tools[0].execute({ text: "mixed" }, AbortSignal.timeout(2000))),
       { structuredContent: { count: 1 }, text: "summary\n[MCP image content omitted: this tool surface is text-only]" });
+    const progressEvents: HostEvent[] = [];
+    const runtime = new NativeRuntime({
+      maxSteps: 2,
+      tools,
+      async generate(messages) {
+        if (messages.at(-1)?.role === "tool") {
+          assert.equal(messages.at(-1)?.content, "with progress");
+          return { role: "assistant", content: "done" };
+        }
+        return { role: "assistant", content: "", tool_calls: [{
+          id: "mcp-progress-call", type: "function",
+          function: { name: tools[0].name, arguments: '{"text":"with progress"}' },
+        }] };
+      },
+    });
+    await runtime.run("exercise progress", event => {
+      progressEvents.push(event);
+      if (event.type === "request" && event.request.status === "pending")
+        void runtime.respond(event.request.id, { decision: "allow-once" });
+    }, AbortSignal.timeout(5000));
+    const activity = progressEvents.filter((event): event is Extract<HostEvent, { type: "activity" }> =>
+      event.type === "activity" && event.callId === "mcp-progress-call");
+    const progress = activity.slice(1, -1);
+    assert(progress.length > 0 && progress.length <= 32);
+    assert(progress.every(event => event.status === "running" && event.spanId === activity[0].spanId &&
+      event.parentSpanId === activity[0].parentSpanId));
+    assert.equal(progress[0].detail, "1/40 · step ok");
+    assert.equal(activity.at(-1)?.status, "done");
     const config = resolve(directory, "harness.yml");
     await writeFile(config, JSON.stringify({ mcpServers: servers }));
     const cli = async (...args: string[]) => JSON.parse((await promisify(execFile)(

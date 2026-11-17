@@ -229,12 +229,19 @@ export class McpConnections {
                 description: `${server.name}/${tool.name}: ${(tool.description ?? "").slice(0, 4000)}`,
                 parameters: tool.inputSchema,
                 approval: true,
-                execute: async (input, callSignal) => {
+                execute: async (input, callSignal, onProgress) => {
                   if (this.closed) throw new Error("MCP connection closed");
                   const result = await client.callTool(
                     { name: tool.name, arguments: input },
                     undefined,
-                    { signal: callSignal, timeout: 120000 },
+                    {
+                      signal: callSignal,
+                      timeout: 120000,
+                      onprogress: onProgress && (({ progress, total, message }) => {
+                        const position = total === undefined ? String(progress) : `${progress}/${total}`;
+                        onProgress(message ? `${position} · ${message}` : position);
+                      }),
+                    },
                   );
                   const content = Array.isArray(result.content)
                     ? result.content
