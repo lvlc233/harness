@@ -41,7 +41,7 @@ const commandOptions: Record<string, string[]> = {
   usage: ["url", "format"],
   title: ["url", "format", "title"],
   output: ["url", "format", "output-id", "offset", "limit"],
-  diagnose: ["format", "cd", "profile"],
+  diagnose: ["format", "cd", "profile", "check-terminal-sandbox"],
   "mcp-list": ["format", "cd", "profile"],
   "mcp-inspect": ["format", "cd", "profile"],
   "mcp-serve": ["url", "workspace"],
@@ -98,7 +98,7 @@ const usageLines = `
   usage <run-id>
   title <run-id> --title <new-title>
   output <run-id> --output-id <id> [--offset n] [--limit n]
-  diagnose [--format json]
+  diagnose [--format json] [--check-terminal-sandbox]
   mcp-list [--cd directory] [--profile name]
   mcp-inspect <server-name> [--cd directory] [--profile name]
   mcp-serve --workspace id [--url origin]
@@ -203,6 +203,7 @@ type Args = {
   model?: string;
   route?: string;
   "require-terminal-sandbox"?: true;
+  "check-terminal-sandbox"?: true;
 };
 export function parseHarnessArgs(argv: string[], serviceOrigin?: string): Args {
   const input = [...argv];
@@ -270,7 +271,7 @@ export function parseHarnessArgs(argv: string[], serviceOrigin?: string): Args {
     const value = input[i];
     if (value.startsWith("--")) {
       const name = value.slice(2);
-      if ((name === "preview" || name === "require-terminal-sandbox") && !seen.has(name)) {
+      if ((name === "preview" || name === "require-terminal-sandbox" || name === "check-terminal-sandbox") && !seen.has(name)) {
         seen.add(name);
         result[name] = true;
         continue;
@@ -508,7 +509,15 @@ export async function harnessCli(argv: string[]): Promise<number> {
     try {
       const { nativeConfig } = await import("./serve-native");
       const { configDiagnostics } = await import("./diagnostics");
-      process.stdout.write(JSON.stringify(configDiagnostics(await nativeConfig({ cwd: args.cd, profile: args.profile })), null, 2) + "\n");
+      const config = await nativeConfig({ cwd: args.cd, profile: args.profile });
+      const diagnostics = configDiagnostics(config);
+      if (args["check-terminal-sandbox"]) {
+        const { checkTerminalSandbox } = await import("../runtime/terminal.mjs");
+        const status = await checkTerminalSandbox(config.terminalSandboxImage);
+        process.stdout.write(JSON.stringify({ ...diagnostics, terminalSandboxCheck: status }, null, 2) + "\n");
+        return status === "ready" ? 0 : 1;
+      }
+      process.stdout.write(JSON.stringify(diagnostics, null, 2) + "\n");
       return 0;
     } catch (error) {
       process.stderr.write((error as Error).message + "\n");

@@ -14,6 +14,8 @@ serve 和 diagnose 支持 --cd <目录>、--profile <名称>。命令参数优�
 
 diagnose [--format json] 不需要启动服务，打印当前进程环境解析的配置、版本、目录、限制与能力。仅报告凭据是否存在，不打印密钥、MCP 参数或环境变量；端点移除用户信息和查询参数。不会请求模型或验证服务可达性，也不代表已运行服务采用相同配置。输出包含本机路径，适合本地诊断。
 
+`harness diagnose --check-terminal-sandbox` 额外检查配置所选的本机 Docker Linux 引擎与镜像。JSON 字段 `terminalSandboxCheck` 为 `ready` 时退出 0，其他值分别表示未配置（`not-configured`）、引擎不可用（`engine-unavailable`）、引擎或镜像不属于 Linux（`non-linux-engine`、`non-linux-image`）或镜像缺失（`image-missing`），退出 1。检查只读取引擎和镜像元数据，不拉取镜像、不启动容器，也不验证工作区挂载或命令执行。
+
 - run "指令"：创建并跟随运行；run - 从 stdin 读取 UTF-8。
 - run 支持 --mode plan|execute：单次选择更严格的计划模式；计划服务拒绝 execute 请求。运行模式写入记录和策略快照，分叉与续接保持计划限制。
 

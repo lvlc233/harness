@@ -22,6 +22,26 @@ function dockerCommand(host, args) {
   return exec("docker", [...host, ...args], { env: terminalEnvironment(), timeout: 15000, windowsHide: true });
 }
 
+export async function checkTerminalSandbox(image) {
+  if (!image) return "not-configured";
+  try {
+    const host = dockerHost();
+    const engine = await dockerCommand(host, ["info", "--format", "{{.OSType}}"]);
+    const os = engine.stdout.trim();
+    if (!os) return "engine-unavailable";
+    if (os !== "linux") return "non-linux-engine";
+    try {
+      const inspected = await dockerCommand(host, ["image", "inspect", "--format", "{{.Os}}", image]);
+      return inspected.stdout.trim() === "linux" ? "ready" : "non-linux-image";
+    } catch (error) {
+      if (/No such image|No such object/i.test(String(error.stderr))) return "image-missing";
+      return "engine-unavailable";
+    }
+  } catch {
+    return "engine-unavailable";
+  }
+}
+
 async function removeSandbox(host, container) {
   try {
     await dockerCommand(host, ["rm", "--force", "--volumes", container]);

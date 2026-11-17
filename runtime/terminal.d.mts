@@ -1,4 +1,7 @@
 export const dockerTerminalContext: string;
+export function checkTerminalSandbox(image?: string): Promise<
+  "not-configured" | "engine-unavailable" | "non-linux-engine" | "image-missing" | "non-linux-image" | "ready"
+>;
 export function recoverTerminalSandboxes(owner: string): Promise<void>;
 export type TerminalSandboxLimits = { cpus?: number; memoryMiB?: number; pids?: number };
 export function terminalSandboxLimits(value?: unknown): Required<TerminalSandboxLimits>;
