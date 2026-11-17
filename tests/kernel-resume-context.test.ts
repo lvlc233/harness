@@ -1,6 +1,43 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NativeRuntime } from "../scripts/kernel/runtime";
+import { NativeRuntime, type KernelMessage } from "../scripts/kernel/runtime";
+import { auditTranscript } from "../src/domain/run-audit";
+
+test("continuation omits orphaned and duplicate tool results from model context", async () => {
+  const history: KernelMessage[] = [
+    { role: "user", content: "previous" },
+    { role: "assistant", content: "", tool_calls: ["done", "unknown"].map(id => ({
+      id, type: "function", function: { name: "write", arguments: "{}" },
+    })) },
+    { role: "tool", tool_call_id: "orphan", content: "unmatched" },
+    { role: "tool", tool_call_id: "done", content: "actual result" },
+    { role: "tool", tool_call_id: "done", content: "duplicate result" },
+  ];
+  const original = structuredClone(history);
+  let looked = false;
+  const runtime = new NativeRuntime({
+    maxSteps: 1,
+    history,
+    tools: [{ name: "write", description: "write", parameters: {}, approval: false,
+      execute: async () => { assert.fail("continuation executed a previous tool call"); } }],
+    async generate(messages) {
+      looked = true;
+      const tail = messages.slice(-4);
+      assert.deepEqual(tail.map(message => message.role), ["assistant", "tool", "tool", "user"]);
+      assert.deepEqual(tail[1], history[3]);
+      assert.equal(tail[2].tool_call_id, "unknown");
+      assert.match(tail[2].content ?? "", /outcome of this operation is unknown/);
+      return { role: "assistant", content: "continued" };
+    },
+  });
+  await runtime.run("continue", () => {}, AbortSignal.timeout(5000));
+  assert.ok(looked);
+  assert.deepEqual(history, original);
+  assert.deepEqual(auditTranscript(history).issues, [
+    { messageIndex: 2, code: "orphan_tool_result" },
+    { messageIndex: 4, code: "orphan_tool_result" },
+  ]);
+});
 
 test("continuation refreshes system instructions while retaining historical tool results", async () => {
   const runtime = new NativeRuntime({

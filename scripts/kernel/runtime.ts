@@ -865,12 +865,15 @@ function recoverTranscript(history: KernelMessage[]): KernelMessage[] {
     pending.clear();
   };
   for (const message of structuredClone(history)) {
-    if (message.role !== "tool") flush();
+    if (message.role === "tool") {
+      // Unmatched results remain in the source transcript for audit.
+      if (!message.tool_call_id || !pending.delete(message.tool_call_id)) continue;
+    } else {
+      flush();
+    }
     messages.push(message);
     if (message.role === "assistant")
       for (const call of message.tool_calls ?? []) pending.add(call.id);
-    if (message.role === "tool" && message.tool_call_id)
-      pending.delete(message.tool_call_id);
   }
   flush();
   return messages;
