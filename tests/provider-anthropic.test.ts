@@ -3,6 +3,42 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { anthropicProvider } from "../scripts/kernel/provider-anthropic";
+import { responsesProvider } from "../scripts/kernel/provider-responses";
+
+test("Messages and Responses reject malformed tool call identities before creating a turn", async () => {
+  const server = createServer((req, res) => {
+    req.resume();
+    const messages = [
+      { type: "message_start", message: {} },
+      ...[0, 1].flatMap(index => [
+        { type: "content_block_start", index, content_block: { type: "tool_use", id: "duplicate", name: "read", input: {} } },
+        { type: "content_block_stop", index },
+      ]),
+      { type: "message_delta", delta: { stop_reason: "tool_use" } },
+      { type: "message_stop" },
+    ];
+    const responses = [{ type: "response.completed", response: {
+      status: "completed", output: [{ type: "function_call", call_id: "id", name: " \t ", arguments: "{}" }],
+    } }];
+    const events = req.url === "/v1/messages" ? messages : responses;
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(events.map(event => "data: " + JSON.stringify(event) + "\n\n").join(""));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const config = {
+      baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`,
+      model: "fixture", maxTokens: 100, timeoutMs: 5000,
+    };
+    for (const createProvider of [anthropicProvider, responsesProvider]) {
+      await assert.rejects(createProvider(config)([], [], AbortSignal.timeout(5000)), /invalid or duplicate tool call identifiers/);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
 
 test("Messages tool calls stream into kernel messages and round trip as native tool results", async () => {
   const requests: unknown[] = [];

@@ -2,6 +2,7 @@ import type { KernelMessage, KernelTool, ToolCall } from "./runtime";
 import { PublicRuntimeError } from "../runtime-contract";
 import { readModelEvents } from "./model-sse";
 import { isTokenCount } from "../../src/domain/run-usage";
+import { validateToolCallIdentities } from "./provider-tool-calls";
 
 export function responsesInput(messages: KernelMessage[], tools: KernelTool[]) {
   const input: object[] = [];
@@ -29,7 +30,6 @@ export function completedResponse(response: any): KernelMessage {
   if (response?.status !== "completed" || !Array.isArray(response.output)) throw invalid();
   const text: string[] = [];
   const calls: ToolCall[] = [];
-  const ids = new Set<string>();
   for (const item of response.output) {
     if (item?.type === "message" && item.role === "assistant" && Array.isArray(item.content)) {
       if (item.status !== "completed") throw invalid();
@@ -40,15 +40,15 @@ export function completedResponse(response: any): KernelMessage {
       }
     } else if (item?.type === "function_call") {
       if ((item.status !== undefined && item.status !== "completed") ||
-          typeof item.call_id !== "string" || !item.call_id || ids.has(item.call_id) ||
-          typeof item.name !== "string" || !item.name || typeof item.arguments !== "string") throw invalid();
-      ids.add(item.call_id);
+          typeof item.call_id !== "string" || typeof item.name !== "string" ||
+          typeof item.arguments !== "string") throw invalid();
       calls.push({ id: item.call_id, type: "function", function: { name: item.name, arguments: item.arguments } });
     } else if (item?.type !== "reasoning") {
       throw invalid();
     }
   }
   if (!text.length && !calls.length) throw invalid();
+  validateToolCallIdentities(calls);
   const { input_tokens, output_tokens, total_tokens } = response.usage ?? {};
   const cached = response.usage?.input_tokens_details?.cached_tokens;
   const reasoning = response.usage?.output_tokens_details?.reasoning_tokens;

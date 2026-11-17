@@ -3,6 +3,7 @@ import { modelEndpoint, openCodeSessionHeader, requestOutputTokens, sendModelReq
 import { readModelEvents } from "./model-sse";
 import { PublicRuntimeError } from "../runtime-contract";
 import { isTokenCount } from "../../src/domain/run-usage";
+import { validateToolCallIdentities } from "./provider-tool-calls";
 
 type Block =
   | { type: "text"; text: string }
@@ -112,8 +113,8 @@ async function readMessages(body: ReadableStream<Uint8Array>, onText?: (chunk: s
         if (value?.type === "text" && typeof value.text === "string") {
           blocks.set(index, { value, json: "", closed: false });
           if (value.text) onText?.(value.text);
-        } else if (value?.type === "tool_use" && typeof value.id === "string" && value.id &&
-          typeof value.name === "string" && value.name && value.input && typeof value.input === "object" &&
+        } else if (value?.type === "tool_use" && typeof value.id === "string" &&
+          typeof value.name === "string" && value.input && typeof value.input === "object" &&
           !Array.isArray(value.input)) {
           blocks.set(index, { value, json: "", closed: false });
         } else {
@@ -140,18 +141,16 @@ async function readMessages(body: ReadableStream<Uint8Array>, onText?: (chunk: s
     throw invalid();
   let content = "";
   const tool_calls: ToolCall[] = [];
-  const ids = new Set<string>();
   for (const [, { value, json, closed }] of [...blocks].sort(([a], [b]) => a - b)) {
     if (!closed) throw invalid();
     if (value.type === "text") content += value.text;
     if (value.type === "tool_use") {
-      if (ids.has(value.id)) throw invalid();
-      ids.add(value.id);
       const input = json ? toolInput(json) : value.input;
       tool_calls.push({ id: value.id, type: "function", function: { name: value.name, arguments: JSON.stringify(input) } });
     }
   }
   if ((reason === "tool_use") !== !!tool_calls.length) throw invalid();
+  validateToolCallIdentities(tool_calls);
   return {
     role: "assistant", content,
     usage: messagesUsage(usage),

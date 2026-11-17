@@ -5,6 +5,7 @@ import { PublicRuntimeError } from "../runtime-contract";
 import { setTimeout as delay } from "node:timers/promises";
 import { isTokenCount } from "../../src/domain/run-usage";
 import { providerLimits, type ProviderLimits } from "./provider-limits";
+import { validateToolCallIdentities } from "./provider-tool-calls";
 
 import { isReasoningEffort, type ReasoningEffort } from "../../src/domain/harness";
 
@@ -285,13 +286,7 @@ function validateToolCallFinish(finish: string, calls: ToolCall[]) {
   if ((finish === "tool_calls") !== (calls.length > 0)) {
     throw new PublicRuntimeError("Model finish reason does not match the tool calls");
   }
-  const ids = new Set<string>();
-  for (const call of calls) {
-    if (!call.id.trim() || !call.function.name.trim() || ids.has(call.id)) {
-      throw new PublicRuntimeError("Model response has invalid or duplicate tool call identifiers");
-    }
-    ids.add(call.id);
-  }
+  validateToolCallIdentities(calls);
 }
 
 async function readStream(
