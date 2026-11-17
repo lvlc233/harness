@@ -15,7 +15,11 @@ test("MCP stdio server launches and inspects workspace runs without crossing the
   let entered: () => void = () => {};
   const waitingForEvent = new Promise<void>(resolve => { release = resolve; });
   const initialInference = new Promise<void>(resolve => { entered = resolve; });
-  const service = await createHarnessServer({ cwd, provider: "fixture", model: "fixture", env: {}, supportsSteering: true }, resolve(cwd, "state"),
+  const service = await createHarnessServer({
+    cwd, provider: "fixture", model: "fixture", env: {}, supportsSteering: true,
+    executionPolicy: { mode: "execute", osSandbox: false, terminalBackend: "docker", toolPolicy: {} },
+    primaryRoutes: { review: { model: "review-model", provider: "anthropic-messages", priced: true } },
+  }, resolve(cwd, "state"),
     (options, checkpoint) => new NativeRuntime({
       maxSteps: 2, tools: [], mode: options.executionPolicy?.mode, checkpoint,
       async generate(messages, _tools, signal) {
@@ -47,19 +51,27 @@ test("MCP stdio server launches and inspects workspace runs without crossing the
       args: [resolve("bin/harness.mjs"), "mcp-serve", "--workspace", "allowed", "--url", origin],
       stderr: "pipe",
     }), { timeout: 10000 });
-    assert.equal((await client.listTools()).tools.length, 6);
+    assert((await client.listTools()).tools.some(tool => tool.name === "harness_list_models"));
     const call = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args });
     const value = (response: Awaited<ReturnType<typeof call>>) => {
       assert.notEqual(response.isError, true);
       assert(Array.isArray(response.content));
       return JSON.parse(response.content[0].text);
     };
-    const { id } = value(await call("harness_start_run", { prompt: "inspect" }));
+    const models = value(await call("harness_list_models"));
+    assert.deepEqual(models, await (await fetch(origin + "/api/harness/models")).json());
+    assert.equal(models.primaryRoutes[0].name, "review");
+    assert.equal((await call("harness_start_run", { prompt: "invalid", primaryRoute: "missing" })).isError, true);
+    const { id } = value(await call("harness_start_run", { prompt: "inspect", primaryRoute: "review", requireTerminalSandbox: true }));
     const events = (runId: string) => fetch(origin + "/api/harness/runs/" + runId + "/events", { signal: AbortSignal.timeout(5000) }).then(res => res.text());
     await events(id);
     const view = value(await call("harness_get_run", { id }));
     assert.equal(view.status, "completed");
     assert.equal(view.latestAnswer, "plan result");
+    assert.equal(view.primaryRoute, "review");
+    assert.equal(view.model, "review-model");
+    assert.equal(view.provider, "anthropic-messages");
+    assert.equal(view.terminalBackend, "docker");
     assert.equal(service.runs.get(id).permission, "ask");
     const other = await service.runs.create({ workspaceId: "other", boxId: "other", prompt: "unrelated", cwd, permission: "ask" });
     assert.equal((await call("harness_get_run", { id: other.id })).isError, true);

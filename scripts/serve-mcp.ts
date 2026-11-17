@@ -48,6 +48,8 @@ export async function serveMcp(origin: string, workspaceId: string) {
     return { definition: { name, description, inputSchema }, validate: compileToolSchema(inputSchema), call };
   };
   const tools = [
+    tool("harness_list_models", "List the service's default model and named routes without querying providers.", {}, [],
+      async (_input, signal) => api("models", signal)),
     tool("harness_list_runs", "List recent runs in the configured Harness workspace.", {}, [], async (_input, signal) => {
       const records: HarnessRun[] = await api("runs?workspaceId=" + encodeURIComponent(workspaceId), signal);
       return { runs: records.slice(0, 50).map(({ id, title, status, mode, createdAt }) => ({ id, title, status, mode, createdAt })),
@@ -56,8 +58,11 @@ export async function serveMcp(origin: string, workspaceId: string) {
     tool("harness_start_run", "Queue a new Harness run. Plan mode is the default. Execute mode uses the Harness approval interface.", {
       prompt: { type: "string", minLength: 1, maxLength: 32000 },
       mode: { type: "string", enum: ["plan", "execute"] },
+      primaryRoute: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
+      requireTerminalSandbox: { type: "boolean" },
     }, ["prompt"], async (input, signal) => api("runs", signal, {
       workspaceId, boxId: randomUUID(), prompt: input.prompt, permission: "ask", mode: input.mode ?? "plan",
+      primaryRoute: input.primaryRoute, requireTerminalSandbox: input.requireTerminalSandbox,
     })),
     tool("harness_get_run", "Read status, the latest assistant message, and pending request summaries.", { id: runId }, ["id"], async (input, signal) => {
       const run = await scopedRun(input.id, signal);
@@ -65,6 +70,8 @@ export async function serveMcp(origin: string, workspaceId: string) {
       const requests = new Map<string, RequestCard>();
       for (const { event } of run.events) if (event.type === "request") requests.set(event.request.id, event.request);
       return { id: run.id, status: run.status, mode: run.mode, model: run.model,
+        primaryRoute: run.primaryRoute ?? null, provider: run.metadata?.provider ?? null,
+        terminalBackend: run.metadata?.executionPolicy?.terminalBackend ?? null,
         latestAnswer: last?.content?.slice(0, 16000) ?? null,
         steering: (run.steering ?? []).slice(-50).map(({ id, status, queuedAt }) => ({ id, status, queuedAt })),
         pending: [...requests.values()].filter(request => request.status === "pending")

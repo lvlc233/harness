@@ -211,4 +211,6 @@ ask_user 是内核内置工具：生成真实 input request，等待用户逐字
 
 `harness mcp-serve --workspace <id> [--url <本机服务地址>]` 把已有的 Harness 服务暴露为 stdio MCP 工具。客户端可以列出、启动、查看和取消指定项目内的运行。启动默认使用计划模式，执行模式也使用 ask 权限。查看工具返回待处理请求的摘要，审批和回答继续通过 Harness 客户端完成。
 
+`harness_list_models` 返回服务的默认模型与命名路由，无需请求模型供应商。`harness_start_run` 可通过 `primaryRoute` 选择其中的命名路由，通过 `requireTerminalSandbox: true` 要求服务配置 Docker 终端后端。`harness_get_run` 返回实际模型、协议、路由和终端后端记录。
+
 外部客户端可用 `harness_steer_run` 给同一项目的活动运行提交事件或指令。它返回队列 ID，随后可用 `harness_get_run` 查询交付状态，或通过 `harness_withdraw_instruction` 撤回尚未交付的指令。补充内容在下一次推理前进入上下文。
