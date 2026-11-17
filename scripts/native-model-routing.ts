@@ -70,6 +70,7 @@ export function createNativeModelRouting(config: NativeConfig) {
   const routeQueues = new Map<string, ModelQueue>();
   for (const [name, route] of primaryRoutes) {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !isModelProtocol(route.modelProtocol) ||
+        (route.maxTokens !== undefined && (!Number.isSafeInteger(route.maxTokens) || route.maxTokens < 1 || route.maxTokens > 131072)) ||
         (route.tokenPrice !== undefined && !validTokenPrice(route.tokenPrice)))
       throw new Error("Invalid primary provider route");
     const routeConfig = { ...config, ...route, reasoningEffort: undefined };
@@ -145,13 +146,14 @@ export function createNativeModelRouting(config: NativeConfig) {
     const admit = <T>(signal: AbortSignal, call: () => Promise<T>) =>
       routeQueue ? routeQueue.run(signal, () => modelQueue.run(signal, call)) : modelQueue.run(signal, call);
     const route = primaryRoute ?? (options.delegatedFrom ? roleRoute ?? secondary : undefined);
-    const sender = (model: string, selectedRoute?: typeof secondary, fallbackRoute?: typeof fallback, maxTokens = config.maxTokens) => {
+    const primaryMaxTokens = primaryRoute?.maxTokens ?? config.maxTokens;
+    const sender = (model: string, selectedRoute?: typeof secondary, fallbackRoute?: typeof fallback, maxTokens = primaryMaxTokens) => {
       const alternate = selectedRoute ?? fallbackRoute;
       const routeName = selectedRoute ? (primaryRoute ? "named-primary" : "delegation") : fallbackRoute ? "fallback" : undefined;
       const limitRole = selectedRoute && roleRoute ? roleName : undefined;
       const limitKey = JSON.stringify([routeName ?? "primary", primaryRouteName ?? limitRole, model]);
       const protocol = selectedRoute?.modelProtocol ?? (fallbackRoute ? fallbackRoute.modelProtocol ?? primaryRoute?.modelProtocol : undefined);
-      return (protocol ? providers[protocol] : provider)({
+      const generate = (protocol ? providers[protocol] : provider)({
         ...config,
         maxTokens,
         ...(alternate && { baseUrl: alternate.baseUrl, apiKey: alternate.apiKey }),
@@ -168,6 +170,11 @@ export function createNativeModelRouting(config: NativeConfig) {
           selectedRoute ? undefined : options.reasoningEffort ?? config.reasoningEffort,
         sessionId: options.sessionId,
       });
+      return (...args: Parameters<typeof generate>) => {
+        if (primaryRoute?.maxTokens !== undefined && (protocol ?? config.modelProtocol) === "responses")
+          requestOutputTokens(maxTokens, maxTokens, responsesMinimumOutputTokens);
+        return generate(...args);
+      };
     };
     const send = sender(options.model, route);
     const runFallback = options.delegatedFrom ? undefined : primaryRoute ? primaryRoute.fallbackProvider : fallback;
@@ -189,7 +196,7 @@ export function createNativeModelRouting(config: NativeConfig) {
       billingRoute: { route: "fallback" as const, tokenPrice: fallbackPrice, model: reportedFallbackModel, protocol: runFallback.modelProtocol },
     }) : undefined;
     const routedModel = !primaryRoute && (options.delegatedFrom || config.compactionModel !== options.model) ? config.compactionModel : undefined;
-    const compactionMaxTokens = config.compactionMaxTokens ?? config.maxTokens;
+    const compactionMaxTokens = config.compactionMaxTokens ?? primaryMaxTokens;
     const sendCompaction = routedModel ? sender(routedModel, undefined, undefined, compactionMaxTokens) :
       sender(options.model, route, undefined, compactionMaxTokens);
     const compactionProtocol = (routedModel ? undefined : route?.modelProtocol) ?? config.modelProtocol;

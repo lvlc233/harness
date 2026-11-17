@@ -5,6 +5,54 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createNativeModelRouting } from "../scripts/native-model-routing";
 
+test("named output caps apply to generation standby and summaries independently of the default route", async () => {
+  const requests: { path: string; cap: number }[] = [];
+  const provider = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const input = JSON.parse(body);
+    requests.push({ path: req.url ?? "", cap: input.max_tokens });
+    if (req.url?.startsWith("/named")) { res.writeHead(503).end(); return; }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "summary" } }] }));
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  try {
+    const baseUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
+    const config = {
+      cwd: process.cwd(), storage: ".local/tmp", port: 0, model: "fixture", maxSteps: 1,
+      baseUrl: baseUrl + "/default", maxTokens: 200, timeoutMs: 2000, maxRetries: 0,
+      primaryRoutes: { brief: { model: "fixture", modelProtocol: "chat-completions" as const, baseUrl: baseUrl + "/named",
+        maxTokens: 40, fallbackProvider: { baseUrl: baseUrl + "/standby" } },
+        summary: { model: "fixture", modelProtocol: "chat-completions" as const, baseUrl: baseUrl + "/summary", maxTokens: 40 } },
+    };
+    const options = { cwd: config.cwd, env: {}, provider: "chat-completions", model: config.model };
+    const routing = createNativeModelRouting(config);
+    const history: KernelMessage[] = [{ role: "user", content: "history" }];
+    await routing.forRun(options).generate(history, [], AbortSignal.timeout(5000));
+    await routing.forRun({ ...options, primaryRoute: "brief" }).generate(history, [], AbortSignal.timeout(5000));
+    const summary = routing.forRun({ ...options, primaryRoute: "summary" });
+    await summary.compact(history, AbortSignal.timeout(5000));
+    await summary.generate(history, [], AbortSignal.timeout(5000), undefined, undefined, undefined, 7);
+    const overridden = createNativeModelRouting({ ...config, compactionMaxTokens: 20 }).forRun({ ...options, primaryRoute: "summary" });
+    await overridden.compact(history, AbortSignal.timeout(5000));
+    assert.deepEqual(requests, [
+      { path: "/default/chat/completions", cap: 200 }, { path: "/named/chat/completions", cap: 40 },
+      { path: "/standby/chat/completions", cap: 40 }, { path: "/summary/chat/completions", cap: 40 },
+      { path: "/summary/chat/completions", cap: 7 }, { path: "/summary/chat/completions", cap: 20 },
+    ]);
+    const responses = createNativeModelRouting({ ...config, primaryRoutes: {
+      tiny: { model: "fixture", modelProtocol: "responses", baseUrl, maxTokens: 15 },
+    } }).forRun({ ...options, primaryRoute: "tiny" });
+    await assert.rejects(responses.generate(history, [], AbortSignal.timeout(5000)), /minimum of 16 output tokens/);
+    assert.equal(requests.length, 6);
+  } finally {
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+  }
+});
+
 test("compaction uses its own smaller input window while ordinary generation retains its budget", async () => {
   const requests: KernelMessage[][] = [];
   const provider = createServer(async (req, res) => {

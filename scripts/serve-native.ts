@@ -406,6 +406,7 @@ function parseDelegationRoles(value: unknown, resolveModel: (model: string) => s
 }
 type PrimaryProviderRoute = NonNullable<NativeConfig["delegationProvider"]> & {
   model: string;
+  maxTokens?: number;
   maxConcurrentModelRequests?: number;
   tokenPrice?: TokenPrice;
   delegationRoles?: string[];
@@ -443,11 +444,13 @@ function parsePrimaryRoutes(value: unknown, resolveModel: (model: string) => str
   return Object.fromEntries(Object.entries(value).map(([name, config]) => {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name) || !config || typeof config !== "object" || Array.isArray(config))
       throw new Error("Invalid primary provider route");
-    const { model, tokenPrice, delegationRoles, denyTools, mcpServers, fallbackProvider, maxConcurrentModelRequests, ...provider } = config;
+    const { model, maxTokens, tokenPrice, delegationRoles, denyTools, mcpServers, fallbackProvider, maxConcurrentModelRequests, ...provider } = config;
     if (typeof model !== "string" || !model || model.length > 256 || /[\s\x00-\x1f\x7f]/.test(model))
       throw new Error("Invalid primary provider route model");
     if (tokenPrice !== undefined && !validTokenPrice(tokenPrice))
       throw new Error("Invalid primary provider route tokenPrice");
+    if (maxTokens !== undefined && (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > 131072))
+      throw new Error("Invalid primary provider route maxTokens");
     validatePrimaryDelegationRoles(delegationRoles, roles);
     validatePrimaryDenyTools(denyTools);
     validatePrimaryMcpServers(mcpServers, servers);
@@ -455,7 +458,7 @@ function parsePrimaryRoutes(value: unknown, resolveModel: (model: string) => str
         (!Number.isSafeInteger(maxConcurrentModelRequests) || maxConcurrentModelRequests < 1 || maxConcurrentModelRequests > 32))
       throw new Error("Invalid primary provider route model request concurrency");
     return [name, { ...parseDelegationProvider(provider, model, "primaryRoutes")!, model: resolveModel(model)!, tokenPrice, delegationRoles, denyTools, mcpServers,
-      maxConcurrentModelRequests, fallbackProvider: parseFallbackProvider(fallbackProvider, resolveModel) }];
+      maxTokens, maxConcurrentModelRequests, fallbackProvider: parseFallbackProvider(fallbackProvider, resolveModel) }];
   }));
 }
 
