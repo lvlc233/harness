@@ -4,7 +4,7 @@ export type ReasoningEffort = (typeof reasoningEfforts)[number];
 export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === "string" && reasoningEfforts.some(effort => effort === value);
 }
-export type ExecutionPolicy = { mode: "execute" | "plan"; osSandbox: false; toolPolicy: Record<string, "ask" | "deny">; profile?: string };
+export type ExecutionPolicy = { mode: "execute" | "plan"; osSandbox: false; terminalBackend?: "host" | "docker"; toolPolicy: Record<string, "ask" | "deny">; profile?: string };
 export type RunStatus =
   | "queued"
   | "running"

@@ -73,6 +73,7 @@ export function validRunRecord(value: unknown): value is HarnessRun {
     (value.metadata === undefined || (object(value.metadata) &&
       (value.metadata.executionPolicy === undefined || (object(value.metadata.executionPolicy) &&
         member(value.metadata.executionPolicy.mode, ["execute", "plan"]) && value.metadata.executionPolicy.osSandbox === false &&
+        (value.metadata.executionPolicy.terminalBackend === undefined || member(value.metadata.executionPolicy.terminalBackend, ["host", "docker"])) &&
         object(value.metadata.executionPolicy.toolPolicy) && Object.values(value.metadata.executionPolicy.toolPolicy).every(policy => member(policy, ["ask", "deny"])) &&
         (value.metadata.executionPolicy.profile === undefined || id(value.metadata.executionPolicy.profile)))) &&
       [value.metadata.harnessVersion, value.metadata.provider, value.metadata.nodeVersion, value.metadata.platform].every(id) &&

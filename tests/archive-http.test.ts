@@ -9,6 +9,62 @@ import { OutputStore } from "../scripts/kernel/outputs";
 import { TerminalJobs } from "../runtime/terminal-jobs";
 import { request } from "node:http";
 
+test("Docker terminal runs cannot continue after restarting with host terminal", async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "harness-terminal-policy-")));
+  let executions = 0;
+  const start = async (terminalBackend: "docker" | "host") => {
+    const service = await createHarnessServer({
+      cwd: directory, env: {}, model: "test", provider: "test", supportsCompaction: true,
+      executionPolicy: { mode: "execute", osSandbox: false, terminalBackend, toolPolicy: {} },
+    }, directory, (_options, checkpoint) => ({
+      async run(prompt) { executions++; await checkpoint?.([{ role: "user", content: prompt }]); },
+      async stop() {},
+      async respond() {},
+    }));
+    service.server.listen(0, "127.0.0.1");
+    await once(service.server, "listening");
+    const base = `http://127.0.0.1:${(service.server.address() as { port: number }).port}/api/harness/`;
+    return {
+      ...service,
+      get: async (route: string) => (await fetch(base + route)).json(),
+      post: (route: string, value: unknown) => fetch(base + route, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value),
+      }),
+      async close() { await service.runs.close(); service.server.close(); service.server.closeAllConnections(); },
+    };
+  };
+  const docker = await start("docker");
+  let id: string;
+  try {
+    const created = await docker.post("runs", { workspaceId: "w", boxId: "b", prompt: "test", permission: "ask" });
+    assert.equal(created.status, 201);
+    ({ id } = await created.json());
+    const deadline = Date.now() + 5000;
+    while (docker.runs.get(id).status !== "completed" && Date.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    const record = await docker.get(`runs/${id}`);
+    assert.equal(record.status, "completed");
+    assert.equal(record.metadata.executionPolicy.terminalBackend, "docker");
+  } finally { await docker.close(); }
+  const host = await start("host");
+  try {
+    assert.equal((await host.get("status")).terminalBackend, "host");
+    const preview = await host.get(`runs/${id}/resume`);
+    assert.equal(preview.eligible, false);
+    assert.match(preview.blockedReason, /Docker terminal sandbox/);
+    for (const [operation, input] of [
+      ["resume", { prompt: "continue" }], ["fork", { prompt: "branch", messageIndex: 0 }],
+      ["retry", {}], ["compact", {}],
+    ] as const) {
+      const response = await host.post(`runs/${id}/${operation}`, input);
+      assert.equal(response.status, 400);
+      assert.match((await response.json()).error, /Docker terminal sandbox/);
+    }
+    assert.equal(executions, 1);
+    assert.equal(host.runs.list().length, 1);
+  } finally { await host.close(); }
+});
+
 test("HTTP archives import without execution and remain searchable and resumable", async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "harness-archive-http-")));
   let executions = 0;

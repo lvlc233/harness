@@ -603,7 +603,8 @@ export async function createNativeServer(config: NativeConfig) {
         supportsDelegation: true,
         protectedPaths: [config.configFile || process.env.HARNESS_CONFIG ||
           fileURLToPath(new URL("../.local/harness.config.yml", import.meta.url))],
-        executionPolicy: { mode: config.mode ?? "execute", osSandbox: false, toolPolicy: config.toolPolicy ?? {}, profile: config.profile },
+        executionPolicy: { mode: config.mode ?? "execute", osSandbox: false, terminalBackend: sandboxImage ? "docker" : "host",
+          toolPolicy: config.toolPolicy ?? {}, profile: config.profile },
       },
       config.storage,
       (options, checkpoint) => {

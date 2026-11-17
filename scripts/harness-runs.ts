@@ -265,7 +265,7 @@ export class HarnessRuns {
   ) {
     signal?.throwIfAborted();
     const source = input.resumedFrom ? this.runs.get(input.resumedFrom) : undefined;
-    const routeName = source?.primaryRoute ? this.continuationRoute(source) : input.primaryRoute;
+    const routeName = (source ? this.continuationRoute(source) : undefined) ?? input.primaryRoute;
     const routes = this.options.primaryRoutes;
     const route = typeof routeName === "string" && routes && Object.hasOwn(routes, routeName) ? routes[routeName] : undefined;
     if (routeName !== undefined) {
@@ -403,7 +403,9 @@ export class HarnessRuns {
   continuationModel(run: HarnessRun) {
     return !run.primaryRoute && this.options.selectModel && run.metadata?.provider === this.options.provider ? run.model : undefined;
   }
-  private routeContinuationBlocker(run: HarnessRun) {
+  private continuationBlocker(run: HarnessRun) {
+    if (run.metadata?.executionPolicy?.terminalBackend === "docker" && this.options.executionPolicy?.terminalBackend !== "docker")
+      return "This run requires the Docker terminal sandbox. Enable it before continuing.";
     if (!run.primaryRoute) return null;
     if (run.importedFrom) return "Imported named primary route runs cannot be continued";
     const routes = this.options.primaryRoutes;
@@ -414,14 +416,14 @@ export class HarnessRuns {
     return null;
   }
   continuationRoute(run: HarnessRun) {
-    const blockedReason = this.routeContinuationBlocker(run);
+    const blockedReason = this.continuationBlocker(run);
     if (blockedReason) throw new Error(blockedReason);
     return run.primaryRoute;
   }
   private resumeBlocker(run: HarnessRun) {
     if (activeRun(run.status)) return "请先结束原运行。";
     if (!run.transcript?.length) return "原运行没有可续接的原始上下文。";
-    return this.routeContinuationBlocker(run);
+    return this.continuationBlocker(run);
   }
   previewResume(id: string, workspaceBlocker: string | null) {
     const source = this.get(id);

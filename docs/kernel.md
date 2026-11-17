@@ -48,7 +48,7 @@ toolPolicy 可在本机 YAML 中按完整工具名配置 ask 或 deny。deny 返
 
 新运行 metadata 记录 harnessVersion、provider、nodeVersion、platform，并在 Git 可用时记录创建时 gitHead；Git 探测限 2 秒，缺失时省略，不伪造提交号。权限、cwd 和 model 继续在运行主字段。导入保留来源 metadata，续接或分叉创建新运行时记录当前环境。不含凭据或供应商请求头。
 
-原生运行还保存 executionPolicy 快照：execute/plan 模式、明确 osSandbox:false、配置的工具 ask/deny 规则和 profile 名称。它用于解释历史限制，不用于授权新运行；续接仍采用当前服务策略，导入记录不能通过此字段放宽执行权限。
+原生运行还保存 executionPolicy 快照，包含 execute/plan 模式、terminalBackend（host 或 docker）、osSandbox:false、工具 ask/deny 规则和 profile 名称。新运行采用当前服务策略。原运行使用 Docker 终端时，只有继续启用 Docker 终端的服务才能续接、分叉、重试或手动压缩。此约束也适用于导入记录。旧记录缺少 terminalBackend 时沿用原行为。
 
 内核把当前 host mode 写入每轮系统上下文，明确它覆盖历史会话中的旧模式提示。显式批准后的 execute 续接不会只留下先前的 plan 用户提示；实际工具门控仍以当前运行选项为准，不依赖模型是否遵从文本。
 

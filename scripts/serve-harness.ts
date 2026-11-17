@@ -298,6 +298,7 @@ export async function createHarnessServer(
             provider: options.provider,
             model: options.model,
             mode: options.executionPolicy?.mode ?? "execute",
+            terminalBackend: options.executionPolicy?.terminalBackend ?? "host",
             startedAt,
             ...runs.status(),
             modelAdmission: options.modelAdmissionStatus?.(),
