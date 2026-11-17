@@ -340,7 +340,7 @@ export function Sidebar() {
             }}
           >
             <span className="sidebar-usage-top">
-              <span>最近 7 天用量 · 演示</span>
+              <span>最近 7 天用量</span>
               <b>{compactNumber(weeklyTokens)}</b>
             </span>
             <span className="sidebar-usage-bar">
