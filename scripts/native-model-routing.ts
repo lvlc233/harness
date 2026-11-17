@@ -253,14 +253,27 @@ export function createNativeModelRouting(config: NativeConfig) {
       if (!accountBatch) throw oversized();
 
       // Count each encoded item once, including the escaping inside the user message.
-      const entries = messages.map(message => {
-        const json = JSON.stringify(message);
+      const encode = (value: object) => {
+        const json = JSON.stringify(value);
         return { json, size: JSON.stringify(json).length - 2 };
-      });
+      };
       const emptySize = JSON.stringify(inputFor("[]")).length;
       const mergeEmptySize = JSON.stringify(inputFor("[]", true)).length;
-      if (entries.some(entry => emptySize + entry.size > contextLimit)) throw oversized();
+      const fragment = (message: KernelMessage, offset: number, end: number) => encode({
+        ...message,
+        content: message.content!.slice(offset, end),
+        historicalToolResultPart: { offset, final: end === message.content!.length },
+      });
+      const nextCharacter = (text: string, offset: number) => offset + ((text.codePointAt(offset) ?? 0) > 0xffff ? 2 : 1);
+      const entries = messages.map(message => {
+        const entry = encode(message);
+        const split = message.role === "tool" && message.tool_call_id && message.content ? message : undefined;
+        if (emptySize + entry.size > contextLimit &&
+          (!split || emptySize + fragment(split, 0, nextCharacter(split.content!, 0)).size > contextLimit)) throw oversized();
+        return { ...entry, split };
+      });
       let cursor = 0;
+      let offset = 0;
       let summary: string | undefined;
       while (cursor < entries.length) {
         compactSignal.throwIfAborted();
@@ -272,13 +285,45 @@ export function createNativeModelRouting(config: NativeConfig) {
         const start = cursor;
         while (cursor < entries.length) {
           const entry = entries[cursor];
-          const addition = entry.size + (parts.length ? 1 : 0);
+          const separator = parts.length ? 1 : 0;
+          const addition = entry.size + separator;
+          if (entry.split && (offset > 0 ||
+            (size + addition > contextLimit &&
+              (parts.length === Number(merge) || emptySize + entry.size > contextLimit)))) {
+            const message = entry.split;
+            const text = message.content!;
+            let low = offset + 1;
+            let high = Math.min(text.length, offset + contextLimit - size - separator);
+            let end = offset;
+            // Find the longest fitting prefix, then back off if its end splits a surrogate pair.
+            while (low <= high) {
+              const midpoint = Math.floor((low + high) / 2);
+              const boundary = midpoint < text.length && nextCharacter(text, midpoint - 1) > midpoint ? midpoint - 1 : midpoint;
+              if (size + separator + fragment(message, offset, boundary).size <= contextLimit) {
+                end = boundary;
+                low = midpoint + 1;
+              } else {
+                high = midpoint - 1;
+              }
+            }
+            if (end === offset) break;
+            const part = fragment(message, offset, end);
+            parts.push(part.json);
+            size += separator + part.size;
+            if (end < text.length) {
+              offset = end;
+              break;
+            }
+            offset = 0;
+            cursor++;
+            continue;
+          }
           if (size + addition > contextLimit) break;
           size += addition;
           parts.push(entry.json);
           cursor++;
         }
-        if (cursor === start) throw oversized();
+        if (cursor === start && parts.length === Number(merge)) throw oversized();
         summary = (await batch(inputFor("[" + parts.join(",") + "]", merge))).summary;
       }
       if (summary === undefined) throw oversized();

@@ -60,6 +60,25 @@ test("native compaction bounds each request and carries the summary forward in o
     await assert.rejects(compact(batchHistory, AbortSignal.timeout(5000), undefined, 320, () => 1),
       /cannot cover estimated compaction input/);
     assert.equal(requests.length, beforeBudgetFailure + 1);
+    const startToolRequests = requests.length;
+    const content = '🛰"\\\n'.repeat(150);
+    const historicalTool: KernelMessage = { role: "tool", tool_call_id: "tool-source", content };
+    await compact([historicalTool], AbortSignal.timeout(5000), undefined, undefined, () => undefined);
+    const toolBatches = requests.slice(startToolRequests);
+    assert(toolBatches.length > 1);
+    assert(toolBatches.every(messages => JSON.stringify(messages).length <= config.maxContextChars));
+    const fragments = toolBatches.flatMap(messages => JSON.parse(messages[1].content ?? "[]") as
+      (KernelMessage & { historicalToolResultPart?: { offset: number; final: boolean } })[])
+      .filter(message => message.role === "tool");
+    let offset = 0;
+    for (const [index, fragment] of fragments.entries()) {
+      assert.equal(fragment.tool_call_id, "tool-source");
+      assert.deepEqual(fragment.historicalToolResultPart, { offset, final: index === fragments.length - 1 });
+      assert.doesNotMatch(fragment.content ?? "", /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/u);
+      offset += fragment.content?.length ?? 0;
+    }
+    assert.equal(fragments.map(fragment => fragment.content).join(""), content);
+    assert.deepEqual(historicalTool, { role: "tool", tool_call_id: "tool-source", content });
   } finally {
     provider.closeAllConnections();
     await new Promise<void>(resolve => provider.close(() => resolve()));
