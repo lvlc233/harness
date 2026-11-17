@@ -45,7 +45,7 @@ const commandOptions: Record<string, string[]> = {
   "mcp-list": ["format", "cd", "profile"],
   "mcp-inspect": ["format", "cd", "profile"],
   "mcp-serve": ["url", "workspace"],
-  run: ["url", "format", "workspace", "box", "permission", "prompt", "mode", "output-schema", "reasoning-effort", "model", "route"],
+  run: ["url", "format", "workspace", "box", "permission", "prompt", "mode", "output-schema", "reasoning-effort", "model", "route", "require-terminal-sandbox"],
   list: ["url", "format", "workspace"],
   stats: ["url", "format", "workspace"],
   goals: ["url", "format", "workspace"],
@@ -102,7 +102,7 @@ const usageLines = `
   mcp-list [--cd directory] [--profile name]
   mcp-inspect <server-name> [--cd directory] [--profile name]
   mcp-serve --workspace id [--url origin]
-  run <prompt|-> [--workspace id] [--box id] [--permission ask|workspace|full] [--mode execute|plan] [--output-schema file] [--reasoning-effort level] [--model id-or-alias | --route name]
+  run <prompt|-> [--workspace id] [--box id] [--permission ask|workspace|full] [--mode execute|plan] [--output-schema file] [--reasoning-effort level] [--model id-or-alias | --route name] [--require-terminal-sandbox]
   list [--workspace id]
   tree [--workspace id]
   show <run-id>
@@ -202,6 +202,7 @@ type Args = {
   "reasoning-effort"?: string;
   model?: string;
   route?: string;
+  "require-terminal-sandbox"?: true;
 };
 export function parseHarnessArgs(argv: string[], serviceOrigin?: string): Args {
   const input = [...argv];
@@ -269,9 +270,9 @@ export function parseHarnessArgs(argv: string[], serviceOrigin?: string): Args {
     const value = input[i];
     if (value.startsWith("--")) {
       const name = value.slice(2);
-      if (name === "preview" && !seen.has(name)) {
+      if ((name === "preview" || name === "require-terminal-sandbox") && !seen.has(name)) {
         seen.add(name);
-        result.preview = true;
+        result[name] = true;
         continue;
       }
       const next = input[++i];
@@ -712,6 +713,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
         mode: args.mode,
         outputSchema,
         reasoningEffort: args["reasoning-effort"],
+        requireTerminalSandbox: args["require-terminal-sandbox"],
         model: args.model,
         primaryRoute: args.route,
         prompt,

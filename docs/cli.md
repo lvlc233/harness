@@ -20,6 +20,7 @@ diagnose [--format json] 不需要启动服务，打印当前进程环境解析�
 - `run --output-schema <文件>` 为单次运行指定 UTF-8 JSON Schema（最多 128 KiB），优先于服务配置。服务在入队前验证 schema，并校验模型的最终 JSON。输出不符合时运行失败。运行记录保留显式 schema，续接、分叉、重试和手动压缩后继续沿用。
 
 - `run --reasoning-effort <档位>` 覆盖 Chat Completions 或 Responses 服务的默认推理档位。显式档位写入运行记录，续接、分叉、重试与手动压缩沿用。接受的档位取决于所用模型。
+- `run --require-terminal-sandbox` 要求服务配置 Docker 终端后端。HTTP 客户端在创建运行时传入 `requireTerminalSandbox: true`。宿主终端服务会在创建运行和请求模型前拒绝。此选项只约束终端后端，Docker 引擎和镜像仍在实际启动容器时验证。
 - `run --model <ID或别名>` 为新运行选择模型。服务使用已有主供应商，并在运行记录中保存解析后的模型 ID。
 - `run --route <路由名>` 使用服务配置的 `primaryRoutes` 命名主路由，适用于新运行。
 - `models` 通过 `GET /api/harness/models` 查看运行中服务的默认模型和命名主路由。结果列出协议、费用预算支持、备用端点是否配置及命名路由配置的委派角色。可选路由的 `availableUnderServiceBudget` 表示当前服务总费用配置是否允许选择。此操作只读本机服务配置，不请求模型，也不返回端点地址或凭据。

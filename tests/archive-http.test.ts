@@ -35,8 +35,12 @@ test("Docker terminal runs cannot continue after restarting with host terminal",
   };
   const docker = await start("docker");
   let id: string;
+  const runInput = { workspaceId: "w", boxId: "b", prompt: "test", permission: "ask", requireTerminalSandbox: true };
   try {
-    const created = await docker.post("runs", { workspaceId: "w", boxId: "b", prompt: "test", permission: "ask" });
+    const malformed = await docker.post("runs", { ...runInput, requireTerminalSandbox: "true" });
+    assert.equal(malformed.status, 400);
+    assert.match((await malformed.json()).error, /must be a boolean/);
+    const created = await docker.post("runs", runInput);
     assert.equal(created.status, 201);
     ({ id } = await created.json());
     const deadline = Date.now() + 5000;
@@ -49,6 +53,9 @@ test("Docker terminal runs cannot continue after restarting with host terminal",
   const host = await start("host");
   try {
     assert.equal((await host.get("status")).terminalBackend, "host");
+    const required = await host.post("runs", runInput);
+    assert.equal(required.status, 400);
+    assert.match((await required.json()).error, /Docker terminal sandbox/);
     const preview = await host.get(`runs/${id}/resume`);
     assert.equal(preview.eligible, false);
     assert.match(preview.blockedReason, /Docker terminal sandbox/);

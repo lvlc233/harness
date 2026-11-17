@@ -351,6 +351,10 @@ export async function createHarnessServer(
             !["ask", "workspace", "full"].includes(input.permission)
           )
             throw new Error("运行缺少有效会话、提问或权限。");
+          if (input.requireTerminalSandbox !== undefined && typeof input.requireTerminalSandbox !== "boolean")
+            throw new Error("requireTerminalSandbox must be a boolean");
+          if (input.requireTerminalSandbox === true && options.executionPolicy?.terminalBackend !== "docker")
+            throw new Error("This run requires the Docker terminal sandbox. Enable it before starting.");
           const run = await projectMutation(async () => {
             const cwd = await projects.root(input.workspaceId);
             if (input.expectedProjectPath !== undefined && input.expectedProjectPath !== cwd)
