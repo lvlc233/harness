@@ -5,12 +5,15 @@ import {
 } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-import { createHash } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import type { KernelTool } from "./runtime";
 import { harnessVersion } from "../version";
 import { PublicRuntimeError } from "../runtime-contract";
 import { compileToolSchema } from "./tool-schema";
+import { dockerCommand, dockerHost } from "../../runtime/terminal.mjs";
 
 type McpServerOptions = {
   name: string;
@@ -23,6 +26,7 @@ type McpServerOptions = {
 };
 export type McpServerConfig = McpServerOptions & (
   | { transport?: "stdio"; command: string; args?: string[]; envVars?: string[] }
+  | { transport: "docker"; image: string; args?: string[] }
   | { transport: "http" | "sse"; url: string; bearerEnv?: string }
 );
 export type McpDiscovery = { name: string; status: "disabled" | "ready" | "failed"; tools: string[] };
@@ -44,7 +48,8 @@ export function validateMcpServers(
   const names = new Set<string>();
   for (const server of value) {
     const remote = server?.transport === "http" || server?.transport === "sse";
-    const transportKeys = remote ? ["url", "bearerEnv"] : ["command", "args", "envVars"];
+    const docker = server?.transport === "docker";
+    const transportKeys = remote ? ["url", "bearerEnv"] : docker ? ["image", "args"] : ["command", "args", "envVars"];
     if (
       !server ||
       typeof server !== "object" ||
@@ -57,6 +62,7 @@ export function validateMcpServers(
       names.has(server.name) ||
       (remote ? !validMcpUrl(server.url) ||
         (server.bearerEnv !== undefined && (typeof server.bearerEnv !== "string" || !envName.test(server.bearerEnv))) :
+        docker ? typeof server.image !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,254}$/.test(server.image) :
         (server.transport !== undefined && server.transport !== "stdio") ||
         typeof server.command !== "string" || !isAbsolute(server.command)) ||
       (server.enabled !== undefined && typeof server.enabled !== "boolean") ||
@@ -103,7 +109,54 @@ function mcpFetch(limit: number): typeof fetch {
   };
 }
 
-function mcpTransport(server: McpServerConfig, cwd: string) {
+async function dockerTransport(server: Extract<McpServerConfig, { transport: "docker" }>, signal: AbortSignal) {
+  const host = dockerHost();
+  const name = "harness-mcp-" + randomUUID();
+  const { stdout } = await dockerCommand(host, ["image", "inspect", "--format", "{{json .}}", server.image]);
+  const { Id, Os, Config } = JSON.parse(stdout);
+  if (!/^sha256:[a-f0-9]{64}$/.test(Id) || Os !== "linux" || Object.keys(Config?.Volumes ?? {}).length)
+    throw new Error("MCP Docker image must be Linux and must not declare volumes");
+  signal.throwIfAborted();
+  const remove = async () => {
+    try {
+      await dockerCommand(host, ["rm", "--force", "--volumes", name]);
+    } catch (error) {
+      if (!String((error as { stderr?: string }).stderr).includes("No such container"))
+        throw new Error("Could not remove MCP container " + name, { cause: error });
+    }
+  };
+  try {
+    // Docker CLI can inject proxies from the user's config even with no --env flags.
+    const config = await mkdtemp(join(tmpdir(), "harness-mcp-docker-"));
+    try {
+      signal.throwIfAborted();
+      await dockerCommand([...host, "--config", config], ["create", "--name", name, "--pull", "never", "--platform", "linux",
+        "--interactive", "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--no-healthcheck",
+        "--cpus", "2", "--memory", "1024m", "--memory-swap", "1024m", "--pids-limit", "128",
+        Id, ...(server.args ?? [])]);
+    } finally {
+      await rmdir(config);
+    }
+    signal.throwIfAborted();
+  } catch (error) {
+    await remove();
+    throw error;
+  }
+  const transport = stdioTransport({
+    command: "docker", args: [...host, "start", "--attach", "--interactive", name],
+    maxBufferSize: server.maxResponseBytes ?? maxResponseBytes,
+  });
+  return { transport, remove };
+}
+
+function stdioTransport(options: ConstructorParameters<typeof StdioClientTransport>[0]) {
+  const transport = new StdioClientTransport({ ...options, stderr: "pipe" });
+  transport.stderr?.on("data", () => {});
+  return transport;
+}
+
+function mcpTransport(server: Exclude<McpServerConfig, { transport: "docker" }>, cwd: string) {
   const limit = server.maxResponseBytes ?? maxResponseBytes;
   if ("url" in server) {
     const token = server.bearerEnv ? process.env[server.bearerEnv] : undefined;
@@ -119,11 +172,7 @@ function mcpTransport(server: McpServerConfig, cwd: string) {
   const env = getDefaultEnvironment();
   for (const key of server.envVars ?? [])
     if (process.env[key] !== undefined) env[key] = process.env[key]!;
-  const transport = new StdioClientTransport({
-    command: server.command, args: server.args, cwd, env, stderr: "pipe", maxBufferSize: limit,
-  });
-  transport.stderr?.on("data", () => {});
-  return transport;
+  return stdioTransport({ command: server.command, args: server.args, cwd, env, maxBufferSize: limit });
 }
 
 function contentTools(server: McpServerConfig, client: Client): KernelTool[] {
@@ -184,7 +233,7 @@ function contentTools(server: McpServerConfig, client: Client): KernelTool[] {
   return result;
 }
 export class McpConnections {
-  private clients: Client[] = [];
+  private clients = new Map<Client, () => Promise<void>>();
   private definitions: KernelTool[] = [];
   private closed = false;
   private closing?: Promise<void>;
@@ -205,9 +254,17 @@ export class McpConnections {
         });
         const start = this.definitions.length;
         const missingTools = new Set(server.required ? server.allowTools : []);
-        this.clients.push(client);
+        const docker = server.transport === "docker" ? dockerTransport(server, signal) : undefined;
+        let closing: Promise<void> | undefined;
+        const close = () => closing ??= (async () => {
+          try { await (await docker?.catch(() => undefined))?.remove(); }
+          finally { await client.close(); }
+        })();
+        this.clients.set(client, close);
         try {
-          await client.connect(mcpTransport(server, cwd), { signal, timeout: 15000 });
+          const transport = server.transport === "docker" ? (await docker!).transport : mcpTransport(server, cwd);
+          if (this.closed) throw new Error("MCP connections closed");
+          await client.connect(transport, { signal, timeout: 15000 });
           let cursor: string | undefined;
           for (let page = 0; client.getServerCapabilities()?.tools; page++) {
             if (page >= 32) throw new Error("MCP tool pagination exceeds budget");
@@ -268,8 +325,8 @@ export class McpConnections {
           this.definitions.push(...content);
         } catch (error) {
           this.definitions.splice(start);
-          await client.close();
-          this.clients = this.clients.filter(existing => existing !== client);
+          await close();
+          this.clients.delete(client);
           signal.throwIfAborted();
           onDiscovery?.({ name: server.name, status: "failed", tools: [] });
           if (enforceRequired && server.required) {
@@ -292,9 +349,9 @@ export class McpConnections {
     return (this.closing ??= (async () => {
       this.closed = true;
       const results = await Promise.allSettled(
-        this.clients.map((client) => client.close()),
+        [...this.clients.values()].map(close => close()),
       );
-      this.clients = [];
+      this.clients.clear();
       if (results.some((result) => result.status === "rejected"))
         throw new Error("MCP connection cleanup failed");
     })());

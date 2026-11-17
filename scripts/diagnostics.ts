@@ -33,6 +33,6 @@ export function configDiagnostics(config: NativeConfig) {
     mode: config.mode ?? "execute",
     jobLimits: { maxConcurrent: config.jobLimits?.maxConcurrent ?? 4, maxJobs: config.jobLimits?.maxJobs ?? 200, timeoutMs: config.jobLimits?.timeoutMs ?? 300000 },
     mcpServers: (config.mcpServers ?? []).map(server => ({ name: server.name, transport: server.transport ?? "stdio" })),
-    capabilities: { osSandbox: false, providerProtocol: config.modelProtocol ?? "chat-completions", mcpTransports: ["stdio", "http", "sse"] },
+    capabilities: { osSandbox: false, providerProtocol: config.modelProtocol ?? "chat-completions", mcpTransports: ["stdio", "http", "sse", "docker"] },
   };
 }

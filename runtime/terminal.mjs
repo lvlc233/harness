@@ -11,14 +11,14 @@ const exec = promisify(execFile);
 const ownerLabel = "io.harness.terminal-owner";
 const sandboxName = "harness-terminal-";
 
-function dockerHost() {
+export function dockerHost() {
   const host = process.platform === "win32" ? "npipe:////./pipe/dockerDesktopLinuxEngine" :
     process.platform === "linux" ? "unix:///var/run/docker.sock" : undefined;
-  if (!host) throw new Error("Terminal sandbox requires local Docker on Windows or Linux");
+  if (!host) throw new Error("Local Docker requires Windows or Linux");
   return ["--host", host];
 }
 
-function dockerCommand(host, args) {
+export function dockerCommand(host, args) {
   return exec("docker", [...host, ...args], { env: terminalEnvironment(), timeout: 15000, windowsHide: true });
 }
 

@@ -1,4 +1,6 @@
 export const dockerTerminalContext: string;
+export function dockerHost(): string[];
+export function dockerCommand(host: string[], args: string[]): Promise<{ stdout: string; stderr: string }>;
 export function checkTerminalSandbox(image?: string): Promise<
   "not-configured" | "engine-unavailable" | "non-linux-engine" | "image-missing" | "non-linux-image" | "ready"
 >;
