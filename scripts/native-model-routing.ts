@@ -1,5 +1,5 @@
 import type { NativeConfig } from "./serve-native";
-import type { RuntimeOptions } from "./runtime-contract";
+import { PublicRuntimeError, type RuntimeOptions } from "./runtime-contract";
 import { estimateTokenUsage, type KernelMessage, type KernelOptions } from "./kernel/runtime";
 import { compatibleProvider, ModelConnectionError, TransientModelHttpError, type ProviderConfig } from "./kernel/provider";
 import type { ProviderLimits } from "./kernel/provider-limits";
@@ -222,6 +222,10 @@ export function createNativeModelRouting(config: NativeConfig) {
         },
         { role: "user", content: JSON.stringify(messages) },
       ];
+      const contextLimit = config.maxContextChars ?? 512000;
+      if (JSON.stringify(input).length > contextLimit) {
+        throw new PublicRuntimeError("Compaction input exceeds the configured context budget; increase the context budget or start with less history");
+      }
       const result = await admit(compactSignal, () => sendCompaction(
         input,
         [],

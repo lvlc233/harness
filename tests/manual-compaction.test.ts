@@ -1,6 +1,42 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NativeRuntime, type KernelMessage } from "../scripts/kernel/runtime";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { createNativeModelRouting } from "../scripts/native-model-routing";
+
+test("oversized native compaction input fails before reaching its model provider", async () => {
+  let requests = 0;
+  const provider = createServer((req, res) => {
+    requests++;
+    req.resume();
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "summary" } }] }));
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  try {
+    const config = {
+      cwd: process.cwd(), storage: ".local/tmp", port: 0, model: "fixture", maxSteps: 1,
+      baseUrl: `http://127.0.0.1:${(provider.address() as { port: number }).port}`,
+      maxTokens: 200, timeoutMs: 2000, maxContextChars: 1000,
+    };
+    const { compact } = createNativeModelRouting(config).forRun({
+      cwd: config.cwd, env: {}, provider: "chat-completions", model: config.model,
+    });
+    // The source history alone is small enough; JSON escaping and request instructions exceed the budget.
+    const history: KernelMessage[] = [{ role: "user", content: '"'.repeat(300) }];
+    assert(JSON.stringify(history).length < config.maxContextChars);
+    await assert.rejects(compact(history, AbortSignal.timeout(5000)), /Compaction input exceeds the configured context budget/);
+    assert.equal(requests, 0);
+    const result = await compact([{ role: "user", content: "small history" }], AbortSignal.timeout(5000));
+    assert.equal(typeof result === "string" ? result : result.summary, "summary");
+    assert.equal(requests, 1);
+  } finally {
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+  }
+});
 
 test("repeated manual compaction sends only the prior summary and newly eligible history", async () => {
   const history: KernelMessage[] = [
