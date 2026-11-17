@@ -223,6 +223,7 @@ export interface FileChange {
 }
 
 export interface Session {
+  realRunId?: string
   id: string
   projectId: string
   title: string

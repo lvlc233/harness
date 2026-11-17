@@ -5,7 +5,6 @@ import { TopBar } from './components/shell/TopBar'
 import { StatusBar } from './components/shell/StatusBar'
 import { ToastStack } from './components/shell/ToastStack'
 import { ChatView } from './components/chat/ChatView'
-import { Inspector } from './components/inspector/Inspector'
 import { useUIStore } from './lib/store'
 import { hasOpenModal } from './components/ui/Modal'
 
@@ -79,7 +78,7 @@ export function App() {
         const pending = session?.messages.find(
           (item) => item.kind === 'approval' && item.approval.status === 'pending',
         )
-        if (pending && pending.kind === 'approval') {
+        if (state.view !== 'chat' && pending && pending.kind === 'approval') {
           event.preventDefault()
           state.respondApproval(pending.approval.id, 'approved')
           return
@@ -199,7 +198,7 @@ export function App() {
                 )}
               </div>
             </div>
-            {view === 'chat' && inspectorOpen && <Inspector />}
+            {view === 'chat' && inspectorOpen && <aside className="inspector"><p style={{ padding: 20 }}>真实工具活动显示在会话的「工具与运行活动」中。文件与变更面板仍为演示数据。</p></aside>}
           </div>
           {terminalOpen && (
             <Suspense fallback={null}>

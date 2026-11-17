@@ -43,7 +43,7 @@ export function NotificationsPopover() {
         className="icon-btn"
         data-active={open}
         onClick={() => setOpen(!open)}
-        aria-label={`通知${unread > 0 ? `，${unread} 条未读` : ''}`}
+        aria-label={`演示通知${unread > 0 ? `，${unread} 条未读` : ''}`}
       >
         <Bell size={16} />
         {unread > 0 && <span className="notif-count">{unread > 9 ? '9+' : unread}</span>}
@@ -52,7 +52,7 @@ export function NotificationsPopover() {
         <div className="notif-pop">
           <div className="notif-head">
             <h3>
-              通知 {unread > 0 && <span className="muted" style={{ fontWeight: 400 }}>· {unread} 未读</span>}
+              演示通知 {unread > 0 && <span className="muted" style={{ fontWeight: 400 }}>· {unread} 未读</span>}
             </h3>
             <button type="button" onClick={markAllRead}>
               全部已读

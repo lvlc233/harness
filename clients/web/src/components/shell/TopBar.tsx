@@ -34,7 +34,6 @@ export function TopBar() {
   const activeProjectId = useUIStore((state) => state.activeProjectId)
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
-  const jobs = useUIStore((state) => state.jobs)
   const renameSession = useUIStore((state) => state.renameSession)
   const togglePin = useUIStore((state) => state.togglePin)
   const forkSession = useUIStore((state) => state.forkSession)
@@ -52,7 +51,7 @@ export function TopBar() {
 
   const project = projects.find((entry) => entry.id === activeProjectId) ?? projects[0]
   const session = sessions.find((entry) => entry.id === activeSessionId)
-  const runningJobs = jobs.filter((job) => job.status === 'running').length
+  const runningJobs = sessions.filter(entry => entry.realRunId && entry.status === 'running').length
 
   const [editing, setEditing] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
@@ -130,22 +129,13 @@ export function TopBar() {
               {session.title}
             </button>
           )}
-          {view === 'chat' && statusChip && (
+          {view === 'chat' && session.realRunId && statusChip && (
             <span className="chip status-chip" data-tone={statusChip.tone} style={{ height: 20 }}>
               <span className={session.status === 'running' ? 'dot pulse' : 'dot'} />
               {statusChip.label}
             </span>
           )}
-          <button
-            type="button"
-            className="branch-chip"
-            onClick={() => setView('files')}
-            title="查看工作区变更"
-          >
-            <GitBranch size={11} />
-            {project.branch}
-            {session.changes.length > 0 && <span className="dirty" />}
-          </button>
+
         </div>
       </div>
 
