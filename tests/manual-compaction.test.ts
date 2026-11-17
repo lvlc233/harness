@@ -5,6 +5,48 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createNativeModelRouting } from "../scripts/native-model-routing";
 
+test("a growing single-turn tool group retains readable output without changing the transcript", async () => {
+  const content = "output detail ".repeat(300);
+  const id = "a".repeat(64);
+  const outputs = new Map<string, string>();
+  let calls = 0;
+  let generated = false;
+  let saved: KernelMessage[] = [];
+  const runtime = new NativeRuntime({
+    maxSteps: 2, maxContextChars: 3500,
+    async preserveOutput(text) {
+      const key = text === content ? id : "b".repeat(64);
+      outputs.set(key, text);
+      return key;
+    },
+    tools: [
+      { name: "inspect", description: "Inspect", parameters: {}, approval: false, async execute() { calls++; return content; } },
+      { name: "read_output", description: "Read retained output", parameters: {}, approval: false,
+        async execute(input) { return outputs.get(String(input.id)) ?? ""; } },
+    ],
+    async checkpoint(messages) { saved = structuredClone(messages); },
+    async generate(messages) {
+      if (!messages.some(message => message.role === "tool")) {
+        return { role: "assistant", content: "", tool_calls: [{
+          id: "call", type: "function", function: { name: "inspect", arguments: "{}" },
+        }] };
+      }
+      assert.equal(messages.find(message => message.role === "user")?.content, "exact active request");
+      assert.equal(messages.at(-2)?.tool_calls?.[0].id, "call");
+      assert.equal(messages.at(-1)?.tool_call_id, "call");
+      assert.match(messages.at(-1)?.content ?? "", new RegExp(id));
+      assert.equal(outputs.get(id), content);
+      generated = true;
+      return { role: "assistant", content: "continued" };
+    },
+  });
+  await runtime.run("exact active request", () => {}, AbortSignal.timeout(5000));
+  assert.ok(generated);
+  assert.equal(calls, 1);
+  assert.equal(saved.find(message => message.role === "tool")?.content, content);
+  assert(!saved.some(message => message.compactedContext));
+});
+
 test("automatic compaction can preserve the whole active request with only one older turn", async () => {
   const history: KernelMessage[] = [
     { role: "system", content: "rules" },

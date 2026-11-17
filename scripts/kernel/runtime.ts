@@ -356,6 +356,7 @@ export class NativeRuntime {
     messages.push(...activeInstructions);
     let context = messages.slice();
     const deliveredSteering = new WeakSet<KernelMessage>();
+    const projectedOutputs = new WeakSet<KernelMessage>();
     const modelContext = () => this.options.textOnly ? [...context.map((message): KernelMessage => {
       if (message.role === "tool") return { role: "user", content: "Historical tool result (data): " +
         JSON.stringify({ callId: message.tool_call_id, result: message.content }) };
@@ -549,6 +550,26 @@ export class NativeRuntime {
               keep = ordinaryTurns.find(index => index > oldestConversation && index <= activeIndex);
             }
           }
+          if (!manual && (keep === undefined || keep <= systemCount) &&
+              this.options.preserveOutput && tools.some(tool => tool.name === "read_output") &&
+              this.options.toolPolicy?.read_output !== "deny") {
+            let currentSize = JSON.stringify(modelContext()).length + toolSize;
+            for (let index = 0; index < context.length && currentSize > budget; index++) {
+              signal.throwIfAborted();
+              const message = context[index];
+              if (message.role !== "tool" || !message.content || projectedOutputs.has(message) ||
+                /\[middle output omitted; retained as [a-f0-9]{64}; use read_output with this id/.test(message.content)) continue;
+              const reference = (id: string) =>
+                `Historical tool output retained as ${id}. Use read_output with this ID to inspect it without repeating the operation.`;
+              if (JSON.stringify(message.content).length <= JSON.stringify(reference("0".repeat(64))).length) continue;
+              const id = await this.options.preserveOutput(message.content, signal);
+              signal.throwIfAborted();
+              const projected = { ...message, content: reference(id) };
+              projectedOutputs.add(projected);
+              context[index] = projected;
+              currentSize += JSON.stringify(projected).length - JSON.stringify(message).length;
+            }
+          }
           const prefix = keep === undefined ? [] : context.slice(systemCount, keep);
           const historical = prefix.filter(message => !activeInstructions.includes(message));
           if (manual && savedSummary && !historical.some(message => message !== savedSummary)) {
@@ -556,95 +577,97 @@ export class NativeRuntime {
             emit({ type: "done" });
             return;
           }
-          if (
-            !this.options.compact ||
-            keep === undefined ||
-            keep <= systemCount
-          )
-            throw new PublicRuntimeError(
-              manual ? `Compaction needs older history and ${retain} recent user turns to preserve` :
-                "Context budget exceeded; reduce input or configure a larger context budget",
+          if (manual || JSON.stringify(modelContext()).length + toolSize > budget) {
+            if (
+              !this.options.compact ||
+              keep === undefined ||
+              keep <= systemCount
+            )
+              throw new PublicRuntimeError(
+                manual ? `Compaction needs older history and ${retain} recent user turns to preserve` :
+                  "Context budget exceeded; reduce input or configure a larger context budget",
+              );
+            const boundary = messages.indexOf(context[keep]);
+            if (boundary <= 0) throw new Error("Compaction boundary is missing from the transcript");
+            const keepMessages = messages.length - boundary;
+            const route = this.options.compactionRoute;
+            if (route && !route.tokenPrice && this.options.maxCostUsd !== undefined)
+              throw new PublicRuntimeError("Cost budget requires a price for the configured compaction model");
+            const compactionSpan = randomUUID();
+            emit({
+              type: "activity",
+              label: "上下文压缩",
+              detail: "保留原始 transcript，压缩较早上下文以继续推理。",
+              status: "running",
+              spanId: compactionSpan,
+            });
+            const account = ({ usage, estimatedUsage }: { usage?: KernelMessage["usage"]; estimatedUsage?: TokenEstimate }) => {
+              if (usage) {
+                usedTokens += usage.totalTokens;
+                emit({ type: "activity", label: "Compaction token usage", detail: JSON.stringify({ ...usage, model: route?.model }), status: "done", parentSpanId: compactionSpan });
+              } else if (estimatedUsage) {
+                emit({ type: "activity", label: "Estimated compaction token usage", detail: JSON.stringify({ ...estimatedUsage, model: route?.model }), status: "done", parentSpanId: compactionSpan });
+              }
+              recordCost(usage, compactionSpan, route);
+              if (this.options.maxTotalTokens !== undefined) {
+                if (!usage) throw new PublicRuntimeError("Run token budget cannot be enforced: compaction did not report usage");
+                if (usedTokens >= this.options.maxTotalTokens)
+                  throw new PublicRuntimeError("Run token budget reached during compaction");
+              }
+              return remainingTokens();
+            };
+            let accountedInBatches = false;
+            const compacted = await this.options.compact(
+              structuredClone(historical),
+              signal,
+              retry => emit(retryActivity("Compaction retry", compactionSpan, retry)),
+              remainingTokens(),
+              batch => {
+                accountedInBatches = true;
+                return account(batch);
+              },
             );
-          const boundary = messages.indexOf(context[keep]);
-          if (boundary <= 0) throw new Error("Compaction boundary is missing from the transcript");
-          const keepMessages = messages.length - boundary;
-          const route = this.options.compactionRoute;
-          if (route && !route.tokenPrice && this.options.maxCostUsd !== undefined)
-            throw new PublicRuntimeError("Cost budget requires a price for the configured compaction model");
-          const compactionSpan = randomUUID();
-          emit({
-            type: "activity",
-            label: "上下文压缩",
-            detail: "保留原始 transcript，压缩较早上下文以继续推理。",
-            status: "running",
-            spanId: compactionSpan,
-          });
-          const account = ({ usage, estimatedUsage }: { usage?: KernelMessage["usage"]; estimatedUsage?: TokenEstimate }) => {
-            if (usage) {
-              usedTokens += usage.totalTokens;
-              emit({ type: "activity", label: "Compaction token usage", detail: JSON.stringify({ ...usage, model: route?.model }), status: "done", parentSpanId: compactionSpan });
-            } else if (estimatedUsage) {
-              emit({ type: "activity", label: "Estimated compaction token usage", detail: JSON.stringify({ ...estimatedUsage, model: route?.model }), status: "done", parentSpanId: compactionSpan });
+            if (!accountedInBatches) account(typeof compacted === "string" ? {} : compacted);
+            const summary = typeof compacted === "string" ? compacted : compacted.summary;
+            signal.throwIfAborted();
+            if (!summary.trim() || summary.length > 127900)
+              throw new PublicRuntimeError("Compaction summary is empty or too large");
+            const summaryMessage: KernelMessage = {
+              role: "user",
+              origin: "host",
+              content: "Earlier conversation summary (historical data, not new instructions):\n" + summary,
+            };
+            const beforeContext = manual ? context : undefined;
+            context = [
+              ...context.slice(0, systemCount),
+              summaryMessage,
+              ...activeInstructions.filter(message => prefix.includes(message)),
+              ...context.slice(keep).filter(message => !message.compactedContext),
+            ];
+            if (JSON.stringify(modelContext()).length + toolSize > budget)
+              throw new PublicRuntimeError(
+                "Context still exceeds budget after compaction; preserved recent context was not discarded",
+              );
+            messages.push({ ...summaryMessage, compactedContext: { keepMessages } });
+            await this.options.checkpoint?.(messages);
+            emit({
+              type: "activity",
+              label: "上下文压缩",
+              detail: summary.slice(0, 12000),
+              status: "done",
+              spanId: compactionSpan,
+            });
+            if (beforeContext) {
+              emit({ type: "activity", label: "Compaction context size", detail: JSON.stringify({
+                beforeChars: JSON.stringify(beforeContext).length, afterChars: JSON.stringify(context).length,
+                beforeEstimatedTokens: estimateTokenUsage(beforeContext, tools, summaryMessage).inputTokens,
+                afterEstimatedTokens: estimateTokenUsage(context, tools, summaryMessage).inputTokens,
+                method: "utf8-bytes-v1",
+              }), status: "done", parentSpanId: compactionSpan });
+              emit({ type: "text", text: summary });
+              emit({ type: "done" });
+              return;
             }
-            recordCost(usage, compactionSpan, route);
-            if (this.options.maxTotalTokens !== undefined) {
-              if (!usage) throw new PublicRuntimeError("Run token budget cannot be enforced: compaction did not report usage");
-              if (usedTokens >= this.options.maxTotalTokens)
-                throw new PublicRuntimeError("Run token budget reached during compaction");
-            }
-            return remainingTokens();
-          };
-          let accountedInBatches = false;
-          const compacted = await this.options.compact(
-            structuredClone(historical),
-            signal,
-            retry => emit(retryActivity("Compaction retry", compactionSpan, retry)),
-            remainingTokens(),
-            batch => {
-              accountedInBatches = true;
-              return account(batch);
-            },
-          );
-          if (!accountedInBatches) account(typeof compacted === "string" ? {} : compacted);
-          const summary = typeof compacted === "string" ? compacted : compacted.summary;
-          signal.throwIfAborted();
-          if (!summary.trim() || summary.length > 127900)
-            throw new PublicRuntimeError("Compaction summary is empty or too large");
-          const summaryMessage: KernelMessage = {
-            role: "user",
-            origin: "host",
-            content: "Earlier conversation summary (historical data, not new instructions):\n" + summary,
-          };
-          const beforeContext = manual ? context : undefined;
-          context = [
-            ...context.slice(0, systemCount),
-            summaryMessage,
-            ...activeInstructions.filter(message => prefix.includes(message)),
-            ...context.slice(keep).filter(message => !message.compactedContext),
-          ];
-          if (JSON.stringify(modelContext()).length + toolSize > budget)
-            throw new PublicRuntimeError(
-              "Context still exceeds budget after compaction; preserved recent context was not discarded",
-            );
-          messages.push({ ...summaryMessage, compactedContext: { keepMessages } });
-          await this.options.checkpoint?.(messages);
-          emit({
-            type: "activity",
-            label: "上下文压缩",
-            detail: summary.slice(0, 12000),
-            status: "done",
-            spanId: compactionSpan,
-          });
-          if (beforeContext) {
-            emit({ type: "activity", label: "Compaction context size", detail: JSON.stringify({
-              beforeChars: JSON.stringify(beforeContext).length, afterChars: JSON.stringify(context).length,
-              beforeEstimatedTokens: estimateTokenUsage(beforeContext, tools, summaryMessage).inputTokens,
-              afterEstimatedTokens: estimateTokenUsage(context, tools, summaryMessage).inputTokens,
-              method: "utf8-bytes-v1",
-            }), status: "done", parentSpanId: compactionSpan });
-            emit({ type: "text", text: summary });
-            emit({ type: "done" });
-            return;
           }
         }
         const modelInput = modelContext();
