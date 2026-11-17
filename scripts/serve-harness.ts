@@ -77,8 +77,13 @@ export async function createHarnessServer(
       throw new Error("Named primary route model or protocol changed since goal creation");
     return route;
   };
+  const enforceTerminalSandbox = (required: boolean) => {
+    if (required && options.executionPolicy?.terminalBackend !== "docker")
+      throw new Error("This operation requires the Docker terminal sandbox");
+  };
   const launchGoalRound = async (goal: HarnessGoal, round: number, instruction: string, previous?: HarnessRun, automatic = false) => {
     const parents = await goals.ancestors(goal);
+    enforceTerminalSandbox([goal, ...parents].some(scope => scope.requireTerminalSandbox));
     if (parents.some(parent => parent.status !== "active")) throw new Error("A parent goal is inactive");
     const parentIds = new Set(parents.map(parent => parent.id));
     if ((await goalTreeRuns(goal)).some(run => activeRun(run.status)) ||
@@ -173,6 +178,9 @@ export async function createHarnessServer(
         if (route === "goals" && method === "POST") {
           const input = await body(req);
           if (typeof input.workspaceId !== "string") throw new Error("Goal workspace required");
+          if (input.requireTerminalSandbox !== undefined && typeof input.requireTerminalSandbox !== "boolean")
+            throw new Error("requireTerminalSandbox must be a boolean");
+          enforceTerminalSandbox(input.requireTerminalSandbox === true);
           const selectedRoute = input.primaryRoute === undefined ? undefined : configuredGoalRoute(input.primaryRoute);
           const supportsCostBudget = selectedRoute ? selectedRoute.supportsCostBudget : options.supportsGoalCostBudget;
           if ((input.maxTokens !== undefined && !options.supportsGoalTokenBudget) ||
@@ -180,6 +188,7 @@ export async function createHarnessServer(
             throw new Error("Runtime cannot enforce the configured goal budget");
           const goal = await projectMutation(async () => {
             const cwd = await projects.root(input.workspaceId);
+            let requireTerminalSandbox = input.requireTerminalSandbox === true;
             if (input.parentId !== undefined) {
               if (typeof input.parentId !== "string") throw new Error("Invalid parent goal ID");
               const parent = await goals.get(input.parentId);
@@ -188,11 +197,13 @@ export async function createHarnessServer(
                   [parent, ...ancestors].some(item => item.status !== "active"))
                 throw new Error("Parent goal must be active in the same project within the depth limit");
               if ((await goals.descendants(ancestors.at(-1) ?? parent)).length >= 100) throw new Error("Goal tree has too many descendants");
+              requireTerminalSandbox ||= [parent, ...ancestors].some(item => item.requireTerminalSandbox);
             }
+            enforceTerminalSandbox(requireTerminalSandbox);
             return goals.create(input.workspaceId, cwd, input.objective, input.maxRounds, input.completion,
               input.maxTokens, input.maxCostUsd, input.parentId, selectedRoute && {
                 name: input.primaryRoute, model: selectedRoute.model, provider: selectedRoute.provider,
-              });
+              }, requireTerminalSandbox);
           });
           reply(res, 201, goal);
           return true;

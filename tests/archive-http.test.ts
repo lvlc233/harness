@@ -35,8 +35,22 @@ test("Docker terminal runs cannot continue after restarting with host terminal",
   };
   const docker = await start("docker");
   let id: string;
+  let parentId: string;
+  let childId: string;
   const runInput = { workspaceId: "w", boxId: "b", prompt: "test", permission: "ask", requireTerminalSandbox: true };
+  const goalInput = { workspaceId: "w", objective: "test", requireTerminalSandbox: true,
+    completion: { path: "proof.txt", sha256: "0".repeat(64) } };
   try {
+    const parent = await docker.post("goals", goalInput);
+    assert.equal(parent.status, 201);
+    const parentGoal = await parent.json();
+    ({ id: parentId } = parentGoal);
+    assert.equal(parentGoal.requireTerminalSandbox, true);
+    const child = await docker.post("goals", { ...goalInput, parentId, requireTerminalSandbox: false });
+    assert.equal(child.status, 201);
+    const childGoal = await child.json();
+    ({ id: childId } = childGoal);
+    assert.equal(childGoal.requireTerminalSandbox, true);
     const malformed = await docker.post("runs", { ...runInput, requireTerminalSandbox: "true" });
     assert.equal(malformed.status, 400);
     assert.match((await malformed.json()).error, /must be a boolean/);
@@ -52,6 +66,17 @@ test("Docker terminal runs cannot continue after restarting with host terminal",
   } finally { await docker.close(); }
   const host = await start("host");
   try {
+    for (const input of [goalInput, { ...goalInput, parentId, requireTerminalSandbox: false }]) {
+      const refused = await host.post("goals", input);
+      assert.equal(refused.status, 400);
+      assert.match((await refused.json()).error, /Docker terminal sandbox/);
+    }
+    assert.equal((await host.get("goals")).length, 2);
+    for (const [goalId, automatic] of [[parentId, undefined], [childId, true]] as const) {
+      const refused = await host.post(`goals/${goalId}/next`, { revision: 1, round: 1, instruction: "start", automatic });
+      assert.equal(refused.status, 400);
+      assert.match((await refused.json()).error, /Docker terminal sandbox/);
+    }
     assert.equal((await host.get("status")).terminalBackend, "host");
     const required = await host.post("runs", runInput);
     assert.equal(required.status, 400);

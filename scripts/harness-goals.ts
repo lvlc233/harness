@@ -20,6 +20,7 @@ export type HarnessGoal = {
   id: string;
   parentId?: string;
   primaryRoute?: GoalRoute;
+  requireTerminalSandbox?: true;
   workspaceId: string;
   cwd: string;
   objective: string;
@@ -38,7 +39,7 @@ export class HarnessGoals {
   constructor(private readonly directory: string) {}
 
   async create(workspaceId: string, cwd: string, objective: unknown, maxRounds: unknown, completion?: unknown,
-    maxTokens?: unknown, maxCostUsd?: unknown, parentId?: string, primaryRoute?: GoalRoute) {
+    maxTokens?: unknown, maxCostUsd?: unknown, parentId?: string, primaryRoute?: GoalRoute, requireTerminalSandbox = false) {
     if (!workspaceId.trim() || workspaceId.length > 256 || typeof objective !== "string" ||
         !objective.trim() || objective.length > 32000)
       throw new Error("Goal requires a workspace and a 1–32000 character objective");
@@ -59,6 +60,7 @@ export class HarnessGoals {
       ...(validMaxCost(maxCostUsd) ? { maxCostUsd } : {}),
       ...(parentId ? { parentId } : {}),
       ...(primaryRoute ? { primaryRoute } : {}),
+      ...(requireTerminalSandbox ? { requireTerminalSandbox: true as const } : {}),
     };
     await mkdir(this.directory, { recursive: true });
     await atomicFileWrite(this.file(goal.id), JSON.stringify(goal), { createOnly: true });
@@ -77,6 +79,7 @@ export class HarnessGoals {
         !Number.isSafeInteger(record.maxRounds) || record.maxRounds < 1 || record.maxRounds > 100 ||
         !Number.isSafeInteger(record.revision) || record.revision < 1 ||
         (record.primaryRoute !== undefined && !validRoute(record.primaryRoute)) ||
+        (record.requireTerminalSandbox !== undefined && record.requireTerminalSandbox !== true) ||
         (record.completion !== undefined && !validCompletion(record.completion)) ||
         (record.maxTokens !== undefined && !validMaxTokens(record.maxTokens)) ||
         (record.maxCostUsd !== undefined && !validMaxCost(record.maxCostUsd)) ||
