@@ -134,6 +134,7 @@ interface UIState {
   usage: UsageDay[]
   openFiles: string[]
   activeFile: string | null
+  fileProjectId: string | null
   fileQuery: string
   composerDraft: string
   composerAttachments: Attachment[]
@@ -194,9 +195,9 @@ interface UIState {
   setEffort: (effort: Effort) => void
   setPermission: (permission: PermissionMode) => void
   addProject: (name: string, path: string) => void
-  openFile: (path: string) => void
+  openFile: (path: string, navigate?: boolean) => void
   closeFile: (path: string) => void
-  setActiveFile: (path: string) => void
+  setActiveFile: (path: string, navigate?: boolean) => void
   setFileQuery: (query: string) => void
   toggleMcp: (id: string) => void
   restartMcp: (id: string) => void
@@ -430,6 +431,11 @@ function sessionToMarkdown(session: Session, project: Project | undefined): stri
 
 function normalizePath(path: string) {
   return path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+}
+
+export function findProjectWorkspace(project: Project, workspaces: HarnessWorkspace[]) {
+  return workspaces.find((entry) => entry.id === project.id) ??
+    workspaces.find((entry) => normalizePath(entry.path) === normalizePath(project.path))
 }
 
 function mergeActivities(events: ActivityEvent[], extra: ActivityEvent[]) {
@@ -698,9 +704,7 @@ export const useUIStore = create<UIState>()((set, get) => {
   }
 
   const resolveWorkspace = async (project: Project): Promise<HarnessWorkspace> => {
-    let workspace = get().workspaces.find(
-      (entry) => entry.id === project.id || normalizePath(entry.path) === normalizePath(project.path),
-    )
+    let workspace = findProjectWorkspace(project, get().workspaces)
     if (!workspace) {
       const bound = await bindHarnessWorkspace(project.id, project.path)
       set((current) => ({
@@ -889,8 +893,9 @@ export const useUIStore = create<UIState>()((set, get) => {
     files: fileTreeSeed,
     terminalLines: terminalSeed,
     usage: seededUsage,
-    openFiles: ['src/components/Composer.tsx', 'src/lib/events.ts'],
-    activeFile: 'src/components/Composer.tsx',
+    openFiles: [],
+    activeFile: null,
+    fileProjectId: null,
     fileQuery: '',
     composerDraft: '',
     composerAttachments: [],
@@ -1787,15 +1792,17 @@ export const useUIStore = create<UIState>()((set, get) => {
       get().createSession(project.id)
       get().pushToast(`已添加工作区 ${clean}`, 'success')
     },
-    openFile: (path) => {
-      set((state) => ({
-        view: 'files',
-        openFiles: state.openFiles.includes(path)
-          ? state.openFiles
-          : [...state.openFiles, path].slice(-8),
-        activeFile: path,
-        paletteOpen: false,
-      }))
+    openFile: (path, navigate = true) => {
+      set((state) => {
+        const openFiles = state.fileProjectId === state.activeProjectId ? state.openFiles : []
+        return {
+          view: navigate ? 'files' : state.view,
+          fileProjectId: state.activeProjectId,
+          openFiles: openFiles.includes(path) ? openFiles : [...openFiles, path].slice(-8),
+          activeFile: path,
+          paletteOpen: false,
+        }
+      })
     },
     closeFile: (path) => {
       set((state) => {
@@ -1807,7 +1814,10 @@ export const useUIStore = create<UIState>()((set, get) => {
         }
       })
     },
-    setActiveFile: (path) => set({ activeFile: path, view: 'files' }),
+    setActiveFile: (path, navigate = true) => set((state) => ({
+      activeFile: path,
+      view: navigate ? 'files' : state.view,
+    })),
     setFileQuery: (query) => set({ fileQuery: query }),
 
     toggleMcp: (id) => {

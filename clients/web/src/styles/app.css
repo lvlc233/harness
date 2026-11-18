@@ -850,6 +850,36 @@
   overflow: hidden;
 }
 
+.workbench-controls {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+
+.workbench-controls select {
+  max-width: clamp(92px, 17vw, 210px);
+  height: 30px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.workbench-create {
+  flex: none;
+  white-space: nowrap;
+}
+
+.workbench-create:disabled {
+  cursor: default;
+  opacity: .55;
+}
+
 .stage {
   position: relative;
   display: flex;
@@ -1408,6 +1438,10 @@ button.status-seg:hover {
   .topbar .inspector-btn,
   .topbar .status-chip {
     display: none;
+  }
+
+  .topbar .workbench-create {
+    display: inline-flex;
   }
 
   .statusbar {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Check,
   Download,
@@ -27,7 +27,12 @@ const viewLabels: Record<string, string> = {
   extensions: '扩展',
 }
 
-export function TopBar() {
+export function TopBar({ children, showDefaultViews, sidePanel, showTerminal }: {
+  children: ReactNode
+  showDefaultViews: boolean
+  sidePanel?: 'inspector' | 'files'
+  showTerminal: boolean
+}) {
   const view = useUIStore((state) => state.view)
   const projects = useUIStore((state) => state.projects)
   const activeProjectId = useUIStore((state) => state.activeProjectId)
@@ -148,7 +153,8 @@ export function TopBar() {
       </div>
 
       <div className="topbar-right">
-        <button
+        {children}
+        {showDefaultViews && <button
           type="button"
           className="tasks-pill"
           onClick={() => setView('tasks')}
@@ -157,7 +163,7 @@ export function TopBar() {
           {runningJobs > 0 ? <Loader2 size={11} className="spin" style={{ color: 'var(--info)' }} /> : null}
           {runningJobs > 0 && <b className="tasks-pill-count">{runningJobs} 运行</b>}
           <span>{runningJobs > 0 ? `${runningJobs} 个任务运行中` : '任务'}</span>
-        </button>
+        </button>}
         <NotificationsPopover />
         {view === 'chat' && session && (
           <>
@@ -165,7 +171,7 @@ export function TopBar() {
             <button type="button" className="icon-btn share-btn" onClick={share} aria-label="复制会话链接">
               <Share2 size={15} />
             </button>
-            <button
+            {sidePanel === 'inspector' && <button
               type="button"
               className="icon-btn inspector-btn"
               data-active={inspectorOpen}
@@ -173,8 +179,21 @@ export function TopBar() {
               aria-label="切换运行面板"
             >
               <PanelRight size={16} />
-            </button>
+            </button>}
           </>
+        )}
+        {sidePanel === 'files' && (
+          <button
+            type="button"
+            className="icon-btn"
+            data-active={inspectorOpen}
+            aria-expanded={inspectorOpen}
+            onClick={toggleInspector}
+            aria-label="切换文件面板"
+            title="切换文件面板"
+          >
+            <PanelRight size={16} />
+          </button>
         )}
         <div className="menu-anchor">
           <button type="button" className="icon-btn" onClick={() => setMoreOpen((open) => !open)} aria-label="更多操作">
@@ -195,20 +214,20 @@ export function TopBar() {
                 }}>
                   复制会话链接
                 </MenuItem>
-                <MenuItem icon={<PanelRight size={14} />} onClick={() => {
+                {sidePanel === 'inspector' && <MenuItem icon={<PanelRight size={14} />} onClick={() => {
                   toggleInspector()
                   setMoreOpen(false)
                 }}>
                   {inspectorOpen ? '关闭运行面板' : '打开运行面板'}
-                </MenuItem>
+                </MenuItem>}
               </>
             )}
-            <MenuItem icon={<Terminal size={14} />} hint={modKey('`')} onClick={() => {
+            {showTerminal && <MenuItem icon={<Terminal size={14} />} hint={modKey('`')} onClick={() => {
               setTerminalOpen(!terminalOpen)
               setMoreOpen(false)
             }}>
               {terminalOpen ? '关闭终端' : '打开终端'}
-            </MenuItem>
+            </MenuItem>}
             {session && (
               <>
                 <div className="menu-sep" />

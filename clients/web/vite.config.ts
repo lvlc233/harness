@@ -4,11 +4,11 @@ import react from '@vitejs/plugin-react'
 // 代理白名单只放行工作台实际用到的会话与运行接口；uuid 与路由形状固定，避免放行其他路径。
 const uuid = '[a-f\\d-]{36}'
 const canReadPath = new RegExp(
-  `^/api/harness/(?:status|models|projects?|sessions|sessions/${uuid}|` +
+  `^/api/harness/(?:status|models|projects?|workbenches|sessions|sessions/${uuid}|` +
   `runs/${uuid}(?:/(?:events|usage))?)$`,
 )
 const canWritePath = new RegExp(
-  `^/api/harness/(?:projects|sessions(?:/${uuid}/restore)?|` +
+  `^/api/harness/(?:projects|workbenches|sessions(?:/${uuid}/restore)?|` +
   `runs(?:/${uuid}/(?:respond|cancel|resume|retry|fork))?)$`,
 )
 const canUpdateSessionPath = new RegExp(`^/api/harness/sessions/${uuid}$`)
@@ -40,6 +40,7 @@ export default defineConfig({
           }
           const canRead = req.method === 'GET' &&
             (canReadPath.test(path) ||
+              (/^\/api\/harness\/(?:tree|file)$/.test(path) && scoped('workspaceId')) ||
               (path === '/api/harness/runs' && (scoped('workspaceId') || scoped('sessionId'))))
           const canWrite =
             (req.method === 'POST' && canWritePath.test(path)) ||

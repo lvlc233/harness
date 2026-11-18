@@ -4,7 +4,7 @@ import type { summarizeUsage } from '../../../../src/domain/run-usage'
 
 const basePath = '/api/harness'
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+export async function request<T>(path: string, options?: RequestInit): Promise<T> {
   let response: Response
   try {
     response = await fetch(basePath + path, { ...options, cache: 'no-store' })
@@ -70,6 +70,21 @@ export function bindHarnessWorkspace(id: string, path: string) {
 export async function listHarnessWorkspaces(signal: AbortSignal) {
   const projects = await request<HarnessWorkspace[]>('/projects', { signal })
   return projects.sort((a, b) => a.id.localeCompare(b.id))
+}
+
+type ProjectDirectory = {
+  entries: { name: string; path: string; directory: boolean; link: boolean }[]
+  truncated: boolean
+}
+
+export function readHarnessDirectory(workspaceId: string, path: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ workspaceId, path })
+  return request<ProjectDirectory>(`/tree?${params}`, { signal })
+}
+
+export function readHarnessFile(workspaceId: string, path: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ workspaceId, path })
+  return request<{ text: string }>(`/file?${params}`, { signal })
 }
 
 export type HarnessModelCatalog = {

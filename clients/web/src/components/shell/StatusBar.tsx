@@ -3,7 +3,7 @@ import { useUIStore } from '../../lib/store'
 import { compactNumber } from '../../lib/format'
 import { displayModelName } from '../../lib/harness-session'
 
-export function StatusBar() {
+export function StatusBar({ showDefaultViews }: { showDefaultViews: boolean }) {
   const projects = useUIStore((state) => state.projects)
   const activeProjectId = useUIStore((state) => state.activeProjectId)
   const sessions = useUIStore((state) => state.sessions)
@@ -59,10 +59,10 @@ export function StatusBar() {
 
       <span className="status-spacer" />
 
-      <button type="button" className="status-seg" onClick={() => setView('tasks')}>
+      {showDefaultViews && <button type="button" className="status-seg" onClick={() => setView('tasks')}>
         <span className={running > 0 ? 'live run' : 'live'} />
         {running > 0 ? `${running} 个后台任务` : '后台空闲'}
-      </button>
+      </button>}
 
       <span
         className="status-seg status-hide-sm"
@@ -82,7 +82,7 @@ export function StatusBar() {
         {modelName || '模型'}
       </button>
 
-      {showUsage && (
+      {showUsage && showDefaultViews && (
         <button
           type="button"
           className="status-seg"

@@ -1,398 +1,293 @@
 import { useEffect, useMemo, useState } from 'react'
+import { Check, ChevronRight, Copy, FileCode2, FileText, Folder, FolderOpen, Search, Terminal, X } from 'lucide-react'
 import hljs from '../../lib/highlight'
-import {
-  Check,
-  ChevronRight,
-  Copy,
-  FileCode2,
-  FileText,
-  Folder,
-  FolderOpen,
-  GitCompareArrows,
-  Search,
-  Terminal,
-  X,
-} from 'lucide-react'
-import { useUIStore } from '../../lib/store'
-import { fileLanguage, findFile, formatTokens, languageLabel } from '../../lib/format'
-import type { FileNode } from '../../types'
-import { DiffView } from '../chat/ToolCard'
+import { fileLanguage, formatTokens, languageLabel } from '../../lib/format'
+import { readHarnessDirectory, readHarnessFile, type HarnessWorkspace } from '../../lib/harness-runtime'
+import { findProjectWorkspace, useUIStore } from '../../lib/store'
 
 const langMap: Record<string, string> = { tsx: 'typescript', jsx: 'javascript', html: 'xml' }
+const noFiles: string[] = []
 
 function FileGlyph({ path, size = 13 }: { path: string; size?: number }) {
-  const ext = path.split('.').pop()?.toLowerCase()
-  if (ext === 'ts' || ext === 'tsx' || ext === 'js' || ext === 'jsx') return <FileCode2 size={size} />
-  return <FileText size={size} />
+  return /\.[jt]sx?$/i.test(path) ? <FileCode2 size={size} /> : <FileText size={size} />
 }
 
-export function FilesView() {
-  const files = useUIStore((state) => state.files)
-  const openFiles = useUIStore((state) => state.openFiles)
-  const activeFile = useUIStore((state) => state.activeFile)
+export function FilesView({ embedded = false }: { embedded?: boolean }) {
+  const project = useUIStore((state) => state.projects.find((entry) => entry.id === state.activeProjectId))
+  const workspace = useUIStore((state) => project && findProjectWorkspace(project, state.workspaces))
+  const service = useUIStore((state) => state.service)
+  if (!project || !workspace) {
+    return (
+      <div className="editor-missing">
+        <p role="status">{service.status === 'connecting' ? '正在读取工作区…' : '请先绑定项目目录'}</p>
+      </div>
+    )
+  }
+  return <ProjectFiles key={JSON.stringify([workspace.id, workspace.path])} workspace={workspace} projectId={project.id} embedded={embedded} />
+}
+
+function ProjectFiles({ workspace, projectId, embedded }: { workspace: HarnessWorkspace; projectId: string; embedded: boolean }) {
+  const openFiles = useUIStore((state) => state.fileProjectId === projectId ? state.openFiles : noFiles)
+  const activeFile = useUIStore((state) => state.fileProjectId === projectId ? state.activeFile : null)
   const openFile = useUIStore((state) => state.openFile)
   const closeFile = useUIStore((state) => state.closeFile)
   const setActiveFile = useUIStore((state) => state.setActiveFile)
-  const sessions = useUIStore((state) => state.sessions)
-  const activeSessionId = useUIStore((state) => state.activeSessionId)
   const setTerminalOpen = useUIStore((state) => state.setTerminalOpen)
-  const pushToast = useUIStore((state) => state.pushToast)
-  const projects = useUIStore((state) => state.projects)
-  const activeProjectId = useUIStore((state) => state.activeProjectId)
-  const project = projects.find((entry) => entry.id === activeProjectId)
   const [query, setQuery] = useState('')
-  const [openDirs, setOpenDirs] = useState<Set<string>>(
-    new Set(['', 'src', 'src/components', 'src/lib', 'src/styles', 'docs', 'tests', '.harness']),
-  )
-  const [showDiff, setShowDiff] = useState(false)
-  const [copied, setCopied] = useState(false)
-  const [mobilePane, setMobilePane] = useState<'tree' | 'editor'>('tree')
+  const [mobilePane, setMobilePane] = useState<'tree' | 'editor'>(activeFile ? 'editor' : 'tree')
+  const showEmbeddedPreview = embedded && mobilePane === 'editor' && !!activeFile
 
-  useEffect(() => {
-    if (window.innerWidth <= 960 && activeFile) setMobilePane('editor')
-  }, [])
-
-  const session = sessions.find((entry) => entry.id === activeSessionId)
-  const changes = session?.changes ?? []
-  const changeMap = useMemo(() => new Map(changes.map((change) => [change.path, change])), [changes])
-  const activeNode = activeFile ? findFile(files, activeFile) : undefined
-  const activeChange = activeFile ? changeMap.get(activeFile) : undefined
-
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    if (!needle) return null
-    const out: FileNode[] = []
-    const walk = (nodes: FileNode[]) => {
-      nodes.forEach((node) => {
-        if (node.type === 'file' && (node.path.toLowerCase().includes(needle) || node.name.toLowerCase().includes(needle))) {
-          out.push(node)
-        }
-        if (node.children) walk(node.children)
-      })
-    }
-    walk(files)
-    return out.slice(0, 60)
-  }, [files, query])
-
-  const openMobileFile = (path: string) => {
-    openFile(path)
+  function selectFile(path: string) {
+    openFile(path, !embedded)
     setMobilePane('editor')
   }
 
-  const toggleDir = (path: string) => {
-    setOpenDirs((current) => {
-      const next = new Set(current)
-      if (next.has(path)) next.delete(path)
-      else next.add(path)
-      return next
-    })
+  const explorer = (
+    <aside className="explorer" style={showEmbeddedPreview ? { display: 'none' } : undefined}>
+      <div className="explorer-head">
+        <span className="eyebrow">资源管理器</span>
+      </div>
+      <label className="explorer-search">
+        <Search size={12} aria-hidden="true" />
+        <input
+          aria-label="筛选已展开的文件"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="筛选已展开的文件"
+        />
+        {query && (
+          <button type="button" onClick={() => setQuery('')} aria-label="清除筛选">
+            <X size={11} />
+          </button>
+        )}
+      </label>
+      <div className="tree-scroll">
+        <ProjectDirectory
+          workspaceId={workspace.id}
+          path=""
+          depth={0}
+          query={query.trim().toLowerCase()}
+          activeFile={activeFile}
+          onOpen={selectFile}
+        />
+      </div>
+    </aside>
+  )
+
+  const editor = (
+    <section className="editor">
+      <div className="editor-tabs">
+        <button
+          type="button"
+          className={embedded ? 'btn btn-sm' : 'editor-back'}
+          onClick={() => setMobilePane('tree')}
+        >
+          ‹ 文件树
+        </button>
+        {openFiles.map((path) => (
+          <div className="editor-tab" data-active={path === activeFile} key={path}>
+            <button type="button" className="btn btn-sm" onClick={() => setActiveFile(path, !embedded)}>
+              <FileGlyph path={path} size={11} />
+              <span>{path.split(/[\\/]/).pop()}</span>
+            </button>
+            <button type="button" className="editor-tab-close" onClick={() => closeFile(path)} aria-label={'关闭 ' + path}>
+              <X size={10} />
+            </button>
+          </div>
+        ))}
+        <div className="editor-tabs-space" />
+      </div>
+      {activeFile ? (
+        <FilePreview key={activeFile} workspaceId={workspace.id} path={activeFile} />
+      ) : (
+        <div className="editor-missing">
+          <div className="missing-icon"><FileCode2 size={20} /></div>
+          <h2>选择文件查看内容</h2>
+        </div>
+      )}
+    </section>
+  )
+
+  if (embedded) {
+    return <div className="view-shell">{explorer}{showEmbeddedPreview && editor}</div>
   }
-
-  const copyPath = async () => {
-    if (!activeFile) return
-    try {
-      await navigator.clipboard.writeText(activeFile)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1400)
-    } catch {
-      pushToast('无法访问剪贴板', 'warning')
-    }
-  }
-
-  const highlighted = useMemo(() => {
-    if (!activeNode?.content) return ''
-    const language = langMap[fileLanguage(activeNode.path)] ?? fileLanguage(activeNode.path)
-    try {
-      if (hljs.getLanguage(language)) {
-        return hljs.highlight(activeNode.content, { language, ignoreIllegals: true }).value
-      }
-    } catch {
-      /* fall through to plain text */
-    }
-    return hljs.highlightAuto(activeNode.content).value
-  }, [activeNode?.path, activeNode?.content])
-
-  const lineCount = activeNode?.content ? activeNode.content.split('\n').length : 0
-
   return (
     <div className="view-shell">
       <header className="view-head">
         <div className="view-title">
-          <span className="view-eyebrow">WORKSPACE</span>
           <h1>文件</h1>
-          <span className="view-path mono">{project?.path}</span>
+          <span className="view-path mono">{workspace.path}</span>
         </div>
         <div className="view-actions">
-          <span className="chip mono">
-            {changes.length} 个变更
-          </span>
           <button type="button" className="btn btn-sm" onClick={() => setTerminalOpen(true)}>
             <Terminal size={12} /> 终端
           </button>
         </div>
       </header>
-
-      <div className="files-layout" data-mobile-pane={mobilePane}>
-        <aside className="explorer">
-          <div className="explorer-head">
-            <span className="eyebrow">资源管理器</span>
-            <span className="mono">{files[0]?.children?.length ?? 0} 项</span>
-          </div>
-          <label className="explorer-search">
-            <Search size={12} />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="按文件名筛选"
-            />
-            {query && (
-              <button type="button" onClick={() => setQuery('')} aria-label="清除">
-                <X size={11} />
-              </button>
-            )}
-          </label>
-
-          <div className="tree-scroll">
-            {filtered ? (
-              <div className="tree">
-                {filtered.map((node) => (
-                  <button
-                    type="button"
-                    key={node.id}
-                    className="tree-row"
-                    data-active={node.path === activeFile}
-                    onClick={() => openMobileFile(node.path)}
-                  >
-                    <span className="tree-icon"><FileGlyph path={node.path} /></span>
-                    <span className="tree-name">{node.name}</span>
-                    <span className="tree-path mono">{node.path}</span>
-                  </button>
-                ))}
-                {filtered.length === 0 && <div className="explorer-empty">没有匹配的文件</div>}
-              </div>
-            ) : (
-              <Tree
-                nodes={files}
-                depth={0}
-                openDirs={openDirs}
-                toggleDir={toggleDir}
-                onOpen={openMobileFile}
-                activeFile={activeFile}
-                changeMap={changeMap}
-              />
-            )}
-          </div>
-
-          <div className="explorer-foot">
-            <div className="explorer-change-summary">
-              <GitCompareArrows size={12} />
-              <span>未提交变更</span>
-              <b className="mono">{changes.reduce((sum, change) => sum + change.additions, 0)}</b>
-              <em className="mono">−{changes.reduce((sum, change) => sum + change.deletions, 0)}</em>
-            </div>
-            {changes.slice(0, 4).map((change) => (
-              <button
-                type="button"
-                className="explorer-change-row"
-                key={change.path}
-                onClick={() => {
-                  openMobileFile(change.path)
-                  setShowDiff(true)
-                }}
-              >
-                <span className="change-mark" data-status={change.status}>{change.status}</span>
-                <span className="mono">{change.path}</span>
-              </button>
-            ))}
-          </div>
-        </aside>
-
-        <section className="editor">
-          <div className="editor-tabs">
-            <button
-              type="button"
-              className="editor-back"
-              onClick={() => setMobilePane('tree')}
-              aria-label="返回文件列表"
-            >
-              ‹ 文件树
-            </button>
-            {openFiles.map((path) => {
-              const node = findFile(files, path)
-              const change = changeMap.get(path)
-              return (
-                <button
-                  type="button"
-                  key={path}
-                  className="editor-tab"
-                  data-active={path === activeFile}
-                  onClick={() => setActiveFile(path)}
-                >
-                  <FileGlyph path={path} size={11} />
-                  <span>{node?.name ?? path.split('/').pop()}</span>
-                  {change && <span className="tab-change" data-status={change.status} />}
-                  <span
-                    className="editor-tab-close"
-                    role="button"
-                    tabIndex={0}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      closeFile(path)
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') closeFile(path)
-                    }}
-                  >
-                    <X size={10} />
-                  </span>
-                </button>
-              )
-            })}
-            <div className="editor-tabs-space" />
-          </div>
-
-          {activeNode ? (
-            <>
-              <div className="editor-breadcrumb">
-                <span className="mono">{activeNode.path.split('/').join('  ›  ')}</span>
-                <div className="editor-breadcrumb-actions">
-                  {activeChange && (
-                    <button type="button" className="btn btn-sm" onClick={() => setShowDiff((value) => !value)}>
-                      <GitCompareArrows size={11} />
-                      {showDiff ? '查看文件' : '查看 diff'}
-                    </button>
-                  )}
-                  <button type="button" className="icon-btn sm" onClick={copyPath} title="复制路径">
-                    {copied ? <Check size={12} style={{ color: 'var(--success)' }} /> : <Copy size={12} />}
-                  </button>
-                </div>
-              </div>
-
-              {showDiff && activeChange ? (
-                <div className="editor-diff">
-                  <div className="editor-diff-head">
-                    <span className="mono">{activeChange.path}</span>
-                    <span className="mono">
-                      <i style={{ color: 'var(--success)' }}>+{activeChange.additions}</i>{' '}
-                      <em style={{ color: 'var(--danger)', fontStyle: 'normal' }}>−{activeChange.deletions}</em>
-                    </span>
-                  </div>
-                  <DiffView lines={activeChange.diff} />
-                </div>
-              ) : (
-                <div className="editor-scroll">
-                  <div className="editor-code-row">
-                    <div className="editor-gutter" aria-hidden="true">
-                      {Array.from({ length: lineCount }, (_, index) => (
-                        <span key={index}>{index + 1}</span>
-                      ))}
-                    </div>
-                    <pre className="editor-code">
-                      <code dangerouslySetInnerHTML={{ __html: highlighted }} />
-                    </pre>
-                  </div>
-                </div>
-              )}
-
-              <footer className="editor-status">
-                <span className="mono">{languageLabel(activeNode.path)}</span>
-                <span className="mono">{lineCount} 行</span>
-                <span className="mono">UTF-8</span>
-                <span className="mono">LF</span>
-                <span className="editor-status-space" />
-                {activeChange && <span style={{ color: 'var(--accent)' }}>已修改</span>}
-                <span className="mono">{formatTokens(activeNode.content?.length ?? 0)} 字符</span>
-              </footer>
-            </>
-          ) : activeFile ? (
-            <div className="editor-missing">
-              <div className="missing-icon"><FileText size={20} /></div>
-              <h2>该产物只有快照</h2>
-              <p className="mono">{activeFile}</p>
-              <p>这个文件由运行生成，但没有写入演示工作区。你可以在会话的产物卡片里预览它。</p>
-              <button type="button" className="btn btn-sm" onClick={() => useUIStore.getState().setView('chat')}>
-                回到会话
-              </button>
-            </div>
-          ) : (
-            <div className="editor-missing">
-              <div className="missing-icon"><FileCode2 size={20} /></div>
-              <h2>选择文件查看内容</h2>
-              <p>从左侧资源管理器打开文件，或在命令面板里搜索文件名。</p>
-            </div>
-          )}
-        </section>
+      <div className="files-layout" data-mobile-pane={activeFile ? mobilePane : 'tree'}>
+        {explorer}
+        {editor}
       </div>
     </div>
   )
 }
 
-function Tree({
-  nodes,
-  depth,
-  openDirs,
-  toggleDir,
-  onOpen,
-  activeFile,
-  changeMap,
-}: {
-  nodes: FileNode[]
+type DirectoryProps = {
+  workspaceId: string
+  path: string
   depth: number
-  openDirs: Set<string>
-  toggleDir: (path: string) => void
-  onOpen: (path: string) => void
+  query: string
   activeFile: string | null
-  changeMap: Map<string, { status: 'M' | 'A' | 'D'; additions: number; deletions: number }>
-}) {
+  onOpen: (path: string) => void
+}
+
+function ProjectDirectory({ workspaceId, path, depth, query, activeFile, onOpen }: DirectoryProps) {
+  const [result, setResult] = useState<Awaited<ReturnType<typeof readHarnessDirectory>>>()
+  const [error, setError] = useState('')
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void readHarnessDirectory(workspaceId, path, controller.signal).then((directory) => {
+      if (!controller.signal.aborted) setResult(directory)
+    }, (failure: Error) => {
+      if (!controller.signal.aborted) setError(failure.message)
+    })
+    return () => controller.abort()
+  }, [workspaceId, path])
+
+  if (error) return <div className="explorer-empty" role="alert">{error}</div>
+  if (!result) return <div className="explorer-empty" role="status">正在读取目录…</div>
+
+  const entries = result.entries.filter((entry) => entry.directory || entry.path.toLowerCase().includes(query))
   return (
     <div className="tree">
-      {nodes.map((node) => {
-        if (node.type === 'dir') {
-          const open = openDirs.has(node.path)
+      {entries.map((entry) => {
+        const entryPath = entry.path
+        if (entry.directory) {
+          const open = expanded.has(entryPath)
           return (
-            <div key={node.id}>
+            <div key={entryPath}>
               <button
                 type="button"
                 className="tree-row dir"
                 style={{ paddingLeft: 9 + depth * 13 }}
-                onClick={() => toggleDir(node.path)}
+                aria-expanded={open}
+                onClick={() => setExpanded((current) => {
+                  const next = new Set(current)
+                  if (next.has(entryPath)) next.delete(entryPath)
+                  else next.add(entryPath)
+                  return next
+                })}
               >
                 <ChevronRight size={10} className={open ? 'tree-chev open' : 'tree-chev'} />
                 <span className="tree-icon">{open ? <FolderOpen size={13} /> : <Folder size={13} />}</span>
-                <span className="tree-name">{node.name}</span>
+                <span className="tree-name">{entry.name}</span>
               </button>
-              {open && node.children && (
-                <Tree
-                  nodes={node.children}
+              {open && (
+                <ProjectDirectory
+                  workspaceId={workspaceId}
+                  path={entryPath}
                   depth={depth + 1}
-                  openDirs={openDirs}
-                  toggleDir={toggleDir}
-                  onOpen={onOpen}
+                  query={query}
                   activeFile={activeFile}
-                  changeMap={changeMap}
+                  onOpen={onOpen}
                 />
               )}
             </div>
           )
         }
-        const change = changeMap.get(node.path)
         return (
           <button
             type="button"
-            key={node.id}
+            key={entryPath}
             className="tree-row file"
             style={{ paddingLeft: 22 + depth * 13 }}
-            data-active={node.path === activeFile}
-            onClick={() => onOpen(node.path)}
+            data-active={entryPath === activeFile}
+            onClick={() => onOpen(entryPath)}
           >
-            <span className="tree-icon"><FileGlyph path={node.path} /></span>
-            <span className="tree-name">{node.name}</span>
-            {change && (
-              <span className="tree-change" data-status={change.status}>{change.status}</span>
-            )}
+            <span className="tree-icon"><FileGlyph path={entryPath} /></span>
+            <span className="tree-name">{entry.name}</span>
           </button>
         )
       })}
+      {entries.length === 0 && <div className="explorer-empty">{query ? '没有匹配的文件' : '目录为空'}</div>}
+      {result.truncated && <div className="explorer-empty">此目录仅显示前 300 项</div>}
     </div>
+  )
+}
+
+function FilePreview({ workspaceId, path }: { workspaceId: string; path: string }) {
+  const pushToast = useUIStore((state) => state.pushToast)
+  const [content, setContent] = useState<string>()
+  const [error, setError] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void readHarnessFile(workspaceId, path, controller.signal).then((file) => {
+      if (!controller.signal.aborted) setContent(file.text)
+    }, (failure: Error) => {
+      if (!controller.signal.aborted) setError(failure.message)
+    })
+    return () => controller.abort()
+  }, [workspaceId, path])
+
+  const highlighted = useMemo(() => {
+    if (!content) return undefined
+    const extension = fileLanguage(path)
+    const language = langMap[extension] ?? extension
+    if (!hljs.getLanguage(language)) return undefined
+    return hljs.highlight(content, { language, ignoreIllegals: true }).value
+  }, [content, path])
+  const lineCount = content?.split('\n').length ?? 0
+
+  async function copyPath() {
+    try {
+      await navigator.clipboard.writeText(path)
+      setCopied(true)
+    } catch {
+      pushToast('无法访问剪贴板', 'warning')
+    }
+  }
+
+  return (
+    <>
+      <div className="editor-breadcrumb">
+        <span className="mono">{path}</span>
+        <div className="editor-breadcrumb-actions">
+          <button type="button" className="icon-btn sm" onClick={copyPath} aria-label={copied ? '路径已复制' : '复制路径'}>
+            {copied ? <Check size={12} /> : <Copy size={12} />}
+          </button>
+        </div>
+      </div>
+      {error ? (
+        <div className="editor-missing" role="alert"><p>{error}</p></div>
+      ) : content === undefined ? (
+        <div className="editor-missing" role="status"><p>正在读取文件…</p></div>
+      ) : (
+        <>
+          <div className="editor-scroll">
+            <div className="editor-code-row">
+              <div className="editor-gutter" aria-hidden="true">
+                {Array.from({ length: lineCount }, (_, index) => <span key={index}>{index + 1}</span>)}
+              </div>
+              <pre className="editor-code">
+                {highlighted === undefined
+                  ? <code>{content}</code>
+                  : <code dangerouslySetInnerHTML={{ __html: highlighted }} />}
+              </pre>
+            </div>
+          </div>
+          <footer className="editor-status">
+            <span className="mono">{languageLabel(path)}</span>
+            <span className="mono">{lineCount} 行</span>
+            <span className="mono">UTF-8</span>
+            <span className="editor-status-space" />
+            <span className="mono">{formatTokens(content.length)} 字符</span>
+          </footer>
+        </>
+      )}
+    </>
   )
 }

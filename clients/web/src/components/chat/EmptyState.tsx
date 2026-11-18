@@ -13,7 +13,11 @@ const icons = {
   plug: Plug,
 }
 
-export function EmptyState({ project, hero = false }: { project: Project | undefined; hero?: boolean }) {
+export function EmptyState({ project, hero = false, showDemoFeatures = true }: {
+  project: Project | undefined
+  hero?: boolean
+  showDemoFeatures?: boolean
+}) {
   const setDraft = useUIStore((state) => state.setComposerDraft)
   const sessions = useUIStore((state) => state.sessions)
   const jobs = useUIStore((state) => state.jobs)
@@ -45,8 +49,10 @@ export function EmptyState({ project, hero = false }: { project: Project | undef
         {!hero && <span className="mono">{project?.path}</span>}
         {!hero && <span className="empty-dot" />}
         <span>{sessions.filter((session) => session.projectId === project?.id).length} 个会话</span>
-        <span className="empty-dot" />
-        <span>{jobs.filter((job) => job.status === 'running').length} 个后台任务</span>
+        {showDemoFeatures && <>
+          <span className="empty-dot" />
+          <span>{jobs.filter((job) => job.status === 'running').length} 个后台任务</span>
+        </>}
         <span className="empty-dot" />
         <span className="empty-local">本地 · 无云端同步</span>
       </div>
@@ -80,9 +86,9 @@ export function EmptyState({ project, hero = false }: { project: Project | undef
         <span>
           <span className="kbd">@</span> 引用文件
         </span>
-        <span>
+        {showDemoFeatures && <span>
           <span className="kbd">{modKey('K')}</span> 命令面板
-        </span>
+        </span>}
         <span>
           <span className="kbd">{modKey('N')}</span> 新会话
         </span>

@@ -20,7 +20,7 @@ const navItems: Array<{ id: ViewId; label: string; icon: typeof MessageSquare }>
   { id: 'extensions', label: '扩展', icon: Blocks },
 ]
 
-export function Rail() {
+export function Rail({ showDefaultViews }: { showDefaultViews: boolean }) {
   const view = useUIStore((state) => state.view)
   const setView = useUIStore((state) => state.setView)
   const setPaletteOpen = useUIStore((state) => state.setPaletteOpen)
@@ -40,7 +40,7 @@ export function Rail() {
       </button>
 
       <div className="rail-nav">
-        {navItems.map((item) => {
+        {navItems.filter((item) => showDefaultViews || item.id === 'chat').map((item) => {
           const Icon = item.icon
           return (
             <button
@@ -65,7 +65,7 @@ export function Rail() {
       </div>
 
       <div className="rail-bottom">
-        <button
+        {showDefaultViews && <button
           type="button"
           className="rail-item"
           onClick={() => setPaletteOpen(true)}
@@ -76,7 +76,7 @@ export function Rail() {
           <span className="rail-tip">
             命令面板 <span className="mono">{modKey('K')}</span>
           </span>
-        </button>
+        </button>}
         <div className="rail-divider" />
         <button
           type="button"

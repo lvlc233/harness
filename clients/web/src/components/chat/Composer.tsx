@@ -77,9 +77,11 @@ const permissionNoteStyle = {
 
 export function Composer({
   showJump = false,
+  showDemoFeatures = true,
   onJump,
 }: {
   showJump?: boolean
+  showDemoFeatures?: boolean
   onJump?: () => void
 } = {}) {
   const sessions = useUIStore((state) => state.sessions)
@@ -227,9 +229,14 @@ export function Composer({
     (item) => item.kind === 'question' && item.question.status === 'pending',
   ) ?? false
   const disabled = (waiting && !pendingQuestion) || (!draft.trim() && attachments.length === 0)
-  const mentionFiles = flattenFiles(files)
-    .filter((node) => node.type === 'file')
-    .slice(0, 20)
+  const mentionFiles = showDemoFeatures
+    ? flattenFiles(files).filter((node) => node.type === 'file').slice(0, 20)
+    : []
+
+  const browseWorkspaceFiles = () => {
+    setMenu(null)
+    useUIStore.getState().setView('files')
+  }
   const placeholderText = waiting
     ? pendingQuestion
       ? '回答 Harness 的问题…'
@@ -295,6 +302,7 @@ export function Composer({
       if (menu === 'mention') {
         const file = mentionFiles[menuIndex]
         if (file) quoteMention(file.path)
+        else if (!showDemoFeatures) browseWorkspaceFiles()
         return
       }
       if (menu) {
@@ -503,13 +511,15 @@ export function Composer({
                       {change.path.split('/').pop()}
                     </MenuItem>
                   ))}
-                  <div className="menu-sep" />
-                  <MenuItem icon={<FileImage size={14} />} onClick={() => {
-                    addAttachment({ id: `att-${Date.now()}`, name: 'screenshot.png', kind: 'image', size: '286 KB' })
-                    setMenu(null)
-                  }}>
-                    粘贴截图
-                  </MenuItem>
+                  {showDemoFeatures && <>
+                    <div className="menu-sep" />
+                    <MenuItem icon={<FileImage size={14} />} onClick={() => {
+                      addAttachment({ id: `att-${Date.now()}`, name: 'screenshot.png', kind: 'image', size: '286 KB' })
+                      setMenu(null)
+                    }}>
+                      粘贴截图
+                    </MenuItem>
+                  </>}
                 </Menu>
               </div>
 
@@ -533,27 +543,28 @@ export function Composer({
                   className="composer-menu mention-menu"
                 >
                   <div className="menu-label">引用工作区文件</div>
-                  <div className="menu-scroll">
-                    {mentionFiles.map((file, index) => (
-                      <MenuItem
-                        key={file.id}
-                        icon={<FileIcon size={14} />}
-                        hint={file.path.split('/').slice(-2, -1)[0]}
-                        active={index === menuIndex}
-                        onClick={() => quoteMention(file.path)}
-                      >
-                        {file.name}
-                      </MenuItem>
-                    ))}
-                  </div>
-                  <div className="menu-sep" />
-                  <MenuItem icon={<FolderOpen size={14} />} onClick={() => {
-                    setMenu(null)
-                    useUIStore.getState().setView('files')
-                  }}>
+                  {mentionFiles.length > 0 && (
+                    <>
+                      <div className="menu-scroll">
+                        {mentionFiles.map((file, index) => (
+                          <MenuItem
+                            key={file.id}
+                            icon={<FileIcon size={14} />}
+                            hint={file.path.split('/').slice(-2, -1)[0]}
+                            active={index === menuIndex}
+                            onClick={() => quoteMention(file.path)}
+                          >
+                            {file.name}
+                          </MenuItem>
+                        ))}
+                      </div>
+                      <div className="menu-sep" />
+                    </>
+                  )}
+                  <MenuItem icon={<FolderOpen size={14} />} onClick={browseWorkspaceFiles}>
                     浏览全部文件
                   </MenuItem>
-                  <div className="menu-foot">↑↓ 选择 · ↵ 打开 · esc 关闭</div>
+                  <div className="menu-foot">{showDemoFeatures ? '↑↓ 选择 · ↵ 打开 · esc 关闭' : '↵ 浏览文件 · esc 关闭'}</div>
                 </Menu>
               </div>
 

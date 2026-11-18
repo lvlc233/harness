@@ -5,6 +5,7 @@ import { createLocalServer } from "./local-server";
 import type { RuntimeFactory, RuntimeOptions } from "./runtime-contract";
 import { HarnessRuns } from "./harness-runs";
 import { HarnessProjects } from "./harness-projects";
+import { HarnessWorkbenches } from "./harness-workbenches";
 import { activeRun } from "../src/domain/harness";
 import { summarizeUsage } from "../src/domain/run-usage";
 import { summarizeCost } from "../src/domain/run-cost";
@@ -56,6 +57,7 @@ export async function createHarnessServer(
     options.cwd,
   );
   await projects.initialize();
+  const workbenches = new HarnessWorkbenches(resolve(storage, "workbenches.json"));
   const runs = new HarnessRuns(resolve(storage, "runs"), options, factory, storage);
   const goals = new HarnessGoals(resolve(storage, "goals"));
   await runs.initialize();
@@ -678,6 +680,14 @@ export async function createHarnessServer(
               wake => runs.subscribe(id, wake));
             return true;
           }
+        }
+        if (route === "workbenches" && method === "GET") {
+          reply(res, 200, await workbenches.list());
+          return true;
+        }
+        if (route === "workbenches" && method === "POST") {
+          reply(res, 201, await workbenches.create(await body(req), id => projects.hasBinding(id)));
+          return true;
         }
         if (route === "projects" && method === "GET") {
           reply(res, 200, projects.bindings());
