@@ -66,6 +66,8 @@ export type HarnessSession = {
   pinned: boolean;
 };
 export type HarnessRun = {
+  clientRequestId?: string;
+  clientRequestSessionId?: string;
   sessionOrder?: number;
   sessionId?: string;
   reasoningEffort?: ReasoningEffort;

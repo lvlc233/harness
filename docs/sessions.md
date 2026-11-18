@@ -52,6 +52,10 @@
 - `GET /runs?sessionId=`：按会话过滤运行；`GET /runs` 与 `GET /runs/:id` 的项含 `sessionId`。
 - `POST /runs` 接受可选 `sessionId`；`POST /runs/:id/fork` 接受可选 `title`。
 
+`POST /runs` 可提供 `clientRequestId`，值为 1–200 字符且不能全为空白。在同一工作区中，相同 ID 的首次准入获胜，重复请求返回原运行 ID，重启后仍可重取。重复请求必须保留原始 `sessionId`（包括省略）与 `boxId`；其余载荷和预期历史头沿用首次请求。彻底删除对应运行后，此 ID 可再次使用。
+
+向显式 `sessionId` 追加时，可同时提供 `expectedHeadRunId`。UUID 表示调用方预期的历史头，`null` 表示预期空会话；准入时不匹配则拒绝。省略该字段时沿用服务端当前头。已经准入的 `clientRequestId` 重试先返回原运行，不再检查历史头是否变化。
+
 已归档会话拒绝一切写操作：向它投递运行、`resume`、`fork`、`respond`、`steer`、`PATCH` 都返回可读错误「会话已删除，请先恢复会话再继续。」（删除时提示先停止活跃运行）。恢复后这些操作重新可用。
 
 ## 不变量
@@ -63,6 +67,8 @@
 ## 消息与历史头
 
 会话持久化 headRunId，普通追加从该运行继承历史。成功准入运行时，在元数据事务内更新历史头。旧索引在启动时为已有运行回填历史头。续接历史轮会创建带 parentSessionId 的新会话，当前头续接留在原会话。重试创建关联新会话，使用所选运行输入前的历史和原始任务，原运行与执行证据保留。
+
+手动压缩只接受当前历史头。对历史运行调用 `compact` 会被拒绝，调用方可先分叉或续接为独立会话，再压缩该会话的当前头。
 
 消息具有稳定 messageId、createdAt 与 sourceRunId。分叉支持 messageId，旧 messageIndex 参数继续可用；分叉会话记录 parentSessionId 和 forkMessageId。
 

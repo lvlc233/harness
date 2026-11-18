@@ -25,13 +25,14 @@ const schema = (properties: Record<string, unknown>, required: string[]) => ({
 const string = { type: "string" };
 export function workspaceTools(
   cwd: string,
-  permission: "ask" | "workspace" | "full",
+  permission: "ask" | "workspace" | "full" | (() => "ask" | "workspace" | "full"),
   protectedPaths: string[] = [],
   checkpoints?: FileCheckpoints,
   executeTerminal: typeof runTerminal = runTerminal,
   dockerTerminal = false,
 ): KernelTool[] {
   const projects = new HarnessProjects("", cwd);
+  const writeApproval = typeof permission === "function" ? () => permission() === "ask" : permission === "ask";
   const observations = new Map<string, string>();
   const fingerprint = (text: string) =>
     createHash("sha256").update(text).digest("hex");
@@ -80,7 +81,7 @@ export function workspaceTools(
       sideEffect: true,
       description: "Create one project directory. Its parent must exist. Existing paths fail; kernel and version-control directories are protected.",
       parameters: schema({ path: string }, ["path"]),
-      approval: permission === "ask",
+      approval: writeApproval,
       async execute(input, signal) {
         signal.throwIfAborted();
         const path = text(input, "path"), target = await inside(path, true);
@@ -250,7 +251,7 @@ export function workspaceTools(
         "path",
         "text",
       ]),
-      approval: permission === "ask",
+      approval: writeApproval,
       async execute(input, signal) {
         const path = text(input, "path"),
           content = text(input, "text");
@@ -333,7 +334,7 @@ export function workspaceTools(
         "old",
         "replacement",
       ]),
-      approval: permission === "ask",
+      approval: writeApproval,
       async execute(input, signal) {
         const path = text(input, "path"),
           target = await inside(path);

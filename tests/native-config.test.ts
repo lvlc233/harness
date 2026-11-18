@@ -14,6 +14,33 @@ test("standalone defaults belong to the Harness repository", async () => {
   if (!process.env.HARNESS_STORAGE) assert.equal(config.storage, resolve(root, ".local/native-harness"));
 });
 
+test("whole-run deadlines are opt-in through YAML, profiles, and the environment", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "harness-run-timeout-"));
+  const file = join(directory, "config.yml");
+  const keys = ["HARNESS_CONFIG", "HARNESS_PROFILE", "HARNESS_RUN_TIMEOUT_MS"];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  try {
+    for (const key of keys) delete process.env[key];
+    process.env.HARNESS_CONFIG = file;
+    const load = (profile?: string) => nativeConfig({ cwd: directory, profile });
+    await writeFile(file, "model: timeout-test\n");
+    assert.equal((await load()).runTimeoutMs, undefined);
+    await writeFile(file, "model: timeout-test\nrunTimeoutMs: 2000\nprofiles:\n  long:\n    runTimeoutMs: 3000\n");
+    assert.equal((await load()).runTimeoutMs, 2000);
+    assert.equal((await load("long")).runTimeoutMs, 3000);
+    process.env.HARNESS_RUN_TIMEOUT_MS = "4000";
+    assert.equal((await load("long")).runTimeoutMs, 4000);
+    process.env.HARNESS_RUN_TIMEOUT_MS = "0";
+    await assert.rejects(load(), /Invalid numeric runtime configuration/);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(file, { force: true });
+    await rmdir(directory);
+  }
+});
+
 test("project directory diagnostics distinguish a missing path from a file", async () => {
   const directory = await mkdtemp(join(tmpdir(), "harness-project-"));
   const file = join(directory, "file");

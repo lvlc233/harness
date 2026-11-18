@@ -325,6 +325,7 @@ export async function createHarnessServer(
               files: true,
               runs: true,
               steering: options.supportsSteering === true,
+              permissionUpdates: options.supportsPermissionUpdates === true,
               osSandbox: false,
             },
           });
@@ -438,6 +439,13 @@ export async function createHarnessServer(
           if (input.sessionId !== undefined &&
               (typeof input.sessionId !== "string" || !/^[a-f\d-]{36}$/.test(input.sessionId)))
             throw new Error("会话标识无效。");
+          if (input.clientRequestId !== undefined && (typeof input.clientRequestId !== "string" ||
+              !input.clientRequestId.trim() || input.clientRequestId.length > 200))
+            throw new Error("clientRequestId must be a nonblank string of at most 200 characters");
+          if (input.expectedHeadRunId !== undefined && (input.sessionId === undefined ||
+              (input.expectedHeadRunId !== null && (typeof input.expectedHeadRunId !== "string" ||
+                !/^[a-f\d-]{36}$/.test(input.expectedHeadRunId)))))
+            throw new Error("expectedHeadRunId requires a sessionId and must be a run UUID or null");
           const run = await projectMutation(async () => {
             const cwd = await projects.root(input.workspaceId);
             if (input.expectedProjectPath !== undefined && input.expectedProjectPath !== cwd)
@@ -448,6 +456,8 @@ export async function createHarnessServer(
               prompt: input.prompt,
               permission: input.permission,
               sessionId: input.sessionId,
+              clientRequestId: input.clientRequestId,
+              expectedHeadRunId: input.expectedHeadRunId,
               mode: input.mode,
               outputSchema: input.outputSchema,
               reasoningEffort: input.reasoningEffort,
@@ -612,6 +622,11 @@ export async function createHarnessServer(
           }
           if (!match[2] && method === "GET") {
             reply(res, 200, runs.get(id));
+            return true;
+          }
+          if (!match[2] && method === "PATCH") {
+            const input = await body(req);
+            reply(res, 200, await runs.updatePermission(id, input.permission));
             return true;
           }
           if (match[2] === "cancel" && method === "POST") {

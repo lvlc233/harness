@@ -4,6 +4,71 @@ import { once } from "node:events";
 import { NativeRuntime } from "../scripts/kernel/runtime";
 import type { HostEvent } from "../src/domain/protocol";
 
+test("active permission changes apply to later writes and preserve pending approvals", { timeout: 15000 }, async () => {
+  const { mkdtemp, readFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createServer } = await import("node:http");
+  const { createNativeServer } = await import("../scripts/serve-native");
+  const directory = await mkdtemp(join(tmpdir(), "harness-permission-"));
+  let calls = 0;
+  const provider = createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      const turn = ++calls;
+      const message = turn <= 2 ? { role: "assistant", content: null, tool_calls: [{
+        id: "write-" + turn, type: "function", function: { name: "write",
+          arguments: JSON.stringify({ path: turn + ".txt", text: "write " + turn }) },
+      }] } : { role: "assistant", content: "done" };
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ finish_reason: turn <= 2 ? "tool_calls" : "stop", message }] }));
+    });
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const address = (server: typeof provider) => "http://127.0.0.1:" + (server.address() as { port: number }).port;
+  let service: Awaited<ReturnType<typeof createNativeServer>> | undefined;
+  try {
+    service = await createNativeServer({ cwd: directory, storage: join(directory, "runs"),
+      port: 0, model: "fixture", baseUrl: address(provider) + "/v1",
+      maxSteps: 4, maxTokens: 1000, timeoutMs: 5000 });
+    const { server, runs } = service;
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const send = (route: string, method: string, input: unknown) =>
+      fetch(address(server) + "/api/harness/" + route, {
+        method, headers: { "content-type": "application/json" }, body: JSON.stringify(input),
+      });
+    const created = await send("runs", "POST", { workspaceId: "w", boxId: "b", permission: "ask", prompt: "Write two files" });
+    assert.equal(created.status, 201);
+    const { id } = await created.json();
+    const route = "runs/" + id;
+    const deadline = Date.now() + 5000;
+    while (!runs.requests(id).length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    const [request] = runs.requests(id);
+    assert(request, JSON.stringify(runs.get(id).events.at(-2)));
+    const changed = await send(route, "PATCH", { permission: "workspace" });
+    assert.equal(changed.status, 200);
+    assert.deepEqual(await changed.json(), { id, permission: "workspace" });
+    assert.equal(runs.requests(id)[0]?.id, request.id);
+    await assert.rejects(readFile(join(directory, "1.txt")), { code: "ENOENT" });
+    const approved = await send(route + "/respond", "POST", { requestId: request.id, response: { decision: "allow-once" } });
+    assert.equal(approved.status, 200);
+    while (["running", "waiting"].includes(runs.get(id).status) && Date.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    const record = runs.get(id);
+    assert.equal(record.status, "completed");
+    assert.equal(record.permission, "workspace");
+    assert.equal(await readFile(join(directory, "2.txt"), "utf8"), "write 2");
+    assert.equal((await send(route, "PATCH", { permission: "ask" })).status, 400);
+  } finally {
+    await service?.close();
+    provider.close();
+    provider.closeAllConnections();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("native loop returns tool results to model and never executes a denied call", async () => {
   const events: HostEvent[] = [];
   let rounds = 0,

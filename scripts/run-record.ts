@@ -117,6 +117,8 @@ export function validRunRecord(value: unknown): value is HarnessRun {
     /^[a-f\d-]{36}$/.test(value.id) &&
     (value.sessionId === undefined ||
       (text(value.sessionId) && /^[a-f\d-]{36}$/.test(value.sessionId))) &&
+    (value.clientRequestId === undefined || (text(value.clientRequestId) && value.clientRequestId.trim().length > 0 && value.clientRequestId.length <= 200)) &&
+    (value.clientRequestSessionId === undefined || (value.clientRequestId !== undefined && text(value.clientRequestSessionId) && /^[a-f\d-]{36}$/.test(value.clientRequestSessionId))) &&
     id(value.workspaceId) &&
     id(value.boxId) &&
     text(value.cwd) &&
@@ -162,7 +164,10 @@ export function validRunRecord(value: unknown): value is HarnessRun {
         event(row.event),
     ) &&
     (value.transcript === undefined ||
-      (Array.isArray(value.transcript) && value.transcript.every(message))) &&
+      (Array.isArray(value.transcript) && value.transcript.every(message) &&
+        new Set(value.transcript.filter(item => item.messageId !== undefined)
+          .map(item => item.messageId)).size ===
+          value.transcript.filter(item => item.messageId !== undefined).length)) &&
     (value.capabilities === undefined ||
       (object(value.capabilities) &&
         typeof value.capabilities.steering === "boolean")) &&

@@ -26,6 +26,8 @@ HARNESS_TOOL_TIMEOUT_MS 可配置每次工具执行的时限（1–86400000 毫�
 
 toolPolicy 可在本机 YAML 中按完整工具名配置 ask 或 deny。deny 返回 permission_denied，不进入审批或执行；ask 可将原本无需审批的工具提升为单次审批。未配置时保留工具默认策略，不提供绕过 terminal/MCP 必须审批的 allow。规则按内核工具名精确匹配，包含 MCP 映射名；可用 * 设置默认策略，精确名称优先。审批说明和拒绝结果记录匹配名称及策略。当前尚无参数条件、名称模式或配置来源分层。
 
+对仍活跃的普通主运行，客户端可以发送 `PATCH /api/harness/runs/:id`，请求体为 `{"permission":"ask"}`，支持 `ask`、`workspace`、`full`。服务保存运行权限后返回 `{id, permission}`，后续工具调用按更新后的权限判断。已发出的审批仍需单独响应，计划模式、服务端工具策略及工具自身的强制审批继续生效。读取运行记录可获取当前权限。
+
 本机 YAML 可配置 outputSchema（JSON Schema 对象），启动时编译校验。内核提示最终答案必须为对应 JSON，完成前验证解析与 schema；失败记录原始响应并将运行标为失败，不伪造符合格式的答案。中间工具调用不受最终答案 schema 限制。当前是内核结果校验，未依赖供应商原生 constrained decoding，也不自动重试修正。
 
 每轮向兼容 Chat Completions 服务提交原始消息与工具 schema。SSE 文本即时发布，工具参数按索引组装；流未完整结束或达到模型输出上限时不能视为成功。工具结果必须返回模型，模型结束后运行管理才在清理完成后发布最终 done。
@@ -177,7 +179,7 @@ ask_user 是内核内置工具：生成真实 input request，等待用户逐字
 
 同一存储目录由 proper-lockfile 单实例持有。项目文件写操作通过进程内路径锁串行检查 expected 版本；不把这一机制表述为针对外部进程的文件系统事务。内核存储、锁和本机配置被文件工具隔离。MCP 始终在终端容器之外，未配置 Docker 时 terminal 也以宿主权限执行。
 
-运行调度通过 HARNESS_CONCURRENCY、HARNESS_QUEUE_LIMIT、HARNESS_RUN_TIMEOUT_MS 配置并发、排队容量和时限。文件修改细节见 [files.md](files.md)，运行中补充指令见 [steering.md](steering.md)。
+运行调度通过 `HARNESS_CONCURRENCY` 和 `HARNESS_QUEUE_LIMIT` 配置并发与排队容量。普通主运行默认没有整轮时限，委派和目标轮次默认各有 30 分钟时限。可通过 YAML 或 profile 的 `runTimeoutMs` 为所有运行设置整轮时限（1000 至 86400000 毫秒），环境变量 `HARNESS_RUN_TIMEOUT_MS` 优先。整轮时限从取得执行槽开始计时，包含审批与输入等待。模型请求和工具继续使用各自的时限。文件修改细节见 [files.md](files.md)，运行中补充指令见 [steering.md](steering.md)。
 
 ## 复用来源
 

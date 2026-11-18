@@ -24,7 +24,7 @@ export function configDiagnostics(config: NativeConfig) {
       maxConcurrentModelRequests: config.maxConcurrentModelRequests ?? 3,
       modelRequestsPerMinute: config.modelRequestsPerMinute ?? null,
       toolTimeoutMs: config.toolTimeoutMs ?? null,
-      maxQueuedRuns: config.maxQueuedRuns, runTimeoutMs: config.runTimeoutMs },
+      maxQueuedRuns: config.maxQueuedRuns, runTimeoutMs: config.runTimeoutMs ?? null },
     skillRoots: config.skillRoots ?? [], resourceRoots: config.resourceRoots ?? [],
     instructionFiles: config.instructionFiles ?? [],
     toolPolicy: config.toolPolicy ?? {},

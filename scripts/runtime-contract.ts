@@ -17,6 +17,7 @@ export type RuntimeOptions = {
   args?: string[];
   harness?: boolean;
   permission?: "ask" | "workspace" | "full";
+  currentPermission?: () => NonNullable<RuntimeOptions["permission"]>;
   sessionId?: string;
   runId?: string;
   history?: RunMessage[];
@@ -32,6 +33,7 @@ export type RuntimeOptions = {
   runTimeoutMs?: number;
   runStorageLimits?: import("./run-storage").RunStorageLimits;
   supportsSteering?: boolean;
+  supportsPermissionUpdates?: boolean;
   supportsCompaction?: boolean;
   supportsOutputSchema?: boolean;
   supportsReasoningEffort?: boolean;

@@ -76,7 +76,7 @@ type RunCreateInput = Pick<
   "workspaceId" | "boxId" | "prompt" | "cwd" | "permission"
 > &
   Pick<HarnessRun, "transcript" | "resumedFrom" | "forkMessageIndex" | "mode" | "compactOnly" | "goal" | "delegatedFrom" | "delegationRole" | "delegationBudget" | "outputSchema" | "reasoningEffort"> &
-  { model?: string; primaryRoute?: string; sessionId?: string; newSession?: { title?: string; parentSessionId?: string; forkMessageId?: string } };
+  { clientRequestId?: string; expectedHeadRunId?: string | null; model?: string; primaryRoute?: string; sessionId?: string; newSession?: { title?: string; parentSessionId?: string; forkMessageId?: string } };
 
 type Runtime = AgentRuntime;
 export class HarnessRuns {
@@ -96,6 +96,7 @@ export class HarnessRuns {
   private durableSequences = new Map<string, number>();
   private closing = false;
   private storageFailed = false;
+  private pendingPermissionRelaxations = new Set<string>();
   private storageIssues: RunStorageIssue[] = [];
   private loadedSessionIds = new Set<string>();
   private quota: RunStorageQuota;
@@ -144,10 +145,12 @@ export class HarnessRuns {
     for (const value of [
       options.maxConcurrentRuns ?? 3,
       options.maxQueuedRuns ?? 100,
-      options.runTimeoutMs ?? 1800000,
     ])
       if (!Number.isSafeInteger(value) || value < 1)
         throw new Error("Invalid run scheduler limits");
+    if (options.runTimeoutMs !== undefined &&
+        (!Number.isSafeInteger(options.runTimeoutMs) || options.runTimeoutMs < 1 || options.runTimeoutMs > 2_147_483_647))
+      throw new Error("Invalid run timeout");
   }
   async initialize() {
     await mkdir(this.directory, { recursive: true });
@@ -630,6 +633,8 @@ export class HarnessRuns {
     if (!validRunRecord(source) || activeRun(source.status))
       throw new Error("Archive must contain a valid terminal run");
     const run = structuredClone(source);
+    delete run.clientRequestId;
+    delete run.clientRequestSessionId;
     run.schemaVersion = 1;
     run.resumedFrom = source.id;
     run.importedFrom = source.id;
@@ -691,7 +696,29 @@ export class HarnessRuns {
   async create(input: RunCreateInput, signal?: AbortSignal) {
     signal?.throwIfAborted();
     // Session assignment and creation must not race with rename, archive or restore.
-    return withFileLock(this.sessionsFile, () => this.admitRun(input, signal));
+    return withFileLock(this.sessionsFile, async () => {
+      if (input.clientRequestId !== undefined) {
+        if (typeof input.clientRequestId !== "string" || !input.clientRequestId.trim() || input.clientRequestId.length > 200)
+          throw new Error("Invalid clientRequestId");
+        const previous = [...this.runs.values()].find(run => run.workspaceId === input.workspaceId && run.clientRequestId === input.clientRequestId);
+        if (previous) {
+          this.assertSessionWritable(previous);
+          if (previous.clientRequestSessionId !== input.sessionId || previous.boxId !== input.boxId)
+            throw new Error("clientRequestId belongs to another session or box");
+          return this.get(previous.id);
+        }
+      }
+      if (input.expectedHeadRunId !== undefined) {
+        if (!input.sessionId || (input.expectedHeadRunId !== null &&
+            (typeof input.expectedHeadRunId !== "string" || !/^[a-f\d-]{36}$/.test(input.expectedHeadRunId))))
+          throw new Error("expectedHeadRunId requires a session and a run UUID or null");
+        const session = this.sessions.get(input.sessionId);
+        if (!session || session.workspaceId !== input.workspaceId) throw new Error("会话不存在或属于其他工作区。");
+        if ((session.headRunId ?? null) !== input.expectedHeadRunId)
+          throw new Error("Session head has changed; refresh the conversation before appending");
+      }
+      return this.admitRun(input, signal);
+    });
   }
   private async admitRun(input: RunCreateInput, signal?: AbortSignal): Promise<HarnessRun> {
     this.assertSessionStorageHealthy(input.sessionId);
@@ -714,8 +741,10 @@ export class HarnessRuns {
         }, signal);
       }
     }
-    const { newSession, ...fields } = input;
+    const { newSession, expectedHeadRunId: _expectedHeadRunId, ...fields } = input;
     const source = input.resumedFrom ? this.runs.get(input.resumedFrom) : undefined;
+    if (input.compactOnly && source?.sessionId && this.sessions.get(source.sessionId)?.headRunId !== source.id)
+      throw new Error("Compaction requires the current session head");
     const routeName = (source ? this.continuationRoute(source) : undefined) ?? input.primaryRoute;
     const routes = this.options.primaryRoutes;
     const route = typeof routeName === "string" && routes && Object.hasOwn(routes, routeName) ? routes[routeName] : undefined;
@@ -809,6 +838,7 @@ export class HarnessRuns {
     const previousSession = this.sessions.get(sessionId);
     const run: HarnessRun = {
       ...fields,
+      ...(input.clientRequestId !== undefined && { clientRequestSessionId: input.sessionId }),
       sessionId,
       sessionOrder: Math.max(0, ...this.sessionRuns(sessionId).map(run => run.sessionOrder ?? 0)) + 1,
       ...(routeName !== undefined && { primaryRoute: routeName }),
@@ -1100,6 +1130,34 @@ export class HarnessRuns {
       outputSchema: previous.outputSchema, reasoningEffort: previous.reasoningEffort, model: this.continuationModel(previous),
       newSession: { title: forkTitle, parentSessionId: previous.sessionId, forkMessageId: previous.transcript[messageIndex].messageId } });
   }
+  async updatePermission(id: string, permission: unknown) {
+    if (permission !== "ask" && permission !== "workspace" && permission !== "full")
+      throw new Error("运行权限必须为 ask、workspace 或 full。");
+    return withFileLock("permission:" + id, async () => {
+      const run = this.runs.get(id);
+      const live = this.live.get(id);
+      if (run) this.assertSessionWritable(run);
+      if (this.closing || this.storageFailed || !this.options.supportsPermissionUpdates ||
+          !run || !activeRun(run.status) || this.cancelling.has(id) || run.delegatedFrom ||
+          run.compactOnly || run.goal || (run.status !== "queued" && (!live || live.controller.signal.aborted)))
+        throw new Error("此运行当前不支持修改权限。");
+      const previousPermission = run.permission;
+      if (permission === previousPermission) return { id, permission };
+      // Tightening applies immediately. A relaxation must be durable before tools use it.
+      if (previousPermission === "ask") this.pendingPermissionRelaxations.add(id);
+      run.permission = permission;
+      try {
+        await this.record(run, { type: "activity", label: "运行权限已修改",
+          detail: previousPermission + " → " + permission, status: "done" });
+      } catch (error) {
+        run.permission = previousPermission;
+        throw error;
+      } finally {
+        this.pendingPermissionRelaxations.delete(id);
+      }
+      return { id, permission };
+    });
+  }
   async steer(id: string, text: string) {
     return withFileLock("steering:" + id, () => this.enqueueSteering(id, text));
   }
@@ -1228,6 +1286,7 @@ export class HarnessRuns {
               mode: this.options.executionPolicy?.mode === "plan" || run.mode === "plan" ? "plan" : "execute" },
             cwd: run.cwd,
             permission: run.permission,
+            currentPermission: () => this.pendingPermissionRelaxations.has(run.id) ? "ask" : run.permission,
             sessionId: run.sessionId ?? run.id,
             runId: run.id,
             history: run.transcript,
@@ -1280,9 +1339,10 @@ export class HarnessRuns {
     runtime: Runtime,
     controller: AbortController,
   ) {
-    const timer = setTimeout(
+    const timeoutMs = this.options.runTimeoutMs ?? (run.delegatedFrom || run.goal ? 1800000 : undefined);
+    const timer = timeoutMs === undefined ? undefined : setTimeout(
       () => controller.abort(new Error("运行已达到配置的时限，已停止。")),
-      this.options.runTimeoutMs ?? 1800000,
+      timeoutMs,
     );
     let failure = false;
     let terminal: HarnessRun["status"] = "completed";
@@ -1299,6 +1359,7 @@ export class HarnessRuns {
         },
         controller.signal,
       );
+      controller.signal.throwIfAborted();
       terminal = failure ? "failed" : "completed";
     } catch (error) {
       terminal = controller.signal.aborted ? "stopped" : "failed";
@@ -1311,7 +1372,7 @@ export class HarnessRuns {
             : "Agent运行失败，已完成操作和结果保留在记录中。",
       }).catch(() => {});
     } finally {
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       try {
         await runtime.stop();
       } catch {

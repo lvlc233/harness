@@ -30,7 +30,7 @@ export type KernelTool = {
   name: string;
   description: string;
   parameters: Record<string, unknown>;
-  approval: boolean;
+  approval: boolean | (() => boolean);
   approvalContext?: string;
   sideEffect?: boolean;
   execute(input: Record<string, unknown>, signal: AbortSignal, onProgress?: (detail: string) => void): Promise<string>;
@@ -845,7 +845,8 @@ export class NativeRuntime {
             const policySource = Object.hasOwn(this.options.toolPolicy ?? {}, tool.name) ? tool.name
               : Object.hasOwn(this.options.toolPolicy ?? {}, "*") ? "*" : undefined;
             const policy = policySource ? this.options.toolPolicy![policySource] : undefined;
-            if (tool.sideEffect || tool.approval || policy === "ask") {
+            const requiresApproval = typeof tool.approval === "function" ? tool.approval() : tool.approval;
+            if (tool.sideEffect || requiresApproval || policy === "ask") {
               actionKey = failedActionKey(tool.name, input as Record<string, unknown>);
               if (failedActions.has(actionKey)) {
                 errorCode = "duplicate_failed_action";
@@ -857,7 +858,7 @@ export class NativeRuntime {
               throw new Error("Operation denied by configured tool policy: " + policySource + "=deny (tool " + tool.name + ")");
             }
             if (
-              (tool.approval || policy === "ask") &&
+              (requiresApproval || policy === "ask") &&
               !(await this.approve(tool, input, emit, signal, policySource))
             ) {
               errorCode = "permission_denied";

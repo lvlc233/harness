@@ -27,9 +27,13 @@ export async function readStoredRun(directory: string, name: string, maxRecordBy
   const stored = parsed;
   if (cold && parsed && typeof parsed === "object") {
     const { transcriptRefs, transcriptMessageIds, ...metadata } = parsed as import("./message-store").StoredRun;
+    if (Array.isArray(transcriptMessageIds) && new Set(transcriptMessageIds).size !== transcriptMessageIds.length)
+      return { issue: { file, runId: name.slice(0, -5), sessionId: metadata.sessionId,
+        reason: "消息索引包含重复 messageId，原文件已保留；请修复后重启。" } };
     if (Array.isArray(transcriptRefs) && transcriptRefs.every(ref => /^[a-f0-9]{64}$/.test(ref)) &&
         Array.isArray(transcriptMessageIds) && transcriptMessageIds.length === transcriptRefs.length &&
-        transcriptMessageIds.every(id => typeof id === "string" && id.length > 0) && validRunRecord(metadata) && metadata.id + ".json" === name)
+        transcriptMessageIds.every(id => typeof id === "string" && id.length > 0) &&
+        new Set(transcriptMessageIds).size === transcriptMessageIds.length && validRunRecord(metadata) && metadata.id + ".json" === name)
       return { run: metadata, refs: transcriptRefs, messageIds: transcriptMessageIds };
   }
   try { parsed = await new MessageStore(directory).decode(parsed, maxRecordBytes); }
