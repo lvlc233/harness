@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import {
   ArrowDown,
@@ -114,6 +114,11 @@ export function Composer({
   const [menu, setMenu] = useState<MenuName>(null)
   const [menuIndex, setMenuIndex] = useState(0)
   const [dragging, setDragging] = useState(false)
+  // 自绘 placeholder 的显示条件要用渲染态；composingRef 只给量高 effect 用。
+  const [composing, setComposing] = useState(false)
+  // 覆盖层要跟 textarea 文本逐像素对齐，而 .composer-input 的字体/行高/padding
+  // 由 chat.css 管（含窄屏 16px 覆盖），所以直接抄 textarea 的计算样式。
+  const [inputTextStyle, setInputTextStyle] = useState<CSSProperties | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   // IME 组合输入期间不要量高：height=0 的测量会强制重排并把内部滚动钳到 0，
@@ -145,6 +150,7 @@ export function Composer({
       // 只要空输入的插入点不是 0，光标就会落在 placeholder 文字右侧。
       const at = caret === 'end' || el.value.length > 0 ? el.value.length : 0
       el.setSelectionRange(at, at)
+      el.scrollLeft = 0
     })
   }
 
@@ -155,6 +161,7 @@ export function Composer({
       el.focus()
       const at = el.value.length
       el.setSelectionRange(at, at)
+      el.scrollLeft = 0
     }
     window.addEventListener('harness:focus-composer', onFocus)
     return () => window.removeEventListener('harness:focus-composer', onFocus)
@@ -171,6 +178,7 @@ export function Composer({
       // 空草稿在起点，带草稿在末尾。
       const at = el.value.length
       el.setSelectionRange(at, at)
+      el.scrollLeft = 0
     })
     return () => cancelAnimationFrame(frame)
   }, [activeSessionId, session?.messages.length])
@@ -183,6 +191,23 @@ export function Composer({
     if (composingRef.current) return
     measureHeight()
   }, [draft])
+
+  useLayoutEffect(() => {
+    const sync = () => {
+      const el = textareaRef.current
+      if (!el) return
+      const cs = getComputedStyle(el)
+      setInputTextStyle({
+        fontFamily: cs.fontFamily,
+        fontSize: cs.fontSize,
+        lineHeight: cs.lineHeight,
+        padding: cs.padding,
+      })
+    }
+    sync()
+    window.addEventListener('resize', sync)
+    return () => window.removeEventListener('resize', sync)
+  }, [])
 
   const model = session
     ? models.find((entry) => entry.id === session.model)
@@ -205,6 +230,16 @@ export function Composer({
   const mentionFiles = flattenFiles(files)
     .filter((node) => node.type === 'file')
     .slice(0, 20)
+  const placeholderText = waiting
+    ? pendingQuestion
+      ? '回答 Harness 的问题…'
+      : '等待批准或选择后继续…'
+    : planMode
+      ? '描述目标，Harness 会先给出计划…'
+      : '给 Harness 下达任务…'
+  // 不再用 textarea 原生 placeholder：有输入法时浏览器会把插入点画到 placeholder
+  // 文本之后。改成覆盖层自己画，空草稿且非 IME 组合时才显示。
+  const showPlaceholder = draft.length === 0 && !composing
 
   const handleFiles = (fileList: FileList | null) => {
     if (!fileList) return
@@ -385,38 +420,61 @@ export function Composer({
             </div>
           )}
 
-          <textarea
-            ref={textareaRef}
-            className="composer-input"
-            value={draft}
-            rows={1}
-            disabled={waiting && !pendingQuestion}
-            placeholder={
-              waiting
-                ? pendingQuestion
-                  ? '回答 Harness 的问题…'
-                  : '等待批准或选择后继续…'
-                : planMode
-                  ? '描述目标，Harness 会先给出计划…'
-                  : '给 Harness 下达任务…'
-            }
-            onChange={(event) => {
-              const value = event.target.value
-              setDraft(value)
-              if (value === '/') setMenu('slash')
-              if (value.endsWith('@') && !value.includes('@ ', value.length - 2)) setMenu('mention')
-            }}
-            onCompositionStart={() => {
-              composingRef.current = true
-            }}
-            onCompositionEnd={() => {
-              composingRef.current = false
-              measureHeight()
-            }}
-            onKeyDown={onKeyDown}
-            aria-label="消息输入"
-            aria-disabled={waiting && !pendingQuestion}
-          />
+          <div style={{ position: 'relative' }}>
+            {showPlaceholder && (
+              // 不再用 textarea 原生 placeholder：有输入法时浏览器会把插入点画到
+              // placeholder 文本之后。覆盖层只负责画文字，点击穿透到 textarea。
+              <div
+                className="composer-placeholder"
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  color: 'var(--text-3)',
+                  pointerEvents: 'none',
+                  whiteSpace: 'pre-wrap',
+                  overflow: 'hidden',
+                  userSelect: 'none',
+                  opacity: waiting && !pendingQuestion ? 0.62 : 1,
+                  ...inputTextStyle,
+                }}
+              >
+                {placeholderText}
+              </div>
+            )}
+            <textarea
+              ref={textareaRef}
+              className="composer-input"
+              value={draft}
+              rows={1}
+              disabled={waiting && !pendingQuestion}
+              aria-label="消息输入"
+              aria-placeholder={placeholderText}
+              aria-disabled={waiting && !pendingQuestion}
+              onFocus={(event) => {
+                // 焦点进入空框时把插入点与横向滚动都归零，避免沿用上一轮的偏移。
+                if (event.currentTarget.value.length > 0) return
+                event.currentTarget.setSelectionRange(0, 0)
+                event.currentTarget.scrollLeft = 0
+              }}
+              onChange={(event) => {
+                const value = event.target.value
+                setDraft(value)
+                if (value === '/') setMenu('slash')
+                if (value.endsWith('@') && !value.includes('@ ', value.length - 2)) setMenu('mention')
+              }}
+              onCompositionStart={() => {
+                composingRef.current = true
+                setComposing(true)
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false
+                setComposing(false)
+                measureHeight()
+              }}
+              onKeyDown={onKeyDown}
+            />
+          </div>
 
           <div className="composer-bar">
             <div className="composer-tools">
