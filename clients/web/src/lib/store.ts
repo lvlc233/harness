@@ -70,6 +70,7 @@ import {
   RunItemReducer,
   activityFromItems,
   displayModelName,
+  itemsFromRun,
   lastEventOf,
   sessionFromChain,
   sessionStatusOf,
@@ -178,6 +179,7 @@ interface UIState {
   renameSession: (sessionId: string, title: string) => void
   togglePin: (sessionId: string) => void
   forkSession: (sessionId: string, prompt: string) => void
+  forkAtMessage: (sessionId: string, itemId: string, prompt: string) => void
   exportSession: (sessionId: string) => void
   sendMessage: (text?: string) => void
   retryRun: (sessionId?: string) => void
@@ -283,6 +285,90 @@ function deriveTitle(text: string) {
     .trim()
   if (!cleaned) return '新任务'
   return cleaned.length > 24 ? `${cleaned.slice(0, 23).trimEnd()}…` : cleaned
+}
+
+function normalizeMessageText(text: string) {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * Maps a rendered chat item id (`<runId>:user`, `<runId>:text:<seq>`,
+ * `<runId>:message:<messageId>`, `<runId>:tool:<callId>`) to the fork index in
+ * that run's transcript. The index is the last message the branch keeps, so
+ * `transcript.slice(0, index + 1)` becomes the new conversation prefix. When
+ * the item cannot be located with certainty this throws a readable error
+ * instead of guessing an index.
+ */
+export function transcriptIndexForItem(run: HarnessRun, itemId: string): number {
+  const match = /^([a-f\d-]{36}):(user|text|message|tool)(?::(.+))?$/.exec(itemId)
+  if (!match) throw new Error('消息标识格式不正确，无法定位到运行记录。')
+  const [, runId, kind, suffix] = match
+  if (runId !== run.id) throw new Error('这条消息属于另一个运行，无法在当前会话分支。')
+  if (kind === 'user' && suffix !== undefined) throw new Error('消息标识格式不正确，无法定位到运行记录。')
+  if (kind !== 'user' && !suffix) throw new Error('消息标识格式不正确，无法定位到运行记录。')
+  if (kind === 'text' && !/^\d+$/.test(suffix ?? '')) throw new Error('消息标识格式不正确，无法定位到运行记录。')
+
+  const transcript = run.transcript ?? []
+  if (transcript.length === 0) throw new Error('运行记录没有可分支的历史消息。')
+
+  // The run's own prompt is the last user message carrying its prompt text;
+  // everything after that index is this run's turns, not inherited history.
+  const prompt = normalizeMessageText(run.prompt ?? '')
+  let promptIndex = -1
+  for (let index = transcript.length - 1; index >= 0; index -= 1) {
+    const message = transcript[index]
+    if (message.role === 'user' && normalizeMessageText(message.content ?? '') === prompt) {
+      promptIndex = index
+      break
+    }
+  }
+  if (promptIndex < 0) throw new Error('无法在运行记录中定位本轮提问，暂不能从这条消息分支。')
+
+  if (kind === 'user') return promptIndex
+
+  if (kind === 'message') {
+    const index = transcript.findIndex((message) => message.messageId === suffix)
+    if (index < 0) throw new Error('无法把这条消息定位到运行记录，暂不能分支。')
+    if (transcript[index].role !== 'assistant') throw new Error('这条消息不是助手回复，暂不能分支。')
+    return index
+  }
+
+  if (kind === 'tool') {
+    const index = transcript.findIndex(
+      (message, position) =>
+        position > promptIndex && message.role === 'tool' && message.tool_call_id === suffix,
+    )
+    if (index < 0) throw new Error('找不到该工具调用的结果记录，暂不能分支。')
+    return index
+  }
+
+  const items = itemsFromRun(run)
+  const item = items.find((entry) => entry.id === itemId)
+  if (!item) throw new Error('无法在运行记录中找到这条消息。')
+  if (item.kind !== 'assistant') throw new Error('这条消息不是助手回复，暂不能分支。')
+  // Streaming items without a message id have no transcript id of their own;
+  // their order among the run's textual assistant items matches the order of
+  // this run's non-empty assistant messages in the transcript.
+  const ownAssistantItems = items.filter(
+    (entry) => entry.kind === 'assistant' && normalizeMessageText(entry.text) !== '',
+  )
+  const ordinal = ownAssistantItems.findIndex((entry) => entry.id === itemId)
+  if (ordinal < 0) throw new Error('无法在运行记录中找到这条消息。')
+  const text = normalizeMessageText(item.text)
+  let seen = -1
+  for (let index = promptIndex + 1; index < transcript.length; index += 1) {
+    const message = transcript[index]
+    if (message.role !== 'assistant') continue
+    const content = normalizeMessageText(message.content ?? '')
+    if (!content) continue
+    seen += 1
+    if (seen !== ordinal) continue
+    if (content !== text && !content.startsWith(text) && !text.startsWith(content)) {
+      throw new Error('这条消息与运行记录不一致，暂不能从它分支。')
+    }
+    return index
+  }
+  throw new Error('无法把这条消息定位到运行记录，暂不能分支。')
 }
 
 function sessionToMarkdown(session: Session, project: Project | undefined): string {
@@ -1126,6 +1212,47 @@ export const useUIStore = create<UIState>()((set, get) => {
         } catch (error) {
           notify(
             `无法创建分支：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      })()
+    },
+    forkAtMessage: (sessionId, itemId, prompt) => {
+      const instruction = prompt.trim()
+      if (!instruction) {
+        notify('分叉需要填写新的指令', 'warning')
+        return
+      }
+      const session = get().sessions.find((entry) => entry.id === sessionId)
+      if (!session) {
+        notify('会话不存在，无法分支', 'warning')
+        return
+      }
+      if (session.status === 'running' || session.status === 'waiting') {
+        notify('当前运行还未结束，不能分支', 'warning')
+        return
+      }
+      const runId = itemId.split(':')[0] ?? ''
+      const chain = session.runChain?.length ? session.runChain : session.runId ? [session.runId] : []
+      if (!chain.includes(runId)) {
+        notify('这条消息不属于当前会话，无法分支', 'warning')
+        return
+      }
+      void (async () => {
+        try {
+          const run = await readHarnessRun(runId)
+          if (run.sessionId && run.sessionId !== sessionId) {
+            throw new Error('这条消息属于另一个会话，无法分支。')
+          }
+          const messageIndex = transcriptIndexForItem(run, itemId)
+          const forked = await forkHarnessRun(runId, messageIndex, instruction)
+          const next = await readHarnessRun(forked.id)
+          await get().connectHarness()
+          if (next.sessionId) get().setActiveSession(next.sessionId)
+          get().pushToast('已创建分支会话', 'success')
+        } catch (error) {
+          notify(
+            `无法从这条消息分支：${error instanceof Error ? error.message : String(error)}`,
             'error',
           )
         }

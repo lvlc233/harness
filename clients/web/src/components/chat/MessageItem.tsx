@@ -1,21 +1,32 @@
-import { useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronRight,
+  Copy,
+  GitBranch,
   Info,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
 } from 'lucide-react'
 import type { ChatItem, Source } from '../../types'
 import { clockTime } from '../../lib/format'
 import { useUIStore } from '../../lib/store'
 import { Logo } from '../ui/Logo'
+import { Modal } from '../ui/Modal'
 import { Markdown } from './Markdown'
 import { ToolCard } from './ToolCard'
 import { PlanCard } from './PlanCard'
 import { ApprovalCard } from './ApprovalCard'
 import { QuestionCard } from './QuestionCard'
 import { ArtifactCard } from './ArtifactCard'
+
+type MessageOf<K extends ChatItem['kind']> = Extract<ChatItem, { kind: K }>
+
+/** 长用户消息折叠的行数；与 .user-text[data-collapsed] 的 max-height 保持一致。 */
+const USER_MESSAGE_LINES = 6
 
 function CitationList({ citations }: { citations: Source[] }) {
   return (
@@ -34,6 +45,224 @@ function CitationList({ citations }: { citations: Source[] }) {
         </a>
       ))}
     </div>
+  )
+}
+
+function MessageActions({
+  item,
+  role,
+}: {
+  item: MessageOf<'user'> | MessageOf<'assistant'>
+  role: 'user' | 'assistant'
+}) {
+  const activeSessionId = useUIStore((state) => state.activeSessionId)
+  const forkAtMessage = useUIStore((state) => state.forkAtMessage)
+  const pushToast = useUIStore((state) => state.pushToast)
+  const [copied, setCopied] = useState(false)
+  const [vote, setVote] = useState<'up' | 'down' | null>(null)
+  const [forkOpen, setForkOpen] = useState(false)
+  const [prompt, setPrompt] = useState('')
+  const copyTimer = useRef<number | undefined>(undefined)
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
+
+  const copyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(item.text)
+      setCopied(true)
+      window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1400)
+    } catch {
+      pushToast('复制失败，请手动选择文本', 'warning')
+    }
+  }
+
+  const closeFork = () => {
+    setForkOpen(false)
+    setPrompt('')
+  }
+
+  const submitFork = () => {
+    const instruction = prompt.trim()
+    if (!instruction) return
+    if (!activeSessionId) {
+      pushToast('当前没有打开的会话，无法分支', 'warning')
+      return
+    }
+    forkAtMessage(activeSessionId, item.id, instruction)
+    closeFork()
+  }
+
+  return (
+    <>
+      <div className="message-actions" data-role={role}>
+        <button
+          type="button"
+          className="msg-action"
+          data-copied={copied || undefined}
+          onClick={() => void copyMessage()}
+          title={copied ? '已复制' : '复制'}
+          aria-label={copied ? '已复制' : '复制消息'}
+        >
+          {copied ? <Check size={12} /> : <Copy size={12} />}
+        </button>
+        <button
+          type="button"
+          className="msg-action"
+          data-vote={vote === 'up' ? 'up' : undefined}
+          onClick={() => setVote((value) => (value === 'up' ? null : 'up'))}
+          aria-pressed={vote === 'up'}
+          title="有帮助"
+          aria-label="有帮助"
+        >
+          <ThumbsUp size={12} />
+        </button>
+        <button
+          type="button"
+          className="msg-action"
+          data-vote={vote === 'down' ? 'down' : undefined}
+          onClick={() => setVote((value) => (value === 'down' ? null : 'down'))}
+          aria-pressed={vote === 'down'}
+          title="没帮助"
+          aria-label="没帮助"
+        >
+          <ThumbsDown size={12} />
+        </button>
+        <button
+          type="button"
+          className="msg-action msg-action-labeled"
+          onClick={() => setForkOpen(true)}
+          title="在新对话中分支"
+          aria-label="在新对话中分支"
+        >
+          <GitBranch size={12} />
+          <span>分支</span>
+        </button>
+        <span className="message-meta">{clockTime(item.ts)}</span>
+      </div>
+      <Modal
+        open={forkOpen}
+        onClose={closeFork}
+        title="在新对话中分支"
+        description={
+          role === 'user'
+            ? '从这条提问之后分叉，原会话保持不变。'
+            : '从这条回复之后分叉，原会话保持不变。'
+        }
+      >
+        <div className="form-field">
+          <label htmlFor={`fork-prompt-${item.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`}>分支指令</label>
+          <input
+            id={`fork-prompt-${item.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`}
+            value={prompt}
+            autoFocus
+            maxLength={2000}
+            onChange={(event) => setPrompt(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                submitFork()
+              }
+            }}
+            placeholder="例如：沿这条线索继续排查"
+          />
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={closeFork}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={submitFork}
+            disabled={!prompt.trim()}
+          >
+            创建分支
+          </button>
+        </div>
+      </Modal>
+    </>
+  )
+}
+
+function UserMessage({ item }: { item: MessageOf<'user'> }) {
+  const [expanded, setExpanded] = useState(false)
+  const [overflowing, setOverflowing] = useState(false)
+  const textRef = useRef<HTMLParagraphElement>(null)
+
+  useLayoutEffect(() => {
+    const element = textRef.current
+    if (!element) return
+    const lineHeight = Number.parseFloat(window.getComputedStyle(element).lineHeight)
+    const limit = (Number.isFinite(lineHeight) ? lineHeight : 21.6) * USER_MESSAGE_LINES
+    setOverflowing(element.scrollHeight > limit + 1)
+  }, [item.text])
+
+  const collapsed = overflowing && !expanded
+
+  return (
+    <article className="message message-user">
+      <div className="user-stack">
+        <div className="user-bubble">
+          {(item.attachments?.length || item.mentions?.length) && (
+            <div className="user-context">
+              {item.mentions?.map((mention) => (
+                <span className="user-context-chip mono" key={mention.id}>
+                  @{mention.label}
+                </span>
+              ))}
+              {item.attachments?.map((attachment) => (
+                <span className="user-context-chip mono" key={attachment.id}>
+                  {attachment.name}
+                </span>
+              ))}
+            </div>
+          )}
+          <p className="user-text" ref={textRef} data-collapsed={collapsed ? 'true' : undefined}>
+            {item.text}
+          </p>
+          {overflowing && (
+            <button
+              type="button"
+              className="message-more"
+              onClick={() => setExpanded((value) => !value)}
+              aria-expanded={expanded}
+            >
+              {expanded ? '收起' : '显示更多'}
+            </button>
+          )}
+        </div>
+        <MessageActions item={item} role="user" />
+      </div>
+    </article>
+  )
+}
+
+function AssistantMessage({ item }: { item: MessageOf<'assistant'> }) {
+  const models = useUIStore((state) => state.models)
+  const model = models.find((entry) => entry.id === item.model)
+
+  return (
+    <article className="message message-assistant">
+      <div className="assistant-avatar">
+        <Logo size={22} />
+      </div>
+      <div className="assistant-content">
+        <div className="assistant-head">
+          <span className="assistant-name">Harness</span>
+          {model && <span className="assistant-model mono">{model.name}</span>}
+          {item.streaming && <span className="streaming-dot" title="正在生成" />}
+        </div>
+        <div className="assistant-body">
+          <Markdown source={item.text} />
+          {item.streaming && <span className="stream-caret" />}
+          {item.citations && item.citations.length > 0 && !item.streaming && (
+            <CitationList citations={item.citations} />
+          )}
+        </div>
+        {!item.streaming && <MessageActions item={item} role="assistant" />}
+      </div>
+    </article>
   )
 }
 
@@ -97,32 +326,8 @@ export function MessageItem({
   item: ChatItem
   sessionStatus: string
 }) {
-  const models = useUIStore((state) => state.models)
-  const openFile = useUIStore((state) => state.openFile)
-
   if (item.kind === 'user') {
-    return (
-      <article className="message message-user">
-        <div className="user-bubble">
-          {(item.attachments?.length || item.mentions?.length) && (
-            <div className="user-context">
-              {item.mentions?.map((mention) => (
-                <span className="user-context-chip mono" key={mention.id}>
-                  @{mention.label}
-                </span>
-              ))}
-              {item.attachments?.map((attachment) => (
-                <span className="user-context-chip mono" key={attachment.id}>
-                  {attachment.name}
-                </span>
-              ))}
-            </div>
-          )}
-          <p>{item.text}</p>
-        </div>
-        <span className="message-time">{clockTime(item.ts)}</span>
-      </article>
-    )
+    return <UserMessage item={item} />
   }
 
   if (item.kind === 'reasoning') {
@@ -203,27 +408,5 @@ export function MessageItem({
     )
   }
 
-  const model = models.find((entry) => entry.id === item.model)
-  return (
-    <article className="message message-assistant">
-      <div className="assistant-avatar">
-        <Logo size={22} />
-      </div>
-      <div className="assistant-content">
-        <div className="assistant-head">
-          <span className="assistant-name">Harness</span>
-          {model && <span className="assistant-model mono">{model.name}</span>}
-          <span className="assistant-time">{clockTime(item.ts)}</span>
-          {item.streaming && <span className="streaming-dot" title="正在生成" />}
-        </div>
-        <div className="assistant-body">
-          <Markdown source={item.text} />
-          {item.streaming && <span className="stream-caret" />}
-          {item.citations && item.citations.length > 0 && !item.streaming && (
-            <CitationList citations={item.citations} />
-          )}
-        </div>
-      </div>
-    </article>
-  )
+  return <AssistantMessage item={item} />
 }

@@ -101,11 +101,18 @@
   display: flex;
   align-items: flex-end;
   justify-content: flex-end;
-  gap: var(--chat-space-2);
+}
+
+.user-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 78%;
+  min-width: 0;
 }
 
 .user-bubble {
-  max-width: 78%;
+  max-width: 100%;
   padding: var(--chat-space-2) var(--chat-space-3);
   border: 1px solid var(--user-bubble-line);
   border-radius: var(--radius-lg) var(--radius-lg) var(--radius-xs) var(--radius-lg);
@@ -118,8 +125,36 @@
   overflow-wrap: anywhere;
 }
 
-.user-bubble p {
+.user-text {
   margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.user-text[data-collapsed='true'] {
+  max-height: calc(var(--chat-leading-base) * 6em);
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent);
+}
+
+.message-more {
+  display: inline-flex;
+  margin-top: var(--chat-space-1);
+  color: var(--text-3);
+  font-size: var(--chat-fs-meta);
+  line-height: var(--chat-leading-tight);
+}
+
+.message-more:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.message-more:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 1px;
+  border-radius: var(--radius-xs);
 }
 
 .user-context {
@@ -138,17 +173,97 @@
   font-size: var(--chat-fs-meta);
 }
 
-.message-time {
-  padding-bottom: var(--chat-space-1);
+/* 消息级操作条：时间戳常显，按钮 hover/聚焦才出现，不抢正文。 */
+.message-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: auto;
+  min-height: 22px;
+  margin-top: var(--chat-space-1);
+  color: var(--text-4);
+}
+
+.message-user .message-actions {
+  align-self: stretch;
+}
+
+.msg-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 22px;
+  min-width: 22px;
+  padding: 0 var(--chat-space-1);
+  border-radius: var(--radius-xs);
+  color: var(--text-4);
+  font-size: var(--chat-fs-meta);
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--dur) var(--ease),
+    color var(--dur) var(--ease),
+    background var(--dur) var(--ease);
+}
+
+.message:hover .msg-action,
+.message:focus-within .msg-action,
+.msg-action:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msg-action:hover {
+  color: var(--text-2);
+  background: var(--bg-hover);
+}
+
+.msg-action:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 1px;
+}
+
+.msg-action[data-copied='true'] {
+  color: var(--success);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msg-action[data-vote='up'] {
+  color: var(--success);
+  background: var(--success-soft);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msg-action[data-vote='down'] {
+  color: var(--danger);
+  background: var(--danger-soft);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msg-action-labeled span {
+  color: inherit;
+}
+
+.message-meta {
+  margin-left: auto;
+  padding-left: var(--chat-space-2);
   color: var(--text-4);
   font-family: var(--font-mono);
   font-size: var(--chat-fs-meta);
-  opacity: 0;
-  transition: opacity var(--dur) var(--ease);
+  line-height: 1;
+  white-space: nowrap;
 }
 
-.message-user:hover .message-time {
-  opacity: 1;
+@media (hover: none) {
+  .msg-action {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .message-assistant {
@@ -197,18 +312,6 @@
   color: var(--text-3);
   font-size: var(--chat-fs-meta);
   letter-spacing: 0.01em;
-}
-
-.assistant-time {
-  color: var(--text-4);
-  font-family: var(--font-mono);
-  font-size: var(--chat-fs-meta);
-  opacity: 0;
-  transition: opacity var(--dur) var(--ease);
-}
-
-.assistant-content:hover .assistant-time {
-  opacity: 1;
 }
 
 .streaming-dot {
