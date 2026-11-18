@@ -63,6 +63,7 @@ export function TopBar() {
   const [moreOpen, setMoreOpen] = useState(false)
   const [forkOpen, setForkOpen] = useState(false)
   const [forkPrompt, setForkPrompt] = useState('')
+  const [deleteOpen, setDeleteOpen] = useState(false)
   const titleInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -293,6 +294,21 @@ export function TopBar() {
           </button>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={deleteOpen}
+        title="删除会话"
+        description="会话将移入已删除，列表和刷新后都不再显示；运行记录仍保留。"
+        confirmLabel="删除会话"
+        onClose={() => setDeleteOpen(false)}
+        onConfirm={() => {
+          deleteSession(session.id)
+          setDeleteOpen(false)
+        }}
+      >
+        <div className="confirm-target">{session.title}</div>
+        <p className="confirm-note">运行中或等待响应的会话会被服务拒绝删除，请先停止运行。</p>
+      </ConfirmDialog>
     </header>
   )
 }
