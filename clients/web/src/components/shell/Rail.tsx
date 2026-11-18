@@ -3,7 +3,6 @@ import {
   Blocks,
   Command,
   FolderTree,
-  HelpCircle,
   ListChecks,
   MessageSquare,
   Settings2,
@@ -82,16 +81,6 @@ export function Rail() {
         <button
           type="button"
           className="rail-item"
-          onClick={() => setSettingsOpen(true, 'shortcuts')}
-          aria-label="帮助与快捷键"
-          title="帮助与快捷键"
-        >
-          <HelpCircle size={17} strokeWidth={1.7} />
-          <span className="rail-tip">帮助与快捷键</span>
-        </button>
-        <button
-          type="button"
-          className="rail-item"
           onClick={() => setSettingsOpen(true)}
           aria-label="设置"
           title="设置"
@@ -100,9 +89,6 @@ export function Rail() {
           <span className="rail-tip">
             设置 <span className="mono">{modKey(',')}</span>
           </span>
-        </button>
-        <button type="button" className="rail-avatar" aria-label="本地账户" title="本地账户 · 无云端同步">
-          HX
         </button>
       </div>
     </nav>

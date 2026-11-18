@@ -194,30 +194,6 @@
   margin: 6px 0;
 }
 
-.rail-avatar {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  margin-top: 6px;
-  border-radius: 50%;
-  background:
-    linear-gradient(var(--bg-panel), var(--bg-panel)) padding-box,
-    linear-gradient(135deg, var(--accent), var(--violet)) border-box;
-  border: 1px solid transparent;
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 600;
-}
-
-.rail-avatar:hover {
-  background:
-    linear-gradient(var(--bg-raised), var(--bg-raised)) padding-box,
-    linear-gradient(135deg, var(--accent), var(--violet)) border-box;
-}
-
 /* ------------------------------------------------------------ chat sessions */
 
 .chat-layout {

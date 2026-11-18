@@ -15,14 +15,12 @@ const icons = {
 
 export function EmptyState({ project, hero = false }: { project: Project | undefined; hero?: boolean }) {
   const setDraft = useUIStore((state) => state.setComposerDraft)
-  const pushToast = useUIStore((state) => state.pushToast)
   const sessions = useUIStore((state) => state.sessions)
   const jobs = useUIStore((state) => state.jobs)
 
   const pick = (prompt: string) => {
     setDraft(prompt)
     window.dispatchEvent(new Event('harness:focus-composer'))
-    pushToast('已填入输入框，按 Enter 发送', 'info')
   }
 
   return (
