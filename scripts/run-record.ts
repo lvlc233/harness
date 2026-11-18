@@ -26,6 +26,7 @@ function message(value: unknown) {
   return (
     object(value) &&
     (value.messageId === undefined || id(value.messageId)) &&
+    (value.attemptId === undefined || id(value.attemptId)) &&
     (value.createdAt === undefined || number(value.createdAt)) &&
     (value.sourceRunId === undefined || id(value.sourceRunId)) &&
     (value.parts === undefined || (Array.isArray(value.parts) && value.parts.length > 0 && value.parts.length <= 256 &&
@@ -73,8 +74,11 @@ function event(value: unknown) {
   if (!object(value)) return false;
   if (value.type === "done") return true;
   if (value.type === "run") return id(value.id);
-  if (value.type === "text") return text(value.text);
-  if (value.type === "reasoning") return text(value.text);
+  if (value.type === "text" || value.type === "reasoning") return text(value.text) &&
+    (value.attemptId === undefined || id(value.attemptId)) && (value.messageId === undefined || id(value.messageId)) &&
+    (value.deltaIndex === undefined || (Number.isSafeInteger(value.deltaIndex) && (value.deltaIndex as number) >= 0));
+  if (value.type === "message") return id(value.attemptId) && id(value.messageId) &&
+    member(value.status, ["started", "completed", "failed", "cancelled"]) && (value.text === undefined || text(value.text));
   if (value.type === "error") return text(value.message);
   if (value.type === "request") return validRequest(value.request);
   return (
@@ -87,12 +91,15 @@ function event(value: unknown) {
     (value.spanId === undefined || id(value.spanId)) &&
     (value.parentSpanId === undefined || id(value.parentSpanId)) &&
     (value.errorCode === undefined || id(value.errorCode)) &&
+    (value.attemptId === undefined || id(value.attemptId)) &&
+    (value.messageId === undefined || id(value.messageId)) &&
     member(value.status, ["running", "done", "error"])
   );
 }
 export function validRunRecord(value: unknown): value is HarnessRun {
   return (
     object(value) &&
+    (value.sessionOrder === undefined || (Number.isSafeInteger(value.sessionOrder) && (value.sessionOrder as number) > 0)) &&
     text(value.id) &&
     (value.mode === undefined || member(value.mode, ["execute", "plan"])) &&
     (value.title === undefined || (text(value.title) && value.title.trim().length > 0 && value.title.length <= 200)) &&

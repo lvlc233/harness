@@ -154,6 +154,8 @@ export class RunItemReducer {
   private readonly model: string | undefined
   private active: boolean
   private assistant: ChatAssistantItem | null = null
+  private readonly messages = new Map<string, ChatAssistantItem>()
+  private lastSequence = 0
   private reasoning: ChatReasoningItem | null = null
   private reasoningStartedAt = 0
   private readonly tools = new Map<string, ChatToolItem>()
@@ -174,6 +176,7 @@ export class RunItemReducer {
   }
 
   apply(rows: RunEvent[]): ChatItem[] {
+    rows = rows.filter(row => row.seq > this.lastSequence)
     // A request is emitted twice (pending, then resolved). Collect resolved
     // versions first so the card keeps the pending event's position.
     for (const row of rows) {
@@ -182,7 +185,11 @@ export class RunItemReducer {
         this.refreshResolvedRequest(row.event.request, row.time)
       }
     }
-    for (const row of rows) this.consume(row.event, row.time, row.seq)
+    for (const row of rows) {
+      if (row.seq <= this.lastSequence) continue
+      this.consume(row.event, row.time, row.seq)
+      this.lastSequence = row.seq
+    }
     return this.items
   }
 
@@ -238,6 +245,28 @@ export class RunItemReducer {
   }
 
   private consume(event: HostEvent, time: number, seq: number) {
+    if (event.type === 'message') {
+      if (event.status === 'started') {
+        this.closeAssistant()
+        this.closeReasoning(time)
+        return
+      }
+      this.closeReasoning(time)
+      const existing = this.messages.get(event.messageId)
+      if (existing) {
+        if (event.text !== undefined) existing.text = event.text
+        existing.streaming = false
+      } else if (event.text) {
+        const item: ChatAssistantItem = {
+          kind: 'assistant', id: `${this.scope}:message:${event.messageId}`,
+          ts: time, text: event.text, streaming: false, model: this.model,
+        }
+        this.messages.set(event.messageId, item)
+        this.items.push(item)
+      }
+      this.closeAssistant()
+      return
+    }
     if (event.type === 'reasoning') {
       if (!event.text) return
       if (this.reasoning) {
@@ -262,19 +291,26 @@ export class RunItemReducer {
 
     if (event.type === 'text') {
       if (!event.text) return
+      const existing = event.messageId ? this.messages.get(event.messageId) : undefined
+      if (existing) {
+        existing.text += event.text
+        this.assistant = existing
+        return
+      }
       if (this.assistant) {
         this.assistant.text += event.text
         return
       }
       const item: ChatAssistantItem = {
         kind: 'assistant',
-        id: `${this.scope}:text:${seq}`,
+        id: event.messageId ? `${this.scope}:message:${event.messageId}` : `${this.scope}:text:${seq}`,
         ts: time,
         text: event.text,
         streaming: this.active,
         model: this.model,
       }
       this.assistant = item
+      if (event.messageId) this.messages.set(event.messageId, item)
       this.items.push(item)
       return
     }

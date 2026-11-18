@@ -16,7 +16,7 @@ import { shareRecord } from "./run-export";
 import { FileCheckpoints } from "./kernel/file-checkpoints";
 import { goalBudget, goalFileProgress, HarnessGoals, verifyGoalFile, type HarnessGoal } from "./harness-goals";
 import type { HarnessRun } from "../src/domain/harness";
-import { streamRunEvents } from "./event-stream";
+import { streamEventRows, streamRunEvents } from "./event-stream";
 
 const reply = (res: ServerResponse, code: number, value: unknown) => {
   res.writeHead(code, {
@@ -357,6 +357,19 @@ export async function createHarnessServer(
             runs.sessionMessages(messagesMatch[1], Number(url.searchParams.get("limit") ?? 50), url.searchParams.get("after") ?? undefined));
           return true;
         }
+        const observation = /^sessions\/([a-f\d-]{36})\/events$/.exec(route);
+        if (observation && method === "GET") {
+          const after = url.searchParams.get("after") ?? undefined;
+          const limit = Number(url.searchParams.get("limit") ?? 200);
+          const initial = runs.sessionEventBatch(observation[1], after, limit);
+          if (url.searchParams.get("follow") !== "1") reply(res, 200, initial);
+          else {
+            res.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" });
+            streamEventRows(res, after, cursor => ({ events: runs.sessionEventBatch(observation[1], cursor, limit).data, terminal: false }),
+              wake => runs.subscribeSession(observation[1], wake), row => row.cursor);
+          }
+          return true;
+        }
         const sessionMatch = /^sessions\/([a-f\d-]{36})(?:\/(restore))?$/.exec(route);
         if (sessionMatch) {
           const id = sessionMatch[1];
@@ -485,7 +498,7 @@ export async function createHarnessServer(
               ? checkpoints.restore(restore[2], input.direction, input.confirm, options.protectedPaths)
               : checkpoints.restoreRun(input.direction, input.confirm, options.protectedPaths, priorRuns);
           });
-          reply(res, 200, result);
+          reply(res, 200, { ...result, scope: { files: true, conversation: false, processes: false } });
           return true;
         }
         if (jobMatch && method === "GET") {

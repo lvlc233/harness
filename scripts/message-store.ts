@@ -1,3 +1,4 @@
+import { readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -7,7 +8,7 @@ import type { RunStorageQuota } from "./run-storage";
 import { withFileLock } from "./kernel/file-locks";
 
 const objectName = /^[a-f0-9]{64}\.json$/;
-export type StoredRun = Omit<HarnessRun, "transcript"> & { transcriptRefs?: string[] };
+export type StoredRun = Omit<HarnessRun, "transcript"> & { transcriptRefs?: string[]; transcriptMessageIds?: string[] };
 
 /** Immutable message versions let independent runs share history safely. */
 export class MessageStore {
@@ -42,12 +43,12 @@ export class MessageStore {
       }
       refs.push(hash);
     }
-    return { ...record, transcriptRefs: refs };
+    return { ...record, transcriptRefs: refs, transcriptMessageIds: transcript.map(message => message.messageId ?? "") };
   }
 
   async decode(value: unknown, maxRecordBytes?: number): Promise<unknown> {
     if (!value || typeof value !== "object" || !("transcriptRefs" in value)) return value;
-    const { transcriptRefs, ...record } = value as StoredRun;
+    const { transcriptRefs, transcriptMessageIds: _ids, ...record } = value as StoredRun;
     if ("transcript" in record || !Array.isArray(transcriptRefs) ||
         !transcriptRefs.every(ref => typeof ref === "string" && /^[a-f0-9]{64}$/.test(ref)))
       throw new Error("Invalid message references");
@@ -63,6 +64,19 @@ export class MessageStore {
       transcript.push(JSON.parse(text));
     }
     return { ...record, transcript };
+  }
+
+  readMessages(refs: string[], maxBytes?: number): RunMessage[] {
+    let bytes = 0;
+    return refs.map(ref => {
+      if (!/^[a-f0-9]{64}$/.test(ref)) throw new Error("Invalid message reference");
+      const file = resolve(this.directory, "messages", ref + ".json");
+      bytes += statSync(file).size;
+      if (maxBytes !== undefined && bytes > maxBytes) throw new Error("Stored messages exceed maxRecordBytes");
+      const text = readFileSync(file, "utf8");
+      if (createHash("sha256").update(text).digest("hex") !== ref) throw new Error("Stored message content does not match its reference");
+      return JSON.parse(text) as RunMessage;
+    });
   }
 
   /** Invoke after a metadata transaction completes, while publication is serialized. */

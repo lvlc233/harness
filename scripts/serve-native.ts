@@ -14,6 +14,7 @@ import { SkillCatalog } from "./kernel/skills";
 import { instructions, resourceTools } from "./kernel/context";
 import { OutputStore } from "./kernel/outputs";
 import { FileCheckpoints } from "./kernel/file-checkpoints";
+import { recoveryContext } from "./kernel/recovery-context";
 import { planTools } from "./kernel/plan";
 import { webTools } from "./kernel/web";
 import { jobTools } from "./kernel/jobs";
@@ -601,6 +602,8 @@ export async function createNativeServer(config: NativeConfig) {
         const { textOnly, roleConfig, primaryRoute, tokenPrice, compactionRoute, generate, compact } = routing.forRun(options);
         let runtime: NativeRuntime | undefined;
         const jobs = new TerminalJobs(resolve(config.storage, "jobs", options.runId ?? randomUUID()), options.cwd, config.jobLimits, executeTerminal);
+        let currentHistory = options.history ?? [];
+        let historicalJobs: { id: string; status: string; statusDetail?: string }[] = [];
         const mcp = new McpConnections();
         const controller = new AbortController();
         const queuedSteering: { text: string; id?: string }[] = [];
@@ -631,8 +634,15 @@ export async function createNativeServer(config: NativeConfig) {
             const roleInstructions = roleConfig?.instructions;
             const loadSystem = async () => {
               const base = await instructions(options.cwd, config.instructionFiles, options.model, sandboxImage !== undefined);
-              return roleInstructions ? base + "\n\nConfigured read-only agent role " + role + ":\n" + roleInstructions : base;
+              const workingState = recoveryContext(currentHistory, [...historicalJobs, ...jobs.list()]);
+              return (roleInstructions ? base + "\n\nConfigured read-only agent role " + role + ":\n" + roleInstructions : base) + workingState;
             };
+            if (options.historyRunId) {
+              const previous = await TerminalJobs.inspect(resolve(config.storage, "jobs", options.historyRunId));
+              if ("jobs" in previous) historicalJobs = previous.jobs.map(job => job.status === "running"
+                ? { id: job.id, status: "unknown", statusDetail: "Historical owner has no confirmed completion. Inspect actual state before retrying." }
+                : { id: job.id, status: job.status, statusDetail: job.statusDetail });
+            }
             const system = await loadSystem();
             const costLimited = config.maxCostUsd !== undefined || options.goalBudget?.maxCostUsd !== undefined;
             const eligibleRoles = costLimited ? pricedRoles : roles;
@@ -662,7 +672,7 @@ export async function createNativeServer(config: NativeConfig) {
                 delegate: defaultDelegationAllowed || availableRoles.length ? options.delegate : undefined,
                 delegationRoles: Object.fromEntries(availableRoles.map(([name, role]) => [name, role.description])),
                 delegationRequiresRole: !defaultDelegationAllowed,
-                checkpoint,
+                checkpoint: async messages => { currentHistory = messages; await checkpoint?.(messages); },
                 system,
                 mode: options.executionPolicy?.mode ?? config.mode,
                 captureModelInput: config.captureModelInput,

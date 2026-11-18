@@ -28,6 +28,7 @@ export type RunStatus =
 export type RunEvent = { seq: number; time: number; event: HostEvent };
 export type TokenEstimate = { method: "utf8-bytes-v1"; inputTokens: number; outputTokens: number; totalTokens: number };
 export type RunMessage = {
+  attemptId?: string;
   messageId?: string;
   createdAt?: number;
   sourceRunId?: string;
@@ -65,6 +66,7 @@ export type HarnessSession = {
   pinned: boolean;
 };
 export type HarnessRun = {
+  sessionOrder?: number;
   sessionId?: string;
   reasoningEffort?: ReasoningEffort;
   outputSchema?: Record<string, unknown>;

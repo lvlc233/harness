@@ -28,8 +28,9 @@ export type RequestCard = {
 );
 export type HostEvent =
   | { type: "run"; id: string }
-  | { type: "text"; text: string }
-  | { type: "reasoning"; text: string }
+  | { type: "text"; text: string; attemptId?: string; messageId?: string; deltaIndex?: number }
+  | { type: "reasoning"; text: string; attemptId?: string; messageId?: string; deltaIndex?: number }
+  | { type: "message"; attemptId: string; messageId: string; status: "started" | "completed" | "failed" | "cancelled"; text?: string }
   | {
       type: "activity";
       label: string;
@@ -41,6 +42,8 @@ export type HostEvent =
       spanId?: string;
       parentSpanId?: string;
       errorCode?: string;
+      attemptId?: string;
+      messageId?: string;
     }
   | { type: "request"; request: RequestCard }
   | { type: "error"; message: string }

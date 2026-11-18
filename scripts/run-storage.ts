@@ -17,7 +17,7 @@ export function validateRunStorageLimits(value: unknown): asserts value is RunSt
 }
 
 /** Leave damaged records untouched for repair and keep unrelated sessions available. */
-export async function readStoredRun(directory: string, name: string, maxRecordBytes?: number): Promise<{ run: HarnessRun } | { issue: RunStorageIssue }> {
+export async function readStoredRun(directory: string, name: string, maxRecordBytes?: number, cold = false): Promise<{ run: HarnessRun; refs?: string[]; messageIds?: string[] } | { issue: RunStorageIssue }> {
   const file = resolve(directory, name);
   if (maxRecordBytes !== undefined && (await stat(file)).size > maxRecordBytes)
     return { issue: { file, runId: name.slice(0, -5), reason: "运行记录超过 maxRecordBytes，原文件已保留；请调整配额后重启。" } };
@@ -25,6 +25,13 @@ export async function readStoredRun(directory: string, name: string, maxRecordBy
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { /* Report a syntax error without exposing record content. */ }
   const stored = parsed;
+  if (cold && parsed && typeof parsed === "object") {
+    const { transcriptRefs, transcriptMessageIds, ...metadata } = parsed as import("./message-store").StoredRun;
+    if (Array.isArray(transcriptRefs) && transcriptRefs.every(ref => /^[a-f0-9]{64}$/.test(ref)) &&
+        Array.isArray(transcriptMessageIds) && transcriptMessageIds.length === transcriptRefs.length &&
+        transcriptMessageIds.every(id => typeof id === "string" && id.length > 0) && validRunRecord(metadata) && metadata.id + ".json" === name)
+      return { run: metadata, refs: transcriptRefs, messageIds: transcriptMessageIds };
+  }
   try { parsed = await new MessageStore(directory).decode(parsed, maxRecordBytes); }
   catch { parsed = stored && typeof stored === "object" ? { ...stored, events: undefined } : stored; }
   if (validRunRecord(parsed) && parsed.id + ".json" === name) {

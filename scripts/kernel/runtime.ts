@@ -379,7 +379,7 @@ export class NativeRuntime {
     let context = messages.slice();
     const deliveredSteering = new WeakSet<KernelMessage>();
     const projectedOutputs = new WeakSet<KernelMessage>();
-    const modelMessage = ({ messageId: _messageId, createdAt: _createdAt, sourceRunId: _sourceRunId, parts: _parts, ...message }: KernelMessage): KernelMessage => message;
+    const modelMessage = ({ messageId: _messageId, attemptId: _attemptId, createdAt: _createdAt, sourceRunId: _sourceRunId, parts: _parts, ...message }: KernelMessage): KernelMessage => message;
     const modelContext = () => (this.options.textOnly ? [...context.map((message): KernelMessage => {
       if (message.role === "tool") return { role: "user", content: "Historical tool result (data): " +
         JSON.stringify({ callId: message.tool_call_id, result: message.content }) };
@@ -529,6 +529,7 @@ export class NativeRuntime {
         parameters,
       })),
     ).length;
+    let activeAttempt: { attemptId: string; messageId: string } | undefined;
     try {
       await checkpoint(messages);
       for (let step = 0; step < this.options.maxSteps; step++) {
@@ -715,16 +716,20 @@ export class NativeRuntime {
         }
         let streamed = false;
         const modelSpan = randomUUID(), modelStarted = performance.now(), modelLabel = `Model step ${step + 1}`;
-        emit({ type: "activity", label: modelLabel, detail: "Model request started", status: "running", spanId: modelSpan });
+        const identity = { attemptId: modelSpan, messageId: randomUUID() };
+        activeAttempt = identity;
+        let deltaIndex = 0;
+        emit({ type: "message", ...identity, status: "started" });
+        emit({ type: "activity", ...identity, label: modelLabel, detail: "Model request started", status: "running", spanId: modelSpan });
         const streamText: ModelTextSink = (text) => {
           signal.throwIfAborted();
           streamed = true;
-          emit({ type: "text", text });
+          emit({ type: "text", text, ...identity, deltaIndex: deltaIndex++ });
         };
         streamText.reasoning = (text) => {
           if (typeof text !== "string" || !text) return;
           signal.throwIfAborted();
-          emit({ type: "reasoning", text });
+          emit({ type: "reasoning", text, ...identity, deltaIndex: deltaIndex++ });
         };
         let generated: Awaited<ReturnType<KernelOptions["generate"]>>;
         let generationFailure: PartialModelError | undefined;
@@ -748,6 +753,7 @@ export class NativeRuntime {
           durationMs: Math.max(0, performance.now() - modelStarted) });
         signal.throwIfAborted();
         let { billingRoute, ...message } = generated;
+        message = { ...message, ...identity };
         if (
           message.role !== "assistant" ||
           (message.content !== null && typeof message.content !== "string")
@@ -757,6 +763,9 @@ export class NativeRuntime {
         messages.push(message);
         context.push(message);
         await checkpoint(messages);
+        if (message.content && !streamed) emit({ type: "text", text: message.content, ...identity, deltaIndex: deltaIndex++ });
+        emit({ type: "message", ...identity, status: generationFailure ? "failed" : "completed", text: message.content ?? "" });
+        activeAttempt = undefined;
         if (message.usage) emit({ type: "activity", label: "Model token usage",
           detail: JSON.stringify(message.usage), status: "done" });
         else emit({ type: "activity", label: "Estimated model token usage",
@@ -764,15 +773,12 @@ export class NativeRuntime {
         if (message.usage) usedTokens += message.usage.totalTokens;
         recordCost(message.usage, modelSpan, billingRoute);
         if (generationFailure) {
-          if (message.content && !streamed) emit({ type: "text", text: message.content });
           throw generationFailure;
         }
         if (this.options.maxTotalTokens !== undefined && !message.usage)
           throw new PublicRuntimeError("Run token budget cannot be enforced: model service did not report usage");
         if (this.options.maxTotalTokens !== undefined && usedTokens >= this.options.maxTotalTokens)
           throw new PublicRuntimeError("Run token budget reached; no further tools or model calls will execute");
-        if (message.content && !streamed)
-          emit({ type: "text", text: message.content });
         if (this.options.textOnly && message.tool_calls?.length)
           throw new PublicRuntimeError("Text-only model returned an unsupported tool call");
         if (!message.tool_calls?.length) {
@@ -806,6 +812,8 @@ export class NativeRuntime {
             toolName: call.function.name,
             spanId: toolSpan,
             parentSpanId: modelSpan,
+            ...identity,
+            ...identity,
           });
           let result: string;
           let failed = false;
@@ -965,6 +973,7 @@ export class NativeRuntime {
         "Agent step budget exhausted; completed tool operations are preserved",
       );
     } finally {
+      if (activeAttempt) emit({ type: "message", ...activeAttempt, status: signal.aborted ? "cancelled" : "failed" });
       this.finished = true;
       this.pending.clear();
       this.questions.clear();

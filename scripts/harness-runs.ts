@@ -100,6 +100,33 @@ export class HarnessRuns {
   private loadedSessionIds = new Set<string>();
   private quota: RunStorageQuota;
   private messages: MessageStore;
+  private coldRuns = new Map<string, { refs: string[]; messageIds: string[] }>();
+  private sessionListeners = new Map<string, Set<() => void>>();
+  private attachColdTranscript(run: HarnessRun) {
+    Object.defineProperty(run, "transcript", {
+      enumerable: true, configurable: true,
+      get: () => {
+        const cold = this.coldRuns.get(run.id)!;
+        try {
+          const transcript = this.messages.readMessages(cold.refs, this.options.runStorageLimits?.maxRecordBytes);
+          const restored = { ...this.metadata(run), transcript };
+          if (!validRunRecord(restored)) throw new Error("Invalid stored transcript");
+          this.quota.assertRecord(JSON.stringify(restored));
+          this.coldRuns.delete(run.id);
+          Object.defineProperty(run, "transcript", { value: transcript, writable: true, enumerable: true, configurable: true });
+          return transcript;
+        } catch (error) {
+          this.storageIssues.push({ file: run.id + ".json", runId: run.id, sessionId: run.sessionId, reason: "Stored transcript is unavailable or damaged" });
+          throw error;
+        }
+      },
+    });
+  }
+  private metadata(run: HarnessRun) {
+    const descriptors = Object.getOwnPropertyDescriptors(run);
+    delete descriptors.transcript;
+    return Object.defineProperties({}, descriptors) as HarnessRun;
+  }
   private cancelling = new Set<string>();
   private cancellations = new Map<string, Promise<void>>();
   constructor(
@@ -130,15 +157,24 @@ export class HarnessRuns {
     const changed = new Set<HarnessRun>();
     for (const name of await readdir(this.directory)) {
       if (!/^[a-f\d-]{36}\.json$/.test(name)) continue;
-      const stored = await readStoredRun(this.directory, name, this.options.runStorageLimits?.maxRecordBytes);
+      const stored = await readStoredRun(this.directory, name, this.options.runStorageLimits?.maxRecordBytes, true);
       if ("issue" in stored) { this.storageIssues.push(stored.issue); continue; }
       const value = stored.run;
+      if (stored.refs && stored.messageIds) this.coldRuns.set(value.id, { refs: stored.refs, messageIds: stored.messageIds });
       this.durableSequences.set(value.id, value.events.length);
       if (value.schemaVersion !== 1) changed.add(value);
       value.schemaVersion = 1;
       if (["queued", "running", "waiting"].includes(value.status)) {
         changed.add(value);
         value.status = "interrupted";
+        const unfinished = new Map<string, Extract<HostEvent, { type: "message" }>>();
+        for (const row of value.events) {
+          if (row.event.type !== "message") continue;
+          if (row.event.status === "started") unfinished.set(row.event.attemptId, row.event);
+          else unfinished.delete(row.event.attemptId);
+        }
+        for (const event of unfinished.values()) value.events.push({ seq: value.events.length + 1, time: Date.now(),
+          event: { ...event, status: "cancelled" } });
         const pending = new Map<string, RequestCard>();
         for (const row of value.events)
           if (row.event.type === "request")
@@ -173,16 +209,22 @@ export class HarnessRuns {
     await this.loadSessions();
     for (const run of loaded) if (!run.sessionId) changed.add(run);
     this.migrateSessions(loaded);
+    for (const run of loaded) if (this.coldRuns.has(run.id)) this.attachColdTranscript(run);
     const identified = new Set<string>();
     const identify = (run: HarnessRun) => {
       if (identified.has(run.id)) return;
       identified.add(run.id);
       const parent = run.resumedFrom ? this.runs.get(run.resumedFrom) : undefined;
       if (parent) identify(parent);
-      if (run.transcript && identifyMessages(run.transcript, run.id, run.createdAt, parent?.transcript ?? [])) changed.add(run);
+      if (!this.coldRuns.has(run.id) && run.transcript && identifyMessages(run.transcript, run.id, run.createdAt, parent?.transcript ?? [])) changed.add(run);
     };
     for (const run of loaded) identify(run);
     for (const session of this.sessions.values()) {
+      let order = 0;
+      for (const run of this.sessionRuns(session.id)) {
+        if (run.sessionOrder === undefined) { run.sessionOrder = ++order; changed.add(run); }
+        else order = Math.max(order, run.sessionOrder);
+      }
       if (!session.headRunId && this.sessionRuns(session.id).length) {
         const chain = this.sessionRuns(session.id);
         const parents = new Set(chain.map(run => run.resumedFrom).filter(Boolean));
@@ -191,7 +233,13 @@ export class HarnessRuns {
       }
     }
     this.loadedSessionIds = new Set(this.sessions.keys());
-    for (const run of changed) await this.persist(run);
+    for (const run of changed) {
+      if (this.coldRuns.has(run.id)) {
+        try { void run.transcript; }
+        catch { this.runs.delete(run.id); continue; }
+      }
+      await this.persist(run);
+    }
     if (this.sessionsDirty) await this.persistSessions();
     this.drain();
   }
@@ -305,7 +353,8 @@ export class HarnessRuns {
       .filter((r) => !workspaceId || r.workspaceId === workspaceId)
       .filter((r) => !sessionId || r.sessionId === sessionId)
       .sort((a, b) => b.createdAt - a.createdAt)
-      .map(({ prompt, transcript: _transcript, events, ...run }) => ({
+      .map(value => this.metadata(value))
+      .map(({ prompt, events, ...run }) => ({
         ...run,
         prompt: prompt.slice(0, 200),
         eventCount: events.length,
@@ -496,8 +545,10 @@ export class HarnessRuns {
       catch (error) { this.sessions.set(id, session); throw error; }
       for (const run of chain) {
         this.runs.delete(run.id);
+        this.coldRuns.delete(run.id);
         this.listeners.delete(run.id);
       }
+      this.wakeSession(id);
       return { id, deleted: true as const, runIds: chain.map(run => run.id) };
     });
   }
@@ -608,12 +659,14 @@ export class HarnessRuns {
       pinned: false,
     };
     run.sessionId = session.id;
+    run.sessionOrder = 1;
     session.headRunId = run.id;
     if (run.transcript) identifyMessages(run.transcript, run.id, run.createdAt);
     this.sessions.set(session.id, session);
     try { await this.commitSessionTransaction([run], []); }
     catch (error) { this.sessions.delete(session.id); throw error; }
     this.runs.set(run.id, run);
+    this.wakeSession(session.id);
     return this.get(run.id);
   }
   async rename(id: string, title: string) {
@@ -757,6 +810,7 @@ export class HarnessRuns {
     const run: HarnessRun = {
       ...fields,
       sessionId,
+      sessionOrder: Math.max(0, ...this.sessionRuns(sessionId).map(run => run.sessionOrder ?? 0)) + 1,
       ...(routeName !== undefined && { primaryRoute: routeName }),
       mode,
       schemaVersion: 1,
@@ -791,6 +845,7 @@ export class HarnessRuns {
       throw error;
     } finally {
       this.admitting.delete(run.id);
+      if (committed) this.wakeSession(sessionId);
     }
     this.drain();
     return this.get(run.id);
@@ -904,6 +959,7 @@ export class HarnessRuns {
     const transcript = source.transcript;
     return {
       sourceRunId: source.id,
+      scope: { conversation: "continue", files: false, processes: false },
       sourceStatus: source.status,
       eligible: blockedReason === null,
       blockedReason,
@@ -989,17 +1045,25 @@ export class HarnessRuns {
     const session = this.sessions.get(id);
     if (!session) throw new Error("会话不存在。");
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error("Message limit must be 1–200");
-    const messages = session.headRunId ? this.runs.get(session.headRunId)?.transcript ?? [] : [];
-    const index = after === undefined ? -1 : messages.findIndex(message => message.messageId === after);
+    const run = session.headRunId ? this.runs.get(session.headRunId) : undefined;
+    const cold = run ? this.coldRuns.get(run.id) : undefined;
+    const messages = cold ? undefined : run?.transcript ?? [];
+    const ids = cold?.messageIds ?? messages!.map(message => message.messageId);
+    const index = after === undefined ? -1 : ids.indexOf(after);
     if (after !== undefined && index < 0) throw new Error("Message cursor is not on the current session path");
-    const data = structuredClone(messages.slice(index + 1, index + 1 + limit));
-    return { data, next: index + 1 + data.length < messages.length ? data.at(-1)?.messageId ?? null : null, headRunId: session.headRunId ?? null };
+    const data = cold ? this.messages.readMessages(cold.refs.slice(index + 1, index + 1 + limit), this.options.runStorageLimits?.maxRecordBytes) : structuredClone(messages!.slice(index + 1, index + 1 + limit));
+    if (run && !validRunRecord({ ...this.metadata(run), transcript: data })) throw new Error("Invalid stored message page");
+    return { data, next: index + 1 + data.length < ids.length ? data.at(-1)?.messageId ?? null : null, headRunId: session.headRunId ?? null };
   }
   sessionMessage(id: string, messageId: string) {
     const session = this.sessions.get(id);
     if (!session) throw new Error("会话不存在。");
-    const message = session.headRunId ? this.runs.get(session.headRunId)?.transcript?.find(message => message.messageId === messageId) : undefined;
+    const run = session.headRunId ? this.runs.get(session.headRunId) : undefined;
+    const cold = run ? this.coldRuns.get(run.id) : undefined;
+    const index = cold?.messageIds.indexOf(messageId) ?? -1;
+    const message = cold ? (index < 0 ? undefined : this.messages.readMessages([cold.refs[index]], this.options.runStorageLimits?.maxRecordBytes)[0]) : run?.transcript?.find(message => message.messageId === messageId);
     if (!message) throw new Error("Message not found on current session path");
+    if (run && !validRunRecord({ ...this.metadata(run), transcript: [message] })) throw new Error("Invalid stored message");
     return structuredClone(message);
   }
   async compact(id: string) {
@@ -1142,6 +1206,7 @@ export class HarnessRuns {
     if (event.type === "request" && event.request.status === "pending")
       run.status = "waiting";
     return this.persist(run).then(() => {
+      if (run.sessionId) this.wakeSession(run.sessionId);
       for (const listener of this.listeners.get(run.id) ?? []) listener(row);
     });
   }
@@ -1166,6 +1231,7 @@ export class HarnessRuns {
             sessionId: run.sessionId ?? run.id,
             runId: run.id,
             history: run.transcript,
+            historyRunId: run.resumedFrom,
             model: run.model,
             compactOnly: run.compactOnly,
             outputSchema: run.outputSchema,
@@ -1394,5 +1460,47 @@ export class HarnessRuns {
     await Promise.allSettled(this.tasks.values());
     await this.saving;
     await this.sessionSaving;
+  }
+  private wakeSession(id: string) {
+    for (const wake of this.sessionListeners.get(id) ?? []) wake();
+  }
+  subscribeSession(id: string, wake: () => void) {
+    if (!this.sessions.has(id)) throw new Error("会话不存在。");
+    let listeners = this.sessionListeners.get(id);
+    if (!listeners) this.sessionListeners.set(id, listeners = new Set());
+    listeners.add(wake);
+    return () => { listeners!.delete(wake); if (!listeners!.size) this.sessionListeners.delete(id); };
+  }
+  sessionEventBatch(id: string, after?: string, limit = 200) {
+    if (!this.sessions.has(id)) throw new Error("会话不存在。");
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new Error("Invalid event limit");
+    const runs = this.sessionRuns(id).filter(run => !this.admitting.has(run.id))
+      .sort((a, b) => (a.sessionOrder ?? 1) - (b.sessionOrder ?? 1));
+    let position = 0, sequence = -1;
+    if (after) {
+      let cursor: { runId: string; seq: number };
+      try { cursor = JSON.parse(Buffer.from(after, "base64url").toString()); }
+      catch { throw new Error("Invalid session cursor"); }
+      position = runs.findIndex(run => run.id === cursor?.runId);
+      if (position < 0 || !Number.isSafeInteger(cursor.seq) || cursor.seq < 0 || cursor.seq > (this.durableSequences.get(cursor.runId) ?? 0)) throw new Error("Invalid session cursor");
+      sequence = cursor.seq;
+    }
+    const data: { cursor: string; runId: string; seq: number; time: number; event: HostEvent }[] = [];
+    const append = (run: HarnessRun, seq: number, time: number, event: HostEvent) => {
+      data.push({ cursor: Buffer.from(JSON.stringify({ runId: run.id, seq })).toString("base64url"), runId: run.id, seq, time, event });
+    };
+    for (; position < runs.length && data.length < limit; position++) {
+      const run = runs[position];
+      if (sequence < 0) append(run, 0, run.createdAt, { type: "run", id: run.id });
+      const durable = this.durableSequences.get(run.id) ?? 0;
+      if (this.storageFailed && durable < run.events.length && sequence >= durable) throw new Error("Session event persistence failed");
+      for (const row of run.events) {
+        if (data.length >= limit) break;
+        if (row.seq > sequence && row.seq <= durable) append(run, row.seq, row.time, row.event);
+      }
+      if (data.length >= limit || activeRun(run.status) || durable < run.events.length) break;
+      sequence = -1;
+    }
+    return { data, next: data.at(-1)?.cursor ?? after ?? null, headRunId: this.sessions.get(id)!.headRunId ?? null };
   }
 }

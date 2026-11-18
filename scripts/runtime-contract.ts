@@ -20,6 +20,7 @@ export type RuntimeOptions = {
   sessionId?: string;
   runId?: string;
   history?: RunMessage[];
+  historyRunId?: string;
   maxConcurrentRuns?: number;
   modelAdmissionStatus?: () => {
     concurrency: { limit: number; active: number; waiting: number };

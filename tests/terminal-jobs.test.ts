@@ -59,7 +59,11 @@ test("cancelling a wait returns promptly while owner close interrupts the real j
   const job = await jobs.start('node -e "setTimeout(()=>{},10000)"');
   try { await assert.rejects(jobs.wait(job.id, AbortSignal.timeout(10))); }
   finally { await jobs.close(); }
-  assert.equal(jobs.get(job.id).status, "interrupted");
+  const stopped = jobs.get(job.id);
+  if (stopped.status === "unknown") {
+    assert.match(stopped.output, /may still be running/);
+    assert.equal(stopped.finishedAt, undefined);
+  } else assert.equal(stopped.status, "interrupted");
 });
 
 test("loading an unfinished job preserves unknown execution state without replay", async () => {

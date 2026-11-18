@@ -2,11 +2,12 @@ import type { ServerResponse } from "node:http";
 import type { RunEvent } from "../src/domain/harness";
 
 /** The connection retains a cursor, never a copy of the run's pending events. */
-export function streamRunEvents(
+export function streamEventRows<Cursor, Row>(
   res: ServerResponse,
-  after: number,
-  read: (after: number) => { events: RunEvent[]; terminal: boolean },
+  after: Cursor,
+  read: (after: Cursor) => { events: Row[]; terminal: boolean },
   subscribe: (wake: () => void) => () => void,
+  rowCursor: (row: Row) => Cursor,
 ) {
   let cursor = after;
   let blocked = false;
@@ -38,7 +39,7 @@ export function streamRunEvents(
     try {
       for (const row of batch.events) {
         write(JSON.stringify(row) + "\n");
-        cursor = row.seq;
+        cursor = rowCursor(row);
         if (blocked) return;
       }
     } catch { cleanup(); res.destroy(); return; }
@@ -68,4 +69,13 @@ export function streamRunEvents(
   try { unsubscribe = subscribe(wake); }
   catch { cleanup(); res.destroy(); return; }
   wake();
+}
+
+export function streamRunEvents(
+  res: ServerResponse,
+  after: number,
+  read: (after: number) => { events: RunEvent[]; terminal: boolean },
+  subscribe: (wake: () => void) => () => void,
+) {
+  streamEventRows(res, after, read, subscribe, row => row.seq);
 }

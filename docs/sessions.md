@@ -67,3 +67,11 @@
 消息具有稳定 messageId、createdAt 与 sourceRunId。分叉支持 messageId，旧 messageIndex 参数继续可用；分叉会话记录 parentSessionId 和 forkMessageId。
 
 GET /sessions/:id/messages?limit=50&after=messageId 返回当前头的消息投影，含 data、next 和 headRunId，limit 为 1–200。GET /sessions/:id/messages/:messageId 读取当前路径的一条消息。读取可包含系统上下文及工具结果，调用方按展示需要过滤。
+
+运行 manifest 保存 transcriptMessageIds 与消息引用。新格式启动只加载运行元数据、事件和消息索引。会话列表与消息分页读取无需还原完整 transcript，单条读取只打开目标消息对象。显式读取完整运行、搜索历史或续接时按需还原并校验消息。旧格式在保存时迁移，读取过的完整历史在当前服务进程内缓存。
+
+GET /sessions/:id/events?after=cursor&limit=200 返回 data、next、headRunId。每条记录包含 cursor、runId、seq、time 和 event。cursor 是跨轮恢复位置，原样传回。准入运行持久化 sessionOrder，seq=0 表示该运行已经准入，后续记录沿用运行内的落盘事件序号。follow=1 以 NDJSON 持续观察后续运行，单轮 done 不关闭会话观察连接。客户端断线后从最后已处理 cursor 继续。彻底删除会话会使旧游标失效。
+
+模型生成通过 message 事件报告 started、completed、failed 或 cancelled，并携带 attemptId/messageId。text 和 reasoning 的 deltaIndex 在一次生成内递增，最终消息使用相同 messageId。完成事件的 text 是该消息的完整文本，客户端以它替换已收集文本。服务重启将尚未结算的生成标记 cancelled，保留已写入的增量供核对。
+
+当前系统上下文从已保存的计划、近期文件与输出引用、历史任务记录和本轮任务状态重建。历史任务缺少完成事实时标记 unknown，续接不会重新启动它。待交付补充指令沿原有历史构造规则继承。文件恢复接口返回 scope，说明只恢复所选文件检查点；续接预览说明只延续对话，两者都不恢复进程。
