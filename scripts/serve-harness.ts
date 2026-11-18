@@ -16,6 +16,7 @@ import { shareRecord } from "./run-export";
 import { FileCheckpoints } from "./kernel/file-checkpoints";
 import { goalBudget, goalFileProgress, HarnessGoals, verifyGoalFile, type HarnessGoal } from "./harness-goals";
 import type { HarnessRun } from "../src/domain/harness";
+import { streamRunEvents } from "./event-stream";
 
 const reply = (res: ServerResponse, code: number, value: unknown) => {
   res.writeHead(code, {
@@ -316,6 +317,8 @@ export async function createHarnessServer(
             executionPolicy: options.executionPolicy,
             startedAt,
             ...runs.status(),
+            storageIssues: runs.getStorageIssues(),
+            runStorageLimits: options.runStorageLimits,
             modelAdmission: options.modelAdmissionStatus?.(),
             capabilities: {
               approvals: true,
@@ -632,38 +635,13 @@ export async function createHarnessServer(
             const after = Number(url.searchParams.get("after") ?? 0);
             if (!Number.isSafeInteger(after) || after < 0)
               throw new Error("事件序号无效。");
+            runs.eventBatch(id, after);
             res.writeHead(200, {
               "content-type": "application/x-ndjson; charset=utf-8",
               "cache-control": "no-store",
             });
-            let last = after;
-            const send = (row: { seq: number }) => {
-              if (row.seq > last && !res.destroyed) {
-                last = row.seq;
-                res.write(JSON.stringify(row) + "\n");
-              }
-            };
-            const unsubscribe = runs.subscribe(id, send);
-            const snapshot = runs.get(id);
-            snapshot.events.forEach(send);
-            const timer = setInterval(() => {
-              if (!res.destroyed) res.write("\n");
-            }, 15000);
-            res.on("close", () => {
-              unsubscribe();
-              clearInterval(timer);
-            });
-            const finish = runs.subscribe(id, (row) => {
-              if (
-                row.event.type === "done" &&
-                !activeRun(runs.get(id).status)
-              ) {
-                res.end();
-                finish();
-              }
-            });
-            res.on("close", finish);
-            if (!activeRun(snapshot.status)) res.end();
+            streamRunEvents(res, after, cursor => runs.eventBatch(id, cursor),
+              wake => runs.subscribe(id, wake));
             return true;
           }
         }

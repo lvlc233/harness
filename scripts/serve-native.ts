@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { compileToolSchema } from "./kernel/tool-schema";
 import { parseDocument } from "yaml";
 import { lock } from "proper-lockfile";
+import { validateRunStorageLimits } from "./run-storage";
 import {
   McpConnections,
   recoverDockerMcp,
@@ -56,6 +57,7 @@ export type NativeConfig = ProviderConfig & {
   modelRequestsPerMinute?: number;
   maxQueuedRuns?: number;
   runTimeoutMs?: number;
+  runStorageLimits?: import("./run-storage").RunStorageLimits;
   maxContextChars?: number;
   compactKeepTurns?: number;
   maxTotalTokens?: number;
@@ -166,6 +168,7 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
             "maxConcurrentModelRequests",
             "modelRequestsPerMinute",
             "maxQueuedRuns",
+            "runStorageLimits",
             "toolTimeoutMs",
             "mode",
             "jobLimits",
@@ -296,9 +299,11 @@ export async function nativeConfig(selection: ConfigSelection = {}): Promise<Nat
     compileToolSchema(local.outputSchema as Record<string, unknown>);
   }
   const delegationRoles = parseDelegationRoles(local.delegationRoles, resolveModel);
+  validateRunStorageLimits(local.runStorageLimits);
   return {
     cwd,
     jobLimits: local.jobLimits as JobLimits | undefined,
+    runStorageLimits: local.runStorageLimits as NativeConfig["runStorageLimits"],
     terminalSandboxImage,
     terminalSandboxLimits: local.terminalSandboxLimits === undefined ? undefined : terminalSandboxLimits(local.terminalSandboxLimits),
     configFile,
@@ -574,6 +579,7 @@ export async function createNativeServer(config: NativeConfig) {
         maxConcurrentRuns: config.maxConcurrentRuns,
         maxQueuedRuns: config.maxQueuedRuns,
         runTimeoutMs: config.runTimeoutMs,
+        runStorageLimits: config.runStorageLimits,
         supportsSteering: true,
         supportsCompaction: true,
         supportsOutputSchema: true,

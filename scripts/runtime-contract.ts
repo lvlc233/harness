@@ -29,6 +29,7 @@ export type RuntimeOptions = {
   };
   maxQueuedRuns?: number;
   runTimeoutMs?: number;
+  runStorageLimits?: import("./run-storage").RunStorageLimits;
   supportsSteering?: boolean;
   supportsCompaction?: boolean;
   supportsOutputSchema?: boolean;

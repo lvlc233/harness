@@ -24,6 +24,7 @@ import { runStats } from "../src/domain/run-stats";
 import { goalBudget } from "./harness-goals";
 import { withFileLock } from "./kernel/file-locks";
 import { validateOutputSchema } from "./kernel/tool-schema";
+import { readStoredRun, RunStorageQuota, type RunStorageIssue } from "./run-storage";
 
 function recoveryTarget(toolName: string, input: string): string | undefined {
   if (toolName !== "write" && toolName !== "edit") return;
@@ -90,8 +91,12 @@ export class HarnessRuns {
   private sessionSaving: Promise<void> = Promise.resolve();
   private saving: Promise<void> = Promise.resolve();
   private pendingSaves = new Map<string, Promise<void>>();
+  private durableSequences = new Map<string, number>();
   private closing = false;
   private storageFailed = false;
+  private storageIssues: RunStorageIssue[] = [];
+  private loadedSessionIds = new Set<string>();
+  private quota: RunStorageQuota;
   private cancelling = new Set<string>();
   private cancellations = new Map<string, Promise<void>>();
   constructor(
@@ -104,6 +109,7 @@ export class HarnessRuns {
     storageDirectory = directory,
   ) {
     this.sessionsFile = resolve(storageDirectory, "sessions.json");
+    this.quota = new RunStorageQuota(directory, options.runStorageLimits);
     for (const value of [
       options.maxConcurrentRuns ?? 3,
       options.maxQueuedRuns ?? 100,
@@ -115,15 +121,15 @@ export class HarnessRuns {
   async initialize() {
     await mkdir(this.directory, { recursive: true });
     await this.recoverSessionTransaction();
+    await this.quota.initialize();
     const loaded: HarnessRun[] = [];
     const changed = new Set<HarnessRun>();
     for (const name of await readdir(this.directory)) {
       if (!/^[a-f\d-]{36}\.json$/.test(name)) continue;
-      const value: unknown = JSON.parse(
-        await readFile(resolve(this.directory, name), "utf8"),
-      );
-      if (!validRunRecord(value) || value.id + ".json" !== name)
-        throw new Error("运行记录损坏，请保留记录并检查备份。");
+      const stored = await readStoredRun(this.directory, name, this.options.runStorageLimits?.maxRecordBytes);
+      if ("issue" in stored) { this.storageIssues.push(stored.issue); continue; }
+      const value = stored.run;
+      this.durableSequences.set(value.id, value.events.length);
       if (value.schemaVersion !== 1) changed.add(value);
       value.schemaVersion = 1;
       if (["queued", "running", "waiting"].includes(value.status)) {
@@ -163,6 +169,7 @@ export class HarnessRuns {
     await this.loadSessions();
     for (const run of loaded) if (!run.sessionId) changed.add(run);
     this.migrateSessions(loaded);
+    this.loadedSessionIds = new Set(this.sessions.keys());
     for (const run of changed) await this.persist(run);
     if (this.sessionsDirty) await this.persistSessions();
     this.drain();
@@ -177,8 +184,15 @@ export class HarnessRuns {
         !Array.isArray(value.deleted) || !value.deleted.every(id => typeof id === "string" && /^[a-f\d-]{36}$/.test(id)) ||
         !Array.isArray(value.sessions) || !value.sessions.every(validSessionRecord))
       throw new Error("Invalid session transaction record");
-    for (const run of value.runs) await atomicFileWrite(resolve(this.directory, run.id + ".json"), JSON.stringify(run));
-    for (const id of value.deleted) await rm(resolve(this.directory, id + ".json"), { force: true });
+    for (const run of value.runs) {
+      const snapshot = JSON.stringify(run), name = run.id + ".json";
+      await atomicFileWrite(resolve(this.directory, name), snapshot);
+      this.quota.published(name, snapshot);
+    }
+    for (const id of value.deleted) {
+      await rm(resolve(this.directory, id + ".json"), { force: true });
+      this.quota.deleted(id + ".json");
+    }
     await atomicFileWrite(this.sessionsFile, JSON.stringify({ schemaVersion: 1, sessions: value.sessions }));
     await rm(journal, { force: true });
     if (process.platform !== "win32") {
@@ -190,11 +204,13 @@ export class HarnessRuns {
   private async commitSessionTransaction(runs: HarnessRun[], deleted: string[]) {
     await this.saving;
     await this.sessionSaving;
+    for (const run of runs) this.quota.assert(run.id + ".json", JSON.stringify(run));
     try {
       await atomicFileWrite(this.sessionsFile + ".transaction", JSON.stringify({
         schemaVersion: 1, runs, deleted, sessions: [...this.sessions.values()],
       }));
       await this.recoverSessionTransaction();
+      for (const run of runs) this.durableSequences.set(run.id, run.events.length);
     } catch (error) {
       this.storageFailed = true;
       for (const live of this.live.values()) live.controller.abort(new Error("Session transaction failed"));
@@ -387,7 +403,8 @@ export class HarnessRuns {
     return withFileLock(this.sessionsFile, async () => {
       if (this.closing || this.storageFailed)
         throw new Error("服务正在关闭或会话记录无法保存，暂不更新会话。");
-      const session = this.sessions.get(id);
+      const stored = this.sessions.get(id);
+      const session = stored && structuredClone(stored);
       if (!session) throw new Error("会话不存在。");
       if (session.archived) throw new Error("会话已删除，请先恢复会话再修改。");
       if (patch.title === undefined && patch.pinned === undefined)
@@ -397,7 +414,8 @@ export class HarnessRuns {
       if (patch.title !== undefined) session.title = cleanSessionTitle(patch.title);
       if (patch.pinned !== undefined) session.pinned = patch.pinned;
       session.updatedAt = Date.now();
-      await this.persistSessions();
+      await this.persistSessions(session);
+      this.sessions.set(id, session);
       return this.sessionDetail(id);
     });
   }
@@ -405,7 +423,8 @@ export class HarnessRuns {
     return withFileLock(this.sessionsFile, async () => {
       if (this.closing || this.storageFailed)
         throw new Error("服务正在关闭或会话记录无法保存，暂不删除会话。");
-      const session = this.sessions.get(id);
+      const stored = this.sessions.get(id);
+      const session = stored && structuredClone(stored);
       if (!session) throw new Error("会话不存在。");
       if (this.sessionRuns(id).some(run => activeRun(run.status)))
         throw new Error("会话中有正在执行的运行，请先停止运行再删除。");
@@ -413,7 +432,8 @@ export class HarnessRuns {
       session.archived = true;
       session.archivedAt = Date.now();
       session.updatedAt = session.archivedAt;
-      await this.persistSessions();
+      await this.persistSessions(session);
+      this.sessions.set(id, session);
       return this.sessionSummary(session);
     });
   }
@@ -421,13 +441,15 @@ export class HarnessRuns {
     return withFileLock(this.sessionsFile, async () => {
       if (this.closing || this.storageFailed)
         throw new Error("服务正在关闭或会话记录无法保存，暂不恢复会话。");
-      const session = this.sessions.get(id);
+      const stored = this.sessions.get(id);
+      const session = stored && structuredClone(stored);
       if (!session) throw new Error("会话不存在。");
       if (!session.archived) return this.sessionDetail(id);
       delete session.archivedAt;
       session.archived = false;
       session.updatedAt = Date.now();
-      await this.persistSessions();
+      await this.persistSessions(session);
+      this.sessions.set(id, session);
       return this.sessionDetail(id);
     });
   }
@@ -470,14 +492,22 @@ export class HarnessRuns {
     return { ...this.sessionSummary(session), runIds: this.sessionRuns(id).map(run => run.id) };
   }
   private assertSessionWritable(run: HarnessRun) {
+    this.assertSessionStorageHealthy(run.sessionId);
     if (!run.sessionId) return;
     if (this.sessions.get(run.sessionId)?.archived)
       throw new Error("会话已删除，请先恢复会话再继续。");
   }
-  private persistSessions() {
+  getStorageIssues() { return structuredClone(this.storageIssues); }
+  private assertSessionStorageHealthy(sessionId?: string) {
+    if (sessionId && this.storageIssues.some(issue => issue.sessionId === sessionId ||
+      (!issue.sessionId && this.loadedSessionIds.has(sessionId))))
+      throw new Error("会话包含无法确认的损坏历史，请查看 status.storageIssues，修复记录后重启。");
+  }
+  private persistSessions(replacement?: HarnessSession) {
     const text = JSON.stringify({
       schemaVersion: 1,
-      sessions: [...this.sessions.values()].sort((a, b) =>
+      sessions: [...this.sessions.values()].filter(session => session.id !== replacement?.id)
+        .concat(replacement ? [replacement] : []).sort((a, b) =>
         a.createdAt - b.createdAt || a.id.localeCompare(b.id)),
     });
     const task = this.sessionSaving.then(async () => {
@@ -495,6 +525,18 @@ export class HarnessRuns {
     const run = this.runs.get(id);
     if (!run) throw new Error("运行不存在。");
     return structuredClone(run);
+  }
+  eventBatch(id: string, after: number, limit = 64) {
+    const run = this.runs.get(id);
+    if (!run) throw new Error("运行不存在。");
+    const durable = this.durableSequences.get(id) ?? 0;
+    if (this.storageFailed && !activeRun(run.status) && after >= durable && durable < run.events.length)
+      throw new Error("运行记录保存失败，事件流已中断；请查询运行状态核对未落盘结果。");
+    return {
+      events: structuredClone(run.events.slice(after, Math.min(durable, after + limit))),
+      terminal: !activeRun(run.status) && run.events.at(-1)?.event.type === "done" &&
+        durable === run.events.length,
+    };
   }
   async importRecord(input: unknown) {
     return withFileLock(this.sessionsFile, () => this.admitImport(input));
@@ -568,18 +610,20 @@ export class HarnessRuns {
     return withFileLock(this.sessionsFile, () => this.admitRun(input, signal));
   }
   private async admitRun(input: RunCreateInput, signal?: AbortSignal): Promise<HarnessRun> {
+    this.assertSessionStorageHealthy(input.sessionId);
     if (input.sessionId && !input.resumedFrom && !input.delegatedFrom && !input.newSession) {
       const session = this.sessions.get(input.sessionId);
       if (!session || session.workspaceId !== input.workspaceId) throw new Error("会话不存在或属于其他工作区。");
       const previous = this.sessionRuns(input.sessionId).at(-1);
       if (previous) {
         this.assertSessionWritable(previous);
-        const blocked = this.resumeBlocker(previous);
+        const blocked = activeRun(previous.status) ? "请先结束原运行。" : this.continuationBlocker(previous);
         if (blocked) throw new Error(blocked);
         if (previous.cwd !== input.cwd) throw new Error("Session continuation requires its original project directory");
-        return this.admitRun({ ...input, resumedFrom: previous.id, transcript: previous.transcript,
+        const model = input.model ?? (previous.primaryRoute ? undefined : this.continuationModel(previous));
+        return this.admitRun({ ...input, resumedFrom: previous.id, transcript: this.continuationTranscript(previous, model),
           mode: input.mode ?? previous.mode,
-          model: input.model ?? (previous.primaryRoute ? undefined : this.continuationModel(previous)),
+          model,
           outputSchema: input.outputSchema ?? previous.outputSchema,
           reasoningEffort: input.reasoningEffort ?? previous.reasoningEffort,
         }, signal);
@@ -645,6 +689,7 @@ export class HarnessRuns {
     const id = randomUUID();
     let sessionId = input.sessionId;
     let session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
+    if (session) session = structuredClone(session);
     const newSessionTitle = newSession?.title === undefined ? undefined : cleanSessionTitle(newSession.title);
     if (sessionId !== undefined) {
       if (!session) throw new Error("会话不存在。");
@@ -658,6 +703,7 @@ export class HarnessRuns {
       session = this.sessions.get(sessionId);
       if (!session) throw new Error("会话不存在。");
       if (session.archived) throw new Error("会话已删除，请先恢复会话再继续。");
+      session = structuredClone(session);
     } else {
       sessionId = id;
       session = {
@@ -673,6 +719,7 @@ export class HarnessRuns {
     if ([...this.runs.values()].some(run => run.sessionId === sessionId && activeRun(run.status)))
       throw new Error("此会话已有未结束的运行。");
     const createdSession = !this.sessions.has(sessionId);
+    const previousSession = this.sessions.get(sessionId);
     const run: HarnessRun = {
       ...fields,
       sessionId,
@@ -691,7 +738,7 @@ export class HarnessRuns {
     this.admitting.add(run.id);
     let committed = false;
     try {
-      if (createdSession) this.sessions.set(session.id, session);
+      this.sessions.set(session.id, session);
       this.runs.set(run.id, run);
       session.updatedAt = now;
       await this.commitSessionTransaction([run], []);
@@ -703,7 +750,8 @@ export class HarnessRuns {
     } catch (error) {
       if (!committed) {
         this.runs.delete(run.id);
-        if (createdSession && this.sessions.get(session.id) === session) this.sessions.delete(session.id);
+        if (previousSession) this.sessions.set(previousSession.id, previousSession);
+        else if (createdSession && this.sessions.get(session.id) === session) this.sessions.delete(session.id);
       }
       throw error;
     } finally {
@@ -788,6 +836,10 @@ export class HarnessRuns {
     return !run.primaryRoute && this.options.selectModel && run.metadata?.provider === this.options.provider ? run.model : undefined;
   }
   private continuationBlocker(run: HarnessRun) {
+    const sessionId = run.sessionId;
+    if (sessionId && this.storageIssues.some(issue => issue.sessionId === sessionId ||
+      (!issue.sessionId && this.loadedSessionIds.has(sessionId))))
+      return "会话存在损坏或无法归属的历史，请修复记录后重启。";
     if (run.metadata?.executionPolicy?.terminalBackend === "docker" && this.options.executionPolicy?.terminalBackend !== "docker")
       return "This run requires the Docker terminal sandbox. Enable it before continuing.";
     if (!run.primaryRoute) return null;
@@ -833,6 +885,23 @@ export class HarnessRuns {
       }) : null,
     };
   }
+  private continuationTranscript(previous: HarnessRun, model?: string): NonNullable<HarnessRun["transcript"]> {
+    return [
+        ...(previous.transcript ?? []),
+        ...(model && model !== previous.model ? [{
+          role: "user" as const, origin: "host" as const,
+          content: "Harness model changed from " + JSON.stringify(previous.model) + " to " + JSON.stringify(model),
+        }] : []),
+        ...(previous.steering ?? [])
+          .filter((instruction) => instruction.status === "queued" &&
+            !previous.transcript?.some(message => message.instructionId === instruction.id))
+          .map((instruction) => ({
+            role: "user" as const,
+            content: instruction.text,
+            instructionId: instruction.id,
+          })),
+      ];
+  }
   async resume(id: string, prompt: string, mode?: "plan" | "execute", selection?: unknown) {
     const previous = this.get(id);
     this.assertSessionWritable(previous);
@@ -855,20 +924,7 @@ export class HarnessRuns {
       outputSchema: previous.outputSchema,
       reasoningEffort: previous.reasoningEffort,
       mode: mode ?? (previous.mode === "plan" ? "plan" : undefined),
-      transcript: [
-        ...previous.transcript!,
-        ...(model && model !== previous.model ? [{
-          role: "user" as const, origin: "host" as const,
-          content: "Harness model changed from " + JSON.stringify(previous.model) + " to " + JSON.stringify(model),
-        }] : []),
-        ...(previous.steering ?? [])
-          .filter((instruction) => instruction.status === "queued")
-          .map((instruction) => ({
-            role: "user" as const,
-            content: instruction.text,
-            instructionId: instruction.id,
-          })),
-      ],
+      transcript: this.continuationTranscript(previous, model),
       resumedFrom: previous.id,
     });
   }
@@ -985,7 +1041,12 @@ export class HarnessRuns {
     const task = this.saving.then(async () => {
       this.pendingSaves.delete(run.id);
       if (this.storageFailed) throw new Error("运行记录保存失败，执行已停止。");
-      await atomicFileWrite(resolve(this.directory, run.id + ".json"), JSON.stringify(run));
+      const snapshot = JSON.stringify(run);
+      const sequence = run.events.length;
+      this.quota.assert(run.id + ".json", snapshot);
+      await atomicFileWrite(resolve(this.directory, run.id + ".json"), snapshot);
+      this.quota.published(run.id + ".json", snapshot);
+      this.durableSequences.set(run.id, sequence);
     }).catch(error => {
       this.storageFailed = true;
       for (const live of this.live.values())

@@ -101,3 +101,103 @@ test("stream bursts share disk snapshots and every published event is already du
     assert.equal(disk.events.length, 501);
   } finally { release(); await runs.close(); watcher.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+
+test("an empty failed first run permits another explicit task in its session", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "harness-empty-session-"));
+  let calls = 0;
+  const runs = new HarnessRuns(directory, { cwd: directory, env: {}, provider: "test", model: "test" }, (_options, checkpoint) => ({
+    async run(prompt) { calls++; if (calls === 1) throw new Error("initial failure"); await checkpoint?.([{ role: "user", content: prompt }]); },
+    async stop() {}, async respond() {},
+  }));
+  try {
+    await runs.initialize();
+    const input = { cwd: directory, workspaceId: "w", boxId: "b", permission: "ask" as const, prompt: "first" };
+    const first = await runs.create(input);
+    while (runs.get(first.id).status !== "failed") await new Promise(done => setTimeout(done, 5));
+    const next = await runs.create({ ...input, sessionId: first.sessionId, prompt: "retry explicitly" });
+    while (runs.get(next.id).status !== "completed") await new Promise(done => setTimeout(done, 5));
+    assert.equal(calls, 2);
+    assert.equal(next.sessionId, first.sessionId);
+    assert.equal(runs.get(next.id).transcript?.[0].content, "retry explicitly");
+  } finally { await runs.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("session append carries queued steering and a model change notice", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "harness-queued-session-"));
+  const seen: RuntimeOptions[] = [];
+  let started!: () => void;
+  const ready = new Promise<void>(done => { started = done; });
+  const runs = new HarnessRuns(directory, { cwd: directory, env: {}, provider: "test", model: "one", supportsSteering: true,
+    selectModel: model => String(model) }, (options, checkpoint) => ({
+    async run(prompt, _emit, signal) {
+      seen.push(options);
+      await checkpoint?.([...(options.history ?? []), { role: "user", content: prompt }]);
+      if (prompt === "hold") { started(); await new Promise<void>(done => signal.addEventListener("abort", () => done(), { once: true })); }
+    }, async stop() {}, async respond() {}, async steer() {},
+  }));
+  try {
+    await runs.initialize();
+    const input = { cwd: directory, workspaceId: "w", boxId: "b", permission: "ask" as const, prompt: "hold" };
+    const first = await runs.create(input); await ready;
+    const instruction = await runs.steer(first.id, "pending instruction");
+    await runs.cancel(first.id);
+    while (["queued", "running", "waiting"].includes(runs.get(first.id).status)) await new Promise(done => setTimeout(done, 5));
+    const next = await runs.create({ ...input, sessionId: first.sessionId, prompt: "continue", model: "two" });
+    while (runs.get(next.id).status !== "completed") await new Promise(done => setTimeout(done, 5));
+    const history = seen.find(options => options.runId === next.id)!.history!;
+    assert.equal(history.filter(message => message.instructionId === instruction.id).length, 1);
+    assert(history.some(message => message.origin === "host" && message.content?.includes('"two"')));
+  } finally { await runs.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("failed session metadata publication keeps the last committed view", async () => {
+  for (const operation of ["update", "archive", "restore", "create"]) {
+    const directory = await mkdtemp(join(tmpdir(), "harness-session-publication-"));
+    const runs = new HarnessRuns(directory, { cwd: directory, env: {}, provider: "test", model: "test" });
+    try {
+      await runs.initialize();
+      const session = await runs.createSession({ workspaceId: "w", title: "committed" });
+      if (operation === "restore") await runs.archiveSession(session.id);
+      const before = runs.listSessions(undefined, true);
+      await rm(join(directory, "sessions.json")); await mkdir(join(directory, "sessions.json"));
+      const action = operation === "update" ? runs.updateSession(session.id, { title: "unsaved", pinned: true }) :
+        operation === "archive" ? runs.archiveSession(session.id) : operation === "restore" ? runs.restoreSession(session.id) :
+        runs.createSession({ workspaceId: "w", title: "unsaved" });
+      await assert.rejects(action);
+      assert.deepEqual(runs.listSessions(undefined, true), before);
+    } finally { await runs.close(); await rm(directory, { recursive: true, force: true }); }
+  }
+});
+
+
+test("failed event persistence ends replay without exposing a sequence gap", async () => {
+  const { rename } = await import("node:fs/promises");
+  const directory = await mkdtemp(join(tmpdir(), "harness-event-durability-"));
+  const records = join(directory, "runs");
+  let finish!: () => void;
+  let entered!: () => void;
+  const ready = new Promise<void>(done => { entered = done; });
+  let publish!: (event: import("../src/domain/protocol").HostEvent) => void;
+  const runs = new HarnessRuns(records, { cwd: directory, env: {}, provider: "test", model: "test" }, () => ({
+    async run(_prompt, emit) { publish = emit; entered(); await new Promise<void>(done => { finish = done; }); },
+    async stop() {
+      await rename(records, join(directory, "saved-runs"));
+      await writeFile(records, "block writes");
+      for (let index = 0; index < 4; index++) publish({ type: "text", text: "unpersisted" });
+    }, async respond() {},
+  }));
+  try {
+    await runs.initialize();
+    const run = await runs.create({ cwd: directory, workspaceId: "w", boxId: "b", permission: "ask", prompt: "task" });
+    await ready;
+    const notifications: string[] = [];
+    runs.subscribe(run.id, row => { notifications.push(row.event.type); });
+    finish();
+    while (runs.get(run.id).status !== "failed") await new Promise(done => setTimeout(done, 5));
+    await runs.close();
+    assert.equal(notifications.at(-1), "done");
+    assert.throws(() => runs.eventBatch(run.id, 0), /保存失败/);
+    assert(runs.get(run.id).events.length > 2);
+  } finally { await runs.close(); await rm(directory, { recursive: true, force: true }); }
+});
