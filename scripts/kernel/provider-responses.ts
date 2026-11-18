@@ -32,6 +32,6 @@ export function responsesProvider(config: ProviderConfig): KernelOptions["genera
       await response.body?.cancel();
       throw new PublicRuntimeError("Responses endpoint did not return an SSE stream");
     }
-    return readResponsesStream(response.body, onText);
+    return readResponsesStream(response.body, onText, onText?.reasoning);
   };
 }

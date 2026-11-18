@@ -67,16 +67,28 @@ export function completedResponse(response: any): KernelMessage {
 export async function readResponsesStream(
   body: ReadableStream<Uint8Array>,
   onText?: (text: string) => void,
+  onReasoning?: (text: string) => void,
 ): Promise<KernelMessage> {
   let completed: KernelMessage | undefined;
+  let reasoned = false;
   await readModelEvents(body, data => {
     if (data === "[DONE]") return false;
     const event = JSON.parse(data);
     if (event.type === "response.output_text.delta" || event.type === "response.refusal.delta") {
       if (typeof event.delta !== "string") throw new PublicRuntimeError("Invalid Responses text delta");
       onText?.(event.delta);
+    } else if (event.type === "response.reasoning_summary_text.delta" || event.type === "response.reasoning_text.delta") {
+      if (typeof event.delta !== "string") throw new PublicRuntimeError("Invalid Responses reasoning delta");
+      if (event.delta) {
+        reasoned = true;
+        onReasoning?.(event.delta);
+      }
     } else if (event.type === "response.completed") {
       completed = completedResponse(event.response);
+      if (!reasoned && onReasoning) {
+        const summary = reasoningSummary(event.response);
+        if (summary) onReasoning(summary);
+      }
       return false;
     } else if (event.type === "response.incomplete") {
       completedResponse(event.response);
@@ -87,4 +99,14 @@ export async function readResponsesStream(
   });
   if (!completed) throw new PublicRuntimeError("Responses stream ended without a completed response");
   return completed;
+}
+
+/** Reasoning summaries are optional provider output; absence is not an error. */
+function reasoningSummary(response: any): string {
+  const parts: string[] = [];
+  for (const item of Array.isArray(response?.output) ? response.output : [])
+    if (item?.type === "reasoning" && Array.isArray(item.summary))
+      for (const part of item.summary)
+        if (part?.type === "summary_text" && typeof part.text === "string" && part.text) parts.push(part.text);
+  return parts.join("\n\n");
 }

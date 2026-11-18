@@ -75,6 +75,7 @@ export type HarnessRunOptions = {
   mode?: 'plan'
   permission?: 'ask' | 'workspace' | 'full'
   reasoningEffort?: 'low' | 'medium' | 'high'
+  sessionId?: string
 }
 
 export async function startHarnessRun(
@@ -94,7 +95,74 @@ export async function startHarnessRun(
       mode: settings.mode,
       permission: settings.permission ?? 'ask',
       reasoningEffort: settings.reasoningEffort,
+      sessionId: settings.sessionId,
     }),
+  })
+}
+
+export type HarnessSessionSummary = {
+  id: string
+  workspaceId: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  archived: boolean
+  archivedAt?: number
+  pinned: boolean
+  runCount: number
+  latestRunId?: string
+  active: boolean
+}
+
+export type HarnessSessionDetail = HarnessSessionSummary & { runIds: string[] }
+
+export async function listHarnessSessions(
+  workspaceId: string,
+  options: { includeArchived?: boolean; signal?: AbortSignal } = {},
+) {
+  const params = new URLSearchParams({ workspaceId })
+  if (options.includeArchived) params.set('includeArchived', '1')
+  return request<HarnessSessionSummary[]>('/sessions?' + params, { signal: options.signal })
+}
+
+export function createHarnessSession(workspaceId: string, title?: string) {
+  return request<HarnessSessionDetail>('/sessions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ workspaceId, title }),
+  })
+}
+
+export function readHarnessSession(id: string, signal?: AbortSignal) {
+  if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的会话 ID。')
+  return request<HarnessSessionDetail>('/sessions/' + id, { signal })
+}
+
+export function updateHarnessSession(id: string, patch: { title?: string; pinned?: boolean }) {
+  if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的会话 ID。')
+  return request<HarnessSessionDetail>('/sessions/' + id, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  })
+}
+
+export function deleteHarnessSession(id: string) {
+  if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的会话 ID。')
+  return request<HarnessSessionDetail>('/sessions/' + id, { method: 'DELETE' })
+}
+
+export function retryHarnessRun(id: string) {
+  if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
+  return request<{ id: string }>('/runs/' + id + '/retry', { method: 'POST' })
+}
+
+export function forkHarnessRun(id: string, messageIndex: number, prompt: string, title?: string) {
+  if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
+  return request<{ id: string }>('/runs/' + id + '/fork', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ messageIndex, prompt, title }),
   })
 }
 

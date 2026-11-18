@@ -245,11 +245,20 @@
 .sidebar-top {
   position: relative;
   flex: none;
-  padding: 13px 12px 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 13px 8px 8px 12px;
+}
+
+.sidebar-top .menu-anchor {
+  flex: 1;
+  min-width: 0;
 }
 
 .sidebar-close {
-  display: none;
+  flex: none;
+  display: grid;
 }
 
 .project-switch {
@@ -1284,6 +1293,57 @@ button.status-seg:hover {
   text-align: center;
 }
 
+/* ----------------------------------------------------------- run error block */
+
+.run-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 11px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 38%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+.run-error-icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+
+.run-error-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.run-error-title {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.run-error-detail {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.run-error-retry {
+  flex: none;
+  align-self: center;
+}
+
 /* -------------------------------------------------------------- responsive */
 
 @media (max-width: 1240px) {
@@ -1332,8 +1392,7 @@ button.status-seg:hover {
     box-shadow: var(--shadow-lg);
   }
 
-  .sidebar-close,
-  .sidebar-close.icon-btn.sm {
+  .sidebar-close {
     position: absolute;
     top: 6px;
     right: 6px;

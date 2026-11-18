@@ -5,8 +5,9 @@ import {
   GitBranch,
   GitFork,
   Loader2,
-  Menu as MenuIcon,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRight,
   Pin,
   Settings2,
@@ -18,6 +19,7 @@ import { useUIStore } from '../../lib/store'
 import { relativeTime } from '../../lib/format'
 import { modKey } from '../../lib/platform'
 import { Menu, MenuItem } from '../ui/Logo'
+import { Modal } from '../ui/Modal'
 import { NotificationsPopover } from './NotificationsPopover'
 
 const viewLabels: Record<string, string> = {
@@ -41,6 +43,7 @@ export function TopBar() {
   const exportSession = useUIStore((state) => state.exportSession)
   const deleteSession = useUIStore((state) => state.deleteSession)
   const toggleSidebar = useUIStore((state) => state.toggleSidebar)
+  const sidebarOpen = useUIStore((state) => state.sidebarOpen)
   const toggleInspector = useUIStore((state) => state.toggleInspector)
   const inspectorOpen = useUIStore((state) => state.inspectorOpen)
   const setView = useUIStore((state) => state.setView)
@@ -57,6 +60,8 @@ export function TopBar() {
   const [editing, setEditing] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [moreOpen, setMoreOpen] = useState(false)
+  const [forkOpen, setForkOpen] = useState(false)
+  const [forkPrompt, setForkPrompt] = useState('')
   const titleInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -69,6 +74,14 @@ export function TopBar() {
     const value = titleDraft.trim()
     if (value) renameSession(session.id, value)
     setEditing(false)
+  }
+
+  const commitFork = () => {
+    const prompt = forkPrompt.trim()
+    if (!prompt) return
+    forkSession(session.id, prompt)
+    setForkOpen(false)
+    setForkPrompt('')
   }
 
   const share = async () => {
@@ -94,8 +107,14 @@ export function TopBar() {
   return (
     <header className="topbar">
       <div className="topbar-left">
-        <button type="button" className="icon-btn" onClick={toggleSidebar} aria-label="切换侧栏">
-          <MenuIcon size={17} />
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={toggleSidebar}
+          aria-label={sidebarOpen ? '收起会话栏' : '展开会话栏'}
+          title={sidebarOpen ? '收起会话栏' : '展开会话栏'}
+        >
+          {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
         </button>
         <div className="crumbs">
           <span className="crumb-project">
@@ -216,7 +235,8 @@ export function TopBar() {
               {session.pinned ? '取消置顶' : '置顶会话'}
             </MenuItem>
             <MenuItem icon={<GitFork size={14} />} onClick={() => {
-              forkSession(session.id)
+              setForkPrompt('')
+              setForkOpen(true)
               setMoreOpen(false)
             }}>
               从此处创建分支
@@ -236,13 +256,42 @@ export function TopBar() {
             <div className="menu-sep" />
             <MenuItem icon={<Trash2 size={14} />} danger onClick={() => {
               setMoreOpen(false)
-              if (window.confirm(`删除会话「${session.title}」？`)) deleteSession(session.id)
+              if (window.confirm(`删除会话「${session.title}」？会话移到已删除，刷新后不再出现。`)) deleteSession(session.id)
             }}>
               删除会话
             </MenuItem>
           </Menu>
         </div>
       </div>
+
+      <Modal
+        open={forkOpen}
+        onClose={() => setForkOpen(false)}
+        title="创建分支"
+        description="填写新分支要执行的指令。原会话保持不变。"
+      >
+        <div className="form-field">
+          <label htmlFor="topbar-fork-prompt">分支指令</label>
+          <input
+            id="topbar-fork-prompt"
+            value={forkPrompt}
+            autoFocus
+            onChange={(event) => setForkPrompt(event.target.value)}
+            placeholder="例如：沿这条线索继续排查"
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') commitFork()
+            }}
+          />
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={() => setForkOpen(false)}>
+            取消
+          </button>
+          <button type="button" className="btn btn-primary" onClick={commitFork} disabled={!forkPrompt.trim()}>
+            创建分支
+          </button>
+        </div>
+      </Modal>
     </header>
   )
 }

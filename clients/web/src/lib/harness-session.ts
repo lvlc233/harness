@@ -8,6 +8,7 @@ import type {
   ChatAssistantItem,
   ChatItem,
   ChatQuestionItem,
+  ChatReasoningItem,
   ChatToolItem,
   Effort,
   PermissionMode,
@@ -146,12 +147,15 @@ export type RunItemReducerOptions = {
 export class RunItemReducer {
   readonly items: ChatItem[] = []
   readonly tokens = { input: 0, output: 0 }
+  readonly internalActivities: ActivityEvent[] = []
   contextUsed = 0
 
   private readonly scope: string
   private readonly model: string | undefined
   private active: boolean
   private assistant: ChatAssistantItem | null = null
+  private reasoning: ChatReasoningItem | null = null
+  private reasoningStartedAt = 0
   private readonly tools = new Map<string, ChatToolItem>()
   private readonly resolvedRequests = new Map<string, RequestCard>()
 
@@ -225,7 +229,37 @@ export class RunItemReducer {
     this.assistant = null
   }
 
+  private closeReasoning(endTime?: number) {
+    if (!this.reasoning) return
+    const end = endTime ?? Date.now()
+    this.reasoning.durationSec = Math.max(1, Math.round((end - this.reasoningStartedAt) / 1000))
+    this.reasoning.streaming = false
+    this.reasoning = null
+  }
+
   private consume(event: HostEvent, time: number, seq: number) {
+    if (event.type === 'reasoning') {
+      if (!event.text) return
+      if (this.reasoning) {
+        this.reasoning.text += event.text
+        return
+      }
+      this.closeAssistant()
+      const item: ChatReasoningItem = {
+        kind: 'reasoning',
+        id: `${this.scope}:reasoning:${seq}`,
+        ts: time,
+        text: event.text,
+        streaming: this.active,
+      }
+      this.reasoning = item
+      this.reasoningStartedAt = time
+      this.items.push(item)
+      return
+    }
+
+    if (this.reasoning) this.closeReasoning(time)
+
     if (event.type === 'text') {
       if (!event.text) return
       if (this.assistant) {
@@ -250,6 +284,7 @@ export class RunItemReducer {
     if (event.type === 'activity') {
       this.trackUsage(event)
       if (event.toolName) this.upsertTool(event, time, seq)
+      else this.recordInternalActivity(event, time, seq)
       return
     }
 
@@ -272,6 +307,22 @@ export class RunItemReducer {
     }
 
     if (event.type === 'done') this.active = false
+  }
+
+  private recordInternalActivity(
+    event: Extract<HostEvent, { type: 'activity' }>,
+    time: number,
+    seq: number,
+  ) {
+    this.internalActivities.push({
+      id: `${this.scope}:activity:${seq}`,
+      ts: time,
+      kind: 'system',
+      label: event.label,
+      detail: event.detail || undefined,
+      durationMs: event.durationMs,
+      status: event.status === 'running' ? 'running' : event.status === 'error' ? 'error' : 'done',
+    })
   }
 
   private trackUsage(event: Extract<HostEvent, { type: 'activity' }>) {
@@ -392,7 +443,12 @@ function reduceRun(run: HarnessRun) {
       tone: 'warning',
     })
   }
-  return { items: reducer.items, tokens: reducer.tokens, contextUsed: reducer.contextUsed }
+  return {
+    items: reducer.items,
+    tokens: reducer.tokens,
+    contextUsed: reducer.contextUsed,
+    internalActivities: reducer.internalActivities,
+  }
 }
 
 export function itemsFromRun(run: HarnessRun): ChatItem[] {
@@ -489,6 +545,8 @@ export type ChainSession = {
   lastEvent: string
   permission: PermissionMode
   effort: Effort
+  /** Internal model activities (no tool cards) for the Inspector trail. */
+  activities: ActivityEvent[]
 }
 
 function sessionStatus(status: RunStatus): SessionStatus {
@@ -538,12 +596,14 @@ export function sessionFromChain(chain: HarnessRun[]): ChainSession | null {
   const ordered = [...chain].sort((a, b) => a.createdAt - b.createdAt)
   const latest = ordered[ordered.length - 1]
   const messages: ChatItem[] = []
+  const activities: ActivityEvent[] = []
   const tokens = { input: 0, output: 0 }
   let contextUsed = 0
 
   for (const run of ordered) {
     const reduced = reduceRun(run)
     messages.push(...reduced.items)
+    activities.push(...reduced.internalActivities)
     tokens.input += reduced.tokens.input
     tokens.output += reduced.tokens.output
     if (reduced.contextUsed > 0) contextUsed = reduced.contextUsed
@@ -564,5 +624,6 @@ export function sessionFromChain(chain: HarnessRun[]): ChainSession | null {
     lastEvent: statusLabel(latest.status),
     permission: permissionOf(latest.permission),
     effort: effortOf(latest.reasoningEffort),
+    activities,
   }
 }

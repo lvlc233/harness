@@ -21,6 +21,7 @@ import {
   Minimize2,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Wrench,
   X,
 } from 'lucide-react'
@@ -204,10 +205,162 @@ function deriveActivity(session: Session): ActivityEvent[] {
   return events
 }
 
+/** Labels the data layer uses for non-tool run activity once it forwards it. */
+const runtimeEventPattern = /模型|model|token|用量|重试|排队|retry|queue|思考|reason/i
+
+/**
+ * Model steps, thinking and token usage leave no tool item behind. Until the
+ * activity store forwards the raw run activity, reconstruct them from the
+ * session so the trace still explains what the model did between tools.
+ */
+function deriveModelActivity(session: Session): ActivityEvent[] {
+  const events: ActivityEvent[] = []
+  let step = 0
+  for (const item of session.messages) {
+    if (item.kind === 'assistant') {
+      step += 1
+      events.push({
+        id: `${item.id}-model`,
+        ts: item.ts,
+        kind: 'run',
+        label: `模型输出 · 第 ${step} 步`,
+        detail: `${item.text.replace(/\s+/g, '').length} 字`,
+        status: item.streaming ? 'running' : 'done',
+      })
+    } else if (item.kind === 'reasoning') {
+      const live = item.durationSec == null && !item.stopped
+      events.push({
+        id: `${item.id}-reasoning`,
+        ts: item.ts,
+        kind: 'system',
+        label: item.stopped ? '思考已停止' : live ? '思考中' : `思考 · ${item.durationSec} 秒`,
+        detail: item.text.replace(/\s+/g, ' ').trim().slice(0, 48) || undefined,
+        status: live ? 'running' : 'done',
+      })
+    }
+  }
+  const tokens = session.tokens.input + session.tokens.output
+  if (tokens > 0) {
+    events.push({
+      id: `${session.id}-usage`,
+      ts: session.updatedAt,
+      kind: 'system',
+      label: '本轮 token 用量',
+      detail: `输入 ${formatTokens(session.tokens.input)} · 输出 ${formatTokens(session.tokens.output)}`,
+      status: 'done',
+    })
+  }
+  if (session.status === 'error') {
+    events.push({
+      id: `${session.id}-failed`,
+      ts: session.updatedAt,
+      kind: 'error',
+      label: session.lastEvent?.trim() || '运行失败',
+      status: 'error',
+    })
+  } else if (session.status === 'waiting') {
+    const lastEvent = session.lastEvent?.trim()
+    events.push({
+      id: `${session.id}-waiting`,
+      ts: session.updatedAt,
+      kind: 'system',
+      label: '等待响应',
+      detail: lastEvent && lastEvent !== '等待响应' && lastEvent !== '等待批准' ? lastEvent : undefined,
+      status: 'waiting',
+    })
+  }
+  return events
+}
+
+function activityIcon(event: ActivityEvent) {
+  if (event.kind === 'tool') return <Wrench size={9} />
+  if (event.kind === 'subagent') return <Bot size={9} />
+  if (event.kind === 'approval') return <ShieldCheck size={9} />
+  if (event.kind === 'plan') return <Layers size={9} />
+  if (event.kind === 'error') return <AlertTriangle size={9} />
+  if (event.kind === 'run') return <Activity size={9} />
+  if (event.label.startsWith('思考')) return <Sparkles size={9} />
+  if (/token|用量/i.test(event.label)) return <Gauge size={9} />
+  return <CircleDashed size={9} />
+}
+
+/**
+ * Runs' model activity carries JSON payloads (usage counters, request
+ * snapshots). Keep the readable part on the trace line instead of dumping it.
+ */
+function activityDetail(detail: string | undefined): string | undefined {
+  if (!detail) return undefined
+  const trimmed = detail.trim()
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return trimmed.length > 72 ? `${trimmed.slice(0, 71)}…` : trimmed
+  }
+  try {
+    const value: unknown = JSON.parse(trimmed)
+    const record = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
+    if (!record) return undefined
+    const input = typeof record.inputTokens === 'number' ? record.inputTokens : undefined
+    const output = typeof record.outputTokens === 'number' ? record.outputTokens : undefined
+    if (input !== undefined && output !== undefined) {
+      return `${formatTokens(input)} → ${formatTokens(output)} tok`
+    }
+    if (typeof record.command === 'string') {
+      return record.command.length > 64 ? `${record.command.slice(0, 63)}…` : record.command
+    }
+    if (typeof record.message === 'string') {
+      return record.message.length > 72 ? `${record.message.slice(0, 71)}…` : record.message
+    }
+    if (typeof record.totalChars === 'number') return `上下文 ${formatTokens(record.totalChars)} 字符`
+    if (typeof record.step === 'number') return `第 ${record.step} 步`
+    return undefined
+  } catch {
+    return trimmed.length > 72 ? `${trimmed.slice(0, 71)}…` : trimmed
+  }
+}
+
+/** Collapses a start/response pair sharing one label into a single row. */
+function mergeActivityRows(events: ActivityEvent[]): ActivityEvent[] {
+  const merged: ActivityEvent[] = []
+  for (const event of events) {
+    const previous = merged[merged.length - 1]
+    const mergeable = event.kind === 'run' || event.kind === 'system'
+    if (
+      mergeable &&
+      previous &&
+      previous.kind === event.kind &&
+      previous.label === event.label &&
+      Math.abs(event.ts - previous.ts) < 2000
+    ) {
+      merged[merged.length - 1] = {
+        ...event,
+        ts: previous.ts,
+        detail: event.detail ?? previous.detail,
+        durationMs: event.durationMs ?? previous.durationMs,
+        status: event.status === 'done' ? event.status : previous.status,
+      }
+      continue
+    }
+    merged.push(event)
+  }
+  return merged
+}
+
 function ActivityTab({ session }: { session: Session }) {
   const activities = useUIStore((state) => state.activityBySession[session.id])
   const [filter, setFilter] = useState<'all' | 'tool' | 'approval'>('all')
-  const events = activities && activities.length > 0 ? activities : deriveActivity(session)
+  const base = activities && activities.length > 0 ? activities : deriveActivity(session)
+  const events = useMemo(() => {
+    // The activity store wins when it already carries model/token events;
+    // do not duplicate reconstructed rows underneath it.
+    const supplied = base.some((event) => runtimeEventPattern.test(event.label))
+    const hasWaiting = base.some((event) => event.status === 'waiting')
+    const hasError = base.some((event) => event.status === 'error')
+    const extra = (supplied ? [] : deriveModelActivity(session)).filter((event) => {
+      if (event.status === 'waiting') return !hasWaiting
+      if (event.kind === 'error') return !hasError
+      return true
+    })
+    return mergeActivityRows([...base, ...extra].sort((a, b) => a.ts - b.ts))
+  }, [base, session])
   const filtered = events.filter((event) => {
     if (filter === 'all') return true
     if (filter === 'tool') return event.kind === 'tool' || event.kind === 'subagent'
@@ -228,38 +381,27 @@ function ActivityTab({ session }: { session: Session }) {
         </div>
       </div>
       <div className="activity-list">
-        {filtered.map((event, index) => (
-          <div className="activity-row" key={event.id} data-status={event.status}>
-            <div className="activity-rail">
-              <span className="activity-node">
-                {event.kind === 'tool' ? (
-                  <Wrench size={9} />
-                ) : event.kind === 'subagent' ? (
-                  <Bot size={9} />
-                ) : event.kind === 'approval' ? (
-                  <ShieldCheck size={9} />
-                ) : event.kind === 'plan' ? (
-                  <Layers size={9} />
-                ) : event.kind === 'error' ? (
-                  <AlertTriangle size={9} />
-                ) : (
-                  <CircleDashed size={9} />
-                )}
-              </span>
-              {index < filtered.length - 1 && <span className="activity-line" />}
-            </div>
-            <div className="activity-main">
-              <div className="activity-label">{event.label}</div>
-              <div className="activity-meta">
-                <span className="mono">{clockTime(event.ts)}</span>
-                {event.detail && <span>{event.detail}</span>}
+        {filtered.map((event, index) => {
+          const detail = activityDetail(event.detail)
+          return (
+            <div className="activity-row" key={event.id} data-status={event.status}>
+              <div className="activity-rail">
+                <span className="activity-node">{activityIcon(event)}</span>
+                {index < filtered.length - 1 && <span className="activity-line" />}
               </div>
+              <div className="activity-main">
+                <div className="activity-label">{event.label}</div>
+                <div className="activity-meta">
+                  <span className="mono">{clockTime(event.ts)}</span>
+                  {detail && <span>{detail}</span>}
+                </div>
+              </div>
+              <span className="activity-duration mono">
+                {event.durationMs ? formatDurationMs(event.durationMs) : ''}
+              </span>
             </div>
-            <span className="activity-duration mono">
-              {event.durationMs ? formatDurationMs(event.durationMs) : ''}
-            </span>
-          </div>
-        ))}
+          )
+        })}
         {filtered.length === 0 && <div className="inspector-empty">还没有运行事件。</div>}
       </div>
     </div>

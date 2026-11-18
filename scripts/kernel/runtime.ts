@@ -14,6 +14,8 @@ export type ToolCall = {
   function: { name: string; arguments: string };
 };
 export type KernelMessage = RunMessage;
+/** Streaming text sink. Providers report separate reasoning deltas through `reasoning`; routing wrappers forward the function object unchanged. */
+export type ModelTextSink = ((text: string) => void) & { reasoning?: (text: string) => void };
 export type ModelRetry = { attempt: number; waitMs: number; reason: number | "connection"; fallback?: true | "cooldown"; fallbackModel?: string; fallbackProtocol?: string };
 function retryActivity(label: string, parentSpanId: string, { attempt, waitMs, reason, fallback, fallbackModel, fallbackProtocol }: ModelRetry): HostEvent {
   const cause = typeof reason === "number" ? `HTTP ${reason}` : "connection failure";
@@ -85,7 +87,7 @@ export type KernelOptions = {
     messages: KernelMessage[],
     tools: KernelTool[],
     signal: AbortSignal,
-    onText?: (text: string) => void,
+    onText?: ModelTextSink,
     onRetry?: (retry: ModelRetry) => void,
     outputSchema?: Record<string, unknown>,
     remainingTokens?: number,
@@ -701,17 +703,23 @@ export class NativeRuntime {
         let streamed = false;
         const modelSpan = randomUUID(), modelStarted = performance.now(), modelLabel = `Model step ${step + 1}`;
         emit({ type: "activity", label: modelLabel, detail: "Model request started", status: "running", spanId: modelSpan });
+        const streamText: ModelTextSink = (text) => {
+          signal.throwIfAborted();
+          streamed = true;
+          emit({ type: "text", text });
+        };
+        streamText.reasoning = (text) => {
+          if (typeof text !== "string" || !text) return;
+          signal.throwIfAborted();
+          emit({ type: "reasoning", text });
+        };
         let generated: Awaited<ReturnType<KernelOptions["generate"]>>;
         let generationFailure: PartialModelError | undefined;
         try { generated = await this.options.generate(
           structuredClone(modelInput),
           modelTools,
           signal,
-          (text) => {
-            signal.throwIfAborted();
-            streamed = true;
-            emit({ type: "text", text });
-          },
+          streamText,
           retry => emit(retryActivity("Model retry", modelSpan, retry)),
           this.options.outputSchema,
           remainingTokens(),

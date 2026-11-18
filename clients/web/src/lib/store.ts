@@ -45,18 +45,24 @@ import {
 import { downloadText, findFile, uid } from './format'
 import {
   bindHarnessWorkspace,
+  createHarnessSession,
+  deleteHarnessSession,
+  forkHarnessRun,
   listHarnessModels,
-  listHarnessRuns,
+  listHarnessSessions,
   listHarnessWorkspaces,
   readHarnessRun,
   readHarnessServiceStatus,
+  readHarnessSession,
   readHarnessUsage,
   respondToHarnessRequest,
   resumeHarnessRun,
+  retryHarnessRun,
   startHarnessRun,
   stopHarnessRun,
   streamHarnessEvents,
-  type HarnessRunSummary,
+  updateHarnessSession,
+  type HarnessSessionSummary,
   type HarnessWorkspace,
 } from './harness-runtime'
 import {
@@ -64,9 +70,7 @@ import {
   RunItemReducer,
   activityFromItems,
   displayModelName,
-  effortOf,
   lastEventOf,
-  permissionOf,
   sessionFromChain,
   sessionStatusOf,
 } from './harness-session'
@@ -169,9 +173,10 @@ interface UIState {
   deleteSession: (sessionId: string) => void
   renameSession: (sessionId: string, title: string) => void
   togglePin: (sessionId: string) => void
-  forkSession: (sessionId: string) => void
+  forkSession: (sessionId: string, prompt: string) => void
   exportSession: (sessionId: string) => void
   sendMessage: (text?: string) => void
+  retryRun: (sessionId?: string) => void
   stopRun: (sessionId?: string) => void
   respondApproval: (approvalId: string, decision: 'approved' | 'denied' | 'always') => void
   answerQuestion: (questionId: string, answers: string[]) => void
@@ -263,28 +268,6 @@ const initialActiveProject =
     ? saved.activeProjectId
     : projectSeed[0].id
 
-function makeSession(projectId: string, model: ModelInfo | undefined): Session {
-  const now = Date.now()
-  return {
-    id: uid('s'),
-    projectId,
-    title: '新会话',
-    createdAt: now,
-    updatedAt: now,
-    pinned: false,
-    status: 'idle',
-    messages: [],
-    changes: [],
-    model: model?.id ?? '',
-    effort: 'high',
-    permission: 'ask',
-    tokens: { input: 0, output: 0 },
-    contextUsed: 0,
-    contextWindow: model?.context ?? CONTEXT_WINDOW,
-    lastEvent: '新会话',
-  }
-}
-
 function deriveTitle(text: string) {
   const cleaned = text
     .replace(/[#*`>]/g, '')
@@ -354,55 +337,8 @@ function normalizePath(path: string) {
   return path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
 }
 
-function chainGroups(runs: HarnessRunSummary[]) {
-  const byId = new Map(runs.map((run) => [run.id, run]))
-  const groups = new Map<string, HarnessRunSummary[]>()
-  for (const run of runs) {
-    let root = run
-    const seen = new Set<string>()
-    while (root.resumedFrom) {
-      if (seen.has(root.id)) break
-      seen.add(root.id)
-      const parent = byId.get(root.resumedFrom)
-      if (!parent) break
-      root = parent
-    }
-    const group = groups.get(root.id)
-    if (group) group.push(run)
-    else groups.set(root.id, [run])
-  }
-  return [...groups.values()].map((group) => [...group].sort((a, b) => a.createdAt - b.createdAt))
-}
-
-function titleFromPrompt(prompt: string) {
-  const cleaned = prompt.replace(/\s+/g, ' ').trim()
-  if (!cleaned) return '新会话'
-  return cleaned.length > 40 ? `${cleaned.slice(0, 40).trimEnd()}…` : cleaned
-}
-
-function sessionFromSummaries(projectId: string, chain: HarnessRunSummary[]): Session {
-  const first = chain[0]
-  const latest = chain[chain.length - 1]
-  return {
-    id: first.id,
-    projectId,
-    title: latest.title?.trim() || titleFromPrompt(first.prompt),
-    createdAt: first.createdAt,
-    updatedAt: latest.updatedAt,
-    pinned: false,
-    status: sessionStatusOf(latest.status),
-    messages: [],
-    changes: [],
-    model: latest.model ?? '',
-    effort: effortOf(latest.reasoningEffort),
-    permission: permissionOf(latest.permission),
-    tokens: { input: 0, output: 0 },
-    contextUsed: 0,
-    contextWindow: CONTEXT_WINDOW,
-    lastEvent: lastEventOf(latest.status),
-    runId: latest.id,
-    runChain: chain.map((run) => run.id),
-  }
+function mergeActivities(events: ActivityEvent[], extra: ActivityEvent[]) {
+  return [...events, ...extra].sort((a, b) => a.ts - b.ts)
 }
 
 const projectPalette = ['#E8A46B', '#8FB2E8', '#9FC49A', '#B8A2E8', '#E0AF68']
@@ -497,7 +433,9 @@ export const useUIStore = create<UIState>()((set, get) => {
   const chainIdsOf = (session: Session) =>
     session.runChain?.length ? session.runChain : session.runId ? [session.runId] : []
 
-  const loadRunChain = async (session: Session): Promise<Session | null> => {
+  const loadRunChain = async (
+    session: Session,
+  ): Promise<{ session: Session; activities: ActivityEvent[] } | null> => {
     const ids = chainIdsOf(session)
     if (ids.length === 0) return null
     try {
@@ -505,7 +443,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       for (const id of ids) records.push(await readHarnessRun(id))
       const chain = sessionFromChain(records)
       if (!chain) return null
-      return {
+      const next: Session = {
         ...session,
         title: session.title && session.title !== '新会话' ? session.title : chain.title,
         messages: chain.messages,
@@ -523,18 +461,19 @@ export const useUIStore = create<UIState>()((set, get) => {
         runId: chain.latestRunId,
         runStartedAt: chain.status === 'running' ? (session.runStartedAt ?? Date.now()) : undefined,
       }
+      return {
+        session: next,
+        activities: mergeActivities(activityFromItems(session.id, chain.messages), chain.activities),
+      }
     } catch {
       return null
     }
   }
 
-  const applyLoadedChain = (session: Session) => {
+  const applyLoadedChain = (session: Session, activities: ActivityEvent[]) => {
     set((state) => ({
       sessions: state.sessions.map((entry) => (entry.id === session.id ? { ...session, id: entry.id } : entry)),
-      activityBySession: {
-        ...state.activityBySession,
-        [session.id]: activityFromItems(session.id, session.messages),
-      },
+      activityBySession: { ...state.activityBySession, [session.id]: activities.slice(-120) },
     }))
   }
 
@@ -548,7 +487,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       record = undefined
     }
     const refreshed = await loadRunChain(session)
-    if (refreshed) applyLoadedChain(refreshed)
+    if (refreshed) applyLoadedChain(refreshed.session, refreshed.activities)
     if (!record) return
     const status = sessionStatusOf(record.status)
     updateSession(sessionId, (entry) => ({
@@ -565,6 +504,18 @@ export const useUIStore = create<UIState>()((set, get) => {
       }))
     } catch {
       // Usage is informational; the event-derived totals stay in place.
+    }
+    try {
+      const detail = await readHarnessSession(sessionId)
+      updateSession(sessionId, (entry) => ({
+        ...entry,
+        title: detail.title || entry.title,
+        pinned: detail.pinned,
+        archived: detail.archived,
+        updatedAt: Math.max(entry.updatedAt, detail.updatedAt),
+      }))
+    } catch {
+      // The local title stays; the next connect refreshes it from the service.
     }
   }
 
@@ -596,7 +547,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         },
         contextUsed: reducer.contextUsed > 0 ? reducer.contextUsed : baseContextUsed,
       }))
-      setActivity(sessionId, activityFromItems(sessionId, items))
+      setActivity(sessionId, mergeActivities(activityFromItems(sessionId, items), reducer.internalActivities))
       for (const item of items) {
         if (item.kind === 'approval' && item.approval.status === 'pending' && !notifiedRequests.has(item.approval.id)) {
           notifiedRequests.add(item.approval.id)
@@ -649,6 +600,37 @@ export const useUIStore = create<UIState>()((set, get) => {
       liveRuns.delete(sessionId)
       await finalizeRun(sessionId, runId)
     }
+  }
+
+  const resolveWorkspace = async (project: Project): Promise<HarnessWorkspace> => {
+    let workspace = get().workspaces.find(
+      (entry) => entry.id === project.id || normalizePath(entry.path) === normalizePath(project.path),
+    )
+    if (!workspace) {
+      const bound = await bindHarnessWorkspace(project.id, project.path)
+      set((current) => ({
+        workspaces: [...current.workspaces.filter((entry) => entry.id !== bound.id), bound],
+      }))
+      workspace = bound
+    }
+    return workspace
+  }
+
+  const removeSessionLocally = (sessionId: string) => {
+    const state = get()
+    const remaining = state.sessions.filter((session) => session.id !== sessionId)
+    const next = remaining
+      .filter((session) => session.projectId === state.activeProjectId)
+      .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? remaining[0]
+    set({
+      sessions: remaining,
+      activeSessionId: state.activeSessionId === sessionId ? (next?.id ?? '') : state.activeSessionId,
+      activeProjectId:
+        state.activeSessionId === sessionId && next ? next.projectId : state.activeProjectId,
+      activityBySession: Object.fromEntries(
+        Object.entries(state.activityBySession).filter(([id]) => id !== sessionId),
+      ),
+    })
   }
 
   return {
@@ -734,54 +716,74 @@ export const useUIStore = create<UIState>()((set, get) => {
         return { workspaces, projects }
       })
 
-      const loaded: Session[] = []
+      const loaded: Array<{ session: Session; activities: ActivityEvent[] }> = []
       for (const workspace of workspaces) {
         const project = get().projects.find((entry) => entry.id === workspace.id) ??
           get().projects.find((entry) => normalizePath(entry.path) === normalizePath(workspace.path))
         if (!project) continue
-        let runs: HarnessRunSummary[] = []
+        let summaries: HarnessSessionSummary[] = []
         try {
-          runs = await listHarnessRuns(workspace.id)
+          summaries = await listHarnessSessions(workspace.id)
         } catch {
           continue
         }
-        for (const group of chainGroups(runs)) {
-          const summaries = sessionFromSummaries(project.id, group)
-          let session = summaries
-          try {
-            const records: HarnessRun[] = []
-            for (const id of group.map((run) => run.id)) records.push(await readHarnessRun(id))
-            const chain = sessionFromChain(records)
-            if (chain) {
-              session = {
-                ...summaries,
-                title: summaries.title || chain.title,
-                messages: chain.messages,
-                status: chain.status,
-                model: chain.model,
-                tokens: chain.tokens,
-                contextUsed: chain.contextUsed,
-                contextWindow: chain.contextWindow,
-                createdAt: chain.createdAt,
-                updatedAt: chain.updatedAt,
-                lastEvent: chain.lastEvent,
-                permission: chain.permission,
-                effort: chain.effort,
-                runChain: chain.runChain,
-                runId: chain.latestRunId,
-              }
+        const workspaceSessions = await Promise.all(
+          summaries.map(async (summary) => {
+            let runIds: string[] = []
+            let records: HarnessRun[] = []
+            try {
+              const detail = await readHarnessSession(summary.id)
+              runIds = detail.runIds
+              records = await Promise.all(runIds.map((runId) => readHarnessRun(runId)))
+            } catch {
+              // Keep the summary; opening the session retries loading its chain.
             }
-          } catch {
-            // Keep the summary: the chain can be reloaded when the session opens.
-          }
-          loaded.push(session)
-        }
+            const chain = records.length > 0 ? sessionFromChain(records) : null
+            const fallbackModel = get().models.find((entry) => entry.isDefault) ?? get().models[0]
+            const session: Session = {
+              id: summary.id,
+              projectId: project.id,
+              title: summary.title || chain?.title || '新会话',
+              createdAt: summary.createdAt,
+              updatedAt: summary.updatedAt,
+              pinned: summary.pinned,
+              archived: summary.archived,
+              status: chain?.status ?? (summary.active ? 'running' : 'idle'),
+              messages: chain?.messages ?? [],
+              changes: [],
+              model: chain?.model ?? fallbackModel?.id ?? '',
+              effort: chain?.effort ?? 'high',
+              permission: chain?.permission ?? 'ask',
+              tokens: chain?.tokens ?? { input: 0, output: 0 },
+              contextUsed: chain?.contextUsed ?? 0,
+              contextWindow: CONTEXT_WINDOW,
+              lastEvent: chain?.lastEvent ?? '尚无运行',
+              runChain: chain?.runChain ?? runIds,
+              runId: summary.latestRunId ?? runIds[runIds.length - 1],
+              runStartedAt: chain?.status === 'running' ? summary.updatedAt : undefined,
+            }
+            return {
+              session,
+              activities: mergeActivities(
+                activityFromItems(session.id, session.messages),
+                chain?.activities ?? [],
+              ),
+            }
+          }),
+        )
+        loaded.push(...workspaceSessions)
       }
 
-      const sessions = loaded.sort((a, b) => b.updatedAt - a.updatedAt)
+      loaded.sort((a, b) => b.session.updatedAt - a.session.updatedAt)
       const current = get().sessions
       const drafts = current.filter((session) => !session.runId && session.id === get().activeSessionId)
-      const merged = [...drafts, ...sessions.filter((session) => !drafts.some((draft) => draft.id === session.id))]
+      const merged: Session[] = [
+        ...drafts,
+        ...loaded
+          .map((entry) => entry.session)
+          .filter((session) => !drafts.some((draft) => draft.id === session.id)),
+      ]
+      const activitiesById = new Map(loaded.map((entry) => [entry.session.id, entry.activities]))
       const activeSessionId = merged.some((session) => session.id === get().activeSessionId)
         ? get().activeSessionId
         : (merged[0]?.id ?? '')
@@ -791,7 +793,10 @@ export const useUIStore = create<UIState>()((set, get) => {
         activeProjectId:
           merged.find((session) => session.id === activeSessionId)?.projectId ?? get().activeProjectId,
         activityBySession: Object.fromEntries(
-          merged.map((session) => [session.id, activityFromItems(session.id, session.messages)]),
+          merged.map((session) => [
+            session.id,
+            activitiesById.get(session.id) ?? activityFromItems(session.id, session.messages),
+          ]),
         ),
         service: { status: 'connected', model: modelName },
       })
@@ -838,7 +843,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       }))
       if (session.runChain?.length && session.messages.length === 0) {
         void loadRunChain(session).then((loaded) => {
-          if (loaded) applyLoadedChain(loaded)
+          if (loaded) applyLoadedChain(loaded.session, loaded.activities)
         })
       }
     },
@@ -886,62 +891,131 @@ export const useUIStore = create<UIState>()((set, get) => {
     createSession: (projectId) => {
       const state = get()
       const targetProject = projectId ?? state.activeProjectId
-      const model = state.models.find((entry) => entry.isDefault) ?? state.models[0]
-      const session = makeSession(targetProject, model)
-      set((current) => ({
-        sessions: [session, ...current.sessions],
-        activeSessionId: session.id,
-        activeProjectId: targetProject,
-        view: 'chat',
-        sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
-      }))
+      const project = state.projects.find((entry) => entry.id === targetProject)
+      if (!project) return
+      if (state.service.status !== 'connected') {
+        notify('本地 Harness 服务未启动，无法新建会话', 'warning')
+        return
+      }
+      void (async () => {
+        try {
+          const workspace = await resolveWorkspace(project)
+          const detail = await createHarnessSession(workspace.id)
+          const model = get().models.find((entry) => entry.isDefault) ?? get().models[0]
+          const session: Session = {
+            id: detail.id,
+            projectId: project.id,
+            title: detail.title || '新会话',
+            createdAt: detail.createdAt,
+            updatedAt: detail.updatedAt,
+            pinned: detail.pinned,
+            archived: false,
+            status: 'idle',
+            messages: [],
+            changes: [],
+            model: model?.id ?? '',
+            effort: 'high',
+            permission: 'ask',
+            tokens: { input: 0, output: 0 },
+            contextUsed: 0,
+            contextWindow: CONTEXT_WINDOW,
+            lastEvent: '新会话',
+            runChain: [],
+          }
+          set((current) => ({
+            sessions: [session, ...current.sessions.filter((entry) => entry.id !== session.id)],
+            activeSessionId: session.id,
+            activeProjectId: project.id,
+            view: 'chat',
+            sidebarOpen: window.innerWidth <= 960 ? false : current.sidebarOpen,
+          }))
+        } catch (error) {
+          notify(
+            `无法新建会话：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      })()
     },
     deleteSession: (sessionId) => {
-      const state = get()
-      const remaining = state.sessions.filter((session) => session.id !== sessionId)
-      if (remaining.length === 0) return
-      const next = remaining
-        .filter((session) => session.projectId === state.activeProjectId)
-        .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? remaining[0]
-      set({
-        sessions: remaining,
-        activeSessionId: state.activeSessionId === sessionId ? next.id : state.activeSessionId,
-        activeProjectId: state.activeSessionId === sessionId ? next.projectId : state.activeProjectId,
-      })
-      state.pushToast('会话已删除', 'info')
+      if (!get().sessions.some((session) => session.id === sessionId)) return
+      void deleteHarnessSession(sessionId).then(
+        () => {
+          removeSessionLocally(sessionId)
+          get().pushToast('会话已删除', 'info')
+        },
+        (error: unknown) => {
+          get().pushToast(
+            `无法删除会话：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        },
+      )
     },
     renameSession: (sessionId, title) => {
       const clean = title.trim()
-      if (!clean) return
+      const session = get().sessions.find((entry) => entry.id === sessionId)
+      if (!clean || !session) return
       patchSession(sessionId, { title: clean })
+      void updateHarnessSession(sessionId, { title: clean }).catch((error: unknown) => {
+        patchSession(sessionId, { title: session.title })
+        get().pushToast(
+          `无法重命名会话：${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        )
+      })
     },
     togglePin: (sessionId) => {
+      const session = get().sessions.find((entry) => entry.id === sessionId)
+      if (!session) return
+      const pinned = !session.pinned
       set((state) => ({
-        sessions: state.sessions.map((session) =>
-          session.id === sessionId ? { ...session, pinned: !session.pinned } : session,
-        ),
+        sessions: state.sessions.map((entry) => (entry.id === sessionId ? { ...entry, pinned } : entry)),
       }))
+      void updateHarnessSession(sessionId, { pinned }).catch((error: unknown) => {
+        set((state) => ({
+          sessions: state.sessions.map((entry) =>
+            entry.id === sessionId ? { ...entry, pinned: session.pinned } : entry,
+          ),
+        }))
+        get().pushToast(
+          `无法固定会话：${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        )
+      })
     },
-    forkSession: (sessionId) => {
-      const source = get().sessions.find((session) => session.id === sessionId)
-      if (!source) return
-      const clone: Session = {
-        ...structuredClone(source),
-        id: uid('s'),
-        title: `${source.title} · 分支`,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        pinned: false,
-        status: 'idle',
-        unread: false,
+    forkSession: (sessionId, prompt) => {
+      const session = get().sessions.find((entry) => entry.id === sessionId)
+      const instruction = prompt.trim()
+      if (!session || !session.runId) {
+        notify('当前会话还没有运行，无法分叉', 'warning')
+        return
       }
-      set((state) => ({
-        sessions: [clone, ...state.sessions],
-        activeSessionId: clone.id,
-        activeProjectId: clone.projectId,
-        view: 'chat',
-      }))
-      get().pushToast('已从当前消息位置创建分支', 'success')
+      if (!instruction) return
+      const latestRunId = session.runId
+      void (async () => {
+        try {
+          // The server forks by run transcript index, which is not the number
+          // of chat items; keep the full history and branch from its last entry.
+          let messageIndex = 0
+          try {
+            const source = await readHarnessRun(latestRunId)
+            messageIndex = Math.max(0, (source.transcript?.length ?? 1) - 1)
+          } catch {
+            notify('无法读取原运行记录，将从最早的消息处分叉', 'warning')
+          }
+          const forked = await forkHarnessRun(latestRunId, messageIndex, instruction)
+          const run = await readHarnessRun(forked.id)
+          await get().connectHarness()
+          if (run.sessionId) get().setActiveSession(run.sessionId)
+          get().pushToast('已创建分叉会话', 'success')
+        } catch (error) {
+          notify(
+            `无法创建分支：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      })()
     },
     exportSession: (sessionId) => {
       const state = get()
@@ -1035,25 +1109,17 @@ export const useUIStore = create<UIState>()((set, get) => {
 
       void (async () => {
         try {
-          let workspace = get().workspaces.find(
-            (entry) => entry.id === project.id || normalizePath(entry.path) === normalizePath(project.path),
-          )
-          if (!workspace) {
-            const bound = await bindHarnessWorkspace(project.id, project.path)
-            set((current) => ({
-              workspaces: [...current.workspaces.filter((entry) => entry.id !== bound.id), bound],
-            }))
-            workspace = bound
-          }
+          const workspace = await resolveWorkspace(project)
           const current = get().sessions.find((entry) => entry.id === session.id) ?? session
           const previousRunId = current.runId
           const created = previousRunId
             ? await resumeHarnessRun(previousRunId, prompt, mode)
-            : await startHarnessRun(
-                { id: workspace.id, path: workspace.path },
-                prompt,
-                { mode, permission, reasoningEffort: effort },
-              )
+            : await startHarnessRun(workspace, prompt, {
+                mode,
+                permission,
+                reasoningEffort: effort,
+                sessionId: current.id,
+              })
           const reducer = new RunItemReducer({
             scope: created.id,
             active: true,
@@ -1081,6 +1147,68 @@ export const useUIStore = create<UIState>()((set, get) => {
             ],
           }))
           notify('无法启动 Harness 运行', 'error')
+        }
+      })()
+    },
+    retryRun: (sessionId) => {
+      const state = get()
+      const id = sessionId ?? state.activeSessionId
+      const session = state.sessions.find((entry) => entry.id === id)
+      if (!session || !session.runId) return
+      if (session.status === 'running' || session.status === 'waiting') {
+        notify('当前运行还未结束，不能重试', 'warning')
+        return
+      }
+      const latestRunId = session.runId
+      const previousPrompt =
+        [...session.messages].reverse().find((item) => item.kind === 'user')?.text ?? '重试上一次运行'
+      void (async () => {
+        try {
+          const created = await retryHarnessRun(latestRunId)
+          const baseMessages: ChatItem[] = [
+            ...session.messages,
+            { kind: 'user', id: uid('msg'), ts: Date.now(), text: previousPrompt },
+          ]
+          const reducer = new RunItemReducer({
+            scope: created.id,
+            active: true,
+            model: session.model || undefined,
+          })
+          updateSession(session.id, (entry) => ({
+            ...entry,
+            messages: baseMessages,
+            status: 'running',
+            runStartedAt: Date.now(),
+            lastEvent: '正在重试',
+            runId: created.id,
+            runChain: [...(entry.runChain ?? (entry.runId ? [entry.runId] : [])), created.id],
+          }))
+          await streamRun(
+            session.id,
+            created.id,
+            baseMessages,
+            { ...session.tokens },
+            session.contextUsed,
+            reducer,
+          )
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          updateSession(session.id, (entry) => ({
+            ...entry,
+            status: 'error',
+            lastEvent: '重试没有启动',
+            messages: [
+              ...entry.messages,
+              {
+                kind: 'notice',
+                id: uid('msg'),
+                ts: Date.now(),
+                text: `重试没有启动：${message}`,
+                tone: 'error',
+              },
+            ],
+          }))
+          get().pushToast('无法重试运行', 'error')
         }
       })()
     },

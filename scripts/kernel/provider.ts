@@ -1,5 +1,5 @@
 import { readModelEvents } from "./model-sse";
-import type { KernelMessage, KernelTool, ModelRetry, ToolCall } from "./runtime";
+import type { KernelMessage, KernelTool, ModelRetry, ModelTextSink, ToolCall } from "./runtime";
 import { PartialModelError } from "./runtime";
 import { createHash, randomUUID } from "node:crypto";
 import { PublicRuntimeError } from "../runtime-contract";
@@ -31,6 +31,12 @@ function reportedUsage(value: any): KernelMessage["usage"] {
   return { inputTokens: counts[0], outputTokens: counts[1], totalTokens: counts[2],
     ...(isTokenCount(cached) && cached <= counts[0] ? { cacheReadTokens: cached } : {}),
     ...(isTokenCount(reasoning) && reasoning <= counts[1] ? { reasoningTokens: reasoning } : {}) };
+}
+/** Providers expose DeepSeek-style `reasoning_content` or a `reasoning` string; never merged into content. */
+function reasoningText(value: any): string {
+  if (typeof value?.reasoning_content === "string" && value.reasoning_content) return value.reasoning_content;
+  if (typeof value?.reasoning === "string" && value.reasoning) return value.reasoning;
+  return "";
 }
 export function requestOutputTokens(configured: number, remaining: number | undefined, minimum = 1) {
   if (remaining === undefined) return configured;
@@ -186,7 +192,7 @@ export function compatibleProvider(config: ProviderConfig) {
     messages: KernelMessage[],
     tools: KernelTool[],
     signal: AbortSignal,
-    onText?: (text: string) => void,
+    onText?: ModelTextSink,
     onRetry?: (retry: ModelRetry) => void,
     outputSchema?: Record<string, unknown>,
     remainingTokens?: number,
@@ -281,6 +287,8 @@ export function compatibleProvider(config: ProviderConfig) {
       throw new PublicRuntimeError("Invalid model refusal");
     if (message.refusal?.length && message.tool_calls?.length)
       throw new PublicRuntimeError("Model refusal cannot include tool calls");
+    const reasoning = reasoningText(message);
+    if (reasoning) onText?.reasoning?.(reasoning);
     return {
       role: "assistant",
       content: (message.content ?? "") + (message.refusal ?? ""),
@@ -299,7 +307,7 @@ function validateToolCallFinish(finish: string, calls: ToolCall[]) {
 
 async function readStream(
   body: ReadableStream<Uint8Array>,
-  onText?: (text: string) => void,
+  onText?: ModelTextSink,
 ): Promise<KernelMessage> {
   const calls = new Map<number, ToolCall>();
   let usage: KernelMessage["usage"];
@@ -315,6 +323,8 @@ async function readStream(
     if (!choice) return;
     if (choice.finish_reason) finish = choice.finish_reason;
     const delta = choice.delta;
+    const reasoning = reasoningText(delta);
+    if (reasoning) onText?.reasoning?.(reasoning);
     if (typeof delta?.content === "string") {
       content += delta.content;
       onText?.(delta.content);

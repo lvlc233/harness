@@ -7,13 +7,13 @@ import {
   GitFork,
   HardDrive,
   MoreHorizontal,
+  PanelLeftClose,
   Pencil,
   Pin,
   PinOff,
   Plus,
   Search,
   Trash2,
-  X,
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { compactNumber, relativeTime } from '../../lib/format'
@@ -64,6 +64,8 @@ export function Sidebar() {
   const [sessionMenu, setSessionMenu] = useState<SessionMenuState | null>(null)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
+  const [forkTarget, setForkTarget] = useState<Session | null>(null)
+  const [forkPrompt, setForkPrompt] = useState('')
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0]
 
@@ -127,6 +129,14 @@ export function Sidebar() {
   const commitRename = () => {
     if (renamingId) renameSession(renamingId, renameValue)
     setRenamingId(null)
+  }
+
+  const commitFork = () => {
+    const prompt = forkPrompt.trim()
+    if (!forkTarget || !prompt) return
+    forkSession(forkTarget.id, prompt)
+    setForkTarget(null)
+    setForkPrompt('')
   }
 
   const selectSession = (session: Session) => {
@@ -205,11 +215,12 @@ export function Sidebar() {
           </div>
           <button
             type="button"
-            className="sidebar-close icon-btn sm"
+            className="sidebar-close icon-btn"
             onClick={() => setSidebarOpen(false)}
-            aria-label="关闭侧栏"
+            aria-label="收起会话栏"
+            title="收起会话栏"
           >
-            <X size={15} />
+            <PanelLeftClose size={16} />
           </button>
         </div>
 
@@ -276,6 +287,8 @@ export function Sidebar() {
                     tabIndex={0}
                     onClick={() => selectSession(session)}
                     onKeyDown={(event) => {
+                      // 只处理行本身获得焦点时的 Enter/Space；行内改名 input 与「会话操作」按钮的按键不能被吞掉。
+                      if (event.target !== event.currentTarget) return
                       if (event.key === 'Enter' || event.key === ' ') {
                         event.preventDefault()
                         selectSession(session)
@@ -302,6 +315,7 @@ export function Sidebar() {
                         autoFocus
                         onChange={(event) => setRenameValue(event.target.value)}
                         onClick={(event) => event.stopPropagation()}
+                        onDoubleClick={(event) => event.stopPropagation()}
                         onKeyDown={(event) => {
                           if (event.key === 'Enter') commitRename()
                           if (event.key === 'Escape') setRenamingId(null)
@@ -367,7 +381,8 @@ export function Sidebar() {
               setSessionMenu(null)
             }}
             onFork={() => {
-              forkSession(sessionMenu.session.id)
+              setForkTarget(sessionMenu.session)
+              setForkPrompt('')
               setSessionMenu(null)
             }}
             onExport={() => {
@@ -377,13 +392,42 @@ export function Sidebar() {
             onDelete={() => {
               const target = sessionMenu.session
               setSessionMenu(null)
-              if (window.confirm(`删除会话「${target.title}」？此操作不会撤销。`)) {
+              if (window.confirm(`删除会话「${target.title}」？会话移到已删除，刷新后不再出现。`)) {
                 deleteSession(target.id)
               }
             }}
           />,
           document.body,
         )}
+
+      <Modal
+        open={forkTarget !== null}
+        onClose={() => setForkTarget(null)}
+        title="创建分支"
+        description="填写新分支要执行的指令。原会话保持不变。"
+      >
+        <div className="form-field">
+          <label htmlFor="fork-prompt">分支指令</label>
+          <input
+            id="fork-prompt"
+            value={forkPrompt}
+            autoFocus
+            onChange={(event) => setForkPrompt(event.target.value)}
+            placeholder="例如：沿这条线索继续排查"
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') commitFork()
+            }}
+          />
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="btn" onClick={() => setForkTarget(null)}>
+            取消
+          </button>
+          <button type="button" className="btn btn-primary" onClick={commitFork} disabled={!forkPrompt.trim()}>
+            创建分支
+          </button>
+        </div>
+      </Modal>
 
       <AddProjectModal open={addProjectOpen} onClose={() => setAddProjectOpen(false)} />
     </>

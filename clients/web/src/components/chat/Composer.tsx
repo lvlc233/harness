@@ -10,7 +10,6 @@ import {
   FileImage,
   FolderOpen,
   ListTree,
-  Loader2,
   Paperclip,
   Shield,
   ShieldAlert,
@@ -82,7 +81,6 @@ export function Composer({
   const [menu, setMenu] = useState<MenuName>(null)
   const [menuIndex, setMenuIndex] = useState(0)
   const [dragging, setDragging] = useState(false)
-  const [now, setNow] = useState(Date.now())
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -102,18 +100,17 @@ export function Composer({
     setMenuIndex(0)
   }, [menu])
 
+  // 量高前先把高度归零，浏览器会因此把 textarea 的内部滚动位置钳到 0。恢复原滚动位置；
+  // 光标在末尾（连续输入、粘贴）时贴到底部，避免光标已经跑到可见区域外。
   useEffect(() => {
     const el = textareaRef.current
     if (!el) return
+    const { scrollTop, selectionStart, value } = el
+    const atCaretEnd = document.activeElement === el && selectionStart === value.length
     el.style.height = '0px'
     el.style.height = `${Math.min(210, Math.max(52, el.scrollHeight))}px`
+    el.scrollTop = atCaretEnd ? el.scrollHeight : scrollTop
   }, [draft])
-
-  useEffect(() => {
-    if (session?.status !== 'running') return
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [session?.status])
 
   if (!session) return null
 
@@ -124,10 +121,6 @@ export function Composer({
     (item) => item.kind === 'question' && item.question.status === 'pending',
   )
   const disabled = (waiting && !pendingQuestion) || (!draft.trim() && attachments.length === 0)
-  const doneSteps = session.plan?.steps.filter((step) => step.status === 'done').length ?? 0
-  const totalSteps = session.plan?.steps.length ?? 0
-  const elapsed = session.runStartedAt ? Math.max(0, Math.floor((now - session.runStartedAt) / 1000)) : 0
-  const elapsedLabel = `${String(Math.floor(elapsed / 60)).padStart(2, '0')}:${String(elapsed % 60).padStart(2, '0')}`
   const contextPercent = Math.round((session.contextUsed / session.contextWindow) * 100)
   const mentionFiles = flattenFiles(files)
     .filter((node) => node.type === 'file')
@@ -329,19 +322,6 @@ export function Composer({
             aria-label="消息输入"
             aria-disabled={waiting && !pendingQuestion}
           />
-
-          {running && (
-            <div className="composer-runner">
-              <Loader2 size={12} className="spin" />
-              <span>Harness 正在执行</span>
-              {totalSteps > 0 && (
-                <span className="mono">
-                  {doneSteps}/{totalSteps}
-                </span>
-              )}
-              <span className="mono">{elapsedLabel}</span>
-            </div>
-          )}
 
           <div className="composer-bar">
             <div className="composer-tools">

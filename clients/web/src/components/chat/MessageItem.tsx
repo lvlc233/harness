@@ -38,18 +38,46 @@ function CitationList({ citations }: { citations: Source[] }) {
 }
 
 function Reasoning({ item }: { item: Extract<ChatItem, { kind: 'reasoning' }> }) {
-  const [open, setOpen] = useState(false)
+  // Reasoning arrives as growing text; a finished block has a duration. While
+  // it streams the body stays open unless the reader collapses it, then the
+  // block closes to its summary line once the thought completes.
+  const live = !item.stopped && item.durationSec == null && item.streaming !== false
+  const [manual, setManual] = useState<boolean | null>(null)
+  const open = manual ?? live
+  const preview = item.text.replace(/\s+/g, ' ').trim()
+  const label = item.stopped
+    ? '思考已停止'
+    : live
+      ? '思考中'
+      : item.durationSec == null
+        ? '思考已结束'
+        : `思考了 ${item.durationSec} 秒`
+
   return (
-    <div className="reasoning" data-open={open}>
-      <button type="button" className="reasoning-head" onClick={() => setOpen((value) => !value)}>
+    <div className="reasoning" data-open={open} data-live={live}>
+      <button
+        type="button"
+        className="reasoning-head"
+        onClick={() => setManual((value) => !(value ?? live))}
+        aria-expanded={open}
+      >
         <Sparkles size={13} />
-        <span>
-          {item.stopped ? '思考已停止' : item.durationSec == null ? '思考中…' : `思考了 ${item.durationSec} 秒`}
+        <span className="reasoning-state">
+          {label}
+          {live && (
+            <span className="reasoning-dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          )}
         </span>
-        <span className="reasoning-preview">
-          {item.text.replace(/\s+/g, ' ').slice(0, 46)}
-          {item.text.length > 46 ? '…' : ''}
-        </span>
+        {!open && preview && (
+          <span className="reasoning-preview">
+            {preview.slice(0, 46)}
+            {preview.length > 46 ? '…' : ''}
+          </span>
+        )}
         <ChevronRight size={12} className={open ? 'tool-chev open' : 'tool-chev'} />
       </button>
       {open && <div className="reasoning-body">{item.text}</div>}

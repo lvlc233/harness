@@ -1,6 +1,18 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+// 代理白名单只放行工作台实际用到的会话与运行接口；uuid 与路由形状固定，避免放行其他路径。
+const uuid = '[a-f\\d-]{36}'
+const canReadPath = new RegExp(
+  `^/api/harness/(?:status|models|projects?|sessions|sessions/${uuid}|` +
+  `runs/${uuid}(?:/(?:resume|events|usage|outputs/[a-f\\d]{64}))?)$`,
+)
+const canWritePath = new RegExp(
+  `^/api/harness/(?:projects|sessions(?:/${uuid}/restore)?|` +
+  `runs(?:/${uuid}/(?:respond|cancel|resume|steer|retry|fork))?)$`,
+)
+const canUpdateSessionPath = new RegExp(`^/api/harness/sessions/${uuid}$`)
+
 export default defineConfig({
   plugins: [react()],
   server: {
@@ -21,14 +33,18 @@ export default defineConfig({
             (site && site !== 'same-origin' && site !== 'none')
           ) return false
           const [path, query] = (req.url ?? '').split('?', 2)
-          const workspaceIds = new URLSearchParams(query).getAll('workspaceId')
+          const params = new URLSearchParams(query)
+          const scoped = (name: string) => {
+            const values = params.getAll(name)
+            return values.length === 1 && !!values[0].trim()
+          }
           const canRead = req.method === 'GET' &&
-            (/^\/api\/harness\/(?:status|models|projects?|runs\/[a-f\d-]{36}(?:\/(?:resume|events|usage|outputs\/[a-f\d]{64}))?)$/.test(path) ||
-              ((path === '/api/harness/runs' || path === '/api/harness/runs/search') &&
-                workspaceIds.length === 1 && !!workspaceIds[0].trim()))
-          const canWrite = req.method === 'POST' &&
-            (path === '/api/harness/projects' ||
-              /^\/api\/harness\/runs(?:\/[a-f\d-]{36}\/(?:respond|cancel|resume|steer))?$/.test(path))
+            (canReadPath.test(path) ||
+              (path === '/api/harness/runs' && (scoped('workspaceId') || scoped('sessionId'))) ||
+              (path === '/api/harness/runs/search' && scoped('workspaceId')))
+          const canWrite =
+            (req.method === 'POST' && canWritePath.test(path)) ||
+            ((req.method === 'PATCH' || req.method === 'DELETE') && canUpdateSessionPath.test(path))
           if (!canRead && !canWrite) return false
           if (origin) req.headers.origin = 'http://127.0.0.1:4173'
         },

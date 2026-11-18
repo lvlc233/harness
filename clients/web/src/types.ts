@@ -161,6 +161,7 @@ export interface ChatReasoningItem {
   ts: number
   text: string
   durationSec?: number
+  streaming?: boolean
   stopped?: boolean
   collapsed?: boolean
 }
@@ -250,6 +251,8 @@ export interface Session {
   runId?: string
   /** Run ids from the session's first run to runId; events live in each run. */
   runChain?: string[]
+  /** Soft-deleted on the service; only present when archived sessions are loaded. */
+  archived?: boolean
 }
 
 export interface ServiceState {

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { AlertTriangle, RotateCcw } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { clockTime } from '../../lib/format'
+import type { ChatItem } from '../../types'
 import { MessageItem } from './MessageItem'
 import { Composer } from './Composer'
 import { EmptyState } from './EmptyState'
-import { HarnessRunModal } from './HarnessRunModal'
 
 function dayLabel(ts: number) {
   const date = new Date(ts)
@@ -24,8 +25,7 @@ export function ChatView() {
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const projects = useUIStore((state) => state.projects)
   const session = sessions.find((entry) => entry.id === activeSessionId)
-  const [liveOpen, setLiveOpen] = useState(false)
-  const closeLive = useCallback(() => setLiveOpen(false), [])
+  const retryRun = useUIStore((state) => state.retryRun)
   const project = projects.find((entry) => entry.id === session?.projectId)
 
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -85,10 +85,6 @@ export function ChatView() {
   if (!session) {
     return (
       <div className="chat-view">
-        <div className="harness-live-entry">
-          <button type="button" className="btn btn-sm" onClick={() => setLiveOpen(true)}>本地 Harness 运行</button>
-        </div>
-        <HarnessRunModal open={liveOpen} onClose={closeLive} />
         <div className="empty-state">
           <h1>没有打开的会话</h1>
           <p className="empty-sub">从左侧新建一个会话开始。</p>
@@ -99,13 +95,15 @@ export function ChatView() {
 
   const firstTs = session.messages[0]?.ts ?? session.createdAt
   const showJump = !atBottom && session.messages.length > 2
+  const lastError = session.status === 'error'
+    ? [...session.messages].reverse().find(
+        (item): item is Extract<ChatItem, { kind: 'notice' }> => item.kind === 'notice' && item.tone === 'error',
+      )?.text
+    : undefined
+  const errorTitle = session.lastEvent || lastError || '运行失败'
 
   return (
     <div className="chat-view">
-      <div className="harness-live-entry">
-        <button type="button" className="btn btn-sm" onClick={() => setLiveOpen(true)}>本地 Harness 运行</button>
-      </div>
-      <HarnessRunModal open={liveOpen} onClose={closeLive} />
       <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
         {session.messages.length === 0 ? (
           <EmptyState project={project} />
@@ -120,15 +118,22 @@ export function ChatView() {
             {session.messages.map((item) => (
               <MessageItem key={item.id} item={item} sessionStatus={session.status} />
             ))}
-            {session.status === 'running' && (
-              <div className="working-line">
-                <span className="working-dots">
-                  <i />
-                  <i />
-                  <i />
+            {session.status === 'error' && (
+              <div className="run-error" role="alert">
+                <span className="run-error-icon">
+                  <AlertTriangle size={13} />
                 </span>
-                <span>Harness 正在工作</span>
-                <span className="muted">· 工具调用会实时出现在上方</span>
+                <div className="run-error-body">
+                  <b className="run-error-title">{errorTitle}</b>
+                  {lastError && lastError !== errorTitle && <p className="run-error-detail">{lastError}</p>}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm run-error-retry"
+                  onClick={() => retryRun(session.id)}
+                >
+                  <RotateCcw size={12} /> 重试
+                </button>
               </div>
             )}
             <div className="chat-tail" />
