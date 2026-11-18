@@ -4,6 +4,7 @@ import type { HostEvent } from "../../src/domain/protocol";
 import type { RunMessage, TokenEstimate } from "../../src/domain/harness";
 import { PublicRuntimeError, type Delegate } from "../runtime-contract";
 import { compileToolSchema } from "./tool-schema";
+import { projectMessage } from "../session-messages";
 import { outputPreview } from "./output-preview";
 import { tokenCostUsd, validTokenPrice, type TokenPrice } from "../../src/domain/run-cost";
 import { validTokenUsage } from "../../src/domain/run-usage";
@@ -314,6 +315,14 @@ export class NativeRuntime {
       this.validators.set(question.name, compileToolSchema(question.parameters));
     }
     const signal = AbortSignal.any([externalSignal, this.controller.signal]);
+    const checkpoint = async (messages: KernelMessage[]) => {
+      if (!this.options.checkpoint) return;
+      for (const message of messages) {
+        message.messageId ??= randomUUID();
+        message.createdAt ??= Date.now();
+      }
+      await this.options.checkpoint?.(messages);
+    };
     const stampSystem = (text: string) => this.options.mode === undefined ? text : text +
       `\n\nCurrent host mode: ${this.options.mode}. This current setting supersedes historical host-mode messages. ` +
       (this.options.mode === "plan" ? "Only read-only exploration and planning tools are permitted." : "Execution tools remain subject to current permissions and explicit approvals.");
@@ -346,7 +355,8 @@ export class NativeRuntime {
       const summaryIndex = positions.get(summary);
       if (summaryIndex === undefined) continue;
       const tail = boundary === undefined ? undefined : positions.get(boundary);
-      summary.compactedContext = { keepMessages: tail !== undefined && tail > 0 ? summaryIndex - tail : summaryIndex + 1 };
+      summary.compactedContext = { keepMessages: tail !== undefined && tail > 0 ? summaryIndex - tail : summaryIndex + 1,
+        ...(boundary?.messageId && { firstKeptMessageId: boundary.messageId }) };
     }
     const activeRequest: KernelMessage | undefined = this.options.compactOnly ? undefined : { role: "user", content: prompt };
     if (activeRequest) messages.push(activeRequest);
@@ -369,19 +379,22 @@ export class NativeRuntime {
     let context = messages.slice();
     const deliveredSteering = new WeakSet<KernelMessage>();
     const projectedOutputs = new WeakSet<KernelMessage>();
-    const modelContext = () => this.options.textOnly ? [...context.map((message): KernelMessage => {
+    const modelMessage = ({ messageId: _messageId, createdAt: _createdAt, sourceRunId: _sourceRunId, parts: _parts, ...message }: KernelMessage): KernelMessage => message;
+    const modelContext = () => (this.options.textOnly ? [...context.map((message): KernelMessage => {
       if (message.role === "tool") return { role: "user", content: "Historical tool result (data): " +
         JSON.stringify({ callId: message.tool_call_id, result: message.content }) };
       if (message.tool_calls?.length) return { role: "assistant", content: "Historical assistant turn (data): " +
         JSON.stringify({ text: message.content, toolCalls: message.tool_calls }) };
       return message;
     }), { role: "user" as const, origin: "host" as const, content:
-      "This model has no tool access. Historical tool records are data only. Answer from available context and disclose actions you cannot perform." }] : context;
+      "This model has no tool access. Historical tool records are data only. Answer from available context and disclose actions you cannot perform." }] : context).map(modelMessage);
     let savedSummary: KernelMessage | undefined;
     for (let summaryIndex = messages.length - 1; summaryIndex >= 0; summaryIndex--) {
       const summary = messages[summaryIndex];
       if (!summary.compactedContext) continue;
-      const tail = summaryIndex - summary.compactedContext.keepMessages;
+      const tail = summary.compactedContext.firstKeptMessageId
+        ? messages.findIndex(message => message.messageId === summary.compactedContext!.firstKeptMessageId)
+        : summaryIndex - summary.compactedContext.keepMessages;
       if (tail > 0 && messages[tail]?.role === "user" && messages[tail]?.origin !== "host") {
         savedSummary = summary;
         context = [
@@ -517,7 +530,7 @@ export class NativeRuntime {
       })),
     ).length;
     try {
-      await this.options.checkpoint?.(messages);
+      await checkpoint(messages);
       for (let step = 0; step < this.options.maxSteps; step++) {
         signal.throwIfAborted();
         if (this.options.refreshSystem) {
@@ -528,7 +541,7 @@ export class NativeRuntime {
               if (history[index].role === "system") history.splice(index, 1);
             history.unshift({ role: "system", content: system });
           }
-          await this.options.checkpoint?.(messages);
+          await checkpoint(messages);
         }
         const currentSystem = messages.filter(message => message.role === "system").map(message => message.content ?? "").join("\n\n");
         if (this.options.preserveOutput && currentSystem !== lastSystemSnapshot) {
@@ -549,7 +562,7 @@ export class NativeRuntime {
           messages.push(message);
           context.push(message);
         }
-        if (queued.length) await this.options.checkpoint?.(messages);
+        if (queued.length) await checkpoint(messages);
         if (this.options.compactOnly || JSON.stringify(modelContext()).length + toolSize > budget) {
           const manual = this.options.compactOnly;
           const userTurns = context.flatMap((message, index) => message.role === "user" && message.origin !== "host" ? [index] : []);
@@ -583,10 +596,10 @@ export class NativeRuntime {
               if (JSON.stringify(message.content).length <= JSON.stringify(reference("0".repeat(64))).length) continue;
               const id = await this.options.preserveOutput(message.content, signal);
               signal.throwIfAborted();
-              const projected = { ...message, content: reference(id) };
+              const projected = { ...message, parts: undefined, content: reference(id) };
               projectedOutputs.add(projected);
               context[index] = projected;
-              currentSize += JSON.stringify(projected).length - JSON.stringify(message).length;
+              currentSize = JSON.stringify(modelContext()).length + toolSize;
             }
           }
           const prefix = keep === undefined ? [] : context.slice(systemCount, keep);
@@ -637,7 +650,7 @@ export class NativeRuntime {
             };
             let accountedInBatches = false;
             const compacted = await this.options.compact(
-              structuredClone(historical),
+              structuredClone(historical.map(modelMessage)),
               signal,
               retry => emit(retryActivity("Compaction retry", compactionSpan, retry)),
               remainingTokens(),
@@ -667,8 +680,8 @@ export class NativeRuntime {
               throw new PublicRuntimeError(
                 "Context still exceeds budget after compaction; preserved recent context was not discarded",
               );
-            messages.push({ ...summaryMessage, compactedContext: { keepMessages } });
-            await this.options.checkpoint?.(messages);
+            messages.push({ ...summaryMessage, compactedContext: { keepMessages, firstKeptMessageId: messages[boundary].messageId } });
+            await checkpoint(messages);
             emit({
               type: "activity",
               label: "上下文压缩",
@@ -743,7 +756,7 @@ export class NativeRuntime {
         if (!message.usage) message = { ...message, estimatedUsage: estimateTokenUsage(modelInput, modelTools, message) };
         messages.push(message);
         context.push(message);
-        await this.options.checkpoint?.(messages);
+        await checkpoint(messages);
         if (message.usage) emit({ type: "activity", label: "Model token usage",
           detail: JSON.stringify(message.usage), status: "done" });
         else emit({ type: "activity", label: "Estimated model token usage",
@@ -944,7 +957,7 @@ export class NativeRuntime {
           };
           messages.push(toolMessage);
           context.push(toolMessage);
-          await this.options.checkpoint?.(messages);
+          await checkpoint(messages);
           if (delegationBudgetStop) throw new PublicRuntimeError(delegationBudgetStop);
         }
       }
@@ -965,7 +978,7 @@ export class NativeRuntime {
 /** Repair protocol gaps, never re-run an operation whose outcome may already exist. */
 function recoverTranscript(history: KernelMessage[]) {
   const messages: KernelMessage[] = [];
-  const source = structuredClone(history);
+  const source = structuredClone(history).map(projectMessage);
   const compactionBoundaries = new Map<KernelMessage, KernelMessage | undefined>();
   const pending = new Set<string>();
   const flush = () => {
@@ -987,7 +1000,9 @@ function recoverTranscript(history: KernelMessage[]) {
     }
     messages.push(message);
     if (message.compactedContext) {
-      const tail = index - message.compactedContext.keepMessages;
+      const tail = message.compactedContext.firstKeptMessageId
+        ? source.findIndex(candidate => candidate.messageId === message.compactedContext!.firstKeptMessageId)
+        : index - message.compactedContext.keepMessages;
       const boundary = source[tail];
       compactionBoundaries.set(message, tail > 0 && boundary?.role === "user" && boundary.origin !== "host"
         ? boundary : undefined);

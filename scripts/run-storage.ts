@@ -2,6 +2,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { HarnessRun } from "../src/domain/harness";
 import { validRunRecord } from "./run-record";
+import { MessageStore } from "./message-store";
 
 export type RunStorageIssue = { file: string; runId: string; sessionId?: string; reason: string };
 export type RunStorageLimits = { maxRecordBytes?: number; maxTotalBytes?: number };
@@ -23,7 +24,14 @@ export async function readStoredRun(directory: string, name: string, maxRecordBy
   const text = await readFile(file, "utf8");
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { /* Report a syntax error without exposing record content. */ }
-  if (validRunRecord(parsed) && parsed.id + ".json" === name) return { run: parsed };
+  const stored = parsed;
+  try { parsed = await new MessageStore(directory).decode(parsed, maxRecordBytes); }
+  catch { parsed = stored && typeof stored === "object" ? { ...stored, events: undefined } : stored; }
+  if (validRunRecord(parsed) && parsed.id + ".json" === name) {
+    if (maxRecordBytes !== undefined && Buffer.byteLength(JSON.stringify(parsed)) > maxRecordBytes)
+      return { issue: { file, runId: parsed.id, sessionId: parsed.sessionId, reason: "运行记录超过 maxRecordBytes，原文件已保留；请调整配额后重启。" } };
+    return { run: parsed };
+  }
   const candidate = parsed && typeof parsed === "object" && !Array.isArray(parsed)
     ? (parsed as { sessionId?: unknown }).sessionId : undefined;
   const sessionId = typeof candidate === "string" && /^[a-f\d-]{36}$/.test(candidate) ? candidate : undefined;
@@ -47,12 +55,35 @@ export class RunStorageQuota {
         this.sizes.set(name, bytes);
         this.total += bytes;
       }
+    let messages: string[];
+    try { messages = await readdir(resolve(this.directory, "messages")); }
+    catch (error: any) { if (error.code !== "ENOENT") throw error; messages = []; }
+    for (const name of messages) {
+      if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+      const key = "messages/" + name;
+      const bytes = (await stat(resolve(this.directory, key))).size;
+      this.sizes.set(key, bytes);
+      this.total += bytes;
+    }
   }
   assert(name: string, text: string) {
     const size = Buffer.byteLength(text);
-    if (this.limits.maxRecordBytes !== undefined && size > this.limits.maxRecordBytes)
-      throw new Error("运行记录超过 runStorageLimits.maxRecordBytes，原有记录已保留。");
+    this.assertRecord(text);
     const total = this.total - (this.sizes.get(name) ?? 0) + size;
+    if (this.limits.maxTotalBytes !== undefined && total > this.limits.maxTotalBytes)
+      throw new Error("运行记录存储超过 runStorageLimits.maxTotalBytes，原有记录已保留。");
+  }
+  assertRecord(text: string) {
+    if (this.limits.maxRecordBytes !== undefined && Buffer.byteLength(text) > this.limits.maxRecordBytes)
+      throw new Error("运行记录超过 runStorageLimits.maxRecordBytes，原有记录已保留。");
+  }
+  assertBatch(records: { name: string; text: string }[], deleted: string[] = []) {
+    let total = this.total;
+    for (const name of deleted) total -= this.sizes.get(name) ?? 0;
+    for (const { name, text } of records) {
+      this.assertRecord(text);
+      total += Buffer.byteLength(text) - (this.sizes.get(name) ?? 0);
+    }
     if (this.limits.maxTotalBytes !== undefined && total > this.limits.maxTotalBytes)
       throw new Error("运行记录存储超过 runStorageLimits.maxTotalBytes，原有记录已保留。");
   }

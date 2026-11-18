@@ -351,6 +351,12 @@ export async function createHarnessServer(
           }));
           return true;
         }
+        const messagesMatch = /^sessions\/([a-f\d-]{36})\/messages(?:\/([^/]+))?$/.exec(route);
+        if (messagesMatch && method === "GET") {
+          reply(res, 200, messagesMatch[2] ? runs.sessionMessage(messagesMatch[1], decodeURIComponent(messagesMatch[2])) :
+            runs.sessionMessages(messagesMatch[1], Number(url.searchParams.get("limit") ?? 50), url.searchParams.get("after") ?? undefined));
+          return true;
+        }
         const sessionMatch = /^sessions\/([a-f\d-]{36})(?:\/(restore))?$/.exec(route);
         if (sessionMatch) {
           const id = sessionMatch[1];
@@ -542,7 +548,7 @@ export async function createHarnessServer(
             const next = await projectMutation(async () => {
             if ((await projects.root(previous.workspaceId)) !== previous.cwd)
               throw new Error("项目目录已改变，请先恢复原目录再分叉。");
-            return runs.fork(id, input.messageIndex, input.prompt, input.title);
+            return runs.fork(id, input.messageId ?? input.messageIndex, input.prompt, input.title);
             });
             reply(res, 201, { id: next.id });
             return true;
@@ -606,19 +612,7 @@ export async function createHarnessServer(
             const next = await projectMutation(async () => {
             if ((await projects.root(previous.workspaceId)) !== previous.cwd)
               throw new Error("项目目录已改变，请先恢复原目录再重试。");
-            return runs.create({
-              workspaceId: previous.workspaceId,
-              boxId: previous.boxId,
-              cwd: previous.cwd,
-              permission: previous.permission,
-              sessionId: previous.sessionId,
-              mode: previous.mode === "plan" ? "plan" : undefined,
-              outputSchema: previous.outputSchema,
-              reasoningEffort: previous.reasoningEffort,
-              model: runs.continuationModel(previous),
-              primaryRoute: runs.continuationRoute(previous),
-              prompt: previous.prompt,
-            });
+            return runs.retry(id);
             });
             reply(res, 201, { id: next.id });
             return true;

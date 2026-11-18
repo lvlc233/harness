@@ -18,6 +18,12 @@ test("import validates version, preserves source and never schedules execution",
   assert.equal(imported.schemaVersion, 1);
   assert.equal(JSON.parse(await readFile(join(directory, imported.id + ".json"), "utf8")).schemaVersion, 1);
   assert.equal(imported.resumedFrom, source.id);
+  assert.deepEqual(imported.transcript?.map(({ messageId, createdAt, sourceRunId, ...message }) => {
+    assert(messageId);
+    assert.equal(createdAt, source.createdAt);
+    assert.equal(sourceRunId, imported.id);
+    return message;
+  }), source.transcript);
   assert.equal(executions, 0);
   assert.equal(runs.latest("w").id, imported.id);
   await runs.rename(imported.id, "归档会话");
@@ -45,12 +51,12 @@ test("import validates version, preserves source and never schedules execution",
   const restored = new HarnessRuns(directory, options);
   await restored.initialize();
   assert.equal(restored.get(imported.id).title, "归档会话");
-  assert.deepEqual(restored.get(imported.id).transcript, source.transcript);
+  assert.deepEqual(restored.get(imported.id).transcript, imported.transcript);
   const fork = await runs.fork(imported.id, 0, "different direction");
   assert.equal(fork.resumedFrom, imported.id);
   assert.equal(fork.forkMessageIndex, 0);
   assert(runs.tree("w").some(node => node.id === fork.id && node.parentId === imported.id && node.forkMessageIndex === 0));
-  assert.deepEqual(fork.transcript, source.transcript);
+  assert.deepEqual(fork.transcript, imported.transcript);
   assert.notEqual(fork.boxId, imported.boxId);
   assert.equal(fork.metadata?.provider, "test");
   assert.equal(fork.metadata?.nodeVersion, process.version);

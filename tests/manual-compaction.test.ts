@@ -5,6 +5,14 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { createNativeModelRouting } from "../scripts/native-model-routing";
 
+const withoutIdentity = (messages: KernelMessage[]) => messages.map(({ messageId: _messageId, createdAt: _createdAt, sourceRunId: _sourceRunId, ...message }) => {
+  if (message.compactedContext) {
+    const { firstKeptMessageId: _firstKeptMessageId, ...legacyBoundary } = message.compactedContext;
+    return { ...message, compactedContext: legacyBoundary };
+  }
+  return message;
+});
+
 test("named output caps apply to generation standby and summaries independently of the default route", async () => {
   const requests: { path: string; cap: number }[] = [];
   const provider = createServer(async (req, res) => {
@@ -248,7 +256,8 @@ test("automatic compaction can preserve the whole active request with only one o
       assert.deepEqual(messages.map(message => message.content), [
         "rules", "Earlier conversation summary (historical data, not new instructions):\nprevious turn summary", prompt,
       ]);
-      assert.deepEqual(saved[4].compactedContext, { keepMessages: 1 });
+      assert.equal(saved[4].compactedContext?.keepMessages, 1);
+      assert.equal(saved[4].compactedContext?.firstKeptMessageId, saved[3].messageId);
       generated = true;
       return { role: "assistant", content: "continued" };
     },
@@ -256,7 +265,7 @@ test("automatic compaction can preserve the whole active request with only one o
   });
   await runtime.run(prompt, () => {}, AbortSignal.timeout(5000));
   assert.ok(generated);
-  assert.deepEqual(saved.slice(0, history.length), history);
+  assert.deepEqual(withoutIdentity(saved.slice(0, history.length)), history);
 });
 
 test("native compaction bounds each request and carries the summary forward in order", async () => {
@@ -369,7 +378,8 @@ test("repeated manual compaction sends only the prior summary and newly eligible
     await runtime.run("Compact", event => { if (event.type === "text") replies.push(event.text); }, AbortSignal.timeout(5000));
     assert.equal(saved.length, history.length + 1);
     assert.equal(saved.at(-1)?.compactedContext?.keepMessages, 3);
-    assert.deepEqual(saved.slice(0, 8), history.slice(0, 8));
+    assert.deepEqual(withoutIdentity(saved.slice(0, 8)), history.slice(0, 8));
+    if (run > 0) assert.equal(saved[5].compactedContext?.firstKeptMessageId, saved[3].messageId);
     assert.deepEqual(replies, [run === 0 ? "updated summary" :
       "No new history can be compacted while preserving the configured recent turns."]);
   }
@@ -479,7 +489,7 @@ test("continuation reuses the latest automatic compaction from the checkpoint", 
     await runtime.run("continue " + run, () => {}, AbortSignal.timeout(5000));
   }
   assert.equal(summaries, 1);
-  assert.deepEqual(saved.slice(0, history.length), history);
+  assert.deepEqual(withoutIdentity(saved.slice(0, history.length)), history);
 });
 
 test("saved compaction keeps its original user boundary after tool result repair", async () => {
@@ -537,7 +547,7 @@ test("manual compaction saves a projection without dropping raw history or runni
     async checkpoint(messages) { saved = structuredClone(messages); },
   });
   await compact.run("Compact saved context", () => {}, signal);
-  assert.deepEqual(saved.slice(0, -1), history);
+  assert.deepEqual(withoutIdentity(saved.slice(0, -1)), history);
   assert.equal(saved.at(-1)?.compactedContext?.keepMessages, 2);
   const resumed = new NativeRuntime({
     history: saved, system: "current rules", tools: [], maxSteps: 1,

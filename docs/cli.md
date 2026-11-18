@@ -76,3 +76,5 @@ run 支持 --workspace、--box、--permission ask|workspace|full。连接服务�
 文本格式将模型和工具活动及运行终态输出到 stderr，答案正文仍输出到 stdout。
 
 `harness steer <run-id> --prompt <指令>` 返回指令 ID。用 `harness steering <run-id>` 查看队列状态，或用 `harness withdraw-steer <run-id> --instruction <指令 ID>` 撤回仍在排队的指令。已经进入模型上下文的指令无法撤回。运行停止后，未交付项可在续接前撤回。
+
+分叉也接受 fork <id> --message-id <消息ID> --prompt "新指令"，定位稳定消息 ID。--message 与 --message-id 互斥。

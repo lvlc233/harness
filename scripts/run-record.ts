@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { validRequest } from "../src/domain/protocol-validation";
-import { isReasoningEffort, type HarnessRun } from "../src/domain/harness";
+import { isReasoningEffort, type HarnessRun, type RunMessage } from "../src/domain/harness";
+import { projectMessage } from "./session-messages";
 import { validTokenEstimate, validTokenUsage } from "../src/domain/run-usage";
 
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -24,16 +25,33 @@ function validChannels(value: unknown) {
 function message(value: unknown) {
   return (
     object(value) &&
+    (value.messageId === undefined || id(value.messageId)) &&
+    (value.createdAt === undefined || number(value.createdAt)) &&
+    (value.sourceRunId === undefined || id(value.sourceRunId)) &&
+    (value.parts === undefined || (Array.isArray(value.parts) && value.parts.length > 0 && value.parts.length <= 256 &&
+      value.parts.every(part => object(part) && (
+        (part.type === "text" && text(part.text)) ||
+        (part.type === "attachment" && /^[a-f0-9]{64}$/.test(String(part.outputId)) && id(part.name) && id(part.mediaType)) ||
+        (part.type === "tool-call" && value.role === "assistant" && id(part.callId) && id(part.name) && text(part.arguments)) ||
+        (part.type === "tool-result" && value.role === "tool" && id(part.callId) && text(part.text))
+      )) && (value.role !== "tool" || value.parts.filter(part => part.type === "tool-result").length === 1))) &&
     member(value.role, ["system", "user", "assistant", "tool"]) &&
     (value.content === null || text(value.content)) &&
+    (value.parts === undefined || (() => {
+      const projected = projectMessage(value as RunMessage);
+      return (value.content === null || value.content === projected.content) &&
+        (value.tool_calls === undefined || JSON.stringify(value.tool_calls) === JSON.stringify(projected.tool_calls)) &&
+        (value.tool_call_id === undefined || value.tool_call_id === projected.tool_call_id);
+    })()) &&
     (value.origin === undefined || value.origin === "host") &&
     (value.compactedContext === undefined || (value.role === "user" && value.origin === "host" &&
       text(value.content) && value.content.trim().length > 0 && value.content.length <= 128000 &&
       object(value.compactedContext) && Number.isSafeInteger(value.compactedContext.keepMessages) &&
+      (value.compactedContext.firstKeptMessageId === undefined || id(value.compactedContext.firstKeptMessageId)) &&
       (value.compactedContext.keepMessages as number) > 0)) &&
     (value.usage === undefined || validTokenUsage(value.usage)) &&
     (value.estimatedUsage === undefined || (value.role === "assistant" && value.usage === undefined && validTokenEstimate(value.estimatedUsage))) &&
-    (value.role !== "tool" || id(value.tool_call_id)) &&
+    (value.role !== "tool" || id(value.tool_call_id) || (Array.isArray(value.parts) && value.parts.some(part => object(part) && part.type === "tool-result"))) &&
     (value.instructionId === undefined ||
       (value.role === "user" && id(value.instructionId))) &&
     (value.tool_calls === undefined ||

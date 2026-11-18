@@ -66,7 +66,7 @@ const commandOptions: Record<string, string[]> = {
   cancel: ["url", "format"],
   retry: ["url", "format"],
   resume: ["url", "format", "prompt", "workspace", "mode", "model", "preview"],
-  fork: ["url", "format", "prompt", "message"],
+  fork: ["url", "format", "prompt", "message", "message-id"],
   steer: ["url", "format", "prompt"],
   steering: ["url", "format"],
   "withdraw-steer": ["url", "format", "instruction"],
@@ -116,7 +116,7 @@ const usageLines = `
   search <text> [--workspace id]
   resume [run-id] [--workspace id] --prompt <new-instruction> [--model id-or-alias]
   resume <run-id> --preview
-  fork <run-id> --message <zero-based-index> --prompt <new-instruction>
+  fork <run-id> (--message-id <message-id> | --message <zero-based-index>) --prompt <new-instruction>
   steer <run-id> --prompt <new-instruction>
   steering <run-id>
   withdraw-steer <run-id> --instruction <instruction-id>
@@ -169,6 +169,7 @@ type Args = {
   decision?: string;
   answers?: string;
   message?: string;
+  "message-id"?: string;
   "output-id"?: string;
   offset?: string;
   limit?: string;
@@ -235,6 +236,7 @@ export function parseHarnessArgs(argv: string[], serviceOrigin?: string): Args {
     "answers",
     "prompt",
     "message",
+    "message-id",
     "output-id",
     "offset",
     "limit",
@@ -405,8 +407,11 @@ export function parseHarnessArgs(argv: string[], serviceOrigin?: string): Args {
     !/^[a-f\d-]{36}$/.test(result.id ?? "")
   )
     throw new Error("Missing or invalid run id");
-  if (result.command === "fork" && (!/^\d+$/.test(result.message ?? "") || !Number.isSafeInteger(Number(result.message))))
-    throw new Error("Fork requires --message with a nonnegative transcript index");
+  if (result.command === "fork") {
+    if (result["message-id"] !== undefined ? !result["message-id"]?.trim() || result.message !== undefined :
+      !/^\d+$/.test(result.message ?? "") || !Number.isSafeInteger(Number(result.message)))
+      throw new Error("Fork requires --message-id or --message with a nonnegative transcript index");
+  }
   if (result.command === "title" && (!result.title?.trim() || result.title.length > 200))
     throw new Error("Title requires 1–200 characters");
   if (result.command === "output" && (!/^[a-f\d]{64}$/.test(result["output-id"] ?? "") ||
@@ -733,7 +738,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
       const value = await api(
         `runs/${id}/${args.command}`,
         "POST",
-        args.command === "fork" ? { prompt: args.prompt, messageIndex: Number(args.message) } : args.command === "resume" ? { prompt: args.prompt, mode: args.mode, model: args.model } : undefined,
+        args.command === "fork" ? { prompt: args.prompt, ...(args["message-id"] ? { messageId: args["message-id"] } : { messageIndex: Number(args.message) }) } : args.command === "resume" ? { prompt: args.prompt, mode: args.mode, model: args.model } : undefined,
       );
       id = ownedId = value.id;
       process.stderr.write(`Run: ${id}\n`);

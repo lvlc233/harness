@@ -1,4 +1,5 @@
 import { readModelEvents } from "./model-sse";
+import { projectMessage } from "../session-messages";
 import type { KernelMessage, KernelTool, ModelRetry, ModelTextSink, ToolCall } from "./runtime";
 import { PartialModelError } from "./runtime";
 import { createHash, randomUUID } from "node:crypto";
@@ -207,7 +208,7 @@ export function compatibleProvider(config: ProviderConfig) {
       },
       body: JSON.stringify({
         model: config.model,
-        messages: messages.map(
+        messages: messages.map(projectMessage).map(
           ({ role, content, tool_calls, tool_call_id }) => ({
             role,
             content,

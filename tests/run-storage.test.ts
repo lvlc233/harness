@@ -1,10 +1,44 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { readStoredRun, RunStorageQuota, validateRunStorageLimits } from "../scripts/run-storage";
+import { MessageStore } from "../scripts/message-store";
+import type { HarnessRun } from "../src/domain/harness";
+
+test("message versions share inherited history and purge retains only referenced objects", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "harness-message-storage-"));
+  try {
+    const quota = new RunStorageQuota(directory);
+    await quota.initialize();
+    const store = new MessageStore(directory, quota);
+    const first: HarnessRun = { id: randomUUID(), workspaceId: "w", boxId: "b", cwd: directory,
+      model: "test", permission: "ask", prompt: "hello", status: "completed", createdAt: 1, updatedAt: 1,
+      events: [], transcript: [{ role: "user", content: "hello" }] };
+    const next: HarnessRun = { ...first, id: randomUUID(), transcript: [...first.transcript!, { role: "assistant", content: "world" }] };
+    const firstStored = await store.encode(first), nextStored = await store.encode(next);
+    assert.equal(firstStored.transcriptRefs![0], nextStored.transcriptRefs![0]);
+    await writeFile(join(directory, first.id + ".json"), JSON.stringify(firstStored));
+    await writeFile(join(directory, next.id + ".json"), JSON.stringify(nextStored));
+    store.published(first.id);
+    store.published(next.id);
+    assert.equal((await readdir(join(directory, "messages"))).length, 2);
+    assert.deepEqual(await readStoredRun(directory, next.id + ".json"), { run: next });
+    await rm(join(directory, first.id + ".json"));
+    await store.collectUnreferenced();
+    assert.equal((await readdir(join(directory, "messages"))).length, 2);
+    const changed = { ...next, transcript: [{ role: "user" as const, content: "changed" }] };
+    await writeFile(join(directory, next.id + ".json"), JSON.stringify(await store.encode(changed)));
+    store.published(next.id);
+    await store.collectUnreferenced();
+    assert.equal((await readdir(join(directory, "messages"))).length, 1);
+    assert.deepEqual(await readStoredRun(directory, next.id + ".json"), { run: changed });
+    await writeFile(join(directory, "messages", (await readdir(join(directory, "messages")))[0]), "{}");
+    assert("issue" in await readStoredRun(directory, next.id + ".json"));
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
 
 test("damaged run records retain their bytes and report the session that must be repaired", async () => {
   const directory = await mkdtemp(join(tmpdir(), "harness-storage-damage-"));
@@ -37,6 +71,10 @@ test("record quota accounts for replacement and deletion without deleting existi
     const quota = new RunStorageQuota(directory, { maxRecordBytes: 6, maxTotalBytes: 8 });
     await quota.initialize();
     quota.assert(name, "123456");
+    assert.throws(() => quota.assertBatch([
+      { name, text: "123456" }, { name: randomUUID() + ".json", text: "123" },
+    ]), /maxTotalBytes/);
+    quota.assertBatch([{ name: randomUUID() + ".json", text: "123456" }], [name]);
     assert.throws(() => quota.assert(name, "1234567"), /maxRecordBytes/);
     assert.throws(() => quota.assert(randomUUID() + ".json", "1234"), /maxTotalBytes/);
     quota.published(name, "12");

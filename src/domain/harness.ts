@@ -28,7 +28,11 @@ export type RunStatus =
 export type RunEvent = { seq: number; time: number; event: HostEvent };
 export type TokenEstimate = { method: "utf8-bytes-v1"; inputTokens: number; outputTokens: number; totalTokens: number };
 export type RunMessage = {
-  compactedContext?: { keepMessages: number };
+  messageId?: string;
+  createdAt?: number;
+  sourceRunId?: string;
+  parts?: MessagePart[];
+  compactedContext?: { keepMessages: number; firstKeptMessageId?: string };
   origin?: "host";
   usage?: { inputTokens: number; outputTokens: number; totalTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number; reasoningTokens?: number };
   estimatedUsage?: TokenEstimate;
@@ -42,7 +46,15 @@ export type RunMessage = {
   tool_call_id?: string;
   instructionId?: string;
 };
+export type MessagePart =
+  | { type: "text"; text: string }
+  | { type: "tool-call"; callId: string; name: string; arguments: string }
+  | { type: "tool-result"; callId: string; text: string }
+  | { type: "attachment"; outputId: string; name: string; mediaType: string };
 export type HarnessSession = {
+  headRunId?: string;
+  parentSessionId?: string;
+  forkMessageId?: string;
   id: string;
   workspaceId: string;
   title: string;

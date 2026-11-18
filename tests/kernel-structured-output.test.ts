@@ -10,6 +10,8 @@ import { NativeRuntime, type KernelMessage } from "../scripts/kernel/runtime";
 import { responsesProvider } from "../scripts/kernel/provider-responses";
 import { createNativeServer } from "../scripts/serve-native";
 
+const withoutIdentity = (messages: KernelMessage[]) => messages.map(({ messageId: _messageId, createdAt: _createdAt, sourceRunId: _sourceRunId, ...message }) => message);
+
 test("structured output validates final answers against the configured schema", async () => {
   const schema = { type: "object", properties: { answer: { type: "integer" } }, required: ["answer"], additionalProperties: false };
   for (const content of ["not json", '{"answer":"wrong"}', '{"answer":1,"extra":true}']) {
@@ -41,7 +43,7 @@ test("text-only inference receives historical tool results as text and leaves th
     async checkpoint(messages) { saved = structuredClone(messages); },
   });
   await runtime.run("What did you read?", () => {}, new AbortController().signal);
-  assert.deepEqual(saved.slice(0, history.length), history);
+  assert.deepEqual(withoutIdentity(saved.slice(0, history.length)), history);
 });
 
 test("CLI applies a per-run output schema and rejects invalid schemas before inference", async () => {

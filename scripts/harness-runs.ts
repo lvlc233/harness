@@ -1,3 +1,4 @@
+import { identifyMessages } from "./session-messages";
 import { mkdir, open, readFile, readdir, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -18,6 +19,7 @@ import type { HostEvent, RequestCard } from "../src/domain/protocol";
 import { PublicRuntimeError } from "./runtime-contract";
 import { validRunRecord } from "./run-record";
 import { atomicFileWrite } from "./atomic-file";
+import { MessageStore } from "./message-store";
 import { runMetadata } from "./run-metadata";
 import { auditTranscript } from "../src/domain/run-audit";
 import { runStats } from "../src/domain/run-stats";
@@ -74,7 +76,7 @@ type RunCreateInput = Pick<
   "workspaceId" | "boxId" | "prompt" | "cwd" | "permission"
 > &
   Pick<HarnessRun, "transcript" | "resumedFrom" | "forkMessageIndex" | "mode" | "compactOnly" | "goal" | "delegatedFrom" | "delegationRole" | "delegationBudget" | "outputSchema" | "reasoningEffort"> &
-  { model?: string; primaryRoute?: string; sessionId?: string; newSession?: { title?: string } };
+  { model?: string; primaryRoute?: string; sessionId?: string; newSession?: { title?: string; parentSessionId?: string; forkMessageId?: string } };
 
 type Runtime = AgentRuntime;
 export class HarnessRuns {
@@ -97,6 +99,7 @@ export class HarnessRuns {
   private storageIssues: RunStorageIssue[] = [];
   private loadedSessionIds = new Set<string>();
   private quota: RunStorageQuota;
+  private messages: MessageStore;
   private cancelling = new Set<string>();
   private cancellations = new Map<string, Promise<void>>();
   constructor(
@@ -110,6 +113,7 @@ export class HarnessRuns {
   ) {
     this.sessionsFile = resolve(storageDirectory, "sessions.json");
     this.quota = new RunStorageQuota(directory, options.runStorageLimits);
+    this.messages = new MessageStore(directory, this.quota);
     for (const value of [
       options.maxConcurrentRuns ?? 3,
       options.maxQueuedRuns ?? 100,
@@ -120,8 +124,8 @@ export class HarnessRuns {
   }
   async initialize() {
     await mkdir(this.directory, { recursive: true });
-    await this.recoverSessionTransaction();
     await this.quota.initialize();
+    await this.recoverSessionTransaction();
     const loaded: HarnessRun[] = [];
     const changed = new Set<HarnessRun>();
     for (const name of await readdir(this.directory)) {
@@ -169,6 +173,23 @@ export class HarnessRuns {
     await this.loadSessions();
     for (const run of loaded) if (!run.sessionId) changed.add(run);
     this.migrateSessions(loaded);
+    const identified = new Set<string>();
+    const identify = (run: HarnessRun) => {
+      if (identified.has(run.id)) return;
+      identified.add(run.id);
+      const parent = run.resumedFrom ? this.runs.get(run.resumedFrom) : undefined;
+      if (parent) identify(parent);
+      if (run.transcript && identifyMessages(run.transcript, run.id, run.createdAt, parent?.transcript ?? [])) changed.add(run);
+    };
+    for (const run of loaded) identify(run);
+    for (const session of this.sessions.values()) {
+      if (!session.headRunId && this.sessionRuns(session.id).length) {
+        const chain = this.sessionRuns(session.id);
+        const parents = new Set(chain.map(run => run.resumedFrom).filter(Boolean));
+        session.headRunId = (chain.filter(run => !parents.has(run.id)).at(-1) ?? chain.at(-1))!.id;
+        this.sessionsDirty = true;
+      }
+    }
     this.loadedSessionIds = new Set(this.sessions.keys());
     for (const run of changed) await this.persist(run);
     if (this.sessionsDirty) await this.persistSessions();
@@ -185,9 +206,10 @@ export class HarnessRuns {
         !Array.isArray(value.sessions) || !value.sessions.every(validSessionRecord))
       throw new Error("Invalid session transaction record");
     for (const run of value.runs) {
-      const snapshot = JSON.stringify(run), name = run.id + ".json";
+      const snapshot = JSON.stringify(await this.messages.encode(run, false)), name = run.id + ".json";
       await atomicFileWrite(resolve(this.directory, name), snapshot);
       this.quota.published(name, snapshot);
+      this.messages.published(run.id);
     }
     for (const id of value.deleted) {
       await rm(resolve(this.directory, id + ".json"), { force: true });
@@ -195,6 +217,7 @@ export class HarnessRuns {
     }
     await atomicFileWrite(this.sessionsFile, JSON.stringify({ schemaVersion: 1, sessions: value.sessions }));
     await rm(journal, { force: true });
+    if (value.deleted.length) await this.messages.collectUnreferenced();
     if (process.platform !== "win32") {
       const folder = await open(dirname(journal), "r");
       try { await folder.sync(); } finally { await folder.close(); }
@@ -202,20 +225,26 @@ export class HarnessRuns {
   }
   /** Metadata-only redo. Recovery never invokes a model or replays a tool. */
   private async commitSessionTransaction(runs: HarnessRun[], deleted: string[]) {
-    await this.saving;
-    await this.sessionSaving;
-    for (const run of runs) this.quota.assert(run.id + ".json", JSON.stringify(run));
-    try {
+    const task = this.saving.then(async () => {
+      await this.sessionSaving;
+      const records = [];
+      for (const run of runs) {
+        this.quota.assertRecord(JSON.stringify(run));
+        records.push({ name: run.id + ".json", text: JSON.stringify(await this.messages.encode(run)) });
+      }
+      this.quota.assertBatch(records, deleted.map(id => id + ".json"));
       await atomicFileWrite(this.sessionsFile + ".transaction", JSON.stringify({
         schemaVersion: 1, runs, deleted, sessions: [...this.sessions.values()],
       }));
       await this.recoverSessionTransaction();
       for (const run of runs) this.durableSequences.set(run.id, run.events.length);
-    } catch (error) {
+    }).catch(error => {
       this.storageFailed = true;
       for (const live of this.live.values()) live.controller.abort(new Error("Session transaction failed"));
       throw error;
-    }
+    });
+    this.saving = task.catch(() => {});
+    await task;
   }
   private async loadSessions() {
     try {
@@ -482,7 +511,7 @@ export class HarnessRuns {
     return {
       ...structuredClone(session),
       runCount: chain.length,
-      latestRunId: chain.at(-1)?.id ?? null,
+      latestRunId: session.headRunId ?? null,
       active: chain.some(run => activeRun(run.status)),
     };
   }
@@ -579,6 +608,8 @@ export class HarnessRuns {
       pinned: false,
     };
     run.sessionId = session.id;
+    session.headRunId = run.id;
+    if (run.transcript) identifyMessages(run.transcript, run.id, run.createdAt);
     this.sessions.set(session.id, session);
     try { await this.commitSessionTransaction([run], []); }
     catch (error) { this.sessions.delete(session.id); throw error; }
@@ -614,7 +645,8 @@ export class HarnessRuns {
     if (input.sessionId && !input.resumedFrom && !input.delegatedFrom && !input.newSession) {
       const session = this.sessions.get(input.sessionId);
       if (!session || session.workspaceId !== input.workspaceId) throw new Error("会话不存在或属于其他工作区。");
-      const previous = this.sessionRuns(input.sessionId).at(-1);
+      const previous = session.headRunId ? this.runs.get(session.headRunId) : undefined;
+      if (session.headRunId && (!previous || previous.sessionId !== session.id)) throw new Error("Session head run is missing or belongs to another session; repair storage before appending");
       if (previous) {
         this.assertSessionWritable(previous);
         const blocked = activeRun(previous.status) ? "请先结束原运行。" : this.continuationBlocker(previous);
@@ -710,6 +742,8 @@ export class HarnessRuns {
         id: sessionId,
         workspaceId: input.workspaceId,
         title: newSessionTitle ?? sessionTitleFromPrompt(input.prompt),
+        parentSessionId: newSession?.parentSessionId,
+        forkMessageId: newSession?.forkMessageId,
         createdAt: now,
         updatedAt: now,
         archived: false,
@@ -741,6 +775,7 @@ export class HarnessRuns {
       this.sessions.set(session.id, session);
       this.runs.set(run.id, run);
       session.updatedAt = now;
+      session.headRunId = run.id;
       await this.commitSessionTransaction([run], []);
       committed = true;
       if (signal?.aborted) {
@@ -926,7 +961,46 @@ export class HarnessRuns {
       mode: mode ?? (previous.mode === "plan" ? "plan" : undefined),
       transcript: this.continuationTranscript(previous, model),
       resumedFrom: previous.id,
+      ...(previous.sessionId && this.sessions.get(previous.sessionId)?.headRunId !== previous.id
+        ? { boxId: randomUUID(), newSession: { title: ("续接：" + this.sessions.get(previous.sessionId)!.title).slice(0, 200), parentSessionId: previous.sessionId } } : {}),
+
     });
+  }
+  async retry(id: string) {
+    const previous = this.get(id);
+    this.assertSessionWritable(previous);
+    if (activeRun(previous.status)) throw new Error("请先结束原运行。");
+    const blocked = this.continuationBlocker(previous);
+    if (blocked) throw new Error(blocked);
+    const parent = previous.resumedFrom ? this.runs.get(previous.resumedFrom) : undefined;
+    const inputIndex = previous.transcript?.findIndex(message => message.role === "user" && message.origin !== "host" &&
+      message.sourceRunId === previous.id && message.content === previous.prompt) ?? -1;
+    if (inputIndex < 0 && previous.resumedFrom && !parent) throw new Error("Retry input history is unavailable");
+    const transcript = inputIndex >= 0 ? structuredClone(previous.transcript!.slice(0, inputIndex)) :
+      parent?.transcript ? structuredClone(parent.transcript) : [];
+    if (inputIndex < 0 && previous.forkMessageIndex !== undefined) transcript.splice(previous.forkMessageIndex + 1);
+    return this.create({ workspaceId: previous.workspaceId, boxId: randomUUID(), cwd: previous.cwd,
+      permission: previous.permission, prompt: previous.prompt, model: this.continuationModel(previous),
+      primaryRoute: this.continuationRoute(previous), mode: previous.mode, outputSchema: previous.outputSchema,
+      reasoningEffort: previous.reasoningEffort, transcript, resumedFrom: previous.resumedFrom,
+      newSession: { title: ("重试：" + previous.prompt).slice(0, SESSION_TITLE_LIMIT), parentSessionId: previous.sessionId } });
+  }
+  sessionMessages(id: string, limit = 50, after?: string) {
+    const session = this.sessions.get(id);
+    if (!session) throw new Error("会话不存在。");
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error("Message limit must be 1–200");
+    const messages = session.headRunId ? this.runs.get(session.headRunId)?.transcript ?? [] : [];
+    const index = after === undefined ? -1 : messages.findIndex(message => message.messageId === after);
+    if (after !== undefined && index < 0) throw new Error("Message cursor is not on the current session path");
+    const data = structuredClone(messages.slice(index + 1, index + 1 + limit));
+    return { data, next: index + 1 + data.length < messages.length ? data.at(-1)?.messageId ?? null : null, headRunId: session.headRunId ?? null };
+  }
+  sessionMessage(id: string, messageId: string) {
+    const session = this.sessions.get(id);
+    if (!session) throw new Error("会话不存在。");
+    const message = session.headRunId ? this.runs.get(session.headRunId)?.transcript?.find(message => message.messageId === messageId) : undefined;
+    if (!message) throw new Error("Message not found on current session path");
+    return structuredClone(message);
   }
   async compact(id: string) {
     if (!this.options.supportsCompaction) throw new Error("Runtime does not support compaction");
@@ -944,7 +1018,8 @@ export class HarnessRuns {
       model: this.continuationModel(previous),
     });
   }
-  async fork(id: string, messageIndex: number, prompt: string, title?: string) {
+  async fork(id: string, position: number | string, prompt: string, title?: string) {
+    const messageIndex = typeof position === "string" ? this.get(id).transcript?.findIndex(message => message.messageId === position) ?? -1 : position;
     const previous = this.get(id);
     this.assertSessionWritable(previous);
     if (!Number.isSafeInteger(messageIndex) || messageIndex < 0 ||
@@ -959,7 +1034,7 @@ export class HarnessRuns {
     return this.create({ workspaceId: previous.workspaceId, boxId: randomUUID(), cwd: previous.cwd,
       permission: previous.permission, mode: previous.mode === "plan" ? "plan" : undefined, prompt, transcript: previous.transcript.slice(0, messageIndex + 1), resumedFrom: previous.id, forkMessageIndex: messageIndex,
       outputSchema: previous.outputSchema, reasoningEffort: previous.reasoningEffort, model: this.continuationModel(previous),
-      newSession: { title: forkTitle } });
+      newSession: { title: forkTitle, parentSessionId: previous.sessionId, forkMessageId: previous.transcript[messageIndex].messageId } });
   }
   async steer(id: string, text: string) {
     return withFileLock("steering:" + id, () => this.enqueueSteering(id, text));
@@ -1041,11 +1116,14 @@ export class HarnessRuns {
     const task = this.saving.then(async () => {
       this.pendingSaves.delete(run.id);
       if (this.storageFailed) throw new Error("运行记录保存失败，执行已停止。");
-      const snapshot = JSON.stringify(run);
       const sequence = run.events.length;
+      const record = structuredClone(run);
+      this.quota.assertRecord(JSON.stringify(record));
+      const snapshot = JSON.stringify(await this.messages.encode(record));
       this.quota.assert(run.id + ".json", snapshot);
       await atomicFileWrite(resolve(this.directory, run.id + ".json"), snapshot);
       this.quota.published(run.id + ".json", snapshot);
+      this.messages.published(run.id);
       this.durableSequences.set(run.id, sequence);
     }).catch(error => {
       this.storageFailed = true;
@@ -1102,6 +1180,7 @@ export class HarnessRuns {
             env: this.options.env,
           },
           async (messages) => {
+            identifyMessages(messages, run.id, run.createdAt, run.transcript ?? []);
             run.transcript = structuredClone(messages);
             const delivered = new Set(
               messages.map((message) => message.instructionId).filter(Boolean),

@@ -4,6 +4,7 @@ import { modelEndpoint, openCodeSessionHeader, requestOutputTokens, sendModelReq
 import { readModelEvents } from "./model-sse";
 import { PublicRuntimeError } from "../runtime-contract";
 import { isTokenCount } from "../../src/domain/run-usage";
+import { projectMessage } from "../session-messages";
 import { validateToolCallIdentities } from "./provider-tool-calls";
 
 type Block =
@@ -27,7 +28,7 @@ function encodeHistory(history: KernelMessage[]) {
     if (previous?.role === role) previous.content.push(...content);
     else messages.push({ role, content });
   };
-  for (const message of history) {
+  for (const message of history.map(projectMessage)) {
     if (message.role === "system") {
       if (message.content) system.push(message.content);
       continue;

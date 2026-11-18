@@ -201,3 +201,46 @@ test("failed event persistence ends replay without exposing a sequence gap", asy
     assert(runs.get(run.id).events.length > 2);
   } finally { await runs.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+
+test("session heads persist and retry and historical resume keep explicit history sources", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "harness-session-head-"));
+  const options = { cwd: directory, env: {}, provider: "test", model: "test" };
+  const factory: RuntimeFactory = (options, checkpoint) => ({
+    async run(prompt) { await checkpoint?.([...(options.history ?? []), { role: "user", content: prompt }, { role: "assistant", content: "answer " + prompt }]); },
+    async stop() {}, async respond() {},
+  });
+  let runs = new HarnessRuns(directory, options, factory);
+  const wait = async (id: string) => { while (["queued", "running", "waiting"].includes(runs.get(id).status)) await new Promise(done => setTimeout(done, 5)); };
+  try {
+    await runs.initialize();
+    const input = { cwd: directory, workspaceId: "w", boxId: "b", permission: "ask" as const, prompt: "first" };
+    const first = await runs.create(input); await wait(first.id);
+    const second = await runs.create({ ...input, sessionId: first.sessionId, prompt: "second" }); await wait(second.id);
+    const retry = await runs.retry(first.id); await wait(retry.id);
+    assert.notEqual(retry.sessionId, first.sessionId);
+    assert.deepEqual(runs.get(retry.id).transcript?.map(message => message.content), ["first", "answer first"]);
+    const historical = await runs.resume(first.id, "other direction"); await wait(historical.id);
+    assert.notEqual(historical.sessionId, first.sessionId);
+    assert.equal(runs.getSession(first.sessionId!).headRunId, second.id);
+    const page = runs.sessionMessages(first.sessionId!, 1);
+    assert.equal(page.data[0].content, "first");
+    assert(page.next);
+    assert.equal(runs.sessionMessages(first.sessionId!, 1, page.next!).data[0].content, "answer first");
+    const selected = runs.sessionMessage(first.sessionId!, page.data[0].messageId!);
+    const fork = await runs.fork(second.id, selected.messageId!, "fork"); await wait(fork.id);
+    assert.equal(runs.getSession(fork.sessionId!).forkMessageId, selected.messageId);
+    await runs.close();
+    runs = new HarnessRuns(directory, options, factory); await runs.initialize();
+    assert.equal(runs.getSession(first.sessionId!).headRunId, second.id);
+    assert.equal(runs.sessionMessages(first.sessionId!, 1).data[0].messageId, selected.messageId);
+  } finally { await runs.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+
+test("fork CLI accepts stable message IDs and rejects ambiguous positions", async () => {
+  const { parseHarnessArgs } = await import("../scripts/harness-cli");
+  const id = "11111111-1111-4111-8111-111111111111";
+  assert.equal(parseHarnessArgs(["fork", id, "--message-id", "stable-message", "--prompt", "continue"])["message-id"], "stable-message");
+  assert.throws(() => parseHarnessArgs(["fork", id, "--message-id", "stable-message", "--message", "0", "--prompt", "continue"]), /Fork requires/);
+});

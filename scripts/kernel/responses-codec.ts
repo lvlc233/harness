@@ -3,11 +3,12 @@ import { PartialModelError } from "./runtime";
 import { PublicRuntimeError } from "../runtime-contract";
 import { readModelEvents } from "./model-sse";
 import { isTokenCount } from "../../src/domain/run-usage";
+import { projectMessage } from "../session-messages";
 import { validateToolCallIdentities } from "./provider-tool-calls";
 
 export function responsesInput(messages: KernelMessage[], tools: KernelTool[]) {
   const input: object[] = [];
-  for (const message of messages) {
+  for (const message of messages.map(projectMessage)) {
     if (message.role === "tool") {
       if (!message.tool_call_id) throw new Error("Missing tool result ID");
       input.push({ type: "function_call_output", call_id: message.tool_call_id, output: message.content ?? "" });
