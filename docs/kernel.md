@@ -12,7 +12,7 @@ HTTP 传输保留本机 Host/Origin 检查和生产静态资源服务；运行�
 
 HARNESS_MODE=plan（或 YAML/profile 的 mode: plan）启用内核计划模式，仅允许内置只读项目/资料/技能/输出工具、问题回答和计划更新；写入、编辑、终端、网页与未知工具直接 permission_denied，不能通过审批放开。此模式不启动 MCP 子进程。execute 为默认模式；切换需重启服务，计划本身保存到 transcript，不代表已完成实施。
 
-web_fetch 为审批工具，接受无内嵌凭据的 HTTP(S) URL，读取原始文本/JSON/XML。请求限 30 秒，响应采集限 1 MiB，超限明确 truncated；不跟随重定向、不执行 JavaScript、不模拟浏览器登录。HTTP 状态随结果返回。网页正文为不可信数据，长结果沿用输出保留协议。使用宿主网络访问（含本机地址），不是网络沙箱；可通过 toolPolicy 禁用或要求默认审批。
+web_fetch 为审批工具，接受无内嵌凭据的 HTTP(S) URL，读取原始文本/JSON/XML。请求限 30 秒，响应采集限 1 MiB，超限明确 truncated；不跟随重定向、不执行 JavaScript、不模拟浏览器登录。HTTP 状态随结果返回。网页正文为不可信数据，长结果沿用输出保留协议。使用宿主公共网络，拒绝本机、内网、链路本地等非公共地址，并在建立连接时校验 DNS 解析结果；可通过 toolPolicy 禁用或要求默认审批。
 
 工具活动含 callId、toolName；完成或失败活动附 durationMs，失败附 errorCode。耗时使用单调时钟，覆盖参数校验、审批等待、执行及输出处理，不能当作纯执行耗时。字段随事件保存和导出。取消导致未返回的调用仍需结合运行终态判断，不伪造完成活动。尚无跨进程 trace/span 导出。
 
@@ -228,3 +228,11 @@ ask_user 是内核内置工具：生成真实 input request，等待用户逐字
 外部客户端可用 `harness_steer_run` 给同一项目的活动运行提交事件或指令。它返回队列 ID，随后可用 `harness_get_run` 查询交付状态，或通过 `harness_withdraw_instruction` 撤回尚未交付的指令。补充内容在下一次推理前进入上下文。
 
 保留输出可用 `search_output` 按 ID 搜索区分大小写的字面文本，返回可交给 `read_output` 的 UTF-16 字符偏移。每页最多 20 个命中，单条片段最多 256 字符，每页搜索窗口最多 1 Mi 字符。未完成时返回 `complete: false` 和 `nextOffset`，读到文件末尾才返回总字符数。
+
+## 本机服务认证与执行通道
+
+设置进程环境变量 `HARNESS_SERVICE_TOKEN` 后启动服务，可启用单主体访问认证。同一环境下运行的 CLI、TUI 与 `mcp-serve` 自动向本机服务发送 Bearer 凭据，重定向被拒绝。服务继续限制 loopback、Host 与同源请求。API 未认证请求返回 401。令牌不写入运行记录或发现响应。
+
+Web 用户先打开 `http://127.0.0.1:4173/auth`，在表单中输入令牌。认证后使用 HttpOnly、SameSite=Strict 会话 Cookie，服务重启后重新登录。令牌应由使用者设置并妥善保管。未设置变量时沿用本机信任模式。认证代表同一个服务所有者，具备服务内全部项目和审批权限。
+
+发现接口和 `/api/harness/status` 返回 `authentication` 与 `executionPolicy`，运行记录的执行策略保存通道信息。`channels.terminal` 表示 host 或 docker，`files` 表示受工作区检查的宿主文件操作，`webFetch` 表示宿主公共网络请求，`mcp` 逐项标明 transport 及 host、docker 或 remote 执行位置。存量记录可能没有 channels。osSandbox=false 表示整个 Harness 进程仍在宿主执行，终端 Docker 隔离由 terminalBackend 与 channels 单独表达。

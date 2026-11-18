@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runTerminal } from "../runtime/terminal.mjs";
@@ -57,4 +58,33 @@ test("terminal sandbox refuses to mount a workspace containing Harness storage",
     }),
     /requires a workspace separate from Harness storage and configuration/,
   );
+});
+
+test("host terminal supervisor stops an active shell tree when its Harness owner is killed", async () => {
+  const { spawn } = await import("node:child_process");
+  const { pathToFileURL } = await import("node:url");
+
+  const runtime = pathToFileURL(resolve("runtime/terminal.mjs")).href;
+  const command = 'node -e "console.log(process.pid);setInterval(()=>{},1000)"';
+  const owner = spawn(process.execPath, ["--input-type=module", "-e",
+    `import { runTerminal } from ${JSON.stringify(runtime)}; await runTerminal(${JSON.stringify(command)}, {cwd:process.cwd(),onOutput:text=>process.stdout.write(text)});`],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  let pid = 0;
+  try {
+    pid = await new Promise<number>((accept, reject) => {
+      const timer = setTimeout(() => reject(new Error("terminal did not start")), 5000);
+      owner.stdout.on("data", chunk => { const value = Number(String(chunk).trim()); if (value > 0) { clearTimeout(timer); accept(value); } });
+    });
+    owner.kill("SIGKILL");
+    await once(owner, "exit");
+    let alive = true;
+    for (let attempt = 0; attempt < 50 && alive; attempt++) {
+      await new Promise(accept => setTimeout(accept, 100));
+      try { process.kill(pid, 0); } catch { alive = false; }
+    }
+    assert.equal(alive, false, "owned shell descendant must stop after owner IPC closes");
+  } finally {
+    owner.kill("SIGKILL");
+    if (pid) { try { process.kill(pid); } catch {} }
+  }
 });

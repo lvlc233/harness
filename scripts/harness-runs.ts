@@ -1,5 +1,5 @@
-import { mkdir, readFile, readdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, open, readFile, readdir, rm } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import type {
   AgentRuntime,
@@ -11,6 +11,7 @@ import {
   activeRun,
   isReasoningEffort,
   type HarnessRun,
+  type HarnessSession,
   type RunEvent,
 } from "../src/domain/harness";
 import type { HostEvent, RequestCard } from "../src/domain/protocol";
@@ -37,6 +38,43 @@ function recoveryTarget(toolName: string, input: string): string | undefined {
   }
 }
 
+const SESSION_TITLE_LIMIT = 200;
+function sessionTitleFromPrompt(prompt: string) {
+  return prompt.trim().slice(0, 40) || "新会话";
+}
+function cleanSessionTitle(value: unknown) {
+  if (typeof value !== "string" || !value.trim() || value.length > SESSION_TITLE_LIMIT)
+    throw new Error("会话标题需为1至200字符。");
+  return value.trim();
+}
+function validSessionRecord(value: unknown): value is HarnessSession {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const session = value as Partial<HarnessSession>;
+  return (
+    typeof session.id === "string" && /^[a-f\d-]{36}$/.test(session.id) &&
+    typeof session.workspaceId === "string" &&
+    session.workspaceId.length > 0 && session.workspaceId.length <= 256 &&
+    typeof session.title === "string" &&
+    session.title.trim().length > 0 && session.title.length <= SESSION_TITLE_LIMIT &&
+    typeof session.createdAt === "number" &&
+    Number.isFinite(session.createdAt) && session.createdAt >= 0 &&
+    typeof session.updatedAt === "number" &&
+    Number.isFinite(session.updatedAt) && session.updatedAt >= 0 &&
+    typeof session.archived === "boolean" &&
+    (session.archivedAt === undefined ||
+      (typeof session.archivedAt === "number" && Number.isFinite(session.archivedAt) &&
+        session.archivedAt >= 0)) &&
+    typeof session.pinned === "boolean"
+  );
+}
+
+type RunCreateInput = Pick<
+  HarnessRun,
+  "workspaceId" | "boxId" | "prompt" | "cwd" | "permission"
+> &
+  Pick<HarnessRun, "transcript" | "resumedFrom" | "forkMessageIndex" | "mode" | "compactOnly" | "goal" | "delegatedFrom" | "delegationRole" | "delegationBudget" | "outputSchema" | "reasoningEffort"> &
+  { model?: string; primaryRoute?: string; sessionId?: string; newSession?: { title?: string } };
+
 type Runtime = AgentRuntime;
 export class HarnessRuns {
   private runs = new Map<string, HarnessRun>();
@@ -47,7 +85,11 @@ export class HarnessRuns {
   private tasks = new Map<string, Promise<void>>();
   private admitting = new Set<string>();
   private listeners = new Map<string, Set<(row: RunEvent) => void>>();
+  private sessions = new Map<string, HarnessSession>();
+  private sessionsFile: string;
+  private sessionSaving: Promise<void> = Promise.resolve();
   private saving: Promise<void> = Promise.resolve();
+  private pendingSaves = new Map<string, Promise<void>>();
   private closing = false;
   private storageFailed = false;
   private cancelling = new Set<string>();
@@ -58,7 +100,10 @@ export class HarnessRuns {
     private factory: RuntimeFactory = () => {
       throw new Error("No execution runtime configured");
     },
+    /** Storage root that owns sessions.json; defaults to the records directory for embedded callers. */
+    storageDirectory = directory,
   ) {
+    this.sessionsFile = resolve(storageDirectory, "sessions.json");
     for (const value of [
       options.maxConcurrentRuns ?? 3,
       options.maxQueuedRuns ?? 100,
@@ -69,6 +114,9 @@ export class HarnessRuns {
   }
   async initialize() {
     await mkdir(this.directory, { recursive: true });
+    await this.recoverSessionTransaction();
+    const loaded: HarnessRun[] = [];
+    const changed = new Set<HarnessRun>();
     for (const name of await readdir(this.directory)) {
       if (!/^[a-f\d-]{36}\.json$/.test(name)) continue;
       const value: unknown = JSON.parse(
@@ -76,8 +124,10 @@ export class HarnessRuns {
       );
       if (!validRunRecord(value) || value.id + ".json" !== name)
         throw new Error("运行记录损坏，请保留记录并检查备份。");
+      if (value.schemaVersion !== 1) changed.add(value);
       value.schemaVersion = 1;
       if (["queued", "running", "waiting"].includes(value.status)) {
+        changed.add(value);
         value.status = "interrupted";
         const pending = new Map<string, RequestCard>();
         for (const row of value.events)
@@ -108,13 +158,107 @@ export class HarnessRuns {
         });
       }
       this.runs.set(value.id, value);
-      await this.persist(value);
+      loaded.push(value);
     }
+    await this.loadSessions();
+    for (const run of loaded) if (!run.sessionId) changed.add(run);
+    this.migrateSessions(loaded);
+    for (const run of changed) await this.persist(run);
+    if (this.sessionsDirty) await this.persistSessions();
     this.drain();
   }
-  list(workspaceId?: string) {
+  private sessionsDirty = false;
+  private async recoverSessionTransaction() {
+    const journal = this.sessionsFile + ".transaction";
+    let value: { schemaVersion: number; runs: HarnessRun[]; deleted: string[]; sessions: HarnessSession[] };
+    try { value = JSON.parse(await readFile(journal, "utf8")); }
+    catch (error: any) { if (error.code === "ENOENT") return; throw error; }
+    if (value.schemaVersion !== 1 || !Array.isArray(value.runs) || !value.runs.every(validRunRecord) ||
+        !Array.isArray(value.deleted) || !value.deleted.every(id => typeof id === "string" && /^[a-f\d-]{36}$/.test(id)) ||
+        !Array.isArray(value.sessions) || !value.sessions.every(validSessionRecord))
+      throw new Error("Invalid session transaction record");
+    for (const run of value.runs) await atomicFileWrite(resolve(this.directory, run.id + ".json"), JSON.stringify(run));
+    for (const id of value.deleted) await rm(resolve(this.directory, id + ".json"), { force: true });
+    await atomicFileWrite(this.sessionsFile, JSON.stringify({ schemaVersion: 1, sessions: value.sessions }));
+    await rm(journal, { force: true });
+    if (process.platform !== "win32") {
+      const folder = await open(dirname(journal), "r");
+      try { await folder.sync(); } finally { await folder.close(); }
+    }
+  }
+  /** Metadata-only redo. Recovery never invokes a model or replays a tool. */
+  private async commitSessionTransaction(runs: HarnessRun[], deleted: string[]) {
+    await this.saving;
+    await this.sessionSaving;
+    try {
+      await atomicFileWrite(this.sessionsFile + ".transaction", JSON.stringify({
+        schemaVersion: 1, runs, deleted, sessions: [...this.sessions.values()],
+      }));
+      await this.recoverSessionTransaction();
+    } catch (error) {
+      this.storageFailed = true;
+      for (const live of this.live.values()) live.controller.abort(new Error("Session transaction failed"));
+      throw error;
+    }
+  }
+  private async loadSessions() {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(this.sessionsFile, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+          (parsed as { schemaVersion?: unknown }).schemaVersion !== 1 ||
+          !Array.isArray((parsed as { sessions?: unknown }).sessions) ||
+          !(parsed as { sessions: unknown[] }).sessions.every(validSessionRecord))
+        throw new Error("会话索引损坏，请保留记录并检查备份。");
+      for (const session of (parsed as { sessions: HarnessSession[] }).sessions)
+        this.sessions.set(session.id, structuredClone(session));
+    } catch (error: any) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  /** Backfill run.sessionId from the resumedFrom chain; a chain root becomes its session id. */
+  private migrateSessions(loaded: HarnessRun[]) {
+    const chains = new Map<string, HarnessRun[]>();
+    for (const run of loaded) {
+      if (!run.sessionId) {
+        run.sessionId = this.chainRoot(run).id;
+        this.sessionsDirty = true;
+      }
+      const chain = chains.get(run.sessionId) ?? [];
+      chain.push(run);
+      chains.set(run.sessionId, chain);
+    }
+    for (const [id, chain] of chains) {
+      if (this.sessions.has(id)) continue;
+      const ordered = [...chain].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      const root = ordered[0];
+      const titled = [...ordered].reverse().find(run => run.title?.trim());
+      this.sessions.set(id, {
+        id,
+        workspaceId: root.workspaceId,
+        title: titled?.title?.trim() || sessionTitleFromPrompt(root.prompt),
+        createdAt: root.createdAt,
+        updatedAt: ordered.reduce((latest, run) => Math.max(latest, run.updatedAt), root.updatedAt),
+        archived: false,
+        pinned: false,
+      });
+      this.sessionsDirty = true;
+    }
+  }
+  private chainRoot(run: HarnessRun) {
+    const seen = new Set([run.id]);
+    let current = run;
+    while (current.resumedFrom && !seen.has(current.resumedFrom)) {
+      const parent = this.runs.get(current.resumedFrom);
+      if (!parent || parent.workspaceId !== run.workspaceId) break;
+      seen.add(parent.id);
+      current = parent;
+    }
+    return current;
+  }
+  list(workspaceId?: string, sessionId?: string) {
     return [...this.runs.values()]
       .filter((r) => !workspaceId || r.workspaceId === workspaceId)
+      .filter((r) => !sessionId || r.sessionId === sessionId)
       .sort((a, b) => b.createdAt - a.createdAt)
       .map(({ prompt, transcript: _transcript, events, ...run }) => ({
         ...run,
@@ -198,12 +342,164 @@ export class HarnessRuns {
     if (!run) throw new Error("No resumable run in this workspace");
     return { id: run.id };
   }
+  listSessions(workspaceId?: string, includeArchived = false) {
+    return [...this.sessions.values()]
+      .filter(session => !workspaceId || session.workspaceId === workspaceId)
+      .filter(session => includeArchived || !session.archived)
+      .map(session => this.sessionSummary(session))
+      .sort((a, b) =>
+        Number(b.pinned) - Number(a.pinned) ||
+        b.updatedAt - a.updatedAt ||
+        b.createdAt - a.createdAt);
+  }
+  async createSession(input: { workspaceId: string; title?: string }) {
+    return withFileLock(this.sessionsFile, async () => {
+      if (this.closing || this.storageFailed)
+        throw new Error("服务正在关闭或会话记录无法保存，暂不创建会话。");
+      if (typeof input.workspaceId !== "string" || !input.workspaceId.trim() ||
+          input.workspaceId.length > 256)
+        throw new Error("缺少有效的工作区标识。");
+      const title = input.title === undefined ? "新会话" : cleanSessionTitle(input.title);
+      const now = Date.now();
+      const session: HarnessSession = {
+        id: randomUUID(),
+        workspaceId: input.workspaceId.trim(),
+        title,
+        createdAt: now,
+        updatedAt: now,
+        archived: false,
+        pinned: false,
+      };
+      this.sessions.set(session.id, session);
+      try {
+        await this.persistSessions();
+      } catch (error) {
+        this.sessions.delete(session.id);
+        throw error;
+      }
+      return this.sessionDetail(session.id);
+    });
+  }
+  getSession(id: string) {
+    return this.sessionDetail(id);
+  }
+  async updateSession(id: string, patch: { title?: unknown; pinned?: unknown }) {
+    return withFileLock(this.sessionsFile, async () => {
+      if (this.closing || this.storageFailed)
+        throw new Error("服务正在关闭或会话记录无法保存，暂不更新会话。");
+      const session = this.sessions.get(id);
+      if (!session) throw new Error("会话不存在。");
+      if (session.archived) throw new Error("会话已删除，请先恢复会话再修改。");
+      if (patch.title === undefined && patch.pinned === undefined)
+        throw new Error("会话更新需要标题或固定状态。");
+      if (patch.pinned !== undefined && typeof patch.pinned !== "boolean")
+        throw new Error("固定状态必须为布尔值。");
+      if (patch.title !== undefined) session.title = cleanSessionTitle(patch.title);
+      if (patch.pinned !== undefined) session.pinned = patch.pinned;
+      session.updatedAt = Date.now();
+      await this.persistSessions();
+      return this.sessionDetail(id);
+    });
+  }
+  async archiveSession(id: string) {
+    return withFileLock(this.sessionsFile, async () => {
+      if (this.closing || this.storageFailed)
+        throw new Error("服务正在关闭或会话记录无法保存，暂不删除会话。");
+      const session = this.sessions.get(id);
+      if (!session) throw new Error("会话不存在。");
+      if (this.sessionRuns(id).some(run => activeRun(run.status)))
+        throw new Error("会话中有正在执行的运行，请先停止运行再删除。");
+      if (session.archived) return this.sessionSummary(session);
+      session.archived = true;
+      session.archivedAt = Date.now();
+      session.updatedAt = session.archivedAt;
+      await this.persistSessions();
+      return this.sessionSummary(session);
+    });
+  }
+  async restoreSession(id: string) {
+    return withFileLock(this.sessionsFile, async () => {
+      if (this.closing || this.storageFailed)
+        throw new Error("服务正在关闭或会话记录无法保存，暂不恢复会话。");
+      const session = this.sessions.get(id);
+      if (!session) throw new Error("会话不存在。");
+      if (!session.archived) return this.sessionDetail(id);
+      delete session.archivedAt;
+      session.archived = false;
+      session.updatedAt = Date.now();
+      await this.persistSessions();
+      return this.sessionDetail(id);
+    });
+  }
+  async purgeSession(id: string) {
+    return withFileLock(this.sessionsFile, async () => {
+      if (this.closing || this.storageFailed)
+        throw new Error("服务正在关闭或会话记录无法保存，暂不删除会话。");
+      const session = this.sessions.get(id);
+      if (!session) throw new Error("会话不存在。");
+      const chain = this.sessionRuns(id);
+      if (chain.some(run => activeRun(run.status)))
+        throw new Error("会话中有正在执行的运行，请先停止运行再删除。");
+      this.sessions.delete(id);
+      try { await this.commitSessionTransaction([], chain.map(run => run.id)); }
+      catch (error) { this.sessions.set(id, session); throw error; }
+      for (const run of chain) {
+        this.runs.delete(run.id);
+        this.listeners.delete(run.id);
+      }
+      return { id, deleted: true as const, runIds: chain.map(run => run.id) };
+    });
+  }
+  private sessionRuns(sessionId: string) {
+    return [...this.runs.values()]
+      .filter(run => run.sessionId === sessionId)
+      .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  }
+  private sessionSummary(session: HarnessSession) {
+    const chain = this.sessionRuns(session.id);
+    return {
+      ...structuredClone(session),
+      runCount: chain.length,
+      latestRunId: chain.at(-1)?.id ?? null,
+      active: chain.some(run => activeRun(run.status)),
+    };
+  }
+  private sessionDetail(id: string) {
+    const session = this.sessions.get(id);
+    if (!session) throw new Error("会话不存在。");
+    return { ...this.sessionSummary(session), runIds: this.sessionRuns(id).map(run => run.id) };
+  }
+  private assertSessionWritable(run: HarnessRun) {
+    if (!run.sessionId) return;
+    if (this.sessions.get(run.sessionId)?.archived)
+      throw new Error("会话已删除，请先恢复会话再继续。");
+  }
+  private persistSessions() {
+    const text = JSON.stringify({
+      schemaVersion: 1,
+      sessions: [...this.sessions.values()].sort((a, b) =>
+        a.createdAt - b.createdAt || a.id.localeCompare(b.id)),
+    });
+    const task = this.sessionSaving.then(async () => {
+      await atomicFileWrite(this.sessionsFile, text);
+    });
+    this.sessionSaving = task.catch(() => {});
+    return task.catch(error => {
+      this.storageFailed = true;
+      for (const live of this.live.values())
+        live.controller.abort(new Error("会话记录保存失败，执行已停止。"));
+      throw error;
+    });
+  }
   get(id: string) {
     const run = this.runs.get(id);
     if (!run) throw new Error("运行不存在。");
     return structuredClone(run);
   }
   async importRecord(input: unknown) {
+    return withFileLock(this.sessionsFile, () => this.admitImport(input));
+  }
+  private async admitImport(input: unknown) {
     if (this.closing || this.storageFailed) throw new Error("Storage unavailable");
     if (!input || typeof input !== "object" ||
         (input as { schemaVersion?: unknown }).schemaVersion !== 1)
@@ -231,7 +527,19 @@ export class HarnessRuns {
       });
     if (run.events.at(-1)?.event.type !== "done")
       run.events.push({ seq: run.events.length + 1, time: Date.now(), event: { type: "done" } });
-    await this.persist(run);
+    const session: HarnessSession = {
+      id: run.id,
+      workspaceId: run.workspaceId,
+      title: run.title?.trim() || sessionTitleFromPrompt(run.prompt),
+      createdAt: run.createdAt,
+      updatedAt: Math.max(run.createdAt, run.updatedAt),
+      archived: false,
+      pinned: false,
+    };
+    run.sessionId = session.id;
+    this.sessions.set(session.id, session);
+    try { await this.commitSessionTransaction([run], []); }
+    catch (error) { this.sessions.delete(session.id); throw error; }
     this.runs.set(run.id, run);
     return this.get(run.id);
   }
@@ -254,16 +562,30 @@ export class HarnessRuns {
       (request) => request.status === "pending",
     );
   }
-  async create(
-    input: Pick<
-      HarnessRun,
-      "workspaceId" | "boxId" | "prompt" | "cwd" | "permission"
-    > &
-      Pick<HarnessRun, "transcript" | "resumedFrom" | "forkMessageIndex" | "mode" | "compactOnly" | "goal" | "delegatedFrom" | "delegationRole" | "delegationBudget" | "outputSchema" | "reasoningEffort"> &
-      { model?: string; primaryRoute?: string },
-    signal?: AbortSignal,
-  ) {
+  async create(input: RunCreateInput, signal?: AbortSignal) {
     signal?.throwIfAborted();
+    // Session assignment and creation must not race with rename, archive or restore.
+    return withFileLock(this.sessionsFile, () => this.admitRun(input, signal));
+  }
+  private async admitRun(input: RunCreateInput, signal?: AbortSignal): Promise<HarnessRun> {
+    if (input.sessionId && !input.resumedFrom && !input.delegatedFrom && !input.newSession) {
+      const session = this.sessions.get(input.sessionId);
+      if (!session || session.workspaceId !== input.workspaceId) throw new Error("会话不存在或属于其他工作区。");
+      const previous = this.sessionRuns(input.sessionId).at(-1);
+      if (previous) {
+        this.assertSessionWritable(previous);
+        const blocked = this.resumeBlocker(previous);
+        if (blocked) throw new Error(blocked);
+        if (previous.cwd !== input.cwd) throw new Error("Session continuation requires its original project directory");
+        return this.admitRun({ ...input, resumedFrom: previous.id, transcript: previous.transcript,
+          mode: input.mode ?? previous.mode,
+          model: input.model ?? (previous.primaryRoute ? undefined : this.continuationModel(previous)),
+          outputSchema: input.outputSchema ?? previous.outputSchema,
+          reasoningEffort: input.reasoningEffort ?? previous.reasoningEffort,
+        }, signal);
+      }
+    }
+    const { newSession, ...fields } = input;
     const source = input.resumedFrom ? this.runs.get(input.resumedFrom) : undefined;
     const routeName = (source ? this.continuationRoute(source) : undefined) ?? input.primaryRoute;
     const routes = this.options.primaryRoutes;
@@ -320,13 +642,45 @@ export class HarnessRuns {
     )
       throw new Error("此会话已有未结束的运行，请在运行面板恢复查看。");
     const now = Date.now();
+    const id = randomUUID();
+    let sessionId = input.sessionId;
+    let session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
+    const newSessionTitle = newSession?.title === undefined ? undefined : cleanSessionTitle(newSession.title);
+    if (sessionId !== undefined) {
+      if (!session) throw new Error("会话不存在。");
+      if (session.workspaceId !== input.workspaceId) throw new Error("会话属于其他工作区。");
+      if (session.archived) throw new Error("会话已删除，请先恢复会话再继续。");
+      // A session created before its first message takes the prompt as its title.
+      if (!newSession && session.title === "新会话" && !this.sessionRuns(session.id).length)
+        session.title = sessionTitleFromPrompt(input.prompt);
+    } else if (!newSession && source?.sessionId) {
+      sessionId = source.sessionId;
+      session = this.sessions.get(sessionId);
+      if (!session) throw new Error("会话不存在。");
+      if (session.archived) throw new Error("会话已删除，请先恢复会话再继续。");
+    } else {
+      sessionId = id;
+      session = {
+        id: sessionId,
+        workspaceId: input.workspaceId,
+        title: newSessionTitle ?? sessionTitleFromPrompt(input.prompt),
+        createdAt: now,
+        updatedAt: now,
+        archived: false,
+        pinned: false,
+      };
+    }
+    if ([...this.runs.values()].some(run => run.sessionId === sessionId && activeRun(run.status)))
+      throw new Error("此会话已有未结束的运行。");
+    const createdSession = !this.sessions.has(sessionId);
     const run: HarnessRun = {
-      ...input,
+      ...fields,
+      sessionId,
       ...(routeName !== undefined && { primaryRoute: routeName }),
       mode,
       schemaVersion: 1,
       metadata,
-      id: randomUUID(),
+      id,
       model: route?.model ?? selectedModel ?? (input.delegatedFrom ? this.options.delegationModel : undefined) ?? this.options.model,
       status: "queued",
       createdAt: now,
@@ -335,13 +689,23 @@ export class HarnessRuns {
       capabilities: { steering: !input.compactOnly && !input.delegatedFrom && (this.options.supportsSteering ?? false) },
     };
     this.admitting.add(run.id);
-    this.runs.set(run.id, run);
+    let committed = false;
     try {
-      await this.persist(run);
+      if (createdSession) this.sessions.set(session.id, session);
+      this.runs.set(run.id, run);
+      session.updatedAt = now;
+      await this.commitSessionTransaction([run], []);
+      committed = true;
       if (signal?.aborted) {
         await this.cancel(run.id);
         signal.throwIfAborted();
       }
+    } catch (error) {
+      if (!committed) {
+        this.runs.delete(run.id);
+        if (createdSession && this.sessions.get(session.id) === session) this.sessions.delete(session.id);
+      }
+      throw error;
     } finally {
       this.admitting.delete(run.id);
     }
@@ -447,7 +811,9 @@ export class HarnessRuns {
   }
   previewResume(id: string, workspaceBlocker: string | null) {
     const source = this.get(id);
-    const blockedReason = workspaceBlocker ?? this.resumeBlocker(source);
+    const archived = !!source.sessionId && this.sessions.get(source.sessionId)?.archived === true;
+    const blockedReason = workspaceBlocker ??
+      (archived ? "会话已删除，请先恢复会话再继续。" : this.resumeBlocker(source));
     const transcript = source.transcript;
     return {
       sourceRunId: source.id,
@@ -469,6 +835,7 @@ export class HarnessRuns {
   }
   async resume(id: string, prompt: string, mode?: "plan" | "execute", selection?: unknown) {
     const previous = this.get(id);
+    this.assertSessionWritable(previous);
     const blockedReason = this.resumeBlocker(previous);
     if (blockedReason) throw new Error(blockedReason);
     if (typeof prompt !== "string" || !prompt.trim())
@@ -521,15 +888,22 @@ export class HarnessRuns {
       model: this.continuationModel(previous),
     });
   }
-  async fork(id: string, messageIndex: number, prompt: string) {
+  async fork(id: string, messageIndex: number, prompt: string, title?: string) {
     const previous = this.get(id);
+    this.assertSessionWritable(previous);
     if (!Number.isSafeInteger(messageIndex) || messageIndex < 0 ||
         !previous.transcript || messageIndex >= previous.transcript.length)
       throw new Error("Invalid transcript fork index");
     if (typeof prompt !== "string" || !prompt.trim()) throw new Error("Fork requires a new instruction");
+    const sourceTitle = (previous.sessionId && this.sessions.get(previous.sessionId)?.title?.trim()) ||
+      previous.title?.trim() || sessionTitleFromPrompt(previous.prompt);
+    const forkTitle = title === undefined
+      ? ("分叉：" + sourceTitle).slice(0, SESSION_TITLE_LIMIT)
+      : cleanSessionTitle(title);
     return this.create({ workspaceId: previous.workspaceId, boxId: randomUUID(), cwd: previous.cwd,
       permission: previous.permission, mode: previous.mode === "plan" ? "plan" : undefined, prompt, transcript: previous.transcript.slice(0, messageIndex + 1), resumedFrom: previous.id, forkMessageIndex: messageIndex,
-      outputSchema: previous.outputSchema, reasoningEffort: previous.reasoningEffort, model: this.continuationModel(previous) });
+      outputSchema: previous.outputSchema, reasoningEffort: previous.reasoningEffort, model: this.continuationModel(previous),
+      newSession: { title: forkTitle } });
   }
   async steer(id: string, text: string) {
     return withFileLock("steering:" + id, () => this.enqueueSteering(id, text));
@@ -537,6 +911,7 @@ export class HarnessRuns {
   private async enqueueSteering(id: string, text: string) {
     const run = this.runs.get(id),
       live = this.live.get(id);
+    if (run) this.assertSessionWritable(run);
     if (!run || run.compactOnly || run.delegatedFrom || !live?.runtime.steer || !activeRun(run.status))
       throw new Error("此运行当前不支持补充指令。");
     if (typeof text !== "string" || !text.trim() || text.length > 32000)
@@ -602,20 +977,24 @@ export class HarnessRuns {
       return { ...instruction };
     });
   }
-  private async persist(run: HarnessRun) {
-    const text = JSON.stringify(run);
+  private persist(run: HarnessRun): Promise<void> {
+    const pending = this.pendingSaves.get(run.id);
+    if (pending) return pending;
+    // Calls queued before this writer's turn share its latest snapshot. Once
+    // writing starts, later changes get their own turn and durability promise.
     const task = this.saving.then(async () => {
-      await atomicFileWrite(resolve(this.directory, run.id + ".json"), text);
-    });
-    this.saving = task.catch(() => {});
-    try {
-      await task;
-    } catch (error) {
+      this.pendingSaves.delete(run.id);
+      if (this.storageFailed) throw new Error("运行记录保存失败，执行已停止。");
+      await atomicFileWrite(resolve(this.directory, run.id + ".json"), JSON.stringify(run));
+    }).catch(error => {
       this.storageFailed = true;
       for (const live of this.live.values())
         live.controller.abort(new Error("运行记录保存失败，执行已停止。"));
       throw error;
-    }
+    });
+    this.pendingSaves.set(run.id, task);
+    this.saving = task.catch(() => {});
+    return task;
   }
   private record(run: HarnessRun, event: HostEvent) {
     const row = { seq: run.events.length + 1, time: Date.now(), event };
@@ -645,7 +1024,7 @@ export class HarnessRuns {
               mode: this.options.executionPolicy?.mode === "plan" || run.mode === "plan" ? "plan" : "execute" },
             cwd: run.cwd,
             permission: run.permission,
-            sessionId: JSON.stringify([run.workspaceId, run.boxId]),
+            sessionId: run.sessionId ?? run.id,
             runId: run.id,
             history: run.transcript,
             model: run.model,
@@ -775,6 +1154,7 @@ export class HarnessRuns {
     const live = this.live.get(id),
       run = this.runs.get(id),
       request = this.requests(id).find((r) => r.id === requestId);
+    if (run) this.assertSessionWritable(run);
     if (!run || !live || !request || !activeRun(run.status))
       throw new Error("请求已过期或不属于此运行。");
     if (!response || typeof response !== "object" || Array.isArray(response))
@@ -873,5 +1253,6 @@ export class HarnessRuns {
     await Promise.all([...this.live.keys()].map((id) => this.cancel(id)));
     await Promise.allSettled(this.tasks.values());
     await this.saving;
+    await this.sessionSaving;
   }
 }

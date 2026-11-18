@@ -12,6 +12,15 @@ const number = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value >= 0;
 const member = (value: unknown, values: string[]) =>
   text(value) && values.includes(value);
+function validChannels(value: unknown) {
+  if (value === undefined) return true;
+  return object(value) && member(value.terminal, ["host", "docker"]) &&
+    value.files === "host-workspace" && value.webFetch === "host-public-network" &&
+    Array.isArray(value.mcp) && value.mcp.every(server => object(server) && id(server.name) &&
+      member(server.transport, ["stdio", "docker", "http", "sse"]) &&
+      server.execution === (server.transport === "docker" ? "docker" :
+        server.transport === "stdio" ? "host" : "remote"));
+}
 function message(value: unknown) {
   return (
     object(value) &&
@@ -47,6 +56,7 @@ function event(value: unknown) {
   if (value.type === "done") return true;
   if (value.type === "run") return id(value.id);
   if (value.type === "text") return text(value.text);
+  if (value.type === "reasoning") return text(value.text);
   if (value.type === "error") return text(value.message);
   if (value.type === "request") return validRequest(value.request);
   return (
@@ -74,11 +84,14 @@ export function validRunRecord(value: unknown): value is HarnessRun {
       (value.metadata.executionPolicy === undefined || (object(value.metadata.executionPolicy) &&
         member(value.metadata.executionPolicy.mode, ["execute", "plan"]) && value.metadata.executionPolicy.osSandbox === false &&
         (value.metadata.executionPolicy.terminalBackend === undefined || member(value.metadata.executionPolicy.terminalBackend, ["host", "docker"])) &&
+        validChannels(value.metadata.executionPolicy.channels) &&
         object(value.metadata.executionPolicy.toolPolicy) && Object.values(value.metadata.executionPolicy.toolPolicy).every(policy => member(policy, ["ask", "deny"])) &&
         (value.metadata.executionPolicy.profile === undefined || id(value.metadata.executionPolicy.profile)))) &&
       [value.metadata.harnessVersion, value.metadata.provider, value.metadata.nodeVersion, value.metadata.platform].every(id) &&
       (value.metadata.gitHead === undefined || (text(value.metadata.gitHead) && /^[a-f\d]{40,64}$/.test(value.metadata.gitHead))))) &&
     /^[a-f\d-]{36}$/.test(value.id) &&
+    (value.sessionId === undefined ||
+      (text(value.sessionId) && /^[a-f\d-]{36}$/.test(value.sessionId))) &&
     id(value.workspaceId) &&
     id(value.boxId) &&
     text(value.cwd) &&

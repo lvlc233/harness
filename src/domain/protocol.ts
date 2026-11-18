@@ -29,6 +29,7 @@ export type RequestCard = {
 export type HostEvent =
   | { type: "run"; id: string }
   | { type: "text"; text: string }
+  | { type: "reasoning"; text: string }
   | {
       type: "activity";
       label: string;

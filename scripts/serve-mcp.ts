@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { serviceFetch } from "./service-fetch";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -9,7 +10,7 @@ import type { RequestCard } from "../src/domain/protocol";
 
 export async function serveMcp(origin: string, workspaceId: string) {
   const api = async (path: string, signal: AbortSignal, body?: unknown, method = body === undefined ? "GET" : "POST") => {
-    const response = await fetch(origin + "/api/harness/" + path, {
+    const response = await serviceFetch(origin + "/api/harness/" + path, {
       method,
       headers: body === undefined ? {} : { "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),

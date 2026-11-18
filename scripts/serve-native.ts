@@ -579,9 +579,14 @@ export async function createNativeServer(config: NativeConfig) {
         supportsOutputSchema: true,
         supportsGoalTokenBudget: true,
         supportsDelegation: true,
+        serviceToken: process.env.HARNESS_SERVICE_TOKEN,
         protectedPaths: [config.configFile || process.env.HARNESS_CONFIG ||
           fileURLToPath(new URL("../.local/harness.config.yml", import.meta.url))],
         executionPolicy: { mode: config.mode ?? "execute", osSandbox: false, terminalBackend: sandboxImage ? "docker" : "host",
+          channels: { terminal: sandboxImage ? "docker" : "host", files: "host-workspace", webFetch: "host-public-network",
+            mcp: mcpServers.filter(server => server.enabled !== false).map(server => ({ name: server.name,
+              transport: server.transport ?? "stdio", execution: server.transport === "docker" ? "docker" :
+                server.transport === "http" || server.transport === "sse" ? "remote" : "host" })) },
           toolPolicy: config.toolPolicy ?? {}, profile: config.profile },
       },
       config.storage,

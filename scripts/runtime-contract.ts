@@ -12,6 +12,7 @@ export type RuntimeOptions = {
   provider: string;
   model: string;
   env: NodeJS.ProcessEnv;
+  serviceToken?: string;
   executable?: string;
   args?: string[];
   harness?: boolean;

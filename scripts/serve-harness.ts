@@ -46,7 +46,7 @@ export async function createHarnessServer(
     options.cwd,
   );
   await projects.initialize();
-  const runs = new HarnessRuns(resolve(storage, "runs"), options, factory);
+  const runs = new HarnessRuns(resolve(storage, "runs"), options, factory, storage);
   const goals = new HarnessGoals(resolve(storage, "goals"));
   await runs.initialize();
   const projectMutation = <T>(action: () => Promise<T>) =>
@@ -164,6 +164,8 @@ export async function createHarnessServer(
       mode: "agent",
       basePath: "/api/harness",
       capabilities: { approvals: true, files: true, runs: true },
+      authentication: options.serviceToken ? "single-owner-token" : "local-trust",
+      executionPolicy: options.executionPolicy,
     },
     extension: async (req, res, url) => {
       if (!url.pathname.startsWith("/api/harness/")) return false;
@@ -310,6 +312,8 @@ export async function createHarnessServer(
             model: options.model,
             mode: options.executionPolicy?.mode ?? "execute",
             terminalBackend: options.executionPolicy?.terminalBackend ?? "host",
+            authentication: options.serviceToken ? "single-owner-token" : "local-trust",
+            executionPolicy: options.executionPolicy,
             startedAt,
             ...runs.status(),
             modelAdmission: options.modelAdmissionStatus?.(),
@@ -327,8 +331,51 @@ export async function createHarnessServer(
           reply(res, 200, { schemaVersion: 1, ...runs.stats(workspaceId || undefined) });
           return true;
         }
+        if (route === "sessions" && method === "GET") {
+          reply(res, 200, runs.listSessions(
+            workspaceId || undefined,
+            url.searchParams.get("includeArchived") === "1",
+          ));
+          return true;
+        }
+        if (route === "sessions" && method === "POST") {
+          const input = await body(req);
+          if (typeof input.workspaceId !== "string" || !input.workspaceId.trim())
+            throw new Error("缺少有效的工作区标识。");
+          reply(res, 201, await runs.createSession({
+            workspaceId: input.workspaceId,
+            title: input.title,
+          }));
+          return true;
+        }
+        const sessionMatch = /^sessions\/([a-f\d-]{36})(?:\/(restore))?$/.exec(route);
+        if (sessionMatch) {
+          const id = sessionMatch[1];
+          if (sessionMatch[2] === "restore" && method === "POST") {
+            reply(res, 200, await runs.restoreSession(id));
+            return true;
+          }
+          if (!sessionMatch[2] && method === "GET") {
+            reply(res, 200, runs.getSession(id));
+            return true;
+          }
+          if (!sessionMatch[2] && method === "PATCH") {
+            const input = await body(req);
+            reply(res, 200, await runs.updateSession(id, { title: input.title, pinned: input.pinned }));
+            return true;
+          }
+          if (!sessionMatch[2] && method === "DELETE") {
+            reply(res, 200, url.searchParams.get("purge") === "1"
+              ? await runs.purgeSession(id)
+              : await runs.archiveSession(id));
+            return true;
+          }
+        }
         if (route === "runs" && method === "GET") {
-          reply(res, 200, runs.list(workspaceId || undefined));
+          const sessionId = url.searchParams.get("sessionId");
+          if (sessionId !== null && !/^[a-f\d-]{36}$/.test(sessionId))
+            throw new Error("会话标识无效。");
+          reply(res, 200, runs.list(workspaceId || undefined, sessionId || undefined));
           return true;
         }
         if (route === "runs/search" && method === "GET") {
@@ -366,6 +413,9 @@ export async function createHarnessServer(
             throw new Error("requireTerminalSandbox must be a boolean");
           if (input.requireTerminalSandbox === true && options.executionPolicy?.terminalBackend !== "docker")
             throw new Error("This run requires the Docker terminal sandbox. Enable it before starting.");
+          if (input.sessionId !== undefined &&
+              (typeof input.sessionId !== "string" || !/^[a-f\d-]{36}$/.test(input.sessionId)))
+            throw new Error("会话标识无效。");
           const run = await projectMutation(async () => {
             const cwd = await projects.root(input.workspaceId);
             if (input.expectedProjectPath !== undefined && input.expectedProjectPath !== cwd)
@@ -375,6 +425,7 @@ export async function createHarnessServer(
               boxId: input.boxId,
               prompt: input.prompt,
               permission: input.permission,
+              sessionId: input.sessionId,
               mode: input.mode,
               outputSchema: input.outputSchema,
               reasoningEffort: input.reasoningEffort,
@@ -483,10 +534,12 @@ export async function createHarnessServer(
           }
           if (match[2] === "fork" && method === "POST") {
             const previous = runs.get(id), input = await body(req);
+            if (input.title !== undefined && typeof input.title !== "string")
+              throw new Error("会话标题需为1至200字符。");
             const next = await projectMutation(async () => {
             if ((await projects.root(previous.workspaceId)) !== previous.cwd)
               throw new Error("项目目录已改变，请先恢复原目录再分叉。");
-            return runs.fork(id, input.messageIndex, input.prompt);
+            return runs.fork(id, input.messageIndex, input.prompt, input.title);
             });
             reply(res, 201, { id: next.id });
             return true;
@@ -555,6 +608,7 @@ export async function createHarnessServer(
               boxId: previous.boxId,
               cwd: previous.cwd,
               permission: previous.permission,
+              sessionId: previous.sessionId,
               mode: previous.mode === "plan" ? "plan" : undefined,
               outputSchema: previous.outputSchema,
               reasoningEffort: previous.reasoningEffort,

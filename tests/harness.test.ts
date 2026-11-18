@@ -312,6 +312,7 @@ test("failure of the final save reports failed with exactly one final done", asy
     dir = resolve(f.path, "runs"),
     held = resolve(f.path, "held");
   let finish: () => void = () => {},
+    started = false,
     moved = false;
   const manager = new HarnessRuns(
     dir,
@@ -327,6 +328,7 @@ test("failure of the final save reports failed with exactly one final done", asy
       async run() {
         await new Promise<void>((r) => {
           finish = r;
+          started = true;
         });
       },
       async respond() {},
@@ -346,7 +348,7 @@ test("failure of the final save reports failed with exactly one final done", asy
       prompt: "fixture",
       permission: "ask",
     });
-    await new Promise((r) => setTimeout(r, 50));
+    await wait(() => started);
     finish();
     await wait(() => manager.get(run.id).status === "failed");
     assert.equal(manager.status().storageHealthy, false);

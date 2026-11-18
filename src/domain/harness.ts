@@ -4,7 +4,19 @@ export type ReasoningEffort = (typeof reasoningEfforts)[number];
 export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === "string" && reasoningEfforts.some(effort => effort === value);
 }
-export type ExecutionPolicy = { mode: "execute" | "plan"; osSandbox: false; terminalBackend?: "host" | "docker"; toolPolicy: Record<string, "ask" | "deny">; profile?: string };
+export type ExecutionPolicy = {
+  mode: "execute" | "plan";
+  osSandbox: false;
+  terminalBackend?: "host" | "docker";
+  channels?: {
+    terminal: "host" | "docker";
+    files: "host-workspace";
+    webFetch: "host-public-network";
+    mcp: { name: string; transport: "stdio" | "docker" | "http" | "sse"; execution: "host" | "docker" | "remote" }[];
+  };
+  toolPolicy: Record<string, "ask" | "deny">;
+  profile?: string;
+};
 export type RunStatus =
   | "queued"
   | "running"
@@ -30,7 +42,18 @@ export type RunMessage = {
   tool_call_id?: string;
   instructionId?: string;
 };
+export type HarnessSession = {
+  id: string;
+  workspaceId: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  archived: boolean;
+  archivedAt?: number;
+  pinned: boolean;
+};
 export type HarnessRun = {
+  sessionId?: string;
   reasoningEffort?: ReasoningEffort;
   outputSchema?: Record<string, unknown>;
   primaryRoute?: string;

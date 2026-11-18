@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute, parse, relative, resolve, sep } from "node:path";
 import { realpath } from "node:fs/promises";
 import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 
 export const dockerTerminalContext = "Runs in a Linux Docker container with networking disabled. Use /bin/sh syntax. The project is mounted at /workspace, which is the working directory. The container does not mount the rest of the host filesystem.";
 
@@ -175,16 +176,16 @@ function terminalEnvironment() {
 
 function captureTerminal(executable, args, { cwd, signal, timeout, onOutput }, stopContainer) {
   return new Promise((resolve, reject) => {
+    const supervised = !stopContainer;
     const child = spawn(
-      executable,
-      args,
+      supervised ? process.execPath : executable,
+      supervised ? [fileURLToPath(new URL("./terminal-supervisor.mjs", import.meta.url)), executable, ...args] : args,
       {
         cwd,
         env: terminalEnvironment(),
         windowsHide: true,
-        windowsVerbatimArguments: !stopContainer && process.platform === "win32",
-        stdio: ["ignore", "pipe", "pipe"],
-        detached: process.platform !== "win32",
+        stdio: supervised ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
+        detached: supervised || process.platform !== "win32",
       },
     );
     let output = "",
@@ -273,6 +274,9 @@ function captureTerminal(executable, args, { cwd, signal, timeout, onOutput }, s
         );
       else resolve({ output, exitCode: code ?? 1 });
     };
+    child.on("message", message => {
+      if (message?.type === "start-error") void finish(new Error(message.message));
+    });
     child.once("error", (e) => finish(e));
     child.once("close", (code) => finish(undefined, code));
   });
