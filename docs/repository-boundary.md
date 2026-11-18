@@ -1,6 +1,6 @@
 # 仓库归属
 
-用户于 2026-11-05 明确：G:/work/harness 是独立 Harness；G:/work/非线性对话 是现有作品集项目，非线性对话只是其中一个作品。作品集在 GitHub 的 agent-ui 名称与关系表达需要另行整理，不作为 Harness 的产品定位。
+用户于 2026-11-05 明确：G:/work/harness 是独立 Harness；G:/work/非线性对话 是现有作品集项目，非线性对话只是其中一个作品。作品集在 GitHub 的 agent-ui 名称不作为 Harness 的产品定位。
 
 已迁入的核心包括 scripts/kernel、运行管理、CLI、HTTP 服务、终端执行、领域类型及测试。原生服务的默认项目、配置和存储位置均以此仓库为根，不再依赖旧 ui 目录。
 

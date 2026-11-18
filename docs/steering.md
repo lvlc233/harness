@@ -1,4 +1,4 @@
-# 运行中补充指令（ORC-10）
+# 运行中补充指令
 
 CLI：`steer <run-id> --prompt "新指令"`。HTTP：`POST /api/harness/runs/:id/steer`，请求体 `{prompt}`。面板仅在已开始且声明支持 steering 的运行中提供入口；排队中的任务暂不接受补充指令。
 

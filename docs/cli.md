@@ -2,7 +2,7 @@
 
 先在 Harness 仓库根目录执行 npm start，另一个终端使用 `node bin/harness.mjs <command>`。
 
-chat [--workspace id] [--permission ask|workspace|full] 是 clients/terminal 下的文本客户端，需真实 TTY；逐轮通过 resume 接续，展示流式文本并收集审批/问题回答。/exit 退出，Ctrl-C 取消当前运行。客户端无本地调度事实。不宣称全屏 TUI、快捷键体系或所有取消竞态均已验收。
+chat [--workspace id] [--permission ask|workspace|full] 是 clients/terminal 下的文本客户端，需真实 TTY；逐轮通过 resume 接续，展示流式文本并收集审批/问题回答。/exit 退出，Ctrl-C 取消当前运行。客户端无本地调度事实。
 
 真实 TTY 中无参数启动默认进入 chat；无 TTY 时继续输出帮助。chat --resume <运行ID> 可在下一条输入时从指定历史记录续接，沿用源记录的项目与权限，不通过 --workspace/--permission 改写历史绑定。源记录必须处于终态；活动运行需先 cancel 后再继续。
 
