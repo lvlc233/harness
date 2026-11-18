@@ -13,7 +13,6 @@ import {
   Palette,
   Play,
   Plug,
-  RefreshCw,
   RotateCcw,
   Settings2,
   Shield,
@@ -28,7 +27,7 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import type { SettingsTab } from '../../types'
-import { compactNumber, downloadText, formatTokens, relativeTime, statusLabel } from '../../lib/format'
+import { compactNumber, downloadText, formatTokens, statusLabel } from '../../lib/format'
 import { altLabel, modKey } from '../../lib/platform'
 import { Logo } from '../ui/Logo'
 import { AddMcpModal } from '../ui/AddMcpModal'
@@ -44,7 +43,7 @@ const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Settings2; titl
   { id: 'skills', label: '技能', icon: Sparkles, title: '技能', description: '按需加载的工作方法与领域知识。' },
   { id: 'hooks', label: '钩子', icon: Webhook, title: '钩子', description: '在工具调用前后自动执行的动作。' },
   { id: 'shortcuts', label: '快捷键', icon: Keyboard, title: '键盘快捷键', description: '不用离开键盘就能完成的操作。' },
-  { id: 'data', label: '数据', icon: Database, title: '数据与存储', description: '会话、运行记录与本地缓存的存放位置。' },
+  { id: 'data', label: '数据', icon: Database, title: '数据与存储', description: '服务存储、浏览器本地状态与导出。' },
 ]
 
 function Switch({
@@ -1017,18 +1016,12 @@ function DataSection() {
   const sessions = useUIStore((state) => state.sessions)
   const projects = useUIStore((state) => state.projects)
   const notifications = useUIStore((state) => state.notifications)
+  const service = useUIStore((state) => state.service)
   const resetDemo = useUIStore((state) => state.resetDemo)
   const pushToast = useUIStore((state) => state.pushToast)
-  const [cacheCleared, setCacheCleared] = useState(() => {
-    try {
-      return localStorage.getItem('harness.cacheCleared') === '1'
-    } catch {
-      return false
-    }
-  })
   const messages = sessions.reduce((total, session) => total + session.messages.length, 0)
-  const cacheSize = cacheCleared ? 0 : 4.8
-  const totalSize = 18.4 - (cacheCleared ? 4.8 : 0)
+  const serviceLabel =
+    service.status === 'connected' ? '已连接' : service.status === 'connecting' ? '连接中' : '未连接'
   const exportAll = () => {
     downloadText(
       'harness-workspace-export.json',
@@ -1041,50 +1034,26 @@ function DataSection() {
   return (
     <div className="settings-stack">
       <section className="settings-card">
-        <h3>本地存储</h3>
+        <h3>存储</h3>
         <div className="storage-hero">
           <span className="storage-icon"><HardDrive size={18} /></span>
           <div>
-            <b className="mono">G:\work\harness\.local</b>
-            <span>会话 {sessions.length} 个 · 消息 {messages} 条 · 约 {totalSize.toFixed(1)} MB</span>
+            <b>本机 Harness 服务</b>
+            <span>会话 {sessions.length} 个 · 界面已加载消息 {messages} 条 · 运行记录与检查点由服务管理</span>
           </div>
-          <span className="chip mono">本地</span>
-        </div>
-        <div className="storage-bar">
-          <span style={{ width: cacheCleared ? '48%' : '34%' }} />
-          <span style={{ width: cacheCleared ? '30%' : '22%', opacity: 0.7 }} />
-          <span style={{ width: cacheCleared ? '0%' : '12%', opacity: 0.4 }} />
+          <span className="chip mono">{serviceLabel}</span>
         </div>
         <div className="storage-legend">
-          <span><i style={{ background: 'var(--accent)' }} /> 会话与运行记录 · 8.2 MB</span>
-          <span><i style={{ background: 'var(--info)' }} /> 检查点与快照 · 5.4 MB</span>
-          <span><i style={{ background: 'var(--violet)' }} /> 缓存 · {cacheSize.toFixed(1)} MB</span>
+          <span><i style={{ background: 'var(--accent)' }} /> 服务存储：会话、运行记录与检查点，归本机服务所有</span>
+          <span><i style={{ background: 'var(--violet)' }} /> 浏览器本地：主题、偏好与演示视图数据</span>
         </div>
       </section>
 
       <section className="settings-card">
         <h3>导出与清理</h3>
-        <SettingRow title="导出全部会话" description="JSON 包含项目、会话、消息与通知，不包含附件原始文件。">
+        <SettingRow title="导出全部会话" description="导出当前界面已加载的会话与设置快照；模型服务端的运行原文不在其中。">
           <button type="button" className="btn btn-sm" onClick={exportAll}>
             <Download size={12} /> 导出 JSON
-          </button>
-        </SettingRow>
-        <SettingRow title="清理运行缓存" description="删除可重新生成的缓存文件，保留会话、检查点与变更记录。">
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={cacheCleared}
-            onClick={() => {
-              try {
-                localStorage.setItem('harness.cacheCleared', '1')
-              } catch {
-                /* storage might be unavailable */
-              }
-              setCacheCleared(true)
-              pushToast('缓存已清理 · 释放 4.8 MB', 'success')
-            }}
-          >
-            <RefreshCw size={12} /> {cacheCleared ? '已清理' : '清理'}
           </button>
         </SettingRow>
         <SettingRow title="删除所有本地数据" description="浏览器本地保存的设置、演示数据与缓存会被移除；服务运行记录不受影响。">
@@ -1098,14 +1067,20 @@ function DataSection() {
 
       <section className="settings-card">
         <h3>关于</h3>
-        <SettingRow title="Harness" description="独立 Agent Harness · 前端原型" badge="0.1.0">
-          <span className="mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>build 2026.11.14</span>
+        <SettingRow title="Harness" description="独立 Agent Harness · 本地工作台" badge="0.1.0">
+          <span className="mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>本地构建</span>
         </SettingRow>
-        <SettingRow title="运行方式" description="真实运行使用本机服务的配置；此处的模型选择只影响本地显示。" badge="DEMO">
-          <span className="mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>offline</span>
+        <SettingRow
+          title="运行方式"
+          description="运行由本机 Harness 服务执行；会话与运行记录归服务所有，界面从这里读取。"
+          badge="本地服务"
+        >
+          <span className="mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>
+            {serviceLabel}{service.model ? ` · ${service.model}` : ''}
+          </span>
         </SettingRow>
-        <SettingRow title="最近写入" description="本地状态最后保存的时间。">
-          <span className="mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>{relativeTime(Date.now() - 4000)}</span>
+        <SettingRow title="本地偏好" description="主题、偏好与演示视图数据保存在浏览器 localStorage。">
+          <span className="mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>已保存</span>
         </SettingRow>
       </section>
     </div>
