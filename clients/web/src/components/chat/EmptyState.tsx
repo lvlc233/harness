@@ -4,6 +4,7 @@ import { useUIStore } from '../../lib/store'
 import { modKey } from '../../lib/platform'
 import type { Project } from '../../types'
 import { Logo } from '../ui/Logo'
+import { WorkspacePicker } from './ChatSessions'
 
 const icons = {
   shield: ShieldCheck,
@@ -12,7 +13,7 @@ const icons = {
   plug: Plug,
 }
 
-export function EmptyState({ project }: { project: Project | undefined }) {
+export function EmptyState({ project, hero = false }: { project: Project | undefined; hero?: boolean }) {
   const setDraft = useUIStore((state) => state.setComposerDraft)
   const pushToast = useUIStore((state) => state.pushToast)
   const sessions = useUIStore((state) => state.sessions)
@@ -25,7 +26,7 @@ export function EmptyState({ project }: { project: Project | undefined }) {
   }
 
   return (
-    <div className="empty-state">
+    <div className="empty-state" data-hero={hero ? 'true' : undefined}>
       <div className="empty-emblem">
         <span className="empty-ring r1" />
         <span className="empty-ring r2" />
@@ -35,9 +36,16 @@ export function EmptyState({ project }: { project: Project | undefined }) {
       <p className="empty-sub">
         描述目标，Harness 会读取工作区、<span className="nowrap">拆解计划</span>、调用工具，并在需要时停下来问你。
       </p>
+
+      {hero && (
+        <div className="hero-workspace">
+          <WorkspacePicker compact />
+        </div>
+      )}
+
       <div className="empty-meta">
-        <span className="mono">{project?.path}</span>
-        <span className="empty-dot" />
+        {!hero && <span className="mono">{project?.path}</span>}
+        {!hero && <span className="empty-dot" />}
         <span>{sessions.filter((session) => session.projectId === project?.id).length} 个会话</span>
         <span className="empty-dot" />
         <span>{jobs.filter((job) => job.status === 'running').length} 个后台任务</span>

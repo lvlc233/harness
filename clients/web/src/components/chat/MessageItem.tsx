@@ -73,10 +73,15 @@ function Reasoning({ item }: { item: Extract<ChatItem, { kind: 'reasoning' }> })
           )}
         </span>
         {!open && preview && (
-          <span className="reasoning-preview">
-            {preview.slice(0, 46)}
-            {preview.length > 46 ? '…' : ''}
-          </span>
+          <>
+            <span className="reasoning-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="reasoning-preview">
+              {preview.slice(0, 46)}
+              {preview.length > 46 ? '…' : ''}
+            </span>
+          </>
         )}
         <ChevronRight size={12} className={open ? 'tool-chev open' : 'tool-chev'} />
       </button>
@@ -122,7 +127,7 @@ export function MessageItem({
 
   if (item.kind === 'reasoning') {
     return (
-      <article className="message message-assistant reasoning-wrap">
+      <article className="message message-assistant message-gutter reasoning-wrap">
         <Reasoning item={item} />
       </article>
     )
@@ -130,7 +135,7 @@ export function MessageItem({
 
   if (item.kind === 'tool') {
     return (
-      <article className="message message-assistant tool-wrap" data-kind={item.tool.kind}>
+      <article className="message message-assistant message-gutter tool-wrap" data-kind={item.tool.kind}>
         <span className="tool-rail" aria-hidden="true" />
         <div className="assistant-content">
           <ToolCard tool={item.tool} />
@@ -141,7 +146,7 @@ export function MessageItem({
 
   if (item.kind === 'plan') {
     return (
-      <article className="message message-assistant">
+      <article className="message message-assistant message-gutter message-card">
         <div className="assistant-content">
           <PlanCard plan={item.plan} live={sessionStatus === 'running'} />
         </div>
@@ -151,7 +156,7 @@ export function MessageItem({
 
   if (item.kind === 'approval') {
     return (
-      <article className="message message-assistant">
+      <article className="message message-assistant message-gutter message-card">
         <div className="assistant-content">
           <ApprovalCard approval={item.approval} />
         </div>
@@ -161,7 +166,7 @@ export function MessageItem({
 
   if (item.kind === 'question') {
     return (
-      <article className="message message-assistant">
+      <article className="message message-assistant message-gutter message-card">
         <div className="assistant-content">
           <QuestionCard question={item.question} />
         </div>
@@ -177,7 +182,7 @@ export function MessageItem({
           ? AlertTriangle
           : Info
     return (
-      <article className="message message-assistant">
+      <article className="message message-assistant message-gutter notice-wrap">
         <div className="assistant-content">
           <div className="notice" data-tone={item.tone}>
             <Icon size={13} />
@@ -190,7 +195,7 @@ export function MessageItem({
 
   if (item.kind === 'artifact') {
     return (
-      <article className="message message-assistant">
+      <article className="message message-assistant message-gutter message-card">
         <div className="assistant-content">
           <ArtifactCard item={item} />
         </div>

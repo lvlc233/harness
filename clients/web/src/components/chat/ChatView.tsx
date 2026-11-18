@@ -3,6 +3,7 @@ import { AlertTriangle, RotateCcw } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { clockTime } from '../../lib/format'
 import type { ChatItem } from '../../types'
+import { ChatSessions } from './ChatSessions'
 import { MessageItem } from './MessageItem'
 import { Composer } from './Composer'
 import { EmptyState } from './EmptyState'
@@ -24,9 +25,12 @@ export function ChatView() {
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const projects = useUIStore((state) => state.projects)
-  const session = sessions.find((entry) => entry.id === activeSessionId)
+  const activeProjectId = useUIStore((state) => state.activeProjectId)
   const retryRun = useUIStore((state) => state.retryRun)
-  const project = projects.find((entry) => entry.id === session?.projectId)
+  const session = sessions.find((entry) => entry.id === activeSessionId)
+  const project =
+    projects.find((entry) => entry.id === session?.projectId) ??
+    projects.find((entry) => entry.id === activeProjectId)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const lastLengthRef = useRef(0)
@@ -82,66 +86,65 @@ export function ChatView() {
     setAtBottom(bottom)
   }
 
-  if (!session) {
-    return (
-      <div className="chat-view">
-        <div className="empty-state">
-          <h1>没有打开的会话</h1>
-          <p className="empty-sub">从左侧新建一个会话开始。</p>
-        </div>
-      </div>
-    )
-  }
-
-  const firstTs = session.messages[0]?.ts ?? session.createdAt
-  const showJump = !atBottom && session.messages.length > 2
-  const lastError = session.status === 'error'
-    ? [...session.messages].reverse().find(
-        (item): item is Extract<ChatItem, { kind: 'notice' }> => item.kind === 'notice' && item.tone === 'error',
-      )?.text
-    : undefined
-  const errorTitle = session.lastEvent || lastError || '运行失败'
+  const firstTs = session?.messages[0]?.ts ?? session?.createdAt ?? 0
+  const showJump = Boolean(session) && !atBottom && (session?.messages.length ?? 0) > 2
+  const lastError =
+    session?.status === 'error'
+      ? [...session.messages]
+          .reverse()
+          .find(
+            (item): item is Extract<ChatItem, { kind: 'notice' }> =>
+              item.kind === 'notice' && item.tone === 'error',
+          )?.text
+      : undefined
+  const errorTitle = session?.lastEvent || lastError || '运行失败'
 
   return (
     <div className="chat-view">
-      <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
-        {session.messages.length === 0 ? (
-          <EmptyState project={project} />
-        ) : (
-          <div className="chat-inner">
-            <div className="chat-date">
-              <span>{dayLabel(firstTs)}</span>
-              <i />
-              <span className="chat-date-project mono">工作区 · {project?.name}</span>
-              {session.checkpoint && <span className="chat-checkpoint mono">{session.checkpoint}</span>}
-            </div>
-            {session.messages.map((item) => (
-              <MessageItem key={item.id} item={item} sessionStatus={session.status} />
-            ))}
-            {session.status === 'error' && (
-              <div className="run-error" role="alert">
-                <span className="run-error-icon">
-                  <AlertTriangle size={13} />
-                </span>
-                <div className="run-error-body">
-                  <b className="run-error-title">{errorTitle}</b>
-                  {lastError && lastError !== errorTitle && <p className="run-error-detail">{lastError}</p>}
+      <div className="chat-layout">
+        <ChatSessions />
+        <div className="chat-main">
+          <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+            {session && session.messages.length > 0 ? (
+              <div className="chat-inner">
+                <div className="chat-date">
+                  <span>{dayLabel(firstTs)}</span>
+                  <i />
+                  <span className="chat-date-project mono">工作区 · {project?.name}</span>
+                  {session.checkpoint && <span className="chat-checkpoint mono">{session.checkpoint}</span>}
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-sm run-error-retry"
-                  onClick={() => retryRun(session.id)}
-                >
-                  <RotateCcw size={12} /> 重试
-                </button>
+                {session.messages.map((item) => (
+                  <MessageItem key={item.id} item={item} sessionStatus={session.status} />
+                ))}
+                {session.status === 'error' && (
+                  <div className="run-error" role="alert">
+                    <span className="run-error-icon">
+                      <AlertTriangle size={13} />
+                    </span>
+                    <div className="run-error-body">
+                      <b className="run-error-title">{errorTitle}</b>
+                      {lastError && lastError !== errorTitle && <p className="run-error-detail">{lastError}</p>}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm run-error-retry"
+                      onClick={() => retryRun(session.id)}
+                    >
+                      <RotateCcw size={12} /> 重试
+                    </button>
+                  </div>
+                )}
+                <div className="chat-tail" />
               </div>
+            ) : (
+              // 没有选中会话（或会话还没有消息）时显示 hero：标题、建议卡、工作区选择与输入框。
+              <EmptyState project={project} hero={!session} />
             )}
-            <div className="chat-tail" />
           </div>
-        )}
-      </div>
 
-      <Composer showJump={showJump} onJump={() => scrollToBottom('smooth')} />
+          <Composer showJump={showJump} onJump={() => scrollToBottom('smooth')} />
+        </div>
+      </div>
     </div>
   )
 }

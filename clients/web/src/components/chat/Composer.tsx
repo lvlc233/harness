@@ -21,7 +21,6 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
 import { cn, compactNumber, flattenFiles } from '../../lib/format'
-import { modKey } from '../../lib/platform'
 import type { Attachment, Effort, Mention, PermissionMode } from '../../types'
 import { Menu, MenuItem } from '../ui/Logo'
 
@@ -33,12 +32,26 @@ const effortOptions: Array<{ id: Effort; label: string; desc: string }> = [
   { id: 'high', label: '高', desc: '更多推理，适合复杂改动' },
 ]
 
-const permissionOptions: Array<{ id: PermissionMode; label: string; desc: string; icon: typeof Shield }> = [
+const permissionOptions: Array<{
+  id: PermissionMode
+  label: string
+  desc: string
+  risk?: string
+  icon: typeof Shield
+}> = [
   { id: 'ask', label: '每次询问', desc: '执行命令前停下来确认', icon: Shield },
   { id: 'auto', label: '仅风险操作', desc: '只读工具自动放行，写入与网络仍需批准', icon: ShieldCheck },
-  { id: 'full', label: '完全访问', desc: '不再询问，直接执行', icon: ShieldAlert },
+  {
+    id: 'full',
+    label: '完全访问',
+    desc: '不再询问，直接执行',
+    risk: '跳过所有确认，仅在你信任任务时使用',
+    icon: ShieldAlert,
+  },
 ]
 
+// 无会话（hero 首屏）时还没有 session 承载运行配置；store 用 draft* 记住这些
+// 选择，并在首条消息创建会话时写进服务端运行，所以这里按草稿值展示且可编辑。
 const slashCommands = [
   { command: '/plan', label: '计划模式', desc: '先拆解目标，产出可审阅的执行计划' },
   { command: '/compact', label: '压缩上下文', desc: '保留结论，压缩较早的对话与工具输出' },
@@ -63,6 +76,9 @@ export function Composer({
   const attachments = useUIStore((state) => state.composerAttachments)
   const mentions = useUIStore((state) => state.composerMentions)
   const planMode = useUIStore((state) => state.planMode)
+  const draftModel = useUIStore((state) => state.draftModel)
+  const draftEffort = useUIStore((state) => state.draftEffort)
+  const draftPermission = useUIStore((state) => state.draftPermission)
   const setDraft = useUIStore((state) => state.setComposerDraft)
   const addAttachment = useUIStore((state) => state.addAttachment)
   const removeAttachment = useUIStore((state) => state.removeAttachment)
@@ -78,21 +94,69 @@ export function Composer({
   const pushToast = useUIStore((state) => state.pushToast)
 
   const session = sessions.find((entry) => entry.id === activeSessionId)
+  // 没有 activeSession 时是 hero 首屏：输入框仍然可用，store 会在首条消息时建会话。
+  const hero = !session
   const [menu, setMenu] = useState<MenuName>(null)
   const [menuIndex, setMenuIndex] = useState(0)
   const [dragging, setDragging] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  // IME 组合输入期间不要量高：height=0 的测量会强制重排并把内部滚动钳到 0，
+  // 组合串和候选框会因此抖动。组合结束在 onCompositionEnd 里补量一次。
+  const composingRef = useRef(false)
+
+  const measureHeight = () => {
+    const el = textareaRef.current
+    if (!el) return
+    if (el.value.length === 0) {
+      // 空草稿交给 CSS 的 min-height；不写死高度，也就不用走 height=0 的强制重排。
+      el.style.height = ''
+      return
+    }
+    const { scrollTop, selectionStart, value } = el
+    const atCaretEnd = document.activeElement === el && selectionStart === value.length
+    el.style.height = '0px'
+    el.style.height = `${Math.min(210, Math.max(52, el.scrollHeight))}px`
+    // 光标在末尾时贴到底部，避免光标已经跑到可见区域外。
+    el.scrollTop = atCaretEnd ? el.scrollHeight : scrollTop
+  }
+
+  const focusInput = (caret: 'start' | 'end') => {
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      // 空草稿钉在起点；已有文本一律落到末尾。placeholder 和插入点画在同一行，
+      // 只要空输入的插入点不是 0，光标就会落在 placeholder 文字右侧。
+      const at = caret === 'end' || el.value.length > 0 ? el.value.length : 0
+      el.setSelectionRange(at, at)
+    })
+  }
 
   useEffect(() => {
-    const onFocus = () => textareaRef.current?.focus()
+    const onFocus = () => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      const at = el.value.length
+      el.setSelectionRange(at, at)
+    }
     window.addEventListener('harness:focus-composer', onFocus)
     return () => window.removeEventListener('harness:focus-composer', onFocus)
   }, [])
 
   useEffect(() => {
-    if (!session || session.messages.length > 0) return
-    const frame = requestAnimationFrame(() => textareaRef.current?.focus())
+    if (session && session.messages.length > 0) return
+    const frame = requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      // 新建会话 / 切换会话 / hero 首屏自动聚焦时，浏览器可能沿用上一轮的
+      // selection（例如发送后仍有残留偏移），这里显式给一个确定位置：
+      // 空草稿在起点，带草稿在末尾。
+      const at = el.value.length
+      el.setSelectionRange(at, at)
+    })
     return () => cancelAnimationFrame(frame)
   }, [activeSessionId, session?.messages.length])
 
@@ -100,28 +164,25 @@ export function Composer({
     setMenuIndex(0)
   }, [menu])
 
-  // 量高前先把高度归零，浏览器会因此把 textarea 的内部滚动位置钳到 0。恢复原滚动位置；
-  // 光标在末尾（连续输入、粘贴）时贴到底部，避免光标已经跑到可见区域外。
   useEffect(() => {
-    const el = textareaRef.current
-    if (!el) return
-    const { scrollTop, selectionStart, value } = el
-    const atCaretEnd = document.activeElement === el && selectionStart === value.length
-    el.style.height = '0px'
-    el.style.height = `${Math.min(210, Math.max(52, el.scrollHeight))}px`
-    el.scrollTop = atCaretEnd ? el.scrollHeight : scrollTop
+    if (composingRef.current) return
+    measureHeight()
   }, [draft])
 
-  if (!session) return null
-
-  const model = models.find((entry) => entry.id === session.model)
-  const running = session.status === 'running'
-  const waiting = session.status === 'waiting'
-  const pendingQuestion = session.messages.some(
+  const model = session
+    ? models.find((entry) => entry.id === session.model)
+    : (models.find((entry) => entry.id === draftModel)
+      ?? models.find((entry) => entry.isDefault)
+      ?? models[0])
+  const effort: Effort = session?.effort ?? draftEffort
+  const permission: PermissionMode = session?.permission ?? draftPermission
+  const running = session?.status === 'running'
+  const waiting = session?.status === 'waiting'
+  const fixedPermission = Boolean(session) && (running || waiting)
+  const pendingQuestion = session?.messages.some(
     (item) => item.kind === 'question' && item.question.status === 'pending',
-  )
+  ) ?? false
   const disabled = (waiting && !pendingQuestion) || (!draft.trim() && attachments.length === 0)
-  const contextPercent = Math.round((session.contextUsed / session.contextWindow) * 100)
   const mentionFiles = flattenFiles(files)
     .filter((node) => node.type === 'file')
     .slice(0, 20)
@@ -141,7 +202,7 @@ export function Composer({
   }
 
   const submit = () => {
-    if (running) {
+    if (running && session) {
       stopRun(session.id)
       return
     }
@@ -154,7 +215,7 @@ export function Composer({
     const store = useUIStore.getState()
     store.toasts.slice().forEach((toast) => store.dismissToast(toast.id))
     setMenu(null)
-    requestAnimationFrame(() => textareaRef.current?.focus())
+    focusInput('start')
   }
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -195,12 +256,13 @@ export function Composer({
       compactContext()
       setDraft('')
       setMenu(null)
+      focusInput('start')
       return
     }
     if (command === '/plan') setPlanMode(true)
     setDraft(`${command} `)
     setMenu(null)
-    requestAnimationFrame(() => textareaRef.current?.focus())
+    focusInput('end')
   }
 
   const addWorkspaceFile = (path: string) => {
@@ -227,7 +289,16 @@ export function Composer({
     }
     addMention(mention)
     setMenu(null)
-    requestAnimationFrame(() => textareaRef.current?.focus())
+    focusInput('end')
+  }
+
+  const choosePermission = (next: PermissionMode) => {
+    setPermission(next)
+    setMenu(null)
+    if (fixedPermission) {
+      // 服务端在创建运行时就固定了权限，运行中的切换只影响下一次运行。
+      pushToast('权限已更新，下次运行生效', 'info')
+    }
   }
 
   return (
@@ -318,6 +389,13 @@ export function Composer({
               if (value === '/') setMenu('slash')
               if (value.endsWith('@') && !value.includes('@ ', value.length - 2)) setMenu('mention')
             }}
+            onCompositionStart={() => {
+              composingRef.current = true
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false
+              measureHeight()
+            }}
             onKeyDown={onKeyDown}
             aria-label="消息输入"
             aria-disabled={waiting && !pendingQuestion}
@@ -341,7 +419,7 @@ export function Composer({
                   <MenuItem icon={<FolderOpen size={14} />} onClick={() => fileInputRef.current?.click()}>
                     浏览本地文件…
                   </MenuItem>
-                  {session.changes.slice(0, 3).map((change) => (
+                  {(session?.changes ?? []).slice(0, 3).map((change) => (
                     <MenuItem
                       key={change.path}
                       icon={<FileIcon size={14} />}
@@ -454,136 +532,233 @@ export function Composer({
             </div>
 
             <div className="composer-run">
-              <div className="menu-anchor">
-                <button
-                  type="button"
-                  className="composer-pill"
-                  disabled={waiting}
-                  onClick={() => setMenu(menu === 'model' ? null : 'model')}
-                >
-                  <Cpu size={12} />
-                  {model ? (
-                    <>
-                      <span className="model-full">{model.name}</span>
-                      <span className="model-short">{model.name.replace('DeepSeek ', '')}</span>
-                    </>
-                  ) : (
-                    <span>模型</span>
-                  )}
-                  <ChevronDown size={10} />
-                </button>
-                <Menu
-                  open={menu === 'model'}
-                  onClose={() => setMenu(null)}
-                  align="right"
-                  up
-                  width={296}
-                  className="model-menu"
-                >
-                  <div className="menu-label">模型</div>
-                  {models.map((entry) => (
-                    <button
-                      type="button"
-                      className={cn('menu-item model-item', entry.id === session.model && 'selected')}
-                      key={entry.id}
-                      disabled={!entry.enabled}
-                      onClick={() => {
-                        setModel(entry.id)
-                        setMenu(null)
-                      }}
-                    >
-                      <span className="model-provider">{entry.provider.slice(0, 1)}</span>
-                      <span className="model-text">
-                        <span className="model-name">{entry.name}</span>
-                        <span className="model-meta mono">
-                          {compactNumber(entry.context)} ctx · ${entry.priceIn}/${entry.priceOut}
+              {/* 模型 / 强度 / 权限属于发送配置，和右侧发送动作之间留一条细线分隔。
+                  无会话时它们还没有承载对象，按服务端首条运行的默认值只读展示。 */}
+              <div
+                className="composer-config"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 1,
+                  paddingRight: 5,
+                  marginRight: 2,
+                  borderRight: '1px solid var(--line-soft)',
+                }}
+              >
+                <div className="menu-anchor">
+                  <button
+                    type="button"
+                    className="composer-pill"
+                    disabled={waiting}
+                    title={hero ? '首条消息会按这个模型创建运行' : '模型'}
+                    onClick={() => setMenu(menu === 'model' ? null : 'model')}
+                  >
+                    <Cpu size={12} />
+                    {model ? (
+                      <>
+                        <span className="model-full">{model.name}</span>
+                        <span className="model-short">{model.name.replace('DeepSeek ', '')}</span>
+                      </>
+                    ) : (
+                      <span>模型</span>
+                    )}
+                    <ChevronDown size={10} />
+                  </button>
+                  <Menu
+                    open={menu === 'model'}
+                    onClose={() => setMenu(null)}
+                    align="right"
+                    up
+                    width={296}
+                    className="model-menu"
+                  >
+                    <div className="menu-label">模型</div>
+                    {models.map((entry) => (
+                      <button
+                        type="button"
+                        className={cn('menu-item model-item', entry.id === model?.id && 'selected')}
+                        key={entry.id}
+                        disabled={!entry.enabled}
+                        onClick={() => {
+                          setModel(entry.id)
+                          setMenu(null)
+                        }}
+                      >
+                        <span className="model-provider">{entry.provider.slice(0, 1)}</span>
+                        <span className="model-text">
+                          <span className="model-name">{entry.name}</span>
+                          <span className="model-meta mono">
+                            {compactNumber(entry.context)} ctx · ${entry.priceIn}/${entry.priceOut}
+                          </span>
                         </span>
-                      </span>
-                      {entry.id === session.model ? (
-                        <Check size={13} className="menu-check" />
-                      ) : !entry.enabled ? (
-                        <span className="model-off">未启用</span>
-                      ) : null}
-                    </button>
-                  ))}
-                </Menu>
-              </div>
+                        {entry.id === model?.id ? (
+                          <Check size={13} className="menu-check" />
+                        ) : !entry.enabled ? (
+                          <span className="model-off">未启用</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </Menu>
+                </div>
 
-              <div className="menu-anchor">
-                <button
-                  type="button"
-                  className="composer-pill"
-                  disabled={waiting}
-                  onClick={() => setMenu(menu === 'effort' ? null : 'effort')}
-                >
-                  <Zap size={11} />
-                  {effortOptions.find((option) => option.id === session.effort)?.label ?? '中'}
-                  <ChevronDown size={10} />
-                </button>
-                <Menu open={menu === 'effort'} onClose={() => setMenu(null)} align="right" up width={220}>
-                  <div className="menu-label">推理强度</div>
-                  {effortOptions.map((option) => (
-                    <button
-                      type="button"
-                      className="menu-item setting-item"
-                      key={option.id}
-                      onClick={() => {
-                        setEffort(option.id)
-                        setMenu(null)
-                      }}
-                    >
-                      <span className="setting-dot" data-active={session.effort === option.id} />
-                      <span className="setting-text">
-                        <b>{option.label}</b>
-                        <span>{option.desc}</span>
-                      </span>
-                      {session.effort === option.id && <Check size={13} className="menu-check" />}
-                    </button>
-                  ))}
-                </Menu>
-              </div>
-
-              <div className="menu-anchor">
-                <button
-                  type="button"
-                  className={cn('composer-pill', session.permission === 'full' && 'danger')}
-                  disabled={waiting}
-                  onClick={() => setMenu(menu === 'permission' ? null : 'permission')}
-                >
-                  {session.permission === 'ask' ? (
-                    <Shield size={12} />
-                  ) : session.permission === 'auto' ? (
-                    <ShieldCheck size={12} />
-                  ) : (
-                    <ShieldAlert size={12} />
-                  )}
-                  {permissionOptions.find((option) => option.id === session.permission)?.label}
-                  <ChevronDown size={10} />
-                </button>
-                <Menu open={menu === 'permission'} onClose={() => setMenu(null)} align="right" up width={258}>
-                  <div className="menu-label">权限模式</div>
-                  {permissionOptions.map((option) => {
-                    const Icon = option.icon
-                    return (
+                <div className="menu-anchor">
+                  <button
+                    type="button"
+                    className="composer-pill"
+                    disabled={waiting}
+                    title={hero ? '首条消息会按这个推理强度创建运行' : '推理强度'}
+                    onClick={() => setMenu(menu === 'effort' ? null : 'effort')}
+                  >
+                    <Zap size={11} />
+                    {effortOptions.find((option) => option.id === effort)?.label ?? '中'}
+                    <ChevronDown size={10} />
+                  </button>
+                  <Menu open={menu === 'effort'} onClose={() => setMenu(null)} align="right" up width={220}>
+                    <div className="menu-label">推理强度</div>
+                    {effortOptions.map((option) => (
                       <button
                         type="button"
                         className="menu-item setting-item"
                         key={option.id}
                         onClick={() => {
-                          setPermission(option.id)
+                          setEffort(option.id)
                           setMenu(null)
                         }}
                       >
-                        <Icon size={14} />
+                        <span className="setting-dot" data-active={effort === option.id} />
                         <span className="setting-text">
                           <b>{option.label}</b>
                           <span>{option.desc}</span>
                         </span>
-                        {session.permission === option.id && <Check size={13} className="menu-check" />}
+                        {effort === option.id && <Check size={13} className="menu-check" />}
                       </button>
-                    )
-                  })}
-                </Menu>
+                    ))}
+                  </Menu>
+                </div>
+
+                <div className="menu-anchor">
+                  <button
+                    type="button"
+                    className={cn('composer-pill', permission === 'full' && 'danger')}
+                    disabled={waiting}
+                    title={
+                      fixedPermission
+                        ? '本次运行的权限已固定，切换在下次运行生效'
+                        : '权限模式'
+                    }
+                    onClick={() => setMenu(menu === 'permission' ? null : 'permission')}
+                  >
+                    {permission === 'ask' ? (
+                      <Shield size={12} />
+                    ) : permission === 'auto' ? (
+                      <ShieldCheck size={12} />
+                    ) : (
+                      <ShieldAlert size={12} />
+                    )}
+                    {permissionOptions.find((option) => option.id === permission)?.label}
+                    <ChevronDown size={10} />
+                  </button>
+                  <Menu
+                    open={menu === 'permission'}
+                    onClose={() => setMenu(null)}
+                    align="right"
+                    up
+                    width={284}
+                    className="permission-menu"
+                  >
+                    <div className="menu-label">权限模式</div>
+                    {permissionOptions.map((option) => {
+                      const Icon = option.icon
+                      const current = permission === option.id
+                      return (
+                        <button
+                          type="button"
+                          className="menu-item setting-item"
+                          key={option.id}
+                          data-tone={option.risk ? 'danger' : undefined}
+                          onClick={() => choosePermission(option.id)}
+                        >
+                          <Icon
+                            size={14}
+                            style={option.risk ? { color: 'var(--danger)' } : undefined}
+                          />
+                          <span className="setting-text">
+                            <b>{option.label}</b>
+                            <span>{option.desc}</span>
+                            {option.risk && (
+                              <span style={{ color: 'var(--danger)', fontSize: 9, lineHeight: 1.5 }}>
+                                {option.risk}
+                              </span>
+                            )}
+                          </span>
+                          {current && <Check size={13} className="menu-check" />}
+                        </button>
+                      )
+                    })}
+                    {fixedPermission && (
+                      <div
+                        className="menu-foot"
+                        data-tone="warning"
+                        role="note"
+                        style={{
+                          display: 'flex',
+                          gap: 6,
+                          alignItems: 'flex-start',
+                          margin: '4px 2px 0',
+                          padding: '6px 8px 2px',
+                          textAlign: 'left',
+                          fontFamily: 'var(--font-sans)',
+                          fontSize: 9.5,
+                          lineHeight: 1.55,
+                          color: 'var(--warning)',
+                        }}
+                      >
+                        <Shield size={11} style={{ flex: 'none', marginTop: 1 }} />
+                        <span>本次运行的权限在服务端创建时就已固定，切换在下次运行生效。</span>
+                      </div>
+                    )}
+                    {hero && (
+                      <div
+                        className="menu-foot"
+                        role="note"
+                        style={{
+                          display: 'flex',
+                          gap: 6,
+                          alignItems: 'flex-start',
+                          margin: '4px 2px 0',
+                          padding: '6px 8px 2px',
+                          textAlign: 'left',
+                          fontFamily: 'var(--font-sans)',
+                          fontSize: 9.5,
+                          lineHeight: 1.55,
+                          color: 'var(--text-3)',
+                        }}
+                      >
+                        <ShieldCheck size={11} style={{ flex: 'none', marginTop: 1 }} />
+                        <span>首条消息会按这里的选择创建运行。</span>
+                      </div>
+                    )}
+                    <div
+                      className="menu-foot"
+                      role="note"
+                      style={{
+                        display: 'flex',
+                        gap: 6,
+                        alignItems: 'flex-start',
+                        margin: '4px 2px 0',
+                        padding: '6px 8px 2px',
+                        textAlign: 'left',
+                        fontFamily: 'var(--font-sans)',
+                        fontSize: 9.5,
+                        lineHeight: 1.55,
+                        color: 'var(--text-3)',
+                      }}
+                    >
+                      <ShieldAlert size={11} style={{ flex: 'none', marginTop: 1, color: 'var(--warning)' }} />
+                      <span>命令以当前系统用户权限运行，无 OS 沙箱隔离。</span>
+                    </div>
+                  </Menu>
+                </div>
               </div>
 
               <button
@@ -599,31 +774,17 @@ export function Composer({
           </div>
         </div>
 
-        <div className="composer-hints">
-          <div className="composer-hints-left">
-            <span>
-              <span className="kbd">↵</span> 发送
-            </span>
-            <span>
-              <span className="kbd">⇧↵</span> 换行
-            </span>
-            <span className="composer-context-meter" title={`上下文占用 ${contextPercent}%`}>
-              <span className="meter">
-                <i style={{ width: `${Math.min(100, contextPercent)}%` }} />
-              </span>
-              上下文 {contextPercent}%
-            </span>
-            {showJump && onJump && (
+        {/* 快捷键与上下文占用已经在状态栏和 hero 提示里各有一处；输入块只保留
+            「回到最新」这类和当前输入动作相关的入口。 */}
+        {showJump && onJump && (
+          <div className="composer-hints">
+            <div className="composer-hints-left">
               <button type="button" className="hint-jump" onClick={onJump}>
                 <ArrowDown size={11} /> 回到最新
               </button>
-            )}
+            </div>
           </div>
-          <div className="composer-hints-right">
-            {planMode && <span className="plan-hint">计划模式 · 批准后再执行</span>}
-            <span className="mono">{modKey('K')}</span>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   )

@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ChevronDown,
   Download,
   FolderPlus,
   GitFork,
-  HardDrive,
   MoreHorizontal,
   PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Pin,
   PinOff,
@@ -16,11 +16,11 @@ import {
   Trash2,
 } from 'lucide-react'
 import { useUIStore } from '../../lib/store'
-import { compactNumber, relativeTime } from '../../lib/format'
+import { relativeTime } from '../../lib/format'
 import { modKey } from '../../lib/platform'
 import type { Session } from '../../types'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
-import { Menu, MenuItem } from '../ui/Logo'
+import { MenuItem } from '../ui/Logo'
 import { Modal } from '../ui/Modal'
 
 interface SessionMenuState {
@@ -39,14 +39,17 @@ function isSameDay(a: number, b: number) {
   )
 }
 
-export function Sidebar() {
+/**
+ * Chat 自带的会话栏：工作区选择、搜索、新建会话与会话分组。
+ * 只在 chat 视图里出现，收起状态由 store.sidebarOpen 控制（Cmd/Ctrl+B）。
+ */
+export function ChatSessions() {
   const projects = useUIStore((state) => state.projects)
   const sessions = useUIStore((state) => state.sessions)
   const activeProjectId = useUIStore((state) => state.activeProjectId)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
-  const usage = useUIStore((state) => state.usage)
-  const sidebarOpen = useUIStore((state) => state.sidebarOpen)
-  const setActiveProject = useUIStore((state) => state.setActiveProject)
+  const open = useUIStore((state) => state.sidebarOpen)
+  const setOpen = useUIStore((state) => state.setSidebarOpen)
   const setActiveSession = useUIStore((state) => state.setActiveSession)
   const createSession = useUIStore((state) => state.createSession)
   const deleteSession = useUIStore((state) => state.deleteSession)
@@ -54,14 +57,9 @@ export function Sidebar() {
   const togglePin = useUIStore((state) => state.togglePin)
   const forkSession = useUIStore((state) => state.forkSession)
   const exportSession = useUIStore((state) => state.exportSession)
-  const setView = useUIStore((state) => state.setView)
-  const setUsageRange = useUIStore((state) => state.setUsageRange)
-  const setSidebarOpen = useUIStore((state) => state.setSidebarOpen)
   const pushToast = useUIStore((state) => state.pushToast)
 
   const [query, setQuery] = useState('')
-  const [projectMenu, setProjectMenu] = useState(false)
-  const [addProjectOpen, setAddProjectOpen] = useState(false)
   const [sessionMenu, setSessionMenu] = useState<SessionMenuState | null>(null)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -109,9 +107,6 @@ export function Sidebar() {
     ].filter((group) => group.items.length > 0)
   }, [filtered])
 
-  const weeklyTokens = usage.slice(-7).reduce((total, day) => total + day.input + day.output, 0)
-  const weeklyBudget = 1_800_000
-
   const openSessionMenu = (event: React.MouseEvent, session: Session) => {
     event.stopPropagation()
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
@@ -143,101 +138,54 @@ export function Sidebar() {
 
   const selectSession = (session: Session) => {
     setActiveSession(session.id)
-    if (window.innerWidth <= 960) setSidebarOpen(false)
+    if (window.innerWidth <= 960) setOpen(false)
+  }
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        className="session-reveal"
+        onClick={() => setOpen(true)}
+        aria-label="展开会话栏"
+        title={`展开会话栏 · ${modKey('B')}`}
+      >
+        <PanelLeftOpen size={15} />
+        <span className="session-reveal-label">会话</span>
+      </button>
+    )
   }
 
   return (
     <>
-      <aside className="sidebar" aria-label="工作区与会话" inert={!sidebarOpen}>
-        <div className="sidebar-top">
-          <div className="menu-anchor">
-            <button
-              type="button"
-              className="project-switch"
-              onClick={() => setProjectMenu((open) => !open)}
-              aria-label="切换工作区"
-            >
-              <span
-                className="project-glyph"
-                style={{ background: `linear-gradient(145deg, ${activeProject.color}, ${activeProject.color}bb)` }}
-              >
-                {activeProject.name.slice(0, 1).toUpperCase()}
-              </span>
-              <span className="project-meta">
-                <span className="project-name">
-                  {activeProject.name}
-                  {activeProject.id === 'harness' && <span className="chip mono" style={{ height: 16, padding: '0 5px' }}>主</span>}
-                </span>
-                <span className="project-path truncate">{activeProject.path}</span>
-              </span>
-              <ChevronDown size={14} className="chev" />
-            </button>
-            <Menu open={projectMenu} onClose={() => setProjectMenu(false)} align="left" width={246}>
-              <div className="menu-label">工作区</div>
-              {projects.map((project) => (
-                <MenuItem
-                  key={project.id}
-                  active={project.id === activeProjectId}
-                  icon={
-                    <span
-                      className="project-glyph"
-                      style={{
-                        width: 20,
-                        height: 20,
-                        background: `linear-gradient(145deg, ${project.color}, ${project.color}bb)`,
-                        fontSize: 9,
-                      }}
-                    >
-                      {project.name.slice(0, 1).toUpperCase()}
-                    </span>
-                  }
-                  hint={`${sessions.filter((session) => session.projectId === project.id).length}`}
-                  onClick={() => {
-                    setActiveProject(project.id)
-                    setProjectMenu(false)
-                  }}
-                >
-                  {project.name}
-                </MenuItem>
-              ))}
-              <div className="menu-sep" />
-              <MenuItem icon={<FolderPlus size={14} />} onClick={() => {
-                setAddProjectOpen(true)
-                setProjectMenu(false)
-              }}>
-                添加本地工作区…
-              </MenuItem>
-              <MenuItem icon={<HardDrive size={14} />} onClick={() => {
-                setView('files')
-                setProjectMenu(false)
-              }}>
-                浏览工作区文件
-              </MenuItem>
-            </Menu>
-          </div>
+      <aside className="session-panel" aria-label="工作区与会话">
+        <div className="session-panel-head">
+          <WorkspacePicker />
           <button
             type="button"
-            className="sidebar-close icon-btn"
-            onClick={() => setSidebarOpen(false)}
+            className="session-panel-close icon-btn"
+            onClick={() => setOpen(false)}
             aria-label="收起会话栏"
-            title="收起会话栏"
+            title={`收起会话栏 · ${modKey('B')}`}
           >
             <PanelLeftClose size={16} />
           </button>
         </div>
 
-        <button type="button" className="new-session" onClick={() => createSession()}>
+        <button type="button" className="session-new" onClick={() => createSession()}>
           <span className="plus">
             <Plus size={13} strokeWidth={2.2} />
           </span>
           新建会话
-          <span className="kbd">{modKey('N')}</span>
+          <span className="session-new-hint truncate" title={activeProject?.path}>
+            {activeProject?.name}
+          </span>
         </button>
 
-        <label className="sidebar-search">
+        <label className="session-search">
           <Search size={13} />
           <input
-            id="sidebar-search-input"
+            id="session-search-input"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索会话与消息"
@@ -268,7 +216,7 @@ export function Sidebar() {
         <div className="session-scroll">
           {groups.length === 0 && (
             <div className="session-empty">
-              {query ? '没有匹配的会话' : '还没有会话，新建一个开始。'}
+              {query ? '没有匹配的会话' : '还没有会话。发送第一条消息就会创建。'}
             </div>
           )}
           {groups.map((group) => (
@@ -345,31 +293,13 @@ export function Sidebar() {
             </section>
           ))}
         </div>
-
-        <div className="sidebar-foot">
-          <button
-            type="button"
-            className="sidebar-usage"
-            onClick={() => {
-              setUsageRange('7')
-              setView('insights')
-            }}
-          >
-            <span className="sidebar-usage-top">
-              <span>最近 7 天用量</span>
-              <b>{compactNumber(weeklyTokens)}</b>
-            </span>
-            <span className="sidebar-usage-bar">
-              <i style={{ width: `${Math.min(100, Math.round((weeklyTokens / weeklyBudget) * 100))}%` }} />
-            </span>
-          </button>
-          <button type="button" className="sidebar-path" onClick={() => setView('files')}>
-            <HardDrive size={11} />
-            <span>{activeProject.path}</span>
-            <span className="local-badge">本地</span>
-          </button>
-        </div>
       </aside>
+      <div
+        className="session-scrim"
+        role="presentation"
+        onClick={() => setOpen(false)}
+        aria-hidden="true"
+      />
 
       {sessionMenu &&
         createPortal(
@@ -441,9 +371,174 @@ export function Sidebar() {
         {deleteTarget && <div className="confirm-target">{deleteTarget.title}</div>}
         <p className="confirm-note">运行中或等待响应的会话会被服务拒绝删除，请先停止运行。</p>
       </ConfirmDialog>
-
-      <AddProjectModal open={addProjectOpen} onClose={() => setAddProjectOpen(false)} />
     </>
+  )
+}
+
+/** 工作区选择器：会话栏顶部与 hero 共用。显示当前名 + 完整路径，列出全部工作区与会话数。 */
+export function WorkspacePicker({ compact = false }: { compact?: boolean }) {
+  const projects = useUIStore((state) => state.projects)
+  const sessions = useUIStore((state) => state.sessions)
+  const activeProjectId = useUIStore((state) => state.activeProjectId)
+  const setActiveProject = useUIStore((state) => state.setActiveProject)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [addOpen, setAddOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  const active = projects.find((project) => project.id === activeProjectId) ?? projects[0]
+
+  return (
+    <div className="workspace-picker menu-anchor" data-compact={compact ? 'true' : undefined}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="workspace-switch"
+        onClick={() => setMenuOpen((open) => !open)}
+        aria-label="切换工作区"
+        aria-expanded={menuOpen}
+        title={active ? `${active.name} · ${active.path}` : '切换工作区'}
+      >
+        <span
+          className="workspace-glyph"
+          style={active ? { background: `linear-gradient(145deg, ${active.color}, ${active.color}bb)` } : undefined}
+        >
+          {active?.name.slice(0, 1).toUpperCase()}
+        </span>
+        <span className="workspace-meta">
+          <span className="workspace-name">
+            {active?.name}
+            {active?.id === 'harness' && (
+              <span className="chip mono" style={{ height: 16, padding: '0 5px' }}>
+                主
+              </span>
+            )}
+          </span>
+          <span className="workspace-path truncate">{active?.path}</span>
+        </span>
+        <ChevronDown size={13} className="workspace-chev" />
+      </button>
+
+      {/* 菜单挂在 body 上：会话栏与 hero 的滚动容器都会裁掉溢出内容。 */}
+      <WorkspaceMenu
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        triggerRef={triggerRef}
+        width={compact ? 300 : 288}
+      >
+        <div className="menu-label">工作区</div>
+        {projects.map((project) => {
+          const count = sessions.filter((session) => session.projectId === project.id).length
+          return (
+            <button
+              type="button"
+              className="menu-item workspace-option"
+              key={project.id}
+              data-active={project.id === activeProjectId}
+              onClick={() => {
+                setActiveProject(project.id)
+                setMenuOpen(false)
+              }}
+            >
+              <span
+                className="workspace-glyph sm"
+                style={{ background: `linear-gradient(145deg, ${project.color}, ${project.color}bb)` }}
+              >
+                {project.name.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="workspace-option-text">
+                <span className="workspace-option-name">{project.name}</span>
+                <span className="workspace-option-path mono truncate">{project.path}</span>
+              </span>
+              <span className="menu-hint">{count} 个会话</span>
+              {project.id === activeProjectId && <span className="menu-check">✓</span>}
+            </button>
+          )
+        })}
+        <div className="menu-sep" />
+        <MenuItem
+          icon={<FolderPlus size={14} />}
+          onClick={() => {
+            setAddOpen(true)
+            setMenuOpen(false)
+          }}
+        >
+          添加本地工作区…
+        </MenuItem>
+      </WorkspaceMenu>
+
+      <AddProjectModal open={addOpen} onClose={() => setAddOpen(false)} />
+    </div>
+  )
+}
+
+function WorkspaceMenu({
+  open,
+  onClose,
+  triggerRef,
+  width,
+  children,
+}: {
+  open: boolean
+  onClose: () => void
+  triggerRef: React.RefObject<HTMLButtonElement | null>
+  width: number
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null)
+      return
+    }
+    const anchor = triggerRef.current
+    const el = ref.current
+    if (!anchor || !el) return
+    const rect = anchor.getBoundingClientRect()
+    const height = el.offsetHeight
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+    let top = rect.bottom + 6
+    if (top + height > window.innerHeight - 8) top = Math.max(8, rect.top - 6 - height)
+    setPos({ left, top })
+  }, [open, triggerRef, width])
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as Node
+      if (ref.current?.contains(target) || triggerRef.current?.contains(target)) return
+      onClose()
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open, onClose, triggerRef])
+
+  if (!open) return null
+
+  return createPortal(
+    <div
+      ref={ref}
+      className="menu workspace-menu"
+      role="menu"
+      style={{
+        position: 'fixed',
+        left: pos?.left ?? -9999,
+        top: pos?.top ?? -9999,
+        width,
+        visibility: pos ? 'visible' : 'hidden',
+      }}
+    >
+      {children}
+    </div>,
+    document.body,
   )
 }
 
@@ -529,7 +624,12 @@ function AddProjectModal({ open, onClose }: { open: boolean; onClose: () => void
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="添加本地工作区" description="工作区只保存在本机。Harness 不会上传路径或文件。">
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="添加本地工作区"
+      description="工作区只保存在本机。Harness 不会上传路径或文件。"
+    >
       <div className="form-field">
         <label htmlFor="project-name">名称</label>
         <input
@@ -562,7 +662,7 @@ function AddProjectModal({ open, onClose }: { open: boolean; onClose: () => void
           取消
         </button>
         <button type="button" className="btn btn-primary" onClick={submit} disabled={!name.trim()}>
-          添加并新建会话
+          添加工作区
         </button>
       </div>
     </Modal>

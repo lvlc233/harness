@@ -36,6 +36,32 @@
   --text-lg: 15px;
   --text-xl: 18px;
   --text-2xl: 23px;
+
+  /* Chat 面刻度：消息、思考块、工具卡、notice、建议卡共用。
+     正文与所有次要内容共用 --chat-gutter 左基线（头像 + 间隔）。 */
+  --chat-content-w: 900px;
+  --chat-pad-x: 32px;
+  --chat-pad-y: 24px;
+  --chat-avatar: 26px;
+  --chat-avatar-gap: 12px;
+  --chat-gutter: calc(var(--chat-avatar) + var(--chat-avatar-gap));
+
+  --chat-space-1: 4px;
+  --chat-space-2: 8px;
+  --chat-space-3: 12px;
+  --chat-space-4: 16px;
+  --chat-space-5: 24px;
+
+  --chat-card-pad: 10px;
+  --chat-leading-tight: 1.4;
+  --chat-leading-base: 1.6;
+  --chat-leading-body: 1.72;
+
+  --chat-fs-meta: var(--text-2xs);
+  --chat-fs-xs: var(--text-xs);
+  --chat-fs-sm: var(--text-sm);
+  --chat-fs-base: var(--text-base);
+  --chat-fs-body: var(--text-md);
 }
 
 [data-theme='dark'] {

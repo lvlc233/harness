@@ -136,6 +136,10 @@ interface UIState {
   composerDraft: string
   composerAttachments: Attachment[]
   composerMentions: Mention[]
+  /** Hero composer settings; a real session owns its own model/effort/permission. */
+  draftModel: string
+  draftEffort: Effort
+  draftPermission: PermissionMode
   planMode: boolean
   service: ServiceState
   workspaces: HarnessWorkspace[]
@@ -221,6 +225,10 @@ type LiveRun = {
 
 const liveRuns = new Map<string, LiveRun>()
 const notifiedRequests = new Set<string>()
+
+// The hero state has no session yet; a second Enter while the first message is
+// still creating one must not boot a second server session.
+let creatingSession = false
 
 function readSaved(): Partial<Persisted> | null {
   try {
@@ -616,6 +624,133 @@ export const useUIStore = create<UIState>()((set, get) => {
     return workspace
   }
 
+  // The hero page has no session to own model/effort/permission, so those
+  // choices live here until the first message creates one.
+  const resetDraftSettings = () => {
+    const models = get().models
+    const fallbackModel = models.find((entry) => entry.isDefault) ?? models[0]
+    set({ draftModel: fallbackModel?.id ?? '', draftEffort: 'high', draftPermission: 'ask' })
+  }
+
+  // harness-runtime's startHarnessRun has no model selection yet; the hero
+  // draft model must still reach the run record, so send the same /runs body
+  // with the optional model field instead of duplicating every call site.
+  const startRunWithModel = async (
+    workspace: HarnessWorkspace,
+    prompt: string,
+    options: {
+      mode?: 'plan'
+      permission: 'ask' | 'workspace' | 'full'
+      reasoningEffort: Effort
+      sessionId: string
+      model: string
+    },
+  ) => {
+    let response: Response
+    try {
+      response = await fetch('/api/harness/runs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify({
+          workspaceId: workspace.id,
+          expectedProjectPath: workspace.path,
+          boxId: crypto.randomUUID(),
+          prompt,
+          mode: options.mode,
+          permission: options.permission,
+          reasoningEffort: options.reasoningEffort,
+          sessionId: options.sessionId,
+          model: options.model,
+        }),
+      })
+    } catch {
+      throw new Error('无法连接本地 Harness 服务。请检查服务是否启动。')
+    }
+    const body = response.headers.get('content-type')?.includes('application/json')
+      ? await response.json()
+      : null
+    if (!response.ok || !body) {
+      throw new Error(body?.error ?? '无法连接本地 Harness 服务。请运行 npm start，并通过本地服务或开发代理打开工作台。')
+    }
+    return body as { id: string }
+  }
+
+  // Dispatching a run always goes through here: the caller has already written
+  // the optimistic user message and running state, so a creation or start
+  // failure only appends a readable error notice and never a fabricated reply.
+  const launchRun = async (
+    sessionId: string,
+    project: Project,
+    prompt: string,
+    settings: {
+      baseMessages: ChatItem[]
+      baseTokens: Session['tokens']
+      baseContextUsed: number
+      permission: 'ask' | 'workspace' | 'full'
+      mode?: 'plan'
+      effort: Effort
+      model?: string
+    },
+  ) => {
+    try {
+      const workspace = await resolveWorkspace(project)
+      const current = get().sessions.find((entry) => entry.id === sessionId)
+      if (!current) throw new Error('会话已不存在')
+      const previousRunId = current.runId
+      const created = previousRunId
+        ? await resumeHarnessRun(previousRunId, prompt, settings.mode)
+        : settings.model
+          ? await startRunWithModel(workspace, prompt, {
+              mode: settings.mode,
+              permission: settings.permission,
+              reasoningEffort: settings.effort,
+              sessionId: current.id,
+              model: settings.model,
+            })
+          : await startHarnessRun(workspace, prompt, {
+              mode: settings.mode,
+              permission: settings.permission,
+              reasoningEffort: settings.effort,
+              sessionId: current.id,
+            })
+      const reducer = new RunItemReducer({
+        scope: created.id,
+        active: true,
+        model: current.model || undefined,
+      })
+      const chain = [...(current.runChain ?? (previousRunId ? [previousRunId] : [])), created.id]
+      updateSession(sessionId, (entry) => ({ ...entry, runId: created.id, runChain: chain }))
+      await streamRun(
+        sessionId,
+        created.id,
+        settings.baseMessages,
+        settings.baseTokens,
+        settings.baseContextUsed,
+        reducer,
+      )
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      updateSession(sessionId, (entry) => ({
+        ...entry,
+        status: 'error',
+        runStartedAt: undefined,
+        lastEvent: '运行没有启动',
+        messages: [
+          ...entry.messages,
+          {
+            kind: 'notice',
+            id: uid('msg'),
+            ts: Date.now(),
+            text: `运行没有启动：${message}`,
+            tone: 'error',
+          },
+        ],
+      }))
+      notify('无法启动 Harness 运行', 'error')
+    }
+  }
+
   const removeSessionLocally = (sessionId: string) => {
     const state = get()
     const remaining = state.sessions.filter((session) => session.id !== sessionId)
@@ -631,6 +766,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         Object.entries(state.activityBySession).filter(([id]) => id !== sessionId),
       ),
     })
+    if (state.activeSessionId === sessionId && !next) resetDraftSettings()
   }
 
   return {
@@ -672,6 +808,9 @@ export const useUIStore = create<UIState>()((set, get) => {
     composerDraft: '',
     composerAttachments: [],
     composerMentions: [],
+    draftModel: '',
+    draftEffort: 'high',
+    draftPermission: 'ask',
     planMode: false,
     service: { status: 'connecting', model: '' },
     workspaces: [],
@@ -784,9 +923,12 @@ export const useUIStore = create<UIState>()((set, get) => {
           .filter((session) => !drafts.some((draft) => draft.id === session.id)),
       ]
       const activitiesById = new Map(loaded.map((entry) => [entry.session.id, entry.activities]))
-      const activeSessionId = merged.some((session) => session.id === get().activeSessionId)
-        ? get().activeSessionId
-        : (merged[0]?.id ?? '')
+      // Restore only the session this browser last had open. An empty selection
+      // is a real state (the hero page); do not silently pick the first session.
+      const restoredSessionId = get().activeSessionId
+      const activeSessionId = merged.some((session) => session.id === restoredSessionId)
+        ? restoredSessionId
+        : ''
       set({
         sessions: merged,
         activeSessionId,
@@ -800,6 +942,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         ),
         service: { status: 'connected', model: modelName },
       })
+      resetDraftSettings()
     },
 
     setTheme: (theme) => set({ theme }),
@@ -821,13 +964,17 @@ export const useUIStore = create<UIState>()((set, get) => {
       set({ activeProjectId: projectId })
       const sessions = get().sessions.filter((session) => session.projectId === projectId)
       const latest = sessions.sort((a, b) => b.updatedAt - a.updatedAt)[0]
-      if (latest) {
-        set({ activeSessionId: latest.id, view: 'chat' })
-      } else {
-        get().createSession(projectId)
-      }
+      // Switching workspaces never creates a session; with no history the chat
+      // shows the hero page and the first message creates the session.
+      set({ activeSessionId: latest?.id ?? '', view: 'chat' })
+      resetDraftSettings()
     },
     setActiveSession: (sessionId) => {
+      if (!sessionId) {
+        set({ activeSessionId: '', view: 'chat', paletteOpen: false })
+        resetDraftSettings()
+        return
+      }
       const session = get().sessions.find((entry) => entry.id === sessionId)
       if (!session) return
       set({
@@ -893,49 +1040,16 @@ export const useUIStore = create<UIState>()((set, get) => {
       const targetProject = projectId ?? state.activeProjectId
       const project = state.projects.find((entry) => entry.id === targetProject)
       if (!project) return
-      if (state.service.status !== 'connected') {
-        notify('本地 Harness 服务未启动，无法新建会话', 'warning')
-        return
-      }
-      void (async () => {
-        try {
-          const workspace = await resolveWorkspace(project)
-          const detail = await createHarnessSession(workspace.id)
-          const model = get().models.find((entry) => entry.isDefault) ?? get().models[0]
-          const session: Session = {
-            id: detail.id,
-            projectId: project.id,
-            title: detail.title || '新会话',
-            createdAt: detail.createdAt,
-            updatedAt: detail.updatedAt,
-            pinned: detail.pinned,
-            archived: false,
-            status: 'idle',
-            messages: [],
-            changes: [],
-            model: model?.id ?? '',
-            effort: 'high',
-            permission: 'ask',
-            tokens: { input: 0, output: 0 },
-            contextUsed: 0,
-            contextWindow: CONTEXT_WINDOW,
-            lastEvent: '新会话',
-            runChain: [],
-          }
-          set((current) => ({
-            sessions: [session, ...current.sessions.filter((entry) => entry.id !== session.id)],
-            activeSessionId: session.id,
-            activeProjectId: project.id,
-            view: 'chat',
-            sidebarOpen: window.innerWidth <= 960 ? false : current.sidebarOpen,
-          }))
-        } catch (error) {
-          notify(
-            `无法新建会话：${error instanceof Error ? error.message : String(error)}`,
-            'error',
-          )
-        }
-      })()
+      // A new session is only a draft selection: no service session exists
+      // until sendMessage delivers the first message. Callers (rail, top bar,
+      // palette, Cmd+N) all land on the hero page with this workspace active.
+      set({
+        activeProjectId: project.id,
+        activeSessionId: '',
+        view: 'chat',
+        sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
+      })
+      resetDraftSettings()
     },
     deleteSession: (sessionId) => {
       if (!get().sessions.some((session) => session.id === sessionId)) return
@@ -1028,8 +1142,6 @@ export const useUIStore = create<UIState>()((set, get) => {
     },
     sendMessage: (text) => {
       const state = get()
-      const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
-      if (!session) return
       if (state.service.status === 'offline') {
         notify('本地 Harness 服务未启动', 'warning')
         return
@@ -1038,24 +1150,27 @@ export const useUIStore = create<UIState>()((set, get) => {
         notify('正在连接本地 Harness 服务，请稍后重试', 'info')
         return
       }
-      if (session.status === 'running') {
-        notify('当前运行还未结束，请先停止', 'warning')
-        return
-      }
-      if (session.status === 'waiting') {
-        const pendingQuestion = session.messages.find(
-          (item): item is Extract<ChatItem, { kind: 'question' }> =>
-            item.kind === 'question' && item.question.status === 'pending',
-        )
-        if (pendingQuestion) {
-          const answer = (text ?? state.composerDraft).trim()
-          if (!answer) return
-          get().answerQuestion(pendingQuestion.question.id, [answer])
-          set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
+      const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
+      if (session) {
+        if (session.status === 'running') {
+          notify('当前运行还未结束，请先停止', 'warning')
           return
         }
-        notify('先处理待批准的请求，再继续', 'warning')
-        return
+        if (session.status === 'waiting') {
+          const pendingQuestion = session.messages.find(
+            (item): item is Extract<ChatItem, { kind: 'question' }> =>
+              item.kind === 'question' && item.question.status === 'pending',
+          )
+          if (pendingQuestion) {
+            const answer = (text ?? state.composerDraft).trim()
+            if (!answer) return
+            get().answerQuestion(pendingQuestion.question.id, [answer])
+            set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
+            return
+          }
+          notify('先处理待批准的请求，再继续', 'warning')
+          return
+        }
       }
       const raw = (text ?? state.composerDraft).trim()
       const attachments = state.composerAttachments
@@ -1071,25 +1186,93 @@ export const useUIStore = create<UIState>()((set, get) => {
       if (attachments.length > 0) {
         notify('附件内容不会上传到本地服务，只随消息显示', 'info')
       }
-      const project =
-        state.projects.find((entry) => entry.id === session.projectId) ??
-        state.projects.find((entry) => entry.id === state.activeProjectId)
+      const project = state.projects.find(
+        (entry) => entry.id === (session?.projectId ?? state.activeProjectId),
+      )
       if (!project) {
         notify('当前会话没有可用的工作区', 'warning')
         return
       }
+      const userItem: ChatItem = {
+        kind: 'user',
+        id: uid('msg'),
+        ts: Date.now(),
+        text: prompt,
+        attachments: attachments.length > 0 ? attachments : undefined,
+        mentions: mentions.length > 0 ? mentions : undefined,
+      }
 
-      const baseMessages: ChatItem[] = [
-        ...session.messages,
-        {
-          kind: 'user',
-          id: uid('msg'),
-          ts: Date.now(),
-          text: prompt,
-          attachments: attachments.length > 0 ? attachments : undefined,
-          mentions: mentions.length > 0 ? mentions : undefined,
-        },
-      ]
+      if (!session) {
+        // Hero page: the first message creates the session, then starts the run
+        // in it. Until creation succeeds the draft stays in the composer.
+        if (creatingSession) {
+          notify('正在创建会话，请稍候', 'info')
+          return
+        }
+        creatingSession = true
+        const defaultModel = state.models.find((entry) => entry.isDefault) ?? state.models[0]
+        const draftModel = state.draftModel || defaultModel?.id || ''
+        const draftEffort = state.draftEffort
+        const draftPermission = state.draftPermission
+        const permission: 'ask' | 'workspace' | 'full' =
+          draftPermission === 'full' ? 'full' : draftPermission === 'auto' ? 'workspace' : 'ask'
+        const planMode = state.planMode
+        void (async () => {
+          try {
+            const workspace = await resolveWorkspace(project)
+            const detail = await createHarnessSession(workspace.id)
+            const created: Session = {
+              id: detail.id,
+              projectId: project.id,
+              title: deriveTitle(prompt),
+              createdAt: detail.createdAt,
+              updatedAt: detail.updatedAt,
+              pinned: detail.pinned,
+              archived: false,
+              status: 'running',
+              messages: [userItem],
+              changes: [],
+              model: draftModel,
+              effort: draftEffort,
+              permission: draftPermission,
+              tokens: { input: 0, output: 0 },
+              contextUsed: 0,
+              contextWindow: CONTEXT_WINDOW,
+              lastEvent: '正在分析请求',
+              runStartedAt: Date.now(),
+              runChain: [],
+            }
+            set((current) => ({
+              sessions: [created, ...current.sessions.filter((entry) => entry.id !== created.id)],
+              activeSessionId: created.id,
+              activeProjectId: project.id,
+              view: 'chat',
+              composerDraft: '',
+              composerAttachments: [],
+              composerMentions: [],
+            }))
+            await launchRun(created.id, project, prompt, {
+              baseMessages: [userItem],
+              baseTokens: { input: 0, output: 0 },
+              baseContextUsed: 0,
+              permission,
+              mode: planMode ? 'plan' : undefined,
+              effort: draftEffort,
+              model: draftModel || undefined,
+            })
+          } catch (error) {
+            notify(
+              `无法创建会话：${error instanceof Error ? error.message : String(error)}`,
+              'error',
+            )
+          } finally {
+            creatingSession = false
+          }
+        })()
+        return
+      }
+
+      const baseMessages: ChatItem[] = [...session.messages, userItem]
       const baseTokens = { ...session.tokens }
       const baseContextUsed = session.contextUsed
       const permission: 'ask' | 'workspace' | 'full' =
@@ -1107,48 +1290,14 @@ export const useUIStore = create<UIState>()((set, get) => {
       }))
       set({ composerDraft: '', composerAttachments: [], composerMentions: [], view: 'chat' })
 
-      void (async () => {
-        try {
-          const workspace = await resolveWorkspace(project)
-          const current = get().sessions.find((entry) => entry.id === session.id) ?? session
-          const previousRunId = current.runId
-          const created = previousRunId
-            ? await resumeHarnessRun(previousRunId, prompt, mode)
-            : await startHarnessRun(workspace, prompt, {
-                mode,
-                permission,
-                reasoningEffort: effort,
-                sessionId: current.id,
-              })
-          const reducer = new RunItemReducer({
-            scope: created.id,
-            active: true,
-            model: current.model || undefined,
-          })
-          const chain = [...(current.runChain ?? (previousRunId ? [previousRunId] : [])), created.id]
-          updateSession(session.id, (entry) => ({ ...entry, runId: created.id, runChain: chain }))
-          await streamRun(session.id, created.id, baseMessages, baseTokens, baseContextUsed, reducer)
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          updateSession(session.id, (entry) => ({
-            ...entry,
-            status: 'error',
-            runStartedAt: undefined,
-            lastEvent: '运行没有启动',
-            messages: [
-              ...entry.messages,
-              {
-                kind: 'notice',
-                id: uid('msg'),
-                ts: Date.now(),
-                text: `运行没有启动：${message}`,
-                tone: 'error',
-              },
-            ],
-          }))
-          notify('无法启动 Harness 运行', 'error')
-        }
-      })()
+      void launchRun(session.id, project, prompt, {
+        baseMessages,
+        baseTokens,
+        baseContextUsed,
+        permission,
+        mode,
+        effort,
+      })
     },
     retryRun: (sessionId) => {
       const state = get()
@@ -1406,10 +1555,17 @@ export const useUIStore = create<UIState>()((set, get) => {
       get().pushToast('已记录你的选择', 'info')
     },
     setModel: (modelId) => {
+      const activeSessionId = get().activeSessionId
+      const session = get().sessions.find((entry) => entry.id === activeSessionId)
+      if (!session) {
+        // Hero draft: remember the choice for the session the first message creates.
+        set({ draftModel: modelId })
+        return
+      }
       const model = get().models.find((entry) => entry.id === modelId)
-      patchSession(get().activeSessionId, {
+      patchSession(activeSessionId, {
         model: modelId,
-        contextWindow: model?.context ?? get().sessions.find((entry) => entry.id === get().activeSessionId)?.contextWindow,
+        contextWindow: model?.context ?? session.contextWindow,
       })
     },
     setDefaultModel: (modelId) => {
@@ -1437,8 +1593,22 @@ export const useUIStore = create<UIState>()((set, get) => {
         ),
       }))
     },
-    setEffort: (effort) => patchSession(get().activeSessionId, { effort }),
-    setPermission: (permission) => patchSession(get().activeSessionId, { permission }),
+    setEffort: (effort) => {
+      const session = get().sessions.find((entry) => entry.id === get().activeSessionId)
+      if (!session) {
+        set({ draftEffort: effort })
+        return
+      }
+      patchSession(session.id, { effort })
+    },
+    setPermission: (permission) => {
+      const session = get().sessions.find((entry) => entry.id === get().activeSessionId)
+      if (!session) {
+        set({ draftPermission: permission })
+        return
+      }
+      patchSession(session.id, { permission })
+    },
 
     addProject: (name, path) => {
       const clean = name.trim()

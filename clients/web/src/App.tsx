@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { Rail } from './components/shell/Rail'
-import { Sidebar } from './components/shell/Sidebar'
 import { TopBar } from './components/shell/TopBar'
 import { StatusBar } from './components/shell/StatusBar'
 import { ToastStack } from './components/shell/ToastStack'
@@ -77,15 +76,18 @@ export function App() {
         return
       }
       if (meta && key === 'b') {
+        // 会话栏只属于 chat 视图；收起/展开入口也只在会话栏头部。
+        if (state.view !== 'chat') return
         event.preventDefault()
         state.toggleSidebar()
         return
       }
       if (meta && key === 'f') {
         event.preventDefault()
+        if (state.view !== 'chat') state.setView('chat')
         state.setSidebarOpen(true)
         window.setTimeout(() => {
-          const input = document.getElementById('sidebar-search-input') as HTMLInputElement | null
+          const input = document.getElementById('session-search-input') as HTMLInputElement | null
           input?.focus()
           input?.select()
         }, 30)
@@ -130,7 +132,7 @@ export function App() {
           state.setInspectorOpen(false)
           return
         }
-        if (!overlaysOpen && window.innerWidth <= 960 && state.sidebarOpen) {
+        if (!overlaysOpen && state.view === 'chat' && window.innerWidth <= 960 && state.sidebarOpen) {
           event.preventDefault()
           state.setSidebarOpen(false)
           return
@@ -155,13 +157,11 @@ export function App() {
   }, [])
 
   return (
-    <div className="app-shell" data-sidebar={sidebarOpen}>
+    <div className="app-shell" data-panel={view === 'chat' && sidebarOpen}>
       <a className="skip-link" href="#main-content">
         跳到主内容
       </a>
       <Rail />
-      <Sidebar />
-      {sidebarOpen && <div className="sidebar-scrim" onClick={() => useUIStore.getState().setSidebarOpen(false)} />}
       <div className="main" id="main-content" tabIndex={-1}>
         <TopBar />
         <div className="main-body">

@@ -21,7 +21,6 @@ import {
   Minimize2,
   RotateCcw,
   ShieldCheck,
-  Sparkles,
   Wrench,
   X,
 } from 'lucide-react'
@@ -32,6 +31,7 @@ import {
   compactNumber,
   formatDurationMs,
   formatTokens,
+  money,
   relativeTime,
   statusLabel,
   totalDiff,
@@ -272,83 +272,502 @@ function deriveModelActivity(session: Session): ActivityEvent[] {
   return events
 }
 
-function activityIcon(event: ActivityEvent) {
-  if (event.kind === 'tool') return <Wrench size={9} />
-  if (event.kind === 'subagent') return <Bot size={9} />
-  if (event.kind === 'approval') return <ShieldCheck size={9} />
-  if (event.kind === 'plan') return <Layers size={9} />
-  if (event.kind === 'error') return <AlertTriangle size={9} />
-  if (event.kind === 'run') return <Activity size={9} />
-  if (event.label.startsWith('思考')) return <Sparkles size={9} />
-  if (/token|用量/i.test(event.label)) return <Gauge size={9} />
-  return <CircleDashed size={9} />
+type TraceStatus = ActivityEvent['status']
+
+type TraceTokens = { input: number; output: number; total: number }
+
+type TraceChild = {
+  id: string
+  kind: 'tool' | 'subagent' | 'approval' | 'plan' | 'system' | 'retry' | 'error'
+  title: string
+  target?: string
+  detail?: string
+  status: TraceStatus
+  durationMs?: number
+}
+
+type TraceStep = {
+  id: string
+  step: number
+  startedAt: number
+  status: TraceStatus
+  durationMs?: number
+  model?: string
+  route?: string
+  contextChars?: number
+  usd?: number
+  tokens?: TraceTokens
+  retries: number
+  children: TraceChild[]
+  note?: string
+  error?: string
+}
+
+type TraceEntry = { kind: 'step'; step: TraceStep } | { kind: 'row'; row: TraceChild }
+
+/** Tool names come from the kernel in English; the trace stays in Chinese. */
+const toolTitles: Record<string, string> = {
+  read: '读取',
+  read_output: '读取输出',
+  read_resource: '读取资源',
+  read_skill: '读取技能',
+  edit: '编辑',
+  write: '写入',
+  mkdir: '新建目录',
+  list: '列目录',
+  glob: '匹配文件',
+  search: '搜索',
+  grep: '搜索',
+  stat: '查看信息',
+  terminal: '终端',
+  bash: '终端',
+  start_job: '启动任务',
+  get_job: '查询任务',
+  wait_job: '等待任务',
+  cancel_job: '取消任务',
+  web_fetch: '抓取网页',
+  get_plan: '读取计划',
+  update_plan: '更新计划',
+  ask_user: '询问用户',
+  todo_write: '更新任务',
+}
+
+function isChinese(text: string) {
+  return /[\u4e00-\u9fa5]/.test(text)
+}
+
+function recordOf(detail: string | undefined): Record<string, unknown> | undefined {
+  if (!detail) return undefined
+  const trimmed = detail.trim()
+  if (!trimmed.startsWith('{')) return undefined
+  try {
+    const value: unknown = JSON.parse(trimmed)
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function numberField(record: Record<string, unknown>, key: string) {
+  const value = record[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function stringField(record: Record<string, unknown>, key: string) {
+  const value = record[key]
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function tokensOf(detail: string | undefined): TraceTokens | undefined {
+  const record = recordOf(detail)
+  if (!record) return undefined
+  const input = numberField(record, 'inputTokens')
+  const output = numberField(record, 'outputTokens')
+  if (input === undefined || output === undefined) return undefined
+  return { input, output, total: numberField(record, 'totalTokens') ?? input + output }
+}
+
+function toolRow(event: ActivityEvent): TraceChild {
+  const [rawName, ...rest] = event.label.split(' · ')
+  const name = rawName.trim()
+  const target = rest.join(' · ').trim() || undefined
+  const known = toolTitles[name]
+  return {
+    id: event.id,
+    kind: event.kind === 'subagent' ? 'subagent' : 'tool',
+    title: known ?? (isChinese(name) ? name : '调用工具'),
+    target: known ? target : (target ?? name),
+    detail: known ? undefined : isChinese(name) ? event.detail : undefined,
+    status: event.status,
+    durationMs: event.durationMs,
+  }
+}
+
+function requestRow(event: ActivityEvent): TraceChild {
+  const [head, ...rest] = event.label.split(' · ')
+  return {
+    id: event.id,
+    kind: event.kind === 'plan' ? 'plan' : 'approval',
+    title: head.trim(),
+    target: rest.join(' · ').trim() || undefined,
+    status: event.status,
+    durationMs: event.durationMs,
+  }
+}
+
+function retryRow(event: ActivityEvent): TraceChild {
+  const detail = event.detail ?? ''
+  const attempt = /Attempt (\d+)/i.exec(detail)?.[1]
+  const wait = /in ([\d.]+) ms/i.exec(detail)?.[1]
+  const causeRaw = /after (.+?)(?:;|$)/i.exec(detail)?.[1]
+  const cause = causeRaw
+    ? causeRaw.trim().replace('connection failure', '连接失败')
+    : undefined
+  const model = /model: ([^;]+)/i.exec(detail)?.[1]?.trim()
+  const fallback = /fallback endpoint/i.test(detail)
+  const parts = [
+    attempt ? `第 ${attempt} 次` : undefined,
+    wait
+      ? `等待 ${Number(wait) >= 1000 ? `${(Number(wait) / 1000).toFixed(1)}s` : `${wait}ms`}`
+      : undefined,
+    cause,
+    model ? `→ ${model}` : undefined,
+  ].filter(Boolean)
+  return {
+    id: event.id,
+    kind: 'retry',
+    title: fallback ? '切换备用端点' : '重试模型请求',
+    detail: parts.join(' · ') || undefined,
+    status: 'waiting',
+  }
+}
+
+function systemRow(event: ActivityEvent): TraceChild | undefined {
+  const label = event.label.trim()
+  if (/^Model tools$/i.test(label)) {
+    return {
+      id: event.id,
+      kind: 'system',
+      title: '模型能力',
+      detail: '当前模型仅支持文本输出',
+      status: 'done',
+    }
+  }
+  if (/^Delegated usage$/i.test(label)) {
+    const record = recordOf(event.detail)
+    const tokens = record ? numberField(record, 'tokens') : undefined
+    return {
+      id: event.id,
+      kind: 'system',
+      title: '子代理用量',
+      detail: tokens === undefined ? undefined : `${formatTokens(tokens)} tok`,
+      status: 'done',
+    }
+  }
+  if (/^cost budget$/i.test(label)) {
+    return {
+      id: event.id,
+      kind: 'error',
+      title: '费用预算',
+      detail: event.detail,
+      status: event.status,
+    }
+  }
+  if (/compaction context size/i.test(label)) {
+    const record = recordOf(event.detail)
+    const after = record ? numberField(record, 'afterEstimatedTokens') : undefined
+    return {
+      id: event.id,
+      kind: 'system',
+      title: '压缩后上下文',
+      detail: after === undefined ? undefined : `约 ${formatTokens(after)} tok`,
+      status: 'done',
+    }
+  }
+  if (isChinese(label)) {
+    return {
+      id: event.id,
+      kind: event.status === 'error' ? 'error' : 'system',
+      title: label,
+      detail: event.detail && !event.detail.trim().startsWith('{') ? event.detail : undefined,
+      status: event.status,
+      durationMs: event.durationMs,
+    }
+  }
+  return {
+    id: event.id,
+    kind: event.status === 'error' ? 'error' : 'system',
+    title: '系统事件',
+    detail: [label, event.detail].filter(Boolean).join(' · '),
+    status: event.status,
+    durationMs: event.durationMs,
+  }
 }
 
 /**
- * Runs' model activity carries JSON payloads (usage counters, request
- * snapshots). Keep the readable part on the trace line instead of dumping it.
+ * Model steps are emitted as a start/finish pair plus usage, retry and cost
+ * events. Group them by label instead of collapsing rows by time, and keep the
+ * tool calls that follow each step as its children so the trace reads as a
+ * timeline: 模型调度 → 工具执行 → 下一轮模型。
  */
-function activityDetail(detail: string | undefined): string | undefined {
-  if (!detail) return undefined
-  const trimmed = detail.trim()
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
-    return trimmed.length > 72 ? `${trimmed.slice(0, 71)}…` : trimmed
-  }
-  try {
-    const value: unknown = JSON.parse(trimmed)
-    const record = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined
-    if (!record) return undefined
-    const input = typeof record.inputTokens === 'number' ? record.inputTokens : undefined
-    const output = typeof record.outputTokens === 'number' ? record.outputTokens : undefined
-    if (input !== undefined && output !== undefined) {
-      return `${formatTokens(input)} → ${formatTokens(output)} tok`
-    }
-    if (typeof record.command === 'string') {
-      return record.command.length > 64 ? `${record.command.slice(0, 63)}…` : record.command
-    }
-    if (typeof record.message === 'string') {
-      return record.message.length > 72 ? `${record.message.slice(0, 71)}…` : record.message
-    }
-    if (typeof record.totalChars === 'number') return `上下文 ${formatTokens(record.totalChars)} 字符`
-    if (typeof record.step === 'number') return `第 ${record.step} 步`
-    return undefined
-  } catch {
-    return trimmed.length > 72 ? `${trimmed.slice(0, 71)}…` : trimmed
-  }
-}
+function buildTrace(events: ActivityEvent[]): TraceEntry[] {
+  const entries: TraceEntry[] = []
+  const pending = new Map<string, TraceStep>()
+  let current: TraceStep | undefined
 
-/** Collapses a start/response pair sharing one label into a single row. */
-function mergeActivityRows(events: ActivityEvent[]): ActivityEvent[] {
-  const merged: ActivityEvent[] = []
-  for (const event of events) {
-    const previous = merged[merged.length - 1]
-    const mergeable = event.kind === 'run' || event.kind === 'system'
-    if (
-      mergeable &&
-      previous &&
-      previous.kind === event.kind &&
-      previous.label === event.label &&
-      Math.abs(event.ts - previous.ts) < 2000
-    ) {
-      merged[merged.length - 1] = {
-        ...event,
-        ts: previous.ts,
-        detail: event.detail ?? previous.detail,
-        durationMs: event.durationMs ?? previous.durationMs,
-        status: event.status === 'done' ? event.status : previous.status,
+  const createStep = (stepNo: number, ts: number, status: TraceStatus): TraceStep => {
+    const step: TraceStep = {
+      id: `step-${stepNo}-${entries.length}`,
+      step: stepNo,
+      startedAt: ts,
+      status,
+      retries: 0,
+      children: [],
+    }
+    entries.push({ kind: 'step', step })
+    current = step
+    return step
+  }
+
+  const attach = (row: TraceChild) => {
+    if (current) current.children.push(row)
+    else entries.push({ kind: 'row', row })
+  }
+
+  for (const event of [...events].sort((a, b) => a.ts - b.ts)) {
+    const label = event.label.trim()
+    const stepMatch = /^Model step (\d+)$/i.exec(label)
+    if (stepMatch) {
+      const stepNo = Number(stepMatch[1])
+      if (event.status === 'running') {
+        if (stepNo === 1 && entries.some((entry) => entry.kind === 'step')) {
+          entries.push({
+            kind: 'row',
+            row: { id: `run-${event.id}`, kind: 'system', title: '新一轮运行', status: 'done' },
+          })
+        }
+        const step = createStep(stepNo, event.ts, 'running')
+        pending.set(label, step)
+      } else {
+        const step = pending.get(label) ?? createStep(stepNo, event.ts, event.status)
+        pending.delete(label)
+        step.status = event.status
+        current = step
+        if (event.durationMs !== undefined) step.durationMs = event.durationMs
+        if (event.status === 'error') {
+          step.error = event.detail && !event.detail.trim().startsWith('{')
+            ? '模型请求未完成'
+            : '模型请求失败'
+        }
       }
       continue
     }
-    merged.push(event)
+
+    const outputMatch = /^模型输出 · 第 (\d+) 步$/.exec(label)
+    if (outputMatch) {
+      const step = createStep(Number(outputMatch[1]), event.ts, event.status)
+      step.note = event.detail
+      continue
+    }
+
+    if (/compaction token usage/i.test(label)) {
+      const tokens = tokensOf(event.detail)
+      if (tokens) {
+        attach({
+          id: event.id,
+          kind: 'system',
+          title: '压缩用量',
+          detail: `输入 ${formatTokens(tokens.input)} · 输出 ${formatTokens(tokens.output)}`,
+          status: 'done',
+        })
+      }
+      continue
+    }
+
+    if (/token usage/i.test(label)) {
+      const tokens = tokensOf(event.detail)
+      const model = recordOf(event.detail) ? stringField(recordOf(event.detail)!, 'model') : undefined
+      if (current) {
+        if (tokens) current.tokens = tokens
+        if (model) current.model = model
+      } else if (tokens) {
+        entries.push({
+          kind: 'row',
+          row: {
+            id: event.id,
+            kind: 'system',
+            title: '模型 token 用量',
+            detail: `输入 ${formatTokens(tokens.input)} · 输出 ${formatTokens(tokens.output)}`,
+            status: 'done',
+          },
+        })
+      }
+      continue
+    }
+
+    if (/retry/i.test(label)) {
+      attach(retryRow(event))
+      continue
+    }
+
+    if (/model cost \(usd\)/i.test(label)) {
+      const record = recordOf(event.detail)
+      if (current && record) {
+        const usd = numberField(record, 'usd')
+        if (usd !== undefined) current.usd = usd
+        const route = stringField(record, 'route')
+        if (route) current.route = route
+        const model = stringField(record, 'model')
+        if (model) current.model = model
+      }
+      continue
+    }
+
+    if (/snapshot/i.test(label)) {
+      const record = recordOf(event.detail)
+      const totalChars = record ? numberField(record, 'totalChars') : undefined
+      if (current && totalChars !== undefined) {
+        current.contextChars = totalChars
+      } else {
+        entries.push({
+          kind: 'row',
+          row: {
+            id: event.id,
+            kind: 'system',
+            title: '上下文快照',
+            detail: totalChars === undefined ? undefined : `约 ${formatTokens(totalChars)} 字符`,
+            status: 'done',
+          },
+        })
+      }
+      continue
+    }
+
+    if (event.kind === 'tool' || event.kind === 'subagent') {
+      attach(toolRow(event))
+      continue
+    }
+
+    if (event.kind === 'approval' || event.kind === 'plan') {
+      attach(requestRow(event))
+      continue
+    }
+
+    if (event.kind === 'error') {
+      entries.push({
+        kind: 'row',
+        row: {
+          id: event.id,
+          kind: 'error',
+          title: event.label.trim() || '运行失败',
+          detail: event.detail,
+          status: 'error',
+        },
+      })
+      continue
+    }
+
+    const row = systemRow(event)
+    if (!row) continue
+    attach(row)
   }
-  return merged
+
+  return entries
+}
+
+function matchesFilter(row: TraceChild, filter: 'all' | 'tool' | 'approval') {
+  if (filter === 'all') return true
+  if (filter === 'tool') return row.kind === 'tool' || row.kind === 'subagent'
+  return row.kind === 'approval'
+}
+
+function filterTrace(entries: TraceEntry[], filter: 'all' | 'tool' | 'approval'): TraceEntry[] {
+  if (filter === 'all') return entries
+  return entries
+    .map((entry): TraceEntry | null => {
+      if (entry.kind === 'row') return matchesFilter(entry.row, filter) ? entry : null
+      const children = entry.step.children.filter((row) => matchesFilter(row, filter))
+      return children.length > 0 ? { kind: 'step', step: { ...entry.step, children } } : null
+    })
+    .filter((entry): entry is TraceEntry => entry !== null)
+}
+
+function traceIcon(kind: TraceChild['kind']) {
+  if (kind === 'tool') return <Wrench size={10} />
+  if (kind === 'subagent') return <Bot size={10} />
+  if (kind === 'approval') return <ShieldCheck size={10} />
+  if (kind === 'plan') return <Layers size={10} />
+  if (kind === 'retry') return <RotateCcw size={10} />
+  if (kind === 'error') return <AlertTriangle size={10} />
+  return <CircleDashed size={10} />
+}
+
+function TraceChildRow({ row }: { row: TraceChild }) {
+  return (
+    <div className="trace-row" data-kind={row.kind} data-status={row.status}>
+      <span className="trace-row-icon">{traceIcon(row.kind)}</span>
+      <div className="trace-row-main">
+        <div className="trace-row-title">
+          <span className="trace-verb">{row.title}</span>
+          {row.target && <span className="trace-target mono">{row.target}</span>}
+          {row.status === 'error' && row.kind !== 'error' && (
+            <span className="trace-chip danger">失败</span>
+          )}
+          {row.status === 'waiting' && row.kind === 'approval' && (
+            <span className="trace-chip warn">等待</span>
+          )}
+        </div>
+        {row.detail && <div className="trace-row-detail">{row.detail}</div>}
+      </div>
+      <span className="trace-row-side mono">
+        {row.durationMs !== undefined ? formatDurationMs(row.durationMs) : ''}
+      </span>
+    </div>
+  )
+}
+
+function TraceStepRow({
+  step,
+  modelName,
+  provider,
+}: {
+  step: TraceStep
+  modelName: string
+  provider?: string
+}) {
+  return (
+    <div className="trace-step" data-status={step.status}>
+      <div className="trace-step-head">
+        <span className="trace-step-no mono">#{step.step}</span>
+        <div className="trace-step-main">
+          <div className="trace-step-title">
+            <span className="trace-title">模型调用</span>
+            <span className="trace-model mono">{modelName}</span>
+            {provider && <span className="trace-chip mono">{provider}</span>}
+            {step.route && <span className="trace-chip mono">路由 {step.route}</span>}
+            {step.retries > 0 && <span className="trace-chip warn">重试 {step.retries}</span>}
+            {step.status === 'error' && <span className="trace-chip danger">失败</span>}
+            {step.status === 'running' && <span className="trace-chip info">运行中</span>}
+          </div>
+          <div className="trace-step-meta">
+            {step.durationMs !== undefined && (
+              <span className="mono">耗时 {formatDurationMs(step.durationMs)}</span>
+            )}
+            {step.tokens && (
+              <>
+                <span className="mono">输入 {compactNumber(step.tokens.input)}</span>
+                <span className="mono">输出 {compactNumber(step.tokens.output)}</span>
+              </>
+            )}
+            {step.contextChars !== undefined && (
+              <span className="mono">上下文 {compactNumber(step.contextChars)} 字符</span>
+            )}
+            {step.usd !== undefined && <span className="mono">费用 {money(step.usd)}</span>}
+            {step.note && <span>{step.note}</span>}
+          </div>
+          {step.error && <div className="trace-error">{step.error}</div>}
+          {step.children.length > 0 && (
+            <div className="trace-children">
+              {step.children.map((row) => (
+                <TraceChildRow key={row.id} row={row} />
+              ))}
+            </div>
+          )}
+        </div>
+        <span className="trace-step-time mono">{clockTime(step.startedAt)}</span>
+      </div>
+    </div>
+  )
 }
 
 function ActivityTab({ session }: { session: Session }) {
   const activities = useUIStore((state) => state.activityBySession[session.id])
+  const models = useUIStore((state) => state.models)
   const [filter, setFilter] = useState<'all' | 'tool' | 'approval'>('all')
   const base = activities && activities.length > 0 ? activities : deriveActivity(session)
-  const events = useMemo(() => {
+  const trace = useMemo(() => {
     // The activity store wins when it already carries model/token events;
     // do not duplicate reconstructed rows underneath it.
     const supplied = base.some((event) => runtimeEventPattern.test(event.label))
@@ -359,13 +778,17 @@ function ActivityTab({ session }: { session: Session }) {
       if (event.kind === 'error') return !hasError
       return true
     })
-    return mergeActivityRows([...base, ...extra].sort((a, b) => a.ts - b.ts))
+    return buildTrace([...base, ...extra])
   }, [base, session])
-  const filtered = events.filter((event) => {
-    if (filter === 'all') return true
-    if (filter === 'tool') return event.kind === 'tool' || event.kind === 'subagent'
-    return event.kind === 'approval'
-  })
+  const entries = useMemo(() => filterTrace(trace, filter), [trace, filter])
+  const modelName = (id?: string) => {
+    const key = id ?? session.model
+    return models.find((model) => model.id === key)?.name ?? key ?? '模型'
+  }
+  const providerOf = (id?: string) => {
+    const provider = models.find((model) => model.id === (id ?? session.model))?.provider
+    return provider || undefined
+  }
 
   return (
     <div className="inspector-scroll">
@@ -380,29 +803,20 @@ function ActivityTab({ session }: { session: Session }) {
           ))}
         </div>
       </div>
-      <div className="activity-list">
-        {filtered.map((event, index) => {
-          const detail = activityDetail(event.detail)
-          return (
-            <div className="activity-row" key={event.id} data-status={event.status}>
-              <div className="activity-rail">
-                <span className="activity-node">{activityIcon(event)}</span>
-                {index < filtered.length - 1 && <span className="activity-line" />}
-              </div>
-              <div className="activity-main">
-                <div className="activity-label">{event.label}</div>
-                <div className="activity-meta">
-                  <span className="mono">{clockTime(event.ts)}</span>
-                  {detail && <span>{detail}</span>}
-                </div>
-              </div>
-              <span className="activity-duration mono">
-                {event.durationMs ? formatDurationMs(event.durationMs) : ''}
-              </span>
-            </div>
-          )
-        })}
-        {filtered.length === 0 && <div className="inspector-empty">还没有运行事件。</div>}
+      <div className="trace-list">
+        {entries.map((entry) =>
+          entry.kind === 'step' ? (
+            <TraceStepRow
+              key={entry.step.id}
+              step={entry.step}
+              modelName={modelName(entry.step.model)}
+              provider={providerOf(entry.step.model)}
+            />
+          ) : (
+            <TraceChildRow key={entry.row.id} row={entry.row} />
+          ),
+        )}
+        {entries.length === 0 && <div className="inspector-empty">还没有运行事件。</div>}
       </div>
     </div>
   )
