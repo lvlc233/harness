@@ -88,7 +88,7 @@ export function workspaceTools(
           signal.throwIfAborted();
           await mkdir(target);
           return JSON.stringify({ path, created: true });
-        });
+        }, signal);
       },
     },
     {
@@ -265,6 +265,7 @@ export function workspaceTools(
         }
         const target = await inside(path, !existing);
         return withFileLock(target, async () => {
+          signal.throwIfAborted();
           let mode = 0o666;
           let before: string | null = null;
           if (existing) {
@@ -319,7 +320,7 @@ export function workspaceTools(
           observations.set(target, fingerprint(content));
           if (checkpoint) await checkpoints!.applied(checkpoint);
           return `Written ${Buffer.byteLength(content)} bytes to ${path}`;
-        });
+        }, signal);
       },
     },
     {
