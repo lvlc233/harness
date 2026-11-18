@@ -23,7 +23,15 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 export type HarnessWorkspace = { id: string; path: string }
 
 export type HarnessServiceStatus =
-  | { kind: 'connected'; model: string; accepting: boolean; closing: boolean; storageHealthy: boolean }
+  | {
+      kind: 'connected'
+      model: string
+      accepting: boolean
+      closing: boolean
+      storageHealthy: boolean
+      /** The service accepts PATCH /runs/:id for live permission updates. */
+      permissionUpdates: boolean
+    }
   | { kind: 'disconnected' | 'invalid' }
 
 export async function readHarnessServiceStatus(signal: AbortSignal): Promise<HarnessServiceStatus> {
@@ -45,7 +53,10 @@ export async function readHarnessServiceStatus(signal: AbortSignal): Promise<Har
     return { kind: 'invalid' }
   }
   const { model, accepting, closing, storageHealthy } = body
-  return { kind: 'connected', model, accepting, closing, storageHealthy }
+  // Older services report capabilities without permissionUpdates; treat that
+  // (and any missing capabilities object) as "not supported".
+  const permissionUpdates = body.capabilities?.permissionUpdates === true
+  return { kind: 'connected', model, accepting, closing, storageHealthy, permissionUpdates }
 }
 
 export function bindHarnessWorkspace(id: string, path: string) {
@@ -155,6 +166,17 @@ export function deleteHarnessSession(id: string) {
 export function retryHarnessRun(id: string) {
   if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
   return request<{ id: string }>('/runs/' + id + '/retry', { method: 'POST' })
+}
+
+export type HarnessPermission = 'ask' | 'workspace' | 'full'
+
+export function updateHarnessPermission(id: string, permission: HarnessPermission) {
+  if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
+  return request<{ id: string; permission: HarnessPermission }>('/runs/' + id, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ permission }),
+  })
 }
 
 export function forkHarnessRun(id: string, messageIndex: number, prompt: string, title?: string) {

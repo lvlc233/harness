@@ -259,6 +259,8 @@ export interface ServiceState {
   status: 'connecting' | 'connected' | 'offline'
   model: string
   error?: string
+  /** The service accepts live permission updates during an active run. */
+  permissionUpdates?: boolean
 }
 
 export interface FileNode {

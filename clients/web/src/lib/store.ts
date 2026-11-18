@@ -61,6 +61,7 @@ import {
   startHarnessRun,
   stopHarnessRun,
   streamHarnessEvents,
+  updateHarnessPermission,
   updateHarnessSession,
   type HarnessSessionSummary,
   type HarnessWorkspace,
@@ -898,7 +899,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     draftEffort: 'high',
     draftPermission: 'ask',
     planMode: false,
-    service: { status: 'connecting', model: '' },
+    service: { status: 'connecting', model: '', permissionUpdates: false },
     workspaces: [],
 
     connectHarness: async () => {
@@ -908,6 +909,7 @@ export const useUIStore = create<UIState>()((set, get) => {
           service: {
             status: 'offline',
             model: '',
+            permissionUpdates: false,
             error:
               status.kind === 'invalid'
                 ? '当前地址未返回有效的 Harness 服务状态。'
@@ -1026,7 +1028,11 @@ export const useUIStore = create<UIState>()((set, get) => {
             activitiesById.get(session.id) ?? activityFromItems(session.id, session.messages),
           ]),
         ),
-        service: { status: 'connected', model: modelName },
+        service: {
+          status: 'connected',
+          model: modelName,
+          permissionUpdates: status.permissionUpdates === true,
+        },
       })
       resetDraftSettings()
     },
@@ -1729,12 +1735,36 @@ export const useUIStore = create<UIState>()((set, get) => {
       patchSession(session.id, { effort })
     },
     setPermission: (permission) => {
-      const session = get().sessions.find((entry) => entry.id === get().activeSessionId)
+      const state = get()
+      const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
       if (!session) {
         set({ draftPermission: permission })
         return
       }
+      const runId = session.runId
+      const live = Boolean(runId) && (session.status === 'running' || session.status === 'waiting')
+      if (!live || !runId || !state.service.permissionUpdates) {
+        // No active run, or an older service: the choice applies to the next run.
+        patchSession(session.id, { permission })
+        return
+      }
+      const previous = session.permission
+      if (previous === permission) return
+      const serverPermission: 'ask' | 'workspace' | 'full' =
+        permission === 'full' ? 'full' : permission === 'auto' ? 'workspace' : 'ask'
       patchSession(session.id, { permission })
+      void updateHarnessPermission(runId, serverPermission).then(
+        () => {
+          get().pushToast('权限已更新，本次运行立即生效', 'success')
+        },
+        (error: unknown) => {
+          patchSession(session.id, { permission: previous })
+          get().pushToast(
+            `无法更新本次运行权限：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        },
+      )
     },
 
     addProject: (name, path) => {

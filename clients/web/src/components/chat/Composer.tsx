@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -61,6 +62,19 @@ const slashCommands = [
   { command: '/export', label: '导出会话', desc: '把当前会话导出为 Markdown' },
 ]
 
+// 权限菜单底部的说明行共用一套排版，只按能力/运行状态换颜色和文案。
+const permissionNoteStyle = {
+  display: 'flex',
+  gap: 6,
+  alignItems: 'flex-start',
+  margin: '4px 2px 0',
+  padding: '6px 8px 2px',
+  textAlign: 'left',
+  fontFamily: 'var(--font-sans)',
+  fontSize: 9.5,
+  lineHeight: 1.55,
+} satisfies CSSProperties
+
 export function Composer({
   showJump = false,
   onJump,
@@ -92,6 +106,7 @@ export function Composer({
   const stopRun = useUIStore((state) => state.stopRun)
   const compactContext = useUIStore((state) => state.compactContext)
   const pushToast = useUIStore((state) => state.pushToast)
+  const permissionUpdates = useUIStore((state) => state.service.permissionUpdates === true)
 
   const session = sessions.find((entry) => entry.id === activeSessionId)
   // 没有 activeSession 时是 hero 首屏：输入框仍然可用，store 会在首条消息时建会话。
@@ -178,7 +193,11 @@ export function Composer({
   const permission: PermissionMode = session?.permission ?? draftPermission
   const running = session?.status === 'running'
   const waiting = session?.status === 'waiting'
-  const fixedPermission = Boolean(session) && (running || waiting)
+  // 与 store.setPermission 同一判据：有活跃运行且服务端支持 PATCH 时才即时生效；
+  // 否则服务端在创建运行时就固定了权限，切换只影响下一次运行。
+  const liveRun = Boolean(session?.runId) && (running || waiting)
+  const livePermission = liveRun && permissionUpdates
+  const fixedPermission = liveRun && !permissionUpdates
   const pendingQuestion = session?.messages.some(
     (item) => item.kind === 'question' && item.question.status === 'pending',
   ) ?? false
@@ -293,12 +312,10 @@ export function Composer({
   }
 
   const choosePermission = (next: PermissionMode) => {
+    // 写 session/草稿、运行中 PATCH 与 toast 都由 store 负责：支持动态权限且有
+    // 活跃运行时 store 会发「本次运行立即生效」，其它情况不发 toast、按下次运行处理。
     setPermission(next)
     setMenu(null)
-    if (fixedPermission) {
-      // 服务端在创建运行时就固定了权限，运行中的切换只影响下一次运行。
-      pushToast('权限已更新，下次运行生效', 'info')
-    }
   }
 
   return (
@@ -642,9 +659,11 @@ export function Composer({
                     className={cn('composer-pill', permission === 'full' && 'danger')}
                     disabled={waiting}
                     title={
-                      fixedPermission
-                        ? '本次运行的权限已固定，切换在下次运行生效'
-                        : '权限模式'
+                      livePermission
+                        ? '切换后立即对本次运行生效'
+                        : fixedPermission
+                          ? '本次运行的权限已固定，切换在下次运行生效'
+                          : '权限模式'
                     }
                     onClick={() => setMenu(menu === 'permission' ? null : 'permission')}
                   >
@@ -695,64 +714,52 @@ export function Composer({
                         </button>
                       )
                     })}
+                    {livePermission && (
+                      <div
+                        className="menu-foot"
+                        data-tone="success"
+                        role="note"
+                        style={{ ...permissionNoteStyle, color: 'var(--success)' }}
+                      >
+                        <ShieldCheck size={11} style={{ flex: 'none', marginTop: 1 }} />
+                        <span>切换后立即对本次运行生效。</span>
+                      </div>
+                    )}
                     {fixedPermission && (
                       <div
                         className="menu-foot"
                         data-tone="warning"
                         role="note"
-                        style={{
-                          display: 'flex',
-                          gap: 6,
-                          alignItems: 'flex-start',
-                          margin: '4px 2px 0',
-                          padding: '6px 8px 2px',
-                          textAlign: 'left',
-                          fontFamily: 'var(--font-sans)',
-                          fontSize: 9.5,
-                          lineHeight: 1.55,
-                          color: 'var(--warning)',
-                        }}
+                        style={{ ...permissionNoteStyle, color: 'var(--warning)' }}
                       >
                         <Shield size={11} style={{ flex: 'none', marginTop: 1 }} />
-                        <span>本次运行的权限在服务端创建时就已固定，切换在下次运行生效。</span>
+                        <span>服务端当前在运行创建后就固定权限，本次切换在下次运行生效。</span>
                       </div>
                     )}
                     {hero && (
                       <div
                         className="menu-foot"
                         role="note"
-                        style={{
-                          display: 'flex',
-                          gap: 6,
-                          alignItems: 'flex-start',
-                          margin: '4px 2px 0',
-                          padding: '6px 8px 2px',
-                          textAlign: 'left',
-                          fontFamily: 'var(--font-sans)',
-                          fontSize: 9.5,
-                          lineHeight: 1.55,
-                          color: 'var(--text-3)',
-                        }}
+                        style={{ ...permissionNoteStyle, color: 'var(--text-3)' }}
                       >
                         <ShieldCheck size={11} style={{ flex: 'none', marginTop: 1 }} />
                         <span>首条消息会按这里的选择创建运行。</span>
                       </div>
                     )}
+                    {session && !liveRun && (
+                      <div
+                        className="menu-foot"
+                        role="note"
+                        style={{ ...permissionNoteStyle, color: 'var(--text-3)' }}
+                      >
+                        <ShieldCheck size={11} style={{ flex: 'none', marginTop: 1 }} />
+                        <span>切换后对下次运行生效。</span>
+                      </div>
+                    )}
                     <div
                       className="menu-foot"
                       role="note"
-                      style={{
-                        display: 'flex',
-                        gap: 6,
-                        alignItems: 'flex-start',
-                        margin: '4px 2px 0',
-                        padding: '6px 8px 2px',
-                        textAlign: 'left',
-                        fontFamily: 'var(--font-sans)',
-                        fontSize: 9.5,
-                        lineHeight: 1.55,
-                        color: 'var(--text-3)',
-                      }}
+                      style={{ ...permissionNoteStyle, color: 'var(--text-3)' }}
                     >
                       <ShieldAlert size={11} style={{ flex: 'none', marginTop: 1, color: 'var(--warning)' }} />
                       <span>命令以当前系统用户权限运行，无 OS 沙箱隔离。</span>
