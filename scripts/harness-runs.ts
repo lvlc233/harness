@@ -76,7 +76,7 @@ type RunCreateInput = Pick<
   "workspaceId" | "boxId" | "prompt" | "cwd" | "permission"
 > &
   Pick<HarnessRun, "transcript" | "resumedFrom" | "forkMessageIndex" | "mode" | "compactOnly" | "goal" | "delegatedFrom" | "delegationRole" | "delegationBudget" | "outputSchema" | "reasoningEffort"> &
-  { clientRequestId?: string; expectedHeadRunId?: string | null; model?: string; primaryRoute?: string; sessionId?: string; newSession?: { title?: string; parentSessionId?: string; forkMessageId?: string } };
+  { clientRequestId?: string; clientRequestOperation?: HarnessRun["clientRequestOperation"]; expectedHeadRunId?: string | null; model?: string; primaryRoute?: string; sessionId?: string; newSession?: { title?: string; parentSessionId?: string; forkMessageId?: string } };
 
 type Runtime = AgentRuntime;
 export class HarnessRuns {
@@ -635,6 +635,7 @@ export class HarnessRuns {
     const run = structuredClone(source);
     delete run.clientRequestId;
     delete run.clientRequestSessionId;
+    delete run.clientRequestOperation;
     run.schemaVersion = 1;
     run.resumedFrom = source.id;
     run.importedFrom = source.id;
@@ -697,17 +698,8 @@ export class HarnessRuns {
     signal?.throwIfAborted();
     // Session assignment and creation must not race with rename, archive or restore.
     return withFileLock(this.sessionsFile, async () => {
-      if (input.clientRequestId !== undefined) {
-        if (typeof input.clientRequestId !== "string" || !input.clientRequestId.trim() || input.clientRequestId.length > 200)
-          throw new Error("Invalid clientRequestId");
-        const previous = [...this.runs.values()].find(run => run.workspaceId === input.workspaceId && run.clientRequestId === input.clientRequestId);
-        if (previous) {
-          this.assertSessionWritable(previous);
-          if (previous.clientRequestSessionId !== input.sessionId || previous.boxId !== input.boxId)
-            throw new Error("clientRequestId belongs to another session or box");
-          return this.get(previous.id);
-        }
-      }
+      const previous = this.findClientRequest(input);
+      if (previous) return previous;
       if (input.expectedHeadRunId !== undefined) {
         if (!input.sessionId || (input.expectedHeadRunId !== null &&
             (typeof input.expectedHeadRunId !== "string" || !/^[a-f\d-]{36}$/.test(input.expectedHeadRunId))))
@@ -718,6 +710,31 @@ export class HarnessRuns {
           throw new Error("Session head has changed; refresh the conversation before appending");
       }
       return this.admitRun(input, signal);
+    });
+  }
+  private findClientRequest(input: Pick<RunCreateInput, "workspaceId" | "boxId" | "sessionId" | "clientRequestId" | "clientRequestOperation">) {
+    if (input.clientRequestId === undefined) return;
+    if (typeof input.clientRequestId !== "string" || !input.clientRequestId.trim() || input.clientRequestId.length > 200)
+      throw new Error("Invalid clientRequestId");
+    const previous = [...this.runs.values()].find(run => run.workspaceId === input.workspaceId && run.clientRequestId === input.clientRequestId);
+    if (!previous) return;
+    this.assertSessionWritable(previous);
+    if (input.clientRequestOperation || previous.clientRequestOperation) {
+      if (input.clientRequestOperation?.type !== previous.clientRequestOperation?.type ||
+          input.clientRequestOperation?.sourceRunId !== previous.clientRequestOperation?.sourceRunId)
+        throw new Error("clientRequestId belongs to another operation or source run");
+    } else if (previous.clientRequestSessionId !== input.sessionId || previous.boxId !== input.boxId)
+      throw new Error("clientRequestId belongs to another session or box");
+    return this.get(previous.id);
+  }
+  private async operationRequest(id: string, type: NonNullable<HarnessRun["clientRequestOperation"]>["type"], clientRequestId?: string) {
+    if (clientRequestId === undefined) return;
+    return withFileLock(this.sessionsFile, async () => {
+      const source = this.runs.get(id);
+      if (!source) throw new Error("运行不存在。");
+      this.assertSessionWritable(source);
+      return this.findClientRequest({ workspaceId: source.workspaceId, boxId: source.boxId,
+        clientRequestId, clientRequestOperation: { type, sourceRunId: id } });
     });
   }
   private async admitRun(input: RunCreateInput, signal?: AbortSignal): Promise<HarnessRun> {
@@ -1023,7 +1040,9 @@ export class HarnessRuns {
           })),
       ];
   }
-  async resume(id: string, prompt: string, mode?: "plan" | "execute", selection?: unknown) {
+  async resume(id: string, prompt: string, mode?: "plan" | "execute", selection?: unknown, clientRequestId?: string) {
+    const repeated = await this.operationRequest(id, "resume", clientRequestId);
+    if (repeated) return repeated;
     const previous = this.get(id);
     this.assertSessionWritable(previous);
     const blockedReason = this.resumeBlocker(previous);
@@ -1036,6 +1055,7 @@ export class HarnessRuns {
       model = this.resolveRequestedModel(selection);
     }
     return this.create({
+      clientRequestId, clientRequestOperation: clientRequestId === undefined ? undefined : { type: "resume", sourceRunId: id },
       workspaceId: previous.workspaceId,
       boxId: previous.boxId,
       cwd: previous.cwd,
@@ -1052,7 +1072,9 @@ export class HarnessRuns {
 
     });
   }
-  async retry(id: string) {
+  async retry(id: string, clientRequestId?: string) {
+    const repeated = await this.operationRequest(id, "retry", clientRequestId);
+    if (repeated) return repeated;
     const previous = this.get(id);
     this.assertSessionWritable(previous);
     if (activeRun(previous.status)) throw new Error("请先结束原运行。");
@@ -1066,6 +1088,7 @@ export class HarnessRuns {
       parent?.transcript ? structuredClone(parent.transcript) : [];
     if (inputIndex < 0 && previous.forkMessageIndex !== undefined) transcript.splice(previous.forkMessageIndex + 1);
     return this.create({ workspaceId: previous.workspaceId, boxId: randomUUID(), cwd: previous.cwd,
+      clientRequestId, clientRequestOperation: clientRequestId === undefined ? undefined : { type: "retry", sourceRunId: id },
       permission: previous.permission, prompt: previous.prompt, model: this.continuationModel(previous),
       primaryRoute: this.continuationRoute(previous), mode: previous.mode, outputSchema: previous.outputSchema,
       reasoningEffort: previous.reasoningEffort, transcript, resumedFrom: previous.resumedFrom,
@@ -1096,7 +1119,9 @@ export class HarnessRuns {
     if (run && !validRunRecord({ ...this.metadata(run), transcript: [message] })) throw new Error("Invalid stored message");
     return structuredClone(message);
   }
-  async compact(id: string) {
+  async compact(id: string, clientRequestId?: string) {
+    const repeated = await this.operationRequest(id, "compact", clientRequestId);
+    if (repeated) return repeated;
     if (!this.options.supportsCompaction) throw new Error("Runtime does not support compaction");
     const previous = this.get(id);
     if (activeRun(previous.status) || !previous.transcript?.length)
@@ -1104,6 +1129,7 @@ export class HarnessRuns {
     if (previous.steering?.some(instruction => instruction.status === "queued"))
       throw new Error("Resume queued instructions before compacting");
     return this.create({
+      clientRequestId, clientRequestOperation: clientRequestId === undefined ? undefined : { type: "compact", sourceRunId: id },
       workspaceId: previous.workspaceId, boxId: previous.boxId, cwd: previous.cwd,
       permission: previous.permission, mode: previous.mode === "plan" ? "plan" : undefined,
       prompt: "Compact saved context", compactOnly: true, transcript: previous.transcript, resumedFrom: previous.id,
@@ -1112,7 +1138,9 @@ export class HarnessRuns {
       model: this.continuationModel(previous),
     });
   }
-  async fork(id: string, position: number | string, prompt: string, title?: string) {
+  async fork(id: string, position: number | string, prompt: string, title?: string, clientRequestId?: string) {
+    const repeated = await this.operationRequest(id, "fork", clientRequestId);
+    if (repeated) return repeated;
     const messageIndex = typeof position === "string" ? this.get(id).transcript?.findIndex(message => message.messageId === position) ?? -1 : position;
     const previous = this.get(id);
     this.assertSessionWritable(previous);
@@ -1126,6 +1154,7 @@ export class HarnessRuns {
       ? ("分叉：" + sourceTitle).slice(0, SESSION_TITLE_LIMIT)
       : cleanSessionTitle(title);
     return this.create({ workspaceId: previous.workspaceId, boxId: randomUUID(), cwd: previous.cwd,
+      clientRequestId, clientRequestOperation: clientRequestId === undefined ? undefined : { type: "fork", sourceRunId: id },
       permission: previous.permission, mode: previous.mode === "plan" ? "plan" : undefined, prompt, transcript: previous.transcript.slice(0, messageIndex + 1), resumedFrom: previous.id, forkMessageIndex: messageIndex,
       outputSchema: previous.outputSchema, reasoningEffort: previous.reasoningEffort, model: this.continuationModel(previous),
       newSession: { title: forkTitle, parentSessionId: previous.sessionId, forkMessageId: previous.transcript[messageIndex].messageId } });

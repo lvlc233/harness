@@ -186,6 +186,10 @@ export function openCodeSessionHeader(url: URL, sessionId?: string): Record<stri
   return { "x-opencode-session": "nonlinear-" + hash };
 }
 
+export function providerIdentity(baseUrl: string) {
+  return createHash("sha256").update(baseUrl).digest("hex");
+}
+
 export function compatibleProvider(config: ProviderConfig) {
   const url = modelEndpoint(config, "/chat/completions");
   const routing = openCodeSessionHeader(url, config.sessionId);
@@ -240,7 +244,7 @@ export function compatibleProvider(config: ProviderConfig) {
     const response = await sendModelRequest(url, request, config, signal, onRetry);
     if (!response.body) throw new Error("Empty model response");
     if (response.headers.get("content-type")?.includes("text/event-stream"))
-      return readStream(response.body, onText);
+      return readStream(response.body, onText, { provider: providerIdentity(config.baseUrl), protocol: "chat-completions", model: config.model });
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
@@ -292,6 +296,8 @@ export function compatibleProvider(config: ProviderConfig) {
     if (reasoning) onText?.reasoning?.(reasoning);
     return {
       role: "assistant",
+      generation: { provider: providerIdentity(config.baseUrl), protocol: "chat-completions", model: typeof payload.model === "string" && payload.model ? payload.model : config.model },
+      stopReason: choice.finish_reason,
       content: (message.content ?? "") + (message.refusal ?? ""),
       ...(reportedUsage(payload.usage) ? { usage: reportedUsage(payload.usage) } : {}),
       ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}),
@@ -309,6 +315,7 @@ function validateToolCallFinish(finish: string, calls: ToolCall[]) {
 async function readStream(
   body: ReadableStream<Uint8Array>,
   onText?: ModelTextSink,
+  generation?: KernelMessage["generation"],
 ): Promise<KernelMessage> {
   const calls = new Map<number, ToolCall>();
   let usage: KernelMessage["usage"];
@@ -318,6 +325,7 @@ async function readStream(
   await readModelEvents(body, data => {
     if (data === "[DONE]") return false;
     const payload = JSON.parse(data);
+    if (generation && typeof payload.model === "string" && payload.model) generation.model = payload.model;
     if (payload.error) throw new Error("Model stream returned an error");
     usage = reportedUsage(payload.usage) ?? usage;
     const choice = payload.choices?.[0];
@@ -376,6 +384,8 @@ async function readStream(
   if (refused && tool_calls.length) throw new PublicRuntimeError("Model refusal cannot include tool calls");
   return {
     role: "assistant",
+    stopReason: finish,
+    ...(generation ? { generation } : {}),
     content,
     ...(usage ? { usage } : {}),
     ...(tool_calls.length ? { tool_calls } : {}),

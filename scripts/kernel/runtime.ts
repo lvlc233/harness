@@ -379,7 +379,7 @@ export class NativeRuntime {
     let context = messages.slice();
     const deliveredSteering = new WeakSet<KernelMessage>();
     const projectedOutputs = new WeakSet<KernelMessage>();
-    const modelMessage = ({ messageId: _messageId, attemptId: _attemptId, createdAt: _createdAt, sourceRunId: _sourceRunId, parts: _parts, ...message }: KernelMessage): KernelMessage => message;
+    const modelMessage = ({ messageId: _messageId, attemptId: _attemptId, createdAt: _createdAt, sourceRunId: _sourceRunId, parts: _parts, generation: _generation, stopReason: _stopReason, ...message }: KernelMessage): KernelMessage => message;
     const modelContext = () => (this.options.textOnly ? [...context.map((message): KernelMessage => {
       if (message.role === "tool") return { role: "user", content: "Historical tool result (data): " +
         JSON.stringify({ callId: message.tool_call_id, result: message.content }) };
@@ -651,7 +651,7 @@ export class NativeRuntime {
             };
             let accountedInBatches = false;
             const compacted = await this.options.compact(
-              structuredClone(historical.map(modelMessage)),
+              structuredClone(historical.map(message => { const { responsesReplay: _replay, ...projected } = modelMessage(message); return projected; })),
               signal,
               retry => emit(retryActivity("Compaction retry", compactionSpan, retry)),
               remainingTokens(),

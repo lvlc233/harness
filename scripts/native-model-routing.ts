@@ -2,7 +2,7 @@ import type { NativeConfig } from "./serve-native";
 import type { RuntimeOptions } from "./runtime-contract";
 import { PartialModelError, type KernelOptions } from "./kernel/runtime";
 import { createCompactor } from "./kernel/compaction";
-import { compatibleProvider, ModelConnectionError, requestOutputTokens, TransientModelHttpError, type ProviderConfig } from "./kernel/provider";
+import { providerIdentity, compatibleProvider, ModelConnectionError, requestOutputTokens, TransientModelHttpError, type ProviderConfig } from "./kernel/provider";
 import type { ProviderLimits } from "./kernel/provider-limits";
 import { anthropicProvider } from "./kernel/provider-anthropic";
 import { responsesMinimumOutputTokens, responsesProvider } from "./kernel/provider-responses";
@@ -173,10 +173,17 @@ export function createNativeModelRouting(config: NativeConfig) {
           selectedRoute ? undefined : options.reasoningEffort ?? config.reasoningEffort,
         sessionId: options.sessionId,
       });
-      return (...args: Parameters<typeof generate>) => {
+      return async (...args: Parameters<typeof generate>) => {
         if (primaryRoute?.maxTokens !== undefined && (protocol ?? config.modelProtocol) === "responses")
           requestOutputTokens(maxTokens, maxTokens, responsesMinimumOutputTokens);
-        return generate(...args);
+        try { return await generate(...args); }
+        catch (error) {
+          if (error instanceof PartialModelError) {
+            error.partial.generation = { provider: providerIdentity(alternate?.baseUrl ?? config.baseUrl), protocol: protocol ?? config.modelProtocol ?? "chat-completions", model };
+            error.partial.stopReason = "length";
+          }
+          throw error;
+        }
       };
     };
     const send = sender(options.model, route);

@@ -25,7 +25,9 @@ const reply = (res: ServerResponse, code: number, value: unknown) => {
   });
   res.end(JSON.stringify(value));
 };
-async function body(req: IncomingMessage) {
+async function body(req: IncomingMessage, allowEmpty = false) {
+  if (allowEmpty && !req.headers["content-type"] && !req.headers["transfer-encoding"] &&
+      (!req.headers["content-length"] || req.headers["content-length"] === "0")) return {};
   if (!req.headers["content-type"]?.startsWith("application/json"))
     throw new Error("需要JSON请求。");
   let size = 0;
@@ -35,7 +37,14 @@ async function body(req: IncomingMessage) {
     if (size > 4 * 1024 * 1024) throw new Error("输入内容过大。");
     parts.push(chunk);
   }
+  if (allowEmpty && size === 0) return {};
   return JSON.parse(Buffer.concat(parts).toString("utf8"));
+}
+function clientRequestId(value: unknown): string | undefined {
+  if (value === undefined) return;
+  if (typeof value !== "string" || !value.trim() || value.length > 200)
+    throw new Error("clientRequestId must be a nonblank string of at most 200 characters");
+  return value;
 }
 export async function createHarnessServer(
   options: RuntimeOptions,
@@ -566,12 +575,11 @@ export async function createHarnessServer(
           }
           if (match[2] === "fork" && method === "POST") {
             const previous = runs.get(id), input = await body(req);
-            if (input.title !== undefined && typeof input.title !== "string")
-              throw new Error("会话标题需为1至200字符。");
+            const requestId = clientRequestId(input.clientRequestId);
             const next = await projectMutation(async () => {
             if ((await projects.root(previous.workspaceId)) !== previous.cwd)
               throw new Error("项目目录已改变，请先恢复原目录再分叉。");
-            return runs.fork(id, input.messageId ?? input.messageIndex, input.prompt, input.title);
+            return runs.fork(id, input.messageId ?? input.messageIndex, input.prompt, input.title, requestId);
             });
             reply(res, 201, { id: next.id });
             return true;
@@ -605,17 +613,19 @@ export async function createHarnessServer(
             const next = await projectMutation(async () => {
               const blocker = await workspaceBlocker();
               if (blocker) throw new Error(blocker);
-              return runs.resume(id, input.prompt, input.mode, input.model);
+              return runs.resume(id, input.prompt, input.mode, input.model, clientRequestId(input.clientRequestId));
             });
             reply(res, 201, { id: next.id });
             return true;
           }
           if (match[2] === "compact" && method === "POST") {
             const previous = runs.get(id);
+            const input = await body(req, true);
+            const requestId = clientRequestId(input.clientRequestId);
             const next = await projectMutation(async () => {
               if ((await projects.root(previous.workspaceId)) !== previous.cwd)
                 throw new Error("项目目录已改变，请先恢复原目录再压缩。");
-              return runs.compact(id);
+              return runs.compact(id, requestId);
             });
             reply(res, 201, { id: next.id });
             return true;
@@ -636,11 +646,13 @@ export async function createHarnessServer(
           }
           if (match[2] === "retry" && method === "POST") {
             const previous = runs.get(id);
+            const input = await body(req, true);
+            const requestId = clientRequestId(input.clientRequestId);
             if (activeRun(previous.status)) throw new Error("请先结束原运行。");
             const next = await projectMutation(async () => {
             if ((await projects.root(previous.workspaceId)) !== previous.cwd)
               throw new Error("项目目录已改变，请先恢复原目录再重试。");
-            return runs.retry(id);
+            return runs.retry(id, requestId);
             });
             reply(res, 201, { id: next.id });
             return true;

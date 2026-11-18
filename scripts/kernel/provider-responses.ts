@@ -1,5 +1,5 @@
 import type { KernelOptions } from "./runtime";
-import { modelEndpoint, openCodeSessionHeader, requestOutputTokens, sendModelRequest, type ProviderConfig } from "./provider";
+import { providerIdentity, modelEndpoint, openCodeSessionHeader, requestOutputTokens, sendModelRequest, type ProviderConfig } from "./provider";
 import { readResponsesStream, responsesInput } from "./responses-codec";
 import { PublicRuntimeError } from "../runtime-contract";
 
@@ -21,17 +21,20 @@ export function responsesProvider(config: ProviderConfig): KernelOptions["genera
         max_output_tokens: requestOutputTokens(config.maxTokens, remainingTokens, responsesMinimumOutputTokens),
         stream: true,
         store: false,
+        include: ["reasoning.encrypted_content"],
         ...(config.reasoningEffort ? { reasoning: { effort: config.reasoningEffort } } : {}),
         ...(outputSchema ? { text: { format: {
           type: "json_schema", name: "harness_output", strict: true, schema: outputSchema,
         } } } : {}),
-        ...responsesInput(messages, tools),
+        ...responsesInput(messages, tools, { provider: providerIdentity(config.baseUrl), model: config.model }),
       }),
     }, config, signal, onRetry);
     if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
       await response.body?.cancel();
       throw new PublicRuntimeError("Responses endpoint did not return an SSE stream");
     }
-    return readResponsesStream(response.body, onText, onText?.reasoning);
+    const message = await readResponsesStream(response.body, onText, onText?.reasoning, { provider: providerIdentity(config.baseUrl), protocol: "responses", model: config.model });
+    if (message.responsesReplay) message.responsesReplay = { ...message.responsesReplay, provider: providerIdentity(config.baseUrl), model: config.model };
+    return message;
   };
 }

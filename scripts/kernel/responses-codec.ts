@@ -6,9 +6,13 @@ import { isTokenCount } from "../../src/domain/run-usage";
 import { projectMessage } from "../session-messages";
 import { validateToolCallIdentities } from "./provider-tool-calls";
 
-export function responsesInput(messages: KernelMessage[], tools: KernelTool[]) {
+export function responsesInput(messages: KernelMessage[], tools: KernelTool[], identity?: { provider: string; model: string }) {
   const input: object[] = [];
   for (const message of messages.map(projectMessage)) {
+    if (identity && message.responsesReplay?.provider === identity.provider && message.responsesReplay.model === identity.model) {
+      input.push(...structuredClone(message.responsesReplay.output));
+      continue;
+    }
     if (message.role === "tool") {
       if (!message.tool_call_id) throw new Error("Missing tool result ID");
       input.push({ type: "function_call_output", call_id: message.tool_call_id, output: message.content ?? "" });
@@ -62,13 +66,15 @@ export function completedResponse(response: any): KernelMessage {
       ...(isTokenCount(reasoning) && reasoning <= output_tokens ? { reasoningTokens: reasoning } : {}) }
     : undefined;
   if (truncated) throw new PartialModelError("Model reached its output token limit; increase the configured limit or shorten the request", text.join(""), usage);
-  return { role: "assistant", content: text.join(""), ...(calls.length ? { tool_calls: calls } : {}), ...(usage ? { usage } : {}) };
+  return { role: "assistant", content: text.join(""), stopReason: calls.length ? "tool_calls" : "stop",
+    ...(response.output.some((item: any) => item.type === "reasoning") ? { responsesReplay: { provider: "", model: "", output: structuredClone(response.output) } } : {}), ...(calls.length ? { tool_calls: calls } : {}), ...(usage ? { usage } : {}) };
 }
 
 export async function readResponsesStream(
   body: ReadableStream<Uint8Array>,
   onText?: (text: string) => void,
   onReasoning?: (text: string) => void,
+  generation?: KernelMessage["generation"],
 ): Promise<KernelMessage> {
   let completed: KernelMessage | undefined;
   let reasoned = false;
@@ -86,6 +92,7 @@ export async function readResponsesStream(
       }
     } else if (event.type === "response.completed") {
       completed = completedResponse(event.response);
+      if (generation) completed.generation = { ...generation, model: typeof event.response.model === "string" && event.response.model ? event.response.model : generation.model };
       if (!reasoned && onReasoning) {
         const summary = reasoningSummary(event.response);
         if (summary) onReasoning(summary);

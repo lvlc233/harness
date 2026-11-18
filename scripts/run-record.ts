@@ -22,9 +22,40 @@ function validChannels(value: unknown) {
       server.execution === (server.transport === "docker" ? "docker" :
         server.transport === "stdio" ? "host" : "remote"));
 }
+function validReplay(value: Record<string, unknown>) {
+  if (value.responsesReplay === undefined) return true;
+  const replay = value.responsesReplay;
+  if (value.role !== "assistant" || !object(replay) || !id(replay.provider) || !id(replay.model) || !Array.isArray(replay.output)) return false;
+  const content: string[] = [];
+  const calls: object[] = [];
+  for (const item of replay.output) {
+    if (!object(item)) return false;
+    if (item.type === "reasoning") {
+      if (!id(item.id) || !Array.isArray(item.summary) || !item.summary.every(part => object(part) && part.type === "summary_text" && text(part.text)) ||
+          (item.encrypted_content !== undefined && !text(item.encrypted_content))) return false;
+    } else if (item.type === "message") {
+      if (item.role !== "assistant" || item.status !== "completed" || !Array.isArray(item.content)) return false;
+      for (const part of item.content) {
+        if (!object(part)) return false;
+        if (part.type === "output_text" && text(part.text)) content.push(part.text);
+        else if (part.type === "refusal" && text(part.refusal)) content.push(part.refusal);
+        else return false;
+      }
+    } else if (item.type === "function_call") {
+      if (!id(item.call_id) || !id(item.name) || !text(item.arguments)) return false;
+      calls.push({ id: item.call_id, type: "function", function: { name: item.name, arguments: item.arguments } });
+    } else return false;
+  }
+  const projected = projectMessage(value as RunMessage);
+  return content.join("") === (projected.content ?? "") && JSON.stringify(calls) === JSON.stringify(projected.tool_calls ?? []);
+}
+
 function message(value: unknown) {
   return (
     object(value) &&
+    (value.generation === undefined || (value.role === "assistant" && object(value.generation) && id(value.generation.provider) && id(value.generation.model) && member(value.generation.protocol, ["responses", "chat-completions", "anthropic-messages"]))) &&
+    (value.stopReason === undefined || (value.role === "assistant" && id(value.stopReason))) &&
+    validReplay(value) &&
     (value.messageId === undefined || id(value.messageId)) &&
     (value.attemptId === undefined || id(value.attemptId)) &&
     (value.createdAt === undefined || number(value.createdAt)) &&
@@ -99,6 +130,7 @@ function event(value: unknown) {
 export function validRunRecord(value: unknown): value is HarnessRun {
   return (
     object(value) &&
+    (value.clientRequestOperation === undefined || (object(value.clientRequestOperation) && member(value.clientRequestOperation.type, ["resume", "fork", "retry", "compact"]) && id(value.clientRequestOperation.sourceRunId))) &&
     (value.sessionOrder === undefined || (Number.isSafeInteger(value.sessionOrder) && (value.sessionOrder as number) > 0)) &&
     text(value.id) &&
     (value.mode === undefined || member(value.mode, ["execute", "plan"])) &&

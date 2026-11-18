@@ -1,6 +1,6 @@
 import type { KernelOptions, KernelMessage, ToolCall } from "./runtime";
 import { PartialModelError } from "./runtime";
-import { modelEndpoint, openCodeSessionHeader, requestOutputTokens, sendModelRequest, type ProviderConfig } from "./provider";
+import { providerIdentity, modelEndpoint, openCodeSessionHeader, requestOutputTokens, sendModelRequest, type ProviderConfig } from "./provider";
 import { readModelEvents } from "./model-sse";
 import { PublicRuntimeError } from "../runtime-contract";
 import { isTokenCount } from "../../src/domain/run-usage";
@@ -80,11 +80,11 @@ export function anthropicProvider(config: ProviderConfig): KernelOptions["genera
       await response.body?.cancel();
       throw new PublicRuntimeError("Messages endpoint did not return an SSE stream");
     }
-    return readMessages(response.body, onText);
+    return readMessages(response.body, onText, { provider: providerIdentity(config.baseUrl), protocol: "anthropic-messages", model: config.model });
   };
 }
 
-async function readMessages(body: ReadableStream<Uint8Array>, onText?: (chunk: string) => void): Promise<KernelMessage> {
+async function readMessages(body: ReadableStream<Uint8Array>, onText?: (chunk: string) => void, generation?: KernelMessage["generation"]): Promise<KernelMessage> {
   const blocks = new Map<number, { value: Block; json: string; closed: boolean }>();
   let started = false;
   let stopped = false;
@@ -97,6 +97,7 @@ async function readMessages(body: ReadableStream<Uint8Array>, onText?: (chunk: s
     if (event.type === "message_start") {
       if (started) throw invalid();
       started = true;
+      if (generation && typeof event.message?.model === "string" && event.message.model) generation.model = event.message.model;
       usage = event.message?.usage ?? {};
     } else if (event.type === "message_delta") {
       if (!started) throw invalid();
@@ -159,7 +160,8 @@ async function readMessages(body: ReadableStream<Uint8Array>, onText?: (chunk: s
   if ((reason === "tool_use") !== !!tool_calls.length) throw invalid();
   validateToolCallIdentities(tool_calls);
   return {
-    role: "assistant", content,
+    role: "assistant", content, stopReason: reason,
+    ...(generation ? { generation } : {}),
     usage: messagesUsage(usage),
     ...(tool_calls.length ? { tool_calls } : {}),
   };

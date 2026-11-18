@@ -66,6 +66,8 @@
 
 ## 消息与历史头
 
+`POST /runs/:id/resume`、`fork`、`retry` 和 `compact` 接受可选 `clientRequestId`（1–200 字符的非空字符串）。请求身份在工作区内唯一，并持久化绑定操作类型与来源运行。相同操作、来源和键重试时返回首次准入的运行 ID，忽略后续载荷变化，运行已结束或服务重启后同样有效；同时提交也只准入一次。相同键用于其它操作、来源运行或普通 `POST /runs` 时拒绝。归档或存储损坏的会话仍遵循原有写入限制。运行归档导入会移除请求身份，彻底删除运行后该身份随记录移除。`retry` 与 `compact` 继续接受无请求体的旧调用，新增请求可发送 JSON `{ "clientRequestId": "调用方生成的稳定键" }`。调用方应为一次操作生成一个键，在响应丢失后的重试中沿用它。
+
 会话持久化 headRunId，普通追加从该运行继承历史。成功准入运行时，在元数据事务内更新历史头。旧索引在启动时为已有运行回填历史头。续接历史轮会创建带 parentSessionId 的新会话，当前头续接留在原会话。重试创建关联新会话，使用所选运行输入前的历史和原始任务，原运行与执行证据保留。
 
 手动压缩只接受当前历史头。对历史运行调用 `compact` 会被拒绝，调用方可先分叉或续接为独立会话，再压缩该会话的当前头。
@@ -81,3 +83,5 @@ GET /sessions/:id/events?after=cursor&limit=200 返回 data、next、headRunId�
 模型生成通过 message 事件报告 started、completed、failed 或 cancelled，并携带 attemptId/messageId。text 和 reasoning 的 deltaIndex 在一次生成内递增，最终消息使用相同 messageId。完成事件的 text 是该消息的完整文本，客户端以它替换已收集文本。服务重启将尚未结算的生成标记 cancelled，保留已写入的增量供核对。
 
 当前系统上下文从已保存的计划、近期文件与输出引用、历史任务记录和本轮任务状态重建。历史任务缺少完成事实时标记 unknown，续接不会重新启动它。待交付补充指令沿原有历史构造规则继承。文件恢复接口返回 scope，说明只恢复所选文件检查点；续接预览说明只延续对话，两者都不恢复进程。
+
+生成的 assistant 消息保存 generation（端点身份摘要、协议与模型）和 stopReason。上游报告实际模型时优先保存该名称，否则使用请求模型。Responses 使用 store:false 并请求 reasoning.encrypted_content，完成响应的原始顺序保存在 responsesReplay；只有同端点身份、同请求模型的 Responses 续接才回放这些数据。跨模型或协议使用通用文本与工具投影，摘要输入排除 opaque 回放数据。旧记录没有这些字段时继续可读取。

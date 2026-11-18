@@ -28,6 +28,9 @@ export type RunStatus =
 export type RunEvent = { seq: number; time: number; event: HostEvent };
 export type TokenEstimate = { method: "utf8-bytes-v1"; inputTokens: number; outputTokens: number; totalTokens: number };
 export type RunMessage = {
+  generation?: { provider: string; protocol: "responses" | "chat-completions" | "anthropic-messages"; model: string };
+  stopReason?: string;
+  responsesReplay?: { provider: string; model: string; output: Record<string, unknown>[] };
   attemptId?: string;
   messageId?: string;
   createdAt?: number;
@@ -66,6 +69,7 @@ export type HarnessSession = {
   pinned: boolean;
 };
 export type HarnessRun = {
+  clientRequestOperation?: { type: "resume" | "fork" | "retry" | "compact"; sourceRunId: string };
   clientRequestId?: string;
   clientRequestSessionId?: string;
   sessionOrder?: number;
