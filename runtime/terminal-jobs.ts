@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { runTerminal } from "./terminal.mjs";
 import { atomicFileWrite } from "../scripts/atomic-file";
 
-type Job = { id: string; command: string; status: "running" | "completed" | "failed" | "interrupted";
+type Job = { id: string; command: string; status: "running" | "completed" | "failed" | "interrupted" | "unknown";
+  statusDetail?: string;
   output: string; createdAt: number; finishedAt?: number; exitCode?: number };
 export type JobLimits = { maxConcurrent?: number; maxJobs?: number; timeoutMs?: number };
 
@@ -22,7 +23,7 @@ export class TerminalJobs {
       const record = JSON.parse(await readFile(path, "utf8"));
       if (record.schemaVersion !== 1 || record.job?.id + ".json" !== name || typeof record.job?.output !== "string" ||
           typeof record.job?.command !== "string" || !Number.isFinite(record.job?.createdAt) ||
-          !["running", "completed", "failed", "interrupted"].includes(record.job?.status)) throw new Error("Invalid terminal job record");
+          !["running", "completed", "failed", "interrupted", "unknown"].includes(record.job?.status)) throw new Error("Invalid terminal job record");
       if (id) return record.job as Job;
       const { output, ...job } = record.job as Job;
       jobs.push({ ...job, outputChars: output.length });
@@ -50,9 +51,14 @@ export class TerminalJobs {
       const record = JSON.parse(await readFile(resolve(this.directory, name), "utf8"));
       const job = record.job as Job;
       if (record.schemaVersion !== 1 || !job || job.id + ".json" !== name || typeof job.command !== "string" || typeof job.output !== "string" ||
-          !["running", "completed", "failed", "interrupted"].includes(job.status) || !Number.isFinite(job.createdAt))
+          !["running", "completed", "failed", "interrupted", "unknown"].includes(job.status) || !Number.isFinite(job.createdAt))
         throw new Error("Invalid terminal job record");
-      if (job.status === "running") { job.status = "interrupted"; job.finishedAt = Date.now(); await this.save(job); }
+      if (job.status === "running") {
+        job.status = "unknown";
+        job.statusDetail = "The owner stopped before recording completion. The command may still be running; inspect actual processes and side effects before retrying.";
+        delete job.finishedAt;
+        await this.save(job);
+      }
       this.jobs.set(job.id, job);
     }
   }
@@ -79,8 +85,11 @@ export class TerminalJobs {
           onOutput: text => { job.output += text; } });
         finished.output = result.output; finished.exitCode = result.exitCode;
         finished.status = result.exitCode === 0 ? "completed" : "failed";
-      } catch (error) { finished.status = controller.signal.aborted ? "interrupted" : "failed"; finished.output = (error as Error).message; }
-      finished.finishedAt = Date.now();
+      } catch (error) {
+        finished.status = (error as Error & { outcomeUnknown?: boolean }).outcomeUnknown ? "unknown" : controller.signal.aborted ? "interrupted" : "failed";
+        finished.output = (error as Error).message;
+      }
+      if (finished.status !== "unknown") finished.finishedAt = Date.now();
       await this.save(finished);
       this.jobs.set(job.id, finished);
       } finally { this.live.delete(job.id); }

@@ -62,7 +62,7 @@ test("cancelling a wait returns promptly while owner close interrupts the real j
   assert.equal(jobs.get(job.id).status, "interrupted");
 });
 
-test("loading an unfinished job marks interrupted without launching the saved command", async () => {
+test("loading an unfinished job preserves unknown execution state without replay", async () => {
   const directory = await mkdtemp(join(tmpdir(), "harness-job-restore-"));
   const id = "12345678-1234-1234-1234-123456789abc";
   await writeFile(join(directory, id + ".json"), JSON.stringify({ schemaVersion: 1, job: {
@@ -70,9 +70,12 @@ test("loading an unfinished job marks interrupted without launching the saved co
   } }));
   assert.equal((await TerminalJobs.inspect(directory, id) as { status: string }).status, "running");
   const jobs = new TerminalJobs(directory, directory); await jobs.initialize();
-  assert.equal(jobs.get(id).status, "interrupted");
+  assert.equal(jobs.get(id).status, "unknown");
+  assert.equal(jobs.get(id).finishedAt, undefined);
+  assert.match(jobs.get(id).statusDetail!, /may still be running/);
   assert.equal(jobs.get(id).output, "old output");
   await jobs.close();
+  assert.equal((await TerminalJobs.inspect(directory, id) as { status: string }).status, "unknown");
 });
 
 test("running jobs expose collected output before process completion", async () => {

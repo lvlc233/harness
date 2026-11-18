@@ -192,30 +192,41 @@ function captureTerminal(executable, args, { cwd, signal, timeout, onOutput }, s
       stopReason = "",
       settled = false;
     let treeCleanup;
+    let cleanupTimer;
+    let outcomeUnknown = false;
     const kill = (reason) => {
       if (stopped) return;
       stopReason = reason;
       stopped = true;
+      // A descendant may retain the pipes after its shell has exited. Bound
+      // our wait without claiming that closing our pipes stopped that process.
+      cleanupTimer = setTimeout(() => {
+        outcomeUnknown = true;
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.unref();
+        void finish(undefined, undefined, true);
+      }, 2500);
       if (!child.pid) return;
       if (stopContainer) {
-        treeCleanup = stopContainer().catch((error) => error).finally(() => child.kill());
+        treeCleanup = stopContainer().catch(() => { outcomeUnknown = true; }).finally(() => child.kill());
         return;
       }
       if (process.platform === "win32") {
-        if (child.exitCode !== null) return;
+        if (child.exitCode !== null) { outcomeUnknown = true; return; }
         treeCleanup = new Promise((done) => {
           execFile(
             "taskkill",
             ["/PID", String(child.pid), "/T", "/F"],
-            { windowsHide: true },
-            done,
+            { windowsHide: true, timeout: 1500 },
+            (error) => { if (error) outcomeUnknown = true; done(); },
           );
         });
       } else {
         // Descendants can still hold the pipes open after the shell exits.
         try {
           process.kill(-child.pid, "SIGKILL");
-        } catch {}
+        } catch (error) { if (error.code !== "ESRCH") outcomeUnknown = true; }
       }
     };
     const timer = setTimeout(() => kill("Command timed out."), Math.max(1000, Math.min(timeout, 300000)));
@@ -240,21 +251,25 @@ function captureTerminal(executable, args, { cwd, signal, timeout, onOutput }, s
     child.stderr.on("data", (bytes) => append(stderrDecoder.write(bytes)));
     child.stdout.on("end", () => append(stdoutDecoder.end()));
     child.stderr.on("end", () => append(stderrDecoder.end()));
-    const finish = async (error, code) => {
+    const finish = async (error, code, abandon = false) => {
+      if (settled) return;
+      // Keep the cleanup deadline active while waiting for taskkill/Docker.
+      // Its abandonment path can settle this operation even after pipe close.
+      if (!abandon) await treeCleanup;
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(cleanupTimer);
       signal?.removeEventListener("abort", abort);
-      await treeCleanup;
       if (error || stopped)
         reject(
-          new Error(
+          Object.assign(new Error(
             (stopped
               ? stopReason
               : "Command could not start.") +
               "\n" +
-              output,
-          ),
+              output + (outcomeUnknown ? "\nProcess termination could not be confirmed; descendants may still be running. Inspect actual state before retrying." : ""),
+          ), { outcomeUnknown }),
         );
       else resolve({ output, exitCode: code ?? 1 });
     };
