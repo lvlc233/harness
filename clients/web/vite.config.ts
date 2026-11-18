@@ -5,11 +5,11 @@ import react from '@vitejs/plugin-react'
 const uuid = '[a-f\\d-]{36}'
 const canReadPath = new RegExp(
   `^/api/harness/(?:status|models|projects?|sessions|sessions/${uuid}|` +
-  `runs/${uuid}(?:/(?:resume|events|usage|outputs/[a-f\\d]{64}))?)$`,
+  `runs/${uuid}(?:/(?:events|usage))?)$`,
 )
 const canWritePath = new RegExp(
   `^/api/harness/(?:projects|sessions(?:/${uuid}/restore)?|` +
-  `runs(?:/${uuid}/(?:respond|cancel|resume|steer|retry|fork))?)$`,
+  `runs(?:/${uuid}/(?:respond|cancel|resume|retry|fork))?)$`,
 )
 const canUpdateSessionPath = new RegExp(`^/api/harness/sessions/${uuid}$`)
 
@@ -40,8 +40,7 @@ export default defineConfig({
           }
           const canRead = req.method === 'GET' &&
             (canReadPath.test(path) ||
-              (path === '/api/harness/runs' && (scoped('workspaceId') || scoped('sessionId'))) ||
-              (path === '/api/harness/runs/search' && scoped('workspaceId')))
+              (path === '/api/harness/runs' && (scoped('workspaceId') || scoped('sessionId'))))
           const canWrite =
             (req.method === 'POST' && canWritePath.test(path)) ||
             ((req.method === 'PATCH' || req.method === 'DELETE') && canUpdateSessionPath.test(path))

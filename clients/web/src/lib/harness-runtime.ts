@@ -201,29 +201,9 @@ export async function streamHarnessEvents(id: string, after: number, signal: Abo
   }
 }
 
-export function steerHarnessRun(id: string, prompt: string) {
-  return request<NonNullable<HarnessRun['steering']>[number]>('/runs/' + id + '/steer', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ prompt }),
-  })
-}
-
 export function stopHarnessRun(id: string) {
   if (!/^[a-f\d-]{36}$/.test(id)) throw new Error('请输入有效的运行 ID。')
   return request<Record<string, never>>('/runs/' + id + '/cancel', { method: 'POST' })
-}
-
-export type HarnessResumePreview = {
-  eligible: boolean
-  blockedReason: string | null
-  mode: 'plan' | 'execute'
-  canSwitchToExecution?: boolean
-  unknownOutcomes: { callId: string; toolName: string; messageIndex: number; targetPath?: string }[] | null
-}
-
-export function previewHarnessResume(id: string) {
-  return request<HarnessResumePreview>('/runs/' + id + '/resume')
 }
 
 export function resumeHarnessRun(id: string, prompt: string, mode?: 'plan' | 'execute') {
@@ -232,43 +212,6 @@ export function resumeHarnessRun(id: string, prompt: string, mode?: 'plan' | 'ex
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ prompt, mode }),
   })
-}
-
-export type HarnessRunSummary = Pick<
-  HarnessRun,
-  | 'id'
-  | 'workspaceId'
-  | 'title'
-  | 'prompt'
-  | 'status'
-  | 'model'
-  | 'mode'
-  | 'permission'
-  | 'reasoningEffort'
-  | 'createdAt'
-  | 'updatedAt'
-  | 'resumedFrom'
-> & {
-  eventCount?: number
-  pending?: { id: string; kind: 'approval' | 'input'; title: string }[]
-}
-
-export async function listHarnessRuns(workspaceId: string, signal?: AbortSignal) {
-  const query = '?' + new URLSearchParams({ workspaceId })
-  return request<HarnessRunSummary[]>('/runs' + query, { signal })
-}
-
-export type HarnessRunMatch = { id: string; excerpt: string }
-
-export function searchHarnessRuns(workspaceId: string, q: string, signal: AbortSignal) {
-  return request<HarnessRunMatch[]>('/runs/search?' + new URLSearchParams({ workspaceId, q }), { signal })
-}
-
-export async function listRecentHarnessRuns(workspaceId: string, signal: AbortSignal) {
-  if (!workspaceId.trim()) throw new Error('请输入已绑定的工作区 ID。')
-  const query = '?' + new URLSearchParams({ workspaceId })
-  await request<{ path: string }>('/project' + query, { signal })
-  return (await request<HarnessRunSummary[]>('/runs' + query, { signal })).slice(0, 10)
 }
 
 export type HarnessResponse = { decision: 'allow-once' | 'deny' } | { answers: Record<string, string> }
@@ -280,16 +223,4 @@ export function respondToHarnessRequest(id: string, requestId: string, response:
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ requestId, response }),
   })
-}
-
-export type HarnessOutputPage = {
-  id: string
-  offset: number
-  totalChars: number
-  text: string
-  nextOffset: number | null
-}
-
-export function readHarnessOutput(runId: string, outputId: string, offset: number) {
-  return request<HarnessOutputPage>(`/runs/${runId}/outputs/${outputId}?offset=${offset}`)
 }

@@ -2680,49 +2680,6 @@
   font-size: 9px;
 }
 
-.demo-banner {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 6px;
-  flex: none;
-  height: 27px;
-  margin: 6px 12px 0;
-  padding: 0 12px;
-  border: 1px solid rgba(224, 175, 104, 0.18);
-  border-radius: 7px;
-  background: var(--warning-soft);
-  color: var(--warning);
-  font-size: 9.5px;
-  line-height: 1.4;
-}
-
-.demo-banner > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.demo-close {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  margin-left: auto;
-  border-radius: 4px;
-  color: var(--warning);
-}
-
-.demo-close:hover {
-  background: rgba(224, 175, 104, 0.1);
-}
-
-.demo-banner svg {
-  flex: none;
-}
-
 .empty-dot {
   width: 3px;
   height: 3px;
