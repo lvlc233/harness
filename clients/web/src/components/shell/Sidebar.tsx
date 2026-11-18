@@ -19,6 +19,7 @@ import { useUIStore } from '../../lib/store'
 import { compactNumber, relativeTime } from '../../lib/format'
 import { modKey } from '../../lib/platform'
 import type { Session } from '../../types'
+import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { Menu, MenuItem } from '../ui/Logo'
 import { Modal } from '../ui/Modal'
 
@@ -66,6 +67,7 @@ export function Sidebar() {
   const [renameValue, setRenameValue] = useState('')
   const [forkTarget, setForkTarget] = useState<Session | null>(null)
   const [forkPrompt, setForkPrompt] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<Session | null>(null)
 
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? projects[0]
 
@@ -390,11 +392,8 @@ export function Sidebar() {
               setSessionMenu(null)
             }}
             onDelete={() => {
-              const target = sessionMenu.session
+              setDeleteTarget(sessionMenu.session)
               setSessionMenu(null)
-              if (window.confirm(`删除会话「${target.title}」？会话移到已删除，刷新后不再出现。`)) {
-                deleteSession(target.id)
-              }
             }}
           />,
           document.body,
@@ -428,6 +427,20 @@ export function Sidebar() {
           </button>
         </div>
       </Modal>
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="删除会话"
+        description="会话将移入已删除，列表和刷新后都不再显示；运行记录仍保留。"
+        confirmLabel="删除会话"
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) deleteSession(deleteTarget.id)
+          setDeleteTarget(null)
+        }}
+      >
+        {deleteTarget && <div className="confirm-target">{deleteTarget.title}</div>}
+        <p className="confirm-note">运行中或等待响应的会话会被服务拒绝删除，请先停止运行。</p>
+      </ConfirmDialog>
 
       <AddProjectModal open={addProjectOpen} onClose={() => setAddProjectOpen(false)} />
     </>

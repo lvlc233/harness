@@ -19,6 +19,7 @@ import { useUIStore } from '../../lib/store'
 import { relativeTime } from '../../lib/format'
 import { modKey } from '../../lib/platform'
 import { Menu, MenuItem } from '../ui/Logo'
+import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { Modal } from '../ui/Modal'
 import { NotificationsPopover } from './NotificationsPopover'
 
@@ -256,7 +257,7 @@ export function TopBar() {
             <div className="menu-sep" />
             <MenuItem icon={<Trash2 size={14} />} danger onClick={() => {
               setMoreOpen(false)
-              if (window.confirm(`删除会话「${session.title}」？会话移到已删除，刷新后不再出现。`)) deleteSession(session.id)
+              setDeleteOpen(true)
             }}>
               删除会话
             </MenuItem>
