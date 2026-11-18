@@ -1,6 +1,6 @@
 import type { NativeConfig } from "./serve-native";
 import type { RuntimeOptions } from "./runtime-contract";
-import type { KernelOptions } from "./kernel/runtime";
+import { PartialModelError, type KernelOptions } from "./kernel/runtime";
 import { createCompactor } from "./kernel/compaction";
 import { compatibleProvider, ModelConnectionError, requestOutputTokens, TransientModelHttpError, type ProviderConfig } from "./kernel/provider";
 import type { ProviderLimits } from "./kernel/provider-limits";
@@ -194,10 +194,14 @@ export function createNativeModelRouting(config: NativeConfig) {
       ? sender(fallbackModel, undefined, runFallback) : undefined;
     const cooldownKey = JSON.stringify([primaryRouteName ?? null, options.model]);
     const cooldownMs = runFallback?.cooldownMs;
-    const sendStandby = fallbackSender && runFallback ? async (...args: Parameters<typeof send>) => ({
-      ...await fallbackSender(...args),
-      billingRoute: { route: "fallback" as const, tokenPrice: fallbackPrice, model: reportedFallbackModel, protocol: runFallback.modelProtocol },
-    }) : undefined;
+    const sendStandby = fallbackSender && runFallback ? async (...args: Parameters<typeof send>) => {
+      const billingRoute = { route: "fallback" as const, tokenPrice: fallbackPrice, model: reportedFallbackModel, protocol: runFallback.modelProtocol };
+      try { return { ...await fallbackSender(...args), billingRoute }; }
+      catch (error) {
+        if (error instanceof PartialModelError) error.billingRoute = billingRoute;
+        throw error;
+      }
+    } : undefined;
     const routedModel = !primaryRoute && (options.delegatedFrom || config.compactionModel !== options.model) ? config.compactionModel : undefined;
     const compactionMaxTokens = config.compactionMaxTokens ?? primaryMaxTokens;
     const sendCompaction = routedModel ? sender(routedModel, undefined, undefined, compactionMaxTokens) :

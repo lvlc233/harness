@@ -1,5 +1,6 @@
 import { readModelEvents } from "./model-sse";
 import type { KernelMessage, KernelTool, ModelRetry, ToolCall } from "./runtime";
+import { PartialModelError } from "./runtime";
 import { createHash, randomUUID } from "node:crypto";
 import { PublicRuntimeError } from "../runtime-contract";
 import { setTimeout as delay } from "node:timers/promises";
@@ -253,7 +254,8 @@ export function compatibleProvider(config: ProviderConfig) {
     const choice = payload.choices?.[0],
       message = choice?.message;
     if (choice?.finish_reason === "length")
-      throw new PublicRuntimeError("Model reached its output token limit; increase the configured limit or shorten the request");
+      throw new PartialModelError("Model reached its output token limit; increase the configured limit or shorten the request",
+        typeof message?.content === "string" ? message.content : "", reportedUsage(payload.usage));
     if (choice?.finish_reason === "content_filter")
       throw new PublicRuntimeError("Model response was blocked by the provider content filter");
     if (
@@ -351,7 +353,7 @@ async function readStream(
     }
   });
   if (finish === "length")
-    throw new PublicRuntimeError("Model reached its output token limit; increase the configured limit or shorten the request");
+    throw new PartialModelError("Model reached its output token limit; increase the configured limit or shorten the request", content, usage);
   if (finish === "content_filter")
     throw new PublicRuntimeError("Model response was blocked by the provider content filter");
   if (finish !== "stop" && finish !== "tool_calls")

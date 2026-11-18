@@ -93,6 +93,16 @@ export type KernelOptions = {
 };
 type FallbackBillingRoute = { route: "fallback"; tokenPrice?: TokenPrice; model?: string; protocol?: string };
 
+/** A failed generation can still have billable usage and useful, non-executable text. */
+export class PartialModelError extends PublicRuntimeError {
+  billingRoute?: FallbackBillingRoute;
+  readonly partial: KernelMessage;
+  constructor(message: string, content: string, usage?: KernelMessage["usage"]) {
+    super(message);
+    this.partial = { role: "assistant", content: content + "\n[Generation incomplete: " + message + "]", ...(usage ? { usage } : {}) };
+  }
+}
+
 /** Project-owned model/tool loop. Providers supply data; tools never execute inside providers. */
 export class NativeRuntime {
   private pending = new Map<
@@ -692,6 +702,7 @@ export class NativeRuntime {
         const modelSpan = randomUUID(), modelStarted = performance.now(), modelLabel = `Model step ${step + 1}`;
         emit({ type: "activity", label: modelLabel, detail: "Model request started", status: "running", spanId: modelSpan });
         let generated: Awaited<ReturnType<KernelOptions["generate"]>>;
+        let generationFailure: PartialModelError | undefined;
         try { generated = await this.options.generate(
           structuredClone(modelInput),
           modelTools,
@@ -708,9 +719,11 @@ export class NativeRuntime {
         } catch (error) {
           emit({ type: "activity", label: modelLabel, detail: "Model request did not complete", status: "error", spanId: modelSpan,
             durationMs: Math.max(0, performance.now() - modelStarted), errorCode: signal.aborted ? "cancelled" : "model_generation_failed" });
-          throw error;
+          if (!(error instanceof PartialModelError)) throw error;
+          generationFailure = error;
+          generated = { ...error.partial, billingRoute: error.billingRoute };
         }
-        emit({ type: "activity", label: modelLabel, detail: "Model response received", status: "done", spanId: modelSpan,
+        if (!generationFailure) emit({ type: "activity", label: modelLabel, detail: "Model response received", status: "done", spanId: modelSpan,
           durationMs: Math.max(0, performance.now() - modelStarted) });
         signal.throwIfAborted();
         let { billingRoute, ...message } = generated;
@@ -729,6 +742,10 @@ export class NativeRuntime {
           detail: JSON.stringify(message.estimatedUsage), status: "done" });
         if (message.usage) usedTokens += message.usage.totalTokens;
         recordCost(message.usage, modelSpan, billingRoute);
+        if (generationFailure) {
+          if (message.content && !streamed) emit({ type: "text", text: message.content });
+          throw generationFailure;
+        }
         if (this.options.maxTotalTokens !== undefined && !message.usage)
           throw new PublicRuntimeError("Run token budget cannot be enforced: model service did not report usage");
         if (this.options.maxTotalTokens !== undefined && usedTokens >= this.options.maxTotalTokens)

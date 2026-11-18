@@ -1,4 +1,5 @@
 import type { KernelOptions, KernelMessage, ToolCall } from "./runtime";
+import { PartialModelError } from "./runtime";
 import { modelEndpoint, openCodeSessionHeader, requestOutputTokens, sendModelRequest, type ProviderConfig } from "./provider";
 import { readModelEvents } from "./model-sse";
 import { PublicRuntimeError } from "../runtime-contract";
@@ -137,6 +138,11 @@ async function readMessages(body: ReadableStream<Uint8Array>, onText?: (chunk: s
       }
     }
   });
+  if (started && stopped && reason === "max_tokens") {
+    const text = [...blocks].sort(([a], [b]) => a - b)
+      .flatMap(([, block]) => block.value.type === "text" ? [block.value.text] : []).join("");
+    throw new PartialModelError("Model reached its output token limit; increase the configured limit or shorten the request", text, messagesUsage(usage));
+  }
   if (!started || !stopped || !["end_turn", "stop_sequence", "tool_use"].includes(reason ?? ""))
     throw invalid();
   let content = "";

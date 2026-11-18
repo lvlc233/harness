@@ -1,5 +1,5 @@
 import { PublicRuntimeError } from "../runtime-contract";
-import { estimateTokenUsage, type KernelMessage, type KernelOptions, type ModelRetry } from "./runtime";
+import { estimateTokenUsage, PartialModelError, type KernelMessage, type KernelOptions, type ModelRetry } from "./runtime";
 import { requestOutputTokens } from "./provider";
 
 type CompactionOptions = {
@@ -35,7 +35,16 @@ export function createCompactor({ contextLimit, maxTokens, minimumOutputTokens, 
         }
         outputBudget = requestOutputTokens(maxTokens, outputBudget, minimum);
       }
-      const result = await send(input, compactSignal, onRetry, outputBudget);
+      let result: Awaited<ReturnType<KernelOptions["generate"]>>;
+      try { result = await send(input, compactSignal, onRetry, outputBudget); }
+      catch (error) {
+        if (error instanceof PartialModelError) {
+          const usage = error.partial.usage ? { usage: error.partial.usage } :
+            { estimatedUsage: estimateTokenUsage(input, [], error.partial) };
+          accountBatch?.(usage);
+        }
+        throw error;
+      }
       const usage = result.usage ? { usage: result.usage } : { estimatedUsage: estimateTokenUsage(input, [], result) };
       if (accountBatch) remainingTokens = accountBatch(usage);
       if (result.tool_calls?.length || !result.content?.trim() || result.content.length > 127900) {

@@ -1,4 +1,5 @@
 import type { KernelMessage, KernelTool, ToolCall } from "./runtime";
+import { PartialModelError } from "./runtime";
 import { PublicRuntimeError } from "../runtime-contract";
 import { readModelEvents } from "./model-sse";
 import { isTokenCount } from "../../src/domain/run-usage";
@@ -27,18 +28,20 @@ export function responsesInput(messages: KernelMessage[], tools: KernelTool[]) {
 /** Only a completed response can contribute executable tool calls. */
 export function completedResponse(response: any): KernelMessage {
   const invalid = () => new PublicRuntimeError("Responses output incomplete or incompatible");
-  if (response?.status !== "completed" || !Array.isArray(response.output)) throw invalid();
+  const truncated = response?.status === "incomplete" && response.incomplete_details?.reason === "max_output_tokens";
+  if ((!truncated && response?.status !== "completed") || !Array.isArray(response.output)) throw invalid();
   const text: string[] = [];
   const calls: ToolCall[] = [];
   for (const item of response.output) {
     if (item?.type === "message" && item.role === "assistant" && Array.isArray(item.content)) {
-      if (item.status !== "completed") throw invalid();
+      if (!truncated && item.status !== "completed") throw invalid();
       for (const block of item.content) {
         if (block?.type === "output_text" && typeof block.text === "string") text.push(block.text);
         else if (block?.type === "refusal" && typeof block.refusal === "string") text.push(block.refusal);
         else throw invalid();
       }
     } else if (item?.type === "function_call") {
+      if (truncated) continue;
       if ((item.status !== undefined && item.status !== "completed") ||
           typeof item.call_id !== "string" || typeof item.name !== "string" ||
           typeof item.arguments !== "string") throw invalid();
@@ -47,7 +50,7 @@ export function completedResponse(response: any): KernelMessage {
       throw invalid();
     }
   }
-  if (!text.length && !calls.length) throw invalid();
+  if (!truncated && !text.length && !calls.length) throw invalid();
   validateToolCallIdentities(calls);
   const { input_tokens, output_tokens, total_tokens } = response.usage ?? {};
   const cached = response.usage?.input_tokens_details?.cached_tokens;
@@ -57,6 +60,7 @@ export function completedResponse(response: any): KernelMessage {
       ...(isTokenCount(cached) && cached <= input_tokens ? { cacheReadTokens: cached } : {}),
       ...(isTokenCount(reasoning) && reasoning <= output_tokens ? { reasoningTokens: reasoning } : {}) }
     : undefined;
+  if (truncated) throw new PartialModelError("Model reached its output token limit; increase the configured limit or shorten the request", text.join(""), usage);
   return { role: "assistant", content: text.join(""), ...(calls.length ? { tool_calls: calls } : {}), ...(usage ? { usage } : {}) };
 }
 
@@ -74,7 +78,10 @@ export async function readResponsesStream(
     } else if (event.type === "response.completed") {
       completed = completedResponse(event.response);
       return false;
-    } else if (["error", "response.failed", "response.incomplete"].includes(event.type)) {
+    } else if (event.type === "response.incomplete") {
+      completedResponse(event.response);
+      throw new PublicRuntimeError("Responses generation failed or was incomplete");
+    } else if (["error", "response.failed"].includes(event.type)) {
       throw new PublicRuntimeError("Responses generation failed or was incomplete");
     }
   });
