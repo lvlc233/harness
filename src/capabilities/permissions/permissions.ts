@@ -12,6 +12,7 @@ export class PermissionDeniedError extends Error {
   }
 }
 
+/** 在执行入口应用调用方的授权规则。要求审批时，只有明确批准才放行。 */
 export function createPermissions<Operation>({ decide, approve }: PermissionOptions<Operation>) {
   return {
     async run<Result>(
@@ -24,6 +25,7 @@ export function createPermissions<Operation>({ decide, approve }: PermissionOpti
       signal.throwIfAborted();
       if (decision !== "allow") {
         const approved = decision === "ask" && approve !== undefined && await approve(operation, signal);
+        // 等待审批期间可能已取消，批准到达后要再次确认执行仍有效。
         signal.throwIfAborted();
         if (approved !== true) throw new PermissionDeniedError();
       }

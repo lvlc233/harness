@@ -39,6 +39,7 @@ function readCommand(input: unknown): Command {
   return Object.freeze([command, ...rest]);
 }
 
+/** 将计划与命令能力装配为一次 Run 可执行的 Agent 策略。 */
 export function createProjectAgent<Input, Output>({
   maxSteps, generate, decide, sandbox,
 }: {
@@ -52,6 +53,7 @@ export function createProjectAgent<Input, Output>({
   sandbox: ReturnType<typeof createDockerSandbox>;
 }): RunExecution<Input, Output, CommandApproval, boolean> {
   return (input, context) => {
+    // 在执行时创建计划，使同一策略的多次运行各自持有进度。
     const plan = new Plan();
     const permissions = createPermissions<Command>({
       decide,
@@ -71,6 +73,7 @@ export function createProjectAgent<Input, Output>({
             try {
               return await permissions.run(args, signal, (command, signal) => sandbox.run(command, signal));
             } catch (error) {
+              // 拒绝是模型可处理的工具结果，模型可以据此调整后续操作。
               if (error instanceof PermissionDeniedError) return { error: "permission_denied" };
               throw error;
             }

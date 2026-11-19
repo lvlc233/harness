@@ -17,6 +17,7 @@ async function docker(args: string[], signal?: AbortSignal) {
   });
 }
 
+/** 在本机 Linux 容器中执行命令。工作区由宿主配置，容器内只读。 */
 export function createDockerSandbox({
   image,
   timeoutMs = 15_000,
