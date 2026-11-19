@@ -37,6 +37,8 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
   private readonly controller = new AbortController();
   private readonly history: RunSnapshot<Input, Output, Request>[] = [];
   private readonly listeners = new Set<RunListener<Input, Output, Request>>();
+  /** 状态变化的写入队列。 */
+  private chain: Promise<unknown> = Promise.resolve();
   /** 等待编号 */
   private nextRequestId = 0;
   private pending?: {
@@ -44,6 +46,8 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     resolve(response: Response): void;
     reject(reason: unknown): void;
   };
+  /** 正在写"等待已解除"，防止连点两次批准写出两条 running。 */
+  private answering = false;
 
   private constructor(
     readonly id: string,
@@ -51,7 +55,7 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     private readonly journal: RunJournal<Input, Output, Request>,
   ) {}
 
-  /** 建立一次运行并写入 created。构造函数等不了写入，所以创建走这里。 */
+  /** 建立一次运行并写入 created*/
   static async create<Input, Output, Request, Response>(
     id: string,
     input: Input,
@@ -62,12 +66,12 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     return run;
   }
 
-  /** 最新一条状态。 */
+  /** 获取最新一条状态。 */
   get snapshot(): RunSnapshot<Input, Output, Request> {
     return this.history[this.history.length - 1]!;
   }
 
-  /** 状态序列的副本。 */
+  /** 获取状态序列的副本。 */
   get snapshots(): readonly RunSnapshot<Input, Output, Request>[] {
     return this.history.slice();
   }
@@ -114,10 +118,15 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
   /** 交回等待的响应。id 不匹配返回 false，迟到的响应不会解除当前等待。 */
   async respond(id: number, response: Response): Promise<boolean> {
     const state = this.snapshot;
-    if (state.status !== "waiting" || state.request.id !== id || !this.pending) return false;
+    if (state.status !== "waiting" || state.request.id !== id || !this.pending || this.answering) return false;
+    this.answering = true;
     const pending = this.pending;
-    // 先记 running 再放行，观察者才看得到等待已解除。
-    await this.transition({ status: "running" });
+    try {
+      // 先记 running 再放行，观察者才看得到等待已解除。
+      await this.transition({ status: "running" });
+    } finally {
+      this.answering = false;
+    }
     this.pending = undefined;
     pending.resolve(response);
     return true;
@@ -135,10 +144,11 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     return true;
   }
 
-  /** 打开一次等待。只在 running 时允许。 */
+  /** 打开一次等待。只在 running 时允许，且同一时刻只能有一个。 */
   private async wait(value: Request): Promise<Response> {
     this.controller.signal.throwIfAborted();
     if (this.snapshot.status !== "running") throw new Error("Run cannot open a request in its current state");
+    if (this.pending) throw new Error("Run already has an open request");
     const request: RunRequest<Request> = Object.freeze({ id: this.nextRequestId++, value });
     const response = new Promise<Response>((resolve, reject) => {
       this.pending = { id: request.id, resolve, reject };
@@ -149,8 +159,16 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     return response;
   }
 
+  /** 状态变化排队执行，序号在队列内部算，并发调用不会撞号。 */
+  private transition(next: RunState<Output, Request>): Promise<RunSnapshot<Input, Output, Request>> {
+    const task = this.chain.then(() => this.write(next));
+    this.chain = task.catch(() => {});
+    return task;
+  }
+
   /** 唯一的写历史入口：先写入，再进内存，再通知观察者。 */
-  private async transition(next: RunState<Output, Request>): Promise<RunSnapshot<Input, Output, Request>> {
+  private async write(next: RunState<Output, Request>): Promise<RunSnapshot<Input, Output, Request>> {
+    const previous = this.history[this.history.length - 1];
     const record = Object.freeze({
       id: this.id,
       input: this.input,
@@ -158,7 +176,6 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
       ...next,
     }) as RunSnapshot<Input, Output, Request>;
     await this.journal.append(record);
-    const previous = this.history[this.history.length - 1];
     this.history.push(record);
     for (const listener of this.listeners) listener(record, previous);
     return record;
