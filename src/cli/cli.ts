@@ -8,7 +8,7 @@ import { readRunEvents } from "../service/events";
 import { serviceFetch } from "../service/client";
 import type { HarnessRuns } from "../run/runs";
 import { auditTranscript } from "../run/audit";
-import { terminalText } from "../../clients/terminal/text";
+import { terminalText } from "./terminal/text";
 import {
   activeRun,
   isReasoningEffort,
@@ -458,7 +458,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
     return 0;
   }
   if (args.command === "chat") {
-    try { const { terminalChat } = await import("../../clients/terminal/chat"); return await terminalChat(args); }
+    try { const { terminalChat } = await import("./terminal/chat"); return await terminalChat(args); }
     catch (error) { process.stderr.write((error as Error).message + "\n"); return 2; }
   }
   if (args.command === "serve") {

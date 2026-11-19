@@ -14,5 +14,5 @@ test("core runtime imports the standalone protocol rather than legacy canvas typ
       }
     }
   };
-  for (const directory of ["src", "clients/terminal"]) await visit(directory);
+  for (const directory of ["src"]) await visit(directory);
 });

@@ -5,7 +5,7 @@
   "type": "module",
   "bin": { "harness": "bin/harness.mjs" },
   "engines": { "node": ">=22" },
-  "files": ["bin", "src", "clients/terminal", "clients/web/dist", "docs", "README.md", "harness.config.example.yml"],
+  "files": ["bin", "src", "clients/web/dist", "docs", "README.md", "harness.config.example.yml"],
   "scripts": {
     "harness": "tsx src/cli/cli.ts",
     "start": "tsx src/service/app.ts",

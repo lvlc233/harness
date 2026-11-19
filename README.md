@@ -99,7 +99,7 @@ node bin/harness.mjs respond $runId --request "替换为请求ID" --decision all
 | `src/kernel/` | 模型与工具循环、提供方适配、上下文、检查点 |
 | `src/run/` | 运行事实：生命周期、记录、存储、事件、用量、目标 |
 | `src/service/` | HTTP 与 API，唯一的组合根 |
-| `src/cli/` | 命令入口与诊断 |
+| `src/cli/` | 命令入口、诊断与终端客户端 |
 
 `tests/` 按层分组，`tests/e2e/` 放跨层验证。`clients/web` 是独立构建的工作台前端。
 

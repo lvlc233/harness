@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { terminalText } from "../../clients/terminal/text";
+import { terminalText } from "../../src/cli/terminal/text";
 
 test("terminal rendering removes control sequences while preserving readable content", () => {
   assert.equal(terminalText("plain\n中文\ttext"), "plain\n中文\ttext");
