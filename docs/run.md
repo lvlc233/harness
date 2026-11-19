@@ -18,7 +18,7 @@
 
 ## 存储
 
-Run 只写不读：它依赖 `RunSink`，每条状态在发布前写入。
+Run 只写不读：它依赖 `RunJournal`，每条状态在发布前写入。
 
 读取归将来的 RunStore：恢复、回查、续接都要读回历史，走 `RunHistory`。
 

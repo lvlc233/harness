@@ -7,19 +7,19 @@
 import type { RunExecution, RunRequest, RunSnapshot, RunState } from "../contract/run";
 
 /**
- * 运行状态的写入端。Run 只依赖它，且必须传。
+ * 运行状态的写入端。必须传。
  *
- * 分片、批量合并、写前加锁都在实现方；合并可以跨运行，但不能推迟到发布之后。
+ * 分片、批量合并、写前加锁都在实现方；
  */
-export type RunSink<Input, Output, Request> = Readonly<{
+export type RunJournal<Input, Output, Request> = Readonly<{
   /** 写入一条状态；抛错表示没写进去。 */
   append(record: RunSnapshot<Input, Output, Request>): Promise<void>;
 }>;
 
 /**
- * 运行历史的读取端。Run 不使用它：读回历史是恢复与回查的事。
+ * 运行历史的读取端。
  *
- * 在哪里读、按什么分片，由调用方（将来的 RunStore）决定。
+ * 在哪里读、按什么分片，由调用方决定。
  */
 export type RunHistory<Input, Output, Request> = Readonly<{
   /** 不存在返回 undefined，读取失败或记录损坏抛错。 */
@@ -48,16 +48,16 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
   private constructor(
     readonly id: string,
     readonly input: Input,
-    private readonly sink: RunSink<Input, Output, Request>,
+    private readonly journal: RunJournal<Input, Output, Request>,
   ) {}
 
   /** 建立一次运行并写入 created。构造函数等不了写入，所以创建走这里。 */
-  static async begin<Input, Output, Request, Response>(
+  static async create<Input, Output, Request, Response>(
     id: string,
     input: Input,
-    sink: RunSink<Input, Output, Request>,
+    journal: RunJournal<Input, Output, Request>,
   ): Promise<Run<Input, Output, Request, Response>> {
-    const run = new Run<Input, Output, Request, Response>(id, input, sink);
+    const run = new Run<Input, Output, Request, Response>(id, input, journal);
     await run.transition({ status: "created" });
     return run;
   }
@@ -150,14 +150,14 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
   }
 
   /** 唯一的写历史入口：先写入，再进内存，再通知观察者。 */
-  private async transition(state: RunState<Output, Request>): Promise<RunSnapshot<Input, Output, Request>> {
+  private async transition(next: RunState<Output, Request>): Promise<RunSnapshot<Input, Output, Request>> {
     const record = Object.freeze({
       id: this.id,
       input: this.input,
       sequence: this.history.length,
-      ...state,
+      ...next,
     }) as RunSnapshot<Input, Output, Request>;
-    await this.sink.append(record);
+    await this.journal.append(record);
     const previous = this.history[this.history.length - 1];
     this.history.push(record);
     for (const listener of this.listeners) listener(record, previous);
