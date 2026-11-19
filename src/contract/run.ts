@@ -2,6 +2,8 @@
  * Run 的协议。
  */
 
+import type { Operation } from "./operation";
+
 /** 一次外部等待。id 由 Run 分配，响应要带回同一个 id。 */
 export type RunRequest<Request> = Readonly<{ id: number; value: Request }>;
 
@@ -34,8 +36,18 @@ export type RunSnapshot<Input, Output, Request> = Readonly<
   { id: string; input: Input; sequence: number } & RunState<Output, Request>
 >;
 
-/** 组织方式实现的执行函数。它拿到这次运行的 id、取消信号和 wait。 */
+/** 一次运行产生的记录：状态变化，或一次受控操作的开始与结算。 */
+export type RunRecord<Input, Output, Request> =
+  | Readonly<{ kind: "state"; state: RunSnapshot<Input, Output, Request> }>
+  | Readonly<{ kind: "operation"; operation: Operation }>;
+
+/** 组织方式实现的执行函数。它拿到取消信号、wait，以及记录受控操作的入口。 */
 export type RunExecution<Input, Output, Request, Response> = (
   input: Input,
-  context: { runId: string; signal: AbortSignal; wait(request: Request): Promise<Response> },
+  context: {
+    runId: string;
+    signal: AbortSignal;
+    wait(request: Request): Promise<Response>;
+    recordOperation(operation: Operation): Promise<void>;
+  },
 ) => Promise<Output>;

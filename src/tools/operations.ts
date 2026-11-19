@@ -5,7 +5,7 @@
  * 不负责：判断这次调用该不该发生——那是权限与策略的事。
  */
 import { randomUUID } from "node:crypto";
-import type { Operation, OperationLog } from "../contract/operation";
+import type { Operation } from "../contract/operation";
 import type { ToolExecutor } from "../contract/tool";
 
 /** 调度层用 `{ error }` 表示这次调用没有生效，例如参数不合法或未获授权。 */
@@ -19,23 +19,22 @@ function reportedError(value: unknown): boolean {
  * 执行被中断时记 unknown：进程停下不代表副作用没发生。
  * 返回带 error 的结果记 error：调用完成了，但这件事没有生效。
  */
-export function observeTools(log: OperationLog, runId: string) {
+export function observeTools(record: (operation: Operation) => Promise<void>) {
   return (execute: ToolExecutor): ToolExecutor => async (call, signal) => {
     const operation: Operation = {
       id: randomUUID(),
-      runId,
       kind: "tool",
       name: call.name,
       input: call.input,
       startedAt: Date.now(),
     };
-    await log.append(operation);
+    await record(operation);
     try {
       const value = await execute(call, signal);
-      await log.append({ ...operation, outcome: reportedError(value) ? "error" : "ok", endedAt: Date.now() });
+      await record({ ...operation, outcome: reportedError(value) ? "error" : "ok", endedAt: Date.now() });
       return value;
     } catch (error) {
-      await log.append({ ...operation, outcome: signal.aborted ? "unknown" : "error", endedAt: Date.now() });
+      await record({ ...operation, outcome: signal.aborted ? "unknown" : "error", endedAt: Date.now() });
       throw error;
     }
   };

@@ -10,19 +10,12 @@ export type OperationOutcome = "ok" | "error" | "unknown";
 /** 一次操作。没有 outcome 表示还没结算。 */
 export type Operation = Readonly<{
   id: string;
-  runId: string;
   kind: "model" | "tool";
   name: string;
   input: unknown;
   startedAt: number;
   outcome?: OperationOutcome;
   endedAt?: number;
-}>;
-
-/** 操作记录的写入与读取端。 */
-export type OperationLog = Readonly<{
-  append(operation: Operation): Promise<void>;
-  load(runId: string): Promise<readonly Operation[]>;
 }>;
 
 /** 没有结算的操作：进程中断时，它们的结果就是未确认。 */
