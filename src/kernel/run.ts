@@ -2,7 +2,7 @@
  * Run 的状态机。
  *
  * 负责：状态迁移、等待、取消，以及每条状态的落盘与发布。
- * 不负责：执行工作本身，那在传进来的执行函数里。
+ * 不负责：执行工作本身
  */
 import type { RunExecution, RunRequest, RunSnapshot, RunState } from "../contract/run";
 
@@ -25,16 +25,12 @@ export type RunListener<Input, Output, Request> = (
   previous: RunSnapshot<Input, Output, Request> | undefined,
 ) => void;
 
-/**
- * 一次运行。
- *
- * 代表一次被启动、可能等待、最终以某种结局结束的工作。
- */
+/** 一次运行；状态集合见 `RunState`。 */
 export class Run<Input, Output, Request = unknown, Response = unknown> {
   private readonly controller = new AbortController();
   private readonly history: RunSnapshot<Input, Output, Request>[] = [];
   private readonly listeners = new Set<RunListener<Input, Output, Request>>();
-  /** 等待编号单独计数，不跟状态序号走；否则中间多记几条状态就对不上号。 */
+  /** 等待编号单独计数 */
   private nextRequestId = 0;
   private pending?: {
     id: number;
