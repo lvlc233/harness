@@ -96,7 +96,7 @@ node bin/harness.mjs respond $runId --request "替换为请求ID" --decision all
 ```
 contract ← kernel ← service ← cli
      ↑
-   loops / capabilities
+   loops / capabilities / tools / providers
 ```
 
 | 目录 | 职责 |
@@ -105,6 +105,8 @@ contract ← kernel ← service ← cli
 | `src/kernel/` | 内核：Run 的状态机与落盘端口 |
 | `src/loops/` | 组织方式：agent 循环等可替换策略 |
 | `src/capabilities/` | 可装配能力：计划、权限和隔离执行 |
+| `src/tools/` | 工具绑定、参数校验与调用调度 |
+| `src/providers/` | 模型工具协议的声明、调用与结果转换 |
 | `src/service/` | 组合根 |
 | `src/cli/` | 命令入口 |
 

@@ -14,7 +14,16 @@
 
 ## 项目 Agent 如何装配
 
-`createProjectAgent()` 返回可直接传给 `Run.start()` 的执行函数。模型适配器收到工具名和历史消息，负责把工具定义和结果转换成模型协议。
+`createProjectAgent()` 接收调用方提供的模型回调。`createModelProjectAgent()` 使用模型协议适配器装配同一组工具。两者都返回可直接传给 `Run.start()` 的执行函数。
+
+## 工具与模型协议
+
+- 工具定义在 `src/contract/tool.ts` 中表达名称、描述和输入契约。组合方为定义绑定执行器。JSON 参数在实际执行前按原始 schema 校验，文本参数也有独立的输入类型。
+- `bindModelTools()` 按目标适配器生成模型声明，并返回不可用工具及原因。只有成功绑定的工具才能进入这次执行的调度表。绑定时名称和身份必须唯一。
+- OpenAI Responses 和 Anthropic Messages 分别处理模型声明、调用与结果。模型的原生续接块保留在模型交互中，例如 Responses 的 reasoning 项与 Anthropic 的原始 assistant 内容块。
+- 调用方通过 `ToolModel.send` 注入模型、传输和凭据。调度保持输入错误和拒绝结果可反馈，执行异常交给 Run，取消后不继续下一轮。
+
+新增模型协议时，实现 `ModelToolCodec` 的声明、用户输入、响应解码、结果编码和请求构造。模型特有的支持条件可由对应目标的 codec 在声明阶段判断。这里接入的是完整响应形式的本地工具调用，厂商托管工具和原生流式事件需要各自的协议处理。
 
 | 需求 | 旧实现 | 当前整合 |
 | --- | --- | --- |

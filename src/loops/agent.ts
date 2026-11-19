@@ -5,13 +5,14 @@
  * 不负责：运行状态与落盘（在 kernel），人工审批（工具执行器只拿到 signal）。
  */
 
-/** 一次工具调用；id 用于把结果对回调用。 */
-export type AgentToolCall = Readonly<{ id: string; name: string; input: unknown }>;
+import type { ToolCall } from "../contract/tool";
+
+export type { ToolCall as AgentToolCall } from "../contract/tool";
 
 /** 模型要工具，至少一个。 */
 export type AgentToolCalls = Readonly<{
   type: "tool-calls";
-  calls: readonly [AgentToolCall, ...AgentToolCall[]];
+  calls: readonly [ToolCall, ...ToolCall[]];
 }>;
 
 /** 模型这一步的结论。 */
@@ -31,7 +32,7 @@ export type AgentLoopOptions<Input, Output> = {
   /** 一次模型推理；取消通过 signal 传递。 */
   generate(messages: readonly AgentMessage<Input>[], signal: AbortSignal): Promise<AgentDecision<Output>>;
   /** 一次工具执行。 */
-  executeTool(call: AgentToolCall, signal: AbortSignal): Promise<unknown>;
+  executeTool(call: ToolCall, signal: AbortSignal): Promise<unknown>;
 };
 
 /**
@@ -50,6 +51,7 @@ export function createAgentLoop<Input, Output>({
 
   return async (input: Input, { signal }: { signal: AbortSignal }): Promise<Output> => {
     const messages: AgentMessage<Input>[] = [{ role: "user", content: input }];
+    const seenCalls = new Set<string>();
     for (let step = 0; step < maxSteps; step++) {
       signal.throwIfAborted();
       const decision = await generate(messages.slice(), signal);
@@ -58,6 +60,11 @@ export function createAgentLoop<Input, Output>({
       // 最后一次模型调用，再要工具也没有下一次推理能消费结果。
       if (step + 1 === maxSteps) break;
 
+      // 先校验整批调用，避免重复 ID 在发现冲突前触发部分操作。
+      for (const call of decision.calls) {
+        if (seenCalls.has(call.id)) throw new Error(`Duplicate tool call ID: ${call.id}`);
+        seenCalls.add(call.id);
+      }
       messages.push({ role: "assistant", content: decision });
       for (const call of decision.calls) {
         signal.throwIfAborted();

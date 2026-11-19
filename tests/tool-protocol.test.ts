@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ToolBinding } from "../src/contract/tool";
+import type { ModelToolCodec } from "../src/contract/model";
+import { anthropicMessagesCodec } from "../src/providers/anthropic-messages";
+import { createOpenAIResponsesCodec, openAIResponsesCodec } from "../src/providers/openai-responses";
+import { bindModelTools } from "../src/service/model-tools";
+
+const schema = { type: "object", properties: { value: { type: "number" } }, required: ["value"] };
+const definition = {
+  id: "fixture.double", name: "double", description: "Double a number",
+  input: { kind: "json", schema },
+} as const;
+const signal = new AbortController().signal;
+
+function fixture(codec: ModelToolCodec, responses: unknown[]) {
+  const requests: unknown[] = [];
+  const executed: unknown[] = [];
+  const binding: ToolBinding = {
+    definition,
+    async execute(input) {
+      executed.push(input);
+      assert.deepEqual(input, { value: 3 });
+      return { value: 6 };
+    },
+  };
+  const bound = bindModelTools({
+    codec,
+    async send(request) {
+      requests.push(request);
+      return responses.shift();
+    },
+  }, [binding]);
+  return { requests, executed, run: () => bound.createLoop(3)("double 3", { signal }) };
+}
+
+test("Responses preserves native continuation and correlates a tool result", async () => {
+  const reasoning = { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "opaque" };
+  const call = { type: "function_call", id: "fc_1", call_id: "call_1", name: "double", arguments: '{"value":3}' };
+  const { requests, executed, run } = fixture(openAIResponsesCodec, [
+    { status: "completed", output: [reasoning, call] },
+    { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "6" }] }] },
+  ]);
+  assert.equal(await run(), "6");
+  assert.deepEqual(executed, [{ value: 3 }]);
+  const tools = [{ type: "function", name: "double", description: definition.description, parameters: schema, strict: false }];
+  const user = { role: "user", content: "double 3" };
+  assert.deepEqual(requests, [
+    { tools, input: [user] },
+    { tools, input: [user, reasoning, call, { type: "function_call_output", call_id: "call_1", output: '{"value":6}' }] },
+  ]);
+});
+
+test("Messages retains native blocks and groups invalid-input and success results", async () => {
+  const content = [
+    { type: "thinking", thinking: "reasoning", signature: "opaque" },
+    { type: "tool_use", id: "toolu_bad", name: "double", input: { value: "3" } },
+    { type: "tool_use", id: "toolu_ok", name: "double", input: { value: 3 } },
+  ];
+  const { requests, executed, run } = fixture(anthropicMessagesCodec, [
+    { stop_reason: "tool_use", content },
+    { stop_reason: "end_turn", content: [{ type: "text", text: "6" }] },
+  ]);
+  assert.equal(await run(), "6");
+  assert.deepEqual(executed, [{ value: 3 }]);
+  const tools = [{ name: "double", description: definition.description, input_schema: schema }];
+  const user = { role: "user", content: [{ type: "text", text: "double 3" }] };
+  assert.deepEqual(requests, [
+    { tools, messages: [user] },
+    { tools, messages: [user, { role: "assistant", content }, { role: "user", content: [
+      { type: "tool_result", tool_use_id: "toolu_bad", content: '{"error":"invalid_tool_input","message":"data/value must be number"}' },
+      { type: "tool_result", tool_use_id: "toolu_ok", content: '{"value":6}' },
+    ] }] },
+  ]);
+});
+
+test("a tool unsupported by the target cannot execute even if the model names it", async () => {
+  const textTool = { ...definition, input: { kind: "text" } } as const;
+  let requestCount = 0;
+  const binding = bindModelTools({
+    codec: createOpenAIResponsesCodec({ customTools: false }),
+    async send(request) {
+      if (requestCount++ === 0) {
+        assert.equal(Object.hasOwn(request as object, "tools"), false);
+        return { status: "completed", output: [
+          { type: "custom_tool_call", call_id: "c1", name: "double", input: "3" },
+        ] };
+      }
+      assert.match(JSON.stringify(request), /unknown_tool/);
+      return { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "unavailable" }] }] };
+    },
+  }, [{ definition: textTool, async execute() { assert.fail("Unavailable tool executed"); } }]);
+  assert.equal(binding.unavailable[0]?.tool.id, textTool.id);
+  assert.equal(await binding.createLoop(2)("double 3", { signal }), "unavailable");
+});

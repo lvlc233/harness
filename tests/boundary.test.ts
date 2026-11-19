@@ -17,8 +17,10 @@ const layers: Record<string, string[]> = {
   kernel: ["contract", "kernel"],
   loops: ["contract", "loops"],
   capabilities: ["contract", "capabilities"],
-  service: ["contract", "kernel", "loops", "capabilities", "service"],
-  cli: ["contract", "kernel", "loops", "capabilities", "service", "cli"],
+  tools: ["contract", "tools"],
+  providers: ["contract", "providers"],
+  service: ["contract", "kernel", "loops", "capabilities", "tools", "providers", "service"],
+  cli: ["contract", "kernel", "loops", "capabilities", "tools", "providers", "service", "cli"],
 };
 
 /** 迁移前的旧层名，不允许重新长出来；要加层请改上面的表并说明职责。 */
