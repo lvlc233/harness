@@ -32,6 +32,24 @@ export type RunListener<Input, Output, Request> = (
   previous: RunSnapshot<Input, Output, Request> | undefined,
 ) => void;
 
+type RunStatus = RunState<unknown, unknown>["status"];
+
+/**
+ * 状态机：每个状态允许到的下一状态。
+ *
+ * `waiting` 能直接到 completed/failed，是因为执行方可能不等响应就退出；
+ * 那时 Run 在结束时统一关闭请求，把这次执行判为未完成。
+ */
+const ALLOWED: Record<RunStatus, readonly RunStatus[]> = {
+  created: ["running", "cancelled"],
+  running: ["waiting", "cancelling", "completed", "failed"],
+  waiting: ["running", "cancelling", "completed", "failed"],
+  cancelling: ["cancelled"],
+  cancelled: [],
+  completed: [],
+  failed: [],
+};
+
 /** 一次运行；状态集合见 `RunState`。 */
 export class Run<Input, Output, Request = unknown, Response = unknown> {
   private readonly controller = new AbortController();
@@ -41,6 +59,7 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
   private chain: Promise<unknown> = Promise.resolve();
   /** 等待编号 */
   private nextRequestId = 0;
+  
   private pending?: {
     id: number;
     resolve(response: Response): void;
@@ -161,9 +180,14 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     return response;
   }
 
-  /** 状态变化排队执行，序号在队列内部算，并发调用不会撞号。 */
+  /** 状态变化排队执行：先按表校验这一步，再分配序号写入。 */
   private transition(next: RunState<Output, Request>): Promise<RunSnapshot<Input, Output, Request>> {
-    const task = this.chain.then(() => this.write(next));
+    const task = this.chain.then(() => {
+      const from = this.history[this.history.length - 1]?.status;
+      if (from !== undefined && !ALLOWED[from].includes(next.status))
+        throw new Error(`Run cannot go from ${from} to ${next.status}`);
+      return this.write(next);
+    });
     this.chain = task.catch(() => {});
     return task;
   }

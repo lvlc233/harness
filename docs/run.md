@@ -15,8 +15,21 @@
 - 取消是请求——记录的是 cancelling，不是 cancelled。
 - 结局由执行结果决定，调用方无法伪造 completed。
 - 状态只能经由 transition 前进，每条先写入再对外可见。
+- 迁移按 `kernel/run.ts` 的 ALLOWED 表校验，表外一律拒绝。
 - 状态变化排队写入，序号在队列里分配，并发调用不会撞号。
 - 同一时刻只有一个等待；再打开会被拒绝。
+
+## 迁移
+
+```
+created    → running, cancelled
+running    → waiting, cancelling, completed, failed
+waiting    → running, cancelling, completed, failed
+cancelling → cancelled
+终局       → 无
+```
+
+`waiting` 能直接到终局，是因为执行方可能不等响应就退出：Run 关闭那个请求，把执行判为未完成。
 
 ## 存储
 
