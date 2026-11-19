@@ -1,9 +1,11 @@
+import { z } from "zod";
 import { createPermissions, PermissionDeniedError, type PermissionOptions } from "../capabilities/permissions/permissions";
-import { Plan, type PlanStep, type PlanStatus } from "../capabilities/plan/plan";
+import { Plan } from "../capabilities/plan/plan";
 import type { createDockerSandbox } from "../capabilities/sandbox/sandbox";
 import type { RunExecution } from "../contract/run";
 import type { ToolBinding, ToolDefinition } from "../contract/tool";
 import { createAgentLoop, type AgentLoopOptions } from "../loops/agent";
+import { defineTool } from "../tools/define-tool";
 import { createToolDispatcher } from "../tools/dispatch";
 import { bindModelTools, type ToolModel } from "./model-tools";
 
@@ -17,53 +19,22 @@ const tools = Object.freeze([
 ] as const);
 
 const [getPlan, updatePlan, runCommand] = tools;
-const definitions = {
-  getPlan: {
-    id: "project.get_plan",
-    name: getPlan,
-    description: "Read the current task plan.",
-    input: { kind: "json", schema: { type: "object", additionalProperties: false } },
-  },
-  updatePlan: {
-    id: "project.update_plan",
-    name: updatePlan,
-    description: "Replace the task plan with an ordered list of steps and their statuses.",
-    input: { kind: "json", schema: {
-      type: "object", required: ["steps"], additionalProperties: false,
-      properties: { steps: { type: "array", items: {
-        type: "object", required: ["step", "status"], additionalProperties: false,
-        properties: {
-          step: { type: "string", pattern: "\\S" },
-          status: { enum: ["pending", "in_progress", "completed"] },
-        },
-      } } },
-    } },
-  },
-  runCommand: {
-    id: "project.run_command",
-    name: runCommand,
-    description: "Run a command with arguments in the project's isolated execution environment.",
-    input: { kind: "json", schema: {
-      type: "object", required: ["args"], additionalProperties: false,
-      properties: { args: { type: "array", minItems: 1, items: { type: "string" } } },
-    } },
-  },
-} satisfies Record<string, ToolDefinition>;
+const planInput = z.strictObject({
+  steps: z.array(z.strictObject({
+    step: z.string().regex(/\S/),
+    status: z.enum(["pending", "in_progress", "completed"]),
+  })),
+});
 
-function stepStatus(value: unknown): value is PlanStatus {
-  return value === "pending" || value === "in_progress" || value === "completed";
-}
-
-function readSteps(input: unknown): PlanStep[] {
-  const steps = input && typeof input === "object" && "steps" in input ? input.steps : undefined;
-  if (!Array.isArray(steps)) throw new TypeError("update_plan requires steps");
-  return Array.from(steps, value => {
-    if (!value || typeof value !== "object" || typeof value.step !== "string" || !stepStatus(value.status)) {
-      throw new TypeError("Each plan step requires a description and a valid status");
-    }
-    return { step: value.step, status: value.status };
-  });
-}
+const commandDefinition = {
+  id: "project.run_command",
+  name: runCommand,
+  description: "Run a command with arguments in the project's isolated execution environment.",
+  input: { kind: "json", schema: {
+    type: "object", required: ["args"], additionalProperties: false,
+    properties: { args: { type: "array", minItems: 1, items: { type: "string" } } },
+  } },
+} satisfies ToolDefinition;
 
 function readCommand(input: unknown): Command {
   const value = input && typeof input === "object" && "args" in input ? input.args : undefined;
@@ -93,10 +64,20 @@ function bindProjectTools(
     approve: args => wait({ kind: "command-approval", args }),
   });
   return [
-    { definition: definitions.getPlan, async execute() { return { plan: plan.read() }; } },
-    { definition: definitions.updatePlan, async execute(input) { return { plan: plan.replace(readSteps(input)) }; } },
+    defineTool(getPlan, {
+      id: "project.get_plan",
+      description: "Read the current task plan.",
+      input: z.strictObject({}),
+      execute: () => ({ plan: plan.read() }),
+    }),
+    defineTool(updatePlan, {
+      id: "project.update_plan",
+      description: "Replace the task plan with an ordered list of steps and their statuses.",
+      input: planInput,
+      execute: ({ steps }) => ({ plan: plan.replace(steps) }),
+    }),
     {
-      definition: definitions.runCommand,
+      definition: commandDefinition,
       async execute(input, signal) {
         const args = readCommand(input);
         try {

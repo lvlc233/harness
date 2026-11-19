@@ -3,6 +3,7 @@ import Ajv2019 from "ajv/dist/2019.js";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import type { ToolBinding, ToolCall, ToolInput } from "../contract/tool";
+import { getToolInputPreparation } from "./define-tool";
 
 // 本地校验使用工具原始契约。模型侧声明可以按协议转换，不能替代执行前校验。
 function compileInput(input: ToolInput): (value: unknown) => string | undefined {
@@ -24,16 +25,30 @@ function compileInput(input: ToolInput): (value: unknown) => string | undefined 
 }
 
 export function createToolDispatcher(bindings: readonly ToolBinding[]) {
-  const tools = new Map<string, { validate: ReturnType<typeof compileInput>; binding: ToolBinding }>();
+  const tools = new Map<string, {
+    execute(input: unknown, signal: AbortSignal): Promise<unknown>;
+  }>();
   const identities = new Set<string>();
   for (const binding of bindings) {
     const { id, name, input } = binding.definition;
     if (!id.trim() || !name.trim()) throw new Error("Tools require an identity and a name");
     if (identities.has(id)) throw new Error(`Duplicate tool identity: ${id}`);
     if (tools.has(name)) throw new Error(`Duplicate tool name: ${name}`);
-    const validate = compileInput(input);
+    const prepare = getToolInputPreparation(binding);
+    const validate = prepare ? undefined : compileInput(input);
     identities.add(id);
-    tools.set(name, { binding, validate });
+    tools.set(name, {
+      async execute(value, signal) {
+        if (prepare) {
+          const prepared = await prepare(value, signal);
+          if (!prepared.valid) return { error: "invalid_tool_input", message: prepared.message };
+          return prepared.execute();
+        }
+        const message = validate?.(value);
+        if (message !== undefined) return { error: "invalid_tool_input", message };
+        return binding.execute(value, signal);
+      },
+    });
   }
 
   return {
@@ -43,11 +58,10 @@ export function createToolDispatcher(bindings: readonly ToolBinding[]) {
       const tool = tools.get(call.name);
       if (!tool) return { error: "unknown_tool", message: `Unknown tool: ${call.name}` };
 
-      const message = call.inputError ?? tool.validate(call.input);
-      if (message !== undefined) return { error: "invalid_tool_input", message };
+      if (call.inputError !== undefined) return { error: "invalid_tool_input", message: call.inputError };
 
       // 执行错误继续交给上层处理，避免把副作用结果未知误报成可重试的参数错误。
-      const result = await tool.binding.execute(call.input, signal);
+      const result = await tool.execute(call.input, signal);
       signal.throwIfAborted();
       return result;
     },

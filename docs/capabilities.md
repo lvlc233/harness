@@ -25,6 +25,24 @@
 
 新增模型协议时，实现 `ModelToolCodec` 的声明、用户输入、响应解码、结果编码和请求构造。模型特有的支持条件可由对应目标的 codec 在声明阶段判断。这里接入的是完整响应形式的本地工具调用，厂商托管工具和原生流式事件需要各自的协议处理。
 
+### 定义本地工具
+
+```ts
+import { z } from "zod";
+import { defineTool } from "./src/tools/define-tool.ts";
+
+const add = defineTool("add", {
+  id: "math.add",
+  description: "Add two numbers.",
+  input: z.strictObject({ a: z.number(), b: z.number() }),
+  execute: ({ a, b }) => ({ sum: a + b }),
+});
+```
+
+`defineTool()` 从输入 schema 生成模型声明，并将解析后的值交给 `execute`。注册时把返回值作为 `ToolBinding` 使用。工具名是模型可见的名字，省略 `id` 时也用它作为标识。需要跨重命名维持身份的工具应显式指定 `id`。
+
+当输入 schema 无法直接转换时，可以显式提供 `modelSchema` 描述模型提交的原始输入。工具执行仍由 Zod 解析。已经拥有 JSON Schema 的工具可以直接提供 `ToolBinding`。
+
 | 需求 | 旧实现 | 当前整合 |
 | --- | --- | --- |
 | Agent 能读取、更新计划，后续模型调用能看到结果 | `old/src/kernel/plan.ts` 曾提供 `get_plan` 和 `update_plan` | 每次执行创建自己的 Plan，两个工具复用原有动作，结果通过调用 ID 交回模型 |
