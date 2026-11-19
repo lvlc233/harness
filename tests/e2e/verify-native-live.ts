@@ -3,7 +3,8 @@ import { resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import assert from "node:assert/strict";
-import { createNativeServer, nativeConfig } from "../../src/service/app";
+import { createNativeServer } from "../../src/service/app";
+import { nativeConfig } from "../../src/service/config";
 import { activeRun, type HarnessRun } from "../../src/contract/harness";
 
 const textOnly = process.env.LIVE_NATIVE === "text";

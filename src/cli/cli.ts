@@ -471,7 +471,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
   }
   if (args.command === "mcp-list" || args.command === "mcp-inspect") {
     try {
-      const { nativeConfig } = await import("../service/app");
+      const { nativeConfig } = await import("../service/config");
       const config = await nativeConfig({ cwd: args.cd, profile: args.profile });
       const servers = config.mcpServers ?? [];
       if (args.command === "mcp-list") {
@@ -512,7 +512,7 @@ export async function harnessCli(argv: string[]): Promise<number> {
   }
   if (args.command === "diagnose") {
     try {
-      const { nativeConfig } = await import("../service/app");
+      const { nativeConfig } = await import("../service/config");
       const { configDiagnostics } = await import("./diagnostics");
       const config = await nativeConfig({ cwd: args.cd, profile: args.profile });
       const diagnostics = configDiagnostics(config);
