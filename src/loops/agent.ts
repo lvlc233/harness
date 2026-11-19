@@ -1,46 +1,43 @@
 /**
- * 最小 Agent 组织方式：模型与工具交替的一步循环。
+ * Agent 循环：模型与工具交替，直到模型给出最终输出。
  *
- * 它是策略，不是内核。它只依赖 contract 的形状，不认识 Run、不认识服务，也不改任何状态：
- * 返回的函数符合 RunExecution，所以能被 Run 驱动。
- *
- * 要换一种组织方式（并行步骤、流水线、人工等待），换的就是这个文件，内核不动。
+ * 负责：接回工具结果、控制步数。
+ * 不负责：运行状态与落盘（在 kernel），人工审批（工具执行器只拿到 signal）。
  */
 
-/** 一次工具调用。id 用于把结果对回调用，name 决定执行什么。 */
+/** 一次工具调用；id 用于把结果对回调用。 */
 export type AgentToolCall = Readonly<{ id: string; name: string; input: unknown }>;
 
-/** 模型这一步决定调用工具，至少一个。 */
+/** 模型要工具，至少一个。 */
 export type AgentToolCalls = Readonly<{
   type: "tool-calls";
   calls: readonly [AgentToolCall, ...AgentToolCall[]];
 }>;
 
-/** 模型这一步的结论：要么给出最终输出，要么要工具。 */
+/** 模型这一步的结论。 */
 export type AgentDecision<Output> =
   | Readonly<{ type: "final"; value: Output }>
   | AgentToolCalls;
 
-/** 交给模型的对话材料。工具结果按 callId 对回调用。 */
+/** 交给模型的材料。 */
 export type AgentMessage<Input> =
   | Readonly<{ role: "user"; content: Input }>
   | Readonly<{ role: "assistant"; content: AgentToolCalls }>
   | Readonly<{ role: "tool"; callId: string; content: unknown }>;
 
 export type AgentLoopOptions<Input, Output> = {
-  /** 最多允许几次模型调用；到达上限还没给出结论就算失败，不静默返回半成品。 */
+  /** 模型调用上限；到顶仍无结论即失败，不返回半成品。 */
   maxSteps: number;
-  /** 一次模型推理。取消由 signal 传递，不靠抛错猜。 */
+  /** 一次模型推理；取消通过 signal 传递。 */
   generate(messages: readonly AgentMessage<Input>[], signal: AbortSignal): Promise<AgentDecision<Output>>;
-  /** 一次工具执行。取消、超时由调用方在 signal 上体现。 */
+  /** 一次工具执行。 */
   executeTool(call: AgentToolCall, signal: AbortSignal): Promise<unknown>;
 };
 
 /**
- * 生成一个执行函数。
+ * 生成执行函数，形状符合 RunExecution。
  *
- * 注意：这个循环目前不会用 wait 向外部要审批。需要人工批准的工具暂时没有通道，
- * 要么把 wait 透传给 executeTool，要么让执行器返回"待批准"——这是受控操作那一层要补的。
+ * 需要人工确认的工具在这里没有通道：执行器只拿到 signal，拿不到 wait。
  */
 export function createAgentLoop<Input, Output>({
   maxSteps,
@@ -58,7 +55,7 @@ export function createAgentLoop<Input, Output>({
       const decision = await generate(messages.slice(), signal);
       signal.throwIfAborted();
       if (decision.type === "final") return decision.value;
-      // 已经是最后一次模型调用，再要工具也没有下一次推理能消费结果了。
+      // 最后一次模型调用，再要工具也没有下一次推理能消费结果。
       if (step + 1 === maxSteps) break;
 
       messages.push({ role: "assistant", content: decision });

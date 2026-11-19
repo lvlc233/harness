@@ -1,20 +1,25 @@
+/**
+ * Run 的状态机。
+ *
+ * 负责：状态迁移、等待、取消，以及每条状态的落盘与发布。
+ * 不负责：执行工作本身，那在传进来的执行函数里。
+ */
 import type { RunExecution, RunRequest, RunSnapshot, RunState } from "../contract/run";
 
 /**
- * 存储接口
+ * 运行状态的落盘口。
+ *
+ * kernel 只认这个接口；文件、数据库由实现方决定。
  */
 export type RunJournal<Input, Output, Request> = Readonly<{
-  /** 写入一条状态。抛错表示没写进去，调用方必须停下，不能当作成功继续跑。 */
+  /** 写入一条状态；抛错表示没写进去。 */
   append(record: RunSnapshot<Input, Output, Request>): Promise<void>;
-  /**
-   * 读回一份历史，只有三种结果：
-   * 找到返回快照数组（sequence 从 0 连续）；不存在返回 undefined；
-   * 读取失败或记录损坏抛错——不能退化成 undefined，否则会被当成"从没跑过"，事实就丢了。
-   */
+
+  /** 读回历史；不存在返回 undefined，读取失败或记录损坏抛错。 */
   load(id: string): Promise<readonly RunSnapshot<Input, Output, Request>[] | undefined>;
 }>;
 
-/** 状态变化的观察者。previous 是变化前那一条，第一条记录时为 undefined。 */
+/** 状态变化的观察者。 */
 export type RunListener<Input, Output, Request> = (
   record: RunSnapshot<Input, Output, Request>,
   previous: RunSnapshot<Input, Output, Request> | undefined,
@@ -23,19 +28,13 @@ export type RunListener<Input, Output, Request> = (
 /**
  * 一次运行。
  *
- * 它是内核：只负责这次执行的存在、状态、等待、取消和结局，不执行任何工作。
- * 工作由构造时传进来的执行函数完成，那个函数没有任何改状态的能力。
- *
- * 三条不变量：
- * 1. 状态只能经由 transition 前进，且每条都先落盘再对外可见；
- * 2. 取消是请求——记录的是 cancelling，不是 cancelled；
- * 3. 结局由执行结果决定，调用方无法伪造 completed。
+ * 代表一次被启动、可能等待、最终以某种结局结束的工作。
  */
 export class Run<Input, Output, Request = unknown, Response = unknown> {
   private readonly controller = new AbortController();
   private readonly history: RunSnapshot<Input, Output, Request>[] = [];
   private readonly listeners = new Set<RunListener<Input, Output, Request>>();
-  /** 等待编号独立于状态序列，否则中间多记几条状态就会让响应对不上号。 */
+  /** 等待编号单独计数，不跟状态序号走；否则中间多记几条状态就对不上号。 */
   private nextRequestId = 0;
   private pending?: {
     id: number;
@@ -49,12 +48,7 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     private readonly journal?: RunJournal<Input, Output, Request>,
   ) {}
 
-  /**
-   * 建立一次运行，并把 created 状态落盘。
-   *
-   * 创建也走异步入口，因为"存在"本身就是一条要落盘的事实：
-   * 构造函数无法等待写入，用它建出来的 Run 会有一个不可见的空窗。
-   */
+  /** 建立一次运行并落盘 created。构造函数等不了写入，所以创建走这里。 */
   static async begin<Input, Output, Request, Response>(
     id: string,
     input: Input,
@@ -65,12 +59,12 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     return run;
   }
 
-  /** 最新一条状态。任何时刻都非空，因为创建时已经记了 created。 */
+  /** 最新一条状态。 */
   get snapshot(): RunSnapshot<Input, Output, Request> {
     return this.history[this.history.length - 1]!;
   }
 
-  /** 完整状态序列。返回副本，外部改不到内部历史。 */
+  /** 状态序列的副本。 */
   get snapshots(): readonly RunSnapshot<Input, Output, Request>[] {
     return this.history.slice();
   }
@@ -86,8 +80,7 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
   /**
    * 执行一次工作。
    *
-   * 执行函数只拿到输入、取消信号和 wait，拿不到改状态的能力。
-   * 它抛错就是 failed，正常返回就是 completed；abort 之后一律以 cancelled 收敛。
+   * 执行函数返回即 completed，抛错即 failed；abort 之后收敛为 cancelled。
    */
   async start(
     execute: RunExecution<Input, Output, Request, Response>,
@@ -106,7 +99,7 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
       outcome = { status: "failed", error };
     }
     if (this.pending) {
-      // 执行方自己退出了，却留下一个没人等的请求：这不能算完成。
+      // 执行结束了却留下没人等的请求，不能算完成。
       const error = new Error("Run exited with an unanswered request");
       this.pending.reject(error);
       this.pending = undefined;
@@ -115,29 +108,19 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     return this.transition(signal.aborted ? { status: "cancelled", reason: signal.reason } : outcome);
   }
 
-  /**
-   * 交回一次等待的响应。
-   *
-   * 必须带对 id：迟到的响应只能被丢弃，不能解除当前这个等待。
-   * 返回 false 表示 id 不匹配或当前没有等待。
-   */
+  /** 交回等待的响应。id 不匹配返回 false，迟到的响应不会解除当前等待。 */
   async respond(id: number, response: Response): Promise<boolean> {
     const state = this.snapshot;
     if (state.status !== "waiting" || state.request.id !== id || !this.pending) return false;
     const pending = this.pending;
-    // 先记 running 再放行执行，观察者才看得到"等待已解除"这件事。
+    // 先记 running 再放行，观察者才看得到等待已解除。
     await this.transition({ status: "running" });
     this.pending = undefined;
     pending.resolve(response);
     return true;
   }
 
-  /**
-   * 请求取消。
-   *
-   * 还没开始就直接结束为 cancelled；正在跑就只记 cancelling 并通知执行停止。
-   * 真正的 cancelled 由 start 在收尾时记——取消是否生效，以执行实际停下为准。
-   */
+  /** 请求取消。未开始时直接结束为 cancelled，其余只记 cancelling。 */
   async cancel(reason: unknown = new Error("Run cancelled")): Promise<boolean> {
     const { status } = this.snapshot;
     if (status !== "created" && status !== "running" && status !== "waiting") return false;
@@ -149,11 +132,7 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     return true;
   }
 
-  /**
-   * 打开一次等待。
-   *
-   * 只在 running 时允许：其它状态下"等人"没有意义，说明组织方式搞错了顺序。
-   */
+  /** 打开一次等待。只在 running 时允许。 */
   private async wait(value: Request): Promise<Response> {
     this.controller.signal.throwIfAborted();
     if (this.snapshot.status !== "running") throw new Error("Run cannot open a request in its current state");
@@ -161,18 +140,13 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     const response = new Promise<Response>((resolve, reject) => {
       this.pending = { id: request.id, resolve, reject };
     });
-    // 执行方可能不 await 这个 promise 就退出，Run 会在结束时统一关闭它。
+    // 执行方可能不 await 它就退出，Run 在结束时统一关闭。
     void response.catch(() => {});
     await this.transition({ status: "waiting", request });
     return response;
   }
 
-  /**
-   * 唯一的写历史入口。
-   *
-   * 先写 journal，再进内存，再通知观察者：外面看到的每一条都已经落盘。
-   * 落盘失败时不推进状态，异常交给调用方，不制造"内存里有、盘上没有"的记录。
-   */
+  /** 唯一的写历史入口：先落盘，再进内存，再通知观察者。 */
   private async transition(state: RunState<Output, Request>): Promise<RunSnapshot<Input, Output, Request>> {
     const record = Object.freeze({
       id: this.id,
