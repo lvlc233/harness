@@ -8,7 +8,7 @@
 
 ## 执行归属
 
-`npm start` 启动 `scripts/serve-native.ts`。模型调用、工具循环、参数校验、审批等待与工具执行均由 `scripts/kernel/` 实现。本仓库不调用 DSH SDK 或可执行文件，也不提供旧 DSH 兼容启动入口。
+`npm start` 启动 `src/service/app.ts`。模型调用、工具循环、参数校验、审批等待与工具执行均由 `src/kernel/` 实现。本仓库不调用 DSH SDK 或可执行文件，也不提供旧 DSH 兼容启动入口。
 
 HTTP 传输保留本机 Host/Origin 检查和生产静态资源服务；运行管理只依赖运行契约。
 
@@ -125,7 +125,7 @@ primaryRoutes:
 
 本机模型服务启动后，可在 YAML 用 `localModelBackend: ollama` 或 `localModelBackend: llama.cpp` 选择 Chat Completions 预设，并用 `model` 指定服务上的模型 ID。默认地址分别为 `http://127.0.0.1:11434/v1` 和 `http://127.0.0.1:8080/v1`，可通过 `baseUrl` 覆盖。预设的请求超时为 10 分钟，可用 `HARNESS_MODEL_TIMEOUT_MS` 覆盖；`HARNESS_LOCAL_MODEL_BACKEND` 可覆盖 YAML 预设。
 
-配置好本机端点后，设置 `LIVE_NATIVE=text` 并运行 `node --import tsx scripts/verify-native-live.ts`。验证器在隔离项目中发起文本请求，检查运行完成、回复非空、记录已落盘且无工具调用。
+配置好本机端点后，设置 `LIVE_NATIVE=text` 并运行 `node --import tsx tests/e2e/verify-native-live.ts`。验证器在隔离项目中发起文本请求，检查运行完成、回复非空、记录已落盘且无工具调用。
 
 Chat Completions 和 Responses 可通过 YAML 的 `reasoningEffort` 或环境变量 `HARNESS_REASONING_EFFORT` 设置推理档位，环境变量优先。接受 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。该配置作用于服务的普通、压缩和委派模型请求，省略时由供应商决定默认值。模型可支持其中的部分档位。
 

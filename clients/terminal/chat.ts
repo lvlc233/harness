@@ -1,8 +1,8 @@
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
-import { readRunEvents } from "../../scripts/event-reader";
-import { serviceFetch } from "../../scripts/service-fetch";
-import type { RequestCard } from "../../src/domain/protocol";
+import { readRunEvents } from "../../src/service/events";
+import { serviceFetch } from "../../src/service/client";
+import type { RequestCard } from "../../src/contract/protocol";
 import { terminalText } from "./text";
 
 export async function terminalChat(options: { url: string; workspace?: string; permission: string; resume?: string; route?: string; "require-terminal-sandbox"?: true }) {

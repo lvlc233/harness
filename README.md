@@ -4,7 +4,6 @@
 
 因此这个Harness首先要保证高质量的底层支持，以提供后续任何活动的可扩展性，其次是对模型组织方式和Agent harness表现的可扩展性、甚至是构建性，即通过这个harness可以及其快速的构建任意特化harness1能力。
 
-底层构建与扩展原则见 [讨论.md](讨论.md)。
 
 ## Web 工作台
 
@@ -90,7 +89,19 @@ node bin/harness.mjs respond $runId --request "替换为请求ID" --decision all
 
 ## 源码
 
-`scripts/kernel/` 是模型与工具循环；`scripts/` 包含运行服务、项目管理和 CLI；`runtime/` 是终端执行层；`src/domain/` 是当前协议类型与纯逻辑；`tests/` 验证内核与服务。
+依赖方向单向下行，`tests/boundary.test.ts` 负责守边界。
+
+| 目录 | 职责 |
+|---|---|
+| `src/contract/` | 协议、类型、纯投影与校验。不依赖任何实现 |
+| `src/shared/` | 原子写、文件锁、版本号等叶子工具 |
+| `src/world/` | 长期资源：项目绑定、工作台实例、终端进程 |
+| `src/kernel/` | 模型与工具循环、提供方适配、上下文、检查点 |
+| `src/run/` | 运行事实：生命周期、记录、存储、事件、用量、目标 |
+| `src/service/` | HTTP 与 API，唯一的组合根 |
+| `src/cli/` | 命令入口与诊断 |
+
+`tests/` 按层分组，`tests/e2e/` 放跨层验证。`clients/web` 是独立构建的工作台前端。
 
 [仓库关系和迁移限制](docs/repository-boundary.md) 说明归属边界。
 
