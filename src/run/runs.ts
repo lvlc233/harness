@@ -14,6 +14,7 @@ import {
   type HarnessRun,
   type HarnessSession,
   type RunEvent,
+  type RunStatus,
 } from "../contract/harness";
 import type { HostEvent, RequestCard } from "../contract/protocol";
 import { PublicRuntimeError } from "../contract/runtime";
@@ -39,6 +40,24 @@ function recoveryTarget(toolName: string, input: string): string | undefined {
   } catch {
     // Incomplete tool arguments may have been recorded before interruption.
   }
+}
+
+type ActivityEvent = Extract<HostEvent, { type: "activity" }>;
+
+/** Operations that started (span, call, or plain label) without a recorded outcome. */
+function unsettledActivities(events: RunEvent[]) {
+  const keyed = new Map<string, { index: number; event: ActivityEvent }>();
+  const unkeyed = new Map<string, { index: number; event: ActivityEvent }>();
+  for (const [index, row] of events.entries()) {
+    if (row.event.type !== "activity") continue;
+    const event = row.event;
+    const key = event.spanId ? "span:" + event.spanId : event.callId ? "call:" + event.callId : undefined;
+    const open = key === undefined ? unkeyed : keyed;
+    const slot = key ?? event.label;
+    if (event.status === "running") open.set(slot, { index, event });
+    else open.delete(slot);
+  }
+  return [...keyed.values(), ...unkeyed.values()].sort((a, b) => a.index - b.index);
 }
 
 type RunCreateInput = Pick<
@@ -106,9 +125,9 @@ export class HarnessRuns {
       this.store.durableSequences.set(value.id, value.events.length);
       if (value.schemaVersion !== 1) changed.add(value);
       value.schemaVersion = 1;
-      if (["queued", "running", "waiting"].includes(value.status)) {
+      if (activeRun(value.status)) {
         changed.add(value);
-        value.status = "interrupted";
+        await this.transition(value, "interrupted", "服务重启，未完成的运行已中断", false);
         const unfinished = new Map<string, Extract<HostEvent, { type: "message" }>>();
         for (const row of value.events) {
           if (row.event.type !== "message") continue;
@@ -131,6 +150,21 @@ export class HarnessRuns {
                 request: { ...request, status: "expired" },
               },
             });
+        for (const { event } of unsettledActivities(value.events))
+          value.events.push({
+            seq: value.events.length + 1,
+            time: Date.now(),
+            event: {
+              type: "activity",
+              label: event.label,
+              detail: "服务重启，操作结果未确认。",
+              status: "unknown",
+              ...(event.callId ? { callId: event.callId } : {}),
+              ...(event.toolName ? { toolName: event.toolName } : {}),
+              ...(event.spanId ? { spanId: event.spanId } : {}),
+              ...(event.parentSpanId ? { parentSpanId: event.parentSpanId } : {}),
+            },
+          });
         value.events.push({
           seq: value.events.length + 1,
           time: Date.now(),
@@ -568,7 +602,7 @@ export class HarnessRuns {
       status: "queued",
       createdAt: now,
       updatedAt: now,
-      events: [],
+      events: [{ seq: 1, time: now, event: { type: "state", from: null, to: "queued" } }],
       capabilities: { steering: !input.compactOnly && !input.delegatedFrom && (this.options.supportsSteering ?? false) },
     };
     this.admitting.add(run.id);
@@ -960,12 +994,26 @@ export class HarnessRuns {
       return { ...instruction };
     });
   }
-  private record(run: HarnessRun, event: HostEvent) {
+  /** The only place a run's status changes after creation; each change enters the event log. */
+  private transition(run: HarnessRun, to: RunStatus, reason?: string, durable = true) {
+    if (run.status === to) return Promise.resolve();
+    const from = run.status;
+    run.status = to;
+    const event: HostEvent = reason === undefined ? { type: "state", from, to } : { type: "state", from, to, reason };
+    if (!durable) {
+      this.append(run, event);
+      return Promise.resolve();
+    }
+    return this.record(run, event);
+  }
+  private append(run: HarnessRun, event: HostEvent) {
     const row = { seq: run.events.length + 1, time: Date.now(), event };
     run.events.push(row);
     run.updatedAt = row.time;
-    if (event.type === "request" && event.request.status === "pending")
-      run.status = "waiting";
+    return row;
+  }
+  private record(run: HarnessRun, event: HostEvent) {
+    const row = this.append(run, event);
     return this.store.persist(run).then(() => {
       if (run.sessionId) this.index.wake(run.sessionId);
       for (const listener of this.listeners.get(run.id) ?? []) listener(row);
@@ -979,7 +1027,7 @@ export class HarnessRuns {
       if (run.status !== "queued" || this.cancelling.has(run.id) || this.admitting.has(run.id)) continue;
       const childSlots = [...this.live.keys()].filter(id => this.store.runs.get(id)?.delegatedFrom).length;
       if (run.delegatedFrom ? childSlots >= 2 : this.live.size - childSlots >= (this.options.maxConcurrentRuns ?? 3)) continue;
-      run.status = "running";
+      void this.transition(run, "running").catch(() => {});
       let runtime: Runtime;
       try {
         runtime = this.factory(
@@ -1059,6 +1107,10 @@ export class HarnessRuns {
           void this.record(run, event).catch(() =>
             controller.abort(new Error("运行记录保存失败，已停止执行。")),
           );
+          if (event.type === "request" && event.request.status === "pending" && activeRun(run.status))
+            void this.transition(run, "waiting").catch(() =>
+              controller.abort(new Error("运行记录保存失败，已停止执行。")),
+            );
         },
         controller.signal,
       );
@@ -1091,12 +1143,14 @@ export class HarnessRuns {
           type: "request",
           request: { ...request, status: "expired" },
         }).catch(() => {});
-      run.status = this.store.storageFailed ? "failed" : terminal;
       try {
-        await this.record(run, { type: "done" });
+        // Both rows share one write: a visible terminal status always has its done tail.
+        const transitioned = this.transition(run, this.store.storageFailed ? "failed" : terminal);
+        await Promise.all([transitioned, this.record(run, { type: "done" })]);
       } catch {
-        run.status = "failed";
+        // Storage is failing: keep the in-memory tail terminal and reported, not saved.
         if (run.events.at(-1)?.event.type === "done") run.events.pop();
+        this.transition(run, "failed", undefined, false);
         for (const event of [
           {
             type: "error",
@@ -1175,8 +1229,7 @@ export class HarnessRuns {
       throw error;
     }
     if (activeRun(run.status))
-      run.status = this.requests(id).length ? "waiting" : "running";
-    await this.store.persist(run);
+      await this.transition(run, this.requests(id).length ? "waiting" : "running");
   }
   async cancel(id: string) {
     const existing = this.cancellations.get(id);
@@ -1201,7 +1254,7 @@ export class HarnessRuns {
       this.cancelling.add(id);
       try {
         await this.record(run, { type: "error", message: "已取消排队。" });
-        run.status = "stopped";
+        await this.transition(run, "stopped", "用户已取消排队");
         await this.record(run, { type: "done" });
       } finally {
         this.cancelling.delete(id);

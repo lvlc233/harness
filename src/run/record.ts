@@ -13,6 +13,7 @@ const number = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value >= 0;
 const member = (value: unknown, values: string[]) =>
   text(value) && values.includes(value);
+const runStatuses = ["queued", "running", "waiting", "completed", "failed", "stopped", "interrupted"];
 function validChannels(value: unknown) {
   if (value === undefined) return true;
   return object(value) && member(value.terminal, ["host", "docker"]) &&
@@ -111,6 +112,8 @@ function event(value: unknown) {
   if (value.type === "message") return id(value.attemptId) && id(value.messageId) &&
     member(value.status, ["started", "completed", "failed", "cancelled"]) && (value.text === undefined || text(value.text));
   if (value.type === "error") return text(value.message);
+  if (value.type === "state") return (value.from === null || member(value.from, runStatuses)) &&
+    member(value.to, runStatuses) && (value.reason === undefined || text(value.reason));
   if (value.type === "request") return validRequest(value.request);
   return (
     value.type === "activity" &&
@@ -124,7 +127,7 @@ function event(value: unknown) {
     (value.errorCode === undefined || id(value.errorCode)) &&
     (value.attemptId === undefined || id(value.attemptId)) &&
     (value.messageId === undefined || id(value.messageId)) &&
-    member(value.status, ["running", "done", "error"])
+    member(value.status, ["running", "done", "error", "unknown"])
   );
 }
 export function validRunRecord(value: unknown): value is HarnessRun {
@@ -158,15 +161,7 @@ export function validRunRecord(value: unknown): value is HarnessRun {
     id(value.model) &&
     member(value.permission, ["ask", "workspace", "full"]) &&
     text(value.prompt) &&
-    member(value.status, [
-      "queued",
-      "running",
-      "waiting",
-      "completed",
-      "failed",
-      "stopped",
-      "interrupted",
-    ]) &&
+    member(value.status, runStatuses) &&
     number(value.createdAt) &&
     (value.outputSchema === undefined || (object(value.outputSchema) &&
       Buffer.byteLength(JSON.stringify(value.outputSchema)) <= 128 * 1024)) &&

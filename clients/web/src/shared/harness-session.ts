@@ -118,7 +118,7 @@ function usageFromDetail(detail: string | undefined): UsageSample | null {
   }
 }
 
-function toolStatus(status: 'running' | 'done' | 'error'): ToolStatus {
+function toolStatus(status: 'running' | 'done' | 'error' | 'unknown'): ToolStatus {
   return status === 'running' ? 'running' : status === 'error' ? 'error' : 'done'
 }
 

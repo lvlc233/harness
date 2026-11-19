@@ -263,7 +263,7 @@ test("CLI streams a real HTTP run, returns terminal JSON and persists the same r
     assert.equal(code, 0, errors);
     const run = JSON.parse(output);
     assert.equal(run.status, "completed");
-    assert.equal(run.events[0].event.text, "received:管道输入");
+    assert.equal(run.events.find((row: { event: { type: string } }) => row.event.type === "text").event.text, "received:管道输入");
     assert.equal(runs.get(run.id).prompt, "管道输入");
     const statusChild = spawn(
       process.execPath,

@@ -67,38 +67,49 @@ test("stream bursts share disk snapshots and every published event is already du
   const directory = await mkdtemp(join(tmpdir(), "harness-stream-storage-"));
   let release!: () => void;
   const gate = new Promise<void>(done => { release = done; });
-  const runs = new HarnessRuns(directory, { cwd: directory, env: {}, provider: "test", model: "test" }, () => ({
-    async run(_prompt, emit) {
-      await gate;
-      for (let i = 0; i < 500; i++) emit({ type: "text", text: String(i) });
-    }, async stop() {}, async respond() {},
-  }));
+  let published = 0;
+  const failures: unknown[] = [];
+  let acceptDone!: () => void;
+  const done = new Promise<void>(accept => { acceptDone = accept; });
+  let watching = false;
+  let runs: HarnessRuns;
+  runs = new HarnessRuns(directory, { cwd: directory, env: {}, provider: "test", model: "test" }, ({ runId }) => {
+    if (!runId) throw new Error("Run options require a run id");
+    // Subscribe while the run is being admitted so the queued-to-running state event is observed live.
+    if (!watching) {
+      watching = true;
+      runs.subscribe(runId, row => {
+        try {
+          const disk = JSON.parse(readFileSync(join(directory, runId + ".json"), "utf8"));
+          assert.deepEqual(disk.events[row.seq - 1], row);
+          published++;
+        } catch (error) { failures.push(error); }
+        if (row.event.type === "done") acceptDone();
+      });
+    }
+    return {
+      async run(_prompt, emit) {
+        await gate;
+        for (let i = 0; i < 500; i++) emit({ type: "text", text: String(i) });
+      }, async stop() {}, async respond() {},
+    };
+  });
   const writes = new Set<string>();
   const watcher = watch(directory, (_event, name) => { if (name?.endsWith(".tmp")) writes.add(String(name)); });
-  const failures: unknown[] = [];
   try {
     await runs.initialize();
     const run = await runs.create({ cwd: directory, workspaceId: "w", boxId: "b", permission: "ask", prompt: "stream" });
-    let published = 0;
-    const done = new Promise<void>(accept => runs.subscribe(run.id, row => {
-      try {
-        const disk = JSON.parse(readFileSync(join(directory, run.id + ".json"), "utf8"));
-        assert.deepEqual(disk.events[row.seq - 1], row);
-        published++;
-      } catch (error) { failures.push(error); }
-      if (row.event.type === "done") accept();
-    }));
     release();
     await done;
     await runs.close();
     await new Promise(done => setTimeout(done, 30));
     assert.deepEqual(failures, []);
-    assert.equal(published, 501);
+    assert.equal(published, 503);
     const snapshots = [...writes].filter(name => name.startsWith(`.${run.id}.json.`));
     assert(snapshots.length > 0 && snapshots.length < 10, `Expected a bounded number of snapshots, got ${snapshots.length}`);
     const disk = JSON.parse(await readFile(join(directory, run.id + ".json"), "utf8"));
     assert.equal(disk.status, "completed");
-    assert.equal(disk.events.length, 501);
+    assert.equal(disk.events.length, 504);
   } finally { release(); await runs.close(); watcher.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -197,7 +208,10 @@ test("failed event persistence ends replay without exposing a sequence gap", asy
     while (runs.get(run.id).status !== "failed") await new Promise(done => setTimeout(done, 5));
     await runs.close();
     assert.equal(notifications.at(-1), "done");
-    assert.throws(() => runs.eventBatch(run.id, 0), /保存失败/);
+    // Replay stops at the last durable row; asking past it must fail instead of skipping the gap.
+    const durable = runs.eventBatch(run.id, 0).events.length;
+    assert(durable > 0 && durable < runs.get(run.id).events.length);
+    assert.throws(() => runs.eventBatch(run.id, durable), /保存失败/);
     assert(runs.get(run.id).events.length > 2);
   } finally { await runs.close(); await rm(directory, { recursive: true, force: true }); }
 });
