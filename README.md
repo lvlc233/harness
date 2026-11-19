@@ -89,7 +89,11 @@ node bin/harness.mjs respond $runId --request "替换为请求ID" --decision all
 
 ## 源码
 
-依赖方向单向下行，`tests/boundary.test.ts` 负责守边界。
+依赖只能向下，不能回头：
+
+```
+contract ← shared ← world ← kernel ← run ← service ← cli
+```
 
 | 目录 | 职责 |
 |---|---|
@@ -101,7 +105,7 @@ node bin/harness.mjs respond $runId --request "替换为请求ID" --decision all
 | `src/service/` | HTTP 与 API，唯一的组合根 |
 | `src/cli/` | 命令入口、诊断与终端客户端 |
 
-`tests/` 按层分组，`tests/e2e/` 放跨层验证。`clients/web` 是独立构建的工作台前端。
+`tests/` 按层分组，`tests/e2e/` 放跨层验证。`clients/web` 是独立构建的工作台前端。新增文件放哪层、哪些落位不许改，见 [AGENTS.md](AGENTS.md#源码分层)；边界由 `tests/boundary.test.ts` 守。
 
 [仓库关系和迁移限制](docs/repository-boundary.md) 说明归属边界。
 

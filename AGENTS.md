@@ -8,6 +8,36 @@ CLI 与 TUI 接运行协议；它们不实现核心调度，也不维护第二�
 
 子代理负责实现，主代理负责定任务、分活、验收和最终判断。主代理不把判断外包，也不把所有实现揽在自己身上。npm run check、npm test 是基本检查。真实副作用不可因恢复而自动重放；没有模型或适配器不生成假回复。
 
+## 源码分层
+
+`src/` 七层，依赖只能向下，不能回头：
+
+```
+contract ← shared ← world ← kernel ← run ← service ← cli
+```
+
+- `contract`：协议、类型、纯投影与校验。不依赖任何实现。
+- `shared`：原子写、文件锁、版本号。无业务含义的叶子工具。
+- `world`：项目绑定、工作台实例、终端进程。长期存在、被多次执行读写的资源。
+- `kernel`：模型与工具循环、提供方适配、上下文、检查点。不认识服务，也不认识运行的存储。
+- `run`：一次运行的事实——记录、事件、用量、会话索引与落盘。
+- `service`：HTTP 与 API。唯一允许同时认识上面所有层的组合根。
+- `cli`：命令入口、诊断、终端客户端。
+
+新文件放哪层，按它读写谁判断：碰 fs/进程/配额就是 `shared` 或 `world`；只描述一次运行的记录就是 `run`；只处理怎么调模型、怎么跑工具就是 `kernel`；需要把几层装配起来才是 `service`。`contract` 只收"所有层都要认识"的协议，不要把实现细节塞进去。
+
+已经定过的落位，不要"顺手归位"：
+
+- `NativeConfig` 在 `kernel/config.ts`。它继承 `ProviderConfig`，放进 contract 会让协议层反向依赖内核。
+- 事件读取与 SSE 在 `service/`。读取走 HTTP，放进 run 会造成 run → service 反向依赖。
+- 文件锁在 `shared/`。三层都用，放进 kernel 会让 run 依赖内核内部实现。
+- 不建 `index.ts` barrel，跨层直接写具体文件路径。
+- `run/runs.ts` 仍有一千多行，里面是调度、生命周期、续接共用同一批状态；不要按行数硬拆。
+
+层与允许边由 `tests/boundary.test.ts` 守。改动分层、加层、改依赖方向，必须同时改这个测试，否则它会把新代码判成越界。
+
+`clients/` 只放有独立依赖与构建、用户直接使用的客户端，目前只有 `clients/web`（React + Vite：`app/` 入口、`features/` 页面能力、`shell/` 外框与遮罩、`shared/` 状态与通用组件、`demo/` 演示数据）。终端客户端不是独立客户端，在 `src/cli/terminal/`。
+
 ## 推进方式
 
 开工先读 `README.md` 与 `docs/repository-boundary.md` 的边界；本轮做哪一段由当前任务决定，不从清单里挑条目。

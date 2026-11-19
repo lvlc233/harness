@@ -2,7 +2,7 @@
 
 用户于 2026-11-05 明确：G:/work/harness 是独立 Harness；G:/work/非线性对话 是现有作品集项目，非线性对话只是其中一个作品。作品集在 GitHub 的 agent-ui 名称不作为 Harness 的产品定位。
 
-已迁入的核心包括模型与工具循环、运行管理、CLI、HTTP 服务、终端执行、协议类型及测试。源码按 `src/contract`、`src/world`、`src/kernel`、`src/run`、`src/service`、`src/cli` 分层。原生服务的默认项目、配置和存储位置均以此仓库为根，不再依赖旧 ui 目录。
+已迁入的核心包括模型与工具循环、运行管理、CLI、HTTP 服务、终端执行、协议类型及测试。源码按 `src/contract`、`src/shared`、`src/world`、`src/kernel`、`src/run`、`src/service`、`src/cli` 分层，依赖只能向下。分层判据与已定落位见 AGENTS.md。原生服务的默认项目、配置和存储位置均以此仓库为根，不再依赖旧 ui 目录。
 
 `clients/web` 于 2026-11-06 与 2026-11-14 两次删除。2026-11-14 重新加入一个独立设计的 Web 工作台。主对话通过 `/api/harness` 创建会话、发起运行并读取运行记录。会话生命周期（创建、重命名、置顶、删除、分叉）由核心运行时管理。文件视图通过项目接口读取目录和预览文本。任务、洞察、扩展视图以及默认工作台的终端仍使用演示数据。运行事实归 Harness 服务所有。
 
