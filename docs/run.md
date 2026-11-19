@@ -15,7 +15,7 @@
 - 取消是请求——记录的是 cancelling，不是 cancelled。
 - 结局由执行结果决定，调用方无法伪造 completed。
 - 状态只能经由 transition 前进，每条先写入再对外可见。
-- 迁移按 `kernel/run.ts` 的 ALLOWED 表校验，表外一律拒绝。
+- 迁移按 `contract/run.ts` 的 RUN_TRANSITIONS 校验，表外一律拒绝。
 - 状态变化排队写入，序号在队列里分配，并发调用不会撞号。
 - 同一时刻只有一个等待；再打开会被拒绝。
 
