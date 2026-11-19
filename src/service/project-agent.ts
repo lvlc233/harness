@@ -5,7 +5,7 @@ import type { createDockerSandbox } from "../capabilities/sandbox/sandbox";
 import type { RunExecution } from "../contract/run";
 import type { ToolBinding, ToolDefinition } from "../contract/tool";
 import { createAgentLoop, type AgentLoopOptions } from "../loops/agent";
-import { defineTool } from "../tools/define-tool";
+import { tool } from "../tools/tool";
 import { createToolDispatcher } from "../tools/dispatch";
 import { bindModelTools, type ToolModel } from "./model-tools";
 
@@ -64,13 +64,13 @@ function bindProjectTools(
     approve: args => wait({ kind: "command-approval", args }),
   });
   return [
-    defineTool(getPlan, {
+    tool(getPlan, {
       id: "project.get_plan",
       description: "Read the current task plan.",
-      input: z.strictObject({}),
+      input: {},
       execute: () => ({ plan: plan.read() }),
     }),
-    defineTool(updatePlan, {
+    tool(updatePlan, {
       id: "project.update_plan",
       description: "Replace the task plan with an ordered list of steps and their statuses.",
       input: planInput,

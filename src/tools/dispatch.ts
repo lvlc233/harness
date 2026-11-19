@@ -3,7 +3,7 @@ import Ajv2019 from "ajv/dist/2019.js";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import type { ToolBinding, ToolCall, ToolInput } from "../contract/tool";
-import { getToolInputPreparation } from "./define-tool";
+import { getToolInputPreparation } from "./tool";
 
 // 本地校验使用工具原始契约。模型侧声明可以按协议转换，不能替代执行前校验。
 function compileInput(input: ToolInput): (value: unknown) => string | undefined {

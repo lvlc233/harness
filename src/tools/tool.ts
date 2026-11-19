@@ -14,14 +14,29 @@ export function getToolInputPreparation(binding: ToolBinding): PrepareInput | un
   return (binding.execute as Partial<PreparedExecutor>)[prepareInput];
 }
 
-type ToolOptions<Schema extends z.ZodType> = {
+const fieldTypes = { string: z.string, number: z.number, boolean: z.boolean };
+type Fields = Readonly<Record<string, keyof typeof fieldTypes>>;
+type FieldValues<Input extends Fields> = {
+  -readonly [Key in keyof Input]: z.output<ReturnType<(typeof fieldTypes)[Input[Key]]>>;
+};
+
+type ToolOptions<Input, Value> = {
   id?: string;
   description: string;
-  input: Schema;
+  input: Input;
   /** 输入无法自动表达为 JSON Schema 时，由工具作者提供模型声明。 */
   modelSchema?: Record<string, unknown>;
-  execute(input: z.output<Schema>, signal: AbortSignal): unknown;
+  execute(input: Value, signal: AbortSignal): unknown;
 };
+
+function inputSchema(input: Fields | z.ZodType): z.ZodType {
+  if (input instanceof z.ZodType) return input;
+  // 简写中的字段都是必填项，未知字段由 strictObject 在运行时拒绝。
+  return z.strictObject(Object.fromEntries(Object.entries(input).map(([name, type]) => {
+    if (!Object.hasOwn(fieldTypes, type)) throw new TypeError(`Unsupported input type for field "${name}": ${type}`);
+    return [name, fieldTypes[type]()];
+  })));
+}
 
 function declareInput(name: string, input: z.ZodType): Record<string, unknown> {
   try {
@@ -34,13 +49,22 @@ function declareInput(name: string, input: z.ZodType): Record<string, unknown> {
 }
 
 /** 从一份运行时 schema 生成工具声明，并将解析后的值交给带类型的实现。 */
-export function defineTool<Schema extends z.ZodType>(
+export function tool<const Input extends Fields>(
   name: string,
-  { id = name, description, input, modelSchema, execute }: ToolOptions<Schema>,
+  options: ToolOptions<Input, FieldValues<Input>>,
+): ToolBinding;
+export function tool<Schema extends z.ZodType>(
+  name: string,
+  options: ToolOptions<Schema, z.output<Schema>>,
+): ToolBinding;
+export function tool(
+  name: string,
+  { id = name, description, input, modelSchema, execute }: ToolOptions<Fields | z.ZodType, unknown>,
 ): ToolBinding {
+  const schema = inputSchema(input);
   const prepare: PrepareInput = async (value, signal) => {
     signal.throwIfAborted();
-    const parsed = await input.safeParseAsync(value);
+    const parsed = await schema.safeParseAsync(value);
     signal.throwIfAborted();
     if (!parsed.success) {
       return {
@@ -69,7 +93,7 @@ export function defineTool<Schema extends z.ZodType>(
   return {
     definition: {
       id, name, description,
-      input: { kind: "json", schema: modelSchema ?? declareInput(name, input) },
+      input: { kind: "json", schema: modelSchema ?? declareInput(name, schema) },
     },
     execute: invoke,
   };

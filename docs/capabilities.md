@@ -28,20 +28,21 @@
 ### 定义本地工具
 
 ```ts
-import { z } from "zod";
-import { defineTool } from "./src/tools/define-tool.ts";
+import { tool } from "./src/tools/tool.ts";
 
-const add = defineTool("add", {
+const add = tool("add", {
   id: "math.add",
   description: "Add two numbers.",
-  input: z.strictObject({ a: z.number(), b: z.number() }),
+  input: { a: "number", b: "number" },
   execute: ({ a, b }) => ({ sum: a + b }),
 });
 ```
 
-`defineTool()` 从输入 schema 生成模型声明，并将解析后的值交给 `execute`。注册时把返回值作为 `ToolBinding` 使用。工具名是模型可见的名字，省略 `id` 时也用它作为标识。需要跨重命名维持身份的工具应显式指定 `id`。
+`tool()` 生成模型声明，并将解析后的值交给 `execute`。简写支持 `"string"`、`"number"` 和 `"boolean"`。每个声明的字段都必填，额外字段会被拒绝。无参数工具用 `input: {}`。
 
-当输入 schema 无法直接转换时，可以显式提供 `modelSchema` 描述模型提交的原始输入。工具执行仍由 Zod 解析。已经拥有 JSON Schema 的工具可以直接提供 `ToolBinding`。
+注册时把返回值作为 `ToolBinding` 使用。工具名是模型可见的名字，省略 `id` 时也用它作为标识。需要跨重命名维持身份的工具应显式指定 `id`。
+
+枚举、嵌套结构、默认值和自定义校验可以直接用 Zod schema 作为 `input`。当它无法直接转换时，可以显式提供 `modelSchema` 描述模型提交的原始输入。工具执行仍由 Zod 解析。已经拥有 JSON Schema 的工具可以直接提供 `ToolBinding`。
 
 | 需求 | 旧实现 | 当前整合 |
 | --- | --- | --- |
