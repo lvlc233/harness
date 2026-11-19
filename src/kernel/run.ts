@@ -37,18 +37,16 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
   private readonly controller = new AbortController();
   private readonly history: RunSnapshot<Input, Output, Request>[] = [];
   private readonly listeners = new Set<RunListener<Input, Output, Request>>();
-  /** 状态变化的写入队列。 */
+  /** 判断与写入的队列。 */
   private chain: Promise<unknown> = Promise.resolve();
   /** 等待编号 */
   private nextRequestId = 0;
-  
+
   private pending?: {
     id: number;
     resolve(response: Response): void;
     reject(reason: unknown): void;
   };
-  /** 正在写"等待已解除"，防止连点两次批准写出两条 running。 */
-  private answering = false;
 
   private constructor(
     readonly id: string,
@@ -57,7 +55,7 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     private readonly execute: RunExecution<Input, Output, Request, Response>,
   ) {}
 
-  /** 建立一次运行并写入 created。执行函数和输入一起定下来，之后不再更换。 */
+  /** 建立一次运行并写入 created。 */
   static async create<Input, Output, Request, Response>(
     id: string,
     input: Input,
@@ -91,12 +89,12 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
 
   /**
    * 开始执行。
-   *
-   * 执行函数返回即 completed，抛错即 failed；abort 之后收敛为 cancelled。
    */
   async start(): Promise<RunSnapshot<Input, Output, Request>> {
-    if (this.snapshot.status !== "created") throw new Error("Run has already started or ended");
-    await this.transition({ status: "running" });
+    await this.enqueue(async () => {
+      if (this.snapshot.status !== "created") throw new Error("Run has already started or ended");
+      await this.write({ status: "running" });
+    });
     const { signal } = this.controller;
     let outcome: RunState<Output, Request>;
     try {
@@ -118,65 +116,77 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     return this.transition(signal.aborted ? { status: "cancelled", reason: signal.reason } : outcome);
   }
 
-  /** 交回等待的响应。id 不匹配返回 false，迟到的响应不会解除当前等待。 */
-  async respond(id: number, response: Response): Promise<boolean> {
-    const state = this.snapshot;
-    if (state.status !== "waiting" || state.request.id !== id || !this.pending || this.answering) return false;
-    this.answering = true;
-    const pending = this.pending;
-    try {
+  /** 交回等待的响应。id 不匹配、或等待已被别的调用解除时返回 false。 */
+  respond(id: number, response: Response): Promise<boolean> {
+    return this.enqueue(async () => {
+      const state = this.snapshot;
+      if (state.status !== "waiting" || state.request.id !== id || !this.pending) return false;
+      const pending = this.pending;
       // 先记 running 再放行，观察者才看得到等待已解除。
-      await this.transition({ status: "running" });
-    } finally {
-      this.answering = false;
-    }
-    this.pending = undefined;
-    pending.resolve(response);
-    return true;
+      await this.write({ status: "running" });
+      this.pending = undefined;
+      pending.resolve(response);
+      return true;
+    });
   }
 
   /** 请求取消。未开始时直接结束为 cancelled，其余只记 cancelling。 */
-  async cancel(reason: unknown = new Error("Run cancelled")): Promise<boolean> {
-    const { status } = this.snapshot;
-    if (status !== "created" && status !== "running" && status !== "waiting") return false;
-    await this.transition(status === "created" ? { status: "cancelled", reason } : { status: "cancelling", reason });
-    const pending = this.pending;
-    this.pending = undefined;
-    this.controller.abort(reason);
-    pending?.reject(reason);
-    return true;
+  cancel(reason: unknown = new Error("Run cancelled")): Promise<boolean> {
+    return this.enqueue(async () => {
+      const { status } = this.snapshot;
+      if (status !== "created" && status !== "running" && status !== "waiting") return false;
+      await this.write(status === "created" ? { status: "cancelled", reason } : { status: "cancelling", reason });
+      const pending = this.pending;
+      this.pending = undefined;
+      this.controller.abort(reason);
+      pending?.reject(reason);
+      return true;
+    });
   }
 
   /** 打开一次等待。只在 running 时允许，且同一时刻只能有一个。 */
   private async wait(value: Request): Promise<Response> {
     this.controller.signal.throwIfAborted();
-    if (this.snapshot.status !== "running") throw new Error("Run cannot open a request in its current state");
-    if (this.pending) throw new Error("Run already has an open request");
     const request: RunRequest<Request> = Object.freeze({ id: this.nextRequestId++, value });
+    let settle!: (response: Response) => void;
+    let fail!: (reason: unknown) => void;
     const response = new Promise<Response>((resolve, reject) => {
-      this.pending = { id: request.id, resolve, reject };
+      settle = resolve;
+      fail = reject;
     });
     // 执行方可能不 await 它就退出，Run 在结束时统一关闭。
     void response.catch(() => {});
-    await this.transition({ status: "waiting", request });
+    try {
+      await this.enqueue(async () => {
+        if (this.snapshot.status !== "running") throw new Error("Run cannot open a request in its current state");
+        if (this.pending) throw new Error("Run already has an open request");
+        await this.write({ status: "waiting", request });
+        this.pending = { id: request.id, resolve: settle, reject: fail };
+      });
+    } catch (error) {
+      fail(error);
+      throw error;
+    }
     return response;
   }
 
-  /** 状态变化排队执行：先按表校验这一步，再分配序号写入。 */
-  private transition(next: RunState<Output, Request>): Promise<RunSnapshot<Input, Output, Request>> {
-    const task = this.chain.then(() => {
-      const from = this.history[this.history.length - 1]?.status;
-      if (from !== undefined && !RUN_TRANSITIONS[from].includes(next.status))
-        throw new Error(`Run cannot go from ${from} to ${next.status}`);
-      return this.write(next);
-    });
+  /** 队列：所有状态判断和写入都在这里串行执行，判定与生效之间没有空档。 */
+  private enqueue<T>(operation: () => Promise<T> | T): Promise<T> {
+    const task = this.chain.then(operation);
     this.chain = task.catch(() => {});
     return task;
   }
 
-  /** 唯一的写历史入口：先写入，再进内存，再通知观察者。 */
+  /** 状态变化：排队后直接写入。 */
+  private transition(next: RunState<Output, Request>): Promise<RunSnapshot<Input, Output, Request>> {
+    return this.enqueue(() => this.write(next));
+  }
+
+  /** 唯一的写历史入口：先校验这一步，再写入，再进内存，再通知观察者。 */
   private async write(next: RunState<Output, Request>): Promise<RunSnapshot<Input, Output, Request>> {
     const previous = this.history[this.history.length - 1];
+    if (previous && !RUN_TRANSITIONS[previous.status].includes(next.status))
+      throw new Error(`Run cannot go from ${previous.status} to ${next.status}`);
     const record = Object.freeze({
       id: this.id,
       input: this.input,
