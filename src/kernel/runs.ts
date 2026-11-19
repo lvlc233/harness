@@ -5,8 +5,14 @@
  * 不负责：执行工作（在 Run 绑定的执行函数里），不认识服务。
  */
 import { randomUUID } from "node:crypto";
-import type { RunExecution } from "../contract/run";
-import { Run, type RunHistory, type RunJournal } from "./run";
+import type { RunExecution, RunSnapshot } from "../contract/run";
+import { Run, type RunJournal } from "./run";
+
+/** 运行历史的读取端。 */
+export type RunHistory<Input, Output, Request> = Readonly<{
+  /** 不存在返回 undefined，读取失败或记录损坏抛错。 */
+  load(id: string): Promise<readonly RunSnapshot<Input, Output, Request>[] | undefined>;
+}>;
 
 export type RunStoreOptions<Input, Output, Request> = {
   journal: RunJournal<Input, Output, Request>;
@@ -40,25 +46,25 @@ export class RunStore<Input, Output, Request = unknown, Response = unknown> {
     return run;
   }
 
-  get(id: string) {
+  get(id: string): Run<Input, Output, Request, Response> | undefined {
     return this.runs.get(id);
   }
 
-  list() {
+  list(): Run<Input, Output, Request, Response>[] {
     return [...this.runs.values()];
   }
 
   /** 读回已经写入的历史；没写过的返回 undefined。 */
-  history(id: string) {
+  history(id: string): Promise<readonly RunSnapshot<Input, Output, Request>[] | undefined> {
     return this.options.history.load(id);
   }
 
-  async respond(id: string, requestId: number, response: Response) {
+  async respond(id: string, requestId: number, response: Response): Promise<boolean> {
     return (await this.runs.get(id)?.respond(requestId, response)) ?? false;
   }
 
   /** 排队中的运行直接取消，正在跑的走 Run 自己的取消。 */
-  async cancel(id: string, reason?: unknown) {
+  async cancel(id: string, reason?: unknown): Promise<boolean> {
     const run = this.runs.get(id);
     if (!run) return false;
     const queued = this.queue.indexOf(id);
@@ -67,11 +73,11 @@ export class RunStore<Input, Output, Request = unknown, Response = unknown> {
   }
 
   /** 等当前所有已开始的运行结束。排队中的不算。 */
-  async idle() {
+  async idle(): Promise<void> {
     while (this.tasks.size) await Promise.all([...this.tasks.values()]);
   }
 
-  private drain() {
+  private drain(): void {
     while (this.executing.size < this.limit && this.queue.length) {
       const id = this.queue.shift()!;
       const run = this.runs.get(id)!;

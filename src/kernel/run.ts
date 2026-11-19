@@ -1,7 +1,7 @@
 /**
  * Run 的状态机。
  *
- * 负责：状态迁移、等待、取消，以及每条状态的落盘与发布。
+ * 负责：状态迁移、等待、取消，以及每条状态的写入与发布。
  * 不负责：执行工作本身
  */
 import { RUN_TRANSITIONS, type RunExecution, type RunRequest, type RunSnapshot, type RunState } from "../contract/run";
@@ -9,21 +9,11 @@ import { RUN_TRANSITIONS, type RunExecution, type RunRequest, type RunSnapshot, 
 /**
  * 运行状态的写入端。必须传。
  *
- * 分片、批量合并、写前加锁都在实现方；
+ * 分片、批量合并、写前加锁都在实现方。
  */
 export type RunJournal<Input, Output, Request> = Readonly<{
   /** 写入一条状态；抛错表示没写进去。 */
   append(record: RunSnapshot<Input, Output, Request>): Promise<void>;
-}>;
-
-/**
- * 运行历史的读取端。
- *
- * 在哪里读、按什么分片，由调用方决定。
- */
-export type RunHistory<Input, Output, Request> = Readonly<{
-  /** 不存在返回 undefined，读取失败或记录损坏抛错。 */
-  load(id: string): Promise<readonly RunSnapshot<Input, Output, Request>[] | undefined>;
 }>;
 
 /** 状态变化的观察者。 */
@@ -38,11 +28,11 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
   private readonly history: RunSnapshot<Input, Output, Request>[] = [];
   private readonly listeners = new Set<RunListener<Input, Output, Request>>();
   /** 判断与写入的队列。 */
-  private chain: Promise<unknown> = Promise.resolve();
+  private queue: Promise<unknown> = Promise.resolve();
   /** 等待编号 */
   private nextRequestId = 0;
-
-  private pending?: {
+  /** 当前这次等待；同一时刻最多一个。 */
+  private openRequest?: {
     id: number;
     resolve(response: Response): void;
     reject(reason: unknown): void;
@@ -89,6 +79,8 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
 
   /**
    * 开始执行。
+   *
+   * 只能调用一次；返回终态记录。执行函数正常返回即 completed，抛错即 failed。
    */
   async start(): Promise<RunSnapshot<Input, Output, Request>> {
     await this.enqueue(async () => {
@@ -106,26 +98,28 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     } catch (error) {
       outcome = { status: "failed", error };
     }
-    if (this.pending) {
-      // 执行结束了却留下没人等的请求，不能算完成。
-      const error = new Error("Run exited with an unanswered request");
-      this.pending.reject(error);
-      this.pending = undefined;
-      if (outcome.status === "completed") outcome = { status: "failed", error };
-    }
-    return this.transition(signal.aborted ? { status: "cancelled", reason: signal.reason } : outcome);
+    // 收尾也进队列：执行方可能没等响应就退出，那时请求还挂在队列里。
+    return this.enqueue(async () => {
+      if (this.openRequest) {
+        const error = new Error("Run exited with an unanswered request");
+        this.openRequest.reject(error);
+        this.openRequest = undefined;
+        if (outcome.status === "completed") outcome = { status: "failed", error };
+      }
+      return this.write(signal.aborted ? { status: "cancelled", reason: signal.reason } : outcome);
+    });
   }
 
   /** 交回等待的响应。id 不匹配、或等待已被别的调用解除时返回 false。 */
   respond(id: number, response: Response): Promise<boolean> {
     return this.enqueue(async () => {
       const state = this.snapshot;
-      if (state.status !== "waiting" || state.request.id !== id || !this.pending) return false;
-      const pending = this.pending;
+      if (state.status !== "waiting" || state.request.id !== id || !this.openRequest) return false;
+      const openRequest = this.openRequest;
       // 先记 running 再放行，观察者才看得到等待已解除。
       await this.write({ status: "running" });
-      this.pending = undefined;
-      pending.resolve(response);
+      this.openRequest = undefined;
+      openRequest.resolve(response);
       return true;
     });
   }
@@ -136,10 +130,10 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
       const { status } = this.snapshot;
       if (status !== "created" && status !== "running" && status !== "waiting") return false;
       await this.write(status === "created" ? { status: "cancelled", reason } : { status: "cancelling", reason });
-      const pending = this.pending;
-      this.pending = undefined;
+      const openRequest = this.openRequest;
+      this.openRequest = undefined;
       this.controller.abort(reason);
-      pending?.reject(reason);
+      openRequest?.reject(reason);
       return true;
     });
   }
@@ -159,9 +153,9 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     try {
       await this.enqueue(async () => {
         if (this.snapshot.status !== "running") throw new Error("Run cannot open a request in its current state");
-        if (this.pending) throw new Error("Run already has an open request");
+        if (this.openRequest) throw new Error("Run already has an open request");
         await this.write({ status: "waiting", request });
-        this.pending = { id: request.id, resolve: settle, reject: fail };
+        this.openRequest = { id: request.id, resolve: settle, reject: fail };
       });
     } catch (error) {
       fail(error);
@@ -172,8 +166,8 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
 
   /** 队列：所有状态判断和写入都在这里串行执行，判定与生效之间没有空档。 */
   private enqueue<T>(operation: () => Promise<T> | T): Promise<T> {
-    const task = this.chain.then(operation);
-    this.chain = task.catch(() => {});
+    const task = this.queue.then(operation);
+    this.queue = task.catch(() => {});
     return task;
   }
 
