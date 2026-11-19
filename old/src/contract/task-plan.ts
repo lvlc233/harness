@@ -1,11 +1,5 @@
 import type { RunMessage } from "./harness";
 
-export type Step = {
-  step: string;
-  status: "pending" | "in_progress" | "completed";
-};
-export type Plan = { version: number; steps: Step[]; explanation?: string };
-
 export function projectPlan(history: RunMessage[] = []): Plan {
   let plan: Plan = { version: 0, steps: [] };
   const calls = new Map<string, string>();

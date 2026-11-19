@@ -268,39 +268,6 @@ export class NativeRuntime {
       },
     };
   }
-  private approve(
-    tool: KernelTool,
-    input: unknown,
-    emit: (event: HostEvent) => void,
-    signal: AbortSignal,
-    policySource?: string,
-  ) {
-    return new Promise<boolean>((accept, reject) => {
-      signal.throwIfAborted();
-      const id = randomUUID();
-      const cancel = () => {
-        this.pending.delete(id);
-        reject(signal.reason ?? new Error("Cancelled"));
-      };
-      signal.addEventListener("abort", cancel, { once: true });
-      this.pending.set(id, (decision) => {
-        signal.removeEventListener("abort", cancel);
-        accept(decision === "allow-once");
-      });
-      emit({
-        type: "request",
-        request: {
-          id,
-          kind: "approval",
-          title: `允许本次 ${tool.name} 操作？`,
-          command: JSON.stringify(input, null, 2),
-          description: "由本项目内核执行，请核对实际参数。" + (policySource ? ` Configured policy: ${policySource}=ask.` : " Tool default requires approval.") +
-            (tool.approvalContext ? " " + tool.approvalContext : ""),
-          status: "pending",
-        },
-      });
-    });
-  }
   async run(
     prompt: string,
     emit: (event: HostEvent) => void,

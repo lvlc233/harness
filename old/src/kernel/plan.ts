@@ -2,23 +2,8 @@ import type { KernelTool, KernelMessage } from "./loop";
 import { projectPlan, validPlan } from "../contract/task-plan";
 
 export function planTools(history: KernelMessage[] = []): KernelTool[] {
-  let plan = projectPlan(history);
+  const plan = projectPlan(history);
   return [
-    {
-      name: "get_plan",
-      description:
-        "Read the current task plan restored from successful transcript results.",
-      approval: false,
-      parameters: {
-        type: "object",
-        properties: {},
-        additionalProperties: false,
-      },
-      async execute(_input, signal) {
-        signal.throwIfAborted();
-        return JSON.stringify({ plan });
-      },
-    },
     {
       name: "update_plan",
       description:
@@ -61,8 +46,7 @@ export function planTools(history: KernelMessage[] = []): KernelTool[] {
           throw new Error(
             "Invalid plan: bounded unique steps, at most one in_progress step, and JSON under 20000 characters required",
           );
-        plan = structuredClone(next);
-        return JSON.stringify({ plan });
+        throw new Error("Plan updates moved to src/capabilities/plan/plan.ts");
       },
     },
   ];

@@ -113,30 +113,7 @@ async function runDocker(command, image, options, protectedPaths, owner, { cpus,
     if (contains(workspace, target) || contains(target, workspace))
       throw new Error("Terminal sandbox requires a workspace separate from Harness storage and configuration");
   }
-  options.signal?.throwIfAborted();
-  const docker = dockerHost();
-  const name = sandboxName + randomUUID();
-  const remove = () => removeSandbox(docker, name);
-  try {
-    await dockerCommand(docker, ["create", "--name", name, "--pull", "never", "--platform", "linux",
-        ...(owner ? ["--label", ownerLabel + "=" + owner] : []),
-        "--cpus", String(cpus), "--memory", memoryMiB + "m", "--memory-swap", memoryMiB + "m",
-        "--pids-limit", String(pids),
-        "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev", "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges", "--no-healthcheck", "--mount",
-        `type=bind,source=${workspace},target=/workspace,bind-recursive=disabled`, "--workdir", "/workspace",
-        "--entrypoint", "/bin/sh", image, "-c", command]);
-  } catch (error) {
-    // A timed-out create may have created a container, but it was never started.
-    if (error.killed) await remove();
-    throw new Error("Could not create terminal sandbox. Check the local Linux Docker engine and installed image.", { cause: error });
-  }
-  try {
-    options.signal?.throwIfAborted();
-    return await captureTerminal("docker", [...docker, "start", "--attach", name], options, remove);
-  } finally {
-    await remove();
-  }
+  throw new Error("Docker execution moved to src/capabilities/sandbox/sandbox.ts");
 }
 
 function terminalEnvironment() {
