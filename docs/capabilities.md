@@ -23,7 +23,7 @@
 - OpenAI Responses、Chat Completions 和 Anthropic Messages 各自处理模型声明、调用与结果。模型的原生续接块保留在模型交互中，例如 Responses 的 reasoning 项与 Anthropic 的原始 assistant 内容块。
 - 调用方可以用下方的 HTTP 连接入口，也可以通过 `ToolModel.send` 注入自己的传输。调度保持输入错误和拒绝结果可反馈，执行异常交给 Run，取消后不继续下一轮。
 
-新增模型协议时，实现 `ModelToolCodec` 的声明、用户输入、响应解码、结果编码和请求构造。模型特有的支持条件可由对应目标的 codec 在声明阶段判断。这里接入的是完整响应形式的本地工具调用，厂商托管工具和原生流式事件需要各自的协议处理。
+新增模型协议时，实现 `ModelToolCodec` 的声明、用户输入、响应解码、结果编码和请求构造。模型特有的支持条件可由对应目标的 codec 在声明阶段判断。SSE 读取器按协议聚合事件，模型确认整轮完成后才交给同一 codec 和工具调度器。
 
 ### 配置供应商和模型
 
@@ -55,7 +55,15 @@ const claude = bindModelTools(anthropic, [add]);
 const compatible = bindModelTools(chat, [add]);
 ```
 
-示例中的模型 ID、凭据和工具 `add` 由应用提供。三种连接都可通过 `endpoint` 指定完整请求地址。远程端点使用 HTTPS，本机回环端点也支持 HTTP。OpenAI Responses 请求加密推理项并在下一轮原样带回。Anthropic Messages 发送 API 版本和输出 token 上限，可按账号类型配置工作区 ID。Chat Completions 通过 `messages` 回传工具结果，当前支持完整 JSON 响应中的函数工具。
+示例中的模型 ID、凭据和工具 `add` 由应用提供。三种连接都可通过 `endpoint` 指定完整请求地址。远程端点使用 HTTPS，本机回环端点也支持 HTTP。OpenAI Responses 请求加密推理项并在下一轮原样带回。Anthropic Messages 发送 API 版本和输出 token 上限，可按账号类型配置工作区 ID。Chat Completions 通过 `messages` 回传函数工具结果。
+
+三种连接均支持以下选项：
+
+- `stream: true` 请求 SSE。也可以传 `{ onText, onReasoning }` 观察服务端提供的增量。流式参数在收到完成信号后才交给工具。输出上限截断时可从 `PartialModelError` 读取部分文本和已报告的用量。
+- `observeUsage` 读取供应商实际报告的 token 用量。 `observeLimits` 读取响应头里的限额和重置时间。是否据此调度，由调用方决定。
+- `timeoutMs` 限制每次 HTTP 尝试的时间。 `maxRetries` 配置发送阶段的重试次数，默认 0。只对支持重试的传输失败和状态码重试，并考虑 `Retry-After`。收到成功响应后，流解析失败直接向上传递。
+
+OpenAI Responses 和 Chat Completions 还支持 `reasoningEffort` 与 `outputSchema: { name, schema }`。选项会转换成各自的请求字段，由选定模型和端点决定是否支持。
 
 ### 定义本地工具
 
