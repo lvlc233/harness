@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { PartialModelError, type ModelUsage } from "../src/providers/model-usage";
-import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "../src/providers/targets";
+import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel, type ModelGeneration } from "../src/providers/targets";
 import { bindModelTools } from "../src/service/model-tools";
 import { tool } from "../src/tools/tool";
 
@@ -44,7 +44,7 @@ test("all model protocols execute tools only after their stream completes", asyn
         "[DONE]",
       ],
       [
-        { choices: [{ index: 0, delta: { role: "assistant", content: "6" }, finish_reason: null }] },
+        { model: "actual-chat", choices: [{ index: 0, delta: { role: "assistant", content: "6" }, finish_reason: null }] },
         { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
         { choices: [], usage: chatUsage },
         "[DONE]",
@@ -110,14 +110,20 @@ test("all model protocols execute tools only after their stream completes", asyn
   const text: string[] = [];
   const usage: ModelUsage[] = [];
   const limits: unknown[] = [];
+  const retryEvents: unknown[] = [];
+  const generations: ModelGeneration[] = [];
+  let admitted = 0;
   const base = {
     apiKey: "test", model: "local", timeoutMs: 5000,
     stream: { onText: (delta: string) => text.push(delta) },
     observeUsage: (value: ModelUsage) => usage.push(value),
+    observeGeneration: (source: ModelGeneration) => generations.push(source),
   };
   const targets = [
     createOpenAIModel({
       ...base, endpoint: origin + "/responses", maxRetries: 1,
+      beforeRequest: async () => { admitted++; },
+      onRetry: event => retryEvents.push(event),
       observeLimits: limitsValue => limits.push(limitsValue),
       reasoningEffort: "low", outputSchema: { name: "answer", schema: { type: "object" } },
     }),
@@ -136,6 +142,11 @@ test("all model protocols execute tools only after their stream completes", asyn
   }
   assert.equal(calls, 3);
   assert.equal(retries, 1);
+  assert.equal(admitted, 3);
+  assert.deepEqual(retryEvents, [{ attempt: 2, waitMs: 0, reason: 429 }]);
+  assert.deepEqual(generations[3], {
+    protocol: "chat-completions", origin, requestedModel: "local", reportedModel: "actual-chat",
+  });
   assert.match(JSON.stringify(limits), /"remaining":0/);
   assert.equal(text.join(""), "666");
   assert.deepEqual(usage.map(entry => entry.totalTokens), [10, 10, 10, 10, 10, 10]);

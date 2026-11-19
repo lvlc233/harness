@@ -1,5 +1,6 @@
 import type { ModelToolCodec, ModelTurn } from "../contract/model";
 import type { ToolCall } from "../contract/tool";
+import { PartialModelError, readMessagesUsage } from "./model-usage";
 
 type Message = {
   role: "user" | "assistant";
@@ -19,6 +20,13 @@ function isMessage(value: unknown): value is Message {
 function decode(response: unknown): ModelTurn {
   if (!isRecord(response) || !Array.isArray(response.content)) {
     throw new Error("Invalid Anthropic Messages response");
+  }
+  if (response.stop_reason === "max_tokens") {
+    // 截断响应里的工具块可能只生成了一部分。先提取文字，再终止本轮。
+    const partialText = response.content.map((block: unknown) =>
+      isRecord(block) && block.type === "text" && typeof block.text === "string" ? block.text : "",
+    ).join("");
+    throw new PartialModelError("Anthropic Messages reached the output token limit", partialText, readMessagesUsage(response));
   }
   const text: string[] = [];
   const calls: ToolCall[] = [];

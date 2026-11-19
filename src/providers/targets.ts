@@ -18,7 +18,15 @@ type ModelOptions = {
   /** 开启 SSE，可选地接收文本及推理增量。 */
   stream?: boolean | ModelStreamObserver;
   observeUsage?: (usage: ModelUsage) => void;
+  observeGeneration?: (source: ModelGeneration) => void;
 } & Omit<ModelHttpOptions, "readResponse">;
+
+export type ModelGeneration = Readonly<{
+  protocol: "responses" | "chat-completions" | "anthropic-messages";
+  origin: string;
+  requestedModel: string;
+  reportedModel?: string;
+}>;
 
 type OpenAIOptions = {
   reasoningEffort?: string;
@@ -26,12 +34,13 @@ type OpenAIOptions = {
 };
 
 function responseOptions(
-  { stream, observeUsage, timeoutMs, maxRetries, observeLimits }: ModelOptions,
+  { stream, observeUsage, observeGeneration, timeoutMs, maxRetries, observeLimits, beforeRequest, onRetry }: ModelOptions,
+  source: ModelGeneration,
   readStream: (body: ReadableStream<Uint8Array>, observer: ModelStreamObserver) => Promise<unknown>,
   readUsage: (response: unknown) => ModelUsage | undefined,
 ): ModelHttpOptions {
   return {
-    timeoutMs, maxRetries, observeLimits,
+    timeoutMs, maxRetries, observeLimits, beforeRequest, onRetry,
     async readResponse(response) {
       let payload: unknown;
       try {
@@ -47,6 +56,11 @@ function responseOptions(
       }
       const usage = readUsage(payload);
       if (usage) observeUsage?.(usage);
+      if (observeGeneration) {
+        const model = payload && typeof payload === "object" && "model" in payload ? payload.model : undefined;
+        // 分别记录配置模型和供应商实际报告的模型，端点只公开 origin。
+        observeGeneration({ ...source, ...(typeof model === "string" && model ? { reportedModel: model } : {}) });
+      }
       return payload;
     },
   };
@@ -83,7 +97,8 @@ export function createOpenAIModel(options: ModelOptions & OpenAIOptions & {
       ...(reasoningEffort !== undefined ? { reasoning: { effort: reasoningEffort } } : {}),
       ...(outputSchema ? { text: { format: { type: "json_schema", strict: true, ...outputSchema } } } : {}),
       ...(maxOutputTokens !== undefined ? { max_output_tokens: maxOutputTokens } : {}),
-    }, responseOptions(options, readResponsesStream, readResponsesUsage)),
+    }, responseOptions(options, { protocol: "responses", origin: new URL(endpoint).origin, requestedModel: model },
+    readResponsesStream, readResponsesUsage)),
   };
 }
 
@@ -106,7 +121,8 @@ export function createOpenAIChatModel(options: ModelOptions & OpenAIOptions & {
       ...(reasoningEffort !== undefined ? { reasoning_effort: reasoningEffort } : {}),
       ...(outputSchema ? { response_format: { type: "json_schema", json_schema: { strict: true, ...outputSchema } } } : {}),
       ...(maxCompletionTokens !== undefined ? { max_completion_tokens: maxCompletionTokens } : {}),
-    }, responseOptions(options, readChatStream, readChatUsage)),
+    }, responseOptions(options, { protocol: "chat-completions", origin: new URL(endpoint).origin, requestedModel: model },
+    readChatStream, readChatUsage)),
   };
 }
 
@@ -127,6 +143,7 @@ export function createAnthropicModel(options: ModelOptions & {
       "anthropic-version": apiVersion,
       ...(workspaceId === undefined ? {} : { "anthropic-workspace-id": workspaceId }),
     }, { model, max_tokens: maxTokens, stream: Boolean(stream) },
-    responseOptions(options, readMessagesStream, readMessagesUsage)),
+    responseOptions(options, { protocol: "anthropic-messages", origin: new URL(endpoint).origin, requestedModel: model },
+    readMessagesStream, readMessagesUsage)),
   };
 }

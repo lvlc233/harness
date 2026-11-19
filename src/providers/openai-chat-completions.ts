@@ -1,5 +1,6 @@
 import type { ModelToolCodec } from "../contract/model";
 import type { ToolCall } from "../contract/tool";
+import { PartialModelError, readChatUsage } from "./model-usage";
 
 type FunctionCall = {
   id: string;
@@ -51,7 +52,12 @@ export const openAIChatCompletionsCodec: ModelToolCodec = {
     const choice: unknown = object(response) && Array.isArray(response.choices) ? response.choices[0] : undefined;
     if (!object(choice)) throw new Error("Chat Completions returned no choice");
     const { finish_reason: finish, message } = choice;
-    if (finish === "length") throw new Error("Chat Completions reached the output token limit");
+    if (finish === "length") {
+      // 截断时只保留已生成的文字，未完成的工具参数不参与解码。
+      const content = object(message) && typeof message.content === "string" ? message.content : "";
+      const refusal = object(message) && typeof message.refusal === "string" ? message.refusal : "";
+      throw new PartialModelError("Chat Completions reached the output token limit", content + refusal, readChatUsage(response));
+    }
     if (finish === "content_filter") throw new Error("Chat Completions response was filtered");
     if ((finish !== "stop" && finish !== "tool_calls") || !object(message) || message.role !== "assistant") {
       throw new Error("Chat Completions response did not complete");

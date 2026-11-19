@@ -1,10 +1,16 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { providerLimits, type ProviderLimits } from "./limits";
 
+/** 已安排的下一次 HTTP 尝试，首个重试的 attempt 为 2。 */
+export type ModelRetry = Readonly<{ attempt: number; waitMs: number; reason: number | "connection" }>;
+
 export type ModelHttpOptions = {
   /** 每次请求的超时，包括读取响应。 */
   timeoutMs?: number;
   maxRetries?: number;
+  /** 每次发出请求前都重新准入，准入等待不占请求超时。 */
+  beforeRequest?(signal: AbortSignal): Promise<void>;
+  onRetry?(retry: ModelRetry): void;
   observeLimits?(limits: ProviderLimits): void;
   readResponse?(response: Response): Promise<unknown>;
 };
@@ -67,6 +73,22 @@ function errorHint(status: number, kind: ErrorKind | undefined) {
   return "check the request and model options";
 }
 
+/** 重试用尽后保留状态码，便于上层判断是否切换端点。 */
+export class TransientModelHttpError extends Error {
+  constructor(readonly status: number, provider: string) {
+    super(`${provider} request failed (HTTP ${status}): ${errorHint(status, undefined)}`);
+    this.name = "TransientModelHttpError";
+  }
+}
+
+/** 未收到响应头的连接失败，错误信息中不包含底层请求详情。 */
+export class ModelConnectionError extends Error {
+  constructor(provider: string) {
+    super(`${provider} connection failed; check the endpoint and network`);
+    this.name = "ModelConnectionError";
+  }
+}
+
 async function readJson(response: Response, provider: string) {
   try {
     return await response.json();
@@ -82,7 +104,7 @@ export function createModelSender(
   endpoint: string,
   headers: Record<string, string>,
   configuration: Record<string, unknown>,
-  { timeoutMs, maxRetries = 0, observeLimits, readResponse }: ModelHttpOptions = {},
+  { timeoutMs, maxRetries = 0, beforeRequest, onRetry, observeLimits, readResponse }: ModelHttpOptions = {},
 ) {
   const url = new URL(endpoint);
   if (url.protocol !== "https:" && url.protocol !== "http:") {
@@ -111,8 +133,16 @@ export function createModelSender(
       // 目标端点可能携带自定义鉴权头，重定向需要由调用方重新配置。
       redirect: "manual",
     };
+    const waitForRetry = async (attempt: number, reason: ModelRetry["reason"], retryAfter: string | null) => {
+      signal.throwIfAborted();
+      const waitMs = backoffMs(attempt, retryAfter);
+      onRetry?.({ attempt: attempt + 2, waitMs, reason });
+      await delay(waitMs, undefined, { signal });
+    };
 
     for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      await beforeRequest?.(signal);
       signal.throwIfAborted();
       const requestSignal = timeoutMs === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
       let response: Response;
@@ -121,11 +151,11 @@ export function createModelSender(
       } catch {
         signal.throwIfAborted();
         if (attempt < maxRetries) {
-          await delay(backoffMs(attempt, null), undefined, { signal });
+          await waitForRetry(attempt, "connection", null);
           continue;
         }
         requestSignal.throwIfAborted();
-        throw new Error(`${provider} connection failed; check the endpoint and network`);
+        throw new ModelConnectionError(provider);
       }
 
       let retryAfter: string | null;
@@ -143,9 +173,10 @@ export function createModelSender(
         }
         const kind = await errorKind(response);
         requestSignal.throwIfAborted();
-        if (kind || attempt >= maxRetries || !retryStatuses.has(response.status)) {
+        if (kind || !retryStatuses.has(response.status)) {
           throw new Error(`${provider} request failed (HTTP ${response.status}): ${errorHint(response.status, kind)}`);
         }
+        if (attempt >= maxRetries) throw new TransientModelHttpError(response.status, provider);
         retryAfter = response.headers.get("retry-after");
       } catch (error) {
         requestSignal.throwIfAborted();
@@ -153,7 +184,7 @@ export function createModelSender(
       } finally {
         await response.body?.cancel().catch(() => {});
       }
-      await delay(backoffMs(attempt, retryAfter), undefined, { signal });
+      await waitForRetry(attempt, response.status, retryAfter);
     }
   };
 }

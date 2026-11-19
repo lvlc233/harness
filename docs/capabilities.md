@@ -62,6 +62,9 @@ const compatible = bindModelTools(chat, [add]);
 - `stream: true` 请求 SSE。也可以传 `{ onText, onReasoning }` 观察服务端提供的增量。流式参数在收到完成信号后才交给工具。输出上限截断时可从 `PartialModelError` 读取部分文本和已报告的用量。
 - `observeUsage` 读取供应商实际报告的 token 用量。 `observeLimits` 读取响应头里的限额和重置时间。是否据此调度，由调用方决定。
 - `timeoutMs` 限制每次 HTTP 尝试的时间。 `maxRetries` 配置发送阶段的重试次数，默认 0。只对支持重试的传输失败和状态码重试，并考虑 `Retry-After`。收到成功响应后，流解析失败直接向上传递。
+- `beforeRequest` 在每次发送前运行，可由应用接入请求准入。`onRetry` 在重试等待开始前报告下一次尝试、等待时间和原因。`observeGeneration` 报告协议、端点 origin、所请求的模型和服务端实际报告的模型。
+
+完整 JSON 和 SSE 都会在输出上限截断时保留可用的部分文本及用量。截断的调用不会派发。
 
 OpenAI Responses 和 Chat Completions 还支持 `reasoningEffort` 与 `outputSchema: { name, schema }`。选项会转换成各自的请求字段，由选定模型和端点决定是否支持。
 

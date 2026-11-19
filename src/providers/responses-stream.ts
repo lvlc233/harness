@@ -1,22 +1,9 @@
 import { readModelEvents } from "./model-sse";
-import { PartialModelError, readResponsesUsage, type ModelStreamObserver } from "./model-usage";
+import { PartialModelError, type ModelStreamObserver } from "./model-usage";
+import { incompleteResponsesError } from "./openai-responses";
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function responseText(response: unknown): string {
-  if (!record(response) || !Array.isArray(response.output)) return "";
-  const parts: string[] = [];
-  for (const item of response.output) {
-    if (!record(item) || item.type !== "message" || item.role !== "assistant" || !Array.isArray(item.content)) continue;
-    for (const part of item.content) {
-      if (!record(part)) continue;
-      if (part.type === "output_text" && typeof part.text === "string") parts.push(part.text);
-      if (part.type === "refusal" && typeof part.refusal === "string") parts.push(part.refusal);
-    }
-  }
-  return parts.join("");
 }
 
 function reasoningSummary(output: readonly unknown[]): string {
@@ -68,14 +55,8 @@ export async function readResponsesStream(body: ReadableStream<Uint8Array>, obse
         completed = response;
         return false;
       }
-      case "response.incomplete": {
-        const { response } = event;
-        const details = record(response) ? response.incomplete_details : undefined;
-        const message = record(details) && details.reason === "max_output_tokens"
-          ? "Responses reached the output token limit"
-          : "Responses generation was incomplete";
-        throw new PartialModelError(message, responseText(response) || text.join(""), readResponsesUsage(response));
-      }
+      case "response.incomplete":
+        throw incompleteResponsesError(event.response, text.join(""));
       case "response.failed":
       case "error":
         throw new Error("Responses generation failed");

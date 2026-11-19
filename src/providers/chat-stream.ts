@@ -36,6 +36,7 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, observer:
   let content: string | null = null;
   let refusal: string | null = null;
   let finish: string | undefined;
+  let model: string | undefined;
   let usage: Record<string, unknown> | undefined;
   await readModelEvents(body, data => {
     if (data === "[DONE]") return false;
@@ -45,6 +46,7 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, observer:
     }
     // 用量可能在 choices 为空的最后一条事件中单独返回。
     if (record(event.usage)) usage = event.usage;
+    if (typeof event.model === "string" && event.model) model = event.model;
     const choice: unknown = event.choices.find((item: unknown, position: number) =>
       record(item) && (item.index === 0 || (item.index === undefined && position === 0)));
     if (!record(choice)) return;
@@ -87,5 +89,6 @@ export async function readChatStream(body: ReadableStream<Uint8Array>, observer:
       role: "assistant", content, ...(refusal !== null && { refusal }), ...(toolCalls.length > 0 && { tool_calls: toolCalls }),
     } }],
     ...(usage && { usage }),
+    ...(model && { model }),
   };
 }

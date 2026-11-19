@@ -1,8 +1,29 @@
 import type { ModelToolCodec } from "../contract/model";
 import type { ToolCall } from "../contract/tool";
+import { PartialModelError, readResponsesUsage } from "./model-usage";
 
 function object(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+/** 从未完成的响应中提取可展示的文字，跳过未完成的工具调用。 */
+export function incompleteResponsesError(response: unknown, streamedText = ""): PartialModelError {
+  const parts: string[] = [];
+  if (object(response) && Array.isArray(response.output)) {
+    for (const item of response.output) {
+      if (!object(item) || item.type !== "message" || item.role !== "assistant" || !Array.isArray(item.content)) continue;
+      for (const part of item.content) {
+        if (!object(part)) continue;
+        if (part.type === "output_text" && typeof part.text === "string") parts.push(part.text);
+        if (part.type === "refusal" && typeof part.refusal === "string") parts.push(part.refusal);
+      }
+    }
+  }
+  const details = object(response) ? response.incomplete_details : undefined;
+  const message = object(details) && details.reason === "max_output_tokens"
+    ? "Responses reached the output token limit"
+    : "Responses generation was incomplete";
+  return new PartialModelError(message, parts.join("") || streamedText, readResponsesUsage(response));
 }
 
 function decodeCall(item: Record<string, unknown>): ToolCall {
@@ -45,6 +66,7 @@ export function createOpenAIResponsesCodec({ customTools = true } = {}): ModelTo
     user: content => ({ role: "user", content }),
     request: (input, tools) => ({ input, ...(tools.length ? { tools } : {}) }),
     decode(response) {
+      if (object(response) && response.status === "incomplete") throw incompleteResponsesError(response);
       if (!object(response) || response.status !== "completed" || !Array.isArray(response.output)) {
         throw new Error("OpenAI Responses did not complete");
       }

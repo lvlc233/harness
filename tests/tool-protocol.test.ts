@@ -5,6 +5,8 @@ import type { ModelToolCodec } from "../src/contract/model";
 import { anthropicMessagesCodec } from "../src/providers/anthropic-messages";
 import { createOpenAIResponsesCodec, openAIResponsesCodec } from "../src/providers/openai-responses";
 import { bindModelTools } from "../src/service/model-tools";
+import { openAIChatCompletionsCodec } from "../src/providers/openai-chat-completions";
+import { PartialModelError } from "../src/providers/model-usage";
 
 const schema = { type: "object", properties: { value: { type: "number" } }, required: ["value"] };
 const definition = {
@@ -12,6 +14,39 @@ const definition = {
   input: { kind: "json", schema },
 } as const;
 const signal = new AbortController().signal;
+
+test("output truncation in complete JSON preserves text and usage without executing tools", async () => {
+  const cases = [
+    [openAIResponsesCodec, {
+      status: "incomplete", incomplete_details: { reason: "max_output_tokens" },
+      output: [
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "Partial" }] },
+        { type: "function_call", call_id: "cut", name: "double", arguments: "{" },
+      ],
+      usage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 },
+    }],
+    [openAIChatCompletionsCodec, {
+      choices: [{ finish_reason: "length", message: { role: "assistant", content: "Partial",
+        tool_calls: [{ id: "cut", type: "function", function: { name: "double", arguments: "{" } }],
+      } }],
+      usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 },
+    }],
+    [anthropicMessagesCodec, {
+      stop_reason: "max_tokens",
+      content: [{ type: "text", text: "Partial" }, { type: "tool_use", id: "cut", name: "double", input: {} }],
+      usage: { input_tokens: 7, output_tokens: 3 },
+    }],
+  ] as const;
+  for (const [codec, payload] of cases) {
+    const bound = bindModelTools({ codec, async send() { return payload; } }, [{
+      definition,
+      async execute() { assert.fail("Truncated tool call executed"); },
+    }]);
+    const execute = bound.createLoop(2);
+    await assert.rejects(execute("double 3", { signal }), error =>
+      error instanceof PartialModelError && error.partialText === "Partial" && error.usage?.totalTokens === 10);
+  }
+});
 
 function fixture(codec: ModelToolCodec, responses: unknown[]) {
   const requests: unknown[] = [];
