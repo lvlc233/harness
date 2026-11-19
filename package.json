@@ -5,15 +5,10 @@
   "type": "module",
   "bin": { "harness": "bin/harness.mjs" },
   "engines": { "node": ">=22" },
-  "files": ["bin", "src", "clients/web/dist", "docs", "README.md", "harness.config.example.yml"],
+  "files": ["bin", "src", "docs", "README.md", "harness.config.example.yml"],
   "scripts": {
-    "harness": "tsx src/cli/cli.ts",
-    "start": "tsx src/service/app.ts",
     "check": "tsc --noEmit",
-    "test": "tsx --test \"tests/**/*.test.ts\"",
-    "web:dev": "npm --prefix clients/web run dev",
-    "web:check": "npm --prefix clients/web run check",
-    "web:build": "npm --prefix clients/web run build"
+    "test": "tsx --test \"tests/**/*.test.ts\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

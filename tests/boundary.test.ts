@@ -7,16 +7,21 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const src = join(root, "src");
 
-/** Each layer may only import from the layers listed here (itself included). */
+/**
+ * 每层允许引用的层（含自己），依赖只能向下。
+ *
+ * 加层、改依赖方向必须同时改这张表和 AGENTS.md，否则"未登记目录"那条测试会失败。
+ */
 const layers: Record<string, string[]> = {
   contract: ["contract"],
-  shared: ["contract", "shared"],
-  world: ["contract", "shared", "world"],
-  kernel: ["contract", "shared", "world", "kernel"],
-  run: ["contract", "shared", "world", "kernel", "run"],
-  service: ["contract", "shared", "world", "kernel", "run", "service"],
-  cli: ["contract", "shared", "world", "kernel", "run", "service", "cli"],
+  kernel: ["contract", "kernel"],
+  loops: ["contract", "loops"],
+  service: ["contract", "kernel", "loops", "service"],
+  cli: ["contract", "kernel", "loops", "service", "cli"],
 };
+
+/** 迁移前的旧层名，不允许重新长出来；要加层请改上面的表并说明职责。 */
+const retired = ["shared", "world", "run", "domain", "runtime"];
 
 const sourceFiles = (directory: string): string[] =>
   readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -56,7 +61,23 @@ test("source layers only import downward", () => {
   assert.deepEqual(violations, [], `层间依赖方向错误:\n${violations.join("\n")}`);
 });
 
-test("migrated legacy directories stay gone", () => {
-  for (const legacy of ["scripts", "runtime", "src/domain"]) 
-    assert.equal(existsSync(join(root, legacy)), false, `${legacy} 已迁入 src/，不要重新创建`);
+test("every src directory is a registered layer", () => {
+  const unregistered = readdirSync(src, { withFileTypes: true })
+    .filter((entry) => !entry.name.startsWith(".") && entry.isDirectory())
+    .map((entry) => entry.name)
+    .filter((name) => !layers[name]);
+  assert.deepEqual(unregistered, [], `未登记的分层目录，请同时改 layers 表与 AGENTS.md: ${unregistered.join(", ")}`);
+});
+
+test("src root only holds layer directories", () => {
+  const loose = readdirSync(src, { withFileTypes: true })
+    .filter((entry) => !entry.name.startsWith("."))
+    .filter((entry) => entry.isFile() || entry.isSymbolicLink())
+    .map((entry) => entry.name);
+  assert.deepEqual(loose, [], `src 根目录不允许散放文件，请放进某一层: ${loose.join(", ")}`);
+});
+
+test("retired layers stay gone", () => {
+  for (const name of retired)
+    assert.equal(existsSync(join(src, name)), false, `${name} 已并入其他层，不要重新创建`);
 });

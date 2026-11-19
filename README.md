@@ -4,6 +4,8 @@
 
 因此这个Harness首先要保证高质量的底层支持，以提供后续任何活动的可扩展性，其次是对模型组织方式和Agent harness表现的可扩展性、甚至是构建性，即通过这个harness可以及其快速的构建任意特化harness1能力。
 
+当前处于重建阶段：`src/` 只有 Run 的内核与一种组织方式（见文末「源码」），Web 工作台与 CLI 的旧实现整份保存在 `old/`。下面关于工作台、安装和命令的说明描述的是迁移前的形态，随重建逐条替换。
+
 
 ## Web 工作台
 
@@ -89,23 +91,25 @@ node bin/harness.mjs respond $runId --request "替换为请求ID" --decision all
 
 ## 源码
 
-依赖只能向下，不能回头：
+`src/` 依赖只能向下：
 
 ```
-contract ← shared ← world ← kernel ← run ← service ← cli
+contract ← kernel ← service ← cli
+     ↑
+   loops
 ```
 
 | 目录 | 职责 |
 |---|---|
-| `src/contract/` | 协议、类型、纯投影与校验。不依赖任何实现 |
-| `src/shared/` | 原子写、文件锁、版本号等叶子工具 |
-| `src/world/` | 长期资源：项目绑定、工作台实例、终端进程 |
-| `src/kernel/` | 模型与工具循环、提供方适配、上下文、检查点 |
-| `src/run/` | 运行事实：生命周期、记录、存储、事件、用量、目标 |
-| `src/service/` | HTTP 与 API，唯一的组合根 |
-| `src/cli/` | 命令入口、诊断与终端客户端 |
+| `src/contract/` | Run 的协议：状态、快照、执行函数形状。不依赖任何实现 |
+| `src/kernel/` | 内核：Run 的状态机与落盘端口 |
+| `src/loops/` | 组织方式：agent 循环等可替换策略 |
+| `src/service/` | 组合根 |
+| `src/cli/` | 命令入口 |
 
-`tests/` 按层分组，`tests/e2e/` 放跨层验证。`clients/web` 是独立构建的工作台前端。新增文件放哪层、哪些落位不许改，见 [AGENTS.md](AGENTS.md#源码分层)；边界由 `tests/boundary.test.ts` 守。
+内核是 Run；`loops` 是插在 Run 上的策略，和模型适配、工具执行平级。新增文件放哪层、哪些落位不许改，见 [AGENTS.md](AGENTS.md#源码分层)；边界由 `tests/boundary.test.ts` 守。
+
+`old/` 是迁移前的完整副本，不参与编译。
 
 [仓库关系和迁移限制](docs/repository-boundary.md) 说明归属边界。
 
