@@ -53,15 +53,19 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     readonly id: string,
     readonly input: Input,
     private readonly journal: RunJournal<Input, Output, Request>,
+    private readonly execute: RunExecution<Input, Output, Request, Response>,
   ) {}
 
-  /** 建立一次运行并写入 created*/
+  /** 建立一次运行并写入 created。执行函数和输入一起定下来，之后不再更换。 */
   static async create<Input, Output, Request, Response>(
     id: string,
     input: Input,
-    journal: RunJournal<Input, Output, Request>,
+    options: {
+      journal: RunJournal<Input, Output, Request>;
+      execute: RunExecution<Input, Output, Request, Response>;
+    },
   ): Promise<Run<Input, Output, Request, Response>> {
-    const run = new Run<Input, Output, Request, Response>(id, input, journal);
+    const run = new Run<Input, Output, Request, Response>(id, input, options.journal, options.execute);
     await run.transition({ status: "created" });
     return run;
   }
@@ -85,19 +89,17 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
   }
 
   /**
-   * 执行一次工作。
+   * 开始执行。
    *
    * 执行函数返回即 completed，抛错即 failed；abort 之后收敛为 cancelled。
    */
-  async start(
-    execute: RunExecution<Input, Output, Request, Response>,
-  ): Promise<RunSnapshot<Input, Output, Request>> {
+  async start(): Promise<RunSnapshot<Input, Output, Request>> {
     if (this.snapshot.status !== "created") throw new Error("Run has already started or ended");
     await this.transition({ status: "running" });
     const { signal } = this.controller;
     let outcome: RunState<Output, Request>;
     try {
-      const output = await execute(this.input, {
+      const output = await this.execute(this.input, {
         signal,
         wait: request => this.wait(request),
       });

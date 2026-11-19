@@ -22,6 +22,12 @@
 
 Run 只写不读：它依赖 `RunJournal`，每条状态在发布前写入。
 
-读取归将来的 RunStore：恢复、回查、续接都要读回历史，走 `RunHistory`。
+读取归 `RunStore`：回查走 `RunHistory`，Run 自己不需要。
 
 分片、批量合并、写前加锁都在实现方；合并可以跨运行，但不能推迟到发布之后。
+
+## 队列
+
+`RunStore.create` 立即写入 created，再排队；`maxConcurrent` 决定同时跑几路，默认 1。
+
+排队中的运行可以直接取消，取消后不会再被执行。执行函数随创建一起绑定，之后不换。
