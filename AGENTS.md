@@ -15,12 +15,13 @@ CLI 与 TUI 接运行协议；它们不实现核心调度，也不维护第二�
 ```
 contract ← kernel ← service ← cli
      ↑
-   loops
+   loops / capabilities
 ```
 
 - `contract`：Run 的协议——状态、快照、执行函数形状。不依赖任何实现。
 - `kernel`：内核。Run 的状态机与落盘端口。它不执行工作，不认识服务，也不认识组织方式。
 - `loops`：组织方式。agent 循环这类可替换策略，只依赖 `contract`，不认识 `kernel`。
+- `capabilities`：可装配的 Harness 能力。只依赖本层与 `contract`，由组合根接到实际执行入口。
 - `service`：组合根。把组织方式、模型适配、工具装配成一次能跑的东西。
 - `cli`：命令入口。
 

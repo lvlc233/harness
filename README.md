@@ -4,7 +4,7 @@
 
 因此这个Harness首先要保证高质量的底层支持，以提供后续任何活动的可扩展性，其次是对模型组织方式和Agent harness表现的可扩展性、甚至是构建性，即通过这个harness可以及其快速的构建任意特化harness1能力。
 
-当前处于重建阶段：`src/` 只有 Run 的内核与一种组织方式（见文末「源码」），Web 工作台与 CLI 的旧实现整份保存在 `old/`。下面关于工作台、安装和命令的说明描述的是迁移前的形态，随重建逐条替换。
+当前处于重建阶段。`src/` 提供 Run 内核、Agent Loop 和可选的 [Harness 能力](docs/capabilities.md)。Web 工作台与 CLI 的旧实现保存在 `old/`。下面关于工作台、安装和命令的说明描述迁移前的形态。
 
 
 ## Web 工作台
@@ -96,7 +96,7 @@ node bin/harness.mjs respond $runId --request "替换为请求ID" --decision all
 ```
 contract ← kernel ← service ← cli
      ↑
-   loops
+   loops / capabilities
 ```
 
 | 目录 | 职责 |
@@ -104,6 +104,7 @@ contract ← kernel ← service ← cli
 | `src/contract/` | Run 的协议：状态、快照、执行函数形状。不依赖任何实现 |
 | `src/kernel/` | 内核：Run 的状态机与落盘端口 |
 | `src/loops/` | 组织方式：agent 循环等可替换策略 |
+| `src/capabilities/` | 可装配能力：计划、权限和隔离执行 |
 | `src/service/` | 组合根 |
 | `src/cli/` | 命令入口 |
 
