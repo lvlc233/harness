@@ -1,14 +1,16 @@
 import type { RunExecution, RunRequest, RunSnapshot, RunState } from "../contract/run";
 
 /**
- * 运行记录的落盘端口。
- *
- * kernel 只认这个接口，不认文件、不认数据库，也不认识服务。
- * 约定：append 成功之后这条状态才对观察者可见——先落盘，再发布。
+ * 存储接口
  */
 export type RunJournal<Input, Output, Request> = Readonly<{
+  /** 写入一条状态。抛错表示没写进去，调用方必须停下，不能当作成功继续跑。 */
   append(record: RunSnapshot<Input, Output, Request>): Promise<void>;
-  /** 读回一份已经落盘的历史；不存在时返回 undefined。 */
+  /**
+   * 读回一份历史，只有三种结果：
+   * 找到返回快照数组（sequence 从 0 连续）；不存在返回 undefined；
+   * 读取失败或记录损坏抛错——不能退化成 undefined，否则会被当成"从没跑过"，事实就丢了。
+   */
   load(id: string): Promise<readonly RunSnapshot<Input, Output, Request>[] | undefined>;
 }>;
 
