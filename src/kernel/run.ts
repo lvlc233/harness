@@ -91,6 +91,7 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     let outcome: RunState<Output, Request>;
     try {
       const output = await this.execute(this.input, {
+        runId: this.id,
         signal,
         wait: request => this.wait(request),
       });

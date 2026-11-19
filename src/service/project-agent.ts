@@ -2,11 +2,13 @@ import { z } from "zod";
 import { createPermissions, PermissionDeniedError, type PermissionOptions } from "../capabilities/permissions/permissions";
 import { Plan } from "../capabilities/plan/plan";
 import type { createDockerSandbox } from "../capabilities/sandbox/sandbox";
+import type { OperationLog } from "../contract/operation";
 import type { RunExecution } from "../contract/run";
-import type { ToolBinding, ToolDefinition } from "../contract/tool";
+import type { ToolBinding, ToolDefinition, ToolExecutor } from "../contract/tool";
 import { createAgentLoop, type AgentLoopOptions } from "../loops/agent";
 import { tool } from "../tools/tool";
 import { createToolDispatcher } from "../tools/dispatch";
+import { observeTools } from "../tools/operations";
 import { bindModelTools, type ToolModel } from "./model-tools";
 
 type Command = readonly [string, ...string[]];
@@ -51,7 +53,15 @@ type ProjectOptions = {
   maxSteps: number;
   decide: PermissionOptions<Command>["decide"];
   sandbox: ReturnType<typeof createDockerSandbox>;
+  /** 传入时记录每次工具调用；不传则不记。 */
+  operations?: OperationLog;
 };
+
+/** 传了操作日志就包一层记录，没传就原样返回执行器。 */
+function decorator(options: ProjectOptions, runId: string): (execute: ToolExecutor) => ToolExecutor {
+  const log = options.operations;
+  return log ? observeTools(log, runId) : execute => execute;
+}
 
 function bindProjectTools(
   { decide, sandbox }: ProjectOptions,
@@ -105,7 +115,7 @@ export function createProjectAgent<Input, Output>(options: ProjectOptions & {
     const execute = createAgentLoop<Input, Output>({
       maxSteps: options.maxSteps,
       generate: (messages, signal) => options.generate(messages, signal, tools),
-      executeTool: dispatcher.execute,
+      executeTool: decorator(options, context.runId)(dispatcher.execute),
     });
     return execute(input, context);
   };
@@ -116,5 +126,5 @@ export function createModelProjectAgent(options: ProjectOptions & {
   model: ToolModel;
 }): RunExecution<string, string, CommandApproval, boolean> {
   return (input, context) => bindModelTools(options.model, bindProjectTools(options, context.wait))
-    .createLoop(options.maxSteps)(input, context);
+    .createLoop(options.maxSteps, decorator(options, context.runId))(input, context);
 }

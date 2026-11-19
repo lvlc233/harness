@@ -1,5 +1,5 @@
 import type { ModelToolCodec } from "../contract/model";
-import type { ToolBinding, ToolDefinition } from "../contract/tool";
+import type { ToolBinding, ToolDefinition, ToolExecutor } from "../contract/tool";
 import { createAgentLoop, type AgentLoopOptions, type AgentToolCalls } from "../loops/agent";
 import { createToolDispatcher } from "../tools/dispatch";
 
@@ -55,8 +55,9 @@ export function bindModelTools(model: ToolModel, bindings: readonly ToolBinding[
 
   return {
     unavailable,
-    createLoop(maxSteps: number) {
-      return createAgentLoop({ maxSteps, generate, executeTool: dispatcher.execute });
+    /** decorate 用来包住工具执行器，比如记录操作；默认原样返回。 */
+    createLoop(maxSteps: number, decorate: (execute: ToolExecutor) => ToolExecutor = execute => execute) {
+      return createAgentLoop({ maxSteps, generate, executeTool: decorate(dispatcher.execute) });
     },
   };
 }
