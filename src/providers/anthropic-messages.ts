@@ -34,7 +34,7 @@ function decode(response: unknown): ModelTurn {
     // 厂商自行执行的 server_tool_use 等内容由协议保留，不交给本地执行。
     if (block.type !== "tool_use") continue;
     const { id, name, input } = block;
-    if (typeof id !== "string" || !id || typeof name !== "string" || !name || ids.has(id)) {
+    if (typeof id !== "string" || !id.trim() || typeof name !== "string" || !name.trim() || ids.has(id)) {
       throw new Error("Invalid or repeated Anthropic tool call identity");
     }
     ids.add(id);

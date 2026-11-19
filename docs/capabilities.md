@@ -20,7 +20,7 @@
 
 - 工具定义在 `src/contract/tool.ts` 中表达名称、描述和输入契约。组合方为定义绑定执行器。JSON 参数在实际执行前按原始 schema 校验，文本参数也有独立的输入类型。
 - `bindModelTools()` 按目标适配器生成模型声明，并返回不可用工具及原因。只有成功绑定的工具才能进入这次执行的调度表。绑定时名称和身份必须唯一。
-- OpenAI Responses 和 Anthropic Messages 分别处理模型声明、调用与结果。模型的原生续接块保留在模型交互中，例如 Responses 的 reasoning 项与 Anthropic 的原始 assistant 内容块。
+- OpenAI Responses、Chat Completions 和 Anthropic Messages 各自处理模型声明、调用与结果。模型的原生续接块保留在模型交互中，例如 Responses 的 reasoning 项与 Anthropic 的原始 assistant 内容块。
 - 调用方可以用下方的 HTTP 连接入口，也可以通过 `ToolModel.send` 注入自己的传输。调度保持输入错误和拒绝结果可反馈，执行异常交给 Run，取消后不继续下一轮。
 
 新增模型协议时，实现 `ModelToolCodec` 的声明、用户输入、响应解码、结果编码和请求构造。模型特有的支持条件可由对应目标的 codec 在声明阶段判断。这里接入的是完整响应形式的本地工具调用，厂商托管工具和原生流式事件需要各自的协议处理。
@@ -30,7 +30,7 @@
 选连接时看服务端点实际提供的协议。模型 ID 则指定该端点上的模型。工具定义可以在这些配置之间复用。
 
 ```ts
-import { createAnthropicModel, createOpenAIModel } from "./src/providers/targets.ts";
+import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "./src/providers/targets.ts";
 import { bindModelTools } from "./src/service/model-tools.ts";
 
 const openai = createOpenAIModel({
@@ -44,11 +44,18 @@ const anthropic = createAnthropicModel({
   maxTokens: 1024,
 });
 
+const chat = createOpenAIChatModel({
+  model: chatModelId,
+  apiKey: chatApiKey,
+  maxCompletionTokens: 1024,
+});
+
 const bound = bindModelTools(openai, [add]);
 const claude = bindModelTools(anthropic, [add]);
+const compatible = bindModelTools(chat, [add]);
 ```
 
-示例中的模型 ID、凭据和工具 `add` 由应用提供。两种连接都可通过 `endpoint` 指定完整请求地址。OpenAI Responses 使用无状态续接，向服务端请求加密推理项，并在下一轮原样带回。Anthropic Messages 发送 API 版本和输出 token 上限，可按账号类型配置工作区 ID。
+示例中的模型 ID、凭据和工具 `add` 由应用提供。三种连接都可通过 `endpoint` 指定完整请求地址。远程端点使用 HTTPS，本机回环端点也支持 HTTP。OpenAI Responses 请求加密推理项并在下一轮原样带回。Anthropic Messages 发送 API 版本和输出 token 上限，可按账号类型配置工作区 ID。Chat Completions 通过 `messages` 回传工具结果，当前支持完整 JSON 响应中的函数工具。
 
 ### 定义本地工具
 

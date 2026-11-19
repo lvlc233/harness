@@ -9,6 +9,10 @@ export function createModelSender(
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new TypeError("Model endpoint must use HTTP or HTTPS");
   }
+  // 本地调试允许 HTTP。远程端点需要加密传输模型凭据。
+  if (url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    throw new TypeError("Remote model services require HTTPS");
+  }
 
   return async (request: unknown, signal: AbortSignal): Promise<unknown> => {
     signal.throwIfAborted();

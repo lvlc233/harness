@@ -7,8 +7,8 @@ function object(value: unknown): value is Record<string, unknown> {
 
 function decodeCall(item: Record<string, unknown>): ToolCall {
   if ((item.status !== undefined && item.status !== "completed") ||
-      typeof item.call_id !== "string" || !item.call_id ||
-      typeof item.name !== "string" || !item.name) {
+      typeof item.call_id !== "string" || !item.call_id.trim() ||
+      typeof item.name !== "string" || !item.name.trim()) {
     throw new Error("OpenAI Responses returned an invalid tool call");
   }
   const { call_id: id, name } = item;

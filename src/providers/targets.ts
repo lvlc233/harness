@@ -1,5 +1,6 @@
 import { anthropicMessagesCodec } from "./anthropic-messages";
 import { createModelSender } from "./http";
+import { openAIChatCompletionsCodec } from "./openai-chat-completions";
 import { createOpenAIResponsesCodec } from "./openai-responses";
 
 type ModelOptions = {
@@ -33,6 +34,21 @@ export function createOpenAIModel({
       store: false,
       include: ["reasoning.encrypted_content"],
       ...(maxOutputTokens !== undefined ? { max_output_tokens: maxOutputTokens } : {}),
+    }),
+  };
+}
+
+/** 配置独立于 Responses 的 Chat Completions 模型目标。 */
+export function createOpenAIChatModel({
+  model, apiKey, endpoint = "https://api.openai.com/v1/chat/completions", maxCompletionTokens,
+}: ModelOptions & { maxCompletionTokens?: number }) {
+  validateModelOptions(model, apiKey);
+  if (maxCompletionTokens !== undefined) validateTokenLimit(maxCompletionTokens);
+  return {
+    codec: openAIChatCompletionsCodec,
+    send: createModelSender("OpenAI Chat Completions", endpoint, { authorization: `Bearer ${apiKey}` }, {
+      model,
+      ...(maxCompletionTokens !== undefined ? { max_completion_tokens: maxCompletionTokens } : {}),
     }),
   };
 }
