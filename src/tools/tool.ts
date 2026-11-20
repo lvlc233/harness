@@ -1,5 +1,5 @@
 import * as z from "zod";
-import type { ToolBinding } from "../contract/tool";
+
 
 /**
  * 工具调用的输入准备。

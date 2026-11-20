@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { atomicFileWrite } from "../shared/atomic-file";
 import type { KernelTool } from "./loop";
 
-/** Immutable, project-scoped output records, separate from editable project files. */
+
 export class OutputStore {
   private directory: string;
   constructor(storage: string, cwd: string) {

@@ -5,7 +5,7 @@
  */
 import type { ToolBinding, ToolCall, ToolDefinition } from "../../contract/tool";
 import type { ConversationCodec } from "./codec";
-import type { ConversationMaterial } from "./material";
+import type { ConversationMaterial } from "./organizations/conversation/material";
 
 export type ConversationModel = Readonly<{
   codec: ConversationCodec;

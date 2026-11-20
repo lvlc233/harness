@@ -4,29 +4,13 @@ export type ReasoningEffort = (typeof reasoningEfforts)[number];
 export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === "string" && reasoningEfforts.some(effort => effort === value);
 }
-export type ExecutionPolicy = {
-  mode: "execute" | "plan";
-  osSandbox: false;
-  terminalBackend?: "host" | "docker";
-  channels?: {
-    terminal: "host" | "docker";
-    files: "host-workspace";
-    webFetch: "host-public-network";
-    mcp: { name: string; transport: "stdio" | "docker" | "http" | "sse"; execution: "host" | "docker" | "remote" }[];
-  };
-  toolPolicy: Record<string, "ask" | "deny">;
-  profile?: string;
-};
-export type RunStatus =
-  | "queued"
-  | "running"
-  | "waiting"
-  | "completed"
-  | "failed"
-  | "stopped"
-  | "interrupted";
+
+
+
+
 export type RunEvent = { seq: number; time: number; event: HostEvent };
 export type TokenEstimate = { method: "utf8-bytes-v1"; inputTokens: number; outputTokens: number; totalTokens: number };
+
 export type RunMessage = {
   generation?: { provider: string; protocol: "responses" | "chat-completions" | "anthropic-messages"; model: string };
   stopReason?: string;
@@ -55,6 +39,7 @@ export type MessagePart =
   | { type: "tool-call"; callId: string; name: string; arguments: string }
   | { type: "tool-result"; callId: string; text: string }
   | { type: "attachment"; outputId: string; name: string; mediaType: string };
+
 export type HarnessSession = {
   headRunId?: string;
   parentSessionId?: string;
@@ -68,6 +53,7 @@ export type HarnessSession = {
   archivedAt?: number;
   pinned: boolean;
 };
+
 export type HarnessRun = {
   clientRequestOperation?: { type: "resume" | "fork" | "retry" | "compact"; sourceRunId: string };
   clientRequestId?: string;

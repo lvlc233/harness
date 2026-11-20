@@ -5,7 +5,6 @@
  */
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
-import type { ToolBinding } from "../contract/tool";
 import { tool } from "./tool";
 
 export function createFileTools(workspace: string): readonly ToolBinding[] {

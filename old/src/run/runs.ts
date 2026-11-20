@@ -29,18 +29,7 @@ import { readStoredRun } from "./storage";
 import { RunStore } from "./store";
 import { SessionIndex, cleanSessionTitle, sessionTitleFromPrompt, SESSION_TITLE_LIMIT } from "./sessions";
 
-function recoveryTarget(toolName: string, input: string): string | undefined {
-  if (toolName !== "write" && toolName !== "edit") return;
-  try {
-    const path: unknown = JSON.parse(input)?.path;
-    if (typeof path !== "string" || path.length > 240) return;
-    const parts = path.split(/[\\/]/);
-    if (parts.every(part => /^[\p{L}\p{N}_. -]+$/u.test(part) && part !== "." && part !== ".." && part.trim() === part))
-      return parts.join("/");
-  } catch {
-    // Incomplete tool arguments may have been recorded before interruption.
-  }
-}
+
 
 type ActivityEvent = Extract<HostEvent, { type: "activity" }>;
 

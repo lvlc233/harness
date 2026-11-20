@@ -8,35 +8,10 @@
 
 ## 运行
 
-需要模型凭据。存储默认在 `.local/harness`，可用 `HARNESS_DIR` 或 `--dir` 覆盖。
-
-```powershell
-$env:HARNESS_PROVIDER="openai-responses"   # 或 openai-chat / anthropic
-$env:HARNESS_MODEL="gpt-4o-mini"
-$env:HARNESS_API_KEY="..."
-$env:HARNESS_APPROVE="allow"               # 可选：write_file 的审批答复，allow 或 deny
-
-npm run harness -- run "看一下这个项目"
-npm run harness -- run "继续" --conversation <scopeId>
-npm run harness -- resume <runId>
-npm run harness -- fork <scopeId>
-npm run harness -- list
-npm run harness -- show <runId>
-npm run harness -- audit <runId>
-```
-
-也可以 `npx tsx src/cli/cli.ts ...`，参数原样透传；`bin/harness.mjs` 是同一个入口。
 
 ## 存储
 
-默认目录下四种文件，一行一条：
 
-- `scopes.jsonl`：作用域实例。谁建的、用哪种组织方式、什么时候建的。
-- `memory/session-<hash>.jsonl`：材料。每条带作用域、序号、runId、组织方式名字。
-- `runs/<runId>.jsonl`：运行状态。created、running、waiting、cancelling 与终态；每条带 organization 和 scope。
-- `activities/<runId>.jsonl`：活动。模型调用、工具调用，带起止时间与结果。
-
-材料是组织方式私有的：换一个组织方式名字去续跑，或往同一段材料里再写，会被拒绝。
 
 ## 作用域与实例
 
@@ -44,8 +19,6 @@ npm run harness -- audit <runId>
 
 - `spawn(id?)` 建一个实例；`open(id)` 查一个；`instances()` 列出全部（带材料条数与运行次数）。
 - `run(input)` 不给作用域就新建一个；给了就必须已存在，且属于当前 harness 定义与组织方式，否则拒绝。
-- `fork(scopeId)` 把材料原样复制到新作用域，归属跟着来源走；运行记录不复制，所以分叉里没有旧的 run。
-- 运行记录带 `scope`，续跑和审计不用再扫全部材料去找它。旧记录没有这个字段时退回扫描。
 
 ## 源码分层
 
