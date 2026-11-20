@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createAssembly } from "../src/harness/assembly.ts";
+import { localSandbox } from "../src/sandbox/plugin.ts";
 import type { ToolOutcome } from "../src/tools/contract.ts";
 import { fileTools } from "../src/tools/files.ts";
 import { createToolRegistry, toolsCapability, type ToolRegistry } from "../src/tools/registry.ts";
@@ -30,12 +31,25 @@ test("只挂工具能力时，没有工具", async () => {
   await assembly.dispose();
 });
 
+test("没有 sandbox 时，文件工具挂不上", async () => {
+  const assembly = createAssembly();
+  await assert.rejects(
+    assembly.load([
+      { id: "tools", plugin: toolsCapability },
+      { id: "files", plugin: fileTools },
+    ]),
+    /sandbox/,
+  );
+  await assembly.dispose();
+});
+
 test("文件工具是装进能力里的三行", async () => {
   const dir = await workspace();
   const assembly = createAssembly();
   await assembly.load([
     { id: "tools", plugin: toolsCapability },
-    { id: "files", plugin: fileTools(dir) },
+    { id: "sandbox", plugin: localSandbox(dir) },
+    { id: "files", plugin: fileTools },
   ]);
 
   const tools = assembly.get<ToolRegistry>("tools");
@@ -55,7 +69,8 @@ test("写得进去，读得出来", async () => {
   const assembly = createAssembly();
   await assembly.load([
     { id: "tools", plugin: toolsCapability },
-    { id: "files", plugin: fileTools(dir) },
+    { id: "sandbox", plugin: localSandbox(dir) },
+    { id: "files", plugin: fileTools },
   ]);
 
   const tools = assembly.get<ToolRegistry>("tools")!;
@@ -63,6 +78,9 @@ test("写得进去，读得出来", async () => {
 
   ok(await tools.call({ id: "1", name: "write_file", input: { path: "a/b.txt", content: "hi" } }, signal));
   assert.equal(ok(await tools.call({ id: "2", name: "read_file", input: { path: "a/b.txt" } }, signal)), "hi");
+  assert.deepEqual(ok(await tools.call({ id: "3", name: "list_dir", input: { path: "a" } }, signal)), [
+    { name: "b.txt", kind: "file" },
+  ]);
 
   await assembly.dispose();
   await rm(dir, { recursive: true, force: true });
@@ -73,7 +91,8 @@ test("输入不合规时带字段名回来，不抛", async () => {
   const assembly = createAssembly();
   await assembly.load([
     { id: "tools", plugin: toolsCapability },
-    { id: "files", plugin: fileTools(dir) },
+    { id: "sandbox", plugin: localSandbox(dir) },
+    { id: "files", plugin: fileTools },
   ]);
 
   const tools = assembly.get<ToolRegistry>("tools")!;
@@ -107,14 +126,15 @@ test("工具执行抛错时变成错误结果", async () => {
   const assembly = createAssembly();
   await assembly.load([
     { id: "tools", plugin: toolsCapability },
-    { id: "files", plugin: fileTools(dir) },
+    { id: "sandbox", plugin: localSandbox(dir) },
+    { id: "files", plugin: fileTools },
   ]);
 
   const tools = assembly.get<ToolRegistry>("tools")!;
   const message = failed(
     await tools.call({ id: "1", name: "read_file", input: { path: "../../etc/passwd" } }, new AbortController().signal),
   );
-  assert.match(message, /outside the workspace/);
+  assert.match(message, /路径越界/);
 
   await assembly.dispose();
   await rm(dir, { recursive: true, force: true });
@@ -125,7 +145,8 @@ test("卸下之后，工具跟着没了", async () => {
   const assembly = createAssembly();
   await assembly.load([
     { id: "tools", plugin: toolsCapability },
-    { id: "files", plugin: fileTools(dir) },
+    { id: "sandbox", plugin: localSandbox(dir) },
+    { id: "files", plugin: fileTools },
   ]);
   const tools = assembly.get<ToolRegistry>("tools")!;
   assert.equal(tools.declare().length, 3);

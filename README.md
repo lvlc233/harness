@@ -9,7 +9,8 @@
 ## 现在有什么
 
 - `src/harness/assembly.ts` 装配：一串插件挂上、卸下、按名字交取能力。cordis 只在这个文件里出现。
-- `src/tools/` 工具：一项能力（注册表：声明与调用）加三个文件工具。
+- `src/sandbox/` sandbox：一个受控的位置（读、写、列、跑），本机目录是其中一种。
+- `src/tools/` 工具：一项能力（注册表：声明与调用）加三个文件工具；文件工具不碰文件系统，只通过 sandbox 做事。
 - `src/skills/` skill：一项能力（列摘要、按名字取正文）加一个读目录的来源。
 - `src/storage/` 存储：会话日志（条目 + 序号 + 时间 + 模式），内存与文件两种介质。
 - `src/providers/` 供应商：一次请求、一次回复；三条线路协议（Responses、Chat Completions、Anthropic Messages），流式、用量、重试、额度观测。
