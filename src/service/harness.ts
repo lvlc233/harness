@@ -5,6 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { Organization } from "../contract/organization";
+import type { MemoryRecord } from "../contract/record";
 import type { RunSnapshot, RunStatus } from "../contract/run";
 import type { Memory } from "../constitution/memory";
 import type { RunJournalPort } from "../constitution/journal";
@@ -101,6 +102,17 @@ export function createHarness<Material, Input, Output>({ store, journal, organiz
 
     runs,
     scopes,
+
+    /** 一次运行写下的材料。审计在记录上做，执行路径里不做。 */
+    async records(runId: string): Promise<readonly MemoryRecord<Material>[]> {
+      for (const scopeId of await store.list("session")) {
+        const records = await store.read("session", scopeId);
+        if (records.some(record => record.runId === runId)) {
+          return records.filter(record => record.runId === runId);
+        }
+      }
+      return [];
+    },
 
     /** 读一次运行的状态序列。 */
     show(runId: string): Promise<readonly RunSnapshot<Input | undefined, Output, null>[]> {

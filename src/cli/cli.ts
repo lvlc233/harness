@@ -9,6 +9,7 @@ import { createJsonlMemory } from "../adapters/memory-jsonl";
 import { createJsonlRunJournal } from "../adapters/run-jsonl";
 import type { Organization } from "../contract/organization";
 import type { ToolCall } from "../contract/tool";
+import { auditConversation } from "../loops/conversation/audit";
 import { createConversationOrganization } from "../loops/conversation/loop";
 import type { ConversationMaterial } from "../loops/conversation/material";
 import type { ConversationModel } from "../loops/conversation/projection";
@@ -24,6 +25,7 @@ const usage = [
   "harness resume <runId> [--dir <目录>]",
   "harness list [--dir <目录>]",
   "harness show <runId> [--dir <目录>]",
+  "harness audit <runId> [--dir <目录>]",
   "",
   "环境变量：HARNESS_DIR、HARNESS_PROVIDER、HARNESS_MODEL、HARNESS_API_KEY、HARNESS_ENDPOINT",
 ].join("\n");
@@ -110,7 +112,8 @@ export async function harnessCli(argv: readonly string[]): Promise<number> {
       return result.status === "completed" ? 0 : 1;
     }
 
-    const harness = createHarness<Material, string, string>({ ...storage(directory), organize: readOnly });
+    const ports = storage(directory);
+    const harness = createHarness<Material, string, string>({ ...ports, organize: readOnly });
 
     if (command === "list") {
       console.log("runs:");
@@ -119,6 +122,17 @@ export async function harnessCli(argv: readonly string[]): Promise<number> {
       for (const scope of await harness.scopes())
         console.log(`  ${scope.id}  records=${scope.records} runs=${scope.runs}`);
       return 0;
+    }
+
+    if (command === "audit") {
+      const runId = positional[0];
+      if (!runId) throw new Error("audit needs a run id");
+      const states = await harness.show(runId);
+      if (!states.length) throw new Error(`Unknown run: ${runId}`);
+      const integrity = await ports.journal.verify(runId);
+      const conversation = auditConversation((await harness.records(runId)).map(record => record.material));
+      console.log(JSON.stringify({ runId, integrity, conversation }, null, 2));
+      return integrity.issues.length === 0 && conversation.consistent ? 0 : 1;
     }
 
     if (command === "show") {
