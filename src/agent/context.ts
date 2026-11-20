@@ -22,8 +22,7 @@ export type Context = Readonly<{
 }>;
 
 /** 一条条目写成给摘要看的一行。 */
-export function lineOf(item: ModelItem): string {
-  switch (item.kind) {
+export function lineOf(item: ModelItem): string {  switch (item.kind) {
     case "text":
       return `${item.from === "outside" ? "人" : "agent"}：${item.text}`;
     case "tool-call":
@@ -35,14 +34,23 @@ export function lineOf(item: ModelItem): string {
   }
 }
 
+/** 这条记录是不是一次工具结果。 */
+function isToolResult(event: SessionEvent): boolean {
+  return event.kind === "item" && event.item.kind === "tool-result";
+}
+
 /** 按日志拼出这次请求：最后一次折叠的摘要 + 它之后的条目。 */
-export function contextOf(events: readonly SessionEvent[]): Context {
-  const last = events.filter(event => event.kind === "fold").at(-1);
+export function contextOf(events: readonly SessionEvent[]): Context {  const last = events.filter(event => event.kind === "fold").at(-1);
   const through = last?.through ?? -1;
   const items = events
     .filter(event => event.kind === "item" && event.seq > through)
     .map(event => (event as Extract<SessionEvent, { kind: "item" }>).item);
-  return { ...(last === undefined ? {} : { summary: last.summary }), items };
+
+  // 折叠线可能正好落在一次调用和它的结果之间；剩下孤零零的结果不发给模型。
+  let start = 0;
+  while (start < items.length && items[start].kind === "tool-result") start++;
+
+  return { ...(last === undefined ? {} : { summary: last.summary }), items: items.slice(start) };
 }
 
 /** 这次请求大概多长：要发出去的条目 + 摘要，按字符算，不需要分词器。 */
@@ -68,7 +76,16 @@ export async function fold(
   const items = events.filter(event => event.kind === "item" && event.seq > through);
 
   if (items.length <= options.keepRecent) return undefined;
-  const dropping = items.slice(0, items.length - options.keepRecent);
+
+  // 折叠不能把一次工具调用和它的结果拆开：留下的第一条如果是工具结果，
+  // 就把它前面那次调用一起留下；实在留不下（调用本来就在折叠线之外），
+  // 就把这条孤零零的结果扔掉。
+  let split = items.length - options.keepRecent;
+  while (split > 0 && split < items.length && isToolResult(items[split])) split--;
+  while (split < items.length && isToolResult(items[split])) split++;
+  if (split === 0) return undefined;
+
+  const dropping = items.slice(0, split);
   const cut = dropping.at(-1)!.seq;
   const text = dropping.map(event => lineOf((event as Extract<SessionEvent, { kind: "item" }>).item))
     .filter(line => line.length > 0)

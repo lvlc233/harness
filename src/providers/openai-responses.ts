@@ -77,8 +77,8 @@ function inputItem(item: ModelItem): Wire | undefined {
   switch (item.kind) {
     case "text":
       return item.from === "outside"
-        ? { role: "user", content: [{ type: "input_text", text: item.text }] }
-        : { role: "assistant", content: [{ type: "output_text", text: item.text }] };
+        ? { type: "message", role: "user", content: [{ type: "input_text", text: item.text }] }
+        : { type: "message", role: "assistant", content: [{ type: "output_text", text: item.text }] };
     case "tool-call":
       return {
         type: "function_call",

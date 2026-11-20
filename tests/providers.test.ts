@@ -89,8 +89,8 @@ test("Responses：文本条目分输入与输出，工具结果按调用方式�
   ], { tools: [tool] }), false);
 
   assert.deepEqual(body.input, [
-    { role: "user", content: [{ type: "input_text", text: "读一下" }] },
-    { role: "assistant", content: [{ type: "output_text", text: "好的" }] },
+    { type: "message", role: "user", content: [{ type: "input_text", text: "读一下" }] },
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: "好的" }] },
     { type: "function_call_output", call_id: "a", output: "{\"ok\":true}" },
     { type: "custom_tool_call_output", call_id: "b", output: "text" },
   ]);
