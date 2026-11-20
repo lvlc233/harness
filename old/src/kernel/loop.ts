@@ -9,14 +9,13 @@ import { outputPreview } from "./output-preview";
 import { tokenCostUsd, validTokenPrice, type TokenPrice } from "../contract/pricing";
 import { validTokenUsage } from "../contract/usage";
 
-export type ToolCall = {
-  id: string;
-  type: "function";
-  function: { name: string; arguments: string };
-};
+
 export type KernelMessage = RunMessage;
+
+
 /** Streaming text sink. Providers report separate reasoning deltas through `reasoning`; routing wrappers forward the function object unchanged. */
 export type ModelTextSink = ((text: string) => void) & { reasoning?: (text: string) => void };
+
 export type ModelRetry = { attempt: number; waitMs: number; reason: number | "connection"; fallback?: true | "cooldown"; fallbackModel?: string; fallbackProtocol?: string };
 function retryActivity(label: string, parentSpanId: string, { attempt, waitMs, reason, fallback, fallbackModel, fallbackProtocol }: ModelRetry): HostEvent {
   const cause = typeof reason === "number" ? `HTTP ${reason}` : "connection failure";
@@ -26,6 +25,7 @@ function retryActivity(label: string, parentSpanId: string, { attempt, waitMs, r
   return { type: "activity", label, detail: detail + (fallbackModel ? "; model: " + fallbackModel : "") +
     (fallbackProtocol ? "; protocol: " + fallbackProtocol : ""), status: "running", parentSpanId };
 }
+
 export type KernelTool = {
   name: string;
   description: string;
