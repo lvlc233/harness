@@ -15,17 +15,17 @@ const src = join(root, "src");
 const layers: Record<string, string[]> = {
   contract: ["contract"],
   kernel: ["contract", "kernel"],
-  loops: ["contract", "loops", "providers", "tools"],
+  organizations: ["contract", "constitution", "organizations", "providers", "tools"],
   constitution: ["contract", "constitution"],
   tools: ["contract", "constitution", "tools"],
   providers: ["contract", "providers"],
   adapters: ["contract", "constitution", "kernel", "providers", "adapters"],
-  service: ["contract", "kernel", "loops", "constitution", "tools", "providers", "adapters", "service"],
-  cli: ["contract", "kernel", "loops", "constitution", "tools", "providers", "adapters", "service", "cli"],
+  service: ["contract", "kernel", "organizations", "constitution", "tools", "providers", "adapters", "service"],
+  cli: ["contract", "kernel", "organizations", "constitution", "tools", "providers", "adapters", "service", "cli"],
 };
 
 /** 迁移前的旧层名，不允许重新长出来；要加层请改上面的表并说明职责。 */
-const retired = ["shared", "world", "run", "domain", "runtime"];
+const retired = ["shared", "world", "run", "domain", "runtime", "loops"];
 
 const sourceFiles = (directory: string): string[] =>
   readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {

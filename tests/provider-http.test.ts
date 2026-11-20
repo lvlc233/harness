@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { test } from "node:test";
-import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "../src/loops/conversation/protocols/targets";
-import { createConversationOrganization } from "../src/loops/conversation/loop";
+import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "../src/organizations/conversation/protocols/targets";
+import { createConversationOrganization } from "../src/organizations/conversation/loop";
 import { tool } from "../src/tools/tool";
 
 const signal = new AbortController().signal;

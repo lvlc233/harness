@@ -29,9 +29,9 @@ export const RUN_TRANSITIONS: Record<RunStatus, readonly RunStatus[]> = {
   failed: [],
 };
 
-/** 一次状态变化的完整快照。parent 是发起这次运行的运行。 */
+/** 一次状态变化的完整快照。parent 是发起这次运行的运行，organization 是组织方式的名字。 */
 export type RunSnapshot<Input, Output, Request> = Readonly<
-  { id: string; input: Input; sequence: number; parent?: string } & RunState<Output, Request>
+  { id: string; input: Input; sequence: number; parent?: string; organization?: string } & RunState<Output, Request>
 >;
 
 /**

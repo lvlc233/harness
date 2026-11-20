@@ -5,7 +5,7 @@
  * 续跑时已有产物的 stage 直接复用、不调模型；剩下的接着跑。
  */
 import type { TextModel } from "../../contract/model";
-import type { Organization } from "../../contract/organization";
+import type { Organization } from "../../constitution/organization";
 import { withTextActivity } from "../activity";
 
 export type PipelineMaterial = Readonly<{ stage: string; text: string }>;

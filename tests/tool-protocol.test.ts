@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ToolBinding } from "../src/contract/tool";
-import type { ConversationCodec } from "../src/loops/conversation/codec";
-import { createConversationOrganization } from "../src/loops/conversation/loop";
-import { anthropicMessagesCodec } from "../src/loops/conversation/protocols/anthropic-messages";
-import { createOpenAIResponsesCodec, openAIResponsesCodec } from "../src/loops/conversation/protocols/openai-responses";
-import { openAIChatCompletionsCodec } from "../src/loops/conversation/protocols/openai-chat-completions";
+import type { ConversationCodec } from "../src/organizations/conversation/codec";
+import { createConversationOrganization } from "../src/organizations/conversation/loop";
+import { anthropicMessagesCodec } from "../src/organizations/conversation/protocols/anthropic-messages";
+import { createOpenAIResponsesCodec, openAIResponsesCodec } from "../src/organizations/conversation/protocols/openai-responses";
+import { openAIChatCompletionsCodec } from "../src/organizations/conversation/protocols/openai-chat-completions";
 import { PartialModelError } from "../src/providers/model-usage";
 
 const schema = { type: "object", properties: { value: { type: "number" } }, required: ["value"] };

@@ -9,11 +9,11 @@ import { createJsonlActivities } from "../adapters/activity-jsonl";
 import { createJsonlMemory } from "../adapters/memory-jsonl";
 import { createJsonlRunJournal } from "../adapters/run-jsonl";
 import type { ToolCall } from "../contract/tool";
-import { auditConversation } from "../loops/conversation/audit";
-import { createConversationOrganization } from "../loops/conversation/loop";
-import type { ConversationMaterial } from "../loops/conversation/material";
-import type { ConversationModel } from "../loops/conversation/projection";
-import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "../loops/conversation/protocols/targets";
+import { auditConversation } from "../organizations/conversation/audit";
+import { createConversationOrganization } from "../organizations/conversation/loop";
+import type { ConversationMaterial } from "../organizations/conversation/material";
+import type { ConversationModel } from "../organizations/conversation/projection";
+import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "../organizations/conversation/protocols/targets";
 import { createHarness } from "../service/harness";
 import { createReadOnlyHarness } from "../service/readonly";
 import { createFileTools } from "../tools/files";
@@ -58,8 +58,12 @@ function storage(directory: string) {
   };
 }
 
-function describe(summary: { id: string; status: string; input?: string }): string {
-  return `${summary.id}  ${summary.status}${summary.input ? `  ${summary.input}` : ""}`;
+/** CLI 只装一种组织方式；这个名字会写进每条运行记录。 */
+const CONVERSATION = "conversation";
+
+function describe(summary: { id: string; status: string; input?: string; organization?: string }): string {
+  const organization = summary.organization ? `  [${summary.organization}]` : "";
+  return `${summary.id}  ${summary.status}${organization}${summary.input ? `  ${summary.input}` : ""}`;
 }
 
 export async function harnessCli(argv: readonly string[]): Promise<number> {
@@ -92,6 +96,7 @@ export async function harnessCli(argv: readonly string[]): Promise<number> {
       for (const item of organization.unavailable) console.error(`tool unavailable: ${item.tool.name}: ${item.reason}`);
       const harness = createHarness<Material, string, string>({
         ...storage(directory),
+        organization: CONVERSATION,
         organize: organization,
       });
 
@@ -126,6 +131,13 @@ export async function harnessCli(argv: readonly string[]): Promise<number> {
       if (!runId) throw new Error("audit needs a run id");
       const states = await harness.show(runId);
       if (!states.length) throw new Error(`Unknown run: ${runId}`);
+      const organized = states[0]?.organization;
+      // 语义审计只认对话材料；别的组织方式的运行宁可拒绝，也不硬套。
+      if (organized !== CONVERSATION) {
+        throw new Error(
+          `Run ${runId} was organized by "${organized ?? "unknown"}"; this audit only reads conversation material`,
+        );
+      }
       const integrity = await ports.journal.verify(runId);
       const conversation = auditConversation((await harness.records(runId)).map(record => record.material));
       const activities = await harness.activities(runId);

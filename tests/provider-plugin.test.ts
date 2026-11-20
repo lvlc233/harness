@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { test } from "node:test";
-import { connectConversation } from "../src/loops/conversation/protocols/connect";
-import { chatCompletionsProtocol } from "../src/loops/conversation/protocols/protocols";
-import { createConversationOrganization } from "../src/loops/conversation/loop";
+import { connectConversation } from "../src/organizations/conversation/protocols/connect";
+import { chatCompletionsProtocol } from "../src/organizations/conversation/protocols/protocols";
+import { createConversationOrganization } from "../src/organizations/conversation/loop";
 import { createModelProviders } from "../src/service/model-providers";
 import { tool } from "../src/tools/tool";
 

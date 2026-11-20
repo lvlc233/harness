@@ -6,7 +6,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { Activity } from "../contract/activity";
-import type { Organization } from "../contract/organization";
+import type { Organization } from "../constitution/organization";
 import type { MemoryRecord } from "../contract/record";
 import type { RunSnapshot, RunStatus } from "../contract/run";
 import type { ActivityJournal } from "../constitution/activity";
@@ -19,6 +19,8 @@ export type HarnessOptions<Material, Input, Output, Request, Response> = Readonl
   store: Memory<Material>;
   journal: RunJournalPort<Input | undefined, Output, Request>;
   organize: Organization<Material, Input, Output, Request, Response>;
+  /** 组织方式的名字：写进每条记录，恢复时用来判断材料是不是它写的。 */
+  organization: string;
   /** 活动记录端；不传就不记。它不认识材料。 */
   activities?: ActivityJournal;
 }>;
@@ -40,13 +42,14 @@ export type HarnessRun<Output> = Readonly<{
 
 export type HarnessState<Input, Output, Request> = RunSnapshot<Input | undefined, Output, Request>;
 
-export type HarnessRunSummary<Input> = Readonly<{ id: string; status: RunStatus; input?: Input }>;
+export type HarnessRunSummary<Input> = Readonly<{ id: string; status: RunStatus; input?: Input; organization?: string }>;
 
 export type HarnessScopeSummary = Readonly<{ id: string; records: number; runs: number }>;
 
 export function createHarness<Material, Input, Output, Request = null, Response = never>({
-  store, journal, organize, activities: activityJournal,
+  store, journal, organize, organization, activities: activityJournal,
 }: HarnessOptions<Material, Input, Output, Request, Response>) {
+  if (!organization.trim()) throw new Error("A harness needs the name of its organization");
   type Snapshot = HarnessState<Input, Output, Request>;
   type Live = Run<Input | undefined, Output, Request, Response>;
   /** 本进程里还在跑的运行。跨进程要另做接口。 */
@@ -85,6 +88,7 @@ export function createHarness<Material, Input, Output, Request = null, Response 
       journal: journalFor,
       execute: organize(material, { append, runId, ...(activity ? { activity } : {}) }),
       ...(parent === undefined ? {} : { parent }),
+      organization,
     });
     live.set(runId, run);
     return run;
@@ -116,7 +120,12 @@ export function createHarness<Material, Input, Output, Request = null, Response 
       const states = await journal.read(id);
       const last = states[states.length - 1];
       if (!last) continue;
-      summaries.push({ id, status: last.status, ...(last.input !== undefined ? { input: last.input } : {}) });
+      summaries.push({
+        id,
+        status: last.status,
+        ...(last.input !== undefined ? { input: last.input } : {}),
+        ...(last.organization !== undefined ? { organization: last.organization } : {}),
+      });
     }
     return summaries.sort((left, right) => left.id.localeCompare(right.id));
   };
@@ -155,6 +164,12 @@ export function createHarness<Material, Input, Output, Request = null, Response 
       // 完成和取消都不该再续；失败与中断可以。
       if (last.status === "completed" || last.status === "cancelled") {
         throw new Error(`Run ${runId} already ended: ${last.status}`);
+      }
+      // 材料是组织方式私有的：换了实现就不该拿旧材料接着跑。
+      if (last.organization !== undefined && last.organization !== organization) {
+        throw new Error(
+          `Run ${runId} was organized by "${last.organization}", but this harness uses "${organization}"`,
+        );
       }
       for (const scopeId of await store.list("session")) {
         const records = await store.read("session", scopeId);

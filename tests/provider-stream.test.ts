@@ -3,8 +3,8 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { PartialModelError, type ModelUsage } from "../src/providers/model-usage";
-import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel, type ModelGeneration } from "../src/loops/conversation/protocols/targets";
-import { createConversationOrganization } from "../src/loops/conversation/loop";
+import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel, type ModelGeneration } from "../src/organizations/conversation/protocols/targets";
+import { createConversationOrganization } from "../src/organizations/conversation/loop";
 import { tool } from "../src/tools/tool";
 
 const responsesCall = { type: "function_call", call_id: "call_r", name: "double", arguments: '{"value":3}' };

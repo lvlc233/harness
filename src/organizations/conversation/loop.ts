@@ -5,7 +5,7 @@
  * harness 只拿到一个 Organization，不认识上面的任何一样。
  */
 import type { ContextSelection } from "../../contract/context";
-import type { Organization } from "../../contract/organization";
+import type { Organization } from "../../constitution/organization";
 import type { RunExecution } from "../../contract/run";
 import type { ToolBinding, ToolCall, ToolDefinition } from "../../contract/tool";
 import { createToolDispatcher } from "../../tools/dispatch";

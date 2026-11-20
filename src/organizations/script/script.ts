@@ -4,7 +4,7 @@
  * 材料只记每步开始与完成。恢复时跳过已完成的步骤，绝不再跑
  * "开始过但没有完成"的步骤——那一步的副作用是未知的。
  */
-import type { Organization } from "../../contract/organization";
+import type { Organization } from "../../constitution/organization";
 
 export type ScriptMaterial = Readonly<{
   step: string;

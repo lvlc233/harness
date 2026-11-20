@@ -6,7 +6,7 @@
  * 只是可能多付一次钱。
  */
 import type { TextModel } from "../../contract/model";
-import type { Organization } from "../../contract/organization";
+import type { Organization } from "../../constitution/organization";
 import { withTextActivity } from "../activity";
 
 export type PlanMaterial =

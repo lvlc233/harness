@@ -1,10 +1,11 @@
 /**
- * 组织方式的协议：给定已发生的材料，产出一次运行的执行函数。
+ * 组织方式的形状：给定已发生的材料，产出一次运行的执行函数。
  *
- * 材料是什么、怎么用，只有组织方式自己知道；这一层只约定它的接口。
+ * 它是构成而不是实现：只描述"怎么组织一次运行"这件事，不规定任何具体形态。
+ * 材料是什么、怎么用，只有实现方自己知道。
  */
-import type { ActivityRecorder } from "./activity";
-import type { RunExecution } from "./run";
+import type { ActivityRecorder } from "../contract/activity";
+import type { RunExecution } from "../contract/run";
 
 /** 组织方式拿到的写入口。runId 是这次运行自己的身份，用来给子运行记谱系。 */
 export type OrganizationPorts<Material> = Readonly<{

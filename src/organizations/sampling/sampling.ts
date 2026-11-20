@@ -5,7 +5,7 @@
  * 出过结果的采样不必重跑。
  */
 import type { TextModel } from "../../contract/model";
-import type { Organization } from "../../contract/organization";
+import type { Organization } from "../../constitution/organization";
 import { withTextActivity } from "../activity";
 
 export type SamplingMaterial =

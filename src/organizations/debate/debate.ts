@@ -5,7 +5,7 @@
  * 已经说过的话不再让角色重说。
  */
 import type { TextModel } from "../../contract/model";
-import type { Organization } from "../../contract/organization";
+import type { Organization } from "../../constitution/organization";
 import { withTextActivity } from "../activity";
 
 export type DebateMaterial =
