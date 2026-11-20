@@ -14,7 +14,9 @@ export type SessionRecord =
   | Readonly<{ kind: "turn" }>
   | Readonly<{ kind: "item"; item: ModelItem }>
   | Readonly<{ kind: "usage"; usage: ModelUsage }>
-  | Readonly<{ kind: "error"; message: string }>;
+  | Readonly<{ kind: "error"; message: string }>
+  /** 折叠：seq 不超过 through 的条目，折成这一段。 */
+  | Readonly<{ kind: "fold"; through: number; summary: string }>;
 
 type Stamp = Readonly<{
   /** 写入顺序，从 0 开始。 */
@@ -28,7 +30,8 @@ export type SessionEvent =
   | (Stamp & Readonly<{ kind: "turn" }>)
   | (Stamp & Readonly<{ kind: "item"; item: ModelItem }>)
   | (Stamp & Readonly<{ kind: "usage"; usage: ModelUsage }>)
-  | (Stamp & Readonly<{ kind: "error"; message: string }>);
+  | (Stamp & Readonly<{ kind: "error"; message: string }>)
+  | (Stamp & Readonly<{ kind: "fold"; through: number; summary: string }>);
 
 /** 只有条目是给模型看的那条线；别的记录不参与请求。 */
 export function itemsOf(events: readonly SessionEvent[]): ModelItem[] {

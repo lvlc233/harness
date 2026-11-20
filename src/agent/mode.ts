@@ -9,9 +9,10 @@ import type { Plugin } from "../harness/assembly";
 import type { Model, ModelItem } from "../providers/contract";
 import type { Models } from "../providers/plugin";
 import type { SkillRegistry } from "../skills/skill";
-import { itemsOf, type Session } from "../storage/session";
+import type { Session } from "../storage/session";
 import type { Storage } from "../storage/plugin";
 import type { ToolRegistry } from "../tools/registry";
+import { contextOf, foldIfNeeded } from "./context";
 
 export type TurnResult =
   | Readonly<{ type: "final"; text: string }>
@@ -30,6 +31,10 @@ export type AgentModeOptions = Readonly<{
   instructions?: string;
   /** 一次运行里最多问几次模型。 */
   maxSteps?: number;
+  /** 发给模型的条目超过这么多字符就先折一次。 */
+  foldAfter?: number;
+  /** 折叠时最近这么多条条目不动。 */
+  keepRecent?: number;
 }>;
 
 function checkOptions(options: AgentModeOptions): AgentModeOptions {
@@ -38,14 +43,19 @@ function checkOptions(options: AgentModeOptions): AgentModeOptions {
   if (!options.model.trim()) throw new TypeError("模式需要模型名");
   const maxSteps = options.maxSteps ?? 8;
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) throw new RangeError("maxSteps 必须是正整数");
-  return { ...options, maxSteps };
+  const foldAfter = options.foldAfter ?? 20000;
+  if (!Number.isSafeInteger(foldAfter) || foldAfter < 1) throw new RangeError("foldAfter 必须是正整数");
+  const keepRecent = options.keepRecent ?? 8;
+  if (!Number.isSafeInteger(keepRecent) || keepRecent < 1) throw new RangeError("keepRecent 必须是正整数");
+  return { ...options, maxSteps, foldAfter, keepRecent };
 }
 
-/** 指令位：模式自己的话 + 当前有哪些 skill。 */
-function instructionsFor(skills: SkillRegistry, base?: string): string | undefined {
+/** 指令位：模式自己的话 + 折叠摘要 + 当前有哪些 skill。 */
+function instructionsFor(skills: SkillRegistry, base?: string, summary?: string): string | undefined {
   const list = skills.list();
   const parts = [
     base,
+    summary === undefined ? undefined : `之前做过的事（摘要）：\n${summary}`,
     list.length > 0
       ? `可用的 skill：\n${list.map(skill => `- ${skill.name}：${skill.description}`).join("\n")}\n要用哪一份，调 read_skill 取正文。`
       : undefined,
@@ -82,17 +92,22 @@ export function agentMode(options: AgentModeOptions): Plugin {
           };
 
           await session.append({ kind: "turn" }, name);
-
-          // 历史是日志里的条目；这一轮从它接着走。
-          const wire = itemsOf(await session.events());
           const said: ModelItem = { kind: "text", from: "outside", text: input };
           await session.append({ kind: "item", item: said }, name);
-          wire.push(said);
 
           try {
+            // 够长就先折一次；折叠只改发给模型的，日志一条不删。
+            const folded = await foldIfNeeded(session, model, {
+              foldAfter: settings.foldAfter!,
+              keepRecent: settings.keepRecent!,
+              mode: name,
+            }, signal);
+            const context = folded ?? contextOf(await session.events());
+            const wire = [...context.items];
+
             for (let step = 0; step < maxSteps; step++) {
               signal.throwIfAborted();
-              const instructions = instructionsFor(skills, settings.instructions);
+              const instructions = instructionsFor(skills, settings.instructions, context.summary);
               const reply = await model.ask({
                 ...(instructions === undefined ? {} : { instructions }),
                 items: wire,
