@@ -87,7 +87,8 @@ test("同一个会话，换一个模式接着说，历史照样在", async () =>
 
     // 日志里两条记录的写法不同，但都在一条线上。
     const events = await reopened.events();
-    assert.deepEqual(events.map(event => event.mode), ["读一读", "读一读", "读一读", "读一读", "答话", "答话"]);
+    assert.deepEqual(events.map(event => event.mode), [...Array(5).fill("读一读"), ...Array(3).fill("答话")]);
+    assert.deepEqual(events.filter(event => event.kind === "turn").map(event => event.mode), ["读一读", "答话"]);
 
     await assembly.dispose();
   } finally {

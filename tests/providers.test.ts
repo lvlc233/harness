@@ -180,7 +180,11 @@ test("接通一个端点：请求体、回复、用量都走到", async () => {
 
     const reply = await model.ask(request([{ kind: "text", from: "outside", text: "你好" }]), new AbortController().signal);
 
-    assert.deepEqual(reply, { kind: "final", text: "好了" });
+    assert.deepEqual(reply, {
+      kind: "final",
+      text: "好了",
+      usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 },
+    });
     assert.deepEqual(usage, [5]);
     assert.equal(seen[0].url, "http://127.0.0.1:9/v1/chat/completions");
     assert.equal(seen[0].auth, "Bearer k");

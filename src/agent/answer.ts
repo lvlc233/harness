@@ -5,10 +5,11 @@
  * 存在的意义是证明"模式"不是一个模式的别名——同一段历史，换一种做法接上去。
  */
 import type { Plugin } from "../harness/assembly";
-import type { Model, ModelItem } from "../providers/contract";
+import type { Model } from "../providers/contract";
 import type { Models } from "../providers/plugin";
+import { itemsOf } from "../storage/session";
 import type { Storage } from "../storage/plugin";
-import type { Agent } from "./mode";
+import type { Agent, TurnResult } from "./mode";
 
 export type AnswerModeOptions = Readonly<{
   /** 这个模式的名字，写进每一条日志。 */
@@ -37,17 +38,29 @@ export function answerMode(options: AnswerModeOptions): Plugin {
         async turn(session, input, signal) {
           if (!input.trim()) return { type: "error", message: "输入是空的" };
 
-          await session.append({ kind: "text", from: "outside", text: input }, options.name);
-          const items: ModelItem[] = (await session.events()).map(event => event.item);
+          const fail = async (message: string): Promise<TurnResult> => {
+            await session.append({ kind: "error", message }, options.name);
+            return { type: "error", message };
+          };
 
-          const reply = await model.ask({
-            ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
-            items,
-          }, signal);
+          await session.append({ kind: "turn" }, options.name);
+          await session.append({ kind: "item", item: { kind: "text", from: "outside", text: input } }, options.name);
+          const items = itemsOf(await session.events());
 
-          if (reply.kind !== "final") return { type: "error", message: "这个模式不调工具" };
+          let reply;
+          try {
+            reply = await model.ask({
+              ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
+              items,
+            }, signal);
+          } catch (error) {
+            return await fail(error instanceof Error ? error.message : String(error));
+          }
 
-          await session.append({ kind: "text", from: "agent", text: reply.text }, options.name);
+          if (reply.usage) await session.append({ kind: "usage", usage: reply.usage }, options.name);
+          if (reply.kind !== "final") return await fail("这个模式不调工具");
+
+          await session.append({ kind: "item", item: { kind: "text", from: "agent", text: reply.text } }, options.name);
           return { type: "final", text: reply.text };
         },
       };

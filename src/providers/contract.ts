@@ -27,12 +27,13 @@ export type ModelRequest = Readonly<{
 }>;
 
 export type ModelReply =
-  | Readonly<{ kind: "final"; text: string }>
+  | Readonly<{ kind: "final"; text: string; usage?: ModelUsage }>
   | Readonly<{
       kind: "tool-calls";
       calls: readonly ToolCall[];
       /** 下一轮要原样带回去的片段。 */
       continuation: readonly ModelItem[];
+      usage?: ModelUsage;
     }>;
 
 /** 一种线路协议：编报文、解回复、读流、读用量。 */

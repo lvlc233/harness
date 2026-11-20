@@ -6,41 +6,51 @@ import test from "node:test";
 import { createAssembly } from "../src/harness/assembly.ts";
 import { createFileBackend } from "../src/storage/file-backend.ts";
 import { storageCapability, type Storage } from "../src/storage/plugin.ts";
-import { createMemoryBackend, createStorage, type StorageBackend } from "../src/storage/session.ts";
+import { createMemoryBackend, createStorage, itemsOf, type StorageBackend } from "../src/storage/session.ts";
 
 const said = (text: string) => ({ kind: "text" as const, from: "outside" as const, text });
 const answered = (text: string) => ({ kind: "text" as const, from: "agent" as const, text });
+const item = (value: ReturnType<typeof said> | ReturnType<typeof answered>) =>
+  ({ kind: "item" as const, item: value });
 
-async function behaves(backend: StorageBackend) {
+async function behaves(backend: StorageBackend): Promise<void> {
   const storage = createStorage(backend);
   const session = await storage.create("w1");
   assert.equal(session.workspace, "w1");
 
-  const first = await session.append(said("你好"), "chat");
-  const second = await session.append(answered("在"), "plan");
+  const first = await session.append(item(said("你好")), "chat");
+  const second = await session.append({ kind: "turn" }, "plan");
   assert.deepEqual([first.seq, second.seq], [0, 1]);
   assert.equal(second.mode, "plan");
-  assert.deepEqual((await session.events()).map(event => event.item), [said("你好"), answered("在")]);
+  assert.deepEqual(itemsOf(await session.events()), [said("你好")]);
+
+  // 四种记录都存得住，读回来种类不变。
+  await session.append({ kind: "usage", usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 } }, "chat");
+  await session.append({ kind: "error", message: "坏了" }, "chat");
+  assert.deepEqual((await session.events()).map(event => event.kind), ["item", "turn", "usage", "error"]);
 
   // 同一会话并发追加，序号也不撞。
-  const many = await Promise.all(Array.from({ length: 8 }, (_, index) => session.append(said(`n${index}`), "chat")));
-  assert.deepEqual(many.map(event => event.seq).sort((left, right) => left - right), [2, 3, 4, 5, 6, 7, 8, 9]);
+  const many = await Promise.all(
+    Array.from({ length: 8 }, (_, index) => session.append(item(said(`n${index}`)), "chat")),
+  );
+  assert.deepEqual(many.map(event => event.seq).sort((left, right) => left - right), [4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(itemsOf(await session.events()).at(-1), said("n7"));
 
   // 分区：另一个工作区不会混进来。
   const other = await storage.create("w2");
-  await other.append(said("那边"), "chat");
+  await other.append(item(said("那边")), "chat");
 
   const w1 = await storage.list("w1");
   assert.equal(w1.length, 1);
-  assert.equal(w1[0].events, 10);
+  assert.equal(w1[0].events, 12);
   assert.equal((await storage.list()).length, 2);
 
   const reopened = await storage.open(session.id);
   assert.equal(reopened?.workspace, "w1");
-  assert.equal((await reopened!.events()).length, 10);
+  assert.equal((await reopened!.events()).length, 12);
 }
 
-test("内存介质：会话、顺序、分区", async () => {
+test("内存介质：会话、顺序、分区、四种记录", async () => {
   await behaves(createMemoryBackend());
 });
 
@@ -75,7 +85,7 @@ test("存储能力：别的插件按名字取到它", async () => {
           const storage = host.get<Storage>("storage");
           assert.ok(storage);
           const session = await storage.create("w");
-          await session.append(said("hi"), "chat");
+          await session.append(item(said("hi")), "chat");
           seen.push((await session.events()).length);
         },
       },

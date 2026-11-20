@@ -9,7 +9,7 @@ import type { Plugin } from "../harness/assembly";
 import type { Model, ModelItem } from "../providers/contract";
 import type { Models } from "../providers/plugin";
 import type { SkillRegistry } from "../skills/skill";
-import type { Session } from "../storage/session";
+import { itemsOf, type Session } from "../storage/session";
 import type { Storage } from "../storage/plugin";
 import type { ToolRegistry } from "../tools/registry";
 
@@ -69,50 +69,64 @@ export function agentMode(options: AgentModeOptions): Plugin {
       if (!skills) throw new Error("skill 能力还没有挂上");
 
       const model: Model = models.open(settings.provider, settings.model);
+      const name = settings.name;
+      const maxSteps = settings.maxSteps!;
 
       const agent: Agent = {
         async turn(session, input, signal) {
           if (!input.trim()) return { type: "error", message: "输入是空的" };
 
+          const fail = async (message: string): Promise<TurnResult> => {
+            await session.append({ kind: "error", message }, name);
+            return { type: "error", message };
+          };
+
+          await session.append({ kind: "turn" }, name);
+
           // 历史是日志里的条目；这一轮从它接着走。
-          const wire: ModelItem[] = (await session.events()).map(event => event.item);
+          const wire = itemsOf(await session.events());
           const said: ModelItem = { kind: "text", from: "outside", text: input };
-          await session.append(said, settings.name);
+          await session.append({ kind: "item", item: said }, name);
           wire.push(said);
 
-          for (let step = 0; step < settings.maxSteps!; step++) {
-            signal.throwIfAborted();
-            const instructions = instructionsFor(skills, settings.instructions);
-            const reply = await model.ask({
-              ...(instructions === undefined ? {} : { instructions }),
-              items: wire,
-              tools: tools.declare(),
-            }, signal);
+          try {
+            for (let step = 0; step < maxSteps; step++) {
+              signal.throwIfAborted();
+              const instructions = instructionsFor(skills, settings.instructions);
+              const reply = await model.ask({
+                ...(instructions === undefined ? {} : { instructions }),
+                items: wire,
+                tools: tools.declare(),
+              }, signal);
 
-            if (reply.kind === "final") {
-              const answered: ModelItem = { kind: "text", from: "agent", text: reply.text };
-              await session.append(answered, settings.name);
-              return { type: "final", text: reply.text };
+              if (reply.usage) await session.append({ kind: "usage", usage: reply.usage }, name);
+
+              if (reply.kind === "final") {
+                const answered: ModelItem = { kind: "text", from: "agent", text: reply.text };
+                await session.append({ kind: "item", item: answered }, name);
+                return { type: "final", text: reply.text };
+              }
+
+              // 续接片段只有当前协议懂，留在这一轮里；日志里存中性的条目。
+              if (reply.continuation.length > 0) wire.push(...reply.continuation);
+              else wire.push(...reply.calls.map(call => ({ kind: "tool-call" as const, call })));
+
+              for (const call of reply.calls) {
+                const outcome = await tools.call(call, signal);
+                await session.append({ kind: "item", item: { kind: "tool-call", call } }, name);
+                const result: ModelItem = {
+                  kind: "tool-result",
+                  call,
+                  value: outcome.type === "ok" ? outcome.value : outcome.message,
+                };
+                await session.append({ kind: "item", item: result }, name);
+                wire.push(result);
+              }
             }
-
-            // 续接片段只有当前协议懂，留在这一轮里；日志里存中性的条目。
-            if (reply.continuation.length > 0) wire.push(...reply.continuation);
-            else wire.push(...reply.calls.map(call => ({ kind: "tool-call" as const, call })));
-
-            for (const call of reply.calls) {
-              const outcome = await tools.call(call, signal);
-              await session.append({ kind: "tool-call", call }, settings.name);
-              const result: ModelItem = {
-                kind: "tool-result",
-                call,
-                value: outcome.type === "ok" ? outcome.value : outcome.message,
-              };
-              await session.append(result, settings.name);
-              wire.push(result);
-            }
+            return await fail(`这一轮问了 ${maxSteps} 次模型还没有结论`);
+          } catch (error) {
+            return await fail(error instanceof Error ? error.message : String(error));
           }
-
-          return { type: "error", message: `这一轮问了 ${settings.maxSteps} 次模型还没有结论` };
         },
       };
 

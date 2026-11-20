@@ -6,15 +6,34 @@
  */
 import { randomUUID } from "node:crypto";
 import type { ModelItem } from "../providers/contract";
+import type { ModelUsage } from "../providers/model-usage";
 
-export type SessionEvent = Readonly<{
+/** 日志里能放的东西。模型条目只是其中一种。 */
+export type SessionRecord =
+  /** 一轮开始了。往后的条目属于这一轮，直到下一条 turn。 */
+  | Readonly<{ kind: "turn" }>
+  | Readonly<{ kind: "item"; item: ModelItem }>
+  | Readonly<{ kind: "usage"; usage: ModelUsage }>
+  | Readonly<{ kind: "error"; message: string }>;
+
+type Stamp = Readonly<{
   /** 写入顺序，从 0 开始。 */
   seq: number;
   at: number;
   /** 写这一条时跑的是哪个模式。 */
   mode: string;
-  item: ModelItem;
 }>;
+
+export type SessionEvent =
+  | (Stamp & Readonly<{ kind: "turn" }>)
+  | (Stamp & Readonly<{ kind: "item"; item: ModelItem }>)
+  | (Stamp & Readonly<{ kind: "usage"; usage: ModelUsage }>)
+  | (Stamp & Readonly<{ kind: "error"; message: string }>);
+
+/** 只有条目是给模型看的那条线；别的记录不参与请求。 */
+export function itemsOf(events: readonly SessionEvent[]): ModelItem[] {
+  return events.flatMap(event => event.kind === "item" ? [event.item] : []);
+}
 
 export type SessionSummary = Readonly<{
   id: string;
@@ -26,8 +45,8 @@ export type SessionSummary = Readonly<{
 export type Session = Readonly<{
   id: string;
   workspace: string;
-  /** 追加一条；序号由存储分配。 */
-  append(item: ModelItem, mode: string): Promise<SessionEvent>;
+  /** 追加一条记录；序号由存储分配。 */
+  append(record: SessionRecord, mode: string): Promise<SessionEvent>;
   /** 按写入顺序读回全部。 */
   events(): Promise<readonly SessionEvent[]>;
 }>;
@@ -70,9 +89,9 @@ export function createStorage(
     const session: Session = {
       id,
       workspace,
-      append: (item, mode) => serialize(id, async () => {
+      append: (record, mode) => serialize(id, async () => {
         const events = await backend.read(id);
-        const event: SessionEvent = { seq: events.length, at: now(), mode, item };
+        const event = { seq: events.length, at: now(), mode, ...record } as SessionEvent;
         await backend.append(id, event);
         return event;
       }),

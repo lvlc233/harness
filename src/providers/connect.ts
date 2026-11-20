@@ -75,7 +75,8 @@ export function connectModel(protocol: ModelProtocol, options: ModelConnectOptio
         });
       }
 
-      return protocol.decode(payload);
+      const reply = protocol.decode(payload);
+      return usage ? { ...reply, usage } : reply;
     },
   };
 }

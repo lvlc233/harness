@@ -12,7 +12,7 @@ import { skillsCapability } from "../src/skills/plugin.ts";
 import { skillTools } from "../src/skills/tools.ts";
 import type { SkillRegistry } from "../src/skills/skill.ts";
 import { storageCapability, type Storage } from "../src/storage/plugin.ts";
-import { createMemoryBackend } from "../src/storage/session.ts";
+import { createMemoryBackend, itemsOf } from "../src/storage/session.ts";
 import { fileTools } from "../src/tools/files.ts";
 import { toolsCapability } from "../src/tools/registry.ts";
 
@@ -75,7 +75,9 @@ async function mounted(script: readonly ModelReply[], dir: string, options: Moun
 test("一轮里模型直接给结论：日志里留下人和 agent 各一句", async () => {
   const dir = await mkdtemp(join(tmpdir(), "harness-agent-"));
   try {
-    const { assembly, fake, agent } = await mounted([{ kind: "final", text: "好" }], dir, { instructions: "别废话" });
+    const { assembly, fake, agent } = await mounted([
+      { kind: "final", text: "好", usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } },
+    ], dir, { instructions: "别废话" });
     const storage = assembly.get<Storage>("storage")!;
     const session = await storage.create("w");
 
@@ -83,11 +85,13 @@ test("一轮里模型直接给结论：日志里留下人和 agent 各一句", a
     assert.deepEqual(result, { type: "final", text: "好" });
 
     const events = await session.events();
-    assert.deepEqual(events.map(event => event.item), [
+    assert.deepEqual(events.map(event => event.kind), ["turn", "item", "usage", "item"]);
+    assert.deepEqual(itemsOf(events), [
       { kind: "text", from: "outside", text: "在吗" },
       { kind: "text", from: "agent", text: "好" },
     ]);
-    assert.deepEqual(events.map(event => event.mode), ["读一读", "读一读"]);
+    assert.deepEqual(events.map(event => event.mode), ["读一读", "读一读", "读一读", "读一读"]);
+    assert.deepEqual(events[2].kind === "usage" ? events[2].usage.totalTokens : undefined, 5);
 
     assert.equal(fake.requests[0].instructions, "别废话");
     assert.deepEqual(fake.requests[0].tools?.map(tool => tool.name).sort(), ["list_dir", "read_file", "write_file"]);
@@ -115,7 +119,7 @@ test("模型要调工具：真跑一遍，结果写回日志，再问一次", as
     assert.deepEqual(result, { type: "final", text: "读到了" });
 
     const events = await session.events();
-    assert.deepEqual(events.map(event => event.item), [
+    assert.deepEqual(itemsOf(events), [
       { kind: "text", from: "outside", text: "读一下" },
       { kind: "tool-call", call },
       { kind: "tool-result", call, value: "内容" },
@@ -149,8 +153,9 @@ test("问了 maxSteps 次还没结论：给错误，不往日志里编一句话"
     assert.match(result.message, /2 次/);
 
     const events = await session.events();
-    assert.equal(events.filter(event => event.item.kind === "text" && event.item.from === "agent").length, 0);
-    assert.deepEqual(events.map(event => event.mode), ["转圈", "转圈", "转圈", "转圈", "转圈"]);
+    assert.equal(itemsOf(events).filter(item => item.kind === "text" && item.from === "agent").length, 0);
+    assert.ok(events.every(event => event.mode === "转圈"));
+    assert.equal(events.at(-1)?.kind, "error");
 
     await assembly.dispose();
   } finally {
@@ -180,8 +185,8 @@ test("skill 进指令位，正文靠 read_skill 取", async () => {
 
     // 正文要模型自己调工具来取。
     const events = await session.events();
-    const outcome = events.find(event => event.item.kind === "tool-result");
-    assert.ok(outcome && outcome.item.kind === "tool-result");
+    const outcome = events.find(event => event.kind === "item" && event.item.kind === "tool-result");
+    assert.ok(outcome && outcome.kind === "item" && outcome.item.kind === "tool-result");
     assert.equal(outcome.item.value, "先跑检查再发");
 
     await assembly.dispose();
