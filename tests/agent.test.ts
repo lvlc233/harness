@@ -34,7 +34,7 @@ function scripted(script: readonly ModelReply[]): { model: Model; requests: Mode
   };
 }
 
-type MountOptions = Readonly<{ name?: string; maxSteps?: number; instructions?: string; skill?: boolean }>;
+type MountOptions = Readonly<{ name?: string; maxSteps?: number; instructions?: string; skill?: boolean; model?: Model }>;
 
 /** 一条直接登记进去的 skill，不走目录。 */
 function skillFixture(): Plugin {
@@ -57,7 +57,7 @@ async function mounted(script: readonly ModelReply[], dir: string, options: Moun
     { id: "skills", plugin: skillsCapability },
     ...(options.skill ? [{ id: "skill-tools", plugin: skillTools }, { id: "skill-fixture", plugin: skillFixture() }] : []),
     { id: "storage", plugin: storageCapability(createMemoryBackend()) },
-    { id: "models", plugin: modelsCapability([{ id: "fake", open: () => fake.model }]) },
+    { id: "models", plugin: modelsCapability([{ id: "fake", open: () => options.model ?? fake.model }]) },
     {
       id: "mode",
       plugin: agentMode({
@@ -188,6 +188,66 @@ test("skill 进指令位，正文靠 read_skill 取", async () => {
     const outcome = events.find(event => event.kind === "item" && event.item.kind === "tool-result");
     assert.ok(outcome && outcome.kind === "item" && outcome.item.kind === "tool-result");
     assert.equal(outcome.item.value, "先跑检查再发");
+
+    await assembly.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("一轮能把增量报出来，但日志里只落完整的话", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "harness-agent-"));
+  try {
+    const deltas: string[] = [];
+    const streaming: Model = {
+      id: "fake",
+      async ask(_request, _signal, observer) {
+        observer?.onText?.("半");
+        observer?.onText?.("句话");
+        return { kind: "final", text: "半句话" };
+      },
+    };
+
+    const { assembly, agent } = await mounted([], dir, { model: streaming });
+    const session = await (assembly.get<Storage>("storage")!).create("w");
+
+    const result = await agent.turn(session, "说点什么", new AbortController().signal, {
+      onText: delta => deltas.push(delta),
+    });
+
+    assert.deepEqual(result, { type: "final", text: "半句话" });
+    assert.deepEqual(deltas, ["半", "句话"]);
+    assert.deepEqual(itemsOf(await session.events()).at(-1), { kind: "text", from: "agent", text: "半句话" });
+
+    await assembly.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("打断这一轮：结果是 cancelled，日志里记 interrupt，不记成错误", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "harness-agent-"));
+  try {
+    const hanging: Model = {
+      id: "fake",
+      ask(_request, signal) {
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    };
+
+    const { assembly, agent } = await mounted([], dir, { model: hanging });
+    const session = await (assembly.get<Storage>("storage")!).create("w");
+
+    const controller = new AbortController();
+    const running = agent.turn(session, "慢慢想", controller.signal);
+    controller.abort(new Error("收手"));
+
+    assert.deepEqual(await running, { type: "cancelled" });
+    const events = await session.events();
+    assert.equal(events.at(-1)?.kind, "interrupt");
+    assert.equal(events.filter(event => event.kind === "error").length, 0);
 
     await assembly.dispose();
   } finally {

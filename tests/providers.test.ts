@@ -212,3 +212,67 @@ test("供应商能力交出一个按名字开模型的东西", async () => {
 
   await assembly.dispose();
 });
+
+test("流式：边收边报，回复照样是完整的", async () => {
+  const original = globalThis.fetch;
+  const frames = [
+    'data: {"choices":[{"index":0,"delta":{"content":"你"}}]}\n\n',
+    'data: {"choices":[{"index":0,"delta":{"content":"好"},"finish_reason":"stop"}]}\n\n',
+    "data: [DONE]\n\n",
+  ];
+  let body: Record<string, unknown> = {};
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    body = JSON.parse(String(init?.body));
+    return new Response(new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        for (const frame of frames) controller.enqueue(encoder.encode(frame));
+        controller.close();
+      },
+    }), { status: 200, headers: { "content-type": "text/event-stream" } });
+  }) as typeof fetch;
+
+  const deltas: string[] = [];
+  try {
+    const model = connectModel(openAIChatCompletionsProtocol, {
+      endpoint: "http://127.0.0.1:9/v1/chat/completions",
+      model: "test-model",
+      stream: true,
+    });
+    const reply = await model.ask(
+      request([{ kind: "text", from: "outside", text: "你好" }]),
+      new AbortController().signal,
+      { onText: delta => deltas.push(delta) },
+    );
+
+    assert.deepEqual(deltas, ["你", "好"]);
+    assert.deepEqual(reply, { kind: "final", text: "你好" });
+    assert.equal(body.stream, true);
+    assert.deepEqual(body.stream_options, { include_usage: true });
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("没人看的时候不走流式", async () => {
+  const original = globalThis.fetch;
+  let body: Record<string, unknown> = {};
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    body = JSON.parse(String(init?.body));
+    return new Response(JSON.stringify({
+      choices: [{ finish_reason: "stop", message: { role: "assistant", content: "好" } }],
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+
+  try {
+    const model = connectModel(openAIChatCompletionsProtocol, {
+      endpoint: "http://127.0.0.1:9/v1/chat/completions",
+      model: "test-model",
+      stream: true,
+    });
+    await model.ask(request([{ kind: "text", from: "outside", text: "你好" }]), new AbortController().signal);
+    assert.equal(body.stream, false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

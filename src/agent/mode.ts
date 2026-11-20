@@ -8,6 +8,7 @@
 import type { Plugin } from "../harness/assembly";
 import type { Model, ModelItem } from "../providers/contract";
 import type { Models } from "../providers/plugin";
+import type { ModelStreamObserver } from "../providers/model-usage";
 import type { SkillRegistry } from "../skills/skill";
 import type { Session } from "../storage/session";
 import type { Storage } from "../storage/plugin";
@@ -16,11 +17,18 @@ import { contextOf, foldIfNeeded, sizeOf } from "./context";
 
 export type TurnResult =
   | Readonly<{ type: "final"; text: string }>
+  /** 被打断：不是失败，是有人让它停下。 */
+  | Readonly<{ type: "cancelled" }>
   | Readonly<{ type: "error"; message: string }>;
 
 export type Agent = Readonly<{
-  /** 在这个会话里走一轮。 */
-  turn(session: Session, input: string, signal: AbortSignal): Promise<TurnResult>;
+  /** 在这个会话里走一轮。给了 observer 就边跑边报文字增量。 */
+  turn(
+    session: Session,
+    input: string,
+    signal: AbortSignal,
+    observer?: ModelStreamObserver,
+  ): Promise<TurnResult>;
 }>;
 
 export type AgentModeOptions = Readonly<{
@@ -83,7 +91,7 @@ export function agentMode(options: AgentModeOptions): Plugin {
       const maxSteps = settings.maxSteps!;
 
       const agent: Agent = {
-        async turn(session, input, signal) {
+        async turn(session, input, signal, observer) {
           if (!input.trim()) return { type: "error", message: "输入是空的" };
 
           const fail = async (message: string): Promise<TurnResult> => {
@@ -119,7 +127,7 @@ export function agentMode(options: AgentModeOptions): Plugin {
                 ...(instructions === undefined ? {} : { instructions }),
                 items: wire,
                 tools: tools.declare(),
-              }, signal);
+              }, signal, observer);
 
               if (reply.usage) await session.append({ kind: "usage", usage: reply.usage }, name);
 
@@ -147,6 +155,10 @@ export function agentMode(options: AgentModeOptions): Plugin {
             }
             return await fail(`这一轮问了 ${maxSteps} 次模型还没有结论`);
           } catch (error) {
+            if (signal.aborted) {
+              await session.append({ kind: "interrupt" }, name);
+              return { type: "cancelled" };
+            }
             return await fail(error instanceof Error ? error.message : String(error));
           }
         },

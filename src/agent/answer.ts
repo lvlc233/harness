@@ -35,7 +35,7 @@ export function answerMode(options: AnswerModeOptions): Plugin {
       const model: Model = models.open(options.provider, options.model);
 
       const agent: Agent = {
-        async turn(session, input, signal) {
+        async turn(session, input, signal, observer) {
           if (!input.trim()) return { type: "error", message: "输入是空的" };
 
           const fail = async (message: string): Promise<TurnResult> => {
@@ -52,8 +52,12 @@ export function answerMode(options: AnswerModeOptions): Plugin {
             reply = await model.ask({
               ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
               items,
-            }, signal);
+            }, signal, observer);
           } catch (error) {
+            if (signal.aborted) {
+              await session.append({ kind: "interrupt" }, options.name);
+              return { type: "cancelled" };
+            }
             return await fail(error instanceof Error ? error.message : String(error));
           }
 

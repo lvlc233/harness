@@ -19,7 +19,8 @@ export type ModelConnectOptions = Omit<TransportOptions, "endpoint" | "headers">
     endpoint: string;
     model: string;
     headers?: Record<string, string>;
-    stream?: boolean | ModelStreamObserver;
+    /** 这个目标要不要用流式；真正流不流还看这一次有没有人要看。 */
+    stream?: boolean;
     observeUsage?: (usage: ModelUsage) => void;
     observeGeneration?: (source: ModelGeneration) => void;
   }>;
@@ -36,16 +37,22 @@ export function connectModel(protocol: ModelProtocol, options: ModelConnectOptio
   return {
     id: protocol.id,
 
-    async ask(request: ModelRequest, signal: AbortSignal): Promise<ModelReply> {
+    async ask(
+      request: ModelRequest,
+      signal: AbortSignal,
+      observer?: ModelStreamObserver,
+    ): Promise<ModelReply> {
+      const streaming = Boolean(stream && observer && protocol.readStream);
       let payload: unknown;
       try {
         payload = await transport(
-          { ...protocol.encode(request, Boolean(stream)), model, stream: Boolean(stream) },
+          { ...protocol.encode(request, streaming), model, stream: streaming },
           signal,
           async response => {
             if (response.headers.get("content-type")?.includes("text/event-stream")) {
-              if (!stream || !response.body || !protocol.readStream) throw new Error("Unexpected model event stream");
-              return protocol.readStream(response.body, stream === true ? {} : stream);
+              if (!streaming || !response.body || !protocol.readStream)
+                throw new Error("Unexpected model event stream");
+              return protocol.readStream(response.body, observer!);
             }
             try {
               return await response.json();

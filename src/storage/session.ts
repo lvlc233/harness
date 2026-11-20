@@ -15,6 +15,8 @@ export type SessionRecord =
   | Readonly<{ kind: "item"; item: ModelItem }>
   | Readonly<{ kind: "usage"; usage: ModelUsage }>
   | Readonly<{ kind: "error"; message: string }>
+  /** 这一轮被打断了：不是失败，是有人让它停下。 */
+  | Readonly<{ kind: "interrupt" }>
   /** 折叠：seq 不超过 through 的条目，折成这一段。 */
   | Readonly<{ kind: "fold"; through: number; summary: string }>;
 
@@ -31,6 +33,7 @@ export type SessionEvent =
   | (Stamp & Readonly<{ kind: "item"; item: ModelItem }>)
   | (Stamp & Readonly<{ kind: "usage"; usage: ModelUsage }>)
   | (Stamp & Readonly<{ kind: "error"; message: string }>)
+  | (Stamp & Readonly<{ kind: "interrupt" }>)
   | (Stamp & Readonly<{ kind: "fold"; through: number; summary: string }>);
 
 /** 只有条目是给模型看的那条线；别的记录不参与请求。 */

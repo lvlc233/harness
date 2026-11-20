@@ -48,7 +48,8 @@ export type ModelProtocol = Readonly<{
 /** 一份已接好的模型。 */
 export type Model = Readonly<{
   id: string;
-  ask(request: ModelRequest, signal: AbortSignal): Promise<ModelReply>;
+  /** 问一次。给了 observer 并且这个目标支持流式时，边收边报。 */
+  ask(request: ModelRequest, signal: AbortSignal, observer?: ModelStreamObserver): Promise<ModelReply>;
 }>;
 
 /** 把一次工具结果写成给模型看的文本。 */
