@@ -5,6 +5,9 @@
  */
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import type { Plugin } from "../harness/assembly";
+import type { ToolBinding } from "./contract";
+import type { ToolRegistry } from "./registry";
 import { tool } from "./tool";
 
 export function createFileTools(workspace: string): readonly ToolBinding[] {
@@ -47,4 +50,16 @@ export function createFileTools(workspace: string): readonly ToolBinding[] {
       },
     }),
   ];
+}
+
+/** 文件读写是装进"工具"这项能力的三行，不是能力本身。 */
+export function fileTools(workspace: string): Plugin {
+  return {
+    needs: ["tools"],
+    install(host) {
+      const tools = host.get<ToolRegistry>("tools");
+      if (!tools) throw new Error("工具能力还没有挂上");
+      for (const binding of createFileTools(workspace)) host.effect(tools.add(binding));
+    },
+  };
 }
