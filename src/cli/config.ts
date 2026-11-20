@@ -1,5 +1,5 @@
 /**
- * 入口的配置：全部从环境变量和命令行来，读不明白就直接说清楚缺什么。
+ * 入口和界面共用的连接配置：都从环境变量来，读不明白就直接说清楚缺什么。
  */
 import { join } from "node:path";
 
@@ -8,11 +8,11 @@ export type ProviderName = typeof providers[number];
 export const modes = ["agent", "answer"] as const;
 export type ModeName = typeof modes[number];
 
-export type RunConfig = Readonly<{
+export type Connection = Readonly<{
   provider: ProviderName;
+  /** 没配就是空串；界面靠它判断能不能发。 */
   model: string;
   apiKey: string;
-  input: string;
   workspace: string;
   dataDir: string;
   mode: ModeName;
@@ -20,9 +20,50 @@ export type RunConfig = Readonly<{
   maxOutputTokens?: number;
   instructions?: string;
   skillsDir?: string;
+}>;
+
+export type RunConfig = Connection & Readonly<{
+  input: string;
   session?: string;
   verbose: boolean;
 }>;
+
+export function readConnection(env: NodeJS.ProcessEnv): Connection {
+  const provider = (env.HARNESS_PROVIDER?.trim() || "openai-chat") as ProviderName;
+  if (!providers.includes(provider))
+    throw new TypeError(`不认识的供应商：${provider}（可选 ${providers.join("、")}）`);
+
+  const mode = (env.HARNESS_MODE?.trim() || "agent") as ModeName;
+  if (!modes.includes(mode)) throw new TypeError(`不认识的模式：${mode}（可选 ${modes.join("、")}）`);
+
+  const workspace = env.HARNESS_WORKSPACE?.trim() || process.cwd();
+  const dataDir = env.HARNESS_DIR?.trim() || join(workspace, ".local", "harness");
+
+  const maxOutput = env.HARNESS_MAX_TOKENS?.trim();
+  let maxOutputTokens: number | undefined;
+  if (maxOutput !== undefined && maxOutput !== "") {
+    const value = Number(maxOutput);
+    if (!Number.isSafeInteger(value) || value < 1) throw new RangeError("HARNESS_MAX_TOKENS 必须是正整数");
+    maxOutputTokens = value;
+  }
+
+  const instructions = env.HARNESS_INSTRUCTIONS?.trim();
+  const skillsDir = env.HARNESS_SKILLS?.trim();
+  const endpoint = env.HARNESS_ENDPOINT?.trim();
+
+  return {
+    provider,
+    model: env.HARNESS_MODEL?.trim() ?? "",
+    apiKey: (env.HARNESS_API_KEY ?? env.OPENAI_API_KEY ?? env.ANTHROPIC_API_KEY ?? "").trim(),
+    workspace,
+    dataDir,
+    mode,
+    ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+    ...(instructions ? { instructions } : {}),
+    ...(skillsDir ? { skillsDir } : {}),
+    ...(endpoint ? { endpoint } : {}),
+  };
+}
 
 type Args = Readonly<{
   input: string;
@@ -75,50 +116,19 @@ export function parseArgs(argv: readonly string[]): Args {
 }
 
 export function readConfig(env: NodeJS.ProcessEnv, argv: readonly string[]): RunConfig {
+  const connection = readConnection(env);
   const args = parseArgs(argv);
 
-  const provider = (env.HARNESS_PROVIDER?.trim() || "openai-chat") as ProviderName;
-  if (!providers.includes(provider))
-    throw new TypeError(`不认识的供应商：${provider}（可选 ${providers.join("、")}）`);
-
-  const model = env.HARNESS_MODEL?.trim();
-  if (!model) throw new TypeError("缺 HARNESS_MODEL");
-
-  const apiKey = (env.HARNESS_API_KEY ?? env.OPENAI_API_KEY ?? env.ANTHROPIC_API_KEY ?? "").trim();
-  if (!apiKey) throw new TypeError("缺 HARNESS_API_KEY（或 OPENAI_API_KEY / ANTHROPIC_API_KEY）");
-
-  const workspace = args.workspace ?? env.HARNESS_WORKSPACE?.trim() ?? process.cwd();
-  const dataDir = args.dir ?? env.HARNESS_DIR?.trim() ?? join(workspace, ".local", "harness");
-
-  const mode = args.mode ?? (env.HARNESS_MODE?.trim() as ModeName | undefined) ?? "agent";
-  if (!modes.includes(mode)) throw new TypeError(`不认识的模式：${mode}（可选 ${modes.join("、")}）`);
-
-  const maxOutput = env.HARNESS_MAX_TOKENS?.trim();
-  let maxOutputTokens: number | undefined;
-  if (maxOutput !== undefined && maxOutput !== "") {
-    const value = Number(maxOutput);
-    if (!Number.isSafeInteger(value) || value < 1) throw new RangeError("HARNESS_MAX_TOKENS 必须是正整数");
-    maxOutputTokens = value;
-  }
-
-  const instructions = env.HARNESS_INSTRUCTIONS?.trim();
-  const skillsDir = env.HARNESS_SKILLS?.trim();
-  const endpoint = env.HARNESS_ENDPOINT?.trim();
-  const session = args.session ?? env.HARNESS_SESSION?.trim();
+  if (!connection.model) throw new TypeError("缺 HARNESS_MODEL");
+  if (!connection.apiKey) throw new TypeError("缺 HARNESS_API_KEY（或 OPENAI_API_KEY / ANTHROPIC_API_KEY）");
 
   return {
-    provider,
-    model,
-    apiKey,
+    ...connection,
     input: args.input,
-    workspace,
-    dataDir,
-    mode,
     verbose: args.verbose,
-    ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
-    ...(instructions ? { instructions } : {}),
-    ...(skillsDir ? { skillsDir } : {}),
-    ...(endpoint ? { endpoint } : {}),
-    ...(session ? { session } : {}),
+    mode: args.mode ?? connection.mode,
+    ...(args.dir === undefined ? {} : { dataDir: args.dir }),
+    ...(args.workspace === undefined ? {} : { workspace: args.workspace }),
+    ...(args.session === undefined ? {} : { session: args.session }),
   };
 }

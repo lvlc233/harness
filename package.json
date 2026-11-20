@@ -18,6 +18,7 @@
   ],
   "scripts": {
     "harness": "node bin/harness.mjs",
+    "ui": "node bin/ui.mjs",
     "check": "tsc --noEmit",
     "test": "tsx --test \"tests/**/*.test.ts\""
   },
