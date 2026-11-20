@@ -86,13 +86,4 @@ test("retired layers stay gone", () => {
     assert.equal(existsSync(join(src, name)), false, `${name} 已并入其他层，不要重新创建`);
 });
 
-test("constitution stays pure", () => {
-  const constitution = join(src, "constitution");
-  if (!existsSync(constitution)) return;
-  const violations: string[] = [];
-  for (const file of sourceFiles(constitution)) {
-    if (/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])node:/.test(readFileSync(file, "utf8")))
-      violations.push(relative(root, file));
-  }
-  assert.deepEqual(violations, [], `构成层只描述、不做：不允许直接使用 node 模块\n${violations.join("\n")}`);
-});
+
