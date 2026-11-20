@@ -12,7 +12,7 @@ import type { SkillRegistry } from "../skills/skill";
 import type { Session } from "../storage/session";
 import type { Storage } from "../storage/plugin";
 import type { ToolRegistry } from "../tools/registry";
-import { contextOf, foldIfNeeded } from "./context";
+import { contextOf, foldIfNeeded, sizeOf } from "./context";
 
 export type TurnResult =
   | Readonly<{ type: "final"; text: string }>
@@ -97,16 +97,23 @@ export function agentMode(options: AgentModeOptions): Plugin {
 
           try {
             // 够长就先折一次；折叠只改发给模型的，日志一条不删。
-            const folded = await foldIfNeeded(session, model, {
+            const options = {
               foldAfter: settings.foldAfter!,
               keepRecent: settings.keepRecent!,
               mode: name,
-            }, signal);
-            const context = folded ?? contextOf(await session.events());
-            const wire = [...context.items];
+            };
+            let context = (await foldIfNeeded(session, model, options, signal)) ?? contextOf(await session.events());
+            let wire = [...context.items];
 
             for (let step = 0; step < maxSteps; step++) {
               signal.throwIfAborted();
+
+              // 轮内也会变长：工具结果堆起来就折，并把只在内存里的续接片段丢掉。
+              if (sizeOf({ items: wire }) > settings.foldAfter!) {
+                context = (await foldIfNeeded(session, model, options, signal)) ?? contextOf(await session.events());
+                wire = [...context.items];
+              }
+
               const instructions = instructionsFor(skills, settings.instructions, context.summary);
               const reply = await model.ask({
                 ...(instructions === undefined ? {} : { instructions }),

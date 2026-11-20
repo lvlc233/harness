@@ -79,13 +79,14 @@ test("够长就折一次：日志一条不删，下一次请求只带摘要和�
   const dir = await mkdtemp(join(tmpdir(), "harness-fold-"));
   await writeFile(join(dir, "a.txt"), "甲", "utf8");
   const call = { id: "c1", name: "read_file", input: { path: "a.txt" } };
+  const longAnswer = "读到了" + "x".repeat(200);
   try {
     const { assembly, fake, agent } = await mounted([
       { kind: "tool-calls", calls: [call], continuation: [] },
-      { kind: "final", text: "读到了" },
+      { kind: "final", text: longAnswer },
       { kind: "final", text: "压缩后的要点" },
       { kind: "final", text: "接着说" },
-    ], dir, 40, 2);
+    ], dir, 300, 2);
 
     const session = await (assembly.get<Storage>("storage")!).create("w");
     await agent.turn(session, "读一下", new AbortController().signal);
@@ -112,11 +113,53 @@ test("够长就折一次：日志一条不删，下一次请求只带摘要和�
 
     const real = fake.requests[3];
     assert.deepEqual(real.items, [
-      { kind: "text", from: "agent", text: "读到了" },
+      { kind: "text", from: "agent", text: longAnswer },
       { kind: "text", from: "outside", text: "再说一句" },
     ]);
     assert.equal(contextOf(events).summary, "压缩后的要点");
     assert.match(real.instructions ?? "", /压缩后的要点/);
+
+    await assembly.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("轮内也会折：工具结果堆起来就折，续接片段不再发出去", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "harness-fold-"));
+  await writeFile(join(dir, "big.txt"), "x".repeat(600), "utf8");
+  const call = { id: "c1", name: "read_file", input: { path: "big.txt" } };
+  try {
+    const { assembly, fake, agent } = await mounted([
+      {
+        kind: "tool-calls",
+        calls: [call],
+        continuation: [{ kind: "native", protocol: "fake", value: { blob: "y".repeat(50) } }],
+      },
+      { kind: "final", text: "轮内摘要" },
+      { kind: "final", text: "答" },
+    ], dir, 400, 1);
+
+    const session = await (assembly.get<Storage>("storage")!).create("w");
+    const result = await agent.turn(session, "读大文件", new AbortController().signal);
+    assert.deepEqual(result, { type: "final", text: "答" });
+
+    const events = await session.events();
+    const folds = events.filter(event => event.kind === "fold");
+    assert.equal(folds.length, 1);
+    assert.equal(folds[0].kind === "fold" ? folds[0].summary : undefined, "轮内摘要");
+
+    // 折叠发生在这一轮写完之前。
+    const answered = events.filter(
+      event => event.kind === "item" && event.item.kind === "text" && event.item.from === "agent",
+    ).at(-1);
+    assert.ok(answered !== undefined && folds[0].seq < answered.seq);
+
+    // 折叠之后的请求变短了，而且不再带只在内存里的续接片段。
+    const last = fake.requests[2];
+    assert.ok(last.items.every(item => item.kind !== "native"));
+    assert.ok(last.items.length <= 2);
+    assert.match(last.instructions ?? "", /轮内摘要/);
 
     await assembly.dispose();
   } finally {

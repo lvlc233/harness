@@ -45,9 +45,14 @@ export function contextOf(events: readonly SessionEvent[]): Context {
   return { ...(last === undefined ? {} : { summary: last.summary }), items };
 }
 
-/** 这次请求大概多长（按字符算，不需要分词器）。 */
+/** 这次请求大概多长：要发出去的条目 + 摘要，按字符算，不需要分词器。 */
 export function sizeOf(context: Context): number {
-  return (context.summary?.length ?? 0) + context.items.reduce((total, item) => total + lineOf(item).length, 0);
+  return (context.summary?.length ?? 0) + wireSize(context.items);
+}
+
+/** 这一串要发出去的东西有多大；续接片段也算，里面可能很大。 */
+export function wireSize(items: readonly ModelItem[]): number {
+  return items.reduce((total, item) => total + JSON.stringify(item).length, 0);
 }
 
 /** 把边界之前的东西压成一段；不值得折就返回 undefined。 */
