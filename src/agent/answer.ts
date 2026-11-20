@@ -17,6 +17,8 @@ export type AnswerModeOptions = Readonly<{
   provider: string;
   model: string;
   instructions?: string;
+  /** 每次请求的输出上限；有的协议不给就拒绝请求。 */
+  maxOutputTokens?: number;
 }>;
 
 export function answerMode(options: AnswerModeOptions): Plugin {
@@ -51,6 +53,7 @@ export function answerMode(options: AnswerModeOptions): Plugin {
           try {
             reply = await model.ask({
               ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
+              ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
               items,
             }, signal, observer);
           } catch (error) {

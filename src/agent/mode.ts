@@ -39,6 +39,8 @@ export type AgentModeOptions = Readonly<{
   instructions?: string;
   /** 一次运行里最多问几次模型。 */
   maxSteps?: number;
+  /** 每次请求的输出上限；有的协议不给就拒绝请求。 */
+  maxOutputTokens?: number;
   /** 发给模型的条目超过这么多字符就先折一次。 */
   foldAfter?: number;
   /** 折叠时最近这么多条条目不动。 */
@@ -125,6 +127,7 @@ export function agentMode(options: AgentModeOptions): Plugin {
               const instructions = instructionsFor(skills, settings.instructions, context.summary);
               const reply = await model.ask({
                 ...(instructions === undefined ? {} : { instructions }),
+                ...(settings.maxOutputTokens === undefined ? {} : { maxOutputTokens: settings.maxOutputTokens }),
                 items: wire,
                 tools: tools.declare(),
               }, signal, observer);

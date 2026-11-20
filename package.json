@@ -17,7 +17,7 @@
     "harness.config.example.yml"
   ],
   "scripts": {
-    "harness": "tsx src/cli/cli.ts",
+    "harness": "node bin/harness.mjs",
     "check": "tsc --noEmit",
     "test": "tsx --test \"tests/**/*.test.ts\""
   },

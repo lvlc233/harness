@@ -16,6 +16,23 @@
 - `src/storage/` 存储：会话日志（条目、一轮的开始、用量、错误、折叠；都带序号、时间、模式），内存与文件两种介质。
 - `src/providers/` 供应商：一次请求、一次回复；三条线路协议（Responses、Chat Completions、Anthropic Messages），流式、用量、重试、额度观测。
 
+- `src/cli/` 入口：按环境变量装一套东西，在会话里走一轮。接起来用的，不是界面。
+
+## 跑一轮
+
+需要模型凭据：
+
+```powershell
+$env:HARNESS_PROVIDER="openai-chat"   # 或 openai-responses / anthropic
+$env:HARNESS_MODEL="..."
+$env:HARNESS_API_KEY="..."
+npm run harness -- run "看一眼这个项目"
+```
+
+- `--session <id>` 接着说同一段历史，不给就新开一个；会话 id 会打出来。
+- `--mode agent|answer` 选模式；`--dir <path>` 换日志目录；`HARNESS_SKILLS` 指一个 skill 目录。
+- 回答边跑边打；结束时打出会话 id、日志目录和这一场的总用量。
+
 ## 开发
 
 ```powershell
