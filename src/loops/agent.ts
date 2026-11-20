@@ -1,8 +1,5 @@
 /**
- * Agent 循环：模型与工具交替，直到模型给出最终输出。
- *
- * 负责：接回工具结果、控制步数。
- * 不负责：运行状态与落盘（在 kernel），人工审批（工具执行器只拿到 signal）。
+ * Simple Agent Loop
  */
 
 import type { ContextSelection } from "../contract/context";
@@ -11,8 +8,15 @@ import type { ToolCall } from "../contract/tool";
 
 export type { ToolCall as AgentToolCall } from "../contract/tool";
 
-/** 对话形态里的来源词汇。它不是本体的一部分，是这一种组织方式的说法。 */
+/** 对话形态里的来源词汇。*/
 export type AgentSource = "user" | "assistant" | "tool";
+
+/** 交给模型的材料：本体形状 + 对话词汇。 */
+export type AgentMessage<Input> =
+  | Message<"user", Input>
+  | Message<"assistant", AgentToolCalls>
+  | Message<"tool", Readonly<{ callId: string; content: unknown }>>;
+
 
 /** 模型要工具，至少一个。native 原样保存协议侧的续接材料，循环不解释它。 */
 export type AgentToolCalls = Readonly<{
@@ -26,13 +30,7 @@ export type AgentDecision<Output> =
   | Readonly<{ type: "final"; value: Output }>
   | AgentToolCalls;
 
-/** 交给模型的材料：本体形状 + 对话词汇。 */
-export type AgentMessage<Input> =
-  | Message<"user", Input>
-  | Message<"assistant", AgentToolCalls>
-  | Message<"tool", Readonly<{ callId: string; content: unknown }>>;
-
-/** 发出了、但没拿到结果的工具调用。断在哪由组织方式自己判断。 */
+/** 循环检测器 */
 export function unfinishedCalls<Input>(messages: readonly AgentMessage<Input>[]): readonly ToolCall[] {
   const answered = new Set<string>();
   for (const message of messages) if (message.source === "tool") answered.add(message.payload.callId);
