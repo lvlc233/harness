@@ -6,6 +6,7 @@
  */
 import type { TextModel } from "../../contract/model";
 import type { Organization } from "../../contract/organization";
+import { withTextActivity } from "../activity";
 
 export type SamplingMaterial =
   | Readonly<{ kind: "task"; task: string }>
@@ -33,7 +34,8 @@ export function createSamplingOrganization(
     throw new RangeError("attempts must be a positive safe integer");
   }
 
-  return (material, { append }) => async (input, { signal }) => {
+  return (material, { append, activity }) => async (input, { signal }) => {
+    const ask = withTextActivity(model, activity);
     const answered = material.find((item): item is SamplingAnswer => item.kind === "answer");
     if (answered) return answered.text;
 
@@ -58,7 +60,7 @@ export function createSamplingOrganization(
       signal.throwIfAborted();
       let text = candidates.get(index);
       if (text === undefined) {
-        text = await model(candidatePrompt(task, index, attempts), signal);
+        text = await ask(candidatePrompt(task, index, attempts), signal);
         signal.throwIfAborted();
         await append({ kind: "candidate", index, text });
       }

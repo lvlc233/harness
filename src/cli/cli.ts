@@ -5,6 +5,7 @@
  */
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createJsonlActivities } from "../adapters/activity-jsonl";
 import { createJsonlMemory } from "../adapters/memory-jsonl";
 import { createJsonlRunJournal } from "../adapters/run-jsonl";
 import type { ToolCall } from "../contract/tool";
@@ -53,6 +54,7 @@ function storage(directory: string) {
   return {
     store: createJsonlMemory<Material>(join(directory, "memory")),
     journal: createJsonlRunJournal<string | undefined, string, null>(join(directory, "runs")),
+    activities: createJsonlActivities(join(directory, "activities")),
   };
 }
 
@@ -126,7 +128,19 @@ export async function harnessCli(argv: readonly string[]): Promise<number> {
       if (!states.length) throw new Error(`Unknown run: ${runId}`);
       const integrity = await ports.journal.verify(runId);
       const conversation = auditConversation((await harness.records(runId)).map(record => record.material));
-      console.log(JSON.stringify({ runId, integrity, conversation }, null, 2));
+      const activities = await harness.activities(runId);
+      const byKind: Record<string, number> = {};
+      for (const activity of activities) byKind[activity.kind] = (byKind[activity.kind] ?? 0) + 1;
+      console.log(JSON.stringify({
+        runId,
+        integrity,
+        conversation,
+        activities: {
+          total: activities.length,
+          byKind,
+          failed: activities.filter(activity => activity.outcome === "failed").length,
+        },
+      }, null, 2));
       return integrity.issues.length === 0 && conversation.consistent ? 0 : 1;
     }
 

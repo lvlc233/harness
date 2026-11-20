@@ -9,6 +9,7 @@ import type { Organization } from "../../contract/organization";
 import type { RunExecution } from "../../contract/run";
 import type { ToolBinding, ToolCall, ToolDefinition } from "../../contract/tool";
 import { createToolDispatcher } from "../../tools/dispatch";
+import { withModelActivity } from "../activity";
 import type { ConversationMaterial } from "./material";
 import { unansweredCalls } from "./material";
 import { createConversationPlan, type ConversationModel } from "./projection";
@@ -41,10 +42,12 @@ export function createConversationOrganization<Input>({
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) {
     throw new RangeError("maxSteps must be a positive safe integer");
   }
-  const plan = createConversationPlan<Input>(model, tools);
-  const dispatcher = createToolDispatcher(plan.exposed);
+  // 构造期只拿它报"哪些工具这个协议不支持"；每次运行再按记录器重建。
+  const declared = createConversationPlan<Input>(model, tools);
 
-  const organize: Organization<ConversationMaterial<Input>, Input, string> = (material, { append }) => {
+  const organize: Organization<ConversationMaterial<Input>, Input, string> = (material, { append, activity }) => {
+    const plan = createConversationPlan<Input>(withModelActivity(model, activity), tools);
+    const dispatcher = createToolDispatcher(plan.exposed, activity);
     const execute: RunExecution<Input | undefined, string, null, never> = async (input, { signal }) => {
       const messages: ConversationMaterial<Input>[] = [...material];
       const push = async (item: ConversationMaterial<Input>) => {
@@ -87,5 +90,5 @@ export function createConversationOrganization<Input>({
     return execute;
   };
 
-  return Object.assign(organize, { unavailable: plan.unavailable });
+  return Object.assign(organize, { unavailable: declared.unavailable });
 }

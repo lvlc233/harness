@@ -6,6 +6,7 @@
 import type { Delegate } from "../../contract/delegate";
 import type { TextModel } from "../../contract/model";
 import type { Organization } from "../../contract/organization";
+import { withTextActivity } from "../activity";
 
 type DelegationStep = Readonly<{ to: string; task: string }>;
 type Delivery = Readonly<{ kind: "delivery"; index: number; to: string; task: string; runId: string; output?: string }>;
@@ -42,7 +43,8 @@ export function createOrchestratorOrganization(
   const names = Object.keys(delegates);
   if (!names.length) throw new Error("An orchestrator needs at least one delegate");
 
-  return (material, { append, runId }) => async (input, { signal }) => {
+  return (material, { append, runId, activity }) => async (input, { signal }) => {
+    const ask = withTextActivity(model, activity);
     const answered = material.find((item): item is Extract<OrchestrationMaterial, { kind: "answer" }> =>
       item.kind === "answer");
     if (answered) return answered.text;
@@ -59,7 +61,7 @@ export function createOrchestratorOrganization(
     if (plan) {
       steps = plan.steps;
     } else {
-      const text = await model(
+      const text = await ask(
         `任务：${task}\n可用执行者：${names.join("、")}\n给出分工，每行一条，格式「执行者: 子任务」，不要解释。`,
         signal,
       );
@@ -90,7 +92,7 @@ export function createOrchestratorOrganization(
       .sort((left, right) => left.index - right.index)
       .map(delivery => `${delivery.to}（${delivery.task}）：${delivery.output ?? "（没有结论）"}`)
       .join("\n");
-    const answer = await model(`任务：${task}\n已有结论：\n${summary}\n据此给出最终答复。`, signal);
+    const answer = await ask(`任务：${task}\n已有结论：\n${summary}\n据此给出最终答复。`, signal);
     signal.throwIfAborted();
     await append({ kind: "answer", text: answer });
     return answer;

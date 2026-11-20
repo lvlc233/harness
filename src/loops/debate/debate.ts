@@ -6,6 +6,7 @@
  */
 import type { TextModel } from "../../contract/model";
 import type { Organization } from "../../contract/organization";
+import { withTextActivity } from "../activity";
 
 export type DebateMaterial =
   | Readonly<{ kind: "task"; task: string }>
@@ -50,7 +51,8 @@ export function createDebateOrganization(
   }
   const total = rounds * roles.length;
 
-  return (material, { append }) => async (input, { signal }) => {
+  return (material, { append, activity }) => async (input, { signal }) => {
+    const ask = withTextActivity(model, activity);
     const answered = material.find((item): item is DebateAnswer => item.kind === "answer");
     if (answered) return answered.text;
 
@@ -67,7 +69,7 @@ export function createDebateOrganization(
     for (let index = turns.length; index < total; index += 1) {
       signal.throwIfAborted();
       const role = roles[index % roles.length];
-      const text = await model(turnPrompt(task, role, turns), signal);
+      const text = await ask(turnPrompt(task, role, turns), signal);
       signal.throwIfAborted();
       const turn: DebateTurn = { kind: "turn", speaker: role.name, text };
       turns.push(turn);
@@ -75,7 +77,7 @@ export function createDebateOrganization(
     }
 
     signal.throwIfAborted();
-    const text = await model(answerPrompt(task, turns), signal);
+    const text = await ask(answerPrompt(task, turns), signal);
     signal.throwIfAborted();
     await append({ kind: "answer", text });
     return text;

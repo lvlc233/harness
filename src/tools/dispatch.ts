@@ -2,7 +2,9 @@ import Ajv from "ajv";
 import Ajv2019 from "ajv/dist/2019.js";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
+import type { ActivityRecorder } from "../contract/activity";
 import type { ToolBinding, ToolCall, ToolInput } from "../contract/tool";
+import { recordOperation } from "./activity";
 import { getToolInputPreparation } from "./tool";
 
 // 本地校验使用工具原始契约。模型侧声明可以按协议转换，不能替代执行前校验。
@@ -24,7 +26,7 @@ function compileInput(input: ToolInput): (value: unknown) => string | undefined 
   return value => validate(value) ? undefined : validator.errorsText(validate.errors);
 }
 
-export function createToolDispatcher(bindings: readonly ToolBinding[]) {
+export function createToolDispatcher(bindings: readonly ToolBinding[], activity?: ActivityRecorder) {
   const tools = new Map<string, {
     execute(input: unknown, signal: AbortSignal): Promise<unknown>;
   }>();
@@ -61,7 +63,12 @@ export function createToolDispatcher(bindings: readonly ToolBinding[]) {
       if (call.inputError !== undefined) return { error: "invalid_tool_input", message: call.inputError };
 
       // 执行错误继续交给上层处理，避免把副作用结果未知误报成可重试的参数错误。
-      const result = await tool.execute(call.input, signal);
+      const result = await recordOperation(
+        activity,
+        "tool",
+        () => tool.execute(call.input, signal),
+        () => ({ name: call.name, id: call.id }),
+      );
       signal.throwIfAborted();
       return result;
     },

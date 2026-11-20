@@ -6,6 +6,7 @@
  */
 import type { TextModel } from "../../contract/model";
 import type { Organization } from "../../contract/organization";
+import { withTextActivity } from "../activity";
 
 export type PipelineMaterial = Readonly<{ stage: string; text: string }>;
 
@@ -32,7 +33,8 @@ export function createPipelineOrganization(
     throw new Error(`流水线的 stage 名字必须唯一: ${names.join(", ")}`);
   }
 
-  return (material, { append }) => async (input, { signal }) => {
+  return (material, { append, activity }) => async (input, { signal }) => {
+    const ask = withTextActivity(model, activity);
     let previous = input;
     if (previous === undefined) {
       // 续跑：第一个 stage 的已有产物就是后面的起点；没有就不知道从哪接。
@@ -49,7 +51,7 @@ export function createPipelineOrganization(
         previous = reused;
         continue;
       }
-      const text = await model(stage.prompt(previous), signal);
+      const text = await ask(stage.prompt(previous), signal);
       await append({ stage: stage.name, text });
       previous = text;
     }

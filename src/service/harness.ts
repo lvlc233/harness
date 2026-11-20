@@ -5,17 +5,22 @@
  * 运行可以在同一进程里被观察、回答和取消；跨进程的接口留给产品自己接。
  */
 import { randomUUID } from "node:crypto";
+import type { Activity } from "../contract/activity";
 import type { Organization } from "../contract/organization";
 import type { MemoryRecord } from "../contract/record";
 import type { RunSnapshot, RunStatus } from "../contract/run";
+import type { ActivityJournal } from "../constitution/activity";
 import type { Memory } from "../constitution/memory";
 import type { RunJournalPort } from "../constitution/journal";
 import { Run } from "../kernel/run";
+import { createActivityRecorder } from "./activity";
 
 export type HarnessOptions<Material, Input, Output, Request, Response> = Readonly<{
   store: Memory<Material>;
   journal: RunJournalPort<Input | undefined, Output, Request>;
   organize: Organization<Material, Input, Output, Request, Response>;
+  /** 活动记录端；不传就不记。它不认识材料。 */
+  activities?: ActivityJournal;
 }>;
 
 export type HarnessResult<Output> = Readonly<{
@@ -40,7 +45,7 @@ export type HarnessRunSummary<Input> = Readonly<{ id: string; status: RunStatus;
 export type HarnessScopeSummary = Readonly<{ id: string; records: number; runs: number }>;
 
 export function createHarness<Material, Input, Output, Request = null, Response = never>({
-  store, journal, organize,
+  store, journal, organize, activities: activityJournal,
 }: HarnessOptions<Material, Input, Output, Request, Response>) {
   type Snapshot = HarnessState<Input, Output, Request>;
   type Live = Run<Input | undefined, Output, Request, Response>;
@@ -75,9 +80,10 @@ export function createHarness<Material, Input, Output, Request = null, Response 
     parent?: string,
   ): Promise<Live> => {
     const append = (item: Material) => store.append({ scope: "session", scopeId, runId, material: item });
+    const activity = activityJournal ? createActivityRecorder(activityJournal, runId) : undefined;
     const run = await Run.create<Input | undefined, Output, Request, Response>(runId, input, {
       journal: journalFor,
-      execute: organize(material, { append, runId }),
+      execute: organize(material, { append, runId, ...(activity ? { activity } : {}) }),
       ...(parent === undefined ? {} : { parent }),
     });
     live.set(runId, run);
@@ -202,6 +208,11 @@ export function createHarness<Material, Input, Output, Request = null, Response 
     /** 读一次运行的状态序列。 */
     show(runId: string): Promise<readonly Snapshot[]> {
       return journal.read(runId);
+    },
+
+    /** 一次运行做过的操作。没配活动记录时是空的。 */
+    activities(runId: string): Promise<readonly Activity[]> {
+      return activityJournal ? activityJournal.read(runId) : Promise.resolve([]);
     },
   };
 }

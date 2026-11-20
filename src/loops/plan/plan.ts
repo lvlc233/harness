@@ -7,6 +7,7 @@
  */
 import type { TextModel } from "../../contract/model";
 import type { Organization } from "../../contract/organization";
+import { withTextActivity } from "../activity";
 
 export type PlanMaterial =
   | Readonly<{ kind: "plan"; task: string; steps: readonly string[] }>
@@ -80,7 +81,8 @@ function answerPrompt(task: string, steps: readonly string[], results: readonly 
 export function createPlanOrganization(
   model: TextModel,
 ): Organization<PlanMaterial, string, string> {
-  return (material, { append }) => async (input, { signal }) => {
+  return (material, { append, activity }) => async (input, { signal }) => {
+    const ask = withTextActivity(model, activity);
     const answered = material.find(
       (item): item is PlanMaterial & { kind: "answer" } => item.kind === "answer",
     );
@@ -104,7 +106,7 @@ export function createPlanOrganization(
         throw new Error("计划形态续跑需要材料里已有 plan；现在既没有 input 也没有 plan");
       }
       signal.throwIfAborted();
-      const parsed = parseSteps(await model(planPrompt(input), signal));
+      const parsed = parseSteps(await ask(planPrompt(input), signal));
       if (parsed.length === 0) throw new Error("模型没有给出可用的步骤");
       task = input;
       steps = parsed;
@@ -115,13 +117,13 @@ export function createPlanOrganization(
       if (results.has(index)) continue;
       signal.throwIfAborted();
       const previous = steps.slice(0, index).map((_, i) => results.get(i) ?? "");
-      const result = await model(stepPrompt(task, steps, index, previous), signal);
+      const result = await ask(stepPrompt(task, steps, index, previous), signal);
       results.set(index, result);
       await append({ kind: "step", index, step, result });
     }
 
     signal.throwIfAborted();
-    const text = await model(
+    const text = await ask(
       answerPrompt(task, steps, steps.map((_, i) => results.get(i) ?? "")),
       signal,
     );
