@@ -87,3 +87,100 @@ test("卸载之后，交出的东西跟着消失", async () => {
   await assembly.dispose();
   assert.equal(assembly.get("fruit"), undefined);
 });
+
+test("换一串：旧的整串卸干净", async () => {
+  const log: string[] = [];
+  const first = {
+    id: "a",
+    plugin: {
+      install: (host: { provide<T>(name: string, value: T): void; effect(cleanup: () => unknown): void }) => {
+        host.provide("who", "first");
+        host.effect(() => log.push("first off"));
+      },
+    },
+  };
+  const second = {
+    id: "b",
+    plugin: {
+      install: (host: { provide<T>(name: string, value: T): void; effect(cleanup: () => unknown): void }) => {
+        host.provide("who", "second");
+        host.effect(() => log.push("second off"));
+      },
+    },
+  };
+
+  const assembly = createAssembly();
+  await assembly.load([first]);
+  assert.equal(assembly.get("who"), "first");
+
+  await assembly.replace([second]);
+  assert.equal(assembly.get("who"), "second");
+  assert.deepEqual(log, ["first off"]);
+
+  await assembly.dispose();
+  assert.deepEqual(log, ["first off", "second off"]);
+  assert.equal(assembly.get("who"), undefined);
+});
+
+test("换一串挂不起来时，旧的那串原样还在", async () => {
+  const log: string[] = [];
+  const good = {
+    id: "a",
+    plugin: {
+      install: (host: { provide<T>(name: string, value: T): void; effect(cleanup: () => unknown): void }) => {
+        host.provide("who", "old");
+        host.effect(() => log.push("old off"));
+      },
+    },
+  };
+  const bad = {
+    id: "b",
+    plugin: {
+      install: () => {
+        throw new Error("坏插件");
+      },
+    },
+  };
+
+  const assembly = createAssembly();
+  await assembly.load([good]);
+  await assert.rejects(assembly.replace([bad]), /坏插件/);
+
+  assert.equal(assembly.get("who"), "old");
+  assert.deepEqual(log, []);
+  await assembly.dispose();
+});
+
+test("再挂一层：同 id 覆盖，旧的先卸下", async () => {
+  const log: string[] = [];
+  const plugin = (value: string) => ({
+    install: (host: { provide<T>(name: string, value: T): void; effect(cleanup: () => unknown): void }) => {
+      host.provide("who", value);
+      host.effect(() => log.push(`off:${value}`));
+    },
+  });
+
+  const assembly = createAssembly();
+  await assembly.load([{ id: "x", plugin: plugin("one") }]);
+  await assembly.load([{ id: "x", plugin: plugin("two") }]);
+
+  assert.equal(assembly.get("who"), "two");
+  assert.deepEqual(log, ["off:one"]);
+  await assembly.dispose();
+});
+
+test("再挂一层：disabled 把已有的行关掉", async () => {
+  const plugin = {
+    install: (host: { provide<T>(name: string, value: T): void }) => {
+      host.provide("who", "on");
+    },
+  };
+
+  const assembly = createAssembly();
+  await assembly.load([{ id: "x", plugin }]);
+  assert.equal(assembly.get("who"), "on");
+
+  await assembly.load([{ id: "x", plugin, disabled: true }]);
+  assert.equal(assembly.get("who"), undefined);
+  await assembly.dispose();
+});
