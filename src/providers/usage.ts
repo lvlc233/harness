@@ -1,5 +1,5 @@
 /** 各协议的用量解析。用量是报文的知识，所以跟着协议走。 */
-import type { ModelUsage } from "../../../providers/model-usage";
+import type { ModelUsage } from "./model-usage";
 
 function record(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? value as Record<string, unknown> : {};

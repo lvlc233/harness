@@ -1,7 +1,13 @@
-import type { ConversationCodec } from "../codec";
-import type { ToolCall } from "../../../contract/tool";
-import { PartialModelError } from "../../../providers/model-usage";
+/**
+ * Chat Completions 协议：条目编成 messages，回复解成条目。
+ */
+import type { ToolCall, ToolDefinition } from "../tools/contract";
+import { readChatStream } from "./chat-stream";
+import { toolResultText, type ModelItem, type ModelProtocol, type ModelReply } from "./contract";
+import { PartialModelError } from "./model-usage";
 import { readChatUsage } from "./usage";
+
+type Wire = Record<string, unknown>;
 
 type FunctionCall = {
   id: string;
@@ -31,39 +37,80 @@ function decodeCall(call: FunctionCall): ToolCall {
   try {
     return { id, name, input: JSON.parse(raw) };
   } catch {
-    // 调用可继续关联结果，参数解析错误由调度器回传给模型。
+    // 调用可继续关联结果，参数解析错误由调用方回传给模型。
     return { id, name, input: raw, inputError: "Function arguments are not valid JSON" };
   }
 }
 
-/** Chat Completions 完整 JSON 响应的函数工具协议。 */
-export const openAIChatCompletionsCodec: ConversationCodec = {
-  declare({ name, description, input }) {
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) {
-      return { type: "unsupported", reason: "Invalid Chat Completions tool name" };
-    }
-    if (input.kind !== "json" || input.schema.type !== "object") {
-      return { type: "unsupported", reason: "This Chat Completions codec supports JSON object function tools only" };
-    }
-    return { type: "supported", value: { type: "function", function: { name, description, parameters: input.schema } } };
+function declareTool(definition: ToolDefinition): Wire {
+  const { name, description, input } = definition;
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name))
+    throw new Error(`Chat Completions 不接受工具名 "${name}"`);
+  if (input.kind !== "json" || input.schema["type"] !== "object")
+    throw new Error(`Chat Completions 只接受参数为 JSON 对象的工具："${name}"`);
+  return { type: "function", function: { name, description, parameters: input.schema } };
+}
+
+function functionCall(call: ToolCall): Wire {
+  return {
+    id: call.id,
+    type: "function",
+    function: {
+      name: call.name,
+      arguments: typeof call.input === "string" ? call.input : JSON.stringify(call.input),
+    },
+  };
+}
+
+function message(item: ModelItem): Wire {
+  switch (item.kind) {
+    case "text":
+      return { role: item.from === "outside" ? "user" : "assistant", content: item.text };
+    case "tool-call":
+      return { role: "assistant", content: null, tool_calls: [functionCall(item.call)] };
+    case "tool-result":
+      return { role: "tool", tool_call_id: item.call.id, content: toolResultText(item.value) };
+    case "native":
+      // 协议自己的消息，原样带回去。
+      return item.value as Wire;
+  }
+}
+
+export const openAIChatCompletionsProtocol: ModelProtocol = {
+  id: "chat-completions",
+
+  encode(request, stream) {
+    const messages: Wire[] = [];
+    if (request.instructions !== undefined) messages.push({ role: "system", content: request.instructions });
+    for (const item of request.items) messages.push(message(item));
+    const tools = (request.tools ?? []).map(declareTool);
+    return {
+      messages,
+      ...(tools.length > 0 ? { tools } : {}),
+      ...(stream ? { stream_options: { include_usage: true } } : {}),
+      ...(request.maxOutputTokens !== undefined ? { max_completion_tokens: request.maxOutputTokens } : {}),
+      ...(request.reasoningEffort !== undefined ? { reasoning_effort: request.reasoningEffort } : {}),
+      ...(request.outputSchema
+        ? { response_format: { type: "json_schema", json_schema: { strict: true, ...request.outputSchema } } }
+        : {}),
+    };
   },
-  user: content => ({ role: "user", content }),
-  request: (messages, tools) => ({ messages, ...(tools.length ? { tools } : {}) }),
-  decode(response) {
-    const choice: unknown = object(response) && Array.isArray(response.choices) ? response.choices[0] : undefined;
+
+  decode(payload): ModelReply {
+    const choice: unknown = object(payload) && Array.isArray(payload.choices) ? payload.choices[0] : undefined;
     if (!object(choice)) throw new Error("Chat Completions returned no choice");
-    const { finish_reason: finish, message } = choice;
+    const { finish_reason: finish, message: reply } = choice;
     if (finish === "length") {
       // 截断时只保留已生成的文字，未完成的工具参数不参与解码。
-      const content = object(message) && typeof message.content === "string" ? message.content : "";
-      const refusal = object(message) && typeof message.refusal === "string" ? message.refusal : "";
-      throw new PartialModelError("Chat Completions reached the output token limit", content + refusal, readChatUsage(response));
+      const content = object(reply) && typeof reply.content === "string" ? reply.content : "";
+      const refusal = object(reply) && typeof reply.refusal === "string" ? reply.refusal : "";
+      throw new PartialModelError("Chat Completions reached the output token limit", content + refusal, readChatUsage(payload));
     }
     if (finish === "content_filter") throw new Error("Chat Completions response was filtered");
-    if ((finish !== "stop" && finish !== "tool_calls") || !object(message) || message.role !== "assistant") {
+    if ((finish !== "stop" && finish !== "tool_calls") || !object(reply) || reply.role !== "assistant") {
       throw new Error("Chat Completions response did not complete");
     }
-    const { content, refusal, tool_calls: rawCalls } = message;
+    const { content, refusal, tool_calls: rawCalls } = reply;
     if ((content != null && typeof content !== "string") ||
         (refusal != null && typeof refusal !== "string") ||
         (rawCalls !== undefined && !Array.isArray(rawCalls))) {
@@ -75,23 +122,23 @@ export const openAIChatCompletionsCodec: ConversationCodec = {
     }
     if (wireCalls.length === 0) {
       if (content == null && refusal == null) throw new Error("Chat Completions returned no final text");
-      return { type: "final", value: (content ?? "") + (refusal ?? "") };
+      return { kind: "final", text: (content ?? "") + (refusal ?? "") };
     }
     if (refusal) throw new Error("Chat Completions refusal cannot include tool calls");
     if (new Set(wireCalls.map(call => call.id)).size !== wireCalls.length) {
       throw new Error("Chat Completions repeated a tool call ID");
     }
-    const [first, ...rest] = wireCalls;
-    // 续接只带回客户端可发送的 assistant 字段，并保留原始参数字符串。
+    // 续接只带回客户端可发送的 assistant 消息，并保留原始参数字符串。
     return {
-      type: "tool-calls",
-      calls: [decodeCall(first), ...rest.map(decodeCall)],
-      continuation: [{ role: "assistant", content: content ?? null, tool_calls: wireCalls }],
+      kind: "tool-calls",
+      calls: wireCalls.map(decodeCall),
+      continuation: [{
+        kind: "native",
+        value: { role: "assistant", content: content ?? null, tool_calls: wireCalls },
+      }],
     };
   },
-  result(call, value) {
-    const content = typeof value === "string" ? value : JSON.stringify(value);
-    if (content === undefined) throw new Error("Chat Completions tool output must be text or JSON");
-    return { role: "tool", tool_call_id: call.id, content };
-  },
+
+  readStream: readChatStream,
+  readUsage: readChatUsage,
 };

@@ -1,5 +1,5 @@
-import { readModelEvents } from "../../../providers/sse";
-import { PartialModelError, type ModelStreamObserver } from "../../../providers/model-usage";
+import { readModelEvents } from "./sse";
+import { PartialModelError, type ModelStreamObserver } from "./model-usage";
 import { readMessagesUsage } from "./usage";
 
 type Block = {

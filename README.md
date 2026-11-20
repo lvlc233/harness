@@ -10,9 +10,7 @@
 
 - `src/harness/assembly.ts` 装配：一串插件挂上、卸下、按名字交取能力。cordis 只在这个文件里出现。
 - `src/tools/` 工具：一项能力（注册表：声明与调用）加三个文件工具。
-- `src/providers/` 模型传输：三种线路协议、流式、用量、重试、额度观测。暂不在构建里。
-
-providers 还引用着已删掉的层，所以先从构建里拿出去、写在 `tsconfig` 的 `exclude` 里；把它接回来是供应商那一步的事。
+- `src/providers/` 供应商：一次请求、一次回复；三条线路协议（Responses、Chat Completions、Anthropic Messages），流式、用量、重试、额度观测。
 
 ## 开发
 

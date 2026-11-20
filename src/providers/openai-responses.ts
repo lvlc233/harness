@@ -1,7 +1,20 @@
-import type { ConversationCodec } from "../codec";
-import type { ToolCall } from "../../../contract/tool";
-import { PartialModelError } from "../../../providers/model-usage";
+/**
+ * OpenAI Responses 协议：条目编成 input 数组，回复解成条目。
+ *
+ * 推理项这类续接内容作为 native 原样带回，下一轮再原样交给它。
+ */
+import type { ToolCall, ToolDefinition } from "../tools/contract";
+import {
+  toolResultText,
+  type ModelItem,
+  type ModelProtocol,
+  type ModelReply,
+} from "./contract";
+import { PartialModelError } from "./model-usage";
+import { readResponsesStream } from "./responses-stream";
 import { readResponsesUsage } from "./usage";
+
+type Wire = Record<string, unknown>;
 
 function object(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -43,38 +56,78 @@ function decodeCall(item: Record<string, unknown>): ToolCall {
   try {
     return { id, name, input: JSON.parse(item.arguments), native: "function" };
   } catch {
-    // 调用仍有可用 ID，交给调度层返回可供模型纠正的参数错误。
+    // 调用仍有可用 ID，交给调用方返回可供模型纠正的参数错误。
     return { id, name, input: item.arguments, inputError: "Function arguments are not valid JSON", native: "function" };
   }
 }
 
-/** Responses 协议可直接调用文本工具。具体模型可在绑定时关闭该能力。 */
-export function createOpenAIResponsesCodec({ customTools = true } = {}): ConversationCodec {
+function toolItem(tool: ToolDefinition, customTools: boolean): Wire {
+  const { name, description, input } = tool;
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) throw new Error(`OpenAI Responses 不接受工具名 "${name}"`);
+  if (input.kind === "text") {
+    if (!customTools) throw new Error(`这个 OpenAI Responses 目标不支持文本工具："${name}"`);
+    return { type: "custom", name, description };
+  }
+  if (input.schema["type"] !== "object")
+    throw new Error(`OpenAI Responses 只接受参数为 JSON 对象的工具："${name}"`);
+  return { type: "function", name, description, parameters: input.schema, strict: false };
+}
+
+function inputItem(item: ModelItem): Wire {
+  switch (item.kind) {
+    case "text":
+      return item.from === "outside"
+        ? { role: "user", content: [{ type: "input_text", text: item.text }] }
+        : { role: "assistant", content: [{ type: "output_text", text: item.text }] };
+    case "tool-call":
+      return {
+        type: "function_call",
+        call_id: item.call.id,
+        name: item.call.name,
+        arguments: typeof item.call.input === "string" ? item.call.input : JSON.stringify(item.call.input),
+      };
+    case "tool-result":
+      return {
+        type: item.call.native === "custom" ? "custom_tool_call_output" : "function_call_output",
+        call_id: item.call.id,
+        output: toolResultText(item.value),
+      };
+    case "native":
+      return item.value as Wire;
+  }
+}
+
+/** Responses 协议可直接调用文本工具。具体目标可在绑定时关闭该能力。 */
+export function createOpenAIResponsesProtocol({ customTools = true } = {}): ModelProtocol {
   return {
-    declare({ name, description, input }) {
-      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) return { type: "unsupported", reason: "Invalid OpenAI tool name" };
-      if (input.kind === "text") {
-        return customTools
-          ? { type: "supported", value: { type: "custom", name, description } }
-          : { type: "unsupported", reason: "This OpenAI target does not support custom text tools" };
-      }
-      if (input.schema.type !== "object") {
-        return { type: "unsupported", reason: "OpenAI function tools require a JSON object input schema" };
-      }
-      // 保留工具定义的原始约束，参数仍由本地执行入口校验。
-      return { type: "supported", value: { type: "function", name, description, parameters: input.schema, strict: false } };
+    id: "responses",
+
+    encode(request) {
+      const tools = (request.tools ?? []).map(tool => toolItem(tool, customTools));
+      return {
+        ...(request.instructions === undefined ? {} : { instructions: request.instructions }),
+        input: request.items.map(inputItem),
+        // 本地重传历史时，模型需要在响应中返回可续接的推理项。
+        store: false,
+        include: ["reasoning.encrypted_content"],
+        ...(tools.length > 0 ? { tools } : {}),
+        ...(request.maxOutputTokens === undefined ? {} : { max_output_tokens: request.maxOutputTokens }),
+        ...(request.reasoningEffort === undefined ? {} : { reasoning: { effort: request.reasoningEffort } }),
+        ...(request.outputSchema === undefined
+          ? {}
+          : { text: { format: { type: "json_schema", strict: true, ...request.outputSchema } } }),
+      };
     },
-    user: content => ({ role: "user", content }),
-    request: (input, tools) => ({ input, ...(tools.length ? { tools } : {}) }),
-    decode(response) {
-      if (object(response) && response.status === "incomplete") throw incompleteResponsesError(response);
-      if (!object(response) || response.status !== "completed" || !Array.isArray(response.output)) {
+
+    decode(payload): ModelReply {
+      if (object(payload) && payload.status === "incomplete") throw incompleteResponsesError(payload);
+      if (!object(payload) || payload.status !== "completed" || !Array.isArray(payload.output)) {
         throw new Error("OpenAI Responses did not complete");
       }
       const calls: ToolCall[] = [];
       const ids = new Set<string>();
       const text: string[] = [];
-      for (const item of response.output) {
+      for (const item of payload.output) {
         if (!object(item) || typeof item.type !== "string") throw new Error("Invalid OpenAI Responses output item");
         if (item.type === "function_call" || item.type === "custom_tool_call") {
           const call = decodeCall(item);
@@ -95,27 +148,21 @@ export function createOpenAIResponsesCodec({ customTools = true } = {}): Convers
           throw new Error(`Unsupported OpenAI Responses output item: ${item.type}`);
         }
       }
-      const [first, ...rest] = calls;
-      if (first) {
-        // 按原顺序带回推理、消息和工具调用块，包括各块的原生元数据。
-        return { type: "tool-calls", calls: [first, ...rest], continuation: structuredClone(response.output) };
+      if (calls.length > 0) {
+        // 按原顺序带回推理、消息和工具调用块，下一轮原样交给它。
+        return {
+          kind: "tool-calls",
+          calls,
+          continuation: payload.output.map(item => ({ kind: "native" as const, value: item })),
+        };
       }
-      if (!text.length) throw new Error("OpenAI Responses returned no final text");
-      return { type: "final", value: text.join("") };
+      if (text.length === 0) throw new Error("OpenAI Responses returned no final text");
+      return { kind: "final", text: text.join("") };
     },
-    result(call, value) {
-      if (call.native !== "function" && call.native !== "custom") {
-        throw new Error("Missing OpenAI Responses tool call type");
-      }
-      const output = typeof value === "string" ? value : JSON.stringify(value);
-      if (output === undefined) throw new Error("OpenAI Responses tool output must be text or JSON");
-      return {
-        type: call.native === "custom" ? "custom_tool_call_output" : "function_call_output",
-        call_id: call.id,
-        output,
-      };
-    },
+
+    readStream: readResponsesStream,
+    readUsage: readResponsesUsage,
   };
 }
 
-export const openAIResponsesCodec = createOpenAIResponsesCodec();
+export const openAIResponsesProtocol: ModelProtocol = createOpenAIResponsesProtocol();

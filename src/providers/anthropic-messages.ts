@@ -1,12 +1,23 @@
-import type { ConversationCodec, ModelTurn } from "../codec";
-import type { ToolCall } from "../../../contract/tool";
-import { PartialModelError } from "../../../providers/model-usage";
+/**
+ * Anthropic Messages 协议：条目合并成 user/assistant 消息，回复解成条目。
+ */
+import type { ToolCall, ToolDefinition } from "../tools/contract";
+import {
+  toolResultText,
+  type ModelItem,
+  type ModelProtocol,
+  type ModelReply,
+} from "./contract";
+import { readMessagesStream } from "./messages-stream";
+import { PartialModelError } from "./model-usage";
 import { readMessagesUsage } from "./usage";
 
 type Message = {
   role: "user" | "assistant";
   content: readonly unknown[];
 };
+
+type Wire = Record<string, unknown>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -18,21 +29,21 @@ function isMessage(value: unknown): value is Message {
     Array.isArray(value.content);
 }
 
-function decode(response: unknown): ModelTurn {
-  if (!isRecord(response) || !Array.isArray(response.content)) {
+function decode(payload: unknown): ModelReply {
+  if (!isRecord(payload) || !Array.isArray(payload.content)) {
     throw new Error("Invalid Anthropic Messages response");
   }
-  if (response.stop_reason === "max_tokens") {
+  if (payload.stop_reason === "max_tokens") {
     // 截断响应里的工具块可能只生成了一部分。先提取文字，再终止本轮。
-    const partialText = response.content.map((block: unknown) =>
+    const partialText = payload.content.map((block: unknown) =>
       isRecord(block) && block.type === "text" && typeof block.text === "string" ? block.text : "",
     ).join("");
-    throw new PartialModelError("Anthropic Messages reached the output token limit", partialText, readMessagesUsage(response));
+    throw new PartialModelError("Anthropic Messages reached the output token limit", partialText, readMessagesUsage(payload));
   }
   const text: string[] = [];
   const calls: ToolCall[] = [];
   const ids = new Set<string>();
-  for (const block of response.content) {
+  for (const block of payload.content) {
     if (!isRecord(block) || typeof block.type !== "string") {
       throw new Error("Invalid Anthropic content block");
     }
@@ -53,60 +64,97 @@ function decode(response: unknown): ModelTurn {
     });
   }
 
-  const [first, ...rest] = calls;
-  if (response.stop_reason === "tool_use" && first) {
+  if (payload.stop_reason === "tool_use" && calls.length > 0) {
     return {
-      type: "tool-calls",
-      calls: [first, ...rest],
+      kind: "tool-calls",
+      calls,
       // 保持服务端返回的块与顺序，保留下一轮所需的推理签名。
-      continuation: [{ role: "assistant", content: response.content } satisfies Message],
+      continuation: [{
+        kind: "native",
+        value: { role: "assistant", content: payload.content } satisfies Message,
+      }],
     };
   }
-  if (!first && (response.stop_reason === "end_turn" || response.stop_reason === "stop_sequence")) {
-    return { type: "final", value: text.join("") };
+  if (calls.length === 0 && (payload.stop_reason === "end_turn" || payload.stop_reason === "stop_sequence")) {
+    return { kind: "final", text: text.join("") };
   }
-  throw new Error(`Unsupported or incomplete Anthropic turn: ${String(response.stop_reason)}`);
+  throw new Error(`Unsupported or incomplete Anthropic turn: ${String(payload.stop_reason)}`);
+}
+
+function declareTool(tool: ToolDefinition): Wire {
+  if (tool.input.kind !== "json" || tool.input.schema["type"] !== "object") {
+    throw new Error(`Anthropic 只接受参数为 JSON 对象的客户端工具："${tool.name}"`);
+  }
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(tool.name)) {
+    throw new Error(`工具名 "${tool.name}" 不能用于 Anthropic Messages`);
+  }
+  const schema = tool.input.schema;
+  if (["oneOf", "anyOf", "allOf"].some(keyword => Object.hasOwn(schema, keyword))) {
+    throw new Error(`Anthropic 的工具参数不支持根层组合器："${tool.name}"`);
+  }
+  return { name: tool.name, description: tool.description, input_schema: schema };
+}
+
+function blocksFor(item: ModelItem): { role: Message["role"]; content: readonly unknown[] } {
+  switch (item.kind) {
+    case "text":
+      return { role: item.from === "outside" ? "user" : "assistant", content: [{ type: "text", text: item.text }] };
+    case "tool-call":
+      return {
+        role: "assistant",
+        content: [{
+          type: "tool_use",
+          id: item.call.id,
+          name: item.call.name,
+          input: item.call.input,
+        }],
+      };
+    case "tool-result":
+      return {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: item.call.id, content: toolResultText(item.value) }],
+      };
+    case "native": {
+      // 协议自己的消息，原样带回去。
+      if (!isMessage(item.value)) throw new Error("Invalid Anthropic native item");
+      return { role: item.value.role, content: item.value.content };
+    }
+  }
 }
 
 /** Anthropic Messages 的工具声明、调用和结果编解码。 */
-export const anthropicMessagesCodec: ConversationCodec = {
-  declare(tool) {
-    if (tool.input.kind !== "json" || tool.input.schema.type !== "object") {
-      return { type: "unsupported", reason: "Anthropic client tools require a JSON object input schema" };
-    }
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(tool.name)) {
-      return { type: "unsupported", reason: "Tool name is incompatible with Anthropic Messages" };
-    }
-    const schema = tool.input.schema;
-    if (["oneOf", "anyOf", "allOf"].some(keyword => Object.hasOwn(schema, keyword))) {
-      return { type: "unsupported", reason: "Anthropic tool input schemas do not support root combinators" };
-    }
-    return { type: "supported", value: { name: tool.name, description: tool.description, input_schema: schema } };
-  },
-  user(input) {
-    return { role: "user", content: [{ type: "text", text: input }] } satisfies Message;
-  },
-  decode,
-  result(call, value) {
-    const content = typeof value === "string" ? value : JSON.stringify(value ?? null);
-    if (content === undefined) throw new Error("Anthropic tool result is not serializable");
-    return {
-      role: "user",
-      content: [{ type: "tool_result", tool_use_id: call.id, content }],
-    } satisfies Message;
-  },
-  request(input, tools) {
+export const anthropicMessagesProtocol: ModelProtocol = {
+  id: "anthropic-messages",
+
+  encode(request) {
+    if (request.maxOutputTokens === undefined)
+      throw new TypeError("Anthropic Messages requires an output token limit");
+    if (request.reasoningEffort !== undefined || request.outputSchema !== undefined)
+      throw new TypeError("This Anthropic Messages adapter does not support these request options");
+
     const messages: Message[] = [];
-    for (const item of input) {
-      if (!isMessage(item)) throw new Error("Invalid Anthropic request message");
+    for (const item of request.items) {
+      const { role, content } = blocksFor(item);
       const previous = messages.at(-1);
-      if (previous?.role === item.role) {
-        // 一轮中的多条工具结果属于同一条 user 消息。
-        previous.content = [...previous.content, ...item.content];
+      if (previous?.role === role) {
+        // 一轮中的多条工具结果属于同一条消息。
+        previous.content = [...previous.content, ...content];
       } else {
-        messages.push({ role: item.role, content: item.content });
+        messages.push({ role, content });
       }
     }
-    return { messages, ...(tools.length > 0 && { tools }) };
+
+    const tools = (request.tools ?? []).map(declareTool);
+    return {
+      ...(request.instructions === undefined ? {} : { system: request.instructions }),
+      messages,
+      max_tokens: request.maxOutputTokens,
+      ...(tools.length > 0 ? { tools } : {}),
+    };
   },
+
+  decode,
+
+  readStream: readMessagesStream,
+  readUsage: readMessagesUsage,
 };

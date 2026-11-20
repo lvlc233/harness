@@ -13,8 +13,5 @@
     "noUnusedParameters": true,
     "types": ["node"]
   },
-  "include": ["src", "tests"],
-  "exclude": [
-    "src/providers"
-  ]
+  "include": ["src", "tests"]
 }

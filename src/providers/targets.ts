@@ -1,10 +1,11 @@
-import { connectConversation, type ConversationConnectionOptions } from "./connect";
-import { createOpenAIResponsesCodec } from "./openai-responses";
-import { anthropicMessagesProtocol, chatCompletionsProtocol, responsesProtocol } from "./protocols";
+import { anthropicMessagesProtocol } from "./anthropic-messages";
+import { connectModel, type ModelConnectOptions } from "./connect";
+import { openAIChatCompletionsProtocol } from "./openai-chat-completions";
+import { createOpenAIResponsesProtocol, openAIResponsesProtocol } from "./openai-responses";
 
 export type { ModelGeneration } from "./connect";
 
-type ModelOptions = Omit<ConversationConnectionOptions, "endpoint" | "headers"> & {
+type TargetOptions = Omit<ModelConnectOptions, "endpoint" | "headers"> & {
   apiKey: string;
   endpoint?: string;
 };
@@ -16,35 +17,30 @@ function requireApiKey(apiKey: string) {
 /** 内置 OpenAI Responses 端点及鉴权。 */
 export function createOpenAIModel({
   apiKey, endpoint = "https://api.openai.com/v1/responses", customTools, ...options
-}: ModelOptions & { customTools?: boolean }) {
+}: TargetOptions & { customTools?: boolean }) {
   requireApiKey(apiKey);
-  const protocol = customTools === undefined ? responsesProtocol : {
-    ...responsesProtocol, codec: createOpenAIResponsesCodec({ customTools }),
-  };
-  return connectConversation(protocol, { ...options, endpoint, headers: { authorization: `Bearer ${apiKey}` } });
+  const protocol = customTools === undefined ? openAIResponsesProtocol : createOpenAIResponsesProtocol({ customTools });
+  return connectModel(protocol, { ...options, endpoint, headers: { authorization: `Bearer ${apiKey}` } });
 }
 
 /** 内置 Chat Completions 端点及鉴权。 */
 export function createOpenAIChatModel({
-  apiKey, endpoint = "https://api.openai.com/v1/chat/completions", maxCompletionTokens, ...options
-}: Omit<ModelOptions, "maxOutputTokens"> & { maxCompletionTokens?: number }) {
+  apiKey, endpoint = "https://api.openai.com/v1/chat/completions", ...options
+}: TargetOptions) {
   requireApiKey(apiKey);
-  return connectConversation(chatCompletionsProtocol, {
-    ...options, endpoint, maxOutputTokens: maxCompletionTokens,
-    headers: { authorization: `Bearer ${apiKey}` },
+  return connectModel(openAIChatCompletionsProtocol, {
+    ...options, endpoint, headers: { authorization: `Bearer ${apiKey}` },
   });
 }
 
 /** 内置 Anthropic Messages 端点及鉴权。 */
 export function createAnthropicModel({
   apiKey, endpoint = "https://api.anthropic.com/v1/messages",
-  maxTokens, apiVersion = "2023-06-01", workspaceId, ...options
-}: Omit<ModelOptions, "maxOutputTokens" | "reasoningEffort" | "outputSchema"> & {
-  maxTokens: number; apiVersion?: string; workspaceId?: string;
-}) {
+  apiVersion = "2023-06-01", workspaceId, ...options
+}: TargetOptions & { apiVersion?: string; workspaceId?: string }) {
   requireApiKey(apiKey);
-  return connectConversation(anthropicMessagesProtocol, {
-    ...options, endpoint, maxOutputTokens: maxTokens,
+  return connectModel(anthropicMessagesProtocol, {
+    ...options, endpoint,
     headers: {
       "x-api-key": apiKey,
       "anthropic-version": apiVersion,
