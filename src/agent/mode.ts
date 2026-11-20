@@ -1,0 +1,106 @@
+/**
+ * 一个模式：把一轮做完。
+ *
+ * 它不碰界面、不碰配置；它只做这些事：从会话日志读这一轮之前的东西，
+ * 带着工具声明问模型，把模型要的调用交给工具注册表跑，结果写回日志，
+ * 没有结论就再来一次。
+ */
+import type { Plugin } from "../harness/assembly";
+import type { Model, ModelItem } from "../providers/contract";
+import type { Models } from "../providers/plugin";
+import type { Session } from "../storage/session";
+import type { Storage } from "../storage/plugin";
+import type { ToolRegistry } from "../tools/registry";
+
+export type TurnResult =
+  | Readonly<{ type: "final"; text: string }>
+  | Readonly<{ type: "error"; message: string }>;
+
+export type Agent = Readonly<{
+  /** 在这个会话里走一轮。 */
+  turn(session: Session, input: string, signal: AbortSignal): Promise<TurnResult>;
+}>;
+
+export type AgentModeOptions = Readonly<{
+  /** 这个模式的名字，写进每一条日志。 */
+  name: string;
+  provider: string;
+  model: string;
+  instructions?: string;
+  /** 一次运行里最多问几次模型。 */
+  maxSteps?: number;
+}>;
+
+function checkOptions(options: AgentModeOptions): AgentModeOptions {
+  if (!options.name.trim()) throw new TypeError("模式需要名字");
+  if (!options.provider.trim()) throw new TypeError("模式需要模型来源");
+  if (!options.model.trim()) throw new TypeError("模式需要模型名");
+  const maxSteps = options.maxSteps ?? 8;
+  if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) throw new RangeError("maxSteps 必须是正整数");
+  return { ...options, maxSteps };
+}
+
+export function agentMode(options: AgentModeOptions): Plugin {
+  const settings = checkOptions(options);
+
+  return {
+    needs: ["models", "tools", "storage"],
+    install(host) {
+      const models = host.get<Models>("models");
+      const tools = host.get<ToolRegistry>("tools");
+      const storage = host.get<Storage>("storage");
+      if (!models) throw new Error("供应商能力还没有挂上");
+      if (!tools) throw new Error("工具能力还没有挂上");
+      if (!storage) throw new Error("存储能力还没有挂上");
+
+      const model: Model = models.open(settings.provider, settings.model);
+
+      const agent: Agent = {
+        async turn(session, input, signal) {
+          if (!input.trim()) return { type: "error", message: "输入是空的" };
+
+          // 历史是日志里的条目；这一轮从它接着走。
+          const wire: ModelItem[] = (await session.events()).map(event => event.item);
+          const said: ModelItem = { kind: "text", from: "outside", text: input };
+          await session.append(said, settings.name);
+          wire.push(said);
+
+          for (let step = 0; step < settings.maxSteps!; step++) {
+            signal.throwIfAborted();
+            const reply = await model.ask({
+              ...(settings.instructions === undefined ? {} : { instructions: settings.instructions }),
+              items: wire,
+              tools: tools.declare(),
+            }, signal);
+
+            if (reply.kind === "final") {
+              const answered: ModelItem = { kind: "text", from: "agent", text: reply.text };
+              await session.append(answered, settings.name);
+              return { type: "final", text: reply.text };
+            }
+
+            // 续接片段只有当前协议懂，留在这一轮里；日志里存中性的条目。
+            if (reply.continuation.length > 0) wire.push(...reply.continuation);
+            else wire.push(...reply.calls.map(call => ({ kind: "tool-call" as const, call })));
+
+            for (const call of reply.calls) {
+              const outcome = await tools.call(call, signal);
+              await session.append({ kind: "tool-call", call }, settings.name);
+              const result: ModelItem = {
+                kind: "tool-result",
+                call,
+                value: outcome.type === "ok" ? outcome.value : outcome.message,
+              };
+              await session.append(result, settings.name);
+              wire.push(result);
+            }
+          }
+
+          return { type: "error", message: `这一轮问了 ${settings.maxSteps} 次模型还没有结论` };
+        },
+      };
+
+      host.provide("agent", agent);
+    },
+  };
+}

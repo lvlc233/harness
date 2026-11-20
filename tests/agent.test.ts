@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { agentMode, type Agent } from "../src/agent/mode.ts";
+import { createAssembly } from "../src/harness/assembly.ts";
+import type { Model, ModelReply, ModelRequest } from "../src/providers/contract.ts";
+import { modelsCapability } from "../src/providers/plugin.ts";
+import { localSandbox } from "../src/sandbox/plugin.ts";
+import { storageCapability, type Storage } from "../src/storage/plugin.ts";
+import { createMemoryBackend } from "../src/storage/session.ts";
+import { fileTools } from "../src/tools/files.ts";
+import { toolsCapability } from "../src/tools/registry.ts";
+
+/** 按剧本回话的模型，顺便把每次请求记下来。 */
+function scripted(script: readonly ModelReply[]): { model: Model; requests: ModelRequest[] } {
+  const requests: ModelRequest[] = [];
+  const queue = [...script];
+  return {
+    requests,
+    model: {
+      id: "fake",
+      async ask(request) {
+        requests.push(request);
+        const reply = queue.shift();
+        if (!reply) throw new Error("剧本用完了");
+        return reply;
+      },
+    },
+  };
+}
+
+type MountOptions = Readonly<{ name?: string; maxSteps?: number; instructions?: string }>;
+
+async function mounted(script: readonly ModelReply[], dir: string, options: MountOptions = {}) {
+  const fake = scripted(script);
+  const assembly = createAssembly();
+  await assembly.load([
+    { id: "tools", plugin: toolsCapability },
+    { id: "sandbox", plugin: localSandbox(dir) },
+    { id: "files", plugin: fileTools },
+    { id: "storage", plugin: storageCapability(createMemoryBackend()) },
+    { id: "models", plugin: modelsCapability([{ id: "fake", open: () => fake.model }]) },
+    {
+      id: "mode",
+      plugin: agentMode({
+        name: options.name ?? "读一读",
+        provider: "fake",
+        model: "m",
+        ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
+        ...(options.maxSteps === undefined ? {} : { maxSteps: options.maxSteps }),
+      }),
+    },
+  ]);
+  return { assembly, fake, agent: assembly.get<Agent>("agent")! };
+}
+
+test("一轮里模型直接给结论：日志里留下人和 agent 各一句", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "harness-agent-"));
+  try {
+    const { assembly, fake, agent } = await mounted([{ kind: "final", text: "好" }], dir, { instructions: "别废话" });
+    const storage = assembly.get<Storage>("storage")!;
+    const session = await storage.create("w");
+
+    const result = await agent.turn(session, "在吗", new AbortController().signal);
+    assert.deepEqual(result, { type: "final", text: "好" });
+
+    const events = await session.events();
+    assert.deepEqual(events.map(event => event.item), [
+      { kind: "text", from: "outside", text: "在吗" },
+      { kind: "text", from: "agent", text: "好" },
+    ]);
+    assert.deepEqual(events.map(event => event.mode), ["读一读", "读一读"]);
+
+    assert.equal(fake.requests[0].instructions, "别废话");
+    assert.deepEqual(fake.requests[0].tools?.map(tool => tool.name).sort(), ["list_dir", "read_file", "write_file"]);
+
+    await assembly.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("模型要调工具：真跑一遍，结果写回日志，再问一次", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "harness-agent-"));
+  await writeFile(join(dir, "a.txt"), "内容", "utf8");
+  const call = { id: "c1", name: "read_file", input: { path: "a.txt" } };
+  try {
+    const { assembly, fake, agent } = await mounted([
+      { kind: "tool-calls", calls: [call], continuation: [{ kind: "native", protocol: "fake", value: { step: 1 } }] },
+      { kind: "final", text: "读到了" },
+    ], dir);
+
+    const storage = assembly.get<Storage>("storage")!;
+    const session = await storage.create("w");
+
+    const result = await agent.turn(session, "读一下", new AbortController().signal);
+    assert.deepEqual(result, { type: "final", text: "读到了" });
+
+    const events = await session.events();
+    assert.deepEqual(events.map(event => event.item), [
+      { kind: "text", from: "outside", text: "读一下" },
+      { kind: "tool-call", call },
+      { kind: "tool-result", call, value: "内容" },
+      { kind: "text", from: "agent", text: "读到了" },
+    ]);
+
+    // 第二次请求带上了续接片段（留在这一轮里）和工具结果。
+    const second = fake.requests[1].items;
+    assert.deepEqual(second.at(-2), { kind: "native", protocol: "fake", value: { step: 1 } });
+    assert.deepEqual(second.at(-1), { kind: "tool-result", call, value: "内容" });
+
+    await assembly.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("问了 maxSteps 次还没结论：给错误，不往日志里编一句话", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "harness-agent-"));
+  const call = { id: "c", name: "list_dir", input: { path: "." } };
+  const loop: ModelReply = { kind: "tool-calls", calls: [call], continuation: [] };
+  try {
+    const { assembly, agent } = await mounted([loop, loop, loop], dir, { name: "转圈", maxSteps: 2 });
+
+    const storage = assembly.get<Storage>("storage")!;
+    const session = await storage.create("w");
+
+    const result = await agent.turn(session, "转吧", new AbortController().signal);
+    assert.equal(result.type, "error");
+    if (result.type !== "error") return;
+    assert.match(result.message, /2 次/);
+
+    const events = await session.events();
+    assert.equal(events.filter(event => event.item.kind === "text" && event.item.from === "agent").length, 0);
+    assert.deepEqual(events.map(event => event.mode), ["转圈", "转圈", "转圈", "转圈", "转圈"]);
+
+    await assembly.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
