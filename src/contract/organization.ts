@@ -10,8 +10,9 @@ import type { RunExecution } from "./run";
  *
  * `input` 为 undefined 表示接着已有材料续跑，不再追加新的输入。
  * 写入端由 harness 绑定好作用域与运行，组织方式只管往下写。
+ * Request/Response 会经过 Run 的等待通道，harness 不解释它们。
  */
-export type Organization<Material, Input, Output> = (
+export type Organization<Material, Input, Output, Request = null, Response = never> = (
   material: readonly Material[],
   append: (material: Material) => Promise<void>,
-) => RunExecution<Input | undefined, Output, null, never>;
+) => RunExecution<Input | undefined, Output, Request, Response>;

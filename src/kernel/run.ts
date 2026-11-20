@@ -43,6 +43,8 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     readonly input: Input,
     private readonly journal: RunJournal<Input, Output, Request>,
     private readonly execute: RunExecution<Input, Output, Request, Response>,
+    /** 发起这次运行的运行；由调用方给，内核不解释。 */
+    private readonly parent?: string,
   ) {}
 
   /** 建立一次运行并写入 created。 */
@@ -52,9 +54,12 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     options: {
       journal: RunJournal<Input, Output, Request>;
       execute: RunExecution<Input, Output, Request, Response>;
+      parent?: string;
     },
   ): Promise<Run<Input, Output, Request, Response>> {
-    const run = new Run<Input, Output, Request, Response>(id, input, options.journal, options.execute);
+    const run = new Run<Input, Output, Request, Response>(
+      id, input, options.journal, options.execute, options.parent,
+    );
     await run.transition({ status: "created" });
     return run;
   }
@@ -172,6 +177,7 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
       id: this.id,
       input: this.input,
       sequence: previous ? previous.sequence + 1 : 0,
+      ...(this.parent === undefined ? {} : { parent: this.parent }),
       ...next,
     }) as RunSnapshot<Input, Output, Request>;
     await this.journal.append(record);

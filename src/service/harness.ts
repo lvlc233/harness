@@ -2,6 +2,7 @@
  * 装配：把组织方式、运行记录与存储接成一个可用的 harness。
  *
  * 这里不认识材料——它只知道运行、记录和作用域。材料是什么由组织方式决定。
+ * 运行可以在同一进程里被观察、回答和取消；跨进程的接口留给产品自己接。
  */
 import { randomUUID } from "node:crypto";
 import type { Organization } from "../contract/organization";
@@ -11,10 +12,10 @@ import type { Memory } from "../constitution/memory";
 import type { RunJournalPort } from "../constitution/journal";
 import { Run } from "../kernel/run";
 
-export type HarnessOptions<Material, Input, Output> = Readonly<{
+export type HarnessOptions<Material, Input, Output, Request, Response> = Readonly<{
   store: Memory<Material>;
-  journal: RunJournalPort<Input | undefined, Output, null>;
-  organize: Organization<Material, Input, Output>;
+  journal: RunJournalPort<Input | undefined, Output, Request>;
+  organize: Organization<Material, Input, Output, Request, Response>;
 }>;
 
 export type HarnessResult<Output> = Readonly<{
@@ -25,33 +26,83 @@ export type HarnessResult<Output> = Readonly<{
   output?: Output;
 }>;
 
+/** 一次已经开始的运行。 */
+export type HarnessRun<Output> = Readonly<{
+  runId: string;
+  scopeId: string;
+  done: Promise<HarnessResult<Output>>;
+}>;
+
+export type HarnessState<Input, Output, Request> = RunSnapshot<Input | undefined, Output, Request>;
+
 export type HarnessRunSummary<Input> = Readonly<{ id: string; status: RunStatus; input?: Input }>;
 
 export type HarnessScopeSummary = Readonly<{ id: string; records: number; runs: number }>;
 
-export function createHarness<Material, Input, Output>({ store, journal, organize }: HarnessOptions<Material, Input, Output>) {
-  const finish = (
-    runId: string,
-    scopeId: string,
-    snapshot: RunSnapshot<Input | undefined, Output, null>,
-  ): HarnessResult<Output> => ({
+export function createHarness<Material, Input, Output, Request = null, Response = never>({
+  store, journal, organize,
+}: HarnessOptions<Material, Input, Output, Request, Response>) {
+  type Snapshot = HarnessState<Input, Output, Request>;
+  type Live = Run<Input | undefined, Output, Request, Response>;
+  /** 本进程里还在跑的运行。跨进程要另做接口。 */
+  const live = new Map<string, Live>();
+  const watchers = new Map<string, Set<(state: Snapshot) => void>>();
+
+  const notify = (state: Snapshot) => {
+    for (const listener of watchers.get(state.id) ?? []) listener(state);
+  };
+
+  // 先落盘再通知：看得到的状态不会比记录里的多。
+  const journalFor = {
+    async append(state: Snapshot) {
+      await journal.append(state);
+      notify(state);
+    },
+  };
+
+  const finish = (runId: string, scopeId: string, state: Snapshot): HarnessResult<Output> => ({
     runId,
     scopeId,
-    status: snapshot.status,
-    ...(snapshot.status === "completed" ? { output: snapshot.output } : {}),
+    status: state.status,
+    ...(state.status === "completed" ? { output: state.output } : {}),
   });
 
-  const start = async (
+  const create = async (
     runId: string,
     input: Input | undefined,
     scopeId: string,
     material: readonly Material[],
-  ): Promise<HarnessResult<Output>> => {
+    parent?: string,
+  ): Promise<Live> => {
     const append = (item: Material) => store.append({ scope: "session", scopeId, runId, material: item });
-    const execute = organize(material, append);
-    const run = await Run.create<Input | undefined, Output, null, never>(runId, input, { journal, execute });
-    return finish(runId, scopeId, await run.start());
+    const run = await Run.create<Input | undefined, Output, Request, Response>(runId, input, {
+      journal: journalFor,
+      execute: organize(material, append),
+      ...(parent === undefined ? {} : { parent }),
+    });
+    live.set(runId, run);
+    return run;
   };
+
+  const launch = async (
+    input: Input | undefined,
+    scopeId: string,
+    material: readonly Material[],
+    parent?: string,
+  ): Promise<HarnessRun<Output>> => {
+    const runId = randomUUID();
+    const run = await create(runId, input, scopeId, material, parent);
+    const done = run.start().then(
+      state => finish(runId, scopeId, state),
+    ).finally(() => {
+      live.delete(runId);
+      watchers.delete(runId);
+    });
+    return { runId, scopeId, done };
+  };
+
+  const materialOf = async (scopeId: string) =>
+    (await store.read("session", scopeId)).map(record => record.material);
 
   const runs = async (): Promise<readonly HarnessRunSummary<Input>[]> => {
     const summaries: HarnessRunSummary<Input>[] = [];
@@ -73,12 +124,21 @@ export function createHarness<Material, Input, Output>({ store, journal, organiz
     return summaries.sort((left, right) => left.id.localeCompare(right.id));
   };
 
+  /** 在作用域里开一次运行；不阻塞，交给调用方去观察或回答。 */
+  const start = async (
+    input: Input,
+    options: { scope?: string; parent?: string } = {},
+  ): Promise<HarnessRun<Output>> => {
+    const scopeId = options.scope ?? randomUUID();
+    return launch(input, scopeId, await materialOf(scopeId), options.parent);
+  };
+
   return {
-    /** 开始一次运行。给了作用域就接着那段材料走。 */
-    async run(input: Input, options: { scope?: string } = {}): Promise<HarnessResult<Output>> {
-      const scopeId = options.scope ?? randomUUID();
-      const material = (await store.read("session", scopeId)).map(record => record.material);
-      return start(randomUUID(), input, scopeId, material);
+    start,
+
+    /** 开始一次运行，等它到终态。 */
+    async run(input: Input, options: { scope?: string; parent?: string } = {}): Promise<HarnessResult<Output>> {
+      return (await start(input, options)).done;
     },
 
     /** 从记录恢复：读出材料、起一次新运行。旧记录不改写。 */
@@ -93,11 +153,36 @@ export function createHarness<Material, Input, Output>({ store, journal, organiz
       for (const scopeId of await store.list("session")) {
         const records = await store.read("session", scopeId);
         if (records.some(record => record.runId === runId)) {
-          return start(randomUUID(), undefined, scopeId, records.map(record => record.material));
+          return (await launch(undefined, scopeId, records.map(record => record.material))).done;
         }
       }
       // 一条材料都没写过：什么都没发生，按原输入重来。
-      return start(randomUUID(), last.input, randomUUID(), []);
+      return (await launch(last.input, randomUUID(), [])).done;
+    },
+
+    /** 回答一次等待。运行不在本进程或没有对应等待时返回 false。 */
+    async respond(runId: string, requestId: number, response: Response): Promise<boolean> {
+      const run = live.get(runId);
+      return run ? run.respond(requestId, response) : false;
+    },
+
+    /** 请求取消。运行不在本进程时返回 false。 */
+    async cancel(runId: string, reason: unknown = new Error("Run cancelled")): Promise<boolean> {
+      const run = live.get(runId);
+      return run ? run.cancel(reason) : false;
+    },
+
+    /** 观察一次运行的每一次状态变化；订阅时已有的状态会先给一次。 */
+    watch(runId: string, listener: (state: Snapshot) => void): () => void {
+      const set = watchers.get(runId) ?? new Set<(state: Snapshot) => void>();
+      watchers.set(runId, set);
+      set.add(listener);
+      const running = live.get(runId);
+      if (running) listener(running.snapshot);
+      return () => {
+        set.delete(listener);
+        if (!set.size) watchers.delete(runId);
+      };
     },
 
     runs,
@@ -115,7 +200,7 @@ export function createHarness<Material, Input, Output>({ store, journal, organiz
     },
 
     /** 读一次运行的状态序列。 */
-    show(runId: string): Promise<readonly RunSnapshot<Input | undefined, Output, null>[]> {
+    show(runId: string): Promise<readonly Snapshot[]> {
       return journal.read(runId);
     },
   };
