@@ -3,7 +3,7 @@
  *
  * 这是执行侧的事：许可构成只说"允许、拒绝、先问"，这里负责按它拦住或放行。
  */
-import type { PermissionPolicy } from "../constitution/permissions/permissions";
+import type { PermissionPolicy } from "../constitution/permission";
 
 export class PermissionDeniedError extends Error {
   constructor() {

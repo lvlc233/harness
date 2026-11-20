@@ -17,7 +17,6 @@ export type OrganizationPorts<Material> = Readonly<{
 
 /**
  * 一次运行的执行函数。
- *
  * `input` 为 undefined 表示接着已有材料续跑，不再追加新的输入。
  * Request/Response 会经过 Run 的等待通道，harness 不解释它们。
  */
