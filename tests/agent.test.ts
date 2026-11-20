@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { agentMode, type Agent } from "../src/agent/mode.ts";
-import { createAssembly } from "../src/harness/assembly.ts";
+import { createAssembly, type Plugin } from "../src/harness/assembly.ts";
 import type { Model, ModelReply, ModelRequest } from "../src/providers/contract.ts";
 import { modelsCapability } from "../src/providers/plugin.ts";
 import { localSandbox } from "../src/sandbox/plugin.ts";
+import { skillsCapability } from "../src/skills/plugin.ts";
+import { skillTools } from "../src/skills/tools.ts";
+import type { SkillRegistry } from "../src/skills/skill.ts";
 import { storageCapability, type Storage } from "../src/storage/plugin.ts";
 import { createMemoryBackend } from "../src/storage/session.ts";
 import { fileTools } from "../src/tools/files.ts";
@@ -31,7 +34,18 @@ function scripted(script: readonly ModelReply[]): { model: Model; requests: Mode
   };
 }
 
-type MountOptions = Readonly<{ name?: string; maxSteps?: number; instructions?: string }>;
+type MountOptions = Readonly<{ name?: string; maxSteps?: number; instructions?: string; skill?: boolean }>;
+
+/** 一条直接登记进去的 skill，不走目录。 */
+function skillFixture(): Plugin {
+  return {
+    needs: ["skills"],
+    install(host) {
+      const skills = host.get<SkillRegistry>("skills")!;
+      host.effect(skills.add({ name: "deploy", description: "怎么发版", body: async () => "先跑检查再发" }));
+    },
+  };
+}
 
 async function mounted(script: readonly ModelReply[], dir: string, options: MountOptions = {}) {
   const fake = scripted(script);
@@ -40,6 +54,8 @@ async function mounted(script: readonly ModelReply[], dir: string, options: Moun
     { id: "tools", plugin: toolsCapability },
     { id: "sandbox", plugin: localSandbox(dir) },
     { id: "files", plugin: fileTools },
+    { id: "skills", plugin: skillsCapability },
+    ...(options.skill ? [{ id: "skill-tools", plugin: skillTools }, { id: "skill-fixture", plugin: skillFixture() }] : []),
     { id: "storage", plugin: storageCapability(createMemoryBackend()) },
     { id: "models", plugin: modelsCapability([{ id: "fake", open: () => fake.model }]) },
     {
@@ -135,6 +151,38 @@ test("问了 maxSteps 次还没结论：给错误，不往日志里编一句话"
     const events = await session.events();
     assert.equal(events.filter(event => event.item.kind === "text" && event.item.from === "agent").length, 0);
     assert.deepEqual(events.map(event => event.mode), ["转圈", "转圈", "转圈", "转圈", "转圈"]);
+
+    await assembly.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("skill 进指令位，正文靠 read_skill 取", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "harness-agent-"));
+  const call = { id: "c1", name: "read_skill", input: { name: "deploy" } };
+  try {
+    const { assembly, fake, agent } = await mounted([
+      { kind: "tool-calls", calls: [call], continuation: [{ kind: "native", protocol: "fake", value: { step: 1 } }] },
+      { kind: "final", text: "照做了" },
+    ], dir, { skill: true });
+
+    const storage = assembly.get<Storage>("storage")!;
+    const session = await storage.create("w");
+    const result = await agent.turn(session, "怎么发版", new AbortController().signal);
+    assert.deepEqual(result, { type: "final", text: "照做了" });
+
+    // 目录在指令位里：名字和描述，正文不在。
+    const instructions = fake.requests[0].instructions ?? "";
+    assert.match(instructions, /deploy/);
+    assert.match(instructions, /怎么发版/);
+    assert.doesNotMatch(instructions, /先跑检查再发/);
+
+    // 正文要模型自己调工具来取。
+    const events = await session.events();
+    const outcome = events.find(event => event.item.kind === "tool-result");
+    assert.ok(outcome && outcome.item.kind === "tool-result");
+    assert.equal(outcome.item.value, "先跑检查再发");
 
     await assembly.dispose();
   } finally {

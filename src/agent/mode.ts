@@ -8,6 +8,7 @@
 import type { Plugin } from "../harness/assembly";
 import type { Model, ModelItem } from "../providers/contract";
 import type { Models } from "../providers/plugin";
+import type { SkillRegistry } from "../skills/skill";
 import type { Session } from "../storage/session";
 import type { Storage } from "../storage/plugin";
 import type { ToolRegistry } from "../tools/registry";
@@ -40,18 +41,32 @@ function checkOptions(options: AgentModeOptions): AgentModeOptions {
   return { ...options, maxSteps };
 }
 
+/** 指令位：模式自己的话 + 当前有哪些 skill。 */
+function instructionsFor(skills: SkillRegistry, base?: string): string | undefined {
+  const list = skills.list();
+  const parts = [
+    base,
+    list.length > 0
+      ? `可用的 skill：\n${list.map(skill => `- ${skill.name}：${skill.description}`).join("\n")}\n要用哪一份，调 read_skill 取正文。`
+      : undefined,
+  ].filter((part): part is string => Boolean(part));
+  return parts.length > 0 ? parts.join("\n\n") : undefined;
+}
+
 export function agentMode(options: AgentModeOptions): Plugin {
   const settings = checkOptions(options);
 
   return {
-    needs: ["models", "tools", "storage"],
+    needs: ["models", "tools", "storage", "skills"],
     install(host) {
       const models = host.get<Models>("models");
       const tools = host.get<ToolRegistry>("tools");
       const storage = host.get<Storage>("storage");
+      const skills = host.get<SkillRegistry>("skills");
       if (!models) throw new Error("供应商能力还没有挂上");
       if (!tools) throw new Error("工具能力还没有挂上");
       if (!storage) throw new Error("存储能力还没有挂上");
+      if (!skills) throw new Error("skill 能力还没有挂上");
 
       const model: Model = models.open(settings.provider, settings.model);
 
@@ -67,8 +82,9 @@ export function agentMode(options: AgentModeOptions): Plugin {
 
           for (let step = 0; step < settings.maxSteps!; step++) {
             signal.throwIfAborted();
+            const instructions = instructionsFor(skills, settings.instructions);
             const reply = await model.ask({
-              ...(settings.instructions === undefined ? {} : { instructions: settings.instructions }),
+              ...(instructions === undefined ? {} : { instructions }),
               items: wire,
               tools: tools.declare(),
             }, signal);

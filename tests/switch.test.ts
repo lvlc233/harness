@@ -9,6 +9,7 @@ import { createAssembly, type Row } from "../src/harness/assembly.ts";
 import type { Model, ModelReply, ModelRequest } from "../src/providers/contract.ts";
 import { modelsCapability } from "../src/providers/plugin.ts";
 import { localSandbox } from "../src/sandbox/plugin.ts";
+import { skillsCapability } from "../src/skills/plugin.ts";
 import { storageCapability, type Storage } from "../src/storage/plugin.ts";
 import { createMemoryBackend } from "../src/storage/session.ts";
 import { fileTools } from "../src/tools/files.ts";
@@ -51,6 +52,7 @@ test("同一个会话，换一个模式接着说，历史照样在", async () =>
     { id: "tools", plugin: toolsCapability },
     { id: "sandbox", plugin: localSandbox(dir) },
     { id: "files", plugin: fileTools },
+    { id: "skills", plugin: skillsCapability },
     { id: "storage", plugin: storageCapability(backend) },
     { id: "models", plugin: modelsCapability([{ id: "fake", open: () => calling.model }]) },
     { id: "mode", plugin: agentMode({ name: "读一读", provider: "fake", model: "m" }) },
