@@ -71,6 +71,7 @@ function decode(payload: unknown): ModelReply {
       // 保持服务端返回的块与顺序，保留下一轮所需的推理签名。
       continuation: [{
         kind: "native",
+        protocol: "anthropic-messages",
         value: { role: "assistant", content: payload.content } satisfies Message,
       }],
     };
@@ -95,7 +96,7 @@ function declareTool(tool: ToolDefinition): Wire {
   return { name: tool.name, description: tool.description, input_schema: schema };
 }
 
-function blocksFor(item: ModelItem): { role: Message["role"]; content: readonly unknown[] } {
+function blocksFor(item: ModelItem): { role: Message["role"]; content: readonly unknown[] } | undefined {
   switch (item.kind) {
     case "text":
       return { role: item.from === "outside" ? "user" : "assistant", content: [{ type: "text", text: item.text }] };
@@ -115,7 +116,8 @@ function blocksFor(item: ModelItem): { role: Message["role"]; content: readonly 
         content: [{ type: "tool_result", tool_use_id: item.call.id, content: toolResultText(item.value) }],
       };
     case "native": {
-      // 协议自己的消息，原样带回去。
+      // 别的协议留下的续接片段，这里只能丢掉。
+      if (item.protocol !== "anthropic-messages") return undefined;
       if (!isMessage(item.value)) throw new Error("Invalid Anthropic native item");
       return { role: item.value.role, content: item.value.content };
     }
@@ -134,7 +136,9 @@ export const anthropicMessagesProtocol: ModelProtocol = {
 
     const messages: Message[] = [];
     for (const item of request.items) {
-      const { role, content } = blocksFor(item);
+      const built = blocksFor(item);
+      if (!built) continue;
+      const { role, content } = built;
       const previous = messages.at(-1);
       if (previous?.role === role) {
         // 一轮中的多条工具结果属于同一条消息。

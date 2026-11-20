@@ -62,7 +62,7 @@ function functionCall(call: ToolCall): Wire {
   };
 }
 
-function message(item: ModelItem): Wire {
+function message(item: ModelItem): Wire | undefined {
   switch (item.kind) {
     case "text":
       return { role: item.from === "outside" ? "user" : "assistant", content: item.text };
@@ -72,7 +72,7 @@ function message(item: ModelItem): Wire {
       return { role: "tool", tool_call_id: item.call.id, content: toolResultText(item.value) };
     case "native":
       // 协议自己的消息，原样带回去。
-      return item.value as Wire;
+      return item.protocol === "chat-completions" ? (item.value as Wire) : undefined;
   }
 }
 
@@ -82,7 +82,10 @@ export const openAIChatCompletionsProtocol: ModelProtocol = {
   encode(request, stream) {
     const messages: Wire[] = [];
     if (request.instructions !== undefined) messages.push({ role: "system", content: request.instructions });
-    for (const item of request.items) messages.push(message(item));
+    for (const item of request.items) {
+      const built = message(item);
+      if (built) messages.push(built);
+    }
     const tools = (request.tools ?? []).map(declareTool);
     return {
       messages,
@@ -134,6 +137,7 @@ export const openAIChatCompletionsProtocol: ModelProtocol = {
       calls: wireCalls.map(decodeCall),
       continuation: [{
         kind: "native",
+        protocol: "chat-completions",
         value: { role: "assistant", content: content ?? null, tool_calls: wireCalls },
       }],
     };

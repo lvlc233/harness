@@ -22,7 +22,12 @@ function request(items: ModelRequest["items"], extra: Partial<ModelRequest> = {}
 test("Chat Completions：条目编成 messages，工具编成 function", () => {
   const body = openAIChatCompletionsProtocol.encode(request([
     { kind: "text", from: "outside", text: "读一下" },
-    { kind: "native", value: { role: "assistant", content: null, tool_calls: [] } },
+    {
+      kind: "native",
+      protocol: "chat-completions",
+      value: { role: "assistant", content: null, tool_calls: [] },
+    },
+    { kind: "native", protocol: "responses", value: { type: "reasoning" } },
   ], { instructions: "你是助手", tools: [tool], maxOutputTokens: 64 }), false);
 
   assert.equal(body.model, undefined);
@@ -144,6 +149,7 @@ test("Anthropic：文本与工具调用解成条目，续接带原始块", () =>
   assert.deepEqual(calls.calls, [{ id: "a", name: "read_file", input: { path: "x" } }]);
   assert.deepEqual(calls.continuation, [{
     kind: "native",
+    protocol: "anthropic-messages",
     value: { role: "assistant", content: [{ type: "text", text: "想一下" }, { type: "tool_use", id: "a", name: "read_file", input: { path: "x" } }] },
   }]);
 });

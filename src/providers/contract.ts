@@ -12,8 +12,8 @@ export type ModelItem =
   | Readonly<{ kind: "text"; from: "outside" | "agent"; text: string }>
   | Readonly<{ kind: "tool-call"; call: ToolCall }>
   | Readonly<{ kind: "tool-result"; call: ToolCall; value: unknown }>
-  /** 协议自己的续接片段；只有同一个协议能解释。 */
-  | Readonly<{ kind: "native"; value: unknown }>;
+  /** 协议自己的续接片段；带上协议名，换个协议就只能丢掉。 */
+  | Readonly<{ kind: "native"; protocol: string; value: unknown }>;
 
 export type ModelRequest = Readonly<{
   /** 指令位：协议自己的 system。 */

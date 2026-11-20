@@ -73,7 +73,7 @@ function toolItem(tool: ToolDefinition, customTools: boolean): Wire {
   return { type: "function", name, description, parameters: input.schema, strict: false };
 }
 
-function inputItem(item: ModelItem): Wire {
+function inputItem(item: ModelItem): Wire | undefined {
   switch (item.kind) {
     case "text":
       return item.from === "outside"
@@ -93,7 +93,8 @@ function inputItem(item: ModelItem): Wire {
         output: toolResultText(item.value),
       };
     case "native":
-      return item.value as Wire;
+      // 别的协议留下的续接片段，这里只能丢掉。
+      return item.protocol === "responses" ? (item.value as Wire) : undefined;
   }
 }
 
@@ -106,7 +107,10 @@ export function createOpenAIResponsesProtocol({ customTools = true } = {}): Mode
       const tools = (request.tools ?? []).map(tool => toolItem(tool, customTools));
       return {
         ...(request.instructions === undefined ? {} : { instructions: request.instructions }),
-        input: request.items.map(inputItem),
+        input: request.items.flatMap(item => {
+          const built = inputItem(item);
+          return built === undefined ? [] : [built];
+        }),
         // 本地重传历史时，模型需要在响应中返回可续接的推理项。
         store: false,
         include: ["reasoning.encrypted_content"],
@@ -153,7 +157,7 @@ export function createOpenAIResponsesProtocol({ customTools = true } = {}): Mode
         return {
           kind: "tool-calls",
           calls,
-          continuation: payload.output.map(item => ({ kind: "native" as const, value: item })),
+          continuation: payload.output.map(item => ({ kind: "native" as const, protocol: "responses", value: item })),
         };
       }
       if (text.length === 0) throw new Error("OpenAI Responses returned no final text");

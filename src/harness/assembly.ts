@@ -25,8 +25,8 @@ export type Host = Readonly<{
 export type Plugin = Readonly<{
   /** 挂之前，这些名字必须已经有人交出。 */
   needs?: readonly string[];
-  /** 挂上时调用；返回撤销动作，效果等同 host.effect。 */
-  install(host: Host): void | Disposable;
+  /** 挂上时调用；返回撤销动作，效果等同 host.effect。可以是异步的。 */
+  install(host: Host): void | Disposable | Promise<void | Disposable>;
 }>;
 
 /** 一行：一个插件和它的配置。 */
