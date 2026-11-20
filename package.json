@@ -3,22 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "bin": {
-    "harness": "bin/harness.mjs"
-  },
   "engines": {
     "node": ">=22"
   },
   "files": [
-    "bin",
     "src",
     "docs",
     "README.md",
     "harness.config.example.yml"
   ],
   "scripts": {
-    "harness": "node bin/harness.mjs",
-    "ui": "node bin/ui.mjs",
     "check": "tsc --noEmit",
     "test": "tsx --test \"tests/**/*.test.ts\""
   },
