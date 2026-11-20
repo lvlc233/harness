@@ -11,6 +11,7 @@ import type { Models } from "../providers/plugin";
 import type { ModelStreamObserver } from "../providers/model-usage";
 import type { SkillRegistry } from "../skills/skill";
 import type { Session } from "../storage/session";
+import { turnIsOpen } from "../storage/session";
 import type { Storage } from "../storage/plugin";
 import type { ToolRegistry } from "../tools/registry";
 import { contextOf, foldIfNeeded, sizeOf } from "./context";
@@ -100,6 +101,10 @@ export function agentMode(options: AgentModeOptions): Plugin {
             await session.append({ kind: "error", message }, name);
             return { type: "error", message };
           };
+
+          // 上一轮没落定就不再开一轮：日志里一条没收尾的 turn 说明它还在跑或者崩了。
+          if (turnIsOpen(await session.events()))
+            return { type: "error", message: "上一轮还没落定，先别开新的" };
 
           await session.append({ kind: "turn" }, name);
           const said: ModelItem = { kind: "text", from: "outside", text: input };

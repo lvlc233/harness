@@ -7,7 +7,7 @@
 import type { Plugin } from "../harness/assembly";
 import type { Model } from "../providers/contract";
 import type { Models } from "../providers/plugin";
-import { itemsOf } from "../storage/session";
+import { itemsOf, turnIsOpen } from "../storage/session";
 import type { Storage } from "../storage/plugin";
 import type { Agent, TurnResult } from "./mode";
 
@@ -44,6 +44,10 @@ export function answerMode(options: AnswerModeOptions): Plugin {
             await session.append({ kind: "error", message }, options.name);
             return { type: "error", message };
           };
+
+          // 上一轮没落定就不再开一轮。
+          if (turnIsOpen(await session.events()))
+            return { type: "error", message: "上一轮还没落定，先别开新的" };
 
           await session.append({ kind: "turn" }, options.name);
           await session.append({ kind: "item", item: { kind: "text", from: "outside", text: input } }, options.name);

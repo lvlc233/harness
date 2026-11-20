@@ -41,6 +41,36 @@ export function itemsOf(events: readonly SessionEvent[]): ModelItem[] {
   return events.flatMap(event => event.kind === "item" ? [event.item] : []);
 }
 
+/**
+ * 最后一条 turn 到底落定没有。
+ *
+ * 落定 = 之后出现过 agent 的话、出错、或者打断；只有工具调用和工具结果不算。
+ * 一轮没落定，就不该再开一轮——这不是锁，是日志自己说的。
+ */
+export function turnIsOpen(events: readonly SessionEvent[]): boolean {
+  let open = false;
+  for (const event of events) {
+    if (event.kind === "turn") {
+      open = true;
+      continue;
+    }
+    if (!open) continue;
+    if (event.kind === "error" || event.kind === "interrupt") {
+      open = false;
+      continue;
+    }
+    if (event.kind === "item" && event.item.kind === "text" && event.item.from === "agent") open = false;
+  }
+  return open;
+}
+
+/** 把一条没收尾的轮标记成打断；没有就返回 false。 */
+export async function interruptOpenTurn(session: Session, mode: string): Promise<boolean> {
+  if (!turnIsOpen(await session.events())) return false;
+  await session.append({ kind: "interrupt" }, mode);
+  return true;
+}
+
 export type SessionSummary = Readonly<{
   id: string;
   workspace: string;
