@@ -9,6 +9,7 @@ import { tool } from "../src/tools/tool";
 const signal = new AbortController().signal;
 const control = { signal, wait: () => { throw new Error("unexpected wait"); } };
 const append = async () => {};
+const ports = { append, runId: "test" };
 
 test("model targets send protocol-specific HTTP requests and return tool results", async t => {
   const seen: { path?: string; method?: string; headers: IncomingHttpHeaders; body: string }[] = [];
@@ -61,7 +62,7 @@ test("model targets send protocol-specific HTTP requests and return tool results
   });
   for (const model of targets) {
     const organize = createConversationOrganization<string>({ model, tools: [double], maxSteps: 2 });
-    assert.equal(await organize([], append)("Double 3.", control), "6");
+    assert.equal(await organize([], ports)("Double 3.", control), "6");
   }
 
   assert.deepEqual(seen.map(request => [request.method, request.path]), [

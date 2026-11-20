@@ -16,6 +16,7 @@ const definition = {
 const signal = new AbortController().signal;
 const control = { signal, wait: () => { throw new Error("unexpected wait"); } };
 const append = async () => {};
+const ports = { append, runId: "test" };
 
 test("output truncation in complete JSON preserves text and usage without executing tools", async () => {
   const cases = [
@@ -48,7 +49,7 @@ test("output truncation in complete JSON preserves text and usage without execut
       }],
       maxSteps: 2,
     });
-    await assert.rejects(organize([], append)("double 3", control), error =>
+    await assert.rejects(organize([], ports)("double 3", control), error =>
       error instanceof PartialModelError && error.partialText === "Partial" && error.usage?.totalTokens === 10);
   }
 });
@@ -75,7 +76,7 @@ function fixture(codec: ConversationCodec, responses: unknown[]) {
     tools: [binding],
     maxSteps: 3,
   });
-  return { requests, executed, run: () => organize([], append)("double 3", control) };
+  return { requests, executed, run: () => organize([], ports)("double 3", control) };
 }
 
 test("Responses preserves native continuation and correlates a tool result", async () => {
@@ -139,5 +140,5 @@ test("a tool unsupported by the target cannot execute even if the model names it
     maxSteps: 2,
   });
   assert.equal(organize.unavailable[0]?.tool.id, textTool.id);
-  assert.equal(await organize([], append)("double 3", control), "unavailable");
+  assert.equal(await organize([], ports)("double 3", control), "unavailable");
 });

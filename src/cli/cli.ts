@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createJsonlMemory } from "../adapters/memory-jsonl";
 import { createJsonlRunJournal } from "../adapters/run-jsonl";
-import type { Organization } from "../contract/organization";
 import type { ToolCall } from "../contract/tool";
 import { auditConversation } from "../loops/conversation/audit";
 import { createConversationOrganization } from "../loops/conversation/loop";
@@ -15,6 +14,7 @@ import type { ConversationMaterial } from "../loops/conversation/material";
 import type { ConversationModel } from "../loops/conversation/projection";
 import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "../loops/conversation/protocols/targets";
 import { createHarness } from "../service/harness";
+import { createReadOnlyHarness } from "../service/readonly";
 import { createFileTools } from "../tools/files";
 import { createPermissions, PermissionDeniedError } from "../tools/permissions";
 
@@ -55,11 +55,6 @@ function storage(directory: string) {
     journal: createJsonlRunJournal<string | undefined, string, null>(join(directory, "runs")),
   };
 }
-
-/** 只读用法（list/show）不需要模型，但装配仍要求一个组织方式。 */
-const readOnly: Organization<Material, string, string> = () => {
-  throw new Error("This harness can only read records");
-};
 
 function describe(summary: { id: string; status: string; input?: string }): string {
   return `${summary.id}  ${summary.status}${summary.input ? `  ${summary.input}` : ""}`;
@@ -113,7 +108,7 @@ export async function harnessCli(argv: readonly string[]): Promise<number> {
     }
 
     const ports = storage(directory);
-    const harness = createHarness<Material, string, string>({ ...ports, organize: readOnly });
+    const harness = createReadOnlyHarness<Material, string, string>(ports);
 
     if (command === "list") {
       console.log("runs:");

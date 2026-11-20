@@ -77,7 +77,7 @@ export function createHarness<Material, Input, Output, Request = null, Response 
     const append = (item: Material) => store.append({ scope: "session", scopeId, runId, material: item });
     const run = await Run.create<Input | undefined, Output, Request, Response>(runId, input, {
       journal: journalFor,
-      execute: organize(material, append),
+      execute: organize(material, { append, runId }),
       ...(parent === undefined ? {} : { parent }),
     });
     live.set(runId, run);

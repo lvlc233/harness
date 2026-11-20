@@ -5,14 +5,19 @@
  */
 import type { RunExecution } from "./run";
 
+/** 组织方式拿到的写入口。runId 是这次运行自己的身份，用来给子运行记谱系。 */
+export type OrganizationPorts<Material> = Readonly<{
+  append(material: Material): Promise<void>;
+  runId: string;
+}>;
+
 /**
  * 一次运行的执行函数。
  *
  * `input` 为 undefined 表示接着已有材料续跑，不再追加新的输入。
- * 写入端由 harness 绑定好作用域与运行，组织方式只管往下写。
  * Request/Response 会经过 Run 的等待通道，harness 不解释它们。
  */
 export type Organization<Material, Input, Output, Request = null, Response = never> = (
   material: readonly Material[],
-  append: (material: Material) => Promise<void>,
+  ports: OrganizationPorts<Material>,
 ) => RunExecution<Input | undefined, Output, Request, Response>;

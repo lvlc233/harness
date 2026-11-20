@@ -44,7 +44,7 @@ export function createConversationOrganization<Input>({
   const plan = createConversationPlan<Input>(model, tools);
   const dispatcher = createToolDispatcher(plan.exposed);
 
-  const organize: Organization<ConversationMaterial<Input>, Input, string> = (material, append) => {
+  const organize: Organization<ConversationMaterial<Input>, Input, string> = (material, { append }) => {
     const execute: RunExecution<Input | undefined, string, null, never> = async (input, { signal }) => {
       const messages: ConversationMaterial<Input>[] = [...material];
       const push = async (item: ConversationMaterial<Input>) => {

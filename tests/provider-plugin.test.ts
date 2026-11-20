@@ -11,6 +11,7 @@ import { tool } from "../src/tools/tool";
 const signal = new AbortController().signal;
 const control = { signal, wait: () => { throw new Error("unexpected wait"); } };
 const append = async () => {};
+const ports = { append, runId: "test" };
 
 test("an application can register a gateway with its own authentication and reuse a built-in protocol", async t => {
   const seen: { url: string | undefined; headers: IncomingHttpHeaders; body: string }[] = [];
@@ -52,7 +53,7 @@ test("an application can register a gateway with its own authentication and reus
     tools: [add],
     maxSteps: 2,
   });
-  assert.equal(await run([], append)("Add 2 and 3.", control), "5");
+  assert.equal(await run([], ports)("Add 2 and 3.", control), "5");
   assert.equal(seen.length, 2);
   for (const request of seen) {
     assert.equal(request.url, "/gateway/chat");

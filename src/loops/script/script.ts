@@ -22,7 +22,7 @@ export function createScriptOrganization(
   const names = steps.map(step => step.name);
   if (new Set(names).size !== names.length) throw new Error("Script steps need unique names");
 
-  return (material, append) => async (input, { signal }) => {
+  return (material, { append }) => async (input, { signal }) => {
     const done = new Set(material.filter(item => item.status === "done").map(item => item.step));
     const unknown = material
       .filter(item => item.status === "started" && !done.has(item.step))

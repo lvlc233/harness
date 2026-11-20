@@ -139,9 +139,10 @@ test("all model protocols execute tools only after their stream completes", asyn
   const signal = new AbortController().signal;
   const control = { signal, wait: () => { throw new Error("unexpected wait"); } };
   const append = async () => {};
+  const ports = { append, runId: "test" };
   for (const target of targets) {
     const organize = createConversationOrganization<string>({ model: target, tools: [double], maxSteps: 2 });
-    assert.equal(await organize([], append)("Double 3.", control), "6");
+    assert.equal(await organize([], ports)("Double 3.", control), "6");
   }
   assert.equal(calls, 3);
   assert.equal(retries, 1);
@@ -172,7 +173,7 @@ test("all model protocols execute tools only after their stream completes", asyn
 
   const truncated = createOpenAIModel({ ...base, endpoint: origin + "/truncated" });
   const truncatedLoop = createConversationOrganization<string>({ model: truncated, tools: [double], maxSteps: 2 });
-  await assert.rejects(truncatedLoop([], append)("Double 3.", control), error =>
+  await assert.rejects(truncatedLoop([], ports)("Double 3.", control), error =>
     error instanceof PartialModelError && error.partialText === "Partial" && error.usage?.totalTokens === 10);
   assert.equal(calls, 3);
 });
