@@ -9,7 +9,7 @@
 ## 现在有什么
 
 - `src/harness/assembly.ts` 装配：一串插件挂上、卸下、按名字覆盖、整串换掉。cordis 只在这个文件里出现。
-- `src/agent/` 模式：`agentMode()` 每轮读日志、问模型、跑工具、写回日志；`agent` 这个名字交出一次 turn。
+- `src/agent/` 模式：`agentMode()` 每轮读日志、问模型、跑工具、写回日志；`answerMode()` 只看历史、不调工具。`agent` 这个名字交出一次 turn。
 - `src/sandbox/` sandbox：一个受控的位置（读、写、列、跑），本机目录是其中一种。
 - `src/tools/` 工具：一项能力（注册表：声明与调用）加三个文件工具；文件工具不碰文件系统，只通过 sandbox 做事。
 - `src/skills/` skill：一项能力（列摘要、按名字取正文）加一个读目录的来源。
