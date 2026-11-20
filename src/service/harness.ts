@@ -82,7 +82,7 @@ export function createHarness<Material, Input, Output, Request = null, Response 
     material: readonly Material[],
     parent?: string,
   ): Promise<Live> => {
-    const append = (item: Material) => store.append({ scope: "session", scopeId, runId, material: item });
+    const append = (item: Material) => store.append({ scope: "session", scopeId, runId, organization, material: item });
     const activity = activityJournal ? createActivityRecorder(activityJournal, runId) : undefined;
     const run = await Run.create<Input | undefined, Output, Request, Response>(runId, input, {
       journal: journalFor,
@@ -111,8 +111,16 @@ export function createHarness<Material, Input, Output, Request = null, Response 
     return { runId, scopeId, done };
   };
 
-  const materialOf = async (scopeId: string) =>
-    (await store.read("session", scopeId)).map(record => record.material);
+  /** 材料是组织方式私有的：换一个实现来接着写同一段材料之前先拦住。 */
+  const assertOwnership = (scopeId: string, records: readonly MemoryRecord<Material>[]) => {
+    const foreign = records.find(record =>
+      record.organization !== undefined && record.organization !== organization);
+    if (foreign) {
+      throw new Error(
+        `Scope ${scopeId} was written by "${foreign.organization}", but this harness uses "${organization}"`,
+      );
+    }
+  };
 
   const runs = async (): Promise<readonly HarnessRunSummary<Input>[]> => {
     const summaries: HarnessRunSummary<Input>[] = [];
@@ -145,7 +153,9 @@ export function createHarness<Material, Input, Output, Request = null, Response 
     options: { scope?: string; parent?: string } = {},
   ): Promise<HarnessRun<Output>> => {
     const scopeId = options.scope ?? randomUUID();
-    return launch(input, scopeId, await materialOf(scopeId), options.parent);
+    const records = await store.read("session", scopeId);
+    assertOwnership(scopeId, records);
+    return launch(input, scopeId, records.map(record => record.material), options.parent);
   };
 
   return {
@@ -174,6 +184,7 @@ export function createHarness<Material, Input, Output, Request = null, Response 
       for (const scopeId of await store.list("session")) {
         const records = await store.read("session", scopeId);
         if (records.some(record => record.runId === runId)) {
+          assertOwnership(scopeId, records);
           return (await launch(undefined, scopeId, records.map(record => record.material))).done;
         }
       }
