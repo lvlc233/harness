@@ -1,0 +1,142 @@
+/**
+ * 命令行入口：跑一次、续一次、列出来、看记录。
+ *
+ * 这里只做参数与接线；材料、循环、协议都在下面的层里。
+ */
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { createJsonlMemory } from "../adapters/memory-jsonl";
+import { createJsonlRunJournal } from "../adapters/run-jsonl";
+import type { Organization } from "../contract/organization";
+import type { ToolCall } from "../contract/tool";
+import { createConversationOrganization } from "../loops/conversation/loop";
+import type { ConversationMaterial } from "../loops/conversation/material";
+import type { ConversationModel } from "../loops/conversation/projection";
+import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "../loops/conversation/protocols/targets";
+import { createHarness } from "../service/harness";
+import { createFileTools } from "../tools/files";
+import { createPermissions, PermissionDeniedError } from "../tools/permissions";
+
+type Material = ConversationMaterial<string>;
+
+const usage = [
+  "harness run <文本> [--conversation <id>] [--dir <目录>] [--approve allow|deny]",
+  "harness resume <runId> [--dir <目录>]",
+  "harness list [--dir <目录>]",
+  "harness show <runId> [--dir <目录>]",
+  "",
+  "环境变量：HARNESS_DIR、HARNESS_PROVIDER、HARNESS_MODEL、HARNESS_API_KEY、HARNESS_ENDPOINT",
+].join("\n");
+
+function option(args: string[], name: string): string | undefined {
+  const index = args.indexOf(`--${name}`);
+  return index >= 0 ? args[index + 1] : undefined;
+}
+
+function model(): ConversationModel {
+  const apiKey = process.env.HARNESS_API_KEY?.trim();
+  const name = process.env.HARNESS_MODEL?.trim();
+  if (!apiKey) throw new Error("HARNESS_API_KEY is required");
+  if (!name) throw new Error("HARNESS_MODEL is required");
+  const endpoint = process.env.HARNESS_ENDPOINT?.trim();
+  const provider = process.env.HARNESS_PROVIDER?.trim() ?? "openai-responses";
+  const options = { apiKey, model: name, ...(endpoint ? { endpoint } : {}) };
+  if (provider === "openai-responses") return createOpenAIModel(options);
+  if (provider === "openai-chat") return createOpenAIChatModel({ ...options, maxCompletionTokens: 4096 });
+  if (provider === "anthropic") return createAnthropicModel({ ...options, maxTokens: 4096 });
+  throw new Error(`Unknown HARNESS_PROVIDER: ${provider}`);
+}
+
+function storage(directory: string) {
+  return {
+    store: createJsonlMemory<Material>(join(directory, "memory")),
+    journal: createJsonlRunJournal<string | undefined, string, null>(join(directory, "runs")),
+  };
+}
+
+/** 只读用法（list/show）不需要模型，但装配仍要求一个组织方式。 */
+const readOnly: Organization<Material, string, string> = () => {
+  throw new Error("This harness can only read records");
+};
+
+function describe(summary: { id: string; status: string; input?: string }): string {
+  return `${summary.id}  ${summary.status}${summary.input ? `  ${summary.input}` : ""}`;
+}
+
+export async function harnessCli(argv: readonly string[]): Promise<number> {
+  const [command, ...rest] = argv;
+  const directory = option(rest, "dir") ?? process.env.HARNESS_DIR ?? ".local/harness";
+  const positional = rest.filter((value, index) =>
+    !value.startsWith("--") && !(index > 0 && rest[index - 1]?.startsWith("--")));
+
+  try {
+    if (command === "run" || command === "resume") {
+      const approveFlag = option(rest, "approve") ?? process.env.HARNESS_APPROVE ?? "allow";
+      const restricted = ["write_file"];
+      const permissions = createPermissions<ToolCall>({
+        decide: call => (restricted.includes(call.name) ? "ask" : "allow"),
+        approve: async () => approveFlag !== "deny",
+      });
+      const organization = createConversationOrganization<string>({
+        model: model(),
+        tools: createFileTools(process.cwd()),
+        maxSteps: 8,
+        decorateTool: execute => async (call, signal) => {
+          try {
+            return await permissions.run(call, signal, execute);
+          } catch (error) {
+            if (error instanceof PermissionDeniedError) return { error: "permission_denied" };
+            throw error;
+          }
+        },
+      });
+      for (const item of organization.unavailable) console.error(`tool unavailable: ${item.tool.name}: ${item.reason}`);
+      const harness = createHarness<Material, string, string>({
+        ...storage(directory),
+        organize: organization,
+      });
+
+      if (command === "run") {
+        const input = positional[0] ?? "";
+        if (!input.trim()) throw new Error("run needs a message");
+        const result = await harness.run(input, option(rest, "conversation") ? { scope: option(rest, "conversation") } : {});
+        console.log(JSON.stringify(result, null, 2));
+        return result.status === "completed" ? 0 : 1;
+      }
+      const runId = positional[0];
+      if (!runId) throw new Error("resume needs a run id");
+      const result = await harness.resume(runId);
+      console.log(JSON.stringify(result, null, 2));
+      return result.status === "completed" ? 0 : 1;
+    }
+
+    const harness = createHarness<Material, string, string>({ ...storage(directory), organize: readOnly });
+
+    if (command === "list") {
+      console.log("runs:");
+      for (const run of await harness.runs()) console.log(`  ${describe(run)}`);
+      console.log("conversations:");
+      for (const scope of await harness.scopes())
+        console.log(`  ${scope.id}  records=${scope.records} runs=${scope.runs}`);
+      return 0;
+    }
+
+    if (command === "show") {
+      const runId = positional[0];
+      if (!runId) throw new Error("show needs a run id");
+      const states = await harness.show(runId);
+      for (const state of states)
+        console.log(`#${state.sequence}  ${state.status}${state.status === "waiting" ? `  #${state.request.id}` : ""}`);
+      return states.length ? 0 : 1;
+    }
+
+    console.log(usage);
+    return 1;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  process.exitCode = await harnessCli(process.argv.slice(2));

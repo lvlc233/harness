@@ -1,6 +1,7 @@
-import type { ModelToolCodec, ModelTurn } from "../contract/model";
-import type { ToolCall } from "../contract/tool";
-import { PartialModelError, readMessagesUsage } from "./model-usage";
+import type { ConversationCodec, ModelTurn } from "../codec";
+import type { ToolCall } from "../../../contract/tool";
+import { PartialModelError } from "../../../providers/model-usage";
+import { readMessagesUsage } from "./usage";
 
 type Message = {
   role: "user" | "assistant";
@@ -68,7 +69,7 @@ function decode(response: unknown): ModelTurn {
 }
 
 /** Anthropic Messages 的工具声明、调用和结果编解码。 */
-export const anthropicMessagesCodec: ModelToolCodec = {
+export const anthropicMessagesCodec: ConversationCodec = {
   declare(tool) {
     if (tool.input.kind !== "json" || tool.input.schema.type !== "object") {
       return { type: "unsupported", reason: "Anthropic client tools require a JSON object input schema" };

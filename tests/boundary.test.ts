@@ -15,12 +15,13 @@ const src = join(root, "src");
 const layers: Record<string, string[]> = {
   contract: ["contract"],
   kernel: ["contract", "kernel"],
-  loops: ["contract", "loops"],
-  capabilities: ["contract", "capabilities"],
-  tools: ["contract", "tools"],
+  loops: ["contract", "loops", "providers", "tools"],
+  constitution: ["contract", "constitution"],
+  tools: ["contract", "constitution", "tools"],
   providers: ["contract", "providers"],
-  service: ["contract", "kernel", "loops", "capabilities", "tools", "providers", "service"],
-  cli: ["contract", "kernel", "loops", "capabilities", "tools", "providers", "service", "cli"],
+  adapters: ["contract", "constitution", "kernel", "providers", "adapters"],
+  service: ["contract", "kernel", "loops", "constitution", "tools", "providers", "adapters", "service"],
+  cli: ["contract", "kernel", "loops", "constitution", "tools", "providers", "adapters", "service", "cli"],
 };
 
 /** 迁移前的旧层名，不允许重新长出来；要加层请改上面的表并说明职责。 */
@@ -83,4 +84,15 @@ test("src root only holds layer directories", () => {
 test("retired layers stay gone", () => {
   for (const name of retired)
     assert.equal(existsSync(join(src, name)), false, `${name} 已并入其他层，不要重新创建`);
+});
+
+test("constitution stays pure", () => {
+  const constitution = join(src, "constitution");
+  if (!existsSync(constitution)) return;
+  const violations: string[] = [];
+  for (const file of sourceFiles(constitution)) {
+    if (/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(["'])node:/.test(readFileSync(file, "utf8")))
+      violations.push(relative(root, file));
+  }
+  assert.deepEqual(violations, [], `构成层只描述、不做：不允许直接使用 node 模块\n${violations.join("\n")}`);
 });

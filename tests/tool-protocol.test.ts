@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ToolBinding } from "../src/contract/tool";
-import type { ModelToolCodec } from "../src/contract/model";
-import { anthropicMessagesCodec } from "../src/providers/anthropic-messages";
-import { createOpenAIResponsesCodec, openAIResponsesCodec } from "../src/providers/openai-responses";
-import { bindModelTools } from "../src/service/model-tools";
-import { openAIChatCompletionsCodec } from "../src/providers/openai-chat-completions";
+import type { ConversationCodec } from "../src/loops/conversation/codec";
+import { createConversationOrganization } from "../src/loops/conversation/loop";
+import { anthropicMessagesCodec } from "../src/loops/conversation/protocols/anthropic-messages";
+import { createOpenAIResponsesCodec, openAIResponsesCodec } from "../src/loops/conversation/protocols/openai-responses";
+import { openAIChatCompletionsCodec } from "../src/loops/conversation/protocols/openai-chat-completions";
 import { PartialModelError } from "../src/providers/model-usage";
 
 const schema = { type: "object", properties: { value: { type: "number" } }, required: ["value"] };
@@ -14,6 +14,8 @@ const definition = {
   input: { kind: "json", schema },
 } as const;
 const signal = new AbortController().signal;
+const control = { signal, wait: () => { throw new Error("unexpected wait"); } };
+const append = async () => {};
 
 test("output truncation in complete JSON preserves text and usage without executing tools", async () => {
   const cases = [
@@ -38,17 +40,20 @@ test("output truncation in complete JSON preserves text and usage without execut
     }],
   ] as const;
   for (const [codec, payload] of cases) {
-    const bound = bindModelTools({ codec, async send() { return payload; } }, [{
-      definition,
-      async execute() { assert.fail("Truncated tool call executed"); },
-    }]);
-    const execute = bound.createLoop(2);
-    await assert.rejects(execute("double 3", { signal }), error =>
+    const organize = createConversationOrganization<string>({
+      model: { codec, async send() { return payload; } },
+      tools: [{
+        definition,
+        async execute() { assert.fail("Truncated tool call executed"); },
+      }],
+      maxSteps: 2,
+    });
+    await assert.rejects(organize([], append)("double 3", control), error =>
       error instanceof PartialModelError && error.partialText === "Partial" && error.usage?.totalTokens === 10);
   }
 });
 
-function fixture(codec: ModelToolCodec, responses: unknown[]) {
+function fixture(codec: ConversationCodec, responses: unknown[]) {
   const requests: unknown[] = [];
   const executed: unknown[] = [];
   const binding: ToolBinding = {
@@ -59,14 +64,18 @@ function fixture(codec: ModelToolCodec, responses: unknown[]) {
       return { value: 6 };
     },
   };
-  const bound = bindModelTools({
-    codec,
-    async send(request) {
-      requests.push(request);
-      return responses.shift();
+  const organize = createConversationOrganization<string>({
+    model: {
+      codec,
+      async send(request) {
+        requests.push(request);
+        return responses.shift();
+      },
     },
-  }, [binding]);
-  return { requests, executed, run: () => bound.createLoop(3)("double 3", { signal }) };
+    tools: [binding],
+    maxSteps: 3,
+  });
+  return { requests, executed, run: () => organize([], append)("double 3", control) };
 }
 
 test("Responses preserves native continuation and correlates a tool result", async () => {
@@ -112,19 +121,23 @@ test("Messages retains native blocks and groups invalid-input and success result
 test("a tool unsupported by the target cannot execute even if the model names it", async () => {
   const textTool = { ...definition, input: { kind: "text" } } as const;
   let requestCount = 0;
-  const binding = bindModelTools({
-    codec: createOpenAIResponsesCodec({ customTools: false }),
-    async send(request) {
-      if (requestCount++ === 0) {
-        assert.equal(Object.hasOwn(request as object, "tools"), false);
-        return { status: "completed", output: [
-          { type: "custom_tool_call", call_id: "c1", name: "double", input: "3" },
-        ] };
-      }
-      assert.match(JSON.stringify(request), /unknown_tool/);
-      return { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "unavailable" }] }] };
+  const organize = createConversationOrganization<string>({
+    model: {
+      codec: createOpenAIResponsesCodec({ customTools: false }),
+      async send(request) {
+        if (requestCount++ === 0) {
+          assert.equal(Object.hasOwn(request as object, "tools"), false);
+          return { status: "completed", output: [
+            { type: "custom_tool_call", call_id: "c1", name: "double", input: "3" },
+          ] };
+        }
+        assert.match(JSON.stringify(request), /unknown_tool/);
+        return { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "unavailable" }] }] };
+      },
     },
-  }, [{ definition: textTool, async execute() { assert.fail("Unavailable tool executed"); } }]);
-  assert.equal(binding.unavailable[0]?.tool.id, textTool.id);
-  assert.equal(await binding.createLoop(2)("double 3", { signal }), "unavailable");
+    tools: [{ definition: textTool, async execute() { assert.fail("Unavailable tool executed"); } }],
+    maxSteps: 2,
+  });
+  assert.equal(organize.unavailable[0]?.tool.id, textTool.id);
+  assert.equal(await organize([], append)("double 3", control), "unavailable");
 });

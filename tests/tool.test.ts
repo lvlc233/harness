@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { z } from "zod";
 import { tool } from "../src/tools/tool";
-import { anthropicMessagesCodec } from "../src/providers/anthropic-messages";
-import { openAIResponsesCodec } from "../src/providers/openai-responses";
+import { anthropicMessagesCodec } from "../src/loops/conversation/protocols/anthropic-messages";
+import { openAIResponsesCodec } from "../src/loops/conversation/protocols/openai-responses";
 import { createToolDispatcher } from "../src/tools/dispatch";
 
 test("tool uses Zod to generate declarations and pass parsed values to the handler", async () => {

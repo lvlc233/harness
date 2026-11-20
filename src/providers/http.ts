@@ -4,7 +4,11 @@ import { providerLimits, type ProviderLimits } from "./limits";
 /** 已安排的下一次 HTTP 尝试，首个重试的 attempt 为 2。 */
 export type ModelRetry = Readonly<{ attempt: number; waitMs: number; reason: number | "connection" }>;
 
-export type ModelHttpOptions = {
+export type HttpSenderOptions = {
+  /** 错误信息里出现的名字。 */
+  provider: string;
+  endpoint: string;
+  headers?: Record<string, string>;
   /** 每次请求的超时，包括读取响应。 */
   timeoutMs?: number;
   maxRetries?: number;
@@ -12,8 +16,10 @@ export type ModelHttpOptions = {
   beforeRequest?(signal: AbortSignal): Promise<void>;
   onRetry?(retry: ModelRetry): void;
   observeLimits?(limits: ProviderLimits): void;
-  readResponse?(response: Response): Promise<unknown>;
 };
+
+/** 收到响应后由调用方决定怎么读：JSON 还是事件流。 */
+export type ResponseReader = (response: Response) => Promise<unknown>;
 
 const retryStatuses = new Set([408, 429, 500, 502, 503, 504]);
 const maximumBackoffMs = 30_000;
@@ -89,23 +95,14 @@ export class ModelConnectionError extends Error {
   }
 }
 
-async function readJson(response: Response, provider: string) {
-  try {
-    return await response.json();
-  } catch (error) {
-    if (error instanceof SyntaxError) throw new Error(`${provider} returned invalid JSON`);
-    throw error;
-  }
-}
-
-/** 把协议请求与目标配置合并后发送，目标配置的模型和限额优先生效。 */
-export function createModelSender(
-  provider: string,
-  endpoint: string,
-  headers: Record<string, string>,
-  configuration: Record<string, unknown>,
-  { timeoutMs, maxRetries = 0, beforeRequest, onRetry, observeLimits, readResponse }: ModelHttpOptions = {},
-) {
+/**
+ * 把一份完整的 JSON 请求发到端点。
+ *
+ * 请求体由调用方建好；这里只管地址、鉴权、超时、重试与取消。
+ */
+export function createHttpSender({
+  provider, endpoint, headers = {}, timeoutMs, maxRetries = 0, beforeRequest, onRetry, observeLimits,
+}: HttpSenderOptions): (request: Record<string, unknown>, signal: AbortSignal, read: ResponseReader) => Promise<unknown> {
   const url = new URL(endpoint);
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new TypeError("Model endpoint must use HTTP or HTTPS");
@@ -121,15 +118,12 @@ export function createModelSender(
     throw new RangeError("Model retries must be between 0 and 5");
   }
 
-  return async (request: unknown, signal: AbortSignal): Promise<unknown> => {
+  return async (request, signal, read): Promise<unknown> => {
     signal.throwIfAborted();
-    if (request === null || typeof request !== "object" || Array.isArray(request)) {
-      throw new TypeError("Model request must be a JSON object");
-    }
     const init: RequestInit = {
       method: "POST",
       headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify({ ...request, ...configuration }),
+      body: JSON.stringify(request),
       // 目标端点可能携带自定义鉴权头，重定向需要由调用方重新配置。
       redirect: "manual",
     };
@@ -167,7 +161,7 @@ export function createModelSender(
         }
         if (response.ok) {
           // 成功响应开始后只读取这一次，流中断和协议错误直接交给上层。
-          const result = await (readResponse ? readResponse(response) : readJson(response, provider));
+          const result = await read(response);
           requestSignal.throwIfAborted();
           return result;
         }

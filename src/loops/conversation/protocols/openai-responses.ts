@@ -1,6 +1,7 @@
-import type { ModelToolCodec } from "../contract/model";
-import type { ToolCall } from "../contract/tool";
-import { PartialModelError, readResponsesUsage } from "./model-usage";
+import type { ConversationCodec } from "../codec";
+import type { ToolCall } from "../../../contract/tool";
+import { PartialModelError } from "../../../providers/model-usage";
+import { readResponsesUsage } from "./usage";
 
 function object(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -48,7 +49,7 @@ function decodeCall(item: Record<string, unknown>): ToolCall {
 }
 
 /** Responses 协议可直接调用文本工具。具体模型可在绑定时关闭该能力。 */
-export function createOpenAIResponsesCodec({ customTools = true } = {}): ModelToolCodec {
+export function createOpenAIResponsesCodec({ customTools = true } = {}): ConversationCodec {
   return {
     declare({ name, description, input }) {
       if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) return { type: "unsupported", reason: "Invalid OpenAI tool name" };

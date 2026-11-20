@@ -1,42 +1,32 @@
 /**
  * Run 的状态机。
  *
- * 负责：状态迁移、等待、取消，以及每次变化和每个受控操作的记录。
- * 不负责：执行工作本身
+ * 负责：状态迁移、等待、取消，以及把每次变化写进记录流。
+ * 不负责：执行工作本身，也不保存历史——历史在记录流里。
  */
-import type { Operation } from "../contract/operation";
 import {
   RUN_TRANSITIONS,
   type RunExecution,
-  type RunRecord,
   type RunRequest,
   type RunSnapshot,
   type RunState,
 } from "../contract/run";
 
 /**
- * 运行记录的写入与读取端。必须传。
+ * 运行记录的写入端。必须传。
  *
- * 状态和操作都写到这里，顺序由 Run 决定；分片、批量合并、写前加锁在实现方。
+ * 只管写；读历史和折叠状态是记录流那边的事。分片、批量合并、写前加锁在实现方。
  */
-export type RunRecorder<Input, Output, Request> = Readonly<{
-  /** 写入一条记录；抛错表示没写进去。 */
-  append(runId: string, record: RunRecord<Input, Output, Request>): Promise<void>;
-  /** 读回一次运行的全部记录。 */
-  load(runId: string): Promise<readonly RunRecord<Input, Output, Request>[]>;
+export type RunJournal<Input, Output, Request> = Readonly<{
+  /** 写入一条状态；抛错表示没写进去。 */
+  append(record: RunSnapshot<Input, Output, Request>): Promise<void>;
 }>;
-
-/** 状态变化的观察者。 */
-export type RunListener<Input, Output, Request> = (
-  record: RunSnapshot<Input, Output, Request>,
-  previous: RunSnapshot<Input, Output, Request> | undefined,
-) => void;
 
 /** 一次运行；状态集合见 `RunState`。 */
 export class Run<Input, Output, Request = unknown, Response = unknown> {
   private readonly controller = new AbortController();
-  private readonly history: RunSnapshot<Input, Output, Request>[] = [];
-  private readonly listeners = new Set<RunListener<Input, Output, Request>>();
+  /** 当前状态；只在内存里，权威在记录流。 */
+  private current?: RunSnapshot<Input, Output, Request>;
   /** 判断与写入的队列。 */
   private queue: Promise<unknown> = Promise.resolve();
   /** 等待编号 */
@@ -51,7 +41,7 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
   private constructor(
     readonly id: string,
     readonly input: Input,
-    private readonly recorder: RunRecorder<Input, Output, Request>,
+    private readonly journal: RunJournal<Input, Output, Request>,
     private readonly execute: RunExecution<Input, Output, Request, Response>,
   ) {}
 
@@ -60,37 +50,24 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     id: string,
     input: Input,
     options: {
-      recorder: RunRecorder<Input, Output, Request>;
+      journal: RunJournal<Input, Output, Request>;
       execute: RunExecution<Input, Output, Request, Response>;
     },
   ): Promise<Run<Input, Output, Request, Response>> {
-    const run = new Run<Input, Output, Request, Response>(id, input, options.recorder, options.execute);
+    const run = new Run<Input, Output, Request, Response>(id, input, options.journal, options.execute);
     await run.transition({ status: "created" });
     return run;
   }
 
-  /** 获取最新一条状态。 */
+  /** 当前状态。 */
   get snapshot(): RunSnapshot<Input, Output, Request> {
-    return this.history[this.history.length - 1]!;
-  }
-
-  /** 获取状态序列的副本。 */
-  get snapshots(): readonly RunSnapshot<Input, Output, Request>[] {
-    return this.history.slice();
-  }
-
-  /** 订阅状态变化，返回退订函数。 */
-  subscribe(listener: RunListener<Input, Output, Request>): () => void {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return this.current!;
   }
 
   /**
    * 开始执行。
    *
-   * 只能调用一次；返回终态记录。执行函数正常返回即 completed，抛错即 failed。
+   * 只能调用一次；返回终态。执行函数正常返回即 completed，抛错即 failed。
    */
   async start(): Promise<RunSnapshot<Input, Output, Request>> {
     await this.enqueue(async () => {
@@ -101,10 +78,8 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     let outcome: RunState<Output, Request>;
     try {
       const output = await this.execute(this.input, {
-        runId: this.id,
         signal,
         wait: request => this.wait(request),
-        recordOperation: operation => this.recordOperation(operation),
       });
       outcome = { status: "completed", output };
     } catch (error) {
@@ -128,7 +103,7 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
       const state = this.snapshot;
       if (state.status !== "waiting" || state.request.id !== id || !this.openRequest) return false;
       const openRequest = this.openRequest;
-      // 先记 running 再放行，观察者才看得到等待已解除。
+      // 先记 running 再放行，读记录的人才看得到等待已解除。
       await this.write({ status: "running" });
       this.openRequest = undefined;
       openRequest.resolve(response);
@@ -176,11 +151,6 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     return response;
   }
 
-  /** 记录一次受控操作。和状态走同一条队列，写入顺序就是发生顺序。 */
-  private recordOperation(operation: Operation): Promise<void> {
-    return this.enqueue(() => this.recorder.append(this.id, { kind: "operation", operation }));
-  }
-
   /** 队列：所有判断和写入都在这里串行执行，判定与生效之间没有空档。 */
   private enqueue<T>(operation: () => Promise<T> | T): Promise<T> {
     const task = this.queue.then(operation);
@@ -193,20 +163,19 @@ export class Run<Input, Output, Request = unknown, Response = unknown> {
     return this.enqueue(() => this.write(next));
   }
 
-  /** 唯一的写状态入口：先校验这一步，再写入，再进内存，再通知观察者。 */
+  /** 唯一的写状态入口：先校验这一步，再写入，再更新当前值。 */
   private async write(next: RunState<Output, Request>): Promise<RunSnapshot<Input, Output, Request>> {
-    const previous = this.history[this.history.length - 1];
+    const previous = this.current;
     if (previous && !RUN_TRANSITIONS[previous.status].includes(next.status))
       throw new Error(`Run cannot go from ${previous.status} to ${next.status}`);
     const record = Object.freeze({
       id: this.id,
       input: this.input,
-      sequence: this.history.length,
+      sequence: previous ? previous.sequence + 1 : 0,
       ...next,
     }) as RunSnapshot<Input, Output, Request>;
-    await this.recorder.append(this.id, { kind: "state", state: record });
-    this.history.push(record);
-    for (const listener of this.listeners) listener(record, previous);
+    await this.journal.append(record);
+    this.current = record;
     return record;
   }
 }

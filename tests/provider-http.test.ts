@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { test } from "node:test";
-import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "../src/providers/targets";
-import { bindModelTools } from "../src/service/model-tools";
+import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "../src/loops/conversation/protocols/targets";
+import { createConversationOrganization } from "../src/loops/conversation/loop";
 import { tool } from "../src/tools/tool";
+
+const signal = new AbortController().signal;
+const control = { signal, wait: () => { throw new Error("unexpected wait"); } };
+const append = async () => {};
 
 test("model targets send protocol-specific HTTP requests and return tool results", async t => {
   const seen: { path?: string; method?: string; headers: IncomingHttpHeaders; body: string }[] = [];
@@ -56,8 +60,8 @@ test("model targets send protocol-specific HTTP requests and return tool results
     execute: ({ value }) => value * 2,
   });
   for (const model of targets) {
-    const execute = bindModelTools(model, [double]).createLoop(2);
-    assert.equal(await execute("Double 3.", { signal: new AbortController().signal }), "6");
+    const organize = createConversationOrganization<string>({ model, tools: [double], maxSteps: 2 });
+    assert.equal(await organize([], append)("Double 3.", control), "6");
   }
 
   assert.deepEqual(seen.map(request => [request.method, request.path]), [

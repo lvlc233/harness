@@ -27,6 +27,3 @@ export type ToolCall = Readonly<{
   inputError?: string;
   native?: unknown;
 }>;
-
-/** 执行一次工具调用。 */
-export type ToolExecutor = (call: ToolCall, signal: AbortSignal) => Promise<unknown>;

@@ -1,6 +1,7 @@
-import type { ModelToolCodec } from "../contract/model";
-import type { ToolCall } from "../contract/tool";
-import { PartialModelError, readChatUsage } from "./model-usage";
+import type { ConversationCodec } from "../codec";
+import type { ToolCall } from "../../../contract/tool";
+import { PartialModelError } from "../../../providers/model-usage";
+import { readChatUsage } from "./usage";
 
 type FunctionCall = {
   id: string;
@@ -36,7 +37,7 @@ function decodeCall(call: FunctionCall): ToolCall {
 }
 
 /** Chat Completions 完整 JSON 响应的函数工具协议。 */
-export const openAIChatCompletionsCodec: ModelToolCodec = {
+export const openAIChatCompletionsCodec: ConversationCodec = {
   declare({ name, description, input }) {
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) {
       return { type: "unsupported", reason: "Invalid Chat Completions tool name" };

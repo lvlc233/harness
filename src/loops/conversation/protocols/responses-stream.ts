@@ -1,5 +1,5 @@
-import { readModelEvents } from "./model-sse";
-import { PartialModelError, type ModelStreamObserver } from "./model-usage";
+import { readModelEvents } from "../../../providers/sse";
+import { PartialModelError, type ModelStreamObserver } from "../../../providers/model-usage";
 import { incompleteResponsesError } from "./openai-responses";
 
 function record(value: unknown): value is Record<string, unknown> {

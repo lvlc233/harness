@@ -3,8 +3,8 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { PartialModelError, type ModelUsage } from "../src/providers/model-usage";
-import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel, type ModelGeneration } from "../src/providers/targets";
-import { bindModelTools } from "../src/service/model-tools";
+import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel, type ModelGeneration } from "../src/loops/conversation/protocols/targets";
+import { createConversationOrganization } from "../src/loops/conversation/loop";
 import { tool } from "../src/tools/tool";
 
 const responsesCall = { type: "function_call", call_id: "call_r", name: "double", arguments: '{"value":3}' };
@@ -137,8 +137,11 @@ test("all model protocols execute tools only after their stream completes", asyn
     execute: ({ value }) => { calls++; return value * 2; },
   });
   const signal = new AbortController().signal;
+  const control = { signal, wait: () => { throw new Error("unexpected wait"); } };
+  const append = async () => {};
   for (const target of targets) {
-    assert.equal(await bindModelTools(target, [double]).createLoop(2)("Double 3.", { signal }), "6");
+    const organize = createConversationOrganization<string>({ model: target, tools: [double], maxSteps: 2 });
+    assert.equal(await organize([], append)("Double 3.", control), "6");
   }
   assert.equal(calls, 3);
   assert.equal(retries, 1);
@@ -168,7 +171,8 @@ test("all model protocols execute tools only after their stream completes", asyn
   });
 
   const truncated = createOpenAIModel({ ...base, endpoint: origin + "/truncated" });
-  await assert.rejects(bindModelTools(truncated, [double]).createLoop(2)("Double 3.", { signal }), error =>
+  const truncatedLoop = createConversationOrganization<string>({ model: truncated, tools: [double], maxSteps: 2 });
+  await assert.rejects(truncatedLoop([], append)("Double 3.", control), error =>
     error instanceof PartialModelError && error.partialText === "Partial" && error.usage?.totalTokens === 10);
   assert.equal(calls, 3);
 });

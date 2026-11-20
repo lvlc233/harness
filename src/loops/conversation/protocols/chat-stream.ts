@@ -1,5 +1,6 @@
-import { readModelEvents } from "./model-sse";
-import { PartialModelError, readChatUsage, type ModelStreamObserver } from "./model-usage";
+import { readModelEvents } from "../../../providers/sse";
+import { PartialModelError, type ModelStreamObserver } from "../../../providers/model-usage";
+import { readChatUsage } from "./usage";
 
 type FunctionCall = {
   id: string;

@@ -1,13 +1,30 @@
 import * as z from "zod";
 import type { ToolBinding } from "../contract/tool";
 
+/**
+ * 工具调用的输入准备。
+ * 准备阶段和执行阶段分开：执行前要先判定输入是否可执行，
+ * 判定失败时要把原因带回给调用方，而不是等到执行中再抛。
+ */
 type PreparedInput =
   | { valid: true; execute(): Promise<unknown> }
   | { valid: false; message: string };
 
+/**
+ * 准备工具输入：在真正执行前校验并转换原始输入。
+ */
 type PrepareInput = (input: unknown, signal: AbortSignal) => Promise<PreparedInput>;
 
+/**
+ * 准备函数的挂载键。
+ * 用 Symbol 而非字符串键，避免与 execute 自身的属性冲突，
+ * 也让"是否支持输入准备"可以通过该键是否存在来判定。
+ */
 const prepareInput = Symbol("prepare tool input");
+
+/**
+ * 构建带输入准备能力的工具执行器。
+ */
 type PreparedExecutor = ToolBinding["execute"] & { [prepareInput]: PrepareInput };
 
 export function getToolInputPreparation(binding: ToolBinding): PrepareInput | undefined {
@@ -24,7 +41,6 @@ type ToolOptions<Input, Value> = {
   id?: string;
   description: string;
   input: Input;
-  /** 输入无法自动表达为 JSON Schema 时，由工具作者提供模型声明。 */
   modelSchema?: Record<string, unknown>;
   execute(input: Value, signal: AbortSignal): unknown;
 };
@@ -40,7 +56,7 @@ function inputSchema(input: Fields | z.ZodType): z.ZodType {
 
 function declareInput(name: string, input: z.ZodType): Record<string, unknown> {
   try {
-    // 给模型声明的是转换前的参数。JSON Schema 方言使用现有调度器支持的 draft-07。
+    // 输入转换
     const { $schema, ...schema } = z.toJSONSchema(input, { io: "input", target: "draft-07" });
     return schema;
   } catch (cause) {
@@ -53,10 +69,12 @@ export function tool<const Input extends Fields>(
   name: string,
   options: ToolOptions<Input, FieldValues<Input>>,
 ): ToolBinding;
+
 export function tool<Schema extends z.ZodType>(
   name: string,
   options: ToolOptions<Schema, z.output<Schema>>,
 ): ToolBinding;
+
 export function tool(
   name: string,
   { id = name, description, input, modelSchema, execute }: ToolOptions<Fields | z.ZodType, unknown>,
@@ -84,7 +102,7 @@ export function tool(
       },
     };
   };
-  // 解析方式随执行器绑定。调用方换掉执行器时，调度器使用新绑定的 JSON Schema。
+  // 解析方式随执行器绑定。调用方换掉执行器时，调度器使用新绑定的 JSON Schema。[?非模式]
   const invoke = Object.assign(async (value: unknown, signal: AbortSignal) => {
     const prepared = await prepare(value, signal);
     if (!prepared.valid) throw new TypeError(prepared.message);
