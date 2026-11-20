@@ -3,9 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "bin": { "harness": "bin/harness.mjs" },
-  "engines": { "node": ">=22" },
-  "files": ["bin", "src", "docs", "README.md", "harness.config.example.yml"],
+  "bin": {
+    "harness": "bin/harness.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "bin",
+    "src",
+    "docs",
+    "README.md",
+    "harness.config.example.yml"
+  ],
   "scripts": {
     "harness": "tsx src/cli/cli.ts",
     "check": "tsc --noEmit",
@@ -15,6 +25,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
+    "cordis": "^4.0.0-rc.13",
     "eventsource-parser": "^3.1.1",
     "picomatch": "^4.0.7",
     "proper-lockfile": "^4.1.2",
