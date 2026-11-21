@@ -106,6 +106,35 @@ export class Session {
     }
   }
 
+  /**
+   * 崩溃或中断后收尾：给没有结果的工具调用补一条错误结果，让历史闭合。
+   * 返回补了几条；重复调用不会再补。
+   */
+  repairInterrupted(reason = "工具调用被中断，没有结果"): number {
+    const calls = new Map<string, ToolCall>()
+    const resolved = new Set<string>()
+    for (let position = 0; position < this.seq; position += 1) {
+      const event = this.record.at(position) as SessionEvent | undefined
+      if (!event) continue
+      if (event.type === "tool/call") {
+        calls.set(event.data.call.id, event.data.call)
+      } else if (event.type === "assistant/message") {
+        for (const part of event.data.parts) {
+          if (part.type === "tool-call") calls.set(part.call.id, part.call)
+        }
+      } else if (event.type === "tool/result") {
+        resolved.add(event.data.call.id)
+      }
+    }
+    let repaired = 0
+    for (const [id, call] of calls) {
+      if (resolved.has(id)) continue
+      this.append("tool/result", { call, error: reason })
+      repaired += 1
+    }
+    return repaired
+  }
+
   /** 当前模型历史：事件顺序、压缩隐藏之后的完整消息表。 */
   deriveMessages(): readonly Message[] {
     if (this.cache?.seq === this.seq) return this.cache.messages

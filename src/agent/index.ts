@@ -101,6 +101,8 @@ class AgentImpl implements Agent {
     } else if (options.persistence) {
       const recordIdentifier = recordId(options.sessionId ?? crypto.randomUUID())
       this.session = new Session({ record: new Record(recordIdentifier, options.persistence) })
+      // 从介质里读回来的记录可能停在工具调用中间：先补齐结果再交给人用。
+      this.session.repairInterrupted()
     } else {
       this.session = new Session({ id: options.sessionId ? recordId(options.sessionId) : undefined })
     }

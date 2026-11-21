@@ -68,3 +68,29 @@ test("一轮对话落成 jsonl，重启后按记录回放", async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("从介质重开时，停在工具调用中间的记录被补齐", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "harness-jsonl-repair-"))
+  try {
+    const persistence = new JsonlRecordPersistence(dir)
+    persistence.append(recordId("s2"), [
+      { seq: 0 as never, time: 1, type: "user/message", data: { parts: [{ type: "text", text: "读" }] } },
+      {
+        seq: 1 as never,
+        time: 2,
+        type: "assistant/message",
+        data: { parts: [{ type: "tool-call", call: { id: "c9", name: "read", input: {} } }] },
+      },
+    ])
+    const ctx = await runtime({ ask: async () => ({ kind: "text", text: "不该被调用" }) })
+    const handle = await ctx.agents!.create({ persistence, sessionId: sessionId("s2") })
+    assert.deepEqual(
+      handle.agent.session.deriveMessages().map(item => item.role),
+      ["user", "assistant", "tool"],
+    )
+    const last = handle.agent.session.read().at(-1)!
+    assert.equal(last.type, "tool/result")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
