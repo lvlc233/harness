@@ -76,7 +76,6 @@ export class AgentRegistry extends Service {
 
     const agent = new AgentRuntime({
       id,
-      parent: options.parent,
       ctx: fiber.ctx,
       fiber,
       publisher: this.ctx,
@@ -87,7 +86,7 @@ export class AgentRegistry extends Service {
 
     let published = false
     try {
-      // setup 必须完成，agent 才会出现在 list()/roots() 中。
+      // setup 必须完成，agent 才会出现在 list() 中。
       if (options.setup) await options.setup(fiber.ctx, agent)
       const driver = factory(options)
       this.agents.set(id, agent)
@@ -115,14 +114,6 @@ export class AgentRegistry extends Service {
    */
   list(): readonly Agent[] {
     return [...this.agents.values()]
-  }
-
-  /**
-   * 没有父 agent 的 agent，按创建顺序。
-   * @returns 根 agent 的新数组，不含父 agent。
-   */
-  roots(): readonly Agent[] {
-    return [...this.agents.values()].filter((agent) => agent.parent === undefined)
   }
 }
 

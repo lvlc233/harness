@@ -1,5 +1,5 @@
 ---
-description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `AgentHandle`, the two delivery targets plus the injection channel, per-agent fiber context, and the five `agent/*` events for code that creates, drives, and observes agents."
+description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `AgentHandle`, the two delivery targets plus the injection channel, per-agent fiber context, and the  `agent/*` events for code that creates, drives, and observes agents."
 kind: "package-reference"
 ---
 
@@ -63,10 +63,9 @@ const handle = await ctx.agents.create({
 
 ctx.agents.get(handle.agent.id) // Agent | undefined
 ctx.agents.list()               // readonly Agent[], in creation order
-ctx.agents.roots()              // agents whose parent is undefined
 ```
 
-`id` is caller-owned but not a bare string: it is a branded `AgentId` from `@new-harness/brand`, so it is not interchangeable with a record id or any other branded id at the type level. Omit it and the registry generates `agent-<n>`. The package never models storage or sessions; binding an agent to a record belongs to the loop. `parent` is recorded as given and is not validated; it is a temporary projection of the `sub` edge until the relation package owns parent/child edges. `setup(agentCtx, agent)` runs before the agent appears in `list()` or `roots()`; `agentCtx` is `agent.ctx`, the fiber context created for this agent. `driver` is forwarded unchanged to the registered factory, so one factory can serve several agent configurations. If `setup` or the factory throws, `create()` rejects and no agent stays in the registry.
+`id` is caller-owned but not a bare string: it is a branded `AgentId` from `@new-harness/brand`, so it is not interchangeable with a record id or any other branded id at the type level. Omit it and the registry generates `agent-<n>`. The package never models storage or sessions; binding an agent to a record belongs to the loop. It also does not model relations: no parent, children, tree, or edge query lives here — relation shapes belong to the relation package. `setup(agentCtx, agent)` runs before the agent appears in `list()`; `agentCtx` is `agent.ctx`, the fiber context created for this agent. `driver` is forwarded unchanged to the registered factory, so one factory can serve several agent configurations. If `setup` or the factory throws, `create()` rejects and no agent stays in the registry.
 
 ### Send input from the handle
 
@@ -222,7 +221,7 @@ None. This package holds no prompt prefix, no message history, and no cache stat
 These are current constraints of the contract, not a task backlog.
 
 - **Events are service-global.** `agent/*` is emitted on the service context with the agent as a parameter; there is no per-agent event channel. Filter on the agent argument, or register through `agent.ctx`, whose listener lifetime follows that agent's fiber but which still observes the global stream while alive.
-- **`parent` is recorded, not validated, and temporary.** It is a projection of the `sub` edge until the relation package lands: a parent may be missing, already disposed, or belong to another registry, and `roots()` is only a filter. No tree operation, cascade, ownership check, or edge query exists here.
+- **Relations are not part of the agent.** `ctx.agents` models identity, lifecycle, and delivery only; there is no parent field, no children, no tree, and no edge query. Relation shapes such as `sub` or `workflow` belong to the relation package, and "roots" is a relation query over those edges.
 - **One driver factory slot per registry.** The last registered factory wins, and `options.driver` is an opaque payload passed to that factory — not a way to select among drivers.
 - **`cancel()` leaves the injection channel alone.** Only the two delivery queues are cleared by default. Injected entries stay in memory until the driver drains them or the agent is disposed.
 - **Failure is only an event.** `agent/error` carries the error and the status never becomes `failed`. A listener that missed the event cannot read the error back from `Agent`, and there is no retry counter or error history.

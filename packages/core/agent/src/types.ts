@@ -86,13 +86,6 @@ export interface AgentOptions {
    */
   readonly id?: AgentId
   /**
-   * 父 agent 的 id；根 agent 为 undefined。
-   *
-   * 这是 relation 包落地前对 `sub` 边的临时投影：relation 接管后，
-   * 父子关系由边查询表达，这里只保留兼容语义。
-   */
-  readonly parent?: AgentId
-  /**
    * 在 agent 发布之前，针对该 agent 自己的 fiber context 运行。
    * 抛出异常或返回 rejection 都会回滚这次创建。
    */
@@ -110,8 +103,6 @@ export interface AgentOptions {
 export interface Agent {
   /** agent 身份，在单个 service 实例内唯一。 */
   readonly id: AgentId
-  /** 父 agent 的 id；根 agent 为 undefined。 */
-  readonly parent: AgentId | undefined
   /** 每个 agent 各自的 Cordis context：即该 agent 自己 fiber 的 `fiber.ctx`。 */
   readonly ctx: Context
   /** 当前生命周期阶段；与最近一次 `agent/status` 迁移保持一致。 */

@@ -353,29 +353,23 @@ test('10) 生命周期事件按顺序发出且 disposed 只发一次', async () 
   assert.equal(app.drivers[0].disposed, 1)
 })
 
-test('11) 注册表 get/list/roots 一致，dispose 后不可见', async () => {
+test('11) 注册表 get/list 一致，dispose 后不可见', async () => {
   const app = await boot()
-  const rootA = await app.ctx.agents.create({ id: agentId('ra') })
-  const child = await app.ctx.agents.create({ id: agentId('c1'), parent: rootA.agent.id })
-  const rootB = await app.ctx.agents.create({ id: agentId('rb') })
+  const first = await app.ctx.agents.create({ id: agentId('ra') })
+  const second = await app.ctx.agents.create({ id: agentId('c1') })
 
   assert.deepEqual(
     app.ctx.agents.list().map((agent) => agent.id),
-    [agentId('ra'), agentId('c1'), agentId('rb')],
+    [agentId('ra'), agentId('c1')],
   )
-  assert.deepEqual(app.ctx.agents.roots().map((agent) => agent.id), [agentId('ra'), agentId('rb')])
-  assert.equal(app.ctx.agents.get(agentId('c1'))?.parent, rootA.agent.id)
+  assert.equal(app.ctx.agents.get(agentId('c1')), second.agent)
   assert.equal(app.ctx.agents.get(agentId('missing')), undefined)
 
-  await child.dispose()
+  await second.dispose()
   assert.equal(app.ctx.agents.get(agentId('c1')), undefined)
-  assert.deepEqual(
-    app.ctx.agents.list().map((agent) => agent.id),
-    [agentId('ra'), agentId('rb')],
-  )
-  await rootA.dispose()
-  await rootB.dispose()
-  assert.deepEqual(app.ctx.agents.roots(), [])
+  assert.deepEqual(app.ctx.agents.list().map((agent) => agent.id), [agentId('ra')])
+  await first.dispose()
+  assert.deepEqual(app.ctx.agents.list(), [])
 })
 
 test('12) 重复 id 被拒绝，销毁后的 handle 抛 AGENT_DISPOSED', async () => {

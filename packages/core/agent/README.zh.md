@@ -1,5 +1,5 @@
 ---
-description: "`ctx.agents` 背后的 `AgentRegistry` 服务：实时注册表、`AgentHandle`、两个投递目标加一条注入通道、每 Agent 一条 fiber，以及供创建、驱动与观察 Agent 的代码使用的五个 `agent/*` 事件。"
+description: "`ctx.agents` 背后的 `AgentRegistry` 服务：实时注册表、`AgentHandle`、两个投递目标加一条注入通道、每 Agent 一条 fiber，以及供创建、驱动与观察 Agent 的代码使用的 `agent/*` 事件。"
 kind: "package-reference"
 ---
 
@@ -62,11 +62,10 @@ const handle = await ctx.agents.create({
 })
 
 ctx.agents.get(handle.agent.id) // Agent | undefined
-ctx.agents.list()               // readonly Agent[], in creation order
-ctx.agents.roots()              // agents whose parent is undefined
+ctx.agents.list()               // readonly Agent[]，按创建顺序
 ```
 
-`id` 归调用方所有，但不是裸字符串：它是来自 `@new-harness/brand` 的 `AgentId` brand，与 record id 或任何其他 branded id 在类型上不可互换。省略它，注册表生成 `agent-<n>`。本包不建模存储或会话；agent 与 record 的绑定由 loop 负责。`parent` 原样记录，不做校验；在 relation 包接管父子边之前，它是对 `sub` 边的临时投影。`setup(agentCtx, agent)` 在 Agent 出现在 `list()` / `roots()` 之前执行；`agentCtx` 就是 `agent.ctx`，即为此 Agent 建的那条 fiber 的上下文。`driver` 原样转交给已注册工厂，因此同一个工厂可以服务多种 Agent 配置。`setup` 或工厂抛错时，`create()` 拒绝，注册表里不会留下这个 Agent。
+`id` 归调用方所有，但不是裸字符串：它是来自 `@new-harness/brand` 的 `AgentId` brand，与 record id 或任何其他 branded id 在类型上不可互换。省略它，注册表生成 `agent-<n>`。本包不建模存储或会话；agent 与 record 的绑定由 loop 负责。本包也不建模关系：没有 parent、没有 children、没有树、没有边查询——关系形状归 relation 包。`setup(agentCtx, agent)` 在 Agent 出现在 `list()` 之前执行；`agentCtx` 就是 `agent.ctx`，即为此 Agent 建的那条 fiber 的上下文。`driver` 原样转交给已注册工厂，因此同一个工厂可以服务多种 Agent 配置。`setup` 或工厂抛错时，`create()` 拒绝，注册表里不会留下这个 Agent。
 
 ### 从 handle 投递输入
 
@@ -222,7 +221,7 @@ idle     --cancel(cause)----------------> idle        (no status event)
 这些是当前约定本身的约束，不是任务积压。
 
 - **事件是全局的。** `agent/*` 发在服务上下文上，Agent 作为参数传入，没有按 Agent 隔离的事件通道。按 `agent` 参数过滤，或者在 `agent.ctx` 上注册——后者的监听器随该 Agent 的 fiber 撤销，但只要 Agent 还活着，它看到的仍是全局事件流。
-- **`parent` 只记录、不校验，且是临时的。** 它是 relation 包落地前对 `sub` 边的投影：父 Agent 可以不存在、已经拆除，或属于另一个注册表，`roots()` 只是一个过滤器。这里没有树操作、级联、归属检查或边查询。
+- **关系不属于 Agent。** `ctx.agents` 只建模身份、生命周期与投递：没有 parent 字段、没有 children、没有树、也没有边查询。`sub`、`workflow` 这类关系形状归 relation 包，"roots" 是对那些边的查询。
 - **一个注册表只有一个 driver 工厂槽位。** 最后注册的工厂生效；`options.driver` 是原样转交的载荷，不是挑选 driver 的手段。
 - **`cancel()` 不碰注入通道。** 默认只清两个投递队列；已注入的条目会留在内存里，直到 driver 取走或 Agent 被拆除。
 - **失败只是一个事件。** `agent/error` 携带错误，状态永远不会变成 `failed`。错过事件的监听器无法从 `Agent` 把错误读回来，也没有重试计数或错误历史。

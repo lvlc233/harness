@@ -1,4 +1,4 @@
-/**
+﻿/**
  * agent 运行时：投递队列、注入通道、状态机、driver host，以及由一个 Cordis
  * fiber 支撑的 handle。本模块拥有这些行为；它实现的公共契约在 `types.ts`
  * 与 `runtime-types.ts`。
@@ -45,8 +45,6 @@ interface IdleWaiter {
 export interface AgentRuntimeOptions {
   /** agent 身份，在单个 service 实例内唯一。 */
   readonly id: AgentId
-  /** 父 agent 的 id；根 agent 为 undefined。 */
-  readonly parent: AgentId | undefined
   /** 该 agent 自己的 fiber context。 */
   readonly ctx: Context
   /** 该 agent 拥有的 fiber；随 agent 一起销毁。 */
@@ -73,8 +71,6 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 export class AgentRuntime implements Agent {
   /** agent 身份，在单个 service 实例内唯一。 */
   readonly id: AgentId
-  /** 父 agent 的 id；根 agent 为 undefined。 */
-  readonly parent: AgentId | undefined
   /** 该 agent 自己的 fiber context。 */
   readonly ctx: Context
   /** 交还给创建方调用者的命令面。 */
@@ -99,7 +95,6 @@ export class AgentRuntime implements Agent {
 
   constructor(options: AgentRuntimeOptions) {
     this.id = options.id
-    this.parent = options.parent
     this.ctx = options.ctx
     this.#fiber = options.fiber
     this.#publisher = options.publisher
