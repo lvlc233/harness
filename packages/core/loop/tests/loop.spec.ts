@@ -1,4 +1,4 @@
-/**
+﻿/**
  * loop 包的契约测试：一轮 user→assistant、两次输入的先后、绑定校验失败、
  * 模型失败、cancel 中止、dispose，以及工具调用的投影与不执行。
  *
@@ -138,7 +138,7 @@ test('1) 一轮：用户消息进 record，派生历史调模型，回复写回�
   const llm = installLlm(app.ctx, [say('你好，我在。')])
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
 
-  handle.send({ content: '你好' }, 'next-turn')
+  handle.send({ content: '你好' })
   await handle.whenIdle()
 
   assert.deepEqual(turnLog(app), [
@@ -158,8 +158,8 @@ test('2) 两次输入按入队顺序各走一轮，第二次请求带着前一�
   const llm = installLlm(app.ctx, [say('回复甲'), say('回复乙')])
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
 
-  handle.send({ content: '甲' }, 'next-turn')
-  handle.send({ content: '乙' }, 'next-turn')
+  handle.send({ content: '甲' })
+  handle.send({ content: '乙' })
   await handle.whenIdle()
 
   assert.deepEqual(turnLog(app), [
@@ -184,11 +184,11 @@ test('3) record 未注册：agent/error、回 idle，循环不退出', async () 
     driver: { record: brandString<RecordId>('missing'), route: { provider: 'stub', model: 'stub-1' } },
   })
 
-  handle.send({ content: '一' }, 'next-turn')
+  handle.send({ content: '一' })
   await assert.rejects(handle.whenIdle(), /record "missing" is not registered/)
   assert.equal(handle.agent.status, 'idle')
 
-  handle.send({ content: '二' }, 'next-turn')
+  handle.send({ content: '二' })
   await assert.rejects(handle.whenIdle(), /record "missing" is not registered/)
   assert.equal(app.errors.length, 2)
   assert.equal(llm.requests.length, 0)
@@ -202,12 +202,12 @@ test('4) 绑定不合法（route 缺字段 / 负载不是对象）：同样走�
   const badRoute = await app.ctx.agents.create({
     driver: { record: app.recordId, route: { provider: 'stub' } },
   })
-  badRoute.send({ content: 'x' }, 'next-turn')
+  badRoute.send({ content: 'x' })
   await assert.rejects(badRoute.whenIdle(), /binding\.route must contain non-empty provider and model/)
   assert.equal(badRoute.agent.status, 'idle')
 
   const badPayload = await app.ctx.agents.create({})
-  badPayload.send({ content: 'y' }, 'next-turn')
+  badPayload.send({ content: 'y' })
   await assert.rejects(badPayload.whenIdle(), /payload must be an object with \{ record, route \}/)
   assert.equal(badPayload.agent.status, 'idle')
 
@@ -222,12 +222,12 @@ test('5) 模型抛错：agent/error、只留下用户消息，之后还能继续
   const llm = installLlm(app.ctx, [[new Error('boom')], say('恢复了')])
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
 
-  handle.send({ content: '第一句' }, 'next-turn')
+  handle.send({ content: '第一句' })
   await assert.rejects(handle.whenIdle(), /provider "stub" failed: boom/)
   assert.deepEqual(turnLog(app), ['user/message:第一句'])
   assert.equal(handle.agent.status, 'idle')
 
-  handle.send({ content: '第二句' }, 'next-turn')
+  handle.send({ content: '第二句' })
   await handle.whenIdle()
   assert.deepEqual(turnLog(app), [
     'user/message:第一句',
@@ -243,7 +243,7 @@ test('6) cancel 中止在飞请求：signal 被 abort、不写 assistant、可�
   const llm = installLlm(app.ctx, [[{ hold: true }], say('继续了')])
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
 
-  handle.send({ content: '停一下' }, 'next-turn')
+  handle.send({ content: '停一下' })
   await waitFor('llm call in flight', () => llm.signals.length === 1)
   assert.equal(handle.agent.status, 'running')
 
@@ -253,7 +253,7 @@ test('6) cancel 中止在飞请求：signal 被 abort、不写 assistant、可�
   assert.equal(llm.signals[0]?.aborted, true)
   assert.deepEqual(turnLog(app), ['user/message:停一下'])
 
-  handle.send({ content: '继续' }, 'next-turn')
+  handle.send({ content: '继续' })
   await handle.whenIdle()
   assert.deepEqual(turnLog(app), [
     'user/message:停一下',
@@ -268,7 +268,7 @@ test('7) dispose：中止在飞请求、循环退出、agent 离开注册表', a
   const llm = installLlm(app.ctx, [[{ hold: true }]])
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
 
-  handle.send({ content: '慢请求' }, 'next-turn')
+  handle.send({ content: '慢请求' })
   await waitFor('llm call in flight', () => llm.signals.length === 1)
   await handle.dispose()
 
@@ -285,7 +285,7 @@ test('8) 工具调用不在本层执行：文本为空时也写一条空 assista
   ]])
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
 
-  handle.send({ content: '帮我查' }, 'next-turn')
+  handle.send({ content: '帮我查' })
   await handle.whenIdle()
 
   assert.deepEqual(turnLog(app), ['user/message:帮我查', 'assistant/message:'])
@@ -301,7 +301,7 @@ test('9) 派生历史里的 tool 结果带着 toolCallId 传给模型', async ()
   assert.ok(record)
   record.append('tool/result', { callId: brandString<CallId>('call-1'), content: '结果文本' })
 
-  handle.send({ content: '继续' }, 'next-turn')
+  handle.send({ content: '继续' })
   await handle.whenIdle()
 
   assert.deepEqual(llm.requests[0].messages, [

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * agent 运行时：投递队列、注入通道、状态机、driver host，以及由一个 Cordis
  * fiber 支撑的 handle。本模块拥有这些行为；它实现的公共契约在 `types.ts`
  * 与 `runtime-types.ts`。
@@ -15,19 +15,11 @@ import type {
   AgentInput,
   AgentStatus,
   CancelCause,
-  DeliveryTarget,
   InboxEntry,
   Injection,
   SendOptions,
 } from './types.ts'
 import type { AgentDriver, AgentDriverHost } from './runtime-types.ts'
-
-/** 一个投递队列条目及其全局入队序号。 */
-interface QueuedEntry {
-  /** 跨 next-turn 与 next-step 的全局入队顺序。 */
-  readonly seq: number
-  readonly entry: InboxEntry
-}
 
 /** 一个挂起的 `take()` 调用，等待下一个投递条目。 */
 interface Taker {
@@ -84,10 +76,8 @@ export class AgentRuntime implements Agent {
   #status: AgentStatus = 'idle'
   #disposed = false
   #cause: CancelCause | undefined
-  #seq = 0
   #pendingWake = false
-  #nextTurn: QueuedEntry[] = []
-  #nextStep: QueuedEntry[] = []
+  #queue: InboxEntry[] = []
   #injected: Injection[] = []
   #takers: Taker[] = []
   #idleWaiters: IdleWaiter[] = []
@@ -115,7 +105,7 @@ export class AgentRuntime implements Agent {
     }
     this.handle = {
       agent: this,
-      send: (input, target, sendOptions) => this.#send(input, target, sendOptions),
+      send: (input, sendOptions) => this.#send(input, sendOptions),
       inject: (input) => this.#inject(input),
       cancel: (cause, cancelOptions) => this.#cancel(cause, cancelOptions),
       whenIdle: () => this.#whenIdle(),
@@ -156,21 +146,19 @@ export class AgentRuntime implements Agent {
   }
 
   /**
-   * 投递一条用户消息：按目标排队，默认唤醒 driver。
-   * @param input - 待入队的内容与可选来源标签。
-   * @param target - 排到下一轮还是当前轮的下一个 step。
+   * 投递一条用户消息：进入单条 FIFO，默认唤醒 driver。
+   * @param input - 待入队的内容、来源标签与不透明元数据。
    * @param options - `wake` 为 false 时只排队。
    */
-  #send(input: AgentInput, target: DeliveryTarget, options?: SendOptions): void {
+  #send(input: AgentInput, options?: SendOptions): void {
     this.#assertLive()
     const entry: InboxEntry = {
-      target,
       content: input.content,
       source: input.source,
+      metadata: input.metadata,
       at: Date.now(),
     }
-    const queue = target === 'next-turn' ? this.#nextTurn : this.#nextStep
-    queue.push({ seq: ++this.#seq, entry })
+    this.#queue.push(entry)
     this.#cause = undefined
     if (options?.wake !== false) {
       this.#pendingWake = true
@@ -197,8 +185,8 @@ export class AgentRuntime implements Agent {
       return Promise.reject(new AgentError('AGENT_DISPOSED', `agent ${this.id} has been disposed`))
     }
     // 只有被唤醒过的队列才交给 driver；wake:false 的输入要等到下一次唤醒。
-    const next = this.#pendingWake ? this.#shift() : undefined
-    if (next) return Promise.resolve(next.entry)
+    const next = this.#pendingWake ? this.#queue.shift() : undefined
+    if (next) return Promise.resolve(next)
     return new Promise<InboxEntry>((resolve, reject) => {
       this.#takers.push({ resolve, reject })
     })
@@ -208,27 +196,19 @@ export class AgentRuntime implements Agent {
     return this.#injected.splice(0, this.#injected.length)
   }
 
-  #shift(): QueuedEntry | undefined {
-    const step = this.#nextStep[0]
-    const turn = this.#nextTurn[0]
-    if (!step) return this.#nextTurn.shift()
-    if (!turn) return this.#nextStep.shift()
-    return step.seq <= turn.seq ? this.#nextStep.shift() : this.#nextTurn.shift()
-  }
-
   #hasPending(): boolean {
-    return this.#nextTurn.length > 0 || this.#nextStep.length > 0
+    return this.#queue.length > 0
   }
 
   #flushTakers(): void {
     while (this.#pendingWake && this.#takers.length > 0) {
-      const next = this.#shift()
+      const next = this.#queue.shift()
       if (!next) {
         this.#pendingWake = false
         return
       }
       const taker = this.#takers.shift()!
-      taker.resolve(next.entry)
+      taker.resolve(next)
     }
     if (!this.#hasPending()) this.#pendingWake = false
   }
@@ -299,8 +279,7 @@ export class AgentRuntime implements Agent {
       }
     }
     if (!keepInbox) {
-      this.#nextTurn.length = 0
-      this.#nextStep.length = 0
+      this.#queue.length = 0
       this.#pendingWake = false
     }
     if (this.#hasPending()) {
@@ -325,8 +304,7 @@ export class AgentRuntime implements Agent {
     if (this.#disposed) return
     this.#disposed = true
     this.#onDispose(this)
-    this.#nextTurn.length = 0
-    this.#nextStep.length = 0
+    this.#queue.length = 0
     this.#injected.length = 0
     for (const taker of this.#takers.splice(0)) {
       taker.reject(new AgentError('AGENT_DISPOSED', `agent ${this.id} has been disposed`))

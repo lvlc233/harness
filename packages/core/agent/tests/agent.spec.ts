@@ -87,7 +87,7 @@ async function boot(): Promise<Booted> {
   const events: string[] = []
   ctx.on('agent/created', (agent) => events.push(`created:${agent.id}`))
   ctx.on('agent/status', (agent, previous, next) => events.push(`status:${agent.id}:${previous}->${next}`))
-  ctx.on('agent/inbox', (agent, entry) => events.push(`inbox:${agent.id}:${entry.target}:${entry.content}`))
+  ctx.on('agent/inbox', (agent, entry) => events.push(`inbox:${agent.id}:${entry.content}`))
   ctx.on('agent/error', (agent, error) => events.push(`error:${agent.id}:${(error as Error).message}`))
   ctx.on('agent/disposed', (agent) => events.push(`disposed:${agent.id}`))
   await ctx.use(AgentRegistry)
@@ -185,31 +185,31 @@ test('3) setup 在 agent 发布之前运行', async () => {
   await handle.dispose()
 })
 
-test('4) send 按 target 排队、按全局入队顺序取；状态随唤醒迁移', async () => {
+test('4) send 进入单条 FIFO，按入队顺序取；状态随唤醒迁移', async () => {
   const app = await boot()
   const handle = await app.ctx.agents.create({ id: agentId('s4') })
   const driver = app.drivers[0]
   const id = handle.agent.id
 
-  handle.send({ content: 'turn-1' }, 'next-turn')
-  handle.send({ content: 'step-1' }, 'next-step')
-  handle.send({ content: 'turn-2', source: 'user' }, 'next-turn')
+  handle.send({ content: 'first' })
+  handle.send({ content: 'second' })
+  handle.send({ content: 'third', source: 'user' })
   await handle.whenIdle()
 
   assert.deepEqual(
-    driver.taken.map((entry) => [entry.target, entry.content, entry.source]),
+    driver.taken.map((entry) => [entry.content, entry.source]),
     [
-      ['next-turn', 'turn-1', undefined],
-      ['next-step', 'step-1', undefined],
-      ['next-turn', 'turn-2', 'user'],
+      ['first', undefined],
+      ['second', undefined],
+      ['third', 'user'],
     ],
   )
   assert.deepEqual(app.events, [
     `created:${id}`,
     `status:${id}:idle->running`,
-    `inbox:${id}:next-turn:turn-1`,
-    `inbox:${id}:next-step:step-1`,
-    `inbox:${id}:next-turn:turn-2`,
+    `inbox:${id}:first`,
+    `inbox:${id}:second`,
+    `inbox:${id}:third`,
     `status:${id}:running->idle`,
   ])
   await handle.dispose()
@@ -220,13 +220,13 @@ test('5) wake:false 只排队，不唤醒 driver', async () => {
   const handle = await app.ctx.agents.create({ id: agentId('s5') })
   const driver = app.drivers[0]
 
-  handle.send({ content: 'quiet' }, 'next-turn', { wake: false })
+  handle.send({ content: 'quiet' }, { wake: false })
   await handle.whenIdle()
   await tick()
   assert.equal(handle.agent.status, 'idle')
   assert.equal(driver.taken.length, 0)
 
-  handle.send({ content: 'loud' }, 'next-turn')
+  handle.send({ content: 'loud' })
   await handle.whenIdle()
   assert.deepEqual(driver.taken.map((entry) => entry.content), ['quiet', 'loud'])
   await handle.dispose()
@@ -244,7 +244,7 @@ test('6) inject 只进注入通道，不唤醒、不改状态', async () => {
   assert.equal(driver.taken.length, 0)
   assert.equal(driver.injected.length, 0)
 
-  handle.send({ content: 'go' }, 'next-turn')
+  handle.send({ content: 'go' })
   await handle.whenIdle()
   assert.deepEqual(driver.injected.map((batch) => batch.map((entry) => entry.content)), [['note']])
   await handle.dispose()
@@ -255,8 +255,8 @@ test('7) idle 时队列非空保持 running，whenIdle 等排空', async () => {
   const handle = await app.ctx.agents.create({ id: agentId('s7') })
   const driver = app.drivers[0]
 
-  handle.send({ content: 'hold' }, 'next-turn')
-  handle.send({ content: 'hold' }, 'next-turn')
+  handle.send({ content: 'hold' })
+  handle.send({ content: 'hold' })
   let settled = false
   const idle = handle.whenIdle().then(() => {
     settled = true
@@ -281,10 +281,10 @@ test('8) cancel 默认清空队列；keepInbox 保留并保持 running', async (
   const first = await app.ctx.agents.create({ id: agentId('s8a') })
   const firstDriver = app.drivers[0]
 
-  first.send({ content: 'hold' }, 'next-turn')
+  first.send({ content: 'hold' })
   await waitFor('first round in flight', () => firstDriver.taken.length === 1)
-  first.send({ content: 'drop-1' }, 'next-turn')
-  first.send({ content: 'drop-2' }, 'next-step')
+  first.send({ content: 'drop-1' })
+  first.send({ content: 'drop-2' })
   first.cancel({ kind: 'user' })
   assert.deepEqual(firstDriver.cancelled, [{ cause: { kind: 'user' }, keepInbox: false }])
   assert.ok(app.events.includes(`status:${first.agent.id}:running->stopping`))
@@ -298,9 +298,9 @@ test('8) cancel 默认清空队列；keepInbox 保留并保持 running', async (
 
   const second = await app.ctx.agents.create({ id: agentId('s8b') })
   const secondDriver = app.drivers[1]
-  second.send({ content: 'hold' }, 'next-turn')
+  second.send({ content: 'hold' })
   await waitFor('second agent in flight', () => secondDriver.taken.length === 1)
-  second.send({ content: 'keep-me' }, 'next-turn')
+  second.send({ content: 'keep-me' })
   second.cancel({ kind: 'hook', reason: 'soft' }, { keepInbox: true })
   assert.equal(second.agent.status, 'running')
   assert.ok(app.events.includes(`status:${second.agent.id}:stopping->running`))
@@ -319,14 +319,14 @@ test('9) 失败发 agent/error、whenIdle reject，状态回到 idle 且可继�
   const handle = await app.ctx.agents.create({ id: agentId('s9') })
   const driver = app.drivers[0]
 
-  handle.send({ content: 'fail' }, 'next-turn')
+  handle.send({ content: 'fail' })
   const idle = handle.whenIdle()
   await assert.rejects(idle, /driver exploded/)
   await waitFor('failed round', () => app.events.some((event) => event.startsWith('error:')))
   assert.ok(app.events.includes(`error:${handle.agent.id}:driver exploded`))
   await waitFor('back to idle', () => handle.agent.status === 'idle')
 
-  handle.send({ content: 'recover' }, 'next-turn')
+  handle.send({ content: 'recover' })
   await handle.whenIdle()
   assert.equal(handle.agent.status, 'idle')
   assert.deepEqual(driver.taken.map((entry) => entry.content), ['fail', 'recover'])
@@ -337,14 +337,14 @@ test('10) 生命周期事件按顺序发出且 disposed 只发一次', async () 
   const app = await boot()
   const handle = await app.ctx.agents.create({ id: agentId('s10') })
   const id = handle.agent.id
-  handle.send({ content: 'hello' }, 'next-turn')
+  handle.send({ content: 'hello' })
   await handle.whenIdle()
   await handle.dispose()
 
   assert.deepEqual(app.events, [
     `created:${id}`,
     `status:${id}:idle->running`,
-    `inbox:${id}:next-turn:hello`,
+    `inbox:${id}:hello`,
     `status:${id}:running->idle`,
     `disposed:${id}`,
   ])
@@ -382,9 +382,73 @@ test('12) 重复 id 被拒绝，销毁后的 handle 抛 AGENT_DISPOSED', async (
   })
 
   await handle.dispose()
-  assert.throws(() => handle.send({ content: 'x' }, 'next-turn'), (error: unknown) => {
+  assert.throws(() => handle.send({ content: 'x' }), (error: unknown) => {
     assert.ok(error instanceof AgentError)
     assert.equal(error.code, 'AGENT_DISPOSED')
     return true
   })
+})
+
+/**
+ * 异构 driver：按「一次取两条」的批次推进，不使用 turn/step 概念。
+ * 它存在的意义是证伪「agent 队列必须内建推进单元」。
+ */
+class BatchDriver implements AgentDriver {
+  batches: string[][] = []
+  metadatas: Array<Record<string, unknown> | undefined> = []
+  host!: AgentDriverHost
+  #pending: InboxEntry[] = []
+  #closed = false
+
+  start(_agent: Agent, host: AgentDriverHost): void {
+    this.host = host
+    void this.#run()
+  }
+
+  async #run(): Promise<void> {
+    while (!this.#closed) {
+      let entry: InboxEntry
+      try {
+        entry = await this.host.take()
+      } catch {
+        return
+      }
+      this.#pending.push(entry)
+      if (this.#pending.length < 2) continue
+      this.batches.push(this.#pending.map((pending) => pending.content))
+      this.metadatas.push(this.#pending[0]?.metadata)
+      this.#pending = []
+      this.host.idle()
+    }
+  }
+
+  cancel(): void {}
+
+  dispose(): void {
+    this.#closed = true
+  }
+}
+
+test('13) 异构 driver：同一队列按批次推进，不需要 turn/step', async () => {
+  const ctx = new Context()
+  await ctx.use(AgentRegistry)
+  const driver = new BatchDriver()
+  ctx.agents.registerDriver(() => driver)
+  const handle = await ctx.agents.create({ id: agentId('batch') })
+
+  handle.send({ content: 'a', metadata: { boundary: 'node-1' } })
+  handle.send({ content: 'b' })
+  await waitFor('first batch', () => driver.batches.length === 1)
+  assert.deepEqual(driver.batches[0], ['a', 'b'])
+  assert.deepEqual(driver.metadatas[0], { boundary: 'node-1' })
+  await handle.whenIdle()
+
+  // 静默入队 + 唤醒后，同一条队列继续按批次交付，agent 不感知边界语义。
+  handle.send({ content: 'c' }, { wake: false })
+  await handle.whenIdle()
+  assert.equal(driver.batches.length, 1)
+  handle.send({ content: 'd' })
+  await waitFor('second batch', () => driver.batches.length === 2)
+  assert.deepEqual(driver.batches[1], ['c', 'd'])
+  await handle.dispose()
 })

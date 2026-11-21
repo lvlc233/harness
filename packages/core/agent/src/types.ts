@@ -22,17 +22,19 @@ export type AgentId = Branded<'AgentId'>
  */
 export type AgentStatus = 'idle' | 'running' | 'stopping'
 
-/** 用户输入排队的位置：下一轮，或当前轮的下一个 step。 */
-export type DeliveryTarget = 'next-turn' | 'next-step'
-
-/** 一条已经进入某个投递队列的用户消息。 */
+/**
+ * 一条已经进入 agent 投递队列的用户消息。
+ *
+ * 队列本身不带推进语义：什么时候取、取几条、算一轮还是一步，
+ * 由 driver 按自己的组织方式决定。
+ */
 export interface InboxEntry {
-  /** 该条目所在的队列。 */
-  readonly target: DeliveryTarget
   /** 调用方提供的文本；agent 层从不解释它。 */
   readonly content: string
   /** 可选的来源标签，原样转发给 driver。 */
   readonly source?: string
+  /** 不透明元数据，agent 原样交给 driver，不解释。 */
+  readonly metadata?: Readonly<Record<string, unknown>>
   /** 条目入队时记录的 epoch 毫秒时间戳。 */
   readonly at: number
 }
@@ -58,6 +60,11 @@ export interface AgentInput {
   content: string
   /** 可选的来源标签，原样转发给 driver。 */
   source?: string
+  /**
+   * 不透明元数据：agent 不改写、不解释，原样交给 driver。
+   * 例如 driver 可以约定 `metadata.target` 表示自己的推进位置。
+   */
+  metadata?: Readonly<Record<string, unknown>>
 }
 
 /** {@link AgentHandle.send} 的选项。 */
@@ -113,18 +120,18 @@ export interface Agent {
  * 交给创建 agent 的调用方的命令面。
  *
  * 除 {@link whenIdle} 与 {@link dispose} 外，每个方法都是发后即忘；
- * 入队的输入按 {@link DeliveryTarget} 排队，是否唤醒由 {@link SendOptions.wake} 决定。
+ * 入队的输入进入单条 FIFO，是否唤醒由 {@link SendOptions.wake} 决定。
+ * 推进边界（一轮、一步、一个节点）由 driver 解释，agent 不定义。
  */
 export interface AgentHandle {
   /** 该 handle 所命令的 agent。 */
   readonly agent: Agent
   /**
-   * 投递一条用户消息。
-   * @param input - 待入队的内容与可选来源标签。
-   * @param target - 排到下一轮，还是当前轮的下一个 step。
+   * 投递一条用户消息，进入单条 FIFO。
+   * @param input - 待入队的内容、可选来源标签与不透明元数据。
    * @param options - `wake` 为 false 时只排队、不叫醒 driver（默认叫醒）。
    */
-  send(input: AgentInput, target: DeliveryTarget, options?: SendOptions): void
+  send(input: AgentInput, options?: SendOptions): void
   /**
    * 注入模型可见上下文：不唤醒，也不进入用户消息历史。
    * @param input - 待注入的内容与可选来源标签。

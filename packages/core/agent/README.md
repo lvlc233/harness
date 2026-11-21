@@ -1,5 +1,5 @@
----
-description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `AgentHandle`, the two delivery targets plus the injection channel, per-agent fiber context, and the  `agent/*` events for code that creates, drives, and observes agents."
+﻿---
+description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `AgentHandle`, one delivery queue plus the injection channel, per-agent fiber context, and the  `agent/*` events for code that creates, drives, and observes agents."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/agent` provides `ctx.agents` — an `AgentRegistry` service that creates live agents, hands back an `AgentHandle` for each one, queues input on two delivery targets plus a separate injection channel, tracks lifecycle status, and publishes the five `agent/*` events. Mount it when a plugin, UI, or orchestrator needs to create agents, deliver input, observe status and failures, or wait for idle without depending on a loop implementation. The package contains no loop, model calls, tool execution, history storage, or persistence: a driver owns all of that, and this package only queues, tracks, and publishes. Mounting the service starts nothing; until a driver factory is registered, `create()` rejects with `AGENT_NO_DRIVER`.
+`@new-harness/agent` provides `ctx.agents` — an `AgentRegistry` service that creates live agents, hands back an `AgentHandle` for each one, queues input on one delivery FIFO plus a separate injection channel, tracks lifecycle status, and publishes the five `agent/*` events. Mount it when a plugin, UI, or orchestrator needs to create agents, deliver input, observe status and failures, or wait for idle without depending on a loop implementation. The package contains no loop, model calls, tool execution, history storage, or persistence: a driver owns all of that, and this package only queues, tracks, and publishes. Mounting the service starts nothing; until a driver factory is registered, `create()` rejects with `AGENT_NO_DRIVER`.
 
 ## Table of Contents
 
@@ -56,7 +56,7 @@ const handle = await ctx.agents.create({
   driver: { model: 'stub' },           // opaque payload forwarded to the factory
   setup(agentCtx, agent) {
     agentCtx.on('agent/inbox', (observed, entry) => {
-      if (observed.id === agent.id) console.log(entry.target, entry.content)
+      if (observed.id === agent.id) console.log(entry.content, entry.metadata)
     })
   },
 })
@@ -69,22 +69,22 @@ ctx.agents.list()               // readonly Agent[], in creation order
 
 ### Send input from the handle
 
-`send(input, target, options?)` enqueues a user message; `inject(input)` feeds a separate channel that is not part of delivery.
+`send(input, options?)` enqueues a user message into one FIFO; `inject(input)` feeds a separate channel that is not part of delivery.
 
 ```text
-handle.send({ content: 'next turn', source: 'user' }, 'next-turn')       // nextTurn queue, wakes the driver
-handle.send({ content: 'tighten the step' }, 'next-step')                // nextStep queue, wakes the driver
-handle.send({ content: 'quiet note' }, 'next-turn', { wake: false })     // queued only, no wake
-handle.inject({ content: 'workspace notes', source: 'system' })          // injection channel, never wakes
+handle.send({ content: 'next input', source: 'user' })              // the delivery queue, wakes the driver
+handle.send({ content: 'quiet note' }, { wake: false })              // queued only, no wake
+handle.send({ content: 'tagged' }, { metadata: { target: 'step' } }) // opaque metadata for the driver
+handle.inject({ content: 'workspace notes', source: 'system' })      // injection channel, never wakes
 
-handle.cancel({ kind: 'user' })                                          // stop, drop the queues, end idle
-handle.cancel({ kind: 'hook', reason: 'soft' }, { keepInbox: true })     // keep the queues, stay running
+handle.cancel({ kind: 'user' })                                      // stop, drop the queue, end idle
+handle.cancel({ kind: 'hook', reason: 'soft' }, { keepInbox: true }) // keep the queue, stay running
 
 await handle.whenIdle()
 await handle.dispose()
 ```
 
-`target` is `'next-turn'` or `'next-step'`; both queues are drained by one `take()` in global enqueue order. `wake` defaults to true. With `wake: false` the entry is queued but nothing is woken: a suspended `take()` stays suspended, and the entry reaches the driver only when some later wake arrives. `inject()` never wakes the driver, never changes status, never settles `whenIdle()`, and never touches the delivery queues; the driver drains it with `takeInjected()` at a step boundary, and what it becomes — history, system prompt, or nothing — is the driver's decision. Every `send()` emits `agent/inbox` with the stored `InboxEntry` (`target`, `content`, optional `source`, `at`); `inject()` emits nothing. After disposal, `send()` and `inject()` throw an `AgentError` with code `AGENT_DISPOSED`; `cancel()` does nothing, `whenIdle()` resolves, and `dispose()` is a no-op.
+`wake` defaults to true. With `wake: false` the entry is queued but nothing is woken: a suspended `take()` stays suspended, and the entry reaches the driver only when some later wake arrives. `metadata` is opaque to the agent: it is copied into the entry and forwarded unchanged, so a driver can define its own boundary tags (a loop might read `metadata.target`, a graph driver something else). `inject()` never wakes the driver, never changes status, never settles `whenIdle()`, and never touches the delivery queue; the driver drains it with `takeInjected()` whenever it chooses, and what it becomes — history, system prompt, or nothing — is the driver's decision. Every `send()` emits `agent/inbox` with the stored `InboxEntry` (`content`, optional `source`, optional `metadata`, `at`); `inject()` emits nothing. After disposal, `send()` and `inject()` throw an `AgentError` with code `AGENT_DISPOSED`; `cancel()` does nothing, `whenIdle()` resolves, and `dispose()` is a no-op.
 
 ### Consume input in the driver
 
@@ -104,11 +104,11 @@ for (;;) {
 }
 ```
 
-`take()` resolves the next `next-turn` or `next-step` entry, whichever was enqueued earlier, and suspends while the delivery queues are empty — but only a wake hands entries over, so a queue holding nothing but `wake: false` entries keeps `take()` suspended. It rejects with `AGENT_DISPOSED` when the agent is disposed. `takeInjected()` drains the whole injection channel and never touches the delivery queues. `host.idle()` returns the agent to `idle` only when both delivery queues are empty; otherwise the agent stays `running`. `host.fail(error)` publishes `agent/error`, rejects pending `whenIdle()` calls with that error, and puts the agent back in `idle` — failure is an event, not a stage. `host.setStatus(next)` lets a driver set a status directly, and the runtime emits `agent/status` when the value changes; `host.cause` carries the latest `cancel()` cause until the next `send()` clears it, and `host.disposed` reports whether the agent has been torn down.
+`take()` resolves the next delivery entry in enqueue order, and suspends while the delivery queue is empty — but only a wake hands entries over, so a queue holding nothing but `wake: false` entries keeps `take()` suspended. It rejects with `AGENT_DISPOSED` when the agent is disposed. `takeInjected()` drains the whole injection channel and never touches the delivery queue. `host.idle()` returns the agent to `idle` only when the delivery queue is empty; otherwise the agent stays `running`. `host.fail(error)` publishes `agent/error`, rejects pending `whenIdle()` calls with that error, and puts the agent back in `idle` — failure is an event, not a stage. `host.setStatus(next)` lets a driver set a status directly, and the runtime emits `agent/status` when the value changes; `host.cause` carries the latest `cancel()` cause until the next `send()` clears it, and `host.disposed` reports whether the agent has been torn down.
 
 ### Wait, cancel, and dispose
 
-`whenIdle()` resolves once the agent is `idle` with an empty delivery queue, and also after disposal; a failed activity rejects it with the reported error while leaving the agent `idle` and able to take more input. `cancel(cause?, options?)` takes a typed `CancelCause` — `{ kind: 'user' }` when omitted, plus `{ kind: 'parent' }`, `{ kind: 'hook', reason }`, and `{ kind: 'disposed' }` — and passes the same cause and the resolved `keepInbox` flag to the driver's optional `cancel(cause, keepInbox)` hook. By default it drops the delivery queues and the agent ends `idle`; with `keepInbox: true` the queued entries survive and, while any remain, the agent returns to `running`. `dispose()` is idempotent: it removes the agent from the registry, drops queued deliveries and injections, rejects a pending `take()`, settles pending `whenIdle()`, calls the driver's `dispose()` hook, emits `agent/disposed` once, and disposes the agent's fiber.
+`whenIdle()` resolves once the agent is `idle` with an empty delivery queue, and also after disposal; a failed activity rejects it with the reported error while leaving the agent `idle` and able to take more input. `cancel(cause?, options?)` takes a typed `CancelCause` — `{ kind: 'user' }` when omitted, plus `{ kind: 'parent' }`, `{ kind: 'hook', reason }`, and `{ kind: 'disposed' }` — and passes the same cause and the resolved `keepInbox` flag to the driver's optional `cancel(cause, keepInbox)` hook. By default it drops the delivery queue and the agent ends `idle`; with `keepInbox: true` the queued entries survive and, while any remain, the agent returns to `running`. `dispose()` is idempotent: it removes the agent from the registry, drops queued deliveries and injections, rejects a pending `take()`, settles pending `whenIdle()`, calls the driver's `dispose()` hook, emits `agent/disposed` once, and disposes the agent's fiber.
 
 ### Observe events
 
@@ -136,25 +136,26 @@ This section explains how the package realizes the behavior above; the observabl
 
 ### Design concept
 
-The package separates contract from execution. `AgentRegistry` is a Cordis service that owns the registry, the two delivery queues, the injection channel, the status value, the event stream, and one fiber per agent. The driver owns whatever actually happens — the loop, the model call, tools, history. Consumers depend on `@new-harness/agent` plus a driver package, never the reverse. Two mechanisms keep the seam narrow: a single factory slot whose newest registration wins, and one fiber per agent so that registrations made through `agent.ctx` die with the agent.
+The package separates contract from execution. `AgentRegistry` is a Cordis service that owns the registry, the delivery queue, the injection channel, the status value, the event stream, and one fiber per agent. The driver owns whatever actually happens — turns, steps, joins, model calls, tools, history. Consumers depend on `@new-harness/agent` plus a driver package, never the reverse. Two mechanisms keep the seam narrow: a single factory slot whose newest registration wins, and one fiber per agent so that registrations made through `agent.ctx` die with the agent.
 
-### Queues and ordering
+### Queue and ordering
 
-Each delivery target has its own queue. The two queues share one monotonically increasing sequence number assigned at enqueue, and `take()` returns whichever queue head has the smaller number, so enqueue order is preserved across `next-turn` and `next-step`. Injection has no sequence number and is drained separately.
+There is exactly one delivery queue, FIFO, with no notion of turns or steps. Enqueue order is delivery order; nothing else is attached to a message beyond content, an optional source label, opaque `metadata` the agent never reads, and an enqueue timestamp. Injection is a separate channel with no order coupling to delivery.
 
 ```text
-send(..., 'next-turn') -> nextTurn ┐
-send(..., 'next-step') -> nextStep ┴─ take(): after a wake, smaller seq first
-inject(...)            -> injected  ── takeInjected(): the whole channel
+send(...)   -> delivery FIFO ── take(): after a wake, in enqueue order
+inject(...) -> injected      ── takeInjected(): the whole channel
 ```
 
-`take()` is gated by one wake flag. Only a `send()` whose `wake` is not `false` sets it; while it is unset, `take()` suspends even when the queues are non-empty. So a `wake: false` send makes the queue non-empty without notifying anyone, and the next waking send flushes suspended takers in enqueue order — which is why a quiet entry is delivered before a loud one enqueued after it. Flushing stops and the flag clears once both queues are empty. Injection never sets the flag and never resolves `take()`.
+`take()` is gated by one wake flag. Only a `send()` whose `wake` is not `false` sets it; while it is unset, `take()` suspends even when the queue is non-empty. So a `wake: false` send makes the queue non-empty without notifying anyone, and the next waking send flushes suspended takers in enqueue order — which is why a quiet entry is delivered before a loud one enqueued after it. Flushing stops and the flag clears once the queue is empty. Injection never sets the flag and never resolves `take()`.
+
+Deliberately absent: `turn`, `step`, priority, or any other progression unit. Those are driver vocabulary; a loop may interpret `metadata.target`, a batch or graph driver may ignore it entirely.
 
 ### Status machine
 
 ```text
 idle     --send(wake: true)-------------> running
-running  --host.idle(), queues empty----> idle
+running  --host.idle(), queue empty-----> idle
 running  --host.fail(error)-------------> idle, after agent/error
 running  --cancel(cause)----------------> stopping --> idle | running
 idle     --cancel(cause)----------------> idle        (no status event)
@@ -168,20 +169,20 @@ Three stages exist: `idle`, `running`, `stopping`. Failure is not one of them: `
 
 ### Cancel semantics
 
-`cancel(cause, { keepInbox })` stores the cause on the host, puts the status into `stopping` when the agent was not idle, and calls the driver's optional `cancel(cause, keepInbox)`. It does not wait for an asynchronous driver cancel: the status settles as soon as `cancel()` returns, and a rejected cancel promise reports `agent/error` and returns to `idle`. With the default `keepInbox: false`, both delivery queues and the wake flag are cleared and the agent ends `idle`; with `keepInbox: true`, queued entries survive, the wake flag is set again, and the agent returns to `running` while any remain, so `whenIdle()` keeps waiting for the drain. The injection channel is never cleared by `cancel()`, and a later `send()` clears the stored cause.
+`cancel(cause, { keepInbox })` stores the cause on the host, puts the status into `stopping` when the agent was not idle, and calls the driver's optional `cancel(cause, keepInbox)`. It does not wait for an asynchronous driver cancel: the status settles as soon as `cancel()` returns, and a rejected cancel promise reports `agent/error` and returns to `idle`. With the default `keepInbox: false`, the delivery queue and the wake flag are cleared and the agent ends `idle`; with `keepInbox: true`, queued entries survive, the wake flag is set again, and the agent returns to `running` while any remain, so `whenIdle()` keeps waiting for the drain. The injection channel is never cleared by `cancel()`, and a later `send()` clears the stored cause.
 
 ### Dispose
 
-`dispose()` is idempotent and shares one promise across callers. It marks the agent disposed, removes it from the registry, clears both delivery queues and the injection channel, rejects pending `take()` calls with `AGENT_DISPOSED`, resolves pending `whenIdle()` calls, calls the driver's `dispose()` hook, emits `agent/disposed` once, and finally disposes the fiber. Disposal does not emit a status event.
+`dispose()` is idempotent and shares one promise across callers. It marks the agent disposed, removes it from the registry, clears the delivery queue and the injection channel, rejects pending `take()` calls with `AGENT_DISPOSED`, resolves pending `whenIdle()` calls, calls the driver's `dispose()` hook, emits `agent/disposed` once, and finally disposes the fiber. Disposal does not emit a status event.
 
 ### Source map
 
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `AgentRegistry` service: driver registration, creation transaction, registry queries, `ctx.agents` augmentation, default export |
-| [`src/types.ts`](src/types.ts) | `AgentId`, `AgentStatus`, `DeliveryTarget`, `InboxEntry`, `Injection`, `SendOptions`, `CancelCause`, `Agent`, `AgentHandle`, `AgentOptions`, `AgentError` |
+| [`src/types.ts`](src/types.ts) | `AgentId`, `AgentStatus`, `InboxEntry`, `Injection`, `SendOptions`, `CancelCause`, `Agent`, `AgentHandle`, `AgentOptions`, `AgentError` |
 | [`src/runtime-types.ts`](src/runtime-types.ts) | `AgentDriver`, `AgentDriverHost`, and the five `agent/*` event declarations |
-| [`src/internal.ts`](src/internal.ts) | `AgentRuntime`: queues, sequence, wake flag, status machine, driver host, fiber, and disposal |
+| [`src/internal.ts`](src/internal.ts) | `AgentRuntime`: queue, wake flag, status machine, driver host, fiber, and disposal |
 
 </details>
 
@@ -192,7 +193,7 @@ Three stages exist: `idle`, `running`, `stopping`. Failure is not one of them: `
 
 The package-level contract is enough for most consumers; read these when you need the surrounding mechanics or the design this package follows.
 
-- [`src/internal.ts`](src/internal.ts) — the queues, wake gating, status transitions, and per-agent fiber in one file.
+- [`src/internal.ts`](src/internal.ts) — the queue, wake gating, status transitions, and per-agent fiber in one file.
 - [`tests/agent.spec.ts`](tests/agent.spec.ts) — the twelve behavior contracts: ordering, wake gating, injection, status events, cancel semantics, failure, and disposal.
 - [DSH reference implementation](../../../../deepseek-harness/packages/core/agent/README.md) — the package layout and README structure this package follows.
 
@@ -205,7 +206,7 @@ This package produces no model requests. What the model sees is decided by the l
 
 ### What the model sees
 
-Nothing directly. `send()` hands strings to the driver on the delivery queues; `inject()` hands them over on a separate per-step channel. The package records `target`, `content`, optional `source`, and `at` for deliveries, and `content`, optional `source`, and `at` for injections; whether an entry becomes history, a system prompt, a tool result, or is dropped is entirely the driver's decision. The package has no message format, no provider, and no model selection.
+Nothing directly. `send()` hands strings to the driver on the delivery queue; `inject()` hands them over on a separate channel. The package records `content`, optional `source`, optional opaque `metadata`, and `at` for deliveries, and `content`, optional `source`, and `at` for injections; whether an entry becomes history, a system prompt, a tool result, or is dropped is entirely the driver's decision. The package has no message format, no provider, and no model selection.
 
 ### Token effect
 
@@ -223,12 +224,12 @@ These are current constraints of the contract, not a task backlog.
 - **Events are service-global.** `agent/*` is emitted on the service context with the agent as a parameter; there is no per-agent event channel. Filter on the agent argument, or register through `agent.ctx`, whose listener lifetime follows that agent's fiber but which still observes the global stream while alive.
 - **Relations are not part of the agent.** `ctx.agents` models identity, lifecycle, and delivery only; there is no parent field, no children, no tree, and no edge query. Relation shapes such as `sub` or `workflow` belong to the relation package, and "roots" is a relation query over those edges.
 - **One driver factory slot per registry.** The last registered factory wins, and `options.driver` is an opaque payload passed to that factory — not a way to select among drivers.
-- **`cancel()` leaves the injection channel alone.** Only the two delivery queues are cleared by default. Injected entries stay in memory until the driver drains them or the agent is disposed.
+- **`cancel()` leaves the injection channel alone.** Only the delivery queue is cleared by default. Injected entries stay in memory until the driver drains them or the agent is disposed.
 - **Failure is only an event.** `agent/error` carries the error and the status never becomes `failed`. A listener that missed the event cannot read the error back from `Agent`, and there is no retry counter or error history.
 - **Disposal is terminal for the handle.** After `dispose()`, `send()` and `inject()` throw `AGENT_DISPOSED`, while `cancel()`, `whenIdle()`, and further `dispose()` calls are quiet no-ops; queued deliveries and injections are dropped and cannot be replayed.
-- **No history or persistence.** Queues live in memory; nothing about an agent survives a restart or can be replayed.
+- **No history or persistence.** The queue lives in memory; nothing about an agent survives a restart or can be replayed.
 - **No loop, tools, permissions, or sandbox.** The package is a contract and a registry; execution lives in the driver.
-- **No backpressure.** Both delivery queues and the injection channel are unbounded, and the handle methods are synchronous and return `void`.
+- **No backpressure.** The delivery queue and the injection channel are unbounded, and the handle methods are synchronous and return `void`.
 
 <a id="dev-note"></a>
 ## Dev Note
