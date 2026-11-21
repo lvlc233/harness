@@ -26,6 +26,8 @@ export interface Scope {
   readonly ctx: Context
   /** 域里还有没有活着的注册（含子域）。 */
   readonly active: boolean
+  /** 父域；根域没有。 */
+  readonly parent: Scope | null
   /** 建一个子域；子域随父域一起销毁。 */
   createChild(key: unknown, label?: string): Scope
   /** 登记一项贡献，返回撤销函数；撤销会同时减少活动计数。 */
@@ -45,7 +47,7 @@ class ScopeImpl implements Scope {
   constructor(
     readonly key: unknown,
     readonly label: string,
-    private readonly parent: ScopeImpl | null,
+    readonly parent: ScopeImpl | null,
     parentCtx: Context,
   ) {
     this.ctx = parentCtx.extend({ [SCOPE_KEY]: this })
@@ -117,4 +119,14 @@ export function isScope(value: unknown): value is Scope {
 /** 从 Context 上取它所属的域；根上下文没有。 */
 export function scopeOf(ctx: Context): Scope | undefined {
   return ctx[SCOPE_KEY]
+}
+
+/** scope 是不是 ancestor 本身或它的后代。 */
+export function isWithin(scope: Scope, ancestor: Scope): boolean {
+  let cursor: Scope | null = scope
+  while (cursor) {
+    if (cursor === ancestor) return true
+    cursor = cursor.parent
+  }
+  return false
 }

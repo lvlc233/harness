@@ -7,7 +7,9 @@
  */
 import type { Component, Context } from "cordis"
 import type { AgentId, SessionId } from "../ids/index.ts"
-import { agentId } from "../ids/index.ts"
+import { agentId, recordId } from "../ids/index.ts"
+import type { RecordPersistence } from "../record/index.ts"
+import { Record } from "../record/index.ts"
 import type { Scope } from "../scope/index.ts"
 import { createScope } from "../scope/index.ts"
 import type { ContentPart } from "../message/index.ts"
@@ -55,6 +57,9 @@ export interface Agent {
 export interface CreateAgentOptions {
   readonly id?: AgentId
   readonly session?: Session
+  /** 落盘介质；给了就按 sessionId 开记录，进程重启后能读回。 */
+  readonly sessionId?: SessionId
+  readonly persistence?: RecordPersistence
   readonly parent?: AgentId
   readonly provider?: string
   readonly model?: string
@@ -89,7 +94,14 @@ class AgentImpl implements Agent {
     this.id = options.id ?? agentId(crypto.randomUUID())
     this.parent = options.parent
     this.scope = createScope(ctx, this.id, `agent:${this.id}`)
-    this.session = options.session ?? new Session()
+    if (options.session) {
+      this.session = options.session
+    } else if (options.persistence) {
+      const recordIdentifier = recordId(options.sessionId ?? crypto.randomUUID())
+      this.session = new Session({ record: new Record(recordIdentifier, options.persistence) })
+    } else {
+      this.session = new Session({ id: options.sessionId ? recordId(options.sessionId) : undefined })
+    }
   }
 
   get status(): AgentStatus {
