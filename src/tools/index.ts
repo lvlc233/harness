@@ -5,8 +5,9 @@
  * 输入先校验，再把参数错误变成模型能纠正的结果，而不是抛给运行层。
  */
 import type { Component, Context } from "cordis"
-import type { ToolCall, ToolDefinition } from "./contract.ts"
+import type { ToolCall, ToolDefinition, ToolInput } from "./contract.ts"
 import type { Scope } from "../scope/index.ts"
+import { assertSupportedJsonSchema, validateJsonSchemaValue } from "./json-schema.ts"
 
 export interface ToolContext {
   readonly signal?: AbortSignal
@@ -47,6 +48,7 @@ export class ToolRegistry {
   declare(tool: Tool): () => boolean {
     const name = tool.definition.name
     if (this.tools.has(name)) throw new Error(`工具已注册：${name}`)
+    if (tool.definition.input.kind === "json") assertSupportedJsonSchema(tool.definition.input.schema)
     this.tools.set(name, tool)
     return () => this.tools.delete(name)
   }
@@ -65,7 +67,7 @@ export class ToolRegistry {
     const tool = this.tools.get(call.name)
     if (!tool) return { call, error: `没有这个工具：${call.name}` }
     if (call.inputError) return { call, error: call.inputError }
-    const invalid = validateInput(tool.definition.input, call.input)
+    const invalid = validateToolInput(tool.definition.input, call.input)
     if (invalid) return { call, error: invalid }
     for (const hook of this.hooks) await hook.before?.(call, context)
     let result: ToolResult
@@ -94,24 +96,13 @@ function isAncestor(ancestor: Scope, scope: Scope): boolean {
   return false
 }
 
-/** 只查必填和顶层类型：结构由工具自己再校验。 */
-export function validateInput(definition: { kind: "json" | "text"; schema?: Record<string, unknown> }, input: unknown): string | undefined {
+/** 按声明的子集校验输入；参数错误变成模型能纠正的文字。 */
+export function validateToolInput(definition: ToolInput, input: unknown): string | undefined {
   if (definition.kind === "text") {
     return typeof input === "string" ? undefined : "这个工具只接受一段文本"
   }
-  const schema = definition.schema ?? {}
-  const type = schema["type"]
-  if (type === "object") {
-    if (input === null || typeof input !== "object" || Array.isArray(input)) return "参数必须是对象"
-    const required = Array.isArray(schema["required"]) ? (schema["required"] as string[]) : []
-    for (const key of required) {
-      if (!(key in (input as Record<string, unknown>))) return `缺少必填参数：${key}`
-    }
-    return undefined
-  }
-  if (type === "string") return typeof input === "string" ? undefined : "参数必须是字符串"
-  if (type === "number") return typeof input === "number" ? undefined : "参数必须是数字"
-  return undefined
+  const violations = validateJsonSchemaValue(definition.schema, input)
+  return violations.length === 0 ? undefined : violations.join("；")
 }
 
 export function toolsPlugin(): Component {
