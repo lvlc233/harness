@@ -46,6 +46,8 @@ export interface Agent {
   onStatus(listener: (status: AgentStatus) => void): () => boolean
   /** driver 用：取走队列，清空。 */
   drain(): InboxDrain
+  /** driver 用：一步跑完后取走下一步插入的输入（steering/inject），followup 留在下一轮。 */
+  drainMidStep(): InboxDrain
   hasPending(): boolean
   /** driver 用：改状态并通知。 */
   setStatus(status: AgentStatus): void
@@ -151,6 +153,15 @@ class AgentImpl implements Agent {
       injected: this.injected.splice(0),
     }
     return drain
+  }
+
+  /** driver 用：一步跑完后取走"下一步要插入"的输入；followup 留到下一轮。 */
+  drainMidStep(): InboxDrain {
+    return {
+      followups: [],
+      steering: this.steering.splice(0),
+      injected: this.injected.splice(0),
+    }
   }
 
   hasPending(): boolean {

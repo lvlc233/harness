@@ -9,6 +9,7 @@ import { agentLoopPlugin } from "../src/agent-loop/index.ts"
 import { messageText } from "../src/message/index.ts"
 import { toolCallId } from "../src/ids/index.ts"
 import type { ChatModel, ChatReply } from "../src/llm/index.ts"
+import type { Agent } from "../src/agent/index.ts"
 
 const readCall = { id: toolCallId("c1"), name: "read", input: { path: "a.txt" } }
 
@@ -85,6 +86,31 @@ test("注入不唤醒：没有 followup 时 agent 保持空闲", async () => {
   await handle.agent.whenIdle()
   const roles = handle.agent.session.deriveMessages().map(item => item.role)
   assert.deepEqual(roles, ["user", "user", "assistant"])
+})
+
+test("steering：跑批中插入的输入下一步进历史，不打断当前步", async () => {
+  let agent: Agent | undefined
+  let calls = 0
+  const model: ChatModel = {
+    async ask() {
+      calls += 1
+      if (calls === 1) {
+        agent!.steer({ parts: [{ type: "text", text: "插入" }] })
+        return { kind: "tool-calls", calls: [readCall] }
+      }
+      return { kind: "text", text: "完成" }
+    },
+  }
+  const ctx = await runtime(model)
+  const handle = await ctx.agents!.create()
+  agent = handle.agent
+  handle.agent.followup({ parts: [{ type: "text", text: "开始" }] })
+  await handle.agent.whenIdle()
+
+  const messages = handle.agent.session.deriveMessages()
+  assert.deepEqual(messages.map(item => item.role), ["user", "assistant", "tool", "user", "assistant"])
+  assert.equal(messageText(messages[3]!), "插入")
+  assert.equal(messageText(messages[4]!), "完成")
 })
 
 test("回放：同一条记录重新开会话，消息不变", async () => {

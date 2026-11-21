@@ -16,6 +16,8 @@ export interface ToolContext {
 
 export interface Tool {
   readonly definition: ToolDefinition
+  /** 单次执行的超时；不给就一直等到取消或完成。 */
+  readonly timeoutMs?: number
   execute(input: unknown, context: ToolContext): unknown | Promise<unknown>
 }
 
@@ -31,9 +33,19 @@ export interface ToolHook {
   after?(result: ToolResult, context: ToolContext): ToolResult | Promise<ToolResult>
 }
 
+export interface ToolRegistryOptions {
+  /** 文本结果超过这个长度就截断；默认 64k 字符。 */
+  readonly maxResultChars?: number
+}
+
 export class ToolRegistry {
   private readonly tools = new Map<string, Tool>()
   private readonly hooks: ToolHook[] = []
+  private readonly maxResultChars: number
+
+  constructor(options: ToolRegistryOptions = {}) {
+    this.maxResultChars = options.maxResultChars ?? 64_000
+  }
 
   use(hook: ToolHook): () => boolean {
     this.hooks.push(hook)
@@ -72,12 +84,33 @@ export class ToolRegistry {
     for (const hook of this.hooks) await hook.before?.(call, context)
     let result: ToolResult
     try {
-      result = { call, value: await tool.execute(call.input, context) }
+      result = { call, value: this.clamp(await this.execute(tool, call.input, context)) }
     } catch (error) {
       result = { call, error: error instanceof Error ? error.message : String(error) }
     }
     for (const hook of this.hooks) result = await hook.after?.(result, context) ?? result
     return result
+  }
+
+  private async execute(tool: Tool, input: unknown, context: ToolContext): Promise<unknown> {
+    if (!tool.timeoutMs) return tool.execute(input, context)
+    let timer: NodeJS.Timeout | undefined
+    const expiry = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`工具超时：${tool.definition.name}（${tool.timeoutMs}ms）`)),
+        tool.timeoutMs,
+      )
+    })
+    try {
+      return await Promise.race([Promise.resolve(tool.execute(input, context)), expiry])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  private clamp(value: unknown): unknown {
+    if (typeof value !== "string" || value.length <= this.maxResultChars) return value
+    return `${value.slice(0, this.maxResultChars)}\n…（结果已截断，原长 ${value.length} 字符）`
   }
 }
 
@@ -105,11 +138,11 @@ export function validateToolInput(definition: ToolInput, input: unknown): string
   return violations.length === 0 ? undefined : violations.join("；")
 }
 
-export function toolsPlugin(): Component {
+export function toolsPlugin(options: ToolRegistryOptions = {}): Component {
   return {
     name: "tools",
     apply(ctx: Context) {
-      ctx.reflect.provide("tools", new ToolRegistry())
+      ctx.reflect.provide("tools", new ToolRegistry(options))
     },
   }
 }

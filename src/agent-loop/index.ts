@@ -75,6 +75,11 @@ export function agentLoopPlugin(options: LoopOptions): Component {
               })
             }
             agent.session.append("step/end", { step, reason: "tool-calls" })
+            // 下一步插入的输入：跑完本步才进历史，不打断当前这步。
+            const mid = agent.drainMidStep()
+            for (const input of [...mid.steering, ...mid.injected]) {
+              agent.session.append("user/message", { parts: input.parts })
+            }
           }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
