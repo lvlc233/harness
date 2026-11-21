@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { brandString } from '@harness/brand'
+import { brandString } from '@new-harness/brand'
 import { Context } from 'cordis'
 import AgentRegistry from '../src/index.ts'
 import { AgentError } from '../src/index.ts'

@@ -4,10 +4,10 @@
  * 运行时状态、driver seam 与生命周期 event 属于 `runtime-types.ts`；
  * 本模块只声明形状，不拥有任何行为。
  *
- * @module @harness/agent/types
+ * @module @new-harness/agent/types
  */
 
-import type { Branded } from '@harness/brand'
+import type { Branded } from '@new-harness/brand'
 import type { Context } from 'cordis'
 
 /** agent 身份；与 record id、call id 等字符串在类型上不可互换。 */

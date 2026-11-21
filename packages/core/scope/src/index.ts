@@ -5,7 +5,7 @@
  * 本模块不引入自己的调度：销毁、级联与生命周期都交给 Cordis fiber，这里只
  * 记账 `track()` 的活动注册并维护 ctx 到作用域的索引。契约形状在 `types.ts`。
  *
- * @module @harness/scope
+ * @module @new-harness/scope
  */
 
 import type { Context, Fiber } from 'cordis'

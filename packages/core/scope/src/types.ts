@@ -4,7 +4,7 @@
  *
  * 本模块只声明形状，不拥有任何行为；实现与工厂函数在 `index.ts`。
  *
- * @module @harness/scope/types
+ * @module @new-harness/scope/types
  */
 
 import type { Context } from 'cordis'

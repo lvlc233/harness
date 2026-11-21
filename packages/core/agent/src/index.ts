@@ -5,10 +5,10 @@
  * 运行时状态机在 `internal.ts`；公共契约由 `types.ts` 与 `runtime-types.ts`
  * 再导出。
  *
- * @module @harness/agent
+ * @module @new-harness/agent
  */
 
-import { brandString } from '@harness/brand'
+import { brandString } from '@new-harness/brand'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import { AgentError } from './types.ts'

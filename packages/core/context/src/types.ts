@@ -4,12 +4,12 @@
  *
  * 本模块不定义消息类型（归 record 的 projection），也不带请求语义（归 loop）。
  *
- * @module @harness/context/types
+ * @module @new-harness/context/types
  */
 
-import type { AgentId } from '@harness/agent'
-import type { RecordId } from '@harness/record'
-import type { ToolSchema } from '@harness/llm'
+import type { AgentId } from '@new-harness/agent'
+import type { RecordId } from '@new-harness/record'
+import type { ToolSchema } from '@new-harness/llm'
 
 /**
  * 一次 `assemble()` 调用的入参。

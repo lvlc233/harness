@@ -3,7 +3,7 @@
  * 以及 fork。拥有实例的 service 在 `index.ts`；本模块只负责一条日志，
  * 不承担别的职责。
  *
- * @module @harness/record
+ * @module @new-harness/record
  */
 
 import type { RecordStore } from './index.ts'

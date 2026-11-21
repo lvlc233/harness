@@ -3,13 +3,13 @@ description: "`ctx.agents` 背后的 `AgentRegistry` 服务：实时注册表、
 kind: "package-reference"
 ---
 
-# @harness/agent
+# @new-harness/agent
 
 [English](README.md) | 中文
 
 ## 概述
 
-`@harness/agent` 提供 `ctx.agents`：一个 `AgentRegistry` 服务，用来创建实时 Agent、为每个 Agent 交出 `AgentHandle`、把输入排进两个投递目标外加一条独立的注入通道、跟踪生命周期状态，并发布五个 `agent/*` 事件。插件、UI 或编排器需要创建 Agent、投递输入、观察状态与失败、或等待空闲，又不希望绑定某个循环实现时，挂载这个包。它不含循环、模型调用、工具执行、历史存储与持久化——这些全部归 driver，本包只负责排队、跟踪与发布。挂载服务不会启动任何东西；在注册 driver 工厂之前，`create()` 以 `AGENT_NO_DRIVER` 拒绝。
+`@new-harness/agent` 提供 `ctx.agents`：一个 `AgentRegistry` 服务，用来创建实时 Agent、为每个 Agent 交出 `AgentHandle`、把输入排进两个投递目标外加一条独立的注入通道、跟踪生命周期状态，并发布五个 `agent/*` 事件。插件、UI 或编排器需要创建 Agent、投递输入、观察状态与失败、或等待空闲，又不希望绑定某个循环实现时，挂载这个包。它不含循环、模型调用、工具执行、历史存储与持久化——这些全部归 driver，本包只负责排队、跟踪与发布。挂载服务不会启动任何东西；在注册 driver 工厂之前，`create()` 以 `AGENT_NO_DRIVER` 拒绝。
 
 ## 目录
 
@@ -48,7 +48,7 @@ unregister()
 `create()` 分配 `agent-<n>`、跑完 `setup`、发布 Agent，然后返回拥有它的 handle。
 
 ```text
-import { brandString } from '@harness/brand'
+import { brandString } from '@new-harness/brand'
 import type { AgentId } from './src/index.ts'
 
 const handle = await ctx.agents.create({
@@ -66,7 +66,7 @@ ctx.agents.list()               // readonly Agent[], in creation order
 ctx.agents.roots()              // agents whose parent is undefined
 ```
 
-`id` 归调用方所有，但不是裸字符串：它是来自 `@harness/brand` 的 `AgentId` brand，与 record id 或任何其他 branded id 在类型上不可互换。省略它，注册表生成 `agent-<n>`。本包不建模存储或会话；agent 与 record 的绑定由 loop 负责。`parent` 原样记录，不做校验；在 relation 包接管父子边之前，它是对 `sub` 边的临时投影。`setup(agentCtx, agent)` 在 Agent 出现在 `list()` / `roots()` 之前执行；`agentCtx` 就是 `agent.ctx`，即为此 Agent 建的那条 fiber 的上下文。`driver` 原样转交给已注册工厂，因此同一个工厂可以服务多种 Agent 配置。`setup` 或工厂抛错时，`create()` 拒绝，注册表里不会留下这个 Agent。
+`id` 归调用方所有，但不是裸字符串：它是来自 `@new-harness/brand` 的 `AgentId` brand，与 record id 或任何其他 branded id 在类型上不可互换。省略它，注册表生成 `agent-<n>`。本包不建模存储或会话；agent 与 record 的绑定由 loop 负责。`parent` 原样记录，不做校验；在 relation 包接管父子边之前，它是对 `sub` 边的临时投影。`setup(agentCtx, agent)` 在 Agent 出现在 `list()` / `roots()` 之前执行；`agentCtx` 就是 `agent.ctx`，即为此 Agent 建的那条 fiber 的上下文。`driver` 原样转交给已注册工厂，因此同一个工厂可以服务多种 Agent 配置。`setup` 或工厂抛错时，`create()` 拒绝，注册表里不会留下这个 Agent。
 
 ### 从 handle 投递输入
 
@@ -137,7 +137,7 @@ ctx.on('agent/disposed', (agent) => {})
 
 ### 设计理念
 
-本包把约定与执行分开。`AgentRegistry` 是一个 Cordis 服务，拥有注册表、两个投递队列、注入通道、状态值、事件流，以及每个 Agent 一条 fiber；driver 拥有真正发生的事情——循环、模型调用、工具、历史。消费方依赖 `@harness/agent` 和某个 driver 包，反过来不成立。让接缝保持窄的是两个机制：一个工厂槽位，最后注册者生效；每个 Agent 一条 fiber，使通过 `agent.ctx` 做的注册随 Agent 一起消失。
+本包把约定与执行分开。`AgentRegistry` 是一个 Cordis 服务，拥有注册表、两个投递队列、注入通道、状态值、事件流，以及每个 Agent 一条 fiber；driver 拥有真正发生的事情——循环、模型调用、工具、历史。消费方依赖 `@new-harness/agent` 和某个 driver 包，反过来不成立。让接缝保持窄的是两个机制：一个工厂槽位，最后注册者生效；每个 Agent 一条 fiber，使通过 `agent.ctx` 做的注册随 Agent 一起消失。
 
 ### 队列与顺序
 

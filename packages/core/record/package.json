@@ -1,5 +1,5 @@
 {
-  "name": "@harness/record",
+  "name": "@new-harness/record",
   "description": "Event-sourced record log with model-message projections and forks",
   "version": "0.0.0",
   "private": true,
@@ -8,11 +8,11 @@
     ".": "./src/index.ts"
   },
   "peerDependencies": {
-    "@harness/brand": "*",
+    "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
-    "@harness/brand": "*",
+    "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   }
 }

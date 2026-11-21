@@ -4,7 +4,7 @@
  * agent 状态机本身在 `internal.ts`；挂载本包的 service 在 `index.ts`。
  * 本模块声明两侧共同编码所依据的契约，不拥有任何行为。
  *
- * @module @harness/agent/runtime-types
+ * @module @new-harness/agent/runtime-types
  */
 
 import type { Agent, AgentStatus, CancelCause, InboxEntry, Injection } from './types.ts'

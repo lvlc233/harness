@@ -6,12 +6,12 @@
  * 只是透传给来源与 hook 的标识，请求拼接与快照归 loop。注册项全部挂在
  * 本 service 的 fiber 上，随 context 释放。
  *
- * @module @harness/context
+ * @module @new-harness/context
  */
 
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
-import type { ToolSchema } from '@harness/llm'
+import type { ToolSchema } from '@new-harness/llm'
 import type {
   AssembleHook,
   Assembly,

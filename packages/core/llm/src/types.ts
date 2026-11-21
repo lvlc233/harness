@@ -5,7 +5,7 @@
  * 这里没有任何 HTTP 细节，也没有某个厂商的字段：provider 自己解释 `model`，
  * 注册表只负责按 `route.provider` 找到它。
  *
- * @module @harness/llm/types
+ * @module @new-harness/llm/types
  */
 
 /** provider 身份：由注册方选定的稳定字符串，例如 `'openai'`。 */

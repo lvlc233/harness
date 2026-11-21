@@ -4,11 +4,11 @@
  * 这里只有形状；绑定如何被校验、一轮如何执行在 `index.ts`。
  * 绑定的形状由 loop 定义，agent 只把它当作不透明的 driver 负载原样透传。
  *
- * @module @harness/loop/types
+ * @module @new-harness/loop/types
  */
 
-import type { ModelRoute } from '@harness/llm'
-import type { RecordId } from '@harness/record'
+import type { ModelRoute } from '@new-harness/llm'
+import type { RecordId } from '@new-harness/record'
 
 /**
  * loop driver 的创建负载：告诉这个 agent 往哪条 record 写、走哪个模型路由。

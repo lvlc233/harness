@@ -5,7 +5,7 @@
  * 本模块不拥有任何具体领域值，也不保存运行时状态。品牌只存在于类型层，
  * 所以同一份代码被安装多份时，产出的值仍然互通。
  *
- * @module @harness/brand
+ * @module @new-harness/brand
  */
 
 declare const BRAND: unique symbol

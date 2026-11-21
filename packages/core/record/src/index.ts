@@ -3,10 +3,10 @@
  * 单条 record 的日志行为在 `record.ts`；本模块提供查找、创建、fork
  * 与 event 发布。
  *
- * @module @harness/record
+ * @module @new-harness/record
  */
 
-import { brandString } from '@harness/brand'
+import { brandString } from '@new-harness/brand'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import { Record } from './record.ts'

@@ -6,7 +6,7 @@
  * 这一层刻意只做一条最小主路径：不执行工具、不做多步编排、不定义子 agent。
  * 要换组织方式就换一个 driver 工厂；agent / record / llm 都不需要改。
  *
- * @module @harness/loop
+ * @module @new-harness/loop
  */
 
 import { Service } from 'cordis'
@@ -18,9 +18,9 @@ import type {
   AgentOptions,
   CancelCause,
   InboxEntry,
-} from '@harness/agent'
-import type { Message, Record as RecordLog, RecordId } from '@harness/record'
-import type { LlmMessage } from '@harness/llm'
+} from '@new-harness/agent'
+import type { Message, Record as RecordLog, RecordId } from '@new-harness/record'
+import type { LlmMessage } from '@new-harness/llm'
 import type { LoopBinding } from './types.ts'
 
 export * from './types.ts'

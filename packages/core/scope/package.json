@@ -1,5 +1,5 @@
 {
-  "name": "@harness/scope",
+  "name": "@new-harness/scope",
   "description": "Scoped registration domains backed by Cordis fibers",
   "version": "0.0.0",
   "private": true,

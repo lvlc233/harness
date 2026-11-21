@@ -1,5 +1,5 @@
 {
-  "name": "@harness/llm",
+  "name": "@new-harness/llm",
   "description": "LLM provider registry, request validation, streaming passthrough, and reply aggregation",
   "version": "0.0.0",
   "private": true,

@@ -1,5 +1,5 @@
 {
-  "name": "@harness/loop",
+  "name": "@new-harness/loop",
   "description": "Agent loop driver: one user→llm→assistant round per inbox entry, written into a bound record",
   "version": "0.0.0",
   "private": true,
@@ -8,17 +8,17 @@
     ".": "./src/index.ts"
   },
   "peerDependencies": {
-    "@harness/agent": "*",
-    "@harness/record": "*",
-    "@harness/llm": "*",
-    "@harness/brand": "*",
+    "@new-harness/agent": "*",
+    "@new-harness/record": "*",
+    "@new-harness/llm": "*",
+    "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
-    "@harness/agent": "*",
-    "@harness/record": "*",
-    "@harness/llm": "*",
-    "@harness/brand": "*",
+    "@new-harness/agent": "*",
+    "@new-harness/record": "*",
+    "@new-harness/llm": "*",
+    "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   }
 }

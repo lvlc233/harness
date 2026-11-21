@@ -5,7 +5,7 @@
  * 本模块不持有任何模型连接，也不发 HTTP：provider 由外部注册，
  * 连接细节留在 provider 自己的闭包里。形状词汇在 `types.ts`。
  *
- * @module @harness/llm
+ * @module @new-harness/llm
  */
 
 import { Service } from 'cordis'

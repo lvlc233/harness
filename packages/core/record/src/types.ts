@@ -3,10 +3,10 @@
  * 以及 projection 契约。这里只有形状；行为在 `record.ts`，service 在
  * `index.ts`。
  *
- * @module @harness/record/types
+ * @module @new-harness/record/types
  */
 
-import type { Branded } from '@harness/brand'
+import type { Branded } from '@new-harness/brand'
 
 /** 单个 record 的稳定标识。 */
 export type RecordId = Branded<'RecordId'>

@@ -3,13 +3,13 @@ description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `A
 kind: "package-reference"
 ---
 
-# @harness/agent
+# @new-harness/agent
 
 English | [中文](README.zh.md)
 
 ## Summary
 
-`@harness/agent` provides `ctx.agents` — an `AgentRegistry` service that creates live agents, hands back an `AgentHandle` for each one, queues input on two delivery targets plus a separate injection channel, tracks lifecycle status, and publishes the five `agent/*` events. Mount it when a plugin, UI, or orchestrator needs to create agents, deliver input, observe status and failures, or wait for idle without depending on a loop implementation. The package contains no loop, model calls, tool execution, history storage, or persistence: a driver owns all of that, and this package only queues, tracks, and publishes. Mounting the service starts nothing; until a driver factory is registered, `create()` rejects with `AGENT_NO_DRIVER`.
+`@new-harness/agent` provides `ctx.agents` — an `AgentRegistry` service that creates live agents, hands back an `AgentHandle` for each one, queues input on two delivery targets plus a separate injection channel, tracks lifecycle status, and publishes the five `agent/*` events. Mount it when a plugin, UI, or orchestrator needs to create agents, deliver input, observe status and failures, or wait for idle without depending on a loop implementation. The package contains no loop, model calls, tool execution, history storage, or persistence: a driver owns all of that, and this package only queues, tracks, and publishes. Mounting the service starts nothing; until a driver factory is registered, `create()` rejects with `AGENT_NO_DRIVER`.
 
 ## Table of Contents
 
@@ -48,7 +48,7 @@ unregister()
 `create()` allocates `agent-<n>`, finishes `setup`, publishes the agent, and returns the handle that owns it.
 
 ```text
-import { brandString } from '@harness/brand'
+import { brandString } from '@new-harness/brand'
 import type { AgentId } from './src/index.ts'
 
 const handle = await ctx.agents.create({
@@ -66,7 +66,7 @@ ctx.agents.list()               // readonly Agent[], in creation order
 ctx.agents.roots()              // agents whose parent is undefined
 ```
 
-`id` is caller-owned but not a bare string: it is a branded `AgentId` from `@harness/brand`, so it is not interchangeable with a record id or any other branded id at the type level. Omit it and the registry generates `agent-<n>`. The package never models storage or sessions; binding an agent to a record belongs to the loop. `parent` is recorded as given and is not validated; it is a temporary projection of the `sub` edge until the relation package owns parent/child edges. `setup(agentCtx, agent)` runs before the agent appears in `list()` or `roots()`; `agentCtx` is `agent.ctx`, the fiber context created for this agent. `driver` is forwarded unchanged to the registered factory, so one factory can serve several agent configurations. If `setup` or the factory throws, `create()` rejects and no agent stays in the registry.
+`id` is caller-owned but not a bare string: it is a branded `AgentId` from `@new-harness/brand`, so it is not interchangeable with a record id or any other branded id at the type level. Omit it and the registry generates `agent-<n>`. The package never models storage or sessions; binding an agent to a record belongs to the loop. `parent` is recorded as given and is not validated; it is a temporary projection of the `sub` edge until the relation package owns parent/child edges. `setup(agentCtx, agent)` runs before the agent appears in `list()` or `roots()`; `agentCtx` is `agent.ctx`, the fiber context created for this agent. `driver` is forwarded unchanged to the registered factory, so one factory can serve several agent configurations. If `setup` or the factory throws, `create()` rejects and no agent stays in the registry.
 
 ### Send input from the handle
 
@@ -137,7 +137,7 @@ This section explains how the package realizes the behavior above; the observabl
 
 ### Design concept
 
-The package separates contract from execution. `AgentRegistry` is a Cordis service that owns the registry, the two delivery queues, the injection channel, the status value, the event stream, and one fiber per agent. The driver owns whatever actually happens — the loop, the model call, tools, history. Consumers depend on `@harness/agent` plus a driver package, never the reverse. Two mechanisms keep the seam narrow: a single factory slot whose newest registration wins, and one fiber per agent so that registrations made through `agent.ctx` die with the agent.
+The package separates contract from execution. `AgentRegistry` is a Cordis service that owns the registry, the two delivery queues, the injection channel, the status value, the event stream, and one fiber per agent. The driver owns whatever actually happens — the loop, the model call, tools, history. Consumers depend on `@new-harness/agent` plus a driver package, never the reverse. Two mechanisms keep the seam narrow: a single factory slot whose newest registration wins, and one fiber per agent so that registrations made through `agent.ctx` die with the agent.
 
 ### Queues and ordering
 

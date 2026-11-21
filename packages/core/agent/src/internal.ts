@@ -3,7 +3,7 @@
  * fiber 支撑的 handle。本模块拥有这些行为；它实现的公共契约在 `types.ts`
  * 与 `runtime-types.ts`。
  *
- * @module @harness/agent/internal
+ * @module @new-harness/agent/internal
  */
 
 import type { Context, Fiber } from 'cordis'

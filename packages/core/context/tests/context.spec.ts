@@ -7,11 +7,11 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { brandString } from '@harness/brand'
+import { brandString } from '@new-harness/brand'
 import { Context } from 'cordis'
-import type { AgentId } from '@harness/agent'
-import type { RecordId } from '@harness/record'
-import type { ToolSchema } from '@harness/llm'
+import type { AgentId } from '@new-harness/agent'
+import type { RecordId } from '@new-harness/record'
+import type { ToolSchema } from '@new-harness/llm'
 import ContextRegistry from '../src/index.ts'
 import type { Assembly, AssemblyInput } from '../src/index.ts'
 
