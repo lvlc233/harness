@@ -6,6 +6,7 @@
  * @module @harness/record
  */
 
+import { brandString } from '@harness/brand'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import { Record } from './record.ts'
@@ -40,7 +41,7 @@ export class RecordStore extends Service {
    * @returns 新 record。
    */
   create(id?: RecordId): Record {
-    const recordId = id ?? `record-${++this.counter}`
+    const recordId = id ?? brandString<RecordId>(`record-${++this.counter}`)
     if (this.records.has(recordId)) {
       throw new Error(`record "${recordId}" already exists`)
     }
@@ -97,7 +98,7 @@ export class RecordStore extends Service {
    * @returns 被接管的 record。
    */
   spawn(seed: readonly RecordEvent[], meta: RecordMeta): Record {
-    const id = `record-${++this.counter}`
+    const id = brandString<RecordId>(`record-${++this.counter}`)
     const record = new Record(this, id, seed, meta)
     this.records.set(id, record)
     return record

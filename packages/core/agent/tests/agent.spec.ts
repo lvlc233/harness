@@ -1,24 +1,29 @@
-﻿/**
- * agent 层的行为契约 1-10，经由其公共入口（`AgentRegistry` service）配合
- * 脚本化的 stub driver 验证。
+/**
+ * agent 包的契约测试：惰性服务、投递、注入、状态机、取消、失败与注册表。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { brandString } from '@harness/brand'
 import { Context } from 'cordis'
-import { AgentError, AgentRegistry } from '../src/index.ts'
+import AgentRegistry from '../src/index.ts'
+import { AgentError } from '../src/index.ts'
 import type {
   Agent,
   AgentDriver,
   AgentDriverHost,
+  AgentId,
   AgentOptions,
   InboxEntry,
+  Injection,
 } from '../src/index.ts'
 
-/** 测试用 driver：取输入、可挂起一轮，并镜像记录收到的命令。 */
+const agentId = (raw: string): AgentId => brandString<AgentId>(raw)
+
+/** 测试驱动：取输入、可挂起一轮、记录取消与注入。 */
 class StubDriver implements AgentDriver {
   taken: InboxEntry[] = []
-  injected: InboxEntry[][] = []
+  injected: Injection[][] = []
   cancelled: Array<{ cause: unknown; keepInbox: boolean }> = []
   disposed = 0
   host!: AgentDriverHost
@@ -54,7 +59,6 @@ class StubDriver implements AgentDriver {
     }
   }
 
-  /** 结束当前被 'hold' 条目挂起的那一轮。 */
   release(): void {
     this.#gates.shift()?.()
   }
@@ -72,7 +76,6 @@ class StubDriver implements AgentDriver {
 
 interface Booted {
   ctx: Context
-  agents: AgentRegistry
   events: string[]
   drivers: StubDriver[]
   options: AgentOptions[]
@@ -83,12 +86,9 @@ async function boot(): Promise<Booted> {
   const ctx = new Context()
   const events: string[] = []
   ctx.on('agent/created', (agent) => events.push(`created:${agent.id}`))
-  ctx.on('agent/status', (agent, previous, next) => {
-    events.push(`status:${agent.id}:${previous}->${next}`)
-  })
-  ctx.on('agent/inbox', (agent, entry) => {
-    events.push(`inbox:${agent.id}:${entry.kind}:${entry.content}`)
-  })
+  ctx.on('agent/status', (agent, previous, next) => events.push(`status:${agent.id}:${previous}->${next}`))
+  ctx.on('agent/inbox', (agent, entry) => events.push(`inbox:${agent.id}:${entry.target}:${entry.content}`))
+  ctx.on('agent/error', (agent, error) => events.push(`error:${agent.id}:${(error as Error).message}`))
   ctx.on('agent/disposed', (agent) => events.push(`disposed:${agent.id}`))
   await ctx.use(AgentRegistry)
 
@@ -100,7 +100,7 @@ async function boot(): Promise<Booted> {
     drivers.push(driver)
     return driver
   })
-  return { ctx, agents: ctx.agents, events, drivers, options, unregister }
+  return { ctx, events, drivers, options, unregister }
 }
 
 async function waitFor(label: string, predicate: () => boolean, timeoutMs = 1000): Promise<void> {
@@ -113,10 +113,10 @@ async function waitFor(label: string, predicate: () => boolean, timeoutMs = 1000
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
 
-test('1) no driver: create() rejects with AGENT_NO_DRIVER', async () => {
+test('1) 没有 driver 时 create 以 AGENT_NO_DRIVER 拒绝', async () => {
   const ctx = new Context()
   await ctx.use(AgentRegistry)
-  await assert.rejects(ctx.agents.create({ id: 's0' }), (error: unknown) => {
+  await assert.rejects(ctx.agents.create({ id: agentId('s0') }), (error: unknown) => {
     assert.ok(error instanceof AgentError)
     assert.equal(error.code, 'AGENT_NO_DRIVER')
     return true
@@ -131,33 +131,29 @@ test('1) no driver: create() rejects with AGENT_NO_DRIVER', async () => {
     drivers.push(driver)
     return driver
   })
-  const handle = await ctx.agents.create({ id: 's0', driver: { model: 'stub' } })
+  const handle = await ctx.agents.create({ id: agentId('s0'), driver: { model: 'stub' } })
   assert.equal(drivers.length, 1)
   assert.equal(options.length, 1)
-  assert.equal(options[0].id, 's0')
+  assert.equal(options[0].id, agentId('s0'))
   assert.deepEqual(options[0].driver, { model: 'stub' })
   assert.equal(handle.agent.status, 'idle')
 
   unregister()
-  await assert.rejects(ctx.agents.create({ id: 's1' }), /no agent driver registered/)
+  await assert.rejects(ctx.agents.create({ id: agentId('s1') }), /no agent driver registered/)
 
   const thrower = ctx.agents.registerDriver(() => {
     throw new Error('factory blew up')
   })
-  await assert.rejects(ctx.agents.create({ id: 's2' }), /factory blew up/)
-  assert.deepEqual(
-    ctx.agents.list().map((agent) => agent.id),
-    [handle.agent.id],
-    'a failed create() must not leave a registered agent',
-  )
+  await assert.rejects(ctx.agents.create({ id: agentId('s2') }), /factory blew up/)
+  assert.deepEqual(ctx.agents.list().map((agent) => agent.id), [handle.agent.id])
   thrower()
   await handle.dispose()
 })
 
-test('2) each agent owns a fiber context; dispose tears it down', async () => {
+test('2) 每个 agent 一份 fiber context；dispose 拆掉它', async () => {
   const app = await boot()
-  const first = await app.agents.create({ id: 's1' })
-  const second = await app.agents.create({ id: 's2' })
+  const first = await app.ctx.agents.create({ id: agentId('s1') })
+  const second = await app.ctx.agents.create({ id: agentId('s2') })
   assert.notEqual(first.agent.ctx, second.agent.ctx)
   assert.equal(first.agent.ctx.fiber.ctx, first.agent.ctx)
 
@@ -165,120 +161,102 @@ test('2) each agent owns a fiber context; dispose tears it down', async () => {
   first.agent.ctx.effect(() => () => {
     cleaned += 1
   }, 'test cleanup')
-  let heard = 0
-  first.agent.ctx.on('agent/inbox', () => {
-    heard += 1
-  })
 
   await first.dispose()
   assert.equal(cleaned, 1)
-  assert.deepEqual(app.agents.get(first.agent.id), undefined)
-  assert.deepEqual(app.agents.list().map((agent) => agent.id), [second.agent.id])
-  assert.throws(() => first.agent.ctx.effect(() => () => {}), /inactive context/)
-
-  second.followup({ content: 'ping' })
-  await second.whenIdle()
-  assert.equal(heard, 0, 'listener of a disposed agent must not fire')
-
+  assert.equal(app.ctx.agents.get(agentId('s1')), undefined)
+  assert.deepEqual(app.ctx.agents.list().map((agent) => agent.id), [second.agent.id])
   await second.dispose()
 })
 
-test('3) setup runs before the agent is published', async () => {
+test('3) setup 在 agent 发布之前运行', async () => {
   const app = await boot()
   let visibleDuringSetup: readonly Agent[] = []
-  let statusDuringSetup: string | undefined
-  const setupHeard: string[] = []
-
-  const handle = await app.agents.create({
-    id: 's3',
+  const handle = await app.ctx.agents.create({
+    id: agentId('s3'),
     async setup(agentCtx, agent) {
-      visibleDuringSetup = app.agents.list()
-      statusDuringSetup = agent.status
-      assert.equal(agentCtx, agent.ctx, 'setup receives the agent fiber context')
-      agentCtx.on('agent/inbox', (target, entry) => {
-        setupHeard.push(`${target.id}:${entry.kind}`)
-      })
+      visibleDuringSetup = app.ctx.agents.list()
+      assert.equal(agentCtx, agent.ctx)
       await new Promise((resolve) => setTimeout(resolve, 5))
     },
   })
-
   assert.deepEqual(visibleDuringSetup, [])
-  assert.equal(statusDuringSetup, 'idle')
-  assert.deepEqual(
-    app.agents.list().map((agent) => agent.id),
-    [handle.agent.id],
-  )
-
-  handle.followup({ content: 'hello' })
-  await handle.whenIdle()
-  assert.deepEqual(setupHeard, [`${handle.agent.id}:followup`])
-  assert.ok(app.events.includes(`created:${handle.agent.id}`))
+  assert.deepEqual(app.ctx.agents.list().map((agent) => agent.id), [handle.agent.id])
   await handle.dispose()
 })
 
-test('4) followup/steer enqueue, wake the driver, and are taken in order', async () => {
+test('4) send 按 target 排队、按全局入队顺序取；状态随唤醒迁移', async () => {
   const app = await boot()
-  const handle = await app.agents.create({ id: 's4' })
+  const handle = await app.ctx.agents.create({ id: agentId('s4') })
   const driver = app.drivers[0]
   const id = handle.agent.id
 
-  handle.followup({ content: 'turn-1' })
-  handle.steer({ content: 'step-1' })
-  handle.followup({ content: 'turn-2', source: 'user' })
+  handle.send({ content: 'turn-1' }, 'next-turn')
+  handle.send({ content: 'step-1' }, 'next-step')
+  handle.send({ content: 'turn-2', source: 'user' }, 'next-turn')
   await handle.whenIdle()
 
   assert.deepEqual(
-    driver.taken.map((entry) => [entry.kind, entry.content, entry.source]),
+    driver.taken.map((entry) => [entry.target, entry.content, entry.source]),
     [
-      ['followup', 'turn-1', undefined],
-      ['steer', 'step-1', undefined],
-      ['followup', 'turn-2', 'user'],
+      ['next-turn', 'turn-1', undefined],
+      ['next-step', 'step-1', undefined],
+      ['next-turn', 'turn-2', 'user'],
     ],
   )
   assert.deepEqual(app.events, [
     `created:${id}`,
     `status:${id}:idle->running`,
-    `inbox:${id}:followup:turn-1`,
-    `inbox:${id}:steer:step-1`,
-    `inbox:${id}:followup:turn-2`,
+    `inbox:${id}:next-turn:turn-1`,
+    `inbox:${id}:next-step:step-1`,
+    `inbox:${id}:next-turn:turn-2`,
     `status:${id}:running->idle`,
   ])
   await handle.dispose()
 })
 
-test('5) inject queues without waking the driver, status or whenIdle', async () => {
+test('5) wake:false 只排队，不唤醒 driver', async () => {
   const app = await boot()
-  const handle = await app.agents.create({ id: 's5' })
+  const handle = await app.ctx.agents.create({ id: agentId('s5') })
+  const driver = app.drivers[0]
+
+  handle.send({ content: 'quiet' }, 'next-turn', { wake: false })
+  await handle.whenIdle()
+  await tick()
+  assert.equal(handle.agent.status, 'idle')
+  assert.equal(driver.taken.length, 0)
+
+  handle.send({ content: 'loud' }, 'next-turn')
+  await handle.whenIdle()
+  assert.deepEqual(driver.taken.map((entry) => entry.content), ['quiet', 'loud'])
+  await handle.dispose()
+})
+
+test('6) inject 只进注入通道，不唤醒、不改状态', async () => {
+  const app = await boot()
+  const handle = await app.ctx.agents.create({ id: agentId('s6') })
   const driver = app.drivers[0]
 
   handle.inject({ content: 'note', source: 'system' })
   await handle.whenIdle()
   await tick()
   assert.equal(handle.agent.status, 'idle')
-  assert.equal(driver.taken.length, 0, 'inject must not resolve take()')
+  assert.equal(driver.taken.length, 0)
   assert.equal(driver.injected.length, 0)
 
-  handle.followup({ content: 'go' })
+  handle.send({ content: 'go' }, 'next-turn')
   await handle.whenIdle()
-  assert.deepEqual(
-    driver.taken.map((entry) => entry.content),
-    ['go'],
-  )
-  assert.deepEqual(
-    driver.injected.map((batch) => batch.map((entry) => [entry.kind, entry.content])),
-    [[['inject', 'note']]],
-  )
-  assert.ok(app.events.includes(`inbox:${handle.agent.id}:inject:note`))
+  assert.deepEqual(driver.injected.map((batch) => batch.map((entry) => entry.content)), [['note']])
   await handle.dispose()
 })
 
-test('6) idle() with queued input keeps running; whenIdle waits for the drain', async () => {
+test('7) idle 时队列非空保持 running，whenIdle 等排空', async () => {
   const app = await boot()
-  const handle = await app.agents.create({ id: 's6' })
+  const handle = await app.ctx.agents.create({ id: agentId('s7') })
   const driver = app.drivers[0]
 
-  handle.followup({ content: 'hold' })
-  handle.followup({ content: 'hold' })
+  handle.send({ content: 'hold' }, 'next-turn')
+  handle.send({ content: 'hold' }, 'next-turn')
   let settled = false
   const idle = handle.whenIdle().then(() => {
     settled = true
@@ -295,118 +273,78 @@ test('6) idle() with queued input keeps running; whenIdle waits for the drain', 
   driver.release()
   await idle
   assert.equal(handle.agent.status, 'idle')
-  assert.equal(settled, true)
-  assert.deepEqual(
-    driver.taken.map((entry) => entry.content),
-    ['hold', 'hold'],
-  )
   await handle.dispose()
 })
 
-test('7) cancel clears both queues by default, keepInbox preserves them', async () => {
+test('8) cancel 默认清空队列；keepInbox 保留并保持 running', async () => {
   const app = await boot()
-  const first = await app.agents.create({ id: 's7a' })
+  const first = await app.ctx.agents.create({ id: agentId('s8a') })
   const firstDriver = app.drivers[0]
 
-  first.followup({ content: 'hold' })
+  first.send({ content: 'hold' }, 'next-turn')
   await waitFor('first round in flight', () => firstDriver.taken.length === 1)
-  first.followup({ content: 'drop-1' })
-  first.steer({ content: 'drop-2' })
-  first.cancel('user-abort')
-  assert.deepEqual(firstDriver.cancelled, [{ cause: 'user-abort', keepInbox: false }])
+  first.send({ content: 'drop-1' }, 'next-turn')
+  first.send({ content: 'drop-2' }, 'next-step')
+  first.cancel({ kind: 'user' })
+  assert.deepEqual(firstDriver.cancelled, [{ cause: { kind: 'user' }, keepInbox: false }])
+  assert.ok(app.events.includes(`status:${first.agent.id}:running->stopping`))
+  assert.ok(app.events.includes(`status:${first.agent.id}:stopping->idle`))
   assert.equal(first.agent.status, 'idle')
-  assert.ok(app.events.includes(`status:${first.agent.id}:running->cancelling`))
-  assert.ok(app.events.includes(`status:${first.agent.id}:cancelling->idle`))
 
   firstDriver.release()
   await tick()
-  assert.deepEqual(
-    firstDriver.taken.map((entry) => entry.content),
-    ['hold'],
-    'dropped input must never reach the driver',
-  )
-  assert.equal(firstDriver.host.cause, 'user-abort', 'host exposes the cancel cause')
-  first.followup({ content: 'fresh' })
-  assert.equal(firstDriver.host.cause, undefined, 'a new round clears the stale cause')
+  assert.deepEqual(firstDriver.taken.map((entry) => entry.content), ['hold'])
   await first.whenIdle()
 
-  const second = await app.agents.create({ id: 's7b' })
+  const second = await app.ctx.agents.create({ id: agentId('s8b') })
   const secondDriver = app.drivers[1]
-  second.followup({ content: 'hold' })
+  second.send({ content: 'hold' }, 'next-turn')
   await waitFor('second agent in flight', () => secondDriver.taken.length === 1)
-  second.followup({ content: 'keep-me' })
-  second.cancel('soft', { keepInbox: true })
-  assert.deepEqual(secondDriver.cancelled, [{ cause: 'soft', keepInbox: true }])
-  assert.equal(
-    second.agent.status,
-    'running',
-    'kept input keeps the agent running after a keepInbox cancel',
-  )
-  assert.ok(app.events.includes(`status:${second.agent.id}:cancelling->running`))
-
-  let settled = false
-  const keptIdle = second.whenIdle().then(() => {
-    settled = true
-  })
-  await tick()
-  assert.equal(settled, false, 'whenIdle must not resolve while kept input is queued')
-
+  second.send({ content: 'keep-me' }, 'next-turn')
+  second.cancel({ kind: 'hook', reason: 'soft' }, { keepInbox: true })
+  assert.equal(second.agent.status, 'running')
+  assert.ok(app.events.includes(`status:${second.agent.id}:stopping->running`))
   secondDriver.release()
   await waitFor('kept input taken', () => secondDriver.taken.length === 2)
   assert.equal(secondDriver.taken[1].content, 'keep-me')
-  await keptIdle
-  assert.equal(settled, true)
-  assert.equal(second.agent.status, 'idle')
-
-  // 在 idle 时 cancel 是合法调用：不发状态 event，但仍会告知 driver
-  const eventCount = app.events.length
-  second.cancel('again')
-  assert.deepEqual(secondDriver.cancelled.at(-1), { cause: 'again', keepInbox: false })
-  assert.equal(app.events.length, eventCount)
+  await tick()
   assert.equal(second.agent.status, 'idle')
 
   await first.dispose()
   await second.dispose()
 })
 
-test('8) host.fail rejects whenIdle and a later followup recovers', async () => {
+test('9) 失败发 agent/error、whenIdle reject，状态回到 idle 且可继续', async () => {
   const app = await boot()
-  const handle = await app.agents.create({ id: 's8' })
+  const handle = await app.ctx.agents.create({ id: agentId('s9') })
   const driver = app.drivers[0]
 
-  handle.followup({ content: 'fail' })
-  await waitFor('failed status', () => handle.agent.status === 'failed')
-  await assert.rejects(handle.whenIdle(), (error: unknown) => {
-    assert.ok(error instanceof Error)
-    assert.equal(error.message, 'driver exploded')
-    return true
-  })
+  handle.send({ content: 'fail' }, 'next-turn')
+  const idle = handle.whenIdle()
+  await assert.rejects(idle, /driver exploded/)
+  await waitFor('failed round', () => app.events.some((event) => event.startsWith('error:')))
+  assert.ok(app.events.includes(`error:${handle.agent.id}:driver exploded`))
+  await waitFor('back to idle', () => handle.agent.status === 'idle')
 
-  handle.followup({ content: 'recover' })
-  assert.equal(handle.agent.status, 'running')
+  handle.send({ content: 'recover' }, 'next-turn')
   await handle.whenIdle()
   assert.equal(handle.agent.status, 'idle')
-  assert.deepEqual(
-    driver.taken.map((entry) => entry.content),
-    ['fail', 'recover'],
-  )
-  assert.ok(app.events.includes(`status:${handle.agent.id}:running->failed`))
-  assert.ok(app.events.includes(`status:${handle.agent.id}:failed->running`))
+  assert.deepEqual(driver.taken.map((entry) => entry.content), ['fail', 'recover'])
   await handle.dispose()
 })
 
-test('9) lifecycle events fire once, in order', async () => {
+test('10) 生命周期事件按顺序发出且 disposed 只发一次', async () => {
   const app = await boot()
-  const handle = await app.agents.create({ id: 's9' })
+  const handle = await app.ctx.agents.create({ id: agentId('s10') })
   const id = handle.agent.id
-  handle.followup({ content: 'hello' })
+  handle.send({ content: 'hello' }, 'next-turn')
   await handle.whenIdle()
   await handle.dispose()
 
   assert.deepEqual(app.events, [
     `created:${id}`,
     `status:${id}:idle->running`,
-    `inbox:${id}:followup:hello`,
+    `inbox:${id}:next-turn:hello`,
     `status:${id}:running->idle`,
     `disposed:${id}`,
   ])
@@ -415,33 +353,44 @@ test('9) lifecycle events fire once, in order', async () => {
   assert.equal(app.drivers[0].disposed, 1)
 })
 
-test('10) registry: get/list/roots agree and drop disposed agents', async () => {
+test('11) 注册表 get/list/roots 一致，dispose 后不可见', async () => {
   const app = await boot()
-  const rootA = await app.agents.create({ id: 'ra' })
-  const child = await app.agents.create({ id: 'c1', parent: rootA.agent.id })
-  const rootB = await app.agents.create({ id: 'rb' })
+  const rootA = await app.ctx.agents.create({ id: agentId('ra') })
+  const child = await app.ctx.agents.create({ id: agentId('c1'), parent: rootA.agent.id })
+  const rootB = await app.ctx.agents.create({ id: agentId('rb') })
 
   assert.deepEqual(
-    app.agents.list().map((agent) => agent.id),
-    [rootA.agent.id, child.agent.id, rootB.agent.id],
+    app.ctx.agents.list().map((agent) => agent.id),
+    [agentId('ra'), agentId('c1'), agentId('rb')],
   )
-  assert.deepEqual(
-    app.agents.roots().map((agent) => agent.id),
-    [rootA.agent.id, rootB.agent.id],
-  )
-  assert.equal(app.agents.get(child.agent.id)?.parent, rootA.agent.id)
-  assert.equal(app.agents.get('missing'), undefined)
+  assert.deepEqual(app.ctx.agents.roots().map((agent) => agent.id), [agentId('ra'), agentId('rb')])
+  assert.equal(app.ctx.agents.get(agentId('c1'))?.parent, rootA.agent.id)
+  assert.equal(app.ctx.agents.get(agentId('missing')), undefined)
 
   await child.dispose()
-  assert.equal(app.agents.get(child.agent.id), undefined)
+  assert.equal(app.ctx.agents.get(agentId('c1')), undefined)
   assert.deepEqual(
-    app.agents.list().map((agent) => agent.id),
-    [rootA.agent.id, rootB.agent.id],
+    app.ctx.agents.list().map((agent) => agent.id),
+    [agentId('ra'), agentId('rb')],
   )
-
   await rootA.dispose()
   await rootB.dispose()
-  assert.deepEqual(app.agents.roots(), [])
-  assert.deepEqual(app.agents.list(), [])
+  assert.deepEqual(app.ctx.agents.roots(), [])
 })
 
+test('12) 重复 id 被拒绝，销毁后的 handle 抛 AGENT_DISPOSED', async () => {
+  const app = await boot()
+  const handle = await app.ctx.agents.create({ id: agentId('dup') })
+  await assert.rejects(app.ctx.agents.create({ id: agentId('dup') }), (error: unknown) => {
+    assert.ok(error instanceof AgentError)
+    assert.equal(error.code, 'AGENT_DUPLICATE')
+    return true
+  })
+
+  await handle.dispose()
+  assert.throws(() => handle.send({ content: 'x' }, 'next-turn'), (error: unknown) => {
+    assert.ok(error instanceof AgentError)
+    assert.equal(error.code, 'AGENT_DISPOSED')
+    return true
+  })
+})

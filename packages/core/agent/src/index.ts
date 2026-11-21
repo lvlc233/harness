@@ -5,13 +5,14 @@
  * 运行时状态机在 `internal.ts`；公共契约由 `types.ts` 与 `runtime-types.ts`
  * 再导出。
  *
- * @module harness/agent
+ * @module @harness/agent
  */
 
+import { brandString } from '@harness/brand'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import { AgentError } from './types.ts'
-import type { Agent, AgentHandle, AgentOptions } from './types.ts'
+import type { Agent, AgentHandle, AgentId, AgentOptions } from './types.ts'
 import type { AgentDriver } from './runtime-types.ts'
 import { AgentRuntime } from './internal.ts'
 
@@ -25,7 +26,7 @@ export * from './runtime-types.ts'
  * driver 由外部注册；没有 driver 时，`create()` 以 `AGENT_NO_DRIVER` reject。
  */
 export class AgentRegistry extends Service {
-  private agents = new Map<string, AgentRuntime>()
+  private agents = new Map<AgentId, AgentRuntime>()
   private drivers: Array<(options: AgentOptions) => AgentDriver> = []
   private counter = 0
 
@@ -55,7 +56,7 @@ export class AgentRegistry extends Service {
   /**
    * 在独立的 fiber 上创建一个 agent，并启动最近的 driver 工厂。
    * setup 在发布之前运行，因此 setup 失败不会改动注册表。
-   * @param options - 标识、不透明的 driver 负载，以及可选的 setup。
+   * @param options - 身份、父 agent、不透明的 driver 负载，以及可选的 setup。
    * @returns 拥有这个新 agent 的 handle。
    */
   async create(options: AgentOptions): Promise<AgentHandle> {
@@ -67,7 +68,7 @@ export class AgentRegistry extends Service {
       )
     }
 
-    const id = options.id ?? `agent-${++this.counter}`
+    const id = options.id ?? brandString<AgentId>(`agent-${++this.counter}`)
     if (this.agents.has(id)) throw new AgentError('AGENT_DUPLICATE', `agent "${id}" already exists`)
     // 每个 agent 一个 fiber：通过 agent.ctx 注册的一切都随该 fiber 存活与消亡。
     const fiber = this.ctx.use({ name: `agent:${id}`, apply() {} })
@@ -104,7 +105,7 @@ export class AgentRegistry extends Service {
    * @param id - `create()` 返回的 agent id。
    * @returns 该 agent；没有活跃 agent 使用该 id 时为 undefined。
    */
-  get(id: string): Agent | undefined {
+  get(id: AgentId): Agent | undefined {
     return this.agents.get(id)
   }
 

@@ -1,0 +1,10 @@
+{
+  "name": "@harness/brand",
+  "description": "品牌类型工具：把结构相同但语义不同的字符串/数字在类型上区分开",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

@@ -1,4 +1,4 @@
-﻿---
+---
 description: "`ctx.agents` 背后的 `AgentRegistry` 服务：实时注册表、`AgentHandle`、inbox 队列、每 Agent 一条 fiber，以及供创建、驱动与观察 Agent 的代码使用的 `agent/*` 事件。"
 kind: "package-reference"
 ---

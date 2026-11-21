@@ -1,4 +1,4 @@
-﻿---
+---
 description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `AgentHandle`, inbox queues, per-agent fiber context, and `agent/*` events for code that creates, drives, and observes agents."
 kind: "package-reference"
 ---

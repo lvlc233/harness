@@ -4,9 +4,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { brandString } from '@harness/brand'
 import { Context } from 'cordis'
 import RecordStore from '../src/index.ts'
-import type { Message, RecordEvent } from '../src/index.ts'
+import type { CallId, Message, RecordEvent, RecordId } from '../src/index.ts'
+
+const rid = (raw: string): RecordId => brandString<RecordId>(raw)
+const cid = (raw: string): CallId => brandString<CallId>(raw)
 
 declare module '../src/types.ts' {
   interface RecordEventMap {
@@ -23,7 +27,7 @@ async function boot(): Promise<Context> {
 
 test('append assigns dense seq and time, and commits an immutable event', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('r1')
+  const record = ctx.records.create(rid('r1'))
   const first = record.append('user/message', { content: 'hello' })
   const second = record.append('assistant/message', { content: 'hi' })
 
@@ -39,7 +43,7 @@ test('append assigns dense seq and time, and commits an immutable event', async 
 
 test('append rejects payloads that JSON cannot round-trip', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('r2')
+  const record = ctx.records.create(rid('r2'))
 
   const cyclic: { self?: unknown } = {}
   cyclic.self = cyclic
@@ -68,7 +72,7 @@ test('append rejects payloads that JSON cannot round-trip', async () => {
 
 test('the log copies payloads, so caller mutation cannot rewrite history', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('r3')
+  const record = ctx.records.create(rid('r3'))
   const payload = { content: 'original' }
   record.append('user/message', payload)
   payload.content = 'mutated'
@@ -81,21 +85,21 @@ test('the log copies payloads, so caller mutation cannot rewrite history', async
 
 test('deriveMessages applies the built-in projections in seq order', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('r4')
+  const record = ctx.records.create(rid('r4'))
   record.append('user/message', { content: 'q' })
   record.append('assistant/message', { content: 'a' })
-  record.append('tool/result', { callId: 'c1', content: 'ok' })
+  record.append('tool/result', { callId: cid('c1'), content: 'ok' })
 
   assert.deepEqual(record.deriveMessages(), [
     { role: 'user', content: 'q' },
     { role: 'assistant', content: 'a' },
-    { role: 'tool', callId: 'c1', content: 'ok' },
+    { role: 'tool', callId: cid('c1'), content: 'ok' },
   ])
 })
 
 test('custom projections override built-ins and can be unregistered', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('r5')
+  const record = ctx.records.create(rid('r5'))
   record.append('user/message', { content: 'hidden by policy' })
 
   const off = ctx.records.registerProjection('user/message', () => undefined)
@@ -106,7 +110,7 @@ test('custom projections override built-ins and can be unregistered', async () =
 
 test('undeclared-projection events stay in the log and out of history', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('r6')
+  const record = ctx.records.create(rid('r6'))
   record.append('test/note', { text: 'memo' })
   assert.equal(record.seq, 1)
   assert.deepEqual(record.deriveMessages(), [])
@@ -120,7 +124,7 @@ test('undeclared-projection events stay in the log and out of history', async ()
 
 test('surface replace hides a committed range without deleting it', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('r7')
+  const record = ctx.records.create(rid('r7'))
   record.append('user/message', { content: 'one' })
   record.append('assistant/message', { content: 'two' })
   record.append('user/message', { content: 'three' })
@@ -135,7 +139,7 @@ test('surface replace hides a committed range without deleting it', async () => 
 
 test('surface replace validates its range', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('r8')
+  const record = ctx.records.create(rid('r8'))
   record.append('user/message', { content: 'only' })
 
   assert.throws(
@@ -154,7 +158,7 @@ test('surface replace validates its range', async () => {
 
 test('fork copies the prefix and leaves the parent untouched', async () => {
   const ctx = await boot()
-  const parent = ctx.records.create('r9')
+  const parent = ctx.records.create(rid('r9'))
   parent.append('user/message', { content: 'one' })
   parent.append('assistant/message', { content: 'two' })
 
@@ -171,7 +175,7 @@ test('fork copies the prefix and leaves the parent untouched', async () => {
 
 test('fork honours a boundary and rejects one outside the log', async () => {
   const ctx = await boot()
-  const parent = ctx.records.create('r10')
+  const parent = ctx.records.create(rid('r10'))
   parent.append('user/message', { content: 'one' })
   parent.append('assistant/message', { content: 'two' })
 
@@ -188,18 +192,18 @@ test('store creates, lists, removes, and rejects duplicate ids', async () => {
   assert.match(auto.id, /^record-\d+$/)
   assert.throws(() => ctx.records.create(auto.id), /already exists/)
 
-  ctx.records.create('named')
+  ctx.records.create(rid('named'))
   assert.deepEqual(ctx.records.list().map((record) => record.id), [auto.id, 'named'])
   assert.ok(Object.isFrozen(ctx.records.list()))
 
-  ctx.records.remove('named')
-  assert.equal(ctx.records.get('named'), undefined)
+  ctx.records.remove(rid('named'))
+  assert.equal(ctx.records.get(rid('named')), undefined)
   assert.deepEqual(ctx.records.list().map((record) => record.id), [auto.id])
 })
 
 test('record/append publishes every committed event', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('r12')
+  const record = ctx.records.create(rid('r12'))
   const seen: Array<[string, number]> = []
   ctx.on('record/append', (subject, event) => {
     seen.push([subject.id, event.seq])
@@ -212,7 +216,7 @@ test('record/append publishes every committed event', async () => {
 
 test('empty records derive nothing and fork into an empty child', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('r13')
+  const record = ctx.records.create(rid('r13'))
   assert.deepEqual(record.deriveMessages(), [])
   const child = record.fork()
   assert.equal(child.seq, 0)
@@ -222,7 +226,7 @@ test('empty records derive nothing and fork into an empty child', async () => {
 
 test('derived messages are detached snapshots', async () => {
   const ctx = await boot()
-  const record = ctx.records.create('r14')
+  const record = ctx.records.create(rid('r14'))
   record.append('user/message', { content: 'first' })
   const before = record.deriveMessages()
   record.append('user/message', { content: 'second' })

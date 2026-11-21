@@ -6,17 +6,22 @@
  * @module @harness/record/types
  */
 
+import type { Branded } from '@harness/brand'
+
 /** 单个 record 的稳定标识。 */
-export type RecordId = string
+export type RecordId = Branded<'RecordId'>
 
 /** 单个已提交 event 的从零开始的位置。 */
 export type RecordSeq = number
+
+/** tool 调用的标识；与 record id、agent id 在类型上不可互换。 */
+export type CallId = Branded<'CallId'>
 
 /** 从日志派生出来的一条模型可见消息。 */
 export type Message =
   | { readonly role: 'user'; readonly content: string }
   | { readonly role: 'assistant'; readonly content: string }
-  | { readonly role: 'tool'; readonly callId: string; readonly content: string }
+  | { readonly role: 'tool'; readonly callId: CallId; readonly content: string }
 
 /** 日志 event 类型的可合并扩展表。 */
 export interface RecordEventMap {
@@ -25,7 +30,7 @@ export interface RecordEventMap {
   /** 一条 assistant 回复。 */
   'assistant/message': { content: string }
   /** 一条 tool 结果，绑定到它所应答的调用。 */
-  'tool/result': { callId: string; content: string }
+  'tool/result': { callId: CallId; content: string }
 }
 
 /** {@link RecordEventMap} 中声明的全部 event 类型。 */

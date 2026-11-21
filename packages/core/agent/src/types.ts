@@ -1,25 +1,34 @@
-﻿/**
- * agent 层的领域词汇：消费者持有的只读视图、用来驱动它的命令，
- * 以及可供分支处理的错误。
+/**
+ * agent 层的领域词汇：身份、可观察状态、投递目标、注入、取消原因，以及错误。
  *
  * 运行时状态、driver seam 与生命周期 event 属于 `runtime-types.ts`；
  * 本模块只声明形状，不拥有任何行为。
  *
- * @module harness/agent/types
+ * @module @harness/agent/types
  */
 
+import type { Branded } from '@harness/brand'
 import type { Context } from 'cordis'
 
-/** 单个 agent 的生命周期状态。 */
-export type AgentStatus = 'idle' | 'running' | 'cancelling' | 'failed'
+/** agent 身份；与 record id、call id 等字符串在类型上不可互换。 */
+export type AgentId = Branded<'AgentId'>
 
-/** 一个 inbox 条目属于哪个待处理队列。 */
-export type InboxKind = 'followup' | 'steer' | 'inject'
+/**
+ * 可观察的生命周期阶段。
+ *
+ * 只回答三个问题：能不能继续提交（idle）、是否在跑（running）、
+ * 是否在收尾（stopping）。失败不是阶段：它通过 `agent/error` 事件表达，
+ * 之后状态回到 idle，agent 要么继续接收输入，要么由调用方销毁。
+ */
+export type AgentStatus = 'idle' | 'running' | 'stopping'
 
-/** 收进 agent inbox 的一个输入单元。 */
+/** 用户输入排队的位置：下一轮，或当前轮的下一个 step。 */
+export type DeliveryTarget = 'next-turn' | 'next-step'
+
+/** 一条已经进入某个投递队列的用户消息。 */
 export interface InboxEntry {
   /** 该条目所在的队列。 */
-  readonly kind: InboxKind
+  readonly target: DeliveryTarget
   /** 调用方提供的文本；agent 层从不解释它。 */
   readonly content: string
   /** 可选的来源标签，原样转发给 driver。 */
@@ -28,7 +37,22 @@ export interface InboxEntry {
   readonly at: number
 }
 
-/** {@link AgentHandle.followup}、`steer` 与 `inject` 接受的调用方输入。 */
+/**
+ * 一条模型可见的注入上下文。
+ *
+ * 注入不进入用户消息历史，也不唤醒 driver；它在 driver 的下一个 step
+ * 开始时由 {@link AgentDriverHost.takeInjected} 取走。
+ */
+export interface Injection {
+  /** 注入的文本。 */
+  readonly content: string
+  /** 可选的来源标签，原样转发给 driver。 */
+  readonly source?: string
+  /** 入队时记录的 epoch 毫秒时间戳。 */
+  readonly at: number
+}
+
+/** {@link AgentHandle.send} 与 {@link AgentHandle.inject} 接受的调用方输入。 */
 export interface AgentInput {
   /** 原样入队的文本。 */
   content: string
@@ -36,21 +60,44 @@ export interface AgentInput {
   source?: string
 }
 
+/** {@link AgentHandle.send} 的选项。 */
+export interface SendOptions {
+  /** 是否叫醒 driver；默认 true。 */
+  wake?: boolean
+}
+
+/**
+ * 取消原因。
+ *
+ * 记录、遥测和 driver 都需要知道"是谁按了停止"，所以原因类型化，
+ * 而不是 `unknown`。
+ */
+export type CancelCause =
+  | { readonly kind: 'user' }
+  | { readonly kind: 'parent' }
+  | { readonly kind: 'hook'; readonly reason: string }
+  | { readonly kind: 'disposed' }
+
 /** {@link AgentRegistry.create} 的选项。 */
 export interface AgentOptions {
   /**
    * 调用方指定的 agent 身份；省略时由注册表生成 `agent-<n>`。
    * 记录（record）不在 agent 里，绑定由 loop 负责。
    */
-  id?: string
-  /** 父 agent 的 id；根 agent 为 undefined。 */
-  parent?: string
+  readonly id?: AgentId
+  /**
+   * 父 agent 的 id；根 agent 为 undefined。
+   *
+   * 这是 relation 包落地前对 `sub` 边的临时投影：relation 接管后，
+   * 父子关系由边查询表达，这里只保留兼容语义。
+   */
+  readonly parent?: AgentId
   /**
    * 在 agent 发布之前，针对该 agent 自己的 fiber context 运行。
    * 抛出异常或返回 rejection 都会回滚这次创建。
    */
   setup?: (agentCtx: Context, agent: Agent) => void | Promise<void>
-  /** 转发给已注册 driver 工厂的不透明负载。 */
+  /** 转发给已注册 driver 工厂的不透明负载；agent 不解释其形状。 */
   driver?: unknown
 }
 
@@ -62,12 +109,12 @@ export interface AgentOptions {
  */
 export interface Agent {
   /** agent 身份，在单个 service 实例内唯一。 */
-  readonly id: string
+  readonly id: AgentId
   /** 父 agent 的 id；根 agent 为 undefined。 */
-  readonly parent: string | undefined
+  readonly parent: AgentId | undefined
   /** 每个 agent 各自的 Cordis context：即该 agent 自己 fiber 的 `fiber.ctx`。 */
   readonly ctx: Context
-  /** 当前生命周期状态；与最近一次 `agent/status` 迁移保持一致。 */
+  /** 当前生命周期阶段；与最近一次 `agent/status` 迁移保持一致。 */
   readonly status: AgentStatus
 }
 
@@ -75,33 +122,30 @@ export interface Agent {
  * 交给创建 agent 的调用方的命令面。
  *
  * 除 {@link whenIdle} 与 {@link dispose} 外，每个方法都是发后即忘；
- * 入队的输入会按各方法的约定唤醒 driver。
+ * 入队的输入按 {@link DeliveryTarget} 排队，是否唤醒由 {@link SendOptions.wake} 决定。
  */
 export interface AgentHandle {
   /** 该 handle 所命令的 agent。 */
   readonly agent: Agent
   /**
-   * 放入下一轮队列（next-turn）并唤醒 driver（idle -> running）。
+   * 投递一条用户消息。
    * @param input - 待入队的内容与可选来源标签。
+   * @param target - 排到下一轮，还是当前轮的下一个 step。
+   * @param options - `wake` 为 false 时只排队、不叫醒 driver（默认叫醒）。
    */
-  followup(input: AgentInput): void
+  send(input: AgentInput, target: DeliveryTarget, options?: SendOptions): void
   /**
-   * 放入下一步队列（next-step）并唤醒 driver（idle -> running）。
-   * @param input - 待入队的内容与可选来源标签。
-   */
-  steer(input: AgentInput): void
-  /**
-   * 只放入注入队列：不唤醒，也不改变状态。
-   * @param input - 待入队的内容与可选来源标签。
+   * 注入模型可见上下文：不唤醒，也不进入用户消息历史。
+   * @param input - 待注入的内容与可选来源标签。
    */
   inject(input: AgentInput): void
   /**
-   * 中止当前轮次，并清空两个待处理队列；`keepInbox` 为真时保留它们。
-   * @param cause - 调用方给出的原因，经由 {@link AgentDriverHost.cause}
-   *   暴露给 driver。
+   * 请求停止：进入 stopping，交给 driver 收尾，再回到 idle。
+   * 默认中止当前工作并清空待处理队列；`keepInbox` 为真时保留队列。
+   * @param cause - 停止原因；省略时记为 `{ kind: 'user' }`。
    * @param options - 取消选项；`keepInbox` 保留已入队的输入。
    */
-  cancel(cause?: unknown, options?: { keepInbox?: boolean }): void
+  cancel(cause?: CancelCause, options?: { keepInbox?: boolean }): void
   /**
    * 当 agent 在队列中没有待处理输入、进入 idle 时 resolve。
    * @returns 进入 idle 时 fulfilled，失败时 rejected，销毁后立即 fulfilled。

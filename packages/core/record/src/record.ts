@@ -17,6 +17,7 @@ import type {
   RecordId,
   RecordMeta,
   RecordSeq,
+  CallId,
 } from './types.ts'
 
 declare module 'cordis' {
@@ -89,8 +90,8 @@ function builtinMessage(event: RecordEvent): Message | undefined {
     case 'assistant/message':
       return { role: 'assistant', content: String((event.data as { content: string }).content) }
     case 'tool/result': {
-      const data = event.data as { callId: string; content: string }
-      return { role: 'tool', callId: String(data.callId), content: String(data.content) }
+      const data = event.data as { callId: CallId; content: string }
+      return { role: 'tool', callId: data.callId, content: String(data.content) }
     }
     default:
       return undefined
