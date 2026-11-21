@@ -94,6 +94,7 @@ export class Session {
   append<K extends keyof SessionEventMap & string>(type: K, data: SessionEventMap[K]): RecordEvent
   append(type: string, data: unknown): RecordEvent
   append(type: string, data: unknown): RecordEvent {
+    validateSessionEvent(type, data)
     const event = this.record.append(type, data)
     this.cache = undefined
     return event
@@ -222,6 +223,45 @@ export class Session {
         ])
       default:
         return undefined
+    }
+  }
+}
+
+/** surface 事件的形状检查：空消息、重复调用 id、缺字段在这里拒绝。 */
+function validateSessionEvent(type: string, data: unknown): void {
+  const record = data as { [key: string]: unknown }
+  if (type === "user/message" || type === "assistant/message") {
+    const parts = record["parts"]
+    if (!Array.isArray(parts) || parts.length === 0) throw new Error(`${type} 至少要有一段内容`)
+    if (type === "assistant/message") {
+      const ids = new Set<string>()
+      for (const part of parts) {
+        if (!part || typeof part !== "object" || (part as { type?: unknown }).type !== "tool-call") continue
+        const call = (part as { call?: { id?: unknown } }).call
+        const id = call?.id
+        if (typeof id !== "string" || id.length === 0) throw new Error("assistant/message 的 tool-call 缺少 id")
+        if (ids.has(id)) throw new Error(`assistant/message 里 tool-call id 重复：${id}`)
+        ids.add(id)
+      }
+    }
+    return
+  }
+  if (type === "tool/result") {
+    const call = record["call"] as { id?: unknown; name?: unknown } | undefined
+    if (!call || typeof call.id !== "string" || call.id.length === 0) throw new Error("tool/result 缺少 call.id")
+    if (typeof call.name !== "string" || call.name.length === 0) throw new Error("tool/result 缺少 call.name")
+    return
+  }
+  if (type === "request/header") {
+    if (typeof record["system"] !== "string") throw new Error("request/header 的 system 必须是字符串")
+    if (!Array.isArray(record["tools"])) throw new Error("request/header 的 tools 必须是数组")
+    return
+  }
+  if (type === "compaction") {
+    const start = record["startSeq"]
+    const end = record["endSeq"]
+    if (typeof start !== "number" || typeof end !== "number" || start < 0 || end < start) {
+      throw new Error("compaction 的区间不合法")
     }
   }
 }
