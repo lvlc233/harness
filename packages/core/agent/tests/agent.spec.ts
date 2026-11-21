@@ -1,4 +1,4 @@
-/**
+﻿/**
  * agent 层的行为契约 1-10，经由其公共入口（`AgentRegistry` service）配合
  * 脚本化的 stub driver 验证。
  */
@@ -116,7 +116,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
 test('1) no driver: create() rejects with AGENT_NO_DRIVER', async () => {
   const ctx = new Context()
   await ctx.use(AgentRegistry)
-  await assert.rejects(ctx.agents.create({ sessionId: 's0' }), (error: unknown) => {
+  await assert.rejects(ctx.agents.create({ id: 's0' }), (error: unknown) => {
     assert.ok(error instanceof AgentError)
     assert.equal(error.code, 'AGENT_NO_DRIVER')
     return true
@@ -131,20 +131,20 @@ test('1) no driver: create() rejects with AGENT_NO_DRIVER', async () => {
     drivers.push(driver)
     return driver
   })
-  const handle = await ctx.agents.create({ sessionId: 's0', driver: { model: 'stub' } })
+  const handle = await ctx.agents.create({ id: 's0', driver: { model: 'stub' } })
   assert.equal(drivers.length, 1)
   assert.equal(options.length, 1)
-  assert.equal(options[0].sessionId, 's0')
+  assert.equal(options[0].id, 's0')
   assert.deepEqual(options[0].driver, { model: 'stub' })
   assert.equal(handle.agent.status, 'idle')
 
   unregister()
-  await assert.rejects(ctx.agents.create({ sessionId: 's1' }), /no agent driver registered/)
+  await assert.rejects(ctx.agents.create({ id: 's1' }), /no agent driver registered/)
 
   const thrower = ctx.agents.registerDriver(() => {
     throw new Error('factory blew up')
   })
-  await assert.rejects(ctx.agents.create({ sessionId: 's2' }), /factory blew up/)
+  await assert.rejects(ctx.agents.create({ id: 's2' }), /factory blew up/)
   assert.deepEqual(
     ctx.agents.list().map((agent) => agent.id),
     [handle.agent.id],
@@ -156,8 +156,8 @@ test('1) no driver: create() rejects with AGENT_NO_DRIVER', async () => {
 
 test('2) each agent owns a fiber context; dispose tears it down', async () => {
   const app = await boot()
-  const first = await app.agents.create({ sessionId: 's1' })
-  const second = await app.agents.create({ sessionId: 's2' })
+  const first = await app.agents.create({ id: 's1' })
+  const second = await app.agents.create({ id: 's2' })
   assert.notEqual(first.agent.ctx, second.agent.ctx)
   assert.equal(first.agent.ctx.fiber.ctx, first.agent.ctx)
 
@@ -190,7 +190,7 @@ test('3) setup runs before the agent is published', async () => {
   const setupHeard: string[] = []
 
   const handle = await app.agents.create({
-    sessionId: 's3',
+    id: 's3',
     async setup(agentCtx, agent) {
       visibleDuringSetup = app.agents.list()
       statusDuringSetup = agent.status
@@ -218,7 +218,7 @@ test('3) setup runs before the agent is published', async () => {
 
 test('4) followup/steer enqueue, wake the driver, and are taken in order', async () => {
   const app = await boot()
-  const handle = await app.agents.create({ sessionId: 's4' })
+  const handle = await app.agents.create({ id: 's4' })
   const driver = app.drivers[0]
   const id = handle.agent.id
 
@@ -248,7 +248,7 @@ test('4) followup/steer enqueue, wake the driver, and are taken in order', async
 
 test('5) inject queues without waking the driver, status or whenIdle', async () => {
   const app = await boot()
-  const handle = await app.agents.create({ sessionId: 's5' })
+  const handle = await app.agents.create({ id: 's5' })
   const driver = app.drivers[0]
 
   handle.inject({ content: 'note', source: 'system' })
@@ -274,7 +274,7 @@ test('5) inject queues without waking the driver, status or whenIdle', async () 
 
 test('6) idle() with queued input keeps running; whenIdle waits for the drain', async () => {
   const app = await boot()
-  const handle = await app.agents.create({ sessionId: 's6' })
+  const handle = await app.agents.create({ id: 's6' })
   const driver = app.drivers[0]
 
   handle.followup({ content: 'hold' })
@@ -305,7 +305,7 @@ test('6) idle() with queued input keeps running; whenIdle waits for the drain', 
 
 test('7) cancel clears both queues by default, keepInbox preserves them', async () => {
   const app = await boot()
-  const first = await app.agents.create({ sessionId: 's7a' })
+  const first = await app.agents.create({ id: 's7a' })
   const firstDriver = app.drivers[0]
 
   first.followup({ content: 'hold' })
@@ -330,7 +330,7 @@ test('7) cancel clears both queues by default, keepInbox preserves them', async 
   assert.equal(firstDriver.host.cause, undefined, 'a new round clears the stale cause')
   await first.whenIdle()
 
-  const second = await app.agents.create({ sessionId: 's7b' })
+  const second = await app.agents.create({ id: 's7b' })
   const secondDriver = app.drivers[1]
   second.followup({ content: 'hold' })
   await waitFor('second agent in flight', () => secondDriver.taken.length === 1)
@@ -371,7 +371,7 @@ test('7) cancel clears both queues by default, keepInbox preserves them', async 
 
 test('8) host.fail rejects whenIdle and a later followup recovers', async () => {
   const app = await boot()
-  const handle = await app.agents.create({ sessionId: 's8' })
+  const handle = await app.agents.create({ id: 's8' })
   const driver = app.drivers[0]
 
   handle.followup({ content: 'fail' })
@@ -397,7 +397,7 @@ test('8) host.fail rejects whenIdle and a later followup recovers', async () => 
 
 test('9) lifecycle events fire once, in order', async () => {
   const app = await boot()
-  const handle = await app.agents.create({ sessionId: 's9' })
+  const handle = await app.agents.create({ id: 's9' })
   const id = handle.agent.id
   handle.followup({ content: 'hello' })
   await handle.whenIdle()
@@ -417,9 +417,9 @@ test('9) lifecycle events fire once, in order', async () => {
 
 test('10) registry: get/list/roots agree and drop disposed agents', async () => {
   const app = await boot()
-  const rootA = await app.agents.create({ sessionId: 'ra' })
-  const child = await app.agents.create({ sessionId: 'c1', parent: rootA.agent.id })
-  const rootB = await app.agents.create({ sessionId: 'rb' })
+  const rootA = await app.agents.create({ id: 'ra' })
+  const child = await app.agents.create({ id: 'c1', parent: rootA.agent.id })
+  const rootB = await app.agents.create({ id: 'rb' })
 
   assert.deepEqual(
     app.agents.list().map((agent) => agent.id),

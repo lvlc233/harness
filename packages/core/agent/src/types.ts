@@ -1,4 +1,4 @@
-/**
+﻿/**
  * agent 层的领域词汇：消费者持有的只读视图、用来驱动它的命令，
  * 以及可供分支处理的错误。
  *
@@ -38,8 +38,11 @@ export interface AgentInput {
 
 /** {@link AgentRegistry.create} 的选项。 */
 export interface AgentOptions {
-  /** agent 与其调用方共享的会话标识。 */
-  sessionId: string
+  /**
+   * 调用方指定的 agent 身份；省略时由注册表生成 `agent-<n>`。
+   * 记录（record）不在 agent 里，绑定由 loop 负责。
+   */
+  id?: string
   /** 父 agent 的 id；根 agent 为 undefined。 */
   parent?: string
   /**
@@ -58,10 +61,8 @@ export interface AgentOptions {
  * 消费者只观察它，从不改写它。
  */
 export interface Agent {
-  /** 注册表 id，在单个 service 实例内唯一。 */
+  /** agent 身份，在单个 service 实例内唯一。 */
   readonly id: string
-  /** 创建时提供的会话标识。 */
-  readonly sessionId: string
   /** 父 agent 的 id；根 agent 为 undefined。 */
   readonly parent: string | undefined
   /** 每个 agent 各自的 Cordis context：即该 agent 自己 fiber 的 `fiber.ctx`。 */
@@ -114,7 +115,7 @@ export interface AgentHandle {
 }
 
 /** {@link AgentError} 携带的稳定错误码。 */
-export type AgentErrorCode = 'AGENT_NO_DRIVER' | 'AGENT_DISPOSED'
+export type AgentErrorCode = 'AGENT_NO_DRIVER' | 'AGENT_DUPLICATE' | 'AGENT_DISPOSED'
 
 /** agent 层抛出的错误都带有稳定的 {@link AgentErrorCode}。 */
 export class AgentError extends Error {

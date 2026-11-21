@@ -1,4 +1,4 @@
----
+﻿---
 description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `AgentHandle`, inbox queues, per-agent fiber context, and `agent/*` events for code that creates, drives, and observes agents."
 kind: "package-reference"
 ---
@@ -49,7 +49,7 @@ unregister()
 
 ```text
 const handle = await ctx.agents.create({
-  sessionId: 'session-1',
+  id: 'planner',
   driver: { model: 'stub' }, // opaque payload forwarded to the factory
   setup(agentCtx, agent) {
     agentCtx.on('agent/inbox', (target, entry) => {
@@ -63,7 +63,7 @@ ctx.agents.list()               // readonly Agent[], in creation order
 ctx.agents.roots()              // agents whose parent is undefined
 ```
 
-`sessionId` is caller-owned: the package copies it onto the `Agent` and never interprets it. `parent` is recorded as given and is not validated. `setup(agentCtx, agent)` runs before the agent appears in `list()` or `roots()`; `agentCtx` is `agent.ctx`, the fiber context created for this agent. `driver` is forwarded unchanged to the registered factory, so one factory can serve several agent configurations. If `setup` or the factory throws, `create()` rejects and no agent stays in the registry.
+`id` is caller-owned: omit it and the registry generates `agent-<n>`. The package never models storage or sessions; binding an agent to a record belongs to the loop. `parent` is recorded as given and is not validated. `setup(agentCtx, agent)` runs before the agent appears in `list()` or `roots()`; `agentCtx` is `agent.ctx`, the fiber context created for this agent. `driver` is forwarded unchanged to the registered factory, so one factory can serve several agent configurations. If `setup` or the factory throws, `create()` rejects and no agent stays in the registry.
 
 ### Send input from the handle
 

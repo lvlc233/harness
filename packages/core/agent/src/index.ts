@@ -67,14 +67,14 @@ export class AgentRegistry extends Service {
       )
     }
 
-    const id = `agent-${++this.counter}`
+    const id = options.id ?? `agent-${++this.counter}`
+    if (this.agents.has(id)) throw new AgentError('AGENT_DUPLICATE', `agent "${id}" already exists`)
     // 每个 agent 一个 fiber：通过 agent.ctx 注册的一切都随该 fiber 存活与消亡。
     const fiber = this.ctx.use({ name: `agent:${id}`, apply() {} })
     await fiber
 
     const agent = new AgentRuntime({
       id,
-      sessionId: options.sessionId,
       parent: options.parent,
       ctx: fiber.ctx,
       fiber,

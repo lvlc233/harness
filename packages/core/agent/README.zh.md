@@ -1,4 +1,4 @@
----
+﻿---
 description: "`ctx.agents` 背后的 `AgentRegistry` 服务：实时注册表、`AgentHandle`、inbox 队列、每 Agent 一条 fiber，以及供创建、驱动与观察 Agent 的代码使用的 `agent/*` 事件。"
 kind: "package-reference"
 ---
@@ -49,7 +49,7 @@ unregister()
 
 ```text
 const handle = await ctx.agents.create({
-  sessionId: 'session-1',
+  id: 'planner',
   driver: { model: 'stub' }, // opaque payload forwarded to the factory
   setup(agentCtx, agent) {
     agentCtx.on('agent/inbox', (target, entry) => {
@@ -63,7 +63,7 @@ ctx.agents.list()               // readonly Agent[], in creation order
 ctx.agents.roots()              // agents whose parent is undefined
 ```
 
-`sessionId` 归调用方所有：本包只是把它抄到 `Agent` 上，从不解释它。`parent` 原样记录，不做校验。`setup(agentCtx, agent)` 在 Agent 出现在 `list()` / `roots()` 之前执行；`agentCtx` 就是 `agent.ctx`，即为此 Agent 建的那条 fiber 的上下文。`driver` 原样转交给已注册工厂，因此同一个工厂可以服务多种 Agent 配置。`setup` 或工厂抛错时，`create()` 拒绝，注册表里不会留下这个 Agent。
+`id` 归调用方所有：省略时注册表生成 `agent-<n>`。本包不建模存储或会话；agent 与 record 的绑定由 loop 负责。`parent` 原样记录，不做校验。`setup(agentCtx, agent)` 在 Agent 出现在 `list()` / `roots()` 之前执行；`agentCtx` 就是 `agent.ctx`，即为此 Agent 建的那条 fiber 的上下文。`driver` 原样转交给已注册工厂，因此同一个工厂可以服务多种 Agent 配置。`setup` 或工厂抛错时，`create()` 拒绝，注册表里不会留下这个 Agent。
 
 ### 从 handle 投递输入
 
