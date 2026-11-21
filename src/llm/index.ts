@@ -42,19 +42,30 @@ export interface ChatModel {
 
 export type ModelFactory = (model: string) => ChatModel
 
-export class LlmRegistry {
-  private readonly providers = new Map<string, ModelFactory>()
+/** provider 自己声明的能力上限；调用方据此裁剪参数。 */
+export interface ModelInfo {
+  readonly maxOutputTokens?: number
+  readonly contextWindow?: number
+}
 
-  register(provider: string, factory: ModelFactory): () => boolean {
+export class LlmRegistry {
+  private readonly providers = new Map<string, { factory: ModelFactory; info: ModelInfo }>()
+
+  register(provider: string, factory: ModelFactory, info: ModelInfo = {}): () => boolean {
     if (this.providers.has(provider)) throw new Error(`provider 已注册：${provider}`)
-    this.providers.set(provider, factory)
+    this.providers.set(provider, { factory, info })
     return () => this.providers.delete(provider)
   }
 
   resolve(provider: string, model: string): ChatModel {
-    const factory = this.providers.get(provider)
-    if (!factory) throw new Error(`没有这个 provider：${provider}`)
-    return factory(model)
+    const entry = this.providers.get(provider)
+    if (!entry) throw new Error(`没有这个 provider：${provider}`)
+    return entry.factory(model)
+  }
+
+  /** 没有声明就返回 undefined；调用方按"不限制"处理。 */
+  describe(provider: string): ModelInfo | undefined {
+    return this.providers.get(provider)?.info
   }
 }
 

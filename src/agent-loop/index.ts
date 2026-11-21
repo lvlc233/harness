@@ -25,6 +25,8 @@ export interface LoopOptions {
   }
   /** 一步里的多个工具调用是否并发执行；默认串行。 */
   readonly parallelTools?: boolean
+  /** 输出上限；provider 声明了更小的上限时取小的那个。 */
+  readonly maxOutputTokens?: number
 }
 
 export function agentLoopPlugin(options: LoopOptions): Component {
@@ -41,6 +43,12 @@ export function agentLoopPlugin(options: LoopOptions): Component {
       }
       const model = () => llm.resolve(options.provider, options.model)
       const maxSteps = options.maxSteps ?? 8
+      const outputCap = (): number | undefined => {
+        const declared = llm.describe(options.provider)?.maxOutputTokens
+        if (options.maxOutputTokens === undefined) return declared
+        if (declared === undefined) return options.maxOutputTokens
+        return Math.min(options.maxOutputTokens, declared)
+      }
 
       /** 待藏的消息攒够 maxMessages 就压一段，留 keepMessages 条最近的。 */
       const maybeCompact = async (agent: Agent): Promise<void> => {
@@ -93,6 +101,7 @@ export function agentLoopPlugin(options: LoopOptions): Component {
                 system: rendered.system,
                 messages: agent.session.deriveMessages(),
                 tools: rendered.tools,
+                ...(outputCap() === undefined ? {} : { maxOutputTokens: outputCap() }),
               },
               agent.signal,
               options.observer,

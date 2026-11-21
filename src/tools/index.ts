@@ -18,6 +18,8 @@ export interface Tool {
   readonly definition: ToolDefinition
   /** 单次执行的超时；不给就一直等到取消或完成。 */
   readonly timeoutMs?: number
+  /** 面向模型的展示改写：排序、描述截断、模式切换都在这里，改的是清单不是执行。 */
+  present?(definition: ToolDefinition): ToolDefinition
   execute(input: unknown, context: ToolContext): unknown | Promise<unknown>
 }
 
@@ -72,7 +74,7 @@ export class ToolRegistry {
   list(scope?: Scope): readonly ToolDefinition[] {
     return [...this.tools.values()]
       .filter(tool => visible(tool, scope))
-      .map(tool => tool.definition)
+      .map(tool => tool.present?.(tool.definition) ?? tool.definition)
   }
 
   async call(call: ToolCall, context: ToolContext = {}): Promise<ToolResult> {
