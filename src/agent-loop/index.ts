@@ -8,11 +8,14 @@
 import type { Component, Context } from "cordis"
 import type { Agent, AgentDriver } from "../agent/index.ts"
 import { createAgent } from "../agent/index.ts"
+import type { StreamObserver } from "../llm/index.ts"
 
 export interface LoopOptions {
   readonly provider: string
   readonly model: string
   readonly maxSteps?: number
+  /** 只用于展示的流式观察端；不给就不走流式。 */
+  readonly observer?: StreamObserver
 }
 
 export function agentLoopPlugin(options: LoopOptions): Component {
@@ -48,7 +51,11 @@ export function agentLoopPlugin(options: LoopOptions): Component {
                 tools: rendered.tools,
               },
               agent.signal,
+              options.observer,
             )
+            if (reply.usage) {
+              agent.session.append("usage", { input: reply.usage.inputTokens, output: reply.usage.outputTokens })
+            }
             if (reply.kind === "text") {
               agent.session.append("assistant/message", {
                 parts: [{ type: "text", text: reply.text }],

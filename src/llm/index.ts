@@ -1,8 +1,8 @@
 /**
  * 模型接入：一次请求、一次回复。
  *
- * 这里只定 seam：请求长什么样、回复长什么样、provider 从哪里来。
- * 具体某家的编报文在 providers/ 里，接进来时注册成 provider。
+ * 这里只定 seam：请求长什么样、回复长什么样、流式与用量怎么报、provider
+ * 从哪里来。具体某家的编报文、传输、重试在 providers/ 里（旧实现迁移过来）。
  */
 import type { Component, Context } from "cordis"
 import type { Message } from "../message/index.ts"
@@ -13,14 +13,31 @@ export interface ChatRequest {
   readonly messages: readonly Message[]
   readonly tools: readonly ToolDefinition[]
   readonly maxOutputTokens?: number
+  readonly reasoningEffort?: string
+}
+
+/** 一次模型的用量。字段与 providers 的 ModelUsage 对齐。 */
+export interface Usage {
+  readonly inputTokens: number
+  readonly outputTokens: number
+  readonly totalTokens: number
+  readonly cacheReadTokens?: number
+  readonly cacheWriteTokens?: number
+  readonly reasoningTokens?: number
+}
+
+/** 流式观察端：只用于展示，不参与工具执行。 */
+export interface StreamObserver {
+  onText?(delta: string): void
+  onReasoning?(delta: string): void
 }
 
 export type ChatReply =
-  | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "tool-calls"; readonly calls: readonly ToolCall[] }
+  | { readonly kind: "text"; readonly text: string; readonly usage?: Usage }
+  | { readonly kind: "tool-calls"; readonly calls: readonly ToolCall[]; readonly usage?: Usage }
 
 export interface ChatModel {
-  ask(request: ChatRequest, signal?: AbortSignal): Promise<ChatReply>
+  ask(request: ChatRequest, signal?: AbortSignal, observer?: StreamObserver): Promise<ChatReply>
 }
 
 export type ModelFactory = (model: string) => ChatModel

@@ -4,10 +4,23 @@
  * 这一层只做形状翻译：消息 → 请求条目、回复 → ChatReply。
  * 编报文、读流、重试都在 providers/ 自己的协议与传输里。
  */
-import type { ChatModel, ChatReply, ChatRequest } from "../llm/index.ts"
+import type { ChatModel, ChatReply, ChatRequest, StreamObserver, Usage } from "../llm/index.ts"
 import type { Message } from "../message/index.ts"
 import type { Model, ModelItem, ModelReply, ModelRequest } from "./contract.ts"
+import type { ModelUsage } from "./model-usage.ts"
 import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "./targets.ts"
+
+/** 用量的形状两边一致，直接转。 */
+function toUsage(usage: ModelUsage): Usage {
+  return {
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    totalTokens: usage.totalTokens,
+    ...(usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens }),
+    ...(usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: usage.cacheWriteTokens }),
+    ...(usage.reasoningTokens === undefined ? {} : { reasoningTokens: usage.reasoningTokens }),
+  }
+}
 
 /** 把一条模型历史翻译成一次请求。system 消息并进 instructions。 */
 export function toModelRequest(request: ChatRequest): ModelRequest {
@@ -39,19 +52,25 @@ export function toModelRequest(request: ChatRequest): ModelRequest {
     items,
     ...(request.tools.length > 0 ? { tools: request.tools } : {}),
     ...(request.maxOutputTokens === undefined ? {} : { maxOutputTokens: request.maxOutputTokens }),
+    ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }),
   }
 }
 
 export function toChatReply(reply: ModelReply): ChatReply {
-  if (reply.kind === "final") return { kind: "text", text: reply.text }
-  return { kind: "tool-calls", calls: reply.calls }
+  const usage = reply.usage === undefined ? {} : { usage: toUsage(reply.usage) }
+  if (reply.kind === "final") return { kind: "text", text: reply.text, ...usage }
+  return { kind: "tool-calls", calls: reply.calls, ...usage }
 }
 
 /** 一种线协议接出来的 Model，包成 llm seam 的实现。 */
 export function asChatModel(model: Model): ChatModel {
   return {
-    async ask(request: ChatRequest, signal?: AbortSignal): Promise<ChatReply> {
-      const reply = await model.ask(toModelRequest(request), signal ?? new AbortController().signal)
+    async ask(request: ChatRequest, signal?: AbortSignal, observer?: StreamObserver): Promise<ChatReply> {
+      const reply = await model.ask(
+        toModelRequest(request),
+        signal ?? new AbortController().signal,
+        observer,
+      )
       return toChatReply(reply)
     },
   }
@@ -62,6 +81,8 @@ export interface ChatTargetOptions {
   readonly endpoint?: string
   readonly timeoutMs?: number
   readonly maxRetries?: number
+  /** 打开流式；只在这次调用带 observer 时真正走事件流。 */
+  readonly stream?: boolean
 }
 
 /** OpenAI Responses 目标。 */

@@ -45,8 +45,8 @@ async function runtime(model: ChatModel) {
 
 test("一轮对话：先工具后回答，事件与消息都落账", async () => {
   const ctx = await runtime(scripted([
-    { kind: "tool-calls", calls: [readCall] },
-    { kind: "text", text: "读完了" },
+    { kind: "tool-calls", calls: [readCall], usage: { inputTokens: 3, outputTokens: 1, totalTokens: 4 } },
+    { kind: "text", text: "读完了", usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
   ]))
   const handle = await ctx.agents!.create()
   handle.agent.followup({ parts: [{ type: "text", text: "读 a.txt" }] })
@@ -61,6 +61,12 @@ test("一轮对话：先工具后回答，事件与消息都落账", async () =>
   const types = handle.agent.session.read().map(event => event.type)
   assert.ok(types.includes("step/start"))
   assert.ok(types.includes("tool/result"))
+  assert.ok(types.includes("usage"))
+  const usage = handle.agent.session.read().filter(event => event.type === "usage")
+  assert.deepEqual(usage.map(event => event.data), [
+    { input: 3, output: 1 },
+    { input: 5, output: 2 },
+  ])
   assert.equal(handle.agent.status, "idle")
 })
 

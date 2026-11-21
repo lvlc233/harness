@@ -66,6 +66,28 @@ test("翻译：final 与 tool-calls 各自映射到 ChatReply", async () => {
   if (next.kind === "tool-calls") assert.equal(next.calls[0]!.name, "read")
 })
 
+test("流式与用量：observer 透传，用量映射到 ChatReply", async () => {
+  const model: Model = {
+    id: "test",
+    async ask(_request, _signal, observer) {
+      observer?.onText?.("答")
+      return {
+        kind: "final",
+        text: "答案",
+        usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 },
+      }
+    },
+  }
+  const seen: string[] = []
+  const reply = await asChatModel(model).ask(
+    { system: "", messages: history(), tools: [] },
+    new AbortController().signal,
+    { onText: delta => seen.push(delta) },
+  )
+  assert.deepEqual(seen, ["答"])
+  assert.equal(reply.usage?.totalTokens, 5)
+})
+
 test("线协议：Chat Completions 真正发出请求体并解回文本（本地假 fetch）", async () => {
   const original = globalThis.fetch
   let body: Record<string, unknown> | undefined
