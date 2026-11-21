@@ -23,6 +23,8 @@ export interface LoopOptions {
     readonly keepMessages?: number
     readonly summarize: (messages: readonly Message[]) => Promise<string>
   }
+  /** 一步里的多个工具调用是否并发执行；默认串行。 */
+  readonly parallelTools?: boolean
 }
 
 export function agentLoopPlugin(options: LoopOptions): Component {
@@ -108,10 +110,12 @@ export function agentLoopPlugin(options: LoopOptions): Component {
             agent.session.append("assistant/message", {
               parts: reply.calls.map(call => ({ type: "tool-call" as const, call })),
             })
-            for (const call of reply.calls) {
-              const result = await tools.call(call, { signal: agent.signal, scope: agent.scope })
+            const results = options.parallelTools
+              ? await Promise.all(reply.calls.map(call => tools.call(call, { signal: agent.signal, scope: agent.scope })))
+              : await runSequential(reply.calls, call => tools.call(call, { signal: agent.signal, scope: agent.scope }))
+            for (const result of results) {
               agent.session.append("tool/result", {
-                call,
+                call: result.call,
                 ...(result.value === undefined ? {} : { value: result.value }),
                 ...(result.error === undefined ? {} : { error: result.error }),
               })
@@ -127,7 +131,6 @@ export function agentLoopPlugin(options: LoopOptions): Component {
           const message = error instanceof Error ? error.message : String(error)
           agent.session.append("error", { message })
         } finally {
-          if (agent.signal.aborted) agent.session.append("interrupt", { reason: "cancelled" })
           agent.setStatus("idle")
           if (agent.hasPending()) void run(agent)
         }
@@ -149,4 +152,11 @@ export function agentLoopPlugin(options: LoopOptions): Component {
       agents.register(driver)
     },
   }
+}
+
+/** 串行跑一遍，保持结果与调用顺序一致。 */
+async function runSequential<T, R>(items: readonly T[], run: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = []
+  for (const item of items) results.push(await run(item))
+  return results
 }
