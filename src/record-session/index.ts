@@ -11,7 +11,7 @@ import type { RecordEvent } from "../record/index.ts"
 import { Record } from "../record/index.ts"
 import type { RecordId, Seq } from "../ids/index.ts"
 import { messageId, recordId, seq } from "../ids/index.ts"
-import type { ToolCall } from "../tools/contract.ts"
+import type { ToolCall, ToolDefinition } from "../tools/contract.ts"
 
 export interface Usage {
   readonly input?: number
@@ -33,8 +33,15 @@ export type SessionEventMap = {
   usage: Usage
   error: { readonly message: string }
   interrupt: { readonly reason?: string }
-  /** 把 [startSeq, endSeq) 这段从模型历史里藏起来；事件本身还在。 */
-  compaction: { readonly startSeq: number; readonly endSeq: number }
+  /** 请求头快照：这次调用带去的指令、工具清单与配置；只落账，不进历史。 */
+  "request/header": {
+    readonly system: string
+    readonly tools: readonly ToolDefinition[]
+    readonly maxOutputTokens?: number
+    readonly reasoningEffort?: string
+  }
+  /** 把 [startSeq, endSeq) 这段从模型历史里藏起来；事件本身还在。summary 会替换成一条系统消息。 */
+  compaction: { readonly startSeq: number; readonly endSeq: number; readonly summary?: string }
   /** fork 出来的会话，继承了多少条前缀事件。 */
   "session/inherited": { readonly fromSeq: number; readonly inheritedEvents: number }
 }
@@ -57,6 +64,12 @@ interface Hidden {
   end: number
 }
 
+export interface MessageEntry {
+  readonly seq: number
+  readonly message: Message
+  readonly summary?: boolean
+}
+
 export interface SessionOptions {
   readonly id?: RecordId
   readonly record?: Record<SessionEventMap>
@@ -66,7 +79,7 @@ export class Session {
   readonly id: RecordId
   readonly record: Record<SessionEventMap>
   private readonly projections = new Map<string, Projection>()
-  private cache: { seq: number; messages: readonly Message[] } | undefined
+  private cache: { seq: number; entries: readonly MessageEntry[] } | undefined
 
   constructor(options: SessionOptions = {}) {
     this.record = options.record ?? new Record<SessionEventMap>(options.id ?? recordId(crypto.randomUUID()))
@@ -137,14 +150,29 @@ export class Session {
 
   /** 当前模型历史：事件顺序、压缩隐藏之后的完整消息表。 */
   deriveMessages(): readonly Message[] {
-    if (this.cache?.seq === this.seq) return this.cache.messages
-    const projected: { seq: number; message: Message }[] = []
+    return this.entries().map(entry => entry.message)
+  }
+
+  /** 模型历史里每条消息对应的记录位置；压缩按位置切。 */
+  entries(): readonly MessageEntry[] {
+    if (this.cache?.seq === this.seq) return this.cache.entries
+    const projected: MessageEntry[] = []
     const hidden: Hidden[] = []
     for (let position = 0; position < this.seq; position += 1) {
       const event = this.record.at(position) as SessionEvent | undefined
       if (!event) continue
       if (event.type === "compaction") {
         hidden.push({ start: event.data.startSeq, end: event.data.endSeq })
+        if (event.data.summary) {
+          // 摘要替换的是被藏起来的那段前缀，所以排在藏段起点，而不是压缩事件的位置。
+          projected.push({
+            seq: event.data.startSeq,
+            summary: true,
+            message: makeMessage(messageId(`${this.id}:summary:${position}`), "system", [
+              { type: "text", text: event.data.summary },
+            ]),
+          })
+        }
         continue
       }
       const custom = this.projections.get(event.type)
@@ -154,11 +182,12 @@ export class Session {
         projected.push({ seq: position, message: item })
       }
     }
-    const messages = projected
-      .filter(item => !hidden.some(range => item.seq >= range.start && item.seq < range.end))
-      .map(item => item.message)
-    this.cache = { seq: this.seq, messages: Object.freeze(messages) }
-    return this.cache.messages
+    projected.sort((left, right) => left.seq - right.seq)
+    const entries = projected.filter(
+      item => item.summary === true || !hidden.some(range => item.seq >= range.start && item.seq < range.end),
+    )
+    this.cache = { seq: this.seq, entries: Object.freeze(entries) }
+    return this.cache.entries
   }
 
   /** 从某个序号（含）之前复制出一条新会话，并记下继承边界。 */

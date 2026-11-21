@@ -9,6 +9,7 @@ import type { Component, Context } from "cordis"
 import type { Agent, AgentDriver } from "../agent/index.ts"
 import { createAgent } from "../agent/index.ts"
 import type { StreamObserver } from "../llm/index.ts"
+import type { Message } from "../message/index.ts"
 
 export interface LoopOptions {
   readonly provider: string
@@ -16,6 +17,12 @@ export interface LoopOptions {
   readonly maxSteps?: number
   /** 只用于展示的流式观察端；不给就不走流式。 */
   readonly observer?: StreamObserver
+  /** 消息数到阈值就压缩：藏掉较早的一段，用摘要替换。 */
+  readonly compaction?: {
+    readonly maxMessages: number
+    readonly keepMessages?: number
+    readonly summarize: (messages: readonly Message[]) => Promise<string>
+  }
 }
 
 export function agentLoopPlugin(options: LoopOptions): Component {
@@ -33,10 +40,37 @@ export function agentLoopPlugin(options: LoopOptions): Component {
       const model = () => llm.resolve(options.provider, options.model)
       const maxSteps = options.maxSteps ?? 8
 
+      /** 待藏的消息攒够 maxMessages 就压一段，留 keepMessages 条最近的。 */
+      const maybeCompact = async (agent: Agent): Promise<void> => {
+        const compaction = options.compaction
+        if (!compaction) return
+        const entries = agent.session.entries()
+        const keep = Math.max(1, compaction.keepMessages ?? 2)
+        if (entries.length - keep < compaction.maxMessages) return
+        const cut = entries[entries.length - keep]!.seq
+        if (cut <= 0) return
+        const hidden = entries.filter(entry => entry.seq < cut).map(entry => entry.message)
+        if (hidden.length === 0) return
+        const summary = await compaction.summarize(hidden)
+        agent.session.append("compaction", { startSeq: 0, endSeq: cut, summary })
+      }
+
+      /** 上一次落账的请求头；没有就是 undefined。 */
+      const lastHeader = (agent: Agent): unknown => {
+        const events = agent.session.read()
+        for (let index = events.length - 1; index >= 0; index -= 1) {
+          const event = events[index]!
+          if (event.type === "request/header") return event.data
+        }
+        return undefined
+      }
+
       const run = async (agent: Agent): Promise<void> => {
         if (agent.status === "running" || agent.status === "disposed") return
         agent.setStatus("running")
         try {
+          // 先压缩上一轮留下的历史，再接收新输入：摘要排在旧历史位置，不插到新消息后面。
+          await maybeCompact(agent)
           const inbox = agent.drain()
           for (const input of [...inbox.followups, ...inbox.steering, ...inbox.injected]) {
             agent.session.append("user/message", { parts: input.parts })
@@ -44,6 +78,14 @@ export function agentLoopPlugin(options: LoopOptions): Component {
           for (let step = 0; step < maxSteps; step += 1) {
             agent.session.append("step/start", { step })
             const rendered = prompt.render(agent.scope, tools.list(agent.scope))
+            const header = {
+              system: rendered.system,
+              tools: rendered.tools,
+            }
+            const previous = lastHeader(agent)
+            if (previous === undefined || JSON.stringify(previous) !== JSON.stringify(header)) {
+              agent.session.append("request/header", header)
+            }
             const reply = await model().ask(
               {
                 system: rendered.system,
