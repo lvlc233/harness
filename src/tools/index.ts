@@ -129,6 +129,3 @@ declare module "cordis" {
   }
 }
 
-export function toolsOf(ctx: Context): ToolRegistry | undefined {
-  return ctx.tools
-}

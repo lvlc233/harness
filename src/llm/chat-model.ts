@@ -5,10 +5,9 @@
  * 编报文、读流、重试都在 providers/ 自己的协议与传输里。
  */
 import type { ChatModel, ChatReply, ChatRequest, StreamObserver, Usage } from "../llm/index.ts"
-import type { Message } from "../message/index.ts"
-import type { Model, ModelItem, ModelReply, ModelRequest } from "./contract.ts"
-import type { ModelUsage } from "./model-usage.ts"
-import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "./targets.ts"
+import type { Model, ModelItem, ModelReply, ModelRequest } from "./providers/contract.ts"
+import type { ModelUsage } from "./providers/model-usage.ts"
+import { createAnthropicModel, createOpenAIChatModel, createOpenAIModel } from "./providers/targets.ts"
 
 /** 用量的形状两边一致，直接转。 */
 function toUsage(usage: ModelUsage): Usage {
@@ -100,16 +99,3 @@ export function anthropicMessagesTarget(options: ChatTargetOptions): (model: str
   return model => asChatModel(createAnthropicModel({ ...options, model }))
 }
 
-/** 从消息表里取最后一条 assistant 文本；给只看结果的调用方用。 */
-export function lastAssistantText(messages: readonly Message[]): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]!
-    if (message.role !== "assistant") continue
-    const text = message.parts
-      .filter(part => part.type === "text")
-      .map(part => part.text)
-      .join("")
-    if (text.trim()) return text
-  }
-  return undefined
-}

@@ -4,7 +4,7 @@
  * 请求里只有四种条目。除 native 之外 harness 都认识，协议负责把它们翻译成报文；
  * native 是协议自己的续接片段，harness 不解释，只是原样带回去。
  */
-import type { ToolCall, ToolDefinition } from "../tools/contract";
+import type { ToolCall, ToolDefinition } from "../../tools/contract";
 import type { ModelStreamObserver, ModelUsage } from "./model-usage";
 
 /** 一次请求里能出现的东西。 */

@@ -3,8 +3,8 @@
  *
  * 推理项这类续接内容作为 native 原样带回，下一轮再原样交给它。
  */
-import type { ToolCall, ToolDefinition } from "../tools/contract";
-import { toolCallId } from "../ids/index.ts";
+import type { ToolCall, ToolDefinition } from "../../tools/contract";
+import { toolCallId } from "../../ids/index.ts";
 import {
   toolResultText,
   type ModelItem,

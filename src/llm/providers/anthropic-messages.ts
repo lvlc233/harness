@@ -1,8 +1,8 @@
 /**
  * Anthropic Messages 协议：条目合并成 user/assistant 消息，回复解成条目。
  */
-import type { ToolCall, ToolDefinition } from "../tools/contract";
-import { toolCallId } from "../ids/index.ts";
+import type { ToolCall, ToolDefinition } from "../../tools/contract";
+import { toolCallId } from "../../ids/index.ts";
 import {
   toolResultText,
   type ModelItem,

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { asChatModel, toModelRequest } from "../src/providers/chat-model.ts"
-import { createOpenAIChatModel } from "../src/providers/targets.ts"
+import { asChatModel, toModelRequest } from "../src/llm/chat-model.ts"
+import { createOpenAIChatModel } from "../src/llm/providers/targets.ts"
 import { messageId, toolCallId } from "../src/ids/index.ts"
-import type { Model, ModelReply, ModelRequest } from "../src/providers/contract.ts"
+import type { Model, ModelReply, ModelRequest } from "../src/llm/providers/contract.ts"
 import type { ToolCall } from "../src/tools/contract.ts"
 import type { Message } from "../src/message/index.ts"
 

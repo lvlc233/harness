@@ -1,8 +1,8 @@
 /**
  * Chat Completions 协议：条目编成 messages，回复解成条目。
  */
-import type { ToolCall, ToolDefinition } from "../tools/contract";
-import { toolCallId } from "../ids/index.ts";
+import type { ToolCall, ToolDefinition } from "../../tools/contract";
+import { toolCallId } from "../../ids/index.ts";
 import { readChatStream } from "./chat-stream";
 import { toolResultText, type ModelItem, type ModelProtocol, type ModelReply } from "./contract";
 import { PartialModelError } from "./model-usage";
