@@ -4,6 +4,7 @@
  * 推理项这类续接内容作为 native 原样带回，下一轮再原样交给它。
  */
 import type { ToolCall, ToolDefinition } from "../tools/contract";
+import { toolCallId } from "../ids/index.ts";
 import {
   toolResultText,
   type ModelItem,
@@ -49,15 +50,15 @@ function decodeCall(item: Record<string, unknown>): ToolCall {
   const { call_id: id, name } = item;
   if (item.type === "custom_tool_call") {
     if (typeof item.input !== "string") throw new Error("OpenAI Responses returned invalid custom tool input");
-    return { id, name, input: item.input, native: "custom" };
+    return { id: toolCallId(id), name, input: item.input, native: "custom" };
   }
 
   if (typeof item.arguments !== "string") throw new Error("OpenAI Responses returned invalid function arguments");
   try {
-    return { id, name, input: JSON.parse(item.arguments), native: "function" };
+    return { id: toolCallId(id), name, input: JSON.parse(item.arguments), native: "function" };
   } catch {
     // 调用仍有可用 ID，交给调用方返回可供模型纠正的参数错误。
-    return { id, name, input: item.arguments, inputError: "Function arguments are not valid JSON", native: "function" };
+    return { id: toolCallId(id), name, input: item.arguments, inputError: "Function arguments are not valid JSON", native: "function" };
   }
 }
 

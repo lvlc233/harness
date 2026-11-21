@@ -2,6 +2,7 @@
  * Anthropic Messages 协议：条目合并成 user/assistant 消息，回复解成条目。
  */
 import type { ToolCall, ToolDefinition } from "../tools/contract";
+import { toolCallId } from "../ids/index.ts";
 import {
   toolResultText,
   type ModelItem,
@@ -59,7 +60,7 @@ function decode(payload: unknown): ModelReply {
     }
     ids.add(id);
     calls.push({
-      id, name, input,
+      id: toolCallId(id), name, input,
       ...(!isRecord(input) && { inputError: "Anthropic tool input must be an object" }),
     });
   }

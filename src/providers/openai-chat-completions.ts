@@ -2,6 +2,7 @@
  * Chat Completions 协议：条目编成 messages，回复解成条目。
  */
 import type { ToolCall, ToolDefinition } from "../tools/contract";
+import { toolCallId } from "../ids/index.ts";
 import { readChatStream } from "./chat-stream";
 import { toolResultText, type ModelItem, type ModelProtocol, type ModelReply } from "./contract";
 import { PartialModelError } from "./model-usage";
@@ -35,10 +36,10 @@ function readFunctionCall(value: unknown): FunctionCall {
 function decodeCall(call: FunctionCall): ToolCall {
   const { id, function: { name, arguments: raw } } = call;
   try {
-    return { id, name, input: JSON.parse(raw) };
+    return { id: toolCallId(id), name, input: JSON.parse(raw) };
   } catch {
     // 调用可继续关联结果，参数解析错误由调用方回传给模型。
-    return { id, name, input: raw, inputError: "Function arguments are not valid JSON" };
+    return { id: toolCallId(id), name, input: raw, inputError: "Function arguments are not valid JSON" };
   }
 }
 
