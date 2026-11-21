@@ -13,8 +13,8 @@
     "harness.config.example.yml"
   ],
   "scripts": {
-    "check": "tsc --noEmit",
-    "test": "tsx --test \"tests/**/*.test.ts\""
+    "check": "tsc --noEmit && tsx scripts/verify-export-jsdoc.ts",
+    "test": "tsx --test \"tests/**/*.spec.ts\""
   },
   "dependencies": {
     "cordis": "^4.0.0-rc.13",

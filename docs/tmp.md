@@ -45,3 +45,14 @@ Providers · Tools · Sandbox · Persistence · Skill、模式、会话
 关键词: CLI、Web、客户端树、页面加载、游览器 Loader、APP
 
 Seam 包（接缝包）是用来定义模块之间如何连接、交互和替换的契约包。
+
+Agent有不同的组织形态，即我们要以什么样的方式去构建agent的`骨骼`;
+例如:
+- Loop
+- Graph
+- ...
+`骨架`需要思考的问题是
+1. Agent的运行的最小单元是什么?
+2. 单元之间是如何推进的?
+3. 整个的组织的几何结构又是如何的?
+
