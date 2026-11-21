@@ -1,62 +1,62 @@
 /**
- * Public vocabulary of the record layer: identities, the merge-extensible
- * event map, model messages, and the projection contract. Shapes only;
- * behavior lives in `record.ts`, and the service in `index.ts`.
+ * record 层的公共词汇：标识、可合并扩展的 event 表、模型消息，
+ * 以及 projection 契约。这里只有形状；行为在 `record.ts`，service 在
+ * `index.ts`。
  *
  * @module @harness/record/types
  */
 
-/** Stable identity of one record. */
+/** 单个 record 的稳定标识。 */
 export type RecordId = string
 
-/** Zero-based position of one committed event. */
+/** 单个已提交 event 的从零开始的位置。 */
 export type RecordSeq = number
 
-/** One model-visible message derived from the log. */
+/** 从日志派生出来的一条模型可见消息。 */
 export type Message =
   | { readonly role: 'user'; readonly content: string }
   | { readonly role: 'assistant'; readonly content: string }
   | { readonly role: 'tool'; readonly callId: string; readonly content: string }
 
-/** Merge-extensible table of log event types. */
+/** 日志 event 类型的可合并扩展表。 */
 export interface RecordEventMap {
-  /** One user prompt. */
+  /** 一条用户提示词。 */
   'user/message': { content: string }
-  /** One assistant reply. */
+  /** 一条 assistant 回复。 */
   'assistant/message': { content: string }
-  /** One tool result, tied to the call it answers. */
+  /** 一条 tool 结果，绑定到它所应答的调用。 */
   'tool/result': { callId: string; content: string }
 }
 
-/** Every event type declared in {@link RecordEventMap}. */
+/** {@link RecordEventMap} 中声明的全部 event 类型。 */
 export type RecordEventType = keyof RecordEventMap
 
-/** One committed, immutable log event. */
+/** 一个已提交、不可变的日志 event。 */
 export interface RecordEvent<T extends RecordEventType = RecordEventType> {
   readonly seq: RecordSeq
-  /** Epoch milliseconds recorded when the event was committed. */
+  /** event 提交时记录的 epoch 毫秒时间戳。 */
   readonly time: number
   readonly type: T
   readonly data: RecordEventMap[T]
 }
 
-/** Maps one event to its model message; `undefined` keeps it out of history. */
+/** 把一个 event 映射到它的模型消息；返回 `undefined` 则不进历史。 */
 export type MessageProjection = (event: RecordEvent) => Message | undefined
 
-/** Append-time surface control for the derived model history. */
+/** 追加时对派生模型历史的表面可见性控制。 */
 export interface AppendOptions {
-  /** `replace` hides `startSeq..endSeq` from derived history without deleting it. */
+  /** `replace` 在派生历史中隐藏 `startSeq..endSeq`，但不删除它们。 */
   readonly surface?: 'append' | 'replace'
-  /** First hidden event, inclusive; required for `replace`. */
+  /** 被隐藏的首个 event（含）；使用 `replace` 时必填。 */
   readonly startSeq?: RecordSeq
-  /** Last hidden event, inclusive; required for `replace`. */
+  /** 被隐藏的最后一个 event（含）；使用 `replace` 时必填。 */
   readonly endSeq?: RecordSeq
 }
 
-/** Provenance carried by a forked record. */
+/** fork 出来的 record 携带的来源信息。 */
 export interface RecordMeta {
-  /** Source record a fork copied its prefix from. */
+  /** fork 复制其前缀的来源 record。 */
   readonly forkedFrom?: RecordId
-  /** Number of copied events inherited from the source. */
+  /** 从来源继承的已复制 event 数量。 */
   readonly inheritedEventCount?: number
 }

@@ -1,6 +1,5 @@
 /**
- * Contract tests for the record package: commit validation, derived history,
- * surface replacement, forks, and the store service.
+ * record 包的契约测试：提交校验、派生历史、表面替换、fork，以及 store service。
  */
 
 import { test } from 'node:test'
@@ -15,7 +14,7 @@ declare module '../src/types.ts' {
   }
 }
 
-/** Boot one store on a fresh context. */
+/** 在全新 context 上启动一个 store。 */
 async function boot(): Promise<Context> {
   const ctx = new Context()
   await ctx.use(RecordStore)
@@ -232,7 +231,7 @@ test('derived messages are detached snapshots', async () => {
   assert.ok(Object.isFrozen(before))
 })
 
-// Keep the exported event type exercised by the compiler.
+// 让编译器仍然使用导出的 event 类型。
 const eventCheck: RecordEvent | undefined = undefined
 void eventCheck
 const messageCheck: Message | undefined = undefined

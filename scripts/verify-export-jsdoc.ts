@@ -1,14 +1,12 @@
 /**
- * Export-documentation gate for `src/**`: every exported declaration needs a
- * JSDoc block with description prose above its tags, and every exported
- * function, exported callable const, and public class method needs one
- * `@param` per parameter plus `@returns` when it returns a value.
+ * `src/**` 的导出注释门禁：每个导出声明都需要一个 JSDoc 块，且块内标签上方
+ * 要有描述性文字；每个导出函数、导出的可调用常量与公共类方法，需要为每个
+ * 参数各写一个 `@param`，并在有返回值时写 `@returns`。
  *
- * The walk is syntax-only (`ts.createSourceFile`), so it needs no type checker
- * or configured program. It intentionally skips what cannot be attributed to a
- * declaration in the file being read: `export *` and `export { ... }`
- * re-exports (the defining module is checked on its own) and `declare module`
- * augmentation bodies (those declare contracts elsewhere).
+ * 遍历只做语法层（`ts.createSourceFile`），因此不需要类型检查器或配置好的
+ * program。它会刻意跳过无法归属到所读文件内声明的部分：`export *` 与
+ * `export { ... }` 再导出（定义模块会单独检查），以及 `declare module`
+ * 增强体（它们声明的是别处的契约）。
  *
  * @module scripts/verify-export-jsdoc
  */
@@ -17,21 +15,21 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import ts from 'typescript'
 
-/** JSDoc facts extracted from one leading block comment. */
+/** 从一个前置块注释里提取出的 JSDoc 事实。 */
 interface DocBlock {
-  /** Comment body lines with the leading `*` marker removed. */
+  /** 去掉行首 `*` 标记后的注释正文行。 */
   readonly lines: readonly string[]
-  /** Parameter names named by `@param` tags, in tag order. */
+  /** `@param` 标签点名的参数名，按标签顺序。 */
   readonly params: readonly string[]
-  /** Whether an `@returns` (or `@return`) tag is present. */
+  /** 是否存在 `@returns`（或 `@return`）标签。 */
   readonly returns: boolean
 }
 
 /**
- * Read the JSDoc block immediately above one declaration.
- * @param text - the file's full text.
- * @param node - the declaration whose leading comments are inspected.
- * @returns the parsed block, or undefined when no `/** ... *\/` comment leads it.
+ * 读取紧贴某个声明上方的 JSDoc 块。
+ * @param text - 文件的完整文本。
+ * @param node - 要检查其前置注释的声明。
+ * @returns 解析后的块；前面没有 `/** ... *\/` 注释时为 undefined。
  */
 function leadingDoc(text: string, node: ts.Node): DocBlock | undefined {
   const ranges = ts.getLeadingCommentRanges(text, node.getFullStart())
@@ -46,9 +44,9 @@ function leadingDoc(text: string, node: ts.Node): DocBlock | undefined {
 }
 
 /**
- * Split one raw JSDoc comment into body lines and tags.
- * @param raw - the comment text including its `/**` and `*\/` delimiters.
- * @returns the parsed documentation block.
+ * 把一段原始 JSDoc 注释拆成正文行与标签。
+ * @param raw - 含 `/**` 与 `*\/` 定界符的注释文本。
+ * @returns 解析后的文档块。
  */
 function parseDoc(raw: string): DocBlock {
   const body = raw.slice('/**'.length, raw.endsWith('*/') ? -('*/'.length) : undefined)
@@ -64,9 +62,9 @@ function parseDoc(raw: string): DocBlock {
 }
 
 /**
- * Whether the block carries description prose above its first block tag.
- * @param doc - the parsed block, if any.
- * @returns true when at least one non-empty line precedes the tags.
+ * 该块在第一个块标签之前是否带有描述性文字。
+ * @param doc - 解析后的块（可能不存在）。
+ * @returns 标签之前至少有一行非空内容时为 true。
  */
 function hasDescription(doc: DocBlock | undefined): boolean {
   if (doc === undefined) return false
@@ -78,10 +76,10 @@ function hasDescription(doc: DocBlock | undefined): boolean {
 }
 
 /**
- * Whether a declared result must be documented with `@returns`. An
- * unannotated return fails closed: the gate cannot prove it is void.
- * @param type - the declaration's return type annotation, if any.
- * @returns true when a `@returns` tag is required.
+ * 声明的返回值是否必须用 `@returns` 记录。未标注返回类型时按失败处理：
+ * 门禁无法证明它是 void。
+ * @param type - 声明的返回类型标注（可能不存在）。
+ * @returns 需要 `@returns` 标签时为 true。
  */
 function returnsValue(type: ts.TypeNode | undefined): boolean {
   if (type === undefined) return true
@@ -90,11 +88,11 @@ function returnsValue(type: ts.TypeNode | undefined): boolean {
 }
 
 /**
- * Check description prose for one labeled declaration.
- * @param where - the offender label violations open with.
- * @param doc - the declaration's parsed JSDoc block.
- * @param violations - the list violations append to.
- * @returns true when description prose is present.
+ * 检查一个带标签声明的描述性文字。
+ * @param where - 违规项开头的定位标签。
+ * @param doc - 该声明解析后的 JSDoc 块。
+ * @param violations - 违规项追加到的列表。
+ * @returns 存在描述性文字时为 true。
  */
 function checkDescribed(where: string, doc: DocBlock | undefined, violations: string[]): boolean {
   if (doc === undefined) {
@@ -109,13 +107,13 @@ function checkDescribed(where: string, doc: DocBlock | undefined, violations: st
 }
 
 /**
- * Check the function contract of one callable signature.
- * @param where - the offender label violations open with.
- * @param doc - the declaration's parsed JSDoc block.
- * @param parameters - the callable's parameter list.
- * @param returnType - the callable's return type annotation, if any.
- * @param sf - the source file the callable lives in (for parameter text).
- * @param violations - the list violations append to.
+ * 检查一个可调用签名的函数契约。
+ * @param where - 违规项开头的定位标签。
+ * @param doc - 该声明解析后的 JSDoc 块。
+ * @param parameters - 可调用对象的参数列表。
+ * @param returnType - 可调用对象的返回类型标注（可能不存在）。
+ * @param sf - 可调用对象所在的源文件（用于取参数文本）。
+ * @param violations - 违规项追加到的列表。
  */
 function checkCallable(
   where: string,
@@ -146,9 +144,9 @@ function checkCallable(
 }
 
 /**
- * Whether one class member is private or protected (including `#name`).
- * @param member - the class element to classify.
- * @returns true when the member is not public API.
+ * 某个类成员是否为 private 或 protected（含 `#name`）。
+ * @param member - 待判定的类元素。
+ * @returns 该成员不属于公共 API 时为 true。
  */
 function isNonPublic(member: ts.ClassElement): boolean {
   const name = 'name' in member ? member.name : undefined
@@ -162,13 +160,12 @@ function isNonPublic(member: ts.ClassElement): boolean {
 }
 
 /**
- * Check one exported class: class prose plus the function contract of every
- * public method. Constructors, accessors, and properties carry no own
- * signature and are not checked here.
- * @param stmt - the exported class declaration.
- * @param where - the offender label prefix.
- * @param sf - the source file the class lives in.
- * @param violations - the list violations append to.
+ * 检查一个导出类：类本身的描述文字，以及每个公共方法的函数契约。
+ * 构造函数、访问器与属性没有自己的签名，不在此检查。
+ * @param stmt - 导出的类声明。
+ * @param where - 违规项标签前缀。
+ * @param sf - 类所在的源文件。
+ * @param violations - 违规项追加到的列表。
  */
 function checkClass(
   stmt: ts.ClassDeclaration,
@@ -193,10 +190,9 @@ function checkClass(
 }
 
 /**
- * Peel wrappers that define no API of their own so a wrapped function
- * expression is still recognized as callable.
- * @param expression - the expression to unwrap.
- * @returns the innermost non-wrapper expression.
+ * 剥掉本身不定义 API 的包装，使被包装的函数表达式仍能被识别为可调用。
+ * @param expression - 待拆包的表达式。
+ * @returns 最内层的非包装表达式。
  */
 function unwrapExpression(expression: ts.Expression): ts.Expression {
   let inner = expression
@@ -211,11 +207,11 @@ function unwrapExpression(expression: ts.Expression): ts.Expression {
 }
 
 /**
- * Check one exported variable statement and each of its declarators.
- * @param stmt - the exported variable statement.
- * @param where - the offender label prefix.
- * @param sf - the source file the statement lives in.
- * @param violations - the list violations append to.
+ * 检查一个导出变量语句及其每个声明符。
+ * @param stmt - 导出的变量语句。
+ * @param where - 违规项标签前缀。
+ * @param sf - 语句所在的源文件。
+ * @param violations - 违规项追加到的列表。
  */
 function checkVariable(
   stmt: ts.VariableStatement,
@@ -245,16 +241,16 @@ function checkVariable(
 }
 
 /**
- * Walk one source file and collect documentation violations for its exports.
- * @param rel - the file path shown in violation messages.
- * @param sf - the parsed source file.
- * @param violations - the list violations append to.
+ * 遍历一个源文件，收集其导出上的文档违规项。
+ * @param rel - 违规消息中显示的文件路径。
+ * @param sf - 解析后的源文件。
+ * @param violations - 违规项追加到的列表。
  */
 function checkSourceFile(rel: string, sf: ts.SourceFile, violations: string[]): void {
   for (const stmt of sf.statements) {
-    if (ts.isModuleDeclaration(stmt)) continue // `declare module 'cordis'` augmentation
-    if (ts.isExportDeclaration(stmt)) continue // `export *` / `export { ... } from ...`
-    if (ts.isExportAssignment(stmt)) continue // `export default` expression
+    if (ts.isModuleDeclaration(stmt)) continue // `declare module 'cordis'` 增强体
+    if (ts.isExportDeclaration(stmt)) continue // `export *` / `export { ... } from ...` 再导出
+    if (ts.isExportAssignment(stmt)) continue // `export default` 表达式
     const modifiers = ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) : undefined
     const exported = modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword) ?? false
     if (!exported) continue
@@ -292,10 +288,10 @@ function checkSourceFile(rel: string, sf: ts.SourceFile, violations: string[]): 
 }
 
 /**
- * Collect every `.ts` file under `<root>/packages/<group>/<pkg>/src`, in
- * stable path order.
- * @param root - the scan root.
- * @returns paths relative to `root`, using `/` separators.
+ * 收集 `<root>/packages/<group>/<pkg>/src` 下的所有 `.ts` 文件，
+ * 按稳定的路径顺序。
+ * @param root - 扫描根目录。
+ * @returns 相对 `root` 的路径，使用 `/` 作分隔符。
  */
 function sourceFiles(root: string): string[] {
   const found: string[] = []
@@ -314,11 +310,11 @@ function sourceFiles(root: string): string[] {
 }
 
 /**
- * Walk every TypeScript file under `packages/<group>/<pkg>/src` and collect documentation
- * violations for its exports. Returns findings instead of throwing so tests
- * can assert on the list; the CLI entry turns a non-empty list into exit 1.
- * @param root - the project root to scan; tests pass a fixture directory.
- * @returns every violation, in file order, one human-readable line each.
+ * 遍历 `packages/<group>/<pkg>/src` 下的每个 TypeScript 文件，收集其导出上的
+ * 文档违规项。返回结果而不抛出，便于测试对列表做断言；CLI 入口把非空列表
+ * 转为退出码 1。
+ * @param root - 要扫描的项目根；测试会传入 fixture 目录。
+ * @returns 全部违规项，按文件顺序，每项一行人类可读文本。
  */
 export function collectExportJsdocViolations(root: string = resolve(import.meta.dirname, '..')): string[] {
   const violations: string[] = []
@@ -330,7 +326,7 @@ export function collectExportJsdocViolations(root: string = resolve(import.meta.
   return violations
 }
 
-/** CLI entry: list every violation and exit 1, or confirm a documented API. */
+/** CLI 入口：列出全部违规项并以退出码 1 结束，或确认 API 已记录。 */
 function main(): void {
   const violations = collectExportJsdocViolations()
   if (violations.length === 0) {

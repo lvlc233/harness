@@ -1,131 +1,129 @@
-﻿/**
- * Domain vocabulary of the agent layer: the read-only view consumers hold,
- * the commands they drive it with, and the error they can branch on.
+/**
+ * agent 层的领域词汇：消费者持有的只读视图、用来驱动它的命令，
+ * 以及可供分支处理的错误。
  *
- * Runtime state, the driver seam, and lifecycle events belong to
- * `runtime-types.ts`; this module declares shapes only and owns no behavior.
+ * 运行时状态、driver seam 与生命周期 event 属于 `runtime-types.ts`；
+ * 本模块只声明形状，不拥有任何行为。
  *
  * @module harness/agent/types
  */
 
 import type { Context } from 'cordis'
 
-/** Lifecycle status of one agent. */
+/** 单个 agent 的生命周期状态。 */
 export type AgentStatus = 'idle' | 'running' | 'cancelling' | 'failed'
 
-/** Which pending queue an inbox entry belongs to. */
+/** 一个 inbox 条目属于哪个待处理队列。 */
 export type InboxKind = 'followup' | 'steer' | 'inject'
 
-/** One unit of input admitted to an agent's inbox. */
+/** 收进 agent inbox 的一个输入单元。 */
 export interface InboxEntry {
-  /** The queue this entry occupies. */
+  /** 该条目所在的队列。 */
   readonly kind: InboxKind
-  /** Caller-supplied text; the agent layer never interprets it. */
+  /** 调用方提供的文本；agent 层从不解释它。 */
   readonly content: string
-  /** Optional origin label, forwarded verbatim to the driver. */
+  /** 可选的来源标签，原样转发给 driver。 */
   readonly source?: string
-  /** Epoch milliseconds recorded when the entry was enqueued. */
+  /** 条目入队时记录的 epoch 毫秒时间戳。 */
   readonly at: number
 }
 
-/** Caller input accepted by {@link AgentHandle.followup}, `steer`, and `inject`. */
+/** {@link AgentHandle.followup}、`steer` 与 `inject` 接受的调用方输入。 */
 export interface AgentInput {
-  /** Text to enqueue unchanged. */
+  /** 原样入队的文本。 */
   content: string
-  /** Optional origin label, forwarded verbatim to the driver. */
+  /** 可选的来源标签，原样转发给 driver。 */
   source?: string
 }
 
-/** Options for {@link AgentRegistry.create}. */
+/** {@link AgentRegistry.create} 的选项。 */
 export interface AgentOptions {
-  /** Session identity shared by the agent and its caller. */
+  /** agent 与其调用方共享的会话标识。 */
   sessionId: string
-  /** Id of the parent agent, or undefined for a root agent. */
+  /** 父 agent 的 id；根 agent 为 undefined。 */
   parent?: string
   /**
-   * Runs against the agent's own fiber context before the agent is published.
-   * A throw or rejection rolls the creation back.
+   * 在 agent 发布之前，针对该 agent 自己的 fiber context 运行。
+   * 抛出异常或返回 rejection 都会回滚这次创建。
    */
   setup?: (agentCtx: Context, agent: Agent) => void | Promise<void>
-  /** Opaque payload forwarded to the registered driver factory. */
+  /** 转发给已注册 driver 工厂的不透明负载。 */
   driver?: unknown
 }
 
 /**
- * The read-only observation surface of one agent.
+ * 单个 agent 的只读观察面。
  *
- * `status` changes only through the agent itself (driver host or handle);
- * consumers observe it and never mutate it.
+ * `status` 只能经由 agent 自身（driver host 或 handle）改变；
+ * 消费者只观察它，从不改写它。
  */
 export interface Agent {
-  /** Registry id, unique within one service instance. */
+  /** 注册表 id，在单个 service 实例内唯一。 */
   readonly id: string
-  /** Session identity supplied at creation. */
+  /** 创建时提供的会话标识。 */
   readonly sessionId: string
-  /** Id of the parent agent, or undefined for a root agent. */
+  /** 父 agent 的 id；根 agent 为 undefined。 */
   readonly parent: string | undefined
-  /** Per-agent Cordis context: the `fiber.ctx` of this agent's own fiber. */
+  /** 每个 agent 各自的 Cordis context：即该 agent 自己 fiber 的 `fiber.ctx`。 */
   readonly ctx: Context
-  /** Current lifecycle status; mirrors the latest `agent/status` transition. */
+  /** 当前生命周期状态；与最近一次 `agent/status` 迁移保持一致。 */
   readonly status: AgentStatus
 }
 
 /**
- * The command surface handed to the caller that created an agent.
+ * 交给创建 agent 的调用方的命令面。
  *
- * Every method is fire-and-forget except {@link whenIdle} and {@link dispose};
- * queued input wakes the driver according to the method's contract.
+ * 除 {@link whenIdle} 与 {@link dispose} 外，每个方法都是发后即忘；
+ * 入队的输入会按各方法的约定唤醒 driver。
  */
 export interface AgentHandle {
-  /** The agent this handle commands. */
+  /** 该 handle 所命令的 agent。 */
   readonly agent: Agent
   /**
-   * Enqueue on the next-turn queue and wake the driver (idle -> running).
-   * @param input - content and optional source label to enqueue.
+   * 放入下一轮队列（next-turn）并唤醒 driver（idle -> running）。
+   * @param input - 待入队的内容与可选来源标签。
    */
   followup(input: AgentInput): void
   /**
-   * Enqueue on the next-step queue and wake the driver (idle -> running).
-   * @param input - content and optional source label to enqueue.
+   * 放入下一步队列（next-step）并唤醒 driver（idle -> running）。
+   * @param input - 待入队的内容与可选来源标签。
    */
   steer(input: AgentInput): void
   /**
-   * Enqueue on the injection queue only: no wake and no status change.
-   * @param input - content and optional source label to enqueue.
+   * 只放入注入队列：不唤醒，也不改变状态。
+   * @param input - 待入队的内容与可选来源标签。
    */
   inject(input: AgentInput): void
   /**
-   * Abort the current round and clear both pending queues unless `keepInbox`
-   * preserves them.
-   * @param cause - caller-supplied cause exposed to the driver via
-   *   {@link AgentDriverHost.cause}.
-   * @param options - cancellation options; `keepInbox` keeps queued input.
+   * 中止当前轮次，并清空两个待处理队列；`keepInbox` 为真时保留它们。
+   * @param cause - 调用方给出的原因，经由 {@link AgentDriverHost.cause}
+   *   暴露给 driver。
+   * @param options - 取消选项；`keepInbox` 保留已入队的输入。
    */
   cancel(cause?: unknown, options?: { keepInbox?: boolean }): void
   /**
-   * Resolve once the agent reaches idle with no queued input left.
-   * @returns fulfillment on idle, rejection on failure, or immediate
-   *   fulfillment after disposal.
+   * 当 agent 在队列中没有待处理输入、进入 idle 时 resolve。
+   * @returns 进入 idle 时 fulfilled，失败时 rejected，销毁后立即 fulfilled。
    */
   whenIdle(): Promise<void>
   /**
-   * Dispose the agent, its driver, and its fiber context. Idempotent.
-   * @returns fulfillment after driver and fiber teardown complete.
+   * 销毁 agent、其 driver 与其 fiber context。幂等。
+   * @returns 在 driver 与 fiber 拆除完成后 fulfilled。
    */
   dispose(): Promise<void>
 }
 
-/** Stable codes carried by {@link AgentError}. */
+/** {@link AgentError} 携带的稳定错误码。 */
 export type AgentErrorCode = 'AGENT_NO_DRIVER' | 'AGENT_DISPOSED'
 
-/** Errors thrown by the agent layer carry a stable {@link AgentErrorCode}. */
+/** agent 层抛出的错误都带有稳定的 {@link AgentErrorCode}。 */
 export class AgentError extends Error {
-  /** Machine-readable reason the error was raised. */
+  /** 引发该错误的机器可读原因。 */
   readonly code: AgentErrorCode
 
   /**
-   * @param code - machine-readable reason the error was raised.
-   * @param message - human-readable explanation.
+   * @param code - 引发该错误的机器可读原因。
+   * @param message - 人类可读的说明。
    */
   constructor(code: AgentErrorCode, message: string) {
     super(message)

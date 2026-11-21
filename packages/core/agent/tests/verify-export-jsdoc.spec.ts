@@ -1,7 +1,7 @@
 /**
- * Negative-path tests for the export-documentation gate
- * (`scripts/verify-export-jsdoc.ts`). Each fixture is a throwaway project root
- * whose `packages/group/fix/src/` holds the exported API under test.
+ * 导出注释门禁（`scripts/verify-export-jsdoc.ts`）的反向路径测试。
+ * 每个 fixture 都是一个临时项目根，其 `packages/group/fix/src/` 下放着
+ * 待测的导出 API。
  */
 
 import { afterEach, test } from 'node:test'
@@ -18,9 +18,9 @@ afterEach(() => {
 })
 
 /**
- * Create one fixture project root.
- * @param files - `src/`-relative paths mapped to file contents.
- * @returns the fixture project root.
+ * 创建一个 fixture 项目根。
+ * @param files - 以 `src/` 为基准的相对路径，映射到文件内容。
+ * @returns fixture 的项目根。
  */
 function fixture(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), 'export-jsdoc-'))

@@ -1,7 +1,7 @@
-﻿/**
- * The agent runtime: queues, status machine, driver host, and handle backed by
- * one Cordis fiber. This module owns the behavior; the public contract it
- * implements lives in `types.ts` and `runtime-types.ts`.
+/**
+ * agent 运行时：队列、状态机、driver host，以及由一个 Cordis fiber 支撑的
+ * handle。本模块拥有这些行为；它实现的公共契约在 `types.ts` 与
+ * `runtime-types.ts`。
  *
  * @module harness/agent/internal
  */
@@ -17,66 +17,66 @@ import type {
 } from './types.ts'
 import type { AgentDriver, AgentDriverHost } from './runtime-types.ts'
 
-/** One queue entry plus its global enqueue sequence number. */
+/** 一个队列条目及其全局入队序号。 */
 interface QueuedEntry {
-  /** Global enqueue order across nextTurn and nextStep. */
+  /** 跨 nextTurn 与 nextStep 的全局入队顺序。 */
   readonly seq: number
   readonly entry: InboxEntry
 }
 
-/** One suspended `take()` call waiting for the next followup/steer entry. */
+/** 一个挂起的 `take()` 调用，等待下一个 followup/steer 条目。 */
 interface Taker {
   resolve(entry: InboxEntry): void
   reject(error: unknown): void
 }
 
-/** One suspended `whenIdle()` call waiting for the agent to drain. */
+/** 一个挂起的 `whenIdle()` 调用，等待 agent 排空。 */
 interface IdleWaiter {
   resolve(): void
   reject(error: unknown): void
 }
 
-/** Construction options for {@link AgentRuntime}; filled by the service. */
+/** {@link AgentRuntime} 的构造选项；由 service 填充。 */
 export interface AgentRuntimeOptions {
-  /** Registry id, unique within one service instance. */
+  /** 注册表 id，在单个 service 实例内唯一。 */
   readonly id: string
-  /** Session identity supplied at creation. */
+  /** 创建时提供的会话标识。 */
   readonly sessionId: string
-  /** Id of the parent agent, or undefined for a root agent. */
+  /** 父 agent 的 id；根 agent 为 undefined。 */
   readonly parent: string | undefined
-  /** The agent's own fiber context. */
+  /** 该 agent 自己的 fiber context。 */
   readonly ctx: Context
-  /** The fiber this agent owns; disposed with the agent. */
+  /** 该 agent 拥有的 fiber；随 agent 一起销毁。 */
   readonly fiber: Fiber
-  /** Context events are published on: the agents service context. */
+  /** 发布 event 所用的 context：agents service 的 context。 */
   readonly publisher: Context
-  /** Removes the agent from the service registry on disposal. */
+  /** 销毁时把该 agent 从 service 注册表中移除。 */
   readonly onDispose: (agent: Agent) => void
 }
 
 /**
- * Whether a driver callback returned a thenable this module must await.
- * @param value - the callback result to classify.
- * @returns true when the value has a callable `then`.
+ * driver 回调的返回值是否为本模块需要 await 的 thenable。
+ * @param value - 待判定的回调结果。
+ * @returns 当值上有可调用的 `then` 时为 true。
  */
 function isThenable(value: unknown): value is PromiseLike<unknown> {
   return typeof (value as { then?: unknown } | null | undefined)?.then === 'function'
 }
 
 /**
- * One agent: its queues, status machine, driver host and public handle.
- * The handle object is built once so `handle.agent` is always this instance.
+ * 单个 agent：它的队列、状态机、driver host 与公共 handle。
+ * handle 对象只构建一次，因此 `handle.agent` 始终指向本实例。
  */
 export class AgentRuntime implements Agent {
-  /** Registry id, unique within one service instance. */
+  /** 注册表 id，在单个 service 实例内唯一。 */
   readonly id: string
-  /** Session identity supplied at creation. */
+  /** 创建时提供的会话标识。 */
   readonly sessionId: string
-  /** Id of the parent agent, or undefined for a root agent. */
+  /** 父 agent 的 id；根 agent 为 undefined。 */
   readonly parent: string | undefined
-  /** The agent's own fiber context. */
+  /** 该 agent 自己的 fiber context。 */
   readonly ctx: Context
-  /** The command surface handed back to the creating caller. */
+  /** 交还给创建方调用者的命令面。 */
   readonly handle: AgentHandle
 
   #fiber: Fiber
@@ -129,14 +129,14 @@ export class AgentRuntime implements Agent {
     }
   }
 
-  /** Current lifecycle status; mirrors the latest `agent/status` transition. */
+  /** 当前生命周期状态；与最近一次 `agent/status` 迁移保持一致。 */
   get status(): AgentStatus {
     return this.#status
   }
 
   /**
-   * Bind the driver, publish the agent, then start the driver.
-   * @param driver - the driver created by the registered factory.
+   * 绑定 driver，发布 agent，然后启动 driver。
+   * @param driver - 由已注册工厂创建的 driver。
    */
   start(driver: AgentDriver): void {
     this.#driver = driver
@@ -148,9 +148,9 @@ export class AgentRuntime implements Agent {
   }
 
   /**
-   * Roll back a create() that failed before or during publication.
-   * @param published - whether the agent reached the registry before failing.
-   * @returns fulfillment after the fiber (and, when published, the agent) is torn down.
+   * 回滚一个在发布前或发布中失败的 create()。
+   * @param published - 失败之前 agent 是否已进入注册表。
+   * @returns 在 fiber（以及发布过时的 agent）拆除完成后 fulfilled。
    */
   async abortCreate(published: boolean): Promise<void> {
     if (!published) {
@@ -161,7 +161,7 @@ export class AgentRuntime implements Agent {
     await this.#dispose()
   }
 
-  /** Admit one waking entry, publish it, then hand it to a waiting taker. */
+  /** 收进一个会唤醒 driver 的条目，发布它，再交给等待中的 taker。 */
   #enqueue(kind: 'followup' | 'steer', input: AgentInput, queue: QueuedEntry[]): void {
     this.#assertLive()
     const entry: InboxEntry = {
@@ -177,7 +177,7 @@ export class AgentRuntime implements Agent {
     this.#flushTakers()
   }
 
-  /** Admit one injection entry without waking the driver or changing status. */
+  /** 收进一个注入条目，不唤醒 driver，也不改变状态。 */
   #inject(input: AgentInput): void {
     this.#assertLive()
     const entry: InboxEntry = {
@@ -238,14 +238,14 @@ export class AgentRuntime implements Agent {
     this.#status = next
     if (next !== 'failed') this.#error = undefined
     this.#publisher.emit('agent/status', this, previous, next)
-    // A driver may reach idle through setStatus(); settle waiters either way.
+    // driver 可能通过 setStatus() 进入 idle；无论走哪条路径都要了结等待者。
     if (next === 'idle') this.#resolveIdleWaiters()
   }
 
-  /** Driver-reported end of round: go idle only when nothing is queued. */
+  /** driver 报告本轮结束：只在队列为空时进入 idle。 */
   #idle(): void {
     if (this.#disposed) return
-    // Queued input means the driver has more work: stay running.
+    // 仍有入队输入说明 driver 还有活：保持 running。
     if (this.#hasPending()) return
     this.#setStatus('idle')
     this.#resolveIdleWaiters()
@@ -274,8 +274,8 @@ export class AgentRuntime implements Agent {
   #cancel(cause: unknown, options?: { keepInbox?: boolean }): void {
     if (this.#disposed || this.#status === 'cancelling') return
     const keepInbox = options?.keepInbox === true
-    // Cancel on an idle agent is legal: no status events, but the driver is
-    // still told and a (post keepInbox) queue is still cleared.
+    // 对 idle 的 agent 取消是合法的：不发状态 event，但仍会告知 driver，
+    // 并且（按 keepInbox 处理后）队列仍会被清空。
     const wasIdle = this.#status === 'idle'
     this.#cause = cause
     if (!wasIdle) this.#setStatus('cancelling')
@@ -294,8 +294,8 @@ export class AgentRuntime implements Agent {
       this.#nextTurn.length = 0
       this.#nextStep.length = 0
     }
-    // Kept input means real work is still queued: never report idle while the
-    // driver has something left to take (contract 6). Empty queue -> idle.
+    // 保留的输入说明确实还有活在排队：只要 driver 还有东西可取，就绝不报告
+    // idle（契约 6）。队列为空 -> idle。
     if (this.#hasPending()) {
       this.#setStatus('running')
       return

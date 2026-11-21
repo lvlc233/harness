@@ -1,9 +1,9 @@
-﻿/**
- * Agent service: registers the `agents` service (`ctx.agents`), owns the live
- * registry, and delegates creation to the newest registered driver factory.
+/**
+ * Agent service：注册 `agents` service（`ctx.agents`），拥有活跃注册表，
+ * 并把创建交由最近注册的 driver 工厂处理。
  *
- * The runtime state machine lives in `internal.ts`; the public contract is
- * re-exported from `types.ts` and `runtime-types.ts`.
+ * 运行时状态机在 `internal.ts`；公共契约由 `types.ts` 与 `runtime-types.ts`
+ * 再导出。
  *
  * @module harness/agent
  */
@@ -19,12 +19,10 @@ export * from './types.ts'
 export * from './runtime-types.ts'
 
 /**
- * The agent registry mounted as `ctx.agents`. It owns live runtimes, the
- * driver-factory stack, and the creation transaction (fiber, setup,
- * publication, rollback).
+ * 挂载为 `ctx.agents` 的 agent 注册表。它拥有活跃的 runtime、driver 工厂栈，
+ * 以及创建事务（fiber、setup、发布、回滚）。
  *
- * Drivers are registered from outside; without one, `create()` rejects with
- * `AGENT_NO_DRIVER`.
+ * driver 由外部注册；没有 driver 时，`create()` 以 `AGENT_NO_DRIVER` reject。
  */
 export class AgentRegistry extends Service {
   private agents = new Map<string, AgentRuntime>()
@@ -32,17 +30,17 @@ export class AgentRegistry extends Service {
   private counter = 0
 
   /**
-   * Provide the `agents` service on this context.
-   * @param ctx - the context that owns the service and its driver factories.
+   * 在本 context 上提供 `agents` service。
+   * @param ctx - 拥有该 service 及其 driver 工厂的 context。
    */
   constructor(ctx: Context) {
     super(ctx, 'agents')
   }
 
   /**
-   * Register one driver factory on the plugin fiber.
-   * @param factory - builds the driver for one creation.
-   * @returns an unsubscribe function that removes this factory.
+   * 在插件 fiber 上注册一个 driver 工厂。
+   * @param factory - 为一次创建构建 driver。
+   * @returns 移除该工厂的取消订阅函数。
    */
   registerDriver(factory: (options: AgentOptions) => AgentDriver): () => void {
     return this.ctx.effect(() => {
@@ -55,11 +53,10 @@ export class AgentRegistry extends Service {
   }
 
   /**
-   * Create one agent on its own fiber and start the newest driver factory.
-   * Setup runs before publication, so a setup failure leaves the registry
-   * unchanged.
-   * @param options - identity, opaque driver payload, and optional setup.
-   * @returns the handle that owns the new agent.
+   * 在独立的 fiber 上创建一个 agent，并启动最近的 driver 工厂。
+   * setup 在发布之前运行，因此 setup 失败不会改动注册表。
+   * @param options - 标识、不透明的 driver 负载，以及可选的 setup。
+   * @returns 拥有这个新 agent 的 handle。
    */
   async create(options: AgentOptions): Promise<AgentHandle> {
     const factory = this.drivers[this.drivers.length - 1]
@@ -71,8 +68,7 @@ export class AgentRegistry extends Service {
     }
 
     const id = `agent-${++this.counter}`
-    // One fiber per agent: everything registered through agent.ctx lives and
-    // dies with this fiber.
+    // 每个 agent 一个 fiber：通过 agent.ctx 注册的一切都随该 fiber 存活与消亡。
     const fiber = this.ctx.use({ name: `agent:${id}`, apply() {} })
     await fiber
 
@@ -90,7 +86,7 @@ export class AgentRegistry extends Service {
 
     let published = false
     try {
-      // setup must finish before the agent becomes visible in list()/roots().
+      // setup 必须完成，agent 才会出现在 list()/roots() 中。
       if (options.setup) await options.setup(fiber.ctx, agent)
       const driver = factory(options)
       this.agents.set(id, agent)
@@ -104,25 +100,25 @@ export class AgentRegistry extends Service {
   }
 
   /**
-   * Look up a live agent.
-   * @param id - agent id returned by `create()`.
-   * @returns the agent, or undefined when no live agent has that id.
+   * 查找一个活跃 agent。
+   * @param id - `create()` 返回的 agent id。
+   * @returns 该 agent；没有活跃 agent 使用该 id 时为 undefined。
    */
   get(id: string): Agent | undefined {
     return this.agents.get(id)
   }
 
   /**
-   * All live agents, in creation order.
-   * @returns a fresh array; mutating it does not affect the registry.
+   * 全部活跃 agent，按创建顺序。
+   * @returns 新数组；修改它不影响注册表。
    */
   list(): readonly Agent[] {
     return [...this.agents.values()]
   }
 
   /**
-   * Agents without a parent, in creation order.
-   * @returns a fresh array of root agents, parents excluded.
+   * 没有父 agent 的 agent，按创建顺序。
+   * @returns 根 agent 的新数组，不含父 agent。
    */
   roots(): readonly Agent[] {
     return [...this.agents.values()].filter((agent) => agent.parent === undefined)
@@ -131,7 +127,7 @@ export class AgentRegistry extends Service {
 
 declare module 'cordis' {
   interface Context {
-    /** The agent registry provided by the `AgentRegistry` service. */
+    /** 由 `AgentRegistry` service 提供的 agent 注册表。 */
     agents: AgentRegistry
   }
 }

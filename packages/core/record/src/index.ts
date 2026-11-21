@@ -1,7 +1,7 @@
 /**
- * Record service (`ctx.records`): owns live records and the shared projection
- * table. One record's log behavior lives in `record.ts`; this module provides
- * lookup, creation, forks, and event publication.
+ * Record service（`ctx.records`）：拥有活跃 record 与共享的 projection 表。
+ * 单条 record 的日志行为在 `record.ts`；本模块提供查找、创建、fork
+ * 与 event 发布。
  *
  * @module @harness/record
  */
@@ -20,24 +20,24 @@ import type {
 export * from './types.ts'
 export { Record } from './record.ts'
 
-/** Registry of live records and the projections shared by all of them. */
+/** 活跃 record 的注册表，以及所有 record 共享的 projection。 */
 export class RecordStore extends Service {
   private records = new Map<RecordId, Record>()
   private projections = new Map<RecordEventType, MessageProjection>()
   private counter = 0
 
   /**
-   * Provide the `records` service on this context.
-   * @param ctx - the context that owns the service.
+   * 在本 context 上提供 `records` service。
+   * @param ctx - 拥有该 service 的 context。
    */
   constructor(ctx: Context) {
     super(ctx, 'records')
   }
 
   /**
-   * Create one empty record.
-   * @param id - explicit identity, or an auto-generated `record-<n>`.
-   * @returns the new record.
+   * 创建一个空 record。
+   * @param id - 显式标识；缺省时自动生成 `record-<n>`。
+   * @returns 新 record。
    */
   create(id?: RecordId): Record {
     const recordId = id ?? `record-${++this.counter}`
@@ -50,35 +50,35 @@ export class RecordStore extends Service {
   }
 
   /**
-   * Look up one live record.
-   * @param id - the record identity.
-   * @returns the record, or undefined when it was never created or was removed.
+   * 查找一条活跃 record。
+   * @param id - record 标识。
+   * @returns 该 record；从未创建或已被移除时为 undefined。
    */
   get(id: RecordId): Record | undefined {
     return this.records.get(id)
   }
 
   /**
-   * Every live record, in creation order.
-   * @returns a frozen array; mutating it does not affect the registry.
+   * 全部活跃 record，按创建顺序。
+   * @returns 冻结数组；修改它不影响注册表。
    */
   list(): readonly Record[] {
     return Object.freeze([...this.records.values()])
   }
 
   /**
-   * Forget one record. Its event log is not touched.
-   * @param id - the record identity.
+   * 忘掉一条 record。它的 event 日志不受影响。
+   * @param id - record 标识。
    */
   remove(id: RecordId): void {
     this.records.delete(id)
   }
 
   /**
-   * Register the projection used for one event type.
-   * @param type - the declared event type.
-   * @param projection - maps one event to a model message or undefined.
-   * @returns a disposer restoring the previous projection.
+   * 为某个 event 类型注册要使用的 projection。
+   * @param type - 声明的 event 类型。
+   * @param projection - 把一个 event 映射为模型消息或 undefined。
+   * @returns 恢复先前 projection 的 disposer。
    */
   registerProjection(type: RecordEventType, projection: MessageProjection): () => void {
     const previous = this.projections.get(type)
@@ -91,10 +91,10 @@ export class RecordStore extends Service {
   }
 
   /**
-   * Adopt a seeded record under a fresh identity; backs {@link Record.fork}.
-   * @param seed - the already validated prefix to copy.
-   * @param meta - fork provenance.
-   * @returns the adopted record.
+   * 以新标识接管一条带种子的 record；支撑 {@link Record.fork}。
+   * @param seed - 要复制的、已校验的前缀。
+   * @param meta - fork 来源信息。
+   * @returns 被接管的 record。
    */
   spawn(seed: readonly RecordEvent[], meta: RecordMeta): Record {
     const id = `record-${++this.counter}`
@@ -104,18 +104,18 @@ export class RecordStore extends Service {
   }
 
   /**
-   * Look up the registered projection for one event type.
-   * @param type - the declared event type.
-   * @returns the projection, or undefined when the type has no override.
+   * 查找某个 event 类型注册的 projection。
+   * @param type - 声明的 event 类型。
+   * @returns 该 projection；该类型没有覆盖时为 undefined。
    */
   projectionFor(type: RecordEventType): MessageProjection | undefined {
     return this.projections.get(type)
   }
 
   /**
-   * Publish one committed event to listeners. Called by {@link Record.append}.
-   * @param record - the record the event belongs to.
-   * @param event - the committed event.
+   * 把已提交的 event 发布给监听者。由 {@link Record.append} 调用。
+   * @param record - event 所属的 record。
+   * @param event - 已提交的 event。
    */
   publishAppend(record: Record, event: RecordEvent): void {
     this.ctx.emit('record/append', record, event)
@@ -124,7 +124,7 @@ export class RecordStore extends Service {
 
 declare module 'cordis' {
   interface Context {
-    /** The record registry provided by the `RecordStore` service. */
+    /** 由 `RecordStore` service 提供的 record 注册表。 */
     records: RecordStore
   }
 }

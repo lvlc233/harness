@@ -1,7 +1,7 @@
 /**
- * Append-only record log: lossless-JSON event validation, derived model
- * history, and forks. The service that owns instances lives in `index.ts`;
- * this module owns one log and nothing else.
+ * 只追加的 record 日志：无损 JSON 的 event 校验、派生的模型历史，
+ * 以及 fork。拥有实例的 service 在 `index.ts`；本模块只负责一条日志，
+ * 不承担别的职责。
  *
  * @module @harness/record
  */
@@ -22,26 +22,26 @@ import type {
 declare module 'cordis' {
   interface Events {
     /**
-     * One event was appended to a record.
+     * 一个 event 被追加到某个 record。
      * @mode emit
-     * @param record - the record the event belongs to.
-     * @param event - the committed event.
+     * @param record - event 所属的 record。
+     * @param event - 已提交的 event。
      */
     'record/append'(record: Record, event: RecordEvent): void
   }
 }
 
-/** Reject one value that cannot round-trip through JSON losslessly. */
+/** 拒绝一个无法无损往返 JSON 的值。 */
 function reject(path: string, reason: string): never {
   throw new Error(`record event data is not lossless JSON at ${path}: ${reason}`)
 }
 
 /**
- * Deep-copy one JSON value, rejecting everything JSON would silently change.
- * @param value - candidate payload value.
- * @param path - dotted path used in error messages.
- * @param seen - objects on the current path, for cycle detection.
- * @returns an immutable copy of the value.
+ * 深拷贝一个 JSON 值，拒绝一切会被 JSON 悄悄改变的东西。
+ * @param value - 候选负载值。
+ * @param path - 错误消息中使用的点分路径。
+ * @param seen - 当前路径上的对象，用于环检测。
+ * @returns 该值的不可变副本。
  */
 function snapshot(value: unknown, path: string, seen: Set<object>): unknown {
   if (value === null) return null
@@ -81,7 +81,7 @@ function snapshot(value: unknown, path: string, seen: Set<object>): unknown {
   return Object.freeze(copy)
 }
 
-/** Derive the built-in message for one event type. */
+/** 为一个 event 类型派生内置消息。 */
 function builtinMessage(event: RecordEvent): Message | undefined {
   switch (event.type) {
     case 'user/message':
@@ -97,11 +97,11 @@ function builtinMessage(event: RecordEvent): Message | undefined {
   }
 }
 
-/** One append-only log of validated events, owned by one {@link RecordStore}. */
+/** 一条只追加的、已验证 event 的日志，归属单个 {@link RecordStore}。 */
 export class Record {
-  /** Stable identity of this record. */
+  /** 该 record 的稳定标识。 */
   readonly id: RecordId
-  /** Provenance, for forks. */
+  /** 供 fork 使用的来源信息。 */
   readonly meta: RecordMeta
 
   private readonly store: RecordStore
@@ -109,11 +109,11 @@ export class Record {
   private readonly hidden: Array<{ readonly startSeq: RecordSeq; readonly endSeq: RecordSeq }> = []
 
   /**
-   * Build a record from a seed prefix.
-   * @param store - the store that owns this record and its projections.
-   * @param id - stable identity.
-   * @param seed - already validated events to adopt, in seq order.
-   * @param meta - fork provenance, when the record is a fork.
+   * 用一段种子前缀构建 record。
+   * @param store - 拥有该 record 及其 projection 的 store。
+   * @param id - 稳定标识。
+   * @param seed - 待接管的、已校验的 event，按 seq 顺序。
+   * @param meta - record 来自 fork 时的来源信息。
    */
   constructor(store: RecordStore, id: RecordId, seed: readonly RecordEvent[] = [], meta: RecordMeta = {}) {
     this.store = store
@@ -122,34 +122,34 @@ export class Record {
     for (const event of seed) this.log.push(event)
   }
 
-  /** Number of committed events; also the next seq. */
+  /** 已提交 event 的数量，同时也是下一个 seq。 */
   get seq(): number {
     return this.log.length
   }
 
   /**
-   * Snapshot of every committed event, in seq order.
-   * @returns a frozen array; later appends do not affect it.
+   * 全部已提交 event 的快照，按 seq 顺序。
+   * @returns 冻结数组；后续追加不会影响它。
    */
   events(): readonly RecordEvent[] {
     return Object.freeze([...this.log])
   }
 
   /**
-   * Read one committed event.
-   * @param seq - the event position.
-   * @returns the event, or undefined when no event has that seq.
+   * 读取一个已提交 event。
+   * @param seq - event 的位置。
+   * @returns 该 event；没有 event 处于该 seq 时为 undefined。
    */
   eventAt(seq: RecordSeq): RecordEvent | undefined {
     return this.log[seq]
   }
 
   /**
-   * Commit one event after validating its payload.
-   * @param type - declared event type.
-   * @param data - payload, which must round-trip through JSON losslessly.
-   * @param options - optional surface replacement for derived history.
-   * @returns the committed event.
+   * 校验负载后提交一个 event。
+   * @param type - 声明的 event 类型。
+   * @param data - 负载，必须可无损往返 JSON。
+   * @param options - 可选的派生历史表面替换。
+   * @returns 已提交的 event。
    */
   append<T extends RecordEventType>(type: T, data: RecordEventMap[T], options: AppendOptions = {}): RecordEvent<T> {
     if (options.surface === 'replace') {
@@ -177,8 +177,8 @@ export class Record {
   }
 
   /**
-   * Derive the model history from the log and the store's projection table.
-   * @returns immutable messages in seq order, with replaced ranges hidden.
+   * 从日志与 store 的 projection 表派生出模型历史。
+   * @returns 按 seq 顺序的不可变消息，被替换的区间已隐藏。
    */
   deriveMessages(): readonly Message[] {
     const messages: Message[] = []
@@ -193,9 +193,9 @@ export class Record {
   }
 
   /**
-   * Fork this record at an inclusive boundary.
-   * @param boundary - last inherited seq; defaults to the latest event.
-   * @returns an independent record copying the prefix.
+   * 在（含端点的）边界处 fork 这个 record。
+   * @param boundary - 最后一个继承的 seq；默认为最新 event。
+   * @returns 复制了前缀的独立 record。
    */
   fork(boundary: RecordSeq = this.log.length - 1): Record {
     if (this.log.length === 0) {
@@ -211,7 +211,7 @@ export class Record {
     return this.store.spawn(prefix, { forkedFrom: this.id, inheritedEventCount: prefix.length })
   }
 
-  /** Whether a seq falls inside a replaced range. */
+  /** 某个 seq 是否落在被替换的区间内。 */
   private isHidden(seq: RecordSeq): boolean {
     return this.hidden.some((range) => seq >= range.startSeq && seq <= range.endSeq)
   }

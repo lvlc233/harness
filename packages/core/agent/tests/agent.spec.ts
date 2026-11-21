@@ -1,6 +1,6 @@
-﻿/**
- * Behavior contracts 1-10 of the agent layer, exercised through its public
- * entry point (`AgentRegistry` service) with a scripted stub driver.
+/**
+ * agent 层的行为契约 1-10，经由其公共入口（`AgentRegistry` service）配合
+ * 脚本化的 stub driver 验证。
  */
 
 import { test } from 'node:test'
@@ -15,7 +15,7 @@ import type {
   InboxEntry,
 } from '../src/index.ts'
 
-/** Driver used by the tests: takes input, can hold a round, mirrors commands. */
+/** 测试用 driver：取输入、可挂起一轮，并镜像记录收到的命令。 */
 class StubDriver implements AgentDriver {
   taken: InboxEntry[] = []
   injected: InboxEntry[][] = []
@@ -54,7 +54,7 @@ class StubDriver implements AgentDriver {
     }
   }
 
-  /** Finish the round currently held by a 'hold' entry. */
+  /** 结束当前被 'hold' 条目挂起的那一轮。 */
   release(): void {
     this.#gates.shift()?.()
   }
@@ -358,7 +358,7 @@ test('7) cancel clears both queues by default, keepInbox preserves them', async 
   assert.equal(settled, true)
   assert.equal(second.agent.status, 'idle')
 
-  // cancel while idle is a legal call: no status event, driver still told
+  // 在 idle 时 cancel 是合法调用：不发状态 event，但仍会告知 driver
   const eventCount = app.events.length
   second.cancel('again')
   assert.deepEqual(secondDriver.cancelled.at(-1), { cause: 'again', keepInbox: false })

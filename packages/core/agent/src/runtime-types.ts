@@ -1,10 +1,8 @@
-﻿/**
- * The seam between the agent runtime and its driver, and the lifecycle events
- * published to listeners.
+/**
+ * agent 运行时与其 driver 之间的 seam，以及发布给监听者的生命周期 event。
  *
- * The agent state machine itself lives in `internal.ts`; the service that
- * mounts this package lives in `index.ts`. This module declares the contract
- * both sides code against and owns no behavior.
+ * agent 状态机本身在 `internal.ts`；挂载本包的 service 在 `index.ts`。
+ * 本模块声明两侧共同编码所依据的契约，不拥有任何行为。
  *
  * @module harness/agent/runtime-types
  */
@@ -12,84 +10,83 @@
 import type { Agent, AgentStatus, InboxEntry } from './types.ts'
 
 /**
- * The runtime face handed to a driver. It is the only place a driver can
- * observe and mutate agent state.
+ * 交给 driver 的运行时面。这是 driver 观察与改写 agent 状态的唯一入口。
  */
 export interface AgentDriverHost {
   /**
-   * Publish a status transition.
-   * @param next - the status to enter.
+   * 发布一次状态迁移。
+   * @param next - 要进入的状态。
    */
   setStatus(next: AgentStatus): void
-  /** The driver finished a round; go idle when no queued input remains. */
+  /** driver 完成了一轮；队列中不再有输入时进入 idle。 */
   idle(): void
   /**
-   * Fail the current activity and reject every pending {@link AgentHandle.whenIdle}.
-   * @param error - the failure surfaced to waiters and `agent/status`.
+   * 使当前活动失败，并 reject 所有挂起的 {@link AgentHandle.whenIdle}。
+   * @param error - 暴露给等待者与 `agent/status` 的失败。
    */
   fail(error: unknown): void
   /**
-   * Next followup/steer entry in global enqueue order; suspends when empty.
-   * @returns the next entry, or a rejection after disposal.
+   * 按全局入队顺序取下一个 followup/steer 条目；为空时挂起。
+   * @returns 下一个条目；销毁后为 rejection。
    */
   take(): Promise<InboxEntry>
   /**
-   * Drain the injection queue without touching followup/steer.
-   * @returns every entry queued since the previous drain, oldest first.
+   * 排空注入队列，不触碰 followup/steer。
+   * @returns 自上次排空以来入队的全部条目，最旧的在前。
    */
   takeInjected(): InboxEntry[]
-  /** Cause of the most recent cancel, until the next enqueue clears it. */
+  /** 最近一次 cancel 的原因，直到下次入队将其清除。 */
   readonly cause: unknown | undefined
-  /** Whether the agent has been disposed. */
+  /** agent 是否已被销毁。 */
   readonly disposed: boolean
 }
 
-/** A driver bound to one agent; the service creates one per `create()`. */
+/** 绑定到单个 agent 的 driver；service 每次 `create()` 创建一个。 */
 export interface AgentDriver {
   /**
-   * Bind the driver to a freshly published agent and start driving it.
-   * @param agent - the read-only agent view.
-   * @param host - the only channel for observing and mutating agent state.
+   * 把 driver 绑定到刚发布的 agent，并开始驱动它。
+   * @param agent - 只读的 agent 视图。
+   * @param host - 观察与改写 agent 状态的唯一通道。
    */
   start(agent: Agent, host: AgentDriverHost): void | Promise<void>
   /**
-   * Stop the current round and drop or keep queued input.
-   * @param cause - caller-supplied cancellation cause, also exposed via
-   *   {@link AgentDriverHost.cause}.
-   * @param keepInbox - whether queued followup/steer input survives the cancel.
+   * 停止当前轮次，并丢弃或保留已入队的输入。
+   * @param cause - 调用方给出的取消原因，也经由
+   *   {@link AgentDriverHost.cause} 暴露。
+   * @param keepInbox - 已入队的 followup/steer 输入是否在取消后保留。
    */
   cancel?(cause: unknown, keepInbox: boolean): void | Promise<void>
-  /** Release driver resources; called once when the agent is disposed. */
+  /** 释放 driver 资源；在 agent 销毁时调用一次。 */
   dispose?(): void | Promise<void>
 }
 
 declare module 'cordis' {
   interface Events {
     /**
-     * One agent was published and its driver is about to start.
-     * @param agent - the newly published agent.
+     * 一个 agent 已发布，其 driver 即将启动。
+     * @param agent - 刚发布的 agent。
      * @mode emit
      */
     'agent/created'(agent: Agent): void
     /**
-     * The agent's lifecycle status changed.
-     * @param agent - the agent whose status changed.
-     * @param previous - the status left behind.
-     * @param next - the status just entered.
+     * agent 的生命周期状态改变了。
+     * @param agent - 状态改变的那个 agent。
+     * @param previous - 离开的状态。
+     * @param next - 刚进入的状态。
      * @mode emit
      */
     'agent/status'(agent: Agent, previous: AgentStatus, next: AgentStatus): void
     /**
-     * One entry was admitted to an agent's inbox. Emitted for followup, steer,
-     * and inject alike, before any driver can take the entry.
-     * @param agent - the agent whose inbox grew.
-     * @param entry - the entry that was enqueued.
+     * 一个条目被收进某个 agent 的 inbox。followup、steer 与 inject 都会发出该
+     * 事件，且发生在任何 driver 取走该条目之前。
+     * @param agent - inbox 增长的那个 agent。
+     * @param entry - 入队的条目。
      * @mode emit
      */
     'agent/inbox'(agent: Agent, entry: InboxEntry): void
     /**
-     * One agent left the registry after its driver and fiber were torn down.
-     * @param agent - the exact disposed agent.
+     * 一个 agent 在其 driver 与 fiber 拆除后离开注册表。
+     * @param agent - 那个被销毁的 agent。
      * @mode emit
      */
     'agent/disposed'(agent: Agent): void
