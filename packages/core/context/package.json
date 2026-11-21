@@ -1,0 +1,22 @@
+{
+  "name": "@harness/context",
+  "description": "Prompt assembly registry: ordered sections, variables, tool schemas, and hooks into one frozen Assembly",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@harness/agent": "*",
+    "@harness/record": "*",
+    "@harness/llm": "*",
+    "cordis": "*"
+  },
+  "devDependencies": {
+    "@harness/agent": "*",
+    "@harness/record": "*",
+    "@harness/llm": "*",
+    "cordis": "*"
+  }
+}

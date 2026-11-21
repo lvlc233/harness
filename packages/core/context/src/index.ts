@@ -1,0 +1,304 @@
+/**
+ * Context service（`ctx.context`）：把 section、变量、工具 schema 与 hook
+ * 按固定顺序组装成一份冻结的 `Assembly`。
+ *
+ * 这一层不发送请求、不读写 record、不定义消息类型：`agentId`/`recordId`
+ * 只是透传给来源与 hook 的标识，请求拼接与快照归 loop。注册项全部挂在
+ * 本 service 的 fiber 上，随 context 释放。
+ *
+ * @module @harness/context
+ */
+
+import { Service } from 'cordis'
+import type { Context } from 'cordis'
+import type { ToolSchema } from '@harness/llm'
+import type {
+  AssembleHook,
+  Assembly,
+  AssemblyInput,
+  ResolvedSection,
+  Section,
+  ToolSchemaSource,
+} from './types.ts'
+
+export * from './types.ts'
+
+/** 一条变量注册：值，加上回滚时用来只摘掉自己那笔的令牌。 */
+interface VariableEntry {
+  readonly token: object
+  readonly value: string
+}
+
+/** 同时带名称与排序值的注册项；section 与 hook 共用排序规则。 */
+interface Ordered {
+  readonly name: string
+  readonly order?: number
+}
+
+/** `{{name}}` 插值占位；允许花括号内侧有空白。 */
+const VARIABLE_PATTERN = /\{\{\s*([^{}\s]+)\s*\}\}/g
+
+/**
+ * 比较两个有序注册项。
+ * @param left - 左侧注册项。
+ * @param right - 右侧注册项。
+ * @returns 负数表示 left 在前；先比 order，再比 name 的 code-unit 顺序。
+ */
+function compareOrdered(left: Ordered, right: Ordered): number {
+  const byOrder = (left.order ?? 0) - (right.order ?? 0)
+  if (byOrder !== 0) return byOrder
+  return left.name < right.name ? -1 : left.name > right.name ? 1 : 0
+}
+
+/**
+ * 按变量表展开一个 section 的文本。
+ * @param text - 原始文本。
+ * @param variables - 本次生效的变量（注册表与入参合并后的结果）。
+ * @param section - 该文本所属的 section 名，用于错误消息。
+ * @returns 插值后的文本。
+ */
+function interpolate(
+  text: string,
+  variables: Readonly<Record<string, string>>,
+  section: string,
+): string {
+  return text.replace(VARIABLE_PATTERN, (_match: string, name: string) => {
+    if (Object.hasOwn(variables, name)) return variables[name]
+    throw new Error(`section "${section}" references undefined variable "${name}"`)
+  })
+}
+
+/**
+ * 把组装结果冻结到一层：section/tool 对象、三个数组、变量表与 assembly 本身。
+ *
+ * 复制一层再冻结，避免把来源或 hook 持有的对象也冻上；`ToolSchema.parameters`
+ * 仍与来源共享，本层不解释它的内容。
+ * @param assembly - 待冻结的组装结果。
+ * @returns 新的冻结结果。
+ */
+function freezeAssembly(assembly: Assembly): Assembly {
+  const sections = assembly.sections.map((section) => Object.freeze({ ...section }))
+  const tools = assembly.tools.map((tool) => Object.freeze({ ...tool }))
+  return Object.freeze({
+    sections: Object.freeze(sections),
+    system: assembly.system,
+    tools: Object.freeze(tools),
+    variables: Object.freeze({ ...assembly.variables }),
+  })
+}
+
+/**
+ * 组装服务的注册表：持有有序 section、变量、工具 schema 来源与 hook，
+ * 并把它们组装成 `Assembly`。
+ *
+ * 同名 section/source/hook 重复注册抛错；变量同名则覆盖（后注册者生效），
+ * 撤销时只摘掉自己那笔，露出先前的值。
+ */
+export class ContextRegistry extends Service {
+  private readonly sections = new Map<string, Section>()
+  private readonly sources = new Map<string, ToolSchemaSource>()
+  private readonly hooks = new Map<string, AssembleHook>()
+  private readonly variables = new Map<string, VariableEntry[]>()
+
+  /**
+   * 在本 context 上提供 `context` service。
+   * @param ctx - 拥有该 service 的 context。
+   */
+  constructor(ctx: Context) {
+    super(ctx, 'context')
+  }
+
+  /**
+   * 注册一段 system 材料；注册随所属 fiber 释放。
+   * @param section - section 名、可选 order 与文本。
+   * @returns 撤销这次注册的 disposer；同名 section 可以重新注册。
+   */
+  registerSection(section: Section): () => void {
+    return this.ctx.effect(() => {
+      if (this.sections.has(section.name)) {
+        throw new Error(`section "${section.name}" is already registered`)
+      }
+      this.sections.set(section.name, section)
+      return () => {
+        // 只删自己那笔：撤销旧 disposer 不应影响之后重新注册的同名 section。
+        if (this.sections.get(section.name) === section) this.sections.delete(section.name)
+      }
+    }, `context.registerSection(${section.name})`)
+  }
+
+  /**
+   * 注册一批工具 schema 的来源；组装时按注册顺序各调用一次。
+   * @param source - 来源名与 `schemas()` 实现。
+   * @returns 撤销这次注册的 disposer。
+   */
+  registerToolSchemas(source: ToolSchemaSource): () => void {
+    return this.ctx.effect(() => {
+      if (this.sources.has(source.name)) {
+        throw new Error(`tool schema source "${source.name}" is already registered`)
+      }
+      this.sources.set(source.name, source)
+      return () => {
+        if (this.sources.get(source.name) === source) this.sources.delete(source.name)
+      }
+    }, `context.registerToolSchemas(${source.name})`)
+  }
+
+  /**
+   * 注册一个组装 hook；每次组装按 order/name 依次调用。
+   * @param hook - hook 名、可选 order 与 `apply()` 实现。
+   * @returns 撤销这次注册的 disposer。
+   */
+  registerHook(hook: AssembleHook): () => void {
+    return this.ctx.effect(() => {
+      if (this.hooks.has(hook.name)) {
+        throw new Error(`hook "${hook.name}" is already registered`)
+      }
+      this.hooks.set(hook.name, hook)
+      return () => {
+        if (this.hooks.get(hook.name) === hook) this.hooks.delete(hook.name)
+      }
+    }, `context.registerHook(${hook.name})`)
+  }
+
+  /**
+   * 注册一个变量；同名变量后注册者生效，撤销后露出先前的值。
+   * @param name - 变量名，也就是 `{{name}}` 里的名字。
+   * @param value - 变量值；本层不解释它。
+   * @returns 撤销这次注册的 disposer；只回滚自己写入的那一笔。
+   */
+  registerVariable(name: string, value: string): () => void {
+    const token: object = {}
+    return this.ctx.effect(() => {
+      const stack = this.variables.get(name) ?? []
+      stack.push({ token, value })
+      this.variables.set(name, stack)
+      return () => {
+        const index = stack.findIndex((entry) => entry.token === token)
+        if (index < 0) return
+        stack.splice(index, 1)
+        if (stack.length === 0 && this.variables.get(name) === stack) this.variables.delete(name)
+      }
+    }, `context.registerVariable(${name})`)
+  }
+
+  /**
+   * 按当前注册表组装一份材料。
+   *
+   * 顺序：解析变量 → 排序并插值 section → 拼接 system（含 injected）
+   * → 拼接工具 schema → 依次应用 hook → 冻结。只依赖入参与注册表，
+   * 不读 record、不调 llm。
+   * @param input - 本次组装的入参。
+   * @returns 冻结后的组装结果。
+   */
+  assemble(input: AssemblyInput): Assembly {
+    const variables = this.variableTable(input)
+    const sections = this.resolveSections(variables)
+    const assembly: Assembly = {
+      sections,
+      system: this.resolveSystem(sections, input),
+      tools: this.resolveTools(input),
+      variables,
+    }
+    return freezeAssembly(this.applyHooks(assembly, input))
+  }
+
+  /**
+   * 合并变量表：注册表顶层值打底，入参同名变量覆盖。
+   * @param input - 本次组装的入参。
+   * @returns 新的可写变量表；调用方可以继续合并。
+   */
+  private variableTable(input: AssemblyInput): Record<string, string> {
+    const table: Record<string, string> = {}
+    for (const [name, stack] of this.variables) {
+      const top = stack[stack.length - 1]
+      if (top !== undefined) table[name] = top.value
+    }
+    if (input.variables !== undefined) {
+      for (const [name, value] of Object.entries(input.variables)) table[name] = value
+    }
+    return table
+  }
+
+  /**
+   * 按 order/name 排序 section，并逐段插值。
+   * @param variables - 本次生效的变量表。
+   * @returns 已解析 order 与文本的 section，顺序即 system 里的顺序。
+   */
+  private resolveSections(variables: Readonly<Record<string, string>>): ResolvedSection[] {
+    return [...this.sections.values()]
+      .sort(compareOrdered)
+      .map((section) => ({
+        name: section.name,
+        order: section.order ?? 0,
+        text: interpolate(section.text, variables, section.name),
+      }))
+  }
+
+  /**
+   * 把 section 文本与注入文本拼成 system。
+   *
+   * 没有 section 时不加前导空行；其余情况一律用 `\n\n` 连接。
+   * @param sections - 已排好序的 section。
+   * @param input - 本次组装的入参，从中取 `injected`。
+   * @returns system 文本。
+   */
+  private resolveSystem(sections: readonly ResolvedSection[], input: AssemblyInput): string {
+    const body = sections.map((section) => section.text).join('\n\n')
+    const injected = input.injected ?? []
+    if (injected.length === 0) return body
+    const tail = injected.join('\n\n')
+    return body === '' ? tail : `${body}\n\n${tail}`
+  }
+
+  /**
+   * 按来源注册顺序收集工具 schema，schema 重名即抛错。
+   * @param input - 本次组装的入参，原样交给每个来源。
+   * @returns 拼接后的 schema 数组；来源抛出的错误原样上抛。
+   */
+  private resolveTools(input: AssemblyInput): ToolSchema[] {
+    const tools: ToolSchema[] = []
+    const origin = new Map<string, string>()
+    for (const source of this.sources.values()) {
+      for (const schema of source.schemas(input)) {
+        const previous = origin.get(schema.name)
+        if (previous !== undefined) {
+          throw new Error(
+            previous === source.name
+              ? `duplicate tool schema "${schema.name}" in source "${source.name}"`
+              : `duplicate tool schema "${schema.name}" from sources "${previous}" and "${source.name}"`,
+          )
+        }
+        origin.set(schema.name, source.name)
+        tools.push(schema)
+      }
+    }
+    return tools
+  }
+
+  /**
+   * 按 order/name 依次应用 hook；每个 hook 必须返回对象。
+   * @param assembly - 初始组装结果。
+   * @param input - 本次组装的入参，原样交给每个 hook。
+   * @returns 最后一个 hook 交出的 assembly。
+   */
+  private applyHooks(assembly: Assembly, input: AssemblyInput): Assembly {
+    let current = assembly
+    for (const hook of [...this.hooks.values()].sort(compareOrdered)) {
+      const next: unknown = hook.apply(current, input)
+      if (next === null || typeof next !== 'object') {
+        throw new Error(`hook "${hook.name}" must return an assembly object`)
+      }
+      current = next as Assembly
+    }
+    return current
+  }
+}
+
+declare module 'cordis' {
+  interface Context {
+    /** 由 `ContextRegistry` service 提供的组装注册表。 */
+    context: ContextRegistry
+  }
+}
+
+export default ContextRegistry
