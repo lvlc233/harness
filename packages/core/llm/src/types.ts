@@ -25,6 +25,7 @@ export interface ModelRoute {
 }
 
 /** 模型消息的角色。 */
+// [need review]
 export type LlmRole = 'system' | 'user' | 'assistant' | 'tool'
 
 /** 一条发给模型的对话消息。 */
@@ -37,6 +38,12 @@ export interface LlmMessage {
   readonly toolCallId?: string
   /** role='tool' 时可选：工具名。 */
   readonly name?: string
+  /**
+   * role='assistant' 时可带：模型在这条消息里请求的工具调用。
+   *
+   * 回放历史时必须原样带回，否则下一轮模型看不到自己上一步要调什么。
+   */
+  readonly toolCalls?: readonly ToolCall[]
 }
 
 /** 暴露给模型的工具声明。 */
@@ -72,6 +79,7 @@ export interface ChatRequest {
 }
 
 /** 模型结束输出的原因。 */
+// [need review]
 export type FinishReason = 'stop' | 'tool-calls' | 'length'
 
 /** 模型请求调用的一次工具。 */

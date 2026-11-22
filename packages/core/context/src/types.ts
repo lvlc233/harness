@@ -26,6 +26,8 @@ export interface AssemblyInput {
   readonly messages?: readonly LlmMessage[]
   /** 本次注入的模型可见内容，按给出顺序追加为用户角色消息。 */
   readonly injected?: readonly string[]
+  /** 调用方直接给出的工具声明；与注册来源合并，重名报错。 */
+  readonly tools?: readonly ToolSchema[]
   /** 本次专用的变量，优先于注册表里的同名变量。 */
   readonly variables?: Readonly<Record<string, string>>
 }

@@ -17,6 +17,7 @@ import type { CallId, RecordId } from '@new-harness/record'
 import LlmRegistry from '@new-harness/llm'
 import type { ChatRequest, StreamEvent } from '@new-harness/llm'
 import ContextRegistry from '@new-harness/context'
+import ToolRegistry from '@new-harness/tools'
 import AgentLoop from '../src/index.ts'
 import type { LoopBinding } from '../src/index.ts'
 
@@ -98,7 +99,7 @@ interface Booted {
 }
 
 /**
- * 按规定的挂载顺序启动一个应用：agent → record → llm → context → loop。
+ * 按规定的挂载顺序启动一个应用：agent → record → llm → context → tools → loop。
  * @returns context、一条待绑定的 record、错误观察面与 loop fiber。
  */
 async function boot(): Promise<Booted> {
@@ -107,6 +108,7 @@ async function boot(): Promise<Booted> {
   await ctx.use(RecordStore)
   await ctx.use(LlmRegistry)
   await ctx.use(ContextRegistry)
+  await ctx.use(ToolRegistry)
   const loopFiber = await ctx.use(AgentLoop)
   const record = ctx.records.create()
   const errors: string[] = []
@@ -279,18 +281,23 @@ test('7) dispose：中止进行中的请求、循环退出、agent 离开注册�
   assert.deepEqual(app.ctx.agents.list(), [])
 })
 
-test('8) 工具调用不在本层执行：文本为空时也写一条空 assistant', async () => {
+test('8) 未知工具写成错误结果，回合继续', async () => {
   const app = await boot()
   installLlm(app.ctx, [[
     { type: 'tool-call', callId: 'call-1', name: 'search', arguments: '{"q":"x"}' },
     { type: 'done', finishReason: 'tool-calls' },
-  ]])
+  ], say('没查到')])
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
 
   handle.send({ content: '帮我查' })
   await handle.whenIdle()
 
-  assert.deepEqual(turnLog(app), ['user/message:帮我查', 'assistant/message:'])
+  assert.deepEqual(turnLog(app), [
+    'user/message:帮我查',
+    'assistant/message:',
+    'tool/result:unknown tool "search"',
+    'assistant/message:没查到',
+  ])
   assert.deepEqual(app.errors, [])
   await handle.dispose()
 })
@@ -367,6 +374,127 @@ test('13) context 的工具 schema 进入请求', async () => {
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
 
   handle.send({ content: '读文件' })
+  await handle.whenIdle()
+
+  assert.deepEqual(llm.requests[0].tools?.map((entry) => entry.name), ['read'])
+  await handle.dispose()
+})
+
+test('14) ReAct：工具调用→执行→写回→再调模型→收尾', async () => {
+  const app = await boot()
+  app.ctx.tools.declare({
+    name: 'read',
+    description: 'read a path',
+    parameters: { type: 'object' },
+    execute(input) {
+      return { content: `read:${(input as { path: string }).path}` }
+    },
+  })
+  const llm = installLlm(app.ctx, [
+    [
+      { type: 'tool-call', callId: 'c1', name: 'read', arguments: '{"path":"a.txt"}' },
+      { type: 'done', finishReason: 'tool-calls' },
+    ],
+    say('读完了'),
+  ])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '读 a.txt' })
+  await handle.whenIdle()
+
+  assert.deepEqual(turnLog(app), [
+    'user/message:读 a.txt',
+    'assistant/message:',
+    'tool/result:read:a.txt',
+    'assistant/message:读完了',
+  ])
+  const second = llm.requests[1]?.messages ?? []
+  assert.deepEqual(second[0], { role: 'user', content: '读 a.txt' })
+  assert.deepEqual(second[1], {
+    role: 'assistant',
+    content: '',
+    toolCalls: [{ callId: 'c1', name: 'read', arguments: '{"path":"a.txt"}' }],
+  })
+  assert.deepEqual(second[2], { role: 'tool', content: 'read:a.txt', toolCallId: 'c1' })
+  await handle.dispose()
+})
+
+test('15) 工具失败写成 isError 文本，回合继续', async () => {
+  const app = await boot()
+  app.ctx.tools.declare({
+    name: 'boom',
+    description: 'boom',
+    parameters: { type: 'object' },
+    execute() {
+      throw new Error('kaboom')
+    },
+  })
+  installLlm(app.ctx, [
+    [
+      { type: 'tool-call', callId: 'c1', name: 'boom', arguments: '{}' },
+      { type: 'done', finishReason: 'tool-calls' },
+    ],
+    say('工具失败了'),
+  ])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '试一下' })
+  await handle.whenIdle()
+
+  assert.deepEqual(turnLog(app), [
+    'user/message:试一下',
+    'assistant/message:',
+    'tool/result:tool "boom" failed: kaboom',
+    'assistant/message:工具失败了',
+  ])
+  assert.deepEqual(app.errors, [])
+  await handle.dispose()
+})
+
+test('16) maxSteps 超限时以 agent/error 收场，不无限循环', async () => {
+  const app = await boot()
+  app.ctx.tools.declare({
+    name: 'loop',
+    description: 'loop',
+    parameters: { type: 'object' },
+    execute() {
+      return { content: 'again' }
+    },
+  })
+  const round = (id: string): Step[] => [
+    { type: 'tool-call', callId: id, name: 'loop', arguments: '{}' },
+    { type: 'done', finishReason: 'tool-calls' },
+  ]
+  installLlm(app.ctx, [round('c1'), round('c2'), round('c3')])
+  const handle = await app.ctx.agents.create({
+    driver: { ...binding(app.recordId), maxSteps: 2 },
+  })
+
+  handle.send({ content: '死循环' })
+  await assert.rejects(handle.whenIdle(), /exceeded maxSteps/)
+
+  assert.ok(app.errors.some((error) => /exceeded maxSteps/.test(error)))
+  assert.deepEqual(
+    turnLog(app).filter((entry) => entry.startsWith('tool/result:')),
+    ['tool/result:again', 'tool/result:again'],
+  )
+  await handle.dispose()
+})
+
+test('17) ctx.tools 的 schema 进入请求', async () => {
+  const app = await boot()
+  app.ctx.tools.declare({
+    name: 'read',
+    description: 'read a path',
+    parameters: { type: 'object' },
+    execute() {
+      return { content: 'ok' }
+    },
+  })
+  const llm = installLlm(app.ctx, [say('好')])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: 'hi' })
   await handle.whenIdle()
 
   assert.deepEqual(llm.requests[0].tools?.map((entry) => entry.name), ['read'])

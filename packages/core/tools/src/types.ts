@@ -1,0 +1,65 @@
+﻿/**
+ * tools 层的公共词汇：工具声明、执行结果、调用结果与执行选项。
+ *
+ * 这里只声明形状；注册与执行在 `index.ts`。工具不认识 agent、record 或
+ * loop，只接收已解析好的参数并返回文本结果。
+ *
+ * @module @new-harness/tools/types
+ */
+
+/** 一次工具执行返回给模型的内容。 */
+export interface ToolResult {
+  /** 文本结果；错误时也放在这里交给模型看。 */
+  readonly content: string
+  /** 是否为失败结果；失败不会让整批调用中断。 */
+  readonly isError?: boolean
+}
+
+/** 执行工具时可用的上下文。 */
+export interface ToolExecutionContext {
+  /** 本次调用的取消信号；工具可以选择监听。 */
+  readonly signal: AbortSignal
+}
+
+/** 一个可被模型调用的工具声明。 */
+export interface ToolDefinition {
+  /** 工具名；与模型回传的 tool-call 对应，同一注册表内唯一。 */
+  readonly name: string
+  /** 给模型看的用途说明。 */
+  readonly description: string
+  /** JSON Schema 形状的参数声明。 */
+  readonly parameters: Record<string, unknown>
+  /**
+   * 执行一次调用。
+   * @param input - 已从调用参数 JSON 解析出来的值。
+   * @param context - 取消信号等执行上下文。
+   * @returns 交给模型的文本结果。
+   */
+  execute(input: unknown, context: ToolExecutionContext): Promise<ToolResult> | ToolResult
+}
+
+/** 一次调用的执行结果，保留调用身份以便写回 record。 */
+export interface ToolCallResult {
+  /** 模型给出的调用 id。 */
+  readonly callId: string
+  /** 工具名。 */
+  readonly name: string
+  /** 交给模型的内容。 */
+  readonly content: string
+  /** 是否失败。 */
+  readonly isError: boolean
+}
+
+/** 一次批量执行的选项。 */
+export interface ExecuteOptions {
+  /** 取消信号；abort 后未开始的调用不再执行。 */
+  readonly signal?: AbortSignal
+  /** 并发上限；默认 10。 */
+  readonly maxParallelToolCalls?: number
+}
+
+/** 一次批量执行的结果。 */
+export interface ToolExecution {
+  /** 与输入 calls 一一对应、顺序一致的结果。 */
+  readonly results: readonly ToolCallResult[]
+}

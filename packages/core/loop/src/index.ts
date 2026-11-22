@@ -1,4 +1,4 @@
-﻿/**
+/**
  * loop service（`ctx.agentLoop`）：向 `ctx.agents` 注册一个 driver 工厂，
  * 让每个 agent 按「一条输入 → 一次模型调用 → 一条回复」执行一轮，并把两端
  * 都写进绑定好的 record。
@@ -9,6 +9,7 @@
  * @module @new-harness/loop
  */
 
+import { brandString } from '@new-harness/brand'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import type {
@@ -19,20 +20,34 @@ import type {
   CancelCause,
   InboxEntry,
 } from '@new-harness/agent'
-import type { Message, Record as RecordLog, RecordId } from '@new-harness/record'
+import type { CallId, Message, Record as RecordLog, RecordId } from '@new-harness/record'
 import type { LlmMessage } from '@new-harness/llm'
 import type { LoopBinding } from './types.ts'
 
 export * from './types.ts'
 
+/** 一轮里允许的最大 step 数；防止工具调用死循环。 */
+const DEFAULT_MAX_STEPS = 8
+
 /**
  * 把 record 派生出来的消息翻译成 llm 的消息形状。
  * @param message - record 派生的模型消息。
- * @returns 同角色的 llm 消息；tool 结果带上它应答的调用 id。
+ * @returns 同角色的 llm 消息；tool 结果带上它应答的调用 id，assistant 带回 tool calls。
  */
 function toLlmMessage(message: Message): LlmMessage {
   if (message.role === 'tool') {
     return { role: 'tool', content: message.content, toolCallId: message.callId }
+  }
+  if (message.role === 'assistant' && message.toolCalls !== undefined) {
+    return {
+      role: 'assistant',
+      content: message.content,
+      toolCalls: message.toolCalls.map((call) => ({
+        callId: call.callId,
+        name: call.name,
+        arguments: call.arguments,
+      })),
+    }
   }
   return { role: message.role, content: message.content }
 }
@@ -49,7 +64,12 @@ function readBinding(payload: unknown): LoopBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route } = payload as { record?: unknown; route?: unknown }
+  const { record, route, maxSteps, maxParallelToolCalls } = payload as {
+    record?: unknown
+    route?: unknown
+    maxSteps?: unknown
+    maxParallelToolCalls?: unknown
+  }
   if (typeof record !== 'string' || record.trim() === '') {
     throw new Error('agent loop binding.record must be a non-empty record id')
   }
@@ -65,7 +85,23 @@ function readBinding(payload: unknown): LoopBinding {
   ) {
     throw new Error('agent loop binding.route must contain non-empty provider and model strings')
   }
-  return { record: record as RecordId, route: { provider, model } }
+  if (maxSteps !== undefined && (!Number.isInteger(maxSteps) || (maxSteps as number) <= 0)) {
+    throw new Error('agent loop binding.maxSteps must be a positive integer')
+  }
+  if (
+    maxParallelToolCalls !== undefined
+    && (!Number.isInteger(maxParallelToolCalls) || (maxParallelToolCalls as number) <= 0)
+  ) {
+    throw new Error('agent loop binding.maxParallelToolCalls must be a positive integer')
+  }
+  return {
+    record: record as RecordId,
+    route: { provider, model },
+    ...(maxSteps === undefined ? {} : { maxSteps: maxSteps as number }),
+    ...(maxParallelToolCalls === undefined
+      ? {}
+      : { maxParallelToolCalls: maxParallelToolCalls as number }),
+  }
 }
 
 /** 单个 agent 的一轮驱动：串行地取输入、调模型、写 record。 */
@@ -147,11 +183,14 @@ class LoopDriver implements AgentDriver {
   }
 
   /**
-   * 执行一轮：写用户消息，交给 context 组装这一步的材料，再调模型并把回复写回。
+   * 执行一轮：写用户消息，然后按 ReAct 跑 step 循环，直到模型不再请求工具。
+   *
+   * 每一步：context 组装材料 → 调模型 → 没有 tool calls 就收尾；有则把
+   * assistant 的 tool calls 写进 record、执行工具、把结果写回去，再进入下一步。
    * @param agent - 只读的 agent 视图，作为上下文身份。
    * @param host - 取注入内容与上报状态。
    * @param record - 绑定的 record。
-   * @param binding - 模型路由绑定。
+   * @param binding - 模型路由与步数/并发策略。
    * @param entry - 本轮的用户输入。
    */
   async #turn(
@@ -162,35 +201,57 @@ class LoopDriver implements AgentDriver {
     entry: InboxEntry,
   ): Promise<void> {
     record.append('user/message', { content: entry.content })
-    const messages = record.deriveMessages().map(toLlmMessage)
-    const injected = host.takeInjected().map((injection) => injection.content)
-    const assembly = this.#ctx.context.assemble({
-      agentId: agent.id,
-      recordId: record.id,
-      messages,
-      injected,
-    })
-    const requestMessages =
-      assembly.system === ''
-        ? assembly.messages
-        : [{ role: 'system' as const, content: assembly.system }, ...assembly.messages]
-    const controller = new AbortController()
-    this.#inflight = controller
-    try {
-      const reply = await this.#ctx.llm.call(
-        {
-          route: binding.route,
-          messages: requestMessages,
-          tools: assembly.tools.length > 0 ? assembly.tools : undefined,
-        },
-        { signal: controller.signal },
-      )
-      // 本层不执行工具：reply.toolCalls 只当作「模型想调工具」的记录，不写进 record。
-      // 文本为空时照样写空串，保持「一轮一条 assistant 消息」的形状。
-      record.append('assistant/message', { content: reply.text })
-    } finally {
-      if (this.#inflight === controller) this.#inflight = undefined
+    const maxSteps = binding.maxSteps ?? DEFAULT_MAX_STEPS
+    for (let step = 0; step < maxSteps; step += 1) {
+      const messages = record.deriveMessages().map(toLlmMessage)
+      const injected = host.takeInjected().map((injection) => injection.content)
+      const assembly = this.#ctx.context.assemble({
+        agentId: agent.id,
+        recordId: record.id,
+        messages,
+        injected,
+        tools: this.#ctx.tools.schemas(),
+      })
+      const requestMessages =
+        assembly.system === ''
+          ? assembly.messages
+          : [{ role: 'system' as const, content: assembly.system }, ...assembly.messages]
+      const controller = new AbortController()
+      this.#inflight = controller
+      try {
+        const reply = await this.#ctx.llm.call(
+          {
+            route: binding.route,
+            messages: requestMessages,
+            tools: assembly.tools.length > 0 ? assembly.tools : undefined,
+          },
+          { signal: controller.signal },
+        )
+        if (reply.toolCalls.length === 0) {
+          record.append('assistant/message', { content: reply.text })
+          return
+        }
+        const toolCalls = reply.toolCalls.map((call) => ({
+          callId: brandString<CallId>(call.callId),
+          name: call.name,
+          arguments: call.arguments,
+        }))
+        record.append('assistant/message', { content: reply.text, toolCalls })
+        const execution = await this.#ctx.tools.execute(reply.toolCalls, {
+          signal: controller.signal,
+          maxParallelToolCalls: binding.maxParallelToolCalls,
+        })
+        for (const result of execution.results) {
+          record.append('tool/result', {
+            callId: brandString<CallId>(result.callId),
+            content: result.content,
+          })
+        }
+      } finally {
+        if (this.#inflight === controller) this.#inflight = undefined
+      }
     }
+    throw new Error(`agent loop exceeded maxSteps (${maxSteps}) without finishing the turn`)
   }
 }
 
@@ -203,7 +264,7 @@ class LoopDriver implements AgentDriver {
  */
 export class AgentLoop extends Service {
   // cordis 只允许插件访问自己声明依赖的 service；声明之后挂载顺序也由它保证。
-  static inject = ['agents', 'records', 'llm', 'context']
+  static inject = ['agents', 'records', 'llm', 'context', 'tools']
 
   /**
    * 在本 context 上提供 `agentLoop` service，并注册 driver 工厂。

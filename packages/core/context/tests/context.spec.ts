@@ -1,4 +1,4 @@
-/**
+﻿/**
  * context 包的契约测试：空注册表、section 排序、变量插值与覆盖、system 拼接、
  * 工具 schema 来源、hook 链、重复注册、disposer 回滚，以及产物的冻结。
  *
@@ -352,4 +352,21 @@ test('the assembled result is frozen one level deep', async () => {
   assert.ok(!Object.isFrozen(sourceSchema), 'a source-owned schema must not be frozen')
   assert.equal(assembly.system, 'y')
   assert.deepEqual(assembly.messages, [{ role: 'user', content: 'i' }])
+})
+
+test('input tools merge with sources and report cross-origin duplicates', async () => {
+  const registry = await boot()
+  registry.registerToolSchemas({ name: 'src', schemas: () => [tool('from-source')] })
+
+  const assembly = registry.assemble(input({ tools: [tool('from-input')] }))
+  assert.deepEqual(assembly.tools.map((entry) => entry.name), ['from-input', 'from-source'])
+
+  assert.throws(
+    () => registry.assemble(input({ tools: [tool('from-source')] })),
+    /duplicate tool schema "from-source"/,
+  )
+  assert.throws(
+    () => registry.assemble(input({ tools: [tool('same'), tool('same')] })),
+    /duplicate tool schema "same" in the assemble input/,
+  )
 })

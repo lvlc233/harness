@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 只追加的 record 日志：无损 JSON 的 event 校验、派生的模型历史，
  * 以及 fork。拥有实例的 service 在 `index.ts`；本模块只负责一条日志，
  * 不承担别的职责。
@@ -17,6 +17,7 @@ import type {
   RecordId,
   RecordMeta,
   RecordSeq,
+  AssistantToolCall,
   CallId,
 } from './types.ts'
 
@@ -87,8 +88,11 @@ function builtinMessage(event: RecordEvent): Message | undefined {
   switch (event.type) {
     case 'user/message':
       return { role: 'user', content: String((event.data as { content: string }).content) }
-    case 'assistant/message':
-      return { role: 'assistant', content: String((event.data as { content: string }).content) }
+    case 'assistant/message': {
+      const data = event.data as { content: string; toolCalls?: readonly AssistantToolCall[] }
+      const message = { role: 'assistant' as const, content: String(data.content) }
+      return data.toolCalls === undefined ? message : { ...message, toolCalls: data.toolCalls }
+    }
     case 'tool/result': {
       const data = event.data as { callId: CallId; content: string }
       return { role: 'tool', callId: data.callId, content: String(data.content) }

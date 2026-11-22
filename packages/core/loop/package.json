@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/loop",
-  "description": "Agent loop driver: one user→llm→assistant round per inbox entry, written into a bound record",
+  "description": "Agent loop driver: ReAct rounds over inbox entries, written into a bound record",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -12,6 +12,7 @@
     "@new-harness/record": "*",
     "@new-harness/llm": "*",
     "@new-harness/context": "*",
+    "@new-harness/tools": "*",
     "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   },
@@ -20,6 +21,7 @@
     "@new-harness/record": "*",
     "@new-harness/llm": "*",
     "@new-harness/context": "*",
+    "@new-harness/tools": "*",
     "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   }

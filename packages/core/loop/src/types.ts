@@ -21,4 +21,8 @@ export interface LoopBinding {
   readonly record: RecordId
   /** 模型路由。 */
   readonly route: ModelRoute
+  /** 一轮里允许的最大 step 数；缺省 8。 */
+  readonly maxSteps?: number
+  /** 同一步内工具调用的并发上限；缺省由 tools 服务决定。 */
+  readonly maxParallelToolCalls?: number
 }

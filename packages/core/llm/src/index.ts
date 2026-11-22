@@ -66,6 +66,17 @@ function assertValidRequest(request: ChatRequest): void {
     if (message.role === 'tool' && !isNonEmptyString(message.toolCallId)) {
       invalid('role="tool" messages require a non-empty toolCallId')
     }
+    if (message.toolCalls !== undefined) {
+      if (message.role !== 'assistant') {
+        invalid('toolCalls are only valid on role="assistant" messages')
+      }
+      if (!Array.isArray(message.toolCalls)) invalid('toolCalls must be an array')
+      for (const call of message.toolCalls) {
+        if (!isNonEmptyString(call?.callId)) invalid('toolCalls[].callId must be a non-empty string')
+        if (!isNonEmptyString(call?.name)) invalid('toolCalls[].name must be a non-empty string')
+        if (typeof call?.arguments !== 'string') invalid('toolCalls[].arguments must be a string')
+      }
+    }
   }
   if (request.maxTokens !== undefined) {
     if (!Number.isInteger(request.maxTokens) || request.maxTokens <= 0) {

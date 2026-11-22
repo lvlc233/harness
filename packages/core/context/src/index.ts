@@ -272,13 +272,20 @@ export class ContextRegistry extends Service {
   }
 
   /**
-   * 按来源注册顺序收集工具 schema，schema 重名即抛错。
+   * 收集工具 schema：先放调用方直接给出的，再按来源注册顺序拼接；重名即抛错。
    * @param input - 本次组装的入参，原样交给每个来源。
    * @returns 拼接后的 schema 数组；来源抛出的错误原样上抛。
    */
   private resolveTools(input: AssemblyInput): ToolSchema[] {
     const tools: ToolSchema[] = []
     const origin = new Map<string, string>()
+    for (const schema of input.tools ?? []) {
+      if (origin.has(schema.name)) {
+        throw new Error(`duplicate tool schema "${schema.name}" in the assemble input`)
+      }
+      origin.set(schema.name, 'input.tools')
+      tools.push(schema)
+    }
     for (const source of this.sources.values()) {
       for (const schema of source.schemas(input)) {
         const previous = origin.get(schema.name)

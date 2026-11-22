@@ -1,4 +1,4 @@
-/**
+﻿/**
  * record 包的契约测试：提交校验、派生历史、表面替换、fork，以及 store service。
  */
 
@@ -235,6 +235,22 @@ test('derived messages are detached snapshots', async () => {
   assert.ok(Object.isFrozen(before))
 })
 
+
+test('assistant tool calls round-trip through the projection', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r15'))
+  const callId = cid('call-1')
+  record.append('assistant/message', {
+    content: '',
+    toolCalls: [{ callId, name: 'read', arguments: '{"path":"a.txt"}' }],
+  })
+
+  assert.deepEqual(record.deriveMessages(), [{
+    role: 'assistant',
+    content: '',
+    toolCalls: [{ callId, name: 'read', arguments: '{"path":"a.txt"}' }],
+  }])
+})
 // 让编译器仍然使用导出的 event 类型。
 const eventCheck: RecordEvent | undefined = undefined
 void eventCheck

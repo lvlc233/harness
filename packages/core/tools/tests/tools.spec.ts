@@ -1,0 +1,159 @@
+/**
+ * tools 包的契约测试：声明/查找/schema、重复声明、disposer、批量执行顺序、
+ * 未知工具、参数解析失败、工具抛错、并发上限与取消。
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { Context } from 'cordis'
+import ToolRegistry from '../src/index.ts'
+import type { ToolDefinition } from '../src/index.ts'
+
+/** 在全新 context 上启动工具服务。 */
+async function boot(): Promise<Context> {
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  return ctx
+}
+
+/** 一个只回显参数的工具声明。 */
+function echo(name: string): ToolDefinition {
+  return {
+    name,
+    description: `${name} tool`,
+    parameters: { type: 'object' },
+    execute(input) {
+      return { content: JSON.stringify(input) }
+    },
+  }
+}
+
+test('declare registers a tool and schemas expose name/description/parameters', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('echo'))
+  assert.deepEqual(ctx.tools.schemas(), [
+    { name: 'echo', description: 'echo tool', parameters: { type: 'object' } },
+  ])
+})
+
+test('duplicate tool names are rejected', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('echo'))
+  assert.throws(() => ctx.tools.declare(echo('echo')), /tool "echo" is already declared/)
+})
+
+test('disposing a declaration removes only that tool', async () => {
+  const ctx = await boot()
+  const disposeA = ctx.tools.declare(echo('a'))
+  ctx.tools.declare(echo('b'))
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['a', 'b'])
+
+  disposeA()
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['b'])
+  ctx.tools.declare(echo('a'))
+  disposeA()
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['b', 'a'])
+})
+
+test('execute runs calls and preserves input order', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('echo'))
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'echo', arguments: '{"n":1}' },
+    { callId: 'c2', name: 'echo', arguments: '{"n":2}' },
+  ])
+  assert.deepEqual(execution.results.map((result) => result.callId), ['c1', 'c2'])
+  assert.deepEqual(execution.results.map((result) => result.content), ['{"n":1}', '{"n":2}'])
+  assert.deepEqual(execution.results.map((result) => result.isError), [false, false])
+})
+
+test('unknown tools become error results without failing the batch', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('echo'))
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'missing', arguments: '{}' },
+    { callId: 'c2', name: 'echo', arguments: '{}' },
+  ])
+  assert.equal(execution.results[0]?.isError, true)
+  assert.match(execution.results[0]?.content ?? '', /unknown tool "missing"/)
+  assert.equal(execution.results[1]?.isError, false)
+})
+
+test('invalid JSON arguments become an error result', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('echo'))
+  const execution = await ctx.tools.execute([{ callId: 'c1', name: 'echo', arguments: '{oops' }])
+  assert.equal(execution.results[0]?.isError, true)
+  assert.match(execution.results[0]?.content ?? '', /invalid JSON arguments/)
+})
+
+test('a throwing tool becomes an error result', async () => {
+  const ctx = await boot()
+  ctx.tools.declare({
+    name: 'boom',
+    description: 'boom',
+    parameters: { type: 'object' },
+    execute() {
+      throw new Error('kaboom')
+    },
+  })
+  const execution = await ctx.tools.execute([{ callId: 'c1', name: 'boom', arguments: '{}' }])
+  assert.equal(execution.results[0]?.isError, true)
+  assert.match(execution.results[0]?.content ?? '', /tool "boom" failed: kaboom/)
+})
+
+test('concurrency never exceeds maxParallelToolCalls', async () => {
+  const ctx = await boot()
+  let active = 0
+  let peak = 0
+  ctx.tools.declare({
+    name: 'slow',
+    description: 'slow',
+    parameters: { type: 'object' },
+    async execute() {
+      active += 1
+      peak = Math.max(peak, active)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      active -= 1
+      return { content: 'done' }
+    },
+  })
+  const calls = Array.from({ length: 6 }, (_, index) => ({
+    callId: `c${index}`,
+    name: 'slow',
+    arguments: '{}',
+  }))
+  const execution = await ctx.tools.execute(calls, { maxParallelToolCalls: 2 })
+  assert.equal(execution.results.length, 6)
+  assert.ok(peak <= 2, `peak concurrency ${peak} exceeded 2`)
+})
+
+test('an aborted signal stops scheduling further calls', async () => {
+  const ctx = await boot()
+  ctx.tools.declare({
+    name: 'hold',
+    description: 'hold',
+    parameters: { type: 'object' },
+    execute(_input, context) {
+      return new Promise((_resolve, reject) => {
+        context.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    },
+  })
+  const controller = new AbortController()
+  const pending = ctx.tools.execute(
+    [
+      { callId: 'c1', name: 'hold', arguments: '{}' },
+      { callId: 'c2', name: 'hold', arguments: '{}' },
+    ],
+    { signal: controller.signal, maxParallelToolCalls: 1 },
+  )
+  controller.abort()
+  await assert.rejects(pending, /aborted/)
+})
+
+test('empty call lists resolve to empty results', async () => {
+  const ctx = await boot()
+  const execution = await ctx.tools.execute([])
+  assert.deepEqual(execution.results, [])
+})
