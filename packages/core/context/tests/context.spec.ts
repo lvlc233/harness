@@ -94,21 +94,29 @@ test('a missing variable names both the variable and the section', async () => {
   )
 })
 
-test('system renders sections only; injected blocks become trailing user messages', async () => {
+test('system renders sections only; injected blocks sit before the last user message', async () => {
   const registry = await boot()
   registry.registerSection({ name: 'a', text: 'A' })
   registry.registerSection({ name: 'b', text: 'B' })
+  const messages = [
+    { role: 'user' as const, content: 'hi' },
+    { role: 'assistant' as const, content: 'hello' },
+    { role: 'user' as const, content: 'question' },
+  ]
 
-  const assembly = registry.assemble(input({ injected: ['x', 'y'] }))
+  const assembly = registry.assemble(input({ messages, injected: ['x', 'y'] }))
 
   assert.equal(assembly.system, 'A\n\nB')
   assert.deepEqual(assembly.messages, [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'hello' },
     { role: 'user', content: 'x' },
     { role: 'user', content: 'y' },
+    { role: 'user', content: 'question' },
   ])
 })
 
-test('history messages keep their order and precede injections', async () => {
+test('history messages keep their order and precede injections when it does not end with a user message', async () => {
   const registry = await boot()
   const messages = [
     { role: 'user' as const, content: 'hi' },

@@ -249,16 +249,24 @@ export class ContextRegistry extends Service {
   }
 
   /**
-   * 拼装这一步的消息顺序：历史消息在前，注入内容作为尾部用户消息。
+   * 拼装这一步的消息顺序：注入内容放在当前用户消息之前，其余历史保持原序。
    *
-   * 注入选尾部消息而不是并入 system，是为了不动 system 前缀，保住缓存。
+   * 放在最后一条用户消息之前（而不是末尾），是为了让"当前提问"仍是模型看到的
+   * 最后一条消息；同时不改 system 前缀，保住缓存。
    * @param input - 本次组装的入参。
    * @returns 新的消息数组；调用方持有的原数组不被改写。
    */
   private resolveMessages(input: AssemblyInput): LlmMessage[] {
     const messages: LlmMessage[] = [...(input.messages ?? [])]
-    for (const content of input.injected ?? []) {
-      messages.push({ role: 'user', content })
+    const injections: LlmMessage[] = (input.injected ?? []).map((content) => ({
+      role: 'user',
+      content,
+    }))
+    const last = messages[messages.length - 1]
+    if (last?.role === 'user') {
+      messages.splice(messages.length - 1, 0, ...injections)
+    } else {
+      messages.push(...injections)
     }
     return messages
   }

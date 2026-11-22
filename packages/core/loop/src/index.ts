@@ -1,4 +1,4 @@
-/**
+﻿/**
  * loop service（`ctx.agentLoop`）：向 `ctx.agents` 注册一个 driver 工厂，
  * 让每个 agent 按「一条输入 → 一次模型调用 → 一条回复」执行一轮，并把两端
  * 都写进绑定好的 record。
@@ -87,12 +87,12 @@ class LoopDriver implements AgentDriver {
 
   /**
    * 启动驱动循环；循环里的每一步失败都上报给 agent，不会让循环本身退出。
-   * @param _agent - 只读的 agent 视图（本驱动不需要）。
+   * @param agent - 只读的 agent 视图，组装上下文时用作身份。
    * @param host - 取输入、上报失败与空闲的唯一通道。
    */
-  start(_agent: Agent, host: AgentDriverHost): void {
+  start(agent: Agent, host: AgentDriverHost): void {
     // 循环自身意外抛出（不该发生）时也要落到 agent 的失败通道，而不是悬挂。
-    void this.#run(host).catch((error: unknown) => {
+    void this.#run(agent, host).catch((error: unknown) => {
       host.fail(error)
       host.idle()
     })
@@ -114,7 +114,7 @@ class LoopDriver implements AgentDriver {
   }
 
   /** 串行取输入，一轮一轮地推进，直到被销毁。 */
-  async #run(host: AgentDriverHost): Promise<void> {
+  async #run(agent: Agent, host: AgentDriverHost): Promise<void> {
     while (!this.#closed) {
       let entry: InboxEntry
       try {
@@ -127,7 +127,7 @@ class LoopDriver implements AgentDriver {
       try {
         const binding = readBinding(this.#payload)
         const record = this.#resolveRecord(binding.record)
-        await this.#turn(record, binding, entry)
+        await this.#turn(agent, host, record, binding, entry)
         host.idle()
       } catch (error) {
         // 绑定不合法、record 未注册、模型失败或 abort：上报后继续等下一轮。
@@ -146,15 +146,43 @@ class LoopDriver implements AgentDriver {
     return record
   }
 
-  /** 执行一轮：写用户消息、按派生历史调模型、把回复写回 record。 */
-  async #turn(record: RecordLog, binding: LoopBinding, entry: InboxEntry): Promise<void> {
+  /**
+   * 执行一轮：写用户消息，交给 context 组装这一步的材料，再调模型并把回复写回。
+   * @param agent - 只读的 agent 视图，作为上下文身份。
+   * @param host - 取注入内容与上报状态。
+   * @param record - 绑定的 record。
+   * @param binding - 模型路由绑定。
+   * @param entry - 本轮的用户输入。
+   */
+  async #turn(
+    agent: Agent,
+    host: AgentDriverHost,
+    record: RecordLog,
+    binding: LoopBinding,
+    entry: InboxEntry,
+  ): Promise<void> {
     record.append('user/message', { content: entry.content })
     const messages = record.deriveMessages().map(toLlmMessage)
+    const injected = host.takeInjected().map((injection) => injection.content)
+    const assembly = this.#ctx.context.assemble({
+      agentId: agent.id,
+      recordId: record.id,
+      messages,
+      injected,
+    })
+    const requestMessages =
+      assembly.system === ''
+        ? assembly.messages
+        : [{ role: 'system' as const, content: assembly.system }, ...assembly.messages]
     const controller = new AbortController()
     this.#inflight = controller
     try {
       const reply = await this.#ctx.llm.call(
-        { route: binding.route, messages },
+        {
+          route: binding.route,
+          messages: requestMessages,
+          tools: assembly.tools.length > 0 ? assembly.tools : undefined,
+        },
         { signal: controller.signal },
       )
       // 本层不执行工具：reply.toolCalls 只当作「模型想调工具」的记录，不写进 record。
@@ -175,7 +203,7 @@ class LoopDriver implements AgentDriver {
  */
 export class AgentLoop extends Service {
   // cordis 只允许插件访问自己声明依赖的 service；声明之后挂载顺序也由它保证。
-  static inject = ['agents', 'records', 'llm']
+  static inject = ['agents', 'records', 'llm', 'context']
 
   /**
    * 在本 context 上提供 `agentLoop` service，并注册 driver 工厂。

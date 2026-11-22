@@ -1,4 +1,4 @@
-﻿/**
+/**
  * loop 包的契约测试：一轮 user→assistant、两次输入的先后、绑定校验失败、
  * 模型失败、cancel 中止、dispose，以及工具调用的投影与不执行。
  *
@@ -16,6 +16,7 @@ import RecordStore from '@new-harness/record'
 import type { CallId, RecordId } from '@new-harness/record'
 import LlmRegistry from '@new-harness/llm'
 import type { ChatRequest, StreamEvent } from '@new-harness/llm'
+import ContextRegistry from '@new-harness/context'
 import AgentLoop from '../src/index.ts'
 import type { LoopBinding } from '../src/index.ts'
 
@@ -97,7 +98,7 @@ interface Booted {
 }
 
 /**
- * 按规定的挂载顺序启动一个应用：agent → record → llm → loop。
+ * 按规定的挂载顺序启动一个应用：agent → record → llm → context → loop。
  * @returns context、一条待绑定的 record、错误观察面与 loop fiber。
  */
 async function boot(): Promise<Booted> {
@@ -105,6 +106,7 @@ async function boot(): Promise<Booted> {
   await ctx.use(AgentRegistry)
   await ctx.use(RecordStore)
   await ctx.use(LlmRegistry)
+  await ctx.use(ContextRegistry)
   const loopFiber = await ctx.use(AgentLoop)
   const record = ctx.records.create()
   const errors: string[] = []
@@ -321,4 +323,52 @@ test('10) 卸载 loop 的 fiber 后 driver 注册随之移除', async () => {
     app.ctx.agents.create({ driver: binding(app.recordId) }),
     /no agent driver registered/,
   )
+})
+
+test('11) context 的 sections 成为请求首条 system 消息', async () => {
+  const app = await boot()
+  app.ctx.context.registerSection({ name: 'persona', text: '你是助手' })
+  const llm = installLlm(app.ctx, [say('好')])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '嗨' })
+  await handle.whenIdle()
+
+  assert.deepEqual(llm.requests[0].messages, [
+    { role: 'system', content: '你是助手' },
+    { role: 'user', content: '嗨' },
+  ])
+  await handle.dispose()
+})
+
+test('12) 注入内容作为尾部用户消息进入请求', async () => {
+  const app = await boot()
+  const llm = installLlm(app.ctx, [say('好')])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.inject({ content: '工作区备注' })
+  handle.send({ content: '开始' })
+  await handle.whenIdle()
+
+  assert.deepEqual(llm.requests[0].messages, [
+    { role: 'user', content: '工作区备注' },
+    { role: 'user', content: '开始' },
+  ])
+  await handle.dispose()
+})
+
+test('13) context 的工具 schema 进入请求', async () => {
+  const app = await boot()
+  app.ctx.context.registerToolSchemas({
+    name: 'tools',
+    schemas: () => [{ name: 'read', description: 'read a file', parameters: { type: 'object' } }],
+  })
+  const llm = installLlm(app.ctx, [say('好')])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '读文件' })
+  await handle.whenIdle()
+
+  assert.deepEqual(llm.requests[0].tools?.map((entry) => entry.name), ['read'])
+  await handle.dispose()
 })

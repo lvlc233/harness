@@ -11,6 +11,7 @@
     "@new-harness/agent": "*",
     "@new-harness/record": "*",
     "@new-harness/llm": "*",
+    "@new-harness/context": "*",
     "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   },
@@ -18,6 +19,7 @@
     "@new-harness/agent": "*",
     "@new-harness/record": "*",
     "@new-harness/llm": "*",
+    "@new-harness/context": "*",
     "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   }
