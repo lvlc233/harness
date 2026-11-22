@@ -1,11 +1,11 @@
-/**
+﻿/**
  * scope 包的契约测试：作用域创建、嵌套、活动记账、幂等销毁、父域级联与归属查询。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
-import { createScope, scopeOf } from '../src/index.ts'
+import ScopeRegistry, { createScope, scopeOf } from '../src/index.ts'
 
 declare module 'cordis' {
   interface Events {
@@ -158,4 +158,65 @@ test('12) 销毁后即使还有未释放的注册 active 也为 false', async ()
   await scope.dispose()
   assert.equal(scope.disposed, true)
   assert.equal(scope.active, false)
+})
+
+test('13) 注册表创建并登记作用域，get/has/list 可查', async () => {
+  const ctx = new Context()
+  await ctx.use(ScopeRegistry)
+  const alpha = ctx.scopes.create('alpha')
+  const beta = ctx.scopes.create('beta')
+
+  assert.equal(ctx.scopes.get('alpha'), alpha)
+  assert.equal(ctx.scopes.has('beta'), true)
+  assert.deepEqual(ctx.scopes.list().map((scope) => scope.key), ['alpha', 'beta', 'root'])
+  assert.deepEqual(ctx.scopes.childrenOf(ctx.scopes.root()).map((scope) => scope.key), ['alpha', 'beta'])
+  assert.equal(beta.parent, ctx.scopes.root())
+})
+
+test('14) 重复 key 被拒绝，旧作用域不受影响', async () => {
+  const ctx = new Context()
+  await ctx.use(ScopeRegistry)
+  const first = ctx.scopes.create('dup')
+
+  assert.throws(() => ctx.scopes.create('dup'), /scope "dup" is already registered/)
+  assert.equal(ctx.scopes.get('dup'), first)
+})
+
+test('15) 显式父域与子域创建', async () => {
+  const ctx = new Context()
+  await ctx.use(ScopeRegistry)
+  const parent = ctx.scopes.create('parent')
+  const child = ctx.scopes.create('child', parent)
+
+  assert.equal(child.parent, parent)
+  assert.deepEqual(ctx.scopes.childrenOf(parent).map((scope) => scope.key), ['child'])
+})
+
+test('16) 销毁后从注册表摘除；父域销毁级联清理子域', async () => {
+  const ctx = new Context()
+  await ctx.use(ScopeRegistry)
+  const parent = ctx.scopes.create('parent')
+  ctx.scopes.create('child', parent)
+  const solo = ctx.scopes.create('solo')
+
+  await solo.dispose()
+  assert.equal(ctx.scopes.has('solo'), false)
+  assert.deepEqual(ctx.scopes.list().map((scope) => scope.key), ['child', 'parent', 'root'])
+
+  await parent.dispose()
+  assert.equal(ctx.scopes.has('parent'), false)
+  assert.equal(ctx.scopes.has('child'), false)
+})
+
+test('17) active() 只列有活动注册的作用域', async () => {
+  const ctx = new Context()
+  await ctx.use(ScopeRegistry)
+  const busy = ctx.scopes.create('busy')
+  const quiet = ctx.scopes.create('quiet')
+  const release = busy.track()
+
+  assert.deepEqual(ctx.scopes.active().map((scope) => scope.key), ['busy'])
+  release()
+  assert.deepEqual(ctx.scopes.active().map((scope) => scope.key), [])
+  assert.equal(quiet.active, false)
 })
