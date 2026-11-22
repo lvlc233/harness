@@ -252,8 +252,10 @@ test('6) cancel 中止进行中的请求：signal 被 abort、不写 assistant�
   assert.equal(handle.agent.phase, 'running')
 
   handle.cancel({ kind: 'user' })
-  assert.equal(handle.agent.phase, 'idle')
+  // 驱动还在收尾：阶段停在 stopping，等 abort 以 agent/error 结算后才回 idle。
+  assert.equal(handle.agent.phase, 'stopping')
   await waitFor('abort surfaced as agent/error', () => app.errors.length === 1)
+  await waitFor('agent settled idle', () => handle.agent.phase === 'idle')
   assert.equal(llm.signals[0]?.aborted, true)
   assert.deepEqual(turnLog(app), ['user/message:停一下'])
 

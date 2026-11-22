@@ -108,7 +108,7 @@ for (;;) {
 
 ### 等待、取消与拆除
 
-`whenIdle()` 在 Agent 进入 `idle` 且投递队列为空时完成，拆除后也完成；一次活动失败会以上报的错误拒绝它，同时把 Agent 留在 `idle`，可以继续接收输入。`cancel(cause?, options?)` 接收类型化的 `CancelCause`——省略时为 `{ kind: 'user' }`，另有 `{ kind: 'parent' }`、`{ kind: 'hook', reason }` 与 `{ kind: 'disposed' }`——并把同一个原因和解析后的 `keepInbox` 交给 driver 可选的 `cancel(cause, keepInbox)` 钩子。默认丢弃投递队列，Agent 停在 `idle`；`keepInbox: true` 时排队条目保留，只要还有条目，Agent 就回到 `running`。`dispose()` 幂等：把 Agent 移出注册表、丢弃排队的投递与注入、拒绝挂起的 `take()`、让等待中的 `whenIdle()` 完成、调用 driver 的 `dispose()` 钩子、只发一次 `agent/disposed`，最后拆掉该 Agent 的 fiber。
+`whenIdle()` 在 Agent 进入 `idle` 且没有 driver 尚未结算的条目时完成，拆除后也完成；一次活动失败会以上报的错误拒绝它，同时把 Agent 留在 `idle`，可以继续接收输入。`cancel(cause?, options?)` 接收类型化的 `CancelCause`——省略时为 `{ kind: 'user' }`，另有 `{ kind: 'parent' }`、`{ kind: 'hook', reason }` 与 `{ kind: 'disposed' }`——并把同一个原因和解析后的 `keepInbox` 交给 driver 可选的 `cancel(cause, keepInbox)` 钩子。默认丢弃投递队列，等 driver 结算后 Agent 停在 `idle`；`keepInbox: true` 时排队条目保留，只要还有条目，Agent 就回到 `running`。`dispose()` 幂等：把 Agent 移出注册表、丢弃排队的投递与注入、拒绝挂起的 `take()`、让等待中的 `whenIdle()` 完成、调用 driver 的 `dispose()` 钩子、只发一次 `agent/disposed`，最后拆掉该 Agent 的 fiber。
 
 ### 观察事件
 
@@ -169,7 +169,7 @@ idle     --cancel(cause)----------------> idle        (no phase event)
 
 ### 取消语义
 
-`cancel(cause, { keepInbox })` 先记下原因，Agent 原本不空闲时置为 `stopping`，再调用 driver 可选的 `cancel(cause, keepInbox)`。它不等待异步的 driver 取消：`cancel()` 一返回，阶段就落定；被拒绝的取消 Promise 会发出 `agent/error` 并回到 `idle`。默认 `keepInbox: false` 清空投递队列与唤醒标志，Agent 回到 `idle`；`keepInbox: true` 保留排队条目、重新置位唤醒标志，只要队列里还有条目，Agent 就回到 `running`，`whenIdle()` 继续等队列排空。`cancel()` 从不清空注入通道，后续的 `send()` 会清掉记下的原因。
+`cancel(cause, { keepInbox })` 先记下原因，Agent 原本不空闲时置为 `stopping`，再调用 driver 可选的 `cancel(cause, keepInbox)`。调用本身不等异步取消：还有已交给 driver、尚未结算的条目时，阶段停在 `stopping`，直到 driver 用 `idle()`/`fail()` 报告收尾；没有在飞条目时立即落 `idle`。被拒绝的取消 Promise 会发出 `agent/error` 并回到 `idle`。默认 `keepInbox: false` 清空投递队列与唤醒标志，结算后 Agent 回到 `idle`；`keepInbox: true` 保留排队条目、重新置位唤醒标志，只要队列里还有条目，Agent 就回到 `running`，`whenIdle()` 继续等队列排空。`cancel()` 从不清空注入通道，后续的 `send()` 会清掉记下的原因。
 
 ### 拆除
 

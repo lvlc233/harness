@@ -1,4 +1,4 @@
-﻿---
+---
 description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `AgentHandle`, one delivery queue plus the injection channel, per-agent fiber context, and the  `agent/*` events for code that creates, drives, and observes agents."
 kind: "package-reference"
 ---
@@ -108,7 +108,7 @@ for (;;) {
 
 ### Wait, cancel, and dispose
 
-`whenIdle()` resolves once the agent is `idle` with an empty delivery queue, and also after disposal; a failed activity rejects it with the reported error while leaving the agent `idle` and able to take more input. `cancel(cause?, options?)` takes a typed `CancelCause` — `{ kind: 'user' }` when omitted, plus `{ kind: 'parent' }`, `{ kind: 'hook', reason }`, and `{ kind: 'disposed' }` — and passes the same cause and the resolved `keepInbox` flag to the driver's optional `cancel(cause, keepInbox)` hook. By default it drops the delivery queue and the agent ends `idle`; with `keepInbox: true` the queued entries survive and, while any remain, the agent returns to `running`. `dispose()` is idempotent: it removes the agent from the registry, drops queued deliveries and injections, rejects a pending `take()`, settles pending `whenIdle()`, calls the driver's `dispose()` hook, emits `agent/disposed` once, and disposes the agent's fiber.
+`whenIdle()` resolves once the agent is `idle` with no entry still unsettled by the driver, and also after disposal; a failed activity rejects it with the reported error while leaving the agent `idle` and able to take more input. `cancel(cause?, options?)` takes a typed `CancelCause` — `{ kind: 'user' }` when omitted, plus `{ kind: 'parent' }`, `{ kind: 'hook', reason }`, and `{ kind: 'disposed' }` — and passes the same cause and the resolved `keepInbox` flag to the driver's optional `cancel(cause, keepInbox)` hook. By default it drops the delivery queue and the agent ends `idle` after the driver settles; with `keepInbox: true` the queued entries survive and, while any remain, the agent returns to `running`. `dispose()` is idempotent: it removes the agent from the registry, drops queued deliveries and injections, rejects a pending `take()`, settles pending `whenIdle()`, calls the driver's `dispose()` hook, emits `agent/disposed` once, and disposes the agent's fiber.
 
 ### Observe events
 
@@ -169,7 +169,7 @@ Three stages exist: `idle`, `running`, `stopping`. Failure is not one of them: `
 
 ### Cancel semantics
 
-`cancel(cause, { keepInbox })` stores the cause on the host, puts the phase into `stopping` when the agent was not idle, and calls the driver's optional `cancel(cause, keepInbox)`. It does not wait for an asynchronous driver cancel: the phase settles as soon as `cancel()` returns, and a rejected cancel promise reports `agent/error` and returns to `idle`. With the default `keepInbox: false`, the delivery queue and the wake flag are cleared and the agent ends `idle`; with `keepInbox: true`, queued entries survive, the wake flag is set again, and the agent returns to `running` while any remain, so `whenIdle()` keeps waiting for the drain. The injection channel is never cleared by `cancel()`, and a later `send()` clears the stored cause.
+`cancel(cause, { keepInbox })` stores the cause on the host, puts the phase into `stopping` when the agent was not idle, and calls the driver's optional `cancel(cause, keepInbox)`. The call itself does not block on an asynchronous driver cancel. The phase stays `stopping` while an entry handed to the driver is still unsettled, and returns to `idle` only when the driver reports `idle()` or `fail()`; if nothing is in flight, it drops to `idle` immediately. A rejected cancel promise reports `agent/error` and returns to `idle`. With the default `keepInbox: false`, the delivery queue and the wake flag are cleared and the agent ends `idle` after settlement; with `keepInbox: true`, queued entries survive, the wake flag is set again, and the agent returns to `running` while any remain, so `whenIdle()` keeps waiting for the drain. The injection channel is never cleared by `cancel()`, and a later `send()` clears the stored cause.
 
 ### Dispose
 

@@ -77,6 +77,8 @@ export class AgentRuntime implements Agent {
   #disposed = false
   #cause: CancelCause | undefined
   #pendingWake = false
+  /** 是否有已交给 driver、但还没通过 idle()/fail() 结算的投递条目。 */
+  #busy = false
   #queue: InboxEntry[] = []
   #injected: Injection[] = []
   #takers: Taker[] = []
@@ -186,7 +188,12 @@ export class AgentRuntime implements Agent {
     }
     // 只有被唤醒过的队列才交给 driver；wake:false 的输入要等到下一次唤醒。
     const next = this.#pendingWake ? this.#queue.shift() : undefined
-    if (next) return Promise.resolve(next)
+    if (next) {
+      this.#busy = true
+      // 队列取空后唤醒标记复位，避免 stale wake 让后续 wake:false 的输入被提前交付。
+      if (!this.#hasPending()) this.#pendingWake = false
+      return Promise.resolve(next)
+    }
     return new Promise<InboxEntry>((resolve, reject) => {
       this.#takers.push({ resolve, reject })
     })
@@ -208,9 +215,11 @@ export class AgentRuntime implements Agent {
         return
       }
       const taker = this.#takers.shift()!
+      this.#busy = true
       taker.resolve(next)
+      // 取空即复位，避免 stale wake 让后续 wake:false 的输入被提前交付。
+      if (!this.#hasPending()) this.#pendingWake = false
     }
-    if (!this.#hasPending()) this.#pendingWake = false
   }
 
   #setPhase(next: AgentPhase): void {
@@ -222,10 +231,15 @@ export class AgentRuntime implements Agent {
     if (next === 'idle') this.#resolveIdleWaiters()
   }
 
-  /** driver 报告本轮结束：只在投递队列为空时进入 idle。 */
+  /** driver 报告本轮结束：投递队列为空时进入 idle，否则继续 running。 */
   #idle(): void {
     if (this.#disposed) return
-    if (this.#hasPending()) return
+    // idle()/fail() 是 driver 对已交出条目的结算，无论后面是否还有排队输入。
+    this.#busy = false
+    if (this.#hasPending()) {
+      this.#setPhase('running')
+      return
+    }
     this.#setPhase('idle')
     this.#resolveIdleWaiters()
   }
@@ -237,6 +251,7 @@ export class AgentRuntime implements Agent {
    */
   #fail(error: unknown): void {
     if (this.#disposed) return
+    this.#busy = false
     this.#publisher.emit('agent/error', this, error)
     for (const waiter of this.#idleWaiters.splice(0)) waiter.reject(error)
     this.#setPhase('idle')
@@ -244,7 +259,8 @@ export class AgentRuntime implements Agent {
 
   #whenIdle(): Promise<void> {
     if (this.#disposed) return Promise.resolve()
-    if (this.#phase === 'idle') return Promise.resolve()
+    // driver 已经结算且队列为空，才算真正空闲；只在 phase 上是 idle 不够。
+    if (this.#phase === 'idle' && !this.#busy) return Promise.resolve()
     return new Promise<void>((resolve, reject) => {
       this.#idleWaiters.push({ resolve, reject })
     })
@@ -289,7 +305,9 @@ export class AgentRuntime implements Agent {
       this.#flushTakers()
       return
     }
-    if (!wasIdle) {
+    // 只有 driver 已经结算（没有在飞条目）才能立刻落 idle；否则停在
+    // stopping，等 driver 通过 idle()/fail() 报告收尾。
+    if (!this.#busy && !wasIdle) {
       this.#setPhase('idle')
       this.#resolveIdleWaiters()
     }

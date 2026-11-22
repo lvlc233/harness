@@ -288,11 +288,13 @@ test('8) cancel 默认清空队列；keepInbox 保留并保持 running', async (
   first.cancel({ kind: 'user' })
   assert.deepEqual(firstDriver.cancelled, [{ cause: { kind: 'user' }, keepInbox: false }])
   assert.ok(app.events.includes(`phase:${first.agent.id}:running->stopping`))
-  assert.ok(app.events.includes(`phase:${first.agent.id}:stopping->idle`))
-  assert.equal(first.agent.phase, 'idle')
+  // driver 还在处理已交出的 hold：cancel 立即清空队列，但阶段停在 stopping，
+  // 直到 driver 用 idle() 结算这一轮。
+  assert.equal(first.agent.phase, 'stopping')
 
   firstDriver.release()
-  await tick()
+  await waitFor('driver settles the held round', () => first.agent.phase === 'idle')
+  assert.ok(app.events.includes(`phase:${first.agent.id}:stopping->idle`))
   assert.deepEqual(firstDriver.taken.map((entry) => entry.content), ['hold'])
   await first.whenIdle()
 
