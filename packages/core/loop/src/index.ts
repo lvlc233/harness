@@ -73,7 +73,7 @@ class LoopDriver implements AgentDriver {
   readonly #ctx: Context
   #payload: unknown
   #closed = false
-  /** 在飞模型调用的取消句柄；没有调用在飞时为 undefined。 */
+  /** 当前尚未结算的模型调用；没有调用在进行时为 undefined。 */
   #inflight: AbortController | undefined
 
   /**
@@ -99,7 +99,7 @@ class LoopDriver implements AgentDriver {
   }
 
   /**
-   * 中止在飞的模型调用；状态迁移由 agent 自己处理，这里不额外改动。
+   * 中止当前进行中的模型调用；状态迁移由 agent 自己处理，这里不额外改动。
    * @param _cause - 停止原因（本驱动不需要）。
    * @param _keepInbox - 是否保留已入队输入（本驱动不需要）。
    */
@@ -107,7 +107,7 @@ class LoopDriver implements AgentDriver {
     this.#inflight?.abort()
   }
 
-  /** 退出循环并中止在飞请求；`take()` 的 rejection 也会让循环自然结束。 */
+  /** 退出循环并中止进行中的请求；`take()` 的 rejection 也会让循环自然结束。 */
   dispose(): void {
     this.#closed = true
     this.#inflight?.abort()

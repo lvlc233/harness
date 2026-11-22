@@ -1,4 +1,4 @@
-/**
+﻿/**
  * loop 包的契约测试：一轮 user→assistant、两次输入的先后、绑定校验失败、
  * 模型失败、cancel 中止、dispose，以及工具调用的投影与不执行。
  *
@@ -69,7 +69,7 @@ function installLlm(ctx: Context, scripts: Step[][]): ScriptedLlm {
       for (const step of queue.shift() ?? []) {
         if (step instanceof Error) throw step
         if ('hold' in step) {
-          // 真实 provider 会监听 signal；这里用同一个约定模拟「在飞的中途被取消」。
+          // 真实 provider 会监听 signal；这里用同一个约定模拟「调用进行中被取消」。
           await new Promise<void>((_resolve, reject) => {
             const onAbort = () => reject(new Error('aborted'))
             if (signal?.aborted === true) {
@@ -240,7 +240,7 @@ test('5) 模型抛错：agent/error、只留下用户消息，之后还能继续
   await handle.dispose()
 })
 
-test('6) cancel 中止在飞请求：signal 被 abort、不写 assistant、可继续下一轮', async () => {
+test('6) cancel 中止进行中的请求：signal 被 abort、不写 assistant、可继续下一轮', async () => {
   const app = await boot()
   const llm = installLlm(app.ctx, [[{ hold: true }], say('继续了')])
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
@@ -265,7 +265,7 @@ test('6) cancel 中止在飞请求：signal 被 abort、不写 assistant、可�
   await handle.dispose()
 })
 
-test('7) dispose：中止在飞请求、循环退出、agent 离开注册表', async () => {
+test('7) dispose：中止进行中的请求、循环退出、agent 离开注册表', async () => {
   const app = await boot()
   const llm = installLlm(app.ctx, [[{ hold: true }]])
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
