@@ -2,19 +2,14 @@
  * relation 层的领域词汇：关系类型的定义、一条有向关系边的形状、查询选项、
  * 错误码与错误类型。
  *
- * 本模块只声明契约，不拥有任何行为；关系注册表在 `index.ts`。边的两端都是
+ * 本模块只声明契约，不拥有任何行为，也不内置任何具体关系类型（父子、
+ * workflow 等由使用方自己定义）；关系注册表在 `index.ts`。边的两端都是
  * agent 身份，agent 自身不持有任何关系字段。
  *
  * @module @new-harness/relation/types
  */
 
 import type { AgentId } from '@new-harness/agent'
-
-/** 默认关系类型：父子/委派。 */
-export const SUB_RELATION = 'sub'
-
-/** workflow 依赖关系类型：一个节点可以有多条入边，但整体必须无环。 */
-export const FLOW_RELATION = 'flow'
 
 /**
  * 一种关系类型的定义：它怎么连、允许什么形状。

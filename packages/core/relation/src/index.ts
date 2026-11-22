@@ -12,29 +12,13 @@
 import type { AgentId } from '@new-harness/agent'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
-import { FLOW_RELATION, RelationError, SUB_RELATION } from './types.ts'
+import { RelationError } from './types.ts'
 import type { Relation, RelationKind, RelationQuery } from './types.ts'
 
 export * from './types.ts'
 
 /** 边的存储键分隔符：kind 不含空白，用 NUL 避免不同字段拼出同一个键。 */
 const KEY_SEPARATOR = '\u0000'
-
-/** 内置关系类型：sub 单父且无环，flow 多入边但无环。 */
-const BUILTIN_KINDS: readonly RelationKind[] = [
-  {
-    name: SUB_RELATION,
-    cardinality: 'one',
-    acyclic: true,
-    description: '父子/委派：每个 agent 最多一个 sub 来源，且禁止成环',
-  },
-  {
-    name: FLOW_RELATION,
-    cardinality: 'many',
-    acyclic: true,
-    description: 'workflow 依赖：允许一个节点有多个来源，但禁止成环',
-  },
-]
 
 /** `relate()` 的可选描述。 */
 export interface RelateOptions {
@@ -176,15 +160,12 @@ export class RelationRegistry extends Service {
   private definedKinds = new Map<string, RelationKind>()
 
   /**
-   * 在本 context 上提供 `relations` service，注册内置 kind，并在 service fiber
-   * 上监听 agent 销毁。
+   * 在本 context 上提供 `relations` service，并在 service fiber 上监听 agent
+   * 销毁。本服务不内置任何关系类型：具体 kind 由使用方 defineKind 声明。
    * @param ctx - 拥有该 service 的 context。
    */
   constructor(ctx: Context) {
     super(ctx, 'relations')
-    for (const kind of BUILTIN_KINDS) {
-      this.definedKinds.set(kind.name, Object.freeze({ ...kind }))
-    }
     // 监听注册在 service 自己的 fiber 上：service 卸载时随之解除。
     this.ctx.on('agent/disposed', (agent) => {
       for (const [key, edge] of this.edges) {
@@ -232,14 +213,14 @@ export class RelationRegistry extends Service {
    * kind 必须已定义；按定义施加基数与无环约束。任何校验失败都不落边。
    * @param from - 边的起点。
    * @param to - 边的终点；不能与 `from` 相同。
-   * @param kind - 关系类型；默认 {@link SUB_RELATION}。
+   * @param kind - 已定义的关系统类型。
    * @param options - 可选的边描述。
    * @returns 移除这条边的 disposer；重复调用或边已被删除时无副作用。
    */
   relate(
     from: AgentId,
     to: AgentId,
-    kind: string = SUB_RELATION,
+    kind: string,
     options: RelateOptions = {},
   ): () => void {
     validateEdge(from, to)
@@ -285,10 +266,10 @@ export class RelationRegistry extends Service {
    * 删除一条边。
    * @param from - 边的起点。
    * @param to - 边的终点。
-   * @param kind - 关系类型；默认 {@link SUB_RELATION}。
+   * @param kind - 已定义的关系统类型。
    * @returns 边存在并删除时为 true；不存在时为 false，不抛错。
    */
-  unrelate(from: AgentId, to: AgentId, kind: string = SUB_RELATION): boolean {
+  unrelate(from: AgentId, to: AgentId, kind: string): boolean {
     const key = edgeKey(from, to, kind)
     const relation = this.edges.get(key)
     if (relation === undefined) return false
@@ -301,10 +282,10 @@ export class RelationRegistry extends Service {
    * 是否存在该边。
    * @param from - 边的起点。
    * @param to - 边的终点。
-   * @param kind - 关系类型；默认 {@link SUB_RELATION}。
+   * @param kind - 已定义的关系统类型。
    * @returns 边存在时为 true。
    */
-  has(from: AgentId, to: AgentId, kind: string = SUB_RELATION): boolean {
+  has(from: AgentId, to: AgentId, kind: string): boolean {
     return this.edges.has(edgeKey(from, to, kind))
   }
 
@@ -367,10 +348,10 @@ export class RelationRegistry extends Service {
   /**
    * 沿给定 kind 的入边向上遍历，返回所有可达来源（不含自身）。
    * @param agent - 起点 agent id。
-   * @param kind - 关系类型；默认 {@link SUB_RELATION}。
+   * @param kind - 已定义的关系统类型。
    * @returns 去重并按字符串升序排列的来源 id。
    */
-  ancestors(agent: AgentId, kind: string = SUB_RELATION): readonly AgentId[] {
+  ancestors(agent: AgentId, kind: string): readonly AgentId[] {
     const found: AgentId[] = []
     const seen = new Set<AgentId>([agent])
     const pending: AgentId[] = [agent]
@@ -389,10 +370,10 @@ export class RelationRegistry extends Service {
   /**
    * 沿给定 kind 的出边向下遍历，返回所有可达目标（不含自身）。
    * @param agent - 起点 agent id。
-   * @param kind - 关系类型；默认 {@link SUB_RELATION}。
+   * @param kind - 已定义的关系统类型。
    * @returns 去重并按字符串升序排列的目标 id。
    */
-  descendants(agent: AgentId, kind: string = SUB_RELATION): readonly AgentId[] {
+  descendants(agent: AgentId, kind: string): readonly AgentId[] {
     const found: AgentId[] = []
     const seen = new Set<AgentId>([agent])
     const pending: AgentId[] = [agent]
@@ -410,10 +391,10 @@ export class RelationRegistry extends Service {
 
   /**
    * 活跃 agent 中没有该 kind 入边的那些，即该关系下的根。
-   * @param kind - 关系类型；默认 {@link SUB_RELATION}。
+   * @param kind - 已定义的关系统类型。
    * @returns 按 id 升序排列的根 agent；已销毁的 agent 不会出现。
    */
-  roots(kind: string = SUB_RELATION): readonly AgentId[] {
+  roots(kind: string): readonly AgentId[] {
     const incoming = new Set<AgentId>()
     for (const edge of this.edges.values()) {
       if (edge.kind === kind) incoming.add(edge.to)

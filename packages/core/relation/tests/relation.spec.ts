@@ -9,7 +9,7 @@ import { brandString } from '@new-harness/brand'
 import { Context } from 'cordis'
 import AgentRegistry from '@new-harness/agent'
 import type { Agent, AgentDriver, AgentDriverHost, AgentHandle, AgentId } from '@new-harness/agent'
-import RelationRegistry, { RelationError, SUB_RELATION } from '../src/index.ts'
+import RelationRegistry, { RelationError } from '../src/index.ts'
 import type { Relation, RelationErrorCode } from '../src/index.ts'
 
 /**
@@ -58,6 +58,8 @@ async function boot(): Promise<App> {
   ctx.agents.registerDriver(() => new StubDriver())
   await ctx.use(RelationRegistry)
   // 非内置 kind 必须先定义；测试用宽形状（多入边、允许成环）。
+  ctx.relations.defineKind({ name: 'sub', cardinality: 'one', acyclic: true })
+  ctx.relations.defineKind({ name: 'flow', cardinality: 'many', acyclic: true })
   ctx.relations.defineKind({ name: 'workflow', cardinality: 'many' })
   ctx.relations.defineKind({ name: 'x' })
   ctx.relations.defineKind({ name: 'y' })
@@ -110,25 +112,25 @@ test('1) relate 建边，has/unrelate 往返，默认 kind 为 sub', async () =>
   const b = (await app.create('b2')).agent.id
   const relations = app.ctx.relations
 
-  assert.equal(relations.has(a, b), false)
+  assert.equal(relations.has(a, b, 'sub'), false)
   assert.deepEqual(relations.relations(a), [])
-  const remove = relations.relate(a, b)
-  assert.equal(relations.has(a, b), true)
-  assert.equal(relations.has(a, b, SUB_RELATION), true)
+  const remove = relations.relate(a, b, 'sub')
+  assert.equal(relations.has(a, b, 'sub'), true)
+  assert.equal(relations.has(a, b, 'sub'), true)
   assert.equal(relations.has(a, b, 'workflow'), false)
 
   const edges = relations.relations(a)
   assert.equal(edges.length, 1)
   assert.equal(edges[0].from, a)
   assert.equal(edges[0].to, b)
-  assert.equal(edges[0].kind, SUB_RELATION)
+  assert.equal(edges[0].kind, 'sub')
   assert.equal(typeof edges[0].at, 'number')
 
-  assert.equal(relations.unrelate(a, b), true)
-  assert.equal(relations.has(a, b), false)
-  assert.equal(relations.unrelate(a, b), false)
+  assert.equal(relations.unrelate(a, b, 'sub'), true)
+  assert.equal(relations.has(a, b, 'sub'), false)
+  assert.equal(relations.unrelate(a, b, 'sub'), false)
   remove()
-  assert.equal(relations.has(a, b), false)
+  assert.equal(relations.has(a, b, 'sub'), false)
   await app.disposeAll()
 })
 
@@ -150,9 +152,9 @@ test('3) 自环与空端点被拒绝为 RELATION_INVALID', async () => {
   const b = (await app.create('b2')).agent.id
   const relations = app.ctx.relations
 
-  assertCode(() => relations.relate(a, a), 'RELATION_INVALID')
-  assertCode(() => relations.relate(agentId(''), b), 'RELATION_INVALID')
-  assertCode(() => relations.relate(a, agentId('')), 'RELATION_INVALID')
+  assertCode(() => relations.relate(a, a, 'sub'), 'RELATION_INVALID')
+  assertCode(() => relations.relate(agentId(''), b, 'sub'), 'RELATION_INVALID')
+  assertCode(() => relations.relate(a, agentId(''), 'sub'), 'RELATION_INVALID')
   assert.deepEqual(relations.relations(a, { direction: 'both' }), [])
   await app.disposeAll()
 })
@@ -168,7 +170,7 @@ test('4) 非法 kind（空串或含空白）被拒绝为 RELATION_INVALID', asyn
   assertCode(() => relations.relate(a, b, ' sub'), 'RELATION_INVALID')
   assertCode(() => relations.relate(a, b, 'a b'), 'RELATION_INVALID')
   assertCode(() => relations.relate(a, b, 'x\ty'), 'RELATION_INVALID')
-  assert.equal(relations.has(a, b), false)
+  assert.equal(relations.has(a, b, 'sub'), false)
   assert.deepEqual(relations.relations(a, { direction: 'both' }), [])
   await app.disposeAll()
 })
@@ -180,16 +182,16 @@ test('5) sub 单父：第二个父抛 RELATION_PARENT_EXISTS，其它 kind 不�
   const c = (await app.create('c3')).agent.id
   const relations = app.ctx.relations
 
-  relations.relate(a, b)
-  assertCode(() => relations.relate(c, b), 'RELATION_PARENT_EXISTS')
-  assert.equal(relations.has(c, b), false)
+  relations.relate(a, b, 'sub')
+  assertCode(() => relations.relate(c, b, 'sub'), 'RELATION_PARENT_EXISTS')
+  assert.equal(relations.has(c, b, 'sub'), false)
   assert.deepEqual(relations.parents(b), [a])
 
   // 同一父重复建立仍然是重复错误，而不是父冲突。
-  assertCode(() => relations.relate(a, b), 'RELATION_DUPLICATE')
+  assertCode(() => relations.relate(a, b, 'sub'), 'RELATION_DUPLICATE')
 
   relations.relate(c, b, 'workflow')
-  assert.deepEqual(relations.parents(b, SUB_RELATION), [a])
+  assert.deepEqual(relations.parents(b, 'sub'), [a])
   assert.deepEqual(relations.parents(b, 'workflow'), [c])
   await app.disposeAll()
 })
@@ -201,11 +203,11 @@ test('6) sub 成环抛 RELATION_CYCLE 且不落边，其它 kind 不受环约束
   const c = (await app.create('c3')).agent.id
   const relations = app.ctx.relations
 
-  relations.relate(a, b)
-  relations.relate(b, c)
-  assertCode(() => relations.relate(c, a), 'RELATION_CYCLE')
-  assert.equal(relations.has(c, a), false)
-  assert.deepEqual(relations.roots(), [a])
+  relations.relate(a, b, 'sub')
+  relations.relate(b, c, 'sub')
+  assertCode(() => relations.relate(c, a, 'sub'), 'RELATION_CYCLE')
+  assert.equal(relations.has(c, a, 'sub'), false)
+  assert.deepEqual(relations.roots('sub'), [a])
 
   // workflow 不参与单父与无环约束，反向边可以建立。
   const remove = relations.relate(c, a, 'workflow')
@@ -262,7 +264,7 @@ test('9) kind 过滤与 direction 查询', async () => {
   const d = (await app.create('d4')).agent.id
   const relations = app.ctx.relations
 
-  relations.relate(a, b)
+  relations.relate(a, b, 'sub')
   relations.relate(c, a, 'workflow')
   relations.relate(d, a, 'review')
 
@@ -311,16 +313,16 @@ test('11) roots 默认 sub、可指定 kind，且只列活跃 agent', async () =
   const ghost = agentId('ghost')
   const relations = app.ctx.relations
 
-  relations.relate(a, b)
+  relations.relate(a, b, 'sub')
   relations.relate(a, c, 'workflow')
   relations.relate(a, ghost, 'workflow')
 
-  assert.deepEqual(relations.roots(), [a, c, d])
-  assert.deepEqual(relations.roots(SUB_RELATION), [a, c, d])
+  assert.deepEqual(relations.roots('sub'), [a, c, d])
+  assert.deepEqual(relations.roots('sub'), [a, c, d])
   assert.deepEqual(relations.roots('workflow'), [a, b, d])
 
   await app.dispose(b)
-  assert.deepEqual(relations.roots(), [a, c, d])
+  assert.deepEqual(relations.roots('sub'), [a, c, d])
   await app.disposeAll()
 })
 
@@ -331,22 +333,22 @@ test('12) agent 销毁时清掉它作为起点或终点的全部边', async () =
   const c = (await app.create('c3')).agent.id
   const relations = app.ctx.relations
 
-  relations.relate(a, b)
-  relations.relate(b, c)
+  relations.relate(a, b, 'sub')
+  relations.relate(b, c, 'sub')
   relations.relate(a, c, 'workflow')
 
   await app.dispose(b)
-  assert.equal(relations.has(a, b), false)
-  assert.equal(relations.has(b, c), false)
+  assert.equal(relations.has(a, b, 'sub'), false)
+  assert.equal(relations.has(b, c, 'sub'), false)
   assert.equal(relations.has(a, c, 'workflow'), true)
   assert.deepEqual(relations.relations(a, { direction: 'both' }).map(shape), ['a1-[workflow]->c3'])
-  assert.deepEqual(relations.roots(), [a, c])
+  assert.deepEqual(relations.roots('sub'), [a, c])
 
   // 同 id 重建的 agent 不会带回旧边。
   const reborn = (await app.create('b2')).agent.id
   assert.equal(reborn, b)
-  assert.equal(relations.has(a, reborn), false)
-  assert.deepEqual(relations.roots(), [a, b, c])
+  assert.equal(relations.has(a, reborn, 'sub'), false)
+  assert.deepEqual(relations.roots('sub'), [a, b, c])
   await app.disposeAll()
 })
 
@@ -388,8 +390,8 @@ test('14) has/unrelate 在非默认 kind 上保真', async () => {
   const relations = app.ctx.relations
 
   relations.relate(a, b, 'workflow')
-  assert.equal(relations.has(a, b), false)
-  assert.equal(relations.unrelate(a, b), false)
+  assert.equal(relations.has(a, b, 'sub'), false)
+  assert.equal(relations.unrelate(a, b, 'sub'), false)
   assert.equal(relations.has(a, b, 'workflow'), true)
   assert.equal(relations.unrelate(a, b, 'workflow'), true)
   assert.equal(relations.has(a, b, 'workflow'), false)
@@ -471,11 +473,11 @@ test('19) relation/related 与 relation/unrelated 事件与边生命周期一致
   app.ctx.on('relation/related', (relation) => events.push(`+${relation.from}->${relation.to}`))
   app.ctx.on('relation/unrelated', (relation) => events.push(`-${relation.from}->${relation.to}`))
 
-  const remove = relations.relate(a, b)
+  const remove = relations.relate(a, b, 'sub')
   remove()
   remove()
-  relations.relate(a, b)
-  relations.unrelate(a, b)
+  relations.relate(a, b, 'sub')
+  relations.unrelate(a, b, 'sub')
 
   assert.deepEqual(events, [`+${a}->${b}`, `-${a}->${b}`, `+${a}->${b}`, `-${a}->${b}`])
 })
@@ -487,11 +489,22 @@ test('20) ancestors/descendants 沿 kind 遍历且不含自身', async () => {
   const leaf = (await app.create('g3')).agent.id
   const relations = app.ctx.relations
 
-  relations.relate(root, mid)
-  relations.relate(mid, leaf)
+  relations.relate(root, mid, 'sub')
+  relations.relate(mid, leaf, 'sub')
 
-  assert.deepEqual(relations.descendants(root), [mid, leaf])
-  assert.deepEqual(relations.ancestors(leaf), [root, mid])
-  assert.deepEqual(relations.descendants(mid), [leaf])
-  assert.deepEqual(relations.ancestors(root), [])
+  assert.deepEqual(relations.descendants(root, 'sub'), [mid, leaf])
+  assert.deepEqual(relations.ancestors(leaf, 'sub'), [root, mid])
+  assert.deepEqual(relations.descendants(mid, 'sub'), [leaf])
+  assert.deepEqual(relations.ancestors(root, 'sub'), [])
+})
+test('21) relation 核心不内置任何关系类型', async () => {
+  const ctx = new Context()
+  await ctx.use(AgentRegistry)
+  ctx.agents.registerDriver(() => new StubDriver())
+  await ctx.use(RelationRegistry)
+
+  assert.deepEqual(ctx.relations.kinds(), [])
+  const a = (await ctx.agents.create({ id: agentId('h1') })).agent.id
+  const b = (await ctx.agents.create({ id: agentId('h2') })).agent.id
+  assertCode(() => ctx.relations.relate(a, b, 'sub'), 'RELATION_UNKNOWN_KIND')
 })
