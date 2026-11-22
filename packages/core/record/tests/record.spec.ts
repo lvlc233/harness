@@ -251,7 +251,15 @@ test('assistant tool calls round-trip through the projection', async () => {
     toolCalls: [{ callId, name: 'read', arguments: '{"path":"a.txt"}' }],
   }])
 })
-// 让编译器仍然使用导出的 event 类型。
+
+test('tool results preserve isError in the projection', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r16'))
+  const callId = cid('call-err')
+  record.append('tool/result', { callId, content: 'boom', isError: true })
+
+  assert.deepEqual(record.deriveMessages(), [{ role: 'tool', callId, content: 'boom', isError: true }])
+})// 让编译器仍然使用导出的 event 类型。
 const eventCheck: RecordEvent | undefined = undefined
 void eventCheck
 const messageCheck: Message | undefined = undefined

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 只追加的 record 日志：无损 JSON 的 event 校验、派生的模型历史，
  * 以及 fork。拥有实例的 service 在 `index.ts`；本模块只负责一条日志，
  * 不承担别的职责。
@@ -94,8 +94,13 @@ function builtinMessage(event: RecordEvent): Message | undefined {
       return data.toolCalls === undefined ? message : { ...message, toolCalls: data.toolCalls }
     }
     case 'tool/result': {
-      const data = event.data as { callId: CallId; content: string }
-      return { role: 'tool', callId: data.callId, content: String(data.content) }
+      const data = event.data as { callId: CallId; content: string; isError?: boolean }
+      return {
+        role: 'tool',
+        callId: data.callId,
+        content: String(data.content),
+        ...(data.isError === true ? { isError: true } : {}),
+      }
     }
     default:
       return undefined

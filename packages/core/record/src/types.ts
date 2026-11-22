@@ -31,7 +31,13 @@ export interface AssistantToolCall {
 export type Message =
   | { readonly role: 'user'; readonly content: string }
   | { readonly role: 'assistant'; readonly content: string; readonly toolCalls?: readonly AssistantToolCall[] }
-  | { readonly role: 'tool'; readonly callId: CallId; readonly content: string }
+  | {
+    readonly role: 'tool'
+    readonly callId: CallId
+    readonly content: string
+    /** 该结果是否代表工具失败；缺省表示成功。 */
+    readonly isError?: boolean
+  }
 
 /** 日志 event 类型的可合并扩展表。 */
 export interface RecordEventMap {
@@ -39,8 +45,8 @@ export interface RecordEventMap {
   'user/message': { content: string }
   /** 一条 assistant 回复；可携带它请求的工具调用。 */
   'assistant/message': { content: string; toolCalls?: readonly AssistantToolCall[] }
-  /** 一条 tool 结果，绑定到它所应答的调用。 */
-  'tool/result': { callId: CallId; content: string }
+  /** 一条 tool 结果，绑定到它所应答的调用；`isError` 区分失败与正常文本。 */
+  'tool/result': { callId: CallId; content: string; isError?: boolean }
 }
 
 /** {@link RecordEventMap} 中声明的全部 event 类型。 */

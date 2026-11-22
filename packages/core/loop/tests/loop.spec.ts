@@ -1,4 +1,4 @@
-﻿/**
+/**
  * loop 包的契约测试：一轮 user→assistant、两次输入的先后、绑定校验失败、
  * 模型失败、cancel 中止、dispose，以及工具调用的投影与不执行。
  *
@@ -447,6 +447,11 @@ test('15) 工具失败写成 isError 文本，回合继续', async () => {
     'tool/result:tool "boom" failed: kaboom',
     'assistant/message:工具失败了',
   ])
+  const toolResult = app.ctx.records
+    .get(app.recordId)
+    ?.events()
+    .find((event) => event.type === 'tool/result')
+  assert.equal((toolResult?.data as { isError?: boolean }).isError, true)
   assert.deepEqual(app.errors, [])
   await handle.dispose()
 })
@@ -498,5 +503,52 @@ test('17) ctx.tools 的 schema 进入请求', async () => {
   await handle.whenIdle()
 
   assert.deepEqual(llm.requests[0].tools?.map((entry) => entry.name), ['read'])
+  await handle.dispose()
+})
+test('18) 工具执行中途取消：为悬挂调用补 isError 结果，下一轮历史仍合法', async () => {
+  const app = await boot()
+  let markStarted!: () => void
+  const started = new Promise<void>((resolve) => { markStarted = resolve })
+  app.ctx.tools.declare({
+    name: 'hang',
+    description: 'hang',
+    parameters: { type: 'object' },
+    execute(_input, context) {
+      markStarted()
+      return new Promise((_resolve, reject) => {
+        context.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    },
+  })
+  const llm = installLlm(app.ctx, [
+    [
+      { type: 'tool-call', callId: 'c1', name: 'hang', arguments: '{}' },
+      { type: 'done', finishReason: 'tool-calls' },
+    ],
+    say('继续'),
+  ])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '开始' })
+  await started
+  handle.cancel({ kind: 'user' })
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  await waitFor(
+    'error tool result after abort',
+    () => record.events().some((event) => event.type === 'tool/result'),
+  )
+  const toolResults = record.events().filter((event) => event.type === 'tool/result')
+  assert.equal(toolResults.length, 1)
+  assert.equal((toolResults[0]?.data as { isError?: boolean }).isError, true)
+
+  // 下一轮从 record 重建历史：assistant(toolCalls) 后面有对应的 tool 结果。
+  handle.send({ content: '继续' })
+  await handle.whenIdle()
+  const second = llm.requests[1]?.messages ?? []
+  const toolIndex = second.findIndex((message) => message.role === 'tool')
+  assert.ok(toolIndex >= 0, 'history must contain the answered tool call')
+  assert.equal(second[toolIndex]?.toolCallId, 'c1')
   await handle.dispose()
 })
