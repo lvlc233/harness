@@ -1,4 +1,4 @@
----
+﻿---
 description: "`ctx.records` 背后的 `RecordStore` 服务：活跃的只追加 record 日志、经校验的无损 JSON 事件、按 event 类型注册的模型消息 projection、隐藏的替换区间，以及 fork。"
 kind: "package-reference"
 ---
@@ -129,14 +129,14 @@ child.meta                      // { forkedFrom: 'r1', inheritedEventCount: n }
 child.append('user/message', { content: 'child-only' }) // parent.seq unchanged
 ```
 
-`fork()` 把前缀复制进一条新的独立 record，并把 `forkedFrom` 与 `inheritedEventCount` 记进它冻结的 `meta`。边界默认是最新一条 event，必须是已提交日志内的整数；空 record 在边界为 `-1` 或 `0` 时 fork 出空子 record。
+`fork()` 把前缀复制进一条新的独立 record，并把 `forkedFrom` 与 `inheritedEventCount` 记进它冻结的 `meta`。边界默认是最新一条 event，必须是已提交日志内的整数；空 record 在边界为 `-1` 或 `0` 时 fork 出空子 record。fork 还会继承在边界处已经生效的替换区间；父 record 之后新增的区间只留在父 record。
 
 ### 查找、列出与遗忘 record
 
 ```text
 ctx.records.get(record.id)    // Record | undefined
 ctx.records.list()            // readonly Record[], frozen, in creation order
-ctx.records.remove(record.id) // drops the registry entry; the log is untouched
+ctx.records.remove(record.id) // drops the registry entry and detaches it; reads still work
 ```
 
 ### 观察追加
@@ -221,7 +221,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 | [`src/index.ts`](src/index.ts) | `RecordStore` 服务：`create`、`get`、`list`、`remove`、projection 表、为 fork 服务的 `spawn`、`publishAppend`、`ctx.records` 增强与默认导出 |
 | [`src/record.ts`](src/record.ts) | `Record`：追加校验、派生历史、`fork`，以及 `record/append` 事件声明 |
 | [`src/types.ts`](src/types.ts) | `RecordId`、`RecordSeq`、`CallId`、`AssistantToolCall`、`Message`、`RecordEventMap`、`RecordEventType`、`RecordEvent`、`MessageProjection`、`AppendOptions`、`RecordMeta` |
-| [`tests/record.spec.ts`](tests/record.spec.ts) | 十六条行为契约：提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表与事件 |
+| [`tests/record.spec.ts`](tests/record.spec.ts) | 十九条行为契约：提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表与事件 |
 
 </details>
 
@@ -262,9 +262,6 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 这些是当前约定本身的约束，不是任务积压。
 
 - **只在内存里。** 没有持久化、没有文件、重启后无法回放：record 的寿命等于 store 和进程的寿命。
-- **`remove()` 只遗忘注册表条目。** `Record` 因为直接持有 store 引用，它的日志还在、还能派生、还能继续发布 `record/append`。
-- **`fork()` 不复制隐藏区间。** 子 record 继承 event 但不继承替换区间，因此它的派生历史会把父 record 隐藏的 event 重新露出来。
-- **`spawn()` 跳过重复检查。** 它生成 `record-<n>` 后直接写 map，所以先前显式创建的 `record-<n>` 可能被静默覆盖，而同样的冲突 `create()` 会拒绝。
 - **校验是结构性的，不是语义性的。** 任何带声明键的普通对象都会被接受；`tool/result` 指名一个不存在的 `callId` 照样提交成功，调用与结果从不配对检查。
 - **没有删除，也没有压缩。** 只追加：被替换的 event 留在日志里、留在 `events()` 里，日志永不缩短。
 - **没有按 record 划分的 projection。** 一个 store 一张表；某条 record 无法退出某个覆盖。
@@ -280,7 +277,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 <summary>维护者的工作上下文——点击展开</summary>
 
 - `npm run check`——TypeScript 加导出 JSDoc 门禁；`RecordStore`、`Record` 与每个导出类型都写了 JSDoc。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包十六条覆盖提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表与事件。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包十九条覆盖提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表与事件。
 - `package.json` 只导出 `.` → `src/index.ts`，它再导出全部类型与 `Record` 类；`cordis` 与 `@new-harness/brand` 是 peer dependency。
 - record 是仓库里模型历史的事实来源：`@new-harness/llm` 接受已经构造好的 `LlmMessage[]`，由 loop 把 `deriveMessages()` 的输出映射过去。本包从不 import LLM 包。
 

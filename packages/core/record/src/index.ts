@@ -11,6 +11,7 @@ import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import { Record } from './record.ts'
 import type {
+  HiddenRange,
   MessageProjection,
   RecordEvent,
   RecordEventType,
@@ -68,11 +69,16 @@ export class RecordStore extends Service {
   }
 
   /**
-   * 忘掉一条 record。它的 event 日志不受影响。
+   * 忘掉一条 record：从注册表移除，并阻止它继续 append。
+   *
+   * 已提交的 event 日志仍可读取；再次 append 会抛错，也不会再发布 `record/append`。
    * @param id - record 标识。
    */
   remove(id: RecordId): void {
+    const record = this.records.get(id)
+    if (record === undefined) return
     this.records.delete(id)
+    record.detach()
   }
 
   /**
@@ -93,13 +99,24 @@ export class RecordStore extends Service {
 
   /**
    * 以新标识接管一条带种子的 record；支撑 {@link Record.fork}。
+   *
+   * id 由计数器生成，跳过已被显式创建占用的编号，避免静默覆盖。
    * @param seed - 要复制的、已校验的前缀。
    * @param meta - fork 来源信息。
+   * @param hidden - 随前缀继承的隐藏区间。
    * @returns 被接管的 record。
    */
-  spawn(seed: readonly RecordEvent[], meta: RecordMeta): Record {
-    const id = brandString<RecordId>(`record-${++this.counter}`)
-    const record = new Record(this, id, seed, meta)
+  spawn(
+    seed: readonly RecordEvent[],
+    meta: RecordMeta,
+    hidden: readonly HiddenRange[] = [],
+  ): Record {
+    let id: RecordId
+    do {
+      this.counter += 1
+      id = brandString<RecordId>(`record-${this.counter}`)
+    } while (this.records.has(id))
+    const record = new Record(this, id, seed, meta, hidden)
     this.records.set(id, record)
     return record
   }

@@ -129,14 +129,14 @@ child.meta                      // { forkedFrom: 'r1', inheritedEventCount: n }
 child.append('user/message', { content: 'child-only' }) // parent.seq unchanged
 ```
 
-`fork()` copies the prefix into a new independent record and records `forkedFrom` and `inheritedEventCount` in its frozen `meta`. The boundary defaults to the newest event and must be an integer inside the committed log; an empty record forks into an empty child when the boundary is `-1` or `0`.
+`fork()` copies the prefix into a new independent record and records `forkedFrom` and `inheritedEventCount` in its frozen `meta`. The boundary defaults to the newest event and must be an integer inside the committed log; an empty record forks into an empty child when the boundary is `-1` or `0`. A fork also inherits replacement ranges that were already active at the boundary; ranges created later in the parent stay parent-only.
 
 ### Find, list, and forget records
 
 ```text
 ctx.records.get(record.id)    // Record | undefined
 ctx.records.list()            // readonly Record[], frozen, in creation order
-ctx.records.remove(record.id) // drops the registry entry; the log is untouched
+ctx.records.remove(record.id) // drops the registry entry and detaches it; reads still work
 ```
 
 ### Observe appends
@@ -221,7 +221,7 @@ The `<reason>` after the JSON path is one of `non-finite number`, `unsupported b
 | [`src/index.ts`](src/index.ts) | `RecordStore` service: `create`, `get`, `list`, `remove`, the projection table, `spawn` for forks, `publishAppend`, the `ctx.records` augmentation, default export |
 | [`src/record.ts`](src/record.ts) | `Record`: append validation, derived history, `fork`, and the `record/append` event declaration |
 | [`src/types.ts`](src/types.ts) | `RecordId`, `RecordSeq`, `CallId`, `AssistantToolCall`, `Message`, `RecordEventMap`, `RecordEventType`, `RecordEvent`, `MessageProjection`, `AppendOptions`, `RecordMeta` |
-| [`tests/record.spec.ts`](tests/record.spec.ts) | The sixteen behavior contracts: commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, and events |
+| [`tests/record.spec.ts`](tests/record.spec.ts) | The nineteen behavior contracts: commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, and events |
 
 </details>
 
@@ -262,9 +262,6 @@ Indirect. `deriveMessages()` recomputes from the log on every call and returns t
 These are current constraints of the contract, not a task backlog.
 
 - **In memory only.** No persistence, no file, no replay after a restart: a record lives as long as the store and the process.
-- **`remove()` only forgets the registry entry.** The `Record` keeps its log, keeps deriving, and keeps publishing `record/append`, because it holds its store reference directly.
-- **`fork()` does not copy hidden ranges.** The child inherits the events but not the replacement ranges, so its derived history re-exposes events the parent was hiding.
-- **`spawn()` skips the duplicate check.** It generates `record-<n>` and writes the map directly, so an explicitly created `record-<n>` can be overwritten silently while `create()` would reject the same collision.
 - **Validation is structural, not semantic.** Any plain object with the declared keys is accepted; a `tool/result` naming an unknown `callId` commits fine, and calls are never paired with results.
 - **No deletion or compaction.** Append-only: replaced events stay in the log and in `events()`, and the log never shrinks.
 - **No per-record projections.** One table per store; a record cannot opt out of an override.
@@ -280,7 +277,7 @@ These are current constraints of the contract, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate; `RecordStore`, `Record`, and every exported type carry JSDoc.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's sixteen cover commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, and events.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's nineteen cover commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, and events.
 - `package.json` exports only `.` → `src/index.ts`, which re-exports all types and the `Record` class; `cordis` and `@new-harness/brand` are peer dependencies.
 - The record is the repository's source of truth for model history: `@new-harness/llm` accepts an already-built `LlmMessage[]`, and the loop maps `deriveMessages()` output onto it. This package never imports the LLM package.
 

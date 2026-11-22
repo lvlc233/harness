@@ -264,3 +264,62 @@ const eventCheck: RecordEvent | undefined = undefined
 void eventCheck
 const messageCheck: Message | undefined = undefined
 void messageCheck
+
+test('fork inherits hidden replace ranges that were already active at the boundary', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r17'))
+  record.append('user/message', { content: 'a' })
+  record.append('assistant/message', { content: 'b' })
+  record.append('user/message', { content: 'c' })
+  record.append('user/message', { content: 'summary' }, {
+    surface: 'replace',
+    startSeq: 0,
+    endSeq: 1,
+  })
+
+  assert.deepEqual(record.deriveMessages(), [
+    { role: 'user', content: 'c' },
+    { role: 'user', content: 'summary' },
+  ])
+  assert.deepEqual(record.fork().deriveMessages(), [
+    { role: 'user', content: 'c' },
+    { role: 'user', content: 'summary' },
+  ])
+  // 在替换 event 之前 fork：替换尚未发生，原始历史应当可见。
+  assert.deepEqual(record.fork(2).deriveMessages(), [
+    { role: 'user', content: 'a' },
+    { role: 'assistant', content: 'b' },
+    { role: 'user', content: 'c' },
+  ])
+})
+
+test('fork skips auto ids that were explicitly created', async () => {
+  const ctx = await boot()
+  ctx.records.create(rid('record-1'))
+  const parent = ctx.records.create(rid('parent'))
+  parent.append('user/message', { content: 'x' })
+
+  const child = parent.fork()
+  assert.notEqual(String(child.id), 'record-1')
+  assert.equal(ctx.records.get(child.id), child)
+  assert.equal(ctx.records.get(rid('record-1'))?.events().length, 0)
+})
+
+test('remove detaches the record: append throws and no further events are published', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r18'))
+  const seen: string[] = []
+  ctx.on('record/append', (observed, event) => seen.push(`${String(observed.id)}:${event.seq}`))
+
+  record.append('user/message', { content: 'a' })
+  ctx.records.remove(record.id)
+
+  assert.equal(ctx.records.get(record.id), undefined)
+  assert.throws(
+    () => record.append('user/message', { content: 'b' }),
+    /has been removed from its store/,
+  )
+  assert.deepEqual(seen, [`${String(record.id)}:0`])
+  // 已提交日志仍可读。
+  assert.deepEqual(record.deriveMessages(), [{ role: 'user', content: 'a' }])
+})

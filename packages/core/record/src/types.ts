@@ -1,4 +1,4 @@
-/**
+﻿/**
  * record 层的公共词汇：标识、可合并扩展的 event 表、模型消息，
  * 以及 projection 契约。这里只有形状；行为在 `record.ts`，service 在
  * `index.ts`。
@@ -80,4 +80,14 @@ export interface RecordMeta {
   readonly forkedFrom?: RecordId
   /** 从来源继承的已复制 event 数量。 */
   readonly inheritedEventCount?: number
+}
+
+/** 一段被 `surface:'replace'` 隐藏的区间；`at` 是产生它的替换 event 的 seq。 */
+export interface HiddenRange {
+  /** 隐藏区间起点（含）。 */
+  readonly startSeq: RecordSeq
+  /** 隐藏区间终点（含）。 */
+  readonly endSeq: RecordSeq
+  /** 产生隐藏的替换 event 的 seq。 */
+  readonly at: RecordSeq
 }

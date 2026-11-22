@@ -6,6 +6,7 @@
  * @module @new-harness/record
  */
 
+import type { HiddenRange } from './types.ts'
 import type { RecordStore } from './index.ts'
 import type {
   AppendOptions,
@@ -116,7 +117,8 @@ export class Record {
 
   private readonly store: RecordStore
   private readonly log: RecordEvent[] = []
-  private readonly hidden: Array<{ readonly startSeq: RecordSeq; readonly endSeq: RecordSeq }> = []
+  private readonly hidden: HiddenRange[] = []
+  private detached = false
 
   /**
    * 用一段种子前缀构建 record。
@@ -124,12 +126,20 @@ export class Record {
    * @param id - 稳定标识。
    * @param seed - 待接管的、已校验的 event，按 seq 顺序。
    * @param meta - record 来自 fork 时的来源信息。
+   * @param hidden - 随前缀一起继承的隐藏区间。
    */
-  constructor(store: RecordStore, id: RecordId, seed: readonly RecordEvent[] = [], meta: RecordMeta = {}) {
+  constructor(
+    store: RecordStore,
+    id: RecordId,
+    seed: readonly RecordEvent[] = [],
+    meta: RecordMeta = {},
+    hidden: readonly HiddenRange[] = [],
+  ) {
     this.store = store
     this.id = id
     this.meta = Object.freeze({ ...meta })
     for (const event of seed) this.log.push(event)
+    for (const range of hidden) this.hidden.push({ ...range })
   }
 
   /** 已提交 event 的数量，同时也是下一个 seq。 */
@@ -162,6 +172,9 @@ export class Record {
    * @returns 已提交的 event。
    */
   append<T extends RecordEventType>(type: T, data: RecordEventMap[T], options: AppendOptions = {}): RecordEvent<T> {
+    if (this.detached) {
+      throw new Error(`record "${this.id}" has been removed from its store`)
+    }
     if (options.surface === 'replace') {
       const { startSeq, endSeq } = options
       if (startSeq === undefined || endSeq === undefined) {
@@ -173,7 +186,8 @@ export class Record {
       if (startSeq < 0 || endSeq < startSeq || endSeq >= this.log.length) {
         throw new Error(`replace range ${startSeq}..${endSeq} is outside the committed log`)
       }
-      this.hidden.push({ startSeq, endSeq })
+      // `at` 记下产生隐藏的替换 event 的 seq，fork 只继承 boundary 以内的区间。
+      this.hidden.push({ startSeq, endSeq, at: this.log.length })
     }
     const event = Object.freeze({
       seq: this.log.length,
@@ -212,13 +226,29 @@ export class Record {
       if (boundary !== -1 && boundary !== 0) {
         throw new Error(`fork boundary ${boundary} is outside the committed log`)
       }
-      return this.store.spawn([], { forkedFrom: this.id, inheritedEventCount: 0 })
+      return this.store.spawn([], { forkedFrom: this.id, inheritedEventCount: 0 }, [])
     }
     if (!Number.isInteger(boundary) || boundary < 0 || boundary >= this.log.length) {
       throw new Error(`fork boundary ${boundary} is outside the committed log`)
     }
     const prefix = this.log.slice(0, boundary + 1)
-    return this.store.spawn(prefix, { forkedFrom: this.id, inheritedEventCount: prefix.length })
+    // 只继承 boundary 以内已经生效的隐藏区间；替换 event 在边界之后的，子 record
+    // 应当看到替换前的原始历史。
+    const hidden = this.hidden.filter((range) => range.at <= boundary)
+    return this.store.spawn(
+      prefix,
+      { forkedFrom: this.id, inheritedEventCount: prefix.length },
+      hidden,
+    )
+  }
+
+  /**
+   * 标记该 record 已从 store 移除；之后 {@link append} 抛错。
+   *
+   * 已提交日志仍可读取，便于移除后做审计或离线转存。
+   */
+  detach(): void {
+    this.detached = true
   }
 
   /** 某个 seq 是否落在被替换的区间内。 */
