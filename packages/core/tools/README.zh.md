@@ -1,0 +1,188 @@
+---
+description: "`ctx.tools` 注册表与有界并发执行器：`declare()`、`schemas()`、`execute()`，未知工具、坏 JSON、抛错与 `isError` 结果都落成单条调用的状态，而不是整批失败。"
+kind: "package-reference"
+---
+
+# @new-harness/tools
+
+[English](README.md) | 中文
+
+## 概述
+
+`@new-harness/tools` 提供 `ctx.tools`：一个声明工具、并执行模型给出的一批调用的 `ToolRegistry`。一条声明包含名字、说明、模型看到的 JSON Schema 参数，以及 `execute(input, context)` 函数。`execute(calls, options)` 用有界 worker 池跑这些调用——默认同时十条——按输入顺序为每条调用返回一条结果，各带 `callId`、`name`、`content` 与 `isError`。单条调用失败从不拒绝整批：未知工具、参数无法解析、工具抛错，或工具返回 `isError: true`，都变成那一条的错误结果。只有两种情况会拒绝 `execute()`：选项不合法，以及取消信号让后续调用不再被调度。本包不认识 agent、record 或 loop；它接收已解析好的调用，返回文本结果。
+
+## 目录
+
+- [使用本包](#use-this-package)
+- [理解实现](#understand-the-implementation)
+- [进一步探索](#further-exploration)
+- [模型体验](#model-experience)
+- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [开发备注](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## 使用本包
+
+### 挂载服务并声明工具
+
+`ToolRegistry` 继承 Cordis 的 `Service`，把自己注册为 `ctx.tools`，同时也是本包的默认导出。`declare()` 存一份浅冻结的声明副本，拒绝重名，并返回一个注册在服务 fiber 上的 disposer。
+
+```text
+import { Context } from 'cordis'
+import ToolRegistry from './src/index.ts'
+
+const ctx = new Context()
+await ctx.use(ToolRegistry) // provides ctx.tools
+
+ctx.tools.declare({
+  name: 'read_file',
+  description: 'read a text file',
+  parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+  execute(input) {
+    return { content: `read:${(input as { path: string }).path}` }
+  },
+})
+```
+
+`execute()` 可以返回结果，也可以返回结果的 promise。它的第二个参数带着 `signal`：工具可以监听这个 `AbortSignal`；调用方没给信号时，每条调用收到的是一个永不 abort 的新信号。
+
+### 执行一批调用
+
+`execute()` 返回 `{ results }`，每条调用一条，与输入对齐：
+
+```text
+const execution = await ctx.tools.execute([
+  { callId: 'c1', name: 'read_file', arguments: '{"path":"README.md"}' },
+  { callId: 'c2', name: 'missing', arguments: '{}' },
+])
+
+execution.results // same order as the calls:
+// [ { callId: 'c1', name: 'read_file', content: 'read:README.md', isError: false },
+//   { callId: 'c2', name: 'missing', content: 'unknown tool "missing"', isError: true } ]
+```
+
+`arguments` 是模型产出的 JSON 字符串；空串按 `{}` 解析。假设还有第三条调用的工具抛错：它会变成 `{ content: 'tool "boom" failed: kaboom', isError: true }`，其他调用不受影响。
+
+### 限制并发与取消
+
+```text
+const controller = new AbortController()
+const pending = ctx.tools.execute(calls, {
+  signal: controller.signal,
+  maxParallelToolCalls: 4, // default 10
+})
+
+controller.abort() // pending rejects; calls already running decide for themselves
+```
+
+abort 让池不再启动后续调用，并以拒绝结束挂起的 `execute()`。已经在跑的工具不会被注册表打断——它只在 `context.signal` 上看到同一个信号，想停下来的工具必须自己监听。`maxParallelToolCalls` 必须是正整数，其他值在第一条调用开跑之前就抛错。
+
+-----
+
+<a id="understand-the-implementation"></a>
+## 理解实现
+
+<details>
+<summary>实现细节——点击展开</summary>
+
+本节讲本包如何实现上面的行为；可观察的约定已写在[使用本包](#use-this-package)里。
+
+### 设计理念
+
+注册表拥有声明与调度，不拥有工作本身。工具就是一个普通函数加元数据，所以注册表可以完全不碰权限、沙箱、传输与结果格式：它解析参数、调用函数、记下文本。这让执行器小到可以完整推演，也把每项策略留在工具自己手里。
+
+### 调度与顺序
+
+`execute()` 算出 `workers = min(maxParallelToolCalls, calls.length)`，启动同样多的循环共用一个递增下标。每个 worker 取下一个下标、跑那条调用、把结果写进 `results[index]`，再取下一个；数组因此是按位置的，完成顺序不会渗进输出。`maxParallelToolCalls: 1` 时整批严格串行；调用列表为空时不启动 worker，结果是 `{ results: [] }`。
+
+### 错误分类
+
+```text
+unknown tool "<name>"                          -> isError, the batch continues
+invalid JSON arguments for tool "<name>": ...  -> isError, the batch continues
+tool "<name>" failed: <message>                -> isError, the batch continues
+tool returned { isError: true }                -> isError, the batch continues
+signal aborted while scheduling                -> execute() rejects
+maxParallelToolCalls not a positive integer    -> throws before any call runs
+```
+
+从一次调用到 `execute()` 抛错只有一条路径：worker 在调度下一条调用之前的 abort 检查，信号有 reason 就抛 `signal.reason`，否则抛 `new Error('tool execution aborted')`。工具自身的拒绝、JSON 解析失败与工具名缺失都只是普通数据。
+
+### 取消
+
+`signal` 到达两个地方：调度器每条调用前的检查，以及每个工具里的 `context.signal`。因此 abort 有两个相互独立的效果——池不再分发新工作，监听信号的工具可以停掉自己的活并拒绝，注册表再把那记成该调用的 `isError` 结果。工具若无视信号，结果仍会被算出来，但整批已经拒绝，调用方拿不到。
+
+### 声明与 schema
+
+`declare()` 用 `tool "<name>" is already declared` 拒绝重名，存下 `Object.freeze({ ...definition })`，并把移除动作注册成 `ctx.tools` 所在 context 上的 effect。返回的 disposer 只删自己那一条，所以被释放后重新声明的同名工具不会被旧 disposer 删掉。`schemas()` 按声明顺序返回冻结数组，元素是冻结的 `{ name, description, parameters }`；`parameters` 原样透传，本包既不校验也不解析它。
+
+### 源码地图
+
+| 文件 | 职责 |
+|---|---|
+| [`src/index.ts`](src/index.ts) | `ToolRegistry`：`declare()`、`schemas()`、worker 池版 `execute()`、错误归一化，以及 `ctx.tools` 增强 |
+| [`src/types.ts`](src/types.ts) | `ToolDefinition`、`ToolResult`、`ToolExecutionContext`、`ToolCallResult`、`ExecuteOptions`、`ToolExecution` |
+| [`tests/tools.spec.ts`](tests/tools.spec.ts) | 十条行为契约：声明、schema 表面、顺序、错误路径、并发上限、abort |
+
+</details>
+
+-----
+
+<a id="further-exploration"></a>
+## 进一步探索
+
+多数消费方看包级约定就够了；需要周边机制或设计出处时再读下面这些。
+
+- [`src/index.ts`](src/index.ts)——声明、worker 池与错误映射，总共八十行左右。
+- [`tests/tools.spec.ts`](tests/tools.spec.ts)——十条行为契约，包含上面每一条错误字符串。
+- [`src/types.ts`](src/types.ts)——工具可以返回什么，执行结果又带回什么给调用方。
+
+-----
+
+<a id="model-experience"></a>
+## 模型体验
+
+本包塑造工具调用的两端，但从不调用模型。
+
+### 模型看到什么
+
+`schemas()` 就是请求里声明的工具：名字、说明与参数，按声明顺序。模型给出调用之后，写回的工具结果就是 `content` 与 `isError`——错误文本是刻意对模型可见的，让模型自己纠正，而不是整轮失败。
+
+### Token 影响
+
+这里不统计、不截断、不格式化。每次调用每个 schema 都在请求里，每条结果的 `content` 有多长就多长；限制它的长度归调用方或某个 context section。
+
+### KV Cache 影响
+
+本身没有。工具声明是请求前缀的一部分，稳定的声明顺序与稳定的 schema 让这段前缀保持稳定；增删一个工具就会改变前缀。
+
+<a id="known-limitations-and-deferred-work"></a>
+## 已知限制与延期工作
+
+这些是当前约定本身的约束，不是任务积压。
+
+- **不校验参数。** 只跑 `JSON.parse`，`parameters` 从不与解析出的入参比对。需要 schema 校验的工具得自己在 `execute()` 里查并返回 `isError`。
+- **结果只有文本。** `ToolResult` 只有 `content` 与 `isError`；没有结构化载荷、附件、图片或流式结果。
+- **没有单工具超时或重试。** 挂住的工具会一直占着 worker 槽位直到结算；注册表不加截止时间，也没有重试策略。
+- **abort 不会自己取消工具。** 注册表只转发信号并停止调度；无视 `context.signal` 的工具在整批拒绝之后还会继续跑。
+- **并发上限是全局的。** `maxParallelToolCalls` 作用于整批而不是单个工具，多次 `execute()` 之间也没有限速或排队。
+- **声明对注册表全局可见。** 没有按 agent 或按轮次的工具可见性；过滤归调用方（context 层负责合并 schema）或另一个注册表。
+- **没有权限与沙箱。** 注册表执行任何被声明的工具；安全是声明方插件的责任。
+- **不截断结果。** 长工具输出会完整返回，除非上游有人裁剪，否则会一路进到模型。
+- **重名是拒绝而不是替换。** 重新声明必须先释放旧声明。
+
+<a id="dev-note"></a>
+## 开发备注
+
+<details>
+<summary>维护者的工作上下文——点击展开</summary>
+
+- `npm run check`——TypeScript 加导出 JSDoc 门禁。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的契约测试。
+- 本包没有演示脚本；`tests/tools.spec.ts` 就是可运行的参照。
+
+执行器必须保持通用：需要加传输、权限模型或 schema 校验器的改动，属于工具本身或更上层，而不是 `ToolRegistry`。上面描述的行为以十条契约测试为准。
+
+</details>

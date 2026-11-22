@@ -1,4 +1,4 @@
-/**
+﻿/**
  * context 层的公共词汇：一次组装的入参、section、工具 schema 来源、hook，
  * 以及组装产物。这里只声明形状；排序、插值、冻结与错误在 `index.ts`。
  *
@@ -89,7 +89,7 @@ export interface Assembly {
   readonly sections: readonly ResolvedSection[]
   /** section 文本按顺序用空行连接的渲染结果；system prompt 只是它的一种用法。 */
   readonly system: string
-  /** 这一步模型看到的输入顺序：历史消息在前，注入内容作为尾部用户消息。 */
+  /** 这一步模型看到的输入顺序：历史消息在前，注入内容插在最后一条用户消息之前。 */
   readonly messages: readonly LlmMessage[]
   /** 本次可用的工具声明，按来源注册顺序拼接。 */
   readonly tools: readonly ToolSchema[]

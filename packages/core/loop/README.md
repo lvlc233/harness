@@ -1,0 +1,244 @@
+---
+description: "The `ctx.agentLoop` driver factory: a ReAct step loop that writes each turn into a bound record — section assembly, one model call per step, tool execution, and `isError` results for unanswered calls."
+kind: "package-reference"
+---
+
+# @new-harness/loop
+
+English | [中文](README.zh.md)
+
+## Summary
+
+`@new-harness/loop` provides `ctx.agentLoop`, an `AgentLoop` service that registers a driver factory with `ctx.agents`. Every agent created with a loop binding runs turns: one user input becomes one record entry, then a ReAct step loop — assemble material, call the model, and if the reply requests tools, write the assistant's `toolCalls`, execute the tools, write their results, and call the model again. A turn ends when the model stops requesting tools; a turn that does not finish within `maxSteps` (default 8) ends as a failure. Everything the agent knows lives in the bound record: history is re-derived from it at every step, so nothing is cached in the driver. The package is deliberately one path only — no recursion, no sub-agents, no retries, no compaction — and a different organization is a different driver, not a change here.
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+### Mount in dependency order
+
+`AgentLoop` extends Cordis `Service`, registers itself as `ctx.agentLoop`, and declares `static inject = ['agents', 'records', 'llm', 'context', 'tools']`, so Cordis guarantees those services exist before the loop is constructed. Mount order is still worth writing explicitly: agent → record → llm → context → tools → loop.
+
+```text
+import { Context } from 'cordis'
+import AgentRegistry from '@new-harness/agent'
+import RecordStore from '@new-harness/record'
+import LlmRegistry from '@new-harness/llm'
+import ContextRegistry from '@new-harness/context'
+import ToolRegistry from '@new-harness/tools'
+import AgentLoop from '@new-harness/loop'
+
+const ctx = new Context()
+await ctx.use(AgentRegistry)   // ctx.agents: registry and driver factories
+await ctx.use(RecordStore)     // ctx.records: the logs a turn writes into
+await ctx.use(LlmRegistry)     // ctx.llm: provider routing and calls
+await ctx.use(ContextRegistry) // ctx.context: sections, variables, tool schemas
+await ctx.use(ToolRegistry)    // ctx.tools: declarations and execution
+await ctx.use(AgentLoop)       // ctx.agentLoop: registers the loop driver factory
+```
+
+Constructing `AgentLoop` registers the driver factory on `ctx.agents`; the registration is tied to the loop service's fiber, so unloading that fiber makes `create()` fall back to `AGENT_NO_DRIVER`. The factory is a normal `registerDriver` registration, which means the most recently registered factory wins.
+
+### Bind a record and a model route
+
+A loop agent's binding is its driver payload. `record` must already exist in `ctx.records`, and `route` must name a registered provider.
+
+```text
+const record = ctx.records.create() // id is branded RecordId; a concrete id works too
+
+const handle = await ctx.agents.create({
+  driver: {
+    record: record.id,
+    route: { provider: 'my-provider', model: 'my-model' },
+    maxSteps: 8,             // optional; default 8
+    maxParallelToolCalls: 4, // optional; default is the tools service default (10)
+  },
+})
+```
+
+Register the provider before creating agents (`ctx.llm.register('my-provider', makeProvider)`), or mount a provider package. The binding is read and validated at the start of every turn, not at `create()` time, so a missing record or a malformed route fails that turn with `agent/error` while the driver keeps waiting for the next input.
+
+### Provide context and tools
+
+A turn's request is assembled from `ctx.context` and the tools the context layer contributes. Declaring a section and declaring a tool are both enough to change what the model sees:
+
+```text
+ctx.context.registerSection({ name: 'persona', text: 'You are a careful coding agent.' })
+ctx.context.registerVariable('workspace', '/repo')
+
+ctx.tools.declare({
+  name: 'read_file',
+  description: 'read a text file',
+  parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+  execute(input) {
+    return { content: `read:${(input as { path: string }).path}` }
+  },
+})
+```
+
+The loop passes `ctx.tools.schemas()` into `assembly.tools` as direct tool declarations, and declares nothing itself. Context tool schema sources therefore merge with `ctx.tools` — and a duplicate name between them fails assembly for that turn.
+
+### Send input, cancel, dispose
+
+```text
+handle.send({ content: 'read README.md and summarize it' })
+await handle.whenIdle() // resolves when the turn settled; rejects with the turn's error
+
+handle.cancel({ kind: 'user' }) // aborts the model call or tool batch in flight
+await handle.dispose()         // aborts too, and the driver loop exits
+```
+
+Inputs are consumed one at a time, in the order the handle queued them, so turn two's request already contains turn one's history. `cancel()` only aborts work in flight — the model call, or a tool batch sharing the same signal; the agent's own phase handling turns that abort into an `agent/error` and a return to `idle`, and the next input starts a fresh turn.
+
+-----
+
+<a id="understand-the-implementation"></a>
+## Understand the implementation
+
+<details>
+<summary>Implementation internals — click to expand</summary>
+
+This section explains how the package realizes the behavior above; the observable contract is covered in [Use this package](#use-this-package).
+
+### Design concept
+
+The loop is a driver, not a scheduler. It is started by the agent runtime and talks to the rest of the app only through `ctx` services: `ctx.records` for state, `ctx.llm` for the model call, `ctx.context` for request material, `ctx.tools` for execution. That keeps the agent contract untouched — swapping this file for a graph driver or a batch driver is a different `registerDriver` call, and nothing in agent, record, llm, context, or tools changes.
+
+### Turn and step loop
+
+```text
+user input ──> record: user/message
+                   │
+            each step (up to maxSteps):
+                   ├─ record.deriveMessages() ──> LlmMessage[]
+                   ├─ host.takeInjected()     ──> string[]
+                   ├─ ctx.context.assemble({ agentId, recordId, messages, injected, tools })
+                   ├─ assembly.system   ──> leading system message (only when non-empty)
+                   ├─ assembly.messages ──> request messages
+                   ├─ assembly.tools    ──> request tools (omitted when empty)
+                   ├─ ctx.llm.call(...) ──> reply
+                   ├─ no tool calls: record: assistant/message; turn ends
+                   └─ tool calls:    record: assistant/message with toolCalls
+                                     ctx.tools.execute(...) ──> record: tool/result per call
+                                     next step
+```
+
+The driver holds no conversation state: `record.deriveMessages()` is the only source of history, which is why a tool result written in step *n* is visible to the request in step *n+1* with no copying. The `assembly.messages` array is used as-is after prepending the system message; the loop adds no messages of its own.
+
+### Tool failure compensation
+
+If `ctx.tools.execute()` rejects — a cancel aborts the batch, or the executor itself throws — the record already contains an assistant message that requested those calls. Leaving it unanswered would make the next request illegal, so the loop appends one `tool/result` per requested call with `content: "tool execution failed: <detail>"` and `isError: true`, then rethrows. The turn still fails — the error reaches `host.fail()` — but the log stays replayable.
+
+A tool's own failure does not take that path: `execute()` already converts it into a normal `isError` result, which is written back and the turn continues.
+
+### Binding validation
+
+`readBinding()` accepts only `{ record, route, maxSteps?, maxParallelToolCalls? }` with a non-empty record id, a route object with non-empty `provider` and `model`, and positive integers for the two optional limits. It runs inside the per-turn `try`, so every failure message below becomes an `agent/error` and the agent returns to `idle`; the loop itself keeps taking input.
+
+- `agent loop driver payload must be an object with { record, route }`
+- `agent loop binding.record must be a non-empty record id`
+- `agent loop binding.route must be an object with { provider, model }`
+- `agent loop binding.route must contain non-empty provider and model strings`
+- `agent loop binding.maxSteps must be a positive integer`
+- `agent loop binding.maxParallelToolCalls must be a positive integer`
+- `agent loop record "<id>" is not registered in ctx.records`
+
+Because validation happens before the user message is appended, a turn rejected this way leaves the record untouched.
+
+### Cancel and dispose
+
+`cancel(cause, keepInbox)` ignores its arguments and aborts the in-flight `AbortController`. If the abort lands during a model call, `ctx.llm.call()` surfaces it as a provider failure and the record keeps only the `user/message`; if it lands during a tool batch, `ctx.tools.execute()` rejects, the loop writes `isError` results for the unanswered calls, and the error still becomes an `agent/error`. `dispose()` closes the driver and aborts as well; the loop then exits on the next `take()` rejection. Neither method touches the record directly.
+
+### What the record holds
+
+A completed tool turn is journaled in the only shape the loop ever writes:
+
+```text
+#0  user/message       'read README.md'
+#1  assistant/message  '' with toolCalls [{ callId: 'c1', name: 'read_file', arguments: '{"path":"README.md"}' }]
+#2  tool/result        'read:README.md'
+#3  assistant/message  'It documents the package.'
+```
+
+Every request in the turn is rebuilt from this log, and the log is the only durable product of a turn.
+
+### Source map
+
+| File | Role |
+|---|---|
+| [`src/index.ts`](src/index.ts) | `AgentLoop` service and driver registration; `LoopDriver` with binding validation, the turn/step loop, tool execution, and error compensation; `record` message translation |
+| [`src/types.ts`](src/types.ts) | `LoopBinding`: `record`, `route`, optional `maxSteps` and `maxParallelToolCalls` |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | the eighteen behavior contracts: rounds and history, binding failures, provider failures, cancel, dispose, ReAct tool turns, `maxSteps`, injection and schemas |
+
+</details>
+
+-----
+
+<a id="further-exploration"></a>
+## Further Exploration
+
+The package-level contract is enough for most consumers; read these when you need the surrounding mechanics or the design this package follows.
+
+- [`src/index.ts`](src/index.ts) — the whole driver: one validation function, one run loop, one turn function.
+- [`tests/loop.spec.ts`](tests/loop.spec.ts) — the eighteen behavior contracts, driven by a scripted provider with no network.
+- [`src/types.ts`](src/types.ts) — the three required and two optional fields of a binding.
+- [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts) — a runnable ReAct turn: scripted provider, one tool, no network.
+
+-----
+
+<a id="model-experience"></a>
+## Model Experience
+
+This package makes every model request a turn needs; the request shape is the observable contract.
+
+### What the model sees
+
+One request per step: a leading system message built from the context sections (omitted when `assembly.system` is empty), the history derived from the record, injected text as user messages placed before the last user message, and the tool declarations from the context assembly. Tool calls are written back as `tool/result` messages with their `callId`, and the assistant message that requested them is replayed with `toolCalls` intact, so the model sees its own plan on the next step.
+
+### Token effect
+
+Nothing is counted, truncated, or summarized. History grows by at least two events per tool step and is re-sent in full at every step, so token cost grows with the number of steps and with the record's length. `maxSteps` bounds the step count, not the size of any request.
+
+### KV Cache effect
+
+The system message is assembled fresh each step but stays byte-identical while the section registry and variables are unchanged, so the request prefix is cache-friendly within a turn. History is append-only between steps, and injected content is inserted before the last user message rather than at the end, so the earlier prefix is preserved.
+
+<a id="known-limitations-and-deferred-work"></a>
+## Known Limitations and Deferred Work
+
+These are current constraints of the contract, not a task backlog.
+
+- **One turn at a time, one driver.** Each agent processes its FIFO serially; there is no parallelism across turns, no sub-agents, no fan-out, and no recursion.
+- **No retry, backoff, or provider fallback.** A failed model call fails the turn; the user message stays in the record, so retrying means sending it again and accumulating duplicates.
+- **No context budget or compaction.** Every step sends the full history derived from the record; there is no windowing, summarization, or token accounting anywhere in the path.
+- **No streaming to the caller.** The driver uses `ctx.llm.call()`, which aggregates the stream; text deltas and usage are not surfaced to a UI during a turn.
+- **`maxSteps` ends the turn with an error.** A model that keeps requesting tools hits `agent loop exceeded maxSteps (N) without finishing the turn`; the partial history stays.
+- **Binding validation is per turn, not per create.** A bad binding is reported as `agent/error` on every input instead of failing `create()`.
+- **The driver holds no state of its own.** Anything not written to the record — including injects not yet drained — cannot be recovered; a new agent bound to the same record continues from the log, but an in-memory context is lost with the old agent.
+- **Compensation results are synthetic.** When a tool batch is aborted, the `tool/result` entries read `tool execution failed: <detail>`; the original cause is only visible in the `agent/error`, not in the log.
+- **No persistence.** Records live in `ctx.records` in memory; the loop neither writes nor reads anything beyond that service.
+- **The newest registered driver wins.** If another package registers a driver factory after the loop, `create()` uses that one; the loop does not detect or report the conflict.
+
+<a id="dev-note"></a>
+## Dev Note
+
+<details>
+<summary>Working context for maintainers — click to expand</summary>
+
+- `npm run check` — TypeScript plus the export JSDoc gate.
+- `npm test` — contract tests under `packages/**/tests/*.spec.ts`.
+- `npx tsx tmp/loop-demo.ts` — prints a scripted ReAct turn's record events, derived history, and agent phase; no network.
+
+The driver stays one path on purpose. Adding recursion, a second model call shape, or compaction means writing a different driver and registering it, not growing this file. The eighteen contract tests are the reference for the behavior described above.
+
+</details>

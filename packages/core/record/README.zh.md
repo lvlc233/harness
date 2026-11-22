@@ -1,0 +1,289 @@
+---
+description: "`ctx.records` 背后的 `RecordStore` 服务：活跃的只追加 record 日志、经校验的无损 JSON 事件、按 event 类型注册的模型消息 projection、隐藏的替换区间，以及 fork。"
+kind: "package-reference"
+---
+
+# @new-harness/record
+
+[English](README.md) | 中文
+
+## 概述
+
+`@new-harness/record` 提供 `ctx.records`：一个 `RecordStore` 服务，拥有活跃的 `Record`，以及所有 record 共享的一张 projection 表。一条 record 是只追加的日志，里面的 event 经过校验且不可变，`seq` 连续无洞；每个 event 的负载都会被深拷贝并冻结，所以调用方事后怎么改都改不了已提交的历史。同一条日志通过按类型注册的 projection 派生出模型可见消息，把被替换的区间从派生表面隐藏掉而不删除它们，还能 fork 出一条独立子 record 复制某段前缀。本包只在内存里存东西，不认识 agent、loop 或提供方。挂载服务只注册 `ctx.records`，不创建任何 record。
+
+## 目录
+
+- [使用本包](#use-this-package)
+- [理解实现](#understand-the-implementation)
+- [进一步探索](#further-exploration)
+- [模型体验](#model-experience)
+- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [开发备注](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## 使用本包
+
+### 挂载服务
+
+`RecordStore` 继承 Cordis 的 `Service`，把自己注册为 `ctx.records`，同时也是本包的默认导出。`Record` 类也导出，但实例来自 `create()` 或 `fork()`。
+
+```text
+import { Context } from 'cordis'
+import { brandString } from '@new-harness/brand'
+import RecordStore from './src/index.ts'
+import type { RecordId } from './src/index.ts'
+
+const ctx = new Context()
+await ctx.use(RecordStore) // provides ctx.records
+
+const record = ctx.records.create(brandString<RecordId>('r1'))
+// create() with no argument allocates record-<n>
+```
+
+### 追加事件
+
+```text
+import type { CallId } from '@new-harness/record'
+
+const cid = (raw: string): CallId => brandString<CallId>(raw)
+
+record.append('user/message', { content: 'hello' })
+record.append('assistant/message', {
+  content: '',
+  toolCalls: [{ callId: cid('call-1'), name: 'read', arguments: '{"path":"a.txt"}' }],
+})
+record.append('tool/result', { callId: cid('call-1'), content: 'ok', isError: false })
+
+record.seq          // 3
+record.eventAt(1)   // the assistant event, or undefined
+record.events()     // readonly RecordEvent[], frozen, in seq order
+```
+
+`append()` 返回已提交的 `RecordEvent`，`seq` 从 0 开始连续分配，另外打一个 `time` epoch 毫秒时间戳。负载必须能无损往返 JSON：`bigint`、函数、symbol、值为 `undefined` 的字段、非有限数、环、稀疏数组空洞，以及非普通对象（`Date`、`Map`、类实例）都会以 `record event data is not lossless JSON at <path>: <reason>` 被拒绝，而被拒绝的负载什么也不会提交。
+
+### 派生模型历史
+
+```text
+import type { Message } from '@new-harness/record'
+
+const messages: readonly Message[] = record.deriveMessages()
+// [{ role: 'user', content: 'hello' },
+//  { role: 'assistant', content: '', toolCalls: [...] },
+//  { role: 'tool', callId: 'call-1', content: 'ok' }]
+```
+
+三种 event 类型有内置 projection；其他类型留在日志里，直到为它注册 projection 才会进入历史。
+
+| Event 类型 | 派生出的消息 |
+|---|---|
+| `user/message` | `{ role: 'user', content }` |
+| `assistant/message` | `{ role: 'assistant', content }`，event 带 `toolCalls` 时一并带上 |
+| `tool/result` | `{ role: 'tool', callId, content }`，event 带 `isError` 时补 `isError: true` |
+
+### 覆盖 projection
+
+```text
+const off = ctx.records.registerProjection('user/message', () => undefined)
+record.deriveMessages() // the user event no longer reaches history
+off()                   // restores the previous projection
+```
+
+`registerProjection()` 把 projection 存在 store 上，所以覆盖对该 store 的每条 record 都生效，包括在调用之前就已提交的 event。返回 `undefined` 会把该 event 从历史里去掉；返回一条 `Message` 会替换内置形状。返回的 disposer 只在当前注册仍是它装的那一个时，才恢复先前的 projection。
+
+新增 event 类型靠声明合并，和 `tests/record.spec.ts` 对 `test/note` 做的一样：
+
+```text
+declare module '../src/types.ts' {
+  interface RecordEventMap {
+    'test/note': { text: string }
+  }
+}
+```
+
+声明之后，该类型在 `append()`、`events()` 与 `registerProjection()` 里都能用；要进入派生历史，仍然需要一个 projection。
+
+### 在派生表面上隐藏已提交区间
+
+```text
+record.append('assistant/message', { content: 'summary' }, {
+  surface: 'replace',
+  startSeq: 0,
+  endSeq: 1,
+})
+// deriveMessages(): the summary, plus everything after seq 1
+// events(): all four events, including the replaced pair
+```
+
+`surface: 'replace'` 要求两个边界都给、都是整数，并且（在本 event 追加之前）满足 `0 <= startSeq <= endSeq < record.seq`。它只把这些 seq 从 `deriveMessages()` 里隐藏；event 仍在日志里，`eventAt()` 照样返回它们，`seq` 也照样计入它们。
+
+### fork 一条 record
+
+```text
+const child = record.fork()      // copy every committed event
+const partial = record.fork(0)   // copy seq 0 only; the boundary is inclusive
+
+child.id                        // a fresh record-<n>
+child.meta                      // { forkedFrom: 'r1', inheritedEventCount: n }
+child.append('user/message', { content: 'child-only' }) // parent.seq unchanged
+```
+
+`fork()` 把前缀复制进一条新的独立 record，并把 `forkedFrom` 与 `inheritedEventCount` 记进它冻结的 `meta`。边界默认是最新一条 event，必须是已提交日志内的整数；空 record 在边界为 `-1` 或 `0` 时 fork 出空子 record。
+
+### 查找、列出与遗忘 record
+
+```text
+ctx.records.get(record.id)    // Record | undefined
+ctx.records.list()            // readonly Record[], frozen, in creation order
+ctx.records.remove(record.id) // drops the registry entry; the log is untouched
+```
+
+### 观察追加
+
+```text
+ctx.on('record/append', (subject, event) => {
+  // subject: the Record, event: the committed event
+})
+```
+
+event 进入日志之后，store 在自己的 context 上发布 `record/append`，每次追加一条；每个监听器都会看到所有 record，所以按 `subject` 过滤。
+
+-----
+
+<a id="understand-the-implementation"></a>
+## 理解实现
+
+<details>
+<summary>实现细节——点击展开</summary>
+
+本节讲本包如何实现上面的行为；可观察的约定已写在[使用本包](#use-this-package)里。
+
+### 设计理念
+
+三个文件，三件事：store 拥有注册表和唯一一张 projection 表，一条 record 拥有一个只追加日志，`types.ts` 拥有词汇。这个切分跟随两件必须解耦的事——已经提交的是什么（不可变、编号连续），以及模型能看见什么（派生、可覆盖、可隐藏）。派生是对已提交状态的纯读：本包从不构造请求，也从不联系提供方。
+
+### 提交路径
+
+```text
+append(type, data, options)
+  -> if options.surface === 'replace': validate startSeq/endSeq against the committed log
+  -> snapshot(data): deep copy + freeze + reject anything JSON cannot round-trip
+  -> push Object.freeze({ seq: log.length, time: Date.now(), type, data })
+  -> store.publishAppend(record, event)  ->  ctx.emit('record/append', record, event)
+  -> return the frozen event
+```
+
+所有拒绝都发生在 push 之前，所以一次失败的 append 不动 `seq`，也不发布任何东西。snapshot 是复制而不是信任调用方的对象：数组与普通对象逐层重建并冻结，这就是为什么调用方改自己传进来的对象改不动历史。
+
+### 派生历史
+
+```text
+deriveMessages()
+  -> for each committed event in seq order:
+       skip it if its seq falls inside a hidden replacement range
+       projection = store.projectionFor(event.type) ?? builtinMessage
+       push projection(event) when it returns a message
+  -> return Object.freeze(messages)
+```
+
+projection 在派生时解析，不随 event 一起存，所以注册、替换或摘掉一个 projection 会改变该类型所有已有 event 的派生结果。隐藏区间记在 record 上，不在日志里，因此日志始终是「发生了什么」的完整记录，而派生表面可以是「模型该看什么」。
+
+### 不变量
+
+- `seq` 连续：event 编号 `0..n-1` 无空洞，且 `record.seq === record.events().length`。
+- 已提交 event 与调用方脱离并冻结；`append()` 之后改原负载，读者看到的东西不变。
+- 被拒绝的负载既不提交，也不发布。
+- 每次返回的集合都是新的冻结数组；日志增长不会改变更早的 `events()` 或 `deriveMessages()` 快照。
+- 隐藏区间只影响 `deriveMessages()`；没有任何东西从日志里被移除。
+- fork 复制日志数组，从不共享它，所以往子 record 追加碰不到父 record。
+- projection 表按 store 划分，该 store 的每条 record 共用。
+
+### 错误与消息
+
+本包不声明错误码。每次拒绝都是一个普通 `Error`，消息固定；需要分支的调用方按文本匹配。
+
+| 情形 | 消息 |
+|---|---|
+| 负载不是无损 JSON | `record event data is not lossless JSON at <path>: <reason>` |
+| `surface: 'replace'` 只给了一个边界 | `replace needs both startSeq and endSeq` |
+| `surface: 'replace'` 的边界不是整数 | `replace bounds must be integers` |
+| `surface: 'replace'` 的区间超出已提交日志 | `replace range <startSeq>..<endSeq> is outside the committed log` |
+| `fork()` 的边界超出已提交日志 | `fork boundary <boundary> is outside the committed log` |
+| `create()` 的 id 已在注册表里 | `record "<id>" already exists` |
+
+JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`、`unsupported function`、`unsupported symbol`、`cycle`、`sparse array hole`、`non-plain object`、`undefined value` 之一。路径是以 `data` 为根的点分路径，例如 `data.toolCalls[0].arguments`。
+
+### 源码地图
+
+| 文件 | 职责 |
+|---|---|
+| [`src/index.ts`](src/index.ts) | `RecordStore` 服务：`create`、`get`、`list`、`remove`、projection 表、为 fork 服务的 `spawn`、`publishAppend`、`ctx.records` 增强与默认导出 |
+| [`src/record.ts`](src/record.ts) | `Record`：追加校验、派生历史、`fork`，以及 `record/append` 事件声明 |
+| [`src/types.ts`](src/types.ts) | `RecordId`、`RecordSeq`、`CallId`、`AssistantToolCall`、`Message`、`RecordEventMap`、`RecordEventType`、`RecordEvent`、`MessageProjection`、`AppendOptions`、`RecordMeta` |
+| [`tests/record.spec.ts`](tests/record.spec.ts) | 十六条行为契约：提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表与事件 |
+
+</details>
+
+-----
+
+<a id="further-exploration"></a>
+## 进一步探索
+
+多数消费方看包级约定就够了；需要下面的机制时再读这些。
+
+- [`src/record.ts`](src/record.ts)——无损 JSON 快照校验、三个内置 projection 与 fork 都在一个文件里。
+- [`src/types.ts`](src/types.ts)——词汇表，包括可合并扩展的 `RecordEventMap` 与 `AppendOptions` 的表面控制。
+- [`tests/record.spec.ts`](tests/record.spec.ts)——十六条契约；里面的 `test/note` 增强就是新增 event 类型的完整示例。
+- [`../loop/src/index.ts`](../loop/src/index.ts)——把派生消息映射到 `@new-harness/llm` 消息形状的调用方。
+
+-----
+
+<a id="model-experience"></a>
+## 模型体验
+
+本包紧挨在模型请求的上游，但从不构造请求。`deriveMessages()` 是它唯一的模型向表面，是否转发由调用方决定。
+
+### 模型看到什么
+
+可能是派生的那个数组，而且只能经由调用方。一条派生 `Message` 带 `role` 与 `content`；assistant 消息还可能带 `toolCalls`（`callId`、`name`、`arguments`），tool 消息带 `callId` 与可选的 `isError`。record 不加系统提示词、不加封装、不加编号、不在消息之间加分隔：派生数组就是按 `seq` 顺序投影出来的 event。被 `surface: 'replace'` 隐藏的 event，正是模型看不到的那些。
+
+### Token 影响
+
+本包不产生也不计量。record 不统计、不估算、不截断、不摘要；每个已提交 event 都留在内存里，每个未被隐藏的 event 无论多长都会进派生数组。到模型手里的文本就是当初提交的文本。
+
+### KV Cache 影响
+
+间接。`deriveMessages()` 每次调用都从日志重算，对同一条日志和同一张 projection 表返回同一序列，因此只在末尾追加的调用方交给模型的是稳定前缀。注册一个 projection 或加一个替换区间，会从下一次调用起改变前缀。本包自己不缓存任何东西，也不持有提示词状态。
+
+<a id="known-limitations-and-deferred-work"></a>
+## 已知限制与延期工作
+
+这些是当前约定本身的约束，不是任务积压。
+
+- **只在内存里。** 没有持久化、没有文件、重启后无法回放：record 的寿命等于 store 和进程的寿命。
+- **`remove()` 只遗忘注册表条目。** `Record` 因为直接持有 store 引用，它的日志还在、还能派生、还能继续发布 `record/append`。
+- **`fork()` 不复制隐藏区间。** 子 record 继承 event 但不继承替换区间，因此它的派生历史会把父 record 隐藏的 event 重新露出来。
+- **`spawn()` 跳过重复检查。** 它生成 `record-<n>` 后直接写 map，所以先前显式创建的 `record-<n>` 可能被静默覆盖，而同样的冲突 `create()` 会拒绝。
+- **校验是结构性的，不是语义性的。** 任何带声明键的普通对象都会被接受；`tool/result` 指名一个不存在的 `callId` 照样提交成功，调用与结果从不配对检查。
+- **没有删除，也没有压缩。** 只追加：被替换的 event 留在日志里、留在 `events()` 里，日志永不缩短。
+- **没有按 record 划分的 projection。** 一个 store 一张表；某条 record 无法退出某个覆盖。
+- **新增 event 类型要指进 `src`。** `RecordEventMap` 声明在 `src/types.ts`，而 `package.json` 只导出包根，所以声明合并必须写一个能解析到该文件的路径——测试用的是 `'../src/types.ts'`——本仓库之外的消费方没有可用的导出子路径。
+- **错误不带 code。** 调用方必须匹配消息文本，文本是稳定的但不可机器识别。
+- **`time` 是挂钟时间。** 同一毫秒提交的两条 event 共享时间戳；`seq` 是唯一的顺序依据。
+- **没有容量上限。** 日志长度、record 数量、store 占用的内存都没有边界。
+
+<a id="dev-note"></a>
+## 开发备注
+
+<details>
+<summary>维护者的工作上下文——点击展开</summary>
+
+- `npm run check`——TypeScript 加导出 JSDoc 门禁；`RecordStore`、`Record` 与每个导出类型都写了 JSDoc。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包十六条覆盖提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表与事件。
+- `package.json` 只导出 `.` → `src/index.ts`，它再导出全部类型与 `Record` 类；`cordis` 与 `@new-harness/brand` 是 peer dependency。
+- record 是仓库里模型历史的事实来源：`@new-harness/llm` 接受已经构造好的 `LlmMessage[]`，由 loop 把 `deriveMessages()` 的输出映射过去。本包从不 import LLM 包。
+
+这里的设计压力在于「发生了什么」和「模型看到什么」是两个问题。把两者放进一条日志再加一层派生表面，正是 fork、替换区间与 projection 覆盖能在不改写已提交历史的前提下成立的原因。
+
+</details>

@@ -14,7 +14,8 @@ import type { RecordId } from '@new-harness/record'
  * loop driver 的创建负载：告诉这个 agent 往哪条 record 写、走哪个模型路由。
  *
  * 创建方式：`ctx.agents.create({ driver: { record, route } })`。
- * 缺字段或 record 未注册时，第一轮以 `agent/error` 失败，但驱动循环继续存活。
+ * 绑定每轮解析一次；缺字段或 record 未注册时，该轮以 `agent/error` 失败，
+ * 驱动循环继续存活，后续输入仍会重新解析。
  */
 export interface LoopBinding {
   /** 本 agent 写入的 record。 */

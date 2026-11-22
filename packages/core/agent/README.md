@@ -1,4 +1,4 @@
----
+﻿---
 description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `AgentHandle`, one delivery queue plus the injection channel, per-agent fiber context, and the  `agent/*` events for code that creates, drives, and observes agents."
 kind: "package-reference"
 ---
@@ -194,7 +194,7 @@ Three stages exist: `idle`, `running`, `stopping`. Failure is not one of them: `
 The package-level contract is enough for most consumers; read these when you need the surrounding mechanics or the design this package follows.
 
 - [`src/internal.ts`](src/internal.ts) — the queue, wake gating, phase transitions, and per-agent fiber in one file.
-- [`tests/agent.spec.ts`](tests/agent.spec.ts) — the twelve behavior contracts: ordering, wake gating, injection, phase events, cancel semantics, failure, and disposal.
+- [`tests/agent.spec.ts`](tests/agent.spec.ts) — the thirteen behavior contracts: ordering, wake gating, injection, phase events, cancel semantics, failure, and disposal.
 - [DSH reference implementation](../../../../deepseek-harness/packages/core/agent/README.md) — the package layout and README structure this package follows.
 
 -----
@@ -241,6 +241,6 @@ These are current constraints of the contract, not a task backlog.
 - `npm test` — contract tests under `packages/**/tests/*.spec.ts`.
 - `npx tsx tmp/agent-demo.ts` — prints the event timeline and asserts it.
 
-The package is the contract layer of the rebuild. The loop, model calls, tools, and history belong to separate packages planned on top of this contract; this package stays usable without them, and its twelve contract tests are the reference for the behavior described above.
+The package is the contract layer of the rebuild. The loop, model calls, tools, and history belong to separate packages planned on top of this contract; this package stays usable without them, and its thirteen contract tests are the reference for the behavior described above.
 
 </details>

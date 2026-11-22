@@ -1,0 +1,289 @@
+---
+description: "The `RecordStore` service behind `ctx.records`: live append-only record logs, validated lossless-JSON events, per-type model-message projections, hidden replacement ranges, and forks."
+kind: "package-reference"
+---
+
+# @new-harness/record
+
+English | [中文](README.zh.md)
+
+## Summary
+
+`@new-harness/record` provides `ctx.records` — a `RecordStore` service that owns live `Record`s and one projection table shared by all of them. A record is an append-only log of validated, immutable events with dense `seq`; each event's payload is deep-copied and frozen, so nothing a caller does afterwards can rewrite committed history. The same log derives model-visible messages through per-type projections, hides replaced ranges from that derived surface without deleting them, and forks into an independent child that copies a prefix. The package stores nothing outside memory and knows nothing about agents, loops, or providers. Mounting the service registers `ctx.records` and creates no record.
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+### Mount the service
+
+`RecordStore` extends Cordis `Service`, registers itself as `ctx.records`, and is the package default export. The `Record` class is exported too, but consumers obtain instances from `create()` or `fork()`.
+
+```text
+import { Context } from 'cordis'
+import { brandString } from '@new-harness/brand'
+import RecordStore from './src/index.ts'
+import type { RecordId } from './src/index.ts'
+
+const ctx = new Context()
+await ctx.use(RecordStore) // provides ctx.records
+
+const record = ctx.records.create(brandString<RecordId>('r1'))
+// create() with no argument allocates record-<n>
+```
+
+### Append events
+
+```text
+import type { CallId } from '@new-harness/record'
+
+const cid = (raw: string): CallId => brandString<CallId>(raw)
+
+record.append('user/message', { content: 'hello' })
+record.append('assistant/message', {
+  content: '',
+  toolCalls: [{ callId: cid('call-1'), name: 'read', arguments: '{"path":"a.txt"}' }],
+})
+record.append('tool/result', { callId: cid('call-1'), content: 'ok', isError: false })
+
+record.seq          // 3
+record.eventAt(1)   // the assistant event, or undefined
+record.events()     // readonly RecordEvent[], frozen, in seq order
+```
+
+`append()` returns the committed `RecordEvent` and assigns `seq` densely from 0, plus one `time` epoch-millisecond timestamp. The payload must round-trip through JSON losslessly: `bigint`, functions, symbols, `undefined` values, non-finite numbers, cycles, sparse array holes, and non-plain objects (`Date`, `Map`, class instances) are rejected with `record event data is not lossless JSON at <path>: <reason>`, and a rejected payload commits nothing.
+
+### Derive model history
+
+```text
+import type { Message } from '@new-harness/record'
+
+const messages: readonly Message[] = record.deriveMessages()
+// [{ role: 'user', content: 'hello' },
+//  { role: 'assistant', content: '', toolCalls: [...] },
+//  { role: 'tool', callId: 'call-1', content: 'ok' }]
+```
+
+Three event types have a built-in projection; every other type stays in the log and out of history until a projection is registered for it.
+
+| Event type | Derived message |
+|---|---|
+| `user/message` | `{ role: 'user', content }` |
+| `assistant/message` | `{ role: 'assistant', content }`, plus `toolCalls` when the event carries any |
+| `tool/result` | `{ role: 'tool', callId, content }`, plus `isError: true` when the event has it |
+
+### Override a projection
+
+```text
+const off = ctx.records.registerProjection('user/message', () => undefined)
+record.deriveMessages() // the user event no longer reaches history
+off()                   // restores the previous projection
+```
+
+`registerProjection()` stores the projection on the store, so the override applies to every record of that store, including events committed before the call. Returning `undefined` drops the event from history; returning a `Message` replaces the built-in shape. The returned disposer restores the previous projection only if the current registration is still the one it installed.
+
+A new event type is added by declaration merging, exactly as `tests/record.spec.ts` does for `test/note`:
+
+```text
+declare module '../src/types.ts' {
+  interface RecordEventMap {
+    'test/note': { text: string }
+  }
+}
+```
+
+Once declared, the type works with `append()`, `events()`, and `registerProjection()`; it still needs a projection to reach derived history.
+
+### Hide a committed range from the derived surface
+
+```text
+record.append('assistant/message', { content: 'summary' }, {
+  surface: 'replace',
+  startSeq: 0,
+  endSeq: 1,
+})
+// deriveMessages(): the summary, plus everything after seq 1
+// events(): all four events, including the replaced pair
+```
+
+`surface: 'replace'` requires both bounds, requires integers, and requires `0 <= startSeq <= endSeq < record.seq` measured before this event is appended. It hides those seqs from `deriveMessages()` only; the events stay in the log, `eventAt()` still returns them, and `seq` still counts them.
+
+### Fork a record
+
+```text
+const child = record.fork()      // copy every committed event
+const partial = record.fork(0)   // copy seq 0 only; the boundary is inclusive
+
+child.id                        // a fresh record-<n>
+child.meta                      // { forkedFrom: 'r1', inheritedEventCount: n }
+child.append('user/message', { content: 'child-only' }) // parent.seq unchanged
+```
+
+`fork()` copies the prefix into a new independent record and records `forkedFrom` and `inheritedEventCount` in its frozen `meta`. The boundary defaults to the newest event and must be an integer inside the committed log; an empty record forks into an empty child when the boundary is `-1` or `0`.
+
+### Find, list, and forget records
+
+```text
+ctx.records.get(record.id)    // Record | undefined
+ctx.records.list()            // readonly Record[], frozen, in creation order
+ctx.records.remove(record.id) // drops the registry entry; the log is untouched
+```
+
+### Observe appends
+
+```text
+ctx.on('record/append', (subject, event) => {
+  // subject: the Record, event: the committed event
+})
+```
+
+The store publishes `record/append` after the event entered the log, once per append, on its own context; every listener sees every record, so filter on `subject`.
+
+-----
+
+<a id="understand-the-implementation"></a>
+## Understand the implementation
+
+<details>
+<summary>Implementation internals — click to expand</summary>
+
+This section explains how the package realizes the behavior above; the observable contract is covered in [Use this package](#use-this-package).
+
+### Design concept
+
+Three files, three jobs: the store owns the registry and the single projection table, a record owns one append-only log, and `types.ts` owns the vocabulary. The split follows the two things that must stay uncoupled — what is committed (immutable, densely numbered) and what a model may see (derived, overridable, hideable). Deriving is a pure read over committed state: the package never builds a request and never contacts a provider.
+
+### Commit path
+
+```text
+append(type, data, options)
+  -> if options.surface === 'replace': validate startSeq/endSeq against the committed log
+  -> snapshot(data): deep copy + freeze + reject anything JSON cannot round-trip
+  -> push Object.freeze({ seq: log.length, time: Date.now(), type, data })
+  -> store.publishAppend(record, event)  ->  ctx.emit('record/append', record, event)
+  -> return the frozen event
+```
+
+Every rejection happens before the push, so a failed append leaves `seq` untouched and publishes nothing. The snapshot copies rather than trusting the caller's object: arrays and plain objects are rebuilt level by level and frozen, which is why a caller cannot rewrite history by mutating the object it passed.
+
+### Derived history
+
+```text
+deriveMessages()
+  -> for each committed event in seq order:
+       skip it if its seq falls inside a hidden replacement range
+       projection = store.projectionFor(event.type) ?? builtinMessage
+       push projection(event) when it returns a message
+  -> return Object.freeze(messages)
+```
+
+Projections are resolved at derivation time and are not captured per event, so registering, replacing, or removing one changes how every existing event of that type derives. Hidden ranges live on the record, not in the log, so the log stays a complete record of what happened while the derived surface can be what a model should see.
+
+### Invariants
+
+- `seq` is dense: events are numbered `0..n-1` with no gaps, and `record.seq === record.events().length`.
+- Committed events are detached and frozen; mutating the caller's payload after `append()` cannot change what a reader sees.
+- A rejected payload never commits and never publishes.
+- Every returned collection is a fresh frozen array; an earlier `events()` or `deriveMessages()` snapshot does not change when the log grows.
+- Hidden ranges affect `deriveMessages()` only; nothing is removed from the log.
+- A fork copies the log array; it never shares it, so appending to a child cannot reach the parent.
+- The projection table is per store, shared by every record of that store.
+
+### Errors and messages
+
+The package declares no error codes. Every rejection is a plain `Error` with a fixed message, and a caller that needs to branch matches the text.
+
+| Situation | Message |
+|---|---|
+| payload is not lossless JSON | `record event data is not lossless JSON at <path>: <reason>` |
+| `surface: 'replace'` with only one bound | `replace needs both startSeq and endSeq` |
+| `surface: 'replace'` with non-integer bounds | `replace bounds must be integers` |
+| `surface: 'replace'` with a range outside the committed log | `replace range <startSeq>..<endSeq> is outside the committed log` |
+| `fork()` with a boundary outside the committed log | `fork boundary <boundary> is outside the committed log` |
+| `create()` with an id already in the registry | `record "<id>" already exists` |
+
+The `<reason>` after the JSON path is one of `non-finite number`, `unsupported bigint`, `unsupported function`, `unsupported symbol`, `cycle`, `sparse array hole`, `non-plain object`, or `undefined value`. The path is a dotted path rooted at `data`, such as `data.toolCalls[0].arguments`.
+
+### Source map
+
+| File | Role |
+|---|---|
+| [`src/index.ts`](src/index.ts) | `RecordStore` service: `create`, `get`, `list`, `remove`, the projection table, `spawn` for forks, `publishAppend`, the `ctx.records` augmentation, default export |
+| [`src/record.ts`](src/record.ts) | `Record`: append validation, derived history, `fork`, and the `record/append` event declaration |
+| [`src/types.ts`](src/types.ts) | `RecordId`, `RecordSeq`, `CallId`, `AssistantToolCall`, `Message`, `RecordEventMap`, `RecordEventType`, `RecordEvent`, `MessageProjection`, `AppendOptions`, `RecordMeta` |
+| [`tests/record.spec.ts`](tests/record.spec.ts) | The sixteen behavior contracts: commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, and events |
+
+</details>
+
+-----
+
+<a id="further-exploration"></a>
+## Further Exploration
+
+The package-level contract is enough for most consumers; read these when you need the mechanics underneath it.
+
+- [`src/record.ts`](src/record.ts) — the lossless-JSON snapshot validator, the three built-in projections, and fork, in one file.
+- [`src/types.ts`](src/types.ts) — the vocabulary, including the extensible `RecordEventMap` and the `AppendOptions` surface control.
+- [`tests/record.spec.ts`](tests/record.spec.ts) — sixteen contracts; its `test/note` augmentation is the worked example of adding an event type.
+- [`../loop/src/index.ts`](../loop/src/index.ts) — the caller that maps derived messages onto `@new-harness/llm`'s message shape.
+
+-----
+
+<a id="model-experience"></a>
+## Model Experience
+
+This package sits directly upstream of a model request but never builds one. `deriveMessages()` is its only model-facing surface, and the caller decides whether to forward it.
+
+### What the model sees
+
+Potentially the derived array, and only through a caller. A derived `Message` carries `role` and `content`; an assistant message can also carry `toolCalls` (`callId`, `name`, `arguments`), and a tool message carries `callId` plus an optional `isError`. The record adds no system prompt, no framing, no numbering, and no separator between messages: the derived array is exactly the projected events in `seq` order. Events hidden by `surface: 'replace'` are precisely the events a model cannot see.
+
+### Token effect
+
+None produced or measured. The record does not count, estimate, truncate, or summarize; every committed event stays in memory, and every non-hidden event reaches the derived array however long it is. The text that reaches the model is exactly the text that was committed.
+
+### KV Cache effect
+
+Indirect. `deriveMessages()` recomputes from the log on every call and returns the same sequence for the same log and projection table, so a caller that appends only at the end hands the model a stable prefix. Registering a projection or adding a replacement range changes the prefix from the next call on. The package caches nothing and holds no prompt state.
+
+<a id="known-limitations-and-deferred-work"></a>
+## Known Limitations and Deferred Work
+
+These are current constraints of the contract, not a task backlog.
+
+- **In memory only.** No persistence, no file, no replay after a restart: a record lives as long as the store and the process.
+- **`remove()` only forgets the registry entry.** The `Record` keeps its log, keeps deriving, and keeps publishing `record/append`, because it holds its store reference directly.
+- **`fork()` does not copy hidden ranges.** The child inherits the events but not the replacement ranges, so its derived history re-exposes events the parent was hiding.
+- **`spawn()` skips the duplicate check.** It generates `record-<n>` and writes the map directly, so an explicitly created `record-<n>` can be overwritten silently while `create()` would reject the same collision.
+- **Validation is structural, not semantic.** Any plain object with the declared keys is accepted; a `tool/result` naming an unknown `callId` commits fine, and calls are never paired with results.
+- **No deletion or compaction.** Append-only: replaced events stay in the log and in `events()`, and the log never shrinks.
+- **No per-record projections.** One table per store; a record cannot opt out of an override.
+- **Adding an event type needs a specifier into `src`.** `RecordEventMap` is declared in `src/types.ts` and `package.json` exports only the package root, so the declaration merge has to name a path that resolves to that file — the tests use `'../src/types.ts'` — and a consumer outside this repository has no exported subpath for it.
+- **Errors carry no code.** Callers must match message text, which is stable but not machine-readable.
+- **`time` is wall-clock.** Two events committed in the same millisecond share a timestamp; `seq` is the only ordering authority.
+- **No size limit.** Nothing bounds the log length, the number of records, or the memory a store holds.
+
+<a id="dev-note"></a>
+## Dev Note
+
+<details>
+<summary>Working context for maintainers — click to expand</summary>
+
+- `npm run check` — TypeScript plus the export JSDoc gate; `RecordStore`, `Record`, and every exported type carry JSDoc.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's sixteen cover commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, and events.
+- `package.json` exports only `.` → `src/index.ts`, which re-exports all types and the `Record` class; `cordis` and `@new-harness/brand` are peer dependencies.
+- The record is the repository's source of truth for model history: `@new-harness/llm` accepts an already-built `LlmMessage[]`, and the loop maps `deriveMessages()` output onto it. This package never imports the LLM package.
+
+The interesting design pressure here is that "what happened" and "what the model sees" are different questions. Keeping them in one log with a derived surface is what makes forks, replacement ranges, and projection overrides possible without rewriting committed history.
+
+</details>

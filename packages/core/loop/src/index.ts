@@ -1,10 +1,10 @@
 /**
  * loop service（`ctx.agentLoop`）：向 `ctx.agents` 注册一个 driver 工厂，
- * 让每个 agent 按「一条输入 → 一次模型调用 → 一条回复」执行一轮，并把两端
- * 都写进绑定好的 record。
+ * 每个 agent 的一轮输入按 ReAct step 循环推进：组装材料、调模型、执行工具，
+ * 直到模型不再请求工具；全过程写进绑定好的 record。
  *
- * 这一层刻意只做一条最小主路径：不执行工具、不做多步编排、不定义子 agent。
- * 要换组织方式就换一个 driver 工厂；agent / record / llm 都不需要改。
+ * 这一层只做一条主路径：不定义子 agent、不做重试/压缩/审批；要换组织方式
+ * 就换一个 driver 工厂，agent / record / llm / context / tools 都不需要改。
  *
  * @module @new-harness/loop
  */

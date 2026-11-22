@@ -1,0 +1,248 @@
+---
+description: "DeepSeek 的 `LlmProvider`：`DeepSeekProvider` 与 `createDeepSeekProvider()` 把 `ChatRequest` 映射到 OpenAI 兼容的 `/chat/completions` 流式接口，再把 SSE 响应变回 `text-delta`、`tool-call` 与 `done` 事件。"
+kind: "package-reference"
+---
+
+# @new-harness/llm-deepseek
+
+[English](README.md) | 中文
+
+## 概述
+
+`@new-harness/llm-deepseek` 为 `@new-harness/llm` 的 `LlmProvider` 提供 DeepSeek 实现，走 OpenAI 兼容的 `POST /chat/completions` 流式接口。`DeepSeekProvider` 把 `ChatRequest` 映射成 wire 请求体，读回 SSE 响应，产出 `text-delta`、`tool-call` 与 `done` 事件；`createDeepSeekProvider()` 以函数形式构造同一个对象。本包只做协议适配：不认识 agent、record、loop、重试、限流或路由，也从不自己注册。用 `ctx.llm.register('deepseek', () => createDeepSeekProvider())` 组合它。API key 默认从 `DEEPSEEK_API_KEY` 读取，除非显式传入。
+
+## 目录
+
+- [使用本包](#use-this-package)
+- [理解实现](#understand-the-implementation)
+- [进一步探索](#further-exploration)
+- [模型体验](#model-experience)
+- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [开发备注](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## 使用本包
+
+### 挂载到 ctx.llm 后面
+
+适配器不是 Cordis 服务；它是交给 `@new-harness/llm` 的 provider 值。
+
+```text
+import { Context } from 'cordis'
+import LlmRegistry from '@new-harness/llm'
+import { createDeepSeekProvider } from './src/index.ts'
+
+const ctx = new Context()
+await ctx.use(LlmRegistry)
+
+ctx.llm.register('deepseek', () => createDeepSeekProvider())
+// the key comes from DEEPSEEK_API_KEY
+
+const reply = await ctx.llm.call({
+  route: { provider: 'deepseek', model: 'deepseek-chat' },
+  messages: [{ role: 'user', content: '你好' }],
+})
+```
+
+### 配置 provider
+
+```text
+const provider = new DeepSeekProvider({
+  apiKey: process.env.DEEPSEEK_API_KEY, // or omit and let apiKeyEnv do the read
+  apiKeyEnv: 'DEEPSEEK_API_KEY',        // default
+  baseUrl: 'https://api.deepseek.com',  // default; trailing slashes are stripped
+  fetch,                                // injection point for tests
+})
+```
+
+| 选项 | 默认 | 含义 |
+|---|---|---|
+| `apiKey` | — | 直接给出的 key；给了就以它为准，不再看环境变量。 |
+| `apiKeyEnv` | `DEEPSEEK_API_KEY` | `apiKey` 缺失时读取的环境变量名。 |
+| `baseUrl` | `https://api.deepseek.com` | API 根地址；拼 `/chat/completions` 之前会去掉结尾斜杠。 |
+| `fetch` | 全局 `fetch` | 实际使用的实现；测试靠注入它保持离线。 |
+
+key 在每次 `stream()` 时解析，所以轮换过的环境变量对下一次调用生效；只有内联 `apiKey` 会固定一个值。
+
+### 线上发出去的是什么
+
+```text
+POST {baseUrl}/chat/completions
+content-type: application/json
+authorization: Bearer <api key>
+
+{
+  "model": "<route.model>",
+  "messages": [ ... ],
+  "tools": [ ... ],                                // only when the request lists at least one
+  "max_tokens": 64,                                // only when set
+  "temperature": 0.2,                              // only when set
+  "stream": true,
+  "stream_options": { "include_usage": true }
+}
+```
+
+| 请求侧 | Wire 形态 |
+|---|---|
+| 角色为 `system` 或 `user` 的消息 | `{ role, content }`，原样 |
+| 带工具调用的 assistant 消息 | 正文为 `''` 时 `{ role: 'assistant', content: null }`，并加 `tool_calls: [{ id, type: 'function', function: { name, arguments } }]` |
+| 不带工具调用的 assistant 消息 | `{ role: 'assistant', content }`，即使正文为空也原样保留 |
+| `role: 'tool'` 消息 | `{ role: 'tool', content, tool_call_id: toolCallId }` |
+| `tools` | `[{ type: 'function', function: { name, description, parameters } }]`；列表为空时整个字段不出现 |
+| `maxTokens` / `temperature` | `max_tokens` / `temperature`；未给出时对应字段不出现 |
+
+### 回来的是什么
+
+```text
+const provider = createDeepSeekProvider() // reads DEEPSEEK_API_KEY
+for await (const event of provider.stream(request, controller.signal)) {
+  if (event.type === 'text-delta') process.stdout.write(event.text)
+  else if (event.type === 'tool-call') console.log(event.callId, event.name, event.arguments)
+  else console.log(event.finishReason, event.usage)
+}
+```
+
+- 每个非空的 `choices[0].delta.content` 在其 chunk 到达时立刻产出一条 `text-delta`。
+- 工具调用的分片按 `delta.index` 归组；`id` 与 `function.name` 在首个分片给出，`function.arguments` 跨分片累加。拼好的调用在 SSE 流结束后、`done` 之前，按 index 升序产出。
+- `finish_reason` 把 `tool_calls` 映射为 `tool-calls`、`length` 映射为 `length`，其余一律映射为 `stop`。
+- `usage` 取最后一个带非空 `usage` 的 chunk；缺失的 `prompt_tokens` 或 `completion_tokens` 记为 `0`。
+- `data: [DONE]` 结束整个流；不是合法 JSON 的 chunk 会被跳过，而不是让流失败。
+
+### 失败
+
+每个失败都是普通 `Error`；当这个 provider 经由 `ctx.llm` 调用时，`LlmError` 的错误码由 `@new-harness/llm` 附上。
+
+| 情形 | 消息 |
+|---|---|
+| 选项里没有 key，环境里也没有 | `deepseek api key is missing: set <env> or pass apiKey` |
+| 响应状态非 2xx | `deepseek request failed: HTTP <status> <响应体前 500 个字符>` |
+| 响应没有 body 流 | `deepseek response has no body` |
+| SSE 流结束时没有 finish reason | `deepseek stream ended without a finish reason` |
+
+`fetch` 失败或中止会原样向上传播；适配器不捕获、不包装、也不重试。
+
+-----
+
+<a id="understand-the-implementation"></a>
+## 理解实现
+
+<details>
+<summary>实现细节——点击展开</summary>
+
+本节讲本包如何实现上面的行为；可观察的约定已写在[使用本包](#use-this-package)里。
+
+### 设计理念
+
+一个类、一个方法、不注册。`DeepSeekProvider` 只持有四个私有值——key、读取 key 的变量名、base URL 与 `fetch` 实现——`stream()` 就是双向直译：请求对象变成 wire 请求体，SSE chunk 变成 `StreamEvent`。所有厂商形状都关在这个文件里，因此 `@new-harness/llm` 保持 provider 中立，本包保持可替换。
+
+### wire 流程
+
+```text
+ChatRequest
+  -> toWireMessage() per message, toWireTool() per tool, max_tokens/temperature when set
+  -> POST {baseUrl}/chat/completions   (stream: true, stream_options.include_usage)
+  -> sseData(): split on blank lines, strip \r, keep data: payloads, join multi-line data
+  -> per chunk: usage, content delta, tool_calls deltas keyed by index, finish_reason
+  -> buffered tool-call events, sorted by index
+  -> done { finishReason, usage? }
+```
+
+请求体每次调用构建一次；调用之间不缓存任何东西，也不保持连接。
+
+### SSE 读取
+
+`sseData()` 通过流式模式的 `TextDecoder` 读响应体，维护一个缓冲区，归一 `\r`，并按空行切出完整事件。事件内只保留以 `data:` 开头的行，切掉五个字符的前缀，对剩余部分去空白，多行 data 用换行连接。读取锁在 `finally` 里释放，所以被放弃或失败的读取不会漏流。
+
+### 工具调用拼装
+
+```text
+chunk 1: index 0, id "call-1", name "read", arguments ""
+chunk 2: index 0, arguments '{"path":'
+chunk 3: index 0, arguments '"a.txt"}'
+yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path":"a.txt"}' }
+```
+
+累加器是一张以 wire index 为键的 `Map`，初值是 `call-<index>`，因此没带 `id` 的分片也有可用的 id。带 `id` 的分片覆盖它；带 name 的分片覆盖 name；arguments 永远追加。循环结束后按 index 升序逐个产出，再产出 `done`。始终没有 finish reason 的流会抛错，而不是产出一条缺 `done` 的结束。
+
+### 不变量
+
+- 恰好一条 `done` 事件，永远是最后一条，且只在看到 finish reason 时产出。
+- 只读 `choices[0]`；从不发送 `n`，所以这条路径上不可能有额外 choice。
+- 文本增量按 chunk 逐条转发；适配器从不缓冲整段回复文本。
+- 工具调用的 arguments 是各分片按到达顺序的原样拼接。
+- 每次 `stream()` 一次 `fetch`；不重试、不退避、不复用连接。
+- `stream: true` 与 `stream_options.include_usage` 永远在请求体里，所以这里没有非流式路径。
+
+### 源码地图
+
+| 文件 | 职责 |
+|---|---|
+| [`src/index.ts`](src/index.ts) | `DeepSeekProvider`、`createDeepSeekProvider`、wire 消息与工具映射、SSE 读取、工具调用拼装 |
+| [`src/types.ts`](src/types.ts) | `DeepSeekOptions` |
+| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | 九条契约测试，全部注入 `fetch` |
+
+</details>
+
+-----
+
+<a id="further-exploration"></a>
+## 进一步探索
+
+适配器只有一个文件；接下来读这些。
+
+- [`src/index.ts`](src/index.ts)——全部翻译逻辑，包括 SSE 读取与工具调用累加器。
+- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts)——九条契约；`scriptedFetch` 与 `data()` 演示了不联网怎么脚本化一条 SSE 流。
+- [`../../core/llm/src/index.ts`](../../core/llm/src/index.ts)——调用这个 provider 的注册表，包括调用方实际看到的错误归一。
+- [DSH 参考实现](../../../../deepseek-harness/packages/llm/llm-deepseek/README.md)——参考实现里的 DeepSeek 适配器，可作对比。
+
+-----
+
+<a id="model-experience"></a>
+## 模型体验
+
+请求由本包写出，所以在调用方要求的范围内，模型看到什么由它决定。
+
+### 模型看到什么
+
+按调用方顺序一一映射的消息数组：`system` 与 `user` 原样，assistant 消息的 `toolCalls` 变成 OpenAI 的 `tool_calls`，tool 结果变成靠 `tool_call_id` 绑定的 `tool` 消息。工具声明把调用方的 name、description 与 JSON Schema `parameters` 原样透传，不做解读。模型名来自 `route.model`，`max_tokens` 与 `temperature` 只在调用方给出时才发。适配器不加系统提示词、不加开场白、不加元数据；除了「带工具调用的空 assistant 消息正文置 null」这一条，它不改写任何东西。
+
+### Token 影响
+
+本地不统计也不截断。调用方设了 `max_tokens` 就带上，没设就不设上限，长度由 provider 决定。`usage` 从最后一个带它的 chunk 拷贝，缺字段记 `0`；适配器从不估算 token，也不裁剪增量。
+
+### KV Cache 影响
+
+DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持稳定：消息按调用方顺序发出，不改写、不注入开场白、不重排 tools，所以只在末尾追加的调用方会保住缓存前缀。适配器调用之间不持有任何缓存状态；每次 `stream()` 都发一个新建的请求体。
+
+<a id="known-limitations-and-deferred-work"></a>
+## 已知限制与延期工作
+
+这些是当前适配器的约束，不是任务积压。
+
+- **工具调用是缓冲的。** 因为 arguments 要跨分片累加，它们只在最后一条 SSE chunk 之后才产出；UI 无法展示 arguments 的流式到达。
+- **只读一个 choice。** 只读 `choices[0]`，也从不发送 `n`；多出来的 choice 会被忽略。
+- **finish reason 会塌缩。** 只有 `tool_calls` 与 `length` 保留；其他值，包括内容过滤这类厂商自定义值，都变成 `stop`。
+- **没有 reasoning 字段。** chunk 里的推理/思考内容不映射到任何事件。
+- **SSE 的 `event:` 字段被忽略。** 只读 `data:` 负载，多行 data 用换行连接。
+- **普通 `Error`，没有错误码。** `LlmErrorCode` 只能经由 `@new-harness/llm` 的归一到达调用方。
+- **没有重试、超时或退避。** 每次调用一次 `fetch`；一直不回的连接会挂到调用方中止为止。
+- **没有非流式路径。** `stream: true` 与 `stream_options` 永远都会发。
+- **HTTP 细节被截断。** 错误响应体只保留前 500 个字符，其余丢弃。
+- **`usage` 可能缺席。** 适配器请求了 `include_usage`，但 provider 仍然不给时，产出的 `done` 就没有 `usage`。
+
+<a id="dev-note"></a>
+## 开发备注
+
+<details>
+<summary>维护者的工作上下文——点击展开</summary>
+
+- `npm run check`——TypeScript 加导出 JSDoc 门禁；`DeepSeekProvider`、`createDeepSeekProvider` 与 `DeepSeekOptions` 都写了 JSDoc。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包九条都注入 `fetch`，没有一条需要 key 或网络。
+- `package.json` 只导出 `.` → `src/index.ts`。它在 `src/index.ts` 完全不 import `cordis` 的情况下仍把 `cordis` 声明为 peer dependency：适配器是 provider 值，不是 Cordis 服务，这个依赖是为了包的布局而不是为了这段代码。
+- 测试用 `data: <json>\n\n` 字符串拼 SSE 响应；加一条契约通常就是加一段脚本化的 chunk 序列。
+
+适配器是协议事实所在的地方。DeepSeek 的 wire 格式变化时，应该只有这一个文件改动——而它上面的注册表应该继续只看到 `text-delta`、`tool-call` 与 `done`。
+
+</details>

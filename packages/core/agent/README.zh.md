@@ -194,7 +194,7 @@ idle     --cancel(cause)----------------> idle        (no phase event)
 多数消费方看包级约定就够了；需要周边机制或设计出处时再读下面这些。
 
 - [`src/internal.ts`](src/internal.ts)——队列、唤醒把关、阶段迁移与每 Agent 的 fiber 都在一个文件里。
-- [`tests/agent.spec.ts`](tests/agent.spec.ts)——十二条行为契约：顺序、唤醒把关、注入、阶段事件、取消语义、失败与拆除。
+- [`tests/agent.spec.ts`](tests/agent.spec.ts)——十三条行为契约：顺序、唤醒把关、注入、阶段事件、取消语义、失败与拆除。
 - [DSH 参考实现](../../../../deepseek-harness/packages/core/agent/README.md)——本包的目录布局与 README 结构参照了它。
 
 -----
@@ -241,6 +241,6 @@ idle     --cancel(cause)----------------> idle        (no phase event)
 - `npm test`——`packages/**/tests/*.spec.ts` 下的契约测试。
 - `npx tsx tmp/agent-demo.ts`——打印事件时间线并断言它。
 
-本包是重建中的契约层。循环、模型调用、工具与历史属于建立在此约定之上的独立包；没有这些包，本包照样能用，上面描述的行为以十二条契约测试为准。
+本包是重建中的契约层。循环、模型调用、工具与历史属于建立在此约定之上的独立包；没有这些包，本包照样能用，上面描述的行为以十三条契约测试为准。
 
 </details>
