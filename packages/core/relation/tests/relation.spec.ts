@@ -57,6 +57,14 @@ async function boot(): Promise<App> {
   await ctx.use(AgentRegistry)
   ctx.agents.registerDriver(() => new StubDriver())
   await ctx.use(RelationRegistry)
+  // 非内置 kind 必须先定义；测试用宽形状（多入边、允许成环）。
+  ctx.relations.defineKind({ name: 'workflow', cardinality: 'many' })
+  ctx.relations.defineKind({ name: 'x' })
+  ctx.relations.defineKind({ name: 'y' })
+  ctx.relations.defineKind({ name: 'zeta' })
+  ctx.relations.defineKind({ name: 'alpha' })
+  ctx.relations.defineKind({ name: 'review', cardinality: 'many' })
+  ctx.relations.defineKind({ name: 'z' })
   const handles = new Map<AgentId, AgentHandle>()
   return {
     ctx,
@@ -386,4 +394,104 @@ test('14) has/unrelate 在非默认 kind 上保真', async () => {
   assert.equal(relations.unrelate(a, b, 'workflow'), true)
   assert.equal(relations.has(a, b, 'workflow'), false)
   await app.disposeAll()
+})
+
+test('15) kind 定义：未定义拒绝，定义后可用，disposer 还原', async () => {
+  const app = await boot()
+  const a = (await app.create('k1')).agent.id
+  const b = (await app.create('k2')).agent.id
+  const relations = app.ctx.relations
+
+  assertCode(() => relations.relate(a, b, 'unknown-kind'), 'RELATION_UNKNOWN_KIND')
+
+  const dispose = relations.defineKind({ name: 'unknown-kind', description: '临时定义' })
+  relations.relate(a, b, 'unknown-kind')
+  assert.equal(relations.has(a, b, 'unknown-kind'), true)
+  const names = relations.kinds().map((kind) => kind.name)
+  assert.ok(names.includes('sub'))
+  assert.ok(names.includes('flow'))
+  assert.ok(names.includes('unknown-kind'))
+
+  dispose()
+  assert.equal(relations.has(a, b, 'unknown-kind'), true, '已建立的边不随定义撤销')
+  assertCode(() => relations.relate(a, b, 'unknown-kind'), 'RELATION_UNKNOWN_KIND')
+})
+
+test('16) 基数：one 只允许单父，many 允许多父', async () => {
+  const app = await boot()
+  const a = (await app.create('c1')).agent.id
+  const b = (await app.create('c2')).agent.id
+  const c = (await app.create('c3')).agent.id
+  const relations = app.ctx.relations
+
+  relations.defineKind({ name: 'owns', cardinality: 'one' })
+  relations.relate(a, c, 'owns')
+  assertCode(() => relations.relate(b, c, 'owns'), 'RELATION_PARENT_EXISTS')
+
+  relations.relate(a, c, 'flow')
+  relations.relate(b, c, 'flow')
+  assert.deepEqual(relations.parents(c, 'flow'), [a, b])
+})
+
+test('17) 无环按 kind 定义生效', async () => {
+  const app = await boot()
+  const a = (await app.create('d1')).agent.id
+  const b = (await app.create('d2')).agent.id
+  const relations = app.ctx.relations
+
+  relations.relate(a, b, 'flow')
+  assertCode(() => relations.relate(b, a, 'flow'), 'RELATION_CYCLE')
+
+  relations.relate(a, b, 'workflow')
+  relations.relate(b, a, 'workflow')
+  assert.equal(relations.has(b, a, 'workflow'), true)
+})
+
+test('18) metadata 被保存并冻结，查询可见', async () => {
+  const app = await boot()
+  const a = (await app.create('e1')).agent.id
+  const b = (await app.create('e2')).agent.id
+  const relations = app.ctx.relations
+  const metadata = { role: 'worker', label: 'delegate' }
+
+  relations.relate(a, b, 'sub', { metadata })
+  const [relation] = relations.relations(a)
+  assert.deepEqual(relation.metadata, metadata)
+  assert.ok(Object.isFrozen(relation.metadata))
+  assert.ok(Object.isFrozen(relation))
+  assert.equal(relations.relations(a, { kind: 'sub' }).length, 1)
+})
+
+test('19) relation/related 与 relation/unrelated 事件与边生命周期一致', async () => {
+  const app = await boot()
+  const a = (await app.create('f1')).agent.id
+  const b = (await app.create('f2')).agent.id
+  const relations = app.ctx.relations
+  const events: string[] = []
+  app.ctx.on('relation/related', (relation) => events.push(`+${relation.from}->${relation.to}`))
+  app.ctx.on('relation/unrelated', (relation) => events.push(`-${relation.from}->${relation.to}`))
+
+  const remove = relations.relate(a, b)
+  remove()
+  remove()
+  relations.relate(a, b)
+  relations.unrelate(a, b)
+
+  assert.deepEqual(events, [`+${a}->${b}`, `-${a}->${b}`, `+${a}->${b}`, `-${a}->${b}`])
+})
+
+test('20) ancestors/descendants 沿 kind 遍历且不含自身', async () => {
+  const app = await boot()
+  const root = (await app.create('g1')).agent.id
+  const mid = (await app.create('g2')).agent.id
+  const leaf = (await app.create('g3')).agent.id
+  const relations = app.ctx.relations
+
+  relations.relate(root, mid)
+  relations.relate(mid, leaf)
+
+  assert.deepEqual(relations.descendants(root), [mid, leaf])
+  assert.deepEqual(relations.ancestors(leaf), [root, mid])
+  assert.deepEqual(relations.descendants(mid), [leaf])
+  assert.deepEqual(relations.ancestors(root), [])
 })
