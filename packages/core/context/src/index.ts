@@ -1,17 +1,17 @@
 /**
- * Context service（`ctx.context`）：把 section、变量、工具 schema 与 hook
- * 按固定顺序组装成一份冻结的 `Assembly`。
+ * Context service（`ctx.context`）：把 section、变量、历史消息、注入内容与
+ * 工具 schema 按固定顺序组装成一份冻结的 `Assembly`。
  *
- * 这一层不发送请求、不读写 record、不定义消息类型：`agentId`/`recordId`
- * 只是透传给来源与 hook 的标识，请求拼接与快照归 loop。注册项全部挂在
- * 本 service 的 fiber 上，随 context 释放。
+ * 这一层不发送请求、不读写 record、不定义消息类型：历史消息由 record 投影后
+ * 传入；`agentId`/`recordId` 只是透传给来源与 hook 的标识，请求拼接与快照归
+ * loop。注册项全部挂在本 service 的 fiber 上，随 context 释放。
  *
  * @module @new-harness/context
  */
 
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
-import type { ToolSchema } from '@new-harness/llm'
+import type { LlmMessage, ToolSchema } from '@new-harness/llm'
 import type {
   AssembleHook,
   Assembly,
@@ -79,9 +79,11 @@ function interpolate(
 function freezeAssembly(assembly: Assembly): Assembly {
   const sections = assembly.sections.map((section) => Object.freeze({ ...section }))
   const tools = assembly.tools.map((tool) => Object.freeze({ ...tool }))
+  const messages = assembly.messages.map((message) => Object.freeze({ ...message }))
   return Object.freeze({
     sections: Object.freeze(sections),
     system: assembly.system,
+    messages: Object.freeze(messages),
     tools: Object.freeze(tools),
     variables: Object.freeze({ ...assembly.variables }),
   })
@@ -184,7 +186,7 @@ export class ContextRegistry extends Service {
   /**
    * 按当前注册表组装一份材料。
    *
-   * 顺序：解析变量 → 排序并插值 section → 拼接 system（含 injected）
+   * 顺序：解析变量 → 排序并插值 section → 渲染 system → 拼接历史消息与注入
    * → 拼接工具 schema → 依次应用 hook → 冻结。只依赖入参与注册表，
    * 不读 record、不调 llm。
    * @param input - 本次组装的入参。
@@ -195,7 +197,8 @@ export class ContextRegistry extends Service {
     const sections = this.resolveSections(variables)
     const assembly: Assembly = {
       sections,
-      system: this.resolveSystem(sections, input),
+      system: this.resolveSystem(sections),
+      messages: this.resolveMessages(input),
       tools: this.resolveTools(input),
       variables,
     }
@@ -235,19 +238,29 @@ export class ContextRegistry extends Service {
   }
 
   /**
-   * 把 section 文本与注入文本拼成 system。
+   * 把 section 文本拼成 system。
    *
-   * 没有 section 时不加前导空行；其余情况一律用 `\n\n` 连接。
+   * 没有 section 时返回空串；其余情况按顺序用 `\n\n` 连接。
    * @param sections - 已排好序的 section。
-   * @param input - 本次组装的入参，从中取 `injected`。
    * @returns system 文本。
    */
-  private resolveSystem(sections: readonly ResolvedSection[], input: AssemblyInput): string {
-    const body = sections.map((section) => section.text).join('\n\n')
-    const injected = input.injected ?? []
-    if (injected.length === 0) return body
-    const tail = injected.join('\n\n')
-    return body === '' ? tail : `${body}\n\n${tail}`
+  private resolveSystem(sections: readonly ResolvedSection[]): string {
+    return sections.map((section) => section.text).join('\n\n')
+  }
+
+  /**
+   * 拼装这一步的消息顺序：历史消息在前，注入内容作为尾部用户消息。
+   *
+   * 注入选尾部消息而不是并入 system，是为了不动 system 前缀，保住缓存。
+   * @param input - 本次组装的入参。
+   * @returns 新的消息数组；调用方持有的原数组不被改写。
+   */
+  private resolveMessages(input: AssemblyInput): LlmMessage[] {
+    const messages: LlmMessage[] = [...(input.messages ?? [])]
+    for (const content of input.injected ?? []) {
+      messages.push({ role: 'user', content })
+    }
+    return messages
   }
 
   /**

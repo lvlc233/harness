@@ -9,7 +9,7 @@
 
 import type { AgentId } from '@new-harness/agent'
 import type { RecordId } from '@new-harness/record'
-import type { ToolSchema } from '@new-harness/llm'
+import type { LlmMessage, ToolSchema } from '@new-harness/llm'
 
 /**
  * 一次 `assemble()` 调用的入参。
@@ -22,7 +22,9 @@ export interface AssemblyInput {
   readonly agentId: AgentId
   /** 材料将写入哪条 record。 */
   readonly recordId: RecordId
-  /** 本次组装要追加到 system 末尾的注入文本，按给出顺序。 */
+  /** 已由 record 投影好的历史消息；context 只编排，不读 record。 */
+  readonly messages?: readonly LlmMessage[]
+  /** 本次注入的模型可见内容，按给出顺序追加为用户角色消息。 */
   readonly injected?: readonly string[]
   /** 本次专用的变量，优先于注册表里的同名变量。 */
   readonly variables?: Readonly<Record<string, string>>
@@ -83,8 +85,10 @@ export interface ResolvedSection {
 export interface Assembly {
   /** 按 order/name 排好序、已插值的 section。 */
   readonly sections: readonly ResolvedSection[]
-  /** section 文本按顺序用空行连接，再加 injected 文本。 */
+  /** section 文本按顺序用空行连接的渲染结果；system prompt 只是它的一种用法。 */
   readonly system: string
+  /** 这一步模型看到的输入顺序：历史消息在前，注入内容作为尾部用户消息。 */
+  readonly messages: readonly LlmMessage[]
   /** 本次可用的工具声明，按来源注册顺序拼接。 */
   readonly tools: readonly ToolSchema[]
   /** 本次生效的变量：注册表与入参合并后的结果。 */

@@ -40,7 +40,7 @@ test('an empty registry assembles an empty frozen assembly', async () => {
   const registry = await boot()
   const assembly = registry.assemble(input())
 
-  assert.deepEqual(assembly, { sections: [], system: '', tools: [], variables: {} })
+  assert.deepEqual(assembly, { sections: [], system: '', messages: [], tools: [], variables: {} })
   assert.ok(Object.isFrozen(assembly))
   assert.ok(Object.isFrozen(assembly.sections))
   assert.ok(Object.isFrozen(assembly.tools))
@@ -94,22 +94,48 @@ test('a missing variable names both the variable and the section', async () => {
   )
 })
 
-test('system joins sections and appends injected blocks with a blank line', async () => {
+test('system renders sections only; injected blocks become trailing user messages', async () => {
   const registry = await boot()
   registry.registerSection({ name: 'a', text: 'A' })
   registry.registerSection({ name: 'b', text: 'B' })
 
   const assembly = registry.assemble(input({ injected: ['x', 'y'] }))
 
-  assert.equal(assembly.system, 'A\n\nB\n\nx\n\ny')
+  assert.equal(assembly.system, 'A\n\nB')
+  assert.deepEqual(assembly.messages, [
+    { role: 'user', content: 'x' },
+    { role: 'user', content: 'y' },
+  ])
 })
 
-test('injected text alone does not get a leading separator', async () => {
+test('history messages keep their order and precede injections', async () => {
+  const registry = await boot()
+  const messages = [
+    { role: 'user' as const, content: 'hi' },
+    { role: 'assistant' as const, content: 'hello' },
+  ]
+
+  const assembly = registry.assemble(input({ messages, injected: ['note'] }))
+
+  assert.deepEqual(assembly.messages, [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'hello' },
+    { role: 'user', content: 'note' },
+  ])
+  assert.notEqual(assembly.messages, messages, 'the input array is not reused')
+  assert.equal(messages.length, 2)
+})
+
+test('injected text alone produces messages and an empty system', async () => {
   const registry = await boot()
 
   const assembly = registry.assemble(input({ injected: ['x', 'y'] }))
 
-  assert.equal(assembly.system, 'x\n\ny')
+  assert.equal(assembly.system, '')
+  assert.deepEqual(assembly.messages, [
+    { role: 'user', content: 'x' },
+    { role: 'user', content: 'y' },
+  ])
 })
 
 test('tool schema sources run in registration order, once per assemble', async () => {
@@ -310,9 +336,12 @@ test('the assembled result is frozen one level deep', async () => {
   assert.ok(Object.isFrozen(assembly))
   assert.ok(Object.isFrozen(assembly.sections))
   assert.ok(Object.isFrozen(assembly.sections[0]))
+  assert.ok(Object.isFrozen(assembly.messages))
+  assert.ok(Object.isFrozen(assembly.messages[0]))
   assert.ok(Object.isFrozen(assembly.tools))
   assert.ok(Object.isFrozen(assembly.tools[0]))
   assert.ok(Object.isFrozen(assembly.variables))
   assert.ok(!Object.isFrozen(sourceSchema), 'a source-owned schema must not be frozen')
-  assert.equal(assembly.system, 'y\n\ni')
+  assert.equal(assembly.system, 'y')
+  assert.deepEqual(assembly.messages, [{ role: 'user', content: 'i' }])
 })
