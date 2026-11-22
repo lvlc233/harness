@@ -148,7 +148,7 @@ test('1) 一轮：用户消息进 record，派生历史调模型，回复写回�
   assert.equal(llm.requests.length, 1)
   assert.deepEqual(llm.requests[0].messages, [{ role: 'user', content: '你好' }])
   assert.deepEqual(llm.requests[0].route, { provider: 'stub', model: 'stub-1' })
-  assert.equal(handle.agent.status, 'idle')
+  assert.equal(handle.agent.phase, 'idle')
   assert.deepEqual(app.errors, [])
   await handle.dispose()
 })
@@ -186,7 +186,7 @@ test('3) record 未注册：agent/error、回 idle，循环不退出', async () 
 
   handle.send({ content: '一' })
   await assert.rejects(handle.whenIdle(), /record "missing" is not registered/)
-  assert.equal(handle.agent.status, 'idle')
+  assert.equal(handle.agent.phase, 'idle')
 
   handle.send({ content: '二' })
   await assert.rejects(handle.whenIdle(), /record "missing" is not registered/)
@@ -204,12 +204,12 @@ test('4) 绑定不合法（route 缺字段 / 负载不是对象）：同样走�
   })
   badRoute.send({ content: 'x' })
   await assert.rejects(badRoute.whenIdle(), /binding\.route must contain non-empty provider and model/)
-  assert.equal(badRoute.agent.status, 'idle')
+  assert.equal(badRoute.agent.phase, 'idle')
 
   const badPayload = await app.ctx.agents.create({})
   badPayload.send({ content: 'y' })
   await assert.rejects(badPayload.whenIdle(), /payload must be an object with \{ record, route \}/)
-  assert.equal(badPayload.agent.status, 'idle')
+  assert.equal(badPayload.agent.phase, 'idle')
 
   assert.equal(app.errors.length, 2)
   assert.deepEqual(turnLog(app), [])
@@ -225,7 +225,7 @@ test('5) 模型抛错：agent/error、只留下用户消息，之后还能继续
   handle.send({ content: '第一句' })
   await assert.rejects(handle.whenIdle(), /provider "stub" failed: boom/)
   assert.deepEqual(turnLog(app), ['user/message:第一句'])
-  assert.equal(handle.agent.status, 'idle')
+  assert.equal(handle.agent.phase, 'idle')
 
   handle.send({ content: '第二句' })
   await handle.whenIdle()
@@ -245,10 +245,10 @@ test('6) cancel 中止在飞请求：signal 被 abort、不写 assistant、可�
 
   handle.send({ content: '停一下' })
   await waitFor('llm call in flight', () => llm.signals.length === 1)
-  assert.equal(handle.agent.status, 'running')
+  assert.equal(handle.agent.phase, 'running')
 
   handle.cancel({ kind: 'user' })
-  assert.equal(handle.agent.status, 'idle')
+  assert.equal(handle.agent.phase, 'idle')
   await waitFor('abort surfaced as agent/error', () => app.errors.length === 1)
   assert.equal(llm.signals[0]?.aborted, true)
   assert.deepEqual(turnLog(app), ['user/message:停一下'])

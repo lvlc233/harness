@@ -7,7 +7,7 @@
  * @module @new-harness/agent/runtime-types
  */
 
-import type { Agent, AgentStatus, CancelCause, InboxEntry, Injection } from './types.ts'
+import type { Agent, AgentPhase, CancelCause, InboxEntry, Injection } from './types.ts'
 
 /**
  * 交给 driver 的运行时面。这是 driver 观察与改写 agent 状态的唯一入口。
@@ -17,7 +17,7 @@ export interface AgentDriverHost {
    * 发布一次状态迁移。
    * @param next - 要进入的状态。
    */
-  setStatus(next: AgentStatus): void
+  setPhase(next: AgentPhase): void
   /** driver 完成了一轮；队列中不再有输入时进入 idle。 */
   idle(): void
   /**
@@ -75,7 +75,7 @@ declare module 'cordis' {
      * @param next - 刚进入的状态。
      * @mode emit
      */
-    'agent/status'(agent: Agent, previous: AgentStatus, next: AgentStatus): void
+    'agent/phase'(agent: Agent, previous: AgentPhase, next: AgentPhase): void
     /**
      * 一个条目被收进某个 agent 的投递队列。
      * @param agent - inbox 增长的那个 agent。

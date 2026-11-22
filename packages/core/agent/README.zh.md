@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/agent` 提供 `ctx.agents`：一个 `AgentRegistry` 服务，用来创建实时 Agent、为每个 Agent 交出 `AgentHandle`、把输入排进单条投递 FIFO 外加一条独立的注入通道、跟踪生命周期状态，并发布五个 `agent/*` 事件。插件、UI 或编排器需要创建 Agent、投递输入、观察状态与失败、或等待空闲，又不希望绑定某个循环实现时，挂载这个包。它不含循环、模型调用、工具执行、历史存储与持久化——这些全部归 driver，本包只负责排队、跟踪与发布。挂载服务不会启动任何东西；在注册 driver 工厂之前，`create()` 以 `AGENT_NO_DRIVER` 拒绝。
+`@new-harness/agent` 提供 `ctx.agents`：一个 `AgentRegistry` 服务，用来创建实时 Agent、为每个 Agent 交出 `AgentHandle`、把输入排进单条投递 FIFO 外加一条独立的注入通道、跟踪生命周期阶段，并发布五个 `agent/*` 事件。插件、UI 或编排器需要创建 Agent、投递输入、观察阶段与失败、或等待空闲，又不希望绑定某个循环实现时，挂载这个包。它不含循环、模型调用、工具执行、历史存储与持久化——这些全部归 driver，本包只负责排队、跟踪与发布。挂载服务不会启动任何东西；在注册 driver 工厂之前，`create()` 以 `AGENT_NO_DRIVER` 拒绝。
 
 ## 目录
 
@@ -84,7 +84,7 @@ await handle.whenIdle()
 await handle.dispose()
 ```
 
-`wake` 默认 true。`wake: false` 时条目只是入队，什么也不唤醒：挂起的 `take()` 继续挂起，条目要等到下一次唤醒才交给 driver。`metadata` 对 Agent 不透明：它被原样复制进条目并原样转交，因此 driver 可以定义自己的边界标签（循环可能读 `metadata.target`，图 driver 可能是别的）。`inject()` 不唤醒 driver、不改状态、不让等待中的 `whenIdle()` 完成，也不碰投递队列；driver 随时用 `takeInjected()` 取走它，它变成历史、系统提示词还是什么都不是，由 driver 决定。每次 `send()` 都会发出 `agent/inbox`，带上存下的 `InboxEntry`（`content`、可选 `source`、可选 `metadata`、`at`）；`inject()` 不发事件。Agent 拆除后，`send()` 与 `inject()` 抛出 code 为 `AGENT_DISPOSED` 的 `AgentError`；`cancel()` 什么也不做，`whenIdle()` 直接 resolve，`dispose()` 是空操作。
+`wake` 默认 true。`wake: false` 时条目只是入队，什么也不唤醒：挂起的 `take()` 继续挂起，条目要等到下一次唤醒才交给 driver。`metadata` 对 Agent 不透明：它被原样复制进条目并原样转交，因此 driver 可以定义自己的边界标签（循环可能读 `metadata.target`，图 driver 可能是别的）。`inject()` 不唤醒 driver、不改阶段、不让等待中的 `whenIdle()` 完成，也不碰投递队列；driver 随时用 `takeInjected()` 取走它，它变成历史、系统提示词还是什么都不是，由 driver 决定。每次 `send()` 都会发出 `agent/inbox`，带上存下的 `InboxEntry`（`content`、可选 `source`、可选 `metadata`、`at`）；`inject()` 不发事件。Agent 拆除后，`send()` 与 `inject()` 抛出 code 为 `AGENT_DISPOSED` 的 `AgentError`；`cancel()` 什么也不做，`whenIdle()` 直接 resolve，`dispose()` 是空操作。
 
 ### 在 driver 里消费输入
 
@@ -104,7 +104,7 @@ for (;;) {
 }
 ```
 
-`take()` 按入队顺序返回下一条投递条目，投递队列为空时挂起——但只有唤醒才交接条目，所以队列里只有 `wake: false` 的条目时 `take()` 仍然挂起。Agent 拆除后以 `AGENT_DISPOSED` 拒绝。`takeInjected()` 取走整条注入通道，不碰投递队列。只有投递队列为空时，`host.idle()` 才把 Agent 送回 `idle`，否则保持 `running`。`host.fail(error)` 发出 `agent/error`，用这个错误拒绝等待中的 `whenIdle()`，然后把 Agent 送回 `idle`——失败是事件，不是阶段。`host.setStatus(next)` 允许 driver 直接设置状态，值变化时运行时发出 `agent/status`；`host.cause` 保存最近一次 `cancel()` 的原因，直到下一次 `send()` 清掉它；`host.disposed` 表示 Agent 是否已拆除。
+`take()` 按入队顺序返回下一条投递条目，投递队列为空时挂起——但只有唤醒才交接条目，所以队列里只有 `wake: false` 的条目时 `take()` 仍然挂起。Agent 拆除后以 `AGENT_DISPOSED` 拒绝。`takeInjected()` 取走整条注入通道，不碰投递队列。只有投递队列为空时，`host.idle()` 才把 Agent 送回 `idle`，否则保持 `running`。`host.fail(error)` 发出 `agent/error`，用这个错误拒绝等待中的 `whenIdle()`，然后把 Agent 送回 `idle`——失败是事件，不是阶段。`host.setPhase(next)` 允许 driver 直接设置阶段，值变化时运行时发出 `agent/phase`；`host.cause` 保存最近一次 `cancel()` 的原因，直到下一次 `send()` 清掉它；`host.disposed` 表示 Agent 是否已拆除。
 
 ### 等待、取消与拆除
 
@@ -116,13 +116,13 @@ for (;;) {
 
 ```text
 ctx.on('agent/created', (agent) => {})
-ctx.on('agent/status', (agent, previous, next) => {})
+ctx.on('agent/phase', (agent, previous, next) => {})
 ctx.on('agent/inbox', (agent, entry) => {})
 ctx.on('agent/error', (agent, error) => {})
 ctx.on('agent/disposed', (agent) => {})
 ```
 
-每个监听器都会看到所有 Agent，所以按 `agent` 过滤，或者在 `agent.ctx`（`setup` 里拿得到）上注册，让监听器随该 Agent 的 fiber 一起撤销。`agent/status` 只在值真正变化时发出，并带上 `previous` 与 `next`；`agent/error` 携带失败，从不是状态迁移——发出它时 Agent 已经在回 `idle` 的路上。一个普通 Agent 的生命周期事件依次是：`created`、`idle -> running`、每次 `send()` 一个 `inbox`、`running -> idle`，最后 `disposed`。从非空闲状态取消会多出 `running -> stopping`，随后 `stopping -> idle`（保留队列时为 `stopping -> running`）；一次失败则在回到 `idle` 之前多出一个 `error`。
+每个监听器都会看到所有 Agent，所以按 `agent` 过滤，或者在 `agent.ctx`（`setup` 里拿得到）上注册，让监听器随该 Agent 的 fiber 一起撤销。`agent/phase` 只在值真正变化时发出，并带上 `previous` 与 `next`；`agent/error` 携带失败，从不是阶段迁移——发出它时 Agent 已经在回 `idle` 的路上。一个普通 Agent 的生命周期事件依次是：`created`、`idle -> running`、每次 `send()` 一个 `inbox`、`running -> idle`，最后 `disposed`。从非空闲阶段取消会多出 `running -> stopping`，随后 `stopping -> idle`（保留队列时为 `stopping -> running`）；一次失败则在回到 `idle` 之前多出一个 `error`。
 
 -----
 
@@ -136,7 +136,7 @@ ctx.on('agent/disposed', (agent) => {})
 
 ### 设计理念
 
-本包把约定与执行分开。`AgentRegistry` 是一个 Cordis 服务，拥有注册表、投递队列、注入通道、状态值、事件流，以及每个 Agent 一条 fiber；driver 拥有真正发生的事情——轮次、步骤、汇合、模型调用、工具、历史。消费方依赖 `@new-harness/agent` 和某个 driver 包，反过来不成立。让接缝保持窄的是两个机制：一个工厂槽位，最后注册者生效；每个 Agent 一条 fiber，使通过 `agent.ctx` 做的注册随 Agent 一起消失。
+本包把约定与执行分开。`AgentRegistry` 是一个 Cordis 服务，拥有注册表、投递队列、注入通道、阶段值、事件流，以及每个 Agent 一条 fiber；driver 拥有真正发生的事情——轮次、步骤、汇合、模型调用、工具、历史。消费方依赖 `@new-harness/agent` 和某个 driver 包，反过来不成立。让接缝保持窄的是两个机制：一个工厂槽位，最后注册者生效；每个 Agent 一条 fiber，使通过 `agent.ctx` 做的注册随 Agent 一起消失。
 
 ### 队列与顺序
 
@@ -151,17 +151,17 @@ inject(...) -> injected      ── takeInjected(): the whole channel
 
 刻意没有：`turn`、`step`、优先级，或任何其他推进单位。那些是 driver 的词汇；循环可能解释 `metadata.target`，批处理或图 driver 可能完全忽略它。
 
-### 状态机
+### 阶段迁移
 
 ```text
 idle     --send(wake: true)-------------> running
 running  --host.idle(), queue empty-----> idle
 running  --host.fail(error)-------------> idle, after agent/error
 running  --cancel(cause)----------------> stopping --> idle | running
-idle     --cancel(cause)----------------> idle        (no status event)
+idle     --cancel(cause)----------------> idle        (no phase event)
 ```
 
-只有三个阶段：`idle`、`running`、`stopping`。失败不在其中：`host.fail()`，以及被拒绝的 `driver.start()` 或 `driver.cancel()` Promise，都会发出 `agent/error`、拒绝等待中的 `whenIdle()`，然后把 Agent 送回 `idle`，下一次 `send()` 无需任何复位步骤即可工作。状态值没变就不发事件。`host.idle()` 只是请求，不是命令：投递条目还有排队时 Agent 保持 `running`，`whenIdle()` 不会完成。空闲 Agent 上的 `wake: false` 投递不会改变 `idle`。对空闲 Agent 调 `cancel()` 不发状态事件，但仍会调用 driver 可选的 `cancel` 钩子；只有从非空闲状态取消时，`stopping` 才是可观察的。状态已是 `stopping` 时再调 `cancel()` 会被忽略。
+只有三个阶段：`idle`、`running`、`stopping`。失败不在其中：`host.fail()`，以及被拒绝的 `driver.start()` 或 `driver.cancel()` Promise，都会发出 `agent/error`、拒绝等待中的 `whenIdle()`，然后把 Agent 送回 `idle`，下一次 `send()` 无需任何复位步骤即可工作。阶段值没变就不发事件。`host.idle()` 只是请求，不是命令：投递条目还有排队时 Agent 保持 `running`，`whenIdle()` 不会完成。空闲 Agent 上的 `wake: false` 投递不会改变 `idle`。对空闲 Agent 调 `cancel()` 不发阶段事件，但仍会调用 driver 可选的 `cancel` 钩子；只有从非空闲阶段取消时，`stopping` 才是可观察的。阶段已是 `stopping` 时再调 `cancel()` 会被忽略。
 
 ### fiber 与创建
 
@@ -169,20 +169,20 @@ idle     --cancel(cause)----------------> idle        (no status event)
 
 ### 取消语义
 
-`cancel(cause, { keepInbox })` 先记下原因，Agent 原本不空闲时置为 `stopping`，再调用 driver 可选的 `cancel(cause, keepInbox)`。它不等待异步的 driver 取消：`cancel()` 一返回，状态就落定；被拒绝的取消 Promise 会发出 `agent/error` 并回到 `idle`。默认 `keepInbox: false` 清空投递队列与唤醒标志，Agent 回到 `idle`；`keepInbox: true` 保留排队条目、重新置位唤醒标志，只要队列里还有条目，Agent 就回到 `running`，`whenIdle()` 继续等队列排空。`cancel()` 从不清空注入通道，后续的 `send()` 会清掉记下的原因。
+`cancel(cause, { keepInbox })` 先记下原因，Agent 原本不空闲时置为 `stopping`，再调用 driver 可选的 `cancel(cause, keepInbox)`。它不等待异步的 driver 取消：`cancel()` 一返回，阶段就落定；被拒绝的取消 Promise 会发出 `agent/error` 并回到 `idle`。默认 `keepInbox: false` 清空投递队列与唤醒标志，Agent 回到 `idle`；`keepInbox: true` 保留排队条目、重新置位唤醒标志，只要队列里还有条目，Agent 就回到 `running`，`whenIdle()` 继续等队列排空。`cancel()` 从不清空注入通道，后续的 `send()` 会清掉记下的原因。
 
 ### 拆除
 
-`dispose()` 幂等，多个调用方共用同一个 Promise。它标记已拆除、移出注册表、清空投递队列与注入通道、用 `AGENT_DISPOSED` 拒绝挂起的 `take()`、让等待中的 `whenIdle()` 完成、调用 driver 的 `dispose()` 钩子、只发一次 `agent/disposed`，最后拆 fiber。拆除不发状态事件。
+`dispose()` 幂等，多个调用方共用同一个 Promise。它标记已拆除、移出注册表、清空投递队列与注入通道、用 `AGENT_DISPOSED` 拒绝挂起的 `take()`、让等待中的 `whenIdle()` 完成、调用 driver 的 `dispose()` 钩子、只发一次 `agent/disposed`，最后拆 fiber。拆除不发阶段事件。
 
 ### 源码地图
 
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `AgentRegistry` 服务：driver 注册、创建事务、注册表查询、`ctx.agents` 增强与默认导出 |
-| [`src/types.ts`](src/types.ts) | `AgentId`、`AgentStatus`、`InboxEntry`、`Injection`、`SendOptions`、`CancelCause`、`Agent`、`AgentHandle`、`AgentOptions`、`AgentError` |
+| [`src/types.ts`](src/types.ts) | `AgentId`、`AgentPhase`、`InboxEntry`、`Injection`、`SendOptions`、`CancelCause`、`Agent`、`AgentHandle`、`AgentOptions`、`AgentError` |
 | [`src/runtime-types.ts`](src/runtime-types.ts) | `AgentDriver`、`AgentDriverHost` 与五个 `agent/*` 事件声明 |
-| [`src/internal.ts`](src/internal.ts) | `AgentRuntime`：队列、序号、唤醒标志、状态机、driver host、fiber 与拆除 |
+| [`src/internal.ts`](src/internal.ts) | `AgentRuntime`：队列、序号、唤醒标志、阶段迁移、driver host、fiber 与拆除 |
 
 </details>
 
@@ -193,8 +193,8 @@ idle     --cancel(cause)----------------> idle        (no status event)
 
 多数消费方看包级约定就够了；需要周边机制或设计出处时再读下面这些。
 
-- [`src/internal.ts`](src/internal.ts)——队列、唤醒把关、状态迁移与每 Agent 的 fiber 都在一个文件里。
-- [`tests/agent.spec.ts`](tests/agent.spec.ts)——十二条行为契约：顺序、唤醒把关、注入、状态事件、取消语义、失败与拆除。
+- [`src/internal.ts`](src/internal.ts)——队列、唤醒把关、阶段迁移与每 Agent 的 fiber 都在一个文件里。
+- [`tests/agent.spec.ts`](tests/agent.spec.ts)——十二条行为契约：顺序、唤醒把关、注入、阶段事件、取消语义、失败与拆除。
 - [DSH 参考实现](../../../../deepseek-harness/packages/core/agent/README.md)——本包的目录布局与 README 结构参照了它。
 
 -----
@@ -214,7 +214,7 @@ idle     --cancel(cause)----------------> idle        (no status event)
 
 ### KV Cache 影响
 
-没有。本包不持有提示词前缀、不持有消息历史、不持有缓存状态。缓存行为属于循环以及它背后的提供方。
+没有。本包不持有提示词前缀、不持有消息历史、不持有缓存阶段。缓存行为属于循环以及它背后的提供方。
 
 <a id="known-limitations-and-deferred-work"></a>
 ## 已知限制与延期工作
@@ -225,7 +225,7 @@ idle     --cancel(cause)----------------> idle        (no status event)
 - **关系不属于 Agent。** `ctx.agents` 只建模身份、生命周期与投递：没有 parent 字段、没有 children、没有树、也没有边查询。`sub`、`workflow` 这类关系形状归 relation 包，"roots" 是对那些边的查询。
 - **一个注册表只有一个 driver 工厂槽位。** 最后注册的工厂生效；`options.driver` 是原样转交的载荷，不是挑选 driver 的手段。
 - **`cancel()` 不碰注入通道。** 默认只清投递队列；已注入的条目会留在内存里，直到 driver 取走或 Agent 被拆除。
-- **失败只是一个事件。** `agent/error` 携带错误，状态永远不会变成 `failed`。错过事件的监听器无法从 `Agent` 把错误读回来，也没有重试计数或错误历史。
+- **失败只是一个事件。** `agent/error` 携带错误，阶段永远不会变成 `failed`。错过事件的监听器无法从 `Agent` 把错误读回来，也没有重试计数或错误历史。
 - **拆除对 handle 是终局。** 调用 `dispose()` 之后，`send()` 与 `inject()` 抛出 `AGENT_DISPOSED`，而 `cancel()`、`whenIdle()` 与再次 `dispose()` 都是安静的空操作；排队的投递与注入被丢弃，无法重放。
 - **没有历史，也没有持久化。** 队列在内存里；Agent 的一切都熬不过重启，也无从回放。
 - **没有循环、工具、权限与沙箱。** 本包是约定与注册表；执行在 driver 里。

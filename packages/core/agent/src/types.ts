@@ -14,13 +14,24 @@ import type { Context } from 'cordis'
 export type AgentId = Branded<'AgentId'>
 
 /**
- * 可观察的生命周期阶段。
+ * 可观察的生命周期阶段表。不同组织方式可以按需合并扩展自己的阶段。
  *
- * 只回答三个问题：能不能继续提交（idle）、是否在跑（running）、
+ * 内置三项只回答三个问题：能不能继续提交（idle）、是否在跑（running）、
  * 是否在收尾（stopping）。失败不是阶段：它通过 `agent/error` 事件表达，
- * 之后状态回到 idle，agent 要么继续接收输入，要么由调用方销毁。
+ * 之后阶段回到 idle，agent 要么继续接收输入，要么由调用方销毁。
+ * [new review]
  */
-export type AgentStatus = 'idle' | 'running' | 'stopping'
+export interface AgentPhaseMap {
+  /** 空闲：没有在推进，可以继续提交。 */
+  idle: true
+  /** 运行中：driver 正在消费投递或推进自己的工作。 */
+  running: true
+  /** 收尾中：已请求停止，尚未落定。 */
+  stopping: true
+}
+
+/** 当前生命周期阶段；由 {@link AgentPhaseMap} 声明的键决定取值集合。 */
+export type AgentPhase = keyof AgentPhaseMap
 
 /**
  * 一条已经进入 agent 投递队列的用户消息。
@@ -104,7 +115,7 @@ export interface AgentOptions {
 /**
  * 单个 agent 的只读观察面。
  *
- * `status` 只能经由 agent 自身（driver host 或 handle）改变；
+ * `phase` 只能经由 agent 自身（driver host 或 handle）改变；
  * 消费者只观察它，从不改写它。
  */
 export interface Agent {
@@ -112,8 +123,8 @@ export interface Agent {
   readonly id: AgentId
   /** 每个 agent 各自的 Cordis context：即该 agent 自己 fiber 的 `fiber.ctx`。 */
   readonly ctx: Context
-  /** 当前生命周期阶段；与最近一次 `agent/status` 迁移保持一致。 */
-  readonly status: AgentStatus
+  /** 当前生命周期阶段；与最近一次 `agent/phase` 迁移保持一致。 */
+  readonly phase: AgentPhase
 }
 
 /**

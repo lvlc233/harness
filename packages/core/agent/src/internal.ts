@@ -13,7 +13,7 @@ import type {
   AgentHandle,
   AgentId,
   AgentInput,
-  AgentStatus,
+  AgentPhase,
   CancelCause,
   InboxEntry,
   Injection,
@@ -73,7 +73,7 @@ export class AgentRuntime implements Agent {
   #onDispose: (agent: Agent) => void
   #driver: AgentDriver | undefined
   #host: AgentDriverHost
-  #status: AgentStatus = 'idle'
+  #phase: AgentPhase = 'idle'
   #disposed = false
   #cause: CancelCause | undefined
   #pendingWake = false
@@ -91,7 +91,7 @@ export class AgentRuntime implements Agent {
     this.#onDispose = options.onDispose
     const self = this
     this.#host = {
-      setStatus: (next) => this.#setStatus(next),
+      setPhase: (next) => this.#setPhase(next),
       idle: () => this.#idle(),
       fail: (error) => this.#fail(error),
       take: () => this.#take(),
@@ -113,9 +113,9 @@ export class AgentRuntime implements Agent {
     }
   }
 
-  /** 当前生命周期阶段；与最近一次 `agent/status` 迁移保持一致。 */
-  get status(): AgentStatus {
-    return this.#status
+  /** 当前生命周期阶段；与最近一次 `agent/phase` 迁移保持一致。 */
+  get phase(): AgentPhase {
+    return this.#phase
   }
 
   /**
@@ -162,7 +162,7 @@ export class AgentRuntime implements Agent {
     this.#cause = undefined
     if (options?.wake !== false) {
       this.#pendingWake = true
-      if (this.#status === 'idle') this.#setStatus('running')
+      if (this.#phase === 'idle') this.#setPhase('running')
     }
     this.#publisher.emit('agent/inbox', this, entry)
     this.#flushTakers()
@@ -213,12 +213,12 @@ export class AgentRuntime implements Agent {
     if (!this.#hasPending()) this.#pendingWake = false
   }
 
-  #setStatus(next: AgentStatus): void {
-    if (this.#status === next) return
-    const previous = this.#status
-    this.#status = next
-    this.#publisher.emit('agent/status', this, previous, next)
-    // driver 可能通过 setStatus() 直接进入 idle；两条路径都要了结等待者。
+  #setPhase(next: AgentPhase): void {
+    if (this.#phase === next) return
+    const previous = this.#phase
+    this.#phase = next
+    this.#publisher.emit('agent/phase', this, previous, next)
+    // driver 可能通过 setPhase() 直接进入 idle；两条路径都要了结等待者。
     if (next === 'idle') this.#resolveIdleWaiters()
   }
 
@@ -226,7 +226,7 @@ export class AgentRuntime implements Agent {
   #idle(): void {
     if (this.#disposed) return
     if (this.#hasPending()) return
-    this.#setStatus('idle')
+    this.#setPhase('idle')
     this.#resolveIdleWaiters()
   }
 
@@ -239,12 +239,12 @@ export class AgentRuntime implements Agent {
     if (this.#disposed) return
     this.#publisher.emit('agent/error', this, error)
     for (const waiter of this.#idleWaiters.splice(0)) waiter.reject(error)
-    this.#setStatus('idle')
+    this.#setPhase('idle')
   }
 
   #whenIdle(): Promise<void> {
     if (this.#disposed) return Promise.resolve()
-    if (this.#status === 'idle') return Promise.resolve()
+    if (this.#phase === 'idle') return Promise.resolve()
     return new Promise<void>((resolve, reject) => {
       this.#idleWaiters.push({ resolve, reject })
     })
@@ -261,12 +261,12 @@ export class AgentRuntime implements Agent {
    * @param options - `keepInbox` 为真时保留已入队的投递条目。
    */
   #cancel(cause: CancelCause | undefined, options?: { keepInbox?: boolean }): void {
-    if (this.#disposed || this.#status === 'stopping') return
+    if (this.#disposed || this.#phase === 'stopping') return
     const resolvedCause = cause ?? { kind: 'user' }
     const keepInbox = options?.keepInbox === true
-    const wasIdle = this.#status === 'idle'
+    const wasIdle = this.#phase === 'idle'
     this.#cause = resolvedCause
-    if (!wasIdle) this.#setStatus('stopping')
+    if (!wasIdle) this.#setPhase('stopping')
     if (this.#driver?.cancel) {
       try {
         const result = this.#driver.cancel(resolvedCause, keepInbox)
@@ -285,12 +285,12 @@ export class AgentRuntime implements Agent {
     if (this.#hasPending()) {
       // 保留的队列说明还有活要干：重新唤醒 driver，保持 running。
       this.#pendingWake = true
-      this.#setStatus('running')
+      this.#setPhase('running')
       this.#flushTakers()
       return
     }
     if (!wasIdle) {
-      this.#setStatus('idle')
+      this.#setPhase('idle')
       this.#resolveIdleWaiters()
     }
   }

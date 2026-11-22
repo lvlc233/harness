@@ -86,7 +86,7 @@ async function boot(): Promise<Booted> {
   const ctx = new Context()
   const events: string[] = []
   ctx.on('agent/created', (agent) => events.push(`created:${agent.id}`))
-  ctx.on('agent/status', (agent, previous, next) => events.push(`status:${agent.id}:${previous}->${next}`))
+  ctx.on('agent/phase', (agent, previous, next) => events.push(`phase:${agent.id}:${previous}->${next}`))
   ctx.on('agent/inbox', (agent, entry) => events.push(`inbox:${agent.id}:${entry.content}`))
   ctx.on('agent/error', (agent, error) => events.push(`error:${agent.id}:${(error as Error).message}`))
   ctx.on('agent/disposed', (agent) => events.push(`disposed:${agent.id}`))
@@ -136,7 +136,7 @@ test('1) 没有 driver 时 create 以 AGENT_NO_DRIVER 拒绝', async () => {
   assert.equal(options.length, 1)
   assert.equal(options[0].id, agentId('s0'))
   assert.deepEqual(options[0].driver, { model: 'stub' })
-  assert.equal(handle.agent.status, 'idle')
+  assert.equal(handle.agent.phase, 'idle')
 
   unregister()
   await assert.rejects(ctx.agents.create({ id: agentId('s1') }), /no agent driver registered/)
@@ -206,11 +206,11 @@ test('4) send 进入单条 FIFO，按入队顺序取；状态随唤醒迁移', a
   )
   assert.deepEqual(app.events, [
     `created:${id}`,
-    `status:${id}:idle->running`,
+    `phase:${id}:idle->running`,
     `inbox:${id}:first`,
     `inbox:${id}:second`,
     `inbox:${id}:third`,
-    `status:${id}:running->idle`,
+    `phase:${id}:running->idle`,
   ])
   await handle.dispose()
 })
@@ -223,7 +223,7 @@ test('5) wake:false 只排队，不唤醒 driver', async () => {
   handle.send({ content: 'quiet' }, { wake: false })
   await handle.whenIdle()
   await tick()
-  assert.equal(handle.agent.status, 'idle')
+  assert.equal(handle.agent.phase, 'idle')
   assert.equal(driver.taken.length, 0)
 
   handle.send({ content: 'loud' })
@@ -240,7 +240,7 @@ test('6) inject 只进注入通道，不唤醒、不改状态', async () => {
   handle.inject({ content: 'note', source: 'system' })
   await handle.whenIdle()
   await tick()
-  assert.equal(handle.agent.status, 'idle')
+  assert.equal(handle.agent.phase, 'idle')
   assert.equal(driver.taken.length, 0)
   assert.equal(driver.injected.length, 0)
 
@@ -263,16 +263,16 @@ test('7) idle 时队列非空保持 running，whenIdle 等排空', async () => {
   })
 
   await waitFor('first hold', () => driver.taken.length === 1)
-  assert.equal(handle.agent.status, 'running')
+  assert.equal(handle.agent.phase, 'running')
   driver.release()
   await waitFor('second hold', () => driver.taken.length === 2)
   await tick()
-  assert.equal(handle.agent.status, 'running')
+  assert.equal(handle.agent.phase, 'running')
   assert.equal(settled, false)
 
   driver.release()
   await idle
-  assert.equal(handle.agent.status, 'idle')
+  assert.equal(handle.agent.phase, 'idle')
   await handle.dispose()
 })
 
@@ -287,9 +287,9 @@ test('8) cancel 默认清空队列；keepInbox 保留并保持 running', async (
   first.send({ content: 'drop-2' })
   first.cancel({ kind: 'user' })
   assert.deepEqual(firstDriver.cancelled, [{ cause: { kind: 'user' }, keepInbox: false }])
-  assert.ok(app.events.includes(`status:${first.agent.id}:running->stopping`))
-  assert.ok(app.events.includes(`status:${first.agent.id}:stopping->idle`))
-  assert.equal(first.agent.status, 'idle')
+  assert.ok(app.events.includes(`phase:${first.agent.id}:running->stopping`))
+  assert.ok(app.events.includes(`phase:${first.agent.id}:stopping->idle`))
+  assert.equal(first.agent.phase, 'idle')
 
   firstDriver.release()
   await tick()
@@ -302,13 +302,13 @@ test('8) cancel 默认清空队列；keepInbox 保留并保持 running', async (
   await waitFor('second agent in flight', () => secondDriver.taken.length === 1)
   second.send({ content: 'keep-me' })
   second.cancel({ kind: 'hook', reason: 'soft' }, { keepInbox: true })
-  assert.equal(second.agent.status, 'running')
-  assert.ok(app.events.includes(`status:${second.agent.id}:stopping->running`))
+  assert.equal(second.agent.phase, 'running')
+  assert.ok(app.events.includes(`phase:${second.agent.id}:stopping->running`))
   secondDriver.release()
   await waitFor('kept input taken', () => secondDriver.taken.length === 2)
   assert.equal(secondDriver.taken[1].content, 'keep-me')
   await tick()
-  assert.equal(second.agent.status, 'idle')
+  assert.equal(second.agent.phase, 'idle')
 
   await first.dispose()
   await second.dispose()
@@ -324,11 +324,11 @@ test('9) 失败发 agent/error、whenIdle reject，状态回到 idle 且可继�
   await assert.rejects(idle, /driver exploded/)
   await waitFor('failed round', () => app.events.some((event) => event.startsWith('error:')))
   assert.ok(app.events.includes(`error:${handle.agent.id}:driver exploded`))
-  await waitFor('back to idle', () => handle.agent.status === 'idle')
+  await waitFor('back to idle', () => handle.agent.phase === 'idle')
 
   handle.send({ content: 'recover' })
   await handle.whenIdle()
-  assert.equal(handle.agent.status, 'idle')
+  assert.equal(handle.agent.phase, 'idle')
   assert.deepEqual(driver.taken.map((entry) => entry.content), ['fail', 'recover'])
   await handle.dispose()
 })
@@ -343,9 +343,9 @@ test('10) 生命周期事件按顺序发出且 disposed 只发一次', async () 
 
   assert.deepEqual(app.events, [
     `created:${id}`,
-    `status:${id}:idle->running`,
+    `phase:${id}:idle->running`,
     `inbox:${id}:hello`,
-    `status:${id}:running->idle`,
+    `phase:${id}:running->idle`,
     `disposed:${id}`,
   ])
   await handle.dispose()
