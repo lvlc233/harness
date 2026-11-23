@@ -1,0 +1,10 @@
+{
+  "name": "@new-harness/session-query",
+  "description": "Search message and tool-result text across saved JSONL sessions",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

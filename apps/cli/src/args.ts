@@ -1,8 +1,7 @@
 /**
- * `chat` 命令的参数解析。
+ * CLI 参数解析：`chat`、`sessions`、`search` 三个子命令。
  *
- * 只支持 `chat` 与 `sessions` 两个子命令与少量长选项；未知选项直接报错，
- * 避免拼错后被静默忽略。
+ * 未知选项直接报错，避免拼错后被静默忽略。
  *
  * @module @new-harness/cli/args
  */
@@ -28,6 +27,15 @@ export interface SessionsArgs {
   readonly home?: string
 }
 
+/** 解析后的 search 参数。 */
+export interface SearchArgs {
+  readonly command: 'search'
+  readonly query: string
+  readonly home?: string
+  readonly regex: boolean
+  readonly limit?: number
+}
+
 /** 解析失败或需要帮助时返回的结果。 */
 export interface HelpResult {
   readonly help: true
@@ -39,6 +47,7 @@ const HELP = `new-harness <command> [options]
 Commands:
   chat                start a chat session
   sessions            list saved sessions
+  search <query>      search saved sessions
 
 Chat options:
   --resume [id]       resume the latest session, or the given one
@@ -48,12 +57,17 @@ Chat options:
   --cwd <dir>         working directory for tools
   --home <dir>        harness home (default: .harness)
   --title <text>      display title for this session
-  --yes               approve every shell command without asking
+  --yes               set the ask fallback to allow
   --allow <regex>     allow shell commands matching the regex (repeatable)
   --deny <regex>      deny shell commands matching the regex (repeatable)
 
 Sessions options:
   --home <dir>        harness home (default: .harness)
+
+Search options:
+  --home <dir>        harness home (default: .harness)
+  --regex             treat the query as a regular expression
+  --limit <n>         maximum hits (default: 50)
 
   -h, --help          show this help
 `
@@ -61,9 +75,9 @@ Sessions options:
 /**
  * 解析命令行参数。
  * @param argv - 不含 node 与脚本名的参数。
- * @returns chat/sessions 参数或帮助文本。
+ * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -80,8 +94,44 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | He
     }
     return { command: 'sessions', ...(home === undefined ? {} : { home }) }
   }
+  if (command === 'search') {
+    let home: string | undefined
+    let regex = false
+    let limit: number | undefined
+    let query: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home') {
+        const value = rest[index + 1]
+        if (value === undefined) throw new Error('option "--home" needs a value')
+        home = value
+        index += 1
+      } else if (flag === '--regex') {
+        regex = true
+      } else if (flag === '--limit') {
+        const value = rest[index + 1]
+        if (value === undefined || !/^[1-9]\d*$/.test(value)) throw new Error('option "--limit" needs a positive integer')
+        limit = Number(value)
+        index += 1
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for search`)
+      } else if (query === undefined) {
+        query = flag
+      } else {
+        throw new Error(`unexpected argument "${flag}"`)
+      }
+    }
+    if (query === undefined || query.length === 0) throw new Error('search needs a query')
+    return {
+      command: 'search',
+      query,
+      regex,
+      ...(home === undefined ? {} : { home }),
+      ...(limit === undefined ? {} : { limit }),
+    }
+  }
   if (command !== 'chat') {
-    throw new Error(`unknown command "${command ?? ''}"; expected "chat" or "sessions"`)
+    throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", or "search"`)
   }
   let resume = false
   let yes = false

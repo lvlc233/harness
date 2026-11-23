@@ -14,6 +14,7 @@ npm run chat -- --resume
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- sessions
+npm run chat -- search hello
 ```
 
 第一次真实对话前设置 `DEEPSEEK_API_KEY`。工作目录及其祖先的 `AGENTS.md` 会进入 system prompt。agent 可以读写文件，并在每次 shell 命令前询问。
@@ -40,6 +41,8 @@ REPL 内：
 | `--deny <regex>` | 命中则拒绝 shell 命令（可重复，优先于 allow） |
 
 `new-harness sessions [--home <dir>]` 列出会话及第一条用户消息。
+
+`new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` 跨会话搜索消息与标题。
 
 ## Known Limitations
 

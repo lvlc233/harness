@@ -14,6 +14,7 @@ npm run chat -- --resume
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- sessions
+npm run chat -- search hello
 ```
 
 Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the working directory and its ancestors are loaded into the system prompt. The agent can read/write files and asks before each shell command.
@@ -40,6 +41,8 @@ Inside the REPL:
 | `--deny <regex>` | deny matching shell commands (repeatable, wins over allow) |
 
 `new-harness sessions [--home <dir>]` lists saved sessions with their first user message.
+
+`new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` searches message text and titles across saved sessions.
 
 ## Known Limitations
 

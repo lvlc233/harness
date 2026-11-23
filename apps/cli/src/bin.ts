@@ -14,6 +14,7 @@ import { createApprovalPolicy } from '@new-harness/approval-policy'
 import type { ApprovalPolicy } from '@new-harness/approval-policy'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
+import { searchSessions } from '@new-harness/session-query'
 import { parseArgs } from './args.ts'
 
 /**
@@ -51,6 +52,23 @@ async function main(): Promise<void> {
   }
   if ('help' in parsed) {
     stdout.write(parsed.text)
+    return
+  }
+  if (parsed.command === 'search') {
+    const home = parsed.home ?? resolveHarnessHome()
+    const hits = await searchSessions(home, parsed.query, {
+      regex: parsed.regex,
+      ...(parsed.limit === undefined ? {} : { limit: parsed.limit }),
+    })
+    if (hits.length === 0) {
+      stdout.write(`no matches in ${home}\n`)
+      return
+    }
+    for (const hit of hits) {
+      const time = new Date(hit.updatedAt).toISOString().replace('T', ' ').slice(0, 19)
+      const place = hit.seq < 0 ? hit.kind : `${hit.kind}:${hit.seq}`
+      stdout.write(`${time}  ${hit.title ?? hit.sessionId}  ${place}  ${hit.excerpt}\n`)
+    }
     return
   }
   if (parsed.command === 'sessions') {
