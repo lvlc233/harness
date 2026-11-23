@@ -275,6 +275,8 @@ You are a locked mode.
   assert.equal(requests[0]?.route.model, 'mode-model')
   assert.deepEqual(requests[0]?.tools?.map((tool) => tool.name), ['read_file'])
   await harness.dispose()
+  const sessions = await listSessions(home)
+  assert.equal(sessions.find((session) => session.id === harness.sessionId)?.preset, 'locked')
 })
 test('15) preset 的 approval 规则优先于宿主 approve 回调', async () => {
   const { cwd, home } = await dirs()

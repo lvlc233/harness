@@ -1,4 +1,4 @@
-/**
+﻿/**
  * JSONL 会话持久化：把 record 的每个 event 追加到
  * `<home>/sessions/<recordId>.jsonl`，启动时按文件恢复 record。
  *
@@ -98,6 +98,12 @@ export interface SessionMeta {
   readonly title?: string
   /** 创建时间（epoch 毫秒）。 */
   readonly createdAt?: number
+  /** 创建会话时使用的 agent 模式名。 */
+  readonly preset?: string
+  /** 创建会话时使用的 provider。 */
+  readonly provider?: string
+  /** 创建会话时使用的模型。 */
+  readonly model?: string
 }
 
 /**
@@ -218,6 +224,8 @@ export interface SessionSummary {
   readonly updatedAt: number
   /** 显式标题。 */
   readonly title?: string
+  /** 创建会话时的 agent 模式。 */
+  readonly preset?: string
   /** 第一条 user 消息的单行预览；没有或读不出时省略。 */
   readonly preview?: string
 }
@@ -272,6 +280,7 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
       id,
       updatedAt: info.mtimeMs,
       ...(meta.title === undefined ? {} : { title: meta.title }),
+      ...(meta.preset === undefined ? {} : { preset: meta.preset }),
       ...(preview === undefined ? {} : { preview }),
     })
   }
@@ -384,6 +393,16 @@ export class SessionPersistence extends Service {
   async setTitle(sessionId: string, title: string): Promise<void> {
     const meta = await readSessionMeta(this.home, sessionId)
     await writeSessionMeta(this.home, sessionId, { ...meta, title })
+  }
+
+  /**
+   * 合并写入会话元数据。
+   * @param sessionId - 会话 id。
+   * @param patch - 要覆盖的字段。
+   */
+  async updateMeta(sessionId: string, patch: Partial<SessionMeta>): Promise<void> {
+    const meta = await readSessionMeta(this.home, sessionId)
+    await writeSessionMeta(this.home, sessionId, { ...meta, ...patch })
   }
 
   /**

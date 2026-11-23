@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
  * 装进一个 context，并创建一个可对话的 agent。
  *
@@ -288,6 +288,13 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     sessionId = await persistence.latest()
   }
   const opened = await persistence.open(sessionId)
+  if (opened.created) {
+    await persistence.updateMeta(opened.sessionId, {
+      provider: route.provider,
+      model: route.model,
+      ...(options.preset === undefined ? {} : { preset: options.preset }),
+    })
+  }
   if (options.title !== undefined) await persistence.setTitle(opened.sessionId, options.title)
   const unmountTitle = options.title === undefined
     ? watchAutoTitle(ctx, { home, record: opened.record, persistence })

@@ -175,7 +175,7 @@ async function refreshSessions(selected) {
     for (const session of data.sessions) {
       const option = document.createElement('option')
       option.value = session.id
-      option.textContent = session.title || session.preview || session.id
+      option.textContent = (session.title || session.preview || session.id) + (session.preset ? ' [' + session.preset + ']' : '')
       sessionSelect.append(option)
     }
     if (selected) sessionSelect.value = selected
