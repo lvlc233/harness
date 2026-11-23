@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
  * 装进一个 context，并创建一个可对话的 agent。
  *
@@ -19,6 +19,7 @@ import type { LlmMessage, ModelRoute, ProviderFactory, ToolSchema } from '@new-h
 import { DeepSeekProvider } from '@new-harness/llm-deepseek'
 import { createAnthropicProvider } from '@new-harness/llm-anthropic'
 import { createOpenAICompatibleProvider } from '@new-harness/llm-openai'
+import { retryFactory } from '@new-harness/llm-retry'
 import AgentLoop from '@new-harness/loop'
 import RecordStore from '@new-harness/record'
 import type { Record } from '@new-harness/record'
@@ -121,6 +122,8 @@ export interface HarnessOptions {
   readonly lsp?: boolean
   /** 是否注册目标工具；默认 true。 */
   readonly goal?: boolean
+  /** provider 在首个流事件前的重试次数；默认 0。 */
+  readonly retries?: number
   /** 是否写本地 telemetry；默认 false。 */
   readonly telemetry?: boolean
   /** 是否注册定时提醒工具；默认 true。 */
@@ -215,12 +218,18 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   await ctx.use(AgentRegistry)
   await ctx.use(AgentLoop)
 
+  const retries = options.retries ?? 0
+  if (!Number.isInteger(retries) || retries < 0) throw new Error('retries must be a non-negative integer')
+  const wrap = (factory: ProviderFactory): ProviderFactory => retries === 0
+    ? factory
+    : retryFactory(factory, { retries })
   if (options.llmFactory !== undefined) {
-    ctx.llm.register(route.provider, options.llmFactory)
+    ctx.llm.register(route.provider, wrap(options.llmFactory))
   } else {
-    ctx.llm.register('deepseek', () => new DeepSeekProvider({
+
+    ctx.llm.register('deepseek', wrap(() => new DeepSeekProvider({
       ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
-    }))
+    })))
     ctx.llm.register('anthropic', () => createAnthropicProvider({
       ...(options.anthropicApiKey === undefined ? {} : { apiKey: options.anthropicApiKey }),
     }))

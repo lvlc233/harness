@@ -22,6 +22,7 @@ export interface ChatArgs {
   readonly preset?: string
   readonly readOnly: boolean
   readonly telemetry: boolean
+  readonly retries?: number
 }
 
 /** 解析后的 sessions 参数。 */
@@ -56,6 +57,7 @@ export interface RunArgs {
   readonly yes: boolean
   readonly readOnly: boolean
   readonly telemetry: boolean
+  readonly retries?: number
   readonly sessionId?: string
   readonly provider?: string
   readonly model?: string
@@ -125,6 +127,7 @@ Chat options:
   --preset <name>     system prompt preset from <home>/presets/<name>.md
   --read-only         block tools that modify files or run commands
   --telemetry         append local telemetry to <home>/telemetry.jsonl
+  --retries <n>       retry a provider before its first stream event
   --yes               set the ask fallback to allow
   --allow <regex>     allow shell commands matching the regex (repeatable)
   --deny <regex>      deny shell commands matching the regex (repeatable)
@@ -233,6 +236,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
     let yes = false
     let readOnly = false
     let telemetry = false
+    let retries: number | undefined
     let sessionId: string | undefined
     let provider: string | undefined
     let model: string | undefined
@@ -255,6 +259,12 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
         case '--yes': yes = true; break
         case '--read-only': readOnly = true; break
         case '--telemetry': telemetry = true; break
+        case '--retries': {
+          const value = Number(next())
+          if (!Number.isInteger(value) || value < 0) throw new Error('--retries must be a non-negative integer')
+          retries = value
+          break
+        }
         case '--session': sessionId = next(); break
         case '--provider': provider = next(); break
         case '--model': model = next(); break
@@ -277,6 +287,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       yes,
       readOnly,
       telemetry,
+      ...(retries === undefined ? {} : { retries }),
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(provider === undefined ? {} : { provider }),
       ...(model === undefined ? {} : { model }),
@@ -442,6 +453,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   let preset: string | undefined
   let readOnly = false
   let telemetry = false
+  let retries: number | undefined
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index]!
     const next = (): string => {
@@ -487,6 +499,12 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       case '--telemetry':
         telemetry = true
         break
+      case '--retries': {
+        const value = Number(next())
+        if (!Number.isInteger(value) || value < 0) throw new Error('--retries must be a non-negative integer')
+        retries = value
+        break
+      }
       case '--yes':
         yes = true
         break
@@ -515,5 +533,6 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
     ...(preset === undefined ? {} : { preset }),
     readOnly,
     telemetry,
+    ...(retries === undefined ? {} : { retries }),
   }
 }

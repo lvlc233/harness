@@ -219,6 +219,7 @@ async function main(): Promise<void> {
           : {}),
       ...(parsed.readOnly ? { guard: readOnlyToolPolicy() } : {}),
     ...(parsed.telemetry ? { telemetry: true } : {}),
+    ...(parsed.retries === undefined ? {} : { retries: parsed.retries }),
     })
     if (parsed.json) {
       stdout.write(JSON.stringify(result, null, 2) + '\n')
@@ -258,6 +259,7 @@ async function main(): Promise<void> {
     ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
     ...(parsed.readOnly ? { guard: readOnlyToolPolicy() } : {}),
     ...(parsed.telemetry ? { telemetry: true } : {}),
+    ...(parsed.retries === undefined ? {} : { retries: parsed.retries }),
     ask: async (request) => {
       if (rl === undefined) throw new Error('no interactive input for ask_user')
       const choices = request.options === undefined || request.options.length === 0
