@@ -1,0 +1,19 @@
+/**
+ * Anthropic provider 的选项。
+ *
+ * @module @new-harness/llm-anthropic/types
+ */
+
+/** `AnthropicProvider` 的构造选项。 */
+export interface AnthropicOptions {
+  /** 显式 API key；缺省读环境变量。 */
+  readonly apiKey?: string
+  /** key 的环境变量名；默认 `ANTHROPIC_API_KEY`。 */
+  readonly apiKeyEnv?: string
+  /** API 根地址；默认 `https://api.anthropic.com`。 */
+  readonly baseUrl?: string
+  /** `anthropic-version` 头；默认 `2023-06-01`。 */
+  readonly version?: string
+  /** 可注入的 fetch；测试用。 */
+  readonly fetch?: typeof globalThis.fetch
+}

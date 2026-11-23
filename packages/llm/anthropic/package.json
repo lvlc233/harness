@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/llm-anthropic",
+  "description": "Anthropic Messages API provider: streaming text and tool_use mapped to harness LLM events",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/llm": "*"
+  },
+  "devDependencies": {
+    "@new-harness/llm": "*"
+  }
+}

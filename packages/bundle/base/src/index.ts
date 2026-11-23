@@ -68,6 +68,8 @@ export interface HarnessOptions {
   readonly home?: string
   /** 模型路由；缺省 `deepseek/deepseek-chat`。 */
   readonly route?: ModelRoute
+  /** Anthropic API key；缺省读 `ANTHROPIC_API_KEY`。 */
+  readonly anthropicApiKey?: string
   /** DeepSeek API key；缺省读 `DEEPSEEK_API_KEY`。 */
   readonly apiKey?: string
   /** 指定会话 id；存在时恢复，不存在时新建。 */
