@@ -22,6 +22,7 @@ import type { Record } from '@new-harness/record'
 import SessionPersistence from '@new-harness/session-persistence-jsonl'
 import { mountFsTools } from '@new-harness/tool-fs'
 import { mountShellTool } from '@new-harness/tool-shell'
+import { mountSearchTools } from '@new-harness/tool-search'
 import { mountWebTools } from '@new-harness/tool-web'
 import type { WebSearch } from '@new-harness/tool-web'
 import { compactMessages } from '@new-harness/compaction-basic'
@@ -112,6 +113,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     text: options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
   })
   const unmountFs = mountFsTools(ctx, { cwd })
+  const unmountSearch = mountSearchTools(ctx, { cwd })
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
   })
@@ -145,6 +147,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       if (disposed) return
       disposed = true
       unmountFs()
+      unmountSearch()
       unmountShell()
       unmountWeb()
       await agent.dispose()

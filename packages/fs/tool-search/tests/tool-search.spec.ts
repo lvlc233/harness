@@ -1,0 +1,74 @@
+/**
+ * 检索工具的契约测试：glob、内容搜索、忽略目录、include 过滤与非法正则。
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Context } from 'cordis'
+import ToolRegistry from '@new-harness/tools'
+import { mountSearchTools } from '../src/index.ts'
+
+/**
+ * 建一棵测试目录并挂载工具。
+ * @returns context、cwd 与执行器。
+ */
+async function boot() {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-search-'))
+  await mkdir(join(cwd, 'src'), { recursive: true })
+  await mkdir(join(cwd, 'node_modules'), { recursive: true })
+  await writeFile(join(cwd, 'src', 'a.ts'), 'const needle = 1\nexport {}\n', 'utf8')
+  await writeFile(join(cwd, 'src', 'b.js'), 'console.log("other")\n', 'utf8')
+  await writeFile(join(cwd, 'node_modules', 'skip.ts'), 'needle\n', 'utf8')
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  mountSearchTools(ctx, { cwd })
+  const run = async (name: string, input: unknown) => {
+    const execution = await ctx.tools.execute([
+      { callId: 'c1', name, arguments: JSON.stringify(input) },
+    ])
+    return execution.results[0]!
+  }
+  return { ctx, cwd, run }
+}
+
+test('1) find_files 按 basename glob 查找并跳过 node_modules', async () => {
+  const { ctx, run } = await boot()
+  const result = await run('find_files', { pattern: '*.ts' })
+  assert.equal(result.isError, false)
+  assert.equal(result.content, 'src/a.ts')
+  await ctx.fiber.dispose()
+})
+
+test('2) find_files 支持带路径的 glob', async () => {
+  const { ctx, run } = await boot()
+  const result = await run('find_files', { pattern: 'src/*.js' })
+  assert.equal(result.content, 'src/b.js')
+  await ctx.fiber.dispose()
+})
+
+test('3) search_text 返回路径、行号与内容', async () => {
+  const { ctx, run } = await boot()
+  const result = await run('search_text', { pattern: 'needle' })
+  assert.equal(result.isError, false)
+  assert.match(result.content, /^src\/a\.ts:1: const needle = 1$/m)
+  assert.doesNotMatch(result.content, /node_modules/)
+  await ctx.fiber.dispose()
+})
+
+test('4) include 过滤与无匹配', async () => {
+  const { ctx, run } = await boot()
+  const filtered = await run('search_text', { pattern: 'needle', include: '*.js' })
+  assert.equal(filtered.content, '(no matches)')
+  await ctx.fiber.dispose()
+})
+
+test('5) 非法正则返回 isError', async () => {
+  const { ctx, run } = await boot()
+  const result = await run('search_text', { pattern: '(' })
+  assert.equal(result.isError, true)
+  assert.match(result.content, /invalid regular expression/)
+  await ctx.fiber.dispose()
+})

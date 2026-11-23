@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/base` 是所有入口共享的组装。`createHarness(options)` 挂载 `RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`AgentRegistry` 与 `AgentLoop`；注册 DeepSeek provider（或注入的工厂）；打开或创建 JSONL 会话；注册 system prompt section；挂载 `read_file`/`write_file`/`list_dir`、按审批钩子挂载 `run_command`，以及 `fetch_url`（提供后端时再加 `web_search`）；再创建一个绑定到该 record 与模型路由的 agent。返回 context、agent handle、record、session id、home 与 `dispose()`。
+`@new-harness/base` 是所有入口共享的组装。`createHarness(options)` 挂载 `RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`AgentRegistry` 与 `AgentLoop`；注册 DeepSeek provider（或注入的工厂）；打开或创建 JSONL 会话；注册 system prompt section；挂载 `read_file`/`write_file`/`list_dir`、`find_files`/`search_text`、按审批钩子挂载 `run_command`，以及 `fetch_url`（提供后端时再加 `web_search`）；再创建一个绑定到该 record 与模型路由的 agent。返回 context、agent handle、record、session id、home 与 `dispose()`。
 
 ## Table of Contents
 
@@ -59,12 +59,13 @@ await harness.dispose()
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md)——会话文件。
 - [`@new-harness/tool-fs`](../../fs/tool-fs/README.md)——挂载的文件工具。`n- [`@new-harness/tool-shell`](../../shell/tool-shell/README.md)——挂载的 shell 工具。
 - [`@new-harness/tool-web`](../../web/tool-web/README.md)——fetch 与可选 search 工具。
+- [`@new-harness/tool-search`](../../fs/tool-search/README.md)——文件发现与文本检索。
 
 ## Model Experience
 
 ### What the model sees
 
-一段 system section、恢复出的历史、三个文件工具、`run_command` 与 `fetch_url`。其它都是组装。
+一段 system section、恢复出的历史、三个文件工具、`find_files`/`search_text`、`run_command` 与 `fetch_url`。其它都是组装。
 
 ### Token effect
 

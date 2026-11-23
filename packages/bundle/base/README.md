@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/base` is the composition every surface shares. `createHarness(options)` mounts `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRegistry`, and `AgentLoop`; registers the DeepSeek provider (or an injected factory); opens or creates a JSONL session; registers a system-prompt section; mounts `read_file`/`write_file`/`list_dir`, `run_command` with the approval hook, and `fetch_url` (plus `web_search` when a backend is supplied); and creates one agent bound to that record and model route. It returns the context, agent handle, record, session id, home, and a `dispose()`.
+`@new-harness/base` is the composition every surface shares. `createHarness(options)` mounts `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRegistry`, and `AgentLoop`; registers the DeepSeek provider (or an injected factory); opens or creates a JSONL session; registers a system-prompt section; mounts `read_file`/`write_file`/`list_dir`, `find_files`/`search_text`, `run_command` with the approval hook, and `fetch_url` (plus `web_search` when a backend is supplied); and creates one agent bound to that record and model route. It returns the context, agent handle, record, session id, home, and a `dispose()`.
 
 ## Table of Contents
 
@@ -59,12 +59,13 @@ The mount order follows the dependency order: record → llm → context → too
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md) — session files.
 - [`@new-harness/tool-fs`](../../fs/tool-fs/README.md) — the mounted file tools.`n- [`@new-harness/tool-shell`](../../shell/tool-shell/README.md) — the mounted shell tool.
 - [`@new-harness/tool-web`](../../web/tool-web/README.md) — fetch and optional search tools.
+- [`@new-harness/tool-search`](../../fs/tool-search/README.md) — file discovery and text search.
 
 ## Model Experience
 
 ### What the model sees
 
-A system section, the recovered history, three file tools, `run_command`, and `fetch_url`. Everything else is composition.
+A system section, the recovered history, three file tools, `find_files`/`search_text`, `run_command`, and `fetch_url`. Everything else is composition.
 
 ### Token effect
 
