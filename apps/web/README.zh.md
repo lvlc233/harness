@@ -4,7 +4,7 @@
 
 ## Summary
 
-harness 的最小 Web host：一个 agent 会话，HTTP 提供单页聊天，`loop/delta` 通过 SSE 推送。它复用 `@new-harness/base` 的 `createHarness`，没有独立组装。
+harness 的 Web host：静态客户端（`src/client.html`）、`@new-harness/host-api` 路由，以及可切换会话的 `SessionHost`。它复用 `@new-harness/base` 的 `createHarness`；服务端不再拥有页面标记。
 
 ## Usage
 

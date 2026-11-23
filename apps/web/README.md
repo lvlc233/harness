@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-A minimal web host for the harness: one agent session over HTTP, an inline chat page, and SSE streaming from `loop/delta`. It reuses `createHarness` from `@new-harness/base`; there is no separate composition.
+A web host for the harness: a static client (`src/client.html`), the `@new-harness/host-api` routes, and a `SessionHost` that can switch sessions. It reuses `createHarness` from `@new-harness/base`; the server owns no page markup.
 
 ## Usage
 

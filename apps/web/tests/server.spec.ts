@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Web host 的契约测试：首页、SSE 对话、done 事件与关闭。
  */
 
@@ -25,7 +25,9 @@ test('1) 首页与 SSE 对话', async () => {
   try {
     const page = await fetch(host.url)
     assert.equal(page.status, 200)
-    assert.match(await page.text(), /new-harness/)
+    const html = await page.text()
+    assert.match(html, /new-harness/)
+    assert.match(html, /id="sessions"/)
 
     const response = await fetch(`${host.url}/api/chat`, {
       method: 'POST',

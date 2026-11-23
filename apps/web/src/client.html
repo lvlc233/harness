@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>new-harness</title>
+<style>
+  :root { color-scheme: dark; font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  body { margin: 0; background: #111; color: #ddd; }
+  main { max-width: 860px; margin: 0 auto; padding: 16px; }
+  #log { white-space: pre-wrap; min-height: 60vh; border-bottom: 1px solid #333; padding-bottom: 12px; }
+  .user { color: #9cdcfe; }
+  .assistant { color: #dcdcaa; }
+  .tool { color: #808080; }
+  .error { color: #f48771; }
+  form { display: flex; gap: 8px; padding-top: 12px; }
+  #attachRow { display: flex; gap: 8px; padding-top: 12px; }
+  select { background: #1b1b1b; color: #ddd; border: 1px solid #333; padding: 4px; max-width: 240px; }
+  textarea { flex: 1; min-height: 60px; background: #1b1b1b; color: #ddd; border: 1px solid #333; padding: 8px; }
+  button { background: #264f78; color: #fff; border: 0; padding: 0 16px; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+</style>
+</head>
+<body>
+<main>
+  <div id="log"></div>
+  <div id="attachRow">
+    <select id="sessions" aria-label="Session"></select>
+    <input type="file" id="file">
+    <button id="attach" type="button">Attach</button>
+    <button id="newSession" type="button">New session</button>
+  </div>
+  <form id="form">
+    <textarea id="input" placeholder="Message (Ctrl+Enter to send)"></textarea>
+    <button id="send" type="submit">Send</button>
+  </form>
+</main>
+<script>
+const log = document.getElementById('log')
+const form = document.getElementById('form')
+const input = document.getElementById('input')
+const send = document.getElementById('send')
+const fileInput = document.getElementById('file')
+const attach = document.getElementById('attach')
+const sessionSelect = document.getElementById('sessions')
+let currentSession = null
+const token = new URLSearchParams(location.search).get('token')
+function apiFetch(url, options) {
+  const headers = new Headers(options?.headers ?? {})
+  if (token !== null) headers.set('authorization', 'Bearer ' + token)
+  return fetch(url, { ...options, headers })
+}
+function append(className, text) {
+  const span = document.createElement('span')
+  span.className = className
+  span.textContent = text
+  log.append(span)
+  window.scrollTo(0, document.body.scrollHeight)
+}
+form.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const message = input.value.trim()
+  if (message === '') return
+  input.value = ''
+  send.disabled = true
+  append('user', '\\n> ' + message + '\\n')
+  try {
+    const response = await apiFetch('/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message }),
+    })
+    if (!response.ok) {
+      append('error', 'HTTP ' + response.status + '\\n')
+      return
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let index
+      while ((index = buffer.indexOf('\\n\\n')) >= 0) {
+        const block = buffer.slice(0, index)
+        buffer = buffer.slice(index + 2)
+        let event = 'message'
+        let data = ''
+        for (const line of block.split('\\n')) {
+          if (line.startsWith('event: ')) event = line.slice(7)
+          else if (line.startsWith('data: ')) data += line.slice(6)
+        }
+        if (data === '') continue
+        const payload = JSON.parse(data)
+        if (event === 'delta') append('assistant', payload.text)
+        else if (event === 'tool') append('tool', '\\n[tool] ' + payload.name + '\\n')
+        else if (event === 'tool-result') append(payload.isError ? 'error' : 'tool', '[tool result] ' + payload.content + '\\n')
+        else if (event === 'error') append('error', '\\n[error] ' + payload.message + '\\n')
+        else if (event === 'done') append('assistant', '\\n')
+      }
+    }
+  } finally {
+    send.disabled = false
+    input.focus()
+  }
+})
+attach.addEventListener('click', async () => {
+  const file = fileInput.files[0]
+  if (!file) return
+  attach.disabled = true
+  try {
+    const response = await apiFetch('/api/attach?name=' + encodeURIComponent(file.name), { method: 'POST', body: file })
+    const data = await response.json()
+    if (!response.ok) {
+      append('error', '\\n[attach] ' + data.error + '\\n')
+      return
+    }
+    const prefix = input.value.length === 0 || input.value.endsWith('\\n') ? '' : '\\n'
+    input.value += prefix + '[attached: ' + data.path + ']\\n'
+    fileInput.value = ''
+    input.focus()
+  } finally {
+    attach.disabled = false
+  }
+})
+const newSession = document.getElementById('newSession')
+newSession.addEventListener('click', async () => {
+  newSession.disabled = true
+  try {
+    const response = await apiFetch('/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+    const data = await response.json()
+    if (!response.ok) {
+      append('error', '\\n[new session] ' + data.error + '\\n')
+      return
+    }
+    currentSession = data.sessionId
+    log.textContent = ''
+    append('tool', '[session] ' + data.sessionId + '\\n')
+    await refreshSessions(data.sessionId)
+    input.focus()
+  } finally {
+    newSession.disabled = false
+  }
+})
+async function refreshSessions(selected) {
+  try {
+    const response = await apiFetch('/api/sessions')
+    const data = await response.json()
+    if (!response.ok) return
+    sessionSelect.textContent = ''
+    for (const session of data.sessions) {
+      const option = document.createElement('option')
+      option.value = session.id
+      option.textContent = session.title || session.preview || session.id
+      sessionSelect.append(option)
+    }
+    if (selected) sessionSelect.value = selected
+  } catch {
+    // 列表失败不影响聊天
+  }
+}
+async function refreshCurrent() {
+  try {
+    const response = await apiFetch('/api/session')
+    const data = await response.json()
+    if (!response.ok) return
+    currentSession = data.sessionId
+    await refreshSessions(data.sessionId)
+  } catch {
+    // 同上
+  }
+}
+sessionSelect.addEventListener('change', async () => {
+  const target = sessionSelect.value
+  if (target === currentSession) return
+  sessionSelect.disabled = true
+  try {
+    const response = await apiFetch('/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: target }),
+    })
+    const data = await response.json()
+    if (!response.ok) {
+      append('error', '\\n[switch] ' + data.error + '\\n')
+      sessionSelect.value = currentSession || ''
+      return
+    }
+    currentSession = data.sessionId
+    log.textContent = ''
+    append('tool', '[session] ' + data.sessionId + '\\n')
+    input.focus()
+  } finally {
+    sessionSelect.disabled = false
+  }
+})
+void refreshCurrent()
+input.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) form.requestSubmit()
+})
+input.focus()
+</script>
+</body>
+</html>
