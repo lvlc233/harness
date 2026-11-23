@@ -57,6 +57,7 @@ const PAGE = `<!doctype html>
   .error { color: #f48771; }
   form { display: flex; gap: 8px; padding-top: 12px; }
   #attachRow { display: flex; gap: 8px; padding-top: 12px; }
+  select { background: #1b1b1b; color: #ddd; border: 1px solid #333; padding: 4px; max-width: 240px; }
   textarea { flex: 1; min-height: 60px; background: #1b1b1b; color: #ddd; border: 1px solid #333; padding: 8px; }
   button { background: #264f78; color: #fff; border: 0; padding: 0 16px; cursor: pointer; }
   button:disabled { opacity: 0.5; cursor: default; }
@@ -66,6 +67,7 @@ const PAGE = `<!doctype html>
 <main>
   <div id="log"></div>
   <div id="attachRow">
+    <select id="sessions" aria-label="Session"></select>
     <input type="file" id="file">
     <button id="attach" type="button">Attach</button>
     <button id="newSession" type="button">New session</button>
@@ -82,6 +84,8 @@ const input = document.getElementById('input')
 const send = document.getElementById('send')
 const fileInput = document.getElementById('file')
 const attach = document.getElementById('attach')
+const sessionSelect = document.getElementById('sessions')
+let currentSession = null
 const token = new URLSearchParams(location.search).get('token')
 function apiFetch(url, options) {
   const headers = new Headers(options?.headers ?? {})
@@ -176,13 +180,68 @@ newSession.addEventListener('click', async () => {
       append('error', '\\n[new session] ' + data.error + '\\n')
       return
     }
+    currentSession = data.sessionId
     log.textContent = ''
     append('tool', '[session] ' + data.sessionId + '\\n')
+    await refreshSessions(data.sessionId)
     input.focus()
   } finally {
     newSession.disabled = false
   }
 })
+async function refreshSessions(selected) {
+  try {
+    const response = await apiFetch('/api/sessions')
+    const data = await response.json()
+    if (!response.ok) return
+    sessionSelect.textContent = ''
+    for (const session of data.sessions) {
+      const option = document.createElement('option')
+      option.value = session.id
+      option.textContent = session.title || session.preview || session.id
+      sessionSelect.append(option)
+    }
+    if (selected) sessionSelect.value = selected
+  } catch {
+    // 列表失败不影响聊天
+  }
+}
+async function refreshCurrent() {
+  try {
+    const response = await apiFetch('/api/session')
+    const data = await response.json()
+    if (!response.ok) return
+    currentSession = data.sessionId
+    await refreshSessions(data.sessionId)
+  } catch {
+    // 同上
+  }
+}
+sessionSelect.addEventListener('change', async () => {
+  const target = sessionSelect.value
+  if (target === currentSession) return
+  sessionSelect.disabled = true
+  try {
+    const response = await apiFetch('/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: target }),
+    })
+    const data = await response.json()
+    if (!response.ok) {
+      append('error', '\\n[switch] ' + data.error + '\\n')
+      sessionSelect.value = currentSession || ''
+      return
+    }
+    currentSession = data.sessionId
+    log.textContent = ''
+    append('tool', '[session] ' + data.sessionId + '\\n')
+    input.focus()
+  } finally {
+    sessionSelect.disabled = false
+  }
+})
+void refreshCurrent()
 input.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) form.requestSubmit()
 })
