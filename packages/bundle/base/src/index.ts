@@ -23,7 +23,7 @@ import { retryFactory } from '@new-harness/llm-retry'
 import AgentLoop from '@new-harness/loop'
 import RecordStore from '@new-harness/record'
 import type { Record } from '@new-harness/record'
-import SessionPersistence from '@new-harness/session-persistence-jsonl'
+import SessionPersistence, { readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { LocalFsProvider } from '@new-harness/fs-local'
 import { FsObservationPolicy } from '@new-harness/fs-observation'
 import { LocalSubprocessProvider } from '@new-harness/subprocess-local'
@@ -176,19 +176,26 @@ export interface Harness {
 export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
   const cwd = options.cwd ?? process.cwd()
   const home = options.home ?? resolveHarnessHome(process.env, cwd)
-  const preset = options.preset === undefined ? undefined : await getPreset(home, options.preset)
-  const route = options.route ?? (preset?.provider !== undefined || preset?.model !== undefined
-    ? {
-      provider: preset.provider ?? DEFAULT_ROUTE.provider,
-      model: preset.model ?? DEFAULT_ROUTE.model,
-    }
-    : DEFAULT_ROUTE)
   const ctx = new Context()
 
   await ctx.use(RecordStore)
   await ctx.use(LlmRegistry)
   await ctx.use(ContextRegistry)
   await ctx.use(ToolRegistry)
+  const persistence = new SessionPersistence(ctx, { home })
+  const requestedSession = options.sessionId
+    ?? (options.resume === true ? await persistence.latest() : undefined)
+  const resumedMeta = requestedSession === undefined
+    ? undefined
+    : await readSessionMeta(home, requestedSession)
+  const presetName = options.preset ?? resumedMeta?.preset
+  const preset = presetName === undefined ? undefined : await getPreset(home, presetName)
+  const route = options.route ?? (preset?.provider !== undefined || preset?.model !== undefined
+    ? {
+      provider: preset.provider ?? DEFAULT_ROUTE.provider,
+      model: preset.model ?? DEFAULT_ROUTE.model,
+    }
+    : DEFAULT_ROUTE)
   if (preset?.approval !== undefined) {
     new PolicyApprovalProvider(ctx, {
       ...(preset.approval.allow === undefined
@@ -240,7 +247,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     }))
   }
 
-  const persistence = new SessionPersistence(ctx, { home })
   const telemetry = options.telemetry === true ? attachTelemetry(ctx, { home }) : undefined
   const systemText = preset?.content ?? options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT
   ctx.context.registerSection({
@@ -283,16 +289,12 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   new LocalShellProvider(ctx, { cwd })
   const unmountShell = mountShellTool(ctx, { cwd })
 
-  let sessionId = options.sessionId
-  if (sessionId === undefined && options.resume === true) {
-    sessionId = await persistence.latest()
-  }
-  const opened = await persistence.open(sessionId)
+  const opened = await persistence.open(requestedSession)
   if (opened.created) {
     await persistence.updateMeta(opened.sessionId, {
       provider: route.provider,
       model: route.model,
-      ...(options.preset === undefined ? {} : { preset: options.preset }),
+      ...(preset?.name === undefined ? {} : { preset: preset.name }),
     })
   }
   if (options.title !== undefined) await persistence.setTitle(opened.sessionId, options.title)

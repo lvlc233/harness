@@ -10,7 +10,7 @@
 
 ```sh
 npm run chat
-npm run chat -- --resume
+npm run chat -- --resume        # 恢复最近会话及其记录的模式
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- sessions

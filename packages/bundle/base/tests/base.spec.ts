@@ -319,3 +319,31 @@ test('16) retries 在首个事件前重试 provider', async () => {
   assert.match(harness.record.deriveMessages().at(-1)?.content ?? '', /recovered/)
   await harness.dispose()
 })
+test('17) resume 自动恢复会话创建时的模式', async () => {
+  const { cwd, home } = await dirs()
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(join(home, 'presets', 'locked.md'), `---
+readOnly: true
+tools:
+  allow: [read_file]
+---
+You are a locked mode.
+`, 'utf8')
+  const first = await createHarness({ cwd, home, preset: 'locked', llmFactory: say('ok') })
+  await first.dispose()
+
+  const requests: ChatRequest[] = []
+  const capture: ProviderFactory = () => ({
+    async *stream(request) {
+      requests.push(request)
+      yield { type: 'text-delta', text: 'resumed' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const second = await createHarness({ cwd, home, resume: true, llmFactory: capture })
+  second.agent.send({ content: 'hi' })
+  await second.agent.whenIdle()
+  assert.match(requests[0]?.messages[0]?.content ?? '', /locked mode/)
+  assert.deepEqual(requests[0]?.tools?.map((tool) => tool.name), ['read_file'])
+  await second.dispose()
+})

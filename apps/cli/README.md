@@ -10,7 +10,7 @@ English | [中文](README.zh.md)
 
 ```sh
 npm run chat
-npm run chat -- --resume
+npm run chat -- --resume        # resumes the latest session and its recorded mode
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- sessions
