@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { Context } from 'cordis'
 import ToolRegistry from '@new-harness/tools'
 import { ShellService } from '@new-harness/shell'
+import { ApprovalService } from '@new-harness/approval'
 import type { ShellResult } from '@new-harness/shell'
 import { LocalShellProvider } from '@new-harness/shell-local'
 import { mountShellTool } from '../src/index.ts'
@@ -87,5 +88,25 @@ test('5) 同一工具可以跑在假的 shell provider 上', async () => {
   ])
   assert.equal(execution.results[0]?.isError, false)
   assert.match(execution.results[0]?.content ?? '', /virtual output/)
+  await ctx.fiber.dispose()
+})
+class DenyApproval extends ApprovalService {
+  async decide(): Promise<boolean> {
+    return false
+  }
+}
+
+test('6) 没有显式 approve 时消费 ctx.approval', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-approval-'))
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  new LocalShellProvider(ctx, { cwd })
+  new DenyApproval(ctx)
+  mountShellTool(ctx, { cwd })
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'run_command', arguments: JSON.stringify({ command: 'echo nope' }) },
+  ])
+  assert.equal(execution.results[0]?.isError, true)
+  assert.match(execution.results[0]?.content ?? '', /rejected/)
   await ctx.fiber.dispose()
 })

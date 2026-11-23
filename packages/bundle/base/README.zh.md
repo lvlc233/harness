@@ -1,4 +1,4 @@
-﻿---
+---
 description: "基础组装：挂载 record、LLM、context、tools、agent、loop、JSONL 持久化与文件工具，并创建一个可对话的 agent。"
 kind: "package-reference"
 ---
@@ -56,7 +56,8 @@ await harness.dispose()
 - `compaction`——`basic`（默认）或 `summary`（一次模型调用摘要旧前缀）；
 - `telemetry`——把本地遥测写进 `<home>/telemetry.jsonl`，默认 `false`；
 - `search`——可选的 web 搜索后端；没有时不注册 `web_search`；
-- `ask`——可选的人类提问实现；没有时不注册 `ask_user`；`n- `approve`——shell 审批钩子（`{ command, cwd } => boolean | Promise<boolean>`）；
+- `ask`——可选的人类提问实现；没有时不注册 `ask_user`；
+- `approve`——审批回调；base 把它注册为 `ctx.approval` provider，供 shell 与 jobs 消费；
 - `llmFactory`——替换 provider 工厂（测试或其它后端）。
 
 ## Understand the implementation

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/jobs` mounts four tools: `job_start`, `job_list`, `job_output`, and `job_kill`. Jobs run shell commands in the working directory, accumulate stdout/stderr in memory up to 256 KiB, and expose status, exit code, and timestamps. Starting a job goes through an approval hook; the default is deny.
+`@new-harness/jobs` mounts four tools: `job_start`, `job_list`, `job_output`, and `job_kill`. Jobs run shell commands in the working directory, accumulate stdout/stderr in memory up to 256 KiB, and expose status, exit code, and timestamps. Starting a job goes through an approval hook (ctx.approval by default); the default is deny.
 
 ## Table of Contents
 

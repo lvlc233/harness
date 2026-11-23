@@ -10,6 +10,7 @@
 
 import type { Context } from 'cordis'
 import { ShellService } from '@new-harness/shell'
+import type { ApprovalService } from '@new-harness/approval'
 import type { ToolDefinition, ToolResult } from '@new-harness/tools'
 
 /** 一次命令执行的审批请求。 */
@@ -35,6 +36,8 @@ export interface ShellToolOptions {
   readonly maxOutputBytes?: number
   /** 显式 provider；缺省使用 `ctx.shell`。 */
   readonly shell?: ShellService
+  /** 显式 approval；缺省使用 `ctx.approval`。 */
+  readonly approval?: ApprovalService
 }
 
 /** 默认超时：120 秒。 */
@@ -51,10 +54,10 @@ const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024
  */
 export function mountShellTool(ctx: Context, options: ShellToolOptions): () => void {
   const cwd = options.cwd
-  const approve = options.approve ?? (() => true)
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES
   const provider = options.shell ?? ctx.shell
+  const approval = options.approval ?? ctx.approval
   if (provider === undefined) {
     throw new Error('mountShellTool requires a shell provider; mount @new-harness/shell-local or pass options.shell')
   }
@@ -91,7 +94,11 @@ export function mountShellTool(ctx: Context, options: ShellToolOptions): () => v
       let allowed = false
       try {
         await previous.catch(() => {})
-        allowed = await approve({ command, cwd })
+        allowed = options.approve !== undefined
+          ? await options.approve({ command, cwd })
+          : approval === undefined
+            ? true
+            : await approval.decide({ kind: 'command', command, cwd, tool: 'run_command' })
       } finally {
         release()
       }

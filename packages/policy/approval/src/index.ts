@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 命令审批策略：把一条命令判定为 allow、deny 或 ask。
  *
  * 规则是正则，顺序固定：deny 优先，其次 allow，都没有命中时用 fallback。
@@ -6,6 +6,10 @@
  *
  * @module @new-harness/approval-policy
  */
+
+import type { Context } from 'cordis'
+import { ApprovalService } from '@new-harness/approval'
+import type { ApprovalRequest } from '@new-harness/approval'
 
 /** 一条命令的审批结果。 */
 export type ApprovalDecision = 'allow' | 'deny' | 'ask'
@@ -57,5 +61,39 @@ export function createApprovalPolicy(options: ApprovalPolicyOptions = {}): Appro
       }
       return fallback
     },
+  }
+}
+
+/** `PolicyApprovalProvider` 的选项。 */
+export interface PolicyApprovalProviderOptions extends ApprovalPolicyOptions {
+  /** ask 决定时调用的交互；缺省拒绝。 */
+  readonly ask?: (request: ApprovalRequest) => boolean | Promise<boolean>
+}
+
+/** 把纯策略接到 `ctx.approval` 的 provider。 */
+export class PolicyApprovalProvider extends ApprovalService {
+  private readonly policy: ApprovalPolicy
+  private readonly ask: ((request: ApprovalRequest) => boolean | Promise<boolean>) | undefined
+
+  /**
+   * @param ctx - 拥有该 service 的 context。
+   * @param options - 规则与 ask 回调。
+   */
+  constructor(ctx: Context, options: PolicyApprovalProviderOptions = {}) {
+    super(ctx)
+    this.policy = createApprovalPolicy(options)
+    this.ask = options.ask
+  }
+
+  /**
+   * 判定一条命令。
+   * @param request - 审批请求。
+   * @returns 是否允许。
+   */
+  async decide(request: ApprovalRequest): Promise<boolean> {
+    const decision = this.policy.decide(request.command)
+    if (decision === 'allow') return true
+    if (decision === 'deny') return false
+    return this.ask === undefined ? false : await this.ask(request)
   }
 }

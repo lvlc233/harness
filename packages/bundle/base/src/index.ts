@@ -49,6 +49,7 @@ import type { Telemetry } from '@new-harness/telemetry'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
 import { getPreset } from '@new-harness/preset'
 import { createToolPolicy, readOnlyToolPolicy } from '@new-harness/tool-policy'
+import { PolicyApprovalProvider } from '@new-harness/approval-policy'
 import { mountMcpTools } from '@new-harness/mcp'
 import type { AskUser } from '@new-harness/tool-ask-user'
 import { mountWebTools } from '@new-harness/tool-web'
@@ -183,6 +184,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   await ctx.use(LlmRegistry)
   await ctx.use(ContextRegistry)
   await ctx.use(ToolRegistry)
+  if (options.approve !== undefined) new PolicyApprovalProvider(ctx, { fallback: 'ask', ask: options.approve })
   if (options.guard !== undefined) ctx.tools.use(options.guard)
   if (preset?.readOnly === true) ctx.tools.use(readOnlyToolPolicy())
   if (preset?.tools !== undefined) {
@@ -233,10 +235,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountFs = mountFsTools(ctx, { cwd })
   const unmountSearch = mountSearchTools(ctx, { cwd })
   const unmountGit = mountGitTools(ctx, { cwd })
-  const unmountJobs = mountJobTools(ctx, {
-    cwd,
-    ...(options.approve === undefined ? {} : { approve: options.approve }),
-  })
+  const unmountJobs = mountJobTools(ctx, { cwd })
   const unmountTodo = mountTodoTools(ctx)
   const unmountAsk = options.ask === undefined ? () => {} : mountAskUserTool(ctx, { ask: options.ask })
   const skills = options.skills === false ? [] : await loadSkills(join(home, 'skills'))
@@ -256,10 +255,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     })
   }
   new LocalShellProvider(ctx, { cwd })
-  const unmountShell = mountShellTool(ctx, {
-    cwd,
-    ...(options.approve === undefined ? {} : { approve: options.approve }),
-  })
+  const unmountShell = mountShellTool(ctx, { cwd })
 
   let sessionId = options.sessionId
   if (sessionId === undefined && options.resume === true) {

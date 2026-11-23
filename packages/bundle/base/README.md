@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Base harness composition: mount records, LLM, context, tools, agents, loop, JSONL persistence, and file tools, then create one conversational agent."
 kind: "package-reference"
 ---
@@ -56,7 +56,8 @@ Options:
 - `compaction` — `basic` (default) or `summary` (one model call to summarize the old prefix);
 - `telemetry` — append local telemetry to `<home>/telemetry.jsonl`, default `false`;
 - `search` — optional web search backend; without it `web_search` is not registered;
-- `ask` — optional human-question implementation; without it `ask_user` is not registered;`n- `approve` — shell approval hook (`{ command, cwd } => boolean | Promise<boolean>`);
+- `ask` — optional human-question implementation; without it `ask_user` is not registered;
+- `approve` — approval callback; base registers it as a `ctx.approval` provider consumed by shell and jobs;
 - `llmFactory` — replace the provider factory (tests, other backends).
 
 ## Understand the implementation

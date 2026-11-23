@@ -10,6 +10,7 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Context } from 'cordis'
+import type { ApprovalService } from '@new-harness/approval'
 import type { ToolDefinition, ToolResult } from '@new-harness/tools'
 
 /** 审批请求。 */
@@ -46,8 +47,10 @@ export interface JobInfo {
 export interface JobToolOptions {
   /** 工作目录。 */
   readonly cwd: string
-  /** 启动任务的审批；缺省拒绝。 */
+  /** 启动任务的审批；缺省使用 ctx.approval，再缺省拒绝。 */
   readonly approve?: JobApprover
+  /** 显式 approval；缺省使用 `ctx.approval`。 */
+  readonly approval?: ApprovalService
   /** 单个任务输出上限；默认 256 KiB。 */
   readonly maxOutputBytes?: number
   /** 任务最长运行时间；默认 10 分钟。 */
@@ -77,7 +80,7 @@ interface JobRecord {
  */
 export function mountJobTools(ctx: Context, options: JobToolOptions): () => void {
   const cwd = options.cwd
-  const approve = options.approve ?? (() => false)
+  const approval = options.approval ?? ctx.approval
   const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const jobs = new Map<string, JobRecord>()
@@ -86,7 +89,11 @@ export function mountJobTools(ctx: Context, options: JobToolOptions): () => void
 
   const start = async (command: string): Promise<JobInfo> => {
     if (typeof command !== 'string' || command.trim().length === 0) throw new Error('command must be non-empty')
-    const allowed = await approve({ command, cwd })
+    const allowed = options.approve !== undefined
+      ? await options.approve({ command, cwd })
+      : approval === undefined
+        ? false
+        : await approval.decide({ kind: 'command', command, cwd, tool: 'job_start' })
     if (!allowed) throw new Error('job start rejected by policy')
     counter += 1
     const id = `job-${counter}`

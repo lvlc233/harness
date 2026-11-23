@@ -9,6 +9,8 @@ English | [中文](README.zh.md)
 
 ## Summary
 
+PolicyApprovalProvider adapts this policy to ctx.approval; the pure createApprovalPolicy function remains available.
+
 `@new-harness/approval-policy` turns a command line into `allow`, `deny`, or `ask`. Rules are regular expressions; every `deny` rule is checked first, then every `allow` rule, and the fallback (default `ask`) applies when nothing matches. The policy does not execute commands or prompt users; the host maps `ask` to its own prompt.
 
 ## Table of Contents

@@ -9,6 +9,8 @@ kind: "package-reference"
 
 ## Summary
 
+PolicyApprovalProvider adapts this policy to ctx.approval; the pure createApprovalPolicy function remains available.
+
 `@new-harness/approval-policy` 把一条命令行判定为 `allow`、`deny` 或 `ask`。规则是正则；所有 `deny` 先检查，再检查 `allow`，都没命中时用 fallback（默认 `ask`）。策略不执行命令、不询问用户；宿主把 `ask` 接到自己的提示上。
 
 ## Table of Contents

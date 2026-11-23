@@ -1,5 +1,5 @@
 ---
-description: "The `run_command` shell tool: execute a command in the working directory with an approval hook, a timeout, and bounded combined output."
+description: "The `run_command` shell tool: execute a command in the working directory with an approval hook (ctx.approval by default), a timeout, and bounded combined output."
 kind: "package-reference"
 ---
 

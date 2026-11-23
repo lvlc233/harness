@@ -1,20 +1,22 @@
 {
-    "name":  "@new-harness/tool-shell",
-    "description":  "Shell command tool for the harness agent, with an approval hook and bounded output",
-    "version":  "0.0.0",
-    "private":  true,
-    "type":  "module",
-    "exports":  {
-                    ".":  "./src/index.ts"
-                },
-    "peerDependencies":  {
-                             "@new-harness/tools":  "*",
-                             "cordis":  "^4.0.0-rc.13",
-                             "@new-harness/shell":  "*"
-                         },
-    "devDependencies":  {
-                            "@new-harness/tools":  "*",
-                            "cordis":  "^4.0.0-rc.13",
-                            "@new-harness/shell":  "*"
-                        }
+  "name": "@new-harness/tool-shell",
+  "description": "Shell command tool for the harness agent, with an approval hook and bounded output",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/approval": "*",
+    "@new-harness/shell": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/approval": "*",
+    "@new-harness/shell": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
 }
