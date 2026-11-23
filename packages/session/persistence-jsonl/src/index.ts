@@ -150,6 +150,66 @@ export async function readSessionEvents(home: string, sessionId: string): Promis
   return Object.freeze(events)
 }
 
+/** `forkSession()` 的选项。 */
+export interface ForkSessionOptions {
+  /** 复制到哪个 seq 之前（不含）；缺省复制到最后一个 turn/end。 */
+  readonly at?: number
+}
+
+/**
+ * 从已有会话分叉出一个新会话。
+ * @param home - harness home。
+ * @param sessionId - 源会话 id。
+ * @param options - 可选的切点。
+ * @returns 新会话 id。
+ */
+export async function forkSession(
+  home: string,
+  sessionId: string,
+  options: ForkSessionOptions = {},
+): Promise<string> {
+  if (!/^[a-zA-Z0-9._-]+$/.test(sessionId) || sessionId.includes('..')) {
+    throw new Error(`invalid session id "${sessionId}"`)
+  }
+  const source = await readSession(sessionFile(home, sessionId))
+  let cutoff: number
+  if (options.at !== undefined) {
+    if (!Number.isInteger(options.at) || options.at < 0 || options.at > source.events.length) {
+      throw new Error(`at must be between 0 and ${source.events.length}`)
+    }
+    cutoff = options.at
+  } else {
+    cutoff = source.events.length
+    for (let index = source.events.length - 1; index >= 0; index -= 1) {
+      if (source.events[index]!.type === 'turn/end') {
+        cutoff = index + 1
+        break
+      }
+    }
+  }
+  const events = source.events.slice(0, cutoff)
+  const id = newSessionId()
+  const header: SessionHeader = {
+    format: 'new-harness.session',
+    version: 1,
+    recordId: id,
+    meta: source.header.meta,
+    hidden: source.header.hidden,
+  }
+  await mkdir(join(home, 'sessions'), { recursive: true })
+  await writeFile(
+    sessionFile(home, id),
+    [JSON.stringify(header), ...events.map((event) => JSON.stringify(event))].join('\n') + '\n',
+    'utf8',
+  )
+  const meta = await readSessionMeta(home, sessionId)
+  await writeSessionMeta(home, id, {
+    createdAt: Date.now(),
+    title: meta.title === undefined ? `Fork of ${sessionId}` : `${meta.title} (fork)`,
+  })
+  return id
+}
+
 /** 会话列表里的一行。 */
 export interface SessionSummary {
   /** 会话 id。 */

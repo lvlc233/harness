@@ -65,6 +65,14 @@ export interface RunArgs {
   readonly title?: string
 }
 
+/** 解析后的 fork 参数。 */
+export interface ForkArgs {
+  readonly command: 'fork'
+  readonly sessionId: string
+  readonly at?: number
+  readonly home?: string
+}
+
 /** 解析后的 modes 参数。 */
 export interface ModesArgs {
   readonly command: 'modes'
@@ -101,6 +109,7 @@ Commands:
   search <query>      search saved sessions
   export <id>         export a saved session as Markdown
   turns <id>          list turn summaries from a saved session
+  fork <id>           fork a saved session at a turn boundary
   modes               list agent modes from <home>/presets
   settings [set|unset <key> [value]]  show or change persistent defaults
   run <prompt>        run one non-interactive turn
@@ -138,6 +147,10 @@ Turns options:
 Modes options:
   --home <dir>        harness home (default: .harness)
 
+Fork options:
+  --home <dir>        harness home (default: .harness)
+  --at <seq>          copy events before this seq (default: after last turn/end)
+
 Settings options:
   --home <dir>        harness home (default: .harness)
 
@@ -161,7 +174,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | ModesArgs | SettingsArgs | RunArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | ForkArgs | ModesArgs | SettingsArgs | RunArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -311,6 +324,37 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       action,
       ...(key === undefined ? {} : { key }),
       ...(value === undefined ? {} : { value }),
+      ...(home === undefined ? {} : { home }),
+    }
+  }
+  if (command === 'fork') {
+    let home: string | undefined
+    let at: number | undefined
+    let sessionId: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home' || flag === '--at') {
+        const value = rest[index + 1]
+        if (value === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = value
+        else {
+          at = Number(value)
+          if (!Number.isInteger(at) || at < 0) throw new Error('--at must be a non-negative integer')
+        }
+        index += 1
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for fork`)
+      } else if (sessionId === undefined) {
+        sessionId = flag
+      } else {
+        throw new Error(`unexpected argument "${flag}"`)
+      }
+    }
+    if (sessionId === undefined) throw new Error('fork needs a session id')
+    return {
+      command: 'fork',
+      sessionId,
+      ...(at === undefined ? {} : { at }),
       ...(home === undefined ? {} : { home }),
     }
   }

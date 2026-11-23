@@ -18,6 +18,7 @@ npm run chat -- search hello
 npm run chat -- export <id> --out session.md
 npm run chat -- turns <id>
 npm run chat -- modes
+npm run chat -- fork <id> [--at <seq>]
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
 npm run chat -- run "explain the build" --json

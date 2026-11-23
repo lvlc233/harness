@@ -11,7 +11,7 @@ import { Context } from 'cordis'
 import RecordStore from '@new-harness/record'
 import { brandString } from '@new-harness/brand'
 import type { RecordId } from '@new-harness/record'
-import SessionPersistence, { listSessions } from '../src/index.ts'
+import SessionPersistence, { forkSession, listSessions, readSessionEvents } from '../src/index.ts'
 
 /**
  * 建一个临时 home 与挂载了 records + persistence 的 context。
@@ -119,5 +119,28 @@ test('6) setTitle 写入旁路元数据，列表优先使用标题', async () =>
   assert.equal(sessions[0]?.id, 'titled')
   assert.equal(sessions[0]?.title, 'My Session')
   assert.equal(sessions[0]?.preview, 'question')
+  await ctx.fiber.dispose()
+})
+test('7) fork 复制到轮次边界并写新标题', async () => {
+  const { ctx, persistence, home } = await boot()
+  const source = await persistence.open('source')
+  source.record.append('turn/start', { input: 'one' })
+  source.record.append('user/message', { content: 'one' })
+  source.record.append('assistant/message', { content: 'a1' })
+  source.record.append('turn/end', { steps: 1, outcome: 'completed' })
+  source.record.append('turn/start', { input: 'two' })
+  source.record.append('user/message', { content: 'two' })
+  source.record.append('assistant/message', { content: 'a2' })
+  source.record.append('turn/end', { steps: 1, outcome: 'completed' })
+  await persistence.setTitle('source', 'Source')
+  await persistence.flush()
+
+  const forked = await forkSession(home, 'source', { at: 4 })
+  const events = await readSessionEvents(home, forked)
+  assert.equal(events.length, 4)
+  assert.equal(events[3]?.type, 'turn/end')
+  const listed = await listSessions(home)
+  assert.equal(listed.find((session) => session.id === forked)?.title, 'Source (fork)')
+  await assert.rejects(() => forkSession(home, 'source', { at: 99 }), /at must be between/)
   await ctx.fiber.dispose()
 })

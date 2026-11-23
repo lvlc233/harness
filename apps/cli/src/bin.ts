@@ -15,7 +15,7 @@ import { runOnce } from '@new-harness/headless'
 import { createApprovalPolicy } from '@new-harness/approval-policy'
 import type { ApprovalPolicy } from '@new-harness/approval-policy'
 import { resolveHarnessHome } from '@new-harness/home-paths'
-import { listSessions, readSessionEvents } from '@new-harness/session-persistence-jsonl'
+import { forkSession, listSessions, readSessionEvents } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
 import { exportSession } from '@new-harness/session-export'
 import { projectTurns } from '@new-harness/session-projection'
@@ -63,6 +63,14 @@ async function main(): Promise<void> {
   }
   if ('help' in parsed) {
     stdout.write(parsed.text)
+    return
+  }
+  if (parsed.command === 'fork') {
+    const home = parsed.home ?? resolveHarnessHome()
+    const forked = await forkSession(home, parsed.sessionId, {
+      ...(parsed.at === undefined ? {} : { at: parsed.at }),
+    })
+    stdout.write(`forked ${parsed.sessionId} -> ${forked}\n`)
     return
   }
   if (parsed.command === 'modes') {
