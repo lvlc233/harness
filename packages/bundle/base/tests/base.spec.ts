@@ -1,0 +1,78 @@
+/**
+ * base 组装的契约测试：一轮对话、文件工具、持久化恢复与继续对话。
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createHarness } from '../src/index.ts'
+import type { ProviderFactory } from '@new-harness/llm'
+
+/** 每次调用固定回一段文本的 provider。 */
+const say = (text: string): ProviderFactory => () => ({
+  async *stream() {
+    yield { type: 'text-delta', text }
+    yield { type: 'done', finishReason: 'stop' }
+  },
+})
+
+/**
+ * 建一个临时 cwd 与 home。
+ * @returns 两个目录。
+ */
+async function dirs() {
+  return {
+    cwd: await mkdtemp(join(tmpdir(), 'harness-base-cwd-')),
+    home: await mkdtemp(join(tmpdir(), 'harness-base-home-')),
+  }
+}
+
+test('1) 一轮对话写入 record，文件工具可用', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('hello') })
+  harness.agent.send({ content: 'hi' })
+  await harness.agent.whenIdle()
+  const messages = harness.record.deriveMessages()
+  assert.deepEqual(messages, [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: 'hello' },
+  ])
+
+  const execution = await harness.ctx.tools.execute([
+    { callId: 'c1', name: 'write_file', arguments: JSON.stringify({ path: 'a.txt', content: 'x' }) },
+  ])
+  assert.equal(execution.results[0]?.isError, false)
+  assert.equal(await readFile(join(cwd, 'a.txt'), 'utf8'), 'x')
+  await harness.dispose()
+})
+
+test('2) dispose 后 resume 恢复历史并继续对话', async () => {
+  const { cwd, home } = await dirs()
+  const first = await createHarness({ cwd, home, llmFactory: say('one') })
+  first.agent.send({ content: 'first' })
+  await first.agent.whenIdle()
+  const firstSession = first.sessionId
+  await first.dispose()
+
+  const second = await createHarness({ cwd, home, resume: true, llmFactory: say('two') })
+  assert.equal(second.sessionId, firstSession)
+  second.agent.send({ content: 'second' })
+  await second.agent.whenIdle()
+  assert.deepEqual(second.record.deriveMessages(), [
+    { role: 'user', content: 'first' },
+    { role: 'assistant', content: 'one' },
+    { role: 'user', content: 'second' },
+    { role: 'assistant', content: 'two' },
+  ])
+  await second.dispose()
+})
+
+test('3) 指定不存在的 sessionId 时新建该会话', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, sessionId: 'fixed', llmFactory: say('ok') })
+  assert.equal(harness.sessionId, 'fixed')
+  assert.equal(harness.record.id, 'fixed')
+  await harness.dispose()
+})

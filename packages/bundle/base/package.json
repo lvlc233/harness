@@ -1,0 +1,36 @@
+{
+  "name": "@new-harness/base",
+  "description": "Base harness composition: records, LLM, context, tools, agents, loop, persistence, and file tools",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/agent": "*",
+    "@new-harness/context": "*",
+    "@new-harness/home-paths": "*",
+    "@new-harness/llm": "*",
+    "@new-harness/llm-deepseek": "*",
+    "@new-harness/loop": "*",
+    "@new-harness/record": "*",
+    "@new-harness/session-persistence-jsonl": "*",
+    "@new-harness/tool-fs": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/agent": "*",
+    "@new-harness/context": "*",
+    "@new-harness/home-paths": "*",
+    "@new-harness/llm": "*",
+    "@new-harness/llm-deepseek": "*",
+    "@new-harness/loop": "*",
+    "@new-harness/record": "*",
+    "@new-harness/session-persistence-jsonl": "*",
+    "@new-harness/tool-fs": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

@@ -1,0 +1,84 @@
+---
+description: "Base harness composition: mount records, LLM, context, tools, agents, loop, JSONL persistence, and file tools, then create one conversational agent."
+kind: "package-reference"
+---
+
+# @new-harness/base
+
+English | [中文](README.zh.md)
+
+## Summary
+
+`@new-harness/base` is the composition every surface shares. `createHarness(options)` mounts `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRegistry`, and `AgentLoop`; registers the DeepSeek provider (or an injected factory); opens or creates a JSONL session; registers a system-prompt section; mounts `read_file`/`write_file`/`list_dir`; and creates one agent bound to that record and model route. It returns the context, agent handle, record, session id, home, and a `dispose()`.
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+```text
+import { createHarness } from '@new-harness/base'
+
+const harness = await createHarness({ resume: true })
+harness.agent.send({ content: 'hello' })
+await harness.agent.whenIdle()
+console.log(harness.record.deriveMessages().at(-1))
+
+await harness.dispose()
+```
+
+Options:
+
+- `cwd` — working directory for the file tools, default `process.cwd()`;
+- `home` — harness home, default `HARNESS_HOME` or `<cwd>/.harness`;
+- `route` — `{ provider, model }`, default `deepseek/deepseek-chat`;
+- `apiKey` — passed to DeepSeek, default `DEEPSEEK_API_KEY`;
+- `sessionId` — open that session (restore if the file exists);
+- `resume` — without `sessionId`, restore the latest session;
+- `systemPrompt` — replace the default system section;
+- `llmFactory` — replace the provider factory (tests, other backends).
+
+## Understand the implementation
+
+The mount order follows the dependency order: record → llm → context → tools → agents → loop. Persistence is constructed after `records` and before the agent, so restoring history happens before `agents.create()`. The agent driver payload is `{ record, route }`, which is the loop's `LoopBinding`. `dispose()` unmounts tools, disposes the agent, flushes persistence, then disposes the context.
+
+## Further Exploration
+
+- [`@new-harness/loop`](../../core/loop/README.md) — the driver that runs turns.
+- [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md) — session files.
+- [`@new-harness/tool-fs`](../../fs/tool-fs/README.md) — the mounted file tools.
+
+## Model Experience
+
+### What the model sees
+
+A system section, the recovered history, and three file tools. Everything else is composition.
+
+### Token effect
+
+The system section and conversation history are sent on every step; file tool results are appended as tool messages.
+
+### KV Cache effect
+
+A stable system section and prefix allow provider-side prefix reuse; new tool results append at the end.
+
+## Known Limitations and Deferred Work
+
+- **One agent per harness.** No subagents, teams, or multiple sessions in one context.
+- **No compaction.** Long histories grow until the provider limit.
+- **No approval or sandbox.** File tools only enforce the working-directory boundary.
+- **Only DeepSeek by default.** Other providers need `llmFactory`.
+- **No streaming to the caller.** The loop collects the full reply before returning.
+
+## Dev Note
+
+This is the only package that knows every core service at once. Keeping the composition here means the CLI stays a thin shell and a future Web host can reuse the same mount.

@@ -1,0 +1,42 @@
+# @new-harness/cli
+
+English | [中文](README.zh.md)
+
+## Summary
+
+`new-harness chat` is the terminal entry to the harness. It mounts `@new-harness/base`, reads one message per line, sends it to the agent, prints assistant/tool events, and persists the session as JSONL under the harness home. The CLI is a shell: composition lives in `@new-harness/base`.
+
+## Usage
+
+```sh
+npm run chat
+npm run chat -- --resume
+npm run chat -- --session my-session
+npm run chat -- --cwd ./project --home ./.harness
+```
+
+Set `DEEPSEEK_API_KEY` before the first real turn.
+
+Inside the REPL:
+
+- `/exit` — quit;
+- `/session` — print the current session id;
+- `/help` — list commands;
+- `Ctrl-C` — cancel the running turn; at the prompt, exit.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `--resume [id]` | resume the latest session, or the given one |
+| `--session <id>` | open or create that session |
+| `--provider <name>` | model provider, default `deepseek` |
+| `--model <name>` | model name, default `deepseek-chat` |
+| `--cwd <dir>` | working directory for file tools |
+| `--home <dir>` | harness home, default `.harness` |
+
+## Known Limitations
+
+- No streaming; the reply appears after the turn finishes.
+- No tool approval; file tools only enforce the working-directory boundary.
+- One session per process; no session picker.

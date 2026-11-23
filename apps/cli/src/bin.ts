@@ -1,0 +1,129 @@
+#!/usr/bin/env node
+/**
+ * new-harness CLI：一个最小的单 agent 聊天入口。
+ *
+ * 组装全部交给 `@new-harness/base`；这里只做参数、REPL、事件展示与退出。
+ *
+ * @module @new-harness/cli/bin
+ */
+
+import { createInterface } from 'node:readline/promises'
+import { stdin, stdout } from 'node:process'
+import { createHarness } from '@new-harness/base'
+import { parseArgs } from './args.ts'
+
+/**
+ * 把一段文本压成单行并截断。
+ * @param text - 原始文本。
+ * @param max - 最大字符数。
+ * @returns 单行摘要。
+ */
+function oneLine(text: string, max = 240): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat
+}
+
+/**
+ * 一行错误描述。
+ * @param error - 捕获到的错误。
+ * @returns 文本。
+ */
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 运行 CLI。
+ * @returns 进程退出时 resolve。
+ */
+async function main(): Promise<void> {
+  let parsed
+  try {
+    parsed = parseArgs(process.argv.slice(2))
+  } catch (error) {
+    stdout.write(`new-harness: ${describe(error)}\n`)
+    process.exitCode = 2
+    return
+  }
+  if ('help' in parsed) {
+    stdout.write(parsed.text)
+    return
+  }
+
+  const harness = await createHarness({
+    ...(parsed.cwd === undefined ? {} : { cwd: parsed.cwd }),
+    ...(parsed.home === undefined ? {} : { home: parsed.home }),
+    ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
+    ...(parsed.resume ? { resume: true } : {}),
+    route: {
+      provider: parsed.provider ?? 'deepseek',
+      model: parsed.model ?? 'deepseek-chat',
+    },
+  })
+
+  const rl = createInterface({ input: stdin, output: stdout, terminal: true })
+  let running = false
+  let closing = false
+
+  harness.ctx.on('record/append', (record, event) => {
+    if (record.id !== harness.record.id) return
+    if (event.type === 'assistant/message') {
+      const data = event.data as { content: string; toolCalls?: readonly { name: string }[] }
+      if (data.content.trim().length > 0) stdout.write(`\n${data.content}\n`)
+      for (const call of data.toolCalls ?? []) stdout.write(`[tool] ${call.name}\n`)
+    } else if (event.type === 'tool/result') {
+      const data = event.data as { content: string; isError?: boolean }
+      stdout.write(`[${data.isError === true ? 'tool error' : 'tool result'}] ${oneLine(data.content)}\n`)
+    }
+  })
+  harness.ctx.on('agent/error', (_agent, error) => {
+    stdout.write(`\n[error] ${describe(error)}\n`)
+  })
+
+  rl.on('SIGINT', () => {
+    if (running) {
+      harness.agent.cancel({ kind: 'user' })
+      stdout.write('\n[cancelled]\n')
+      return
+    }
+    closing = true
+    rl.close()
+  })
+
+  stdout.write(`new-harness  session ${harness.sessionId}  ${harness.home}\n`)
+  stdout.write('Type a message, /exit to quit.\n')
+
+  while (!closing) {
+    let line: string
+    try {
+      line = await rl.question('\n> ')
+    } catch {
+      break
+    }
+    const text = line.trim()
+    if (text.length === 0) continue
+    if (text === '/exit' || text === '/quit') break
+    if (text === '/help') {
+      stdout.write('Commands: /exit, /help, /session\n')
+      continue
+    }
+    if (text === '/session') {
+      stdout.write(`${harness.sessionId}\n`)
+      continue
+    }
+    running = true
+    harness.agent.send({ content: text })
+    try {
+      await harness.agent.whenIdle()
+    } catch (error) {
+      stdout.write(`\n[turn failed] ${describe(error)}\n`)
+    } finally {
+      running = false
+    }
+  }
+
+  rl.close()
+  await harness.dispose()
+}
+
+await main()

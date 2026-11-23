@@ -1,0 +1,42 @@
+# @new-harness/cli
+
+[English](README.md) | 中文
+
+## Summary
+
+`new-harness chat` 是 harness 的终端入口。它挂载 `@new-harness/base`，按行读取输入，把消息交给 agent，打印 assistant/tool 事件，并把会话以 JSONL 持久化到 harness home。CLI 只是壳：组装在 `@new-harness/base`。
+
+## Usage
+
+```sh
+npm run chat
+npm run chat -- --resume
+npm run chat -- --session my-session
+npm run chat -- --cwd ./project --home ./.harness
+```
+
+第一次真实对话前设置 `DEEPSEEK_API_KEY`。
+
+REPL 内：
+
+- `/exit`——退出；
+- `/session`——打印当前会话 id；
+- `/help`——列出命令；
+- `Ctrl-C`——取消当前轮；在提示符处则退出。
+
+## Options
+
+| 选项 | 含义 |
+|---|---|
+| `--resume [id]` | 恢复最近会话，或指定会话 |
+| `--session <id>` | 打开或创建该会话 |
+| `--provider <name>` | 模型 provider，默认 `deepseek` |
+| `--model <name>` | 模型名，默认 `deepseek-chat` |
+| `--cwd <dir>` | 文件工具的工作目录 |
+| `--home <dir>` | harness home，默认 `.harness` |
+
+## Known Limitations
+
+- 没有流式输出；一轮结束后才显示回复。
+- 没有工具审批；文件工具只检查工作目录边界。
+- 一个进程一个会话；没有会话选择器。

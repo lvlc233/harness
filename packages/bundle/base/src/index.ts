@@ -1,0 +1,132 @@
+﻿/**
+ * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
+ * 装进一个 context，并创建一个可对话的 agent。
+ *
+ * CLI 与将来的 Web 入口都只调用这里，不直接 import 各个 core 包；换入口时
+ * 组装逻辑不重复。
+ *
+ * @module @new-harness/base
+ */
+
+import { Context } from 'cordis'
+import AgentRegistry from '@new-harness/agent'
+import type { AgentHandle } from '@new-harness/agent'
+import ContextRegistry from '@new-harness/context'
+import { resolveHarnessHome } from '@new-harness/home-paths'
+import LlmRegistry from '@new-harness/llm'
+import type { ModelRoute, ProviderFactory } from '@new-harness/llm'
+import { DeepSeekProvider } from '@new-harness/llm-deepseek'
+import AgentLoop from '@new-harness/loop'
+import RecordStore from '@new-harness/record'
+import type { Record } from '@new-harness/record'
+import SessionPersistence from '@new-harness/session-persistence-jsonl'
+import { mountFsTools } from '@new-harness/tool-fs'
+import ToolRegistry from '@new-harness/tools'
+
+/** 默认模型路由。 */
+export const DEFAULT_ROUTE: ModelRoute = Object.freeze({
+  provider: 'deepseek',
+  model: 'deepseek-chat',
+})
+
+/** 默认 system prompt。 */
+const DEFAULT_SYSTEM_PROMPT = [
+  'You are a coding agent running inside new-harness.',
+  'Use the provided tools to inspect and edit files.',
+  'Keep answers short; show what you changed and any command output that matters.',
+].join(' ')
+
+/** {@link createHarness} 的选项。 */
+export interface HarnessOptions {
+  /** 工作目录；文件工具限制在这里。缺省为进程 cwd。 */
+  readonly cwd?: string
+  /** harness home；缺省按 HARNESS_HOME 或 `<cwd>/.harness`。 */
+  readonly home?: string
+  /** 模型路由；缺省 `deepseek/deepseek-chat`。 */
+  readonly route?: ModelRoute
+  /** DeepSeek API key；缺省读 `DEEPSEEK_API_KEY`。 */
+  readonly apiKey?: string
+  /** 指定会话 id；存在时恢复，不存在时新建。 */
+  readonly sessionId?: string
+  /** 为真时优先恢复最近会话。 */
+  readonly resume?: boolean
+  /** 覆盖默认 system prompt。 */
+  readonly systemPrompt?: string
+  /** 测试或自定义后端用：替换 provider 工厂。 */
+  readonly llmFactory?: ProviderFactory
+}
+
+/** 一个装好的 harness。 */
+export interface Harness {
+  /** 承载所有服务的 context。 */
+  readonly ctx: Context
+  /** 对话入口。 */
+  readonly agent: AgentHandle
+  /** 当前会话的 record。 */
+  readonly record: Record
+  /** 会话 id，也是 record id。 */
+  readonly sessionId: string
+  /** harness home。 */
+  readonly home: string
+  /** 释放 agent、flush 持久化并销毁 context。 */
+  dispose(): Promise<void>
+}
+
+/**
+ * 组装并启动一个 harness。
+ * @param options - 目录、模型、会话与 prompt 选项。
+ * @returns 装好的 harness。
+ */
+export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
+  const cwd = options.cwd ?? process.cwd()
+  const home = options.home ?? resolveHarnessHome(process.env, cwd)
+  const route = options.route ?? DEFAULT_ROUTE
+  const ctx = new Context()
+
+  await ctx.use(RecordStore)
+  await ctx.use(LlmRegistry)
+  await ctx.use(ContextRegistry)
+  await ctx.use(ToolRegistry)
+  await ctx.use(AgentRegistry)
+  await ctx.use(AgentLoop)
+
+  const factory: ProviderFactory = options.llmFactory
+    ?? (() => new DeepSeekProvider({ ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }) }))
+  ctx.llm.register(route.provider, factory)
+
+  const persistence = new SessionPersistence(ctx, { home })
+  ctx.context.registerSection({
+    name: 'harness',
+    order: 0,
+    text: options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
+  })
+  const unmountFs = mountFsTools(ctx, { cwd })
+
+  let sessionId = options.sessionId
+  if (sessionId === undefined && options.resume === true) {
+    sessionId = await persistence.latest()
+  }
+  const opened = await persistence.open(sessionId)
+  const agent = await ctx.agents.create({
+    driver: { record: opened.record.id, route },
+  })
+
+  let disposed = false
+  return {
+    ctx,
+    agent,
+    record: opened.record,
+    sessionId: opened.sessionId,
+    home,
+    dispose: async (): Promise<void> => {
+      if (disposed) return
+      disposed = true
+      unmountFs()
+      await agent.dispose()
+      await persistence.flush()
+      await ctx.fiber.dispose()
+    },
+  }
+}
+
+
