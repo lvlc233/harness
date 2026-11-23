@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/base` 是所有入口共享的组装。`createHarness(options)` 挂载 `RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`AgentRegistry` 与 `AgentLoop`；注册 DeepSeek provider（或注入的工厂）；打开或创建 JSONL 会话；注册 system prompt section（以及最近一层 `AGENTS.md` 链）；挂载 `read_file`/`write_file`/`list_dir`、`find_files`/`search_text`、`todo_write`/`todo_read`、`skill_list`/`skill_load`、提供 `ask` 时挂载 `ask_user`、按审批钩子挂载 `run_command`，以及 `fetch_url`（提供后端时再加 `web_search`）；再创建一个绑定到该 record 与模型路由的 agent。返回 context、agent handle、record、session id、home 与 `dispose()`。
+`@new-harness/base` 是所有入口共享的组装。`createHarness(options)` 挂载 `RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`AgentRegistry` 与 `AgentLoop`；注册 DeepSeek provider（或注入的工厂）；打开或创建 JSONL 会话；注册 system prompt section（有预设时用预设，以及最近一层 `AGENTS.md` 链）；挂载 `read_file`/`write_file`/`list_dir`、`find_files`/`search_text`、`todo_write`/`todo_read`、`skill_list`/`skill_load`、提供 `ask` 时挂载 `ask_user`、按审批钩子挂载 `run_command`，以及 `fetch_url`（提供后端时再加 `web_search`）；再创建一个绑定到该 record 与模型路由的 agent。返回 context、agent handle、record、session id、home 与 `dispose()`。
 
 ## Table of Contents
 
@@ -47,6 +47,7 @@ await harness.dispose()
 - `systemPrompt`——替换默认 system section；
 - `title`——可选的会话显示标题，写入会话元数据；
 - `instructions`——读取 cwd 及祖先的 `AGENTS.md`，默认 `true`；
+- `preset`——`<home>/presets/<name>.md` 的预设名，替换默认 prompt；
 - `skills`——加载 `<home>/skills`，默认 `true`；
 - `maxHistoryChars`——历史压缩预算，默认 `24_000`；
 - `search`——可选的 web 搜索后端；没有时不注册 `web_search`；
@@ -68,6 +69,7 @@ await harness.dispose()
 - [`@new-harness/agent-instructions`](../../context/agent-instructions/README.md)——AGENTS.md 读取。
 - [`@new-harness/tool-todo`](../../todo/tool-todo/README.md)——内存待办清单。
 - [`@new-harness/skill`](../../skill/skill/README.md)——技能发现与加载。
+- [`@new-harness/preset`](../../preset/preset/README.md)——系统提示词预设。
 
 ## Model Experience
 

@@ -165,3 +165,25 @@ test('9) <home>/skills 下的技能可被 skill_load 加载', async () => {
   assert.match(loaded.results[0]?.content ?? '', /Demo body/)
   await harness.dispose()
 })
+test('10) preset 替换默认 system prompt，缺失时报错', async () => {
+  const { cwd, home } = await dirs()
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(join(home, 'presets', 'coder.md'), 'PRESET: answer PONG.', 'utf8')
+  const requests: ChatRequest[] = []
+  const factory: ProviderFactory = () => ({
+    async *stream(request) {
+      requests.push(request)
+      yield { type: 'text-delta', text: 'ok' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const harness = await createHarness({ cwd, home, preset: 'coder', llmFactory: factory })
+  harness.agent.send({ content: 'hi' })
+  await harness.agent.whenIdle()
+  const system = requests[0]?.messages[0]
+  assert.match(system?.content ?? '', /PRESET: answer PONG/)
+  assert.doesNotMatch(system?.content ?? '', /You are a coding agent/)
+  await harness.dispose()
+
+  await assert.rejects(() => createHarness({ cwd, home, preset: 'missing', llmFactory: factory }), /not found/)
+})

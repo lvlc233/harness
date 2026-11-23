@@ -36,7 +36,8 @@ Inside the REPL:
 | `--model <name>` | model name, default `deepseek-chat` |
 | `--cwd <dir>` | working directory for file tools |
 | `--home <dir>` | harness home, default `.harness` |
-| `--title <text>` | display title for the new or resumed session |`n| `--yes` | set the ask fallback to allow |
+| `--title <text>` | display title for the new or resumed session |
+| `--preset <name>` | system prompt preset from `<home>/presets/<name>.md` |`n| `--yes` | set the ask fallback to allow |
 | `--allow <regex>` | auto-allow matching shell commands (repeatable) |
 | `--deny <regex>` | deny matching shell commands (repeatable, wins over allow) |
 

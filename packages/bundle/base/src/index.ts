@@ -28,6 +28,7 @@ import { mountAskUserTool } from '@new-harness/tool-ask-user'
 import { mountTodoTools } from '@new-harness/tool-todo'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
+import { getPreset } from '@new-harness/preset'
 import type { AskUser } from '@new-harness/tool-ask-user'
 import { mountWebTools } from '@new-harness/tool-web'
 import type { WebSearch } from '@new-harness/tool-web'
@@ -68,6 +69,8 @@ export interface HarnessOptions {
   readonly title?: string
   /** 历史压缩的字符预算；缺省 24_000。 */
   readonly maxHistoryChars?: number
+  /** 可选的 preset 名；提供时替换默认 system prompt。 */
+  readonly preset?: string
   /** 是否加载 <home>/skills；默认 true。 */
   readonly skills?: boolean
   /** 是否读取 AGENTS.md；默认 true。 */
@@ -121,10 +124,13 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   ctx.llm.register(route.provider, factory)
 
   const persistence = new SessionPersistence(ctx, { home })
+  const systemText = options.preset === undefined
+    ? options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT
+    : (await getPreset(home, options.preset)).content
   ctx.context.registerSection({
     name: 'harness',
     order: 0,
-    text: options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
+    text: systemText,
   })
   if (options.instructions !== false) {
     const files = await loadInstructions(cwd)

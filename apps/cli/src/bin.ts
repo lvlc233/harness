@@ -102,6 +102,7 @@ async function main(): Promise<void> {
     ...(parsed.cwd === undefined ? {} : { cwd: parsed.cwd }),
     ...(parsed.home === undefined ? {} : { home: parsed.home }),
     ...(parsed.title === undefined ? {} : { title: parsed.title }),
+    ...(parsed.preset === undefined ? {} : { preset: parsed.preset }),
     ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
     ...(parsed.resume ? { resume: true } : {}),
     route: {

@@ -19,6 +19,7 @@ export interface ChatArgs {
   readonly cwd?: string
   readonly home?: string
   readonly title?: string
+  readonly preset?: string
 }
 
 /** 解析后的 sessions 参数。 */
@@ -57,6 +58,7 @@ Chat options:
   --cwd <dir>         working directory for tools
   --home <dir>        harness home (default: .harness)
   --title <text>      display title for this session
+  --preset <name>     system prompt preset from <home>/presets/<name>.md
   --yes               set the ask fallback to allow
   --allow <regex>     allow shell commands matching the regex (repeatable)
   --deny <regex>      deny shell commands matching the regex (repeatable)
@@ -143,6 +145,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   let cwd: string | undefined
   let home: string | undefined
   let title: string | undefined
+  let preset: string | undefined
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index]!
     const next = (): string => {
@@ -179,6 +182,9 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       case '--title':
         title = next()
         break
+      case '--preset':
+        preset = next()
+        break
       case '--yes':
         yes = true
         break
@@ -204,5 +210,6 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
     ...(cwd === undefined ? {} : { cwd }),
     ...(home === undefined ? {} : { home }),
     ...(title === undefined ? {} : { title }),
+    ...(preset === undefined ? {} : { preset }),
   }
 }
