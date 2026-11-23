@@ -1,0 +1,49 @@
+# @new-harness/web
+
+English | [中文](README.zh.md)
+
+## Summary
+
+A minimal web host for the harness: one agent session over HTTP, an inline chat page, and SSE streaming from `loop/delta`. It reuses `createHarness` from `@new-harness/base`; there is no separate composition.
+
+## Usage
+
+```sh
+npm run web
+npm run web -- --port 4173 --cwd ./project --home ./.harness
+npm run web -- --preset coder --yes
+```
+
+Open the printed URL. `Ctrl+C` stops the server and disposes the harness.
+
+## API
+
+- `GET /` — inline chat page;
+- `POST /api/chat` with `{ "message": "..." }` — `text/event-stream`:
+  - `delta { text }` — streaming assistant text;
+  - `tool { name }` — a tool call;
+  - `tool-result { content, isError }` — the result;
+  - `error { message }` — turn failure;
+  - `done { sessionId }`.
+
+One message is processed at a time; a second concurrent POST gets `409`.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `--port <n>` | listen port, default 4173, 0 = random |
+| `--home <dir>` | harness home, default `.harness` |
+| `--cwd <dir>` | working directory for tools |
+| `--model <name>` | model, default `deepseek-chat` |
+| `--preset <name>` | system prompt preset |
+| `--title <text>` | session title |
+| `--yes` | allow shell commands without approval (default deny) |
+
+## Known Limitations
+
+- Single session, single user, no auth; binds `127.0.0.1` by default.
+- No approval UI; shell is denied unless `--yes`.
+- No `ask_user`; there is no dialog.
+- No session picker or resume button.
+- Disconnecting cancels the turn, but the page does not reconnect automatically.

@@ -1,0 +1,61 @@
+/**
+ * Web host 的契约测试：首页、SSE 对话、done 事件与关闭。
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ProviderFactory } from '@new-harness/llm'
+import { startWebHost } from '../src/server.ts'
+
+/** 固定回一段文本的 provider。 */
+const factory: ProviderFactory = () => ({
+  async *stream() {
+    yield { type: 'text-delta', text: 'hello web' }
+    yield { type: 'done', finishReason: 'stop' }
+  },
+})
+
+test('1) 首页与 SSE 对话', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const page = await fetch(host.url)
+    assert.equal(page.status, 200)
+    assert.match(await page.text(), /new-harness/)
+
+    const response = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'hi' }),
+    })
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/)
+    const body = await response.text()
+    assert.match(body, /event: delta/)
+    assert.match(body, /hello web/)
+    assert.match(body, /event: done/)
+    assert.match(body, new RegExp(host.sessionId))
+  } finally {
+    await host.close()
+  }
+})
+
+test('2) 空消息返回 400', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const response = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: '   ' }),
+    })
+    assert.equal(response.status, 400)
+  } finally {
+    await host.close()
+  }
+})

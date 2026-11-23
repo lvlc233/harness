@@ -18,8 +18,9 @@
   ],
   "scripts": {
     "check": "tsc --noEmit && tsx scripts/verify-export-jsdoc.ts",
-    "test": "tsx --test \"packages/**/tests/*.spec.ts\"",
-    "chat": "tsx apps/cli/src/bin.ts"
+    "test": "tsx --test \"packages/**/tests/*.spec.ts\" \"apps/**/tests/*.spec.ts\"",
+    "chat": "tsx apps/cli/src/bin.ts",
+    "web": "tsx apps/web/src/bin.ts"
   },
   "dependencies": {
     "cordis": "^4.0.0-rc.13",

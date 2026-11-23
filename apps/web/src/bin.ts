@@ -1,0 +1,64 @@
+#!/usr/bin/env node
+/**
+ * `new-harness-web`：启动最小 Web host 并打印地址。
+ *
+ * @module @new-harness/web/bin
+ */
+
+import { startWebHost } from './server.ts'
+
+/**
+ * 解析一个可重复的选项值。
+ * @param args - 原始参数。
+ * @param name - 选项名。
+ * @returns 值。
+ */
+function valueOf(args: readonly string[], name: string): string | undefined {
+  const index = args.indexOf(name)
+  if (index < 0) return undefined
+  return args[index + 1]
+}
+
+/**
+ * 启动并等待退出信号。
+ * @returns 关闭后 resolve。
+ */
+async function main(): Promise<void> {
+  const args = process.argv.slice(2)
+  if (args.includes('--help') || args.includes('-h')) {
+    process.stdout.write(`new-harness-web [options]
+
+  --port <n>       listen port (default 4173, 0 = random)
+  --home <dir>     harness home (default .harness)
+  --cwd <dir>      working directory for tools
+  --model <name>   model (default deepseek-chat)
+  --preset <name>  system prompt preset
+  --title <text>   session title
+  --yes            allow shell commands without approval
+`)
+    return
+  }
+  const portText = valueOf(args, '--port')
+  const port = portText === undefined ? undefined : Number(portText)
+  if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
+    throw new Error(`invalid --port ${portText}`)
+  }
+  const host = await startWebHost({
+    ...(port === undefined ? {} : { port }),
+    ...(valueOf(args, '--home') === undefined ? {} : { home: valueOf(args, '--home') }),
+    ...(valueOf(args, '--cwd') === undefined ? {} : { cwd: valueOf(args, '--cwd') }),
+    ...(valueOf(args, '--model') === undefined ? {} : { route: { provider: 'deepseek', model: valueOf(args, '--model')! } }),
+    ...(valueOf(args, '--preset') === undefined ? {} : { preset: valueOf(args, '--preset') }),
+    ...(valueOf(args, '--title') === undefined ? {} : { title: valueOf(args, '--title') }),
+    ...(args.includes('--yes') ? { yes: true } : {}),
+  })
+  process.stdout.write(`new-harness web  ${host.url}\nsession ${host.sessionId}\n`)
+  const stop = async (): Promise<void> => {
+    await host.close()
+    process.exit(0)
+  }
+  process.on('SIGINT', () => { void stop() })
+  process.on('SIGTERM', () => { void stop() })
+}
+
+await main()

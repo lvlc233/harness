@@ -24,6 +24,14 @@ npm run chat -- --cwd ./project --home ./.harness
 
 会话写在 `--home` 指定目录的 `sessions/<id>.jsonl`；默认是当前目录下的 `.harness`。
 
+## 运行 Web
+
+```sh
+npm run web
+```
+
+打开打印出的地址；`--port`、`--cwd`、`--home`、`--preset` 与 CLI 同名选项一致。默认只绑定 `127.0.0.1`，shell 命令默认拒绝，`--yes` 才允许。
+
 
 
 
