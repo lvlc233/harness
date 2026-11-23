@@ -1,0 +1,227 @@
+const log = document.getElementById('log')
+const form = document.getElementById('form')
+const input = document.getElementById('input')
+const send = document.getElementById('send')
+const fileInput = document.getElementById('file')
+const attach = document.getElementById('attach')
+const sessionSelect = document.getElementById('sessions')
+const modeSelect = document.getElementById('mode')
+let currentSession = null
+const token = new URLSearchParams(location.search).get('token')
+function apiFetch(url, options) {
+  const headers = new Headers(options?.headers ?? {})
+  if (token !== null) headers.set('authorization', 'Bearer ' + token)
+  return fetch(url, { ...options, headers })
+}
+async function respondApproval(id, allow, row) {
+  try {
+    await apiFetch('/api/approval', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: id, allow: allow }),
+    })
+    row.textContent = '[approval] ' + (allow ? 'allowed' : 'denied')
+  } catch {
+    row.textContent = '[approval] response failed'
+  }
+}
+function append(className, text) {
+  const span = document.createElement('span')
+  span.className = className
+  span.textContent = text
+  log.append(span)
+  window.scrollTo(0, document.body.scrollHeight)
+}
+form.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const message = input.value.trim()
+  if (message === '') return
+  input.value = ''
+  send.disabled = true
+  append('user', '\\n> ' + message + '\\n')
+  try {
+    const response = await apiFetch('/api/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message }),
+    })
+    if (!response.ok) {
+      append('error', 'HTTP ' + response.status + '\\n')
+      return
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let index
+      while ((index = buffer.indexOf('\\n\\n')) >= 0) {
+        const block = buffer.slice(0, index)
+        buffer = buffer.slice(index + 2)
+        let event = 'message'
+        let data = ''
+        for (const line of block.split('\\n')) {
+          if (line.startsWith('event: ')) event = line.slice(7)
+          else if (line.startsWith('data: ')) data += line.slice(6)
+        }
+        if (data === '') continue
+        const payload = JSON.parse(data)
+        if (event === 'delta') append('assistant', payload.text)
+        else if (event === 'tool') append('tool', '\\n[tool] ' + payload.name + '\\n')
+        else if (event === 'tool-result') append(payload.isError ? 'error' : 'tool', '[tool result] ' + payload.content + '\\n')
+        else if (event === 'error') append('error', '\\n[error] ' + payload.message + '\\n')
+        else if (event === 'approval') {
+          const row = document.createElement('div')
+          row.className = 'tool'
+          row.textContent = '[approval] ' + payload.command + ' '
+          const allow = document.createElement('button')
+          allow.type = 'button'
+          allow.textContent = 'Allow'
+          allow.addEventListener('click', () => respondApproval(payload.id, true, row))
+          const deny = document.createElement('button')
+          deny.type = 'button'
+          deny.textContent = 'Deny'
+          deny.addEventListener('click', () => respondApproval(payload.id, false, row))
+          row.append(allow, deny)
+          log.append(row)
+          window.scrollTo(0, document.body.scrollHeight)
+        }
+        else if (event === 'done') append('assistant', '\\n')
+      }
+    }
+  } finally {
+    send.disabled = false
+    input.focus()
+  }
+})
+attach.addEventListener('click', async () => {
+  const file = fileInput.files[0]
+  if (!file) return
+  attach.disabled = true
+  try {
+    const response = await apiFetch('/api/attach?name=' + encodeURIComponent(file.name), { method: 'POST', body: file })
+    const data = await response.json()
+    if (!response.ok) {
+      append('error', '\\n[attach] ' + data.error + '\\n')
+      return
+    }
+    const prefix = input.value.length === 0 || input.value.endsWith('\\n') ? '' : '\\n'
+    input.value += prefix + '[attached: ' + data.path + ']\\n'
+    fileInput.value = ''
+    input.focus()
+  } finally {
+    attach.disabled = false
+  }
+})
+const newSession = document.getElementById('newSession')
+newSession.addEventListener('click', async () => {
+  newSession.disabled = true
+  try {
+    const response = await apiFetch('/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ preset: modeSelect.value || undefined }),
+    })
+    const data = await response.json()
+    if (!response.ok) {
+      append('error', '\\n[new session] ' + data.error + '\\n')
+      return
+    }
+    currentSession = data.sessionId
+    log.textContent = ''
+    append('tool', '[session] ' + data.sessionId + '\\n')
+    await refreshSessions(data.sessionId)
+    input.focus()
+  } finally {
+    newSession.disabled = false
+  }
+})
+async function refreshPlugins() {
+  try {
+    const response = await apiFetch('/api/plugins')
+    const data = await response.json()
+    if (!response.ok) return
+    for (const plugin of data.plugins) {
+      if (plugin.error) append('error', '[plugin] ' + plugin.name + ': ' + plugin.error + '\\n')
+    }
+  } catch {
+    // 插件列表失败不影响聊天
+  }
+}
+async function refreshModes() {
+  try {
+    const response = await apiFetch('/api/modes')
+    const data = await response.json()
+    if (!response.ok) return
+    modeSelect.textContent = ''
+    for (const mode of data.modes) {
+      const option = document.createElement('option')
+      option.value = mode.name
+      option.textContent = mode.description || mode.name
+      modeSelect.append(option)
+    }
+  } catch {
+    // 模式列表失败不影响聊天
+  }
+}
+async function refreshSessions(selected) {
+  try {
+    const response = await apiFetch('/api/sessions')
+    const data = await response.json()
+    if (!response.ok) return
+    sessionSelect.textContent = ''
+    for (const session of data.sessions) {
+      const option = document.createElement('option')
+      option.value = session.id
+      option.textContent = session.title || session.preview || session.id
+      sessionSelect.append(option)
+    }
+    if (selected) sessionSelect.value = selected
+  } catch {
+    // 列表失败不影响聊天
+  }
+}
+async function refreshCurrent() {
+  try {
+    const response = await apiFetch('/api/session')
+    const data = await response.json()
+    if (!response.ok) return
+    currentSession = data.sessionId
+    await refreshSessions(data.sessionId)
+  } catch {
+    // 同上
+  }
+}
+sessionSelect.addEventListener('change', async () => {
+  const target = sessionSelect.value
+  if (target === currentSession) return
+  sessionSelect.disabled = true
+  try {
+    const response = await apiFetch('/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: target }),
+    })
+    const data = await response.json()
+    if (!response.ok) {
+      append('error', '\\n[switch] ' + data.error + '\\n')
+      sessionSelect.value = currentSession || ''
+      return
+    }
+    currentSession = data.sessionId
+    log.textContent = ''
+    append('tool', '[session] ' + data.sessionId + '\\n')
+    input.focus()
+  } finally {
+    sessionSelect.disabled = false
+  }
+})
+void refreshCurrent()
+void refreshModes()
+void refreshPlugins()
+input.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) form.requestSubmit()
+})
+input.focus()

@@ -42,6 +42,8 @@ export interface WebHost {
 
 /** 单页聊天界面；客户端产物独立于服务端代码。 */
 const PAGE = await readFile(new URL('./client.html', import.meta.url), 'utf8')
+const CLIENT_JS = await readFile(new URL('./client.js', import.meta.url), 'utf8')
+const CLIENT_CSS = await readFile(new URL('./client.css', import.meta.url), 'utf8')
 
 
 /**
@@ -104,6 +106,16 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     try {
       const url = request.url ?? '/'
       const isPage = request.method === 'GET' && (url === '/' || url.startsWith('/?') || url === '/index.html')
+      if (request.method === 'GET' && url === '/client.js') {
+        response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
+        response.end(CLIENT_JS)
+        return
+      }
+      if (request.method === 'GET' && url === '/client.css') {
+        response.writeHead(200, { 'content-type': 'text/css; charset=utf-8' })
+        response.end(CLIENT_CSS)
+        return
+      }
       if (isPage) {
         if (!authorized(request)) {
           response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Web host 的契约测试：首页、SSE 对话、done 事件与关闭。
  */
 
@@ -28,6 +28,13 @@ test('1) 首页与 SSE 对话', async () => {
     const html = await page.text()
     assert.match(html, /new-harness/)
     assert.match(html, /id="sessions"/)
+    assert.match(html, /src="\/client.js"/)
+    const script = await fetch(`${host.url}/client.js`)
+    assert.equal(script.status, 200)
+    assert.match(await script.text(), /refreshSessions/)
+    const style = await fetch(`${host.url}/client.css`)
+    assert.equal(style.status, 200)
+    assert.match(style.headers.get('content-type') ?? '', /text\/css/)
 
     const response = await fetch(`${host.url}/api/chat`, {
       method: 'POST',
