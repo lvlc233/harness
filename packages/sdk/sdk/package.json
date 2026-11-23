@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/sdk",
+  "description": "Programmatic harness client: run(prompt), streaming events, session id, and close()",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/base": "*"
+  },
+  "devDependencies": {
+    "@new-harness/base": "*"
+  }
+}
