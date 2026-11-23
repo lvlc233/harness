@@ -7,8 +7,8 @@
  * @module @new-harness/settings
  */
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { readJson, writeJson } from '@new-harness/storage'
 
 /** 持久化设置。 */
 export interface Settings {
@@ -60,20 +60,13 @@ function validate(raw: unknown): Settings {
  */
 export async function loadSettings(home: string): Promise<Settings> {
   const path = join(home, 'settings.json')
-  let text: string
-  try {
-    text = await readFile(path, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Object.freeze({})
-    throw error
-  }
   let parsed: unknown
   try {
-    parsed = JSON.parse(text)
+    parsed = await readJson(path)
   } catch (error) {
     throw new Error(`settings "${path}" is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
   }
-  return validate(parsed)
+  return parsed === undefined ? Object.freeze({}) : validate(parsed)
 }
 
 /**
@@ -94,8 +87,7 @@ export async function saveSettings(home: string, patch: Partial<Record<keyof Set
     merged[key] = value
   }
   const next = validate(merged)
-  await mkdir(home, { recursive: true })
-  await writeFile(join(home, 'settings.json'), JSON.stringify(next, null, 2) + '\n', 'utf8')
+  await writeJson(join(home, 'settings.json'), next)
   return next
 }
 
@@ -109,7 +101,6 @@ export async function unsetSetting(home: string, key: keyof Settings): Promise<S
   const current = await loadSettings(home)
   const next = { ...current }
   delete next[key]
-  await mkdir(home, { recursive: true })
-  await writeFile(join(home, 'settings.json'), JSON.stringify(next, null, 2) + '\n', 'utf8')
+  await writeJson(join(home, 'settings.json'), next)
   return Object.freeze(next)
 }

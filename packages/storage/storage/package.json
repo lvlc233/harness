@@ -1,0 +1,10 @@
+{
+  "name": "@new-harness/storage",
+  "description": "Atomic JSON file storage: read, write via temp+rename, and a small typed store",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

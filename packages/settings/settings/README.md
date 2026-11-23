@@ -43,7 +43,7 @@ npm run chat -- settings unset preset
 
 ## Understand the implementation
 
-`loadSettings` returns `{}` when the file is absent. Otherwise it parses and validates: the top level must be an object; every key must be one of `SETTING_KEYS`; every value must be a non-empty string. `saveSettings` merges a patch over the current file, validates the result, creates the home directory, and writes pretty JSON. `unsetSetting` removes one key and rewrites the file. The CLI reads these settings as defaults for `provider`, `model`, `preset`, and `cwd`; explicit flags still win.
+`loadSettings` returns `{}` when the file is absent. Otherwise it parses and validates: the top level must be an object; every key must be one of `SETTING_KEYS`; every value must be a non-empty string. `saveSettings` merges a patch over the current file, validates the result, creates the home directory, and writes pretty JSON. `unsetSetting` removes one key and rewrites the file. Writes go through @new-harness/storage (temp+rename). The CLI reads these settings as defaults for `provider`, `model`, `preset`, and `cwd`; explicit flags still win.
 
 ## Further Exploration
 
