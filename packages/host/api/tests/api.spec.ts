@@ -1,4 +1,4 @@
-/**
+﻿/**
  * host API 的契约测试：会话/轮次查询、chat SSE、附件与鉴权。
  */
 
@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { createHarness } from '@new-harness/base'
 import type { Harness } from '@new-harness/base'
 import type { ProviderFactory } from '@new-harness/llm'
-import { createHarnessApi } from '../src/index.ts'
+import { createApprovalBroker, createHarnessApi } from '../src/index.ts'
 
 /** 固定回复的 provider。 */
 const factory: ProviderFactory = () => ({
@@ -90,4 +90,20 @@ test('2) 附件上传与鉴权', async () => {
   } finally {
     await host.close()
   }
+})
+
+test('3) approval broker 挂起、回应与拒绝全部', async () => {
+  const broker = createApprovalBroker()
+  const prompts: Array<{ id: string; command: string }> = []
+  const off = broker.onPrompt((prompt) => prompts.push(prompt))
+  const pending = broker.ask({ kind: 'command', command: 'echo x', cwd: '.' })
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0]?.command, 'echo x')
+  assert.equal(broker.resolve(prompts[0]!.id, true), true)
+  assert.equal(await pending, true)
+  assert.equal(broker.resolve('missing', true), false)
+  const pending2 = broker.ask({ kind: 'command', command: 'echo y', cwd: '.' })
+  broker.denyAll()
+  assert.equal(await pending2, false)
+  off()
 })

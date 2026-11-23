@@ -12,7 +12,7 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createHarness } from '@new-harness/base'
 import type { Harness, HarnessOptions } from '@new-harness/base'
-import { createHarnessApi } from '@new-harness/host-api'
+import { createApprovalBroker, createHarnessApi } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
@@ -51,7 +51,15 @@ const PAGE = await readFile(new URL('./client.html', import.meta.url), 'utf8')
  */
 export async function startWebHost(options: WebHostOptions = {}): Promise<WebHost> {
   const cwd = options.cwd ?? process.cwd()
-  const approve = options.approve ?? (async () => options.yes === true)
+  const approvalBroker = createApprovalBroker()
+  const approve = options.approve
+    ?? (options.yes === true
+      ? async () => true
+      : async (request: { command: string; cwd: string }) => approvalBroker.ask({
+        kind: 'command',
+        command: request.command,
+        cwd: request.cwd,
+      }))
   const initial: Harness = await createHarness({ ...options, cwd, approve })
   const { sessionId: _sessionId, resume: _resume, title: _title, ...baseOptions } = options
   const sessionHost = new SessionHost({
@@ -84,6 +92,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       const next = await sessionHost.switch(target)
       return { sessionId: next.sessionId }
     },
+    approvalBroker,
   })
 
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {

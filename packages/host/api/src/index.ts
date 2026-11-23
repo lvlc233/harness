@@ -11,6 +11,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { saveAttachment } from '@new-harness/attachment'
 import type { Harness } from '@new-harness/base'
 import { projectTurns } from '@new-harness/session-projection'
+import type { ApprovalBroker } from './approval.ts'
+
+export * from './approval.ts'
 
 /** `createHarnessApi()` 的选项。 */
 export interface HarnessApiOptions {
@@ -28,6 +31,8 @@ export interface HarnessApiOptions {
   readonly listModes?: () => Promise<readonly { name: string; description?: string }[]>
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
   readonly switchSession?: (target: { sessionId?: string; preset?: string }) => Promise<{ sessionId: string }>
+  /** 审批经纪人；提供时启用 SSE approval 与 `POST /api/approval`。 */
+  readonly approvalBroker?: ApprovalBroker
 }
 
 /** 一个 API 处理器。 */
@@ -132,9 +137,14 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     const onClose = (): void => {
       if (finished) return
       finished = true
+      options.approvalBroker?.denyAll()
       harness.agent.cancel({ kind: 'user' })
     }
     request.on('close', onClose)
+    const offApproval = options.approvalBroker?.onPrompt((prompt) => {
+      if (!finished) sse(response, 'approval', prompt)
+    })
+    if (offApproval !== undefined) disposers.push(offApproval)
     disposers.push(harness.ctx.on('loop/delta', (_agent, text) => {
       if (!finished) sse(response, 'delta', { text })
     }))
@@ -161,6 +171,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     finished = true
     for (const dispose of disposers.splice(0)) dispose()
     request.off('close', onClose)
+    options.approvalBroker?.denyAll()
     sse(response, 'done', { sessionId: harness.sessionId })
     response.end()
     busy = false
@@ -237,6 +248,19 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         if (request.method === 'GET' && url.pathname === '/api/health') {
           json(response, 200, { ok: true })
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/approval' && options.approvalBroker !== undefined) {
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { id?: unknown; allow?: unknown }
+            if (typeof parsed.id !== 'string' || typeof parsed.allow !== 'boolean') {
+              json(response, 400, { error: 'id must be a string and allow must be a boolean' })
+              return
+            }
+            json(response, 200, { resolved: options.approvalBroker.resolve(parsed.id, parsed.allow) })
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/attach') {

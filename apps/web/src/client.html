@@ -52,6 +52,18 @@ function apiFetch(url, options) {
   if (token !== null) headers.set('authorization', 'Bearer ' + token)
   return fetch(url, { ...options, headers })
 }
+async function respondApproval(id, allow, row) {
+  try {
+    await apiFetch('/api/approval', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: id, allow: allow }),
+    })
+    row.textContent = '[approval] ' + (allow ? 'allowed' : 'denied')
+  } catch {
+    row.textContent = '[approval] response failed'
+  }
+}
 function append(className, text) {
   const span = document.createElement('span')
   span.className = className
@@ -99,6 +111,22 @@ form.addEventListener('submit', async (event) => {
         else if (event === 'tool') append('tool', '\\n[tool] ' + payload.name + '\\n')
         else if (event === 'tool-result') append(payload.isError ? 'error' : 'tool', '[tool result] ' + payload.content + '\\n')
         else if (event === 'error') append('error', '\\n[error] ' + payload.message + '\\n')
+        else if (event === 'approval') {
+          const row = document.createElement('div')
+          row.className = 'tool'
+          row.textContent = '[approval] ' + payload.command + ' '
+          const allow = document.createElement('button')
+          allow.type = 'button'
+          allow.textContent = 'Allow'
+          allow.addEventListener('click', () => respondApproval(payload.id, true, row))
+          const deny = document.createElement('button')
+          deny.type = 'button'
+          deny.textContent = 'Deny'
+          deny.addEventListener('click', () => respondApproval(payload.id, false, row))
+          row.append(allow, deny)
+          log.append(row)
+          window.scrollTo(0, document.body.scrollHeight)
+        }
         else if (event === 'done') append('assistant', '\\n')
       }
     }

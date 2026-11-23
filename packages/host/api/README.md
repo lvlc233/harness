@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/host-api` turns a `Harness` into a request handler for `/api/*`. It owns chat SSE, attachment upload, session/turn queries, auth checks, and single-turn concurrency. It does not own the port, the page, or how the harness was composed, so a Web host, desktop shell, or test server can reuse the same API.
+`@new-harness/host-api` turns a `Harness` into a request handler for `/api/*`. It owns chat SSE, attachment upload, session/turn queries, approval prompts, auth checks, and single-turn concurrency. It does not own the port, the page, or how the harness was composed, so a Web host, desktop shell, or test server can reuse the same API.
 
 ## Table of Contents
 
@@ -39,11 +39,12 @@ Routes:
 - `GET /api/turns` → `{ turns }` from session projection;
 - `GET /api/health` → `{ ok: true }`;
 - `POST /api/attach?name=<file>` → `{ path, bytes }`;
-- `POST /api/chat` → `text/event-stream` with `delta`, `tool`, `tool-result`, `error`, `done`.
+- `POST /api/chat` → `text/event-stream` with `delta`, `tool`, `tool-result`, `approval`, `error`, `done`;
+- `POST /api/approval` with `{ id, allow }` → `{ resolved }` when a broker is provided.
 
 ## Understand the implementation
 
-The handler checks `authorize` first and returns 401; otherwise it routes by method and pathname. Chat rejects concurrent turns with 409, subscribes to `loop/delta`, `record/append`, and `agent/error`, sends the prompt, awaits idle, unsubscribes, and emits `done`. Client disconnect cancels the turn. Attachments are read as a raw body and saved through `@new-harness/attachment`. Turn queries project the current record with `@new-harness/session-projection`.
+The handler checks `authorize` first and returns 401; otherwise it routes by method and pathname. Chat rejects concurrent turns with 409, subscribes to `loop/delta`, `record/append`, `agent/error`, and the approval broker, sends the prompt, awaits idle, unsubscribes, and emits `done`. `createApprovalBroker()` turns a pending `approve` callback into an SSE `approval` event; a client response resolves it, a disconnect or turn end denies the rest. Client disconnect cancels the turn. Attachments are read as a raw body and saved through `@new-harness/attachment`. Turn queries project the current record with `@new-harness/session-projection`.
 
 ## Further Exploration
 
@@ -67,7 +68,7 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- **Single session per API.** No session switching or creation endpoint.
+- **Single session per API.** Session switching is a host-provided callback, not a built-in store.
 - **Single in-flight chat.** No queue; a second request gets 409.
 - **No WebSocket or resumable stream.** Disconnect cancels; no resume cursor.
 - **Auth is a callback.** Token semantics live in the host.
