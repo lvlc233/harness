@@ -9,6 +9,7 @@
   },
   "peerDependencies": {
     "@new-harness/agent": "*",
+    "@new-harness/agent-instructions": "*",
     "@new-harness/compaction-basic": "*",
     "@new-harness/context": "*",
     "@new-harness/home-paths": "*",
@@ -27,6 +28,7 @@
   },
   "devDependencies": {
     "@new-harness/agent": "*",
+    "@new-harness/agent-instructions": "*",
     "@new-harness/compaction-basic": "*",
     "@new-harness/context": "*",
     "@new-harness/home-paths": "*",

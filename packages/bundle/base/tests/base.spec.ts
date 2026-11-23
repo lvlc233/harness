@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHarness } from '../src/index.ts'
@@ -129,5 +129,24 @@ test('7) ask 选项注册 ask_user 并返回回答', async () => {
   ])
   assert.equal(execution.results[0]?.isError, false)
   assert.equal(execution.results[0]?.content, 'answer:color?')
+  await harness.dispose()
+})
+test('8) AGENTS.md 进入 system prompt', async () => {
+  const { cwd, home } = await dirs()
+  await writeFile(join(cwd, 'AGENTS.md'), 'PROJECT RULE: use tabs.', 'utf8')
+  const requests: ChatRequest[] = []
+  const factory: ProviderFactory = () => ({
+    async *stream(request) {
+      requests.push(request)
+      yield { type: 'text-delta', text: 'ok' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const harness = await createHarness({ cwd, home, llmFactory: factory })
+  harness.agent.send({ content: 'hi' })
+  await harness.agent.whenIdle()
+  const system = requests[0]?.messages[0]
+  assert.equal(system?.role, 'system')
+  assert.match(system?.content ?? '', /PROJECT RULE: use tabs/)
   await harness.dispose()
 })

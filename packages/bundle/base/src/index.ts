@@ -24,6 +24,7 @@ import { mountFsTools } from '@new-harness/tool-fs'
 import { mountShellTool } from '@new-harness/tool-shell'
 import { mountSearchTools } from '@new-harness/tool-search'
 import { mountAskUserTool } from '@new-harness/tool-ask-user'
+import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
 import type { AskUser } from '@new-harness/tool-ask-user'
 import { mountWebTools } from '@new-harness/tool-web'
 import type { WebSearch } from '@new-harness/tool-web'
@@ -64,6 +65,8 @@ export interface HarnessOptions {
   readonly title?: string
   /** 历史压缩的字符预算；缺省 24_000。 */
   readonly maxHistoryChars?: number
+  /** 是否读取 AGENTS.md；默认 true。 */
+  readonly instructions?: boolean
   /** 可选的用户提问实现；没有时不注册 ask_user。 */
   readonly ask?: AskUser
   /** 可选的 web 搜索后端；没有时不注册 web_search。 */
@@ -118,6 +121,13 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     order: 0,
     text: options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
   })
+  if (options.instructions !== false) {
+    const files = await loadInstructions(cwd)
+    const text = formatInstructions(files)
+    if (text.length > 0) {
+      ctx.context.registerSection({ name: 'project-instructions', order: 10, text })
+    }
+  }
   const unmountFs = mountFsTools(ctx, { cwd })
   const unmountSearch = mountSearchTools(ctx, { cwd })
   const unmountAsk = options.ask === undefined ? () => {} : mountAskUserTool(ctx, { ask: options.ask })

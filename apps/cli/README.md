@@ -16,7 +16,7 @@ npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- sessions
 ```
 
-Set `DEEPSEEK_API_KEY` before the first real turn. The agent can read/write files and asks before each shell command.
+Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the working directory and its ancestors are loaded into the system prompt. The agent can read/write files and asks before each shell command.
 
 Inside the REPL:
 

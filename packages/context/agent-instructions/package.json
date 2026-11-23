@@ -1,0 +1,10 @@
+{
+  "name": "@new-harness/agent-instructions",
+  "description": "Load AGENTS.md files from the working directory and its ancestors for the system prompt",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}
