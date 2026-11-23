@@ -184,7 +184,20 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   await ctx.use(LlmRegistry)
   await ctx.use(ContextRegistry)
   await ctx.use(ToolRegistry)
-  if (options.approve !== undefined) new PolicyApprovalProvider(ctx, { fallback: 'ask', ask: options.approve })
+  if (preset?.approval !== undefined) {
+    new PolicyApprovalProvider(ctx, {
+      ...(preset.approval.allow === undefined
+        ? {}
+        : { allow: preset.approval.allow.map((pattern) => new RegExp(pattern)) }),
+      ...(preset.approval.deny === undefined
+        ? {}
+        : { deny: preset.approval.deny.map((pattern) => new RegExp(pattern)) }),
+      fallback: 'ask',
+      ...(options.approve === undefined ? {} : { ask: options.approve }),
+    })
+  } else if (options.approve !== undefined) {
+    new PolicyApprovalProvider(ctx, { fallback: 'ask', ask: options.approve })
+  }
   if (options.guard !== undefined) ctx.tools.use(options.guard)
   if (preset?.readOnly === true) ctx.tools.use(readOnlyToolPolicy())
   if (preset?.tools !== undefined) {

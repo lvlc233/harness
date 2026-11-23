@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 预设的契约测试：列表、读取、缺失、空文件与非法名字。
  */
 
@@ -57,6 +57,9 @@ provider: deepseek
 model: mode-model
 readOnly: true
 maxSteps: 3
+sandboxDeny: ["rm "]
+approval:
+  deny: ["^git "]
 tools:
   allow: [read_file]
   deny: [run_command]
@@ -69,6 +72,7 @@ You are locked down.
   assert.equal(preset.model, 'mode-model')
   assert.equal(preset.readOnly, true)
   assert.equal(preset.maxSteps, 3)
+  assert.deepEqual(preset.approval, { deny: ['^git '] })
   assert.deepEqual(preset.tools, { allow: ['read_file'], deny: ['run_command'] })
   assert.equal(preset.content, 'You are locked down.')
 })

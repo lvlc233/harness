@@ -21,6 +21,14 @@ export interface PresetTools {
   readonly fallback?: 'allow' | 'deny'
 }
 
+/** 预设里的审批规则。 */
+export interface PresetApproval {
+  /** 允许的命令正则。 */
+  readonly allow?: readonly string[]
+  /** 拒绝的命令正则；优先于 allow。 */
+  readonly deny?: readonly string[]
+}
+
 /** 一份 agent 模式预设。 */
 export interface Preset {
   /** 预设名，即文件名去掉 `.md`。 */
@@ -43,6 +51,8 @@ export interface Preset {
   readonly maxSteps?: number
   /** 本地 sandbox 拒绝的命令子串。 */
   readonly sandboxDeny?: readonly string[]
+  /** 该模式的命令审批规则。 */
+  readonly approval?: PresetApproval
 }
 
 /** 合法名字：字母、数字、点、下划线、短横线，且不以点开头。 */
@@ -116,6 +126,31 @@ function parsePreset(name: string, path: string, raw: string): Preset {
   if (meta.sandboxDeny !== undefined) {
     stringList(meta.sandboxDeny, 'sandboxDeny')
   }
+  let approval: PresetApproval | undefined
+  if (meta.approval !== undefined) {
+    if (typeof meta.approval !== 'object' || meta.approval === null || Array.isArray(meta.approval)) {
+      throw new Error(`preset "${name}" field "approval" must be a mapping`)
+    }
+    const value = meta.approval as Record<string, unknown>
+    const compile = (patterns: readonly string[], field: string): readonly string[] => {
+      for (const pattern of patterns) {
+        try {
+          new RegExp(pattern)
+        } catch {
+          throw new Error(`preset "${name}" field "${field}" contains an invalid regular expression: ${pattern}`)
+        }
+      }
+      return patterns
+    }
+    approval = Object.freeze({
+      ...(value.allow === undefined
+        ? {}
+        : { allow: compile(stringList(value.allow, 'approval.allow'), 'approval.allow') }),
+      ...(value.deny === undefined
+        ? {}
+        : { deny: compile(stringList(value.deny, 'approval.deny'), 'approval.deny') }),
+    })
+  }
   let tools: PresetTools | undefined
   if (meta.tools !== undefined) {
     if (typeof meta.tools !== 'object' || meta.tools === null || Array.isArray(meta.tools)) {
@@ -144,6 +179,7 @@ function parsePreset(name: string, path: string, raw: string): Preset {
     ...(meta.readOnly === undefined ? {} : { readOnly: meta.readOnly as boolean }),
     ...(meta.maxSteps === undefined ? {} : { maxSteps: meta.maxSteps as number }),
     ...(meta.sandboxDeny === undefined ? {} : { sandboxDeny: stringList(meta.sandboxDeny, 'sandboxDeny') }),
+    ...(approval === undefined ? {} : { approval }),
   }
 }
 

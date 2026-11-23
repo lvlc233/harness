@@ -55,7 +55,7 @@ npm run chat -- --preset locked
 
 ## Understand the implementation
 
-Front matter is parsed with YAML and validated: `provider`/`model` are non-empty strings, `readOnly` is boolean, `maxSteps` is a positive integer, and `tools` accepts `allow`/`deny` string arrays plus a `fallback` of `allow` or `deny` (default `deny`). The body after front matter is the system prompt and must be non-empty. `base` composes the mode by using its prompt, choosing its route when no explicit route is passed, installing `readOnlyToolPolicy()` and/or `createToolPolicy()`, and passing `maxSteps` to the loop. A preset without front matter contributes only the prompt, preserving the old contract.
+Front matter is parsed with YAML and validated: `provider`/`model` are non-empty strings, `readOnly` is boolean, `maxSteps` is a positive integer, `tools` accepts `allow`/`deny` string arrays plus a `fallback` of `allow` or `deny` (default `deny`), and `approval` accepts command regex `allow`/`deny` arrays. The body after front matter is the system prompt and must be non-empty. `base` composes the mode by using its prompt, choosing its route when no explicit route is passed, installing `readOnlyToolPolicy()` and/or `createToolPolicy()`, filtering the tool schemas the model sees, installing preset approval rules ahead of the host callback, and passing `maxSteps` to the loop. A preset without front matter contributes only the prompt, preserving the old contract.
 
 ## Further Exploration
 

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * base 组装的契约测试：一轮对话、文件工具、持久化恢复与继续对话。
  */
 
@@ -274,5 +274,28 @@ You are a locked mode.
   await harness.agent.whenIdle()
   assert.equal(requests[0]?.route.model, 'mode-model')
   assert.deepEqual(requests[0]?.tools?.map((tool) => tool.name), ['read_file'])
+  await harness.dispose()
+})
+test('15) preset 的 approval 规则优先于宿主 approve 回调', async () => {
+  const { cwd, home } = await dirs()
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(join(home, 'presets', 'guarded.md'), `---
+approval:
+  deny: ["^echo "]
+---
+You are guarded.
+`, 'utf8')
+  const harness = await createHarness({
+    cwd,
+    home,
+    preset: 'guarded',
+    approve: async () => true,
+    llmFactory: say('ok'),
+  })
+  const result = await harness.ctx.tools.execute([
+    { callId: 'c1', name: 'run_command', arguments: JSON.stringify({ command: 'echo SHOULD_NOT_RUN' }) },
+  ])
+  assert.equal(result.results[0]?.isError, true)
+  assert.match(result.results[0]?.content ?? '', /command rejected/)
   await harness.dispose()
 })

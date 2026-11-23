@@ -55,7 +55,7 @@ npm run chat -- --preset locked
 
 ## Understand the implementation
 
-front matter 用 YAML 解析并校验：`provider`/`model` 是非空字符串，`readOnly` 是布尔，`maxSteps` 是正整数，`tools` 接受 `allow`/`deny` 字符串数组与 `fallback`（`allow` 或 `deny`，默认 `deny`）。front matter 之后的正文是 system prompt，不能为空。`base` 组装时使用它的 prompt；没有显式 route 时用它选模型；安装 `readOnlyToolPolicy()` 和/或 `createToolPolicy()`；把 `maxSteps` 传给 loop。没有 front matter 的预设只贡献 prompt，保持旧契约。
+front matter 用 YAML 解析并校验：`provider`/`model` 是非空字符串，`readOnly` 是布尔，`maxSteps` 是正整数，`tools` 接受 `allow`/`deny` 字符串数组与 `fallback`（`allow` 或 `deny`，默认 `deny`），`approval` 接受命令正则 `allow`/`deny` 数组。front matter 之后的正文是 system prompt，不能为空。`base` 组装时使用它的 prompt；没有显式 route 时用它选模型；安装 `readOnlyToolPolicy()` 和/或 `createToolPolicy()`；过滤模型看到的工具 schema；在宿主回调之前安装 preset 审批规则；把 `maxSteps` 传给 loop。没有 front matter 的预设只贡献 prompt，保持旧契约。
 
 ## Further Exploration
 

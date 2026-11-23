@@ -47,7 +47,7 @@ await harness.dispose()
 - `systemPrompt`——替换默认 system section；
 - `title`——可选的会话显示标题，写入会话元数据；
 - `instructions`——读取 cwd 及祖先的 `AGENTS.md`，默认 `true`；
-- `preset`——`<home>/presets/<name>.md` 的 agent 模式；选择 prompt、可选路由、工具策略、只读与最大步数；
+- `preset`——`<home>/presets/<name>.md` 的 agent 模式；选择 prompt、可选路由、工具策略、审批规则、只读与最大步数；
 - `environment`——注入时间/时区/目录/平台，默认 `true`；
 - `skills`——加载 `<home>/skills`，默认 `true`；
 - `mcp`——启动 `<home>/mcp.json` 的服务器，默认 `true`；
