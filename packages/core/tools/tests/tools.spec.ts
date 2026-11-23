@@ -1,4 +1,4 @@
-/**
+﻿/**
  * tools 包的契约测试：声明/查找/schema、重复声明、disposer、批量执行顺序、
  * 未知工具、参数解析失败、工具抛错、并发上限与取消。
  */
@@ -156,4 +156,49 @@ test('empty call lists resolve to empty results', async () => {
   const ctx = await boot()
   const execution = await ctx.tools.execute([])
   assert.deepEqual(execution.results, [])
+})
+
+test('11) guard 可以拦截调用，默认 isError', async () => {
+  const ctx = await boot()
+  let executed = false
+  ctx.tools.declare({
+    name: 'mutate',
+    description: 'mutate',
+    parameters: { type: 'object' },
+    execute: () => {
+      executed = true
+      return { content: 'done' }
+    },
+  })
+  const off = ctx.tools.use((call) => (
+    call.name === 'mutate' ? { content: 'blocked by policy' } : undefined
+  ))
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'mutate', arguments: '{}' },
+  ])
+  assert.equal(execution.results[0]?.content, 'blocked by policy')
+  assert.equal(execution.results[0]?.isError, true)
+  assert.equal(executed, false)
+
+  off()
+  const allowed = await ctx.tools.execute([
+    { callId: 'c2', name: 'mutate', arguments: '{}' },
+  ])
+  assert.equal(allowed.results[0]?.content, 'done')
+  assert.equal(executed, true)
+  await ctx.fiber.dispose()
+})
+
+test('12) guard 抛错也变成 blocked 结果', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('echo'))
+  ctx.tools.use(() => {
+    throw new Error('nope')
+  })
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'echo', arguments: '{}' },
+  ])
+  assert.equal(execution.results[0]?.isError, true)
+  assert.match(execution.results[0]?.content ?? '', /blocked: nope/)
+  await ctx.fiber.dispose()
 })

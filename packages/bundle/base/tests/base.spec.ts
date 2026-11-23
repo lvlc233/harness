@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHarness } from '../src/index.ts'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
+import { readOnlyToolPolicy } from '@new-harness/tool-policy'
 import type { ChatRequest, ProviderFactory } from '@new-harness/llm'
 
 /** 每次调用固定回一段文本的 provider。 */
@@ -186,4 +187,27 @@ test('10) preset 替换默认 system prompt，缺失时报错', async () => {
   await harness.dispose()
 
   await assert.rejects(() => createHarness({ cwd, home, preset: 'missing', llmFactory: factory }), /not found/)
+})
+test('11) guard 在只读模式拦截 write_file，read_file 仍可用', async () => {
+  const { cwd, home } = await dirs()
+  await writeFile(join(cwd, 'a.txt'), 'original', 'utf8')
+  const harness = await createHarness({
+    cwd,
+    home,
+    guard: readOnlyToolPolicy(),
+    llmFactory: say('ok'),
+  })
+  const blocked = await harness.ctx.tools.execute([
+    { callId: 'c1', name: 'write_file', arguments: JSON.stringify({ path: 'a.txt', content: 'changed' }) },
+  ])
+  assert.equal(blocked.results[0]?.isError, true)
+  assert.match(blocked.results[0]?.content ?? '', /blocked by policy/)
+  assert.equal(await readFile(join(cwd, 'a.txt'), 'utf8'), 'original')
+
+  const allowed = await harness.ctx.tools.execute([
+    { callId: 'c2', name: 'read_file', arguments: JSON.stringify({ path: 'a.txt' }) },
+  ])
+  assert.equal(allowed.results[0]?.isError, false)
+  assert.equal(allowed.results[0]?.content, 'original')
+  await harness.dispose()
 })

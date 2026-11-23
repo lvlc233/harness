@@ -50,6 +50,7 @@ Options:
 - `preset` — preset name from `<home>/presets/<name>.md`, replaces the default prompt;
 - `skills` — load `<home>/skills`, default `true`;
 - `mcp` — start `<home>/mcp.json` servers, default `true`;
+- `guard` — a `ToolGuard` installed on the registry (read-only mode, allow/deny);
 - `maxHistoryChars` — compaction budget for history, default `24_000`;
 - `search` — optional web search backend; without it `web_search` is not registered;
 - `ask` — optional human-question implementation; without it `ask_user` is not registered;`n- `approve` — shell approval hook (`{ command, cwd } => boolean | Promise<boolean>`);
@@ -72,6 +73,7 @@ The mount order follows the dependency order: record → llm → context → too
 - [`@new-harness/skill`](../../skill/skill/README.md) — skill discovery and loading.
 - [`@new-harness/preset`](../../preset/preset/README.md) — system prompt presets.
 - [`@new-harness/mcp`](../../mcp/mcp/README.md) — MCP stdio client.
+- [`@new-harness/tool-policy`](../../policy/tools/README.md) — tool guards and read-only preset.
 
 ## Model Experience
 

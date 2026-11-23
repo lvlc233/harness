@@ -1,4 +1,4 @@
-﻿/**
+/**
  * tools 层的公共词汇：工具声明、执行结果、调用结果与执行选项。
  *
  * 这里只声明形状；注册与执行在 `index.ts`。工具不认识 agent、record 或
@@ -6,6 +6,8 @@
  *
  * @module @new-harness/tools/types
  */
+
+import type { ToolCall } from '@new-harness/llm'
 
 
 /** 一次工具执行返回给模型的内容。 */
@@ -38,6 +40,12 @@ export interface ToolDefinition {
    */
   execute(input: unknown, context: ToolExecutionContext): Promise<ToolResult> | ToolResult
 }
+
+/**
+ * 一次调用的执行前守卫。返回 `undefined` 表示放行；返回结果表示拦截，
+ * 该结果直接作为调用结果（缺省 `isError: true`）。
+ */
+export type ToolGuard = (call: ToolCall, context: ToolExecutionContext) => ToolResult | undefined
 
 /** 一次调用的执行结果，保留调用身份以便写回 record。 */
 export interface ToolCallResult {

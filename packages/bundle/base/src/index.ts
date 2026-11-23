@@ -36,6 +36,7 @@ import type { WebSearch } from '@new-harness/tool-web'
 import { compactMessages } from '@new-harness/compaction-basic'
 import type { ShellApprover } from '@new-harness/tool-shell'
 import ToolRegistry from '@new-harness/tools'
+import type { ToolGuard } from '@new-harness/tools'
 
 /** 默认模型路由。 */
 export const DEFAULT_ROUTE: ModelRoute = Object.freeze({
@@ -72,6 +73,8 @@ export interface HarnessOptions {
   readonly maxHistoryChars?: number
   /** 可选的 preset 名；提供时替换默认 system prompt。 */
   readonly preset?: string
+  /** 可选的工具执行前守卫（只读模式等）。 */
+  readonly guard?: ToolGuard
   /** 是否启动 <home>/mcp.json 里的 MCP 服务器；默认 true。 */
   readonly mcp?: boolean
   /** 是否加载 <home>/skills；默认 true。 */
@@ -119,6 +122,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   await ctx.use(LlmRegistry)
   await ctx.use(ContextRegistry)
   await ctx.use(ToolRegistry)
+  if (options.guard !== undefined) ctx.tools.use(options.guard)
   await ctx.use(AgentRegistry)
   await ctx.use(AgentLoop)
 

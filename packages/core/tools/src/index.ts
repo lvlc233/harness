@@ -1,4 +1,4 @@
-﻿/**
+/**
  * tools service（`ctx.tools`）：工具声明注册表，以及有界并发的执行器。
  *
  * 注册与执行都不认识 agent、record 或 loop：调用方给声明，执行方给调用
@@ -15,6 +15,7 @@ import type {
   ToolCallResult,
   ToolDefinition,
   ToolExecution,
+  ToolGuard,
 } from './types.ts'
 
 export * from './types.ts'
@@ -34,6 +35,22 @@ function describeError(error: unknown): string {
 /** 挂载为 `ctx.tools` 的工具声明与执行服务。 */
 export class ToolRegistry extends Service {
   private readonly tools = new Map<string, ToolDefinition>()
+  private readonly guards: ToolGuard[] = []
+
+  /**
+   * 注册一个执行前守卫。守卫按注册顺序运行，第一个返回结果的中断整批中的该调用。
+   * @param guard - 守卫函数。
+   * @returns 移除该守卫的 disposer。
+   */
+  use(guard: ToolGuard): () => void {
+    return this.ctx.effect(() => {
+      this.guards.push(guard)
+      return () => {
+        const index = this.guards.lastIndexOf(guard)
+        if (index >= 0) this.guards.splice(index, 1)
+      }
+    }, 'tools.use(guard)')
+  }
 
   /**
    * 在本 context 上提供 `tools` service。
@@ -87,6 +104,7 @@ export class ToolRegistry extends Service {
     }
     const signal = options.signal
     const tools = this.tools
+    const guards = this.guards
     const results: ToolCallResult[] = new Array(calls.length)
     let next = 0
 
@@ -106,10 +124,29 @@ export class ToolRegistry extends Service {
           isError: true,
         }
       }
+      const guardContext = { signal: signal ?? new AbortController().signal }
+      for (const guard of guards) {
+        try {
+          const blocked = guard(call, guardContext)
+          if (blocked !== undefined) {
+            return {
+              callId: call.callId,
+              name: call.name,
+              content: blocked.content,
+              isError: blocked.isError !== false,
+            }
+          }
+        } catch (error) {
+          return {
+            callId: call.callId,
+            name: call.name,
+            content: `tool "${call.name}" blocked: ${describeError(error)}`,
+            isError: true,
+          }
+        }
+      }
       try {
-        const result = await tool.execute(input, {
-          signal: signal ?? new AbortController().signal,
-        })
+        const result = await tool.execute(input, guardContext)
         return {
           callId: call.callId,
           name: call.name,

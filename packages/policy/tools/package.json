@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/tool-policy",
+  "description": "Tool guards: allow/deny by name and a read-only preset",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/tools": "*"
+  },
+  "devDependencies": {
+    "@new-harness/tools": "*"
+  }
+}
