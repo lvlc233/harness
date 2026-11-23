@@ -102,3 +102,23 @@ test('4) token 保护页面与 API', async () => {
     await host.close()
   }
 })
+test('5) 列出会话并切换当前会话', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const listed = await (await fetch(`${host.url}/api/sessions`)).json() as { sessions: Array<{ id: string }> }
+    assert.ok(listed.sessions.some((session) => session.id === host.sessionId))
+    const switched = await fetch(`${host.url}/api/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'switched' }),
+    })
+    assert.equal(switched.status, 200)
+    assert.deepEqual(await switched.json(), { sessionId: 'switched' })
+    const current = await (await fetch(`${host.url}/api/session`)).json() as { sessionId: string }
+    assert.equal(current.sessionId, 'switched')
+  } finally {
+    await host.close()
+  }
+})

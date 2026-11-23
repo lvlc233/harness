@@ -14,14 +14,18 @@ import { projectTurns } from '@new-harness/session-projection'
 
 /** `createHarnessApi()` 的选项。 */
 export interface HarnessApiOptions {
-  /** 已组装的 harness。 */
-  readonly harness: Harness
+  /** 当前 harness，或返回当前 harness 的函数（多会话宿主）。 */
+  readonly harness: Harness | (() => Harness)
   /** 附件保存目录。 */
   readonly cwd: string
   /** 鉴权回调；返回 false 时 API 统一 401。缺省放行。 */
   readonly authorize?: (request: IncomingMessage) => boolean
   /** JSON 请求体上限；默认 1 MiB。 */
   readonly maxBodyBytes?: number
+  /** 列出已保存会话；提供时启用 `GET /api/sessions`。 */
+  readonly listSessions?: () => Promise<readonly { id: string; title?: string; updatedAt: number }[]>
+  /** 新建/切换会话；提供时启用 `POST /api/session`。 */
+  readonly switchSession?: (sessionId?: string) => Promise<{ sessionId: string }>
 }
 
 /** 一个 API 处理器。 */
@@ -89,7 +93,9 @@ function json(response: ServerResponse, status: number, value: unknown): void {
  * @returns 处理器。
  */
 export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
-  const { harness, cwd } = options
+  const cwd = options.cwd
+  const source = options.harness
+  const getHarness: () => Harness = typeof source === 'function' ? source : () => source
   const maxBodyBytes = options.maxBodyBytes ?? 1024 * 1024
   const authorize = options.authorize ?? (() => true)
   let busy = false
@@ -99,6 +105,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       json(response, 409, { error: 'agent is busy' })
       return
     }
+    const harness = getHarness()
     let message: string
     try {
       const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { message?: unknown }
@@ -178,11 +185,39 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         const url = new URL(request.url ?? '/', 'http://localhost')
         if (request.method === 'GET' && url.pathname === '/api/session') {
+          const harness = getHarness()
           json(response, 200, { sessionId: harness.sessionId, home: harness.home })
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/turns') {
-          json(response, 200, { turns: projectTurns(harness.record.events()) })
+          json(response, 200, { turns: projectTurns(getHarness().record.events()) })
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/sessions' && options.listSessions !== undefined) {
+          json(response, 200, { sessions: await options.listSessions() })
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/session' && options.switchSession !== undefined) {
+          if (busy) {
+            json(response, 409, { error: 'agent is busy' })
+            return
+          }
+          let sessionId: string | undefined
+          try {
+            const text = (await bodyOf(request, maxBodyBytes)).trim()
+            if (text.length > 0) {
+              const parsed = JSON.parse(text) as { sessionId?: unknown }
+              if (parsed.sessionId !== undefined && typeof parsed.sessionId !== 'string') {
+                json(response, 400, { error: 'sessionId must be a string' })
+                return
+              }
+              sessionId = parsed.sessionId as string | undefined
+            }
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          json(response, 200, await options.switchSession(sessionId))
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/health') {

@@ -13,6 +13,8 @@ import { createHarness } from '@new-harness/base'
 import type { Harness, HarnessOptions } from '@new-harness/base'
 import { createHarnessApi } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
+import { SessionHost } from '@new-harness/host-sessions'
+import { listSessions } from '@new-harness/session-persistence-jsonl'
 
 /** `startWebHost()` 的选项。 */
 export interface WebHostOptions extends HarnessOptions {
@@ -66,6 +68,7 @@ const PAGE = `<!doctype html>
   <div id="attachRow">
     <input type="file" id="file">
     <button id="attach" type="button">Attach</button>
+    <button id="newSession" type="button">New session</button>
   </div>
   <form id="form">
     <textarea id="input" placeholder="Message (Ctrl+Enter to send)"></textarea>
@@ -159,6 +162,27 @@ attach.addEventListener('click', async () => {
     attach.disabled = false
   }
 })
+const newSession = document.getElementById('newSession')
+newSession.addEventListener('click', async () => {
+  newSession.disabled = true
+  try {
+    const response = await apiFetch('/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+    const data = await response.json()
+    if (!response.ok) {
+      append('error', '\\n[new session] ' + data.error + '\\n')
+      return
+    }
+    log.textContent = ''
+    append('tool', '[session] ' + data.sessionId + '\\n')
+    input.focus()
+  } finally {
+    newSession.disabled = false
+  }
+})
 input.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) form.requestSubmit()
 })
@@ -174,10 +198,17 @@ input.focus()
  */
 export async function startWebHost(options: WebHostOptions = {}): Promise<WebHost> {
   const cwd = options.cwd ?? process.cwd()
-  const harness: Harness = await createHarness({
-    ...options,
-    cwd,
-    approve: options.approve ?? (async () => options.yes === true),
+  const approve = options.approve ?? (async () => options.yes === true)
+  const initial: Harness = await createHarness({ ...options, cwd, approve })
+  const { sessionId: _sessionId, resume: _resume, title: _title, ...baseOptions } = options
+  const sessionHost = new SessionHost({
+    initial,
+    create: async (sessionId) => createHarness({
+      ...baseOptions,
+      cwd,
+      approve,
+      ...(sessionId === undefined ? {} : { sessionId }),
+    }),
   })
   const auth = createTokenAuth({ ...(options.token === undefined ? {} : { token: options.token }) })
   const authorized = (request: IncomingMessage): boolean => {
@@ -186,7 +217,16 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     const query = tokenFromUrl(request.url)
     return query !== undefined && auth.check(`Bearer ${query}`)
   }
-  const api = createHarnessApi({ harness, cwd, authorize: authorized })
+  const api = createHarnessApi({
+    harness: () => sessionHost.active,
+    cwd,
+    authorize: authorized,
+    listSessions: () => listSessions(initial.home),
+    switchSession: async (sessionId) => {
+      const next = await sessionHost.switch(sessionId)
+      return { sessionId: next.sessionId }
+    },
+  })
 
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     try {
@@ -231,10 +271,10 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
   const actualPort = typeof address === 'object' && address !== null ? address.port : port
   return {
     url: `http://${host}:${actualPort}`,
-    sessionId: harness.sessionId,
+    sessionId: initial.sessionId,
     close: async (): Promise<void> => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
-      await harness.dispose()
+      await sessionHost.dispose()
     },
   }
 }

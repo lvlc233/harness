@@ -16,6 +16,8 @@
                          "@new-harness/base":  "*",
                          "@new-harness/search-searxng":  "*",
                          "@new-harness/search-tavily":  "*",
-                         "@new-harness/host-api":  "*"
+                         "@new-harness/host-api":  "*",
+                         "@new-harness/host-sessions":  "*",
+                         "@new-harness/session-persistence-jsonl":  "*"
                      }
 }

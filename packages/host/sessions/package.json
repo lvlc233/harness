@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/host-sessions",
+  "description": "Manage the active harness for a host: open, switch, and dispose sessions",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/base": "*"
+  },
+  "devDependencies": {
+    "@new-harness/base": "*"
+  }
+}
