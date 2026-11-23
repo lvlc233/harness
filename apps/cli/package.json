@@ -19,6 +19,7 @@
     "@new-harness/search-tavily": "*",
     "@new-harness/tool-policy": "*",
     "@new-harness/session-export": "*",
-    "@new-harness/settings": "*"
+    "@new-harness/settings": "*",
+    "@new-harness/headless": "*"
   }
 }

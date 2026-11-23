@@ -1,4 +1,4 @@
-﻿# @new-harness/cli
+# @new-harness/cli
 
 English | [中文](README.zh.md)
 
@@ -18,6 +18,7 @@ npm run chat -- search hello
 npm run chat -- export <id> --out session.md
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
+npm run chat -- run "explain the build" --json
 ```
 
 Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the working directory and its ancestors are loaded into the system prompt. The agent can read/write files and asks before each shell command.

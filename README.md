@@ -37,3 +37,21 @@ npm run web
 
 
 `old/` 是迁移前的完整副本，不参与编译，也不要改。
+
+## 一次性运行
+
+```sh
+npm run chat -- run "explain the build" --json
+```
+
+## 程序化调用
+
+```ts
+import { createClient } from '@new-harness/sdk'
+
+const client = await createClient({ onEvent: (event) => {
+  if (event.type === 'delta') process.stdout.write(event.text)
+} })
+const answer = await client.run('hello')
+await client.close()
+```

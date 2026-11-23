@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/headless",
+  "description": "One-shot non-interactive harness run: prompt in, final assistant text out",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/base": "*"
+  },
+  "devDependencies": {
+    "@new-harness/base": "*"
+  }
+}

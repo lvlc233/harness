@@ -11,6 +11,7 @@ import { writeFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { createHarness } from '@new-harness/base'
+import { runOnce } from '@new-harness/headless'
 import { createApprovalPolicy } from '@new-harness/approval-policy'
 import type { ApprovalPolicy } from '@new-harness/approval-policy'
 import { resolveHarnessHome } from '@new-harness/home-paths'
@@ -132,6 +133,29 @@ async function main(): Promise<void> {
 
   const settingsHome = parsed.home ?? resolveHarnessHome()
   const settings = await loadSettings(settingsHome)
+  if (parsed.command === 'run') {
+    const result = await runOnce(parsed.prompt, {
+      ...((parsed.cwd ?? settings.cwd) === undefined ? {} : { cwd: parsed.cwd ?? settings.cwd }),
+      home: settingsHome,
+      ...((parsed.preset ?? settings.preset) === undefined ? {} : { preset: parsed.preset ?? settings.preset }),
+      ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
+      ...(parsed.resume ? { resume: true } : {}),
+      ...(parsed.title === undefined ? {} : { title: parsed.title }),
+      route: {
+        provider: parsed.provider ?? settings.provider ?? 'deepseek',
+        model: parsed.model ?? settings.model ?? 'deepseek-chat',
+      },
+      approve: async () => parsed.yes,
+      ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
+      ...(parsed.readOnly ? { guard: readOnlyToolPolicy() } : {}),
+    })
+    if (parsed.json) {
+      stdout.write(JSON.stringify(result, null, 2) + '\n')
+    } else if (result.text.length > 0) {
+      stdout.write(result.text + '\n')
+    }
+    return
+  }
   let policy: ApprovalPolicy
   try {
     policy = createApprovalPolicy({

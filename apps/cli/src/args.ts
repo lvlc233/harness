@@ -46,6 +46,23 @@ export interface ExportArgs {
   readonly out?: string
 }
 
+/** 解析后的 run 参数。 */
+export interface RunArgs {
+  readonly command: 'run'
+  readonly prompt: string
+  readonly json: boolean
+  readonly resume: boolean
+  readonly yes: boolean
+  readonly readOnly: boolean
+  readonly sessionId?: string
+  readonly provider?: string
+  readonly model?: string
+  readonly preset?: string
+  readonly cwd?: string
+  readonly home?: string
+  readonly title?: string
+}
+
 /** 解析后的 settings 参数。 */
 export interface SettingsArgs {
   readonly command: 'settings'
@@ -69,6 +86,7 @@ Commands:
   search <query>      search saved sessions
   export <id>         export a saved session as Markdown
   settings [set|unset <key> [value]]  show or change persistent defaults
+  run <prompt>        run one non-interactive turn
 
 Chat options:
   --resume [id]       resume the latest session, or the given one
@@ -99,6 +117,18 @@ Export options:
 Settings options:
   --home <dir>        harness home (default: .harness)
 
+Run options:
+  --home <dir>        harness home (default: .harness)
+  --cwd <dir>         working directory for tools
+  --provider <name>   model provider
+  --model <name>      model name
+  --preset <name>     system prompt preset
+  --session <id>      open or create the given session
+  --resume            resume the latest session
+  --json              print JSON instead of plain text
+  --read-only         block mutating tools
+  --yes               allow shell commands without approval (default deny)
+
   -h, --help          show this help
 `
 
@@ -107,7 +137,7 @@ Settings options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | SettingsArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | SettingsArgs | RunArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -158,6 +188,62 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       regex,
       ...(home === undefined ? {} : { home }),
       ...(limit === undefined ? {} : { limit }),
+    }
+  }
+  if (command === 'run') {
+    let json = false
+    let resume = false
+    let yes = false
+    let readOnly = false
+    let sessionId: string | undefined
+    let provider: string | undefined
+    let model: string | undefined
+    let preset: string | undefined
+    let cwd: string | undefined
+    let home: string | undefined
+    let title: string | undefined
+    let prompt: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      const next = (): string => {
+        const value = rest[index + 1]
+        if (value === undefined || value.startsWith('--')) throw new Error(`option "${flag}" needs a value`)
+        index += 1
+        return value
+      }
+      switch (flag) {
+        case '--json': json = true; break
+        case '--resume': resume = true; break
+        case '--yes': yes = true; break
+        case '--read-only': readOnly = true; break
+        case '--session': sessionId = next(); break
+        case '--provider': provider = next(); break
+        case '--model': model = next(); break
+        case '--preset': preset = next(); break
+        case '--cwd': cwd = next(); break
+        case '--home': home = next(); break
+        case '--title': title = next(); break
+        default:
+          if (flag.startsWith('--')) throw new Error(`unknown option "${flag}" for run`)
+          if (prompt !== undefined) throw new Error(`unexpected argument "${flag}"`)
+          prompt = flag
+      }
+    }
+    if (prompt === undefined) throw new Error('run needs a prompt')
+    return {
+      command: 'run',
+      prompt,
+      json,
+      resume,
+      yes,
+      readOnly,
+      ...(sessionId === undefined ? {} : { sessionId }),
+      ...(provider === undefined ? {} : { provider }),
+      ...(model === undefined ? {} : { model }),
+      ...(preset === undefined ? {} : { preset }),
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(home === undefined ? {} : { home }),
+      ...(title === undefined ? {} : { title }),
     }
   }
   if (command === 'settings') {
