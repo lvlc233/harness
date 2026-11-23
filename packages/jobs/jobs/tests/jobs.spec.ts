@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import ToolRegistry from '@new-harness/tools'
+import { LocalSubprocessProvider } from '@new-harness/subprocess-local'
 import { mountJobTools } from '../src/index.ts'
 
 /**
@@ -20,6 +21,7 @@ async function boot(approve: (request: { command: string }) => boolean = () => t
   const cwd = await mkdtemp(join(tmpdir(), 'harness-jobs-'))
   const ctx = new Context()
   await ctx.use(ToolRegistry)
+  new LocalSubprocessProvider(ctx)
   mountJobTools(ctx, { cwd, approve, timeoutMs: 5000 })
   const run = async (name: string, input: unknown) => {
     const execution = await ctx.tools.execute([

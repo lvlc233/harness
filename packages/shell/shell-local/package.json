@@ -10,11 +10,15 @@
     "peerDependencies":  {
                              "@new-harness/shell":  "*",
                              "cordis":  "^4.0.0-rc.13",
-                             "@new-harness/sandbox":  "*"
+                             "@new-harness/sandbox":  "*",
+                             "@new-harness/subprocess":  "*",
+                             "@new-harness/subprocess-local":  "*"
                          },
     "devDependencies":  {
                             "@new-harness/shell":  "*",
                             "cordis":  "^4.0.0-rc.13",
-                            "@new-harness/sandbox":  "*"
+                            "@new-harness/sandbox":  "*",
+                            "@new-harness/subprocess":  "*",
+                            "@new-harness/subprocess-local":  "*"
                         }
 }

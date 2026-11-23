@@ -9,6 +9,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import { LocalShellProvider } from '../src/index.ts'
+import { LocalSubprocessProvider } from '@new-harness/subprocess-local'
+import { SubprocessService } from '@new-harness/subprocess'
+import type { SubprocessExit, SubprocessHandle, SubprocessRequest } from '@new-harness/subprocess'
+import { PassThrough } from 'node:stream'
 import { SandboxService } from '@new-harness/sandbox'
 import type { SandboxPrepared, SandboxRequest } from '@new-harness/sandbox'
 import { LocalSandboxProvider } from '@new-harness/sandbox-local'
@@ -20,6 +24,7 @@ import { LocalSandboxProvider } from '@new-harness/sandbox-local'
 async function boot() {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-local-'))
   const ctx = new Context()
+  new LocalSubprocessProvider(ctx)
   const provider = new LocalShellProvider(ctx, { cwd, timeoutMs: 5000 })
   return { ctx, cwd, provider }
 }
@@ -73,6 +78,7 @@ test('5) 使用指定目录，空命令报错', async () => {
 test('6) sandbox 拒绝时在 spawn 前返回错误', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-sandbox-'))
   const ctx = new Context()
+  new LocalSubprocessProvider(ctx)
   new LocalSandboxProvider(ctx, { root: cwd, deny: ['__deny__'] })
   const provider = new LocalShellProvider(ctx, { cwd })
   const result = await provider.run({ command: 'echo __deny__' })
@@ -89,10 +95,34 @@ test('7) sandbox 可以改写命令', async () => {
     }
   }
   const ctx = new Context()
+  new LocalSubprocessProvider(ctx)
   new RewriteSandbox(ctx)
   const provider = new LocalShellProvider(ctx, { cwd })
   const result = await provider.run({ command: 'anything' })
   assert.equal(result.exitCode, 0)
   assert.match(result.output, /SANDBOXED/)
+  await ctx.fiber.dispose()
+})
+class FakeSubprocess extends SubprocessService {
+  spawn(_request: SubprocessRequest): SubprocessHandle {
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    let settle: (exit: SubprocessExit) => void = () => {}
+    const exited = new Promise<SubprocessExit>((resolve) => { settle = resolve })
+    setImmediate(() => {
+      stdout.end('FAKE\n')
+      settle({ code: 0, signal: null })
+    })
+    return { stdout, stderr, exited, kill: () => {} }
+  }
+}
+
+test('8) shell 可以跑在假的 subprocess provider 上', async () => {
+  const ctx = new Context()
+  new FakeSubprocess(ctx)
+  const provider = new LocalShellProvider(ctx, { cwd: process.cwd() })
+  const result = await provider.run({ command: 'anything' })
+  assert.equal(result.exitCode, 0)
+  assert.match(result.output, /FAKE/)
   await ctx.fiber.dispose()
 })

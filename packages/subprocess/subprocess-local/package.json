@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/subprocess-local",
+  "description": "Local subprocess provider backed by child_process.spawn",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/subprocess": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/subprocess": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

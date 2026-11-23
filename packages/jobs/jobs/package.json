@@ -9,11 +9,15 @@
   },
   "peerDependencies": {
     "@new-harness/approval": "*",
+    "@new-harness/subprocess": "*",
+    "@new-harness/subprocess-local": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
     "@new-harness/approval": "*",
+    "@new-harness/subprocess": "*",
+    "@new-harness/subprocess-local": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"
   }

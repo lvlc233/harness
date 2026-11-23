@@ -53,7 +53,9 @@
                              "@new-harness/tool-web":  "*",
                              "@new-harness/tools":  "*",
                              "cordis":  "^4.0.0-rc.13",
-                             "@new-harness/fs-observation":  "*"
+                             "@new-harness/fs-observation":  "*",
+                             "@new-harness/subprocess":  "*",
+                             "@new-harness/subprocess-local":  "*"
                          },
     "devDependencies":  {
                             "@new-harness/agent":  "*",
@@ -101,6 +103,8 @@
                             "@new-harness/tool-web":  "*",
                             "@new-harness/tools":  "*",
                             "cordis":  "^4.0.0-rc.13",
-                            "@new-harness/fs-observation":  "*"
+                            "@new-harness/fs-observation":  "*",
+                            "@new-harness/subprocess":  "*",
+                            "@new-harness/subprocess-local":  "*"
                         }
 }

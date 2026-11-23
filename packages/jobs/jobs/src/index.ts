@@ -7,10 +7,9 @@
  * @module @new-harness/jobs
  */
 
-import { spawn } from 'node:child_process'
-import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { Context } from 'cordis'
 import type { ApprovalService } from '@new-harness/approval'
+import type { SubprocessHandle, SubprocessService } from '@new-harness/subprocess'
 import type { ToolDefinition, ToolResult } from '@new-harness/tools'
 
 /** 审批请求。 */
@@ -51,6 +50,8 @@ export interface JobToolOptions {
   readonly approve?: JobApprover
   /** 显式 approval；缺省使用 `ctx.approval`。 */
   readonly approval?: ApprovalService
+  /** 显式 subprocess；缺省使用 `ctx.subprocess`。 */
+  readonly subprocess?: SubprocessService
   /** 单个任务输出上限；默认 256 KiB。 */
   readonly maxOutputBytes?: number
   /** 任务最长运行时间；默认 10 分钟。 */
@@ -66,7 +67,7 @@ const DEFAULT_TIMEOUT_MS = 10 * 60_000
 /** 内部任务记录。 */
 interface JobRecord {
   readonly info: JobInfo
-  readonly child: ChildProcessWithoutNullStreams
+  readonly child: SubprocessHandle
   output: string
   truncated: boolean
   readonly wait: Promise<void>
@@ -95,14 +96,11 @@ export function mountJobTools(ctx: Context, options: JobToolOptions): () => void
         ? false
         : await approval.decide({ kind: 'command', command, cwd, tool: 'job_start' })
     if (!allowed) throw new Error('job start rejected by policy')
+    const subprocess = options.subprocess ?? ctx.subprocess
+    if (subprocess === undefined) throw new Error('job tools require a subprocess provider')
     counter += 1
     const id = `job-${counter}`
-    const child = spawn(command, {
-      cwd,
-      shell: true,
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
+    const child = subprocess.spawn({ command, cwd, shell: true })
     let record!: JobRecord
     const startedAt = Date.now()
     const info: JobInfo = { id, command, status: 'running', startedAt }
@@ -127,16 +125,12 @@ export function mountJobTools(ctx: Context, options: JobToolOptions): () => void
         const timer = setTimeout(() => {
           child.kill()
         }, timeoutMs)
-        child.on('close', (code, signal) => {
+        void child.exited.then((exit) => {
           clearTimeout(timer)
-          ;(record.info as { status: JobStatus }).status = signal !== null ? 'killed' : code === 0 ? 'exited' : 'failed'
-          ;(record.info as { exitCode?: number }).exitCode = code ?? undefined
-          ;(record.info as { endedAt?: number }).endedAt = Date.now()
-          resolve()
-        })
-        child.on('error', () => {
-          clearTimeout(timer)
-          ;(record.info as { status: JobStatus }).status = 'failed'
+          ;(record.info as { status: JobStatus }).status = exit.error !== undefined
+            ? 'failed'
+            : exit.signal !== null ? 'killed' : exit.code === 0 ? 'exited' : 'failed'
+          ;(record.info as { exitCode?: number }).exitCode = exit.code ?? undefined
           ;(record.info as { endedAt?: number }).endedAt = Date.now()
           resolve()
         })

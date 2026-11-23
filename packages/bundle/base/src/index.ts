@@ -25,6 +25,7 @@ import type { Record } from '@new-harness/record'
 import SessionPersistence from '@new-harness/session-persistence-jsonl'
 import { LocalFsProvider } from '@new-harness/fs-local'
 import { FsObservationPolicy } from '@new-harness/fs-observation'
+import { LocalSubprocessProvider } from '@new-harness/subprocess-local'
 import { mountFsTools } from '@new-harness/tool-fs'
 import { LocalShellProvider } from '@new-harness/shell-local'
 import { LocalSandboxProvider } from '@new-harness/sandbox-local'
@@ -247,6 +248,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   }
   new LocalFsProvider(ctx, { root: cwd })
   new FsObservationPolicy(ctx)
+  new LocalSubprocessProvider(ctx)
   const unmountFs = mountFsTools(ctx, { cwd })
   const unmountSearch = mountSearchTools(ctx, { cwd })
   const unmountGit = mountGitTools(ctx, { cwd })

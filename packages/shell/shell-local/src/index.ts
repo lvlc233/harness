@@ -1,18 +1,18 @@
-﻿/**
- * 本地 shell provider：用 `spawn(..., { shell: true })` 执行命令。
+/**
+ * 本地 shell provider：通过 `ctx.subprocess` 启动命令并聚合输出。
  *
- * 合并 stdout/stderr，超时与取消都会 kill 子进程；输出按字节上限截断。
- * spawn 前可经过 `ctx.sandbox` 准备阶段；审批仍属于 consumer。
+ * 合并 stdout/stderr，超时与取消都会 kill；输出按字节上限截断。spawn 前可
+ * 经过 `ctx.sandbox`；审批仍属于 consumer。
  *
  * @module @new-harness/shell-local
  */
 
-import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import type { Context } from 'cordis'
 import { ShellService } from '@new-harness/shell'
 import type { ShellRequest, ShellResult } from '@new-harness/shell'
 import type { SandboxService } from '@new-harness/sandbox'
+import type { SubprocessService } from '@new-harness/subprocess'
 
 /** `LocalShellProvider` 的选项。 */
 export interface LocalShellOptions {
@@ -24,6 +24,8 @@ export interface LocalShellOptions {
   readonly maxOutputBytes?: number
   /** 显式 sandbox；缺省使用 `ctx.sandbox`。 */
   readonly sandbox?: SandboxService
+  /** 显式 subprocess；缺省使用 `ctx.subprocess`。 */
+  readonly subprocess?: SubprocessService
 }
 
 /** 默认超时。 */
@@ -47,6 +49,7 @@ export class LocalShellProvider extends ShellService {
   private readonly timeoutMs: number
   private readonly maxOutputBytes: number
   private readonly sandbox: SandboxService | undefined
+  private readonly subprocess: SubprocessService | undefined
 
   /**
    * @param ctx - 拥有该 service 的 context。
@@ -58,6 +61,7 @@ export class LocalShellProvider extends ShellService {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     this.maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES
     this.sandbox = options.sandbox
+    this.subprocess = options.subprocess
   }
 
   /**
@@ -91,7 +95,18 @@ export class LocalShellProvider extends ShellService {
       }
     }
     return await new Promise<ShellResult>((resolvePromise) => {
-      const child = spawn(command, { cwd: execCwd, shell: true, windowsHide: true })
+      const subprocess = this.subprocess ?? this.ctx.subprocess
+      if (subprocess === undefined) {
+        resolvePromise({
+          exitCode: null,
+          signal: null,
+          output: 'shell provider requires a subprocess provider',
+          truncated: false,
+          timedOut: false,
+        })
+        return
+      }
+      const handle = subprocess.spawn({ command, cwd: execCwd, shell: true })
       let output = ''
       let truncated = false
       let timedOut = false
@@ -121,17 +136,16 @@ export class LocalShellProvider extends ShellService {
         })
       }
       const onAbort = (): void => {
-        child.kill()
+        handle.kill()
       }
       const timer = setTimeout(() => {
         timedOut = true
-        child.kill()
+        handle.kill()
       }, timeoutMs)
       request.signal?.addEventListener('abort', onAbort, { once: true })
-      child.stdout.on('data', append)
-      child.stderr.on('data', append)
-      child.on('close', (code, signal) => finish(code, signal))
-      child.on('error', (error) => finish(null, null, error.message))
+      handle.stdout.on('data', append)
+      handle.stderr.on('data', append)
+      void handle.exited.then((exit) => finish(exit.code, exit.signal, exit.error ?? ''))
     })
   }
 }

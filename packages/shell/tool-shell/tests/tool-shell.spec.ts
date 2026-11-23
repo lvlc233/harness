@@ -13,6 +13,7 @@ import { ShellService } from '@new-harness/shell'
 import { ApprovalService } from '@new-harness/approval'
 import type { ShellResult } from '@new-harness/shell'
 import { LocalShellProvider } from '@new-harness/shell-local'
+import { LocalSubprocessProvider } from '@new-harness/subprocess-local'
 import { mountShellTool } from '../src/index.ts'
 
 /**
@@ -24,6 +25,7 @@ async function boot(approve?: (request: { command: string }) => boolean) {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-'))
   const ctx = new Context()
   await ctx.use(ToolRegistry)
+  new LocalSubprocessProvider(ctx)
   new LocalShellProvider(ctx, { cwd })
   mountShellTool(ctx, { cwd, ...(approve === undefined ? {} : { approve }) })
   const run = async (command: string) => {
@@ -100,6 +102,7 @@ test('6) 没有显式 approve 时消费 ctx.approval', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-approval-'))
   const ctx = new Context()
   await ctx.use(ToolRegistry)
+  new LocalSubprocessProvider(ctx)
   new LocalShellProvider(ctx, { cwd })
   new DenyApproval(ctx)
   mountShellTool(ctx, { cwd })
