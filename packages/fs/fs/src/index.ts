@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 文件系统 seam：`ctx.fs` 的 service definition。
  *
  * 这里只声明接口，不读盘。Provider 决定根目录、沙箱、远程或内存实现；
@@ -17,6 +17,8 @@ export interface FsEntry {
   readonly name: string
   /** 是否为目录。 */
   readonly directory: boolean
+  /** 是否为符号链接；provider 可以提供，consumer 可据此跳过。 */
+  readonly symlink?: boolean
 }
 
 /** 文件状态。 */

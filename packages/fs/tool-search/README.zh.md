@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/tool-search` 通过 `mountSearchTools(ctx, { cwd })` 注册 `find_files` 与 `search_text`。两者遍历工作目录、不跟随符号链接、跳过 `.git`、`node_modules`、`.harness`，并限制结果数。`find_files` 用 `*`、`**`、`?` 匹配相对路径或文件名；`search_text` 对 UTF-8 文件跑 JavaScript 正则，返回 `path:line: text`。
+`@new-harness/tool-search` 通过 `mountSearchTools(ctx, { cwd })` 在 `ctx.fs` 上注册 `find_files` 与 `search_text`。两者遍历工作目录、不跟随符号链接、跳过 `.git`、`node_modules`、`.harness`，并限制结果数。`find_files` 用 `*`、`**`、`?` 匹配相对路径或文件名；`search_text` 对 UTF-8 文件跑 JavaScript 正则，返回 `path:line: text`。
 
 ## Table of Contents
 

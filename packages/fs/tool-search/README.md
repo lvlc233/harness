@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tool-search` registers `find_files` and `search_text` through `mountSearchTools(ctx, { cwd })`. Both walk the working directory without following symlinks, skip `.git`, `node_modules`, and `.harness`, and cap results. `find_files` matches relative paths or basenames with `*`, `**`, `?`; `search_text` runs a JavaScript regular expression over UTF-8 files and returns `path:line: text` hits.
+`@new-harness/tool-search` registers `find_files` and `search_text` through `mountSearchTools(ctx, { cwd })` over the `ctx.fs` service. Both walk the working directory without following symlinks, skip `.git`, `node_modules`, and `.harness`, and cap results. `find_files` matches relative paths or basenames with `*`, `**`, `?`; `search_text` runs a JavaScript regular expression over UTF-8 files and returns `path:line: text` hits.
 
 ## Table of Contents
 
@@ -42,7 +42,7 @@ Model-facing tools:
 
 ## Understand the implementation
 
-The walk uses `readdir` with `withFileTypes`, skips symlinks and vendor directories, and stops at a depth limit (12). `find_files` converts the glob to a regular expression; patterns without `/` match the basename. `search_text` compiles the pattern (invalid regex is an error result), optionally filters by an include glob, skips files over 512 KiB or containing NUL bytes, and caps matches at 100 by default.
+The walk uses `ctx.fs.list`, skips symlinks and vendor directories, and stops at a depth limit (12). `find_files` converts the glob to a regular expression; patterns without `/` match the basename. `search_text` compiles the pattern (invalid regex is an error result), optionally filters by an include glob, skips files over 512 KiB or containing NUL bytes, and caps matches at 100 by default.
 
 ## Further Exploration
 

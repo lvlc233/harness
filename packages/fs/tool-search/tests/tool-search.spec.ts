@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 检索工具的契约测试：glob、内容搜索、忽略目录、include 过滤与非法正则。
  */
 
@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import ToolRegistry from '@new-harness/tools'
+import { FsService } from '@new-harness/fs'
+import type { FsEntry, FsStat } from '@new-harness/fs'
+import { LocalFsProvider } from '@new-harness/fs-local'
 import { mountSearchTools } from '../src/index.ts'
 
 /**
@@ -24,6 +27,7 @@ async function boot() {
   await writeFile(join(cwd, 'node_modules', 'skip.ts'), 'needle\n', 'utf8')
   const ctx = new Context()
   await ctx.use(ToolRegistry)
+  new LocalFsProvider(ctx, { root: cwd })
   mountSearchTools(ctx, { cwd })
   const run = async (name: string, input: unknown) => {
     const execution = await ctx.tools.execute([
@@ -70,5 +74,46 @@ test('5) 非法正则返回 isError', async () => {
   const result = await run('search_text', { pattern: '(' })
   assert.equal(result.isError, true)
   assert.match(result.content, /invalid regular expression/)
+  await ctx.fiber.dispose()
+})
+
+class MemoryFs extends FsService {
+  readonly files = new Map<string, string>()
+
+  async read(path: string): Promise<Uint8Array> {
+    const value = this.files.get(path)
+    if (value === undefined) throw new Error('missing')
+    return new TextEncoder().encode(value)
+  }
+
+  async write(path: string, data: Uint8Array): Promise<void> {
+    this.files.set(path, new TextDecoder().decode(data))
+  }
+
+  async list(path: string): Promise<readonly FsEntry[]> {
+    const prefix = path.endsWith('\\') || path.endsWith('/') ? path : path + '\\'
+    return [...this.files.keys()]
+      .filter((file) => file.startsWith(prefix) && !file.slice(prefix.length).includes('\\'))
+      .map((file) => ({ name: file.slice(prefix.length), directory: false }))
+  }
+
+  async stat(path: string): Promise<FsStat> {
+    const value = this.files.get(path)
+    return { isFile: value !== undefined, isDirectory: false, size: new TextEncoder().encode(value ?? '').length }
+  }
+}
+
+test('6) 同一检索工具可以跑在内存 provider 上', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-search-swap-'))
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  const memory = new MemoryFs(ctx)
+  memory.files.set(join(cwd, 'virtual.txt'), 'needle in memory')
+  mountSearchTools(ctx, { cwd })
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'search_text', arguments: JSON.stringify({ pattern: 'needle' }) },
+  ])
+  assert.equal(execution.results[0]?.isError, false)
+  assert.match(execution.results[0]?.content ?? '', /virtual\.txt:1/)
   await ctx.fiber.dispose()
 })

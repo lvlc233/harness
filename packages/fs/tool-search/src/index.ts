@@ -1,15 +1,15 @@
 /**
  * 文件检索工具：find_files 按 glob 找路径，search_text 按正则找内容。
  *
- * 两者都限制在一个工作目录内，跳过 `.git`、`node_modules`、`.harness`，
- * 不跟随符号链接；结果与扫描量都有上限。
+ * 两者都通过 `ctx.fs` 访问文件，不直接读盘；路径限制在工作目录内，跳过
+ * `.git`、`node_modules`、`.harness` 与符号链接；结果与扫描量都有上限。
  *
  * @module @new-harness/tool-search
  */
 
-import { readdir, readFile, stat } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import type { Context } from 'cordis'
+import { FsService } from '@new-harness/fs'
 import type { ToolDefinition, ToolResult } from '@new-harness/tools'
 
 /** `mountSearchTools()` 的选项。 */
@@ -22,6 +22,8 @@ export interface SearchToolOptions {
   readonly maxFileBytes?: number
   /** 递归深度上限；默认 12。 */
   readonly maxDepth?: number
+  /** 显式 provider；缺省使用 `ctx.fs`。 */
+  readonly fs?: FsService
 }
 
 /** 默认结果上限。 */
@@ -40,6 +42,7 @@ const SKIP = new Set(['.git', 'node_modules', '.harness'])
 interface WalkState {
   readonly root: string
   readonly maxDepth: number
+  readonly provider: FsService
   files: number
 }
 
@@ -80,17 +83,16 @@ function globToRegExp(pattern: string): RegExp {
  */
 async function collect(state: WalkState, dir: string, depth: number): Promise<string[]> {
   if (depth > state.maxDepth) return []
-  const entries = await readdir(dir, { withFileTypes: true })
+  const entries = await state.provider.list(dir)
   const files: string[] = []
   for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue
+    if (entry.symlink === true) continue
     const full = join(dir, entry.name)
-    if (entry.isDirectory()) {
+    if (entry.directory) {
       if (SKIP.has(entry.name)) continue
       files.push(...await collect(state, full, depth + 1))
       continue
     }
-    if (!entry.isFile()) continue
     state.files += 1
     files.push(relative(state.root, full).split(sep).join('/'))
   }
@@ -112,22 +114,23 @@ function requireString(input: unknown, key: string): string {
 
 /**
  * 读取文本文件；二进制或过大时返回 undefined。
+ * @param provider - 文件系统 provider。
  * @param file - 绝对路径。
  * @param maxBytes - 大小上限。
  * @returns 文本。
  */
-async function readText(file: string, maxBytes: number): Promise<string | undefined> {
-  const info = await stat(file)
-  if (!info.isFile() || info.size > maxBytes) return undefined
-  const buffer = await readFile(file)
+async function readText(provider: FsService, file: string, maxBytes: number): Promise<string | undefined> {
+  const info = await provider.stat(file)
+  if (!info.isFile || info.size > maxBytes) return undefined
+  const buffer = await provider.read(file, maxBytes)
   if (buffer.includes(0)) return undefined
-  return buffer.toString('utf8')
+  return new TextDecoder().decode(buffer)
 }
 
 /**
  * 挂载检索工具。
- * @param ctx - 拥有 tools 服务的 context。
- * @param options - 工作目录与上限。
+ * @param ctx - 拥有 tools 服务与 fs service 的 context。
+ * @param options - 工作目录、上限与可选 provider。
  * @returns 移除这些工具的 disposer。
  */
 export function mountSearchTools(ctx: Context, options: SearchToolOptions): () => void {
@@ -135,6 +138,10 @@ export function mountSearchTools(ctx: Context, options: SearchToolOptions): () =
   const maxResults = options.maxResults ?? DEFAULT_MAX_RESULTS
   const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH
+  const provider = options.fs ?? ctx.fs
+  if (provider === undefined) {
+    throw new Error('mountSearchTools requires a filesystem provider; mount @new-harness/fs-local or pass options.fs')
+  }
   const disposers: Array<() => void> = []
 
   const findTool: ToolDefinition = {
@@ -157,7 +164,7 @@ export function mountSearchTools(ctx: Context, options: SearchToolOptions): () =
       const limit = typeof requested === 'number' && Number.isInteger(requested) && requested > 0
         ? Math.min(requested, maxResults)
         : maxResults
-      const state: WalkState = { root, maxDepth, files: 0 }
+      const state: WalkState = { root, maxDepth, provider, files: 0 }
       const files = await collect(state, root, 0)
       const matched = files
         .filter((file) => matcher.test(byPath ? file : file.slice(file.lastIndexOf('/') + 1)))
@@ -197,7 +204,7 @@ export function mountSearchTools(ctx: Context, options: SearchToolOptions): () =
       const limit = typeof requested === 'number' && Number.isInteger(requested) && requested > 0
         ? Math.min(requested, maxResults)
         : maxResults
-      const state: WalkState = { root, maxDepth, files: 0 }
+      const state: WalkState = { root, maxDepth, provider, files: 0 }
       const files = await collect(state, root, 0)
       const hits: string[] = []
       for (const file of files.sort()) {
@@ -206,7 +213,7 @@ export function mountSearchTools(ctx: Context, options: SearchToolOptions): () =
           if (!includeMatcher.test(target)) continue
         }
         if (hits.length >= limit) break
-        const text = await readText(join(root, file), maxFileBytes)
+        const text = await readText(provider, join(root, file), maxFileBytes)
         if (text === undefined) continue
         const lines = text.split('\n')
         for (let index = 0; index < lines.length && hits.length < limit; index += 1) {

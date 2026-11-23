@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 本地文件系统 provider：把 `ctx.fs` 实现为真实磁盘，根目录固定。
  *
  * 所有路径先解析到根目录内再操作；`readOnly` 时拒绝写入。符号链接仍可能
@@ -85,7 +85,7 @@ export class LocalFsProvider extends FsService {
     const target = insideRoot(this.root, path)
     const entries = await readdir(target, { withFileTypes: true })
     return Object.freeze(entries
-      .map((entry) => ({ name: entry.name, directory: entry.isDirectory() }))
+      .map((entry) => ({ name: entry.name, directory: entry.isDirectory(), ...(entry.isSymbolicLink() ? { symlink: true } : {}) }))
       .sort((left, right) => left.name.localeCompare(right.name)))
   }
 
