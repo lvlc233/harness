@@ -21,6 +21,8 @@ import RecordStore from '@new-harness/record'
 import type { Record } from '@new-harness/record'
 import SessionPersistence from '@new-harness/session-persistence-jsonl'
 import { mountFsTools } from '@new-harness/tool-fs'
+import { mountShellTool } from '@new-harness/tool-shell'
+import type { ShellApprover } from '@new-harness/tool-shell'
 import ToolRegistry from '@new-harness/tools'
 
 /** 默认模型路由。 */
@@ -52,6 +54,8 @@ export interface HarnessOptions {
   readonly resume?: boolean
   /** 覆盖默认 system prompt。 */
   readonly systemPrompt?: string
+  /** shell 命令的审批函数；缺省直接放行。 */
+  readonly approve?: ShellApprover
   /** 测试或自定义后端用：替换 provider 工厂。 */
   readonly llmFactory?: ProviderFactory
 }
@@ -101,6 +105,10 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     text: options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
   })
   const unmountFs = mountFsTools(ctx, { cwd })
+  const unmountShell = mountShellTool(ctx, {
+    cwd,
+    ...(options.approve === undefined ? {} : { approve: options.approve }),
+  })
 
   let sessionId = options.sessionId
   if (sessionId === undefined && options.resume === true) {
@@ -122,6 +130,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       if (disposed) return
       disposed = true
       unmountFs()
+      unmountShell()
       await agent.dispose()
       await persistence.flush()
       await ctx.fiber.dispose()

@@ -1,4 +1,4 @@
----
+﻿---
 description: "基础组装：挂载 record、LLM、context、tools、agent、loop、JSONL 持久化与文件工具，并创建一个可对话的 agent。"
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/base` 是所有入口共享的组装。`createHarness(options)` 挂载 `RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`AgentRegistry` 与 `AgentLoop`；注册 DeepSeek provider（或注入的工厂）；打开或创建 JSONL 会话；注册 system prompt section；挂载 `read_file`/`write_file`/`list_dir`；再创建一个绑定到该 record 与模型路由的 agent。返回 context、agent handle、record、session id、home 与 `dispose()`。
+`@new-harness/base` 是所有入口共享的组装。`createHarness(options)` 挂载 `RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`AgentRegistry` 与 `AgentLoop`；注册 DeepSeek provider（或注入的工厂）；打开或创建 JSONL 会话；注册 system prompt section；挂载 `read_file`/`write_file`/`list_dir`，并按审批钩子挂载 `run_command`；再创建一个绑定到该 record 与模型路由的 agent。返回 context、agent handle、record、session id、home 与 `dispose()`。
 
 ## Table of Contents
 
@@ -44,7 +44,7 @@ await harness.dispose()
 - `apiKey`——传给 DeepSeek，默认读 `DEEPSEEK_API_KEY`；
 - `sessionId`——打开该会话（文件存在则恢复）；
 - `resume`——没有 `sessionId` 时恢复最近会话；
-- `systemPrompt`——替换默认 system section；
+- `systemPrompt`——替换默认 system section；`n- `approve`——shell 审批钩子（`{ command, cwd } => boolean | Promise<boolean>`）；
 - `llmFactory`——替换 provider 工厂（测试或其它后端）。
 
 ## Understand the implementation
@@ -55,13 +55,13 @@ await harness.dispose()
 
 - [`@new-harness/loop`](../../core/loop/README.md)——跑轮次的 driver。
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md)——会话文件。
-- [`@new-harness/tool-fs`](../../fs/tool-fs/README.md)——挂载的文件工具。
+- [`@new-harness/tool-fs`](../../fs/tool-fs/README.md)——挂载的文件工具。`n- [`@new-harness/tool-shell`](../../shell/tool-shell/README.md)——挂载的 shell 工具。
 
 ## Model Experience
 
 ### What the model sees
 
-一段 system section、恢复出的历史，以及三个文件工具。其它都是组装。
+一段 system section、恢复出的历史、三个文件工具与 `run_command`。其它都是组装。
 
 ### Token effect
 
@@ -75,7 +75,7 @@ await harness.dispose()
 
 - **一个 harness 一个 agent。** 没有 subagent、团队或同 context 多会话。
 - **没有压缩。** 历史会一直增长到 provider 上限。
-- **没有审批与沙箱。** 文件工具只检查工作目录边界。
+- **没有沙箱。** 文件工具检查工作目录边界；shell 执行审批钩子允许的任何命令。
 - **默认只有 DeepSeek。** 其它 provider 需要 `llmFactory`。
 - **不向调用方流式输出。** loop 收集完整回复后才返回。
 

@@ -15,7 +15,7 @@ npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
 ```
 
-Set `DEEPSEEK_API_KEY` before the first real turn.
+Set `DEEPSEEK_API_KEY` before the first real turn. The agent can read/write files and asks before each shell command.
 
 Inside the REPL:
 
@@ -33,10 +33,10 @@ Inside the REPL:
 | `--provider <name>` | model provider, default `deepseek` |
 | `--model <name>` | model name, default `deepseek-chat` |
 | `--cwd <dir>` | working directory for file tools |
-| `--home <dir>` | harness home, default `.harness` |
+| `--home <dir>` | harness home, default `.harness` |`n| `--yes` | approve every shell command without asking |
 
 ## Known Limitations
 
 - Streaming is text-only; tool calls and results appear after the step completes.
-- No tool approval; file tools only enforce the working-directory boundary.
+- Shell commands ask `y/N` before running; approval is the only boundary (no sandbox).
 - One session per process; no session picker.

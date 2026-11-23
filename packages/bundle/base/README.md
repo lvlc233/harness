@@ -1,4 +1,4 @@
----
+﻿---
 description: "Base harness composition: mount records, LLM, context, tools, agents, loop, JSONL persistence, and file tools, then create one conversational agent."
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/base` is the composition every surface shares. `createHarness(options)` mounts `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRegistry`, and `AgentLoop`; registers the DeepSeek provider (or an injected factory); opens or creates a JSONL session; registers a system-prompt section; mounts `read_file`/`write_file`/`list_dir`; and creates one agent bound to that record and model route. It returns the context, agent handle, record, session id, home, and a `dispose()`.
+`@new-harness/base` is the composition every surface shares. `createHarness(options)` mounts `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRegistry`, and `AgentLoop`; registers the DeepSeek provider (or an injected factory); opens or creates a JSONL session; registers a system-prompt section; mounts `read_file`/`write_file`/`list_dir`, mounts `run_command` with the approval hook; and creates one agent bound to that record and model route. It returns the context, agent handle, record, session id, home, and a `dispose()`.
 
 ## Table of Contents
 
@@ -44,7 +44,7 @@ Options:
 - `apiKey` — passed to DeepSeek, default `DEEPSEEK_API_KEY`;
 - `sessionId` — open that session (restore if the file exists);
 - `resume` — without `sessionId`, restore the latest session;
-- `systemPrompt` — replace the default system section;
+- `systemPrompt` — replace the default system section;`n- `approve` — shell approval hook (`{ command, cwd } => boolean | Promise<boolean>`);
 - `llmFactory` — replace the provider factory (tests, other backends).
 
 ## Understand the implementation
@@ -55,13 +55,13 @@ The mount order follows the dependency order: record → llm → context → too
 
 - [`@new-harness/loop`](../../core/loop/README.md) — the driver that runs turns.
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md) — session files.
-- [`@new-harness/tool-fs`](../../fs/tool-fs/README.md) — the mounted file tools.
+- [`@new-harness/tool-fs`](../../fs/tool-fs/README.md) — the mounted file tools.`n- [`@new-harness/tool-shell`](../../shell/tool-shell/README.md) — the mounted shell tool.
 
 ## Model Experience
 
 ### What the model sees
 
-A system section, the recovered history, and three file tools. Everything else is composition.
+A system section, the recovered history, three file tools, and `run_command`. Everything else is composition.
 
 ### Token effect
 
@@ -75,7 +75,7 @@ A stable system section and prefix allow provider-side prefix reuse; new tool re
 
 - **One agent per harness.** No subagents, teams, or multiple sessions in one context.
 - **No compaction.** Long histories grow until the provider limit.
-- **No approval or sandbox.** File tools only enforce the working-directory boundary.
+- **No sandbox.** File tools enforce the working-directory boundary; shell runs whatever the approval hook allows.
 - **Only DeepSeek by default.** Other providers need `llmFactory`.
 - **No streaming to the caller.** The loop collects the full reply before returning.
 

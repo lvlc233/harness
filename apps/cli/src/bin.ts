@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /**
  * new-harness CLI：一个最小的单 agent 聊天入口。
  *
@@ -50,6 +50,7 @@ async function main(): Promise<void> {
     return
   }
 
+  let rl: ReturnType<typeof createInterface> | undefined
   const harness = await createHarness({
     ...(parsed.cwd === undefined ? {} : { cwd: parsed.cwd }),
     ...(parsed.home === undefined ? {} : { home: parsed.home }),
@@ -59,9 +60,14 @@ async function main(): Promise<void> {
       provider: parsed.provider ?? 'deepseek',
       model: parsed.model ?? 'deepseek-chat',
     },
+    approve: parsed.yes ? (() => true) : async (request) => {
+      if (rl === undefined) return false
+      const answer = await rl.question(`\nrun command? ${request.command} [y/N] `).catch(() => '')
+      return /^y(es)?$/i.test(answer.trim())
+    },
   })
+  rl = createInterface({ input: stdin, output: stdout, terminal: true })
 
-  const rl = createInterface({ input: stdin, output: stdout, terminal: true })
   let running = false
   let closing = false
   let turnDelta = false

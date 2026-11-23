@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/base",
-  "description": "Base harness composition: records, LLM, context, tools, agents, loop, persistence, and file tools",
+  "description": "Base harness composition: records, LLM, context, tools, agents, loop, persistence, and file/shell tools",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -17,6 +17,7 @@
     "@new-harness/record": "*",
     "@new-harness/session-persistence-jsonl": "*",
     "@new-harness/tool-fs": "*",
+    "@new-harness/tool-shell": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"
   },
@@ -30,6 +31,7 @@
     "@new-harness/record": "*",
     "@new-harness/session-persistence-jsonl": "*",
     "@new-harness/tool-fs": "*",
+    "@new-harness/tool-shell": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"
   }

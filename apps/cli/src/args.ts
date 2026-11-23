@@ -1,4 +1,4 @@
-/**
+﻿/**
  * `chat` 命令的参数解析。
  *
  * 只支持一个子命令与少量长选项；未知选项直接报错，避免拼错后被静默忽略。
@@ -15,6 +15,7 @@ export interface ChatArgs {
   readonly model?: string
   readonly cwd?: string
   readonly home?: string
+  readonly yes: boolean
 }
 
 /** 解析失败或需要帮助时返回的结果。 */
@@ -32,6 +33,7 @@ Options:
   --model <name>      model name (default: deepseek-chat)
   --cwd <dir>         working directory for file tools
   --home <dir>        harness home (default: .harness)
+  --yes               approve every shell command without asking
   -h, --help          show this help
 `
 
@@ -52,6 +54,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | HelpResult {
   let model: string | undefined
   let cwd: string | undefined
   let home: string | undefined
+  let yes = false
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index]!
     const next = (): string => {
@@ -85,6 +88,9 @@ export function parseArgs(argv: readonly string[]): ChatArgs | HelpResult {
       case '--home':
         home = next()
         break
+      case '--yes':
+        yes = true
+        break
       default:
         throw new Error(`unknown option "${flag}"`)
     }
@@ -92,6 +98,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | HelpResult {
   return {
     command: 'chat',
     resume,
+    yes,
     ...(sessionId === undefined ? {} : { sessionId }),
     ...(provider === undefined ? {} : { provider }),
     ...(model === undefined ? {} : { model }),
