@@ -139,6 +139,10 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 
 每一步消费 `ctx.llm.stream`，不再等完整回复。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。工具调用与结束原因同样从流里收集；没有 `done` 的流会让该 step 失败。record 与持久化格式不变。
 
+### 压缩
+
+`LoopBinding.compact` 在组装之前作用于派生历史。它是可选的纯函数；loop 不决定压缩策略。`@new-harness/compaction-basic` 是一种实现。
+
 ### 工具失败补偿
 
 `ctx.tools.execute()` 拒绝时——取消让整批 abort，或执行器自身抛错——record 里已经有一条请求了这些调用的 assistant 消息。留着不答会让下一次请求非法，所以 loop 为每个被请求的调用补一条 `tool/result`，`content` 为 `"tool execution failed: <detail>"`、`isError: true`，然后再把错误抛出。这一轮仍然失败——错误会走到 `host.fail()`——但日志保持可重放。

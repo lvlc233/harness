@@ -8,7 +8,7 @@ import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHarness } from '../src/index.ts'
-import type { ProviderFactory } from '@new-harness/llm'
+import type { ChatRequest, ProviderFactory } from '@new-harness/llm'
 
 /** 每次调用固定回一段文本的 provider。 */
 const say = (text: string): ProviderFactory => () => ({
@@ -85,5 +85,26 @@ test('4) loop 在轮次中发出文本增量', async () => {
   harness.agent.send({ content: 'hi' })
   await harness.agent.whenIdle()
   assert.deepEqual(deltas.join(''), 'hello')
+  await harness.dispose()
+})
+test('5) maxHistoryChars 让旧历史在请求前被压缩', async () => {
+  const { cwd, home } = await dirs()
+  const requests: ChatRequest[] = []
+  const factory: ProviderFactory = () => ({
+    async *stream(request) {
+      requests.push(request)
+      yield { type: 'text-delta', text: 'ok' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const harness = await createHarness({ cwd, home, maxHistoryChars: 50, llmFactory: factory })
+  for (let index = 0; index < 12; index += 1) {
+    harness.agent.send({ content: `message number ${index}` })
+    await harness.agent.whenIdle()
+  }
+  const last = requests.at(-1)!
+  assert.ok(last.messages.some((message) => (
+    message.role === 'user' && message.content.startsWith('[Earlier conversation omitted:')
+  )))
   await harness.dispose()
 })

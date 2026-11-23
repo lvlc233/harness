@@ -139,6 +139,10 @@ The driver holds no conversation state: `record.deriveMessages()` is the only so
 
 Each step consumes `ctx.llm.stream` instead of waiting for a whole reply. `text-delta` events are re-emitted as `loop/delta(agent, text)` for incremental UIs, and the same events are aggregated into one `assistant/message` record entry. Tool calls and the finish reason are collected the same way; a stream without `done` fails the step. Record and persistence formats do not change.
 
+### Compaction
+
+`LoopBinding.compact` is applied to the derived history before assembly. It is optional and pure; the loop does not choose a policy. `@new-harness/compaction-basic` is one implementation.
+
 ### Tool failure compensation
 
 If `ctx.tools.execute()` rejects — a cancel aborts the batch, or the executor itself throws — the record already contains an assistant message that requested those calls. Leaving it unanswered would make the next request illegal, so the loop appends one `tool/result` per requested call with `content: "tool execution failed: <detail>"` and `isError: true`, then rethrows. The turn still fails — the error reaches `host.fail()` — but the log stays replayable.

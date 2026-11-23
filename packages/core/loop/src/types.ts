@@ -7,7 +7,7 @@
  * @module @new-harness/loop/types
  */
 
-import type { ModelRoute } from '@new-harness/llm'
+import type { LlmMessage, ModelRoute } from '@new-harness/llm'
 import type { RecordId } from '@new-harness/record'
 
 /**
@@ -26,4 +26,6 @@ export interface LoopBinding {
   readonly maxSteps?: number
   /** 同一步内工具调用的并发上限；缺省由 tools 服务决定。 */
   readonly maxParallelToolCalls?: number
+  /** 组装前压缩历史的可选函数；缺省不压缩。 */
+  readonly compact?: (messages: readonly LlmMessage[]) => readonly LlmMessage[]
 }

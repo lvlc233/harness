@@ -64,11 +64,12 @@ function readBinding(payload: unknown): LoopBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls } = payload as {
+  const { record, route, maxSteps, maxParallelToolCalls, compact } = payload as {
     record?: unknown
     route?: unknown
     maxSteps?: unknown
     maxParallelToolCalls?: unknown
+    compact?: unknown
   }
   if (typeof record !== 'string' || record.trim() === '') {
     throw new Error('agent loop binding.record must be a non-empty record id')
@@ -94,6 +95,9 @@ function readBinding(payload: unknown): LoopBinding {
   ) {
     throw new Error('agent loop binding.maxParallelToolCalls must be a positive integer')
   }
+  if (compact !== undefined && typeof compact !== 'function') {
+    throw new Error('agent loop binding.compact must be a function')
+  }
   return {
     record: record as RecordId,
     route: { provider, model },
@@ -101,6 +105,9 @@ function readBinding(payload: unknown): LoopBinding {
     ...(maxParallelToolCalls === undefined
       ? {}
       : { maxParallelToolCalls: maxParallelToolCalls as number }),
+    ...(compact === undefined
+      ? {}
+      : { compact: compact as LoopBinding['compact'] }),
   }
 }
 
@@ -203,7 +210,8 @@ class LoopDriver implements AgentDriver {
     record.append('user/message', { content: entry.content })
     const maxSteps = binding.maxSteps ?? DEFAULT_MAX_STEPS
     for (let step = 0; step < maxSteps; step += 1) {
-      const messages = record.deriveMessages().map(toLlmMessage)
+      const derived = record.deriveMessages().map(toLlmMessage)
+      const messages = binding.compact?.(derived) ?? derived
       const injected = host.takeInjected().map((injection) => injection.content)
       const assembly = this.#ctx.context.assemble({
         agentId: agent.id,

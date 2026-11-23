@@ -44,7 +44,8 @@ Options:
 - `apiKey` — passed to DeepSeek, default `DEEPSEEK_API_KEY`;
 - `sessionId` — open that session (restore if the file exists);
 - `resume` — without `sessionId`, restore the latest session;
-- `systemPrompt` — replace the default system section;`n- `approve` — shell approval hook (`{ command, cwd } => boolean | Promise<boolean>`);
+- `systemPrompt` — replace the default system section;
+- `maxHistoryChars` — compaction budget for history, default `24_000`;`n- `approve` — shell approval hook (`{ command, cwd } => boolean | Promise<boolean>`);
 - `llmFactory` — replace the provider factory (tests, other backends).
 
 ## Understand the implementation

@@ -14,7 +14,7 @@ import type { AgentHandle } from '@new-harness/agent'
 import ContextRegistry from '@new-harness/context'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import LlmRegistry from '@new-harness/llm'
-import type { ModelRoute, ProviderFactory } from '@new-harness/llm'
+import type { LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
 import { DeepSeekProvider } from '@new-harness/llm-deepseek'
 import AgentLoop from '@new-harness/loop'
 import RecordStore from '@new-harness/record'
@@ -22,6 +22,7 @@ import type { Record } from '@new-harness/record'
 import SessionPersistence from '@new-harness/session-persistence-jsonl'
 import { mountFsTools } from '@new-harness/tool-fs'
 import { mountShellTool } from '@new-harness/tool-shell'
+import { compactMessages } from '@new-harness/compaction-basic'
 import type { ShellApprover } from '@new-harness/tool-shell'
 import ToolRegistry from '@new-harness/tools'
 
@@ -54,6 +55,8 @@ export interface HarnessOptions {
   readonly resume?: boolean
   /** 覆盖默认 system prompt。 */
   readonly systemPrompt?: string
+  /** 历史压缩的字符预算；缺省 24_000。 */
+  readonly maxHistoryChars?: number
   /** shell 命令的审批函数；缺省直接放行。 */
   readonly approve?: ShellApprover
   /** 测试或自定义后端用：替换 provider 工厂。 */
@@ -115,8 +118,13 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     sessionId = await persistence.latest()
   }
   const opened = await persistence.open(sessionId)
+  const maxHistoryChars = options.maxHistoryChars ?? 24_000
   const agent = await ctx.agents.create({
-    driver: { record: opened.record.id, route },
+    driver: {
+      record: opened.record.id,
+      route,
+      compact: (messages: readonly LlmMessage[]) => compactMessages(messages, { maxChars: maxHistoryChars }),
+    },
   })
 
   let disposed = false
