@@ -10,6 +10,8 @@
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { createHarness } from '@new-harness/base'
+import { createApprovalPolicy } from '@new-harness/approval-policy'
+import type { ApprovalPolicy } from '@new-harness/approval-policy'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { parseArgs } from './args.ts'
@@ -65,6 +67,18 @@ async function main(): Promise<void> {
     return
   }
 
+  let policy: ApprovalPolicy
+  try {
+    policy = createApprovalPolicy({
+      allow: parsed.allow.map((pattern) => new RegExp(pattern)),
+      deny: parsed.deny.map((pattern) => new RegExp(pattern)),
+      fallback: parsed.yes ? 'allow' : 'ask',
+    })
+  } catch (error) {
+    stdout.write(`new-harness: invalid approval pattern: ${describe(error)}\n`)
+    process.exitCode = 2
+    return
+  }
   let rl: ReturnType<typeof createInterface> | undefined
   const harness = await createHarness({
     ...(parsed.cwd === undefined ? {} : { cwd: parsed.cwd }),
@@ -75,7 +89,10 @@ async function main(): Promise<void> {
       provider: parsed.provider ?? 'deepseek',
       model: parsed.model ?? 'deepseek-chat',
     },
-    approve: parsed.yes ? (() => true) : async (request) => {
+    approve: async (request) => {
+      const decision = policy.decide(request.command)
+      if (decision === 'allow') return true
+      if (decision === 'deny') return false
       if (rl === undefined) return false
       const answer = await rl.question(`\nrun command? ${request.command} [y/N] `).catch(() => '')
       return /^y(es)?$/i.test(answer.trim())

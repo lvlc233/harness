@@ -12,6 +12,8 @@ export interface ChatArgs {
   readonly command: 'chat'
   readonly resume: boolean
   readonly yes: boolean
+  readonly allow: readonly string[]
+  readonly deny: readonly string[]
   readonly sessionId?: string
   readonly provider?: string
   readonly model?: string
@@ -45,6 +47,8 @@ Chat options:
   --cwd <dir>         working directory for tools
   --home <dir>        harness home (default: .harness)
   --yes               approve every shell command without asking
+  --allow <regex>     allow shell commands matching the regex (repeatable)
+  --deny <regex>      deny shell commands matching the regex (repeatable)
 
 Sessions options:
   --home <dir>        harness home (default: .harness)
@@ -79,6 +83,8 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | He
   }
   let resume = false
   let yes = false
+  const allow: string[] = []
+  const deny: string[] = []
   let sessionId: string | undefined
   let provider: string | undefined
   let model: string | undefined
@@ -120,6 +126,12 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | He
       case '--yes':
         yes = true
         break
+      case '--allow':
+        allow.push(next())
+        break
+      case '--deny':
+        deny.push(next())
+        break
       default:
         throw new Error(`unknown option "${flag}"`)
     }
@@ -128,6 +140,8 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | He
     command: 'chat',
     resume,
     yes,
+    allow,
+    deny,
     ...(sessionId === undefined ? {} : { sessionId }),
     ...(provider === undefined ? {} : { provider }),
     ...(model === undefined ? {} : { model }),

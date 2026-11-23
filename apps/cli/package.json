@@ -1,18 +1,19 @@
 {
-    "name":  "@new-harness/cli",
-    "description":  "new-harness command-line chat client",
-    "version":  "0.0.0",
-    "private":  true,
-    "type":  "module",
-    "bin":  {
-                "new-harness":  "src/bin.ts"
-            },
-    "exports":  {
-                    ".":  "./src/bin.ts"
-                },
-    "dependencies":  {
-                         "@new-harness/base":  "*",
-                         "@new-harness/home-paths":  "*",
-                         "@new-harness/session-persistence-jsonl":  "*"
-                     }
+  "name": "@new-harness/cli",
+  "description": "new-harness command-line chat client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "new-harness": "src/bin.ts"
+  },
+  "exports": {
+    ".": "./src/bin.ts"
+  },
+  "dependencies": {
+    "@new-harness/base": "*",
+    "@new-harness/home-paths": "*",
+    "@new-harness/session-persistence-jsonl": "*",
+    "@new-harness/approval-policy": "*"
+  }
 }

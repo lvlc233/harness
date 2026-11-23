@@ -34,13 +34,15 @@ REPL 内：
 | `--provider <name>` | 模型 provider，默认 `deepseek` |
 | `--model <name>` | 模型名，默认 `deepseek-chat` |
 | `--cwd <dir>` | 文件工具的工作目录 |
-| `--home <dir>` | harness home，默认 `.harness` |`n| `--yes` | 自动批准所有 shell 命令 |
+| `--home <dir>` | harness home，默认 `.harness` |`n| `--yes` | 把 ask fallback 设为 allow |
+| `--allow <regex>` | 命中则自动允许 shell 命令（可重复） |
+| `--deny <regex>` | 命中则拒绝 shell 命令（可重复，优先于 allow） |
 
 `new-harness sessions [--home <dir>]` 列出会话及第一条用户消息。
 
 ## Known Limitations
 
 - 流式只覆盖正文；工具调用与结果在 step 结束后显示。
-- shell 命令执行前询问 `y/N`；审批是唯一边界（没有沙箱）。
+- shell 命令默认询问 `y/N`，除非命中规则；审批是唯一边界（没有沙箱）。
 - 可用 `fetch_url`；CLI 未配置 `web_search`。
 - 一个进程一个会话；没有会话选择器。

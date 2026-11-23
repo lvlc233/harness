@@ -1,0 +1,10 @@
+{
+  "name": "@new-harness/approval-policy",
+  "description": "Command approval rules: deny wins, allow matches next, otherwise ask",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

@@ -34,13 +34,15 @@ Inside the REPL:
 | `--provider <name>` | model provider, default `deepseek` |
 | `--model <name>` | model name, default `deepseek-chat` |
 | `--cwd <dir>` | working directory for file tools |
-| `--home <dir>` | harness home, default `.harness` |`n| `--yes` | approve every shell command without asking |
+| `--home <dir>` | harness home, default `.harness` |`n| `--yes` | set the ask fallback to allow |
+| `--allow <regex>` | auto-allow matching shell commands (repeatable) |
+| `--deny <regex>` | deny matching shell commands (repeatable, wins over allow) |
 
 `new-harness sessions [--home <dir>]` lists saved sessions with their first user message.
 
 ## Known Limitations
 
 - Streaming is text-only; tool calls and results appear after the step completes.
-- Shell commands ask `y/N` before running; approval is the only boundary (no sandbox).
+- Shell commands ask `y/N` unless a rule matches; approval is the only boundary (no sandbox).
 - `fetch_url` is available; `web_search` is not configured by the CLI.
 - One session per process; no session picker.
