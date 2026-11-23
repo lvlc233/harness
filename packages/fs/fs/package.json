@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/fs",
+  "description": "Filesystem service definition: read/write/list/stat behind a replaceable provider",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

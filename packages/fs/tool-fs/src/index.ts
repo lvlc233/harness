@@ -1,15 +1,16 @@
 /**
  * 文件工具：read_file、write_file、list_dir。
  *
- * 所有相对路径都相对同一个 working directory 解析；`..` 或绝对路径逃出
- * 这个目录时直接拒绝。工具只返回文本，错误交给 tools 注册表转成 isError。
+ * 工具只依赖 `ctx.fs` 这组方法，不直接读盘；路径先相对工作目录解析，再交给
+ * provider。路径逃出工作目录时在工具层就拒绝。默认 provider 由宿主挂载
+ * （`@new-harness/fs-local`），测试可以换成内存实现。
  *
  * @module @new-harness/tool-fs
  */
 
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { dirname, relative, resolve, sep } from 'node:path'
+import { relative, resolve, sep } from 'node:path'
 import type { Context } from 'cordis'
+import { FsService } from '@new-harness/fs'
 import type { ToolDefinition, ToolResult } from '@new-harness/tools'
 
 /** `mountFsTools()` 的选项。 */
@@ -18,6 +19,8 @@ export interface FsToolOptions {
   readonly cwd: string
   /** read_file 允许的最大字节数；默认 1 MiB。 */
   readonly maxFileBytes?: number
+  /** 显式 provider；缺省使用 `ctx.fs`。 */
+  readonly fs?: FsService
 }
 
 /** 1 MiB。 */
@@ -64,14 +67,20 @@ function requireString(input: unknown, key: string): string {
 
 /**
  * 挂载三个文件工具。
- * @param ctx - 拥有 tools 服务的 context。
- * @param options - 工作目录与大小限制。
+ * @param ctx - 拥有 tools 服务与 fs service 的 context。
+ * @param options - 工作目录、大小限制与可选 provider。
  * @returns 移除这些工具的 disposer。
  */
 export function mountFsTools(ctx: Context, options: FsToolOptions): () => void {
   const cwd = resolve(options.cwd)
   const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
+  const provider = options.fs ?? ctx.fs
+  if (provider === undefined) {
+    throw new Error('mountFsTools requires a filesystem provider; mount @new-harness/fs-local or pass options.fs')
+  }
   const disposers: Array<() => void> = []
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
 
   const readTool: ToolDefinition = {
     name: 'read_file',
@@ -84,12 +93,10 @@ export function mountFsTools(ctx: Context, options: FsToolOptions): () => void {
     },
     execute: async (input): Promise<ToolResult> => {
       const target = inside(cwd, requireString(input, 'path'))
-      const info = await stat(target)
-      if (!info.isFile()) throw new Error(`"${display(cwd, target)}" is not a file`)
-      if (info.size > maxFileBytes) {
-        throw new Error(`"${display(cwd, target)}" is ${info.size} bytes; limit is ${maxFileBytes}`)
-      }
-      return { content: await readFile(target, 'utf8') }
+      const info = await provider.stat(target)
+      if (!info.isFile) throw new Error(`"${display(cwd, target)}" is not a file`)
+      const bytes = await provider.read(target, maxFileBytes)
+      return { content: decoder.decode(bytes) }
     },
   }
 
@@ -110,8 +117,7 @@ export function mountFsTools(ctx: Context, options: FsToolOptions): () => void {
       if (typeof input !== 'object' || input === null) throw new Error('input must be an object')
       const content = (input as Record<string, unknown>).content
       if (typeof content !== 'string') throw new Error('"content" must be a string')
-      await mkdir(dirname(target), { recursive: true })
-      await writeFile(target, content, 'utf8')
+      await provider.write(target, encoder.encode(content))
       return { content: `wrote ${Buffer.byteLength(content, 'utf8')} bytes to ${display(cwd, target)}` }
     },
   }
@@ -131,13 +137,10 @@ export function mountFsTools(ctx: Context, options: FsToolOptions): () => void {
         ? (input as Record<string, unknown>).path
         : undefined
       const target = inside(cwd, typeof raw === 'string' && raw.length > 0 ? raw : '.')
-      const entries = await readdir(target, { withFileTypes: true })
+      const entries = await provider.list(target)
       if (entries.length === 0) return { content: '(empty)' }
       return {
-        content: entries
-          .sort((left, right) => left.name.localeCompare(right.name))
-          .map((entry) => `${entry.name}${entry.isDirectory() ? '/' : ''}`)
-          .join('\n'),
+        content: entries.map((entry) => `${entry.name}${entry.directory ? '/' : ''}`).join('\n'),
       }
     },
   }

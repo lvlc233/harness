@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/fs-local",
+  "description": "Local filesystem provider for @new-harness/fs, rooted at a directory with optional read-only mode",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/fs": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/fs": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

@@ -23,6 +23,7 @@ import AgentLoop from '@new-harness/loop'
 import RecordStore from '@new-harness/record'
 import type { Record } from '@new-harness/record'
 import SessionPersistence from '@new-harness/session-persistence-jsonl'
+import { LocalFsProvider } from '@new-harness/fs-local'
 import { mountFsTools } from '@new-harness/tool-fs'
 import { mountShellTool } from '@new-harness/tool-shell'
 import { mountSearchTools } from '@new-harness/tool-search'
@@ -222,6 +223,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       ctx.context.registerSection({ name: 'project-instructions', order: 10, text })
     }
   }
+  new LocalFsProvider(ctx, { root: cwd })
   const unmountFs = mountFsTools(ctx, { cwd })
   const unmountSearch = mountSearchTools(ctx, { cwd })
   const unmountGit = mountGitTools(ctx, { cwd })
