@@ -53,4 +53,5 @@ REPL 内：
 - `ask_user` 会在终端向你提问。
 - `todo_write` / `todo_read` 维护会话内的内存待办清单。
 - `skill_list` / `skill_load` 读取 `<home>/skills/*/SKILL.md`。
+- `<home>/mcp.json` 里的 MCP 服务器提供 `<server>__<tool>` 工具。
 - 一个进程一个会话；没有会话选择器。

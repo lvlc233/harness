@@ -29,6 +29,7 @@ import { mountTodoTools } from '@new-harness/tool-todo'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
 import { getPreset } from '@new-harness/preset'
+import { mountMcpTools } from '@new-harness/mcp'
 import type { AskUser } from '@new-harness/tool-ask-user'
 import { mountWebTools } from '@new-harness/tool-web'
 import type { WebSearch } from '@new-harness/tool-web'
@@ -71,6 +72,8 @@ export interface HarnessOptions {
   readonly maxHistoryChars?: number
   /** 可选的 preset 名；提供时替换默认 system prompt。 */
   readonly preset?: string
+  /** 是否启动 <home>/mcp.json 里的 MCP 服务器；默认 true。 */
+  readonly mcp?: boolean
   /** 是否加载 <home>/skills；默认 true。 */
   readonly skills?: boolean
   /** 是否读取 AGENTS.md；默认 true。 */
@@ -145,6 +148,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountAsk = options.ask === undefined ? () => {} : mountAskUserTool(ctx, { ask: options.ask })
   const skills = options.skills === false ? [] : await loadSkills(join(home, 'skills'))
   const unmountSkills = mountSkillTools(ctx, skills)
+  const unmountMcp = options.mcp === false ? () => {} : await mountMcpTools(ctx, home)
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
   })
@@ -183,6 +187,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       unmountTodo()
       unmountAsk()
       unmountSkills()
+      unmountMcp()
       unmountShell()
       unmountWeb()
       await agent.dispose()

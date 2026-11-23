@@ -53,4 +53,5 @@ Inside the REPL:
 - `ask_user` asks you a question in the terminal.
 - `todo_write` / `todo_read` keep an in-memory task list for the session.
 - `skill_list` / `skill_load` read skills from `<home>/skills/*/SKILL.md`.
+- MCP servers listed in `<home>/mcp.json` expose `<server>__<tool>` tools.
 - One session per process; no session picker.

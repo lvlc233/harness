@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/base` is the composition every surface shares. `createHarness(options)` mounts `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRegistry`, and `AgentLoop`; registers the DeepSeek provider (or an injected factory); opens or creates a JSONL session; registers a system-prompt section (a preset when given, and the nearest `AGENTS.md` chain); mounts `read_file`/`write_file`/`list_dir`, `find_files`/`search_text`, `todo_write`/`todo_read`, `skill_list`/`skill_load`, `ask_user` when `ask` is provided, `run_command` with the approval hook, and `fetch_url` (plus `web_search` when a backend is supplied); and creates one agent bound to that record and model route. It returns the context, agent handle, record, session id, home, and a `dispose()`.
+`@new-harness/base` is the composition every surface shares. `createHarness(options)` mounts `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRegistry`, and `AgentLoop`; registers the DeepSeek provider (or an injected factory); opens or creates a JSONL session; registers a system-prompt section (a preset when given, and the nearest `AGENTS.md` chain); mounts `read_file`/`write_file`/`list_dir`, `find_files`/`search_text`, `todo_write`/`todo_read`, `skill_list`/`skill_load`, MCP tools from `<home>/mcp.json`, `ask_user` when `ask` is provided, `run_command` with the approval hook, and `fetch_url` (plus `web_search` when a backend is supplied); and creates one agent bound to that record and model route. It returns the context, agent handle, record, session id, home, and a `dispose()`.
 
 ## Table of Contents
 
@@ -49,6 +49,7 @@ Options:
 - `instructions` — read `AGENTS.md` from cwd and ancestors, default `true`;
 - `preset` — preset name from `<home>/presets/<name>.md`, replaces the default prompt;
 - `skills` — load `<home>/skills`, default `true`;
+- `mcp` — start `<home>/mcp.json` servers, default `true`;
 - `maxHistoryChars` — compaction budget for history, default `24_000`;
 - `search` — optional web search backend; without it `web_search` is not registered;
 - `ask` — optional human-question implementation; without it `ask_user` is not registered;`n- `approve` — shell approval hook (`{ command, cwd } => boolean | Promise<boolean>`);
@@ -70,6 +71,7 @@ The mount order follows the dependency order: record → llm → context → too
 - [`@new-harness/tool-todo`](../../todo/tool-todo/README.md) — the in-memory todo list.
 - [`@new-harness/skill`](../../skill/skill/README.md) — skill discovery and loading.
 - [`@new-harness/preset`](../../preset/preset/README.md) — system prompt presets.
+- [`@new-harness/mcp`](../../mcp/mcp/README.md) — MCP stdio client.
 
 ## Model Experience
 
