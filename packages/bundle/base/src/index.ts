@@ -31,6 +31,7 @@ import { mountTodoTools } from '@new-harness/tool-todo'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
 import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { watchAutoTitle } from '@new-harness/session-title'
+import { mountFeedbackTool } from '@new-harness/feedback'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
 import { getPreset } from '@new-harness/preset'
 import { mountMcpTools } from '@new-harness/mcp'
@@ -82,6 +83,8 @@ export interface HarnessOptions {
   readonly preset?: string
   /** 是否注入时间/目录/平台等环境信息；默认 true。 */
   readonly environment?: boolean
+  /** 是否注册 feedback 工具；默认 true。 */
+  readonly feedback?: boolean
   /** 可选的工具执行前守卫（只读模式等）。 */
   readonly guard?: ToolGuard
   /** 是否启动 <home>/mcp.json 里的 MCP 服务器；默认 true。 */
@@ -198,6 +201,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       compact,
     },
   })
+  const unmountFeedback = options.feedback === false
+    ? () => {}
+    : mountFeedbackTool(ctx, { home, sessionId: opened.sessionId })
 
   let disposed = false
   return {
@@ -213,6 +219,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       unmountSearch()
       unmountGit()
       unmountJobs()
+      unmountFeedback()
       unmountTodo()
       unmountAsk()
       unmountSkills()
