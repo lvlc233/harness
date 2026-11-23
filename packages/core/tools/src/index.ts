@@ -77,15 +77,17 @@ export class ToolRegistry extends Service {
   }
 
   /**
-   * 全部已声明工具，按声明顺序。
+   * 已声明工具的 schema，按声明顺序；可选过滤器只保留指定 schema。
+   * @param filter - 返回 false 的工具不进入结果。
    * @returns 只含 name/description/parameters 的 schema 数组。
    */
-  schemas(): readonly ToolSchema[] {
-    return Object.freeze([...this.tools.values()].map((tool) => Object.freeze({
+  schemas(filter?: (tool: ToolSchema) => boolean): readonly ToolSchema[] {
+    const schemas = [...this.tools.values()].map((tool) => Object.freeze({
       name: tool.name,
       description: tool.description,
       parameters: tool.parameters,
-    })))
+    }))
+    return Object.freeze(filter === undefined ? schemas : schemas.filter(filter))
   }
 
   /**

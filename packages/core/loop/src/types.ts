@@ -7,7 +7,7 @@
  * @module @new-harness/loop/types
  */
 
-import type { LlmMessage, ModelRoute } from '@new-harness/llm'
+import type { LlmMessage, ModelRoute, ToolSchema } from '@new-harness/llm'
 import type { RecordId } from '@new-harness/record'
 
 /**
@@ -28,4 +28,6 @@ export interface LoopBinding {
   readonly maxParallelToolCalls?: number
   /** 组装前压缩历史的可选函数；缺省不压缩。 */
   readonly compact?: (messages: readonly LlmMessage[]) => readonly LlmMessage[] | Promise<readonly LlmMessage[]>
+  /** 本次组装可见工具 schema 的过滤器；缺省可见全部。 */
+  readonly toolFilter?: (tool: ToolSchema) => boolean
 }

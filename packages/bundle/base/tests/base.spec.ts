@@ -1,4 +1,4 @@
-﻿/**
+/**
  * base 组装的契约测试：一轮对话、文件工具、持久化恢复与继续对话。
  */
 
@@ -273,5 +273,6 @@ You are a locked mode.
   harness.agent.send({ content: 'hi' })
   await harness.agent.whenIdle()
   assert.equal(requests[0]?.route.model, 'mode-model')
+  assert.deepEqual(requests[0]?.tools?.map((tool) => tool.name), ['read_file'])
   await harness.dispose()
 })

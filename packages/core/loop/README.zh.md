@@ -68,6 +68,10 @@ const handle = await ctx.agents.create({
 
 创建 agent 之前先注册 provider（`ctx.llm.register('my-provider', makeProvider)`），或者挂载某个 provider 包。绑定在每一轮开始时读取并校验，而不是在 `create()` 时，所以 record 缺失或 route 畸形只让当轮以 `agent/error` 失败，driver 继续等下一条输入。
 
+### 工具可见性
+
+`LoopBinding.toolFilter` 过滤传给 context 组装的 schema，所以模式可以隐藏工具，而不只是拦截调用。
+
 ### 可重放的 turn/step 边界
 
 每一轮都会在消息事件前后往绑定 record 里写生命周期事件：

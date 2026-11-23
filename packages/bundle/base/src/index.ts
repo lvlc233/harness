@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
  * 装进一个 context，并创建一个可对话的 agent。
  *
@@ -15,7 +15,7 @@ import type { AgentHandle } from '@new-harness/agent'
 import ContextRegistry from '@new-harness/context'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import LlmRegistry from '@new-harness/llm'
-import type { LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
+import type { LlmMessage, ModelRoute, ProviderFactory, ToolSchema } from '@new-harness/llm'
 import { DeepSeekProvider } from '@new-harness/llm-deepseek'
 import { createAnthropicProvider } from '@new-harness/llm-anthropic'
 import { createOpenAICompatibleProvider } from '@new-harness/llm-openai'
@@ -266,6 +266,13 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountTitle = options.title === undefined
     ? watchAutoTitle(ctx, { home, record: opened.record, persistence })
     : () => {}
+  const toolFilter = preset?.tools === undefined
+    ? undefined
+    : (tool: ToolSchema): boolean => {
+      if (preset.tools?.deny?.includes(tool.name) === true) return false
+      if (preset.tools?.allow?.includes(tool.name) === true) return true
+      return preset.tools?.fallback === 'allow'
+    }
   const maxHistoryChars = options.maxHistoryChars ?? 24_000
   const compact = options.compaction === 'summary'
     ? createSummarizingCompactor({ llm: ctx.llm, route, maxChars: maxHistoryChars })
@@ -276,6 +283,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       route,
       compact,
       ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
+      ...(toolFilter === undefined ? {} : { toolFilter }),
     },
   })
   const unmountFeedback = options.feedback === false

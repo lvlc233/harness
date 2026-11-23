@@ -1,4 +1,4 @@
-/**
+﻿/**
  * loop service（`ctx.agentLoop`）：向 `ctx.agents` 注册一个 driver 工厂，
  * 每个 agent 的一轮输入按 ReAct step 循环推进：组装材料、调模型、执行工具，
  * 直到模型不再请求工具；全过程写进绑定好的 record。
@@ -64,12 +64,13 @@ function readBinding(payload: unknown): LoopBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls, compact } = payload as {
+  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter } = payload as {
     record?: unknown
     route?: unknown
     maxSteps?: unknown
     maxParallelToolCalls?: unknown
     compact?: unknown
+    toolFilter?: unknown
   }
   if (typeof record !== 'string' || record.trim() === '') {
     throw new Error('agent loop binding.record must be a non-empty record id')
@@ -98,6 +99,9 @@ function readBinding(payload: unknown): LoopBinding {
   if (compact !== undefined && typeof compact !== 'function') {
     throw new Error('agent loop binding.compact must be a function')
   }
+  if (toolFilter !== undefined && typeof toolFilter !== 'function') {
+    throw new Error('agent loop binding.toolFilter must be a function')
+  }
   return {
     record: record as RecordId,
     route: { provider, model },
@@ -108,6 +112,9 @@ function readBinding(payload: unknown): LoopBinding {
     ...(compact === undefined
       ? {}
       : { compact: compact as LoopBinding['compact'] }),
+    ...(toolFilter === undefined
+      ? {}
+      : { toolFilter: toolFilter as LoopBinding['toolFilter'] }),
   }
 }
 
@@ -255,7 +262,7 @@ class LoopDriver implements AgentDriver {
         recordId: record.id,
         messages,
         injected,
-        tools: this.#ctx.tools.schemas(),
+        tools: this.#ctx.tools.schemas(binding.toolFilter),
       })
       const requestMessages =
         assembly.system === ''

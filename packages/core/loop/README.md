@@ -68,6 +68,10 @@ const handle = await ctx.agents.create({
 
 Register the provider before creating agents (`ctx.llm.register('my-provider', makeProvider)`), or mount a provider package. The binding is read and validated at the start of every turn, not at `create()` time, so a missing record or a malformed route fails that turn with `agent/error` while the driver keeps waiting for the next input.
 
+### Tool visibility
+
+LoopBinding.toolFilter filters the schemas passed to the context assembler, so a mode can hide tools instead of only blocking calls.
+
 ### Durable turn and step boundaries
 
 Every turn writes lifecycle events into the bound record around the message events:
