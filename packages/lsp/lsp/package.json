@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/lsp",
+  "description": "Minimal LSP client over stdio: hover, definition, diagnostics for configured language servers",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}
