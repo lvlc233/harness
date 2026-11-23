@@ -42,7 +42,8 @@ REPL 内：
 | `--home <dir>` | harness home，默认 `.harness` |
 | `--title <text>` | 新建或恢复会话的显示标题 |
 | `--preset <name>` | 使用 `<home>/presets/<name>.md` 预设 |
-| `--read-only` | 禁止修改文件或执行命令的工具 |`n| `--yes` | 把 ask fallback 设为 allow |
+| `--read-only` | 禁止修改文件或执行命令的工具 |
+| `--telemetry` | 把本地遥测写进 `<home>/telemetry.jsonl` |`n| `--yes` | 把 ask fallback 设为 allow |
 | `--allow <regex>` | 命中则自动允许 shell 命令（可重复） |
 | `--deny <regex>` | 命中则拒绝 shell 命令（可重复，优先于 allow） |
 

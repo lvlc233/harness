@@ -42,7 +42,8 @@ Inside the REPL:
 | `--home <dir>` | harness home, default `.harness` |
 | `--title <text>` | display title for the new or resumed session |
 | `--preset <name>` | system prompt preset from `<home>/presets/<name>.md` |
-| `--read-only` | block tools that modify files or run commands |`n| `--yes` | set the ask fallback to allow |
+| `--read-only` | block tools that modify files or run commands |
+| `--telemetry` | append local telemetry to `<home>/telemetry.jsonl` |`n| `--yes` | set the ask fallback to allow |
 | `--allow <regex>` | auto-allow matching shell commands (repeatable) |
 | `--deny <regex>` | deny matching shell commands (repeatable, wins over allow) |
 

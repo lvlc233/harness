@@ -54,6 +54,7 @@ Options:
 - `guard` — a `ToolGuard` installed on the registry (read-only mode, allow/deny);
 - `maxHistoryChars` — compaction budget for history, default `24_000`;
 - `compaction` — `basic` (default) or `summary` (one model call to summarize the old prefix);
+- `telemetry` — append local telemetry to `<home>/telemetry.jsonl`, default `false`;
 - `search` — optional web search backend; without it `web_search` is not registered;
 - `ask` — optional human-question implementation; without it `ask_user` is not registered;`n- `approve` — shell approval hook (`{ command, cwd } => boolean | Promise<boolean>`);
 - `llmFactory` — replace the provider factory (tests, other backends).
@@ -78,6 +79,7 @@ The mount order follows the dependency order: record → llm → context → too
 - [`@new-harness/mcp`](../../mcp/mcp/README.md) — MCP stdio client.
 - [`@new-harness/tool-policy`](../../policy/tools/README.md) — tool guards and read-only preset.
 - [`@new-harness/compaction-summary`](../../compaction/summary/README.md) — model-based history compaction.
+- [`@new-harness/telemetry`](../../telemetry/telemetry/README.md) — opt-in local event log.
 
 ## Model Experience
 

@@ -33,6 +33,8 @@ import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { watchAutoTitle } from '@new-harness/session-title'
 import { mountFeedbackTool } from '@new-harness/feedback'
 import { mountScheduleTools } from '@new-harness/schedule'
+import { attachTelemetry } from '@new-harness/telemetry'
+import type { Telemetry } from '@new-harness/telemetry'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
 import { getPreset } from '@new-harness/preset'
 import { mountMcpTools } from '@new-harness/mcp'
@@ -84,6 +86,8 @@ export interface HarnessOptions {
   readonly preset?: string
   /** 是否注入时间/目录/平台等环境信息；默认 true。 */
   readonly environment?: boolean
+  /** 是否写本地 telemetry；默认 false。 */
+  readonly telemetry?: boolean
   /** 是否注册定时提醒工具；默认 true。 */
   readonly schedule?: boolean
   /** 是否注册 feedback 工具；默认 true。 */
@@ -118,6 +122,8 @@ export interface Harness {
   readonly sessionId: string
   /** harness home。 */
   readonly home: string
+  /** 本地遥测句柄；未启用时省略。 */
+  readonly telemetry?: Telemetry
   /** 释放 agent、flush 持久化并销毁 context。 */
   dispose(): Promise<void>
 }
@@ -149,6 +155,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   ctx.llm.register(route.provider, factory)
 
   const persistence = new SessionPersistence(ctx, { home })
+  const telemetry = options.telemetry === true ? attachTelemetry(ctx, { home }) : undefined
   const systemText = options.preset === undefined
     ? options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT
     : (await getPreset(home, options.preset)).content
@@ -218,6 +225,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     record: opened.record,
     sessionId: opened.sessionId,
     home,
+    ...(telemetry === undefined ? {} : { telemetry }),
     dispose: async (): Promise<void> => {
       if (disposed) return
       disposed = true

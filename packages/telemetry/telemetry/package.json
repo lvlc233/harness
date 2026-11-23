@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/telemetry",
+  "description": "Opt-in local telemetry: append agent phase/error and record events to <home>/telemetry.jsonl",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

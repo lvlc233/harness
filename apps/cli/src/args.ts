@@ -21,6 +21,7 @@ export interface ChatArgs {
   readonly title?: string
   readonly preset?: string
   readonly readOnly: boolean
+  readonly telemetry: boolean
 }
 
 /** 解析后的 sessions 参数。 */
@@ -54,6 +55,7 @@ export interface RunArgs {
   readonly resume: boolean
   readonly yes: boolean
   readonly readOnly: boolean
+  readonly telemetry: boolean
   readonly sessionId?: string
   readonly provider?: string
   readonly model?: string
@@ -98,6 +100,7 @@ Chat options:
   --title <text>      display title for this session
   --preset <name>     system prompt preset from <home>/presets/<name>.md
   --read-only         block tools that modify files or run commands
+  --telemetry         append local telemetry to <home>/telemetry.jsonl
   --yes               set the ask fallback to allow
   --allow <regex>     allow shell commands matching the regex (repeatable)
   --deny <regex>      deny shell commands matching the regex (repeatable)
@@ -195,6 +198,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
     let resume = false
     let yes = false
     let readOnly = false
+    let telemetry = false
     let sessionId: string | undefined
     let provider: string | undefined
     let model: string | undefined
@@ -216,6 +220,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
         case '--resume': resume = true; break
         case '--yes': yes = true; break
         case '--read-only': readOnly = true; break
+        case '--telemetry': telemetry = true; break
         case '--session': sessionId = next(); break
         case '--provider': provider = next(); break
         case '--model': model = next(); break
@@ -237,6 +242,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       resume,
       yes,
       readOnly,
+      telemetry,
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(provider === undefined ? {} : { provider }),
       ...(model === undefined ? {} : { model }),
@@ -330,6 +336,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   let title: string | undefined
   let preset: string | undefined
   let readOnly = false
+  let telemetry = false
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index]!
     const next = (): string => {
@@ -372,6 +379,9 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       case '--read-only':
         readOnly = true
         break
+      case '--telemetry':
+        telemetry = true
+        break
       case '--yes':
         yes = true
         break
@@ -399,5 +409,6 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
     ...(title === undefined ? {} : { title }),
     ...(preset === undefined ? {} : { preset }),
     readOnly,
+    telemetry,
   }
 }
