@@ -1,0 +1,22 @@
+{
+  "name": "@new-harness/tool-session",
+  "description": "Agent tools to list and search saved sessions in the harness home",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/session-persistence-jsonl": "*",
+    "@new-harness/session-query": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/session-persistence-jsonl": "*",
+    "@new-harness/session-query": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

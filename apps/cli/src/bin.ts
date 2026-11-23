@@ -19,6 +19,7 @@ import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
 import { exportSession } from '@new-harness/session-export'
 import { createTavilySearch } from '@new-harness/search-tavily'
+import { createSearxngSearch } from '@new-harness/search-searxng'
 import { readOnlyToolPolicy } from '@new-harness/tool-policy'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
@@ -148,7 +149,11 @@ async function main(): Promise<void> {
         model: parsed.model ?? settings.model ?? 'deepseek-chat',
       },
       approve: async () => parsed.yes,
-      ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
+      ...(process.env.TAVILY_API_KEY !== undefined
+        ? { search: createTavilySearch() }
+        : process.env.SEARXNG_URL !== undefined
+          ? { search: createSearxngSearch() }
+          : {}),
       ...(parsed.readOnly ? { guard: readOnlyToolPolicy() } : {}),
     ...(parsed.telemetry ? { telemetry: true } : {}),
     })

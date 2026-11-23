@@ -27,14 +27,18 @@ test('2) 第一条 user 消息写入标题，显式标题不覆盖', async () =>
   const auto = await persistence.open('auto')
   watchAutoTitle(ctx, { home, record: auto.record, persistence })
   auto.record.append('user/message', { content: 'Explain the build' })
-  await new Promise((resolve) => setTimeout(resolve, 20))
+  const deadline = Date.now() + 2000
+  while ((await readSessionMeta(home, 'auto')).title !== 'Explain the build') {
+    if (Date.now() > deadline) break
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
   assert.equal((await readSessionMeta(home, 'auto')).title, 'Explain the build')
 
   const explicit = await persistence.open('explicit')
   await persistence.setTitle('explicit', 'Manual')
   watchAutoTitle(ctx, { home, record: explicit.record, persistence })
   explicit.record.append('user/message', { content: 'other' })
-  await new Promise((resolve) => setTimeout(resolve, 20))
+  await new Promise((resolve) => setTimeout(resolve, 100))
   assert.equal((await readSessionMeta(home, 'explicit')).title, 'Manual')
   await ctx.fiber.dispose()
 })

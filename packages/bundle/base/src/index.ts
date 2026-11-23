@@ -35,6 +35,7 @@ import { mountFeedbackTool } from '@new-harness/feedback'
 import { mountScheduleTools } from '@new-harness/schedule'
 import { mountGoalTools } from '@new-harness/goal'
 import { mountLspTools } from '@new-harness/lsp'
+import { mountSessionTools } from '@new-harness/tool-session'
 import { attachTelemetry } from '@new-harness/telemetry'
 import type { Telemetry } from '@new-harness/telemetry'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
@@ -94,6 +95,8 @@ export interface HarnessOptions {
   readonly preset?: string
   /** 是否注入时间/目录/平台等环境信息；默认 true。 */
   readonly environment?: boolean
+  /** 是否注册 session_search/session_list；默认 true。 */
+  readonly sessionTools?: boolean
   /** 是否从 `<home>/lsp.json` 启动语言服务器；默认 true。 */
   readonly lsp?: boolean
   /** 是否注册目标工具；默认 true。 */
@@ -196,6 +199,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountSkills = mountSkillTools(ctx, skills)
   const unmountMcp = options.mcp === false ? () => {} : await mountMcpTools(ctx, home)
   const unmountLsp = options.lsp === false ? () => {} : await mountLspTools(ctx, { home, cwd })
+  const unmountSessionTools = options.sessionTools === false ? () => {} : mountSessionTools(ctx, { home })
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
   })
@@ -255,6 +259,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       unmountSkills()
       unmountMcp()
       unmountLsp()
+      unmountSessionTools()
       unmountEnvironment()
       unmountTitle()
       unmountShell()

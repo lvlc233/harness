@@ -11,16 +11,17 @@
     ".": "./src/bin.ts"
   },
   "dependencies": {
-    "@new-harness/base": "*",
-    "@new-harness/home-paths": "*",
-    "@new-harness/session-persistence-jsonl": "*",
     "@new-harness/approval-policy": "*",
-    "@new-harness/session-query": "*",
-    "@new-harness/search-tavily": "*",
-    "@new-harness/tool-policy": "*",
-    "@new-harness/session-export": "*",
-    "@new-harness/settings": "*",
+    "@new-harness/base": "*",
+    "@new-harness/command": "*",
     "@new-harness/headless": "*",
-    "@new-harness/command": "*"
+    "@new-harness/home-paths": "*",
+    "@new-harness/search-searxng": "*",
+    "@new-harness/search-tavily": "*",
+    "@new-harness/session-export": "*",
+    "@new-harness/session-persistence-jsonl": "*",
+    "@new-harness/session-query": "*",
+    "@new-harness/settings": "*",
+    "@new-harness/tool-policy": "*"
   }
 }
