@@ -1,0 +1,20 @@
+{
+  "name": "@new-harness/goal",
+  "description": "Persistent single goal with steps: goal_set/status/step/clear stored in <home>/goal.json",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/storage": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/storage": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

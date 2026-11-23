@@ -33,6 +33,7 @@ import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { watchAutoTitle } from '@new-harness/session-title'
 import { mountFeedbackTool } from '@new-harness/feedback'
 import { mountScheduleTools } from '@new-harness/schedule'
+import { mountGoalTools } from '@new-harness/goal'
 import { attachTelemetry } from '@new-harness/telemetry'
 import type { Telemetry } from '@new-harness/telemetry'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
@@ -88,6 +89,8 @@ export interface HarnessOptions {
   readonly preset?: string
   /** 是否注入时间/目录/平台等环境信息；默认 true。 */
   readonly environment?: boolean
+  /** 是否注册目标工具；默认 true。 */
+  readonly goal?: boolean
   /** 是否写本地 telemetry；默认 false。 */
   readonly telemetry?: boolean
   /** 是否注册定时提醒工具；默认 true。 */
@@ -219,6 +222,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountSchedule = options.schedule === false
     ? () => {}
     : mountScheduleTools(ctx, { agent })
+  const unmountGoal = options.goal === false ? () => {} : mountGoalTools(ctx, { home })
 
   let disposed = false
   return {
@@ -237,6 +241,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       unmountJobs()
       unmountFeedback()
       unmountSchedule()
+      unmountGoal()
       unmountTodo()
       unmountAsk()
       unmountSkills()
