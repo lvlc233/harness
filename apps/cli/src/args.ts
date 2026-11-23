@@ -19,6 +19,7 @@ export interface ChatArgs {
   readonly model?: string
   readonly cwd?: string
   readonly home?: string
+  readonly title?: string
 }
 
 /** 解析后的 sessions 参数。 */
@@ -46,6 +47,7 @@ Chat options:
   --model <name>      model name (default: deepseek-chat)
   --cwd <dir>         working directory for tools
   --home <dir>        harness home (default: .harness)
+  --title <text>      display title for this session
   --yes               approve every shell command without asking
   --allow <regex>     allow shell commands matching the regex (repeatable)
   --deny <regex>      deny shell commands matching the regex (repeatable)
@@ -90,6 +92,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | He
   let model: string | undefined
   let cwd: string | undefined
   let home: string | undefined
+  let title: string | undefined
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index]!
     const next = (): string => {
@@ -123,6 +126,9 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | He
       case '--home':
         home = next()
         break
+      case '--title':
+        title = next()
+        break
       case '--yes':
         yes = true
         break
@@ -147,5 +153,6 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | He
     ...(model === undefined ? {} : { model }),
     ...(cwd === undefined ? {} : { cwd }),
     ...(home === undefined ? {} : { home }),
+    ...(title === undefined ? {} : { title }),
   }
 }

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
  * 装进一个 context，并创建一个可对话的 agent。
  *
@@ -58,6 +58,8 @@ export interface HarnessOptions {
   readonly resume?: boolean
   /** 覆盖默认 system prompt。 */
   readonly systemPrompt?: string
+  /** 可选的会话显示标题。 */
+  readonly title?: string
   /** 历史压缩的字符预算；缺省 24_000。 */
   readonly maxHistoryChars?: number
   /** 可选的 web 搜索后端；没有时不注册 web_search。 */
@@ -127,6 +129,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     sessionId = await persistence.latest()
   }
   const opened = await persistence.open(sessionId)
+  if (options.title !== undefined) await persistence.setTitle(opened.sessionId, options.title)
   const maxHistoryChars = options.maxHistoryChars ?? 24_000
   const agent = await ctx.agents.create({
     driver: {

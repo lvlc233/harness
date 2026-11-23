@@ -45,6 +45,7 @@ Options:
 - `sessionId` — open that session (restore if the file exists);
 - `resume` — without `sessionId`, restore the latest session;
 - `systemPrompt` — replace the default system section;
+- `title` — optional display title written to session metadata;
 - `maxHistoryChars` — compaction budget for history, default `24_000`;
 - `search` — optional web search backend; without it `web_search` is not registered;`n- `approve` — shell approval hook (`{ command, cwd } => boolean | Promise<boolean>`);
 - `llmFactory` — replace the provider factory (tests, other backends).

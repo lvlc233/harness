@@ -62,7 +62,7 @@ async function main(): Promise<void> {
     }
     for (const session of sessions) {
       const time = new Date(session.updatedAt).toISOString().replace('T', ' ').slice(0, 19)
-      stdout.write(`${time}  ${session.id}  ${session.preview ?? '(no preview)'}\n`)
+      stdout.write(`${time}  ${session.id}  ${session.title ?? session.preview ?? '(no preview)'}\n`)
     }
     return
   }
@@ -83,6 +83,7 @@ async function main(): Promise<void> {
   const harness = await createHarness({
     ...(parsed.cwd === undefined ? {} : { cwd: parsed.cwd }),
     ...(parsed.home === undefined ? {} : { home: parsed.home }),
+    ...(parsed.title === undefined ? {} : { title: parsed.title }),
     ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
     ...(parsed.resume ? { resume: true } : {}),
     route: {

@@ -34,7 +34,8 @@ REPL 内：
 | `--provider <name>` | 模型 provider，默认 `deepseek` |
 | `--model <name>` | 模型名，默认 `deepseek-chat` |
 | `--cwd <dir>` | 文件工具的工作目录 |
-| `--home <dir>` | harness home，默认 `.harness` |`n| `--yes` | 把 ask fallback 设为 allow |
+| `--home <dir>` | harness home，默认 `.harness` |
+| `--title <text>` | 新建或恢复会话的显示标题 |`n| `--yes` | 把 ask fallback 设为 allow |
 | `--allow <regex>` | 命中则自动允许 shell 命令（可重复） |
 | `--deny <regex>` | 命中则拒绝 shell 命令（可重复，优先于 allow） |
 

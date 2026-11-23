@@ -108,3 +108,16 @@ test('5) listSessions 按时间倒序并带首条用户消息预览', async () =
   assert.equal(sessions[1]?.preview, 'older question')
   await ctx.fiber.dispose()
 })
+test('6) setTitle 写入旁路元数据，列表优先使用标题', async () => {
+  const { ctx, persistence, home } = await boot()
+  const opened = await persistence.open('titled')
+  opened.record.append('user/message', { content: 'question' })
+  await persistence.setTitle('titled', 'My Session')
+  await persistence.flush()
+
+  const sessions = await listSessions(home)
+  assert.equal(sessions[0]?.id, 'titled')
+  assert.equal(sessions[0]?.title, 'My Session')
+  assert.equal(sessions[0]?.preview, 'question')
+  await ctx.fiber.dispose()
+})

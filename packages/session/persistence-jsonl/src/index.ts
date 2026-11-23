@@ -1,4 +1,4 @@
-/**
+﻿/**
  * JSONL 会话持久化：把 record 的每个 event 追加到
  * `<home>/sessions/<recordId>.jsonl`，启动时按文件恢复 record。
  *
@@ -92,12 +92,58 @@ async function readSession(file: string): Promise<{ header: SessionHeader; event
   return { header, events }
 }
 
+/** 会话的旁路元数据；与事件日志分开，便于以后扩展。 */
+export interface SessionMeta {
+  /** 显示标题。 */
+  readonly title?: string
+  /** 创建时间（epoch 毫秒）。 */
+  readonly createdAt?: number
+}
+
+/**
+ * 某个会话的元数据文件路径。
+ * @param home - harness home。
+ * @param sessionId - 会话 id。
+ * @returns 文件绝对路径。
+ */
+export function sessionMetaFile(home: string, sessionId: string): string {
+  return join(home, 'sessions', `${sessionId}.meta.json`)
+}
+
+/**
+ * 读取会话元数据；没有文件时返回空对象。
+ * @param home - harness home。
+ * @param sessionId - 会话 id。
+ * @returns 元数据。
+ */
+export async function readSessionMeta(home: string, sessionId: string): Promise<SessionMeta> {
+  try {
+    return JSON.parse(await readFile(sessionMetaFile(home, sessionId), 'utf8')) as SessionMeta
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw error
+  }
+}
+
+/**
+ * 写入会话元数据。
+ * @param home - harness home。
+ * @param sessionId - 会话 id。
+ * @param meta - 要写入的元数据。
+ */
+export async function writeSessionMeta(home: string, sessionId: string, meta: SessionMeta): Promise<void> {
+  await mkdir(join(home, 'sessions'), { recursive: true })
+  await writeFile(sessionMetaFile(home, sessionId), JSON.stringify(meta) + '\n', 'utf8')
+}
+
 /** 会话列表里的一行。 */
 export interface SessionSummary {
   /** 会话 id。 */
   readonly id: string
   /** 文件最后修改时间（epoch 毫秒）。 */
   readonly updatedAt: number
+  /** 显式标题。 */
+  readonly title?: string
   /** 第一条 user 消息的单行预览；没有或读不出时省略。 */
   readonly preview?: string
 }
@@ -147,9 +193,11 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
     } catch {
       // 损坏的会话仍列出，只是没有预览。
     }
+    const meta = await readSessionMeta(home, id).catch((): SessionMeta => ({}))
     summaries.push({
       id,
       updatedAt: info.mtimeMs,
+      ...(meta.title === undefined ? {} : { title: meta.title }),
       ...(preview === undefined ? {} : { preview }),
     })
   }
@@ -242,6 +290,7 @@ export class SessionPersistence extends Service {
       }
       await mkdir(join(this.home, 'sessions'), { recursive: true })
       await writeFile(file, JSON.stringify(header) + '\n', 'utf8')
+      await writeSessionMeta(this.home, id, { createdAt: Date.now() })
     }
     const record = this.ctx.records.restore(
       brandString<RecordId>(id),
@@ -251,6 +300,16 @@ export class SessionPersistence extends Service {
     )
     this.files.set(id, file)
     return { record, sessionId: id, file, created }
+  }
+
+  /**
+   * 给会话设置显示标题。
+   * @param sessionId - 会话 id。
+   * @param title - 标题文本。
+   */
+  async setTitle(sessionId: string, title: string): Promise<void> {
+    const meta = await readSessionMeta(this.home, sessionId)
+    await writeSessionMeta(this.home, sessionId, { ...meta, title })
   }
 
   /**

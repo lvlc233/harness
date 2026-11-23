@@ -8,6 +8,7 @@ import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHarness } from '../src/index.ts'
+import { listSessions } from '@new-harness/session-persistence-jsonl'
 import type { ChatRequest, ProviderFactory } from '@new-harness/llm'
 
 /** 每次调用固定回一段文本的 provider。 */
@@ -107,4 +108,11 @@ test('5) maxHistoryChars 让旧历史在请求前被压缩', async () => {
     message.role === 'user' && message.content.startsWith('[Earlier conversation omitted:')
   )))
   await harness.dispose()
+})
+test('6) title 选项写入会话元数据', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, title: 'Named Session', llmFactory: say('ok') })
+  await harness.dispose()
+  const sessions = await listSessions(home)
+  assert.equal(sessions[0]?.title, 'Named Session')
 })

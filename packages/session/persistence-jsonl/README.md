@@ -46,7 +46,7 @@ restored.record.deriveMessages()
 
 `open(id?)` restores when the file exists, otherwise creates the file and record. `latest()` returns the most recently modified session id. `list()` returns ids newest first. `flush()` waits for all pending appends.
 
-The package also exports `listSessions(home)`: it reads session files without creating a context and returns `{ id, updatedAt, preview? }`, where `preview` is the first user message flattened to one line. The CLI `sessions` command uses it.
+The package also exports `listSessions(home)`: it reads session files without creating a context and returns `{ id, updatedAt, title?, preview? }`, where `preview` is the first user message flattened to one line. `setTitle(id, title)` writes a sidecar `<id>.meta.json`; `listSessions` prefers the explicit title. The CLI `sessions` command uses both.
 
 ## Understand the implementation
 

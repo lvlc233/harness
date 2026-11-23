@@ -46,7 +46,7 @@ restored.record.deriveMessages()
 
 `open(id?)` 在文件存在时恢复，否则创建文件与 record。`latest()` 返回最近修改的会话 id。`list()` 按从新到旧返回 id。`flush()` 等所有待写入完成。
 
-本包还导出 `listSessions(home)`：不创建 context，直接读会话文件，返回 `{ id, updatedAt, preview? }`，`preview` 是第一条 user 消息压成的一行。CLI 的 `sessions` 命令用它。
+本包还导出 `listSessions(home)`：不创建 context，直接读会话文件，返回 `{ id, updatedAt, title?, preview? }`，`preview` 是第一条 user 消息压成的一行。`setTitle(id, title)` 写旁路文件 `<id>.meta.json`；`listSessions` 优先使用显式标题。CLI 的 `sessions` 命令两者都用。
 
 ## Understand the implementation
 

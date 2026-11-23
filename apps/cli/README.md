@@ -34,7 +34,8 @@ Inside the REPL:
 | `--provider <name>` | model provider, default `deepseek` |
 | `--model <name>` | model name, default `deepseek-chat` |
 | `--cwd <dir>` | working directory for file tools |
-| `--home <dir>` | harness home, default `.harness` |`n| `--yes` | set the ask fallback to allow |
+| `--home <dir>` | harness home, default `.harness` |
+| `--title <text>` | display title for the new or resumed session |`n| `--yes` | set the ask fallback to allow |
 | `--allow <regex>` | auto-allow matching shell commands (repeatable) |
 | `--deny <regex>` | deny matching shell commands (repeatable, wins over allow) |
 

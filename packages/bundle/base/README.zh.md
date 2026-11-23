@@ -45,6 +45,7 @@ await harness.dispose()
 - `sessionId`——打开该会话（文件存在则恢复）；
 - `resume`——没有 `sessionId` 时恢复最近会话；
 - `systemPrompt`——替换默认 system section；
+- `title`——可选的会话显示标题，写入会话元数据；
 - `maxHistoryChars`——历史压缩预算，默认 `24_000`；
 - `search`——可选的 web 搜索后端；没有时不注册 `web_search`；`n- `approve`——shell 审批钩子（`{ command, cwd } => boolean | Promise<boolean>`）；
 - `llmFactory`——替换 provider 工厂（测试或其它后端）。
