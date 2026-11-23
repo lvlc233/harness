@@ -1,16 +1,18 @@
 {
-  "name": "@new-harness/llm-deepseek",
-  "description": "DeepSeek (OpenAI-compatible) streaming provider",
-  "version": "0.0.0",
-  "private": true,
-  "type": "module",
-  "exports": {
-    ".": "./src/index.ts"
-  },
-  "peerDependencies": {
-    "@new-harness/llm": "*"
-  },
-  "devDependencies": {
-    "@new-harness/llm": "*"
-  }
+    "name":  "@new-harness/llm-deepseek",
+    "description":  "DeepSeek (OpenAI-compatible) streaming provider",
+    "version":  "0.0.0",
+    "private":  true,
+    "type":  "module",
+    "exports":  {
+                    ".":  "./src/index.ts"
+                },
+    "peerDependencies":  {
+                             "@new-harness/llm":  "*",
+                             "@new-harness/llm-openai":  "*"
+                         },
+    "devDependencies":  {
+                            "@new-harness/llm":  "*",
+                            "@new-harness/llm-openai":  "*"
+                        }
 }

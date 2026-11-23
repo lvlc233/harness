@@ -34,6 +34,7 @@ import { watchAutoTitle } from '@new-harness/session-title'
 import { mountFeedbackTool } from '@new-harness/feedback'
 import { mountScheduleTools } from '@new-harness/schedule'
 import { mountGoalTools } from '@new-harness/goal'
+import { mountLspTools } from '@new-harness/lsp'
 import { attachTelemetry } from '@new-harness/telemetry'
 import type { Telemetry } from '@new-harness/telemetry'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
@@ -69,6 +70,10 @@ export interface HarnessOptions {
   readonly home?: string
   /** 模型路由；缺省 `deepseek/deepseek-chat`。 */
   readonly route?: ModelRoute
+  /** OpenAI 兼容 API key；缺省读 `OPENAI_API_KEY`。 */
+  readonly openaiApiKey?: string
+  /** OpenAI 兼容 base URL；缺省读 `OPENAI_BASE_URL` 或官方地址。 */
+  readonly openaiBaseUrl?: string
   /** Anthropic API key；缺省读 `ANTHROPIC_API_KEY`。 */
   readonly anthropicApiKey?: string
   /** DeepSeek API key；缺省读 `DEEPSEEK_API_KEY`。 */
@@ -89,6 +94,8 @@ export interface HarnessOptions {
   readonly preset?: string
   /** 是否注入时间/目录/平台等环境信息；默认 true。 */
   readonly environment?: boolean
+  /** 是否从 `<home>/lsp.json` 启动语言服务器；默认 true。 */
+  readonly lsp?: boolean
   /** 是否注册目标工具；默认 true。 */
   readonly goal?: boolean
   /** 是否写本地 telemetry；默认 false。 */
@@ -188,6 +195,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const skills = options.skills === false ? [] : await loadSkills(join(home, 'skills'))
   const unmountSkills = mountSkillTools(ctx, skills)
   const unmountMcp = options.mcp === false ? () => {} : await mountMcpTools(ctx, home)
+  const unmountLsp = options.lsp === false ? () => {} : await mountLspTools(ctx, { home, cwd })
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
   })
@@ -246,6 +254,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       unmountAsk()
       unmountSkills()
       unmountMcp()
+      unmountLsp()
       unmountEnvironment()
       unmountTitle()
       unmountShell()
