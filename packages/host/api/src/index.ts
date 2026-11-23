@@ -1,0 +1,210 @@
+/**
+ * harness HTTP API：只处理 `/api/*`，不拥有页面、端口或 harness 组装。
+ *
+ * 客户端（Web/桌面/SDK）可以复用这些路由；鉴权、并发与 SSE 生命周期都在
+ * 这个包里，静态页面留在宿主。会话状态来自传入的 `Harness`。
+ *
+ * @module @new-harness/host-api
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { saveAttachment } from '@new-harness/attachment'
+import type { Harness } from '@new-harness/base'
+import { projectTurns } from '@new-harness/session-projection'
+
+/** `createHarnessApi()` 的选项。 */
+export interface HarnessApiOptions {
+  /** 已组装的 harness。 */
+  readonly harness: Harness
+  /** 附件保存目录。 */
+  readonly cwd: string
+  /** 鉴权回调；返回 false 时 API 统一 401。缺省放行。 */
+  readonly authorize?: (request: IncomingMessage) => boolean
+  /** JSON 请求体上限；默认 1 MiB。 */
+  readonly maxBodyBytes?: number
+}
+
+/** 一个 API 处理器。 */
+export interface HarnessApi {
+  /**
+   * 处理一个 HTTP 请求。
+   * @param request - 请求。
+   * @param response - 响应。
+   */
+  handle(request: IncomingMessage, response: ServerResponse): Promise<void>
+}
+
+/**
+ * 写一个 SSE 事件。
+ * @param response - 响应。
+ * @param event - 事件名。
+ * @param data - JSON 数据。
+ */
+function sse(response: ServerResponse, event: string, data: unknown): void {
+  response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+}
+
+/**
+ * 读取原始请求体。
+ * @param request - 请求。
+ * @param maxBytes - 上限。
+ * @returns 字节。
+ */
+async function bodyBytes(request: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of request) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buffer.byteLength
+    if (total > maxBytes) throw new Error('request body too large')
+    chunks.push(buffer)
+  }
+  return Buffer.concat(chunks)
+}
+
+/**
+ * 读取 JSON 请求体。
+ * @param request - 请求。
+ * @param maxBytes - 上限。
+ * @returns 文本。
+ */
+async function bodyOf(request: IncomingMessage, maxBytes: number): Promise<string> {
+  return (await bodyBytes(request, maxBytes)).toString('utf8')
+}
+
+/**
+ * 写 JSON 响应。
+ * @param response - 响应。
+ * @param status - 状态码。
+ * @param value - JSON 值。
+ */
+function json(response: ServerResponse, status: number, value: unknown): void {
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
+  response.end(JSON.stringify(value) + '\n')
+}
+
+/**
+ * 创建 API 处理器。
+ * @param options - harness、目录、鉴权与大小限制。
+ * @returns 处理器。
+ */
+export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
+  const { harness, cwd } = options
+  const maxBodyBytes = options.maxBodyBytes ?? 1024 * 1024
+  const authorize = options.authorize ?? (() => true)
+  let busy = false
+
+  const chat = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    if (busy) {
+      json(response, 409, { error: 'agent is busy' })
+      return
+    }
+    let message: string
+    try {
+      const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { message?: unknown }
+      if (typeof parsed.message !== 'string' || parsed.message.trim().length === 0) {
+        json(response, 400, { error: 'message must be a non-empty string' })
+        return
+      }
+      message = parsed.message
+    } catch (error) {
+      json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+      return
+    }
+
+    busy = true
+    response.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive',
+    })
+    const disposers: Array<() => void> = []
+    let finished = false
+    const onClose = (): void => {
+      if (finished) return
+      finished = true
+      harness.agent.cancel({ kind: 'user' })
+    }
+    request.on('close', onClose)
+    disposers.push(harness.ctx.on('loop/delta', (_agent, text) => {
+      if (!finished) sse(response, 'delta', { text })
+    }))
+    disposers.push(harness.ctx.on('record/append', (record, event) => {
+      if (finished || record.id !== harness.record.id) return
+      if (event.type === 'assistant/message') {
+        const data = event.data as { toolCalls?: readonly { name: string }[] }
+        for (const call of data.toolCalls ?? []) sse(response, 'tool', { name: call.name })
+      } else if (event.type === 'tool/result') {
+        const data = event.data as { content: string; isError?: boolean }
+        sse(response, 'tool-result', { content: data.content, isError: data.isError === true })
+      }
+    }))
+    disposers.push(harness.ctx.on('agent/error', (_agent, error) => {
+      if (!finished) sse(response, 'error', { message: error instanceof Error ? error.message : String(error) })
+    }))
+
+    harness.agent.send({ content: message })
+    try {
+      await harness.agent.whenIdle()
+    } catch (error) {
+      if (!finished) sse(response, 'error', { message: error instanceof Error ? error.message : String(error) })
+    }
+    finished = true
+    for (const dispose of disposers.splice(0)) dispose()
+    request.off('close', onClose)
+    sse(response, 'done', { sessionId: harness.sessionId })
+    response.end()
+    busy = false
+  }
+
+  const attach = async (request: IncomingMessage, url: URL, response: ServerResponse): Promise<void> => {
+    try {
+      const name = url.searchParams.get('name') ?? 'file'
+      const bytes = await bodyBytes(request, 10 * 1024 * 1024)
+      const saved = await saveAttachment(cwd, name, bytes)
+      json(response, 200, saved)
+    } catch (error) {
+      json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  return {
+    async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+      try {
+        if (!authorize(request)) {
+          response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
+          response.end('unauthorized\n')
+          return
+        }
+        const url = new URL(request.url ?? '/', 'http://localhost')
+        if (request.method === 'GET' && url.pathname === '/api/session') {
+          json(response, 200, { sessionId: harness.sessionId, home: harness.home })
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/turns') {
+          json(response, 200, { turns: projectTurns(harness.record.events()) })
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/health') {
+          json(response, 200, { ok: true })
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/attach') {
+          await attach(request, url, response)
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/chat') {
+          await chat(request, response)
+          return
+        }
+        json(response, 404, { error: 'not found' })
+      } catch (error) {
+        if (!response.headersSent) {
+          json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+        } else {
+          response.end()
+        }
+      }
+    },
+  }
+}

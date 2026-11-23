@@ -1,0 +1,22 @@
+{
+  "name": "@new-harness/host-api",
+  "description": "HTTP API for a running harness: chat SSE, attachments, session and turn queries",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/attachment": "*",
+    "@new-harness/base": "*",
+    "@new-harness/session-projection": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/attachment": "*",
+    "@new-harness/base": "*",
+    "@new-harness/session-projection": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

@@ -8,10 +8,10 @@
  */
 
 import { createServer } from 'node:http'
-import type { IncomingMessage, Server, ServerResponse } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createHarness } from '@new-harness/base'
 import type { Harness, HarnessOptions } from '@new-harness/base'
-import { saveAttachment } from '@new-harness/attachment'
+import { createHarnessApi } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 
 /** `startWebHost()` 的选项。 */
@@ -37,6 +37,7 @@ export interface WebHost {
 }
 
 /** 单页聊天界面。 */
+
 const PAGE = `<!doctype html>
 <html lang="en">
 <head>
@@ -167,45 +168,7 @@ input.focus()
 </html>`
 
 /**
- * 写一个 SSE 事件。
- * @param response - HTTP 响应。
- * @param event - 事件名。
- * @param data - JSON 数据。
- */
-function sse(response: ServerResponse, event: string, data: unknown): void {
-  response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
-}
-
-/**
- * 读取请求体，限制大小。
- * @param request - HTTP 请求。
- * @param maxBytes - 上限。
- * @returns 文本。
- */
-async function bodyOf(request: IncomingMessage, maxBytes = 1024 * 1024): Promise<string> {
-  return (await bodyBytes(request, maxBytes)).toString('utf8')
-}
-
-/**
- * 读取请求体的原始字节，限制大小。
- * @param request - HTTP 请求。
- * @param maxBytes - 上限。
- * @returns 字节。
- */
-async function bodyBytes(request: IncomingMessage, maxBytes = 1024 * 1024): Promise<Buffer> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of request) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    total += buffer.byteLength
-    if (total > maxBytes) throw new Error('request body too large')
-    chunks.push(buffer)
-  }
-  return Buffer.concat(chunks)
-}
-
-/**
- * 启动 Web host。
+ * 启动 Web host：组装 harness、挂载 API、服务单页。
  * @param options - 端口、目录、模型与会话选项。
  * @returns 地址与关闭函数。
  */
@@ -223,98 +186,24 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     const query = tokenFromUrl(request.url)
     return query !== undefined && auth.check(`Bearer ${query}`)
   }
-  let busy = false
+  const api = createHarnessApi({ harness, cwd, authorize: authorized })
 
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     try {
-      if (!authorized(request)) {
-        response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
-        response.end('unauthorized\n')
-        return
-      }
-      if (request.method === 'GET' && (request.url === '/' || (request.url ?? '').startsWith('/?') || request.url === '/index.html')) {
+      const url = request.url ?? '/'
+      const isPage = request.method === 'GET' && (url === '/' || url.startsWith('/?') || url === '/index.html')
+      if (isPage) {
+        if (!authorized(request)) {
+          response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
+          response.end('unauthorized\n')
+          return
+        }
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
         response.end(PAGE)
         return
       }
-      if (request.method === 'POST' && request.url?.startsWith('/api/attach') === true) {
-        try {
-          const url = new URL(request.url, 'http://localhost')
-          const name = url.searchParams.get('name') ?? 'file'
-          const bytes = await bodyBytes(request, 10 * 1024 * 1024)
-          const saved = await saveAttachment(cwd, name, bytes)
-          response.writeHead(200, { 'content-type': 'application/json' })
-          response.end(JSON.stringify(saved))
-        } catch (error) {
-          response.writeHead(400, { 'content-type': 'application/json' })
-          response.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
-        }
-        return
-      }
-      if (request.method === 'POST' && request.url === '/api/chat') {
-        if (busy) {
-          response.writeHead(409, { 'content-type': 'application/json' })
-          response.end(JSON.stringify({ error: 'agent is busy' }))
-          return
-        }
-        let message: string
-        try {
-          const parsed = JSON.parse(await bodyOf(request)) as { message?: unknown }
-          if (typeof parsed.message !== 'string' || parsed.message.trim().length === 0) {
-            response.writeHead(400, { 'content-type': 'application/json' })
-            response.end(JSON.stringify({ error: 'message must be a non-empty string' }))
-            return
-          }
-          message = parsed.message
-        } catch (error) {
-          response.writeHead(400, { 'content-type': 'application/json' })
-          response.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
-          return
-        }
-
-        busy = true
-        response.writeHead(200, {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-cache',
-          connection: 'keep-alive',
-        })
-        const disposers: Array<() => void> = []
-        let finished = false
-        const onClose = (): void => {
-          if (finished) return
-          finished = true
-          harness.agent.cancel({ kind: 'user' })
-        }
-        request.on('close', onClose)
-        disposers.push(harness.ctx.on('loop/delta', (_agent, text) => {
-          if (!finished) sse(response, 'delta', { text })
-        }))
-        disposers.push(harness.ctx.on('record/append', (record, event) => {
-          if (finished || record.id !== harness.record.id) return
-          if (event.type === 'assistant/message') {
-            const data = event.data as { toolCalls?: readonly { name: string }[] }
-            for (const call of data.toolCalls ?? []) sse(response, 'tool', { name: call.name })
-          } else if (event.type === 'tool/result') {
-            const data = event.data as { content: string; isError?: boolean }
-            sse(response, 'tool-result', { content: data.content, isError: data.isError === true })
-          }
-        }))
-        disposers.push(harness.ctx.on('agent/error', (_agent, error) => {
-          if (!finished) sse(response, 'error', { message: error instanceof Error ? error.message : String(error) })
-        }))
-
-        harness.agent.send({ content: message })
-        try {
-          await harness.agent.whenIdle()
-        } catch (error) {
-          if (!finished) sse(response, 'error', { message: error instanceof Error ? error.message : String(error) })
-        }
-        finished = true
-        for (const dispose of disposers.splice(0)) dispose()
-        request.off('close', onClose)
-        sse(response, 'done', { sessionId: harness.sessionId })
-        response.end()
-        busy = false
+      if (url.startsWith('/api/')) {
+        await api.handle(request, response)
         return
       }
       response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
@@ -329,7 +218,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     }
   }
 
-  const server: Server = createServer((request, response) => {
+  const server = createServer((request, response) => {
     void handler(request, response)
   })
   const port = options.port ?? 4173

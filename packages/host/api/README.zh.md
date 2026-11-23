@@ -1,0 +1,78 @@
+﻿---
+description: "运行中 harness 的 HTTP API：chat SSE、附件、会话与轮次查询；不拥有页面、端口或组装。"
+kind: "package-reference"
+---
+
+# @new-harness/host-api
+
+[English](README.md) | 中文
+
+## Summary
+
+`@new-harness/host-api` 把 `Harness` 变成 `/api/*` 的请求处理器。它拥有 chat SSE、附件上传、会话/轮次查询、鉴权检查与单轮并发；不拥有端口、页面或 harness 的组装方式。Web host、桌面外壳或测试服务器可以复用同一套 API。
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+```text
+import { createHarnessApi } from '@new-harness/host-api'
+import { createServer } from 'node:http'
+
+const api = createHarnessApi({ harness, cwd, authorize })
+createServer((request, response) => { void api.handle(request, response) }).listen(4173)
+```
+
+路由：
+
+- `GET /api/session` → `{ sessionId, home }`；
+- `GET /api/turns` → `{ turns }`，来自 session projection；
+- `GET /api/health` → `{ ok: true }`；
+- `POST /api/attach?name=<file>` → `{ path, bytes }`；
+- `POST /api/chat` → `text/event-stream`，事件 `delta`、`tool`、`tool-result`、`error`、`done`。
+
+## Understand the implementation
+
+处理器先调用 `authorize`，失败统一 401；然后按方法与路径分发。Chat 并发时返回 409，订阅 `loop/delta`、`record/append`、`agent/error`，发送提示词，等 idle，取消订阅，最后发 `done`。客户端断开连接会取消当轮。附件按原始 body 读取，交给 `@new-harness/attachment` 保存。轮次查询用 `@new-harness/session-projection` 投影当前 record。
+
+## Further Exploration
+
+- [`@new-harness/session-projection`](../../session/projection/README.md)——轮次摘要。
+- [`@new-harness/auth`](../../auth/auth/README.md)——Bearer token 辅助。
+- [`apps/web`](../../../apps/web/README.md)——这个 API 的客户端。
+
+## Model Experience
+
+### What the model sees
+
+只看到通过 `POST /api/chat` 发来的 prompt；API 不改变 prompt 组装。
+
+### Token effect
+
+一个请求一轮。
+
+### KV Cache effect
+
+无。
+
+## Known Limitations and Deferred Work
+
+- **一个 API 一个会话。** 没有会话切换或新建端点。
+- **同一时刻只处理一条 chat。** 没有队列；第二个请求得到 409。
+- **没有 WebSocket 或可恢复流。** 断开即取消，没有恢复游标。
+- **鉴权是回调。** token 语义留在宿主。
+- **没有 CORS 或 TLS。** 部署问题不在这个包。
+
+## Dev Note
+
+这个包存在，是为了让 Web app 不再拥有协议代码。下一个客户端（桌面或 SDK）可以指向同一组路由，而不用复制 `server.ts`。

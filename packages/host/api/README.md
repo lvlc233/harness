@@ -1,0 +1,78 @@
+﻿---
+description: "HTTP API for a running harness: chat SSE, attachments, session and turn queries; no page, port, or composition."
+kind: "package-reference"
+---
+
+# @new-harness/host-api
+
+English | [中文](README.zh.md)
+
+## Summary
+
+`@new-harness/host-api` turns a `Harness` into a request handler for `/api/*`. It owns chat SSE, attachment upload, session/turn queries, auth checks, and single-turn concurrency. It does not own the port, the page, or how the harness was composed, so a Web host, desktop shell, or test server can reuse the same API.
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+```text
+import { createHarnessApi } from '@new-harness/host-api'
+import { createServer } from 'node:http'
+
+const api = createHarnessApi({ harness, cwd, authorize })
+createServer((request, response) => { void api.handle(request, response) }).listen(4173)
+```
+
+Routes:
+
+- `GET /api/session` → `{ sessionId, home }`;
+- `GET /api/turns` → `{ turns }` from session projection;
+- `GET /api/health` → `{ ok: true }`;
+- `POST /api/attach?name=<file>` → `{ path, bytes }`;
+- `POST /api/chat` → `text/event-stream` with `delta`, `tool`, `tool-result`, `error`, `done`.
+
+## Understand the implementation
+
+The handler checks `authorize` first and returns 401; otherwise it routes by method and pathname. Chat rejects concurrent turns with 409, subscribes to `loop/delta`, `record/append`, and `agent/error`, sends the prompt, awaits idle, unsubscribes, and emits `done`. Client disconnect cancels the turn. Attachments are read as a raw body and saved through `@new-harness/attachment`. Turn queries project the current record with `@new-harness/session-projection`.
+
+## Further Exploration
+
+- [`@new-harness/session-projection`](../../session/projection/README.md) — turn summaries.
+- [`@new-harness/auth`](../../auth/auth/README.md) — Bearer token helper.
+- [`apps/web`](../../../apps/web/README.md) — a client of this API.
+
+## Model Experience
+
+### What the model sees
+
+Only the prompts sent through `POST /api/chat`; the API does not change prompt assembly.
+
+### Token effect
+
+One turn per request.
+
+### KV Cache effect
+
+None.
+
+## Known Limitations and Deferred Work
+
+- **Single session per API.** No session switching or creation endpoint.
+- **Single in-flight chat.** No queue; a second request gets 409.
+- **No WebSocket or resumable stream.** Disconnect cancels; no resume cursor.
+- **Auth is a callback.** Token semantics live in the host.
+- **No CORS or TLS.** Deployment concerns are outside this package.
+
+## Dev Note
+
+The package exists so the Web app stops owning protocol code. The next client (desktop or SDK) can point at the same routes without copying `server.ts`.
