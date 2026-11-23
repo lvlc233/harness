@@ -45,5 +45,6 @@ One message is processed at a time; a second concurrent POST gets `409`.
 - Single session, single user, no auth; binds `127.0.0.1` by default.
 - No approval UI; shell is denied unless `--yes`.
 - No `ask_user`; there is no dialog.
+- `TAVILY_API_KEY` enables `web_search` when the server starts.
 - No session picker or resume button.
 - Disconnecting cancels the turn, but the page does not reconnect automatically.

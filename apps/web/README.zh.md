@@ -45,5 +45,6 @@ npm run web -- --preset coder --yes
 - 单会话、单用户、无鉴权；默认只绑定 `127.0.0.1`。
 - 没有审批 UI；除非 `--yes`，shell 一律拒绝。
 - 没有 `ask_user`；没有对话框。
+- 启动时若设置 `TAVILY_API_KEY`，则启用 `web_search`。
 - 没有会话选择器或恢复按钮。
 - 断开连接会取消当前轮，但页面不会自动重连。

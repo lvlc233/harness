@@ -15,6 +15,7 @@ import type { ApprovalPolicy } from '@new-harness/approval-policy'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
+import { createTavilySearch } from '@new-harness/search-tavily'
 import { parseArgs } from './args.ts'
 
 /**
@@ -109,6 +110,7 @@ async function main(): Promise<void> {
       provider: parsed.provider ?? 'deepseek',
       model: parsed.model ?? 'deepseek-chat',
     },
+    ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
     ask: async (request) => {
       if (rl === undefined) throw new Error('no interactive input for ask_user')
       const choices = request.options === undefined || request.options.length === 0

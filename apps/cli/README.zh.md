@@ -49,7 +49,7 @@ REPL 内：
 
 - 流式只覆盖正文；工具调用与结果在 step 结束后显示。
 - shell 命令默认询问 `y/N`，除非命中规则；审批是唯一边界（没有沙箱）。
-- 可用 `fetch_url`；CLI 未配置 `web_search`。
+- 可用 `fetch_url`；设置 `TAVILY_API_KEY` 后启用 `web_search`。
 - `ask_user` 会在终端向你提问。
 - `todo_write` / `todo_read` 维护会话内的内存待办清单。
 - `skill_list` / `skill_load` 读取 `<home>/skills/*/SKILL.md`。

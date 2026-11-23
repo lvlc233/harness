@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/search-tavily",
+  "description": "Tavily-backed web_search provider for @new-harness/tool-web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/tool-web": "*"
+  },
+  "devDependencies": {
+    "@new-harness/tool-web": "*"
+  }
+}

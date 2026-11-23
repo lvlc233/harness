@@ -11,6 +11,7 @@
     "new-harness-web": "src/bin.ts"
   },
   "dependencies": {
-    "@new-harness/base": "*"
+    "@new-harness/base": "*",
+    "@new-harness/search-tavily": "*"
   }
 }

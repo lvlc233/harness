@@ -49,7 +49,7 @@ Inside the REPL:
 
 - Streaming is text-only; tool calls and results appear after the step completes.
 - Shell commands ask `y/N` unless a rule matches; approval is the only boundary (no sandbox).
-- `fetch_url` is available; `web_search` is not configured by the CLI.
+- `fetch_url` is available; set `TAVILY_API_KEY` to enable `web_search`.
 - `ask_user` asks you a question in the terminal.
 - `todo_write` / `todo_read` keep an in-memory task list for the session.
 - `skill_list` / `skill_load` read skills from `<home>/skills/*/SKILL.md`.
