@@ -23,6 +23,7 @@
     "@new-harness/session-query": "*",
     "@new-harness/settings": "*",
     "@new-harness/tool-policy": "*",
-    "@new-harness/session-projection": "*"
+    "@new-harness/session-projection": "*",
+    "@new-harness/preset": "*"
   }
 }

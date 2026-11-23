@@ -22,6 +22,7 @@ import { projectTurns } from '@new-harness/session-projection'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { readOnlyToolPolicy } from '@new-harness/tool-policy'
+import { loadPresets } from '@new-harness/preset'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
@@ -62,6 +63,35 @@ async function main(): Promise<void> {
   }
   if ('help' in parsed) {
     stdout.write(parsed.text)
+    return
+  }
+  if (parsed.command === 'modes') {
+    const home = parsed.home ?? resolveHarnessHome()
+    const modes = await loadPresets(home)
+    if (modes.length === 0) {
+      stdout.write(`no modes in ${home}/presets\n`)
+    } else {
+      for (const mode of modes) {
+        const bits = [mode.name]
+        if (mode.description !== undefined) bits.push(mode.description)
+        if (mode.provider !== undefined || mode.model !== undefined) {
+          bits.push(`model=${mode.provider ?? '*'}/${mode.model ?? '*'}`)
+        }
+        if (mode.readOnly === true) bits.push('readOnly')
+        if (mode.maxSteps !== undefined) bits.push(`steps=${mode.maxSteps}`)
+        if (mode.tools !== undefined) {
+          const allow = mode.tools.allow === undefined ? [] : mode.tools.allow
+          const deny = mode.tools.deny === undefined ? [] : mode.tools.deny
+          if (allow.length > 0) bits.push(`tools=${allow.join(',')}`)
+          if (deny.length > 0) bits.push(`deny=${deny.join(',')}`)
+        }
+        if (mode.approval !== undefined) {
+          const deny = mode.approval.deny === undefined ? [] : mode.approval.deny
+          if (deny.length > 0) bits.push(`approval-deny=${deny.join(',')}`)
+        }
+        stdout.write(bits.join('  ') + '\n')
+      }
+    }
     return
   }
   if (parsed.command === 'turns') {
