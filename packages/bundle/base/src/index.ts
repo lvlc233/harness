@@ -27,6 +27,7 @@ import { mountSearchTools } from '@new-harness/tool-search'
 import { mountAskUserTool } from '@new-harness/tool-ask-user'
 import { mountTodoTools } from '@new-harness/tool-todo'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
+import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
 import { getPreset } from '@new-harness/preset'
 import { mountMcpTools } from '@new-harness/mcp'
@@ -73,6 +74,8 @@ export interface HarnessOptions {
   readonly maxHistoryChars?: number
   /** 可选的 preset 名；提供时替换默认 system prompt。 */
   readonly preset?: string
+  /** 是否注入时间/目录/平台等环境信息；默认 true。 */
+  readonly environment?: boolean
   /** 可选的工具执行前守卫（只读模式等）。 */
   readonly guard?: ToolGuard
   /** 是否启动 <home>/mcp.json 里的 MCP 服务器；默认 true。 */
@@ -123,6 +126,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   await ctx.use(ContextRegistry)
   await ctx.use(ToolRegistry)
   if (options.guard !== undefined) ctx.tools.use(options.guard)
+  const unmountEnvironment = options.environment === false
+    ? () => {}
+    : mountEnvironmentContext(ctx, { cwd })
   await ctx.use(AgentRegistry)
   await ctx.use(AgentLoop)
 
@@ -192,6 +198,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       unmountAsk()
       unmountSkills()
       unmountMcp()
+      unmountEnvironment()
       unmountShell()
       unmountWeb()
       await agent.dispose()

@@ -48,6 +48,7 @@ await harness.dispose()
 - `title`——可选的会话显示标题，写入会话元数据；
 - `instructions`——读取 cwd 及祖先的 `AGENTS.md`，默认 `true`；
 - `preset`——`<home>/presets/<name>.md` 的预设名，替换默认 prompt；
+- `environment`——注入时间/时区/目录/平台，默认 `true`；
 - `skills`——加载 `<home>/skills`，默认 `true`；
 - `mcp`——启动 `<home>/mcp.json` 的服务器，默认 `true`；
 - `guard`——安装在注册表上的 `ToolGuard`（只读模式、allow/deny）；

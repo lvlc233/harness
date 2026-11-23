@@ -48,6 +48,7 @@ Options:
 - `title` — optional display title written to session metadata;
 - `instructions` — read `AGENTS.md` from cwd and ancestors, default `true`;
 - `preset` — preset name from `<home>/presets/<name>.md`, replaces the default prompt;
+- `environment` — inject time/timezone/cwd/platform, default `true`;
 - `skills` — load `<home>/skills`, default `true`;
 - `mcp` — start `<home>/mcp.json` servers, default `true`;
 - `guard` — a `ToolGuard` installed on the registry (read-only mode, allow/deny);

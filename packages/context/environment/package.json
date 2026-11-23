@@ -1,0 +1,17 @@
+{
+  "name": "@new-harness/environment-context",
+  "description": "Inject current time, time zone, working directory, and platform into each assembled system prompt",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/context": "*"
+  },
+  "devDependencies": {
+    "@new-harness/context": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

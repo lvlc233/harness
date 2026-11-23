@@ -211,3 +211,21 @@ test('11) guard 在只读模式拦截 write_file，read_file 仍可用', async (
   assert.equal(allowed.results[0]?.content, 'original')
   await harness.dispose()
 })
+test('12) system prompt 包含环境信息', async () => {
+  const { cwd, home } = await dirs()
+  const requests: ChatRequest[] = []
+  const factory: ProviderFactory = () => ({
+    async *stream(request) {
+      requests.push(request)
+      yield { type: 'text-delta', text: 'ok' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const harness = await createHarness({ cwd, home, llmFactory: factory })
+  harness.agent.send({ content: 'hi' })
+  await harness.agent.whenIdle()
+  const system = requests[0]?.messages[0]?.content ?? ''
+  assert.match(system, /Current time:/)
+  assert.match(system, new RegExp(`Working directory: ${cwd.replace(/\\/g, '\\\\')}`))
+  await harness.dispose()
+})
