@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/tool-ask-user",
+  "description": "ask_user tool: let the agent ask the human a question through a host-provided prompt",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

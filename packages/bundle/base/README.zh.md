@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/base` 是所有入口共享的组装。`createHarness(options)` 挂载 `RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`AgentRegistry` 与 `AgentLoop`；注册 DeepSeek provider（或注入的工厂）；打开或创建 JSONL 会话；注册 system prompt section；挂载 `read_file`/`write_file`/`list_dir`、`find_files`/`search_text`、按审批钩子挂载 `run_command`，以及 `fetch_url`（提供后端时再加 `web_search`）；再创建一个绑定到该 record 与模型路由的 agent。返回 context、agent handle、record、session id、home 与 `dispose()`。
+`@new-harness/base` 是所有入口共享的组装。`createHarness(options)` 挂载 `RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`AgentRegistry` 与 `AgentLoop`；注册 DeepSeek provider（或注入的工厂）；打开或创建 JSONL 会话；注册 system prompt section；挂载 `read_file`/`write_file`/`list_dir`、`find_files`/`search_text`、提供 `ask` 时挂载 `ask_user`、按审批钩子挂载 `run_command`，以及 `fetch_url`（提供后端时再加 `web_search`）；再创建一个绑定到该 record 与模型路由的 agent。返回 context、agent handle、record、session id、home 与 `dispose()`。
 
 ## Table of Contents
 
@@ -47,7 +47,8 @@ await harness.dispose()
 - `systemPrompt`——替换默认 system section；
 - `title`——可选的会话显示标题，写入会话元数据；
 - `maxHistoryChars`——历史压缩预算，默认 `24_000`；
-- `search`——可选的 web 搜索后端；没有时不注册 `web_search`；`n- `approve`——shell 审批钩子（`{ command, cwd } => boolean | Promise<boolean>`）；
+- `search`——可选的 web 搜索后端；没有时不注册 `web_search`；
+- `ask`——可选的人类提问实现；没有时不注册 `ask_user`；`n- `approve`——shell 审批钩子（`{ command, cwd } => boolean | Promise<boolean>`）；
 - `llmFactory`——替换 provider 工厂（测试或其它后端）。
 
 ## Understand the implementation
@@ -61,6 +62,7 @@ await harness.dispose()
 - [`@new-harness/tool-fs`](../../fs/tool-fs/README.md)——挂载的文件工具。`n- [`@new-harness/tool-shell`](../../shell/tool-shell/README.md)——挂载的 shell 工具。
 - [`@new-harness/tool-web`](../../web/tool-web/README.md)——fetch 与可选 search 工具。
 - [`@new-harness/tool-search`](../../fs/tool-search/README.md)——文件发现与文本检索。
+- [`@new-harness/tool-ask-user`](../../interaction/tool-ask-user/README.md)——向人提问。
 
 ## Model Experience
 

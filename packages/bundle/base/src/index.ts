@@ -23,6 +23,8 @@ import SessionPersistence from '@new-harness/session-persistence-jsonl'
 import { mountFsTools } from '@new-harness/tool-fs'
 import { mountShellTool } from '@new-harness/tool-shell'
 import { mountSearchTools } from '@new-harness/tool-search'
+import { mountAskUserTool } from '@new-harness/tool-ask-user'
+import type { AskUser } from '@new-harness/tool-ask-user'
 import { mountWebTools } from '@new-harness/tool-web'
 import type { WebSearch } from '@new-harness/tool-web'
 import { compactMessages } from '@new-harness/compaction-basic'
@@ -62,6 +64,8 @@ export interface HarnessOptions {
   readonly title?: string
   /** 历史压缩的字符预算；缺省 24_000。 */
   readonly maxHistoryChars?: number
+  /** 可选的用户提问实现；没有时不注册 ask_user。 */
+  readonly ask?: AskUser
   /** 可选的 web 搜索后端；没有时不注册 web_search。 */
   readonly search?: WebSearch
   /** shell 命令的审批函数；缺省直接放行。 */
@@ -116,6 +120,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   })
   const unmountFs = mountFsTools(ctx, { cwd })
   const unmountSearch = mountSearchTools(ctx, { cwd })
+  const unmountAsk = options.ask === undefined ? () => {} : mountAskUserTool(ctx, { ask: options.ask })
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
   })
@@ -151,6 +156,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       disposed = true
       unmountFs()
       unmountSearch()
+      unmountAsk()
       unmountShell()
       unmountWeb()
       await agent.dispose()

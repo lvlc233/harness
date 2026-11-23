@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/base` is the composition every surface shares. `createHarness(options)` mounts `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRegistry`, and `AgentLoop`; registers the DeepSeek provider (or an injected factory); opens or creates a JSONL session; registers a system-prompt section; mounts `read_file`/`write_file`/`list_dir`, `find_files`/`search_text`, `run_command` with the approval hook, and `fetch_url` (plus `web_search` when a backend is supplied); and creates one agent bound to that record and model route. It returns the context, agent handle, record, session id, home, and a `dispose()`.
+`@new-harness/base` is the composition every surface shares. `createHarness(options)` mounts `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRegistry`, and `AgentLoop`; registers the DeepSeek provider (or an injected factory); opens or creates a JSONL session; registers a system-prompt section; mounts `read_file`/`write_file`/`list_dir`, `find_files`/`search_text`, `ask_user` when `ask` is provided, `run_command` with the approval hook, and `fetch_url` (plus `web_search` when a backend is supplied); and creates one agent bound to that record and model route. It returns the context, agent handle, record, session id, home, and a `dispose()`.
 
 ## Table of Contents
 
@@ -47,7 +47,8 @@ Options:
 - `systemPrompt` — replace the default system section;
 - `title` — optional display title written to session metadata;
 - `maxHistoryChars` — compaction budget for history, default `24_000`;
-- `search` — optional web search backend; without it `web_search` is not registered;`n- `approve` — shell approval hook (`{ command, cwd } => boolean | Promise<boolean>`);
+- `search` — optional web search backend; without it `web_search` is not registered;
+- `ask` — optional human-question implementation; without it `ask_user` is not registered;`n- `approve` — shell approval hook (`{ command, cwd } => boolean | Promise<boolean>`);
 - `llmFactory` — replace the provider factory (tests, other backends).
 
 ## Understand the implementation
@@ -61,6 +62,7 @@ The mount order follows the dependency order: record → llm → context → too
 - [`@new-harness/tool-fs`](../../fs/tool-fs/README.md) — the mounted file tools.`n- [`@new-harness/tool-shell`](../../shell/tool-shell/README.md) — the mounted shell tool.
 - [`@new-harness/tool-web`](../../web/tool-web/README.md) — fetch and optional search tools.
 - [`@new-harness/tool-search`](../../fs/tool-search/README.md) — file discovery and text search.
+- [`@new-harness/tool-ask-user`](../../interaction/tool-ask-user/README.md) — human questions.
 
 ## Model Experience
 

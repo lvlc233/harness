@@ -90,6 +90,13 @@ async function main(): Promise<void> {
       provider: parsed.provider ?? 'deepseek',
       model: parsed.model ?? 'deepseek-chat',
     },
+    ask: async (request) => {
+      if (rl === undefined) throw new Error('no interactive input for ask_user')
+      const choices = request.options === undefined || request.options.length === 0
+        ? ''
+        : '\n' + request.options.map((option, index) => `${index + 1}. ${option}`).join('\n')
+      return await rl.question(`\n? ${request.question}${choices}\n> `)
+    },
     approve: async (request) => {
       const decision = policy.decide(request.command)
       if (decision === 'allow') return true

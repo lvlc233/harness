@@ -116,3 +116,18 @@ test('6) title 选项写入会话元数据', async () => {
   const sessions = await listSessions(home)
   assert.equal(sessions[0]?.title, 'Named Session')
 })
+test('7) ask 选项注册 ask_user 并返回回答', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({
+    cwd,
+    home,
+    llmFactory: say('ok'),
+    ask: (request) => `answer:${request.question}`,
+  })
+  const execution = await harness.ctx.tools.execute([
+    { callId: 'c1', name: 'ask_user', arguments: JSON.stringify({ question: 'color?' }) },
+  ])
+  assert.equal(execution.results[0]?.isError, false)
+  assert.equal(execution.results[0]?.content, 'answer:color?')
+  await harness.dispose()
+})
