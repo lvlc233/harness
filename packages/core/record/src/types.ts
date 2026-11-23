@@ -47,6 +47,10 @@ export interface RecordEventMap {
   'turn/end': { steps: number; outcome: 'completed' | 'failed' | 'cancelled' }
   /** 一步开始；`index` 从 1 开始。 */
   'step/start': { index: number }
+  /** 一步的请求头：这一步用哪条模型路由。 */
+  'request/header': { step: number; provider: string; model: string }
+  /** 一次失败的模型尝试；`step` 对应它所在的步。 */
+  'assistant/attempt': { step: number; outcome: 'failed' | 'cancelled'; error?: string }
   /** 一步结束；记录这一步发出的工具调用数。 */
   'step/end': { index: number; toolCalls: number }
   /** 一条用户提示词。 */

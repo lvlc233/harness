@@ -242,6 +242,11 @@ class LoopDriver implements AgentDriver {
     for (let step = 0; step < maxSteps; step += 1) {
       this.#turnSteps += 1
       record.append('step/start', { index: this.#turnSteps })
+      record.append('request/header', {
+        step: this.#turnSteps,
+        provider: binding.route.provider,
+        model: binding.route.model,
+      })
       const derived = record.deriveMessages().map(toLlmMessage)
       const messages = binding.compact === undefined ? derived : await binding.compact(derived)
       const injected = host.takeInjected().map((injection) => injection.content)
@@ -263,25 +268,36 @@ class LoopDriver implements AgentDriver {
         const requested: Array<{ callId: string; name: string; arguments: string }> = []
         let finishReason: FinishReason | undefined
         let usage: LlmUsage | undefined
-        for await (const event of this.#ctx.llm.stream(
-          {
-            route: binding.route,
-            messages: requestMessages,
-            tools: assembly.tools.length > 0 ? assembly.tools : undefined,
-          },
-          { signal: controller.signal },
-        )) {
-          if (event.type === 'text-delta') {
-            parts.push(event.text)
-            this.#ctx.emit('loop/delta', agent, event.text)
-          } else if (event.type === 'tool-call') {
-            requested.push({ callId: event.callId, name: event.name, arguments: event.arguments })
-          } else {
-            finishReason = event.finishReason
-            usage = event.usage
+        try {
+          for await (const event of this.#ctx.llm.stream(
+            {
+              route: binding.route,
+              messages: requestMessages,
+              tools: assembly.tools.length > 0 ? assembly.tools : undefined,
+            },
+            { signal: controller.signal },
+          )) {
+            if (event.type === 'text-delta') {
+              parts.push(event.text)
+              this.#ctx.emit('loop/delta', agent, event.text)
+            } else if (event.type === 'tool-call') {
+              requested.push({ callId: event.callId, name: event.name, arguments: event.arguments })
+            } else {
+              finishReason = event.finishReason
+              usage = event.usage
+            }
           }
+          if (finishReason === undefined) throw new Error('llm stream ended without a done event')
+        } catch (error) {
+          const cancelled = error instanceof Error
+            && (error.name === 'AbortError' || /abort/i.test(error.message))
+          record.append('assistant/attempt', {
+            step: this.#turnSteps,
+            outcome: cancelled ? 'cancelled' : 'failed',
+            ...(error instanceof Error ? { error: error.message } : {}),
+          })
+          throw error
         }
-        if (finishReason === undefined) throw new Error('llm stream ended without a done event')
         const reply = {
           text: parts.join(''),
           toolCalls: requested,

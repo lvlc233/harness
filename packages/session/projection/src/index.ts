@@ -25,6 +25,8 @@ export interface TurnSummary {
   readonly outcome?: 'completed' | 'failed' | 'cancelled'
   /** 这一轮请求的工具调用总数；老会话省略。 */
   readonly toolCalls?: number
+  /** 这一轮失败的模型尝试数；老会话省略。 */
+  readonly attempts?: number
   /** 这一轮最后一条 assistant 文本；没有时省略。 */
   readonly reply?: string
 }
@@ -52,6 +54,7 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
     input: string
     steps: number
     toolCalls: number
+    attempts: number
     outcome?: TurnSummary['outcome']
     endSeq?: number
     reply?: string
@@ -68,6 +71,7 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
       steps: current.steps,
       ...(current.outcome === undefined ? {} : { outcome: current.outcome }),
       toolCalls: current.toolCalls,
+      attempts: current.attempts,
       ...(current.reply === undefined ? {} : { reply: current.reply }),
     }))
     current = undefined
@@ -78,12 +82,13 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
       close()
       count += 1
       const data = event.data as { input: string }
-      current = { turn: count, startSeq: event.seq, input: data.input, steps: 0, toolCalls: 0 }
+      current = { turn: count, startSeq: event.seq, input: data.input, steps: 0, toolCalls: 0, attempts: 0 }
       continue
     }
     if (current === undefined) continue
     if (event.type === 'step/start') current.steps = Math.max(current.steps, (event.data as { index: number }).index)
     else if (event.type === 'step/end') current.toolCalls += (event.data as { toolCalls: number }).toolCalls
+    else if (event.type === 'assistant/attempt') current.attempts += 1
     else if (event.type === 'assistant/message') current.reply = (event.data as { content: string }).content
     else if (event.type === 'turn/end') {
       const data = event.data as { steps: number; outcome: TurnSummary['outcome'] }

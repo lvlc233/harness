@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Project turn summaries from session record events, with a legacy fallback for sessions without turn/step events."
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-projection` turns a record event log into per-turn summaries: start/end seq, input, step count, outcome, tool-call count, and the last assistant reply. It consumes the durable `turn/*` and `step/*` events; old sessions with only messages fall back to grouping by `user/message`.
+`@new-harness/session-projection` turns a record event log into per-turn summaries: start/end seq, input, step count, outcome, tool-call count, failed model attempts, and the last assistant reply. It consumes the durable `turn/*` and `step/*` events; old sessions with only messages fall back to grouping by `user/message`.
 
 ## Table of Contents
 
@@ -41,7 +41,7 @@ npm run chat -- turns <id>
 
 ## Understand the implementation
 
-If any `turn/start` exists, the projection walks lifecycle events: `turn/start` opens a summary, `step/start` tracks the highest index, `step/end` adds tool calls, `assistant/message` records the reply, and `turn/end` closes with outcome and steps. An unclosed turn is returned with `steps` set but no `outcome`/`endSeq`. Without any `turn/start`, it groups messages by `user/message` and attaches the following assistant text, leaving lifecycle fields absent.
+If any `turn/start` exists, the projection walks lifecycle events: `turn/start` opens a summary, `step/start` tracks the highest index, `step/end` adds tool calls, `assistant/attempt` counts failed model tries, `assistant/message` records the reply, and `turn/end` closes with outcome and steps. An unclosed turn is returned with `steps` set but no `outcome`/`endSeq`. Without any `turn/start`, it groups messages by `user/message` and attaches the following assistant text, leaving lifecycle fields absent.
 
 ## Further Exploration
 

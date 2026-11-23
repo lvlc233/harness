@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 会话投影的契约测试：完整轮、失败轮与老会话回退。
  */
 
@@ -40,6 +40,7 @@ test('1) 完整两 step 轮次', () => {
     steps: 2,
     outcome: 'completed',
     toolCalls: 1,
+    attempts: 0,
     reply: 'done',
   })
 })
@@ -72,4 +73,17 @@ test('3) 老会话按 user 消息分轮', () => {
     { turn: 1, startSeq: 0, input: 'one', reply: 'a1' },
     { turn: 2, startSeq: 2, input: 'two', reply: 'a2' },
   ])
+})
+
+test('4) 失败的模型尝试计入 attempts', () => {
+  const events = [
+    event(0, 'turn/start', { input: 'x' }),
+    event(1, 'step/start', { index: 1 }),
+    event(2, 'request/header', { step: 1, provider: 'p', model: 'm' }),
+    event(3, 'assistant/attempt', { step: 1, outcome: 'failed', error: 'boom' }),
+    event(4, 'turn/end', { steps: 1, outcome: 'failed' }),
+  ]
+  const turns = projectTurns(events)
+  assert.equal(turns[0]?.attempts, 1)
+  assert.equal(turns[0]?.outcome, 'failed')
 })

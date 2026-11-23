@@ -74,7 +74,8 @@ async function main(): Promise<void> {
         const state = turn.outcome ?? 'open'
         const steps = turn.steps === undefined ? 'steps=?' : `steps=${turn.steps}`
         const tools = turn.toolCalls === undefined ? 'tools=?' : `tools=${turn.toolCalls}`
-        stdout.write(`#${turn.turn} ${state} ${steps} ${tools}\n  input: ${oneLine(turn.input)}\n`)
+        const attempts = turn.attempts === undefined ? 'attempts=?' : `attempts=${turn.attempts}`
+        stdout.write(`#${turn.turn} ${state} ${steps} ${tools} ${attempts}\n  input: ${oneLine(turn.input)}\n`)
         if (turn.reply !== undefined) stdout.write(`  reply: ${oneLine(turn.reply)}\n`)
       }
     }

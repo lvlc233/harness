@@ -76,7 +76,9 @@ const handle = await ctx.agents.create({
 turn/start { input, source? }
 user/message
 step/start { index }        // index starts at 1
+request/header { step, provider, model }
 assistant/message ...
+assistant/attempt { step, outcome, error? } // failed/cancelled tries
 step/end { index, toolCalls }
 turn/end { steps, outcome } // completed | failed | cancelled
 ```

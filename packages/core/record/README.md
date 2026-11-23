@@ -63,7 +63,7 @@ record.events()     // readonly RecordEvent[], frozen, in seq order
 
 `append()` returns the committed `RecordEvent` and assigns `seq` densely from 0, plus one `time` epoch-millisecond timestamp. The payload must round-trip through JSON losslessly: `bigint`, functions, symbols, `undefined` values, non-finite numbers, cycles, sparse array holes, and non-plain objects (`Date`, `Map`, class instances) are rejected with `record event data is not lossless JSON at <path>: <reason>`, and a rejected payload commits nothing.
 
-Besides the three message events, the loop writes durable lifecycle events: `turn/start { input, source? }`, `turn/end { steps, outcome }`, `step/start { index }`, and `step/end { index, toolCalls }`. They are logged but not projected into model history, so replay can reconstruct turn/step boundaries without changing what the model sees.
+Besides the three message events, the loop writes durable lifecycle events: `turn/start { input, source? }`, `turn/end { steps, outcome }`, `step/start { index }`, `step/end { index, toolCalls }`, `request/header { step, provider, model }`, and `assistant/attempt { step, outcome, error? }`. They are logged but not projected into model history, so replay can reconstruct turn/step boundaries and failed model attempts without changing what the model sees.
 
 ### Derive model history
 

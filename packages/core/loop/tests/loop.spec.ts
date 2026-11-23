@@ -571,13 +571,14 @@ test('19) turn/step 生命周期写入 record，步骤与结果可从日志重�
     'turn/start',
     'user/message',
     'step/start',
+    'request/header',
     'assistant/message',
     'step/end',
     'turn/end',
   ])
   assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'completed' })
   assert.deepEqual(events[2]?.data, { index: 1 })
-  assert.deepEqual(events[4]?.data, { index: 1, toolCalls: 0 })
+  assert.deepEqual(events[5]?.data, { index: 1, toolCalls: 0 })
   await handle.dispose()
 })
 
@@ -596,8 +597,11 @@ test('20) 模型失败时 turn/end 记录 failed，且不留下 step/end', async
     'turn/start',
     'user/message',
     'step/start',
+    'request/header',
+    'assistant/attempt',
     'turn/end',
   ])
   assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'failed' })
+  assert.deepEqual(events[4]?.data, { step: 1, outcome: 'failed', error: 'provider "stub" failed: boom' })
   await handle.dispose()
 })
