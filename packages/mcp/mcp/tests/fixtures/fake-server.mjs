@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+﻿#!/usr/bin/env node
 /** 测试用最小 MCP stdio 服务器：initialize、tools/list、tools/call。 */
 import { createInterface } from 'node:readline'
 
@@ -43,6 +43,14 @@ lines.on('line', (line) => {
         },
       ],
     })
+    return
+  }
+  if (method === 'resources/list') {
+    send({ resources: [{ uri: 'mem://note', name: 'note', description: 'A note', mimeType: 'text/plain' }] })
+    return
+  }
+  if (method === 'resources/read') {
+    send({ contents: [{ uri: params?.uri ?? 'mem://note', mimeType: 'text/plain', text: 'resource text' }] })
     return
   }
   if (method === 'tools/call') {

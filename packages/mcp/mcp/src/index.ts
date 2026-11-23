@@ -48,6 +48,18 @@ export interface McpCallResult {
   readonly isError: boolean
 }
 
+/** 一个远程资源。 */
+export interface McpResource {
+  /** 资源 URI。 */
+  readonly uri: string
+  /** 显示名。 */
+  readonly name: string
+  /** 说明。 */
+  readonly description?: string
+  /** MIME 类型。 */
+  readonly mimeType?: string
+}
+
 /** 请求超时；默认 30 秒。 */
 const REQUEST_TIMEOUT_MS = 30_000
 
@@ -218,6 +230,49 @@ export class McpClient {
     }
   }
 
+  /**
+   * 列出服务器资源；不支持时由调用方处理 rejection。
+   * @returns 资源数组。
+   */
+  async listResources(): Promise<readonly McpResource[]> {
+    const result = await this.request('resources/list', {}) as { resources?: unknown }
+    const resources = Array.isArray(result.resources) ? result.resources : []
+    return Object.freeze(resources.map((resource, index) => {
+      if (typeof resource !== 'object' || resource === null) {
+        throw new Error(`mcp server "${this.config.name}" resource ${index} is invalid`)
+      }
+      const value = resource as Record<string, unknown>
+      if (typeof value.uri !== 'string' || typeof value.name !== 'string') {
+        throw new Error(`mcp server "${this.config.name}" resource ${index} needs uri and name`)
+      }
+      return {
+        uri: value.uri,
+        name: value.name,
+        ...(typeof value.description === 'string' ? { description: value.description } : {}),
+        ...(typeof value.mimeType === 'string' ? { mimeType: value.mimeType } : {}),
+      }
+    }))
+  }
+
+  /**
+   * 读取一个资源。
+   * @param uri - 资源 URI。
+   * @returns 文本内容。
+   */
+  async readResource(uri: string): Promise<string> {
+    const result = await this.request('resources/read', { uri }) as { contents?: unknown }
+    const parts: string[] = []
+    if (Array.isArray(result.contents)) {
+      for (const item of result.contents) {
+        if (typeof item !== 'object' || item === null) continue
+        const value = item as Record<string, unknown>
+        if (typeof value.text === 'string') parts.push(value.text)
+        else if (typeof value.blob === 'string') parts.push(`[blob ${String(value.mimeType ?? 'application/octet-stream')}]`)
+      }
+    }
+    return parts.length === 0 ? '(empty resource)' : parts.join('\n')
+  }
+
   /** 关闭服务器进程。 */
   close(): void {
     if (this.closing) return
@@ -321,6 +376,40 @@ export async function mountMcpTools(ctx: Context, home: string): Promise<() => v
           },
         }
         disposers.push(ctx.tools.declare(definition))
+      }
+      let resources: readonly McpResource[] = []
+      try {
+        resources = await client.listResources()
+      } catch {
+        // 服务器不支持 resources 时不影响 tools。
+      }
+      if (resources.length > 0) {
+        const listTool: ToolDefinition = {
+          name: `${config.name}__list_resources`,
+          description: `List resources from MCP server ${config.name}.`,
+          parameters: { type: 'object', properties: {}, additionalProperties: false },
+          execute: (): ToolResult => ({
+            content: JSON.stringify(resources, null, 2),
+          }),
+        }
+        const readTool: ToolDefinition = {
+          name: `${config.name}__read_resource`,
+          description: `Read one resource from MCP server ${config.name}.`,
+          parameters: {
+            type: 'object',
+            properties: { uri: { type: 'string', description: 'Resource URI.' } },
+            required: ['uri'],
+            additionalProperties: false,
+          },
+          execute: async (input): Promise<ToolResult> => {
+            if (typeof input !== 'object' || input === null) throw new Error('input must be an object')
+            const uri = (input as Record<string, unknown>).uri
+            if (typeof uri !== 'string' || uri.length === 0) throw new Error('"uri" must be a non-empty string')
+            return { content: await client.readResource(uri) }
+          },
+        }
+        disposers.push(ctx.tools.declare(listTool))
+        disposers.push(ctx.tools.declare(readTool))
       }
     }
   } catch (error) {

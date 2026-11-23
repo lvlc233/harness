@@ -47,6 +47,9 @@ test('2) 启动、列出工具并调用 echo', async () => {
   const echoed = await client.callTool('echo', { text: 'hi' })
   assert.equal(echoed.isError, false)
   assert.equal(echoed.content, 'echo:hi')
+  const resources = await client.listResources()
+  assert.equal(resources[0]?.uri, 'mem://note')
+  assert.equal(await client.readResource('mem://note'), 'resource text')
   const failed = await client.callTool('fail', {})
   assert.equal(failed.isError, true)
   assert.equal(failed.content, 'boom')
@@ -65,6 +68,14 @@ test('3) mountMcpTools 把远程工具挂成命名空间工具', async () => {
   ])
   assert.equal(execution.results[0]?.isError, false)
   assert.equal(execution.results[0]?.content, 'echo:hello')
+  const resources = await ctx.tools.execute([
+    { callId: 'c2', name: 'fake__list_resources', arguments: '{}' },
+  ])
+  assert.match(resources.results[0]?.content ?? '', /mem:\/\/note/)
+  const read = await ctx.tools.execute([
+    { callId: 'c3', name: 'fake__read_resource', arguments: JSON.stringify({ uri: 'mem://note' }) },
+  ])
+  assert.equal(read.results[0]?.content, 'resource text')
   dispose()
   await ctx.fiber.dispose()
 })
