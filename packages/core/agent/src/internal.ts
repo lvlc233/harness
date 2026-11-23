@@ -93,9 +93,6 @@ export class AgentRuntime implements Agent {
     this.#onDispose = options.onDispose
     const self = this
     this.#host = {
-      get handle() {
-        return self.handle
-      },
       setPhase: (next) => this.#setPhase(next),
       idle: () => this.#idle(),
       fail: (error) => this.#fail(error),

@@ -11,7 +11,7 @@
 import { brandString } from '@new-harness/brand'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
-import type { AgentHandle } from '@new-harness/agent'
+import type { Agent, AgentHandle, AgentId } from '@new-harness/agent'
 import type { ActivationId, StartActivationOptions, SubagentActivation, SubagentProvider } from './types.ts'
 import { SubagentError } from './types.ts'
 
@@ -20,7 +20,7 @@ export * from './types.ts'
 /** 一个已发布的 activation 及其运行时状态。 */
 interface ActivationNode {
   readonly activation: SubagentActivation
-  readonly parent: AgentHandle
+  readonly parent: Agent
   readonly child: AgentHandle
   disposed: boolean
 }
@@ -114,8 +114,8 @@ export class SubagentRuntime extends Service {
     if (typeof options.prompt !== 'string' || options.prompt.length === 0) {
       fail('SUBAGENT_INVALID', 'subagent prompt must be a non-empty string')
     }
-    if (this.ctx.agents.get(parent.agent.id) !== parent.agent) {
-      fail('SUBAGENT_INVALID', `parent agent "${parent.agent.id}" is not live`)
+    if (this.ctx.agents.get(parent.id) !== parent) {
+      fail('SUBAGENT_INVALID', `parent agent "${parent.id}" is not live`)
     }
     const provider = options.provider === undefined
       ? this.providers.values().next().value
@@ -125,7 +125,7 @@ export class SubagentRuntime extends Service {
         ? 'no subagent provider is registered'
         : `no subagent provider named "${options.provider}"`)
     }
-    const parentId = String(parent.agent.id)
+    const parentId = String(parent.id)
     const depth = (this.depths.get(parentId) ?? 0) + 1
     const maxDepth = options.maxDepth ?? Number.POSITIVE_INFINITY
     if (depth > maxDepth) {
@@ -154,7 +154,7 @@ export class SubagentRuntime extends Service {
     let disposed = false
     const activation: SubagentActivation = Object.freeze({
       id,
-      parentId: parent.agent.id,
+      parentId: parent.id,
       childId: child.agent.id,
       name: options.label ?? childId,
       depth,
@@ -190,7 +190,7 @@ export class SubagentRuntime extends Service {
    * @param parentId - 父 agent 身份。
    * @returns 冻结的 activation 数组。
    */
-  childrenOf(parentId: AgentHandle['agent']['id']): readonly SubagentActivation[] {
+  childrenOf(parentId: AgentId): readonly SubagentActivation[] {
     return Object.freeze((this.children.get(String(parentId)) ?? []).map((node) => node.activation))
   }
 
@@ -199,7 +199,7 @@ export class SubagentRuntime extends Service {
    * @param childId - 子 agent 身份。
    * @returns activation；没有时为 undefined。
    */
-  activationOf(childId: AgentHandle['agent']['id']): SubagentActivation | undefined {
+  activationOf(childId: AgentId): SubagentActivation | undefined {
     return this.byChild.get(String(childId))?.activation
   }
 
@@ -208,7 +208,7 @@ export class SubagentRuntime extends Service {
    * @param agentId - agent 身份。
    * @returns 深度。
    */
-  depthOf(agentId: AgentHandle['agent']['id']): number | undefined {
+  depthOf(agentId: AgentId): number | undefined {
     return this.depths.get(String(agentId))
   }
 
@@ -216,7 +216,7 @@ export class SubagentRuntime extends Service {
    * 释放某个父 agent 的全部后代，先深后浅。
    * @param parentId - 父 agent 身份。
    */
-  async disposeDescendants(parentId: AgentHandle['agent']['id']): Promise<void> {
+  async disposeDescendants(parentId: AgentId): Promise<void> {
     const nodes: ActivationNode[] = []
     const collect = (id: string): void => {
       for (const node of this.children.get(id) ?? []) {

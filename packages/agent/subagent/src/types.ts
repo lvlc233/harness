@@ -8,7 +8,7 @@
  */
 
 import type { Branded } from '@new-harness/brand'
-import type { AgentHandle, AgentId } from '@new-harness/agent'
+import type { Agent, AgentHandle, AgentId } from '@new-harness/agent'
 
 /** 一次子 agent 执行的身份。 */
 export type ActivationId = Branded<'ActivationId'>
@@ -24,7 +24,7 @@ export interface SubagentResult {
 /** provider 启动一次子执行时拿到的请求。 */
 export interface SubagentProviderRequest {
   /** 发起委派的父 agent。 */
-  readonly parent: AgentHandle
+  readonly parent: Agent
   /** 初始任务文本。 */
   readonly prompt: string
   /** 可选的显示标签。 */
@@ -78,7 +78,7 @@ export interface SubagentActivation {
 /** `startActivation()` 的选项。 */
 export interface StartActivationOptions {
   /** 父 agent；其身份决定树位置。 */
-  readonly parent: AgentHandle
+  readonly parent: Agent
   /** 初始任务文本。 */
   readonly prompt: string
   /** 可选的显示标签。 */

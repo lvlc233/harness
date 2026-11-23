@@ -53,7 +53,7 @@ await ctx.use(SubagentDelegateTool)
 }
 ```
 
-loop 执行工具批时会自动传入调用方 agent 的 handle；直接调 `ctx.tools.execute()` 需要自己传 `{ agent: <AgentHandle> }`。
+loop 执行工具批时会自动传入调用方 agent；直接调 `ctx.tools.execute()` 需要自己传 `{ agent: <Agent> }`。
 
 ## Understand the implementation
 
@@ -72,8 +72,8 @@ loop 执行工具批时会自动传入调用方 agent 的 handle；直接调 `ct
 ## Further Exploration
 
 - [`@new-harness/subagent`](../subagent/README.md)——activation、provider seam、树与释放。
-- [`@new-harness/tools`](../../core/tools/README.md)——工具声明与执行，包括调用方 agent handle。
-- [`@new-harness/agent`](../../core/agent/README.md)——只读 agent 与 driver host 的 handle。
+- [`@new-harness/tools`](../../core/tools/README.md)——工具声明与执行，包括调用方 agent。
+- [`@new-harness/agent`](../../core/agent/README.md)——只读的 agent 身份。
 
 ## Model Experience
 

@@ -53,7 +53,7 @@ await ctx.use(SubagentDelegateTool)
 }
 ```
 
-The loop passes the calling agent's handle automatically; a direct `ctx.tools.execute()` call must pass `{ agent: <AgentHandle> }`.
+The loop passes the calling agent automatically; a direct `ctx.tools.execute()` call must pass `{ agent: <Agent> }`.
 
 ## Understand the implementation
 
@@ -72,8 +72,8 @@ Invalid input, missing caller, dead caller, provider errors, and child failures 
 ## Further Exploration
 
 - [`@new-harness/subagent`](../subagent/README.md) — activation, provider seam, tree, and disposal.
-- [`@new-harness/tools`](../../core/tools/README.md) — declaration and execution, including the calling agent handle.
-- [`@new-harness/agent`](../../core/agent/README.md) — read-only agents and the driver host's handle.
+- [`@new-harness/tools`](../../core/tools/README.md) — declaration and execution, including the calling agent.
+- [`@new-harness/agent`](../../core/agent/README.md) — read-only agent identity.
 
 ## Model Experience
 

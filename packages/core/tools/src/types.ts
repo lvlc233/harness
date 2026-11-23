@@ -7,7 +7,7 @@
  * @module @new-harness/tools/types
  */
 
-import type { AgentHandle } from '@new-harness/agent'
+import type { Agent } from '@new-harness/agent'
 
 /** 一次工具执行返回给模型的内容。 */
 export interface ToolResult {
@@ -21,8 +21,8 @@ export interface ToolResult {
 export interface ToolExecutionContext {
   /** 本次调用的取消信号；工具可以选择监听。 */
   readonly signal: AbortSignal
-  /** 调用方 agent 的命令面；由执行方（如 agent loop）填入。 */
-  readonly agent?: AgentHandle
+  /** 调用方 agent；由执行方（如 agent loop）填入。 */
+  readonly agent?: Agent
 }
 
 /** 一个可被模型调用的工具声明。 */
@@ -60,8 +60,8 @@ export interface ExecuteOptions {
   readonly signal?: AbortSignal
   /** 并发上限；默认 10。 */
   readonly maxParallelToolCalls?: number
-  /** 调用方 agent 的命令面，原样交给每个工具的执行上下文。 */
-  readonly agent?: AgentHandle
+  /** 调用方 agent，原样交给每个工具的执行上下文。 */
+  readonly agent?: Agent
 }
 
 /** 一次批量执行的结果。 */

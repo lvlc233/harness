@@ -56,7 +56,7 @@ ctx.subagents.registerProvider({
 
 ```text
 const activation = await ctx.subagents.startActivation({
-  parent,
+  parent: parent.agent,
   prompt: 'research this',
   label: 'researcher',
   maxDepth: 2,

@@ -78,8 +78,8 @@ export class SubagentDelegateTool extends Service {
         if (parent === undefined) {
           return { content: 'delegate has no calling agent', isError: true }
         }
-        if (ctx.agents.get(parent.agent.id) !== parent.agent) {
-          return { content: `calling agent "${parent.agent.id}" is not live`, isError: true }
+        if (ctx.agents.get(parent.id) !== parent) {
+          return { content: `calling agent "${parent.id}" is not live`, isError: true }
         }
         let activation
         try {

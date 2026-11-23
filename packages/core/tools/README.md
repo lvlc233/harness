@@ -46,7 +46,7 @@ ctx.tools.declare({
 })
 ```
 
-`execute()` may return a result or a promise of one. Its second argument carries `signal`, an `AbortSignal` the tool may listen to, and `agent`, the calling agent's handle when the executor is an agent loop; without a caller-provided signal each call receives a fresh signal that never aborts.
+`execute()` may return a result or a promise of one. Its second argument carries `signal`, an `AbortSignal` the tool may listen to, and `agent`, the calling agent when the executor is an agent loop; without a caller-provided signal each call receives a fresh signal that never aborts.
 
 ### Execute a batch of calls
 

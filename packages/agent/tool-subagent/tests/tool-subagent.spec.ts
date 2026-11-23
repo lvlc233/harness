@@ -67,7 +67,7 @@ test('1) 带 caller 的 delegate 启动子 agent 并返回结果', async () => {
   const parent = await ctx.agents.create({})
   const execution = await ctx.tools.execute(
     [{ callId: 'call-1', name: 'delegate', arguments: JSON.stringify({ prompt: 'hi' }) }],
-    { agent: parent },
+    { agent: parent.agent },
   )
   assert.equal(execution.results[0]?.isError, false)
   assert.equal(execution.results[0]?.content, 'done:hi')
@@ -88,7 +88,7 @@ test('2) 没有 caller 或以未知 caller 调用时返回错误结果', async (
   await dead.dispose()
   const unknown = await ctx.tools.execute(
     [{ callId: 'call-2', name: 'delegate', arguments: JSON.stringify({ prompt: 'hi' }) }],
-    { agent: dead },
+    { agent: dead.agent },
   )
   assert.equal(unknown.results[0]?.isError, true)
   assert.match(unknown.results[0]?.content ?? '', /not live/)
@@ -99,7 +99,7 @@ test('3) prompt 非法时返回错误结果', async () => {
   const parent = await ctx.agents.create({})
   const execution = await ctx.tools.execute(
     [{ callId: 'call-1', name: 'delegate', arguments: JSON.stringify({ prompt: '' }) }],
-    { agent: parent },
+    { agent: parent.agent },
   )
   assert.equal(execution.results[0]?.isError, true)
   assert.match(execution.results[0]?.content ?? '', /non-empty string prompt/)
@@ -118,7 +118,7 @@ test('4) 子执行失败时返回 isError', async () => {
   const parent = await ctx.agents.create({})
   const execution = await ctx.tools.execute(
     [{ callId: 'call-1', name: 'delegate', arguments: JSON.stringify({ prompt: 'hi', provider: 'broken' }) }],
-    { agent: parent },
+    { agent: parent.agent },
   )
   assert.equal(execution.results[0]?.isError, true)
   assert.match(execution.results[0]?.content ?? '', /subagent failed/)

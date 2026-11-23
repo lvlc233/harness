@@ -80,7 +80,7 @@ async function assertCode(action: () => Promise<unknown>, code: string): Promise
 test('1) 启动 activation：树、深度、结果', async () => {
   const { ctx } = await boot()
   const parent = await ctx.agents.create({})
-  const activation = await ctx.subagents.startActivation({ parent, prompt: 'research' })
+  const activation = await ctx.subagents.startActivation({ parent: parent.agent, prompt: 'research' })
 
   assert.equal(ctx.subagents.childrenOf(parent.agent.id).length, 1)
   assert.equal(ctx.subagents.activationOf(activation.childId)?.id, activation.id)
@@ -99,16 +99,16 @@ test('1) 启动 activation：树、深度、结果', async () => {
 test('2) 多层级：子可以作为父，深度限制生效', async () => {
   const { ctx, children } = await boot()
   const root = await ctx.agents.create({})
-  const first = await ctx.subagents.startActivation({ parent: root, prompt: 'one', maxDepth: 2 })
+  const first = await ctx.subagents.startActivation({ parent: root.agent, prompt: 'one', maxDepth: 2 })
   const firstChild = children.find((handle) => handle.agent.id === first.childId)
   assert.ok(firstChild)
-  const second = await ctx.subagents.startActivation({ parent: firstChild, prompt: 'two', maxDepth: 2 })
+  const second = await ctx.subagents.startActivation({ parent: firstChild.agent, prompt: 'two', maxDepth: 2 })
   assert.equal(second.depth, 2)
 
   const secondChild = children.find((handle) => handle.agent.id === second.childId)
   assert.ok(secondChild)
   await assertCode(
-    () => ctx.subagents.startActivation({ parent: secondChild, prompt: 'three', maxDepth: 2 }),
+    () => ctx.subagents.startActivation({ parent: secondChild.agent, prompt: 'three', maxDepth: 2 }),
     'SUBAGENT_DEPTH_EXCEEDED',
   )
   await second.dispose()
@@ -126,9 +126,9 @@ test('3) 重复子 agent 被拒绝', async () => {
       return { child: shared, result: Promise.resolve({ childId: shared.agent.id, content: 'x' }) }
     },
   })
-  const first = await ctx.subagents.startActivation({ parent, prompt: 'a', provider: 'shared' })
+  const first = await ctx.subagents.startActivation({ parent: parent.agent, prompt: 'a', provider: 'shared' })
   await assertCode(
-    () => ctx.subagents.startActivation({ parent, prompt: 'b', provider: 'shared' }),
+    () => ctx.subagents.startActivation({ parent: parent.agent, prompt: 'b', provider: 'shared' }),
     'SUBAGENT_DUPLICATE_CHILD',
   )
   await first.dispose()
@@ -138,11 +138,11 @@ test('3) 重复子 agent 被拒绝', async () => {
 test('4) 父被销毁时后代 child-first 释放', async () => {
   const { ctx, children } = await boot()
   const root = await ctx.agents.create({})
-  const first = await ctx.subagents.startActivation({ parent: root, prompt: 'one' })
+  const first = await ctx.subagents.startActivation({ parent: root.agent, prompt: 'one' })
   // 用子 agent 的 handle 作为第二层的父。
   const childHandle = children.find((handle) => handle.agent.id === first.childId)
   assert.ok(childHandle)
-  const second = await ctx.subagents.startActivation({ parent: childHandle, prompt: 'two' })
+  const second = await ctx.subagents.startActivation({ parent: childHandle.agent, prompt: 'two' })
   assert.equal(second.depth, 2)
 
   const stopped: string[] = []
@@ -155,7 +155,7 @@ test('4) 父被销毁时后代 child-first 释放', async () => {
 test('5) dispose 后 send/interrupt 被拒绝', async () => {
   const { ctx } = await boot()
   const parent = await ctx.agents.create({})
-  const activation = await ctx.subagents.startActivation({ parent, prompt: 'x' })
+  const activation = await ctx.subagents.startActivation({ parent: parent.agent, prompt: 'x' })
   await activation.dispose()
   assert.throws(
     () => activation.send('again'),
