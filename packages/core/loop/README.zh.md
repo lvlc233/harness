@@ -1,4 +1,4 @@
----
+﻿---
 description: "`ctx.agentLoop` 驱动工厂：把每一轮写进绑定 record 的 ReAct step 循环——section 组装、每步一次模型调用、工具执行，以及为未应答调用补 `isError` 结果。"
 kind: "package-reference"
 ---
@@ -134,6 +134,10 @@ user input ──> record: user/message
 ```
 
 driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来源，所以第 *n* 步写下的工具结果，第 *n+1* 步的请求不用复制就能看到。`assembly.messages` 在补上 system 消息后原样使用；loop 不额外插入自己的消息。
+
+### 流式输出
+
+每一步消费 `ctx.llm.stream`，不再等完整回复。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。工具调用与结束原因同样从流里收集；没有 `done` 的流会让该 step 失败。record 与持久化格式不变。
 
 ### 工具失败补偿
 

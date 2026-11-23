@@ -1,4 +1,4 @@
----
+﻿---
 description: "The `ctx.agentLoop` driver factory: a ReAct step loop that writes each turn into a bound record — section assembly, one model call per step, tool execution, and `isError` results for unanswered calls."
 kind: "package-reference"
 ---
@@ -134,6 +134,10 @@ user input ──> record: user/message
 ```
 
 The driver holds no conversation state: `record.deriveMessages()` is the only source of history, which is why a tool result written in step *n* is visible to the request in step *n+1* with no copying. The `assembly.messages` array is used as-is after prepending the system message; the loop adds no messages of its own.
+
+### Streaming
+
+Each step consumes `ctx.llm.stream` instead of waiting for a whole reply. `text-delta` events are re-emitted as `loop/delta(agent, text)` for incremental UIs, and the same events are aggregated into one `assistant/message` record entry. Tool calls and the finish reason are collected the same way; a stream without `done` fails the step. Record and persistence formats do not change.
 
 ### Tool failure compensation
 

@@ -64,17 +64,22 @@ async function main(): Promise<void> {
   const rl = createInterface({ input: stdin, output: stdout, terminal: true })
   let running = false
   let closing = false
+  let turnDelta = false
 
   harness.ctx.on('record/append', (record, event) => {
     if (record.id !== harness.record.id) return
     if (event.type === 'assistant/message') {
       const data = event.data as { content: string; toolCalls?: readonly { name: string }[] }
-      if (data.content.trim().length > 0) stdout.write(`\n${data.content}\n`)
+      if (!turnDelta && data.content.trim().length > 0) stdout.write(`\n${data.content}\n`)
       for (const call of data.toolCalls ?? []) stdout.write(`[tool] ${call.name}\n`)
     } else if (event.type === 'tool/result') {
       const data = event.data as { content: string; isError?: boolean }
       stdout.write(`[${data.isError === true ? 'tool error' : 'tool result'}] ${oneLine(data.content)}\n`)
     }
+  })
+  harness.ctx.on('loop/delta', (_agent, text) => {
+    turnDelta = true
+    stdout.write(text)
   })
   harness.ctx.on('agent/error', (_agent, error) => {
     stdout.write(`\n[error] ${describe(error)}\n`)
@@ -112,6 +117,7 @@ async function main(): Promise<void> {
       continue
     }
     running = true
+    turnDelta = false
     harness.agent.send({ content: text })
     try {
       await harness.agent.whenIdle()
@@ -119,6 +125,8 @@ async function main(): Promise<void> {
       stdout.write(`\n[turn failed] ${describe(error)}\n`)
     } finally {
       running = false
+      if (turnDelta) stdout.write('\n')
+      turnDelta = false
     }
   }
 

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * base 组装的契约测试：一轮对话、文件工具、持久化恢复与继续对话。
  */
 
@@ -74,5 +74,16 @@ test('3) 指定不存在的 sessionId 时新建该会话', async () => {
   const harness = await createHarness({ cwd, home, sessionId: 'fixed', llmFactory: say('ok') })
   assert.equal(harness.sessionId, 'fixed')
   assert.equal(harness.record.id, 'fixed')
+  await harness.dispose()
+})
+
+test('4) loop 在轮次中发出文本增量', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('hello') })
+  const deltas: string[] = []
+  harness.ctx.on('loop/delta', (_agent, text) => deltas.push(text))
+  harness.agent.send({ content: 'hi' })
+  await harness.agent.whenIdle()
+  assert.deepEqual(deltas.join(''), 'hello')
   await harness.dispose()
 })

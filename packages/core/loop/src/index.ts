@@ -1,4 +1,4 @@
-﻿/**
+/**
  * loop service（`ctx.agentLoop`）：向 `ctx.agents` 注册一个 driver 工厂，
  * 每个 agent 的一轮输入按 ReAct step 循环推进：组装材料、调模型、执行工具，
  * 直到模型不再请求工具；全过程写进绑定好的 record。
@@ -21,7 +21,7 @@ import type {
   InboxEntry,
 } from '@new-harness/agent'
 import type { CallId, Message, Record as RecordLog, RecordId } from '@new-harness/record'
-import type { LlmMessage } from '@new-harness/llm'
+import type { FinishReason, LlmMessage, LlmUsage } from '@new-harness/llm'
 import type { LoopBinding } from './types.ts'
 
 export * from './types.ts'
@@ -219,14 +219,35 @@ class LoopDriver implements AgentDriver {
       const controller = new AbortController()
       this.#inflight = controller
       try {
-        const reply = await this.#ctx.llm.call(
+        const parts: string[] = []
+        const requested: Array<{ callId: string; name: string; arguments: string }> = []
+        let finishReason: FinishReason | undefined
+        let usage: LlmUsage | undefined
+        for await (const event of this.#ctx.llm.stream(
           {
             route: binding.route,
             messages: requestMessages,
             tools: assembly.tools.length > 0 ? assembly.tools : undefined,
           },
           { signal: controller.signal },
-        )
+        )) {
+          if (event.type === 'text-delta') {
+            parts.push(event.text)
+            this.#ctx.emit('loop/delta', agent, event.text)
+          } else if (event.type === 'tool-call') {
+            requested.push({ callId: event.callId, name: event.name, arguments: event.arguments })
+          } else {
+            finishReason = event.finishReason
+            usage = event.usage
+          }
+        }
+        if (finishReason === undefined) throw new Error('llm stream ended without a done event')
+        const reply = {
+          text: parts.join(''),
+          toolCalls: requested,
+          finishReason,
+          ...(usage === undefined ? {} : { usage }),
+        }
         if (reply.toolCalls.length === 0) {
           record.append('assistant/message', { content: reply.text })
           return
@@ -299,6 +320,11 @@ declare module 'cordis' {
   interface Context {
     /** 由 `AgentLoop` service 提供的 agent 驱动器装配点。 */
     agentLoop: AgentLoop
+  }
+
+  interface Events {
+    /** 模型流式产出的一段正文；UI 可增量显示。 */
+    'loop/delta'(agent: Agent, text: string): void
   }
 }
 

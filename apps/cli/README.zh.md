@@ -1,4 +1,4 @@
-# @new-harness/cli
+﻿# @new-harness/cli
 
 [English](README.md) | 中文
 
@@ -37,6 +37,6 @@ REPL 内：
 
 ## Known Limitations
 
-- 没有流式输出；一轮结束后才显示回复。
+- 流式只覆盖正文；工具调用与结果在 step 结束后显示。
 - 没有工具审批；文件工具只检查工作目录边界。
 - 一个进程一个会话；没有会话选择器。

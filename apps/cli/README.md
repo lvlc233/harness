@@ -1,4 +1,4 @@
-# @new-harness/cli
+﻿# @new-harness/cli
 
 English | [中文](README.zh.md)
 
@@ -37,6 +37,6 @@ Inside the REPL:
 
 ## Known Limitations
 
-- No streaming; the reply appears after the turn finishes.
+- Streaming is text-only; tool calls and results appear after the step completes.
 - No tool approval; file tools only enforce the working-directory boundary.
 - One session per process; no session picker.
