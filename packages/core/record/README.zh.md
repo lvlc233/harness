@@ -81,7 +81,7 @@ const messages: readonly Message[] = record.deriveMessages()
 | Event 类型 | 派生出的消息 |
 |---|---|
 | `user/message` | `{ role: 'user', content }` |
-| `assistant/message` | `{ role: 'assistant', content }`，event 带 `toolCalls` 时一并带上 |
+| `assistant/message`（可选 `usage { inputTokens, outputTokens }`） | `{ role: 'assistant', content }`，event 带 `toolCalls` 时一并带上 |
 | `tool/result` | `{ role: 'tool', callId, content }`，event 带 `isError` 时补 `isError: true` |
 
 ### 覆盖 projection

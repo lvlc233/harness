@@ -105,7 +105,10 @@ async function main(): Promise<void> {
         const steps = turn.steps === undefined ? 'steps=?' : `steps=${turn.steps}`
         const tools = turn.toolCalls === undefined ? 'tools=?' : `tools=${turn.toolCalls}`
         const attempts = turn.attempts === undefined ? 'attempts=?' : `attempts=${turn.attempts}`
-        stdout.write(`#${turn.turn} ${state} ${steps} ${tools} ${attempts}\n  input: ${oneLine(turn.input)}\n`)
+        const tokens = turn.inputTokens === undefined || turn.outputTokens === undefined
+          ? 'tokens=?'
+          : `tokens=${turn.inputTokens}/${turn.outputTokens}`
+        stdout.write(`#${turn.turn} ${state} ${steps} ${tools} ${attempts} ${tokens}\n  input: ${oneLine(turn.input)}\n`)
         if (turn.reply !== undefined) stdout.write(`  reply: ${oneLine(turn.reply)}\n`)
       }
     }

@@ -39,6 +39,14 @@ export type Message =
     readonly isError?: boolean
   }
 
+/** 一次模型调用的 token 用量。 */
+export interface TokenUsage {
+  /** 输入 token。 */
+  readonly inputTokens: number
+  /** 输出 token。 */
+  readonly outputTokens: number
+}
+
 /** 日志 event 类型的可合并扩展表。 */
 export interface RecordEventMap {
   /** 一轮开始；`input` 是触发这一轮的用户输入。 */
@@ -55,8 +63,8 @@ export interface RecordEventMap {
   'step/end': { index: number; toolCalls: number }
   /** 一条用户提示词。 */
   'user/message': { content: string }
-  /** 一条 assistant 回复；可携带它请求的工具调用。 */
-  'assistant/message': { content: string; toolCalls?: readonly AssistantToolCall[] }
+  /** 一条 assistant 回复；可携带它请求的工具调用与本次模型调用的 token 用量。 */
+  'assistant/message': { content: string; toolCalls?: readonly AssistantToolCall[]; usage?: TokenUsage }
   /** 一条 tool 结果，绑定到它所应答的调用；`isError` 区分失败与正常文本。 */
   'tool/result': { callId: CallId; content: string; isError?: boolean }
 }

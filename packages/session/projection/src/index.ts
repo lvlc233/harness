@@ -27,6 +27,10 @@ export interface TurnSummary {
   readonly toolCalls?: number
   /** 这一轮失败的模型尝试数；老会话省略。 */
   readonly attempts?: number
+  /** 这一轮输入 token 总数；没有任何 usage 时省略。 */
+  readonly inputTokens?: number
+  /** 这一轮输出 token 总数；没有任何 usage 时省略。 */
+  readonly outputTokens?: number
   /** 这一轮最后一条 assistant 文本；没有时省略。 */
   readonly reply?: string
 }
@@ -55,6 +59,9 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
     steps: number
     toolCalls: number
     attempts: number
+    inputTokens: number
+    outputTokens: number
+    usageSeen: boolean
     outcome?: TurnSummary['outcome']
     endSeq?: number
     reply?: string
@@ -72,6 +79,9 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
       ...(current.outcome === undefined ? {} : { outcome: current.outcome }),
       toolCalls: current.toolCalls,
       attempts: current.attempts,
+      ...(current.usageSeen
+        ? { inputTokens: current.inputTokens, outputTokens: current.outputTokens }
+        : {}),
       ...(current.reply === undefined ? {} : { reply: current.reply }),
     }))
     current = undefined
@@ -82,14 +92,35 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
       close()
       count += 1
       const data = event.data as { input: string }
-      current = { turn: count, startSeq: event.seq, input: data.input, steps: 0, toolCalls: 0, attempts: 0 }
+      current = {
+        turn: count,
+        startSeq: event.seq,
+        input: data.input,
+        steps: 0,
+        toolCalls: 0,
+        attempts: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        usageSeen: false,
+      }
       continue
     }
     if (current === undefined) continue
     if (event.type === 'step/start') current.steps = Math.max(current.steps, (event.data as { index: number }).index)
     else if (event.type === 'step/end') current.toolCalls += (event.data as { toolCalls: number }).toolCalls
     else if (event.type === 'assistant/attempt') current.attempts += 1
-    else if (event.type === 'assistant/message') current.reply = (event.data as { content: string }).content
+    else if (event.type === 'assistant/message') {
+      const data = event.data as {
+        content: string
+        usage?: { inputTokens?: number; outputTokens?: number }
+      }
+      current.reply = data.content
+      if (data.usage !== undefined) {
+        current.usageSeen = true
+        current.inputTokens += data.usage.inputTokens ?? 0
+        current.outputTokens += data.usage.outputTokens ?? 0
+      }
+    }
     else if (event.type === 'turn/end') {
       const data = event.data as { steps: number; outcome: TurnSummary['outcome'] }
       current.outcome = data.outcome

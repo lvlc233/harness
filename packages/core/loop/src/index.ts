@@ -1,4 +1,4 @@
-﻿/**
+/**
  * loop service（`ctx.agentLoop`）：向 `ctx.agents` 注册一个 driver 工厂，
  * 每个 agent 的一轮输入按 ReAct step 循环推进：组装材料、调模型、执行工具，
  * 直到模型不再请求工具；全过程写进绑定好的 record。
@@ -312,7 +312,10 @@ class LoopDriver implements AgentDriver {
           ...(usage === undefined ? {} : { usage }),
         }
         if (reply.toolCalls.length === 0) {
-          record.append('assistant/message', { content: reply.text })
+          record.append('assistant/message', {
+            content: reply.text,
+            ...(usage === undefined ? {} : { usage }),
+          })
           record.append('step/end', { index: this.#turnSteps, toolCalls: 0 })
           this.#finishTurn(record, 'completed')
           return
@@ -322,7 +325,7 @@ class LoopDriver implements AgentDriver {
           name: call.name,
           arguments: call.arguments,
         }))
-        record.append('assistant/message', { content: reply.text, toolCalls })
+        record.append('assistant/message', { content: reply.text, toolCalls, ...(usage === undefined ? {} : { usage }) })
         const execution = await this.#ctx.tools.execute(reply.toolCalls, {
           signal: controller.signal,
           maxParallelToolCalls: binding.maxParallelToolCalls,

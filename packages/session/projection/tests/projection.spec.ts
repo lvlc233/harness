@@ -87,3 +87,18 @@ test('4) 失败的模型尝试计入 attempts', () => {
   assert.equal(turns[0]?.attempts, 1)
   assert.equal(turns[0]?.outcome, 'failed')
 })
+test('5) 汇总一轮内多个 assistant 消息的 usage', () => {
+  const events = [
+    event(0, 'turn/start', { input: 'x' }),
+    event(1, 'step/start', { index: 1 }),
+    event(2, 'assistant/message', { content: 'a', usage: { inputTokens: 10, outputTokens: 2 } }),
+    event(3, 'step/end', { index: 1, toolCalls: 1 }),
+    event(4, 'step/start', { index: 2 }),
+    event(5, 'assistant/message', { content: 'b', usage: { inputTokens: 5, outputTokens: 1 } }),
+    event(6, 'step/end', { index: 2, toolCalls: 0 }),
+    event(7, 'turn/end', { steps: 2, outcome: 'completed' }),
+  ]
+  const turns = projectTurns(events)
+  assert.equal(turns[0]?.inputTokens, 15)
+  assert.equal(turns[0]?.outputTokens, 3)
+})

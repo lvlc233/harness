@@ -81,7 +81,7 @@ Three event types have a built-in projection; every other type stays in the log 
 | Event type | Derived message |
 |---|---|
 | `user/message` | `{ role: 'user', content }` |
-| `assistant/message` | `{ role: 'assistant', content }`, plus `toolCalls` when the event carries any |
+| `assistant/message` (with optional `usage { inputTokens, outputTokens }`) | `{ role: 'assistant', content }`, plus `toolCalls` when the event carries any |
 | `tool/result` | `{ role: 'tool', callId, content }`, plus `isError: true` when the event has it |
 
 ### Override a projection
