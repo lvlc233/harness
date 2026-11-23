@@ -1,4 +1,4 @@
-﻿---
+---
 description: "The `ctx.agentLoop` driver factory: a ReAct step loop that writes each turn into a bound record — section assembly, one model call per step, tool execution, and `isError` results for unanswered calls."
 kind: "package-reference"
 ---
@@ -67,6 +67,21 @@ const handle = await ctx.agents.create({
 ```
 
 Register the provider before creating agents (`ctx.llm.register('my-provider', makeProvider)`), or mount a provider package. The binding is read and validated at the start of every turn, not at `create()` time, so a missing record or a malformed route fails that turn with `agent/error` while the driver keeps waiting for the next input.
+
+### Durable turn and step boundaries
+
+Every turn writes lifecycle events into the bound record around the message events:
+
+```text
+turn/start { input, source? }
+user/message
+step/start { index }        // index starts at 1
+assistant/message ...
+step/end { index, toolCalls }
+turn/end { steps, outcome } // completed | failed | cancelled
+```
+
+A tool-using turn repeats `step/start` / `step/end` around each model request and tool batch. A model, tool, or cancellation failure still writes `turn/end` with `failed` or `cancelled`, so a replay can tell an unfinished turn from a completed one. These events are logged but not projected into model history.
 
 ### Provide context and tools
 

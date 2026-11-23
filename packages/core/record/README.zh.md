@@ -1,4 +1,4 @@
-﻿---
+---
 description: "`ctx.records` 背后的 `RecordStore` 服务：活跃的只追加 record 日志、经校验的无损 JSON 事件、按 event 类型注册的模型消息 projection、隐藏的替换区间，以及 fork。"
 kind: "package-reference"
 ---
@@ -62,6 +62,8 @@ record.events()     // readonly RecordEvent[], frozen, in seq order
 ```
 
 `append()` 返回已提交的 `RecordEvent`，`seq` 从 0 开始连续分配，另外打一个 `time` epoch 毫秒时间戳。负载必须能无损往返 JSON：`bigint`、函数、symbol、值为 `undefined` 的字段、非有限数、环、稀疏数组空洞，以及非普通对象（`Date`、`Map`、类实例）都会以 `record event data is not lossless JSON at <path>: <reason>` 被拒绝，而被拒绝的负载什么也不会提交。
+
+除了三种消息事件，loop 还会写持久化生命周期事件：`turn/start { input, source? }`、`turn/end { steps, outcome }`、`step/start { index }` 与 `step/end { index, toolCalls }`。它们只进日志，不投影进模型历史，所以重放能重建 turn/step 边界，而模型看到的内容不变。
 
 ### 派生模型历史
 

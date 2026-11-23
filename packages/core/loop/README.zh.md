@@ -1,4 +1,4 @@
-﻿---
+---
 description: "`ctx.agentLoop` 驱动工厂：把每一轮写进绑定 record 的 ReAct step 循环——section 组装、每步一次模型调用、工具执行，以及为未应答调用补 `isError` 结果。"
 kind: "package-reference"
 ---
@@ -67,6 +67,21 @@ const handle = await ctx.agents.create({
 ```
 
 创建 agent 之前先注册 provider（`ctx.llm.register('my-provider', makeProvider)`），或者挂载某个 provider 包。绑定在每一轮开始时读取并校验，而不是在 `create()` 时，所以 record 缺失或 route 畸形只让当轮以 `agent/error` 失败，driver 继续等下一条输入。
+
+### 可重放的 turn/step 边界
+
+每一轮都会在消息事件前后往绑定 record 里写生命周期事件：
+
+```text
+turn/start { input, source? }
+user/message
+step/start { index }        // index starts at 1
+assistant/message ...
+step/end { index, toolCalls }
+turn/end { steps, outcome } // completed | failed | cancelled
+```
+
+使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。这些事件只进日志，不投影进模型历史。
 
 ### 提供 context 与工具
 

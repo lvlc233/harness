@@ -122,10 +122,12 @@ async function boot(): Promise<Booted> {
 function turnLog(app: Booted): string[] {
   const record = app.ctx.records.get(app.recordId)
   assert.ok(record, 'bound record should still be registered')
-  return record.events().map((event) => {
-    const data = event.data as { content: string }
-    return `${event.type}:${data.content}`
-  })
+  return record.events()
+    .filter((event) => event.type === 'user/message' || event.type === 'assistant/message' || event.type === 'tool/result')
+    .map((event) => {
+      const data = event.data as { content: string }
+      return `${event.type}:${data.content}`
+    })
 }
 
 /** 轮询等待某个条件成立，超时即失败，避免用固定 sleep 猜测时序。 */
@@ -552,5 +554,50 @@ test('18) 工具执行中途取消：为悬挂调用补 isError 结果，下一�
   const toolIndex = second.findIndex((message) => message.role === 'tool')
   assert.ok(toolIndex >= 0, 'history must contain the answered tool call')
   assert.equal(second[toolIndex]?.toolCallId, 'c1')
+  await handle.dispose()
+})
+test('19) turn/step 生命周期写入 record，步骤与结果可从日志重放', async () => {
+  const app = await boot()
+  installLlm(app.ctx, [say('完成')])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '做一件事' })
+  await handle.whenIdle()
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const events = record.events()
+  assert.deepEqual(events.map((event) => event.type), [
+    'turn/start',
+    'user/message',
+    'step/start',
+    'assistant/message',
+    'step/end',
+    'turn/end',
+  ])
+  assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'completed' })
+  assert.deepEqual(events[2]?.data, { index: 1 })
+  assert.deepEqual(events[4]?.data, { index: 1, toolCalls: 0 })
+  await handle.dispose()
+})
+
+test('20) 模型失败时 turn/end 记录 failed，且不留下 step/end', async () => {
+  const app = await boot()
+  installLlm(app.ctx, [[new Error('boom')]])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '失败的一轮' })
+  await assert.rejects(handle.whenIdle(), /boom/)
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const events = record.events()
+  assert.deepEqual(events.map((event) => event.type), [
+    'turn/start',
+    'user/message',
+    'step/start',
+    'turn/end',
+  ])
+  assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'failed' })
   await handle.dispose()
 })

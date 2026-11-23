@@ -1,4 +1,4 @@
-﻿/**
+/**
  * record 层的公共词汇：标识、可合并扩展的 event 表、模型消息，
  * 以及 projection 契约。这里只有形状；行为在 `record.ts`，service 在
  * `index.ts`。
@@ -41,6 +41,14 @@ export type Message =
 
 /** 日志 event 类型的可合并扩展表。 */
 export interface RecordEventMap {
+  /** 一轮开始；`input` 是触发这一轮的用户输入。 */
+  'turn/start': { input: string; source?: string }
+  /** 一轮结束；记录步数与结果。 */
+  'turn/end': { steps: number; outcome: 'completed' | 'failed' | 'cancelled' }
+  /** 一步开始；`index` 从 1 开始。 */
+  'step/start': { index: number }
+  /** 一步结束；记录这一步发出的工具调用数。 */
+  'step/end': { index: number; toolCalls: number }
   /** 一条用户提示词。 */
   'user/message': { content: string }
   /** 一条 assistant 回复；可携带它请求的工具调用。 */

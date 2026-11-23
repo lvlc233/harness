@@ -118,6 +118,12 @@ class LoopDriver implements AgentDriver {
   #closed = false
   /** 当前尚未结算的模型调用；没有调用在进行时为 undefined。 */
   #inflight: AbortController | undefined
+  /** 当前轮的 record；没有进行中的轮时为 undefined。 */
+  #turnRecord: RecordLog | undefined
+  /** 当前轮已开始的 step 数。 */
+  #turnSteps = 0
+  /** 当前轮是否已经写过 `turn/end`。 */
+  #turnClosed = true
 
   /**
    * @param ctx - 装配 loop 的 context，用来查找 record 与 llm。
@@ -173,7 +179,12 @@ class LoopDriver implements AgentDriver {
         await this.#turn(agent, host, record, binding, entry)
         host.idle()
       } catch (error) {
-        // 绑定不合法、record 未注册、模型失败或 abort：上报后继续等下一轮。
+        // 绑定不合法、record 未注册、模型失败或 abort：先把当前轮收尾，再上报。
+        if (this.#turnRecord !== undefined) {
+          const cancelled = error instanceof Error
+            && (error.name === 'AbortError' || /abort/i.test(error.message))
+          this.#finishTurn(this.#turnRecord, cancelled ? 'cancelled' : 'failed')
+        }
         host.fail(error)
         host.idle()
       }
@@ -187,6 +198,18 @@ class LoopDriver implements AgentDriver {
       throw new Error(`agent loop record "${id}" is not registered in ctx.records`)
     }
     return record
+  }
+
+  /**
+   * 写 `turn/end` 并清掉当前轮状态；一轮只写一次。
+   * @param record - 当前轮的 record。
+   * @param outcome - 完成、失败或取消。
+   */
+  #finishTurn(record: RecordLog, outcome: 'completed' | 'failed' | 'cancelled'): void {
+    if (this.#turnClosed) return
+    this.#turnClosed = true
+    this.#turnRecord = undefined
+    record.append('turn/end', { steps: this.#turnSteps, outcome })
   }
 
   /**
@@ -207,9 +230,18 @@ class LoopDriver implements AgentDriver {
     binding: LoopBinding,
     entry: InboxEntry,
   ): Promise<void> {
+    this.#turnSteps = 0
+    this.#turnClosed = false
+    this.#turnRecord = record
+    record.append('turn/start', {
+      input: entry.content,
+      ...(entry.source === undefined ? {} : { source: entry.source }),
+    })
     record.append('user/message', { content: entry.content })
     const maxSteps = binding.maxSteps ?? DEFAULT_MAX_STEPS
     for (let step = 0; step < maxSteps; step += 1) {
+      this.#turnSteps += 1
+      record.append('step/start', { index: this.#turnSteps })
       const derived = record.deriveMessages().map(toLlmMessage)
       const messages = binding.compact === undefined ? derived : await binding.compact(derived)
       const injected = host.takeInjected().map((injection) => injection.content)
@@ -258,6 +290,8 @@ class LoopDriver implements AgentDriver {
         }
         if (reply.toolCalls.length === 0) {
           record.append('assistant/message', { content: reply.text })
+          record.append('step/end', { index: this.#turnSteps, toolCalls: 0 })
+          this.#finishTurn(record, 'completed')
           return
         }
         const toolCalls = reply.toolCalls.map((call) => ({
@@ -290,10 +324,12 @@ class LoopDriver implements AgentDriver {
             ...(result.isError ? { isError: true } : {}),
           })
         }
+        record.append('step/end', { index: this.#turnSteps, toolCalls: reply.toolCalls.length })
       } finally {
         if (this.#inflight === controller) this.#inflight = undefined
       }
     }
+    this.#finishTurn(record, 'failed')
     throw new Error(`agent loop exceeded maxSteps (${maxSteps}) without finishing the turn`)
   }
 }
