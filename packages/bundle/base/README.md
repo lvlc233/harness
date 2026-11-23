@@ -47,7 +47,7 @@ Options:
 - `systemPrompt` — replace the default system section;
 - `title` — optional display title written to session metadata;
 - `instructions` — read `AGENTS.md` from cwd and ancestors, default `true`;
-- `preset` — preset name from `<home>/presets/<name>.md`, replaces the default prompt;
+- `preset` — agent mode from `<home>/presets/<name>.md`; selects prompt, optional route, tool policy, read-only, and max steps;
 - `environment` — inject time/timezone/cwd/platform, default `true`;
 - `skills` — load `<home>/skills`, default `true`;
 - `mcp` — start `<home>/mcp.json` servers, default `true`;

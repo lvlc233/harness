@@ -1,10 +1,13 @@
 {
-  "name": "@new-harness/preset",
-  "description": "System-prompt presets stored as <home>/presets/<name>.md",
-  "version": "0.0.0",
-  "private": true,
-  "type": "module",
-  "exports": {
-    ".": "./src/index.ts"
-  }
+    "name":  "@new-harness/preset",
+    "description":  "System-prompt presets stored as \u003chome\u003e/presets/\u003cname\u003e.md",
+    "version":  "0.0.0",
+    "private":  true,
+    "type":  "module",
+    "exports":  {
+                    ".":  "./src/index.ts"
+                },
+    "dependencies":  {
+                         "yaml":  "^2.9.1"
+                     }
 }

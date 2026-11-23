@@ -41,7 +41,7 @@ REPL 内：
 | `--cwd <dir>` | 文件工具的工作目录 |
 | `--home <dir>` | harness home，默认 `.harness` |
 | `--title <text>` | 新建或恢复会话的显示标题 |
-| `--preset <name>` | 使用 `<home>/presets/<name>.md` 预设 |
+| `--preset <name>` | 使用 `<home>/presets/<name>.md` 的 agent 模式（prompt、模型、工具、只读） |
 | `--read-only` | 禁止修改文件或执行命令的工具 |
 | `--telemetry` | 把本地遥测写进 `<home>/telemetry.jsonl` |`n| `--yes` | 把 ask fallback 设为 allow |
 | `--allow <regex>` | 命中则自动允许 shell 命令（可重复） |

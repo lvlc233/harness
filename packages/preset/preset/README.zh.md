@@ -1,5 +1,5 @@
 ---
-description: "系统提示词预设：存放在 <home>/presets/<name>.md，提供列表、读取、名字校验，缺失时明确报错。"
+description: "agent 模式预设：<home>/presets/<name>.md 可选 front matter 选择 prompt、模型、工具 allow/deny、只读与最大步数。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/preset` 从 `<home>/presets/<name>.md` 读取系统提示词预设。`loadPresets(home)` 列出非空预设；`getPreset(home, name)` 返回一个，缺失时抛错并列出可用名字。预设名只允许字母、数字、点、下划线、短横线，且不能包含 `..`。
+`@new-harness/preset` 定义一个 **agent 模式**：system prompt，加上可选的模型路由、工具 allow/deny、只读策略与最大步数。文件放在 `<home>/presets/<name>.md`；front matter 可选，旧的纯 prompt 预设仍然可用。base 组装时应用这个模式。
 
 ## Table of Contents
 
@@ -25,50 +25,65 @@ kind: "package-reference"
 <a id="use-this-package"></a>
 ## Use this package
 
+`<home>/presets/locked.md`：
+
+```md
+---
+description: Read-only reviewer
+model: deepseek-chat
+readOnly: true
+maxSteps: 4
+tools:
+  allow: [read_file, list_dir, find_files, search_text]
+---
+You review code. Never modify files.
+```
+
 ```text
 import { getPreset, loadPresets } from '@new-harness/preset'
 
-await loadPresets(home)        // [{ name: 'coder', content, path }]
-const preset = await getPreset(home, 'coder')
+await loadPresets(home)        // mode definitions
+const mode = await getPreset(home, 'locked')
 ```
 
 CLI：
 
 ```sh
-npm run chat -- --preset coder
+npm run chat -- --preset locked
 ```
 
 ## Understand the implementation
 
-`loadPresets` 读 `.md` 文件、trim 内容、跳过空文件，其它扩展名忽略。`getPreset` 校验名字、读文件、拒绝空内容；`ENOENT` 时在错误里列出可用预设名。预设是纯文本：它替换默认 system prompt，不携带工具、模型或会话配置。
+front matter 用 YAML 解析并校验：`provider`/`model` 是非空字符串，`readOnly` 是布尔，`maxSteps` 是正整数，`tools` 接受 `allow`/`deny` 字符串数组与 `fallback`（`allow` 或 `deny`，默认 `deny`）。front matter 之后的正文是 system prompt，不能为空。`base` 组装时使用它的 prompt；没有显式 route 时用它选模型；安装 `readOnlyToolPolicy()` 和/或 `createToolPolicy()`；把 `maxSteps` 传给 loop。没有 front matter 的预设只贡献 prompt，保持旧契约。
 
 ## Further Exploration
 
-- [`@new-harness/base`](../../bundle/base/README.md)——把预设用作 `harness` system section。
-- [`@new-harness/cli`](../../../apps/cli/README.md)——提供 `--preset`。
+- [`@new-harness/tool-policy`](../../policy/tools/README.md)——`readOnly` 与 `tools` 使用的守卫。
+- [`@new-harness/base`](../../bundle/base/README.md)——应用模式。
+- [`@new-harness/cli`](../../../apps/cli/README.md)——`--preset` 选择模式。
 
 ## Model Experience
 
 ### What the model sees
 
-预设文本作为 system prompt，替代内置默认值。`AGENTS.md` 里的说明仍然在其后生效。
+模式的 system prompt，以及只通过 allow/deny 策略的工具 schema。只读模式仍可调读取类工具；变更类调用返回 `blocked by policy`。
 
 ### Token effect
 
-预设替换而不是追加默认 prompt。
+prompt 长度随模式变化；工具更少意味着 schema 更少。`maxSteps` 限制工具循环。
 
 ### KV Cache effect
 
-换预设会改变缓存前缀。
+切换模式会改变 system prompt 与工具列表，前缀随之改变。
 
 ## Known Limitations and Deferred Work
 
-- **只有文本。** 预设里没有模型、工具、温度或会话默认值。
-- **整体替换。** 预设之间没有分层或继承。
-- **没有 front matter。** 文件原样使用。
-- **手动选择。** 没有按任务自动选预设。
-- **没有列表命令。** 宿主可以调 `loadPresets`，但 CLI 还没有 `presets` 命令。
+- **一个 harness 一个模式。** 不能运行时切换；换模式要新建 harness。
+- **没有按模式的审批。** 只有 `readOnly` 与工具 allow/deny；shell 审批仍是宿主策略。
+- **没有按模式的插件或技能。** 那些仍对整个 home 生效。
+- **没有预设继承。** 模式不能扩展另一个模式。
+- **只校验名字。** 工具名拼错只会在调用时变成被拦截或缺失，不会提前报错。
 
 ## Dev Note
 
-这个包是文件读取器，不是 prompt 引擎。预设保持纯文本，宿主可以直接展示、diff、编辑，不需要 schema。
+预设以前只是文本。现在它拥有最小可用的模式定义，却没有引入第二套注册表：同一个文件选择 prompt、模型、工具与步数预算，这正是“同一 harness、不同 agent 体验”所需的单位。

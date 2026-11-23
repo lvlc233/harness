@@ -238,3 +238,40 @@ test('13) 没有显式标题时用首条消息自动命名', async () => {
   const sessions = await listSessions(home)
   assert.equal(sessions[0]?.title, 'Explain the build pipeline')
 })
+test('14) preset 作为 agent 模式：限制工具、只读并覆盖模型', async () => {
+  const { cwd, home } = await dirs()
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(join(home, 'presets', 'locked.md'), `---
+model: mode-model
+readOnly: true
+maxSteps: 2
+tools:
+  allow: [read_file]
+---
+You are a locked mode.
+`, 'utf8')
+  await writeFile(join(cwd, 'a.txt'), 'original', 'utf8')
+  const requests: ChatRequest[] = []
+  const factory: ProviderFactory = () => ({
+    async *stream(request) {
+      requests.push(request)
+      yield { type: 'text-delta', text: 'ok' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const harness = await createHarness({ cwd, home, preset: 'locked', llmFactory: factory })
+
+  const blocked = await harness.ctx.tools.execute([
+    { callId: 'c1', name: 'write_file', arguments: JSON.stringify({ path: 'a.txt', content: 'changed' }) },
+  ])
+  assert.equal(blocked.results[0]?.isError, true)
+  const allowed = await harness.ctx.tools.execute([
+    { callId: 'c2', name: 'read_file', arguments: JSON.stringify({ path: 'a.txt' }) },
+  ])
+  assert.equal(allowed.results[0]?.content, 'original')
+
+  harness.agent.send({ content: 'hi' })
+  await harness.agent.whenIdle()
+  assert.equal(requests[0]?.route.model, 'mode-model')
+  await harness.dispose()
+})

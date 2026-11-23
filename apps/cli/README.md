@@ -41,7 +41,7 @@ Inside the REPL:
 | `--cwd <dir>` | working directory for file tools |
 | `--home <dir>` | harness home, default `.harness` |
 | `--title <text>` | display title for the new or resumed session |
-| `--preset <name>` | system prompt preset from `<home>/presets/<name>.md` |
+| `--preset <name>` | agent mode from `<home>/presets/<name>.md` (prompt, model, tools, read-only) |
 | `--read-only` | block tools that modify files or run commands |
 | `--telemetry` | append local telemetry to `<home>/telemetry.jsonl` |`n| `--yes` | set the ask fallback to allow |
 | `--allow <regex>` | auto-allow matching shell commands (repeatable) |

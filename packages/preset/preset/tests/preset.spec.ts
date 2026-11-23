@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 预设的契约测试：列表、读取、缺失、空文件与非法名字。
  */
 
@@ -46,4 +46,40 @@ test('3) 缺失、空文件与非法名字都报错', async () => {
 test('4) 没有预设目录时列表为空', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'harness-preset-empty-'))
   assert.deepEqual(await loadPresets(dir), [])
+})
+
+test('5) front matter 选择模型、工具与只读', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'harness-preset-mode-'))
+  await mkdir(join(dir, 'presets'))
+  await writeFile(join(dir, 'presets', 'locked.md'), `---
+description: Locked mode
+provider: deepseek
+model: mode-model
+readOnly: true
+maxSteps: 3
+tools:
+  allow: [read_file]
+  deny: [run_command]
+---
+You are locked down.
+`, 'utf8')
+  const preset = await getPreset(dir, 'locked')
+  assert.equal(preset.description, 'Locked mode')
+  assert.equal(preset.provider, 'deepseek')
+  assert.equal(preset.model, 'mode-model')
+  assert.equal(preset.readOnly, true)
+  assert.equal(preset.maxSteps, 3)
+  assert.deepEqual(preset.tools, { allow: ['read_file'], deny: ['run_command'] })
+  assert.equal(preset.content, 'You are locked down.')
+})
+
+test('6) front matter 非法字段报错', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'harness-preset-mode-'))
+  await mkdir(join(dir, 'presets'))
+  await writeFile(join(dir, 'presets', 'bad.md'), '---\nreadOnly: "yes"\n---\nbody\n', 'utf8')
+  await assert.rejects(() => getPreset(dir, 'bad'), /readOnly.*boolean/)
+  await writeFile(join(dir, 'presets', 'bad.md'), '---\nmaxSteps: 0\n---\nbody\n', 'utf8')
+  await assert.rejects(() => getPreset(dir, 'bad'), /maxSteps.*positive/)
+  await writeFile(join(dir, 'presets', 'bad.md'), '---\ntools:\n  allow: nope\n---\nbody\n', 'utf8')
+  await assert.rejects(() => getPreset(dir, 'bad'), /tools.allow/)
 })

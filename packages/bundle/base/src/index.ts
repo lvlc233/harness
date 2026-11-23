@@ -17,6 +17,8 @@ import { resolveHarnessHome } from '@new-harness/home-paths'
 import LlmRegistry from '@new-harness/llm'
 import type { LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
 import { DeepSeekProvider } from '@new-harness/llm-deepseek'
+import { createAnthropicProvider } from '@new-harness/llm-anthropic'
+import { createOpenAICompatibleProvider } from '@new-harness/llm-openai'
 import AgentLoop from '@new-harness/loop'
 import RecordStore from '@new-harness/record'
 import type { Record } from '@new-harness/record'
@@ -43,6 +45,7 @@ import { attachTelemetry } from '@new-harness/telemetry'
 import type { Telemetry } from '@new-harness/telemetry'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
 import { getPreset } from '@new-harness/preset'
+import { createToolPolicy, readOnlyToolPolicy } from '@new-harness/tool-policy'
 import { mountMcpTools } from '@new-harness/mcp'
 import type { AskUser } from '@new-harness/tool-ask-user'
 import { mountWebTools } from '@new-harness/tool-web'
@@ -160,7 +163,13 @@ export interface Harness {
 export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
   const cwd = options.cwd ?? process.cwd()
   const home = options.home ?? resolveHarnessHome(process.env, cwd)
-  const route = options.route ?? DEFAULT_ROUTE
+  const preset = options.preset === undefined ? undefined : await getPreset(home, options.preset)
+  const route = options.route ?? (preset?.provider !== undefined || preset?.model !== undefined
+    ? {
+      provider: preset.provider ?? DEFAULT_ROUTE.provider,
+      model: preset.model ?? DEFAULT_ROUTE.model,
+    }
+    : DEFAULT_ROUTE)
   const ctx = new Context()
 
   await ctx.use(RecordStore)
@@ -168,21 +177,39 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   await ctx.use(ContextRegistry)
   await ctx.use(ToolRegistry)
   if (options.guard !== undefined) ctx.tools.use(options.guard)
+  if (preset?.readOnly === true) ctx.tools.use(readOnlyToolPolicy())
+  if (preset?.tools !== undefined) {
+    ctx.tools.use(createToolPolicy({
+      ...(preset.tools.allow === undefined ? {} : { allow: preset.tools.allow }),
+      ...(preset.tools.deny === undefined ? {} : { deny: preset.tools.deny }),
+      fallback: preset.tools.fallback ?? 'deny',
+    }))
+  }
   const unmountEnvironment = options.environment === false
     ? () => {}
     : mountEnvironmentContext(ctx, { cwd })
   await ctx.use(AgentRegistry)
   await ctx.use(AgentLoop)
 
-  const factory: ProviderFactory = options.llmFactory
-    ?? (() => new DeepSeekProvider({ ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }) }))
-  ctx.llm.register(route.provider, factory)
+  if (options.llmFactory !== undefined) {
+    ctx.llm.register(route.provider, options.llmFactory)
+  } else {
+    ctx.llm.register('deepseek', () => new DeepSeekProvider({
+      ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
+    }))
+    ctx.llm.register('anthropic', () => createAnthropicProvider({
+      ...(options.anthropicApiKey === undefined ? {} : { apiKey: options.anthropicApiKey }),
+    }))
+    ctx.llm.register('openai', () => createOpenAICompatibleProvider({
+      baseUrl: options.openaiBaseUrl ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
+      ...(options.openaiApiKey === undefined ? {} : { apiKey: options.openaiApiKey }),
+      name: 'openai',
+    }))
+  }
 
   const persistence = new SessionPersistence(ctx, { home })
   const telemetry = options.telemetry === true ? attachTelemetry(ctx, { home }) : undefined
-  const systemText = options.preset === undefined
-    ? options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT
-    : (await getPreset(home, options.preset)).content
+  const systemText = preset?.content ?? options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT
   ctx.context.registerSection({
     name: 'harness',
     order: 0,
@@ -237,6 +264,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       record: opened.record.id,
       route,
       compact,
+      ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
     },
   })
   const unmountFeedback = options.feedback === false

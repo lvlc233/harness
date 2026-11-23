@@ -144,10 +144,14 @@ async function main(): Promise<void> {
       ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
       ...(parsed.resume ? { resume: true } : {}),
       ...(parsed.title === undefined ? {} : { title: parsed.title }),
-      route: {
-        provider: parsed.provider ?? settings.provider ?? 'deepseek',
-        model: parsed.model ?? settings.model ?? 'deepseek-chat',
-      },
+      ...((parsed.provider ?? settings.provider) === undefined && (parsed.model ?? settings.model) === undefined
+        ? {}
+        : {
+          route: {
+            provider: parsed.provider ?? settings.provider ?? 'deepseek',
+            model: parsed.model ?? settings.model ?? 'deepseek-chat',
+          },
+        }),
       approve: async () => parsed.yes,
       ...(process.env.TAVILY_API_KEY !== undefined
         ? { search: createTavilySearch() }
@@ -184,10 +188,14 @@ async function main(): Promise<void> {
     ...((parsed.preset ?? settings.preset) === undefined ? {} : { preset: parsed.preset ?? settings.preset }),
     ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
     ...(parsed.resume ? { resume: true } : {}),
-    route: {
-      provider: parsed.provider ?? settings.provider ?? 'deepseek',
-      model: parsed.model ?? settings.model ?? 'deepseek-chat',
-    },
+    ...((parsed.provider ?? settings.provider) === undefined && (parsed.model ?? settings.model) === undefined
+      ? {}
+      : {
+        route: {
+          provider: parsed.provider ?? settings.provider ?? 'deepseek',
+          model: parsed.model ?? settings.model ?? 'deepseek-chat',
+        },
+      }),
     ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
     ...(parsed.readOnly ? { guard: readOnlyToolPolicy() } : {}),
     ...(parsed.telemetry ? { telemetry: true } : {}),
