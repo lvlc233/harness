@@ -32,6 +32,7 @@ import { formatInstructions, loadInstructions } from '@new-harness/agent-instruc
 import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { watchAutoTitle } from '@new-harness/session-title'
 import { mountFeedbackTool } from '@new-harness/feedback'
+import { mountScheduleTools } from '@new-harness/schedule'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
 import { getPreset } from '@new-harness/preset'
 import { mountMcpTools } from '@new-harness/mcp'
@@ -83,6 +84,8 @@ export interface HarnessOptions {
   readonly preset?: string
   /** 是否注入时间/目录/平台等环境信息；默认 true。 */
   readonly environment?: boolean
+  /** 是否注册定时提醒工具；默认 true。 */
+  readonly schedule?: boolean
   /** 是否注册 feedback 工具；默认 true。 */
   readonly feedback?: boolean
   /** 可选的工具执行前守卫（只读模式等）。 */
@@ -204,6 +207,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountFeedback = options.feedback === false
     ? () => {}
     : mountFeedbackTool(ctx, { home, sessionId: opened.sessionId })
+  const unmountSchedule = options.schedule === false
+    ? () => {}
+    : mountScheduleTools(ctx, { agent })
 
   let disposed = false
   return {
@@ -220,6 +226,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       unmountGit()
       unmountJobs()
       unmountFeedback()
+      unmountSchedule()
       unmountTodo()
       unmountAsk()
       unmountSkills()
