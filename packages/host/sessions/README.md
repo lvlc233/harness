@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/host-sessions` owns the active `Harness` for a host. `SessionHost` accepts a `create(sessionId?)` factory and an optional initial harness; `switch()` disposes the previous harness and opens another; `dispose()` releases the current one. It has no HTTP, UI, or composition logic.
+`@new-harness/host-sessions` owns the active `Harness` for a host. `SessionHost` accepts a `create(sessionId?)` factory and an optional initial harness; `switch()` reuses an already-open session or opens a new one; `dispose()` releases every open harness. It has no HTTP, UI, or composition logic.
 
 ## Table of Contents
 
@@ -39,7 +39,7 @@ await host.dispose()
 
 ## Understand the implementation
 
-`switch` serializes concurrent calls through an `opening` promise. It clears `current`, disposes the previous harness, then awaits `create`. A failed create leaves no active harness, so callers must handle the rejection. `active` throws when nothing is open. The host never lists or resumes sessions itself; the host-specific factory decides how `sessionId` maps to storage.
+`switch` serializes concurrent calls through an `opening` promise. If the target session is already open it only changes the active id; otherwise it awaits `create`, stores the harness, and marks it active. A failed create keeps the previous active harness. `get(id)` returns an open harness without changing active. `active` throws when nothing is open. The host never lists or resumes sessions itself; the host-specific factory decides how `sessionId` maps to storage.
 
 ## Further Exploration
 
@@ -63,12 +63,12 @@ Switching changes the system prompt and history, so the prefix changes.
 
 ## Known Limitations and Deferred Work
 
-- **One active harness.** No concurrent sessions in memory.
-- **Switch disposes.** In-flight work must be rejected by the caller first.
+- **One active id.** Many harnesses can be open; only one is `active` for the single-active API.
+- **Switching does not cancel turns.** In-flight work must be rejected by the caller; the API still needs per-session routing.
 - **No session metadata.** Listing belongs to persistence/API.
 - **No cache.** Reopening a session builds a fresh harness.
 - **No failure recovery.** A failed create leaves the host empty.
 
 ## Dev Note
 
-This package exists so multi-session behavior is not reimplemented inside the Web server. It is the smallest state machine that makes `POST /api/session` safe: dispose before open, one switch at a time.
+This package exists so multi-session behavior is not reimplemented inside the Web server. It keeps opened harnesses alive so switching back does not rebuild history.

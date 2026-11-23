@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/host-sessions` 持有宿主的当前 `Harness`。`SessionHost` 接受 `create(sessionId?)` 工厂与可选初始 harness；`switch()` 先释放旧 harness 再打开另一个；`dispose()` 释放当前。它没有 HTTP、UI 或组装逻辑。
+`@new-harness/host-sessions` 持有宿主的当前 `Harness`。`SessionHost` 接受 `create(sessionId?)` 工厂与可选初始 harness；`switch()` 复用已打开的会话，否则新建；`dispose()` 释放全部已打开 harness。它没有 HTTP、UI 或组装逻辑。
 
 ## Table of Contents
 
@@ -39,7 +39,7 @@ await host.dispose()
 
 ## Understand the implementation
 
-`switch` 用 `opening` promise 串行化并发调用。它先清空 `current`、释放旧 harness，再 await `create`。create 失败后没有 active harness，调用方必须处理 rejection。没有打开时 `active` 抛错。宿主不自己列会话或恢复；`sessionId` 如何映射到存储由宿主的工厂决定。
+`switch` 用 `opening` promise 串行化并发调用。目标会话已打开时只切换 active id；否则 await `create`、存入 map 并设为 active。create 失败时保留之前的 active。`get(id)` 返回已打开会话但不改变 active。没有打开时 `active` 抛错。宿主不自己列会话或恢复；`sessionId` 如何映射到存储由宿主的工厂决定。
 
 ## Further Exploration
 
@@ -63,12 +63,12 @@ await host.dispose()
 
 ## Known Limitations and Deferred Work
 
-- **只有一个 active harness。** 没有内存中的并发会话。
-- **切换即释放。** 进行中的工作必须由调用方先拒绝。
+- **只有一个 active id。** 可以同时打开多个 harness，但单 active API 只使用一个。
+- **切换不取消轮次。** 进行中的工作必须由调用方拒绝；API 还需要按会话路由。
 - **没有会话元数据。** 列表属于持久化/API。
 - **不缓存。** 重新打开会新建 harness。
 - **失败不恢复。** create 失败后宿主为空。
 
 ## Dev Note
 
-这个包存在，是为了不把多会话逻辑塞回 Web server。它是最小的状态机，让 `POST /api/session` 安全：先释放再打开，同一时刻只切换一次。
+这个包存在，是为了不把多会话逻辑塞回 Web server。它保留已打开的 harness，让切回旧会话时不用重建历史。

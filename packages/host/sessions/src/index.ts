@@ -1,8 +1,8 @@
 /**
- * 会话宿主：持有“当前 harness”，负责新建、切换与释放。
+ * 会话宿主：持有多个已打开的 harness，并标记当前 active 会话。
  *
- * 不拥有 HTTP、页面或模型选择；`create` 由宿主提供。切换会先释放旧 harness，
- * 避免两个 agent 同时写同一会话。
+ * 切换只改变 active，不销毁已打开的会话；关闭宿主时统一 dispose。这样同一
+ * 进程可以在会话之间来回切换而不重建上下文。
  *
  * @module @new-harness/host-sessions
  */
@@ -24,7 +24,7 @@ export interface SessionHostOptions {
    * @param target - 会话 id 与可选模式。
    */
   create(target: SessionTarget): Promise<Harness>
-  /** 可选的初始 harness；提供时不再调用 create。 */
+  /** 可选的初始 harness；提供时直接作为 active。 */
   initial?: Harness
 }
 
@@ -41,7 +41,8 @@ function normalize(target: string | SessionTarget | undefined): SessionTarget {
 /** 管理当前会话的宿主。 */
 export class SessionHost {
   private readonly create: (target: SessionTarget) => Promise<Harness>
-  private current: Harness | undefined
+  private readonly sessions = new Map<string, Harness>()
+  private activeId: string | undefined
   private opening: Promise<Harness> | undefined
 
   /**
@@ -49,34 +50,53 @@ export class SessionHost {
    */
   constructor(options: SessionHostOptions) {
     this.create = options.create
-    this.current = options.initial
+    if (options.initial !== undefined) {
+      this.sessions.set(options.initial.sessionId, options.initial)
+      this.activeId = options.initial.sessionId
+    }
   }
 
   /** 当前 harness；尚未打开时抛错。 */
   get active(): Harness {
-    if (this.current === undefined) throw new Error('no active session')
-    return this.current
+    const harness = this.activeId === undefined ? undefined : this.sessions.get(this.activeId)
+    if (harness === undefined) throw new Error('no active session')
+    return harness
   }
 
   /** 当前 session id；尚未打开时为 undefined。 */
   get sessionId(): string | undefined {
-    return this.current?.sessionId
+    return this.activeId
   }
 
   /**
-   * 切换到指定会话，或新建一个会话。
+   * 按 id 取一个已打开的会话。
+   * @param sessionId - 会话 id。
+   * @returns harness；未打开时为 undefined。
+   */
+  get(sessionId: string): Harness | undefined {
+    return this.sessions.get(sessionId)
+  }
+
+  /**
+   * 切换到指定会话；已打开则直接复用，否则创建。
    * @param target - 目标会话 id 或 `{ sessionId, preset }`；缺省新建。
-   * @returns 新的 harness。
+   * @returns 新的 active harness。
    */
   async switch(target?: string | SessionTarget): Promise<Harness> {
     if (this.opening !== undefined) return await this.opening
-    const normalized = normalize(target)
     this.opening = (async () => {
-      const previous = this.current
-      this.current = undefined
-      if (previous !== undefined) await previous.dispose()
-      this.current = await this.create(normalized)
-      return this.current
+      const normalized = normalize(target)
+      if (normalized.sessionId !== undefined) {
+        const existing = this.sessions.get(normalized.sessionId)
+        if (existing !== undefined) {
+          this.activeId = normalized.sessionId
+          return existing
+        }
+      }
+      const harness = await this.create(normalized)
+      this.sessions.set(harness.sessionId, harness)
+      this.activeId = harness.sessionId
+      return harness
     })()
     try {
       return await this.opening
@@ -85,10 +105,11 @@ export class SessionHost {
     }
   }
 
-  /** 释放当前 harness。 */
+  /** 释放全部已打开的 harness。 */
   async dispose(): Promise<void> {
-    const current = this.current
-    this.current = undefined
-    if (current !== undefined) await current.dispose()
+    const harnesses = [...this.sessions.values()]
+    this.sessions.clear()
+    this.activeId = undefined
+    for (const harness of harnesses) await harness.dispose()
   }
 }
