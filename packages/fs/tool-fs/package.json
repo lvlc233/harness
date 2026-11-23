@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/tool-fs",
+  "description": "File tools for the harness agent: read_file, write_file, list_dir under one working directory",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}
