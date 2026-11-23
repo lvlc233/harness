@@ -24,6 +24,7 @@ import SessionPersistence from '@new-harness/session-persistence-jsonl'
 import { mountFsTools } from '@new-harness/tool-fs'
 import { mountShellTool } from '@new-harness/tool-shell'
 import { mountSearchTools } from '@new-harness/tool-search'
+import { mountGitTools } from '@new-harness/tool-git'
 import { mountAskUserTool } from '@new-harness/tool-ask-user'
 import { mountTodoTools } from '@new-harness/tool-todo'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
@@ -154,6 +155,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   }
   const unmountFs = mountFsTools(ctx, { cwd })
   const unmountSearch = mountSearchTools(ctx, { cwd })
+  const unmountGit = mountGitTools(ctx, { cwd })
   const unmountTodo = mountTodoTools(ctx)
   const unmountAsk = options.ask === undefined ? () => {} : mountAskUserTool(ctx, { ask: options.ask })
   const skills = options.skills === false ? [] : await loadSkills(join(home, 'skills'))
@@ -194,6 +196,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       disposed = true
       unmountFs()
       unmountSearch()
+      unmountGit()
       unmountTodo()
       unmountAsk()
       unmountSkills()

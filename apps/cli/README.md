@@ -55,6 +55,7 @@ Inside the REPL:
 - Streaming is text-only; tool calls and results appear after the step completes.
 - Shell commands ask `y/N` unless a rule matches; approval is the only boundary (no sandbox).
 - `fetch_url` is available; set `TAVILY_API_KEY` to enable `web_search`.
+- `git_status` / `git_diff` / `git_log` are read-only git tools.
 - The system prompt includes the current time, time zone, working directory, and platform each turn.
 - `ask_user` asks you a question in the terminal.
 - `todo_write` / `todo_read` keep an in-memory task list for the session.

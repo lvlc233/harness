@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/base` is the composition every surface shares. `createHarness(options)` mounts `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRegistry`, and `AgentLoop`; registers the DeepSeek provider (or an injected factory); opens or creates a JSONL session; registers a system-prompt section (a preset when given, and the nearest `AGENTS.md` chain); mounts `read_file`/`write_file`/`list_dir`, `find_files`/`search_text`, `todo_write`/`todo_read`, `skill_list`/`skill_load`, MCP tools from `<home>/mcp.json`, `ask_user` when `ask` is provided, `run_command` with the approval hook, and `fetch_url` (plus `web_search` when a backend is supplied); and creates one agent bound to that record and model route. It returns the context, agent handle, record, session id, home, and a `dispose()`.
+`@new-harness/base` is the composition every surface shares. `createHarness(options)` mounts `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRegistry`, and `AgentLoop`; registers the DeepSeek provider (or an injected factory); opens or creates a JSONL session; registers a system-prompt section (a preset when given, and the nearest `AGENTS.md` chain); mounts `read_file`/`write_file`/`list_dir`, `find_files`/`search_text`, `git_status`/`git_diff`/`git_log`, `todo_write`/`todo_read`, `skill_list`/`skill_load`, MCP tools from `<home>/mcp.json`, `ask_user` when `ask` is provided, `run_command` with the approval hook, and `fetch_url` (plus `web_search` when a backend is supplied); and creates one agent bound to that record and model route. It returns the context, agent handle, record, session id, home, and a `dispose()`.
 
 ## Table of Contents
 
@@ -68,6 +68,7 @@ The mount order follows the dependency order: record → llm → context → too
 - [`@new-harness/tool-fs`](../../fs/tool-fs/README.md) — the mounted file tools.`n- [`@new-harness/tool-shell`](../../shell/tool-shell/README.md) — the mounted shell tool.
 - [`@new-harness/tool-web`](../../web/tool-web/README.md) — fetch and optional search tools.
 - [`@new-harness/tool-search`](../../fs/tool-search/README.md) — file discovery and text search.
+- [`@new-harness/tool-git`](../../git/tool-git/README.md) — read-only git tools.
 - [`@new-harness/tool-ask-user`](../../interaction/tool-ask-user/README.md) — human questions.
 - [`@new-harness/agent-instructions`](../../context/agent-instructions/README.md) — AGENTS.md loading.
 - [`@new-harness/tool-todo`](../../todo/tool-todo/README.md) — the in-memory todo list.
