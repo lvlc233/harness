@@ -6,6 +6,67 @@
 - 构成：[docs/项目工程架构开发.md](docs/项目工程架构开发.md)
 - 哲学：[docs/Philosophy.md](docs/Philosophy.md)
 
+## 架构
+
+按角色分层，不按包数量组织。
+
+### 入口
+
+`apps/cli`、`apps/web`、`@new-harness/sdk`、`@new-harness/headless` 都只调用 `createHarness`，不复制组装。
+
+### 组装
+
+`@new-harness/base` 挂载服务、工具、会话、模式和宿主共享件。当前是代码组装（`createHarness(options)`），没有 DSH 那种 profile/bundle/patch 配置层。
+
+### agent 模式
+
+一个 preset 文件同时决定：
+
+- system prompt
+- provider / model
+- 工具 schema 可见面与执行守卫
+- 只读
+- 最大步数
+- 命令审批规则
+- sandbox 命令拒绝
+
+入口：CLI `--preset` / `modes`，Web 模式下拉；会话元数据记录模式，`--resume` 自动恢复。
+
+### capability seam
+
+每个 seam 都是 definition + provider + consumer，换 provider 不改工具：
+
+| seam | definition | 本地 provider | consumers |
+|---|---|---|---|
+| 文件系统 | `@new-harness/fs` | `fs-local` | `tool-fs`、`tool-search` |
+| 进程 | `@new-harness/subprocess` | `subprocess-local` | `shell-local`、`jobs` |
+| shell | `@new-harness/shell` | `shell-local` | `tool-shell` |
+| 沙箱 | `@new-harness/sandbox` | `sandbox-local` | `shell-local` |
+| 审批 | `@new-harness/approval` | `approval-policy` | `tool-shell`、`jobs` |
+
+注意：`sandbox-local` 是 spawn 前的策略门（root + deny 子串），**不是 OS 隔离**。
+
+### durable session
+
+record 里持久化 `turn/start`、`step/start`、`request/header`、`assistant/attempt`、`tool/result`、`turn/end` 与 usage；JSONL 持久化、轮次投影、fork、resume 都从这些事件派生。
+
+### host / client
+
+`@new-harness/host-api` 拥有 `/api/*` 与 SSE，`@new-harness/host-sessions` 管理当前 harness；`apps/web` 只组装、端口与静态客户端（`client.html/css/js`）。
+
+### 扩展
+
+`<home>/plugins/*.mjs`、`mcp.json`（tools + resources）、`lsp.json`、skills、presets、commands。
+
+### 仍未完成
+
+- OS 级沙箱（当前只有策略门）
+- 多用户/账号隔离
+- session 格式迁移
+- 插件生命周期（清单、权限、热重载）
+- 客户端构建工程
+- 多 agent（按要求暂停）
+
 ## 运行 CLI
 
 ```sh
@@ -36,7 +97,7 @@ npm run web
 
 
 
-`old/` 是迁移前的完整副本，不参与编译，也不要改。
+
 
 ## 一次性运行
 
