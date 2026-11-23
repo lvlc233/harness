@@ -1,0 +1,82 @@
+---
+description: "The `SessionPersistence` service behind `ctx.sessionPersistence`: append record events to JSONL, restore by session id, find the latest session, and flush pending writes."
+kind: "package-reference"
+---
+
+# @new-harness/session-persistence-jsonl
+
+English | [中文](README.zh.md)
+
+## Summary
+
+`@new-harness/session-persistence-jsonl` provides `ctx.sessionPersistence`. It writes every committed record event to `<home>/sessions/<sessionId>.jsonl`, restores a record from that file with `ctx.records.restore()`, finds the latest session, and flushes pending writes. The first line is a header (format version, record id, meta, hidden ranges); every following line is one event. A partially written final line is ignored on restore.
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+```text
+import { Context } from 'cordis'
+import RecordStore from '@new-harness/record'
+import SessionPersistence from '@new-harness/session-persistence-jsonl'
+
+const ctx = new Context()
+await ctx.use(RecordStore)
+const persistence = new SessionPersistence(ctx, { home: '<harness home>' })
+
+const opened = await persistence.open()          // new session
+opened.record.append('user/message', { content: 'hello' })
+await persistence.flush()
+
+const sessionId = opened.sessionId
+// later, in a new process:
+const restored = await persistence.open(sessionId)
+restored.record.deriveMessages()
+```
+
+`open(id?)` restores when the file exists, otherwise creates the file and record. `latest()` returns the most recently modified session id. `list()` returns ids newest first. `flush()` waits for all pending appends.
+
+## Understand the implementation
+
+The service subscribes to `record/append` and queues one append per file, so writes never interleave. Opening an existing file parses the header and events, validates `seq` and `type`, and calls `ctx.records.restore()` with the original events, meta, and hidden ranges. Opening an already-live record returns it without reading the file again.
+
+## Further Exploration
+
+- [`@new-harness/record`](../../core/record/README.md) — event log, projections, deriveMessages, restore.
+- [`@new-harness/home-paths`](../../util/home-paths/README.md) — session file layout.
+
+## Model Experience
+
+### What the model sees
+
+Nothing directly; restored events become the model history through `deriveMessages()`.
+
+### Token effect
+
+None; the same events produce the same messages.
+
+### KV Cache effect
+
+None.
+
+## Known Limitations and Deferred Work
+
+- **One record per file.** No compaction, indexing, or multi-record bundles.
+- **No atomic rename.** A crash can leave a partial final line; it is ignored, not repaired.
+- **Hidden ranges are stored in the header.** Replacing surfaces after restore is not replayed as an event.
+- **No schema migration.** `version: 1` only.
+- **No file locking.** Concurrent writers to one session are undefined.
+
+## Dev Note
+
+Persistence is deliberately outside `record`: the log does not know about files, and the writer only consumes events plus the `restore()` seam. This keeps the in-memory log testable and the file format replaceable.

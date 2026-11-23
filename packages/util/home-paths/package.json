@@ -1,0 +1,13 @@
+{
+  "name": "@new-harness/home-paths",
+  "description": "Filesystem paths for the harness home and session logs",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "devDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

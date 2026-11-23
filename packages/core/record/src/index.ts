@@ -98,6 +98,30 @@ export class RecordStore extends Service {
   }
 
   /**
+   * 以已有事件在指定 id 下恢复一条 record；持久化恢复使用。
+   *
+   * 与 {@link spawn} 不同，id 由调用方给定，事件按原 seq 接管，不重新追加。
+   * @param id - 要恢复的 record id。
+   * @param events - 已校验的事件，按 seq 顺序。
+   * @param meta - 恢复出的 record 元信息。
+   * @param hidden - 已隐藏的区间。
+   * @returns 恢复出的 record。
+   */
+  restore(
+    id: RecordId,
+    events: readonly RecordEvent[],
+    meta: RecordMeta = {},
+    hidden: readonly HiddenRange[] = [],
+  ): Record {
+    if (this.records.has(id)) {
+      throw new Error(`record "${id}" already exists`)
+    }
+    const record = new Record(this, id, events, meta, hidden)
+    this.records.set(id, record)
+    return record
+  }
+
+  /**
    * 以新标识接管一条带种子的 record；支撑 {@link Record.fork}。
    *
    * id 由计数器生成，跳过已被显式创建占用的编号，避免静默覆盖。

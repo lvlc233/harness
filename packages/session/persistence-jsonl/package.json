@@ -1,0 +1,22 @@
+{
+  "name": "@new-harness/session-persistence-jsonl",
+  "description": "JSONL persistence and restore for harness records",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/brand": "*",
+    "@new-harness/home-paths": "*",
+    "@new-harness/record": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/brand": "*",
+    "@new-harness/home-paths": "*",
+    "@new-harness/record": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

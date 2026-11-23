@@ -1,0 +1,82 @@
+﻿---
+description: "`ctx.sessionPersistence` 背后的 `SessionPersistence` 服务：把 record 事件追加到 JSONL、按会话 id 恢复、找最近会话并 flush 待写入。"
+kind: "package-reference"
+---
+
+# @new-harness/session-persistence-jsonl
+
+[English](README.md) | 中文
+
+## Summary
+
+`@new-harness/session-persistence-jsonl` 提供 `ctx.sessionPersistence`。它把每个已提交的 record event 写到 `<home>/sessions/<sessionId>.jsonl`，用 `ctx.records.restore()` 从文件恢复 record，查找最近会话，并 flush 待写入。第一行是 header（格式版本、record id、meta、隐藏区间），之后一行一个 event。恢复时忽略文件末尾写了一半的行。
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+```text
+import { Context } from 'cordis'
+import RecordStore from '@new-harness/record'
+import SessionPersistence from '@new-harness/session-persistence-jsonl'
+
+const ctx = new Context()
+await ctx.use(RecordStore)
+const persistence = new SessionPersistence(ctx, { home: '<harness home>' })
+
+const opened = await persistence.open()          // new session
+opened.record.append('user/message', { content: 'hello' })
+await persistence.flush()
+
+const sessionId = opened.sessionId
+// later, in a new process:
+const restored = await persistence.open(sessionId)
+restored.record.deriveMessages()
+```
+
+`open(id?)` 在文件存在时恢复，否则创建文件与 record。`latest()` 返回最近修改的会话 id。`list()` 按从新到旧返回 id。`flush()` 等所有待写入完成。
+
+## Understand the implementation
+
+服务订阅 `record/append`，按文件排队追加，写入不会交错。打开已有文件时解析 header 与事件，校验 `seq` 与 `type`，再调用 `ctx.records.restore()` 接管原事件、meta 与隐藏区间。打开一个已经活着的 record 时直接返回，不再读文件。
+
+## Further Exploration
+
+- [`@new-harness/record`](../../core/record/README.md)——事件日志、projection、deriveMessages、restore。
+- [`@new-harness/home-paths`](../../util/home-paths/README.md)——会话文件布局。
+
+## Model Experience
+
+### What the model sees
+
+不直接看到；恢复出的事件通过 `deriveMessages()` 变成模型历史。
+
+### Token effect
+
+无；同样的事件产生同样的消息。
+
+### KV Cache effect
+
+无。
+
+## Known Limitations and Deferred Work
+
+- **一个文件一条 record。** 没有压缩、索引或多 record 打包。
+- **不是原子 rename。** 崩溃可能留下最后半行；读取时忽略，不修复。
+- **隐藏区间放在 header。** 恢复后不会把 replace 当作 event 重放。
+- **没有 schema 迁移。** 只有 `version: 1`。
+- **没有文件锁。** 并发写同一个会话未定义。
+
+## Dev Note
+
+持久化刻意放在 `record` 外面：日志不知道文件，写入方只消费事件和 `restore()` seam。这样内存日志可测，文件格式也可替换。

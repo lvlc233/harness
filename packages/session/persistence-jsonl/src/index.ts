@@ -1,0 +1,247 @@
+/**
+ * JSONL 会话持久化：把 record 的每个 event 追加到
+ * `<home>/sessions/<recordId>.jsonl`，启动时按文件恢复 record。
+ *
+ * 文件第一行是 header（格式版本、record id、meta、隐藏区间），之后一行一个
+ * event。恢复用 `records.restore()`，保留原 seq、time 与 data；写完的每一行
+ * 都是完整 JSON，崩溃留下的最后半行在读取时被忽略。
+ *
+ * @module @new-harness/session-persistence-jsonl
+ */
+
+import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { brandString } from '@new-harness/brand'
+import { Service } from 'cordis'
+import type { Context } from 'cordis'
+import { sessionFile } from '@new-harness/home-paths'
+import type {
+  HiddenRange,
+  Record,
+  RecordEvent,
+  RecordId,
+  RecordMeta,
+} from '@new-harness/record'
+
+/** 持久化选项。 */
+export interface SessionPersistenceOptions {
+  /** harness home；sessions 目录位于其下。 */
+  readonly home: string
+}
+
+/** 文件第一行的 header。 */
+interface SessionHeader {
+  readonly format: 'new-harness.session'
+  readonly version: 1
+  readonly recordId: string
+  readonly meta: RecordMeta
+  readonly hidden: readonly HiddenRange[]
+}
+
+/** 打开或恢复出来的会话。 */
+export interface OpenedSession {
+  /** 会话 record。 */
+  readonly record: Record
+  /** 会话 id，同时也是 record id。 */
+  readonly sessionId: string
+  /** 文件绝对路径。 */
+  readonly file: string
+  /** 这次是新建还是恢复。 */
+  readonly created: boolean
+}
+
+/**
+ * 生成一个新的会话 id。
+ * @returns 带时间与随机后缀的 id。
+ */
+function newSessionId(): string {
+  const time = Date.now().toString(36)
+  const random = Math.random().toString(36).slice(2, 8)
+  return `session-${time}-${random}`
+}
+
+/**
+ * 读取并校验一个会话文件。
+ * @param file - JSONL 文件。
+ * @returns header 与事件。
+ */
+async function readSession(file: string): Promise<{ header: SessionHeader; events: RecordEvent[] }> {
+  const text = await readFile(file, 'utf8')
+  const lines = text.split('\n').filter((line) => line.trim().length > 0)
+  const first = lines.shift()
+  if (first === undefined) throw new Error(`session file "${file}" is empty`)
+  const header = JSON.parse(first) as SessionHeader
+  if (header.format !== 'new-harness.session' || header.version !== 1) {
+    throw new Error(`session file "${file}" has an unsupported header`)
+  }
+  const events: RecordEvent[] = []
+  for (const [index, line] of lines.entries()) {
+    try {
+      events.push(JSON.parse(line) as RecordEvent)
+    } catch (error) {
+      // 只忽略文件末尾的半行；中间损坏直接报错。
+      if (index === lines.length - 1) break
+      throw new Error(`session file "${file}" is corrupt at event ${index}: ${String(error)}`)
+    }
+  }
+  for (const [index, event] of events.entries()) {
+    if (event.seq !== index || typeof event.type !== 'string') {
+      throw new Error(`session file "${file}" has an invalid event at seq ${index}`)
+    }
+  }
+  return { header, events }
+}
+
+/** 把一个 record 的日志持久化到 JSONL。 */
+export class SessionPersistence extends Service {
+  /** 依赖 record 注册表。 */
+  static inject = ['records']
+
+  /** harness home。 */
+  readonly home: string
+
+  /** record id → 文件路径。 */
+  private readonly files = new Map<string, string>()
+
+  /** 每个文件一条写入链，保证追加不交错。 */
+  private readonly chains = new Map<string, Promise<void>>()
+
+  private disposed = false
+
+  /**
+   * @param ctx - 拥有该 service 的 context。
+   * @param options - home 路径。
+   */
+  constructor(ctx: Context, options: SessionPersistenceOptions) {
+    super(ctx, 'sessionPersistence')
+    this.home = options.home
+    const files = this.files
+    const chains = this.chains
+    const ensureDir = async (): Promise<void> => {
+      await mkdir(join(this.home, 'sessions'), { recursive: true })
+    }
+    const writeLine = (file: string, line: string): Promise<void> => {
+      const previous = chains.get(file) ?? Promise.resolve()
+      const next = previous
+        .then(async () => {
+          await ensureDir()
+          await appendFile(file, line + '\n', 'utf8')
+        })
+      chains.set(file, next)
+      return next
+    }
+    this.ctx.on('record/append', (record, event) => {
+      if (this.disposed) return
+      const file = files.get(String(record.id))
+      if (file === undefined) return
+      void writeLine(file, JSON.stringify(event))
+    })
+    ctx.effect(() => async () => {
+      this.disposed = true
+      await this.flush()
+    }, 'sessionPersistence.flush()')
+  }
+
+  /**
+   * 打开一个会话；给定 id 且文件存在时恢复，否则新建。
+   * @param sessionId - 可选的会话 id。
+   * @returns 打开的会话。
+   */
+  async open(sessionId?: string): Promise<OpenedSession> {
+    const id = sessionId ?? newSessionId()
+    const existing = this.ctx.records.get(brandString<RecordId>(id))
+    if (existing !== undefined) {
+      const file = this.files.get(id) ?? sessionFile(this.home, id)
+      return { record: existing, sessionId: id, file, created: false }
+    }
+    const file = sessionFile(this.home, id)
+    let header: SessionHeader | undefined
+    let events: RecordEvent[] = []
+    let created = false
+    try {
+      const loaded = await readSession(file)
+      header = loaded.header
+      events = loaded.events
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error
+      }
+    }
+    if (header === undefined) {
+      created = true
+      header = {
+        format: 'new-harness.session',
+        version: 1,
+        recordId: id,
+        meta: {},
+        hidden: [],
+      }
+      await mkdir(join(this.home, 'sessions'), { recursive: true })
+      await writeFile(file, JSON.stringify(header) + '\n', 'utf8')
+    }
+    const record = this.ctx.records.restore(
+      brandString<RecordId>(id),
+      events,
+      header.meta,
+      header.hidden,
+    )
+    this.files.set(id, file)
+    return { record, sessionId: id, file, created }
+  }
+
+  /**
+   * 找最近修改过的会话文件。
+   * @returns 会话 id；没有任何会话时为 undefined。
+   */
+  async latest(): Promise<string | undefined> {
+    const dir = join(this.home, 'sessions')
+    let names: string[]
+    try {
+      names = await readdir(dir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    }
+    let best: { id: string; time: number } | undefined
+    for (const name of names) {
+      if (!name.endsWith('.jsonl')) continue
+      const id = name.slice(0, -'.jsonl'.length)
+      const info = await stat(join(dir, name))
+      if (best === undefined || info.mtimeMs > best.time) best = { id, time: info.mtimeMs }
+    }
+    return best?.id
+  }
+
+  /**
+   * 列出全部会话 id，按修改时间从新到旧。
+   * @returns 会话 id 数组。
+   */
+  async list(): Promise<readonly string[]> {
+    const dir = join(this.home, 'sessions')
+    let names: string[]
+    try {
+      names = await readdir(dir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Object.freeze([])
+      throw error
+    }
+    const entries: Array<{ id: string; time: number }> = []
+    for (const name of names) {
+      if (!name.endsWith('.jsonl')) continue
+      const id = name.slice(0, -'.jsonl'.length)
+      const info = await stat(join(dir, name))
+      entries.push({ id, time: info.mtimeMs })
+    }
+    return Object.freeze(entries.sort((left, right) => right.time - left.time).map((entry) => entry.id))
+  }
+
+  /**
+   * 等待所有写入落盘。
+   * @returns 全部写入链完成时 resolve。
+   */
+  async flush(): Promise<void> {
+    await Promise.all([...this.chains.values()])
+  }
+}
+
+export default SessionPersistence
