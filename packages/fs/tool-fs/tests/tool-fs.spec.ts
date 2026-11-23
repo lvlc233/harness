@@ -4,13 +4,14 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import ToolRegistry from '@new-harness/tools'
 import { FsService } from '@new-harness/fs'
 import { LocalFsProvider } from '@new-harness/fs-local'
+import { FsObservationPolicy } from '@new-harness/fs-observation'
 import { mountFsTools } from '../src/index.ts'
 
 /**
@@ -22,6 +23,7 @@ async function boot() {
   const ctx = new Context()
   await ctx.use(ToolRegistry)
   new LocalFsProvider(ctx, { root: cwd })
+  new FsObservationPolicy(ctx)
   mountFsTools(ctx, { cwd })
   const run = async (name: string, input: unknown) => {
     const execution = await ctx.tools.execute([
@@ -111,5 +113,23 @@ test('4) 同一工具可以跑在内存 provider 上', async () => {
   ])
   assert.equal(execution.results[0]?.isError, false)
   assert.equal(execution.results[0]?.content, 'from memory')
+  await ctx.fiber.dispose()
+})
+test('7) 覆盖写要求先读，读后外部修改会 stale', async () => {
+  const { ctx, cwd, run } = await boot()
+  await writeFile(join(cwd, 'a.txt'), 'original', 'utf8')
+  const blind = await run('write_file', { path: 'a.txt', content: 'blind' })
+  assert.equal(blind.isError, true)
+  assert.match(blind.content, /read .* before overwriting/)
+
+  assert.equal((await run('read_file', { path: 'a.txt' })).content, 'original')
+  const written = await run('write_file', { path: 'a.txt', content: 'updated' })
+  assert.equal(written.isError, false)
+  assert.equal(await readFile(join(cwd, 'a.txt'), 'utf8'), 'updated')
+
+  await writeFile(join(cwd, 'a.txt'), 'external change', 'utf8')
+  const stale = await run('write_file', { path: 'a.txt', content: 'late' })
+  assert.equal(stale.isError, true)
+  assert.match(stale.content, /changed since it was read/)
   await ctx.fiber.dispose()
 })

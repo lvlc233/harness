@@ -97,6 +97,6 @@ export class LocalFsProvider extends FsService {
   async stat(path: string): Promise<FsStat> {
     const target = insideRoot(this.root, path)
     const info = await stat(target)
-    return { isFile: info.isFile(), isDirectory: info.isDirectory(), size: info.size }
+    return { isFile: info.isFile(), isDirectory: info.isDirectory(), size: info.size, mtimeMs: info.mtimeMs }
   }
 }

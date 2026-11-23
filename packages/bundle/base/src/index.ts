@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
  * 装进一个 context，并创建一个可对话的 agent。
  *
@@ -24,6 +24,7 @@ import RecordStore from '@new-harness/record'
 import type { Record } from '@new-harness/record'
 import SessionPersistence from '@new-harness/session-persistence-jsonl'
 import { LocalFsProvider } from '@new-harness/fs-local'
+import { FsObservationPolicy } from '@new-harness/fs-observation'
 import { mountFsTools } from '@new-harness/tool-fs'
 import { LocalShellProvider } from '@new-harness/shell-local'
 import { LocalSandboxProvider } from '@new-harness/sandbox-local'
@@ -245,6 +246,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     }
   }
   new LocalFsProvider(ctx, { root: cwd })
+  new FsObservationPolicy(ctx)
   const unmountFs = mountFsTools(ctx, { cwd })
   const unmountSearch = mountSearchTools(ctx, { cwd })
   const unmountGit = mountGitTools(ctx, { cwd })

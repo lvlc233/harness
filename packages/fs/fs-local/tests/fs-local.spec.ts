@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 本文件系统 provider 的契约测试：读写、列表、路径逃逸、只读与大小上限。
  */
 
@@ -30,7 +30,10 @@ test('1) 写入、读取、列表与状态', async () => {
   const listed = await provider.list(join(root, 'notes'))
   assert.deepEqual(listed, [{ name: 'a.txt', directory: false }])
   const info = await provider.stat(join(root, 'notes', 'a.txt'))
-  assert.deepEqual(info, { isFile: true, isDirectory: false, size: 5 })
+  assert.equal(info.isFile, true)
+  assert.equal(info.isDirectory, false)
+  assert.equal(info.size, 5)
+  assert.equal(typeof info.mtimeMs, 'number')
   await ctx.fiber.dispose()
 })
 

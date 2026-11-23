@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/fs-observation",
+  "description": "Track which files a harness has read so writes can require a fresh read instead of blind overwrite",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

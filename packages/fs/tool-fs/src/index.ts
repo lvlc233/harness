@@ -11,6 +11,7 @@
 import { relative, resolve, sep } from 'node:path'
 import type { Context } from 'cordis'
 import { FsService } from '@new-harness/fs'
+import type { FsObservationPolicy } from '@new-harness/fs-observation'
 import type { ToolDefinition, ToolResult } from '@new-harness/tools'
 
 /** `mountFsTools()` 的选项。 */
@@ -21,6 +22,8 @@ export interface FsToolOptions {
   readonly maxFileBytes?: number
   /** 显式 provider；缺省使用 `ctx.fs`。 */
   readonly fs?: FsService
+  /** 显式文件观察策略；缺省使用 `ctx.fsObservation`。 */
+  readonly observation?: FsObservationPolicy
 }
 
 /** 1 MiB。 */
@@ -81,6 +84,7 @@ export function mountFsTools(ctx: Context, options: FsToolOptions): () => void {
   const disposers: Array<() => void> = []
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
+  const observation = options.observation ?? ctx.fsObservation
 
   const readTool: ToolDefinition = {
     name: 'read_file',
@@ -96,6 +100,10 @@ export function mountFsTools(ctx: Context, options: FsToolOptions): () => void {
       const info = await provider.stat(target)
       if (!info.isFile) throw new Error(`"${display(cwd, target)}" is not a file`)
       const bytes = await provider.read(target, maxFileBytes)
+      observation?.recordRead(target, {
+        mtimeMs: info.mtimeMs ?? 0,
+        size: info.size,
+      })
       return { content: decoder.decode(bytes) }
     },
   }
@@ -117,7 +125,35 @@ export function mountFsTools(ctx: Context, options: FsToolOptions): () => void {
       if (typeof input !== 'object' || input === null) throw new Error('input must be an object')
       const content = (input as Record<string, unknown>).content
       if (typeof content !== 'string') throw new Error('"content" must be a string')
+      if (observation !== undefined) {
+        let current: { mtimeMs?: number; size: number; isFile: boolean } | undefined
+        try {
+          current = await provider.stat(target)
+        } catch {
+          current = undefined
+        }
+        if (current?.isFile === true) {
+          const check = observation.checkWrite(target, {
+            mtimeMs: current.mtimeMs ?? 0,
+            size: current.size,
+          })
+          if (check === 'unread') {
+            throw new Error(`read "${display(cwd, target)}" before overwriting it`)
+          }
+          if (check === 'stale') {
+            throw new Error(`"${display(cwd, target)}" changed since it was read; read it again before writing`)
+          }
+        }
+      }
       await provider.write(target, encoder.encode(content))
+      if (observation !== undefined) {
+        try {
+          const after = await provider.stat(target)
+          observation.recordRead(target, { mtimeMs: after.mtimeMs ?? 0, size: after.size })
+        } catch {
+          observation.forget(target)
+        }
+      }
       return { content: `wrote ${Buffer.byteLength(content, 'utf8')} bytes to ${display(cwd, target)}` }
     },
   }

@@ -29,6 +29,8 @@ export interface FsStat {
   readonly isDirectory: boolean
   /** 字节数。 */
   readonly size: number
+  /** 修改时间（epoch 毫秒）；provider 可选提供。 */
+  readonly mtimeMs?: number
 }
 
 /**
