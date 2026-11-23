@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tool-shell` registers `run_command` through `mountShellTool(ctx, { cwd, approve })`. The tool asks the approval hook before running; a rejected command returns `isError` without executing. Commands run in the given working directory through the platform shell, with a default 120 s timeout and 64 KiB combined output cap. The exit code is always reported; non-zero exits and timeouts are `isError` results whose output is still visible to the model.
+`@new-harness/tool-shell` registers `run_command` through `mountShellTool(ctx, { cwd, approve })`. The tool asks the approval hook before running; a rejected command returns `isError` without executing. Commands run through the `ctx.shell` provider in the given working directory, with a default 120 s timeout and 64 KiB combined output cap. The exit code is always reported; non-zero exits and timeouts are `isError` results whose output is still visible to the model.
 
 ## Table of Contents
 

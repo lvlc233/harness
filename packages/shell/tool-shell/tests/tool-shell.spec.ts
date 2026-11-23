@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import ToolRegistry from '@new-harness/tools'
+import { ShellService } from '@new-harness/shell'
+import type { ShellResult } from '@new-harness/shell'
+import { LocalShellProvider } from '@new-harness/shell-local'
 import { mountShellTool } from '../src/index.ts'
 
 /**
@@ -20,6 +23,7 @@ async function boot(approve?: (request: { command: string }) => boolean) {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-'))
   const ctx = new Context()
   await ctx.use(ToolRegistry)
+  new LocalShellProvider(ctx, { cwd })
   mountShellTool(ctx, { cwd, ...(approve === undefined ? {} : { approve }) })
   const run = async (command: string) => {
     const execution = await ctx.tools.execute([
@@ -63,5 +67,25 @@ test('4) 非法输入返回 isError', async () => {
     { callId: 'c1', name: 'run_command', arguments: JSON.stringify({ command: '' }) },
   ])
   assert.equal(execution.results[0]?.isError, true)
+  await ctx.fiber.dispose()
+})
+
+class FakeShell extends ShellService {
+  async run(): Promise<ShellResult> {
+    return { exitCode: 0, signal: null, output: 'virtual output', truncated: false, timedOut: false }
+  }
+}
+
+test('5) 同一工具可以跑在假的 shell provider 上', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-swap-'))
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  new FakeShell(ctx)
+  mountShellTool(ctx, { cwd, approve: () => true })
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'run_command', arguments: JSON.stringify({ command: 'anything' }) },
+  ])
+  assert.equal(execution.results[0]?.isError, false)
+  assert.match(execution.results[0]?.content ?? '', /virtual output/)
   await ctx.fiber.dispose()
 })

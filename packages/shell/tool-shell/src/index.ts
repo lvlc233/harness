@@ -1,14 +1,15 @@
 /**
  * shell 工具：在工作目录里执行一条命令。
  *
- * 审批是唯一的安全边界：`approve` 返回 false 时不执行。输出有上限，超时与
- * 取消都会杀掉子进程。非零退出码作为 `isError` 返回，但输出仍交给模型。
+ * 工具只做审批、参数限制与结果格式化；真正执行在 `ctx.shell`。审批是
+ * consumer 的安全边界：`approve` 返回 false 时不调用 provider。输出有上限，
+ * 超时与取消由 provider 处理。非零退出码作为 `isError` 返回，但输出仍交给模型。
  *
  * @module @new-harness/tool-shell
  */
 
-import { spawn } from 'node:child_process'
 import type { Context } from 'cordis'
+import { ShellService } from '@new-harness/shell'
 import type { ToolDefinition, ToolResult } from '@new-harness/tools'
 
 /** 一次命令执行的审批请求。 */
@@ -32,6 +33,8 @@ export interface ShellToolOptions {
   readonly timeoutMs?: number
   /** 输出上限字节数；默认 64 KiB。 */
   readonly maxOutputBytes?: number
+  /** 显式 provider；缺省使用 `ctx.shell`。 */
+  readonly shell?: ShellService
 }
 
 /** 默认超时：120 秒。 */
@@ -41,64 +44,8 @@ const DEFAULT_TIMEOUT_MS = 120_000
 const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024
 
 /**
- * 执行一条命令并收集输出。
- * @param command - 命令原文。
- * @param cwd - 工作目录。
- * @param timeoutMs - 超时。
- * @param maxOutputBytes - 输出上限。
- * @param signal - 取消信号。
- * @returns 退出码、信号、输出与截断/超时标记。
- */
-async function run(
-  command: string,
-  cwd: string,
-  timeoutMs: number,
-  maxOutputBytes: number,
-  signal: AbortSignal,
-): Promise<{ code: number | null; signal: NodeJS.Signals | null; output: string; truncated: boolean; timedOut: boolean }> {
-  return await new Promise((resolve) => {
-    const child = spawn(command, { cwd, shell: true, windowsHide: true })
-    let output = ''
-    let truncated = false
-    let timedOut = false
-
-    const append = (chunk: Buffer): void => {
-      if (truncated) return
-      const remaining = maxOutputBytes - Buffer.byteLength(output, 'utf8')
-      if (chunk.length > remaining) {
-        output += chunk.subarray(0, Math.max(0, remaining)).toString('utf8')
-        truncated = true
-        return
-      }
-      output += chunk.toString('utf8')
-    }
-
-    child.stdout.on('data', append)
-    child.stderr.on('data', append)
-    const timer = setTimeout(() => {
-      timedOut = true
-      child.kill()
-    }, timeoutMs)
-    const onAbort = (): void => {
-      child.kill()
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-    child.on('close', (code, childSignal) => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-      resolve({ code, signal: childSignal, output, truncated, timedOut })
-    })
-    child.on('error', (error) => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-      resolve({ code: null, signal: null, output: `${output}${error.message}`, truncated, timedOut })
-    })
-  })
-}
-
-/**
  * 挂载 `run_command` 工具。
- * @param ctx - 拥有 tools 服务的 context。
+ * @param ctx - 拥有 tools 服务与 shell service 的 context。
  * @param options - 工作目录、审批与限制。
  * @returns 移除该工具的 disposer。
  */
@@ -107,6 +54,10 @@ export function mountShellTool(ctx: Context, options: ShellToolOptions): () => v
   const approve = options.approve ?? (() => true)
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
   const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES
+  const provider = options.shell ?? ctx.shell
+  if (provider === undefined) {
+    throw new Error('mountShellTool requires a shell provider; mount @new-harness/shell-local or pass options.shell')
+  }
   let chain: Promise<unknown> = Promise.resolve()
 
   const tool: ToolDefinition = {
@@ -148,15 +99,21 @@ export function mountShellTool(ctx: Context, options: ShellToolOptions): () => v
         return { content: `command rejected: ${command}`, isError: true }
       }
 
-      const result = await run(command, cwd, limit, maxOutputBytes, context.signal)
+      const result = await provider.run({
+        command,
+        cwd,
+        timeoutMs: limit,
+        maxOutputBytes,
+        signal: context.signal,
+      })
       const notes: string[] = []
       if (result.timedOut) notes.push('timed out')
       if (result.truncated) notes.push('truncated')
-      const header = `exit ${result.code ?? 'null'}${result.signal === null ? '' : ` (${result.signal})`}${notes.length === 0 ? '' : ` [${notes.join(', ')}]`}`
+      const header = `exit ${result.exitCode ?? 'null'}${result.signal === null ? '' : ` (${result.signal})`}${notes.length === 0 ? '' : ` [${notes.join(', ')}]`}`
       const body = result.output.trimEnd()
       return {
         content: `${header}\n${body.length === 0 ? '(no output)' : body}`,
-        isError: result.code !== 0 || result.timedOut,
+        isError: result.exitCode !== 0 || result.timedOut,
       }
     },
   }

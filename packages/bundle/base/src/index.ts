@@ -25,6 +25,7 @@ import type { Record } from '@new-harness/record'
 import SessionPersistence from '@new-harness/session-persistence-jsonl'
 import { LocalFsProvider } from '@new-harness/fs-local'
 import { mountFsTools } from '@new-harness/tool-fs'
+import { LocalShellProvider } from '@new-harness/shell-local'
 import { mountShellTool } from '@new-harness/tool-shell'
 import { mountSearchTools } from '@new-harness/tool-search'
 import { mountGitTools } from '@new-harness/tool-git'
@@ -243,6 +244,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
   })
+  new LocalShellProvider(ctx, { cwd })
   const unmountShell = mountShellTool(ctx, {
     cwd,
     ...(options.approve === undefined ? {} : { approve: options.approve }),
