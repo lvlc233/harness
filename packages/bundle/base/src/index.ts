@@ -25,6 +25,7 @@ import { mountFsTools } from '@new-harness/tool-fs'
 import { mountShellTool } from '@new-harness/tool-shell'
 import { mountSearchTools } from '@new-harness/tool-search'
 import { mountGitTools } from '@new-harness/tool-git'
+import { mountJobTools } from '@new-harness/jobs'
 import { mountAskUserTool } from '@new-harness/tool-ask-user'
 import { mountTodoTools } from '@new-harness/tool-todo'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
@@ -160,6 +161,10 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountFs = mountFsTools(ctx, { cwd })
   const unmountSearch = mountSearchTools(ctx, { cwd })
   const unmountGit = mountGitTools(ctx, { cwd })
+  const unmountJobs = mountJobTools(ctx, {
+    cwd,
+    ...(options.approve === undefined ? {} : { approve: options.approve }),
+  })
   const unmountTodo = mountTodoTools(ctx)
   const unmountAsk = options.ask === undefined ? () => {} : mountAskUserTool(ctx, { ask: options.ask })
   const skills = options.skills === false ? [] : await loadSkills(join(home, 'skills'))
@@ -207,6 +212,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       unmountFs()
       unmountSearch()
       unmountGit()
+      unmountJobs()
       unmountTodo()
       unmountAsk()
       unmountSkills()
