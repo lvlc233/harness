@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 预设：`<home>/presets/<name>.md` 是一个人可读的“agent 模式”定义。
  *
  * 正文是 system prompt；可选 front matter 选择 provider/model、工具 allow/deny、
@@ -41,6 +41,8 @@ export interface Preset {
   readonly readOnly?: boolean
   /** 单轮最大步数。 */
   readonly maxSteps?: number
+  /** 本地 sandbox 拒绝的命令子串。 */
+  readonly sandboxDeny?: readonly string[]
 }
 
 /** 合法名字：字母、数字、点、下划线、短横线，且不以点开头。 */
@@ -111,6 +113,9 @@ function parsePreset(name: string, path: string, raw: string): Preset {
   ) {
     throw new Error(`preset "${name}" field "maxSteps" must be a positive integer`)
   }
+  if (meta.sandboxDeny !== undefined) {
+    stringList(meta.sandboxDeny, 'sandboxDeny')
+  }
   let tools: PresetTools | undefined
   if (meta.tools !== undefined) {
     if (typeof meta.tools !== 'object' || meta.tools === null || Array.isArray(meta.tools)) {
@@ -138,6 +143,7 @@ function parsePreset(name: string, path: string, raw: string): Preset {
     ...(tools === undefined ? {} : { tools }),
     ...(meta.readOnly === undefined ? {} : { readOnly: meta.readOnly as boolean }),
     ...(meta.maxSteps === undefined ? {} : { maxSteps: meta.maxSteps as number }),
+    ...(meta.sandboxDeny === undefined ? {} : { sandboxDeny: stringList(meta.sandboxDeny, 'sandboxDeny') }),
   }
 }
 

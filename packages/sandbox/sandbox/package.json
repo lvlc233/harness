@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/sandbox",
+  "description": "Sandbox service definition: prepare (allow, rewrite, or deny) a command before a shell provider spawns it",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

@@ -1,8 +1,8 @@
-/**
+﻿/**
  * 本地 shell provider：用 `spawn(..., { shell: true })` 执行命令。
  *
  * 合并 stdout/stderr，超时与取消都会 kill 子进程；输出按字节上限截断。
- * 不做审批、不做目录隔离——这些属于 consumer 与 sandbox provider。
+ * spawn 前可经过 `ctx.sandbox` 准备阶段；审批仍属于 consumer。
  *
  * @module @new-harness/shell-local
  */
@@ -12,6 +12,7 @@ import { resolve } from 'node:path'
 import type { Context } from 'cordis'
 import { ShellService } from '@new-harness/shell'
 import type { ShellRequest, ShellResult } from '@new-harness/shell'
+import type { SandboxService } from '@new-harness/sandbox'
 
 /** `LocalShellProvider` 的选项。 */
 export interface LocalShellOptions {
@@ -21,6 +22,8 @@ export interface LocalShellOptions {
   readonly timeoutMs?: number
   /** 默认输出上限；默认 64 KiB。 */
   readonly maxOutputBytes?: number
+  /** 显式 sandbox；缺省使用 `ctx.sandbox`。 */
+  readonly sandbox?: SandboxService
 }
 
 /** 默认超时。 */
@@ -29,11 +32,21 @@ const DEFAULT_TIMEOUT_MS = 120_000
 /** 默认输出上限。 */
 const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024
 
+/**
+ * 把 sandbox 拒绝格式化成命令输出。
+ * @param error - 拒绝原因。
+ * @returns 输出文本。
+ */
+function sandboxDeniedMessage(error: unknown): string {
+  return `sandbox denied: ${error instanceof Error ? error.message : String(error)}`
+}
+
 /** 本地 shell provider。 */
 export class LocalShellProvider extends ShellService {
   private readonly root: string
   private readonly timeoutMs: number
   private readonly maxOutputBytes: number
+  private readonly sandbox: SandboxService | undefined
 
   /**
    * @param ctx - 拥有该 service 的 context。
@@ -44,6 +57,7 @@ export class LocalShellProvider extends ShellService {
     this.root = resolve(options.cwd)
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
     this.maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES
+    this.sandbox = options.sandbox
   }
 
   /**
@@ -58,8 +72,26 @@ export class LocalShellProvider extends ShellService {
     const cwd = request.cwd === undefined ? this.root : resolve(request.cwd)
     const timeoutMs = Math.min(request.timeoutMs ?? this.timeoutMs, this.timeoutMs)
     const maxOutputBytes = Math.min(request.maxOutputBytes ?? this.maxOutputBytes, this.maxOutputBytes)
+    const sandbox = this.sandbox ?? this.ctx.sandbox
+    let command = request.command
+    let execCwd = cwd
+    if (sandbox !== undefined) {
+      try {
+        const prepared = await sandbox.prepare({ command, cwd })
+        command = prepared.command
+        execCwd = prepared.cwd
+      } catch (error) {
+        return {
+          exitCode: 126,
+          signal: null,
+          output: sandboxDeniedMessage(error),
+          truncated: false,
+          timedOut: false,
+        }
+      }
+    }
     return await new Promise<ShellResult>((resolvePromise) => {
-      const child = spawn(request.command, { cwd, shell: true, windowsHide: true })
+      const child = spawn(command, { cwd: execCwd, shell: true, windowsHide: true })
       let output = ''
       let truncated = false
       let timedOut = false

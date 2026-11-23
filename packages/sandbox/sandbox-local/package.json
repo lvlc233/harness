@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/sandbox-local",
+  "description": "Local sandbox policy provider: confine cwd to a root and deny commands by substring",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/sandbox": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/sandbox": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

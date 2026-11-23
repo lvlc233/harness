@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import { LocalShellProvider } from '../src/index.ts'
+import { SandboxService } from '@new-harness/sandbox'
+import type { SandboxPrepared, SandboxRequest } from '@new-harness/sandbox'
+import { LocalSandboxProvider } from '@new-harness/sandbox-local'
 
 /**
  * 在临时目录上启动 provider。
@@ -64,5 +67,32 @@ test('5) 使用指定目录，空命令报错', async () => {
   const result = await provider.run({ command: `node -e "console.log(require('fs').existsSync('marker.txt'))"` })
   assert.match(result.output, /true/)
   await assert.rejects(() => provider.run({ command: '  ' }), /non-empty/)
+  await ctx.fiber.dispose()
+})
+
+test('6) sandbox 拒绝时在 spawn 前返回错误', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-sandbox-'))
+  const ctx = new Context()
+  new LocalSandboxProvider(ctx, { root: cwd, deny: ['__deny__'] })
+  const provider = new LocalShellProvider(ctx, { cwd })
+  const result = await provider.run({ command: 'echo __deny__' })
+  assert.equal(result.exitCode, 126)
+  assert.match(result.output, /sandbox denied/)
+  await ctx.fiber.dispose()
+})
+
+test('7) sandbox 可以改写命令', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-sandbox-'))
+  class RewriteSandbox extends SandboxService {
+    async prepare(request: SandboxRequest): Promise<SandboxPrepared> {
+      return { command: `node -e "console.log('SANDBOXED')"`, cwd: request.cwd }
+    }
+  }
+  const ctx = new Context()
+  new RewriteSandbox(ctx)
+  const provider = new LocalShellProvider(ctx, { cwd })
+  const result = await provider.run({ command: 'anything' })
+  assert.equal(result.exitCode, 0)
+  assert.match(result.output, /SANDBOXED/)
   await ctx.fiber.dispose()
 })

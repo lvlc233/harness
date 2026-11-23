@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
  * 装进一个 context，并创建一个可对话的 agent。
  *
@@ -26,6 +26,7 @@ import SessionPersistence from '@new-harness/session-persistence-jsonl'
 import { LocalFsProvider } from '@new-harness/fs-local'
 import { mountFsTools } from '@new-harness/tool-fs'
 import { LocalShellProvider } from '@new-harness/shell-local'
+import { LocalSandboxProvider } from '@new-harness/sandbox-local'
 import { mountShellTool } from '@new-harness/tool-shell'
 import { mountSearchTools } from '@new-harness/tool-search'
 import { mountGitTools } from '@new-harness/tool-git'
@@ -109,6 +110,10 @@ export interface HarnessOptions {
   readonly memory?: boolean
   /** 是否注册 session_search/session_list；默认 true。 */
   readonly sessionTools?: boolean
+  /** 是否启用本地 sandbox 策略；默认 true。 */
+  readonly sandbox?: boolean
+  /** 本地 sandbox 拒绝的命令子串。 */
+  readonly sandboxDeny?: readonly string[]
   /** 是否从 `<home>/lsp.json` 启动语言服务器；默认 true。 */
   readonly lsp?: boolean
   /** 是否注册目标工具；默认 true。 */
@@ -244,6 +249,12 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
   })
+  if (options.sandbox !== false) {
+    new LocalSandboxProvider(ctx, {
+      root: cwd,
+      ...((options.sandboxDeny ?? preset?.sandboxDeny) === undefined ? {} : { deny: options.sandboxDeny ?? preset?.sandboxDeny }),
+    })
+  }
   new LocalShellProvider(ctx, { cwd })
   const unmountShell = mountShellTool(ctx, {
     cwd,

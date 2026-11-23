@@ -33,6 +33,7 @@ description: Read-only reviewer
 model: deepseek-chat
 readOnly: true
 maxSteps: 4
+sandboxDeny: [" rm ]
 tools:
   allow: [read_file, list_dir, find_files, search_text]
 ---
