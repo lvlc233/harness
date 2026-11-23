@@ -27,6 +27,8 @@ export interface PluginInfo {
   readonly name: string
   /** 绝对路径。 */
   readonly path: string
+  /** 插件导出的版本号；没有时为 undefined。 */
+  readonly version?: string
   /** 加载或执行失败时的错误信息。 */
   readonly error?: string
 }
@@ -54,18 +56,13 @@ export async function loadPlugins(ctx: Context, options: { home: string }): Prom
     if (!EXTENSIONS.some((extension) => file.endsWith(extension))) continue
     const path = join(dir, file)
     const name = file.slice(0, file.lastIndexOf('.'))
-    const loaded: PluginInfo = (() => {
-      try {
-        return { name, path }
-      } catch (error) {
-        return { name, path, error: error instanceof Error ? error.message : String(error) }
-      }
-    })()
     try {
       const module = await import(pathToFileURL(path).href + `?v=${Date.now()}`) as {
         apply?: unknown
         default?: unknown
+        version?: unknown
       }
+      const version = typeof module.version === 'string' ? module.version : undefined
       const apply = typeof module.apply === 'function'
         ? module.apply
         : typeof module.default === 'function' ? module.default : undefined
@@ -74,7 +71,7 @@ export async function loadPlugins(ctx: Context, options: { home: string }): Prom
         continue
       }
       await (apply as PluginApply)(ctx, { home: options.home })
-      infos.push(loaded)
+      infos.push({ name, path, ...(version === undefined ? {} : { version }) })
     } catch (error) {
       infos.push({ name, path, error: error instanceof Error ? error.message : String(error) })
     }

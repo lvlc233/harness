@@ -30,6 +30,7 @@ async function boot(files: Record<string, string>) {
 test('1) 插件注册工具并可执行', async () => {
   const { home, ctx } = await boot({
     'ping.mjs': `
+export const version = '1.2.3'
 export function apply(ctx) {
   ctx.tools.declare({
     name: 'plugin_ping',
@@ -43,6 +44,7 @@ export function apply(ctx) {
   const infos = await loadPlugins(ctx, { home })
   assert.equal(infos.length, 1)
   assert.equal(infos[0]?.error, undefined)
+  assert.equal(infos[0]?.version, '1.2.3')
   const execution = await ctx.tools.execute([
     { callId: 'c1', name: 'plugin_ping', arguments: '{}' },
   ])

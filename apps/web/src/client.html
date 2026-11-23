@@ -177,6 +177,18 @@ newSession.addEventListener('click', async () => {
     newSession.disabled = false
   }
 })
+async function refreshPlugins() {
+  try {
+    const response = await apiFetch('/api/plugins')
+    const data = await response.json()
+    if (!response.ok) return
+    for (const plugin of data.plugins) {
+      if (plugin.error) append('error', '[plugin] ' + plugin.name + ': ' + plugin.error + '\\n')
+    }
+  } catch {
+    // 插件列表失败不影响聊天
+  }
+}
 async function refreshModes() {
   try {
     const response = await apiFetch('/api/modes')
@@ -247,6 +259,7 @@ sessionSelect.addEventListener('change', async () => {
 })
 void refreshCurrent()
 void refreshModes()
+void refreshPlugins()
 input.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) form.requestSubmit()
 })

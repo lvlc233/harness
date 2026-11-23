@@ -160,3 +160,18 @@ test('6) 按模式新建会话', async () => {
     await host.close()
   }
 })
+test('7) 列出插件加载错误', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  await mkdir(join(home, 'plugins'), { recursive: true })
+  await writeFile(join(home, 'plugins', 'bad.mjs'), 'export function apply() { throw new Error("boom") }\n', 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const data = await (await fetch(`${host.url}/api/plugins`)).json() as {
+      plugins: Array<{ name: string; error?: string }>
+    }
+    assert.match(data.plugins.find((plugin) => plugin.name === 'bad')?.error ?? '', /boom/)
+  } finally {
+    await host.close()
+  }
+})

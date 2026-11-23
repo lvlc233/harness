@@ -33,6 +33,8 @@ export interface HarnessApiOptions {
   readonly switchSession?: (target: { sessionId?: string; preset?: string }) => Promise<{ sessionId: string }>
   /** 审批经纪人；提供时启用 SSE approval 与 `POST /api/approval`。 */
   readonly approvalBroker?: ApprovalBroker
+  /** 列出已加载插件；提供时启用 `GET /api/plugins`。 */
+  readonly listPlugins?: () => readonly { name: string; version?: string; error?: string }[]
 }
 
 /** 一个 API 处理器。 */
@@ -212,6 +214,10 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         if (request.method === 'GET' && url.pathname === '/api/modes' && options.listModes !== undefined) {
           json(response, 200, { modes: await options.listModes() })
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/plugins' && options.listPlugins !== undefined) {
+          json(response, 200, { plugins: options.listPlugins() })
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/session' && options.switchSession !== undefined) {
