@@ -229,3 +229,12 @@ test('12) system prompt 包含环境信息', async () => {
   assert.match(system, new RegExp(`Working directory: ${cwd.replace(/\\/g, '\\\\')}`))
   await harness.dispose()
 })
+test('13) 没有显式标题时用首条消息自动命名', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  harness.agent.send({ content: 'Explain the build pipeline' })
+  await harness.agent.whenIdle()
+  await harness.dispose()
+  const sessions = await listSessions(home)
+  assert.equal(sessions[0]?.title, 'Explain the build pipeline')
+})

@@ -1,0 +1,20 @@
+{
+  "name": "@new-harness/session-title",
+  "description": "Derive a session title from the first user message and persist it when no explicit title exists",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/record": "*",
+    "@new-harness/session-persistence-jsonl": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/record": "*",
+    "@new-harness/session-persistence-jsonl": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

@@ -29,6 +29,7 @@ import { mountAskUserTool } from '@new-harness/tool-ask-user'
 import { mountTodoTools } from '@new-harness/tool-todo'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
 import { mountEnvironmentContext } from '@new-harness/environment-context'
+import { watchAutoTitle } from '@new-harness/session-title'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
 import { getPreset } from '@new-harness/preset'
 import { mountMcpTools } from '@new-harness/mcp'
@@ -175,6 +176,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   }
   const opened = await persistence.open(sessionId)
   if (options.title !== undefined) await persistence.setTitle(opened.sessionId, options.title)
+  const unmountTitle = options.title === undefined
+    ? watchAutoTitle(ctx, { home, record: opened.record, persistence })
+    : () => {}
   const maxHistoryChars = options.maxHistoryChars ?? 24_000
   const agent = await ctx.agents.create({
     driver: {
@@ -202,6 +206,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       unmountSkills()
       unmountMcp()
       unmountEnvironment()
+      unmountTitle()
       unmountShell()
       unmountWeb()
       await agent.dispose()
