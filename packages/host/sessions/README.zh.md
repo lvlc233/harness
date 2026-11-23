@@ -30,7 +30,7 @@ import { SessionHost } from '@new-harness/host-sessions'
 
 const host = new SessionHost({
   initial,
-  create: (sessionId) => createHarness({ sessionId }),
+  create: (target) => createHarness(target),
 })
 await host.switch('other')
 host.active.sessionId

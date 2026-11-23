@@ -1,13 +1,13 @@
-/**
+﻿/**
  * Web host 的契约测试：首页、SSE 对话、done 事件与关闭。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { ProviderFactory } from '@new-harness/llm'
+import type { ChatRequest, ProviderFactory } from '@new-harness/llm'
 import { startWebHost } from '../src/server.ts'
 
 /** 固定回一段文本的 provider。 */
@@ -120,6 +120,42 @@ test('5) 列出会话并切换当前会话', async () => {
     assert.deepEqual(await switched.json(), { sessionId: 'switched' })
     const current = await (await fetch(`${host.url}/api/session`)).json() as { sessionId: string }
     assert.equal(current.sessionId, 'switched')
+  } finally {
+    await host.close()
+  }
+})
+test('6) 按模式新建会话', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(join(home, 'presets', 'pong.md'), 'Always answer PONG.\n', 'utf8')
+  const requests: ChatRequest[] = []
+  const capture: ProviderFactory = () => ({
+    async *stream(request) {
+      requests.push(request)
+      yield { type: 'text-delta', text: 'ok' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: capture })
+  try {
+    const modes = await (await fetch(`${host.url}/api/modes`)).json() as { modes: Array<{ name: string }> }
+    assert.ok(modes.modes.some((mode) => mode.name === 'pong'))
+    const switched = await fetch(`${host.url}/api/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ preset: 'pong' }),
+    })
+    assert.equal(switched.status, 200)
+    const chat = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'hi' }),
+    })
+    assert.equal(chat.status, 200)
+    await chat.text()
+    assert.equal(requests[0]?.messages[0]?.role, 'system')
+    assert.match(requests[0]?.messages[0]?.content ?? '', /PONG/)
   } finally {
     await host.close()
   }

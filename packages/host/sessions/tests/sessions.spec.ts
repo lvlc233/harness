@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 会话宿主的契约测试：打开、切换、释放与并发切换。
  */
 
@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Harness } from '@new-harness/base'
 import { SessionHost } from '../src/index.ts'
+import type { SessionTarget } from '../src/index.ts'
 
 /**
  * 造一个最小 harness 记录。
@@ -26,9 +27,9 @@ test('1) 切换释放旧 harness 并保留新会话', async () => {
   const disposed: string[] = []
   let count = 0
   const host = new SessionHost({
-    async create(sessionId) {
+    async create(target) {
       count += 1
-      return fake(sessionId ?? `new-${count}`, disposed)
+      return fake(target.sessionId ?? `new-${count}`, disposed)
     },
   })
   assert.equal(host.sessionId, undefined)
@@ -47,13 +48,27 @@ test('2) 初始 harness 不需要 create，新会话获得生成 id', async () =
   const initial = fake('initial', disposed)
   const host = new SessionHost({
     initial,
-    async create(sessionId) {
-      return fake(sessionId ?? 'generated', disposed)
+    async create(target) {
+      return fake(target.sessionId ?? 'generated', disposed)
     },
   })
   assert.equal(host.sessionId, 'initial')
   const next = await host.switch()
   assert.equal(next.sessionId, 'generated')
   assert.deepEqual(disposed, ['initial'])
+  await host.dispose()
+})
+
+test('3) 切换目标可以携带 preset', async () => {
+  const disposed: string[] = []
+  const targets: SessionTarget[] = []
+  const host = new SessionHost({
+    async create(target) {
+      targets.push(target)
+      return fake(target.sessionId ?? 'new', disposed)
+    },
+  })
+  await host.switch({ preset: 'reader' })
+  assert.deepEqual(targets[0], { preset: 'reader' })
   await host.dispose()
 })

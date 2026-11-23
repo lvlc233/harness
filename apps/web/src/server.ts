@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 最小 Web host：一个 agent 会话，HTTP 提供单页聊天，SSE 推送增量。
  *
  * 只面向本机单会话：没有鉴权、多用户、并发会话；同一时刻只处理一条消息。
@@ -16,6 +16,7 @@ import { createHarnessApi } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
+import { loadPresets } from '@new-harness/preset'
 
 /** `startWebHost()` 的选项。 */
 export interface WebHostOptions extends HarnessOptions {
@@ -55,11 +56,12 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
   const { sessionId: _sessionId, resume: _resume, title: _title, ...baseOptions } = options
   const sessionHost = new SessionHost({
     initial,
-    create: async (sessionId) => createHarness({
+    create: async (target) => createHarness({
       ...baseOptions,
       cwd,
       approve,
-      ...(sessionId === undefined ? {} : { sessionId }),
+      ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+      ...(target.preset === undefined ? {} : { preset: target.preset }),
     }),
   })
   const auth = createTokenAuth({ ...(options.token === undefined ? {} : { token: options.token }) })
@@ -74,8 +76,12 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     cwd,
     authorize: authorized,
     listSessions: () => listSessions(initial.home),
-    switchSession: async (sessionId) => {
-      const next = await sessionHost.switch(sessionId)
+    listModes: async () => (await loadPresets(initial.home)).map((preset) => ({
+      name: preset.name,
+      ...(preset.description === undefined ? {} : { description: preset.description }),
+    })),
+    switchSession: async (target) => {
+      const next = await sessionHost.switch(target)
       return { sessionId: next.sessionId }
     },
   })

@@ -9,20 +9,38 @@
 
 import type { Harness } from '@new-harness/base'
 
+/** 要打开的会话目标。 */
+export interface SessionTarget {
+  /** 目标会话 id；缺省表示新会话。 */
+  readonly sessionId?: string
+  /** 新会话使用的 agent 模式（preset）。 */
+  readonly preset?: string
+}
+
 /** `SessionHost` 的选项。 */
 export interface SessionHostOptions {
   /**
    * 创建一个 harness。
-   * @param sessionId - 要打开/新建的会话 id；缺省表示新会话。
+   * @param target - 会话 id 与可选模式。
    */
-  create(sessionId?: string): Promise<Harness>
+  create(target: SessionTarget): Promise<Harness>
   /** 可选的初始 harness；提供时不再调用 create。 */
   initial?: Harness
 }
 
+/**
+ * 把字符串或目标对象规范化为目标对象。
+ * @param target - 字符串视为 sessionId。
+ * @returns 规范化目标。
+ */
+function normalize(target: string | SessionTarget | undefined): SessionTarget {
+  if (typeof target === 'string') return { sessionId: target }
+  return target ?? {}
+}
+
 /** 管理当前会话的宿主。 */
 export class SessionHost {
-  private readonly create: (sessionId?: string) => Promise<Harness>
+  private readonly create: (target: SessionTarget) => Promise<Harness>
   private current: Harness | undefined
   private opening: Promise<Harness> | undefined
 
@@ -47,16 +65,17 @@ export class SessionHost {
 
   /**
    * 切换到指定会话，或新建一个会话。
-   * @param sessionId - 目标会话 id；缺省新建。
+   * @param target - 目标会话 id 或 `{ sessionId, preset }`；缺省新建。
    * @returns 新的 harness。
    */
-  async switch(sessionId?: string): Promise<Harness> {
+  async switch(target?: string | SessionTarget): Promise<Harness> {
     if (this.opening !== undefined) return await this.opening
+    const normalized = normalize(target)
     this.opening = (async () => {
       const previous = this.current
       this.current = undefined
       if (previous !== undefined) await previous.dispose()
-      this.current = await this.create(sessionId)
+      this.current = await this.create(normalized)
       return this.current
     })()
     try {

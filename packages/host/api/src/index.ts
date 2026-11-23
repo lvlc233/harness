@@ -24,8 +24,10 @@ export interface HarnessApiOptions {
   readonly maxBodyBytes?: number
   /** 列出已保存会话；提供时启用 `GET /api/sessions`。 */
   readonly listSessions?: () => Promise<readonly { id: string; title?: string; updatedAt: number }[]>
+  /** 列出 agent 模式；提供时启用 `GET /api/modes`。 */
+  readonly listModes?: () => Promise<readonly { name: string; description?: string }[]>
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
-  readonly switchSession?: (sessionId?: string) => Promise<{ sessionId: string }>
+  readonly switchSession?: (target: { sessionId?: string; preset?: string }) => Promise<{ sessionId: string }>
 }
 
 /** 一个 API 处理器。 */
@@ -197,27 +199,40 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           json(response, 200, { sessions: await options.listSessions() })
           return
         }
+        if (request.method === 'GET' && url.pathname === '/api/modes' && options.listModes !== undefined) {
+          json(response, 200, { modes: await options.listModes() })
+          return
+        }
         if (request.method === 'POST' && url.pathname === '/api/session' && options.switchSession !== undefined) {
           if (busy) {
             json(response, 409, { error: 'agent is busy' })
             return
           }
           let sessionId: string | undefined
+          let preset: string | undefined
           try {
             const text = (await bodyOf(request, maxBodyBytes)).trim()
             if (text.length > 0) {
-              const parsed = JSON.parse(text) as { sessionId?: unknown }
+              const parsed = JSON.parse(text) as { sessionId?: unknown; preset?: unknown }
               if (parsed.sessionId !== undefined && typeof parsed.sessionId !== 'string') {
                 json(response, 400, { error: 'sessionId must be a string' })
                 return
               }
+              if (parsed.preset !== undefined && typeof parsed.preset !== 'string') {
+                json(response, 400, { error: 'preset must be a string' })
+                return
+              }
               sessionId = parsed.sessionId as string | undefined
+              preset = parsed.preset as string | undefined
             }
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
             return
           }
-          json(response, 200, await options.switchSession(sessionId))
+          json(response, 200, await options.switchSession({
+            ...(sessionId === undefined ? {} : { sessionId }),
+            ...(preset === undefined ? {} : { preset }),
+          }))
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/health') {

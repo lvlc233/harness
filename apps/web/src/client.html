@@ -25,6 +25,7 @@
 <main>
   <div id="log"></div>
   <div id="attachRow">
+    <select id="mode" aria-label="Mode"></select>
     <select id="sessions" aria-label="Session"></select>
     <input type="file" id="file">
     <button id="attach" type="button">Attach</button>
@@ -43,6 +44,7 @@ const send = document.getElementById('send')
 const fileInput = document.getElementById('file')
 const attach = document.getElementById('attach')
 const sessionSelect = document.getElementById('sessions')
+const modeSelect = document.getElementById('mode')
 let currentSession = null
 const token = new URLSearchParams(location.search).get('token')
 function apiFetch(url, options) {
@@ -131,7 +133,7 @@ newSession.addEventListener('click', async () => {
     const response = await apiFetch('/api/session', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: '{}',
+      body: JSON.stringify({ preset: modeSelect.value || undefined }),
     })
     const data = await response.json()
     if (!response.ok) {
@@ -147,6 +149,22 @@ newSession.addEventListener('click', async () => {
     newSession.disabled = false
   }
 })
+async function refreshModes() {
+  try {
+    const response = await apiFetch('/api/modes')
+    const data = await response.json()
+    if (!response.ok) return
+    modeSelect.textContent = ''
+    for (const mode of data.modes) {
+      const option = document.createElement('option')
+      option.value = mode.name
+      option.textContent = mode.description || mode.name
+      modeSelect.append(option)
+    }
+  } catch {
+    // 模式列表失败不影响聊天
+  }
+}
 async function refreshSessions(selected) {
   try {
     const response = await apiFetch('/api/sessions')
@@ -200,6 +218,7 @@ sessionSelect.addEventListener('change', async () => {
   }
 })
 void refreshCurrent()
+void refreshModes()
 input.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) form.requestSubmit()
 })
