@@ -13,6 +13,7 @@
     "dependencies":  {
                          "@new-harness/base":  "*",
                          "@new-harness/search-tavily":  "*",
-                         "@new-harness/attachment":  "*"
+                         "@new-harness/attachment":  "*",
+                         "@new-harness/auth":  "*"
                      }
 }

@@ -12,6 +12,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { createHarness } from '@new-harness/base'
 import type { Harness, HarnessOptions } from '@new-harness/base'
 import { saveAttachment } from '@new-harness/attachment'
+import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 
 /** `startWebHost()` 的选项。 */
 export interface WebHostOptions extends HarnessOptions {
@@ -21,6 +22,8 @@ export interface WebHostOptions extends HarnessOptions {
   readonly host?: string
   /** 没有交互审批时允许 shell 命令；默认拒绝。 */
   readonly yes?: boolean
+  /** Bearer token；缺省读 `HARNESS_WEB_TOKEN`。 */
+  readonly token?: string
 }
 
 /** 一个运行中的 Web host。 */
@@ -75,6 +78,12 @@ const input = document.getElementById('input')
 const send = document.getElementById('send')
 const fileInput = document.getElementById('file')
 const attach = document.getElementById('attach')
+const token = new URLSearchParams(location.search).get('token')
+function apiFetch(url, options) {
+  const headers = new Headers(options?.headers ?? {})
+  if (token !== null) headers.set('authorization', 'Bearer ' + token)
+  return fetch(url, { ...options, headers })
+}
 function append(className, text) {
   const span = document.createElement('span')
   span.className = className
@@ -90,7 +99,7 @@ form.addEventListener('submit', async (event) => {
   send.disabled = true
   append('user', '\\n> ' + message + '\\n')
   try {
-    const response = await fetch('/api/chat', {
+    const response = await apiFetch('/api/chat', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ message }),
@@ -135,7 +144,7 @@ attach.addEventListener('click', async () => {
   if (!file) return
   attach.disabled = true
   try {
-    const response = await fetch('/api/attach?name=' + encodeURIComponent(file.name), { method: 'POST', body: file })
+    const response = await apiFetch('/api/attach?name=' + encodeURIComponent(file.name), { method: 'POST', body: file })
     const data = await response.json()
     if (!response.ok) {
       append('error', '\\n[attach] ' + data.error + '\\n')
@@ -207,11 +216,23 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     cwd,
     approve: options.approve ?? (async () => options.yes === true),
   })
+  const auth = createTokenAuth({ ...(options.token === undefined ? {} : { token: options.token }) })
+  const authorized = (request: IncomingMessage): boolean => {
+    if (auth === undefined) return true
+    if (auth.check(request.headers.authorization)) return true
+    const query = tokenFromUrl(request.url)
+    return query !== undefined && auth.check(`Bearer ${query}`)
+  }
   let busy = false
 
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     try {
-      if (request.method === 'GET' && (request.url === '/' || request.url === '/index.html')) {
+      if (!authorized(request)) {
+        response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
+        response.end('unauthorized\n')
+        return
+      }
+      if (request.method === 'GET' && (request.url === '/' || (request.url ?? '').startsWith('/?') || request.url === '/index.html')) {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
         response.end(PAGE)
         return

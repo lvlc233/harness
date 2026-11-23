@@ -14,7 +14,7 @@ npm run web -- --port 4173 --cwd ./project --home ./.harness
 npm run web -- --preset coder --yes
 ```
 
-Open the printed URL. `Ctrl+C` stops the server and disposes the harness.
+Open the printed URL. `Ctrl+C` stops the server and disposes the harness. With a token configured, open `<url>/?token=<secret>` so the page can authorize its API calls.
 
 ## API
 
@@ -39,6 +39,7 @@ One message is processed at a time; a second concurrent POST gets `409`.
 | `--preset <name>` | system prompt preset |
 | `--title <text>` | session title |
 | `--yes` | allow shell commands without approval (default deny) |
+| `--token <secret>` | require `Authorization: Bearer`; also `HARNESS_WEB_TOKEN` |
 
 ## Known Limitations
 

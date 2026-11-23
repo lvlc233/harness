@@ -14,7 +14,7 @@ npm run web -- --port 4173 --cwd ./project --home ./.harness
 npm run web -- --preset coder --yes
 ```
 
-打开打印出的地址。`Ctrl+C` 停止服务并释放 harness。
+打开打印出的地址。`Ctrl+C` 停止服务并释放 harness。配置 token 时用 `<url>/?token=<secret>` 打开，页面才能给 API 调用带上鉴权。
 
 ## API
 
@@ -39,6 +39,7 @@ npm run web -- --preset coder --yes
 | `--preset <name>` | 系统提示词预设 |
 | `--title <text>` | 会话标题 |
 | `--yes` | 允许 shell 命令而不审批（默认拒绝） |
+| `--token <secret>` | 要求 `Authorization: Bearer`；也读 `HARNESS_WEB_TOKEN` |
 
 ## Known Limitations
 

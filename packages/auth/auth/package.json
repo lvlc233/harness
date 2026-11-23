@@ -1,0 +1,10 @@
+{
+  "name": "@new-harness/auth",
+  "description": "Optional Bearer-token authentication for hosts, with env fallback and timing-safe comparison",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

@@ -36,6 +36,7 @@ async function main(): Promise<void> {
   --preset <name>  system prompt preset
   --title <text>   session title
   --yes            allow shell commands without approval
+  --token <secret> require Bearer token (or HARNESS_WEB_TOKEN)
 `)
     return
   }
@@ -52,6 +53,7 @@ async function main(): Promise<void> {
     ...(valueOf(args, '--preset') === undefined ? {} : { preset: valueOf(args, '--preset') }),
     ...(valueOf(args, '--title') === undefined ? {} : { title: valueOf(args, '--title') }),
     ...(args.includes('--yes') ? { yes: true } : {}),
+    ...(valueOf(args, '--token') === undefined ? {} : { token: valueOf(args, '--token') }),
     ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
   })
   process.stdout.write(`new-harness web  ${host.url}\nsession ${host.sessionId}\n`)

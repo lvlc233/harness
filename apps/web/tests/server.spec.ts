@@ -78,3 +78,27 @@ test('3) 上传附件保存到 attachments/', async () => {
     await host.close()
   }
 })
+test('4) token 保护页面与 API', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory, token: 'secret' })
+  try {
+    assert.equal((await fetch(host.url)).status, 401)
+    assert.equal((await fetch(`${host.url}/?token=secret`)).status, 200)
+    const denied = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'hi' }),
+    })
+    assert.equal(denied.status, 401)
+    const allowed = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer secret' },
+      body: JSON.stringify({ message: 'hi' }),
+    })
+    assert.equal(allowed.status, 200)
+    assert.match(await allowed.text(), /event: done/)
+  } finally {
+    await host.close()
+  }
+})
