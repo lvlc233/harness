@@ -109,7 +109,6 @@ export class ToolRegistry extends Service {
       try {
         const result = await tool.execute(input, {
           signal: signal ?? new AbortController().signal,
-          ...(options.agent === undefined ? {} : { agent: options.agent }),
         })
         return {
           callId: call.callId,

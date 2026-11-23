@@ -240,7 +240,6 @@ class LoopDriver implements AgentDriver {
         const execution = await this.#ctx.tools.execute(reply.toolCalls, {
           signal: controller.signal,
           maxParallelToolCalls: binding.maxParallelToolCalls,
-          agent,
         }).catch((error: unknown) => {
           // 工具批执行失败（取消/内部异常）时，record 里已经有一条带 tool calls
           // 的 assistant；必须为每个调用补一条 isError 结果，否则下一轮请求会
