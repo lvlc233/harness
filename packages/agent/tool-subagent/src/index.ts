@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 面向模型的 `delegate` 工具：把一次调用变成一次 subagent activation。
  *
  * 工具本身不持有关系；它从执行上下文的 `caller` 找到调用方 agent 的
@@ -8,10 +8,8 @@
  * @module @new-harness/tool-subagent
  */
 
-import { brandString } from '@new-harness/brand'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
-import type { AgentId } from '@new-harness/agent'
 import type { ToolResult } from '@new-harness/tools'
 
 /** `delegate` 的输入。 */
@@ -76,12 +74,12 @@ export class SubagentDelegateTool extends Service {
         if (parsed === undefined) {
           return { content: 'delegate requires a non-empty string prompt', isError: true }
         }
-        if (context.caller === undefined || context.caller.length === 0) {
+        const parent = context.agent
+        if (parent === undefined) {
           return { content: 'delegate has no calling agent', isError: true }
         }
-        const parent = ctx.agents.handle(brandString<AgentId>(context.caller))
-        if (parent === undefined) {
-          return { content: `calling agent "${context.caller}" is not live`, isError: true }
+        if (ctx.agents.get(parent.agent.id) !== parent.agent) {
+          return { content: `calling agent "${parent.agent.id}" is not live`, isError: true }
         }
         let activation
         try {

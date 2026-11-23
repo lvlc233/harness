@@ -1,4 +1,4 @@
-/**
+﻿/**
  * tools service（`ctx.tools`）：工具声明注册表，以及有界并发的执行器。
  *
  * 注册与执行都不认识 agent、record 或 loop：调用方给声明，执行方给调用
@@ -109,7 +109,7 @@ export class ToolRegistry extends Service {
       try {
         const result = await tool.execute(input, {
           signal: signal ?? new AbortController().signal,
-          ...(options.caller === undefined ? {} : { caller: options.caller }),
+          ...(options.agent === undefined ? {} : { agent: options.agent }),
         })
         return {
           callId: call.callId,

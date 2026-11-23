@@ -29,7 +29,6 @@ export class AgentRegistry extends Service {
   private agents = new Map<AgentId, AgentRuntime>()
   private drivers: Array<(options: AgentOptions) => AgentDriver> = []
   private counter = 0
-  private readonly handles = new Map<AgentId, AgentHandle>()
 
   /**
    * 在本 context 上提供 `agents` service。
@@ -82,7 +81,6 @@ export class AgentRegistry extends Service {
       publisher: this.ctx,
       onDispose: (disposed) => {
         if (this.agents.get(disposed.id) === disposed) this.agents.delete(disposed.id)
-        this.handles.delete(disposed.id)
       },
     })
 
@@ -94,7 +92,6 @@ export class AgentRegistry extends Service {
       this.agents.set(id, agent)
       published = true
       agent.start(driver)
-      this.handles.set(id, agent.handle)
       return agent.handle
     } catch (error) {
       await agent.abortCreate(published)
@@ -109,15 +106,6 @@ export class AgentRegistry extends Service {
    */
   get(id: AgentId): Agent | undefined {
     return this.agents.get(id)
-  }
-
-  /**
-   * 查找一个活跃 agent 的命令面。
-   * @param id - `create()` 返回的 agent id。
-   * @returns 该 agent 的 handle；没有活跃 agent 使用该 id 时为 undefined。
-   */
-  handle(id: AgentId): AgentHandle | undefined {
-    return this.handles.get(id)
   }
 
   /**

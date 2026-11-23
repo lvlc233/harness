@@ -1,4 +1,4 @@
----
+﻿---
 description: "`ctx.subagentDelegate` 背后的 `delegate` 工具：从工具执行上下文解析调用方 agent，启动一次 subagent activation，返回子 agent 的最终回答。"
 kind: "package-reference"
 ---
@@ -53,13 +53,13 @@ await ctx.use(SubagentDelegateTool)
 }
 ```
 
-loop 执行工具批时会自动填 `caller`；直接调 `ctx.tools.execute()` 需要自己传 `{ caller: '<agent id>' }`。
+loop 执行工具批时会自动传入调用方 agent 的 handle；直接调 `ctx.tools.execute()` 需要自己传 `{ agent: <AgentHandle> }`。
 
 ## Understand the implementation
 
 ### Caller resolution
 
-工具读 `context.caller`，用 `ctx.agents.handle()` 找活着的 handle；caller 缺失、为空或已不存活都返回 `isError`。工具不猜：没有调用方就不委派。
+工具读 `context.agent`，用 `ctx.agents.get()` 确认它仍然存活；caller 缺失或已不存活都返回 `isError`。工具不猜：没有调用方就不委派。
 
 ### One-shot execution
 
@@ -72,8 +72,8 @@ loop 执行工具批时会自动填 `caller`；直接调 `ctx.tools.execute()` �
 ## Further Exploration
 
 - [`@new-harness/subagent`](../subagent/README.md)——activation、provider seam、树与释放。
-- [`@new-harness/tools`](../../core/tools/README.md)——工具声明与执行，包括 `caller`。
-- [`@new-harness/agent`](../../core/agent/README.md)——活 handle 与 `handle(id)`。
+- [`@new-harness/tools`](../../core/tools/README.md)——工具声明与执行，包括调用方 agent handle。
+- [`@new-harness/agent`](../../core/agent/README.md)——只读 agent 与 driver host 的 handle。
 
 ## Model Experience
 

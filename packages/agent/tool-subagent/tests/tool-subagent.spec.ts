@@ -1,4 +1,4 @@
-﻿/**
+/**
  * delegate 工具的契约测试：调用方解析、激活执行、结果返回与释放，
  * 以及缺少调用方/调用方不存活时的错误结果。
  */
@@ -67,7 +67,7 @@ test('1) 带 caller 的 delegate 启动子 agent 并返回结果', async () => {
   const parent = await ctx.agents.create({})
   const execution = await ctx.tools.execute(
     [{ callId: 'call-1', name: 'delegate', arguments: JSON.stringify({ prompt: 'hi' }) }],
-    { caller: String(parent.agent.id) },
+    { agent: parent },
   )
   assert.equal(execution.results[0]?.isError, false)
   assert.equal(execution.results[0]?.content, 'done:hi')
@@ -84,9 +84,11 @@ test('2) 没有 caller 或以未知 caller 调用时返回错误结果', async (
   assert.equal(missing.results[0]?.isError, true)
   assert.match(missing.results[0]?.content ?? '', /calling agent/)
 
+  const dead = await ctx.agents.create({})
+  await dead.dispose()
   const unknown = await ctx.tools.execute(
     [{ callId: 'call-2', name: 'delegate', arguments: JSON.stringify({ prompt: 'hi' }) }],
-    { caller: 'missing-agent' },
+    { agent: dead },
   )
   assert.equal(unknown.results[0]?.isError, true)
   assert.match(unknown.results[0]?.content ?? '', /not live/)
@@ -97,7 +99,7 @@ test('3) prompt 非法时返回错误结果', async () => {
   const parent = await ctx.agents.create({})
   const execution = await ctx.tools.execute(
     [{ callId: 'call-1', name: 'delegate', arguments: JSON.stringify({ prompt: '' }) }],
-    { caller: String(parent.agent.id) },
+    { agent: parent },
   )
   assert.equal(execution.results[0]?.isError, true)
   assert.match(execution.results[0]?.content ?? '', /non-empty string prompt/)
@@ -116,7 +118,7 @@ test('4) 子执行失败时返回 isError', async () => {
   const parent = await ctx.agents.create({})
   const execution = await ctx.tools.execute(
     [{ callId: 'call-1', name: 'delegate', arguments: JSON.stringify({ prompt: 'hi', provider: 'broken' }) }],
-    { caller: String(parent.agent.id) },
+    { agent: parent },
   )
   assert.equal(execution.results[0]?.isError, true)
   assert.match(execution.results[0]?.content ?? '', /subagent failed/)

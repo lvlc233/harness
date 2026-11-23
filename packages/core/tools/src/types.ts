@@ -1,4 +1,4 @@
-/**
+﻿/**
  * tools 层的公共词汇：工具声明、执行结果、调用结果与执行选项。
  *
  * 这里只声明形状；注册与执行在 `index.ts`。工具不认识 agent、record 或
@@ -6,6 +6,8 @@
  *
  * @module @new-harness/tools/types
  */
+
+import type { AgentHandle } from '@new-harness/agent'
 
 /** 一次工具执行返回给模型的内容。 */
 export interface ToolResult {
@@ -19,8 +21,8 @@ export interface ToolResult {
 export interface ToolExecutionContext {
   /** 本次调用的取消信号；工具可以选择监听。 */
   readonly signal: AbortSignal
-  /** 调用方标识；由执行方（如 agent loop）填入，工具自行解释。 */
-  readonly caller?: string
+  /** 调用方 agent 的命令面；由执行方（如 agent loop）填入。 */
+  readonly agent?: AgentHandle
 }
 
 /** 一个可被模型调用的工具声明。 */
@@ -58,8 +60,8 @@ export interface ExecuteOptions {
   readonly signal?: AbortSignal
   /** 并发上限；默认 10。 */
   readonly maxParallelToolCalls?: number
-  /** 调用方标识，原样交给每个工具的执行上下文。 */
-  readonly caller?: string
+  /** 调用方 agent 的命令面，原样交给每个工具的执行上下文。 */
+  readonly agent?: AgentHandle
 }
 
 /** 一次批量执行的结果。 */

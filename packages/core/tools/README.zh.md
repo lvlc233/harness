@@ -1,4 +1,4 @@
----
+﻿---
 description: "`ctx.tools` 注册表与有界并发执行器：`declare()`、`schemas()`、`execute()`，未知工具、坏 JSON、抛错与 `isError` 结果都落成单条调用的状态，而不是整批失败。"
 kind: "package-reference"
 ---

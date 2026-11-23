@@ -1,4 +1,4 @@
-/**
+﻿/**
  * agent 运行时与其 driver 之间的 seam，以及发布给监听者的生命周期 event。
  *
  * agent 状态机本身在 `internal.ts`；挂载本包的 service 在 `index.ts`。
@@ -7,12 +7,14 @@
  * @module @new-harness/agent/runtime-types
  */
 
-import type { Agent, AgentPhase, CancelCause, InboxEntry, Injection } from './types.ts'
+import type { Agent, AgentHandle, AgentPhase, CancelCause, InboxEntry, Injection } from './types.ts'
 
 /**
  * 交给 driver 的运行时面。这是 driver 观察与改写 agent 状态的唯一入口。
  */
 export interface AgentDriverHost {
+  /** 当前 agent 的命令面；driver 需要给工具传调用方时使用。 */
+  readonly handle: AgentHandle
   /**
    * 发布一次状态迁移。
    * @param next - 要进入的状态。

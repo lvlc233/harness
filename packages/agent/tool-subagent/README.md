@@ -1,4 +1,4 @@
----
+﻿---
 description: "The model-facing `delegate` tool behind `ctx.subagentDelegate`: resolves the calling agent from tool execution context, starts one subagent activation, and returns the child's final answer."
 kind: "package-reference"
 ---
@@ -53,13 +53,13 @@ await ctx.use(SubagentDelegateTool)
 }
 ```
 
-The loop fills `caller` automatically when it executes the batch; a direct `ctx.tools.execute()` call must pass `{ caller: '<agent id>' }`.
+The loop passes the calling agent's handle automatically; a direct `ctx.tools.execute()` call must pass `{ agent: <AgentHandle> }`.
 
 ## Understand the implementation
 
 ### Caller resolution
 
-The tool reads `context.caller`, looks up the live handle with `ctx.agents.handle()`, and fails with `isError` when the caller is missing, empty, or no longer live. The tool never guesses; no caller means no delegation.
+The tool reads `context.agent`, verifies it is still live with `ctx.agents.get()`, and fails with `isError` when the caller is missing or no longer live. The tool never guesses; no caller means no delegation.
 
 ### One-shot execution
 
@@ -72,8 +72,8 @@ Invalid input, missing caller, dead caller, provider errors, and child failures 
 ## Further Exploration
 
 - [`@new-harness/subagent`](../subagent/README.md) — activation, provider seam, tree, and disposal.
-- [`@new-harness/tools`](../../core/tools/README.md) — declaration and execution, including `caller`.
-- [`@new-harness/agent`](../../core/agent/README.md) — live handles and `handle(id)`.
+- [`@new-harness/tools`](../../core/tools/README.md) — declaration and execution, including the calling agent handle.
+- [`@new-harness/agent`](../../core/agent/README.md) — read-only agents and the driver host's handle.
 
 ## Model Experience
 
