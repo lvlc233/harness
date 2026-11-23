@@ -20,6 +20,7 @@
     "@new-harness/tool-policy": "*",
     "@new-harness/session-export": "*",
     "@new-harness/settings": "*",
-    "@new-harness/headless": "*"
+    "@new-harness/headless": "*",
+    "@new-harness/command": "*"
   }
 }

@@ -21,6 +21,7 @@ import { exportSession } from '@new-harness/session-export'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { readOnlyToolPolicy } from '@new-harness/tool-policy'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
+import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
 import { parseArgs } from './args.ts'
 
@@ -133,6 +134,7 @@ async function main(): Promise<void> {
 
   const settingsHome = parsed.home ?? resolveHarnessHome()
   const settings = await loadSettings(settingsHome)
+  const commands = await loadCommands(settingsHome)
   if (parsed.command === 'run') {
     const result = await runOnce(parsed.prompt, {
       ...((parsed.cwd ?? settings.cwd) === undefined ? {} : { cwd: parsed.cwd ?? settings.cwd }),
@@ -244,16 +246,30 @@ async function main(): Promise<void> {
     } catch {
       break
     }
-    const text = line.trim()
+    let text = line.trim()
     if (text.length === 0) continue
     if (text === '/exit' || text === '/quit') break
     if (text === '/help') {
-      stdout.write('Commands: /exit, /help, /session\n')
+      stdout.write('Commands: /exit, /help, /session, /commands; custom commands from <home>/commands\n')
+      continue
+    }
+    if (text === '/commands') {
+      if (commands.length === 0) stdout.write('(no custom commands)\n')
+      else for (const command of commands) stdout.write(`/${command.name}  ${command.description}\n`)
       continue
     }
     if (text === '/session') {
       stdout.write(`${harness.sessionId}\n`)
       continue
+    }
+    if (text.startsWith('/')) {
+      const match = /^\/(\S+)\s*([\s\S]*)$/.exec(text)
+      const command = match === null ? undefined : findCommand(commands, match[1]!)
+      if (command === undefined) {
+        stdout.write(`unknown command "${text.split(/\s/)[0]}"\n`)
+        continue
+      }
+      text = expandCommand(command, match?.[2] ?? '')
     }
     running = true
     turnDelta = false
