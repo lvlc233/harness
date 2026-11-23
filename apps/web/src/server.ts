@@ -11,6 +11,7 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { createHarness } from '@new-harness/base'
 import type { Harness, HarnessOptions } from '@new-harness/base'
+import { saveAttachment } from '@new-harness/attachment'
 
 /** `startWebHost()` 的选项。 */
 export interface WebHostOptions extends HarnessOptions {
@@ -49,6 +50,7 @@ const PAGE = `<!doctype html>
   .tool { color: #808080; }
   .error { color: #f48771; }
   form { display: flex; gap: 8px; padding-top: 12px; }
+  #attachRow { display: flex; gap: 8px; padding-top: 12px; }
   textarea { flex: 1; min-height: 60px; background: #1b1b1b; color: #ddd; border: 1px solid #333; padding: 8px; }
   button { background: #264f78; color: #fff; border: 0; padding: 0 16px; cursor: pointer; }
   button:disabled { opacity: 0.5; cursor: default; }
@@ -57,6 +59,10 @@ const PAGE = `<!doctype html>
 <body>
 <main>
   <div id="log"></div>
+  <div id="attachRow">
+    <input type="file" id="file">
+    <button id="attach" type="button">Attach</button>
+  </div>
   <form id="form">
     <textarea id="input" placeholder="Message (Ctrl+Enter to send)"></textarea>
     <button id="send" type="submit">Send</button>
@@ -67,6 +73,8 @@ const log = document.getElementById('log')
 const form = document.getElementById('form')
 const input = document.getElementById('input')
 const send = document.getElementById('send')
+const fileInput = document.getElementById('file')
+const attach = document.getElementById('attach')
 function append(className, text) {
   const span = document.createElement('span')
   span.className = className
@@ -122,6 +130,25 @@ form.addEventListener('submit', async (event) => {
     input.focus()
   }
 })
+attach.addEventListener('click', async () => {
+  const file = fileInput.files[0]
+  if (!file) return
+  attach.disabled = true
+  try {
+    const response = await fetch('/api/attach?name=' + encodeURIComponent(file.name), { method: 'POST', body: file })
+    const data = await response.json()
+    if (!response.ok) {
+      append('error', '\\n[attach] ' + data.error + '\\n')
+      return
+    }
+    const prefix = input.value.length === 0 || input.value.endsWith('\\n') ? '' : '\\n'
+    input.value += prefix + '[attached: ' + data.path + ']\\n'
+    fileInput.value = ''
+    input.focus()
+  } finally {
+    attach.disabled = false
+  }
+})
 input.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) form.requestSubmit()
 })
@@ -147,6 +174,16 @@ function sse(response: ServerResponse, event: string, data: unknown): void {
  * @returns 文本。
  */
 async function bodyOf(request: IncomingMessage, maxBytes = 1024 * 1024): Promise<string> {
+  return (await bodyBytes(request, maxBytes)).toString('utf8')
+}
+
+/**
+ * 读取请求体的原始字节，限制大小。
+ * @param request - HTTP 请求。
+ * @param maxBytes - 上限。
+ * @returns 字节。
+ */
+async function bodyBytes(request: IncomingMessage, maxBytes = 1024 * 1024): Promise<Buffer> {
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of request) {
@@ -155,7 +192,7 @@ async function bodyOf(request: IncomingMessage, maxBytes = 1024 * 1024): Promise
     if (total > maxBytes) throw new Error('request body too large')
     chunks.push(buffer)
   }
-  return Buffer.concat(chunks).toString('utf8')
+  return Buffer.concat(chunks)
 }
 
 /**
@@ -164,8 +201,10 @@ async function bodyOf(request: IncomingMessage, maxBytes = 1024 * 1024): Promise
  * @returns 地址与关闭函数。
  */
 export async function startWebHost(options: WebHostOptions = {}): Promise<WebHost> {
+  const cwd = options.cwd ?? process.cwd()
   const harness: Harness = await createHarness({
     ...options,
+    cwd,
     approve: options.approve ?? (async () => options.yes === true),
   })
   let busy = false
@@ -175,6 +214,20 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       if (request.method === 'GET' && (request.url === '/' || request.url === '/index.html')) {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
         response.end(PAGE)
+        return
+      }
+      if (request.method === 'POST' && request.url?.startsWith('/api/attach') === true) {
+        try {
+          const url = new URL(request.url, 'http://localhost')
+          const name = url.searchParams.get('name') ?? 'file'
+          const bytes = await bodyBytes(request, 10 * 1024 * 1024)
+          const saved = await saveAttachment(cwd, name, bytes)
+          response.writeHead(200, { 'content-type': 'application/json' })
+          response.end(JSON.stringify(saved))
+        } catch (error) {
+          response.writeHead(400, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+        }
         return
       }
       if (request.method === 'POST' && request.url === '/api/chat') {

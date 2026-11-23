@@ -1,0 +1,10 @@
+{
+  "name": "@new-harness/attachment",
+  "description": "Save uploaded files under <cwd>/attachments with sanitized names, unique suffixes, and a size cap",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

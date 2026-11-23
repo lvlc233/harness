@@ -1,10 +1,10 @@
-/**
+﻿/**
  * Web host 的契约测试：首页、SSE 对话、done 事件与关闭。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ProviderFactory } from '@new-harness/llm'
@@ -55,6 +55,25 @@ test('2) 空消息返回 400', async () => {
       body: JSON.stringify({ message: '   ' }),
     })
     assert.equal(response.status, 400)
+  } finally {
+    await host.close()
+  }
+})
+
+test('3) 上传附件保存到 attachments/', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const response = await fetch(`${host.url}/api/attach?name=note.txt`, {
+      method: 'POST',
+      body: 'hello',
+    })
+    assert.equal(response.status, 200)
+    const saved = await response.json() as { path: string; bytes: number }
+    assert.equal(saved.path, 'attachments/note.txt')
+    assert.equal(saved.bytes, 5)
+    assert.equal(await readFile(join(cwd, saved.path), 'utf8'), 'hello')
   } finally {
     await host.close()
   }

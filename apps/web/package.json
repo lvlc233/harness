@@ -1,17 +1,18 @@
 {
-  "name": "@new-harness/web",
-  "description": "Minimal web host: one agent session over HTTP with SSE streaming and an inline chat page",
-  "version": "0.0.0",
-  "private": true,
-  "type": "module",
-  "exports": {
-    ".": "./src/server.ts"
-  },
-  "bin": {
-    "new-harness-web": "src/bin.ts"
-  },
-  "dependencies": {
-    "@new-harness/base": "*",
-    "@new-harness/search-tavily": "*"
-  }
+    "name":  "@new-harness/web",
+    "description":  "Minimal web host: one agent session over HTTP with SSE streaming and an inline chat page",
+    "version":  "0.0.0",
+    "private":  true,
+    "type":  "module",
+    "exports":  {
+                    ".":  "./src/server.ts"
+                },
+    "bin":  {
+                "new-harness-web":  "src/bin.ts"
+            },
+    "dependencies":  {
+                         "@new-harness/base":  "*",
+                         "@new-harness/search-tavily":  "*",
+                         "@new-harness/attachment":  "*"
+                     }
 }
