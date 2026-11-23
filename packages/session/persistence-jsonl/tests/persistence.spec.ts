@@ -1,4 +1,4 @@
-/**
+﻿/**
  * JSONL 持久化的契约测试：写入、恢复、保留 seq/time、最新会话、尾行损坏。
  */
 
@@ -11,7 +11,7 @@ import { Context } from 'cordis'
 import RecordStore from '@new-harness/record'
 import { brandString } from '@new-harness/brand'
 import type { RecordId } from '@new-harness/record'
-import SessionPersistence from '../src/index.ts'
+import SessionPersistence, { listSessions } from '../src/index.ts'
 
 /**
  * 建一个临时 home 与挂载了 records + persistence 的 context。
@@ -89,5 +89,22 @@ test('4) 写入的每行都是完整 JSON，header 带 record id', async () => {
   assert.equal(event.type, 'user/message')
   assert.equal(event.data.content, 'x')
   assert.ok(brandString<RecordId>(opened.sessionId).length > 0)
+  await ctx.fiber.dispose()
+})
+
+test('5) listSessions 按时间倒序并带首条用户消息预览', async () => {
+  const { ctx, persistence, home } = await boot()
+  const older = await persistence.open('older')
+  older.record.append('user/message', { content: 'older question' })
+  await persistence.flush()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const newer = await persistence.open('newer')
+  newer.record.append('user/message', { content: 'newer question with\nnewline' })
+  await persistence.flush()
+
+  const sessions = await listSessions(home)
+  assert.deepEqual(sessions.map((session) => session.id), ['newer', 'older'])
+  assert.equal(sessions[0]?.preview, 'newer question with newline')
+  assert.equal(sessions[1]?.preview, 'older question')
   await ctx.fiber.dispose()
 })

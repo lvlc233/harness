@@ -13,6 +13,7 @@ npm run chat
 npm run chat -- --resume
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
+npm run chat -- sessions
 ```
 
 Set `DEEPSEEK_API_KEY` before the first real turn. The agent can read/write files and asks before each shell command.
@@ -34,6 +35,8 @@ Inside the REPL:
 | `--model <name>` | model name, default `deepseek-chat` |
 | `--cwd <dir>` | working directory for file tools |
 | `--home <dir>` | harness home, default `.harness` |`n| `--yes` | approve every shell command without asking |
+
+`new-harness sessions [--home <dir>]` lists saved sessions with their first user message.
 
 ## Known Limitations
 

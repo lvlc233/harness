@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 /**
  * new-harness CLI：一个最小的单 agent 聊天入口。
  *
@@ -10,6 +10,8 @@
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { createHarness } from '@new-harness/base'
+import { resolveHarnessHome } from '@new-harness/home-paths'
+import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { parseArgs } from './args.ts'
 
 /**
@@ -47,6 +49,19 @@ async function main(): Promise<void> {
   }
   if ('help' in parsed) {
     stdout.write(parsed.text)
+    return
+  }
+  if (parsed.command === 'sessions') {
+    const home = parsed.home ?? resolveHarnessHome()
+    const sessions = await listSessions(home)
+    if (sessions.length === 0) {
+      stdout.write(`no sessions in ${home}\n`)
+      return
+    }
+    for (const session of sessions) {
+      const time = new Date(session.updatedAt).toISOString().replace('T', ' ').slice(0, 19)
+      stdout.write(`${time}  ${session.id}  ${session.preview ?? '(no preview)'}\n`)
+    }
     return
   }
 

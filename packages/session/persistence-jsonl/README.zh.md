@@ -46,6 +46,8 @@ restored.record.deriveMessages()
 
 `open(id?)` 在文件存在时恢复，否则创建文件与 record。`latest()` 返回最近修改的会话 id。`list()` 按从新到旧返回 id。`flush()` 等所有待写入完成。
 
+本包还导出 `listSessions(home)`：不创建 context，直接读会话文件，返回 `{ id, updatedAt, preview? }`，`preview` 是第一条 user 消息压成的一行。CLI 的 `sessions` 命令用它。
+
 ## Understand the implementation
 
 服务订阅 `record/append`，按文件排队追加，写入不会交错。打开已有文件时解析 header 与事件，校验 `seq` 与 `type`，再调用 `ctx.records.restore()` 接管原事件、meta 与隐藏区间。打开一个已经活着的 record 时直接返回，不再读文件。

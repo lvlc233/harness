@@ -46,6 +46,8 @@ restored.record.deriveMessages()
 
 `open(id?)` restores when the file exists, otherwise creates the file and record. `latest()` returns the most recently modified session id. `list()` returns ids newest first. `flush()` waits for all pending appends.
 
+The package also exports `listSessions(home)`: it reads session files without creating a context and returns `{ id, updatedAt, preview? }`, where `preview` is the first user message flattened to one line. The CLI `sessions` command uses it.
+
 ## Understand the implementation
 
 The service subscribes to `record/append` and queues one append per file, so writes never interleave. Opening an existing file parses the header and events, validates `seq` and `type`, and calls `ctx.records.restore()` with the original events, meta, and hidden ranges. Opening an already-live record returns it without reading the file again.

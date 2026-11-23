@@ -92,6 +92,70 @@ async function readSession(file: string): Promise<{ header: SessionHeader; event
   return { header, events }
 }
 
+/** 会话列表里的一行。 */
+export interface SessionSummary {
+  /** 会话 id。 */
+  readonly id: string
+  /** 文件最后修改时间（epoch 毫秒）。 */
+  readonly updatedAt: number
+  /** 第一条 user 消息的单行预览；没有或读不出时省略。 */
+  readonly preview?: string
+}
+
+/**
+ * 把一条消息压成单行预览。
+ * @param text - 原始文本。
+ * @param max - 最大字符数。
+ * @returns 单行文本。
+ */
+function previewOf(text: string, max = 80): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat
+}
+
+/**
+ * 列出某个 home 下的会话，按修改时间从新到旧。
+ *
+ * 只读文件，不创建 context、不恢复 record；损坏的文件仍会出现在列表里，
+ * 只是没有 preview。
+ * @param home - harness home。
+ * @returns 会话摘要数组。
+ */
+export async function listSessions(home: string): Promise<readonly SessionSummary[]> {
+  const dir = join(home, 'sessions')
+  let names: string[]
+  try {
+    names = await readdir(dir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Object.freeze([])
+    throw error
+  }
+  const summaries: SessionSummary[] = []
+  for (const name of names) {
+    if (!name.endsWith('.jsonl')) continue
+    const id = name.slice(0, -'.jsonl'.length)
+    const file = join(dir, name)
+    const info = await stat(file)
+    let preview: string | undefined
+    try {
+      const { events } = await readSession(file)
+      const first = events.find((event) => event.type === 'user/message')
+      if (first !== undefined) {
+        const content = (first.data as { content?: unknown }).content
+        if (typeof content === 'string' && content.trim().length > 0) preview = previewOf(content)
+      }
+    } catch {
+      // 损坏的会话仍列出，只是没有预览。
+    }
+    summaries.push({
+      id,
+      updatedAt: info.mtimeMs,
+      ...(preview === undefined ? {} : { preview }),
+    })
+  }
+  return Object.freeze(summaries.sort((left, right) => right.updatedAt - left.updatedAt))
+}
+
 /** 把一个 record 的日志持久化到 JSONL。 */
 export class SessionPersistence extends Service {
   /** 依赖 record 注册表。 */

@@ -13,6 +13,7 @@ npm run chat
 npm run chat -- --resume
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
+npm run chat -- sessions
 ```
 
 第一次真实对话前设置 `DEEPSEEK_API_KEY`。agent 可以读写文件，并在每次 shell 命令前询问。
@@ -34,6 +35,8 @@ REPL 内：
 | `--model <name>` | 模型名，默认 `deepseek-chat` |
 | `--cwd <dir>` | 文件工具的工作目录 |
 | `--home <dir>` | harness home，默认 `.harness` |`n| `--yes` | 自动批准所有 shell 命令 |
+
+`new-harness sessions [--home <dir>]` 列出会话及第一条用户消息。
 
 ## Known Limitations
 
