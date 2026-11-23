@@ -22,6 +22,7 @@
     "@new-harness/session-persistence-jsonl": "*",
     "@new-harness/session-query": "*",
     "@new-harness/settings": "*",
-    "@new-harness/tool-policy": "*"
+    "@new-harness/tool-policy": "*",
+    "@new-harness/session-projection": "*"
   }
 }

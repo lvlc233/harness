@@ -65,6 +65,13 @@ export interface RunArgs {
   readonly title?: string
 }
 
+/** 解析后的 turns 参数。 */
+export interface TurnsArgs {
+  readonly command: 'turns'
+  readonly sessionId: string
+  readonly home?: string
+}
+
 /** 解析后的 settings 参数。 */
 export interface SettingsArgs {
   readonly command: 'settings'
@@ -87,6 +94,7 @@ Commands:
   sessions            list saved sessions
   search <query>      search saved sessions
   export <id>         export a saved session as Markdown
+  turns <id>          list turn summaries from a saved session
   settings [set|unset <key> [value]]  show or change persistent defaults
   run <prompt>        run one non-interactive turn
 
@@ -117,6 +125,9 @@ Export options:
   --home <dir>        harness home (default: .harness)
   --out <file>        write Markdown to a file instead of stdout
 
+Turns options:
+  --home <dir>        harness home (default: .harness)
+
 Settings options:
   --home <dir>        harness home (default: .harness)
 
@@ -140,7 +151,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | SettingsArgs | RunArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | SettingsArgs | RunArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -290,6 +301,31 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       action,
       ...(key === undefined ? {} : { key }),
       ...(value === undefined ? {} : { value }),
+      ...(home === undefined ? {} : { home }),
+    }
+  }
+  if (command === 'turns') {
+    let home: string | undefined
+    let sessionId: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home') {
+        const next = rest[index + 1]
+        if (next === undefined) throw new Error('option "--home" needs a value')
+        home = next
+        index += 1
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for turns`)
+      } else if (sessionId === undefined) {
+        sessionId = flag
+      } else {
+        throw new Error(`unexpected argument "${flag}"`)
+      }
+    }
+    if (sessionId === undefined) throw new Error('turns needs a session id')
+    return {
+      command: 'turns',
+      sessionId,
       ...(home === undefined ? {} : { home }),
     }
   }

@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/session-projection",
+  "description": "Project turn summaries from session record events, with a fallback for legacy sessions",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/record": "*"
+  },
+  "devDependencies": {
+    "@new-harness/record": "*"
+  }
+}

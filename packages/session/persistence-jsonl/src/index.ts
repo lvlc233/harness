@@ -1,4 +1,4 @@
-﻿/**
+/**
  * JSONL 会话持久化：把 record 的每个 event 追加到
  * `<home>/sessions/<recordId>.jsonl`，启动时按文件恢复 record。
  *
@@ -134,6 +134,20 @@ export async function readSessionMeta(home: string, sessionId: string): Promise<
 export async function writeSessionMeta(home: string, sessionId: string, meta: SessionMeta): Promise<void> {
   await mkdir(join(home, 'sessions'), { recursive: true })
   await writeFile(sessionMetaFile(home, sessionId), JSON.stringify(meta) + '\n', 'utf8')
+}
+
+/**
+ * 只读一个已保存会话的事件。
+ * @param home - harness home。
+ * @param sessionId - 会话 id。
+ * @returns 事件数组。
+ */
+export async function readSessionEvents(home: string, sessionId: string): Promise<readonly RecordEvent[]> {
+  if (!/^[a-zA-Z0-9._-]+$/.test(sessionId) || sessionId.includes('..')) {
+    throw new Error(`invalid session id "${sessionId}"`)
+  }
+  const { events } = await readSession(sessionFile(home, sessionId))
+  return Object.freeze(events)
 }
 
 /** 会话列表里的一行。 */

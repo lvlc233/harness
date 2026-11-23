@@ -15,9 +15,10 @@ import { runOnce } from '@new-harness/headless'
 import { createApprovalPolicy } from '@new-harness/approval-policy'
 import type { ApprovalPolicy } from '@new-harness/approval-policy'
 import { resolveHarnessHome } from '@new-harness/home-paths'
-import { listSessions } from '@new-harness/session-persistence-jsonl'
+import { listSessions, readSessionEvents } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
 import { exportSession } from '@new-harness/session-export'
+import { projectTurns } from '@new-harness/session-projection'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { readOnlyToolPolicy } from '@new-harness/tool-policy'
@@ -61,6 +62,22 @@ async function main(): Promise<void> {
   }
   if ('help' in parsed) {
     stdout.write(parsed.text)
+    return
+  }
+  if (parsed.command === 'turns') {
+    const home = parsed.home ?? resolveHarnessHome()
+    const turns = projectTurns(await readSessionEvents(home, parsed.sessionId))
+    if (turns.length === 0) {
+      stdout.write('(no turns)\n')
+    } else {
+      for (const turn of turns) {
+        const state = turn.outcome ?? 'open'
+        const steps = turn.steps === undefined ? 'steps=?' : `steps=${turn.steps}`
+        const tools = turn.toolCalls === undefined ? 'tools=?' : `tools=${turn.toolCalls}`
+        stdout.write(`#${turn.turn} ${state} ${steps} ${tools}\n  input: ${oneLine(turn.input)}\n`)
+        if (turn.reply !== undefined) stdout.write(`  reply: ${oneLine(turn.reply)}\n`)
+      }
+    }
     return
   }
   if (parsed.command === 'export') {
