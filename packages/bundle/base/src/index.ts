@@ -37,6 +37,8 @@ import { mountGoalTools } from '@new-harness/goal'
 import { mountLspTools } from '@new-harness/lsp'
 import { mountSessionTools } from '@new-harness/tool-session'
 import { mountMemoryTools } from '@new-harness/memory'
+import { loadPlugins } from '@new-harness/plugin'
+import type { PluginInfo } from '@new-harness/plugin'
 import { attachTelemetry } from '@new-harness/telemetry'
 import type { Telemetry } from '@new-harness/telemetry'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
@@ -96,6 +98,8 @@ export interface HarnessOptions {
   readonly preset?: string
   /** 是否注入时间/目录/平台等环境信息；默认 true。 */
   readonly environment?: boolean
+  /** 是否加载 `<home>/plugins/*.mjs`；默认 true。 */
+  readonly plugins?: boolean
   /** 是否注册 memory_add/memory_search/memory_list；默认 true。 */
   readonly memory?: boolean
   /** 是否注册 session_search/session_list；默认 true。 */
@@ -142,6 +146,8 @@ export interface Harness {
   readonly home: string
   /** 本地遥测句柄；未启用时省略。 */
   readonly telemetry?: Telemetry
+  /** 插件加载结果。 */
+  readonly plugins: readonly PluginInfo[]
   /** 释放 agent、flush 持久化并销毁 context。 */
   dispose(): Promise<void>
 }
@@ -204,6 +210,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountLsp = options.lsp === false ? () => {} : await mountLspTools(ctx, { home, cwd })
   const unmountSessionTools = options.sessionTools === false ? () => {} : mountSessionTools(ctx, { home })
   const unmountMemory = options.memory === false ? () => {} : mountMemoryTools(ctx, { home })
+  const plugins = options.plugins === false ? [] : await loadPlugins(ctx, { home })
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
   })
@@ -248,6 +255,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     sessionId: opened.sessionId,
     home,
     ...(telemetry === undefined ? {} : { telemetry }),
+    plugins,
     dispose: async (): Promise<void> => {
       if (disposed) return
       disposed = true

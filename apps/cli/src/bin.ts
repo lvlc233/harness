@@ -207,6 +207,9 @@ async function main(): Promise<void> {
       return /^y(es)?$/i.test(answer.trim())
     },
   })
+  for (const plugin of harness.plugins) {
+    if (plugin.error !== undefined) stdout.write(`[plugin] ${plugin.name}: ${plugin.error}\n`)
+  }
   rl = createInterface({ input: stdin, output: stdout, terminal: true })
 
   let running = false

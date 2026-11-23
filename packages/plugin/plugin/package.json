@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/plugin",
+  "description": "Load local plugins from <home>/plugins/*.mjs; each exports apply(ctx) and can register services or tools",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

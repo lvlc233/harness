@@ -1,0 +1,80 @@
+﻿---
+description: "从 <home>/plugins/*.mjs 加载本地插件；每个导出 apply(ctx, { home })，可注册服务或工具。"
+kind: "package-reference"
+---
+
+# @new-harness/plugin
+
+[English](README.md) | 中文
+
+## Summary
+
+`@new-harness/plugin` 加载 `<home>/plugins/` 下的 `.mjs`/`.js` 文件，调用其 `apply(ctx, { home })` 导出。插件拿到完整 Cordis context，可以声明工具、注册服务或挂 effect。加载失败按插件记录，绝不让宿主启动失败。
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+`<home>/plugins/hello.mjs`：
+
+```js
+export function apply(ctx) {
+  ctx.tools.declare({
+    name: 'hello_plugin',
+    description: 'Say hi',
+    parameters: { type: 'object', properties: {} },
+    execute: () => ({ content: 'hi from plugin' }),
+  })
+}
+```
+
+```text
+import { loadPlugins } from '@new-harness/plugin'
+
+const infos = await loadPlugins(ctx, { home })
+```
+
+## Understand the implementation
+
+文件按名字排序，用带 cache-busting 查询的 file URL 导入。加载器接受具名 `apply` 或默认导出的函数，其它情况算错误。`apply` 可以返回 promise，按顺序 await。每个结果是 `{ name, path, error? }`；base 仍把 `plugins` 返回给宿主打印警告。
+
+## Further Exploration
+
+- [`@new-harness/base`](../../bundle/base/README.md)——`plugins` 选项与结果。
+- [`@new-harness/sdk`](../../sdk/sdk/README.md)——不用插件的程序化嵌入。
+
+## Model Experience
+
+### What the model sees
+
+只看到插件注册的东西——例如额外工具及其 schema。加载器本身不可见。
+
+### Token effect
+
+取决于插件；额外工具会把 schema 加进每次请求。
+
+### KV Cache effect
+
+取决于插件改了什么。
+
+## Known Limitations and Deferred Work
+
+- **任意代码。** 插件在进程内运行，拥有完整 context；没有沙箱。
+- **没有清单或版本。** 没有依赖、权限或兼容性检查。
+- **不能卸载。** 插件依赖 `ctx.effect` 与 context 释放。
+- **不热重载。** 每次 load 调用只导入一次。
+- **错误不致命。** 坏插件只会被报告，不修复、不重试。
+
+## Dev Note
+
+插件是宿主专属接线的逃生口，不必为此往核心里加包。把契约收在 `apply(ctx)`，加载器就没有自己的 API 需要版本化。
