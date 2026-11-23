@@ -17,7 +17,12 @@ export interface ApprovalPrompt {
   readonly command: string
   /** 执行目录。 */
   readonly cwd: string
+  /** 发起审批的会话；老调用方省略。 */
+  readonly sessionId?: string
 }
+
+/** 一次审批请求；可带发起会话。 */
+export type ApprovalAsk = ApprovalRequest & { readonly sessionId?: string }
 
 /** 审批经纪人。 */
 export interface ApprovalBroker {
@@ -26,7 +31,7 @@ export interface ApprovalBroker {
    * @param request - 命令请求。
    * @returns 是否允许。
    */
-  ask(request: ApprovalRequest): Promise<boolean>
+  ask(request: ApprovalAsk): Promise<boolean>
   /**
    * 监听待审批提示。
    * @param listener - 新提示回调。
@@ -69,7 +74,7 @@ export function createApprovalBroker(options: ApprovalBrokerOptions = {}): Appro
   let counter = 0
 
   return {
-    ask(request: ApprovalRequest): Promise<boolean> {
+    ask(request: ApprovalAsk): Promise<boolean> {
       counter += 1
       const id = `approval-${counter}`
       return new Promise<boolean>((resolve) => {
@@ -77,14 +82,20 @@ export function createApprovalBroker(options: ApprovalBrokerOptions = {}): Appro
           pending.delete(id)
           resolve(false)
         }, timeoutMs)
+        const prompt: ApprovalPrompt = {
+          id,
+          command: request.command,
+          cwd: request.cwd,
+          ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
+        }
         pending.set(id, {
-          prompt: { id, command: request.command, cwd: request.cwd },
+          prompt,
           resolve,
           timer,
         })
         for (const listener of listeners) {
           try {
-            listener({ id, command: request.command, cwd: request.cwd })
+            listener(prompt)
           } catch {
             // 单个监听器失败不影响审批。
           }

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * harness HTTP API：只处理 `/api/*`，不拥有页面、端口或 harness 组装。
  *
  * 客户端（Web/桌面/SDK）可以复用这些路由；鉴权、并发与 SSE 生命周期都在
@@ -175,7 +175,9 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     }
     request.on('close', onClose)
     const offApproval = options.approvalBroker?.onPrompt((prompt) => {
-      if (!finished) sse(response, 'approval', prompt)
+      if (!finished && (prompt.sessionId === undefined || prompt.sessionId === harness.sessionId)) {
+        sse(response, 'approval', prompt)
+      }
     })
     if (offApproval !== undefined) disposers.push(offApproval)
     disposers.push(harness.ctx.on('loop/delta', (_agent, text) => {

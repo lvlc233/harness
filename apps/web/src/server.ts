@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 最小 Web host：一个 agent 会话，HTTP 提供单页聊天，SSE 推送增量。
  *
  * 只面向本机单会话：没有鉴权、多用户、并发会话；同一时刻只处理一条消息。
@@ -54,25 +54,35 @@ const CLIENT_CSS = await readFile(new URL('./client.css', import.meta.url), 'utf
 export async function startWebHost(options: WebHostOptions = {}): Promise<WebHost> {
   const cwd = options.cwd ?? process.cwd()
   const approvalBroker = createApprovalBroker()
-  const approve = options.approve
-    ?? (options.yes === true
-      ? async () => true
-      : async (request: { command: string; cwd: string }) => approvalBroker.ask({
-        kind: 'command',
-        command: request.command,
-        cwd: request.cwd,
-      }))
-  const initial: Harness = await createHarness({ ...options, cwd, approve })
   const { sessionId: _sessionId, resume: _resume, title: _title, ...baseOptions } = options
-  const sessionHost = new SessionHost({
-    initial,
-    create: async (target) => createHarness({
-      ...baseOptions,
+  const build = async (
+    target: { sessionId?: string; preset?: string },
+    source: WebHostOptions = baseOptions,
+  ): Promise<Harness> => {
+    let sessionId: string | undefined
+    const approve = options.approve
+      ?? (options.yes === true
+        ? async () => true
+        : async (request: { command: string; cwd: string }) => approvalBroker.ask({
+          kind: 'command',
+          command: request.command,
+          cwd: request.cwd,
+          ...(sessionId === undefined ? {} : { sessionId }),
+        }))
+    const harness = await createHarness({
+      ...source,
       cwd,
       approve,
       ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
       ...(target.preset === undefined ? {} : { preset: target.preset }),
-    }),
+    })
+    sessionId = harness.sessionId
+    return harness
+  }
+  const initial: Harness = await build({}, options)
+  const sessionHost = new SessionHost({
+    initial,
+    create: async (target) => build(target),
   })
   const auth = createTokenAuth({ ...(options.token === undefined ? {} : { token: options.token }) })
   const authorized = (request: IncomingMessage): boolean => {

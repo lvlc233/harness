@@ -94,11 +94,12 @@ test('2) 附件上传与鉴权', async () => {
 
 test('3) approval broker 挂起、回应与拒绝全部', async () => {
   const broker = createApprovalBroker()
-  const prompts: Array<{ id: string; command: string }> = []
+  const prompts: Array<{ id: string; command: string; sessionId?: string }> = []
   const off = broker.onPrompt((prompt) => prompts.push(prompt))
-  const pending = broker.ask({ kind: 'command', command: 'echo x', cwd: '.' })
+  const pending = broker.ask({ kind: 'command', command: 'echo x', cwd: '.', sessionId: 's1' })
   assert.equal(prompts.length, 1)
   assert.equal(prompts[0]?.command, 'echo x')
+  assert.equal(prompts[0]?.sessionId, 's1')
   assert.equal(broker.resolve(prompts[0]!.id, true), true)
   assert.equal(await pending, true)
   assert.equal(broker.resolve('missing', true), false)
