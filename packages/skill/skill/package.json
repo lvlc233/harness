@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/skill",
+  "description": "Skill discovery and tools: load .harness/skills/*/SKILL.md, expose skill_list and skill_load",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

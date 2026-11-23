@@ -51,4 +51,5 @@ REPL 内：
 - 可用 `fetch_url`；CLI 未配置 `web_search`。
 - `ask_user` 会在终端向你提问。
 - `todo_write` / `todo_read` 维护会话内的内存待办清单。
+- `skill_list` / `skill_load` 读取 `<home>/skills/*/SKILL.md`。
 - 一个进程一个会话；没有会话选择器。

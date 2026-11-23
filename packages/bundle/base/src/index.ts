@@ -8,6 +8,7 @@
  * @module @new-harness/base
  */
 
+import { join } from 'node:path'
 import { Context } from 'cordis'
 import AgentRegistry from '@new-harness/agent'
 import type { AgentHandle } from '@new-harness/agent'
@@ -26,6 +27,7 @@ import { mountSearchTools } from '@new-harness/tool-search'
 import { mountAskUserTool } from '@new-harness/tool-ask-user'
 import { mountTodoTools } from '@new-harness/tool-todo'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
+import { loadSkills, mountSkillTools } from '@new-harness/skill'
 import type { AskUser } from '@new-harness/tool-ask-user'
 import { mountWebTools } from '@new-harness/tool-web'
 import type { WebSearch } from '@new-harness/tool-web'
@@ -66,6 +68,8 @@ export interface HarnessOptions {
   readonly title?: string
   /** 历史压缩的字符预算；缺省 24_000。 */
   readonly maxHistoryChars?: number
+  /** 是否加载 <home>/skills；默认 true。 */
+  readonly skills?: boolean
   /** 是否读取 AGENTS.md；默认 true。 */
   readonly instructions?: boolean
   /** 可选的用户提问实现；没有时不注册 ask_user。 */
@@ -133,6 +137,8 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountSearch = mountSearchTools(ctx, { cwd })
   const unmountTodo = mountTodoTools(ctx)
   const unmountAsk = options.ask === undefined ? () => {} : mountAskUserTool(ctx, { ask: options.ask })
+  const skills = options.skills === false ? [] : await loadSkills(join(home, 'skills'))
+  const unmountSkills = mountSkillTools(ctx, skills)
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
   })
@@ -170,6 +176,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       unmountSearch()
       unmountTodo()
       unmountAsk()
+      unmountSkills()
       unmountShell()
       unmountWeb()
       await agent.dispose()

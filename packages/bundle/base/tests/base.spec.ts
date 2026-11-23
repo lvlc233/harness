@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHarness } from '../src/index.ts'
@@ -148,5 +148,20 @@ test('8) AGENTS.md 进入 system prompt', async () => {
   const system = requests[0]?.messages[0]
   assert.equal(system?.role, 'system')
   assert.match(system?.content ?? '', /PROJECT RULE: use tabs/)
+  await harness.dispose()
+})
+test('9) <home>/skills 下的技能可被 skill_load 加载', async () => {
+  const { cwd, home } = await dirs()
+  await mkdir(join(home, 'skills', 'demo'), { recursive: true })
+  await writeFile(join(home, 'skills', 'demo', 'SKILL.md'), '# Demo\n\nDemo body.\n', 'utf8')
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  const listed = await harness.ctx.tools.execute([
+    { callId: 'c1', name: 'skill_list', arguments: '{}' },
+  ])
+  assert.match(listed.results[0]?.content ?? '', /demo/)
+  const loaded = await harness.ctx.tools.execute([
+    { callId: 'c2', name: 'skill_load', arguments: JSON.stringify({ name: 'demo' }) },
+  ])
+  assert.match(loaded.results[0]?.content ?? '', /Demo body/)
   await harness.dispose()
 })
