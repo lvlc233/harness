@@ -42,4 +42,5 @@ Inside the REPL:
 
 - Streaming is text-only; tool calls and results appear after the step completes.
 - Shell commands ask `y/N` before running; approval is the only boundary (no sandbox).
+- `fetch_url` is available; `web_search` is not configured by the CLI.
 - One session per process; no session picker.

@@ -22,6 +22,8 @@ import type { Record } from '@new-harness/record'
 import SessionPersistence from '@new-harness/session-persistence-jsonl'
 import { mountFsTools } from '@new-harness/tool-fs'
 import { mountShellTool } from '@new-harness/tool-shell'
+import { mountWebTools } from '@new-harness/tool-web'
+import type { WebSearch } from '@new-harness/tool-web'
 import { compactMessages } from '@new-harness/compaction-basic'
 import type { ShellApprover } from '@new-harness/tool-shell'
 import ToolRegistry from '@new-harness/tools'
@@ -57,6 +59,8 @@ export interface HarnessOptions {
   readonly systemPrompt?: string
   /** 历史压缩的字符预算；缺省 24_000。 */
   readonly maxHistoryChars?: number
+  /** 可选的 web 搜索后端；没有时不注册 web_search。 */
+  readonly search?: WebSearch
   /** shell 命令的审批函数；缺省直接放行。 */
   readonly approve?: ShellApprover
   /** 测试或自定义后端用：替换 provider 工厂。 */
@@ -108,6 +112,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     text: options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
   })
   const unmountFs = mountFsTools(ctx, { cwd })
+  const unmountWeb = mountWebTools(ctx, {
+    ...(options.search === undefined ? {} : { search: options.search }),
+  })
   const unmountShell = mountShellTool(ctx, {
     cwd,
     ...(options.approve === undefined ? {} : { approve: options.approve }),
@@ -139,6 +146,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       disposed = true
       unmountFs()
       unmountShell()
+      unmountWeb()
       await agent.dispose()
       await persistence.flush()
       await ctx.fiber.dispose()
