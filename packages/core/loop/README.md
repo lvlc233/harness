@@ -141,7 +141,7 @@ Each step consumes `ctx.llm.stream` instead of waiting for a whole reply. `text-
 
 ### Compaction
 
-`LoopBinding.compact` is applied to the derived history before assembly. It is optional and pure; the loop does not choose a policy. `@new-harness/compaction-basic` is one implementation.
+`LoopBinding.compact` is applied to the derived history before assembly; it may return a value or a promise. It is optional and pure; the loop does not choose a policy. `@new-harness/compaction-basic` is one implementation.
 
 ### Tool failure compensation
 

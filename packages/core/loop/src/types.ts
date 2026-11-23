@@ -27,5 +27,5 @@ export interface LoopBinding {
   /** 同一步内工具调用的并发上限；缺省由 tools 服务决定。 */
   readonly maxParallelToolCalls?: number
   /** 组装前压缩历史的可选函数；缺省不压缩。 */
-  readonly compact?: (messages: readonly LlmMessage[]) => readonly LlmMessage[]
+  readonly compact?: (messages: readonly LlmMessage[]) => readonly LlmMessage[] | Promise<readonly LlmMessage[]>
 }

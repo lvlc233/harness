@@ -211,7 +211,7 @@ class LoopDriver implements AgentDriver {
     const maxSteps = binding.maxSteps ?? DEFAULT_MAX_STEPS
     for (let step = 0; step < maxSteps; step += 1) {
       const derived = record.deriveMessages().map(toLlmMessage)
-      const messages = binding.compact?.(derived) ?? derived
+      const messages = binding.compact === undefined ? derived : await binding.compact(derived)
       const injected = host.takeInjected().map((injection) => injection.content)
       const assembly = this.#ctx.context.assemble({
         agentId: agent.id,

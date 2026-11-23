@@ -37,6 +37,7 @@ import type { AskUser } from '@new-harness/tool-ask-user'
 import { mountWebTools } from '@new-harness/tool-web'
 import type { WebSearch } from '@new-harness/tool-web'
 import { compactMessages } from '@new-harness/compaction-basic'
+import { createSummarizingCompactor } from '@new-harness/compaction-summary'
 import type { ShellApprover } from '@new-harness/tool-shell'
 import ToolRegistry from '@new-harness/tools'
 import type { ToolGuard } from '@new-harness/tools'
@@ -72,6 +73,8 @@ export interface HarnessOptions {
   readonly systemPrompt?: string
   /** 可选的会话显示标题。 */
   readonly title?: string
+  /** 历史压缩方式；默认 `basic`（纯裁剪），`summary` 会调用模型摘要。 */
+  readonly compaction?: 'basic' | 'summary'
   /** 历史压缩的字符预算；缺省 24_000。 */
   readonly maxHistoryChars?: number
   /** 可选的 preset 名；提供时替换默认 system prompt。 */
@@ -180,11 +183,14 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     ? watchAutoTitle(ctx, { home, record: opened.record, persistence })
     : () => {}
   const maxHistoryChars = options.maxHistoryChars ?? 24_000
+  const compact = options.compaction === 'summary'
+    ? createSummarizingCompactor({ llm: ctx.llm, route, maxChars: maxHistoryChars })
+    : (messages: readonly LlmMessage[]) => compactMessages(messages, { maxChars: maxHistoryChars })
   const agent = await ctx.agents.create({
     driver: {
       record: opened.record.id,
       route,
-      compact: (messages: readonly LlmMessage[]) => compactMessages(messages, { maxChars: maxHistoryChars }),
+      compact,
     },
   })
 

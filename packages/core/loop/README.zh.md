@@ -141,7 +141,7 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 
 ### 压缩
 
-`LoopBinding.compact` 在组装之前作用于派生历史。它是可选的纯函数；loop 不决定压缩策略。`@new-harness/compaction-basic` 是一种实现。
+`LoopBinding.compact` 在组装之前作用于派生历史；它可以返回值或 promise。它是可选的纯函数；loop 不决定压缩策略。`@new-harness/compaction-basic` 是一种实现。
 
 ### 工具失败补偿
 

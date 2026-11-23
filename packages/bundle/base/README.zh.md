@@ -53,6 +53,7 @@ await harness.dispose()
 - `mcp`——启动 `<home>/mcp.json` 的服务器，默认 `true`；
 - `guard`——安装在注册表上的 `ToolGuard`（只读模式、allow/deny）；
 - `maxHistoryChars`——历史压缩预算，默认 `24_000`；
+- `compaction`——`basic`（默认）或 `summary`（一次模型调用摘要旧前缀）；
 - `search`——可选的 web 搜索后端；没有时不注册 `web_search`；
 - `ask`——可选的人类提问实现；没有时不注册 `ask_user`；`n- `approve`——shell 审批钩子（`{ command, cwd } => boolean | Promise<boolean>`）；
 - `llmFactory`——替换 provider 工厂（测试或其它后端）。
@@ -76,6 +77,7 @@ await harness.dispose()
 - [`@new-harness/preset`](../../preset/preset/README.md)——系统提示词预设。
 - [`@new-harness/mcp`](../../mcp/mcp/README.md)——MCP stdio 客户端。
 - [`@new-harness/tool-policy`](../../policy/tools/README.md)——工具守卫与只读预设。
+- [`@new-harness/compaction-summary`](../../compaction/summary/README.md)——基于模型的历史压缩。
 
 ## Model Experience
 

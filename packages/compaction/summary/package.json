@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/compaction-summary",
+  "description": "LLM-based history compaction: summarize the old prefix and keep the recent messages intact",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/compaction-basic": "*",
+    "@new-harness/llm": "*"
+  },
+  "devDependencies": {
+    "@new-harness/compaction-basic": "*",
+    "@new-harness/llm": "*"
+  }
+}
