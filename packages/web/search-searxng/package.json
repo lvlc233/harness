@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/search-searxng",
+  "description": "SearXNG-backed web_search provider using the JSON API",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/tool-web": "*"
+  },
+  "devDependencies": {
+    "@new-harness/tool-web": "*"
+  }
+}

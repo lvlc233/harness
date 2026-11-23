@@ -7,6 +7,7 @@
 
 import { startWebHost } from './server.ts'
 import { createTavilySearch } from '@new-harness/search-tavily'
+import { createSearxngSearch } from '@new-harness/search-searxng'
 
 /**
  * 解析一个可重复的选项值。
@@ -54,7 +55,11 @@ async function main(): Promise<void> {
     ...(valueOf(args, '--title') === undefined ? {} : { title: valueOf(args, '--title') }),
     ...(args.includes('--yes') ? { yes: true } : {}),
     ...(valueOf(args, '--token') === undefined ? {} : { token: valueOf(args, '--token') }),
-    ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
+    ...(process.env.TAVILY_API_KEY !== undefined
+      ? { search: createTavilySearch() }
+      : process.env.SEARXNG_URL !== undefined
+        ? { search: createSearxngSearch() }
+        : {}),
   })
   process.stdout.write(`new-harness web  ${host.url}\nsession ${host.sessionId}\n`)
   const stop = async (): Promise<void> => {
