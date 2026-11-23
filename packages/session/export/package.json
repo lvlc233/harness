@@ -1,0 +1,10 @@
+{
+  "name": "@new-harness/session-export",
+  "description": "Export a saved session as Markdown, including messages, tool calls, and tool results",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

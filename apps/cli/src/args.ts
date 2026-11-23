@@ -38,6 +38,14 @@ export interface SearchArgs {
   readonly limit?: number
 }
 
+/** 解析后的 export 参数。 */
+export interface ExportArgs {
+  readonly command: 'export'
+  readonly sessionId: string
+  readonly home?: string
+  readonly out?: string
+}
+
 /** 解析失败或需要帮助时返回的结果。 */
 export interface HelpResult {
   readonly help: true
@@ -50,6 +58,7 @@ Commands:
   chat                start a chat session
   sessions            list saved sessions
   search <query>      search saved sessions
+  export <id>         export a saved session as Markdown
 
 Chat options:
   --resume [id]       resume the latest session, or the given one
@@ -73,6 +82,10 @@ Search options:
   --regex             treat the query as a regular expression
   --limit <n>         maximum hits (default: 50)
 
+Export options:
+  --home <dir>        harness home (default: .harness)
+  --out <file>        write Markdown to a file instead of stdout
+
   -h, --help          show this help
 `
 
@@ -81,7 +94,7 @@ Search options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -134,8 +147,36 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       ...(limit === undefined ? {} : { limit }),
     }
   }
+  if (command === 'export') {
+    let home: string | undefined
+    let out: string | undefined
+    let sessionId: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home' || flag === '--out') {
+        const value = rest[index + 1]
+        if (value === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = value
+        else out = value
+        index += 1
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for export`)
+      } else if (sessionId === undefined) {
+        sessionId = flag
+      } else {
+        throw new Error(`unexpected argument "${flag}"`)
+      }
+    }
+    if (sessionId === undefined) throw new Error('export needs a session id')
+    return {
+      command: 'export',
+      sessionId,
+      ...(home === undefined ? {} : { home }),
+      ...(out === undefined ? {} : { out }),
+    }
+  }
   if (command !== 'chat') {
-    throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", or "search"`)
+    throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", or "export"`)
   }
   let resume = false
   let yes = false

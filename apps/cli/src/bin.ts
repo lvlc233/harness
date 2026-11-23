@@ -7,6 +7,7 @@
  * @module @new-harness/cli/bin
  */
 
+import { writeFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { createHarness } from '@new-harness/base'
@@ -15,6 +16,7 @@ import type { ApprovalPolicy } from '@new-harness/approval-policy'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
+import { exportSession } from '@new-harness/session-export'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { readOnlyToolPolicy } from '@new-harness/tool-policy'
 import { parseArgs } from './args.ts'
@@ -54,6 +56,17 @@ async function main(): Promise<void> {
   }
   if ('help' in parsed) {
     stdout.write(parsed.text)
+    return
+  }
+  if (parsed.command === 'export') {
+    const home = parsed.home ?? resolveHarnessHome()
+    const exported = await exportSession(home, parsed.sessionId)
+    if (parsed.out === undefined) {
+      stdout.write(exported.markdown + '\n')
+    } else {
+      await writeFile(parsed.out, exported.markdown + '\n', 'utf8')
+      stdout.write(`exported ${exported.sessionId} to ${parsed.out}\n`)
+    }
     return
   }
   if (parsed.command === 'search') {

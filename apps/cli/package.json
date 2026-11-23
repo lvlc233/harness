@@ -17,6 +17,7 @@
     "@new-harness/approval-policy": "*",
     "@new-harness/session-query": "*",
     "@new-harness/search-tavily": "*",
-    "@new-harness/tool-policy": "*"
+    "@new-harness/tool-policy": "*",
+    "@new-harness/session-export": "*"
   }
 }
