@@ -1,4 +1,4 @@
-const log = document.getElementById('log')
+﻿const log = document.getElementById('log')
 const form = document.getElementById('form')
 const input = document.getElementById('input')
 const send = document.getElementById('send')
@@ -11,6 +11,7 @@ const token = new URLSearchParams(location.search).get('token')
 function apiFetch(url, options) {
   const headers = new Headers(options?.headers ?? {})
   if (token !== null) headers.set('authorization', 'Bearer ' + token)
+  if (currentSession !== null) headers.set('x-session-id', currentSession)
   return fetch(url, { ...options, headers })
 }
 async function respondApproval(id, allow, row) {

@@ -35,6 +35,8 @@ export interface HarnessApiOptions {
   readonly approvalBroker?: ApprovalBroker
   /** 列出已加载插件；提供时启用 `GET /api/plugins`。 */
   readonly listPlugins?: () => readonly { name: string; version?: string; error?: string }[]
+  /** 按会话 id 取已打开的 harness；提供时启用 `x-session-id` 路由。 */
+  readonly harnessFor?: (sessionId: string) => Harness | undefined
 }
 
 /** 一个 API 处理器。 */
@@ -107,14 +109,43 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
   const getHarness: () => Harness = typeof source === 'function' ? source : () => source
   const maxBodyBytes = options.maxBodyBytes ?? 1024 * 1024
   const authorize = options.authorize ?? (() => true)
-  let busy = false
+  const busySessions = new Set<string>()
 
-  const chat = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
-    if (busy) {
+  /**
+   * 从 header 或 query 取请求指定的会话 id。
+   * @param request - 请求。
+   * @param url - 已解析 URL。
+   * @returns 会话 id；未指定时为 undefined。
+   */
+  const requestedSession = (request: IncomingMessage, url: URL): string | undefined => {
+    const raw = request.headers['x-session-id']
+    const header = Array.isArray(raw) ? raw[0] : raw
+    const fromHeader = typeof header === 'string' && header.length > 0 ? header : undefined
+    return fromHeader ?? url.searchParams.get('sessionId') ?? undefined
+  }
+
+  /**
+   * 解析请求目标 harness。
+   * @param request - 请求。
+   * @param url - 已解析 URL。
+   * @returns harness；指定了未知会话时为 undefined。
+   */
+  const harnessForRequest = (request: IncomingMessage, url: URL): Harness | undefined => {
+    const sessionId = requestedSession(request, url)
+    if (sessionId === undefined || options.harnessFor === undefined) return getHarness()
+    return options.harnessFor(sessionId)
+  }
+
+  const chat = async (request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> => {
+    const harness = harnessForRequest(request, url)
+    if (harness === undefined) {
+      json(response, 404, { error: 'session not open' })
+      return
+    }
+    if (busySessions.has(harness.sessionId)) {
       json(response, 409, { error: 'agent is busy' })
       return
     }
-    const harness = getHarness()
     let message: string
     try {
       const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { message?: unknown }
@@ -128,7 +159,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       return
     }
 
-    busy = true
+    busySessions.add(harness.sessionId)
     response.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-cache',
@@ -176,7 +207,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     options.approvalBroker?.denyAll()
     sse(response, 'done', { sessionId: harness.sessionId })
     response.end()
-    busy = false
+    busySessions.delete(harness.sessionId)
   }
 
   const attach = async (request: IncomingMessage, url: URL, response: ServerResponse): Promise<void> => {
@@ -200,12 +231,21 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         const url = new URL(request.url ?? '/', 'http://localhost')
         if (request.method === 'GET' && url.pathname === '/api/session') {
-          const harness = getHarness()
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
           json(response, 200, { sessionId: harness.sessionId, home: harness.home })
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/turns') {
-          json(response, 200, { turns: projectTurns(getHarness().record.events()) })
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          json(response, 200, { turns: projectTurns(harness.record.events()) })
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/sessions' && options.listSessions !== undefined) {
@@ -221,7 +261,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/session' && options.switchSession !== undefined) {
-          if (busy) {
+          if (busySessions.has(getHarness().sessionId)) {
             json(response, 409, { error: 'agent is busy' })
             return
           }
@@ -274,7 +314,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/chat') {
-          await chat(request, response)
+          await chat(request, response, url)
           return
         }
         json(response, 404, { error: 'not found' })

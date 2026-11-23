@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Web host 的契约测试：首页、SSE 对话、done 事件与关闭。
  */
 
@@ -178,6 +178,40 @@ test('7) 列出插件加载错误', async () => {
       plugins: Array<{ name: string; error?: string }>
     }
     assert.match(data.plugins.find((plugin) => plugin.name === 'bad')?.error ?? '', /boom/)
+  } finally {
+    await host.close()
+  }
+})
+test('8) x-session-id 路由到对应会话', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    for (const sessionId of ['a', 'b']) {
+      const switched = await fetch(`${host.url}/api/session`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId }),
+      })
+      assert.equal(switched.status, 200)
+    }
+    for (const [sessionId, message] of [['a', 'one'], ['b', 'two']]) {
+      const response = await fetch(`${host.url}/api/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-session-id': sessionId! },
+        body: JSON.stringify({ message }),
+      })
+      assert.equal(response.status, 200)
+      await response.text()
+    }
+    const turnsA = await (await fetch(`${host.url}/api/turns`, { headers: { 'x-session-id': 'a' } })).json() as {
+      turns: Array<{ input: string }>
+    }
+    const turnsB = await (await fetch(`${host.url}/api/turns`, { headers: { 'x-session-id': 'b' } })).json() as {
+      turns: Array<{ input: string }>
+    }
+    assert.equal(turnsA.turns.at(-1)?.input, 'one')
+    assert.equal(turnsB.turns.at(-1)?.input, 'two')
   } finally {
     await host.close()
   }

@@ -44,7 +44,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 
 ## Understand the implementation
 
-处理器先调用 `authorize`，失败统一 401；然后按方法与路径分发。Chat 并发时返回 409，订阅 `loop/delta`、`record/append`、`agent/error` 与审批 broker，发送提示词，等 idle，取消订阅，最后发 `done`。`createApprovalBroker()` 把挂起的 `approve` 回调变成 SSE `approval` 事件；客户端回应后 resolve，断开或轮次结束会拒绝剩余请求。客户端断开连接会取消当轮。附件按原始 body 读取，交给 `@new-harness/attachment` 保存。轮次查询用 `@new-harness/session-projection` 投影当前 record。
+处理器先调用 `authorize`，失败统一 401；然后按方法与路径分发。宿主提供 `harnessFor` 时，请求可用 `x-session-id`（或 `?sessionId=`）指定已打开会话；未知 id 返回 404。同一会话并发 Chat 返回 409，订阅 `loop/delta`、`record/append`、`agent/error` 与审批 broker，发送提示词，等 idle，取消订阅，最后发 `done`。`createApprovalBroker()` 把挂起的 `approve` 回调变成 SSE `approval` 事件；客户端回应后 resolve，断开或轮次结束会拒绝剩余请求。客户端断开连接会取消当轮。附件按原始 body 读取，交给 `@new-harness/attachment` 保存。轮次查询用 `@new-harness/session-projection` 投影当前 record。
 
 ## Further Exploration
 
