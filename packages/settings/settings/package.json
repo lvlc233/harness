@@ -1,0 +1,10 @@
+{
+  "name": "@new-harness/settings",
+  "description": "Persistent host settings at <home>/settings.json: provider, model, preset, cwd",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

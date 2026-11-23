@@ -16,6 +16,8 @@ npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- sessions
 npm run chat -- search hello
 npm run chat -- export <id> --out session.md
+npm run chat -- settings
+npm run chat -- settings set model deepseek-chat
 ```
 
 第一次真实对话前设置 `DEEPSEEK_API_KEY`。工作目录及其祖先的 `AGENTS.md` 会进入 system prompt。agent 可以读写文件，并在每次 shell 命令前询问。

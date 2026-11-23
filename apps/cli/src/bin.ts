@@ -19,6 +19,8 @@ import { searchSessions } from '@new-harness/session-query'
 import { exportSession } from '@new-harness/session-export'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { readOnlyToolPolicy } from '@new-harness/tool-policy'
+import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
+import type { Settings } from '@new-harness/settings'
 import { parseArgs } from './args.ts'
 
 /**
@@ -100,6 +102,36 @@ async function main(): Promise<void> {
     return
   }
 
+  if (parsed.command === 'settings') {
+    const home = parsed.home ?? resolveHarnessHome()
+    if (parsed.action === 'show') {
+      stdout.write(JSON.stringify(await loadSettings(home), null, 2) + '\n')
+      return
+    }
+    const key = parsed.key
+    if (key === undefined || !(SETTING_KEYS as readonly string[]).includes(key)) {
+      stdout.write(`new-harness: unknown setting "${key ?? ''}"; expected ${SETTING_KEYS.join(', ')}\n`)
+      process.exitCode = 2
+      return
+    }
+    if (parsed.action === 'set') {
+      const value = parsed.value
+      if (value === undefined) {
+        stdout.write('new-harness: settings set needs a value\n')
+        process.exitCode = 2
+        return
+      }
+      const next = await saveSettings(home, { [key]: value })
+      stdout.write(JSON.stringify(next, null, 2) + '\n')
+    } else {
+      const next = await unsetSetting(home, key as keyof Settings)
+      stdout.write(JSON.stringify(next, null, 2) + '\n')
+    }
+    return
+  }
+
+  const settingsHome = parsed.home ?? resolveHarnessHome()
+  const settings = await loadSettings(settingsHome)
   let policy: ApprovalPolicy
   try {
     policy = createApprovalPolicy({
@@ -114,15 +146,15 @@ async function main(): Promise<void> {
   }
   let rl: ReturnType<typeof createInterface> | undefined
   const harness = await createHarness({
-    ...(parsed.cwd === undefined ? {} : { cwd: parsed.cwd }),
-    ...(parsed.home === undefined ? {} : { home: parsed.home }),
+    ...((parsed.cwd ?? settings.cwd) === undefined ? {} : { cwd: parsed.cwd ?? settings.cwd }),
+    home: settingsHome,
     ...(parsed.title === undefined ? {} : { title: parsed.title }),
-    ...(parsed.preset === undefined ? {} : { preset: parsed.preset }),
+    ...((parsed.preset ?? settings.preset) === undefined ? {} : { preset: parsed.preset ?? settings.preset }),
     ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
     ...(parsed.resume ? { resume: true } : {}),
     route: {
-      provider: parsed.provider ?? 'deepseek',
-      model: parsed.model ?? 'deepseek-chat',
+      provider: parsed.provider ?? settings.provider ?? 'deepseek',
+      model: parsed.model ?? settings.model ?? 'deepseek-chat',
     },
     ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
     ...(parsed.readOnly ? { guard: readOnlyToolPolicy() } : {}),

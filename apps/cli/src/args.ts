@@ -46,6 +46,15 @@ export interface ExportArgs {
   readonly out?: string
 }
 
+/** 解析后的 settings 参数。 */
+export interface SettingsArgs {
+  readonly command: 'settings'
+  readonly action: 'show' | 'set' | 'unset'
+  readonly key?: string
+  readonly value?: string
+  readonly home?: string
+}
+
 /** 解析失败或需要帮助时返回的结果。 */
 export interface HelpResult {
   readonly help: true
@@ -59,6 +68,7 @@ Commands:
   sessions            list saved sessions
   search <query>      search saved sessions
   export <id>         export a saved session as Markdown
+  settings [set|unset <key> [value]]  show or change persistent defaults
 
 Chat options:
   --resume [id]       resume the latest session, or the given one
@@ -86,6 +96,9 @@ Export options:
   --home <dir>        harness home (default: .harness)
   --out <file>        write Markdown to a file instead of stdout
 
+Settings options:
+  --home <dir>        harness home (default: .harness)
+
   -h, --help          show this help
 `
 
@@ -94,7 +107,7 @@ Export options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | SettingsArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -145,6 +158,47 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       regex,
       ...(home === undefined ? {} : { home }),
       ...(limit === undefined ? {} : { limit }),
+    }
+  }
+  if (command === 'settings') {
+    let home: string | undefined
+    let action: 'show' | 'set' | 'unset' = 'show'
+    let key: string | undefined
+    let value: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const argument = rest[index]!
+      if (argument === '--home') {
+        const next = rest[index + 1]
+        if (next === undefined) throw new Error('option "--home" needs a value')
+        home = next
+        index += 1
+      } else if (argument === 'set' && action === 'show') {
+        action = 'set'
+      } else if (argument === 'unset' && action === 'show') {
+        action = 'unset'
+      } else if (argument.startsWith('--')) {
+        throw new Error(`unknown option "${argument}" for settings`)
+      } else if (action === 'set') {
+        if (key === undefined) key = argument
+        else if (value === undefined) value = argument
+        else throw new Error(`unexpected argument "${argument}"`)
+      } else if (action === 'unset') {
+        if (key === undefined) key = argument
+        else throw new Error(`unexpected argument "${argument}"`)
+      } else {
+        throw new Error(`unexpected argument "${argument}"`)
+      }
+    }
+    if (action === 'set' && (key === undefined || value === undefined)) {
+      throw new Error('settings set needs a key and a value')
+    }
+    if (action === 'unset' && key === undefined) throw new Error('settings unset needs a key')
+    return {
+      command: 'settings',
+      action,
+      ...(key === undefined ? {} : { key }),
+      ...(value === undefined ? {} : { value }),
+      ...(home === undefined ? {} : { home }),
     }
   }
   if (command === 'export') {
