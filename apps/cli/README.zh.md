@@ -47,4 +47,5 @@ REPL 内：
 - shell 命令默认询问 `y/N`，除非命中规则；审批是唯一边界（没有沙箱）。
 - 可用 `fetch_url`；CLI 未配置 `web_search`。
 - `ask_user` 会在终端向你提问。
+- `todo_write` / `todo_read` 维护会话内的内存待办清单。
 - 一个进程一个会话；没有会话选择器。

@@ -24,6 +24,7 @@ import { mountFsTools } from '@new-harness/tool-fs'
 import { mountShellTool } from '@new-harness/tool-shell'
 import { mountSearchTools } from '@new-harness/tool-search'
 import { mountAskUserTool } from '@new-harness/tool-ask-user'
+import { mountTodoTools } from '@new-harness/tool-todo'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
 import type { AskUser } from '@new-harness/tool-ask-user'
 import { mountWebTools } from '@new-harness/tool-web'
@@ -130,6 +131,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   }
   const unmountFs = mountFsTools(ctx, { cwd })
   const unmountSearch = mountSearchTools(ctx, { cwd })
+  const unmountTodo = mountTodoTools(ctx)
   const unmountAsk = options.ask === undefined ? () => {} : mountAskUserTool(ctx, { ask: options.ask })
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
@@ -166,6 +168,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       disposed = true
       unmountFs()
       unmountSearch()
+      unmountTodo()
       unmountAsk()
       unmountShell()
       unmountWeb()

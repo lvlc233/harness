@@ -120,7 +120,8 @@ async function main(): Promise<void> {
       for (const call of data.toolCalls ?? []) stdout.write(`[tool] ${call.name}\n`)
     } else if (event.type === 'tool/result') {
       const data = event.data as { content: string; isError?: boolean }
-      stdout.write(`[${data.isError === true ? 'tool error' : 'tool result'}] ${oneLine(data.content)}\n`)
+      const short = data.content.split('\n').length <= 12 ? data.content.trimEnd() : oneLine(data.content)
+      stdout.write(`[${data.isError === true ? 'tool error' : 'tool result'}] ${short}\n`)
     }
   })
   harness.ctx.on('loop/delta', (_agent, text) => {

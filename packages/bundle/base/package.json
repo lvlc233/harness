@@ -22,6 +22,7 @@
     "@new-harness/tool-fs": "*",
     "@new-harness/tool-search": "*",
     "@new-harness/tool-shell": "*",
+    "@new-harness/tool-todo": "*",
     "@new-harness/tool-web": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"
@@ -41,6 +42,7 @@
     "@new-harness/tool-fs": "*",
     "@new-harness/tool-search": "*",
     "@new-harness/tool-shell": "*",
+    "@new-harness/tool-todo": "*",
     "@new-harness/tool-web": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"
