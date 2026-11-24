@@ -1,4 +1,4 @@
-﻿---
+---
 description: "从 <home>/plugins/*.mjs 加载本地插件；每个导出 apply(ctx, { home })，可注册服务或工具。"
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/plugin` 加载 `<home>/plugins/` 下的 `.mjs`/`.js` 文件，调用其 `apply(ctx, { home })` 导出。插件拿到完整 Cordis context，可以声明工具、注册服务或挂 effect。加载失败按插件记录，绝不让宿主启动失败。
+`@new-harness/plugin` 加载 `<home>/plugins/` 下的 `.mjs`/`.js` 文件，调用其 `apply(ctx, { home })` 导出。插件拿到完整 Cordis context，可以声明工具、注册服务或挂 effect。加载失败按插件记录，绝不让宿主启动失败。`PluginHost` 提供生命周期：`load()`、`reload(name)`、`disable(name)`、`enable(name)`。`apply` 返回 disposer 的插件可以干净卸载；返回 void 的只能依赖 context 释放。
 
 ## Table of Contents
 
@@ -70,9 +70,9 @@ const infos = await loadPlugins(ctx, { home })
 ## Known Limitations and Deferred Work
 
 - **任意代码。** 插件在进程内运行，拥有完整 context；没有沙箱。
-- **没有清单或版本。** 没有依赖、权限或兼容性检查。
-- **不能卸载。** 插件依赖 `ctx.effect` 与 context 释放。
-- **不热重载。** 每次 load 调用只导入一次。
+- **没有清单、权限或依赖。** 版本来自导出的字符串。
+- **干净卸载需要返回 disposer。** `apply` 可以返回函数；不返回时工具声明与监听不会被移除。
+- **重载是显式的。** `reload(name)` 重新 import；没有文件监听。
 - **错误不致命。** 坏插件只会被报告，不修复、不重试。
 
 ## Dev Note
