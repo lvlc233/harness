@@ -1,4 +1,4 @@
-﻿# New Harness
+# New Harness
 
 核心体验是不同 agent 模式之间的切换：在我们的 harness 里快速构建不同的体验，而不是快速构建不同的 harness。
 
@@ -66,6 +66,11 @@ record 里持久化 `turn/start`、`step/start`、`request/header`、`assistant/
 - 插件生命周期（清单、权限、热重载）
 - 客户端构建工程
 - 多 agent（按要求暂停）
+
+### 目录约定
+
+- `packages/web` 是抓取/搜索能力，`apps/web` 是宿主；同名不是重复。
+- 包统一 `packages/<domain>/<package>`；单包域保留，不为少一层拍平，避免 22 个路径迁移。
 
 ## 运行 CLI
 
