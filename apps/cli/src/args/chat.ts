@@ -1,0 +1,118 @@
+/**
+ * chat 子命令的参数解析。
+ *
+ * @module @new-harness/cli/args/chat
+ */
+
+import type { ChatArgs } from '../args.ts'
+
+/**
+ * 解析 chat 参数。
+ * @param rest - 子命令之后的参数。
+ * @returns chat 参数。
+ */
+export function parseChat(rest: readonly string[]): ChatArgs {
+  let resume = false
+  let yes = false
+  const allow: string[] = []
+  const deny: string[] = []
+  let sessionId: string | undefined
+  let provider: string | undefined
+  let model: string | undefined
+  let cwd: string | undefined
+  let home: string | undefined
+  let title: string | undefined
+  let preset: string | undefined
+  let readOnly = false
+  let telemetry = false
+  let retries: number | undefined
+  let sandbox: "windows-low" | undefined
+  for (let index = 0; index < rest.length; index += 1) {
+    const flag = rest[index]!
+    const next = (): string => {
+      const value = rest[index + 1]
+      if (value === undefined || value.startsWith('--')) throw new Error(`option "${flag}" needs a value`)
+      index += 1
+      return value
+    }
+    switch (flag) {
+      case '--resume': {
+        resume = true
+        const value = rest[index + 1]
+        if (value !== undefined && !value.startsWith('--')) {
+          sessionId = value
+          index += 1
+        }
+        break
+      }
+      case '--session':
+        sessionId = next()
+        break
+      case '--provider':
+        provider = next()
+        break
+      case '--model':
+        model = next()
+        break
+      case '--cwd':
+        cwd = next()
+        break
+      case '--home':
+        home = next()
+        break
+      case '--title':
+        title = next()
+        break
+      case '--preset':
+        preset = next()
+        break
+      case '--read-only':
+        readOnly = true
+        break
+      case '--telemetry':
+        telemetry = true
+        break
+      case '--retries': {
+        const value = Number(next())
+        if (!Number.isInteger(value) || value < 0) throw new Error('--retries must be a non-negative integer')
+        retries = value
+        break
+      }
+      case '--sandbox': {
+        const value = next()
+        if (value !== 'windows-low') throw new Error('--sandbox only supports windows-low')
+        sandbox = value
+        break
+      }
+      case '--yes':
+        yes = true
+        break
+      case '--allow':
+        allow.push(next())
+        break
+      case '--deny':
+        deny.push(next())
+        break
+      default:
+        throw new Error(`unknown option "${flag}"`)
+    }
+  }
+  return {
+    command: 'chat',
+    resume,
+    yes,
+    allow,
+    deny,
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(provider === undefined ? {} : { provider }),
+    ...(model === undefined ? {} : { model }),
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(home === undefined ? {} : { home }),
+    ...(title === undefined ? {} : { title }),
+    ...(preset === undefined ? {} : { preset }),
+    readOnly,
+    telemetry,
+    ...(retries === undefined ? {} : { retries }),
+    ...(sandbox === undefined ? {} : { sandbox }),
+  }
+}

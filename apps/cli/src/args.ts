@@ -6,6 +6,9 @@
  * @module @new-harness/cli/args
  */
 
+import { parseChat } from './args/chat.ts'
+import { parseRun } from './args/run.ts'
+
 /** 解析后的 chat 参数。 */
 export interface ChatArgs {
   readonly command: 'chat'
@@ -233,81 +236,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       ...(limit === undefined ? {} : { limit }),
     }
   }
-  if (command === 'run') {
-    let json = false
-    let resume = false
-    let yes = false
-    let readOnly = false
-    let telemetry = false
-    let retries: number | undefined
-  let sandbox: "windows-low" | undefined
-    let sessionId: string | undefined
-    let provider: string | undefined
-    let model: string | undefined
-    let preset: string | undefined
-    let cwd: string | undefined
-    let home: string | undefined
-    let title: string | undefined
-    let prompt: string | undefined
-    for (let index = 0; index < rest.length; index += 1) {
-      const flag = rest[index]!
-      const next = (): string => {
-        const value = rest[index + 1]
-        if (value === undefined || value.startsWith('--')) throw new Error(`option "${flag}" needs a value`)
-        index += 1
-        return value
-      }
-      switch (flag) {
-        case '--json': json = true; break
-        case '--resume': resume = true; break
-        case '--yes': yes = true; break
-        case '--read-only': readOnly = true; break
-        case '--telemetry': telemetry = true; break
-        case '--retries': {
-          const value = Number(next())
-          if (!Number.isInteger(value) || value < 0) throw new Error('--retries must be a non-negative integer')
-          retries = value
-          break
-        }
-        case '--sandbox': {
-          const value = next()
-          if (value !== 'windows-low') throw new Error('--sandbox only supports windows-low')
-          sandbox = value
-          break
-        }
-        case '--session': sessionId = next(); break
-        case '--provider': provider = next(); break
-        case '--model': model = next(); break
-        case '--preset': preset = next(); break
-        case '--cwd': cwd = next(); break
-        case '--home': home = next(); break
-        case '--title': title = next(); break
-        default:
-          if (flag.startsWith('--')) throw new Error(`unknown option "${flag}" for run`)
-          if (prompt !== undefined) throw new Error(`unexpected argument "${flag}"`)
-          prompt = flag
-      }
-    }
-    if (prompt === undefined) throw new Error('run needs a prompt')
-    return {
-      command: 'run',
-      prompt,
-      json,
-      resume,
-      yes,
-      readOnly,
-      telemetry,
-      ...(retries === undefined ? {} : { retries }),
-      ...(sandbox === undefined ? {} : { sandbox }),
-      ...(sessionId === undefined ? {} : { sessionId }),
-      ...(provider === undefined ? {} : { provider }),
-      ...(model === undefined ? {} : { model }),
-      ...(preset === undefined ? {} : { preset }),
-      ...(cwd === undefined ? {} : { cwd }),
-      ...(home === undefined ? {} : { home }),
-      ...(title === undefined ? {} : { title }),
-    }
-  }
+  if (command === 'run') return parseRun(rest)
   if (command === 'settings') {
     let home: string | undefined
     let action: 'show' | 'set' | 'unset' = 'show'
@@ -448,110 +377,6 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       ...(out === undefined ? {} : { out }),
     }
   }
-  if (command !== 'chat') {
-    throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", or "export"`)
-  }
-  let resume = false
-  let yes = false
-  const allow: string[] = []
-  const deny: string[] = []
-  let sessionId: string | undefined
-  let provider: string | undefined
-  let model: string | undefined
-  let cwd: string | undefined
-  let home: string | undefined
-  let title: string | undefined
-  let preset: string | undefined
-  let readOnly = false
-  let telemetry = false
-  let retries: number | undefined
-  let sandbox: "windows-low" | undefined
-  for (let index = 0; index < rest.length; index += 1) {
-    const flag = rest[index]!
-    const next = (): string => {
-      const value = rest[index + 1]
-      if (value === undefined || value.startsWith('--')) throw new Error(`option "${flag}" needs a value`)
-      index += 1
-      return value
-    }
-    switch (flag) {
-      case '--resume': {
-        resume = true
-        const value = rest[index + 1]
-        if (value !== undefined && !value.startsWith('--')) {
-          sessionId = value
-          index += 1
-        }
-        break
-      }
-      case '--session':
-        sessionId = next()
-        break
-      case '--provider':
-        provider = next()
-        break
-      case '--model':
-        model = next()
-        break
-      case '--cwd':
-        cwd = next()
-        break
-      case '--home':
-        home = next()
-        break
-      case '--title':
-        title = next()
-        break
-      case '--preset':
-        preset = next()
-        break
-      case '--read-only':
-        readOnly = true
-        break
-      case '--telemetry':
-        telemetry = true
-        break
-      case '--retries': {
-        const value = Number(next())
-        if (!Number.isInteger(value) || value < 0) throw new Error('--retries must be a non-negative integer')
-        retries = value
-        break
-      }
-      case '--sandbox': {
-        const value = next()
-        if (value !== 'windows-low') throw new Error('--sandbox only supports windows-low')
-        sandbox = value
-        break
-      }
-      case '--yes':
-        yes = true
-        break
-      case '--allow':
-        allow.push(next())
-        break
-      case '--deny':
-        deny.push(next())
-        break
-      default:
-        throw new Error(`unknown option "${flag}"`)
-    }
-  }
-  return {
-    command: 'chat',
-    resume,
-    yes,
-    allow,
-    deny,
-    ...(sessionId === undefined ? {} : { sessionId }),
-    ...(provider === undefined ? {} : { provider }),
-    ...(model === undefined ? {} : { model }),
-    ...(cwd === undefined ? {} : { cwd }),
-    ...(home === undefined ? {} : { home }),
-    ...(title === undefined ? {} : { title }),
-    ...(preset === undefined ? {} : { preset }),
-    readOnly,
-    telemetry,
-    ...(retries === undefined ? {} : { retries }),
-    ...(sandbox === undefined ? {} : { sandbox }),
-  }
+  if (command === 'chat') return parseChat(rest)
+  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", or "settings"`)
 }
