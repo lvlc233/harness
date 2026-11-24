@@ -1,0 +1,202 @@
+/**
+ * 非 chat/run 子命令的参数解析。
+ *
+ * @module @new-harness/cli/args/commands
+ */
+
+import type { ExportArgs, ForkArgs, ModesArgs, SearchArgs, SessionsArgs, SettingsArgs, TurnsArgs } from '../args.ts'
+
+export function parseSessions(rest: readonly string[]): SessionsArgs {
+    let home: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag !== '--home') throw new Error(`unknown option "${flag}" for sessions`)
+      const value = rest[index + 1]
+      if (value === undefined) throw new Error('option "--home" needs a value')
+      home = value
+      index += 1
+    }
+    return { command: 'sessions', ...(home === undefined ? {} : { home }) }
+}
+
+export function parseSearch(rest: readonly string[]): SearchArgs {
+    let home: string | undefined
+    let regex = false
+    let limit: number | undefined
+    let query: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home') {
+        const value = rest[index + 1]
+        if (value === undefined) throw new Error('option "--home" needs a value')
+        home = value
+        index += 1
+      } else if (flag === '--regex') {
+        regex = true
+      } else if (flag === '--limit') {
+        const value = rest[index + 1]
+        if (value === undefined || !/^[1-9]\d*$/.test(value)) throw new Error('option "--limit" needs a positive integer')
+        limit = Number(value)
+        index += 1
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for search`)
+      } else if (query === undefined) {
+        query = flag
+      } else {
+        throw new Error(`unexpected argument "${flag}"`)
+      }
+    }
+    if (query === undefined || query.length === 0) throw new Error('search needs a query')
+    return {
+      command: 'search',
+      query,
+      regex,
+      ...(home === undefined ? {} : { home }),
+      ...(limit === undefined ? {} : { limit }),
+    }
+}
+
+export function parseSettings(rest: readonly string[]): SettingsArgs {
+    let home: string | undefined
+    let action: 'show' | 'set' | 'unset' = 'show'
+    let key: string | undefined
+    let value: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const argument = rest[index]!
+      if (argument === '--home') {
+        const next = rest[index + 1]
+        if (next === undefined) throw new Error('option "--home" needs a value')
+        home = next
+        index += 1
+      } else if (argument === 'set' && action === 'show') {
+        action = 'set'
+      } else if (argument === 'unset' && action === 'show') {
+        action = 'unset'
+      } else if (argument.startsWith('--')) {
+        throw new Error(`unknown option "${argument}" for settings`)
+      } else if (action === 'set') {
+        if (key === undefined) key = argument
+        else if (value === undefined) value = argument
+        else throw new Error(`unexpected argument "${argument}"`)
+      } else if (action === 'unset') {
+        if (key === undefined) key = argument
+        else throw new Error(`unexpected argument "${argument}"`)
+      } else {
+        throw new Error(`unexpected argument "${argument}"`)
+      }
+    }
+    if (action === 'set' && (key === undefined || value === undefined)) {
+      throw new Error('settings set needs a key and a value')
+    }
+    if (action === 'unset' && key === undefined) throw new Error('settings unset needs a key')
+    return {
+      command: 'settings',
+      action,
+      ...(key === undefined ? {} : { key }),
+      ...(value === undefined ? {} : { value }),
+      ...(home === undefined ? {} : { home }),
+    }
+}
+
+export function parseFork(rest: readonly string[]): ForkArgs {
+    let home: string | undefined
+    let at: number | undefined
+    let sessionId: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home' || flag === '--at') {
+        const value = rest[index + 1]
+        if (value === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = value
+        else {
+          at = Number(value)
+          if (!Number.isInteger(at) || at < 0) throw new Error('--at must be a non-negative integer')
+        }
+        index += 1
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for fork`)
+      } else if (sessionId === undefined) {
+        sessionId = flag
+      } else {
+        throw new Error(`unexpected argument "${flag}"`)
+      }
+    }
+    if (sessionId === undefined) throw new Error('fork needs a session id')
+    return {
+      command: 'fork',
+      sessionId,
+      ...(at === undefined ? {} : { at }),
+      ...(home === undefined ? {} : { home }),
+    }
+}
+
+export function parseModes(rest: readonly string[]): ModesArgs {
+    let home: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home') {
+        const next = rest[index + 1]
+        if (next === undefined) throw new Error('option "--home" needs a value')
+        home = next
+        index += 1
+      } else {
+        throw new Error(`unknown option "${flag}" for modes`)
+      }
+    }
+    return { command: 'modes', ...(home === undefined ? {} : { home }) }
+}
+
+export function parseTurns(rest: readonly string[]): TurnsArgs {
+    let home: string | undefined
+    let sessionId: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home') {
+        const next = rest[index + 1]
+        if (next === undefined) throw new Error('option "--home" needs a value')
+        home = next
+        index += 1
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for turns`)
+      } else if (sessionId === undefined) {
+        sessionId = flag
+      } else {
+        throw new Error(`unexpected argument "${flag}"`)
+      }
+    }
+    if (sessionId === undefined) throw new Error('turns needs a session id')
+    return {
+      command: 'turns',
+      sessionId,
+      ...(home === undefined ? {} : { home }),
+    }
+}
+
+export function parseExport(rest: readonly string[]): ExportArgs {
+    let home: string | undefined
+    let out: string | undefined
+    let sessionId: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home' || flag === '--out') {
+        const value = rest[index + 1]
+        if (value === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = value
+        else out = value
+        index += 1
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for export`)
+      } else if (sessionId === undefined) {
+        sessionId = flag
+      } else {
+        throw new Error(`unexpected argument "${flag}"`)
+      }
+    }
+    if (sessionId === undefined) throw new Error('export needs a session id')
+    return {
+      command: 'export',
+      sessionId,
+      ...(home === undefined ? {} : { home }),
+      ...(out === undefined ? {} : { out }),
+    }
+}
