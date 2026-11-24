@@ -16,10 +16,7 @@ import ContextRegistry from '@new-harness/context'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import LlmRegistry from '@new-harness/llm'
 import type { LlmMessage, ModelRoute, ProviderFactory, ToolSchema } from '@new-harness/llm'
-import { DeepSeekProvider } from '@new-harness/llm-deepseek'
-import { createAnthropicProvider } from '@new-harness/llm-anthropic'
-import { createOpenAICompatibleProvider } from '@new-harness/llm-openai'
-import { retryFactory } from '@new-harness/llm-retry'
+import { registerProviders } from './providers.ts'
 import AgentLoop from '@new-harness/loop'
 import RecordStore from '@new-harness/record'
 import type { Record } from '@new-harness/record'
@@ -227,27 +224,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   await ctx.use(AgentRegistry)
   await ctx.use(AgentLoop)
 
-  const retries = options.retries ?? 0
-  if (!Number.isInteger(retries) || retries < 0) throw new Error('retries must be a non-negative integer')
-  const wrap = (factory: ProviderFactory): ProviderFactory => retries === 0
-    ? factory
-    : retryFactory(factory, { retries })
-  if (options.llmFactory !== undefined) {
-    ctx.llm.register(route.provider, wrap(options.llmFactory))
-  } else {
-
-    ctx.llm.register('deepseek', wrap(() => new DeepSeekProvider({
-      ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
-    })))
-    ctx.llm.register('anthropic', () => createAnthropicProvider({
-      ...(options.anthropicApiKey === undefined ? {} : { apiKey: options.anthropicApiKey }),
-    }))
-    ctx.llm.register('openai', () => createOpenAICompatibleProvider({
-      baseUrl: options.openaiBaseUrl ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com/v1',
-      ...(options.openaiApiKey === undefined ? {} : { apiKey: options.openaiApiKey }),
-      name: 'openai',
-    }))
-  }
+  registerProviders(ctx, route, options)
 
   const telemetry = options.telemetry === true ? attachTelemetry(ctx, { home }) : undefined
   const systemText = preset?.content ?? options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT
