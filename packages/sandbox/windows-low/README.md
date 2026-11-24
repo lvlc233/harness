@@ -59,7 +59,7 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- **Write confinement only.** Reads outside the workspace and network access are allowed.
+- **Write confinement only.** Reads outside the workspace and network access are allowed. MCP/LSP/plugins and file tools are not confined.
 - **Not AppContainer.** No capability SID or network policy.
 - **Persistent ACL change.** `labelRoot: true` changes integrity labels under the workspace; it is not automatically reverted.
 - **Recursive labeling cost.** Large workspaces take time on startup.

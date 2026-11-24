@@ -59,7 +59,7 @@ new WindowsLowSandboxProvider(ctx, { root: cwd, labelRoot: true })
 
 ## Known Limitations and Deferred Work
 
-- **只有写隔离。** 允许读目录外文件与网络。
+- **只有写隔离。** 允许读目录外文件与网络；MCP/LSP/插件与文件工具不受限。
 - **不是 AppContainer。** 没有能力 SID 或网络策略。
 - **持久 ACL 改动。** `labelRoot: true` 会改变工作区完整性标签，不会自动恢复。
 - **递归打标签成本。** 大工作区启动会慢。

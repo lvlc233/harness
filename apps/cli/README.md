@@ -46,7 +46,7 @@ Inside the REPL:
 | `--title <text>` | display title for the new or resumed session |
 | `--preset <name>` | agent mode from `<home>/presets/<name>.md` (prompt, model, tools, read-only) |
 | `--read-only` | block tools that modify files or run commands |
-| `--sandbox windows-low` | run shell commands with a low-integrity token |
+| `--sandbox windows-low` | run shell/job commands with a low-integrity token; MCP/LSP/plugins are not confined |
 | `--telemetry` | append local telemetry to `<home>/telemetry.jsonl` |
 | `--yes` | set the ask fallback to allow |
 | `--allow <regex>` | auto-allow matching shell commands (repeatable) |

@@ -48,7 +48,7 @@ await harness.dispose()
 - `title`——可选的会话显示标题，写入会话元数据；
 - `instructions`——读取 cwd 及祖先的 `AGENTS.md`，默认 `true`；
 - `preset`——`<home>/presets/<name>.md` 的 agent 模式；选择 prompt、可选路由、工具策略、审批规则、只读与最大步数；
-- `sandbox`——`true` 用本地策略门，`'windows-low'` 用 Windows 低完整性命令，`false` 关闭；
+- `sandbox`——`true` 用本地策略门，`'windows-low'` 用 Windows 低完整性 shell/job 命令，`false` 关闭；MCP/LSP/插件不受限；
 - `environment`——注入时间/时区/目录/平台，默认 `true`；
 - `skills`——加载 `<home>/skills`，默认 `true`；
 - `mcp`——启动 `<home>/mcp.json` 的服务器，默认 `true`；
@@ -69,7 +69,8 @@ await harness.dispose()
 
 - [`@new-harness/loop`](../../core/loop/README.md)——跑轮次的 driver。
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md)——会话文件。
-- [`@new-harness/tool-fs`](../../fs/tool-fs/README.md)——挂载的文件工具。`n- [`@new-harness/tool-shell`](../../shell/tool-shell/README.md)——挂载的 shell 工具。
+- [`@new-harness/tool-fs`](../../fs/tool-fs/README.md)——挂载的文件工具。
+- [`@new-harness/tool-shell`](../../shell/tool-shell/README.md)——挂载的 shell 工具。
 - [`@new-harness/tool-web`](../../web/tool-web/README.md)——fetch 与可选 search 工具。
 - [`@new-harness/tool-search`](../../fs/tool-search/README.md)——文件发现与文本检索。
 - [`@new-harness/tool-git`](../../git/tool-git/README.md)——只读 git 工具。

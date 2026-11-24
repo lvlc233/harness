@@ -60,7 +60,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`、`assistant/
 
 ### 仍未完成
 
-- Windows 低完整性写隔离（已有）；读/网络隔离与 AppContainer 仍未做
+- Windows 低完整性写隔离仅覆盖 shell/jobs；读/网络隔离、AppContainer、MCP/LSP/插件隔离仍未做
 - 多用户/账号隔离
 - session 格式迁移
 - 插件生命周期（清单、权限、热重载）

@@ -163,6 +163,8 @@ None. Scopes have no effect on the request prefix or on message ordering.
 
 These are current constraints of the contract, not a task backlog.
 
+- **No consumer in this repository.** `scope` is not wired into tools, jobs, MCP, or the agent loop; multi-agent work is paused. It is a library with tests, not an active capability.
+- **No scoped registry layers.** DSH's scope also provides `ScopedLayers`/`NamedEntries`; this package only covers lifetime and indexing.
 - **No event routing or filtering.** Scopes only decide the lifetime of what is registered on them. There is no "emit to this scope" and no per-scope event channel; listeners registered through `scope.ctx` still observe the global stream while alive.
 - **`active` only knows what it was told.** Registrations made directly on `scope.ctx` are disposed correctly but never counted. Long-running work has to bracket itself with `track()` to show up.
 - **Keys are registry-local.** `createScope()` scopes are not in the registry at all, so `get()`/`has()`/`list()` cannot find them; only `scopeOf()` can. Two registries can hold the same key.

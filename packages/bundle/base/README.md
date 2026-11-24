@@ -48,7 +48,7 @@ Options:
 - `title` — optional display title written to session metadata;
 - `instructions` — read `AGENTS.md` from cwd and ancestors, default `true`;
 - `preset` — agent mode from `<home>/presets/<name>.md`; selects prompt, optional route, tool policy (including schema visibility), approval rules, read-only, and max steps;
-- `sandbox` — `true` for the local policy gate, `'windows-low'` for Windows low-integrity commands, `false` to disable;
+- `sandbox` — `true` for the local policy gate, `'windows-low'` for Windows low-integrity shell/job commands, `false` to disable; MCP/LSP/plugins are not confined;
 - `environment` — inject time/timezone/cwd/platform, default `true`;
 - `skills` — load `<home>/skills`, default `true`;
 - `mcp` — start `<home>/mcp.json` servers, default `true`;
@@ -69,7 +69,8 @@ The mount order follows the dependency order: record → llm → context → too
 
 - [`@new-harness/loop`](../../core/loop/README.md) — the driver that runs turns.
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md) — session files.
-- [`@new-harness/tool-fs`](../../fs/tool-fs/README.md) — the mounted file tools.`n- [`@new-harness/tool-shell`](../../shell/tool-shell/README.md) — the mounted shell tool.
+- [`@new-harness/tool-fs`](../../fs/tool-fs/README.md) — the mounted file tools.
+- [`@new-harness/tool-shell`](../../shell/tool-shell/README.md) — the mounted shell tool.
 - [`@new-harness/tool-web`](../../web/tool-web/README.md) — fetch and optional search tools.
 - [`@new-harness/tool-search`](../../fs/tool-search/README.md) — file discovery and text search.
 - [`@new-harness/tool-git`](../../git/tool-git/README.md) — read-only git tools.
