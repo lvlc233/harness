@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { appendFile, mkdtemp, readFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
@@ -85,6 +85,8 @@ test('4) 写入的每行都是完整 JSON，header 带 record id', async () => {
   const header = JSON.parse(lines[0]!)
   assert.equal(header.format, 'new-harness.session')
   assert.equal(header.recordId, 's1')
+  assert.equal(header.version, 2)
+  assert.equal(typeof header.session.createdAt, 'number')
   const event = JSON.parse(lines[1]!)
   assert.equal(event.type, 'user/message')
   assert.equal(event.data.content, 'x')
@@ -142,5 +144,29 @@ test('7) fork 复制到轮次边界并写新标题', async () => {
   const listed = await listSessions(home)
   assert.equal(listed.find((session) => session.id === forked)?.title, 'Source (fork)')
   await assert.rejects(() => forkSession(home, 'source', { at: 99 }), /at must be between/)
+  await ctx.fiber.dispose()
+})
+test('8) v1 会话打开时迁移到 v2 header 并吸收旁路元数据', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'harness-migrate-'))
+  await mkdir(join(home, 'sessions'), { recursive: true })
+  const header = { format: 'new-harness.session', version: 1, recordId: 'legacy', meta: {}, hidden: [] }
+  const event = { seq: 0, time: Date.now(), type: 'user/message', data: { content: 'old' } }
+  await writeFile(join(home, 'sessions', 'legacy.jsonl'), JSON.stringify(header) + '\n' + JSON.stringify(event) + '\n', 'utf8')
+  await writeFile(join(home, 'sessions', 'legacy.meta.json'), JSON.stringify({ title: 'Legacy', preset: 'locked' }), 'utf8')
+
+  const { ctx, persistence } = await boot(home)
+  const opened = await persistence.open('legacy')
+  assert.equal(opened.created, false)
+  assert.match(opened.record.deriveMessages()[0]?.content ?? '', /old/)
+  const migrated = JSON.parse((await readFile(join(home, 'sessions', 'legacy.jsonl'), 'utf8')).split('\n')[0]!)
+  assert.equal(migrated.version, 2)
+  assert.equal(migrated.session.title, 'Legacy')
+  assert.equal(migrated.session.preset, 'locked')
+  await assert.rejects(() => readFile(join(home, 'sessions', 'legacy.meta.json'), 'utf8'))
+
+  await persistence.setTitle('legacy', 'Renamed')
+  const updated = JSON.parse((await readFile(join(home, 'sessions', 'legacy.jsonl'), 'utf8')).split('\n')[0]!)
+  assert.equal(updated.version, 2)
+  assert.equal(updated.session.title, 'Renamed')
   await ctx.fiber.dispose()
 })

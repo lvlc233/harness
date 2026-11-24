@@ -1,4 +1,4 @@
-﻿/**
+/**
  * JSONL 会话持久化：把 record 的每个 event 追加到
  * `<home>/sessions/<recordId>.jsonl`，启动时按文件恢复 record。
  *
@@ -9,7 +9,7 @@
  * @module @new-harness/session-persistence-jsonl
  */
 
-import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { brandString } from '@new-harness/brand'
 import { Service } from 'cordis'
@@ -29,13 +29,29 @@ export interface SessionPersistenceOptions {
   readonly home: string
 }
 
+/** 会话元数据；v2 起写入 header，v1 仍读旁路文件。 */
+export interface SessionMeta {
+  /** 显示标题。 */
+  readonly title?: string
+  /** 创建时间（epoch 毫秒）。 */
+  readonly createdAt?: number
+  /** 创建会话时使用的 agent 模式名。 */
+  readonly preset?: string
+  /** 创建会话时使用的 provider。 */
+  readonly provider?: string
+  /** 创建会话时使用的模型。 */
+  readonly model?: string
+}
+
 /** 文件第一行的 header。 */
 interface SessionHeader {
   readonly format: 'new-harness.session'
-  readonly version: 1
+  readonly version: 1 | 2
   readonly recordId: string
   readonly meta: RecordMeta
   readonly hidden: readonly HiddenRange[]
+  /** v2 起会话元数据进入 header；v1 省略。 */
+  readonly session?: SessionMeta
 }
 
 /** 打开或恢复出来的会话。 */
@@ -71,7 +87,7 @@ async function readSession(file: string): Promise<{ header: SessionHeader; event
   const first = lines.shift()
   if (first === undefined) throw new Error(`session file "${file}" is empty`)
   const header = JSON.parse(first) as SessionHeader
-  if (header.format !== 'new-harness.session' || header.version !== 1) {
+  if (header.format !== 'new-harness.session' || (header.version !== 1 && header.version !== 2)) {
     throw new Error(`session file "${file}" has an unsupported header`)
   }
   const events: RecordEvent[] = []
@@ -92,18 +108,26 @@ async function readSession(file: string): Promise<{ header: SessionHeader; event
   return { header, events }
 }
 
-/** 会话的旁路元数据；与事件日志分开，便于以后扩展。 */
-export interface SessionMeta {
-  /** 显示标题。 */
-  readonly title?: string
-  /** 创建时间（epoch 毫秒）。 */
-  readonly createdAt?: number
-  /** 创建会话时使用的 agent 模式名。 */
-  readonly preset?: string
-  /** 创建会话时使用的 provider。 */
-  readonly provider?: string
-  /** 创建会话时使用的模型。 */
-  readonly model?: string
+/**
+ * 只读第一行 header。
+ * @param file - JSONL 文件。
+ * @returns header。
+ */
+async function readHeader(file: string): Promise<SessionHeader> {
+  const text = await readFile(file, 'utf8')
+  const first = text.split('\n', 1)[0]
+  if (first === undefined || first.trim().length === 0) throw new Error(`session file "${file}" is empty`)
+  return JSON.parse(first) as SessionHeader
+}
+
+/**
+ * 序列化 header 与事件。
+ * @param header - header。
+ * @param events - 事件。
+ * @returns 文件文本。
+ */
+function serializeSession(header: SessionHeader, events: readonly RecordEvent[]): string {
+  return [JSON.stringify(header), ...events.map((event) => JSON.stringify(event))].join('\n') + '\n'
 }
 
 /**
@@ -124,6 +148,12 @@ export function sessionMetaFile(home: string, sessionId: string): string {
  */
 export async function readSessionMeta(home: string, sessionId: string): Promise<SessionMeta> {
   try {
+    const header = await readHeader(sessionFile(home, sessionId))
+    if (header.version === 2) return header.session ?? {}
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  try {
     return JSON.parse(await readFile(sessionMetaFile(home, sessionId), 'utf8')) as SessionMeta
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
@@ -138,6 +168,23 @@ export async function readSessionMeta(home: string, sessionId: string): Promise<
  * @param meta - 要写入的元数据。
  */
 export async function writeSessionMeta(home: string, sessionId: string, meta: SessionMeta): Promise<void> {
+  try {
+    const file = sessionFile(home, sessionId)
+    const text = await readFile(file, 'utf8')
+    const lines = text.split('\n')
+    const header = JSON.parse(lines[0] ?? '{}') as SessionHeader
+    if (header.version === 2) {
+      const next: SessionHeader = {
+        ...header,
+        session: { ...(header.session ?? {}), ...meta },
+      }
+      lines[0] = JSON.stringify(next)
+      await writeFile(file, lines.join('\n'), 'utf8')
+      return
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
   await mkdir(join(home, 'sessions'), { recursive: true })
   await writeFile(sessionMetaFile(home, sessionId), JSON.stringify(meta) + '\n', 'utf8')
 }
@@ -195,24 +242,23 @@ export async function forkSession(
   }
   const events = source.events.slice(0, cutoff)
   const id = newSessionId()
+  const meta = await readSessionMeta(home, sessionId)
   const header: SessionHeader = {
     format: 'new-harness.session',
-    version: 1,
+    version: 2,
     recordId: id,
     meta: source.header.meta,
     hidden: source.header.hidden,
+    session: {
+      createdAt: Date.now(),
+      title: meta.title === undefined ? `Fork of ${sessionId}` : `${meta.title} (fork)`,
+      ...(meta.preset === undefined ? {} : { preset: meta.preset }),
+      ...(meta.provider === undefined ? {} : { provider: meta.provider }),
+      ...(meta.model === undefined ? {} : { model: meta.model }),
+    },
   }
   await mkdir(join(home, 'sessions'), { recursive: true })
-  await writeFile(
-    sessionFile(home, id),
-    [JSON.stringify(header), ...events.map((event) => JSON.stringify(event))].join('\n') + '\n',
-    'utf8',
-  )
-  const meta = await readSessionMeta(home, sessionId)
-  await writeSessionMeta(home, id, {
-    createdAt: Date.now(),
-    title: meta.title === undefined ? `Fork of ${sessionId}` : `${meta.title} (fork)`,
-  })
+  await writeFile(sessionFile(home, id), serializeSession(header, events), 'utf8')
   return id
 }
 
@@ -355,8 +401,15 @@ export class SessionPersistence extends Service {
     let created = false
     try {
       const loaded = await readSession(file)
-      header = loaded.header
       events = loaded.events
+      if (loaded.header.version === 1) {
+        const session = await readSessionMeta(this.home, id)
+        header = { ...loaded.header, version: 2, session }
+        await writeFile(file, serializeSession(header, events), 'utf8')
+        await rm(sessionMetaFile(this.home, id), { force: true })
+      } else {
+        header = loaded.header
+      }
     } catch (error) {
       if (!(error instanceof Error) || !('code' in error) || (error as NodeJS.ErrnoException).code !== 'ENOENT') {
         throw error
@@ -366,14 +419,14 @@ export class SessionPersistence extends Service {
       created = true
       header = {
         format: 'new-harness.session',
-        version: 1,
+        version: 2,
         recordId: id,
         meta: {},
         hidden: [],
+        session: { createdAt: Date.now() },
       }
       await mkdir(join(this.home, 'sessions'), { recursive: true })
       await writeFile(file, JSON.stringify(header) + '\n', 'utf8')
-      await writeSessionMeta(this.home, id, { createdAt: Date.now() })
     }
     const record = this.ctx.records.restore(
       brandString<RecordId>(id),
@@ -391,8 +444,7 @@ export class SessionPersistence extends Service {
    * @param title - 标题文本。
    */
   async setTitle(sessionId: string, title: string): Promise<void> {
-    const meta = await readSessionMeta(this.home, sessionId)
-    await writeSessionMeta(this.home, sessionId, { ...meta, title })
+    await this.mutateMeta(sessionId, { title })
   }
 
   /**
@@ -401,8 +453,23 @@ export class SessionPersistence extends Service {
    * @param patch - 要覆盖的字段。
    */
   async updateMeta(sessionId: string, patch: Partial<SessionMeta>): Promise<void> {
-    const meta = await readSessionMeta(this.home, sessionId)
-    await writeSessionMeta(this.home, sessionId, { ...meta, ...patch })
+    await this.mutateMeta(sessionId, patch)
+  }
+
+  /**
+   * 在写入链上合并元数据，避免与事件追加交错。
+   * @param sessionId - 会话 id。
+   * @param patch - 要覆盖的字段。
+   */
+  private async mutateMeta(sessionId: string, patch: Partial<SessionMeta>): Promise<void> {
+    const file = sessionFile(this.home, sessionId)
+    const previous = this.chains.get(file) ?? Promise.resolve()
+    const next = previous.then(async () => {
+      const meta = await readSessionMeta(this.home, sessionId)
+      await writeSessionMeta(this.home, sessionId, { ...meta, ...patch })
+    })
+    this.chains.set(file, next)
+    await next
   }
 
   /**

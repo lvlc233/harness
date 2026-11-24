@@ -1,4 +1,4 @@
----
+﻿---
 description: "The `SessionPersistence` service behind `ctx.sessionPersistence`: append record events to JSONL, restore by session id, find the latest session, and flush pending writes."
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-persistence-jsonl` provides `ctx.sessionPersistence`. It writes every committed record event to `<home>/sessions/<sessionId>.jsonl`, restores a record from that file with `ctx.records.restore()`, finds the latest session, and flushes pending writes. Session metadata also records the creating preset/provider/model. The first line is a header (format version, record id, meta, hidden ranges); every following line is one event. A partially written final line is ignored on restore. `readSessionEvents(home, id)` reads events without opening a session; `forkSession(home, id, { at? })` copies a prefix into a new session, defaulting to the last `turn/end` boundary.
+`@new-harness/session-persistence-jsonl` provides `ctx.sessionPersistence`. It writes every committed record event to `<home>/sessions/<sessionId>.jsonl`, restores a record from that file with `ctx.records.restore()`, finds the latest session, and flushes pending writes. Session metadata (title, createdAt, preset/provider/model) is stored in the v2 header next to format version, record id, record meta, and hidden ranges; v1 files keep it in a sidecar and are migrated on open. Every following line is one event. A partially written final line is ignored on restore. `readSessionEvents(home, id)` reads events without opening a session; `forkSession(home, id, { at? })` copies a prefix into a new session, defaulting to the last `turn/end` boundary.
 
 ## Table of Contents
 
@@ -76,7 +76,7 @@ None.
 - **One record per file.** No compaction, indexing, or multi-record bundles.
 - **No atomic rename.** A crash can leave a partial final line; it is ignored, not repaired.
 - **Hidden ranges are stored in the header.** Replacing surfaces after restore is not replayed as an event.
-- **No schema migration.** `version: 1` only.
+- **Only v1→v2 migration.** New files write `version: 2` with session metadata in the header; there is no v3 or format catalog yet.
 - **No file locking.** Concurrent writers to one session are undefined.
 
 ## Dev Note

@@ -1,4 +1,4 @@
----
+﻿---
 description: "`ctx.sessionPersistence` 背后的 `SessionPersistence` 服务：把 record 事件追加到 JSONL、按会话 id 恢复、找最近会话并 flush 待写入。"
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-persistence-jsonl` 提供 `ctx.sessionPersistence`。它把每个已提交的 record event 写到 `<home>/sessions/<sessionId>.jsonl`，用 `ctx.records.restore()` 从文件恢复 record，查找最近会话，并 flush 待写入。第一行是 header（格式版本、record id、meta、隐藏区间），之后一行一个 event。恢复时忽略文件末尾写了一半的行。`readSessionEvents(home, id)` 只读事件而不打开会话；`forkSession(home, id, { at? })` 把前缀复制成新会话，默认切在最后一个 `turn/end`。
+`@new-harness/session-persistence-jsonl` 提供 `ctx.sessionPersistence`。它把每个已提交的 record event 写到 `<home>/sessions/<sessionId>.jsonl`，用 `ctx.records.restore()` 从文件恢复 record，查找最近会话，并 flush 待写入。第一行是 header；v2 起会话元数据（标题、createdAt、preset/provider/model）也写在 header，v1 仍放在旁路文件并在打开时迁移。之后一行一个 event。恢复时忽略文件末尾写了一半的行。`readSessionEvents(home, id)` 只读事件而不打开会话；`forkSession(home, id, { at? })` 把前缀复制成新会话，默认切在最后一个 `turn/end`。
 
 ## Table of Contents
 
@@ -76,7 +76,7 @@ restored.record.deriveMessages()
 - **一个文件一条 record。** 没有压缩、索引或多 record 打包。
 - **不是原子 rename。** 崩溃可能留下最后半行；读取时忽略，不修复。
 - **隐藏区间放在 header。** 恢复后不会把 replace 当作 event 重放。
-- **没有 schema 迁移。** 只有 `version: 1`。
+- **只有 v1→v2 迁移。** 新文件写 `version: 2`，会话元数据进入 header；还没有 v3 或格式目录。
 - **没有文件锁。** 并发写同一个会话未定义。
 
 ## Dev Note
