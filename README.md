@@ -1,4 +1,4 @@
-# New Harness
+﻿# New Harness
 
 核心体验是不同 agent 模式之间的切换：在我们的 harness 里快速构建不同的体验，而不是快速构建不同的 harness。
 
@@ -60,7 +60,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`、`assistant/
 
 ### 仍未完成
 
-- OS 级沙箱（当前只有策略门）
+- Windows 低完整性写隔离（已有）；读/网络隔离与 AppContainer 仍未做
 - 多用户/账号隔离
 - session 格式迁移
 - 插件生命周期（清单、权限、热重载）

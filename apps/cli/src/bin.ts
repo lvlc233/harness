@@ -221,6 +221,7 @@ async function main(): Promise<void> {
       ...(parsed.readOnly ? { guard: readOnlyToolPolicy() } : {}),
     ...(parsed.telemetry ? { telemetry: true } : {}),
     ...(parsed.retries === undefined ? {} : { retries: parsed.retries }),
+    ...(parsed.sandbox === undefined ? {} : { sandbox: parsed.sandbox }),
     })
     if (parsed.json) {
       stdout.write(JSON.stringify(result, null, 2) + '\n')

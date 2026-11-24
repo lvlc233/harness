@@ -1,4 +1,4 @@
-# @new-harness/cli
+﻿# @new-harness/cli
 
 English | [中文](README.zh.md)
 
@@ -46,7 +46,9 @@ Inside the REPL:
 | `--title <text>` | display title for the new or resumed session |
 | `--preset <name>` | agent mode from `<home>/presets/<name>.md` (prompt, model, tools, read-only) |
 | `--read-only` | block tools that modify files or run commands |
-| `--telemetry` | append local telemetry to `<home>/telemetry.jsonl` |`n| `--yes` | set the ask fallback to allow |
+| `--sandbox windows-low` | run shell commands with a low-integrity token |
+| `--telemetry` | append local telemetry to `<home>/telemetry.jsonl` |
+| `--yes` | set the ask fallback to allow |
 | `--allow <regex>` | auto-allow matching shell commands (repeatable) |
 | `--deny <regex>` | deny matching shell commands (repeatable, wins over allow) |
 
@@ -57,7 +59,7 @@ Inside the REPL:
 ## Known Limitations
 
 - Streaming is text-only; tool calls and results appear after the step completes.
-- Shell commands ask `y/N` unless a rule matches; approval is the only boundary (no sandbox).
+- Shell commands ask `y/N` unless a rule matches; `--sandbox windows-low` adds OS-level write confinement.
 - `fetch_url` is available; set `TAVILY_API_KEY` to enable `web_search`.
 - `git_status` / `git_diff` / `git_log` are read-only git tools.
 - The system prompt includes the current time, time zone, working directory, and platform each turn.

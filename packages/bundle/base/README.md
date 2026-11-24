@@ -48,6 +48,7 @@ Options:
 - `title` — optional display title written to session metadata;
 - `instructions` — read `AGENTS.md` from cwd and ancestors, default `true`;
 - `preset` — agent mode from `<home>/presets/<name>.md`; selects prompt, optional route, tool policy (including schema visibility), approval rules, read-only, and max steps;
+- `sandbox` — `true` for the local policy gate, `'windows-low'` for Windows low-integrity commands, `false` to disable;
 - `environment` — inject time/timezone/cwd/platform, default `true`;
 - `skills` — load `<home>/skills`, default `true`;
 - `mcp` — start `<home>/mcp.json` servers, default `true`;
@@ -100,7 +101,7 @@ A stable system section and prefix allow provider-side prefix reuse; new tool re
 
 - **One agent per harness.** No subagents, teams, or multiple sessions in one context.
 - **No compaction.** Long histories grow until the provider limit.
-- **No sandbox.** File tools enforce the working-directory boundary; shell runs whatever the approval hook allows.
+- **Sandbox is policy or write confinement.** `sandbox-local` is a command denylist; `windows-low` confines writes but does not restrict reads or network. File tools enforce the working-directory boundary; shell runs whatever the approval hook allows.
 - **Only DeepSeek by default.** Other providers need `llmFactory`.
 - **No streaming to the caller.** The loop collects the full reply before returning.
 

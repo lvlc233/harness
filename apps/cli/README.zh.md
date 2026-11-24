@@ -1,4 +1,4 @@
-# @new-harness/cli
+﻿# @new-harness/cli
 
 [English](README.md) | 中文
 
@@ -46,7 +46,9 @@ REPL 内：
 | `--title <text>` | 新建或恢复会话的显示标题 |
 | `--preset <name>` | 使用 `<home>/presets/<name>.md` 的 agent 模式（prompt、模型、工具、只读） |
 | `--read-only` | 禁止修改文件或执行命令的工具 |
-| `--telemetry` | 把本地遥测写进 `<home>/telemetry.jsonl` |`n| `--yes` | 把 ask fallback 设为 allow |
+| `--sandbox windows-low` | 用低完整性令牌执行 shell 命令 |
+| `--telemetry` | 把本地遥测写进 `<home>/telemetry.jsonl` |
+| `--yes` | 把 ask fallback 设为 allow |
 | `--allow <regex>` | 命中则自动允许 shell 命令（可重复） |
 | `--deny <regex>` | 命中则拒绝 shell 命令（可重复，优先于 allow） |
 

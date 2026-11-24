@@ -23,6 +23,7 @@ export interface ChatArgs {
   readonly readOnly: boolean
   readonly telemetry: boolean
   readonly retries?: number
+  readonly sandbox?: "windows-low"
 }
 
 /** 解析后的 sessions 参数。 */
@@ -58,6 +59,7 @@ export interface RunArgs {
   readonly readOnly: boolean
   readonly telemetry: boolean
   readonly retries?: number
+  readonly sandbox?: "windows-low"
   readonly sessionId?: string
   readonly provider?: string
   readonly model?: string
@@ -128,6 +130,7 @@ Chat options:
   --read-only         block tools that modify files or run commands
   --telemetry         append local telemetry to <home>/telemetry.jsonl
   --retries <n>       retry a provider before its first stream event
+  --sandbox <mode>    sandbox implementation: windows-low
   --yes               set the ask fallback to allow
   --allow <regex>     allow shell commands matching the regex (repeatable)
   --deny <regex>      deny shell commands matching the regex (repeatable)
@@ -237,6 +240,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
     let readOnly = false
     let telemetry = false
     let retries: number | undefined
+  let sandbox: "windows-low" | undefined
     let sessionId: string | undefined
     let provider: string | undefined
     let model: string | undefined
@@ -265,6 +269,12 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
           retries = value
           break
         }
+        case '--sandbox': {
+          const value = next()
+          if (value !== 'windows-low') throw new Error('--sandbox only supports windows-low')
+          sandbox = value
+          break
+        }
         case '--session': sessionId = next(); break
         case '--provider': provider = next(); break
         case '--model': model = next(); break
@@ -288,6 +298,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
       readOnly,
       telemetry,
       ...(retries === undefined ? {} : { retries }),
+      ...(sandbox === undefined ? {} : { sandbox }),
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(provider === undefined ? {} : { provider }),
       ...(model === undefined ? {} : { model }),
@@ -454,6 +465,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   let readOnly = false
   let telemetry = false
   let retries: number | undefined
+  let sandbox: "windows-low" | undefined
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index]!
     const next = (): string => {
@@ -505,6 +517,12 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
         retries = value
         break
       }
+      case '--sandbox': {
+        const value = next()
+        if (value !== 'windows-low') throw new Error('--sandbox only supports windows-low')
+        sandbox = value
+        break
+      }
       case '--yes':
         yes = true
         break
@@ -534,5 +552,6 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
     readOnly,
     telemetry,
     ...(retries === undefined ? {} : { retries }),
+    ...(sandbox === undefined ? {} : { sandbox }),
   }
 }

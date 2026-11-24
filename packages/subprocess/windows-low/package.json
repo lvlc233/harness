@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/subprocess-windows-low",
+  "description": "Windows subprocess provider that runs commands with a low-integrity token",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/subprocess": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/subprocess": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/sandbox-windows-low",
+  "description": "Windows sandbox provider that labels the workspace low integrity and confines commands to it",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/sandbox": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/sandbox": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

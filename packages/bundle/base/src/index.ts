@@ -27,9 +27,11 @@ import SessionPersistence, { readSessionMeta } from '@new-harness/session-persis
 import { LocalFsProvider } from '@new-harness/fs-local'
 import { FsObservationPolicy } from '@new-harness/fs-observation'
 import { LocalSubprocessProvider } from '@new-harness/subprocess-local'
+import { WindowsLowSubprocessProvider } from '@new-harness/subprocess-windows-low'
 import { mountFsTools } from '@new-harness/tool-fs'
 import { LocalShellProvider } from '@new-harness/shell-local'
 import { LocalSandboxProvider } from '@new-harness/sandbox-local'
+import { WindowsLowSandboxProvider } from '@new-harness/sandbox-windows-low'
 import { mountShellTool } from '@new-harness/tool-shell'
 import { mountSearchTools } from '@new-harness/tool-search'
 import { mountGitTools } from '@new-harness/tool-git'
@@ -114,8 +116,8 @@ export interface HarnessOptions {
   readonly memory?: boolean
   /** 是否注册 session_search/session_list；默认 true。 */
   readonly sessionTools?: boolean
-  /** 是否启用本地 sandbox 策略；默认 true。 */
-  readonly sandbox?: boolean
+  /** sandbox 实现：true/本地策略、windows-low 低完整性；false 关闭。 */
+  readonly sandbox?: boolean | 'windows-low'
   /** 本地 sandbox 拒绝的命令子串。 */
   readonly sandboxDeny?: readonly string[]
   /** 是否从 `<home>/lsp.json` 启动语言服务器；默认 true。 */
@@ -263,7 +265,11 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   }
   new LocalFsProvider(ctx, { root: cwd })
   new FsObservationPolicy(ctx)
-  new LocalSubprocessProvider(ctx)
+  if (options.sandbox === 'windows-low') {
+    new WindowsLowSubprocessProvider(ctx, { root: cwd })
+  } else {
+    new LocalSubprocessProvider(ctx)
+  }
   const unmountFs = mountFsTools(ctx, { cwd })
   const unmountSearch = mountSearchTools(ctx, { cwd })
   const unmountGit = mountGitTools(ctx, { cwd })
@@ -280,7 +286,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
   })
-  if (options.sandbox !== false) {
+  if (options.sandbox === 'windows-low') {
+    new WindowsLowSandboxProvider(ctx, { root: cwd, labelRoot: true })
+  } else if (options.sandbox !== false) {
     new LocalSandboxProvider(ctx, {
       root: cwd,
       ...((options.sandboxDeny ?? preset?.sandboxDeny) === undefined ? {} : { deny: options.sandboxDeny ?? preset?.sandboxDeny }),

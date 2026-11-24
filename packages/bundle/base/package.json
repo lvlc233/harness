@@ -55,7 +55,9 @@
                              "cordis":  "^4.0.0-rc.13",
                              "@new-harness/fs-observation":  "*",
                              "@new-harness/subprocess":  "*",
-                             "@new-harness/subprocess-local":  "*"
+                             "@new-harness/subprocess-local":  "*",
+                             "@new-harness/subprocess-windows-low":  "*",
+                             "@new-harness/sandbox-windows-low":  "*"
                          },
     "devDependencies":  {
                             "@new-harness/agent":  "*",
@@ -105,6 +107,8 @@
                             "cordis":  "^4.0.0-rc.13",
                             "@new-harness/fs-observation":  "*",
                             "@new-harness/subprocess":  "*",
-                            "@new-harness/subprocess-local":  "*"
+                            "@new-harness/subprocess-local":  "*",
+                            "@new-harness/subprocess-windows-low":  "*",
+                            "@new-harness/sandbox-windows-low":  "*"
                         }
 }

@@ -1,4 +1,4 @@
----
+﻿---
 description: "基础组装：挂载 record、LLM、context、tools、agent、loop、JSONL 持久化与文件工具，并创建一个可对话的 agent。"
 kind: "package-reference"
 ---
@@ -48,6 +48,7 @@ await harness.dispose()
 - `title`——可选的会话显示标题，写入会话元数据；
 - `instructions`——读取 cwd 及祖先的 `AGENTS.md`，默认 `true`；
 - `preset`——`<home>/presets/<name>.md` 的 agent 模式；选择 prompt、可选路由、工具策略、审批规则、只读与最大步数；
+- `sandbox`——`true` 用本地策略门，`'windows-low'` 用 Windows 低完整性命令，`false` 关闭；
 - `environment`——注入时间/时区/目录/平台，默认 `true`；
 - `skills`——加载 `<home>/skills`，默认 `true`；
 - `mcp`——启动 `<home>/mcp.json` 的服务器，默认 `true`；
@@ -100,7 +101,7 @@ await harness.dispose()
 
 - **一个 harness 一个 agent。** 没有 subagent、团队或同 context 多会话。
 - **没有压缩。** 历史会一直增长到 provider 上限。
-- **没有沙箱。** 文件工具检查工作目录边界；shell 执行审批钩子允许的任何命令。
+- **沙箱只是策略门或写隔离。** `sandbox-local` 是命令黑名单；`windows-low` 限制写，但不限制读或网络。文件工具检查工作目录边界；shell 执行审批钩子允许的任何命令。
 - **默认只有 DeepSeek。** 其它 provider 需要 `llmFactory`。
 - **不向调用方流式输出。** loop 收集完整回复后才返回。
 
