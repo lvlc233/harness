@@ -44,7 +44,7 @@ import { mountGoalTools } from '@new-harness/goal'
 import { mountLspTools } from '@new-harness/lsp'
 import { mountSessionTools } from '@new-harness/tool-session'
 import { mountMemoryTools } from '@new-harness/memory'
-import { loadPlugins } from '@new-harness/plugin'
+import { PluginHost } from '@new-harness/plugin'
 import type { PluginInfo } from '@new-harness/plugin'
 import { attachTelemetry } from '@new-harness/telemetry'
 import type { Telemetry } from '@new-harness/telemetry'
@@ -259,7 +259,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountLsp = options.lsp === false ? () => {} : await mountLspTools(ctx, { home, cwd })
   const unmountSessionTools = options.sessionTools === false ? () => {} : mountSessionTools(ctx, { home })
   const unmountMemory = options.memory === false ? () => {} : mountMemoryTools(ctx, { home })
-  const plugins = options.plugins === false ? [] : await loadPlugins(ctx, { home })
+  const plugins = options.plugins === false ? [] : await new PluginHost(ctx, { home }).load()
   const unmountWeb = mountWebTools(ctx, {
     ...(options.search === undefined ? {} : { search: options.search }),
   })

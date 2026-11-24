@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 最小 Web host：一个 agent 会话，HTTP 提供单页聊天，SSE 推送增量。
  *
  * 只面向本机单会话：没有鉴权、多用户、并发会话；同一时刻只处理一条消息。
@@ -106,9 +106,11 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     },
     approvalBroker,
     harnessFor: (sessionId) => sessionHost.get(sessionId),
-    listPlugins: () => sessionHost.active.plugins.map((plugin) => ({
+    reloadPlugin: async (name) => await sessionHost.active.ctx.pluginHost.reload(name),
+    listPlugins: () => sessionHost.active.ctx.pluginHost.list().map((plugin) => ({
       name: plugin.name,
       ...(plugin.version === undefined ? {} : { version: plugin.version }),
+      ...(plugin.status === undefined ? {} : { status: plugin.status }),
       ...(plugin.error === undefined ? {} : { error: plugin.error }),
     })),
   })

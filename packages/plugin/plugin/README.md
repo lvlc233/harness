@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/plugin` loads local `.mjs`/`.js` files from `<home>/plugins/` and calls their `apply(ctx, { home })` export. A plugin gets the full Cordis context, so it can declare tools, register services, or attach effects. Load failures are recorded per plugin and never abort host startup.
+`@new-harness/plugin` loads local `.mjs`/`.js` files from `<home>/plugins/` and calls their `apply(ctx, { home })` export. A plugin gets the full Cordis context, so it can declare tools, register services, or attach effects. Load failures are recorded per plugin and never abort host startup. `PluginHost` adds lifecycle: `load()`, `reload(name)`, `disable(name)` and `enable(name)`. A plugin that returns a disposer from `apply` can be unloaded cleanly; one that returns void can only rely on context disposal.
 
 ## Table of Contents
 
@@ -70,9 +70,9 @@ Depends on what the plugin changes.
 ## Known Limitations and Deferred Work
 
 - **Arbitrary code.** Plugins run in-process with full context; there is no sandbox.
-- **No manifest or version.** No dependencies, permissions, or compatibility checks.
-- **No unload.** Plugins rely on `ctx.effect` and context disposal.
-- **No hot reload.** Files are imported once per load call.
+- **No manifest, permissions, or dependencies.** Version is read from an exported string.
+- **Clean unload needs a returned disposer.** `apply` may return a function; without it, tool declarations and listeners are not removed.
+- **Reload is explicit.** `reload(name)` re-imports the file; there is no filesystem watcher.
 - **Errors are not fatal.** A broken plugin is reported, not fixed or retried.
 
 ## Dev Note

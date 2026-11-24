@@ -216,3 +216,26 @@ test('8) x-session-id 路由到对应会话', async () => {
     await host.close()
   }
 })
+test('9) 插件重载与状态', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  await mkdir(join(home, 'plugins'), { recursive: true })
+  await writeFile(join(home, 'plugins', 'life.mjs'), 'export function apply() { return () => {} }\n', 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const reloaded = await fetch(`${host.url}/api/plugins/reload`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'life' }),
+    })
+    assert.equal(reloaded.status, 200)
+    const body = await reloaded.json() as { plugin: { status?: string } }
+    assert.equal(body.plugin.status, 'loaded')
+    const listed = await (await fetch(`${host.url}/api/plugins`)).json() as {
+      plugins: Array<{ name: string; status?: string }>
+    }
+    assert.equal(listed.plugins.find((plugin) => plugin.name === 'life')?.status, 'loaded')
+  } finally {
+    await host.close()
+  }
+})
