@@ -1,4 +1,4 @@
----
+﻿---
 description: "The `RecordStore` service behind `ctx.records`: live append-only record logs, validated lossless-JSON events, per-type model-message projections, hidden replacement ranges, and forks."
 kind: "package-reference"
 ---
@@ -237,7 +237,7 @@ The package-level contract is enough for most consumers; read these when you nee
 - [`src/record.ts`](src/record.ts) — the lossless-JSON snapshot validator, the three built-in projections, and fork, in one file.
 - [`src/types.ts`](src/types.ts) — the vocabulary, including the extensible `RecordEventMap` and the `AppendOptions` surface control.
 - [`tests/record.spec.ts`](tests/record.spec.ts) — sixteen contracts; its `test/note` augmentation is the worked example of adding an event type.
-- [`../loop/src/index.ts`](../loop/src/index.ts) — the caller that maps derived messages onto `@new-harness/llm`'s message shape.
+- [`../../agent/loop/src/index.ts`](../../agent/loop/src/index.ts) — the caller that maps derived messages onto `@new-harness/llm`'s message shape.
 
 -----
 

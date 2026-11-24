@@ -1,4 +1,4 @@
----
+﻿---
 description: "`ctx.records` 背后的 `RecordStore` 服务：活跃的只追加 record 日志、经校验的无损 JSON 事件、按 event 类型注册的模型消息 projection、隐藏的替换区间，以及 fork。"
 kind: "package-reference"
 ---
@@ -237,7 +237,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 - [`src/record.ts`](src/record.ts)——无损 JSON 快照校验、三个内置 projection 与 fork 都在一个文件里。
 - [`src/types.ts`](src/types.ts)——词汇表，包括可合并扩展的 `RecordEventMap` 与 `AppendOptions` 的表面控制。
 - [`tests/record.spec.ts`](tests/record.spec.ts)——十六条契约；里面的 `test/note` 增强就是新增 event 类型的完整示例。
-- [`../loop/src/index.ts`](../loop/src/index.ts)——把派生消息映射到 `@new-harness/llm` 消息形状的调用方。
+- [`../../agent/loop/src/index.ts`](../../agent/loop/src/index.ts)——把派生消息映射到 `@new-harness/llm` 消息形状的调用方。
 
 -----
 

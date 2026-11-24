@@ -46,7 +46,7 @@ const compacted = compactMessages(messages, {
 
 ## Further Exploration
 
-- [`@new-harness/loop`](../../core/loop/README.md) — applies `LoopBinding.compact` before assembly.
+- [`@new-harness/loop`](../../agent/loop/README.md) — applies `LoopBinding.compact` before assembly.
 - [`@new-harness/base`](../../bundle/base/README.md) — wires this package with `maxHistoryChars`.
 
 ## Model Experience

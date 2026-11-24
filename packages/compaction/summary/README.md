@@ -44,7 +44,7 @@ The compactor estimates size from content plus assistant tool-call names/argumen
 ## Further Exploration
 
 - [`@new-harness/compaction-basic`](../basic/README.md) — the deterministic fallback.
-- [`@new-harness/loop`](../../core/loop/README.md) — where `compact` runs (it may be async).
+- [`@new-harness/loop`](../../agent/loop/README.md) — where `compact` runs (it may be async).
 
 ## Model Experience
 

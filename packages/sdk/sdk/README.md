@@ -48,7 +48,7 @@ The client subscribes once to `loop/delta` and `record/append`, emits SDK events
 ## Further Exploration
 
 - [`@new-harness/base`](../../bundle/base/README.md) — the composition behind the client.
-- [`@new-harness/loop`](../../core/loop/README.md) — the turn loop that emits deltas.
+- [`@new-harness/loop`](../../agent/loop/README.md) — the turn loop that emits deltas.
 
 ## Model Experience
 

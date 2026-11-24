@@ -46,7 +46,7 @@ If any `turn/start` exists, the projection walks lifecycle events: `turn/start` 
 ## Further Exploration
 
 - [`@new-harness/session-persistence-jsonl`](../persistence-jsonl/README.md) — `readSessionEvents`.
-- [`@new-harness/loop`](../../core/loop/README.md) — writes the lifecycle events.
+- [`@new-harness/loop`](../../agent/loop/README.md) — writes the lifecycle events.
 - [`@new-harness/cli`](../../../apps/cli/README.md) — the `turns` command.
 
 ## Model Experience

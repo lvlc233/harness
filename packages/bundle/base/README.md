@@ -67,7 +67,7 @@ The mount order follows the dependency order: record → llm → context → too
 
 ## Further Exploration
 
-- [`@new-harness/loop`](../../core/loop/README.md) — the driver that runs turns.
+- [`@new-harness/loop`](../../agent/loop/README.md) — the driver that runs turns.
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md) — session files.
 - [`@new-harness/tool-fs`](../../fs/tool-fs/README.md) — the mounted file tools.
 - [`@new-harness/tool-shell`](../../shell/tool-shell/README.md) — the mounted shell tool.

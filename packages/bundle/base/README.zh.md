@@ -67,7 +67,7 @@ await harness.dispose()
 
 ## Further Exploration
 
-- [`@new-harness/loop`](../../core/loop/README.md)——跑轮次的 driver。
+- [`@new-harness/loop`](../../agent/loop/README.md)——跑轮次的 driver。
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md)——会话文件。
 - [`@new-harness/tool-fs`](../../fs/tool-fs/README.md)——挂载的文件工具。
 - [`@new-harness/tool-shell`](../../shell/tool-shell/README.md)——挂载的 shell 工具。

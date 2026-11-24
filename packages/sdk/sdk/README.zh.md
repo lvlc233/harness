@@ -48,7 +48,7 @@ await client.close()
 ## Further Exploration
 
 - [`@new-harness/base`](../../bundle/base/README.md)——客户端背后的组装。
-- [`@new-harness/loop`](../../core/loop/README.md)——发出增量的轮次循环。
+- [`@new-harness/loop`](../../agent/loop/README.md)——发出增量的轮次循环。
 
 ## Model Experience
 

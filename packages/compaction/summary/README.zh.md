@@ -44,7 +44,7 @@ await createHarness({ compaction: 'summary' })
 ## Further Exploration
 
 - [`@new-harness/compaction-basic`](../basic/README.md)——确定性回退。
-- [`@new-harness/loop`](../../core/loop/README.md)——`compact` 在这里运行（可以是异步）。
+- [`@new-harness/loop`](../../agent/loop/README.md)——`compact` 在这里运行（可以是异步）。
 
 ## Model Experience
 

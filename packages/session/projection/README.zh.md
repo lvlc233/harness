@@ -46,7 +46,7 @@ npm run chat -- turns <id>
 ## Further Exploration
 
 - [`@new-harness/session-persistence-jsonl`](../persistence-jsonl/README.md)——`readSessionEvents`。
-- [`@new-harness/loop`](../../core/loop/README.md)——写入生命周期事件。
+- [`@new-harness/loop`](../../agent/loop/README.md)——写入生命周期事件。
 - [`@new-harness/cli`](../../../apps/cli/README.md)——`turns` 命令。
 
 ## Model Experience
