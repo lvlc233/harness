@@ -29,6 +29,7 @@ test('1) 首页与 SSE 对话', async () => {
     assert.match(html, /new-harness/)
     assert.match(html, /id="sessions"/)
     assert.match(html, /id="editMode"/)
+    assert.match(html, /id="plugins"/)
     assert.match(html, /src="\/client.js"/)
     const script = await fetch(`${host.url}/client.js`)
     assert.equal(script.status, 200)
@@ -232,6 +233,18 @@ test('9) 插件重载与状态', async () => {
     assert.equal(reloaded.status, 200)
     const body = await reloaded.json() as { plugin: { status?: string } }
     assert.equal(body.plugin.status, 'loaded')
+    const disabled = await fetch(`${host.url}/api/plugins/disable`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'life' }),
+    })
+    assert.equal(disabled.status, 200)
+    const enabled = await fetch(`${host.url}/api/plugins/enable`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'life' }),
+    })
+    assert.equal(enabled.status, 200)
     const listed = await (await fetch(`${host.url}/api/plugins`)).json() as {
       plugins: Array<{ name: string; status?: string }>
     }

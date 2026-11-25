@@ -39,6 +39,10 @@ export interface HarnessApiOptions {
   readonly harnessFor?: (sessionId: string) => Harness | undefined
   /** 重载一个插件；提供时启用 `POST /api/plugins/reload`。 */
   readonly reloadPlugin?: (name: string) => Promise<unknown>
+  /** 禁用一个插件；提供时启用 `POST /api/plugins/disable`。 */
+  readonly disablePlugin?: (name: string) => Promise<unknown>
+  /** 启用一个插件；提供时启用 `POST /api/plugins/enable`。 */
+  readonly enablePlugin?: (name: string) => Promise<unknown>
   /** 读取模式原文；提供时启用 `GET /api/modes/:name`。 */
   readonly readMode?: (name: string) => Promise<{ name: string; content: string } | undefined>
   /** 保存模式；提供时启用 `POST /api/modes`。 */
@@ -306,6 +310,32 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
               return
             }
             json(response, 200, { plugin: await options.reloadPlugin(parsed.name) })
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/plugins/disable' && options.disablePlugin !== undefined) {
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { name?: unknown }
+            if (typeof parsed.name !== 'string' || parsed.name.length === 0) {
+              json(response, 400, { error: 'name must be a non-empty string' })
+              return
+            }
+            json(response, 200, { plugin: await options.disablePlugin(parsed.name) })
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/plugins/enable' && options.enablePlugin !== undefined) {
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { name?: unknown }
+            if (typeof parsed.name !== 'string' || parsed.name.length === 0) {
+              json(response, 400, { error: 'name must be a non-empty string' })
+              return
+            }
+            json(response, 200, { plugin: await options.enablePlugin(parsed.name) })
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
           }

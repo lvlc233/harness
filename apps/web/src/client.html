@@ -16,6 +16,7 @@
     <select id="sessions" aria-label="Session"></select>
     <input type="file" id="file">
     <button id="attach" type="button">Attach</button>
+    <button id="plugins" type="button">Plugins</button>
     <button id="newSession" type="button">New session</button>
   </div>
   <div id="modeEditor" hidden>
@@ -26,6 +27,10 @@
       <button id="deleteMode" type="button">Delete</button>
       <button id="cancelMode" type="button">Cancel</button>
     </div>
+  </div>
+  <div id="pluginPanel" hidden>
+    <div id="pluginList"></div>
+    <div id="pluginActions"><button id="closePlugins" type="button">Close</button></div>
   </div>
   <form id="form">
     <textarea id="input" placeholder="Message (Ctrl+Enter to send)"></textarea>

@@ -17,3 +17,9 @@
   #modeEditor input, #modeEditor textarea { background: #1b1b1b; color: #ddd; border: 1px solid #333; padding: 8px; }
   #modeEditor textarea { min-height: 180px; }
   #modeActions { display: flex; gap: 8px; }
+  #pluginPanel { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-bottom: 1px solid #333; }
+  #pluginPanel[hidden] { display: none; }
+  .pluginRow { display: flex; gap: 8px; align-items: center; }
+  .pluginRow .name { min-width: 140px; }
+  .pluginRow .status { color: #808080; min-width: 70px; }
+  #pluginActions { display: flex; gap: 8px; }

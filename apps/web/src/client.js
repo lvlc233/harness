@@ -11,6 +11,9 @@ const newMode = document.getElementById('newMode')
 const modeEditor = document.getElementById('modeEditor')
 const modeName = document.getElementById('modeName')
 const modeContent = document.getElementById('modeContent')
+const pluginsButton = document.getElementById('plugins')
+const pluginPanel = document.getElementById('pluginPanel')
+const pluginList = document.getElementById('pluginList')
 let currentSession = null
 const token = new URLSearchParams(location.search).get('token')
 function apiFetch(url, options) {
@@ -284,6 +287,71 @@ document.getElementById('deleteMode').addEventListener('click', async () => {
   modeEditor.hidden = true
   await refreshModes()
   append('tool', '[mode] deleted ' + name + '\n')
+})
+
+async function renderPluginPanel() {
+  const response = await apiFetch('/api/plugins')
+  const data = await response.json()
+  if (!response.ok) {
+    append('error', '\n[plugins] ' + data.error + '\n')
+    return
+  }
+  pluginList.textContent = ''
+  for (const plugin of data.plugins) {
+    const row = document.createElement('div')
+    row.className = 'pluginRow'
+    const name = document.createElement('span')
+    name.className = 'name'
+    name.textContent = plugin.name + (plugin.version ? ' @' + plugin.version : '')
+    const status = document.createElement('span')
+    status.className = 'status'
+    status.textContent = plugin.status || (plugin.error ? 'failed' : 'loaded')
+    row.append(name, status)
+    if (plugin.status === 'disabled') {
+      const enable = document.createElement('button')
+      enable.type = 'button'
+      enable.textContent = 'Enable'
+      enable.addEventListener('click', () => { void pluginAction(plugin.name, 'enable') })
+      row.append(enable)
+    } else {
+      const reload = document.createElement('button')
+      reload.type = 'button'
+      reload.textContent = 'Reload'
+      reload.addEventListener('click', () => { void pluginAction(plugin.name, 'reload') })
+      const disable = document.createElement('button')
+      disable.type = 'button'
+      disable.textContent = 'Disable'
+      disable.addEventListener('click', () => { void pluginAction(plugin.name, 'disable') })
+      row.append(reload, disable)
+    }
+    if (plugin.error) {
+      const error = document.createElement('span')
+      error.className = 'error'
+      error.textContent = plugin.error
+      row.append(error)
+    }
+    pluginList.append(row)
+  }
+}
+async function pluginAction(name, action) {
+  const response = await apiFetch('/api/plugins/' + action, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: name }),
+  })
+  const data = await response.json()
+  if (!response.ok) {
+    append('error', '\n[plugins] ' + data.error + '\n')
+    return
+  }
+  await renderPluginPanel()
+}
+pluginsButton.addEventListener('click', async () => {
+  pluginPanel.hidden = false
+  await renderPluginPanel()
+})
+document.getElementById('closePlugins').addEventListener('click', () => {
+  pluginPanel.hidden = true
 })
 void refreshCurrent()
 void refreshModes()

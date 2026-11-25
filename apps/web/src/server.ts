@@ -116,6 +116,8 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     saveMode: async (name, content) => ({ name: (await writePreset(initial.home, name, content)).name }),
     deleteMode: (name) => deletePreset(initial.home, name),
     reloadPlugin: async (name) => await sessionHost.active.ctx.pluginHost.reload(name),
+    disablePlugin: async (name) => { await sessionHost.active.ctx.pluginHost.disable(name); return sessionHost.active.ctx.pluginHost.list().find((plugin) => plugin.name === name) },
+    enablePlugin: async (name) => await sessionHost.active.ctx.pluginHost.enable(name),
     listPlugins: () => sessionHost.active.ctx.pluginHost.list().map((plugin) => ({
       name: plugin.name,
       ...(plugin.version === undefined ? {} : { version: plugin.version }),
