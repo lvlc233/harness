@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 预设的契约测试：列表、读取、缺失、空文件与非法名字。
  */
 
@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { getPreset, loadPresets } from '../src/index.ts'
+import { deletePreset, getPreset, loadPresets, readPresetFile, writePreset } from '../src/index.ts'
 
 /**
  * 建一个带预设的 home。
@@ -86,4 +86,17 @@ test('6) front matter 非法字段报错', async () => {
   await assert.rejects(() => getPreset(dir, 'bad'), /maxSteps.*positive/)
   await writeFile(join(dir, 'presets', 'bad.md'), '---\ntools:\n  allow: nope\n---\nbody\n', 'utf8')
   await assert.rejects(() => getPreset(dir, 'bad'), /tools.allow/)
+})
+test('6) 写入、读取原文与删除预设', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'harness-preset-write-'))
+  const content = '---\ndescription: Editor mode\nreadOnly: true\n---\nYou are an editor.\n'
+  const written = await writePreset(dir, 'editor', content)
+  assert.equal(written.name, 'editor')
+  assert.equal(written.description, 'Editor mode')
+  assert.equal(await readPresetFile(dir, 'editor'), content)
+  assert.ok((await loadPresets(dir)).some((preset) => preset.name === 'editor'))
+  assert.equal(await deletePreset(dir, 'editor'), true)
+  assert.equal(await deletePreset(dir, 'editor'), false)
+  await assert.rejects(() => writePreset(dir, '../bad', content), /invalid preset name/)
+  await assert.rejects(() => writePreset(dir, 'empty', '   '), /is empty/)
 })

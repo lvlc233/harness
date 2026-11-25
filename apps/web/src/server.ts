@@ -16,7 +16,7 @@ import { createApprovalBroker, createHarnessApi } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
-import { loadPresets } from '@new-harness/preset'
+import { deletePreset, loadPresets, readPresetFile, writePreset } from '@new-harness/preset'
 
 /** `startWebHost()` 的选项。 */
 export interface WebHostOptions extends HarnessOptions {
@@ -106,6 +106,15 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     },
     approvalBroker,
     harnessFor: (sessionId) => sessionHost.get(sessionId),
+    readMode: async (name) => {
+      try {
+        return { name, content: await readPresetFile(initial.home, name) }
+      } catch {
+        return undefined
+      }
+    },
+    saveMode: async (name, content) => ({ name: (await writePreset(initial.home, name, content)).name }),
+    deleteMode: (name) => deletePreset(initial.home, name),
     reloadPlugin: async (name) => await sessionHost.active.ctx.pluginHost.reload(name),
     listPlugins: () => sessionHost.active.ctx.pluginHost.list().map((plugin) => ({
       name: plugin.name,

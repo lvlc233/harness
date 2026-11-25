@@ -1,4 +1,4 @@
-﻿---
+---
 description: "HTTP API for a running harness: chat SSE, attachments, session and turn queries; no page, port, or composition."
 kind: "package-reference"
 ---
@@ -40,7 +40,9 @@ Routes:
 - `GET /api/health` → `{ ok: true }`;
 - `POST /api/attach?name=<file>` → `{ path, bytes }`;
 - `POST /api/chat` → `text/event-stream` with `delta`, `tool`, `tool-result`, `approval`, `error`, `done`;
-- `POST /api/approval` with `{ id, allow }` → `{ resolved }` when a broker is provided.
+- `POST /api/approval` with `{ id, allow }` → `{ resolved }` when a broker is provided;
+- `GET/POST/DELETE /api/modes[/:name]` → list/read/save/delete modes when callbacks are provided;
+- `GET /api/plugins`, `POST /api/plugins/reload` → plugin status and reload when callbacks are provided.
 
 ## Understand the implementation
 

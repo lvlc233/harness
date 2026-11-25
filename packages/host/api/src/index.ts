@@ -1,4 +1,4 @@
-﻿/**
+/**
  * harness HTTP API：只处理 `/api/*`，不拥有页面、端口或 harness 组装。
  *
  * 客户端（Web/桌面/SDK）可以复用这些路由；鉴权、并发与 SSE 生命周期都在
@@ -39,6 +39,12 @@ export interface HarnessApiOptions {
   readonly harnessFor?: (sessionId: string) => Harness | undefined
   /** 重载一个插件；提供时启用 `POST /api/plugins/reload`。 */
   readonly reloadPlugin?: (name: string) => Promise<unknown>
+  /** 读取模式原文；提供时启用 `GET /api/modes/:name`。 */
+  readonly readMode?: (name: string) => Promise<{ name: string; content: string } | undefined>
+  /** 保存模式；提供时启用 `POST /api/modes`。 */
+  readonly saveMode?: (name: string, content: string) => Promise<unknown>
+  /** 删除模式；提供时启用 `DELETE /api/modes/:name`。 */
+  readonly deleteMode?: (name: string) => Promise<boolean>
 }
 
 /** 一个 API 处理器。 */
@@ -258,6 +264,34 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         if (request.method === 'GET' && url.pathname === '/api/modes' && options.listModes !== undefined) {
           json(response, 200, { modes: await options.listModes() })
+          return
+        }
+        if (request.method === 'GET' && url.pathname.startsWith('/api/modes/') && options.readMode !== undefined) {
+          const name = decodeURIComponent(url.pathname.slice('/api/modes/'.length))
+          const mode = await options.readMode(name)
+          if (mode === undefined) {
+            json(response, 404, { error: 'mode not found' })
+            return
+          }
+          json(response, 200, mode)
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/modes' && options.saveMode !== undefined) {
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { name?: unknown; content?: unknown }
+            if (typeof parsed.name !== 'string' || typeof parsed.content !== 'string') {
+              json(response, 400, { error: 'name and content must be strings' })
+              return
+            }
+            json(response, 200, { mode: await options.saveMode(parsed.name, parsed.content) })
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'DELETE' && url.pathname.startsWith('/api/modes/') && options.deleteMode !== undefined) {
+          const name = decodeURIComponent(url.pathname.slice('/api/modes/'.length))
+          json(response, 200, { deleted: await options.deleteMode(name) })
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/plugins' && options.listPlugins !== undefined) {

@@ -6,6 +6,11 @@ const fileInput = document.getElementById('file')
 const attach = document.getElementById('attach')
 const sessionSelect = document.getElementById('sessions')
 const modeSelect = document.getElementById('mode')
+const editMode = document.getElementById('editMode')
+const newMode = document.getElementById('newMode')
+const modeEditor = document.getElementById('modeEditor')
+const modeName = document.getElementById('modeName')
+const modeContent = document.getElementById('modeContent')
 let currentSession = null
 const token = new URLSearchParams(location.search).get('token')
 function apiFetch(url, options) {
@@ -218,6 +223,67 @@ sessionSelect.addEventListener('change', async () => {
   } finally {
     sessionSelect.disabled = false
   }
+})
+
+async function openModeEditor(name) {
+  modeEditor.hidden = false
+  if (name === '') {
+    modeName.value = ''
+    modeContent.value = '---\ndescription: \n---\n\n'
+    modeName.focus()
+    return
+  }
+  const response = await apiFetch('/api/modes/' + encodeURIComponent(name))
+  const data = await response.json()
+  if (!response.ok) {
+    append('error', '\n[mode] ' + data.error + '\n')
+    return
+  }
+  modeName.value = data.name
+  modeContent.value = data.content
+  modeContent.focus()
+}
+editMode.addEventListener('click', () => {
+  void openModeEditor(modeSelect.value)
+})
+newMode.addEventListener('click', () => {
+  void openModeEditor('')
+})
+document.getElementById('cancelMode').addEventListener('click', () => {
+  modeEditor.hidden = true
+})
+document.getElementById('saveMode').addEventListener('click', async () => {
+  const name = modeName.value.trim()
+  if (name === '') {
+    append('error', '\n[mode] name is required\n')
+    return
+  }
+  const response = await apiFetch('/api/modes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: name, content: modeContent.value }),
+  })
+  const data = await response.json()
+  if (!response.ok) {
+    append('error', '\n[mode] ' + data.error + '\n')
+    return
+  }
+  modeEditor.hidden = true
+  await refreshModes(name)
+  append('tool', '[mode] saved ' + name + '\n')
+})
+document.getElementById('deleteMode').addEventListener('click', async () => {
+  const name = modeName.value.trim()
+  if (name === '' || !window.confirm('Delete mode ' + name + '?')) return
+  const response = await apiFetch('/api/modes/' + encodeURIComponent(name), { method: 'DELETE' })
+  const data = await response.json()
+  if (!response.ok) {
+    append('error', '\n[mode] ' + data.error + '\n')
+    return
+  }
+  modeEditor.hidden = true
+  await refreshModes()
+  append('tool', '[mode] deleted ' + name + '\n')
 })
 void refreshCurrent()
 void refreshModes()

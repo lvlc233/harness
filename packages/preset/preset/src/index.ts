@@ -7,7 +7,7 @@
  * @module @new-harness/preset
  */
 
-import { readdir, readFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
@@ -243,4 +243,48 @@ export async function getPreset(home: string, name: string): Promise<Preset> {
     throw error
   }
   return parsePreset(name, path, raw)
+}
+
+/**
+ * 读取一份预设的原始文本，供编辑器使用。
+ * @param home - harness home。
+ * @param name - 预设名。
+ * @returns 文件原文。
+ */
+export async function readPresetFile(home: string, name: string): Promise<string> {
+  assertName(name)
+  return await readFile(join(home, 'presets', `${name}.md`), 'utf8')
+}
+
+/**
+ * 写入或覆盖一份预设。
+ * @param home - harness home。
+ * @param name - 预设名。
+ * @param content - 完整文件内容（含可选 front matter）。
+ * @returns 解析后的预设。
+ */
+export async function writePreset(home: string, name: string, content: string): Promise<Preset> {
+  assertName(name)
+  const path = join(home, 'presets', `${name}.md`)
+  const preset = parsePreset(name, path, content)
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(path, content, 'utf8')
+  return preset
+}
+
+/**
+ * 删除一份预设。
+ * @param home - harness home。
+ * @param name - 预设名。
+ * @returns 是否删除了文件。
+ */
+export async function deletePreset(home: string, name: string): Promise<boolean> {
+  assertName(name)
+  try {
+    await rm(join(home, 'presets', `${name}.md`))
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
 }

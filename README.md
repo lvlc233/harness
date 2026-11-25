@@ -30,7 +30,7 @@
 - 命令审批规则
 - sandbox 命令拒绝
 
-入口：CLI `--preset` / `modes`，Web 模式下拉；会话元数据记录模式，`--resume` 自动恢复。
+入口：CLI `--preset` / `modes`，Web 模式下拉与编辑器；会话元数据记录模式，`--resume` 自动恢复。
 
 ### capability seam
 

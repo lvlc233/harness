@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Web host 的契约测试：首页、SSE 对话、done 事件与关闭。
  */
 
@@ -28,6 +28,7 @@ test('1) 首页与 SSE 对话', async () => {
     const html = await page.text()
     assert.match(html, /new-harness/)
     assert.match(html, /id="sessions"/)
+    assert.match(html, /id="editMode"/)
     assert.match(html, /src="\/client.js"/)
     const script = await fetch(`${host.url}/client.js`)
     assert.equal(script.status, 200)
@@ -235,6 +236,49 @@ test('9) 插件重载与状态', async () => {
       plugins: Array<{ name: string; status?: string }>
     }
     assert.equal(listed.plugins.find((plugin) => plugin.name === 'life')?.status, 'loaded')
+  } finally {
+    await host.close()
+  }
+})
+test('10) 模式编辑 API 与新建会话', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const requests: ChatRequest[] = []
+  const capture: ProviderFactory = () => ({
+    async *stream(request) {
+      requests.push(request)
+      yield { type: 'text-delta', text: 'ok' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: capture })
+  try {
+    const saved = await fetch(`${host.url}/api/modes`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'editor', content: 'You are EDITOR.\n' }),
+    })
+    assert.equal(saved.status, 200)
+    const read = await (await fetch(`${host.url}/api/modes/editor`)).json() as { content: string }
+    assert.match(read.content, /EDITOR/)
+    const switched = await fetch(`${host.url}/api/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ preset: 'editor' }),
+    })
+    assert.equal(switched.status, 200)
+    const chat = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'hi' }),
+    })
+    assert.equal(chat.status, 200)
+    await chat.text()
+    assert.match(requests[0]?.messages[0]?.content ?? '', /EDITOR/)
+    const deleted = await fetch(`${host.url}/api/modes/editor`, { method: 'DELETE' })
+    assert.equal(deleted.status, 200)
+    const listed = await (await fetch(`${host.url}/api/modes`)).json() as { modes: Array<{ name: string }> }
+    assert.equal(listed.modes.some((mode) => mode.name === 'editor'), false)
   } finally {
     await host.close()
   }

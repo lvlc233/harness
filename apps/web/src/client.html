@@ -11,10 +11,21 @@
   <div id="log"></div>
   <div id="attachRow">
     <select id="mode" aria-label="Mode"></select>
+    <button id="editMode" type="button">Edit</button>
+    <button id="newMode" type="button">New mode</button>
     <select id="sessions" aria-label="Session"></select>
     <input type="file" id="file">
     <button id="attach" type="button">Attach</button>
     <button id="newSession" type="button">New session</button>
+  </div>
+  <div id="modeEditor" hidden>
+    <input id="modeName" placeholder="mode name" autocomplete="off">
+    <textarea id="modeContent" rows="10" placeholder="---&#10;description: ...&#10;---&#10;You are ..."></textarea>
+    <div id="modeActions">
+      <button id="saveMode" type="button">Save</button>
+      <button id="deleteMode" type="button">Delete</button>
+      <button id="cancelMode" type="button">Cancel</button>
+    </div>
   </div>
   <form id="form">
     <textarea id="input" placeholder="Message (Ctrl+Enter to send)"></textarea>
