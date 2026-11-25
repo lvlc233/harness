@@ -1,10 +1,11 @@
-/**
+﻿/**
  * agent 包的契约测试：惰性服务、投递、注入、状态机、取消、失败与注册表。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { brandString } from '@new-harness/brand'
+import { scopeOf } from '@new-harness/scope'
 import { Context } from 'cordis'
 import AgentRegistry from '../src/index.ts'
 import { AgentError } from '../src/index.ts'
@@ -453,4 +454,16 @@ test('13) 异构 driver：同一队列按批次推进，不需要 turn/step', as
   await waitFor('second batch', () => driver.batches.length === 2)
   assert.deepEqual(driver.batches[1], ['c', 'd'])
   await handle.dispose()
+})
+
+test('agent.ctx 是独立 scope，each 能看到现有与新建 agent', async () => {
+  const app = await boot()
+  const seen: string[] = []
+  const off = app.ctx.agents.each((agent) => seen.push(String(agent.id)))
+  const handle = await app.ctx.agents.create({ id: agentId('scope-agent') })
+  assert.equal(scopeOf(handle.agent.ctx)?.key, 'agent:scope-agent')
+  assert.deepEqual(seen, ['scope-agent'])
+  await handle.dispose()
+  off()
+  await app.ctx.fiber.dispose()
 })

@@ -163,7 +163,7 @@ app ctx
 
 这些是当前约定本身的约束，不是任务积压。
 
-- **只有 `ScopedLayers` 被消费。** `@new-harness/tools` 用它做全局/scope 工具分层；`createScope`/`ScopeRegistry` 仍未接进 jobs、MCP 或 agent loop。
+- **部分被消费。** `createScope` 支撑每个 agent 的 context（`scopeOf(agent.ctx)`），`ScopedLayers` 支撑工具层；`ScopeRegistry` 仍未接进 jobs 或 MCP。
 - **只有平坦 scope 层。** `ScopedLayers` 没有父子链合并或 `NamedEntries`；只是最小化的全局 + 精确 scope map。
 - **没有事件路由或过滤。** 作用域只决定挂在其上的注册活多久，没有“向本作用域发事件”这回事，也没有按作用域隔离的事件通道；通过 `scope.ctx` 注册的监听活着时仍然看到全局事件流。
 - **`active` 只知道被告知的部分。** 直接挂在 `scope.ctx` 上的注册会被正确销毁，但从不计数。长跑的工作必须用 `track()` 把自己括起来才能被看见。

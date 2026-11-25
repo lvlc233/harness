@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import type { ToolDefinition } from '@new-harness/tools'
+import type { Agent } from '@new-harness/agent'
 
 /** 插件拿到的 API。 */
 export interface PluginApi {
@@ -20,11 +21,11 @@ export interface PluginApi {
   readonly home: string
   /**
    * 给指定 agent 注册一个 scoped 工具。
-   * @param agentId - agent id 的字符串形式。
+   * @param agent - agent 或它的 id。
    * @param definition - 工具声明。
    * @returns 移除该工具声明的 disposer。
    */
-  declareTool(agentId: string, definition: ToolDefinition): () => void
+  declareTool(agent: Agent | string, definition: ToolDefinition): () => void
 }
 
 /** 插件清理函数。 */
@@ -88,7 +89,9 @@ export async function loadPlugins(ctx: Context, options: { home: string }): Prom
       }
       await (apply as PluginApply)(ctx, {
         home: options.home,
-        declareTool: (agentId, definition) => ctx.tools.declare(definition, { scope: agentId }),
+        declareTool: (agent, definition) => ctx.tools.declare(definition, {
+          scope: typeof agent === 'string' ? agent : String(agent.id),
+        }),
       })
       infos.push({ name, path, status: 'loaded', ...(version === undefined ? {} : { version }) })
     } catch (error) {
@@ -255,7 +258,8 @@ export class PluginHost extends Service {
       if (apply === undefined) throw new Error('plugin does not export apply()')
       const api: PluginApi = {
         home: this.home,
-        declareTool: (agentId, definition) => {
+        declareTool: (agent, definition) => {
+          const agentId = typeof agent === 'string' ? agent : String(agent.id)
           const remove = this.ctx.tools.declare(definition, { scope: agentId })
           cleanups.push(remove)
           return remove

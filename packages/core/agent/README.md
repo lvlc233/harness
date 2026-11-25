@@ -1,4 +1,4 @@
-﻿---
+---
 description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `AgentHandle`, one delivery queue plus the injection channel, per-agent fiber context, and the  `agent/*` events for code that creates, drives, and observes agents."
 kind: "package-reference"
 ---
@@ -63,9 +63,10 @@ const handle = await ctx.agents.create({
 
 ctx.agents.get(handle.agent.id) // Agent | undefined
 ctx.agents.list()               // readonly Agent[], in creation order
+ctx.agents.each((agent) => {})  // existing + future agents; returns a disposer
 ```
 
-`id` is caller-owned but not a bare string: it is a branded `AgentId` from `@new-harness/brand`, so it is not interchangeable with a record id or any other branded id at the type level. Omit it and the registry generates `agent-<n>`. The package never models storage or sessions; binding an agent to a record belongs to the loop. It also does not model relations: no parent, children, tree, or edge query lives here — relation shapes belong to the relation package. `setup(agentCtx, agent)` runs before the agent appears in `list()`; `agentCtx` is `agent.ctx`, the fiber context created for this agent. `driver` is forwarded unchanged to the registered factory, so one factory can serve several agent configurations. If `setup` or the factory throws, `create()` rejects and no agent stays in the registry.
+`id` is caller-owned but not a bare string: it is a branded `AgentId` from `@new-harness/brand`, so it is not interchangeable with a record id or any other branded id at the type level. Omit it and the registry generates `agent-<n>`. The package never models storage or sessions; binding an agent to a record belongs to the loop. It also does not model relations: no parent, children, tree, or edge query lives here — relation shapes belong to the relation package. `setup(agentCtx, agent)` runs before the agent appears in `list()`; `agentCtx` is `agent.ctx`, the scope context created for this agent (`scopeOf(agent.ctx)` returns it). `driver` is forwarded unchanged to the registered factory, so one factory can serve several agent configurations. If `setup` or the factory throws, `create()` rejects and no agent stays in the registry.
 
 ### Send input from the handle
 

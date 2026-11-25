@@ -38,7 +38,7 @@ export function apply(ctx) {
 }
 ```
 
-Scoped tools: `apply(ctx, api)` can call `api.declareTool(agentId, definition)`. `PluginHost` tracks that declaration and removes it on reload/disable, even if the plugin returns nothing.
+Scoped tools: `apply(ctx, api)` can call `api.declareTool(agent, definition)`; `ctx.agents.each((agent) => ...)` covers existing and future agents. `PluginHost` tracks the declaration and removes it on reload/disable, even if the plugin returns nothing.
 
 ```text
 import { loadPlugins } from '@new-harness/plugin'
@@ -73,6 +73,7 @@ Depends on what the plugin changes.
 
 - **Arbitrary code.** Plugins run in-process with full context; there is no sandbox.
 - **No manifest, permissions, or dependencies.** Version is read from an exported string.
+- **Agent scopes are real.** `agent.ctx` is a scope; `scopeOf(agent.ctx)` and `ctx.agents.each` are available.
 - **Clean unload needs a returned disposer, unless you use `api.declareTool`.** Direct `ctx.tools.declare` and listeners are not tracked; `api.declareTool` is.
 - **Reload is explicit.** `reload(name)` re-imports the file; there is no filesystem watcher.
 - **Errors are not fatal.** A broken plugin is reported, not fixed or retried.

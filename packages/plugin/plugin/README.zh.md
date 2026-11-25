@@ -38,7 +38,7 @@ export function apply(ctx) {
 }
 ```
 
-Scoped 工具：`apply(ctx, api)` 可以调用 `api.declareTool(agentId, definition)`。`PluginHost` 会跟踪该声明，并在 reload/disable 时移除，即使插件本身不返回清理函数。
+Scoped 工具：`apply(ctx, api)` 可以调用 `api.declareTool(agent, definition)`；`ctx.agents.each((agent) => ...)` 覆盖现有与后续 agent。`PluginHost` 会跟踪该声明，并在 reload/disable 时移除，即使插件本身不返回清理函数。
 
 ```text
 import { loadPlugins } from '@new-harness/plugin'

@@ -9,6 +9,7 @@
  */
 
 import { brandString } from '@new-harness/brand'
+import { createScope } from '@new-harness/scope'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import { AgentError } from './types.ts'
@@ -70,8 +71,9 @@ export class AgentRegistry extends Service {
 
     const id = options.id ?? brandString<AgentId>(`agent-${++this.counter}`)
     if (this.agents.has(id)) throw new AgentError('AGENT_DUPLICATE', `agent "${id}" already exists`)
-    // 每个 agent 一个 fiber：通过 agent.ctx 注册的一切都随该 fiber 存活与消亡。
-    const fiber = this.ctx.use({ name: `agent:${id}`, apply() {} })
+    // 每个 agent 一个 scope：agent.ctx 是 scope.ctx，scopeOf(agent.ctx) 可查。
+    const scope = createScope(this.ctx, `agent:${id}`)
+    const fiber = scope.ctx.fiber
     await fiber
 
     const agent = new AgentRuntime({
@@ -97,6 +99,16 @@ export class AgentRegistry extends Service {
       await agent.abortCreate(published)
       throw error
     }
+  }
+
+  /**
+   * 对现有 agent 与后续创建的 agent 依次执行回调。
+   * @param listener - agent 创建或已存在时调用。
+   * @returns 取消后续监听的 disposer。
+   */
+  each(listener: (agent: Agent) => void): () => void {
+    for (const agent of this.agents.values()) listener(agent)
+    return this.ctx.on('agent/created', listener)
   }
 
   /**

@@ -163,7 +163,7 @@ None. Scopes have no effect on the request prefix or on message ordering.
 
 These are current constraints of the contract, not a task backlog.
 
-- **Only `ScopedLayers` is consumed.** `@new-harness/tools` uses it for global/scope tool layers; `createScope`/`ScopeRegistry` are still not wired into jobs, MCP, or the agent loop.
+- **Partially consumed.** `createScope` backs each agent context (`scopeOf(agent.ctx)`) and `ScopedLayers` backs tool layers; `ScopeRegistry` is still not wired into jobs or MCP.
 - **Only flat scope layers.** `ScopedLayers` has no parent-chain merge or `NamedEntries`; it is a minimal global + exact-scope map.
 - **No event routing or filtering.** Scopes only decide the lifetime of what is registered on them. There is no "emit to this scope" and no per-scope event channel; listeners registered through `scope.ctx` still observe the global stream while alive.
 - **`active` only knows what it was told.** Registrations made directly on `scope.ctx` are disposed correctly but never counted. Long-running work has to bracket itself with `track()` to show up.
