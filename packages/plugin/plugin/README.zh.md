@@ -38,6 +38,8 @@ export function apply(ctx) {
 }
 ```
 
+Scoped 工具：`apply(ctx, api)` 可以调用 `api.declareTool(agentId, definition)`。`PluginHost` 会跟踪该声明，并在 reload/disable 时移除，即使插件本身不返回清理函数。
+
 ```text
 import { loadPlugins } from '@new-harness/plugin'
 
@@ -71,7 +73,7 @@ const infos = await loadPlugins(ctx, { home })
 
 - **任意代码。** 插件在进程内运行，拥有完整 context；没有沙箱。
 - **没有清单、权限或依赖。** 版本来自导出的字符串。
-- **干净卸载需要返回 disposer。** `apply` 可以返回函数；不返回时工具声明与监听不会被移除。
+- **干净卸载需要返回 disposer，除非用 `api.declareTool`。** 直接 `ctx.tools.declare` 与监听不会被跟踪；`api.declareTool` 会。
 - **重载是显式的。** `reload(name)` 重新 import；没有文件监听。
 - **错误不致命。** 坏插件只会被报告，不修复、不重试。
 
