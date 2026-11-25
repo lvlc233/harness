@@ -167,7 +167,7 @@ These are current constraints of the contract, not a task backlog.
 - **Results are text only.** `ToolResult` holds `content` and `isError`; there is no structured payload, attachment, image, or streaming result.
 - **No per-tool timeout or retry.** A hanging tool holds its worker slot until it settles; the registry adds no deadline and no retry policy.
 - **Abort does not cancel tools by itself.** The registry only passes the signal through and stops scheduling; a tool that ignores `context.signal` keeps running after the batch has rejected.
-- **Scoped tools are explicit.** A caller must pass the scope key; the registry does not infer it from a Cordis child context.
+- **Scoped tools are explicit, but plugins can register them.** pi.declareTool(agentId, def) in @new-harness/plugin; other callers must pass the scope key. A caller must pass the scope key; the registry does not infer it from a Cordis child context.
 - **One shared concurrency cap.** `maxParallelToolCalls` applies to the whole batch, not per tool, and there is no rate limiting or queueing across separate `execute()` calls.
 - **Declarations are global to the registry.** There is no per-agent or per-turn tool visibility; filtering belongs to the caller (the context layer merges schemas) or to a separate registry.
 - **No permissions or sandbox.** The registry executes whatever was declared; safety is the declaring plugin's responsibility.

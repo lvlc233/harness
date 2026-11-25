@@ -12,11 +12,19 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
+import type { ToolDefinition } from '@new-harness/tools'
 
 /** 插件拿到的 API。 */
 export interface PluginApi {
   /** harness home。 */
   readonly home: string
+  /**
+   * 给指定 agent 注册一个 scoped 工具。
+   * @param agentId - agent id 的字符串形式。
+   * @param definition - 工具声明。
+   * @returns 移除该工具声明的 disposer。
+   */
+  declareTool(agentId: string, definition: ToolDefinition): () => void
 }
 
 /** 插件清理函数。 */
@@ -78,7 +86,10 @@ export async function loadPlugins(ctx: Context, options: { home: string }): Prom
         infos.push({ name, path, error: 'plugin does not export apply()' })
         continue
       }
-      await (apply as PluginApply)(ctx, { home: options.home })
+      await (apply as PluginApply)(ctx, {
+        home: options.home,
+        declareTool: (agentId, definition) => ctx.tools.declare(definition, { scope: agentId }),
+      })
       infos.push({ name, path, status: 'loaded', ...(version === undefined ? {} : { version }) })
     } catch (error) {
       infos.push({ name, path, status: 'failed', error: error instanceof Error ? error.message : String(error) })
@@ -91,6 +102,7 @@ export async function loadPlugins(ctx: Context, options: { home: string }): Prom
 interface LoadedPlugin {
   info: PluginInfo
   dispose?: PluginDisposer
+  cleanups?: Array<() => void>
 }
 
 /** `PluginHost` 的选项。 */
@@ -180,6 +192,8 @@ export class PluginHost extends Service {
     try {
       await entry.dispose?.()
     } finally {
+      for (const cleanup of entry.cleanups ?? []) cleanup()
+      entry.cleanups = []
       entry.dispose = undefined
     }
   }
@@ -227,6 +241,7 @@ export class PluginHost extends Service {
    * @returns 状态。
    */
   private async loadOne(name: string, path: string): Promise<PluginInfo> {
+    const cleanups: Array<() => void> = []
     try {
       const module = await import(pathToFileURL(path).href + `?v=${Date.now()}`) as {
         apply?: unknown
@@ -238,13 +253,23 @@ export class PluginHost extends Service {
         ? module.apply
         : typeof module.default === 'function' ? module.default : undefined
       if (apply === undefined) throw new Error('plugin does not export apply()')
-      const result = await (apply as PluginApply)(this.ctx, { home: this.home })
+      const api: PluginApi = {
+        home: this.home,
+        declareTool: (agentId, definition) => {
+          const remove = this.ctx.tools.declare(definition, { scope: agentId })
+          cleanups.push(remove)
+          return remove
+        },
+      }
+      const result = await (apply as PluginApply)(this.ctx, api)
       this.loaded.set(name, {
         info: { name, path, status: 'loaded', ...(version === undefined ? {} : { version }) },
+        cleanups,
         ...(typeof result === 'function' ? { dispose: result } : {}),
       })
       return this.loaded.get(name)!.info
     } catch (error) {
+      for (const cleanup of cleanups) cleanup()
       const info: PluginInfo = {
         name,
         path,

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 插件生命周期契约：加载、重载、禁用、启用与卸载。
  */
 
@@ -44,5 +44,30 @@ export function apply(ctx) {
 
   await host.dispose()
   assert.equal(ctx.tools.schemas().some((tool) => tool.name === 'life_tool'), false)
+  await ctx.fiber.dispose()
+})
+
+test('2) api.declareTool 注册 agent scoped 工具并在卸载时移除', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'harness-plugin-scope-'))
+  await mkdir(join(home, 'plugins'), { recursive: true })
+  await writeFile(join(home, 'plugins', 'scoped.mjs'), `
+export function apply(ctx, api) {
+  api.declareTool('agent-1', {
+    name: 'scoped_tool',
+    description: 'scoped',
+    parameters: { type: 'object', properties: {} },
+    execute: () => ({ content: 'ok' }),
+  })
+}
+`, 'utf8')
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  const host = new PluginHost(ctx, { home })
+  await host.load()
+  assert.equal(ctx.tools.schemas().some((tool) => tool.name === 'scoped_tool'), false)
+  assert.equal(ctx.tools.schemas(undefined, 'agent-1').some((tool) => tool.name === 'scoped_tool'), true)
+  await host.unload('scoped')
+  assert.equal(ctx.tools.schemas(undefined, 'agent-1').some((tool) => tool.name === 'scoped_tool'), false)
+  await host.dispose()
   await ctx.fiber.dispose()
 })
