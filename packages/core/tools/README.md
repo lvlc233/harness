@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tools` provides `ctx.tools`, a `ToolRegistry` that declares tools and executes batches of model-issued calls. A declaration carries the name, the description, the JSON Schema parameters the model sees, and an `execute(input, context)` function. `execute(calls, options)` runs those calls with a bounded worker pool — ten at a time by default — and returns one result per call, in input order, each with `callId`, `name`, `content`, and `isError`. A single call's failure never rejects the batch: an unknown tool, unparsable arguments, a thrown error, or a tool that returns `isError: true` all become that call's error result. Only two things reject `execute()`: invalid options, and an abort signal that stops further calls from being scheduled. The package knows nothing about agents, records, or loops; it receives parsed calls and returns text results.
+`@new-harness/tools` provides `ctx.tools`, a `ToolRegistry` that declares tools and executes batches of model-issued calls. A declaration carries the name, the description, the JSON Schema parameters the model sees, and an `execute(input, context)` function. `execute(calls, options)` runs those calls with a bounded worker pool — ten at a time by default — and returns one result per call, in input order, each with `callId`, `name`, `content`, and `isError`. A single call's failure never rejects the batch: an unknown tool, unparsable arguments, a thrown error, or a tool that returns `isError: true` all become that call's error result. Only two things reject `execute()`: invalid options, and an abort signal that stops further calls from being scheduled. Declarations can carry an optional `scope` key: `schemas(filter, scope)` and `execute(calls, { scope })` merge the global layer with that scope layer, with the scope winning on name collisions. The loop passes the agent id as the scope; the package still knows nothing about agents, records, or loops.
 
 ## Table of Contents
 
@@ -167,6 +167,7 @@ These are current constraints of the contract, not a task backlog.
 - **Results are text only.** `ToolResult` holds `content` and `isError`; there is no structured payload, attachment, image, or streaming result.
 - **No per-tool timeout or retry.** A hanging tool holds its worker slot until it settles; the registry adds no deadline and no retry policy.
 - **Abort does not cancel tools by itself.** The registry only passes the signal through and stops scheduling; a tool that ignores `context.signal` keeps running after the batch has rejected.
+- **Scoped tools are explicit.** A caller must pass the scope key; the registry does not infer it from a Cordis child context.
 - **One shared concurrency cap.** `maxParallelToolCalls` applies to the whole batch, not per tool, and there is no rate limiting or queueing across separate `execute()` calls.
 - **Declarations are global to the registry.** There is no per-agent or per-turn tool visibility; filtering belongs to the caller (the context layer merges schemas) or to a separate registry.
 - **No permissions or sandbox.** The registry executes whatever was declared; safety is the declaring plugin's responsibility.

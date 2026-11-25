@@ -202,3 +202,19 @@ test('12) guard 抛错也变成 blocked 结果', async () => {
   assert.match(execution.results[0]?.content ?? '', /blocked: nope/)
   await ctx.fiber.dispose()
 })
+test('scoped tools 只在对应 scope 可见与可执行', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('global_tool'))
+  ctx.tools.declare(echo('agent_tool'), { scope: 'agent-1' })
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['global_tool'])
+  assert.deepEqual(ctx.tools.schemas(undefined, 'agent-1').map((tool) => tool.name), ['global_tool', 'agent_tool'])
+
+  const hidden = await ctx.tools.execute([{ callId: 'c1', name: 'agent_tool', arguments: '{}' }])
+  assert.equal(hidden.results[0]?.isError, true)
+  const visible = await ctx.tools.execute(
+    [{ callId: 'c2', name: 'agent_tool', arguments: '{}' }],
+    { scope: 'agent-1' },
+  )
+  assert.equal(visible.results[0]?.isError, false)
+  await ctx.fiber.dispose()
+})

@@ -10,7 +10,9 @@
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import type { ToolCall, ToolSchema } from '@new-harness/llm'
+import { ScopedLayers } from '@new-harness/scope'
 import type {
+  DeclareOptions,
   ExecuteOptions,
   ToolCallResult,
   ToolDefinition,
@@ -34,7 +36,7 @@ function describeError(error: unknown): string {
 
 /** 挂载为 `ctx.tools` 的工具声明与执行服务。 */
 export class ToolRegistry extends Service {
-  private readonly tools = new Map<string, ToolDefinition>()
+  private readonly layers = new ScopedLayers<ToolDefinition>()
   private readonly guards: ToolGuard[] = []
 
   /**
@@ -63,26 +65,29 @@ export class ToolRegistry extends Service {
   /**
    * 声明一个工具；声明随调用方 fiber 释放。
    * @param definition - 工具名、说明、参数声明与执行函数。
+   * @param options - 可选的 scope key。
    * @returns 移除该声明的 disposer。
    */
-  declare(definition: ToolDefinition): () => void {
+  declare(definition: ToolDefinition, options: DeclareOptions = {}): () => void {
     const name = definition.name
-    if (this.tools.has(name)) throw new Error(`tool "${name}" is already declared`)
     const stored = Object.freeze({ ...definition })
-    this.tools.set(name, stored)
-    return this.ctx.effect(() => () => {
-      // 只删自己那笔，避免同名重声明后被旧 disposer 误删。
-      if (this.tools.get(name) === stored) this.tools.delete(name)
-    }, `tools.declare(${name})`)
+    let remove: () => void
+    try {
+      remove = this.layers.insert(options.scope, name, stored)
+    } catch {
+      throw new Error(`tool "${name}" is already declared`)
+    }
+    return this.ctx.effect(() => () => remove(), `tools.declare(${name})`)
   }
 
   /**
    * 已声明工具的 schema，按声明顺序；可选过滤器只保留指定 schema。
    * @param filter - 返回 false 的工具不进入结果。
+   * @param scope - 解析时使用的 scope key；省略只看全局。
    * @returns 只含 name/description/parameters 的 schema 数组。
    */
-  schemas(filter?: (tool: ToolSchema) => boolean): readonly ToolSchema[] {
-    const schemas = [...this.tools.values()].map((tool) => Object.freeze({
+  schemas(filter?: (tool: ToolSchema) => boolean, scope?: string): readonly ToolSchema[] {
+    const schemas = this.layers.entries(scope).map(([, tool]) => Object.freeze({
       name: tool.name,
       description: tool.description,
       parameters: tool.parameters,
@@ -105,13 +110,12 @@ export class ToolRegistry extends Service {
       throw new Error('maxParallelToolCalls must be a positive integer')
     }
     const signal = options.signal
-    const tools = this.tools
     const guards = this.guards
     const results: ToolCallResult[] = new Array(calls.length)
     let next = 0
 
     const runOne = async (call: ToolCall): Promise<ToolCallResult> => {
-      const tool = tools.get(call.name)
+      const tool = this.layers.get(options.scope, call.name)
       if (tool === undefined) {
         return { callId: call.callId, name: call.name, content: `unknown tool "${call.name}"`, isError: true }
       }

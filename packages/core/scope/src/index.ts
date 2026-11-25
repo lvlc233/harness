@@ -228,6 +228,68 @@ export class ScopeRegistry extends Service {
   }
 }
 
+/**
+ * 分层注册表：一层全局，加上按 scope key 的覆盖层。
+ *
+ * 读取时先取全局，再用该 scope 的层覆盖；没有父子链，调用方自己决定 key。
+ * 注册返回 disposer，只删除自己那笔。
+ */
+export class ScopedLayers<T> {
+  private readonly global = new Map<string, T>()
+  private readonly layers = new Map<string, Map<string, T>>()
+
+  /**
+   * 注册一项。
+   * @param scope - scope key；省略表示全局层。
+   * @param name - 名称。
+   * @param value - 值。
+   * @returns 移除该项的 disposer。
+   */
+  insert(scope: string | undefined, name: string, value: T): () => void {
+    const target = scope === undefined ? this.global : this.layer(scope)
+    if (target.has(name)) throw new Error(`"${name}" is already registered in ${scope === undefined ? 'the global layer' : `scope "${scope}"`}`)
+    target.set(name, value)
+    return () => {
+      if (target.get(name) === value) target.delete(name)
+    }
+  }
+
+  /**
+   * 读取一项。
+   * @param scope - scope key；省略表示全局层。
+   * @param name - 名称。
+   * @returns 值；没有时为 undefined。
+   */
+  get(scope: string | undefined, name: string): T | undefined {
+    return (scope === undefined ? undefined : this.layers.get(scope)?.get(name)) ?? this.global.get(name)
+  }
+
+  /**
+   * 读取合并视图。
+   * @param scope - scope key；省略表示全局层。
+   * @returns 名称到值的数组，scope 层覆盖全局。
+   */
+  entries(scope: string | undefined): readonly [string, T][] {
+    const merged = new Map(this.global)
+    for (const [name, value] of this.layers.get(scope ?? '') ?? []) merged.set(name, value)
+    return Object.freeze([...merged.entries()])
+  }
+
+  /**
+   * 取或建一个 scope 层。
+   * @param scope - scope key。
+   * @returns 该层的 map。
+   */
+  private layer(scope: string): Map<string, T> {
+    let layer = this.layers.get(scope)
+    if (layer === undefined) {
+      layer = new Map()
+      this.layers.set(scope, layer)
+    }
+    return layer
+  }
+}
+
 declare module 'cordis' {
   interface Context {
     /** 由 `ScopeRegistry` service 提供的作用域注册表。 */

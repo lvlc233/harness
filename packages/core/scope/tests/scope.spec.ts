@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
-import ScopeRegistry, { createScope, scopeOf } from '../src/index.ts'
+import ScopeRegistry, { ScopedLayers, createScope, scopeOf } from '../src/index.ts'
 
 declare module 'cordis' {
   interface Events {
@@ -219,4 +219,17 @@ test('17) active() 只列有活动注册的作用域', async () => {
   release()
   assert.deepEqual(ctx.scopes.active().map((scope) => scope.key), [])
   assert.equal(quiet.active, false)
+})
+test('ScopedLayers 合并全局与 scope 层', () => {
+  const layers = new ScopedLayers<string>()
+  const removeGlobal = layers.insert(undefined, 'a', 'global')
+  const removeScoped = layers.insert('s', 'a', 'scoped')
+  layers.insert('s', 'b', 'only-s')
+  assert.equal(layers.get(undefined, 'a'), 'global')
+  assert.equal(layers.get('s', 'a'), 'scoped')
+  assert.deepEqual(layers.entries('s'), [['a', 'scoped'], ['b', 'only-s']])
+  removeScoped()
+  assert.equal(layers.get('s', 'a'), 'global')
+  removeGlobal()
+  assert.equal(layers.get(undefined, 'a'), undefined)
 })

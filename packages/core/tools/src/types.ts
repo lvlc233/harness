@@ -1,4 +1,4 @@
-/**
+﻿/**
  * tools 层的公共词汇：工具声明、执行结果、调用结果与执行选项。
  *
  * 这里只声明形状；注册与执行在 `index.ts`。工具不认识 agent、record 或
@@ -59,12 +59,20 @@ export interface ToolCallResult {
   readonly isError: boolean
 }
 
+/** 声明一个工具时的选项。 */
+export interface DeclareOptions {
+  /** 作用域 key；省略表示全局。 */
+  readonly scope?: string
+}
+
 /** 一次批量执行的选项。 */
 export interface ExecuteOptions {
   /** 取消信号；abort 后未开始的调用不再执行。 */
   readonly signal?: AbortSignal
   /** 并发上限；默认 10。 */
   readonly maxParallelToolCalls?: number
+  /** 解析工具时使用的 scope key；省略只看全局。 */
+  readonly scope?: string
 }
 
 /** 一次批量执行的结果。 */
