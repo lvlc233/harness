@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Load local plugins from <home>/plugins/*.mjs; each exports apply(ctx, { home }) and can register services or tools."
 kind: "package-reference"
 ---
@@ -38,6 +38,8 @@ export function apply(ctx) {
 }
 ```
 
+Scoped tools: `apply(ctx, api)` can call `api.declareTool(agentId, definition)`. `PluginHost` tracks that declaration and removes it on reload/disable, even if the plugin returns nothing.
+
 ```text
 import { loadPlugins } from '@new-harness/plugin'
 
@@ -71,7 +73,7 @@ Depends on what the plugin changes.
 
 - **Arbitrary code.** Plugins run in-process with full context; there is no sandbox.
 - **No manifest, permissions, or dependencies.** Version is read from an exported string.
-- **Clean unload needs a returned disposer.** `apply` may return a function; without it, tool declarations and listeners are not removed.
+- **Clean unload needs a returned disposer, unless you use `api.declareTool`.** Direct `ctx.tools.declare` and listeners are not tracked; `api.declareTool` is.
 - **Reload is explicit.** `reload(name)` re-imports the file; there is no filesystem watcher.
 - **Errors are not fatal.** A broken plugin is reported, not fixed or retried.
 
