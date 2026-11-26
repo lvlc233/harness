@@ -347,3 +347,20 @@ You are a locked mode.
   assert.deepEqual(requests[0]?.tools?.map((tool) => tool.name), ['read_file'])
   await second.dispose()
 })
+test('18) agent.ctx.scopedTools 自动带 agent scope', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  const agentCtx = harness.agent.agent.ctx
+  agentCtx.scopedTools.declare({
+    name: 'agent_local',
+    description: 'local',
+    parameters: { type: 'object', properties: {} },
+    execute: () => ({ content: 'ok' }),
+  })
+  assert.equal(harness.ctx.tools.schemas().some((tool) => tool.name === 'agent_local'), false)
+  assert.equal(
+    harness.ctx.tools.schemas(undefined, String(harness.agent.agent.id)).some((tool) => tool.name === 'agent_local'),
+    true,
+  )
+  await harness.dispose()
+})

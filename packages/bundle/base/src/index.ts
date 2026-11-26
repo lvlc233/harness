@@ -35,6 +35,7 @@ import { mountGitTools } from '@new-harness/tool-git'
 import { mountJobTools } from '@new-harness/jobs'
 import { mountAskUserTool } from '@new-harness/tool-ask-user'
 import { mountTodoTools } from '@new-harness/tool-todo'
+import { ScopedTools } from '@new-harness/tools'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
 import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { watchAutoTitle } from '@new-harness/session-title'
@@ -298,6 +299,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     ? createSummarizingCompactor({ llm: ctx.llm, route, maxChars: maxHistoryChars })
     : (messages: readonly LlmMessage[]) => compactMessages(messages, { maxChars: maxHistoryChars })
   const agent = await ctx.agents.create({
+    setup: (agentCtx, created) => {
+      agentCtx.provide('scopedTools', new ScopedTools(ctx.tools, String(created.id)))
+    },
     driver: {
       record: opened.record.id,
       route,

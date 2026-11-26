@@ -1,4 +1,4 @@
-﻿---
+---
 description: "`ctx.agents` 背后的 `AgentRegistry` 服务：实时注册表、`AgentHandle`、单条投递队列加一条注入通道、每 Agent 一条 fiber，以及供创建、驱动与观察 Agent 的代码使用的 `agent/*` 事件。"
 kind: "package-reference"
 ---
@@ -63,6 +63,7 @@ const handle = await ctx.agents.create({
 
 ctx.agents.get(handle.agent.id) // Agent | undefined
 ctx.agents.list()               // readonly Agent[], in creation order
+ctx.agents.each((agent) => {})  // existing + future agents; returns a disposer
 ```
 
 `id` 归调用方所有，但不是裸字符串：它是来自 `@new-harness/brand` 的 `AgentId` brand，与 record id 或任何其他 branded id 在类型上不可互换。省略它，注册表生成 `agent-<n>`。本包不建模存储或会话；agent 与 record 的绑定由 loop 负责。本包也不建模关系：没有 parent、没有 children、没有树、没有边查询——关系形状归 relation 包。`setup(agentCtx, agent)` 在 Agent 出现在 `list()` 之前执行；`agentCtx` 就是 `agent.ctx`，即为此 Agent 建的那条 fiber 的上下文。`driver` 原样转交给已注册工厂，因此同一个工厂可以服务多种 Agent 配置。`setup` 或工厂抛错时，`create()` 拒绝，注册表里不会留下这个 Agent。

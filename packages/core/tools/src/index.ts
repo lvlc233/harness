@@ -1,4 +1,4 @@
-/**
+﻿/**
  * tools service（`ctx.tools`）：工具声明注册表，以及有界并发的执行器。
  *
  * 注册与执行都不认识 agent、record 或 loop：调用方给声明，执行方给调用
@@ -193,3 +193,55 @@ declare module 'cordis' {
 }
 
 export default ToolRegistry
+
+/**
+ * 绑定到固定 scope 的工具视图；挂在 agent.ctx 上，声明/读取/执行都自动带该 scope。
+ */
+export class ScopedTools {
+  private readonly root: ToolRegistry
+  private readonly scope: string
+
+  /**
+   * @param root - 根工具注册表。
+   * @param scope - 固定 scope key，通常是 agent id。
+   */
+  constructor(root: ToolRegistry, scope: string) {
+    this.root = root
+    this.scope = scope
+  }
+
+  /**
+   * 声明一个 scoped 工具。
+   * @param definition - 工具声明。
+   * @returns 移除该声明的 disposer。
+   */
+  declare(definition: ToolDefinition): () => void {
+    return this.root.declare(definition, { scope: this.scope })
+  }
+
+  /**
+   * 该 scope 可见的工具 schema。
+   * @param filter - 可选过滤。
+   * @returns schema 数组。
+   */
+  schemas(filter?: (tool: ToolSchema) => boolean): readonly ToolSchema[] {
+    return this.root.schemas(filter, this.scope)
+  }
+
+  /**
+   * 在该 scope 下执行调用。
+   * @param calls - 工具调用。
+   * @param options - 取消与并发选项。
+   * @returns 执行结果。
+   */
+  execute(calls: readonly ToolCall[], options: ExecuteOptions = {}): Promise<ToolExecution> {
+    return this.root.execute(calls, { ...options, scope: this.scope })
+  }
+}
+
+declare module 'cordis' {
+  interface Context {
+    /** 由 agent 的 setup 注入的 scoped 工具视图。 */
+    scopedTools: ScopedTools
+  }
+}
