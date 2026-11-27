@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 面向模型的 `delegate` 工具：把一次调用变成一次 subagent activation。
  *
  * 工具本身不持有关系；它从执行上下文的 `caller` 找到调用方 agent 的
@@ -93,6 +93,7 @@ export class SubagentDelegateTool extends Service {
             ...(parsed.label === undefined ? {} : { label: parsed.label }),
             ...(parsed.provider === undefined ? {} : { provider: parsed.provider }),
             ...(parsed.model === undefined ? {} : { route: { model: parsed.model } }),
+            ...(parent.sessionId === undefined ? {} : { parentSessionId: parent.sessionId }),
           })
         } catch (error) {
           return { content: `delegate failed: ${describe(error)}`, isError: true }

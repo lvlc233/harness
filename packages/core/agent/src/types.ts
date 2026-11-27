@@ -128,6 +128,8 @@ export interface Agent {
   readonly ctx: Context
   /** 当前生命周期阶段；与最近一次 `agent/phase` 迁移保持一致。 */
   readonly phase: AgentPhase
+  /** 宿主提供的会话 id；未绑定时省略。 */
+  readonly sessionId?: string
 }
 
 /**

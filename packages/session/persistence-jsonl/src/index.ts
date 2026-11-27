@@ -41,6 +41,8 @@ export interface SessionMeta {
   readonly provider?: string
   /** 创建会话时使用的模型。 */
   readonly model?: string
+  /** 父会话 id；subagent 子会话使用。 */
+  readonly parent?: string
 }
 
 /** 文件第一行的 header。 */
@@ -272,6 +274,8 @@ export interface SessionSummary {
   readonly title?: string
   /** 创建会话时的 agent 模式。 */
   readonly preset?: string
+  /** 父会话 id；subagent 子会话使用。 */
+  readonly parent?: string
   /** 第一条 user 消息的单行预览；没有或读不出时省略。 */
   readonly preview?: string
 }
@@ -327,6 +331,7 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
       updatedAt: info.mtimeMs,
       ...(meta.title === undefined ? {} : { title: meta.title }),
       ...(meta.preset === undefined ? {} : { preset: meta.preset }),
+      ...(meta.parent === undefined ? {} : { parent: meta.parent }),
       ...(preview === undefined ? {} : { preview }),
     })
   }

@@ -160,7 +160,8 @@ async function main(): Promise<void> {
     for (const session of sessions) {
       const time = new Date(session.updatedAt).toISOString().replace('T', ' ').slice(0, 19)
       const mode = session.preset === undefined ? '' : `  [${session.preset}]`
-      stdout.write(`${time}  ${session.id}  ${session.title ?? session.preview ?? '(no preview)'}${mode}\n`)
+      const parent = session.parent === undefined ? '' : `  parent=${session.parent}`
+      stdout.write(`${time}  ${session.id}  ${session.title ?? session.preview ?? '(no preview)'}${mode}${parent}\n`)
     }
     return
   }

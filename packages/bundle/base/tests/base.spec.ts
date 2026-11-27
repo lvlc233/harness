@@ -500,3 +500,15 @@ test('27) workflow carry 把上一步结果带进下一步', async () => {
   assert.match(execution.results[0]?.content ?? '', /Previous result:\s*one/)
   await harness.dispose()
 })
+test('28) 子会话记录父会话 id', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('kid') })
+  await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'delegate', arguments: JSON.stringify({ prompt: 'do it', label: 'kid' }) }],
+    { agent: harness.agent.agent },
+  )
+  const sessions = await listSessions(home)
+  const child = sessions.find((session) => session.title === 'subagent kid')
+  assert.equal(child?.parent, harness.sessionId)
+  await harness.dispose()
+})

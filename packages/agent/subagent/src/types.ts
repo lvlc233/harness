@@ -35,6 +35,8 @@ export interface SubagentProviderRequest {
   readonly depth: number
   /** 子 agent 的模型覆盖。 */
   readonly route?: { readonly provider?: string; readonly model?: string }
+  /** 父会话 id；用于子会话元数据。 */
+  readonly parentSessionId?: string
 }
 
 /** provider 准备好子执行之后交回本层的东西。 */
@@ -93,6 +95,8 @@ export interface StartActivationOptions {
   readonly provider?: string
   /** 子 agent 的模型覆盖。 */
   readonly route?: { readonly provider?: string; readonly model?: string }
+  /** 父会话 id；用于子会话元数据。 */
+  readonly parentSessionId?: string
 }
 
 /** {@link SubagentError} 携带的稳定错误码。 */

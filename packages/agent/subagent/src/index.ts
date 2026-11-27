@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Subagent service（`ctx.subagents`）：一次 activation 就是一次子 agent 执行。
  *
  * 本层持有父子树、深度、投递与 child-first 释放；创建子 agent 与解释结果
@@ -141,6 +141,7 @@ export class SubagentRuntime extends Service {
       ...(options.label === undefined ? {} : { label: options.label }),
       depth,
       ...(options.route === undefined ? {} : { route: options.route }),
+      ...(options.parentSessionId === undefined ? {} : { parentSessionId: options.parentSessionId }),
     })
     const childId = String(run.child.agent.id)
     if (this.byChild.has(childId)) {

@@ -331,6 +331,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   })
   const agentScope = scopeOf(agent.agent.ctx)
   if (agentScope !== undefined) ctx.scopes.adopt(agentScope)
+  ;(agent.agent as typeof agent.agent & { sessionId?: string }).sessionId = opened.sessionId
   const unmountFeedback = options.feedback === false
     ? () => {}
     : mountFeedbackTool(ctx, { home, sessionId: opened.sessionId })
