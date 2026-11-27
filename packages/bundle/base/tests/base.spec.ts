@@ -434,3 +434,27 @@ test('22) delegate 可覆盖子 agent 模型', async () => {
   assert.ok(models.includes('child-model'))
   await harness.dispose()
 })
+test('23) team 并行启动两个子 agent', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('team-ok') })
+  const execution = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'team', arguments: JSON.stringify({ tasks: [{ prompt: 'a' }, { prompt: 'b' }] }) }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, false)
+  assert.match(execution.results[0]?.content ?? '', /\[1\] team-ok[\s\S]*\[2\] team-ok/)
+  assert.equal(harness.ctx.agents.list().length, 1)
+  await harness.dispose()
+})
+
+test('24) workflow 串行执行步骤', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('step-ok') })
+  const execution = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'workflow', arguments: JSON.stringify({ steps: ['one', 'two'] }) }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, false)
+  assert.match(execution.results[0]?.content ?? '', /\[1\] step-ok[\s\S]*\[2\] step-ok/)
+  await harness.dispose()
+})

@@ -61,7 +61,8 @@
     "@new-harness/scope": "*",
     "@new-harness/subagent": "*",
     "@new-harness/subagent-local": "*",
-    "@new-harness/tool-subagent": "*"
+    "@new-harness/tool-subagent": "*",
+    "@new-harness/tool-team": "*"
   },
   "devDependencies": {
     "@new-harness/agent": "*",
@@ -117,6 +118,7 @@
     "@new-harness/scope": "*",
     "@new-harness/subagent": "*",
     "@new-harness/subagent-local": "*",
-    "@new-harness/tool-subagent": "*"
+    "@new-harness/tool-subagent": "*",
+    "@new-harness/tool-team": "*"
   }
 }

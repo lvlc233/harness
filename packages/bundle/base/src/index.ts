@@ -40,6 +40,7 @@ import { ScopeRegistry, scopeOf } from '@new-harness/scope'
 import { SubagentRuntime } from '@new-harness/subagent'
 import { SubagentDelegateTool } from '@new-harness/tool-subagent'
 import { LocalSubagentProvider } from '@new-harness/subagent-local'
+import { TeamTools } from '@new-harness/tool-team'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
 import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { watchAutoTitle } from '@new-harness/session-title'
@@ -128,6 +129,8 @@ export interface HarnessOptions {
   readonly goal?: boolean
   /** 是否启用 subagent 与 delegate 工具；默认 true。 */
   readonly subagents?: boolean
+  /** 是否启用 team/workflow 工具；默认 true。 */
+  readonly team?: boolean
   /** provider 在首个流事件前的重试次数；默认 0。 */
   readonly retries?: number
   /** 是否写本地 telemetry；默认 false。 */
@@ -232,6 +235,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
     }))
     new SubagentDelegateTool(ctx)
+    if (options.team !== false) new TeamTools(ctx)
   }
 
   registerProviders(ctx, route, options)
