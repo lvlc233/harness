@@ -62,7 +62,7 @@ None; the child has a separate record and request.
 ## Known Limitations and Deferred Work
 
 - **No parent link.** Child sessions are titled `subagent <label>`, not linked to the parent session.
-- **Preset support is partial.** delegate.preset applies prompt, model, tool allow/deny, maxSteps, and readOnly (via the read-only tool allowlist); approval/sandbox fields are not applied to the child.
+- **Preset support is partial.** delegate.preset applies prompt, model, tool allow/deny, maxSteps, readOnly, and approval rules; sandboxDeny is not applied to the child.
 - **Inherited tools only.** Child-specific tools are not registered; `scopedTools` resolves to the parent service.
 - **One prompt.** `send`/multi-turn child control is not exposed by this provider.
 - **No result streaming.** The parent waits for the final text.

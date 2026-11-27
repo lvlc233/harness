@@ -1,4 +1,4 @@
-/**
+﻿/**
  * shell 工具：在工作目录里执行一条命令。
  *
  * 工具只做审批、参数限制与结果格式化；真正执行在 `ctx.shell`。审批是
@@ -94,11 +94,14 @@ export function mountShellTool(ctx: Context, options: ShellToolOptions): () => v
       let allowed = false
       try {
         await previous.catch(() => {})
+        const scoped = context.agent?.scopedApproval
         allowed = options.approve !== undefined
           ? await options.approve({ command, cwd })
-          : approval === undefined
-            ? true
-            : await approval.decide({ kind: 'command', command, cwd, tool: 'run_command' })
+          : scoped !== undefined
+            ? await scoped.decide({ kind: 'command', command, cwd, tool: 'run_command' })
+            : approval === undefined
+              ? true
+              : await approval.decide({ kind: 'command', command, cwd, tool: 'run_command' })
       } finally {
         release()
       }

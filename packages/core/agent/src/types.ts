@@ -115,6 +115,28 @@ export interface AgentOptions {
   driver?: unknown
 }
 
+/** 一次 per-agent 审批请求。 */
+export interface AgentApprovalRequest {
+  /** 请求类型。 */
+  readonly kind: 'command'
+  /** 命令原文。 */
+  readonly command: string
+  /** 执行目录。 */
+  readonly cwd: string
+  /** 发起工具。 */
+  readonly tool?: string
+}
+
+/** per-agent 审批接口。 */
+export interface AgentApproval {
+  /**
+   * 决定是否允许。
+   * @param request - 审批请求。
+   * @returns 是否放行。
+   */
+  decide(request: AgentApprovalRequest): boolean | Promise<boolean>
+}
+
 /**
  * 单个 agent 的只读观察面。
  *
@@ -130,6 +152,8 @@ export interface Agent {
   readonly phase: AgentPhase
   /** 宿主提供的会话 id；未绑定时省略。 */
   readonly sessionId?: string
+  /** 可选的 per-agent 审批；省略时用全局 approval。 */
+  readonly scopedApproval?: AgentApproval
 }
 
 /**

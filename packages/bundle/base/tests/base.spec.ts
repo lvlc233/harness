@@ -569,3 +569,35 @@ test('30) subagent_start/send/stop 支持多轮子 agent', async () => {
   assert.equal(harness.ctx.agents.list().length, 1)
   await harness.dispose()
 })
+test('31) 子 agent 使用 preset 审批规则', async () => {
+  const { cwd, home } = await dirs()
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(join(home, 'presets', 'guarded.md'), `---
+approval:
+  allow: ["^echo ok"]
+  deny: ["^blocked"]
+---
+Guarded child.
+`, 'utf8')
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  const start = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'subagent_start', arguments: JSON.stringify({ prompt: 'x', preset: 'guarded' }) }],
+    { agent: harness.agent.agent },
+  )
+  const childId = /childId=(\S+)/.exec(start.results[0]?.content ?? '')?.[1]
+  const child = harness.ctx.agents.list().find((agent) => String(agent.id) === childId)
+  assert.ok(child?.scopedApproval)
+  assert.equal(await child!.scopedApproval!.decide({ kind: 'command', command: 'echo ok', cwd: '' }), true)
+  assert.equal(await child!.scopedApproval!.decide({ kind: 'command', command: 'blocked', cwd: '' }), false)
+  const rejected = await harness.ctx.tools.execute(
+    [{ callId: 'r1', name: 'run_command', arguments: JSON.stringify({ command: 'blocked' }) }],
+    { agent: child },
+  )
+  assert.equal(rejected.results[0]?.isError, true)
+  assert.match(rejected.results[0]?.content ?? '', /command rejected/)
+  await harness.ctx.tools.execute(
+    [{ callId: 'c2', name: 'subagent_stop', arguments: JSON.stringify({ childId }) }],
+    { agent: harness.agent.agent },
+  )
+  await harness.dispose()
+})

@@ -15,6 +15,7 @@ import { ScopedTools } from '@new-harness/tools'
 import { scopeOf } from '@new-harness/scope'
 import { getPreset } from '@new-harness/preset'
 import { READ_ONLY_TOOLS } from '@new-harness/tool-policy'
+import { createApprovalPolicy } from '@new-harness/approval-policy'
 import '@new-harness/session-persistence-jsonl'
 import type { OpenedSession } from '@new-harness/session-persistence-jsonl'
 import type {
@@ -87,6 +88,25 @@ export class LocalSubagentProvider implements SubagentProvider {
         const key = scopeOf(agentCtx)?.key ?? String(created.id)
         const scoped = new ScopedTools(this.ctx.tools, key, parentKeys)
         ;(created as typeof created & { scopedTools?: ScopedTools }).scopedTools = scoped
+        if (preset?.approval !== undefined) {
+          const policy = createApprovalPolicy({
+            ...(preset.approval.allow === undefined ? {} : { allow: preset.approval.allow.map((pattern) => new RegExp(pattern)) }),
+            ...(preset.approval.deny === undefined ? {} : { deny: preset.approval.deny.map((pattern) => new RegExp(pattern)) }),
+            fallback: 'ask',
+          })
+          ;(created as typeof created & { scopedApproval?: { decide(request: { command: string }): Promise<boolean> } }).scopedApproval = {
+            decide: async (request) => {
+              const decision = policy.decide(request.command)
+              if (decision === 'allow') return true
+              if (decision === 'deny') return false
+              try {
+                return await this.ctx.approval.decide({ kind: 'command', command: request.command, cwd: '' })
+              } catch {
+                return false
+              }
+            },
+          }
+        }
         if (preset?.readOnly === true) {
           scoped.restrict({ allow: READ_ONLY_TOOLS })
         }
