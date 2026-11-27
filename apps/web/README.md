@@ -18,16 +18,21 @@ Open the printed URL. `Ctrl+C` stops the server and disposes the harness. With a
 
 ## API
 
-- `GET /` — inline chat page;
-- `GET /api/subagents`, `POST /api/subagents/stop` — active child agents and stop;
-- `GET/POST /api/subagents/mode` — default child preset;
-- `GET /api/modes`, `POST /api/modes` — mode list/editor;
+- `GET /` — inline chat page; `GET /client.js`, `GET /client.css` — the static client;
 - `POST /api/chat` with `{ "message": "..." }` — `text/event-stream`:
   - `delta { text }` — streaming assistant text;
   - `tool { name }` — a tool call;
   - `tool-result { content, isError }` — the result;
+  - `approval { id, command, cwd }` — a shell command needs a decision; answer with `POST /api/approval { id, allow }`;
   - `error { message }` — turn failure;
-  - `done { sessionId }`.
+  - `done { sessionId }`;
+- `GET /api/session`, `POST /api/session` — current session, and create or switch;
+- `GET /api/sessions`, `GET /api/turns` — saved sessions and a session's turn summaries;
+- `GET /api/modes`, `GET|DELETE /api/modes/:name`, `POST /api/modes` — list, read, delete, save a mode;
+- `GET /api/subagents`, `POST /api/subagents/stop`, `GET|POST /api/subagents/mode` — active child agents, stop, default child mode;
+- `GET /api/plugins`, `POST /api/plugins/reload|disable|enable` — plugin list and lifecycle;
+- `POST /api/attach?name=<file>` — save an attachment;
+- `GET /api/health`.
 
 One message is processed at a time; a second concurrent POST gets `409`.
 
@@ -46,9 +51,8 @@ One message is processed at a time; a second concurrent POST gets `409`.
 
 ## Known Limitations
 
-- Single session, single user, no auth; binds `127.0.0.1` by default.
-- No approval UI; shell is denied unless `--yes`.
-- No `ask_user`; there is no dialog.
-- `TAVILY_API_KEY` enables `web_search` when the server starts.
-- No session picker or resume button.
-- Disconnecting cancels the turn, but the page does not reconnect automatically.
+- Single user, one active session; opened sessions stay cached in `SessionHost`, so switching does not rebuild the harness. Optional Bearer token; no accounts, no TLS.
+- Shell approval is a per-request Allow/Deny in the page; `--yes` auto-allows. `ask_user` has no dialog because the host passes no `ask` handler.
+- Search: at startup `TAVILY_API_KEY` or `SEARXNG_URL` (first match) provides `web_search`; with neither, the tool is not registered.
+- The client is served as source (`client.js`, `client.css`); there is no build step, and a dropped stream does not reconnect.
+- No agent-tree or DAG view: parentage shows up only as grouping in the session picker and `depth` in the Subagents panel.

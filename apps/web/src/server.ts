@@ -1,7 +1,8 @@
-﻿/**
- * 最小 Web host：一个 agent 会话，HTTP 提供单页聊天，SSE 推送增量。
+/**
+ * 最小 Web host：HTTP 提供单页聊天与 `/api/*`，SSE 推送增量。
  *
- * 只面向本机单会话：没有鉴权、多用户、并发会话；同一时刻只处理一条消息。
+ * 本机单用户：可选 Bearer token；`SessionHost` 在已打开的会话间切换，但同一
+ * 时刻只处理一条消息，并发 POST 返回 409。
  * 流式事件复用 loop/delta 与 record/append，不新增核心概念。
  *
  * @module @new-harness/web/server

@@ -1,4 +1,4 @@
-﻿# @new-harness/web
+# @new-harness/web
 
 [English](README.md) | 中文
 
@@ -18,13 +18,21 @@ npm run web -- --preset coder --yes
 
 ## API
 
-- `GET /`——内联聊天页；
+- `GET /`——内联聊天页；`GET /client.js`、`GET /client.css`——静态客户端；
 - `POST /api/chat`，body `{ "message": "..." }`——`text/event-stream`：
   - `delta { text }`——流式正文；
   - `tool { name }`——一次工具调用；
   - `tool-result { content, isError }`——工具结果；
+  - `approval { id, command, cwd }`——一条 shell 命令等待决定，用 `POST /api/approval { id, allow }` 回答；
   - `error { message }`——本轮失败；
-  - `done { sessionId }`。
+  - `done { sessionId }`；
+- `GET /api/session`、`POST /api/session`——当前会话，以及新建或切换；
+- `GET /api/sessions`、`GET /api/turns`——已保存会话与某个会话的轮次摘要；
+- `GET /api/modes`、`GET|DELETE /api/modes/:name`、`POST /api/modes`——列出、读取、删除、保存模式；
+- `GET /api/subagents`、`POST /api/subagents/stop`、`GET|POST /api/subagents/mode`——活跃子 agent、停止、默认子模式；
+- `GET /api/plugins`、`POST /api/plugins/reload|disable|enable`——插件列表与生命周期；
+- `POST /api/attach?name=<file>`——保存附件；
+- `GET /api/health`。
 
 同一时刻只处理一条消息；并发 POST 返回 `409`。
 
@@ -43,9 +51,8 @@ npm run web -- --preset coder --yes
 
 ## Known Limitations
 
-- 单会话、单用户、无鉴权；默认只绑定 `127.0.0.1`。
-- 没有审批 UI；除非 `--yes`，shell 一律拒绝。
-- 没有 `ask_user`；没有对话框。
-- 启动时若设置 `TAVILY_API_KEY`，则启用 `web_search`。
-- 没有会话选择器或恢复按钮。
-- 断开连接会取消当前轮，但页面不会自动重连。
+- 单用户、一个 active 会话；已打开的会话留在 `SessionHost` 里，切换不重建 harness。可选 Bearer token；没有账号体系，也不做 TLS。
+- shell 审批是页面里逐次 Allow/Deny；`--yes` 自动放行。`ask_user` 没有对话框，因为宿主没有传 `ask`。
+- 搜索：启动时 `TAVILY_API_KEY` 或 `SEARXNG_URL` 取第一个命中的提供 `web_search`；都没有就不注册该工具。
+- 客户端直接以源码提供（`client.js`、`client.css`），没有构建步骤；流断开不会自动重连。
+- 没有 agent 树或 DAG 视图：父子关系只体现在会话下拉的分组和 Subagents 面板的 `depth`。
