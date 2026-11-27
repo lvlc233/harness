@@ -59,7 +59,7 @@ None; each child has its own record and request.
 
 ## Known Limitations and Deferred Work
 
-- **No dependency graph.** Workflow steps do not receive earlier results automatically.
+- **Carry is opt-in.** workflow.carry: true appends the previous result; there is no general dependency graph.
 - **No team-level depth cap.** `maxDepth` is not passed by these tools.
 - **No streaming.** The tool waits for all results.
 - **No cancellation of siblings on one failure.** `finally` disposes all started activations after the batch settles.

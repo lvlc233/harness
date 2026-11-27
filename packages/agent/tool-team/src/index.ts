@@ -1,4 +1,4 @@
-/**
+﻿/**
  * team / workflow 工具：把多次 subagent activation 组合成并行或串行执行。
  *
  * 工具只负责编排；每个子 agent 的创建、继承与释放仍由 `ctx.subagents` 与
@@ -45,16 +45,35 @@ function parseTeam(input: unknown): readonly TeamTask[] | undefined {
 }
 
 /**
+ * 读取并校验可选的 maxDepth。
+ * @param value - 输入值。
+ * @returns 合法整数或 undefined。
+ */
+function depthOf(value: unknown): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) return undefined
+  return value
+}
+
+/**
  * 解析 workflow 输入。
  * @param input - 模型给的值。
  * @returns 步骤数组；非法时为 undefined。
  */
-function parseWorkflow(input: unknown): readonly string[] | undefined {
+function parseWorkflow(input: unknown): { steps: readonly string[]; carry: boolean; maxDepth?: number } | undefined {
   if (typeof input !== 'object' || input === null) return undefined
-  const steps = (input as Record<string, unknown>).steps
+  const value = input as Record<string, unknown>
+  const steps = value.steps
   if (!Array.isArray(steps) || steps.length === 0) return undefined
   if (steps.some((step) => typeof step !== 'string' || step.length === 0)) return undefined
-  return steps as string[]
+  if (value.carry !== undefined && typeof value.carry !== 'boolean') return undefined
+  const maxDepth = depthOf(value.maxDepth)
+  if (value.maxDepth !== undefined && maxDepth === undefined) return undefined
+  return {
+    steps: steps as string[],
+    carry: value.carry === true,
+    ...(maxDepth === undefined ? {} : { maxDepth }),
+  }
 }
 
 /** 把错误压成一行。 */
@@ -78,6 +97,7 @@ export class TeamTools extends Service {
       parameters: {
         type: 'object',
         properties: {
+          maxDepth: { type: 'number', description: 'Maximum subagent depth.' },
           tasks: {
             type: 'array',
             items: {
@@ -97,6 +117,10 @@ export class TeamTools extends Service {
       execute: async (input, context): Promise<ToolResult> => {
         const tasks = parseTeam(input)
         if (tasks === undefined) return { content: 'team needs a non-empty tasks array', isError: true }
+        const maxDepth = depthOf((input as Record<string, unknown>).maxDepth)
+        if ((input as Record<string, unknown>).maxDepth !== undefined && maxDepth === undefined) {
+          return { content: 'maxDepth must be a non-negative integer', isError: true }
+        }
         const parent = context.agent
         if (parent === undefined) return { content: 'team has no calling agent', isError: true }
         const activations: SubagentActivation[] = []
@@ -107,6 +131,7 @@ export class TeamTools extends Service {
               prompt: task.prompt,
               ...(task.label === undefined ? {} : { label: task.label }),
               ...(task.model === undefined ? {} : { route: { model: task.model } }),
+              ...(maxDepth === undefined ? {} : { maxDepth }),
             }))
           }
           const results = await Promise.all(activations.map((activation) => activation.result))
@@ -125,19 +150,30 @@ export class TeamTools extends Service {
       description: 'Run delegated steps sequentially and return their results.',
       parameters: {
         type: 'object',
-        properties: { steps: { type: 'array', items: { type: 'string' } } },
+        properties: {
+          steps: { type: 'array', items: { type: 'string' } },
+          carry: { type: 'boolean', description: 'Append the previous result to the next step.' },
+          maxDepth: { type: 'number', description: 'Maximum subagent depth.' },
+        },
         required: ['steps'],
         additionalProperties: false,
       },
       execute: async (input, context): Promise<ToolResult> => {
-        const steps = parseWorkflow(input)
-        if (steps === undefined) return { content: 'workflow needs a non-empty steps array', isError: true }
+        const workflow = parseWorkflow(input)
+        if (workflow === undefined) return { content: 'workflow needs a non-empty steps array', isError: true }
         const parent = context.agent
         if (parent === undefined) return { content: 'workflow has no calling agent', isError: true }
         const results: string[] = []
         try {
-          for (const step of steps) {
-            const activation = await ctx.subagents.startActivation({ parent, prompt: step })
+          for (const step of workflow.steps) {
+            const prompt = workflow.carry && results.length > 0
+              ? `${step}\n\nPrevious result:\n${results[results.length - 1]}`
+              : step
+            const activation = await ctx.subagents.startActivation({
+              parent,
+              prompt,
+              ...(workflow.maxDepth === undefined ? {} : { maxDepth: workflow.maxDepth }),
+            })
             try {
               results.push((await activation.result).content)
             } finally {

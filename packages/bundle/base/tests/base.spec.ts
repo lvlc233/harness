@@ -470,3 +470,33 @@ test('25) subagent 子会话持久化到 sessions', async () => {
   assert.ok(sessions.some((session) => session.title === 'subagent kid-task'))
   await harness.dispose()
 })
+test('26) team 的 maxDepth 限制生效', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  const execution = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'team', arguments: JSON.stringify({ tasks: [{ prompt: 'a' }], maxDepth: 0 }) }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, true)
+  assert.match(execution.results[0]?.content ?? '', /depth/i)
+  await harness.dispose()
+})
+
+test('27) workflow carry 把上一步结果带进下一步', async () => {
+  const { cwd, home } = await dirs()
+  const echo: ProviderFactory = () => ({
+    async *stream(request) {
+      const last = request.messages.at(-1)
+      yield { type: 'text-delta', text: last?.content ?? '' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const harness = await createHarness({ cwd, home, llmFactory: echo })
+  const execution = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'workflow', arguments: JSON.stringify({ steps: ['one', 'two'], carry: true }) }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, false)
+  assert.match(execution.results[0]?.content ?? '', /Previous result:\s*one/)
+  await harness.dispose()
+})
