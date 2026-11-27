@@ -115,6 +115,7 @@ export function mountShellTool(ctx: Context, options: ShellToolOptions): () => v
         timeoutMs: limit,
         maxOutputBytes,
         signal: context.signal,
+        ...(context.agent === undefined ? {} : { agent: context.agent }),
       })
       const notes: string[] = []
       if (result.timedOut) notes.push('timed out')

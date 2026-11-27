@@ -1,4 +1,4 @@
-/**
+﻿/**
  * shell seam：`ctx.shell` 的 service definition。
  *
  * 只声明“执行一条命令并返回结果”。Provider 决定本地进程、受限进程、远程
@@ -9,6 +9,7 @@
 
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
+import type { Agent } from '@new-harness/agent'
 
 /** 一次命令请求。 */
 export interface ShellRequest {
@@ -22,6 +23,8 @@ export interface ShellRequest {
   readonly maxOutputBytes?: number
   /** 取消信号。 */
   readonly signal?: AbortSignal
+  /** 调用方 agent；用于 per-agent sandbox。 */
+  readonly agent?: Agent
 }
 
 /** 一次命令结果。 */

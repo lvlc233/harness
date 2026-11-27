@@ -614,3 +614,27 @@ test('32) subagents.list/stop 控制活跃子 agent', async () => {
   assert.equal(harness.ctx.subagents.list().length, 0)
   await harness.dispose()
 })
+test('33) 子 agent 使用 preset sandboxDeny', async () => {
+  const { cwd, home } = await dirs()
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(join(home, 'presets', 'sandboxed.md'), `---
+sandboxDeny: ["blocked"]
+---
+Sandboxed child.
+`, 'utf8')
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  const start = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'subagent_start', arguments: JSON.stringify({ prompt: 'x', preset: 'sandboxed' }) }],
+    { agent: harness.agent.agent },
+  )
+  const childId = /childId=(\S+)/.exec(start.results[0]?.content ?? '')?.[1]
+  const child = harness.ctx.agents.list().find((agent) => String(agent.id) === childId)
+  const result = await harness.ctx.tools.execute(
+    [{ callId: 'c2', name: 'run_command', arguments: JSON.stringify({ command: 'blocked' }) }],
+    { agent: child },
+  )
+  assert.equal(result.results[0]?.isError, true)
+  assert.match(result.results[0]?.content ?? '', /sandbox denied/)
+  await harness.ctx.subagents.stop(childId!)
+  await harness.dispose()
+})

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 本地 subagent provider：为一次委派创建独立 record、子 agent 与父 scope 链。
  *
  * 子 agent 与父共享模型 route，但拥有自己的 record 与工具 scope；结果取子
@@ -16,6 +16,8 @@ import { scopeOf } from '@new-harness/scope'
 import { getPreset } from '@new-harness/preset'
 import { READ_ONLY_TOOLS } from '@new-harness/tool-policy'
 import { createApprovalPolicy } from '@new-harness/approval-policy'
+import { SandboxDeniedError } from '@new-harness/sandbox'
+import { resolve, sep } from 'node:path'
 import '@new-harness/session-persistence-jsonl'
 import type { OpenedSession } from '@new-harness/session-persistence-jsonl'
 import type {
@@ -32,6 +34,8 @@ export interface LocalSubagentOptions {
   readonly maxSteps?: number
   /** harness home；用于加载 preset。 */
   readonly home: string
+  /** 工作目录根；per-agent sandbox 使用。 */
+  readonly root: string
   /** 是否把子会话写入 JSONL；默认 true。 */
   readonly persist?: boolean
 }
@@ -88,6 +92,23 @@ export class LocalSubagentProvider implements SubagentProvider {
         const key = scopeOf(agentCtx)?.key ?? String(created.id)
         const scoped = new ScopedTools(this.ctx.tools, key, parentKeys)
         ;(created as typeof created & { scopedTools?: ScopedTools }).scopedTools = scoped
+        if (preset?.sandboxDeny !== undefined && preset.sandboxDeny.length > 0) {
+          const root = resolve(this.options.root)
+          ;(created as typeof created & { scopedSandbox?: { prepare(request: { command: string; cwd: string }): Promise<{ command: string; cwd: string }> } }).scopedSandbox = {
+            prepare: async (request) => {
+              const cwd = resolve(request.cwd)
+              if (cwd !== root && !cwd.startsWith(root + sep)) {
+                throw new SandboxDeniedError(`cwd "${request.cwd}" escapes the sandbox root`)
+              }
+              for (const pattern of preset.sandboxDeny ?? []) {
+                if (pattern.length > 0 && request.command.includes(pattern)) {
+                  throw new SandboxDeniedError(`command denied by sandbox: contains "${pattern}"`)
+                }
+              }
+              return { command: request.command, cwd }
+            },
+          }
+        }
         if (preset?.approval !== undefined) {
           const policy = createApprovalPolicy({
             ...(preset.approval.allow === undefined ? {} : { allow: preset.approval.allow.map((pattern) => new RegExp(pattern)) }),

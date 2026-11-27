@@ -233,6 +233,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     subagents.registerProvider(new LocalSubagentProvider(ctx, {
       route,
       home,
+      root: cwd,
       ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
     }))
     new SubagentDelegateTool(ctx)

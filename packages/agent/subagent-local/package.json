@@ -20,7 +20,8 @@
     "@new-harness/preset": "*",
     "@new-harness/tool-policy": "*",
     "@new-harness/approval": "*",
-    "@new-harness/approval-policy": "*"
+    "@new-harness/approval-policy": "*",
+    "@new-harness/sandbox": "*"
   },
   "devDependencies": {
     "@new-harness/agent": "*",
@@ -35,6 +36,7 @@
     "@new-harness/preset": "*",
     "@new-harness/tool-policy": "*",
     "@new-harness/approval": "*",
-    "@new-harness/approval-policy": "*"
+    "@new-harness/approval-policy": "*",
+    "@new-harness/sandbox": "*"
   }
 }

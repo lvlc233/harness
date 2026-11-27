@@ -137,6 +137,32 @@ export interface AgentApproval {
   decide(request: AgentApprovalRequest): boolean | Promise<boolean>
 }
 
+/** 一次 per-agent sandbox 准备请求。 */
+export interface AgentSandboxRequest {
+  /** 命令原文。 */
+  readonly command: string
+  /** 执行目录。 */
+  readonly cwd: string
+}
+
+/** per-agent sandbox 放行结果。 */
+export interface AgentSandboxPrepared {
+  /** 最终命令。 */
+  readonly command: string
+  /** 最终目录。 */
+  readonly cwd: string
+}
+
+/** per-agent sandbox 接口。 */
+export interface AgentSandbox {
+  /**
+   * 准备一条命令。
+   * @param request - 命令与目录。
+   * @returns 放行结果。
+   */
+  prepare(request: AgentSandboxRequest): Promise<AgentSandboxPrepared>
+}
+
 /**
  * 单个 agent 的只读观察面。
  *
@@ -154,6 +180,8 @@ export interface Agent {
   readonly sessionId?: string
   /** 可选的 per-agent 审批；省略时用全局 approval。 */
   readonly scopedApproval?: AgentApproval
+  /** 可选的 per-agent sandbox；省略时用全局 sandbox。 */
+  readonly scopedSandbox?: AgentSandbox
 }
 
 /**

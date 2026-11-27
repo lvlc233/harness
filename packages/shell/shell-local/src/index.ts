@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 本地 shell provider：通过 `ctx.subprocess` 启动命令并聚合输出。
  *
  * 合并 stdout/stderr，超时与取消都会 kill；输出按字节上限截断。spawn 前可
@@ -76,7 +76,7 @@ export class LocalShellProvider extends ShellService {
     const cwd = request.cwd === undefined ? this.root : resolve(request.cwd)
     const timeoutMs = Math.min(request.timeoutMs ?? this.timeoutMs, this.timeoutMs)
     const maxOutputBytes = Math.min(request.maxOutputBytes ?? this.maxOutputBytes, this.maxOutputBytes)
-    const sandbox = this.sandbox ?? this.ctx.sandbox
+    const sandbox = request.agent?.scopedSandbox ?? this.sandbox ?? this.ctx.sandbox
     let command = request.command
     let execCwd = cwd
     if (sandbox !== undefined) {
