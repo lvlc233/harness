@@ -47,6 +47,8 @@ export interface SubagentProviderRun {
   readonly child: AgentHandle
   /** 本次执行的结果；由 provider 决定何时 settle。 */
   readonly result: Promise<SubagentResult>
+  /** 追加一轮并返回结果；多轮子 agent 使用。 */
+  readonly send?: (content: string) => Promise<SubagentResult>
 }
 
 /** 子 agent 后端；创建子 agent 与解释结果都由它负责。 */
@@ -77,6 +79,12 @@ export interface SubagentActivation {
   readonly result: Promise<SubagentResult>
   /** 给这个子 agent 追加一条输入。 */
   send(content: string): void
+  /**
+   * 追加输入并等待这一轮结果。
+   * @param content - 新输入。
+   * @returns 子 agent 结果。
+   */
+  sendAndWait(content: string): Promise<SubagentResult>
   /** 取消这个子 agent 当前工作；原因记为 parent。 */
   interrupt(): void
   /** 只关掉这一次 activation；幂等。 */

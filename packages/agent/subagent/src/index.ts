@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Subagent service（`ctx.subagents`）：一次 activation 就是一次子 agent 执行。
  *
  * 本层持有父子树、深度、投递与 child-first 释放；创建子 agent 与解释结果
@@ -165,6 +165,11 @@ export class SubagentRuntime extends Service {
       send: (content: string): void => {
         if (disposed) fail('SUBAGENT_DISPOSED', `activation "${id}" is disposed`)
         child.send({ content, source: 'parent' })
+      },
+      sendAndWait: async (content: string) => {
+        if (disposed) fail('SUBAGENT_DISPOSED', `activation "${id}" is disposed`)
+        if (run.send === undefined) fail('SUBAGENT_INVALID', 'this subagent provider does not support multi-turn sends')
+        return await run.send(content)
       },
       interrupt: (): void => {
         if (disposed) fail('SUBAGENT_DISPOSED', `activation "${id}" is disposed`)

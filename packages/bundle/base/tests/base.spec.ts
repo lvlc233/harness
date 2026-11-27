@@ -543,3 +543,26 @@ You are CHILD PRESET.
   assert.ok(!requests[0]?.tools?.some((tool) => tool.name === 'run_command'))
   await harness.dispose()
 })
+test('30) subagent_start/send/stop 支持多轮子 agent', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('turn') })
+  const start = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'subagent_start', arguments: JSON.stringify({ prompt: 'one' }) }],
+    { agent: harness.agent.agent },
+  )
+  const childId = /childId=(\S+)/.exec(start.results[0]?.content ?? '')?.[1]
+  assert.ok(childId)
+  const sent = await harness.ctx.tools.execute(
+    [{ callId: 'c2', name: 'subagent_send', arguments: JSON.stringify({ childId, content: 'two' }) }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(sent.results[0]?.isError, false)
+  assert.match(sent.results[0]?.content ?? '', /turn/)
+  const stopped = await harness.ctx.tools.execute(
+    [{ callId: 'c3', name: 'subagent_stop', arguments: JSON.stringify({ childId }) }],
+    { agent: harness.agent.agent },
+  )
+  assert.match(stopped.results[0]?.content ?? '', /stopped/)
+  assert.equal(harness.ctx.agents.list().length, 1)
+  await harness.dispose()
+})

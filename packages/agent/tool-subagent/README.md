@@ -1,5 +1,5 @@
 ﻿---
-description: "The model-facing `delegate` tool behind `ctx.subagentDelegate`: resolves the calling agent from tool execution context, starts one subagent activation, and returns the child's final answer."
+description: "The model-facing `delegate, subagent_start, subagent_send, and subagent_stop` tool behind `ctx.subagentDelegate`: resolves the calling agent from tool execution context, starts one subagent activation, and returns the child's final answer."
 kind: "package-reference"
 ---
 

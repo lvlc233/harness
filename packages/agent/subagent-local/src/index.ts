@@ -111,8 +111,7 @@ export class LocalSubagentProvider implements SubagentProvider {
         scopeParents: parentKeys,
       },
     })
-    child.send({ content: request.prompt, source: 'parent' })
-    const result = child.whenIdle().then(() => {
+    const readResult = () => {
       const last = record.deriveMessages().at(-1)
       const content = typeof last?.content === 'string' ? last.content : ''
       return {
@@ -120,10 +119,18 @@ export class LocalSubagentProvider implements SubagentProvider {
         ...(opened === undefined ? {} : { sessionId: opened.sessionId }),
         content,
       }
-    }).finally(async () => {
-      await persistence?.flush()
+    }
+    child.agent.ctx.effect(() => () => {
+      void persistence?.flush()
       this.ctx.records.remove(brandString<RecordId>(record.id))
-    })
-    return { child, result }
+    }, 'subagent-local.record')
+    child.send({ content: request.prompt, source: 'parent' })
+    const result = child.whenIdle().then(readResult)
+    const send = async (content: string) => {
+      child.send({ content, source: 'parent' })
+      await child.whenIdle()
+      return readResult()
+    }
+    return { child, result, send }
   }
 }

@@ -64,7 +64,7 @@ subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
 - **没有父会话链接。** 子会话标题是 `subagent <label>`，不关联父会话。
 - **preset 只应用一部分。** delegate.preset 应用 prompt、模型与工具 allow/deny；readOnly/审批/sandbox 字段不作用于子 agent。
 - **只继承工具。** 子 agent 不注册自己的工具；`scopedTools` 解析到父服务。
-- **只有一个 prompt。** 这个 provider 不暴露多轮 send。
+- **多轮是显式的。** provider 返回 send；用 subagent_send 或 ctivation.sendAndWait 继续，subagent_stop 释放。
 - **结果不流式。** 父等最终文本。
 - **没有 team/workflow。** 只有单次委派。
 
