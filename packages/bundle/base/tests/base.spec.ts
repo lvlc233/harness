@@ -512,3 +512,34 @@ test('28) 子会话记录父会话 id', async () => {
   assert.equal(child?.parent, harness.sessionId)
   await harness.dispose()
 })
+test('29) delegate preset 影响子 agent 的 prompt、模型与工具', async () => {
+  const { cwd, home } = await dirs()
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(join(home, 'presets', 'child.md'), `---
+model: child-preset-model
+tools:
+  deny: [run_command]
+---
+You are CHILD PRESET.
+`, 'utf8')
+  const requests: ChatRequest[] = []
+  const models: string[] = []
+  const factory: ProviderFactory = (route) => ({
+    async *stream(request) {
+      models.push(route.model)
+      requests.push(request)
+      yield { type: 'text-delta', text: 'ok' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const harness = await createHarness({ cwd, home, llmFactory: factory })
+  const execution = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'delegate', arguments: JSON.stringify({ prompt: 'x', preset: 'child' }) }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, false)
+  assert.match(requests[0]?.messages[0]?.content ?? '', /CHILD PRESET/)
+  assert.ok(models.includes('child-preset-model'))
+  assert.ok(!requests[0]?.tools?.some((tool) => tool.name === 'run_command'))
+  await harness.dispose()
+})

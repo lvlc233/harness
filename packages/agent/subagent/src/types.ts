@@ -37,6 +37,8 @@ export interface SubagentProviderRequest {
   readonly route?: { readonly provider?: string; readonly model?: string }
   /** 父会话 id；用于子会话元数据。 */
   readonly parentSessionId?: string
+  /** 子 agent 使用的 preset 名。 */
+  readonly preset?: string
 }
 
 /** provider 准备好子执行之后交回本层的东西。 */
@@ -97,6 +99,8 @@ export interface StartActivationOptions {
   readonly route?: { readonly provider?: string; readonly model?: string }
   /** 父会话 id；用于子会话元数据。 */
   readonly parentSessionId?: string
+  /** 子 agent 使用的 preset 名。 */
+  readonly preset?: string
 }
 
 /** {@link SubagentError} 携带的稳定错误码。 */

@@ -62,7 +62,7 @@ subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
 ## Known Limitations and Deferred Work
 
 - **没有父会话链接。** 子会话标题是 `subagent <label>`，不关联父会话。
-- **默认同 provider。** delegate.model 可覆盖子模型；换 provider 需要按子 route。
+- **preset 只应用一部分。** delegate.preset 应用 prompt、模型与工具 allow/deny；readOnly/审批/sandbox 字段不作用于子 agent。
 - **只继承工具。** 子 agent 不注册自己的工具；`scopedTools` 解析到父服务。
 - **只有一个 prompt。** 这个 provider 不暴露多轮 send。
 - **结果不流式。** 父等最终文本。

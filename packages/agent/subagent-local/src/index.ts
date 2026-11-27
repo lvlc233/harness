@@ -13,6 +13,7 @@ import type { ModelRoute } from '@new-harness/llm'
 import type { RecordId } from '@new-harness/record'
 import { ScopedTools } from '@new-harness/tools'
 import { scopeOf } from '@new-harness/scope'
+import { getPreset } from '@new-harness/preset'
 import '@new-harness/session-persistence-jsonl'
 import type { OpenedSession } from '@new-harness/session-persistence-jsonl'
 import type {
@@ -27,6 +28,8 @@ export interface LocalSubagentOptions {
   readonly route: ModelRoute
   /** 子 agent 单轮最大步数。 */
   readonly maxSteps?: number
+  /** harness home；用于加载 preset。 */
+  readonly home: string
   /** 是否把子会话写入 JSONL；默认 true。 */
   readonly persist?: boolean
 }
@@ -75,20 +78,36 @@ export class LocalSubagentProvider implements SubagentProvider {
         ...(request.parentSessionId === undefined ? {} : { parent: request.parentSessionId }),
       })
     }
+    const preset = request.preset === undefined ? undefined : await getPreset(this.options.home, request.preset)
     const record = opened?.record ?? this.ctx.records.spawn([], {})
     const child = await this.ctx.agents.create({
       ...(parentScope === undefined ? {} : { parent: parentScope }),
       setup: (agentCtx, created) => {
         const key = scopeOf(agentCtx)?.key ?? String(created.id)
-        ;(created as typeof created & { scopedTools?: ScopedTools }).scopedTools = new ScopedTools(this.ctx.tools, key, parentKeys)
+        const scoped = new ScopedTools(this.ctx.tools, key, parentKeys)
+        ;(created as typeof created & { scopedTools?: ScopedTools }).scopedTools = scoped
+        if (preset?.tools !== undefined) {
+          const fallback = preset.tools.fallback ?? 'deny'
+          if (fallback === 'allow') {
+            if (preset.tools.deny !== undefined) scoped.restrict({ deny: preset.tools.deny })
+          } else {
+            scoped.restrict({
+              allow: preset.tools.allow ?? [],
+              ...(preset.tools.deny === undefined ? {} : { deny: preset.tools.deny }),
+            })
+          }
+        }
       },
       driver: {
         record: record.id,
         route: {
-          provider: request.route?.provider ?? this.options.route.provider,
-          model: request.route?.model ?? this.options.route.model,
+          provider: request.route?.provider ?? preset?.provider ?? this.options.route.provider,
+          model: request.route?.model ?? preset?.model ?? this.options.route.model,
         },
-        ...(this.options.maxSteps === undefined ? {} : { maxSteps: this.options.maxSteps }),
+        ...(preset?.content === undefined ? {} : { systemPrompt: preset.content }),
+        ...((preset?.maxSteps ?? this.options.maxSteps) === undefined
+          ? {}
+          : { maxSteps: preset?.maxSteps ?? this.options.maxSteps }),
         scopeParents: parentKeys,
       },
     })

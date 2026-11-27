@@ -1,4 +1,4 @@
-﻿/**
+/**
  * loop service（`ctx.agentLoop`）：向 `ctx.agents` 注册一个 driver 工厂，
  * 每个 agent 的一轮输入按 ReAct step 循环推进：组装材料、调模型、执行工具，
  * 直到模型不再请求工具；全过程写进绑定好的 record。
@@ -84,13 +84,15 @@ function readBinding(payload: unknown): LoopBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter } = payload as {
+  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt } = payload as {
     record?: unknown
     route?: unknown
     maxSteps?: unknown
     maxParallelToolCalls?: unknown
     compact?: unknown
     toolFilter?: unknown
+    scopeParents?: unknown
+    systemPrompt?: unknown
   }
   if (typeof record !== 'string' || record.trim() === '') {
     throw new Error('agent loop binding.record must be a non-empty record id')
@@ -122,6 +124,12 @@ function readBinding(payload: unknown): LoopBinding {
   if (toolFilter !== undefined && typeof toolFilter !== 'function') {
     throw new Error('agent loop binding.toolFilter must be a function')
   }
+  if (scopeParents !== undefined && (!Array.isArray(scopeParents) || scopeParents.some((key) => typeof key !== 'string'))) {
+    throw new Error('agent loop binding.scopeParents must be a string array')
+  }
+  if (systemPrompt !== undefined && typeof systemPrompt !== 'string') {
+    throw new Error('agent loop binding.systemPrompt must be a string')
+  }
   return {
     record: record as RecordId,
     route: { provider, model },
@@ -135,6 +143,8 @@ function readBinding(payload: unknown): LoopBinding {
     ...(toolFilter === undefined
       ? {}
       : { toolFilter: toolFilter as LoopBinding['toolFilter'] }),
+    ...(scopeParents === undefined ? {} : { scopeParents: scopeParents as readonly string[] }),
+    ...(systemPrompt === undefined ? {} : { systemPrompt: systemPrompt as string }),
   }
 }
 
@@ -284,10 +294,13 @@ class LoopDriver implements AgentDriver {
         injected,
         tools: this.#ctx.tools.schemas(binding.toolFilter, scopeKeysOf(agent, binding)),
       })
+      const system = [assembly.system, binding.systemPrompt ?? '']
+        .filter((part) => part.length > 0)
+        .join('\n\n')
       const requestMessages =
-        assembly.system === ''
+        system === ''
           ? assembly.messages
-          : [{ role: 'system' as const, content: assembly.system }, ...assembly.messages]
+          : [{ role: 'system' as const, content: system }, ...assembly.messages]
       const controller = new AbortController()
       this.#inflight = controller
       try {
