@@ -1,4 +1,4 @@
-﻿const log = document.getElementById('log')
+const log = document.getElementById('log')
 const form = document.getElementById('form')
 const input = document.getElementById('input')
 const send = document.getElementById('send')
@@ -182,14 +182,38 @@ async function refreshSessions(selected) {
     if (!response.ok) return
     sessionSelect.textContent = ''
     const byId = new Map(data.sessions.map((session) => [session.id, session]))
+    const children = new Map()
     for (const session of data.sessions) {
+      if (!session.parent) continue
+      const list = children.get(session.parent) ?? []
+      list.push(session)
+      children.set(session.parent, list)
+    }
+    const optionFor = (session) => {
       const option = document.createElement('option')
       option.value = session.id
-      const parent = session.parent ? byId.get(session.parent) : undefined
       const prefix = session.parent ? '↳ ' : ''
-      const parentLabel = parent ? ' ← ' + (parent.title || parent.preview || parent.id) : ''
-      option.textContent = prefix + (session.title || session.preview || session.id) + (session.preset ? ' [' + session.preset + ']' : '') + parentLabel
-      sessionSelect.append(option)
+      option.textContent = prefix + (session.title || session.preview || session.id) + (session.preset ? ' [' + session.preset + ']' : '')
+      return option
+    }
+    const grouped = new Set()
+    for (const session of data.sessions) {
+      if (session.parent && byId.has(session.parent)) continue
+      const kids = children.get(session.id) ?? []
+      if (kids.length === 0) {
+        sessionSelect.append(optionFor(session))
+        continue
+      }
+      const group = document.createElement('optgroup')
+      group.label = session.title || session.preview || session.id
+      group.append(optionFor(session))
+      for (const child of kids) group.append(optionFor(child))
+      sessionSelect.append(group)
+      grouped.add(session.id)
+    }
+    for (const [parent, kids] of children) {
+      if (grouped.has(parent)) continue
+      for (const child of kids) sessionSelect.append(optionFor(child))
     }
     if (selected) sessionSelect.value = selected
   } catch {
