@@ -270,7 +270,21 @@ export class ScopedLayers<T> {
    * @returns 值；没有时为 undefined。
    */
   get(scope: string | undefined, name: string): T | undefined {
-    return (scope === undefined ? undefined : this.layers.get(scope)?.get(name)) ?? this.global.get(name)
+    return this.getFor(scope === undefined ? [] : [scope], name)
+  }
+
+  /**
+   * 沿 scope 链读取一项。
+   * @param scopes - 从远到近的 scope key。
+   * @param name - 名称。
+   * @returns 值；没有时为 undefined。
+   */
+  getFor(scopes: readonly string[], name: string): T | undefined {
+    for (let index = scopes.length - 1; index >= 0; index -= 1) {
+      const value = this.layers.get(scopes[index]!)?.get(name)
+      if (value !== undefined) return value
+    }
+    return this.global.get(name)
   }
 
   /**
@@ -279,8 +293,19 @@ export class ScopedLayers<T> {
    * @returns 名称到值的数组，scope 层覆盖全局。
    */
   entries(scope: string | undefined): readonly [string, T][] {
+    return this.entriesFor(scope === undefined ? [] : [scope])
+  }
+
+  /**
+   * 沿 scope 链读取合并视图。
+   * @param scopes - 从远到近的 scope key。
+   * @returns 名称到值的数组。
+   */
+  entriesFor(scopes: readonly string[]): readonly [string, T][] {
     const merged = new Map(this.global)
-    for (const [name, value] of this.layers.get(scope ?? '') ?? []) merged.set(name, value)
+    for (const scope of scopes) {
+      for (const [name, value] of this.layers.get(scope) ?? []) merged.set(name, value)
+    }
     return Object.freeze([...merged.entries()])
   }
 

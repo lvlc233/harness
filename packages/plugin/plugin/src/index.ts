@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 本地插件：加载 `<home>/plugins/*.mjs`，调用每个模块导出的 `apply(ctx, api)`。
  *
  * 插件是任意代码，拥有完整 ctx；加载失败只记录错误，不让宿主启动失败。
@@ -14,6 +14,7 @@ import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import type { ToolDefinition } from '@new-harness/tools'
 import type { Agent } from '@new-harness/agent'
+import { scopeOf } from '@new-harness/scope'
 
 /** 插件拿到的 API。 */
 export interface PluginApi {
@@ -90,7 +91,7 @@ export async function loadPlugins(ctx: Context, options: { home: string }): Prom
       await (apply as PluginApply)(ctx, {
         home: options.home,
         declareTool: (agent, definition) => ctx.tools.declare(definition, {
-          scope: typeof agent === 'string' ? agent : String(agent.id),
+          scope: typeof agent === 'string' ? agent : (scopeOf(agent.ctx)?.key ?? String(agent.id)),
         }),
       })
       infos.push({ name, path, status: 'loaded', ...(version === undefined ? {} : { version }) })
@@ -259,7 +260,7 @@ export class PluginHost extends Service {
       const api: PluginApi = {
         home: this.home,
         declareTool: (agent, definition) => {
-          const agentId = typeof agent === 'string' ? agent : String(agent.id)
+          const agentId = typeof agent === 'string' ? agent : (scopeOf(agent.ctx)?.key ?? String(agent.id))
           const remove = this.ctx.tools.declare(definition, { scope: agentId })
           cleanups.push(remove)
           return remove

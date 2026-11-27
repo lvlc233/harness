@@ -164,7 +164,7 @@ None. Scopes have no effect on the request prefix or on message ordering.
 These are current constraints of the contract, not a task backlog.
 
 - **Partially consumed.** `createScope` backs each agent context (`scopeOf(agent.ctx)`) and `ScopedLayers` backs tool layers; `ScopeRegistry` is still not wired into jobs or MCP.
-- **Only flat scope layers.** `ScopedLayers` has no parent-chain merge or `NamedEntries`; it is a minimal global + exact-scope map.
+- **Explicit scope chains.** `ScopedLayers` merges the keys the caller passes; it does not infer the Cordis parent chain itself.
 - **No event routing or filtering.** Scopes only decide the lifetime of what is registered on them. There is no "emit to this scope" and no per-scope event channel; listeners registered through `scope.ctx` still observe the global stream while alive.
 - **`active` only knows what it was told.** Registrations made directly on `scope.ctx` are disposed correctly but never counted. Long-running work has to bracket itself with `track()` to show up.
 - **Keys are registry-local.** `createScope()` scopes are not in the registry at all, so `get()`/`has()`/`list()` cannot find them; only `scopeOf()` can. Two registries can hold the same key.

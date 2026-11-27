@@ -1,4 +1,4 @@
-/**
+﻿/**
  * tools service（`ctx.tools`）：工具声明注册表，以及有界并发的执行器。
  *
  * 注册与执行都不认识 agent、record 或 loop：调用方给声明，执行方给调用
@@ -25,6 +25,16 @@ export * from './types.ts'
 
 /** 未显式给出并发上限时使用的默认值。 */
 const DEFAULT_MAX_PARALLEL = 10
+
+/**
+ * 把单个 scope 或 scope 链规范化为数组。
+ * @param scope - 单个 key 或链。
+ * @returns 从远到近的 key 数组。
+ */
+function scopesOf(scope: string | readonly string[] | undefined): readonly string[] {
+  if (scope === undefined) return []
+  return typeof scope === 'string' ? [scope] : scope
+}
 
 /**
  * 把任意错误压成一行可读文本。
@@ -110,9 +120,8 @@ export class ToolRegistry extends Service {
    * @param name - 工具名。
    * @returns 是否可见。
    */
-  private allows(scope: string | undefined, name: string): boolean {
-    if (scope === undefined) return true
-    for (const restriction of this.restrictions.get(scope) ?? []) {
+  private allows(scopes: readonly string[], name: string): boolean {
+    for (const scope of scopes) for (const restriction of this.restrictions.get(scope) ?? []) {
       if (restriction.allow !== undefined && !restriction.allow.includes(name)) return false
       if (restriction.deny?.includes(name) === true) return false
     }
@@ -125,9 +134,10 @@ export class ToolRegistry extends Service {
    * @param scope - 解析时使用的 scope key；省略只看全局。
    * @returns 只含 name/description/parameters 的 schema 数组。
    */
-  schemas(filter?: (tool: ToolSchema) => boolean, scope?: string): readonly ToolSchema[] {
-    const schemas = this.layers.entries(scope)
-      .filter(([name]) => this.allows(scope, name))
+  schemas(filter?: (tool: ToolSchema) => boolean, scope?: string | readonly string[]): readonly ToolSchema[] {
+    const scopes = scopesOf(scope)
+    const schemas = this.layers.entriesFor(scopes)
+      .filter(([name]) => this.allows(scopes, name))
       .map(([, tool]) => Object.freeze({
         name: tool.name,
         description: tool.description,
@@ -156,11 +166,12 @@ export class ToolRegistry extends Service {
     let next = 0
 
     const runOne = async (call: ToolCall): Promise<ToolCallResult> => {
-      const tool = this.layers.get(options.scope, call.name)
+      const scopes = scopesOf(options.scopes ?? options.scope)
+      const tool = this.layers.getFor(scopes, call.name)
       if (tool === undefined) {
         return { callId: call.callId, name: call.name, content: `unknown tool "${call.name}"`, isError: true }
       }
-      if (!this.allows(options.scope, call.name)) {
+      if (!this.allows(scopes, call.name)) {
         return { callId: call.callId, name: call.name, content: `tool "${call.name}" is not available in this scope`, isError: true }
       }
       let input: unknown
@@ -244,14 +255,17 @@ export default ToolRegistry
 export class ScopedTools {
   private readonly root: ToolRegistry
   private readonly scope: string
+  private readonly parents: readonly string[]
 
   /**
    * @param root - 根工具注册表。
    * @param scope - 固定 scope key，通常是 agent id。
+   * @param parents - 从远到近的父 scope key。
    */
-  constructor(root: ToolRegistry, scope: string) {
+  constructor(root: ToolRegistry, scope: string, parents: readonly string[] = []) {
     this.root = root
     this.scope = scope
+    this.parents = parents
   }
 
   /**
@@ -278,7 +292,7 @@ export class ScopedTools {
    * @returns schema 数组。
    */
   schemas(filter?: (tool: ToolSchema) => boolean): readonly ToolSchema[] {
-    return this.root.schemas(filter, this.scope)
+    return this.root.schemas(filter, [...this.parents, this.scope])
   }
 
   /**
@@ -288,7 +302,7 @@ export class ScopedTools {
    * @returns 执行结果。
    */
   execute(calls: readonly ToolCall[], options: ExecuteOptions = {}): Promise<ToolExecution> {
-    return this.root.execute(calls, { ...options, scope: this.scope })
+    return this.root.execute(calls, { ...options, scopes: [...this.parents, this.scope] })
   }
 }
 

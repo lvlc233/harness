@@ -184,6 +184,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   await ctx.use(ContextRegistry)
   await ctx.use(ToolRegistry)
   new ScopeRegistry(ctx)
+  const harnessScope = ctx.scopes.root()
   const persistence = new SessionPersistence(ctx, { home })
   const requestedSession = options.sessionId
     ?? (options.resume === true ? await persistence.latest() : undefined)
@@ -287,8 +288,10 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     ? createSummarizingCompactor({ llm: ctx.llm, route, maxChars: maxHistoryChars })
     : (messages: readonly LlmMessage[]) => compactMessages(messages, { maxChars: maxHistoryChars })
   const agent = await ctx.agents.create({
+    parent: harnessScope,
     setup: (agentCtx, created) => {
-      const scoped = new ScopedTools(ctx.tools, String(created.id))
+      const scopeKey = scopeOf(agentCtx)?.key ?? String(created.id)
+      const scoped = new ScopedTools(ctx.tools, scopeKey, [harnessScope.key])
       agentCtx.provide('scopedTools', scoped)
       if (preset?.tools !== undefined) {
         const fallback = preset.tools.fallback ?? 'deny'

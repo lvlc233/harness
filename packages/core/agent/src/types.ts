@@ -9,6 +9,7 @@
 
 import type { Branded } from '@new-harness/brand'
 import type { Context } from 'cordis'
+import type { Scope } from '@new-harness/scope'
 
 /** agent 身份；与 record id、call id 等字符串在类型上不可互换。 */
 export type AgentId = Branded<'AgentId'>
@@ -108,6 +109,8 @@ export interface AgentOptions {
    * 抛出异常或返回 rejection 都会回滚这次创建。
    */
   setup?: (agentCtx: Context, agent: Agent) => void | Promise<void>
+  /** 父作用域；省略时挂在 service context 下。 */
+  readonly parent?: Scope
   /** 转发给已注册 driver 工厂的不透明负载；agent 不解释其形状。 */
   driver?: unknown
 }

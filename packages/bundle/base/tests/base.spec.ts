@@ -360,8 +360,27 @@ test('18) agent.ctx.scopedTools 自动带 agent scope', async () => {
   assert.equal(harness.ctx.scopes.has('agent:' + String(harness.agent.agent.id)), true)
   assert.equal(harness.ctx.tools.schemas().some((tool) => tool.name === 'agent_local'), false)
   assert.equal(
-    harness.ctx.tools.schemas(undefined, String(harness.agent.agent.id)).some((tool) => tool.name === 'agent_local'),
+    harness.ctx.tools.schemas(undefined, 'agent:' + String(harness.agent.agent.id)).some((tool) => tool.name === 'agent_local'),
     true,
   )
+  await harness.dispose()
+})
+test('19) root scope 工具被 agent scope 继承', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  const rootKey = harness.ctx.scopes.root().key
+  harness.ctx.tools.declare({
+    name: 'root_tool',
+    description: 'root',
+    parameters: { type: 'object', properties: {} },
+    execute: () => ({ content: 'ok' }),
+  }, { scope: rootKey })
+  const agentKey = 'agent:' + String(harness.agent.agent.id)
+  assert.equal(harness.ctx.tools.schemas(undefined, agentKey).some((tool) => tool.name === 'root_tool'), false)
+  assert.equal(
+    harness.ctx.tools.schemas(undefined, [rootKey, agentKey]).some((tool) => tool.name === 'root_tool'),
+    true,
+  )
+  assert.equal(harness.agent.agent.ctx.scopedTools.schemas().some((tool) => tool.name === 'root_tool'), true)
   await harness.dispose()
 })

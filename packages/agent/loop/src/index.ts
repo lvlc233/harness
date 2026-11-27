@@ -1,4 +1,4 @@
-﻿/**
+/**
  * loop service（`ctx.agentLoop`）：向 `ctx.agents` 注册一个 driver 工厂，
  * 每个 agent 的一轮输入按 ReAct step 循环推进：组装材料、调模型、执行工具，
  * 直到模型不再请求工具；全过程写进绑定好的 record。
@@ -12,6 +12,7 @@
 import { brandString } from '@new-harness/brand'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
+import { scopeOf } from '@new-harness/scope'
 import type {
   Agent,
   AgentDriver,
@@ -28,6 +29,21 @@ export * from './types.ts'
 
 /** 一轮里允许的最大 step 数；防止工具调用死循环。 */
 const DEFAULT_MAX_STEPS = 8
+
+/**
+ * 从 agent 的 scope 链生成工具 scope keys。
+ * @param agent - 当前 agent。
+ * @returns 从远到近的 key；没有 scope 时退回 agent id。
+ */
+function scopeKeysOf(agent: Agent): readonly string[] {
+  const keys: string[] = []
+  let scope = scopeOf(agent.ctx)
+  while (scope !== undefined) {
+    keys.unshift(scope.key)
+    scope = scope.parent
+  }
+  return keys.length === 0 ? [String(agent.id)] : keys
+}
 
 /**
  * 把 record 派生出来的消息翻译成 llm 的消息形状。
@@ -262,7 +278,7 @@ class LoopDriver implements AgentDriver {
         recordId: record.id,
         messages,
         injected,
-        tools: this.#ctx.tools.schemas(binding.toolFilter, String(agent.id)),
+        tools: this.#ctx.tools.schemas(binding.toolFilter, scopeKeysOf(agent)),
       })
       const requestMessages =
         assembly.system === ''
@@ -329,7 +345,7 @@ class LoopDriver implements AgentDriver {
         const execution = await this.#ctx.tools.execute(reply.toolCalls, {
           signal: controller.signal,
           maxParallelToolCalls: binding.maxParallelToolCalls,
-          scope: String(agent.id),
+          scopes: scopeKeysOf(agent),
         }).catch((error: unknown) => {
           // 工具批执行失败（取消/内部异常）时，record 里已经有一条带 tool calls
           // 的 assistant；必须为每个调用补一条 isError 结果，否则下一轮请求会
