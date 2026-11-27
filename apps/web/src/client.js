@@ -181,10 +181,14 @@ async function refreshSessions(selected) {
     const data = await response.json()
     if (!response.ok) return
     sessionSelect.textContent = ''
+    const byId = new Map(data.sessions.map((session) => [session.id, session]))
     for (const session of data.sessions) {
       const option = document.createElement('option')
       option.value = session.id
-      option.textContent = (session.title || session.preview || session.id) + (session.preset ? ' [' + session.preset + ']' : '')
+      const parent = session.parent ? byId.get(session.parent) : undefined
+      const prefix = session.parent ? '↳ ' : ''
+      const parentLabel = parent ? ' ← ' + (parent.title || parent.preview || parent.id) : ''
+      option.textContent = prefix + (session.title || session.preview || session.id) + (session.preset ? ' [' + session.preset + ']' : '') + parentLabel
       sessionSelect.append(option)
     }
     if (selected) sessionSelect.value = selected
