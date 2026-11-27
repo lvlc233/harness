@@ -65,7 +65,10 @@ export class LocalSubagentProvider implements SubagentProvider {
       },
       driver: {
         record: record.id,
-        route: this.options.route,
+        route: {
+          provider: request.route?.provider ?? this.options.route.provider,
+          model: request.route?.model ?? this.options.route.model,
+        },
         ...(this.options.maxSteps === undefined ? {} : { maxSteps: this.options.maxSteps }),
         scopeParents: parentKeys,
       },

@@ -17,6 +17,7 @@ interface DelegateInput {
   readonly prompt: string
   readonly label?: string
   readonly provider?: string
+  readonly model?: string
 }
 
 /**
@@ -30,10 +31,12 @@ function parseInput(input: unknown): DelegateInput | undefined {
   if (typeof value.prompt !== 'string' || value.prompt.length === 0) return undefined
   if (value.label !== undefined && typeof value.label !== 'string') return undefined
   if (value.provider !== undefined && typeof value.provider !== 'string') return undefined
+  if (value.model !== undefined && typeof value.model !== 'string') return undefined
   return {
     prompt: value.prompt,
     ...(value.label === undefined ? {} : { label: value.label }),
     ...(value.provider === undefined ? {} : { provider: value.provider }),
+    ...(value.model === undefined ? {} : { model: value.model }),
   }
 }
 
@@ -65,6 +68,7 @@ export class SubagentDelegateTool extends Service {
           prompt: { type: 'string', description: 'The task for the child agent.' },
           label: { type: 'string', description: 'Optional short label for this child.' },
           provider: { type: 'string', description: 'Optional subagent provider name.' },
+          model: { type: 'string', description: 'Optional model override for the child.' },
         },
         required: ['prompt'],
         additionalProperties: false,
@@ -88,6 +92,7 @@ export class SubagentDelegateTool extends Service {
             prompt: parsed.prompt,
             ...(parsed.label === undefined ? {} : { label: parsed.label }),
             ...(parsed.provider === undefined ? {} : { provider: parsed.provider }),
+            ...(parsed.model === undefined ? {} : { route: { model: parsed.model } }),
           })
         } catch (error) {
           return { content: `delegate failed: ${describe(error)}`, isError: true }

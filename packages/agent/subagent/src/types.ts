@@ -31,6 +31,8 @@ export interface SubagentProviderRequest {
   readonly label?: string
   /** 这个子 agent 在树中的深度；根为 0。 */
   readonly depth: number
+  /** 子 agent 的模型覆盖。 */
+  readonly route?: { readonly provider?: string; readonly model?: string }
 }
 
 /** provider 准备好子执行之后交回本层的东西。 */
@@ -87,6 +89,8 @@ export interface StartActivationOptions {
   readonly maxDepth?: number
   /** 指定 provider；缺省用第一个注册的。 */
   readonly provider?: string
+  /** 子 agent 的模型覆盖。 */
+  readonly route?: { readonly provider?: string; readonly model?: string }
 }
 
 /** {@link SubagentError} 携带的稳定错误码。 */

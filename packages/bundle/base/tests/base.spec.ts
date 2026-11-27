@@ -415,3 +415,22 @@ test('21) 子 agent 拥有独立 scopedTools', async () => {
   await activation.dispose()
   await harness.dispose()
 })
+test('22) delegate 可覆盖子 agent 模型', async () => {
+  const { cwd, home } = await dirs()
+  const models: string[] = []
+  const factory: ProviderFactory = (route) => ({
+    async *stream() {
+      models.push(route.model)
+      yield { type: 'text-delta', text: 'ok' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const harness = await createHarness({ cwd, home, llmFactory: factory })
+  const execution = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'delegate', arguments: JSON.stringify({ prompt: 'x', model: 'child-model' }) }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, false)
+  assert.ok(models.includes('child-model'))
+  await harness.dispose()
+})

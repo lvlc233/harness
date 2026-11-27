@@ -62,7 +62,7 @@ subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
 ## Known Limitations and Deferred Work
 
 - **子会话不持久化。** 运行后 record 被移除。
-- **只能同 route。** 还不能按子 agent 覆盖模型。
+- **默认同 provider。** delegate.model 可覆盖子模型；换 provider 需要按子 route。
 - **只继承工具。** 子 agent 不注册自己的工具；`scopedTools` 解析到父服务。
 - **只有一个 prompt。** 这个 provider 不暴露多轮 send。
 - **结果不流式。** 父等最终文本。

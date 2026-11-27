@@ -62,7 +62,7 @@ None; the child has a separate record and request.
 ## Known Limitations and Deferred Work
 
 - **No persisted child session.** The child record is removed after the run.
-- **Same route only.** No per-child model override yet.
+- **Same provider by default.** delegate.model can override the child model; a different provider needs a per-child route.
 - **Inherited tools only.** Child-specific tools are not registered; `scopedTools` resolves to the parent service.
 - **One prompt.** `send`/multi-turn child control is not exposed by this provider.
 - **No result streaming.** The parent waits for the final text.

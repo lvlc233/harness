@@ -140,6 +140,7 @@ export class SubagentRuntime extends Service {
       prompt: options.prompt,
       ...(options.label === undefined ? {} : { label: options.label }),
       depth,
+      ...(options.route === undefined ? {} : { route: options.route }),
     })
     const childId = String(run.child.agent.id)
     if (this.byChild.has(childId)) {
