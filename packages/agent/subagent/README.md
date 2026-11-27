@@ -1,5 +1,5 @@
 ﻿---
-description: "The `SubagentRuntime` service behind `ctx.subagents`: each activation is one child-agent execution, with a provider seam, runtime tree membership, depth limits, and child-first disposal."
+description: "The `SubagentRuntime` service behind `ctx.subagents`: each activation is one child-agent execution with a provider seam, activation nodes, depth limits, and child-first disposal; the parent-child tree itself lives in `@new-harness/agent-relation`."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/subagent` provides `ctx.subagents`. An **activation** is one child-agent execution: a provider creates the child agent, and the runtime owns the parent-child tree, depth, delivery, cancellation, and child-first disposal. `startActivation()` returns a `SubagentActivation` handle — `childId`, `name`, `depth`, `result`, `send()`, `interrupt()`, `dispose()` — not a relation record. The parent-child relation is the runtime tree itself; there is no global relation store.
+`@new-harness/subagent` provides `ctx.subagents`. An **activation** is one child-agent execution: a provider creates the child agent, and the runtime owns the activation nodes, delivery, cancellation, and child-first disposal. `startActivation()` returns a `SubagentActivation` handle — `childId`, `name`, `depth`, `result`, `send()`, `interrupt()`, `dispose()` — not a relation record. The parent-child tree, the depth of any agent, and ancestor/descendant queries are held by `@new-harness/agent-relation` (`ctx.agentRelations`): this package links an edge on start and releases it on disposal, but it does not own the tree.
 
 ## Table of Contents
 
@@ -25,17 +25,19 @@ English | [中文](README.zh.md)
 <a id="use-this-package"></a>
 ## Use this package
 
-### Mount and register a provider
+### Mount the registries and register a provider
 
-`SubagentRuntime` injects `agents`. A provider decides how a child is created and how its result is captured.
+`SubagentRuntime` injects `agents` and `agentRelations`, so both registries must be mounted first. A provider decides how a child is created and how its result is captured.
 
 ```text
 import { Context } from 'cordis'
 import AgentRegistry from '@new-harness/agent'
+import AgentRelationRegistry from '@new-harness/agent-relation'
 import SubagentRuntime from '@new-harness/subagent'
 
 const ctx = new Context()
 await ctx.use(AgentRegistry)
+await ctx.use(AgentRelationRegistry)
 await ctx.use(SubagentRuntime)
 
 ctx.subagents.registerProvider({
@@ -77,22 +79,25 @@ ctx.subagents.depthOf(childId)
 await ctx.subagents.disposeDescendants(parent.agent.id)
 ```
 
+These are views onto this runtime's activations. For the bare graph — parent of an arbitrary agent, ancestors, descendants — use `ctx.agentRelations` directly.
+
 ## Understand the implementation
 
 ### What an activation owns
 
-Each activation records its parent, child, depth, and a disposable node in three maps: by activation id, by child id, and by parent. A child may have only one live activation; starting a second one for the same child is rejected with `SUBAGENT_DUPLICATE_CHILD`. Depth is parent depth + 1, checked against `maxDepth` before the provider starts.
+Each activation records its parent, child, depth, and a disposable node in two maps: by activation id and by child id. A child may have only one live activation; starting a second one for the same child is rejected with `SUBAGENT_DUPLICATE_CHILD`. The parent-child edge lives in `ctx.agentRelations` with `{ activation, provider, preset? }` as metadata, and the node keeps the disposer that removes it. Depth is derived: `ctx.agentRelations.depthOf(parent) + 1`, compared against `maxDepth` before the provider starts.
 
 ### Disposal order
 
-`dispose()` releases exactly one activation and is idempotent. Disposing a parent agent triggers `disposeDescendants`, which collects the whole subtree and disposes deepest-first. A child disposed externally removes its activation record without being disposed twice.
+`dispose()` releases exactly one activation and is idempotent: it releases the edge, deletes the two map entries, then disposes the child and emits `subagent/stopped`. Disposing a parent agent triggers `disposeDescendants`, which asks `ctx.agentRelations` for the whole descendant list, maps the ids back to this runtime's nodes, and disposes deepest-first. A child disposed externally has its edge released and its entries removed without being disposed twice.
 
 ### Events
 
-`subagent/started` and `subagent/stopped` carry the activation. There is no message event: follow-ups go through the child's own agent inbox.
+`subagent/started` and `subagent/stopped` carry the activation. Edge changes are broadcast separately by `@new-harness/agent-relation` as `agent-relation/linked` and `agent-relation/unlinked`. There is no message event: follow-ups go through the child's own agent inbox.
 
 ## Further Exploration
 
+- [`@new-harness/agent-relation`](../relation/README.md) — the ownership graph this package links into: single-parent validation, derived depth/ancestors/descendants, link events.
 - [`@new-harness/agent`](../../core/agent/README.md) — identity, inbox, phases, and the driver seam.
 - [`@new-harness/loop`](../loop/README.md) — one driver that can run a child agent's turns.
 
@@ -114,11 +119,12 @@ None.
 
 - **No tool adapter.** A `delegate` tool cannot be registered safely yet because tool execution carries only a `signal`, not the calling agent.
 - **Provider owns creation.** This package does not create agents, records, or drivers; all of that is the provider's job.
-- **In memory only.** The activation tree is not persisted; a restart starts with no activations.
+- **The tree is not this package's.** Depth and ancestry are delegated to `ctx.agentRelations`; if the edge is released, this runtime cannot answer for that child any more. `depthOf()` returns `undefined` for anything that is not a live child here.
+- **In memory only.** Neither the activation nodes nor the relation graph is persisted; a restart starts with no activations.
 - **No continuation protocol.** Follow-ups are plain `send()`; there is no typed conversation or resume-after-completion contract.
 - **No result correlation.** The provider defines how `result` settles; the runtime does not verify it matches the child or the prompt.
 - **No capacity limit.** `maxDepth` bounds depth, not the number of concurrent activations.
 
 ## Dev Note
 
-This package exists because a subagent relation is a runtime, not a record: it has a child process, a tree, depth, delivery, cancellation, and disposal order. The handle points at the child execution, while the parent-child relation is the runtime tree. If a future team implementation needs a long-lived relation handle detached from one child, that is a different shape and should not be forced into this one.
+This package exists because a subagent relation is a runtime, not a record: it has a child process, delivery, cancellation, and disposal order. The handle points at the child execution, while the parent-child tree is now an edge in `@new-harness/agent-relation` — the split keeps the graph reusable and leaves activation-only state here. If a future team implementation needs a long-lived relation handle detached from one child, it should read the graph rather than force that shape into the runtime.

@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@new-harness/agent": "*",
+    "@new-harness/agent-relation": "*",
     "@new-harness/subagent": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"

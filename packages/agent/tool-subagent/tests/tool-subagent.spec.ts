@@ -9,6 +9,7 @@ import { Context } from 'cordis'
 import AgentRegistry from '@new-harness/agent'
 import type { Agent, AgentDriver, AgentDriverHost } from '@new-harness/agent'
 import ToolRegistry from '@new-harness/tools'
+import AgentRelationRegistry from '@new-harness/agent-relation'
 import SubagentRuntime from '@new-harness/subagent'
 import type { SubagentProvider } from '@new-harness/subagent'
 import SubagentDelegateTool from '../src/index.ts'
@@ -43,6 +44,7 @@ async function boot() {
   const ctx = new Context()
   await ctx.use(AgentRegistry)
   await ctx.use(ToolRegistry)
+  await ctx.use(AgentRelationRegistry)
   await ctx.use(SubagentRuntime)
   await ctx.use(SubagentDelegateTool)
   ctx.agents.registerDriver(() => new EchoDriver())

@@ -9,11 +9,13 @@
   },
   "peerDependencies": {
     "@new-harness/agent": "*",
+    "@new-harness/agent-relation": "*",
     "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
     "@new-harness/agent": "*",
+    "@new-harness/agent-relation": "*",
     "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   }

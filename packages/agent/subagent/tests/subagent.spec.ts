@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import AgentRegistry from '@new-harness/agent'
 import type { Agent, AgentDriver, AgentDriverHost, AgentHandle } from '@new-harness/agent'
+import AgentRelationRegistry from '@new-harness/agent-relation'
 import SubagentRuntime, { SubagentError } from '../src/index.ts'
 import type { SubagentProvider } from '../src/index.ts'
 
@@ -40,6 +41,7 @@ class EchoDriver implements AgentDriver {
 async function boot() {
   const ctx = new Context()
   await ctx.use(AgentRegistry)
+  await ctx.use(AgentRelationRegistry)
   await ctx.use(SubagentRuntime)
   ctx.agents.registerDriver(() => new EchoDriver())
   const children: AgentHandle[] = []

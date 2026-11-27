@@ -1,0 +1,19 @@
+{
+  "name": "@new-harness/agent-relation",
+  "description": "Agent ownership graph: third-party-held single-parent relations with shape checks, derived queries, and link events",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/agent": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/agent": "*",
+    "@new-harness/brand": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

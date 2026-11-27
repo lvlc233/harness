@@ -37,6 +37,7 @@ import { mountAskUserTool } from '@new-harness/tool-ask-user'
 import { mountTodoTools } from '@new-harness/tool-todo'
 import { ScopedTools } from '@new-harness/tools'
 import { ScopeRegistry, scopeOf } from '@new-harness/scope'
+import AgentRelationRegistry from '@new-harness/agent-relation'
 import { SubagentRuntime } from '@new-harness/subagent'
 import { SubagentDelegateTool } from '@new-harness/tool-subagent'
 import { LocalSubagentProvider } from '@new-harness/subagent-local'
@@ -192,6 +193,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   await ctx.use(ContextRegistry)
   await ctx.use(ToolRegistry)
   new ScopeRegistry(ctx)
+  new AgentRelationRegistry(ctx)
   const harnessScope = ctx.scopes.root()
   const persistence = new SessionPersistence(ctx, { home })
   const requestedSession = options.sessionId

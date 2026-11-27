@@ -10,6 +10,7 @@
   "peerDependencies": {
     "@new-harness/agent": "*",
     "@new-harness/agent-instructions": "*",
+    "@new-harness/agent-relation": "*",
     "@new-harness/approval": "*",
     "@new-harness/approval-policy": "*",
     "@new-harness/compaction-basic": "*",
@@ -67,6 +68,7 @@
   "devDependencies": {
     "@new-harness/agent": "*",
     "@new-harness/agent-instructions": "*",
+    "@new-harness/agent-relation": "*",
     "@new-harness/approval": "*",
     "@new-harness/approval-policy": "*",
     "@new-harness/compaction-basic": "*",

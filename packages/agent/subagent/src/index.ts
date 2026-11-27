@@ -1,9 +1,10 @@
 /**
  * Subagent service（`ctx.subagents`）：一次 activation 就是一次子 agent 执行。
  *
- * 本层持有父子树、深度、投递与 child-first 释放；创建子 agent 与解释结果
- * 由 provider 负责。关系不是一条记录，而是这棵运行时的树：dispose 一次
- * activation 只影响这次执行，父被销毁时先释放后代。
+ * 本层持有 activation 节点表（activation 身份 → 节点、子 agent 身份 → 节点）、
+ * 投递与 child-first 释放；父子树与深度由 `ctx.agentRelations`
+ * （`@new-harness/agent-relation`）持有，创建子 agent 与解释结果由 provider 负责。
+ * dispose 一次 activation 只影响这次执行，父被销毁时先释放后代。
  *
  * @module @new-harness/subagent
  */
@@ -22,6 +23,8 @@ interface ActivationNode {
   readonly activation: SubagentActivation
   readonly parent: Agent
   readonly child: AgentHandle
+  /** 从归属图摘掉这条边的 disposer；由节点持有，清理归本层。 */
+  readonly release: () => void
   disposed: boolean
 }
 
@@ -36,8 +39,8 @@ function fail(code: 'SUBAGENT_INVALID' | 'SUBAGENT_NO_PROVIDER' | 'SUBAGENT_DEPT
 
 /** 挂载为 `ctx.subagents` 的 subagent 运行时。 */
 export class SubagentRuntime extends Service {
-  /** 依赖 agent 注册表，用来确认父仍然存活。 */
-  static inject = ['agents']
+  /** 依赖 agent 注册表确认父仍存活，依赖归属图持有父子树与深度。 */
+  static inject = ['agents', 'agentRelations']
 
   /** 已注册的后端，按注册顺序。 */
   private readonly providers = new Map<string, SubagentProvider>()
@@ -48,12 +51,6 @@ export class SubagentRuntime extends Service {
   /** 子 agent 身份 → 节点；同一时刻一个子只允许一次 activation。 */
   private readonly byChild = new Map<string, ActivationNode>()
 
-  /** 父 agent 身份 → 直接子 activation。 */
-  private readonly children = new Map<string, ActivationNode[]>()
-
-  /** agent 身份 → 树深度；根为 0。 */
-  private readonly depths = new Map<string, number>()
-
   private counter = 0
 
   /**
@@ -61,27 +58,21 @@ export class SubagentRuntime extends Service {
    */
   constructor(ctx: Context) {
     super(ctx, 'subagents')
-    const children = this.children
     const byChild = this.byChild
-    const depths = this.depths
     this.ctx.on('agent/disposed', (agent) => {
       const id = String(agent.id)
       const node = byChild.get(id)
       if (node !== undefined) {
-        // 子 agent 被外部销毁：只摘掉记录，不重复 dispose。
+        // 子 agent 被外部销毁：摘边并删记录，不重复 dispose。
         node.disposed = true
+        node.release()
         this.nodes.delete(node.activation.id)
         byChild.delete(id)
-        const siblings = children.get(String(node.activation.parentId))
-        if (siblings !== undefined) {
-          const index = siblings.indexOf(node)
-          if (index >= 0) siblings.splice(index, 1)
-          if (siblings.length === 0) children.delete(String(node.activation.parentId))
-        }
-        depths.delete(id)
       }
       // 父 agent 被销毁：先释放它的全部后代。
-      if (children.has(id)) void this.disposeDescendants(agent.id)
+      if (this.ctx.agentRelations.childrenOf(agent.id).length > 0) {
+        void this.disposeDescendants(agent.id)
+      }
     })
   }
 
@@ -125,8 +116,7 @@ export class SubagentRuntime extends Service {
         ? 'no subagent provider is registered'
         : `no subagent provider named "${options.provider}"`)
     }
-    const parentId = String(parent.id)
-    const depth = (this.depths.get(parentId) ?? 0) + 1
+    const depth = this.ctx.agentRelations.depthOf(parent.id) + 1
     const maxDepth = options.maxDepth ?? Number.POSITIVE_INFINITY
     if (depth > maxDepth) {
       fail(
@@ -154,6 +144,7 @@ export class SubagentRuntime extends Service {
     const id = brandString<ActivationId>(`activation-${this.counter}`)
     const child = run.child
     const state = this
+    const preset = run.preset ?? options.preset
     let disposed = false
     const activation: SubagentActivation = Object.freeze({
       id,
@@ -161,7 +152,7 @@ export class SubagentRuntime extends Service {
       childId: child.agent.id,
       name: options.label ?? childId,
       depth,
-      ...((run.preset ?? options.preset) === undefined ? {} : { preset: run.preset ?? options.preset }),
+      ...(preset === undefined ? {} : { preset }),
       result: run.result,
       send: (content: string): void => {
         if (disposed) fail('SUBAGENT_DISPOSED', `activation "${id}" is disposed`)
@@ -183,13 +174,22 @@ export class SubagentRuntime extends Service {
       },
     })
 
-    const node: ActivationNode = { activation, parent, child, disposed: false }
+    // 树在归属图上：本层只记自己的节点，边由本层建立的 disposer 收回。
+    let release: () => void
+    try {
+      release = this.ctx.agentRelations.link(parent.id, child.agent.id, {
+        activation: String(id),
+        provider: provider.name,
+        ...(preset === undefined ? {} : { preset }),
+      })
+    } catch (error) {
+      // 建边失败时建立方仍要收尾：本次刚创建的子 agent 归本层清理。
+      await run.child.dispose()
+      throw error
+    }
+    const node: ActivationNode = { activation, parent, child, release, disposed: false }
     state.nodes.set(id, node)
     state.byChild.set(childId, node)
-    state.depths.set(childId, depth)
-    const siblings = state.children.get(parentId)
-    if (siblings === undefined) state.children.set(parentId, [node])
-    else siblings.push(node)
     state.ctx.emit('subagent/started', activation)
     return activation
   }
@@ -220,7 +220,13 @@ export class SubagentRuntime extends Service {
    * @returns 冻结的 activation 数组。
    */
   childrenOf(parentId: AgentId): readonly SubagentActivation[] {
-    return Object.freeze((this.children.get(String(parentId)) ?? []).map((node) => node.activation))
+    const activations: SubagentActivation[] = []
+    // 归属图按建立顺序给出子 id；找不到节点的跳过，不是本层拥有的树边。
+    for (const childId of this.ctx.agentRelations.childrenOf(parentId)) {
+      const node = this.byChild.get(String(childId))
+      if (node !== undefined) activations.push(node.activation)
+    }
+    return Object.freeze(activations)
   }
 
   /**
@@ -233,12 +239,13 @@ export class SubagentRuntime extends Service {
   }
 
   /**
-   * 某个 agent 在树里的深度；未登记时为 undefined。
+   * 某个 agent 在当前 activation 树里的深度；不是本层的子时为 undefined。
    * @param agentId - agent 身份。
-   * @returns 深度。
+   * @returns 深度；深度本身由归属图按父链现算。
    */
   depthOf(agentId: AgentId): number | undefined {
-    return this.depths.get(String(agentId))
+    if (!this.byChild.has(String(agentId))) return undefined
+    return this.ctx.agentRelations.depthOf(agentId)
   }
 
   /**
@@ -247,13 +254,11 @@ export class SubagentRuntime extends Service {
    */
   async disposeDescendants(parentId: AgentId): Promise<void> {
     const nodes: ActivationNode[] = []
-    const collect = (id: string): void => {
-      for (const node of this.children.get(id) ?? []) {
-        collect(String(node.activation.childId))
-        nodes.push(node)
-      }
+    // 归属图给出父先子后的后代；映射回本层节点，其余层的边跳过。
+    for (const descendantId of this.ctx.agentRelations.descendantsOf(parentId)) {
+      const node = this.byChild.get(String(descendantId))
+      if (node !== undefined) nodes.push(node)
     }
-    collect(String(parentId))
     nodes.sort((left, right) => right.activation.depth - left.activation.depth)
     for (const node of nodes) await node.activation.dispose()
   }
@@ -266,16 +271,10 @@ export class SubagentRuntime extends Service {
     const node = this.nodes.get(id)
     if (node === undefined || node.disposed) return
     node.disposed = true
+    // 先摘边，再从本层表里删，最后才销毁子 agent 并发停止事件。
+    node.release()
     this.nodes.delete(id)
     this.byChild.delete(String(node.activation.childId))
-    this.depths.delete(String(node.activation.childId))
-    const parentKey = String(node.activation.parentId)
-    const siblings = this.children.get(parentKey)
-    if (siblings !== undefined) {
-      const index = siblings.indexOf(node)
-      if (index >= 0) siblings.splice(index, 1)
-      if (siblings.length === 0) this.children.delete(parentKey)
-    }
     await node.child.dispose()
     this.ctx.emit('subagent/stopped', node.activation)
   }
