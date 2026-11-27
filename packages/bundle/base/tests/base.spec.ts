@@ -759,3 +759,27 @@ test('38) team 拒绝依赖环', async () => {
   assert.match(execution.results[0]?.content ?? '', /cycle/)
   await harness.dispose()
 })
+test('39) 子 agent 可使用 windows-low OS sandbox', { skip: process.platform !== 'win32' }, async () => {
+  const { cwd, home } = await dirs()
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(join(home, 'presets', 'os.md'), `---
+sandbox: windows-low
+---
+OS child.
+`, 'utf8')
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  const start = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'subagent_start', arguments: JSON.stringify({ prompt: 'x', preset: 'os' }) }],
+    { agent: harness.agent.agent },
+  )
+  const childId = /childId=(\S+)/.exec(start.results[0]?.content ?? '')?.[1]
+  const child = harness.ctx.agents.list().find((agent) => String(agent.id) === childId)
+  const result = await harness.ctx.tools.execute(
+    [{ callId: 'c2', name: 'run_command', arguments: JSON.stringify({ command: 'echo low-ok' }) }],
+    { agent: child },
+  )
+  assert.equal(result.results[0]?.isError, false)
+  assert.match(result.results[0]?.content ?? '', /low-ok/)
+  await harness.ctx.subagents.stop(childId!)
+  await harness.dispose()
+})

@@ -95,7 +95,7 @@ export class LocalShellProvider extends ShellService {
       }
     }
     return await new Promise<ShellResult>((resolvePromise) => {
-      const subprocess = this.subprocess ?? this.ctx.subprocess
+      const subprocess = request.agent?.scopedSubprocess ?? this.subprocess ?? this.ctx.subprocess
       if (subprocess === undefined) {
         resolvePromise({
           exitCode: null,

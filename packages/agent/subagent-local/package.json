@@ -21,7 +21,8 @@
     "@new-harness/tool-policy": "*",
     "@new-harness/approval": "*",
     "@new-harness/approval-policy": "*",
-    "@new-harness/sandbox": "*"
+    "@new-harness/sandbox": "*",
+    "@new-harness/subprocess-windows-low": "*"
   },
   "devDependencies": {
     "@new-harness/agent": "*",
@@ -37,6 +38,7 @@
     "@new-harness/tool-policy": "*",
     "@new-harness/approval": "*",
     "@new-harness/approval-policy": "*",
-    "@new-harness/sandbox": "*"
+    "@new-harness/sandbox": "*",
+    "@new-harness/subprocess-windows-low": "*"
   }
 }

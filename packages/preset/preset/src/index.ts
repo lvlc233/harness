@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 预设：`<home>/presets/<name>.md` 是一个人可读的“agent 模式”定义。
  *
  * 正文是 system prompt；可选 front matter 选择 provider/model、工具 allow/deny、
@@ -51,6 +51,8 @@ export interface Preset {
   readonly maxSteps?: number
   /** 本地 sandbox 拒绝的命令子串。 */
   readonly sandboxDeny?: readonly string[]
+  /** OS 级 subprocess sandbox；目前只支持 windows-low。 */
+  readonly sandbox?: 'windows-low'
   /** 该模式的命令审批规则。 */
   readonly approval?: PresetApproval
 }
@@ -126,6 +128,9 @@ function parsePreset(name: string, path: string, raw: string): Preset {
   if (meta.sandboxDeny !== undefined) {
     stringList(meta.sandboxDeny, 'sandboxDeny')
   }
+  if (meta.sandbox !== undefined && meta.sandbox !== 'windows-low') {
+    throw new Error(`preset "${name}" field "sandbox" must be "windows-low"`)
+  }
   let approval: PresetApproval | undefined
   if (meta.approval !== undefined) {
     if (typeof meta.approval !== 'object' || meta.approval === null || Array.isArray(meta.approval)) {
@@ -179,6 +184,7 @@ function parsePreset(name: string, path: string, raw: string): Preset {
     ...(meta.readOnly === undefined ? {} : { readOnly: meta.readOnly as boolean }),
     ...(meta.maxSteps === undefined ? {} : { maxSteps: meta.maxSteps as number }),
     ...(meta.sandboxDeny === undefined ? {} : { sandboxDeny: stringList(meta.sandboxDeny, 'sandboxDeny') }),
+    ...(meta.sandbox === undefined ? {} : { sandbox: meta.sandbox as 'windows-low' }),
     ...(approval === undefined ? {} : { approval }),
   }
 }

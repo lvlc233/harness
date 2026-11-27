@@ -10,11 +10,13 @@
   "peerDependencies": {
     "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13",
-    "@new-harness/scope": "*"
+    "@new-harness/scope": "*",
+    "@new-harness/subprocess": "*"
   },
   "devDependencies": {
     "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13",
-    "@new-harness/scope": "*"
+    "@new-harness/scope": "*",
+    "@new-harness/subprocess": "*"
   }
 }

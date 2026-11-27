@@ -5,6 +5,9 @@
  * 再用 `CreateProcessAsUser` 启动 `cmd /c`。低完整性进程不能写普通中/高完整性
  * 文件；读与网络不受限制，这不是 AppContainer。
  *
+ * `WindowsLowSubprocessSpawner` 可以被 per-agent 的 scoped subprocess 复用，
+ * provider 只是把它挂成 `ctx.subprocess`。
+ *
  * @module @new-harness/subprocess-windows-low
  */
 
@@ -22,18 +25,16 @@ export interface WindowsLowOptions {
   readonly powershell?: string
 }
 
-/** 低完整性 subprocess provider。 */
-export class WindowsLowSubprocessProvider extends SubprocessService {
+/** 低完整性 spawner；不依赖 Cordis service，可被 per-agent 复用。 */
+export class WindowsLowSubprocessSpawner {
   private readonly root: string
   private readonly powershell: string
   private readonly script = fileURLToPath(new URL('./launch.ps1', import.meta.url))
 
   /**
-   * @param ctx - 拥有该 service 的 context。
    * @param options - 默认目录与 PowerShell 路径。
    */
-  constructor(ctx: Context, options: WindowsLowOptions) {
-    super(ctx)
+  constructor(options: WindowsLowOptions) {
     this.root = options.root
     this.powershell = options.powershell ?? 'powershell.exe'
   }
@@ -84,5 +85,28 @@ export class WindowsLowSubprocessProvider extends SubprocessService {
         child.kill(signal)
       },
     }
+  }
+}
+
+/** 低完整性 subprocess provider。 */
+export class WindowsLowSubprocessProvider extends SubprocessService {
+  private readonly spawner: WindowsLowSubprocessSpawner
+
+  /**
+   * @param ctx - 拥有该 service 的 context。
+   * @param options - 默认目录与 PowerShell 路径。
+   */
+  constructor(ctx: Context, options: WindowsLowOptions) {
+    super(ctx)
+    this.spawner = new WindowsLowSubprocessSpawner(options)
+  }
+
+  /**
+   * 以低完整性令牌启动命令。
+   * @param request - 命令、目录与环境。
+   * @returns 进程句柄。
+   */
+  spawn(request: SubprocessRequest): SubprocessHandle {
+    return this.spawner.spawn(request)
   }
 }

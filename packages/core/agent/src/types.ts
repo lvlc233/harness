@@ -9,6 +9,7 @@
 
 import type { Branded } from '@new-harness/brand'
 import type { Context } from 'cordis'
+import type { SubprocessService } from '@new-harness/subprocess'
 import type { Scope } from '@new-harness/scope'
 
 /** agent 身份；与 record id、call id 等字符串在类型上不可互换。 */
@@ -182,6 +183,8 @@ export interface Agent {
   readonly scopedApproval?: AgentApproval
   /** 可选的 per-agent sandbox；省略时用全局 sandbox。 */
   readonly scopedSandbox?: AgentSandbox
+  /** 可选的 per-agent subprocess；省略时用全局 subprocess。 */
+  readonly scopedSubprocess?: Pick<SubprocessService, 'spawn'>
 }
 
 /**

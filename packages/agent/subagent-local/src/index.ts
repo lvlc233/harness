@@ -17,6 +17,7 @@ import { getPreset } from '@new-harness/preset'
 import { READ_ONLY_TOOLS } from '@new-harness/tool-policy'
 import { createApprovalPolicy } from '@new-harness/approval-policy'
 import { SandboxDeniedError } from '@new-harness/sandbox'
+import { WindowsLowSubprocessSpawner } from '@new-harness/subprocess-windows-low'
 import { resolve, sep, join } from 'node:path'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import '@new-harness/session-persistence-jsonl'
@@ -125,6 +126,9 @@ export class LocalSubagentProvider implements SubagentProvider {
         const key = scopeOf(agentCtx)?.key ?? String(created.id)
         const scoped = new ScopedTools(this.ctx.tools, key, parentKeys)
         ;(created as typeof created & { scopedTools?: ScopedTools }).scopedTools = scoped
+        if (preset?.sandbox === 'windows-low' && process.platform === 'win32') {
+          ;(created as typeof created & { scopedSubprocess?: unknown }).scopedSubprocess = new WindowsLowSubprocessSpawner({ root: this.options.root })
+        }
         if (preset?.sandboxDeny !== undefined && preset.sandboxDeny.length > 0) {
           const root = resolve(this.options.root)
           ;(created as typeof created & { scopedSandbox?: { prepare(request: { command: string; cwd: string }): Promise<{ command: string; cwd: string }> } }).scopedSandbox = {
