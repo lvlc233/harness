@@ -17,7 +17,8 @@ import { getPreset } from '@new-harness/preset'
 import { READ_ONLY_TOOLS } from '@new-harness/tool-policy'
 import { createApprovalPolicy } from '@new-harness/approval-policy'
 import { SandboxDeniedError } from '@new-harness/sandbox'
-import { resolve, sep } from 'node:path'
+import { resolve, sep, join } from 'node:path'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import '@new-harness/session-persistence-jsonl'
 import type { OpenedSession } from '@new-harness/session-persistence-jsonl'
 import type {
@@ -38,6 +39,36 @@ export interface LocalSubagentOptions {
   readonly root: string
   /** 是否把子会话写入 JSONL；默认 true。 */
   readonly persist?: boolean
+}
+
+/** 子 agent 默认模式配置文件。 */
+function configPath(home: string): string {
+  return join(home, 'subagent.json')
+}
+
+/**
+ * 读取默认子 agent preset。
+ * @param home - harness home。
+ * @returns preset 名；没有配置时 undefined。
+ */
+export async function readDefaultChildPreset(home: string): Promise<string | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(configPath(home), 'utf8')) as { defaultPreset?: unknown }
+    return typeof parsed.defaultPreset === 'string' && parsed.defaultPreset.length > 0 ? parsed.defaultPreset : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 写入默认子 agent preset；传 undefined 清除。
+ * @param home - harness home。
+ * @param preset - preset 名。
+ */
+export async function writeDefaultChildPreset(home: string, preset: string | undefined): Promise<void> {
+  if (preset !== undefined) await getPreset(home, preset)
+  await mkdir(home, { recursive: true })
+  await writeFile(configPath(home), JSON.stringify(preset === undefined ? {} : { defaultPreset: preset }, null, 2) + '\n', 'utf8')
 }
 
 /** 本地 subagent provider。 */
@@ -69,6 +100,7 @@ export class LocalSubagentProvider implements SubagentProvider {
       parentKeys.unshift(cursor.key)
       cursor = cursor.parent
     }
+    const presetName = request.preset ?? await readDefaultChildPreset(this.options.home)
     const persistence = (() => {
       try {
         return this.ctx.sessionPersistence
@@ -82,10 +114,10 @@ export class LocalSubagentProvider implements SubagentProvider {
       await persistence.updateMeta(session.sessionId, {
         title: `subagent ${request.label ?? request.prompt.slice(0, 40)}`,
         ...(request.parentSessionId === undefined ? {} : { parent: request.parentSessionId }),
-        ...(request.preset === undefined ? {} : { preset: request.preset }),
+        ...(presetName === undefined ? {} : { preset: presetName }),
       })
     }
-    const preset = request.preset === undefined ? undefined : await getPreset(this.options.home, request.preset)
+    const preset = presetName === undefined ? undefined : await getPreset(this.options.home, presetName)
     const record = opened?.record ?? this.ctx.records.spawn([], {})
     const child = await this.ctx.agents.create({
       ...(parentScope === undefined ? {} : { parent: parentScope }),
@@ -177,6 +209,6 @@ export class LocalSubagentProvider implements SubagentProvider {
       await child.whenIdle()
       return readResult()
     }
-    return { child, result, send }
+    return { child, result, send, ...(presetName === undefined ? {} : { preset: presetName }) }
   }
 }

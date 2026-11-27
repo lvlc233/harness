@@ -1,4 +1,4 @@
-﻿/**
+/**
  * harness HTTP API：只处理 `/api/*`，不拥有页面、端口或 harness 组装。
  *
  * 客户端（Web/桌面/SDK）可以复用这些路由；鉴权、并发与 SSE 生命周期都在
@@ -53,6 +53,10 @@ export interface HarnessApiOptions {
   readonly listSubagents?: () => readonly { childId: string; parentId: string; name: string; depth: number; preset?: string }[]
   /** 停止 subagent；提供时启用 `POST /api/subagents/stop`。 */
   readonly stopSubagent?: (childId: string) => Promise<boolean>
+  /** 读取子 agent 默认 mode；提供时启用 `GET /api/subagents/mode`。 */
+  readonly childMode?: () => Promise<{ defaultPreset?: string }>
+  /** 写入子 agent 默认 mode；提供时启用 `POST /api/subagents/mode`。 */
+  readonly setChildMode?: (preset: string | undefined) => Promise<void>
 }
 
 /** 一个 API 处理器。 */
@@ -300,6 +304,24 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         if (request.method === 'DELETE' && url.pathname.startsWith('/api/modes/') && options.deleteMode !== undefined) {
           const name = decodeURIComponent(url.pathname.slice('/api/modes/'.length))
           json(response, 200, { deleted: await options.deleteMode(name) })
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/subagents/mode' && options.childMode !== undefined) {
+          json(response, 200, await options.childMode())
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/subagents/mode' && options.setChildMode !== undefined) {
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { preset?: unknown }
+            if (parsed.preset !== undefined && (typeof parsed.preset !== 'string' || parsed.preset.length === 0)) {
+              json(response, 400, { error: 'preset must be a non-empty string or omitted' })
+              return
+            }
+            await options.setChildMode(parsed.preset)
+            json(response, 200, { ok: true })
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/subagents' && options.listSubagents !== undefined) {

@@ -33,7 +33,7 @@ const subagents = new SubagentRuntime(ctx)
 subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
 ```
 
-`base` does this when `subagents` is not `false`.
+`base` does this when `subagents` is not `false`. `subagent.json` in the harness home can set `{ "defaultPreset": "name" }`; `delegate` uses it when no explicit `preset` is given.
 
 ## Understand the implementation
 

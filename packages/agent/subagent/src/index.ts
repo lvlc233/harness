@@ -161,7 +161,7 @@ export class SubagentRuntime extends Service {
       childId: child.agent.id,
       name: options.label ?? childId,
       depth,
-      ...(options.preset === undefined ? {} : { preset: options.preset }),
+      ...((run.preset ?? options.preset) === undefined ? {} : { preset: run.preset ?? options.preset }),
       result: run.result,
       send: (content: string): void => {
         if (disposed) fail('SUBAGENT_DISPOSED', `activation "${id}" is disposed`)

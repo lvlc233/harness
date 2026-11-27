@@ -1,4 +1,4 @@
-﻿/**
+/**
  * base 组装的契约测试：一轮对话、文件工具、持久化恢复与继续对话。
  */
 
@@ -637,5 +637,31 @@ Sandboxed child.
   assert.equal(result.results[0]?.isError, true)
   assert.match(result.results[0]?.content ?? '', /sandbox denied/)
   await harness.ctx.subagents.stop(childId!)
+  await harness.dispose()
+})
+test('34) delegate 未指定 preset 时使用默认子 mode', async () => {
+  const { cwd, home } = await dirs()
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(join(home, 'presets', 'child.md'), `---
+description: child
+---
+DEFAULT CHILD MODE.
+`, 'utf8')
+  await writeFile(join(home, 'subagent.json'), JSON.stringify({ defaultPreset: 'child' }), 'utf8')
+  const requests: ChatRequest[] = []
+  const factory: ProviderFactory = () => ({
+    async *stream(request) {
+      requests.push(request)
+      yield { type: 'text-delta', text: 'ok' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const harness = await createHarness({ cwd, home, llmFactory: factory })
+  const execution = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'delegate', arguments: JSON.stringify({ prompt: 'x' }) }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, false)
+  assert.match(requests[0]?.messages[0]?.content ?? '', /DEFAULT CHILD MODE/)
   await harness.dispose()
 })

@@ -11,6 +11,7 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createHarness } from '@new-harness/base'
+import { readDefaultChildPreset, writeDefaultChildPreset } from '@new-harness/subagent-local'
 import type { Harness, HarnessOptions } from '@new-harness/base'
 import { createApprovalBroker, createHarnessApi } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
@@ -114,6 +115,11 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       ...(activation.preset === undefined ? {} : { preset: activation.preset }),
     })),
     stopSubagent: (childId) => sessionHost.active.ctx.subagents.stop(childId),
+    childMode: async () => {
+      const defaultPreset = await readDefaultChildPreset(initial.home)
+      return defaultPreset === undefined ? {} : { defaultPreset }
+    },
+    setChildMode: (preset) => writeDefaultChildPreset(initial.home, preset),
     readMode: async (name) => {
       try {
         return { name, content: await readPresetFile(initial.home, name) }

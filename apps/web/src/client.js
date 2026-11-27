@@ -15,6 +15,8 @@ const pluginsButton = document.getElementById('plugins')
 const pluginPanel = document.getElementById('pluginPanel')
 const pluginList = document.getElementById('pluginList')
 const subagentsButton = document.getElementById('subagents')
+const childModeSelect = document.getElementById('childMode')
+const saveChildMode = document.getElementById('saveChildMode')
 const subagentPanel = document.getElementById('subagentPanel')
 const subagentList = document.getElementById('subagentList')
 let currentSession = null
@@ -386,12 +388,32 @@ document.getElementById('closePlugins').addEventListener('click', () => {
 })
 
 async function renderSubagents() {
-  const response = await apiFetch('/api/subagents')
+  const [response, modesResponse, modeResponse] = await Promise.all([
+    apiFetch('/api/subagents'),
+    apiFetch('/api/modes'),
+    apiFetch('/api/subagents/mode'),
+  ])
   const data = await response.json()
   if (!response.ok) {
     append('error', '\n[subagents] ' + data.error + '\n')
     return
   }
+  const modes = await modesResponse.json()
+  const current = await modeResponse.json()
+  childModeSelect.textContent = ''
+  const none = document.createElement('option')
+  none.value = ''
+  none.textContent = '(none)'
+  childModeSelect.append(none)
+  if (modesResponse.ok) {
+    for (const mode of modes.modes) {
+      const option = document.createElement('option')
+      option.value = mode.name
+      option.textContent = mode.name
+      childModeSelect.append(option)
+    }
+  }
+  childModeSelect.value = modeResponse.ok && current.defaultPreset ? current.defaultPreset : ''
   subagentList.textContent = ''
   for (const agent of data.subagents) {
     const row = document.createElement('div')
@@ -432,6 +454,21 @@ async function stopSubagent(childId) {
 }
 subagentsButton.addEventListener('click', async () => {
   subagentPanel.hidden = false
+  await renderSubagents()
+})
+saveChildMode.addEventListener('click', async () => {
+  const preset = childModeSelect.value
+  const response = await apiFetch('/api/subagents/mode', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(preset.length === 0 ? {} : { preset: preset }),
+  })
+  const data = await response.json()
+  if (!response.ok) {
+    append('error', '\n[subagents] ' + data.error + '\n')
+    return
+  }
+  append('tool', '\n[child mode] saved: ' + (preset.length === 0 ? '(none)' : preset) + '\n')
   await renderSubagents()
 })
 document.getElementById('closeSubagents').addEventListener('click', () => {

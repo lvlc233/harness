@@ -49,6 +49,8 @@ export interface SubagentProviderRun {
   readonly result: Promise<SubagentResult>
   /** 追加一轮并返回结果；多轮子 agent 使用。 */
   readonly send?: (content: string) => Promise<SubagentResult>
+  /** 实际使用的 preset；provider 应用默认值时填写。 */
+  readonly preset?: string
 }
 
 /** 子 agent 后端；创建子 agent 与解释结果都由它负责。 */

@@ -20,6 +20,7 @@ Open the printed URL. `Ctrl+C` stops the server and disposes the harness. With a
 
 - `GET /` — inline chat page;
 - `GET /api/subagents`, `POST /api/subagents/stop` — active child agents and stop;
+- `GET/POST /api/subagents/mode` — default child preset;
 - `GET /api/modes`, `POST /api/modes` — mode list/editor;
 - `POST /api/chat` with `{ "message": "..." }` — `text/event-stream`:
   - `delta { text }` — streaming assistant text;
