@@ -58,7 +58,10 @@
     "@new-harness/subprocess-local": "*",
     "@new-harness/subprocess-windows-low": "*",
     "@new-harness/sandbox-windows-low": "*",
-    "@new-harness/scope": "*"
+    "@new-harness/scope": "*",
+    "@new-harness/subagent": "*",
+    "@new-harness/subagent-local": "*",
+    "@new-harness/tool-subagent": "*"
   },
   "devDependencies": {
     "@new-harness/agent": "*",
@@ -111,6 +114,9 @@
     "@new-harness/subprocess-local": "*",
     "@new-harness/subprocess-windows-low": "*",
     "@new-harness/sandbox-windows-low": "*",
-    "@new-harness/scope": "*"
+    "@new-harness/scope": "*",
+    "@new-harness/subagent": "*",
+    "@new-harness/subagent-local": "*",
+    "@new-harness/tool-subagent": "*"
   }
 }

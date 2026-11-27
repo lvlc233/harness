@@ -1,4 +1,4 @@
-/**
+﻿/**
  * loop service（`ctx.agentLoop`）：向 `ctx.agents` 注册一个 driver 工厂，
  * 每个 agent 的一轮输入按 ReAct step 循环推进：组装材料、调模型、执行工具，
  * 直到模型不再请求工具；全过程写进绑定好的 record。
@@ -346,6 +346,7 @@ class LoopDriver implements AgentDriver {
           signal: controller.signal,
           maxParallelToolCalls: binding.maxParallelToolCalls,
           scopes: scopeKeysOf(agent),
+          agent,
         }).catch((error: unknown) => {
           // 工具批执行失败（取消/内部异常）时，record 里已经有一条带 tool calls
           // 的 assistant；必须为每个调用补一条 isError 结果，否则下一轮请求会

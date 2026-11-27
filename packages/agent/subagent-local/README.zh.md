@@ -1,0 +1,73 @@
+﻿---
+description: "本地 subagent provider：为一次委派创建独立 record、父 scope 与 loop 绑定的子 agent。"
+kind: "package-reference"
+---
+
+# @new-harness/subagent-local
+
+[English](README.md) | 中文
+
+## Summary
+
+`@new-harness/subagent-local` 实现 `SubagentProvider`：创建一个子 agent，给它独立 record、以父 agent scope 为父域，并沿用同一模型 route。子 agent 继承父的 scoped 工具；结果取最后一条 assistant 文本。child 结束后临时 record 从内存移除。
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+```text
+import { SubagentRuntime } from '@new-harness/subagent'
+import { LocalSubagentProvider } from '@new-harness/subagent-local'
+
+const subagents = new SubagentRuntime(ctx)
+subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
+```
+
+`base` 在 `subagents` 不为 `false` 时自动挂载。
+
+## Understand the implementation
+
+`start` 建一个空 record，以 `parent: scopeOf(parent.ctx)` 创建 agent，发送 prompt，等 idle。结果 resolve `{ childId, content }`；`finally` 从内存移除 record。子 agent 使用 provider 的 route 与 maxSteps。
+
+## Further Exploration
+
+- [`@new-harness/subagent`](../subagent/README.md)——运行时与 activation 树。
+- [`@new-harness/tool-subagent`](../tool-subagent/README.md)——`delegate` 工具。
+- [`@new-harness/tools`](../../core/tools/README.md)——scoped 工具。
+
+## Model Experience
+
+### What the model sees
+
+父 agent 调 `delegate { prompt }`；子 agent 跑一轮普通 loop，工具返回最终文本。子 agent 看到与父相同的全局/scoped 工具。
+
+### Token effect
+
+委派 prompt 加子 agent 整轮都会计入 usage；父只收到最终文本。
+
+### KV Cache effect
+
+无；子 agent 有独立 record 与请求。
+
+## Known Limitations and Deferred Work
+
+- **子会话不持久化。** 运行后 record 被移除。
+- **只能同 route。** 还不能按子 agent 覆盖模型。
+- **只继承工具。** 子 agent 不注册自己的工具；`scopedTools` 解析到父服务。
+- **只有一个 prompt。** 这个 provider 不暴露多轮 send。
+- **结果不流式。** 父等最终文本。
+- **没有 team/workflow。** 只有单次委派。
+
+## Dev Note
+
+provider 刻意很小：运行时拥有树，这个类只负责“怎么造一个本地 child”。远程或 SDK provider 可以替换它，`delegate` 不用改。

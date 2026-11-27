@@ -8,6 +8,7 @@
  */
 
 import type { ToolCall } from '@new-harness/llm'
+import type { Agent } from '@new-harness/agent'
 
 
 /** 一次工具执行返回给模型的内容。 */
@@ -22,6 +23,8 @@ export interface ToolResult {
 export interface ToolExecutionContext {
   /** 本次调用的取消信号；工具可以选择监听。 */
   readonly signal: AbortSignal
+  /** 调用方 agent；subagent 等工具用它定位父。 */
+  readonly agent?: Agent
 }
 
 /** 一个可被模型调用的工具声明。 */
@@ -83,6 +86,8 @@ export interface ExecuteOptions {
   readonly scope?: string
   /** 解析工具时使用的 scope 链，从远到近；优先于 scope。 */
   readonly scopes?: readonly string[]
+  /** 调用方 agent；传给工具执行上下文。 */
+  readonly agent?: Agent
 }
 
 /** 一次批量执行的结果。 */

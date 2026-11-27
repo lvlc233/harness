@@ -37,6 +37,9 @@ import { mountAskUserTool } from '@new-harness/tool-ask-user'
 import { mountTodoTools } from '@new-harness/tool-todo'
 import { ScopedTools } from '@new-harness/tools'
 import { ScopeRegistry, scopeOf } from '@new-harness/scope'
+import { SubagentRuntime } from '@new-harness/subagent'
+import { SubagentDelegateTool } from '@new-harness/tool-subagent'
+import { LocalSubagentProvider } from '@new-harness/subagent-local'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
 import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { watchAutoTitle } from '@new-harness/session-title'
@@ -123,6 +126,8 @@ export interface HarnessOptions {
   readonly lsp?: boolean
   /** 是否注册目标工具；默认 true。 */
   readonly goal?: boolean
+  /** 是否启用 subagent 与 delegate 工具；默认 true。 */
+  readonly subagents?: boolean
   /** provider 在首个流事件前的重试次数；默认 0。 */
   readonly retries?: number
   /** 是否写本地 telemetry；默认 false。 */
@@ -220,6 +225,14 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     : mountEnvironmentContext(ctx, { cwd })
   await ctx.use(AgentRegistry)
   await ctx.use(AgentLoop)
+  if (options.subagents !== false) {
+    const subagents = new SubagentRuntime(ctx)
+    subagents.registerProvider(new LocalSubagentProvider(ctx, {
+      route,
+      ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
+    }))
+    new SubagentDelegateTool(ctx)
+  }
 
   registerProviders(ctx, route, options)
 

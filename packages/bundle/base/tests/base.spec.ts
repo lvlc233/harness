@@ -384,3 +384,15 @@ test('19) root scope 工具被 agent scope 继承', async () => {
   assert.equal(harness.agent.agent.ctx.scopedTools.schemas().some((tool) => tool.name === 'root_tool'), true)
   await harness.dispose()
 })
+test('20) delegate 工具启动本地子 agent 并返回结果', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('child answer') })
+  const execution = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'delegate', arguments: JSON.stringify({ prompt: 'do it' }) }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, false)
+  assert.match(execution.results[0]?.content ?? '', /child answer/)
+  assert.equal(harness.ctx.agents.list().length, 1)
+  await harness.dispose()
+})

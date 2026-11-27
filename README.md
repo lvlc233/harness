@@ -66,7 +66,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`、`assistant/
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
 - scoped tools：agent.ctx 是 scope，agent.ctx.scopedTools 自动带 scope；模式还不能声明 scoped 工具
 - 客户端构建工程
-- 多 agent（按要求暂停）
+- 多 agent：subagent 运行时 + delegate 已恢复；team/workflow 未做
 
 ### 目录约定
 

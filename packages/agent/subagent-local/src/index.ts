@@ -1,0 +1,71 @@
+﻿/**
+ * 本地 subagent provider：为一次委派创建独立 record、子 agent 与父 scope 链。
+ *
+ * 子 agent 与父共享模型 route，但拥有自己的 record 与工具 scope；结果取子
+ * record 最后一条 assistant 文本。record 是临时的，child 销毁后从内存移除。
+ *
+ * @module @new-harness/subagent-local
+ */
+
+import { brandString } from '@new-harness/brand'
+import type { Context } from 'cordis'
+import type { ModelRoute } from '@new-harness/llm'
+import type { RecordId } from '@new-harness/record'
+import { scopeOf } from '@new-harness/scope'
+import type {
+  SubagentProvider,
+  SubagentProviderRequest,
+  SubagentProviderRun,
+} from '@new-harness/subagent'
+
+/** `LocalSubagentProvider` 的选项。 */
+export interface LocalSubagentOptions {
+  /** 子 agent 使用的模型 route。 */
+  readonly route: ModelRoute
+  /** 子 agent 单轮最大步数。 */
+  readonly maxSteps?: number
+}
+
+/** 本地 subagent provider。 */
+export class LocalSubagentProvider implements SubagentProvider {
+  /** provider 名。 */
+  readonly name = 'local'
+  private readonly ctx: Context
+  private readonly options: LocalSubagentOptions
+
+  /**
+   * @param ctx - harness context。
+   * @param options - 模型 route 与步数。
+   */
+  constructor(ctx: Context, options: LocalSubagentOptions) {
+    this.ctx = ctx
+    this.options = options
+  }
+
+  /**
+   * 创建子 agent 并投递初始任务。
+   * @param request - 父 agent、任务与深度。
+   * @returns 子 agent 句柄与结果。
+   */
+  async start(request: SubagentProviderRequest): Promise<SubagentProviderRun> {
+    const parentScope = scopeOf(request.parent.ctx)
+    const record = this.ctx.records.spawn([], {})
+    const child = await this.ctx.agents.create({
+      ...(parentScope === undefined ? {} : { parent: parentScope }),
+      driver: {
+        record: record.id,
+        route: this.options.route,
+        ...(this.options.maxSteps === undefined ? {} : { maxSteps: this.options.maxSteps }),
+      },
+    })
+    child.send({ content: request.prompt, source: 'parent' })
+    const result = child.whenIdle().then(() => {
+      const last = record.deriveMessages().at(-1)
+      const content = typeof last?.content === 'string' ? last.content : ''
+      return { childId: child.agent.id, content }
+    }).finally(() => {
+      this.ctx.records.remove(brandString<RecordId>(record.id))
+    })
+    return { child, result }
+  }
+}

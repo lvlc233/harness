@@ -185,7 +185,10 @@ export class ToolRegistry extends Service {
           isError: true,
         }
       }
-      const guardContext = { signal: signal ?? new AbortController().signal }
+      const guardContext = {
+      signal: signal ?? new AbortController().signal,
+      ...(options.agent === undefined ? {} : { agent: options.agent }),
+    }
       for (const guard of guards) {
         try {
           const blocked = guard(call, guardContext)

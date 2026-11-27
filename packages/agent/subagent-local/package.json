@@ -1,0 +1,30 @@
+{
+  "name": "@new-harness/subagent-local",
+  "description": "Local subagent provider: create a child agent with its own record, parent scope, and loop binding",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/agent": "*",
+    "@new-harness/llm": "*",
+    "@new-harness/record": "*",
+    "@new-harness/scope": "*",
+    "@new-harness/subagent": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13",
+    "@new-harness/brand": "*"
+  },
+  "devDependencies": {
+    "@new-harness/agent": "*",
+    "@new-harness/llm": "*",
+    "@new-harness/record": "*",
+    "@new-harness/scope": "*",
+    "@new-harness/subagent": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13",
+    "@new-harness/brand": "*"
+  }
+}
