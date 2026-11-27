@@ -1,4 +1,4 @@
-/**
+﻿/**
  * base 组装的契约测试：一轮对话、文件工具、持久化恢复与继续对话。
  */
 
@@ -663,5 +663,52 @@ DEFAULT CHILD MODE.
   )
   assert.equal(execution.results[0]?.isError, false)
   assert.match(requests[0]?.messages[0]?.content ?? '', /DEFAULT CHILD MODE/)
+  await harness.dispose()
+})
+test('35) workflow dependsOn 把依赖结果带进下一步', async () => {
+  const { cwd, home } = await dirs()
+  const echo: ProviderFactory = () => ({
+    async *stream(request) {
+      yield { type: 'text-delta', text: request.messages.at(-1)?.content ?? '' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const harness = await createHarness({ cwd, home, llmFactory: echo })
+  const execution = await harness.ctx.tools.execute(
+    [{
+      callId: 'c1',
+      name: 'workflow',
+      arguments: JSON.stringify({
+        steps: [
+          { id: 'a', prompt: 'one' },
+          { id: 'b', prompt: 'two', dependsOn: ['a'] },
+        ],
+      }),
+    }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, false)
+  assert.match(execution.results[0]?.content ?? '', /\[a\] one/)
+  await harness.dispose()
+})
+
+test('36) workflow 拒绝依赖环', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  const execution = await harness.ctx.tools.execute(
+    [{
+      callId: 'c1',
+      name: 'workflow',
+      arguments: JSON.stringify({
+        steps: [
+          { id: 'a', prompt: 'one', dependsOn: ['b'] },
+          { id: 'b', prompt: 'two', dependsOn: ['a'] },
+        ],
+      }),
+    }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, true)
+  assert.match(execution.results[0]?.content ?? '', /cycle/)
   await harness.dispose()
 })

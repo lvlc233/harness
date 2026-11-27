@@ -59,7 +59,7 @@ new TeamTools(ctx) // declares team and workflow
 
 ## Known Limitations and Deferred Work
 
-- **carry 是 opt-in。** workflow.carry: true 会附加上一步结果；没有通用依赖图。
+- **依赖图是串行的。** dependsOn 按拓扑排序逐步执行，不并行。
 - **没有 team 级深度上限。** 这两个工具不传 `maxDepth`。
 - **不流式。** 工具等全部结果。
 - **一个失败不会取消兄弟。** `finally` 在批次 settle 后释放已启动的 activation。
