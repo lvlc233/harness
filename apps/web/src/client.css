@@ -17,7 +17,7 @@
   #modeEditor input, #modeEditor textarea { background: #1b1b1b; color: #ddd; border: 1px solid #333; padding: 8px; }
   #modeEditor textarea { min-height: 180px; }
   #modeActions { display: flex; gap: 8px; }
-  #subagentPanel { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-bottom: 1px solid #333; }`n  #subagentPanel[hidden] { display: none; }`n  #childModeRow { display: flex; gap: 8px; align-items: center; }`n  #pluginPanel { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-bottom: 1px solid #333; }
+  #subagentPanel { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-bottom: 1px solid #333; }`n  #subagentPanel[hidden] { display: none; }`n  #childModeRow { display: flex; gap: 8px; align-items: center; }`n  #childModeEditor { display: flex; flex-direction: column; gap: 6px; }`n  #childModeEditor[hidden] { display: none; }`n  #childModeContent { width: 100%; min-height: 160px; font: 12px/1.45 ui-monospace, monospace; }`n  #childModeEditorActions { display: flex; gap: 6px; }`n  #pluginPanel { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-bottom: 1px solid #333; }
   #pluginPanel[hidden] { display: none; }
   .pluginRow { display: flex; gap: 8px; align-items: center; }
   .pluginRow .name { min-width: 140px; }

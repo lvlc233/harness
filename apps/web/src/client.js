@@ -1,4 +1,4 @@
-const log = document.getElementById('log')
+﻿const log = document.getElementById('log')
 const form = document.getElementById('form')
 const input = document.getElementById('input')
 const send = document.getElementById('send')
@@ -17,6 +17,10 @@ const pluginList = document.getElementById('pluginList')
 const subagentsButton = document.getElementById('subagents')
 const childModeSelect = document.getElementById('childMode')
 const saveChildMode = document.getElementById('saveChildMode')
+const childModeEditor = document.getElementById('childModeEditor')
+const childModeEditorTitle = document.getElementById('childModeEditorTitle')
+const childModeContent = document.getElementById('childModeContent')
+let editingChildMode = ''
 const subagentPanel = document.getElementById('subagentPanel')
 const subagentList = document.getElementById('subagentList')
 let currentSession = null
@@ -387,6 +391,20 @@ document.getElementById('closePlugins').addEventListener('click', () => {
   pluginPanel.hidden = true
 })
 
+async function openChildModeEditor(name) {
+  childModeEditor.hidden = false
+  editingChildMode = name
+  childModeEditorTitle.textContent = 'Child mode: ' + name
+  const response = await apiFetch('/api/modes/' + encodeURIComponent(name))
+  const data = await response.json()
+  if (!response.ok) {
+    append('error', '\\n[child mode] ' + data.error + '\\n')
+    return
+  }
+  childModeContent.value = data.content
+  childModeContent.focus()
+}
+
 async function renderSubagents() {
   const [response, modesResponse, modeResponse] = await Promise.all([
     apiFetch('/api/subagents'),
@@ -432,7 +450,7 @@ async function renderSubagents() {
       const edit = document.createElement('button')
       edit.type = 'button'
       edit.textContent = 'Edit mode'
-      edit.addEventListener('click', () => { void openModeEditor(agent.preset) })
+      edit.addEventListener('click', () => { void openChildModeEditor(agent.preset) })
       row.append(edit)
     }
     row.append(stop)
@@ -470,6 +488,25 @@ saveChildMode.addEventListener('click', async () => {
   }
   append('tool', '\n[child mode] saved: ' + (preset.length === 0 ? '(none)' : preset) + '\n')
   await renderSubagents()
+})
+document.getElementById('saveChildModeContent').addEventListener('click', async () => {
+  if (editingChildMode === '') return
+  const response = await apiFetch('/api/modes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: editingChildMode, content: childModeContent.value }),
+  })
+  const data = await response.json()
+  if (!response.ok) {
+    append('error', '\\n[child mode] ' + data.error + '\\n')
+    return
+  }
+  childModeEditor.hidden = true
+  await renderSubagents()
+  append('tool', '[child mode] saved ' + editingChildMode + '\\n')
+})
+document.getElementById('cancelChildModeContent').addEventListener('click', () => {
+  childModeEditor.hidden = true
 })
 document.getElementById('closeSubagents').addEventListener('click', () => {
   subagentPanel.hidden = true
