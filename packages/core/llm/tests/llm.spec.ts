@@ -352,3 +352,48 @@ test('12) 注册绑定在注册方 fiber 上，fiber 销毁时注册被移除', 
   assert.equal(ctx.llm.has(ROUTE), false)
   await assert.rejects(ctx.llm.call(chatRequest()), llmError('LLM_NO_PROVIDER'))
 })
+
+test('13) 请求里的非普通对象在拷贝阶段被拒绝，错误消息带路径', async () => {
+  const ctx = await boot()
+  class Box { readonly value = 1 }
+
+  // 同一次请求里混入 Date、Map 与类实例：拒绝的是它们，不是请求的其它字段。
+  assert.throws(
+    () => ctx.llm.stream(chatRequest({
+      tools: [{
+        name: 'read',
+        description: 'read a file',
+        parameters: { type: 'object', properties: { when: new Date(0), tags: new Map(), box: new Box() } },
+      }],
+    })),
+    (error: unknown) => {
+      llmError('LLM_INVALID_REQUEST')(error)
+      assert.match((error as Error).message, /request\.tools\[0\]\.parameters\.properties\.when is a Date/)
+      return true
+    },
+  )
+
+  // 三种值各自触发一次，路径指向具体字段，构造器名出现在消息里。
+  const cases: Array<[string, unknown]> = [
+    ['Date', new Date(0)],
+    ['Map', new Map([['k', 'v']])],
+    ['Box', new Box()],
+  ]
+  for (const [label, value] of cases) {
+    assert.throws(
+      () => ctx.llm.stream(chatRequest({
+        tools: [{ name: 'read', description: 'read a file', parameters: { when: value } }],
+      })),
+      (error: unknown) => {
+        llmError('LLM_INVALID_REQUEST')(error)
+        assert.match(
+          (error as Error).message,
+          new RegExp(`request\\.tools\\[0\\]\\.parameters\\.when is a ${label}`),
+          label,
+        )
+        return true
+      },
+      label,
+    )
+  }
+})

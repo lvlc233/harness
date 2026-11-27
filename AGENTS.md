@@ -49,8 +49,7 @@
 每个包必须有 README.md 与 README.zh.md，按同一套九段结构镜像（front matter、Summary、Table of Contents、Use、Understand、Further Exploration、Model Experience、Known Limitations、Dev Note）。架构、边界、用法、错误路径写 README；注释只解释代码本身，不承担文档职责。
 
 ## 已知问题（未修）
-- `RecordEventMap` 的声明合并没有可用的导出子路径：包只导出 `.`，仓库外要新增 event 类型只能指向 `src/types.ts`。需要时开子路径导出，或把类型入口独立出来。
-- `@new-harness/llm` 的 `copyData()` 对 `Date`、`Map`、类实例不报错，会静默变成 `{}` 再交给 provider。需要时改成保留原值或直接拒绝。
+- 暂无。`RecordEventMap` 已开 `@new-harness/record/types` 子路径；`copyData()` 已对非普通对象抛 `LLM_INVALID_REQUEST`（2026-11-27）。
 
  ## 日记
  agent包差不多了

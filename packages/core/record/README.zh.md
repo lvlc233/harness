@@ -94,10 +94,10 @@ off()                   // restores the previous projection
 
 `registerProjection()` 把 projection 存在 store 上，所以覆盖对该 store 的每条 record 都生效，包括在调用之前就已提交的 event。返回 `undefined` 会把该 event 从历史里去掉；返回一条 `Message` 会替换内置形状。返回的 disposer 只在当前注册仍是它装的那一个时，才恢复先前的 projection。
 
-新增 event 类型靠声明合并，和 `tests/record.spec.ts` 对 `test/note` 做的一样：
+新增 event 类型靠声明合并，目标是拥有 `RecordEventMap` 的导出子路径 `@new-harness/record/types`，和 `tests/record.spec.ts` 对 `test/note` 做的一样：
 
 ```text
-declare module '../src/types.ts' {
+declare module '@new-harness/record/types' {
   interface RecordEventMap {
     'test/note': { text: string }
   }
@@ -267,7 +267,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 - **校验是结构性的，不是语义性的。** 任何带声明键的普通对象都会被接受；`tool/result` 指名一个不存在的 `callId` 照样提交成功，调用与结果从不配对检查。
 - **没有删除，也没有压缩。** 只追加：被替换的 event 留在日志里、留在 `events()` 里，日志永不缩短。
 - **没有按 record 划分的 projection。** 一个 store 一张表；某条 record 无法退出某个覆盖。
-- **新增 event 类型要指进 `src`。** `RecordEventMap` 声明在 `src/types.ts`，而 `package.json` 只导出包根，所以声明合并必须写一个能解析到该文件的路径——测试用的是 `'../src/types.ts'`——本仓库之外的消费方没有可用的导出子路径。
+- **新增 event 类型必须走 `/types` 子路径。** `RecordEventMap` 声明在 `src/types.ts`，该文件导出为 `@new-harness/record/types`；对包根做声明合并到不了这里，因为包根只是再导出这个接口。
 - **错误不带 code。** 调用方必须匹配消息文本，文本是稳定的但不可机器识别。
 - **`time` 是挂钟时间。** 同一毫秒提交的两条 event 共享时间戳；`seq` 是唯一的顺序依据。
 - **没有容量上限。** 日志长度、record 数量、store 占用的内存都没有边界。
@@ -280,7 +280,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 
 - `npm run check`——TypeScript 加导出 JSDoc 门禁；`RecordStore`、`Record` 与每个导出类型都写了 JSDoc。
 - `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包十九条覆盖提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表与事件。
-- `package.json` 只导出 `.` → `src/index.ts`，它再导出全部类型与 `Record` 类；`cordis` 与 `@new-harness/brand` 是 peer dependency。
+- `package.json` 导出 `.` → `src/index.ts` 与 `./types` → `src/types.ts`；包根再导出全部类型与 `Record` 类，子路径则是 `RecordEventMap` 的声明合并入口。`cordis` 与 `@new-harness/brand` 是 peer dependency。
 - record 是仓库里模型历史的事实来源：`@new-harness/llm` 接受已经构造好的 `LlmMessage[]`，由 loop 把 `deriveMessages()` 的输出映射过去。本包从不 import LLM 包。
 
 这里的设计压力在于「发生了什么」和「模型看到什么」是两个问题。把两者放进一条日志再加一层派生表面，正是 fork、替换区间与 projection 覆盖能在不改写已提交历史的前提下成立的原因。

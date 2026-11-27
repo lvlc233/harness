@@ -26,15 +26,31 @@ import type {
 
 export * from './types.ts'
 
-/** 递归复制普通数据（数组与对象逐层复制），其余值按引用保留。 */
-function copyData<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((item: unknown) => copyData(item)) as T
-  if (value !== null && typeof value === 'object') {
-    const copy: Record<string, unknown> = {}
-    for (const [key, item] of Object.entries(value)) copy[key] = copyData(item)
-    return copy as T
+/**
+ * 递归复制普通 JSON 数据（数组与普通对象逐层复制）；遇到 `Date`、`Map`、
+ * `Set`、类实例等非普通对象时按路径抛错，而不是把它们复制成 `{}`。
+ *
+ * @param value - 待复制的值。
+ * @param path - 该值在请求中的位置，从 `'request'` 起，用于错误消息。
+ * @returns 与输入同形、与输入不共享引用的深拷贝。
+ */
+function copyData<T>(value: T, path: string = 'request'): T {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
+    return value.map((item: unknown, index: number) => copyData(item, `${path}[${index}]`)) as T
   }
-  return value
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) {
+    const name: unknown = (prototype as { constructor?: { name?: unknown } }).constructor?.name
+    const label = typeof name === 'string' && name !== '' ? name : 'object'
+    throw new LlmError(
+      'LLM_INVALID_REQUEST',
+      `${path} is a ${label}; ChatRequest must be plain JSON data`,
+    )
+  }
+  const copy: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value)) copy[key] = copyData(item, `${path}.${key}`)
+  return copy as T
 }
 
 /** 递归冻结普通数据，返回同一份引用。 */

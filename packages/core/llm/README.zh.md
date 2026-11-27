@@ -124,7 +124,7 @@ stream(request, { signal }):
 
 ### 拷贝与冻结
 
-`copyData()` 递归重建数组与对象值；`freezeData()` 随后自上而下冻结它到达的每个对象。于是 provider 收到一个改不动的结构，与调用方的对象不共享任何东西：给 `request.messages[0].content` 赋值会抛错，而调用方的数组无论如何都不受影响。代价是每次调用多一份请求拷贝，这是故意的——provider 不能改写调用方以为自己发出去的东西。
+`copyData()` 递归重建数组与普通对象值；遇到 `Date`、`Map`、`Set`、`Buffer` 或类实例时，直接以 `LLM_INVALID_REQUEST` 拒绝并指出到达它的路径，而不是把它压成 `{}`。`freezeData()` 随后自上而下冻结它到达的每个对象。于是 provider 收到一个改不动的结构，与调用方的对象不共享任何东西：给 `request.messages[0].content` 赋值会抛错，而调用方的数组无论如何都不受影响。代价是每次调用多一份请求拷贝，这是故意的——provider 不能改写调用方以为自己发出去的东西。
 
 ### 聚合
 
@@ -166,7 +166,7 @@ call(request, { signal }):
 |---|---|
 | [`src/index.ts`](src/index.ts) | `LlmRegistry`：注册、`has`、`stream`、`call`、请求校验、拷贝与冻结、错误归一、`ctx.llm` 增强与默认导出 |
 | [`src/types.ts`](src/types.ts) | `ProviderId`、`ModelRoute`、`LlmRole`、`LlmMessage`、`ToolSchema`、`LlmUsage`、`ChatRequest`、`FinishReason`、`ToolCall`、`StreamEvent`、`ChatReply`、`LlmProvider`、`ProviderFactory`、`LlmErrorCode`、`LlmError` |
-| [`tests/llm.spec.ts`](tests/llm.spec.ts) | 十二条契约测试，全部对着脚本化的 provider |
+| [`tests/llm.spec.ts`](tests/llm.spec.ts) | 十三条契约测试，全部对着脚本化的 provider |
 
 </details>
 
@@ -178,7 +178,7 @@ call(request, { signal }):
 多数调用方看包级约定就够了；需要下面的机制时再读这些。
 
 - [`src/types.ts`](src/types.ts)——这一层的全部形状，没有行为；注释解释了为什么 `model` 对注册表不透明。
-- [`tests/llm.spec.ts`](tests/llm.spec.ts)——对着脚本化 provider 的十二条契约：注册、校验、透传、归一、聚合、冻结、取消与 fiber 作用域注册。
+- [`tests/llm.spec.ts`](tests/llm.spec.ts)——对着脚本化 provider 的十三条契约：注册、校验、透传、归一、聚合、冻结、非普通对象拒绝、取消与 fiber 作用域注册。
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts)——用真实 HTTP API 填这个契约的 provider，`fetch` 可注入，因此仍然可测。
 - [DSH 参考实现](../../../../deepseek-harness/packages/llm/llm/README.md)——参考实现里更大范围的 provider 中立服务，可作对比。
 
@@ -210,7 +210,7 @@ call(request, { signal }):
 - **流中途失败会丢掉聚合结果。** `call()` 直接拒绝，已经拿到的文本也没了；在意部分输出就用 `stream()`。
 - **一个 provider 一个注册槽位。** 最后注册的工厂生效；没有优先级列表，也没有多 provider 路由。
 - **`has()` 不看模型。** 注册过的 provider 对任何模型名都答 `has()` 为真，包括它自己会拒绝的那些。
-- **请求数据必须是普通数据。** `copyData()` 重建数组与对象值，所以 `Date`、`Map` 或类实例到 provider 那里会变成空对象。
+- **请求数据必须是普通 JSON。** `Date`、`Map`、`Set`、`Buffer` 与类实例会以 `LLM_INVALID_REQUEST` 被拒绝，消息里点名出问题的路径；它们不会被静默转换，调用方必须在构造请求前把这类值序列化。
 - **取消不由本包负责。** 信号原样转发；注册表既不中止也不翻译它。
 - **没有用量统计。** `done` 带 `usage` 时才拷贝过来；跨调用不做任何累计。
 - **不执行工具。** `toolCalls` 只是数据；执行归工具执行器。
@@ -223,7 +223,7 @@ call(request, { signal }):
 <summary>维护者的工作上下文——点击展开</summary>
 
 - `npm run check`——TypeScript 加导出 JSDoc 门禁；`LlmRegistry`、`LlmError` 与每个导出类型都写了带 `@param`/`@returns` 的 JSDoc。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包十二条只用脚本化 provider，没有一条测试需要 key 或网络。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包十三条只用脚本化 provider，没有一条测试需要 key 或网络。
 - `package.json` 只导出 `.` → `src/index.ts`；`cordis` 是唯一的 peer dependency，本包不 import 别的包。
 - 校验被刻意收得很窄：点明失败的那个字段就停，因为一个去猜模型语义的注册表得跟着每个 provider 一起改。
 

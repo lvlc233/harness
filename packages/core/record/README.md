@@ -94,10 +94,10 @@ off()                   // restores the previous projection
 
 `registerProjection()` stores the projection on the store, so the override applies to every record of that store, including events committed before the call. Returning `undefined` drops the event from history; returning a `Message` replaces the built-in shape. The returned disposer restores the previous projection only if the current registration is still the one it installed.
 
-A new event type is added by declaration merging, exactly as `tests/record.spec.ts` does for `test/note`:
+A new event type is added by declaration merging against `@new-harness/record/types`, the exported subpath that owns `RecordEventMap`; `tests/record.spec.ts` does exactly this for `test/note`:
 
 ```text
-declare module '../src/types.ts' {
+declare module '@new-harness/record/types' {
   interface RecordEventMap {
     'test/note': { text: string }
   }
@@ -267,7 +267,7 @@ These are current constraints of the contract, not a task backlog.
 - **Validation is structural, not semantic.** Any plain object with the declared keys is accepted; a `tool/result` naming an unknown `callId` commits fine, and calls are never paired with results.
 - **No deletion or compaction.** Append-only: replaced events stay in the log and in `events()`, and the log never shrinks.
 - **No per-record projections.** One table per store; a record cannot opt out of an override.
-- **Adding an event type needs a specifier into `src`.** `RecordEventMap` is declared in `src/types.ts` and `package.json` exports only the package root, so the declaration merge has to name a path that resolves to that file — the tests use `'../src/types.ts'` — and a consumer outside this repository has no exported subpath for it.
+- **New event types must be declared through the `/types` subpath.** `RecordEventMap` is declared in `src/types.ts`, which is exported as `@new-harness/record/types`; a declaration merge against the package root does not reach it, because the root only re-exports the interface.
 - **Errors carry no code.** Callers must match message text, which is stable but not machine-readable.
 - **`time` is wall-clock.** Two events committed in the same millisecond share a timestamp; `seq` is the only ordering authority.
 - **No size limit.** Nothing bounds the log length, the number of records, or the memory a store holds.
@@ -280,7 +280,7 @@ These are current constraints of the contract, not a task backlog.
 
 - `npm run check` — TypeScript plus the export JSDoc gate; `RecordStore`, `Record`, and every exported type carry JSDoc.
 - `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's nineteen cover commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, and events.
-- `package.json` exports only `.` → `src/index.ts`, which re-exports all types and the `Record` class; `cordis` and `@new-harness/brand` are peer dependencies.
+- `package.json` exports `.` → `src/index.ts` and `./types` → `src/types.ts`; the root re-exports all types and the `Record` class, while the subpath is the declaration-merging target for `RecordEventMap`. `cordis` and `@new-harness/brand` are peer dependencies.
 - The record is the repository's source of truth for model history: `@new-harness/llm` accepts an already-built `LlmMessage[]`, and the loop maps `deriveMessages()` output onto it. This package never imports the LLM package.
 
 The interesting design pressure here is that "what happened" and "what the model sees" are different questions. Keeping them in one log with a derived surface is what makes forks, replacement ranges, and projection overrides possible without rewriting committed history.

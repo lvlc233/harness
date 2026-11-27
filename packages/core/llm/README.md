@@ -124,7 +124,7 @@ Validation runs first, so a malformed request reports `LLM_INVALID_REQUEST` even
 
 ### Copy and freeze
 
-`copyData()` rebuilds arrays and object values recursively; `freezeData()` then freezes every object it reaches, top-down. The provider therefore receives a structure it cannot mutate, sharing nothing with the caller's objects: assigning to `request.messages[0].content` throws, and the caller's array is unaffected in any case. The cost is a second copy of the request per call, which is deliberate — a provider must not be able to rewrite what the caller thinks it sent.
+`copyData()` rebuilds arrays and plain-object values recursively; a `Date`, a `Map`, a `Set`, a `Buffer`, or a class instance is rejected with `LLM_INVALID_REQUEST` and the path that reached it, instead of being flattened to `{}`. `freezeData()` then freezes every object it reaches, top-down. The provider therefore receives a structure it cannot mutate, sharing nothing with the caller's objects: assigning to `request.messages[0].content` throws, and the caller's array is unaffected in any case. The cost is a second copy of the request per call, which is deliberate — a provider must not be able to rewrite what the caller thinks it sent.
 
 ### Aggregation
 
@@ -166,7 +166,7 @@ Every rejection from the public surface is an `LlmError` carrying one of these t
 |---|---|
 | [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `has`, `stream`, `call`, request validation, copy/freeze, error normalization, the `ctx.llm` augmentation, default export |
 | [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmErrorCode`, `LlmError` |
-| [`tests/llm.spec.ts`](tests/llm.spec.ts) | The twelve contract tests, all against scripted providers |
+| [`tests/llm.spec.ts`](tests/llm.spec.ts) | The thirteen contract tests, all against scripted providers |
 
 </details>
 
@@ -178,7 +178,7 @@ Every rejection from the public surface is an `LlmError` carrying one of these t
 The package-level contract is enough for most callers; read these when you need the mechanics underneath it.
 
 - [`src/types.ts`](src/types.ts) — every shape in the layer and no behavior; the comments explain why `model` is opaque to the registry.
-- [`tests/llm.spec.ts`](tests/llm.spec.ts) — twelve contracts against scripted providers: registration, validation, passthrough, normalization, aggregation, freezing, cancellation, and fiber-scoped registration.
+- [`tests/llm.spec.ts`](tests/llm.spec.ts) — thirteen contracts against scripted providers: registration, validation, passthrough, normalization, aggregation, freezing, cancellation, and fiber-scoped registration.
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts) — a provider that fills this contract against a real HTTP API, with an injected `fetch` so it stays testable.
 - [DSH reference implementation](../../../../deepseek-harness/packages/llm/llm/README.md) — the larger provider-neutral service in the reference implementation, for comparison.
 
@@ -210,7 +210,7 @@ These are current constraints of the contract, not a task backlog.
 - **A mid-stream failure loses the aggregate.** `call()` rejects and the partial text is gone; use `stream()` when partial output matters.
 - **One registration slot per provider.** The latest factory wins; there is no priority list and no multi-provider routing.
 - **`has()` ignores the model.** A registered provider answers `has()` for every model name, including ones it would reject.
-- **Request data must be plain.** `copyData()` rebuilds arrays and object values, so a `Date`, a `Map`, or a class instance arrives at the provider as an empty object.
+- **Request data must be plain JSON.** `Date`, `Map`, `Set`, `Buffer`, and class instances are rejected with `LLM_INVALID_REQUEST` naming the offending path; they are never silently converted, so the caller must serialize such values before building the request.
 - **No cancellation of its own.** The signal is forwarded untouched; the registry neither aborts nor translates it.
 - **No usage accounting.** `usage` is copied from `done` when present; nothing is summed across calls.
 - **No tool execution.** `toolCalls` are data; running them belongs to a tool executor.
@@ -223,7 +223,7 @@ These are current constraints of the contract, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate; `LlmRegistry`, `LlmError`, and every exported type carry JSDoc with `@param`/`@returns`.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twelve use scripted providers only, so no test needs a key or a network.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's thirteen use scripted providers only, so no test needs a key or a network.
 - `package.json` exports only `.` → `src/index.ts`; `cordis` is the only peer dependency, and the package imports nothing else.
 - Validation is deliberately conservative: it names the exact failing field and stops there, because a registry that guessed at model semantics would have to be updated with every provider.
 

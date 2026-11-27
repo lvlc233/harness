@@ -12,7 +12,7 @@ import type { CallId, Message, RecordEvent, RecordId } from '../src/index.ts'
 const rid = (raw: string): RecordId => brandString<RecordId>(raw)
 const cid = (raw: string): CallId => brandString<CallId>(raw)
 
-declare module '../src/types.ts' {
+declare module '@new-harness/record/types' {
   interface RecordEventMap {
     'test/note': { text: string }
   }
