@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 本地 subagent provider：为一次委派创建独立 record、子 agent 与父 scope 链。
  *
  * 子 agent 与父共享模型 route，但拥有自己的 record 与工具 scope；结果取子
@@ -14,6 +14,7 @@ import type { RecordId } from '@new-harness/record'
 import { ScopedTools } from '@new-harness/tools'
 import { scopeOf } from '@new-harness/scope'
 import { getPreset } from '@new-harness/preset'
+import { READ_ONLY_TOOLS } from '@new-harness/tool-policy'
 import '@new-harness/session-persistence-jsonl'
 import type { OpenedSession } from '@new-harness/session-persistence-jsonl'
 import type {
@@ -86,6 +87,9 @@ export class LocalSubagentProvider implements SubagentProvider {
         const key = scopeOf(agentCtx)?.key ?? String(created.id)
         const scoped = new ScopedTools(this.ctx.tools, key, parentKeys)
         ;(created as typeof created & { scopedTools?: ScopedTools }).scopedTools = scoped
+        if (preset?.readOnly === true) {
+          scoped.restrict({ allow: READ_ONLY_TOOLS })
+        }
         if (preset?.tools !== undefined) {
           const fallback = preset.tools.fallback ?? 'deny'
           if (fallback === 'allow') {

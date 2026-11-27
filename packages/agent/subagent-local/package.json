@@ -17,7 +17,8 @@
     "cordis": "^4.0.0-rc.13",
     "@new-harness/brand": "*",
     "@new-harness/session-persistence-jsonl": "*",
-    "@new-harness/preset": "*"
+    "@new-harness/preset": "*",
+    "@new-harness/tool-policy": "*"
   },
   "devDependencies": {
     "@new-harness/agent": "*",
@@ -29,6 +30,7 @@
     "cordis": "^4.0.0-rc.13",
     "@new-harness/brand": "*",
     "@new-harness/session-persistence-jsonl": "*",
-    "@new-harness/preset": "*"
+    "@new-harness/preset": "*",
+    "@new-harness/tool-policy": "*"
   }
 }

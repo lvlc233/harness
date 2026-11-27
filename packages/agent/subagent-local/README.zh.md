@@ -62,7 +62,7 @@ subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
 ## Known Limitations and Deferred Work
 
 - **没有父会话链接。** 子会话标题是 `subagent <label>`，不关联父会话。
-- **preset 只应用一部分。** delegate.preset 应用 prompt、模型与工具 allow/deny；readOnly/审批/sandbox 字段不作用于子 agent。
+- **preset 只应用一部分。** delegate.preset 应用 prompt、模型、工具 allow/deny、maxSteps 与 readOnly（只读工具白名单）；审批/sandbox 字段不作用于子 agent。
 - **只继承工具。** 子 agent 不注册自己的工具；`scopedTools` 解析到父服务。
 - **多轮是显式的。** provider 返回 send；用 subagent_send 或 ctivation.sendAndWait 继续，subagent_stop 释放。
 - **结果不流式。** 父等最终文本。

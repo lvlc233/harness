@@ -517,8 +517,10 @@ test('29) delegate preset 影响子 agent 的 prompt、模型与工具', async (
   await mkdir(join(home, 'presets'), { recursive: true })
   await writeFile(join(home, 'presets', 'child.md'), `---
 model: child-preset-model
+readOnly: true
 tools:
   deny: [run_command]
+  fallback: allow
 ---
 You are CHILD PRESET.
 `, 'utf8')
@@ -541,6 +543,7 @@ You are CHILD PRESET.
   assert.match(requests[0]?.messages[0]?.content ?? '', /CHILD PRESET/)
   assert.ok(models.includes('child-preset-model'))
   assert.ok(!requests[0]?.tools?.some((tool) => tool.name === 'run_command'))
+  assert.ok(requests[0]?.tools?.some((tool) => tool.name === 'read_file'))
   await harness.dispose()
 })
 test('30) subagent_start/send/stop 支持多轮子 agent', async () => {
