@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 作用域原语：`createScope()` 用一个空 Cordis 组件开一个子 fiber，把通过
  * `scope.ctx` 注册的监听、effect 与服务收进这个子域；销毁子域即销毁这些注册。
  *
@@ -180,6 +180,15 @@ export class ScopeRegistry extends Service {
    */
   create(key: string, parent?: Scope): Scope {
     return registerScope(this.index, (parent ?? this.root()).child(key))
+  }
+
+  /**
+   * 把一个已经存在的作用域登记进注册表。
+   * @param scope - 已创建的作用域。
+   * @returns 同一个作用域。
+   */
+  adopt(scope: Scope): Scope {
+    return registerScope(this.index, scope)
   }
 
   /**

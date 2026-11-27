@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
  * 装进一个 context，并创建一个可对话的 agent。
  *
@@ -36,6 +36,7 @@ import { mountJobTools } from '@new-harness/jobs'
 import { mountAskUserTool } from '@new-harness/tool-ask-user'
 import { mountTodoTools } from '@new-harness/tool-todo'
 import { ScopedTools } from '@new-harness/tools'
+import { ScopeRegistry, scopeOf } from '@new-harness/scope'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
 import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { watchAutoTitle } from '@new-harness/session-title'
@@ -182,6 +183,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   await ctx.use(LlmRegistry)
   await ctx.use(ContextRegistry)
   await ctx.use(ToolRegistry)
+  new ScopeRegistry(ctx)
   const persistence = new SessionPersistence(ctx, { home })
   const requestedSession = options.sessionId
     ?? (options.resume === true ? await persistence.latest() : undefined)
@@ -307,6 +309,8 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
     },
   })
+  const agentScope = scopeOf(agent.agent.ctx)
+  if (agentScope !== undefined) ctx.scopes.adopt(agentScope)
   const unmountFeedback = options.feedback === false
     ? () => {}
     : mountFeedbackTool(ctx, { home, sessionId: opened.sessionId })

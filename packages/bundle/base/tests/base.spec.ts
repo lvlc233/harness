@@ -357,6 +357,7 @@ test('18) agent.ctx.scopedTools 自动带 agent scope', async () => {
     parameters: { type: 'object', properties: {} },
     execute: () => ({ content: 'ok' }),
   })
+  assert.equal(harness.ctx.scopes.has('agent:' + String(harness.agent.agent.id)), true)
   assert.equal(harness.ctx.tools.schemas().some((tool) => tool.name === 'agent_local'), false)
   assert.equal(
     harness.ctx.tools.schemas(undefined, String(harness.agent.agent.id)).some((tool) => tool.name === 'agent_local'),
