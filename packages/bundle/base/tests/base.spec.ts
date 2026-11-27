@@ -586,6 +586,7 @@ Guarded child.
   )
   const childId = /childId=(\S+)/.exec(start.results[0]?.content ?? '')?.[1]
   const child = harness.ctx.agents.list().find((agent) => String(agent.id) === childId)
+  assert.equal(harness.ctx.subagents.list()[0]?.preset, 'guarded')
   assert.ok(child?.scopedApproval)
   assert.equal(await child!.scopedApproval!.decide({ kind: 'command', command: 'echo ok', cwd: '' }), true)
   assert.equal(await child!.scopedApproval!.decide({ kind: 'command', command: 'blocked', cwd: '' }), false)

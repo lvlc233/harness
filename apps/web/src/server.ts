@@ -111,6 +111,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       parentId: String(activation.parentId),
       name: activation.name,
       depth: activation.depth,
+      ...(activation.preset === undefined ? {} : { preset: activation.preset }),
     })),
     stopSubagent: (childId) => sessionHost.active.ctx.subagents.stop(childId),
     readMode: async (name) => {

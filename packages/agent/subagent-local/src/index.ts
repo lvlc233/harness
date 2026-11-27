@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 本地 subagent provider：为一次委派创建独立 record、子 agent 与父 scope 链。
  *
  * 子 agent 与父共享模型 route，但拥有自己的 record 与工具 scope；结果取子
@@ -82,6 +82,7 @@ export class LocalSubagentProvider implements SubagentProvider {
       await persistence.updateMeta(session.sessionId, {
         title: `subagent ${request.label ?? request.prompt.slice(0, 40)}`,
         ...(request.parentSessionId === undefined ? {} : { parent: request.parentSessionId }),
+        ...(request.preset === undefined ? {} : { preset: request.preset }),
       })
     }
     const preset = request.preset === undefined ? undefined : await getPreset(this.options.home, request.preset)

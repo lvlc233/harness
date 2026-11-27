@@ -1,4 +1,4 @@
-/**
+﻿/**
  * harness HTTP API：只处理 `/api/*`，不拥有页面、端口或 harness 组装。
  *
  * 客户端（Web/桌面/SDK）可以复用这些路由；鉴权、并发与 SSE 生命周期都在
@@ -50,7 +50,7 @@ export interface HarnessApiOptions {
   /** 删除模式；提供时启用 `DELETE /api/modes/:name`。 */
   readonly deleteMode?: (name: string) => Promise<boolean>
   /** 列出活跃 subagent；提供时启用 `GET /api/subagents`。 */
-  readonly listSubagents?: () => readonly { childId: string; parentId: string; name: string; depth: number }[]
+  readonly listSubagents?: () => readonly { childId: string; parentId: string; name: string; depth: number; preset?: string }[]
   /** 停止 subagent；提供时启用 `POST /api/subagents/stop`。 */
   readonly stopSubagent?: (childId: string) => Promise<boolean>
 }

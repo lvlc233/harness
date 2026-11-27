@@ -75,6 +75,8 @@ export interface SubagentActivation {
   readonly name: string
   /** 树深度；父为 0 时子为 1。 */
   readonly depth: number
+  /** 子 agent 使用的 preset；未指定时省略。 */
+  readonly preset?: string
   /** 本次执行的结果。 */
   readonly result: Promise<SubagentResult>
   /** 给这个子 agent 追加一条输入。 */

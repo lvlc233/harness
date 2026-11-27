@@ -1,4 +1,4 @@
-﻿const log = document.getElementById('log')
+const log = document.getElementById('log')
 const form = document.getElementById('form')
 const input = document.getElementById('input')
 const send = document.getElementById('send')
@@ -398,14 +398,22 @@ async function renderSubagents() {
     row.className = 'pluginRow'
     const name = document.createElement('span')
     name.className = 'name'
-    name.textContent = agent.name + ' (depth ' + agent.depth + ')'
+    name.textContent = agent.name + ' (depth ' + agent.depth + ')' + (agent.preset ? ' [' + agent.preset + ']' : ' [default mode]')
     const id = document.createElement('span')
     id.textContent = agent.childId
     const stop = document.createElement('button')
     stop.type = 'button'
     stop.textContent = 'Stop'
     stop.addEventListener('click', () => { void stopSubagent(agent.childId) })
-    row.append(name, id, stop)
+    row.append(name, id)
+    if (agent.preset) {
+      const edit = document.createElement('button')
+      edit.type = 'button'
+      edit.textContent = 'Edit mode'
+      edit.addEventListener('click', () => { void openModeEditor(agent.preset) })
+      row.append(edit)
+    }
+    row.append(stop)
     subagentList.append(row)
   }
 }
