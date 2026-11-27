@@ -17,6 +17,8 @@ export type ActivationId = Branded<'ActivationId'>
 export interface SubagentResult {
   /** 子 agent 身份。 */
   readonly childId: AgentId
+  /** 子 agent 的持久化会话 id；未持久化时省略。 */
+  readonly sessionId?: string
   /** 子 agent 最后一轮的文本结果。 */
   readonly content: string
 }

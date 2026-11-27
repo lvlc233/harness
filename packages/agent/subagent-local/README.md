@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/subagent-local` implements `SubagentProvider` by creating a child agent with a fresh record, the parent agent's scope as its parent, and the same model route. The child gets its own scopedTools view whose parent keys inherit the parent's tools; the provider returns the last assistant text as the subagent result. The record is temporary and removed when the child settles.
+`@new-harness/subagent-local` implements `SubagentProvider` by creating a child agent with a fresh record, the parent agent's scope as its parent, and the same model route. The child gets its own scopedTools view whose parent keys inherit the parent's tools; the provider returns the last assistant text as the subagent result. When `sessionPersistence` is available, the child session is written to JSONL and titled `subagent <label>`; the in-memory record is removed after flush, the file remains.
 
 ## Table of Contents
 
@@ -61,7 +61,7 @@ None; the child has a separate record and request.
 
 ## Known Limitations and Deferred Work
 
-- **No persisted child session.** The child record is removed after the run.
+- **No parent link.** Child sessions are titled `subagent <label>`, not linked to the parent session.
 - **Same provider by default.** delegate.model can override the child model; a different provider needs a per-child route.
 - **Inherited tools only.** Child-specific tools are not registered; `scopedTools` resolves to the parent service.
 - **One prompt.** `send`/multi-turn child control is not exposed by this provider.

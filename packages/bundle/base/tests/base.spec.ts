@@ -458,3 +458,15 @@ test('24) workflow 串行执行步骤', async () => {
   assert.match(execution.results[0]?.content ?? '', /\[1\] step-ok[\s\S]*\[2\] step-ok/)
   await harness.dispose()
 })
+test('25) subagent 子会话持久化到 sessions', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('kid') })
+  const execution = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'delegate', arguments: JSON.stringify({ prompt: 'do it', label: 'kid-task' }) }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, false)
+  const sessions = await listSessions(home)
+  assert.ok(sessions.some((session) => session.title === 'subagent kid-task'))
+  await harness.dispose()
+})

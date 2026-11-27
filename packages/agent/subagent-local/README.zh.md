@@ -1,4 +1,4 @@
-﻿---
+---
 description: "本地 subagent provider：为一次委派创建独立 record、父 scope 与 loop 绑定的子 agent。"
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/subagent-local` 实现 `SubagentProvider`：创建一个子 agent，给它独立 record、以父 agent scope 为父域，并沿用同一模型 route。子 agent 有自己的 scopedTools 视图，父 key 继承父工具；结果取最后一条 assistant 文本。child 结束后临时 record 从内存移除。
+`@new-harness/subagent-local` 实现 `SubagentProvider`：创建一个子 agent，给它独立 record、以父 agent scope 为父域，并沿用同一模型 route。子 agent 有自己的 scopedTools 视图，父 key 继承父工具；结果取最后一条 assistant 文本。存在 `sessionPersistence` 时，子会话写入 JSONL，标题为 `subagent <label>`；flush 后从内存移除 record，文件保留。
 
 ## Table of Contents
 
@@ -61,7 +61,7 @@ subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
 
 ## Known Limitations and Deferred Work
 
-- **子会话不持久化。** 运行后 record 被移除。
+- **没有父会话链接。** 子会话标题是 `subagent <label>`，不关联父会话。
 - **默认同 provider。** delegate.model 可覆盖子模型；换 provider 需要按子 route。
 - **只继承工具。** 子 agent 不注册自己的工具；`scopedTools` 解析到父服务。
 - **只有一个 prompt。** 这个 provider 不暴露多轮 send。

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * JSONL 会话持久化：把 record 的每个 event 追加到
  * `<home>/sessions/<recordId>.jsonl`，启动时按文件恢复 record。
  *
@@ -528,3 +528,10 @@ export class SessionPersistence extends Service {
 }
 
 export default SessionPersistence
+
+declare module 'cordis' {
+  interface Context {
+    /** 会话持久化服务。 */
+    sessionPersistence: SessionPersistence
+  }
+}

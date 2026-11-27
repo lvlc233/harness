@@ -15,7 +15,8 @@
     "@new-harness/subagent": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13",
-    "@new-harness/brand": "*"
+    "@new-harness/brand": "*",
+    "@new-harness/session-persistence-jsonl": "*"
   },
   "devDependencies": {
     "@new-harness/agent": "*",
@@ -25,6 +26,7 @@
     "@new-harness/subagent": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13",
-    "@new-harness/brand": "*"
+    "@new-harness/brand": "*",
+    "@new-harness/session-persistence-jsonl": "*"
   }
 }

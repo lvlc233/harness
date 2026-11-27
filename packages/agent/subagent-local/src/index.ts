@@ -13,6 +13,8 @@ import type { ModelRoute } from '@new-harness/llm'
 import type { RecordId } from '@new-harness/record'
 import { ScopedTools } from '@new-harness/tools'
 import { scopeOf } from '@new-harness/scope'
+import '@new-harness/session-persistence-jsonl'
+import type { OpenedSession } from '@new-harness/session-persistence-jsonl'
 import type {
   SubagentProvider,
   SubagentProviderRequest,
@@ -25,6 +27,8 @@ export interface LocalSubagentOptions {
   readonly route: ModelRoute
   /** 子 agent 单轮最大步数。 */
   readonly maxSteps?: number
+  /** 是否把子会话写入 JSONL；默认 true。 */
+  readonly persist?: boolean
 }
 
 /** 本地 subagent provider。 */
@@ -56,7 +60,21 @@ export class LocalSubagentProvider implements SubagentProvider {
       parentKeys.unshift(cursor.key)
       cursor = cursor.parent
     }
-    const record = this.ctx.records.spawn([], {})
+    const persistence = (() => {
+      try {
+        return this.ctx.sessionPersistence
+      } catch {
+        return undefined
+      }
+    })()
+    let opened: OpenedSession | undefined
+    if (this.options.persist !== false && persistence !== undefined) {
+      const session = await persistence.open()
+      await persistence.updateMeta(session.sessionId, {
+        title: `subagent ${request.label ?? request.prompt.slice(0, 40)}`,
+      })
+    }
+    const record = opened?.record ?? this.ctx.records.spawn([], {})
     const child = await this.ctx.agents.create({
       ...(parentScope === undefined ? {} : { parent: parentScope }),
       setup: (agentCtx, created) => {
@@ -77,8 +95,13 @@ export class LocalSubagentProvider implements SubagentProvider {
     const result = child.whenIdle().then(() => {
       const last = record.deriveMessages().at(-1)
       const content = typeof last?.content === 'string' ? last.content : ''
-      return { childId: child.agent.id, content }
-    }).finally(() => {
+      return {
+        childId: child.agent.id,
+        ...(opened === undefined ? {} : { sessionId: opened.sessionId }),
+        content,
+      }
+    }).finally(async () => {
+      await persistence?.flush()
       this.ctx.records.remove(brandString<RecordId>(record.id))
     })
     return { child, result }
