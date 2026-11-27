@@ -14,9 +14,11 @@ import type { SubagentActivation } from '@new-harness/subagent'
 
 /** 解析后的 team 任务。 */
 interface TeamTask {
+  readonly id?: string
   readonly prompt: string
   readonly label?: string
   readonly model?: string
+  readonly dependsOn: readonly string[]
 }
 
 /**
@@ -29,17 +31,38 @@ function parseTeam(input: unknown): readonly TeamTask[] | undefined {
   const value = (input as Record<string, unknown>).tasks
   if (!Array.isArray(value) || value.length === 0) return undefined
   const tasks: TeamTask[] = []
+  let withId = 0
   for (const item of value) {
     if (typeof item !== 'object' || item === null) return undefined
     const task = item as Record<string, unknown>
     if (typeof task.prompt !== 'string' || task.prompt.length === 0) return undefined
     if (task.label !== undefined && typeof task.label !== 'string') return undefined
     if (task.model !== undefined && typeof task.model !== 'string') return undefined
+    if (task.id !== undefined) {
+      if (typeof task.id !== 'string' || task.id.length === 0) return undefined
+      withId += 1
+    }
+    if (
+      task.dependsOn !== undefined
+      && (!Array.isArray(task.dependsOn) || task.dependsOn.some((id) => typeof id !== 'string' || id.length === 0))
+    ) return undefined
     tasks.push({
+      ...(task.id === undefined ? {} : { id: task.id as string }),
       prompt: task.prompt,
       ...(task.label === undefined ? {} : { label: task.label }),
       ...(task.model === undefined ? {} : { model: task.model }),
+      dependsOn: (task.dependsOn ?? []) as readonly string[],
     })
+  }
+  if (withId !== 0 && withId !== tasks.length) return undefined
+  const ids = new Set<string>()
+  for (const task of tasks) {
+    if (task.id === undefined) continue
+    if (ids.has(task.id)) return undefined
+    ids.add(task.id)
+  }
+  for (const task of tasks) {
+    if (task.dependsOn.some((id) => !ids.has(id))) return undefined
   }
   return tasks
 }
@@ -143,9 +166,11 @@ export class TeamTools extends Service {
             items: {
               type: 'object',
               properties: {
+                id: { type: 'string' },
                 prompt: { type: 'string' },
                 label: { type: 'string' },
                 model: { type: 'string' },
+                dependsOn: { type: 'array', items: { type: 'string' } },
               },
               required: ['prompt'],
             },
@@ -156,7 +181,7 @@ export class TeamTools extends Service {
       },
       execute: async (input, context): Promise<ToolResult> => {
         const tasks = parseTeam(input)
-        if (tasks === undefined) return { content: 'team needs a non-empty tasks array', isError: true }
+        if (tasks === undefined) return { content: 'team needs tasks with known dependencies', isError: true }
         const maxDepth = depthOf((input as Record<string, unknown>).maxDepth)
         if ((input as Record<string, unknown>).maxDepth !== undefined && maxDepth === undefined) {
           return { content: 'maxDepth must be a non-negative integer', isError: true }
@@ -164,19 +189,45 @@ export class TeamTools extends Service {
         const parent = context.agent
         if (parent === undefined) return { content: 'team has no calling agent', isError: true }
         const activations: SubagentActivation[] = []
+        const contents = new Map<number, string>()
+        const byId = new Map<string, string>()
+        const done = new Set<string>()
+        let remaining = tasks.map((_, index) => index)
         try {
-          for (const task of tasks) {
-            activations.push(await ctx.subagents.startActivation({
-              parent,
-              prompt: task.prompt,
-              ...(task.label === undefined ? {} : { label: task.label }),
-              ...(task.model === undefined ? {} : { route: { model: task.model } }),
-              ...(maxDepth === undefined ? {} : { maxDepth }),
-            }))
+          while (remaining.length > 0) {
+            const ready = remaining.filter((index) => {
+              const task = tasks[index]!
+              return task.dependsOn.every((id) => done.has(id))
+            })
+            if (ready.length === 0) return { content: 'team has a dependency cycle', isError: true }
+            const wave: SubagentActivation[] = []
+            for (const index of ready) {
+              const task = tasks[index]!
+              const deps = task.dependsOn.map((id) => `[${id}] ${byId.get(id) ?? ''}`).join('\n')
+              const prompt = deps.length === 0 ? task.prompt : `${task.prompt}\n\nDependency results:\n${deps}`
+              wave.push(await ctx.subagents.startActivation({
+                parent,
+                prompt,
+                ...(task.label === undefined ? {} : { label: task.label }),
+                ...(task.model === undefined ? {} : { route: { model: task.model } }),
+                ...(maxDepth === undefined ? {} : { maxDepth }),
+              }))
+            }
+            activations.push(...wave)
+            const outputs = await Promise.all(wave.map((activation) => activation.result))
+            ready.forEach((index, position) => {
+              const task = tasks[index]!
+              const content = outputs[position]!.content
+              contents.set(index, content)
+              if (task.id !== undefined) byId.set(task.id, content)
+              done.add(task.id ?? String(index))
+            })
+            remaining = remaining.filter((index) => !ready.includes(index))
           }
-          const results = await Promise.all(activations.map((activation) => activation.result))
           return {
-            content: results.map((result, index) => `[${index + 1}] ${result.content}`).join('\n'),
+            content: tasks
+              .map((_, index) => `[${index + 1}] ${contents.get(index) ?? ''}`)
+              .join('\n'),
           }
         } catch (error) {
           return { content: `team failed: ${describe(error)}`, isError: true }

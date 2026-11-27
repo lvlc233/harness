@@ -712,3 +712,50 @@ test('36) workflow 拒绝依赖环', async () => {
   assert.match(execution.results[0]?.content ?? '', /cycle/)
   await harness.dispose()
 })
+test('37) team dependsOn 分波次执行', async () => {
+  const { cwd, home } = await dirs()
+  const echo: ProviderFactory = () => ({
+    async *stream(request) {
+      yield { type: 'text-delta', text: request.messages.at(-1)?.content ?? '' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const harness = await createHarness({ cwd, home, llmFactory: echo })
+  const execution = await harness.ctx.tools.execute(
+    [{
+      callId: 'c1',
+      name: 'team',
+      arguments: JSON.stringify({
+        tasks: [
+          { id: 'a', prompt: 'one' },
+          { id: 'b', prompt: 'two', dependsOn: ['a'] },
+        ],
+      }),
+    }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, false)
+  assert.match(execution.results[0]?.content ?? '', /\[a\] one/)
+  await harness.dispose()
+})
+
+test('38) team 拒绝依赖环', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  const execution = await harness.ctx.tools.execute(
+    [{
+      callId: 'c1',
+      name: 'team',
+      arguments: JSON.stringify({
+        tasks: [
+          { id: 'a', prompt: 'one', dependsOn: ['b'] },
+          { id: 'b', prompt: 'two', dependsOn: ['a'] },
+        ],
+      }),
+    }],
+    { agent: harness.agent.agent },
+  )
+  assert.equal(execution.results[0]?.isError, true)
+  assert.match(execution.results[0]?.content ?? '', /cycle/)
+  await harness.dispose()
+})
