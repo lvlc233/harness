@@ -30,6 +30,7 @@ test('1) 首页与 SSE 对话', async () => {
     assert.match(html, /id="sessions"/)
     assert.match(html, /id="editMode"/)
     assert.match(html, /id="plugins"/)
+    assert.match(html, /id="subagents"/)
     assert.match(html, /src="\/client.js"/)
     const script = await fetch(`${host.url}/client.js`)
     assert.equal(script.status, 200)

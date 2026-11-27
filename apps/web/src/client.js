@@ -1,4 +1,4 @@
-const log = document.getElementById('log')
+﻿const log = document.getElementById('log')
 const form = document.getElementById('form')
 const input = document.getElementById('input')
 const send = document.getElementById('send')
@@ -14,6 +14,9 @@ const modeContent = document.getElementById('modeContent')
 const pluginsButton = document.getElementById('plugins')
 const pluginPanel = document.getElementById('pluginPanel')
 const pluginList = document.getElementById('pluginList')
+const subagentsButton = document.getElementById('subagents')
+const subagentPanel = document.getElementById('subagentPanel')
+const subagentList = document.getElementById('subagentList')
 let currentSession = null
 const token = new URLSearchParams(location.search).get('token')
 function apiFetch(url, options) {
@@ -380,6 +383,51 @@ pluginsButton.addEventListener('click', async () => {
 })
 document.getElementById('closePlugins').addEventListener('click', () => {
   pluginPanel.hidden = true
+})
+
+async function renderSubagents() {
+  const response = await apiFetch('/api/subagents')
+  const data = await response.json()
+  if (!response.ok) {
+    append('error', '\n[subagents] ' + data.error + '\n')
+    return
+  }
+  subagentList.textContent = ''
+  for (const agent of data.subagents) {
+    const row = document.createElement('div')
+    row.className = 'pluginRow'
+    const name = document.createElement('span')
+    name.className = 'name'
+    name.textContent = agent.name + ' (depth ' + agent.depth + ')'
+    const id = document.createElement('span')
+    id.textContent = agent.childId
+    const stop = document.createElement('button')
+    stop.type = 'button'
+    stop.textContent = 'Stop'
+    stop.addEventListener('click', () => { void stopSubagent(agent.childId) })
+    row.append(name, id, stop)
+    subagentList.append(row)
+  }
+}
+async function stopSubagent(childId) {
+  const response = await apiFetch('/api/subagents/stop', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ childId: childId }),
+  })
+  const data = await response.json()
+  if (!response.ok) {
+    append('error', '\n[subagents] ' + data.error + '\n')
+    return
+  }
+  await renderSubagents()
+}
+subagentsButton.addEventListener('click', async () => {
+  subagentPanel.hidden = false
+  await renderSubagents()
+})
+document.getElementById('closeSubagents').addEventListener('click', () => {
+  subagentPanel.hidden = true
 })
 void refreshCurrent()
 void refreshModes()

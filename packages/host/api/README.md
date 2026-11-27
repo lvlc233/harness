@@ -42,6 +42,7 @@ Routes:
 - `POST /api/chat` → `text/event-stream` with `delta`, `tool`, `tool-result`, `approval`, `error`, `done`;
 - `POST /api/approval` with `{ id, allow }` → `{ resolved }` when a broker is provided;
 - `GET/POST/DELETE /api/modes[/:name]` → list/read/save/delete modes when callbacks are provided;
+- `GET /api/subagents`, `POST /api/subagents/stop` → active child agents and stop;
 - `GET /api/plugins`, `POST /api/plugins/reload` → plugin status and reload when callbacks are provided.
 
 ## Understand the implementation

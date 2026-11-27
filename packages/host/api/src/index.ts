@@ -49,6 +49,10 @@ export interface HarnessApiOptions {
   readonly saveMode?: (name: string, content: string) => Promise<unknown>
   /** 删除模式；提供时启用 `DELETE /api/modes/:name`。 */
   readonly deleteMode?: (name: string) => Promise<boolean>
+  /** 列出活跃 subagent；提供时启用 `GET /api/subagents`。 */
+  readonly listSubagents?: () => readonly { childId: string; parentId: string; name: string; depth: number }[]
+  /** 停止 subagent；提供时启用 `POST /api/subagents/stop`。 */
+  readonly stopSubagent?: (childId: string) => Promise<boolean>
 }
 
 /** 一个 API 处理器。 */
@@ -296,6 +300,23 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         if (request.method === 'DELETE' && url.pathname.startsWith('/api/modes/') && options.deleteMode !== undefined) {
           const name = decodeURIComponent(url.pathname.slice('/api/modes/'.length))
           json(response, 200, { deleted: await options.deleteMode(name) })
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/subagents' && options.listSubagents !== undefined) {
+          json(response, 200, { subagents: options.listSubagents() })
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/subagents/stop' && options.stopSubagent !== undefined) {
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { childId?: unknown }
+            if (typeof parsed.childId !== 'string' || parsed.childId.length === 0) {
+              json(response, 400, { error: 'childId must be a non-empty string' })
+              return
+            }
+            json(response, 200, { stopped: await options.stopSubagent(parsed.childId) })
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/plugins' && options.listPlugins !== undefined) {

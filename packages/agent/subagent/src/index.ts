@@ -194,6 +194,26 @@ export class SubagentRuntime extends Service {
   }
 
   /**
+   * 全部活跃 activation。
+   * @returns 冻结数组。
+   */
+  list(): readonly SubagentActivation[] {
+    return Object.freeze([...this.nodes.values()].map((node) => node.activation))
+  }
+
+  /**
+   * 停止一个子 agent。
+   * @param childId - 子 agent id。
+   * @returns 是否存在并停止。
+   */
+  async stop(childId: string): Promise<boolean> {
+    const node = this.byChild.get(childId)
+    if (node === undefined) return false
+    await node.activation.dispose()
+    return true
+  }
+
+  /**
    * 某个父 agent 的直接子 activation，按启动顺序。
    * @param parentId - 父 agent 身份。
    * @returns 冻结的 activation 数组。

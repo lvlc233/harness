@@ -106,6 +106,13 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     },
     approvalBroker,
     harnessFor: (sessionId) => sessionHost.get(sessionId),
+    listSubagents: () => sessionHost.active.ctx.subagents.list().map((activation) => ({
+      childId: String(activation.childId),
+      parentId: String(activation.parentId),
+      name: activation.name,
+      depth: activation.depth,
+    })),
+    stopSubagent: (childId) => sessionHost.active.ctx.subagents.stop(childId),
     readMode: async (name) => {
       try {
         return { name, content: await readPresetFile(initial.home, name) }

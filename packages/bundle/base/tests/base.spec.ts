@@ -601,3 +601,16 @@ Guarded child.
   )
   await harness.dispose()
 })
+test('32) subagents.list/stop 控制活跃子 agent', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  const start = await harness.ctx.tools.execute(
+    [{ callId: 'c1', name: 'subagent_start', arguments: JSON.stringify({ prompt: 'x' }) }],
+    { agent: harness.agent.agent },
+  )
+  const childId = /childId=(\S+)/.exec(start.results[0]?.content ?? '')?.[1]
+  assert.equal(harness.ctx.subagents.list().length, 1)
+  assert.equal(await harness.ctx.subagents.stop(childId!), true)
+  assert.equal(harness.ctx.subagents.list().length, 0)
+  await harness.dispose()
+})
