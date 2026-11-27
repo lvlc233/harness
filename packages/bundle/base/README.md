@@ -47,7 +47,7 @@ Options:
 - `systemPrompt` — replace the default system section;
 - `title` — optional display title written to session metadata;
 - `instructions` — read `AGENTS.md` from cwd and ancestors, default `true`;
-- `preset` — agent mode from `<home>/presets/<name>.md`; selects prompt, optional route, tool policy (including schema visibility), approval rules, read-only, and max steps;
+- `preset` — agent mode from `<home>/presets/<name>.md`; selects prompt, optional route, agent-scoped tool visibility, approval rules, read-only, and max steps;
 - `sandbox` — `true` for the local policy gate, `'windows-low'` for Windows low-integrity shell/job commands, `false` to disable; MCP/LSP/plugins are not confined;
 - `environment` — inject time/timezone/cwd/platform, default `true`;
 - `skills` — load `<home>/skills`, default `true`;

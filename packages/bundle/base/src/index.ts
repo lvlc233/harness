@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
  * 装进一个 context，并创建一个可对话的 agent。
  *
@@ -15,7 +15,7 @@ import type { AgentHandle } from '@new-harness/agent'
 import ContextRegistry from '@new-harness/context'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import LlmRegistry from '@new-harness/llm'
-import type { LlmMessage, ModelRoute, ProviderFactory, ToolSchema } from '@new-harness/llm'
+import type { LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
 import { registerProviders } from './providers.ts'
 import AgentLoop from '@new-harness/loop'
 import RecordStore from '@new-harness/record'
@@ -51,7 +51,7 @@ import { attachTelemetry } from '@new-harness/telemetry'
 import type { Telemetry } from '@new-harness/telemetry'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
 import { getPreset } from '@new-harness/preset'
-import { createToolPolicy, readOnlyToolPolicy } from '@new-harness/tool-policy'
+import { readOnlyToolPolicy } from '@new-harness/tool-policy'
 import { PolicyApprovalProvider } from '@new-harness/approval-policy'
 import { mountMcpTools } from '@new-harness/mcp'
 import type { AskUser } from '@new-harness/tool-ask-user'
@@ -212,13 +212,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   }
   if (options.guard !== undefined) ctx.tools.use(options.guard)
   if (preset?.readOnly === true) ctx.tools.use(readOnlyToolPolicy())
-  if (preset?.tools !== undefined) {
-    ctx.tools.use(createToolPolicy({
-      ...(preset.tools.allow === undefined ? {} : { allow: preset.tools.allow }),
-      ...(preset.tools.deny === undefined ? {} : { deny: preset.tools.deny }),
-      fallback: preset.tools.fallback ?? 'deny',
-    }))
-  }
   const unmountEnvironment = options.environment === false
     ? () => {}
     : mountEnvironmentContext(ctx, { cwd })
@@ -287,27 +280,31 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const unmountTitle = options.title === undefined
     ? watchAutoTitle(ctx, { home, record: opened.record, persistence })
     : () => {}
-  const toolFilter = preset?.tools === undefined
-    ? undefined
-    : (tool: ToolSchema): boolean => {
-      if (preset.tools?.deny?.includes(tool.name) === true) return false
-      if (preset.tools?.allow?.includes(tool.name) === true) return true
-      return preset.tools?.fallback === 'allow'
-    }
   const maxHistoryChars = options.maxHistoryChars ?? 24_000
   const compact = options.compaction === 'summary'
     ? createSummarizingCompactor({ llm: ctx.llm, route, maxChars: maxHistoryChars })
     : (messages: readonly LlmMessage[]) => compactMessages(messages, { maxChars: maxHistoryChars })
   const agent = await ctx.agents.create({
     setup: (agentCtx, created) => {
-      agentCtx.provide('scopedTools', new ScopedTools(ctx.tools, String(created.id)))
+      const scoped = new ScopedTools(ctx.tools, String(created.id))
+      agentCtx.provide('scopedTools', scoped)
+      if (preset?.tools !== undefined) {
+        const fallback = preset.tools.fallback ?? 'deny'
+        if (fallback === 'allow') {
+          if (preset.tools.deny !== undefined) scoped.restrict({ deny: preset.tools.deny })
+        } else {
+          scoped.restrict({
+            allow: preset.tools.allow ?? [],
+            ...(preset.tools.deny === undefined ? {} : { deny: preset.tools.deny }),
+          })
+        }
+      }
     },
     driver: {
       record: opened.record.id,
       route,
       compact,
       ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
-      ...(toolFilter === undefined ? {} : { toolFilter }),
     },
   })
   const unmountFeedback = options.feedback === false
