@@ -309,9 +309,9 @@ export class ScopedTools {
   }
 }
 
-declare module 'cordis' {
-  interface Context {
-    /** 由 agent 的 setup 注入的 scoped 工具视图。 */
-    scopedTools: ScopedTools
+declare module '@new-harness/agent' {
+  interface Agent {
+    /** agent 的 scoped 工具视图；由 harness setup 挂上。 */
+    readonly scopedTools?: ScopedTools
   }
 }

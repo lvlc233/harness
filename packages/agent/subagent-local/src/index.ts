@@ -11,6 +11,7 @@ import { brandString } from '@new-harness/brand'
 import type { Context } from 'cordis'
 import type { ModelRoute } from '@new-harness/llm'
 import type { RecordId } from '@new-harness/record'
+import { ScopedTools } from '@new-harness/tools'
 import { scopeOf } from '@new-harness/scope'
 import type {
   SubagentProvider,
@@ -49,13 +50,24 @@ export class LocalSubagentProvider implements SubagentProvider {
    */
   async start(request: SubagentProviderRequest): Promise<SubagentProviderRun> {
     const parentScope = scopeOf(request.parent.ctx)
+    const parentKeys: string[] = []
+    let cursor = parentScope
+    while (cursor !== undefined) {
+      parentKeys.unshift(cursor.key)
+      cursor = cursor.parent
+    }
     const record = this.ctx.records.spawn([], {})
     const child = await this.ctx.agents.create({
       ...(parentScope === undefined ? {} : { parent: parentScope }),
+      setup: (agentCtx, created) => {
+        const key = scopeOf(agentCtx)?.key ?? String(created.id)
+        ;(created as typeof created & { scopedTools?: ScopedTools }).scopedTools = new ScopedTools(this.ctx.tools, key, parentKeys)
+      },
       driver: {
         record: record.id,
         route: this.options.route,
         ...(this.options.maxSteps === undefined ? {} : { maxSteps: this.options.maxSteps }),
+        scopeParents: parentKeys,
       },
     })
     child.send({ content: request.prompt, source: 'parent' })

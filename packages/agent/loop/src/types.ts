@@ -30,4 +30,6 @@ export interface LoopBinding {
   readonly compact?: (messages: readonly LlmMessage[]) => readonly LlmMessage[] | Promise<readonly LlmMessage[]>
   /** 本次组装可见工具 schema 的过滤器；缺省可见全部。 */
   readonly toolFilter?: (tool: ToolSchema) => boolean
+  /** 额外的父 scope key，从远到近；用于子 agent 继承父工具。 */
+  readonly scopeParents?: readonly string[]
 }

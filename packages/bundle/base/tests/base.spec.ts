@@ -350,8 +350,7 @@ You are a locked mode.
 test('18) agent.ctx.scopedTools 自动带 agent scope', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
-  const agentCtx = harness.agent.agent.ctx
-  agentCtx.scopedTools.declare({
+  harness.agent.agent.scopedTools!.declare({
     name: 'agent_local',
     description: 'local',
     parameters: { type: 'object', properties: {} },
@@ -381,7 +380,7 @@ test('19) root scope 工具被 agent scope 继承', async () => {
     harness.ctx.tools.schemas(undefined, [rootKey, agentKey]).some((tool) => tool.name === 'root_tool'),
     true,
   )
-  assert.equal(harness.agent.agent.ctx.scopedTools.schemas().some((tool) => tool.name === 'root_tool'), true)
+  assert.equal(harness.agent.agent.scopedTools!.schemas().some((tool) => tool.name === 'root_tool'), true)
   await harness.dispose()
 })
 test('20) delegate 工具启动本地子 agent 并返回结果', async () => {
@@ -394,5 +393,25 @@ test('20) delegate 工具启动本地子 agent 并返回结果', async () => {
   assert.equal(execution.results[0]?.isError, false)
   assert.match(execution.results[0]?.content ?? '', /child answer/)
   assert.equal(harness.ctx.agents.list().length, 1)
+  await harness.dispose()
+})
+test('21) 子 agent 拥有独立 scopedTools', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({ cwd, home, llmFactory: say('child') })
+  const activation = await harness.ctx.subagents.startActivation({
+    parent: harness.agent.agent,
+    prompt: 'run',
+  })
+  const child = harness.ctx.agents.get(activation.childId)!
+  child.scopedTools!.declare({
+    name: 'child_only',
+    description: 'child',
+    parameters: { type: 'object', properties: {} },
+    execute: () => ({ content: 'ok' }),
+  })
+  assert.equal(harness.agent.agent.scopedTools!.schemas().some((tool) => tool.name === 'child_only'), false)
+  assert.equal(child.scopedTools!.schemas().some((tool) => tool.name === 'child_only'), true)
+  await activation.result
+  await activation.dispose()
   await harness.dispose()
 })

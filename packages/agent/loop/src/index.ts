@@ -31,15 +31,19 @@ export * from './types.ts'
 const DEFAULT_MAX_STEPS = 8
 
 /**
- * 从 agent 的 scope 链生成工具 scope keys。
+ * 从 agent 的 scope 链与绑定额外父 key 生成工具 scope keys。
  * @param agent - 当前 agent。
+ * @param binding - loop 绑定，可带额外父 key。
  * @returns 从远到近的 key；没有 scope 时退回 agent id。
  */
-function scopeKeysOf(agent: Agent): readonly string[] {
+function scopeKeysOf(agent: Agent, binding: LoopBinding): readonly string[] {
   const keys: string[] = []
+  for (const key of binding.scopeParents ?? []) {
+    if (!keys.includes(key)) keys.push(key)
+  }
   let scope = scopeOf(agent.ctx)
   while (scope !== undefined) {
-    keys.unshift(scope.key)
+    if (!keys.includes(scope.key)) keys.push(scope.key)
     scope = scope.parent
   }
   return keys.length === 0 ? [String(agent.id)] : keys
@@ -278,7 +282,7 @@ class LoopDriver implements AgentDriver {
         recordId: record.id,
         messages,
         injected,
-        tools: this.#ctx.tools.schemas(binding.toolFilter, scopeKeysOf(agent)),
+        tools: this.#ctx.tools.schemas(binding.toolFilter, scopeKeysOf(agent, binding)),
       })
       const requestMessages =
         assembly.system === ''
@@ -345,7 +349,7 @@ class LoopDriver implements AgentDriver {
         const execution = await this.#ctx.tools.execute(reply.toolCalls, {
           signal: controller.signal,
           maxParallelToolCalls: binding.maxParallelToolCalls,
-          scopes: scopeKeysOf(agent),
+          scopes: scopeKeysOf(agent, binding),
           agent,
         }).catch((error: unknown) => {
           // 工具批执行失败（取消/内部异常）时，record 里已经有一条带 tool calls

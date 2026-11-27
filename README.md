@@ -64,7 +64,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`、`assistant/
 - 多用户/账号隔离
 - session 格式：v1→v2 迁移已完成；没有 v3、格式目录或 sqlite 后端
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
-- scoped tools：agent.ctx 是 scope，agent.ctx.scopedTools 自动带 scope；模式还不能声明 scoped 工具
+- scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；模式还不能声明 scoped 工具
 - 客户端构建工程
 - 多 agent：subagent 运行时 + delegate 已恢复；team/workflow 未做
 

@@ -94,7 +94,7 @@ await ctx.subagents.disposeDescendants(parent.agent.id)
 ## Further Exploration
 
 - [`@new-harness/agent`](../../core/agent/README.md)——身份、inbox、相位与 driver seam。
-- [`@new-harness/loop`](../../core/loop/README.md)——可以驱动子 agent 轮次的 driver。
+- [`@new-harness/loop`](../loop/README.md)——可以驱动子 agent 轮次的 driver。
 
 ## Model Experience
 

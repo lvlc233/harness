@@ -94,7 +94,7 @@ Each activation records its parent, child, depth, and a disposable node in three
 ## Further Exploration
 
 - [`@new-harness/agent`](../../core/agent/README.md) — identity, inbox, phases, and the driver seam.
-- [`@new-harness/loop`](../../core/loop/README.md) — one driver that can run a child agent's turns.
+- [`@new-harness/loop`](../loop/README.md) — one driver that can run a child agent's turns.
 
 ## Model Experience
 

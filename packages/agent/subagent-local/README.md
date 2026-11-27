@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/subagent-local` implements `SubagentProvider` by creating a child agent with a fresh record, the parent agent's scope as its parent, and the same model route. The child inherits the parent's scoped tools; the provider returns the last assistant text as the subagent result. The record is temporary and removed when the child settles.
+`@new-harness/subagent-local` implements `SubagentProvider` by creating a child agent with a fresh record, the parent agent's scope as its parent, and the same model route. The child gets its own scopedTools view whose parent keys inherit the parent's tools; the provider returns the last assistant text as the subagent result. The record is temporary and removed when the child settles.
 
 ## Table of Contents
 

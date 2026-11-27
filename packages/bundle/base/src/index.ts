@@ -305,7 +305,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     setup: (agentCtx, created) => {
       const scopeKey = scopeOf(agentCtx)?.key ?? String(created.id)
       const scoped = new ScopedTools(ctx.tools, scopeKey, [harnessScope.key])
-      agentCtx.provide('scopedTools', scoped)
+      ;(created as typeof created & { scopedTools?: ScopedTools }).scopedTools = scoped
       if (preset?.tools !== undefined) {
         const fallback = preset.tools.fallback ?? 'deny'
         if (fallback === 'allow') {

@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/subagent-local` 实现 `SubagentProvider`：创建一个子 agent，给它独立 record、以父 agent scope 为父域，并沿用同一模型 route。子 agent 继承父的 scoped 工具；结果取最后一条 assistant 文本。child 结束后临时 record 从内存移除。
+`@new-harness/subagent-local` 实现 `SubagentProvider`：创建一个子 agent，给它独立 record、以父 agent scope 为父域，并沿用同一模型 route。子 agent 有自己的 scopedTools 视图，父 key 继承父工具；结果取最后一条 assistant 文本。child 结束后临时 record 从内存移除。
 
 ## Table of Contents
 
