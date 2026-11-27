@@ -1,4 +1,4 @@
-﻿/**
+/**
  * tools 层的公共词汇：工具声明、执行结果、调用结果与执行选项。
  *
  * 这里只声明形状；注册与执行在 `index.ts`。工具不认识 agent、record 或
@@ -63,6 +63,14 @@ export interface ToolCallResult {
 export interface DeclareOptions {
   /** 作用域 key；省略表示全局。 */
   readonly scope?: string
+}
+
+/** 某个 scope 对全局工具的可见性限制。 */
+export interface ToolRestriction {
+  /** 只保留这些名字。 */
+  readonly allow?: readonly string[]
+  /** 去掉这些名字。 */
+  readonly deny?: readonly string[]
 }
 
 /** 一次批量执行的选项。 */
