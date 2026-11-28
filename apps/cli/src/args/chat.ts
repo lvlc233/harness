@@ -29,6 +29,8 @@ export function parseChat(rest: readonly string[]): ChatArgs {
   let sandbox: "windows-low" | undefined
   let profile: string | undefined
   let dumpProfile = false
+  let dumpConfig = false
+  let dumpConfigSchema = false
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index]!
     const next = (): string => {
@@ -92,6 +94,12 @@ export function parseChat(rest: readonly string[]): ChatArgs {
       case '--dump-profile':
         dumpProfile = true
         break
+      case '--dump-config':
+        dumpConfig = true
+        break
+      case '--dump-config-schema':
+        dumpConfigSchema = true
+        break
       case '--yes':
         yes = true
         break
@@ -124,5 +132,7 @@ export function parseChat(rest: readonly string[]): ChatArgs {
     ...(sandbox === undefined ? {} : { sandbox }),
     ...(profile === undefined ? {} : { profile }),
     dumpProfile,
+    dumpConfig,
+    dumpConfigSchema,
   }
 }

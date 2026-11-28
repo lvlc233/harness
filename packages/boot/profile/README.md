@@ -1,5 +1,5 @@
 ---
-description: "Capability profile rows at <home>/profiles/<name>/profile.json: pick bundles, patch their rows with compose, resolve capability rows into createHarness options, and dump the result."
+description: "Capability profile rows at <home>/profiles/<name>/profile.json: pick bundles, patch their rows with compose, resolve capability rows into createHarness options, dump the manifest / composed rows / JSON Schema, and watch the file for hot reload."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/profile` is the data layer between a profile file and `createHarness`, on three tracks. The capability track: `BASE_ROWS` restates the current `createHarness` defaults as one row per capability; a user profile at `<home>/profiles/<name>/profile.json` replaces rows by id, deletes them with `"disabled": true`, and gets a warning for unknown ids; `rowsToOptions()` maps the final rows to the capability subset of `HarnessOptions`. The mounting track: `bundles` picks which bundle packages to load (`loadBundles()`), and `compose` patches their rows with `disabled` / whole-`config` replacement / `insert` repositioning (`resolveComposeRows()`) before `applyRows()` mounts them. The installation track: `installBundle()` / `removeBundle()` / `listProfileBundles()` run npm inside `<home>/profiles/<name>/`, check each package's `engines.newHarness` against the host version, roll an incompatible install back, and keep the name in the manifest's `bundles`. `dumpProfile()` prints stable JSON for both data tracks behind `--dump-profile`.
+`@new-harness/profile` is the data layer between a profile file and `createHarness`, on three tracks. The capability track: `BASE_ROWS` restates the current `createHarness` defaults as one row per capability; a user profile at `<home>/profiles/<name>/profile.json` replaces rows by id, deletes them with `"disabled": true`, and gets a warning for unknown ids; `rowsToOptions()` maps the final rows to the capability subset of `HarnessOptions`. The mounting track: `bundles` picks which bundle packages to load (`loadBundles()`), and `compose` patches their rows with `disabled` / whole-`config` replacement / `insert` repositioning (`resolveComposeRows()`) before `applyRows()` mounts them. The installation track: `installBundle()` / `removeBundle()` / `listProfileBundles()` run npm inside `<home>/profiles/<name>/`, check each package's `engines.newHarness` against the host version, roll an incompatible install back, and keep the name in the manifest's `bundles`. `dumpProfile()` prints stable JSON for both data tracks behind `--dump-profile`; `dumpConfig()` prints the rows that will actually mount (after `compose`, in mount order) behind `--dump-config`, and `dumpConfigSchema()` prints a draft 2020-12 JSON Schema for `profile.json` behind `--dump-config-schema`, whose `compose` vocabulary is the loaded bundles' row ids. `watchProfile()` reports edits to `profile.json` as content-sha1 revisions; the Web host uses it to hot-reload a running server.
 
 The package does not compose a harness and does not import `@new-harness/base`; it only produces option objects and row lists. Bundle packages are loaded by name at run time, so this package has no static dependency on them. It also owns the row-mounting contract: `RowMount<T>` is one row whose `mount(ctx, input, config)` installs its capability, and `applyRows(ctx, rows, input)` runs a list in order, passes `row.config` as the third argument, registers each returned cleanup on `ctx.effect`, and lets a later row with the same id replace an earlier one.
 
@@ -82,9 +82,13 @@ CLI:
 ```sh
 npm run chat -- --profile coder
 npm run chat -- --profile coder --dump-profile
+npm run chat -- --profile coder --dump-config
+npm run chat -- --profile coder --dump-config-schema
 npm run chat -- --profile default --dump-profile
 npm run chat -- sessions --profile coder
 ```
+
+`--dump-profile` reads only the manifest: `{ name, dir, bundles, compose, rows, warnings }` with rows sorted by id. `--dump-config` loads the bundles too and prints `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }`, where `rows` are the post-`compose` rows in mount order (disabled rows already removed, `insert` already applied, each `{ id, config? }`) and `sessionRows` are ids only; this is the snapshot to check when a `compose` entry does not seem to do what you meant. `--dump-config-schema` prints the draft 2020-12 schema for `profile.json`: capability row ids are enumerated from `KNOWN_ROW_IDS`, `compose` ids and its `insert` anchors from the rows the loaded bundles export before `compose` patches them (so a row you disable is still a legal target). Both of the latter exit 1 when a bundle cannot be loaded, and print warnings to stderr.
 
 `--home` names the base home; with `--profile coder` the CLI reads and writes that profile's sessions, settings, presets, commands and plugin data under `<home>/profiles/coder`, while `default` keeps using `<home>`.
 
@@ -117,7 +121,7 @@ npm run web:serve -- --profile coder --dump-profile
 Programmatic:
 
 ```ts
-import { applyRows, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows, rowsToOptions } from '@new-harness/profile'
+import { applyRows, dumpConfig, dumpConfigSchema, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows, rowsToOptions, watchProfile } from '@new-harness/profile'
 
 const profile = await loadProfile(home, 'coder')
 const options = rowsToOptions(profile.rows) // spread into createHarness
@@ -136,6 +140,17 @@ console.log(composed.warnings) // unknown row ids, missing insert anchors
 await applyRows(ctx, composed.rows, input)
 
 console.log(dumpProfile(profile))
+
+// What will actually mount, in mount order, and the schema a profile editor needs.
+console.log(dumpConfig(profile, composed))
+console.log(dumpConfigSchema(composed.rows.map((row) => row.id)))
+
+// Watch <home>/profiles/coder/profile.json; the callback fires only when the
+// content sha1 changes (same content saved again is ignored).
+const stop = watchProfile(profile.dir ?? join(home, 'profiles', 'coder'), (event) => {
+  console.log(event.revision) // 40 hex chars; changes on edit, not on every save
+})
+stop() // idempotent
 
 // The installation track.
 const installed = await installBundle({ home, profile: 'coder', spec: './bundle-hello' }) // { name, version?, engines? }
@@ -176,6 +191,12 @@ The package manager is chosen at call time: `'npm'` is the default and is spawne
 
 `dumpProfile(profile)` emits `{ name, bundles, compose, rows, warnings }` with rows sorted by id, object keys sorted recursively, and warnings sorted; `bundles` and `compose` keep their declaration order because they are assembly input. The same content always yields the same string. Entrances print it behind `--dump-profile` and exit 0.
 
+`dumpConfig(profile, composed)` emits `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }`. The difference from `dumpProfile()` is that it snapshots the assembly result rather than the manifest: `rows` is `resolveComposeRows().rows` projected to `{ id, config? }` in mount order — disabled rows are gone, `insert` has already moved them — so rows are deliberately *not* sorted, because the order is the meaning. `sessionRows` is ids only (those rows mount after the session opens). Object keys are sorted recursively and both warning lists are sorted, so the same profile-plus-bundles always yields the same text. `config` is the whole row config as the bundles/mount code sees it, which makes `--dump-config` the way to check what a `compose` patch actually produced.
+
+`dumpConfigSchema(rowIds)` emits a JSON Schema (draft 2020-12) for `profile.json`: top-level `name` / `bundles` / `rows` / `compose`, `additionalProperties: false` everywhere, `rows[].id` enumerated from `KNOWN_ROW_IDS`, and `compose[].id` plus `compose[].insert.before|after` enumerated from the passed `rowIds` — the ids the loaded bundles export across both batches (mount-time and session rows), taken *before* `compose` patches them. That "before" matters: enumerating the post-compose rows would drop any row the manifest just disabled and make a valid manifest invalid against its own schema. The caller supplies the ids because this package does not load bundles itself. `insert` carries `oneOf: [{ required: ["before"] }, { required: ["after"] }]`, matching the loader's exactly-one-anchor rule. Row configs stay `type: "object"` with no field-level schema because they vary per row id.
+
+`watchProfile(profileDir, onChange, { debounceMs?, pollMs? })` watches `<profileDir>/profile.json` and calls `onChange({ revision })` when the content changes. It covers three states: the file exists, the file does not exist yet (it waits for creation), and the directory itself does not exist yet (polling catches the eventual create). It holds a `fs.watch(directory)` for instant events and an `fs.watchFile(file)` poller as the fallback — Windows editors that replace the file (rename over it) and network drives can miss the former, and polling is the only thing that survives a deleted-and-recreated handle. Events are merged by `debounceMs` (default 200 ms) and `revision` is the sha1 of the file bytes, so saving without changing content does not call back. The baseline is read synchronously before the function returns, so anything written after the caller holds `stop` is a change; the initial read cannot race a write into silence. A read failure (file deleted, temporarily locked) still calls back with a revision derived from the error code and mtime — the caller decides what that means. `stop()` tears down the watcher, the poller and the pending timer, and is idempotent; both the `fs.watch` handle and the poll timer are unref'd so they never keep a process alive on their own.
+
 Entry precedence (implemented in `apps/cli` and `apps/web`, not here): an explicit flag wins over `<home>/settings.json`, which wins over the profile, which wins over the `createHarness` default. The base `route` row is intentionally not passed through, because passing it would hide a preset's provider/model; an explicit `--preset` or a session preset therefore wins over a non-default profile `route` row. `ProfileService` (`ctx.profile`) exposes the resolved rows, the mapped options and `dump()`, but entrances may use the pure functions instead; it has no mount side effects.
 
 `applyRows(ctx, rows, input)` is the mount side of the same row vocabulary. It deduplicates by id first, keeping the last declaration at its first position (the same "replace in place" rule `resolveRows()` applies to data), then awaits each `mount()` in order, passing `row.config` as the third argument (a row without `config` receives `undefined`). A mount may return a cleanup function; `applyRows` registers it as a `ctx.effect` labelled `row:<id>`, so `ctx.fiber.dispose()` tears rows down in reverse order and no row has to remember to unmount. A mount that throws propagates the error; rows already mounted stay mounted and are cleaned up with the context.
@@ -214,7 +235,9 @@ Changing the `system-prompt` row or the `preset` row changes the system prefix, 
 - **Preset beats route.** The profile `route` row is dropped when an explicit `--preset`/session preset is in play, and a default-valued `route` row is never passed through. The profile cannot express "both my route and the preset's tools".
 - **Strict config.** Wrong types, unknown config keys, a bad `bundles` shape and a bad `compose` shape are errors; unknown ids inside `compose` are warnings. There is no schema version and no migration.
 - **No locking.** Two processes writing the same profile can lose an update.
-- **Load time is process start.** Editing a profile affects the next process (or the next `--dump-profile`), not already running sessions.
+- **Load time is process start, except on Web.** CLI and a fresh process read the profile once; the Web host watches `<baseHome>/profiles/<name>/profile.json` with `watchProfile()` and, on change, reloads the profile and rebuilds the active harness under the same session id (it keeps the old harness when the reload or rebuild fails, logs to stderr, and reports the failure in `/api/profile`'s `warnings`). Already-running CLI sessions and the SDK do not reload.
+- **Hot reload rebuilds, it does not patch.** A profile change tears down the active harness and builds a new one, so in-memory session state that only lived in the old context — the `todo_write` list, mounted MCP/LSP clients, plugin runtime state — starts over; the JSONL session record is reopened, so conversation history survives. Other already-open sessions in the Web `SessionHost` are disposed too and are recreated from disk on the next switch.
+- **`watchProfile()` reports content, not intent.** It compares content sha1, so it cannot say which field changed, and a write that fails halfway through may produce an intermediate revision before the final one. `debounceMs` reduces but cannot eliminate that; read the returned revision's content (`loadProfile()`) rather than assuming one callback per logical edit.
 - **Entrances only.** CLI and Web read profiles; `@new-harness/sdk` and `@new-harness/headless` still call `createHarness` directly (though `headless` forwards a `profile` option if one is passed).
 
 ## Dev Note

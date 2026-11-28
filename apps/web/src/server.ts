@@ -21,8 +21,8 @@ import { DEFAULT_ROUTE, createHarness } from '@new-harness/base'
 import { readDefaultChildPreset, writeDefaultChildPreset } from '@new-harness/subagent-local'
 import type { Harness, HarnessOptions } from '@new-harness/base'
 import { resolveHarnessHome } from '@new-harness/home-paths'
-import { DEFAULT_PROFILE_NAME, loadProfile, profileDataHome, rowsToOptions } from '@new-harness/profile'
-import type { ProfileRoute } from '@new-harness/profile'
+import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, resolveComposeRows, rowsToOptions, watchProfile } from '@new-harness/profile'
+import type { ProfileOptions, ProfileRoute, ResolvedProfile } from '@new-harness/profile'
 import { createApprovalBroker, createHarnessApi } from '@new-harness/host-api'
 import type { FilePayload, TreePayload } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
@@ -896,6 +896,72 @@ function routeOptionFor(
   return { provider: profileRoute.provider, model: profileRoute.model }
 }
 
+/** `/api/profile` 的响应体：当前 profile 的组合结果与监听到的 revision。 */
+interface ProfileStatus {
+  /** profile 名；清单里写了 `name` 时以清单为准。 */
+  readonly name: string
+  /** `profile.json` 内容的 sha1；文件不存在（default 无文件）时为空串。 */
+  readonly revision: string
+  /** profile 目录；`loadProfile()` 总会给出路径。 */
+  readonly dir?: string
+  /** 要加载的 bundle 包名，保持声明顺序。 */
+  readonly bundles: readonly string[]
+  /** 组装期的最终行 id，按挂载顺序排列（disabled 已剔除、insert 已生效）。 */
+  readonly rows: readonly string[]
+  /** 会话行 id，按挂载顺序排列。 */
+  readonly sessionRows: readonly string[]
+  /** profile 解析 warning 与 compose 覆盖 warning 合在一起。 */
+  readonly warnings: readonly string[]
+}
+
+/**
+ * 读 `profile.json` 的内容摘要。
+ * @param file - `profile.json` 的绝对路径。
+ * @returns 40 位十六进制 sha1；文件不存在或读不到时为空串。
+ */
+async function readProfileRevision(file: string): Promise<string> {
+  try {
+    return createHash('sha1').update(await readFile(file)).digest('hex')
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 计算一次 `/api/profile` 快照：解析清单、加载 bundle、按 compose 打补丁。
+ *
+ * `rows` 是真实挂载结果而不是清单声明的行；`warnings` 把 profile 解析期与
+ * compose 覆盖期的提示合成一份，调用方不需要分别取。
+ *
+ * @param resolved - 已解析的 profile。
+ * @param file - `profile.json` 的绝对路径；用来算 revision。
+ * @returns 可直接序列化为响应的快照。
+ */
+async function readProfileStatus(resolved: ResolvedProfile, file: string): Promise<ProfileStatus> {
+  const bundles = resolved.dir === undefined
+    ? await loadBundles(resolved.bundles)
+    : await loadBundles(resolved.bundles, { baseDir: resolved.dir })
+  const composed = resolveComposeRows(bundles, resolved.compose)
+  return {
+    name: resolved.name,
+    revision: await readProfileRevision(file),
+    ...(resolved.dir === undefined ? {} : { dir: resolved.dir }),
+    bundles: [...resolved.bundles],
+    rows: composed.rows.map((row) => row.id),
+    sessionRows: composed.sessionRows.map((row) => row.id),
+    warnings: [...resolved.warnings, ...composed.warnings],
+  }
+}
+
+/**
+ * 把任意错误压成一行可读文本。
+ * @param error - 捕获到的错误。
+ * @returns 错误消息或字符串化结果。
+ */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 /**
  * 启动 Web host：组装 harness、挂载 API、服务单页。
  * @param options - 端口、目录、模型与会话选项。
@@ -907,10 +973,25 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
   const baseHome = options.home ?? resolveHarnessHome(process.env, cwd)
   const profileName = options.profile ?? DEFAULT_PROFILE_NAME
   const dataHome = profileDataHome(baseHome, profileName)
-  const resolvedProfile = await loadProfile(baseHome, profileName)
+  const profileFile = join(baseHome, 'profiles', profileName, 'profile.json')
+  // profile 及其派生的能力选项会被热重载替换，所以用 let；闭包在调用时读当前值。
+  let resolvedProfile = await loadProfile(baseHome, profileName)
   for (const warning of resolvedProfile.warnings) process.stderr.write(`profile: ${warning}\n`)
-  const { route: profileRoute, ...profileCapabilities } = rowsToOptions(resolvedProfile.rows)
-  const route = options.route ?? profileRoute ?? DEFAULT_ROUTE
+  let profileCapabilities: Omit<ProfileOptions, 'route'>
+  let profileRoute: ProfileRoute | undefined
+  let route: typeof DEFAULT_ROUTE
+  /**
+   * 用一份解析后的 profile 刷新派生的能力选项与路由。
+   * @param next - 要生效的 profile。
+   */
+  const applyProfile = (next: ResolvedProfile): void => {
+    resolvedProfile = next
+    const { route: rowRoute, ...capabilities } = rowsToOptions(next.rows)
+    profileCapabilities = capabilities
+    profileRoute = rowRoute
+    route = options.route ?? profileRoute ?? DEFAULT_ROUTE
+  }
+  applyProfile(resolvedProfile)
   const approvalBroker = createApprovalBroker()
   const {
     sessionId: _sessionId,
@@ -957,10 +1038,113 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     return harness
   }
   const initial: Harness = await build({}, baseOptions)
-  const sessionHost = new SessionHost({
+  let profileStatus: ProfileStatus = await readProfileStatus(resolvedProfile, profileFile)
+  let sessionHost = new SessionHost({
     initial,
     create: async (target) => build(target),
   })
+  let closing = false
+  let reloading = false
+  let reloadPending = false
+
+  /**
+   * 记一条重载失败：stderr 一行，同时在 `/api/profile` 的 warnings 里留一条。
+   *
+   * 失败不替换 profile：旧 profile 与旧 harness 都留着，进程继续服务。
+   *
+   * @param what - 失败阶段标签，也用作去重前缀。
+   * @param error - 捕获到的错误。
+   */
+  const noteReloadFailure = (what: string, error: unknown): void => {
+    const message = `${what}: ${describeError(error)}`
+    process.stderr.write(`profile: ${message}\n`)
+    profileStatus = {
+      ...profileStatus,
+      warnings: [
+        ...profileStatus.warnings.filter((warning) => !warning.startsWith(`${what}:`)),
+        message,
+      ],
+    }
+  }
+
+  /**
+   * 重读 profile、刷新 `/api/profile` 快照，并用新 profile 重建当前活跃 harness。
+   *
+   * 步骤与顺序：解析清单（失败即保留旧 profile）→ 重新加载 bundle 算快照 →
+   * 用同一 sessionId 建新 harness（失败保留旧 harness 并记 warning）→ 换掉
+   * `SessionHost` 再释放上一代。新 harness 建好之前不动旧的那个，重建失败时
+   * 服务仍然可用；`SessionHost` 里其它已打开会话会随旧宿主一起释放，切回去时
+   * 从磁盘重建。
+   *
+   * @returns 本次重载完成后 resolve；失败只记 warning，不抛出。
+   */
+  const reloadOnce = async (): Promise<void> => {
+    let next: ResolvedProfile
+    try {
+      next = await loadProfile(baseHome, profileName)
+    } catch (error) {
+      noteReloadFailure('profile reload failed', error)
+      return
+    }
+    let nextStatus: ProfileStatus
+    try {
+      nextStatus = await readProfileStatus(next, profileFile)
+    } catch (error) {
+      noteReloadFailure('profile reload failed', error)
+      return
+    }
+    applyProfile(next)
+    profileStatus = nextStatus
+    if (closing) return
+    const previous = sessionHost
+    const activeId = previous.sessionId
+    let rebuilt: Harness
+    try {
+      rebuilt = await build(activeId === undefined ? {} : { sessionId: activeId })
+    } catch (error) {
+      noteReloadFailure('harness rebuild failed', error)
+      return
+    }
+    if (closing) {
+      await rebuilt.dispose()
+      return
+    }
+    sessionHost = new SessionHost({ initial: rebuilt, create: async (target) => build(target) })
+    try {
+      await previous.dispose()
+    } catch (error) {
+      noteReloadFailure('harness dispose failed', error)
+    }
+  }
+
+  /**
+   * 串行执行重载；重载期间再来的事件只记一个待办，结束后补跑一次。
+   * @returns 本次重载（含补跑）完成后 resolve。
+   */
+  const reloadProfile = async (): Promise<void> => {
+    if (closing) return
+    if (reloading) {
+      reloadPending = true
+      return
+    }
+    reloading = true
+    try {
+      do {
+        reloadPending = false
+        await reloadOnce()
+      } while (reloadPending && !closing)
+    } finally {
+      reloading = false
+    }
+  }
+
+  // 只有真的存在 profile.json 才监听；default 没有文件时行为与之前完全一致。
+  const profileFileExists = await stat(profileFile).then((info) => info.isFile()).catch(() => false)
+  const stopProfileWatch = profileFileExists
+    ? watchProfile(join(baseHome, 'profiles', profileName), () => {
+      void reloadProfile()
+    })
+    : undefined
   const auth = createTokenAuth({ ...(options.token === undefined ? {} : { token: options.token }) })
   const authorized = (request: IncomingMessage): boolean => {
     if (auth === undefined) return true
@@ -972,8 +1156,8 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     harness: () => sessionHost.active,
     cwd,
     authorize: authorized,
-    listSessions: () => listSessions(initial.home),
-    listModes: async () => (await loadPresets(initial.home)).map((preset) => ({
+    listSessions: () => listSessions(dataHome),
+    listModes: async () => (await loadPresets(dataHome)).map((preset) => ({
       name: preset.name,
       ...(preset.description === undefined ? {} : { description: preset.description }),
     })),
@@ -992,19 +1176,19 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     })),
     stopSubagent: (childId) => sessionHost.active.ctx.subagents.stop(childId),
     childMode: async () => {
-      const defaultPreset = await readDefaultChildPreset(initial.home)
+      const defaultPreset = await readDefaultChildPreset(dataHome)
       return defaultPreset === undefined ? {} : { defaultPreset }
     },
-    setChildMode: (preset) => writeDefaultChildPreset(initial.home, preset),
+    setChildMode: (preset) => writeDefaultChildPreset(dataHome, preset),
     readMode: async (name) => {
       try {
-        return { name, content: await readPresetFile(initial.home, name) }
+        return { name, content: await readPresetFile(dataHome, name) }
       } catch {
         return undefined
       }
     },
-    saveMode: async (name, content) => ({ name: (await writePreset(initial.home, name, content)).name }),
-    deleteMode: (name) => deletePreset(initial.home, name),
+    saveMode: async (name, content) => ({ name: (await writePreset(dataHome, name, content)).name }),
+    deleteMode: (name) => deletePreset(dataHome, name),
     reloadPlugin: async (name) => await sessionHost.active.ctx.pluginHost.reload(name),
     disablePlugin: async (name) => { await sessionHost.active.ctx.pluginHost.disable(name); return sessionHost.active.ctx.pluginHost.list().find((plugin) => plugin.name === name) },
     enablePlugin: async (name) => await sessionHost.active.ctx.pluginHost.enable(name),
@@ -1017,7 +1201,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     status: () => ({
       schemaVersion: 1,
       sessionId: sessionHost.active.sessionId,
-      home: initial.home,
+      home: dataHome,
       cwd,
       model: route.model,
       provider: route.provider,
@@ -1054,7 +1238,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
   })
 
   const dist = await findDist()
-  const uiPlugins = join(initial.home, UI_PLUGINS_DIRNAME)
+  const uiPlugins = join(dataHome, UI_PLUGINS_DIRNAME)
   const uiPluginEvents = createUiPluginEvents(uiPlugins)
 
   /**
@@ -1076,6 +1260,27 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     try {
       const url = request.url ?? '/'
+      // profile 诊断走自己的处理器：它读的是热重载快照，不经过 harness API。
+      if (url === '/api/profile' || url.startsWith('/api/profile?')) {
+        if (request.method !== 'GET') {
+          response.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow: 'GET' })
+          response.end('method not allowed\n')
+          return
+        }
+        if (!authorized(request)) {
+          response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
+          response.end('unauthorized\n')
+          return
+        }
+        const body = Buffer.from(JSON.stringify(profileStatus), 'utf8')
+        response.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-length': body.byteLength,
+          'cache-control': 'no-cache',
+        })
+        response.end(body)
+        return
+      }
       if (url.startsWith('/api/')) {
         await api.handle(request, response)
         return
@@ -1170,7 +1375,9 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     url: `http://${host}:${actualPort}`,
     sessionId: initial.sessionId,
     close: async (): Promise<void> => {
-      // 先结束 SSE 连接，否则 server.close() 会一直等长连接。
+      // 先停 profile 监听与 SSE 连接，否则 server.close() 会一直等长连接。
+      closing = true
+      stopProfileWatch?.()
       uiPluginEvents.close()
       await new Promise<void>((resolve) => {
         server.close(() => resolve())

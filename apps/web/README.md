@@ -21,6 +21,8 @@ Open the printed URL. `Ctrl+C` stops the server and disposes the harness. With a
 
 Each session is built with the profile as its base, then the explicit `WebHostOptions` fields; a session `preset` wins over a non-default profile `route` row. `--dump-profile` loads once, prints, and exits before the socket is opened. The resolved profile is passed to `createHarness` as `profile`, so its `bundles` choose the bundle packages and its `compose` patches their rows; ignored compose entries are written to stderr as `profile: compose: ...` when a harness is built. `WebHostOptions.profile` stays the profile *name* — the server resolves it and passes the `ResolvedProfile` itself.
 
+A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile.json` exists at startup the server watches it with `watchProfile()` and, on a content change, re-reads the profile, rebuilds the active harness under the same session id, serves the new snapshot at `/api/profile`, and disposes the previous harness. A broken manifest or a failed rebuild keeps the old profile/harness, logs `profile: ...` to stderr, and appends the failure to `/api/profile`'s `warnings` — the process does not exit. The `default` profile without a file is never watched, so its behaviour is unchanged. Reload is a rebuild, not a patch: the JSONL conversation survives (same session id) but in-memory session state such as the todo list, mounted MCP/LSP clients and plugin runtime state starts over.
+
 ## API
 
 - `GET /` — the built client entry (`apps/client/dist/index.html`) or the inline page when `dist` is absent; other GET paths fall back to the entry (SPA);
@@ -37,6 +39,7 @@ Each session is built with the profile as its base, then the explicit `WebHostOp
   - `error { message }` — turn failure;
   - `done { sessionId }`;
 - `GET /api/session`, `POST /api/session` — current session, and create or switch;
+- `GET /api/profile` — the profile snapshot `{ name, revision, dir, bundles, rows, sessionRows, warnings }`: `revision` is the sha1 of `profile.json` (empty string for `default` with no file), `bundles` keep declaration order, `rows`/`sessionRows` are the composed row ids in mount order (profile + bundle `compose` applied), and `warnings` merges profile-resolution and compose warnings, including a failed hot reload. Requires the same authorization as `/api/*`; non-GET is `405`;
 - `GET /api/sessions`, `GET /api/turns` — saved sessions and a session's turn summaries;
 - `GET /api/modes`, `GET|DELETE /api/modes/:name`, `POST /api/modes` — list, read, delete, save a mode;
 - `GET /api/subagents`, `POST /api/subagents/stop`, `GET|POST /api/subagents/mode` — active child agents, stop, default child mode;
@@ -66,7 +69,7 @@ One message is processed at a time; a second concurrent POST gets `409`.
 
 ## Known Limitations
 
-- Single user, one active session; opened sessions stay cached in `SessionHost`, so switching does not rebuild the harness. Optional Bearer token; no accounts, no TLS.
+- Single user, one active session; opened sessions stay cached in `SessionHost`, so switching does not rebuild the harness. A profile change rebuilds only the active session (same session id) and disposes the other cached harnesses. Optional Bearer token; no accounts, no TLS.
 - Shell approval is a per-request Allow/Deny in the page; `--yes` auto-allows. `ask_user` has no dialog because the host passes no `ask` handler.
 - Search: at startup `TAVILY_API_KEY` or `SEARXNG_URL` (first match) provides `web_search`; with neither, the tool is not registered.
 - The client is served from `apps/client/dist` when built (`apps/client` builds it), with the inline `client.js`/`client.css` as a fallback; a dropped stream does not reconnect.

@@ -14,6 +14,9 @@ npm run chat -- --resume        # resumes the latest session and its recorded mo
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- --profile coder
+npm run chat -- --profile coder --dump-profile
+npm run chat -- --profile coder --dump-config
+npm run chat -- --profile coder --dump-config-schema
 npm run chat -- sessions --profile coder
 npm run chat -- settings --profile coder
 npm run chat -- sessions
@@ -54,7 +57,9 @@ Inside the REPL:
 | `--title <text>` | display title for the new or resumed session |
 | `--preset <name>` | agent mode from `<home>/presets/<name>.md` (prompt, model, tools, read-only) |
 | `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default`; a non-default profile keeps its sessions, settings, presets, commands and plugin data in `<home>/profiles/<name>` |
-| `--dump-profile` | print the resolved profile as JSON and exit 0 |
+| `--dump-profile` | print the resolved profile as JSON and exit 0 (manifest only, no bundle loading) |
+| `--dump-config` | load the profile's bundles, print the composed row config `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }` as JSON and exit 0; `rows` keep mount order after `disabled`/`insert` |
+| `--dump-config-schema` | load the bundles, print the draft 2020-12 JSON Schema for `profile.json` (capability ids from `KNOWN_ROW_IDS`, `compose` ids from the loaded bundle rows before compose) and exit 0 |
 | `--read-only` | block tools that modify files or run commands |
 | `--sandbox windows-low` | run shell/job commands with a low-integrity token; MCP/LSP/plugins are not confined |
 | `--telemetry` | append local telemetry to `<home>/telemetry.jsonl` |
@@ -72,7 +77,7 @@ Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turn
 
 `new-harness profile install <spec> | remove <name> | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` manages the bundle packages installed inside `<home>/profiles/<name>/`, default profile `default`. `install` writes the profile's `package.json` when missing, runs `npm install --no-audit --no-fund --ignore-scripts <spec>` there, prints the installed name/version/`engines.newHarness`, and appends the package to the profile's `bundles`; a bundle whose declared `engines.newHarness` does not accept the host version fails the install, is uninstalled again, and exits 1 with the reason on stderr. `remove` uninstalls the package and drops the name from `bundles` (`bundle "x" is not in profile "y"` when it was not listed). `list` prints one bundle name per line. `--pm pnpm` is passed through but untested here; npm is the default and the supported path.
 
-Profile precedence is explicit flag > `<home>/settings.json` > profile row > `createHarness` default; a `--preset` wins over a non-default profile `route` row. The whole resolved profile is passed to `createHarness`, so its `bundles` select the bundle packages and its `compose` patches their rows; `compose` entries that cannot be applied (unknown row id, missing insert anchor) are printed to stderr as `profile: compose: ...` without stopping the session, and `--dump-profile` prints `bundles`/`compose` alongside the resolved rows.
+Profile precedence is explicit flag > `<home>/settings.json` > profile row > `createHarness` default; a `--preset` wins over a non-default profile `route` row. The whole resolved profile is passed to `createHarness`, so its `bundles` select the bundle packages and its `compose` patches their rows; `compose` entries that cannot be applied (unknown row id, missing insert anchor) are printed to stderr as `profile: compose: ...` without stopping the session, and `--dump-profile` prints `bundles`/`compose` alongside the resolved rows. The three dump flags are independent read-only exits: `--dump-profile` reads only the manifest, while `--dump-config` and `--dump-config-schema` load the bundles first (a bundle that fails to load exits 1) so what they print is the rows that would really mount. `run` accepts the same flags without a prompt.
 
 ## Known Limitations
 

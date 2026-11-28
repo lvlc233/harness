@@ -21,6 +21,8 @@ export function parseRun(rest: readonly string[]): RunArgs {
   let sandbox: "windows-low" | undefined
     let profile: string | undefined
     let dumpProfile = false
+    let dumpConfig = false
+    let dumpConfigSchema = false
     let sessionId: string | undefined
     let provider: string | undefined
     let model: string | undefined
@@ -58,6 +60,8 @@ export function parseRun(rest: readonly string[]): RunArgs {
         case '--session': sessionId = next(); break
         case '--profile': profile = next(); break
         case '--dump-profile': dumpProfile = true; break
+        case '--dump-config': dumpConfig = true; break
+        case '--dump-config-schema': dumpConfigSchema = true; break
         case '--provider': provider = next(); break
         case '--model': model = next(); break
         case '--preset': preset = next(); break
@@ -70,10 +74,13 @@ export function parseRun(rest: readonly string[]): RunArgs {
           prompt = flag
       }
     }
-    if (prompt === undefined) throw new Error('run needs a prompt')
+    // dump 只读清单，不需要 prompt：`run --dump-config` 单独可用。
+    if (prompt === undefined && !dumpProfile && !dumpConfig && !dumpConfigSchema) {
+      throw new Error('run needs a prompt')
+    }
     return {
       command: 'run',
-      prompt,
+      prompt: prompt ?? '',
       json,
       resume,
       yes,
@@ -83,6 +90,8 @@ export function parseRun(rest: readonly string[]): RunArgs {
       ...(sandbox === undefined ? {} : { sandbox }),
       ...(profile === undefined ? {} : { profile }),
       dumpProfile,
+      dumpConfig,
+      dumpConfigSchema,
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(provider === undefined ? {} : { provider }),
       ...(model === undefined ? {} : { model }),

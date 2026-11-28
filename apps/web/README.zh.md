@@ -21,6 +21,8 @@ npm run web -- --profile coder
 
 每个会话以 profile 为底，再叠加显式的 `WebHostOptions` 字段；会话 `preset` 会压过非缺省的 profile `route` 行。`--dump-profile` 只加载一次、打印后退出，不会打开端口。解析后的 profile 会作为 `profile` 传给 `createHarness`，所以它的 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；被忽略的 compose 条目在组装 harness 时以 `profile: compose: ...` 写到 stderr。`WebHostOptions.profile` 仍然是 profile *名*——服务端解析它，再传 `ResolvedProfile` 本身。
 
+运行中的宿主会热重载 profile：启动时 `<baseHome>/profiles/<name>/profile.json` 存在的话，服务端用 `watchProfile()` 监听它，内容变化时重读 profile、以同一 session id 重建活跃 harness、让 `/api/profile` 返回新快照，并释放上一代 harness。清单坏掉或重建失败时保留旧 profile/harness，往 stderr 写 `profile: ...`，并把失败追加进 `/api/profile` 的 `warnings`——进程不退出。没有文件的 `default` 不监听，行为与之前完全一致。重载是重建而不是打补丁：JSONL 对话还在（session id 不变），但 todo 列表、已挂载的 MCP/LSP 客户端、插件运行态这类只活在内存里的会话状态会重来。
+
 ## API
 
 - `GET /`——构建产物入口（`apps/client/dist/index.html`）；产物缺失时是内联页面。其它 GET 路径回落到入口页（SPA）；
@@ -37,6 +39,7 @@ npm run web -- --profile coder
   - `error { message }`——本轮失败；
   - `done { sessionId }`；
 - `GET /api/session`、`POST /api/session`——当前会话，以及新建或切换；
+- `GET /api/profile`——profile 快照 `{ name, revision, dir, bundles, rows, sessionRows, warnings }`：`revision` 是 `profile.json` 内容的 sha1（`default` 无文件时为空串），`bundles` 保持声明顺序，`rows`/`sessionRows` 是打过 bundle `compose`、按挂载顺序排列的行 id，`warnings` 合并 profile 解析与 compose 警告，也包含热重载失败记录。与 `/api/*` 同样需要鉴权；非 GET 返回 `405`；
 - `GET /api/sessions`、`GET /api/turns`——已保存会话与某个会话的轮次摘要；
 - `GET /api/modes`、`GET|DELETE /api/modes/:name`、`POST /api/modes`——列出、读取、删除、保存模式；
 - `GET /api/subagents`、`POST /api/subagents/stop`、`GET|POST /api/subagents/mode`——活跃子 agent、停止、默认子模式；
@@ -66,7 +69,7 @@ npm run web -- --profile coder
 
 ## Known Limitations
 
-- 单用户、一个 active 会话；已打开的会话留在 `SessionHost` 里，切换不重建 harness。可选 Bearer token；没有账号体系，也不做 TLS。
+- 单用户、一个 active 会话；已打开的会话留在 `SessionHost` 里，切换不重建 harness。profile 变化只重建 active 会话（session id 不变），其余缓存 harness 一起释放。可选 Bearer token；没有账号体系，也不做 TLS。
 - shell 审批是页面里逐次 Allow/Deny；`--yes` 自动放行。`ask_user` 没有对话框，因为宿主没有传 `ask`。
 - 搜索：启动时 `TAVILY_API_KEY` 或 `SEARXNG_URL` 取第一个命中的提供 `web_search`；都没有就不注册该工具。
 - 客户端在构建后由 `apps/client/dist` 提供（由 `apps/client` 构建），内联的 `client.js`/`client.css` 作为回落；流断开不会自动重连。

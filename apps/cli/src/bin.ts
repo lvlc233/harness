@@ -22,7 +22,7 @@ import { projectTurns } from '@new-harness/session-projection'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { loadPresets } from '@new-harness/preset'
-import { DEFAULT_PROFILE_NAME, dumpProfile, installBundle, listProfileBundles, loadProfile, profileDataHome, removeBundle } from '@new-harness/profile'
+import { DEFAULT_PROFILE_NAME, dumpConfig, dumpConfigSchema, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows } from '@new-harness/profile'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
@@ -79,10 +79,35 @@ async function main(): Promise<void> {
   const baseHome = parsed.home ?? resolveHarnessHome()
   const profileName = ('profile' in parsed ? parsed.profile : undefined) ?? DEFAULT_PROFILE_NAME
   const dataHome = profileDataHome(baseHome, profileName)
-  if ((parsed.command === 'chat' || parsed.command === 'run') && parsed.dumpProfile) {
+  if (
+    (parsed.command === 'chat' || parsed.command === 'run')
+    && (parsed.dumpProfile || parsed.dumpConfig || parsed.dumpConfigSchema)
+  ) {
     const profile = await loadProfile(baseHome, profileName)
     writeProfileWarnings(profile.warnings)
-    stdout.write(dumpProfile(profile) + '\n')
+    if (parsed.dumpProfile) {
+      stdout.write(dumpProfile(profile) + '\n')
+      return
+    }
+    // 后两种 dump 看的是“装入 bundle 之后”的行：组合结果与组合行的词汇表都
+    // 只有加载过 bundle 才存在。加载失败的错误直接上抛，退出码 1。
+    const bundles = profile.dir === undefined
+      ? await loadBundles(profile.bundles)
+      : await loadBundles(profile.bundles, { baseDir: profile.dir })
+    const compose = resolveComposeRows(bundles, profile.compose)
+    writeProfileWarnings(compose.warnings)
+    if (parsed.dumpConfig) {
+      stdout.write(dumpConfig(profile, compose) + '\n')
+      return
+    }
+    // schema 的 compose 词汇表必须包含“还没被 compose 删掉的行”：否则一份
+    // `{ "id": "x", "disabled": true }` 会让自己变成非法清单。所以这里用加载后、
+    // 打补丁前的两批行 id，而不是 compose 的结果。
+    const schemaRows = bundles.flatMap((bundle) => [
+      ...bundle.rows.map((row) => row.id),
+      ...(bundle.sessionRows ?? []).map((row) => row.id),
+    ])
+    stdout.write(dumpConfigSchema(schemaRows) + '\n')
     return
   }
   if (parsed.command === 'profile') {

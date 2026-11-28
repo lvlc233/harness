@@ -14,6 +14,9 @@ npm run chat -- --resume        # 恢复最近会话及其记录的模式
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- --profile coder
+npm run chat -- --profile coder --dump-profile
+npm run chat -- --profile coder --dump-config
+npm run chat -- --profile coder --dump-config-schema
 npm run chat -- sessions --profile coder
 npm run chat -- settings --profile coder
 npm run chat -- sessions
@@ -54,7 +57,9 @@ REPL 内：
 | `--title <text>` | 新建或恢复会话的显示标题 |
 | `--preset <name>` | 使用 `<home>/presets/<name>.md` 的 agent 模式（prompt、模型、工具、只读） |
 | `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default`；非默认 profile 的会话、设置、presets、commands 与插件数据都放在 `<home>/profiles/<name>` |
-| `--dump-profile` | 打印解析后的 profile JSON 并以 0 退出 |
+| `--dump-profile` | 打印解析后的 profile JSON 并以 0 退出（只读清单，不加载 bundle） |
+| `--dump-config` | 加载 profile 的 bundle，打印组合后的行配置 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }` 并以 0 退出；`rows` 保持 `disabled`/`insert` 之后的挂载顺序 |
+| `--dump-config-schema` | 加载 bundle，打印 `profile.json` 的 draft 2020-12 JSON Schema（能力 id 来自 `KNOWN_ROW_IDS`，`compose` id 来自加载后、打补丁前的 bundle 行）并以 0 退出 |
 | `--read-only` | 禁止修改文件或执行命令的工具 |
 | `--sandbox windows-low` | 用低完整性令牌执行 shell/job 命令；MCP/LSP/插件不受限 |
 | `--telemetry` | 把本地遥测写进 `<home>/telemetry.jsonl` |
@@ -72,7 +77,7 @@ REPL 内：
 
 `new-harness profile install <spec> | remove <name> | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` 管理装进 `<home>/profiles/<name>/` 的 bundle 包，profile 缺省 `default`。`install` 在 profile 的 `package.json` 缺失时先写最小清单，在该目录跑 `npm install --no-audit --no-fund --ignore-scripts <spec>`，打印装上的包名/版本/`engines.newHarness`，并把包名追加进 profile 的 `bundles`；声明的 `engines.newHarness` 不接受宿主版本时，安装失败、把包卸掉、以退出码 1 结束并把原因写到 stderr。`remove` 卸载包并从 `bundles` 删掉名字（原本不在清单里时打印 `bundle "x" is not in profile "y"`）。`list` 每行打印一个 bundle 名。`--pm pnpm` 只透传、这里没测过；npm 是缺省也是支持路径。
 
-profile 的优先级是显式 flag > `<home>/settings.json` > profile 行 > `createHarness` 缺省；`--preset` 会压过非缺省的 profile `route` 行。整个解析后的 profile 会传给 `createHarness`，所以 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；应用不了的 `compose` 条目（未知行 id、缺失 insert 锚点）以 `profile: compose: ...` 写到 stderr，不阻断会话；`--dump-profile` 的输出同时带 `bundles`/`compose`。
+profile 的优先级是显式 flag > `<home>/settings.json` > profile 行 > `createHarness` 缺省；`--preset` 会压过非缺省的 profile `route` 行。整个解析后的 profile 会传给 `createHarness`，所以 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；应用不了的 `compose` 条目（未知行 id、缺失 insert 锚点）以 `profile: compose: ...` 写到 stderr，不阻断会话；`--dump-profile` 的输出同时带 `bundles`/`compose`。三个 dump flag 都是独立的只读退出：`--dump-profile` 只读清单，`--dump-config` 与 `--dump-config-schema` 先加载 bundle（加载失败退出码 1），所以打印的是真正会挂载的行。`run` 也接受这些 flag，且不需要 prompt。
 
 ## Known Limitations
 

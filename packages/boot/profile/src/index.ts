@@ -17,7 +17,10 @@
  * @module @new-harness/profile
  */
 
-import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { readFileSync, statSync, unwatchFile, watch, watchFile } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -894,6 +897,280 @@ export function dumpProfile(profile: ResolvedProfile): string {
     warnings: [...profile.warnings].sort(compareText),
   }
   return JSON.stringify(stableValue(payload), null, 2)
+}
+
+/**
+ * 把「最终要挂载的行」输出成稳定 JSON，供 `--dump-config`。
+ *
+ * 与 {@link dumpProfile} 的区别是它看组装后的结果，而不是清单：`compose.rows`
+ * 已经过 `disabled` 剔除与 `insert` 重排，顺序就是真实挂载顺序，所以行不排序
+ * ——重排结果本身就是这项输出的意义。`sessionRows` 只保留 id：会话行要等会话
+ * 打开才挂，调用方只关心有哪些。对象键递归排序、warning 排序，同一份输入每次
+ * 得到同一字符串。
+ *
+ * @param profile - 解析后的 profile：名字、目录、bundle 名与解析期 warning。
+ * @param compose - `resolveComposeRows()` 的结果：最终两批行与组装期 warning。
+ * @returns 两个空格缩进的 JSON 文本，不含结尾换行。
+ */
+export function dumpConfig(profile: ResolvedProfile, compose: ComposeResolution): string {
+  const rows = compose.rows.map((row) => ({
+    id: row.id,
+    ...(row.config === undefined ? {} : { config: row.config }),
+  }))
+  const payload = {
+    name: profile.name,
+    ...(profile.dir === undefined ? {} : { dir: profile.dir }),
+    bundles: profile.bundles,
+    rows,
+    sessionRows: compose.sessionRows.map((row) => row.id),
+    profileWarnings: [...profile.warnings].sort(compareText),
+    composeWarnings: [...compose.warnings].sort(compareText),
+  }
+  return JSON.stringify(stableValue(payload), null, 2)
+}
+
+/**
+ * 输出 `profile.json` 的 JSON Schema（draft 2020-12），供 `--dump-config-schema`。
+ *
+ * `rows` 的 id 枚举是 {@link KNOWN_ROW_IDS}（能力行词汇表）；`compose` 的 id 与
+ * `insert.before` / `insert.after` 枚举是调用方传入的 `rowIds`——那是装入 bundle
+ * 之后、`compose` 打补丁之前两批行（挂载行与会话行）的并集，只有加载过 bundle
+ * 才拿得到。用打补丁之后的结果会把“被自己禁用掉的行”排除掉，让一份合法清单在
+ * 自己的 schema 下变成非法。`insert` 要求 `before`/`after` 恰好出现一个，与清单
+ * 校验一致。所有对象都 `additionalProperties: false`，写到文件里的拼写错误会在
+ * 编辑器里直接标红。
+ *
+ * @param rowIds - 装入 bundle 后、compose 之前的行 id（两批合并）。
+ * @returns 两个空格缩进的 JSON 文本，不含结尾换行。
+ */
+export function dumpConfigSchema(rowIds: readonly string[]): string {
+  const ids = [...new Set(rowIds)].sort(compareText)
+  const insert = {
+    type: 'object',
+    properties: {
+      before: { enum: ids },
+      after: { enum: ids },
+    },
+    additionalProperties: false,
+    oneOf: [{ required: ['before'] }, { required: ['after'] }],
+  }
+  const composeItem = {
+    type: 'object',
+    properties: {
+      id: { enum: ids },
+      disabled: { type: 'boolean' },
+      config: { type: 'object' },
+      insert,
+    },
+    required: ['id'],
+    additionalProperties: false,
+  }
+  const rowItem = {
+    type: 'object',
+    properties: {
+      id: { enum: [...KNOWN_ROW_IDS] },
+      disabled: { type: 'boolean' },
+      config: { type: 'object' },
+    },
+    required: ['id'],
+    additionalProperties: false,
+  }
+  const schema = {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    title: 'new-harness profile',
+    type: 'object',
+    properties: {
+      name: { type: 'string', minLength: 1 },
+      bundles: { type: 'array', items: { type: 'string', minLength: 1 } },
+      rows: { type: 'array', items: rowItem },
+      compose: { type: 'array', items: composeItem },
+    },
+    additionalProperties: false,
+  }
+  return JSON.stringify(stableValue(schema), null, 2)
+}
+
+/** profile 文件事件到重读内容之间的缺省去抖窗口，毫秒。 */
+const DEFAULT_PROFILE_DEBOUNCE_MS = 200
+
+/** `fs.watchFile` 的缺省轮询间隔，毫秒。 */
+const DEFAULT_PROFILE_POLL_MS = 1000
+
+/** 一次 profile 内容变化。 */
+export interface ProfileChangeEvent {
+  /**
+   * 40 位十六进制 revision。
+   *
+   * 正常读取时是 `profile.json` 内容的 sha1；读取失败（被删、被锁）时换成
+   * 错误码 + mtime 的摘要，调用方据此知道“文件变了，但内容读不到”。
+   */
+  readonly revision: string
+}
+
+/** {@link watchProfile} 的去抖与轮询选项。 */
+export interface WatchProfileOptions {
+  /** 文件事件合并窗口，毫秒；缺省 200。一次写入引发的多个事件只回调一次。 */
+  readonly debounceMs?: number
+  /** `fs.watchFile` 的轮询间隔，毫秒；缺省 1000。`fs.watch` 不触发时靠它兜底。 */
+  readonly pollMs?: number
+}
+
+/**
+ * 从错误里取一个稳定错误码。
+ * @param error - 捕获到的错误。
+ * @returns `ENOENT` 等错误码；没有时返回 `error`。
+ */
+function errorCodeOf(error: unknown): string {
+  return isRecord(error) && typeof error.code === 'string' ? error.code : 'error'
+}
+
+/**
+ * 监听 `<profileDir>/profile.json`，内容变化时回调，返回幂等的停止函数。
+ *
+ * 进程内热重载的唯一入口：Web 用它监听当前 profile，CLI 不需要。三种情况都
+ * 要能用：文件已存在、文件还不存在（等它被创建）、目录都还不存在（靠轮询等
+ * 目录出现）。所以同时挂 `fs.watch(目录)` 与 `fs.watchFile(文件)`：前者给即时
+ * 事件，后者在 `fs.watch` 不触发（Windows 上目录被替换、编辑器换文件句柄）时
+ * 以 `pollMs` 轮询兜底。事件先按 `debounceMs` 合并，再读内容算 sha1；同内容
+ * 不回调，所以“保存但没改”不会触发重载。
+ *
+ * 基线在函数返回前同步读一次，调用方拿到 stop 之后写入的任何内容都算变化，
+ * 不会因为初始异步读取晚到而吞掉第一次回调。读取失败时仍回调，`revision`
+ * 换成错误码 + mtime 的摘要，让调用方自己决定（Web 会保留旧 profile 并记
+ * warning）。
+ *
+ * @param profileDir - profile 目录，`profile.json` 直接位于其下。
+ * @param onChange - 内容变化时的回调；只在内容摘要变化后调用。
+ * @param options - 去抖窗口与轮询间隔。
+ * @returns `stop()`：清理 watcher 与轮询；可重复调用。
+ */
+export function watchProfile(
+  profileDir: string,
+  onChange: (event: ProfileChangeEvent) => void,
+  options: WatchProfileOptions = {},
+): () => void {
+  const file = join(profileDir, 'profile.json')
+  const debounceMs = options.debounceMs ?? DEFAULT_PROFILE_DEBOUNCE_MS
+  const pollMs = options.pollMs ?? DEFAULT_PROFILE_POLL_MS
+  let watcher: FSWatcher | undefined
+  let debounceTimer: NodeJS.Timeout | undefined
+  let stopped = false
+  let refreshing = false
+  let dirty = false
+
+  /**
+   * 同步读一次 revision，作为基线；读失败时用错误码 + mtime 兜底。
+   * @returns 40 位十六进制摘要。
+   */
+  const readRevisionSync = (): string => {
+    try {
+      return createHash('sha1').update(readFileSync(file)).digest('hex')
+    } catch (error) {
+      let mtime = 0
+      try {
+        mtime = statSync(file).mtimeMs
+      } catch {
+        // 文件和目录都不存在：mtime 记 0，等文件出现后摘要必变。
+      }
+      return createHash('sha1').update(`${errorCodeOf(error)}:${mtime}`, 'utf8').digest('hex')
+    }
+  }
+
+  /**
+   * 异步读一次 revision；语义与同步版一致。
+   * @returns 40 位十六进制摘要。
+   */
+  const readRevision = async (): Promise<string> => {
+    try {
+      return createHash('sha1').update(await readFile(file)).digest('hex')
+    } catch (error) {
+      const mtime = await stat(file).then((info) => info.mtimeMs).catch(() => 0)
+      return createHash('sha1').update(`${errorCodeOf(error)}:${mtime}`, 'utf8').digest('hex')
+    }
+  }
+
+  let lastRevision = readRevisionSync()
+
+  /** 停掉目录监听；目录消失或宿主停止时调用。 */
+  const stopWatching = (): void => {
+    if (watcher === undefined) return
+    watcher.close()
+    watcher = undefined
+  }
+
+  /** 目录存在时挂上即时监听；不存在就继续靠轮询。 */
+  const ensureWatching = (): void => {
+    if (stopped || watcher !== undefined) return
+    try {
+      watcher = watch(profileDir, (_event, filename) => {
+        const name = filename === null ? '' : String(filename)
+        if (name !== '' && name !== 'profile.json') return
+        schedule()
+      })
+      watcher.on('error', stopWatching)
+    } catch {
+      // 目录还不存在：watchFile 轮询会在文件出现时唤醒。
+    }
+  }
+
+  /**
+   * 去抖后重读内容；内容摘要变化才回调。
+   * @returns 重读完成后 resolve。
+   */
+  const refresh = async (): Promise<void> => {
+    if (stopped) return
+    if (refreshing) {
+      dirty = true
+      return
+    }
+    refreshing = true
+    try {
+      do {
+        dirty = false
+        const revision = await readRevision()
+        if (revision !== lastRevision) {
+          lastRevision = revision
+          onChange({ revision })
+        }
+      } while (dirty && !stopped)
+    } finally {
+      refreshing = false
+      ensureWatching()
+    }
+  }
+
+  /** 合并一次写入引发的多个事件。 */
+  const schedule = (): void => {
+    if (stopped) return
+    if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined
+      void refresh()
+    }, debounceMs)
+    debounceTimer.unref()
+  }
+
+  /** 轮询回调：不区分事件类型，统一走去抖重读。 */
+  const onPoll = (): void => {
+    schedule()
+  }
+
+  const pollWatcher = watchFile(file, { interval: pollMs }, onPoll)
+  pollWatcher.unref()
+  ensureWatching()
+  // 同步基线与监听注册之间若有写入，这次调度能补上。
+  schedule()
+
+  return (): void => {
+    if (stopped) return
+    stopped = true
+    stopWatching()
+    unwatchFile(file, onPoll)
+    if (debounceTimer !== undefined) {
+      clearTimeout(debounceTimer)
+      debounceTimer = undefined
+    }
+  }
 }
 
 /** 挂载为 `ctx.profile` 的已解析 profile；入口不强制使用它。 */

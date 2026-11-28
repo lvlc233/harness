@@ -30,6 +30,8 @@ export interface ChatArgs {
   readonly sandbox?: "windows-low"
   readonly profile?: string
   readonly dumpProfile: boolean
+  readonly dumpConfig: boolean
+  readonly dumpConfigSchema: boolean
 }
 
 /** 解析后的 sessions 参数。 */
@@ -71,6 +73,8 @@ export interface RunArgs {
   readonly sandbox?: "windows-low"
   readonly profile?: string
   readonly dumpProfile: boolean
+  readonly dumpConfig: boolean
+  readonly dumpConfigSchema: boolean
   readonly sessionId?: string
   readonly provider?: string
   readonly model?: string
@@ -182,6 +186,8 @@ Chat options:
   --sandbox <mode>    sandbox implementation: windows-low
   --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/presets/plugins in that directory (default: default)
   --dump-profile      print the resolved profile as JSON and exit
+  --dump-config       print the composed row config (profile + bundles) as JSON and exit
+  --dump-config-schema  print the profile.json JSON Schema for the loaded bundles and exit
   --yes               set the ask fallback to allow
   --allow <regex>     allow shell commands matching the regex (repeatable)
   --deny <regex>      deny shell commands matching the regex (repeatable)
@@ -240,6 +246,8 @@ Run options:
   --yes               allow shell commands without approval (default deny)
   --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/presets/plugins in that directory (default: default)
   --dump-profile      print the resolved profile as JSON and exit
+  --dump-config       print the composed row config (profile + bundles) as JSON and exit
+  --dump-config-schema  print the profile.json JSON Schema for the loaded bundles and exit
 
   -h, --help          show this help
 `

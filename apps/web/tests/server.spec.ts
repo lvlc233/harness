@@ -4,11 +4,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { ChatRequest, ProviderFactory } from '@new-harness/llm'
+import { DEFAULT_BUNDLE_NAMES } from '@new-harness/profile'
 import { startWebHost } from '../src/server.ts'
 
 /** 固定回一段文本的 provider。 */
@@ -80,6 +82,58 @@ async function writePlugin(home: string, dir: string, plugin: TestPlugin): Promi
   }, null, 2), 'utf8')
   await writeFile(join(root, 'client.js'), 'export default { rows: [] }\n', 'utf8')
   return root
+}
+
+/** `/api/profile` 的响应体。 */
+interface ProfileBody {
+  /** profile 名。 */
+  readonly name: string
+  /** `profile.json` 内容的 sha1；无文件时为空串。 */
+  readonly revision: string
+  /** profile 目录。 */
+  readonly dir?: string
+  /** bundle 包名。 */
+  readonly bundles: readonly string[]
+  /** 组装期最终行 id。 */
+  readonly rows: readonly string[]
+  /** 会话行 id。 */
+  readonly sessionRows: readonly string[]
+  /** profile 与 compose 的 warning。 */
+  readonly warnings: readonly string[]
+}
+
+/**
+ * 读一次 `/api/profile`。
+ * @param url - host 根地址。
+ * @returns 响应体。
+ */
+async function profileOf(url: string): Promise<ProfileBody> {
+  const response = await fetch(`${url}/api/profile`)
+  assert.equal(response.status, 200)
+  return await response.json() as ProfileBody
+}
+
+/**
+ * 轮询 `/api/profile` 直到条件成立；超时返回 undefined。
+ * @param url - host 根地址。
+ * @param done - 判定条件。
+ * @param timeoutMs - 等待上限。
+ * @returns 成立时的响应体；超时为 undefined。
+ */
+async function waitForProfile(
+  url: string,
+  done: (body: ProfileBody) => boolean,
+  timeoutMs: number,
+): Promise<ProfileBody | undefined> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const body = await profileOf(url)
+    if (done(body)) return body
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100)
+    })
+  }
+  return undefined
 }
 
 /**
@@ -877,6 +931,107 @@ test('22) 非默认 profile 的会话落在自己的数据根', async () => {
 
     const status = await (await fetch(`${host.url}/api/status`)).json() as { home: string }
     assert.equal(status.home, profileDir)
+  } finally {
+    await host.close()
+  }
+})
+
+test('23) /api/profile 暴露 profile 名、revision、bundle 与组合行', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const profileDir = join(home, 'profiles', 'demo')
+  await mkdir(profileDir, { recursive: true })
+  const content = JSON.stringify({ name: 'demo', compose: [{ id: 'web', disabled: true }] }, null, 2)
+  await writeFile(join(profileDir, 'profile.json'), content, 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: factory })
+  try {
+    const response = await fetch(`${host.url}/api/profile`)
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get('content-type') ?? '', /application\/json/)
+    const body = await response.json() as ProfileBody
+    assert.equal(body.name, 'demo')
+    assert.equal(body.dir, profileDir)
+    assert.deepEqual(body.bundles, [...DEFAULT_BUNDLE_NAMES])
+    assert.equal(body.revision, createHash('sha1').update(content, 'utf8').digest('hex'))
+    // rows 是装入 bundle 后的最终行：compose 的 disabled 已经生效。
+    assert.ok(body.rows.includes('tool-fs'))
+    assert.equal(body.rows.includes('web'), false)
+    assert.ok(Array.isArray(body.sessionRows))
+    assert.deepEqual(body.warnings, [])
+
+    const post = await fetch(`${host.url}/api/profile`, { method: 'POST' })
+    assert.equal(post.status, 405)
+  } finally {
+    await host.close()
+  }
+})
+
+test('24) 改 profile.json 后 /api/profile 热重载，不崩进程且保持 session', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const profileDir = join(home, 'profiles', 'demo')
+  await mkdir(profileDir, { recursive: true })
+  const file = join(profileDir, 'profile.json')
+  await writeFile(file, JSON.stringify({ name: 'demo' }, null, 2), 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: factory })
+  try {
+    const first = await profileOf(host.url)
+    assert.ok(first.rows.includes('tool-fs'))
+    assert.deepEqual(first.warnings, [])
+
+    await writeFile(file, JSON.stringify({
+      name: 'demo',
+      compose: [
+        { id: 'tool-fs', disabled: true },
+        { id: 'ghost-row', disabled: true },
+      ],
+    }, null, 2), 'utf8')
+
+    const after = await waitForProfile(host.url, (body) => body.revision !== first.revision, 8000)
+    assert.ok(after, '8s 内 /api/profile revision 没变化：热重载没生效')
+    assert.equal(after.rows.includes('tool-fs'), false)
+    assert.equal(after.rows.includes('fs-provider'), true)
+    assert.ok(after.warnings.some((warning) => warning.includes('ghost-row')))
+
+    // 重建没把进程弄崩：状态、会话 id 与对话都还在。
+    const status = await (await fetch(`${host.url}/api/status`)).json() as { sessionId: string }
+    assert.equal(status.sessionId, host.sessionId)
+    const current = await (await fetch(`${host.url}/api/session`)).json() as { sessionId: string }
+    assert.equal(current.sessionId, host.sessionId)
+    const chat = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'hi' }),
+    })
+    assert.equal(chat.status, 200)
+    assert.match(await chat.text(), /event: done/)
+  } finally {
+    await host.close()
+  }
+})
+
+test('25) 默认 profile 无文件时不监听，/api/profile 保持不变', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const before = await profileOf(host.url)
+    assert.equal(before.name, 'default')
+    assert.equal(before.revision, '')
+    assert.ok(before.rows.includes('tool-fs'))
+
+    // 事后创建 default 的清单也不该被监听：启动时没有文件就装的是同一套缺省。
+    const profileDir = join(home, 'profiles', 'default')
+    await mkdir(profileDir, { recursive: true })
+    await writeFile(join(profileDir, 'profile.json'), JSON.stringify({
+      compose: [{ id: 'tool-fs', disabled: true }],
+    }), 'utf8')
+    await new Promise((resolve) => {
+      setTimeout(resolve, 700)
+    })
+    const after = await profileOf(host.url)
+    assert.equal(after.revision, '')
+    assert.ok(after.rows.includes('tool-fs'))
   } finally {
     await host.close()
   }
