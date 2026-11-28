@@ -5,6 +5,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +16,7 @@ import {
   ProfileService,
   dumpProfile,
   loadProfile,
+  profileDataHome,
   resolveRows,
   rowsToOptions,
 } from '../src/index.ts'
@@ -272,4 +274,30 @@ test('10) ProfileService 挂载为 ctx.profile，dump 与纯函数一致', async
   assert.deepEqual(ctx.profile.options, service.options)
   assert.equal(service.options.memory, undefined)
   assert.equal(service.dump(), dumpProfile(resolved))
+})
+
+test('11) profileDataHome：default 用 base home，其它 profile 用自己的目录且不建目录', () => {
+  // 用未创建的路径，证明只拼字符串、不建目录。
+  const baseHome = join(tmpdir(), `harness-profile-data-${process.pid}-${Date.now()}`)
+  assert.equal(profileDataHome(baseHome), baseHome)
+  assert.equal(profileDataHome(baseHome, 'default'), baseHome)
+
+  const custom = profileDataHome(baseHome, 'demo')
+  assert.equal(custom, join(baseHome, 'profiles', 'demo'))
+  assert.equal(existsSync(custom), false)
+  assert.equal(existsSync(join(baseHome, 'profiles')), false)
+
+  // 名字仍按 profile 名的规则校验，避免拼出逃逸目录。
+  assert.throws(() => profileDataHome(baseHome, '../demo'), /invalid profile name/)
+})
+
+test('12) loadProfile 给出 profile 自己的目录，default 即使没有文件也有路径', async () => {
+  const home = await tempHome()
+  const implicit = await loadProfile(home)
+  assert.equal(implicit.dir, join(home, 'profiles', 'default'))
+
+  await writeProfile(home, 'demo', { rows: [] })
+  const demo = await loadProfile(home, 'demo')
+  assert.equal(demo.dir, join(home, 'profiles', 'demo'))
+  assert.equal(demo.dir, profileDataHome(home, 'demo'))
 })

@@ -145,7 +145,9 @@ export async function composeHarness(
     ? options.profile.bundles
     : DEFAULT_BUNDLE_NAMES
   // 装了插件的 bundle 先在 profile 目录的 node_modules 里解析，再回落到宿主。
-  const profileDir = join(input.home, 'profiles', options.profile?.name ?? DEFAULT_PROFILE_NAME)
+  // profile 自带目录时以它为准：非默认 profile 的 data home 就是 profile 目录。
+  const profileDir = options.profile?.dir
+    ?? join(input.home, 'profiles', options.profile?.name ?? DEFAULT_PROFILE_NAME)
   const bundles = await loadBundles<BaseComposeInput, SessionComposeInput>(names, { baseDir: profileDir })
   const composed = resolveComposeRows(bundles, options.profile?.compose ?? [])
   await applyRows(ctx, composed.rows, input)

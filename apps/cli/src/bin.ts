@@ -22,7 +22,7 @@ import { projectTurns } from '@new-harness/session-projection'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { loadPresets } from '@new-harness/preset'
-import { DEFAULT_PROFILE_NAME, dumpProfile, installBundle, listProfileBundles, loadProfile, removeBundle } from '@new-harness/profile'
+import { DEFAULT_PROFILE_NAME, dumpProfile, installBundle, listProfileBundles, loadProfile, profileDataHome, removeBundle } from '@new-harness/profile'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
@@ -74,19 +74,22 @@ async function main(): Promise<void> {
     stdout.write(parsed.text)
     return
   }
+  // `--home` 是 base home（`profiles/` 的容器）；运行时数据根按 profile 名映射：
+  // default 仍是 base home，其它 profile 用 `<baseHome>/profiles/<name>`。
+  const baseHome = parsed.home ?? resolveHarnessHome()
+  const profileName = ('profile' in parsed ? parsed.profile : undefined) ?? DEFAULT_PROFILE_NAME
+  const dataHome = profileDataHome(baseHome, profileName)
   if ((parsed.command === 'chat' || parsed.command === 'run') && parsed.dumpProfile) {
-    const home = parsed.home ?? resolveHarnessHome()
-    const profile = await loadProfile(home, parsed.profile ?? DEFAULT_PROFILE_NAME)
+    const profile = await loadProfile(baseHome, profileName)
     writeProfileWarnings(profile.warnings)
     stdout.write(dumpProfile(profile) + '\n')
     return
   }
   if (parsed.command === 'profile') {
-    const home = parsed.home ?? resolveHarnessHome()
     try {
       if (parsed.action === 'install') {
         const installed = await installBundle({
-          home,
+          home: baseHome,
           profile: parsed.profile,
           spec: parsed.spec,
           packageManager: parsed.packageManager,
@@ -96,7 +99,7 @@ async function main(): Promise<void> {
         stdout.write(`  engines.newHarness: ${installed.engines ?? '(not declared)'}\n`)
       } else if (parsed.action === 'remove') {
         const removed = await removeBundle({
-          home,
+          home: baseHome,
           profile: parsed.profile,
           name: parsed.name,
           packageManager: parsed.packageManager,
@@ -105,7 +108,7 @@ async function main(): Promise<void> {
           ? `removed ${parsed.name} from profile "${parsed.profile}"\n`
           : `bundle "${parsed.name}" is not in profile "${parsed.profile}"\n`)
       } else {
-        for (const bundle of await listProfileBundles(home, parsed.profile)) stdout.write(`${bundle}\n`)
+        for (const bundle of await listProfileBundles(baseHome, parsed.profile)) stdout.write(`${bundle}\n`)
       }
     } catch (error) {
       process.stderr.write(`new-harness: ${describe(error)}\n`)
@@ -114,18 +117,16 @@ async function main(): Promise<void> {
     return
   }
   if (parsed.command === 'fork') {
-    const home = parsed.home ?? resolveHarnessHome()
-    const forked = await forkSession(home, parsed.sessionId, {
+    const forked = await forkSession(dataHome, parsed.sessionId, {
       ...(parsed.at === undefined ? {} : { at: parsed.at }),
     })
     stdout.write(`forked ${parsed.sessionId} -> ${forked}\n`)
     return
   }
   if (parsed.command === 'modes') {
-    const home = parsed.home ?? resolveHarnessHome()
-    const modes = await loadPresets(home)
+    const modes = await loadPresets(dataHome)
     if (modes.length === 0) {
-      stdout.write(`no modes in ${home}/presets\n`)
+      stdout.write(`no modes in ${dataHome}/presets\n`)
     } else {
       for (const mode of modes) {
         const bits = [mode.name]
@@ -151,8 +152,7 @@ async function main(): Promise<void> {
     return
   }
   if (parsed.command === 'turns') {
-    const home = parsed.home ?? resolveHarnessHome()
-    const turns = projectTurns(await readSessionEvents(home, parsed.sessionId))
+    const turns = projectTurns(await readSessionEvents(dataHome, parsed.sessionId))
     if (turns.length === 0) {
       stdout.write('(no turns)\n')
     } else {
@@ -171,8 +171,7 @@ async function main(): Promise<void> {
     return
   }
   if (parsed.command === 'export') {
-    const home = parsed.home ?? resolveHarnessHome()
-    const exported = await exportSession(home, parsed.sessionId)
+    const exported = await exportSession(dataHome, parsed.sessionId)
     if (parsed.out === undefined) {
       stdout.write(exported.markdown + '\n')
     } else {
@@ -182,13 +181,12 @@ async function main(): Promise<void> {
     return
   }
   if (parsed.command === 'search') {
-    const home = parsed.home ?? resolveHarnessHome()
-    const hits = await searchSessions(home, parsed.query, {
+    const hits = await searchSessions(dataHome, parsed.query, {
       regex: parsed.regex,
       ...(parsed.limit === undefined ? {} : { limit: parsed.limit }),
     })
     if (hits.length === 0) {
-      stdout.write(`no matches in ${home}\n`)
+      stdout.write(`no matches in ${dataHome}\n`)
       return
     }
     for (const hit of hits) {
@@ -199,10 +197,9 @@ async function main(): Promise<void> {
     return
   }
   if (parsed.command === 'sessions') {
-    const home = parsed.home ?? resolveHarnessHome()
-    const sessions = await listSessions(home)
+    const sessions = await listSessions(dataHome)
     if (sessions.length === 0) {
-      stdout.write(`no sessions in ${home}\n`)
+      stdout.write(`no sessions in ${dataHome}\n`)
       return
     }
     for (const session of sessions) {
@@ -215,9 +212,8 @@ async function main(): Promise<void> {
   }
 
   if (parsed.command === 'settings') {
-    const home = parsed.home ?? resolveHarnessHome()
     if (parsed.action === 'show') {
-      stdout.write(JSON.stringify(await loadSettings(home), null, 2) + '\n')
+      stdout.write(JSON.stringify(await loadSettings(dataHome), null, 2) + '\n')
       return
     }
     const key = parsed.key
@@ -233,25 +229,24 @@ async function main(): Promise<void> {
         process.exitCode = 2
         return
       }
-      const next = await saveSettings(home, { [key]: value })
+      const next = await saveSettings(dataHome, { [key]: value })
       stdout.write(JSON.stringify(next, null, 2) + '\n')
     } else {
-      const next = await unsetSetting(home, key as keyof Settings)
+      const next = await unsetSetting(dataHome, key as keyof Settings)
       stdout.write(JSON.stringify(next, null, 2) + '\n')
     }
     return
   }
 
   if (parsed.command === 'providers') {
-    const home = parsed.home ?? resolveHarnessHome()
-    // providers 只做诊断，不接受 --profile：用默认 profile 组装。
-    const harness = await createHarness({ home })
+    // providers 只做诊断，不接受 --profile：用默认 profile 组装（数据根即 base home）。
+    const harness = await createHarness({ home: dataHome })
     try {
       const providers = harness.ctx.llm.listProviders()
       if (parsed.json) {
         stdout.write(JSON.stringify({ providers, warnings: harness.llmWarnings }, null, 2) + '\n')
       } else {
-        stdout.write(`llm providers (home: ${home})\n`)
+        stdout.write(`llm providers (home: ${dataHome})\n`)
         for (const provider of providers) {
           const bits = [`- ${provider.id}`]
           if (provider.label !== undefined) bits.push(provider.label)
@@ -273,18 +268,17 @@ async function main(): Promise<void> {
       const { sessionId } = harness
       await harness.dispose()
       // providers 是只读诊断：createHarness 新建的空会话不能留在会话列表里。
-      await rm(sessionFile(home, sessionId), { force: true }).catch(() => {})
-      await rm(sessionMetaFile(home, sessionId), { force: true }).catch(() => {})
+      await rm(sessionFile(dataHome, sessionId), { force: true }).catch(() => {})
+      await rm(sessionMetaFile(dataHome, sessionId), { force: true }).catch(() => {})
     }
     return
   }
 
-  const settingsHome = parsed.home ?? resolveHarnessHome()
-  const settings = await loadSettings(settingsHome)
-  const commands = await loadCommands(settingsHome)
-  const profile = await loadProfile(settingsHome, parsed.profile ?? DEFAULT_PROFILE_NAME)
+  const settings = await loadSettings(dataHome)
+  const commands = await loadCommands(dataHome)
+  const profile = await loadProfile(baseHome, profileName)
   writeProfileWarnings(profile.warnings)
-  const baseOptions = harnessOptionsFromProfile(parsed, settingsHome, settings, profile)
+  const baseOptions = harnessOptionsFromProfile(parsed, dataHome, settings, profile)
   if (parsed.command === 'run') {
     const result = await runOnce(parsed.prompt, {
       ...baseOptions,

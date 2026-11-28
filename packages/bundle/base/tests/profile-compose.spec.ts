@@ -152,3 +152,42 @@ test('43) profile 目录里装的 bundle 会被 base 解析并挂载', async () 
     await harness.dispose()
   }
 })
+
+test('44) home 是 profile 的数据根时，安装的 bundle 仍从 profile 目录解析', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-base-profile-cwd-'))
+  const baseHome = await mkdtemp(join(tmpdir(), 'harness-base-profile-home-'))
+  const profileDir = join(baseHome, 'profiles', 'demo-home')
+  const bundleDir = join(profileDir, 'node_modules', '@fixture', 'bundle-demo-home')
+  await mkdir(bundleDir, { recursive: true })
+  await writeFile(join(profileDir, 'profile.json'), JSON.stringify({
+    name: 'demo-home',
+    bundles: ['@new-harness/bundle-core', '@new-harness/bundle-tools', '@fixture/bundle-demo-home'],
+  }, null, 2), 'utf8')
+  await writeFile(join(bundleDir, 'package.json'), JSON.stringify({
+    name: '@fixture/bundle-demo-home',
+    version: '0.1.0',
+    type: 'module',
+    main: 'index.js',
+    engines: { newHarness: '>=0.1.0' },
+  }, null, 2), 'utf8')
+  await writeFile(join(bundleDir, 'index.js'), [
+    'export const profileBundle = {',
+    "  rows: [{ id: 'data-home-marker', mount(ctx) { ctx.provide('dataHomeMarker', 'mounted') } }],",
+    '}',
+    '',
+  ].join('\n'), 'utf8')
+
+  const profile = await loadProfile(baseHome, 'demo-home')
+  assert.equal(profile.dir, profileDir)
+  // 非默认 profile 的 data home 就是 profile 目录；bundle 仍要从那里解析。
+  const harness = await createHarness({ cwd, home: profileDir, llmFactory: say('ok'), profile })
+  try {
+    assert.equal(harness.ctx.get('dataHomeMarker'), 'mounted')
+    assert.ok(harness.ctx.tools.schemas().some((tool) => tool.name === 'read_file'))
+    harness.agent.send({ content: 'hi' })
+    await harness.agent.whenIdle()
+    assert.equal(harness.record.deriveMessages().at(-1)?.content, 'ok')
+  } finally {
+    await harness.dispose()
+  }
+})

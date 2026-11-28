@@ -37,6 +37,13 @@ export interface ProfileManifest {
 export interface ResolvedProfile {
   /** profile 名；清单里写了 `name` 时以清单为准。 */
   readonly name: string
+  /**
+   * profile 自己的目录（`<home>/profiles/<name>`）。
+   *
+   * 组装期从它解析安装进该目录的 bundle；非默认 profile 的运行时数据根也是它。
+   * 目录不存在时照样给出路径，不创建目录。
+   */
+  readonly dir?: string
   /** 要组装的 bundle 包名；缺省是 `DEFAULT_BUNDLE_NAMES`。 */
   readonly bundles: readonly string[]
   /** 组装期行覆盖；缺省空数组。 */

@@ -12,9 +12,12 @@ A web host for the harness: the built client in `apps/client/dist` (with the inl
 npm run web
 npm run web -- --port 4173 --cwd ./project --home ./.harness
 npm run web -- --preset coder --yes
+npm run web -- --profile coder
 ```
 
 Open the printed URL. `Ctrl+C` stops the server and disposes the harness. With a token configured, open `<url>/?token=<secret>` so the page can authorize its API calls.
+
+`--home` is the *base* home (the `profiles/` container). `default` uses it directly; with `--profile <name>` the server resolves the data root to `<home>/profiles/<name>`, so sessions, `settings.json`, presets, modes, plugin data and `ui-plugins/` live next to that profile's `profile.json`. `WebHostOptions.home` keeps the base-home meaning; the server maps it with `profileDataHome()`.
 
 Each session is built with the profile as its base, then the explicit `WebHostOptions` fields; a session `preset` wins over a non-default profile `route` row. `--dump-profile` loads once, prints, and exits before the socket is opened. The resolved profile is passed to `createHarness` as `profile`, so its `bundles` choose the bundle packages and its `compose` patches their rows; ignored compose entries are written to stderr as `profile: compose: ...` when a harness is built. `WebHostOptions.profile` stays the profile *name* — the server resolves it and passes the `ResolvedProfile` itself.
 
@@ -51,11 +54,11 @@ One message is processed at a time; a second concurrent POST gets `409`.
 | Option | Meaning |
 |---|---|
 | `--port <n>` | listen port, default 4173, 0 = random |
-| `--home <dir>` | harness home, default `.harness` |
+| `--home <dir>` | base harness home, default `.harness`; a non-default profile keeps its data in `<home>/profiles/<name>` |
 | `--cwd <dir>` | working directory for tools |
 | `--model <name>` | model, default `deepseek-chat` |
 | `--preset <name>` | system prompt preset |
-| `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default` |
+| `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default`; its sessions/settings/plugins are stored in the same directory |
 | `--dump-profile` | print the resolved profile as JSON and exit 0 |
 | `--title <text>` | session title |
 | `--yes` | allow shell commands without approval (default deny) |

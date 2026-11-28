@@ -8,28 +8,36 @@ import type { ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, Searc
 
 export function parseSessions(rest: readonly string[]): SessionsArgs {
     let home: string | undefined
+    let profile: string | undefined
     for (let index = 0; index < rest.length; index += 1) {
       const flag = rest[index]!
-      if (flag !== '--home') throw new Error(`unknown option "${flag}" for sessions`)
+      if (flag !== '--home' && flag !== '--profile') throw new Error(`unknown option "${flag}" for sessions`)
       const value = rest[index + 1]
-      if (value === undefined) throw new Error('option "--home" needs a value')
-      home = value
+      if (value === undefined) throw new Error(`option "${flag}" needs a value`)
+      if (flag === '--home') home = value
+      else profile = value
       index += 1
     }
-    return { command: 'sessions', ...(home === undefined ? {} : { home }) }
+    return {
+      command: 'sessions',
+      ...(home === undefined ? {} : { home }),
+      ...(profile === undefined ? {} : { profile }),
+    }
 }
 
 export function parseSearch(rest: readonly string[]): SearchArgs {
     let home: string | undefined
+    let profile: string | undefined
     let regex = false
     let limit: number | undefined
     let query: string | undefined
     for (let index = 0; index < rest.length; index += 1) {
       const flag = rest[index]!
-      if (flag === '--home') {
+      if (flag === '--home' || flag === '--profile') {
         const value = rest[index + 1]
-        if (value === undefined) throw new Error('option "--home" needs a value')
-        home = value
+        if (value === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = value
+        else profile = value
         index += 1
       } else if (flag === '--regex') {
         regex = true
@@ -52,21 +60,24 @@ export function parseSearch(rest: readonly string[]): SearchArgs {
       query,
       regex,
       ...(home === undefined ? {} : { home }),
+      ...(profile === undefined ? {} : { profile }),
       ...(limit === undefined ? {} : { limit }),
     }
 }
 
 export function parseSettings(rest: readonly string[]): SettingsArgs {
     let home: string | undefined
+    let profile: string | undefined
     let action: 'show' | 'set' | 'unset' = 'show'
     let key: string | undefined
     let value: string | undefined
     for (let index = 0; index < rest.length; index += 1) {
       const argument = rest[index]!
-      if (argument === '--home') {
+      if (argument === '--home' || argument === '--profile') {
         const next = rest[index + 1]
-        if (next === undefined) throw new Error('option "--home" needs a value')
-        home = next
+        if (next === undefined) throw new Error(`option "${argument}" needs a value`)
+        if (argument === '--home') home = next
+        else profile = next
         index += 1
       } else if (argument === 'set' && action === 'show') {
         action = 'set'
@@ -95,19 +106,22 @@ export function parseSettings(rest: readonly string[]): SettingsArgs {
       ...(key === undefined ? {} : { key }),
       ...(value === undefined ? {} : { value }),
       ...(home === undefined ? {} : { home }),
+      ...(profile === undefined ? {} : { profile }),
     }
 }
 
 export function parseFork(rest: readonly string[]): ForkArgs {
     let home: string | undefined
+    let profile: string | undefined
     let at: number | undefined
     let sessionId: string | undefined
     for (let index = 0; index < rest.length; index += 1) {
       const flag = rest[index]!
-      if (flag === '--home' || flag === '--at') {
+      if (flag === '--home' || flag === '--at' || flag === '--profile') {
         const value = rest[index + 1]
         if (value === undefined) throw new Error(`option "${flag}" needs a value`)
         if (flag === '--home') home = value
+        else if (flag === '--profile') profile = value
         else {
           at = Number(value)
           if (!Number.isInteger(at) || at < 0) throw new Error('--at must be a non-negative integer')
@@ -127,23 +141,30 @@ export function parseFork(rest: readonly string[]): ForkArgs {
       sessionId,
       ...(at === undefined ? {} : { at }),
       ...(home === undefined ? {} : { home }),
+      ...(profile === undefined ? {} : { profile }),
     }
 }
 
 export function parseModes(rest: readonly string[]): ModesArgs {
     let home: string | undefined
+    let profile: string | undefined
     for (let index = 0; index < rest.length; index += 1) {
       const flag = rest[index]!
-      if (flag === '--home') {
+      if (flag === '--home' || flag === '--profile') {
         const next = rest[index + 1]
-        if (next === undefined) throw new Error('option "--home" needs a value')
-        home = next
+        if (next === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = next
+        else profile = next
         index += 1
       } else {
         throw new Error(`unknown option "${flag}" for modes`)
       }
     }
-    return { command: 'modes', ...(home === undefined ? {} : { home }) }
+    return {
+      command: 'modes',
+      ...(home === undefined ? {} : { home }),
+      ...(profile === undefined ? {} : { profile }),
+    }
 }
 
 export function parseProviders(rest: readonly string[]): ProvidersArgs {
@@ -167,13 +188,15 @@ export function parseProviders(rest: readonly string[]): ProvidersArgs {
 
 export function parseTurns(rest: readonly string[]): TurnsArgs {
     let home: string | undefined
+    let profile: string | undefined
     let sessionId: string | undefined
     for (let index = 0; index < rest.length; index += 1) {
       const flag = rest[index]!
-      if (flag === '--home') {
+      if (flag === '--home' || flag === '--profile') {
         const next = rest[index + 1]
-        if (next === undefined) throw new Error('option "--home" needs a value')
-        home = next
+        if (next === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = next
+        else profile = next
         index += 1
       } else if (flag.startsWith('--')) {
         throw new Error(`unknown option "${flag}" for turns`)
@@ -188,20 +211,23 @@ export function parseTurns(rest: readonly string[]): TurnsArgs {
       command: 'turns',
       sessionId,
       ...(home === undefined ? {} : { home }),
+      ...(profile === undefined ? {} : { profile }),
     }
 }
 
 export function parseExport(rest: readonly string[]): ExportArgs {
     let home: string | undefined
+    let profile: string | undefined
     let out: string | undefined
     let sessionId: string | undefined
     for (let index = 0; index < rest.length; index += 1) {
       const flag = rest[index]!
-      if (flag === '--home' || flag === '--out') {
+      if (flag === '--home' || flag === '--out' || flag === '--profile') {
         const value = rest[index + 1]
         if (value === undefined) throw new Error(`option "${flag}" needs a value`)
         if (flag === '--home') home = value
-        else out = value
+        else if (flag === '--out') out = value
+        else profile = value
         index += 1
       } else if (flag.startsWith('--')) {
         throw new Error(`unknown option "${flag}" for export`)
@@ -217,6 +243,7 @@ export function parseExport(rest: readonly string[]): ExportArgs {
       sessionId,
       ...(home === undefined ? {} : { home }),
       ...(out === undefined ? {} : { out }),
+      ...(profile === undefined ? {} : { profile }),
     }
 }
 

@@ -851,3 +851,33 @@ test('21) 插件 rev 只随自身制品变，顶层 revision 随任一插件变'
     await host.close()
   }
 })
+
+test('22) 非默认 profile 的会话落在自己的数据根', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const profileDir = join(home, 'profiles', 'demo')
+  await mkdir(profileDir, { recursive: true })
+  await writeFile(join(profileDir, 'profile.json'), JSON.stringify({ name: 'demo' }, null, 2), 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: factory })
+  try {
+    const chat = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'hi' }),
+    })
+    assert.equal(chat.status, 200)
+    await chat.text()
+
+    // 会话文件写进 <home>/profiles/demo/sessions/，base home 下不再出现。
+    assert.equal(existsSync(join(profileDir, 'sessions', `${host.sessionId}.jsonl`)), true)
+    assert.equal(existsSync(join(home, 'sessions', `${host.sessionId}.jsonl`)), false)
+
+    const listed = await (await fetch(`${host.url}/api/sessions`)).json() as { sessions: Array<{ id: string }> }
+    assert.ok(listed.sessions.some((session) => session.id === host.sessionId))
+
+    const status = await (await fetch(`${host.url}/api/status`)).json() as { home: string }
+    assert.equal(status.home, profileDir)
+  } finally {
+    await host.close()
+  }
+})

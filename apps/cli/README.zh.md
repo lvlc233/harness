@@ -13,6 +13,9 @@ npm run chat
 npm run chat -- --resume        # 恢复最近会话及其记录的模式
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
+npm run chat -- --profile coder
+npm run chat -- sessions --profile coder
+npm run chat -- settings --profile coder
 npm run chat -- sessions
 npm run chat -- search hello
 npm run chat -- export <id> --out session.md
@@ -47,10 +50,10 @@ REPL 内：
 | `--provider <name>` | 模型 provider，默认 `deepseek` |
 | `--model <name>` | 模型名，默认 `deepseek-chat` |
 | `--cwd <dir>` | 文件工具的工作目录 |
-| `--home <dir>` | harness home，默认 `.harness` |
+| `--home <dir>` | base harness home，默认 `.harness` |
 | `--title <text>` | 新建或恢复会话的显示标题 |
 | `--preset <name>` | 使用 `<home>/presets/<name>.md` 的 agent 模式（prompt、模型、工具、只读） |
-| `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default` |
+| `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default`；非默认 profile 的会话、设置、presets、commands 与插件数据都放在 `<home>/profiles/<name>` |
 | `--dump-profile` | 打印解析后的 profile JSON 并以 0 退出 |
 | `--read-only` | 禁止修改文件或执行命令的工具 |
 | `--sandbox windows-low` | 用低完整性令牌执行 shell/job 命令；MCP/LSP/插件不受限 |
@@ -62,6 +65,8 @@ REPL 内：
 `new-harness sessions [--home <dir>]` 列出会话及第一条用户消息。
 
 `new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` 跨会话搜索消息与标题。
+
+所有读写运行时数据的命令（`chat`、`run`、`sessions`、`search`、`export`、`turns`、`fork`、`modes`、`settings`）都接受 `--profile <name>`。`--home` 是 *base* home（`profiles/` 的容器）；`default` 直接用它，其它 profile 读写 `<home>/profiles/<name>`——会话、`settings.json`、presets、commands、`llm.json` 与插件数据都和该 profile 的 `profile.json` 放在一起。`providers` 不带 profile：它始终诊断默认组装。
 
 `new-harness providers [--home <dir>] [--json]` 打印已挂载的 provider 目录：每个 provider 的 id、`configured`、baseURL 来源（设置键与描述缺省值）和模型 id 列表，随后是 `<home>/llm.json` 的诊断（`Harness.llmWarnings`）。`--json` 输出 `{ providers, warnings }`。它不调用模型、不需要 API key；配置被拒或 provider 未挂载时退出码仍为 0。
 
@@ -80,5 +85,5 @@ profile 的优先级是显式 flag > `<home>/settings.json` > profile 行 > `cre
 - `todo_write` / `todo_read` 维护会话内的内存待办清单。
 - `skill_list` / `skill_load` 读取 `<home>/skills/*/SKILL.md`。
 - `<home>/mcp.json` 里的 MCP 服务器提供 `<server>__<tool>` 工具。
-- `profile install` 只跑 npm；装上的 bundle 在 `loadBundles({ baseDir })` 里从 profile 目录解析，但 `composeHarness()` 还没传这个目录。
+- `profile install` 只跑 npm；装上的 bundle 由 `createHarness` 把 profile 自己的目录当作 bundle `baseDir` 解析。
 - 一个进程一个会话；没有会话选择器。

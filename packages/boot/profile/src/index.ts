@@ -7,7 +7,8 @@
  * 的行，由 `loadBundles()` 加载、`resolveComposeRows()` 按 `disabled` / `config`
  * / `insert` 打补丁，交给 `applyRows()` 挂载；`install.ts` 负责在
  * `<home>/profiles/<name>/` 里用 npm 装包、按 `engines.newHarness` 检查兼容性并
- * 把包名写回清单。
+ * 把包名写回清单。{@link profileDataHome} 把 base home 映射到 profile 的运行时
+ * 数据根：default 仍是 base home，其它 profile 用自己的目录。
  *
  * 本包不组装 harness：它不 import `@new-harness/base`，也不静态 import 任何
  * bundle 包——bundle 名是运行期动态 import 的。行挂载契约（`RowMount` 与
@@ -511,7 +512,7 @@ function parseBundle<T, S>(module: unknown, name: string): ProfileBundle<T, S> {
  *
  * @param home - harness home。
  * @param name - profile 名；缺省 `default`。
- * @returns 最终行、bundle 名、compose 覆盖、profile 名与 warning。
+ * @returns 最终行、bundle 名、compose 覆盖、profile 名、profile 目录与 warning。
  */
 export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_NAME): Promise<ResolvedProfile> {
   assertProfileName(name)
@@ -524,7 +525,14 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
   }
   if (text === undefined) {
     if (name === DEFAULT_PROFILE_NAME) {
-      return { name, bundles: DEFAULT_BUNDLE_NAMES, compose: Object.freeze([]), rows: BASE_ROWS, warnings: Object.freeze([]) }
+      return {
+        name,
+        dir: join(home, 'profiles', name),
+        bundles: DEFAULT_BUNDLE_NAMES,
+        compose: Object.freeze([]),
+        rows: BASE_ROWS,
+        warnings: Object.freeze([]),
+      }
     }
     throw new Error(`profile "${name}" not found: ${file}`)
   }
@@ -570,6 +578,7 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
   warnings.push(...resolved.warnings)
   return {
     name: typeof overrideName === 'string' ? overrideName : name,
+    dir: join(home, 'profiles', name),
     bundles,
     compose,
     rows: resolved.rows,

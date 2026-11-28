@@ -13,6 +13,9 @@ npm run chat
 npm run chat -- --resume        # resumes the latest session and its recorded mode
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
+npm run chat -- --profile coder
+npm run chat -- sessions --profile coder
+npm run chat -- settings --profile coder
 npm run chat -- sessions
 npm run chat -- search hello
 npm run chat -- export <id> --out session.md
@@ -47,10 +50,10 @@ Inside the REPL:
 | `--provider <name>` | model provider, default `deepseek` |
 | `--model <name>` | model name, default `deepseek-chat` |
 | `--cwd <dir>` | working directory for file tools |
-| `--home <dir>` | harness home, default `.harness` |
+| `--home <dir>` | base harness home, default `.harness` |
 | `--title <text>` | display title for the new or resumed session |
 | `--preset <name>` | agent mode from `<home>/presets/<name>.md` (prompt, model, tools, read-only) |
-| `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default` |
+| `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default`; a non-default profile keeps its sessions, settings, presets, commands and plugin data in `<home>/profiles/<name>` |
 | `--dump-profile` | print the resolved profile as JSON and exit 0 |
 | `--read-only` | block tools that modify files or run commands |
 | `--sandbox windows-low` | run shell/job commands with a low-integrity token; MCP/LSP/plugins are not confined |
@@ -62,6 +65,8 @@ Inside the REPL:
 `new-harness sessions [--home <dir>]` lists saved sessions with their first user message.
 
 `new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` searches message text and titles across saved sessions.
+
+Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `fork`, `modes`, `settings`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`. `providers` stays profile-less: it always diagnoses the default assembly.
 
 `new-harness providers [--home <dir>] [--json]` prints the mounted provider catalog: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the `<home>/llm.json` diagnostics (`Harness.llmWarnings`). `--json` prints `{ providers, warnings }`. It calls no model and needs no API key; a rejected override or an unknown provider still exits 0.
 
@@ -80,5 +85,5 @@ Profile precedence is explicit flag > `<home>/settings.json` > profile row > `cr
 - `todo_write` / `todo_read` keep an in-memory task list for the session.
 - `skill_list` / `skill_load` read skills from `<home>/skills/*/SKILL.md`.
 - MCP servers listed in `<home>/mcp.json` expose `<server>__<tool>` tools.
-- `profile install` runs npm only; installed bundles resolve from the profile directory for `loadBundles({ baseDir })`, but `composeHarness()` does not pass that directory yet.
+- `profile install` runs npm only; installed bundles resolve from the profile directory because `createHarness` passes the profile's own directory as the bundle `baseDir`.
 - One session per process; no session picker.

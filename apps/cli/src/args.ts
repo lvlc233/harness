@@ -36,6 +36,7 @@ export interface ChatArgs {
 export interface SessionsArgs {
   readonly command: 'sessions'
   readonly home?: string
+  readonly profile?: string
 }
 
 /** 解析后的 search 参数。 */
@@ -43,6 +44,7 @@ export interface SearchArgs {
   readonly command: 'search'
   readonly query: string
   readonly home?: string
+  readonly profile?: string
   readonly regex: boolean
   readonly limit?: number
 }
@@ -52,6 +54,7 @@ export interface ExportArgs {
   readonly command: 'export'
   readonly sessionId: string
   readonly home?: string
+  readonly profile?: string
   readonly out?: string
 }
 
@@ -83,12 +86,14 @@ export interface ForkArgs {
   readonly sessionId: string
   readonly at?: number
   readonly home?: string
+  readonly profile?: string
 }
 
 /** 解析后的 modes 参数。 */
 export interface ModesArgs {
   readonly command: 'modes'
   readonly home?: string
+  readonly profile?: string
 }
 
 /** 解析后的 turns 参数。 */
@@ -96,6 +101,7 @@ export interface TurnsArgs {
   readonly command: 'turns'
   readonly sessionId: string
   readonly home?: string
+  readonly profile?: string
 }
 
 /** 解析后的 settings 参数。 */
@@ -105,6 +111,7 @@ export interface SettingsArgs {
   readonly key?: string
   readonly value?: string
   readonly home?: string
+  readonly profile?: string
 }
 
 /** 解析后的 providers 参数。 */
@@ -166,55 +173,62 @@ Chat options:
   --provider <name>   model provider (default: deepseek)
   --model <name>      model name (default: deepseek-chat)
   --cwd <dir>         working directory for tools
-  --home <dir>        harness home (default: .harness)
+  --home <dir>        base harness home (default: .harness)
   --title <text>      display title for this session
   --preset <name>     system prompt preset from <home>/presets/<name>.md
   --read-only         block tools that modify files or run commands
   --telemetry         append local telemetry to <home>/telemetry.jsonl
   --retries <n>       retry a provider before its first stream event
   --sandbox <mode>    sandbox implementation: windows-low
-  --profile <name>    capability profile from <home>/profiles/<name>/profile.json
+  --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/presets/plugins in that directory (default: default)
   --dump-profile      print the resolved profile as JSON and exit
   --yes               set the ask fallback to allow
   --allow <regex>     allow shell commands matching the regex (repeatable)
   --deny <regex>      deny shell commands matching the regex (repeatable)
 
 Sessions options:
-  --home <dir>        harness home (default: .harness)
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose data root to read (default: default)
 
 Search options:
-  --home <dir>        harness home (default: .harness)
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose data root to search (default: default)
   --regex             treat the query as a regular expression
   --limit <n>         maximum hits (default: 50)
 
 Export options:
-  --home <dir>        harness home (default: .harness)
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose data root to read (default: default)
   --out <file>        write Markdown to a file instead of stdout
 
 Turns options:
-  --home <dir>        harness home (default: .harness)
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose data root to read (default: default)
 
 Modes options:
-  --home <dir>        harness home (default: .harness)
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose presets to list (default: default)
 
 Fork options:
-  --home <dir>        harness home (default: .harness)
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose data root to read (default: default)
   --at <seq>          copy events before this seq (default: after last turn/end)
 
 Settings options:
-  --home <dir>        harness home (default: .harness)
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose settings.json to read or write (default: default)
 
 Providers options:
-  --home <dir>        harness home (default: .harness)
+  --home <dir>        base harness home (default: .harness)
   --json              print { providers, warnings } as JSON
 
 Profile options:
-  --home <dir>        harness home (default: .harness)
+  --home <dir>        base harness home (default: .harness)
   --profile <name>    profile whose directory holds the bundles (default: default)
   --pm <npm|pnpm>     package manager for install/remove (default: npm; pnpm is not exercised here)
 
 Run options:
-  --home <dir>        harness home (default: .harness)
+  --home <dir>        base harness home (default: .harness)
   --cwd <dir>         working directory for tools
   --provider <name>   model provider
   --model <name>      model name
@@ -224,7 +238,7 @@ Run options:
   --json              print JSON instead of plain text
   --read-only         block mutating tools
   --yes               allow shell commands without approval (default deny)
-  --profile <name>    capability profile from <home>/profiles/<name>/profile.json
+  --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/presets/plugins in that directory (default: default)
   --dump-profile      print the resolved profile as JSON and exit
 
   -h, --help          show this help

@@ -21,7 +21,7 @@ import { DEFAULT_ROUTE, createHarness } from '@new-harness/base'
 import { readDefaultChildPreset, writeDefaultChildPreset } from '@new-harness/subagent-local'
 import type { Harness, HarnessOptions } from '@new-harness/base'
 import { resolveHarnessHome } from '@new-harness/home-paths'
-import { DEFAULT_PROFILE_NAME, loadProfile, rowsToOptions } from '@new-harness/profile'
+import { DEFAULT_PROFILE_NAME, loadProfile, profileDataHome, rowsToOptions } from '@new-harness/profile'
 import type { ProfileRoute } from '@new-harness/profile'
 import { createApprovalBroker, createHarnessApi } from '@new-harness/host-api'
 import type { FilePayload, TreePayload } from '@new-harness/host-api'
@@ -48,6 +48,13 @@ export interface WebHostOptions extends Omit<HarnessOptions, 'profile'> {
   readonly token?: string
   /** 能力 profile 名；缺省 `default`。 */
   readonly profile?: string
+  /**
+   * base harness home（`profiles/` 的容器），缺省按 `HARNESS_HOME` 或 `<cwd>/.harness`。
+   *
+   * `default` profile 的运行时数据（sessions/settings/presets/插件）直接落在这里；
+   * 其它 profile 落在 `<home>/profiles/<name>`，`profile.json` 也在同一目录。
+   */
+  readonly home?: string
 }
 
 /** 一个运行中的 Web host。 */
@@ -896,8 +903,11 @@ function routeOptionFor(
  */
 export async function startWebHost(options: WebHostOptions = {}): Promise<WebHost> {
   const cwd = options.cwd ?? process.cwd()
-  const home = options.home ?? resolveHarnessHome(process.env, cwd)
-  const resolvedProfile = await loadProfile(home, options.profile ?? DEFAULT_PROFILE_NAME)
+  // `--home` 是 base home；运行时数据根按 profile 名映射。
+  const baseHome = options.home ?? resolveHarnessHome(process.env, cwd)
+  const profileName = options.profile ?? DEFAULT_PROFILE_NAME
+  const dataHome = profileDataHome(baseHome, profileName)
+  const resolvedProfile = await loadProfile(baseHome, profileName)
   for (const warning of resolvedProfile.warnings) process.stderr.write(`profile: ${warning}\n`)
   const { route: profileRoute, ...profileCapabilities } = rowsToOptions(resolvedProfile.rows)
   const route = options.route ?? profileRoute ?? DEFAULT_ROUTE
@@ -911,6 +921,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     host: _host,
     yes: _yes,
     token: _token,
+    home: _home,
     ...baseOptions
   } = options
   const build = async (
@@ -934,7 +945,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       ...profileCapabilities,
       ...overrides,
       cwd,
-      home,
+      home: dataHome,
       approve,
       profile: resolvedProfile,
       ...(routeOption === undefined ? {} : { route: routeOption }),

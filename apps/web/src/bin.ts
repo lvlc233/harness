@@ -42,11 +42,11 @@ async function main(): Promise<void> {
     process.stdout.write(`new-harness-web [options]
 
   --port <n>       listen port (default 4173, 0 = random)
-  --home <dir>     harness home (default .harness)
+  --home <dir>     base harness home (default .harness); a non-default profile keeps its sessions/settings/presets/plugins in <home>/profiles/<name>
   --cwd <dir>      working directory for tools
   --model <name>   model (default deepseek-chat)
   --preset <name>  system prompt preset
-  --profile <name> capability profile from <home>/profiles/<name>/profile.json
+  --profile <name> capability profile from <home>/profiles/<name>/profile.json (default: default)
   --dump-profile   print the resolved profile as JSON and exit
   --title <text>   session title
   --yes            allow shell commands without approval

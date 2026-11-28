@@ -12,9 +12,12 @@ harness 的 Web host：优先服务 `apps/client/dist` 的构建产物（`src/cl
 npm run web
 npm run web -- --port 4173 --cwd ./project --home ./.harness
 npm run web -- --preset coder --yes
+npm run web -- --profile coder
 ```
 
 打开打印出的地址。`Ctrl+C` 停止服务并释放 harness。配置 token 时用 `<url>/?token=<secret>` 打开，页面才能给 API 调用带上鉴权。
+
+`--home` 是 *base* home（`profiles/` 的容器）。`default` 直接用它；带 `--profile <name>` 时服务端把数据根解析成 `<home>/profiles/<name>`，会话、`settings.json`、presets、modes、插件数据与 `ui-plugins/` 都和该 profile 的 `profile.json` 放在一起。`WebHostOptions.home` 保持 base home 语义；服务端用 `profileDataHome()` 做映射。
 
 每个会话以 profile 为底，再叠加显式的 `WebHostOptions` 字段；会话 `preset` 会压过非缺省的 profile `route` 行。`--dump-profile` 只加载一次、打印后退出，不会打开端口。解析后的 profile 会作为 `profile` 传给 `createHarness`，所以它的 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；被忽略的 compose 条目在组装 harness 时以 `profile: compose: ...` 写到 stderr。`WebHostOptions.profile` 仍然是 profile *名*——服务端解析它，再传 `ResolvedProfile` 本身。
 
@@ -51,11 +54,11 @@ npm run web -- --preset coder --yes
 | 选项 | 含义 |
 |---|---|
 | `--port <n>` | 监听端口，默认 4173，0 表示随机 |
-| `--home <dir>` | harness home，默认 `.harness` |
+| `--home <dir>` | base harness home，默认 `.harness`；非默认 profile 的数据放在 `<home>/profiles/<name>` |
 | `--cwd <dir>` | 工具工作目录 |
 | `--model <name>` | 模型，默认 `deepseek-chat` |
 | `--preset <name>` | 系统提示词预设 |
-| `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default` |
+| `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default`；它的会话/设置/插件也写在同一目录 |
 | `--dump-profile` | 打印解析后的 profile JSON 并以 0 退出 |
 | `--title <text>` | 会话标题 |
 | `--yes` | 允许 shell 命令而不审批（默认拒绝） |

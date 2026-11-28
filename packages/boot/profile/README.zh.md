@@ -13,6 +13,8 @@ kind: "package-reference"
 
 这个包不组装 harness，也不 import `@new-harness/base`；它只产出选项对象与行清单。bundle 包按名字在运行期动态加载，所以它对 bundle 没有静态依赖。它还拥有行挂载契约：`RowMount<T>` 是一行，`mount(ctx, input, config)` 把自己的能力装进去；`applyRows(ctx, rows, input)` 按顺序跑一串行，把 `row.config` 作为第三个参数传进去，把返回的清理函数登记到 `ctx.effect`，同一 id 的后一行覆盖前一行。
 
+它还拥有 base home → 数据根的映射：`profileDataHome(baseHome, name)` 对 `default` 返回 `baseHome`，对其它 profile 返回 `<baseHome>/profiles/<name>`，所以命名 profile 的会话、设置、presets 与插件数据都和它自己的 `profile.json` 放在一起。
+
 ## Table of Contents
 
 - [Use this package](#use-this-package)
@@ -32,6 +34,8 @@ kind: "package-reference"
 ```text
 <home>/profiles/<name>/profile.json
 ```
+
+`profileDataHome(baseHome, name)` 给出一个 profile 的运行时数据根。`default` 返回 `baseHome` 本身，所以 `<home>/sessions`、`<home>/settings.json`、`<home>/presets/` 都保持原路径。其它名字返回 `<baseHome>/profiles/<name>`——profile 目录就是它自己的数据根，会话、设置、presets 与插件数据都和 `profile.json` 放在一起。入口（CLI/Web）使用这套映射；`loadProfile()` 自己只读清单，并把这个目录作为 `profile.dir` 报出来，不创建它。
 
 ```json
 {
@@ -79,7 +83,10 @@ CLI：
 npm run chat -- --profile coder
 npm run chat -- --profile coder --dump-profile
 npm run chat -- --profile default --dump-profile
+npm run chat -- sessions --profile coder
 ```
+
+`--home` 是 base home；带 `--profile coder` 时 CLI 读写该 profile 的会话、设置、presets、commands 与插件数据，都在 `<home>/profiles/coder` 下；`default` 仍用 `<home>`。
 
 往 profile 目录里装 bundle 包（npm 是缺省也是支持路径；只有显式选择 `--pm` 时才会跑别的包管理器）：
 
@@ -110,15 +117,20 @@ npm run web:serve -- --profile coder --dump-profile
 程序化调用：
 
 ```ts
-import { applyRows, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, removeBundle, resolveComposeRows, rowsToOptions } from '@new-harness/profile'
+import { applyRows, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows, rowsToOptions } from '@new-harness/profile'
 
 const profile = await loadProfile(home, 'coder')
 const options = rowsToOptions(profile.rows) // 展开给 createHarness
 
+// 运行时数据根：default 是 base home，其它 profile 是自己的目录。
+// 用它当 createHarness 的 home，会话/设置/插件才按 profile 落盘。
+const dataHome = profileDataHome(home, 'coder') // <home>/profiles/coder
+console.assert(dataHome === profile.dir)
+
 // 装配线：加载 profile 的 bundle，打补丁，再挂载。
 // baseDir 让包名从 profile 目录解析——`profile install` 就装在那里
 // （<home>/profiles/coder/node_modules）。
-const bundles = await loadBundles(profile.bundles, { baseDir: join(home, 'profiles', 'coder') })
+const bundles = await loadBundles(profile.bundles, { baseDir: profile.dir ?? join(home, 'profiles', 'coder') })
 const composed = resolveComposeRows(bundles, profile.compose)
 console.log(composed.warnings) // 未知行 id、缺失的 insert 锚点
 await applyRows(ctx, composed.rows, input)
@@ -150,9 +162,9 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 
 ## Understand the implementation
 
-`loadProfile(home, name)` 读 `<home>/profiles/<name>/profile.json`。文件缺失只对 `default` 容忍，此时原样返回 `BASE_ROWS` 与默认 bundle 名；命名 profile 缺失时抛错并带完整文件路径。坏 JSON、顶层不是对象、顶层未知键、行形状不对、行 config 类型不对或带未知键都会抛错，错误信息一定带文件路径与行位置（`rows[2]`、`(id "sandbox")`）。`bundles` 必须是非空字符串数组；缺省与 `[]` 都等于默认的 `['@new-harness/bundle-core', '@new-harness/bundle-tools', '@new-harness/bundle-host']`，显式列表保序。`compose` 按同样方式校验：非空 `id`、布尔 `disabled`、对象 `config`，以及只带 `before` / `after` 之一的 `insert`。
+`loadProfile(home, name)` 读 `<home>/profiles/<name>/profile.json`。文件缺失只对 `default` 容忍，此时原样返回 `BASE_ROWS` 与默认 bundle 名；命名 profile 缺失时抛错并带完整文件路径。坏 JSON、顶层不是对象、顶层未知键、行形状不对、行 config 类型不对或带未知键都会抛错，错误信息一定带文件路径与行位置（`rows[2]`、`(id "sandbox")`）。`bundles` 必须是非空字符串数组；缺省与 `[]` 都等于默认的 `['@new-harness/bundle-core', '@new-harness/bundle-tools', '@new-harness/bundle-host']`，显式列表保序。`compose` 按同样方式校验：非空 `id`、布尔 `disabled`、对象 `config`，以及只带 `before` / `after` 之一的 `insert`。返回值始终带 `dir`（`<home>/profiles/<name>`，目录存不存在都给出）；清单里的 `name` 覆盖只改 `name`，不改 `dir`，因为 `dir` 才是文件系统实际使用的位置。
 
-`loadBundles(names, { importModule?, baseDir?, hostVersion? })` 按顺序 import 每个名字并读它的 `profileBundle` 导出；直接导出两批行的包则回落到顶层 `rows` / `sessionRows`。给了 `baseDir` 时先用 `createRequire(<baseDir>/package.json)` 解析包名——装进 `<home>/profiles/<name>/node_modules` 的 bundle 靠这条路径被找到——失败再退回普通 `import(name)`。每个 bundle 都会校验：行必须是带非空字符串 `id` 与函数 `mount` 的对象，缺导出直接抛错。真实 import 之后会定位该包自己的 `package.json` 检查 `engines.newHarness`：不兼容就抛错，错误里带包名、版本与 range（`cannot load bundle "@scope/x"@1.0.0: requires engines.newHarness ">=9.0.0" but the host is 0.1.0`）。定位不到包清单时跳过检查——“找不到”不等于“不兼容”。所有失败都带 bundle 名（`cannot load bundle "@new-harness/bundle-x": ...`），因为包名写错是这里最常见的坏法。`importModule` 是给测试与自定义加载器的缝；注入模块时既不做包解析也不做 engines 检查。
+`loadBundles(names, { importModule?, baseDir?, hostVersion? })` 按顺序 import 每个名字并读它的 `profileBundle` 导出；直接导出两批行的包则回落到顶层 `rows` / `sessionRows`。给了 `baseDir` 时先用 `createRequire(<baseDir>/package.json)` 解析包名——装进 `<home>/profiles/<name>/node_modules` 的 bundle 靠这条路径被找到——失败再退回普通 `import(name)`。`@new-harness/base` 的 `composeHarness()` 就是把 `profile.dir` 当作这个 `baseDir` 传进去的，所以非默认 profile 即使 `home` 已经是它自己的数据根，也能找到装进 profile 目录的 bundle。每个 bundle 都会校验：行必须是带非空字符串 `id` 与函数 `mount` 的对象，缺导出直接抛错。真实 import 之后会定位该包自己的 `package.json` 检查 `engines.newHarness`：不兼容就抛错，错误里带包名、版本与 range（`cannot load bundle "@scope/x"@1.0.0: requires engines.newHarness ">=9.0.0" but the host is 0.1.0`）。定位不到包清单时跳过检查——“找不到”不等于“不兼容”。所有失败都带 bundle 名（`cannot load bundle "@new-harness/bundle-x": ...`），因为包名写错是这里最常见的坏法。`importModule` 是给测试与自定义加载器的缝；注入模块时既不做包解析也不做 engines 检查。
 
 `installBundle({ home, profile, spec, packageManager?, hostVersion? })` 跑完整条目录流程：`ensureProfilePackage()` 写最小 `package.json`（已有文件原样不动，不管它写了什么）；先解析 spec 对应的包名（本地路径读它的 `package.json`，所以坏 spec 在动手之前就失败）；在 profile 目录（`cwd`）里跑 `<pm> install --no-audit --no-fund --ignore-scripts <spec>`；用 `dependencies` 里新增/变化的键得到装上的包名；逐个读包清单并调用 `checkBundleEngines(pkgJson, hostVersion)`；全部通过才更新 `bundles`。不兼容时先 `uninstall` 本次新增或变化的每个包（变化过的再装回旧 spec），再抛错。`checkBundleEngines()` 把缺 `engines` 字段、缺 `engines.newHarness` 键、`engines` 不是对象都视为兼容；声明了就必须是合法 semver range，否则返回 `reason` 而不是抛错。
 
@@ -196,7 +208,7 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 - **行的 `config` 只接了线，还没人读。** `applyRows()` 会把 `row.config` 作为第三个参数传给 `mount()`，`compose` 也能整行替换它，但三个 bundle 目前都不读行配置——能力设置仍走 `rows` 线。缝留给 bundle 行以后接入。
 - **重排可能破坏依赖。** 行是按依赖排序的（`fs-provider` 在 `tool-fs` 前、`subagents` 在 `delegate` 前）。`insert` 不做依赖检查：把 provider 挪到消费者后面会在挂载时失败。`disabled` 是唯一有文档化级联的情况——`delegate` 与 `team` 读 `subagents` 行的状态，删掉 `subagents` 也会带走这些工具。
 - **整行替换。** 能力行与 `compose` 里的 `config` 都是整行替换，没有深合并；只写 `mode` 的 compaction 行会回落到 `createHarness` 的缺省预算。
-- **缺省加载没有搜索路径。** 不给 `baseDir` 时 `loadBundles()` 用普通动态 `import` 解析名字，所以 bundle 必须是可解析的包名（workspace 里的 `@new-harness/bundle-*`）。装进 profile 目录的 bundle 只有在调用方传 `baseDir` 时才解析得到；`@new-harness/base` 的 `composeHarness()` 目前还没传，所以 `profile install` 会改清单，但默认组装路径要等那一步接上才生效。没有排序权重——数组顺序就是挂载顺序。
+- **缺省加载没有搜索路径。** 不给 `baseDir` 时 `loadBundles()` 用普通动态 `import` 解析名字，所以 bundle 必须是可解析的包名（workspace 里的 `@new-harness/bundle-*`）。装进 profile 目录的 bundle 由 `composeHarness()` 传 `profile.dir` 作 `baseDir` 来解析。没有排序权重——数组顺序就是挂载顺序。
 - **安装流是 npm 形状的。** `profile install` 在 profile 目录里跑一次 `npm install`；它不建依赖图、不与 workspace 去重、也不验证 bundle 的导出（那是下一次 `loadBundles()` 的事）。`--pm pnpm` 透传但没被测试覆盖，corepack shim 可能尝试下载 pnpm。
 - **engines 是声明，不是硬契约。** 不写 `engines.newHarness` 按设计视为兼容（缺省 workspace bundle 都没声明），所以这个检查只能挡住“声明了不支持”的 bundle，不能把 bundle 钉在某个宿主 API 版本上。
 - **preset 压过 route。** 显式 `--preset`/会话 preset 在场时 profile 的 `route` 行会被丢掉；取值等于缺省的 `route` 行也从不传下去。profile 表达不了“我的 route 加 preset 的工具”。
