@@ -1,11 +1,11 @@
 /**
- * host API 的契约测试：会话/轮次查询、chat SSE、附件与鉴权。
+ * host API 的契约测试：会话/轮次查询、status/models/history、tree/file、chat SSE、附件与鉴权。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import type { Server } from 'node:http'
+import type { IncomingMessage, Server } from 'node:http'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,7 @@ import { createHarness } from '@new-harness/base'
 import type { Harness } from '@new-harness/base'
 import type { ProviderFactory } from '@new-harness/llm'
 import { createApprovalBroker, createHarnessApi } from '../src/index.ts'
+import type { HarnessApiOptions } from '../src/index.ts'
 
 /** 固定回复的 provider。 */
 const factory: ProviderFactory = () => ({
@@ -25,13 +26,17 @@ const factory: ProviderFactory = () => ({
 /**
  * 启动 harness 与 API server。
  * @param authorize - 可选鉴权。
+ * @param extra - 额外 API 选项（status/models/history/tree/file 等）。
  * @returns 地址、harness 与关闭函数。
  */
-async function boot(authorize?: (request: import('node:http').IncomingMessage) => boolean) {
+async function boot(
+  authorize?: (request: IncomingMessage) => boolean,
+  extra: Partial<HarnessApiOptions> = {},
+) {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-api-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-api-home-'))
   const harness: Harness = await createHarness({ cwd, home, llmFactory: factory })
-  const api = createHarnessApi({ harness, cwd, ...(authorize === undefined ? {} : { authorize }) })
+  const api = createHarnessApi({ harness, cwd, ...extra, ...(authorize === undefined ? {} : { authorize }) })
   const server: Server = createServer((request, response) => { void api.handle(request, response) })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
   const address = server.address()
@@ -107,4 +112,104 @@ test('3) approval broker 挂起、回应与拒绝全部', async () => {
   broker.denyAll()
   assert.equal(await pending2, false)
   off()
+})
+
+test('4) status、models 与 history 的载荷', async () => {
+  const status = {
+    schemaVersion: 1,
+    sessionId: 's1',
+    home: '/home',
+    cwd: '/cwd',
+    model: 'm',
+    provider: 'p',
+    accepting: true,
+    closing: false,
+    storageHealthy: true,
+  } as const
+  const models = {
+    schemaVersion: 1,
+    default: { model: 'm', provider: 'p' },
+    primaryRoutes: [{ name: 'primary', model: 'm', provider: 'p' }],
+  } as const
+  const host = await boot(undefined, {
+    status: () => status,
+    models: () => models,
+    history: () => [{ outcome: 'completed' }],
+  })
+  try {
+    const statusResponse = await fetch(`${host.url}/api/status`)
+    assert.equal(statusResponse.status, 200)
+    assert.match(statusResponse.headers.get('content-type') ?? '', /application\/json/)
+    assert.deepEqual(await statusResponse.json(), status)
+
+    const modelsResponse = await fetch(`${host.url}/api/models`)
+    assert.equal(modelsResponse.status, 200)
+    assert.match(modelsResponse.headers.get('content-type') ?? '', /application\/json/)
+    assert.deepEqual(await modelsResponse.json(), models)
+
+    const history = await (await fetch(`${host.url}/api/history`)).json() as { turns: unknown[] }
+    assert.deepEqual(history, { turns: [{ outcome: 'completed' }] })
+  } finally {
+    await host.close()
+  }
+})
+
+test('5) tree 与 file 的路径参数与错误映射', async () => {
+  const seen: string[] = []
+  const host = await boot(undefined, {
+    tree: async (path) => {
+      seen.push(path)
+      if (path === 'missing') throw new Error('not a directory: missing')
+      const prefix = path === '' ? '' : `${path}/`
+      return {
+        entries: [{ name: 'a.txt', path: `${prefix}a.txt`, directory: false, link: false }],
+        truncated: false,
+      }
+    },
+    file: async (path) => {
+      if (path === '../escape.txt') throw new Error('path escapes cwd: ../escape.txt')
+      return { text: `content of ${path}` }
+    },
+  })
+  try {
+    const root = await (await fetch(`${host.url}/api/tree`)).json() as {
+      entries: Array<{ name: string; path: string; directory: boolean; link: boolean }>
+      truncated: boolean
+    }
+    assert.deepEqual(root, {
+      entries: [{ name: 'a.txt', path: 'a.txt', directory: false, link: false }],
+      truncated: false,
+    })
+
+    const nested = await (await fetch(`${host.url}/api/tree?path=docs`)).json() as {
+      entries: Array<{ path: string }>
+    }
+    assert.equal(nested.entries[0]?.path, 'docs/a.txt')
+
+    const listed = await fetch(`${host.url}/api/tree?path=missing`)
+    assert.equal(listed.status, 400)
+    assert.match(((await listed.json()) as { error: string }).error, /not a directory/)
+
+    const file = await (await fetch(`${host.url}/api/file?path=docs%2Fa.txt`)).json() as { text: string }
+    assert.deepEqual(file, { text: 'content of docs/a.txt' })
+
+    const escaped = await fetch(`${host.url}/api/file?path=..%2Fescape.txt`)
+    assert.equal(escaped.status, 400)
+    assert.match(((await escaped.json()) as { error: string }).error, /escapes/)
+
+    assert.deepEqual(seen, ['', 'docs', 'missing'])
+  } finally {
+    await host.close()
+  }
+})
+
+test('6) 未提供回调时不注册新路由', async () => {
+  const host = await boot()
+  try {
+    for (const path of ['/api/status', '/api/models', '/api/history', '/api/tree', '/api/file']) {
+      assert.equal((await fetch(`${host.url}${path}`)).status, 404, path)
+    }
+  } finally {
+    await host.close()
+  }
 })

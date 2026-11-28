@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-A web host for the harness: a static client (`src/client.html`), the `@new-harness/host-api` routes, and a `SessionHost` that can switch sessions. It reuses `createHarness` from `@new-harness/base`; the server owns no page markup.
+A web host for the harness: the built client in `apps/client/dist` (with the inline page in `src/client.html` as a fallback), the `@new-harness/host-api` routes, and a `SessionHost` that can switch sessions. It reuses `createHarness` from `@new-harness/base`; the server owns no page markup.
 
 ## Usage
 
@@ -18,7 +18,9 @@ Open the printed URL. `Ctrl+C` stops the server and disposes the harness. With a
 
 ## API
 
-- `GET /` — inline chat page; `GET /client.js`, `GET /client.css` — the static client;
+- `GET /` — the built client entry (`apps/client/dist/index.html`) or the inline page when `dist` is absent; other GET paths fall back to the entry (SPA);
+- `GET /assets/*`, `/favicon.svg` — build assets with their content type, no token required;
+- `GET /client.js`, `GET /client.css` — the inline client, only when `dist` is absent;
 - `POST /api/chat` with `{ "message": "..." }` — `text/event-stream`:
   - `delta { text }` — streaming assistant text;
   - `tool { name }` — a tool call;
@@ -31,6 +33,8 @@ Open the printed URL. `Ctrl+C` stops the server and disposes the harness. With a
 - `GET /api/modes`, `GET|DELETE /api/modes/:name`, `POST /api/modes` — list, read, delete, save a mode;
 - `GET /api/subagents`, `POST /api/subagents/stop`, `GET|POST /api/subagents/mode` — active child agents, stop, default child mode;
 - `GET /api/plugins`, `POST /api/plugins/reload|disable|enable` — plugin list and lifecycle;
+- `GET /api/status`, `GET /api/models`, `GET /api/history` — host status, model catalog, and projected turns;
+- `GET /api/tree?path=<dir>`, `GET /api/file?path=<file>` — one directory level and one text file, both relative to `--cwd`. Paths are resolved with `realpath` and rejected when they leave `--cwd` (`400`); files must be regular files of at most 1 MiB, and a directory listing is cut at 2000 entries with `truncated: true`;
 - `POST /api/attach?name=<file>` — save an attachment;
 - `GET /api/health`.
 
@@ -54,5 +58,5 @@ One message is processed at a time; a second concurrent POST gets `409`.
 - Single user, one active session; opened sessions stay cached in `SessionHost`, so switching does not rebuild the harness. Optional Bearer token; no accounts, no TLS.
 - Shell approval is a per-request Allow/Deny in the page; `--yes` auto-allows. `ask_user` has no dialog because the host passes no `ask` handler.
 - Search: at startup `TAVILY_API_KEY` or `SEARXNG_URL` (first match) provides `web_search`; with neither, the tool is not registered.
-- The client is served as source (`client.js`, `client.css`); there is no build step, and a dropped stream does not reconnect.
+- The client is served from `apps/client/dist` when built (`apps/client` builds it), with the inline `client.js`/`client.css` as a fallback; a dropped stream does not reconnect.
 - No agent-tree or DAG view: parentage shows up only as grouping in the session picker and `depth` in the Subagents panel.

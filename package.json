@@ -17,10 +17,12 @@
     "README.md"
   ],
   "scripts": {
-    "check": "tsc --noEmit && tsx scripts/verify-export-jsdoc.ts",
+    "check": "tsc --noEmit && tsx scripts/verify-export-jsdoc.ts && npm run check --workspace @new-harness/client",
     "test": "tsx --test \"packages/**/tests/*.spec.ts\" \"apps/**/tests/*.spec.ts\"",
     "chat": "tsx apps/cli/src/bin.ts",
-    "web": "tsx apps/web/src/bin.ts"
+    "build:client": "npm run build --workspace @new-harness/client",
+    "web": "npm run build:client && tsx apps/web/src/bin.ts",
+    "web:serve": "tsx apps/web/src/bin.ts"
   },
   "dependencies": {
     "cordis": "^4.0.0-rc.13",

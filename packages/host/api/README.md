@@ -44,7 +44,14 @@ Routes:
 - `GET/POST/DELETE /api/modes[/:name]` → list/read/save/delete modes when callbacks are provided;
 - `GET /api/subagents`, `POST /api/subagents/stop` → active child agents and stop;
 - `GET/POST /api/subagents/mode` → read/set the default child preset;
-- `GET /api/plugins`, `POST /api/plugins/reload` → plugin status and reload when callbacks are provided.
+- `GET /api/plugins`, `POST /api/plugins/reload` → plugin status and reload when callbacks are provided;
+- `GET /api/status` → the host status payload when `status` is provided;
+- `GET /api/models` → the host model catalog when `models` is provided;
+- `GET /api/history` → `{ turns }` from the host `history` callback;
+- `GET /api/tree?path=<dir>` → one directory level (`entries`, `truncated`) when `tree` is provided;
+- `GET /api/file?path=<file>` → `{ text }` when `file` is provided.
+
+`tree` and `file` receive the raw `path` query value; keeping it inside the workspace and rejecting non-files or oversized files is the host's job. Callback errors (including a rejected path) become `400 { error }`.
 
 ## Understand the implementation
 

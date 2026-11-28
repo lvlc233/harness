@@ -8,15 +8,18 @@
  * @module @new-harness/web/server
  */
 
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { createHarness } from '@new-harness/base'
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { DEFAULT_ROUTE, createHarness } from '@new-harness/base'
 import { readDefaultChildPreset, writeDefaultChildPreset } from '@new-harness/subagent-local'
 import type { Harness, HarnessOptions } from '@new-harness/base'
 import { createApprovalBroker, createHarnessApi } from '@new-harness/host-api'
+import type { FilePayload, TreePayload } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
+import { projectTurns } from '@new-harness/session-projection'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { deletePreset, loadPresets, readPresetFile, writePreset } from '@new-harness/preset'
 
@@ -47,6 +50,123 @@ const PAGE = await readFile(new URL('./client.html', import.meta.url), 'utf8')
 const CLIENT_JS = await readFile(new URL('./client.js', import.meta.url), 'utf8')
 const CLIENT_CSS = await readFile(new URL('./client.css', import.meta.url), 'utf8')
 
+/** 新前端构建产物目录；缺失时回落到内联页面。 */
+const DIST_DIR = new URL('../../client/dist/', import.meta.url)
+
+/** 目录列表最多返回的条目数；超出时置 `truncated`。 */
+const MAX_TREE_ENTRIES = 2000
+
+/** 可读取的文本文件上限：1 MiB。 */
+const MAX_FILE_BYTES = 1024 * 1024
+
+/** 静态文件按扩展名的 content-type。 */
+const CONTENT_TYPES: Readonly<Record<string, string>> = {
+  '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.ico': 'image/x-icon',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+}
+
+/**
+ * 找到新前端产物目录与入口。
+ * @returns 真实目录与入口 HTML；产物缺失时为 undefined。
+ */
+async function findDist(): Promise<{ dir: string; index: string } | undefined> {
+  try {
+    const dir = await realpath(DIST_DIR)
+    return { dir, index: await readFile(join(dir, 'index.html'), 'utf8') }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 把相对 cwd 的路径解析成真实绝对路径，并拒绝逃逸到 cwd 之外。
+ * @param cwd - 工作目录。
+ * @param path - 请求里的相对路径；`''` 表示 cwd 本身。
+ * @returns 真实绝对路径。
+ */
+async function resolveInside(cwd: string, path: string): Promise<string> {
+  const root = await realpath(cwd)
+  const target = await realpath(resolve(root, path))
+  const rel = relative(root, target)
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(`path escapes cwd: ${path}`)
+  }
+  return target
+}
+
+/**
+ * 列出一层目录；条目超过上限时截断。
+ * @param cwd - 工作目录。
+ * @param path - 相对路径。
+ * @returns 条目与截断标记。
+ */
+async function listDirectory(cwd: string, path: string): Promise<TreePayload> {
+  const directory = await resolveInside(cwd, path)
+  const info = await stat(directory)
+  if (!info.isDirectory()) throw new Error(`not a directory: ${path}`)
+  const dirents = (await readdir(directory, { withFileTypes: true }))
+    .sort((left, right) => left.name.localeCompare(right.name))
+  const base = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  const prefix = base === '' || base === '.' ? '' : `${base}/`
+  return {
+    entries: dirents.slice(0, MAX_TREE_ENTRIES).map((entry) => ({
+      name: entry.name,
+      path: `${prefix}${entry.name}`,
+      directory: entry.isDirectory(),
+      link: entry.isSymbolicLink(),
+    })),
+    truncated: dirents.length > MAX_TREE_ENTRIES,
+  }
+}
+
+/**
+ * 读取 cwd 内的一个文本文件。
+ * @param cwd - 工作目录。
+ * @param path - 相对路径。
+ * @returns 文件文本。
+ */
+async function readTextFile(cwd: string, path: string): Promise<FilePayload> {
+  const file = await resolveInside(cwd, path)
+  const info = await stat(file)
+  if (!info.isFile()) throw new Error(`not a regular file: ${path}`)
+  if (info.size > MAX_FILE_BYTES) throw new Error(`file too large: ${path}`)
+  return { text: await readFile(file, 'utf8') }
+}
+
+/**
+ * 服务产物目录里的一个静态文件。
+ * @param root - 产物目录的真实绝对路径。
+ * @param pathname - 已解码的请求路径。
+ * @param response - 响应。
+ * @returns 是否已写出响应。
+ */
+async function serveStatic(root: string, pathname: string, response: ServerResponse): Promise<boolean> {
+  try {
+    const target = await realpath(resolve(root, `.${pathname}`))
+    const rel = relative(root, target)
+    // 入口页在这里不直接放行，交给带鉴权的页面分支。
+    if (rel === 'index.html' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
+    const info = await stat(target)
+    if (!info.isFile()) return false
+    const body = await readFile(target)
+    response.writeHead(200, {
+      'content-type': CONTENT_TYPES[extname(target).toLowerCase()] ?? 'application/octet-stream',
+      'content-length': body.byteLength,
+      'cache-control': 'no-cache',
+    })
+    response.end(body)
+    return true
+  } catch {
+    return false
+  }
+}
 
 /**
  * 启动 Web host：组装 harness、挂载 API、服务单页。
@@ -55,6 +175,7 @@ const CLIENT_CSS = await readFile(new URL('./client.css', import.meta.url), 'utf
  */
 export async function startWebHost(options: WebHostOptions = {}): Promise<WebHost> {
   const cwd = options.cwd ?? process.cwd()
+  const route = options.route ?? DEFAULT_ROUTE
   const approvalBroker = createApprovalBroker()
   const { sessionId: _sessionId, resume: _resume, title: _title, ...baseOptions } = options
   const build = async (
@@ -139,35 +260,87 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       ...(plugin.status === undefined ? {} : { status: plugin.status }),
       ...(plugin.error === undefined ? {} : { error: plugin.error }),
     })),
+    status: () => ({
+      schemaVersion: 1,
+      sessionId: sessionHost.active.sessionId,
+      home: initial.home,
+      cwd,
+      model: route.model,
+      provider: route.provider,
+      accepting: true,
+      closing: false,
+      storageHealthy: true,
+    }),
+    models: () => ({
+      schemaVersion: 1,
+      default: { model: route.model, provider: route.provider },
+      primaryRoutes: [{ name: 'primary', model: route.model, provider: route.provider }],
+    }),
+    history: () => projectTurns(sessionHost.active.record.events()),
+    tree: (path) => listDirectory(cwd, path),
+    file: (path) => readTextFile(cwd, path),
   })
+
+  const dist = await findDist()
+
+  /**
+   * 发送客户端页面；页面本身需要鉴权。
+   * @param request - 请求。
+   * @param response - 响应。
+   * @param html - 页面内容。
+   */
+  const sendPage = (request: IncomingMessage, response: ServerResponse, html: string): void => {
+    if (!authorized(request)) {
+      response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
+      response.end('unauthorized\n')
+      return
+    }
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    response.end(html)
+  }
 
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     try {
       const url = request.url ?? '/'
-      const isPage = request.method === 'GET' && (url === '/' || url.startsWith('/?') || url === '/index.html')
-      if (request.method === 'GET' && url === '/client.js') {
-        response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
-        response.end(CLIENT_JS)
-        return
-      }
-      if (request.method === 'GET' && url === '/client.css') {
-        response.writeHead(200, { 'content-type': 'text/css; charset=utf-8' })
-        response.end(CLIENT_CSS)
-        return
-      }
-      if (isPage) {
-        if (!authorized(request)) {
-          response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
-          response.end('unauthorized\n')
-          return
-        }
-        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-        response.end(PAGE)
-        return
-      }
       if (url.startsWith('/api/')) {
         await api.handle(request, response)
         return
+      }
+      if (dist !== undefined) {
+        let pathname: string
+        try {
+          pathname = decodeURIComponent(new URL(url, 'http://localhost').pathname)
+        } catch {
+          response.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
+          response.end('bad request\n')
+          return
+        }
+        if (request.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+          sendPage(request, response, dist.index)
+          return
+        }
+        if (request.method === 'GET' && await serveStatic(dist.dir, pathname, response)) return
+        // 其它 GET 路径回落入口页（SPA）。
+        if (request.method === 'GET') {
+          sendPage(request, response, dist.index)
+          return
+        }
+      } else {
+        const isPage = request.method === 'GET' && (url === '/' || url.startsWith('/?') || url === '/index.html')
+        if (request.method === 'GET' && url === '/client.js') {
+          response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
+          response.end(CLIENT_JS)
+          return
+        }
+        if (request.method === 'GET' && url === '/client.css') {
+          response.writeHead(200, { 'content-type': 'text/css; charset=utf-8' })
+          response.end(CLIENT_CSS)
+          return
+        }
+        if (isPage) {
+          sendPage(request, response, PAGE)
+          return
+        }
       }
       response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
       response.end('not found')

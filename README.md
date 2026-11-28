@@ -52,7 +52,16 @@ record 里持久化 `turn/start`、`step/start`、`request/header`、`assistant/
 
 ### host / client
 
-`@new-harness/host-api` 拥有 `/api/*` 与 SSE，`@new-harness/host-sessions` 管理当前 harness；`apps/web` 只组装、端口与静态客户端（`client.html/css/js`）。
+`@new-harness/host-api` 拥有 `/api/*` 与 SSE，`@new-harness/host-sessions` 管理当前 harness；`apps/web` 组装、端口、静态服务。
+
+`apps/client` 是工作台前端（React + Vite）：`npm run build:client` 产出 `apps/client/dist`，`apps/web` 优先服务这份产物（dist 不存在时退回旧的 `client.html/css/js` 内联页）。前端数据层走当前 `/api`：
+
+- 会话：`GET/POST /api/session`、`GET /api/sessions`、`GET /api/history`、`GET /api/turns`
+- 对话：`POST /api/chat`（SSE：`delta` / `tool` / `tool-result` / `approval` / `error` / `done`）、`POST /api/approval`
+- 工作台：`GET /api/status`、`GET /api/models`、`GET /api/tree`、`GET /api/file`
+- 其余：`/api/modes`、`/api/plugins`、`/api/subagents`
+
+旧前端里没有对应后端的能力（retry / fork / resume / 会话改名删除）会明确报“当前后端未接入”，不静默假成功。
 
 ### 扩展
 
@@ -65,7 +74,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`、`assistant/
 - session 格式：v1→v2 迁移已完成；没有 v3、格式目录或 sqlite 后端
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
 - scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；模式还不能声明 scoped 工具
-- 客户端构建工程
+- 前端工作台：聊天、会话、文件已接当前后端；tasks/insights/extensions 仍用旧前端的本地数据，workbench 实例与 /api/workbenches 未接后端
 - 多 agent：subagent 运行时、delegate、team/workflow、子会话持久化与 parent 元数据已恢复
 
 ### 目录约定
@@ -94,8 +103,12 @@ npm run chat -- --cwd ./project --home ./.harness
 ## 运行 Web
 
 ```sh
-npm run web
+npm install
+npm run web            # 先构建 apps/client，再启动 host
+npm run web:serve      # 跳过前端构建，直接用已有 dist 启动
 ```
+
+打开打印出的地址；`--port`、`--cwd`、`--home`、`--preset` 与 CLI 同名选项一致。默认只绑定 `127.0.0.1`，shell 命令默认拒绝，`--yes` 才允许。前端单独构建用 `npm run build:client`。
 
 打开打印出的地址；`--port`、`--cwd`、`--home`、`--preset` 与 CLI 同名选项一致。默认只绑定 `127.0.0.1`，shell 命令默认拒绝，`--yes` 才允许。
 

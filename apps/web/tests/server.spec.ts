@@ -1,12 +1,13 @@
 /**
- * Web host 的契约测试：首页、SSE 对话、done 事件与关闭。
+ * Web host 的契约测试：新前端产物/内联回落、状态端点、tree/file 边界、SSE 对话与关闭。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { ChatRequest, ProviderFactory } from '@new-harness/llm'
 import { startWebHost } from '../src/server.ts'
 
@@ -18,6 +19,9 @@ const factory: ProviderFactory = () => ({
   },
 })
 
+/** 新前端产物是否已构建；`dist/` 不进 git，缺失时服务端回落到内联页面。 */
+const distBuilt = existsSync(new URL('../../client/dist/index.html', import.meta.url))
+
 test('1) 首页与 SSE 对话', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
@@ -25,20 +29,10 @@ test('1) 首页与 SSE 对话', async () => {
   try {
     const page = await fetch(host.url)
     assert.equal(page.status, 200)
+    assert.match(page.headers.get('content-type') ?? '', /text\/html/)
     const html = await page.text()
-    assert.match(html, /new-harness/)
-    assert.match(html, /id="sessions"/)
-    assert.match(html, /id="editMode"/)
-    assert.match(html, /id="plugins"/)
-    assert.match(html, /id="subagents"/)
-    assert.match(html, /id="childModeEditor"/)
-    assert.match(html, /src="\/client.js"/)
-    const script = await fetch(`${host.url}/client.js`)
-    assert.equal(script.status, 200)
-    assert.match(await script.text(), /refreshSessions/)
-    const style = await fetch(`${host.url}/client.css`)
-    assert.equal(style.status, 200)
-    assert.match(style.headers.get('content-type') ?? '', /text\/css/)
+    // 构建产物存在时是 Vite 入口，缺失时是内联页面。
+    assert.ok(html.includes('id="root"') || html.includes('id="sessions"'), html)
 
     const response = await fetch(`${host.url}/api/chat`, {
       method: 'POST',
@@ -294,6 +288,170 @@ test('10) 模式编辑 API 与新建会话', async () => {
     assert.equal(deleted.status, 200)
     const listed = await (await fetch(`${host.url}/api/modes`)).json() as { modes: Array<{ name: string }> }
     assert.equal(listed.modes.some((mode) => mode.name === 'editor'), false)
+  } finally {
+    await host.close()
+  }
+})
+test('11) 新前端产物：入口、静态资源与 SPA 回落', { skip: !distBuilt }, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const page = await fetch(host.url)
+    assert.equal(page.status, 200)
+    const html = await page.text()
+    assert.match(html, /id="root"/)
+    const script = /<script[^>]+src="([^"]+)"/.exec(html)?.[1]
+    assert.ok(script !== undefined)
+    const code = await fetch(`${host.url}${script}`)
+    assert.equal(code.status, 200)
+    assert.match(code.headers.get('content-type') ?? '', /text\/javascript/)
+    const style = /<link[^>]+href="([^"]+\.css)"/.exec(html)?.[1]
+    assert.ok(style !== undefined)
+    const css = await fetch(`${host.url}${style}`)
+    assert.equal(css.status, 200)
+    assert.match(css.headers.get('content-type') ?? '', /text\/css/)
+    const icon = await fetch(`${host.url}/favicon.svg`)
+    assert.equal(icon.status, 200)
+    assert.match(icon.headers.get('content-type') ?? '', /image\/svg\+xml/)
+    const spa = await fetch(`${host.url}/workspace/files`)
+    assert.equal(spa.status, 200)
+    assert.match(await spa.text(), /id="root"/)
+  } finally {
+    await host.close()
+  }
+})
+test('12) 内联页面回落', { skip: distBuilt }, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const page = await fetch(host.url)
+    assert.equal(page.status, 200)
+    const html = await page.text()
+    assert.match(html, /id="sessions"/)
+    assert.match(html, /src="\/client.js"/)
+    const script = await fetch(`${host.url}/client.js`)
+    assert.equal(script.status, 200)
+    assert.match(await script.text(), /refreshSessions/)
+    const style = await fetch(`${host.url}/client.css`)
+    assert.equal(style.status, 200)
+    assert.match(style.headers.get('content-type') ?? '', /text\/css/)
+  } finally {
+    await host.close()
+  }
+})
+test('13) 状态、模型与历史端点', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const status = await (await fetch(`${host.url}/api/status`)).json() as {
+      schemaVersion: number
+      sessionId: string
+      home: string
+      cwd: string
+      model: string
+      provider: string
+      accepting: boolean
+      closing: boolean
+      storageHealthy: boolean
+    }
+    assert.deepEqual(status, {
+      schemaVersion: 1,
+      sessionId: host.sessionId,
+      home,
+      cwd,
+      model: 'deepseek-chat',
+      provider: 'deepseek',
+      accepting: true,
+      closing: false,
+      storageHealthy: true,
+    })
+
+    const models = await (await fetch(`${host.url}/api/models`)).json() as {
+      schemaVersion: number
+      default: { model: string; provider: string }
+      primaryRoutes: Array<{ name: string; model: string; provider: string }>
+    }
+    assert.equal(models.schemaVersion, 1)
+    assert.deepEqual(models.default, { model: 'deepseek-chat', provider: 'deepseek' })
+    assert.deepEqual(models.primaryRoutes[0], { name: 'primary', model: 'deepseek-chat', provider: 'deepseek' })
+
+    const before = await (await fetch(`${host.url}/api/history`)).json() as { turns: unknown[] }
+    assert.deepEqual(before.turns, [])
+
+    const chat = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'hi' }),
+    })
+    assert.equal(chat.status, 200)
+    await chat.text()
+
+    const after = await (await fetch(`${host.url}/api/history`)).json() as {
+      turns: Array<{ input: string; reply: string; outcome: string }>
+    }
+    assert.equal(after.turns.length, 1)
+    assert.equal(after.turns[0]?.input, 'hi')
+    assert.equal(after.turns[0]?.reply, 'hello web')
+    assert.equal(after.turns[0]?.outcome, 'completed')
+  } finally {
+    await host.close()
+  }
+})
+test('14) tree/file 相对 cwd 并拒绝逃逸', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  await writeFile(join(cwd, 'notes.txt'), 'hello tree', 'utf8')
+  await mkdir(join(cwd, 'docs'))
+  await writeFile(join(cwd, 'docs', 'inner.txt'), 'inner', 'utf8')
+  const outside = `${basename(cwd)}-outside.txt`
+  await writeFile(join(cwd, '..', outside), 'outside', 'utf8')
+  await writeFile(join(cwd, 'big.txt'), 'a'.repeat(1024 * 1024 + 1), 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const root = await (await fetch(`${host.url}/api/tree`)).json() as {
+      entries: Array<{ name: string; path: string; directory: boolean; link: boolean }>
+      truncated: boolean
+    }
+    assert.equal(root.truncated, false)
+    assert.deepEqual(root.entries.find((entry) => entry.name === 'notes.txt'), {
+      name: 'notes.txt',
+      path: 'notes.txt',
+      directory: false,
+      link: false,
+    })
+    assert.deepEqual(root.entries.find((entry) => entry.name === 'docs'), {
+      name: 'docs',
+      path: 'docs',
+      directory: true,
+      link: false,
+    })
+
+    const nested = await (await fetch(`${host.url}/api/tree?path=docs`)).json() as {
+      entries: Array<{ name: string; path: string; directory: boolean }>
+    }
+    assert.deepEqual(nested.entries, [{ name: 'inner.txt', path: 'docs/inner.txt', directory: false, link: false }])
+
+    const file = await (await fetch(`${host.url}/api/file?path=notes.txt`)).json() as { text: string }
+    assert.deepEqual(file, { text: 'hello tree' })
+
+    const escapeTree = await fetch(`${host.url}/api/tree?path=..`)
+    assert.equal(escapeTree.status, 400)
+    assert.match(((await escapeTree.json()) as { error: string }).error, /escapes cwd/)
+
+    const escapeFile = await fetch(`${host.url}/api/file?path=${encodeURIComponent(`../${outside}`)}`)
+    assert.equal(escapeFile.status, 400)
+    assert.match(((await escapeFile.json()) as { error: string }).error, /escapes cwd/)
+
+    const directory = await fetch(`${host.url}/api/file?path=docs`)
+    assert.equal(directory.status, 400)
+    assert.match(((await directory.json()) as { error: string }).error, /not a regular file/)
+
+    const tooLarge = await fetch(`${host.url}/api/file?path=big.txt`)
+    assert.equal(tooLarge.status, 400)
+    assert.match(((await tooLarge.json()) as { error: string }).error, /too large/)
   } finally {
     await host.close()
   }

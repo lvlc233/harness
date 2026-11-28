@@ -18,6 +18,7 @@
     "@new-harness/host-api": "*",
     "@new-harness/host-sessions": "*",
     "@new-harness/session-persistence-jsonl": "*",
+    "@new-harness/session-projection": "*",
     "@new-harness/preset": "*",
     "@new-harness/subagent-local": "*"
   },

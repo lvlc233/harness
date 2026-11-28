@@ -40,7 +40,14 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `GET /api/health` → `{ ok: true }`；
 - `POST /api/attach?name=<file>` → `{ path, bytes }`；
 - `POST /api/chat` → `text/event-stream`，事件 `delta`、`tool`、`tool-result`、`approval`、`error`、`done`；
-- `POST /api/approval`，body `{ id, allow }` → `{ resolved }`（提供 broker 时）。
+- `POST /api/approval`，body `{ id, allow }` → `{ resolved }`（提供 broker 时）；
+- `GET /api/status` → 宿主状态载荷（提供 `status` 时）；
+- `GET /api/models` → 宿主模型目录（提供 `models` 时）；
+- `GET /api/history` → `{ turns }`，取自宿主的 `history` 回调；
+- `GET /api/tree?path=<dir>` → 一层目录（`entries`、`truncated`，提供 `tree` 时）；
+- `GET /api/file?path=<file>` → `{ text }`（提供 `file` 时）。
+
+`tree` 与 `file` 拿到的是 `path` 查询参数原文；把它限制在工作目录内、拒绝非普通文件或过大文件是宿主的职责。回调抛错（包括拒绝路径）统一变成 `400 { error }`。
 
 ## Understand the implementation
 

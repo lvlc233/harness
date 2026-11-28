@@ -4,7 +4,7 @@
 
 ## Summary
 
-harness 的 Web host：静态客户端（`src/client.html`）、`@new-harness/host-api` 路由，以及可切换会话的 `SessionHost`。它复用 `@new-harness/base` 的 `createHarness`；服务端不再拥有页面标记。
+harness 的 Web host：优先服务 `apps/client/dist` 的构建产物（`src/client.html` 的内联页面作为回落）、`@new-harness/host-api` 路由，以及可切换会话的 `SessionHost`。它复用 `@new-harness/base` 的 `createHarness`；服务端不再拥有页面标记。
 
 ## Usage
 
@@ -18,7 +18,9 @@ npm run web -- --preset coder --yes
 
 ## API
 
-- `GET /`——内联聊天页；`GET /client.js`、`GET /client.css`——静态客户端；
+- `GET /`——构建产物入口（`apps/client/dist/index.html`）；产物缺失时是内联页面。其它 GET 路径回落到入口页（SPA）；
+- `GET /assets/*`、`/favicon.svg`——构建资源，按扩展名给 content-type，不需要 token；
+- `GET /client.js`、`GET /client.css`——内联客户端，仅在产物缺失时提供；
 - `POST /api/chat`，body `{ "message": "..." }`——`text/event-stream`：
   - `delta { text }`——流式正文；
   - `tool { name }`——一次工具调用；
@@ -31,6 +33,8 @@ npm run web -- --preset coder --yes
 - `GET /api/modes`、`GET|DELETE /api/modes/:name`、`POST /api/modes`——列出、读取、删除、保存模式；
 - `GET /api/subagents`、`POST /api/subagents/stop`、`GET|POST /api/subagents/mode`——活跃子 agent、停止、默认子模式；
 - `GET /api/plugins`、`POST /api/plugins/reload|disable|enable`——插件列表与生命周期；
+- `GET /api/status`、`GET /api/models`、`GET /api/history`——宿主状态、模型目录与投影后的轮次；
+- `GET /api/tree?path=<dir>`、`GET /api/file?path=<file>`——相对 `--cwd` 的一层目录和文本文件。路径经 `realpath` 解析，越出 `--cwd` 时返回 `400`；文件必须是普通文件且不超过 1 MiB，目录列表超过 2000 条时截断并置 `truncated: true`；
 - `POST /api/attach?name=<file>`——保存附件；
 - `GET /api/health`。
 
@@ -54,5 +58,5 @@ npm run web -- --preset coder --yes
 - 单用户、一个 active 会话；已打开的会话留在 `SessionHost` 里，切换不重建 harness。可选 Bearer token；没有账号体系，也不做 TLS。
 - shell 审批是页面里逐次 Allow/Deny；`--yes` 自动放行。`ask_user` 没有对话框，因为宿主没有传 `ask`。
 - 搜索：启动时 `TAVILY_API_KEY` 或 `SEARXNG_URL` 取第一个命中的提供 `web_search`；都没有就不注册该工具。
-- 客户端直接以源码提供（`client.js`、`client.css`），没有构建步骤；流断开不会自动重连。
+- 客户端在构建后由 `apps/client/dist` 提供（由 `apps/client` 构建），内联的 `client.js`/`client.css` 作为回落；流断开不会自动重连。
 - 没有 agent 树或 DAG 视图：父子关系只体现在会话下拉的分组和 Subagents 面板的 `depth`。

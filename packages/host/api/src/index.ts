@@ -15,6 +15,64 @@ import type { ApprovalBroker } from './approval.ts'
 
 export * from './approval.ts'
 
+/** `GET /api/status` 的状态载荷。 */
+export interface StatusPayload {
+  /** 载荷版本；当前为 1。 */
+  readonly schemaVersion: 1
+  /** 当前会话 id。 */
+  readonly sessionId: string
+  /** harness home。 */
+  readonly home: string
+  /** 工具工作目录。 */
+  readonly cwd: string
+  /** 默认模型名。 */
+  readonly model: string
+  /** 默认 provider 名。 */
+  readonly provider: string
+  /** 是否还能接收新消息。 */
+  readonly accepting: boolean
+  /** 是否正在关闭。 */
+  readonly closing: boolean
+  /** 会话存储是否健康。 */
+  readonly storageHealthy: boolean
+}
+
+/** `GET /api/models` 的模型目录。 */
+export interface ModelsPayload {
+  /** 载荷版本；当前为 1。 */
+  readonly schemaVersion: 1
+  /** 默认路由。 */
+  readonly default: { readonly model: string; readonly provider: string }
+  /** 可选的主路由列表。 */
+  readonly primaryRoutes: readonly { readonly name: string; readonly model: string; readonly provider: string }[]
+}
+
+/** 目录树里的一个条目。 */
+export interface TreeEntry {
+  /** 文件名。 */
+  readonly name: string
+  /** 相对 cwd 的路径。 */
+  readonly path: string
+  /** 是否为目录。 */
+  readonly directory: boolean
+  /** 是否为符号链接。 */
+  readonly link: boolean
+}
+
+/** `GET /api/tree` 的目录载荷。 */
+export interface TreePayload {
+  /** 一层目录项。 */
+  readonly entries: readonly TreeEntry[]
+  /** 条目超过上限时被截断。 */
+  readonly truncated: boolean
+}
+
+/** `GET /api/file` 的文件载荷。 */
+export interface FilePayload {
+  /** 文件文本。 */
+  readonly text: string
+}
+
 /** `createHarnessApi()` 的选项。 */
 export interface HarnessApiOptions {
   /** 当前 harness，或返回当前 harness 的函数（多会话宿主）。 */
@@ -57,6 +115,16 @@ export interface HarnessApiOptions {
   readonly childMode?: () => Promise<{ defaultPreset?: string }>
   /** 写入子 agent 默认 mode；提供时启用 `POST /api/subagents/mode`。 */
   readonly setChildMode?: (preset: string | undefined) => Promise<void>
+  /** 当前状态；提供时启用 `GET /api/status`。 */
+  readonly status?: () => StatusPayload
+  /** 模型目录；提供时启用 `GET /api/models`。 */
+  readonly models?: () => ModelsPayload
+  /** 会话轮次；提供时启用 `GET /api/history`。 */
+  readonly history?: () => readonly unknown[]
+  /** 列一层目录（path 相对 cwd）；提供时启用 `GET /api/tree`。 */
+  readonly tree?: (path: string) => Promise<TreePayload>
+  /** 读一个文本文件（path 相对 cwd）；提供时启用 `GET /api/file`。 */
+  readonly file?: (path: string) => Promise<FilePayload>
 }
 
 /** 一个 API 处理器。 */
@@ -268,6 +336,34 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             return
           }
           json(response, 200, { turns: projectTurns(harness.record.events()) })
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/status' && options.status !== undefined) {
+          json(response, 200, options.status())
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/models' && options.models !== undefined) {
+          json(response, 200, options.models())
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/history' && options.history !== undefined) {
+          json(response, 200, { turns: options.history() })
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/tree' && options.tree !== undefined) {
+          try {
+            json(response, 200, await options.tree(url.searchParams.get('path') ?? ''))
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/file' && options.file !== undefined) {
+          try {
+            json(response, 200, await options.file(url.searchParams.get('path') ?? ''))
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/sessions' && options.listSessions !== undefined) {
