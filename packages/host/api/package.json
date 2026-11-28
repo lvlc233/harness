@@ -8,12 +8,14 @@
     ".": "./src/index.ts"
   },
   "peerDependencies": {
+    "@new-harness/approval": "*",
     "@new-harness/attachment": "*",
     "@new-harness/base": "*",
     "@new-harness/session-projection": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
+    "@new-harness/approval": "*",
     "@new-harness/attachment": "*",
     "@new-harness/base": "*",
     "@new-harness/session-projection": "*",

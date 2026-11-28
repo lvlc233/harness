@@ -8,9 +8,11 @@
     ".": "./src/index.ts"
   },
   "peerDependencies": {
-    "cordis": "^4.0.0-rc.13"
+    "cordis": "^4.0.0-rc.13",
+    "@new-harness/agent": "*"
   },
   "devDependencies": {
-    "cordis": "^4.0.0-rc.13"
+    "cordis": "^4.0.0-rc.13",
+    "@new-harness/agent": "*"
   }
 }
