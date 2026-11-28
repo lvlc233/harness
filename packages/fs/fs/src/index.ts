@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 文件系统 seam：`ctx.fs` 的 service definition。
  *
  * 这里只声明接口，不读盘。Provider 决定根目录、沙箱、远程或内存实现；

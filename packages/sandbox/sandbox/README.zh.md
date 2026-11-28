@@ -1,4 +1,4 @@
-﻿---
+---
 description: "sandbox service definition（ctx.sandbox）：spawn 前放行、改写或拒绝命令；是策略 seam，不是 OS 隔离。"
 kind: "package-reference"
 ---

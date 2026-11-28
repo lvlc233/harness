@@ -1,4 +1,4 @@
-﻿---
+---
 description: "shell service definition（ctx.shell）：执行命令并返回退出码、信号与有界输出。"
 kind: "package-reference"
 ---

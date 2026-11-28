@@ -1,4 +1,4 @@
-﻿---
+---
 description: "让 agent 搜索与列出 harness home 中已保存会话的工具，结果有上限。"
 kind: "package-reference"
 ---

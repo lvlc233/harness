@@ -1,4 +1,4 @@
-﻿---
+---
 description: "本地文件系统 provider：把 ctx.fs 实现为真实磁盘，根目录固定，可只读。"
 kind: "package-reference">
 ---

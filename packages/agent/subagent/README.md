@@ -1,4 +1,4 @@
-﻿---
+---
 description: "The `SubagentRuntime` service behind `ctx.subagents`: each activation is one child-agent execution with a provider seam, activation nodes, depth limits, and child-first disposal; the parent-child tree itself lives in `@new-harness/agent-relation`."
 kind: "package-reference"
 ---

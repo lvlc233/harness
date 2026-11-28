@@ -1,4 +1,4 @@
-﻿---
+---
 description: "把用户反馈追加到 <home>/feedback.jsonl，并注册 feedback 工具，支持 1–5 评分。"
 kind: "package-reference"
 ---

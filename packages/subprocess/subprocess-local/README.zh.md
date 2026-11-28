@@ -1,4 +1,4 @@
-﻿---
+---
 description: "本地 subprocess provider，基于 child_process.spawn。"
 kind: "package-reference"
 ---

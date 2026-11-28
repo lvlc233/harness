@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Track files a harness has read so write_file can require a fresh read instead of blind overwrite."
 kind: "package-reference"
 ---

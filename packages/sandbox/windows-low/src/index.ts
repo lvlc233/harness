@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Windows 低完整性 sandbox provider。
  *
  * 构造时用 `icacls` 给工作目录设置 Low Mandatory Level 标签（可选递归），

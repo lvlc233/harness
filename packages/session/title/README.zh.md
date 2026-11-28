@@ -1,4 +1,4 @@
-﻿---
+---
 description: "从第一条 user 消息派生短标题，在没有显式标题时写入会话侧车元数据。"
 kind: "package-reference"
 ---

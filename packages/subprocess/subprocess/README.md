@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Subprocess service definition (ctx.subprocess): spawn a process and expose streams, exit, and kill."
 kind: "package-reference"
 ---

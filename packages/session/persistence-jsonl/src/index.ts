@@ -1,4 +1,4 @@
-﻿/**
+/**
  * JSONL 会话持久化：把 record 的每个 event 追加到
  * `<home>/sessions/<recordId>.jsonl`，启动时按文件恢复 record。
  *

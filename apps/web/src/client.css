@@ -1,4 +1,4 @@
-﻿  :root { color-scheme: dark; font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  :root { color-scheme: dark; font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   body { margin: 0; background: #111; color: #ddd; }
   main { max-width: 860px; margin: 0 auto; padding: 16px; }
   #log { white-space: pre-wrap; min-height: 60vh; border-bottom: 1px solid #333; padding-bottom: 12px; }

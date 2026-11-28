@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Agent service：注册 `agents` service（`ctx.agents`），拥有活跃注册表，
  * 并把创建交由最近注册的 driver 工厂处理。
  *

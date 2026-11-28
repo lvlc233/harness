@@ -1,4 +1,4 @@
-﻿---
+---
 description: "从 <home>/commands/*.md 读取斜杠命令：加载模板、展开 $ARGUMENTS、按名字查找。"
 kind: "package-reference"
 ---

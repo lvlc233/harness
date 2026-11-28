@@ -1,4 +1,4 @@
-﻿/**
+/**
  * agent 运行时与其 driver 之间的 seam，以及发布给监听者的生命周期 event。
  *
  * agent 状态机本身在 `internal.ts`；挂载本包的 service 在 `index.ts`。

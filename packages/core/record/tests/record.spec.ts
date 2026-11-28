@@ -1,4 +1,4 @@
-﻿/**
+/**
  * record 包的契约测试：提交校验、派生历史、表面替换、fork，以及 store service。
  */
 

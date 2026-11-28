@@ -1,4 +1,4 @@
-﻿/**
+/**
  * DeepSeek provider 的契约测试：请求映射、SSE 聚合、工具调用分片、usage、
  * HTTP 错误、缺失 finish 与取消。全部用注入的 fetch，不联网。
  */

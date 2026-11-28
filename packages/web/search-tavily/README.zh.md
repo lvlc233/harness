@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Tavily 搜索后端：POST /search，把 title/url/content 映射成 harness 的搜索形状，不依赖 SDK。"
 kind: "package-reference"
 ---

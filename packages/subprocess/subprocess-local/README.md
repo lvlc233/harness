@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Local subprocess provider backed by child_process.spawn."
 kind: "package-reference"
 ---

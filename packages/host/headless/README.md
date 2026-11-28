@@ -1,4 +1,4 @@
-﻿---
+---
 description: "One-shot non-interactive harness run: prompt in, final assistant text and session id out; always disposes the harness."
 kind: "package-reference"
 ---

@@ -1,4 +1,4 @@
-﻿---
+---
 description: "`ctx.sessionPersistence` 背后的 `SessionPersistence` 服务：把 record 事件追加到 JSONL、按会话 id 恢复、找最近会话并 flush 待写入。"
 kind: "package-reference"
 ---

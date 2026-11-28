@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Todo tools for the agent: todo_write replaces the list, todo_read returns it, with pending/in_progress/completed markers."
 kind: "package-reference"
 ---

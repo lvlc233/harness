@@ -1,4 +1,4 @@
-﻿---
+---
 description: "原子 JSON 存储：读取、temp+rename 写入，以及一个带默认值与 update 的小型 JsonStore。"
 kind: "package-reference"
 ---

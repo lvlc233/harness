@@ -1,4 +1,4 @@
-﻿---
+---
 description: "最小 MCP stdio 客户端：读取 <home>/mcp.json，启动服务器、列出工具，并以命名空间工具暴露。"
 kind: "package-reference"
 ---

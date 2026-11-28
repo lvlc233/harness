@@ -1,4 +1,4 @@
-﻿---
+---
 description: "一次性定时 prompt：schedule_create、schedule_list、schedule_cancel；到点投递到 agent 收件箱。"
 kind: "package-reference"
 ---

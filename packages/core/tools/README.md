@@ -1,4 +1,4 @@
-﻿---
+---
 description: "The `ctx.tools` registry and bounded-concurrency executor: `declare()`, `schemas()`, and `execute()`, where unknown tools, bad JSON, thrown errors, and `isError` results become per-call states instead of failed batches."
 kind: "package-reference"
 ---

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
  * 装进一个 context，并创建一个可对话的 agent。
  *

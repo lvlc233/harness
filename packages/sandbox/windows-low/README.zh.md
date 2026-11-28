@@ -1,4 +1,4 @@
-﻿---
+---
 description: "把工作目录标成低完整性并限制命令 cwd 的 Windows sandbox provider。"
 kind: "package-reference"
 ---

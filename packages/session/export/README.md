@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Export a saved session as Markdown: title, messages, tool calls, and tool results, read directly from JSONL."
 kind: "package-reference"
 ---

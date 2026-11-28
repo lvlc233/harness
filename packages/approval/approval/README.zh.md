@@ -1,4 +1,4 @@
-﻿---
+---
 description: "approval service definition（ctx.approval）：决定命令能否执行，与发起工具解耦。"
 kind: "package-reference"
 ---

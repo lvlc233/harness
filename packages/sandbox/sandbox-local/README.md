@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Local sandbox policy provider: confine cwd to a root and deny commands by substring."
 kind: "package-reference"
 ---

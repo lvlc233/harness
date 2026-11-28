@@ -1,4 +1,4 @@
-﻿# New Harness
+# New Harness
 
 核心体验是不同 agent 模式之间的切换：在我们的 harness 里快速构建不同的体验，而不是快速构建不同的 harness。
 

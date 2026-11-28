@@ -1,4 +1,4 @@
-﻿---
+---
 description: "基础组装：挂载 record、LLM、context、tools、agent、loop、JSONL 持久化与文件工具，并创建一个可对话的 agent。"
 kind: "package-reference"
 ---

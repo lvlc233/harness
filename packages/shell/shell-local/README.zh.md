@@ -1,4 +1,4 @@
-﻿---
+---
 description: "本地 shell provider：用 shell 启动命令、合并 stdout/stderr、执行超时与输出上限。"
 kind: "package-reference"
 ---

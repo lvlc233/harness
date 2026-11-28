@@ -1,4 +1,4 @@
-﻿---
+---
 description: "持久化的单目标与步骤：goal_set、goal_status、goal_step、goal_clear，存 <home>/goal.json。"
 kind: "package-reference"
 ---

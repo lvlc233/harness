@@ -1,4 +1,4 @@
-﻿# @new-harness/cli
+# @new-harness/cli
 
 [English](README.md) | 中文
 

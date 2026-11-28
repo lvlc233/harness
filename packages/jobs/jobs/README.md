@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Background shell jobs: job_start/job_list/job_output/job_kill with approval and bounded output."
 kind: "package-reference"
 ---

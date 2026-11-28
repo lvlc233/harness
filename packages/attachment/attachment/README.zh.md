@@ -1,4 +1,4 @@
-﻿---
+---
 description: "把上传内容保存到 <cwd>/attachments：净化文件名、重名编号、默认 10 MiB 上限。"
 kind: "package-reference"
 ---

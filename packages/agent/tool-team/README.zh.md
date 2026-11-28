@@ -1,4 +1,4 @@
-﻿---
+---
 description: "team 与 workflow 工具：并行启动兄弟子 agent，或串行执行委派步骤。"
 kind: "package-reference"
 ---

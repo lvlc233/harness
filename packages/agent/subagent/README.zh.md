@@ -1,4 +1,4 @@
-﻿---
+---
 description: "`ctx.subagents` 背后的 `SubagentRuntime` 服务：一次 activation 就是一次子 agent 执行，包含 provider seam、activation 节点、深度限制与 child-first 释放；父子树本身在 `@new-harness/agent-relation`。"
 kind: "package-reference"
 ---

@@ -1,4 +1,4 @@
-﻿---
+---
 description: "`ctx.records` 背后的 `RecordStore` 服务：活跃的只追加 record 日志、经校验的无损 JSON 事件、按 event 类型注册的模型消息 projection、隐藏的替换区间，以及 fork。"
 kind: "package-reference"
 ---

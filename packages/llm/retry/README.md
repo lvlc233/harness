@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Provider middleware that retries a stream only before the first event is yielded."
 kind: "package-reference"
 ---

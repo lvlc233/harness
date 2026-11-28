@@ -1,4 +1,4 @@
-﻿---
+---
 description: "home-paths 的路径约定：解析 HARNESS_HOME、sessions 目录与单个会话的 JSONL 文件。"
 kind: "package-reference"
 ---

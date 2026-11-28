@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Persistent memory notes at <home>/memory.jsonl with memory_add, memory_search, memory_list."
 kind: "package-reference"
 ---

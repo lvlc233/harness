@@ -1,4 +1,4 @@
-﻿---
+---
 description: "The `RecordStore` service behind `ctx.records`: live append-only record logs, validated lossless-JSON events, per-type model-message projections, hidden replacement ranges, and forks."
 kind: "package-reference"
 ---

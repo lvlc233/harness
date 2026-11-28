@@ -1,4 +1,4 @@
-﻿---
+---
 description: "SearXNG-backed WebSearch: GET /search?format=json, map title/url/content, configured by SEARXNG_URL."
 kind: "package-reference"
 ---

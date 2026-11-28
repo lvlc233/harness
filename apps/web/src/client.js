@@ -1,4 +1,4 @@
-﻿const log = document.getElementById('log')
+const log = document.getElementById('log')
 const form = document.getElementById('form')
 const input = document.getElementById('input')
 const send = document.getElementById('send')

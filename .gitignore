@@ -4,6 +4,7 @@ dist/
 *.tsbuildinfo
 
 # Local Harness configuration and run records
+/.harness/
 .local/
 .env
 .env.*

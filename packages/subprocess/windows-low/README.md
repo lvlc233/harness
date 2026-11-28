@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Windows subprocess provider that runs commands with a low-integrity token."
 kind: "package-reference"
 ---

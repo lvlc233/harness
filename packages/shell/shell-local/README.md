@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Local shell provider: spawn with shell, merge stdout/stderr, enforce timeout and output cap."
 kind: "package-reference"
 ---

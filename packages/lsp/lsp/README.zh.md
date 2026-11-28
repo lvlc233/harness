@@ -1,4 +1,4 @@
-﻿---
+---
 description: "最小 LSP 客户端：<home>/lsp.json 服务器、Content-Length 分帧、lsp_hover、lsp_definition、lsp_diagnostics。"
 kind: "package-reference"
 ---

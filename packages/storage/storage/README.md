@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Atomic JSON storage: read, write via temp+rename, and a small typed JsonStore with fallback and update."
 kind: "package-reference"
 ---

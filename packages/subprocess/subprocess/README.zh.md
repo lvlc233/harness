@@ -1,4 +1,4 @@
-﻿---
+---
 description: "subprocess service definition（ctx.subprocess）：启动进程并暴露流、退出与 kill。"
 kind: "package-reference"
 ---

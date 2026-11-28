@@ -1,4 +1,4 @@
-﻿---
+---
 description: "记录 harness 读过哪些文件，让 write_file 覆盖已有文件前要求一次新鲜读取。"
 kind: "package-reference"
 ---

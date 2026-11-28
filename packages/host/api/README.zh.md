@@ -1,4 +1,4 @@
-﻿---
+---
 description: "运行中 harness 的 HTTP API：chat SSE、附件、会话与轮次查询；不拥有页面、端口或组装。"
 kind: "package-reference"
 ---

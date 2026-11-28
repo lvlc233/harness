@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 作用域原语：`createScope()` 用一个空 Cordis 组件开一个子 fiber，把通过
  * `scope.ctx` 注册的监听、effect 与服务收进这个子域；销毁子域即销毁这些注册。
  *

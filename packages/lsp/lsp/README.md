@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Minimal LSP client: <home>/lsp.json servers, Content-Length framing, lsp_hover, lsp_definition, lsp_diagnostics."
 kind: "package-reference"
 ---

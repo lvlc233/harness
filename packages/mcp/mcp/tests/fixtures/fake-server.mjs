@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 /** 测试用最小 MCP stdio 服务器：initialize、tools/list、tools/call。 */
 import { createInterface } from 'node:readline'
 

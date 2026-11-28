@@ -1,4 +1,4 @@
-﻿/**
+/**
  * run 子命令的参数解析。
  *
  * @module @new-harness/cli/args/run

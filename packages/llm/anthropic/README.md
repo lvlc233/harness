@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Anthropic Messages API provider: stream text and tool_use over SSE, map tool results, and expose createAnthropicProvider."
 kind: "package-reference"
 ---

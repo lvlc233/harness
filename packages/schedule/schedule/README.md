@@ -1,4 +1,4 @@
-﻿---
+---
 description: "One-shot scheduled prompts: schedule_create, schedule_list, schedule_cancel; timers deliver into the agent inbox."
 kind: "package-reference"
 ---

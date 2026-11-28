@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Programmatic harness client: createClient({...}) gives run(prompt), streaming events, session id, and close(), on top of createHarness."
 kind: "package-reference"
 ---

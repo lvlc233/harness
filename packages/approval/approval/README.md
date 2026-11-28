@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Approval service definition (ctx.approval): decide whether a command may run, independent of the tool asking."
 kind: "package-reference"
 ---

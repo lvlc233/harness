@@ -1,4 +1,4 @@
-﻿---
+---
 description: "`ctx.subagentDelegate` 背后的 `delegate, subagent_start, subagent_send, and subagent_stop` 工具：从工具执行上下文解析调用方 agent，启动一次 subagent activation，返回子 agent 的最终回答。"
 kind: "package-reference"
 ---

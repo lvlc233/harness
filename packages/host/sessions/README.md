@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Manage the active harness for a host: open, switch, and dispose sessions."
 kind: "package-reference"
 ---

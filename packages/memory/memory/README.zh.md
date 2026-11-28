@@ -1,4 +1,4 @@
-﻿---
+---
 description: "持久化记忆：<home>/memory.jsonl，提供 memory_add、memory_search、memory_list。"
 kind: "package-reference"
 ---

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * shell seam：`ctx.shell` 的 service definition。
  *
  * 只声明“执行一条命令并返回结果”。Provider 决定本地进程、受限进程、远程

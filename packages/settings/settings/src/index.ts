@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 宿主设置：`<home>/settings.json` 里保存默认 provider/model/preset/cwd。
  *
  * 只认识少量键；未知键直接报错，避免拼写错误被静默忽略。加载失败（JSON

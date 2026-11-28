@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 面向模型的 `delegate` 工具：把一次调用变成一次 subagent activation。
  *
  * 工具本身不持有关系；它从执行上下文的 `caller` 找到调用方 agent 的

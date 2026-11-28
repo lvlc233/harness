@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Persistent single goal with steps: goal_set, goal_status, goal_step, goal_clear stored in <home>/goal.json."
 kind: "package-reference"
 ---

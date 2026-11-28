@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Sandbox service definition (ctx.sandbox): prepare, rewrite, or deny a command before spawning; a policy seam, not OS isolation."
 kind: "package-reference"
 ---

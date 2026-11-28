@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Save uploaded files under <cwd>/attachments with sanitized names, numeric suffixes for duplicates, and a 10 MiB default cap."
 kind: "package-reference"
 ---

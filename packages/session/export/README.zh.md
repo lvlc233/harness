@@ -1,4 +1,4 @@
-﻿---
+---
 description: "把已保存会话导出为 Markdown：标题、消息、工具调用与工具结果，直接读 JSONL。"
 kind: "package-reference"
 ---

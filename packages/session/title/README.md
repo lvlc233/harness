@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Derive a short session title from the first user message and persist it when no explicit title exists."
 kind: "package-reference"
 ---

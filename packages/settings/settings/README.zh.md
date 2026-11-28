@@ -1,4 +1,4 @@
-﻿---
+---
 description: "持久化宿主设置：<home>/settings.json 里的 provider、model、preset、cwd，严格校验键名。"
 kind: "package-reference"
 ---

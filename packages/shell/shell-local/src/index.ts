@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 本地 shell provider：通过 `ctx.subprocess` 启动命令并聚合输出。
  *
  * 合并 stdout/stderr，超时与取消都会 kill；输出按字节上限截断。spawn 前可

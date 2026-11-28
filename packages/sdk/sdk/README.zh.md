@@ -1,4 +1,4 @@
-﻿---
+---
 description: "程序化客户端：createClient({...}) 提供 run(prompt)、流式事件、session id 与 close()，底层仍是 createHarness。"
 kind: "package-reference"
 ---

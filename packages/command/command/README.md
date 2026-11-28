@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Slash commands from <home>/commands/*.md: load templates, expand $ARGUMENTS, and find by name."
 kind: "package-reference"
 ---

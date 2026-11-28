@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Anthropic Messages API provider：SSE 流式文本与 tool_use，映射工具结果，导出 createAnthropicProvider。"
 kind: "package-reference"
 ---

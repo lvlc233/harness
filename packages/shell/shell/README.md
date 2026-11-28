@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Shell service definition (ctx.shell): execute a command and return exit code, signal, and bounded output."
 kind: "package-reference"
 ---

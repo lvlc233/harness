@@ -1,4 +1,4 @@
-﻿---
+---
 description: "The `SessionPersistence` service behind `ctx.sessionPersistence`: append record events to JSONL, restore by session id, find the latest session, and flush pending writes."
 kind: "package-reference"
 ---

@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Persistent host settings at <home>/settings.json: provider, model, preset, and cwd, with strict key validation."
 kind: "package-reference"
 ---

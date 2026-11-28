@@ -1,4 +1,4 @@
-﻿---
+---
 description: "本地 sandbox 策略 provider：cwd 限制在根目录内，按子串拒绝命令。"
 kind: "package-reference"
 ---

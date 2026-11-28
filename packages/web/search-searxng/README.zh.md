@@ -1,4 +1,4 @@
-﻿---
+---
 description: "SearXNG 搜索后端：GET /search?format=json，映射 title/url/content，读 SEARXNG_URL。"
 kind: "package-reference"
 ---

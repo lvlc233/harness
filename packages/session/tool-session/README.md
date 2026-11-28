@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Agent tools to search and list saved sessions in the harness home, with bounded results."
 kind: "package-reference"
 ---

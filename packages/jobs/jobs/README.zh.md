@@ -1,4 +1,4 @@
-﻿---
+---
 description: "后台 shell 任务：job_start/job_list/job_output/job_kill，带审批与有界输出。"
 kind: "package-reference"
 ---

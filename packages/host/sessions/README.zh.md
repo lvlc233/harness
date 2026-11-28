@@ -1,4 +1,4 @@
-﻿---
+---
 description: "宿主当前 harness 的管理：打开、切换与释放会话。"
 kind: "package-reference"
 ---

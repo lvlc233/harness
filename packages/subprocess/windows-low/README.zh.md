@@ -1,4 +1,4 @@
-﻿---
+---
 description: "用低完整性令牌运行命令的 Windows subprocess provider。"
 kind: "package-reference"
 ---

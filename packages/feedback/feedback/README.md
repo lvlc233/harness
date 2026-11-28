@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Append user feedback to <home>/feedback.jsonl and expose a feedback tool with an optional 1–5 rating."
 kind: "package-reference"
 ---

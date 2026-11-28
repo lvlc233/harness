@@ -1,4 +1,4 @@
-﻿---
+---
 description: "Windows sandbox provider that labels the workspace low integrity and confines commands to it."
 kind: "package-reference"
 ---

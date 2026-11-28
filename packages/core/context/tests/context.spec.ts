@@ -1,4 +1,4 @@
-﻿/**
+/**
  * context 包的契约测试：空注册表、section 排序、变量插值与覆盖、system 拼接、
  * 工具 schema 来源、hook 链、重复注册、disposer 回滚，以及产物的冻结。
  *

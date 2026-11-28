@@ -1,4 +1,4 @@
-﻿---
+---
 description: "一次性非交互运行：输入 prompt，输出最终 assistant 文本与会话 id；结束一定释放 harness。"
 kind: "package-reference"
 ---
