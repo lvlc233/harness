@@ -39,13 +39,14 @@ export default function apply(api) {
 }
 ```
 
-`apply(api)` 每个插件只执行一次；`api` 是 `{ React, h, Fragment, modules, provide, get }`：
+`apply(api)` 每个插件只执行一次，运行在自己的 Cordis fiber 里；`api` 是 `{ React, h, Fragment, modules, ctx, provide, get, effect }`：
 
+- `ctx` 是插件真实的 Cordis Context；`provide/get/effect` 代理到 `ctx.provide/ctx.get/ctx.effect`，fiber 卸载时服务级联撤回、effect cleanup 自动执行。插件可以自己用 `ctx.inject([...], cb)` 声明服务级依赖。
 - `modules` 是固定共享模块表（`react` / `react-dom` / `react-dom/client`）；插件在 `newHarness.client.external` 里声明用到的模块，缺一个就跳过该插件。
-- `provide(name, value)` / `get(name)` 是插件服务注册表；`inject` 声明的插件先应用，提供方卸载时服务一并注销。
-- 返回值是 `{ render: { [rowId]: (props) => ReactNode }, dispose? }`；可选的 `newHarness.client.styles` 会注入 `<link data-ui-plugin>`，卸载时删除。
+- `provide(name, value)` / `get(name)` 是 Cordis 服务；`inject` 声明的插件先应用。
+- 返回值是 `{ render: { [rowId]: (props) => ReactNode }, dispose? }`；`dispose` 与可选的 `newHarness.client.styles` 样式 link 都注册成 fiber effect，卸载时删除。
 
-热替换：宿主通过 `GET /ui-plugins/events`（SSE）推 revision，页面按 `entry.id + entry.rev` diff——新增只注册行，变更先 dispose 再应用，移除清行、服务与样式。`release`（宿主 version + commit）不同才整页重载；sync 失败也重载兜底。同 id 覆盖内建行、新 id 追加，`ui.rows.json` 继续叠加在上层。禁用插件：`<home>/ui-plugins/config.json` 的 `{ "disabled": ["@local/ui-hello"] }`。插件是本地受信代码，加载即执行，协议不含沙箱。
+热替换：宿主通过 `GET /ui-plugins/events`（SSE）推 revision，页面按 `entry.id + entry.rev` diff——新增只注册行，变更先 `await fiber.dispose()`（级联清 effect/服务/样式）再应用，移除直接卸载 fiber 与行。`release`（宿主 version + commit）不同才整页重载；sync 失败也重载兜底。同 id 覆盖内建行、新 id 追加，`ui.rows.json` 继续叠加在上层。禁用插件：`<home>/ui-plugins/config.json` 的 `{ "disabled": ["@local/ui-hello"] }`。插件是本地受信代码，加载即执行，协议不含沙箱。
 
 ## 开发
 

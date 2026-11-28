@@ -25,6 +25,7 @@
     "@new-harness/client-ui-shell": "*",
     "@new-harness/client-ui-tasks": "*",
     "@new-harness/client-ui-terminal": "*",
+    "cordis": "^4.0.0-rc.13",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

@@ -39,13 +39,14 @@ export default function apply(api) {
 }
 ```
 
-`apply(api)` runs once per plugin. `api` is `{ React, h, Fragment, modules, provide, get }`:
+`apply(api)` runs once per plugin, inside its own Cordis fiber. `api` is `{ React, h, Fragment, modules, ctx, provide, get, effect }`:
 
+- `ctx` is the plugin's real Cordis context; `provide/get/effect` proxy to `ctx.provide/ctx.get/ctx.effect`, so unloading the fiber cascades services away and runs effect cleanups. A plugin can declare service-level dependencies itself with `ctx.inject([...], cb)`.
 - `modules` is a fixed shared table (`react`, `react-dom`, `react-dom/client`); a plugin lists the ones it needs in `newHarness.client.external` and is skipped when one is missing.
-- `provide(name, value)` / `get(name)` are the plugin service registry; plugins listed in `inject` are applied first, and services are removed when the providing plugin is unloaded.
-- the return value is `{ render: { [rowId]: (props) => ReactNode }, dispose? }`; optional `newHarness.client.styles` are injected as `<link data-ui-plugin>` and removed on unload.
+- `provide(name, value)` / `get(name)` are Cordis services; plugins listed in `inject` are applied first.
+- the return value is `{ render: { [rowId]: (props) => ReactNode }, dispose? }`; `dispose` and the optional `newHarness.client.styles` links are registered as fiber effects and removed on unload.
 
-Hot swap: the host pushes a new revision over `GET /ui-plugins/events` (SSE). The page diffs entries by `id` and `entry.rev`: new plugins just register rows, changed ones are disposed and re-applied, removed ones lose their rows, services, and styles. A different `release` (host `version` + `commit`) triggers a full page reload instead of a hot swap; a failed sync reloads as a fallback. A row with an existing id replaces the built-in row; new ids are appended, and `ui.rows.json` still applies on top. Disable a plugin with `<home>/ui-plugins/config.json` (`{ "disabled": ["@local/ui-hello"] }`). Plugins are trusted local code — loading a module executes it; the protocol has no sandbox.
+Hot swap: the host pushes a new revision over `GET /ui-plugins/events` (SSE). The page diffs entries by `id` and `entry.rev`: new plugins just register rows, changed ones `await fiber.dispose()` (cascading effects/services/styles) and are re-applied, removed ones lose their fiber and rows. A different `release` (host `version` + `commit`) triggers a full page reload instead of a hot swap; a failed sync reloads as a fallback. A row with an existing id replaces the built-in row; new ids are appended, and `ui.rows.json` still applies on top. Disable a plugin with `<home>/ui-plugins/config.json` (`{ "disabled": ["@local/ui-hello"] }`). Plugins are trusted local code — loading a module executes it; the protocol has no sandbox.
 
 ## Development
 

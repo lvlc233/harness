@@ -4,10 +4,13 @@
  * React 组件，并在插件制品（`entry.rev`）变化时原地热替换——整页重载只在
  * 宿主 release 变化或热替换失败时兜底。
  *
+ * 每个插件对应一个 Cordis fiber：插件模块在行首次渲染时才 `import()`，同一
+ * `id@rev` 的 `apply()` 只调一次；替换/移除时 `await fiber.dispose()` 级联
+ * 卸载插件注册的服务、effect 与样式，不需要宿主手工维护注册表。
+ *
  * 插件不自己 `import React`，而是从宿主拿 `api`：`React` / `h` / `Fragment`、
- * 固定模块表 `modules`，以及 `provide` / `get` 服务注册表。插件模块在行首次
- * 渲染时才 `import()`；同一 `id@rev` 的 `apply()` 只调一次，`inject` 声明的
- * 依赖先应用。任何一步失败都只告警并让该行渲染 `null`，不影响其余行。
+ * 固定模块表 `modules`、Cordis `ctx`，以及代理到 ctx 的 `provide` / `get` /
+ * `effect`。任何一步失败都只告警并让该行渲染 `null`，不影响其余行。
  *
  * @module apps/client/src/ui/plugins
  */
@@ -15,6 +18,8 @@ import * as React from 'react'
 import type { ComponentType, ReactNode } from 'react'
 import * as ReactDOM from 'react-dom'
 import * as ReactDOMClient from 'react-dom/client'
+import { Context } from 'cordis'
+import type { Fiber } from 'cordis'
 import type { UiRow, UiSlot } from './rows'
 
 /** 启动图端点的位置。 */
@@ -48,8 +53,8 @@ export interface UiPluginModules {
 /**
  * 传给插件 `apply` 与行 `render` 的宿主绑定。
  *
- * 插件用这份绑定建元素、读 hooks、声明依赖的服务，因此插件包不需要把 React
- * 打进自己的产物，也不需要自己维护跨插件共享状态。
+ * 插件用这份绑定建元素、读 hooks、声明依赖的服务；服务与 effect 都挂在插件
+ * 自己的 Cordis fiber 上，插件被替换/移除时由 Cordis 级联卸载。
  */
 export interface UiPluginApi {
   /** 宿主 React 命名空间。 */
@@ -60,10 +65,14 @@ export interface UiPluginApi {
   readonly Fragment: typeof React.Fragment
   /** 固定模块表：`react` / `react-dom` / `react-dom/client`。 */
   readonly modules: UiPluginModules
-  /** 注册一个服务；同名服务已存在时告警并保留先注册的。 */
+  /** 该插件所在的 Cordis Context；服务依赖可自行 `ctx.inject([...], cb)`。 */
+  readonly ctx: Context
+  /** 注册一个服务（代理到 `ctx.provide`，fiber 卸载时自动撤回）。 */
   provide(name: string, value: unknown): void
-  /** 读一个已注册的服务（依赖插件已先应用）。 */
+  /** 读一个服务（代理到 `ctx.get`）。 */
   get(name: string): unknown
+  /** 注册一个 effect（代理到 `ctx.effect`，fiber 卸载时自动执行 cleanup）。 */
+  effect(execute: () => () => void): () => void
 }
 
 /** 启动图里的一行声明；组件由插件 `apply()` 返回的 `render` 表提供。 */
@@ -282,7 +291,7 @@ export type PluginRenderFunction = (
 export interface PluginInstance {
   /** 行 id → 渲染函数；缺少某行时该行渲染 `null`。 */
   readonly render: Readonly<Record<string, PluginRenderFunction>>
-  /** 插件被移除或替换时调用一次。 */
+  /** 插件给的清理函数；宿主把它注册成 fiber 上的 effect，卸载时级联执行。 */
   readonly dispose?: () => void
   /** 该插件 `apply()` 拿到的宿主绑定，行 `render` 的第二参数也是它。 */
   readonly api: UiPluginApi
@@ -334,8 +343,8 @@ export interface PluginRuntime {
    * @returns 取消订阅函数。
    */
   subscribe(listener: () => void): () => void
-  /** 移除全部插件行、注销服务、清掉注入的样式。 */
-  dispose(): void
+  /** 移除全部插件行；逐个 `await fiber.dispose()`，服务/effect/样式级联卸载。 */
+  dispose(): Promise<void>
 }
 
 /** 默认的动态 import：URL 来自运行时清单，Vite 不应尝试打包它。 */
@@ -476,26 +485,14 @@ function sameRows(left: readonly UiPluginRowDef[], right: readonly UiPluginRowDe
   return true
 }
 
-/** 运行时内部记录的一个服务：值与注册它的插件实例。 */
-interface PluginService {
-  /** 服务值。 */
-  readonly value: unknown
-  /** 注册该服务的插件实例标记，用来只注销自己的注册。 */
-  readonly owner: object
-}
-
-/** 运行时内部记录的已应用插件。 */
+/** 运行时内部记录的已应用插件：一个 fiber 承载它的服务、effect 与样式。 */
 interface AppliedPlugin {
   /** 应用时的条目（含 rev）。 */
   readonly entry: PluginBootEntry
-  /** 插件实例。 */
+  /** 插件实例（渲染表与宿主绑定）。 */
   readonly instance: PluginInstance
-  /** 注册服务时用的实例标记。 */
-  readonly owner: object
-  /** 该插件成功注册的服务名。 */
-  readonly provides: readonly string[]
-  /** 删除该插件注入样式的函数。 */
-  readonly detachStyles: () => void
+  /** 承载该插件的 Cordis fiber；dispose 会级联卸载服务、effect 与样式。 */
+  readonly fiber: Fiber
 }
 
 /**
@@ -522,11 +519,12 @@ export function createPluginRuntime(
 
   let current = boot
   let entries = new Map(boot.entries.map((entry) => [entry.id, entry] as const))
+  /** 全部插件 fiber 的根 Context；运行时被 dispose 后不再使用。 */
+  const root = new Context()
   const rowGroups = new Map<string, UiRow[]>()
   const applied = new Map<string, AppliedPlugin>()
   const loading = new Map<string, Promise<PluginInstance | undefined>>()
   const moduleCache = new Map<string, Promise<unknown>>()
-  const services = new Map<string, PluginService>()
   const listeners = new Set<() => void>()
   const warned = new Set<string>()
   let disposed = false
@@ -536,11 +534,12 @@ export function createPluginRuntime(
    *
    * @param key - 去重键。
    * @param message - 告警内容。
+   * @param detail - 附加错误对象，只用于日志。
    */
-  function warnOnce(key: string, message: string): void {
+  function warnOnce(key: string, message: string, detail?: unknown): void {
     if (warned.has(key)) return
     warned.add(key)
-    warn(message)
+    warn(message, detail)
   }
 
   /**
@@ -581,17 +580,15 @@ export function createPluginRuntime(
   }
 
   /**
-   * 造一份只属于某个插件实例的宿主绑定。
+   * 造一份只属于某个插件 fiber 的宿主绑定。
    *
-   * 行 render 与 `apply()` 拿到的是同一个对象，`provide` 注册的服务记在
-   * `owned` 里，插件移除时按这份清单注销。
+   * 行 render 与 `apply()` 拿到的是同一个对象；`provide` / `get` / `effect`
+   * 全部代理到该 fiber 的 Cordis Context，卸载时由 Cordis 级联撤回与执行。
    *
-   * @param entry - 正在应用的插件。
-   * @param owned - 该插件成功注册的服务名。
-   * @param owner - 该插件实例的标记，`provide` 用它记录归属。
+   * @param ctx - 插件的 Cordis Context（属于它自己的 fiber）。
    * @returns 宿主绑定。
    */
-  function createApi(entry: PluginBootEntry, owned: Set<string>, owner: object): UiPluginApi {
+  function createApi(ctx: Context): UiPluginApi {
     return {
       React,
       h: React.createElement,
@@ -600,61 +597,41 @@ export function createPluginRuntime(
         has: (name) => modules.has(name),
         get: (name) => modules.get(name),
       },
+      ctx,
       provide: (name, value) => {
-        if (name === '') return
-        if (services.has(name)) {
-          warn(`[ui-plugins] 服务 ${name} 已被注册，保留先注册的（插件 ${entry.id} 未覆盖）`)
-          return
-        }
-        services.set(name, { value, owner })
-        owned.add(name)
+        ctx.provide(name, value)
       },
-      get: (name) => services.get(name)?.value,
+      get: (name) => ctx.get(name),
+      effect: (execute) => ctx.effect(execute) as unknown as () => void,
     }
   }
 
   /**
-   * 注销某个插件实例注册的服务；只删仍归它所有的项，避免误删后来者。
-   *
-   * @param owned - 该插件注册过的服务名。
-   * @param owner - 该插件实例的标记。
-   */
-  function releaseServices(owned: Iterable<string>, owner: object): void {
-    for (const name of owned) {
-      if (services.get(name)?.owner === owner) services.delete(name)
-    }
-  }
-
-  /**
-   * 移除一个已应用插件：先 dispose，再注销它注册的服务，最后删样式 link。
+   * 卸载一个已应用插件：`await fiber.dispose()` 让 Cordis 级联执行 effect、
+   * 撤回服务、删掉样式（样式也挂在 fiber 的 effect 上）。
    *
    * @param entryId - 插件包名。
    */
-  function removeApplied(entryId: string): void {
+  async function removeApplied(entryId: string): Promise<void> {
     const record = applied.get(entryId)
     if (record === undefined) return
     applied.delete(entryId)
-    try {
-      record.instance.dispose?.()
-    } catch (error) {
-      warn(`[ui-plugins] 插件 ${entryId} 的 dispose 出错`, error)
-    }
-    for (const name of record.provides) {
-      if (services.get(name)?.owner === record.owner) services.delete(name)
-    }
-    try {
-      record.detachStyles()
-    } catch (error) {
-      warn(`[ui-plugins] 插件 ${entryId} 的样式清理出错`, error)
-    }
     moduleCache.delete(moduleKey(record.entry))
     loading.delete(moduleKey(record.entry))
+    try {
+      await record.fiber.dispose()
+    } catch (error) {
+      warn(`[ui-plugins] 插件 ${entryId} 卸载出错`, error)
+    }
   }
 
   /**
-   * 应用一个插件：校验 external、应用 inject 依赖、加载模块并调 apply()。
+   * 在 Cordis fiber 里应用一个插件：校验 external、应用 inject 依赖、加载模块
+   * 并调插件的 apply()。
    *
-   * 任何一步失败都只告警并返回 undefined；成功时把实例登记进 `applied`。
+   * 插件 apply 抛错只会让这个 fiber 失败并返回 undefined；成功时把实例与 fiber
+   * 登记进 `applied`。插件的清理函数与样式都注册成 fiber 的 effect，卸载时由
+   * Cordis 级联执行。
    *
    * @param entry - 要应用的插件。
    * @param seen - 本次依赖链上已进入的插件，用来防成环。
@@ -700,40 +677,55 @@ export function createPluginRuntime(
       warn(`[ui-plugins] 插件 ${entry.id} 没有 apply 导出`)
       return undefined
     }
-    const owned = new Set<string>()
-    const owner = {}
-    const api = createApi(entry, owned, owner)
-    let value: unknown
+
+    let instance: PluginInstance | undefined
+    let failure: unknown
+    const fiber = root.use({
+      name: entry.id,
+      apply: async (ctx) => {
+        const api = createApi(ctx)
+        const value = await apply(api)
+        const normalized = normalizeInstance(value, api)
+        if (normalized === undefined) return
+        const dispose = normalized.dispose
+        if (dispose !== undefined) {
+          // 插件自己的清理函数也挂到 fiber 上，由 Cordis 级联执行。
+          ctx.effect(() => dispose)
+        }
+        ctx.effect(() => {
+          try {
+            return attachStyle(entry)
+          } catch (error) {
+            warn(`[ui-plugins] 插件 ${entry.id} 的样式注入出错`, error)
+            return () => {}
+          }
+        })
+        instance = normalized
+      },
+    })
     try {
-      value = await apply(api)
+      await fiber
     } catch (error) {
-      releaseServices(owned, owner)
-      warn(`[ui-plugins] 插件 ${entry.id} 的 apply 出错`, error)
-      return undefined
+      failure = error
     }
-    const instance = normalizeInstance(value, api)
     if (instance === undefined) {
-      releaseServices(owned, owner)
-      warn(`[ui-plugins] 插件 ${entry.id} 的 apply 没有返回 render 表`)
-      return undefined
-    }
-    // 加载期间插件可能已被替换/移除：过期的实例直接清掉，不覆盖新实例。
-    if (disposed || entries.get(entry.id)?.rev !== entry.rev) {
-      try {
-        instance.dispose?.()
-      } catch (error) {
-        warn(`[ui-plugins] 插件 ${entry.id} 的 dispose 出错`, error)
+      if (failure === undefined) {
+        warnOnce(
+          `${moduleKey(entry)}:apply`,
+          `[ui-plugins] 插件 ${entry.id} 的 apply 没有返回 render 表`,
+        )
+      } else {
+        warnOnce(`${moduleKey(entry)}:apply`, `[ui-plugins] 插件 ${entry.id} 应用失败`, failure)
       }
-      releaseServices(owned, owner)
+      await fiber.dispose().catch(() => {})
       return undefined
     }
-    let detachStyles: () => void = () => {}
-    try {
-      detachStyles = attachStyle(entry)
-    } catch (error) {
-      warn(`[ui-plugins] 插件 ${entry.id} 的样式注入出错`, error)
+    // 加载期间插件可能已被替换/移除：过期的 fiber 直接卸载，不覆盖新实例。
+    if (disposed || entries.get(entry.id)?.rev !== entry.rev) {
+      await fiber.dispose().catch(() => {})
+      return undefined
     }
-    applied.set(entry.id, { entry, instance, owner, provides: [...owned], detachStyles })
+    applied.set(entry.id, { entry, instance, fiber })
     return instance
   }
 
@@ -832,14 +824,18 @@ export function createPluginRuntime(
       try {
         const nextEntries = new Map(next.entries.map((entry) => [entry.id, entry] as const))
         const replaced: PluginBootEntry[] = []
+        const removals: string[] = []
         for (const [id, old] of entries) {
           const target = nextEntries.get(id)
           if (target !== undefined && target.rev === old.rev && sameRows(target.rows, old.rows)) {
             continue
           }
           if (target !== undefined) replaced.push(target)
-          // 先 dispose 旧实例（含服务注销与样式清理），再应用新制品。
-          removeApplied(id)
+          removals.push(id)
+        }
+        // 先逐个 await 旧 fiber 的级联卸载，再注册/应用新制品。
+        for (const id of removals) {
+          await removeApplied(id)
           rowGroups.delete(id)
         }
         entries = nextEntries
@@ -861,14 +857,13 @@ export function createPluginRuntime(
         listeners.delete(listener)
       }
     },
-    dispose: () => {
+    dispose: async () => {
       if (disposed) return
       disposed = true
-      for (const id of [...applied.keys()]) removeApplied(id)
+      for (const id of [...applied.keys()]) await removeApplied(id)
       rowGroups.clear()
       loading.clear()
       moduleCache.clear()
-      services.clear()
       listeners.clear()
     },
   }

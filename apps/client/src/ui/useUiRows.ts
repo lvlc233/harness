@@ -87,7 +87,7 @@ export function useUiRows(): ResolvedRows {
       controller.abort()
       stopRevisionWatch?.()
       unsubscribe?.()
-      runtime?.dispose()
+      runtime?.dispose().catch(() => {})
     }
   }, [])
   return rows

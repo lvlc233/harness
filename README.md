@@ -97,7 +97,7 @@ export default function apply(api) {
 
 页面读图后按行懒加载 `client.js`（首次渲染才 `import()`，URL 带 `?rev=` 破缓存），`apply(api)` 每个插件只调一次：
 
-- `api = { React, h, Fragment, modules, provide, get }`。`modules` 是固定模块表（`react` / `react-dom` / `react-dom/client`），插件在清单 `external` 里声明依赖的外部模块，缺一个就不应用该插件；`provide/get` 是插件间服务，`inject` 的插件先应用。
+- `api = { React, h, Fragment, modules, ctx, provide, get, effect }`。每个插件是一个真正的 Cordis fiber：`provide/get/effect` 代理到该 fiber 的 `ctx.provide/ctx.get/ctx.effect`，卸载时由 Cordis 级联撤回服务、执行 effect cleanup；`api.ctx` 就是插件自己的 Cordis Context，服务级依赖可以自行 `ctx.inject([...], cb)`。`modules` 是固定模块表（`react` / `react-dom` / `react-dom/client`），插件在清单 `external` 里声明依赖的外部模块，缺一个就不应用该插件；`inject` 的插件先应用（拓扑顺序由宿主给）。
 - `apply` 返回 `{ render: { [rowId]: (props) => ReactNode }, dispose? }`；`styles` 里的相对路径会注入 `<link data-ui-plugin>`，移除时删掉。
 
 热替换：`GET /ui-plugins/events`（SSE）推 revision；页面按 `entry.id + entry.rev` diff——新增只注册行，变更先 `dispose` 再应用，移除清行、注销服务、删样式；`release` 不一致才整页重载，`sync` 失败也重载兜底。同 id 覆盖内建行、新 id 追加，之后仍走 `ui.rows.json` 覆盖。启用/禁用：`<home>/ui-plugins/config.json` 的 `{ "disabled": ["@local/ui-hello"] }`。插件是本地受信代码，加载即执行，协议不含沙箱。

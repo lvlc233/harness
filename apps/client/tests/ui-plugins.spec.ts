@@ -1,11 +1,13 @@
 /**
- * UI 插件运行时的纯函数契约：启动图校验、行合并、固定模块表与服务依赖、
- * 按 entry.rev 热替换、release 变化与热替换失败时的整页重载兜底。不触碰
- * 浏览器 API（import、EventSource、location 与样式注入都是注入的替身）。
+ * UI 插件运行时的契约：启动图校验、行合并、Cordis 内核（服务/effect/级联
+ * 卸载）、按 entry.rev 热替换、release 变化与热替换失败时的整页重载兜底。
+ * Cordis 在 node 里真实运行；模块加载、样式注入、EventSource 与 reload 都是
+ * 注入的替身，不碰 location/document。
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as React from 'react'
+import { Context } from 'cordis'
 import {
   createPluginRuntime,
   loadPluginBoot,
@@ -16,7 +18,6 @@ import {
   type PluginBoot,
   type PluginBootEntry,
   type PluginBootRelease,
-  type PluginInstance,
   type UiPluginApi,
   type UiPluginRowDef,
 } from '../src/ui/plugins.ts'
@@ -136,7 +137,7 @@ interface ModuleOptions {
   readonly onApply?: (api: UiPluginApi) => void
   /** 行渲染表；默认空表。 */
   readonly render?: Readonly<Record<string, (props: Record<string, unknown>, api: UiPluginApi) => React.ReactNode>>
-  /** `dispose` 里执行的动作。 */
+  /** 插件自带的 dispose（宿主会把它注册成 fiber 上的 effect）。 */
   readonly onDispose?: () => void
 }
 
@@ -161,6 +162,16 @@ function moduleWith(options: ModuleOptions = {}): unknown {
 /** 把带 `?rev=` 的加载 URL 还原成模块表里的键。 */
 function moduleKeyOf(url: string): string {
   return url.split('?')[0] ?? url
+}
+
+/**
+ * 造一个按插件目录返回模块的加载器。
+ *
+ * @param modules - 模块表，键是不带 query 的 URL。
+ * @returns 加载器。
+ */
+function loaderFrom(modules: ReadonlyMap<string, unknown>): TestLoader {
+  return loaderFor((url) => modules.get(moduleKeyOf(url)) ?? moduleWith({}))
 }
 
 test('合法插件行通过，可选字段按类型保留', () => {
@@ -293,7 +304,7 @@ test('不改入参：默认行与插件声明保持原样', () => {
   assert.equal('component' in (boot.entries[0]?.rows[0] ?? {}), false)
 })
 
-test('插件行渲染时拿到行属性与宿主绑定：React、固定模块表、服务', async () => {
+test('插件行渲染时拿到行属性与宿主绑定：React、固定模块表、Cordis ctx 与服务', async () => {
   let seenProps: Record<string, unknown> | undefined
   let seenApi: UiPluginApi | undefined
   let applyApi: UiPluginApi | undefined
@@ -326,7 +337,11 @@ test('插件行渲染时拿到行属性与宿主绑定：React、固定模块表
   assert.equal(seenApi?.modules.get('react'), React)
   assert.equal(seenApi?.modules.get('react-dom/client') !== undefined, true)
   assert.equal(seenApi?.modules.has('lodash'), false)
+  // ctx 是真实的 Cordis Context，provide/get 代理到它。
+  assert.equal(Context.is(seenApi?.ctx), true)
   assert.equal(applyApi?.get('spy-service'), 42)
+  assert.equal(typeof applyApi?.effect, 'function')
+  await runtime.dispose()
 })
 
 test('external 缺模块名时不应用插件、行留空且只告警一次', async () => {
@@ -345,14 +360,127 @@ test('external 缺模块名时不应用插件、行留空且只告警一次', as
     bootOf([entryOf('@local/ext', { external: ['lodash'], rows: [{ id: 'row', slot: 'stage' }] })]),
     { load: loader.load, table: new Map([['lodash', {}]]) },
   )
-  assert.ok(await withTable.load('@local/ext') !== undefined)
+  const instance = await withTable.load('@local/ext')
+  assert.ok(instance !== undefined)
   assert.equal(loader.urls.length, 1)
-  // 应用成功但没声明行的 render：渲染 null 并告警（由行组件用同一个 warn）。
-  const instance: PluginInstance | undefined = await withTable.load('@local/ext')
+  // 应用成功但没声明行的 render：渲染 null 并告警。
   assert.equal(renderPluginRow('@local/ext', 'row', instance, {}, (message) => warnings.push(message)), null)
+  await runtime.dispose()
+  await withTable.dispose()
 })
 
-test('按 entry.rev 缓存：同 rev 只 load/apply 一次，新 rev 重新加载并 dispose 旧实例', async () => {
+test('provide/get 走 Cordis：依赖插件先应用，provider 卸载后 get 不再有值', async () => {
+  let bSees: unknown = 'unset'
+  let bApi: UiPluginApi | undefined
+  const modules = new Map<string, unknown>()
+  modules.set('/ui-plugins/a/client.js', moduleWith({
+    onApply: (api) => api.provide('dep-svc', 'A'),
+  }))
+  modules.set('/ui-plugins/b/client.js', moduleWith({
+    onApply: (api) => {
+      bApi = api
+      bSees = api.get('dep-svc')
+    },
+  }))
+  const loader = loaderFrom(modules)
+  const runtime = createPluginRuntime(
+    bootOf([
+      entryOf('@local/b', { inject: ['@local/a'], rows: [{ id: 'b-row', slot: 'stage' }] }),
+      entryOf('@local/a', { rows: [{ id: 'a-row', slot: 'stage' }] }),
+    ]),
+    { load: loader.load },
+  )
+  assert.ok(await runtime.load('@local/b') !== undefined)
+  assert.equal(bSees, 'A')
+  // 宿主把 A 从启动图里去掉、B 不变：A 的 fiber 卸载，服务被 Cordis 撤回。
+  await runtime.sync(bootOf([entryOf('@local/b', { inject: ['@local/a'] })], { revision: 'boot-2' }))
+  assert.equal(bApi?.get('dep-svc'), undefined)
+  assert.deepEqual(runtime.rows().map((row) => row.id), ['b-row'])
+  await runtime.dispose()
+})
+
+test('effect：apply 注册的 effect 在 fiber 卸载（替换/移除）时各执行一次', async () => {
+  const cleanups: string[] = []
+  const bootFor = (rev: string): PluginBoot => bootOf([
+    entryOf('@local/effect', { rev, rows: [{ id: 'effect-row', slot: 'stage' }] }),
+  ])
+  const loader = loaderFor((url) => {
+    const rev = /rev=([^&]+)/.exec(url)?.[1] ?? ''
+    return {
+      default: (api: UiPluginApi) => {
+        api.effect(() => () => cleanups.push(rev))
+        return { render: { 'effect-row': renderA } }
+      },
+    }
+  })
+  const runtime = createPluginRuntime(bootFor('r1'), { load: loader.load })
+  await runtime.load('@local/effect')
+  assert.deepEqual(cleanups, [])
+  // 替换 rev：旧 fiber 卸载执行 r1 cleanup，新 fiber 注册 r2。
+  await runtime.sync(bootFor('r2'))
+  assert.deepEqual(cleanups, ['r1'])
+  // 移除插件：r2 cleanup 执行。
+  await runtime.sync(bootOf([], { revision: 'boot-3' }))
+  assert.deepEqual(cleanups, ['r1', 'r2'])
+  await runtime.dispose()
+})
+
+test('级联：移除 A 只执行 A 的 effect，B 的 effect 不动', async () => {
+  const cleanups: string[] = []
+  const modules = new Map<string, unknown>()
+  const effectModule = (name: string): unknown => ({
+    default: (api: UiPluginApi) => {
+      api.effect(() => () => cleanups.push(name))
+      return { render: {} }
+    },
+  })
+  modules.set('/ui-plugins/a/client.js', effectModule('a'))
+  modules.set('/ui-plugins/b/client.js', effectModule('b'))
+  const loader = loaderFrom(modules)
+  const runtime = createPluginRuntime(
+    bootOf([
+      entryOf('@local/a', { rows: [{ id: 'a-row', slot: 'stage' }] }),
+      entryOf('@local/b', { rows: [{ id: 'b-row', slot: 'overlay' }] }),
+    ]),
+    { load: loader.load },
+  )
+  await runtime.load('@local/a')
+  await runtime.load('@local/b')
+  await runtime.sync(bootOf([entryOf('@local/b', { rows: [{ id: 'b-row', slot: 'overlay' }] })], { revision: 'boot-2' }))
+  assert.deepEqual(cleanups, ['a'])
+  assert.deepEqual(runtime.rows().map((row) => row.id), ['b-row'])
+  await runtime.sync(bootOf([], { revision: 'boot-3' }))
+  assert.deepEqual(cleanups, ['a', 'b'])
+  await runtime.dispose()
+})
+
+test('插件 apply 抛错：该插件所有行渲染 null + warn，其他插件不受影响', async () => {
+  const warnings: string[] = []
+  const modules = new Map<string, unknown>()
+  modules.set('/ui-plugins/good/client.js', moduleWith({ render: { 'good-row': renderA } }))
+  modules.set('/ui-plugins/bad/client.js', {
+    default: () => {
+      throw new Error('boom-apply')
+    },
+  })
+  const loader = loaderFrom(modules)
+  const runtime = createPluginRuntime(
+    bootOf([
+      entryOf('@local/good', { rows: [{ id: 'good-row', slot: 'stage' }] }),
+      entryOf('@local/bad', { rows: [{ id: 'bad-row', slot: 'overlay' }] }),
+    ]),
+    { load: loader.load, warn: (message) => warnings.push(message) },
+  )
+  assert.equal(await runtime.load('@local/bad'), undefined)
+  assert.ok(warnings.some((message) => message.includes('@local/bad')))
+  const good = await runtime.load('@local/good')
+  assert.ok(good !== undefined)
+  assert.deepEqual(runtime.rows().map((row) => row.id), ['good-row', 'bad-row'])
+  assert.equal(renderPluginRow('@local/bad', 'bad-row', undefined, {}, (message) => warnings.push(message)), null)
+  await runtime.dispose()
+})
+
+test('按 entry.rev 缓存：同 rev 只 load/apply 一次，新 rev 重新加载并卸载旧 fiber', async () => {
   let applies = 0
   let disposals = 0
   const loader = loaderFor(() => ({
@@ -379,11 +507,13 @@ test('按 entry.rev 缓存：同 rev 只 load/apply 一次，新 rev 重新加�
   await runtime.sync(bootOf([entryOf('@local/a', { rev: 'r1', rows: [{ id: 'row', slot: 'stage' }] })], { revision: 'boot-2' }))
   assert.equal(applies, 1)
   assert.equal(loader.urls.length, 1)
-  // 新 rev：先 dispose 旧实例，再加载并应用新制品。
+  // 新 rev：先卸载旧 fiber（触发插件 dispose），再加载并应用新制品。
   await runtime.sync(bootOf([entryOf('@local/a', { rev: 'r2', rows: [{ id: 'row', slot: 'stage' }] })], { revision: 'boot-3' }))
   assert.equal(applies, 2)
   assert.equal(disposals, 1)
   assert.match(loader.urls[1] ?? '', /rev=r2/)
+  await runtime.dispose()
+  assert.equal(disposals, 2)
 })
 
 test('sync diff：新增惰性注册、不变保留实例、移除后行消失并清理实例/服务/样式', async () => {
@@ -404,7 +534,7 @@ test('sync diff：新增惰性注册、不变保留实例、移除后行消失�
     },
     render: { 'c-row': renderA },
   }))
-  const loader = loaderFor((url) => modules.get(moduleKeyOf(url)) ?? moduleWith({}))
+  const loader = loaderFrom(modules)
   const attached: string[] = []
   const detached: string[] = []
   const runtime = createPluginRuntime(
@@ -439,44 +569,12 @@ test('sync diff：新增惰性注册、不变保留实例、移除后行消失�
   // 新增插件只注册行，还没有加载模块。
   assert.equal(loader.urls.some((url) => url.startsWith('/ui-plugins/c/')), false)
   assert.equal(notified.length, 1)
-  // 移除的插件：dispose 一次、它的服务注销、样式 link 删掉。
+  // 移除的插件：fiber 卸载 → dispose 一次、样式清理一次，服务被 Cordis 撤回。
   assert.equal(disposals, 1)
   assert.deepEqual(detached, ['@local/b'])
   await runtime.load('@local/c')
   assert.equal(serviceSeen, undefined)
-})
-
-test('inject 依赖先应用，服务可被依赖方读取；重复 provide 告警并保留先注册的', async () => {
-  const order: string[] = []
-  let bSaw: unknown = 'unset'
-  const warnings: string[] = []
-  const loader = loaderFor((url) => {
-    const dir = url.split('/')[2] ?? ''
-    return moduleWith({
-      onApply: (api) => {
-        order.push(dir)
-        if (dir === 'a') api.provide('shared', 'A')
-        if (dir === 'b') bSaw = api.get('shared')
-        if (dir === 'c') api.provide('shared', 'C')
-      },
-    })
-  })
-  const runtime = createPluginRuntime(
-    bootOf([
-      entryOf('@local/b', { inject: ['@local/a'], rows: [{ id: 'b-row', slot: 'stage' }] }),
-      entryOf('@local/a', { rows: [{ id: 'a-row', slot: 'stage' }] }),
-      entryOf('@local/c', { rows: [{ id: 'c-row', slot: 'overlay' }] }),
-    ]),
-    { load: loader.load, warn: (message) => warnings.push(message) },
-  )
-  assert.ok(await runtime.load('@local/b') !== undefined)
-  assert.deepEqual(order, ['a', 'b'])
-  assert.equal(bSaw, 'A')
-  const cInstance = await runtime.load('@local/c')
-  assert.ok(cInstance !== undefined)
-  assert.deepEqual(order, ['a', 'b', 'c'])
-  assert.equal(cInstance.api.get('shared'), 'A')
-  assert.equal(warnings.some((message) => message.includes('shared')), true)
+  await runtime.dispose()
 })
 
 test('inject 成环不死循环，环上的插件各自只应用一次', async () => {
@@ -500,6 +598,7 @@ test('inject 成环不死循环，环上的插件各自只应用一次', async (
   ])
   assert.ok(instance !== undefined)
   assert.deepEqual(applied, ['y', 'x'])
+  await runtime.dispose()
 })
 
 test('依赖不在启动图里时当前插件不应用，行留空', async () => {
@@ -512,6 +611,7 @@ test('依赖不在启动图里时当前插件不应用，行留空', async () =>
   assert.equal(await runtime.load('@local/orphan'), undefined)
   assert.ok(warnings.some((message) => message.includes('@local/missing')))
   assert.equal(renderPluginRow('@local/orphan', 'orphan-row', undefined, {}, (message) => warnings.push(message)), null)
+  await runtime.dispose()
 })
 
 test('release 不同时整页重载而不是热替换', async () => {
@@ -530,6 +630,7 @@ test('release 不同时整页重载而不是热替换', async () => {
   assert.equal(reloads, 1)
   assert.equal(runtime.rows().length, 0)
   assert.equal(loader.urls.length, 0)
+  await runtime.dispose()
 })
 
 test('热替换过程抛错时整页重载兜底', async () => {
@@ -547,6 +648,7 @@ test('热替换过程抛错时整页重载兜底', async () => {
   await runtime.sync(bootOf([entryOf('@local/b')], { revision: 'boot-2' }))
   assert.equal(reloads, 1)
   assert.deepEqual(runtime.rows().map((row) => row.id), ['b-row'])
+  await runtime.dispose()
 })
 
 test('revision 变化触发 onChange，相同 revision 与坏推送静默', () => {
