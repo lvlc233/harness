@@ -323,3 +323,28 @@ test('remove detaches the record: append throws and no further events are publis
   // 已提交日志仍可读。
   assert.deepEqual(record.deriveMessages(), [{ role: 'user', content: 'a' }])
 })
+
+test('request/header 可带本步工具名，省略时形状与旧日志一致', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r19'))
+
+  const withTools = record.append('request/header', {
+    step: 1,
+    provider: 'p',
+    model: 'm',
+    tools: ['read', 'write'],
+  })
+  assert.deepEqual(withTools.data, {
+    step: 1,
+    provider: 'p',
+    model: 'm',
+    tools: ['read', 'write'],
+  })
+
+  const withoutTools = record.append('request/header', { step: 2, provider: 'p', model: 'm' })
+  assert.deepEqual(withoutTools.data, { step: 2, provider: 'p', model: 'm' })
+
+  // 请求头只进日志，不投影进模型历史。
+  assert.deepEqual(record.deriveMessages(), [])
+  await ctx.fiber.dispose()
+})

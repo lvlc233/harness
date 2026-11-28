@@ -63,7 +63,7 @@ record.events()     // readonly RecordEvent[], frozen, in seq order
 
 `append()` returns the committed `RecordEvent` and assigns `seq` densely from 0, plus one `time` epoch-millisecond timestamp. The payload must round-trip through JSON losslessly: `bigint`, functions, symbols, `undefined` values, non-finite numbers, cycles, sparse array holes, and non-plain objects (`Date`, `Map`, class instances) are rejected with `record event data is not lossless JSON at <path>: <reason>`, and a rejected payload commits nothing.
 
-Besides the three message events, the loop writes durable lifecycle events: `turn/start { input, source? }`, `turn/end { steps, outcome }`, `step/start { index }`, `step/end { index, toolCalls }`, `request/header { step, provider, model }`, and `assistant/attempt { step, outcome, error? }`. They are logged but not projected into model history, so replay can reconstruct turn/step boundaries and failed model attempts without changing what the model sees.
+Besides the three message events, the loop writes durable lifecycle events: `turn/start { input, source? }`, `turn/end { steps, outcome }`, `step/start { index }`, `step/end { index, toolCalls }`, `request/header { step, provider, model, tools? }`, and `assistant/attempt { step, outcome, error? }`. `request/header.tools` lists the tool names that step advertised to the model, in schema order, and is omitted when the step sent no tools — so a log without it keeps its old shape. These events are logged but not projected into model history, so replay can reconstruct turn/step boundaries and each step's model route and tool surface without changing what the model sees.
 
 ### Derive model history
 
@@ -223,7 +223,7 @@ The `<reason>` after the JSON path is one of `non-finite number`, `unsupported b
 | [`src/index.ts`](src/index.ts) | `RecordStore` service: `create`, `get`, `list`, `remove`, the projection table, `spawn` for forks, `publishAppend`, the `ctx.records` augmentation, default export |
 | [`src/record.ts`](src/record.ts) | `Record`: append validation, derived history, `fork`, and the `record/append` event declaration |
 | [`src/types.ts`](src/types.ts) | `RecordId`, `RecordSeq`, `CallId`, `AssistantToolCall`, `Message`, `RecordEventMap`, `RecordEventType`, `RecordEvent`, `MessageProjection`, `AppendOptions`, `RecordMeta` |
-| [`tests/record.spec.ts`](tests/record.spec.ts) | The nineteen behavior contracts: commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, and events |
+| [`tests/record.spec.ts`](tests/record.spec.ts) | The twenty behavior contracts: commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, events, and the lifecycle header |
 
 </details>
 
@@ -236,7 +236,7 @@ The package-level contract is enough for most consumers; read these when you nee
 
 - [`src/record.ts`](src/record.ts) — the lossless-JSON snapshot validator, the three built-in projections, and fork, in one file.
 - [`src/types.ts`](src/types.ts) — the vocabulary, including the extensible `RecordEventMap` and the `AppendOptions` surface control.
-- [`tests/record.spec.ts`](tests/record.spec.ts) — sixteen contracts; its `test/note` augmentation is the worked example of adding an event type.
+- [`tests/record.spec.ts`](tests/record.spec.ts) — twenty contracts; its `test/note` augmentation is the worked example of adding an event type.
 - [`../../agent/loop/src/index.ts`](../../agent/loop/src/index.ts) — the caller that maps derived messages onto `@new-harness/llm`'s message shape.
 
 -----
@@ -279,7 +279,7 @@ These are current constraints of the contract, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate; `RecordStore`, `Record`, and every exported type carry JSDoc.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's nineteen cover commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, and events.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty cover commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, events, and the lifecycle header.
 - `package.json` exports `.` → `src/index.ts` and `./types` → `src/types.ts`; the root re-exports all types and the `Record` class, while the subpath is the declaration-merging target for `RecordEventMap`. `cordis` and `@new-harness/brand` are peer dependencies.
 - The record is the repository's source of truth for model history: `@new-harness/llm` accepts an already-built `LlmMessage[]`, and the loop maps `deriveMessages()` output onto it. This package never imports the LLM package.
 

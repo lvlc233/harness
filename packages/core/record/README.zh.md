@@ -63,7 +63,7 @@ record.events()     // readonly RecordEvent[], frozen, in seq order
 
 `append()` 返回已提交的 `RecordEvent`，`seq` 从 0 开始连续分配，另外打一个 `time` epoch 毫秒时间戳。负载必须能无损往返 JSON：`bigint`、函数、symbol、值为 `undefined` 的字段、非有限数、环、稀疏数组空洞，以及非普通对象（`Date`、`Map`、类实例）都会以 `record event data is not lossless JSON at <path>: <reason>` 被拒绝，而被拒绝的负载什么也不会提交。
 
-除了三种消息事件，loop 还会写持久化生命周期事件：`turn/start { input, source? }`、`turn/end { steps, outcome }`、`step/start { index }`、`step/end { index, toolCalls }`、`request/header { step, provider, model }` 与 `assistant/attempt { step, outcome, error? }`。它们只进日志，不投影进模型历史，所以重放能重建 turn/step 边界与失败的模型尝试，而模型看到的内容不变。
+除了三种消息事件，loop 还会写持久化生命周期事件：`turn/start { input, source? }`、`turn/end { steps, outcome }`、`step/start { index }`、`step/end { index, toolCalls }`、`request/header { step, provider, model, tools? }` 与 `assistant/attempt { step, outcome, error? }`。`request/header.tools` 按 schema 顺序列出这一步发给模型的工具名，这一步没有工具时省略该字段——所以没有它的旧日志形状不变。这些事件只进日志，不投影进模型历史，所以重放能重建 turn/step 边界，以及每一步的模型路由与工具面，而模型看到的内容不变。
 
 ### 派生模型历史
 
@@ -223,7 +223,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 | [`src/index.ts`](src/index.ts) | `RecordStore` 服务：`create`、`get`、`list`、`remove`、projection 表、为 fork 服务的 `spawn`、`publishAppend`、`ctx.records` 增强与默认导出 |
 | [`src/record.ts`](src/record.ts) | `Record`：追加校验、派生历史、`fork`，以及 `record/append` 事件声明 |
 | [`src/types.ts`](src/types.ts) | `RecordId`、`RecordSeq`、`CallId`、`AssistantToolCall`、`Message`、`RecordEventMap`、`RecordEventType`、`RecordEvent`、`MessageProjection`、`AppendOptions`、`RecordMeta` |
-| [`tests/record.spec.ts`](tests/record.spec.ts) | 十九条行为契约：提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表与事件 |
+| [`tests/record.spec.ts`](tests/record.spec.ts) | 二十条行为契约：提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表、事件与生命周期请求头 |
 
 </details>
 
@@ -236,7 +236,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 
 - [`src/record.ts`](src/record.ts)——无损 JSON 快照校验、三个内置 projection 与 fork 都在一个文件里。
 - [`src/types.ts`](src/types.ts)——词汇表，包括可合并扩展的 `RecordEventMap` 与 `AppendOptions` 的表面控制。
-- [`tests/record.spec.ts`](tests/record.spec.ts)——十六条契约；里面的 `test/note` 增强就是新增 event 类型的完整示例。
+- [`tests/record.spec.ts`](tests/record.spec.ts)——二十条契约；里面的 `test/note` 增强就是新增 event 类型的完整示例。
 - [`../../agent/loop/src/index.ts`](../../agent/loop/src/index.ts)——把派生消息映射到 `@new-harness/llm` 消息形状的调用方。
 
 -----
@@ -279,7 +279,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 <summary>维护者的工作上下文——点击展开</summary>
 
 - `npm run check`——TypeScript 加导出 JSDoc 门禁；`RecordStore`、`Record` 与每个导出类型都写了 JSDoc。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包十九条覆盖提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表与事件。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十条覆盖提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表、事件与生命周期请求头。
 - `package.json` 导出 `.` → `src/index.ts` 与 `./types` → `src/types.ts`；包根再导出全部类型与 `Record` 类，子路径则是 `RecordEventMap` 的声明合并入口。`cordis` 与 `@new-harness/brand` 是 peer dependency。
 - record 是仓库里模型历史的事实来源：`@new-harness/llm` 接受已经构造好的 `LlmMessage[]`，由 loop 把 `deriveMessages()` 的输出映射过去。本包从不 import LLM 包。
 

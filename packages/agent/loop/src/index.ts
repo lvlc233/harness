@@ -265,8 +265,9 @@ class LoopDriver implements AgentDriver {
   /**
    * 执行一轮：写用户消息，然后按 ReAct 跑 step 循环，直到模型不再请求工具。
    *
-   * 每一步：context 组装材料 → 调模型 → 没有 tool calls 就收尾；有则把
-   * assistant 的 tool calls 写进 record、执行工具、把结果写回去，再进入下一步。
+   * 每一步：context 组装材料 → 写 `request/header`（含当步工具名）→ 调模型 →
+   * 没有 tool calls 就收尾；有则把 assistant 的 tool calls 写进 record、执行
+   * 工具、把结果写回去，再进入下一步。
    * @param agent - 只读的 agent 视图，作为上下文身份。
    * @param host - 取注入内容与上报状态。
    * @param record - 绑定的 record。
@@ -292,11 +293,6 @@ class LoopDriver implements AgentDriver {
     for (let step = 0; step < maxSteps; step += 1) {
       this.#turnSteps += 1
       record.append('step/start', { index: this.#turnSteps })
-      record.append('request/header', {
-        step: this.#turnSteps,
-        provider: binding.route.provider,
-        model: binding.route.model,
-      })
       const derived = record.deriveMessages().map(toLlmMessage)
       const messages = binding.compact === undefined ? derived : await binding.compact(derived)
       const injected = host.takeInjected().map((injection) => injection.content)
@@ -306,6 +302,17 @@ class LoopDriver implements AgentDriver {
         messages,
         injected,
         tools: this.#ctx.tools.schemas(binding.toolFilter, scopeKeysOf(agent, binding)),
+      })
+      // 工具面来自组装结果，而不是重新问注册表：deferred 工具的过滤与 context
+      // 层贡献的 schema 都在 assembly.tools 里定型，header 记的就是这一步真正
+      // 发出去的工具名。没有工具时省略该字段，与旧日志形状保持兼容。
+      record.append('request/header', {
+        step: this.#turnSteps,
+        provider: binding.route.provider,
+        model: binding.route.model,
+        ...(assembly.tools.length === 0
+          ? {}
+          : { tools: assembly.tools.map((tool) => tool.name) }),
       })
       const system = [assembly.system, binding.systemPrompt ?? '']
         .filter((part) => part.length > 0)

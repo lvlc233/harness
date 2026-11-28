@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/tools` 提供 `ctx.tools`：一个声明工具、并执行模型给出的一批调用的 `ToolRegistry`。一条声明包含名字、说明、模型看到的 JSON Schema 参数，以及 `execute(input, context)` 函数。`execute(calls, options)` 用有界 worker 池跑这些调用——默认同时十条——按输入顺序为每条调用返回一条结果，各带 `callId`、`name`、`content` 与 `isError`。单条调用失败从不拒绝整批：未知工具、参数无法解析、工具抛错，或工具返回 `isError: true`，都变成那一条的错误结果。只有两种情况会拒绝 `execute()`：选项不合法，以及取消信号让后续调用不再被调度。本包不认识 agent、record 或 loop；它接收已解析好的调用，返回文本结果。
+`@new-harness/tools` 提供 `ctx.tools`：一个声明工具、并执行模型给出的一批调用的 `ToolRegistry`。一条声明包含名字、说明、模型看到的 JSON Schema 参数，以及 `execute(input, context)` 函数。`execute(calls, options)` 用有界 worker 池跑这些调用——默认同时十条——按输入顺序为每条调用返回一条结果，各带 `callId`、`name`、`content` 与 `isError`。单条调用失败从不拒绝整批：未知工具、参数无法解析、工具抛错，或工具返回 `isError: true`，都变成那一条的错误结果。只有两种情况会拒绝 `execute()`：选项不合法，以及取消信号让后续调用不再被调度。某个 scope 还可以用 `restrict({ allow, deny })` 为自己限制全局工具；`scopes` 可以是链，离得最近的层生效。声明可以带可选的 `scope` key：`schemas(filter, scope)` 与 `execute(calls, { scope })` 把全局层与该 scope 层合并，重名时 scope 层生效。声明还可以标成 `deferred`，让它默认不进 `schemas()`，直到 `activate(name)` 放出；激活是注册表级、栈式的。loop 把 agent id 当作 scope；本包仍然不认识 agent、record 或 loop。
 
 ## 目录
 
@@ -65,6 +65,28 @@ execution.results // same order as the calls:
 
 `arguments` 是模型产出的 JSON 字符串；空串按 `{}` 解析。假设还有第三条调用的工具抛错：它会变成 `{ content: 'tool "boom" failed: kaboom', isError: true }`，其他调用不受影响。
 
+### 延迟一个工具，直到它被激活
+
+```text
+ctx.tools.declare({
+  name: 'search_docs',
+  description: 'search the docs',
+  parameters: { type: 'object' },
+  execute() {
+    return { content: '…' }
+  },
+}, { deferred: true })
+
+ctx.tools.schemas()        // [] — 已声明为 deferred，但还没激活
+ctx.tools.listDeferred()   // ['search_docs']
+
+const release = ctx.tools.activate('search_docs')
+ctx.tools.schemas()        // [{ name: 'search_docs', description: 'search the docs', parameters: … }]
+release()                  // 又隐藏起来
+```
+
+`deferred` 只影响 `schemas()`，从不影响 `execute()`：指名一个 deferred 工具的调用照常执行。激活是注册表级的：一次 `activate()` 让该名字对每个 scope 的 `schemas()` 都可见，没有按会话或按 agent 的激活。每次 `activate()` 压一层，返回的 disposer 只撤自己那层，所以激活两次就需要两个 disposer 才能重新隐藏；对同一个 disposer 重复调用是空操作。`listDeferred()` 按声明顺序列出已声明但未激活的 deferred 名字。对从未声明过的名字调用 `activate()` 会抛 `unknown tool "<name>"`。`restrict()` 仍然叠在上面：某个 scope 拒绝的已激活工具，在那个 scope 里依旧不可见。
+
 ### 限制并发与取消
 
 ```text
@@ -118,13 +140,17 @@ maxParallelToolCalls not a positive integer    -> throws before any call runs
 
 `declare()` 用 `tool "<name>" is already declared` 拒绝重名，存下 `Object.freeze({ ...definition })`，并把移除动作注册成 `ctx.tools` 所在 context 上的 effect。返回的 disposer 只删自己那一条，所以被释放后重新声明的同名工具不会被旧 disposer 删掉。`schemas()` 按声明顺序返回冻结数组，元素是冻结的 `{ name, description, parameters }`；`parameters` 原样透传，本包既不校验也不解析它。
 
+### 延迟工具
+
+`declare(..., { deferred: true })` 把该名字记进一张注册表级的表，按名字索引、按首次声明排序，而声明本身仍留在它自己的 scope 层。`schemas()` 让每条合并后的条目都过一遍这张表：只要有任意一条声明标了 deferred，该名字在激活深度为正之前都不可见。`activate()` 给同名计数器加一，并返回一个幂等的、把计数减一的 disposer，所以激活两次之后需要两个 disposer 才能重新隐藏。计数器刻意做成注册表级——注册表没有「会话」这个概念——并在该名字最后一条声明被释放时连同 deferred 标记一起清掉。执行路径从不看这张表，因此 `execute()`、它的错误路径与 `restrict()` 语义都不变。
+
 ### 源码地图
 
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `ToolRegistry`：`declare()`、`schemas()`、worker 池版 `execute()`、错误归一化，以及 `ctx.tools` 增强 |
-| [`src/types.ts`](src/types.ts) | `ToolDefinition`、`ToolResult`、`ToolExecutionContext`、`ToolCallResult`、`ExecuteOptions`、`ToolExecution` |
-| [`tests/tools.spec.ts`](tests/tools.spec.ts) | 十条行为契约：声明、schema 表面、顺序、错误路径、并发上限、abort |
+| [`src/types.ts`](src/types.ts) | `ToolDefinition`、`ToolResult`、`ToolExecutionContext`、`ToolCallResult`、`DeclareOptions`、`ExecuteOptions`、`ToolExecution` |
+| [`tests/tools.spec.ts`](tests/tools.spec.ts) | 行为契约：声明、schema 表面、顺序、错误路径、并发上限、abort、scope、guard 与 deferred 激活 |
 
 </details>
 
@@ -135,8 +161,8 @@ maxParallelToolCalls not a positive integer    -> throws before any call runs
 
 多数消费方看包级约定就够了；需要周边机制或设计出处时再读下面这些。
 
-- [`src/index.ts`](src/index.ts)——声明、worker 池与错误映射，总共八十行左右。
-- [`tests/tools.spec.ts`](tests/tools.spec.ts)——十条行为契约，包含上面每一条错误字符串。
+- [`src/index.ts`](src/index.ts)——声明、worker 池与错误映射。
+- [`tests/tools.spec.ts`](tests/tools.spec.ts)——行为契约，包含上面每一条错误字符串。
 - [`src/types.ts`](src/types.ts)——工具可以返回什么，执行结果又带回什么给调用方。
 
 -----
@@ -169,6 +195,8 @@ maxParallelToolCalls not a positive integer    -> throws before any call runs
 - **abort 不会自己取消工具。** 注册表只转发信号并停止调度；无视 `context.signal` 的工具在整批拒绝之后还会继续跑。
 - **并发上限是全局的。** `maxParallelToolCalls` 作用于整批而不是单个工具，多次 `execute()` 之间也没有限速或排队。
 - **声明对注册表全局可见。** 没有按 agent 或按轮次的工具可见性；过滤归调用方（context 层负责合并 schema）或另一个注册表。
+- **激活是注册表级的。** 一个 deferred 工具对整个注册表要么隐藏要么可见：一次 `activate()` 会作用到每个 scope 的 `schemas()`，没有按会话、按 agent 或按轮次的激活。需要隔离激活的调用方应把工具分到不同注册表里，用名字区分。
+- **deferred 是名字的属性，不是 scope 的。** deferred 标记与激活栈都按名字记，所以任意一层把某个名字标成 deferred，该名字在所有地方都默认隐藏，直到激活；不同 scope 里同名声明共享同一个激活计数。释放某个名字的最后一条声明会一并清掉它的激活状态。
 - **没有权限与沙箱。** 注册表执行任何被声明的工具；安全是声明方插件的责任。
 - **不截断结果。** 长工具输出会完整返回，除非上游有人裁剪，否则会一路进到模型。
 - **重名是拒绝而不是替换。** 重新声明必须先释放旧声明。
@@ -183,6 +211,6 @@ maxParallelToolCalls not a positive integer    -> throws before any call runs
 - `npm test`——`packages/**/tests/*.spec.ts` 下的契约测试。
 - 本包没有演示脚本；`tests/tools.spec.ts` 就是可运行的参照。
 
-执行器必须保持通用：需要加传输、权限模型或 schema 校验器的改动，属于工具本身或更上层，而不是 `ToolRegistry`。上面描述的行为以十条契约测试为准。
+执行器必须保持通用：需要加传输、权限模型或 schema 校验器的改动，属于工具本身或更上层，而不是 `ToolRegistry`。上面描述的行为以契约测试为准。
 
 </details>

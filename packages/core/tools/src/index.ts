@@ -45,11 +45,20 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** 挂载为 `ctx.tools` 的工具声明与执行服务。 */
+/**
+ * 挂载为 `ctx.tools` 的工具声明与执行服务。
+ *
+ * 声明可标记为 deferred：这类工具默认不进 `schemas()`，由 `activate()`
+ * 显式放出。deferred 标记与激活都按工具名记在注册表上，跨 scope 生效。
+ */
 export class ToolRegistry extends Service {
   private readonly layers = new ScopedLayers<ToolDefinition>()
   private readonly restrictions = new Map<string, ToolRestriction[]>()
   private readonly guards: ToolGuard[] = []
+  /** 按名字汇总的声明计数：name → 声明数与其中 deferred 的声明数；插入顺序即声明顺序。 */
+  private readonly declarations = new Map<string, { count: number; deferred: number }>()
+  /** 注册表级激活栈：name → 当前激活层数。 */
+  private readonly activations = new Map<string, number>()
 
   /**
    * 注册一个执行前守卫。守卫按注册顺序运行，第一个返回结果的中断整批中的该调用。
@@ -76,8 +85,12 @@ export class ToolRegistry extends Service {
 
   /**
    * 声明一个工具；声明随调用方 fiber 释放。
+   *
+   * `options.deferred` 为 true 时，该工具默认不出现在 `schemas()` 里，
+   * 直到有人 `activate()` 它；执行路径不受影响。deferred 标记按工具名
+   * 记在注册表上，与 scope 无关。
    * @param definition - 工具名、说明、参数声明与执行函数。
-   * @param options - 可选的 scope key。
+   * @param options - 可选的 scope key 与 deferred 标记。
    * @returns 移除该声明的 disposer。
    */
   declare(definition: ToolDefinition, options: DeclareOptions = {}): () => void {
@@ -89,7 +102,66 @@ export class ToolRegistry extends Service {
     } catch {
       throw new Error(`tool "${name}" is already declared`)
     }
-    return this.ctx.effect(() => () => remove(), `tools.declare(${name})`)
+    const entry = this.declarations.get(name) ?? { count: 0, deferred: 0 }
+    entry.count += 1
+    if (options.deferred === true) entry.deferred += 1
+    this.declarations.set(name, entry)
+    let released = false
+    return this.ctx.effect(() => () => {
+      // 同一个声明只清理一次：旧 disposer 在同名工具被重新声明后再调用，
+      // 不能把新登记的计数带走。
+      if (released) return
+      released = true
+      remove()
+      const current = this.declarations.get(name)
+      if (current === undefined) return
+      current.count -= 1
+      if (options.deferred === true) current.deferred -= 1
+      if (current.count <= 0) {
+        this.declarations.delete(name)
+        // 声明没了，激活层也没有意义；重新声明时从零开始。
+        this.activations.delete(name)
+      }
+    }, `tools.declare(${name})`)
+  }
+
+  /**
+   * 激活一个 deferred 工具，让它进入 `schemas()`。
+   *
+   * 激活是注册表级的：一次激活对所有 scope 的 `schemas()` 都生效，没有
+   * per-session 或 per-agent 的隔离。每次调用压一层，返回的 disposer 只
+   * 撤自己那一层；对同一工具激活两次，撤掉一层后它仍然可见。未知工具名
+   * 抛 `unknown tool "<name>"`。
+   * @param name - 工具名；必须已被声明过。
+   * @returns 撤销这一层激活的 disposer；重复调用只撤一次。
+   */
+  activate(name: string): () => void {
+    if (!this.declarations.has(name)) {
+      throw new Error(`unknown tool "${name}"`)
+    }
+    this.activations.set(name, (this.activations.get(name) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      const depth = (this.activations.get(name) ?? 0) - 1
+      if (depth <= 0) this.activations.delete(name)
+      else this.activations.set(name, depth)
+    }
+  }
+
+  /**
+   * 当前已声明但未激活的 deferred 工具名。
+   * @returns 按声明顺序排列的冻结数组。
+   */
+  listDeferred(): readonly string[] {
+    const names: string[] = []
+    for (const [name, entry] of this.declarations) {
+      if (entry.deferred === 0) continue
+      if ((this.activations.get(name) ?? 0) > 0) continue
+      names.push(name)
+    }
+    return Object.freeze(names)
   }
 
   /**
@@ -129,7 +201,20 @@ export class ToolRegistry extends Service {
   }
 
   /**
+   * 该工具名当前是否应出现在 schema 表面：deferred 工具只在激活期间可见。
+   * @param name - 工具名。
+   * @returns 应出现在 `schemas()` 里时为 true。
+   */
+  private isVisible(name: string): boolean {
+    const entry = this.declarations.get(name)
+    if (entry === undefined || entry.deferred === 0) return true
+    return (this.activations.get(name) ?? 0) > 0
+  }
+
+  /**
    * 已声明工具的 schema，按声明顺序；可选过滤器只保留指定 schema。
+   *
+   * deferred 且未激活的工具不在结果里；restrict 仍然在可见工具上生效。
    * @param filter - 返回 false 的工具不进入结果。
    * @param scope - 解析时使用的 scope key；省略只看全局。
    * @returns 只含 name/description/parameters 的 schema 数组。
@@ -137,6 +222,7 @@ export class ToolRegistry extends Service {
   schemas(filter?: (tool: ToolSchema) => boolean, scope?: string | readonly string[]): readonly ToolSchema[] {
     const scopes = scopesOf(scope)
     const schemas = this.layers.entriesFor(scopes)
+      .filter(([name]) => this.isVisible(name))
       .filter(([name]) => this.allows(scopes, name))
       .map(([, tool]) => Object.freeze({
         name: tool.name,

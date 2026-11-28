@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tools` provides `ctx.tools`, a `ToolRegistry` that declares tools and executes batches of model-issued calls. A declaration carries the name, the description, the JSON Schema parameters the model sees, and an `execute(input, context)` function. `execute(calls, options)` runs those calls with a bounded worker pool — ten at a time by default — and returns one result per call, in input order, each with `callId`, `name`, `content`, and `isError`. A single call's failure never rejects the batch: an unknown tool, unparsable arguments, a thrown error, or a tool that returns `isError: true` all become that call's error result. Only two things reject `execute()`: invalid options, and an abort signal that stops further calls from being scheduled. A scope can also `restrict({ allow, deny })` global tools for itself; `scopes` can be a chain and the nearest layer wins. Declarations can carry an optional `scope` key: `schemas(filter, scope)` and `execute(calls, { scope })` merge the global layer with that scope layer, with the scope winning on name collisions. The loop passes the agent id as the scope; the package still knows nothing about agents, records, or loops.
+`@new-harness/tools` provides `ctx.tools`, a `ToolRegistry` that declares tools and executes batches of model-issued calls. A declaration carries the name, the description, the JSON Schema parameters the model sees, and an `execute(input, context)` function. `execute(calls, options)` runs those calls with a bounded worker pool — ten at a time by default — and returns one result per call, in input order, each with `callId`, `name`, `content`, and `isError`. A single call's failure never rejects the batch: an unknown tool, unparsable arguments, a thrown error, or a tool that returns `isError: true` all become that call's error result. Only two things reject `execute()`: invalid options, and an abort signal that stops further calls from being scheduled. A scope can also `restrict({ allow, deny })` global tools for itself; `scopes` can be a chain and the nearest layer wins. Declarations can carry an optional `scope` key: `schemas(filter, scope)` and `execute(calls, { scope })` merge the global layer with that scope layer, with the scope winning on name collisions. A declaration can also be marked `deferred`, which keeps it out of `schemas()` until `activate(name)` releases it; activation is registry-wide and stack-shaped. The loop passes the agent id as the scope; the package still knows nothing about agents, records, or loops.
 
 ## Table of Contents
 
@@ -65,6 +65,28 @@ execution.results // same order as the calls:
 
 `arguments` is a JSON string, as the model produced it; an empty string is parsed as `{}`. Consider a third call whose tool throws: it becomes `{ content: 'tool "boom" failed: kaboom', isError: true }` and the other calls are unaffected.
 
+### Defer a tool until it is activated
+
+```text
+ctx.tools.declare({
+  name: 'search_docs',
+  description: 'search the docs',
+  parameters: { type: 'object' },
+  execute() {
+    return { content: '…' }
+  },
+}, { deferred: true })
+
+ctx.tools.schemas()        // [] — deferred and not activated yet
+ctx.tools.listDeferred()   // ['search_docs']
+
+const release = ctx.tools.activate('search_docs')
+ctx.tools.schemas()        // [{ name: 'search_docs', description: 'search the docs', parameters: … }]
+release()                  // hidden again
+```
+
+`deferred` only affects `schemas()`; it never affects `execute()`, so a call that names a deferred tool runs exactly as before. Activation is registry-wide: one `activate()` makes the name visible to every scope's `schemas()`, and there is no per-session or per-agent activation. Each `activate()` pushes one layer, and the returned disposer only pops its own layer, so activating twice needs both disposers to hide the tool again; calling a disposer more than once is a no-op. `listDeferred()` lists declared-but-unactivated deferred names in declaration order. `activate()` on a name that was never declared throws `unknown tool "<name>"`. `restrict()` still applies on top: an activated tool that a scope denies stays hidden in that scope.
+
 ### Cap concurrency and cancel
 
 ```text
@@ -118,13 +140,17 @@ There is exactly one path from a call to a thrown `execute()`: the abort check a
 
 `declare()` rejects a duplicate name with `tool "<name>" is already declared`, stores `Object.freeze({ ...definition })`, and registers the removal as an effect on `ctx.tools`'s context. The returned disposer only removes the entry it created, so a name that was disposed and re-declared is not deleted by the old disposer. `schemas()` returns a frozen array of frozen `{ name, description, parameters }` objects in declaration order; `parameters` is passed through untouched and is not schema-validated or parsed by this package.
 
+### Deferred tools
+
+`declare(..., { deferred: true })` records the name in a registry-level table keyed by name and ordered by first declaration, while the declaration itself stays in its normal scope layer. `schemas()` filters every merged entry through that table: a name with any deferred declaration is invisible until its activation depth is positive. `activate()` increments a per-name counter and returns an idempotent disposer that decrements it, which is why two activations need two disposers to hide the tool again. The counter is registry-level by design — the registry has no notion of a session — and it is dropped together with the deferred flag when the last declaration of that name is disposed. Execution never consults the table, so `execute()`, its error paths, and `restrict()` semantics are unchanged.
+
 ### Source map
 
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `ToolRegistry`: `declare()`, `schemas()`, the worker-pool `execute()`, error normalization, `ctx.tools` augmentation |
-| [`src/types.ts`](src/types.ts) | `ToolDefinition`, `ToolResult`, `ToolExecutionContext`, `ToolCallResult`, `ExecuteOptions`, `ToolExecution` |
-| [`tests/tools.spec.ts`](tests/tools.spec.ts) | the ten behavior contracts: declaration, schema surface, ordering, error paths, concurrency cap, abort |
+| [`src/types.ts`](src/types.ts) | `ToolDefinition`, `ToolResult`, `ToolExecutionContext`, `ToolCallResult`, `DeclareOptions`, `ExecuteOptions`, `ToolExecution` |
+| [`tests/tools.spec.ts`](tests/tools.spec.ts) | the behavior contracts: declaration, schema surface, ordering, error paths, concurrency cap, abort, scopes, guards, and deferred activation |
 
 </details>
 
@@ -135,8 +161,8 @@ There is exactly one path from a call to a thrown `execute()`: the abort check a
 
 The package-level contract is enough for most consumers; read these when you need the surrounding mechanics or the design this package follows.
 
-- [`src/index.ts`](src/index.ts) — declarations, the worker pool, and the error mapping in roughly eighty lines.
-- [`tests/tools.spec.ts`](tests/tools.spec.ts) — the ten behavior contracts, including every error string above.
+- [`src/index.ts`](src/index.ts) — declarations, the worker pool, and the error mapping.
+- [`tests/tools.spec.ts`](tests/tools.spec.ts) — the behavior contracts, including every error string above.
 - [`src/types.ts`](src/types.ts) — what a tool may return, and what an execution result carries back to the caller.
 
 -----
@@ -170,6 +196,8 @@ These are current constraints of the contract, not a task backlog.
 - **Scoped tools are explicit, but plugins can register them.** pi.declareTool(agentId, def) in @new-harness/plugin; other callers must pass the scope key. A caller must pass the scope key; the registry does not infer it from a Cordis child context.
 - **One shared concurrency cap.** `maxParallelToolCalls` applies to the whole batch, not per tool, and there is no rate limiting or queueing across separate `execute()` calls.
 - **Declarations are global to the registry.** There is no per-agent or per-turn tool visibility; filtering belongs to the caller (the context layer merges schemas) or to a separate registry.
+- **Activation is registry-wide.** A deferred tool is hidden or visible for the whole registry: one `activate()` reaches every scope's `schemas()`, and there is no per-session, per-agent, or per-turn activation. Callers that need isolated activation distinguish tools by name in separate registries.
+- **Deferred is a property of the name, not the scope.** The deferred flag and the activation stack are keyed by name, so a name marked deferred in any layer is hidden everywhere until activated, and two declarations of the same name in different scopes share one activation count. Disposing the last declaration of a name drops its activation state.
 - **No permissions or sandbox.** The registry executes whatever was declared; safety is the declaring plugin's responsibility.
 - **No result truncation.** Long tool output is returned in full and will reach the model unless something upstream trims it.
 - **Duplicate names are rejected, not replaced.** Re-declaring requires disposing the old declaration first.
@@ -184,6 +212,6 @@ These are current constraints of the contract, not a task backlog.
 - `npm test` — contract tests under `packages/**/tests/*.spec.ts`.
 - The package has no demo script; `tests/tools.spec.ts` is the executable reference.
 
-The executor must stay generic: if a change adds a transport, a permission model, or a schema validator, it belongs in a tool or a layer above, not in `ToolRegistry`. The ten contract tests are the reference for the behavior described above.
+The executor must stay generic: if a change adds a transport, a permission model, or a schema validator, it belongs in a tool or a layer above, not in `ToolRegistry`. The contract tests are the reference for the behavior described above.
 
 </details>

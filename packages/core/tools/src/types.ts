@@ -66,6 +66,13 @@ export interface ToolCallResult {
 export interface DeclareOptions {
   /** 作用域 key；省略表示全局。 */
   readonly scope?: string
+  /**
+   * 是否默认不进 `schemas()`；默认 false。
+   *
+   * 标记为 deferred 的工具仍可执行，但不会出现在模型看到的 schema 表面，
+   * 直到调用 `activate(name)`。标记按工具名记在注册表上，与 scope 无关。
+   */
+  readonly deferred?: boolean
 }
 
 /** 某个 scope 对全局工具的可见性限制。 */

@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后进入 ReAct step 循环——组装材料、调模型；回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型。模型不再请求工具时这一轮结束；超过 `maxSteps`（默认 8）还没结束则以失败收场。模型流按事件消费：`text-delta` 与 `tool-call` 拼出回复，`done` 完成这一步，`error`/`aborted` 终止它——loop 只写一条带稳定码的 `assistant/attempt`（例如 `PROVIDER_ERROR: …` 或 `ABORTED: …`），再抛出保留 `failure` 的 `LlmError`。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包刻意只有一条路径——不递归、没有子 agent、不重试、不压缩——要换组织方式就换一个 driver，而不是改这里。
+`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后进入 ReAct step 循环——组装材料、调模型；回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型。模型不再请求工具时这一轮结束；超过 `maxSteps`（默认 8）还没结束则以失败收场。模型流按事件消费：`text-delta` 与 `tool-call` 拼出回复，`done` 完成这一步，`error`/`aborted` 终止它——loop 只写一条带稳定码的 `assistant/attempt`（例如 `PROVIDER_ERROR: …` 或 `ABORTED: …`），再抛出保留 `failure` 的 `LlmError`。每一步的 context 组装完成后，loop 写 `request/header`，带上模型路由与这一步实际声明的工具名，所以日志里留下了每步的工具面。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包刻意只有一条路径——不递归、没有子 agent、不重试、不压缩——要换组织方式就换一个 driver，而不是改这里。
 
 ## 目录
 
@@ -70,7 +70,7 @@ const handle = await ctx.agents.create({
 
 ### 工具可见性
 
-`LoopBinding.toolFilter` 过滤传给 context 组装的 schema，所以模式可以隐藏工具，而不只是拦截调用。
+`LoopBinding.toolFilter` 过滤传给 context 组装的 schema，所以模式可以隐藏工具，而不只是拦截调用。标成 `deferred: true` 的工具在有人调用 `ctx.tools.activate(name)` 之前不出现在 `ctx.tools.schemas()` 里，因此未激活的 deferred 工具既不在组装出的请求里，也不在 `request/header.tools` 里；激活是注册表级的，不是按轮次的（见 `@new-harness/tools`）。
 
 ### 可重放的 turn/step 边界
 
@@ -80,14 +80,14 @@ const handle = await ctx.agents.create({
 turn/start { input, source? }
 user/message
 step/start { index }        // index starts at 1
-request/header { step, provider, model }
+request/header { step, provider, model, tools? }
 assistant/message ...
 assistant/attempt { step, outcome, error } // 每条失败/取消的模型流恰好记一条
 step/end { index, toolCalls }
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
-使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。
+使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。`request/header` 在 context 组装之后写，所以它的 `tools` 字段就是这一步实际声明的工具名，按 schema 顺序，包含 context 来源贡献的 schema；这一步没有任何工具时省略该字段，事件保持旧的 `{ step, provider, model }` 形状。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。
 
 ### 提供 context 与工具
 
@@ -147,6 +147,7 @@ user input ──> record: user/message
                    ├─ assembly.system   ──> leading system message (only when non-empty)
                    ├─ assembly.messages ──> request messages
                    ├─ assembly.tools    ──> request tools (omitted when empty)
+                   ├─ record: request/header { step, provider, model, tools? }
                    ├─ ctx.llm.call(...) ──> reply
                    ├─ no tool calls: record: assistant/message; turn ends
                    └─ tool calls:    record: assistant/message with toolCalls
@@ -223,7 +224,7 @@ catch:
 |---|---|
 | [`src/index.ts`](src/index.ts) | `AgentLoop` 服务与 driver 注册；`LoopDriver` 的绑定校验、轮/step 循环、终止事件处理、工具执行与错误补偿；record 消息转换 |
 | [`src/types.ts`](src/types.ts) | `LoopBinding`：`record`、`route`、可选的 `maxSteps` 与 `maxParallelToolCalls` |
-| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 二十一条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入与 schema |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 二十二条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入、schema 与每步工具面 |
 
 </details>
 
@@ -235,7 +236,7 @@ catch:
 多数消费方看包级约定就够了；需要周边机制或设计出处时再读下面这些。
 
 - [`src/index.ts`](src/index.ts)——整个 driver：一个校验函数、一个运行循环、一个轮函数。
-- [`tests/loop.spec.ts`](tests/loop.spec.ts)——二十一条行为契约，由脚本化 provider 驱动，不联网。
+- [`tests/loop.spec.ts`](tests/loop.spec.ts)——二十二条行为契约，由脚本化 provider 驱动，不联网。
 - [`src/types.ts`](src/types.ts)——绑定的三个必填字段与两个可选字段。
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts)——一次可运行的 ReAct 轮：脚本化 provider、一个工具、不联网。
 
@@ -271,6 +272,7 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - **`maxSteps` 以错误结束这一轮。** 一直请求工具的模型会撞上 `agent loop exceeded maxSteps (N) without finishing the turn`；已经写下的部分历史会保留。
 - **绑定校验是每轮做的，不是创建时。** 坏绑定在每条输入上都报 `agent/error`，而不是让 `create()` 失败。
 - **driver 自己没有状态。** 没写进 record 的东西——包括还没被取走的注入——都找不回来；绑定同一条 record 的新 agent 从日志继续，但旧 agent 的内存上下文随之消失。
+- **`request/header.tools` 只记名字。** 它保存这一步的工具名与 schema 顺序，不保存 schema 本身、说明或任何调用参数；要重放一步的确切工具面，需要声明而不只是日志。
 - **补偿结果是合成的。** 工具批被 abort 时，`tool/result` 的文本是 `tool execution failed: <detail>`；真正的原因只在 `agent/error` 里可见，不在日志里。
 - **没有持久化。** record 活在内存里的 `ctx.records`；loop 除这个服务外不写也不读别处。
 - **最后注册的 driver 生效。** 如果别的包在 loop 之后注册了 driver 工厂，`create()` 会用那一个；loop 不检测也不报告这种冲突。
@@ -285,6 +287,6 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - `npm test`——`packages/**/tests/*.spec.ts` 下的契约测试。
 - `npx tsx tmp/loop-demo.ts`——打印一次脚本化 ReAct 轮的 record 事件、派生历史与 agent 阶段；不联网。
 
-driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以二十一条契约测试为准。
+driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以二十二条契约测试为准。
 
 </details>

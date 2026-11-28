@@ -631,3 +631,44 @@ test('21) 取消终止：assistant/attempt 只记一次且带 ABORTED 码，turn
   assert.deepEqual(record.events().at(-1)?.data, { steps: 1, outcome: 'cancelled' })
   await handle.dispose()
 })
+
+test('22) request/header 记录当步工具名，没有工具时省略该字段', async () => {
+  const app = await boot()
+  installLlm(app.ctx, [say('一'), say('二')])
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const headers = (): Array<Record<string, unknown>> => record.events()
+    .filter((event) => event.type === 'request/header')
+    .map((event) => event.data as Record<string, unknown>)
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '没有工具' })
+  await handle.whenIdle()
+  assert.deepEqual(headers(), [{ step: 1, provider: ROUTE.provider, model: ROUTE.model }])
+
+  app.ctx.tools.declare({
+    name: 'read',
+    description: 'read a path',
+    parameters: { type: 'object' },
+    execute() {
+      return { content: 'ok' }
+    },
+  })
+  app.ctx.tools.declare({
+    name: 'write',
+    description: 'write a path',
+    parameters: { type: 'object' },
+    execute() {
+      return { content: 'ok' }
+    },
+  })
+  handle.send({ content: '带工具' })
+  await handle.whenIdle()
+  assert.deepEqual(headers().at(-1), {
+    step: 1,
+    provider: ROUTE.provider,
+    model: ROUTE.model,
+    tools: ['read', 'write'],
+  })
+  await handle.dispose()
+})

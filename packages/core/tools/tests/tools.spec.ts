@@ -230,3 +230,71 @@ test('scope restriction 隐藏并拒绝全局工具', async () => {
   assert.deepEqual(ctx.tools.schemas(undefined, 'agent-1').map((tool) => tool.name), ['a', 'b'])
   await ctx.fiber.dispose()
 })
+test('deferred 工具默认不进 schemas，激活后可见，disposer 撤销', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('plain'))
+  ctx.tools.declare(echo('lazy'), { deferred: true })
+
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['plain'])
+  assert.deepEqual(ctx.tools.listDeferred(), ['lazy'])
+
+  const release = ctx.tools.activate('lazy')
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['plain', 'lazy'])
+  assert.deepEqual(ctx.tools.listDeferred(), [])
+
+  release()
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['plain'])
+  assert.deepEqual(ctx.tools.listDeferred(), ['lazy'])
+  await ctx.fiber.dispose()
+})
+test('重复 activate 栈式叠加，每个 disposer 只撤一层且可重复调用', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('lazy'), { deferred: true })
+
+  const first = ctx.tools.activate('lazy')
+  const second = ctx.tools.activate('lazy')
+  first()
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['lazy'])
+  second()
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), [])
+  second()
+  assert.deepEqual(ctx.tools.listDeferred(), ['lazy'])
+  await ctx.fiber.dispose()
+})
+test('listDeferred 按声明顺序，未声明工具 activate 抛错，非 deferred 不在列表里', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('first'), { deferred: true })
+  ctx.tools.declare(echo('plain'))
+  ctx.tools.declare(echo('second'), { deferred: true })
+
+  assert.deepEqual(ctx.tools.listDeferred(), ['first', 'second'])
+  assert.throws(() => ctx.tools.activate('missing'), /unknown tool "missing"/)
+
+  const release = ctx.tools.activate('first')
+  assert.deepEqual(ctx.tools.listDeferred(), ['second'])
+  release()
+  assert.deepEqual(ctx.tools.listDeferred(), ['first', 'second'])
+  await ctx.fiber.dispose()
+})
+test('deferred 与 scope/restrict：激活只影响 schema，执行路径不变', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('lazy'), { scope: 'agent-1', deferred: true })
+
+  const executed = await ctx.tools.execute(
+    [{ callId: 'c1', name: 'lazy', arguments: '{}' }],
+    { scope: 'agent-1' },
+  )
+  assert.equal(executed.results[0]?.isError, false)
+  assert.deepEqual(ctx.tools.schemas(undefined, 'agent-1').map((tool) => tool.name), [])
+
+  const release = ctx.tools.activate('lazy')
+  assert.deepEqual(ctx.tools.schemas(undefined, 'agent-1').map((tool) => tool.name), ['lazy'])
+  // 激活是注册表级的，但仍然只在该工具自己的 scope 里可见。
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), [])
+
+  ctx.tools.restrict('agent-1', { deny: ['lazy'] })
+  assert.deepEqual(ctx.tools.schemas(undefined, 'agent-1').map((tool) => tool.name), [])
+
+  release()
+  await ctx.fiber.dispose()
+})
