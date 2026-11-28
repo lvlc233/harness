@@ -35,7 +35,7 @@ new TeamTools(ctx) // declares team and workflow
 
 ## Understand the implementation
 
-`team` 解析 `{ tasks: [{ prompt, label?, model? }] }`，启动全部 activation，`Promise.all` 等待，再格式化为 `[n] result`。`workflow` 解析 `{ steps: string[] }`，逐个启动，并在下一个前释放当前。两者都要求 `context.agent`；缺调用方是工具错误。
+`team` 解析 `{ tasks: [{ id?, prompt, label?, model?, dependsOn? }] }`，按就绪波次执行：依赖已落定的任务同波一起启动，用 `Promise.all` 等这一波，依赖方拿到 `Dependency results:` 与 `[id] content`。结果按输入顺序格式化为 `[n] result`。`workflow` 接受 `{ steps: (string | { id?, prompt, dependsOn? })[], carry?, maxDepth? }`，按依赖顺序一次执行一步，下一步前释放当前；`carry` 为 true 时把上一步结果拼进下一步。两者都接受 `maxDepth` 并传给每次 activation，且都要求 `context.agent`；缺调用方是工具错误。
 
 ## Further Exploration
 
@@ -59,8 +59,8 @@ new TeamTools(ctx) // declares team and workflow
 
 ## Known Limitations and Deferred Work
 
-- **依赖图是串行的。** dependsOn 按拓扑排序逐步执行，不并行。
-- **没有 team 级深度上限。** 这两个工具不传 `maxDepth`。
+- **按波次，而不是全图并行。** `team` 让同一波内所有就绪任务并发，但任务仍要等整波结束；`workflow` 仍是一步接一步。
+- **深度上限由调用方控制。** 两个工具都接受 `maxDepth` 并传给每次 activation；工具内部没有额外上限。
 - **不流式。** 工具等全部结果。
 - **一个失败不会取消兄弟。** `finally` 在批次 settle 后释放已启动的 activation。
 - **没有 per-task 工具/skill。** 只暴露模型覆盖。

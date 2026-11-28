@@ -37,7 +37,7 @@ subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
 
 ## Understand the implementation
 
-`start` 建一个空 record，以 `parent: scopeOf(parent.ctx)` 创建 agent，发送 prompt，等 idle。结果 resolve `{ childId, content }`；`finally` 从内存移除 record。子 agent 使用 provider 的 route 与 maxSteps。
+`start` 在挂载了 `sessionPersistence` 时打开子会话（否则 spawn 一条内存 record），以 `parent: scopeOf(parent.ctx)` 创建 agent，发送 prompt，等 idle。结果 resolve `{ childId, sessionId?, content }`；子 agent 的 dispose 钩子会 flush 持久化并从内存移除 record。子 agent 使用 provider 的 route 与 maxSteps。`run.send` 追加一轮并返回同样形状的结果。
 
 ## Further Exploration
 
@@ -61,10 +61,10 @@ subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
 
 ## Known Limitations and Deferred Work
 
-- **没有父会话链接。** 子会话标题是 `subagent <label>`，不关联父会话。
+- **父会话链接由调用方给出。** 只有请求带 `parentSessionId` 时子会话 meta 才记录 `parent`；`delegate` 会传父 agent 的 `sessionId`。
 - **preset 只应用一部分。** delegate.preset 应用 prompt、模型、工具 allow/deny、maxSteps、readOnly、审批规则、sandboxDeny 与 sandbox: windows-low（子 agent 独立低完整性 subprocess）。
 - **只继承工具。** 子 agent 不注册自己的工具；`scopedTools` 解析到父服务。
-- **多轮是显式的。** provider 返回 send；用 subagent_send 或 ctivation.sendAndWait 继续，subagent_stop 释放。
+- **多轮是显式的。** provider 返回 `send`；用 `activation.sendAndWait` 或 `subagent_send` 继续，`subagent_stop` 释放。
 - **结果不流式。** 父等最终文本。
 - **没有 team/workflow。** 只有单次委派。
 

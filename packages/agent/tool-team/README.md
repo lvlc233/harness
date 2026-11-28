@@ -35,7 +35,7 @@ new TeamTools(ctx) // declares team and workflow
 
 ## Understand the implementation
 
-`team` parses `{ tasks: [{ prompt, label?, model? }] }`, starts all activations, awaits them with `Promise.all`, then formats `[n] result`. `workflow` parses `{ steps: string[] }`, runs one activation at a time, and disposes each before the next. Both require `context.agent`; a missing caller is a tool error.
+`team` parses `{ tasks: [{ id?, prompt, label?, model?, dependsOn? }] }` and runs it in waves: every task whose dependencies are settled starts together, the wave is awaited with `Promise.all`, and dependents receive a `Dependency results:` block with `[id] content`. Output is `[n] result` in input order. `workflow` accepts `{ steps: (string | { id?, prompt, dependsOn? })[], carry?, maxDepth? }`, runs steps in dependency order one activation at a time, disposes each before the next, and appends the previous result when `carry` is true. Both accept `maxDepth`, forward it to each activation, and require `context.agent`; a missing caller is a tool error.
 
 ## Further Exploration
 
@@ -59,8 +59,8 @@ None; each child has its own record and request.
 
 ## Known Limitations and Deferred Work
 
-- **Dependency graph is sequential.** dependsOn is topologically ordered and executed one step at a time, not in parallel.
-- **No team-level depth cap.** `maxDepth` is not passed by these tools.
+- **Waves, not full-DAG parallelism.** `team` runs every ready task of a wave concurrently, but a task still waits for its whole wave; `workflow` stays one step at a time.
+- **Depth cap is caller-controlled.** Both tools accept `maxDepth` and forward it to every activation; there is no extra cap inside the tools.
 - **No streaming.** The tool waits for all results.
 - **No cancellation of siblings on one failure.** `finally` disposes all started activations after the batch settles.
 - **No per-task tools/skills.** Only model override is exposed.

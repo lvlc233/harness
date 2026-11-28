@@ -37,7 +37,7 @@ subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
 
 ## Understand the implementation
 
-`start` spawns an empty record, creates an agent with `parent: scopeOf(parent.ctx)`, sends the prompt, and waits for idle. The result resolves with `{ childId, content }`; `finally` removes the record from the in-memory store. The child uses the same provider route and maxSteps as the provider options.
+`start` opens a child session when `sessionPersistence` is mounted (otherwise it spawns an empty in-memory record), creates an agent with `parent: scopeOf(parent.ctx)`, sends the prompt, and waits for idle. The result resolves with `{ childId, sessionId?, content }`; the child's dispose hook flushes persistence and removes the record from the in-memory store. The child uses the same provider route and maxSteps as the provider options. `run.send` appends one more turn and returns the same result shape.
 
 ## Further Exploration
 
@@ -61,10 +61,10 @@ None; the child has a separate record and request.
 
 ## Known Limitations and Deferred Work
 
-- **No parent link.** Child sessions are titled `subagent <label>`, not linked to the parent session.
+- **Parent link is caller-supplied.** The child session records `parent` only when the request carries `parentSessionId`; `delegate` passes the parent agent's `sessionId`.
 - **Preset support is partial.** delegate.preset applies prompt, model, tool allow/deny, maxSteps, readOnly, approval rules, sandboxDeny, and sandbox: windows-low (per-child low-integrity subprocess).
 - **Inherited tools only.** Child-specific tools are not registered; `scopedTools` resolves to the parent service.
-- **One prompt.** `send`/multi-turn child control is not exposed by this provider.
+- **Multi-turn is explicit.** The provider returns `send`; continue with `activation.sendAndWait` or `subagent_send`, and `subagent_stop` releases the activation.
 - **No result streaming.** The parent waits for the final text.
 - **No team/workflow.** Only single delegation.
 

@@ -111,8 +111,8 @@ export class LocalSubagentProvider implements SubagentProvider {
     })()
     let opened: OpenedSession | undefined
     if (this.options.persist !== false && persistence !== undefined) {
-      const session = await persistence.open()
-      await persistence.updateMeta(session.sessionId, {
+      opened = await persistence.open()
+      await persistence.updateMeta(opened.sessionId, {
         title: `subagent ${request.label ?? request.prompt.slice(0, 40)}`,
         ...(request.parentSessionId === undefined ? {} : { parent: request.parentSessionId }),
         ...(presetName === undefined ? {} : { preset: presetName }),

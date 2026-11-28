@@ -71,8 +71,10 @@ export class AgentRegistry extends Service {
 
     const id = options.id ?? brandString<AgentId>(`agent-${++this.counter}`)
     if (this.agents.has(id)) throw new AgentError('AGENT_DUPLICATE', `agent "${id}" already exists`)
-    // 每个 agent 一个 scope：agent.ctx 是 scope.ctx，scopeOf(agent.ctx) 可查。
-    const scope = createScope(this.ctx, `agent:${id}`)
+    // 每个 agent 一个 scope：给了父作用域就嵌在它下面，否则挂在 service context 下。
+    const scope = options.parent === undefined
+      ? createScope(this.ctx, `agent:${id}`)
+      : options.parent.child(`agent:${id}`)
     const fiber = scope.ctx.fiber
     await fiber
 
