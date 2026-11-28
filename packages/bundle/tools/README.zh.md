@@ -1,0 +1,100 @@
+---
+description: "能力行：文件与观察 provider、subprocess、文件/搜索/git/jobs/todo/ask/skills/MCP/LSP/session/memory/web 工具、sandbox 策略、本地 shell 与 shell 工具。"
+kind: "package-reference"
+---
+
+# @new-harness/bundle-tools
+
+[English](README.md) | 中文
+
+## Summary
+
+`@new-harness/bundle-tools` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，挂 harness 自带的全部能力 provider 与工具插件——`LocalFsProvider`、`FsObservationPolicy`、subprocess 后端、`read_file`/`write_file`/`list_dir`、`find_files`/`search_text`、只读 git 工具、`job_*`、`todo_*`、`ask_user`（给了 `ask` 时）、`<home>/skills` 的 `skill_*`、`<home>/mcp.json` 的 MCP 工具、LSP 工具、`session_*`、memory 工具、`fetch_url` 与可选的 `web_search`、sandbox 策略、`LocalShellProvider` 与 `run_command`。每行原样包住旧的 `new X(ctx, opts)` / `mountX(ctx, opts)`，把它的 disposer 交给行契约。
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+```text
+import { Context } from 'cordis'
+import { applyRows } from '@new-harness/profile'
+import { rows } from '@new-harness/bundle-tools'
+
+const ctx = new Context()
+await applyRows(ctx, rows, input) // input: 已解析 cwd/home 与 state.route/preset 的 BaseComposeInput
+await ctx.tools.execute([{ callId: 'c1', name: 'read_file', arguments: '{"path":"a.txt"}' }])
+```
+
+行、挂载顺序与各自的开关：
+
+| 行 id | 挂载什么 | 关闭方式 |
+|---|---|---|
+| `fs-provider` | 以 `cwd` 为根的 `LocalFsProvider` | 总是开 |
+| `fs-observation` | `FsObservationPolicy` | 总是开 |
+| `subprocess` | 本地 subprocess，或 Windows 低完整性后端 | `sandbox: 'windows-low'` 选后者 |
+| `tool-fs` | `read_file`、`write_file`、`list_dir` | 总是开 |
+| `tool-search` | `find_files`、`search_text` | 总是开 |
+| `tool-git` | `git_status`、`git_diff`、`git_log` | 总是开 |
+| `jobs` | `job_start`/`job_output`/`job_kill` | 总是开 |
+| `todo` | `todo_write`、`todo_read` | 总是开 |
+| `ask-user` | `ask_user` | 没有 `ask` 回调 |
+| `skills` | `<home>/skills` 的 `skill_list`、`skill_load` | `skills: false` |
+| `mcp` | `<home>/mcp.json` 的工具 | `mcp: false` |
+| `lsp` | `<home>/lsp.json` 的工具 | `lsp: false` |
+| `session-tools` | `session_search`、`session_list` | `sessionTools: false` |
+| `memory` | `memory_add`、`memory_search`、`memory_list` | `memory: false` |
+| `web` | `fetch_url`，给了后端再加 `web_search` | 没有 `search` 只去掉 `web_search` |
+| `sandbox` | `LocalSandboxProvider`，或 Windows 低完整性 sandbox | `sandbox: false` |
+| `shell-provider` | `LocalShellProvider` | 总是开 |
+| `tool-shell` | `run_command` | 总是开 |
+
+## Understand the implementation
+
+provider 排在读它的工具前面：`tool-fs` 要 `ctx.fs`，`tool-shell` 要 `ctx.shell` 与 `ctx.subprocess`，`sandbox` 必须排在 `tool-shell` 之前才能看见每条命令。bundle 内的顺序复现旧的 `createHarness` 顺序；相对 `@new-harness/base` 旧函数体只有 `plugins`（现在是 host 行）与会话之后的工具换了位置，而工具行不依赖它们。
+
+被关闭的行返回 `undefined` 而不是空 disposer：行契约只在真有东西要清时注册清理。启用的行直接返回挂载函数本来就有的 disposer，所以 `ctx.fiber.dispose()` 会按挂载逆序拆掉工具、定时器与 MCP/LSP 客户端。`ask-user` 与 `web` 以入口提供的回调（`ask`、`search`）为条件；没有回调时工具直接不存在，不会留一个空壳。
+
+`sandbox` 把 `state.preset?.sandboxDeny` 当成 `options.sandboxDeny` 的后备，所以这个 bundle 必须排在 core 的 `session` 行之后。`subprocess` 与 `sandbox` 都对 `sandbox: 'windows-low'` 分支：该模式把限制与命令执行都换成低完整性后端。
+
+## Further Exploration
+
+- [`@new-harness/bundle-core`](../core/README.md)——这些行挂在其上的服务。
+- [`@new-harness/tool-fs`](../../fs/tool-fs/README.md)、[`@new-harness/tool-search`](../../fs/tool-search/README.md)、[`@new-harness/tool-git`](../../git/tool-git/README.md)、[`@new-harness/tool-shell`](../../shell/tool-shell/README.md)、[`@new-harness/tool-web`](../../web/tool-web/README.md)——工具插件本体。
+- [`@new-harness/mcp`](../../mcp/mcp/README.md) 与 [`@new-harness/lsp`](../../lsp/lsp/README.md)——这个 bundle 启动的长连接客户端。
+- [`@new-harness/sandbox-local`](../../sandbox/sandbox-local/README.md) 与 [`@new-harness/sandbox-windows-low`](../../sandbox/windows-low/README.md)——两种限制后端。
+- [`@new-harness/skill`](../../skill/skill/README.md)——`<home>/skills` 发现。
+
+## Model Experience
+
+### What the model sees
+
+每个启用行的工具 schema。关掉一行就把它的 schema 从每次请求里去掉，这是 profile 改变模型能力的主要手段。
+
+### Token effect
+
+每个挂载的工具把自己的名字、描述与 JSON schema 带进请求。`skills` 与 `mcp` 只把发现结果放进各自的工具结果，不进 system prompt。
+
+### KV Cache effect
+
+增删工具会改请求的工具列表，也就是改 prompt 前缀；工具集稳定时缓存才热。
+
+## Known Limitations and Deferred Work
+
+- **条件只有整行开关。** 每行由 `HarnessOptions` 整体开关，行内没有按工具过滤；可见性靠 `guard` 与 preset 的 `tools` 在执行时处理。
+- **依赖 preset 的行。** `sandbox` 读解析后的 preset；不跑 core 的 `session` 行就组这个 bundle，会静默丢掉 preset 的禁用列表。
+- **进程型客户端。** MCP 与 LSP 行会起服务/进程；起失败由它们自己的包处理，不在这里。
+- **不能换序。** 数组是冻结的；想换顺序的调用方自己组列表。
+
+## Dev Note
+
+每行函数体就是旧的 `createHarness` 那一行，原样搬来：同样的选项对象、同样的条件、同样的 unmount。行为因此不变，拆分也能逐行审。工具包新增选项时，这里与 `HarnessOptions` 要一起改。

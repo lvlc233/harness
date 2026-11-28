@@ -1,0 +1,152 @@
+/**
+ * 三个行 bundle 共享的组装输入与行间状态。
+ *
+ * `BaseComposeInput` 是入口解析出的、所有行都能读的输入；`ComposeState` 是行
+ * 之间传递的、边挂载边填出来的状态。两者分开是为了让“入口给了什么”和“哪一行
+ * 产出了什么”在类型上就分得清。这里只有类型，没有运行时依赖，因此 bundle 之间
+ * 不会因为共享输入形成运行时环。
+ *
+ * @module @new-harness/bundle-core/types
+ */
+
+import type { AgentHandle } from '@new-harness/agent'
+import type { LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
+import type { ToolGuard } from '@new-harness/tools'
+import type { AskUser } from '@new-harness/tool-ask-user'
+import type { ShellApprover } from '@new-harness/tool-shell'
+import type { WebSearch } from '@new-harness/tool-web'
+import type { PluginInfo } from '@new-harness/plugin'
+import type { Preset } from '@new-harness/preset'
+import type { OpenedSession } from '@new-harness/session-persistence-jsonl'
+import type { Telemetry } from '@new-harness/telemetry'
+
+/** 历史压缩函数；同步裁剪与模型摘要两种实现都满足它。 */
+export type HistoryCompactor = (
+  messages: readonly LlmMessage[],
+) => readonly LlmMessage[] | Promise<readonly LlmMessage[]>
+
+/**
+ * 行之间传递的组装状态。
+ *
+ * 字段由各行在 `mount()` 里填写；下游行只读。`route` 带默认值，其余在对应行
+ * 之前保持缺省，读它的行必须排在写它的行之后。
+ */
+export interface ComposeState {
+  /** 当前模型路由；`session` 行解析后覆盖，默认 `DEFAULT_ROUTE`。 */
+  route: ModelRoute
+  /** 会话恢复或显式选项解析出的 preset；没有时为 undefined。 */
+  preset?: Preset
+  /** 要打开或恢复的会话 id；`resume` 且没有显式 id 时由 `session` 行填充。 */
+  requestedSession?: string
+  /** provider 配置加载与 apply 的诊断；`llm-providers` 行写入。 */
+  llmWarnings: readonly string[]
+  /** 本地遥测句柄；`telemetry` 行在启用时写入。 */
+  telemetry?: Telemetry
+  /** 插件加载结果；`plugins` 行写入，禁用时是空数组。 */
+  plugins: readonly PluginInfo[]
+  /** 历史压缩函数；`compaction` 行写入。 */
+  compact?: HistoryCompactor
+}
+
+/** 一次组装的输入：入口选项加解析后的目录，以及行间状态。 */
+export interface BaseComposeInput {
+  /** 原始入口选项，行按需读取自己的开关。 */
+  readonly options: HarnessOptions
+  /** 工作目录，已解析成绝对路径。 */
+  readonly cwd: string
+  /** harness home，已解析成绝对路径。 */
+  readonly home: string
+  /** 行之间传递的状态。 */
+  readonly state: ComposeState
+}
+
+/**
+ * 交给“开会话之后”那批行的输入。
+ *
+ * 会话标题、feedback、schedule 这些行要拿到已打开的会话或已创建的 agent，
+ * 所以在 `createHarness` 开会话、建 agent 之后才挂载；单独的输入类型让这件事
+ * 在类型上就成立，不需要在行里断言。
+ */
+export interface SessionComposeInput extends BaseComposeInput {
+  /** 已打开（或恢复）的会话。 */
+  readonly opened: OpenedSession
+  /** 已经创建好的主 agent。 */
+  readonly agent: AgentHandle
+}
+
+/** `createHarness` 的选项；行 bundle 与 base 共用同一份输入类型。 */
+export interface HarnessOptions {
+  /** 工作目录；文件工具限制在这里。缺省为进程 cwd。 */
+  readonly cwd?: string
+  /** harness home；缺省按 HARNESS_HOME 或 `<cwd>/.harness`。 */
+  readonly home?: string
+  /** 模型路由；缺省 `deepseek/deepseek-chat`。 */
+  readonly route?: ModelRoute
+  /** OpenAI 兼容 API key；缺省读 `OPENAI_API_KEY`。 */
+  readonly openaiApiKey?: string
+  /** OpenAI 兼容 base URL；缺省读 `OPENAI_BASE_URL` 或官方地址。 */
+  readonly openaiBaseUrl?: string
+  /** Anthropic API key；缺省读 `ANTHROPIC_API_KEY`。 */
+  readonly anthropicApiKey?: string
+  /** DeepSeek API key；缺省读 `DEEPSEEK_API_KEY`。 */
+  readonly apiKey?: string
+  /** 指定会话 id；存在时恢复，不存在时新建。 */
+  readonly sessionId?: string
+  /** 为真时优先恢复最近会话。 */
+  readonly resume?: boolean
+  /** 覆盖默认 system prompt。 */
+  readonly systemPrompt?: string
+  /** 可选的会话显示标题。 */
+  readonly title?: string
+  /** 历史压缩方式；默认 `basic`（纯裁剪），`summary` 会调用模型摘要。 */
+  readonly compaction?: 'basic' | 'summary'
+  /** 历史压缩的字符预算；缺省 24_000。 */
+  readonly maxHistoryChars?: number
+  /** 可选的 preset 名；提供时替换默认 system prompt。 */
+  readonly preset?: string
+  /** 是否注入时间/目录/平台等环境信息；默认 true。 */
+  readonly environment?: boolean
+  /** 是否加载 `<home>/plugins/*.mjs`；默认 true。 */
+  readonly plugins?: boolean
+  /** 是否注册 memory_add/memory_search/memory_list；默认 true。 */
+  readonly memory?: boolean
+  /** 是否注册 session_search/session_list；默认 true。 */
+  readonly sessionTools?: boolean
+  /** sandbox 实现：true/本地策略、windows-low 低完整性；false 关闭。 */
+  readonly sandbox?: boolean | 'windows-low'
+  /** 本地 sandbox 拒绝的命令子串。 */
+  readonly sandboxDeny?: readonly string[]
+  /** 是否从 `<home>/lsp.json` 启动语言服务器；默认 true。 */
+  readonly lsp?: boolean
+  /** 是否注册目标工具；默认 true。 */
+  readonly goal?: boolean
+  /** 是否启用 subagent 与 delegate 工具；默认 true。 */
+  readonly subagents?: boolean
+  /** 是否启用 team/workflow 工具；默认 true。 */
+  readonly team?: boolean
+  /** provider 在首个流事件前的重试次数；默认 0。 */
+  readonly retries?: number
+  /** 是否写本地 telemetry；默认 false。 */
+  readonly telemetry?: boolean
+  /** 是否注册定时提醒工具；默认 true。 */
+  readonly schedule?: boolean
+  /** 是否注册 feedback 工具；默认 true。 */
+  readonly feedback?: boolean
+  /** 可选的工具执行前守卫（只读模式等）。 */
+  readonly guard?: ToolGuard
+  /** 是否启动 <home>/mcp.json 里的 MCP 服务器；默认 true。 */
+  readonly mcp?: boolean
+  /** 是否加载 <home>/skills；默认 true。 */
+  readonly skills?: boolean
+  /** 是否读取 AGENTS.md；默认 true。 */
+  readonly instructions?: boolean
+  /** 可选的用户提问实现；没有时不注册 ask_user。 */
+  readonly ask?: AskUser
+  /** 可选的 web 搜索后端；没有时不注册 web_search。 */
+  readonly search?: WebSearch
+  /** shell 命令的审批函数；缺省直接放行。 */
+  readonly approve?: ShellApprover
+  /** 测试或自定义后端用：替换 provider 工厂。 */
+  readonly llmFactory?: ProviderFactory
+}
+

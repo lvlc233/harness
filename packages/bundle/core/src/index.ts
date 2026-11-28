@@ -1,0 +1,175 @@
+/**
+ * core 行：核心服务、注册表、持久化与 provider 装配。
+ *
+ * 行顺序等价于拆分前 `@new-harness/base` 单函数里的挂载顺序：
+ * records → llm → context → tools → scope → agent-relation → session-persistence
+ * → session → approval → tool-policy → agent → agent-loop → llm-providers。
+ * 拆分前 provider 排在 subagents 之后，subagents 现在归 host 包；provider 只往
+ * `ctx.llm` 里放工厂，先于 host 行挂载不影响任何行为。
+ *
+ * 这些行不产生工具，也不读宿主文件之外的东西：provider 配置读 `<home>/llm.json`
+ * 并把诊断写进 `state.llmWarnings`，会话元数据读 `<home>/sessions/` 解析出
+ * preset 与路由。`session` 行把要打开的会话 id 留在 `state.requestedSession`，
+ * 真正的 `open()` 由入口在组装完成后调用。
+ *
+ * @module @new-harness/bundle-core
+ */
+
+import AgentRegistry from '@new-harness/agent'
+import AgentRelationRegistry from '@new-harness/agent-relation'
+import { PolicyApprovalProvider } from '@new-harness/approval-policy'
+import ContextRegistry from '@new-harness/context'
+import LlmRegistry from '@new-harness/llm'
+import type { ModelRoute } from '@new-harness/llm'
+import AgentLoop from '@new-harness/loop'
+import { getPreset } from '@new-harness/preset'
+import type { RowMount } from '@new-harness/profile'
+import RecordStore from '@new-harness/record'
+import { ScopeRegistry } from '@new-harness/scope'
+import SessionPersistence, { readSessionMeta } from '@new-harness/session-persistence-jsonl'
+import { readOnlyToolPolicy } from '@new-harness/tool-policy'
+import ToolRegistry from '@new-harness/tools'
+import { registerProviders } from './providers.ts'
+import type { ProviderMountOptions } from './providers.ts'
+import type { BaseComposeInput } from './types.ts'
+
+export * from './types.ts'
+export { applyProviderConfigs, registerProviders } from './providers.ts'
+export type { ProviderMountOptions, ProviderMountResult, ProviderOptions } from './providers.ts'
+export { loadProviderConfig } from './llm-config.ts'
+export type { LoadedProviderConfig } from './llm-config.ts'
+
+/** 默认模型路由。 */
+export const DEFAULT_ROUTE: ModelRoute = Object.freeze({
+  provider: 'deepseek',
+  model: 'deepseek-chat',
+})
+
+/**
+ * core 行：服务、注册表、持久化、会话解析与 provider。
+ *
+ * 挂载顺序就是依赖顺序；`session` 行读 `ctx.sessionPersistence`，所以
+ * `session-persistence` 必须排在它前面。`approval` 与 `tool-policy` 读
+ * `state.preset`，所以它们排在 `session` 之后。
+ */
+export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
+  {
+    id: 'records',
+    mount: async (ctx) => {
+      await ctx.use(RecordStore)
+    },
+  },
+  {
+    id: 'llm',
+    mount: async (ctx) => {
+      await ctx.use(LlmRegistry)
+    },
+  },
+  {
+    id: 'context',
+    mount: async (ctx) => {
+      await ctx.use(ContextRegistry)
+    },
+  },
+  {
+    id: 'tools',
+    mount: async (ctx) => {
+      await ctx.use(ToolRegistry)
+    },
+  },
+  {
+    id: 'scope',
+    mount: (ctx) => {
+      new ScopeRegistry(ctx)
+    },
+  },
+  {
+    id: 'agent-relation',
+    mount: (ctx) => {
+      new AgentRelationRegistry(ctx)
+    },
+  },
+  {
+    id: 'session-persistence',
+    mount: (ctx, input) => {
+      new SessionPersistence(ctx, { home: input.home })
+    },
+  },
+  {
+    id: 'session',
+    mount: async (ctx, input) => {
+      const persistence = ctx.sessionPersistence
+      const requestedSession = input.options.sessionId
+        ?? (input.options.resume === true ? await persistence.latest() : undefined)
+      const resumedMeta = requestedSession === undefined
+        ? undefined
+        : await readSessionMeta(input.home, requestedSession)
+      const presetName = input.options.preset ?? resumedMeta?.preset
+      const preset = presetName === undefined ? undefined : await getPreset(input.home, presetName)
+      const route = input.options.route ?? (preset?.provider !== undefined || preset?.model !== undefined
+        ? {
+          provider: preset.provider ?? DEFAULT_ROUTE.provider,
+          model: preset.model ?? DEFAULT_ROUTE.model,
+        }
+        : DEFAULT_ROUTE)
+      input.state.requestedSession = requestedSession
+      input.state.preset = preset
+      input.state.route = route
+    },
+  },
+  {
+    id: 'approval',
+    mount: (ctx, input) => {
+      const preset = input.state.preset
+      if (preset?.approval !== undefined) {
+        new PolicyApprovalProvider(ctx, {
+          ...(preset.approval.allow === undefined
+            ? {}
+            : { allow: preset.approval.allow.map((pattern) => new RegExp(pattern)) }),
+          ...(preset.approval.deny === undefined
+            ? {}
+            : { deny: preset.approval.deny.map((pattern) => new RegExp(pattern)) }),
+          fallback: 'ask',
+          ...(input.options.approve === undefined ? {} : { ask: input.options.approve }),
+        })
+      } else if (input.options.approve !== undefined) {
+        new PolicyApprovalProvider(ctx, { fallback: 'ask', ask: input.options.approve })
+      }
+    },
+  },
+  {
+    id: 'tool-policy',
+    mount: (ctx, input) => {
+      if (input.options.guard !== undefined) ctx.tools.use(input.options.guard)
+      if (input.state.preset?.readOnly === true) ctx.tools.use(readOnlyToolPolicy())
+    },
+  },
+  {
+    id: 'agent',
+    mount: async (ctx) => {
+      await ctx.use(AgentRegistry)
+    },
+  },
+  {
+    id: 'agent-loop',
+    mount: async (ctx) => {
+      await ctx.use(AgentLoop)
+    },
+  },
+  {
+    id: 'llm-providers',
+    mount: async (ctx, input) => {
+      const providerOptions: ProviderMountOptions = {
+        home: input.home,
+        ...(input.options.llmFactory === undefined ? {} : { llmFactory: input.options.llmFactory }),
+        ...(input.options.apiKey === undefined ? {} : { apiKey: input.options.apiKey }),
+        ...(input.options.anthropicApiKey === undefined ? {} : { anthropicApiKey: input.options.anthropicApiKey }),
+        ...(input.options.openaiBaseUrl === undefined ? {} : { openaiBaseUrl: input.options.openaiBaseUrl }),
+        ...(input.options.openaiApiKey === undefined ? {} : { openaiApiKey: input.options.openaiApiKey }),
+        ...(input.options.retries === undefined ? {} : { retries: input.options.retries }),
+      }
+      const mounted = await registerProviders(ctx, input.state.route, providerOptions)
+      input.state.llmWarnings = mounted.warnings
+    },
+  },
+])

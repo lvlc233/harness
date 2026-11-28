@@ -1,12 +1,15 @@
 /**
- * profile 数据层的形状：能力行、清单、解析结果与能力选项。
+ * profile 数据层的形状：能力行、清单、解析结果与能力选项，外加行挂载契约。
  *
- * 这里只有类型，没有行为；行到 `createHarness` 选项的映射在 `index.ts`。
- * 形状刻意和 `@new-harness/base` 的 `HarnessOptions` 保持字段同名，入口可以
- * 直接展开，不需要再转一层。
+ * 数据形状之外只有 `applyRows()` 一个行为：把一行行 `mount()` 装进 context，
+ * 并把清理函数挂到 context 的 effect 上。行到 `createHarness` 选项的映射在
+ * `index.ts`。形状刻意和 `@new-harness/base` 的 `HarnessOptions` 保持字段同名，
+ * 入口可以直接展开，不需要再转一层。
  *
  * @module @new-harness/profile/types
  */
+
+import type { Context } from 'cordis'
 
 /** 一行能力开关；`id` 决定它映射到哪个 `createHarness` 选项。 */
 export interface ProfileRow {
@@ -96,4 +99,48 @@ export interface RowResolution {
   readonly rows: readonly ProfileRow[]
   /** 被忽略的用户行。 */
   readonly warnings: readonly string[]
+}
+
+/**
+ * 一行可挂载的能力。
+ *
+ * `mount()` 把自己的服务、工具或监听装进 `ctx`；需要拆掉时返回一个清理函数，
+ * 由 {@link applyRows} 注册到 `ctx.effect`，context dispose 时级联执行。
+ */
+export interface RowMount<T> {
+  /** 行 id；同一批行里重复的 id 由后出现的行覆盖。 */
+  readonly id: string
+  /**
+   * 执行挂载。
+   * @param ctx - 承载该行的 context；行可以把 effect 都登记在它上面。
+   * @param input - 该批行共享的输入，通常是入口解析出的选项与组装状态。
+   * @returns 可选的清理函数；不需要清理时返回 void。
+   */
+  mount(ctx: Context, input: T): void | (() => void) | Promise<void | (() => void)>
+}
+
+/**
+ * 按顺序挂载一批行，并把清理函数交给 context 的生命周期。
+ *
+ * 顺序执行：前一行 `mount()` 完成后才开始下一行，因此行之间的依赖用数组顺序
+ * 表达。同一 id 出现多次时只有最后一次声明被挂载（位置沿用第一次出现的位置，
+ * 与 `resolveRows()` 的整行替换语义一致），为将来的 patch 留口。`mount()` 抛错
+ * 时错误直接向上传播，已经挂上的行保持挂载状态，随 context dispose 一起拆掉。
+ *
+ * @param ctx - 承载所有行的 context。
+ * @param rows - 行清单，按依赖顺序排列。
+ * @param input - 传给每个 `mount()` 的共享输入。
+ * @returns 全部行挂载完成后 fulfilled；行抛错时 rejected。
+ */
+export async function applyRows<T>(
+  ctx: Context,
+  rows: readonly RowMount<T>[],
+  input: T,
+): Promise<void> {
+  const effective = new Map<string, RowMount<T>>()
+  for (const row of rows) effective.set(row.id, row)
+  for (const row of effective.values()) {
+    const cleanup = await row.mount(ctx, input)
+    if (typeof cleanup === 'function') ctx.effect(() => cleanup, `row:${row.id}`)
+  }
 }

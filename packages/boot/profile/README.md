@@ -11,7 +11,7 @@ English | [中文](README.zh.md)
 
 `@new-harness/profile` is the data layer between a profile file and `createHarness`. `BASE_ROWS` restates the current `createHarness` defaults as one row per capability; a user profile at `<home>/profiles/<name>/profile.json` replaces rows by id, deletes them with `"disabled": true`, and gets a warning for unknown ids. `rowsToOptions()` maps the final rows to the capability subset of `HarnessOptions`, and `dumpProfile()` prints stable JSON for `--dump-profile`.
 
-The package does not compose a harness and does not import `@new-harness/base`; it only produces option objects. `@new-harness/base` keeps its current `createHarness` behavior.
+The package does not compose a harness and does not import `@new-harness/base`; it only produces option objects. It also owns the row-mounting contract: `RowMount<T>` is one row whose `mount(ctx, input)` installs its capability, and `applyRows(ctx, rows, input)` runs a list in order, registers each returned cleanup on `ctx.effect`, and lets a later row with the same id replace an earlier one.
 
 ## Table of Contents
 
@@ -92,6 +92,20 @@ const options = rowsToOptions(profile.rows) // spread into createHarness
 console.log(dumpProfile(profile))
 ```
 
+Row mounting (the three composition bundles in `packages/bundle/{core,tools,host}` use this):
+
+```ts
+import { applyRows } from '@new-harness/profile'
+import type { RowMount } from '@new-harness/profile'
+
+const rows: readonly RowMount<{ cwd: string }>[] = [
+  { id: 'fs', mount: (ctx, input) => mountFsProvider(ctx, input.cwd) },
+  { id: 'tools', mount: (ctx, input) => mountFileTools(ctx, { cwd: input.cwd }) },
+]
+await applyRows(ctx, rows, { cwd: process.cwd() })
+// ctx.fiber.dispose() runs every cleanup in reverse order
+```
+
 ## Understand the implementation
 
 `loadProfile(home, name)` reads `<home>/profiles/<name>/profile.json`. A missing file is only tolerated for `default`, where `BASE_ROWS` is returned as-is; a missing named profile throws with the full file path. Invalid JSON, a non-object top level, unknown top-level keys, a malformed row, or a row config with a wrong type or unknown key throws, always naming the file and the row position (`rows[2]`, `(id "sandbox")`). `bundles` accepts absent, `[]`, or `["base"]`; anything else produces a warning and is ignored, because this slice only knows the base bundle.
@@ -101,6 +115,8 @@ console.log(dumpProfile(profile))
 `dumpProfile(profile)` emits `{ name, rows, warnings }` with rows sorted by id, object keys sorted recursively, and warnings sorted, so the same content always yields the same string. Entrances print it behind `--dump-profile` and exit 0.
 
 Entry precedence (implemented in `apps/cli` and `apps/web`, not here): an explicit flag wins over `<home>/settings.json`, which wins over the profile, which wins over the `createHarness` default. The base `route` row is intentionally not passed through, because passing it would hide a preset's provider/model; an explicit `--preset` or a session preset therefore wins over a non-default profile `route` row. `ProfileService` (`ctx.profile`) exposes the resolved rows, the mapped options and `dump()`, but entrances may use the pure functions instead; it has no mount side effects.
+
+`applyRows(ctx, rows, input)` is the mount side of the same row vocabulary. It deduplicates by id first, keeping the last declaration at its first position (the same "replace in place" rule `resolveRows()` applies to data), then awaits each `mount()` in order. A mount may return a cleanup function; `applyRows` registers it as a `ctx.effect` labelled `row:<id>`, so `ctx.fiber.dispose()` tears rows down in reverse order and no row has to remember to unmount. A mount that throws propagates the error; rows already mounted stay mounted and are cleaned up with the context.
 
 ## Further Exploration
 
@@ -127,6 +143,7 @@ Changing the `system-prompt` row or the `preset` row changes the system prefix, 
 ## Known Limitations and Deferred Work
 
 - **One bundle.** `bundles` only accepts absent, `[]` or `["base"]`; anything else warns and is ignored. Layered bundles and patch semantics are the next slice.
+- **Override only, for now.** `applyRows()` lets a later row with the same id replace an earlier one, but the replacement is all-or-nothing: there is no per-field patch, and the overridden row's cleanup is never registered.
 - **Whole-row replacement.** A user config replaces the base config; there is no deep merge, so a compaction row that only sets `mode` falls back to the `createHarness` default budget.
 - **Preset beats route.** The profile `route` row is dropped when an explicit `--preset`/session preset is in play, and a default-valued `route` row is never passed through. The profile cannot express "both my route and the preset's tools".
 - **Strict config.** Wrong types and unknown config keys are errors; unknown row ids are warnings. There is no schema version and no migration.
@@ -136,4 +153,4 @@ Changing the `system-prompt` row or the `preset` row changes the system prefix, 
 
 ## Dev Note
 
-The rows mirror `createHarness` defaults one for one; when a default in `packages/bundle/base/src/index.ts` changes, `BASE_ROWS` in this package has to be re-checked. The default system prompt is deliberately not copied — one owner is better than two texts that silently drift. Row configs are strict on purpose: a profile that quietly ignores a misspelled `enabled` would boot a host that looks configured but is not.
+The rows mirror `createHarness` defaults one for one; those defaults now live in the row files of `packages/bundle/{core,tools,host}/src/index.ts` (and the default system prompt in `bundle-host`), so when one of them changes, `BASE_ROWS` in this package has to be re-checked. The default system prompt is deliberately not copied — one owner is better than two texts that silently drift. Row configs are strict on purpose: a profile that quietly ignores a misspelled `enabled` would boot a host that looks configured but is not.

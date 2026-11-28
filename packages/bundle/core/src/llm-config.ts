@@ -8,7 +8,7 @@
  * 校验只到结构层：字段类型、正整数、枚举取值与重复 id。模型、窗口、力度
  * 这些数值不猜默认值，写错就丢掉对应条目并留一条 warning。
  *
- * @module @new-harness/base/llm-config
+ * @module @new-harness/bundle-core/llm-config
  */
 
 import { readFile } from 'node:fs/promises'

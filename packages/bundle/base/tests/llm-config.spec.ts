@@ -17,8 +17,7 @@ import type {
   ProviderFactory,
 } from '@new-harness/llm'
 import { createHarness } from '../src/index.ts'
-import { loadProviderConfig } from '../src/llm-config.ts'
-import { applyProviderConfigs } from '../src/providers.ts'
+import { applyProviderConfigs, loadProviderConfig } from '@new-harness/bundle-core'
 
 /**
  * 建一个空的临时 home。

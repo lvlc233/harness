@@ -1,0 +1,103 @@
+---
+description: "harness 的 core 行：record/llm/context/tools/scope/agent 服务、JSONL 会话持久化、会话与 preset 解析、审批与工具策略，以及应用 `<home>/llm.json` 的内置 LLM provider。"
+kind: "package-reference"
+---
+
+# @new-harness/bundle-core
+
+[English](README.md) | 中文
+
+## Summary
+
+`@new-harness/bundle-core` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，装的是所有其它能力都依赖的服务——`RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`ScopeRegistry`、`AgentRelationRegistry`、`AgentRegistry`、`AgentLoop` 与 `SessionPersistence`；随后解析会话 id、preset 与模型路由，装审批与工具策略，再按描述符挂载 DeepSeek、Anthropic 与 OpenAI 兼容三个 provider，并在其上应用 `<home>/llm.json`。`DEFAULT_ROUTE`、`registerProviders`、`loadProviderConfig`、`applyProviderConfigs` 也在这里。它不挂工具、不注册 system prompt section——那些是 `@new-harness/bundle-tools` 与 `@new-harness/bundle-host` 的事。
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+```text
+import { Context } from 'cordis'
+import { applyRows } from '@new-harness/profile'
+import { DEFAULT_ROUTE, rows } from '@new-harness/bundle-core'
+
+const ctx = new Context()
+const input = { options: {}, cwd: process.cwd(), home: '/tmp/home', state: { route: DEFAULT_ROUTE, llmWarnings: [], plugins: [] } }
+await applyRows(ctx, rows, input)
+console.log(input.state.route)       // 解析出的路由
+console.log(input.state.preset)      // 解析出的 preset，或 undefined
+console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
+```
+
+行与挂载顺序：
+
+| 行 id | 挂载 / 解析什么 |
+|---|---|
+| `records` | `RecordStore`（`ctx.records`） |
+| `llm` | `LlmRegistry`（`ctx.llm`） |
+| `context` | `ContextRegistry`（`ctx.context`） |
+| `tools` | `ToolRegistry`（`ctx.tools`） |
+| `scope` | `ScopeRegistry`（`ctx.scopes`） |
+| `agent-relation` | `AgentRelationRegistry` |
+| `session-persistence` | 读写 `<home>/sessions/` 的 `SessionPersistence` |
+| `session` | 把 `requestedSession`（`sessionId`，`resume` 时取最近会话）、preset（`options.preset` 或会话存下的 preset）与路由（`options.route`、否则 preset 的、否则 `DEFAULT_ROUTE`）解析进 `state` |
+| `approval` | 按 preset 的 `approval` 规则或 `approve` 回调装 `PolicyApprovalProvider` |
+| `tool-policy` | 工具注册表上的 `guard`，preset 要求时再加只读策略 |
+| `agent` | `AgentRegistry`（`ctx.agents`） |
+| `agent-loop` | `AgentLoop` |
+| `llm-providers` | 三个描述符、重试包装与 `<home>/llm.json`；诊断落到 `state.llmWarnings` |
+
+## Understand the implementation
+
+顺序就是依赖顺序，也复现了拆分前 `@new-harness/base` 单函数 `createHarness` 的挂载顺序：先服务，再 scope/relation，再会话持久化，再会话解析，再读解析结果的审批与策略，再 agent 服务，最后 provider。provider 在这个 bundle 里排最后，是因为拆分前它挂在 subagents 之后；subagents 现在归 `@new-harness/bundle-host`，而 provider 只往 `ctx.llm` 里放工厂，先于 host 行挂载不改变任何行为。
+
+`BaseComposeInput` 装入口选项与解析后的 `cwd`/`home`；`ComposeState` 是行在挂载时边填的状态袋。只有两组字段由行解析而不是入口给出：`route`/`preset`/`requestedSession`（`session` 行）与 `llmWarnings`（`llm-providers` 行）。`session` 之后的行都读 `state.preset`，换个顺序会静默改变审批与工具策略。
+
+`session` 不打开会话：它把会话 id 留在 `state.requestedSession`。打开、建 agent、挂“会话之后”的行都是入口（`@new-harness/base`）的事，这样 `composeHarness()` 不依赖 record，Web host 也能自己决定会话何时开始。
+
+provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件是 `({}, [])`，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
+
+## Further Exploration
+
+- [`@new-harness/base`](../base/README.md)——应用这些行、开会话、建 agent。
+- [`@new-harness/bundle-tools`](../tools/README.md)——在这些服务之上挂工具的能力行。
+- [`@new-harness/bundle-host`](../host/README.md)——环境、subagent、遥测、prompt、插件、压缩。
+- [`@new-harness/profile`](../../boot/profile/README.md)——`RowMount` 与 `applyRows`。
+- [`@new-harness/llm`](../../core/llm/README.md)——provider 注册表、目录合并与 `configure()` 校验。
+- [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md)——会话文件与元数据。
+
+## Model Experience
+
+### What the model sees
+
+不直接可见：这些行只装服务、解析配置。provider 选择端点、密钥变量名与目录元数据，都在请求之外。
+
+### Token effect
+
+没有。这里不产生工具 schema、prompt section 或消息。
+
+### KV Cache effect
+
+没有。这里选出的路由决定由哪个模型回答，但不改 prompt 文本。
+
+## Known Limitations and Deferred Work
+
+- **行顺序固定。** `rows` 是冻结数组，顺序就是契约；想换顺序的调用方自己组列表。
+- **`session` 行是解析不是打开。** 它做成行，是为了让 preset/路由决策留在已经拥有持久化的 bundle 里，但它不挂任何东西；打开发生在 `@new-harness/base`。
+- **一个状态袋。** 行通过写 `ComposeState` 共享结果；在写它的行之前读，只会得到 `undefined` 而不是编译错误。
+- **内置 provider 集合固定。** DeepSeek、Anthropic 与一个 OpenAI 兼容 provider；换厂商要 `llmFactory` 或新适配器，`llm.json` 只能配置已挂载的 id。
+- **目录不是白名单。** 描述符与 `llm.json` 里都没有的模型 id 仍会原样发给 provider。
+- **对 `@new-harness/base` 有 type-only 依赖。** `BaseComposeInput` 复用 `HarnessOptions`；运行时 import 被擦除，没有运行时环，但两个包互相引用。
+
+## Dev Note
+
+拆分组装时，这个包吸收了 `@new-harness/base` 的 `providers.ts` 与 `llm-config.ts`。那个包的 `tests/llm-config.spec.ts` 仍然覆盖配置解析与 apply 语义，`tests/base.spec.ts` 端到端覆盖组装后的行为。改行顺序时，同步改上面的表，并复查 `@new-harness/base` 里重复同一串顺序的注释。

@@ -6,9 +6,9 @@
  * 生效，因此同一个 provider 的目录能带上用户补的元数据。
  *
  * 配置坏掉不阻断启动：解析与 apply 的问题都收进返回值里的 warning，
- * 由 `createHarness` 原样放上 `Harness.llmWarnings`。
+ * 由 `@new-harness/base` 的 `createHarness` 原样放上 `Harness.llmWarnings`。
  *
- * @module @new-harness/base/providers
+ * @module @new-harness/bundle-core/providers
  */
 
 import type { Context } from 'cordis'

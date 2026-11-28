@@ -1,0 +1,46 @@
+{
+  "name": "@new-harness/bundle-host",
+  "description": "Host composition rows: environment context, subagents/team, telemetry, system prompt sections, plugins, history compaction, and post-session title/feedback/schedule/goal tools",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/agent-instructions": "*",
+    "@new-harness/bundle-core": "*",
+    "@new-harness/compaction-basic": "*",
+    "@new-harness/compaction-summary": "*",
+    "@new-harness/environment-context": "*",
+    "@new-harness/feedback": "*",
+    "@new-harness/goal": "*",
+    "@new-harness/plugin": "*",
+    "@new-harness/profile": "*",
+    "@new-harness/schedule": "*",
+    "@new-harness/session-title": "*",
+    "@new-harness/subagent": "*",
+    "@new-harness/subagent-local": "*",
+    "@new-harness/telemetry": "*",
+    "@new-harness/tool-subagent": "*",
+    "@new-harness/tool-team": "*"
+  },
+  "devDependencies": {
+    "@new-harness/agent-instructions": "*",
+    "@new-harness/bundle-core": "*",
+    "@new-harness/compaction-basic": "*",
+    "@new-harness/compaction-summary": "*",
+    "@new-harness/environment-context": "*",
+    "@new-harness/feedback": "*",
+    "@new-harness/goal": "*",
+    "@new-harness/plugin": "*",
+    "@new-harness/profile": "*",
+    "@new-harness/schedule": "*",
+    "@new-harness/session-title": "*",
+    "@new-harness/subagent": "*",
+    "@new-harness/subagent-local": "*",
+    "@new-harness/telemetry": "*",
+    "@new-harness/tool-subagent": "*",
+    "@new-harness/tool-team": "*"
+  }
+}

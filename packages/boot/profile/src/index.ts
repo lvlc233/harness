@@ -5,7 +5,8 @@
  * 覆盖或删除，`rowsToOptions()` 再映射回 `HarnessOptions` 的能力子集。入口
  * 用 `loadProfile()` + `rowsToOptions()`，`--dump-profile` 用 `dumpProfile()`。
  *
- * 本包不组装 harness：它不 import `@new-harness/base`，只产出选项对象。
+ * 本包不组装 harness：它不 import `@new-harness/base`，只产出选项对象；行挂载
+ * 契约（`RowMount` 与 `applyRows`）在 `types.ts`，由三个 bundle 包使用。
  *
  * @module @new-harness/profile
  */

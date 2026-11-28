@@ -1,167 +1,42 @@
 /**
- * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
- * 装进一个 context，并创建一个可对话的 agent。
+ * 基础组装的兼容入口：用 core / tools / host 三组行装好一个 context，
+ * 再开会话、建一个可对话的 agent。
+ *
+ * 行的内容在 `@new-harness/bundle-core`、`@new-harness/bundle-tools` 与
+ * `@new-harness/bundle-host`；这里只保留入口职责：解析 `cwd` / `home`、按顺序
+ * 应用三组行、打开或恢复会话、按 preset 建 agent、把结果包成 `Harness`。
  *
  * LLM 侧按描述符挂载 deepseek、anthropic 与 openai 兼容三个 provider，再读
  * `<home>/llm.json` 覆盖 baseURL、密钥环境变量名与模型元数据；配置诊断放在
  * `Harness.llmWarnings` 里，不阻止启动。
  *
- * CLI 与将来的 Web 入口都只调用这里，不直接 import 各个 core 包；换入口时
- * 组装逻辑不重复。
+ * CLI 与 Web 入口都只调用这里，不直接 import 各个 core 包；换入口时组装逻辑
+ * 不重复。
  *
  * @module @new-harness/base
  */
 
-import { join } from 'node:path'
 import { Context } from 'cordis'
-import AgentRegistry from '@new-harness/agent'
 import type { AgentHandle } from '@new-harness/agent'
-import ContextRegistry from '@new-harness/context'
+import { DEFAULT_ROUTE, rows as coreRows } from '@new-harness/bundle-core'
+import type { BaseComposeInput, HistoryCompactor } from '@new-harness/bundle-core'
+import { rows as hostRows, sessionRows } from '@new-harness/bundle-host'
+import { rows as toolRows } from '@new-harness/bundle-tools'
 import { resolveHarnessHome } from '@new-harness/home-paths'
-import LlmRegistry from '@new-harness/llm'
-import type { LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
-import { registerProviders } from './providers.ts'
-import type { ProviderMountOptions } from './providers.ts'
-import AgentLoop from '@new-harness/loop'
-import RecordStore from '@new-harness/record'
-import type { Record } from '@new-harness/record'
-import SessionPersistence, { readSessionMeta } from '@new-harness/session-persistence-jsonl'
-import { LocalFsProvider } from '@new-harness/fs-local'
-import { FsObservationPolicy } from '@new-harness/fs-observation'
-import { LocalSubprocessProvider } from '@new-harness/subprocess-local'
-import { WindowsLowSubprocessProvider } from '@new-harness/subprocess-windows-low'
-import { mountFsTools } from '@new-harness/tool-fs'
-import { LocalShellProvider } from '@new-harness/shell-local'
-import { LocalSandboxProvider } from '@new-harness/sandbox-local'
-import { WindowsLowSandboxProvider } from '@new-harness/sandbox-windows-low'
-import { mountShellTool } from '@new-harness/tool-shell'
-import { mountSearchTools } from '@new-harness/tool-search'
-import { mountGitTools } from '@new-harness/tool-git'
-import { mountJobTools } from '@new-harness/jobs'
-import { mountAskUserTool } from '@new-harness/tool-ask-user'
-import { mountTodoTools } from '@new-harness/tool-todo'
-import { ScopedTools } from '@new-harness/tools'
-import { ScopeRegistry, scopeOf } from '@new-harness/scope'
-import AgentRelationRegistry from '@new-harness/agent-relation'
-import { SubagentRuntime } from '@new-harness/subagent'
-import { SubagentDelegateTool } from '@new-harness/tool-subagent'
-import { LocalSubagentProvider } from '@new-harness/subagent-local'
-import { TeamTools } from '@new-harness/tool-team'
-import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
-import { mountEnvironmentContext } from '@new-harness/environment-context'
-import { watchAutoTitle } from '@new-harness/session-title'
-import { mountFeedbackTool } from '@new-harness/feedback'
-import { mountScheduleTools } from '@new-harness/schedule'
-import { mountGoalTools } from '@new-harness/goal'
-import { mountLspTools } from '@new-harness/lsp'
-import { mountSessionTools } from '@new-harness/tool-session'
-import { mountMemoryTools } from '@new-harness/memory'
-import { PluginHost } from '@new-harness/plugin'
+import type { ModelRoute } from '@new-harness/llm'
 import type { PluginInfo } from '@new-harness/plugin'
-import { attachTelemetry } from '@new-harness/telemetry'
+import type { Preset } from '@new-harness/preset'
+import { applyRows } from '@new-harness/profile'
+import type { Record } from '@new-harness/record'
+import { scopeOf } from '@new-harness/scope'
 import type { Telemetry } from '@new-harness/telemetry'
-import { loadSkills, mountSkillTools } from '@new-harness/skill'
-import { getPreset } from '@new-harness/preset'
-import { readOnlyToolPolicy } from '@new-harness/tool-policy'
-import { PolicyApprovalProvider } from '@new-harness/approval-policy'
-import { mountMcpTools } from '@new-harness/mcp'
-import type { AskUser } from '@new-harness/tool-ask-user'
-import { mountWebTools } from '@new-harness/tool-web'
-import type { WebSearch } from '@new-harness/tool-web'
-import { compactMessages } from '@new-harness/compaction-basic'
-import { createSummarizingCompactor } from '@new-harness/compaction-summary'
-import type { ShellApprover } from '@new-harness/tool-shell'
-import ToolRegistry from '@new-harness/tools'
-import type { ToolGuard } from '@new-harness/tools'
+import { ScopedTools } from '@new-harness/tools'
 
-/** 默认模型路由。 */
-export const DEFAULT_ROUTE: ModelRoute = Object.freeze({
-  provider: 'deepseek',
-  model: 'deepseek-chat',
-})
+export { DEFAULT_ROUTE }
 
-/** 默认 system prompt。 */
-const DEFAULT_SYSTEM_PROMPT = [
-  'You are a coding agent running inside new-harness.',
-  'Use the provided tools to inspect and edit files.',
-  'Keep answers short; show what you changed and any command output that matters.',
-].join(' ')
+import type { HarnessOptions } from '@new-harness/bundle-core'
 
-/** {@link createHarness} 的选项。 */
-export interface HarnessOptions {
-  /** 工作目录；文件工具限制在这里。缺省为进程 cwd。 */
-  readonly cwd?: string
-  /** harness home；缺省按 HARNESS_HOME 或 `<cwd>/.harness`。 */
-  readonly home?: string
-  /** 模型路由；缺省 `deepseek/deepseek-chat`。 */
-  readonly route?: ModelRoute
-  /** OpenAI 兼容 API key；缺省读 `OPENAI_API_KEY`。 */
-  readonly openaiApiKey?: string
-  /** OpenAI 兼容 base URL；缺省读 `OPENAI_BASE_URL` 或官方地址。 */
-  readonly openaiBaseUrl?: string
-  /** Anthropic API key；缺省读 `ANTHROPIC_API_KEY`。 */
-  readonly anthropicApiKey?: string
-  /** DeepSeek API key；缺省读 `DEEPSEEK_API_KEY`。 */
-  readonly apiKey?: string
-  /** 指定会话 id；存在时恢复，不存在时新建。 */
-  readonly sessionId?: string
-  /** 为真时优先恢复最近会话。 */
-  readonly resume?: boolean
-  /** 覆盖默认 system prompt。 */
-  readonly systemPrompt?: string
-  /** 可选的会话显示标题。 */
-  readonly title?: string
-  /** 历史压缩方式；默认 `basic`（纯裁剪），`summary` 会调用模型摘要。 */
-  readonly compaction?: 'basic' | 'summary'
-  /** 历史压缩的字符预算；缺省 24_000。 */
-  readonly maxHistoryChars?: number
-  /** 可选的 preset 名；提供时替换默认 system prompt。 */
-  readonly preset?: string
-  /** 是否注入时间/目录/平台等环境信息；默认 true。 */
-  readonly environment?: boolean
-  /** 是否加载 `<home>/plugins/*.mjs`；默认 true。 */
-  readonly plugins?: boolean
-  /** 是否注册 memory_add/memory_search/memory_list；默认 true。 */
-  readonly memory?: boolean
-  /** 是否注册 session_search/session_list；默认 true。 */
-  readonly sessionTools?: boolean
-  /** sandbox 实现：true/本地策略、windows-low 低完整性；false 关闭。 */
-  readonly sandbox?: boolean | 'windows-low'
-  /** 本地 sandbox 拒绝的命令子串。 */
-  readonly sandboxDeny?: readonly string[]
-  /** 是否从 `<home>/lsp.json` 启动语言服务器；默认 true。 */
-  readonly lsp?: boolean
-  /** 是否注册目标工具；默认 true。 */
-  readonly goal?: boolean
-  /** 是否启用 subagent 与 delegate 工具；默认 true。 */
-  readonly subagents?: boolean
-  /** 是否启用 team/workflow 工具；默认 true。 */
-  readonly team?: boolean
-  /** provider 在首个流事件前的重试次数；默认 0。 */
-  readonly retries?: number
-  /** 是否写本地 telemetry；默认 false。 */
-  readonly telemetry?: boolean
-  /** 是否注册定时提醒工具；默认 true。 */
-  readonly schedule?: boolean
-  /** 是否注册 feedback 工具；默认 true。 */
-  readonly feedback?: boolean
-  /** 可选的工具执行前守卫（只读模式等）。 */
-  readonly guard?: ToolGuard
-  /** 是否启动 <home>/mcp.json 里的 MCP 服务器；默认 true。 */
-  readonly mcp?: boolean
-  /** 是否加载 <home>/skills；默认 true。 */
-  readonly skills?: boolean
-  /** 是否读取 AGENTS.md；默认 true。 */
-  readonly instructions?: boolean
-  /** 可选的用户提问实现；没有时不注册 ask_user。 */
-  readonly ask?: AskUser
-  /** 可选的 web 搜索后端；没有时不注册 web_search。 */
-  readonly search?: WebSearch
-  /** shell 命令的审批函数；缺省直接放行。 */
-  readonly approve?: ShellApprover
-  /** 测试或自定义后端用：替换 provider 工厂。 */
-  readonly llmFactory?: ProviderFactory
-}
+export type { HarnessOptions }
 
 /** 一个装好的 harness。 */
 export interface Harness {
@@ -191,145 +66,102 @@ export interface Harness {
   dispose(): Promise<void>
 }
 
+/** {@link composeHarness} 的结果：行已挂好，会话与 agent 还没建。 */
+export interface ComposedHarness {
+  /** 行共享的输入与行间状态。 */
+  readonly input: BaseComposeInput
+  /** 工作目录。 */
+  readonly cwd: string
+  /** harness home。 */
+  readonly home: string
+  /** 解析出的模型路由。 */
+  readonly route: ModelRoute
+  /** 解析出的 preset；没有时为 undefined。 */
+  readonly preset?: Preset
+  /** 要打开或恢复的会话 id；没有时新建。 */
+  readonly requestedSession?: string
+  /** provider 配置诊断。 */
+  readonly llmWarnings: readonly string[]
+  /** 本地遥测句柄；未启用时省略。 */
+  readonly telemetry?: Telemetry
+  /** 插件加载结果。 */
+  readonly plugins: readonly PluginInfo[]
+  /** 历史压缩函数，给 agent driver 用。 */
+  readonly compact: HistoryCompactor
+}
+
+/**
+ * 建一个行组装输入；目录解析只在这里做一次。
+ * @param options - 入口选项。
+ * @returns 三组行共享的输入。
+ */
+function createComposeInput(options: HarnessOptions): BaseComposeInput {
+  const cwd = options.cwd ?? process.cwd()
+  const home = options.home ?? resolveHarnessHome(process.env, cwd)
+  return {
+    options,
+    cwd,
+    home,
+    state: {
+      route: DEFAULT_ROUTE,
+      llmWarnings: [],
+      plugins: [],
+    },
+  }
+}
+
+/**
+ * 按 core → tools → host 的顺序把行挂进 context，不打开会话也不建 agent。
+ *
+ * 行顺序就是拆分前单函数的挂载顺序；core 的 `session` 行先解析出路由与 preset，
+ * tools 行才读得到 `state.preset`，host 行最后挂系统提示、插件与压缩。
+ * @param ctx - 新建的 harness context。
+ * @param options - 目录、模型、会话与 prompt 选项。
+ * @returns 行已挂好后的组装结果。
+ */
+export async function composeHarness(
+  ctx: Context,
+  options: HarnessOptions = {},
+): Promise<ComposedHarness> {
+  const input = createComposeInput(options)
+  await applyRows(ctx, coreRows, input)
+  await applyRows(ctx, toolRows, input)
+  await applyRows(ctx, hostRows, input)
+  const compact = input.state.compact
+  if (compact === undefined) throw new Error('composeHarness: no row provided state.compact')
+  return {
+    input,
+    cwd: input.cwd,
+    home: input.home,
+    route: input.state.route,
+    ...(input.state.preset === undefined ? {} : { preset: input.state.preset }),
+    ...(input.state.requestedSession === undefined ? {} : { requestedSession: input.state.requestedSession }),
+    llmWarnings: input.state.llmWarnings,
+    ...(input.state.telemetry === undefined ? {} : { telemetry: input.state.telemetry }),
+    plugins: input.state.plugins,
+    compact,
+  }
+}
+
 /**
  * 组装并启动一个 harness。
  * @param options - 目录、模型、会话与 prompt 选项。
  * @returns 装好的 harness。
  */
 export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
-  const cwd = options.cwd ?? process.cwd()
-  const home = options.home ?? resolveHarnessHome(process.env, cwd)
   const ctx = new Context()
-
-  await ctx.use(RecordStore)
-  await ctx.use(LlmRegistry)
-  await ctx.use(ContextRegistry)
-  await ctx.use(ToolRegistry)
-  new ScopeRegistry(ctx)
-  new AgentRelationRegistry(ctx)
-  const harnessScope = ctx.scopes.root()
-  const persistence = new SessionPersistence(ctx, { home })
-  const requestedSession = options.sessionId
-    ?? (options.resume === true ? await persistence.latest() : undefined)
-  const resumedMeta = requestedSession === undefined
-    ? undefined
-    : await readSessionMeta(home, requestedSession)
-  const presetName = options.preset ?? resumedMeta?.preset
-  const preset = presetName === undefined ? undefined : await getPreset(home, presetName)
-  const route = options.route ?? (preset?.provider !== undefined || preset?.model !== undefined
-    ? {
-      provider: preset.provider ?? DEFAULT_ROUTE.provider,
-      model: preset.model ?? DEFAULT_ROUTE.model,
-    }
-    : DEFAULT_ROUTE)
-  if (preset?.approval !== undefined) {
-    new PolicyApprovalProvider(ctx, {
-      ...(preset.approval.allow === undefined
-        ? {}
-        : { allow: preset.approval.allow.map((pattern) => new RegExp(pattern)) }),
-      ...(preset.approval.deny === undefined
-        ? {}
-        : { deny: preset.approval.deny.map((pattern) => new RegExp(pattern)) }),
-      fallback: 'ask',
-      ...(options.approve === undefined ? {} : { ask: options.approve }),
-    })
-  } else if (options.approve !== undefined) {
-    new PolicyApprovalProvider(ctx, { fallback: 'ask', ask: options.approve })
-  }
-  if (options.guard !== undefined) ctx.tools.use(options.guard)
-  if (preset?.readOnly === true) ctx.tools.use(readOnlyToolPolicy())
-  const unmountEnvironment = options.environment === false
-    ? () => {}
-    : mountEnvironmentContext(ctx, { cwd })
-  await ctx.use(AgentRegistry)
-  await ctx.use(AgentLoop)
-  if (options.subagents !== false) {
-    const subagents = new SubagentRuntime(ctx)
-    subagents.registerProvider(new LocalSubagentProvider(ctx, {
-      route,
-      home,
-      root: cwd,
-      ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
-    }))
-    new SubagentDelegateTool(ctx)
-    if (options.team !== false) new TeamTools(ctx)
-  }
-
-  const providerOptions: ProviderMountOptions = {
-    home,
-    ...(options.llmFactory === undefined ? {} : { llmFactory: options.llmFactory }),
-    ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
-    ...(options.anthropicApiKey === undefined ? {} : { anthropicApiKey: options.anthropicApiKey }),
-    ...(options.openaiBaseUrl === undefined ? {} : { openaiBaseUrl: options.openaiBaseUrl }),
-    ...(options.openaiApiKey === undefined ? {} : { openaiApiKey: options.openaiApiKey }),
-    ...(options.retries === undefined ? {} : { retries: options.retries }),
-  }
-  const providerMount = await registerProviders(ctx, route, providerOptions)
-
-  const telemetry = options.telemetry === true ? attachTelemetry(ctx, { home }) : undefined
-  const systemText = preset?.content ?? options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT
-  ctx.context.registerSection({
-    name: 'harness',
-    order: 0,
-    text: systemText,
-  })
-  if (options.instructions !== false) {
-    const files = await loadInstructions(cwd)
-    const text = formatInstructions(files)
-    if (text.length > 0) {
-      ctx.context.registerSection({ name: 'project-instructions', order: 10, text })
-    }
-  }
-  new LocalFsProvider(ctx, { root: cwd })
-  new FsObservationPolicy(ctx)
-  if (options.sandbox === 'windows-low') {
-    new WindowsLowSubprocessProvider(ctx, { root: cwd })
-  } else {
-    new LocalSubprocessProvider(ctx)
-  }
-  const unmountFs = mountFsTools(ctx, { cwd })
-  const unmountSearch = mountSearchTools(ctx, { cwd })
-  const unmountGit = mountGitTools(ctx, { cwd })
-  const unmountJobs = mountJobTools(ctx, { cwd })
-  const unmountTodo = mountTodoTools(ctx)
-  const unmountAsk = options.ask === undefined ? () => {} : mountAskUserTool(ctx, { ask: options.ask })
-  const skills = options.skills === false ? [] : await loadSkills(join(home, 'skills'))
-  const unmountSkills = mountSkillTools(ctx, skills)
-  const unmountMcp = options.mcp === false ? () => {} : await mountMcpTools(ctx, home)
-  const unmountLsp = options.lsp === false ? () => {} : await mountLspTools(ctx, { home, cwd })
-  const unmountSessionTools = options.sessionTools === false ? () => {} : mountSessionTools(ctx, { home })
-  const unmountMemory = options.memory === false ? () => {} : mountMemoryTools(ctx, { home })
-  const plugins = options.plugins === false ? [] : await new PluginHost(ctx, { home }).load()
-  const unmountWeb = mountWebTools(ctx, {
-    ...(options.search === undefined ? {} : { search: options.search }),
-  })
-  if (options.sandbox === 'windows-low') {
-    new WindowsLowSandboxProvider(ctx, { root: cwd, labelRoot: true })
-  } else if (options.sandbox !== false) {
-    new LocalSandboxProvider(ctx, {
-      root: cwd,
-      ...((options.sandboxDeny ?? preset?.sandboxDeny) === undefined ? {} : { deny: options.sandboxDeny ?? preset?.sandboxDeny }),
-    })
-  }
-  new LocalShellProvider(ctx, { cwd })
-  const unmountShell = mountShellTool(ctx, { cwd })
-
-  const opened = await persistence.open(requestedSession)
+  const composed = await composeHarness(ctx, options)
+  const persistence = ctx.sessionPersistence
+  const opened = await persistence.open(composed.requestedSession)
   if (opened.created) {
     await persistence.updateMeta(opened.sessionId, {
-      provider: route.provider,
-      model: route.model,
-      ...(preset?.name === undefined ? {} : { preset: preset.name }),
+      provider: composed.route.provider,
+      model: composed.route.model,
+      ...(composed.preset?.name === undefined ? {} : { preset: composed.preset.name }),
     })
   }
-  if (options.title !== undefined) await persistence.setTitle(opened.sessionId, options.title)
-  const unmountTitle = options.title === undefined
-    ? watchAutoTitle(ctx, { home, record: opened.record, persistence })
-    : () => {}
-  const maxHistoryChars = options.maxHistoryChars ?? 24_000
-  const compact = options.compaction === 'summary'
-    ? createSummarizingCompactor({ llm: ctx.llm, route, maxChars: maxHistoryChars })
-    : (messages: readonly LlmMessage[]) => compactMessages(messages, { maxChars: maxHistoryChars })
+  const harnessScope = ctx.scopes.root()
+  const preset = composed.preset
   const agent = await ctx.agents.create({
     parent: harnessScope,
     setup: (agentCtx, created) => {
@@ -350,21 +182,15 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     },
     driver: {
       record: opened.record.id,
-      route,
-      compact,
+      route: composed.route,
+      compact: composed.compact,
       ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
     },
   })
   const agentScope = scopeOf(agent.agent.ctx)
   if (agentScope !== undefined) ctx.scopes.adopt(agentScope)
   ;(agent.agent as typeof agent.agent & { sessionId?: string }).sessionId = opened.sessionId
-  const unmountFeedback = options.feedback === false
-    ? () => {}
-    : mountFeedbackTool(ctx, { home, sessionId: opened.sessionId })
-  const unmountSchedule = options.schedule === false
-    ? () => {}
-    : mountScheduleTools(ctx, { agent })
-  const unmountGoal = options.goal === false ? () => {} : mountGoalTools(ctx, { home })
+  await applyRows(ctx, sessionRows, { ...composed.input, opened, agent })
 
   let disposed = false
   return {
@@ -372,36 +198,17 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     agent,
     record: opened.record,
     sessionId: opened.sessionId,
-    home,
-    llmWarnings: providerMount.warnings,
-    ...(telemetry === undefined ? {} : { telemetry }),
-    plugins,
+    home: composed.home,
+    llmWarnings: composed.llmWarnings,
+    ...(composed.telemetry === undefined ? {} : { telemetry: composed.telemetry }),
+    plugins: composed.plugins,
     dispose: async (): Promise<void> => {
       if (disposed) return
       disposed = true
-      unmountFs()
-      unmountSearch()
-      unmountGit()
-      unmountJobs()
-      unmountFeedback()
-      unmountSchedule()
-      unmountGoal()
-      unmountTodo()
-      unmountAsk()
-      unmountSkills()
-      unmountMcp()
-      unmountLsp()
-      unmountSessionTools()
-      unmountMemory()
-      unmountEnvironment()
-      unmountTitle()
-      unmountShell()
-      unmountWeb()
       await agent.dispose()
-      await persistence.flush()
+      // 与拆分前一致：先落一次持久化，再让 fiber 级联卸载行与监听。
+      await ctx.sessionPersistence.flush()
       await ctx.fiber.dispose()
     },
   }
 }
-
-
