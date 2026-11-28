@@ -42,7 +42,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `POST /api/chat` → `text/event-stream`，事件 `delta`、`tool`、`tool-result`、`approval`、`error`、`done`；
 - `POST /api/approval`，body `{ id, allow }` → `{ resolved }`（提供 broker 时）；
 - `GET /api/status` → 宿主状态载荷（提供 `status` 时）；
-- `GET /api/models` → 宿主模型目录（提供 `models` 时）；
+- `GET /api/models` → 宿主模型目录（提供 `models` 时）：`{ schemaVersion, default, primaryRoutes, providers? }`，其中 `providers` 为 `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`；宿主把自己的 LLM 注册表投影成这个形状，没有 provider 目录时省略 `providers`；
 - `GET /api/history` → `{ turns }`，取自宿主的 `history` 回调；
 - `GET /api/tree?path=<dir>` → 一层目录（`entries`、`truncated`，提供 `tree` 时）；
 - `GET /api/file?path=<file>` → `{ text }`（提供 `file` 时）。
@@ -80,6 +80,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - **没有 WebSocket 或可恢复流。** 断开即取消，没有恢复游标。
 - **鉴权是回调。** token 语义留在宿主。
 - **没有 CORS 或 TLS。** 部署问题不在这个包。
+- **models 载荷是结构类型。** `ModelsPayload.providers` 镜像 LLM 注册表 `LlmProviderInfo` 的子集，不 import llm 包；投影由宿主负责，`default`/`primaryRoutes` 与宿主自己的路由保持一致。
 
 ## Dev Note
 

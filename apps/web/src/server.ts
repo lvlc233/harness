@@ -1007,11 +1007,29 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       closing: false,
       storageHealthy: true,
     }),
-    models: () => ({
-      schemaVersion: 1,
-      default: { model: route.model, provider: route.provider },
-      primaryRoutes: [{ name: 'primary', model: route.model, provider: route.provider }],
-    }),
+    models: () => {
+      const providers = sessionHost.active.ctx.llm.listProviders().map((provider) => ({
+        id: provider.id,
+        ...(provider.label === undefined ? {} : { label: provider.label }),
+        configured: provider.configured,
+        ...(provider.error === undefined ? {} : { error: provider.error }),
+        models: provider.models.map((model) => ({
+          id: model.id,
+          ...(model.label === undefined ? {} : { label: model.label }),
+          ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+          ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }),
+          ...(model.reasoningEfforts === undefined ? {} : { reasoningEfforts: model.reasoningEfforts }),
+          ...(model.inputModalities === undefined ? {} : { inputModalities: model.inputModalities }),
+          ...(model.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: model.systemPromptUpdate }),
+        })),
+      }))
+      return {
+        schemaVersion: 1,
+        default: { model: route.model, provider: route.provider },
+        primaryRoutes: [{ name: 'primary', model: route.model, provider: route.provider }],
+        providers,
+      }
+    },
     history: () => projectTurns(sessionHost.active.record.events()),
     tree: (path) => listDirectory(cwd, path),
     file: (path) => readTextFile(cwd, path),

@@ -21,6 +21,8 @@ npm run chat -- modes
 npm run chat -- fork <id> [--at <seq>]
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
+npm run chat -- providers
+npm run chat -- providers --json
 npm run chat -- run "explain the build" --json
 ```
 
@@ -57,6 +59,8 @@ REPL 内：
 `new-harness sessions [--home <dir>]` 列出会话及第一条用户消息。
 
 `new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` 跨会话搜索消息与标题。
+
+`new-harness providers [--home <dir>] [--json]` 打印已挂载的 provider 目录：每个 provider 的 id、`configured`、baseURL 来源（设置键与描述缺省值）和模型 id 列表，随后是 `<home>/llm.json` 的诊断（`Harness.llmWarnings`）。`--json` 输出 `{ providers, warnings }`。它不调用模型、不需要 API key；配置被拒或 provider 未挂载时退出码仍为 0。
 
 profile 的优先级是显式 flag > `<home>/settings.json` > profile 行 > `createHarness` 缺省；`--preset` 会压过非缺省的 profile `route` 行。
 

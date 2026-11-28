@@ -37,6 +37,47 @@ export interface StatusPayload {
   readonly storageHealthy: boolean
 }
 
+/**
+ * `GET /api/models` 里一个模型的能力元数据。
+ *
+ * 字段与 LLM 包的模型目录对齐；声明方没给的字段不出现在 JSON 里，这里也不补默认值。
+ */
+export interface ModelsProviderModel {
+  /** provider 理解的模型名。 */
+  readonly id: string
+  /** 给用户看的名称。 */
+  readonly label?: string
+  /** 上下文窗口。 */
+  readonly contextWindow?: number
+  /** 单次输出上限。 */
+  readonly maxOutputTokens?: number
+  /** 可用推理力度。 */
+  readonly reasoningEfforts?: readonly { readonly id: string; readonly label?: string }[]
+  /** 接受的输入模态。 */
+  readonly inputModalities?: readonly ('text' | 'image')[]
+  /** 追加系统提示词的位置策略。 */
+  readonly systemPromptUpdate?: 'in-history' | 'leading'
+}
+
+/**
+ * `GET /api/models` 里的一个 provider 及其模型目录。
+ *
+ * 形状是 LLM 注册表 `LlmProviderInfo` 的结构子集；host-api 不依赖 llm 包，
+ * 由宿主把注册表视图投影成这个形状。
+ */
+export interface ModelsProviderInfo {
+  /** provider 身份。 */
+  readonly id: string
+  /** 给用户看的名称。 */
+  readonly label?: string
+  /** 当前是否可用；配置校验失败时为 false。 */
+  readonly configured: boolean
+  /** 配置失败的原因；可用时省略。 */
+  readonly error?: string
+  /** 该 provider 的模型目录。 */
+  readonly models: readonly ModelsProviderModel[]
+}
+
 /** `GET /api/models` 的模型目录。 */
 export interface ModelsPayload {
   /** 载荷版本；当前为 1。 */
@@ -45,6 +86,8 @@ export interface ModelsPayload {
   readonly default: { readonly model: string; readonly provider: string }
   /** 可选的主路由列表。 */
   readonly primaryRoutes: readonly { readonly name: string; readonly model: string; readonly provider: string }[]
+  /** 已挂载的 provider 与模型目录；宿主不提供时省略。 */
+  readonly providers?: readonly ModelsProviderInfo[]
 }
 
 /** 目录树里的一个条目。 */

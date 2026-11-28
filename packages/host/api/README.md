@@ -46,7 +46,7 @@ Routes:
 - `GET/POST /api/subagents/mode` → read/set the default child preset;
 - `GET /api/plugins`, `POST /api/plugins/reload` → plugin status and reload when callbacks are provided;
 - `GET /api/status` → the host status payload when `status` is provided;
-- `GET /api/models` → the host model catalog when `models` is provided;
+- `GET /api/models` → the host model catalog when `models` is provided: `{ schemaVersion, default, primaryRoutes, providers? }`, where `providers` is `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]` — the host projects its LLM registry into this shape; omit `providers` when the host exposes no provider catalog;
 - `GET /api/history` → `{ turns }` from the host `history` callback;
 - `GET /api/tree?path=<dir>` → one directory level (`entries`, `truncated`) when `tree` is provided;
 - `GET /api/file?path=<file>` → `{ text }` when `file` is provided.
@@ -84,6 +84,7 @@ None.
 - **No WebSocket or resumable stream.** Disconnect cancels; no resume cursor.
 - **Auth is a callback.** Token semantics live in the host.
 - **No CORS or TLS.** Deployment concerns are outside this package.
+- **The models payload is structural.** `ModelsPayload.providers` mirrors the LLM registry's `LlmProviderInfo` subset without importing the LLM package; the host owns the projection and keeps `default`/`primaryRoutes` consistent with its own route.
 
 ## Dev Note
 

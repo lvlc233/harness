@@ -7,15 +7,15 @@
  * @module @new-harness/cli/bin
  */
 
-import { writeFile } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { createHarness } from '@new-harness/base'
 import { runOnce } from '@new-harness/headless'
 import { createApprovalPolicy } from '@new-harness/approval-policy'
 import type { ApprovalPolicy } from '@new-harness/approval-policy'
-import { resolveHarnessHome } from '@new-harness/home-paths'
-import { forkSession, listSessions, readSessionEvents } from '@new-harness/session-persistence-jsonl'
+import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
+import { forkSession, listSessions, readSessionEvents, sessionMetaFile } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
 import { exportSession } from '@new-harness/session-export'
 import { projectTurns } from '@new-harness/session-projection'
@@ -206,6 +206,42 @@ async function main(): Promise<void> {
     } else {
       const next = await unsetSetting(home, key as keyof Settings)
       stdout.write(JSON.stringify(next, null, 2) + '\n')
+    }
+    return
+  }
+
+  if (parsed.command === 'providers') {
+    const home = parsed.home ?? resolveHarnessHome()
+    const harness = await createHarness({ home })
+    try {
+      const providers = harness.ctx.llm.listProviders()
+      if (parsed.json) {
+        stdout.write(JSON.stringify({ providers, warnings: harness.llmWarnings }, null, 2) + '\n')
+      } else {
+        stdout.write(`llm providers (home: ${home})\n`)
+        for (const provider of providers) {
+          const bits = [`- ${provider.id}`]
+          if (provider.label !== undefined) bits.push(provider.label)
+          bits.push(`configured=${provider.configured}`)
+          if (provider.settingsKey !== undefined) bits.push(`settings=${provider.settingsKey}`)
+          if (provider.defaultBaseURL !== undefined) bits.push(`defaultBaseURL=${provider.defaultBaseURL}`)
+          const models = provider.models.length === 0
+            ? '(none)'
+            : provider.models.map((model) => model.id).join(', ')
+          bits.push(`models: ${models}`)
+          stdout.write(bits.join('  ') + '\n')
+          if (provider.error !== undefined) stdout.write(`  error: ${provider.error}\n`)
+        }
+        stdout.write(`warnings (${harness.llmWarnings.length}):\n`)
+        if (harness.llmWarnings.length === 0) stdout.write('  (none)\n')
+        else for (const warning of harness.llmWarnings) stdout.write(`  - ${warning}\n`)
+      }
+    } finally {
+      const { sessionId } = harness
+      await harness.dispose()
+      // providers 是只读诊断：createHarness 新建的空会话不能留在会话列表里。
+      await rm(sessionFile(home, sessionId), { force: true }).catch(() => {})
+      await rm(sessionMetaFile(home, sessionId), { force: true }).catch(() => {})
     }
     return
   }

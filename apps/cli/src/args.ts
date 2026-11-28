@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseExport, parseFork, parseModes, parseSearch, parseSessions, parseSettings, parseTurns } from './args/commands.ts'
+import { parseExport, parseFork, parseModes, parseProviders, parseSearch, parseSessions, parseSettings, parseTurns } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 
 /** 解析后的 chat 参数。 */
@@ -107,6 +107,13 @@ export interface SettingsArgs {
   readonly home?: string
 }
 
+/** 解析后的 providers 参数。 */
+export interface ProvidersArgs {
+  readonly command: 'providers'
+  readonly json: boolean
+  readonly home?: string
+}
+
 /** 解析失败或需要帮助时返回的结果。 */
 export interface HelpResult {
   readonly help: true
@@ -124,6 +131,7 @@ Commands:
   fork <id>           fork a saved session at a turn boundary
   modes               list agent modes from <home>/presets
   settings [set|unset <key> [value]]  show or change persistent defaults
+  providers [--json]  list llm providers and their <home>/llm.json diagnostics
   run <prompt>        run one non-interactive turn
 
 Chat options:
@@ -170,6 +178,10 @@ Fork options:
 Settings options:
   --home <dir>        harness home (default: .harness)
 
+Providers options:
+  --home <dir>        harness home (default: .harness)
+  --json              print { providers, warnings } as JSON
+
 Run options:
   --home <dir>        harness home (default: .harness)
   --cwd <dir>         working directory for tools
@@ -192,7 +204,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | ForkArgs | ModesArgs | SettingsArgs | RunArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | RunArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -202,11 +214,12 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   if (command === 'sessions') return parseSessions(rest)
   if (command === 'search') return parseSearch(rest)
   if (command === 'settings') return parseSettings(rest)
+  if (command === 'providers') return parseProviders(rest)
   if (command === 'fork') return parseFork(rest)
   if (command === 'modes') return parseModes(rest)
   if (command === 'turns') return parseTurns(rest)
   if (command === 'export') return parseExport(rest)
   if (command === 'run') return parseRun(rest)
   if (command === 'chat') return parseChat(rest)
-  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", or "settings"`)
+  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "settings", or "providers"`)
 }

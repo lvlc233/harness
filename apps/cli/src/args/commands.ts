@@ -4,7 +4,7 @@
  * @module @new-harness/cli/args/commands
  */
 
-import type { ExportArgs, ForkArgs, ModesArgs, SearchArgs, SessionsArgs, SettingsArgs, TurnsArgs } from '../args.ts'
+import type { ExportArgs, ForkArgs, ModesArgs, ProvidersArgs, SearchArgs, SessionsArgs, SettingsArgs, TurnsArgs } from '../args.ts'
 
 export function parseSessions(rest: readonly string[]): SessionsArgs {
     let home: string | undefined
@@ -144,6 +144,25 @@ export function parseModes(rest: readonly string[]): ModesArgs {
       }
     }
     return { command: 'modes', ...(home === undefined ? {} : { home }) }
+}
+
+export function parseProviders(rest: readonly string[]): ProvidersArgs {
+    let home: string | undefined
+    let json = false
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home') {
+        const next = rest[index + 1]
+        if (next === undefined) throw new Error('option "--home" needs a value')
+        home = next
+        index += 1
+      } else if (flag === '--json') {
+        json = true
+      } else {
+        throw new Error(`unknown option "${flag}" for providers`)
+      }
+    }
+    return { command: 'providers', json, ...(home === undefined ? {} : { home }) }
 }
 
 export function parseTurns(rest: readonly string[]): TurnsArgs {

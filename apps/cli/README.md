@@ -21,6 +21,8 @@ npm run chat -- modes
 npm run chat -- fork <id> [--at <seq>]
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
+npm run chat -- providers
+npm run chat -- providers --json
 npm run chat -- run "explain the build" --json
 ```
 
@@ -57,6 +59,8 @@ Inside the REPL:
 `new-harness sessions [--home <dir>]` lists saved sessions with their first user message.
 
 `new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` searches message text and titles across saved sessions.
+
+`new-harness providers [--home <dir>] [--json]` prints the mounted provider catalog: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the `<home>/llm.json` diagnostics (`Harness.llmWarnings`). `--json` prints `{ providers, warnings }`. It calls no model and needs no API key; a rejected override or an unknown provider still exits 0.
 
 Profile precedence is explicit flag > `<home>/settings.json` > profile row > `createHarness` default; a `--preset` wins over a non-default profile `route` row.
 

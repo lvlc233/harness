@@ -38,7 +38,8 @@ Each session is built with the profile as its base, then the explicit `WebHostOp
 - `GET /api/modes`, `GET|DELETE /api/modes/:name`, `POST /api/modes` — list, read, delete, save a mode;
 - `GET /api/subagents`, `POST /api/subagents/stop`, `GET|POST /api/subagents/mode` — active child agents, stop, default child mode;
 - `GET /api/plugins`, `POST /api/plugins/reload|disable|enable` — plugin list and lifecycle;
-- `GET /api/status`, `GET /api/models`, `GET /api/history` — host status, model catalog, and projected turns;
+- `GET /api/status`, `GET /api/history` — host status and projected turns;
+- `GET /api/models` — `{ schemaVersion, default, primaryRoutes, providers }`. `providers` is projected from the active session's `ctx.llm.listProviders()`: `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`, so a client can list mounted providers, their `<home>/llm.json` status, and model metadata; `default`/`primaryRoutes` still report the host route;
 - `GET /api/tree?path=<dir>`, `GET /api/file?path=<file>` — one directory level and one text file, both relative to `--cwd`. Paths are resolved with `realpath` and rejected when they leave `--cwd` (`400`); files must be regular files of at most 1 MiB, and a directory listing is cut at 2000 entries with `truncated: true`;
 - `POST /api/attach?name=<file>` — save an attachment;
 - `GET /api/health`.
