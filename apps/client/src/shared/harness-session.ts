@@ -1,20 +1,14 @@
-import type { HarnessRun, RunEvent, RunStatus } from '../contract/harness'
-import type { HostEvent } from '../contract/protocol'
 import type {
   ActivityEvent,
   ApprovalStatus,
-  AskQuestion,
   ChatApprovalItem,
   ChatAssistantItem,
   ChatItem,
-  ChatQuestionItem,
-  ChatReasoningItem,
   ChatToolItem,
   Effort,
   PermissionMode,
   SessionStatus,
   ToolKind,
-  ToolStatus,
   ToolRun,
 } from './types'
 
@@ -71,68 +65,56 @@ export function displayModelName(id: string): string {
   return prettifyModelId(id)
 }
 
-type Detail = Record<string, unknown>
+/** 一次运行在页面侧的形态；来源只有 `/api/history` 的轮次与 `/api/chat` 的 SSE。 */
+export type RunPhase = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'interrupted' | 'stopped'
 
-type RequestCard = Extract<HostEvent, { type: 'request' }>['request']
-
-function parseDetail(detail: string | undefined): Detail | null {
-  if (!detail) return null
-  try {
-    const parsed: unknown = JSON.parse(detail)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Detail) : null
-  } catch {
-    return null
-  }
+export type RunView = {
+  id: string
+  prompt: string
+  model: string
+  status: RunPhase
+  createdAt: number
+  updatedAt: number
+  title?: string
+  items: ChatItem[]
+  activities: ActivityEvent[]
+  /** 页面侧的权限/推理档位；历史轮次没有这些信息，省略。 */
+  permission?: PermissionMode
+  effort?: Effort
+  /** 该轮模型调用报告的 token；当前后端只在 history 里给出。 */
+  usage?: { input: number; output: number }
+  /** 该轮输入 token 数，作为上下文占用。 */
+  contextUsed?: number
 }
 
-function targetFromDetail(detail: string | undefined): string | undefined {
-  const parsed = parseDetail(detail)
-  if (!parsed) return undefined
-  const keys = ['path', 'file_path', 'filePath', 'target', 'command', 'pattern', 'query', 'url', 'name', 'title']
-  for (const key of keys) {
-    const value = parsed[key]
-    if (typeof value === 'string' && value.trim()) {
-      const text = value.replace(/\s+/g, ' ').trim()
-      return text.length > 120 ? `${text.slice(0, 119)}…` : text
-    }
-    if (Array.isArray(value) && value.every((entry) => typeof entry === 'string') && value.length > 0) {
-      return value.join(' ')
-    }
-  }
-  return undefined
+/** `/api/chat` 的 SSE 在页面侧的形态；不再经过后端协议事件中间层。 */
+export type PageEvent =
+  | { type: 'text-delta'; text: string }
+  | { type: 'tool-start'; callId: string; name: string }
+  | { type: 'tool-result'; callId: string; content: string; isError: boolean }
+  | { type: 'approval'; id: string; command: string }
+  | { type: 'error'; message: string }
+  | { type: 'done' }
+
+/** `GET /api/history` 的轮次摘要（当前后端 TurnSummary 的页面侧形状）。 */
+export type HistoryTurn = {
+  turn: number
+  input: string
+  reply?: string
+  outcome?: 'completed' | 'failed' | 'cancelled'
+  inputTokens?: number
+  outputTokens?: number
 }
 
-type UsageSample = { inputTokens: number; outputTokens: number; totalTokens: number }
-
-function usageFromDetail(detail: string | undefined): UsageSample | null {
-  const parsed = parseDetail(detail)
-  if (!parsed) return null
-  const input = parsed.inputTokens
-  const output = parsed.outputTokens
-  const total = parsed.totalTokens
-  if (typeof input !== 'number' || typeof output !== 'number') return null
-  return {
-    inputTokens: input,
-    outputTokens: output,
-    totalTokens: typeof total === 'number' ? total : input + output,
-  }
+export function isHistoryTurn(value: unknown): value is HistoryTurn {
+  return value !== null && typeof value === 'object' &&
+    typeof (value as { turn?: unknown }).turn === 'number' &&
+    typeof (value as { input?: unknown }).input === 'string'
 }
 
-function toolStatus(status: 'running' | 'done' | 'error' | 'unknown'): ToolStatus {
-  return status === 'running' ? 'running' : status === 'error' ? 'error' : 'done'
-}
-
-function approvalToolKind(title: string): ToolKind {
-  const match = /允许本次\s+(\S+)\s+操作/.exec(title)
-  return match ? mapToolKind(match[1]) : 'bash'
-}
-
-function closeAssistant(item: ChatAssistantItem | null) {
-  if (item) item.streaming = false
-}
-
-export type RunItemReducerOptions = {
-  scope?: string
+export type LiveRunOptions = {
+  /** 运行 id；同时作为 chat item id 前缀。 */
+  scope: string
   prompt?: string
   time?: number
   active?: boolean
@@ -140,90 +122,76 @@ export type RunItemReducerOptions = {
 }
 
 /**
- * Turns a run event stream into chat items. The same reducer serves live
- * streaming and finished records, so replaying a record yields the same items
- * the user saw while it was running.
+ * 把页面事件归约成一次运行的 items/activities/status。输出形状和旧归约器
+ * 一致，但输入直接是页面事件，没有后端协议类型。
  */
-export class RunItemReducer {
-  readonly items: ChatItem[] = []
-  readonly tokens = { input: 0, output: 0 }
-  readonly internalActivities: ActivityEvent[] = []
-  contextUsed = 0
-
-  private readonly scope: string
-  private readonly model: string | undefined
+export class LiveRunReducer {
+  readonly run: RunView
   private active: boolean
   private assistant: ChatAssistantItem | null = null
-  private readonly messages = new Map<string, ChatAssistantItem>()
-  private lastSequence = 0
-  private reasoning: ChatReasoningItem | null = null
-  private reasoningStartedAt = 0
+  private textCount = 0
+  private errorCount = 0
+  private hadError = false
   private readonly tools = new Map<string, ChatToolItem>()
-  private readonly resolvedRequests = new Map<string, RequestCard>()
 
-  constructor(options: RunItemReducerOptions = {}) {
-    this.scope = options.scope ?? 'run'
-    this.model = options.model
+  constructor(options: LiveRunOptions) {
+    const time = options.time ?? Date.now()
     this.active = options.active ?? true
+    const items: ChatItem[] = []
     if (options.prompt !== undefined) {
-      this.items.push({
-        kind: 'user',
-        id: `${this.scope}:user`,
-        ts: options.time ?? Date.now(),
-        text: options.prompt,
-      })
+      items.push({ kind: 'user', id: `${options.scope}:user`, ts: time, text: options.prompt })
+    }
+    this.run = {
+      id: options.scope,
+      prompt: options.prompt ?? '',
+      model: options.model ?? '',
+      status: 'running',
+      createdAt: time,
+      updatedAt: time,
+      items,
+      activities: [],
     }
   }
 
-  apply(rows: RunEvent[]): ChatItem[] {
-    rows = rows.filter(row => row.seq > this.lastSequence)
-    // A request is emitted twice (pending, then resolved). Collect resolved
-    // versions first so the card keeps the pending event's position.
-    for (const row of rows) {
-      if (row.event.type === 'request' && row.event.request.status !== 'pending') {
-        this.resolvedRequests.set(row.event.request.id, row.event.request)
-        this.refreshResolvedRequest(row.event.request, row.time)
-      }
-    }
-    for (const row of rows) {
-      if (row.seq <= this.lastSequence) continue
-      this.consume(row.event, row.time, row.seq)
-      this.lastSequence = row.seq
-    }
-    return this.items
+  get items(): ChatItem[] {
+    return this.run.items
   }
 
-  private refreshResolvedRequest(request: RequestCard, time: number) {
-    if (request.kind === 'approval') {
-      for (const item of this.items) {
-        if (item.kind === 'approval' && item.approval.id === request.id) {
-          item.approval.status =
-            request.status === 'expired' || request.decision === 'deny' ? 'denied' : 'approved'
-          item.approval.resolvedAt = time
-        }
-      }
-      return
-    }
-    for (const item of this.items) {
-      if (item.kind === 'question' && item.question.id === request.id) {
-        item.question.status = 'answered'
-        item.question.answer = request.answers ? Object.values(request.answers) : undefined
-      }
-    }
+  get activities(): ActivityEvent[] {
+    return this.run.activities
   }
 
-  /** Mirrors a local decision so later stream flushes do not revert the card. */
-  resolveApproval(requestId: string, status: ApprovalStatus) {
-    for (const item of this.items) {
+  get status(): RunPhase {
+    return this.run.status
+  }
+
+  get usage(): RunView['usage'] {
+    return this.run.usage
+  }
+
+  get contextUsed(): number {
+    return this.run.contextUsed ?? 0
+  }
+
+  apply(events: PageEvent[]): ChatItem[] {
+    for (const event of events) this.consume(event)
+    this.run.updatedAt = Date.now()
+    return this.run.items
+  }
+
+  /** 本地点击审批后同步卡片状态，避免后续快照把卡片改回等待。 */
+  resolveApproval(requestId: string, status: ApprovalStatus): void {
+    for (const item of this.run.items) {
       if (item.kind === 'approval' && item.approval.id === requestId) {
         item.approval.status = status
         item.approval.resolvedAt = Date.now()
       }
     }
+    if (this.run.status === 'waiting') this.run.status = 'running'
   }
 
-  resolveQuestion(requestId: string, answers: string[]) {
-    for (const item of this.items) {
+  resolveQuestion(requestId: string, answers: string[]): void {
+    for (const item of this.run.items) {
       if (item.kind === 'question' && item.question.id === requestId) {
         item.question.status = 'answered'
         item.question.answer = answers
@@ -231,264 +199,140 @@ export class RunItemReducer {
     }
   }
 
-  private closeAssistant() {
-    closeAssistant(this.assistant)
+  /** 运行被中止时由运行时收尾。 */
+  markStopped(): void {
+    this.closeAssistant()
+    this.active = false
+    this.run.status = 'stopped'
+  }
+
+  private closeAssistant(): void {
+    if (this.assistant !== null) this.assistant.streaming = false
     this.assistant = null
   }
 
-  private closeReasoning(endTime?: number) {
-    if (!this.reasoning) return
-    const end = endTime ?? Date.now()
-    this.reasoning.durationSec = Math.max(1, Math.round((end - this.reasoningStartedAt) / 1000))
-    this.reasoning.streaming = false
-    this.reasoning = null
-  }
-
-  private consume(event: HostEvent, time: number, seq: number) {
-    if (event.type === 'message') {
-      if (event.status === 'started') {
-        this.closeAssistant()
-        this.closeReasoning(time)
-        return
-      }
-      this.closeReasoning(time)
-      const existing = this.messages.get(event.messageId)
-      if (existing) {
-        if (event.text !== undefined) existing.text = event.text
-        existing.streaming = false
-      } else if (event.text) {
-        const item: ChatAssistantItem = {
-          kind: 'assistant', id: `${this.scope}:message:${event.messageId}`,
-          ts: time, text: event.text, streaming: false, model: this.model,
-        }
-        this.messages.set(event.messageId, item)
-        this.items.push(item)
-      }
-      this.closeAssistant()
-      return
-    }
-    if (event.type === 'reasoning') {
+  private consume(event: PageEvent): void {
+    if (event.type === 'text-delta') {
       if (!event.text) return
-      if (this.reasoning) {
-        this.reasoning.text += event.text
-        return
-      }
-      this.closeAssistant()
-      const item: ChatReasoningItem = {
-        kind: 'reasoning',
-        id: `${this.scope}:reasoning:${seq}`,
-        ts: time,
-        text: event.text,
-        streaming: this.active,
-      }
-      this.reasoning = item
-      this.reasoningStartedAt = time
-      this.items.push(item)
-      return
-    }
-
-    if (this.reasoning) this.closeReasoning(time)
-
-    if (event.type === 'text') {
-      if (!event.text) return
-      const existing = event.messageId ? this.messages.get(event.messageId) : undefined
-      if (existing) {
-        existing.text += event.text
-        this.assistant = existing
-        return
-      }
-      if (this.assistant) {
+      if (this.run.status === 'waiting') this.run.status = 'running'
+      if (this.assistant !== null) {
         this.assistant.text += event.text
         return
       }
+      this.textCount += 1
       const item: ChatAssistantItem = {
         kind: 'assistant',
-        id: event.messageId ? `${this.scope}:message:${event.messageId}` : `${this.scope}:text:${seq}`,
-        ts: time,
+        id: `${this.run.id}:text:${this.textCount}`,
+        ts: Date.now(),
         text: event.text,
         streaming: this.active,
-        model: this.model,
+        model: this.run.model || undefined,
       }
       this.assistant = item
-      if (event.messageId) this.messages.set(event.messageId, item)
-      this.items.push(item)
+      this.run.items.push(item)
       return
     }
 
-    this.closeAssistant()
-
-    if (event.type === 'activity') {
-      this.trackUsage(event)
-      if (event.toolName) this.upsertTool(event, time, seq)
-      else this.recordInternalActivity(event, time, seq)
+    if (event.type === 'tool-start') {
+      this.closeAssistant()
+      const tool: ToolRun = {
+        id: event.callId,
+        kind: mapToolKind(event.name),
+        label: event.name,
+        status: 'running',
+        startedAt: Date.now(),
+        progress: event.name.startsWith('delegate_') ? 42 : undefined,
+      }
+      const item: ChatToolItem = {
+        kind: 'tool',
+        id: `${this.run.id}:tool:${event.callId}`,
+        ts: Date.now(),
+        tool,
+      }
+      this.tools.set(event.callId, item)
+      this.run.items.push(item)
+      if (this.run.status === 'waiting') this.run.status = 'running'
       return
     }
 
-    if (event.type === 'request') {
-      const resolved = this.resolvedRequests.get(event.request.id)
-      if (!resolved && !this.active) return
-      this.pushRequest(resolved ?? event.request, time)
+    if (event.type === 'tool-result') {
+      this.closeAssistant()
+      const item = this.tools.get(event.callId)
+      if (item !== undefined) {
+        item.tool.status = event.isError ? 'error' : 'done'
+        item.tool.output = event.content
+        item.tool.endedAt = Date.now()
+        item.tool.progress = 100
+        if (event.isError) item.tool.meta = '失败'
+      } else {
+        // 没有对应的发起事件时仍把结果显示出来，不丢内容。
+        const tool: ToolRun = {
+          id: event.callId,
+          kind: 'mcp',
+          label: '工具结果',
+          status: event.isError ? 'error' : 'done',
+          startedAt: Date.now(),
+          endedAt: Date.now(),
+          output: event.content,
+          progress: 100,
+        }
+        this.run.items.push({ kind: 'tool', id: `${this.run.id}:tool:${event.callId}`, ts: Date.now(), tool })
+      }
+      if (this.run.status === 'waiting') this.run.status = 'running'
+      return
+    }
+
+    if (event.type === 'approval') {
+      this.closeAssistant()
+      const approval: ChatApprovalItem = {
+        kind: 'approval',
+        id: `${this.run.id}:approval:${event.id}`,
+        ts: Date.now(),
+        approval: {
+          id: event.id,
+          title: '命令审批',
+          toolKind: 'bash',
+          reason: event.command !== '' ? event.command : '命令需要确认',
+          command: event.command,
+          risk: 'medium',
+          status: 'pending',
+        },
+      }
+      // 命令还在运行的卡片会被这次审批挡住；把审批卡片插在它前面，让门禁
+      // 显示在它控制的调用之前。
+      const previous = this.run.items[this.run.items.length - 1]
+      if (previous?.kind === 'tool' && previous.tool.status === 'running') {
+        this.run.items.splice(this.run.items.length - 1, 0, approval)
+      } else {
+        this.run.items.push(approval)
+      }
+      this.run.status = 'waiting'
       return
     }
 
     if (event.type === 'error') {
-      this.items.push({
+      this.hadError = true
+      this.errorCount += 1
+      this.run.items.push({
         kind: 'notice',
-        id: `${this.scope}:error:${seq}`,
-        ts: time,
+        id: `${this.run.id}:error:${this.errorCount}`,
+        ts: Date.now(),
         text: event.message,
         tone: 'error',
       })
       return
     }
 
-    if (event.type === 'done') this.active = false
-  }
-
-  private recordInternalActivity(
-    event: Extract<HostEvent, { type: 'activity' }>,
-    time: number,
-    seq: number,
-  ) {
-    this.internalActivities.push({
-      id: `${this.scope}:activity:${seq}`,
-      ts: time,
-      kind: 'system',
-      label: event.label,
-      detail: event.detail || undefined,
-      durationMs: event.durationMs,
-      status: event.status === 'running' ? 'running' : event.status === 'error' ? 'error' : 'done',
-    })
-  }
-
-  private trackUsage(event: Extract<HostEvent, { type: 'activity' }>) {
-    if (!/token usage/i.test(event.label)) return
-    const usage = usageFromDetail(event.detail)
-    if (!usage || usage.inputTokens <= 0) return
-    // Input tokens are cumulative across model steps; output tokens are per step.
-    this.tokens.input = Math.max(this.tokens.input, usage.inputTokens)
-    this.tokens.output += usage.outputTokens
-    this.contextUsed = usage.totalTokens
-  }
-
-  private upsertTool(event: Extract<HostEvent, { type: 'activity' }>, time: number, seq: number) {
-    const key = event.callId ?? `${this.scope}:activity:${seq}`
-    const status = toolStatus(event.status)
-    const existing = this.tools.get(key)
-    if (existing) {
-      existing.tool.status = status
-      if (status === 'running') {
-        if (event.detail) existing.tool.input = event.detail
-      } else if (event.detail) {
-        existing.tool.output = event.detail
-        existing.tool.meta = status === 'error' ? '失败' : existing.tool.meta
-      }
-      if (event.durationMs !== undefined) existing.tool.endedAt = existing.tool.startedAt + event.durationMs
-      if (status !== 'running') existing.tool.progress = 100
-      const target = targetFromDetail(event.detail)
-      if (target && !existing.tool.target) existing.tool.target = target
-      return
+    if (event.type === 'done') {
+      this.closeAssistant()
+      this.active = false
+      this.run.status = this.hadError ? 'failed' : 'done'
     }
-
-    const tool: ToolRun = {
-      id: key,
-      kind: mapToolKind(event.toolName),
-      label: event.toolName ?? event.label.split(' · ')[0],
-      target: targetFromDetail(event.detail),
-      status,
-      startedAt: time,
-      endedAt: event.durationMs === undefined ? undefined : time + event.durationMs,
-      input: status === 'running' ? event.detail : undefined,
-      output: status === 'running' ? undefined : event.detail,
-      progress: status === 'running' ? (event.toolName?.startsWith('delegate_') ? 42 : undefined) : 100,
-    }
-    const item: ChatToolItem = { kind: 'tool', id: `${this.scope}:tool:${key}`, ts: time, tool }
-    this.tools.set(key, item)
-    this.items.push(item)
-  }
-
-  private pushRequest(request: Extract<HostEvent, { type: 'request' }>['request'], time: number) {
-    const id = `${this.scope}:request:${request.id}`
-    if (this.items.some((item) => item.id === id)) return
-
-    if (request.kind === 'approval') {
-      const approval: ChatApprovalItem['approval'] = {
-        id: request.id,
-        title: request.title,
-        toolKind: approvalToolKind(request.title),
-        reason: request.description,
-        command: request.command,
-        risk: 'medium',
-        status:
-          request.status === 'pending'
-            ? 'pending'
-            : request.decision === 'deny'
-              ? 'denied'
-              : request.status === 'expired'
-                ? 'denied'
-                : 'approved',
-      }
-      const approvalItem: ChatApprovalItem = { kind: 'approval', id, ts: time, approval }
-      // The service starts the gated tool activity before emitting the request;
-      // show the approval card above that still-running tool card so the gate
-      // reads before the call it controls.
-      const previous = this.items[this.items.length - 1]
-      if (previous?.kind === 'tool' && previous.tool.status === 'running') {
-        this.items.splice(this.items.length - 1, 0, approvalItem)
-      } else {
-        this.items.push(approvalItem)
-      }
-      return
-    }
-
-    const field = request.fields[0]
-    const answers = request.answers
-    const question: AskQuestion = {
-      id: request.id,
-      fieldId: field?.id,
-      question: field?.label ?? request.title,
-      hint: request.description,
-      options: (field?.options ?? []).map((option) => ({ label: option.label })),
-      status: request.status === 'pending' ? 'pending' : 'answered',
-      answer: request.status === 'pending' || !answers ? undefined : Object.values(answers),
-    }
-    const item: ChatQuestionItem = { kind: 'question', id, ts: time, question }
-    this.items.push(item)
   }
 }
 
-function isActiveStatus(status: RunStatus) {
-  return status === 'queued' || status === 'running' || status === 'waiting'
-}
-
-function reduceRun(run: HarnessRun) {
-  const reducer = new RunItemReducer({
-    scope: run.id,
-    prompt: run.prompt,
-    time: run.createdAt,
-    active: isActiveStatus(run.status),
-    model: run.model,
-  })
-  reducer.apply(run.events)
-  if (run.status === 'stopped' && !reducer.items.some((item) => item.kind === 'notice' && /停止/.test(item.text))) {
-    reducer.items.push({
-      kind: 'notice',
-      id: `${run.id}:stopped`,
-      ts: run.updatedAt,
-      text: '运行已停止',
-      tone: 'warning',
-    })
-  }
-  return {
-    items: reducer.items,
-    tokens: reducer.tokens,
-    contextUsed: reducer.contextUsed,
-    internalActivities: reducer.internalActivities,
-  }
-}
-
-export function itemsFromRun(run: HarnessRun): ChatItem[] {
-  return reduceRun(run).items
+export function itemsFromRun(run: RunView): ChatItem[] {
+  return run.items
 }
 
 export function activityFromItems(sessionId: string, items: ChatItem[]): ActivityEvent[] {
@@ -566,6 +410,30 @@ export function activityFromItems(sessionId: string, items: ChatItem[]): Activit
   return events
 }
 
+function sessionStatus(status: RunPhase): SessionStatus {
+  if (status === 'queued' || status === 'running') return 'running'
+  if (status === 'waiting') return 'waiting'
+  if (status === 'failed' || status === 'interrupted') return 'error'
+  return 'idle'
+}
+
+export function sessionStatusOf(status: RunPhase): SessionStatus {
+  return sessionStatus(status)
+}
+
+function statusLabel(status: RunPhase): string {
+  if (status === 'queued' || status === 'running') return '运行中'
+  if (status === 'waiting') return '等待响应'
+  if (status === 'failed') return '运行失败'
+  if (status === 'interrupted') return '运行中断'
+  if (status === 'stopped') return '已停止'
+  return '本轮完成'
+}
+
+export function lastEventOf(status: RunPhase): string {
+  return statusLabel(status)
+}
+
 export type ChainSession = {
   latestRunId: string
   runChain: string[]
@@ -581,43 +449,11 @@ export type ChainSession = {
   lastEvent: string
   permission: PermissionMode
   effort: Effort
-  /** Internal model activities (no tool cards) for the Inspector trail. */
+  /** 不经工具卡片的模型活动（Inspector 轨迹用）。 */
   activities: ActivityEvent[]
 }
 
-function sessionStatus(status: RunStatus): SessionStatus {
-  if (status === 'queued' || status === 'running') return 'running'
-  if (status === 'waiting') return 'waiting'
-  if (status === 'failed' || status === 'interrupted') return 'error'
-  return 'idle'
-}
-
-export function sessionStatusOf(status: RunStatus): SessionStatus {
-  return sessionStatus(status)
-}
-
-function statusLabel(status: RunStatus): string {
-  if (status === 'queued' || status === 'running') return '运行中'
-  if (status === 'waiting') return '等待响应'
-  if (status === 'failed') return '运行失败'
-  if (status === 'interrupted') return '运行中断'
-  if (status === 'stopped') return '已停止'
-  return '本轮完成'
-}
-
-export function lastEventOf(status: RunStatus): string {
-  return statusLabel(status)
-}
-
-export function effortOf(value: string | undefined): Effort {
-  return value === 'low' || value === 'medium' || value === 'high' ? value : 'high'
-}
-
-export function permissionOf(value: HarnessRun['permission'] | undefined): PermissionMode {
-  return value === 'workspace' ? 'auto' : value === 'full' ? 'full' : 'ask'
-}
-
-function chainTitle(chain: HarnessRun[]) {
+function chainTitle(chain: RunView[]) {
   const latest = chain[chain.length - 1]
   const titled = latest.title?.trim()
   if (titled) return titled
@@ -626,8 +462,8 @@ function chainTitle(chain: HarnessRun[]) {
   return prompt.length > 40 ? `${prompt.slice(0, 40).trimEnd()}…` : prompt
 }
 
-/** Merges one session's run chain (oldest first) into the chat view model. */
-export function sessionFromChain(chain: HarnessRun[]): ChainSession | null {
+/** 合并一个会话的运行链（旧→新）成聊天视图模型。 */
+export function sessionFromChain(chain: RunView[]): ChainSession | null {
   if (chain.length === 0) return null
   const ordered = [...chain].sort((a, b) => a.createdAt - b.createdAt)
   const latest = ordered[ordered.length - 1]
@@ -637,12 +473,11 @@ export function sessionFromChain(chain: HarnessRun[]): ChainSession | null {
   let contextUsed = 0
 
   for (const run of ordered) {
-    const reduced = reduceRun(run)
-    messages.push(...reduced.items)
-    activities.push(...reduced.internalActivities)
-    tokens.input += reduced.tokens.input
-    tokens.output += reduced.tokens.output
-    if (reduced.contextUsed > 0) contextUsed = reduced.contextUsed
+    messages.push(...run.items)
+    activities.push(...run.activities)
+    tokens.input += run.usage?.input ?? 0
+    tokens.output += run.usage?.output ?? 0
+    if ((run.contextUsed ?? 0) > 0) contextUsed = run.contextUsed ?? 0
   }
 
   return {
@@ -651,15 +486,73 @@ export function sessionFromChain(chain: HarnessRun[]): ChainSession | null {
     messages,
     status: sessionStatus(latest.status),
     title: chainTitle(ordered),
-    model: latest.model ?? ordered[0].model,
+    model: latest.model || ordered[0].model,
     tokens,
     contextUsed,
     contextWindow: CONTEXT_WINDOW,
     createdAt: ordered[0].createdAt,
     updatedAt: latest.updatedAt,
     lastEvent: statusLabel(latest.status),
-    permission: permissionOf(latest.permission),
-    effort: effortOf(latest.reasoningEffort),
+    permission: latest.permission ?? 'ask',
+    effort: latest.effort ?? 'high',
     activities,
   }
+}
+
+export type RunChainOptions = {
+  /** 历史轮次没有模型字段；用模型目录里的默认模型补。 */
+  model?: string
+  /** 递推时间戳的基准；缺省为当前时间。 */
+  now?: number
+}
+
+/**
+ * 把 `GET /api/history` 的轮次映射成 RunView。历史数据进入页面模型只在这一处。
+ */
+export function runsFromTurns(sessionId: string, turns: HistoryTurn[], options: RunChainOptions = {}): RunView[] {
+  const now = options.now ?? Date.now()
+  const model = options.model ?? ''
+  const total = turns.length
+  return turns.map((turn, index) => {
+    // 轮次没有时间戳：按顺序往过去递推，保证链内 createdAt 递增。
+    const time = now - (total - index) * 1000
+    const id = `turn-${sessionId}-${turn.turn}`
+    const items: ChatItem[] = [
+      { kind: 'user', id: `${id}:user`, ts: time, text: turn.input },
+    ]
+    const reply = typeof turn.reply === 'string' ? turn.reply : ''
+    if (reply.trim() !== '') {
+      items.push({
+        kind: 'assistant',
+        id: `${id}:reply`,
+        ts: time + 1,
+        text: reply,
+        streaming: false,
+        model: model || undefined,
+      })
+    }
+    const usage = turn.inputTokens !== undefined || turn.outputTokens !== undefined
+      ? { input: turn.inputTokens ?? 0, output: turn.outputTokens ?? 0 }
+      : undefined
+    return {
+      id,
+      prompt: turn.input,
+      model,
+      status: turn.outcome === 'failed' ? 'failed' : 'done',
+      createdAt: time,
+      updatedAt: time + 500,
+      items,
+      activities: activityFromItems(id, items),
+      ...(usage === undefined ? {} : { usage }),
+      ...(usage === undefined ? {} : { contextUsed: usage.input }),
+    }
+  })
+}
+
+/** 历史轮次的标题：第一轮有内容的输入。 */
+export function titleFromTurns(turns: HistoryTurn[]): string {
+  const first = turns.find((turn) => turn.input.trim() !== '')
+  if (first === undefined) return '新会话'
+  const text = first.input.replace(/\s+/g, ' ').trim()
+  return text.length > 24 ? `${text.slice(0, 23).trimEnd()}…` : text
 }

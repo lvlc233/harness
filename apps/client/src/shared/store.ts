@@ -1,4 +1,4 @@
-import { create } from 'zustand'
+﻿import { create } from 'zustand'
 import type {
   AccentName,
   ActivityEvent,
@@ -45,37 +45,35 @@ import {
 import { downloadText, findFile, uid } from './format'
 import {
   bindHarnessWorkspace,
+  cancelRun,
   createHarnessSession,
   deleteHarnessSession,
-  forkHarnessRun,
+  forkRun,
   listHarnessModels,
   listHarnessSessions,
   listHarnessWorkspaces,
-  readHarnessRun,
   readHarnessServiceStatus,
   readHarnessSession,
-  readHarnessUsage,
+  readRun,
+  resolveRunApproval,
   respondToHarnessRequest,
-  retryHarnessRun,
-  startHarnessRun,
-  stopHarnessRun,
-  streamHarnessEvents,
-  updateHarnessPermission,
+  retryRun as requestRetryRun,
+  startRun,
+  streamRunUpdates,
   updateHarnessSession,
-  type HarnessSessionSummary,
-  type HarnessWorkspace,
+  updateRunPermission,
+  type SessionSummary,
+  type Workspace,
 } from './harness-runtime'
 import {
   CONTEXT_WINDOW,
-  RunItemReducer,
   activityFromItems,
   displayModelName,
-  itemsFromRun,
   lastEventOf,
   sessionFromChain,
   sessionStatusOf,
 } from './harness-session'
-import type { HarnessRun, RunEvent } from '../contract/harness'
+import type { RunView } from './harness-session'
 
 const STORAGE_KEY = 'harness.workspace.v1'
 
@@ -144,7 +142,7 @@ interface UIState {
   draftPermission: PermissionMode
   planMode: boolean
   service: ServiceState
-  workspaces: HarnessWorkspace[]
+  workspaces: Workspace[]
 
   connectHarness: () => Promise<void>
   setTheme: (theme: ThemeMode) => void
@@ -219,14 +217,6 @@ interface UIState {
   resetDemo: () => void
 }
 
-type LiveRun = {
-  reducer: RunItemReducer
-  controller: AbortController
-  runId: string
-  baseMessages: ChatItem[]
-}
-
-const liveRuns = new Map<string, LiveRun>()
 const notifiedRequests = new Set<string>()
 
 // The hero state has no session yet; a second Enter while the first message is
@@ -286,90 +276,6 @@ function deriveTitle(text: string) {
     .trim()
   if (!cleaned) return '新任务'
   return cleaned.length > 24 ? `${cleaned.slice(0, 23).trimEnd()}…` : cleaned
-}
-
-function normalizeMessageText(text: string) {
-  return text.replace(/\s+/g, ' ').trim()
-}
-
-/**
- * Maps a rendered chat item id (`<runId>:user`, `<runId>:text:<seq>`,
- * `<runId>:message:<messageId>`, `<runId>:tool:<callId>`) to the fork index in
- * that run's transcript. The index is the last message the branch keeps, so
- * `transcript.slice(0, index + 1)` becomes the new conversation prefix. When
- * the item cannot be located with certainty this throws a readable error
- * instead of guessing an index.
- */
-export function transcriptIndexForItem(run: HarnessRun, itemId: string): number {
-  const match = /^([a-f\d-]{36}):(user|text|message|tool)(?::(.+))?$/.exec(itemId)
-  if (!match) throw new Error('消息标识格式不正确，无法定位到运行记录。')
-  const [, runId, kind, suffix] = match
-  if (runId !== run.id) throw new Error('这条消息属于另一个运行，无法在当前会话分支。')
-  if (kind === 'user' && suffix !== undefined) throw new Error('消息标识格式不正确，无法定位到运行记录。')
-  if (kind !== 'user' && !suffix) throw new Error('消息标识格式不正确，无法定位到运行记录。')
-  if (kind === 'text' && !/^\d+$/.test(suffix ?? '')) throw new Error('消息标识格式不正确，无法定位到运行记录。')
-
-  const transcript = run.transcript ?? []
-  if (transcript.length === 0) throw new Error('运行记录没有可分支的历史消息。')
-
-  // The run's own prompt is the last user message carrying its prompt text;
-  // everything after that index is this run's turns, not inherited history.
-  const prompt = normalizeMessageText(run.prompt ?? '')
-  let promptIndex = -1
-  for (let index = transcript.length - 1; index >= 0; index -= 1) {
-    const message = transcript[index]
-    if (message.role === 'user' && normalizeMessageText(message.content ?? '') === prompt) {
-      promptIndex = index
-      break
-    }
-  }
-  if (promptIndex < 0) throw new Error('无法在运行记录中定位本轮提问，暂不能从这条消息分支。')
-
-  if (kind === 'user') return promptIndex
-
-  if (kind === 'message') {
-    const index = transcript.findIndex((message) => message.messageId === suffix)
-    if (index < 0) throw new Error('无法把这条消息定位到运行记录，暂不能分支。')
-    if (transcript[index].role !== 'assistant') throw new Error('这条消息不是助手回复，暂不能分支。')
-    return index
-  }
-
-  if (kind === 'tool') {
-    const index = transcript.findIndex(
-      (message, position) =>
-        position > promptIndex && message.role === 'tool' && message.tool_call_id === suffix,
-    )
-    if (index < 0) throw new Error('找不到该工具调用的结果记录，暂不能分支。')
-    return index
-  }
-
-  const items = itemsFromRun(run)
-  const item = items.find((entry) => entry.id === itemId)
-  if (!item) throw new Error('无法在运行记录中找到这条消息。')
-  if (item.kind !== 'assistant') throw new Error('这条消息不是助手回复，暂不能分支。')
-  // Streaming items without a message id have no transcript id of their own;
-  // their order among the run's textual assistant items matches the order of
-  // this run's non-empty assistant messages in the transcript.
-  const ownAssistantItems = items.filter(
-    (entry) => entry.kind === 'assistant' && normalizeMessageText(entry.text) !== '',
-  )
-  const ordinal = ownAssistantItems.findIndex((entry) => entry.id === itemId)
-  if (ordinal < 0) throw new Error('无法在运行记录中找到这条消息。')
-  const text = normalizeMessageText(item.text)
-  let seen = -1
-  for (let index = promptIndex + 1; index < transcript.length; index += 1) {
-    const message = transcript[index]
-    if (message.role !== 'assistant') continue
-    const content = normalizeMessageText(message.content ?? '')
-    if (!content) continue
-    seen += 1
-    if (seen !== ordinal) continue
-    if (content !== text && !content.startsWith(text) && !text.startsWith(content)) {
-      throw new Error('这条消息与运行记录不一致，暂不能从它分支。')
-    }
-    return index
-  }
-  throw new Error('无法把这条消息定位到运行记录，暂不能分支。')
 }
 
 function sessionToMarkdown(session: Session, project: Project | undefined): string {
@@ -432,7 +338,7 @@ function normalizePath(path: string) {
   return path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
 }
 
-export function findProjectWorkspace(project: Project, workspaces: HarnessWorkspace[]) {
+export function findProjectWorkspace(project: Project, workspaces: Workspace[]) {
   return workspaces.find((entry) => entry.id === project.id) ??
     workspaces.find((entry) => normalizePath(entry.path) === normalizePath(project.path))
 }
@@ -443,7 +349,7 @@ function mergeActivities(events: ActivityEvent[], extra: ActivityEvent[]) {
 
 const projectPalette = ['#E8A46B', '#8FB2E8', '#9FC49A', '#B8A2E8', '#E0AF68']
 
-function projectForWorkspace(workspace: HarnessWorkspace, projects: Project[]): Project {
+function projectForWorkspace(workspace: Workspace, projects: Project[]): Project {
   const normalized = normalizePath(workspace.path)
   return (
     projects.find((project) => project.id === workspace.id || normalizePath(project.path) === normalized) ?? {
@@ -539,8 +445,8 @@ export const useUIStore = create<UIState>()((set, get) => {
     const ids = chainIdsOf(session)
     if (ids.length === 0) return null
     try {
-      const records: HarnessRun[] = []
-      for (const id of ids) records.push(await readHarnessRun(id))
+      const records: RunView[] = []
+      for (const id of ids) records.push(await readRun(id))
       const chain = sessionFromChain(records)
       if (!chain) return null
       const next: Session = {
@@ -580,9 +486,9 @@ export const useUIStore = create<UIState>()((set, get) => {
   const finalizeRun = async (sessionId: string, runId: string) => {
     const session = get().sessions.find((entry) => entry.id === sessionId)
     if (!session) return
-    let record: HarnessRun | undefined
+    let record: RunView | undefined
     try {
-      record = await readHarnessRun(runId)
+      record = await readRun(runId)
     } catch {
       record = undefined
     }
@@ -596,15 +502,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       runStartedAt: status === 'running' ? entry.runStartedAt : undefined,
       lastEvent: lastEventOf(record.status),
     }))
-    try {
-      const usage = await readHarnessUsage(runId)
-      updateSession(sessionId, (entry) => ({
-        ...entry,
-        tokens: { input: usage.inputTokens, output: usage.outputTokens },
-      }))
-    } catch {
-      // Usage is informational; the event-derived totals stay in place.
-    }
+    // token 统计来自运行链（history 轮次带 usage）；这里不再覆盖成单轮数值。
     try {
       const detail = await readHarnessSession(sessionId)
       updateSession(sessionId, (entry) => ({
@@ -625,12 +523,11 @@ export const useUIStore = create<UIState>()((set, get) => {
     baseMessages: ChatItem[],
     baseTokens: Session['tokens'],
     baseContextUsed: number,
-    reducer: RunItemReducer,
   ) => {
     const controller = new AbortController()
-    liveRuns.set(sessionId, { reducer, controller, runId, baseMessages })
-    const flush = () => {
-      const items = [...baseMessages, ...reducer.items]
+    // 运行时已经按页面事件归约好 RunView；这里只把它贴到会话状态上。
+    const flush = (view: RunView) => {
+      const items = [...baseMessages, ...view.items]
       const waiting = items.some(
         (item) =>
           (item.kind === 'approval' && item.approval.status === 'pending') ||
@@ -642,12 +539,12 @@ export const useUIStore = create<UIState>()((set, get) => {
         lastEvent: waiting ? '等待你的响应' : session.lastEvent,
         messages: items,
         tokens: {
-          input: baseTokens.input + reducer.tokens.input,
-          output: baseTokens.output + reducer.tokens.output,
+          input: baseTokens.input + (view.usage?.input ?? 0),
+          output: baseTokens.output + (view.usage?.output ?? 0),
         },
-        contextUsed: reducer.contextUsed > 0 ? reducer.contextUsed : baseContextUsed,
+        contextUsed: (view.contextUsed ?? 0) > 0 ? (view.contextUsed ?? 0) : baseContextUsed,
       }))
-      setActivity(sessionId, mergeActivities(activityFromItems(sessionId, items), reducer.internalActivities))
+      setActivity(sessionId, mergeActivities(activityFromItems(sessionId, items), view.activities))
       for (const item of items) {
         if (item.kind === 'approval' && item.approval.status === 'pending' && !notifiedRequests.has(item.approval.id)) {
           notifiedRequests.add(item.approval.id)
@@ -673,10 +570,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       }
     }
     try {
-      await streamHarnessEvents(runId, 0, controller.signal, (rows: RunEvent[]) => {
-        reducer.apply(rows)
-        flush()
-      })
+      await streamRunUpdates(runId, 0, controller.signal, flush)
     } catch (error) {
       if (!controller.signal.aborted) {
         updateSession(sessionId, (session) => ({
@@ -697,12 +591,11 @@ export const useUIStore = create<UIState>()((set, get) => {
         }))
       }
     } finally {
-      liveRuns.delete(sessionId)
       await finalizeRun(sessionId, runId)
     }
   }
 
-  const resolveWorkspace = async (project: Project): Promise<HarnessWorkspace> => {
+  const resolveWorkspace = async (project: Project): Promise<Workspace> => {
     let workspace = findProjectWorkspace(project, get().workspaces)
     if (!workspace) {
       const bound = await bindHarnessWorkspace(project.id, project.path)
@@ -746,27 +639,23 @@ export const useUIStore = create<UIState>()((set, get) => {
       const previousRunId = current.runId
       // 当前后端以会话承载多轮：继续对话直接发 /api/chat，不再为每次追加
       // 单独创建/续跑一个服务端运行。runChain 仍记录本页面追加的本地运行。
-      const created = await startHarnessRun(workspace, prompt, {
+      const created = await startRun(workspace, prompt, {
         mode: settings.mode,
         permission: settings.permission,
         reasoningEffort: settings.effort,
         sessionId: current.id,
-        model: settings.model,
-      })
-      const reducer = new RunItemReducer({
-        scope: created.id,
-        active: true,
-        model: current.model || undefined,
+        model: settings.model ?? (current.model || undefined),
       })
       const chain = [...(current.runChain ?? (previousRunId ? [previousRunId] : [])), created.id]
       updateSession(sessionId, (entry) => ({ ...entry, runId: created.id, runChain: chain }))
       await streamRun(
         sessionId,
         created.id,
-        settings.baseMessages,
+        // 最后一条是刚写进会话的乐观用户消息；本次运行的 RunView 自带同一条，
+        // 传进去会重复，所以从快照里排除。
+        settings.baseMessages.slice(0, -1),
         settings.baseTokens,
         settings.baseContextUsed,
-        reducer,
       )
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -882,7 +771,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         // Keep going; models stay empty until a later retry.
       }
 
-      let workspaces: HarnessWorkspace[] = []
+      let workspaces: Workspace[] = []
       try {
         workspaces = await listHarnessWorkspaces(new AbortController().signal)
       } catch {
@@ -903,7 +792,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         const project = get().projects.find((entry) => entry.id === workspace.id) ??
           get().projects.find((entry) => normalizePath(entry.path) === normalizePath(workspace.path))
         if (!project) continue
-        let summaries: HarnessSessionSummary[] = []
+        let summaries: SessionSummary[] = []
         try {
           summaries = await listHarnessSessions(workspace.id)
         } catch {
@@ -912,11 +801,11 @@ export const useUIStore = create<UIState>()((set, get) => {
         const workspaceSessions = await Promise.all(
           summaries.map(async (summary) => {
             let runIds: string[] = []
-            let records: HarnessRun[] = []
+            let records: RunView[] = []
             try {
               const detail = await readHarnessSession(summary.id)
               runIds = detail.runIds
-              records = await Promise.all(runIds.map((runId) => readHarnessRun(runId)))
+              records = await Promise.all(runIds.map((runId) => readRun(runId)))
             } catch {
               // Keep the summary; opening the session retries loading its chain.
             }
@@ -1156,19 +1045,8 @@ export const useUIStore = create<UIState>()((set, get) => {
       const latestRunId = session.runId
       void (async () => {
         try {
-          // The server forks by run transcript index, which is not the number
-          // of chat items; keep the full history and branch from its last entry.
-          let messageIndex = 0
-          try {
-            const source = await readHarnessRun(latestRunId)
-            messageIndex = Math.max(0, (source.transcript?.length ?? 1) - 1)
-          } catch {
-            notify('无法读取原运行记录，将从最早的消息处分叉', 'warning')
-          }
-          const forked = await forkHarnessRun(latestRunId, messageIndex, instruction)
-          const run = await readHarnessRun(forked.id)
-          await get().connectHarness()
-          if (run.sessionId) get().setActiveSession(run.sessionId)
+          // 当前后端没有分叉路由；调用直接抛“未接入”，不会被当成成功。
+          await forkRun(latestRunId, 0, instruction)
           get().pushToast('已创建分叉会话', 'success')
         } catch (error) {
           notify(
@@ -1201,15 +1079,8 @@ export const useUIStore = create<UIState>()((set, get) => {
       }
       void (async () => {
         try {
-          const run = await readHarnessRun(runId)
-          if (run.sessionId && run.sessionId !== sessionId) {
-            throw new Error('这条消息属于另一个会话，无法分支。')
-          }
-          const messageIndex = transcriptIndexForItem(run, itemId)
-          const forked = await forkHarnessRun(runId, messageIndex, instruction)
-          const next = await readHarnessRun(forked.id)
-          await get().connectHarness()
-          if (next.sessionId) get().setActiveSession(next.sessionId)
+          // 当前后端没有分叉路由；调用直接抛“未接入”，不会被当成成功。
+          await forkRun(runId, 0, instruction)
           get().pushToast('已创建分支会话', 'success')
         } catch (error) {
           notify(
@@ -1401,16 +1272,11 @@ export const useUIStore = create<UIState>()((set, get) => {
         [...session.messages].reverse().find((item) => item.kind === 'user')?.text ?? '重试上一次运行'
       void (async () => {
         try {
-          const created = await retryHarnessRun(latestRunId)
+          const created = await requestRetryRun(latestRunId)
           const baseMessages: ChatItem[] = [
             ...session.messages,
             { kind: 'user', id: uid('msg'), ts: Date.now(), text: previousPrompt },
           ]
-          const reducer = new RunItemReducer({
-            scope: created.id,
-            active: true,
-            model: session.model || undefined,
-          })
           updateSession(session.id, (entry) => ({
             ...entry,
             messages: baseMessages,
@@ -1426,7 +1292,6 @@ export const useUIStore = create<UIState>()((set, get) => {
             baseMessages,
             { ...session.tokens },
             session.contextUsed,
-            reducer,
           )
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
@@ -1454,7 +1319,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       const id = sessionId ?? state.activeSessionId
       const target = state.sessions.find((entry) => entry.id === id)
       if (!target || !target.runId) return
-      void stopHarnessRun(target.runId).catch(() => {
+      void cancelRun(target.runId).catch(() => {
         get().pushToast('无法停止该运行', 'error')
       })
       const now = Date.now()
@@ -1534,7 +1399,8 @@ export const useUIStore = create<UIState>()((set, get) => {
       if (!sessionId || !runId) return
       // The service only grants one-shot approval; "always" stays a local card state.
       const localStatus = decision === 'always' ? 'approved' : decision
-      liveRuns.get(sessionId)?.reducer.resolveApproval(approvalId, localStatus)
+      // 运行记录里的审批卡也要一起改；否则下一次快照会把卡片改回等待。
+      resolveRunApproval(runId, approvalId, localStatus)
       void respondToHarnessRequest(
         runId,
         approvalId,
@@ -1607,7 +1473,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         }
       }
       if (!sessionId || !runId) return
-      liveRuns.get(sessionId)?.reducer.resolveQuestion(questionId, answers)
       void respondToHarnessRequest(runId, questionId, {
         answers: { [fieldId]: answers[0] ?? '' },
       }).catch((error) => {
@@ -1708,7 +1573,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       const serverPermission: 'ask' | 'workspace' | 'full' =
         permission === 'full' ? 'full' : permission === 'auto' ? 'workspace' : 'ask'
       patchSession(session.id, { permission })
-      void updateHarnessPermission(runId, serverPermission).then(
+      void updateRunPermission(runId, serverPermission).then(
         () => {
           get().pushToast('权限已更新，本次运行立即生效', 'success')
         },
