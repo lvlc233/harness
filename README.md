@@ -63,6 +63,13 @@ record 里持久化 `turn/start`、`step/start`、`request/header`、`assistant/
 
 旧前端里没有对应后端的能力（retry / fork / resume / 会话改名删除）会明确报“当前后端未接入”，不静默假成功。
 
+UI 按挂载点拆成 `@new-harness/client-ui-*` 包：`core`（store/类型/运行时）、`kit`（弹窗与基础件）、`shell`（骨架）、`chat`、`inspector`、`files`、`tasks`、`insights`、`extensions`、`settings`、`terminal`、`palette`。内容区不是静态 import，而是 **UI 行**：每个包导出 `manifest = { id, slot, component }`，`apps/client/src/ui` 负责装配：
+
+- `slot` 只有三种：`stage`（主区域视图）、`overlay`（设置/终端/命令面板）、`inspector`（右侧面板）。
+- `resolveRows(defaults, overrides)` 纯函数：按 id 覆盖、`disabled` 删除、`use` 换成另一个已注册行的组件、`order` 排序；每行独立 ErrorBoundary，一行崩不影响其他行。
+- 部署期覆盖：在 `apps/client/public/ui.rows.json` 放 `{"rows":[{"id":"terminal","disabled":true}]}`，启动时加载；仓库里的 `ui.rows.example.json` 是示例，改名才生效。
+- `shell` 四个组件是骨架，静态 import，不做行。
+
 ### 扩展
 
 `<home>/plugins/*.mjs`、`mcp.json`（tools + resources）、`lsp.json`、skills、presets、commands。

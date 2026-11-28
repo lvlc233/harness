@@ -1,0 +1,65 @@
+---
+description: "用量视图：token 用量、模型分布与成本概览"
+kind: "package-reference"
+---
+
+# @new-harness/client-ui-insights
+
+[English](README.md) | 中文
+
+## Summary
+
+`@new-harness/client-ui-insights` 放 `InsightsView`：token 用量、模型分布与成本概览。它导出 lazy 的 `InsightsView` 与 `insights` 主区域行。
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+```text
+import { InsightsView, manifest } from '@new-harness/client-ui-insights'
+
+// manifest = { id: 'insights', slot: 'stage', title: '用量', component: InsightsView }
+```
+
+## Understand the implementation
+
+和其它主区域视图一样是 lazy 行；它从仓库读每天的用量并渲染概览卡片，排序与格式化来自 `@new-harness/client-ui-core/format`。
+
+## Further Exploration
+
+- [`apps/client` 行解析](../../../apps/client/src/ui/rows.ts)——默认行如何解析与覆盖。
+- [`apps/client` App](../../../apps/client/src/app/App.tsx)——slot 在哪里渲染。
+- [`@new-harness/client-ui-core`](../core/README.md)——共享状态与类型。
+
+## Model Experience
+
+### What the model sees
+
+不看到。这个包只渲染浏览器界面，没有文本进入模型上下文。
+
+### Token effect
+
+无。
+
+### KV Cache effect
+
+无。
+
+## Known Limitations and Deferred Work
+
+- 数据来自仓库而不是自己发请求；仓库为空时渲染零状态。
+- 图表是 HTML 条块，不是图表库。
+
+## Dev Note
+
+文件从 `apps/client/src/features/insights` 原样搬来，改 import 路径，lazy 入口现在在 `src/index.ts`。

@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/client-ui-palette",
+  "description": "Command palette overlay for the Harness workspace client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@new-harness/client-ui-core": "*",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "lucide-react": "^0.468.0"
+  }
+}

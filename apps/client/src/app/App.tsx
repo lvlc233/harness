@@ -1,12 +1,6 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
-import { Rail } from '../shell/Rail'
-import { TopBar } from '../shell/TopBar'
-import { StatusBar } from '../shell/StatusBar'
-import { ToastStack } from '../shell/ToastStack'
-import { ChatView } from '../features/chat/ChatView'
-import { Inspector } from '../features/inspector/Inspector'
-import { findProjectWorkspace, useUIStore } from '../shared/store'
-import { hasOpenModal } from '../shared/ui/Modal'
+import { Suspense, useEffect, useState } from 'react'
+import { Rail, StatusBar, ToastStack, TopBar } from '@new-harness/client-ui-shell'
+import { findProjectWorkspace, useUIStore } from '@new-harness/client-ui-core/store'
 import {
   createWorkbench,
   defaultWorkbenchDefinition,
@@ -17,17 +11,10 @@ import {
   WORKBENCH_DEFINITIONS,
   type WorkbenchDefinition,
   type WorkbenchInstance,
-} from '../shared/workbench'
-
-const FilesView = lazy(() => import('../features/files/FilesView').then((module) => ({ default: module.FilesView })))
-const TasksView = lazy(() => import('../features/tasks/TasksView').then((module) => ({ default: module.TasksView })))
-const InsightsView = lazy(() => import('../features/insights/InsightsView').then((module) => ({ default: module.InsightsView })))
-const ExtensionsView = lazy(() => import('../features/extensions/ExtensionsView').then((module) => ({ default: module.ExtensionsView })))
-const CommandPalette = lazy(() => import('../shell/overlays/CommandPalette').then((module) => ({ default: module.CommandPalette })))
-const SettingsModal = lazy(() => import('../shell/overlays/SettingsModal').then((module) => ({ default: module.SettingsModal })))
-const TerminalPanel = lazy(() => import('../shell/overlays/TerminalPanel').then((module) => ({ default: module.TerminalPanel })))
-
-const stageViews = { files: FilesView, tasks: TasksView, insights: InsightsView, extensions: ExtensionsView }
+} from '@new-harness/client-ui-core/workbench'
+import { hasOpenModal } from '@new-harness/client-ui-kit/Modal'
+import { UiSlot } from '../ui/UiSlot'
+import { useUiRows } from '../ui/useUiRows'
 
 function projectForWorkbench(instance: WorkbenchInstance) {
   const { projects, workspaces } = useUIStore.getState()
@@ -72,8 +59,8 @@ export function App() {
   const definition: WorkbenchDefinition = activeWorkbench ? WORKBENCH_DEFINITIONS[activeWorkbench.definitionId] : defaultWorkbenchDefinition
   const useDefaultViews = !activeWorkbench
   const stageView = useDefaultViews ? view : definition.main
-  const StageView = stageView === 'chat' ? null : stageViews[stageView]
   const showSidePanel = inspectorOpen && (!useDefaultViews || stageView === 'chat')
+  const rows = useUiRows()
 
   function openWorkbench(instance?: WorkbenchInstance) {
     const state = useUIStore.getState()
@@ -293,22 +280,22 @@ export function App() {
             <div className="stage">
               <div className="stage-view" key={stageView}>
                 <Suspense fallback={<ViewFallback />}>
-                  {StageView ? <StageView /> : <ChatView showDemoFeatures={useDefaultViews} />}
+                  <UiSlot name="stage" id={stageView} rows={rows} rowProps={{ showDemoFeatures: useDefaultViews }} />
                 </Suspense>
               </div>
             </div>
-            {showSidePanel && definition.side === 'inspector' && <Inspector />}
+            {showSidePanel && definition.side === 'inspector' && <UiSlot name="inspector" rows={rows} />}
             {showSidePanel && definition.side === 'files' && (
               <aside className="inspector" aria-label="项目文件">
                 <Suspense fallback={<ViewFallback />}>
-                  <FilesView embedded />
+                  <UiSlot name="stage" id="files" rows={rows} rowProps={{ embedded: true }} />
                 </Suspense>
               </aside>
             )}
           </div>
           {definition.bottom === 'terminal' && terminalOpen && (
             <Suspense fallback={null}>
-              <TerminalPanel />
+              <UiSlot name="overlay" id="terminal" rows={rows} />
             </Suspense>
           )}
         </div>
@@ -317,12 +304,12 @@ export function App() {
       <ToastStack />
       {useDefaultViews && paletteOpen && (
         <Suspense fallback={null}>
-          <CommandPalette />
+          <UiSlot name="overlay" id="palette" rows={rows} />
         </Suspense>
       )}
       {settingsOpen && (
         <Suspense fallback={null}>
-          <SettingsModal />
+          <UiSlot name="overlay" id="settings" rows={rows} />
         </Suspense>
       )}
     </div>

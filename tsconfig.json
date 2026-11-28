@@ -24,6 +24,7 @@
     "apps"
   ],
   "exclude": [
-    "apps/client"
+    "apps/client",
+    "packages/client-ui"
   ]
 }

@@ -1,0 +1,66 @@
+---
+description: "Conversation stage of the Harness workspace client: sessions, stream, composer and tool/approval/plan/artifact cards"
+kind: "package-reference"
+---
+
+# @new-harness/client-ui-chat
+
+English | [中文](README.zh.md)
+
+## Summary
+
+`@new-harness/client-ui-chat` holds the default conversation stage: the session list, message stream, composer, and the tool, approval, question, plan and artifact cards. It exports `ChatView` (eagerly imported, as before) plus the `chat` stage row.
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+```text
+import { ChatView, manifest } from '@new-harness/client-ui-chat'
+
+// manifest = { id: 'chat', slot: 'stage', title: '对话', component: ChatView }
+// ChatView takes { showDemoFeatures?: boolean }; the host passes it per stage row.
+```
+
+## Understand the implementation
+
+The host collects `manifest` into `DEFAULT_ROWS`, so the chat view is chosen by row id `chat` in the `stage` slot. `showDemoFeatures` is passed through `UiSlot`'s `rowProps`; every component ignores properties it does not declare, so the same props can be handed to every stage row.
+
+## Further Exploration
+
+- [`apps/client` rows](../../../apps/client/src/ui/rows.ts) — how default rows are resolved and overridden.
+- [`apps/client` App](../../../apps/client/src/app/App.tsx) — where the slots are rendered.
+- [`@new-harness/client-ui-core`](../core/README.md) — shared state and types.
+
+## Model Experience
+
+### What the model sees
+
+Nothing. This package renders browser UI only; no text reaches the model context.
+
+### Token effect
+
+None.
+
+### KV Cache effect
+
+None.
+
+## Known Limitations and Deferred Work
+
+- The view assumes the zustand store is already connected to a session; the host owns connection and workbench logic.
+- Demo data comes from `@new-harness/client-ui-core/seed` when no backend is available; that is a UI fallback, not a fake backend.
+
+## Dev Note
+
+Moved verbatim from `apps/client/src/features/chat`; only import paths changed, plus the new `src/index.ts` manifest. Internals stay untouched for visual parity.

@@ -6,7 +6,9 @@
  * 遍历只做语法层（`ts.createSourceFile`），因此不需要类型检查器或配置好的
  * program。它会刻意跳过无法归属到所读文件内声明的部分：`export *` 与
  * `export { ... }` 再导出（定义模块会单独检查），以及 `declare module`
- * 增强体（它们声明的是别处的契约）。
+ * 增强体（它们声明的是别处的契约）。`packages/client-ui` 是浏览器 UI 包，
+ * 导出即组件与模块，不构成本门禁要求的包 API，交给 client 项目的 tsc 与
+ * 页面验收。
  *
  * @module scripts/verify-export-jsdoc
  */
@@ -298,6 +300,8 @@ function sourceFiles(root: string): string[] {
   const walk = (directory: string): void => {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const absolute = join(directory, entry.name)
+      // `client-ui` 组是浏览器 UI 包，导出的是 React 组件，不按包 API 记文档。
+      if (entry.isDirectory() && entry.name === 'client-ui') continue
       if (entry.isDirectory()) walk(absolute)
       else if (entry.isFile() && entry.name.endsWith('.ts')) {
         const rel = relative(root, absolute).split(sep).join('/')

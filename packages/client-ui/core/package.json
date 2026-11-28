@@ -1,0 +1,23 @@
+{
+  "name": "@new-harness/client-ui-core",
+  "description": "Shared UI state, types, formatting, session adapters and demo seeds for the Harness workspace client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./store": "./src/store.ts",
+    "./types": "./src/types.ts",
+    "./harness-runtime": "./src/harness-runtime.ts",
+    "./harness-session": "./src/harness-session.ts",
+    "./format": "./src/format.ts",
+    "./platform": "./src/platform.ts",
+    "./highlight": "./src/highlight.ts",
+    "./workbench": "./src/workbench.ts",
+    "./seed": "./src/seed.ts"
+  },
+  "dependencies": {
+    "highlight.js": "^11.11.1",
+    "zustand": "^5.0.2"
+  }
+}
