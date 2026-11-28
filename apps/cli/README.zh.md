@@ -45,6 +45,8 @@ REPL 内：
 | `--home <dir>` | harness home，默认 `.harness` |
 | `--title <text>` | 新建或恢复会话的显示标题 |
 | `--preset <name>` | 使用 `<home>/presets/<name>.md` 的 agent 模式（prompt、模型、工具、只读） |
+| `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default` |
+| `--dump-profile` | 打印解析后的 profile JSON 并以 0 退出 |
 | `--read-only` | 禁止修改文件或执行命令的工具 |
 | `--sandbox windows-low` | 用低完整性令牌执行 shell/job 命令；MCP/LSP/插件不受限 |
 | `--telemetry` | 把本地遥测写进 `<home>/telemetry.jsonl` |
@@ -55,6 +57,8 @@ REPL 内：
 `new-harness sessions [--home <dir>]` 列出会话及第一条用户消息。
 
 `new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` 跨会话搜索消息与标题。
+
+profile 的优先级是显式 flag > `<home>/settings.json` > profile 行 > `createHarness` 缺省；`--preset` 会压过非缺省的 profile `route` 行。
 
 ## Known Limitations
 

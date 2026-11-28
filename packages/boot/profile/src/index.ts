@@ -1,0 +1,580 @@
+/**
+ * profile 数据层：把 `createHarness` 的能力开关表达成可覆盖的行。
+ *
+ * 基线行（`BASE_ROWS`）复述当前 `createHarness` 的缺省；用户 profile 按行 id
+ * 覆盖或删除，`rowsToOptions()` 再映射回 `HarnessOptions` 的能力子集。入口
+ * 用 `loadProfile()` + `rowsToOptions()`，`--dump-profile` 用 `dumpProfile()`。
+ *
+ * 本包不组装 harness：它不 import `@new-harness/base`，只产出选项对象。
+ *
+ * @module @new-harness/profile
+ */
+
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { Service } from 'cordis'
+import type { Context } from 'cordis'
+import type {
+  ProfileOptions,
+  ProfileRow,
+  ResolvedProfile,
+  RowResolution,
+} from './types.ts'
+
+export * from './types.ts'
+
+/** 缺少 `--profile` 时使用的隐式 profile 名。 */
+export const DEFAULT_PROFILE_NAME = 'default'
+
+/**
+ * 当前 `createHarness` 缺省值的行集合。
+ *
+ * 每行只写它有意义的字段；`system-prompt` 行没有 config，因为缺省 prompt 由
+ * `createHarness` 自己持有，profile 不复制它，避免两份文案漂移。
+ */
+export const BASE_ROWS: readonly ProfileRow[] = Object.freeze([
+  Object.freeze({ id: 'system-prompt', config: Object.freeze({}) }),
+  Object.freeze({ id: 'route', config: Object.freeze({ provider: 'deepseek', model: 'deepseek-chat' }) }),
+  Object.freeze({ id: 'compaction', config: Object.freeze({ mode: 'basic', maxHistoryChars: 24_000 }) }),
+  Object.freeze({ id: 'environment', config: Object.freeze({ enabled: true }) }),
+  Object.freeze({ id: 'plugins', config: Object.freeze({ enabled: true }) }),
+  Object.freeze({ id: 'memory', config: Object.freeze({ enabled: true }) }),
+  Object.freeze({ id: 'session-tools', config: Object.freeze({ enabled: true }) }),
+  Object.freeze({ id: 'sandbox', config: Object.freeze({ enabled: true, kind: 'local' }) }),
+  Object.freeze({ id: 'lsp', config: Object.freeze({ enabled: true }) }),
+  Object.freeze({ id: 'goal', config: Object.freeze({ enabled: true }) }),
+  Object.freeze({ id: 'schedule', config: Object.freeze({ enabled: true }) }),
+  Object.freeze({ id: 'feedback', config: Object.freeze({ enabled: true }) }),
+  Object.freeze({ id: 'subagents', config: Object.freeze({ enabled: true }) }),
+  Object.freeze({ id: 'team', config: Object.freeze({ enabled: true }) }),
+  Object.freeze({ id: 'retries', config: Object.freeze({ retries: 0 }) }),
+])
+
+/**
+ * 能识别的行 id。
+ *
+ * 比 `BASE_ROWS` 多一个 `preset`：preset 没有缺省值，所以不在基线里，但用户
+ * profile 可以加一行把它固定下来。
+ */
+export const KNOWN_ROW_IDS: readonly string[] = Object.freeze([
+  'system-prompt',
+  'route',
+  'compaction',
+  'environment',
+  'plugins',
+  'memory',
+  'session-tools',
+  'sandbox',
+  'lsp',
+  'goal',
+  'schedule',
+  'feedback',
+  'subagents',
+  'team',
+  'retries',
+  'preset',
+])
+
+/**
+ * 判断值是否为非数组的普通对象。
+ * @param value - 待判断的值。
+ * @returns 是普通对象时为 true。
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * 把任意错误压成一行可读文本。
+ * @param error - 捕获到的错误。
+ * @returns 错误消息或字符串化结果。
+ */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 判断读取错误是否表示文件不存在。
+ * @param error - 捕获到的错误。
+ * @returns `ENOENT` 时为 true。
+ */
+function isNotFound(error: unknown): boolean {
+  return isRecord(error) && error.code === 'ENOENT'
+}
+
+/**
+ * 把配置值压成可放进错误/警告的短文本。
+ * @param value - 配置值。
+ * @returns JSON 文本或 `String()` 结果。
+ */
+function describeValue(value: unknown): string {
+  if (value === undefined) return 'undefined'
+  try {
+    return JSON.stringify(value) ?? String(value)
+  } catch {
+    return String(value)
+  }
+}
+
+/**
+ * 按 code unit 比较字符串；不随 locale 变化。
+ * @param left - 左侧字符串。
+ * @param right - 右侧字符串。
+ * @returns 负数、0 或正数。
+ */
+function compareText(left: string, right: string): number {
+  if (left === right) return 0
+  return left < right ? -1 : 1
+}
+
+/**
+ * 校验 profile 名：只允许路径分隔符以外的安全字符。
+ * @param name - profile 名。
+ * @returns 合法时为 true。
+ */
+function isProfileName(name: string): boolean {
+  return /^[A-Za-z0-9._-]+$/.test(name) && name !== '.' && name !== '..'
+}
+
+/**
+ * 拒绝配置对象里的未知键，让拼写错误当场失败。
+ * @param config - 行配置。
+ * @param allowed - 该行允许的键。
+ * @param where - 报错定位前缀。
+ */
+function assertKeys(config: Readonly<Record<string, unknown>>, allowed: readonly string[], where: string): void {
+  for (const key of Object.keys(config)) {
+    if (!allowed.includes(key)) {
+      throw new Error(`${where}: unknown config key "${key}"; expected ${allowed.length === 0 ? 'no keys' : allowed.join(', ')}`)
+    }
+  }
+}
+
+/**
+ * 读一个可选字符串字段。
+ * @param config - 行配置。
+ * @param key - 字段名。
+ * @param where - 报错定位前缀。
+ * @param allowEmpty - 是否接受空字符串；缺省不接受。
+ * @returns 字段值；字段不存在时为 undefined。
+ */
+function readString(
+  config: Readonly<Record<string, unknown>>,
+  key: string,
+  where: string,
+  allowEmpty = false,
+): string | undefined {
+  const value = config[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') {
+    throw new Error(`${where}: config.${key} must be a string, got ${describeValue(value)}`)
+  }
+  if (!allowEmpty && value === '') {
+    throw new Error(`${where}: config.${key} must be a non-empty string`)
+  }
+  return value
+}
+
+/**
+ * 读一个可选布尔字段。
+ * @param config - 行配置。
+ * @param key - 字段名。
+ * @param where - 报错定位前缀。
+ * @returns 字段值；字段不存在时为 undefined。
+ */
+function readBoolean(
+  config: Readonly<Record<string, unknown>>,
+  key: string,
+  where: string,
+): boolean | undefined {
+  const value = config[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'boolean') {
+    throw new Error(`${where}: config.${key} must be a boolean, got ${describeValue(value)}`)
+  }
+  return value
+}
+
+/**
+ * 读布尔开关行唯一的 `enabled` 字段。
+ * @param config - 行配置。
+ * @param where - 报错定位前缀。
+ * @returns 开关值；字段不存在时为 undefined。
+ */
+function readEnabled(
+  config: Readonly<Record<string, unknown>>,
+  where: string,
+): boolean | undefined {
+  assertKeys(config, ['enabled'], where)
+  return readBoolean(config, 'enabled', where)
+}
+
+/**
+ * 读一个可选非负整数字段。
+ * @param config - 行配置。
+ * @param key - 字段名。
+ * @param where - 报错定位前缀。
+ * @returns 字段值；字段不存在时为 undefined。
+ */
+function readInteger(
+  config: Readonly<Record<string, unknown>>,
+  key: string,
+  where: string,
+): number | undefined {
+  const value = config[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new Error(`${where}: config.${key} must be a non-negative integer, got ${describeValue(value)}`)
+  }
+  return value
+}
+
+/**
+ * 读一个可选的字符串数组字段。
+ * @param config - 行配置。
+ * @param key - 字段名。
+ * @param where - 报错定位前缀。
+ * @returns 字段值；字段不存在时为 undefined。
+ */
+function readStringArray(
+  config: Readonly<Record<string, unknown>>,
+  key: string,
+  where: string,
+): readonly string[] | undefined {
+  const value = config[key]
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || item === '')) {
+    throw new Error(`${where}: config.${key} must be an array of non-empty strings, got ${describeValue(value)}`)
+  }
+  return Object.freeze([...value] as string[])
+}
+
+/**
+ * 把一行映射成选项；未知 id 返回空对象（忽略）。
+ * @param row - 一行能力开关。
+ * @param where - 报错定位前缀。
+ * @returns 该行贡献的选项字段。
+ */
+function rowOptions(row: ProfileRow, where: string): Partial<ProfileOptions> {
+  const config = row.config ?? {}
+  switch (row.id) {
+    case 'environment': {
+      const enabled = readEnabled(config, where)
+      return enabled === undefined ? {} : { environment: enabled }
+    }
+    case 'plugins': {
+      const enabled = readEnabled(config, where)
+      return enabled === undefined ? {} : { plugins: enabled }
+    }
+    case 'memory': {
+      const enabled = readEnabled(config, where)
+      return enabled === undefined ? {} : { memory: enabled }
+    }
+    case 'session-tools': {
+      const enabled = readEnabled(config, where)
+      return enabled === undefined ? {} : { sessionTools: enabled }
+    }
+    case 'lsp': {
+      const enabled = readEnabled(config, where)
+      return enabled === undefined ? {} : { lsp: enabled }
+    }
+    case 'goal': {
+      const enabled = readEnabled(config, where)
+      return enabled === undefined ? {} : { goal: enabled }
+    }
+    case 'schedule': {
+      const enabled = readEnabled(config, where)
+      return enabled === undefined ? {} : { schedule: enabled }
+    }
+    case 'feedback': {
+      const enabled = readEnabled(config, where)
+      return enabled === undefined ? {} : { feedback: enabled }
+    }
+    case 'subagents': {
+      const enabled = readEnabled(config, where)
+      return enabled === undefined ? {} : { subagents: enabled }
+    }
+    case 'team': {
+      const enabled = readEnabled(config, where)
+      return enabled === undefined ? {} : { team: enabled }
+    }
+    case 'system-prompt': {
+      assertKeys(config, ['text'], where)
+      const text = readString(config, 'text', where)
+      return text === undefined ? {} : { systemPrompt: text }
+    }
+    case 'route': {
+      assertKeys(config, ['provider', 'model'], where)
+      const provider = readString(config, 'provider', where)
+      const model = readString(config, 'model', where)
+      if (provider === undefined || model === undefined) {
+        throw new Error(`${where}: config.provider and config.model are both required`)
+      }
+      return { route: Object.freeze({ provider, model }) }
+    }
+    case 'compaction': {
+      assertKeys(config, ['mode', 'maxHistoryChars'], where)
+      const mode = readString(config, 'mode', where)
+      if (mode !== undefined && mode !== 'basic' && mode !== 'summary') {
+        throw new Error(`${where}: config.mode must be "basic" or "summary", got ${describeValue(mode)}`)
+      }
+      const maxHistoryChars = readInteger(config, 'maxHistoryChars', where)
+      return {
+        ...(mode === undefined ? {} : { compaction: mode }),
+        ...(maxHistoryChars === undefined ? {} : { maxHistoryChars }),
+      }
+    }
+    case 'sandbox': {
+      assertKeys(config, ['enabled', 'kind', 'deny'], where)
+      const enabled = readBoolean(config, 'enabled', where)
+      const kind = readString(config, 'kind', where)
+      if (kind !== undefined && kind !== 'local' && kind !== 'windows-low') {
+        throw new Error(`${where}: config.kind must be "local" or "windows-low", got ${describeValue(kind)}`)
+      }
+      const deny = readStringArray(config, 'deny', where)
+      let sandbox: boolean | 'windows-low' | undefined
+      if (enabled === false) sandbox = false
+      else if (kind === 'windows-low') sandbox = 'windows-low'
+      else if (enabled === true || kind === 'local') sandbox = true
+      return {
+        ...(sandbox === undefined ? {} : { sandbox }),
+        ...(deny === undefined ? {} : { sandboxDeny: deny }),
+      }
+    }
+    case 'retries': {
+      assertKeys(config, ['retries'], where)
+      const retries = readInteger(config, 'retries', where)
+      return retries === undefined ? {} : { retries }
+    }
+    case 'preset': {
+      assertKeys(config, ['name'], where)
+      const name = readString(config, 'name', where)
+      return name === undefined ? {} : { preset: name }
+    }
+    default:
+      // 未知 id 由 resolveRows 给出 warning；这里不重复报错。
+      return {}
+  }
+}
+
+/**
+ * 校验并读取清单里的一行。
+ * @param value - `rows` 里的一项。
+ * @param where - 报错定位前缀。
+ * @returns 校验后的行。
+ */
+function parseRow(value: unknown, where: string): ProfileRow {
+  if (!isRecord(value)) throw new Error(`${where} must be an object`)
+  assertKeys(value, ['id', 'disabled', 'config'], where)
+  const id = value.id
+  if (typeof id !== 'string' || id === '') {
+    throw new Error(`${where}.id must be a non-empty string`)
+  }
+  if (value.disabled !== undefined && typeof value.disabled !== 'boolean') {
+    throw new Error(`${where}.disabled must be a boolean, got ${describeValue(value.disabled)}`)
+  }
+  if (value.config !== undefined && !isRecord(value.config)) {
+    throw new Error(`${where}.config must be an object, got ${describeValue(value.config)}`)
+  }
+  return Object.freeze({
+    id,
+    ...(value.disabled === undefined ? {} : { disabled: value.disabled }),
+    ...(value.config === undefined ? {} : { config: Object.freeze({ ...value.config }) }),
+  })
+}
+
+/**
+ * 读取 `<home>/profiles/<name>/profile.json` 并与基线行合并。
+ *
+ * `default` 且文件不存在时返回基线行；非 default 缺失时报错。清单形状或行配置
+ * 非法时直接抛错，错误信息带文件路径与行位置。bundles 只接受缺省、`[]` 或
+ * `['base']`，其它值产生 warning 并忽略。
+ *
+ * @param home - harness home。
+ * @param name - profile 名；缺省 `default`。
+ * @returns 最终行、profile 名与 warning。
+ */
+export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_NAME): Promise<ResolvedProfile> {
+  if (!isProfileName(name)) {
+    throw new Error(`invalid profile name "${name}"; expected letters, digits, ".", "_" or "-"`)
+  }
+  const file = join(home, 'profiles', name, 'profile.json')
+  let text: string | undefined
+  try {
+    text = await readFile(file, 'utf8')
+  } catch (error) {
+    if (!isNotFound(error)) throw new Error(`cannot read profile ${file}: ${describeError(error)}`)
+  }
+  if (text === undefined) {
+    if (name === DEFAULT_PROFILE_NAME) return { name, rows: BASE_ROWS, warnings: [] }
+    throw new Error(`profile "${name}" not found: ${file}`)
+  }
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch (error) {
+    throw new Error(`profile ${file} is not valid JSON: ${describeError(error)}`)
+  }
+  if (!isRecord(value)) throw new Error(`profile ${file} must be a JSON object`)
+  assertKeys(value, ['name', 'rows', 'bundles'], `profile ${file}`)
+
+  const overrideName = value.name
+  if (overrideName !== undefined && (typeof overrideName !== 'string' || overrideName === '')) {
+    throw new Error(`profile ${file}: name must be a non-empty string, got ${describeValue(overrideName)}`)
+  }
+
+  const warnings: string[] = []
+  const bundles = value.bundles
+  if (bundles !== undefined) {
+    const accepted = Array.isArray(bundles)
+      && bundles.every((item) => typeof item === 'string')
+      && (bundles.length === 0 || (bundles.length === 1 && bundles[0] === 'base'))
+    if (!accepted) {
+      warnings.push(`profile ${file}: bundles must be absent, [] or ["base"]; ignored ${describeValue(bundles)}`)
+    }
+  }
+
+  const rawRows = value.rows
+  if (rawRows !== undefined && !Array.isArray(rawRows)) {
+    throw new Error(`profile ${file}: rows must be an array, got ${describeValue(rawRows)}`)
+  }
+  const userRows: ProfileRow[] = []
+  const seen = new Set<string>()
+  for (const [index, item] of (rawRows ?? []).entries()) {
+    const row = parseRow(item, `profile ${file}: rows[${index}]`)
+    if (KNOWN_ROW_IDS.includes(row.id)) {
+      // 提前校验配置，让报错指向文件与行号，而不是等到映射阶段。
+      rowOptions(row, `profile ${file}: rows[${index}] (id "${row.id}")`)
+    }
+    if (seen.has(row.id)) {
+      warnings.push(`profile ${file}: duplicate row "${row.id}" at rows[${index}]; the last declaration wins`)
+    } else {
+      seen.add(row.id)
+    }
+    userRows.push(row)
+  }
+
+  const resolved = resolveRows(BASE_ROWS, userRows)
+  warnings.push(...resolved.warnings)
+  return {
+    name: typeof overrideName === 'string' ? overrideName : name,
+    rows: resolved.rows,
+    warnings: Object.freeze(warnings),
+  }
+}
+
+/**
+ * 按行 id 把用户覆盖叠到基线行上。
+ *
+ * 同 id 整行替换（不深合并 config）；`disabled: true` 删除该行；未知 id 忽略
+ * 并记 warning。
+ *
+ * @param base - 基线行。
+ * @param user - 用户行，按出现顺序生效。
+ * @returns 最终行与被忽略项。
+ */
+export function resolveRows(base: readonly ProfileRow[], user: readonly ProfileRow[]): RowResolution {
+  const byId = new Map<string, ProfileRow>()
+  for (const row of base) byId.set(row.id, row)
+  const warnings: string[] = []
+  for (const row of user) {
+    if (!KNOWN_ROW_IDS.includes(row.id)) {
+      warnings.push(`unknown row "${row.id}" ignored`)
+      continue
+    }
+    if (row.disabled === true) byId.delete(row.id)
+    else byId.set(row.id, row)
+  }
+  return { rows: Object.freeze([...byId.values()]), warnings: Object.freeze(warnings) }
+}
+
+/**
+ * 把最终行映射成 `createHarness` 的能力选项。
+ *
+ * 被 disabled 的行跳过；未知 id 忽略；配置类型不对或出现未知键时抛错。
+ *
+ * @param rows - 最终行，通常来自 `loadProfile()` 或 `resolveRows()`。
+ * @returns 能力选项；未出现的键表示交给 createHarness 的缺省。
+ */
+export function rowsToOptions(rows: readonly ProfileRow[]): ProfileOptions {
+  const options: { -readonly [K in keyof ProfileOptions]: ProfileOptions[K] } = {}
+  for (const row of rows) {
+    if (row.disabled === true) continue
+    Object.assign(options, rowOptions(row, `profile row "${row.id}"`))
+  }
+  return Object.freeze(options)
+}
+
+/**
+ * 稳定序列化：对象键递归排序，数组保持原顺序。
+ * @param value - 待序列化的值。
+ * @returns 排序后的新值。
+ */
+function stableValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => stableValue(item))
+  if (isRecord(value)) {
+    const sorted: Record<string, unknown> = {}
+    for (const key of Object.keys(value).sort(compareText)) sorted[key] = stableValue(value[key])
+    return sorted
+  }
+  return value
+}
+
+/**
+ * 把解析后的 profile 输出成稳定 JSON，供 `--dump-profile`。
+ *
+ * 行按 id 排序、对象键递归排序、warning 排序，同一份内容每次得到同一字符串。
+ *
+ * @param profile - 解析后的 profile。
+ * @returns 两个空格缩进的 JSON 文本，不含结尾换行。
+ */
+export function dumpProfile(profile: ResolvedProfile): string {
+  const rows = [...profile.rows]
+    .sort((left, right) => compareText(left.id, right.id))
+    .map((row) => ({
+      id: row.id,
+      ...(row.disabled === true ? { disabled: true } : {}),
+      ...(row.config === undefined ? {} : { config: row.config }),
+    }))
+  const payload = {
+    name: profile.name,
+    rows,
+    warnings: [...profile.warnings].sort(compareText),
+  }
+  return JSON.stringify(stableValue(payload), null, 2)
+}
+
+/** 挂载为 `ctx.profile` 的已解析 profile；入口不强制使用它。 */
+export class ProfileService extends Service {
+  /** 解析后的 profile，含行、名字与 warning。 */
+  readonly resolved: ResolvedProfile
+  /** 行映射出的能力选项。 */
+  readonly options: ProfileOptions
+
+  /**
+   * @param ctx - 拥有该 service 的 context。
+   * @param resolved - 已解析的 profile。
+   */
+  constructor(ctx: Context, resolved: ResolvedProfile) {
+    super(ctx, 'profile')
+    this.resolved = resolved
+    this.options = rowsToOptions(resolved.rows)
+  }
+
+  /**
+   * 当前 profile 的稳定 JSON。
+   * @returns 与 `dumpProfile(this.resolved)` 相同的文本。
+   */
+  dump(): string {
+    return dumpProfile(this.resolved)
+  }
+}
+
+declare module 'cordis' {
+  interface Context {
+    /** 显式挂载的 profile；入口也可以直接使用纯函数而不管这个 service。 */
+    profile: ProfileService
+  }
+}
+
+export default ProfileService

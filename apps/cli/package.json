@@ -24,6 +24,7 @@
     "@new-harness/settings": "*",
     "@new-harness/tool-policy": "*",
     "@new-harness/session-projection": "*",
-    "@new-harness/preset": "*"
+    "@new-harness/preset": "*",
+    "@new-harness/profile": "*"
   }
 }

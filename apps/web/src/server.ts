@@ -20,6 +20,9 @@ import { fileURLToPath } from 'node:url'
 import { DEFAULT_ROUTE, createHarness } from '@new-harness/base'
 import { readDefaultChildPreset, writeDefaultChildPreset } from '@new-harness/subagent-local'
 import type { Harness, HarnessOptions } from '@new-harness/base'
+import { resolveHarnessHome } from '@new-harness/home-paths'
+import { DEFAULT_PROFILE_NAME, loadProfile, rowsToOptions } from '@new-harness/profile'
+import type { ProfileRoute } from '@new-harness/profile'
 import { createApprovalBroker, createHarnessApi } from '@new-harness/host-api'
 import type { FilePayload, TreePayload } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
@@ -38,6 +41,8 @@ export interface WebHostOptions extends HarnessOptions {
   readonly yes?: boolean
   /** Bearer token；缺省读 `HARNESS_WEB_TOKEN`。 */
   readonly token?: string
+  /** 能力 profile 名；缺省 `default`。 */
+  readonly profile?: string
 }
 
 /** 一个运行中的 Web host。 */
@@ -835,18 +840,77 @@ function createUiPluginEvents(root: string): UiPluginEvents {
 }
 
 /**
+ * 去掉值为 undefined 的键。
+ *
+ * profile 是底；宿主选项里显式出现（非 undefined）的字段才覆盖它。直接展开带
+ * `undefined` 的对象会把 profile 的值盖成缺省。
+ *
+ * @param options - 宿主传入的 harness 选项。
+ * @returns 只含已定义键的副本。
+ */
+function definedHarnessOptions(options: HarnessOptions): HarnessOptions {
+  const defined: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined) defined[key] = value
+  }
+  return defined as unknown as HarnessOptions
+}
+
+/**
+ * 解析一个会话实际使用的路由。
+ *
+ * 显式 route 一定生效；显式 preset 或会话 preset 在场时 profile 的 route 让位；
+ * 取值等于 createHarness 缺省的 profile route 不传下去，否则会盖掉 resumed
+ * 会话里记录的 preset 模型。
+ *
+ * @param explicitRoute - 宿主显式给出的 route。
+ * @param presetName - 最终 preset 名。
+ * @param profileRoute - profile 的 route 行。
+ * @returns 要传给 createHarness 的 route；交给缺省时为 undefined。
+ */
+function routeOptionFor(
+  explicitRoute: HarnessOptions['route'],
+  presetName: string | undefined,
+  profileRoute: ProfileRoute | undefined,
+): HarnessOptions['route'] {
+  if (explicitRoute !== undefined) return explicitRoute
+  if (presetName !== undefined || profileRoute === undefined) return undefined
+  if (
+    profileRoute.provider === DEFAULT_ROUTE.provider
+    && profileRoute.model === DEFAULT_ROUTE.model
+  ) {
+    return undefined
+  }
+  return { provider: profileRoute.provider, model: profileRoute.model }
+}
+
+/**
  * 启动 Web host：组装 harness、挂载 API、服务单页。
  * @param options - 端口、目录、模型与会话选项。
  * @returns 地址与关闭函数。
  */
 export async function startWebHost(options: WebHostOptions = {}): Promise<WebHost> {
   const cwd = options.cwd ?? process.cwd()
-  const route = options.route ?? DEFAULT_ROUTE
+  const home = options.home ?? resolveHarnessHome(process.env, cwd)
+  const resolvedProfile = await loadProfile(home, options.profile ?? DEFAULT_PROFILE_NAME)
+  for (const warning of resolvedProfile.warnings) process.stderr.write(`profile: ${warning}\n`)
+  const { route: profileRoute, ...profileCapabilities } = rowsToOptions(resolvedProfile.rows)
+  const route = options.route ?? profileRoute ?? DEFAULT_ROUTE
   const approvalBroker = createApprovalBroker()
-  const { sessionId: _sessionId, resume: _resume, title: _title, ...baseOptions } = options
+  const {
+    sessionId: _sessionId,
+    resume: _resume,
+    title: _title,
+    profile: _profile,
+    port: _port,
+    host: _host,
+    yes: _yes,
+    token: _token,
+    ...baseOptions
+  } = options
   const build = async (
     target: { sessionId?: string; preset?: string },
-    source: WebHostOptions = baseOptions,
+    source: HarnessOptions = baseOptions,
   ): Promise<Harness> => {
     let sessionId: string | undefined
     const approve = options.approve
@@ -858,10 +922,16 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
           cwd: request.cwd,
           ...(sessionId === undefined ? {} : { sessionId }),
         }))
+    const { route: explicitRoute, ...overrides } = definedHarnessOptions(source)
+    const presetName = target.preset ?? overrides.preset ?? profileCapabilities.preset
+    const routeOption = routeOptionFor(explicitRoute, presetName, profileRoute)
     const harness = await createHarness({
-      ...source,
+      ...profileCapabilities,
+      ...overrides,
       cwd,
+      home,
       approve,
+      ...(routeOption === undefined ? {} : { route: routeOption }),
       ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
       ...(target.preset === undefined ? {} : { preset: target.preset }),
     })

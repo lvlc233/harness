@@ -45,6 +45,8 @@ Inside the REPL:
 | `--home <dir>` | harness home, default `.harness` |
 | `--title <text>` | display title for the new or resumed session |
 | `--preset <name>` | agent mode from `<home>/presets/<name>.md` (prompt, model, tools, read-only) |
+| `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default` |
+| `--dump-profile` | print the resolved profile as JSON and exit 0 |
 | `--read-only` | block tools that modify files or run commands |
 | `--sandbox windows-low` | run shell/job commands with a low-integrity token; MCP/LSP/plugins are not confined |
 | `--telemetry` | append local telemetry to `<home>/telemetry.jsonl` |
@@ -55,6 +57,8 @@ Inside the REPL:
 `new-harness sessions [--home <dir>]` lists saved sessions with their first user message.
 
 `new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` searches message text and titles across saved sessions.
+
+Profile precedence is explicit flag > `<home>/settings.json` > profile row > `createHarness` default; a `--preset` wins over a non-default profile `route` row.
 
 ## Known Limitations
 

@@ -21,11 +21,12 @@ import { exportSession } from '@new-harness/session-export'
 import { projectTurns } from '@new-harness/session-projection'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
-import { readOnlyToolPolicy } from '@new-harness/tool-policy'
 import { loadPresets } from '@new-harness/preset'
+import { DEFAULT_PROFILE_NAME, dumpProfile, loadProfile, rowsToOptions } from '@new-harness/profile'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
+import { harnessOptionsFromProfile } from './harness-options.ts'
 import { parseArgs } from './args.ts'
 
 /**
@@ -49,6 +50,14 @@ function describe(error: unknown): string {
 }
 
 /**
+ * 把 profile 解析期的 warning 写到 stderr，保持 stdout 可机读。
+ * @param warnings - profile warning。
+ */
+function writeProfileWarnings(warnings: readonly string[]): void {
+  for (const warning of warnings) process.stderr.write(`profile: ${warning}\n`)
+}
+
+/**
  * 运行 CLI。
  * @returns 进程退出时 resolve。
  */
@@ -63,6 +72,13 @@ async function main(): Promise<void> {
   }
   if ('help' in parsed) {
     stdout.write(parsed.text)
+    return
+  }
+  if ((parsed.command === 'chat' || parsed.command === 'run') && parsed.dumpProfile) {
+    const home = parsed.home ?? resolveHarnessHome()
+    const profile = await loadProfile(home, parsed.profile ?? DEFAULT_PROFILE_NAME)
+    writeProfileWarnings(profile.warnings)
+    stdout.write(dumpProfile(profile) + '\n')
     return
   }
   if (parsed.command === 'fork') {
@@ -197,32 +213,23 @@ async function main(): Promise<void> {
   const settingsHome = parsed.home ?? resolveHarnessHome()
   const settings = await loadSettings(settingsHome)
   const commands = await loadCommands(settingsHome)
+  const profile = await loadProfile(settingsHome, parsed.profile ?? DEFAULT_PROFILE_NAME)
+  writeProfileWarnings(profile.warnings)
+  const baseOptions = harnessOptionsFromProfile(
+    parsed,
+    settingsHome,
+    settings,
+    rowsToOptions(profile.rows),
+  )
   if (parsed.command === 'run') {
     const result = await runOnce(parsed.prompt, {
-      ...((parsed.cwd ?? settings.cwd) === undefined ? {} : { cwd: parsed.cwd ?? settings.cwd }),
-      home: settingsHome,
-      ...((parsed.preset ?? settings.preset) === undefined ? {} : { preset: parsed.preset ?? settings.preset }),
-      ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
-      ...(parsed.resume ? { resume: true } : {}),
-      ...(parsed.title === undefined ? {} : { title: parsed.title }),
-      ...((parsed.provider ?? settings.provider) === undefined && (parsed.model ?? settings.model) === undefined
-        ? {}
-        : {
-          route: {
-            provider: parsed.provider ?? settings.provider ?? 'deepseek',
-            model: parsed.model ?? settings.model ?? 'deepseek-chat',
-          },
-        }),
+      ...baseOptions,
       approve: async () => parsed.yes,
       ...(process.env.TAVILY_API_KEY !== undefined
         ? { search: createTavilySearch() }
         : process.env.SEARXNG_URL !== undefined
           ? { search: createSearxngSearch() }
           : {}),
-      ...(parsed.readOnly ? { guard: readOnlyToolPolicy() } : {}),
-    ...(parsed.telemetry ? { telemetry: true } : {}),
-    ...(parsed.retries === undefined ? {} : { retries: parsed.retries }),
-    ...(parsed.sandbox === undefined ? {} : { sandbox: parsed.sandbox }),
     })
     if (parsed.json) {
       stdout.write(JSON.stringify(result, null, 2) + '\n')
@@ -245,24 +252,8 @@ async function main(): Promise<void> {
   }
   let rl: ReturnType<typeof createInterface> | undefined
   const harness = await createHarness({
-    ...((parsed.cwd ?? settings.cwd) === undefined ? {} : { cwd: parsed.cwd ?? settings.cwd }),
-    home: settingsHome,
-    ...(parsed.title === undefined ? {} : { title: parsed.title }),
-    ...((parsed.preset ?? settings.preset) === undefined ? {} : { preset: parsed.preset ?? settings.preset }),
-    ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
-    ...(parsed.resume ? { resume: true } : {}),
-    ...((parsed.provider ?? settings.provider) === undefined && (parsed.model ?? settings.model) === undefined
-      ? {}
-      : {
-        route: {
-          provider: parsed.provider ?? settings.provider ?? 'deepseek',
-          model: parsed.model ?? settings.model ?? 'deepseek-chat',
-        },
-      }),
+    ...baseOptions,
     ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
-    ...(parsed.readOnly ? { guard: readOnlyToolPolicy() } : {}),
-    ...(parsed.telemetry ? { telemetry: true } : {}),
-    ...(parsed.retries === undefined ? {} : { retries: parsed.retries }),
     ask: async (request) => {
       if (rl === undefined) throw new Error('no interactive input for ask_user')
       const choices = request.options === undefined || request.options.length === 0
@@ -371,4 +362,9 @@ async function main(): Promise<void> {
   await harness.dispose()
 }
 
-await main()
+try {
+  await main()
+} catch (error) {
+  stdout.write(`new-harness: ${describe(error)}\n`)
+  process.exitCode = 1
+}

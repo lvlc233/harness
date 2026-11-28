@@ -16,6 +16,8 @@ npm run web -- --preset coder --yes
 
 打开打印出的地址。`Ctrl+C` 停止服务并释放 harness。配置 token 时用 `<url>/?token=<secret>` 打开，页面才能给 API 调用带上鉴权。
 
+每个会话以 profile 为底，再叠加显式的 `WebHostOptions` 字段；会话 `preset` 会压过非缺省的 profile `route` 行。`--dump-profile` 只加载一次、打印后退出，不会打开端口。
+
 ## API
 
 - `GET /`——构建产物入口（`apps/client/dist/index.html`）；产物缺失时是内联页面。其它 GET 路径回落到入口页（SPA）；
@@ -52,6 +54,8 @@ npm run web -- --preset coder --yes
 | `--cwd <dir>` | 工具工作目录 |
 | `--model <name>` | 模型，默认 `deepseek-chat` |
 | `--preset <name>` | 系统提示词预设 |
+| `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default` |
+| `--dump-profile` | 打印解析后的 profile JSON 并以 0 退出 |
 | `--title <text>` | 会话标题 |
 | `--yes` | 允许 shell 命令而不审批（默认拒绝） |
 | `--token <secret>` | 要求 `Authorization: Bearer`；也读 `HARNESS_WEB_TOKEN` |

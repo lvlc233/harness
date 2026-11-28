@@ -16,7 +16,7 @@
 
 ### 组装
 
-`@new-harness/base` 挂载服务、工具、会话、模式和宿主共享件。当前是代码组装（`createHarness(options)`），没有 DSH 那种 profile/bundle/patch 配置层。
+`@new-harness/base` 挂载服务、工具、会话、模式和宿主共享件。组装仍是代码（`createHarness(options)`），但能力开关可以从 profile 行覆盖：`<home>/profiles/<name>/profile.json` 按行 id 覆盖 `system-prompt`、`route`、`compaction`、`environment`、`plugins`、`memory`、`session-tools`、`sandbox`、`lsp`、`goal`、`schedule`、`feedback`、`subagents`、`team`、`retries`，`disabled: true` 删除一行；`default` 隐式、无文件。`bundles` 这一片只接受 `base`。CLI 与 Web 用 `--profile <name>` 选择、`--dump-profile` 打印解析结果。
 
 ### agent 模式
 

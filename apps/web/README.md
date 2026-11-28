@@ -16,6 +16,8 @@ npm run web -- --preset coder --yes
 
 Open the printed URL. `Ctrl+C` stops the server and disposes the harness. With a token configured, open `<url>/?token=<secret>` so the page can authorize its API calls.
 
+Each session is built with the profile as its base, then the explicit `WebHostOptions` fields; a session `preset` wins over a non-default profile `route` row. `--dump-profile` loads once, prints, and exits before the socket is opened.
+
 ## API
 
 - `GET /` — the built client entry (`apps/client/dist/index.html`) or the inline page when `dist` is absent; other GET paths fall back to the entry (SPA);
@@ -52,6 +54,8 @@ One message is processed at a time; a second concurrent POST gets `409`.
 | `--cwd <dir>` | working directory for tools |
 | `--model <name>` | model, default `deepseek-chat` |
 | `--preset <name>` | system prompt preset |
+| `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default` |
+| `--dump-profile` | print the resolved profile as JSON and exit 0 |
 | `--title <text>` | session title |
 | `--yes` | allow shell commands without approval (default deny) |
 | `--token <secret>` | require `Authorization: Bearer`; also `HARNESS_WEB_TOKEN` |

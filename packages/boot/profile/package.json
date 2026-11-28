@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/profile",
+  "description": "Capability profile rows at <home>/profiles/<name>/profile.json: resolve rows into createHarness options, dump them for --dump-profile",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

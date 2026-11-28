@@ -27,6 +27,8 @@ export function parseChat(rest: readonly string[]): ChatArgs {
   let telemetry = false
   let retries: number | undefined
   let sandbox: "windows-low" | undefined
+  let profile: string | undefined
+  let dumpProfile = false
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index]!
     const next = (): string => {
@@ -84,6 +86,12 @@ export function parseChat(rest: readonly string[]): ChatArgs {
         sandbox = value
         break
       }
+      case '--profile':
+        profile = next()
+        break
+      case '--dump-profile':
+        dumpProfile = true
+        break
       case '--yes':
         yes = true
         break
@@ -114,5 +122,7 @@ export function parseChat(rest: readonly string[]): ChatArgs {
     telemetry,
     ...(retries === undefined ? {} : { retries }),
     ...(sandbox === undefined ? {} : { sandbox }),
+    ...(profile === undefined ? {} : { profile }),
+    dumpProfile,
   }
 }

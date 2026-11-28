@@ -19,6 +19,8 @@ export function parseRun(rest: readonly string[]): RunArgs {
     let telemetry = false
     let retries: number | undefined
   let sandbox: "windows-low" | undefined
+    let profile: string | undefined
+    let dumpProfile = false
     let sessionId: string | undefined
     let provider: string | undefined
     let model: string | undefined
@@ -54,6 +56,8 @@ export function parseRun(rest: readonly string[]): RunArgs {
           break
         }
         case '--session': sessionId = next(); break
+        case '--profile': profile = next(); break
+        case '--dump-profile': dumpProfile = true; break
         case '--provider': provider = next(); break
         case '--model': model = next(); break
         case '--preset': preset = next(); break
@@ -77,6 +81,8 @@ export function parseRun(rest: readonly string[]): RunArgs {
       telemetry,
       ...(retries === undefined ? {} : { retries }),
       ...(sandbox === undefined ? {} : { sandbox }),
+      ...(profile === undefined ? {} : { profile }),
+      dumpProfile,
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(provider === undefined ? {} : { provider }),
       ...(model === undefined ? {} : { model }),

@@ -20,6 +20,7 @@
     "@new-harness/session-persistence-jsonl": "*",
     "@new-harness/session-projection": "*",
     "@new-harness/preset": "*",
+    "@new-harness/profile": "*",
     "@new-harness/subagent-local": "*"
   },
   "devDependencies": {

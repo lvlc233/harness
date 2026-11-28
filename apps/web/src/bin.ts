@@ -8,6 +8,17 @@
 import { startWebHost } from './server.ts'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
+import { resolveHarnessHome } from '@new-harness/home-paths'
+import { DEFAULT_PROFILE_NAME, dumpProfile, loadProfile } from '@new-harness/profile'
+
+/**
+ * 把任意错误压成一行可读文本。
+ * @param error - 捕获到的错误。
+ * @returns 错误消息或字符串化结果。
+ */
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
 
 /**
  * 解析一个可重复的选项值。
@@ -35,6 +46,8 @@ async function main(): Promise<void> {
   --cwd <dir>      working directory for tools
   --model <name>   model (default deepseek-chat)
   --preset <name>  system prompt preset
+  --profile <name> capability profile from <home>/profiles/<name>/profile.json
+  --dump-profile   print the resolved profile as JSON and exit
   --title <text>   session title
   --yes            allow shell commands without approval
   --token <secret> require Bearer token (or HARNESS_WEB_TOKEN)
@@ -46,12 +59,23 @@ async function main(): Promise<void> {
   if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
     throw new Error(`invalid --port ${portText}`)
   }
+  const profileName = valueOf(args, '--profile') ?? DEFAULT_PROFILE_NAME
+  if (args.includes('--dump-profile')) {
+    // 与服务端一致：相对 home 以 cwd 为基准解析，cwd 缺省为进程目录。
+    const home = valueOf(args, '--home')
+      ?? resolveHarnessHome(process.env, valueOf(args, '--cwd') ?? process.cwd())
+    const profile = await loadProfile(home, profileName)
+    for (const warning of profile.warnings) process.stderr.write(`profile: ${warning}\n`)
+    process.stdout.write(dumpProfile(profile) + '\n')
+    return
+  }
   const host = await startWebHost({
     ...(port === undefined ? {} : { port }),
     ...(valueOf(args, '--home') === undefined ? {} : { home: valueOf(args, '--home') }),
     ...(valueOf(args, '--cwd') === undefined ? {} : { cwd: valueOf(args, '--cwd') }),
     ...(valueOf(args, '--model') === undefined ? {} : { route: { provider: 'deepseek', model: valueOf(args, '--model')! } }),
     ...(valueOf(args, '--preset') === undefined ? {} : { preset: valueOf(args, '--preset') }),
+    ...(profileName === DEFAULT_PROFILE_NAME ? {} : { profile: profileName }),
     ...(valueOf(args, '--title') === undefined ? {} : { title: valueOf(args, '--title') }),
     ...(args.includes('--yes') ? { yes: true } : {}),
     ...(valueOf(args, '--token') === undefined ? {} : { token: valueOf(args, '--token') }),
@@ -70,4 +94,9 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => { void stop() })
 }
 
-await main()
+try {
+  await main()
+} catch (error) {
+  process.stderr.write(`new-harness-web: ${describe(error)}\n`)
+  process.exitCode = 1
+}

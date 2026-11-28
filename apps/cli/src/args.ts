@@ -28,6 +28,8 @@ export interface ChatArgs {
   readonly telemetry: boolean
   readonly retries?: number
   readonly sandbox?: "windows-low"
+  readonly profile?: string
+  readonly dumpProfile: boolean
 }
 
 /** 解析后的 sessions 参数。 */
@@ -64,6 +66,8 @@ export interface RunArgs {
   readonly telemetry: boolean
   readonly retries?: number
   readonly sandbox?: "windows-low"
+  readonly profile?: string
+  readonly dumpProfile: boolean
   readonly sessionId?: string
   readonly provider?: string
   readonly model?: string
@@ -135,6 +139,8 @@ Chat options:
   --telemetry         append local telemetry to <home>/telemetry.jsonl
   --retries <n>       retry a provider before its first stream event
   --sandbox <mode>    sandbox implementation: windows-low
+  --profile <name>    capability profile from <home>/profiles/<name>/profile.json
+  --dump-profile      print the resolved profile as JSON and exit
   --yes               set the ask fallback to allow
   --allow <regex>     allow shell commands matching the regex (repeatable)
   --deny <regex>      deny shell commands matching the regex (repeatable)
@@ -175,6 +181,8 @@ Run options:
   --json              print JSON instead of plain text
   --read-only         block mutating tools
   --yes               allow shell commands without approval (default deny)
+  --profile <name>    capability profile from <home>/profiles/<name>/profile.json
+  --dump-profile      print the resolved profile as JSON and exit
 
   -h, --help          show this help
 `
@@ -189,6 +197,8 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
     return { help: true, text: HELP }
   }
   const [command, ...rest] = argv
+  // 没有子命令、直接以 flag 开头时按 chat 解析：`--profile x --dump-profile` 走这里。
+  if (command !== undefined && command.startsWith('-')) return parseChat(argv)
   if (command === 'sessions') return parseSessions(rest)
   if (command === 'search') return parseSearch(rest)
   if (command === 'settings') return parseSettings(rest)
