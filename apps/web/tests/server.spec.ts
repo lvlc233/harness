@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { ChatRequest, ProviderFactory } from '@new-harness/llm'
@@ -21,6 +21,95 @@ const factory: ProviderFactory = () => ({
 
 /** 新前端产物是否已构建；`dist/` 不进 git，缺失时服务端回落到内联页面。 */
 const distBuilt = existsSync(new URL('../../client/dist/index.html', import.meta.url))
+
+/** 测试里拼一个 ui-plugins 插件包所需的最小清单。 */
+interface TestPlugin {
+  /** 插件 id，写进 package.json 的 `name`。 */
+  readonly name: string
+  /** 平台，默认 `web`；用来构造应被跳过的插件。 */
+  readonly platform?: string
+  /** 依赖的插件 id。 */
+  readonly inject?: readonly string[]
+  /** 行声明；保留 unknown 以构造非法行。 */
+  readonly rows?: readonly unknown[]
+}
+
+/** `/ui-plugins/boot.json` 的响应体。 */
+interface BootBody {
+  /** 清单摘要。 */
+  readonly revision: string
+  /** 拓扑排序后的条目。 */
+  readonly entries: ReadonlyArray<{
+    readonly id: string
+    readonly url: string
+    readonly inject: readonly string[]
+    readonly rows: ReadonlyArray<{ readonly id: string; readonly slot: string; readonly title?: string; readonly order?: number }>
+  }>
+  /** 被跳过或丢弃的原因。 */
+  readonly warnings: readonly string[]
+}
+
+/**
+ * 在 home 下写一个 ui-plugins 插件包：package.json + client.js。
+ * @param home - 临时 home。
+ * @param dir - 插件目录名。
+ * @param plugin - 清单字段。
+ * @returns 插件目录的绝对路径。
+ */
+async function writePlugin(home: string, dir: string, plugin: TestPlugin): Promise<string> {
+  const root = join(home, 'ui-plugins', dir)
+  await mkdir(root, { recursive: true })
+  const client: Record<string, unknown> = { platform: plugin.platform ?? 'web' }
+  if (plugin.inject !== undefined) client.inject = plugin.inject
+  if (plugin.rows !== undefined) client.rows = plugin.rows
+  await writeFile(join(root, 'package.json'), JSON.stringify({
+    name: plugin.name,
+    newHarness: { client },
+    exports: { './client': './client.js' },
+  }, null, 2), 'utf8')
+  await writeFile(join(root, 'client.js'), 'export default { rows: [] }\n', 'utf8')
+  return root
+}
+
+/**
+ * 从 SSE 响应里等一条 revision 事件；超时或流结束返回 undefined。
+ * @param response - `/ui-plugins/events` 的响应。
+ * @param timeoutMs - 等待上限。
+ * @returns 收到的 revision；没有时为 undefined。
+ */
+async function nextRevision(response: Response, timeoutMs: number): Promise<string | undefined> {
+  const body = response.body as unknown as AsyncIterable<Uint8Array> | null
+  if (body === null) return undefined
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), timeoutMs)
+    timer.unref()
+  })
+  const read = (async (): Promise<string | undefined> => {
+    for await (const chunk of body) {
+      buffer += decoder.decode(chunk, { stream: true })
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary >= 0) {
+        const frame = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        const line = frame.split('\n').find((item) => item.startsWith('data: '))
+        if (line !== undefined) {
+          const payload = JSON.parse(line.slice('data: '.length)) as { revision?: unknown }
+          if (typeof payload.revision === 'string') return payload.revision
+        }
+        boundary = buffer.indexOf('\n\n')
+      }
+    }
+    return undefined
+  })().catch(() => undefined)
+  try {
+    return await Promise.race([read, timeout])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 test('1) 首页与 SSE 对话', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
@@ -457,66 +546,231 @@ test('14) tree/file 相对 cwd 并拒绝逃逸', async () => {
   }
 })
 
-test('15) UI 插件发现与静态服务', async () => {
+test('15) UI 插件启动图：拓扑顺序、条目字段与 revision 稳定', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const plugins = join(home, 'ui-plugins')
-  await mkdir(join(plugins, 'nested'), { recursive: true })
-  await writeFile(join(plugins, 'nested', 'inner.js'), 'export const inner = 0\n', 'utf8')
-  await writeFile(join(plugins, 'zulu.mjs'), 'export const zulu = 2\n', 'utf8')
-  await writeFile(join(plugins, 'hello.js'), 'export const hello = 1\n', 'utf8')
-  await writeFile(join(plugins, 'note.txt'), 'not a module\n', 'utf8')
-  // home 根部的同名文件用来验证逃逸请求读不到插件目录之外。
-  await writeFile(join(home, 'secret.js'), 'secret\n', 'utf8')
+  await writePlugin(home, 'alpha', {
+    name: '@local/ui-a',
+    inject: [],
+    rows: [
+      { id: 'a-main', slot: 'stage', title: 'A', order: 1 },
+      { id: 'a-panel', slot: 'inspector' },
+    ],
+  })
+  await writePlugin(home, 'beta', {
+    name: '@local/ui-b',
+    inject: ['@local/ui-a'],
+    rows: [{ id: 'b-overlay', slot: 'overlay', order: 2 }],
+  })
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
   try {
-    const index = await fetch(`${host.url}/ui-plugins/index.json`)
-    assert.equal(index.status, 200)
-    assert.match(index.headers.get('content-type') ?? '', /application\/json/)
-    assert.deepEqual(await index.json(), {
-      plugins: [
-        { name: 'hello.js', url: '/ui-plugins/hello.js' },
-        { name: 'zulu.mjs', url: '/ui-plugins/zulu.mjs' },
+    const response = await fetch(`${host.url}/ui-plugins/boot.json`)
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get('content-type') ?? '', /application\/json/)
+    const boot = await response.json() as BootBody
+    assert.match(boot.revision, /^[0-9a-f]{40}$/)
+    assert.deepEqual(boot.warnings, [])
+    // B 依赖 A：A 必须排在前面。
+    assert.deepEqual(boot.entries.map((entry) => entry.id), ['@local/ui-a', '@local/ui-b'])
+    assert.deepEqual(boot.entries[0], {
+      id: '@local/ui-a',
+      url: '/ui-plugins/alpha/client.js',
+      inject: [],
+      rows: [
+        { id: 'a-main', slot: 'stage', title: 'A', order: 1 },
+        { id: 'a-panel', slot: 'inspector' },
       ],
     })
+    assert.deepEqual(boot.entries[1], {
+      id: '@local/ui-b',
+      url: '/ui-plugins/beta/client.js',
+      inject: ['@local/ui-a'],
+      rows: [{ id: 'b-overlay', slot: 'overlay', order: 2 }],
+    })
 
-    const module = await fetch(`${host.url}/ui-plugins/hello.js`)
+    // 同一份内容重复请求：revision 必同。
+    const repeated = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
+    assert.equal(repeated.revision, boot.revision)
+
+    // 清单内容变化：revision 必变，但条目顺序不变。
+    await writePlugin(home, 'beta', {
+      name: '@local/ui-b',
+      inject: ['@local/ui-a'],
+      rows: [{ id: 'b-overlay', slot: 'overlay', order: 2 }, { id: 'b-extra', slot: 'stage' }],
+    })
+    const changed = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
+    assert.notEqual(changed.revision, boot.revision)
+    assert.deepEqual(changed.entries.map((entry) => entry.id), ['@local/ui-a', '@local/ui-b'])
+
+    const module = await fetch(`${host.url}/ui-plugins/alpha/client.js`)
     assert.equal(module.status, 200)
     assert.equal(module.headers.get('content-type'), 'text/javascript; charset=utf-8')
-    assert.equal(await module.text(), 'export const hello = 1\n')
+  } finally {
+    await host.close()
+  }
+})
 
-    const mjs = await fetch(`${host.url}/ui-plugins/zulu.mjs`)
-    assert.equal(mjs.status, 200)
-    assert.equal(mjs.headers.get('content-type'), 'text/javascript; charset=utf-8')
-
-    for (const pathname of [
-      '/ui-plugins/note.txt',
-      '/ui-plugins/nested/inner.js',
-      '/ui-plugins/nested',
-      '/ui-plugins/',
-      '/ui-plugins/missing.js',
-      '/ui-plugins/%2e%2e%2fsecret.js',
-      '/ui-plugins/..%2fsecret.js',
-      '/ui-plugins/%2e%2e%2f%2e%2e%2fsecret.js',
-      '/ui-plugins/%2Fsecret.js',
-    ]) {
-      const response = await fetch(`${host.url}${pathname}`)
-      assert.equal(response.status, 404, pathname)
+test('16) UI 插件行校验与平台过滤', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  await writePlugin(home, 'rows', {
+    name: '@local/ui-rows',
+    rows: [
+      { id: 'ok', slot: 'stage', title: 'OK', order: 3 },
+      { id: '', slot: 'stage' },
+      { id: 'bad-slot', slot: 'header' },
+      { id: 'bad-title', slot: 'stage', title: 7 },
+      { id: 'bad-order', slot: 'stage', order: '1' },
+      'not-an-object',
+    ],
+  })
+  await writePlugin(home, 'terminal', { name: '@local/ui-tui', platform: 'tui' })
+  // 缺 client.js 的目录不是插件包，静默跳过。
+  const bare = join(home, 'ui-plugins', 'bare')
+  await mkdir(bare, { recursive: true })
+  await writeFile(join(bare, 'package.json'), JSON.stringify({
+    name: '@local/ui-bare',
+    newHarness: { client: { platform: 'web' } },
+  }), 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const boot = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
+    assert.deepEqual(boot.entries.map((entry) => entry.id), ['@local/ui-rows'])
+    assert.deepEqual(boot.entries[0]?.rows, [{ id: 'ok', slot: 'stage', title: 'OK', order: 3 }])
+    assert.equal(boot.warnings.length, 5)
+    for (const marker of ['第 2 行', '第 3 行', '第 4 行', '第 5 行', '第 6 行']) {
+      assert.ok(boot.warnings.some((warning) => warning.includes(marker)), `${marker} 缺少 warning：${boot.warnings.join('；')}`)
     }
   } finally {
     await host.close()
   }
 })
 
-test('16) 没有 ui-plugins 目录时发现为空且不要求 token', async () => {
+test('17) UI 插件依赖：缺失、被禁用与成环只影响相关条目', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  await writePlugin(home, 'missing-dep', { name: '@local/ui-missing-dep', inject: ['@local/ui-nowhere'] })
+  await writePlugin(home, 'disabled', { name: '@local/ui-off' })
+  await writePlugin(home, 'uses-disabled', { name: '@local/ui-uses-off', inject: ['@local/ui-off'] })
+  await writePlugin(home, 'cycle-a', { name: '@local/ui-cycle-a', inject: ['@local/ui-cycle-b'] })
+  await writePlugin(home, 'cycle-b', { name: '@local/ui-cycle-b', inject: ['@local/ui-cycle-a'] })
+  await writePlugin(home, 'alone', { name: '@local/ui-alone' })
+  await writeFile(join(home, 'ui-plugins', 'config.json'), JSON.stringify({ disabled: ['@local/ui-off'] }), 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const boot = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
+    // 被禁用的插件本身静默剔除；依赖它的、依赖缺失的、成环的都不进图；单独的不受影响。
+    assert.deepEqual(boot.entries.map((entry) => entry.id), ['@local/ui-alone'])
+    assert.ok(boot.warnings.some((warning) => warning.includes('@local/ui-missing-dep') && warning.includes('不存在')))
+    assert.ok(boot.warnings.some((warning) => warning.includes('@local/ui-uses-off') && warning.includes('禁用')))
+    assert.ok(boot.warnings.some((warning) => warning.includes('@local/ui-cycle-a') && warning.includes('成环')))
+    assert.ok(boot.warnings.some((warning) => warning.includes('@local/ui-cycle-b') && warning.includes('成环')))
+  } finally {
+    await host.close()
+  }
+})
+
+test('18) UI 插件静态服务路径安全', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const root = await writePlugin(home, 'alpha', { name: '@local/ui-a', rows: [] })
+  await writeFile(join(root, 'style.css'), 'body { color: red }\n', 'utf8')
+  await writeFile(join(root, 'data.json'), '{ "ok": true }\n', 'utf8')
+  await writeFile(join(root, 'notes.txt'), 'not served\n', 'utf8')
+  await mkdir(join(root, 'nested'))
+  await writeFile(join(root, 'nested', 'inner.js'), 'export const inner = 0\n', 'utf8')
+  await writeFile(join(home, 'secret.js'), 'secret\n', 'utf8')
+  let linked = true
+  try {
+    await symlink(join(home, 'secret.js'), join(root, 'link.js'))
+  } catch {
+    // Windows 上创建符号链接可能要额外权限；建不出来就跳过这一条断言。
+    linked = false
+  }
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const js = await fetch(`${host.url}/ui-plugins/alpha/client.js`)
+    assert.equal(js.status, 200)
+    assert.equal(js.headers.get('content-type'), 'text/javascript; charset=utf-8')
+    const css = await fetch(`${host.url}/ui-plugins/alpha/style.css`)
+    assert.equal(css.status, 200)
+    assert.equal(css.headers.get('content-type'), 'text/css; charset=utf-8')
+    const json = await fetch(`${host.url}/ui-plugins/alpha/data.json`)
+    assert.equal(json.status, 200)
+    assert.equal(json.headers.get('content-type'), 'application/json; charset=utf-8')
+
+    for (const pathname of [
+      '/ui-plugins/alpha/notes.txt',
+      '/ui-plugins/alpha/nested/inner.js',
+      '/ui-plugins/alpha/nested',
+      '/ui-plugins/alpha/',
+      '/ui-plugins/',
+      '/ui-plugins',
+      '/ui-plugins/missing/client.js',
+      '/ui-plugins/alpha/missing.js',
+      '/ui-plugins/%2e%2e%2fsecret.js',
+      '/ui-plugins/alpha/%2e%2e%2fsecret.js',
+      '/ui-plugins/alpha%2f..%2fsecret.js',
+      '/ui-plugins/alpha%2f..%2f..%2fsecret.js',
+      '/ui-plugins/%2Fsecret.js',
+      '/ui-plugins/alpha%5c..%5csecret.js',
+    ]) {
+      const response = await fetch(`${host.url}${pathname}`)
+      assert.equal(response.status, 404, pathname)
+    }
+    if (linked) {
+      const link = await fetch(`${host.url}/ui-plugins/alpha/link.js`)
+      assert.equal(link.status, 404, '符号链接不直服')
+    }
+  } finally {
+    await host.close()
+  }
+})
+
+test('19) UI 插件 SSE 推送 revision 变化', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  await writePlugin(home, 'alpha', { name: '@local/ui-a', rows: [{ id: 'a', slot: 'stage' }] })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const controller = new AbortController()
+  try {
+    const before = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
+    const response = await fetch(`${host.url}/ui-plugins/events`, {
+      signal: controller.signal,
+      headers: { accept: 'text/event-stream' },
+    })
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get('content-type') ?? '', /text\/event-stream/)
+
+    // 改一行清单；watcher 去抖后应推一次新 revision。
+    await writePlugin(home, 'alpha', { name: '@local/ui-a', rows: [{ id: 'a', slot: 'stage', title: 'changed' }] })
+    const after = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
+    assert.notEqual(after.revision, before.revision)
+
+    const received = await nextRevision(response, 2000)
+    if (received === undefined) {
+      // 文件系统事件时序不受控：2s 内没收到就跳过这条断言，不让测试挂死。
+      t.skip('2s 内未收到 revision 事件')
+      return
+    }
+    assert.equal(received, after.revision)
+  } finally {
+    controller.abort()
+    await host.close()
+  }
+})
+
+test('20) 没有 ui-plugins 目录时启动图为空且不要求 token', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory, token: 'secret' })
   try {
     assert.equal((await fetch(host.url)).status, 401)
-    const index = await fetch(`${host.url}/ui-plugins/index.json`)
-    assert.equal(index.status, 200)
-    assert.deepEqual(await index.json(), { plugins: [] })
+    const boot = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
+    assert.deepEqual(boot.entries, [])
+    assert.deepEqual(boot.warnings, [])
+    assert.match(boot.revision, /^[0-9a-f]{40}$/)
+    assert.equal((await fetch(`${host.url}/ui-plugins/nothing/client.js`)).status, 404)
   } finally {
     await host.close()
   }

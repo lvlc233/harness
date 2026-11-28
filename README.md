@@ -70,21 +70,30 @@ UI 按挂载点拆成 `@new-harness/client-ui-*` 包：`core`（store/类型/运
 - 部署期覆盖：在 `apps/client/public/ui.rows.json` 放 `{"rows":[{"id":"terminal","disabled":true}]}`，启动时加载；仓库里的 `ui.rows.example.json` 是示例，改名才生效。
 - `shell` 四个组件是骨架，静态 import，不做行。
 
-运行时 UI 插件：`<home>/ui-plugins/*.js`（ESM）由 `apps/web` 服务到 `/ui-plugins/`，页面启动时读 `/ui-plugins/index.json` 并逐个动态 `import()`。插件默认导出：
+运行时 UI 插件（DSH 模型）：插件是一个目录 `<home>/ui-plugins/<dir>/`，含 `package.json` 与 `client.js`（ESM）。
 
-```js
-export default {
-  id: 'hello',
-  rows: [{
-    id: 'hello',
-    slot: 'stage',                 // stage | overlay | inspector
-    title: '你好',
-    render: (props, api) => api.h('div', null, 'hello'),
-  }],
+```json
+{
+  "name": "@local/ui-hello",
+  "newHarness": {
+    "client": {
+      "platform": "web",
+      "inject": ["@new-harness/client-ui-core"],
+      "rows": [{ "id": "hello", "slot": "stage", "title": "你好" }]
+    }
+  },
+  "exports": { "./client": "./client.js" }
 }
 ```
 
-`api` 是 `{ React, h, Fragment }`——宿主 React 19，插件不需要自己打包 React。同 id 覆盖内建行、新 id 追加，之后仍然走 `ui.rows.json` 的覆盖；加载失败只告警跳过，不影响页面。插件是本地受信代码，加载即执行，协议不含沙箱。
+```js
+// client.js：默认导出一个 apply，返回每个行 id 的 render
+export default function apply(api) {
+  return { render: { hello: (props) => api.h('div', null, 'hello') } }
+}
+```
+
+宿主扫描目录合成启动图 `GET /ui-plugins/boot.json`：按 `inject` 拓扑排序，缺失/成环/被禁用的条目剔除并写 `warnings`；页面读图后按行懒加载 `client.js`（首次渲染才 `import()`），`apply(api)` 每个插件只调一次，`api = { React, h, Fragment }`（宿主 React，插件不打包 React）。同 id 覆盖内建行、新 id 追加，之后仍走 `ui.rows.json` 覆盖。启用/禁用：`<home>/ui-plugins/config.json` 的 `{ "disabled": ["@local/ui-hello"] }`。清单或文件变化时宿主通过 `GET /ui-plugins/events`（SSE）推 revision，页面整页重载；插件是本地受信代码，加载即执行，协议不含沙箱。
 
 ### 扩展
 

@@ -8,6 +8,9 @@
  * @module @new-harness/web/server
  */
 
+import { createHash } from 'node:crypto'
+import { watch } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -59,26 +62,38 @@ const MAX_TREE_ENTRIES = 2000
 /** 可读取的文本文件上限：1 MiB。 */
 const MAX_FILE_BYTES = 1024 * 1024
 
-/** UI 插件模块目录，位于 harness home 下。 */
+/** UI 插件包目录，位于 harness home 下。 */
 const UI_PLUGINS_DIRNAME = 'ui-plugins'
 
 /** `/ui-plugins/` 的路径前缀。 */
 const UI_PLUGINS_PREFIX = '/ui-plugins/'
 
-/** `/ui-plugins/` 的发现端点。 */
-const UI_PLUGINS_INDEX = `${UI_PLUGINS_PREFIX}index.json`
+/** 启动图端点：宿主合成好的插件加载清单。 */
+const UI_PLUGINS_BOOT = `${UI_PLUGINS_PREFIX}boot.json`
 
-/** 允许直服的 UI 插件模块扩展名。 */
-const UI_PLUGIN_EXTENSIONS: ReadonlySet<string> = new Set(['.js', '.mjs'])
+/** 启动图 revision 的变更推送端点（SSE）。 */
+const UI_PLUGINS_EVENTS = `${UI_PLUGINS_PREFIX}events`
 
-/** UI 插件模块的 content-type；浏览器按 ES module 加载。 */
-const UI_PLUGIN_CONTENT_TYPE = 'text/javascript; charset=utf-8'
+/** 允许直服的插件文件扩展名；其余一律 404。 */
+const UI_PLUGIN_EXTENSIONS: ReadonlySet<string> = new Set(['.js', '.mjs', '.css', '.json', '.map'])
 
-/** 一个可被浏览器 import 的 UI 插件模块。 */
-interface UiPluginModule {
-  readonly name: string
-  readonly url: string
+/** 插件文件按扩展名的 content-type。 */
+const UI_PLUGIN_CONTENT_TYPES: Readonly<Record<string, string>> = {
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
 }
+
+/** 插件行允许的挂载点。 */
+const UI_PLUGIN_SLOTS: ReadonlySet<string> = new Set(['stage', 'overlay', 'inspector'])
+
+/** 文件事件到 revision 重算之间的去抖窗口。 */
+const UI_WATCH_DEBOUNCE_MS = 200
+
+/** 监听不可用时的轮询间隔；插件目录缺失时从这里起步。 */
+const UI_WATCH_POLL_MS = 1000
 
 /** 静态文件按扩展名的 content-type。 */
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -189,63 +204,518 @@ async function serveStatic(root: string, pathname: string, response: ServerRespo
   }
 }
 
-/**
- * 列出插件目录里可加载的模块。
- * @param root - 插件目录的绝对路径。
- * @returns 按文件名升序的模块；目录缺失或不可读时为空。
- */
-async function listUiPlugins(root: string): Promise<UiPluginModule[]> {
-  try {
-    const dirents = await readdir(root, { withFileTypes: true })
-    return dirents
-      .filter((entry) => entry.isFile() && UI_PLUGIN_EXTENSIONS.has(extname(entry.name).toLowerCase()))
-      .map((entry) => ({ name: entry.name, url: `${UI_PLUGINS_PREFIX}${encodeURIComponent(entry.name)}` }))
-      .sort((left, right) => left.name.localeCompare(right.name))
-  } catch {
-    return []
-  }
+/** 插件在 `newHarness.client.rows` 里声明的一行。 */
+interface UiPluginRow {
+  /** slot 内唯一的行标识；与客户端内建行同 id 时覆盖它。 */
+  readonly id: string
+  /** 行所属挂载点。 */
+  readonly slot: 'stage' | 'overlay' | 'inspector'
+  /** 人类可读的名字，只用于说明与调试。 */
+  readonly title?: string
+  /** 同 slot 内的排序值，缺省为 0。 */
+  readonly order?: number
+}
+
+/** 一个通过清单校验的插件包。 */
+interface UiPluginManifest {
+  /** 插件 id，取自 package.json 的 `name`。 */
+  readonly id: string
+  /** 插件目录名，用于拼静态入口地址。 */
+  readonly dir: string
+  /** 依赖的插件 id，必须排在它之前进入启动图。 */
+  readonly inject: readonly string[]
+  /** 已净化的行声明。 */
+  readonly rows: readonly UiPluginRow[]
+}
+
+/** 启动图里的一条：浏览器照此加载入口并把它声明的行挂上去。 */
+interface UiBootEntry {
+  readonly id: string
+  readonly url: string
+  readonly inject: readonly string[]
+  readonly rows: readonly UiPluginRow[]
+}
+
+/** `/ui-plugins/boot.json` 的响应体。 */
+interface UiBootGraph {
+  /** 清单 + config + 顺序的稳定摘要；内容不变时不变。 */
+  readonly revision: string
+  /** 按依赖拓扑排序后的插件，依赖在前。 */
+  readonly entries: readonly UiBootEntry[]
+  /** 被跳过或丢弃的原因，不影响其余条目。 */
+  readonly warnings: readonly string[]
 }
 
 /**
- * 服务 `/ui-plugins/` 下的一次请求。
- * @param root - 插件目录的绝对路径。
+ * 判断值是否为非数组的普通对象。
+ * @param value - 待判断的值。
+ * @returns 是普通对象时为 true。
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * 按 code unit 比较字符串，用于给插件与条目排序；不随 locale 变化。
+ * @param left - 左侧字符串。
+ * @param right - 右侧字符串。
+ * @returns 负数、0 或正数。
+ */
+function compareText(left: string, right: string): number {
+  if (left === right) return 0
+  return left < right ? -1 : 1
+}
+
+/**
+ * 稳定序列化：对象键递归排序、数组保持原顺序，用于 revision 摘要。
+ * @param value - 已是 JSON 可表示形状的值。
+ * @returns 序列化后的字符串。
+ */
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(',')}]`
+  if (isRecord(value)) {
+    const keys = Object.keys(value).sort(compareText)
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+/**
+ * 校验插件声明的一行；非法行整条丢弃。
+ *
+ * `id` 必须是非空字符串，`slot` 必须是已知挂载点；可选的 `title` 只接受字符串、
+ * `order` 只接受有限数字，形状不对同样视为非法。
+ *
+ * @param value - `newHarness.client.rows` 里的一项。
+ * @returns 净化后的行；非法时为 undefined。
+ */
+function normalizeUiRow(value: unknown): UiPluginRow | undefined {
+  if (!isRecord(value)) return undefined
+  const id = value.id
+  const slot = value.slot
+  if (typeof id !== 'string' || id === '') return undefined
+  if (typeof slot !== 'string' || !UI_PLUGIN_SLOTS.has(slot)) return undefined
+  const row: { -readonly [K in keyof UiPluginRow]: UiPluginRow[K] } = {
+    id,
+    slot: slot as UiPluginRow['slot'],
+  }
+  if (value.title !== undefined) {
+    if (typeof value.title !== 'string') return undefined
+    row.title = value.title
+  }
+  if (value.order !== undefined) {
+    if (typeof value.order !== 'number' || !Number.isFinite(value.order)) return undefined
+    row.order = value.order
+  }
+  return row
+}
+
+/**
+ * 读取插件根目录下每个插件目录的清单，逐项校验。
+ *
+ * 目录不是插件包（缺 package.json/client.js、`newHarness.client` 不全、platform
+ * 不是 web）时静默跳过；非法行丢弃并记 warning。返回按 id 排序的清单，保证
+ * 同一份目录内容每次得到同一顺序。
+ *
+ * @param root - 插件根目录的绝对路径。
+ * @returns 通过校验的插件与行级警告；目录缺失时为空。
+ */
+async function readUiPluginManifests(root: string): Promise<{ plugins: UiPluginManifest[]; warnings: string[] }> {
+  const warnings: string[] = []
+  const dirents = await readdir(root, { withFileTypes: true }).catch(() => undefined)
+  if (dirents === undefined) return { plugins: [], warnings }
+  const plugins: UiPluginManifest[] = []
+  const seen = new Set<string>()
+  const dirs = dirents
+    .filter((entry) => entry.isDirectory())
+    .sort((left, right) => compareText(left.name, right.name))
+  for (const dirent of dirs) {
+    const dir = join(root, dirent.name)
+    const packageText = await readFile(join(dir, 'package.json'), 'utf8').catch(() => undefined)
+    if (packageText === undefined) continue
+    const clientInfo = await lstat(join(dir, 'client.js')).catch(() => undefined)
+    if (clientInfo === undefined || !clientInfo.isFile()) continue
+    let manifest: unknown
+    try {
+      manifest = JSON.parse(packageText)
+    } catch {
+      continue
+    }
+    if (!isRecord(manifest)) continue
+    const id = manifest.name
+    if (typeof id !== 'string' || id === '') continue
+    const newHarness = isRecord(manifest.newHarness) ? manifest.newHarness : undefined
+    const client = newHarness === undefined ? undefined : newHarness.client
+    if (!isRecord(client) || client.platform !== 'web') continue
+    const inject: string[] = []
+    if (client.inject !== undefined) {
+      if (!Array.isArray(client.inject)) continue
+      let valid = true
+      for (const dep of client.inject) {
+        if (typeof dep !== 'string' || dep === '') {
+          valid = false
+          break
+        }
+        inject.push(dep)
+      }
+      if (!valid) continue
+    }
+    const rows: UiPluginRow[] = []
+    if (client.rows !== undefined && !Array.isArray(client.rows)) {
+      warnings.push(`${id}：rows 不是数组，已忽略`)
+    } else if (Array.isArray(client.rows)) {
+      for (const [index, item] of client.rows.entries()) {
+        const row = normalizeUiRow(item)
+        if (row === undefined) {
+          warnings.push(`${id}：第 ${index + 1} 行非法，已丢弃`)
+          continue
+        }
+        rows.push(row)
+      }
+    }
+    if (seen.has(id)) {
+      warnings.push(`${id}：插件 id 重复，已跳过 ${dirent.name}`)
+      continue
+    }
+    seen.add(id)
+    plugins.push({ id, dir: dirent.name, inject, rows })
+  }
+  plugins.sort((left, right) => compareText(left.id, right.id))
+  return { plugins, warnings }
+}
+
+/**
+ * 读取插件根目录下的可选 config.json，取 `disabled` 列表。
+ * 文件缺失、坏 JSON 或形状不对时当作“没有禁用”，不阻塞启动图。
+ * @param root - 插件根目录的绝对路径。
+ * @returns 被禁用的插件 id。
+ */
+async function readUiPluginDisabled(root: string): Promise<string[]> {
+  const text = await readFile(join(root, 'config.json'), 'utf8').catch(() => undefined)
+  if (text === undefined) return []
+  let config: unknown
+  try {
+    config = JSON.parse(text)
+  } catch {
+    return []
+  }
+  if (!isRecord(config)) return []
+  if (!Array.isArray(config.disabled)) return []
+  return config.disabled.filter((id): id is string => typeof id === 'string' && id !== '')
+}
+
+/**
+ * 计算清单摘要：插件清单（含未进图的）、config 禁用列表与条目顺序一起稳定
+ * 序列化后取 sha1。同一内容多次计算必同值，任一项内容变化必变。
+ * @param plugins - 当前读到的全部合法清单，已按 id 排序。
+ * @param disabled - config.json 声明的禁用 id。
+ * @param entries - 本次启动图的条目顺序。
+ * @returns 40 位十六进制 revision。
+ */
+function computeUiRevision(
+  plugins: readonly UiPluginManifest[],
+  disabled: ReadonlySet<string>,
+  entries: readonly UiBootEntry[],
+): string {
+  const payload = {
+    plugins: plugins.map((plugin) => ({
+      id: plugin.id,
+      dir: plugin.dir,
+      inject: plugin.inject,
+      rows: plugin.rows,
+    })),
+    disabled: [...disabled].sort(compareText),
+    entries: entries.map((entry) => entry.id),
+  }
+  return createHash('sha1').update(stableStringify(payload), 'utf8').digest('hex')
+}
+
+/**
+ * 合成启动图：校验后的清单按 `inject` 做拓扑排序，依赖在前；缺失/被禁用/
+ * 成环的插件整条剔除并写 warning，不影响其余条目。
+ * @param root - 插件根目录的绝对路径。
+ * @returns revision、按依赖排序的条目与警告。
+ */
+async function buildUiBootGraph(root: string): Promise<UiBootGraph> {
+  const { plugins, warnings } = await readUiPluginManifests(root)
+  const disabled = new Set(await readUiPluginDisabled(root))
+  const byId = new Map(plugins.map((plugin) => [plugin.id, plugin]))
+  const entries: UiBootEntry[] = []
+  const state = new Map<string, 'visiting' | 'done' | 'failed'>()
+
+  /**
+   * 把插件标记为未进入启动图并记一条警告。
+   * @param id - 插件 id。
+   * @param reason - 不进图的原因。
+   */
+  const exclude = (id: string, reason: string): void => {
+    if (state.get(id) === 'failed') return
+    state.set(id, 'failed')
+    warnings.push(`${id}：${reason}`)
+  }
+
+  /**
+   * 深度优先访问一个插件；返回它是否进入启动图。
+   * @param id - 插件 id。
+   * @param path - 当前 DFS 路径，用于识别环。
+   * @returns 进入启动图为 true。
+   */
+  const visit = (id: string, path: string[]): boolean => {
+    const status = state.get(id)
+    if (status === 'done') return true
+    if (status === 'failed') return false
+    if (status === 'visiting') {
+      // 环：把路径上从 id 起的插件一起剔除，环外的依赖者随后按“依赖未进图”处理。
+      const start = path.indexOf(id)
+      for (const member of path.slice(start)) exclude(member, '依赖成环')
+      return false
+    }
+    const manifest = byId.get(id)
+    if (manifest === undefined) return false
+    state.set(id, 'visiting')
+    path.push(id)
+    let reason: string | undefined
+    for (const dep of manifest.inject) {
+      if (!byId.has(dep)) {
+        reason = `依赖 ${dep} 不存在`
+        break
+      }
+      if (disabled.has(dep)) {
+        reason = `依赖 ${dep} 已被禁用`
+        break
+      }
+      if (!visit(dep, path)) {
+        reason = `依赖 ${dep} 未进入启动图`
+        break
+      }
+    }
+    path.pop()
+    if (reason !== undefined) {
+      exclude(id, reason)
+      return false
+    }
+    state.set(id, 'done')
+    entries.push({
+      id,
+      url: `${UI_PLUGINS_PREFIX}${encodeURIComponent(manifest.dir)}/client.js`,
+      inject: [...manifest.inject],
+      rows: [...manifest.rows],
+    })
+    return true
+  }
+
+  for (const plugin of plugins) {
+    // 被 config 禁用的插件是宿主的有意选择，不算异常：静默剔除。
+    if (disabled.has(plugin.id)) {
+      state.set(plugin.id, 'failed')
+      continue
+    }
+    visit(plugin.id, [])
+  }
+  return { revision: computeUiRevision(plugins, disabled, entries), entries, warnings }
+}
+
+/**
+ * 服务 `/ui-plugins/<dir>/<file>`：只放行插件目录下一层的普通文件。
+ * 目录、符号链接、`..`/绝对路径逃逸与非白名单扩展名都拒绝。
+ * @param root - 插件根目录的绝对路径。
  * @param pathname - 已解码的请求路径。
  * @param response - 响应。
  * @returns 是否已写出响应。
  */
-async function serveUiPlugin(root: string, pathname: string, response: ServerResponse): Promise<boolean> {
-  if (pathname === UI_PLUGINS_INDEX) {
-    const body = Buffer.from(JSON.stringify({ plugins: await listUiPlugins(root) }), 'utf8')
-    response.writeHead(200, {
-      'content-type': 'application/json; charset=utf-8',
-      'content-length': body.byteLength,
-    })
-    response.end(body)
-    return true
-  }
+async function serveUiPluginFile(root: string, pathname: string, response: ServerResponse): Promise<boolean> {
   if (!pathname.startsWith(UI_PLUGINS_PREFIX)) return false
-  const name = pathname.slice(UI_PLUGINS_PREFIX.length)
-  // 只放行目录下的一层 .js/.mjs 普通文件：`..`、子目录、绝对路径都在这里挡掉。
-  if (name === '' || name === '.' || name === '..') return false
-  if (name.includes('/') || name.includes('\\')) return false
-  if (!UI_PLUGIN_EXTENSIONS.has(extname(name).toLowerCase())) return false
+  const segments = pathname.slice(UI_PLUGINS_PREFIX.length).split('/')
+  if (segments.length !== 2) return false
+  const [dirname, filename] = segments
+  if (dirname === undefined || filename === undefined) return false
+  for (const segment of [dirname, filename]) {
+    if (segment === '' || segment === '.' || segment === '..') return false
+    if (segment.includes('\\') || segment.includes(':') || segment.includes('\0')) return false
+  }
+  const extension = extname(filename).toLowerCase()
+  if (!UI_PLUGIN_EXTENSIONS.has(extension)) return false
   try {
-    const target = resolve(root, name)
+    const target = resolve(root, dirname, filename)
     const rel = relative(root, target)
-    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
-    // lstat 不跟随符号链接：目录、符号链接等非普通文件一律不服务。
+    if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
+    // lstat 不跟随符号链接：目录与符号链接一律不服务，插件只能直服自己的普通文件。
     const info = await lstat(target)
     if (!info.isFile()) return false
     const body = await readFile(target)
     response.writeHead(200, {
-      'content-type': UI_PLUGIN_CONTENT_TYPE,
+      'content-type': UI_PLUGIN_CONTENT_TYPES[extension] ?? 'application/octet-stream',
       'content-length': body.byteLength,
+      'cache-control': 'no-cache',
     })
     response.end(body)
     return true
   } catch {
     return false
   }
+}
+
+/** UI 插件变更推送：SSE 连接集合 + 目录监听 + revision 去抖。 */
+interface UiPluginEvents {
+  /**
+   * 挂上一个 SSE 连接；首个连接会开启目录监听并在 revision 变化时推送。
+   * @param request - 请求。
+   * @param response - 响应。
+   */
+  subscribe(request: IncomingMessage, response: ServerResponse): void
+  /** 结束所有连接与监听。 */
+  close(): void
+}
+
+/**
+ * 创建 UI 插件变更推送器：监听插件根目录，去抖后重算 revision，变化时向
+ * 所有连接推 `data: {"revision":"<新>"}`；文件监听不可用时降级为轮询。
+ * @param root - 插件根目录的绝对路径。
+ * @returns 订阅与关闭入口。
+ */
+function createUiPluginEvents(root: string): UiPluginEvents {
+  const clients = new Set<ServerResponse>()
+  let watcher: FSWatcher | undefined
+  let pollTimer: NodeJS.Timeout | undefined
+  let debounceTimer: NodeJS.Timeout | undefined
+  let lastRevision: string | undefined
+  let refreshing = false
+  let dirty = false
+  let closed = false
+
+  /**
+   * 把一次 revision 变化写给所有连接。
+   * @param revision - 新的 revision。
+   */
+  const broadcast = (revision: string): void => {
+    const frame = Buffer.from(`data: ${JSON.stringify({ revision })}\n\n`, 'utf8')
+    for (const client of clients) {
+      if (client.writableEnded || client.destroyed) continue
+      try {
+        client.write(frame)
+      } catch {
+        clients.delete(client)
+      }
+    }
+  }
+
+  /** 停掉监听与轮询；连接全部断开或宿主关闭时调用。 */
+  const stopWatching = (): void => {
+    if (watcher !== undefined) {
+      watcher.close()
+      watcher = undefined
+    }
+    if (pollTimer !== undefined) {
+      clearInterval(pollTimer)
+      pollTimer = undefined
+    }
+    if (debounceTimer !== undefined) {
+      clearTimeout(debounceTimer)
+      debounceTimer = undefined
+    }
+  }
+
+  /** 监听不可用时开始轮询 revision。 */
+  const startPolling = (): void => {
+    if (closed || clients.size === 0 || pollTimer !== undefined) return
+    pollTimer = setInterval(() => {
+      void refresh()
+    }, UI_WATCH_POLL_MS)
+  }
+
+  /** 文件事件去抖；一次写入的多个事件只触发一次重算。 */
+  const schedule = (): void => {
+    if (closed) return
+    if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined
+      void refresh()
+    }, UI_WATCH_DEBOUNCE_MS)
+  }
+
+  /** 尝试监听插件目录；目录缺失时先轮询，等它出现后再切回监听。 */
+  const ensureWatching = (): void => {
+    // 连接已全部断开时不再重开监听：in-flight 的 refresh 可能在清理之后完成。
+    if (closed || clients.size === 0 || watcher !== undefined) return
+    try {
+      watcher = watch(root, { recursive: true })
+      watcher.on('change', schedule)
+      watcher.on('error', () => {
+        stopWatching()
+        startPolling()
+      })
+      if (pollTimer !== undefined) {
+        clearInterval(pollTimer)
+        pollTimer = undefined
+      }
+    } catch {
+      startPolling()
+    }
+  }
+
+  /** 重读启动图；只有 revision 变化才推送，首个读到的 revision 只记录。 */
+  const refresh = async (): Promise<void> => {
+    if (closed) return
+    if (refreshing) {
+      dirty = true
+      return
+    }
+    refreshing = true
+    try {
+      do {
+        dirty = false
+        const graph = await buildUiBootGraph(root)
+        if (lastRevision === undefined) lastRevision = graph.revision
+        else if (graph.revision !== lastRevision) {
+          lastRevision = graph.revision
+          broadcast(lastRevision)
+        }
+      } while (dirty && !closed)
+    } catch {
+      // 读取失败时保留上一次图，等下一次文件事件再试。
+    } finally {
+      refreshing = false
+      ensureWatching()
+    }
+  }
+
+  const subscribe = (request: IncomingMessage, response: ServerResponse): void => {
+    if (closed) {
+      response.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' })
+      response.end('closed\n')
+      return
+    }
+    response.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    response.write(': connected\n\n')
+    clients.add(response)
+    let released = false
+    const release = (): void => {
+      if (released) return
+      released = true
+      clients.delete(response)
+      if (clients.size === 0) stopWatching()
+    }
+    request.on('close', release)
+    response.on('close', release)
+    response.on('error', release)
+    void refresh()
+    ensureWatching()
+  }
+
+  const close = (): void => {
+    if (closed) return
+    closed = true
+    stopWatching()
+    for (const client of clients) client.end()
+    clients.clear()
+  }
+
+  return { subscribe, close }
 }
 
 /**
@@ -363,6 +833,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
 
   const dist = await findDist()
   const uiPlugins = join(initial.home, UI_PLUGINS_DIRNAME)
+  const uiPluginEvents = createUiPluginEvents(uiPlugins)
 
   /**
    * 发送客户端页面；页面本身需要鉴权。
@@ -393,9 +864,26 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       } catch {
         pathname = undefined
       }
-      // UI 插件模块不依赖前端产物，也不要求 token；必须在 SPA 回落之前应答。
+      // UI 插件不依赖前端产物，也不要求 token；必须在 SPA 回落之前应答。
       if (pathname !== undefined && (pathname === '/ui-plugins' || pathname.startsWith(UI_PLUGINS_PREFIX))) {
-        if (request.method === 'GET' && await serveUiPlugin(uiPlugins, pathname, response)) return
+        if (request.method === 'GET') {
+          if (pathname === UI_PLUGINS_BOOT) {
+            const graph = await buildUiBootGraph(uiPlugins)
+            const body = Buffer.from(JSON.stringify(graph), 'utf8')
+            response.writeHead(200, {
+              'content-type': 'application/json; charset=utf-8',
+              'content-length': body.byteLength,
+              'cache-control': 'no-cache',
+            })
+            response.end(body)
+            return
+          }
+          if (pathname === UI_PLUGINS_EVENTS) {
+            uiPluginEvents.subscribe(request, response)
+            return
+          }
+          if (await serveUiPluginFile(uiPlugins, pathname, response)) return
+        }
         response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
         response.end('not found')
         return
@@ -460,7 +948,12 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     url: `http://${host}:${actualPort}`,
     sessionId: initial.sessionId,
     close: async (): Promise<void> => {
-      await new Promise<void>((resolve) => server.close(() => resolve()))
+      // 先结束 SSE 连接，否则 server.close() 会一直等长连接。
+      uiPluginEvents.close()
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve())
+        server.closeAllConnections()
+      })
       await sessionHost.dispose()
     },
   }

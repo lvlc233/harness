@@ -20,8 +20,9 @@ npm run web -- --preset coder --yes
 
 - `GET /`——构建产物入口（`apps/client/dist/index.html`）；产物缺失时是内联页面。其它 GET 路径回落到入口页（SPA）；
 - `GET /assets/*`、`/favicon.svg`——构建资源，按扩展名给 content-type，不需要 token；
-- `GET /ui-plugins/index.json`——`<home>/ui-plugins` 下的 UI 插件模块：`{ "plugins": [{ "name", "url" }] }`，只列普通 `.js`/`.mjs` 文件，按名字升序，不需要 token；
-- `GET /ui-plugins/<name>.js`——模块原文，`text/javascript; charset=utf-8`。只服务单段路径且扩展名为 `.js`/`.mjs`；编码逃逸、子目录、其它扩展名一律 `404`；
+- `GET /ui-plugins/boot.json`——合成后的 UI 插件启动图：`{ revision, entries: [{ id, url, inject, rows }], warnings }`。条目来自 `<home>/ui-plugins/*/package.json` 的 `newHarness.client`，按 `inject` 拓扑排序；被禁用、缺失或成环的插件剔除并写 warning；启动图内容变化时 `revision` 必变；
+- `GET /ui-plugins/<dir>/<file>`——插件包内文件（两段路径，只放行 `.js`/`.mjs`/`.css`/`.json`/`.map`，模块给 `text/javascript`）。逃逸、包外子目录、符号链接、其它扩展名一律 `404`；
+- `GET /ui-plugins/events`——SSE，插件清单或文件变化时推 `{ revision }`，页面按新 revision 重载；
 - `GET /client.js`、`GET /client.css`——内联客户端，仅在产物缺失时提供；
 - `POST /api/chat`，body `{ "message": "..." }`——`text/event-stream`：
   - `delta { text }`——流式正文；

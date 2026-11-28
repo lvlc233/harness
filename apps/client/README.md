@@ -17,21 +17,29 @@ Content areas are assembled by mount point; a `slot` is one of `stage` (main are
 
 ## UI plugins
 
-ESM files under `<home>/ui-plugins/*.js` are served at `/ui-plugins/` by `apps/web`. At boot the page reads `/ui-plugins/index.json` and imports each module at runtime. A plugin default-exports:
+A plugin is a package directory under `<home>/ui-plugins/<dir>/` with `package.json` and `client.js` (ESM). The host scans the directory and composes a boot graph at `GET /ui-plugins/boot.json`: entries sorted by `inject` topology, with missing/cyclic/disabled plugins removed and reported under `warnings`. The page reads the graph and lazy-loads each `client.js` at first render.
 
-```js
-export default {
-  id: 'hello',
-  rows: [{
-    id: 'hello',
-    slot: 'stage',
-    title: 'Hello',
-    render: (props, api) => api.h('div', null, 'hello'),
-  }],
+```json
+{
+  "name": "@local/ui-hello",
+  "newHarness": {
+    "client": {
+      "platform": "web",
+      "inject": ["@new-harness/client-ui-core"],
+      "rows": [{ "id": "hello", "slot": "stage", "title": "Hello" }]
+    }
+  },
+  "exports": { "./client": "./client.js" }
 }
 ```
 
-`api` is `{ React, h, Fragment }` (the host's React 19, so plugins do not bundle their own copy). A row with an existing id replaces the built-in row; new ids are appended. A plugin that fails to load is skipped with a warning and does not affect the page. Plugins are trusted local code — loading a module executes it; the protocol has no sandbox.
+```js
+export default function apply(api) {
+  return { render: { hello: (props) => api.h('div', null, 'hello') } }
+}
+```
+
+`apply(api)` runs once per plugin; `api` is `{ React, h, Fragment }` (the host's React, so plugins do not bundle their own copy). A row with an existing id replaces the built-in row; new ids are appended, and `ui.rows.json` still applies on top. Disable a plugin with `<home>/ui-plugins/config.json` (`{ "disabled": ["@local/ui-hello"] }`). The host pushes a revision over `GET /ui-plugins/events` (SSE) when manifests or files change; the page reloads. Plugins are trusted local code — loading a module executes it; the protocol has no sandbox.
 
 ## Development
 
