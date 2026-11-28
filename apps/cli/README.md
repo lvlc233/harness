@@ -23,6 +23,9 @@ npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
 npm run chat -- providers
 npm run chat -- providers --json
+npm run chat -- profile install ./bundle-hello --profile coder
+npm run chat -- profile list --profile coder
+npm run chat -- profile remove @scope/bundle-x --profile coder
 npm run chat -- run "explain the build" --json
 ```
 
@@ -62,6 +65,8 @@ Inside the REPL:
 
 `new-harness providers [--home <dir>] [--json]` prints the mounted provider catalog: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the `<home>/llm.json` diagnostics (`Harness.llmWarnings`). `--json` prints `{ providers, warnings }`. It calls no model and needs no API key; a rejected override or an unknown provider still exits 0.
 
+`new-harness profile install <spec> | remove <name> | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` manages the bundle packages installed inside `<home>/profiles/<name>/`, default profile `default`. `install` writes the profile's `package.json` when missing, runs `npm install --no-audit --no-fund --ignore-scripts <spec>` there, prints the installed name/version/`engines.newHarness`, and appends the package to the profile's `bundles`; a bundle whose declared `engines.newHarness` does not accept the host version fails the install, is uninstalled again, and exits 1 with the reason on stderr. `remove` uninstalls the package and drops the name from `bundles` (`bundle "x" is not in profile "y"` when it was not listed). `list` prints one bundle name per line. `--pm pnpm` is passed through but untested here; npm is the default and the supported path.
+
 Profile precedence is explicit flag > `<home>/settings.json` > profile row > `createHarness` default; a `--preset` wins over a non-default profile `route` row. The whole resolved profile is passed to `createHarness`, so its `bundles` select the bundle packages and its `compose` patches their rows; `compose` entries that cannot be applied (unknown row id, missing insert anchor) are printed to stderr as `profile: compose: ...` without stopping the session, and `--dump-profile` prints `bundles`/`compose` alongside the resolved rows.
 
 ## Known Limitations
@@ -75,4 +80,5 @@ Profile precedence is explicit flag > `<home>/settings.json` > profile row > `cr
 - `todo_write` / `todo_read` keep an in-memory task list for the session.
 - `skill_list` / `skill_load` read skills from `<home>/skills/*/SKILL.md`.
 - MCP servers listed in `<home>/mcp.json` expose `<server>__<tool>` tools.
+- `profile install` runs npm only; installed bundles resolve from the profile directory for `loadBundles({ baseDir })`, but `composeHarness()` does not pass that directory yet.
 - One session per process; no session picker.

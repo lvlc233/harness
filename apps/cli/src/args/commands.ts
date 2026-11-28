@@ -4,7 +4,7 @@
  * @module @new-harness/cli/args/commands
  */
 
-import type { ExportArgs, ForkArgs, ModesArgs, ProvidersArgs, SearchArgs, SessionsArgs, SettingsArgs, TurnsArgs } from '../args.ts'
+import type { ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, SearchArgs, SessionsArgs, SettingsArgs, TurnsArgs } from '../args.ts'
 
 export function parseSessions(rest: readonly string[]): SessionsArgs {
     let home: string | undefined
@@ -217,5 +217,72 @@ export function parseExport(rest: readonly string[]): ExportArgs {
       sessionId,
       ...(home === undefined ? {} : { home }),
       ...(out === undefined ? {} : { out }),
+    }
+}
+
+export function parseProfile(rest: readonly string[]): ProfileArgs {
+    let action: 'install' | 'remove' | 'list' | undefined
+    let spec: string | undefined
+    let name: string | undefined
+    let profile = 'default'
+    let home: string | undefined
+    let packageManager: 'npm' | 'pnpm' = 'npm'
+    for (let index = 0; index < rest.length; index += 1) {
+      const argument = rest[index]!
+      if (argument === '--home' || argument === '--profile' || argument === '--pm') {
+        const next = rest[index + 1]
+        if (next === undefined) throw new Error(`option "${argument}" needs a value`)
+        if (argument === '--home') home = next
+        else if (argument === '--profile') profile = next
+        else {
+          if (next !== 'npm' && next !== 'pnpm') {
+            throw new Error(`option "--pm" must be "npm" or "pnpm", got "${next}"`)
+          }
+          packageManager = next
+        }
+        index += 1
+      } else if (argument.startsWith('--')) {
+        throw new Error(`unknown option "${argument}" for profile`)
+      } else if (action === undefined) {
+        if (argument !== 'install' && argument !== 'remove' && argument !== 'list') {
+          throw new Error(`unknown profile action "${argument}"; expected "install", "remove" or "list"`)
+        }
+        action = argument
+      } else if (action === 'install' && spec === undefined) {
+        spec = argument
+      } else if (action === 'remove' && name === undefined) {
+        name = argument
+      } else {
+        throw new Error(`unexpected argument "${argument}"`)
+      }
+    }
+    if (action === undefined) throw new Error('profile needs an action: install, remove, or list')
+    if (action === 'install') {
+      if (spec === undefined) throw new Error('profile install needs a package spec')
+      return {
+        command: 'profile',
+        action,
+        spec,
+        profile,
+        packageManager,
+        ...(home === undefined ? {} : { home }),
+      }
+    }
+    if (action === 'remove') {
+      if (name === undefined) throw new Error('profile remove needs a bundle package name')
+      return {
+        command: 'profile',
+        action,
+        name,
+        profile,
+        packageManager,
+        ...(home === undefined ? {} : { home }),
+      }
+    }
+    return {
+      command: 'profile',
+      action,
+      profile,
+      ...(home === undefined ? {} : { home }),
     }
 }

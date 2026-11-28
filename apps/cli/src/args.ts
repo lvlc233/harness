@@ -1,5 +1,5 @@
 /**
- * CLI 参数解析：`chat`、`sessions`、`search` 三个子命令。
+ * CLI 参数解析：`chat`、`sessions`、`search` 等子命令。
  *
  * 未知选项直接报错，避免拼错后被静默忽略。
  *
@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseExport, parseFork, parseModes, parseProviders, parseSearch, parseSessions, parseSettings, parseTurns } from './args/commands.ts'
+import { parseExport, parseFork, parseModes, parseProfile, parseProviders, parseSearch, parseSessions, parseSettings, parseTurns } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 
 /** 解析后的 chat 参数。 */
@@ -114,6 +114,31 @@ export interface ProvidersArgs {
   readonly home?: string
 }
 
+/** 解析后的 profile 参数；三条动作各自必填的字段不同。 */
+export type ProfileArgs =
+  | {
+    readonly command: 'profile'
+    readonly action: 'install'
+    readonly spec: string
+    readonly profile: string
+    readonly packageManager: 'npm' | 'pnpm'
+    readonly home?: string
+  }
+  | {
+    readonly command: 'profile'
+    readonly action: 'remove'
+    readonly name: string
+    readonly profile: string
+    readonly packageManager: 'npm' | 'pnpm'
+    readonly home?: string
+  }
+  | {
+    readonly command: 'profile'
+    readonly action: 'list'
+    readonly profile: string
+    readonly home?: string
+  }
+
 /** 解析失败或需要帮助时返回的结果。 */
 export interface HelpResult {
   readonly help: true
@@ -132,6 +157,7 @@ Commands:
   modes               list agent modes from <home>/presets
   settings [set|unset <key> [value]]  show or change persistent defaults
   providers [--json]  list llm providers and their <home>/llm.json diagnostics
+  profile install <spec> | remove <name> | list  manage bundle packages in a profile
   run <prompt>        run one non-interactive turn
 
 Chat options:
@@ -182,6 +208,11 @@ Providers options:
   --home <dir>        harness home (default: .harness)
   --json              print { providers, warnings } as JSON
 
+Profile options:
+  --home <dir>        harness home (default: .harness)
+  --profile <name>    profile whose directory holds the bundles (default: default)
+  --pm <npm|pnpm>     package manager for install/remove (default: npm; pnpm is not exercised here)
+
 Run options:
   --home <dir>        harness home (default: .harness)
   --cwd <dir>         working directory for tools
@@ -204,7 +235,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | RunArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -215,11 +246,12 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   if (command === 'search') return parseSearch(rest)
   if (command === 'settings') return parseSettings(rest)
   if (command === 'providers') return parseProviders(rest)
+  if (command === 'profile') return parseProfile(rest)
   if (command === 'fork') return parseFork(rest)
   if (command === 'modes') return parseModes(rest)
   if (command === 'turns') return parseTurns(rest)
   if (command === 'export') return parseExport(rest)
   if (command === 'run') return parseRun(rest)
   if (command === 'chat') return parseChat(rest)
-  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "settings", or "providers"`)
+  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "settings", "providers", or "profile"`)
 }

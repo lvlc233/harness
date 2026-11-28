@@ -23,6 +23,9 @@ npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
 npm run chat -- providers
 npm run chat -- providers --json
+npm run chat -- profile install ./bundle-hello --profile coder
+npm run chat -- profile list --profile coder
+npm run chat -- profile remove @scope/bundle-x --profile coder
 npm run chat -- run "explain the build" --json
 ```
 
@@ -62,6 +65,8 @@ REPL 内：
 
 `new-harness providers [--home <dir>] [--json]` 打印已挂载的 provider 目录：每个 provider 的 id、`configured`、baseURL 来源（设置键与描述缺省值）和模型 id 列表，随后是 `<home>/llm.json` 的诊断（`Harness.llmWarnings`）。`--json` 输出 `{ providers, warnings }`。它不调用模型、不需要 API key；配置被拒或 provider 未挂载时退出码仍为 0。
 
+`new-harness profile install <spec> | remove <name> | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` 管理装进 `<home>/profiles/<name>/` 的 bundle 包，profile 缺省 `default`。`install` 在 profile 的 `package.json` 缺失时先写最小清单，在该目录跑 `npm install --no-audit --no-fund --ignore-scripts <spec>`，打印装上的包名/版本/`engines.newHarness`，并把包名追加进 profile 的 `bundles`；声明的 `engines.newHarness` 不接受宿主版本时，安装失败、把包卸掉、以退出码 1 结束并把原因写到 stderr。`remove` 卸载包并从 `bundles` 删掉名字（原本不在清单里时打印 `bundle "x" is not in profile "y"`）。`list` 每行打印一个 bundle 名。`--pm pnpm` 只透传、这里没测过；npm 是缺省也是支持路径。
+
 profile 的优先级是显式 flag > `<home>/settings.json` > profile 行 > `createHarness` 缺省；`--preset` 会压过非缺省的 profile `route` 行。整个解析后的 profile 会传给 `createHarness`，所以 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；应用不了的 `compose` 条目（未知行 id、缺失 insert 锚点）以 `profile: compose: ...` 写到 stderr，不阻断会话；`--dump-profile` 的输出同时带 `bundles`/`compose`。
 
 ## Known Limitations
@@ -75,4 +80,5 @@ profile 的优先级是显式 flag > `<home>/settings.json` > profile 行 > `cre
 - `todo_write` / `todo_read` 维护会话内的内存待办清单。
 - `skill_list` / `skill_load` 读取 `<home>/skills/*/SKILL.md`。
 - `<home>/mcp.json` 里的 MCP 服务器提供 `<server>__<tool>` 工具。
+- `profile install` 只跑 npm；装上的 bundle 在 `loadBundles({ baseDir })` 里从 profile 目录解析，但 `composeHarness()` 还没传这个目录。
 - 一个进程一个会话；没有会话选择器。

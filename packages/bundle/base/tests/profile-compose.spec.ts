@@ -7,7 +7,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadProfile } from '@new-harness/profile'
@@ -114,4 +114,41 @@ test('42) compose insert.before 把 todo 行挪到 tool-fs 之前，默认顺序
   )
   assert.deepEqual(harness.composeWarnings, [])
   await harness.dispose()
+})
+
+test('43) profile 目录里装的 bundle 会被 base 解析并挂载', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-base-profile-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-base-profile-home-'))
+  const profileDir = join(home, 'profiles', 'demo')
+  const bundleDir = join(profileDir, 'node_modules', '@fixture', 'bundle-demo')
+  await mkdir(bundleDir, { recursive: true })
+  await writeFile(join(profileDir, 'profile.json'), JSON.stringify({
+    name: 'demo',
+    bundles: ['@new-harness/bundle-core', '@fixture/bundle-demo'],
+  }, null, 2), 'utf8')
+  await writeFile(join(bundleDir, 'package.json'), JSON.stringify({
+    name: '@fixture/bundle-demo',
+    version: '0.1.0',
+    type: 'module',
+    main: 'index.js',
+    engines: { newHarness: '>=0.1.0' },
+  }, null, 2), 'utf8')
+  await writeFile(join(bundleDir, 'index.js'), [
+    'export const profileBundle = {',
+    "  rows: [{ id: 'demo-marker', mount(ctx) { ctx.provide('demoMarker', 'mounted') } }],",
+    '}',
+    '',
+  ].join('\n'), 'utf8')
+
+  const profile = await loadProfile(home, 'demo')
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok'), profile })
+  try {
+    assert.ok(!harness.ctx.tools.schemas().some((tool) => tool.name === 'read_file'))
+    assert.equal(harness.ctx.get('demoMarker'), 'mounted')
+    harness.agent.send({ content: 'hi' })
+    await harness.agent.whenIdle()
+    assert.equal(harness.record.deriveMessages().at(-1)?.content, 'ok')
+  } finally {
+    await harness.dispose()
+  }
 })

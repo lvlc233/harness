@@ -25,7 +25,8 @@ import { resolveHarnessHome } from '@new-harness/home-paths'
 import type { ModelRoute } from '@new-harness/llm'
 import type { PluginInfo } from '@new-harness/plugin'
 import type { Preset } from '@new-harness/preset'
-import { DEFAULT_BUNDLE_NAMES, applyRows, loadBundles, resolveComposeRows } from '@new-harness/profile'
+import { join } from 'node:path'
+import { DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, applyRows, loadBundles, resolveComposeRows } from '@new-harness/profile'
 import type { RowMount } from '@new-harness/profile'
 import type { Record } from '@new-harness/record'
 import { scopeOf } from '@new-harness/scope'
@@ -143,7 +144,9 @@ export async function composeHarness(
   const names = options.profile !== undefined && options.profile.bundles.length > 0
     ? options.profile.bundles
     : DEFAULT_BUNDLE_NAMES
-  const bundles = await loadBundles<BaseComposeInput, SessionComposeInput>(names)
+  // 装了插件的 bundle 先在 profile 目录的 node_modules 里解析，再回落到宿主。
+  const profileDir = join(input.home, 'profiles', options.profile?.name ?? DEFAULT_PROFILE_NAME)
+  const bundles = await loadBundles<BaseComposeInput, SessionComposeInput>(names, { baseDir: profileDir })
   const composed = resolveComposeRows(bundles, options.profile?.compose ?? [])
   await applyRows(ctx, composed.rows, input)
   return {

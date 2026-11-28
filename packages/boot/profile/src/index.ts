@@ -1,11 +1,13 @@
 /**
- * profile 数据层：把 `createHarness` 的能力开关表达成可覆盖的行，并把 profile
- * 声明的 bundle 包加载、拼装成最终行清单。
+ * profile 数据层：把 `createHarness` 的能力开关表达成可覆盖的行，把 profile
+ * 声明的 bundle 包加载、拼装成最终行清单，并提供 profile 目录的安装流。
  *
- * 两条线各管一段：`rows` 是能力开关（映射成 `HarnessOptions` 的子集），由
+ * 三条线各管一段：`rows` 是能力开关（映射成 `HarnessOptions` 的子集），由
  * `resolveRows()` + `rowsToOptions()` 处理；`bundles` + `compose` 是要真正挂载
  * 的行，由 `loadBundles()` 加载、`resolveComposeRows()` 按 `disabled` / `config`
- * / `insert` 打补丁，交给 `applyRows()` 挂载。
+ * / `insert` 打补丁，交给 `applyRows()` 挂载；`install.ts` 负责在
+ * `<home>/profiles/<name>/` 里用 npm 装包、按 `engines.newHarness` 检查兼容性并
+ * 把包名写回清单。
  *
  * 本包不组装 harness：它不 import `@new-harness/base`，也不静态 import 任何
  * bundle 包——bundle 名是运行期动态 import 的。行挂载契约（`RowMount` 与
@@ -15,9 +17,13 @@
  */
 
 import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
+import { checkBundleEngines, locateBundleManifest, resolveHostVersion } from './install.ts'
+import { assertProfileName, DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, stripBom } from './shared.ts'
 import type {
   ComposeOverride,
   ComposeResolution,
@@ -30,20 +36,8 @@ import type {
 } from './types.ts'
 
 export * from './types.ts'
-
-/** 缺少 `--profile` 时使用的隐式 profile 名。 */
-export const DEFAULT_PROFILE_NAME = 'default'
-
-/**
- * 没有写 `bundles` 时的默认组装顺序。
- *
- * 等价于切片 1 里 `createHarness` 硬编码的 core → tools → host。
- */
-export const DEFAULT_BUNDLE_NAMES: readonly string[] = Object.freeze([
-  '@new-harness/bundle-core',
-  '@new-harness/bundle-tools',
-  '@new-harness/bundle-host',
-])
+export * from './shared.ts'
+export * from './install.ts'
 
 /**
  * 当前 `createHarness` 缺省值的行集合。
@@ -144,15 +138,6 @@ function describeValue(value: unknown): string {
 function compareText(left: string, right: string): number {
   if (left === right) return 0
   return left < right ? -1 : 1
-}
-
-/**
- * 校验 profile 名：只允许路径分隔符以外的安全字符。
- * @param name - profile 名。
- * @returns 合法时为 true。
- */
-function isProfileName(name: string): boolean {
-  return /^[A-Za-z0-9._-]+$/.test(name) && name !== '.' && name !== '..'
 }
 
 /**
@@ -529,9 +514,7 @@ function parseBundle<T, S>(module: unknown, name: string): ProfileBundle<T, S> {
  * @returns 最终行、bundle 名、compose 覆盖、profile 名与 warning。
  */
 export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_NAME): Promise<ResolvedProfile> {
-  if (!isProfileName(name)) {
-    throw new Error(`invalid profile name "${name}"; expected letters, digits, ".", "_" or "-"`)
-  }
+  assertProfileName(name)
   const file = join(home, 'profiles', name, 'profile.json')
   let text: string | undefined
   try {
@@ -547,7 +530,7 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
   }
   let value: unknown
   try {
-    value = JSON.parse(text)
+    value = JSON.parse(stripBom(text))
   } catch (error) {
     throw new Error(`profile ${file} is not valid JSON: ${describeError(error)}`)
   }
@@ -746,36 +729,93 @@ function applyComposeOverride<R>(
 
 /** {@link loadBundles} 的选项。 */
 export interface LoadBundlesOptions {
-  /** 替换动态 import；测试用来提供假模块，也用来验证错误路径。 */
+  /** 替换动态 import；测试用来提供假模块，也用来验证错误路径。注入时跳过包解析与 engines 检查。 */
   readonly importModule?: (name: string) => Promise<unknown>
+  /** 从哪个 profile 目录解析包名；安装流装进 `<baseDir>/node_modules` 的包靠它被找到。 */
+  readonly baseDir?: string
+  /** 宿主版本，用于 `engines.newHarness` 检查；缺省从仓库根 package.json 读。 */
+  readonly hostVersion?: string
+}
+
+/**
+ * 解析 bundle 入口文件 URL。
+ *
+ * 给了 `baseDir` 时先从 `<baseDir>/package.json` 用 `createRequire` 解析包名（安装
+ * 进 profile 目录的包只在那里可见），失败再退回按调用方模块位置解析。两者都失败
+ * 时返回 undefined，交给调用方 `import(name)` 报出原始错误。
+ *
+ * @param name - bundle 包名。
+ * @param baseDir - profile 目录；省略时只按调用方位置解析。
+ * @returns 入口文件的 URL；解析不到时为 undefined。
+ */
+function resolveBundleUrl(name: string, baseDir: string | undefined): string | undefined {
+  if (baseDir !== undefined) {
+    try {
+      const file = createRequire(join(baseDir, 'package.json')).resolve(name)
+      return pathToFileURL(file).href
+    } catch {
+      // 落到下面的 import.meta.resolve，让“包名写错”由真正的 import 报错。
+    }
+  }
+  try {
+    return import.meta.resolve(name)
+  } catch {
+    return undefined
+  }
 }
 
 /**
  * 按名字顺序加载 bundle 包。
  *
  * 缺省用运行期 `import(name)`，因此 bundle 名是包名（例如
- * `@new-harness/bundle-core`），在 workspace 下按 node_modules 链接解析。模块
- * 需要导出 `profileBundle`，或者直接导出 `rows` / `sessionRows`。
+ * `@new-harness/bundle-core`），在 workspace 下按 node_modules 链接解析。给了
+ * `baseDir` 时先按这个 profile 目录解析包名，安装进 `<home>/profiles/<name>` 的
+ * bundle 因此可加载。模块需要导出 `profileBundle`，或者直接导出
+ * `rows` / `sessionRows`。
+ *
+ * 加载后读该包自己的 package.json 做 `engines.newHarness` 检查：不兼容就抛错，
+ * 错误里带包名、版本与 range。包清单定位不到时跳过检查（无从判断，不把
+ * “找不到”当成不兼容）。注入了 `importModule` 时不做解析也不做 engines 检查，
+ * 测试用这个口子给出假模块。
  *
  * 导入失败、没有导出、行非法都抛错，错误信息带 bundle 名——profile 写错包名
  * 是最常见的配置错误，指望它当场失败。
  *
  * @param names - bundle 包名，按叠加顺序排列。
- * @param options - 可注入的模块加载器。
+ * @param options - 可注入的模块加载器、profile 目录与宿主版本。
  * @returns 与 `names` 一一对应的 bundle。
  */
 export async function loadBundles<T = unknown, S = unknown>(
   names: readonly string[],
   options: LoadBundlesOptions = {},
 ): Promise<readonly ProfileBundle<T, S>[]> {
-  const importModule = options.importModule ?? (async (name: string) => await import(name))
+  const injected = options.importModule
+  const hostVersion = options.hostVersion ?? resolveHostVersion()
   const bundles: ProfileBundle<T, S>[] = []
   for (const name of names) {
     let module: unknown
-    try {
-      module = await importModule(name)
-    } catch (error) {
-      throw new Error(`cannot load bundle "${name}": ${describeError(error)}`)
+    if (injected !== undefined) {
+      try {
+        module = await injected(name)
+      } catch (error) {
+        throw new Error(`cannot load bundle "${name}": ${describeError(error)}`)
+      }
+    } else {
+      const url = resolveBundleUrl(name, options.baseDir)
+      try {
+        module = url === undefined ? await import(name) : await import(url)
+      } catch (error) {
+        throw new Error(`cannot load bundle "${name}": ${describeError(error)}`)
+      }
+      const manifest = await locateBundleManifest(name, {
+        ...(options.baseDir === undefined ? {} : { baseDir: options.baseDir }),
+        ...(url === undefined ? {} : { entryUrl: url }),
+      })
+      const engines = checkBundleEngines(manifest, hostVersion)
+      if (!engines.ok) {
+        const version = isRecord(manifest) && typeof manifest.version === 'string' ? `@${manifest.version}` : ''
+        throw new Error(`cannot load bundle "${name}"${version}: ${engines.reason}`)
+      }
     }
     bundles.push(parseBundle<T, S>(module, name))
   }

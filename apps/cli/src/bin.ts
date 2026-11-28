@@ -22,7 +22,7 @@ import { projectTurns } from '@new-harness/session-projection'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { loadPresets } from '@new-harness/preset'
-import { DEFAULT_PROFILE_NAME, dumpProfile, loadProfile } from '@new-harness/profile'
+import { DEFAULT_PROFILE_NAME, dumpProfile, installBundle, listProfileBundles, loadProfile, removeBundle } from '@new-harness/profile'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
@@ -79,6 +79,38 @@ async function main(): Promise<void> {
     const profile = await loadProfile(home, parsed.profile ?? DEFAULT_PROFILE_NAME)
     writeProfileWarnings(profile.warnings)
     stdout.write(dumpProfile(profile) + '\n')
+    return
+  }
+  if (parsed.command === 'profile') {
+    const home = parsed.home ?? resolveHarnessHome()
+    try {
+      if (parsed.action === 'install') {
+        const installed = await installBundle({
+          home,
+          profile: parsed.profile,
+          spec: parsed.spec,
+          packageManager: parsed.packageManager,
+        })
+        const version = installed.version === undefined ? '' : `@${installed.version}`
+        stdout.write(`installed ${installed.name}${version} in profile "${parsed.profile}"\n`)
+        stdout.write(`  engines.newHarness: ${installed.engines ?? '(not declared)'}\n`)
+      } else if (parsed.action === 'remove') {
+        const removed = await removeBundle({
+          home,
+          profile: parsed.profile,
+          name: parsed.name,
+          packageManager: parsed.packageManager,
+        })
+        stdout.write(removed
+          ? `removed ${parsed.name} from profile "${parsed.profile}"\n`
+          : `bundle "${parsed.name}" is not in profile "${parsed.profile}"\n`)
+      } else {
+        for (const bundle of await listProfileBundles(home, parsed.profile)) stdout.write(`${bundle}\n`)
+      }
+    } catch (error) {
+      process.stderr.write(`new-harness: ${describe(error)}\n`)
+      process.exitCode = 1
+    }
     return
   }
   if (parsed.command === 'fork') {
