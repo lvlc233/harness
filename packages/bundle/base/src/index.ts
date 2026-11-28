@@ -2,6 +2,10 @@
  * 基础组装：把 agent、loop、context、tools、llm、record、持久化、文件工具
  * 装进一个 context，并创建一个可对话的 agent。
  *
+ * LLM 侧按描述符挂载 deepseek、anthropic 与 openai 兼容三个 provider，再读
+ * `<home>/llm.json` 覆盖 baseURL、密钥环境变量名与模型元数据；配置诊断放在
+ * `Harness.llmWarnings` 里，不阻止启动。
+ *
  * CLI 与将来的 Web 入口都只调用这里，不直接 import 各个 core 包；换入口时
  * 组装逻辑不重复。
  *
@@ -17,6 +21,7 @@ import { resolveHarnessHome } from '@new-harness/home-paths'
 import LlmRegistry from '@new-harness/llm'
 import type { LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
 import { registerProviders } from './providers.ts'
+import type { ProviderMountOptions } from './providers.ts'
 import AgentLoop from '@new-harness/loop'
 import RecordStore from '@new-harness/record'
 import type { Record } from '@new-harness/record'
@@ -170,6 +175,14 @@ export interface Harness {
   readonly sessionId: string
   /** harness home。 */
   readonly home: string
+  /**
+   * provider 配置的加载与 apply 诊断。
+   *
+   * 每条都带文件名与字段路径（例如
+   * `llm.json: providers.openai.models[0].id must be a non-empty string`）；
+   * 配置文件缺失时为空数组，配置坏掉时 harness 仍可用。
+   */
+  readonly llmWarnings: readonly string[]
   /** 本地遥测句柄；未启用时省略。 */
   readonly telemetry?: Telemetry
   /** 插件加载结果。 */
@@ -242,7 +255,16 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     if (options.team !== false) new TeamTools(ctx)
   }
 
-  registerProviders(ctx, route, options)
+  const providerOptions: ProviderMountOptions = {
+    home,
+    ...(options.llmFactory === undefined ? {} : { llmFactory: options.llmFactory }),
+    ...(options.apiKey === undefined ? {} : { apiKey: options.apiKey }),
+    ...(options.anthropicApiKey === undefined ? {} : { anthropicApiKey: options.anthropicApiKey }),
+    ...(options.openaiBaseUrl === undefined ? {} : { openaiBaseUrl: options.openaiBaseUrl }),
+    ...(options.openaiApiKey === undefined ? {} : { openaiApiKey: options.openaiApiKey }),
+    ...(options.retries === undefined ? {} : { retries: options.retries }),
+  }
+  const providerMount = await registerProviders(ctx, route, providerOptions)
 
   const telemetry = options.telemetry === true ? attachTelemetry(ctx, { home }) : undefined
   const systemText = preset?.content ?? options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT
@@ -351,6 +373,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     record: opened.record,
     sessionId: opened.sessionId,
     home,
+    llmWarnings: providerMount.warnings,
     ...(telemetry === undefined ? {} : { telemetry }),
     plugins,
     dispose: async (): Promise<void> => {
