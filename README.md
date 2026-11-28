@@ -48,6 +48,30 @@
 
 注意：`sandbox-local` 是 spawn 前的策略门（root + deny 子串），**不是 OS 隔离**。
 
+### provider 配置
+
+`llm.json` 决定 LLM provider 的 baseURL、密钥环境变量名与模型元数据，按 profile 数据根隔离：默认 profile 读 `<home>/llm.json`，其它 profile 读 `<home>/profiles/<name>/llm.json`。没有文件时用内置描述符的目录，provider 只在真正发起调用时才构建，配置本身不需要 API key。
+
+```json
+{
+  "schemaVersion": 1,
+  "providers": {
+    "openai": {
+      "baseURL": "http://127.0.0.1:11434/v1",
+      "models": [
+        {
+          "id": "llama3.2",
+          "contextWindow": 131072,
+          "reasoningEfforts": [{ "id": "high", "label": "High" }]
+        }
+      ]
+    }
+  }
+}
+```
+
+坏配置不阻断启动：解析或 apply 的问题变成带文件名与字段路径的 warning（例如 `llm.json: providers.openai.baseURL must start with "http://" or "https://"`、`llm.json: unknown provider "local-proxy"`、`llm.json: providers.openai.models[0].id must be a non-empty string`）；单个 provider 的配置被拒只让该 provider `configured=false` 并带 `error`，其它 provider 照常可用。查看入口：CLI `new-harness providers [--profile <name>] [--json]`，Web `GET /api/models` 的 `providers` 与 `llmWarnings`。
+
 ### durable session
 
 record 里持久化 `turn/start`、`step/start`、`request/header`、`assistant/attempt`、`tool/result`、`turn/end` 与 usage；JSONL 持久化、轮次投影、fork、resume 都从这些事件派生。

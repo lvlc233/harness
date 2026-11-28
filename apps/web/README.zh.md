@@ -45,7 +45,7 @@ npm run web -- --profile coder
 - `GET /api/subagents`、`POST /api/subagents/stop`、`GET|POST /api/subagents/mode`——活跃子 agent、停止、默认子模式；
 - `GET /api/plugins`、`POST /api/plugins/reload|disable|enable`——插件列表与生命周期；
 - `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；
-- `GET /api/models`——`{ schemaVersion, default, primaryRoutes, providers }`。`providers` 由 active 会话的 `ctx.llm.listProviders()` 投影：`[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`，客户端据此列出已挂载 provider、它们的 `<home>/llm.json` 状态与模型元数据；`default`/`primaryRoutes` 仍是宿主路由；
+- `GET /api/models`——`{ schemaVersion, default, primaryRoutes, providers, llmWarnings }`。`providers` 由 active 会话的 `ctx.llm.listProviders()` 投影：`[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`；`llmWarnings` 是 active 会话的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时为空数组），客户端据此列出已挂载 provider、配置状态与模型元数据；`default`/`primaryRoutes` 仍是宿主路由；
 - `GET /api/tree?path=<dir>`、`GET /api/file?path=<file>`——相对 `--cwd` 的一层目录和文本文件。路径经 `realpath` 解析，越出 `--cwd` 时返回 `400`；文件必须是普通文件且不超过 1 MiB，目录列表超过 2000 条时截断并置 `truncated: true`；
 - `POST /api/attach?name=<file>`——保存附件；
 - `GET /api/health`。

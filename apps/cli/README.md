@@ -30,6 +30,7 @@ npm run chat -- fork <id> [--at <seq>]
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
 npm run chat -- providers
+npm run chat -- providers --profile coder
 npm run chat -- providers --json
 npm run chat -- profile install ./bundle-hello --profile coder
 npm run chat -- profile list --profile coder
@@ -87,9 +88,9 @@ Inside the REPL:
 
 `new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` searches message text and titles across saved sessions.
 
-Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `fork`, `modes`, `settings`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`. `providers` stays profile-less: it always diagnoses the default assembly.
+Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `fork`, `modes`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
 
-`new-harness providers [--home <dir>] [--json]` prints the mounted provider catalog: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the `<home>/llm.json` diagnostics (`Harness.llmWarnings`). `--json` prints `{ providers, warnings }`. It calls no model and needs no API key; a rejected override or an unknown provider still exits 0.
+`new-harness providers [--home <dir>] [--profile <name>] [--json]` prints the mounted provider catalog for that profile: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the profile's `llm.json` diagnostics (`Harness.llmWarnings`). The first line names the profile and its data root; `--json` prints `{ profile, providers, warnings }`. It assembles the harness with the profile's rows, calls no model, and needs no API key; a rejected override or an unknown provider still exits 0.
 
 `new-harness profile install <spec> | remove <name> | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` manages the bundle packages installed inside `<home>/profiles/<name>/`, default profile `default`. `install` writes the profile's `package.json` when missing, runs `npm install --no-audit --no-fund --ignore-scripts <spec>` there, prints the installed name/version/`engines.newHarness`, and appends the package to the profile's `bundles`; a bundle whose declared `engines.newHarness` does not accept the host version fails the install, is uninstalled again, and exits 1 with the reason on stderr. `remove` uninstalls the package and drops the name from `bundles` (`bundle "x" is not in profile "y"` when it was not listed). `list` prints one bundle name per line. `--pm pnpm` is passed through but untested here; npm is the default and the supported path.
 

@@ -527,10 +527,16 @@ test('13) 状态、模型与历史端点', async () => {
       schemaVersion: number
       default: { model: string; provider: string }
       primaryRoutes: Array<{ name: string; model: string; provider: string }>
+      providers?: Array<{ id: string; configured: boolean; models: unknown[] }>
+      llmWarnings?: readonly string[]
     }
     assert.equal(models.schemaVersion, 1)
     assert.deepEqual(models.default, { model: 'deepseek-chat', provider: 'deepseek' })
     assert.deepEqual(models.primaryRoutes[0], { name: 'primary', model: 'deepseek-chat', provider: 'deepseek' })
+    // 测试注入的 factory 只注册 route.provider 这一个 provider，llm.json 不存在。
+    assert.deepEqual(models.providers?.map((provider) => provider.id), ['deepseek'])
+    assert.equal(models.providers?.[0]?.configured, true)
+    assert.deepEqual(models.llmWarnings, [])
 
     const before = await (await fetch(`${host.url}/api/history`)).json() as { turns: unknown[] }
     assert.deepEqual(before.turns, [])

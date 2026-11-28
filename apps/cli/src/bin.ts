@@ -406,14 +406,27 @@ async function main(): Promise<void> {
   }
 
   if (parsed.command === 'providers') {
-    // providers 只做诊断，不接受 --profile：用默认 profile 组装（数据根即 base home）。
-    const harness = await createHarness({ home: dataHome })
+    // 与 chat 相同的目录约定：`llm.json` 在 profile 数据根里，所以先解析 profile，
+    // 再按它的行把能力选项带进组装，诊断到的 provider 目录才和真正聊天时一致。
+    const resolvedProfile = await loadProfile(baseHome, profileName)
+    writeProfileWarnings(resolvedProfile.warnings)
+    const { route: profileRoute, ...capabilities } = rowsToOptions(resolvedProfile.rows)
+    const harness = await createHarness({
+      ...capabilities,
+      ...(profileRoute === undefined ? {} : { route: profileRoute }),
+      profile: resolvedProfile,
+      home: dataHome,
+    })
     try {
       const providers = harness.ctx.llm.listProviders()
       if (parsed.json) {
-        stdout.write(JSON.stringify({ providers, warnings: harness.llmWarnings }, null, 2) + '\n')
+        stdout.write(JSON.stringify({
+          profile: profileName,
+          providers,
+          warnings: harness.llmWarnings,
+        }, null, 2) + '\n')
       } else {
-        stdout.write(`llm providers (home: ${dataHome})\n`)
+        stdout.write(`llm providers (profile: ${profileName}, home: ${dataHome})\n`)
         for (const provider of providers) {
           const bits = [`- ${provider.id}`]
           if (provider.label !== undefined) bits.push(provider.label)

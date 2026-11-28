@@ -169,13 +169,15 @@ export function parseModes(rest: readonly string[]): ModesArgs {
 
 export function parseProviders(rest: readonly string[]): ProvidersArgs {
     let home: string | undefined
+    let profile: string | undefined
     let json = false
     for (let index = 0; index < rest.length; index += 1) {
       const flag = rest[index]!
-      if (flag === '--home') {
+      if (flag === '--home' || flag === '--profile') {
         const next = rest[index + 1]
-        if (next === undefined) throw new Error('option "--home" needs a value')
-        home = next
+        if (next === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = next
+        else profile = next
         index += 1
       } else if (flag === '--json') {
         json = true
@@ -183,7 +185,12 @@ export function parseProviders(rest: readonly string[]): ProvidersArgs {
         throw new Error(`unknown option "${flag}" for providers`)
       }
     }
-    return { command: 'providers', json, ...(home === undefined ? {} : { home }) }
+    return {
+      command: 'providers',
+      json,
+      ...(home === undefined ? {} : { home }),
+      ...(profile === undefined ? {} : { profile }),
+    }
 }
 
 export function parseTurns(rest: readonly string[]): TurnsArgs {

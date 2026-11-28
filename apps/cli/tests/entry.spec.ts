@@ -2,7 +2,7 @@
  * `launchProfile()` 的契约测试：按 `profile.entry` 分派到注入的 hosts。
  *
  * 不真的起 Web / SDK；这里只验证分派、透传的上下文，以及 `chat` / `acp` /
- * 未知 entry 的分支。
+ * 未知 entry 的分支。另附 `providers` 子命令的 `--profile` 解析断言。
  */
 
 import { test } from 'node:test'
@@ -11,6 +11,7 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { launchProfile } from '../src/entry.ts'
+import { parseArgs } from '../src/args.ts'
 import type { EntryContext, EntryHosts, ProfileEntry } from '../src/entry.ts'
 import type { ResolvedProfile } from '@new-harness/profile'
 
@@ -128,4 +129,26 @@ test('5) dataHome 对 default profile 回到 base home', async () => {
   assert.equal(calls.length, 1)
   assert.equal(calls[0]?.ctx.profileName, 'default')
   assert.equal(calls[0]?.ctx.dataHome, home)
+})
+
+test('6) providers 接受 --profile 与 --json，缺值报错', () => {
+  const parsed = parseArgs(['providers', '--profile', 'demo', '--home', 'x', '--json'])
+  if ('help' in parsed || parsed.command !== 'providers') throw new Error('expected providers args')
+  assert.equal(parsed.profile, 'demo')
+  assert.equal(parsed.home, 'x')
+  assert.equal(parsed.json, true)
+
+  const bare = parseArgs(['providers'])
+  if ('help' in bare || bare.command !== 'providers') throw new Error('expected providers args')
+  assert.equal(bare.profile, undefined)
+  assert.equal(bare.json, false)
+
+  assert.throws(
+    () => parseArgs(['providers', '--profile']),
+    /option "--profile" needs a value/,
+  )
+  assert.throws(
+    () => parseArgs(['providers', '--json', '--bogus']),
+    /unknown option "--bogus" for providers/,
+  )
 })

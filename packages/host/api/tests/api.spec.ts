@@ -154,6 +154,38 @@ test('4) status、models 与 history 的载荷', async () => {
   }
 })
 
+test('4b) models 的可选 providers 与 llmWarnings 原样透传', async () => {
+  const models = {
+    schemaVersion: 1,
+    default: { model: 'm', provider: 'p' },
+    primaryRoutes: [{ name: 'primary', model: 'm', provider: 'p' }],
+    providers: [{
+      id: 'p',
+      label: 'P',
+      configured: false,
+      error: 'invalid provider config',
+      models: [{
+        id: 'm',
+        label: 'M',
+        contextWindow: 128000,
+        maxOutputTokens: 8192,
+        reasoningEfforts: [{ id: 'high', label: 'High' }],
+        inputModalities: ['text', 'image'],
+        systemPromptUpdate: 'in-history',
+      }],
+    }],
+    llmWarnings: ['llm.json: unknown provider "ghost"'],
+  } as const
+  const host = await boot(undefined, { models: () => models })
+  try {
+    const response = await fetch(`${host.url}/api/models`)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), models)
+  } finally {
+    await host.close()
+  }
+})
+
 test('5) tree 与 file 的路径参数与错误映射', async () => {
   const seen: string[] = []
   const host = await boot(undefined, {

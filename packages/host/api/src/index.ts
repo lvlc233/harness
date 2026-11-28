@@ -88,6 +88,12 @@ export interface ModelsPayload {
   readonly primaryRoutes: readonly { readonly name: string; readonly model: string; readonly provider: string }[]
   /** 已挂载的 provider 与模型目录；宿主不提供时省略。 */
   readonly providers?: readonly ModelsProviderInfo[]
+  /**
+   * profile 的 `llm.json` 诊断，例如 `llm.json: unknown provider "local-proxy"`。
+   *
+   * 与 `Harness.llmWarnings` 同源；没有诊断时是空数组，宿主不提供时省略。
+   */
+  readonly llmWarnings?: readonly string[]
 }
 
 /** 目录树里的一个条目。 */

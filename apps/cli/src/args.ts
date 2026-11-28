@@ -123,6 +123,7 @@ export interface ProvidersArgs {
   readonly command: 'providers'
   readonly json: boolean
   readonly home?: string
+  readonly profile?: string
 }
 
 /** 解析后的 profile 参数；三条动作各自必填的字段不同。 */
@@ -229,7 +230,8 @@ Settings options:
 
 Providers options:
   --home <dir>        base harness home (default: .harness)
-  --json              print { providers, warnings } as JSON
+  --profile <name>    profile whose llm.json to diagnose (default: default)
+  --json              print { profile, providers, warnings } as JSON
 
 Profile options:
   --home <dir>        base harness home (default: .harness)

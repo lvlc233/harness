@@ -1230,6 +1230,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
         default: { model: route.model, provider: route.provider },
         primaryRoutes: [{ name: 'primary', model: route.model, provider: route.provider }],
         providers,
+        llmWarnings: sessionHost.active.llmWarnings,
       }
     },
     history: () => projectTurns(sessionHost.active.record.events()),
