@@ -39,7 +39,13 @@ export default function apply(api) {
 }
 ```
 
-`apply(api)` 每个插件只执行一次；`api` 是 `{ React, h, Fragment }`（宿主 React，插件不打包 React）。同 id 覆盖内建行、新 id 追加，`ui.rows.json` 继续叠加在上层。禁用插件：`<home>/ui-plugins/config.json` 的 `{ "disabled": ["@local/ui-hello"] }`。清单或文件变化时宿主通过 `GET /ui-plugins/events`（SSE）推 revision，页面整页重载。插件是本地受信代码，加载即执行，协议不含沙箱。
+`apply(api)` 每个插件只执行一次；`api` 是 `{ React, h, Fragment, modules, provide, get }`：
+
+- `modules` 是固定共享模块表（`react` / `react-dom` / `react-dom/client`）；插件在 `newHarness.client.external` 里声明用到的模块，缺一个就跳过该插件。
+- `provide(name, value)` / `get(name)` 是插件服务注册表；`inject` 声明的插件先应用，提供方卸载时服务一并注销。
+- 返回值是 `{ render: { [rowId]: (props) => ReactNode }, dispose? }`；可选的 `newHarness.client.styles` 会注入 `<link data-ui-plugin>`，卸载时删除。
+
+热替换：宿主通过 `GET /ui-plugins/events`（SSE）推 revision，页面按 `entry.id + entry.rev` diff——新增只注册行，变更先 dispose 再应用，移除清行、服务与样式。`release`（宿主 version + commit）不同才整页重载；sync 失败也重载兜底。同 id 覆盖内建行、新 id 追加，`ui.rows.json` 继续叠加在上层。禁用插件：`<home>/ui-plugins/config.json` 的 `{ "disabled": ["@local/ui-hello"] }`。插件是本地受信代码，加载即执行，协议不含沙箱。
 
 ## 开发
 

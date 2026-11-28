@@ -32,10 +32,16 @@ interface TestPlugin {
   readonly inject?: readonly string[]
   /** 行声明；保留 unknown 以构造非法行。 */
   readonly rows?: readonly unknown[]
+  /** 外部模块声明，原样写进清单。 */
+  readonly external?: readonly unknown[]
+  /** 样式文件路径（相对插件目录）。 */
+  readonly styles?: readonly string[]
 }
 
 /** `/ui-plugins/boot.json` 的响应体。 */
 interface BootBody {
+  /** 宿主 release 身份。 */
+  readonly release: { readonly version: string; readonly commit: string | null }
   /** 清单摘要。 */
   readonly revision: string
   /** 拓扑排序后的条目。 */
@@ -44,6 +50,9 @@ interface BootBody {
     readonly url: string
     readonly inject: readonly string[]
     readonly rows: ReadonlyArray<{ readonly id: string; readonly slot: string; readonly title?: string; readonly order?: number }>
+    readonly rev: string
+    readonly external: readonly unknown[]
+    readonly styles: readonly string[]
   }>
   /** 被跳过或丢弃的原因。 */
   readonly warnings: readonly string[]
@@ -62,6 +71,8 @@ async function writePlugin(home: string, dir: string, plugin: TestPlugin): Promi
   const client: Record<string, unknown> = { platform: plugin.platform ?? 'web' }
   if (plugin.inject !== undefined) client.inject = plugin.inject
   if (plugin.rows !== undefined) client.rows = plugin.rows
+  if (plugin.external !== undefined) client.external = plugin.external
+  if (plugin.styles !== undefined) client.styles = plugin.styles
   await writeFile(join(root, 'package.json'), JSON.stringify({
     name: plugin.name,
     newHarness: { client },
@@ -546,7 +557,7 @@ test('14) tree/file 相对 cwd 并拒绝逃逸', async () => {
   }
 })
 
-test('15) UI 插件启动图：拓扑顺序、条目字段与 revision 稳定', async () => {
+test('15) UI 插件启动图：release、拓扑顺序、条目字段与 revision 稳定', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
   await writePlugin(home, 'alpha', {
@@ -556,11 +567,13 @@ test('15) UI 插件启动图：拓扑顺序、条目字段与 revision 稳定', 
       { id: 'a-main', slot: 'stage', title: 'A', order: 1 },
       { id: 'a-panel', slot: 'inspector' },
     ],
+    styles: ['a.css'],
   })
   await writePlugin(home, 'beta', {
     name: '@local/ui-b',
     inject: ['@local/ui-a'],
     rows: [{ id: 'b-overlay', slot: 'overlay', order: 2 }],
+    external: ['react', 'react-dom'],
   })
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
   try {
@@ -570,23 +583,33 @@ test('15) UI 插件启动图：拓扑顺序、条目字段与 revision 稳定', 
     const boot = await response.json() as BootBody
     assert.match(boot.revision, /^[0-9a-f]{40}$/)
     assert.deepEqual(boot.warnings, [])
+    // release 身份：版本非空，commit 是 40 位 hex 或 null。
+    assert.equal(typeof boot.release.version, 'string')
+    assert.ok(boot.release.version.length > 0)
+    assert.ok(boot.release.commit === null || /^[0-9a-f]{40}$/.test(boot.release.commit))
     // B 依赖 A：A 必须排在前面。
     assert.deepEqual(boot.entries.map((entry) => entry.id), ['@local/ui-a', '@local/ui-b'])
-    assert.deepEqual(boot.entries[0], {
-      id: '@local/ui-a',
-      url: '/ui-plugins/alpha/client.js',
-      inject: [],
-      rows: [
-        { id: 'a-main', slot: 'stage', title: 'A', order: 1 },
-        { id: 'a-panel', slot: 'inspector' },
-      ],
-    })
-    assert.deepEqual(boot.entries[1], {
-      id: '@local/ui-b',
-      url: '/ui-plugins/beta/client.js',
-      inject: ['@local/ui-a'],
-      rows: [{ id: 'b-overlay', slot: 'overlay', order: 2 }],
-    })
+    const [first, second] = boot.entries
+    assert.ok(first !== undefined && second !== undefined)
+    assert.equal(first.id, '@local/ui-a')
+    assert.equal(first.url, '/ui-plugins/alpha/client.js')
+    assert.deepEqual(first.inject, [])
+    assert.deepEqual(first.rows, [
+      { id: 'a-main', slot: 'stage', title: 'A', order: 1 },
+      { id: 'a-panel', slot: 'inspector' },
+    ])
+    assert.match(first.rev, /^[0-9a-f]{40}$/)
+    assert.deepEqual(first.external, [])
+    assert.deepEqual(first.styles, ['a.css'])
+    assert.equal(second.id, '@local/ui-b')
+    assert.equal(second.url, '/ui-plugins/beta/client.js')
+    assert.deepEqual(second.inject, ['@local/ui-a'])
+    assert.deepEqual(second.rows, [{ id: 'b-overlay', slot: 'overlay', order: 2 }])
+    assert.match(second.rev, /^[0-9a-f]{40}$/)
+    assert.notEqual(second.rev, first.rev)
+    // external 原样透传。
+    assert.deepEqual(second.external, ['react', 'react-dom'])
+    assert.deepEqual(second.styles, [])
 
     // 同一份内容重复请求：revision 必同。
     const repeated = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
@@ -692,12 +715,19 @@ test('18) UI 插件静态服务路径安全', async () => {
     const js = await fetch(`${host.url}/ui-plugins/alpha/client.js`)
     assert.equal(js.status, 200)
     assert.equal(js.headers.get('content-type'), 'text/javascript; charset=utf-8')
+    assert.equal(js.headers.get('cache-control'), 'no-store')
     const css = await fetch(`${host.url}/ui-plugins/alpha/style.css`)
     assert.equal(css.status, 200)
     assert.equal(css.headers.get('content-type'), 'text/css; charset=utf-8')
+    assert.equal(css.headers.get('cache-control'), 'no-store')
     const json = await fetch(`${host.url}/ui-plugins/alpha/data.json`)
     assert.equal(json.status, 200)
     assert.equal(json.headers.get('content-type'), 'application/json; charset=utf-8')
+    // 制品地址带 ?rev= 时 pathname 不变，仍能命中同一文件。
+    const revised = await fetch(`${host.url}/ui-plugins/alpha/client.js?rev=abc123`)
+    assert.equal(revised.status, 200)
+    assert.equal(revised.headers.get('cache-control'), 'no-store')
+    assert.equal(await revised.text(), 'export default { rows: [] }\n')
 
     for (const pathname of [
       '/ui-plugins/alpha/notes.txt',
@@ -771,6 +801,52 @@ test('20) 没有 ui-plugins 目录时启动图为空且不要求 token', async (
     assert.deepEqual(boot.warnings, [])
     assert.match(boot.revision, /^[0-9a-f]{40}$/)
     assert.equal((await fetch(`${host.url}/ui-plugins/nothing/client.js`)).status, 404)
+  } finally {
+    await host.close()
+  }
+})
+
+test('21) 插件 rev 只随自身制品变，顶层 revision 随任一插件变', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const alphaRoot = await writePlugin(home, 'alpha', {
+    name: '@local/ui-a',
+    rows: [{ id: 'a', slot: 'stage' }],
+    styles: ['theme.css'],
+  })
+  await writePlugin(home, 'beta', { name: '@local/ui-b', rows: [{ id: 'b', slot: 'overlay' }] })
+  await writeFile(join(alphaRoot, 'theme.css'), 'body { color: red }\n', 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  const boot = async (): Promise<BootBody> => (await (await fetch(`${host.url}/ui-plugins/boot.json`)).json()) as BootBody
+  const revOf = (body: BootBody, id: string): string | undefined => body.entries.find((entry) => entry.id === id)?.rev
+  try {
+    const first = await boot()
+    const firstAlpha = revOf(first, '@local/ui-a')
+    const firstBeta = revOf(first, '@local/ui-b')
+    assert.ok(firstAlpha !== undefined && firstBeta !== undefined)
+
+    // 改 alpha 的 client.js：只有 alpha 的 rev 变，顶层 revision 变。
+    await writeFile(join(alphaRoot, 'client.js'), 'export default { rows: [] } // changed\n', 'utf8')
+    const second = await boot()
+    const secondAlpha = revOf(second, '@local/ui-a')
+    assert.notEqual(secondAlpha, firstAlpha)
+    assert.equal(revOf(second, '@local/ui-b'), firstBeta)
+    assert.notEqual(second.revision, first.revision)
+
+    // 改 alpha 声明的样式文件：alpha 的 rev 再变，beta 不动。
+    await writeFile(join(alphaRoot, 'theme.css'), 'body { color: blue }\n', 'utf8')
+    const third = await boot()
+    const thirdAlpha = revOf(third, '@local/ui-a')
+    assert.notEqual(thirdAlpha, secondAlpha)
+    assert.equal(revOf(third, '@local/ui-b'), firstBeta)
+    assert.notEqual(third.revision, second.revision)
+
+    // 改 beta 的 client.js：只有 beta 的 rev 变。
+    await writeFile(join(home, 'ui-plugins', 'beta', 'client.js'), 'export default { rows: [] } // beta changed\n', 'utf8')
+    const fourth = await boot()
+    assert.notEqual(revOf(fourth, '@local/ui-b'), firstBeta)
+    assert.equal(revOf(fourth, '@local/ui-a'), thirdAlpha)
+    assert.notEqual(fourth.revision, third.revision)
   } finally {
     await host.close()
   }

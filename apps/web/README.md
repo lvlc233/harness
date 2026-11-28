@@ -20,9 +20,9 @@ Open the printed URL. `Ctrl+C` stops the server and disposes the harness. With a
 
 - `GET /` — the built client entry (`apps/client/dist/index.html`) or the inline page when `dist` is absent; other GET paths fall back to the entry (SPA);
 - `GET /assets/*`, `/favicon.svg` — build assets with their content type, no token required;
-- `GET /ui-plugins/boot.json` — the composed UI plugin boot graph: `{ revision, entries: [{ id, url, inject, rows }], warnings }`. Entries come from `<home>/ui-plugins/*/package.json` (`newHarness.client`), are topologically sorted by `inject`, and plugins that are disabled, missing, or part of a cycle are dropped with a warning; `revision` changes whenever the composed graph changes;
-- `GET /ui-plugins/<dir>/<file>` — files of a plugin package (two path segments, `.js`/`.mjs`/`.css`/`.json`/`.map` only, `text/javascript` for modules). Escapes, subdirectories beyond the package, symlinks, and other extensions are `404`;
-- `GET /ui-plugins/events` — SSE stream pushing `{ revision }` when plugin manifests or files change; the page reloads on a new revision;
+- `GET /ui-plugins/boot.json` — the composed UI plugin boot graph: `{ release: { version, commit }, revision, entries: [{ id, url, inject, rows, rev, external, styles }], warnings }`. Entries come from `<home>/ui-plugins/*/package.json` (`newHarness.client`), are topologically sorted by `inject`, and plugins that are disabled, missing, or part of a cycle are dropped with a warning; `entry.rev` is that plugin's artifact hash, `external`/`styles` are passed through from the manifest, and `revision` changes whenever the composed graph or any artifact changes;
+- `GET /ui-plugins/<dir>/<file>` — files of a plugin package (two path segments, `.js`/`.mjs`/`.css`/`.json`/`.map` only, `text/javascript` for modules) with `cache-control: no-store`; escapes, subdirectories beyond the package, symlinks, and other extensions are `404`;
+- `GET /ui-plugins/events` — SSE stream pushing `{ revision }` when plugin manifests or files change; the page hot-swaps plugin rows on the new graph and reloads only when the host `release` changed;
 - `GET /client.js`, `GET /client.css` — the inline client, only when `dist` is absent;
 - `POST /api/chat` with `{ "message": "..." }` — `text/event-stream`:
   - `delta { text }` — streaming assistant text;

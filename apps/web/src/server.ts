@@ -8,6 +8,7 @@
  * @module @new-harness/web/server
  */
 
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { watch } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
@@ -15,6 +16,7 @@ import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { DEFAULT_ROUTE, createHarness } from '@new-harness/base'
 import { readDefaultChildPreset, writeDefaultChildPreset } from '@new-harness/subagent-local'
 import type { Harness, HarnessOptions } from '@new-harness/base'
@@ -55,6 +57,47 @@ const CLIENT_CSS = await readFile(new URL('./client.css', import.meta.url), 'utf
 
 /** 新前端构建产物目录；缺失时回落到内联页面。 */
 const DIST_DIR = new URL('../../client/dist/', import.meta.url)
+
+/** 仓库根目录；读宿主 release 版本与跑 git 用。 */
+const REPO_ROOT_URL = new URL('../../../', import.meta.url)
+
+/** 仓库根 package.json 的位置；装进安装包时不存在。 */
+const REPO_PACKAGE_URL = new URL('package.json', REPO_ROOT_URL)
+
+/**
+ * 读取宿主 release 版本：仓库根 package.json 的 `version`。
+ * @returns 版本号；根 package.json 缺失或格式不对时为 '0.0.0'。
+ */
+async function readReleaseVersion(): Promise<string> {
+  try {
+    const value: unknown = JSON.parse(await readFile(REPO_PACKAGE_URL, 'utf8'))
+    if (isRecord(value) && typeof value.version === 'string' && value.version !== '') return value.version
+  } catch {
+    // 装进安装包后没有仓库根，回落到缺省版本。
+  }
+  return '0.0.0'
+}
+
+/**
+ * 读取宿主 release 提交：在仓库根跑一次 `git rev-parse HEAD`。
+ * @returns 40 位 commit；无 git、非仓库或命令失败时为 null。
+ */
+function readReleaseCommit(): string | null {
+  try {
+    const output = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: fileURLToPath(REPO_ROOT_URL),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const commit = output.trim()
+    return commit === '' ? null : commit
+  } catch {
+    return null
+  }
+}
+
+/** 宿主 release 身份；进程启动时读一次，之后不变。 */
+const RELEASE: UiRelease = { version: await readReleaseVersion(), commit: readReleaseCommit() }
 
 /** 目录列表最多返回的条目数；超出时置 `truncated`。 */
 const MAX_TREE_ENTRIES = 2000
@@ -216,6 +259,14 @@ interface UiPluginRow {
   readonly order?: number
 }
 
+/** 宿主 release 身份：部署版本与提交，供前端区分产物来源。 */
+interface UiRelease {
+  /** 仓库根 package.json 的 version；缺失时为 '0.0.0'。 */
+  readonly version: string
+  /** 当前提交；不是 git 仓库或 git 不可用时为 null。 */
+  readonly commit: string | null
+}
+
 /** 一个通过清单校验的插件包。 */
 interface UiPluginManifest {
   /** 插件 id，取自 package.json 的 `name`。 */
@@ -226,6 +277,14 @@ interface UiPluginManifest {
   readonly inject: readonly string[]
   /** 已净化的行声明。 */
   readonly rows: readonly UiPluginRow[]
+  /** 原始 `newHarness.client` 清单；参与制品版本计算。 */
+  readonly client: Readonly<Record<string, unknown>>
+  /** 外部模块声明，原样透传，宿主不校验。 */
+  readonly external: readonly unknown[]
+  /** 清单声明的样式文件（相对插件目录），浏览器按条目注入。 */
+  readonly styles: readonly string[]
+  /** 该插件制品版本：清单 + client.js + styles 内容。 */
+  readonly rev: string
 }
 
 /** 启动图里的一条：浏览器照此加载入口并把它声明的行挂上去。 */
@@ -234,11 +293,19 @@ interface UiBootEntry {
   readonly url: string
   readonly inject: readonly string[]
   readonly rows: readonly UiPluginRow[]
+  /** 该插件制品版本；只随该插件自己的文件变。 */
+  readonly rev: string
+  /** 清单声明的外部模块，原样透传。 */
+  readonly external: readonly unknown[]
+  /** 清单声明的样式文件（相对插件目录）。 */
+  readonly styles: readonly string[]
 }
 
 /** `/ui-plugins/boot.json` 的响应体。 */
 interface UiBootGraph {
-  /** 清单 + config + 顺序的稳定摘要；内容不变时不变。 */
+  /** 宿主 release 身份。 */
+  readonly release: UiRelease
+  /** 清单 + config + 条目顺序 + 各 entry.rev 的稳定摘要。 */
   readonly revision: string
   /** 按依赖拓扑排序后的插件，依赖在前。 */
   readonly entries: readonly UiBootEntry[]
@@ -311,6 +378,36 @@ function normalizeUiRow(value: unknown): UiPluginRow | undefined {
 }
 
 /**
+ * 计算一个插件的制品版本：`newHarness.client` 清单、client.js 内容与声明的
+ * 样式文件内容一起稳定序列化后取 sha1。只随该插件自己的文件变化。
+ *
+ * @param client - package.json 里的 `newHarness.client` 清单。
+ * @param clientText - client.js 的文本。
+ * @param dir - 插件目录的绝对路径。
+ * @returns 40 位十六进制 rev。
+ */
+async function computeUiPluginRev(
+  client: Readonly<Record<string, unknown>>,
+  clientText: string,
+  dir: string,
+): Promise<string> {
+  const styles: Array<{ path: string; content: string | null }> = []
+  if (Array.isArray(client.styles)) {
+    for (const style of client.styles) {
+      if (typeof style !== 'string' || style === '') continue
+      const target = resolve(dir, style)
+      const rel = relative(dir, target)
+      // 样式文件必须落在插件目录内；逃逸或读不到时只把路径计入摘要。
+      const inside = rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+      const content = inside ? await readFile(target, 'utf8').catch(() => null) : null
+      styles.push({ path: style, content })
+    }
+  }
+  const payload = { client, clientJs: clientText, styles }
+  return createHash('sha1').update(stableStringify(payload), 'utf8').digest('hex')
+}
+
+/**
  * 读取插件根目录下每个插件目录的清单，逐项校验。
  *
  * 目录不是插件包（缺 package.json/client.js、`newHarness.client` 不全、platform
@@ -333,8 +430,11 @@ async function readUiPluginManifests(root: string): Promise<{ plugins: UiPluginM
     const dir = join(root, dirent.name)
     const packageText = await readFile(join(dir, 'package.json'), 'utf8').catch(() => undefined)
     if (packageText === undefined) continue
-    const clientInfo = await lstat(join(dir, 'client.js')).catch(() => undefined)
+    const clientPath = join(dir, 'client.js')
+    const clientInfo = await lstat(clientPath).catch(() => undefined)
     if (clientInfo === undefined || !clientInfo.isFile()) continue
+    const clientText = await readFile(clientPath, 'utf8').catch(() => undefined)
+    if (clientText === undefined) continue
     let manifest: unknown
     try {
       manifest = JSON.parse(packageText)
@@ -373,12 +473,22 @@ async function readUiPluginManifests(root: string): Promise<{ plugins: UiPluginM
         rows.push(row)
       }
     }
+    // external 原样透传；宿主只确认它是数组，内容交给客户端校验。
+    const external: readonly unknown[] = Array.isArray(client.external) ? [...client.external] : []
+    // styles 只收非空字符串，顺序保持清单顺序。
+    const styles: string[] = []
+    if (Array.isArray(client.styles)) {
+      for (const style of client.styles) {
+        if (typeof style === 'string' && style !== '') styles.push(style)
+      }
+    }
+    const rev = await computeUiPluginRev(client, clientText, dir)
     if (seen.has(id)) {
       warnings.push(`${id}：插件 id 重复，已跳过 ${dirent.name}`)
       continue
     }
     seen.add(id)
-    plugins.push({ id, dir: dirent.name, inject, rows })
+    plugins.push({ id, dir: dirent.name, inject, rows, client, external, styles, rev })
   }
   plugins.sort((left, right) => compareText(left.id, right.id))
   return { plugins, warnings }
@@ -405,8 +515,9 @@ async function readUiPluginDisabled(root: string): Promise<string[]> {
 }
 
 /**
- * 计算清单摘要：插件清单（含未进图的）、config 禁用列表与条目顺序一起稳定
- * 序列化后取 sha1。同一内容多次计算必同值，任一项内容变化必变。
+ * 计算清单摘要：插件清单（含未进图的）、config 禁用列表、条目顺序与各
+ * entry.rev 一起稳定序列化后取 sha1。同一内容多次计算必同值，任一项内容
+ * 变化必变。
  * @param plugins - 当前读到的全部合法清单，已按 id 排序。
  * @param disabled - config.json 声明的禁用 id。
  * @param entries - 本次启动图的条目顺序。
@@ -423,9 +534,10 @@ function computeUiRevision(
       dir: plugin.dir,
       inject: plugin.inject,
       rows: plugin.rows,
+      rev: plugin.rev,
     })),
     disabled: [...disabled].sort(compareText),
-    entries: entries.map((entry) => entry.id),
+    entries: entries.map((entry) => ({ id: entry.id, rev: entry.rev })),
   }
   return createHash('sha1').update(stableStringify(payload), 'utf8').digest('hex')
 }
@@ -434,7 +546,7 @@ function computeUiRevision(
  * 合成启动图：校验后的清单按 `inject` 做拓扑排序，依赖在前；缺失/被禁用/
  * 成环的插件整条剔除并写 warning，不影响其余条目。
  * @param root - 插件根目录的绝对路径。
- * @returns revision、按依赖排序的条目与警告。
+ * @returns release、revision、按依赖排序的条目与警告。
  */
 async function buildUiBootGraph(root: string): Promise<UiBootGraph> {
   const { plugins, warnings } = await readUiPluginManifests(root)
@@ -500,6 +612,9 @@ async function buildUiBootGraph(root: string): Promise<UiBootGraph> {
       url: `${UI_PLUGINS_PREFIX}${encodeURIComponent(manifest.dir)}/client.js`,
       inject: [...manifest.inject],
       rows: [...manifest.rows],
+      rev: manifest.rev,
+      external: [...manifest.external],
+      styles: [...manifest.styles],
     })
     return true
   }
@@ -512,7 +627,7 @@ async function buildUiBootGraph(root: string): Promise<UiBootGraph> {
     }
     visit(plugin.id, [])
   }
-  return { revision: computeUiRevision(plugins, disabled, entries), entries, warnings }
+  return { release: RELEASE, revision: computeUiRevision(plugins, disabled, entries), entries, warnings }
 }
 
 /**
@@ -546,7 +661,8 @@ async function serveUiPluginFile(root: string, pathname: string, response: Serve
     response.writeHead(200, {
       'content-type': UI_PLUGIN_CONTENT_TYPES[extension] ?? 'application/octet-stream',
       'content-length': body.byteLength,
-      'cache-control': 'no-cache',
+      // 制品靠 revision / ?rev= 区分，CDN 与浏览器都不要再缓存。
+      'cache-control': 'no-store',
     })
     response.end(body)
     return true

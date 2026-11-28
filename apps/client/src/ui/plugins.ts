@@ -1,17 +1,20 @@
 /**
  * 浏览器侧 UI 插件运行时：宿主把各插件包清单合成为启动图
  * （`/ui-plugins/boot.json`），本模块校验启动图、把插件的行做成按需加载的
- * React 组件，再交给 `resolveRows()` 与内建行、覆盖文件一起装配。
+ * React 组件，并在插件制品（`entry.rev`）变化时原地热替换——整页重载只在
+ * 宿主 release 变化或热替换失败时兜底。
  *
- * 插件不自己 `import React`，而是从宿主拿 `api`（`React` / `h` / `Fragment`），
- * 避免页面里出现第二份 React。插件模块在行首次渲染时才 `import()`，同一插件
- * 的 `apply()` 只调一次；`inject` 声明的依赖先应用。任何一步失败都只告警并让
- * 该行渲染 `null`，不影响其余行。
+ * 插件不自己 `import React`，而是从宿主拿 `api`：`React` / `h` / `Fragment`、
+ * 固定模块表 `modules`，以及 `provide` / `get` 服务注册表。插件模块在行首次
+ * 渲染时才 `import()`；同一 `id@rev` 的 `apply()` 只调一次，`inject` 声明的
+ * 依赖先应用。任何一步失败都只告警并让该行渲染 `null`，不影响其余行。
  *
  * @module apps/client/src/ui/plugins
  */
 import * as React from 'react'
 import type { ComponentType, ReactNode } from 'react'
+import * as ReactDOM from 'react-dom'
+import * as ReactDOMClient from 'react-dom/client'
 import type { UiRow, UiSlot } from './rows'
 
 /** 启动图端点的位置。 */
@@ -24,9 +27,29 @@ const EVENTS_URL = '/ui-plugins/events'
 const SLOT_NAMES: ReadonlySet<string> = new Set<UiSlot>(['stage', 'overlay', 'inspector'])
 
 /**
- * 传给插件 `apply` 与行 `render` 的宿主 React 绑定。
+ * 固定模块表：插件不允许自己打包 React，只能从宿主这里取。
  *
- * 插件用这份绑定建元素、读 hooks，因此插件包不需要把 React 打进自己的产物。
+ * 插件清单里的 `external` 声明要用的模块名必须在这张表里，否则该插件不应用。
+ */
+const PLUGIN_MODULES: ReadonlyMap<string, unknown> = new Map<string, unknown>([
+  ['react', React],
+  ['react-dom', ReactDOM],
+  ['react-dom/client', ReactDOMClient],
+])
+
+/** 固定模块表的只读视图，交给插件的 `api.modules`。 */
+export interface UiPluginModules {
+  /** 模块表里是否有这个模块名。 */
+  has(name: string): boolean
+  /** 取模块；没有时为 undefined。 */
+  get(name: string): unknown
+}
+
+/**
+ * 传给插件 `apply` 与行 `render` 的宿主绑定。
+ *
+ * 插件用这份绑定建元素、读 hooks、声明依赖的服务，因此插件包不需要把 React
+ * 打进自己的产物，也不需要自己维护跨插件共享状态。
  */
 export interface UiPluginApi {
   /** 宿主 React 命名空间。 */
@@ -35,10 +58,13 @@ export interface UiPluginApi {
   readonly h: typeof React.createElement
   /** `React.Fragment` 的简写。 */
   readonly Fragment: typeof React.Fragment
+  /** 固定模块表：`react` / `react-dom` / `react-dom/client`。 */
+  readonly modules: UiPluginModules
+  /** 注册一个服务；同名服务已存在时告警并保留先注册的。 */
+  provide(name: string, value: unknown): void
+  /** 读一个已注册的服务（依赖插件已先应用）。 */
+  get(name: string): unknown
 }
-
-/** 宿主给插件的运行时绑定；单例，所有插件共享同一份 React。 */
-const PLUGIN_API: UiPluginApi = { React, h: React.createElement, Fragment: React.Fragment }
 
 /** 启动图里的一行声明；组件由插件 `apply()` 返回的 `render` 表提供。 */
 export interface UiPluginRowDef {
@@ -52,9 +78,17 @@ export interface UiPluginRowDef {
   readonly order?: number
 }
 
-/** 启动图里的一个插件：包名、客户端模块地址、依赖与它声明的行。 */
+/** 宿主发布身份：version 变化视为不兼容发布，需要整页重载。 */
+export interface PluginBootRelease {
+  /** 宿主版本号。 */
+  readonly version: string
+  /** 宿主 git commit；拿不到时为 null。 */
+  readonly commit: string | null
+}
+
+/** 启动图里的一个插件：包名、制品版本、依赖、行与外部模块声明。 */
 export interface PluginBootEntry {
-  /** 插件包名，同时是 `apply()` 结果与 `inject` 依赖的键。 */
+  /** 插件包名，同时是 `apply()` 结果、`inject` 依赖与服务归属的键。 */
   readonly id: string
   /** 插件客户端模块地址，形如 `/ui-plugins/<dir>/client.js`。 */
   readonly url: string
@@ -62,11 +96,19 @@ export interface PluginBootEntry {
   readonly inject: readonly string[]
   /** 插件声明的行；可以为空。 */
   readonly rows: readonly UiPluginRowDef[]
+  /** 插件制品版本；清单内容变化时变，缺省为空串。 */
+  readonly rev: string
+  /** 需要从固定模块表取的模块名；缺省为空数组。 */
+  readonly external: readonly string[]
+  /** 插件目录下的样式表路径（相对 `client.js` 所在目录）；缺省为空数组。 */
+  readonly styles: readonly string[]
 }
 
 /** 宿主合成的启动图。 */
 export interface PluginBoot {
-  /** 清单内容的稳定指纹；不可用时为 `null`。 */
+  /** 宿主发布身份；不可用时为 null（老宿主）。 */
+  readonly release: PluginBootRelease | null
+  /** 合成图内容的稳定指纹；不可用时为 null。 */
   readonly revision: string | null
   /** 已按依赖拓扑排序的插件条目。 */
   readonly entries: readonly PluginBootEntry[]
@@ -75,7 +117,12 @@ export interface PluginBoot {
 }
 
 /** 启动图不可用（404、坏 JSON、格式不对）时的结果。 */
-const EMPTY_BOOT: PluginBoot = { revision: null, entries: [], warnings: [] }
+const EMPTY_BOOT: PluginBoot = {
+  release: null,
+  revision: null,
+  entries: [],
+  warnings: [],
+}
 
 /**
  * 把任意值当对象读；不是对象时为 undefined。
@@ -85,6 +132,35 @@ const EMPTY_BOOT: PluginBoot = { revision: null, entries: [], warnings: [] }
  */
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined
+}
+
+/**
+ * 读一个字符串数组，只保留非空字符串项。
+ *
+ * @param value - 待检查的值。
+ * @returns 合法字符串数组；形状不对时为空数组。
+ */
+function parseStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const list: string[] = []
+  for (const item of value) {
+    if (typeof item === 'string' && item !== '') list.push(item)
+  }
+  return list
+}
+
+/**
+ * 校验宿主发布身份。
+ *
+ * @param value - 清单里的 `release`。
+ * @returns 发布身份；缺 version 时为 null。
+ */
+function parseRelease(value: unknown): PluginBootRelease | null {
+  const item = asRecord(value)
+  if (item === undefined) return null
+  if (typeof item.version !== 'string' || item.version === '') return null
+  const commit = typeof item.commit === 'string' ? item.commit : null
+  return { version: item.version, commit }
 }
 
 /**
@@ -110,7 +186,8 @@ function parseRowDef(value: unknown): UiPluginRowDef | undefined {
 /**
  * 校验启动图里的一个插件条目；`id`、`url` 是必需的，`rows` 必须是数组。
  *
- * 非法的 `inject` 项只丢这一项；非法行只丢这一行，不影响同插件的其余行。
+ * 非法的 `inject` / `external` / `styles` 项只丢这一项；非法行只丢这一行，
+ * 不影响同插件的其余行。
  *
  * @param value - 清单里的条目。
  * @returns 校验通过的条目；形状不认识时为 undefined。
@@ -126,13 +203,16 @@ function parseEntry(value: unknown): PluginBootEntry | undefined {
     const row = parseRowDef(raw)
     if (row !== undefined) rows.push(row)
   }
-  const inject: string[] = []
-  if (Array.isArray(item.inject)) {
-    for (const dep of item.inject) {
-      if (typeof dep === 'string' && dep !== '') inject.push(dep)
-    }
+  const rev = typeof item.rev === 'string' ? item.rev : ''
+  return {
+    id: item.id,
+    url: item.url,
+    inject: parseStringArray(item.inject),
+    rows,
+    rev,
+    external: parseStringArray(item.external),
+    styles: parseStringArray(item.styles),
   }
-  return { id: item.id, url: item.url, inject, rows }
 }
 
 /**
@@ -164,7 +244,7 @@ export function parsePluginBoot(value: unknown): PluginBoot {
     }
   }
   const revision = typeof item.revision === 'string' ? item.revision : null
-  return { revision, entries, warnings }
+  return { release: parseRelease(item.release), revision, entries, warnings }
 }
 
 /**
@@ -198,53 +278,100 @@ export type PluginRenderFunction = (
   api: UiPluginApi,
 ) => ReactNode
 
-/** 插件 `apply()` 返回的渲染表：按行 id 取渲染函数。 */
-export interface PluginRenderTable {
+/** 一个已应用的插件实例：渲染表、清理函数，以及当初交给它的宿主绑定。 */
+export interface PluginInstance {
   /** 行 id → 渲染函数；缺少某行时该行渲染 `null`。 */
   readonly render: Readonly<Record<string, PluginRenderFunction>>
-  /** 插件给的清理函数；本版整页重载为主，不主动调用。 */
+  /** 插件被移除或替换时调用一次。 */
   readonly dispose?: () => void
+  /** 该插件 `apply()` 拿到的宿主绑定，行 `render` 的第二参数也是它。 */
+  readonly api: UiPluginApi
 }
 
-/** 惰性组件构造器；默认是 `React.lazy`，测试可替换。 */
-export type PluginLazyFactory = (
-  load: () => Promise<{ default: ComponentType<any> }>,
-) => ComponentType<any>
+/** 注入插件样式；返回的函数负责删掉注入的 `<link>`。 */
+export type PluginStyleAttacher = (entry: PluginBootEntry) => () => void
 
 /** 创建插件运行时的可替换依赖。 */
 export interface PluginRuntimeOptions {
-  /** 动态 import 注入点；默认按 `url` 做运行时 `import()`。 */
-  readonly importModule?: (url: string) => Promise<unknown>
-  /** 惰性组件构造器；默认 `React.lazy`。 */
-  readonly lazy?: PluginLazyFactory
+  /** 动态 import 注入点；默认按带 `?rev=` 的 `url` 做运行时 `import()`。 */
+  readonly load?: (url: string) => Promise<unknown>
+  /** 热替换失败或 release 变化时的兜底动作；默认整页 `location.reload()`。 */
+  readonly reload?: () => void
+  /** 固定模块表；默认 `react` / `react-dom` / `react-dom/client`。 */
+  readonly table?: ReadonlyMap<string, unknown>
+  /** 注入插件样式；默认往 `document.head` 加带 `data-ui-plugin` 的 link。 */
+  readonly attachStyle?: PluginStyleAttacher
   /** 告警出口；默认 `console.warn`。 */
   readonly warn?: (message: string, detail?: unknown) => void
 }
 
-/** 启动图对应的运行时：行组件与按需加载入口。 */
+/** 启动图对应的运行时：可订阅的行、热替换入口与清理。 */
 export interface PluginRuntime {
-  /** 插件声明并按启动图顺序排列的行，`component` 首次渲染时才加载插件。 */
-  readonly rows: readonly UiRow[]
+  /** 当前启动图对应的行；每次 sync 后重新读取。 */
+  rows(): readonly UiRow[]
   /**
-   * 确保某个插件已加载并应用；重复调用复用第一次的结果。
+   * 确保某个插件已加载并应用；重复调用复用同一实例。
    *
-   * 依赖先应用。加载失败、`apply()` 抛错或返回形状不对时返回 undefined，并
-   * 只告警一次。
+   * 行组件首次渲染时内部会调用它，测试或预加载也可以直接用。
    *
    * @param entryId - 启动图里的插件包名。
-   * @returns 该插件的渲染表；不可用时为 undefined。
+   * @returns 插件实例；不可用时为 undefined。
    */
-  load(entryId: string): Promise<PluginRenderTable | undefined>
+  load(entryId: string): Promise<PluginInstance | undefined>
+  /**
+   * 按新启动图热替换：新增行、替换制品变化的插件、移除消失的插件。
+   *
+   * release 与当前不同（或替换过程中出现意外错误）时调用 `reload` 兜底，
+   * 不做不兼容的热切换。
+   *
+   * @param next - 重新拉到的启动图。
+   */
+  sync(next: PluginBoot): Promise<void>
+  /**
+   * 订阅行变化（sync 完成后触发）。
+   *
+   * @param listener - 行集合变化后的回调。
+   * @returns 取消订阅函数。
+   */
+  subscribe(listener: () => void): () => void
+  /** 移除全部插件行、注销服务、清掉注入的样式。 */
+  dispose(): void
+}
+
+/** 默认的动态 import：URL 来自运行时清单，Vite 不应尝试打包它。 */
+function defaultImportModule(url: string): Promise<unknown> {
+  return import(/* @vite-ignore */ url)
+}
+
+/** 默认兜底：整页重载；不在浏览器里时什么也不做。 */
+function defaultReload(): void {
+  if (typeof location !== 'undefined') location.reload()
 }
 
 /**
- * 默认的动态 import：URL 来自运行时清单，Vite 不应尝试打包它。
+ * 默认样式注入：给每个样式路径加带 rev 的 `<link data-ui-plugin>`，返回删除函数。
  *
- * @param url - 插件客户端模块地址。
- * @returns 模块命名空间。
+ * 没有 `document` 的环境（测试/SSR）直接跳过。
+ *
+ * @param entry - 要注入样式的插件。
+ * @returns 删除已注入 link 的函数。
  */
-function defaultImportModule(url: string): Promise<unknown> {
-  return import(/* @vite-ignore */ url)
+function attachDefaultStyles(entry: PluginBootEntry): () => void {
+  if (typeof document === 'undefined' || entry.styles.length === 0) return () => {}
+  const links: HTMLLinkElement[] = []
+  for (const style of entry.styles) {
+    const href = new URL(style, new URL(entry.url, location.href))
+    if (entry.rev !== '') href.searchParams.set('rev', entry.rev)
+    const link = document.createElement('link')
+    link.rel = 'stylesheet'
+    link.href = href.href
+    link.setAttribute('data-ui-plugin', entry.id)
+    document.head.append(link)
+    links.push(link)
+  }
+  return () => {
+    for (const link of links) link.remove()
+  }
 }
 
 /**
@@ -271,9 +398,10 @@ function pluginApply(module: unknown): ((api: UiPluginApi) => unknown) | undefin
  * 该行。
  *
  * @param value - `apply()` 的返回值（可来自 Promise）。
- * @returns 可用的渲染表；形状不认识时为 undefined。
+ * @param api - 交给该插件的宿主绑定。
+ * @returns 可用的插件实例；形状不认识时为 undefined。
  */
-function normalizeRenderTable(value: unknown): PluginRenderTable | undefined {
+function normalizeInstance(value: unknown, api: UiPluginApi): PluginInstance | undefined {
   const body = asRecord(value)
   if (body === undefined) return undefined
   const render = asRecord(body.render)
@@ -283,18 +411,18 @@ function normalizeRenderTable(value: unknown): PluginRenderTable | undefined {
     if (typeof fn === 'function') table[rowId] = fn as PluginRenderFunction
   }
   const dispose = typeof body.dispose === 'function' ? body.dispose as () => void : undefined
-  return { render: table, ...(dispose === undefined ? {} : { dispose }) }
+  return { render: table, api, ...(dispose === undefined ? {} : { dispose }) }
 }
 
 /**
- * 渲染一行插件内容：取该行的渲染函数，传行属性与宿主 React 绑定。
+ * 渲染一行插件内容：取该行的渲染函数，传行属性与插件自己的宿主绑定。
  *
- * 插件的渲染表不可用、或没有声明这一行时返回 `null` 并调用 `warn`，不抛错——
- * 一个插件坏掉只留空这一行。
+ * 插件实例不可用、或没有声明这一行时返回 `null` 并调用 `warn`，不抛错——一个
+ * 插件坏掉只留空这一行。
  *
  * @param entryId - 行所属插件包名，只用于告警。
  * @param rowId - 启动图里的行 id。
- * @param table - 插件 `apply()` 返回的渲染表；插件未加载成功时为 undefined。
+ * @param instance - 插件实例；插件未加载成功时为 undefined。
  * @param props - 宿主传给行组件的属性。
  * @param warn - 告警出口；调用方可以去重。
  * @returns 行内容或 `null`。
@@ -302,143 +430,448 @@ function normalizeRenderTable(value: unknown): PluginRenderTable | undefined {
 export function renderPluginRow(
   entryId: string,
   rowId: string,
-  table: PluginRenderTable | undefined,
+  instance: PluginInstance | undefined,
   props: Record<string, unknown>,
   warn: (message: string) => void = (message) => console.warn(message),
 ): ReactNode {
-  if (table === undefined) {
+  if (instance === undefined) {
     warn(`[ui-plugins] 插件 ${entryId} 未加载，行 ${rowId} 留空`)
     return null
   }
-  const render = table.render[rowId]
+  const render = instance.render[rowId]
   if (typeof render !== 'function') {
     warn(`[ui-plugins] 插件 ${entryId} 没有为行 ${rowId} 提供 render`)
     return null
   }
-  return render(props, PLUGIN_API)
+  return render(props, instance.api)
 }
 
 /**
- * 用启动图建一个插件运行时：行组件惰性加载对应插件模块，`apply()` 按插件 id
- * 缓存，依赖先应用。
+ * 是否同一发布身份：同为 null 视为相同，否则 version 与 commit 都相同才算。
  *
- * 每个插件行的 `component` 是惰性组件：行首次渲染时才 `import()` 模块，模块
- * 加载失败或 `apply()` 出错都只告警并渲染 `null`，不会让整页白屏。
+ * @param left - 当前发布身份。
+ * @param right - 新启动图的发布身份。
+ * @returns 相同为 true。
+ */
+function sameRelease(left: PluginBootRelease | null, right: PluginBootRelease | null): boolean {
+  if (left === null || right === null) return left === right
+  return left.version === right.version && left.commit === right.commit
+}
+
+/**
+ * 两份行声明是否一致（id / slot / title / order 全等）。
  *
- * @param boot - 已校验的启动图。
- * @param options - 可替换的 import、惰性构造器与告警出口，测试用。
- * @returns 行列表与按需加载入口。
+ * @param left - 旧行声明。
+ * @param right - 新行声明。
+ * @returns 一致为 true。
+ */
+function sameRows(left: readonly UiPluginRowDef[], right: readonly UiPluginRowDef[]): boolean {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]
+    const b = right[index]
+    if (a === undefined || b === undefined) return false
+    if (a.id !== b.id || a.slot !== b.slot || a.title !== b.title || a.order !== b.order) return false
+  }
+  return true
+}
+
+/** 运行时内部记录的一个服务：值与注册它的插件实例。 */
+interface PluginService {
+  /** 服务值。 */
+  readonly value: unknown
+  /** 注册该服务的插件实例标记，用来只注销自己的注册。 */
+  readonly owner: object
+}
+
+/** 运行时内部记录的已应用插件。 */
+interface AppliedPlugin {
+  /** 应用时的条目（含 rev）。 */
+  readonly entry: PluginBootEntry
+  /** 插件实例。 */
+  readonly instance: PluginInstance
+  /** 注册服务时用的实例标记。 */
+  readonly owner: object
+  /** 该插件成功注册的服务名。 */
+  readonly provides: readonly string[]
+  /** 删除该插件注入样式的函数。 */
+  readonly detachStyles: () => void
+}
+
+/**
+ * 用启动图建一个可热替换的插件运行时。
+ *
+ * 初始化只排行（惰性组件），不加载任何插件模块；插件被替换或首次渲染时才
+ * 真正 `import()`。`sync()` 负责 diff——新增注册行、同 id 制品变化则先
+ * dispose 旧实例再应用新实例、消失的插件移除行并注销服务与样式。
+ *
+ * @param boot - 已校验的初始启动图。
+ * @param options - 可替换的模块加载、reload、模块表、样式注入与告警出口。
+ * @returns 行、热替换与订阅入口。
  */
 export function createPluginRuntime(
   boot: PluginBoot,
   options: PluginRuntimeOptions = {},
 ): PluginRuntime {
-  const importModule = options.importModule ?? defaultImportModule
-  const lazy: PluginLazyFactory = options.lazy ?? React.lazy as PluginLazyFactory
+  const loadModule = options.load ?? defaultImportModule
+  const reload = options.reload ?? defaultReload
+  const modules = options.table ?? PLUGIN_MODULES
+  const attachStyle = options.attachStyle ?? attachDefaultStyles
   const warn = options.warn ?? ((message: string, detail?: unknown) => console.warn(message, detail))
-  const entries = new Map(boot.entries.map((entry) => [entry.id, entry] as const))
-  const applied = new Map<string, Promise<PluginRenderTable | undefined>>()
-  const warnedRows = new Set<string>()
+  const lazy = React.lazy as (load: () => Promise<{ default: ComponentType<any> }>) => ComponentType<any>
 
-  /** 同一行只告警一次，避免每次渲染都刷同一条。 */
-  function warnRow(message: string): void {
-    if (warnedRows.has(message)) return
-    warnedRows.add(message)
+  let current = boot
+  let entries = new Map(boot.entries.map((entry) => [entry.id, entry] as const))
+  const rowGroups = new Map<string, UiRow[]>()
+  const applied = new Map<string, AppliedPlugin>()
+  const loading = new Map<string, Promise<PluginInstance | undefined>>()
+  const moduleCache = new Map<string, Promise<unknown>>()
+  const services = new Map<string, PluginService>()
+  const listeners = new Set<() => void>()
+  const warned = new Set<string>()
+  let disposed = false
+
+  /**
+   * 同一个告警只发一次（用于外部模块缺失、缺 render 这类会反复触发的路径）。
+   *
+   * @param key - 去重键。
+   * @param message - 告警内容。
+   */
+  function warnOnce(key: string, message: string): void {
+    if (warned.has(key)) return
+    warned.add(key)
     warn(message)
   }
 
   /**
-   * 加载并应用一个插件；`seen` 记录本次调用链上已处理的插件，用来防成环。
+   * 模块缓存键：插件包名 + 制品版本。
+   *
+   * @param entry - 插件条目。
+   * @returns 缓存键。
+   */
+  function moduleKey(entry: PluginBootEntry): string {
+    return `${entry.id}@${entry.rev}`
+  }
+
+  /**
+   * 插件入口地址加 `?rev=<rev>`，让浏览器和 HTTP 缓存都按制品版本取。
+   *
+   * @param entry - 插件条目。
+   * @returns 带 rev 的 URL。
+   */
+  function moduleUrl(entry: PluginBootEntry): string {
+    const separator = entry.url.includes('?') ? '&' : '?'
+    return `${entry.url}${separator}rev=${encodeURIComponent(entry.rev)}`
+  }
+
+  /**
+   * 加载（并按 `id@rev` 缓存）插件模块。
+   *
+   * @param entry - 插件条目。
+   * @returns 模块命名空间。
+   */
+  function loadPluginModule(entry: PluginBootEntry): Promise<unknown> {
+    const key = moduleKey(entry)
+    let pending = moduleCache.get(key)
+    if (pending === undefined) {
+      pending = loadModule(moduleUrl(entry))
+      moduleCache.set(key, pending)
+    }
+    return pending
+  }
+
+  /**
+   * 造一份只属于某个插件实例的宿主绑定。
+   *
+   * 行 render 与 `apply()` 拿到的是同一个对象，`provide` 注册的服务记在
+   * `owned` 里，插件移除时按这份清单注销。
+   *
+   * @param entry - 正在应用的插件。
+   * @param owned - 该插件成功注册的服务名。
+   * @param owner - 该插件实例的标记，`provide` 用它记录归属。
+   * @returns 宿主绑定。
+   */
+  function createApi(entry: PluginBootEntry, owned: Set<string>, owner: object): UiPluginApi {
+    return {
+      React,
+      h: React.createElement,
+      Fragment: React.Fragment,
+      modules: {
+        has: (name) => modules.has(name),
+        get: (name) => modules.get(name),
+      },
+      provide: (name, value) => {
+        if (name === '') return
+        if (services.has(name)) {
+          warn(`[ui-plugins] 服务 ${name} 已被注册，保留先注册的（插件 ${entry.id} 未覆盖）`)
+          return
+        }
+        services.set(name, { value, owner })
+        owned.add(name)
+      },
+      get: (name) => services.get(name)?.value,
+    }
+  }
+
+  /**
+   * 注销某个插件实例注册的服务；只删仍归它所有的项，避免误删后来者。
+   *
+   * @param owned - 该插件注册过的服务名。
+   * @param owner - 该插件实例的标记。
+   */
+  function releaseServices(owned: Iterable<string>, owner: object): void {
+    for (const name of owned) {
+      if (services.get(name)?.owner === owner) services.delete(name)
+    }
+  }
+
+  /**
+   * 移除一个已应用插件：先 dispose，再注销它注册的服务，最后删样式 link。
    *
    * @param entryId - 插件包名。
-   * @param seen - 本次依赖链上已进入的插件。
-   * @returns 渲染表；不可用时为 undefined。
+   */
+  function removeApplied(entryId: string): void {
+    const record = applied.get(entryId)
+    if (record === undefined) return
+    applied.delete(entryId)
+    try {
+      record.instance.dispose?.()
+    } catch (error) {
+      warn(`[ui-plugins] 插件 ${entryId} 的 dispose 出错`, error)
+    }
+    for (const name of record.provides) {
+      if (services.get(name)?.owner === record.owner) services.delete(name)
+    }
+    try {
+      record.detachStyles()
+    } catch (error) {
+      warn(`[ui-plugins] 插件 ${entryId} 的样式清理出错`, error)
+    }
+    moduleCache.delete(moduleKey(record.entry))
+    loading.delete(moduleKey(record.entry))
+  }
+
+  /**
+   * 应用一个插件：校验 external、应用 inject 依赖、加载模块并调 apply()。
+   *
+   * 任何一步失败都只告警并返回 undefined；成功时把实例登记进 `applied`。
+   *
+   * @param entry - 要应用的插件。
+   * @param seen - 本次依赖链上已进入的插件，用来防成环。
+   * @returns 插件实例；不可用时为 undefined。
    */
   async function applyEntry(
-    entryId: string,
+    entry: PluginBootEntry,
     seen: Set<string>,
-  ): Promise<PluginRenderTable | undefined> {
-    const entry = entries.get(entryId)
-    if (entry === undefined) {
-      warn(`[ui-plugins] 启动图里没有插件 ${entryId}`)
+  ): Promise<PluginInstance | undefined> {
+    seen.add(entry.id)
+    const missing = entry.external.find((name) => !modules.has(name))
+    if (missing !== undefined) {
+      warnOnce(
+        `${moduleKey(entry)}:external`,
+        `[ui-plugins] 插件 ${entry.id} 需要模块 ${missing}，固定模块表里没有，跳过该插件`,
+      )
       return undefined
     }
-    seen.add(entryId)
     for (const depId of entry.inject) {
       // 成环时依赖边直接跳过；宿主本应已剔除成环插件，这里只是别卡死。
       if (seen.has(depId)) continue
-      const dep = await loadWithin(depId, seen)
+      const depEntry = entries.get(depId)
+      if (depEntry === undefined) {
+        warn(`[ui-plugins] 插件 ${entry.id} 的依赖 ${depId} 不在启动图里，跳过该插件`)
+        return undefined
+      }
+      const dep = await ensure(depEntry, seen)
       if (dep === undefined) {
-        warn(`[ui-plugins] 插件 ${entryId} 的依赖 ${depId} 不可用，整行留空`)
+        warn(`[ui-plugins] 插件 ${entry.id} 的依赖 ${depId} 未应用，跳过该插件`)
         return undefined
       }
     }
     let module: unknown
     try {
-      module = await importModule(entry.url)
+      module = await loadPluginModule(entry)
     } catch (error) {
-      warn(`[ui-plugins] 插件 ${entryId} 加载失败`, error)
+      moduleCache.delete(moduleKey(entry))
+      warn(`[ui-plugins] 插件 ${entry.id} 加载失败`, error)
       return undefined
     }
     const apply = pluginApply(module)
     if (apply === undefined) {
-      warn(`[ui-plugins] 插件 ${entryId} 没有 apply 导出`)
+      warn(`[ui-plugins] 插件 ${entry.id} 没有 apply 导出`)
       return undefined
     }
+    const owned = new Set<string>()
+    const owner = {}
+    const api = createApi(entry, owned, owner)
+    let value: unknown
     try {
-      const table = normalizeRenderTable(await apply(PLUGIN_API))
-      if (table === undefined) {
-        warn(`[ui-plugins] 插件 ${entryId} 的 apply 没有返回 render 表`)
-        return undefined
-      }
-      return table
+      value = await apply(api)
     } catch (error) {
-      warn(`[ui-plugins] 插件 ${entryId} 的 apply 出错`, error)
+      releaseServices(owned, owner)
+      warn(`[ui-plugins] 插件 ${entry.id} 的 apply 出错`, error)
       return undefined
     }
+    const instance = normalizeInstance(value, api)
+    if (instance === undefined) {
+      releaseServices(owned, owner)
+      warn(`[ui-plugins] 插件 ${entry.id} 的 apply 没有返回 render 表`)
+      return undefined
+    }
+    // 加载期间插件可能已被替换/移除：过期的实例直接清掉，不覆盖新实例。
+    if (disposed || entries.get(entry.id)?.rev !== entry.rev) {
+      try {
+        instance.dispose?.()
+      } catch (error) {
+        warn(`[ui-plugins] 插件 ${entry.id} 的 dispose 出错`, error)
+      }
+      releaseServices(owned, owner)
+      return undefined
+    }
+    let detachStyles: () => void = () => {}
+    try {
+      detachStyles = attachStyle(entry)
+    } catch (error) {
+      warn(`[ui-plugins] 插件 ${entry.id} 的样式注入出错`, error)
+    }
+    applied.set(entry.id, { entry, instance, owner, provides: [...owned], detachStyles })
+    return instance
   }
 
   /**
-   * 加载并应用一个插件，命中缓存时直接复用。
+   * 确保某个插件已应用；同 `id@rev` 并发调用共享同一个 Promise。
    *
-   * @param entryId - 插件包名。
+   * @param entry - 要应用的插件。
    * @param seen - 本次依赖链上已进入的插件。
-   * @returns 渲染表；不可用时为 undefined。
+   * @returns 插件实例；不可用时为 undefined。
    */
-  function loadWithin(
-    entryId: string,
-    seen: Set<string>,
-  ): Promise<PluginRenderTable | undefined> {
-    if (seen.has(entryId)) return Promise.resolve(undefined)
-    const cached = applied.get(entryId)
-    if (cached !== undefined) return cached
-    const pending = applyEntry(entryId, seen)
-    applied.set(entryId, pending)
-    return pending
+  async function ensure(
+    entry: PluginBootEntry,
+    seen: Set<string> = new Set<string>(),
+  ): Promise<PluginInstance | undefined> {
+    if (disposed) return undefined
+    const existing = applied.get(entry.id)
+    if (existing !== undefined && existing.entry.rev === entry.rev) return existing.instance
+    if (seen.has(entry.id)) return undefined
+    const key = moduleKey(entry)
+    const pending = loading.get(key)
+    if (pending !== undefined) return pending
+    const promise = applyEntry(entry, seen)
+    loading.set(key, promise)
+    const clear = (): void => {
+      if (loading.get(key) === promise) loading.delete(key)
+    }
+    void promise.then(clear, clear)
+    return promise
   }
 
-  /** 把启动图里的行声明变成惰性组件行。 */
-  const rows: UiRow[] = []
-  for (const entry of boot.entries) {
-    for (const def of entry.rows) {
+  /**
+   * 把一个插件声明的行包成惰性组件。
+   *
+   * @param entry - 行所属插件。
+   * @returns 行数组，组件首次渲染时才加载插件。
+   */
+  function buildGroup(entry: PluginBootEntry): UiRow[] {
+    return entry.rows.map((def) => {
       const component = lazy(async () => {
-        const table = await loadWithin(entry.id, new Set())
+        const instance = await ensure(entry)
         return {
           default: (props: Record<string, unknown>): ReactNode =>
-            renderPluginRow(entry.id, def.id, table, props, warnRow),
+            renderPluginRow(entry.id, def.id, instance, props, warnRow),
         }
       })
-      rows.push({
+      return {
         id: def.id,
         slot: def.slot,
         component,
         ...(def.title === undefined ? {} : { title: def.title }),
         ...(def.order === undefined ? {} : { order: def.order }),
-      })
-    }
+      }
+    })
   }
 
-  return { rows, load: (entryId) => loadWithin(entryId, new Set()) }
+  /**
+   * 行渲染告警去重：同一个插件行的缺失说明只刷一次。
+   *
+   * @param message - 告警内容。
+   */
+  function warnRow(message: string): void {
+    warnOnce(`row:${message}`, message)
+  }
+
+  /** 行集合变化后通知订阅者。 */
+  function notify(): void {
+    for (const listener of [...listeners]) listener()
+  }
+
+  for (const entry of boot.entries) rowGroups.set(entry.id, buildGroup(entry))
+
+  return {
+    rows: () => {
+      const list: UiRow[] = []
+      for (const entry of current.entries) {
+        const group = rowGroups.get(entry.id)
+        if (group !== undefined) list.push(...group)
+      }
+      return list
+    },
+    load: async (entryId) => {
+      if (disposed) return undefined
+      const entry = entries.get(entryId)
+      if (entry === undefined) {
+        warn(`[ui-plugins] 启动图里没有插件 ${entryId}`)
+        return undefined
+      }
+      return ensure(entry)
+    },
+    sync: async (next) => {
+      if (disposed) return
+      if (!sameRelease(current.release, next.release)) {
+        reload()
+        return
+      }
+      try {
+        const nextEntries = new Map(next.entries.map((entry) => [entry.id, entry] as const))
+        const replaced: PluginBootEntry[] = []
+        for (const [id, old] of entries) {
+          const target = nextEntries.get(id)
+          if (target !== undefined && target.rev === old.rev && sameRows(target.rows, old.rows)) {
+            continue
+          }
+          if (target !== undefined) replaced.push(target)
+          // 先 dispose 旧实例（含服务注销与样式清理），再应用新制品。
+          removeApplied(id)
+          rowGroups.delete(id)
+        }
+        entries = nextEntries
+        current = next
+        for (const entry of next.entries) {
+          if (!rowGroups.has(entry.id)) rowGroups.set(entry.id, buildGroup(entry))
+        }
+        for (const entry of replaced) await ensure(entry)
+        notify()
+      } catch (error) {
+        warn('[ui-plugins] 热替换失败，整页重载', error)
+        reload()
+      }
+    },
+    subscribe: (listener) => {
+      if (disposed) return () => {}
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    dispose: () => {
+      if (disposed) return
+      disposed = true
+      for (const id of [...applied.keys()]) removeApplied(id)
+      rowGroups.clear()
+      loading.clear()
+      moduleCache.clear()
+      services.clear()
+      listeners.clear()
+    },
+  }
 }
 
 /**
@@ -478,8 +911,8 @@ export interface PluginEventSource {
 
 /** `watchPluginRevision()` 的可替换依赖。 */
 export interface PluginRevisionWatchOptions {
-  /** revision 变化后的动作；默认整页 `location.reload()`。 */
-  readonly reload?: () => void
+  /** revision 变化后的动作；默认整页重载。 */
+  readonly onChange?: (revision: string) => void
   /** 打开 SSE 连接；默认用 `new EventSource(url)`，环境没有时返回 undefined。 */
   readonly openEvents?: (url: string) => PluginEventSource | undefined
 }
@@ -496,23 +929,21 @@ function openDefaultEvents(url: string): PluginEventSource | undefined {
 }
 
 /**
- * 监听启动图 revision：收到与当前不同的 revision 就重载页面。
+ * 监听启动图 revision：收到与当前不同的 revision 就调 `onChange`。
  *
- * 这一版不做原地热替换，整页重载让新启动图与插件模块一起重新加载。推送内容
- * 解析不了、与当前 revision 相同、或环境没有 `EventSource` 时静默忽略；同一
- * 页面最多触发一次重载。
+ * 热替换时页面不重载，`onChange` 拿到新 revision 后由调用方拉新启动图并
+ * `sync()`；默认动作是整页重载。推送内容解析不了、与当前 revision 相同、
+ * 或环境没有 `EventSource` 时静默忽略。
  *
  * @param revision - 当前启动图的 revision；启动图不可用时为 null。
- * @param options - 可替换的 reload 与 SSE 连接，测试用。
+ * @param options - 可替换的 onChange 与 SSE 连接，测试用。
  * @returns 断开监听的函数。
  */
 export function watchPluginRevision(
   revision: string | null,
   options: PluginRevisionWatchOptions = {},
 ): () => void {
-  const reload = options.reload ?? ((): void => {
-    if (typeof location !== 'undefined') location.reload()
-  })
+  const onChange = options.onChange ?? (() => { defaultReload() })
   let source: PluginEventSource | undefined
   try {
     source = (options.openEvents ?? openDefaultEvents)(EVENTS_URL)
@@ -520,9 +951,8 @@ export function watchPluginRevision(
     source = undefined
   }
   if (source === undefined) return () => {}
-  let reloaded = false
+  let known = revision
   source.addEventListener('message', (event) => {
-    if (reloaded) return
     let value: unknown
     try {
       value = JSON.parse(event.data)
@@ -530,9 +960,9 @@ export function watchPluginRevision(
       return
     }
     const next = asRecord(value)?.revision
-    if (typeof next !== 'string' || next === '' || next === revision) return
-    reloaded = true
-    reload()
+    if (typeof next !== 'string' || next === '' || next === known) return
+    known = next
+    onChange(next)
   })
   return () => source?.close()
 }

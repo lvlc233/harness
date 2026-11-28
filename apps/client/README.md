@@ -39,7 +39,13 @@ export default function apply(api) {
 }
 ```
 
-`apply(api)` runs once per plugin; `api` is `{ React, h, Fragment }` (the host's React, so plugins do not bundle their own copy). A row with an existing id replaces the built-in row; new ids are appended, and `ui.rows.json` still applies on top. Disable a plugin with `<home>/ui-plugins/config.json` (`{ "disabled": ["@local/ui-hello"] }`). The host pushes a revision over `GET /ui-plugins/events` (SSE) when manifests or files change; the page reloads. Plugins are trusted local code — loading a module executes it; the protocol has no sandbox.
+`apply(api)` runs once per plugin. `api` is `{ React, h, Fragment, modules, provide, get }`:
+
+- `modules` is a fixed shared table (`react`, `react-dom`, `react-dom/client`); a plugin lists the ones it needs in `newHarness.client.external` and is skipped when one is missing.
+- `provide(name, value)` / `get(name)` are the plugin service registry; plugins listed in `inject` are applied first, and services are removed when the providing plugin is unloaded.
+- the return value is `{ render: { [rowId]: (props) => ReactNode }, dispose? }`; optional `newHarness.client.styles` are injected as `<link data-ui-plugin>` and removed on unload.
+
+Hot swap: the host pushes a new revision over `GET /ui-plugins/events` (SSE). The page diffs entries by `id` and `entry.rev`: new plugins just register rows, changed ones are disposed and re-applied, removed ones lose their rows, services, and styles. A different `release` (host `version` + `commit`) triggers a full page reload instead of a hot swap; a failed sync reloads as a fallback. A row with an existing id replaces the built-in row; new ids are appended, and `ui.rows.json` still applies on top. Disable a plugin with `<home>/ui-plugins/config.json` (`{ "disabled": ["@local/ui-hello"] }`). Plugins are trusted local code — loading a module executes it; the protocol has no sandbox.
 
 ## Development
 
