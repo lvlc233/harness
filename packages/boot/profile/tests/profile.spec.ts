@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { Context } from 'cordis'
 import {
   BASE_ROWS,
+  DEFAULT_BUNDLE_NAMES,
   ProfileService,
   dumpProfile,
   loadProfile,
@@ -66,6 +67,8 @@ test('1) default 没有文件时返回基线行，映射回 createHarness 缺省
   assert.equal(profile.name, 'default')
   assert.deepEqual(profile.rows, BASE_ROWS)
   assert.deepEqual(profile.warnings, [])
+  assert.deepEqual(profile.bundles, DEFAULT_BUNDLE_NAMES)
+  assert.deepEqual(profile.compose, [])
   assert.deepEqual(rowsToOptions(profile.rows), BASE_OPTIONS)
 })
 
@@ -186,18 +189,45 @@ test('6) 坏 JSON 与坏 config 报错，都带文件路径与行位置', async 
   await assert.rejects(() => loadProfile(home, 'not a name'), /invalid profile name/)
 })
 
-test('7) 未知 config 键报错，bundles 非 base 只 warning', async () => {
+test('7) 未知 config 键报错；bundles/compose 形状非法报错，合法时原样保留', async () => {
   const home = await tempHome()
   await writeProfile(home, 'typo', { rows: [{ id: 'plugins', config: { enable: false } }] })
   await assert.rejects(() => loadProfile(home, 'typo'), /unknown config key "enable"/)
 
+  const badBundles = await writeProfile(home, 'bad-bundles', { bundles: 'base' })
+  await assert.rejects(() => loadProfile(home, 'bad-bundles'), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.ok(error.message.includes(badBundles), error.message)
+    assert.match(error.message, /bundles must be an array/)
+    return true
+  })
+  await writeProfile(home, 'empty-bundle', { bundles: [''] })
+  await assert.rejects(() => loadProfile(home, 'empty-bundle'), /bundles\[0\] must be a non-empty string/)
+
+  await writeProfile(home, 'bad-compose', { compose: [{ id: 'web', insert: { before: 'a', after: 'b' } }] })
+  await assert.rejects(() => loadProfile(home, 'bad-compose'), /one of "before"\/"after"/)
+  await writeProfile(home, 'empty-insert', { compose: [{ id: 'web', insert: {} }] })
+  await assert.rejects(() => loadProfile(home, 'empty-insert'), /must have "before" or "after"/)
+  await writeProfile(home, 'bad-compose-id', { compose: [{ id: '' }] })
+  await assert.rejects(() => loadProfile(home, 'bad-compose-id'), /compose\[0\]\.id must be a non-empty string/)
+
   await writeProfile(home, 'layered', {
-    bundles: ['base', 'extra'],
+    bundles: ['@new-harness/bundle-core', '@new-harness/bundle-tools'],
+    compose: [{ id: 'web', disabled: true }],
     rows: [{ id: 'goal', config: { enabled: false } }],
   })
   const profile = await loadProfile(home, 'layered')
-  assert.ok(profile.warnings.some((warning) => warning.includes('bundles must be absent')))
+  assert.deepEqual(profile.bundles, ['@new-harness/bundle-core', '@new-harness/bundle-tools'])
+  assert.deepEqual(profile.compose, [{ id: 'web', disabled: true }])
+  assert.deepEqual(profile.warnings, [])
   assert.equal(rowsToOptions(profile.rows).goal, false)
+  // dump 带 bundles/compose：组装输入不能在同一份内容的不同 dump 里丢掉。
+  const dumped = JSON.parse(dumpProfile(profile)) as {
+    bundles: string[]
+    compose: Array<{ id: string }>
+  }
+  assert.deepEqual(dumped.bundles, [...profile.bundles])
+  assert.deepEqual(dumped.compose.map((entry) => entry.id), ['web'])
 })
 
 test('8) 重复行 warning，最后一次声明生效', async () => {

@@ -16,7 +16,7 @@
 
 ### 组装
 
-`@new-harness/base` 挂载服务、工具、会话、模式和宿主共享件。组装仍是代码（`createHarness(options)`），但能力开关可以从 profile 行覆盖：`<home>/profiles/<name>/profile.json` 按行 id 覆盖 `system-prompt`、`route`、`compaction`、`environment`、`plugins`、`memory`、`session-tools`、`sandbox`、`lsp`、`goal`、`schedule`、`feedback`、`subagents`、`team`、`retries`，`disabled: true` 删除一行；`default` 隐式、无文件。`bundles` 这一片只接受 `base`。CLI 与 Web 用 `--profile <name>` 选择、`--dump-profile` 打印解析结果。
+`@new-harness/base` 挂载服务、工具、会话、模式和宿主共享件。组装仍是代码（`createHarness(options)`），但装配与能力开关都可以从 profile 覆盖：`<home>/profiles/<name>/profile.json` 的 `bundles` 选择加载哪些 bundle 包（缺省 `@new-harness/bundle-core` → `bundle-tools` → `bundle-host`），`compose` 给这些行打补丁（`disabled: true` 删行、`config` 整行替换、`insert.before/after` 重排），`rows` 按能力 id 覆盖 `system-prompt`、`route`、`compaction`、`environment`、`plugins`、`memory`、`session-tools`、`sandbox`、`lsp`、`goal`、`schedule`、`feedback`、`subagents`、`team`、`retries`，`disabled: true` 删除一行；`default` 隐式、无文件。不传 profile 时组装出的行集合与顺序与切片 1 的硬编码完全一致。CLI 与 Web 用 `--profile <name>` 选择、`--dump-profile` 打印解析结果（含 bundles/compose）。
 
 ### agent 模式
 

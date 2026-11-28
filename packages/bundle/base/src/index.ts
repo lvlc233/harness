@@ -1,10 +1,11 @@
 /**
- * 基础组装的兼容入口：用 core / tools / host 三组行装好一个 context，
- * 再开会话、建一个可对话的 agent。
+ * 基础组装的入口：按 profile 选出的 bundle 装好一个 context，再开会话、建一个
+ * 可对话的 agent。
  *
- * 行的内容在 `@new-harness/bundle-core`、`@new-harness/bundle-tools` 与
- * `@new-harness/bundle-host`；这里只保留入口职责：解析 `cwd` / `home`、按顺序
- * 应用三组行、打开或恢复会话、按 preset 建 agent、把结果包成 `Harness`。
+ * 行的内容在 bundle 包里（`@new-harness/bundle-core` 等）；这里只保留入口职责：
+ * 解析 `cwd` / `home`、按 profile 的 `bundles` 加载行、按 `compose` 打补丁、按
+ * 顺序应用、打开或恢复会话、按 preset 建 agent、把结果包成 `Harness`。不传
+ * profile 时 bundle 顺序是 core → tools → host，与切片 1 的硬编码顺序一致。
  *
  * LLM 侧按描述符挂载 deepseek、anthropic 与 openai 兼容三个 provider，再读
  * `<home>/llm.json` 覆盖 baseURL、密钥环境变量名与模型元数据；配置诊断放在
@@ -18,15 +19,14 @@
 
 import { Context } from 'cordis'
 import type { AgentHandle } from '@new-harness/agent'
-import { DEFAULT_ROUTE, rows as coreRows } from '@new-harness/bundle-core'
-import type { BaseComposeInput, HistoryCompactor } from '@new-harness/bundle-core'
-import { rows as hostRows, sessionRows } from '@new-harness/bundle-host'
-import { rows as toolRows } from '@new-harness/bundle-tools'
+import { DEFAULT_ROUTE } from '@new-harness/bundle-core'
+import type { BaseComposeInput, HistoryCompactor, SessionComposeInput } from '@new-harness/bundle-core'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import type { ModelRoute } from '@new-harness/llm'
 import type { PluginInfo } from '@new-harness/plugin'
 import type { Preset } from '@new-harness/preset'
-import { applyRows } from '@new-harness/profile'
+import { DEFAULT_BUNDLE_NAMES, applyRows, loadBundles, resolveComposeRows } from '@new-harness/profile'
+import type { RowMount } from '@new-harness/profile'
 import type { Record } from '@new-harness/record'
 import { scopeOf } from '@new-harness/scope'
 import type { Telemetry } from '@new-harness/telemetry'
@@ -58,6 +58,8 @@ export interface Harness {
    * 配置文件缺失时为空数组，配置坏掉时 harness 仍可用。
    */
   readonly llmWarnings: readonly string[]
+  /** profile 的 `compose` 覆盖里被忽略的条目（未知行、缺失锚点）。 */
+  readonly composeWarnings: readonly string[]
   /** 本地遥测句柄；未启用时省略。 */
   readonly telemetry?: Telemetry
   /** 插件加载结果。 */
@@ -70,6 +72,12 @@ export interface Harness {
 export interface ComposedHarness {
   /** 行共享的输入与行间状态。 */
   readonly input: BaseComposeInput
+  /**
+   * 开会话、建 agent 之后才挂的行。
+   *
+   * 已经过 profile `compose` 的打补丁；`createHarness` 在会话打开后应用它。
+   */
+  readonly sessionRows: readonly RowMount<SessionComposeInput>[]
   /** 工作目录。 */
   readonly cwd: string
   /** harness home。 */
@@ -82,18 +90,20 @@ export interface ComposedHarness {
   readonly requestedSession?: string
   /** provider 配置诊断。 */
   readonly llmWarnings: readonly string[]
+  /** profile 的 `compose` 覆盖诊断。 */
+  readonly composeWarnings: readonly string[]
   /** 本地遥测句柄；未启用时省略。 */
   readonly telemetry?: Telemetry
   /** 插件加载结果。 */
   readonly plugins: readonly PluginInfo[]
-  /** 历史压缩函数，给 agent driver 用。 */
-  readonly compact: HistoryCompactor
+  /** 历史压缩函数；没有 `compaction` 行时省略，driver 自行处理。 */
+  readonly compact?: HistoryCompactor
 }
 
 /**
  * 建一个行组装输入；目录解析只在这里做一次。
  * @param options - 入口选项。
- * @returns 三组行共享的输入。
+ * @returns 所有 bundle 行共享的输入。
  */
 function createComposeInput(options: HarnessOptions): BaseComposeInput {
   const cwd = options.cwd ?? process.cwd()
@@ -111,10 +121,16 @@ function createComposeInput(options: HarnessOptions): BaseComposeInput {
 }
 
 /**
- * 按 core → tools → host 的顺序把行挂进 context，不打开会话也不建 agent。
+ * 按 profile 的 `bundles` / `compose` 把行挂进 context，不打开会话也不建 agent。
  *
- * 行顺序就是拆分前单函数的挂载顺序；core 的 `session` 行先解析出路由与 preset，
+ * bundle 名缺省或为空时用 {@link DEFAULT_BUNDLE_NAMES}（core → tools → host），
+ * 顺序就是拆分前单函数的挂载顺序：core 的 `session` 行先解析出路由与 preset，
  * tools 行才读得到 `state.preset`，host 行最后挂系统提示、插件与压缩。
+ *
+ * `compose` 覆盖在展开之后才生效，因此 `disabled` 能删掉任意 bundle 的行，
+ * `insert` 能跨 bundle 重排。没有 `compaction` 行时 `compact` 为 undefined：
+ * 只装 core 的 profile 也能跑，driver 不传压缩函数即可。
+ *
  * @param ctx - 新建的 harness context。
  * @param options - 目录、模型、会话与 prompt 选项。
  * @returns 行已挂好后的组装结果。
@@ -124,22 +140,25 @@ export async function composeHarness(
   options: HarnessOptions = {},
 ): Promise<ComposedHarness> {
   const input = createComposeInput(options)
-  await applyRows(ctx, coreRows, input)
-  await applyRows(ctx, toolRows, input)
-  await applyRows(ctx, hostRows, input)
-  const compact = input.state.compact
-  if (compact === undefined) throw new Error('composeHarness: no row provided state.compact')
+  const names = options.profile !== undefined && options.profile.bundles.length > 0
+    ? options.profile.bundles
+    : DEFAULT_BUNDLE_NAMES
+  const bundles = await loadBundles<BaseComposeInput, SessionComposeInput>(names)
+  const composed = resolveComposeRows(bundles, options.profile?.compose ?? [])
+  await applyRows(ctx, composed.rows, input)
   return {
     input,
+    sessionRows: composed.sessionRows,
     cwd: input.cwd,
     home: input.home,
     route: input.state.route,
     ...(input.state.preset === undefined ? {} : { preset: input.state.preset }),
     ...(input.state.requestedSession === undefined ? {} : { requestedSession: input.state.requestedSession }),
     llmWarnings: input.state.llmWarnings,
+    composeWarnings: composed.warnings,
     ...(input.state.telemetry === undefined ? {} : { telemetry: input.state.telemetry }),
     plugins: input.state.plugins,
-    compact,
+    ...(input.state.compact === undefined ? {} : { compact: input.state.compact }),
   }
 }
 
@@ -183,14 +202,14 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     driver: {
       record: opened.record.id,
       route: composed.route,
-      compact: composed.compact,
+      ...(composed.compact === undefined ? {} : { compact: composed.compact }),
       ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
     },
   })
   const agentScope = scopeOf(agent.agent.ctx)
   if (agentScope !== undefined) ctx.scopes.adopt(agentScope)
   ;(agent.agent as typeof agent.agent & { sessionId?: string }).sessionId = opened.sessionId
-  await applyRows(ctx, sessionRows, { ...composed.input, opened, agent })
+  await applyRows(ctx, composed.sessionRows, { ...composed.input, opened, agent })
 
   let disposed = false
   return {
@@ -200,6 +219,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     sessionId: opened.sessionId,
     home: composed.home,
     llmWarnings: composed.llmWarnings,
+    composeWarnings: composed.composeWarnings,
     ...(composed.telemetry === undefined ? {} : { telemetry: composed.telemetry }),
     plugins: composed.plugins,
     dispose: async (): Promise<void> => {

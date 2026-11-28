@@ -1,12 +1,15 @@
 /**
- * profile 数据层：把 `createHarness` 的能力开关表达成可覆盖的行。
+ * profile 数据层：把 `createHarness` 的能力开关表达成可覆盖的行，并把 profile
+ * 声明的 bundle 包加载、拼装成最终行清单。
  *
- * 基线行（`BASE_ROWS`）复述当前 `createHarness` 的缺省；用户 profile 按行 id
- * 覆盖或删除，`rowsToOptions()` 再映射回 `HarnessOptions` 的能力子集。入口
- * 用 `loadProfile()` + `rowsToOptions()`，`--dump-profile` 用 `dumpProfile()`。
+ * 两条线各管一段：`rows` 是能力开关（映射成 `HarnessOptions` 的子集），由
+ * `resolveRows()` + `rowsToOptions()` 处理；`bundles` + `compose` 是要真正挂载
+ * 的行，由 `loadBundles()` 加载、`resolveComposeRows()` 按 `disabled` / `config`
+ * / `insert` 打补丁，交给 `applyRows()` 挂载。
  *
- * 本包不组装 harness：它不 import `@new-harness/base`，只产出选项对象；行挂载
- * 契约（`RowMount` 与 `applyRows`）在 `types.ts`，由三个 bundle 包使用。
+ * 本包不组装 harness：它不 import `@new-harness/base`，也不静态 import 任何
+ * bundle 包——bundle 名是运行期动态 import 的。行挂载契约（`RowMount` 与
+ * `applyRows`）在 `types.ts`，由三个 bundle 包使用。
  *
  * @module @new-harness/profile
  */
@@ -16,9 +19,13 @@ import { join } from 'node:path'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import type {
+  ComposeOverride,
+  ComposeResolution,
+  ProfileBundle,
   ProfileOptions,
   ProfileRow,
   ResolvedProfile,
+  RowMount,
   RowResolution,
 } from './types.ts'
 
@@ -26,6 +33,17 @@ export * from './types.ts'
 
 /** 缺少 `--profile` 时使用的隐式 profile 名。 */
 export const DEFAULT_PROFILE_NAME = 'default'
+
+/**
+ * 没有写 `bundles` 时的默认组装顺序。
+ *
+ * 等价于切片 1 里 `createHarness` 硬编码的 core → tools → host。
+ */
+export const DEFAULT_BUNDLE_NAMES: readonly string[] = Object.freeze([
+  '@new-harness/bundle-core',
+  '@new-harness/bundle-tools',
+  '@new-harness/bundle-host',
+])
 
 /**
  * 当前 `createHarness` 缺省值的行集合。
@@ -385,15 +403,130 @@ function parseRow(value: unknown, where: string): ProfileRow {
 }
 
 /**
+ * 校验并读取 `compose` 里的一条覆盖。
+ * @param value - `compose` 里的一项。
+ * @param where - 报错定位前缀。
+ * @returns 校验后的覆盖。
+ */
+function parseComposeOverride(value: unknown, where: string): ComposeOverride {
+  if (!isRecord(value)) throw new Error(`${where} must be an object`)
+  assertKeys(value, ['id', 'disabled', 'config', 'insert'], where)
+  const id = value.id
+  if (typeof id !== 'string' || id === '') {
+    throw new Error(`${where}.id must be a non-empty string`)
+  }
+  if (value.disabled !== undefined && typeof value.disabled !== 'boolean') {
+    throw new Error(`${where}.disabled must be a boolean, got ${describeValue(value.disabled)}`)
+  }
+  if (value.config !== undefined && !isRecord(value.config)) {
+    throw new Error(`${where}.config must be an object, got ${describeValue(value.config)}`)
+  }
+  let insert: { before?: string; after?: string } | undefined
+  if (value.insert !== undefined) {
+    if (!isRecord(value.insert)) {
+      throw new Error(`${where}.insert must be an object, got ${describeValue(value.insert)}`)
+    }
+    assertKeys(value.insert, ['before', 'after'], `${where}.insert`)
+    const before = readString(value.insert, 'before', `${where}.insert`)
+    const after = readString(value.insert, 'after', `${where}.insert`)
+    if (before !== undefined && after !== undefined) {
+      throw new Error(`${where}.insert must have one of "before"/"after", not both`)
+    }
+    if (before === undefined && after === undefined) {
+      throw new Error(`${where}.insert must have "before" or "after"`)
+    }
+    insert = Object.freeze({
+      ...(before === undefined ? {} : { before }),
+      ...(after === undefined ? {} : { after }),
+    })
+  }
+  return Object.freeze({
+    id,
+    ...(value.disabled === undefined ? {} : { disabled: value.disabled }),
+    ...(value.config === undefined ? {} : { config: Object.freeze({ ...value.config }) }),
+    ...(insert === undefined ? {} : { insert }),
+  })
+}
+
+/**
+ * 校验 bundle 导出的一批行。
+ *
+ * 行只需要两件事：非空字符串 `id` 和函数 `mount`。多出来的字段不管，bundle 包
+ * 自己负责实现细节；缺 `mount` 说明导出写错了，当场抛错并带上 bundle 名。
+ *
+ * @param value - 导出的行数组。
+ * @param where - 报错定位前缀。
+ * @returns 校验后的行数组。
+ */
+function parseBundleRows<T>(value: unknown, where: string): readonly RowMount<T>[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`${where} must be an array of row mounts, got ${describeValue(value)}`)
+  }
+  const rows = value as readonly RowMount<T>[]
+  for (const [index, row] of rows.entries()) {
+    if (!isRecord(row)) throw new Error(`${where}[${index}] must be an object`)
+    if (typeof row.id !== 'string' || row.id === '') {
+      throw new Error(`${where}[${index}].id must be a non-empty string`)
+    }
+    if (typeof row.mount !== 'function') {
+      throw new Error(`${where}[${index}] ("${row.id}").mount must be a function`)
+    }
+    if (row.config !== undefined && !isRecord(row.config)) {
+      throw new Error(`${where}[${index}] ("${row.id}").config must be an object`)
+    }
+  }
+  return rows
+}
+
+/**
+ * 把一个 bundle 模块的导出读成 {@link ProfileBundle}。
+ *
+ * 优先取 `profileBundle`；没有时按 `{ rows, sessionRows }` 读顶层导出，兼容
+ * 直接导出两批行的包。
+ *
+ * @param module - 动态 import 的结果。
+ * @param name - 用来定位错误的 bundle 名。
+ * @returns 校验后的 bundle。
+ */
+function parseBundle<T, S>(module: unknown, name: string): ProfileBundle<T, S> {
+  const where = `bundle "${name}"`
+  if (!isRecord(module)) throw new Error(`${where} did not export a module object`)
+  const declared: unknown = module.profileBundle
+    ?? (module.rows === undefined && module.sessionRows === undefined
+      ? undefined
+      : { rows: module.rows, sessionRows: module.sessionRows })
+  if (declared === undefined) {
+    throw new Error(`${where} did not export profileBundle or rows`)
+  }
+  if (!isRecord(declared)) throw new Error(`${where}: profileBundle must be an object`)
+  if (declared.id !== undefined && (typeof declared.id !== 'string' || declared.id === '')) {
+    throw new Error(`${where}: profileBundle.id must be a non-empty string`)
+  }
+  const rows = parseBundleRows<T>(declared.rows, `${where}: profileBundle.rows`)
+  const sessionRows = declared.sessionRows === undefined
+    ? undefined
+    : parseBundleRows<S>(declared.sessionRows, `${where}: profileBundle.sessionRows`)
+  return Object.freeze({
+    id: typeof declared.id === 'string' ? declared.id : name,
+    rows,
+    ...(sessionRows === undefined ? {} : { sessionRows }),
+  })
+}
+
+
+/**
  * 读取 `<home>/profiles/<name>/profile.json` 并与基线行合并。
  *
- * `default` 且文件不存在时返回基线行；非 default 缺失时报错。清单形状或行配置
- * 非法时直接抛错，错误信息带文件路径与行位置。bundles 只接受缺省、`[]` 或
- * `['base']`，其它值产生 warning 并忽略。
+ * `default` 且文件不存在时返回基线行与默认 bundle 名；非 default 缺失时报错。
+ * 清单形状、行配置或 compose 覆盖非法时直接抛错，错误信息带文件路径与位置。
+ *
+ * `bundles` 只校验形状（非空字符串数组）；包是否存在、导出对不对，要等
+ * {@link loadBundles} 真正 import 时才知道。`[]` 与缺省等价，都取
+ * {@link DEFAULT_BUNDLE_NAMES}。
  *
  * @param home - harness home。
  * @param name - profile 名；缺省 `default`。
- * @returns 最终行、profile 名与 warning。
+ * @returns 最终行、bundle 名、compose 覆盖、profile 名与 warning。
  */
 export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_NAME): Promise<ResolvedProfile> {
   if (!isProfileName(name)) {
@@ -407,7 +540,9 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
     if (!isNotFound(error)) throw new Error(`cannot read profile ${file}: ${describeError(error)}`)
   }
   if (text === undefined) {
-    if (name === DEFAULT_PROFILE_NAME) return { name, rows: BASE_ROWS, warnings: [] }
+    if (name === DEFAULT_PROFILE_NAME) {
+      return { name, bundles: DEFAULT_BUNDLE_NAMES, compose: Object.freeze([]), rows: BASE_ROWS, warnings: Object.freeze([]) }
+    }
     throw new Error(`profile "${name}" not found: ${file}`)
   }
   let value: unknown
@@ -417,7 +552,7 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
     throw new Error(`profile ${file} is not valid JSON: ${describeError(error)}`)
   }
   if (!isRecord(value)) throw new Error(`profile ${file} must be a JSON object`)
-  assertKeys(value, ['name', 'rows', 'bundles'], `profile ${file}`)
+  assertKeys(value, ['name', 'rows', 'bundles', 'compose'], `profile ${file}`)
 
   const overrideName = value.name
   if (overrideName !== undefined && (typeof overrideName !== 'string' || overrideName === '')) {
@@ -425,15 +560,8 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
   }
 
   const warnings: string[] = []
-  const bundles = value.bundles
-  if (bundles !== undefined) {
-    const accepted = Array.isArray(bundles)
-      && bundles.every((item) => typeof item === 'string')
-      && (bundles.length === 0 || (bundles.length === 1 && bundles[0] === 'base'))
-    if (!accepted) {
-      warnings.push(`profile ${file}: bundles must be absent, [] or ["base"]; ignored ${describeValue(bundles)}`)
-    }
-  }
+  const bundles = parseBundles(value.bundles, `profile ${file}`)
+  const compose = parseCompose(value.compose, `profile ${file}`)
 
   const rawRows = value.rows
   if (rawRows !== undefined && !Array.isArray(rawRows)) {
@@ -459,9 +587,53 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
   warnings.push(...resolved.warnings)
   return {
     name: typeof overrideName === 'string' ? overrideName : name,
+    bundles,
+    compose,
     rows: resolved.rows,
     warnings: Object.freeze(warnings),
   }
+}
+
+/**
+ * 校验清单里的 `bundles`。
+ *
+ * 缺省或 `[]` 都取 {@link DEFAULT_BUNDLE_NAMES}：写成空数组表示“沿用默认
+ * 顺序”，不是“一个 bundle 都不要”——后者组装不出 harness。显式列出时按顺序
+ * 使用，重复名字保留（行仍按 id 去重）。
+ *
+ * @param value - 清单里的 `bundles` 字段。
+ * @param where - 报错定位前缀。
+ * @returns 要加载的 bundle 名。
+ */
+function parseBundles(value: unknown, where: string): readonly string[] {
+  if (value === undefined) return DEFAULT_BUNDLE_NAMES
+  if (!Array.isArray(value)) {
+    throw new Error(`${where}: bundles must be an array of non-empty strings, got ${describeValue(value)}`)
+  }
+  for (const [index, item] of value.entries()) {
+    if (typeof item !== 'string' || item.trim() === '') {
+      throw new Error(`${where}: bundles[${index}] must be a non-empty string, got ${describeValue(item)}`)
+    }
+  }
+  if (value.length === 0) return DEFAULT_BUNDLE_NAMES
+  return Object.freeze([...value] as string[])
+}
+
+/**
+ * 校验清单里的 `compose`。
+ *
+ * @param value - 清单里的 `compose` 字段。
+ * @param where - 报错定位前缀。
+ * @returns 逐条校验后的覆盖。
+ */
+function parseCompose(value: unknown, where: string): readonly ComposeOverride[] {
+  if (value === undefined) return Object.freeze([])
+  if (!Array.isArray(value)) {
+    throw new Error(`${where}: compose must be an array of overrides, got ${describeValue(value)}`)
+  }
+  return Object.freeze(
+    value.map((item, index) => parseComposeOverride(item, `${where}: compose[${index}]`)),
+  )
 }
 
 /**
@@ -487,6 +659,127 @@ export function resolveRows(base: readonly ProfileRow[], user: readonly ProfileR
     else byId.set(row.id, row)
   }
   return { rows: Object.freeze([...byId.values()]), warnings: Object.freeze(warnings) }
+}
+
+/**
+ * 按 `compose` 覆盖把多个 bundle 的行叠加成一列。
+ *
+ * 先按 bundle 顺序展开 `rows` / `sessionRows`：同一 id 跨 bundle 重复时后出现的
+ * 行替换前者，位置沿用首次出现。再按 `compose` 顺序打补丁：`disabled` 删除、
+ * `config` 整行替换（不深合并）、`insert.before/after` 只重排已有行。覆盖指向
+ * 不存在的行、或 insert 锚点不存在时只记 warning，不抛错——profile 是用户写的
+ * 本地配置，坏一条不该让整个 harness 起不来。
+ *
+ * @param bundles - 已加载的 bundle，按叠加顺序排列。
+ * @param overrides - 组装期覆盖，按出现顺序生效。
+ * @returns 最终的组装行、会话行与被忽略的覆盖。
+ */
+export function resolveComposeRows<T = unknown, S = unknown>(
+  bundles: readonly ProfileBundle<T, S>[],
+  overrides: readonly ComposeOverride[] = [],
+): ComposeResolution<T, S> {
+  const rowMap = new Map<string, RowMount<T>>()
+  for (const bundle of bundles) for (const row of bundle.rows) rowMap.set(row.id, row)
+  const sessionMap = new Map<string, RowMount<S>>()
+  for (const bundle of bundles) for (const row of bundle.sessionRows ?? []) sessionMap.set(row.id, row)
+
+  const rows = [...rowMap.values()]
+  const sessionRows = [...sessionMap.values()]
+  const warnings: string[] = []
+  for (const override of overrides) {
+    // 两批行分开处理：覆盖只作用在出现该 id 的那一批上。
+    const found = applyComposeOverride(rows, override, warnings)
+      || applyComposeOverride(sessionRows, override, warnings)
+    if (!found) warnings.push(`compose: unknown row "${override.id}" ignored`)
+  }
+
+  return {
+    rows: Object.freeze(rows),
+    sessionRows: Object.freeze(sessionRows),
+    warnings: Object.freeze(warnings),
+  }
+}
+
+/**
+ * 把一条覆盖打到一批行上。
+ *
+ * 只处理 `disabled` / `config` / `insert`；行 id 不在这一批里时返回 false，让
+ * 调用方去另一批找。锚点缺失、insert 同时给了 before 与 after 都只记 warning。
+ *
+ * @param rows - 就地修改的行数组。
+ * @param override - 一条覆盖。
+ * @param warnings - 累积 warning 的数组。
+ * @returns 这一批里有该 id 时为 true。
+ */
+function applyComposeOverride<R>(
+  rows: RowMount<R>[],
+  override: ComposeOverride,
+  warnings: string[],
+): boolean {
+  const index = rows.findIndex((row) => row.id === override.id)
+  if (index < 0) return false
+  if (override.disabled === true) {
+    rows.splice(index, 1)
+    return true
+  }
+  if (override.config !== undefined) {
+    rows[index] = { ...rows[index]!, config: Object.freeze({ ...override.config }) }
+  }
+  if (override.insert === undefined) return true
+  const before = override.insert.before
+  const after = override.insert.after
+  if (before !== undefined && after !== undefined) {
+    warnings.push(`compose: row "${override.id}" has both insert.before and insert.after; using before`)
+  }
+  const anchorId = before ?? after
+  if (anchorId === undefined || anchorId === override.id) return true
+  if (!rows.some((row) => row.id === anchorId)) {
+    warnings.push(`compose: row "${override.id}" insert anchor "${anchorId}" not found; left in place`)
+    return true
+  }
+  // 先删再按锚点当前位置插：锚点可能就在被移动行之后，索引会变。
+  const [moved] = rows.splice(index, 1)
+  const insertAt = rows.findIndex((row) => row.id === anchorId) + (before !== undefined ? 0 : 1)
+  rows.splice(insertAt, 0, moved!)
+  return true
+}
+
+/** {@link loadBundles} 的选项。 */
+export interface LoadBundlesOptions {
+  /** 替换动态 import；测试用来提供假模块，也用来验证错误路径。 */
+  readonly importModule?: (name: string) => Promise<unknown>
+}
+
+/**
+ * 按名字顺序加载 bundle 包。
+ *
+ * 缺省用运行期 `import(name)`，因此 bundle 名是包名（例如
+ * `@new-harness/bundle-core`），在 workspace 下按 node_modules 链接解析。模块
+ * 需要导出 `profileBundle`，或者直接导出 `rows` / `sessionRows`。
+ *
+ * 导入失败、没有导出、行非法都抛错，错误信息带 bundle 名——profile 写错包名
+ * 是最常见的配置错误，指望它当场失败。
+ *
+ * @param names - bundle 包名，按叠加顺序排列。
+ * @param options - 可注入的模块加载器。
+ * @returns 与 `names` 一一对应的 bundle。
+ */
+export async function loadBundles<T = unknown, S = unknown>(
+  names: readonly string[],
+  options: LoadBundlesOptions = {},
+): Promise<readonly ProfileBundle<T, S>[]> {
+  const importModule = options.importModule ?? (async (name: string) => await import(name))
+  const bundles: ProfileBundle<T, S>[] = []
+  for (const name of names) {
+    let module: unknown
+    try {
+      module = await importModule(name)
+    } catch (error) {
+      throw new Error(`cannot load bundle "${name}": ${describeError(error)}`)
+    }
+    bundles.push(parseBundle<T, S>(module, name))
+  }
+  return Object.freeze(bundles)
 }
 
 /**
@@ -525,6 +818,7 @@ function stableValue(value: unknown): unknown {
  * 把解析后的 profile 输出成稳定 JSON，供 `--dump-profile`。
  *
  * 行按 id 排序、对象键递归排序、warning 排序，同一份内容每次得到同一字符串。
+ * `bundles` 与 `compose` 保持声明顺序——它们是组装输入，重排会改变行为。
  *
  * @param profile - 解析后的 profile。
  * @returns 两个空格缩进的 JSON 文本，不含结尾换行。
@@ -537,8 +831,16 @@ export function dumpProfile(profile: ResolvedProfile): string {
       ...(row.disabled === true ? { disabled: true } : {}),
       ...(row.config === undefined ? {} : { config: row.config }),
     }))
+  const compose = profile.compose.map((entry) => ({
+    id: entry.id,
+    ...(entry.disabled === undefined ? {} : { disabled: entry.disabled }),
+    ...(entry.config === undefined ? {} : { config: entry.config }),
+    ...(entry.insert === undefined ? {} : { insert: entry.insert }),
+  }))
   const payload = {
     name: profile.name,
+    bundles: profile.bundles,
+    compose,
     rows,
     warnings: [...profile.warnings].sort(compareText),
   }

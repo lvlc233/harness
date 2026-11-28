@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/bundle-host` exports two ordered row lists. `rows` mounts host integration that does not need an open session: the environment hook (`Current time`, `Working directory`, platform), `SubagentRuntime` with the local provider, the `delegate` tool, the `team`/`workflow` tools, local telemetry, the `harness` system-prompt section (preset, explicit `systemPrompt`, or the built-in default), the nearest `AGENTS.md` chain as a second section, the `<home>/plugins/*.mjs` host, and the history compactor for the agent driver. `sessionRows` mounts what only exists after the entrance opened a session and created the agent: the session title (explicit or auto-derived) and the `feedback`, `schedule_create`, and goal tools.
+`@new-harness/bundle-host` exports two ordered row lists. `rows` mounts host integration that does not need an open session: the environment hook (`Current time`, `Working directory`, platform), `SubagentRuntime` with the local provider, the `delegate` tool, the `team`/`workflow` tools, local telemetry, the `harness` system-prompt section (preset, explicit `systemPrompt`, or the built-in default), the nearest `AGENTS.md` chain as a second section, the `<home>/plugins/*.mjs` host, and the history compactor for the agent driver. `sessionRows` mounts what only exists after the entrance opened a session and created the agent: the session title (explicit or auto-derived) and the `feedback`, `schedule_create`, and goal tools. `profileBundle` (`{ id: "@new-harness/bundle-host", rows, sessionRows }`) wraps both lists for `loadBundles()`.
 
 ## Table of Contents
 
@@ -61,7 +61,7 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 
 ## Understand the implementation
 
-The split between the two lists is not stylistic: `watchAutoTitle` needs the opened record, `feedback` needs the session id, and `schedule_create` needs the agent handle, so those rows cannot mount before `ctx.sessionPersistence.open()` and `ctx.agents.create()` have run. Everything in `rows` only registers hooks, listeners, tools, and context sections, which the loop reads at request time, so mounting the whole batch after the core and tools bundles is behavior-neutral.
+`delegate` and `team` also depend on the `subagents` row through `state.subagents`: the `subagents` row records whether the runtime is actually mounted, and the two tool rows return early when it is not. That is what makes `compose` able to delete the `subagents` row without leaving `delegate` mounted against a missing `ctx.subagents`. The split between the two lists is not stylistic: `watchAutoTitle` needs the opened record, `feedback` needs the session id, and `schedule_create` needs the agent handle, so those rows cannot mount before `ctx.sessionPersistence.open()` and `ctx.agents.create()` have run. Everything in `rows` only registers hooks, listeners, tools, and context sections, which the loop reads at request time, so mounting the whole batch after the core and tools bundles is behavior-neutral.
 
 Compared with the old single-function `createHarness`, the order within the host batch is preserved (`environment → subagents → delegate → team → telemetry → system-prompt → project-instructions → plugins → compaction`). The relative position of `environment` (used to mount before the agent service) and `plugins` (used to mount before web/sandbox/shell) changed because the bundles are applied in a fixed core → tools → host order; neither depends on being first.
 

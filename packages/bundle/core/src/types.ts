@@ -17,6 +17,7 @@ import type { ShellApprover } from '@new-harness/tool-shell'
 import type { WebSearch } from '@new-harness/tool-web'
 import type { PluginInfo } from '@new-harness/plugin'
 import type { Preset } from '@new-harness/preset'
+import type { ResolvedProfile } from '@new-harness/profile'
 import type { OpenedSession } from '@new-harness/session-persistence-jsonl'
 import type { Telemetry } from '@new-harness/telemetry'
 
@@ -44,6 +45,13 @@ export interface ComposeState {
   telemetry?: Telemetry
   /** 插件加载结果；`plugins` 行写入，禁用时是空数组。 */
   plugins: readonly PluginInfo[]
+  /**
+   * subagent 运行时是否已挂上；`subagents` 行写入。
+   *
+   * `delegate` / `team` 行读它，这样 profile 用 compose 删掉 `subagents` 行时，
+   * 依赖它的工具行也会自动退出，而不是挂上调用不到服务的工具。
+   */
+  subagents?: boolean
   /** 历史压缩函数；`compaction` 行写入。 */
   compact?: HistoryCompactor
 }
@@ -76,6 +84,13 @@ export interface SessionComposeInput extends BaseComposeInput {
 
 /** `createHarness` 的选项；行 bundle 与 base 共用同一份输入类型。 */
 export interface HarnessOptions {
+  /**
+   * 已解析的 profile：决定加载哪些 bundle、如何覆盖行。
+   *
+   * 缺省时按 `core → tools → host` 组装，等价于切片 1 的硬编码顺序。显式给出
+   * 时，`bundles` 决定包与会话后行，`compose` 决定行的删除、配置替换与重排。
+   */
+  readonly profile?: ResolvedProfile
   /** 工作目录；文件工具限制在这里。缺省为进程 cwd。 */
   readonly cwd?: string
   /** harness home；缺省按 HARNESS_HOME 或 `<cwd>/.harness`。 */

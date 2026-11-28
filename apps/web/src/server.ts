@@ -31,8 +31,13 @@ import { projectTurns } from '@new-harness/session-projection'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { deletePreset, loadPresets, readPresetFile, writePreset } from '@new-harness/preset'
 
-/** `startWebHost()` 的选项。 */
-export interface WebHostOptions extends HarnessOptions {
+/**
+ * `startWebHost()` 的选项。
+ *
+ * 不含 `HarnessOptions.profile`：Web 入口的 `profile` 是 profile 名（`--profile`），
+ * 服务端自己 `loadProfile()` 后把解析结果传给 `createHarness`。
+ */
+export interface WebHostOptions extends Omit<HarnessOptions, 'profile'> {
   /** 监听端口；默认 4173，0 表示随机端口。 */
   readonly port?: number
   /** 监听地址；默认 127.0.0.1。 */
@@ -931,14 +936,16 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       cwd,
       home,
       approve,
+      profile: resolvedProfile,
       ...(routeOption === undefined ? {} : { route: routeOption }),
       ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
       ...(target.preset === undefined ? {} : { preset: target.preset }),
     })
+    for (const warning of harness.composeWarnings) process.stderr.write(`profile: ${warning}\n`)
     sessionId = harness.sessionId
     return harness
   }
-  const initial: Harness = await build({}, options)
+  const initial: Harness = await build({}, baseOptions)
   const sessionHost = new SessionHost({
     initial,
     create: async (target) => build(target),

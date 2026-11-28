@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/bundle-host` 导出两串有序行。`rows` 挂不需要已打开会话的宿主集成：环境 hook（`Current time`、`Working directory`、平台）、`SubagentRuntime` 与本地 provider、`delegate` 工具、`team`/`workflow` 工具、本地遥测、`harness` system prompt section（preset、显式 `systemPrompt` 或内置默认）、最近一层 `AGENTS.md` 链组成的第二个 section、`<home>/plugins/*.mjs` 插件宿主，以及给 agent driver 用的历史压缩函数。`sessionRows` 挂只有入口开完会话、建完 agent 之后才存在的东西：会话标题（显式或自动派生）与 `feedback`、`schedule_create`、goal 工具。
+`@new-harness/bundle-host` 导出两串有序行。`rows` 挂不需要已打开会话的宿主集成：环境 hook（`Current time`、`Working directory`、平台）、`SubagentRuntime` 与本地 provider、`delegate` 工具、`team`/`workflow` 工具、本地遥测、`harness` system prompt section（preset、显式 `systemPrompt` 或内置默认）、最近一层 `AGENTS.md` 链组成的第二个 section、`<home>/plugins/*.mjs` 插件宿主，以及给 agent driver 用的历史压缩函数。`sessionRows` 挂只有入口开完会话、建完 agent 之后才存在的东西：会话标题（显式或自动派生）与 `feedback`、`schedule_create`、goal 工具。`profileBundle`（`{ id: "@new-harness/bundle-host", rows, sessionRows }`）把两串行一起包给 `loadBundles()`。
 
 ## Table of Contents
 
@@ -61,7 +61,7 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 
 ## Understand the implementation
 
-拆成两个列表不是风格问题：`watchAutoTitle` 要已打开的 record，`feedback` 要 session id，`schedule_create` 要 agent handle，所以这几行不可能在 `ctx.sessionPersistence.open()` 与 `ctx.agents.create()` 之前挂。`rows` 里的行只登记 hook、监听、工具与 context section，loop 在组装请求时才读它们，因此整批排在 core 与 tools 之后行为不变。
+`delegate` 与 `team` 还通过 `state.subagents` 依赖 `subagents` 行：`subagents` 行记下运行时是否真的挂上，这两个工具行在没挂时直接退出。这样 `compose` 删掉 `subagents` 行时，不会留下一个调用不到 `ctx.subagents` 的 `delegate`。拆成两个列表不是风格问题：`watchAutoTitle` 要已打开的 record，`feedback` 要 session id，`schedule_create` 要 agent handle，所以这几行不可能在 `ctx.sessionPersistence.open()` 与 `ctx.agents.create()` 之前挂。`rows` 里的行只登记 hook、监听、工具与 context section，loop 在组装请求时才读它们，因此整批排在 core 与 tools 之后行为不变。
 
 与旧的单函数 `createHarness` 相比，host 批内顺序保留（`environment → subagents → delegate → team → telemetry → system-prompt → project-instructions → plugins → compaction`）。`environment`（旧位置在 agent 服务之前）与 `plugins`（旧位置在 web/sandbox/shell 之前）的相对位置变了，因为 bundle 固定按 core → tools → host 应用；这两行都不依赖先挂。
 

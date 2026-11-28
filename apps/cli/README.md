@@ -62,7 +62,7 @@ Inside the REPL:
 
 `new-harness providers [--home <dir>] [--json]` prints the mounted provider catalog: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the `<home>/llm.json` diagnostics (`Harness.llmWarnings`). `--json` prints `{ providers, warnings }`. It calls no model and needs no API key; a rejected override or an unknown provider still exits 0.
 
-Profile precedence is explicit flag > `<home>/settings.json` > profile row > `createHarness` default; a `--preset` wins over a non-default profile `route` row.
+Profile precedence is explicit flag > `<home>/settings.json` > profile row > `createHarness` default; a `--preset` wins over a non-default profile `route` row. The whole resolved profile is passed to `createHarness`, so its `bundles` select the bundle packages and its `compose` patches their rows; `compose` entries that cannot be applied (unknown row id, missing insert anchor) are printed to stderr as `profile: compose: ...` without stopping the session, and `--dump-profile` prints `bundles`/`compose` alongside the resolved rows.
 
 ## Known Limitations
 

@@ -16,7 +16,7 @@ npm run web -- --preset coder --yes
 
 打开打印出的地址。`Ctrl+C` 停止服务并释放 harness。配置 token 时用 `<url>/?token=<secret>` 打开，页面才能给 API 调用带上鉴权。
 
-每个会话以 profile 为底，再叠加显式的 `WebHostOptions` 字段；会话 `preset` 会压过非缺省的 profile `route` 行。`--dump-profile` 只加载一次、打印后退出，不会打开端口。
+每个会话以 profile 为底，再叠加显式的 `WebHostOptions` 字段；会话 `preset` 会压过非缺省的 profile `route` 行。`--dump-profile` 只加载一次、打印后退出，不会打开端口。解析后的 profile 会作为 `profile` 传给 `createHarness`，所以它的 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；被忽略的 compose 条目在组装 harness 时以 `profile: compose: ...` 写到 stderr。`WebHostOptions.profile` 仍然是 profile *名*——服务端解析它，再传 `ResolvedProfile` 本身。
 
 ## API
 

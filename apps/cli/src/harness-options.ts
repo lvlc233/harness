@@ -1,15 +1,17 @@
 /**
- * 把 profile 行、宿主设置与显式 flag 合成 `createHarness` 的选项。
+ * 把 profile 解析结果、宿主设置与显式 flag 合成 `createHarness` 的选项。
  *
  * 优先级：显式 flag > `<home>/settings.json` > profile 行 > createHarness 缺省。
- * profile 行已经在别处映射好，这里只处理覆盖顺序与 route/preset 的例外。
+ * 除了把行映射成能力选项，还要把整个 {@link ResolvedProfile} 原样传下去——
+ * `bundles` / `compose` 是组装期输入，不能从选项里反推。
  *
  * @module @new-harness/cli/harness-options
  */
 
 import { DEFAULT_ROUTE } from '@new-harness/base'
 import type { HarnessOptions } from '@new-harness/base'
-import type { ProfileOptions, ProfileRoute } from '@new-harness/profile'
+import { rowsToOptions } from '@new-harness/profile'
+import type { ProfileRoute, ResolvedProfile } from '@new-harness/profile'
 import type { Settings } from '@new-harness/settings'
 import { readOnlyToolPolicy } from '@new-harness/tool-policy'
 
@@ -82,15 +84,16 @@ function resolveRoute(
  * @param flags - 解析后的 chat/run 参数。
  * @param home - 已解析的 harness home。
  * @param settings - `<home>/settings.json`。
- * @param profile - profile 行映射出的选项。
+ * @param resolved - 已解析的 profile：行映射成能力选项，整体作为 `profile` 传下去。
  * @returns createHarness 的选项；profile 是底，后写的字段覆盖它。
  */
 export function harnessOptionsFromProfile(
   flags: HarnessFlagArgs,
   home: string,
   settings: Settings,
-  profile: ProfileOptions,
+  resolved: ResolvedProfile,
 ): HarnessOptions {
+  const profile = rowsToOptions(resolved.rows)
   const cwd = flags.cwd ?? settings.cwd
   const preset = flags.preset ?? settings.preset ?? profile.preset
   // route 单独算：直接展开 profile 会把它的 route 一并带上，显式 preset 就压不过它。
@@ -102,6 +105,7 @@ export function harnessOptionsFromProfile(
     profileRoute,
   )
   return {
+    profile: resolved,
     ...profileCapabilities,
     ...(route === undefined ? {} : { route }),
     ...(cwd === undefined ? {} : { cwd }),

@@ -22,7 +22,7 @@ import { projectTurns } from '@new-harness/session-projection'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { loadPresets } from '@new-harness/preset'
-import { DEFAULT_PROFILE_NAME, dumpProfile, loadProfile, rowsToOptions } from '@new-harness/profile'
+import { DEFAULT_PROFILE_NAME, dumpProfile, loadProfile } from '@new-harness/profile'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
@@ -212,6 +212,7 @@ async function main(): Promise<void> {
 
   if (parsed.command === 'providers') {
     const home = parsed.home ?? resolveHarnessHome()
+    // providers 只做诊断，不接受 --profile：用默认 profile 组装。
     const harness = await createHarness({ home })
     try {
       const providers = harness.ctx.llm.listProviders()
@@ -251,12 +252,7 @@ async function main(): Promise<void> {
   const commands = await loadCommands(settingsHome)
   const profile = await loadProfile(settingsHome, parsed.profile ?? DEFAULT_PROFILE_NAME)
   writeProfileWarnings(profile.warnings)
-  const baseOptions = harnessOptionsFromProfile(
-    parsed,
-    settingsHome,
-    settings,
-    rowsToOptions(profile.rows),
-  )
+  const baseOptions = harnessOptionsFromProfile(parsed, settingsHome, settings, profile)
   if (parsed.command === 'run') {
     const result = await runOnce(parsed.prompt, {
       ...baseOptions,
@@ -309,6 +305,7 @@ async function main(): Promise<void> {
   for (const plugin of harness.plugins) {
     if (plugin.error !== undefined) stdout.write(`[plugin] ${plugin.name}: ${plugin.error}\n`)
   }
+  writeProfileWarnings(harness.composeWarnings)
   rl = createInterface({ input: stdin, output: stdout, terminal: true })
 
   let running = false

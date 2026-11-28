@@ -26,7 +26,7 @@ import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { mountFeedbackTool } from '@new-harness/feedback'
 import { mountGoalTools } from '@new-harness/goal'
 import { PluginHost } from '@new-harness/plugin'
-import type { RowMount } from '@new-harness/profile'
+import type { ProfileBundle, RowMount } from '@new-harness/profile'
 import { mountScheduleTools } from '@new-harness/schedule'
 import { watchAutoTitle } from '@new-harness/session-title'
 import { SubagentRuntime } from '@new-harness/subagent'
@@ -58,7 +58,10 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   {
     id: 'subagents',
     mount: (ctx, input) => {
-      if (input.options.subagents === false) return
+      if (input.options.subagents === false) {
+        input.state.subagents = false
+        return
+      }
       const subagents = new SubagentRuntime(ctx)
       subagents.registerProvider(new LocalSubagentProvider(ctx, {
         route: input.state.route,
@@ -66,19 +69,22 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
         root: input.cwd,
         ...(input.state.preset?.maxSteps === undefined ? {} : { maxSteps: input.state.preset.maxSteps }),
       }))
+      input.state.subagents = true
     },
   },
   {
+    // 依赖 `subagents` 行：profile 可以用 compose 把那一行删掉，这时 delegate 与
+    // team 必须先于工具声明退出，否则会挂上用不到的 ctx.subagents。
     id: 'delegate',
     mount: (ctx, input) => {
-      if (input.options.subagents === false) return
+      if (input.state.subagents !== true) return
       new SubagentDelegateTool(ctx)
     },
   },
   {
     id: 'team',
     mount: (ctx, input) => {
-      if (input.options.subagents === false || input.options.team === false) return
+      if (input.state.subagents !== true || input.options.team === false) return
       new TeamTools(ctx)
     },
   },
@@ -169,3 +175,14 @@ export const sessionRows: readonly RowMount<SessionComposeInput>[] = Object.free
       : mountGoalTools(ctx, { home: input.home }),
   },
 ])
+
+/**
+ * 供 profile 的 `loadBundles()` 使用：host 行与会话后行作为独立 bundle 的声明。
+ *
+ * 两批行都要导出：只给 `rows` 会让 `sessionRows` 在 profile 组装时丢失。
+ */
+export const profileBundle: ProfileBundle<BaseComposeInput, SessionComposeInput> = Object.freeze({
+  id: '@new-harness/bundle-host',
+  rows,
+  sessionRows,
+})

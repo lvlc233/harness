@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/bundle-tools` exports `rows`, an ordered list of `RowMount<BaseComposeInput>` that mounts every capability provider and tool plugin the harness ships: `LocalFsProvider`, `FsObservationPolicy`, the subprocess backend, `read_file`/`write_file`/`list_dir`, `find_files`/`search_text`, the read-only git tools, `job_*`, `todo_*`, `ask_user` (when `ask` is given), `skill_*` from `<home>/skills`, MCP tools from `<home>/mcp.json`, LSP tools, `session_*`, memory tools, `fetch_url` plus optional `web_search`, the sandbox policy, `LocalShellProvider`, and `run_command`. Every row wraps the old `new X(ctx, opts)` / `mountX(ctx, opts)` call and hands its disposer to the row contract.
+`@new-harness/bundle-tools` exports `rows`, an ordered list of `RowMount<BaseComposeInput>` that mounts every capability provider and tool plugin the harness ships: `LocalFsProvider`, `FsObservationPolicy`, the subprocess backend, `read_file`/`write_file`/`list_dir`, `find_files`/`search_text`, the read-only git tools, `job_*`, `todo_*`, `ask_user` (when `ask` is given), `skill_*` from `<home>/skills`, MCP tools from `<home>/mcp.json`, LSP tools, `session_*`, memory tools, `fetch_url` plus optional `web_search`, the sandbox policy, `LocalShellProvider`, and `run_command`. Every row wraps the old `new X(ctx, opts)` / `mountX(ctx, opts)` call and hands its disposer to the row contract. `profileBundle` (`{ id: "@new-harness/bundle-tools", rows }`) is the same list wrapped for `loadBundles()`.
 
 ## Table of Contents
 

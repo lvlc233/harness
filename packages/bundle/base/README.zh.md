@@ -1,5 +1,5 @@
 ---
-description: "基础组装入口：应用 core/tools/host 三组行，打开或恢复 JSONL 会话，创建一个可对话的 agent，返回 context、agent、record、session id、home、provider 诊断、遥测、插件与 dispose()。"
+description: "基础组装入口：按 profile 选择加载 bundle、用 compose 给行打补丁，打开或恢复 JSONL 会话，创建一个可对话的 agent，返回 context、agent、record、session id、home、provider 与 compose 诊断、遥测、插件与 dispose()。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/base` 是所有入口共享的入口。`createHarness(options)` 依次应用三组有序行——`@new-harness/bundle-core`（服务、会话与 provider 解析）、`@new-harness/bundle-tools`（文件/搜索/git/shell/mcp/lsp/web/skill 工具与 sandbox）、`@new-harness/bundle-host`（环境、subagent、遥测、system prompt、插件、压缩）——再打开或恢复 JSONL 会话，创建一个绑定该 record 与模型路由的 agent，并挂上会话之后的行（标题、feedback、schedule、goal）。返回 context、agent handle、record、session id、home、provider 配置诊断 `llmWarnings`、遥测、插件结果与 `dispose()`。`composeHarness(ctx, options)` 是同一套组装但不打开会话、不建 agent；`DEFAULT_ROUTE` 从 core bundle 再导出。
+`@new-harness/base` 是所有入口共享的入口。`createHarness(options)` 先按 profile 选出的 bundle（`options.profile.bundles`，缺省就是同样这三组有序 bundle——`@new-harness/bundle-core` 管服务与会话/provider 解析、`@new-harness/bundle-tools` 管文件/搜索/git/shell/mcp/lsp/web/skill 工具与 sandbox、`@new-harness/bundle-host` 管环境、subagent、遥测、system prompt、插件、压缩）加载行，应用 profile 的 `compose` 覆盖，再打开或恢复 JSONL 会话，创建一个绑定该 record 与模型路由的 agent，并挂上会话之后的行（标题、feedback、schedule、goal）。返回 context、agent handle、record、session id、home、provider 配置诊断 `llmWarnings`、compose 诊断 `composeWarnings`、遥测、插件结果与 `dispose()`。`composeHarness(ctx, options)` 是同一套组装但不打开会话、不建 agent；`DEFAULT_ROUTE` 从 core bundle 再导出。
 
 ## Table of Contents
 
@@ -33,12 +33,14 @@ harness.agent.send({ content: 'hello' })
 await harness.agent.whenIdle()
 console.log(harness.record.deriveMessages().at(-1))
 console.log(harness.llmWarnings) // <home>/llm.json 缺失或完全合法时为 []
+console.log(harness.composeWarnings) // 除非某条 compose 覆盖被忽略，否则为 []
 
 await harness.dispose()
 ```
 
 选项：
 
+- `profile`——`loadProfile(home, name)` 得到的 `ResolvedProfile`：`bundles` 选择加载哪些 bundle 包（空或缺省即 core → tools → host），`compose` 给它们的行打补丁（`disabled`、整行 `config`、`insert.before/after`）；应用不了的条目进 `composeWarnings`，不抛错；
 - `cwd`——文件工具的工作目录，默认 `process.cwd()`；
 - `home`——harness home，默认 `HARNESS_HOME` 或 `<cwd>/.harness`；provider 配置从这里读 `<home>/llm.json`；
 - `route`——`{ provider, model }`，默认 `deepseek/deepseek-chat`；
@@ -83,13 +85,14 @@ const ctx = new Context()
 const composed = await composeHarness(ctx, { cwd, home })
 // 行已挂好，但还没打开会话
 console.log(composed.route, composed.preset, composed.llmWarnings, composed.compact)
+console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 ```
 
 ## Understand the implementation
 
-`composeHarness()` 先建一份共享输入（`options`、解析后的 `cwd`/`home`、可变 `state` 袋），再按固定顺序应用行：`core.rows` → `tools.rows` → `host.rows`。core 里的 `session` 行把要打开的会话 id、preset 与模型路由解析进 `state`，审批与工具策略才读得到它们。provider、prompt section、插件与压缩函数都在 agent 之前挂好，所以它们在“会话之前”的列表里。
+`composeHarness()` 先建一份共享输入（`options`、解析后的 `cwd`/`home`、可变 `state` 袋），再确定 bundle 名——`options.profile.bundles` 非空时用它，否则用 `DEFAULT_BUNDLE_NAMES`（`@new-harness/bundle-core`、`@new-harness/bundle-tools`、`@new-harness/bundle-host`）——用 `loadBundles()` 加载，按这个顺序把 `rows`/`sessionRows` 用 `resolveComposeRows(bundles, options.profile.compose)` 展开并打补丁，最后一次 `applyRows()` 挂载。不传 profile 时这就是原来的 `core.rows` → `tools.rows` → `host.rows` 顺序，三组行之间没有重复 id，所以逐行等价。core 里的 `session` 行把要打开的会话 id、preset 与模型路由解析进 `state`，审批与工具策略才读得到它们。provider、prompt section、插件与压缩函数都在 agent 之前挂好，所以它们在“会话之前”的列表里。profile 若不含 host bundle 就没有 `compaction` 行，`compact` 直接缺席，loop 不做历史压缩。
 
-组装完成后，`createHarness()` 打开会话（`sessionId`、`resume` 时最近一个、否则新 id），新建会话时写入 provider/model/preset 元数据，按 preset 的工具策略建 agent 并把压缩函数作为 loop driver 的 `compact`，adopt agent scope，最后用带 opened 与 agent handle 的输入应用 `host.sessionRows`（标题、feedback、schedule、goal）。
+组装完成后，`createHarness()` 打开会话（`sessionId`、`resume` 时最近一个、否则新 id），新建会话时写入 provider/model/preset 元数据，按 preset 的工具策略建 agent 并把压缩函数作为 loop driver 的 `compact`，adopt agent scope，最后用带 opened 与 agent handle 的输入应用组装出的 `sessionRows`（标题、feedback、schedule、goal——bundle 与覆盖之后剩下哪些就挂哪些）。
 
 `dispose()` 先销毁 agent，再 `ctx.fiber.dispose()`。行清理、服务拆除与 JSONL 持久化 flush 都走这条级联，按挂载逆序执行；promise resolve 时会话文件已经完整。
 
@@ -98,7 +101,7 @@ console.log(composed.route, composed.preset, composed.llmWarnings, composed.comp
 - [`@new-harness/bundle-core`](../core/README.md)——服务、会话/preset 解析、provider 与 `<home>/llm.json`。
 - [`@new-harness/bundle-tools`](../tools/README.md)——能力行。
 - [`@new-harness/bundle-host`](../host/README.md)——环境、subagent、prompt、插件、压缩、会话之后的工具。
-- [`@new-harness/profile`](../../boot/profile/README.md)——`RowMount` 与 `applyRows`。
+- [`@new-harness/profile`](../../boot/profile/README.md)——`RowMount`、`applyRows`、`loadBundles`、`resolveComposeRows`。
 - [`@new-harness/preset`](../../preset/preset/README.md)——preset 选择的模式。
 - [`@new-harness/loop`](../../agent/loop/README.md)——跑轮次的 driver。
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md)——会话文件。
@@ -122,7 +125,8 @@ system section、环境块、指令、对话历史与工具 schema 每一步都�
 ## Known Limitations and Deferred Work
 
 - **一个 harness 一个主 agent。** subagent 与 team 可以在运行时起，但 context 里只有一份主 agent handle。
-- **行顺序固定。** 三组行按 core → tools → host 应用；要别的顺序就自己组行列表。
+- **行顺序由 profile 决定。** 缺省是 core → tools → host；`profile.bundles` 可以重排或整包去掉，`compose` 可以删行、挪行。破坏文档化依赖的重排（provider 挪到消费者之后）会在挂载时失败——只有 `subagents` → `delegate`/`team` 这条级联在代码里强制。
+- **compose 不能新增行。** `compose` 只能改 bundle 已导出的行；新行要由导出它的 bundle 提供。
 - **会话之后的行依赖入口。** `title`/`feedback`/`schedule`/`goal` 由 `createHarness()` 挂；只调 `composeHarness()` 不会挂它们。
 - **不能重配置。** `createHarness()` 每进程/会话跑一次；`llm.json`、skills、MCP 服务器与插件都没有热重载。
 - **sandbox 是策略或写限制。** `sandbox-local` 是命令禁用表；`windows-low` 限制写但不限读与网络。文件工具守住工作目录边界；shell 执行审批钩子放行的命令。
@@ -131,6 +135,6 @@ system section、环境块、指令、对话历史与工具 schema 每一步都�
 
 ## Dev Note
 
-这个包现在刻意很薄：它拥有 `HarnessOptions`、`Harness`、组装顺序、开会话、建 agent 与 dispose。以前内联挂载的东西都在三个 bundle 里；`providers.ts` 与 `llm-config.ts` 已搬进 `@new-harness/bundle-core`。
+这个包现在刻意很薄：它拥有 `HarnessOptions`、`Harness`、bundle 选择、compose 应用、开会话、建 agent 与 dispose。以前内联挂载的东西都在三个 bundle 里；`providers.ts` 与 `llm-config.ts` 已搬进 `@new-harness/bundle-core`。
 
-`tests/base.spec.ts` 端到端覆盖组装行为（39 条契约测试）。`tests/llm-config.spec.ts` 用临时目录与假 descriptor 覆盖 `<home>/llm.json` 的解析、warning 路径与 apply 语义，不需要 key 也不联网。`npx tsx scripts/llm-providers.ts --json` 从种子临时 home 打印 provider 目录、合并后的模型与 warning；`--home <dir>` 可以看真实的 home。
+`tests/base.spec.ts` 端到端覆盖组装行为（39 条契约测试，profile 这一片没改它们——它们就是默认等价性的检查）。`tests/profile-compose.spec.ts` 补 profile 路径：只装 core 也必须能跑完一轮、`compose` 关掉 `web`/`subagents`、以及 `insert.before` 把 `todo` 与 `tool-fs` 的工具 schema 顺序翻过来。`tests/llm-config.spec.ts` 用临时目录与假 descriptor 覆盖 `<home>/llm.json` 的解析、warning 路径与 apply 语义，不需要 key 也不联网。`npx tsx scripts/llm-providers.ts --json` 从种子临时 home 打印 provider 目录、合并后的模型与 warning；`--home <dir>` 可以看真实的 home。

@@ -62,7 +62,7 @@ REPL 内：
 
 `new-harness providers [--home <dir>] [--json]` 打印已挂载的 provider 目录：每个 provider 的 id、`configured`、baseURL 来源（设置键与描述缺省值）和模型 id 列表，随后是 `<home>/llm.json` 的诊断（`Harness.llmWarnings`）。`--json` 输出 `{ providers, warnings }`。它不调用模型、不需要 API key；配置被拒或 provider 未挂载时退出码仍为 0。
 
-profile 的优先级是显式 flag > `<home>/settings.json` > profile 行 > `createHarness` 缺省；`--preset` 会压过非缺省的 profile `route` 行。
+profile 的优先级是显式 flag > `<home>/settings.json` > profile 行 > `createHarness` 缺省；`--preset` 会压过非缺省的 profile `route` 行。整个解析后的 profile 会传给 `createHarness`，所以 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；应用不了的 `compose` 条目（未知行 id、缺失 insert 锚点）以 `profile: compose: ...` 写到 stderr，不阻断会话；`--dump-profile` 的输出同时带 `bundles`/`compose`。
 
 ## Known Limitations
 

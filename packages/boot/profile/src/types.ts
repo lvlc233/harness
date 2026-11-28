@@ -27,17 +27,23 @@ export interface ProfileManifest {
   readonly name?: string
   /** 用户行；按 id 覆盖基线行。 */
   readonly rows?: readonly ProfileRow[]
-  /** 第 1 片只接受缺省、空数组或 `['base']`；其它值产生 warning 并被忽略。 */
+  /** 要组装的 bundle 包名；按数组顺序叠加，缺省 core → tools → host。 */
   readonly bundles?: readonly string[]
+  /** 组装期对 bundle 行的覆盖；按出现顺序生效。 */
+  readonly compose?: readonly ComposeOverride[]
 }
 
-/** 解析后的 profile：最终行、profile 名与解析期 warning。 */
+/** 解析后的 profile：最终行、bundle 名、行覆盖、profile 名与解析期 warning。 */
 export interface ResolvedProfile {
   /** profile 名；清单里写了 `name` 时以清单为准。 */
   readonly name: string
+  /** 要组装的 bundle 包名；缺省是 `DEFAULT_BUNDLE_NAMES`。 */
+  readonly bundles: readonly string[]
+  /** 组装期行覆盖；缺省空数组。 */
+  readonly compose: readonly ComposeOverride[]
   /** 基线行加上用户覆盖后的最终行。 */
   readonly rows: readonly ProfileRow[]
-  /** 未知行、重复行、被忽略的 bundles 等不影响解析的提示。 */
+  /** 未知行、重复行等不影响解析的提示。 */
   readonly warnings: readonly string[]
 }
 
@@ -111,12 +117,71 @@ export interface RowMount<T> {
   /** 行 id；同一批行里重复的 id 由后出现的行覆盖。 */
   readonly id: string
   /**
+   * 行配置；装配时原样作为第三个参数交给 `mount()`。
+   *
+   * bundle 自带缺省配置，`compose` 覆盖是整行替换，不做深合并。
+   */
+  readonly config?: Readonly<Record<string, unknown>>
+  /**
    * 执行挂载。
    * @param ctx - 承载该行的 context；行可以把 effect 都登记在它上面。
    * @param input - 该批行共享的输入，通常是入口解析出的选项与组装状态。
+   * @param config - 行配置；来自 `row.config`，没有时 undefined。
    * @returns 可选的清理函数；不需要清理时返回 void。
    */
-  mount(ctx: Context, input: T): void | (() => void) | Promise<void | (() => void)>
+  mount(
+    ctx: Context,
+    input: T,
+    config?: Readonly<Record<string, unknown>>,
+  ): void | (() => void) | Promise<void | (() => void)>
+}
+
+/**
+ * 一个 bundle 包导出的内容：可挂载的行。
+ *
+ * `rows` 在组装期挂载；`sessionRows` 要等会话打开、agent 建好之后再挂，所以
+ * 单独一批。两个泛型分开，是因为 session 输入比组装输入多出 `opened` 与
+ * `agent`，写死成后者会让 bundle-core 反向依赖装配层。
+ */
+export interface ProfileBundle<T = unknown, S = unknown> {
+  /** bundle 身份；缺省用 import 时使用的包名。 */
+  readonly id?: string
+  /** 组装期行，按依赖顺序排列。 */
+  readonly rows: readonly RowMount<T>[]
+  /** 开会话、建 agent 之后才挂的行。 */
+  readonly sessionRows?: readonly RowMount<S>[]
+}
+
+/**
+ * 组装期对某一行的覆盖。
+ *
+ * 三者可组合：`disabled` 删除、`config` 整行替换、`insert` 重排。`insert` 只
+ * 改位置，不复制行；锚点缺失时该条覆盖被忽略并记 warning。
+ */
+export interface ComposeOverride {
+  /** 要覆盖的行 id。 */
+  readonly id: string
+  /** 为真时删除该行。 */
+  readonly disabled?: boolean
+  /** 整行替换的配置；不深合并。 */
+  readonly config?: Readonly<Record<string, unknown>>
+  /** 重排目标：把该行挪到锚点行之前或之后。 */
+  readonly insert?: {
+    /** 锚点行 id；挪到它前面。 */
+    readonly before?: string
+    /** 锚点行 id；挪到它后面。 */
+    readonly after?: string
+  }
+}
+
+/** `resolveComposeRows()` 的结果：两批最终行与被忽略的覆盖。 */
+export interface ComposeResolution<T = unknown, S = unknown> {
+  /** 组装期的最终行，按挂载顺序排列。 */
+  readonly rows: readonly RowMount<T>[]
+  /** 会话打开后的最终行，按挂载顺序排列。 */
+  readonly sessionRows: readonly RowMount<S>[]
+  /** 未知行 id、缺失锚点等不影响组装的提示。 */
+  readonly warnings: readonly string[]
 }
 
 /**
@@ -124,8 +189,8 @@ export interface RowMount<T> {
  *
  * 顺序执行：前一行 `mount()` 完成后才开始下一行，因此行之间的依赖用数组顺序
  * 表达。同一 id 出现多次时只有最后一次声明被挂载（位置沿用第一次出现的位置，
- * 与 `resolveRows()` 的整行替换语义一致），为将来的 patch 留口。`mount()` 抛错
- * 时错误直接向上传播，已经挂上的行保持挂载状态，随 context dispose 一起拆掉。
+ * 与 `resolveRows()` 的整行替换语义一致）。`mount()` 抛错时错误直接向上传播，
+ * 已经挂上的行保持挂载状态，随 context dispose 一起拆掉。
  *
  * @param ctx - 承载所有行的 context。
  * @param rows - 行清单，按依赖顺序排列。
@@ -140,7 +205,7 @@ export async function applyRows<T>(
   const effective = new Map<string, RowMount<T>>()
   for (const row of rows) effective.set(row.id, row)
   for (const row of effective.values()) {
-    const cleanup = await row.mount(ctx, input)
+    const cleanup = await row.mount(ctx, input, row.config)
     if (typeof cleanup === 'function') ctx.effect(() => cleanup, `row:${row.id}`)
   }
 }

@@ -23,7 +23,7 @@ import { mountJobTools } from '@new-harness/jobs'
 import { mountLspTools } from '@new-harness/lsp'
 import { mountMcpTools } from '@new-harness/mcp'
 import { mountMemoryTools } from '@new-harness/memory'
-import type { RowMount } from '@new-harness/profile'
+import type { ProfileBundle, RowMount } from '@new-harness/profile'
 import { LocalSandboxProvider } from '@new-harness/sandbox-local'
 import { WindowsLowSandboxProvider } from '@new-harness/sandbox-windows-low'
 import { LocalShellProvider } from '@new-harness/shell-local'
@@ -154,3 +154,9 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     mount: (ctx, input) => mountShellTool(ctx, { cwd: input.cwd }),
   },
 ])
+
+/** 供 profile 的 `loadBundles()` 使用：tools 行作为独立 bundle 的声明。 */
+export const profileBundle: ProfileBundle<BaseComposeInput> = Object.freeze({
+  id: '@new-harness/bundle-tools',
+  rows,
+})

@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/bundle-tools` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，挂 harness 自带的全部能力 provider 与工具插件——`LocalFsProvider`、`FsObservationPolicy`、subprocess 后端、`read_file`/`write_file`/`list_dir`、`find_files`/`search_text`、只读 git 工具、`job_*`、`todo_*`、`ask_user`（给了 `ask` 时）、`<home>/skills` 的 `skill_*`、`<home>/mcp.json` 的 MCP 工具、LSP 工具、`session_*`、memory 工具、`fetch_url` 与可选的 `web_search`、sandbox 策略、`LocalShellProvider` 与 `run_command`。每行原样包住旧的 `new X(ctx, opts)` / `mountX(ctx, opts)`，把它的 disposer 交给行契约。
+`@new-harness/bundle-tools` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，挂 harness 自带的全部能力 provider 与工具插件——`LocalFsProvider`、`FsObservationPolicy`、subprocess 后端、`read_file`/`write_file`/`list_dir`、`find_files`/`search_text`、只读 git 工具、`job_*`、`todo_*`、`ask_user`（给了 `ask` 时）、`<home>/skills` 的 `skill_*`、`<home>/mcp.json` 的 MCP 工具、LSP 工具、`session_*`、memory 工具、`fetch_url` 与可选的 `web_search`、sandbox 策略、`LocalShellProvider` 与 `run_command`。每行原样包住旧的 `new X(ctx, opts)` / `mountX(ctx, opts)`，把它的 disposer 交给行契约。`profileBundle`（`{ id: "@new-harness/bundle-tools", rows }`）是同一串行给 `loadBundles()` 用的包装。
 
 ## Table of Contents
 

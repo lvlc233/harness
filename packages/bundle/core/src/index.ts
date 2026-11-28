@@ -23,7 +23,7 @@ import LlmRegistry from '@new-harness/llm'
 import type { ModelRoute } from '@new-harness/llm'
 import AgentLoop from '@new-harness/loop'
 import { getPreset } from '@new-harness/preset'
-import type { RowMount } from '@new-harness/profile'
+import type { ProfileBundle, RowMount } from '@new-harness/profile'
 import RecordStore from '@new-harness/record'
 import { ScopeRegistry } from '@new-harness/scope'
 import SessionPersistence, { readSessionMeta } from '@new-harness/session-persistence-jsonl'
@@ -173,3 +173,9 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     },
   },
 ])
+
+/** 供 profile 的 `loadBundles()` 使用：core 行作为独立 bundle 的声明。 */
+export const profileBundle: ProfileBundle<BaseComposeInput> = Object.freeze({
+  id: '@new-harness/bundle-core',
+  rows,
+})

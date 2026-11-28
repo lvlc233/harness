@@ -1,5 +1,5 @@
 ---
-description: "Base harness entry: apply the core/tools/host row bundles, open or restore a JSONL session, create one conversational agent, and return the context, agent, record, session id, home, provider diagnostics, telemetry, plugins, and dispose()."
+description: "Base harness entry: load the bundles a profile selects, apply its compose patch to their rows, open or restore a JSONL session, create one conversational agent, and return the context, agent, record, session id, home, provider and compose diagnostics, telemetry, plugins, and dispose()."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/base` is the entry every surface shares. `createHarness(options)` applies three ordered row bundles — `@new-harness/bundle-core` (services, session/provider resolution), `@new-harness/bundle-tools` (file/search/git/shell/mcp/lsp/web/skill tools and the sandbox), and `@new-harness/bundle-host` (environment, subagents, telemetry, system prompt, plugins, compaction) — then opens or restores the JSONL session, creates one agent bound to that record and model route, and mounts the post-session rows (title, feedback, schedule, goal). It returns the context, agent handle, record, session id, home, provider diagnostics as `llmWarnings`, telemetry, plugin results, and `dispose()`. `composeHarness(ctx, options)` is the same assembly without opening a session or creating the agent; `DEFAULT_ROUTE` is re-exported from the core bundle.
+`@new-harness/base` is the entry every surface shares. `createHarness(options)` loads the bundles the profile selects (`options.profile.bundles`, defaulting to the same three ordered bundles — `@new-harness/bundle-core` for services/session/provider resolution, `@new-harness/bundle-tools` for file/search/git/shell/mcp/lsp/web/skill tools and the sandbox, and `@new-harness/bundle-host` for environment, subagents, telemetry, system prompt, plugins, compaction), applies the profile's `compose` overrides to their rows, then opens or restores the JSONL session, creates one agent bound to that record and model route, and mounts the post-session rows (title, feedback, schedule, goal). It returns the context, agent handle, record, session id, home, provider diagnostics as `llmWarnings`, compose diagnostics as `composeWarnings`, telemetry, plugin results, and `dispose()`. `composeHarness(ctx, options)` is the same assembly without opening a session or creating the agent; `DEFAULT_ROUTE` is re-exported from the core bundle.
 
 ## Table of Contents
 
@@ -33,12 +33,14 @@ harness.agent.send({ content: 'hello' })
 await harness.agent.whenIdle()
 console.log(harness.record.deriveMessages().at(-1))
 console.log(harness.llmWarnings) // [] when <home>/llm.json is absent or fully valid
+console.log(harness.composeWarnings) // [] unless a compose override was ignored
 
 await harness.dispose()
 ```
 
 Options:
 
+- `profile` — a `ResolvedProfile` from `loadProfile(home, name)`: `bundles` picks the bundle packages (empty or absent means core → tools → host), `compose` patches their rows (`disabled`, whole-`config`, `insert.before/after`); entries that cannot be applied become `composeWarnings` instead of errors;
 - `cwd` — working directory for the file tools, default `process.cwd()`;
 - `home` — harness home, default `HARNESS_HOME` or `<cwd>/.harness`; provider configuration is read from `<home>/llm.json`;
 - `route` — `{ provider, model }`, default `deepseek/deepseek-chat`;
@@ -83,13 +85,14 @@ const ctx = new Context()
 const composed = await composeHarness(ctx, { cwd, home })
 // rows are mounted; nothing is opened yet
 console.log(composed.route, composed.preset, composed.llmWarnings, composed.compact)
+console.log(composed.sessionRows) // already patched by profile.compose
 ```
 
 ## Understand the implementation
 
-`composeHarness()` builds one shared input (`options`, resolved `cwd`/`home`, and a mutable `state` bag), then applies the rows in a fixed order: `core.rows` → `tools.rows` → `host.rows`. Within core, the `session` row resolves the requested session id, the preset, and the model route into `state` before approval and tool policy read them. Providers, prompt sections, plugins, and the compactor are mounted before the agent exists; that is why they are in the pre-session lists.
+`composeHarness()` builds one shared input (`options`, resolved `cwd`/`home`, and a mutable `state` bag), then loads the bundle names — `options.profile.bundles` when it is non-empty, `DEFAULT_BUNDLE_NAMES` (`@new-harness/bundle-core`, `@new-harness/bundle-tools`, `@new-harness/bundle-host`) otherwise — with `loadBundles()`, flattens their `rows`/`sessionRows` in that order with `resolveComposeRows(bundles, options.profile.compose)`, and mounts the result with one `applyRows()` call. With no profile this is byte-for-byte the old `core.rows` → `tools.rows` → `host.rows` order, because no row id repeats across the three bundles. Within core, the `session` row resolves the requested session id, the preset, and the model route into `state` before approval and tool policy read them. Providers, prompt sections, plugins, and the compactor are mounted before the agent exists; that is why they are in the pre-session lists. A profile without the host bundle has no `compaction` row, so `compact` is simply absent and the loop runs without history compaction.
 
-After composing, `createHarness()` opens the session (`sessionId`, or the latest one for `resume`, or a new id), writes provider/model/preset metadata when the session is new, creates the agent with the preset's tool scoping and the compactor as the loop driver's `compact`, adopts the agent scope, and applies `host.sessionRows` (title, feedback, schedule, goal) with an input that carries the opened session and the agent handle.
+After composing, `createHarness()` opens the session (`sessionId`, or the latest one for `resume`, or a new id), writes provider/model/preset metadata when the session is new, creates the agent with the preset's tool scoping and the compactor as the loop driver's `compact`, adopts the agent scope, and applies the composed `sessionRows` (title, feedback, schedule, goal — whatever the bundles and overrides left) with an input that carries the opened session and the agent handle.
 
 `dispose()` disposes the agent first, then `ctx.fiber.dispose()`. Row cleanups, service teardown, and the JSONL persistence flush all run through that cascade, in reverse mount order; the session file is complete when the promise resolves.
 
@@ -98,7 +101,7 @@ After composing, `createHarness()` opens the session (`sessionId`, or the latest
 - [`@new-harness/bundle-core`](../core/README.md) — services, session/preset resolution, providers, and `<home>/llm.json`.
 - [`@new-harness/bundle-tools`](../tools/README.md) — the capability rows.
 - [`@new-harness/bundle-host`](../host/README.md) — environment, subagents, prompts, plugins, compaction, post-session tools.
-- [`@new-harness/profile`](../../boot/profile/README.md) — `RowMount` and `applyRows`.
+- [`@new-harness/profile`](../../boot/profile/README.md) — `RowMount`, `applyRows`, `loadBundles`, `resolveComposeRows`.
 - [`@new-harness/preset`](../../preset/preset/README.md) — modes a preset selects.
 - [`@new-harness/loop`](../../agent/loop/README.md) — the driver that runs turns.
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md) — session files.
@@ -122,7 +125,8 @@ A stable system section and prefix allow provider-side prefix reuse; the environ
 ## Known Limitations and Deferred Work
 
 - **One main agent per harness.** Subagents and teams can be started at runtime, but the context has exactly one primary agent handle.
-- **Row order is fixed.** The three bundles are applied in core → tools → host order; a caller that needs something else composes its own row list.
+- **Bundle order is the profile's.** The default is core → tools → host; `profile.bundles` reorders or drops whole bundles, and `compose` can delete or reposition individual rows. A reorder that breaks a documented dependency (a provider moved behind its consumer) fails at mount time — only the `subagents` → `delegate`/`team` cascade is enforced in code.
+- **Compose cannot add rows.** `compose` patches rows a bundle exported; new rows need a bundle that exports them.
 - **Post-session rows need the entrance.** `title`/`feedback`/`schedule`/`goal` are mounted by `createHarness()`; calling `composeHarness()` alone leaves them out.
 - **No reconfiguration.** `createHarness()` runs once per process/session; there is no hot reload of `llm.json`, skills, MCP servers, or plugins.
 - **Sandbox is policy or write confinement.** `sandbox-local` is a command denylist; `windows-low` confines writes but does not restrict reads or network. File tools enforce the working-directory boundary; shell runs whatever the approval hook allows.
@@ -131,6 +135,6 @@ A stable system section and prefix allow provider-side prefix reuse; the environ
 
 ## Dev Note
 
-This package is deliberately thin now: it owns `HarnessOptions`, `Harness`, the compose order, session opening, agent creation, and dispose. Everything it used to mount inline lives in the three bundles; `providers.ts` and `llm-config.ts` moved into `@new-harness/bundle-core`.
+This package is deliberately thin now: it owns `HarnessOptions`, `Harness`, bundle selection, compose application, session opening, agent creation, and dispose. Everything it used to mount inline lives in the three bundles; `providers.ts` and `llm-config.ts` moved into `@new-harness/bundle-core`.
 
-`tests/base.spec.ts` covers composition behavior end to end (39 contract tests). `tests/llm-config.spec.ts` covers `<home>/llm.json` parsing, warning paths, and apply semantics against temp directories and fake descriptors, so it needs no key and no network. `npx tsx scripts/llm-providers.ts --json` prints the provider catalog, merged models, and warnings from a seeded temp home; pass `--home <dir>` to inspect a real one.
+`tests/base.spec.ts` covers composition behavior end to end (39 contract tests, unchanged by the profile work — they are the default-equivalence check). `tests/profile-compose.spec.ts` adds the profile path: a core-only bundle set that must still complete a turn, `compose` disabling `web`/`subagents`, and an `insert.before` that flips the relative order of `todo` and `tool-fs` tool schemas. `tests/llm-config.spec.ts` covers `<home>/llm.json` parsing, warning paths, and apply semantics against temp directories and fake descriptors, so it needs no key and no network. `npx tsx scripts/llm-providers.ts --json` prints the provider catalog, merged models, and warnings from a seeded temp home; pass `--home <dir>` to inspect a real one.
