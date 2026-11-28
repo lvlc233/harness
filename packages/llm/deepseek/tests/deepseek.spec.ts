@@ -5,12 +5,14 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { LlmProviderError } from '@new-harness/llm'
 import type { ChatRequest, LlmProviderCreateInput, StreamEvent } from '@new-harness/llm'
 import {
   DeepSeekProvider,
   createDeepSeekProvider,
   createDeepSeekProviderFromConfig,
   deepseekDescriptor,
+  probeDeepSeekModelsFromConfig,
 } from '../src/index.ts'
 
 /** 一条 SSE 数据帧。 */
@@ -46,6 +48,26 @@ async function collect(stream: AsyncIterable<StreamEvent>): Promise<StreamEvent[
   const events: StreamEvent[] = []
   for await (const event of stream) events.push(event)
   return events
+}
+
+/**
+ * 断言一次流式调用以指定的分类失败结束。
+ * @param stream - 待消费的事件流。
+ * @param code - 期望的失败码。
+ * @returns 捕获到的错误。
+ */
+async function expectFailure(
+  stream: AsyncIterable<StreamEvent>,
+  code: string,
+): Promise<LlmProviderError> {
+  try {
+    await collect(stream)
+  } catch (error) {
+    assert.ok(error instanceof LlmProviderError, `expected LlmProviderError, got ${String(error)}`)
+    assert.equal(error.code, code)
+    return error
+  }
+  throw new Error(`expected a LlmProviderError(${code}), but the stream ended`)
 }
 
 /** 一个最小请求。 */
@@ -93,6 +115,26 @@ async function withEnv<T>(values: Readonly<Record<string, string | undefined>>, 
       else process.env[name] = value
     }
   }
+}
+
+/**
+ * 断言一次探测以指定的分类失败结束。
+ * @param probe - 待等待的探测。
+ * @param code - 期望的失败码。
+ * @returns 捕获到的错误。
+ */
+async function expectProbeFailure(
+  probe: Promise<unknown>,
+  code: string,
+): Promise<LlmProviderError> {
+  try {
+    await probe
+  } catch (error) {
+    assert.ok(error instanceof LlmProviderError, `expected LlmProviderError, got ${String(error)}`)
+    assert.equal(error.code, code)
+    return error
+  }
+  throw new Error(`expected a LlmProviderError(${code}), but the probe resolved`)
 }
 
 test('text deltas and the done event carry finish reason and usage', async () => {
@@ -171,25 +213,67 @@ test('fragmented tool calls are assembled in index order', async () => {
   ])
 })
 
-test('HTTP failures surface status and body', async () => {
+test('HTTP 401 surfaces as an AUTH LlmProviderError with status and body', async () => {
   const provider = new DeepSeekProvider({
     apiKey: 'test-key',
     fetch: (async () => new Response('unauthorized', { status: 401 })) as typeof fetch,
   })
-  await assert.rejects(collect(provider.stream(request())), /HTTP 401 unauthorized/)
+  const error = await expectFailure(provider.stream(request()), 'AUTH')
+  assert.match(error.message, /HTTP 401 unauthorized/)
 })
 
-test('a stream without a finish reason is rejected', async () => {
+test('HTTP statuses map to stable failure codes', async () => {
+  const cases: Array<[number, string, string]> = [
+    [403, 'forbidden', 'AUTH'],
+    [429, 'slow down', 'RATE_LIMIT'],
+    [400, 'maximum context length exceeded', 'CONTEXT_WINDOW'],
+    [400, 'tokens too many', 'CONTEXT_WINDOW'],
+    [400, 'bad body', 'INVALID_REQUEST'],
+    [404, 'missing', 'INVALID_REQUEST'],
+    [500, 'boom', 'PROVIDER_ERROR'],
+    [503, 'unavailable', 'PROVIDER_ERROR'],
+  ]
+  for (const [status, body, code] of cases) {
+    const provider = new DeepSeekProvider({
+      apiKey: 'test-key',
+      fetch: (async () => new Response(body, { status })) as typeof fetch,
+    })
+    const error = await expectFailure(provider.stream(request()), code)
+    assert.match(error.message, new RegExp(`HTTP ${status}`), `${status} ${body}`)
+  }
+
+  // 网络层失败（fetch 直接抛）归为端点错误。
+  const offline = new DeepSeekProvider({
+    apiKey: 'test-key',
+    fetch: (async () => {
+      throw new Error('ECONNREFUSED')
+    }) as typeof fetch,
+  })
+  const error = await expectFailure(offline.stream(request()), 'PROVIDER_ERROR')
+  assert.match(error.message, /ECONNREFUSED/)
+})
+
+test('a stream without a finish reason is rejected as PROVIDER_ERROR', async () => {
   const provider = new DeepSeekProvider({ apiKey: 'test-key', fetch: scriptedFetch([
     data({ choices: [{ delta: { content: 'hi' } }] }),
     'data: [DONE]\n\n',
   ]) })
-  await assert.rejects(collect(provider.stream(request())), /without a finish reason/)
+  const error = await expectFailure(provider.stream(request()), 'PROVIDER_ERROR')
+  assert.match(error.message, /without a finish reason/)
 })
 
-test('a missing api key is reported before the request', async () => {
+test('a malformed SSE event is rejected as PROVIDER_ERROR', async () => {
+  const provider = new DeepSeekProvider({ apiKey: 'test-key', fetch: scriptedFetch([
+    'data: {not json}\n\n',
+  ]) })
+  const error = await expectFailure(provider.stream(request()), 'PROVIDER_ERROR')
+  assert.match(error.message, /malformed SSE event/)
+})
+
+test('a missing api key is MISSING_CREDENTIAL and reported before the request', async () => {
   const provider = new DeepSeekProvider({ apiKeyEnv: 'HARNESS_TEST_MISSING_KEY' })
-  await assert.rejects(collect(provider.stream(request())), /api key is missing/)
+  const error = await expectFailure(provider.stream(request()), 'MISSING_CREDENTIAL')
+  assert.match(error.message, /api key is missing/)
 })
 
 test('an aborted signal rejects the stream', async () => {
@@ -292,4 +376,103 @@ test('reasoningEffort is mapped to reasoning_effort on the wire', async () => {
   await collect(provider.stream(request({ reasoningEffort: 'high' })))
   const body = JSON.parse(String(captured.init?.body)) as Record<string, unknown>
   assert.equal(body.reasoning_effort, 'high')
+})
+
+test('probeDeepSeekModelsFromConfig reads data[].id from GET /models and resolves the base URL', async () => {
+  const captured: { url?: string; init?: RequestInit } = {}
+  const models = await probeDeepSeekModelsFromConfig(
+    createInput({ baseURL: 'https://config.example/' }),
+    {
+      apiKey: 'k',
+      fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+        captured.url = String(url)
+        captured.init = init
+        return new Response(JSON.stringify({
+          data: [
+            { id: 'deepseek-chat', object: 'model' },
+            { id: 'deepseek-reasoner' },
+            { id: '' },
+            { object: 'model' },
+          ],
+        }), { status: 200 })
+      }) as typeof fetch,
+    },
+  )
+  assert.equal(captured.url, 'https://config.example/models')
+  assert.equal(captured.init?.method, 'GET')
+  assert.equal(headersOf(captured).get('authorization'), 'Bearer k')
+  assert.deepEqual(models.map((model) => model.id), ['deepseek-chat', 'deepseek-reasoner'])
+
+  await withEnv({ DEEPSEEK_BASE_URL: 'https://env.example' }, async () => {
+    const fromEnv: { url?: string } = {}
+    await probeDeepSeekModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async (url: string) => {
+        fromEnv.url = String(url)
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }) as typeof fetch,
+    })
+    assert.equal(fromEnv.url, 'https://env.example/models')
+  })
+
+  await withEnv({ DEEPSEEK_BASE_URL: undefined }, async () => {
+    const fallback: { url?: string } = {}
+    await probeDeepSeekModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async (url: string) => {
+        fallback.url = String(url)
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }) as typeof fetch,
+    })
+    assert.equal(fallback.url, 'https://api.deepseek.com/models')
+  })
+})
+
+test('probe failures are classified: missing key, HTTP status, network and malformed payloads', async () => {
+  await expectProbeFailure(
+    probeDeepSeekModelsFromConfig(createInput({ apiKeyEnv: 'HARNESS_TEST_MISSING_KEY' })),
+    'MISSING_CREDENTIAL',
+  )
+
+  await expectProbeFailure(
+    probeDeepSeekModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async () => new Response('nope', { status: 401 })) as typeof fetch,
+    }),
+    'AUTH',
+  )
+  await expectProbeFailure(
+    probeDeepSeekModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async () => new Response('slow down', { status: 429 })) as typeof fetch,
+    }),
+    'RATE_LIMIT',
+  )
+  await expectProbeFailure(
+    probeDeepSeekModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async () => new Response(JSON.stringify({ error: 'x' }), { status: 200 })) as typeof fetch,
+    }),
+    'PROVIDER_ERROR',
+  )
+  await expectProbeFailure(
+    probeDeepSeekModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async () => new Response('not json', { status: 200 })) as typeof fetch,
+    }),
+    'PROVIDER_ERROR',
+  )
+  await expectProbeFailure(
+    probeDeepSeekModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async () => {
+        throw new Error('ECONNREFUSED')
+      }) as typeof fetch,
+    }),
+    'PROVIDER_ERROR',
+  )
+})
+
+test('the descriptor exposes a probe for model discovery', () => {
+  assert.equal(typeof deepseekDescriptor.probeModels, 'function')
 })

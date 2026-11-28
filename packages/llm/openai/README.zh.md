@@ -1,5 +1,5 @@
 ---
-description: "通用 OpenAI 兼容 provider：任意 /chat/completions 端点，可配置 base URL、key 环境变量、请求头与名字；另带按描述挂载用的 descriptor 与 createOpenAIProviderFromConfig()。"
+description: "通用 OpenAI 兼容 provider：任意 /chat/completions 端点，可配置 base URL、key 环境变量、请求头与名字；把 HTTP 与协议失败分类成稳定的 LlmProviderError 码；descriptor 带端点模型发现，另带按描述挂载用的 createOpenAIProviderFromConfig()。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/llm-openai` 实现一次 OpenAI chat-completions 流式协议，让宿主指向任意兼容端点：OpenAI、Ollama、vLLM、LM Studio 或代理。base URL、key 环境变量、额外请求头与 provider 名都可配置。DeepSeek 只是这个类上的一个薄预设。为注册表的描述挂载路径，本包还导出 `openAIDescriptor`（身份、`OPENAI_BASE_URL` / `OPENAI_API_KEY`，以及空模型目录——模型由端点决定）与 `createOpenAIProviderFromConfig(input, options)`，它先读 `config.baseURL` / `config.apiKeyEnv`，再退回环境与描述默认值。
+`@new-harness/llm-openai` 实现一次 OpenAI chat-completions 流式协议，让宿主指向任意兼容端点：OpenAI、Ollama、vLLM、LM Studio 或代理。base URL、key 环境变量、额外请求头与 provider 名都可配置。DeepSeek 只是这个类上的一个薄预设。失败以 `LlmProviderError` 加稳定码抛出——`MISSING_CREDENTIAL`、`AUTH`、`RATE_LIMIT`、`CONTEXT_WINDOW`、`INVALID_REQUEST` 或 `PROVIDER_ERROR`——因此注册表能把它们变成一条 `error` 终止事件，而不必让调用方解析消息。为注册表的描述挂载路径，本包还导出 `openAIDescriptor`（身份、`OPENAI_BASE_URL` / `OPENAI_API_KEY`、空模型目录——模型由端点决定——以及向端点询问的 `probeModels`）、`createOpenAIProviderFromConfig(input, options)`，以及模型发现用的 `probeOpenAIModels(options)` / `probeOpenAIModelsFromConfig(input, options)`。
 
 ## Table of Contents
 
@@ -59,9 +59,37 @@ ctx.llm.configure('openai', {
 
 `options.apiKey` 与 `options.fetch` 供宿主与测试固定 key 或保持离线。配置由 `mountProvider()` / `configure()` 校验；构建器不重复这份校验。
 
+### 发现端点提供哪些模型
+
+`openAIDescriptor.probeModels` 让 provider 可以被 `ctx.llm.discoverModels('openai')` 发现；两个导出函数就是同一份实现的直接入口：
+
+```text
+import { probeOpenAIModelsFromConfig } from '@new-harness/llm-openai'
+
+const models = await ctx.llm.discoverModels('openai')
+// 或：await probeOpenAIModelsFromConfig({ route: { provider: 'openai' }, config })
+```
+
+探测发 `GET {baseUrl}/models`，带 `Authorization: Bearer <key>`，只读 `data[].id`；base URL 与 key 的解析和聊天调用完全一致。结果由注册表做结构校验，失败是按聊天调用同一套码分类的 `LlmProviderError`，所以 `--discover` 能按 provider 报出 `AUTH` 或 `MISSING_CREDENTIAL`。
+
+### 失败码
+
+| 情况 | 码 |
+|---|---|
+| 选项里没有 key，环境里也没有 | `MISSING_CREDENTIAL` |
+| HTTP 401 或 403 | `AUTH` |
+| HTTP 429 | `RATE_LIMIT` |
+| HTTP 400 且正文匹配 `context`、`length` 或 `token` | `CONTEXT_WINDOW` |
+| 其它 4xx | `INVALID_REQUEST` |
+| HTTP 5xx、网络错误、缺少响应体、坏 SSE 或没有 finish reason | `PROVIDER_ERROR` |
+
+取消保持 `AbortError`，让注册表标成 `ABORTED`；适配器不吞、不重包。
+
 ## Understand the implementation
 
 消息映射成 `system`/`user`/`assistant`/`tool` wire 消息；assistant 工具调用用 `tool_calls`，工具结果带 `tool_call_id`。工具用 `function` 形状。请求总是流式并带 `stream_options.include_usage`，`reasoningEffort` 只在调用方给出时才作为 `reasoning_effort` 转发。SSE 循环产出文本增量、按 index 累积工具调用分片、映射 `finish_reason`，最后按顺序发 `tool-call` 事件与一个带 usage 的 `done`。base URL 去掉尾部斜杠后拼 `/chat/completions`。
+
+`httpFailure(status, detail)` 是 HTTP 状态变失败码的唯一位置；流路径与探测路径共用它，而 `probeOpenAIModels()` 除它之外与聊天调用不共享任何东西——它发 `GET`、没有请求体、只解析 id。不是合法 JSON 的分片、没有 finish reason 就结束的流、没有响应体的响应都算 `PROVIDER_ERROR`，而不是被静默跳过：被截断的流是失败，不是部分成功。
 
 `openAIDescriptor` 与 `createOpenAIProviderFromConfig()` 与类并列而不复制它：构建器只解析 base URL 与 key 来源，然后调用 `createOpenAICompatibleProvider({ name: 'openai' })`，因此两条挂载路径共用一份 wire 实现。
 
@@ -88,13 +116,15 @@ ctx.llm.configure('openai', {
 ## Known Limitations and Deferred Work
 
 - **只支持 chat completions。** 没有 responses API、embedding 或图片。
+- **发现只读 id。** `/models` 响应可能带更多字段，但只保留 `data[].id`，而且发现结果返回给调用方，不并进注册表目录。
 - **`reasoningEffort` 只转发，不解释。** 给出时会变成 wire 上的 `reasoning_effort`；端点是否认这个字段是端点的事。响应里的推理/思考内容仍然不映射到任何事件。
 - **目录默认为空。** `openAIDescriptor.models` 是 `[]`，因为模型由端点决定；想让 `prepareCall()` 做校验的宿主通过 `config.models` 列出 id。
 - **空目录等于没有力度校验。** 目录为空时，`prepareCall()` 无法拿声明的力度校验 `reasoningEffort`，也无法给 `maxTokens` 设上限。
 - **usage 可选。** 服务器不返回时 `done` 不带 usage。
-- **不重试、不超时、不限流。**
+- **错误消息会截断。** 错误正文保留前 500 字符；坏 SSE 分片让整条流失败，而不是被跳过。
+- **不重试、不超时、不限流。** `RATE_LIMIT` 只报告状态；要不要重试是调用方的事。
 - **一个请求一个模型。** 路由留在 harness。
 
 ## Dev Note
 
-这个包存在，是为了让所有 OpenAI 兼容厂商共用一份 wire 实现。DeepSeek 保留自己的包用于配置与命名，而不是复制第二份协议。`openAIDescriptor`、`createOpenAIProviderFromConfig` 与 `reasoning_effort` 映射都有注入 `fetch` 的契约测试；碰 `process.env` 的测试会保存并恢复它。
+这个包存在，是为了让所有 OpenAI 兼容厂商共用一份 wire 实现。DeepSeek 保留自己的包用于配置与命名，而不是复制第二份协议。`openAIDescriptor`、`createOpenAIProviderFromConfig`、`reasoning_effort` 映射、失败码表与两个探测函数都有注入 `fetch` 的契约测试；碰 `process.env` 的测试会保存并恢复它。

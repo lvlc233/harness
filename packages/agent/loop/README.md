@@ -1,5 +1,5 @@
 ---
-description: "The `ctx.agentLoop` driver factory: a ReAct step loop that writes each turn into a bound record — section assembly, one model call per step, tool execution, and `isError` results for unanswered calls."
+description: "The `ctx.agentLoop` driver factory: a ReAct step loop that writes each turn into a bound record — section assembly, one model call per step, tool execution, `isError` results for unanswered calls, and one `assistant/attempt` line per failed or cancelled model stream."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/loop` provides `ctx.agentLoop`, an `AgentLoop` service that registers a driver factory with `ctx.agents`. Every agent created with a loop binding runs turns: one user input becomes one record entry, then a ReAct step loop — assemble material, call the model, and if the reply requests tools, write the assistant's `toolCalls`, execute the tools, write their results, and call the model again. A turn ends when the model stops requesting tools; a turn that does not finish within `maxSteps` (default 8) ends as a failure. Everything the agent knows lives in the bound record: history is re-derived from it at every step, so nothing is cached in the driver. The package is deliberately one path only — no recursion, no sub-agents, no retries, no compaction — and a different organization is a different driver, not a change here.
+`@new-harness/loop` provides `ctx.agentLoop`, an `AgentLoop` service that registers a driver factory with `ctx.agents`. Every agent created with a loop binding runs turns: one user input becomes one record entry, then a ReAct step loop — assemble material, call the model, and if the reply requests tools, write the assistant's `toolCalls`, execute the tools, write their results, and call the model again. A turn ends when the model stops requesting tools; a turn that does not finish within `maxSteps` (default 8) ends as a failure. Model streams are consumed as events: `text-delta` and `tool-call` build the reply, `done` completes the step, and `error`/`aborted` terminate it — the loop writes exactly one `assistant/attempt` line carrying the stable code (for example `PROVIDER_ERROR: …` or `ABORTED: …`) and rethrows an `LlmError` that keeps `failure`. Everything the agent knows lives in the bound record: history is re-derived from it at every step, so nothing is cached in the driver. The package is deliberately one path only — no recursion, no sub-agents, no retries, no compaction — and a different organization is a different driver, not a change here.
 
 ## Table of Contents
 
@@ -82,12 +82,12 @@ user/message
 step/start { index }        // index starts at 1
 request/header { step, provider, model }
 assistant/message ...
-assistant/attempt { step, outcome, error? } // failed/cancelled tries
+assistant/attempt { step, outcome, error } // failed/cancelled tries, exactly one per failed or cancelled stream
 step/end { index, toolCalls }
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
-A tool-using turn repeats `step/start` / `step/end` around each model request and tool batch. A model, tool, or cancellation failure still writes `turn/end` with `failed` or `cancelled`, so a replay can tell an unfinished turn from a completed one. These events are logged but not projected into model history.
+A tool-using turn repeats `step/start` / `step/end` around each model request and tool batch. A model, tool, or cancellation failure still writes `turn/end` with `failed` or `cancelled`, so a replay can tell an unfinished turn from a completed one. When the model stream itself ends in `error` or `aborted`, the loop writes `assistant/attempt` once with `outcome: 'failed' | 'cancelled'` and an `error` string of the form `<CODE>: <message>`; the throw that follows carries the same code in `LlmError.failure`, and the outer turn handler does not add a second attempt line. These events are logged but not projected into model history.
 
 ### Provide context and tools
 
@@ -158,7 +158,23 @@ The driver holds no conversation state: `record.deriveMessages()` is the only so
 
 ### Streaming
 
-Each step consumes `ctx.llm.stream` instead of waiting for a whole reply. `text-delta` events are re-emitted as `loop/delta(agent, text)` for incremental UIs, and the same events are aggregated into one `assistant/message` record entry. Tool calls and the finish reason are collected the same way; a stream without `done` fails the step. Record and persistence formats do not change.
+Each step consumes `ctx.llm.stream` instead of waiting for a whole reply. `text-delta` events are re-emitted as `loop/delta(agent, text)` for incremental UIs, and the same events are aggregated into one `assistant/message` record entry. `tool-call` events and the `done` terminal event are collected the same way; an `error` or `aborted` terminal event writes one `assistant/attempt` line with its code and fails the step. The registry guarantees the stream ends in a terminal event, so the step never waits for an ending that will not come. Record and persistence formats do not change.
+
+### Failure accounting
+
+```text
+for await (event of llm.stream(...)):
+  text-delta -> append to text; emit loop/delta
+  tool-call  -> collect
+  done       -> finishReason, usage
+  error      -> record assistant/attempt { outcome: 'failed',    error: '<CODE>: <message>' }; throw LlmError(failure)
+  aborted    -> record assistant/attempt { outcome: 'cancelled', error: 'ABORTED: <message>' }; throw LlmError(failure)
+catch:
+  if no attempt was recorded: record one from the thrown error
+  rethrow
+```
+
+The flag that suppresses the catch-all keeps the record at exactly one attempt per failed stream. A factory failure that throws before a stream exists is recorded from the thrown `LlmError` instead, so both paths leave the same shape.
 
 ### Compaction
 
@@ -186,7 +202,7 @@ Because validation happens before the user message is appended, a turn rejected 
 
 ### Cancel and dispose
 
-`cancel(cause, keepInbox)` ignores its arguments and aborts the in-flight `AbortController`. If the abort lands during a model call, `ctx.llm.call()` surfaces it as a provider failure and the record keeps only the `user/message`; if it lands during a tool batch, `ctx.tools.execute()` rejects, the loop writes `isError` results for the unanswered calls, and the error still becomes an `agent/error`. `dispose()` closes the driver and aborts as well; the loop then exits on the next `take()` rejection. Neither method touches the record directly.
+`cancel(cause, keepInbox)` ignores its arguments and aborts the in-flight `AbortController`. If the abort lands during a model call, the stream ends with an `aborted` terminal event, the loop records one `assistant/attempt` with `outcome: 'cancelled'` and an `ABORTED: …` error, and the throw becomes an `agent/error`; if it lands during a tool batch, `ctx.tools.execute()` rejects, the loop writes `isError` results for the unanswered calls, and the error still becomes an `agent/error`. `dispose()` closes the driver and aborts as well; the loop then exits on the next `take()` rejection. Neither method touches the record directly.
 
 ### What the record holds
 
@@ -205,9 +221,9 @@ Every request in the turn is rebuilt from this log, and the log is the only dura
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `AgentLoop` service and driver registration; `LoopDriver` with binding validation, the turn/step loop, tool execution, and error compensation; `record` message translation |
+| [`src/index.ts`](src/index.ts) | `AgentLoop` service and driver registration; `LoopDriver` with binding validation, the turn/step loop, terminal-event handling, tool execution, and error compensation; `record` message translation |
 | [`src/types.ts`](src/types.ts) | `LoopBinding`: `record`, `route`, optional `maxSteps` and `maxParallelToolCalls` |
-| [`tests/loop.spec.ts`](tests/loop.spec.ts) | the eighteen behavior contracts: rounds and history, binding failures, provider failures, cancel, dispose, ReAct tool turns, `maxSteps`, injection and schemas |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | the twenty-one behavior contracts: rounds and history, binding failures, provider failures and stable codes, cancel, dispose, ReAct tool turns, `maxSteps`, injection and schemas |
 
 </details>
 
@@ -219,7 +235,7 @@ Every request in the turn is rebuilt from this log, and the log is the only dura
 The package-level contract is enough for most consumers; read these when you need the surrounding mechanics or the design this package follows.
 
 - [`src/index.ts`](src/index.ts) — the whole driver: one validation function, one run loop, one turn function.
-- [`tests/loop.spec.ts`](tests/loop.spec.ts) — the eighteen behavior contracts, driven by a scripted provider with no network.
+- [`tests/loop.spec.ts`](tests/loop.spec.ts) — the twenty-one behavior contracts, driven by a scripted provider with no network.
 - [`src/types.ts`](src/types.ts) — the three required and two optional fields of a binding.
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts) — a runnable ReAct turn: scripted provider, one tool, no network.
 
@@ -248,9 +264,10 @@ The system message is assembled fresh each step but stays byte-identical while t
 These are current constraints of the contract, not a task backlog.
 
 - **One turn at a time, one driver.** Each agent processes its FIFO serially; there is no parallelism across turns, no sub-agents, no fan-out, and no recursion.
-- **No retry, backoff, or provider fallback.** A failed model call fails the turn; the user message stays in the record, so retrying means sending it again and accumulating duplicates.
+- **No retry, backoff, or provider fallback.** A failed model call fails the turn; the user message stays in the record, so retrying means sending it again and accumulating duplicates. The failure code is preserved in `assistant/attempt` and in `LlmError.failure`, but the loop never retries.
 - **No context budget or compaction.** Every step sends the full history derived from the record; there is no windowing, summarization, or token accounting anywhere in the path.
-- **No streaming to the caller.** The driver uses `ctx.llm.call()`, which aggregates the stream; text deltas and usage are not surfaced to a UI during a turn.
+- **Deltas are the only streaming surface.** Text deltas are emitted as `loop/delta`; tool calls, usage, and the terminal event are only visible in the record and in the final step result.
+- **Failure text is `<CODE>: <message>`.** `assistant/attempt.error` is a flat string for replay, not a structured object; the structured code lives in the thrown `LlmError.failure`.
 - **`maxSteps` ends the turn with an error.** A model that keeps requesting tools hits `agent loop exceeded maxSteps (N) without finishing the turn`; the partial history stays.
 - **Binding validation is per turn, not per create.** A bad binding is reported as `agent/error` on every input instead of failing `create()`.
 - **The driver holds no state of its own.** Anything not written to the record — including injects not yet drained — cannot be recovered; a new agent bound to the same record continues from the log, but an in-memory context is lost with the old agent.
@@ -268,6 +285,6 @@ These are current constraints of the contract, not a task backlog.
 - `npm test` — contract tests under `packages/**/tests/*.spec.ts`.
 - `npx tsx tmp/loop-demo.ts` — prints a scripted ReAct turn's record events, derived history, and agent phase; no network.
 
-The driver stays one path on purpose. Adding recursion, a second model call shape, or compaction means writing a different driver and registering it, not growing this file. The eighteen contract tests are the reference for the behavior described above.
+The driver stays one path on purpose. Adding recursion, a second model call shape, or compaction means writing a different driver and registering it, not growing this file. The twenty-one contract tests are the reference for the behavior described above.
 
 </details>

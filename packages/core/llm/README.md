@@ -1,5 +1,5 @@
 ---
-description: "The `LlmRegistry` service behind `ctx.llm`: provider registration by route, a static model catalog merged with per-provider configuration, call-parameter validation, minimal request validation, deep-frozen requests, passthrough streaming, reply aggregation, and the five `LLM_*` error codes."
+description: "The `LlmRegistry` service behind `ctx.llm`: provider registration by route, a static model catalog merged with per-provider configuration, call-parameter validation, minimal request validation, deep-frozen requests, passthrough streaming that always ends in exactly one terminal event with a stable failure code, reply aggregation, endpoint model discovery, and the six `LLM_*` error codes."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm` provides `ctx.llm` — an `LlmRegistry` service that owns a provider registry, validates a `ChatRequest` against a minimal contract, deep-copies and freezes it, builds a provider for `route.provider`, and then either forwards that provider's `StreamEvent` stream untouched or aggregates it into a `ChatReply`. It holds no model connection and performs no HTTP: providers are registered from outside and keep their connection details in their own closures. A provider can also be mounted from a static descriptor — identity, environment-variable names, and a model catalog — with an optional configuration overlay; the merged catalog is readable through `listProviders()`, `listModels()`, and `resolveModel()`, and `prepareCall()` validates or materializes call controls (`reasoningEffort`, `maxTokens`) against it without inventing defaults. Mount it when a loop, a tool executor, or a UI needs one provider-neutral way to call a model. Mounting the service starts nothing; until a provider is registered, `stream()` throws `LLM_NO_PROVIDER` and `call()` rejects with it.
+`@new-harness/llm` provides `ctx.llm` — an `LlmRegistry` service that owns a provider registry, validates a `ChatRequest` against a minimal contract, deep-copies and freezes it, builds a provider for `route.provider`, and then either forwards that provider's `StreamEvent` stream untouched or aggregates it into a `ChatReply`. Every stream it forwards ends with exactly one terminal event — `done` on success, `error` on failure, `aborted` on cancellation — and adapters classify their failures through `LlmProviderError`, so callers branch on stable codes instead of parsing messages. It holds no model connection and performs no HTTP: providers are registered from outside and keep their connection details in their own closures. A provider can also be mounted from a static descriptor — identity, environment-variable names, a model catalog, and an optional `probeModels` — with an optional configuration overlay; the merged catalog is readable through `listProviders()`, `listModels()`, and `resolveModel()`, `prepareCall()` validates or materializes call controls (`reasoningEffort`, `maxTokens`) against it without inventing defaults, and `discoverModels(provider)` asks the endpoint which models it actually serves. Mount it when a loop, a tool executor, or a UI needs one provider-neutral way to call a model. Mounting the service starts nothing; until a provider is registered, `stream()` throws `LLM_NO_PROVIDER` and `call()` rejects with it.
 
 ## Table of Contents
 
@@ -144,11 +144,37 @@ const controller = new AbortController()
 for await (const event of ctx.llm.stream(request, { signal: controller.signal })) {
   if (event.type === 'text-delta') process.stdout.write(event.text)
   else if (event.type === 'tool-call') console.log(event.callId, event.name, event.arguments)
-  else console.log(event.finishReason, event.usage)
+  else if (event.type === 'done') console.log(event.finishReason, event.usage)
+  else console.log(event.type, event.code, event.message) // error | aborted
 }
 ```
 
-`stream()` yields the provider's events as it yields them, in order and as the same objects; `call()` is the same stream aggregated. The abort signal is forwarded to the provider unchanged, and the registry itself never aborts.
+`stream()` yields the provider's events as it yields them, in order and as the same objects, and always ends with exactly one terminal event:
+
+- `done` — the provider finished; it carries `finishReason` and optional `usage`.
+- `error` — the provider failed; it carries a stable `code` (see the failure-code list below), a message, and optional `usage`.
+- `aborted` — the call was cancelled, either because the caller's signal is aborted or because the provider threw an `AbortError`; the code is always `'ABORTED'`.
+
+The registry fills in the ending when a provider does not supply one: a provider that ends cleanly without a terminal event gets a synthesized `{ type: 'error', code: 'PROVIDER_ERROR', message: 'provider stream ended without a terminal event' }`; a provider that throws `LlmProviderError` gets an `error` with that code; a provider that throws anything else gets `PROVIDER_ERROR`; a throw during an aborted signal gets `aborted`. A terminal event is forwarded as-is and stops the stream: whatever the provider emits after it is dropped, and the generator is closed. `call()` is the same stream aggregated — it returns on `done` and throws `LLM_PROVIDER_FAILED` with `failure: { code, message }` on `error` or `aborted`.
+
+The abort signal is forwarded to the provider unchanged, and the registry itself never aborts.
+
+### Discover the models a provider serves
+
+A descriptor may carry `probeModels(input)`, which the provider package implements against its own endpoint. `discoverModels(provider)` calls it with the provider's current configuration and returns a frozen catalog:
+
+```text
+const live = await ctx.llm.discoverModels('deepseek')
+// e.g. [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }] — whatever the endpoint reports
+```
+
+- An unregistered provider throws `LLM_NO_PROVIDER`.
+- A provider whose descriptor has no `probeModels` throws `LLM_DISCOVERY_UNSUPPORTED`.
+- A provider whose configuration is marked failed throws `LLM_PROVIDER_CONFIG` before probing.
+- A probe that throws becomes `LLM_PROVIDER_FAILED` with the probe's failure code in `failure`.
+- A probe result that fails the catalog structure rules becomes `LLM_PROVIDER_FAILED`; nothing partial is accepted.
+
+Discovery is a read: it does not change the descriptor catalog, `listModels()`, or `prepareCall()` validation. Results are metadata the caller can display or feed into `configure({ models })` itself.
 
 ### What the registry validates
 
@@ -174,7 +200,21 @@ Nothing else is checked. Model names, context limits, tool schemas, and the JSON
 
 ### Replies and failures
 
-`call()` joins every `text-delta` in arrival order into `text`, collects `tool-call` events in arrival order, and takes `finishReason` and optional `usage` from the single `done` event. A stream that ends without `done` rejects with `LLM_PROVIDER_FAILED`. Provider errors — thrown by the factory or mid-iteration — become `LLM_PROVIDER_FAILED` with the original text appended; events already yielded before the failure were delivered and are not replayed. A registered provider whose configuration failed rejects with `LLM_PROVIDER_CONFIG` before the builder is reached.
+`call()` joins every `text-delta` in arrival order into `text`, collects `tool-call` events in arrival order, and takes `finishReason` and optional `usage` from the `done` terminal event. An `error` terminal event rejects with `LLM_PROVIDER_FAILED` carrying `failure: { code, message }`; an `aborted` terminal event rejects the same way with `failure.code === 'ABORTED'`. Events already yielded before the terminal event were delivered and are not replayed. A registered provider whose configuration failed rejects with `LLM_PROVIDER_CONFIG` after the request is validated but before the provider is built.
+
+The failure codes a terminal `error` event can carry:
+
+| `LlmFailureCode` | Meaning |
+|---|---|
+| `MISSING_CREDENTIAL` | the adapter found no API key |
+| `AUTH` | the endpoint rejected the credential (401/403) |
+| `RATE_LIMIT` | the endpoint is rate limiting (429) |
+| `CONTEXT_WINDOW` | the request exceeds the model's context window |
+| `INVALID_REQUEST` | the endpoint rejected the request shape |
+| `PROVIDER_ERROR` | endpoint, network, protocol, or SSE failure |
+| `ABORTED` | cancellation; only ever appears on an `aborted` event |
+
+Adapters report these by throwing `LlmProviderError(code, message)`; a plain `Error` from a provider is mapped to `PROVIDER_ERROR`.
 
 -----
 
@@ -188,7 +228,7 @@ This section explains how the package realizes the behavior above; the observabl
 
 ### Design concept
 
-The package is a registry plus a marshal, not a client. `LlmRegistry` owns one map from `ProviderId` to a registration record and four operations: register, look up, describe catalog, forward. The provider contract is a single method, so an adapter can be twenty lines or wrap a vendor SDK, and this package never learns which. Two decisions keep the seam narrow: the request is copied and frozen before it leaves the registry, and every failure is normalized to one of five codes so callers never branch on provider-specific errors.
+The package is a registry plus a marshal, not a client. `LlmRegistry` owns one map from `ProviderId` to a registration record and four operations: register, look up, describe catalog, forward. The provider contract is a single method, so an adapter can be twenty lines or wrap a vendor SDK, and this package never learns which. Two decisions keep the seam narrow: the request is copied and frozen before it leaves the registry, and every failure is normalized to one of six codes so callers never branch on provider-specific errors. The forwarding layer owns the ending: a stream that reaches the caller always ends with exactly one terminal event, whether the provider supplied one, failed, or was cancelled.
 
 ### Request path
 
@@ -201,10 +241,10 @@ stream(request, { signal }):
   provider = registration.builder({ route, config })
              ?? registration.factory(frozen.route)
                                                  -> wrap builder/factory errors as LLM_PROVIDER_FAILED
-  return forward(provider, frozen, signal)       -> wrap iteration errors as LLM_PROVIDER_FAILED
+  return forward(provider, frozen, signal)       -> always exactly one terminal event
 ```
 
-Validation runs first, so a malformed request reports `LLM_INVALID_REQUEST` even when no provider is registered. `stream()` performs validation and the provider construction in its own body, which is why both failures are thrown synchronously rather than on first iteration.
+Validation runs first, so a malformed request reports `LLM_INVALID_REQUEST` even when no provider is registered. `stream()` performs validation and the provider construction in its own body, which is why those failures are thrown synchronously rather than on first iteration; once iteration starts, failures arrive as `error`/`aborted` events instead of exceptions.
 
 ### Catalog and configuration
 
@@ -256,11 +296,44 @@ call(request, { signal }):
     'text-delta' -> parts.push(event.text)
     'tool-call'  -> toolCalls.push({ callId, name, arguments })
     'done'       -> finishReason = event.finishReason; usage = event.usage
-  if finishReason === undefined: throw LLM_PROVIDER_FAILED
+    'error'      -> throw LLM_PROVIDER_FAILED({ code, message })
+    'aborted'    -> throw LLM_PROVIDER_FAILED({ code: 'ABORTED', message })
   return { text: parts.join(''), toolCalls, finishReason, usage? }
 ```
 
-`call()` adds no validation of its own and never retries; it is `stream()` plus a fold. Text is concatenated with no separator, tool calls are kept in arrival order, and `usage` is omitted from the reply when the provider's `done` event carried none.
+`call()` adds no validation of its own and never retries; it is `stream()` plus a fold. Text is concatenated with no separator, tool calls are kept in arrival order, and `usage` is omitted from the reply when the provider's `done` event carried none. The terminal guarantee means the fold cannot end without a `done` or a throw.
+
+### Forwarding and termination
+
+```text
+forward(provider, request, signal):
+  terminated = false
+  try:
+    for await (event of provider.stream(request, signal)):
+      yield event
+      if event is done|error|aborted: terminated = true; return   // stop forwarding
+  catch error:
+    if !terminated: yield failureEvent(error)                     // error or aborted
+    return
+  if !terminated: yield { type: 'error', code: 'PROVIDER_ERROR',
+                          message: 'provider stream ended without a terminal event' }
+```
+
+`failureEvent()` checks cancellation first (`signal.aborted` or an `AbortError`), then `LlmProviderError` (its own code and message), then everything else (`PROVIDER_ERROR` with `provider "<id>" failed: <detail>`). Once a terminal event has been yielded the provider generator is closed; an exception thrown by that close is swallowed rather than turned into a second terminal event.
+
+### Model discovery
+
+```text
+discoverModels(provider):
+  registration                                   -> throw LLM_NO_PROVIDER
+  descriptor.probeModels                         -> throw LLM_DISCOVERY_UNSUPPORTED
+  registration.configError                       -> throw LLM_PROVIDER_CONFIG
+  probe({ route: { provider }, config })         -> throw LLM_PROVIDER_FAILED (failure = probe code)
+  modelCatalogError(result, 'discovered models') -> throw LLM_PROVIDER_FAILED
+  return Object.freeze(result.map(normalizeModel))
+```
+
+The probe input has no model: discovery asks which models exist, not about one of them. The registry does not cache results, does not merge them into the catalog, and does not validate vendor facts beyond the same structural rules used for `descriptor.models`.
 
 ### Error codes
 
@@ -268,30 +341,32 @@ call(request, { signal }):
 |---|---|---|
 | `LLM_INVALID_REQUEST` | the request fails the minimal contract, or a descriptor fails its structural rules | `invalid chat request: <the failing rule>`, or `invalid provider descriptor: <the failing field>` |
 | `LLM_INVALID_CALL_CONFIG` | call controls fail validation, a reasoning effort does not match the catalog, or `maxTokens` exceeds the model's `maxOutputTokens` | `invalid call config: <the failing field or limit>` |
-| `LLM_NO_PROVIDER` | no registration exists for `route.provider` | `no llm provider registered for "<provider>"` |
+| `LLM_NO_PROVIDER` | no registration exists for `route.provider`, or `discoverModels()` names an unknown provider | `no llm provider registered for "<provider>"` |
 | `LLM_PROVIDER_CONFIG` | the provider is registered but its configuration is marked failed | `provider "<provider>" is not configured: <recorded error>` |
-| `LLM_PROVIDER_FAILED` | the builder/factory threw, the provider stream threw, or `call()` saw no `done` | `provider "<provider>" failed: <original message>`, or `provider stream ended without a done event` |
+| `LLM_PROVIDER_FAILED` | the builder/factory threw, `call()` saw an `error`/`aborted` terminal event, or discovery failed | `provider "<provider>" failed: <original message>`, or the terminal event's message |
+| `LLM_DISCOVERY_UNSUPPORTED` | the provider's descriptor has no `probeModels` | `provider "<provider>" does not support model discovery` |
 
-Every rejection from the public surface is an `LlmError` carrying one of these five codes, and each code names the exact failing field in its message.
+Every rejection from the public surface is an `LlmError` carrying one of these six codes, and each code names the exact failing field in its message. When the error came from a terminal event or a probe, `LlmError.failure` carries the stable `LlmFailureCode` and message, so a caller never has to parse text.
 
 ### Invariants
 
 - Validation and lookup are synchronous; an invalid request never reaches a provider.
 - A provider receives a deep copy that is frozen at every level; it cannot mutate caller data.
 - Exactly one builder or factory call and one provider `stream()` per `stream()`/`call()`.
-- Stream events are forwarded as the same objects, in the provider's order, with nothing inserted, merged, or dropped.
-- `done` is never synthesized; `stream()` may end cleanly without it, and only `call()` treats that as failure.
+- Stream events are forwarded as the same objects, in the provider's order, with nothing inserted, merged, or dropped — until the first terminal event, after which nothing is forwarded.
+- Every forwarded stream ends with exactly one terminal event: the provider's own, or one the registry synthesized from a throw, a missing ending, or an abort.
+- A terminal event is never duplicated: a provider that emits two terminals only has the first forwarded.
 - Registration identity is per call: unregistering an older registration cannot remove a newer one.
-- The catalog is metadata only: an id that is not listed is still forwarded to the provider unchanged.
+- The catalog is metadata only: an id that is not listed is still forwarded to the provider unchanged, and discovery results do not expand it.
 - A failed `configure()` leaves the previous configuration in place and only marks the provider unavailable.
 
 ### Source map
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `mountProvider`, `configure`, `listProviders`, `listModels`, `resolveModel`, `prepareCall`, `has`, `stream`, `call`, descriptor/config validation, catalog merging, copy/freeze, error normalization, the `ctx.llm` augmentation, default export |
-| [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmInputModality`, `LlmSystemPromptUpdate`, `LlmReasoningEffort`, `LlmModelInfo`, `LlmProviderDescriptor`, `LlmProviderConfig`, `LlmProviderInfo`, `LlmCallControls`, `LlmPreparedCall`, `LlmProviderCreateInput`, `LlmProviderBuilder`, `LlmErrorCode`, `LlmError` |
-| [`tests/llm.spec.ts`](tests/llm.spec.ts) | The twenty-one contract tests, all against scripted providers |
+| [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `mountProvider`, `configure`, `listProviders`, `listModels`, `resolveModel`, `prepareCall`, `discoverModels`, `has`, `stream`, `call`, descriptor/config validation, catalog merging, copy/freeze, terminal-event forwarding, error normalization, the `ctx.llm` augmentation, default export |
+| [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `LlmFailureCode`, `LlmProviderFailureCode`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmInputModality`, `LlmSystemPromptUpdate`, `LlmReasoningEffort`, `LlmModelInfo`, `LlmProbeRoute`, `LlmModelProbeInput`, `LlmModelProbe`, `LlmProviderDescriptor`, `LlmProviderConfig`, `LlmProviderInfo`, `LlmCallControls`, `LlmPreparedCall`, `LlmProviderCreateInput`, `LlmProviderBuilder`, `LlmErrorCode`, `LlmProviderError`, `LlmError` |
+| [`tests/llm.spec.ts`](tests/llm.spec.ts) | The twenty-five contract tests, all against scripted providers |
 
 </details>
 
@@ -302,8 +377,8 @@ Every rejection from the public surface is an `LlmError` carrying one of these f
 
 The package-level contract is enough for most callers; read these when you need the mechanics underneath it.
 
-- [`src/types.ts`](src/types.ts) — every shape in the layer and no behavior; the comments explain why `model` is opaque to the registry and why the catalog carries structure without vendor values.
-- [`tests/llm.spec.ts`](tests/llm.spec.ts) — twenty-one contracts against scripted providers: registration, descriptor mounting, catalog merging, configuration diagnostics, call preparation, validation, passthrough, normalization, aggregation, freezing, cancellation, and fiber-scoped registration.
+- [`src/types.ts`](src/types.ts) — every shape in the layer and no behavior; the comments explain why `model` is opaque to the registry, why the catalog carries structure without vendor values, and why discovery input has no model.
+- [`tests/llm.spec.ts`](tests/llm.spec.ts) — twenty-five contracts against scripted providers: registration, descriptor mounting, catalog merging, configuration diagnostics, call preparation, validation, terminal-event guarantees, failure-code mapping, passthrough, aggregation, freezing, cancellation, fiber-scoped registration, and model discovery.
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts) — a provider that fills this contract against a real HTTP API, with an injected `fetch` so it stays testable.
 - [DSH reference implementation](../../../../deepseek-harness/packages/llm/llm/README.md) — the larger provider-neutral service in the reference implementation, for comparison.
 
@@ -338,14 +413,17 @@ These are current constraints of the contract, not a task backlog.
 - **The catalog is not a whitelist.** A model that is absent from `models` is still forwarded to the provider unchanged; `prepareCall()` then skips every model-level check, and `resolveModel()` returns `undefined`.
 - **A configuration failure is provider-level.** One bad `configure()` makes the whole provider unavailable (`has()` false, `stream()` throws `LLM_PROVIDER_CONFIG`); there is no per-model disabling and no degraded mode.
 - **No key storage or discovery.** Descriptors and configurations carry environment-variable names, never values, and the registry never reads the environment itself.
-- **The catalog is static.** It changes only through `mountProvider()`/`configure()`; there is no model discovery, refresh, or pricing data.
+- **The catalog is static.** It changes only through `mountProvider()`/`configure()`; `discoverModels()` returns a fresh list but does not cache it, merge it into the catalog, or refresh it later.
+- **Discovery is metadata only.** A discovered model still needs `configure({ models })` before `prepareCall()` validates efforts or caps `maxTokens` against it.
+- **The registry validates discovery structure, not vendor facts.** A probe result that passes the catalog rules is returned as given; a result with a non-string id or a bad optional field is rejected wholesale.
 - **No default invention.** Missing `contextWindow`, `maxOutputTokens`, or `reasoningEfforts` stay absent; `prepareCall()` leaves those values `undefined` instead of guessing.
 - **`prepareCall()` does not mutate requests.** It returns values; putting them into a `ChatRequest` is the caller's spread.
 - **Request data must be plain JSON.** `Date`, `Map`, `Set`, `Buffer`, and class instances are rejected with `LLM_INVALID_REQUEST` naming the offending path; they are never silently converted, so the caller must serialize such values before building the request.
-- **No cancellation of its own.** The signal is forwarded untouched; the registry neither aborts nor translates it.
-- **No usage accounting.** `usage` is copied from `done` when present; nothing is summed across calls.
+- **No cancellation of its own.** The signal is forwarded untouched; the registry neither aborts nor translates it, but a provider that stops because of it produces an `aborted` terminal event.
+- **Provider construction failures are still synchronous.** A factory or builder that throws makes `stream()` throw `LLM_PROVIDER_FAILED` before a stream exists, rather than returning a stream whose only event is an error.
+- **No usage accounting.** `usage` is copied from the terminal `done` event when present; nothing is summed across calls.
 - **No tool execution.** `toolCalls` are data; running them belongs to a tool executor.
-- **No `done` synthesis.** `stream()` can end without `done`, and a caller that needs an ending must supply it.
+- **A missing ending is synthesized, not repaired.** `stream()` guarantees a terminal event by appending a `PROVIDER_ERROR`; it cannot make a broken provider succeed.
 
 <a id="dev-note"></a>
 ## Dev Note
@@ -353,11 +431,12 @@ These are current constraints of the contract, not a task backlog.
 <details>
 <summary>Working context for maintainers — click to expand</summary>
 
-- `npm run check` — TypeScript plus the export JSDoc gate (and the client workspace check); `LlmRegistry`, `LlmError`, and every exported type carry JSDoc with `@param`/`@returns`, and every public method documents each parameter and its return value.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty-one use scripted providers only, so no test needs a key or a network.
+- `npm run check` — TypeScript plus the export JSDoc gate (and the client workspace check); `LlmRegistry`, `LlmError`, `LlmProviderError`, and every exported type carry JSDoc with `@param`/`@returns`, and every public method documents each parameter and its return value.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty-five use scripted providers only, so no test needs a key or a network.
 - `package.json` exports only `.` → `src/index.ts`; `cordis` is the only peer dependency, and the package imports nothing else.
 - Validation is deliberately conservative: it names the exact failing field and stops there, because a registry that guessed at model semantics would have to be updated with every provider. The descriptor catalog follows the same rule — structure is checked, vendor facts are not invented.
-- The two new error codes keep failures distinguishable: a request typo is `LLM_INVALID_REQUEST`, a bad control/config value is the matching config code, and a usable-looking but unconfigured provider is `LLM_PROVIDER_CONFIG` rather than `LLM_NO_PROVIDER`.
+- The six error codes keep failures distinguishable: a request typo is `LLM_INVALID_REQUEST`, a bad control/config value is the matching config code, a usable-looking but unconfigured provider is `LLM_PROVIDER_CONFIG`, and a provider with no probe is `LLM_DISCOVERY_UNSUPPORTED` rather than a generic failure.
+- Termination lives in one place — `forward()` — so adapters can keep throwing `LlmProviderError` and still give every caller the same one-terminal-event contract; the loop and any UI can switch on `event.type` and never need a try/catch around iteration.
 
 The exchange rate here is breadth for depth: one provider method, five error codes, one frozen request shape, and a catalog of declared facts buy every adapter in the repository the same caller contract.
 

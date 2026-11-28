@@ -7,8 +7,14 @@
  * @module @new-harness/llm-deepseek
  */
 
-import { OpenAICompatibleProvider } from '@new-harness/llm-openai'
-import type { LlmProvider, LlmProviderCreateInput, LlmProviderDescriptor } from '@new-harness/llm'
+import { OpenAICompatibleProvider, probeOpenAIModels } from '@new-harness/llm-openai'
+import type {
+  LlmModelInfo,
+  LlmModelProbeInput,
+  LlmProvider,
+  LlmProviderCreateInput,
+  LlmProviderDescriptor,
+} from '@new-harness/llm'
 import type { DeepSeekOptions } from './types.ts'
 
 export * from './types.ts'
@@ -17,7 +23,8 @@ export * from './types.ts'
  * DeepSeek provider 的静态描述。
  *
  * 只列官方文档里的两个模型 id 与显示名；上下文窗口、输出上限、推理力度
- * 等数值没有随包证据，因此不声明。
+ * 等数值没有随包证据，因此不声明。`probeModels` 走 OpenAI 兼容的
+ * `GET {baseUrl}/models`，让宿主可以问端点实际提供哪些模型。
  */
 export const deepseekDescriptor: LlmProviderDescriptor = Object.freeze({
   id: 'deepseek',
@@ -30,6 +37,7 @@ export const deepseekDescriptor: LlmProviderDescriptor = Object.freeze({
     Object.freeze({ id: 'deepseek-chat', label: 'DeepSeek Chat' }),
     Object.freeze({ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }),
   ]),
+  probeModels: (input: LlmModelProbeInput) => probeDeepSeekModelsFromConfig(input),
 })
 
 /**
@@ -95,5 +103,34 @@ export function createDeepSeekProviderFromConfig(
       ?? 'https://api.deepseek.com',
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+  })
+}
+
+/**
+ * 按当前配置探测 DeepSeek 端点提供的模型列表。
+ *
+ * 复用 OpenAI 兼容实现（`GET {baseUrl}/models`），baseURL 与密钥环境变量的
+ * 解析顺序与 {@link createDeepSeekProviderFromConfig} 一致：`config.baseURL`、
+ * `DEEPSEEK_BASE_URL`、描述默认值。失败按 `LlmProviderError` 分类抛出，
+ * 不写死任何模型清单。
+ * @param input - 探测目标的路由（只有 provider）与当前生效的配置。
+ * @param options - 显式 apiKey 与可注入的 fetch（测试用）。
+ * @returns 冻结的模型元数据列表。
+ */
+export function probeDeepSeekModelsFromConfig(
+  input: LlmModelProbeInput,
+  options: { apiKey?: string; fetch?: typeof fetch } = {},
+): Promise<readonly LlmModelInfo[]> {
+  const apiKeyEnv = input.config.apiKeyEnv ?? deepseekDescriptor.apiKeyEnv?.[0] ?? 'DEEPSEEK_API_KEY'
+  const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  return probeOpenAIModels({
+    apiKeyEnv,
+    baseUrl: input.config.baseURL
+      ?? firstEnv(deepseekDescriptor.baseURLEnv)
+      ?? deepseekDescriptor.defaultBaseURL
+      ?? 'https://api.deepseek.com',
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    name: 'deepseek',
   })
 }

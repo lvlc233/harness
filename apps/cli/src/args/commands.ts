@@ -171,6 +171,7 @@ export function parseProviders(rest: readonly string[]): ProvidersArgs {
     let home: string | undefined
     let profile: string | undefined
     let json = false
+    let discover = false
     for (let index = 0; index < rest.length; index += 1) {
       const flag = rest[index]!
       if (flag === '--home' || flag === '--profile') {
@@ -181,6 +182,8 @@ export function parseProviders(rest: readonly string[]): ProvidersArgs {
         index += 1
       } else if (flag === '--json') {
         json = true
+      } else if (flag === '--discover') {
+        discover = true
       } else {
         throw new Error(`unknown option "${flag}" for providers`)
       }
@@ -188,6 +191,7 @@ export function parseProviders(rest: readonly string[]): ProvidersArgs {
     return {
       command: 'providers',
       json,
+      discover,
       ...(home === undefined ? {} : { home }),
       ...(profile === undefined ? {} : { profile }),
     }

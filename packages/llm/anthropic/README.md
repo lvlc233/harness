@@ -1,5 +1,5 @@
 ---
-description: "Anthropic Messages API provider: stream text and tool_use over SSE, map tool results, and expose createAnthropicProvider plus anthropicDescriptor and createAnthropicProviderFromConfig() for descriptor-based mounting."
+description: "Anthropic Messages API provider: stream text and tool_use over SSE, map tool results, classify HTTP and protocol failures into stable LlmProviderError codes, and expose createAnthropicProvider plus anthropicDescriptor with endpoint model discovery and createAnthropicProviderFromConfig() for descriptor-based mounting."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm-anthropic` implements the harness `LlmProvider` against Anthropic's `/v1/messages` streaming API. It splits system messages into the top-level `system` field, maps assistant tool calls to `tool_use` blocks, merges consecutive tool results into one user message, and turns `input_json_delta` chunks into complete `tool-call` events. For the registry's descriptor path it also exports `anthropicDescriptor` (identity, `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`, and an empty model catalog because the endpoint decides the models) and `createAnthropicProviderFromConfig(input, options)`, which reads `config.baseURL` / `config.apiKeyEnv` before falling back to the environment and the descriptor default.
+`@new-harness/llm-anthropic` implements the harness `LlmProvider` against Anthropic's `/v1/messages` streaming API. It splits system messages into the top-level `system` field, maps assistant tool calls to `tool_use` blocks, merges consecutive tool results into one user message, and turns `input_json_delta` chunks into complete `tool-call` events. Failures are thrown as `LlmProviderError` with a stable code — `MISSING_CREDENTIAL`, `AUTH`, `RATE_LIMIT`, `CONTEXT_WINDOW`, `INVALID_REQUEST`, or `PROVIDER_ERROR` — so the registry can turn them into a single `error` terminal event. For the registry's descriptor path it also exports `anthropicDescriptor` (identity, `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`, an empty model catalog because the endpoint decides the models, and a `probeModels` that asks `/v1/models`), `createAnthropicProviderFromConfig(input, options)`, and `probeAnthropicModels(options)` / `probeAnthropicModelsFromConfig(input, options)` for model discovery.
 
 ## Table of Contents
 
@@ -62,9 +62,37 @@ The descriptor's `models` is empty on purpose: the deployed endpoint decides whi
 
 `options.apiKey` and `options.fetch` exist so hosts and tests can pin a key or stay offline. `mountProvider()` / `configure()` validate the config; the builder does not repeat that check.
 
+### Discover the endpoint's models
+
+`anthropicDescriptor.probeModels` makes the provider discoverable through `ctx.llm.discoverModels('anthropic')`; the two exported functions are the same implementation for direct use:
+
+```text
+import { probeAnthropicModelsFromConfig } from '@new-harness/llm-anthropic'
+
+const models = await ctx.llm.discoverModels('anthropic')
+// or: await probeAnthropicModelsFromConfig({ route: { provider: 'anthropic' }, config })
+```
+
+The probe sends `GET {baseUrl}/v1/models` with `x-api-key` and `anthropic-version: 2023-06-01`, reads `data[].id`, and uses `display_name` as `label`. Base URL and key resolve exactly as they do for a chat call; failures use the same codes, so `--discover` can report `AUTH` or `MISSING_CREDENTIAL` per provider.
+
+### Failure codes
+
+| Situation | Code |
+|---|---|
+| no key in the option and none in the environment | `MISSING_CREDENTIAL` |
+| HTTP 401 or 403, or an `authentication_error` / `permission_error` stream event | `AUTH` |
+| HTTP 429, or a `rate_limit_error` stream event | `RATE_LIMIT` |
+| HTTP 400 whose body matches `context`, `length`, or `token` | `CONTEXT_WINDOW` |
+| any other 4xx, or an `invalid_request_error` stream event | `INVALID_REQUEST` |
+| HTTP 5xx, network error, missing body, malformed SSE, `error` stream event, or no stop reason | `PROVIDER_ERROR` |
+
+Abort stays an `AbortError` so the registry can mark it `ABORTED`; the adapter does not swallow or re-wrap it.
+
 ## Understand the implementation
 
 The request sends `x-api-key` and `anthropic-version`, `max_tokens` defaults to 4096, and tools use `input_schema`. SSE events are read line-by-line: `message_start` gives input usage, `content_block_delta` yields text or accumulates tool JSON, `message_delta` gives `stop_reason` and output usage, and the stream must end with a stop reason. Stop reasons map `tool_use`→`tool-calls`, `max_tokens`→`length`, everything else→`stop`. `reasoningEffort` is deliberately not read: the Messages API has no matching request field, so the body never gains a `reasoning_effort` or `thinking` key. `anthropicDescriptor` and `createAnthropicProviderFromConfig()` resolve base URL and key source, then call `createAnthropicProvider()`, so mounting by descriptor and constructing directly share one wire implementation.
+
+`httpFailure(status, detail)` turns HTTP statuses into codes, and `streamFailure(type, message)` classifies in-stream `error` events (`authentication_error`, `rate_limit_error`, `request_too_large`, `invalid_request_error`); anything unknown becomes `PROVIDER_ERROR`. `probeAnthropicModels()` shares only the classification with the chat path: it sends `GET /v1/models`, has no body, and parses only ids and display names.
 
 ## Further Exploration
 
@@ -91,11 +119,13 @@ Anthropic caching is not requested; each turn sends the full prompt.
 - **No prompt caching.** No `cache_control` blocks.
 - **`reasoningEffort` is not mapped.** `ChatRequest.reasoningEffort` is ignored rather than translated: the Messages API request body has no corresponding field, and no `thinking` block is requested. A host that needs extended thinking cannot express it through this adapter yet.
 - **The catalog is empty by default.** `anthropicDescriptor.models` is `[]` because the endpoint decides the models; a host that wants `prepareCall()` validation lists ids through `config.models`. With an empty catalog there is no effort or `maxTokens` validation.
+- **Discovery reads ids and display names only.** Other fields from `/v1/models` are dropped, and discovered entries are returned to the caller rather than merged into the registry catalog.
 - **No thinking/redacted blocks.** Extended thinking is not requested or surfaced.
 - **Tool argument errors degrade to `{}`.** Invalid JSON from history becomes an empty object.
 - **No images or documents.** Only text blocks are mapped.
-- **No retry or rate-limit handling.** Errors surface to the loop.
+- **No retry or rate-limit handling.** The `RATE_LIMIT` code reports the condition; retrying is the caller's decision.
+- **Bad SSE fails the stream.** A malformed event is `PROVIDER_ERROR` instead of being skipped, and error bodies keep their first 500 characters.
 
 ## Dev Note
 
-The provider is protocol-only. Keeping the mapping here means the loop never learns vendor-specific shapes, and a second provider proves the seam. `anthropicDescriptor` and `createAnthropicProviderFromConfig` keep the descriptor path working without a second protocol copy; their contract tests inject `fetch` and restore `process.env` after every override.
+The provider is protocol-only. Keeping the mapping here means the loop never learns vendor-specific shapes, and a second provider proves the seam. `anthropicDescriptor` and `createAnthropicProviderFromConfig` keep the descriptor path working without a second protocol copy; the failure-code table and both probe functions are covered by contract tests that inject `fetch` and restore `process.env` after every override.

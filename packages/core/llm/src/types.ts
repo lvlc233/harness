@@ -99,15 +99,41 @@ export interface ToolCall {
 }
 
 /**
+ * 一次调用失败的稳定原因。
+ *
+ * 取值由适配器按协议细节分类，调用方只认这几个码，不解析错误文本；
+ * `'ABORTED'` 只出现在取消终止里，不算 provider 失败。
+ */
+export type LlmFailureCode =
+  | 'MISSING_CREDENTIAL'
+  | 'AUTH'
+  | 'RATE_LIMIT'
+  | 'CONTEXT_WINDOW'
+  | 'INVALID_REQUEST'
+  | 'PROVIDER_ERROR'
+  | 'ABORTED'
+
+/** 适配器可以主动抛出的失败原因：取消由调用方的信号决定，不在此列。 */
+export type LlmProviderFailureCode = Exclude<LlmFailureCode, 'ABORTED'>
+
+/**
  * provider 流式吐出的事件。
  *
- * 一次正常调用以一条 `done` 结束；`done` 之前的 `text-delta` 按到达顺序
- * 拼成回复正文，`tool-call` 按到达顺序收集。
+ * 每次调用必然以且仅以一个终止事件结束：成功是 `done`，失败是 `error`，
+ * 取消是 `aborted`。终止事件之前的 `text-delta` 按到达顺序拼成回复正文，
+ * `tool-call` 按到达顺序收集；终止事件之后的事件一律不算数。
  */
 export type StreamEvent =
   | { readonly type: 'text-delta'; readonly text: string }
   | { readonly type: 'tool-call'; readonly callId: string; readonly name: string; readonly arguments: string }
   | { readonly type: 'done'; readonly finishReason: FinishReason; readonly usage?: LlmUsage }
+  | {
+    readonly type: 'error'
+    readonly code: LlmProviderFailureCode
+    readonly message: string
+    readonly usage?: LlmUsage
+  }
+  | { readonly type: 'aborted'; readonly code: 'ABORTED'; readonly message: string; readonly usage?: LlmUsage }
 
 /** 把一条流聚合出来的完整回复。 */
 export interface ChatReply {
@@ -129,9 +155,12 @@ export interface ChatReply {
 export interface LlmProvider {
   /**
    * 发起一次流式调用。
+   *
+   * provider 应当以一条终止事件（`done`/`error`/`aborted`）收尾；注册表在
+   * 转发层补齐缺失的终止事件，因此调用方看到的流一定以恰好一条终止事件结束。
    * @param request - 已校验、已冻结的请求；provider 不得依赖改写它。
    * @param signal - 可选的取消信号，原样来自调用方。
-   * @returns 事件流，正常以一条 `done` 结束。
+   * @returns 事件流，必然以一条终止事件结束。
    */
   stream(request: ChatRequest, signal?: AbortSignal): AsyncIterable<StreamEvent>
 }
@@ -186,6 +215,33 @@ export interface LlmModelInfo {
 }
 
 /**
+ * 端点探测输入里的路由：只有 provider 身份。
+ *
+ * 探测问的是「这个端点提供哪些模型」，不针对某个具体模型，因此没有 `model`。
+ */
+export interface LlmProbeRoute {
+  /** 已注册的 provider 身份。 */
+  readonly provider: ProviderId
+}
+
+/** 一次端点探测的输入：provider 身份与当前生效的配置。 */
+export interface LlmModelProbeInput {
+  /** 探测目标 provider 的路由（只有 provider）。 */
+  readonly route: LlmProbeRoute
+  /** 当前生效的配置；未配置时是空对象。 */
+  readonly config: LlmProviderConfig
+}
+
+/**
+ * 探测一个 provider 端点实际提供的模型。
+ *
+ * 实现由适配器给出，成功时返回模型元数据列表（可以只含 `id`）；
+ * 失败时抛 {@link LlmProviderError} 让失败码可分类。注册表只做结构校验，
+ * 不写死任何模型清单。
+ */
+export type LlmModelProbe = (input: LlmModelProbeInput) => Promise<readonly LlmModelInfo[]>
+
+/**
  * provider 的静态描述：身份、环境变量名与模型目录。
  *
  * 描述里不含任何密钥，只放环境变量名；它由提供方的插件在挂载时给出，
@@ -206,6 +262,13 @@ export interface LlmProviderDescriptor {
   readonly apiKeyEnv?: readonly string[]
   /** 该 provider 声明的模型目录。 */
   readonly models?: readonly LlmModelInfo[]
+  /**
+   * 可选的端点探测：向端点问它实际提供哪些模型。
+   *
+   * 省略该字段表示这个 provider 不支持发现，注册表的 `discoverModels()`
+   * 会以 `LLM_DISCOVERY_UNSUPPORTED` 拒绝。
+   */
+  readonly probeModels?: LlmModelProbe
 }
 
 /** 调用方可覆盖的 provider 配置；不含密钥本身，只含密钥所在的环境变量名。 */
@@ -290,19 +353,52 @@ export type LlmErrorCode =
   | 'LLM_PROVIDER_FAILED'
   | 'LLM_INVALID_CALL_CONFIG'
   | 'LLM_PROVIDER_CONFIG'
+  | 'LLM_DISCOVERY_UNSUPPORTED'
+
+/**
+ * 适配器抛出的可分类失败。
+ *
+ * 适配器不再用裸 `Error` 表示协议失败：缺 key、鉴权、限流、上下文超限、
+ * 请求非法与端点错误各有一个稳定码，注册表据此生成 `error` 终止事件，
+ * 上层不需要解析错误文本。
+ */
+export class LlmProviderError extends Error {
+  /** 这次失败的稳定原因。 */
+  readonly code: LlmProviderFailureCode
+
+  /**
+   * @param code - 这次失败的稳定原因。
+   * @param message - 人类可读的说明；注册表原样放进 `error` 终止事件。
+   */
+  constructor(code: LlmProviderFailureCode, message: string) {
+    super(message)
+    this.name = 'LlmProviderError'
+    this.code = code
+  }
+}
 
 /** LLM 层抛出的错误都带有稳定的 {@link LlmErrorCode}。 */
 export class LlmError extends Error {
   /** 引发该错误的机器可读原因。 */
   readonly code: LlmErrorCode
+  /**
+   * 可选的失败详情：当错误源自一次终止事件时，给出该事件的码与说明。
+   *
+   * 上层据此分支，不必再解析 `message`。
+   */
+  readonly failure?: { readonly code: LlmFailureCode; readonly message: string }
 
   /**
    * @param code - 引发该错误的机器可读原因。
    * @param message - 人类可读的说明。
+   * @param failure - 可选的失败详情，来自产生该错误的终止事件。
    */
-  constructor(code: LlmErrorCode, message: string) {
+  constructor(code: LlmErrorCode, message: string, failure?: { code: LlmFailureCode; message: string }) {
     super(message)
     this.name = 'LlmError'
     this.code = code
+    if (failure !== undefined) {
+      this.failure = Object.freeze({ code: failure.code, message: failure.message })
+    }
   }
 }

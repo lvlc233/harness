@@ -1,5 +1,5 @@
 ---
-description: "`ctx.agentLoop` 驱动工厂：把每一轮写进绑定 record 的 ReAct step 循环——section 组装、每步一次模型调用、工具执行，以及为未应答调用补 `isError` 结果。"
+description: "`ctx.agentLoop` 驱动工厂：把每一轮写进绑定 record 的 ReAct step 循环——section 组装、每步一次模型调用、工具执行、为未应答调用补 `isError` 结果，并在模型流失败或取消时只记一条带稳定码的 `assistant/attempt`。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后进入 ReAct step 循环——组装材料、调模型；回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型。模型不再请求工具时这一轮结束；超过 `maxSteps`（默认 8）还没结束则以失败收场。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包刻意只有一条路径——不递归、没有子 agent、不重试、不压缩——要换组织方式就换一个 driver，而不是改这里。
+`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后进入 ReAct step 循环——组装材料、调模型；回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型。模型不再请求工具时这一轮结束；超过 `maxSteps`（默认 8）还没结束则以失败收场。模型流按事件消费：`text-delta` 与 `tool-call` 拼出回复，`done` 完成这一步，`error`/`aborted` 终止它——loop 只写一条带稳定码的 `assistant/attempt`（例如 `PROVIDER_ERROR: …` 或 `ABORTED: …`），再抛出保留 `failure` 的 `LlmError`。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包刻意只有一条路径——不递归、没有子 agent、不重试、不压缩——要换组织方式就换一个 driver，而不是改这里。
 
 ## 目录
 
@@ -82,12 +82,12 @@ user/message
 step/start { index }        // index starts at 1
 request/header { step, provider, model }
 assistant/message ...
-assistant/attempt { step, outcome, error? } // failed/cancelled tries
+assistant/attempt { step, outcome, error } // 每条失败/取消的模型流恰好记一条
 step/end { index, toolCalls }
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
-使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。这些事件只进日志，不投影进模型历史。
+使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。
 
 ### 提供 context 与工具
 
@@ -158,7 +158,23 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 
 ### 流式输出
 
-每一步消费 `ctx.llm.stream`，不再等完整回复。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。工具调用与结束原因同样从流里收集；没有 `done` 的流会让该 step 失败。record 与持久化格式不变。
+每一步消费 `ctx.llm.stream`，不再等完整回复。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。`tool-call` 与 `done` 终止事件同样从流里收集；`error` 或 `aborted` 终止事件写一条带码的 `assistant/attempt` 并让该 step 失败。注册表保证流一定以终止事件结束，所以这一步不会等一个永远不来的结尾。record 与持久化格式不变。
+
+### 失败记账
+
+```text
+for await (event of llm.stream(...)):
+  text-delta -> 追加 text；emit loop/delta
+  tool-call  -> 收集
+  done       -> finishReason、usage
+  error      -> 记 assistant/attempt { outcome: 'failed',    error: '<CODE>: <message>' }；抛 LlmError(failure)
+  aborted    -> 记 assistant/attempt { outcome: 'cancelled', error: 'ABORTED: <message>' }；抛 LlmError(failure)
+catch:
+  若还没记过 attempt：从抛出的错误里记一条
+  重新抛出
+```
+
+抑制重复的那面标记保证每条失败的流在 record 里恰好一条 attempt。工厂在流存在之前抛错时，从抛出的 `LlmError` 记一条，两条路径留下的形状相同。
 
 ### 压缩
 
@@ -186,7 +202,7 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 
 ### 取消与拆除
 
-`cancel(cause, keepInbox)` 忽略参数，只 abort 进行中的 `AbortController`。中止落在模型调用上时，`ctx.llm.call()` 把它以 provider 失败的形式浮出，record 里只留下 `user/message`；落在工具批上时，`ctx.tools.execute()` 拒绝，loop 为未应答的调用补 `isError` 结果，错误同样变成 `agent/error`。`dispose()` 关掉 driver 并同样 abort；loop 随后在下一次 `take()` 拒绝时退出。两个方法都不直接动 record。
+`cancel(cause, keepInbox)` 忽略参数，只 abort 进行中的 `AbortController`。中止落在模型调用上时，流以 `aborted` 终止事件结束，loop 记一条 `outcome: 'cancelled'`、`error` 为 `ABORTED: …` 的 `assistant/attempt`，抛出后变成 `agent/error`；落在工具批上时，`ctx.tools.execute()` 拒绝，loop 为未应答的调用补 `isError` 结果，错误同样变成 `agent/error`。`dispose()` 关掉 driver 并同样 abort；loop 随后在下一次 `take()` 拒绝时退出。两个方法都不直接动 record。
 
 ### record 里有什么
 
@@ -205,9 +221,9 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `AgentLoop` 服务与 driver 注册；`LoopDriver` 的绑定校验、轮/step 循环、工具执行与错误补偿；record 消息转换 |
+| [`src/index.ts`](src/index.ts) | `AgentLoop` 服务与 driver 注册；`LoopDriver` 的绑定校验、轮/step 循环、终止事件处理、工具执行与错误补偿；record 消息转换 |
 | [`src/types.ts`](src/types.ts) | `LoopBinding`：`record`、`route`、可选的 `maxSteps` 与 `maxParallelToolCalls` |
-| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 十八条行为契约：轮与历史、绑定失败、provider 失败、取消、拆除、ReAct 工具轮、`maxSteps`、注入与 schema |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 二十一条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入与 schema |
 
 </details>
 
@@ -219,7 +235,7 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 多数消费方看包级约定就够了；需要周边机制或设计出处时再读下面这些。
 
 - [`src/index.ts`](src/index.ts)——整个 driver：一个校验函数、一个运行循环、一个轮函数。
-- [`tests/loop.spec.ts`](tests/loop.spec.ts)——十八条行为契约，由脚本化 provider 驱动，不联网。
+- [`tests/loop.spec.ts`](tests/loop.spec.ts)——二十一条行为契约，由脚本化 provider 驱动，不联网。
 - [`src/types.ts`](src/types.ts)——绑定的三个必填字段与两个可选字段。
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts)——一次可运行的 ReAct 轮：脚本化 provider、一个工具、不联网。
 
@@ -248,9 +264,10 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 这些是当前约定本身的约束，不是任务积压。
 
 - **一次一轮，一个 driver。** 每个 agent 串行处理自己的 FIFO；没有跨轮并行、没有子 agent、没有扇出、没有递归。
-- **不重试、不退避、不回退 provider。** 模型调用失败就这一轮失败；用户消息留在 record 里，重试等于再发一次并累积重复。
+- **不重试、不退避、不回退 provider。** 模型调用失败就这一轮失败；用户消息留在 record 里，重试等于再发一次并累积重复。失败码保留在 `assistant/attempt` 与 `LlmError.failure` 里，但 loop 从不重试。
 - **没有上下文预算或压缩。** 每步都发送从 record 派生的完整历史；整条路径上没有窗口化、摘要或 token 记账。
-- **不向调用方流式输出。** driver 用 `ctx.llm.call()` 聚合事件流；一轮进行中的文本增量与 usage 不会暴露给 UI。
+- **增量是唯一的流式出口。** 文本增量以 `loop/delta` 发出；工具调用、usage 与终止事件只在 record 和最终的 step 结果里可见。
+- **失败文本是 `<CODE>: <message>`。** `assistant/attempt.error` 是为重放准备的扁平字符串，不是结构化对象；结构化码在抛出的 `LlmError.failure` 里。
 - **`maxSteps` 以错误结束这一轮。** 一直请求工具的模型会撞上 `agent loop exceeded maxSteps (N) without finishing the turn`；已经写下的部分历史会保留。
 - **绑定校验是每轮做的，不是创建时。** 坏绑定在每条输入上都报 `agent/error`，而不是让 `create()` 失败。
 - **driver 自己没有状态。** 没写进 record 的东西——包括还没被取走的注入——都找不回来；绑定同一条 record 的新 agent 从日志继续，但旧 agent 的内存上下文随之消失。
@@ -268,6 +285,6 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - `npm test`——`packages/**/tests/*.spec.ts` 下的契约测试。
 - `npx tsx tmp/loop-demo.ts`——打印一次脚本化 ReAct 轮的 record 事件、派生历史与 agent 阶段；不联网。
 
-driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以十八条契约测试为准。
+driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以二十一条契约测试为准。
 
 </details>

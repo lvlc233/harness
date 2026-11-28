@@ -1,5 +1,5 @@
 ---
-description: "Anthropic Messages API provider：SSE 流式文本与 tool_use，映射工具结果，导出 createAnthropicProvider，外加按描述挂载用的 anthropicDescriptor 与 createAnthropicProviderFromConfig()。"
+description: "Anthropic Messages API provider：SSE 流式文本与 tool_use，映射工具结果，把 HTTP 与协议失败分类成稳定的 LlmProviderError 码，导出 createAnthropicProvider，外加带端点模型发现的 anthropicDescriptor 与按描述挂载用的 createAnthropicProviderFromConfig()。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/llm-anthropic` 针对 Anthropic `/v1/messages` 流式 API 实现 harness 的 `LlmProvider`。它把 system 消息拆到顶层 `system`，把 assistant 工具调用映射成 `tool_use` block，把连续 tool 结果合并成一条 user 消息，并把 `input_json_delta` 分片聚合成完整的 `tool-call` 事件。为注册表的描述挂载路径，它还导出 `anthropicDescriptor`（身份、`ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`，以及空模型目录——模型由端点决定）与 `createAnthropicProviderFromConfig(input, options)`，它先读 `config.baseURL` / `config.apiKeyEnv`，再退回环境与描述默认值。
+`@new-harness/llm-anthropic` 针对 Anthropic `/v1/messages` 流式 API 实现 harness 的 `LlmProvider`。它把 system 消息拆到顶层 `system`，把 assistant 工具调用映射成 `tool_use` block，把连续 tool 结果合并成一条 user 消息，并把 `input_json_delta` 分片聚合成完整的 `tool-call` 事件。失败以 `LlmProviderError` 加稳定码抛出——`MISSING_CREDENTIAL`、`AUTH`、`RATE_LIMIT`、`CONTEXT_WINDOW`、`INVALID_REQUEST` 或 `PROVIDER_ERROR`——因此注册表能把它们变成一条 `error` 终止事件。为注册表的描述挂载路径，它还导出 `anthropicDescriptor`（身份、`ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`、空模型目录——模型由端点决定——以及向 `/v1/models` 询问的 `probeModels`）、`createAnthropicProviderFromConfig(input, options)`，以及模型发现用的 `probeAnthropicModels(options)` / `probeAnthropicModelsFromConfig(input, options)`。
 
 ## Table of Contents
 
@@ -62,9 +62,37 @@ ctx.llm.configure('anthropic', {
 
 `options.apiKey` 与 `options.fetch` 供宿主与测试固定 key 或保持离线。配置由 `mountProvider()` / `configure()` 校验；构建器不重复这份校验。
 
+### 发现端点提供哪些模型
+
+`anthropicDescriptor.probeModels` 让 provider 可以被 `ctx.llm.discoverModels('anthropic')` 发现；两个导出函数就是同一份实现的直接入口：
+
+```text
+import { probeAnthropicModelsFromConfig } from '@new-harness/llm-anthropic'
+
+const models = await ctx.llm.discoverModels('anthropic')
+// 或：await probeAnthropicModelsFromConfig({ route: { provider: 'anthropic' }, config })
+```
+
+探测发 `GET {baseUrl}/v1/models`，带 `x-api-key` 与 `anthropic-version: 2023-06-01`，读 `data[].id`，并把 `display_name` 用作 `label`。base URL 与 key 的解析和聊天调用完全一致；失败用同一套码，所以 `--discover` 能按 provider 报出 `AUTH` 或 `MISSING_CREDENTIAL`。
+
+### 失败码
+
+| 情况 | 码 |
+|---|---|
+| 选项里没有 key，环境里也没有 | `MISSING_CREDENTIAL` |
+| HTTP 401 或 403，或流内 `authentication_error` / `permission_error` | `AUTH` |
+| HTTP 429，或流内 `rate_limit_error` | `RATE_LIMIT` |
+| HTTP 400 且正文匹配 `context`、`length` 或 `token` | `CONTEXT_WINDOW` |
+| 其它 4xx，或流内 `invalid_request_error` | `INVALID_REQUEST` |
+| HTTP 5xx、网络错误、缺少响应体、坏 SSE、流内 `error` 事件或没有 stop reason | `PROVIDER_ERROR` |
+
+取消保持 `AbortError`，让注册表标成 `ABORTED`；适配器不吞、不重包。
+
 ## Understand the implementation
 
 请求带 `x-api-key` 与 `anthropic-version`，`max_tokens` 默认 4096，工具用 `input_schema`。SSE 事件逐行读取：`message_start` 给输入 usage，`content_block_delta` 产出文本或累积工具 JSON，`message_delta` 给 `stop_reason` 与输出 usage，流必须以结束原因收尾。结束原因映射 `tool_use`→`tool-calls`、`max_tokens`→`length`、其余→`stop`。`reasoningEffort` 刻意不读：Messages API 没有对应的请求字段，所以请求体永远不出现 `reasoning_effort` 或 `thinking` 键。`anthropicDescriptor` 与 `createAnthropicProviderFromConfig()` 只解析 base URL 与 key 来源，再调用 `createAnthropicProvider()`，因此按描述挂载与直接构造共用一份 wire 实现。
+
+`httpFailure(status, detail)` 把 HTTP 状态变成失败码，`streamFailure(type, message)` 分类流内 `error` 事件（`authentication_error`、`rate_limit_error`、`request_too_large`、`invalid_request_error`），认不出的归 `PROVIDER_ERROR`。`probeAnthropicModels()` 只与聊天路径共享分类：它发 `GET /v1/models`、没有请求体、只解析 id 与显示名。
 
 ## Further Exploration
 
@@ -91,11 +119,13 @@ ctx.llm.configure('anthropic', {
 - **没有 prompt caching。** 不使用 `cache_control`。
 - **`reasoningEffort` 不映射。** `ChatRequest.reasoningEffort` 被忽略而不是翻译：Messages API 的请求体没有对应字段，也不请求 `thinking` block。需要扩展思考的宿主目前无法通过这个适配器表达。
 - **目录默认为空。** `anthropicDescriptor.models` 是 `[]`，因为模型由端点决定；想让 `prepareCall()` 做校验的宿主通过 `config.models` 列出 id。目录为空时没有力度与 `maxTokens` 校验。
+- **发现只读 id 与显示名。** `/v1/models` 的其它字段被丢掉，发现结果返回给调用方，不并进注册表目录。
 - **没有 thinking/redacted block。** 不请求、不暴露扩展思考。
 - **工具参数错误退化成 `{}`。** 历史里非法 JSON 变成空对象。
 - **没有图片或文档。** 只映射文本 block。
-- **不重试、不限流。** 错误直接交给 loop。
+- **不重试、不限流。** `RATE_LIMIT` 只报告情况；要不要重试是调用方的事。
+- **坏 SSE 让整条流失败。** 非法事件是 `PROVIDER_ERROR`，不会被跳过；错误正文保留前 500 字符。
 
 ## Dev Note
 
-provider 只做协议。把映射留在这里，loop 永远不需要知道厂商形状；第二个 provider 也验证了这个 seam。`anthropicDescriptor` 与 `createAnthropicProviderFromConfig` 让描述挂载路径可用，同时不复制第二份协议；它们的契约测试注入 `fetch`，并在每次覆盖后恢复 `process.env`。
+provider 只做协议。把映射留在这里，loop 永远不需要知道厂商形状；第二个 provider 也验证了这个 seam。`anthropicDescriptor` 与 `createAnthropicProviderFromConfig` 让描述挂载路径可用，同时不复制第二份协议；失败码表与两个探测函数都由注入 `fetch` 的契约测试覆盖，每次覆盖后恢复 `process.env`。

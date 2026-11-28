@@ -51,6 +51,51 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** `providers` 子命令输出的一条 provider 报告；带 `--discover` 时多出探测结果。 */
+interface ProviderReport {
+  /** provider 身份。 */
+  readonly id: string
+  /** 给用户看的名称。 */
+  readonly label?: string
+  /** 设置界面里的配置键。 */
+  readonly settingsKey?: string
+  /** 默认 baseURL。 */
+  readonly defaultBaseURL?: string
+  /** 可提供 baseURL 的环境变量名。 */
+  readonly baseURLEnv?: readonly string[]
+  /** 可提供 API key 的环境变量名。 */
+  readonly apiKeyEnv?: readonly string[]
+  /** 静态模型目录。 */
+  readonly models: readonly { readonly id: string }[]
+  /** 当前配置是否可用。 */
+  readonly configured: boolean
+  /** 配置失败原因；可用时省略。 */
+  readonly error?: string
+  /** `--discover` 成功时端点报告的模型 id。 */
+  readonly discovered?: string[]
+  /** `--discover` 失败时的稳定码与说明。 */
+  readonly discoverError?: { readonly code: string; readonly message: string }
+}
+
+/**
+ * 把 `discoverModels()` 的失败压成可打印的 `{ code, message }`。
+ *
+ * 优先取 `LlmError.failure.code`（例如 `AUTH`、`MISSING_CREDENTIAL`），
+ * 退回 `LlmError.code`（例如 `LLM_DISCOVERY_UNSUPPORTED`）。
+ * @param error - 捕获到的错误。
+ * @returns 稳定码与说明。
+ */
+function discoveryErrorOf(error: unknown): { code: string; message: string } {
+  const record = error as { code?: unknown; failure?: { code?: unknown } } | null
+  const failureCode = record?.failure?.code
+  const code = typeof failureCode === 'string'
+    ? failureCode
+    : typeof record?.code === 'string'
+      ? record.code
+      : 'UNKNOWN'
+  return { code, message: describe(error) }
+}
+
 /**
  * 把 profile 解析期的 warning 写到 stderr，保持 stdout 可机读。
  * @param warnings - profile warning。
@@ -418,7 +463,21 @@ async function main(): Promise<void> {
       home: dataHome,
     })
     try {
-      const providers = harness.ctx.llm.listProviders()
+      const listed = harness.ctx.llm.listProviders()
+      const providers: ProviderReport[] = []
+      for (const provider of listed) {
+        if (!parsed.discover) {
+          providers.push({ ...provider })
+          continue
+        }
+        // 一个 provider 的探测失败不能拖住其余 provider：记下错误继续下一个。
+        try {
+          const models = await harness.ctx.llm.discoverModels(provider.id)
+          providers.push({ ...provider, discovered: models.map((model) => model.id) })
+        } catch (error) {
+          providers.push({ ...provider, discoverError: discoveryErrorOf(error) })
+        }
+      }
       if (parsed.json) {
         stdout.write(JSON.stringify({
           profile: profileName,
@@ -439,6 +498,15 @@ async function main(): Promise<void> {
           bits.push(`models: ${models}`)
           stdout.write(bits.join('  ') + '\n')
           if (provider.error !== undefined) stdout.write(`  error: ${provider.error}\n`)
+          if (provider.discovered !== undefined) {
+            const ids = provider.discovered.length === 0 ? '(none)' : provider.discovered.join(', ')
+            stdout.write(`  discovered: ${ids}\n`)
+          }
+          if (provider.discoverError !== undefined) {
+            stdout.write(
+              `  discover error (${provider.discoverError.code}): ${provider.discoverError.message}\n`,
+            )
+          }
         }
         stdout.write(`warnings (${harness.llmWarnings.length}):\n`)
         if (harness.llmWarnings.length === 0) stdout.write('  (none)\n')

@@ -4,11 +4,14 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { LlmProviderError } from '@new-harness/llm'
 import type { ChatRequest, LlmProvider, LlmProviderCreateInput } from '@new-harness/llm'
 import {
   anthropicDescriptor,
   createAnthropicProvider,
   createAnthropicProviderFromConfig,
+  probeAnthropicModels,
+  probeAnthropicModelsFromConfig,
 } from '../src/index.ts'
 
 /** 一次请求的捕获结果。 */
@@ -72,6 +75,23 @@ function capturingFetch(captured: Captured): typeof fetch {
 /** 走完一次完整调用。 */
 async function drain(provider: LlmProvider, overrides: Partial<ChatRequest> = {}): Promise<void> {
   for await (const _event of provider.stream(baseRequest(overrides))) { /* drain */ }
+}
+
+/**
+ * 断言一次流式调用以指定的分类失败结束。
+ * @param provider - 被调用的 provider。
+ * @param code - 期望的失败码。
+ * @returns 捕获到的错误。
+ */
+async function expectFailure(provider: LlmProvider, code: string): Promise<LlmProviderError> {
+  try {
+    for await (const _event of provider.stream(baseRequest())) { /* drain */ }
+  } catch (error) {
+    assert.ok(error instanceof LlmProviderError, `expected LlmProviderError, got ${String(error)}`)
+    assert.equal(error.code, code)
+    return error
+  }
+  throw new Error(`expected a LlmProviderError(${code}), but the stream ended`)
 }
 
 /**
@@ -177,14 +197,13 @@ test('3) 请求体拆分 system、映射 tool_use 与 tool_result', async () => 
   })
 })
 
-test('4) 缺少 key 报错', async () => {
+test('4) 缺少 key 报 MISSING_CREDENTIAL', async () => {
   const previous = process.env.ANTHROPIC_API_KEY
   delete process.env.ANTHROPIC_API_KEY
   try {
     const provider = createAnthropicProvider()
-    await assert.rejects(async () => {
-      for await (const _event of provider.stream(request([{ role: 'user', content: 'hi' }]))) { /* drain */ }
-    }, /api key is missing/)
+    const error = await expectFailure(provider, 'MISSING_CREDENTIAL')
+    assert.match(error.message, /api key is missing/)
   } finally {
     if (previous !== undefined) process.env.ANTHROPIC_API_KEY = previous
   }
@@ -246,4 +265,183 @@ test('8) reasoningEffort 不映射到 wire（Known Limitations）', async () => 
   )
   assert.equal(Object.hasOwn(captured.body ?? {}, 'reasoning_effort'), false)
   assert.equal(Object.hasOwn(captured.body ?? {}, 'thinking'), false)
+})
+
+test('9) HTTP 状态分类：AUTH / RATE_LIMIT / CONTEXT_WINDOW / INVALID_REQUEST / PROVIDER_ERROR', async () => {
+  const cases: Array<[number, string, string]> = [
+    [401, 'unauthorized', 'AUTH'],
+    [403, 'forbidden', 'AUTH'],
+    [429, 'slow down', 'RATE_LIMIT'],
+    [400, 'prompt is too long: 210000 tokens > 200000', 'CONTEXT_WINDOW'],
+    [400, 'bad body', 'INVALID_REQUEST'],
+    [422, 'unprocessable', 'INVALID_REQUEST'],
+    [500, 'boom', 'PROVIDER_ERROR'],
+    [529, 'overloaded', 'PROVIDER_ERROR'],
+  ]
+  for (const [status, body, code] of cases) {
+    const provider = createAnthropicProvider({
+      apiKey: 'k',
+      fetch: (async () => new Response(body, { status })) as typeof fetch,
+    })
+    const error = await expectFailure(provider, code)
+    assert.match(error.message, new RegExp(`HTTP ${status}`), `${status} ${body}`)
+  }
+
+  // 网络层失败（fetch 直接抛）归为端点错误。
+  const offline = createAnthropicProvider({
+    apiKey: 'k',
+    fetch: (async () => {
+      throw new Error('ECONNREFUSED')
+    }) as typeof fetch,
+  })
+  const error = await expectFailure(offline, 'PROVIDER_ERROR')
+  assert.match(error.message, /ECONNREFUSED/)
+})
+
+test('10) 流内 error 事件与坏 SSE、缺 stop reason 都归为可分类失败', async () => {
+  const rateLimited = createAnthropicProvider({
+    apiKey: 'k',
+    fetch: (async () => sse([{
+      type: 'error',
+      error: { type: 'rate_limit_error', message: 'slow down' },
+    }])) as typeof fetch,
+  })
+  const error = await expectFailure(rateLimited, 'RATE_LIMIT')
+  assert.match(error.message, /slow down/)
+
+  const malformed = createAnthropicProvider({
+    apiKey: 'k',
+    fetch: (async () => new Response('data: {not json}\n\n', {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })) as typeof fetch,
+  })
+  const malformedError = await expectFailure(malformed, 'PROVIDER_ERROR')
+  assert.match(malformedError.message, /malformed SSE event/)
+
+  const noStop = createAnthropicProvider({
+    apiKey: 'k',
+    fetch: (async () => sse([
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hi' } },
+      { type: 'message_stop' },
+    ])) as typeof fetch,
+  })
+  const noStopError = await expectFailure(noStop, 'PROVIDER_ERROR')
+  assert.match(noStopError.message, /without a stop reason/)
+})
+
+test('11) probeAnthropicModels 用 GET /v1/models 解析 id 与 display_name', async () => {
+  const captured: Captured = {}
+  const models = await probeAnthropicModels({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/',
+    fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+      captured.url = String(url)
+      captured.headers = new Headers(init?.headers)
+      assert.equal(init?.method, 'GET')
+      return new Response(JSON.stringify({
+        data: [
+          { id: 'claude-a', display_name: 'Claude A' },
+          { id: 'claude-b' },
+          { id: '' },
+        ],
+      }), { status: 200 })
+    }) as typeof fetch,
+  })
+  assert.equal(captured.url, 'https://example.test/v1/models')
+  assert.equal(captured.headers?.get('x-api-key'), 'k')
+  assert.equal(captured.headers?.get('anthropic-version'), '2023-06-01')
+  assert.deepEqual(models, [
+    { id: 'claude-a', label: 'Claude A' },
+    { id: 'claude-b' },
+  ])
+  assert.equal(Object.isFrozen(models), true)
+})
+
+test('12) probeAnthropicModelsFromConfig 先看 config.baseURL，再退回环境变量与默认值', async () => {
+  const seen: Captured = {}
+  await probeAnthropicModelsFromConfig(createInput({ baseURL: 'https://config.example' }), {
+    apiKey: 'k',
+    fetch: (async (url: string | URL | Request) => {
+      seen.url = String(url)
+      return new Response(JSON.stringify({ data: [] }), { status: 200 })
+    }) as typeof fetch,
+  })
+  assert.equal(seen.url, 'https://config.example/v1/models')
+
+  await withEnv({ ANTHROPIC_BASE_URL: 'https://env.example' }, async () => {
+    const fromEnv: Captured = {}
+    await probeAnthropicModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async (url: string | URL | Request) => {
+        fromEnv.url = String(url)
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }) as typeof fetch,
+    })
+    assert.equal(fromEnv.url, 'https://env.example/v1/models')
+  })
+
+  await withEnv({ ANTHROPIC_BASE_URL: undefined }, async () => {
+    const fallback: Captured = {}
+    await probeAnthropicModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async (url: string | URL | Request) => {
+        fallback.url = String(url)
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }) as typeof fetch,
+    })
+    assert.equal(fallback.url, 'https://api.anthropic.com/v1/models')
+  })
+})
+
+test('13) 探测失败同样分类；descriptor 暴露探测函数', async () => {
+  await withEnv({ ANTHROPIC_API_KEY: undefined }, async () => {
+    await assert.rejects(
+      probeAnthropicModels(),
+      (error: unknown) => {
+        assert.ok(error instanceof LlmProviderError)
+        assert.equal(error.code, 'MISSING_CREDENTIAL')
+        return true
+      },
+    )
+  })
+
+  await assert.rejects(
+    probeAnthropicModels({
+      apiKey: 'k',
+      fetch: (async () => new Response('nope', { status: 401 })) as typeof fetch,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof LlmProviderError)
+      assert.equal(error.code, 'AUTH')
+      return true
+    },
+  )
+
+  await assert.rejects(
+    probeAnthropicModels({
+      apiKey: 'k',
+      fetch: (async () => new Response('not json', { status: 200 })) as typeof fetch,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof LlmProviderError)
+      assert.equal(error.code, 'PROVIDER_ERROR')
+      return true
+    },
+  )
+
+  await assert.rejects(
+    probeAnthropicModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async () => new Response(JSON.stringify({ error: 'x' }), { status: 200 })) as typeof fetch,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof LlmProviderError)
+      assert.equal(error.code, 'PROVIDER_ERROR')
+      assert.match(error.message, /data array/)
+      return true
+    },
+  )
+
+  assert.equal(typeof anthropicDescriptor.probeModels, 'function')
 })

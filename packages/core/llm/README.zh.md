@@ -1,5 +1,5 @@
 ---
-description: "`ctx.llm` 背后的 `LlmRegistry` 服务：按 route 注册 provider、静态模型目录与 provider 配置按 id 合并、调用参数校验、最小请求校验、深度冻结的请求、原样透传的流、回复聚合，以及五个 `LLM_*` 错误码。"
+description: "`ctx.llm` 背后的 `LlmRegistry` 服务：按 route 注册 provider、静态模型目录与 provider 配置按 id 合并、调用参数校验、最小请求校验、深度冻结的请求、必然以恰好一个终止事件结束且带稳定失败码的透传流、回复聚合、端点模型发现，以及六个 `LLM_*` 错误码。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/llm` 提供 `ctx.llm`：一个 `LlmRegistry` 服务，拥有 provider 注册表，按最小契约校验 `ChatRequest`，把请求深拷贝并冻结，按 `route.provider` 构建 provider，然后要么原样转发该 provider 的 `StreamEvent` 流，要么把它聚合成一条 `ChatReply`。本包不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在它们自己的闭包里。provider 也可以从一份静态描述挂载——身份、环境变量名与模型目录——再叠加可选配置；合并后的目录可以通过 `listProviders()`、`listModels()` 与 `resolveModel()` 读取，`prepareCall()` 会按这份目录校验或物化调用参数（`reasoningEffort`、`maxTokens`），但不猜默认值。loop、工具执行器或 UI 需要一种不绑定提供方的模型调用方式时，挂载它。挂载服务不会启动任何东西；在注册 provider 之前，`stream()` 抛 `LLM_NO_PROVIDER`，`call()` 以它拒绝。
+`@new-harness/llm` 提供 `ctx.llm`：一个 `LlmRegistry` 服务，拥有 provider 注册表，按最小契约校验 `ChatRequest`，把请求深拷贝并冻结，按 `route.provider` 构建 provider，然后要么原样转发该 provider 的 `StreamEvent` 流，要么把它聚合成一条 `ChatReply`。它转发的每条流都以恰好一个终止事件结束——成功是 `done`，失败是 `error`，取消是 `aborted`；适配器用 `LlmProviderError` 分类失败，因此调用方按稳定码分支，不解析错误文本。本包不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在它们自己的闭包里。provider 也可以从一份静态描述挂载——身份、环境变量名、模型目录与可选的 `probeModels`——再叠加可选配置；合并后的目录可以通过 `listProviders()`、`listModels()` 与 `resolveModel()` 读取，`prepareCall()` 会按这份目录校验或物化调用参数（`reasoningEffort`、`maxTokens`），但不猜默认值，`discoverModels(provider)` 则向端点询问它实际提供哪些模型。loop、工具执行器或 UI 需要一种不绑定提供方的模型调用方式时，挂载它。挂载服务不会启动任何东西；在注册 provider 之前，`stream()` 抛 `LLM_NO_PROVIDER`，`call()` 以它拒绝。
 
 ## 目录
 
@@ -144,11 +144,37 @@ const controller = new AbortController()
 for await (const event of ctx.llm.stream(request, { signal: controller.signal })) {
   if (event.type === 'text-delta') process.stdout.write(event.text)
   else if (event.type === 'tool-call') console.log(event.callId, event.name, event.arguments)
-  else console.log(event.finishReason, event.usage)
+  else if (event.type === 'done') console.log(event.finishReason, event.usage)
+  else console.log(event.type, event.code, event.message) // error | aborted
 }
 ```
 
-`stream()` 按 provider 吐出事件的节奏原样转发，顺序不变、对象不变；`call()` 是同一条流聚合出来的。取消信号原样转交给 provider，注册表自己不中止任何东西。
+`stream()` 按 provider 吐出事件的节奏原样转发，顺序不变、对象不变，并且必然以恰好一个终止事件结束：
+
+- `done`——provider 正常结束，带 `finishReason` 与可选 `usage`。
+- `error`——provider 失败，带稳定 `code`（见下面的失败码表）、说明与可选 `usage`。
+- `aborted`——调用被取消：调用方的信号已中止，或 provider 抛了 `AbortError`；码固定是 `'ABORTED'`。
+
+provider 没有给出结尾时由注册表补：正常结束却没有终止事件的 provider 得到合成的 `{ type: 'error', code: 'PROVIDER_ERROR', message: 'provider stream ended without a terminal event' }`；抛 `LlmProviderError` 的 provider 得到带该码的 `error`；抛其它错误得到 `PROVIDER_ERROR`；信号已中止时抛错得到 `aborted`。终止事件原样透传并立即停止转发：provider 之后吐出的事件一律丢弃，生成器随之关闭。`call()` 是同一条流聚合出来的——遇到 `done` 返回，遇到 `error`/`aborted` 抛 `LLM_PROVIDER_FAILED`，并带 `failure: { code, message }`。
+
+取消信号原样转交给 provider，注册表自己不中止任何东西。
+
+### 发现端点提供哪些模型
+
+描述可以带 `probeModels(input)`，由 provider 包针对自己的端点实现。`discoverModels(provider)` 用该 provider 当前生效的配置调用它，返回一份冻结的目录：
+
+```text
+const live = await ctx.llm.discoverModels('deepseek')
+// 例如 [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }]——端点报什么就是什么
+```
+
+- 未注册的 provider 抛 `LLM_NO_PROVIDER`。
+- 描述里没有 `probeModels` 的 provider 抛 `LLM_DISCOVERY_UNSUPPORTED`。
+- 配置已被判为失败的 provider 在探测前抛 `LLM_PROVIDER_CONFIG`。
+- 探测本身抛错时变成 `LLM_PROVIDER_FAILED`，探测的失败码放在 `failure` 里。
+- 探测结果过不了目录结构规则时同样变成 `LLM_PROVIDER_FAILED`，不做部分采纳。
+
+发现是一次读取：它不改描述目录、`listModels()` 或 `prepareCall()` 的校验结果。结果是元数据，调用方可以展示，也可以自己喂给 `configure({ models })`。
 
 ### 注册表校验什么
 
@@ -174,7 +200,21 @@ for await (const event of ctx.llm.stream(request, { signal: controller.signal })
 
 ### 回复与失败
 
-`call()` 把每个 `text-delta` 按到达顺序拼进 `text`，按到达顺序收集 `tool-call`，并从唯一的 `done` 事件取 `finishReason` 与可选的 `usage`。没有 `done` 就结束的流以 `LLM_PROVIDER_FAILED` 拒绝。provider 的错误——工厂抛的或迭代中抛的——变成 `LLM_PROVIDER_FAILED` 并附上原文；失败之前已经吐出的事件已经交付，不会重放。已注册但配置失败的 provider 在建构建器之前就以 `LLM_PROVIDER_CONFIG` 拒绝。
+`call()` 把每个 `text-delta` 按到达顺序拼进 `text`，按到达顺序收集 `tool-call`，并从 `done` 终止事件取 `finishReason` 与可选的 `usage`。`error` 终止事件以 `LLM_PROVIDER_FAILED` 拒绝，并带 `failure: { code, message }`；`aborted` 终止事件同样拒绝，`failure.code === 'ABORTED'`。终止事件之前已经吐出的事件已经交付，不会重放。已注册但配置失败的 provider 在请求校验之后、构建 provider 之前就以 `LLM_PROVIDER_CONFIG` 拒绝。
+
+`error` 终止事件可以携带的失败码：
+
+| `LlmFailureCode` | 含义 |
+|---|---|
+| `MISSING_CREDENTIAL` | 适配器找不到 API key |
+| `AUTH` | 端点拒绝凭证（401/403） |
+| `RATE_LIMIT` | 端点限流（429） |
+| `CONTEXT_WINDOW` | 请求超出模型上下文窗口 |
+| `INVALID_REQUEST` | 端点拒绝了请求形状 |
+| `PROVIDER_ERROR` | 端点、网络、协议或 SSE 失败 |
+| `ABORTED` | 取消；只出现在 `aborted` 事件上 |
+
+适配器通过抛 `LlmProviderError(code, message)` 报告这些失败；provider 抛裸 `Error` 时归为 `PROVIDER_ERROR`。
 
 -----
 
@@ -188,7 +228,7 @@ for await (const event of ctx.llm.stream(request, { signal: controller.signal })
 
 ### 设计理念
 
-本包是注册表加一个调度器，不是客户端。`LlmRegistry` 持有一张 `ProviderId` 到注册记录的表和四个操作：注册、查找、描述目录、转发。provider 契约只有一个方法，所以适配器可以二十行，也可以包一层厂商 SDK，本包永远不需要知道是哪一种。两个决定让接缝保持窄：请求离开注册表之前先被拷贝并冻结；每个失败都被归一成五个错误码之一，调用方不必按提供方分支。
+本包是注册表加一个调度器，不是客户端。`LlmRegistry` 持有一张 `ProviderId` 到注册记录的表和四个操作：注册、查找、描述目录、转发。provider 契约只有一个方法，所以适配器可以二十行，也可以包一层厂商 SDK，本包永远不需要知道是哪一种。两个决定让接缝保持窄：请求离开注册表之前先被拷贝并冻结；每个失败都被归一成六个错误码之一，调用方不必按提供方分支。结尾由转发层负责：到达调用方的流一定以恰好一个终止事件结束，无论它是 provider 自己给的、由失败补的，还是由取消补的。
 
 ### 请求路径
 
@@ -201,10 +241,10 @@ stream(request, { signal }):
   provider = registration.builder({ route, config })
              ?? registration.factory(frozen.route)
                                                  -> wrap builder/factory errors as LLM_PROVIDER_FAILED
-  return forward(provider, frozen, signal)       -> wrap iteration errors as LLM_PROVIDER_FAILED
+  return forward(provider, frozen, signal)       -> 必然以恰好一个终止事件结束
 ```
 
-校验先跑，所以即使没有注册 provider，格式错误的请求也报 `LLM_INVALID_REQUEST`。`stream()` 在自己的函数体里完成校验与 provider 构建，因此这两种失败都是同步抛出，而不是等到第一次迭代。
+校验先跑，所以即使没有注册 provider，格式错误的请求也报 `LLM_INVALID_REQUEST`。`stream()` 在自己的函数体里完成校验与 provider 构建，因此这些失败都是同步抛出，而不是等到第一次迭代；一旦开始迭代，失败以 `error`/`aborted` 事件到达，不再以异常到达。
 
 ### 目录与配置
 
@@ -256,11 +296,44 @@ call(request, { signal }):
     'text-delta' -> parts.push(event.text)
     'tool-call'  -> toolCalls.push({ callId, name, arguments })
     'done'       -> finishReason = event.finishReason; usage = event.usage
-  if finishReason === undefined: throw LLM_PROVIDER_FAILED
+    'error'      -> throw LLM_PROVIDER_FAILED({ code, message })
+    'aborted'    -> throw LLM_PROVIDER_FAILED({ code: 'ABORTED', message })
   return { text: parts.join(''), toolCalls, finishReason, usage? }
 ```
 
-`call()` 自己不额外校验，也从不重试；它就是 `stream()` 加一个折叠。文本直接拼接不加分隔，工具调用按到达顺序保留，provider 的 `done` 事件没带 `usage` 时回复里就没有该字段。
+`call()` 自己不额外校验，也从不重试；它就是 `stream()` 加一个折叠。文本直接拼接不加分隔，工具调用按到达顺序保留，provider 的 `done` 事件没带 `usage` 时回复里就没有该字段。终止保证意味着折叠不会在没有 `done` 也没有抛错的情况下结束。
+
+### 转发与终止
+
+```text
+forward(provider, request, signal):
+  terminated = false
+  try:
+    for await (event of provider.stream(request, signal)):
+      yield event
+      if event 是 done|error|aborted: terminated = true; return   // 停止转发
+  catch error:
+    if !terminated: yield failureEvent(error)                     // error 或 aborted
+    return
+  if !terminated: yield { type: 'error', code: 'PROVIDER_ERROR',
+                          message: 'provider stream ended without a terminal event' }
+```
+
+`failureEvent()` 先判取消（`signal.aborted` 或 `AbortError`），再判 `LlmProviderError`（用它自己的码与消息），其余一律 `PROVIDER_ERROR`（消息形状 `provider "<id>" failed: <detail>`）。终止事件已经吐出后 provider 生成器会被关闭；关闭过程中抛出的异常直接吞掉，不会变成第二条终止事件。
+
+### 模型发现
+
+```text
+discoverModels(provider):
+  registration                                   -> throw LLM_NO_PROVIDER
+  descriptor.probeModels                         -> throw LLM_DISCOVERY_UNSUPPORTED
+  registration.configError                       -> throw LLM_PROVIDER_CONFIG
+  probe({ route: { provider }, config })         -> throw LLM_PROVIDER_FAILED（failure = 探测码）
+  modelCatalogError(result, 'discovered models') -> throw LLM_PROVIDER_FAILED
+  return Object.freeze(result.map(normalizeModel))
+```
+
+探测输入没有 model：发现问的是「有哪些模型」，不针对其中某一个。注册表不缓存结果、不把它并进目录，也不做超出 `descriptor.models` 那套结构规则之外的厂商事实校验。
 
 ### 错误码
 
@@ -268,30 +341,32 @@ call(request, { signal }):
 |---|---|---|
 | `LLM_INVALID_REQUEST` | 请求不过最小契约，或描述不过结构规则 | `invalid chat request: <失败的那条规则>`，或 `invalid provider descriptor: <失败的那个字段>` |
 | `LLM_INVALID_CALL_CONFIG` | 调用参数校验失败、推理力度不在目录里，或 `maxTokens` 超过模型的 `maxOutputTokens` | `invalid call config: <失败字段或上限>` |
-| `LLM_NO_PROVIDER` | `route.provider` 没有注册 | `no llm provider registered for "<provider>"` |
+| `LLM_NO_PROVIDER` | `route.provider` 没有注册，或 `discoverModels()` 点名了未知 provider | `no llm provider registered for "<provider>"` |
 | `LLM_PROVIDER_CONFIG` | provider 已注册但配置被标为失败 | `provider "<provider>" is not configured: <记录的原因>` |
-| `LLM_PROVIDER_FAILED` | 构建器/工厂抛错、provider 流抛错，或 `call()` 没看到 `done` | `provider "<provider>" failed: <原始消息>`，或 `provider stream ended without a done event` |
+| `LLM_PROVIDER_FAILED` | 构建器/工厂抛错、`call()` 收到 `error`/`aborted` 终止事件，或发现失败 | `provider "<provider>" failed: <原始消息>`，或终止事件的消息 |
+| `LLM_DISCOVERY_UNSUPPORTED` | provider 的描述里没有 `probeModels` | `provider "<provider>" does not support model discovery` |
 
-公开面上抛出的每个拒绝都是带这五个码之一的 `LlmError`，每个码的消息都点明失败的那个字段。
+公开面上抛出的每个拒绝都是带这六个码之一的 `LlmError`，每个码的消息都点明失败的那个字段。错误来自终止事件或探测时，`LlmError.failure` 带着稳定的 `LlmFailureCode` 与消息，调用方不必解析文本。
 
 ### 不变量
 
 - 校验与查找是同步的；格式错误的请求永远到不了 provider。
 - provider 收到的是每一层都冻结的深拷贝；它改不动调用方的数据。
 - 每次 `stream()`/`call()` 只调一次构建器或工厂、只开一次 provider 流。
-- 流事件按 provider 的顺序、以同一批对象转发，不插入、不合并、不丢弃。
-- `done` 从不被合成；`stream()` 可以在没有它时正常结束，只有 `call()` 把它当失败。
+- 流事件按 provider 的顺序、以同一批对象转发，不插入、不合并、不丢弃——直到第一个终止事件，之后什么都不再转发。
+- 每条被转发的流都以恰好一个终止事件结束：provider 自己的，或注册表从抛错、缺结尾、取消里补出来的。
+- 终止事件不会重复：provider 发了两个终止事件时只转发第一个。
 - 注册身份按次：注销一次较早的注册摘不掉较新的那个。
-- 目录只是元数据：没列出的 id 仍原样转发给 provider。
+- 目录只是元数据：没列出的 id 仍原样转发给 provider，发现结果也不会扩充目录。
 - `configure()` 失败时保留上一份配置，只把该 provider 标为不可用。
 
 ### 源码地图
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `LlmRegistry`：注册、`mountProvider`、`configure`、`listProviders`、`listModels`、`resolveModel`、`prepareCall`、`has`、`stream`、`call`、描述与配置校验、目录合并、拷贝与冻结、错误归一、`ctx.llm` 增强与默认导出 |
-| [`src/types.ts`](src/types.ts) | `ProviderId`、`ModelRoute`、`LlmRole`、`LlmMessage`、`ToolSchema`、`LlmUsage`、`ChatRequest`、`FinishReason`、`ToolCall`、`StreamEvent`、`ChatReply`、`LlmProvider`、`ProviderFactory`、`LlmInputModality`、`LlmSystemPromptUpdate`、`LlmReasoningEffort`、`LlmModelInfo`、`LlmProviderDescriptor`、`LlmProviderConfig`、`LlmProviderInfo`、`LlmCallControls`、`LlmPreparedCall`、`LlmProviderCreateInput`、`LlmProviderBuilder`、`LlmErrorCode`、`LlmError` |
-| [`tests/llm.spec.ts`](tests/llm.spec.ts) | 二十一条契约测试，全部对着脚本化的 provider |
+| [`src/index.ts`](src/index.ts) | `LlmRegistry`：注册、`mountProvider`、`configure`、`listProviders`、`listModels`、`resolveModel`、`prepareCall`、`discoverModels`、`has`、`stream`、`call`、描述与配置校验、目录合并、拷贝与冻结、终止事件转发、错误归一、`ctx.llm` 增强与默认导出 |
+| [`src/types.ts`](src/types.ts) | `ProviderId`、`ModelRoute`、`LlmRole`、`LlmMessage`、`ToolSchema`、`LlmUsage`、`ChatRequest`、`FinishReason`、`ToolCall`、`LlmFailureCode`、`LlmProviderFailureCode`、`StreamEvent`、`ChatReply`、`LlmProvider`、`ProviderFactory`、`LlmInputModality`、`LlmSystemPromptUpdate`、`LlmReasoningEffort`、`LlmModelInfo`、`LlmProbeRoute`、`LlmModelProbeInput`、`LlmModelProbe`、`LlmProviderDescriptor`、`LlmProviderConfig`、`LlmProviderInfo`、`LlmCallControls`、`LlmPreparedCall`、`LlmProviderCreateInput`、`LlmProviderBuilder`、`LlmErrorCode`、`LlmProviderError`、`LlmError` |
+| [`tests/llm.spec.ts`](tests/llm.spec.ts) | 二十五条契约测试，全部对着脚本化的 provider |
 
 </details>
 
@@ -302,8 +377,8 @@ call(request, { signal }):
 
 多数调用方看包级约定就够了；需要下面的机制时再读这些。
 
-- [`src/types.ts`](src/types.ts)——这一层的全部形状，没有行为；注释解释了为什么 `model` 对注册表不透明，以及为什么目录只承载结构、不承载厂商事实。
-- [`tests/llm.spec.ts`](tests/llm.spec.ts)——对着脚本化 provider 的二十一条契约：注册、描述挂载、目录合并、配置诊断、调用参数组装、校验、透传、归一、聚合、冻结、非普通对象拒绝、取消与 fiber 作用域注册。
+- [`src/types.ts`](src/types.ts)——这一层的全部形状，没有行为；注释解释了为什么 `model` 对注册表不透明，为什么目录只承载结构、不承载厂商事实，以及为什么探测输入里没有 model。
+- [`tests/llm.spec.ts`](tests/llm.spec.ts)——对着脚本化 provider 的二十五条契约：注册、描述挂载、目录合并、配置诊断、调用参数组装、校验、终止事件保证、失败码映射、透传、聚合、冻结、非普通对象拒绝、取消、fiber 作用域注册与模型发现。
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts)——用真实 HTTP API 填这个契约的 provider，`fetch` 可注入，因此仍然可测。
 - [DSH 参考实现](../../../../deepseek-harness/packages/llm/llm/README.md)——参考实现里更大范围的 provider 中立服务，可作对比。
 
@@ -337,15 +412,18 @@ call(request, { signal }):
 - **`has()` 不看模型。** 注册过的 provider 对任何模型名都答 `has()` 为真，包括它自己会拒绝的那些。
 - **目录不是白名单。** 没出现在 `models` 里的模型仍原样转发给 provider；此时 `prepareCall()` 跳过全部模型级校验，`resolveModel()` 返回 `undefined`。
 - **配置失败是 provider 级的。** 一次非法 `configure()` 就让整个 provider 不可用（`has()` 为 false，`stream()` 抛 `LLM_PROVIDER_CONFIG`）；没有按模型禁用，也没有降级模式。
-- **不存密钥、不做发现。** 描述与配置只带环境变量名、不带值，注册表自己也从不读环境变量。
-- **目录是静态的。** 只有 `mountProvider()`/`configure()` 能改它；没有模型发现、刷新或价格数据。
+- **不存密钥、不读环境。** 描述与配置只带环境变量名、不带值，注册表自己也从不读环境变量。
+- **目录是静态的。** 只有 `mountProvider()`/`configure()` 能改它；`discoverModels()` 返回一份新列表，但不缓存、不并进目录，也不会以后再刷新。
+- **发现只是元数据。** 发现的模型仍要通过 `configure({ models })` 进入目录，`prepareCall()` 才会对它校验力度或限制 `maxTokens`。
+- **注册表只校验发现结果的结构，不校验厂商事实。** 过得了目录规则的探测结果原样返回；id 不是字符串或可选字段不合法的结果整份拒绝。
 - **不发明默认值。** 没给的 `contextWindow`、`maxOutputTokens`、`reasoningEfforts` 就保持缺失；`prepareCall()` 让这些值是 `undefined`，而不是猜一个。
 - **`prepareCall()` 不改请求。** 它只返回值；把值放进 `ChatRequest` 是调用方自己摊进去的事。
 - **请求数据必须是普通 JSON。** `Date`、`Map`、`Set`、`Buffer` 与类实例会以 `LLM_INVALID_REQUEST` 被拒绝，消息里点名出问题的路径；它们不会被静默转换，调用方必须在构造请求前把这类值序列化。
-- **取消不由本包负责。** 信号原样转发；注册表既不中止也不翻译它。
-- **没有用量统计。** `done` 带 `usage` 时才拷贝过来；跨调用不做任何累计。
+- **取消不由本包负责。** 信号原样转发；注册表既不中止也不翻译它，但 provider 因它停下时会产生 `aborted` 终止事件。
+- **provider 构建失败仍然是同步的。** 工厂或构建器抛错时 `stream()` 在流存在之前就抛 `LLM_PROVIDER_FAILED`，而不是返回一条只含错误的流。
+- **没有用量统计。** 终止事件 `done` 带 `usage` 时才拷贝过来；跨调用不做任何累计。
 - **不执行工具。** `toolCalls` 只是数据；执行归工具执行器。
-- **不合成 `done`。** `stream()` 可以在没有 `done` 时结束，需要结尾的调用方自己补。
+- **缺结尾只会被补，不会被修。** `stream()` 通过补一条 `PROVIDER_ERROR` 来保证有终止事件；它没法让坏掉的 provider 变成功。
 
 <a id="dev-note"></a>
 ## 开发备注
@@ -353,11 +431,12 @@ call(request, { signal }):
 <details>
 <summary>维护者的工作上下文——点击展开</summary>
 
-- `npm run check`——TypeScript 加导出 JSDoc 门禁（以及 client workspace 检查）；`LlmRegistry`、`LlmError` 与每个导出类型都写了 JSDoc，公开方法为每个参数和返回值都写了 `@param`/`@returns`。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十一条只用脚本化 provider，没有一条测试需要 key 或网络。
+- `npm run check`——TypeScript 加导出 JSDoc 门禁（以及 client workspace 检查）；`LlmRegistry`、`LlmError`、`LlmProviderError` 与每个导出类型都写了 JSDoc，公开方法为每个参数和返回值都写了 `@param`/`@returns`。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十五条只用脚本化 provider，没有一条测试需要 key 或网络。
 - `package.json` 只导出 `.` → `src/index.ts`；`cordis` 是唯一的 peer dependency，本包不 import 别的包。
 - 校验被刻意收得很窄：点明失败的那个字段就停，因为一个去猜模型语义的注册表得跟着每个 provider 一起改。描述目录遵守同一条规则——只查结构，不发明厂商事实。
-- 两个新错误码让失败原因可区分：请求笔误是 `LLM_INVALID_REQUEST`，参数或配置值不合法是对应的 config 码，而“注册了但没配置成功”的 provider 报 `LLM_PROVIDER_CONFIG`，不是 `LLM_NO_PROVIDER`。
+- 六个错误码让失败原因可区分：请求笔误是 `LLM_INVALID_REQUEST`，参数或配置值不合法是对应的 config 码，“注册了但没配置成功”的 provider 报 `LLM_PROVIDER_CONFIG`，而没有探测函数的 provider 报 `LLM_DISCOVERY_UNSUPPORTED`，不是笼统失败。
+- 终止逻辑只有一处——`forward()`——所以适配器可以继续抛 `LlmProviderError`，同时让每个调用方拿到同一份“恰好一个终止事件”的契约；loop 或 UI 只要按 `event.type` 分支，不必在迭代外面包 try/catch。
 
 这里的交换是拿广度换深度：一个 provider 方法、五个错误码、一种冻结的请求形状，再加一份只含声明事实的目录，换来仓库里每个适配器面对同一套调用方契约。
 

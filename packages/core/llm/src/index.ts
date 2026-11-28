@@ -10,13 +10,14 @@
 
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
-import { LlmError } from './types.ts'
+import { LlmError, LlmProviderError } from './types.ts'
 import type {
   ChatReply,
   ChatRequest,
   FinishReason,
   LlmCallControls,
   LlmModelInfo,
+  LlmModelProbe,
   LlmPreparedCall,
   LlmProvider,
   LlmProviderBuilder,
@@ -121,11 +122,66 @@ function assertValidRequest(request: ChatRequest): void {
   }
 }
 
-/** 把 provider 抛出的任意错误包成 `LLM_PROVIDER_FAILED`，保留原始说明。 */
+/** 把 provider 抛出的任意错误包成 `LLM_PROVIDER_FAILED`，保留原始说明与失败码。 */
 function providerFailure(route: ModelRoute, error: unknown): LlmError {
   const detail = error instanceof Error ? error.message : String(error)
-  return new LlmError('LLM_PROVIDER_FAILED', `provider "${route.provider}" failed: ${detail}`)
+  return new LlmError(
+    'LLM_PROVIDER_FAILED',
+    `provider "${route.provider}" failed: ${detail}`,
+    { code: 'PROVIDER_ERROR', message: detail },
+  )
 }
+
+/** 是否为终止事件：`done`、`error` 或 `aborted`。 */
+function isTerminalEvent(event: StreamEvent): boolean {
+  return event.type === 'done' || event.type === 'error' || event.type === 'aborted'
+}
+
+/** 错误是否来自取消：信号已中止，或错误本身是 AbortError。 */
+function isAbort(error: unknown, signal: AbortSignal | undefined): boolean {
+  if (signal?.aborted === true) return true
+  return error instanceof Error && error.name === 'AbortError'
+}
+
+/**
+ * 把 provider 抛出的错误翻译成终止事件。
+ *
+ * `LlmProviderError` 的码原样保留；其它错误归为 `PROVIDER_ERROR`，消息沿用
+ * `provider "<id>" failed: <detail>` 的形状；取消优先判断，统一落成 `ABORTED`。
+ * @param route - 本次调用的 route，用于消息里的 provider 名。
+ * @param error - provider 抛出的错误。
+ * @param signal - 调用方给的取消信号；已中止时按取消处理。
+ * @returns 一条 `error` 或 `aborted` 终止事件。
+ */
+function failureEvent(
+  route: ModelRoute,
+  error: unknown,
+  signal: AbortSignal | undefined,
+): StreamEvent {
+  const detail = error instanceof Error ? error.message : String(error)
+  if (isAbort(error, signal)) {
+    return Object.freeze({
+      type: 'aborted',
+      code: 'ABORTED',
+      message: `provider "${route.provider}" aborted: ${detail}`,
+    })
+  }
+  if (error instanceof LlmProviderError) {
+    return Object.freeze({ type: 'error', code: error.code, message: error.message })
+  }
+  return Object.freeze({
+    type: 'error',
+    code: 'PROVIDER_ERROR',
+    message: `provider "${route.provider}" failed: ${detail}`,
+  })
+}
+
+/** 没有终止事件时补上的合成错误。 */
+const MISSING_TERMINAL: StreamEvent = Object.freeze({
+  type: 'error',
+  code: 'PROVIDER_ERROR',
+  message: 'provider stream ended without a terminal event',
+})
 
 /** 空的 provider 配置；冻结后共享，避免每次构建时新建对象。 */
 const EMPTY_CONFIG: LlmProviderConfig = Object.freeze({})
@@ -146,6 +202,8 @@ interface ProviderDescriptor {
   readonly apiKeyEnv?: readonly string[]
   /** 描述里声明的模型目录。 */
   readonly models: readonly LlmModelInfo[]
+  /** 描述里声明的端点探测；不支持发现时省略。 */
+  readonly probeModels?: LlmModelProbe
 }
 
 /** 注册表里一条 provider 记录：工厂或构建器、静态描述与配置结果。 */
@@ -213,6 +271,9 @@ function normalizeDescriptor(descriptor: LlmProviderDescriptor): ProviderDescrip
       ? {}
       : { apiKeyEnv: Object.freeze([...descriptor.apiKeyEnv]) }),
     models: Object.freeze((descriptor.models ?? []).map((model) => normalizeModel(model))),
+    ...(descriptor.probeModels === undefined
+      ? {}
+      : { probeModels: descriptor.probeModels }),
   })
 }
 
@@ -299,7 +360,11 @@ function descriptorError(descriptor: LlmProviderDescriptor): string | undefined 
     }
   }
   if (descriptor.models !== undefined) {
-    return modelCatalogError(descriptor.models, 'descriptor.models')
+    const issue = modelCatalogError(descriptor.models, 'descriptor.models')
+    if (issue !== undefined) return issue
+  }
+  if (descriptor.probeModels !== undefined && typeof descriptor.probeModels !== 'function') {
+    return 'descriptor.probeModels must be a function'
   }
   return undefined
 }
@@ -512,6 +577,59 @@ export class LlmRegistry extends Service {
   }
 
   /**
+   * 向 provider 端点探测它实际提供哪些模型。
+   *
+   * 探测由描述里的 `probeModels` 完成：未注册的 provider 抛
+   * `LLM_NO_PROVIDER`，描述里没有探测函数的抛 `LLM_DISCOVERY_UNSUPPORTED`，
+   * 配置已被判为失败时抛 `LLM_PROVIDER_CONFIG`。探测抛出的错误统一转成
+   * `LLM_PROVIDER_FAILED` 并在 `failure` 里带上分类码；探测成功时结果按与
+   * 目录相同的规则做结构校验，校验不过也按 provider 失败处理，不做部分采纳。
+   * @param provider - 要探测的 provider 身份。
+   * @returns 冻结的模型元数据列表；端点返回空列表时就是空数组。
+   */
+  async discoverModels(provider: ProviderId): Promise<readonly LlmModelInfo[]> {
+    const registration = this.registrations.get(provider)
+    if (registration === undefined) {
+      throw new LlmError('LLM_NO_PROVIDER', `no llm provider registered for "${provider}"`)
+    }
+    const probe = registration.descriptor?.probeModels
+    if (probe === undefined) {
+      throw new LlmError(
+        'LLM_DISCOVERY_UNSUPPORTED',
+        `provider "${provider}" does not support model discovery`,
+      )
+    }
+    if (registration.configError !== undefined) {
+      throw new LlmError(
+        'LLM_PROVIDER_CONFIG',
+        `provider "${provider}" is not configured: ${registration.configError}`,
+      )
+    }
+    let discovered: readonly LlmModelInfo[]
+    try {
+      discovered = await probe({ route: { provider }, config: registration.config })
+    } catch (error) {
+      if (error instanceof LlmProviderError) {
+        throw new LlmError(
+          'LLM_PROVIDER_FAILED',
+          `provider "${provider}" model discovery failed: ${error.message}`,
+          { code: error.code, message: error.message },
+        )
+      }
+      throw providerFailure({ provider, model: '' }, error)
+    }
+    const issue = modelCatalogError(discovered, 'discovered models')
+    if (issue !== undefined) {
+      throw new LlmError(
+        'LLM_PROVIDER_FAILED',
+        `provider "${provider}" returned an invalid model catalog: ${issue}`,
+        { code: 'PROVIDER_ERROR', message: issue },
+      )
+    }
+    return Object.freeze(discovered.map((model) => normalizeModel(model)))
+  }
+
+  /**
    * 在 route 所属 provider 的合并目录里按模型 id 查找。
    *
    * provider 未注册或模型未列入目录时返回 undefined，不抛错：
@@ -596,12 +714,16 @@ export class LlmRegistry extends Service {
   /**
    * 校验并流式调用。
    *
-   * 校验与 provider 查找在调用时同步完成，失败直接抛错；provider 已注册
-   * 但配置失败时抛 `LLM_PROVIDER_CONFIG`（不是 `LLM_NO_PROVIDER`）；
-   * provider 自身在迭代中抛出的错误转成 `LLM_PROVIDER_FAILED` 并从流里抛出。
+   * 校验与 provider 查找在调用时同步完成，失败直接抛错（调用方错误）；provider
+   * 已注册但配置失败时抛 `LLM_PROVIDER_CONFIG`（不是 `LLM_NO_PROVIDER`）。
+   * 返回的流一旦开始被迭代，就必然以且仅以一个终止事件结束：
+   * provider 正常结束但没有终止事件时补一条 `error`（`PROVIDER_ERROR`）；
+   * provider 抛 `LlmProviderError` 时按它的码生成 `error`；抛其它错误时归为
+   * `PROVIDER_ERROR`；信号中止或抛 `AbortError` 时生成 `aborted`。终止事件之后
+   * provider 再发的事件一律丢弃。
    * @param request - 对话请求；进入 provider 前会被深拷贝并冻结。
    * @param options - 可选取消信号，原样转交给 provider。
-   * @returns provider 的事件流，事件原样透传。
+   * @returns provider 的事件流，以恰好一条终止事件结束。
    */
   stream(request: ChatRequest, options?: { signal?: AbortSignal }): AsyncIterable<StreamEvent> {
     assertValidRequest(request)
@@ -612,8 +734,9 @@ export class LlmRegistry extends Service {
   /**
    * 校验并聚合流，返回完整回复。
    *
-   * 正文取全部 `text-delta` 的拼接，工具调用与结束原因取自事件流；
-   * 流没有 `done` 事件时视为 provider 失败。
+   * 正文取全部 `text-delta` 的拼接，工具调用与结束原因取自终止事件；
+   * 终止事件是 `error` 或 `aborted` 时抛 `LLM_PROVIDER_FAILED`，并在
+   * `failure` 里带上终止事件的码与说明，上层不需要解析错误文本。
    * @param request - 对话请求；进入 provider 前会被深拷贝并冻结。
    * @param options - 可选取消信号，原样转交给 provider。
    * @returns 聚合后的回复。
@@ -628,12 +751,20 @@ export class LlmRegistry extends Service {
       if (event.type === 'text-delta') parts.push(event.text)
       else if (event.type === 'tool-call') {
         toolCalls.push({ callId: event.callId, name: event.name, arguments: event.arguments })
-      } else {
+      } else if (event.type === 'done') {
         finishReason = event.finishReason
         usage = event.usage
+      } else {
+        const detail = event.type === 'aborted' ? 'aborted' : 'failed'
+        throw new LlmError(
+          'LLM_PROVIDER_FAILED',
+          `provider "${request.route.provider}" ${detail}: ${event.message}`,
+          { code: event.code, message: event.message },
+        )
       }
     }
 
+    // 转发层保证必然有终止事件，因此这里只是类型收窄的兜底。
     if (finishReason === undefined) {
       throw new LlmError('LLM_PROVIDER_FAILED', 'provider stream ended without a done event')
     }
@@ -703,17 +834,33 @@ export class LlmRegistry extends Service {
     }
   }
 
-  /** 把 provider 的事件流原样转发，并把中途的失败归一成 `LLM_PROVIDER_FAILED`。 */
+  /**
+   * 转发 provider 的事件流，并保证以恰好一条终止事件收尾。
+   *
+   * 终止事件原样透传后立即停止转发（provider 之后的产出被丢弃，生成器随之
+   * 关闭）；provider 抛错时翻译成一条 `error`/`aborted`；provider 正常结束却没
+   * 有终止事件时补一条合成的 `PROVIDER_ERROR`。
+   */
   private async *forward(
     provider: LlmProvider,
     request: ChatRequest,
     signal?: AbortSignal,
   ): AsyncGenerator<StreamEvent> {
+    let terminated = false
     try {
-      for await (const event of provider.stream(request, signal)) yield event
+      for await (const event of provider.stream(request, signal)) {
+        yield event
+        if (isTerminalEvent(event)) {
+          terminated = true
+          return
+        }
+      }
     } catch (error) {
-      throw providerFailure(request.route, error)
+      // 终止事件之后关闭 provider 生成器时抛的错同样丢弃，不能产生第二条终止事件。
+      if (!terminated) yield failureEvent(request.route, error, signal)
+      return
     }
+    if (!terminated) yield MISSING_TERMINAL
   }
 }
 

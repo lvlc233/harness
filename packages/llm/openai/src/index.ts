@@ -7,10 +7,13 @@
  * @module @new-harness/llm-openai
  */
 
+import { LlmProviderError } from '@new-harness/llm'
 import type {
   ChatRequest,
   FinishReason,
   LlmMessage,
+  LlmModelInfo,
+  LlmModelProbeInput,
   LlmProvider,
   LlmProviderCreateInput,
   LlmProviderDescriptor,
@@ -25,7 +28,8 @@ export * from './types.ts'
 /**
  * OpenAI 兼容 provider 的静态描述。
  *
- * 目录留空：模型由端点决定，这里不猜厂商清单。
+ * 目录留空：模型由端点决定，这里不猜厂商清单；`probeModels` 让
+ * `ctx.llm.discoverModels('openai')` 向端点问一次实际可用的模型。
  */
 export const openAIDescriptor: LlmProviderDescriptor = Object.freeze({
   id: 'openai',
@@ -35,6 +39,7 @@ export const openAIDescriptor: LlmProviderDescriptor = Object.freeze({
   baseURLEnv: Object.freeze(['OPENAI_BASE_URL']),
   apiKeyEnv: Object.freeze(['OPENAI_API_KEY']),
   models: Object.freeze([]),
+  probeModels: (input: LlmModelProbeInput) => probeOpenAIModelsFromConfig(input),
 })
 
 /**
@@ -48,6 +53,57 @@ function firstEnv(names: readonly string[] | undefined): string | undefined {
     if (value !== undefined && value.trim() !== '') return value
   }
   return undefined
+}
+
+/**
+ * 把 HTTP 状态码翻译成可分类的失败。
+ *
+ * 401/403 是鉴权失败，429 是限流，400 且正文提到上下文/长度/token 是上下文
+ * 窗口超限，其余 4xx 是请求非法，5xx 归为端点错误。
+ * @param name - 错误消息里的 provider 名。
+ * @param status - HTTP 状态码。
+ * @param detail - 响应正文（调用方已截断）。
+ * @returns 带稳定失败码的错误。
+ */
+function httpFailure(name: string, status: number, detail: string): LlmProviderError {
+  const suffix = detail === '' ? '' : ` ${detail}`
+  const message = `${name} request failed: HTTP ${status}${suffix}`
+  if (status === 401 || status === 403) return new LlmProviderError('AUTH', message)
+  if (status === 429) return new LlmProviderError('RATE_LIMIT', message)
+  if (status === 400 && /context|length|tokens?/i.test(detail)) {
+    return new LlmProviderError('CONTEXT_WINDOW', message)
+  }
+  if (status >= 400 && status < 500) return new LlmProviderError('INVALID_REQUEST', message)
+  return new LlmProviderError('PROVIDER_ERROR', message)
+}
+
+/**
+ * 读取错误响应正文并截断，用于错误消息。
+ * @param response - 非 2xx 的响应。
+ * @returns 最多 500 字符的正文；读取失败时为空串。
+ */
+async function errorDetail(response: Response): Promise<string> {
+  const text = await response.text().catch(() => '')
+  return text.slice(0, 500)
+}
+
+/**
+ * 解析 `/models` 响应，只保留带非空 `id` 的条目。
+ * @param payload - 解析后的 JSON。
+ * @param name - 错误消息里的 provider 名。
+ * @returns 冻结的模型元数据列表。
+ */
+function parseModelList(payload: unknown, name: string): readonly LlmModelInfo[] {
+  const data = (payload as { data?: unknown } | null)?.data
+  if (!Array.isArray(data)) {
+    throw new LlmProviderError('PROVIDER_ERROR', `${name} models response has no data array`)
+  }
+  const models: LlmModelInfo[] = []
+  for (const entry of data) {
+    const id = (entry as { id?: unknown } | null)?.id
+    if (typeof id === 'string' && id.trim() !== '') models.push(Object.freeze({ id }))
+  }
+  return Object.freeze(models)
 }
 
 /** OpenAI 兼容的 wire 消息。 */
@@ -192,36 +248,49 @@ export class OpenAICompatibleProvider implements LlmProvider {
   async *stream(request: ChatRequest, signal?: AbortSignal): AsyncGenerator<StreamEvent> {
     const apiKey = this.#apiKey ?? process.env[this.#apiKeyEnv]
     if (apiKey === undefined || apiKey.trim() === '') {
-      throw new Error(`${this.#name} api key is missing: set ${this.#apiKeyEnv} or pass apiKey`)
+      throw new LlmProviderError(
+        'MISSING_CREDENTIAL',
+        `${this.#name} api key is missing: set ${this.#apiKeyEnv} or pass apiKey`,
+      )
     }
     const doFetch = this.#fetch ?? fetch
-    const response = await doFetch(`${this.#baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${apiKey}`,
-        ...this.#headers,
-      },
-      body: JSON.stringify({
-        model: request.route.model,
-        messages: request.messages.map(toWireMessage),
-        ...(request.tools === undefined || request.tools.length === 0
-          ? {}
-          : { tools: request.tools.map(toWireTool) }),
-        ...(request.maxTokens === undefined ? {} : { max_tokens: request.maxTokens }),
-        ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
-        // 推理力度只在调用方给出时才出现在 wire 上；语义由端点解释。
-        ...(request.reasoningEffort === undefined ? {} : { reasoning_effort: request.reasoningEffort }),
-        stream: true,
-        stream_options: { include_usage: true },
-      }),
-      signal,
-    })
-    if (!response.ok) {
-      const detail = await response.text().catch(() => '')
-      throw new Error(`${this.#name} request failed: HTTP ${response.status} ${detail.slice(0, 500)}`)
+    let response: Response
+    try {
+      response = await doFetch(`${this.#baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${apiKey}`,
+          ...this.#headers,
+        },
+        body: JSON.stringify({
+          model: request.route.model,
+          messages: request.messages.map(toWireMessage),
+          ...(request.tools === undefined || request.tools.length === 0
+            ? {}
+            : { tools: request.tools.map(toWireTool) }),
+          ...(request.maxTokens === undefined ? {} : { max_tokens: request.maxTokens }),
+          ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+          // 推理力度只在调用方给出时才出现在 wire 上；语义由端点解释。
+          ...(request.reasoningEffort === undefined ? {} : { reasoning_effort: request.reasoningEffort }),
+          stream: true,
+          stream_options: { include_usage: true },
+        }),
+        signal,
+      })
+    } catch (error) {
+      // 取消保持原样抛出，交给注册表落成 aborted；网络错误归为端点错误。
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new LlmProviderError('PROVIDER_ERROR', `${this.#name} request failed: ${detail}`)
     }
-    if (response.body === null) throw new Error(`${this.#name} response has no body`)
+    if (!response.ok) {
+      const detail = await errorDetail(response)
+      throw httpFailure(this.#name, response.status, detail)
+    }
+    if (response.body === null) {
+      throw new LlmProviderError('PROVIDER_ERROR', `${this.#name} response has no body`)
+    }
 
     const calls = new Map<number, { callId: string; name: string; arguments: string }>()
     let finishReason: FinishReason | undefined
@@ -233,7 +302,10 @@ export class OpenAICompatibleProvider implements LlmProvider {
       try {
         chunk = JSON.parse(data) as WireChunk
       } catch {
-        continue
+        throw new LlmProviderError(
+          'PROVIDER_ERROR',
+          `${this.#name} stream contained a malformed SSE event`,
+        )
       }
       if (chunk.usage !== null && chunk.usage !== undefined) {
         usage = {
@@ -257,7 +329,12 @@ export class OpenAICompatibleProvider implements LlmProvider {
       if (typeof choice.finish_reason === 'string') finishReason = mapFinishReason(choice.finish_reason)
     }
 
-    if (finishReason === undefined) throw new Error(`${this.#name} stream ended without a finish reason`)
+    if (finishReason === undefined) {
+      throw new LlmProviderError(
+        'PROVIDER_ERROR',
+        `${this.#name} stream ended without a finish reason`,
+      )
+    }
     for (const call of [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => call)) {
       yield { type: 'tool-call', callId: call.callId, name: call.name, arguments: call.arguments }
     }
@@ -292,6 +369,88 @@ export function createOpenAIProviderFromConfig(
   const apiKeyEnv = input.config.apiKeyEnv ?? openAIDescriptor.apiKeyEnv?.[0] ?? 'OPENAI_API_KEY'
   const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
   return createOpenAICompatibleProvider({
+    apiKeyEnv,
+    baseUrl: input.config.baseURL
+      ?? firstEnv(openAIDescriptor.baseURLEnv)
+      ?? openAIDescriptor.defaultBaseURL
+      ?? 'https://api.openai.com/v1',
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    name: 'openai',
+  })
+}
+
+/**
+ * 向 OpenAI 兼容端点探测它提供的模型（`GET {baseUrl}/models`）。
+ *
+ * 只读 `data[].id`，不补上下文窗口、输出上限等端点没有声明的事实；缺 key、
+ * 鉴权、限流、请求非法与端点错误都按可分类的 `LlmProviderError` 抛出。
+ * 取消或网络错误同样不会吞掉：取消原样抛出，网络错误归为 `PROVIDER_ERROR`。
+ * @param options - key 来源、base URL、额外请求头与可注入的 fetch。
+ * @returns 冻结的模型元数据列表；端点返回空列表时就是空数组。
+ */
+export async function probeOpenAIModels(
+  options: OpenAICompatibleOptions,
+): Promise<readonly LlmModelInfo[]> {
+  const name = options.name ?? 'openai-compatible'
+  const apiKeyEnv = options.apiKeyEnv ?? 'OPENAI_API_KEY'
+  const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  if (apiKey === undefined || apiKey.trim() === '') {
+    throw new LlmProviderError(
+      'MISSING_CREDENTIAL',
+      `${name} api key is missing: set ${apiKeyEnv} or pass apiKey`,
+    )
+  }
+  const doFetch = options.fetch ?? fetch
+  const baseUrl = options.baseUrl.replace(/\/+$/, '')
+  let response: Response
+  try {
+    response = await doFetch(`${baseUrl}/models`, {
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        ...options.headers,
+      },
+    })
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new LlmProviderError('PROVIDER_ERROR', `${name} model discovery failed: ${detail}`)
+  }
+  if (!response.ok) {
+    const detail = await errorDetail(response)
+    throw httpFailure(name, response.status, detail)
+  }
+  let payload: unknown
+  try {
+    payload = await response.json()
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new LlmProviderError(
+      'PROVIDER_ERROR',
+      `${name} models response is not valid JSON: ${detail}`,
+    )
+  }
+  return parseModelList(payload, name)
+}
+
+/**
+ * 按当前配置探测 OpenAI 兼容端点的模型列表。
+ *
+ * baseURL 与密钥环境变量的解析顺序与
+ * {@link createOpenAIProviderFromConfig} 完全一致，因此探测和真正调用走的是
+ * 同一个端点。`options` 里的 apiKey 与 fetch 只用于宿主固定 key 或测试离线。
+ * @param input - 探测目标的路由（只有 provider）与当前生效的配置。
+ * @param options - 显式 apiKey 与可注入的 fetch（测试用）。
+ * @returns 冻结的模型元数据列表。
+ */
+export function probeOpenAIModelsFromConfig(
+  input: LlmModelProbeInput,
+  options: { apiKey?: string; fetch?: typeof fetch } = {},
+): Promise<readonly LlmModelInfo[]> {
+  const apiKeyEnv = input.config.apiKeyEnv ?? openAIDescriptor.apiKeyEnv?.[0] ?? 'OPENAI_API_KEY'
+  const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  return probeOpenAIModels({
     apiKeyEnv,
     baseUrl: input.config.baseURL
       ?? firstEnv(openAIDescriptor.baseURLEnv)

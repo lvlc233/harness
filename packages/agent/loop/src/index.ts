@@ -22,7 +22,8 @@ import type {
   InboxEntry,
 } from '@new-harness/agent'
 import type { CallId, Message, Record as RecordLog, RecordId } from '@new-harness/record'
-import type { FinishReason, LlmMessage, LlmUsage } from '@new-harness/llm'
+import { LlmError } from '@new-harness/llm'
+import type { FinishReason, LlmFailureCode, LlmMessage, LlmUsage } from '@new-harness/llm'
 import type { LoopBinding } from './types.ts'
 
 export * from './types.ts'
@@ -70,6 +71,18 @@ function toLlmMessage(message: Message): LlmMessage {
     }
   }
   return { role: message.role, content: message.content }
+}
+
+/**
+ * 从抛出的错误里取稳定失败码。
+ *
+ * 注册表把 provider 失败包成带 `failure` 的 `LlmError`；这里只读那个字段，
+ * 不解析错误文本。其它错误没有可分类信息，返回 undefined。
+ * @param error - 捕获到的错误。
+ * @returns 失败码；没有可分类信息时为 undefined。
+ */
+function failureCodeOf(error: unknown): LlmFailureCode | undefined {
+  return error instanceof LlmError ? error.failure?.code : undefined
 }
 
 /**
@@ -308,6 +321,8 @@ class LoopDriver implements AgentDriver {
         const requested: Array<{ callId: string; name: string; arguments: string }> = []
         let finishReason: FinishReason | undefined
         let usage: LlmUsage | undefined
+        // 终止事件已经写过 assistant/attempt 时置位，避免再记第二条。
+        let attemptRecorded = false
         try {
           for await (const event of this.#ctx.llm.stream(
             {
@@ -322,22 +337,42 @@ class LoopDriver implements AgentDriver {
               this.#ctx.emit('loop/delta', agent, event.text)
             } else if (event.type === 'tool-call') {
               requested.push({ callId: event.callId, name: event.name, arguments: event.arguments })
-            } else {
+            } else if (event.type === 'done') {
               finishReason = event.finishReason
               usage = event.usage
+            } else {
+              // 终止事件是 error 或 aborted：先把它记进 record，再用带 failure
+              // 的 LlmError 交给外层收尾。
+              const outcome = event.type === 'aborted' ? 'cancelled' : 'failed'
+              record.append('assistant/attempt', {
+                step: this.#turnSteps,
+                outcome,
+                error: `${event.code}: ${event.message}`,
+              })
+              attemptRecorded = true
+              throw new LlmError(
+                'LLM_PROVIDER_FAILED',
+                `llm provider "${binding.route.provider}" ended with ${event.type}: ${event.message}`,
+                { code: event.code, message: event.message },
+              )
             }
           }
-          if (finishReason === undefined) throw new Error('llm stream ended without a done event')
         } catch (error) {
-          const cancelled = error instanceof Error
-            && (error.name === 'AbortError' || /abort/i.test(error.message))
-          record.append('assistant/attempt', {
-            step: this.#turnSteps,
-            outcome: cancelled ? 'cancelled' : 'failed',
-            ...(error instanceof Error ? { error: error.message } : {}),
-          })
+          if (!attemptRecorded) {
+            const cancelled = error instanceof Error
+              && (error.name === 'AbortError' || /abort/i.test(error.message))
+            const detail = error instanceof Error ? error.message : String(error)
+            const code = failureCodeOf(error)
+            record.append('assistant/attempt', {
+              step: this.#turnSteps,
+              outcome: cancelled ? 'cancelled' : 'failed',
+              error: code === undefined ? detail : `${code}: ${detail}`,
+            })
+          }
           throw error
         }
+        // 注册表保证流以终止事件结束，因此走到这里一定有 done；保留兜底只为类型收窄。
+        if (finishReason === undefined) throw new Error('llm stream ended without a done event')
         const reply = {
           text: parts.join(''),
           toolCalls: requested,

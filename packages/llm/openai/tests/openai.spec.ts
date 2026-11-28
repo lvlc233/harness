@@ -5,11 +5,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createDeepSeekProvider } from '@new-harness/llm-deepseek'
+import { LlmProviderError } from '@new-harness/llm'
 import type { ChatRequest, LlmProvider, LlmProviderCreateInput } from '@new-harness/llm'
 import {
   createOpenAICompatibleProvider,
   createOpenAIProviderFromConfig,
   openAIDescriptor,
+  probeOpenAIModels,
+  probeOpenAIModelsFromConfig,
 } from '../src/index.ts'
 
 /** 一次请求的捕获结果。 */
@@ -55,6 +58,23 @@ function capturingFetch(captured: Captured): typeof fetch {
 /** 走完一次完整调用。 */
 async function drain(provider: LlmProvider, overrides: Partial<ChatRequest> = {}): Promise<void> {
   for await (const _event of provider.stream(request(overrides))) { /* drain */ }
+}
+
+/**
+ * 断言一次流式调用以指定的分类失败结束。
+ * @param provider - 被调用的 provider。
+ * @param code - 期望的失败码。
+ * @returns 捕获到的错误。
+ */
+async function expectFailure(provider: LlmProvider, code: string): Promise<LlmProviderError> {
+  try {
+    for await (const _event of provider.stream(request())) { /* drain */ }
+  } catch (error) {
+    assert.ok(error instanceof LlmProviderError, `expected LlmProviderError, got ${String(error)}`)
+    assert.equal(error.code, code)
+    return error
+  }
+  throw new Error(`expected a LlmProviderError(${code}), but the stream ended`)
 }
 
 /** 造一份 builder 输入。 */
@@ -124,14 +144,13 @@ test('2) 自定义 base URL、请求头与 body', async () => {
   assert.equal(captured?.body.model, 'gpt-test')
 })
 
-test('3) 缺 key 报错，DeepSeek 复用同一实现', async () => {
+test('3) 缺 key 报 MISSING_CREDENTIAL，DeepSeek 复用同一实现', async () => {
   const previous = process.env.OPENAI_API_KEY
   delete process.env.OPENAI_API_KEY
   try {
     const provider = createOpenAICompatibleProvider({ baseUrl: 'https://example.test/v1' })
-    await assert.rejects(async () => {
-      for await (const _event of provider.stream(request())) { /* drain */ }
-    }, /api key is missing/)
+    const error = await expectFailure(provider, 'MISSING_CREDENTIAL')
+    assert.match(error.message, /api key is missing/)
   } finally {
     if (previous !== undefined) process.env.OPENAI_API_KEY = previous
   }
@@ -210,4 +229,172 @@ test('8) reasoningEffort 映射到 reasoning_effort，未给出时不出现', as
     { reasoningEffort: 'high' },
   )
   assert.equal(reasoned.body?.reasoning_effort, 'high')
+})
+
+test('9) HTTP 状态分类：AUTH / RATE_LIMIT / CONTEXT_WINDOW / INVALID_REQUEST / PROVIDER_ERROR', async () => {
+  const cases: Array<[number, string, string]> = [
+    [401, 'unauthorized', 'AUTH'],
+    [403, 'forbidden', 'AUTH'],
+    [429, 'slow down', 'RATE_LIMIT'],
+    [400, 'context length exceeded', 'CONTEXT_WINDOW'],
+    [400, 'bad body', 'INVALID_REQUEST'],
+    [422, 'unprocessable', 'INVALID_REQUEST'],
+    [500, 'boom', 'PROVIDER_ERROR'],
+    [502, 'bad gateway', 'PROVIDER_ERROR'],
+  ]
+  for (const [status, body, code] of cases) {
+    const provider = createOpenAICompatibleProvider({
+      apiKey: 'k',
+      baseUrl: 'https://example.test/v1',
+      fetch: (async () => new Response(body, { status })) as typeof fetch,
+    })
+    const error = await expectFailure(provider, code)
+    assert.match(error.message, new RegExp(`HTTP ${status}`), `${status} ${body}`)
+  }
+
+  // 网络层失败（fetch 直接抛）归为端点错误。
+  const offline = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => {
+      throw new Error('ECONNREFUSED')
+    }) as typeof fetch,
+  })
+  const error = await expectFailure(offline, 'PROVIDER_ERROR')
+  assert.match(error.message, /ECONNREFUSED/)
+})
+
+test('10) 缺 finish reason 与坏 SSE 事件都归为 PROVIDER_ERROR', async () => {
+  const provider = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => sse([{ choices: [{ delta: { content: 'hi' } }] }])) as typeof fetch,
+  })
+  const error = await expectFailure(provider, 'PROVIDER_ERROR')
+  assert.match(error.message, /without a finish reason/)
+
+  const malformed = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => new Response('data: {not json}\n\n', {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })) as typeof fetch,
+  })
+  const malformedError = await expectFailure(malformed, 'PROVIDER_ERROR')
+  assert.match(malformedError.message, /malformed SSE event/)
+})
+
+test('11) probeOpenAIModels 用 GET /models 解析 data[].id', async () => {
+  const captured: Captured = {}
+  const models = await probeOpenAIModels({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1/',
+    fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+      captured.url = String(url)
+      captured.headers = new Headers(init?.headers)
+      assert.equal(init?.method, 'GET')
+      return new Response(JSON.stringify({
+        data: [{ id: 'gpt-a' }, { id: 'gpt-b', object: 'model' }, { id: '  ' }, { object: 'model' }],
+      }), { status: 200 })
+    }) as typeof fetch,
+  })
+  assert.equal(captured.url, 'https://example.test/v1/models')
+  assert.equal(captured.headers?.get('authorization'), 'Bearer k')
+  assert.deepEqual(models.map((model) => model.id), ['gpt-a', 'gpt-b'])
+  assert.equal(Object.isFrozen(models), true)
+})
+
+test('12) probeOpenAIModelsFromConfig 先看 config.baseURL，再退回环境变量与默认值', async () => {
+  const seen: Captured = {}
+  const models = await probeOpenAIModelsFromConfig(
+    createInput({ baseURL: 'https://config.example/v1' }),
+    {
+      apiKey: 'k',
+      fetch: (async (url: string | URL | Request) => {
+        seen.url = String(url)
+        return new Response(JSON.stringify({ data: [{ id: 'env-model' }] }), { status: 200 })
+      }) as typeof fetch,
+    },
+  )
+  assert.equal(seen.url, 'https://config.example/v1/models')
+  assert.deepEqual(models.map((model) => model.id), ['env-model'])
+
+  await withEnv({ OPENAI_BASE_URL: 'https://env.example/v1' }, async () => {
+    const fromEnv: Captured = {}
+    await probeOpenAIModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async (url: string | URL | Request) => {
+        fromEnv.url = String(url)
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }) as typeof fetch,
+    })
+    assert.equal(fromEnv.url, 'https://env.example/v1/models')
+  })
+
+  await withEnv({ OPENAI_BASE_URL: undefined }, async () => {
+    const fallback: Captured = {}
+    await probeOpenAIModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async (url: string | URL | Request) => {
+        fallback.url = String(url)
+        return new Response(JSON.stringify({ data: [] }), { status: 200 })
+      }) as typeof fetch,
+    })
+    assert.equal(fallback.url, 'https://api.openai.com/v1/models')
+  })
+})
+
+test('13) 探测失败同样分类；descriptor 暴露探测函数', async () => {
+  await withEnv({ OPENAI_API_KEY: undefined }, async () => {
+    await assert.rejects(
+      probeOpenAIModels({ baseUrl: 'https://example.test/v1' }),
+      (error: unknown) => {
+        assert.ok(error instanceof LlmProviderError)
+        assert.equal(error.code, 'MISSING_CREDENTIAL')
+        return true
+      },
+    )
+  })
+
+  await assert.rejects(
+    probeOpenAIModels({
+      apiKey: 'k',
+      baseUrl: 'https://example.test/v1',
+      fetch: (async () => new Response('nope', { status: 401 })) as typeof fetch,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof LlmProviderError)
+      assert.equal(error.code, 'AUTH')
+      return true
+    },
+  )
+
+  await assert.rejects(
+    probeOpenAIModels({
+      apiKey: 'k',
+      baseUrl: 'https://example.test/v1',
+      fetch: (async () => new Response('not json', { status: 200 })) as typeof fetch,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof LlmProviderError)
+      assert.equal(error.code, 'PROVIDER_ERROR')
+      return true
+    },
+  )
+
+  await assert.rejects(
+    probeOpenAIModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      fetch: (async () => new Response(JSON.stringify({ error: 'x' }), { status: 200 })) as typeof fetch,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof LlmProviderError)
+      assert.equal(error.code, 'PROVIDER_ERROR')
+      assert.match(error.message, /data array/)
+      return true
+    },
+  )
+
+  assert.equal(typeof openAIDescriptor.probeModels, 'function')
 })

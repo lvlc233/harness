@@ -122,6 +122,8 @@ export interface SettingsArgs {
 export interface ProvidersArgs {
   readonly command: 'providers'
   readonly json: boolean
+  /** 是否向每个 provider 的端点探测它实际提供的模型。 */
+  readonly discover: boolean
   readonly home?: string
   readonly profile?: string
 }
@@ -171,7 +173,7 @@ Commands:
   fork <id>           fork a saved session at a turn boundary
   modes               list agent modes from <home>/presets
   settings [set|unset <key> [value]]  show or change persistent defaults
-  providers [--json]  list llm providers and their <home>/llm.json diagnostics
+  providers [--json] [--discover]  list llm providers and their <home>/llm.json diagnostics
   profile install <spec> | remove <name> | list  manage bundle packages in a profile
   run <prompt>        run one non-interactive turn
 
@@ -232,6 +234,7 @@ Providers options:
   --home <dir>        base harness home (default: .harness)
   --profile <name>    profile whose llm.json to diagnose (default: default)
   --json              print { profile, providers, warnings } as JSON
+  --discover          ask each provider endpoint which models it serves
 
 Profile options:
   --home <dir>        base harness home (default: .harness)

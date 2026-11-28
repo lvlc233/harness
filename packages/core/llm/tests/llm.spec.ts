@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import LlmRegistry from '../src/index.ts'
-import { LlmError } from '../src/index.ts'
+import { LlmError, LlmProviderError } from '../src/index.ts'
 import type {
   ChatRequest,
   FinishReason,
@@ -226,24 +226,16 @@ test('5) stream 原样透传 provider 的事件与顺序', async () => {
   for (const [index, event] of events.entries()) assert.equal(event, steps[index], '事件对象原样透传')
 })
 
-test('6) provider 中途抛错被归一为 LLM_PROVIDER_FAILED，已收到的事件保留', async () => {
+test('6) provider 中途抛错以 error 终止事件收尾，已收到的事件保留', async () => {
   const ctx = await boot()
   const steps: Step[] = [text('partial'), new Error('socket closed')]
   ctx.llm.register('stub', () => scripted(steps))
 
-  const received: StreamEvent[] = []
-  let failure: unknown
-  await assert.rejects(
-    async () => {
-      for await (const event of ctx.llm.stream(chatRequest())) received.push(event)
-    },
-    (error: unknown) => {
-      failure = error
-      return llmError('LLM_PROVIDER_FAILED')(error)
-    },
-  )
-  assert.deepEqual(received, [steps[0]])
-  assert.match((failure as Error).message, /socket closed/)
+  const events = await collect(ctx.llm.stream(chatRequest()))
+  assert.deepEqual(events, [
+    steps[0],
+    { type: 'error', code: 'PROVIDER_ERROR', message: 'provider "stub" failed: socket closed' },
+  ])
 })
 
 test('7) call 聚合正文、工具调用、结束原因与计量', async () => {
@@ -274,16 +266,28 @@ test('7) call 聚合正文、工具调用、结束原因与计量', async () => 
   })
 })
 
-test('8) 缺少 done 事件的流被 call 视为 provider 失败', async () => {
+test('8) 缺少终止事件的流被补一条 error 终止事件', async () => {
   const ctx = await boot()
   ctx.llm.register('stub', () => scripted([text('dangling')]))
-  await assert.rejects(ctx.llm.call(chatRequest()), llmError('LLM_PROVIDER_FAILED'))
+  assert.deepEqual(await collect(ctx.llm.stream(chatRequest())), [
+    { type: 'text-delta', text: 'dangling' },
+    { type: 'error', code: 'PROVIDER_ERROR', message: 'provider stream ended without a terminal event' },
+  ])
 
   ctx.llm.register('stub', () => scripted([]))
-  await assert.rejects(ctx.llm.call(chatRequest()), llmError('LLM_PROVIDER_FAILED'))
+  assert.deepEqual(await collect(ctx.llm.stream(chatRequest())), [
+    { type: 'error', code: 'PROVIDER_ERROR', message: 'provider stream ended without a terminal event' },
+  ])
 
-  // stream 本身不要求 done：没有 done 时它只是正常结束。
-  assert.deepEqual(await collect(ctx.llm.stream(chatRequest())), [])
+  // call 把合成的终止事件当成 provider 失败，并带上 failure。
+  await assert.rejects(ctx.llm.call(chatRequest()), (error: unknown) => {
+    assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
+    assert.deepEqual((error as LlmError).failure, {
+      code: 'PROVIDER_ERROR',
+      message: 'provider stream ended without a terminal event',
+    })
+    return true
+  })
 })
 
 test('9) 进入 provider 的请求被深拷贝并冻结，provider 无法改写调用方数据', async () => {
@@ -713,4 +717,184 @@ test('21) reasoningEffort 校验非空并随请求原样透传给 provider', asy
   await ctx.llm.call(chatRequest({ reasoningEffort: 'high' }))
   assert.equal(seen[0]?.reasoningEffort, 'high')
   assert.equal(Object.isFrozen(seen[0]), true)
+})
+
+test('22) 终止事件唯一：多终止只透传第一条，终止之后的事件被丢弃', async () => {
+  const ctx = await boot()
+  ctx.llm.register('stub', () => scripted([
+    text('a'),
+    done('stop'),
+    text('after-done'),
+    { type: 'error', code: 'AUTH', message: 'late failure' },
+    { type: 'aborted', code: 'ABORTED', message: 'late abort' },
+  ]))
+  assert.deepEqual(await collect(ctx.llm.stream(chatRequest())), [text('a'), done('stop')])
+
+  // provider 先发 error 再发 done：只保留 error。
+  ctx.llm.register('stub', () => scripted([
+    { type: 'error', code: 'RATE_LIMIT', message: 'slow down' },
+    done('stop'),
+  ]))
+  assert.deepEqual(await collect(ctx.llm.stream(chatRequest())), [
+    { type: 'error', code: 'RATE_LIMIT', message: 'slow down' },
+  ])
+})
+
+test('23) 失败分类：LlmProviderError 的码保留，其它错误归为 PROVIDER_ERROR，取消落成 aborted', async () => {
+  const ctx = await boot()
+  const cases: Array<[string, Step[], StreamEvent]> = [
+    [
+      '缺凭证',
+      [new LlmProviderError('MISSING_CREDENTIAL', 'no key')],
+      { type: 'error', code: 'MISSING_CREDENTIAL', message: 'no key' },
+    ],
+    [
+      '鉴权',
+      [new LlmProviderError('AUTH', 'bad key')],
+      { type: 'error', code: 'AUTH', message: 'bad key' },
+    ],
+    [
+      '限流',
+      [new LlmProviderError('RATE_LIMIT', 'slow down')],
+      { type: 'error', code: 'RATE_LIMIT', message: 'slow down' },
+    ],
+    [
+      '上下文超限',
+      [new LlmProviderError('CONTEXT_WINDOW', 'too long')],
+      { type: 'error', code: 'CONTEXT_WINDOW', message: 'too long' },
+    ],
+    [
+      '请求非法',
+      [new LlmProviderError('INVALID_REQUEST', 'bad body')],
+      { type: 'error', code: 'INVALID_REQUEST', message: 'bad body' },
+    ],
+    [
+      '端点错误',
+      [new LlmProviderError('PROVIDER_ERROR', 'boom')],
+      { type: 'error', code: 'PROVIDER_ERROR', message: 'boom' },
+    ],
+    [
+      '未分类错误',
+      [new Error('socket closed')],
+      { type: 'error', code: 'PROVIDER_ERROR', message: 'provider "stub" failed: socket closed' },
+    ],
+  ]
+  for (const [label, steps, expected] of cases) {
+    ctx.llm.register('stub', () => scripted(steps))
+    assert.deepEqual(await collect(ctx.llm.stream(chatRequest())), [expected], label)
+  }
+
+  // AbortError 的名字命中取消，即使调用方没有 abort 信号。
+  const abortError = new Error('the operation was aborted')
+  abortError.name = 'AbortError'
+  ctx.llm.register('stub', () => scripted([abortError]))
+  const aborted = await collect(ctx.llm.stream(chatRequest()))
+  assert.equal(aborted.at(-1)?.type, 'aborted')
+  assert.equal((aborted.at(-1) as { code?: string }).code, 'ABORTED')
+
+  // 信号已中止时，普通错误也落成 aborted。
+  const controller = new AbortController()
+  controller.abort()
+  ctx.llm.register('stub', () => scripted([text('x'), new Error('socket closed')]))
+  const events = await collect(ctx.llm.stream(chatRequest(), { signal: controller.signal }))
+  assert.equal(events.at(-1)?.type, 'aborted')
+  assert.match((events.at(-1) as { message: string }).message, /socket closed/)
+})
+
+test('24) call 遇到 error/aborted 终止事件抛 LLM_PROVIDER_FAILED 并带 failure', async () => {
+  const ctx = await boot()
+  ctx.llm.register('stub', () => scripted([
+    text('partial'),
+    { type: 'error', code: 'CONTEXT_WINDOW', message: 'too long' },
+  ]))
+  await assert.rejects(ctx.llm.call(chatRequest()), (error: unknown) => {
+    assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
+    assert.deepEqual((error as LlmError).failure, { code: 'CONTEXT_WINDOW', message: 'too long' })
+    assert.match((error as Error).message, /too long/)
+    return true
+  })
+
+  ctx.llm.register('stub', () => scripted([
+    { type: 'aborted', code: 'ABORTED', message: 'user cancelled' },
+  ]))
+  await assert.rejects(ctx.llm.call(chatRequest()), (error: unknown) => {
+    assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
+    assert.deepEqual((error as LlmError).failure, { code: 'ABORTED', message: 'user cancelled' })
+    return true
+  })
+})
+
+test('25) discoverModels：未注册、无探测、成功结果与失败分类', async () => {
+  const ctx = await boot()
+  ctx.llm.register('plain', () => scripted([done('stop')]))
+  await assert.rejects(ctx.llm.discoverModels('plain'), llmError('LLM_DISCOVERY_UNSUPPORTED'))
+  await assert.rejects(ctx.llm.discoverModels('missing'), llmError('LLM_NO_PROVIDER'))
+
+  const inputs: Array<{ route: { provider: string }; config: LlmProviderConfig }> = []
+  ctx.llm.mountProvider(
+    stubDescriptor({
+      id: 'probe',
+      models: [],
+      probeModels: async (input) => {
+        inputs.push(input)
+        return [{ id: 'live-1', label: 'Live One' }, { id: 'live-2' }]
+      },
+    }),
+    () => scripted([done('stop')]),
+  )
+  const discovered = await ctx.llm.discoverModels('probe')
+  assert.deepEqual(discovered.map((model) => model.id), ['live-1', 'live-2'])
+  assert.equal(discovered[0]?.label, 'Live One')
+  assert.equal(Object.isFrozen(discovered), true)
+  assert.equal(inputs[0]?.route.provider, 'probe')
+  assert.deepEqual(inputs[0]?.config, {})
+  assert.equal(Object.isFrozen(inputs[0]?.config), true)
+
+  // 探测抛 LlmProviderError：分类码进 failure。
+  ctx.llm.mountProvider(
+    stubDescriptor({
+      id: 'bad',
+      probeModels: async () => {
+        throw new LlmProviderError('AUTH', 'bad key')
+      },
+    }),
+    () => scripted([done('stop')]),
+  )
+  await assert.rejects(ctx.llm.discoverModels('bad'), (error: unknown) => {
+    assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
+    assert.deepEqual((error as LlmError).failure, { code: 'AUTH', message: 'bad key' })
+    return true
+  })
+
+  // 探测返回非法结构：同样按 provider 失败处理，不做部分采纳。
+  ctx.llm.mountProvider(
+    stubDescriptor({ id: 'junk', probeModels: async () => [{ id: '' }] }),
+    () => scripted([done('stop')]),
+  )
+  await assert.rejects(ctx.llm.discoverModels('junk'), (error: unknown) => {
+    assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
+    assert.match((error as Error).message, /invalid model catalog/)
+    return true
+  })
+
+  // 配置被判失败时不探测。
+  ctx.llm.mountProvider(
+    stubDescriptor({ id: 'broken', probeModels: async () => [] }),
+    () => scripted([done('stop')]),
+    { baseURL: 'nope' },
+  )
+  await assert.rejects(ctx.llm.discoverModels('broken'), llmError('LLM_PROVIDER_CONFIG'))
+
+  // 描述里的 probeModels 必须是函数。
+  assert.throws(
+    () => ctx.llm.mountProvider(
+      stubDescriptor({ id: 'bad-probe', probeModels: 'nope' as never }),
+      () => scripted([done('stop')]),
+    ),
+    (error: unknown) => {
+      assert.ok(llmError('LLM_INVALID_REQUEST')(error))
+      assert.match((error as Error).message, /probeModels/)
+      return true
+    },
+  )
 })

@@ -8,10 +8,13 @@
  * @module @new-harness/llm-anthropic
  */
 
+import { LlmProviderError } from '@new-harness/llm'
 import type {
   ChatRequest,
   FinishReason,
   LlmMessage,
+  LlmModelInfo,
+  LlmModelProbeInput,
   LlmProvider,
   LlmProviderCreateInput,
   LlmProviderDescriptor,
@@ -26,7 +29,8 @@ export * from './types.ts'
 /**
  * Anthropic provider 的静态描述。
  *
- * 目录留空：模型由部署与端点决定，这里不猜厂商清单。
+ * 目录留空：模型由部署与端点决定，这里不猜厂商清单；`probeModels` 让
+ * `ctx.llm.discoverModels('anthropic')` 向 `/v1/models` 问一次实际可用的模型。
  */
 export const anthropicDescriptor: LlmProviderDescriptor = Object.freeze({
   id: 'anthropic',
@@ -36,6 +40,7 @@ export const anthropicDescriptor: LlmProviderDescriptor = Object.freeze({
   baseURLEnv: Object.freeze(['ANTHROPIC_BASE_URL']),
   apiKeyEnv: Object.freeze(['ANTHROPIC_API_KEY']),
   models: Object.freeze([]),
+  probeModels: (input: LlmModelProbeInput) => probeAnthropicModelsFromConfig(input),
 })
 
 /**
@@ -49,6 +54,78 @@ function firstEnv(names: readonly string[] | undefined): string | undefined {
     if (value !== undefined && value.trim() !== '') return value
   }
   return undefined
+}
+
+/**
+ * 把 HTTP 状态码翻译成可分类的失败。
+ *
+ * 401/403 是鉴权失败，429 是限流，400 且正文提到上下文/长度/token 是上下文
+ * 窗口超限，其余 4xx 是请求非法，5xx 归为端点错误。
+ * @param status - HTTP 状态码。
+ * @param detail - 响应正文（调用方已截断）。
+ * @returns 带稳定失败码的错误。
+ */
+function httpFailure(status: number, detail: string): LlmProviderError {
+  const suffix = detail === '' ? '' : ` ${detail}`
+  const message = `anthropic request failed: HTTP ${status}${suffix}`
+  if (status === 401 || status === 403) return new LlmProviderError('AUTH', message)
+  if (status === 429) return new LlmProviderError('RATE_LIMIT', message)
+  if (status === 400 && /context|length|tokens?/i.test(detail)) {
+    return new LlmProviderError('CONTEXT_WINDOW', message)
+  }
+  if (status >= 400 && status < 500) return new LlmProviderError('INVALID_REQUEST', message)
+  return new LlmProviderError('PROVIDER_ERROR', message)
+}
+
+/**
+ * 读取错误响应正文并截断，用于错误消息。
+ * @param response - 非 2xx 的响应。
+ * @returns 最多 500 字符的正文；读取失败时为空串。
+ */
+async function errorDetail(response: Response): Promise<string> {
+  const text = await response.text().catch(() => '')
+  return text.slice(0, 500)
+}
+
+/**
+ * 把流内的 `error` 事件翻译成可分类的失败。
+ * @param type - Anthropic 的错误类型（例如 `rate_limit_error`）。
+ * @param message - 错误事件里的说明。
+ * @returns 带稳定失败码的错误。
+ */
+function streamFailure(type: string | undefined, message: string): LlmProviderError {
+  const text = `anthropic stream returned an error event: ${message}`
+  if (type === 'authentication_error' || type === 'permission_error') {
+    return new LlmProviderError('AUTH', text)
+  }
+  if (type === 'rate_limit_error') return new LlmProviderError('RATE_LIMIT', text)
+  if (type === 'invalid_request_error') return new LlmProviderError('INVALID_REQUEST', text)
+  if (type === 'request_too_large') return new LlmProviderError('CONTEXT_WINDOW', text)
+  return new LlmProviderError('PROVIDER_ERROR', text)
+}
+
+/**
+ * 解析 `/v1/models` 响应，只保留带非空 `id` 的条目，并用 `display_name` 作 label。
+ * @param payload - 解析后的 JSON。
+ * @returns 冻结的模型元数据列表。
+ */
+function parseModelList(payload: unknown): readonly LlmModelInfo[] {
+  const data = (payload as { data?: unknown } | null)?.data
+  if (!Array.isArray(data)) {
+    throw new LlmProviderError('PROVIDER_ERROR', 'anthropic models response has no data array')
+  }
+  const models: LlmModelInfo[] = []
+  for (const entry of data) {
+    const item = entry as { id?: unknown; display_name?: unknown } | null
+    const id = item?.id
+    if (typeof id !== 'string' || id.trim() === '') continue
+    const label = item?.display_name
+    models.push(Object.freeze({
+      id,
+      ...(typeof label === 'string' && label.trim() !== '' ? { label } : {}),
+    }))
+  }
+  return Object.freeze(models)
 }
 
 /** Anthropic 的 content block。 */
@@ -66,6 +143,7 @@ interface WireMessage {
 /** SSE 事件的通用形状。 */
 interface WireEvent {
   readonly type?: string
+  readonly error?: { readonly type?: string; readonly message?: string }
   readonly message?: {
     readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number }
   }
@@ -215,37 +293,50 @@ export class AnthropicProvider implements LlmProvider {
   async *stream(request: ChatRequest, signal?: AbortSignal): AsyncGenerator<StreamEvent> {
     const apiKey = this.#apiKey ?? process.env[this.#apiKeyEnv]
     if (apiKey === undefined || apiKey.trim() === '') {
-      throw new Error(`anthropic api key is missing: set ${this.#apiKeyEnv} or pass apiKey`)
+      throw new LlmProviderError(
+        'MISSING_CREDENTIAL',
+        `anthropic api key is missing: set ${this.#apiKeyEnv} or pass apiKey`,
+      )
     }
     const doFetch = this.#fetch ?? fetch
     const { system, messages } = toWire(request.messages)
     // reasoningEffort 不映射：Messages API 没有对应的请求字段（见 README 的
     // Known Limitations）；这里不猜、不改写，调用方可自行忽略。
-    const response = await doFetch(`${this.#baseUrl}/v1/messages`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': this.#version,
-      },
-      body: JSON.stringify({
-        model: request.route.model,
-        max_tokens: request.maxTokens ?? 4096,
-        ...(system.length === 0 ? {} : { system }),
-        messages,
-        ...(request.tools === undefined || request.tools.length === 0
-          ? {}
-          : { tools: request.tools.map(toWireTool) }),
-        ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
-        stream: true,
-      }),
-      signal,
-    })
-    if (!response.ok) {
-      const detail = await response.text().catch(() => '')
-      throw new Error(`anthropic request failed: HTTP ${response.status} ${detail.slice(0, 500)}`)
+    let response: Response
+    try {
+      response = await doFetch(`${this.#baseUrl}/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-api-key': apiKey,
+          'anthropic-version': this.#version,
+        },
+        body: JSON.stringify({
+          model: request.route.model,
+          max_tokens: request.maxTokens ?? 4096,
+          ...(system.length === 0 ? {} : { system }),
+          messages,
+          ...(request.tools === undefined || request.tools.length === 0
+            ? {}
+            : { tools: request.tools.map(toWireTool) }),
+          ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+          stream: true,
+        }),
+        signal,
+      })
+    } catch (error) {
+      // 取消保持原样抛出，交给注册表落成 aborted；网络错误归为端点错误。
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new LlmProviderError('PROVIDER_ERROR', `anthropic request failed: ${detail}`)
     }
-    if (response.body === null) throw new Error('anthropic response has no body')
+    if (!response.ok) {
+      const detail = await errorDetail(response)
+      throw httpFailure(response.status, detail)
+    }
+    if (response.body === null) {
+      throw new LlmProviderError('PROVIDER_ERROR', 'anthropic response has no body')
+    }
 
     const calls = new Map<number, { callId: string; name: string; arguments: string }>()
     let finishReason: FinishReason | undefined
@@ -256,9 +347,14 @@ export class AnthropicProvider implements LlmProvider {
       try {
         event = JSON.parse(data) as WireEvent
       } catch {
-        continue
+        throw new LlmProviderError(
+          'PROVIDER_ERROR',
+          'anthropic stream contained a malformed SSE event',
+        )
       }
-      if (event.type === 'error') throw new Error('anthropic stream returned an error event')
+      if (event.type === 'error') {
+        throw streamFailure(event.error?.type, event.error?.message ?? 'unknown error')
+      }
       if (event.type === 'message_start' && event.message?.usage !== undefined) {
         usage = {
           inputTokens: event.message.usage.input_tokens ?? 0,
@@ -296,7 +392,12 @@ export class AnthropicProvider implements LlmProvider {
       }
     }
 
-    if (finishReason === undefined) throw new Error('anthropic stream ended without a stop reason')
+    if (finishReason === undefined) {
+      throw new LlmProviderError(
+        'PROVIDER_ERROR',
+        'anthropic stream ended without a stop reason',
+      )
+    }
     for (const call of [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => call)) {
       yield { type: 'tool-call', callId: call.callId, name: call.name, arguments: call.arguments }
     }
@@ -333,6 +434,89 @@ export function createAnthropicProviderFromConfig(
     ?? 'ANTHROPIC_API_KEY'
   const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
   return createAnthropicProvider({
+    apiKeyEnv,
+    baseUrl: input.config.baseURL
+      ?? firstEnv(anthropicDescriptor.baseURLEnv)
+      ?? anthropicDescriptor.defaultBaseURL
+      ?? 'https://api.anthropic.com',
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+  })
+}
+
+/**
+ * 向 Anthropic 端点探测它提供的模型（`GET {baseUrl}/v1/models`）。
+ *
+ * 认证用 `x-api-key` 与 `anthropic-version`；只读 `data[].id`，并把
+ * `display_name` 作为 `label`；端点没有声明的事实（上下文窗口等）不补。
+ * 缺 key、鉴权、限流、请求非法与端点错误都按可分类的 `LlmProviderError` 抛出。
+ * @param options - key、base URL、API 版本与可注入的 fetch。
+ * @returns 冻结的模型元数据列表；端点返回空列表时就是空数组。
+ */
+export async function probeAnthropicModels(
+  options: AnthropicOptions = {},
+): Promise<readonly LlmModelInfo[]> {
+  const apiKeyEnv = options.apiKeyEnv ?? 'ANTHROPIC_API_KEY'
+  const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  if (apiKey === undefined || apiKey.trim() === '') {
+    throw new LlmProviderError(
+      'MISSING_CREDENTIAL',
+      `anthropic api key is missing: set ${apiKeyEnv} or pass apiKey`,
+    )
+  }
+  const doFetch = options.fetch ?? fetch
+  const baseUrl = (options.baseUrl ?? 'https://api.anthropic.com').replace(/\/+$/, '')
+  const version = options.version ?? '2023-06-01'
+  let response: Response
+  try {
+    response = await doFetch(`${baseUrl}/v1/models`, {
+      method: 'GET',
+      headers: {
+        'x-api-key': apiKey,
+        'anthropic-version': version,
+      },
+    })
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new LlmProviderError('PROVIDER_ERROR', `anthropic model discovery failed: ${detail}`)
+  }
+  if (!response.ok) {
+    const detail = await errorDetail(response)
+    throw httpFailure(response.status, detail)
+  }
+  let payload: unknown
+  try {
+    payload = await response.json()
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new LlmProviderError(
+      'PROVIDER_ERROR',
+      `anthropic models response is not valid JSON: ${detail}`,
+    )
+  }
+  return parseModelList(payload)
+}
+
+/**
+ * 按当前配置探测 Anthropic 端点的模型列表。
+ *
+ * baseURL 与密钥环境变量的解析顺序与
+ * {@link createAnthropicProviderFromConfig} 一致，因此探测和真正调用走同一个
+ * 端点。`options` 里的 apiKey 与 fetch 只用于宿主固定 key 或测试离线。
+ * @param input - 探测目标的路由（只有 provider）与当前生效的配置。
+ * @param options - 显式 apiKey 与可注入的 fetch（测试用）。
+ * @returns 冻结的模型元数据列表。
+ */
+export function probeAnthropicModelsFromConfig(
+  input: LlmModelProbeInput,
+  options: { apiKey?: string; fetch?: typeof fetch } = {},
+): Promise<readonly LlmModelInfo[]> {
+  const apiKeyEnv = input.config.apiKeyEnv
+    ?? anthropicDescriptor.apiKeyEnv?.[0]
+    ?? 'ANTHROPIC_API_KEY'
+  const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  return probeAnthropicModels({
     apiKeyEnv,
     baseUrl: input.config.baseURL
       ?? firstEnv(anthropicDescriptor.baseURLEnv)

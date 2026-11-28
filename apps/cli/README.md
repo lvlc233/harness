@@ -1,4 +1,4 @@
-﻿# @new-harness/cli
+# @new-harness/cli
 
 English | [中文](README.zh.md)
 
@@ -32,6 +32,7 @@ npm run chat -- settings set model deepseek-chat
 npm run chat -- providers
 npm run chat -- providers --profile coder
 npm run chat -- providers --json
+npm run chat -- providers --discover
 npm run chat -- profile install ./bundle-hello --profile coder
 npm run chat -- profile list --profile coder
 npm run chat -- profile remove @scope/bundle-x --profile coder
@@ -90,7 +91,9 @@ Inside the REPL:
 
 Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `fork`, `modes`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
 
-`new-harness providers [--home <dir>] [--profile <name>] [--json]` prints the mounted provider catalog for that profile: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the profile's `llm.json` diagnostics (`Harness.llmWarnings`). The first line names the profile and its data root; `--json` prints `{ profile, providers, warnings }`. It assembles the harness with the profile's rows, calls no model, and needs no API key; a rejected override or an unknown provider still exits 0.
+`new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` prints the mounted provider catalog for that profile: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the profile's `llm.json` diagnostics (`Harness.llmWarnings`). The first line names the profile and its data root; `--json` prints `{ profile, providers, warnings }`. It assembles the harness with the profile's rows and calls no model; a rejected override or an unknown provider still exits 0.
+
+`--discover` additionally asks every provider endpoint which models it serves and prints `discovered: <ids>` under that provider; a provider without a probe is reported as `discover error (LLM_DISCOVERY_UNSUPPORTED)`, and any other failure is reported per provider as `discover error (<code>): <message>` while the remaining providers are still queried. Discovery does need credentials and network access — a missing key shows up as `discover error (MISSING_CREDENTIAL)`. With `--json`, each provider entry gains either `discovered: string[]` or `discoverError: { code, message }`.
 
 `new-harness profile install <spec> | remove <name> | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` manages the bundle packages installed inside `<home>/profiles/<name>/`, default profile `default`. `install` writes the profile's `package.json` when missing, runs `npm install --no-audit --no-fund --ignore-scripts <spec>` there, prints the installed name/version/`engines.newHarness`, and appends the package to the profile's `bundles`; a bundle whose declared `engines.newHarness` does not accept the host version fails the install, is uninstalled again, and exits 1 with the reason on stderr. `remove` uninstalls the package and drops the name from `bundles` (`bundle "x" is not in profile "y"` when it was not listed). `list` prints one bundle name per line. `--pm pnpm` is passed through but untested here; npm is the default and the supported path.
 

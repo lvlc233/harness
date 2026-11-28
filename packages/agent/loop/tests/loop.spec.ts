@@ -582,7 +582,7 @@ test('19) turn/step 生命周期写入 record，步骤与结果可从日志重�
   await handle.dispose()
 })
 
-test('20) 模型失败时 turn/end 记录 failed，且不留下 step/end', async () => {
+test('20) 模型失败时 attempt 只记一次并带稳定码，turn/end 记录 failed，且不留下 step/end', async () => {
   const app = await boot()
   installLlm(app.ctx, [[new Error('boom')]])
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
@@ -602,6 +602,32 @@ test('20) 模型失败时 turn/end 记录 failed，且不留下 step/end', async
     'turn/end',
   ])
   assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'failed' })
-  assert.deepEqual(events[4]?.data, { step: 1, outcome: 'failed', error: 'provider "stub" failed: boom' })
+  assert.deepEqual(events[4]?.data, {
+    step: 1,
+    outcome: 'failed',
+    error: 'PROVIDER_ERROR: provider "stub" failed: boom',
+  })
+  await handle.dispose()
+})
+
+test('21) 取消终止：assistant/attempt 只记一次且带 ABORTED 码，turn/end 记 cancelled', async () => {
+  const app = await boot()
+  const llm = installLlm(app.ctx, [[{ hold: true }]])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '停一下' })
+  await waitFor('llm call in flight', () => llm.signals.length === 1)
+  handle.cancel({ kind: 'user' })
+  await waitFor('agent settled idle', () => handle.agent.phase === 'idle')
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const attempts = record.events().filter((event) => event.type === 'assistant/attempt')
+  assert.equal(attempts.length, 1, '一次取消只记一条 attempt')
+  const data = attempts[0]?.data as { step: number; outcome: string; error: string }
+  assert.equal(data.step, 1)
+  assert.equal(data.outcome, 'cancelled')
+  assert.match(data.error, /^ABORTED: /)
+  assert.deepEqual(record.events().at(-1)?.data, { steps: 1, outcome: 'cancelled' })
   await handle.dispose()
 })

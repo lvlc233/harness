@@ -131,17 +131,19 @@ test('5) dataHome 对 default profile 回到 base home', async () => {
   assert.equal(calls[0]?.ctx.dataHome, home)
 })
 
-test('6) providers 接受 --profile 与 --json，缺值报错', () => {
-  const parsed = parseArgs(['providers', '--profile', 'demo', '--home', 'x', '--json'])
+test('6) providers 接受 --profile、--json 与 --discover，缺值报错', () => {
+  const parsed = parseArgs(['providers', '--profile', 'demo', '--home', 'x', '--json', '--discover'])
   if ('help' in parsed || parsed.command !== 'providers') throw new Error('expected providers args')
   assert.equal(parsed.profile, 'demo')
   assert.equal(parsed.home, 'x')
   assert.equal(parsed.json, true)
+  assert.equal(parsed.discover, true)
 
   const bare = parseArgs(['providers'])
   if ('help' in bare || bare.command !== 'providers') throw new Error('expected providers args')
   assert.equal(bare.profile, undefined)
   assert.equal(bare.json, false)
+  assert.equal(bare.discover, false)
 
   assert.throws(
     () => parseArgs(['providers', '--profile']),
