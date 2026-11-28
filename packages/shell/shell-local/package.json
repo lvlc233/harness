@@ -1,24 +1,25 @@
 {
-    "name":  "@new-harness/shell-local",
-    "description":  "Local shell provider: spawn a command with shell, merge output, enforce timeout and size cap",
-    "version":  "0.0.0",
-    "private":  true,
-    "type":  "module",
-    "exports":  {
-                    ".":  "./src/index.ts"
-                },
-    "peerDependencies":  {
-                             "@new-harness/shell":  "*",
-                             "cordis":  "^4.0.0-rc.13",
-                             "@new-harness/sandbox":  "*",
-                             "@new-harness/subprocess":  "*",
-                             "@new-harness/subprocess-local":  "*"
-                         },
-    "devDependencies":  {
-                            "@new-harness/shell":  "*",
-                            "cordis":  "^4.0.0-rc.13",
-                            "@new-harness/sandbox":  "*",
-                            "@new-harness/subprocess":  "*",
-                            "@new-harness/subprocess-local":  "*"
-                        }
+  "name": "@new-harness/shell-local",
+  "description": "Local shell provider: spawn a command with shell, merge output, enforce timeout and size cap",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/shell": "*",
+    "cordis": "^4.0.0-rc.13",
+    "@new-harness/sandbox": "*",
+    "@new-harness/subprocess": "*",
+    "@new-harness/subprocess-local": "*"
+  },
+  "devDependencies": {
+    "@new-harness/sandbox": "*",
+    "@new-harness/sandbox-local": "*",
+    "@new-harness/shell": "*",
+    "@new-harness/subprocess": "*",
+    "@new-harness/subprocess-local": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
 }

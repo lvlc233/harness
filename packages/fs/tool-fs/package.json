@@ -1,22 +1,23 @@
 {
-    "name":  "@new-harness/tool-fs",
-    "description":  "File tools for the harness agent: read_file, write_file, list_dir under one working directory",
-    "version":  "0.0.0",
-    "private":  true,
-    "type":  "module",
-    "exports":  {
-                    ".":  "./src/index.ts"
-                },
-    "peerDependencies":  {
-                             "@new-harness/tools":  "*",
-                             "cordis":  "^4.0.0-rc.13",
-                             "@new-harness/fs":  "*",
-                             "@new-harness/fs-observation":  "*"
-                         },
-    "devDependencies":  {
-                            "@new-harness/tools":  "*",
-                            "cordis":  "^4.0.0-rc.13",
-                            "@new-harness/fs":  "*",
-                            "@new-harness/fs-observation":  "*"
-                        }
+  "name": "@new-harness/tool-fs",
+  "description": "File tools for the harness agent: read_file, write_file, list_dir under one working directory",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13",
+    "@new-harness/fs": "*",
+    "@new-harness/fs-observation": "*"
+  },
+  "devDependencies": {
+    "@new-harness/fs": "*",
+    "@new-harness/fs-local": "*",
+    "@new-harness/fs-observation": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
 }

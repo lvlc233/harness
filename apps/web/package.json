@@ -20,5 +20,8 @@
     "@new-harness/session-persistence-jsonl": "*",
     "@new-harness/preset": "*",
     "@new-harness/subagent-local": "*"
+  },
+  "devDependencies": {
+    "@new-harness/llm": "*"
   }
 }

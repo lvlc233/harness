@@ -11,6 +11,7 @@
     "@new-harness/tools": "*"
   },
   "devDependencies": {
+    "@new-harness/llm": "*",
     "@new-harness/tools": "*"
   }
 }

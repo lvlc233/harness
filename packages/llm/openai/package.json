@@ -11,6 +11,7 @@
     "@new-harness/llm": "*"
   },
   "devDependencies": {
-    "@new-harness/llm": "*"
+    "@new-harness/llm": "*",
+    "@new-harness/llm-deepseek": "*"
   }
 }

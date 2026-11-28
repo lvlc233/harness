@@ -15,8 +15,9 @@
   },
   "devDependencies": {
     "@new-harness/agent": "*",
-    "@new-harness/record": "*",
+    "@new-harness/brand": "*",
     "@new-harness/llm": "*",
+    "@new-harness/record": "*",
     "cordis": "*"
   }
 }

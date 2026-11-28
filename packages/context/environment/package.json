@@ -11,7 +11,10 @@
     "@new-harness/context": "*"
   },
   "devDependencies": {
+    "@new-harness/agent": "*",
+    "@new-harness/brand": "*",
     "@new-harness/context": "*",
+    "@new-harness/record": "*",
     "cordis": "^4.0.0-rc.13"
   }
 }

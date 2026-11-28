@@ -11,6 +11,7 @@
     "@new-harness/base": "*"
   },
   "devDependencies": {
-    "@new-harness/base": "*"
+    "@new-harness/base": "*",
+    "@new-harness/llm": "*"
   }
 }

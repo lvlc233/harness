@@ -1,20 +1,21 @@
 {
-    "name":  "@new-harness/tool-search",
-    "description":  "File discovery and text search tools: find_files and search_text, confined to one working directory",
-    "version":  "0.0.0",
-    "private":  true,
-    "type":  "module",
-    "exports":  {
-                    ".":  "./src/index.ts"
-                },
-    "peerDependencies":  {
-                             "@new-harness/tools":  "*",
-                             "cordis":  "^4.0.0-rc.13",
-                             "@new-harness/fs":  "*"
-                         },
-    "devDependencies":  {
-                            "@new-harness/tools":  "*",
-                            "cordis":  "^4.0.0-rc.13",
-                            "@new-harness/fs":  "*"
-                        }
+  "name": "@new-harness/tool-search",
+  "description": "File discovery and text search tools: find_files and search_text, confined to one working directory",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13",
+    "@new-harness/fs": "*"
+  },
+  "devDependencies": {
+    "@new-harness/fs": "*",
+    "@new-harness/fs-local": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
 }
