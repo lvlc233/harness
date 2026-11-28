@@ -93,14 +93,16 @@ export function harnessOptionsFromProfile(
 ): HarnessOptions {
   const cwd = flags.cwd ?? settings.cwd
   const preset = flags.preset ?? settings.preset ?? profile.preset
+  // route 单独算：直接展开 profile 会把它的 route 一并带上，显式 preset 就压不过它。
+  const { route: profileRoute, ...profileCapabilities } = profile
   const route = resolveRoute(
     flags.provider ?? settings.provider,
     flags.model ?? settings.model,
     preset,
-    profile.route,
+    profileRoute,
   )
   return {
-    ...profile,
+    ...profileCapabilities,
     ...(route === undefined ? {} : { route }),
     ...(cwd === undefined ? {} : { cwd }),
     home,
