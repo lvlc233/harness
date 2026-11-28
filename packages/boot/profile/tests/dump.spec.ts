@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { KNOWN_ROW_IDS, dumpConfig, dumpConfigSchema, loadProfile, resolveComposeRows } from '../src/index.ts'
+import { KNOWN_ROW_IDS, PROFILE_ENTRIES, dumpConfig, dumpConfigSchema, loadProfile, resolveComposeRows } from '../src/index.ts'
 import type { ProfileBundle, ResolvedProfile, RowMount } from '../src/index.ts'
 
 /**
@@ -92,6 +92,7 @@ test('1) dumpConfig 输出最终行、sessionRows、目录与两类 warning', as
 test('2) dumpConfig 稳定：键排序、warning 排序，行保持挂载顺序', () => {
   const profile: ResolvedProfile = {
     name: 'stable',
+    entry: 'chat',
     dir: '/tmp/stable',
     bundles: ['b2', 'b1'],
     compose: [],
@@ -130,7 +131,11 @@ test('3) dumpConfigSchema 的枚举、必填与 additionalProperties', () => {
   assert.equal(schema.$schema, 'https://json-schema.org/draft/2020-12/schema')
   assert.equal(schema.type, 'object')
   assert.equal(schema.additionalProperties, false)
-  assert.deepEqual(Object.keys(schema.properties ?? {}).sort(), ['bundles', 'compose', 'name', 'rows'])
+  assert.deepEqual(
+    Object.keys(schema.properties ?? {}).sort(),
+    ['bundles', 'compose', 'entry', 'name', 'rows'],
+  )
+  assert.deepEqual(schema.properties?.entry?.enum, [...PROFILE_ENTRIES])
 
   const rows = schema.properties?.rows?.items
   assert.deepEqual(rows?.required, ['id'])

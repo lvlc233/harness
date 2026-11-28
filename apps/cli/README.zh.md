@@ -1,4 +1,4 @@
-# @new-harness/cli
+﻿# @new-harness/cli
 
 [English](README.md) | 中文
 
@@ -14,6 +14,8 @@ npm run chat -- --resume        # 恢复最近会话及其记录的模式
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- --profile coder
+npm run chat -- coder           # 按 profile 里声明的 entry 启动
+npm run chat -- coder --resume
 npm run chat -- --profile coder --dump-profile
 npm run chat -- --profile coder --dump-config
 npm run chat -- --profile coder --dump-config-schema
@@ -37,6 +39,20 @@ npm run chat -- run "explain the build" --json
 
 第一次真实对话前设置 `DEEPSEEK_API_KEY`。工作目录及其祖先的 `AGENTS.md` 会进入 system prompt。agent 可以读写文件，并在每次 shell 命令前询问。
 
+### Profile 入口
+
+`new-harness <profile>`（本仓库里是 `npm run chat -- <profile>`）先读 profile，再按它的 `entry` 启动；`chat` 是缺省。已知子命令优先于 profile 名，所以 `chat`、`run`、`sessions` 这些名字仍只能用 `--profile <name>` 选择：
+
+| `entry` | 启动什么 | 透传的额外选项 |
+|---|---|---|
+| `chat`（缺省） | 终端 REPL，等同 `chat --profile <name>` | 全部 chat 选项 |
+| `web` | `@new-harness/web` 的 `startWebHost()`；打印 URL 并保持运行到 SIGINT/SIGTERM | `--port <n>`、`--token <secret>`、`--yes`、`--model`、`--preset`、`--title` |
+| `headless` | `@new-harness/headless` 的 `runOnce()`，剩余位置参数拼成一条 prompt，打印最终文本 | `--yes` |
+| `sdk` | `@new-harness/sdk` 的 `createClient()` 加一行式 REPL：流式打印 delta，`/exit` 退出；stdin 不是 TTY 时直接退出 | — |
+| `acp` | 什么都不起：以退出码 1 报 `profile entry "acp" is not available in this build` | — |
+
+入口没消费的选项只由该入口自己解析；`dsh <profile> --dump-profile`（以及 `--dump-config` / `--dump-config-schema`）先检查 profile 再退出，不启动任何入口。headless 没有位置参数时报 `headless entry needs a prompt`。Web 入口的数据根是 `<home>/profiles/<name>`，并继续监听 `profile.json` 做热重载，与 `new-harness-web --profile <name>` 一致。
+
 REPL 内：
 
 - `/exit`——退出；
@@ -57,9 +73,9 @@ REPL 内：
 | `--title <text>` | 新建或恢复会话的显示标题 |
 | `--preset <name>` | 使用 `<home>/presets/<name>.md` 的 agent 模式（prompt、模型、工具、只读） |
 | `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default`；非默认 profile 的会话、设置、presets、commands 与插件数据都放在 `<home>/profiles/<name>` |
-| `--dump-profile` | 打印解析后的 profile JSON 并以 0 退出（只读清单，不加载 bundle） |
+| `--dump-profile` | 打印解析后的 profile `{ name, entry, dir, bundles, compose, rows, warnings }` 并以 0 退出（只读清单，不加载 bundle） |
 | `--dump-config` | 加载 profile 的 bundle，打印组合后的行配置 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }` 并以 0 退出；`rows` 保持 `disabled`/`insert` 之后的挂载顺序 |
-| `--dump-config-schema` | 加载 bundle，打印 `profile.json` 的 draft 2020-12 JSON Schema（能力 id 来自 `KNOWN_ROW_IDS`，`compose` id 来自加载后、打补丁前的 bundle 行）并以 0 退出 |
+| `--dump-config-schema` | 加载 bundle，打印 `profile.json` 的 draft 2020-12 JSON Schema（`entry` 来自 `PROFILE_ENTRIES`，能力 id 来自 `KNOWN_ROW_IDS`，`compose` id 来自加载后、打补丁前的 bundle 行）并以 0 退出 |
 | `--read-only` | 禁止修改文件或执行命令的工具 |
 | `--sandbox windows-low` | 用低完整性令牌执行 shell/job 命令；MCP/LSP/插件不受限 |
 | `--telemetry` | 把本地遥测写进 `<home>/telemetry.jsonl` |
@@ -91,4 +107,6 @@ profile 的优先级是显式 flag > `<home>/settings.json` > profile 行 > `cre
 - `skill_list` / `skill_load` 读取 `<home>/skills/*/SKILL.md`。
 - `<home>/mcp.json` 里的 MCP 服务器提供 `<server>__<tool>` 工具。
 - `profile install` 只跑 npm；装上的 bundle 由 `createHarness` 把 profile 自己的目录当作 bundle `baseDir` 解析。
+- profile 入口 `acp` 可以声明但没实现：以退出码 1 结束，不会回落到 chat。`web`/`sdk`/`headless` 都是动态 import，选中的那个入口包坏了只会在这个入口真正启用时失败。
+- `sdk` 入口的 REPL 需要 TTY；stdin 来自管道时直接退出（脚本应改用 `headless` 入口的 profile）。
 - 一个进程一个会话；没有会话选择器。

@@ -14,6 +14,8 @@
 
 `apps/cli`、`apps/web`、`@new-harness/sdk`、`@new-harness/headless` 都只调用 `createHarness`，不复制组装。
 
+`new-harness <profile>` 按 profile 的 `entry` 选入口：`chat`（缺省，终端 REPL）、`web`（HTTP 宿主）、`headless`（一条 prompt 后退出）、`sdk`（程序化客户端 REPL），`acp` 是保留值、本构建明确报不可用。已知子命令优先于 profile 名；各入口按需动态 import 自己的包，没被选中的入口不为 CLI 启动付费。
+
 ### 组装
 
 `@new-harness/base` 挂载服务、工具、会话、模式和宿主共享件。组装仍是代码（`createHarness(options)`），但装配与能力开关都可以从 profile 覆盖：`<home>/profiles/<name>/profile.json` 的 `bundles` 选择加载哪些 bundle 包（缺省 `@new-harness/bundle-core` → `bundle-tools` → `bundle-host`），`compose` 给这些行打补丁（`disabled: true` 删行、`config` 整行替换、`insert.before/after` 重排），`rows` 按能力 id 覆盖 `system-prompt`、`route`、`compaction`、`environment`、`plugins`、`memory`、`session-tools`、`sandbox`、`lsp`、`goal`、`schedule`、`feedback`、`subagents`、`team`、`retries`，`disabled: true` 删除一行；`default` 隐式、无文件。不传 profile 时组装出的行集合与顺序与切片 1 的硬编码完全一致。CLI 与 Web 用 `--profile <name>` 选择；CLI 的 `--dump-profile` 打印解析结果（含 bundles/compose），`--dump-config` 在加载 bundle 后打印真正会挂载的行（`disabled`/`insert` 已生效），`--dump-config-schema` 打印 `profile.json` 的 JSON Schema（`compose` 词汇表来自加载后的行）。Web 在存在 `<home>/profiles/<name>/profile.json` 时热重载：文件内容变化后以同一 session id 重建活跃 harness，`/api/profile` 暴露 profile 名、内容 sha1 revision、bundle 名与组合行 id。`profile install <spec>` 把 bundle 包装进 `<home>/profiles/<name>/`（缺省 npm）并写回 `bundles`；bundle 用可选的 `engines.newHarness` 声明宿主兼容性，未声明视为兼容，不兼容时安装回滚、不落清单。profile 也决定运行时数据根：`default` 用 base home，其它 profile 的会话、`settings.json`、presets、commands 与插件数据都落在它自己的目录 `<home>/profiles/<name>`（`profileDataHome()`）。

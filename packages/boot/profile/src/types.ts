@@ -21,10 +21,21 @@ export interface ProfileRow {
   readonly config?: Readonly<Record<string, unknown>>
 }
 
+/**
+ * profile 的入口种类：`dsh <profile>` 按它决定启动哪个宿主。
+ *
+ * `chat` 是缺省，在终端开一个 REPL；`web` 起 HTTP 宿主；`headless` 跑一轮就
+ * 退出；`sdk` 用程序化客户端开 REPL；`acp` 预留给将来的 ACP 入口，这个构建
+ * 里没有实现，选它会明确报错而不是静默回落到 chat。
+ */
+export type ProfileEntry = 'chat' | 'web' | 'headless' | 'sdk' | 'acp'
+
 /** `<home>/profiles/<name>/profile.json` 的内容。 */
 export interface ProfileManifest {
   /** 覆盖 profile 名；缺省时用目录名。 */
   readonly name?: string
+  /** 入口种类；缺省 `chat`。未知值在解析时报错，错误里列出合法值。 */
+  readonly entry?: ProfileEntry
   /** 用户行；按 id 覆盖基线行。 */
   readonly rows?: readonly ProfileRow[]
   /** 要组装的 bundle 包名；按数组顺序叠加，缺省 core → tools → host。 */
@@ -33,10 +44,17 @@ export interface ProfileManifest {
   readonly compose?: readonly ComposeOverride[]
 }
 
-/** 解析后的 profile：最终行、bundle 名、行覆盖、profile 名与解析期 warning。 */
+/** 解析后的 profile：最终行、bundle 名、入口、行覆盖、profile 名与解析期 warning。 */
 export interface ResolvedProfile {
   /** profile 名；清单里写了 `name` 时以清单为准。 */
   readonly name: string
+  /**
+   * 入口种类；清单没写时为 `chat`。
+   *
+   * 入口包不在本包组装：CLI 读这个字段决定调 chat / web / headless / sdk，
+   * 或者对 `acp` 报“本构建没有这个入口”。
+   */
+  readonly entry: ProfileEntry
   /**
    * profile 自己的目录（`<home>/profiles/<name>`）。
    *

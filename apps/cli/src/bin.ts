@@ -22,12 +22,14 @@ import { projectTurns } from '@new-harness/session-projection'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { loadPresets } from '@new-harness/preset'
-import { DEFAULT_PROFILE_NAME, dumpConfig, dumpConfigSchema, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows } from '@new-harness/profile'
+import { DEFAULT_PROFILE_NAME, dumpConfig, dumpConfigSchema, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows, rowsToOptions } from '@new-harness/profile'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
 import { harnessOptionsFromProfile } from './harness-options.ts'
 import { parseArgs } from './args.ts'
+import { entryArg, entryBaseHome, entryPositional, launchProfile } from './entry.ts'
+import type { EntryHosts } from './entry.ts'
 
 /**
  * 把一段文本压成单行并截断。
@@ -57,14 +59,154 @@ function writeProfileWarnings(warnings: readonly string[]): void {
   for (const warning of warnings) process.stderr.write(`profile: ${warning}\n`)
 }
 
+/** 现有子命令；首参命中它们时按子命令解析，不会被当成 profile 名。 */
+const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
+  'chat',
+  'sessions',
+  'search',
+  'export',
+  'turns',
+  'fork',
+  'modes',
+  'settings',
+  'providers',
+  'profile',
+  'run',
+])
+
+/** `--dump-*` 只检查 profile，不启动任何入口。 */
+const DUMP_FLAGS: readonly string[] = ['--dump-profile', '--dump-config', '--dump-config-schema']
+
+/**
+ * 真实入口实现：动态 import 各入口包，没被选中的入口不为 CLI 启动付费。
+ *
+ * Web 宿主一直运行到 SIGINT/SIGTERM，然后关闭；headless 跑完一轮打印结果；
+ * sdk 只有在 TTY 里才开 REPL（非 TTY 直接退出，脚本应改用 headless）。
+ *
+ * @returns 交给 {@link launchProfile} 的 hosts。
+ */
+function createEntryHosts(): EntryHosts {
+  return {
+    web: async (ctx) => {
+      const { startWebHost } = await import('@new-harness/web')
+      const portText = entryArg(ctx.args, '--port')
+      const port = portText === undefined ? undefined : Number(portText)
+      if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
+        throw new Error(`invalid --port ${portText}`)
+      }
+      const token = entryArg(ctx.args, '--token')
+      const model = entryArg(ctx.args, '--model')
+      const preset = entryArg(ctx.args, '--preset')
+      const title = entryArg(ctx.args, '--title')
+      const host = await startWebHost({
+        home: ctx.baseHome,
+        cwd: ctx.cwd,
+        profile: ctx.profileName,
+        ...(port === undefined ? {} : { port }),
+        ...(token === undefined ? {} : { token }),
+        ...(model === undefined ? {} : { route: { provider: 'deepseek', model } }),
+        ...(preset === undefined ? {} : { preset }),
+        ...(title === undefined ? {} : { title }),
+        ...(ctx.args.includes('--yes') ? { yes: true } : {}),
+        ...(process.env.TAVILY_API_KEY !== undefined
+          ? { search: createTavilySearch() }
+          : process.env.SEARXNG_URL !== undefined
+            ? { search: createSearxngSearch() }
+            : {}),
+      })
+      stdout.write(`new-harness web  ${host.url}\nsession ${host.sessionId}\n`)
+      // 没有信号时 HTTP 服务本身会保持进程存活；收到信号先关宿主再返回。
+      await new Promise<void>((resolve) => {
+        const stop = (): void => {
+          process.off('SIGINT', stop)
+          process.off('SIGTERM', stop)
+          resolve()
+        }
+        process.once('SIGINT', stop)
+        process.once('SIGTERM', stop)
+      })
+      await host.close()
+    },
+    headless: async (ctx) => {
+      // `run` 分支已经静态加载 headless；入口仍按“各自付款”写动态 import。
+      const { runOnce: runHeadless } = await import('@new-harness/headless')
+      const prompt = entryPositional(ctx.args).join(' ').trim()
+      if (prompt === '') {
+        throw new Error('headless entry needs a prompt, e.g. dsh <profile> "explain the build"')
+      }
+      const result = await runHeadless(prompt, {
+        ...rowsToOptions(ctx.profile.rows),
+        home: ctx.dataHome,
+        cwd: ctx.cwd,
+        profile: ctx.profile,
+      })
+      if (result.text.length > 0) stdout.write(result.text + '\n')
+    },
+    sdk: async (ctx) => {
+      // 非 TTY（管道、CI）没有交互可言：直接退出，脚本应改用 headless。
+      if (stdin.isTTY !== true) return
+      const { createClient } = await import('@new-harness/sdk')
+      const client = await createClient({
+        ...rowsToOptions(ctx.profile.rows),
+        home: ctx.dataHome,
+        cwd: ctx.cwd,
+        profile: ctx.profile,
+        onEvent: (event) => {
+          if (event.type === 'delta') stdout.write(event.text)
+          else if (event.type === 'done' && event.content.length > 0) stdout.write('\n')
+        },
+      })
+      stdout.write(`new-harness sdk  session ${client.sessionId}\nType a message, /exit to quit.\n`)
+      const rl = createInterface({ input: stdin, output: stdout, terminal: true })
+      try {
+        for (;;) {
+          let line: string
+          try {
+            line = await rl.question('\n> ')
+          } catch {
+            break
+          }
+          const text = line.trim()
+          if (text.length === 0) continue
+          if (text === '/exit' || text === '/quit') break
+          try {
+            await client.run(text)
+          } catch (error) {
+            stdout.write(`\n[turn failed] ${describe(error)}\n`)
+          }
+        }
+      } finally {
+        rl.close()
+        await client.close()
+      }
+    },
+  }
+}
+
 /**
  * 运行 CLI。
  * @returns 进程退出时 resolve。
  */
 async function main(): Promise<void> {
+  let argv = process.argv.slice(2)
+  const first = argv[0]
+  // `dsh <profile>`：首参既不是子命令、也不以 '-' 开头时，它是 profile 名；
+  // 由 profile 的 `entry` 决定启动哪个入口（缺省 chat）。
+  if (first !== undefined && !first.startsWith('-') && !KNOWN_COMMANDS.has(first)) {
+    const rest = argv.slice(1)
+    const routed = await loadProfile(entryBaseHome(argv), first)
+    writeProfileWarnings(routed.warnings)
+    if (DUMP_FLAGS.some((flag) => rest.includes(flag)) || routed.entry === 'chat') {
+      // chat 与 dump 都走进现有参数流程：把 profile 名折回 `--profile`，不递归调用。
+      argv = ['chat', ...rest, '--profile', first]
+    } else {
+      await launchProfile(routed, rest, createEntryHosts())
+      return
+    }
+  }
   let parsed
   try {
-    parsed = parseArgs(process.argv.slice(2))
+    parsed = parseArgs(argv)
   } catch (error) {
     stdout.write(`new-harness: ${describe(error)}\n`)
     process.exitCode = 2

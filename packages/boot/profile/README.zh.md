@@ -1,5 +1,5 @@
----
-description: "能力 profile：<home>/profiles/<name>/profile.json 选择 bundle、用 compose 给行打补丁、把能力行解析成 createHarness 选项，可 dump 清单 / 组合行 / JSON Schema，并可监听文件热重载。"
+﻿---
+description: "能力 profile：<home>/profiles/<name>/profile.json 选择 bundle、用 compose 给行打补丁、把能力行解析成 createHarness 选项，可用 entry 选入口，可 dump 清单 / 组合行 / JSON Schema，并可监听文件热重载。"
 kind: "package-reference"
 ---
 
@@ -10,6 +10,8 @@ kind: "package-reference"
 ## Summary
 
 `@new-harness/profile` 是 profile 文件与 `createHarness` 之间的数据层，分三条线。能力线：`BASE_ROWS` 把当前 `createHarness` 的缺省按能力各写一行；`<home>/profiles/<name>/profile.json` 里的用户 profile 按 id 覆盖行、用 `"disabled": true` 删除行、未知 id 得到 warning；`rowsToOptions()` 把最终行映射成 `HarnessOptions` 的能力子集。装配线：`bundles` 选择要加载哪些 bundle 包（`loadBundles()`），`compose` 在挂载前用 `disabled` / 整行 `config` 替换 / `insert` 重排给这些行打补丁（`resolveComposeRows()`），最后 `applyRows()` 挂载。安装线：`installBundle()` / `removeBundle()` / `listProfileBundles()` 在 `<home>/profiles/<name>/` 里跑 npm，按 `engines.newHarness` 检查每个包与宿主的兼容性，不兼容就回滚，并把包名维护在清单的 `bundles` 里。`dumpProfile()` 为两条数据线输出同一份稳定 JSON，给 `--dump-profile` 用；`dumpConfig()` 输出真正会挂载的行（打过 `compose`、按挂载顺序），给 `--dump-config` 用；`dumpConfigSchema()` 输出 `profile.json` 的 draft 2020-12 JSON Schema，给 `--dump-config-schema` 用，其中 `compose` 的词汇表来自实际加载的 bundle 行 id。`watchProfile()` 把 `profile.json` 的修改报成内容 sha1 revision，Web 宿主靠它做运行中热重载。
+
+清单里可选的 `entry` 决定 `dsh <profile>` 启动什么：`chat`（缺省，终端 REPL）、`web`（HTTP 宿主）、`headless`（一条 prompt、一次回答、退出）、`sdk`（程序化客户端的 REPL）、`acp`（保留值，本构建报不可用）。这个包只负责保存与校验它（`profile.entry`，按 `PROFILE_ENTRIES` 检查）；真正分派在 CLI 启动器里。
 
 这个包不组装 harness，也不 import `@new-harness/base`；它只产出选项对象与行清单。bundle 包按名字在运行期动态加载，所以它对 bundle 没有静态依赖。它还拥有行挂载契约：`RowMount<T>` 是一行，`mount(ctx, input, config)` 把自己的能力装进去；`applyRows(ctx, rows, input)` 按顺序跑一串行，把 `row.config` 作为第三个参数传进去，把返回的清理函数登记到 `ctx.effect`，同一 id 的后一行覆盖前一行。
 
@@ -40,6 +42,7 @@ kind: "package-reference"
 ```json
 {
   "name": "coder",
+  "entry": "chat",
   "bundles": ["@new-harness/bundle-core", "@new-harness/bundle-tools", "@new-harness/bundle-host"],
   "compose": [
     { "id": "web", "disabled": true },
@@ -55,6 +58,8 @@ kind: "package-reference"
 ```
 
 上面的 `rows` 配能力、映射成 `HarnessOptions`；`compose` 给 bundle 真正挂载的行打补丁。两者的 id 属于不同词汇表：`compose` 用 bundle 行 id（`fs-provider`、`tool-fs`、`web`、`subagents`、`delegate`、`session-title`……），`rows` 用下表的能力 id。bundle 行 id 在各 bundle 的 README 里（[core](../../bundle/core/README.md)、[tools](../../bundle/tools/README.md)、[host](../../bundle/host/README.md)）。
+
+`entry`（上面的 `"chat"`）决定入口：`dsh coder` 不再总是开 chat REPL，而是按它启动。`chat`（缺省）开终端 REPL；`web` 起 HTTP 宿主；`headless` 把剩余位置参数当 prompt 跑一轮后退出；`sdk` 开程序化客户端的 REPL；`acp` 预留给将来的 ACP 入口，本构建报 `profile entry "acp" is not available in this build`。未知值在加载时报错并列出五个合法值。入口自己的选项（`web` 的 `--port`、`--token`、`--yes`、`--model`、`--preset`、`--title`；`headless` 的 `--yes`）留在命令行上由启动器透传，不写进 profile。
 
 能力行 id 与配置字段（config 整行替换，不做深合并）：
 
@@ -81,6 +86,8 @@ CLI：
 
 ```sh
 npm run chat -- --profile coder
+npm run chat -- coder                 # 同上，但入口由 profile 的 entry 决定
+npm run chat -- coder --resume
 npm run chat -- --profile coder --dump-profile
 npm run chat -- --profile coder --dump-config
 npm run chat -- --profile coder --dump-config-schema
@@ -88,7 +95,9 @@ npm run chat -- --profile default --dump-profile
 npm run chat -- sessions --profile coder
 ```
 
-`--dump-profile` 只读清单：`{ name, dir, bundles, compose, rows, warnings }`，行按 id 排序。`--dump-config` 还会加载 bundle，输出 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }`：`rows` 是打过 `compose` 的行、按挂载顺序排列（disabled 已剔除、`insert` 已生效，每项 `{ id, config? }`），`sessionRows` 只有 id；当某条 `compose` 看起来没起作用时，这是用来核对的实际快照。`--dump-config-schema` 输出 `profile.json` 的 draft 2020-12 schema：能力行 id 来自 `KNOWN_ROW_IDS`，`compose` id 与它的 `insert` 锚点来自加载后 bundle 导出、`compose` 打补丁之前的行（所以你禁用的行仍然是合法的目标）。后两者在 bundle 加载失败时以 1 退出，warning 写 stderr。
+`new-harness <profile>`（本仓库里是 `npm run chat -- <profile>`）先读 profile，再按它的 `entry` 启动；已知子命令优先，所以名字与子命令相同的 profile 只能用 `--profile <name>` 选择。profile 形式也接受 `--dump-profile`，只看不启动。
+
+`--dump-profile` 只读清单：`{ name, entry, dir, bundles, compose, rows, warnings }`，行按 id 排序。`--dump-config` 还会加载 bundle，输出 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }`：`rows` 是打过 `compose` 的行、按挂载顺序排列（disabled 已剔除、`insert` 已生效，每项 `{ id, config? }`），`sessionRows` 只有 id；当某条 `compose` 看起来没起作用时，这是用来核对的实际快照。`--dump-config-schema` 输出 `profile.json` 的 draft 2020-12 schema：`entry` 枚举 `PROFILE_ENTRIES`，能力行 id 来自 `KNOWN_ROW_IDS`，`compose` id 与它的 `insert` 锚点来自加载后 bundle 导出、`compose` 打补丁之前的行（所以你禁用的行仍然是合法的目标）。后两者在 bundle 加载失败时以 1 退出，warning 写 stderr。
 
 `--home` 是 base home；带 `--profile coder` 时 CLI 读写该 profile 的会话、设置、presets、commands 与插件数据，都在 `<home>/profiles/coder` 下；`default` 仍用 `<home>`。
 
@@ -177,7 +186,7 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 
 ## Understand the implementation
 
-`loadProfile(home, name)` 读 `<home>/profiles/<name>/profile.json`。文件缺失只对 `default` 容忍，此时原样返回 `BASE_ROWS` 与默认 bundle 名；命名 profile 缺失时抛错并带完整文件路径。坏 JSON、顶层不是对象、顶层未知键、行形状不对、行 config 类型不对或带未知键都会抛错，错误信息一定带文件路径与行位置（`rows[2]`、`(id "sandbox")`）。`bundles` 必须是非空字符串数组；缺省与 `[]` 都等于默认的 `['@new-harness/bundle-core', '@new-harness/bundle-tools', '@new-harness/bundle-host']`，显式列表保序。`compose` 按同样方式校验：非空 `id`、布尔 `disabled`、对象 `config`，以及只带 `before` / `after` 之一的 `insert`。返回值始终带 `dir`（`<home>/profiles/<name>`，目录存不存在都给出）；清单里的 `name` 覆盖只改 `name`，不改 `dir`，因为 `dir` 才是文件系统实际使用的位置。
+`loadProfile(home, name)` 读 `<home>/profiles/<name>/profile.json`。文件缺失只对 `default` 容忍，此时原样返回 `BASE_ROWS` 与默认 bundle 名；命名 profile 缺失时抛错并带完整文件路径。坏 JSON、顶层不是对象、顶层未知键、行形状不对、行 config 类型不对或带未知键都会抛错，错误信息一定带文件路径与行位置（`rows[2]`、`(id "sandbox")`）。`entry` 可选、缺省 `chat`；不在 `PROFILE_ENTRIES`（`chat`、`web`、`headless`、`sdk`、`acp`）里的值直接抛错并列出全部合法值，否则拼错的入口会悄悄启动 chat。`bundles` 必须是非空字符串数组；缺省与 `[]` 都等于默认的 `['@new-harness/bundle-core', '@new-harness/bundle-tools', '@new-harness/bundle-host']`，显式列表保序。`compose` 按同样方式校验：非空 `id`、布尔 `disabled`、对象 `config`，以及只带 `before` / `after` 之一的 `insert`。返回值始终带已解析的 `entry`、`dir`（`<home>/profiles/<name>`，目录存不存在都给出）与最终行；清单里的 `name` 覆盖只改 `name`，不改 `dir`，因为 `dir` 才是文件系统实际使用的位置。
 
 `loadBundles(names, { importModule?, baseDir?, hostVersion? })` 按顺序 import 每个名字并读它的 `profileBundle` 导出；直接导出两批行的包则回落到顶层 `rows` / `sessionRows`。给了 `baseDir` 时先用 `createRequire(<baseDir>/package.json)` 解析包名——装进 `<home>/profiles/<name>/node_modules` 的 bundle 靠这条路径被找到——失败再退回普通 `import(name)`。`@new-harness/base` 的 `composeHarness()` 就是把 `profile.dir` 当作这个 `baseDir` 传进去的，所以非默认 profile 即使 `home` 已经是它自己的数据根，也能找到装进 profile 目录的 bundle。每个 bundle 都会校验：行必须是带非空字符串 `id` 与函数 `mount` 的对象，缺导出直接抛错。真实 import 之后会定位该包自己的 `package.json` 检查 `engines.newHarness`：不兼容就抛错，错误里带包名、版本与 range（`cannot load bundle "@scope/x"@1.0.0: requires engines.newHarness ">=9.0.0" but the host is 0.1.0`）。定位不到包清单时跳过检查——“找不到”不等于“不兼容”。所有失败都带 bundle 名（`cannot load bundle "@new-harness/bundle-x": ...`），因为包名写错是这里最常见的坏法。`importModule` 是给测试与自定义加载器的缝；注入模块时既不做包解析也不做 engines 检查。
 
@@ -189,11 +198,11 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 
 `resolveRows(base, user)` 保持基线顺序：同 id 整行替换、`"disabled": true` 删除、未知 id 转成 warning 而不是错误，这样新 profile 不会让旧宿主启动失败。重复的用户 id 记 warning，最后一次声明生效。`rowsToOptions(rows)` 跳过 disabled 行、忽略未知 id，把每个已知行映射到同名字段；行 config 没写某个键就不贡献该字段，所以既能写 `{ "id": "memory", "config": { "enabled": false } }`，也能只写 `{ "id": "preset", "config": { "name": "coder" } }`。
 
-`dumpProfile(profile)` 输出 `{ name, bundles, compose, rows, warnings }`：行按 id 排序、对象键递归排序、warning 排序；`bundles` 与 `compose` 保持声明顺序，因为它们是装配输入。入口在 `--dump-profile` 时打印它并以 0 退出。
+`dumpProfile(profile)` 输出 `{ name, entry, bundles, compose, rows, warnings }`：行按 id 排序、对象键递归排序、warning 排序；`bundles` 与 `compose` 保持声明顺序，因为它们是装配输入。`entry` 始终在，包括缺省的 `chat`。入口在 `--dump-profile` 时打印它并以 0 退出。
 
 `dumpConfig(profile, composed)` 输出 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }`。它与 `dumpProfile()` 的区别是记录装配结果而不是清单：`rows` 是把 `resolveComposeRows().rows` 投影成 `{ id, config? }`、按挂载顺序排列——disabled 行已经不在、`insert` 已经挪过——所以行刻意**不**排序，顺序本身就是内容。`sessionRows` 只有 id（那批行要等会话打开才挂）。对象键递归排序、两组 warning 排序，所以同一份 profile 加同一组 bundle 每次得到同一文本。`config` 是 bundle/挂载侧看到的整行配置，因此 `--dump-config` 就是核对 `compose` 到底改出了什么的工具。
 
-`dumpConfigSchema(rowIds)` 输出 `profile.json` 的 JSON Schema（draft 2020-12）：顶层 `name` / `bundles` / `rows` / `compose`，处处 `additionalProperties: false`；`rows[].id` 枚举 `KNOWN_ROW_IDS`，`compose[].id` 与 `compose[].insert.before|after` 枚举传入的 `rowIds`——那是加载后 bundle 导出的两批行（挂载行与会话行）的并集，且取 `compose` 打补丁**之前**的 id。这个“之前”有实际意义：用打补丁之后的行会把清单刚禁用的行排除掉，让一份合法清单在自己的 schema 下变成非法。id 由调用方给，因为这个包自己不加载 bundle。`insert` 带 `oneOf: [{ required: ["before"] }, { required: ["after"] }]`，与加载器“恰好一个锚点”的规则一致。行 config 只约束到 `type: "object"`，因为字段随行 id 变。
+`dumpConfigSchema(rowIds)` 输出 `profile.json` 的 JSON Schema（draft 2020-12）：顶层 `name` / `entry` / `bundles` / `rows` / `compose`，处处 `additionalProperties: false`；`entry` 枚举 `PROFILE_ENTRIES`，`rows[].id` 枚举 `KNOWN_ROW_IDS`，`compose[].id` 与 `compose[].insert.before|after` 枚举传入的 `rowIds`——那是加载后 bundle 导出的两批行（挂载行与会话行）的并集，且取 `compose` 打补丁**之前**的 id。这个“之前”有实际意义：用打补丁之后的行会把清单刚禁用的行排除掉，让一份合法清单在自己的 schema 下变成非法。id 由调用方给，因为这个包自己不加载 bundle。`insert` 带 `oneOf: [{ required: ["before"] }, { required: ["after"] }]`，与加载器“恰好一个锚点”的规则一致。行 config 只约束到 `type: "object"`，因为字段随行 id 变。
 
 `watchProfile(profileDir, onChange, { debounceMs?, pollMs? })` 监听 `<profileDir>/profile.json`，内容变化时调用 `onChange({ revision })`。三种状态都要工作：文件已存在、文件还不存在（等它被创建）、目录都还不存在（轮询等目录出现）。它同时挂着 `fs.watch(目录)` 取即时事件与 `fs.watchFile(文件)` 轮询兜底——Windows 上编辑器用重命名替换文件、网络盘等情况下前者可能不触发，而文件句柄被删掉重建时只有轮询能活下来。事件先按 `debounceMs`（缺省 200ms）合并，`revision` 是文件字节的 sha1，所以“保存了但内容没动”不会回调。基线在函数返回前同步读一次，调用方拿到 `stop` 之后写入的任何内容都算变化，初始异步读取不会把第一次修改吞掉。读取失败（文件被删、临时被锁）也照样回调，`revision` 换成错误码 + mtime 的摘要，由调用方决定含义。`stop()` 拆掉 watcher、轮询与待触发定时器，可重复调用；`fs.watch` 句柄与轮询定时器都 unref，不会单独把进程拖住。
 
@@ -238,6 +247,8 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 - **加载时机是进程启动，Web 除外。** CLI 与新进程只读一次 profile；Web 宿主用 `watchProfile()` 监听 `<baseHome>/profiles/<name>/profile.json`，变化时重读 profile 并以同一 session id 重建活跃 harness（重读或重建失败时保留旧 harness、写 stderr，并把失败记进 `/api/profile` 的 `warnings`）。已运行的 CLI 会话与 SDK 不会重载。
 - **热重载是重建，不是打补丁。** profile 变化会拆掉活跃 harness 再建一个新的，所以只活在旧 context 里的会话内状态——`todo_write` 列表、已挂载的 MCP/LSP 客户端、插件运行态——会重来；JSONL 会话记录会重新打开，对话历史还在。Web `SessionHost` 里其它已打开的会话也随旧宿主释放，下次切回去时从磁盘重建。
 - **`watchProfile()` 报的是内容，不是意图。** 它比较内容 sha1，说不出改了哪个字段；写到一半失败时可能先产生一个中间 revision 再到最终 revision，`debounceMs` 只能减少、不能消除这种情况。拿到 revision 后应该去 `loadProfile()` 读内容，而不要假设“一次逻辑编辑一个回调”。
+- **`entry` 只选入口，不选选项。** profile 可以写 `web`，但 `--port`、`--token`、`--yes` 与模型 flag 仍在命令行上；profile 固定不了它们。名字与子命令相同的 profile（`chat`、`run` 等）必须用 `--profile <name>` 选择，因为已知子命令优先。
+- **`acp` 只是声明，没有实现。** schema 接受这个值，方便提前写好将来 ACP 入口的 profile；本构建的启动器会报 `profile entry "acp" is not available in this build`，而不是回落到 chat。
 - **只接了入口。** CLI 与 Web 会读 profile；`@new-harness/sdk` 与 `@new-harness/headless` 仍然直接调 `createHarness`（`headless` 会把传入的 `profile` 选项原样转发）。
 
 ## Dev Note

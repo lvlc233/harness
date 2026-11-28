@@ -1,4 +1,4 @@
-# @new-harness/cli
+﻿# @new-harness/cli
 
 English | [中文](README.zh.md)
 
@@ -14,6 +14,8 @@ npm run chat -- --resume        # resumes the latest session and its recorded mo
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- --profile coder
+npm run chat -- coder           # runs the entrance declared in the profile (entry)
+npm run chat -- coder --resume
 npm run chat -- --profile coder --dump-profile
 npm run chat -- --profile coder --dump-config
 npm run chat -- --profile coder --dump-config-schema
@@ -37,6 +39,20 @@ npm run chat -- run "explain the build" --json
 
 Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the working directory and its ancestors are loaded into the system prompt. The agent can read/write files and asks before each shell command.
 
+### Profile entries
+
+`new-harness <profile>` (here `npm run chat -- <profile>`) reads the profile before anything else and starts whatever its `entry` says; `chat` is the default. Known subcommands win over profile names, so `chat`, `run`, `sessions`, … can still only be selected with `--profile <name>`:
+
+| `entry` | What starts | Extra options passed through |
+|---|---|---|
+| `chat` (default) | the terminal REPL, exactly like `chat --profile <name>` | all chat flags |
+| `web` | `startWebHost()` from `@new-harness/web`; prints the URL and stays up until SIGINT/SIGTERM | `--port <n>`, `--token <secret>`, `--yes`, `--model`, `--preset`, `--title` |
+| `headless` | `runOnce()` from `@new-harness/headless` with the remaining positional arguments joined into one prompt; prints the final text | `--yes` |
+| `sdk` | `createClient()` from `@new-harness/sdk` and a one-line REPL that streams deltas and exits on `/exit`; a non-TTY stdin exits immediately | — |
+| `acp` | nothing: exits 1 with `profile entry "acp" is not available in this build` | — |
+
+Options the entrance does not consume are still parsed only by that entrance; `dsh <profile> --dump-profile` (and `--dump-config` / `--dump-config-schema`) inspects the profile and exits before launching anything. A headless entry with no positional arguments fails with `headless entry needs a prompt`. The Web host uses `<home>/profiles/<name>` as its data root and keeps watching `profile.json` for hot reload, just like `new-harness-web --profile <name>`.
+
 Inside the REPL:
 
 - `/exit` — quit;
@@ -57,9 +73,9 @@ Inside the REPL:
 | `--title <text>` | display title for the new or resumed session |
 | `--preset <name>` | agent mode from `<home>/presets/<name>.md` (prompt, model, tools, read-only) |
 | `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default`; a non-default profile keeps its sessions, settings, presets, commands and plugin data in `<home>/profiles/<name>` |
-| `--dump-profile` | print the resolved profile as JSON and exit 0 (manifest only, no bundle loading) |
+| `--dump-profile` | print the resolved profile `{ name, entry, dir, bundles, compose, rows, warnings }` as JSON and exit 0 (manifest only, no bundle loading) |
 | `--dump-config` | load the profile's bundles, print the composed row config `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }` as JSON and exit 0; `rows` keep mount order after `disabled`/`insert` |
-| `--dump-config-schema` | load the bundles, print the draft 2020-12 JSON Schema for `profile.json` (capability ids from `KNOWN_ROW_IDS`, `compose` ids from the loaded bundle rows before compose) and exit 0 |
+| `--dump-config-schema` | load the bundles, print the draft 2020-12 JSON Schema for `profile.json` (entry from `PROFILE_ENTRIES`, capability ids from `KNOWN_ROW_IDS`, `compose` ids from the loaded bundle rows before compose) and exit 0 |
 | `--read-only` | block tools that modify files or run commands |
 | `--sandbox windows-low` | run shell/job commands with a low-integrity token; MCP/LSP/plugins are not confined |
 | `--telemetry` | append local telemetry to `<home>/telemetry.jsonl` |
@@ -91,4 +107,6 @@ Profile precedence is explicit flag > `<home>/settings.json` > profile row > `cr
 - `skill_list` / `skill_load` read skills from `<home>/skills/*/SKILL.md`.
 - MCP servers listed in `<home>/mcp.json` expose `<server>__<tool>` tools.
 - `profile install` runs npm only; installed bundles resolve from the profile directory because `createHarness` passes the profile's own directory as the bundle `baseDir`.
+- Profile entry `acp` is declarable but not implemented; it exits 1 instead of falling back to chat. `web`/`sdk`/`headless` are imported dynamically, so a broken install of one of those packages only fails when that entry is actually selected.
+- The `sdk` entry REPL needs a TTY; with piped stdin it exits immediately (scripts should use a `headless` profile).
 - One session per process; no session picker.

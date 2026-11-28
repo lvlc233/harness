@@ -32,6 +32,7 @@ import type {
   ComposeOverride,
   ComposeResolution,
   ProfileBundle,
+  ProfileEntry,
   ProfileOptions,
   ProfileRow,
   ResolvedProfile,
@@ -90,6 +91,21 @@ export const KNOWN_ROW_IDS: readonly string[] = Object.freeze([
   'team',
   'retries',
   'preset',
+])
+
+/**
+ * 能识别的 profile 入口，顺序与错误信息的枚举一致。
+ *
+ * 与 {@link ProfileEntry} 同源；解析清单时用它校验，`dsh <profile>` 的启动器
+ * 也按它汇报合法值。`acp` 在这里是合法值：清单可以声明它，但当前构建的启动器
+ * 会明确报“不可用”，这样入口切换不需要改 profile 格式。
+ */
+export const PROFILE_ENTRIES: readonly ProfileEntry[] = Object.freeze([
+  'chat',
+  'web',
+  'headless',
+  'sdk',
+  'acp',
 ])
 
 /**
@@ -507,15 +523,17 @@ function parseBundle<T, S>(module: unknown, name: string): ProfileBundle<T, S> {
  * 读取 `<home>/profiles/<name>/profile.json` 并与基线行合并。
  *
  * `default` 且文件不存在时返回基线行与默认 bundle 名；非 default 缺失时报错。
- * 清单形状、行配置或 compose 覆盖非法时直接抛错，错误信息带文件路径与位置。
+ * 清单形状、行配置、`entry` 或 compose 覆盖非法时直接抛错，错误信息带文件路径
+ * 与位置。
  *
  * `bundles` 只校验形状（非空字符串数组）；包是否存在、导出对不对，要等
  * {@link loadBundles} 真正 import 时才知道。`[]` 与缺省等价，都取
- * {@link DEFAULT_BUNDLE_NAMES}。
+ * {@link DEFAULT_BUNDLE_NAMES}。`entry` 缺省 `chat`，只接受
+ * {@link PROFILE_ENTRIES} 里的值。
  *
  * @param home - harness home。
  * @param name - profile 名；缺省 `default`。
- * @returns 最终行、bundle 名、compose 覆盖、profile 名、profile 目录与 warning。
+ * @returns 最终行、bundle 名、入口、compose 覆盖、profile 名、profile 目录与 warning。
  */
 export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_NAME): Promise<ResolvedProfile> {
   assertProfileName(name)
@@ -530,6 +548,7 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
     if (name === DEFAULT_PROFILE_NAME) {
       return {
         name,
+        entry: 'chat',
         dir: join(home, 'profiles', name),
         bundles: DEFAULT_BUNDLE_NAMES,
         compose: Object.freeze([]),
@@ -546,7 +565,7 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
     throw new Error(`profile ${file} is not valid JSON: ${describeError(error)}`)
   }
   if (!isRecord(value)) throw new Error(`profile ${file} must be a JSON object`)
-  assertKeys(value, ['name', 'rows', 'bundles', 'compose'], `profile ${file}`)
+  assertKeys(value, ['name', 'entry', 'rows', 'bundles', 'compose'], `profile ${file}`)
 
   const overrideName = value.name
   if (overrideName !== undefined && (typeof overrideName !== 'string' || overrideName === '')) {
@@ -554,6 +573,7 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
   }
 
   const warnings: string[] = []
+  const entry = parseEntry(value.entry, `profile ${file}`)
   const bundles = parseBundles(value.bundles, `profile ${file}`)
   const compose = parseCompose(value.compose, `profile ${file}`)
 
@@ -581,12 +601,32 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
   warnings.push(...resolved.warnings)
   return {
     name: typeof overrideName === 'string' ? overrideName : name,
+    entry,
     dir: join(home, 'profiles', name),
     bundles,
     compose,
     rows: resolved.rows,
     warnings: Object.freeze(warnings),
   }
+}
+
+/**
+ * 校验清单里的 `entry`。
+ *
+ * 缺省 `chat`；只接受 {@link PROFILE_ENTRIES} 里的字符串。错误信息一次列出全部
+ * 合法值——这是入口名写错时最需要看的东西，否则会误以为 profile 文件坏了。
+ *
+ * @param value - 清单里的 `entry` 字段。
+ * @param where - 报错定位前缀。
+ * @returns 校验后的入口。
+ */
+function parseEntry(value: unknown, where: string): ProfileEntry {
+  if (value === undefined) return 'chat'
+  if (typeof value !== 'string' || !(PROFILE_ENTRIES as readonly string[]).includes(value)) {
+    const allowed = PROFILE_ENTRIES.map((entry) => `"${entry}"`).join(', ')
+    throw new Error(`${where}: entry must be one of ${allowed}, got ${describeValue(value)}`)
+  }
+  return value as ProfileEntry
 }
 
 /**
@@ -869,8 +909,9 @@ function stableValue(value: unknown): unknown {
 /**
  * 把解析后的 profile 输出成稳定 JSON，供 `--dump-profile`。
  *
- * 行按 id 排序、对象键递归排序、warning 排序，同一份内容每次得到同一字符串。
- * `bundles` 与 `compose` 保持声明顺序——它们是组装输入，重排会改变行为。
+ * 输出 `{ name, entry, bundles, compose, rows, warnings }`。行按 id 排序、对象键
+ * 递归排序、warning 排序，同一份内容每次得到同一字符串。`bundles` 与 `compose`
+ * 保持声明顺序——它们是组装输入，重排会改变行为。
  *
  * @param profile - 解析后的 profile。
  * @returns 两个空格缩进的 JSON 文本，不含结尾换行。
@@ -891,6 +932,7 @@ export function dumpProfile(profile: ResolvedProfile): string {
   }))
   const payload = {
     name: profile.name,
+    entry: profile.entry,
     bundles: profile.bundles,
     compose,
     rows,
@@ -907,6 +949,8 @@ export function dumpProfile(profile: ResolvedProfile): string {
  * ——重排结果本身就是这项输出的意义。`sessionRows` 只保留 id：会话行要等会话
  * 打开才挂，调用方只关心有哪些。对象键递归排序、warning 排序，同一份输入每次
  * 得到同一字符串。
+ *
+ * `entry` 不在这里输出：它属于清单，{@link dumpProfile} 已经带出来了。
  *
  * @param profile - 解析后的 profile：名字、目录、bundle 名与解析期 warning。
  * @param compose - `resolveComposeRows()` 的结果：最终两批行与组装期 warning。
@@ -932,13 +976,13 @@ export function dumpConfig(profile: ResolvedProfile, compose: ComposeResolution)
 /**
  * 输出 `profile.json` 的 JSON Schema（draft 2020-12），供 `--dump-config-schema`。
  *
- * `rows` 的 id 枚举是 {@link KNOWN_ROW_IDS}（能力行词汇表）；`compose` 的 id 与
- * `insert.before` / `insert.after` 枚举是调用方传入的 `rowIds`——那是装入 bundle
- * 之后、`compose` 打补丁之前两批行（挂载行与会话行）的并集，只有加载过 bundle
- * 才拿得到。用打补丁之后的结果会把“被自己禁用掉的行”排除掉，让一份合法清单在
- * 自己的 schema 下变成非法。`insert` 要求 `before`/`after` 恰好出现一个，与清单
- * 校验一致。所有对象都 `additionalProperties: false`，写到文件里的拼写错误会在
- * 编辑器里直接标红。
+ * `rows` 的 id 枚举是 {@link KNOWN_ROW_IDS}（能力行词汇表）；`entry` 枚举
+ * {@link PROFILE_ENTRIES}；`compose` 的 id 与 `insert.before` / `insert.after`
+ * 枚举是调用方传入的 `rowIds`——那是装入 bundle 之后、`compose` 打补丁之前两批
+ * 行（挂载行与会话行）的并集，只有加载过 bundle 才拿得到。用打补丁之后的结果会
+ * 把“被自己禁用掉的行”排除掉，让一份合法清单在自己的 schema 下变成非法。
+ * `insert` 要求 `before`/`after` 恰好出现一个，与清单校验一致。所有对象都
+ * `additionalProperties: false`，写到文件里的拼写错误会在编辑器里直接标红。
  *
  * @param rowIds - 装入 bundle 后、compose 之前的行 id（两批合并）。
  * @returns 两个空格缩进的 JSON 文本，不含结尾换行。
@@ -981,6 +1025,7 @@ export function dumpConfigSchema(rowIds: readonly string[]): string {
     type: 'object',
     properties: {
       name: { type: 'string', minLength: 1 },
+      entry: { enum: [...PROFILE_ENTRIES] },
       bundles: { type: 'array', items: { type: 'string', minLength: 1 } },
       rows: { type: 'array', items: rowItem },
       compose: { type: 'array', items: composeItem },

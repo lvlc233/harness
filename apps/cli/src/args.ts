@@ -157,8 +157,11 @@ export interface HelpResult {
 }
 
 const HELP = `new-harness <command> [options]
+new-harness <profile> [options]   start the entrance declared by the profile entry
 
 Commands:
+  <profile>           run the entrance in <home>/profiles/<name>/profile.json:
+                      entry chat (default) | web | headless | sdk; acp is not available in this build
   chat                start a chat session
   sessions            list saved sessions
   search <query>      search saved sessions
