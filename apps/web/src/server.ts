@@ -8,7 +8,7 @@
  * @module @new-harness/web/server
  */
 
-import { readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -58,6 +58,27 @@ const MAX_TREE_ENTRIES = 2000
 
 /** 可读取的文本文件上限：1 MiB。 */
 const MAX_FILE_BYTES = 1024 * 1024
+
+/** UI 插件模块目录，位于 harness home 下。 */
+const UI_PLUGINS_DIRNAME = 'ui-plugins'
+
+/** `/ui-plugins/` 的路径前缀。 */
+const UI_PLUGINS_PREFIX = '/ui-plugins/'
+
+/** `/ui-plugins/` 的发现端点。 */
+const UI_PLUGINS_INDEX = `${UI_PLUGINS_PREFIX}index.json`
+
+/** 允许直服的 UI 插件模块扩展名。 */
+const UI_PLUGIN_EXTENSIONS: ReadonlySet<string> = new Set(['.js', '.mjs'])
+
+/** UI 插件模块的 content-type；浏览器按 ES module 加载。 */
+const UI_PLUGIN_CONTENT_TYPE = 'text/javascript; charset=utf-8'
+
+/** 一个可被浏览器 import 的 UI 插件模块。 */
+interface UiPluginModule {
+  readonly name: string
+  readonly url: string
+}
 
 /** 静态文件按扩展名的 content-type。 */
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -160,6 +181,65 @@ async function serveStatic(root: string, pathname: string, response: ServerRespo
       'content-type': CONTENT_TYPES[extname(target).toLowerCase()] ?? 'application/octet-stream',
       'content-length': body.byteLength,
       'cache-control': 'no-cache',
+    })
+    response.end(body)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 列出插件目录里可加载的模块。
+ * @param root - 插件目录的绝对路径。
+ * @returns 按文件名升序的模块；目录缺失或不可读时为空。
+ */
+async function listUiPlugins(root: string): Promise<UiPluginModule[]> {
+  try {
+    const dirents = await readdir(root, { withFileTypes: true })
+    return dirents
+      .filter((entry) => entry.isFile() && UI_PLUGIN_EXTENSIONS.has(extname(entry.name).toLowerCase()))
+      .map((entry) => ({ name: entry.name, url: `${UI_PLUGINS_PREFIX}${encodeURIComponent(entry.name)}` }))
+      .sort((left, right) => left.name.localeCompare(right.name))
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 服务 `/ui-plugins/` 下的一次请求。
+ * @param root - 插件目录的绝对路径。
+ * @param pathname - 已解码的请求路径。
+ * @param response - 响应。
+ * @returns 是否已写出响应。
+ */
+async function serveUiPlugin(root: string, pathname: string, response: ServerResponse): Promise<boolean> {
+  if (pathname === UI_PLUGINS_INDEX) {
+    const body = Buffer.from(JSON.stringify({ plugins: await listUiPlugins(root) }), 'utf8')
+    response.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-length': body.byteLength,
+    })
+    response.end(body)
+    return true
+  }
+  if (!pathname.startsWith(UI_PLUGINS_PREFIX)) return false
+  const name = pathname.slice(UI_PLUGINS_PREFIX.length)
+  // 只放行目录下的一层 .js/.mjs 普通文件：`..`、子目录、绝对路径都在这里挡掉。
+  if (name === '' || name === '.' || name === '..') return false
+  if (name.includes('/') || name.includes('\\')) return false
+  if (!UI_PLUGIN_EXTENSIONS.has(extname(name).toLowerCase())) return false
+  try {
+    const target = resolve(root, name)
+    const rel = relative(root, target)
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false
+    // lstat 不跟随符号链接：目录、符号链接等非普通文件一律不服务。
+    const info = await lstat(target)
+    if (!info.isFile()) return false
+    const body = await readFile(target)
+    response.writeHead(200, {
+      'content-type': UI_PLUGIN_CONTENT_TYPE,
+      'content-length': body.byteLength,
     })
     response.end(body)
     return true
@@ -282,6 +362,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
   })
 
   const dist = await findDist()
+  const uiPlugins = join(initial.home, UI_PLUGINS_DIRNAME)
 
   /**
    * 发送客户端页面；页面本身需要鉴权。
@@ -306,11 +387,21 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
         await api.handle(request, response)
         return
       }
+      let pathname: string | undefined
+      try {
+        pathname = decodeURIComponent(new URL(url, 'http://localhost').pathname)
+      } catch {
+        pathname = undefined
+      }
+      // UI 插件模块不依赖前端产物，也不要求 token；必须在 SPA 回落之前应答。
+      if (pathname !== undefined && (pathname === '/ui-plugins' || pathname.startsWith(UI_PLUGINS_PREFIX))) {
+        if (request.method === 'GET' && await serveUiPlugin(uiPlugins, pathname, response)) return
+        response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+        response.end('not found')
+        return
+      }
       if (dist !== undefined) {
-        let pathname: string
-        try {
-          pathname = decodeURIComponent(new URL(url, 'http://localhost').pathname)
-        } catch {
+        if (pathname === undefined) {
           response.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
           response.end('bad request\n')
           return

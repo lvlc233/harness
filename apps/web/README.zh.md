@@ -20,6 +20,8 @@ npm run web -- --preset coder --yes
 
 - `GET /`——构建产物入口（`apps/client/dist/index.html`）；产物缺失时是内联页面。其它 GET 路径回落到入口页（SPA）；
 - `GET /assets/*`、`/favicon.svg`——构建资源，按扩展名给 content-type，不需要 token；
+- `GET /ui-plugins/index.json`——`<home>/ui-plugins` 下的 UI 插件模块：`{ "plugins": [{ "name", "url" }] }`，只列普通 `.js`/`.mjs` 文件，按名字升序，不需要 token；
+- `GET /ui-plugins/<name>.js`——模块原文，`text/javascript; charset=utf-8`。只服务单段路径且扩展名为 `.js`/`.mjs`；编码逃逸、子目录、其它扩展名一律 `404`；
 - `GET /client.js`、`GET /client.css`——内联客户端，仅在产物缺失时提供；
 - `POST /api/chat`，body `{ "message": "..." }`——`text/event-stream`：
   - `delta { text }`——流式正文；

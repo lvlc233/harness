@@ -456,3 +456,68 @@ test('14) tree/file 相对 cwd 并拒绝逃逸', async () => {
     await host.close()
   }
 })
+
+test('15) UI 插件发现与静态服务', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const plugins = join(home, 'ui-plugins')
+  await mkdir(join(plugins, 'nested'), { recursive: true })
+  await writeFile(join(plugins, 'nested', 'inner.js'), 'export const inner = 0\n', 'utf8')
+  await writeFile(join(plugins, 'zulu.mjs'), 'export const zulu = 2\n', 'utf8')
+  await writeFile(join(plugins, 'hello.js'), 'export const hello = 1\n', 'utf8')
+  await writeFile(join(plugins, 'note.txt'), 'not a module\n', 'utf8')
+  // home 根部的同名文件用来验证逃逸请求读不到插件目录之外。
+  await writeFile(join(home, 'secret.js'), 'secret\n', 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const index = await fetch(`${host.url}/ui-plugins/index.json`)
+    assert.equal(index.status, 200)
+    assert.match(index.headers.get('content-type') ?? '', /application\/json/)
+    assert.deepEqual(await index.json(), {
+      plugins: [
+        { name: 'hello.js', url: '/ui-plugins/hello.js' },
+        { name: 'zulu.mjs', url: '/ui-plugins/zulu.mjs' },
+      ],
+    })
+
+    const module = await fetch(`${host.url}/ui-plugins/hello.js`)
+    assert.equal(module.status, 200)
+    assert.equal(module.headers.get('content-type'), 'text/javascript; charset=utf-8')
+    assert.equal(await module.text(), 'export const hello = 1\n')
+
+    const mjs = await fetch(`${host.url}/ui-plugins/zulu.mjs`)
+    assert.equal(mjs.status, 200)
+    assert.equal(mjs.headers.get('content-type'), 'text/javascript; charset=utf-8')
+
+    for (const pathname of [
+      '/ui-plugins/note.txt',
+      '/ui-plugins/nested/inner.js',
+      '/ui-plugins/nested',
+      '/ui-plugins/',
+      '/ui-plugins/missing.js',
+      '/ui-plugins/%2e%2e%2fsecret.js',
+      '/ui-plugins/..%2fsecret.js',
+      '/ui-plugins/%2e%2e%2f%2e%2e%2fsecret.js',
+      '/ui-plugins/%2Fsecret.js',
+    ]) {
+      const response = await fetch(`${host.url}${pathname}`)
+      assert.equal(response.status, 404, pathname)
+    }
+  } finally {
+    await host.close()
+  }
+})
+
+test('16) 没有 ui-plugins 目录时发现为空且不要求 token', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory, token: 'secret' })
+  try {
+    assert.equal((await fetch(host.url)).status, 401)
+    const index = await fetch(`${host.url}/ui-plugins/index.json`)
+    assert.equal(index.status, 200)
+    assert.deepEqual(await index.json(), { plugins: [] })
+  } finally {
+    await host.close()
+  }
+})

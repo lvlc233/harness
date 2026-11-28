@@ -70,6 +70,22 @@ UI 按挂载点拆成 `@new-harness/client-ui-*` 包：`core`（store/类型/运
 - 部署期覆盖：在 `apps/client/public/ui.rows.json` 放 `{"rows":[{"id":"terminal","disabled":true}]}`，启动时加载；仓库里的 `ui.rows.example.json` 是示例，改名才生效。
 - `shell` 四个组件是骨架，静态 import，不做行。
 
+运行时 UI 插件：`<home>/ui-plugins/*.js`（ESM）由 `apps/web` 服务到 `/ui-plugins/`，页面启动时读 `/ui-plugins/index.json` 并逐个动态 `import()`。插件默认导出：
+
+```js
+export default {
+  id: 'hello',
+  rows: [{
+    id: 'hello',
+    slot: 'stage',                 // stage | overlay | inspector
+    title: '你好',
+    render: (props, api) => api.h('div', null, 'hello'),
+  }],
+}
+```
+
+`api` 是 `{ React, h, Fragment }`——宿主 React 19，插件不需要自己打包 React。同 id 覆盖内建行、新 id 追加，之后仍然走 `ui.rows.json` 的覆盖；加载失败只告警跳过，不影响页面。插件是本地受信代码，加载即执行，协议不含沙箱。
+
 ### 扩展
 
 `<home>/plugins/*.mjs`、`mcp.json`（tools + resources）、`lsp.json`、skills、presets、commands。
