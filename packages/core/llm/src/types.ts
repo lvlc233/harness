@@ -76,6 +76,12 @@ export interface ChatRequest {
   readonly maxTokens?: number
   /** 采样温度；给出时必须在 [0,2] 内。 */
   readonly temperature?: number
+  /**
+   * 推理力度；给出时必须是非空字符串，原样交给 provider 解释。
+   *
+   * 这里不枚举、不猜默认值：哪些力度可用由 provider 或它的模型目录声明。
+   */
+  readonly reasoningEffort?: string
 }
 
 /** 模型结束输出的原因。 */
@@ -138,8 +144,152 @@ export interface LlmProvider {
  */
 export type ProviderFactory = (route: ModelRoute) => LlmProvider
 
+/** 模型接受的输入模态。 */
+export type LlmInputModality = 'text' | 'image'
+
+/**
+ * 追加系统提示词时采用的位置策略。
+ *
+ * 只有两个取值；具体放在历史里还是开头，由 provider 按自己的协议解释。
+ */
+export type LlmSystemPromptUpdate = 'in-history' | 'leading'
+
+/** 模型支持的一档推理力度。 */
+export interface LlmReasoningEffort {
+  /** provider 认识的力度标识，例如 `'high'`；原样透传。 */
+  readonly id: string
+  /** 给用户看的名称；省略时界面可退回显示 `id`。 */
+  readonly label?: string
+}
+
+/**
+ * 目录里一个模型的元数据。
+ *
+ * 所有字段都由声明方给出，注册表只做结构校验，不补数值、不猜默认；
+ * 没有声明的东西就是未知，不在调用时替 provider 判断。
+ */
+export interface LlmModelInfo {
+  /** provider 理解的模型名，与 `route.model` 对应。 */
+  readonly id: string
+  /** 给用户看的名称；省略时可退回显示 `id`。 */
+  readonly label?: string
+  /** 上下文窗口；给出时必须是正整数。 */
+  readonly contextWindow?: number
+  /** 单次输出上限；给出时必须是正整数。 */
+  readonly maxOutputTokens?: number
+  /** 可用推理力度；同一模型内 `id` 不得重复。 */
+  readonly reasoningEfforts?: readonly LlmReasoningEffort[]
+  /** 接受的输入模态；只允许 `'text'` 与 `'image'`。 */
+  readonly inputModalities?: readonly LlmInputModality[]
+  /** 追加系统提示词的位置策略。 */
+  readonly systemPromptUpdate?: LlmSystemPromptUpdate
+}
+
+/**
+ * provider 的静态描述：身份、环境变量名与模型目录。
+ *
+ * 描述里不含任何密钥，只放环境变量名；它由提供方的插件在挂载时给出，
+ * 与调用方后来给的 {@link LlmProviderConfig} 合并成一份目录。
+ */
+export interface LlmProviderDescriptor {
+  /** provider 身份；与 `route.provider` 对应。 */
+  readonly id: ProviderId
+  /** 给用户看的名称；省略时可退回显示 `id`。 */
+  readonly label?: string
+  /** 设置界面里该 provider 的配置键；只是名字，不指向具体存储。 */
+  readonly settingsKey?: string
+  /** 默认 baseURL；调用方未覆盖时展示用。 */
+  readonly defaultBaseURL?: string
+  /** 可提供 baseURL 的环境变量名，按顺序尝试；这里只有名字。 */
+  readonly baseURLEnv?: readonly string[]
+  /** 可提供 API key 的环境变量名，按顺序尝试；这里只有名字。 */
+  readonly apiKeyEnv?: readonly string[]
+  /** 该 provider 声明的模型目录。 */
+  readonly models?: readonly LlmModelInfo[]
+}
+
+/** 调用方可覆盖的 provider 配置；不含密钥本身，只含密钥所在的环境变量名。 */
+export interface LlmProviderConfig {
+  /** 覆盖 baseURL；给出时必须以 `http://` 或 `https://` 开头。 */
+  readonly baseURL?: string
+  /** 覆盖 API key 的环境变量名；给出时必须是非空字符串。 */
+  readonly apiKeyEnv?: string
+  /** 覆盖或追加模型目录；与描述里的目录按 `id` 合并。 */
+  readonly models?: readonly LlmModelInfo[]
+}
+
+/** `listProviders()` 返回的 provider 视图：描述、合并后的目录与配置状态。 */
+export interface LlmProviderInfo {
+  /** provider 身份。 */
+  readonly id: ProviderId
+  /** 给用户看的名称。 */
+  readonly label?: string
+  /** 设置界面里的配置键。 */
+  readonly settingsKey?: string
+  /** 默认 baseURL。 */
+  readonly defaultBaseURL?: string
+  /** 可提供 baseURL 的环境变量名。 */
+  readonly baseURLEnv?: string[]
+  /** 可提供 API key 的环境变量名。 */
+  readonly apiKeyEnv?: string[]
+  /** 描述与配置合并后的模型目录。 */
+  readonly models: readonly LlmModelInfo[]
+  /** 当前是否可用；配置校验失败时为 false。 */
+  readonly configured: boolean
+  /** 配置失败的原因；可用时省略。 */
+  readonly error?: string
+}
+
+/** 一次调用可调的控制参数；由 `prepareCall()` 按模型目录校验。 */
+export interface LlmCallControls {
+  /** 推理力度；给出时必须非空，且命中模型声明的可用力度。 */
+  readonly reasoningEffort?: string
+  /** 输出 token 上限；给出时必须是正整数。 */
+  readonly maxTokens?: number
+}
+
+/**
+ * `prepareCall()` 组装出的调用参数。
+ *
+ * `model` 只在该模型出现在目录里时给出；其余字段是校验、物化后的结果，
+ * 可以直接和 `ChatRequest` 合并使用。
+ */
+export interface LlmPreparedCall {
+  /** 本次要调用的 route。 */
+  readonly route: ModelRoute
+  /** 命中的模型元数据；模型未列入目录时省略。 */
+  readonly model?: LlmModelInfo
+  /** 校验通过的推理力度。 */
+  readonly reasoningEffort?: string
+  /** 校验通过或按模型上限物化后的输出 token 上限。 */
+  readonly maxTokens?: number
+}
+
+/** `mountProvider()` 的构建器在每次构建 provider 时收到的输入。 */
+export interface LlmProviderCreateInput {
+  /** 本次调用的 route，来自已冻结的请求。 */
+  readonly route: ModelRoute
+  /** 当前生效的 provider 配置；未配置时是空对象。 */
+  readonly config: LlmProviderConfig
+}
+
+/**
+ * 由静态描述挂载 provider 时使用的构建器。
+ *
+ * 与 `ProviderFactory` 一样每次调用构建一个 provider，区别是它还能看到
+ * 当前生效的配置（baseURL、密钥环境变量名、模型目录覆盖）。
+ * @param input - 本次调用的 route 与当前配置。
+ * @returns 为这次调用服务的 provider。
+ */
+export type LlmProviderBuilder = (input: LlmProviderCreateInput) => LlmProvider
+
 /** {@link LlmError} 携带的稳定错误码。 */
-export type LlmErrorCode = 'LLM_NO_PROVIDER' | 'LLM_INVALID_REQUEST' | 'LLM_PROVIDER_FAILED'
+export type LlmErrorCode =
+  | 'LLM_NO_PROVIDER'
+  | 'LLM_INVALID_REQUEST'
+  | 'LLM_PROVIDER_FAILED'
+  | 'LLM_INVALID_CALL_CONFIG'
+  | 'LLM_PROVIDER_CONFIG'
 
 /** LLM 层抛出的错误都带有稳定的 {@link LlmErrorCode}。 */
 export class LlmError extends Error {

@@ -1,6 +1,7 @@
 /**
  * llm 包的契约测试：注册与注销、重复注册覆盖、请求校验、事件透传、
- * provider 失败归一、回复聚合、请求冻结，以及注册随 fiber 销毁。
+ * provider 失败归一、回复聚合、请求冻结、注册随 fiber 销毁，以及
+ * 按描述挂载 provider、配置诊断、目录合并与调用参数组装。
  *
  * provider 一律是脚本化的：测试用例决定吐出哪些事件、在哪一步抛错，
  * 不涉及任何真实网络。
@@ -16,7 +17,12 @@ import type {
   FinishReason,
   LlmErrorCode,
   LlmMessage,
+  LlmModelInfo,
   LlmProvider,
+  LlmProviderBuilder,
+  LlmProviderConfig,
+  LlmProviderCreateInput,
+  LlmProviderDescriptor,
   LlmUsage,
   ModelRoute,
   StreamEvent,
@@ -24,6 +30,34 @@ import type {
 } from '../src/index.ts'
 
 const ROUTE: ModelRoute = { provider: 'stub', model: 'stub-1' }
+
+/** 测试用的静态模型目录：stub-1 声明力度与输出上限，stub-2 只声明 id。 */
+const CATALOG: readonly LlmModelInfo[] = [
+  {
+    id: 'stub-1',
+    label: 'Stub One',
+    contextWindow: 8192,
+    maxOutputTokens: 256,
+    reasoningEfforts: [{ id: 'low' }, { id: 'high', label: 'High' }],
+    inputModalities: ['text'],
+    systemPromptUpdate: 'in-history',
+  },
+  { id: 'stub-2', label: 'Stub Two' },
+]
+
+/** 拼一份合法 provider 描述；patch 可覆盖任意字段。 */
+function stubDescriptor(patch: Partial<LlmProviderDescriptor> = {}): LlmProviderDescriptor {
+  return {
+    id: 'stub',
+    label: 'Stub',
+    settingsKey: 'stub',
+    defaultBaseURL: 'https://api.stub.test',
+    baseURLEnv: ['STUB_BASE_URL'],
+    apiKeyEnv: ['STUB_API_KEY'],
+    models: CATALOG,
+    ...patch,
+  }
+}
 
 /** 事件流里的一个步骤：要么是事件，要么是要抛出的错误。 */
 type Step = StreamEvent | Error
@@ -396,4 +430,287 @@ test('13) 请求里的非普通对象在拷贝阶段被拒绝，错误消息带�
       label,
     )
   }
+})
+
+test('14) mountProvider 挂载目录并返回只摘自己的注销函数；builder 收到 route 与配置', async () => {
+  const ctx = await boot()
+  const calls: LlmProviderCreateInput[] = []
+  const build: LlmProviderBuilder = (input) => {
+    calls.push(input)
+    return scripted([text('mounted'), done('stop')])
+  }
+  const off = ctx.llm.mountProvider(stubDescriptor(), build)
+
+  assert.equal(ctx.llm.has(ROUTE), true)
+  assert.deepEqual(ctx.llm.listModels('stub').map((model) => model.id), ['stub-1', 'stub-2'])
+  assert.equal(ctx.llm.resolveModel(ROUTE)?.label, 'Stub One')
+
+  const info = ctx.llm.listProviders()[0]
+  assert.equal(info?.id, 'stub')
+  assert.equal(info?.label, 'Stub')
+  assert.equal(info?.settingsKey, 'stub')
+  assert.equal(info?.defaultBaseURL, 'https://api.stub.test')
+  assert.deepEqual(info?.baseURLEnv, ['STUB_BASE_URL'])
+  assert.deepEqual(info?.apiKeyEnv, ['STUB_API_KEY'])
+  assert.equal(info?.configured, true)
+  assert.equal(info?.error, undefined)
+
+  assert.equal((await ctx.llm.call(chatRequest())).text, 'mounted')
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0]?.route, ROUTE)
+  assert.deepEqual(calls[0]?.config, {})
+  assert.equal(Object.isFrozen(calls[0]?.config), true)
+
+  const offOther = ctx.llm.register('other', () => scripted([done('stop')]))
+  off()
+  assert.equal(ctx.llm.has(ROUTE), false)
+  assert.equal(ctx.llm.has({ provider: 'other', model: 'x' }), true, '注销只摘自己')
+  off()
+  assert.equal(ctx.llm.has({ provider: 'other', model: 'x' }), true, '重复注销无副作用')
+  offOther()
+})
+
+test('15) 模型目录按 id 合并：config 覆盖同 id、追加新 id；configure 替换配置目录', async () => {
+  const ctx = await boot()
+  ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]), {
+    baseURL: 'https://proxy.stub.test/v1',
+    apiKeyEnv: 'STUB_PROXY_KEY',
+    models: [
+      { id: 'stub-1', label: 'Stub One (proxy)', maxOutputTokens: 512 },
+      { id: 'stub-3' },
+    ],
+  })
+
+  assert.deepEqual(ctx.llm.listModels('stub').map((model) => model.id), [
+    'stub-1',
+    'stub-2',
+    'stub-3',
+  ])
+  const overridden = ctx.llm.resolveModel(ROUTE)
+  assert.equal(overridden?.label, 'Stub One (proxy)')
+  assert.equal(overridden?.maxOutputTokens, 512)
+  assert.equal(overridden?.contextWindow, undefined, 'config 覆盖整项，不逐字段合并')
+
+  // configure 用新配置替换上一份配置；描述里的目录仍然在。
+  const info = ctx.llm.configure('stub', { models: [{ id: 'stub-4' }] })
+  assert.equal(info.configured, true)
+  assert.deepEqual(info.models.map((model) => model.id), ['stub-1', 'stub-2', 'stub-4'])
+  assert.deepEqual(info.models[0], CATALOG[0], '旧配置的覆盖项被移除，回到描述目录')
+})
+
+test('16) configure 失败不抛：provider 不可用、其它 provider 不受影响、stream 抛 LLM_PROVIDER_CONFIG', async () => {
+  const ctx = await boot()
+  ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]))
+  ctx.llm.register('other', () => scripted([text('other-ok'), done('stop')]))
+
+  const info = ctx.llm.configure('stub', { baseURL: 'ftp://proxy.stub.test' })
+  assert.equal(info.configured, false)
+  assert.match(info.error ?? '', /config\.baseURL/)
+  assert.equal(ctx.llm.has(ROUTE), false)
+  assert.throws(() => ctx.llm.stream(chatRequest()), llmError('LLM_PROVIDER_CONFIG'))
+  await assert.rejects(ctx.llm.call(chatRequest()), (error: unknown) => {
+    assert.ok(llmError('LLM_PROVIDER_CONFIG')(error))
+    assert.match((error as Error).message, /config\.baseURL/)
+    return true
+  })
+
+  // 配置失败的 provider 不影响别的 provider。
+  const otherRoute: ModelRoute = { provider: 'other', model: 'x' }
+  assert.equal((await ctx.llm.call(chatRequest({ route: otherRoute }))).text, 'other-ok')
+
+  // 修好之后恢复可用，error 清空。
+  const fixed = ctx.llm.configure('stub', { baseURL: 'https://proxy.stub.test/v1' })
+  assert.equal(fixed.configured, true)
+  assert.equal(fixed.error, undefined)
+  assert.equal(ctx.llm.has(ROUTE), true)
+  assert.equal((await ctx.llm.call(chatRequest())).finishReason, 'stop')
+
+  assert.throws(() => ctx.llm.configure('missing', {}), llmError('LLM_NO_PROVIDER'))
+})
+
+test('17) descriptor 与 config 的结构校验各自点名出错字段', async () => {
+  const ctx = await boot()
+
+  const descriptorCases: Array<[string, LlmProviderDescriptor, RegExp]> = [
+    ['空 id', stubDescriptor({ id: '  ' }), /descriptor\.id/],
+    ['模型 id 为空', stubDescriptor({ models: [{ id: '' }] }), /descriptor\.models\[0\]\.id/],
+    [
+      'contextWindow 非正',
+      stubDescriptor({ models: [{ id: 'm', contextWindow: 0 }] }),
+      /contextWindow/,
+    ],
+    [
+      'maxOutputTokens 非整数',
+      stubDescriptor({ models: [{ id: 'm', maxOutputTokens: 1.5 }] }),
+      /maxOutputTokens/,
+    ],
+    [
+      '力度 id 重复',
+      stubDescriptor({ models: [{ id: 'm', reasoningEfforts: [{ id: 'a' }, { id: 'a' }] }] }),
+      /duplicated/,
+    ],
+    [
+      '力度 id 为空白',
+      stubDescriptor({ models: [{ id: 'm', reasoningEfforts: [{ id: ' ' }] }] }),
+      /reasoningEfforts\[0\]\.id/,
+    ],
+    [
+      '未知输入模态',
+      stubDescriptor({ models: [{ id: 'm', inputModalities: ['audio'] as never }] }),
+      /inputModalities/,
+    ],
+    [
+      '未知系统提示词策略',
+      stubDescriptor({ models: [{ id: 'm', systemPromptUpdate: 'append' as never }] }),
+      /systemPromptUpdate/,
+    ],
+    ['环境变量名不是数组', stubDescriptor({ baseURLEnv: 'STUB' as never }), /baseURLEnv/],
+  ]
+  for (const [label, descriptor, message] of descriptorCases) {
+    assert.throws(
+      () => ctx.llm.mountProvider(descriptor, () => scripted([done('stop')])),
+      (error: unknown) => {
+        assert.ok(llmError('LLM_INVALID_REQUEST')(error), label)
+        assert.match((error as Error).message, message, label)
+        return true
+      },
+      label,
+    )
+  }
+  assert.deepEqual(ctx.llm.listProviders(), [], '非法描述不会被挂载')
+
+  ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]))
+  const configCases: Array<[string, LlmProviderConfig, RegExp]> = [
+    ['baseURL 协议不对', { baseURL: 'ftp://x' }, /config\.baseURL/],
+    ['baseURL 为空白', { baseURL: '   ' }, /config\.baseURL/],
+    ['apiKeyEnv 为空白', { apiKeyEnv: ' ' }, /config\.apiKeyEnv/],
+    [
+      'models 非法',
+      { models: [{ id: 'm', maxOutputTokens: -1 }] },
+      /config\.models\[0\]\.maxOutputTokens/,
+    ],
+  ]
+  for (const [label, config, message] of configCases) {
+    const info = ctx.llm.configure('stub', config)
+    assert.equal(info.configured, false, label)
+    assert.match(info.error ?? '', message, label)
+  }
+})
+
+test('18) listModels 汇总去重；未注册 provider 抛错；resolveModel 未命中返回 undefined', async () => {
+  const ctx = await boot()
+  ctx.llm.mountProvider(
+    stubDescriptor({ id: 'alpha', models: [{ id: 'shared', label: 'Alpha' }, { id: 'a-only' }] }),
+    () => scripted([done('stop')]),
+  )
+  ctx.llm.mountProvider(
+    stubDescriptor({ id: 'beta', models: [{ id: 'shared', label: 'Beta' }, { id: 'b-only' }] }),
+    () => scripted([done('stop')]),
+  )
+
+  const all = ctx.llm.listModels()
+  assert.deepEqual(all.map((model) => model.id), ['shared', 'a-only', 'b-only'])
+  assert.equal(all[0]?.label, 'Alpha', '同 id 保留首次出现的目录项')
+  assert.deepEqual(ctx.llm.listModels('beta').map((model) => model.id), ['shared', 'b-only'])
+  assert.throws(() => ctx.llm.listModels('missing'), llmError('LLM_NO_PROVIDER'))
+
+  assert.equal(ctx.llm.resolveModel({ provider: 'beta', model: 'shared' })?.label, 'Beta')
+  assert.equal(ctx.llm.resolveModel({ provider: 'beta', model: 'a-only' }), undefined)
+  assert.equal(ctx.llm.resolveModel({ provider: 'missing', model: 'shared' }), undefined)
+})
+
+test('19) prepareCall：未列模型原样、力度校验、maxTokens 物化与超限拒绝', async () => {
+  const ctx = await boot()
+  ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]))
+
+  // 未列模型：控制参数原样返回，不做模型级校验。
+  const unknown = ctx.llm.prepareCall(
+    { provider: 'stub', model: 'not-listed' },
+    { reasoningEffort: 'ultra', maxTokens: 999999 },
+  )
+  assert.deepEqual(unknown, {
+    route: { provider: 'stub', model: 'not-listed' },
+    reasoningEffort: 'ultra',
+    maxTokens: 999999,
+  })
+  assert.equal(Object.isFrozen(unknown), true)
+
+  // 未给 controls：不猜默认努力度；maxTokens 物化为模型上限。
+  const bare = ctx.llm.prepareCall(ROUTE)
+  assert.equal(bare.reasoningEffort, undefined)
+  assert.equal(bare.maxTokens, 256)
+  assert.equal(bare.model?.id, 'stub-1')
+  assert.equal(Object.isFrozen(bare), true)
+
+  // 命中的力度原样保留；不超过上限的 maxTokens 保留调用方的值。
+  const tuned = ctx.llm.prepareCall(ROUTE, { reasoningEffort: 'high', maxTokens: 64 })
+  assert.equal(tuned.reasoningEffort, 'high')
+  assert.equal(tuned.maxTokens, 64)
+
+  // 未命中的力度：拒绝并列出可用 id。
+  assert.throws(
+    () => ctx.llm.prepareCall(ROUTE, { reasoningEffort: 'ultra' }),
+    (error: unknown) => {
+      assert.ok(llmError('LLM_INVALID_CALL_CONFIG')(error))
+      assert.match((error as Error).message, /"ultra"/)
+      assert.match((error as Error).message, /low, high/)
+      return true
+    },
+  )
+
+  // 超过模型声明的输出上限：拒绝。
+  assert.throws(
+    () => ctx.llm.prepareCall(ROUTE, { maxTokens: 257 }),
+    llmError('LLM_INVALID_CALL_CONFIG'),
+  )
+
+  // 控制参数自身非法时先报调用参数错误，即使 provider 未注册。
+  assert.throws(
+    () => ctx.llm.prepareCall({ provider: 'missing', model: 'm' }, { reasoningEffort: ' ' }),
+    llmError('LLM_INVALID_CALL_CONFIG'),
+  )
+  assert.throws(
+    () => ctx.llm.prepareCall(ROUTE, { maxTokens: 0 }),
+    llmError('LLM_INVALID_CALL_CONFIG'),
+  )
+  assert.throws(
+    () => ctx.llm.prepareCall(ROUTE, { maxTokens: 2.5 }),
+    llmError('LLM_INVALID_CALL_CONFIG'),
+  )
+})
+
+test('20) mountProvider 的初始配置非法时不抛，provider 记为不可用', async () => {
+  const ctx = await boot()
+  const off = ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]), {
+    baseURL: 'not-a-url',
+  })
+
+  assert.equal(ctx.llm.has(ROUTE), false)
+  const info = ctx.llm.listProviders()[0]
+  assert.equal(info?.configured, false)
+  assert.match(info?.error ?? '', /config\.baseURL/)
+  assert.throws(() => ctx.llm.stream(chatRequest()), llmError('LLM_PROVIDER_CONFIG'))
+  assert.equal(ctx.llm.listModels('stub').length, CATALOG.length, '目录仍可读')
+
+  off()
+  assert.deepEqual(ctx.llm.listProviders(), [])
+})
+
+test('21) reasoningEffort 校验非空并随请求原样透传给 provider', async () => {
+  const ctx = await boot()
+  const seen: ChatRequest[] = []
+  ctx.llm.register('stub', () => scripted([done('stop')], (request) => seen.push(request)))
+
+  assert.throws(
+    () => ctx.llm.stream(chatRequest({ reasoningEffort: '' })),
+    llmError('LLM_INVALID_REQUEST'),
+  )
+  assert.throws(
+    () => ctx.llm.stream(chatRequest({ reasoningEffort: '   ' })),
+    llmError('LLM_INVALID_REQUEST'),
+  )
+
+  await ctx.llm.call(chatRequest({ reasoningEffort: 'high' }))
+  assert.equal(seen[0]?.reasoningEffort, 'high')
+  assert.equal(Object.isFrozen(seen[0]), true)
 })

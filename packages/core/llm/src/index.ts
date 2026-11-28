@@ -1,9 +1,9 @@
 /**
- * LLM service（`ctx.llm`）：拥有 provider 工厂注册表，按 route 选择 provider，
- * 校验请求后原样转发事件流，或把事件流聚合成一条完整回复。
+ * LLM service（`ctx.llm`）：拥有 provider 工厂注册表与静态模型目录，按 route 选择
+ * provider，校验请求与调用参数后原样转发事件流，或把事件流聚合成一条完整回复。
  *
- * 本模块不持有任何模型连接，也不发 HTTP：provider 由外部注册，
- * 连接细节留在 provider 自己的闭包里。形状词汇在 `types.ts`。
+ * 本模块不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在
+ * provider 自己的闭包里。形状词汇在 `types.ts`。
  *
  * @module @new-harness/llm
  */
@@ -15,7 +15,14 @@ import type {
   ChatReply,
   ChatRequest,
   FinishReason,
+  LlmCallControls,
+  LlmModelInfo,
+  LlmPreparedCall,
   LlmProvider,
+  LlmProviderBuilder,
+  LlmProviderConfig,
+  LlmProviderDescriptor,
+  LlmProviderInfo,
   LlmUsage,
   ModelRoute,
   ProviderFactory,
@@ -109,6 +116,9 @@ function assertValidRequest(request: ChatRequest): void {
       invalid('temperature must be a number within [0,2]')
     }
   }
+  if (request.reasoningEffort !== undefined && !isNonEmptyString(request.reasoningEffort)) {
+    invalid('reasoningEffort must be a non-empty string')
+  }
 }
 
 /** 把 provider 抛出的任意错误包成 `LLM_PROVIDER_FAILED`，保留原始说明。 */
@@ -117,14 +127,246 @@ function providerFailure(route: ModelRoute, error: unknown): LlmError {
   return new LlmError('LLM_PROVIDER_FAILED', `provider "${route.provider}" failed: ${detail}`)
 }
 
+/** 空的 provider 配置；冻结后共享，避免每次构建时新建对象。 */
+const EMPTY_CONFIG: LlmProviderConfig = Object.freeze({})
+
+/** 规范化后的 provider 描述：只保留已声明的字段，模型目录已冻结。 */
+interface ProviderDescriptor {
+  /** provider 身份。 */
+  readonly id: ProviderId
+  /** 给用户看的名称。 */
+  readonly label?: string
+  /** 设置界面里的配置键。 */
+  readonly settingsKey?: string
+  /** 默认 baseURL。 */
+  readonly defaultBaseURL?: string
+  /** 可提供 baseURL 的环境变量名。 */
+  readonly baseURLEnv?: readonly string[]
+  /** 可提供 API key 的环境变量名。 */
+  readonly apiKeyEnv?: readonly string[]
+  /** 描述里声明的模型目录。 */
+  readonly models: readonly LlmModelInfo[]
+}
+
+/** 注册表里一条 provider 记录：工厂或构建器、静态描述与配置结果。 */
+interface ProviderRegistration {
+  /** `register()` 路径的工厂；与 `builder` 恰有一个生效。 */
+  factory?: ProviderFactory
+  /** `mountProvider()` 路径的构建器。 */
+  builder?: LlmProviderBuilder
+  /** `mountProvider()` 提供的静态描述；`register()` 路径没有。 */
+  descriptor?: ProviderDescriptor
+  /** 当前生效的配置；未配置时是 {@link EMPTY_CONFIG}。 */
+  config: LlmProviderConfig
+  /** 配置校验失败的原因；有值时该 provider 不可用。 */
+  configError?: string
+  /** 描述目录与配置目录按 id 合并后的结果。 */
+  models: readonly LlmModelInfo[]
+}
+
+/** 把一个模型的元数据复制成内部对象并冻结；未声明的可选字段不出现。 */
+function normalizeModel(model: LlmModelInfo): LlmModelInfo {
+  const efforts = model.reasoningEfforts?.map((effort) => Object.freeze({
+    id: effort.id,
+    ...(effort.label === undefined ? {} : { label: effort.label }),
+  }))
+  return Object.freeze({
+    id: model.id,
+    ...(model.label === undefined ? {} : { label: model.label }),
+    ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+    ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }),
+    ...(efforts === undefined ? {} : { reasoningEfforts: Object.freeze(efforts) }),
+    ...(model.inputModalities === undefined
+      ? {}
+      : { inputModalities: Object.freeze([...model.inputModalities]) }),
+    ...(model.systemPromptUpdate === undefined
+      ? {}
+      : { systemPromptUpdate: model.systemPromptUpdate }),
+  })
+}
+
+/** 复制并冻结一份配置；未声明的可选字段不出现。 */
+function normalizeConfig(config: LlmProviderConfig | undefined): LlmProviderConfig {
+  if (config === undefined) return EMPTY_CONFIG
+  return Object.freeze({
+    ...(config.baseURL === undefined ? {} : { baseURL: config.baseURL }),
+    ...(config.apiKeyEnv === undefined ? {} : { apiKeyEnv: config.apiKeyEnv }),
+    ...(config.models === undefined
+      ? {}
+      : { models: Object.freeze(config.models.map((model) => normalizeModel(model))) }),
+  })
+}
+
+/** 复制并冻结一份描述；模型目录逐项规范化。 */
+function normalizeDescriptor(descriptor: LlmProviderDescriptor): ProviderDescriptor {
+  return Object.freeze({
+    id: descriptor.id,
+    ...(descriptor.label === undefined ? {} : { label: descriptor.label }),
+    ...(descriptor.settingsKey === undefined ? {} : { settingsKey: descriptor.settingsKey }),
+    ...(descriptor.defaultBaseURL === undefined
+      ? {}
+      : { defaultBaseURL: descriptor.defaultBaseURL }),
+    ...(descriptor.baseURLEnv === undefined
+      ? {}
+      : { baseURLEnv: Object.freeze([...descriptor.baseURLEnv]) }),
+    ...(descriptor.apiKeyEnv === undefined
+      ? {}
+      : { apiKeyEnv: Object.freeze([...descriptor.apiKeyEnv]) }),
+    models: Object.freeze((descriptor.models ?? []).map((model) => normalizeModel(model))),
+  })
+}
+
 /**
- * 挂载为 `ctx.llm` 的 provider 注册表。
+ * 校验模型目录，返回第一个问题；目录合法时返回 undefined。
+ *
+ * 只做结构校验：字段类型、正整数、枚举取值、同一模型内力度 id 不重复。
+ */
+function modelCatalogError(models: unknown, field: string): string | undefined {
+  if (!Array.isArray(models)) return `${field} must be an array`
+  for (const [index, model] of models.entries()) {
+    const at = `${field}[${index}]`
+    if (model === null || typeof model !== 'object') return `${at} must be a model object`
+    const candidate = model as LlmModelInfo
+    if (!isNonEmptyString(candidate.id)) return `${at}.id must be a non-empty string`
+    if (candidate.label !== undefined && !isNonEmptyString(candidate.label)) {
+      return `${at}.label must be a non-empty string`
+    }
+    if (
+      candidate.contextWindow !== undefined
+      && (!Number.isInteger(candidate.contextWindow) || candidate.contextWindow <= 0)
+    ) {
+      return `${at}.contextWindow must be a positive integer`
+    }
+    if (
+      candidate.maxOutputTokens !== undefined
+      && (!Number.isInteger(candidate.maxOutputTokens) || candidate.maxOutputTokens <= 0)
+    ) {
+      return `${at}.maxOutputTokens must be a positive integer`
+    }
+    if (candidate.reasoningEfforts !== undefined) {
+      if (!Array.isArray(candidate.reasoningEfforts)) return `${at}.reasoningEfforts must be an array`
+      const seen = new Set<string>()
+      for (const [effortIndex, effort] of candidate.reasoningEfforts.entries()) {
+        const effortAt = `${at}.reasoningEfforts[${effortIndex}]`
+        if (effort === null || typeof effort !== 'object') {
+          return `${effortAt} must be a reasoning effort object`
+        }
+        if (!isNonEmptyString(effort.id)) return `${effortAt}.id must be a non-empty string`
+        if (effort.label !== undefined && !isNonEmptyString(effort.label)) {
+          return `${effortAt}.label must be a non-empty string`
+        }
+        if (seen.has(effort.id)) return `${effortAt}.id "${effort.id}" is duplicated`
+        seen.add(effort.id)
+      }
+    }
+    if (candidate.inputModalities !== undefined) {
+      if (!Array.isArray(candidate.inputModalities)) {
+        return `${at}.inputModalities must be an array`
+      }
+      for (const modality of candidate.inputModalities) {
+        if (modality !== 'text' && modality !== 'image') {
+          return `${at}.inputModalities may only contain "text" or "image"`
+        }
+      }
+    }
+    if (
+      candidate.systemPromptUpdate !== undefined
+      && candidate.systemPromptUpdate !== 'in-history'
+      && candidate.systemPromptUpdate !== 'leading'
+    ) {
+      return `${at}.systemPromptUpdate must be "in-history" or "leading"`
+    }
+  }
+  return undefined
+}
+
+/** 校验一份 provider 描述，返回第一个问题；合法时返回 undefined。 */
+function descriptorError(descriptor: LlmProviderDescriptor): string | undefined {
+  if (descriptor === null || typeof descriptor !== 'object') return 'descriptor must be an object'
+  if (!isNonEmptyString(descriptor.id)) return 'descriptor.id must be a non-empty string'
+  for (const key of ['label', 'settingsKey', 'defaultBaseURL'] as const) {
+    const value: unknown = descriptor[key]
+    if (value !== undefined && !isNonEmptyString(value)) {
+      return `descriptor.${key} must be a non-empty string`
+    }
+  }
+  for (const key of ['baseURLEnv', 'apiKeyEnv'] as const) {
+    const value: unknown = descriptor[key]
+    if (value === undefined) continue
+    if (!Array.isArray(value)) return `descriptor.${key} must be an array`
+    for (const entry of value as unknown[]) {
+      if (!isNonEmptyString(entry)) return `descriptor.${key}[] must be non-empty strings`
+    }
+  }
+  if (descriptor.models !== undefined) {
+    return modelCatalogError(descriptor.models, 'descriptor.models')
+  }
+  return undefined
+}
+
+/** 校验一份 provider 配置，返回第一个问题；合法时返回 undefined。 */
+function configError(config: LlmProviderConfig): string | undefined {
+  if (config === null || typeof config !== 'object') return 'config must be an object'
+  if (config.baseURL !== undefined) {
+    if (!isNonEmptyString(config.baseURL)) return 'config.baseURL must be a non-empty string'
+    if (!/^https?:\/\//.test(config.baseURL)) {
+      return 'config.baseURL must start with "http://" or "https://"'
+    }
+  }
+  if (config.apiKeyEnv !== undefined && !isNonEmptyString(config.apiKeyEnv)) {
+    return 'config.apiKeyEnv must be a non-empty string'
+  }
+  if (config.models !== undefined) return modelCatalogError(config.models, 'config.models')
+  return undefined
+}
+
+/** 按 id 合并两份模型目录：同 id 用配置项覆盖，新 id 追加在后。 */
+function mergeModels(
+  base: readonly LlmModelInfo[],
+  extra: readonly LlmModelInfo[] | undefined,
+): readonly LlmModelInfo[] {
+  const merged = [...base]
+  const at = new Map(merged.map((model, index) => [model.id, index]))
+  for (const model of extra ?? []) {
+    const index = at.get(model.id)
+    if (index === undefined) {
+      at.set(model.id, merged.length)
+      merged.push(model)
+    } else {
+      merged[index] = model
+    }
+  }
+  return Object.freeze(merged)
+}
+
+/** 校验调用参数；失败抛 `LLM_INVALID_CALL_CONFIG`。 */
+function assertValidControls(controls: LlmCallControls | undefined): void {
+  if (controls === undefined) return
+  if (controls.reasoningEffort !== undefined && !isNonEmptyString(controls.reasoningEffort)) {
+    throw new LlmError(
+      'LLM_INVALID_CALL_CONFIG',
+      'invalid call config: reasoningEffort must be a non-empty string',
+    )
+  }
+  if (
+    controls.maxTokens !== undefined
+    && (!Number.isInteger(controls.maxTokens) || controls.maxTokens <= 0)
+  ) {
+    throw new LlmError(
+      'LLM_INVALID_CALL_CONFIG',
+      'invalid call config: maxTokens must be a positive integer',
+    )
+  }
+}
+
+/**
+ * 挂载为 `ctx.llm` 的 provider 注册表，同时持有静态模型目录与配置状态。
  *
  * provider 由外部注册；同一 provider 后注册者覆盖先注册者。注册绑定在
  * 调用方 fiber 上，fiber 销毁时对应注册一并移除。
  */
 export class LlmRegistry extends Service {
-  private registrations = new Map<ProviderId, { readonly factory: ProviderFactory }>()
+  private registrations = new Map<ProviderId, ProviderRegistration>()
 
   /**
    * 在本 context 上提供 `llm` service。
@@ -145,34 +387,218 @@ export class LlmRegistry extends Service {
    */
   register(provider: ProviderId, factory: ProviderFactory): () => void {
     // 用独立对象做身份，避免同一个工厂函数注册两次时互相误删。
-    const registration = { factory }
-    const dispose = this.ctx.effect(() => {
-      this.registrations.set(provider, registration)
-      return () => {
-        if (this.registrations.get(provider) === registration) this.registrations.delete(provider)
-      }
-    }, `llm.register(${provider})`)
-    return () => {
-      void dispose()
+    const registration: ProviderRegistration = {
+      factory,
+      config: EMPTY_CONFIG,
+      models: Object.freeze([]),
     }
+    return this.install(provider, registration)
   }
 
   /**
-   * 是否已有该 route 的 provider。
+   * 按静态描述挂载 provider；返回注销函数。
    *
-   * 只按 `route.provider` 判断；`route.model` 由 provider 工厂自己解释。
+   * 描述先做结构校验，非法时同步抛 `LLM_INVALID_REQUEST` 并点名字段；
+   * 同一 id 后挂载者覆盖先挂载者。给出 `config` 时按与 `configure()`
+   * 相同的规则校验：合法则立即生效，非法只记录 error、不抛错。
+   * @param descriptor - provider 的静态描述（身份、环境变量名、模型目录）。
+   * @param build - 每次调用构建 provider 的构建器。
+   * @param config - 可选的初始配置；省略时视为已配置。
+   * @returns 注销函数；只摘掉本次挂载，重复调用无副作用。
+   */
+  mountProvider(
+    descriptor: LlmProviderDescriptor,
+    build: LlmProviderBuilder,
+    config?: LlmProviderConfig,
+  ): () => void {
+    const issue = descriptorError(descriptor)
+    if (issue !== undefined) {
+      throw new LlmError('LLM_INVALID_REQUEST', `invalid provider descriptor: ${issue}`)
+    }
+    if (typeof build !== 'function') {
+      throw new LlmError(
+        'LLM_INVALID_REQUEST',
+        'invalid provider descriptor: build must be a function',
+      )
+    }
+    const normalized = normalizeDescriptor(descriptor)
+    const registration: ProviderRegistration = {
+      builder: build,
+      descriptor: normalized,
+      config: EMPTY_CONFIG,
+      models: mergeModels(normalized.models, undefined),
+    }
+    if (config !== undefined) {
+      const problem = configError(config)
+      if (problem === undefined) {
+        registration.config = normalizeConfig(config)
+        registration.models = mergeModels(normalized.models, registration.config.models)
+      } else {
+        registration.configError = `invalid provider config: ${problem}`
+      }
+    }
+    return this.install(descriptor.id, registration)
+  }
+
+  /**
+   * 更新一个已注册 provider 的配置，并返回它更新后的视图。
+   *
+   * 配置非法时不抛错，而是把原因记进 `error` 并把 `configured` 置为 false；
+   * 该 provider 在重新配置成功前不可用，其它 provider 不受影响。
+   * 合法时替换配置、清掉 error。provider 不存在时抛 `LLM_NO_PROVIDER`。
+   * @param provider - 已注册的 provider 身份。
+   * @param config - 新配置；只含 baseURL、密钥环境变量名与模型目录覆盖。
+   * @returns 该 provider 更新后的视图。
+   */
+  configure(provider: ProviderId, config: LlmProviderConfig): LlmProviderInfo {
+    const registration = this.registrations.get(provider)
+    if (registration === undefined) {
+      throw new LlmError('LLM_NO_PROVIDER', `no llm provider registered for "${provider}"`)
+    }
+    const problem = configError(config)
+    if (problem !== undefined) {
+      registration.configError = `invalid provider config: ${problem}`
+      return this.describe(provider)
+    }
+    registration.config = normalizeConfig(config)
+    registration.configError = undefined
+    registration.models = mergeModels(
+      registration.descriptor?.models ?? [],
+      registration.config.models,
+    )
+    return this.describe(provider)
+  }
+
+  /**
+   * 列出全部已注册 provider 的视图，按首次注册顺序。
+   *
+   * 每项包含静态描述、描述与配置合并后的模型目录，以及配置状态；
+   * 不含任何密钥，只含密钥所在的环境变量名。
+   * @returns 冻结的 provider 视图列表。
+   */
+  listProviders(): readonly LlmProviderInfo[] {
+    return Object.freeze(
+      [...this.registrations.keys()].map((provider) => this.describe(provider)),
+    )
+  }
+
+  /**
+   * 列出模型目录。
+   *
+   * 给定 provider 时返回它自己的合并目录；provider 不存在时抛
+   * `LLM_NO_PROVIDER`。不给定 provider 时按注册顺序串起全部目录，
+   * 同 id 只保留首次出现的那个。
+   * @param provider - 可选的 provider 身份。
+   * @returns 冻结的模型元数据列表。
+   */
+  listModels(provider?: ProviderId): readonly LlmModelInfo[] {
+    if (provider !== undefined) {
+      const registration = this.registrations.get(provider)
+      if (registration === undefined) {
+        throw new LlmError('LLM_NO_PROVIDER', `no llm provider registered for "${provider}"`)
+      }
+      return registration.models
+    }
+    const merged: LlmModelInfo[] = []
+    const seen = new Set<string>()
+    for (const registration of this.registrations.values()) {
+      for (const model of registration.models) {
+        if (seen.has(model.id)) continue
+        seen.add(model.id)
+        merged.push(model)
+      }
+    }
+    return Object.freeze(merged)
+  }
+
+  /**
+   * 在 route 所属 provider 的合并目录里按模型 id 查找。
+   *
+   * provider 未注册或模型未列入目录时返回 undefined，不抛错：
+   * 目录是元数据，不是白名单。
+   * @param route - 要解析的 route。
+   * @returns 命中的模型元数据，或 undefined。
+   */
+  resolveModel(route: ModelRoute): LlmModelInfo | undefined {
+    const registration = this.registrations.get(route.provider)
+    return registration?.models.find((model) => model.id === route.model)
+  }
+
+  /**
+   * 校验调用参数并组装成一份可直接用于调用的参数。
+   *
+   * 控制参数本身先校验：`reasoningEffort` 给出时必须非空，`maxTokens`
+   * 给出时必须是正整数，否则抛 `LLM_INVALID_CALL_CONFIG`。模型未列入
+   * 目录时原样返回控制参数，不做模型级校验。模型已列出时：声明的推理
+   * 力度必须命中，声明的 `maxOutputTokens` 会物化成 `maxTokens` 的默认值
+   * 并拒绝超限值。未给的值保持 undefined，不猜默认。
+   * @param route - 本次要调用的 route。
+   * @param controls - 可选的调用控制参数。
+   * @returns 冻结的调用参数。
+   */
+  prepareCall(route: ModelRoute, controls?: LlmCallControls): LlmPreparedCall {
+    assertValidControls(controls)
+    const model = this.resolveModel(route)
+    const callRoute: ModelRoute = Object.freeze({
+      provider: route.provider,
+      model: route.model,
+    })
+    const effort = controls?.reasoningEffort
+    if (model === undefined) {
+      return Object.freeze({
+        route: callRoute,
+        ...(effort === undefined ? {} : { reasoningEffort: effort }),
+        ...(controls?.maxTokens === undefined ? {} : { maxTokens: controls.maxTokens }),
+      })
+    }
+    const efforts = model.reasoningEfforts
+    if (effort !== undefined && efforts !== undefined && efforts.length > 0) {
+      if (!efforts.some((candidate) => candidate.id === effort)) {
+        const available = efforts.map((candidate) => candidate.id).join(', ')
+        throw new LlmError(
+          'LLM_INVALID_CALL_CONFIG',
+          `invalid call config: reasoningEffort "${effort}" is not available for model "${route.model}"; available: ${available}`,
+        )
+      }
+    }
+    let maxTokens = controls?.maxTokens
+    if (model.maxOutputTokens !== undefined) {
+      if (maxTokens !== undefined && maxTokens > model.maxOutputTokens) {
+        throw new LlmError(
+          'LLM_INVALID_CALL_CONFIG',
+          `invalid call config: maxTokens ${maxTokens} exceeds maxOutputTokens ${model.maxOutputTokens} of model "${route.model}"`,
+        )
+      }
+      if (maxTokens === undefined) maxTokens = model.maxOutputTokens
+    }
+    return Object.freeze({
+      route: callRoute,
+      model,
+      ...(effort === undefined ? {} : { reasoningEffort: effort }),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+    })
+  }
+
+  /**
+   * 是否已有该 route 可用的 provider。
+   *
+   * 只按 `route.provider` 判断：已注册且配置没有失败才算可用；
+   * `route.model` 由 provider 工厂自己解释。`register()` 注册的 provider
+   * 没有配置面，始终算可用。
    * @param route - 待检查的 route。
-   * @returns 该 provider 已注册时为 true。
+   * @returns 该 provider 已注册且可用时为 true。
    */
   has(route: ModelRoute): boolean {
-    return this.registrations.has(route.provider)
+    const registration = this.registrations.get(route.provider)
+    return registration !== undefined && registration.configError === undefined
   }
 
   /**
    * 校验并流式调用。
    *
-   * 校验与 provider 查找在调用时同步完成，失败直接抛错；provider 自身
-   * 在迭代中抛出的错误转成 `LLM_PROVIDER_FAILED` 并从流里抛出。
+   * 校验与 provider 查找在调用时同步完成，失败直接抛错；provider 已注册
+   * 但配置失败时抛 `LLM_PROVIDER_CONFIG`（不是 `LLM_NO_PROVIDER`）；
+   * provider 自身在迭代中抛出的错误转成 `LLM_PROVIDER_FAILED` 并从流里抛出。
    * @param request - 对话请求；进入 provider 前会被深拷贝并冻结。
    * @param options - 可选取消信号，原样转交给 provider。
    * @returns provider 的事件流，事件原样透传。
@@ -219,14 +645,59 @@ export class LlmRegistry extends Service {
     }
   }
 
-  /** 按 route 找到工厂并构建本次调用的 provider。 */
+  /** 安装一条注册记录并绑定到当前 fiber；返回只摘自己的注销函数。 */
+  private install(provider: ProviderId, registration: ProviderRegistration): () => void {
+    const dispose = this.ctx.effect(() => {
+      this.registrations.set(provider, registration)
+      return () => {
+        if (this.registrations.get(provider) === registration) this.registrations.delete(provider)
+      }
+    }, `llm.register(${provider})`)
+    return () => {
+      void dispose()
+    }
+  }
+
+  /** 把一条注册记录读成对外的 provider 视图。 */
+  private describe(provider: ProviderId): LlmProviderInfo {
+    const registration = this.registrations.get(provider)
+    if (registration === undefined) {
+      throw new LlmError('LLM_NO_PROVIDER', `no llm provider registered for "${provider}"`)
+    }
+    const descriptor = registration.descriptor
+    return Object.freeze({
+      id: provider,
+      ...(descriptor?.label === undefined ? {} : { label: descriptor.label }),
+      ...(descriptor?.settingsKey === undefined ? {} : { settingsKey: descriptor.settingsKey }),
+      ...(descriptor?.defaultBaseURL === undefined
+        ? {}
+        : { defaultBaseURL: descriptor.defaultBaseURL }),
+      ...(descriptor?.baseURLEnv === undefined ? {} : { baseURLEnv: [...descriptor.baseURLEnv] }),
+      ...(descriptor?.apiKeyEnv === undefined ? {} : { apiKeyEnv: [...descriptor.apiKeyEnv] }),
+      models: registration.models,
+      configured: registration.configError === undefined,
+      ...(registration.configError === undefined ? {} : { error: registration.configError }),
+    })
+  }
+
+  /** 按 route 找到构建器或工厂，构建本次调用的 provider。 */
   private open(route: ModelRoute): LlmProvider {
     const registration = this.registrations.get(route.provider)
     if (registration === undefined) {
       throw new LlmError('LLM_NO_PROVIDER', `no llm provider registered for "${route.provider}"`)
     }
+    if (registration.configError !== undefined) {
+      throw new LlmError(
+        'LLM_PROVIDER_CONFIG',
+        `provider "${route.provider}" is not configured: ${registration.configError}`,
+      )
+    }
     try {
-      return registration.factory(route)
+      if (registration.builder !== undefined) {
+        return registration.builder({ route, config: registration.config })
+      }
+      // register 路径一定有工厂，mountProvider 路径一定有构建器。
+      return registration.factory!(route)
     } catch (error) {
       throw providerFailure(route, error)
     }
