@@ -1,5 +1,5 @@
 ---
-description: "Generic OpenAI-compatible provider: any /chat/completions endpoint with configurable base URL, key env, headers, and name."
+description: "Generic OpenAI-compatible provider: any /chat/completions endpoint with configurable base URL, key env, headers, and name; ships a descriptor plus createOpenAIProviderFromConfig() for descriptor-based mounting."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm-openai` implements the OpenAI chat-completions streaming protocol once and lets hosts point it at any compatible endpoint: OpenAI, Ollama, vLLM, LM Studio, or a proxy. Base URL, key environment variable, extra headers, and the provider name are configurable. DeepSeek is now a thin preset over this class.
+`@new-harness/llm-openai` implements the OpenAI chat-completions streaming protocol once and lets hosts point it at any compatible endpoint: OpenAI, Ollama, vLLM, LM Studio, or a proxy. Base URL, key environment variable, extra headers, and the provider name are configurable. DeepSeek is a thin preset over this class. For the registry's descriptor path the package also exports `openAIDescriptor` (identity, `OPENAI_BASE_URL` / `OPENAI_API_KEY`, and an empty model catalog because the endpoint decides the models) and `createOpenAIProviderFromConfig(input, options)`, which reads `config.baseURL` / `config.apiKeyEnv` before falling back to the environment and the descriptor default.
 
 ## Table of Contents
 
@@ -36,9 +36,34 @@ const provider = createOpenAICompatibleProvider({
 
 Base registers provider `openai` with `OPENAI_API_KEY` and `OPENAI_BASE_URL` (default `https://api.openai.com/v1`).
 
+### Mount it by descriptor
+
+```text
+import { createOpenAIProviderFromConfig, openAIDescriptor } from '@new-harness/llm-openai'
+
+ctx.llm.mountProvider(openAIDescriptor, createOpenAIProviderFromConfig)
+ctx.llm.configure('openai', {
+  baseURL: 'http://localhost:11434/v1', // wins over OPENAI_BASE_URL and the default
+  apiKeyEnv: 'OLLAMA_API_KEY',          // wins over OPENAI_API_KEY
+  models: [{ id: 'qwen2.5:7b', label: 'Qwen2.5 7B' }], // the host names the models it serves
+})
+```
+
+The descriptor's `models` is empty on purpose: whatever `/chat/completions` endpoint the host points at decides which models exist, so the catalog only grows when the host lists ids through `config.models`. Resolution order per call:
+
+| Value | Order |
+|---|---|
+| base URL | `config.baseURL` → `OPENAI_BASE_URL` → `https://api.openai.com/v1` |
+| API key | `options.apiKey` → the variable named by `config.apiKeyEnv` → `OPENAI_API_KEY` |
+| key variable name | `config.apiKeyEnv` → `OPENAI_API_KEY` (also used in the missing-key message) |
+
+`options.apiKey` and `options.fetch` exist so hosts and tests can pin a key or stay offline. `mountProvider()` / `configure()` validate the config; the builder does not repeat that check.
+
 ## Understand the implementation
 
-Messages map to `system`/`user`/`assistant`/`tool` wire messages; assistant tool calls use `tool_calls` and tool results carry `tool_call_id`. Tools use the `function` shape. The request always streams with `stream_options.include_usage`. The SSE loop yields text deltas, accumulates tool-call fragments by index, maps `finish_reason`, then emits ordered `tool-call` events and one `done` with usage. The base URL is stripped of trailing slashes and appended with `/chat/completions`.
+Messages map to `system`/`user`/`assistant`/`tool` wire messages; assistant tool calls use `tool_calls` and tool results carry `tool_call_id`. Tools use the `function` shape. The request always streams with `stream_options.include_usage`, and `reasoningEffort` is forwarded as `reasoning_effort` only when the caller set it. The SSE loop yields text deltas, accumulates tool-call fragments by index, maps `finish_reason`, then emits ordered `tool-call` events and one `done` with usage. The base URL is stripped of trailing slashes and appended with `/chat/completions`.
+
+`openAIDescriptor` and `createOpenAIProviderFromConfig()` sit beside the class without duplicating it: the builder only resolves base URL and key source, then calls `createOpenAICompatibleProvider({ name: 'openai' })`, so both mounting paths share one wire implementation.
 
 ## Further Exploration
 
@@ -63,11 +88,13 @@ No provider-side caching is requested.
 ## Known Limitations and Deferred Work
 
 - **Chat completions only.** No responses API, embeddings, or images.
-- **No reasoning fields.** Provider-specific thinking blocks are ignored.
+- **`reasoningEffort` is forwarded, not interpreted.** It becomes `reasoning_effort` on the wire when set; whether the endpoint honors it is the endpoint's business. Reasoning or thinking content in a response is still not mapped to any event.
+- **The catalog is empty by default.** `openAIDescriptor.models` is `[]` because the endpoint decides the models; a host that wants `prepareCall()` validation lists ids through `config.models`.
+- **No catalog means no effort validation.** With an empty catalog, `prepareCall()` cannot check `reasoningEffort` against declared efforts or cap `maxTokens`.
 - **Usage is optional.** A server that omits usage yields `done` without it.
 - **No retry, timeout, or rate-limit handling.**
 - **One model per request.** Routing stays in the harness.
 
 ## Dev Note
 
-This package exists so every OpenAI-compatible vendor shares one wire implementation. DeepSeek keeps its own package for configuration and naming, not a second copy of the protocol.
+This package exists so every OpenAI-compatible vendor shares one wire implementation. DeepSeek keeps its own package for configuration and naming, not a second copy of the protocol. `openAIDescriptor`, `createOpenAIProviderFromConfig`, and `reasoning_effort` mapping carry contract tests with an injected `fetch`; tests that touch `process.env` save and restore it.

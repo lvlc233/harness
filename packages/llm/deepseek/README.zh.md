@@ -1,5 +1,5 @@
 ---
-description: "DeepSeek 的 `LlmProvider`：`DeepSeekProvider` 与 `createDeepSeekProvider()` 把 `ChatRequest` 映射到 OpenAI 兼容的 `/chat/completions` 流式接口，再把 SSE 响应变回 `text-delta`、`tool-call` 与 `done` 事件。"
+description: "DeepSeek 的 `LlmProvider`：`DeepSeekProvider` 与 `createDeepSeekProvider()`，外加按描述挂载用的 `deepseekDescriptor` 与 `createDeepSeekProviderFromConfig()`；把 `ChatRequest` 映射到 OpenAI 兼容的 `/chat/completions` 流式接口，再把 SSE 响应变回 `text-delta`、`tool-call` 与 `done` 事件。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/llm-deepseek` 为 `@new-harness/llm` 的 `LlmProvider` 提供 DeepSeek 实现，走 OpenAI 兼容的 `POST /chat/completions` 流式接口。`DeepSeekProvider` 把 `ChatRequest` 映射成 wire 请求体，读回 SSE 响应，产出 `text-delta`、`tool-call` 与 `done` 事件；`createDeepSeekProvider()` 以函数形式构造同一个对象。本包只做协议适配：不认识 agent、record、loop、重试、限流或路由，也从不自己注册。用 `ctx.llm.register('deepseek', () => createDeepSeekProvider())` 组合它。API key 默认从 `DEEPSEEK_API_KEY` 读取，除非显式传入。
+`@new-harness/llm-deepseek` 为 `@new-harness/llm` 的 `LlmProvider` 提供 DeepSeek 实现，走 OpenAI 兼容的 `POST /chat/completions` 流式接口。`DeepSeekProvider` 把 `ChatRequest` 映射成 wire 请求体，读回 SSE 响应，产出 `text-delta`、`tool-call` 与 `done` 事件；`createDeepSeekProvider()` 以函数形式构造同一个对象。为注册表的描述挂载路径，本包还导出 `deepseekDescriptor`（身份、环境变量名与两个有文档依据的模型 id）和 `createDeepSeekProviderFromConfig(input, options)`——一个读取 `config.baseURL` / `config.apiKeyEnv`、并按 `DEEPSEEK_BASE_URL` / `DEEPSEEK_API_KEY` / `https://api.deepseek.com` 兜底的构建器。本包只做协议适配：不认识 agent、record、loop、重试、限流或路由，也从不自己注册；用 `ctx.llm.mountProvider(deepseekDescriptor, createDeepSeekProviderFromConfig)` 或 `ctx.llm.register('deepseek', () => createDeepSeekProvider())` 组合它。
 
 ## 目录
 
@@ -46,6 +46,34 @@ const reply = await ctx.llm.call({
 })
 ```
 
+### 按描述挂载
+
+`deepseekDescriptor` 描述 provider 但没有任何密钥：身份、settings key、环境变量名，以及一个只列两个有文档依据的 id 与显示名的模型目录。`createDeepSeekProviderFromConfig()` 是注册表每次请求调用的构建器：
+
+```text
+import { deepseekDescriptor, createDeepSeekProviderFromConfig } from '@new-harness/llm-deepseek'
+
+const dispose = ctx.llm.mountProvider(deepseekDescriptor, createDeepSeekProviderFromConfig)
+
+ctx.llm.configure('deepseek', {
+  baseURL: 'https://proxy.example/v1', // 优先于 DEEPSEEK_BASE_URL 与默认值
+  apiKeyEnv: 'PROXY_API_KEY',          // 优先于 DEEPSEEK_API_KEY
+})
+
+const info = ctx.llm.listProviders()[0]
+// info.models: [{ id: 'deepseek-chat', label: 'DeepSeek Chat' }, { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }]
+```
+
+构建器每次调用的解析顺序：
+
+| 值 | 顺序 |
+|---|---|
+| base URL | `config.baseURL` → `DEEPSEEK_BASE_URL` → `https://api.deepseek.com` |
+| API key | `options.apiKey` → `config.apiKeyEnv` 指定的变量 → `DEEPSEEK_API_KEY` |
+| key 变量名 | `config.apiKeyEnv` → `DEEPSEEK_API_KEY`（缺 key 的报错文本也用它） |
+
+`options.apiKey` 与 `options.fetch` 供宿主与测试固定 key 或保持离线；生产代码通常两者都不传。配置合法性由 `mountProvider()` / `configure()` 校验，不由这个构建器负责，所以非法配置不会走到它这里。
+
 ### 配置 provider
 
 ```text
@@ -79,6 +107,7 @@ authorization: Bearer <api key>
   "tools": [ ... ],                                // only when the request lists at least one
   "max_tokens": 64,                                // only when set
   "temperature": 0.2,                              // only when set
+  "reasoning_effort": "high",                      // only when set
   "stream": true,
   "stream_options": { "include_usage": true }
 }
@@ -91,7 +120,7 @@ authorization: Bearer <api key>
 | 不带工具调用的 assistant 消息 | `{ role: 'assistant', content }`，即使正文为空也原样保留 |
 | `role: 'tool'` 消息 | `{ role: 'tool', content, tool_call_id: toolCallId }` |
 | `tools` | `[{ type: 'function', function: { name, description, parameters } }]`；列表为空时整个字段不出现 |
-| `maxTokens` / `temperature` | `max_tokens` / `temperature`；未给出时对应字段不出现 |
+| `maxTokens` / `temperature` / `reasoningEffort` | `max_tokens` / `temperature` / `reasoning_effort`；未给出时对应字段不出现 |
 
 ### 回来的是什么
 
@@ -137,11 +166,17 @@ for await (const event of provider.stream(request, controller.signal)) {
 
 一个类、一个方法、不注册。`DeepSeekProvider` 只持有四个私有值——key、读取 key 的变量名、base URL 与 `fetch` 实现——`stream()` 就是双向直译：请求对象变成 wire 请求体，SSE chunk 变成 `StreamEvent`。所有厂商形状都关在这个文件里，因此 `@new-harness/llm` 保持 provider 中立，本包保持可替换。
 
+### 描述与配置构造
+
+`deepseekDescriptor` 是数据而不是行为：它声明 `id: 'deepseek'`、显示名与 settings key、`https://api.deepseek.com`、两个环境变量名，以及恰好两条的目录——`{ id: 'deepseek-chat', label: 'DeepSeek Chat' }` 与 `{ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }`。它刻意不声明 `contextWindow`、`maxOutputTokens`、`reasoningEfforts` 与模态：这些数值没有随包证据，所以目录写"未知"而不猜。注册表会把这份目录与调用方给的 `config.models` 合并。
+
+`createDeepSeekProviderFromConfig(input, options)` 是解析器，不是第二个适配器：它把当前 `config` 与环境合成构造器要的同一份 `DeepSeekOptions`，再调用 `createDeepSeekProvider()`。它不持有状态；注册表每次调用都构建一个 provider，所以改过的 `baseURL` 或轮换过的环境变量对下一次请求就生效。构建器不做配置校验——`mountProvider()` / `configure()` 在任何请求被构建之前就已经拒绝了非法值。
+
 ### wire 流程
 
 ```text
 ChatRequest
-  -> toWireMessage() per message, toWireTool() per tool, max_tokens/temperature when set
+  -> toWireMessage() per message, toWireTool() per tool, max_tokens/temperature/reasoning_effort when set
   -> POST {baseUrl}/chat/completions   (stream: true, stream_options.include_usage)
   -> sseData(): split on blank lines, strip \r, keep data: payloads, join multi-line data
   -> per chunk: usage, content delta, tool_calls deltas keyed by index, finish_reason
@@ -179,9 +214,9 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `DeepSeekProvider`、`createDeepSeekProvider`、wire 消息与工具映射、SSE 读取、工具调用拼装 |
+| [`src/index.ts`](src/index.ts) | `deepseekDescriptor`、`createDeepSeekProviderFromConfig`、`DeepSeekProvider`、`createDeepSeekProvider`、wire 消息与工具映射、SSE 读取、工具调用拼装 |
 | [`src/types.ts`](src/types.ts) | `DeepSeekOptions` |
-| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | 九条契约测试，全部注入 `fetch` |
+| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | 十三条契约测试，全部注入 `fetch` |
 
 </details>
 
@@ -192,8 +227,8 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 
 适配器只有一个文件；接下来读这些。
 
-- [`src/index.ts`](src/index.ts)——全部翻译逻辑，包括 SSE 读取与工具调用累加器。
-- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts)——九条契约；`scriptedFetch` 与 `data()` 演示了不联网怎么脚本化一条 SSE 流。
+- [`src/index.ts`](src/index.ts)——全部翻译逻辑，包括描述、构建器、SSE 读取与工具调用累加器。
+- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts)——十三条契约；`scriptedFetch` 与 `data()` 演示了不联网怎么脚本化一条 SSE 流，`withEnv()` 演示配置构造相关的测试如何恢复 `process.env`。
 - [`../../core/llm/src/index.ts`](../../core/llm/src/index.ts)——调用这个 provider 的注册表，包括调用方实际看到的错误归一。
 - [DSH 参考实现](../../../../deepseek-harness/packages/llm/llm-deepseek/README.md)——参考实现里的 DeepSeek 适配器，可作对比。
 
@@ -224,7 +259,10 @@ DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持�
 - **工具调用是缓冲的。** 因为 arguments 要跨分片累加，它们只在最后一条 SSE chunk 之后才产出；UI 无法展示 arguments 的流式到达。
 - **只读一个 choice。** 只读 `choices[0]`，也从不发送 `n`；多出来的 choice 会被忽略。
 - **finish reason 会塌缩。** 只有 `tool_calls` 与 `length` 保留；其他值，包括内容过滤这类厂商自定义值，都变成 `stop`。
-- **没有 reasoning 字段。** chunk 里的推理/思考内容不映射到任何事件。
+- **不映射推理输出。** `reasoningEffort` 会作为 `reasoning_effort` 发出去，但返回 chunk 里的推理/思考内容不映射到任何事件。
+- **目录只有 id 与 label。** `deepseekDescriptor.models` 只列 `deepseek-chat` 与 `deepseek-reasoner`，没有任何数值；`contextWindow`、`maxOutputTokens`、`reasoningEfforts` 与模态都是未知，所以 `prepareCall()` 无法只凭目录校验力度或给 `maxTokens` 设上限。
+- **目录不是白名单。** `mountProvider()` 与 `prepareCall()` 把未列出的模型当未知而不是非法；目录之外的模型照样能到达这个适配器。
+- **构建器信任输入。** `createDeepSeekProviderFromConfig()` 假定注册表已校验过 `config`；直接用非法 `baseURL` 调用它，值会原样透传。
 - **SSE 的 `event:` 字段被忽略。** 只读 `data:` 负载，多行 data 用换行连接。
 - **普通 `Error`，没有错误码。** `LlmErrorCode` 只能经由 `@new-harness/llm` 的归一到达调用方。
 - **没有重试、超时或退避。** 每次调用一次 `fetch`；一直不回的连接会挂到调用方中止为止。
@@ -238,8 +276,8 @@ DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持�
 <details>
 <summary>维护者的工作上下文——点击展开</summary>
 
-- `npm run check`——TypeScript 加导出 JSDoc 门禁；`DeepSeekProvider`、`createDeepSeekProvider` 与 `DeepSeekOptions` 都写了 JSDoc。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包九条都注入 `fetch`，没有一条需要 key 或网络。
+- `npm run check`——TypeScript 加导出 JSDoc 门禁；`DeepSeekProvider`、`createDeepSeekProvider`、`deepseekDescriptor`、`createDeepSeekProviderFromConfig` 与 `DeepSeekOptions` 都写了 JSDoc。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包十三条都注入 `fetch`，没有一条需要 key 或网络。描述与配置构造相关的测试在每次覆盖前后保存并恢复 `process.env`。
 - `package.json` 只导出 `.` → `src/index.ts`。它在 `src/index.ts` 完全不 import `cordis` 的情况下仍把 `cordis` 声明为 peer dependency：适配器是 provider 值，不是 Cordis 服务，这个依赖是为了包的布局而不是为了这段代码。
 - 测试用 `data: <json>\n\n` 字符串拼 SSE 响应；加一条契约通常就是加一段脚本化的 chunk 序列。
 

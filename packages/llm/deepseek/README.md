@@ -1,5 +1,5 @@
 ---
-description: "The DeepSeek `LlmProvider`: `DeepSeekProvider` and `createDeepSeekProvider()` map a `ChatRequest` onto the OpenAI-compatible `/chat/completions` streaming endpoint and turn the SSE response back into `text-delta`, `tool-call`, and `done` events."
+description: "The DeepSeek `LlmProvider`: `DeepSeekProvider`, `createDeepSeekProvider()`, plus `deepseekDescriptor` and `createDeepSeekProviderFromConfig()` for mounting it by descriptor; maps a `ChatRequest` onto the OpenAI-compatible `/chat/completions` streaming endpoint and turns the SSE response back into `text-delta`, `tool-call`, and `done` events."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm-deepseek` implements `@new-harness/llm`'s `LlmProvider` for DeepSeek's OpenAI-compatible `POST /chat/completions` streaming endpoint. `DeepSeekProvider` maps a `ChatRequest` onto the wire body, reads the SSE response, and yields `text-delta`, `tool-call`, and `done` events; `createDeepSeekProvider()` builds the same object as a function. The package is a protocol adapter only: it knows nothing about agents, records, loops, retries, rate limits, or routing, and it never registers itself. Compose it with `ctx.llm.register('deepseek', () => createDeepSeekProvider())`. The API key is read from `DEEPSEEK_API_KEY` unless an explicit key is passed.
+`@new-harness/llm-deepseek` implements `@new-harness/llm`'s `LlmProvider` for DeepSeek's OpenAI-compatible `POST /chat/completions` streaming endpoint. `DeepSeekProvider` maps a `ChatRequest` onto the wire body, reads the SSE response, and yields `text-delta`, `tool-call`, and `done` events; `createDeepSeekProvider()` builds the same object as a function. For the registry's descriptor path the package also exports `deepseekDescriptor` (identity, env variable names, and the two documented model ids) and `createDeepSeekProviderFromConfig(input, options)`, a builder that reads `config.baseURL` / `config.apiKeyEnv` and falls back to `DEEPSEEK_BASE_URL` / `DEEPSEEK_API_KEY` / `https://api.deepseek.com`. The package is a protocol adapter only: it knows nothing about agents, records, loops, retries, rate limits, or routing, and it never registers itself; compose it with `ctx.llm.mountProvider(deepseekDescriptor, createDeepSeekProviderFromConfig)` or `ctx.llm.register('deepseek', () => createDeepSeekProvider())`.
 
 ## Table of Contents
 
@@ -46,6 +46,34 @@ const reply = await ctx.llm.call({
 })
 ```
 
+### Mount it by descriptor
+
+`deepseekDescriptor` describes the provider without any secret: identity, settings key, env variable names, and a model catalog that lists only the two documented ids and their labels. `createDeepSeekProviderFromConfig()` is the builder the registry calls once per request:
+
+```text
+import { deepseekDescriptor, createDeepSeekProviderFromConfig } from '@new-harness/llm-deepseek'
+
+const dispose = ctx.llm.mountProvider(deepseekDescriptor, createDeepSeekProviderFromConfig)
+
+ctx.llm.configure('deepseek', {
+  baseURL: 'https://proxy.example/v1', // wins over DEEPSEEK_BASE_URL and the default
+  apiKeyEnv: 'PROXY_API_KEY',          // wins over DEEPSEEK_API_KEY
+})
+
+const info = ctx.llm.listProviders()[0]
+// info.models: [{ id: 'deepseek-chat', label: 'DeepSeek Chat' }, { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }]
+```
+
+Resolution order inside the builder, per call:
+
+| Value | Order |
+|---|---|
+| base URL | `config.baseURL` → `DEEPSEEK_BASE_URL` → `https://api.deepseek.com` |
+| API key | `options.apiKey` → the variable named by `config.apiKeyEnv` → `DEEPSEEK_API_KEY` |
+| key variable name | `config.apiKeyEnv` → `DEEPSEEK_API_KEY` (also used in the missing-key message) |
+
+`options.apiKey` and `options.fetch` exist so hosts and tests can pin a key or stay offline; production code normally omits both. Config validity is checked by `mountProvider()` / `configure()`, not by this builder, so an invalid config never reaches it.
+
 ### Configure the provider
 
 ```text
@@ -79,6 +107,7 @@ authorization: Bearer <api key>
   "tools": [ ... ],                                // only when the request lists at least one
   "max_tokens": 64,                                // only when set
   "temperature": 0.2,                              // only when set
+  "reasoning_effort": "high",                      // only when set
   "stream": true,
   "stream_options": { "include_usage": true }
 }
@@ -91,7 +120,7 @@ authorization: Bearer <api key>
 | assistant message without tool calls | `{ role: 'assistant', content }`, kept verbatim even when empty |
 | `role: 'tool'` message | `{ role: 'tool', content, tool_call_id: toolCallId }` |
 | `tools` | `[{ type: 'function', function: { name, description, parameters } }]`; the field is omitted when the list is empty |
-| `maxTokens` / `temperature` | `max_tokens` / `temperature`; each field is omitted when unset |
+| `maxTokens` / `temperature` / `reasoningEffort` | `max_tokens` / `temperature` / `reasoning_effort`; each field is omitted when unset |
 
 ### What comes back
 
@@ -137,11 +166,17 @@ This section explains how the package realizes the behavior above; the observabl
 
 One class, one method, no registration. `DeepSeekProvider` holds four private values — key, key variable name, base URL, and the `fetch` implementation — and `stream()` is a straight translation in both directions: request objects into a wire body, SSE chunks into `StreamEvent`s. Everything vendor-shaped lives in this file, so `@new-harness/llm` stays provider-neutral and this package stays replaceable.
 
+### Descriptor and config construction
+
+`deepseekDescriptor` is data, not behavior: it declares `id: 'deepseek'`, the label and settings key, `https://api.deepseek.com`, the two env variable names, and a catalog of exactly two entries, `{ id: 'deepseek-chat', label: 'DeepSeek Chat' }` and `{ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }`. It deliberately declares no `contextWindow`, `maxOutputTokens`, `reasoningEfforts`, or modalities: those numbers are not shipped evidence, so the catalog says "unknown" rather than guessing. The registry merges this catalog with whatever `config.models` the caller supplies.
+
+`createDeepSeekProviderFromConfig(input, options)` is a resolver, not a second adapter: it turns the current `config` plus the environment into the same `DeepSeekOptions` the constructor takes, then calls `createDeepSeekProvider()`. It holds no state, and because the registry builds a provider per call, a changed `baseURL` or a rotated env variable applies to the next request. The builder does not validate config — `mountProvider()` / `configure()` already rejected malformed values before any request is built.
+
 ### Wire flow
 
 ```text
 ChatRequest
-  -> toWireMessage() per message, toWireTool() per tool, max_tokens/temperature when set
+  -> toWireMessage() per message, toWireTool() per tool, max_tokens/temperature/reasoning_effort when set
   -> POST {baseUrl}/chat/completions   (stream: true, stream_options.include_usage)
   -> sseData(): split on blank lines, strip \r, keep data: payloads, join multi-line data
   -> per chunk: usage, content delta, tool_calls deltas keyed by index, finish_reason
@@ -179,9 +214,9 @@ The accumulator is a `Map` keyed by the wire index and starts at `call-<index>` 
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `DeepSeekProvider`, `createDeepSeekProvider`, wire message and tool mapping, the SSE reader, tool-call assembly |
+| [`src/index.ts`](src/index.ts) | `deepseekDescriptor`, `createDeepSeekProviderFromConfig`, `DeepSeekProvider`, `createDeepSeekProvider`, wire message and tool mapping, the SSE reader, tool-call assembly |
 | [`src/types.ts`](src/types.ts) | `DeepSeekOptions` |
-| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | The nine contract tests, all with an injected `fetch` |
+| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | The thirteen contract tests, all with an injected `fetch` |
 
 </details>
 
@@ -192,8 +227,8 @@ The accumulator is a `Map` keyed by the wire index and starts at `call-<index>` 
 
 The adapter is one file; these are the places to read next.
 
-- [`src/index.ts`](src/index.ts) — the whole translation, including the SSE reader and the tool-call accumulator.
-- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) — nine contracts; `scriptedFetch` and `data()` show how to script an SSE stream without a network.
+- [`src/index.ts`](src/index.ts) — the whole translation, including the descriptor, the builder, the SSE reader and the tool-call accumulator.
+- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) — thirteen contracts; `scriptedFetch` and `data()` show how to script an SSE stream without a network, and `withEnv()` shows how the config-construction tests restore `process.env`.
 - [`../../core/llm/src/index.ts`](../../core/llm/src/index.ts) — the registry this provider is called through, including the error normalization a caller actually sees.
 - [DSH reference implementation](../../../../deepseek-harness/packages/llm/llm-deepseek/README.md) — the DeepSeek adapter in the reference implementation, for comparison.
 
@@ -224,7 +259,10 @@ These are current constraints of the adapter, not a task backlog.
 - **Tool calls are buffered.** They are yielded only after the last SSE chunk, because their arguments accumulate across fragments; a UI cannot show arguments streaming in.
 - **One choice only.** `choices[0]` is read and `n` is never sent; extra choices would be ignored.
 - **Finish reasons collapse.** Only `tool_calls` and `length` survive; every other value, including vendor-specific ones such as a content filter, becomes `stop`.
-- **No reasoning fields.** Reasoning or thinking content in a chunk is not mapped to any event.
+- **No reasoning output mapping.** `reasoningEffort` is forwarded as `reasoning_effort`, but reasoning or thinking content in a returned chunk is not mapped to any event.
+- **The catalog only lists ids and labels.** `deepseekDescriptor.models` names `deepseek-chat` and `deepseek-reasoner` and nothing numeric; `contextWindow`, `maxOutputTokens`, `reasoningEfforts`, and modalities stay unknown, so `prepareCall()` cannot validate efforts or cap `maxTokens` from the catalog alone.
+- **The catalog is not a whitelist.** `mountProvider()` and `prepareCall()` treat an unlisted model as unknown, not invalid; a call to a model outside the catalog still reaches this adapter.
+- **The builder trusts its input.** `createDeepSeekProviderFromConfig()` assumes the registry already validated `config`; calling it with a malformed `baseURL` passes it through unchanged.
 - **SSE `event:` fields are ignored.** Only `data:` payloads are read, and a multi-line data field is joined with newlines.
 - **Plain `Error`, no codes.** `LlmErrorCode` values reach the caller only through `@new-harness/llm`'s normalization.
 - **No retry, timeout, or backoff.** One `fetch` per call; a connection that never answers hangs until the caller aborts.
@@ -238,8 +276,8 @@ These are current constraints of the adapter, not a task backlog.
 <details>
 <summary>Working context for maintainers — click to expand</summary>
 
-- `npm run check` — TypeScript plus the export JSDoc gate; `DeepSeekProvider`, `createDeepSeekProvider`, and `DeepSeekOptions` carry JSDoc.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's nine inject `fetch`, so no test needs a key or a network.
+- `npm run check` — TypeScript plus the export JSDoc gate; `DeepSeekProvider`, `createDeepSeekProvider`, `deepseekDescriptor`, `createDeepSeekProviderFromConfig`, and `DeepSeekOptions` carry JSDoc.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's thirteen inject `fetch`, so no test needs a key or a network. The descriptor and config-construction tests save and restore `process.env` around every override.
 - `package.json` exports only `.` → `src/index.ts`. It declares `cordis` as a peer dependency although `src/index.ts` imports nothing from it: the adapter is a provider value, not a Cordis service, and the dependency is there for the package layout rather than for this code.
 - The tests build SSE responses from `data: <json>\n\n` strings; adding a contract usually means adding one scripted chunk sequence.
 

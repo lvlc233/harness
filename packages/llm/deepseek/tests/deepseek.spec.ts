@@ -5,8 +5,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { ChatRequest, StreamEvent } from '@new-harness/llm'
-import { DeepSeekProvider, createDeepSeekProvider } from '../src/index.ts'
+import type { ChatRequest, LlmProviderCreateInput, StreamEvent } from '@new-harness/llm'
+import {
+  DeepSeekProvider,
+  createDeepSeekProvider,
+  createDeepSeekProviderFromConfig,
+  deepseekDescriptor,
+} from '../src/index.ts'
 
 /** 一条 SSE 数据帧。 */
 function data(payload: unknown): string {
@@ -49,6 +54,44 @@ function request(overrides: Partial<ChatRequest> = {}): ChatRequest {
     route: { provider: 'deepseek', model: 'deepseek-chat' },
     messages: [{ role: 'user', content: '你好' }],
     ...overrides,
+  }
+}
+
+/** 造一份 builder 输入。 */
+function createInput(config: LlmProviderCreateInput['config'] = {}): LlmProviderCreateInput {
+  return { route: { provider: 'deepseek', model: 'deepseek-chat' }, config }
+}
+
+/** 一个固定回一条 done 的 fetch 脚本。 */
+function stopChunks(): readonly string[] {
+  return [data({ choices: [{ delta: {}, finish_reason: 'stop' }] }), 'data: [DONE]\n\n']
+}
+
+/** 取出请求头。 */
+function headersOf(captured: { init?: RequestInit }): Headers {
+  return new Headers(captured.init?.headers)
+}
+
+/**
+ * 在临时环境变量下执行一段代码，结束后恢复原值（undefined 表示删除）。
+ * @param values - 变量名到临时值的映射。
+ * @param run - 要执行的代码。
+ * @returns 代码的返回值。
+ */
+async function withEnv<T>(values: Readonly<Record<string, string | undefined>>, run: () => Promise<T>): Promise<T> {
+  const previous = new Map<string, string | undefined>()
+  for (const [name, value] of Object.entries(values)) {
+    previous.set(name, process.env[name])
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  }
+  try {
+    return await run()
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
   }
 }
 
@@ -182,4 +225,71 @@ test('null usage chunks are ignored', async () => {
     { type: 'text-delta', text: 'hi' },
     { type: 'done', finishReason: 'stop' },
   ])
+})
+
+test('the descriptor declares identity, env names and only the two documented models', () => {
+  assert.equal(deepseekDescriptor.id, 'deepseek')
+  assert.equal(deepseekDescriptor.label, 'DeepSeek')
+  assert.equal(deepseekDescriptor.settingsKey, 'llm.deepseek')
+  assert.equal(deepseekDescriptor.defaultBaseURL, 'https://api.deepseek.com')
+  assert.deepEqual(deepseekDescriptor.baseURLEnv, ['DEEPSEEK_BASE_URL'])
+  assert.deepEqual(deepseekDescriptor.apiKeyEnv, ['DEEPSEEK_API_KEY'])
+  // 只列 id 与 label：没有证据的 contextWindow 等数值不声明。
+  assert.deepEqual(deepseekDescriptor.models, [
+    { id: 'deepseek-chat', label: 'DeepSeek Chat' },
+    { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' },
+  ])
+})
+
+test('createDeepSeekProviderFromConfig resolves baseURL from config, env, then the descriptor default', async () => {
+  await withEnv({ DEEPSEEK_BASE_URL: 'https://env.example' }, async () => {
+    const captured: { url?: string; init?: RequestInit } = {}
+    const provider = createDeepSeekProviderFromConfig(
+      createInput({ baseURL: 'https://config.example' }),
+      { apiKey: 'k', fetch: scriptedFetch(stopChunks(), captured) },
+    )
+    await collect(provider.stream(request()))
+    assert.equal(captured.url, 'https://config.example/chat/completions')
+
+    const fromEnv: { url?: string; init?: RequestInit } = {}
+    const envProvider = createDeepSeekProviderFromConfig(
+      createInput(),
+      { apiKey: 'k', fetch: scriptedFetch(stopChunks(), fromEnv) },
+    )
+    await collect(envProvider.stream(request()))
+    assert.equal(fromEnv.url, 'https://env.example/chat/completions')
+  })
+
+  await withEnv({ DEEPSEEK_BASE_URL: undefined }, async () => {
+    const captured: { url?: string; init?: RequestInit } = {}
+    const provider = createDeepSeekProviderFromConfig(
+      createInput(),
+      { apiKey: 'k', fetch: scriptedFetch(stopChunks(), captured) },
+    )
+    await collect(provider.stream(request()))
+    assert.equal(captured.url, 'https://api.deepseek.com/chat/completions')
+  })
+})
+
+test('createDeepSeekProviderFromConfig reads the key env named by config', async () => {
+  await withEnv({ HARNESS_TEST_DEEPSEEK_KEY: 'env-key', DEEPSEEK_API_KEY: undefined }, async () => {
+    const captured: { url?: string; init?: RequestInit } = {}
+    const provider = createDeepSeekProviderFromConfig(
+      createInput({ apiKeyEnv: 'HARNESS_TEST_DEEPSEEK_KEY' }),
+      { fetch: scriptedFetch(stopChunks(), captured) },
+    )
+    await collect(provider.stream(request()))
+    assert.equal(headersOf(captured).get('authorization'), 'Bearer env-key')
+  })
+})
+
+test('reasoningEffort is mapped to reasoning_effort on the wire', async () => {
+  const captured: { url?: string; init?: RequestInit } = {}
+  const provider = createDeepSeekProviderFromConfig(
+    createInput(),
+    { apiKey: 'k', fetch: scriptedFetch(stopChunks(), captured) },
+  )
+  await collect(provider.stream(request({ reasoningEffort: 'high' })))
+  const body = JSON.parse(String(captured.init?.body)) as Record<string, unknown>
+  assert.equal(body.reasoning_effort, 'high')
 })

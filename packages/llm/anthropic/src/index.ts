@@ -13,6 +13,8 @@ import type {
   FinishReason,
   LlmMessage,
   LlmProvider,
+  LlmProviderCreateInput,
+  LlmProviderDescriptor,
   LlmUsage,
   StreamEvent,
   ToolSchema,
@@ -20,6 +22,34 @@ import type {
 import type { AnthropicOptions } from './types.ts'
 
 export * from './types.ts'
+
+/**
+ * Anthropic provider 的静态描述。
+ *
+ * 目录留空：模型由部署与端点决定，这里不猜厂商清单。
+ */
+export const anthropicDescriptor: LlmProviderDescriptor = Object.freeze({
+  id: 'anthropic',
+  label: 'Anthropic',
+  settingsKey: 'llm.anthropic',
+  defaultBaseURL: 'https://api.anthropic.com',
+  baseURLEnv: Object.freeze(['ANTHROPIC_BASE_URL']),
+  apiKeyEnv: Object.freeze(['ANTHROPIC_API_KEY']),
+  models: Object.freeze([]),
+})
+
+/**
+ * 按顺序取第一个已设置且非空的环境变量值。
+ * @param names - 环境变量名列表；省略或为空时直接返回 undefined。
+ * @returns 首个非空值；全部缺失时为 undefined。
+ */
+function firstEnv(names: readonly string[] | undefined): string | undefined {
+  for (const name of names ?? []) {
+    const value = process.env[name]
+    if (value !== undefined && value.trim() !== '') return value
+  }
+  return undefined
+}
 
 /** Anthropic 的 content block。 */
 type WireBlock =
@@ -189,6 +219,8 @@ export class AnthropicProvider implements LlmProvider {
     }
     const doFetch = this.#fetch ?? fetch
     const { system, messages } = toWire(request.messages)
+    // reasoningEffort 不映射：Messages API 没有对应的请求字段（见 README 的
+    // Known Limitations）；这里不猜、不改写，调用方可自行忽略。
     const response = await doFetch(`${this.#baseUrl}/v1/messages`, {
       method: 'POST',
       headers: {
@@ -279,4 +311,34 @@ export class AnthropicProvider implements LlmProvider {
  */
 export function createAnthropicProvider(options: AnthropicOptions = {}): LlmProvider {
   return new AnthropicProvider(options)
+}
+
+/**
+ * 由描述与调用方配置构造一个 Anthropic provider。
+ *
+ * 解析顺序：baseURL 取 `config.baseURL`、`ANTHROPIC_BASE_URL`、描述里的默认值；
+ * apiKey 取 `options.apiKey`、`config.apiKeyEnv` 指定的环境变量、描述里的第一个
+ * 密钥环境变量；密钥环境变量名同时传给 provider，用于缺 key 时的报错文本。
+ * 配置合法性由 registry 的 `mountProvider()`/`configure()` 负责，这里不再重复校验。
+ * @param input - 本次调用的 route 与当前生效的配置。
+ * @param options - 显式 apiKey 与可注入的 fetch（测试用）。
+ * @returns 为这次调用服务的 provider。
+ */
+export function createAnthropicProviderFromConfig(
+  input: LlmProviderCreateInput,
+  options: { apiKey?: string; fetch?: typeof fetch } = {},
+): LlmProvider {
+  const apiKeyEnv = input.config.apiKeyEnv
+    ?? anthropicDescriptor.apiKeyEnv?.[0]
+    ?? 'ANTHROPIC_API_KEY'
+  const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  return createAnthropicProvider({
+    apiKeyEnv,
+    baseUrl: input.config.baseURL
+      ?? firstEnv(anthropicDescriptor.baseURLEnv)
+      ?? anthropicDescriptor.defaultBaseURL
+      ?? 'https://api.anthropic.com',
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+  })
 }

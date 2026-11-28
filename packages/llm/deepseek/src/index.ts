@@ -8,9 +8,42 @@
  */
 
 import { OpenAICompatibleProvider } from '@new-harness/llm-openai'
+import type { LlmProvider, LlmProviderCreateInput, LlmProviderDescriptor } from '@new-harness/llm'
 import type { DeepSeekOptions } from './types.ts'
 
 export * from './types.ts'
+
+/**
+ * DeepSeek provider 的静态描述。
+ *
+ * 只列官方文档里的两个模型 id 与显示名；上下文窗口、输出上限、推理力度
+ * 等数值没有随包证据，因此不声明。
+ */
+export const deepseekDescriptor: LlmProviderDescriptor = Object.freeze({
+  id: 'deepseek',
+  label: 'DeepSeek',
+  settingsKey: 'llm.deepseek',
+  defaultBaseURL: 'https://api.deepseek.com',
+  baseURLEnv: Object.freeze(['DEEPSEEK_BASE_URL']),
+  apiKeyEnv: Object.freeze(['DEEPSEEK_API_KEY']),
+  models: Object.freeze([
+    Object.freeze({ id: 'deepseek-chat', label: 'DeepSeek Chat' }),
+    Object.freeze({ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }),
+  ]),
+})
+
+/**
+ * 按顺序取第一个已设置且非空的环境变量值。
+ * @param names - 环境变量名列表；省略或为空时直接返回 undefined。
+ * @returns 首个非空值；全部缺失时为 undefined。
+ */
+function firstEnv(names: readonly string[] | undefined): string | undefined {
+  for (const name of names ?? []) {
+    const value = process.env[name]
+    if (value !== undefined && value.trim() !== '') return value
+  }
+  return undefined
+}
 
 /** DeepSeek 的流式 provider。 */
 export class DeepSeekProvider extends OpenAICompatibleProvider {
@@ -35,4 +68,32 @@ export class DeepSeekProvider extends OpenAICompatibleProvider {
  */
 export function createDeepSeekProvider(options: DeepSeekOptions = {}): DeepSeekProvider {
   return new DeepSeekProvider(options)
+}
+
+/**
+ * 由描述与调用方配置构造一个 DeepSeek provider。
+ *
+ * 解析顺序：baseURL 取 `config.baseURL`、`DEEPSEEK_BASE_URL`、描述里的默认值；
+ * apiKey 取 `options.apiKey`、`config.apiKeyEnv` 指定的环境变量、描述里的第一个
+ * 密钥环境变量；密钥环境变量名同时传给 provider，用于缺 key 时的报错文本。
+ * 配置合法性由 registry 的 `mountProvider()`/`configure()` 负责，这里不再重复校验。
+ * @param input - 本次调用的 route 与当前生效的配置。
+ * @param options - 显式 apiKey 与可注入的 fetch（测试用）。
+ * @returns 为这次调用服务的 provider。
+ */
+export function createDeepSeekProviderFromConfig(
+  input: LlmProviderCreateInput,
+  options: { apiKey?: string; fetch?: typeof fetch } = {},
+): LlmProvider {
+  const apiKeyEnv = input.config.apiKeyEnv ?? deepseekDescriptor.apiKeyEnv?.[0] ?? 'DEEPSEEK_API_KEY'
+  const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  return createDeepSeekProvider({
+    apiKeyEnv,
+    baseUrl: input.config.baseURL
+      ?? firstEnv(deepseekDescriptor.baseURLEnv)
+      ?? deepseekDescriptor.defaultBaseURL
+      ?? 'https://api.deepseek.com',
+    ...(apiKey === undefined ? {} : { apiKey }),
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+  })
 }
