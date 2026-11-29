@@ -102,7 +102,7 @@ REPL 内：
 
 `new-harness profile install <spec> | remove <name> | sync | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` 管理装进 `<home>/profiles/<name>/` 的 bundle 包，profile 缺省 `default`。`install` 在 profile 的 `package.json` 缺失时先写最小清单，在该目录跑 `npm install --no-audit --no-fund --ignore-scripts <spec>`，打印装上的包名/版本/`engines.newHarness`，并把包名追加进 profile 的 `bundles`；声明的 `engines.newHarness` 不接受宿主版本时，安装失败、把包卸掉、以退出码 1 结束并把原因写到 stderr。`sync` 按 profile 的 `package.json` 重装依赖（不带 spec），打印从 profile 目录解析到的 bundle；解析不到的以 `profile:` warning 写 stderr、不让命令失败（丢 `node_modules` 或 profile 换机器后用它）。`remove` 卸载包、从 `bundles` 删掉名字（原本不在清单里时打印 `bundle "x" is not in profile "y"`）、删掉变空的 `node_modules/@scope` 目录，并清掉该包在 `package-lock.json` 里的残留记录，所以本地 `file:` 依赖不会留一条指向源目录的 `extraneous`。`list` 每行打印一个 bundle 名。`--pm pnpm`（或简写 `--pnpm`）只透传、这里没测过；npm 是缺省也是支持路径。
 
-profile 的优先级是显式 flag > `<home>/settings.json` > profile 行 > `createHarness` 缺省；`--preset` 会压过非缺省的 profile `route` 行。整个解析后的 profile 会传给 `createHarness`，所以 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；应用不了的 `compose` 条目（未知行 id、缺失 insert 锚点）以 `profile: compose: ...` 写到 stderr，不阻断会话；`--dump-profile` 的输出同时带 `bundles`/`compose`。三个 dump flag 都是独立的只读退出：`--dump-profile` 只读清单，`--dump-config` 与 `--dump-config-schema` 先加载 bundle（加载失败退出码 1），所以打印的是真正会挂载的行。`run` 也接受这些 flag，且不需要 prompt。
+配置优先级（含行挂载的例外）只在根 README 的“配置优先级”一节维护；`--preset` 会压过非缺省的 profile `route` 行。整个解析后的 profile 会传给 `createHarness`，所以 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；应用不了的 `compose` 条目（未知行 id、缺失 insert 锚点）以 `profile: compose: ...` 写到 stderr，不阻断会话；`--dump-profile` 的输出同时带 `bundles`/`compose`。三个 dump flag 都是独立的只读退出：`--dump-profile` 只读清单，`--dump-config` 与 `--dump-config-schema` 先加载 bundle（加载失败退出码 1），所以打印的是真正会挂载的行。`run` 也接受这些 flag，且不需要 prompt。
 
 ## Known Limitations
 

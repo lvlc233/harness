@@ -20,6 +20,25 @@
 
 `@new-harness/base` 挂载服务、工具、会话、模式和宿主共享件。组装仍是代码（`createHarness(options)`），但装配与能力开关都可以从 profile 覆盖：`<home>/profiles/<name>/profile.json` 的 `bundles` 选择加载哪些 bundle 包（缺省 `@new-harness/bundle-core` → `bundle-tools` → `bundle-host`），`compose` 给这些行打补丁（`disabled: true` 删行、`config` 整行替换、`insert.before/after` 重排），`rows` 按能力 id 覆盖 `system-prompt`、`route`、`compaction`、`environment`、`plugins`、`memory`、`session-tools`、`sandbox`、`lsp`、`goal`、`schedule`、`feedback`、`subagents`、`team`、`retries`，`disabled: true` 删除一行；`default` 隐式、无文件。行 `config` 会被行真的读取：`compose` 写 `{ "id": "sandbox", "config": { "enabled": false } }` 就不挂 sandbox provider，写 `{ "id": "compaction", "config": { "mode": "summary" } }` 就换成摘要压缩器；config 没写的字段回落到 `createHarness` 选项，不写 config 时行为不变。不传 profile 时组装出的行集合与顺序与切片 1 的硬编码完全一致。CLI 与 Web 用 `--profile <name>` 选择；CLI 的 `--dump-profile` 打印解析结果（含 bundles/compose），`--dump-config` 在加载 bundle 后打印真正会挂载的行（`disabled`/`insert` 已生效），`--dump-config-schema` 打印 `profile.json` 的 JSON Schema（每个能力行与已加载的 bundle 行一个 `id` 钉住的分支，`rows[].config` 与 `compose[].config` 都带该行字段级 schema）。Web 在存在 `<home>/profiles/<name>/profile.json` 时热重载：文件内容变化后以同一 session id 重建活跃 harness，`/api/profile` 暴露 profile 名、内容 sha1 revision、bundle 名与组合行 id；CLI 也监听该文件，并在两次输入之间按新行重建 harness（沿用同一 session id，失败保留旧 harness）。`profile install <spec>` 把 bundle 包装进 `<home>/profiles/<name>/`（缺省 npm）并写回 `bundles`；`profile sync` 在 `node_modules` 丢失或换机器后按 `package.json` 重装，并报告哪些 `bundles` 仍解析不到（warning，不失败）；`profile remove` 卸载后清掉空的 `node_modules/@scope` 目录与 lock 里该包的 extraneous 记录；bundle 用可选的 `engines.newHarness` 声明宿主兼容性，未声明视为兼容，不兼容时安装回滚、不落清单。profile 也决定运行时数据根：`default` 用 base home，其它 profile 的会话、`settings.json`、presets、commands 与插件数据都落在它自己的目录 `<home>/profiles/<name>`（`profileDataHome()`）。
 
+### 配置优先级
+
+从低到高，后应用的层覆盖前面的层；唯一的例外写在下面。别再在别处复述这张表，改规则只改这里。
+
+| 层 | 内容 | 说明 |
+|---|---|---|
+| 1 | 内置缺省 | `createHarness` 与各 bundle 行的默认值 |
+| 2 | bundle 行 | `bundles` 决定挂哪些行；行自身的默认行为 |
+| 3 | profile | `rows` 按 id 覆盖能力行；`compose` 的 `disabled` / `insert` / 整行 `config` 补丁 |
+| 4 | `settings.json` | CLI 入口的用户默认（provider / model / preset / cwd），覆盖 profile 行 |
+| 5 | CLI flags | 显式选择（route、preset、sandbox、read-only、approval、retries、生成参数）最高 |
+| 6 | preset | 模式自带的 prompt / model / tools / readOnly；显式 `--preset` 压过 profile 的 `route` 行 |
+| 7 | `llm.json` | provider 的 baseURL / 密钥环境变量 / 模型元数据；低于显式 route 与生成参数 |
+| 8 | 生成参数 | 显式 flag > profile `route` 行 > `llm.json` provider 默认 > 模型 `maxOutputTokens` 上限 |
+
+例外：**行挂载参数**（`rows[].config` / `compose[].config`）与 CLI flags 冲突时，profile 的 config 胜，CLI flag 只补 config 没写的字段。原因是 bundle 行先读 mount 的 config、缺字段才回落 `HarnessOptions`——profile 是部署期权威，CLI 是运行时选择。
+
+`--dump-profile` / `--dump-config` 打印的是第 3 层之后真正会挂载的行；各层自己的值分别用 `providers`、`settings`、`sessions` 等命令查看。
+
 ### agent 模式
 
 一个 preset 文件同时决定：
