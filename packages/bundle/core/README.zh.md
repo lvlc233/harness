@@ -64,7 +64,9 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 
 `session` 不打开会话：它把会话 id 留在 `state.requestedSession`。打开、建 agent、挂“会话之后”的行都是入口（`@new-harness/base`）的事，这样 `composeHarness()` 不依赖 record，Web host 也能自己决定会话何时开始。
 
-provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件是 `({}, [])`，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
+provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件是 `({}, [])`，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目也可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
+
+`HarnessOptions.generation` 装入口解析出的显式生成参数（CLI flag 覆盖 profile route 行）；`@new-harness/base` 把它作为 `controls` 放进 loop 绑定，loop 每步把它与这里的 provider 默认值合并。
 
 ## Further Exploration
 

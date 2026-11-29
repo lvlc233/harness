@@ -255,6 +255,46 @@ function readInteger(
 }
 
 /**
+ * 读一个可选正整数字段。
+ * @param config - 行配置。
+ * @param key - 字段名。
+ * @param where - 报错定位前缀。
+ * @returns 字段值；字段不存在时为 undefined。
+ */
+function readPositiveInteger(
+  config: Readonly<Record<string, unknown>>,
+  key: string,
+  where: string,
+): number | undefined {
+  const value = config[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`${where}: config.${key} must be a positive integer, got ${describeValue(value)}`)
+  }
+  return value
+}
+
+/**
+ * 读一个可选采样温度字段。
+ * @param config - 行配置。
+ * @param key - 字段名。
+ * @param where - 报错定位前缀。
+ * @returns 字段值；字段不存在时为 undefined。
+ */
+function readTemperature(
+  config: Readonly<Record<string, unknown>>,
+  key: string,
+  where: string,
+): number | undefined {
+  const value = config[key]
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 2) {
+    throw new Error(`${where}: config.${key} must be a number within [0,2], got ${describeValue(value)}`)
+  }
+  return value
+}
+
+/**
  * 读一个可选的字符串数组字段。
  * @param config - 行配置。
  * @param key - 字段名。
@@ -329,13 +369,27 @@ function rowOptions(row: ProfileRow, where: string): Partial<ProfileOptions> {
       return text === undefined ? {} : { systemPrompt: text }
     }
     case 'route': {
-      assertKeys(config, ['provider', 'model'], where)
+      assertKeys(config, ['provider', 'model', 'reasoningEffort', 'maxTokens', 'temperature'], where)
       const provider = readString(config, 'provider', where)
       const model = readString(config, 'model', where)
       if (provider === undefined || model === undefined) {
         throw new Error(`${where}: config.provider and config.model are both required`)
       }
-      return { route: Object.freeze({ provider, model }) }
+      const reasoningEffort = readString(config, 'reasoningEffort', where)
+      const maxTokens = readPositiveInteger(config, 'maxTokens', where)
+      const temperature = readTemperature(config, 'temperature', where)
+      return {
+        route: Object.freeze({ provider, model }),
+        ...(reasoningEffort === undefined && maxTokens === undefined && temperature === undefined
+          ? {}
+          : {
+            generation: Object.freeze({
+              ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+              ...(maxTokens === undefined ? {} : { maxTokens }),
+              ...(temperature === undefined ? {} : { temperature }),
+            }),
+          }),
+      }
     }
     case 'compaction': {
       assertKeys(config, ['mode', 'maxHistoryChars'], where)
@@ -1005,6 +1059,9 @@ const CAPABILITY_CONFIG_SCHEMAS: Readonly<Record<string, Readonly<Record<string,
     properties: Object.freeze({
       provider: Object.freeze({ type: 'string', minLength: 1 }),
       model: Object.freeze({ type: 'string', minLength: 1 }),
+      reasoningEffort: Object.freeze({ type: 'string', minLength: 1 }),
+      maxTokens: Object.freeze({ type: 'integer', minimum: 1 }),
+      temperature: Object.freeze({ type: 'number', minimum: 0, maximum: 2 }),
     }),
     required: Object.freeze(['provider', 'model']),
     additionalProperties: false,

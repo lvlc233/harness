@@ -64,7 +64,9 @@ The order is the dependency order, and it also reproduces the mount order of the
 
 `session` does not open the session: it leaves the id in `state.requestedSession`. Opening, creating the agent, and mounting the post-session rows are the entrance's (`@new-harness/base`) job, which keeps `composeHarness()` free of a record dependency and lets the Web host decide when a session starts.
 
-The provider helpers are moved verbatim from `@new-harness/base`. `llm.json` is read once per compose, never blocks startup, and every diagnostic is a warning: a missing file is `({}, [])`, a syntax error is one warning, and a structurally valid file with bad fields keeps the good parts and warns per bad path. A rejected provider configuration is recorded as a warning and the provider stays `configured: false` while the rest keep working.
+The provider helpers are moved verbatim from `@new-harness/base`. `llm.json` is read once per compose, never blocks startup, and every diagnostic is a warning: a missing file is `({}, [])`, a syntax error is one warning, and a structurally valid file with bad fields keeps the good parts and warns per bad path. A provider entry may also carry generation defaults (`reasoningEffort`, `maxTokens`, `temperature`); a bad value drops only that field with a warning, and `prepareCall()` layers the surviving defaults under explicit call controls. A rejected provider configuration is recorded as a warning and the provider stays `configured: false` while the rest keep working.
+
+`HarnessOptions.generation` carries the explicit generation values resolved by the entrance (CLI flags over the profile route row); `@new-harness/base` puts it into the loop binding as `controls`, and the loop merges it with these provider defaults per step.
 
 ## Further Exploration
 

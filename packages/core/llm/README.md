@@ -102,28 +102,29 @@ const models = ctx.llm.listModels('stub')  // descriptor catalog + config overri
 const model = ctx.llm.resolveModel({ provider: 'stub', model: 'stub-1' })
 ```
 
-A configuration is validated without throwing: `baseURL` must be a non-empty `http://` or `https://` URL, `apiKeyEnv` a non-empty string, and `models` follows the descriptor catalog rules. When it fails, the provider's view gets `configured: false` and an `error` naming the field; the previous good configuration is left untouched, other providers keep working, and calling that provider throws `LLM_PROVIDER_CONFIG`. Configuring an unregistered provider throws `LLM_NO_PROVIDER`. A valid configuration replaces the previous one, clears the error, and re-merges its `models` over the descriptor catalog — same id overrides, new id appends.
+A configuration is validated without throwing: `baseURL` must be a non-empty `http://` or `https://` URL, `apiKeyEnv` a non-empty string, `models` follows the descriptor catalog rules, and the optional provider defaults `reasoningEffort` (non-empty string), `maxTokens` (positive integer), and `temperature` (finite number in `[0, 2]`) follow the same checks as call controls. When it fails, the provider's view gets `configured: false` and an `error` naming the field; the previous good configuration is left untouched, other providers keep working, and calling that provider throws `LLM_PROVIDER_CONFIG`. Configuring an unregistered provider throws `LLM_NO_PROVIDER`. A valid configuration replaces the previous one, clears the error, and re-merges its `models` over the descriptor catalog — same id overrides, new id appends.
 
 ### Prepare call controls
 
-`prepareCall(route, controls?)` validates the controls and returns `{ route, model?, reasoningEffort?, maxTokens? }`, frozen, ready to spread into a request. It never mutates a request and never calls a provider.
+`prepareCall(route, controls?)` validates the controls and returns `{ route, model?, reasoningEffort?, maxTokens?, temperature? }`, frozen, ready to spread into a request. It never mutates a request and never calls a provider.
 
 ```text
 const prepared = ctx.llm.prepareCall(
   { provider: 'stub', model: 'stub-1' },
-  { reasoningEffort: 'high', maxTokens: 64 },
+  { reasoningEffort: 'high', temperature: 0.2 },
 )
-// { route: { provider: 'stub', model: 'stub-1' }, model: {...}, reasoningEffort: 'high', maxTokens: 64 }
+// { route: { provider: 'stub', model: 'stub-1' }, model: {...}, reasoningEffort: 'high', temperature: 0.2 }
 
 const request = {
   ...chatRequest,
   route: prepared.route,
   ...(prepared.reasoningEffort === undefined ? {} : { reasoningEffort: prepared.reasoningEffort }),
   ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
+  ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
 }
 ```
 
-The controls themselves are checked first — a given `reasoningEffort` must be non-empty, a given `maxTokens` a positive integer, otherwise `LLM_INVALID_CALL_CONFIG`. When the model is not in the catalog, the controls come back unchanged and no model-level check runs: an unlisted id is still callable. When the model is listed, a declared `reasoningEfforts` list must contain the requested id (its ids are named in the error otherwise), a declared `maxOutputTokens` becomes the `maxTokens` default and rejects a larger explicit value, and anything not declared stays `undefined` rather than being guessed.
+Values resolve in three layers: explicit `controls` first, then the provider configuration's `reasoningEffort` / `maxTokens` / `temperature`, then the model metadata (`maxOutputTokens` becomes `maxTokens` only when neither of the first two supplied one; the metadata has no effort or temperature default). The controls themselves are checked first — a given `reasoningEffort` must be non-empty, a given `maxTokens` a positive integer, a given `temperature` within `[0, 2]`, otherwise `LLM_INVALID_CALL_CONFIG`. When the model is not in the catalog, the merged controls come back unchanged and no model-level check runs: an unlisted id is still callable. When the model is listed, a declared `reasoningEfforts` list must contain the result (its ids are named in the error otherwise), a declared `maxOutputTokens` caps `maxTokens` and rejects a larger value (including a larger provider default), and anything not declared stays `undefined` rather than being guessed.
 
 ### Call once and get a reply
 
@@ -276,13 +277,17 @@ The catalog is pure metadata: a registration stores the normalized descriptor di
 prepareCall(route, controls?):
   assertValidControls(controls)                  -> throw LLM_INVALID_CALL_CONFIG
   model = resolveModel(route)
-  if model === undefined: return frozen { route, ...controls }     (no model-level check)
-  if model.reasoningEfforts declares ids and controls.reasoningEffort is given:
+  defaults = registered provider configuration
+  reasoningEffort = controls.reasoningEffort ?? defaults.reasoningEffort
+  temperature     = controls.temperature     ?? defaults.temperature
+  maxTokens       = controls.maxTokens       ?? defaults.maxTokens
+  if model === undefined: return frozen { route, reasoningEffort?, maxTokens?, temperature? }  (no model-level check)
+  if model.reasoningEfforts declares ids and reasoningEffort is given:
     must be one of them                           -> throw LLM_INVALID_CALL_CONFIG
   if model.maxOutputTokens:
-    maxTokens = controls.maxTokens ?? model.maxOutputTokens
-    reject controls.maxTokens > model.maxOutputTokens -> throw LLM_INVALID_CALL_CONFIG
-  return Object.freeze({ route, model, reasoningEffort?, maxTokens? })
+    maxTokens = maxTokens ?? model.maxOutputTokens
+    reject maxTokens > model.maxOutputTokens -> throw LLM_INVALID_CALL_CONFIG
+  return Object.freeze({ route, model, reasoningEffort?, maxTokens?, temperature? })
 ```
 
 `prepareCall()` is a pure read: it builds a new frozen object and never writes to the caller's `route` or `controls`, and the same catalog is consulted as `listModels()` reports. The returned route is a fresh frozen copy, so a caller can spread the prepared values into a `ChatRequest` without sharing mutable state.

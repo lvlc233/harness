@@ -102,28 +102,29 @@ const models = ctx.llm.listModels('stub')  // 描述目录 + 配置覆盖，按 
 const model = ctx.llm.resolveModel({ provider: 'stub', model: 'stub-1' })
 ```
 
-配置校验不抛错：`baseURL` 必须是非空的 `http://` 或 `https://` 地址，`apiKeyEnv` 必须是非空字符串，`models` 遵循描述的目录规则。校验失败时，该 provider 的视图变成 `configured: false`，`error` 点名字段；上一份合法配置保持不动，其它 provider 照常可用，调用该 provider 抛 `LLM_PROVIDER_CONFIG`。配置未注册的 provider 抛 `LLM_NO_PROVIDER`。合法配置会替换上一份配置、清掉 error，并把它的 `models` 重新合并到描述目录上——同 id 覆盖，新 id 追加。
+配置校验不抛错：`baseURL` 必须是非空的 `http://` 或 `https://` 地址，`apiKeyEnv` 必须是非空字符串，`models` 遵循描述的目录规则；可选的 provider 默认值 `reasoningEffort`（非空字符串）、`maxTokens`（正整数）、`temperature`（`[0,2]` 内有限数）与调用控制参数同口径校验。校验失败时，该 provider 的视图变成 `configured: false`，`error` 点名字段；上一份合法配置保持不动，其它 provider 照常可用，调用该 provider 抛 `LLM_PROVIDER_CONFIG`。配置未注册的 provider 抛 `LLM_NO_PROVIDER`。合法配置会替换上一份配置、清掉 error，并把它的 `models` 重新合并到描述目录上——同 id 覆盖，新 id 追加。
 
 ### 组装调用参数
 
-`prepareCall(route, controls?)` 校验控制参数并返回冻结的 `{ route, model?, reasoningEffort?, maxTokens? }`，可直接摊进请求。它不改写请求，也不调用 provider。
+`prepareCall(route, controls?)` 校验控制参数并返回冻结的 `{ route, model?, reasoningEffort?, maxTokens?, temperature? }`，可直接摊进请求。它不改写请求，也不调用 provider。
 
 ```text
 const prepared = ctx.llm.prepareCall(
   { provider: 'stub', model: 'stub-1' },
-  { reasoningEffort: 'high', maxTokens: 64 },
+  { reasoningEffort: 'high', temperature: 0.2 },
 )
-// { route: { provider: 'stub', model: 'stub-1' }, model: {...}, reasoningEffort: 'high', maxTokens: 64 }
+// { route: { provider: 'stub', model: 'stub-1' }, model: {...}, reasoningEffort: 'high', temperature: 0.2 }
 
 const request = {
   ...chatRequest,
   route: prepared.route,
   ...(prepared.reasoningEffort === undefined ? {} : { reasoningEffort: prepared.reasoningEffort }),
   ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
+  ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
 }
 ```
 
-先校验控制参数本身：给出 `reasoningEffort` 时必须非空，给出 `maxTokens` 时必须是正整数，否则抛 `LLM_INVALID_CALL_CONFIG`。模型不在目录里时原样返回控制参数，不做模型级校验：没列出的 id 仍然可以调用。模型在目录里时，声明了 `reasoningEfforts` 就必须命中其中一个 id（没命中时错误里列出可用 id），声明了 `maxOutputTokens` 就把它作为 `maxTokens` 默认值并拒绝更大的显式值，没声明的值保持 `undefined`，不猜。
+取值分三层：显式 `controls` 最先，其次是 provider 配置里的 `reasoningEffort` / `maxTokens` / `temperature`，最后是模型元数据（只有前两层都没给 `maxTokens` 时才用 `maxOutputTokens` 物化；元数据没有力度或温度默认）。先校验控制参数本身：给出 `reasoningEffort` 时必须非空，给出 `maxTokens` 时必须是正整数，给出 `temperature` 时必须在 `[0,2]` 内，否则抛 `LLM_INVALID_CALL_CONFIG`。模型不在目录里时返回合并后的控制参数，不做模型级校验：没列出的 id 仍然可以调用。模型在目录里时，声明了 `reasoningEfforts` 就必须命中其中一个 id（没命中时错误里列出可用 id），声明了 `maxOutputTokens` 就把它作为 `maxTokens` 的硬上限（超过就拒绝，provider 默认值同样受这一条约束），没声明的值保持 `undefined`，不猜。
 
 ### 调用一次并拿到回复
 
@@ -276,13 +277,17 @@ describe(registration):
 prepareCall(route, controls?):
   assertValidControls(controls)                  -> throw LLM_INVALID_CALL_CONFIG
   model = resolveModel(route)
-  if model === undefined: return 冻结的 { route, ...controls }     (不做模型级校验)
-  if model.reasoningEfforts 声明了 id 且给了 controls.reasoningEffort:
+  defaults = 已注册 provider 的配置
+  reasoningEffort = controls.reasoningEffort ?? defaults.reasoningEffort
+  temperature     = controls.temperature     ?? defaults.temperature
+  maxTokens       = controls.maxTokens       ?? defaults.maxTokens
+  if model === undefined: return 冻结的 { route, reasoningEffort?, maxTokens?, temperature? }  (不做模型级校验)
+  if model.reasoningEfforts 声明了 id 且 reasoningEffort 有值:
     必须命中其一                                   -> throw LLM_INVALID_CALL_CONFIG
   if model.maxOutputTokens:
-    maxTokens = controls.maxTokens ?? model.maxOutputTokens
-    controls.maxTokens 超限                        -> throw LLM_INVALID_CALL_CONFIG
-  return Object.freeze({ route, model, reasoningEffort?, maxTokens? })
+    maxTokens = maxTokens ?? model.maxOutputTokens
+    maxTokens 超过 model.maxOutputTokens           -> throw LLM_INVALID_CALL_CONFIG
+  return Object.freeze({ route, model, reasoningEffort?, maxTokens?, temperature? })
 ```
 
 `prepareCall()` 是纯读取：它构造一个新的冻结对象，从不写调用方的 `route` 或 `controls`，查的就是 `listModels()` 报告的那份目录。返回的 route 是新的冻结拷贝，调用方把它摊进 `ChatRequest` 时不会共享可变状态。

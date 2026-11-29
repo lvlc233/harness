@@ -271,7 +271,7 @@ export interface LlmProviderDescriptor {
   readonly probeModels?: LlmModelProbe
 }
 
-/** 调用方可覆盖的 provider 配置；不含密钥本身，只含密钥所在的环境变量名。 */
+/** 调用方可覆盖的 provider 配置：端点、密钥来源、模型目录与生成参数默认值；不含密钥本身。 */
 export interface LlmProviderConfig {
   /** 覆盖 baseURL；给出时必须以 `http://` 或 `https://` 开头。 */
   readonly baseURL?: string
@@ -279,6 +279,24 @@ export interface LlmProviderConfig {
   readonly apiKeyEnv?: string
   /** 覆盖或追加模型目录；与描述里的目录按 `id` 合并。 */
   readonly models?: readonly LlmModelInfo[]
+  /**
+   * 该 provider 的默认推理力度；请求未显式给出时由 `prepareCall()` 采用。
+   *
+   * 给出时必须是非空字符串；是否可用仍由模型目录的 `reasoningEfforts` 校验。
+   */
+  readonly reasoningEffort?: string
+  /**
+   * 该 provider 的默认输出 token 上限；请求未显式给出时由 `prepareCall()` 采用。
+   *
+   * 给出时必须是正整数；模型的 `maxOutputTokens` 仍是硬上限。
+   */
+  readonly maxTokens?: number
+  /**
+   * 该 provider 的默认采样温度；请求未显式给出时由 `prepareCall()` 采用。
+   *
+   * 给出时必须在 [0,2] 内。
+   */
+  readonly temperature?: number
 }
 
 /** `listProviders()` 返回的 provider 视图：描述、合并后的目录与配置状态。 */
@@ -303,19 +321,22 @@ export interface LlmProviderInfo {
   readonly error?: string
 }
 
-/** 一次调用可调的控制参数；由 `prepareCall()` 按模型目录校验。 */
+/** 一次调用可调的控制参数；由 `prepareCall()` 按 provider 默认值与模型目录校验。 */
 export interface LlmCallControls {
   /** 推理力度；给出时必须非空，且命中模型声明的可用力度。 */
   readonly reasoningEffort?: string
   /** 输出 token 上限；给出时必须是正整数。 */
   readonly maxTokens?: number
+  /** 采样温度；给出时必须在 [0,2] 内。 */
+  readonly temperature?: number
 }
 
 /**
  * `prepareCall()` 组装出的调用参数。
  *
  * `model` 只在该模型出现在目录里时给出；其余字段是校验、物化后的结果，
- * 可以直接和 `ChatRequest` 合并使用。
+ * 可以直接和 `ChatRequest` 合并使用。控制参数的取值顺序是：
+ * 显式 controls > provider 配置默认值 > 模型元数据默认值。
  */
 export interface LlmPreparedCall {
   /** 本次要调用的 route。 */
@@ -326,6 +347,8 @@ export interface LlmPreparedCall {
   readonly reasoningEffort?: string
   /** 校验通过或按模型上限物化后的输出 token 上限。 */
   readonly maxTokens?: number
+  /** 校验通过的采样温度。 */
+  readonly temperature?: number
 }
 
 /** `mountProvider()` 的构建器在每次构建 provider 时收到的输入。 */

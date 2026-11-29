@@ -281,14 +281,14 @@ test('7) apiKey 从 config.apiKeyEnv 读取', async () => {
   })
 })
 
-test('8) reasoningEffort 不映射到 wire（Known Limitations）', async () => {
+test('8) reasoningEffort 不进 reasoning_effort 字段，而是映射成 thinking block', async () => {
   const captured: Captured = {}
   await drain(
     createAnthropicProviderFromConfig(createInput(), { apiKey: 'k', fetch: capturingFetch(captured) }),
-    { reasoningEffort: 'high' },
+    { reasoningEffort: 'high', maxTokens: 16_384 },
   )
   assert.equal(Object.hasOwn(captured.body ?? {}, 'reasoning_effort'), false)
-  assert.equal(Object.hasOwn(captured.body ?? {}, 'thinking'), false)
+  assert.deepEqual(captured.body?.thinking, { type: 'enabled', budget_tokens: 8_192 })
 })
 
 test('9) HTTP 状态分类：AUTH / RATE_LIMIT / CONTEXT_WINDOW / INVALID_REQUEST / PROVIDER_ERROR', async () => {
@@ -488,4 +488,61 @@ test('14) 模型探测在 timeoutMs 后超时，报 PROVIDER_ERROR 且文案带�
   )
   const elapsed = Date.now() - started
   assert.ok(elapsed < 1000, `probe waited ${elapsed}ms; it should use the injected timeout`)
+})
+
+test('15) reasoningEffort 映射成 thinking budget，并按 max_tokens 收敛', async () => {
+  const captured: Captured = {}
+  const provider = createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(captured) })
+  await drain(provider, { reasoningEffort: 'high', maxTokens: 16_384 })
+
+  assert.deepEqual(captured.body?.thinking, { type: 'enabled', budget_tokens: 8_192 })
+  assert.equal(captured.body?.max_tokens, 16_384)
+
+  // 预算必须小于 max_tokens：high 的 8K 放不进 4096，收敛到 4095。
+  const tight: Captured = {}
+  await drain(
+    createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(tight) }),
+    { reasoningEffort: 'high', maxTokens: 4_096 },
+  )
+  assert.deepEqual(tight.body?.thinking, { type: 'enabled', budget_tokens: 4_095 })
+})
+
+test('16) 无对应档位或预算放不下时保持不映射', async () => {
+  const unknown: Captured = {}
+  await drain(
+    createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(unknown) }),
+    { reasoningEffort: 'ultra' },
+  )
+  assert.equal('thinking' in (unknown.body ?? {}), false)
+
+  // low 的 2K 预算需要 max_tokens 至少 2049；1024 时放不下，不猜更小的档位。
+  const tooSmall: Captured = {}
+  await drain(
+    createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(tooSmall) }),
+    { reasoningEffort: 'low', maxTokens: 1_024 },
+  )
+  assert.equal('thinking' in (tooSmall.body ?? {}), false)
+
+  // 没有 reasoningEffort：请求体不出现 thinking。
+  const plain: Captured = {}
+  await drain(createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(plain) }))
+  assert.equal('thinking' in (plain.body ?? {}), false)
+})
+
+test('17) thinking 开启时不发送 temperature，其余情况照常透传', async () => {
+  const thinking: Captured = {}
+  await drain(
+    createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(thinking) }),
+    { reasoningEffort: 'low', temperature: 0.2 },
+  )
+  assert.equal('temperature' in (thinking.body ?? {}), false)
+  assert.deepEqual(thinking.body?.thinking, { type: 'enabled', budget_tokens: 2_048 })
+
+  const plain: Captured = {}
+  await drain(
+    createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(plain) }),
+    { temperature: 0.2 },
+  )
+  assert.equal(plain.body?.temperature, 0.2)
+  assert.equal('thinking' in (plain.body ?? {}), false)
 })

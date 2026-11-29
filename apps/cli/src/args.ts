@@ -55,6 +55,9 @@ export interface ChatArgs {
   readonly sessionId?: string
   readonly provider?: string
   readonly model?: string
+  readonly reasoningEffort?: string
+  readonly maxTokens?: number
+  readonly temperature?: number
   readonly cwd?: string
   readonly home?: string
   readonly title?: string
@@ -113,6 +116,9 @@ export interface RunArgs {
   readonly sessionId?: string
   readonly provider?: string
   readonly model?: string
+  readonly reasoningEffort?: string
+  readonly maxTokens?: number
+  readonly temperature?: number
   readonly preset?: string
   readonly cwd?: string
   readonly home?: string
@@ -224,6 +230,9 @@ Chat options:
   --session <id>      open or create the given session
   --provider <name>   model provider (default: deepseek)
   --model <name>      model name (default: deepseek-chat)
+  --reasoning-effort <id>  reasoning effort for this run (overrides profile and llm.json defaults)
+  --max-tokens <n>    output token cap for this run (overrides profile and llm.json defaults)
+  --temperature <n>   sampling temperature within [0,2] (overrides profile and llm.json defaults)
   --cwd <dir>         working directory for tools
   --home <dir>        base harness home (default: .harness)
   --title <text>      display title for this session
@@ -289,6 +298,9 @@ Run options:
   --cwd <dir>         working directory for tools
   --provider <name>   model provider
   --model <name>      model name
+  --reasoning-effort <id>  reasoning effort for this run
+  --max-tokens <n>    output token cap for this run
+  --temperature <n>   sampling temperature within [0,2]
   --preset <name>     system prompt preset
   --session <id>      open or create the given session
   --resume            resume the latest session

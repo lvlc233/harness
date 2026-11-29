@@ -2,6 +2,9 @@
  * 把 profile 解析结果、宿主设置与显式 flag 合成 `createHarness` 的选项。
  *
  * 优先级：显式 flag > `<home>/settings.json` > profile 行 > createHarness 缺省。
+ * 生成参数（`reasoningEffort` / `maxTokens` / `temperature`）只有两段配置面：
+ * 显式 flag > profile 的 route 行；再往下的 llm.json provider 默认与模型元数据
+ * 默认由 `ctx.llm.prepareCall()` 在每次调用时合并，不在入口展开。
  * 除了把行映射成能力选项，还要把整个 {@link ResolvedProfile} 原样传下去——
  * `bundles` / `compose` 是组装期输入，不能从选项里反推。
  *
@@ -11,7 +14,7 @@
 import { DEFAULT_ROUTE } from '@new-harness/base'
 import type { HarnessOptions } from '@new-harness/base'
 import { rowsToOptions } from '@new-harness/profile'
-import type { ProfileRoute, ResolvedProfile } from '@new-harness/profile'
+import type { ProfileGeneration, ProfileRoute, ResolvedProfile } from '@new-harness/profile'
 import type { Settings } from '@new-harness/settings'
 import { readOnlyToolPolicy } from '@new-harness/tool-policy'
 
@@ -29,6 +32,12 @@ export interface HarnessFlagArgs {
   readonly provider?: string
   /** 显式模型。 */
   readonly model?: string
+  /** 显式推理力度。 */
+  readonly reasoningEffort?: string
+  /** 显式输出 token 上限。 */
+  readonly maxTokens?: number
+  /** 显式采样温度。 */
+  readonly temperature?: number
   /** 显式 preset。 */
   readonly preset?: string
   /** 是否恢复最近会话。 */
@@ -80,6 +89,32 @@ function resolveRoute(
 }
 
 /**
+ * 合并显式生成参数与 profile route 行声明的默认值。
+ *
+ * 每个字段单独回落：只给 `--max-tokens` 时，profile 的力度与温度仍然生效。
+ * 两者都没有的字段不出现，交给 `prepareCall()` 的 provider / 模型两层默认。
+ * @param flags - 显式 flag。
+ * @param profileGeneration - profile route 行声明的生成参数。
+ * @returns 要传给 createHarness 的 generation；全空时为 undefined。
+ */
+function resolveGeneration(
+  flags: HarnessFlagArgs,
+  profileGeneration: ProfileGeneration | undefined,
+): HarnessOptions['generation'] {
+  const reasoningEffort = flags.reasoningEffort ?? profileGeneration?.reasoningEffort
+  const maxTokens = flags.maxTokens ?? profileGeneration?.maxTokens
+  const temperature = flags.temperature ?? profileGeneration?.temperature
+  if (reasoningEffort === undefined && maxTokens === undefined && temperature === undefined) {
+    return undefined
+  }
+  return {
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    ...(maxTokens === undefined ? {} : { maxTokens }),
+    ...(temperature === undefined ? {} : { temperature }),
+  }
+}
+
+/**
  * 合成 CLI 的 harness 选项。
  * @param flags - 解析后的 chat/run 参数。
  * @param home - 已解析的 harness home。
@@ -96,18 +131,21 @@ export function harnessOptionsFromProfile(
   const profile = rowsToOptions(resolved.rows)
   const cwd = flags.cwd ?? settings.cwd
   const preset = flags.preset ?? settings.preset ?? profile.preset
-  // route 单独算：直接展开 profile 会把它的 route 一并带上，显式 preset 就压不过它。
-  const { route: profileRoute, ...profileCapabilities } = profile
+  // route 与 generation 单独算：直接展开 profile 会把它们一并带上，显式 preset
+  // 就压不过 route 行，显式 flag 也压不过 generation。
+  const { route: profileRoute, generation: profileGeneration, ...profileCapabilities } = profile
   const route = resolveRoute(
     flags.provider ?? settings.provider,
     flags.model ?? settings.model,
     preset,
     profileRoute,
   )
+  const generation = resolveGeneration(flags, profileGeneration)
   return {
     profile: resolved,
     ...profileCapabilities,
     ...(route === undefined ? {} : { route }),
+    ...(generation === undefined ? {} : { generation }),
     ...(cwd === undefined ? {} : { cwd }),
     home,
     ...(preset === undefined ? {} : { preset }),

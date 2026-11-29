@@ -898,3 +898,57 @@ test('25) discoverModels：未注册、无探测、成功结果与失败分类',
     },
   )
 })
+
+test('26) prepareCall 按「显式 > provider 默认 > 模型元数据」合并 temperature 与另外两个参数', async () => {
+  const ctx = await boot()
+  ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]), {
+    reasoningEffort: 'low',
+    maxTokens: 64,
+    temperature: 0.3,
+  })
+
+  // 没有显式 controls：三个字段都来自 provider 配置默认值。
+  const defaults = ctx.llm.prepareCall(ROUTE)
+  assert.equal(defaults.reasoningEffort, 'low')
+  assert.equal(defaults.maxTokens, 64)
+  assert.equal(defaults.temperature, 0.3)
+
+  // 显式 controls 逐字段覆盖 provider 默认值。
+  const explicit = ctx.llm.prepareCall(ROUTE, {
+    reasoningEffort: 'high',
+    maxTokens: 32,
+    temperature: 0,
+  })
+  assert.equal(explicit.reasoningEffort, 'high')
+  assert.equal(explicit.maxTokens, 32)
+  assert.equal(explicit.temperature, 0)
+
+  // 没有 provider 默认值时仍按模型元数据物化 maxTokens；力度与温度不猜。
+  const bare = await boot()
+  bare.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]))
+  const materialized = bare.llm.prepareCall(ROUTE)
+  assert.equal(materialized.reasoningEffort, undefined)
+  assert.equal(materialized.maxTokens, 256)
+  assert.equal(materialized.temperature, undefined)
+
+  // temperature 自身也要过 [0,2] 校验。
+  assert.throws(
+    () => ctx.llm.prepareCall(ROUTE, { temperature: 2.5 }),
+    llmError('LLM_INVALID_CALL_CONFIG'),
+  )
+  assert.throws(
+    () => ctx.llm.prepareCall(ROUTE, { temperature: Number.NaN }),
+    llmError('LLM_INVALID_CALL_CONFIG'),
+  )
+
+  // provider 默认值同样过模型级校验：力度不在声明列表、maxTokens 超上限都拒绝。
+  ctx.llm.configure('stub', { reasoningEffort: 'ultra' })
+  assert.throws(() => ctx.llm.prepareCall(ROUTE), llmError('LLM_INVALID_CALL_CONFIG'))
+  ctx.llm.configure('stub', { maxTokens: 257 })
+  assert.throws(() => ctx.llm.prepareCall(ROUTE), /exceeds maxOutputTokens/)
+
+  // 非法配置默认值让 provider 不可用，错误点名字段。
+  const rejected = ctx.llm.configure('stub', { temperature: 2.5 })
+  assert.equal(rejected.configured, false)
+  assert.match(rejected.error ?? '', /config\.temperature/)
+})

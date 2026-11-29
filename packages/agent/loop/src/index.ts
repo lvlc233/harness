@@ -23,7 +23,7 @@ import type {
 } from '@new-harness/agent'
 import type { CallId, Message, Record as RecordLog, RecordId } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
-import type { FinishReason, LlmFailureCode, LlmMessage, LlmUsage } from '@new-harness/llm'
+import type { FinishReason, LlmCallControls, LlmFailureCode, LlmMessage, LlmUsage } from '@new-harness/llm'
 import type { LoopBinding } from './types.ts'
 
 export * from './types.ts'
@@ -85,6 +85,54 @@ function failureCodeOf(error: unknown): LlmFailureCode | undefined {
   return error instanceof LlmError ? error.failure?.code : undefined
 }
 
+/** 非空字符串（去掉首尾空白后仍非空）。 */
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+/**
+ * 校验绑定里的显式生成参数，返回规范化后的副本。
+ *
+ * 规则与 `ctx.llm.prepareCall()` 的入参校验一致，这里提前拦住是为了让错误在
+ * `agent/error` 里指向绑定字段，而不是走一次模型调用才发现。
+ * @param controls - 绑定里的 `controls` 原始值。
+ * @returns 只含已声明字段的冻结对象；未给时为 undefined。
+ */
+function readControls(controls: unknown): LlmCallControls | undefined {
+  if (controls === undefined) return undefined
+  if (controls === null || typeof controls !== 'object' || Array.isArray(controls)) {
+    throw new Error('agent loop binding.controls must be an object')
+  }
+  const { reasoningEffort, maxTokens, temperature } = controls as {
+    reasoningEffort?: unknown
+    maxTokens?: unknown
+    temperature?: unknown
+  }
+  if (reasoningEffort !== undefined && !isNonEmptyString(reasoningEffort)) {
+    throw new Error('agent loop binding.controls.reasoningEffort must be a non-empty string')
+  }
+  if (
+    maxTokens !== undefined
+    && (typeof maxTokens !== 'number' || !Number.isInteger(maxTokens) || maxTokens <= 0)
+  ) {
+    throw new Error('agent loop binding.controls.maxTokens must be a positive integer')
+  }
+  if (
+    temperature !== undefined
+    && (typeof temperature !== 'number'
+      || !Number.isFinite(temperature)
+      || temperature < 0
+      || temperature > 2)
+  ) {
+    throw new Error('agent loop binding.controls.temperature must be a number within [0,2]')
+  }
+  return Object.freeze({
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    ...(maxTokens === undefined ? {} : { maxTokens }),
+    ...(temperature === undefined ? {} : { temperature }),
+  })
+}
+
 /**
  * 校验并读出一个 agent 的绑定。
  *
@@ -97,7 +145,7 @@ function readBinding(payload: unknown): LoopBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt } = payload as {
+  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls } = payload as {
     record?: unknown
     route?: unknown
     maxSteps?: unknown
@@ -106,6 +154,7 @@ function readBinding(payload: unknown): LoopBinding {
     toolFilter?: unknown
     scopeParents?: unknown
     systemPrompt?: unknown
+    controls?: unknown
   }
   if (typeof record !== 'string' || record.trim() === '') {
     throw new Error('agent loop binding.record must be a non-empty record id')
@@ -143,9 +192,11 @@ function readBinding(payload: unknown): LoopBinding {
   if (systemPrompt !== undefined && typeof systemPrompt !== 'string') {
     throw new Error('agent loop binding.systemPrompt must be a string')
   }
+  const parsedControls = readControls(controls)
   return {
     record: record as RecordId,
     route: { provider, model },
+    ...(parsedControls === undefined ? {} : { controls: parsedControls }),
     ...(maxSteps === undefined ? {} : { maxSteps: maxSteps as number }),
     ...(maxParallelToolCalls === undefined
       ? {}
@@ -265,13 +316,18 @@ class LoopDriver implements AgentDriver {
   /**
    * 执行一轮：写用户消息，然后按 ReAct 跑 step 循环，直到模型不再请求工具。
    *
-   * 每一步：context 组装材料 → 写 `request/header`（含当步工具名）→ 调模型 →
-   * 没有 tool calls 就收尾；有则把 assistant 的 tool calls 写进 record、执行
-   * 工具、把结果写回去，再进入下一步。
+   * 每一步：context 组装材料 → `prepareCall(route, controls)` 合并显式参数、
+   * provider 默认与模型上限 → 写 `request/header`（含当步工具名与生效的生成
+   * 参数）→ 调模型 → 没有 tool calls 就收尾；有则把 assistant 的 tool calls
+   * 写进 record、执行工具、把结果写回去，再进入下一步。
+   *
+   * `request/header` 每步都写（现有行为），记录的是这一步真正发出去的参数；
+   * 会话恢复时 binding 来自当前配置面，因此以当前配置为准重新解析，而不是
+   * 沿用旧 header（对应 DSH 的 waterfall 替换语义：新快照替换旧 header）。
    * @param agent - 只读的 agent 视图，作为上下文身份。
    * @param host - 取注入内容与上报状态。
    * @param record - 绑定的 record。
-   * @param binding - 模型路由与步数/并发策略。
+   * @param binding - 模型路由、显式生成参数与步数/并发策略。
    * @param entry - 本轮的用户输入。
    */
   async #turn(
@@ -303,13 +359,20 @@ class LoopDriver implements AgentDriver {
         injected,
         tools: this.#ctx.tools.schemas(binding.toolFilter, scopeKeysOf(agent, binding)),
       })
+      // 生成参数每步重算：显式 controls 先于 provider 配置默认值，再落到模型
+      // 上限；模型声明的 maxOutputTokens 会在这里物化成 maxTokens。
+      const prepared = this.#ctx.llm.prepareCall(binding.route, binding.controls)
       // 工具面来自组装结果，而不是重新问注册表：deferred 工具的过滤与 context
       // 层贡献的 schema 都在 assembly.tools 里定型，header 记的就是这一步真正
-      // 发出去的工具名。没有工具时省略该字段，与旧日志形状保持兼容。
+      // 发出去的工具名。没有工具时省略该字段，与旧日志形状保持兼容；生成参数
+      // 未生效时同样省略，因此默认配置下 header 形状不变。
       record.append('request/header', {
         step: this.#turnSteps,
-        provider: binding.route.provider,
-        model: binding.route.model,
+        provider: prepared.route.provider,
+        model: prepared.route.model,
+        ...(prepared.reasoningEffort === undefined ? {} : { reasoningEffort: prepared.reasoningEffort }),
+        ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
+        ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
         ...(assembly.tools.length === 0
           ? {}
           : { tools: assembly.tools.map((tool) => tool.name) }),
@@ -333,9 +396,14 @@ class LoopDriver implements AgentDriver {
         try {
           for await (const event of this.#ctx.llm.stream(
             {
-              route: binding.route,
+              route: prepared.route,
               messages: requestMessages,
               tools: assembly.tools.length > 0 ? assembly.tools : undefined,
+              ...(prepared.reasoningEffort === undefined
+                ? {}
+                : { reasoningEffort: prepared.reasoningEffort }),
+              ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
+              ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
             },
             { signal: controller.signal },
           )) {

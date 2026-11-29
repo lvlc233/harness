@@ -29,6 +29,49 @@ export * from './types.ts'
 /** 模型探测的默认超时；端点不回话时不无限等下去。 */
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000
 
+/** 未给 `maxTokens` 时请求体里的默认输出上限。 */
+const DEFAULT_MAX_TOKENS = 4096
+
+/**
+ * `reasoningEffort` → 扩展思考预算（tokens）的映射表。
+ *
+ * Messages API 只认 `thinking.budget_tokens`，没有抽象的力度字段，所以这里把
+ * 宿主声明的力度档位翻成预算：`low` 2K、`medium` 4K、`high` 8K、`max` 16K。
+ * 表里没有的力度（例如 `off` 或 provider 自定义 id）保持不映射——不猜一个
+ * 预算，也不把请求改写成语义不同的东西。
+ */
+const THINKING_BUDGETS: Readonly<Record<string, number>> = Object.freeze({
+  low: 2_048,
+  medium: 4_096,
+  high: 8_192,
+  max: 16_384,
+})
+
+/** Messages API 允许的最小思考预算。 */
+const MIN_THINKING_BUDGET = 1_024
+
+/**
+ * 按请求里的推理力度算出 thinking block。
+ *
+ * API 要求 `budget_tokens` 小于 `max_tokens`：映射后的预算放不下时（例如
+ * `max_tokens` 只有 1024）保持不映射，而不是悄悄降低档位。
+ * @param request - 本地请求。
+ * @param maxTokens - 本次请求实际发送的 `max_tokens`。
+ * @returns thinking 字段；力度无对应档位或预算放不下时为 undefined。
+ */
+function thinkingFor(
+  request: ChatRequest,
+  maxTokens: number,
+): { readonly type: 'enabled'; readonly budget_tokens: number } | undefined {
+  const effort = request.reasoningEffort
+  if (effort === undefined) return undefined
+  const budget = THINKING_BUDGETS[effort]
+  if (budget === undefined) return undefined
+  const clamped = Math.min(budget, maxTokens - 1)
+  if (clamped < MIN_THINKING_BUDGET) return undefined
+  return { type: 'enabled', budget_tokens: clamped }
+}
+
 /**
  * Anthropic provider 的静态描述。
  *
@@ -315,8 +358,9 @@ export class AnthropicProvider implements LlmProvider {
     }
     const doFetch = this.#fetch ?? fetch
     const { system, messages } = toWire(request.messages)
-    // reasoningEffort 不映射：Messages API 没有对应的请求字段（见 README 的
-    // Known Limitations）；这里不猜、不改写，调用方可自行忽略。
+    const maxTokens = request.maxTokens ?? DEFAULT_MAX_TOKENS
+    // reasoningEffort 只在能翻成 thinking budget 时映射；其它力度保持原行为。
+    const thinking = thinkingFor(request, maxTokens)
     let response: Response
     try {
       response = await doFetch(`${this.#baseUrl}/v1/messages`, {
@@ -328,13 +372,18 @@ export class AnthropicProvider implements LlmProvider {
         },
         body: JSON.stringify({
           model: request.route.model,
-          max_tokens: request.maxTokens ?? 4096,
+          max_tokens: maxTokens,
           ...(system.length === 0 ? {} : { system }),
           messages,
           ...(request.tools === undefined || request.tools.length === 0
             ? {}
             : { tools: request.tools.map(toWireTool) }),
-          ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+          // 开启 thinking 时 API 只接受 temperature=1；省略该字段等于默认值 1，
+          // 因此这时不发送调用方的 temperature，其余情况照常透传。
+          ...(request.temperature === undefined || thinking !== undefined
+            ? {}
+            : { temperature: request.temperature }),
+          ...(thinking === undefined ? {} : { thinking }),
           stream: true,
         }),
         signal,

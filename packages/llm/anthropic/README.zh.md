@@ -90,7 +90,7 @@ const models = await ctx.llm.discoverModels('anthropic')
 
 ## Understand the implementation
 
-请求带 `x-api-key` 与 `anthropic-version`，`max_tokens` 默认 4096，工具用 `input_schema`。SSE 事件逐行读取：`message_start` 给输入 usage，`content_block_delta` 产出文本或累积工具 JSON，`message_delta` 给 `stop_reason` 与输出 usage，流必须以结束原因收尾。结束原因映射 `tool_use`→`tool-calls`、`max_tokens`→`length`、其余→`stop`。`reasoningEffort` 刻意不读：Messages API 没有对应的请求字段，所以请求体永远不出现 `reasoning_effort` 或 `thinking` 键。`anthropicDescriptor` 与 `createAnthropicProviderFromConfig()` 只解析 base URL 与 key 来源，再调用 `createAnthropicProvider()`，因此按描述挂载与直接构造共用一份 wire 实现。
+请求带 `x-api-key` 与 `anthropic-version`，`max_tokens` 默认 4096，工具用 `input_schema`。SSE 事件逐行读取：`message_start` 给输入 usage，`content_block_delta` 产出文本或累积工具 JSON，`message_delta` 给 `stop_reason` 与输出 usage，流必须以结束原因收尾。结束原因映射 `tool_use`→`tool-calls`、`max_tokens`→`length`、其余→`stop`。`reasoningEffort` 不写成臆造的 `reasoning_effort` 字段，而是翻成 Messages API 的 `thinking` block：`low`/`medium`/`high`/`max` 对应预算 2048/4096/8192/16384，预算会收敛到 `max_tokens` 以下（低于 API 下限 1024 时整个不映射），表里没有的力度（例如 `off`）同样不映射。开启 thinking 时请求体省略 `temperature`，因为该模式下 API 只接受 1；其余情况 `temperature` 原样透传。`anthropicDescriptor` 与 `createAnthropicProviderFromConfig()` 只解析 base URL 与 key 来源，再调用 `createAnthropicProvider()`，因此按描述挂载与直接构造共用一份 wire 实现。
 
 `httpFailure(status, detail)` 把 HTTP 状态变成失败码，`streamFailure(type, message)` 分类流内 `error` 事件（`authentication_error`、`rate_limit_error`、`request_too_large`、`invalid_request_error`），认不出的归 `PROVIDER_ERROR`。`probeAnthropicModels()` 只与聊天路径共享分类：它发 `GET /v1/models`、没有请求体、只解析 id 与显示名。
 
@@ -117,11 +117,11 @@ const models = await ctx.llm.discoverModels('anthropic')
 ## Known Limitations and Deferred Work
 
 - **没有 prompt caching。** 不使用 `cache_control`。
-- **`reasoningEffort` 不映射。** `ChatRequest.reasoningEffort` 被忽略而不是翻译：Messages API 的请求体没有对应字段，也不请求 `thinking` block。需要扩展思考的宿主目前无法通过这个适配器表达。
+- **扩展思考只到请求层。** `reasoningEffort` 映射成 `thinking.budget_tokens`（low=2048、medium=4096、high=8192、max=16384，收敛到 `max_tokens` 以下；`off` 等未知力度不映射），但 thinking 增量不暴露成事件。开启 thinking 时不发 `temperature`，因为 API 只接受 1。
 - **目录默认为空。** `anthropicDescriptor.models` 是 `[]`，因为模型由端点决定；想让 `prepareCall()` 做校验的宿主通过 `config.models` 列出 id。目录为空时没有力度与 `maxTokens` 校验。
 - **发现只读 id 与显示名。** `/v1/models` 的其它字段被丢掉，发现结果返回给调用方，不并进注册表目录。
 - **模型探测默认 10 秒超时。** `probeAnthropicModels()` 与 `probeAnthropicModelsFromConfig()` 默认给 `/v1/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
-- **没有 thinking/redacted block。** 不请求、不暴露扩展思考。
+- **没有 redacted thinking block。** 扩展思考通过预算请求，但 thinking/redacted block 不暴露。
 - **工具参数错误退化成 `{}`。** 历史里非法 JSON 变成空对象。
 - **没有图片或文档。** 只映射文本 block。
 - **不重试、不限流。** `RATE_LIMIT` 只报告情况；要不要重试是调用方的事。

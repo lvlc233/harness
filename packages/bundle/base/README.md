@@ -44,6 +44,7 @@ Options:
 - `cwd` — working directory for the file tools, default `process.cwd()`;
 - `home` — harness home, default `HARNESS_HOME` or `<cwd>/.harness`; provider configuration is read from `<home>/llm.json`;
 - `route` — `{ provider, model }`, default `deepseek/deepseek-chat`;
+- `generation` — explicit `{ reasoningEffort?, maxTokens?, temperature? }` handed to the loop as its `controls`; `prepareCall()` layers it over `llm.json` provider defaults and model metadata;
 - `apiKey` — passed to DeepSeek, default `DEEPSEEK_API_KEY`;
 - `openaiApiKey`, `openaiBaseUrl`, `anthropicApiKey` — explicit credentials and endpoint for the built-in providers; they win over environment variables and `llm.json`;
 - `retries` — retries before the first stream event, default `0`;

@@ -81,6 +81,21 @@ export interface ProfileRoute {
 }
 
 /**
+ * route 行可带的生成参数；与 `@new-harness/llm` 的 `LlmCallControls` 同形。
+ *
+ * 这里不 import llm 包，只保留字段；映射到 `HarnessOptions.generation` 后由
+ * loop 交给 `prepareCall()` 合并。显式 CLI flag 覆盖这一层。
+ */
+export interface ProfileGeneration {
+  /** 推理力度；非空字符串。 */
+  readonly reasoningEffort?: string
+  /** 输出 token 上限；正整数。 */
+  readonly maxTokens?: number
+  /** 采样温度；[0,2]。 */
+  readonly temperature?: number
+}
+
+/**
  * profile 可以配置的 `createHarness` 能力子集。
  *
  * 字段名与 `HarnessOptions` 一致；未出现的键表示“交给 createHarness 的缺省”。
@@ -88,6 +103,13 @@ export interface ProfileRoute {
 export interface ProfileOptions {
   /** 模型路由；缺省 `deepseek/deepseek-chat`。 */
   readonly route?: ProfileRoute
+  /**
+   * route 行声明的生成参数；映射到 `HarnessOptions.generation`。
+   *
+   * 它只包含 profile 显式写的字段；CLI flag 优先于它，provider 默认与模型
+   * 元数据默认在 `prepareCall()` 里排在它之后。
+   */
+  readonly generation?: ProfileGeneration
   /** 预设名；提供时替换默认 system prompt 与模型。 */
   readonly preset?: string
   /** 覆盖默认 system prompt。 */

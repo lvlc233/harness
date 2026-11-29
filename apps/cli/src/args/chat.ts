@@ -19,6 +19,9 @@ export function parseChat(rest: readonly string[]): ChatArgs {
   let sessionId: string | undefined
   let provider: string | undefined
   let model: string | undefined
+  let reasoningEffort: string | undefined
+  let maxTokens: number | undefined
+  let temperature: number | undefined
   let cwd: string | undefined
   let home: string | undefined
   let title: string | undefined
@@ -58,6 +61,26 @@ export function parseChat(rest: readonly string[]): ChatArgs {
       case '--model':
         model = next()
         break
+      case '--reasoning-effort': {
+        const value = next()
+        if (value.trim() === '') throw new Error('--reasoning-effort must be a non-empty string')
+        reasoningEffort = value.trim()
+        break
+      }
+      case '--max-tokens': {
+        const value = Number(next())
+        if (!Number.isInteger(value) || value <= 0) throw new Error('--max-tokens must be a positive integer')
+        maxTokens = value
+        break
+      }
+      case '--temperature': {
+        const value = Number(next())
+        if (!Number.isFinite(value) || value < 0 || value > 2) {
+          throw new Error('--temperature must be a number within [0,2]')
+        }
+        temperature = value
+        break
+      }
       case '--cwd':
         cwd = next()
         break
@@ -122,6 +145,9 @@ export function parseChat(rest: readonly string[]): ChatArgs {
     ...(sessionId === undefined ? {} : { sessionId }),
     ...(provider === undefined ? {} : { provider }),
     ...(model === undefined ? {} : { model }),
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    ...(maxTokens === undefined ? {} : { maxTokens }),
+    ...(temperature === undefined ? {} : { temperature }),
     ...(cwd === undefined ? {} : { cwd }),
     ...(home === undefined ? {} : { home }),
     ...(title === undefined ? {} : { title }),

@@ -252,6 +252,9 @@ function normalizeConfig(config: LlmProviderConfig | undefined): LlmProviderConf
     ...(config.models === undefined
       ? {}
       : { models: Object.freeze(config.models.map((model) => normalizeModel(model))) }),
+    ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),
+    ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),
+    ...(config.temperature === undefined ? {} : { temperature: config.temperature }),
   })
 }
 
@@ -369,7 +372,12 @@ function descriptorError(descriptor: LlmProviderDescriptor): string | undefined 
   return undefined
 }
 
-/** 校验一份 provider 配置，返回第一个问题；合法时返回 undefined。 */
+/**
+ * 校验一份 provider 配置，返回第一个问题；合法时返回 undefined。
+ *
+ * 三个生成参数默认值的校验与 `assertValidControls()` 同口径：力度非空、
+ * `maxTokens` 正整数、`temperature` 在 [0,2] 内。
+ */
 function configError(config: LlmProviderConfig): string | undefined {
   if (config === null || typeof config !== 'object') return 'config must be an object'
   if (config.baseURL !== undefined) {
@@ -381,7 +389,28 @@ function configError(config: LlmProviderConfig): string | undefined {
   if (config.apiKeyEnv !== undefined && !isNonEmptyString(config.apiKeyEnv)) {
     return 'config.apiKeyEnv must be a non-empty string'
   }
-  if (config.models !== undefined) return modelCatalogError(config.models, 'config.models')
+  if (config.models !== undefined) {
+    const issue = modelCatalogError(config.models, 'config.models')
+    if (issue !== undefined) return issue
+  }
+  if (config.reasoningEffort !== undefined && !isNonEmptyString(config.reasoningEffort)) {
+    return 'config.reasoningEffort must be a non-empty string'
+  }
+  if (
+    config.maxTokens !== undefined
+    && (!Number.isInteger(config.maxTokens) || config.maxTokens <= 0)
+  ) {
+    return 'config.maxTokens must be a positive integer'
+  }
+  if (
+    config.temperature !== undefined
+    && (typeof config.temperature !== 'number'
+      || !Number.isFinite(config.temperature)
+      || config.temperature < 0
+      || config.temperature > 2)
+  ) {
+    return 'config.temperature must be a number within [0,2]'
+  }
   return undefined
 }
 
@@ -420,6 +449,18 @@ function assertValidControls(controls: LlmCallControls | undefined): void {
     throw new LlmError(
       'LLM_INVALID_CALL_CONFIG',
       'invalid call config: maxTokens must be a positive integer',
+    )
+  }
+  if (
+    controls.temperature !== undefined
+    && (typeof controls.temperature !== 'number'
+      || !Number.isFinite(controls.temperature)
+      || controls.temperature < 0
+      || controls.temperature > 2)
+  ) {
+    throw new LlmError(
+      'LLM_INVALID_CALL_CONFIG',
+      'invalid call config: temperature must be a number within [0,2]',
     )
   }
 }
@@ -646,27 +687,36 @@ export class LlmRegistry extends Service {
    * 校验调用参数并组装成一份可直接用于调用的参数。
    *
    * 控制参数本身先校验：`reasoningEffort` 给出时必须非空，`maxTokens`
-   * 给出时必须是正整数，否则抛 `LLM_INVALID_CALL_CONFIG`。模型未列入
-   * 目录时原样返回控制参数，不做模型级校验。模型已列出时：声明的推理
-   * 力度必须命中，声明的 `maxOutputTokens` 会物化成 `maxTokens` 的默认值
-   * 并拒绝超限值。未给的值保持 undefined，不猜默认。
+   * 给出时必须是正整数，`temperature` 给出时必须在 [0,2] 内，否则抛
+   * `LLM_INVALID_CALL_CONFIG`。取值按「显式 controls > provider 配置默认值 >
+   * 模型元数据默认值」合并：provider 的 `reasoningEffort` / `maxTokens` /
+   * `temperature` 只在显式值缺席时生效，模型的 `maxOutputTokens` 在两者都
+   * 缺席时物化成 `maxTokens`。模型未列入目录时原样返回合并后的控制参数，
+   * 不做模型级校验；已列出时：声明的推理力度必须命中，`maxOutputTokens`
+   * 仍是硬上限并拒绝超限值。全部缺席的值保持 undefined，不猜默认。
    * @param route - 本次要调用的 route。
    * @param controls - 可选的调用控制参数。
    * @returns 冻结的调用参数。
    */
   prepareCall(route: ModelRoute, controls?: LlmCallControls): LlmPreparedCall {
     assertValidControls(controls)
+    const registration = this.registrations.get(route.provider)
+    const defaults = registration?.config
     const model = this.resolveModel(route)
     const callRoute: ModelRoute = Object.freeze({
       provider: route.provider,
       model: route.model,
     })
-    const effort = controls?.reasoningEffort
+    // 显式值先于 provider 默认值；两者都没有时才落到模型元数据。
+    const effort = controls?.reasoningEffort ?? defaults?.reasoningEffort
+    const temperature = controls?.temperature ?? defaults?.temperature
+    const requestedMaxTokens = controls?.maxTokens ?? defaults?.maxTokens
     if (model === undefined) {
       return Object.freeze({
         route: callRoute,
         ...(effort === undefined ? {} : { reasoningEffort: effort }),
-        ...(controls?.maxTokens === undefined ? {} : { maxTokens: controls.maxTokens }),
+        ...(requestedMaxTokens === undefined ? {} : { maxTokens: requestedMaxTokens }),
+        ...(temperature === undefined ? {} : { temperature }),
       })
     }
     const efforts = model.reasoningEfforts
@@ -679,7 +729,7 @@ export class LlmRegistry extends Service {
         )
       }
     }
-    let maxTokens = controls?.maxTokens
+    let maxTokens = requestedMaxTokens
     if (model.maxOutputTokens !== undefined) {
       if (maxTokens !== undefined && maxTokens > model.maxOutputTokens) {
         throw new LlmError(
@@ -694,6 +744,7 @@ export class LlmRegistry extends Service {
       model,
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
       ...(maxTokens === undefined ? {} : { maxTokens }),
+      ...(temperature === undefined ? {} : { temperature }),
     })
   }
 

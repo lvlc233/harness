@@ -107,15 +107,37 @@ test('4) 未知顶层、provider 与模型字段被忽略并留下路径 warning
     schemaVersion: 1,
     extra: true,
     providers: {
-      openai: { temperature: 0.5, models: [{ id: 'm', topP: 1 }] },
+      openai: { topP: 0.5, models: [{ id: 'm', topP: 1 }] },
     },
   }))
   const loaded = await loadProviderConfig(home)
   assert.deepEqual(loaded.providers, { openai: { models: [{ id: 'm' }] } })
   assert.deepEqual(loaded.warnings, [
     'llm.json: extra is an unknown top-level key and was ignored',
-    'llm.json: providers.openai.temperature is an unknown field and was ignored',
+    'llm.json: providers.openai.topP is an unknown field and was ignored',
     'llm.json: providers.openai.models[0].topP is an unknown field and was ignored',
+  ])
+})
+
+test('4b) provider 级生成参数默认值被解析，非法值只丢该字段并留下 warning', async () => {
+  const home = await makeHome()
+  await writeConfig(home, JSON.stringify({
+    schemaVersion: 1,
+    providers: {
+      deepseek: { reasoningEffort: 'high', maxTokens: 8192, temperature: 0.2 },
+      openai: { reasoningEffort: ' ', maxTokens: 0, temperature: 2.5 },
+    },
+  }))
+  const loaded = await loadProviderConfig(home)
+  assert.deepEqual(loaded.providers, {
+    deepseek: { reasoningEffort: 'high', maxTokens: 8192, temperature: 0.2 },
+    // 非法值逐字段丢弃，provider 本身仍然保留。
+    openai: {},
+  })
+  assert.deepEqual(loaded.warnings, [
+    'llm.json: providers.openai.reasoningEffort must be a non-empty string',
+    'llm.json: providers.openai.maxTokens must be a positive integer',
+    'llm.json: providers.openai.temperature must be a number within [0,2]',
   ])
 })
 

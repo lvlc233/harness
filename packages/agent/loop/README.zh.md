@@ -60,13 +60,14 @@ const handle = await ctx.agents.create({
   driver: {
     record: record.id,
     route: { provider: 'my-provider', model: 'my-model' },
+    controls: { reasoningEffort: 'high', maxTokens: 8192, temperature: 0.2 }, // 可选
     maxSteps: 8,             // optional; default 8
     maxParallelToolCalls: 4, // optional; default is the tools service default (10)
   },
 })
 ```
 
-创建 agent 之前先注册 provider（`ctx.llm.register('my-provider', makeProvider)`），或者挂载某个 provider 包。绑定在每一轮开始时读取并校验，而不是在 `create()` 时，所以 record 缺失或 route 畸形只让当轮以 `agent/error` 失败，driver 继续等下一条输入。
+创建 agent 之前先注册 provider（`ctx.llm.register('my-provider', makeProvider)`），或者挂载某个 provider 包。绑定在每一轮开始时读取并校验，而不是在 `create()` 时，所以 record 缺失或 route 畸形只让当轮以 `agent/error` 失败，driver 继续等下一条输入。`controls` 只放配置面显式给出的生成参数；每一步把它交给 `ctx.llm.prepareCall(route, controls)`，由后者在下面补上 provider 配置默认值与模型 `maxOutputTokens`。调用方没设的字段不出现在 `controls` 里。
 
 ### 工具可见性
 
@@ -80,14 +81,14 @@ const handle = await ctx.agents.create({
 turn/start { input, source? }
 user/message
 step/start { index }        // index starts at 1
-request/header { step, provider, model, tools? }
+request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, tools? }
 assistant/message ...
 assistant/attempt { step, outcome, error } // 每条失败/取消的模型流恰好记一条
 step/end { index, toolCalls }
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
-使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。`request/header` 在 context 组装之后写，所以它的 `tools` 字段就是这一步实际声明的工具名，按 schema 顺序，包含 context 来源贡献的 schema；这一步没有任何工具时省略该字段，事件保持旧的 `{ step, provider, model }` 形状。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。
+使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。`request/header` 在 context 组装之后写，所以它的 `tools` 字段就是这一步实际声明的工具名，按 schema 顺序，包含 context 来源贡献的 schema；这一步没有任何工具时省略该字段。每一步都会重跑 `prepareCall()`，因此 header 同时记录这一步真正生效的 `reasoningEffort` / `maxTokens` / `temperature`；值为空的字段不写，默认配置下事件仍是 `{ step, provider, model }` 形状。恢复会话时绑定来自当前配置面，会写一条新 header，而不是沿用旧 header（DSH 的 waterfall 替换语义：header 是当步快照）。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。
 
 ### 提供 context 与工具
 
@@ -147,8 +148,9 @@ user input ──> record: user/message
                    ├─ assembly.system   ──> leading system message (only when non-empty)
                    ├─ assembly.messages ──> request messages
                    ├─ assembly.tools    ──> request tools (omitted when empty)
-                   ├─ record: request/header { step, provider, model, tools? }
-                   ├─ ctx.llm.call(...) ──> reply
+                   ├─ ctx.llm.prepareCall(route, controls) ──> 本步生效的生成参数
+                   ├─ record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, tools? }
+                   ├─ ctx.llm.stream(...) ──> events
                    ├─ no tool calls: record: assistant/message; turn ends
                    └─ tool calls:    record: assistant/message with toolCalls
                                      ctx.tools.execute(...) ──> record: tool/result per call

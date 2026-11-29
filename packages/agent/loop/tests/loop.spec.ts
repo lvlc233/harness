@@ -672,3 +672,51 @@ test('22) request/header 记录当步工具名，没有工具时省略该字段'
   })
   await handle.dispose()
 })
+
+test('23) binding.controls 与 provider 默认值合并进请求，request/header 记录生效值', async () => {
+  const app = await boot()
+  const llm = installLlm(app.ctx, [say('好')])
+  // register 路径没有模型目录；configure 仍能给 provider 配默认值，由 prepareCall 合并。
+  app.ctx.llm.configure(ROUTE.provider, { temperature: 0.2 })
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const handle = await app.ctx.agents.create({
+    driver: {
+      ...binding(app.recordId),
+      controls: { reasoningEffort: 'high', maxTokens: 128 },
+    },
+  })
+
+  handle.send({ content: '生成参数' })
+  await handle.whenIdle()
+
+  // 显式 controls 优先；temperature 来自 provider 默认值。
+  assert.equal(llm.requests[0]?.reasoningEffort, 'high')
+  assert.equal(llm.requests[0]?.maxTokens, 128)
+  assert.equal(llm.requests[0]?.temperature, 0.2)
+  const header = record.events().find((event) => event.type === 'request/header')
+  assert.deepEqual(header?.data, {
+    step: 1,
+    provider: ROUTE.provider,
+    model: ROUTE.model,
+    reasoningEffort: 'high',
+    maxTokens: 128,
+    temperature: 0.2,
+  })
+  await handle.dispose()
+})
+
+test('24) 非法 binding.controls 在发请求前失败，错误指向绑定字段', async () => {
+  const app = await boot()
+  const llm = installLlm(app.ctx, [say('不该被调用')])
+  const handle = await app.ctx.agents.create({
+    driver: { ...binding(app.recordId), controls: { temperature: 3 } },
+  })
+
+  handle.send({ content: 'x' })
+  await assert.rejects(handle.whenIdle(), /binding\.controls\.temperature must be a number within \[0,2\]/)
+  assert.equal(llm.requests.length, 0)
+  // 绑定校验在开轮之前失败，不留下半轮记录（与 route 非法时一致）。
+  assert.deepEqual(turnLog(app), [])
+  await handle.dispose()
+})

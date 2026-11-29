@@ -28,7 +28,14 @@ const CONFIG_FILE = 'llm.json'
 const SCHEMA_VERSION = 1
 
 /** provider 配置里认识的字段。 */
-const PROVIDER_KEYS = new Set(['baseURL', 'apiKeyEnv', 'models'])
+const PROVIDER_KEYS = new Set([
+  'baseURL',
+  'apiKeyEnv',
+  'models',
+  'reasoningEffort',
+  'maxTokens',
+  'temperature',
+])
 
 /** 模型条目里认识的字段。 */
 const MODEL_KEYS = new Set([
@@ -247,6 +254,9 @@ function parseModel(
  * 校验一个 provider 的配置对象。
  *
  * 未知字段与非法字段值只丢该字段；模型条目由 {@link parseModel} 逐条过滤。
+ * 三个生成参数默认值（`reasoningEffort` / `maxTokens` / `temperature`）写坏
+ * 时同样只丢该字段：解析阶段不知道模型目录，力度是否可用留给
+ * `prepareCall()` 在调用时对模型校验。
  * @param id - provider id，用于 warning 路径。
  * @param raw - 待校验的原始值。
  * @param state - warning 收集器。
@@ -285,10 +295,39 @@ function parseProvider(id: string, raw: Record<string, unknown>, state: ParseSta
       models = Object.freeze(parsed)
     }
   }
+  let reasoningEffort: string | undefined
+  if (raw.reasoningEffort !== undefined) {
+    if (isNonEmptyString(raw.reasoningEffort)) reasoningEffort = raw.reasoningEffort
+    else warnAt(state, `${path}.reasoningEffort`, 'must be a non-empty string')
+  }
+  let maxTokens: number | undefined
+  if (raw.maxTokens !== undefined) {
+    if (typeof raw.maxTokens !== 'number' || !Number.isInteger(raw.maxTokens) || raw.maxTokens <= 0) {
+      warnAt(state, `${path}.maxTokens`, 'must be a positive integer')
+    } else {
+      maxTokens = raw.maxTokens
+    }
+  }
+  let temperature: number | undefined
+  if (raw.temperature !== undefined) {
+    if (
+      typeof raw.temperature !== 'number'
+      || !Number.isFinite(raw.temperature)
+      || raw.temperature < 0
+      || raw.temperature > 2
+    ) {
+      warnAt(state, `${path}.temperature`, 'must be a number within [0,2]')
+    } else {
+      temperature = raw.temperature
+    }
+  }
   return Object.freeze({
     ...(baseURL === undefined ? {} : { baseURL }),
     ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }),
     ...(models === undefined ? {} : { models }),
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    ...(maxTokens === undefined ? {} : { maxTokens }),
+    ...(temperature === undefined ? {} : { temperature }),
   })
 }
 

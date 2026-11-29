@@ -207,6 +207,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     driver: {
       record: opened.record.id,
       route: composed.route,
+      ...(options.generation === undefined ? {} : { controls: options.generation }),
       ...(composed.compact === undefined ? {} : { compact: composed.compact }),
       ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
     },

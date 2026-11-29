@@ -7,13 +7,14 @@
  * @module @new-harness/loop/types
  */
 
-import type { LlmMessage, ModelRoute, ToolSchema } from '@new-harness/llm'
+import type { LlmCallControls, LlmMessage, ModelRoute, ToolSchema } from '@new-harness/llm'
 import type { RecordId } from '@new-harness/record'
 
 /**
- * loop driver 的创建负载：告诉这个 agent 往哪条 record 写、走哪个模型路由。
+ * loop driver 的创建负载：告诉这个 agent 往哪条 record 写、走哪个模型路由、
+ * 用哪组显式生成参数。
  *
- * 创建方式：`ctx.agents.create({ driver: { record, route } })`。
+ * 创建方式：`ctx.agents.create({ driver: { record, route, controls? } })`。
  * 绑定每轮解析一次；缺字段或 record 未注册时，该轮以 `agent/error` 失败，
  * 驱动循环继续存活，后续输入仍会重新解析。
  */
@@ -22,6 +23,13 @@ export interface LoopBinding {
   readonly record: RecordId
   /** 模型路由。 */
   readonly route: ModelRoute
+  /**
+   * 显式生成参数；每步交给 `ctx.llm.prepareCall(route, controls)` 合并。
+   *
+   * 只放配置面显式给的值；provider 默认值与模型上限由 `prepareCall()` 补齐，
+   * 因此这里保持为空就是“全部走默认”。
+   */
+  readonly controls?: LlmCallControls
   /** 一轮里允许的最大 step 数；缺省 8。 */
   readonly maxSteps?: number
   /** 同一步内工具调用的并发上限；缺省由 tools 服务决定。 */

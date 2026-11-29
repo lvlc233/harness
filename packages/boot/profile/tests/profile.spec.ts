@@ -301,3 +301,45 @@ test('12) loadProfile 给出 profile 自己的目录，default 即使没有文�
   assert.equal(demo.dir, join(home, 'profiles', 'demo'))
   assert.equal(demo.dir, profileDataHome(home, 'demo'))
 })
+
+test('13) route 行支持生成参数：映射到 generation，缺省时不出现该字段', async () => {
+  const home = await tempHome()
+  await writeProfile(home, 'tuned', {
+    rows: [{
+      id: 'route',
+      config: {
+        provider: 'openai',
+        model: 'gpt-x',
+        reasoningEffort: 'high',
+        maxTokens: 2048,
+        temperature: 0.3,
+      },
+    }],
+  })
+  const tuned = await loadProfile(home, 'tuned')
+  const options = rowsToOptions(tuned.rows)
+  assert.deepEqual(options.route, { provider: 'openai', model: 'gpt-x' })
+  assert.deepEqual(options.generation, { reasoningEffort: 'high', maxTokens: 2048, temperature: 0.3 })
+
+  // 基线 route 行没有生成参数：generation 不出现，全部交给 provider/模型默认。
+  const plain = await loadProfile(home)
+  assert.equal(rowsToOptions(plain.rows).generation, undefined)
+})
+
+test('14) route 行的生成参数写坏时在解析期报错并点名字段', async () => {
+  const home = await tempHome()
+  await writeProfile(home, 'bad-max', {
+    rows: [{ id: 'route', config: { provider: 'p', model: 'm', maxTokens: 0 } }],
+  })
+  await assert.rejects(() => loadProfile(home, 'bad-max'), /config\.maxTokens must be a positive integer/)
+
+  await writeProfile(home, 'bad-temp', {
+    rows: [{ id: 'route', config: { provider: 'p', model: 'm', temperature: 2.5 } }],
+  })
+  await assert.rejects(() => loadProfile(home, 'bad-temp'), /config\.temperature must be a number within \[0,2\]/)
+
+  await writeProfile(home, 'bad-effort', {
+    rows: [{ id: 'route', config: { provider: 'p', model: 'm', reasoningEffort: '' } }],
+  })
+  await assert.rejects(() => loadProfile(home, 'bad-effort'), /config\.reasoningEffort must be a non-empty string/)
+})

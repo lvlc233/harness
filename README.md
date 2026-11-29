@@ -58,6 +58,8 @@
   "providers": {
     "openai": {
       "baseURL": "http://127.0.0.1:11434/v1",
+      "maxTokens": 8192,
+      "temperature": 0.2,
       "models": [
         {
           "id": "llama3.2",
@@ -70,11 +72,26 @@
 }
 ```
 
-坏配置不阻断启动：解析或 apply 的问题变成带文件名与字段路径的 warning（例如 `llm.json: providers.openai.baseURL must start with "http://" or "https://"`、`llm.json: unknown provider "local-proxy"`、`llm.json: providers.openai.models[0].id must be a non-empty string`）；单个 provider 的配置被拒只让该 provider `configured=false` 并带 `error`，其它 provider 照常可用。查看入口：CLI `new-harness providers [--profile <name>] [--json]`，Web `GET /api/models` 的 `providers` 与 `llmWarnings`。
+坏配置不阻断启动：解析或 apply 的问题变成带文件名与字段路径的 warning（例如 `llm.json: providers.openai.baseURL must start with "http://" or "https://"`、`llm.json: unknown provider "local-proxy"`、`llm.json: providers.openai.models[0].id must be a non-empty string`、`llm.json: providers.openai.temperature must be a number within [0,2]`）；单个 provider 的配置被拒只让该 provider `configured=false` 并带 `error`，其它 provider 照常可用。查看入口：CLI `new-harness providers [--profile <name>] [--json]`，Web `GET /api/models` 的 `providers` 与 `llmWarnings`。
+
+### 生成参数
+
+三个按次调用的生成参数（`reasoningEffort`、`maxTokens`、`temperature`）按下面的顺序取值，后者只在前者缺席时生效：
+
+1. CLI flag：`--reasoning-effort <id>`、`--max-tokens <n>`、`--temperature <n>`（`chat` 与 `run` 都支持，且逐字段覆盖）；
+2. profile 的 `route` 行：`{ "id": "route", "config": { "provider": "...", "model": "...", "reasoningEffort": "high", "maxTokens": 8192, "temperature": 0.2 } }`；
+3. `llm.json` 的 provider 默认值：provider 条目上的 `reasoningEffort` / `maxTokens` / `temperature`；
+4. 模型元数据默认：以上都没给 `maxTokens` 时，`models[].maxOutputTokens` 物化成 `maxTokens`；`reasoningEffort` 与 `temperature` 没有元数据默认，缺席就保持不设置。
+
+合并在每次调用时做：loop 每步用当前 route 和显式 controls 调 `ctx.llm.prepareCall(route, controls)`，把结果（含物化后的 `maxTokens`）放进 `ChatRequest`。因此 `request/header` 里直接记录这一步真正生效的 `reasoningEffort` / `maxTokens` / `temperature`，未生效的字段不写。`maxTokens` 超过模型的 `maxOutputTokens` 以 `LLM_INVALID_CALL_CONFIG` 拒绝；配置面里的非法值在解析期进 `llmWarnings` 并只丢弃该字段，不影响其它 provider。
+
+会话恢复以**当前配置面**为准：恢复后第一步按当前的 flag / profile 行 / `llm.json` 重新解析，并写一条新的 `request/header`，不沿用旧 header 里的值（对应 DSH 的 request waterfall 语义：header 是当步快照，变化时替换）。
+
+Anthropic 适配器把 `reasoningEffort` 翻成 Messages API 的 `thinking.budget_tokens`：`low`=2048、`medium`=4096、`high`=8192、`max`=16384，且预算必须小于 `max_tokens`（放不下时收敛到 `max_tokens - 1`；低于 API 下限 1024 则保持不映射）。没有对应档位的力度（如 `off` 或自定义 id）同样不映射。开启 thinking 时不发送 `temperature`，因为 API 只接受 1。
 
 ### durable session
 
-record 里持久化 `turn/start`、`step/start`、`request/header`、`assistant/attempt`、`tool/result`、`turn/end` 与 usage；JSONL 持久化、轮次投影、fork、resume 都从这些事件派生。
+record 里持久化 `turn/start`、`step/start`、`request/header`（provider/model、当步工具名与生效的 `reasoningEffort`/`maxTokens`/`temperature`）、`assistant/attempt`、`tool/result`、`turn/end` 与 usage；JSONL 持久化、轮次投影、fork、resume 都从这些事件派生。
 
 ### host / client
 

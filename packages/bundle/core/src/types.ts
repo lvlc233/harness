@@ -10,7 +10,7 @@
  */
 
 import type { AgentHandle } from '@new-harness/agent'
-import type { LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
+import type { LlmCallControls, LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
 import type { ToolGuard } from '@new-harness/tools'
 import type { AskUser } from '@new-harness/tool-ask-user'
 import type { ShellApprover } from '@new-harness/tool-shell'
@@ -97,6 +97,14 @@ export interface HarnessOptions {
   readonly home?: string
   /** 模型路由；缺省 `deepseek/deepseek-chat`。 */
   readonly route?: ModelRoute
+  /**
+   * 一次调用的生成参数；用于覆盖 provider 默认与模型元数据默认。
+   *
+   * 这是配置面（CLI flag / profile route 行）交给 loop 的显式值，按
+   * `prepareCall()` 的规则与 provider 默认值、模型上限合并。省略表示三层
+   * 默认依次生效，`ChatRequest` 不带对应字段。
+   */
+  readonly generation?: LlmCallControls
   /** OpenAI 兼容 API key；缺省读 `OPENAI_API_KEY`。 */
   readonly openaiApiKey?: string
   /** OpenAI 兼容 base URL；缺省读 `OPENAI_BASE_URL` 或官方地址。 */

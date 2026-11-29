@@ -28,6 +28,9 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   '--preset',
   '--title',
   '--profile',
+  '--reasoning-effort',
+  '--max-tokens',
+  '--temperature',
 ])
 
 /** 入口分派上下文：hosts 用它拿 profile、目录与透传参数。 */
