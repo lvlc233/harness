@@ -38,8 +38,10 @@ Routes:
 - `GET /api/session` → `{ sessionId, home }`;
 - `GET /api/turns` → `{ turns }` from session projection;
 - `GET /api/health` → `{ ok: true }`;
-- `POST /api/attach?name=<file>` → `{ path, bytes }`;
-- `POST /api/chat` → `text/event-stream` with `delta`, `tool`, `tool-result`, `approval`, `error`, `done`;
+- `POST /api/attach?name=<file>` → `{ path, bytes }` (legacy raw-file upload);
+- `POST /api/attachments` with `{ mediaType, data, name? }` → `{ ref }`; the body is base64, the image goes through `ctx.attachments.put()`, and attachment errors map to `400` (bad shape/base64), `413` (too large), or `415` (unsupported media type);
+- `GET /api/attachments/<sha256>` → the stored bytes with the reference's `content-type` and `cache-control: immutable`; invalid or missing ids are `404`; without a mounted attachment provider both attachment routes are `404`;
+- `POST /api/chat` with `{ message }` or `{ blocks }` → `text/event-stream` with `delta`, `tool`, `tool-result`, `approval`, `error`, `done`; blocks are `{ type: 'text', text }` / `{ type: 'image', attachment }`, take priority over `message`, are capped at 32 entries, and must contain non-empty text or an image;
 - `POST /api/approval` with `{ id, allow }` → `{ resolved }` when a broker is provided;
 - `GET/POST/DELETE /api/modes[/:name]` → list/read/save/delete modes when callbacks are provided;
 - `GET /api/subagents`, `POST /api/subagents/stop` → active child agents and stop;
@@ -55,7 +57,7 @@ Routes:
 
 ## Understand the implementation
 
-The handler checks `authorize` first and returns 401; otherwise it routes by method and pathname. Requests may target an open session with `x-session-id` (or `?sessionId=`) when the host provides `harnessFor`; unknown ids return 404. Chat rejects concurrent turns on the same session with 409, subscribes to `loop/delta`, `record/append`, `agent/error`, and the approval broker, sends the prompt, awaits idle, unsubscribes, and emits `done`. `createApprovalBroker()` turns a pending `approve` callback into an SSE `approval` event; a client response resolves it, a disconnect or turn end denies the rest. Client disconnect cancels the turn. Attachments are read as a raw body and saved by the host's own `attach.ts` helper (`<cwd>/attachments/<name>`, a legacy file-upload path separate from image-message attachments). Turn queries project the current record with `@new-harness/session-projection`.
+The handler checks `authorize` first and returns 401; otherwise it routes by method and pathname. Requests may target an open session with `x-session-id` (or `?sessionId=`) when the host provides `harnessFor`; unknown ids return 404. Chat rejects concurrent turns on the same session with 409, subscribes to `loop/delta`, `record/append`, `agent/error`, and the approval broker, sends the prompt, awaits idle, unsubscribes, and emits `done`. `createApprovalBroker()` turns a pending `approve` callback into an SSE `approval` event; a client response resolves it, a disconnect or turn end denies the rest. Client disconnect cancels the turn. Attachments are read as a raw body and saved by the host's own `attach.ts` helper (`<cwd>/attachments/<name>`, a legacy file-upload path separate from image-message attachments). Image uploads go through the session's `ctx.attachments`: `POST /api/attachments` validates the JSON body and forwards it to `put()`, while `GET /api/attachments/<sha256>` probes `has()` across the four allowed media types and reads the first match with `read()`. Turn queries project the current record with `@new-harness/session-projection`.
 
 ## Further Exploration
 

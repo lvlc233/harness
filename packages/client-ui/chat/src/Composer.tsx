@@ -22,8 +22,11 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { cn, compactNumber, flattenFiles } from '@new-harness/client-ui-core/format'
-import type { Attachment, Effort, Mention, PermissionMode } from '@new-harness/client-ui-core/types'
+import { formatAttachmentBytes } from '@new-harness/client-ui-core/attachments'
+import { uploadImageAttachment } from '@new-harness/client-ui-core/harness-runtime'
+import type { Effort, Mention, PermissionMode } from '@new-harness/client-ui-core/types'
 import { Menu, MenuItem } from '@new-harness/client-ui-kit/Logo'
+import { AttachmentThumb } from './AttachmentImage'
 
 type MenuName = 'attach' | 'mention' | 'slash' | 'model' | 'effort' | 'permission' | null
 
@@ -248,18 +251,78 @@ export function Composer({
   // 文本之后。改成覆盖层自己画，空草稿且非 IME 组合时才显示。
   const showPlaceholder = draft.length === 0 && !composing
 
-  const handleFiles = (fileList: FileList | null) => {
-    if (!fileList) return
-    Array.from(fileList).forEach((file) => {
-      const attachment: Attachment = {
-        id: `att-${Math.random().toString(36).slice(2, 8)}`,
-        name: file.name,
-        kind: file.type.startsWith('image/') ? 'image' : 'file',
-        size: file.size > 1024 * 1024 ? `${(file.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`,
+  /**
+   * 把 File 读成标准 base64（不带 `data:` 前缀）；后端附件接口只收这个形状。
+   * @param file - 浏览器选中的文件。
+   * @returns base64 文本。
+   */
+  const readBase64 = (file: File): Promise<string> => new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : ''
+      const comma = result.indexOf(',')
+      if (comma < 0) {
+        reject(new Error('读取文件失败'))
+        return
       }
-      addAttachment(attachment)
-    })
-    pushToast('已添加附件到当前消息', 'success')
+      resolve(result.slice(comma + 1))
+    }
+    reader.readAsDataURL(file)
+  })
+
+  /**
+   * 取图片文件的 MIME；部分拖拽来源不给 `type`，按扩展名兜底。
+   * @param file - 浏览器选中的文件。
+   * @returns 后端认识的图片 MIME，或空串。
+   */
+  const imageMediaTypeOf = (file: File): string => {
+    if (file.type.startsWith('image/')) return file.type
+    const extension = file.name.split('.').pop()?.toLowerCase()
+    if (extension === 'png') return 'image/png'
+    if (extension === 'jpg' || extension === 'jpeg') return 'image/jpeg'
+    if (extension === 'webp') return 'image/webp'
+    if (extension === 'gif') return 'image/gif'
+    return ''
+  }
+
+  /**
+   * 处理选择/拖入的文件：图片先上传成内容寻址引用，再作为待发送附件显示；
+   * 非图片仍按原行为只作为本地上下文标签。
+   * @param fileList - 浏览器给出的文件列表。
+   */
+  const handleFiles = async (fileList: FileList | null) => {
+    if (!fileList) return
+    for (const file of Array.from(fileList)) {
+      const mediaType = imageMediaTypeOf(file)
+      if (mediaType === '') {
+        addAttachment({
+          id: `att-${Math.random().toString(36).slice(2, 8)}`,
+          name: file.name,
+          kind: 'file',
+          size: formatAttachmentBytes(file.size),
+        })
+        continue
+      }
+      pushToast(`正在上传 ${file.name}…`, 'info')
+      try {
+        const data = await readBase64(file)
+        const ref = await uploadImageAttachment({ mediaType, data, name: file.name })
+        addAttachment({
+          id: ref.id,
+          name: file.name,
+          kind: 'image',
+          size: formatAttachmentBytes(ref.size),
+          ref,
+        })
+        pushToast(`已添加图片 ${file.name}`, 'success')
+      } catch (error) {
+        pushToast(
+          `图片上传失败：${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        )
+      }
+    }
   }
 
   const submit = () => {
@@ -367,9 +430,10 @@ export function Composer({
         ref={fileInputRef}
         type="file"
         multiple
+        accept="image/*"
         style={{ display: 'none' }}
         onChange={(event) => {
-          handleFiles(event.target.files)
+          void handleFiles(event.target.files)
           event.target.value = ''
         }}
       />
@@ -401,7 +465,7 @@ export function Composer({
           onDrop={(event) => {
             event.preventDefault()
             setDragging(false)
-            handleFiles(event.dataTransfer.files)
+            void handleFiles(event.dataTransfer.files)
           }}
         >
           {(attachments.length > 0 || mentions.length > 0) && (
@@ -417,7 +481,13 @@ export function Composer({
               ))}
               {attachments.map((attachment) => (
                 <span className="context-chip" key={attachment.id}>
-                  {attachment.kind === 'image' ? <FileImage size={10} /> : <FileIcon size={10} />}
+                  {attachment.kind === 'image' && attachment.ref !== undefined ? (
+                    <AttachmentThumb attachment={attachment} className="context-thumb" />
+                  ) : attachment.kind === 'image' ? (
+                    <FileImage size={10} />
+                  ) : (
+                    <FileIcon size={10} />
+                  )}
                   {attachment.name}
                   {attachment.size && <span className="context-size mono">{attachment.size}</span>}
                   <button type="button" onClick={() => removeAttachment(attachment.id)} aria-label="移除附件">

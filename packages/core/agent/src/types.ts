@@ -35,6 +35,29 @@ export interface AgentPhaseMap {
 /** 当前生命周期阶段；由 {@link AgentPhaseMap} 声明的键决定取值集合。 */
 export type AgentPhase = keyof AgentPhaseMap
 
+/** 用户消息里的一张图片引用；与 attachment seam 的 `ImageAttachmentRef` 同形。 */
+export interface InboxImageRef {
+  /** 稳定标识；当前实现里等于 `sha256`。 */
+  readonly id: string
+  /** 图片 MIME 类型；只允许 attachment seam 认识的四种。 */
+  readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+  /** 解码后的字节数。 */
+  readonly size: number
+  /** 字节的 sha256 十六进制摘要。 */
+  readonly sha256: string
+  /** 可选的展示名。 */
+  readonly name?: string
+}
+
+/**
+ * 一条用户消息的内容块；agent 层只透传，不解释。
+ *
+ * 文本块与图片块按原顺序交给 driver；图片块只带引用，字节在附件服务里。
+ */
+export type InboxBlock =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image'; readonly attachment: InboxImageRef }
+
 /**
  * 一条已经进入 agent 投递队列的用户消息。
  *
@@ -44,6 +67,8 @@ export type AgentPhase = keyof AgentPhaseMap
 export interface InboxEntry {
   /** 调用方提供的文本；agent 层从不解释它。 */
   readonly content: string
+  /** 可选的完整内容块；带图片时 driver 用它写入 record。 */
+  readonly blocks?: readonly InboxBlock[]
   /** 可选的来源标签，原样转发给 driver。 */
   readonly source?: string
   /** 不透明元数据，agent 原样交给 driver，不解释。 */
@@ -71,6 +96,12 @@ export interface Injection {
 export interface AgentInput {
   /** 原样入队的文本。 */
   content: string
+  /**
+   * 可选的完整内容块（文本 + 图片引用），原样入队并交给 driver。
+   *
+   * 没有图片时调用方不必设置；driver 只把它写进 record，不在这里解析字节。
+   */
+  blocks?: readonly InboxBlock[]
   /** 可选的来源标签，原样转发给 driver。 */
   source?: string
   /**

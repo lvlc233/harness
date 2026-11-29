@@ -5,6 +5,8 @@ import {
   titleFromTurns,
 } from './harness-session'
 import type { HistoryTurn, PageEvent, RunView } from './harness-session'
+import { chatBlocksFromComposer } from './attachments'
+import type { Attachment, ImageAttachmentRef } from './types'
 
 // 当前后端只提供一套 `/api`：会话承载多轮对话，运行（run）由客户端在内存里
 // 记录。SSE 直接翻译成页面事件，写入内存 RunView；store 与组件只读页面模型。
@@ -213,6 +215,58 @@ export async function listHarnessModels(signal?: AbortSignal): Promise<ModelCata
   return catalog
 }
 
+/**
+ * 上传一张图片到 `POST /api/attachments`。
+ *
+ * 请求体是 `{ mediaType, data, name? }`，`data` 为标准 base64（不带 `data:`
+ * 前缀）；响应里的引用只含内容地址，发送消息与缩略图都靠它。
+ * @param input - MIME、base64 与可选展示名。
+ * @returns 已持久化的图片引用。
+ */
+export async function uploadImageAttachment(input: {
+  readonly mediaType: string
+  readonly data: string
+  readonly name?: string
+}): Promise<ImageAttachmentRef> {
+  const body = await request<{ ref?: ImageAttachmentRef }>('/attachments', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+  const ref = body.ref
+  if (ref === undefined || typeof ref.sha256 !== 'string' || typeof ref.mediaType !== 'string') {
+    throw new Error('本地 Harness 服务没有返回有效的图片引用。')
+  }
+  return ref
+}
+
+/** 已取回的缩略图 blob URL；按 sha256 缓存，同一图片只下载一次。 */
+const previewUrls = new Map<string, Promise<string>>()
+
+/**
+ * 取一张已上传图片的缩略图 URL。
+ *
+ * 浏览器 `<img>` 不能带 Bearer 头，所以先用现有 fetch 头方式取回字节，再转成
+ * blob URL；token 与 `x-session-id` 都沿用同一套请求头。
+ * @param ref - 图片引用。
+ * @returns blob URL；失败时 reject。
+ */
+export function attachmentPreviewUrl(ref: ImageAttachmentRef): Promise<string> {
+  const cached = previewUrls.get(ref.sha256)
+  if (cached !== undefined) return cached
+  const task = (async (): Promise<string> => {
+    const response = await fetch(`${basePath}/attachments/${encodeURIComponent(ref.sha256)}`, {
+      headers: headersOf(),
+      cache: 'no-store',
+    })
+    if (!response.ok) throw new Error(`无法读取图片附件（HTTP ${response.status}）。`)
+    return URL.createObjectURL(await response.blob())
+  })()
+  previewUrls.set(ref.sha256, task)
+  task.catch(() => previewUrls.delete(ref.sha256))
+  return task
+}
+
 export type RunOptions = {
   mode?: 'plan'
   permission?: 'ask' | 'workspace' | 'full'
@@ -220,6 +274,8 @@ export type RunOptions = {
   sessionId?: string
   /** 仅记入本地运行记录；当前后端按会话选择模型。 */
   model?: string
+  /** 随消息发送的图片附件；有已上传图片时组装成 blocks。 */
+  attachments?: readonly Attachment[]
 }
 
 export type SessionSummary = {
@@ -480,16 +536,25 @@ const decoder = new TextDecoder()
  * 后端可能在监听器和 whenIdle 上对同一次失败各报一次 error；连续重复的
  * 错误只保留一条。
  */
-async function pump(record: RunRecord, prompt: string, sessionId: string | undefined): Promise<void> {
+async function pump(
+  record: RunRecord,
+  prompt: string,
+  sessionId: string | undefined,
+  attachments: readonly Attachment[] = [],
+): Promise<void> {
   try {
     const headers = headersOf({ headers: { 'content-type': 'application/json' } })
     if (sessionId !== undefined) headers.set('x-session-id', sessionId)
+    const blocks = chatBlocksFromComposer(prompt, attachments)
     const response = await fetch(basePath + '/chat', {
       method: 'POST',
       headers,
       cache: 'no-store',
       signal: record.controller.signal,
-      body: JSON.stringify({ message: prompt }),
+      body: JSON.stringify({
+        message: prompt,
+        ...(blocks.length === 0 ? {} : { blocks }),
+      }),
     })
     if (!response.ok) {
       const body = response.headers.get('content-type')?.includes('application/json')
@@ -582,6 +647,7 @@ export async function startRun(
   options?: 'plan' | RunOptions,
 ): Promise<{ id: string }> {
   const settings: RunOptions = typeof options === 'string' ? { mode: options } : (options ?? {})
+  const attachments = settings.attachments ?? []
   await ensureSession(settings.sessionId)
   const id = crypto.randomUUID()
   const reducer = new LiveRunReducer({
@@ -589,6 +655,7 @@ export async function startRun(
     prompt,
     model: settings.model ?? defaultModel,
     time: Date.now(),
+    ...(attachments.length === 0 ? {} : { attachments }),
   })
   reducer.run.permission = permissionMode(settings.permission)
   reducer.run.effort = settings.reasoningEffort ?? 'high'
@@ -601,7 +668,7 @@ export async function startRun(
     waiters: new Set(),
   }
   runs.set(id, record)
-  void pump(record, prompt, settings.sessionId)
+  void pump(record, prompt, settings.sessionId, attachments)
   return { id }
 }
 

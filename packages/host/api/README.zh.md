@@ -38,8 +38,10 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `GET /api/session` → `{ sessionId, home }`；
 - `GET /api/turns` → `{ turns }`，来自 session projection；
 - `GET /api/health` → `{ ok: true }`；
-- `POST /api/attach?name=<file>` → `{ path, bytes }`；
-- `POST /api/chat` → `text/event-stream`，事件 `delta`、`tool`、`tool-result`、`approval`、`error`、`done`；
+- `POST /api/attach?name=<file>` → `{ path, bytes }`（旧的文件上传路径）；
+- `POST /api/attachments`，body `{ mediaType, data, name? }` → `{ ref }`；body 里的 `data` 是 base64，图片经 `ctx.attachments.put()` 落盘，附件错误按 `400`（形状/base64 非法）、`413`（过大）、`415`（类型不支持）映射；
+- `GET /api/attachments/<sha256>` → 返回存储的字节，`content-type` 取引用的 mediaType，`cache-control: immutable`；非法或缺失 id 返回 `404`；没有挂载附件 provider 时两条附件路由都返回 `404`；
+- `POST /api/chat`，body `{ message }` 或 `{ blocks }` → `text/event-stream`，事件 `delta`、`tool`、`tool-result`、`approval`、`error`、`done`；blocks 为 `{ type: 'text', text }` / `{ type: 'image', attachment }`，存在时优先于 `message`，最多 32 条，且至少要有非空文本或一张图片；
 - `POST /api/approval`，body `{ id, allow }` → `{ resolved }`（提供 broker 时）；
 - `GET /api/status` → 宿主状态载荷（提供 `status` 时）；
 - `GET /api/models` → 宿主模型目录（提供 `models` 时）：`{ schemaVersion, default, primaryRoutes, providers?, llmWarnings? }`，其中 `providers` 为 `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`，`llmWarnings` 为该 profile 的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时是空数组）；宿主把自己的 LLM 注册表与配置诊断投影成这两个形状，没有对应信息时省略 `providers`/`llmWarnings`；
@@ -51,7 +53,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 
 ## Understand the implementation
 
-处理器先调用 `authorize`，失败统一 401；然后按方法与路径分发。宿主提供 `harnessFor` 时，请求可用 `x-session-id`（或 `?sessionId=`）指定已打开会话；未知 id 返回 404。同一会话并发 Chat 返回 409，订阅 `loop/delta`、`record/append`、`agent/error` 与审批 broker，发送提示词，等 idle，取消订阅，最后发 `done`。`createApprovalBroker()` 把挂起的 `approve` 回调变成 SSE `approval` 事件；客户端回应后 resolve，断开或轮次结束会拒绝剩余请求。客户端断开连接会取消当轮。附件按原始 body 读取，由宿主自己的 `attach.ts` 保存（`<cwd>/attachments/<name>`，这是旧的文件上传路径，与图片消息的附件引用不同）。轮次查询用 `@new-harness/session-projection` 投影当前 record。
+处理器先调用 `authorize`，失败统一 401；然后按方法与路径分发。宿主提供 `harnessFor` 时，请求可用 `x-session-id`（或 `?sessionId=`）指定已打开会话；未知 id 返回 404。同一会话并发 Chat 返回 409，订阅 `loop/delta`、`record/append`、`agent/error` 与审批 broker，发送提示词，等 idle，取消订阅，最后发 `done`。`createApprovalBroker()` 把挂起的 `approve` 回调变成 SSE `approval` 事件；客户端回应后 resolve，断开或轮次结束会拒绝剩余请求。客户端断开连接会取消当轮。附件按原始 body 读取，由宿主自己的 `attach.ts` 保存（`<cwd>/attachments/<name>`，这是旧的文件上传路径，与图片消息的附件引用不同）。图片上传走会话的 `ctx.attachments`：`POST /api/attachments` 校验 JSON body 后交给 `put()`；`GET /api/attachments/<sha256>` 按四种允许的 mediaType 依次 `has()`，命中后 `read()` 再返回字节。轮次查询用 `@new-harness/session-projection` 投影当前 record。
 
 ## Further Exploration
 

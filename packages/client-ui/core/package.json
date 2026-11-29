@@ -10,6 +10,7 @@
     "./types": "./src/types.ts",
     "./harness-runtime": "./src/harness-runtime.ts",
     "./harness-session": "./src/harness-session.ts",
+    "./attachments": "./src/attachments.ts",
     "./format": "./src/format.ts",
     "./platform": "./src/platform.ts",
     "./highlight": "./src/highlight.ts",

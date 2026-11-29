@@ -31,7 +31,7 @@ A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile
 - `GET /ui-plugins/<dir>/<file>` — files of a plugin package (two path segments, `.js`/`.mjs`/`.css`/`.json`/`.map` only, `text/javascript` for modules) with `cache-control: no-store`; escapes, subdirectories beyond the package, symlinks, and other extensions are `404`;
 - `GET /ui-plugins/events` — SSE stream pushing `{ revision }` when plugin manifests or files change; the page hot-swaps plugin rows on the new graph and reloads only when the host `release` changed;
 - `GET /client.js`, `GET /client.css` — the inline client, only when `dist` is absent;
-- `POST /api/chat` with `{ "message": "..." }` — `text/event-stream`:
+- `POST /api/chat` with `{ "message": "..." }` or `{ "blocks": [...] }` — `text/event-stream`; blocks are `{ type: "text", text }` / `{ type: "image", attachment }` and take priority over `message` when present:
   - `delta { text }` — streaming assistant text;
   - `tool { name }` — a tool call;
   - `tool-result { content, isError }` — the result;
@@ -47,7 +47,9 @@ A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile
 - `GET /api/status`, `GET /api/history` — host status and projected turns;
 - `GET /api/models` — `{ schemaVersion, default, primaryRoutes, providers, llmWarnings }`. `providers` is projected from the active session's `ctx.llm.listProviders()`: `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`, and `llmWarnings` is the active session's `llm.json` diagnostics (`Harness.llmWarnings`, `[]` when clean), so a client can list mounted providers, their config status, and model metadata; `default`/`primaryRoutes` still report the host route;
 - `GET /api/tree?path=<dir>`, `GET /api/file?path=<file>` — one directory level and one text file, both relative to `--cwd`. Paths are resolved with `realpath` and rejected when they leave `--cwd` (`400`); files must be regular files of at most 1 MiB, and a directory listing is cut at 2000 entries with `truncated: true`;
-- `POST /api/attach?name=<file>` — save an attachment;
+- `POST /api/attach?name=<file>` — save a legacy file attachment;
+- `POST /api/attachments` with `{ mediaType, data, name? }` — store an image by content and return `{ ref }`; errors map to `400`/`413`/`415` (invalid base64/shape, oversized, unsupported type);
+- `GET /api/attachments/<sha256>` — return the stored bytes with the reference's `content-type` and `cache-control: immutable`; unknown or invalid ids are `404`;
 - `GET /api/health`.
 
 One message is processed at a time; a second concurrent POST gets `409`.

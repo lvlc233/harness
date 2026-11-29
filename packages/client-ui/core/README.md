@@ -33,11 +33,11 @@ import { modKey } from '@new-harness/client-ui-core/platform'
 const view = useUIStore((state) => state.view)
 ```
 
-Subpaths: `./store`, `./types`, `./format`, `./platform`, `./highlight`, `./workbench`, `./harness-session`, `./harness-runtime`, `./seed`; `.` re-exports all of them.
+Subpaths: `./store`, `./types`, `./format`, `./platform`, `./highlight`, `./workbench`, `./harness-session`, `./harness-runtime`, `./attachments`, `./seed`; `.` re-exports all of them.
 
 ## Understand the implementation
 
-The files were moved verbatim from `apps/client/src/shared` and `apps/client/src/demo`; only import paths changed. The store owns all client state and talks to the host through `harness-runtime` / `harness-session`, which are pure adapters over `fetch` and SSE data. Types mirror the HTTP wire format, so a server payload change must be mirrored here first.
+The files were moved verbatim from `apps/client/src/shared` and `apps/client/src/demo`; only import paths changed. The store owns all client state and talks to the host through `harness-runtime` / `harness-session`, which are pure adapters over `fetch` and SSE data. Types mirror the HTTP wire format, so a server payload change must be mirrored here first. `attachments` holds the pure composer-blocks/history-blocks helpers; `harness-runtime` uploads image files to `POST /api/attachments` and turns content-addressed refs into cached blob URLs for `<img>` tags (Bearer headers cannot ride on an image request).
 
 ## Further Exploration
 

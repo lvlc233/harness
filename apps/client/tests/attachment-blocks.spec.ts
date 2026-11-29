@@ -1,0 +1,127 @@
+/**
+ * 图片附件页面侧的纯函数契约：待发送附件组装成 chat blocks、历史
+ * `user/message` 的块还原成带 attachments 的运行。
+ *
+ * 不测浏览器上传/缩略图取字节；那两段由 apps/client 的 tsc 与页面验收覆盖。
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  attachmentsFromBlocks,
+  chatBlocksFromComposer,
+  formatAttachmentBytes,
+} from '@new-harness/client-ui-core/attachments'
+import { runsFromTurns } from '@new-harness/client-ui-core/harness-session'
+import type { HistoryTurn } from '@new-harness/client-ui-core/harness-session'
+import type { Attachment, ImageAttachmentRef } from '@new-harness/client-ui-core/types'
+
+/** 一张测试用图片引用；sha 只需是 64 位小写十六进制。 */
+const ref: ImageAttachmentRef = {
+  id: 'a'.repeat(64),
+  mediaType: 'image/png',
+  size: 2048,
+  sha256: 'a'.repeat(64),
+  name: 'pixel.png',
+}
+
+/** 第二张图；用来确认多图顺序。 */
+const second: ImageAttachmentRef = {
+  id: 'b'.repeat(64),
+  mediaType: 'image/webp',
+  size: 4096,
+  sha256: 'b'.repeat(64),
+}
+
+/** 构造一个带引用的图片附件。 */
+function imageAttachment(imageRef: ImageAttachmentRef): Attachment {
+  return {
+    id: imageRef.id,
+    name: imageRef.name ?? 'image',
+    kind: 'image',
+    size: formatAttachmentBytes(imageRef.size),
+    ref: imageRef,
+  }
+}
+
+test('1) 文本 + 已上传图片组装成 blocks，跳过没有引用的附件', () => {
+  const blocks = chatBlocksFromComposer('看图', [
+    imageAttachment(ref),
+    { id: 'local', name: 'notes.txt', kind: 'file' },
+    { id: 'fake-image', name: 'screenshot.png', kind: 'image' },
+    imageAttachment(second),
+  ])
+  assert.deepEqual(blocks, [
+    { type: 'text', text: '看图' },
+    { type: 'image', attachment: ref },
+    { type: 'image', attachment: second },
+  ])
+})
+
+test('2) 没有图片时返回空数组；纯图片不生成空文本块', () => {
+  assert.deepEqual(chatBlocksFromComposer('纯文本', []), [])
+  assert.deepEqual(chatBlocksFromComposer('', [imageAttachment(ref)]), [
+    { type: 'image', attachment: ref },
+  ])
+})
+
+test('3) 历史 user/message 的 blocks 还原成页面附件', () => {
+  const attachments = attachmentsFromBlocks([
+    { type: 'text', text: '看图' },
+    { type: 'image', attachment: ref },
+    { type: 'image', attachment: { ...second, size: 0 } },
+    // 旧的内联 base64 块没有可渲染的引用，直接跳过。
+    { type: 'image', mediaType: 'image/png', data: 'AAAA' },
+    'not-a-block',
+  ])
+  assert.deepEqual(attachments, [
+    { id: ref.id, name: 'pixel.png', kind: 'image', size: '2 KB', ref },
+    { id: second.id, name: 'bbbbbbbb', kind: 'image', size: '1 KB', ref: { ...second, size: 0 } },
+  ])
+})
+
+test('4) runsFromTurns 把历史轮次的图片块映射到 user 消息的 attachments', () => {
+  const turn: HistoryTurn = {
+    turn: 1,
+    input: '看图',
+    reply: '看到了',
+    outcome: 'completed',
+    events: [
+      { seq: 0, time: 1_000, type: 'turn/start', data: { input: '看图' } },
+      {
+        seq: 1,
+        time: 1_001,
+        type: 'user/message',
+        data: { content: '看图', blocks: [{ type: 'text', text: '看图' }, { type: 'image', attachment: ref }] },
+      },
+      { seq: 2, time: 1_002, type: 'assistant/message', data: { content: '看到了' } },
+      { seq: 3, time: 1_003, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
+    ],
+  }
+  const [run] = runsFromTurns('s-image', [turn], { now: 10_000 })
+  assert.ok(run !== undefined)
+  const user = run.items[0]
+  assert.ok(user !== undefined && user.kind === 'user')
+  assert.equal(user.text, '看图')
+  assert.deepEqual(user.attachments, [
+    { id: ref.id, name: 'pixel.png', kind: 'image', size: '2 KB', ref },
+  ])
+})
+
+test('5) 没有图片块的轮次不产生 attachments', () => {
+  const turn: HistoryTurn = {
+    turn: 1,
+    input: '纯文本',
+    reply: '好',
+    outcome: 'completed',
+    events: [
+      { seq: 0, time: 2_000, type: 'turn/start', data: { input: '纯文本' } },
+      { seq: 1, time: 2_001, type: 'user/message', data: { content: '纯文本' } },
+      { seq: 2, time: 2_002, type: 'assistant/message', data: { content: '好' } },
+    ],
+  }
+  const [run] = runsFromTurns('s-text', [turn])
+  assert.ok(run !== undefined)
+  const user = run.items[0]
+  assert.ok(user !== undefined && user.kind === 'user')
+  assert.equal(user.attachments, undefined)
+})

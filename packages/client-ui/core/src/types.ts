@@ -50,12 +50,28 @@ export interface Project {
   addedAt: number
 }
 
+/** 一张已上传图片的引用；与后端 attachment seam 的 `ImageAttachmentRef` 同形。 */
+export interface ImageAttachmentRef {
+  /** 稳定标识；当前实现里等于 sha256，可当作内容地址。 */
+  id: string
+  /** 图片 MIME 类型。 */
+  mediaType: string
+  /** 解码后的字节数。 */
+  size: number
+  /** 字节的 sha256 十六进制摘要。 */
+  sha256: string
+  /** 可选的展示名。 */
+  name?: string
+}
+
 export interface Attachment {
   id: string
   name: string
   kind: 'file' | 'image' | 'folder'
   size?: string
   path?: string
+  /** 已上传图片的引用；有它才能发图片块并取缩略图。 */
+  ref?: ImageAttachmentRef
 }
 
 export interface Mention {

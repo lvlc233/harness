@@ -22,6 +22,7 @@ import { PlanCard } from './PlanCard'
 import { ApprovalCard } from './ApprovalCard'
 import { QuestionCard } from './QuestionCard'
 import { ArtifactCard } from './ArtifactCard'
+import { AttachmentThumb } from './AttachmentImage'
 
 type MessageOf<K extends ChatItem['kind']> = Extract<ChatItem, { kind: K }>
 
@@ -189,6 +190,9 @@ function UserMessage({ item }: { item: MessageOf<'user'> }) {
   const [expanded, setExpanded] = useState(false)
   const [overflowing, setOverflowing] = useState(false)
   const textRef = useRef<HTMLParagraphElement>(null)
+  // 已上传图片渲染成缩略图；其余附件（本地文件、没有引用）仍用文本标签。
+  const images = item.attachments?.filter((attachment) => attachment.kind === 'image' && attachment.ref !== undefined) ?? []
+  const chips = item.attachments?.filter((attachment) => !(attachment.kind === 'image' && attachment.ref !== undefined)) ?? []
 
   useLayoutEffect(() => {
     const element = textRef.current
@@ -204,17 +208,28 @@ function UserMessage({ item }: { item: MessageOf<'user'> }) {
     <article className="message message-user">
       <div className="user-stack">
         <div className="user-bubble">
-          {(item.attachments?.length || item.mentions?.length) && (
+          {(chips.length > 0 || item.mentions?.length) && (
             <div className="user-context">
               {item.mentions?.map((mention) => (
                 <span className="user-context-chip mono" key={mention.id}>
                   @{mention.label}
                 </span>
               ))}
-              {item.attachments?.map((attachment) => (
+              {chips.map((attachment) => (
                 <span className="user-context-chip mono" key={attachment.id}>
                   {attachment.name}
                 </span>
+              ))}
+            </div>
+          )}
+          {images.length > 0 && (
+            <div className="user-images">
+              {images.map((attachment) => (
+                <AttachmentThumb
+                  key={attachment.id}
+                  attachment={attachment}
+                  className="user-image"
+                />
               ))}
             </div>
           )}

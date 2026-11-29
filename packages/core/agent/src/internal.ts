@@ -156,6 +156,7 @@ export class AgentRuntime implements Agent {
     this.#assertLive()
     const entry: InboxEntry = {
       content: input.content,
+      ...(input.blocks === undefined ? {} : { blocks: input.blocks }),
       source: input.source,
       metadata: input.metadata,
       at: Date.now(),

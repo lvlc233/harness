@@ -1037,6 +1037,88 @@ test('24) 改 profile.json 后 /api/profile 热重载，不崩进程且保持 se
   }
 })
 
+test('25b) 图片附件上传/读取与 chat blocks 透传', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const requests: ChatRequest[] = []
+  const capture: ProviderFactory = () => ({
+    async *stream(request) {
+      requests.push(request)
+      yield { type: 'text-delta', text: '看到图片了' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: capture })
+  try {
+    const bytes = Buffer.from('fake-png-bytes')
+    const data = bytes.toString('base64')
+    const upload = await fetch(`${host.url}/api/attachments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mediaType: 'image/png', data, name: 'pixel.png' }),
+    })
+    assert.equal(upload.status, 200)
+    assert.match(upload.headers.get('content-type') ?? '', /application\/json/)
+    const { ref } = await upload.json() as {
+      ref: { id: string; mediaType: string; size: number; sha256: string; name?: string }
+    }
+    assert.equal(ref.mediaType, 'image/png')
+    assert.equal(ref.size, bytes.byteLength)
+    assert.equal(ref.sha256, createHash('sha256').update(bytes).digest('hex'))
+    assert.equal(ref.name, 'pixel.png')
+
+    const image = await fetch(`${host.url}/api/attachments/${ref.sha256}`)
+    assert.equal(image.status, 200)
+    assert.equal(image.headers.get('content-type'), 'image/png')
+    assert.equal(image.headers.get('cache-control'), 'immutable')
+    assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes)
+
+    const unsupported = await fetch(`${host.url}/api/attachments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mediaType: 'text/plain', data }),
+    })
+    assert.equal(unsupported.status, 415)
+
+    assert.equal((await fetch(`${host.url}/api/attachments/${'0'.repeat(64)}`)).status, 404)
+    assert.equal((await fetch(`${host.url}/api/attachments/not-a-hash`)).status, 404)
+
+    const chat = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        message: '看图',
+        blocks: [
+          { type: 'text', text: '看图' },
+          { type: 'image', attachment: ref },
+        ],
+      }),
+    })
+    assert.equal(chat.status, 200)
+    assert.match(await chat.text(), /event: done/)
+
+    // 模型收到的已经是解析后的内联图片块，而不是引用。
+    const userRequest = requests[0]?.messages.find((message) => message.role === 'user')
+    assert.ok(userRequest !== undefined)
+    assert.ok(Array.isArray(userRequest.content))
+    const content = userRequest.content as Array<{ type: string; text?: string; mediaType?: string; data?: string }>
+    assert.deepEqual(content.map((block) => block.type), ['text', 'image'])
+    assert.equal(content[0]?.text, '看图')
+    assert.equal(content[1]?.mediaType, 'image/png')
+    assert.equal(content[1]?.data, data)
+
+    // 历史回放保留引用，页面据此渲染缩略图。
+    const history = await (await fetch(`${host.url}/api/history`)).json() as {
+      turns: Array<{ events: Array<{ type: string; data: { blocks?: Array<{ type: string; attachment?: unknown }> } }> }>
+    }
+    const userEvent = history.turns[0]?.events.find((event) => event.type === 'user/message')
+    const imageBlock = userEvent?.data.blocks?.find((block) => block.type === 'image')
+    assert.deepEqual(imageBlock?.attachment, ref)
+  } finally {
+    await host.close()
+  }
+})
+
 test('25) 默认 profile 无文件时不监听，/api/profile 保持不变', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))

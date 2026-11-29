@@ -1,6 +1,7 @@
 import type {
   ActivityEvent,
   ApprovalStatus,
+  Attachment,
   ChatApprovalItem,
   ChatAssistantItem,
   ChatItem,
@@ -11,6 +12,7 @@ import type {
   ToolKind,
   ToolRun,
 } from './types'
+import { attachmentsFromBlocks } from './attachments'
 
 export const CONTEXT_WINDOW = 128000
 
@@ -140,6 +142,8 @@ export type LiveRunOptions = {
   time?: number
   active?: boolean
   model?: string
+  /** 首条用户消息上的图片附件；实时发送与历史回放共用这个形状。 */
+  attachments?: readonly Attachment[]
 }
 
 /**
@@ -160,7 +164,14 @@ export class LiveRunReducer {
     this.active = options.active ?? true
     const items: ChatItem[] = []
     if (options.prompt !== undefined) {
-      items.push({ kind: 'user', id: `${options.scope}:user`, ts: time, text: options.prompt })
+      const attachments = options.attachments ?? []
+      items.push({
+        kind: 'user',
+        id: `${options.scope}:user`,
+        ts: time,
+        text: options.prompt,
+        ...(attachments.length === 0 ? {} : { attachments: [...attachments] }),
+      })
     }
     this.run = {
       id: options.scope,
@@ -556,6 +567,22 @@ function modelOfTurn(turn: HistoryTurn, fallback: string): string {
 }
 
 /**
+ * 该轮用户消息上的图片附件：取第一条 `user/message` 的 `blocks`。
+ *
+ * 历史事件里的图片块只带引用，页面用 `attachmentsFromBlocks` 还原成与实时
+ * 发送相同的附件形状；老会话没有 `blocks` 时为空数组。
+ * @param turn - 历史轮次。
+ * @returns 图片附件；顺序与原块一致。
+ */
+function userAttachmentsOfTurn(turn: HistoryTurn): Attachment[] {
+  for (const event of Array.isArray(turn.events) ? turn.events : []) {
+    if (event.type !== 'user/message') continue
+    return attachmentsFromBlocks(dataOf(event)?.blocks)
+  }
+  return []
+}
+
+/**
  * 轮次结束结果到页面运行状态的映射。
  * @param outcome - 轮次结果。
  * @returns 运行状态。
@@ -650,6 +677,7 @@ export function runsFromTurns(sessionId: string, turns: HistoryTurn[], options: 
       ? { input: turn.inputTokens ?? 0, output: turn.outputTokens ?? 0 }
       : undefined
     const pages = pageEventsFromTurn(turn)
+    const attachments = userAttachmentsOfTurn(turn)
     let run: RunView
     if (pages.length > 0) {
       // 有原始事件：交给实时那套归约器，产出与实时一致的 items。起点用切片
@@ -663,6 +691,7 @@ export function runsFromTurns(sessionId: string, turns: HistoryTurn[], options: 
         time: openedAt,
         active: false,
         model,
+        ...(attachments.length === 0 ? {} : { attachments }),
       })
       reducer.apply(pages)
       run = reducer.run
@@ -673,7 +702,13 @@ export function runsFromTurns(sessionId: string, turns: HistoryTurn[], options: 
       // 老会话只有摘要：按 input/reply 文本回放，时间戳按顺序往过去递推。
       const time = now - (total - index) * 1000
       const items: ChatItem[] = [
-        { kind: 'user', id: `${id}:user`, ts: time, text: turn.input },
+        {
+          kind: 'user',
+          id: `${id}:user`,
+          ts: time,
+          text: turn.input,
+          ...(attachments.length === 0 ? {} : { attachments: [...attachments] }),
+        },
       ]
       const reply = typeof turn.reply === 'string' ? turn.reply : ''
       if (reply.trim() !== '') {

@@ -31,7 +31,7 @@ npm run web -- --profile coder
 - `GET /ui-plugins/<dir>/<file>`——插件包内文件（两段路径，只放行 `.js`/`.mjs`/`.css`/`.json`/`.map`，模块给 `text/javascript`），响应带 `cache-control: no-store`；逃逸、包外子目录、符号链接、其它扩展名一律 `404`；
 - `GET /ui-plugins/events`——SSE，插件清单或文件变化时推 `{ revision }`；页面按新图热替换插件行，只有宿主 `release` 变化才整页重载；
 - `GET /client.js`、`GET /client.css`——内联客户端，仅在产物缺失时提供；
-- `POST /api/chat`，body `{ "message": "..." }`——`text/event-stream`：
+- `POST /api/chat`，body `{ "message": "..." }` 或 `{ "blocks": [...] }`——`text/event-stream`；blocks 为 `{ type: "text", text }` / `{ type: "image", attachment }`，存在时优先于 `message`：
   - `delta { text }`——流式正文；
   - `tool { name }`——一次工具调用；
   - `tool-result { content, isError }`——工具结果；
@@ -47,7 +47,9 @@ npm run web -- --profile coder
 - `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；
 - `GET /api/models`——`{ schemaVersion, default, primaryRoutes, providers, llmWarnings }`。`providers` 由 active 会话的 `ctx.llm.listProviders()` 投影：`[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`；`llmWarnings` 是 active 会话的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时为空数组），客户端据此列出已挂载 provider、配置状态与模型元数据；`default`/`primaryRoutes` 仍是宿主路由；
 - `GET /api/tree?path=<dir>`、`GET /api/file?path=<file>`——相对 `--cwd` 的一层目录和文本文件。路径经 `realpath` 解析，越出 `--cwd` 时返回 `400`；文件必须是普通文件且不超过 1 MiB，目录列表超过 2000 条时截断并置 `truncated: true`；
-- `POST /api/attach?name=<file>`——保存附件；
+- `POST /api/attach?name=<file>`——保存旧的普通文件附件；
+- `POST /api/attachments`，body `{ mediaType, data, name? }`——按内容寻址保存图片并返回 `{ ref }`；错误按 `400`/`413`/`415` 区分（base64/形状非法、过大、类型不支持）；
+- `GET /api/attachments/<sha256>`——返回存储的字节，`content-type` 取引用的 mediaType，`cache-control: immutable`；非法或缺失 id 返回 `404`；
 - `GET /api/health`。
 
 同一时刻只处理一条消息；并发 POST 返回 `409`。

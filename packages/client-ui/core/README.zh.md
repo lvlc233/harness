@@ -33,11 +33,11 @@ import { modKey } from '@new-harness/client-ui-core/platform'
 const view = useUIStore((state) => state.view)
 ```
 
-子路径：`./store`、`./types`、`./format`、`./platform`、`./highlight`、`./workbench`、`./harness-session`、`./harness-runtime`、`./seed`；`.` 汇总导出它们。
+子路径：`./store`、`./types`、`./format`、`./platform`、`./highlight`、`./workbench`、`./harness-session`、`./harness-runtime`、`./attachments`、`./seed`；`.` 汇总导出它们。
 
 ## Understand the implementation
 
-这些文件从 `apps/client/src/shared` 与 `apps/client/src/demo` 原样搬来，只改了 import 路径。store 持有全部客户端状态，通过 `harness-runtime` / `harness-session` 与宿主通信，这两个模块是 `fetch` 与 SSE 数据上的纯适配器。类型是照着线上协议手写的，服务端载荷变了要先改这里。
+这些文件从 `apps/client/src/shared` 与 `apps/client/src/demo` 原样搬来，只改了 import 路径。store 持有全部客户端状态，通过 `harness-runtime` / `harness-session` 与宿主通信，这两个模块是 `fetch` 与 SSE 数据上的纯适配器。类型是照着线上协议手写的，服务端载荷变了要先改这里。`attachments` 放 composer 附件与历史 blocks 的纯函数；`harness-runtime` 负责把图片上传到 `POST /api/attachments`，并把内容寻址引用换成缓存的 blob URL 供 `<img>` 使用（图片请求带不上 Bearer 头）。
 
 ## Further Exploration
 

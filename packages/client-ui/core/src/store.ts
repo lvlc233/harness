@@ -675,6 +675,8 @@ export const useUIStore = create<UIState>()((set, get) => {
       mode?: 'plan'
       effort: Effort
       model?: string
+      /** 随消息发送的附件；图片引用会组装成 chat blocks。 */
+      attachments?: readonly Attachment[]
     },
   ) => {
     try {
@@ -690,6 +692,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         reasoningEffort: settings.effort,
         sessionId: current.id,
         model: settings.model ?? (current.model || undefined),
+        ...(settings.attachments === undefined ? {} : { attachments: settings.attachments }),
       })
       const chain = [...(current.runChain ?? (previousRunId ? [previousRunId] : [])), created.id]
       updateSession(sessionId, (entry) => ({ ...entry, runId: created.id, runChain: chain }))
@@ -999,7 +1002,11 @@ export const useUIStore = create<UIState>()((set, get) => {
       })),
     setComposerDraft: (value) => set({ composerDraft: value }),
     addAttachment: (attachment) =>
-      set((state) => ({ composerAttachments: [...state.composerAttachments, attachment] })),
+      set((state) => ({
+        composerAttachments: state.composerAttachments.some((entry) => entry.id === attachment.id)
+          ? state.composerAttachments
+          : [...state.composerAttachments, attachment],
+      })),
     removeAttachment: (id) =>
       set((state) => ({
         composerAttachments: state.composerAttachments.filter((entry) => entry.id !== id),
@@ -1188,7 +1195,10 @@ export const useUIStore = create<UIState>()((set, get) => {
           ? `${body}\n[引用文件] ${mentions.map((mention) => mention.path).join('、')}`
           : body
       if (attachments.length > 0) {
-        notify('附件内容不会上传到本地服务，只随消息显示', 'info')
+        const localOnly = attachments.filter((attachment) => attachment.kind !== 'image' || attachment.ref === undefined)
+        if (localOnly.length > 0) {
+          notify('这些附件只随消息显示，内容不会上传到本地服务', 'info')
+        }
       }
       const project = state.projects.find(
         (entry) => entry.id === (session?.projectId ?? state.activeProjectId),
@@ -1263,6 +1273,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               mode: planMode ? 'plan' : undefined,
               effort: draftEffort,
               model: draftModel || undefined,
+              attachments,
             })
           } catch (error) {
             notify(
@@ -1301,6 +1312,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         permission,
         mode,
         effort,
+        attachments,
       })
     },
     retryRun: (sessionId) => {
