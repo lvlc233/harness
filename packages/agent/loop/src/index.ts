@@ -132,7 +132,7 @@ function readBinding(payload: unknown): LoopBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls } = payload as {
+  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget } = payload as {
     record?: unknown
     route?: unknown
     maxSteps?: unknown
@@ -142,6 +142,7 @@ function readBinding(payload: unknown): LoopBinding {
     scopeParents?: unknown
     systemPrompt?: unknown
     controls?: unknown
+    imageBytesBudget?: unknown
   }
   if (typeof record !== 'string' || record.trim() === '') {
     throw new Error('agent loop binding.record must be a non-empty record id')
@@ -179,6 +180,12 @@ function readBinding(payload: unknown): LoopBinding {
   if (systemPrompt !== undefined && typeof systemPrompt !== 'string') {
     throw new Error('agent loop binding.systemPrompt must be a string')
   }
+  if (
+    imageBytesBudget !== undefined
+    && (!Number.isInteger(imageBytesBudget) || (imageBytesBudget as number) <= 0)
+  ) {
+    throw new Error('agent loop binding.imageBytesBudget must be a positive integer')
+  }
   const parsedControls = readControls(controls)
   return {
     record: record as RecordId,
@@ -196,6 +203,7 @@ function readBinding(payload: unknown): LoopBinding {
       : { toolFilter: toolFilter as LoopBinding['toolFilter'] }),
     ...(scopeParents === undefined ? {} : { scopeParents: scopeParents as readonly string[] }),
     ...(systemPrompt === undefined ? {} : { systemPrompt: systemPrompt as string }),
+    ...(imageBytesBudget === undefined ? {} : { imageBytesBudget: imageBytesBudget as number }),
   }
 }
 

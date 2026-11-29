@@ -42,4 +42,13 @@ export interface LoopBinding {
   readonly scopeParents?: readonly string[]
   /** 追加到系统消息后的文本；子 agent 的 preset prompt。 */
   readonly systemPrompt?: string
+  /**
+   * 每请求图片总预算，按图片解码后的字节计；必须是正整数。
+   *
+   * 缺省 8 MiB（`DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`）。一次请求里解析出的图片
+   * 字节总和超过它时，`buildRequest()` 从最后一张开始把图片换成占位文本，直到
+   * 总和回到预算内。占位只影响发出去的请求；record、`request/snapshot` 与重放
+   * 仍然只有附件引用。
+   */
+  readonly imageBytesBudget?: number
 }

@@ -440,7 +440,7 @@ discoverModels(provider):
 - **流中途失败会丢掉聚合结果。** `call()` 直接拒绝，已经拿到的文本也没了；在意部分输出就用 `stream()`。
 - **一个 provider 一个注册槽位。** 最后注册的生效；没有优先级列表，也没有多 provider 路由。
 - **`has()` 不看模型。** 注册过的 provider 对任何模型名都答 `has()` 为真，包括它自己会拒绝的那些。
-- **图片字节在本包之外解析。** `ImageBlock` 可以携带附件引用，但适配器只接受内联形状；通过 `ctx.attachments.read()` 解析引用是 `@new-harness/loop` 的职责。本包没有按请求的图片字节预算，也没有 offload。
+- **图片字节在本包之外解析。** `ImageBlock` 可以携带附件引用，但适配器只接受内联形状；通过 `ctx.attachments.read()` 解析引用是 `@new-harness/loop` 的职责。按请求的图片字节预算与 offload 也属于 `@new-harness/loop`，不在本包。
 - **图片只在 user 消息上合法。** 三个适配器对 `system`、`assistant`、`tool` 上的 `image` 块报 `INVALID_REQUEST`，而不是把图片丢掉；工具结果仍是文本。
 - **压缩预算只算文本。** 共用压缩包按文本字符计量；图片字节不计入预算，也不会被截断。
 - **展示目录不是白名单。** 没出现在 `models` 里的模型仍原样转发给 provider；它在调用面受什么校验取决于适配器的 `resolveModel` 钩子，`resolveModel()` 对它返回 `undefined`。

@@ -1079,3 +1079,191 @@ class StubAttachments extends AttachmentService {
     return true
   }
 }
+
+/** 图片引用 id 的递增序号；同一用例里的引用各自不同。 */
+let imageRefSeq = 0
+
+/**
+ * 造一张字节数固定、id 各不相同的图片引用。
+ * @param bytes - 解码后的字节数，写进 `size`。
+ * @param name - 可选的展示名。
+ * @returns 形状完整的图片引用。
+ */
+function imageRef(bytes: number, name?: string): ImageAttachmentRef {
+  imageRefSeq += 1
+  const sha256 = imageRefSeq.toString(16).padStart(64, '0')
+  return {
+    id: sha256,
+    mediaType: 'image/png',
+    size: bytes,
+    sha256,
+    ...(name === undefined ? {} : { name }),
+  }
+}
+
+/** 按引用声明的字节数返回内容、并记录每次读取的内存图片 provider。 */
+class CountingAttachments extends AttachmentService {
+  /** 按顺序记下每次 `read()` 的引用 id，用来证明哪些图片被读过。 */
+  readonly reads: string[] = []
+
+  /**
+   * @param ctx - 拥有该 service 的 context。
+   */
+  constructor(ctx: Context) {
+    super(ctx)
+  }
+
+  /**
+   * @param _ref - 已校验的引用。
+   * @param _data - 解码后的字节。
+   */
+  protected async store(_ref: ImageAttachmentRef, _data: Uint8Array): Promise<void> {}
+
+  /**
+   * @param ref - 要读取的引用。
+   * @returns 内容为 `ref.size` 个 0x41 字节的 PNG。
+   */
+  async read(ref: ImageAttachmentRef): Promise<{ mediaType: 'image/png'; data: string }> {
+    this.reads.push(ref.id)
+    return { mediaType: 'image/png', data: Buffer.alloc(ref.size, 0x41).toString('base64') }
+  }
+
+  /**
+   * @param _ref - 要检查的引用。
+   * @returns 恒为 true。
+   */
+  async has(_ref: ImageAttachmentRef): Promise<boolean> {
+    return true
+  }
+}
+
+test('30) 图片总预算内：引用全部解析成内联字节，字节与存储一致', async () => {
+  const app = await boot()
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const attachments = new CountingAttachments(app.ctx)
+  const first = imageRef(4)
+  const second = imageRef(6)
+  record.append('user/message', {
+    content: '两张图',
+    blocks: [
+      { type: 'image', attachment: first },
+      { type: 'text', text: '中间' },
+      { type: 'image', attachment: second },
+    ],
+  })
+
+  const built = await buildRequest({
+    ctx: app.ctx,
+    agentId: brandString<AgentId>('agent-1'),
+    record,
+    binding: { ...binding(app.recordId), imageBytesBudget: 10 },
+    injected: [],
+    scopeKeys: ['agent-1'],
+    signal: new AbortController().signal,
+  })
+
+  // 总字节 10 恰好等于预算：不省略，两张都读。
+  assert.deepEqual(attachments.reads, [first.id, second.id])
+  assert.deepEqual(built.request.messages, [{
+    role: 'user',
+    content: [
+      { type: 'image', mediaType: 'image/png', data: Buffer.alloc(4, 0x41).toString('base64') },
+      { type: 'text', text: '中间' },
+      { type: 'image', mediaType: 'image/png', data: Buffer.alloc(6, 0x41).toString('base64') },
+    ],
+  }])
+})
+
+test('31) 超预算：从最后一张开始省略到预算内，只省略必要张数、占位形状固定', async () => {
+  const app = await boot()
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const attachments = new CountingAttachments(app.ctx)
+  const refs = [imageRef(4), imageRef(4), imageRef(4, 'screen.png'), imageRef(4)]
+  record.append('user/message', {
+    content: '四张图',
+    blocks: refs.map((ref) => ({ type: 'image' as const, attachment: ref })),
+  })
+
+  const built = await buildRequest({
+    ctx: app.ctx,
+    agentId: brandString<AgentId>('agent-1'),
+    record,
+    binding: { ...binding(app.recordId), imageBytesBudget: 8 },
+    injected: [],
+    scopeKeys: ['agent-1'],
+    signal: new AbortController().signal,
+  })
+
+  // 前两张 8 字节刚好用满预算；只省略最后两张，第三张起是占位。
+  const [message] = built.request.messages
+  assert.ok(message)
+  assert.deepEqual(message.content, [
+    { type: 'image', mediaType: 'image/png', data: Buffer.alloc(4, 0x41).toString('base64') },
+    { type: 'image', mediaType: 'image/png', data: Buffer.alloc(4, 0x41).toString('base64') },
+    { type: 'text', text: '[image omitted: screen.png, 4 bytes, budget 8]' },
+    { type: 'text', text: `[image omitted: ${refs[3]?.id}, 4 bytes, budget 8]` },
+  ])
+  // 读到第三张时累计已超预算，所以第四张不读字节。
+  assert.deepEqual(attachments.reads, refs.slice(0, 3).map((ref) => ref.id))
+  // 快照只存引用：既没有占位文本，也没有解析后的字节。
+  const serialized = JSON.stringify(built.snapshot)
+  assert.equal(serialized.includes('image omitted'), false)
+  assert.equal(serialized.includes(Buffer.alloc(4, 0x41).toString('base64')), false)
+})
+
+test('32) 一张大图就超预算：后续图片不再读取，整轮日志与快照只有引用', async () => {
+  const app = await boot()
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const attachments = new CountingAttachments(app.ctx)
+  const big = imageRef(9)
+  const small = imageRef(4)
+  record.append('user/message', {
+    content: '大图',
+    blocks: [
+      { type: 'image', attachment: big },
+      { type: 'image', attachment: small },
+    ],
+  })
+  const llm = installLlm(app.ctx, [say('看到了')])
+  const handle = await app.ctx.agents.create({
+    driver: { ...binding(app.recordId), imageBytesBudget: 8 },
+  })
+
+  handle.send({ content: '开始' })
+  await handle.whenIdle()
+
+  // 第一张 9 字节就超额：只读了一张，第二张连字节都没读。
+  assert.deepEqual(attachments.reads, [big.id])
+  const [request] = llm.requests
+  assert.ok(request)
+  assert.deepEqual(request.messages[0], {
+    role: 'user',
+    content: [
+      { type: 'text', text: `[image omitted: ${big.id}, 9 bytes, budget 8]` },
+      { type: 'text', text: `[image omitted: ${small.id}, 4 bytes, budget 8]` },
+    ],
+  })
+  // record 与 request/snapshot 里只有引用：占位与 base64 都不进日志。
+  const log = JSON.stringify(record.events())
+  assert.equal(log.includes('image omitted'), false)
+  assert.equal(log.includes(Buffer.alloc(9, 0x41).toString('base64')), false)
+  assert.equal(log.includes(Buffer.alloc(4, 0x41).toString('base64')), false)
+  await handle.dispose()
+})
+
+test('33) imageBytesBudget 必须是正整数，坏值在写用户消息之前失败', async () => {
+  const app = await boot()
+  installLlm(app.ctx, [])
+  const handle = await app.ctx.agents.create({
+    driver: { ...binding(app.recordId), imageBytesBudget: 0 },
+  })
+
+  handle.send({ content: 'x' })
+  await assert.rejects(handle.whenIdle(), /binding\.imageBytesBudget must be a positive integer/)
+  assert.equal(handle.agent.phase, 'idle')
+  assert.deepEqual(turnLog(app), [])
+  await handle.dispose()
+})

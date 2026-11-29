@@ -71,7 +71,7 @@ The reference is deliberately path-free and URL-free: `id` is an opaque content 
 
 ### What the model sees
 
-The model never sees a reference: the loop resolves every attachment reference into inline base64 before the adapter maps the request. What the log stores is only the reference.
+The model never sees a reference: the loop resolves attachment references into inline base64 before the adapter maps the request (or into a text placeholder when its per-request byte budget is exceeded). What the log stores is only the reference.
 
 ### Token effect
 
@@ -85,7 +85,7 @@ None. The service holds no prompt state.
 
 - **Raster images only.** No files, audio, or video; the media type is declared by the caller, not sniffed from the bytes.
 - **No image decoding.** `put()` does not decode the raster, so a broken PNG with a valid header is accepted; pixel and dimension limits wait for a later slice.
-- **No offload budget.** There is no per-request image count/byte budget and no text placeholder for omitted images.
+- **No offload budget in the seam.** The per-request image byte budget and the `[image omitted: <name or id>, <size> bytes, budget <budget>]` placeholder are `@new-harness/loop`'s job; this package only stores and reads bytes, so it neither counts nor drops images.
 - **No retention policy.** Content-addressed bytes stay until something outside this package deletes them; the seam has no listing, GC, or reference counting.
 - **Whole-input decoding.** `put()` reads the complete base64 string and decoded buffer into memory; it does not stream.
 - **No UI upload.** Nothing in this slice accepts a browser upload; `POST /api/attach` remains the host's separate legacy file upload.

@@ -63,15 +63,28 @@ const handle = await ctx.agents.create({
     controls: { reasoningEffort: 'high', maxTokens: 8192, temperature: 0.2, stop: ['END'] }, // optional
     maxSteps: 8,             // optional; default 8
     maxParallelToolCalls: 4, // optional; default is the tools service default (10)
+    imageBytesBudget: 8 * 1024 * 1024, // optional; default DEFAULT_IMAGE_REQUEST_BYTES_BUDGET (8 MiB)
   },
 })
 ```
 
 Register the provider before creating agents (`ctx.llm.register('my-provider', makeProvider)`), or mount a provider package. The binding is read and validated at the start of every turn, not at `create()` time, so a missing record or a malformed route fails that turn with `agent/error` while the driver keeps waiting for the next input. `controls` carries only the explicit generation values from the configuration surface; every step awaits `ctx.llm.prepareCall(route, controls)`, which layers the provider configuration defaults and the model's `maxOutputTokens` underneath. `stop` is the exception: it has no provider or model default layer, so it appears exactly when the caller put it in `controls` (the loop validates it as a non-empty array of non-empty strings). Values the caller did not set stay absent from `controls`.
 
+`imageBytesBudget` caps how many decoded image bytes one request may inline. It defaults to `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET` (8 MiB) and must be a positive integer; images are resolved only after compaction and context assembly, so the budget applies to the request that is actually sent and never to the record. When the resolved images exceed it, the newest ones are replaced with placeholders — see [Images and the per-request budget](#images-and-the-per-request-budget).
+
 ### Tool visibility
 
 LoopBinding.toolFilter filters the schemas passed to the context assembler, so a mode can hide tools instead of only blocking calls. Tools declared with `deferred: true` are absent from `ctx.tools.schemas()` until something calls `ctx.tools.activate(name)`, so an unactivated deferred tool is absent from the assembled request and from `request/header.tools`; activation is registry-wide, not per turn (see `@new-harness/tools`).
+
+### Images and the per-request budget
+
+Images live in records as attachment references, and the budget applies when a request is assembled. `buildRequest()` reads one referenced image at a time in message order and stops as soon as the accumulated decoded bytes pass `binding.imageBytesBudget` (default `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`, 8 MiB) — images after the first over-budget one are never read. While the total fits, every image is inlined as `{ mediaType, data }` exactly as stored. When the total is over budget, the longest prefix that fits is kept and the remaining images, counted from the last one backwards, become the fixed placeholder text:
+
+```text
+[image omitted: <name or id>, <size> bytes, budget <budget>]
+```
+
+`name` is the attachment's display name when it has one and the reference id otherwise; `size` is the reference's decoded byte size. The placeholder exists only in the outgoing request: records, `request/snapshot`, and `replayRequests()` still see only references, so the same images are resolved and the same budget re-applied at every step.
 
 ### Durable turn and step boundaries
 
@@ -175,7 +188,7 @@ user input ──> record: user/message
 
 The driver holds no conversation state: `record.deriveMessages()` is the only source of history, which is why a tool result written in step *n* is visible to the request in step *n+1* with no copying. `buildRequest()` uses `assembly.messages` as-is after prepending the system message; the loop adds no messages of its own, and the step loop never assembles system, messages, header or snapshot itself. The snapshot only records the non-derivable inputs, so `replayRequests()` can rebuild each request by re-deriving history from the events before that step.
 
-Image blocks are the one post-assembly step: a record image block carries an `ImageAttachmentRef`, and `buildRequest()` resolves every reference through `ctx.attachments.read()` into inline `{ mediaType, data }` blocks just before the request is handed to the adapter. Resolution happens after compaction and assembly, so neither the events nor `request/snapshot.compacted` ever contain image bytes; a step whose messages hold no reference never touches `ctx.attachments`, and a reference with no mounted attachment service fails the step with an error naming `ctx.attachments` instead of silently dropping the image.
+Image blocks are the one post-assembly step: a record image block carries an `ImageAttachmentRef`, and `buildRequest()` resolves every reference through `ctx.attachments.read()` into inline `{ mediaType, data }` blocks just before the request is handed to the adapter. Resolution happens after compaction and assembly, so neither the events nor `request/snapshot.compacted` ever contain image bytes; a step whose messages hold no reference never touches `ctx.attachments`, and a reference with no mounted attachment service fails the step with an error naming `ctx.attachments` instead of silently dropping the image. References are read incrementally and the step's byte budget stops that reading: every image block goes through `resolveAttachmentImages()` with `binding.imageBytesBudget` (default `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`), which keeps the longest fitting prefix and turns the rest, last image first, into `[image omitted: <name or id>, <size> bytes, budget <budget>]` text blocks. Offloading is decided on the bytes actually read, never on the whole storage: once the accumulated decoded bytes pass the budget, no further image is read.
 
 The turn writes `user/message` through `record.appendUserMessage()`, not the synchronous `append()`: the async write is what normalizes an inline image into an attachment reference, and plain-text turns take the same path.
 
@@ -211,7 +224,7 @@ A tool's own failure does not take that path: `execute()` already converts it in
 
 ### Binding validation
 
-`readBinding()` accepts only `{ record, route, maxSteps?, maxParallelToolCalls? }` with a non-empty record id, a route object with non-empty `provider` and `model`, and positive integers for the two optional limits. It runs inside the per-turn `try`, so every failure message below becomes an `agent/error` and the agent returns to `idle`; the loop itself keeps taking input.
+`readBinding()` accepts only `{ record, route, maxSteps?, maxParallelToolCalls?, imageBytesBudget? }` with a non-empty record id, a route object with non-empty `provider` and `model`, positive integers for the two optional limits and the image budget. It runs inside the per-turn `try`, so every failure message below becomes an `agent/error` and the agent returns to `idle`; the loop itself keeps taking input.
 
 - `agent loop driver payload must be an object with { record, route }`
 - `agent loop binding.record must be a non-empty record id`
@@ -219,6 +232,7 @@ A tool's own failure does not take that path: `execute()` already converts it in
 - `agent loop binding.route must contain non-empty provider and model strings`
 - `agent loop binding.maxSteps must be a positive integer`
 - `agent loop binding.maxParallelToolCalls must be a positive integer`
+- `agent loop binding.imageBytesBudget must be a positive integer`
 - `agent loop record "<id>" is not registered in ctx.records`
 
 Because validation happens before the user message is appended, a turn rejected this way leaves the record untouched.
@@ -245,9 +259,9 @@ Every request in the turn is rebuilt from this log, and the log is the only dura
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `AgentLoop` service and driver registration; `LoopDriver` with binding validation, the turn/step loop, terminal-event handling, tool execution, and error compensation |
-| [`src/request.ts`](src/request.ts) | `buildRequest()` — the single request construction point (history translation, compaction, context assembly, `prepareCall()`, system message) — plus `requestHeader()`, `requestSnapshotHash()`, `requestSnapshotEvent()` and `replayRequests()`; `BuildRequestInput`, `BuiltRequest`, `RequestHeader`, `RequestSnapshot`, `RequestSnapshotEvent`, `ReplayedRequest` |
-| [`src/types.ts`](src/types.ts) | `LoopBinding`: `record`, `route`, optional `maxSteps` and `maxParallelToolCalls` |
-| [`tests/loop.spec.ts`](tests/loop.spec.ts) | the twenty-nine behavior contracts: rounds and history, binding failures, provider failures and stable codes, cancel, dispose, ReAct tool turns, `maxSteps`, injection, schemas, the per-step tool face, the request shape, and request snapshots with their rebuild |
+| [`src/request.ts`](src/request.ts) | `buildRequest()` — the single request construction point (history translation, compaction, context assembly, `prepareCall()`, system message, attachment resolution with the per-request image budget) — plus `requestHeader()`, `requestSnapshotHash()`, `requestSnapshotEvent()` and `replayRequests()`; `BuildRequestInput`, `BuiltRequest`, `RequestHeader`, `RequestSnapshot`, `RequestSnapshotEvent`, `ReplayedRequest`, `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET` |
+| [`src/types.ts`](src/types.ts) | `LoopBinding`: `record`, `route`, optional `maxSteps`, `maxParallelToolCalls` and `imageBytesBudget` |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | the thirty-three behavior contracts: rounds and history, binding failures, provider failures and stable codes, cancel, dispose, ReAct tool turns, `maxSteps`, injection, schemas, the per-step tool face, the request shape, and request snapshots with their rebuild |
 
 </details>
 
@@ -260,8 +274,8 @@ The package-level contract is enough for most consumers; read these when you nee
 
 - [`src/index.ts`](src/index.ts) — the driver: one validation function, one run loop, one turn function.
 - [`src/request.ts`](src/request.ts) — the one place a step's `ChatRequest`, `request/header` and `request/snapshot` are constructed, and the `replayRequests()` side that rebuilds them from a record.
-- [`tests/loop.spec.ts`](tests/loop.spec.ts) — the twenty-nine behavior contracts, driven by a scripted provider with no network.
-- [`src/types.ts`](src/types.ts) — the three required and two optional fields of a binding.
+- [`tests/loop.spec.ts`](tests/loop.spec.ts) — the thirty-three behavior contracts, driven by a scripted provider with no network.
+- [`src/types.ts`](src/types.ts) — the binding's required and optional fields.
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts) — a runnable ReAct turn: scripted provider, one tool, no network.
 
 -----
@@ -277,7 +291,7 @@ One request per step: a leading system message built from the context sections (
 
 ### Token effect
 
-Nothing is counted, truncated, or summarized. History grows by at least two events per tool step and is re-sent in full at every step, so token cost grows with the number of steps and with the record's length. `maxSteps` bounds the step count, not the size of any request.
+Nothing textual is counted, truncated, or summarized. History grows by at least two events per tool step and is re-sent in full at every step, so token cost grows with the number of steps and with the record's length. `maxSteps` bounds the step count, not the size of any request. Images are the one measured input, and only by decoded byte size: the per-request budget drops the newest ones (see [Images and the per-request budget](#images-and-the-per-request-budget)).
 
 ### KV Cache effect
 
@@ -299,6 +313,7 @@ These are current constraints of the contract, not a task backlog.
 - **`request/header.tools` records names only.** It holds the step's tool names in schema order, not the schemas themselves; the full schemas of the step live in `request/snapshot.tools` (written only when the non-derivable inputs change). Call arguments are in the assistant message that requested them.
 - **The snapshot does not carry messages.** Rebuilding a step needs the record-derived history as of that step; a later edit to history events changes the rebuild. The rebuild also assumes no `surface: 'replace'` hidden ranges and no custom `registerProjection()` overrides, and mirrors `ctx.context.assemble()`'s injection placement — a hook or context change that rewrites messages would make the rebuilt request differ from what was sent.
 - **Replay keeps attachment references.** `replayRequests()` is pure and performs no I/O, so a rebuilt request that contains images still carries `ImageAttachmentRef` blocks; resolving them through `ctx.attachments` is a separate step before an adapter could send the request.
+- **The image budget is per request, per step.** `LoopBinding.imageBytesBudget` (default `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`, 8 MiB of decoded bytes) bounds only the images inlined into one outgoing request; overflow is replaced by `[image omitted: <name or id>, <size> bytes, budget <budget>]` from the last image backwards. The record, `request/snapshot` and replay keep references only, so every step re-resolves the same images and re-applies the same budget, and omitted images stay in the derived history. There is no visual-token accounting here, and legacy inline image blocks in pre-attachment logs pass through without counting toward the budget.
 - **Compaction stores its output per step.** When `binding.compact` is configured, `request/snapshot.compacted` holds the compactor's messages and the dedup hash changes with them, so those steps write the compacted history each time; nothing derives it from the record.
 - **Compensation results are synthetic.** When a tool batch is aborted, the `tool/result` entries read `tool execution failed: <detail>`; the original cause is only visible in the `agent/error`, not in the log.
 - **No persistence.** Records live in `ctx.records` in memory; the loop neither writes nor reads anything beyond that service.
@@ -314,6 +329,6 @@ These are current constraints of the contract, not a task backlog.
 - `npm test` — contract tests under `packages/**/tests/*.spec.ts`.
 - `npx tsx tmp/loop-demo.ts` — prints a scripted ReAct turn's record events, derived history, and agent phase; no network.
 
-The driver stays one path on purpose. Adding recursion, a second model call shape, or compaction means writing a different driver and registering it, not growing this file. The twenty-nine contract tests are the reference for the behavior described above.
+The driver stays one path on purpose. Adding recursion, a second model call shape, or compaction means writing a different driver and registering it, not growing this file. The thirty-three contract tests are the reference for the behavior described above.
 
 </details>

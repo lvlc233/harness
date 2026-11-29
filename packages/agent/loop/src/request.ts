@@ -15,9 +15,11 @@
  * @module @new-harness/loop/request
  */
 
+import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import type { Context } from 'cordis'
 import type { AgentId } from '@new-harness/agent'
+import type { ImageAttachmentRef } from '@new-harness/attachment'
 import type { ResolvedSection } from '@new-harness/context'
 import type {
   AssistantToolCall,
@@ -214,7 +216,7 @@ function toLlmMessage(message: Message): LlmMessage {
 }
 
 /** 一块不带内联字节、需要附件服务解析的图片。 */
-type AttachmentImage = Extract<ImageBlock, { attachment: unknown }>
+type AttachmentImage = Extract<ImageBlock, { attachment: ImageAttachmentRef }>
 
 /** 一块不带内联字节、需要附件服务解析的图片。 */
 function isAttachmentImage(block: ContentBlock): block is AttachmentImage {
@@ -222,35 +224,100 @@ function isAttachmentImage(block: ContentBlock): block is AttachmentImage {
 }
 
 /**
- * 把消息里的附件引用解析成内联字节，供适配器直接发送。
+ * 每请求图片总预算的缺省值：8 MiB，按图片解码后的字节计。
+ *
+ * 一次请求里解析出的图片字节总和超过它时，`buildRequest()` 从最后一张开始
+ * 换成占位文本，直到总和回到预算内；`LoopBinding.imageBytesBudget` 可以按
+ * 绑定覆盖它。预算只约束发出去的请求，record 与 `request/snapshot` 仍只有引用。
+ */
+export const DEFAULT_IMAGE_REQUEST_BYTES_BUDGET = 8 * 1024 * 1024
+
+/**
+ * 被预算省略的图片在请求里留下的占位文本。
+ *
+ * 形状固定为 `[image omitted: <name 或 id>, <size> bytes, budget <budget>]`：
+ * 名字优先用附件的展示名，没有就用引用 id；`size` 是引用记录的解码后字节数。
+ * 占位只出现在发出去的请求里，不写进 record 或快照。
+ * @param ref - 被省略的图片引用。
+ * @param budget - 这一步生效的每请求图片总预算。
+ * @returns 交给模型的占位文本。
+ */
+function imageOmittedText(ref: ImageAttachmentRef, budget: number): string {
+  return `[image omitted: ${ref.name ?? ref.id}, ${ref.size} bytes, budget ${budget}]`
+}
+
+/** 一张已解析、可以直接交给适配器的内联图片。 */
+interface ResolvedImage {
+  /** 图片 MIME 类型。 */
+  readonly mediaType: string
+  /** 标准 base64 字节；不带 `data:` 前缀。 */
+  readonly data: string
+}
+
+/**
+ * 把消息里的附件引用解析成内联字节，并按每请求图片预算省略超出的图片。
+ *
+ * 读字节是增量的：按消息顺序一张张读，累计解码后字节一旦超过 `budget` 就停，
+ * 后面的引用连字节都不读。超预算时保留最靠前的若干张（使前缀总字节不超过
+ * 预算的最大前缀），从最后一张开始把其余换成 {@link imageOmittedText} 的占位
+ * 文本，所以只省略必要的张数、且省略的总是最后几张。
  *
  * 没有任何图片引用时原样返回，不碰 `ctx.attachments`；有引用但服务未挂载时
- * 显式报错，不静默跳过图片。解析结果只用于本步请求，不进 `request/snapshot`。
+ * 显式报错，不静默跳过图片。解析与占位只用于这一步发出去的请求，不进快照。
  * @param ctx - 提供 `attachments` 服务的 context。
  * @param messages - 已组装、尚未发给适配器的消息。
- * @returns 所有图片块都带内联字节的消息数组。
+ * @param budget - 每请求图片总预算，按解码后的字节计。
+ * @returns 图片块都已内联或换成占位文本的消息数组。
  */
 async function resolveAttachmentImages(
   ctx: Context,
   messages: readonly LlmMessage[],
+  budget: number,
 ): Promise<readonly LlmMessage[]> {
-  let pending: AttachmentImage | undefined
+  const refs: ImageAttachmentRef[] = []
   for (const message of messages) {
     if (typeof message.content === 'string') continue
-    pending = message.content.find(isAttachmentImage)
-    if (pending !== undefined) break
+    for (const block of message.content) {
+      if (isAttachmentImage(block)) refs.push(block.attachment)
+    }
   }
-  if (pending === undefined) return messages
+  if (refs.length === 0) return messages
 
   const attachments = ctx.get('attachments')
   if (attachments === undefined) {
     throw new Error(
-      `image attachment "${pending.attachment.id}" cannot be resolved: no attachment service is mounted `
+      `image attachment "${refs[0].id}" cannot be resolved: no attachment service is mounted `
         + '(ctx.attachments); mount an attachment provider such as @new-harness/attachment-local',
     )
   }
 
+  // 增量解析：累计字节超预算就停，后面的图片不再读。解析结果按出现顺序排列。
+  const images: ResolvedImage[] = []
+  const sizes: number[] = []
+  let totalBytes = 0
+  for (const ref of refs) {
+    const stored = await attachments.read(ref)
+    images.push({ mediaType: stored.mediaType, data: stored.data })
+    const size = Buffer.byteLength(stored.data, 'base64')
+    sizes.push(size)
+    totalBytes += size
+    if (totalBytes > budget) break
+  }
+  // 超预算时求最大可保留前缀；因为读停在第一次超额处，这个前缀一定在已读
+  // 范围内，未读的图片只会落在被省略的尾部。
+  let kept = images.length
+  if (totalBytes > budget) {
+    kept = 0
+    let keptBytes = 0
+    for (const size of sizes) {
+      if (keptBytes + size > budget) break
+      keptBytes += size
+      kept += 1
+    }
+  }
+
   const resolved: LlmMessage[] = []
+  let ordinal = 0
   for (const message of messages) {
     if (typeof message.content === 'string') {
       resolved.push(message)
@@ -262,8 +329,14 @@ async function resolveAttachmentImages(
         blocks.push(block)
         continue
       }
-      const stored = await attachments.read(block.attachment)
-      blocks.push({ type: 'image', mediaType: stored.mediaType, data: stored.data })
+      const index = ordinal
+      ordinal += 1
+      const image = images[index]
+      if (index < kept && image !== undefined) {
+        blocks.push({ type: 'image', mediaType: image.mediaType, data: image.data })
+      } else {
+        blocks.push({ type: 'text', text: imageOmittedText(block.attachment, budget) })
+      }
     }
     resolved.push({ ...message, content: blocks })
   }
@@ -402,8 +475,13 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
     .filter((part) => part.length > 0)
     .join('\n\n')
   // 附件引用在 context 组装之后、交给适配器之前解析：压缩与快照都只看到引用，
-  // 内联字节不会写进日志；没有图片引用时这一步不碰 ctx.attachments。
-  const assembledMessages = await resolveAttachmentImages(input.ctx, assembly.messages)
+  // 内联字节不会写进日志；没有图片引用时这一步不碰 ctx.attachments。解析时按
+  // 每请求图片预算从最后一张开始省略超出的图片，占位只出现在发出去的请求里。
+  const assembledMessages = await resolveAttachmentImages(
+    input.ctx,
+    assembly.messages,
+    input.binding.imageBytesBudget ?? DEFAULT_IMAGE_REQUEST_BYTES_BUDGET,
+  )
   const request: ChatRequest = {
     route: prepared.route,
     messages: system === ''

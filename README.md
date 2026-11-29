@@ -66,7 +66,7 @@
 | 审批 | `@new-harness/approval` | `approval-policy` | `tool-shell`、`jobs` |
 | 图片附件 | `@new-harness/attachment` | `attachment-local` | `record`、`loop` |
 
-注意：`sandbox-local` 是 spawn 前的策略门（root + deny 子串），**不是 OS 隔离**。图片附件按内容寻址落在 `<home>/attachments/<sha256>.<ext>`；record 与日志只存引用，loop 组请求时才通过 `ctx.attachments` 解析成内联字节交给适配器。
+注意：`sandbox-local` 是 spawn 前的策略门（root + deny 子串），**不是 OS 隔离**。图片附件按内容寻址落在 `<home>/attachments/<sha256>.<ext>`；record 与日志只存引用，loop 组请求时才通过 `ctx.attachments` 解析成内联字节交给适配器。每个请求的图片总预算缺省 8 MiB（按解码后字节计，`LoopBinding.imageBytesBudget` 可覆盖）：超出时从最后一张开始换成占位文本 `[image omitted: <name 或 id>, <size> bytes, budget <budget>]`，增量读取在第一次超额后停下；占位只出现在发出去的请求里，record 与 `request/snapshot` 仍只有引用。
 
 ### provider 配置
 

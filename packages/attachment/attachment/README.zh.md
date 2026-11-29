@@ -71,7 +71,7 @@ class MyAttachments extends AttachmentService {
 
 ### 模型看到什么
 
-模型看不到引用：loop 在 adapter 映射请求之前，把每个附件引用解析成内联 base64。日志里只留引用。
+模型看不到引用：loop 在 adapter 映射请求之前，把附件引用解析成内联 base64（超出每请求字节预算时解析成文本占位）。日志里只留引用。
 
 ### Token 影响
 
@@ -85,7 +85,7 @@ class MyAttachments extends AttachmentService {
 
 - **只收光栅图。** 没有文件、音频或视频；媒体类型由调用方声明，不从字节嗅探。
 - **不解码图片。** `put()` 不解析光栅，所以头部合法但内容坏掉的 PNG 也会被收下；像素与尺寸上限留到后续切片。
-- **没有 offload 预算。** 没有按请求的图片数量/字节预算，也没有被省略图片的文本占位。
+- **seam 本身没有 offload 预算。** 按请求的图片字节预算与 `[image omitted: <name 或 id>, <size> bytes, budget <budget>]` 占位由 `@new-harness/loop` 施加；本包只存取字节，既不统计也不丢弃图片。
 - **没有保留策略。** 内容寻址的字节会一直在，直到本包之外的某个东西删掉它们；seam 没有列表、GC 或引用计数。
 - **整段解码。** `put()` 把完整 base64 字符串与解码缓冲读进内存，不流式处理。
 - **没有 UI 上传。** 本切片不接受浏览器上传；`POST /api/attach` 仍是宿主另一条旧的文件上传路径。

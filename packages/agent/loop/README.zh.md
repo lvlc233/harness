@@ -63,15 +63,28 @@ const handle = await ctx.agents.create({
     controls: { reasoningEffort: 'high', maxTokens: 8192, temperature: 0.2, stop: ['END'] }, // 可选
     maxSteps: 8,             // optional; default 8
     maxParallelToolCalls: 4, // optional; default is the tools service default (10)
+    imageBytesBudget: 8 * 1024 * 1024, // optional; default DEFAULT_IMAGE_REQUEST_BYTES_BUDGET (8 MiB)
   },
 })
 ```
 
 创建 agent 之前先注册 provider（`ctx.llm.register('my-provider', makeProvider)`），或者挂载某个 provider 包。绑定在每一轮开始时读取并校验，而不是在 `create()` 时，所以 record 缺失或 route 畸形只让当轮以 `agent/error` 失败，driver 继续等下一条输入。`controls` 只放配置面显式给出的生成参数；每一步会 await `ctx.llm.prepareCall(route, controls)`，由后者在下面补上 provider 配置默认值与模型 `maxOutputTokens`。`stop` 是例外：它没有 provider / 模型默认层，只有调用方写进 `controls` 时才出现（loop 会把它校验为非空字符串数组）。调用方没设的字段不出现在 `controls` 里。
 
+`imageBytesBudget` 限制一次请求最多内联多少解码后的图片字节。它缺省是 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`（8 MiB），且必须是正整数；图片只在压缩与 context 组装之后才解析，所以预算只作用于真正发出去的请求，从不作用于 record。解析出的图片总量超过它时，最后几张会被换成占位文本——见[图片与每请求预算](#图片与每请求预算)。
+
 ### 工具可见性
 
 `LoopBinding.toolFilter` 过滤传给 context 组装的 schema，所以模式可以隐藏工具，而不只是拦截调用。标成 `deferred: true` 的工具在有人调用 `ctx.tools.activate(name)` 之前不出现在 `ctx.tools.schemas()` 里，因此未激活的 deferred 工具既不在组装出的请求里，也不在 `request/header.tools` 里；激活是注册表级的，不是按轮次的（见 `@new-harness/tools`）。
+
+### 图片与每请求预算
+
+图片在 record 里只是附件引用，预算在组装请求时生效。`buildRequest()` 按消息顺序一次读一张引用图片，累计解码后字节一旦超过 `binding.imageBytesBudget`（缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`，8 MiB）就停——第一张超预算之后的图片连字节都不读。总量没超时，每张都按存储内容内联成 `{ mediaType, data }`。超预算时保留放得下的最长前缀，其余从最后一张开始换成固定的占位文本：
+
+```text
+[image omitted: <name 或 id>, <size> bytes, budget <budget>]
+```
+
+有展示名时用名字，没有就用引用 id；`size` 是引用记录的解码后字节数。占位只存在于发出去的请求里：record、`request/snapshot` 与 `replayRequests()` 仍然只有引用，所以每步都会重新解析同样的图片、重新应用同一份预算。
 
 ### 可重放的 turn/step 边界
 
@@ -175,7 +188,7 @@ user input ──> record: user/message
 
 driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来源，所以第 *n* 步写下的工具结果，第 *n+1* 步的请求不用复制就能看到。`buildRequest()` 在补上 system 消息后原样使用 `assembly.messages`；loop 不额外插入自己的消息，step 循环也不再自己拼 system、messages、header 或快照。快照只记重建不出来的输入，所以 `replayRequests()` 可以靠「这一步之前的事件重新派生历史 + 快照输入」把每一步请求重建出来。
 
-图片块是组装之后唯一的额外一步：record 的图片块带 `ImageAttachmentRef`，`buildRequest()` 在请求交给适配器之前，通过 `ctx.attachments.read()` 把每个引用解析成内联 `{ mediaType, data }` 块。解析发生在压缩与组装之后，所以事件与 `request/snapshot.compacted` 都不会出现图片字节；消息里没有引用时这一步不碰 `ctx.attachments`，而没有挂附件服务却遇到引用时，这一步以点名 `ctx.attachments` 的错误收场，不会静默丢掉图片。
+图片块是组装之后唯一的额外一步：record 的图片块带 `ImageAttachmentRef`，`buildRequest()` 在请求交给适配器之前，通过 `ctx.attachments.read()` 把每个引用解析成内联 `{ mediaType, data }` 块。解析发生在压缩与组装之后，所以事件与 `request/snapshot.compacted` 都不会出现图片字节；消息里没有引用时这一步不碰 `ctx.attachments`，而没有挂附件服务却遇到引用时，这一步以点名 `ctx.attachments` 的错误收场，不会静默丢掉图片。引用是增量读取的，这一步的字节预算会让读取停下来：所有图片块都经过 `resolveAttachmentImages()` 并带上 `binding.imageBytesBudget`（缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`），它保留放得下的最长前缀，把其余从最后一张开始换成 `[image omitted: <name 或 id>, <size> bytes, budget <budget>]` 文本块。省略与否按真正读到的字节判定，而不是整份存储：累计解码后字节一旦超过预算，后面的图片就不再读。
 
 一轮的 `user/message` 走 `record.appendUserMessage()`，不走同步 `append()`：异步写入才做内联图片到附件引用的归一，纯文本轮也走同一条路径。
 
@@ -211,7 +224,7 @@ catch:
 
 ### 绑定校验
 
-`readBinding()` 只接受 `{ record, route, maxSteps?, maxParallelToolCalls? }`：record id 非空、route 对象的 `provider` 与 `model` 非空、两个可选上限为正整数。校验在每轮的 `try` 里运行，所以下面每条错误都会变成 `agent/error` 并让 agent 回到 `idle`，loop 本身继续取输入。
+`readBinding()` 只接受 `{ record, route, maxSteps?, maxParallelToolCalls?, imageBytesBudget? }`：record id 非空、route 对象的 `provider` 与 `model` 非空、两个可选上限与图片预算为正整数。校验在每轮的 `try` 里运行，所以下面每条错误都会变成 `agent/error` 并让 agent 回到 `idle`，loop 本身继续取输入。
 
 - `agent loop driver payload must be an object with { record, route }`
 - `agent loop binding.record must be a non-empty record id`
@@ -219,6 +232,7 @@ catch:
 - `agent loop binding.route must contain non-empty provider and model strings`
 - `agent loop binding.maxSteps must be a positive integer`
 - `agent loop binding.maxParallelToolCalls must be a positive integer`
+- `agent loop binding.imageBytesBudget must be a positive integer`
 - `agent loop record "<id>" is not registered in ctx.records`
 
 因为校验发生在写入用户消息之前，被这样拒绝的一轮不会在 record 里留下任何东西。
@@ -245,9 +259,9 @@ catch:
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `AgentLoop` 服务与 driver 注册；`LoopDriver` 的绑定校验、轮/step 循环、终止事件处理、工具执行与错误补偿 |
-| [`src/request.ts`](src/request.ts) | `buildRequest()`——唯一的请求构造点（历史转换、压缩、context 组装、`prepareCall()`、system 消息）——以及 `requestHeader()`、`requestSnapshotHash()`、`requestSnapshotEvent()`、`replayRequests()`；`BuildRequestInput`、`BuiltRequest`、`RequestHeader`、`RequestSnapshot`、`RequestSnapshotEvent`、`ReplayedRequest` |
-| [`src/types.ts`](src/types.ts) | `LoopBinding`：`record`、`route`、可选的 `maxSteps` 与 `maxParallelToolCalls` |
-| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 二十九条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入、schema、每步工具面、请求形状，以及请求快照与它的重建 |
+| [`src/request.ts`](src/request.ts) | `buildRequest()`——唯一的请求构造点（历史转换、压缩、context 组装、`prepareCall()`、system 消息、带每请求图片预算的附件解析）——以及 `requestHeader()`、`requestSnapshotHash()`、`requestSnapshotEvent()`、`replayRequests()`；`BuildRequestInput`、`BuiltRequest`、`RequestHeader`、`RequestSnapshot`、`RequestSnapshotEvent`、`ReplayedRequest`、`DEFAULT_IMAGE_REQUEST_BYTES_BUDGET` |
+| [`src/types.ts`](src/types.ts) | `LoopBinding`：`record`、`route`、可选的 `maxSteps`、`maxParallelToolCalls` 与 `imageBytesBudget` |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 三十三条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入、schema、每步工具面、请求形状，以及请求快照与它的重建 |
 
 </details>
 
@@ -260,8 +274,8 @@ catch:
 
 - [`src/index.ts`](src/index.ts)——driver：一个校验函数、一个运行循环、一个轮函数。
 - [`src/request.ts`](src/request.ts)——一步的 `ChatRequest`、`request/header` 与 `request/snapshot` 唯一的构造处，以及从 record 重建它们的 `replayRequests()`。
-- [`tests/loop.spec.ts`](tests/loop.spec.ts)——二十九条行为契约，由脚本化 provider 驱动，不联网。
-- [`src/types.ts`](src/types.ts)——绑定的三个必填字段与两个可选字段。
+- [`tests/loop.spec.ts`](tests/loop.spec.ts)——三十三条行为契约，由脚本化 provider 驱动，不联网。
+- [`src/types.ts`](src/types.ts)——绑定的必填与可选字段。
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts)——一次可运行的 ReAct 轮：脚本化 provider、一个工具、不联网。
 
 -----
@@ -277,7 +291,7 @@ catch:
 
 ### Token 影响
 
-不统计、不截断、不摘要。每个工具 step 至少让历史增长两条事件，且每一步都整份重发，所以 token 开销随 step 数与 record 长度增长。`maxSteps` 限制的是 step 数，不是任何一次请求的大小。
+文本不统计、不截断、不摘要。每个工具 step 至少让历史增长两条事件，且每一步都整份重发，所以 token 开销随 step 数与 record 长度增长。`maxSteps` 限制的是 step 数，不是任何一次请求的大小。图片是唯一被度量的输入，而且只按解码后的字节计：每请求预算会去掉最后几张（见[图片与每请求预算](#图片与每请求预算)）。
 
 ### KV Cache 影响
 
@@ -299,6 +313,7 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - **`request/header.tools` 只记名字。** 它保存这一步的工具名与 schema 顺序，不保存 schema 本身；这一步完整的 schema 在 `request/snapshot.tools` 里（非派生输入变化时才写）。调用参数在请求它们的 assistant 消息里。
 - **快照不存消息。** 重建一步请求需要「截至这一步的 record 派生历史」，之后改历史事件会改变重建结果。重建还假设没有 `surface: 'replace'` 隐藏区间、没有用 `registerProjection()` 覆盖投影，并且镜像 `ctx.context.assemble()` 的注入插入位置——某个 hook 或 context 改动改写了消息，重建出的请求就会与发出去的不同。
 - **重放保留附件引用。** `replayRequests()` 是纯函数、不做 I/O，所以带图片的重建请求仍然携带 `ImageAttachmentRef` 块；要通过 `ctx.attachments` 解析它们才可能交给适配器。
+- **图片预算按请求、按步生效。** `LoopBinding.imageBytesBudget`（缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`，8 MiB 解码后字节）只约束一次发出去的请求能内联多少图片；超出部分从最后一张开始换成 `[image omitted: <name 或 id>, <size> bytes, budget <budget>]`。record、`request/snapshot` 与重放仍然只留引用，所以每一步都会重新解析同样的图片、重新应用同一份预算，被省略的图片也仍留在派生历史里。这里没有视觉 token 记账；本切片之前的内联图片块会原样透传，不计入预算。
 - **压缩按步存输出。** 配置了 `binding.compact` 时，`request/snapshot.compacted` 保存压缩器交出的消息，去重 hash 也随之变化，所以这些步骤每次都写压缩后的历史；没有任何东西能从 record 派生它。
 - **补偿结果是合成的。** 工具批被 abort 时，`tool/result` 的文本是 `tool execution failed: <detail>`；真正的原因只在 `agent/error` 里可见，不在日志里。
 - **没有持久化。** record 活在内存里的 `ctx.records`；loop 除这个服务外不写也不读别处。
@@ -314,6 +329,6 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - `npm test`——`packages/**/tests/*.spec.ts` 下的契约测试。
 - `npx tsx tmp/loop-demo.ts`——打印一次脚本化 ReAct 轮的 record 事件、派生历史与 agent 阶段；不联网。
 
-driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以二十九条契约测试为准。
+driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以三十三条契约测试为准。
 
 </details>
