@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-persistence-jsonl` provides `ctx.sessionPersistence`. It writes every committed record event to `<home>/sessions/<sessionId>.jsonl`, restores a record from that file with `ctx.records.restore()`, finds the latest session, and flushes pending writes. Session metadata (title, createdAt, preset/provider/model) is stored in the v2 header next to format version, record id, record meta, and hidden ranges; v1 files keep it in a sidecar and are migrated on open. Every following line is one event. A partially written final line is ignored on restore. `readSessionEvents(home, id)` reads events without opening a session; `forkSession(home, id, { at? })` copies a prefix into a new session, defaulting to the last `turn/end` boundary.
+`@new-harness/session-persistence-jsonl` provides `ctx.sessionPersistence`. It writes every committed record event to `<home>/sessions/<sessionId>.jsonl`, restores a record from that file with `ctx.records.restore()`, finds the latest session, and flushes pending writes. Session metadata (title, createdAt, preset/provider/model) is stored in the header next to the format version, record id, record meta, and hidden ranges. Every following line is one event. A partially written final line is ignored on restore. `readSessionEvents(home, id)` reads events without opening a session; `forkSession(home, id, { at? })` copies a prefix into a new session, defaulting to the last `turn/end` boundary.
 
 ## Table of Contents
 
@@ -76,7 +76,7 @@ None.
 - **One record per file.** No compaction, indexing, or multi-record bundles.
 - **No atomic rename.** A crash can leave a partial final line; it is ignored, not repaired.
 - **Hidden ranges are stored in the header.** Replacing surfaces after restore is not replayed as an event.
-- **Only v1→v2 migration.** New files write `version: 2` with session metadata in the header; there is no v3 or format catalog yet.
+- **One format version, no migration.** `SESSION_FORMAT_VERSION` is `2`; a file with any other version is rejected with `session format version N; this build reads version 2 and does not migrate`. There is no sidecar metadata path for new writes, and `sessionMetaFile()` remains only so the CLI can clean up old v1 files. The version is bumped only when a real format change ships with data worth preserving; at that point migration is added with the bump.
 - **No file locking.** Concurrent writers to one session are undefined.
 
 ## Dev Note

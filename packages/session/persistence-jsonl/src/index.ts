@@ -9,7 +9,7 @@
  * @module @new-harness/session-persistence-jsonl
  */
 
-import { appendFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { brandString } from '@new-harness/brand'
 import { Service } from 'cordis'
@@ -22,6 +22,15 @@ import type {
   RecordId,
   RecordMeta,
 } from '@new-harness/record'
+
+/**
+ * 当前会话文件格式版本。
+ *
+ * 开发期只保留一个版本：读到别的版本立即失败，不写迁移。版本号只在真正发布、
+ * 且存在必须保留的旧数据之后才 bump；那时再同时引入迁移，而不是提前为不存在的
+ * 旧文件维护迁移代码。
+ */
+export const SESSION_FORMAT_VERSION = 2
 
 /** 持久化选项。 */
 export interface SessionPersistenceOptions {
@@ -48,11 +57,11 @@ export interface SessionMeta {
 /** 文件第一行的 header。 */
 interface SessionHeader {
   readonly format: 'new-harness.session'
-  readonly version: 1 | 2
+  readonly version: typeof SESSION_FORMAT_VERSION
   readonly recordId: string
   readonly meta: RecordMeta
   readonly hidden: readonly HiddenRange[]
-  /** v2 起会话元数据进入 header；v1 省略。 */
+  /** 会话元数据；当前版本直接写在 header 里。 */
   readonly session?: SessionMeta
 }
 
@@ -79,6 +88,23 @@ function newSessionId(): string {
 }
 
 /**
+ * 校验 header 的格式与版本；不匹配立即失败，不做迁移。
+ * @param file - JSONL 文件，只用于错误信息。
+ * @param header - 解析出来的 header。
+ */
+function assertHeader(file: string, header: SessionHeader): void {
+  if (header.format !== 'new-harness.session') {
+    throw new Error(`session file "${file}" has an unsupported header`)
+  }
+  if (header.version !== SESSION_FORMAT_VERSION) {
+    throw new Error(
+      `session file "${file}" has session format version ${String(header.version)}; ` +
+      `this build reads version ${SESSION_FORMAT_VERSION} and does not migrate`,
+    )
+  }
+}
+
+/**
  * 读取并校验一个会话文件。
  * @param file - JSONL 文件。
  * @returns header 与事件。
@@ -89,9 +115,7 @@ async function readSession(file: string): Promise<{ header: SessionHeader; event
   const first = lines.shift()
   if (first === undefined) throw new Error(`session file "${file}" is empty`)
   const header = JSON.parse(first) as SessionHeader
-  if (header.format !== 'new-harness.session' || (header.version !== 1 && header.version !== 2)) {
-    throw new Error(`session file "${file}" has an unsupported header`)
-  }
+  assertHeader(file, header)
   const events: RecordEvent[] = []
   for (const [index, line] of lines.entries()) {
     try {
@@ -119,7 +143,9 @@ async function readHeader(file: string): Promise<SessionHeader> {
   const text = await readFile(file, 'utf8')
   const first = text.split('\n', 1)[0]
   if (first === undefined || first.trim().length === 0) throw new Error(`session file "${file}" is empty`)
-  return JSON.parse(first) as SessionHeader
+  const header = JSON.parse(first) as SessionHeader
+  assertHeader(file, header)
+  return header
 }
 
 /**
@@ -133,7 +159,9 @@ function serializeSession(header: SessionHeader, events: readonly RecordEvent[])
 }
 
 /**
- * 某个会话的元数据文件路径。
+ * 旧版（v1）旁路元数据文件路径。
+ *
+ * 当前版本不读也不写这个文件；保留路径只给 CLI 删会话时顺手清理旧文件。
  * @param home - harness home。
  * @param sessionId - 会话 id。
  * @returns 文件绝对路径。
@@ -143,7 +171,7 @@ export function sessionMetaFile(home: string, sessionId: string): string {
 }
 
 /**
- * 读取会话元数据；没有文件时返回空对象。
+ * 读取会话元数据；文件不存在时返回空对象。版本不符会直接报错。
  * @param home - harness home。
  * @param sessionId - 会话 id。
  * @returns 元数据。
@@ -151,12 +179,7 @@ export function sessionMetaFile(home: string, sessionId: string): string {
 export async function readSessionMeta(home: string, sessionId: string): Promise<SessionMeta> {
   try {
     const header = await readHeader(sessionFile(home, sessionId))
-    if (header.version === 2) return header.session ?? {}
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-  }
-  try {
-    return JSON.parse(await readFile(sessionMetaFile(home, sessionId), 'utf8')) as SessionMeta
+    return header.session ?? {}
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
     throw error
@@ -164,31 +187,23 @@ export async function readSessionMeta(home: string, sessionId: string): Promise<
 }
 
 /**
- * 写入会话元数据。
+ * 写入会话元数据：合并进当前版本的 header。文件不存在或版本不符时报错。
  * @param home - harness home。
  * @param sessionId - 会话 id。
  * @param meta - 要写入的元数据。
  */
 export async function writeSessionMeta(home: string, sessionId: string, meta: SessionMeta): Promise<void> {
-  try {
-    const file = sessionFile(home, sessionId)
-    const text = await readFile(file, 'utf8')
-    const lines = text.split('\n')
-    const header = JSON.parse(lines[0] ?? '{}') as SessionHeader
-    if (header.version === 2) {
-      const next: SessionHeader = {
-        ...header,
-        session: { ...(header.session ?? {}), ...meta },
-      }
-      lines[0] = JSON.stringify(next)
-      await writeFile(file, lines.join('\n'), 'utf8')
-      return
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  const file = sessionFile(home, sessionId)
+  const text = await readFile(file, 'utf8')
+  const lines = text.split('\n')
+  const header = JSON.parse(lines[0] ?? '{}') as SessionHeader
+  assertHeader(file, header)
+  const next: SessionHeader = {
+    ...header,
+    session: { ...(header.session ?? {}), ...meta },
   }
-  await mkdir(join(home, 'sessions'), { recursive: true })
-  await writeFile(sessionMetaFile(home, sessionId), JSON.stringify(meta) + '\n', 'utf8')
+  lines[0] = JSON.stringify(next)
+  await writeFile(file, lines.join('\n'), 'utf8')
 }
 
 /**
@@ -247,7 +262,7 @@ export async function forkSession(
   const meta = await readSessionMeta(home, sessionId)
   const header: SessionHeader = {
     format: 'new-harness.session',
-    version: 2,
+    version: SESSION_FORMAT_VERSION,
     recordId: id,
     meta: source.header.meta,
     hidden: source.header.hidden,
@@ -407,14 +422,7 @@ export class SessionPersistence extends Service {
     try {
       const loaded = await readSession(file)
       events = loaded.events
-      if (loaded.header.version === 1) {
-        const session = await readSessionMeta(this.home, id)
-        header = { ...loaded.header, version: 2, session }
-        await writeFile(file, serializeSession(header, events), 'utf8')
-        await rm(sessionMetaFile(this.home, id), { force: true })
-      } else {
-        header = loaded.header
-      }
+      header = loaded.header
     } catch (error) {
       if (!(error instanceof Error) || !('code' in error) || (error as NodeJS.ErrnoException).code !== 'ENOENT') {
         throw error
@@ -424,7 +432,7 @@ export class SessionPersistence extends Service {
       created = true
       header = {
         format: 'new-harness.session',
-        version: 2,
+        version: SESSION_FORMAT_VERSION,
         recordId: id,
         meta: {},
         hidden: [],

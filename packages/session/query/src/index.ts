@@ -9,6 +9,7 @@
 
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { readSessionMeta } from '@new-harness/session-persistence-jsonl'
 
 /** 一条搜索命中。 */
 export interface SessionSearchHit {
@@ -89,17 +90,10 @@ function excerptOf(text: string, query: string, regex: boolean): string {
 /**
  * 读取一条会话文件的文本事件与标题。
  * @param file - JSONL 文件。
- * @param metaFile - 旁路元数据文件。
+ * @param title - 从 header 读出的显式标题。
  * @returns 标题与候选文本片段。
  */
-async function readEntries(file: string, metaFile: string): Promise<{ title?: string; entries: Array<{ kind: 'user' | 'assistant' | 'tool'; seq: number; text: string }> }> {
-  let title: string | undefined
-  try {
-    const meta = JSON.parse(await readFile(metaFile, 'utf8')) as { title?: unknown }
-    if (typeof meta.title === 'string' && meta.title.length > 0) title = meta.title
-  } catch {
-    // 元数据缺失或损坏时按没有标题处理。
-  }
+async function readEntries(file: string, title: string | undefined): Promise<{ title?: string; entries: Array<{ kind: 'user' | 'assistant' | 'tool'; seq: number; text: string }> }> {
   const entries: Array<{ kind: 'user' | 'assistant' | 'tool'; seq: number; text: string }> = []
   const lines = (await readFile(file, 'utf8')).split('\n')
   for (const line of lines) {
@@ -157,10 +151,15 @@ export async function searchSessions(
   for (const session of sessions) {
     if (hits.length >= limit) break
     const file = join(dir, `${session.id}.jsonl`)
-    const metaFile = join(dir, `${session.id}.meta.json`)
     let loaded
     try {
-      loaded = await readEntries(file, metaFile)
+      let title: string | undefined
+      try {
+        title = (await readSessionMeta(home, session.id)).title
+      } catch {
+        // header 缺失或版本不符时按没有标题处理，事件仍然可搜。
+      }
+      loaded = await readEntries(file, title)
     } catch {
       continue
     }

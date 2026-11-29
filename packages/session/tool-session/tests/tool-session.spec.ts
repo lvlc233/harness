@@ -22,8 +22,19 @@ async function boot() {
     { seq: 0, time: 1000, type: 'user/message', data: { content: 'discuss alpha topic' } },
     { seq: 1, time: 2000, type: 'assistant/message', data: { content: 'answer about alpha' } },
   ]
-  await writeFile(join(home, 'sessions', 's1.jsonl'), events.map((event) => JSON.stringify(event)).join('\n') + '\n', 'utf8')
-  await writeFile(join(home, 'sessions', 's1.meta.json'), JSON.stringify({ title: 'Alpha session' }), 'utf8')
+  const header = {
+    format: 'new-harness.session',
+    version: 2,
+    recordId: 's1',
+    meta: {},
+    hidden: [],
+    session: { title: 'Alpha session' },
+  }
+  await writeFile(
+    join(home, 'sessions', 's1.jsonl'),
+    [header, ...events].map((line) => JSON.stringify(line)).join('\n') + '\n',
+    'utf8',
+  )
   const ctx = new Context()
   await ctx.use(ToolRegistry)
   mountSessionTools(ctx, { home })

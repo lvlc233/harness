@@ -21,12 +21,19 @@ async function home() {
     { seq: 1, time: 2000, type: 'assistant/message', data: { content: 'calling', toolCalls: [{ callId: 'c1', name: 'read_file', arguments: '{"path":"a"}' }] } },
     { seq: 2, time: 3000, type: 'tool/result', data: { callId: 'c1', content: 'boom', isError: true } },
   ]
+  const header = {
+    format: 'new-harness.session',
+    version: 2,
+    recordId: 's1',
+    meta: {},
+    hidden: [],
+    session: { title: 'Demo Session' },
+  }
   await writeFile(
     join(dir, 'sessions', 's1.jsonl'),
-    events.map((event) => JSON.stringify(event)).join('\n') + '\n',
+    [header, ...events].map((line) => JSON.stringify(line)).join('\n') + '\n',
     'utf8',
   )
-  await writeFile(join(dir, 'sessions', 's1.meta.json'), JSON.stringify({ title: 'Demo Session' }), 'utf8')
   return dir
 }
 

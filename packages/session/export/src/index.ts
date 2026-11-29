@@ -1,5 +1,5 @@
 /**
- * 会话导出：把 `<home>/sessions/<id>.jsonl` 与侧车元数据转成 Markdown。
+ * 会话导出：把 `<home>/sessions/<id>.jsonl` 与 header 元数据转成 Markdown。
  *
  * 只读文件，不恢复 record；消息、工具调用、工具结果按 seq 顺序输出。
  * 损坏的行被跳过，导出不会因为一条坏事件失败。
@@ -9,6 +9,7 @@
 
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { readSessionMeta } from '@new-harness/session-persistence-jsonl'
 
 /** 一次导出的结果。 */
 export interface SessionExport {
@@ -36,10 +37,8 @@ interface StoredEvent {
  */
 async function readTitle(home: string, sessionId: string): Promise<string | undefined> {
   try {
-    const meta = JSON.parse(await readFile(join(home, 'sessions', `${sessionId}.meta.json`), 'utf8')) as {
-      title?: unknown
-    }
-    return typeof meta.title === 'string' && meta.title.length > 0 ? meta.title : undefined
+    const meta = await readSessionMeta(home, sessionId)
+    return meta.title !== undefined && meta.title.length > 0 ? meta.title : undefined
   } catch {
     return undefined
   }

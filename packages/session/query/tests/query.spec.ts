@@ -17,17 +17,25 @@ async function corpus() {
   const home = await mkdtemp(join(tmpdir(), 'harness-query-'))
   const dir = join(home, 'sessions')
   await mkdir(dir)
-  const lines = (events: unknown[]) => events.map((event) => JSON.stringify(event)).join('\n') + '\n'
+  const header = (recordId: string, title: string) => ({
+    format: 'new-harness.session',
+    version: 2,
+    recordId,
+    meta: {},
+    hidden: [],
+    session: { title },
+  })
+  const lines = (rows: unknown[]) => rows.map((row) => JSON.stringify(row)).join('\n') + '\n'
   await writeFile(join(dir, 'a.jsonl'), lines([
+    header('a', 'Alpha'),
     { seq: 0, type: 'user/message', data: { content: 'Find the Needle' } },
     { seq: 1, type: 'assistant/message', data: { content: 'needle answer' } },
   ]), 'utf8')
-  await writeFile(join(dir, 'a.meta.json'), JSON.stringify({ title: 'Alpha' }), 'utf8')
   await writeFile(join(dir, 'b.jsonl'), lines([
+    header('b', 'Beta Needle'),
     { seq: 0, type: 'user/message', data: { content: 'other text' } },
     { seq: 1, type: 'tool/result', data: { content: 'tool says needle' } },
   ]), 'utf8')
-  await writeFile(join(dir, 'b.meta.json'), JSON.stringify({ title: 'Beta Needle' }), 'utf8')
   return home
 }
 

@@ -11,7 +11,7 @@ import { Context } from 'cordis'
 import RecordStore from '@new-harness/record'
 import { brandString } from '@new-harness/brand'
 import type { RecordId } from '@new-harness/record'
-import SessionPersistence, { forkSession, listSessions, readSessionEvents } from '../src/index.ts'
+import SessionPersistence, { forkSession, listSessions, readSessionEvents, readSessionMeta, SESSION_FORMAT_VERSION } from '../src/index.ts'
 
 /**
  * 建一个临时 home 与挂载了 records + persistence 的 context。
@@ -146,27 +146,23 @@ test('7) fork 复制到轮次边界并写新标题', async () => {
   await assert.rejects(() => forkSession(home, 'source', { at: 99 }), /at must be between/)
   await ctx.fiber.dispose()
 })
-test('8) v1 会话打开时迁移到 v2 header 并吸收旁路元数据', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'harness-migrate-'))
+test('8) 非当前格式版本直接失败，不迁移也不读写旁路元数据', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'harness-version-'))
   await mkdir(join(home, 'sessions'), { recursive: true })
   const header = { format: 'new-harness.session', version: 1, recordId: 'legacy', meta: {}, hidden: [] }
   const event = { seq: 0, time: Date.now(), type: 'user/message', data: { content: 'old' } }
+  const metaFile = join(home, 'sessions', 'legacy.meta.json')
+  const metaText = JSON.stringify({ title: 'Legacy', preset: 'locked' })
   await writeFile(join(home, 'sessions', 'legacy.jsonl'), JSON.stringify(header) + '\n' + JSON.stringify(event) + '\n', 'utf8')
-  await writeFile(join(home, 'sessions', 'legacy.meta.json'), JSON.stringify({ title: 'Legacy', preset: 'locked' }), 'utf8')
+  await writeFile(metaFile, metaText, 'utf8')
 
   const { ctx, persistence } = await boot(home)
-  const opened = await persistence.open('legacy')
-  assert.equal(opened.created, false)
-  assert.match(opened.record.deriveMessages()[0]?.content ?? '', /old/)
-  const migrated = JSON.parse((await readFile(join(home, 'sessions', 'legacy.jsonl'), 'utf8')).split('\n')[0]!)
-  assert.equal(migrated.version, 2)
-  assert.equal(migrated.session.title, 'Legacy')
-  assert.equal(migrated.session.preset, 'locked')
-  await assert.rejects(() => readFile(join(home, 'sessions', 'legacy.meta.json'), 'utf8'))
-
-  await persistence.setTitle('legacy', 'Renamed')
-  const updated = JSON.parse((await readFile(join(home, 'sessions', 'legacy.jsonl'), 'utf8')).split('\n')[0]!)
-  assert.equal(updated.version, 2)
-  assert.equal(updated.session.title, 'Renamed')
+  await assert.rejects(() => persistence.open('legacy'), /session format version 1/)
+  await assert.rejects(() => readSessionMeta(home, 'legacy'), /session format version 1/)
+  // 文件没有被改写，旁路文件也没有被读走或删除。
+  const firstLine = JSON.parse((await readFile(join(home, 'sessions', 'legacy.jsonl'), 'utf8')).split('\n')[0]!)
+  assert.equal(firstLine.version, 1)
+  assert.equal(await readFile(metaFile, 'utf8'), metaText)
+  assert.equal(SESSION_FORMAT_VERSION, 2)
   await ctx.fiber.dispose()
 })

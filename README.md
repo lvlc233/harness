@@ -136,7 +136,7 @@ export default function apply(api) {
 
 - Windows 低完整性写隔离仅覆盖 shell/jobs；读/网络隔离、AppContainer、MCP/LSP/插件隔离仍未做
 - 多用户/账号隔离
-- session 格式：v1→v2 迁移已完成；没有 v3、格式目录或 sqlite 后端
+- session 格式：只有一个当前版本（`SESSION_FORMAT_VERSION = 2`），读到其它版本直接报错、不做迁移；没有 v3、格式目录或 sqlite 后端
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
 - scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；模式还不能声明 scoped 工具
 - 前端工作台：聊天、会话、文件已接当前后端；tasks/insights/extensions 仍用旧前端的本地数据，workbench 实例与 /api/workbenches 未接后端
