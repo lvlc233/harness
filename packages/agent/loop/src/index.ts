@@ -369,35 +369,38 @@ class LoopDriver implements AgentDriver {
       })
       // 生成参数每步重算：显式 controls 先于 provider 配置默认值，再落到模型
       // 上限；模型声明的 maxOutputTokens 会在这里物化成 maxTokens。`stop` 只有
-      // 显式 controls 一层，`prepareCall()` 是异步的，为将来向适配器取精确能力
-      // 预留调用点。
-      const prepared = await this.#ctx.llm.prepareCall(binding.route, binding.controls)
-      // 工具面来自组装结果，而不是重新问注册表：deferred 工具的过滤与 context
-      // 层贡献的 schema 都在 assembly.tools 里定型，header 记的就是这一步真正
-      // 发出去的工具名。没有工具时省略该字段，与旧日志形状保持兼容；生成参数
-      // 未生效时同样省略，因此默认配置下 header 形状不变。
-      record.append('request/header', {
-        step: this.#turnSteps,
-        provider: prepared.route.provider,
-        model: prepared.route.model,
-        ...(prepared.reasoningEffort === undefined ? {} : { reasoningEffort: prepared.reasoningEffort }),
-        ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
-        ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
-        ...(prepared.stop === undefined ? {} : { stop: prepared.stop }),
-        ...(assembly.tools.length === 0
-          ? {}
-          : { tools: assembly.tools.map((tool) => tool.name) }),
-      })
-      const system = [assembly.system, binding.systemPrompt ?? '']
-        .filter((part) => part.length > 0)
-        .join('\n\n')
-      const requestMessages =
-        system === ''
-          ? assembly.messages
-          : [{ role: 'system' as const, content: system }, ...assembly.messages]
+      // 显式 controls 一层。信号在建请求前就挂上，适配器的能力查询也能被取消。
       const controller = new AbortController()
       this.#inflight = controller
       try {
+        const prepared = await this.#ctx.llm.prepareCall(
+          binding.route,
+          binding.controls,
+          controller.signal,
+        )
+        // 工具面来自组装结果，而不是重新问注册表：deferred 工具的过滤与 context
+        // 层贡献的 schema 都在 assembly.tools 里定型，header 记的就是这一步真正
+        // 发出去的工具名。没有工具时省略该字段，与旧日志形状保持兼容；生成参数
+        // 未生效时同样省略，因此默认配置下 header 形状不变。
+        record.append('request/header', {
+          step: this.#turnSteps,
+          provider: prepared.route.provider,
+          model: prepared.route.model,
+          ...(prepared.reasoningEffort === undefined ? {} : { reasoningEffort: prepared.reasoningEffort }),
+          ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
+          ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
+          ...(prepared.stop === undefined ? {} : { stop: prepared.stop }),
+          ...(assembly.tools.length === 0
+            ? {}
+            : { tools: assembly.tools.map((tool) => tool.name) }),
+        })
+        const system = [assembly.system, binding.systemPrompt ?? '']
+          .filter((part) => part.length > 0)
+          .join('\n\n')
+        const requestMessages =
+          system === ''
+            ? assembly.messages
+            : [{ role: 'system' as const, content: system }, ...assembly.messages]
         const parts: string[] = []
         const requested: Array<{ callId: string; name: string; arguments: string }> = []
         let finishReason: FinishReason | undefined

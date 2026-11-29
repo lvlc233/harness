@@ -127,7 +127,7 @@ const request = {
 }
 ```
 
-取值分层：显式 `controls` 最先；`maxTokens` 然后落到适配器返回能力的 `maxOutputTokens`，两者都没有时才用 provider 配置的 `maxTokens`（适配器声明了上限时 provider 默认不参与）；`reasoningEffort` 与 `temperature` 落到 provider 配置。`stop` 完全没有回落层：provider 配置不能声明停止序列，模型能力也不带它，返回值是显式 controls 数组的冻结副本。先校验控制参数本身：给出 `reasoningEffort` 时必须非空，给出 `maxTokens` 时必须是正整数，给出 `temperature` 时必须在 `[0,2]` 内，给出 `stop` 时必须是非空数组且每个元素非空，否则抛 `LLM_INVALID_CALL_CONFIG`。适配器没有 `resolveModel` 钩子或返回 undefined 时，返回合并后的控制参数，不做模型级校验：没列出的 id 仍然可以调用，provider 配置默认值仍然生效。钩子返回能力时，声明了 `reasoningEfforts` 就必须命中其中一个 id（没命中时错误里列出可用 id），声明了 `maxOutputTokens` 就把它作为 `maxTokens` 的硬上限（显式值超过就拒绝），没声明的值保持 `undefined`，不猜。
+取值分层：显式 `controls` 最先；`maxTokens` 然后落到适配器返回能力的 `maxOutputTokens`，两者都没有时才用 provider 配置的 `maxTokens`（适配器声明了上限时 provider 默认不参与）；`reasoningEffort` 与 `temperature` 落到 provider 配置。`stop` 完全没有回落层：provider 配置不能声明停止序列，模型能力也不带它，返回值是显式 controls 数组的冻结副本。先校验控制参数本身：给出 `reasoningEffort` 时必须非空，给出 `maxTokens` 时必须是正整数，给出 `temperature` 时必须在 `[0,2]` 内，给出 `stop` 时必须是非空数组且每个元素非空，否则抛 `LLM_INVALID_CALL_CONFIG`。适配器没有 `resolveModel` 钩子或返回 undefined 时，返回合并后的控制参数，不做模型级校验：没列出的 id 仍然可以调用，provider 配置默认值仍然生效。钩子返回能力时，声明了 `reasoningEfforts` 就必须命中其中一个 id（没命中时错误里列出可用 id），声明了 `maxOutputTokens` 就把它作为 `maxTokens` 的硬上限（显式值超过就拒绝），没声明的值保持 `undefined`，不猜。可选的第三个参数是 `AbortSignal`：它会被转给适配器的 `resolveModel` 钩子，网络查询可以被取消；已取消的信号在钩子执行前就拒绝，查询中被取消以 `AbortError` 抛出（loop 把这一轮记为 cancelled，而不是 failed）。
 
 ### 调用一次并拿到回复
 

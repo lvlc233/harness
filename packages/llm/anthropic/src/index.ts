@@ -107,6 +107,11 @@ export const anthropicDescriptor: LlmProviderDescriptor = Object.freeze({
 export function resolveAnthropicModel(
   input: LlmModelResolveInput,
 ): Promise<LlmModelInfo | undefined> {
+  if (input.signal?.aborted === true) {
+    const error = new Error('model lookup cancelled')
+    error.name = 'AbortError'
+    return Promise.reject(error)
+  }
   const catalog = mergeModelCatalog(anthropicDescriptor.models ?? [], input.config.models)
   return Promise.resolve(catalog.find((model) => model.id === input.model))
 }

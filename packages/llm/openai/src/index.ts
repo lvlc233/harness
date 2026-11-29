@@ -63,6 +63,11 @@ export const openAIDescriptor: LlmProviderDescriptor = Object.freeze({
 export function resolveOpenAIModel(
   input: LlmModelResolveInput,
 ): Promise<LlmModelInfo | undefined> {
+  if (input.signal?.aborted === true) {
+    const error = new Error('model lookup cancelled')
+    error.name = 'AbortError'
+    return Promise.reject(error)
+  }
   const catalog = mergeModelCatalog(openAIDescriptor.models ?? [], input.config.models)
   return Promise.resolve(catalog.find((model) => model.id === input.model))
 }

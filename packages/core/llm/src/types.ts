@@ -254,6 +254,13 @@ export interface LlmModelResolveInput {
   readonly model: string
   /** 当前生效的 provider 配置；未配置时是空对象，适配器可据此读取模型覆盖。 */
   readonly config: LlmProviderConfig
+  /**
+   * 本次调用的取消信号。
+   *
+   * 适配器做网络查询（listing/探测）时必须监听它：调用方取消或超时后不再
+   * 继续等待，也不应把迟到的结果写回缓存。本地目录实现可以直接忽略。
+   */
+  readonly signal?: AbortSignal
 }
 
 /**

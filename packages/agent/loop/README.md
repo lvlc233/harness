@@ -147,7 +147,9 @@ user input ──> record: user/message
                    ├─ ctx.context.assemble({ agentId, recordId, messages, injected, tools })
                    ├─ assembly.system   ──> leading system message (only when non-empty)
                    ├─ assembly.messages ──> request messages
-                   ├─ await ctx.llm.prepareCall(route, controls) ──> effective step controls
+                   ├─ await ctx.llm.prepareCall(route, controls, signal) ──> effective step controls
+                   │    (the step's AbortController is created first; cancelling the turn
+                   │     also cancels the adapter's model-capability lookup)
                    ├─ assembly.tools    ──> request tools (omitted when empty)
                    ├─ record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
                    ├─ ctx.llm.stream(...) ──> events

@@ -502,6 +502,24 @@ function assertValidControls(controls: LlmCallControls | undefined): void {
 }
 
 /**
+ * 构造一个与 DOM/Node 无关的 AbortError。
+ * @returns `name === 'AbortError'` 的错误。
+ */
+function abortError(): Error {
+  const error = new Error('call cancelled')
+  error.name = 'AbortError'
+  return error
+}
+
+/**
+ * 调用前检查取消信号；已取消时抛 AbortError。
+ * @param signal - 调用方传入的信号。
+ */
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted === true) throw abortError()
+}
+
+/**
  * 挂载为 `ctx.llm` 的 provider 注册表，同时持有静态模型目录与配置状态。
  *
  * provider 由外部注册；同一 provider 后注册者覆盖先注册者。注册绑定在
@@ -735,13 +753,17 @@ export class LlmRegistry extends Service {
   private async resolveCallModel(
     route: ModelRoute,
     registration: ProviderRegistration | undefined,
+    signal?: AbortSignal,
   ): Promise<LlmModelInfo | undefined> {
     const resolver = registration?.descriptor?.resolveModel
     if (registration === undefined || resolver === undefined) return undefined
+    throwIfAborted(signal)
     let resolved: LlmModelInfo | undefined
     try {
-      resolved = await resolver({ model: route.model, config: registration.config })
+      resolved = await resolver({ model: route.model, config: registration.config, ...(signal === undefined ? {} : { signal }) })
     } catch (error) {
+      // 取消不是 provider 失败：原样抛 AbortError，让 loop 记 cancelled。
+      if (signal?.aborted === true) throw abortError()
       if (error instanceof LlmProviderError) {
         throw new LlmError(
           'LLM_PROVIDER_FAILED',
@@ -752,6 +774,7 @@ export class LlmRegistry extends Service {
       throw providerFailure(route, error)
     }
     if (resolved === undefined) return undefined
+    throwIfAborted(signal)
     const issue = modelCatalogError([resolved], 'resolved model')
     if (issue !== undefined) {
       throw new LlmError(
@@ -791,13 +814,15 @@ export class LlmRegistry extends Service {
    * undefined，不猜默认。
    * @param route - 本次要调用的 route。
    * @param controls - 可选的调用控制参数。
+   * @param signal - 可选的取消信号；能力查询与调用都可被取消。
    * @returns 冻结的调用参数。
    */
-  async prepareCall(route: ModelRoute, controls?: LlmCallControls): Promise<LlmPreparedCall> {
+  async prepareCall(route: ModelRoute, controls?: LlmCallControls, signal?: AbortSignal): Promise<LlmPreparedCall> {
     assertValidControls(controls)
+    throwIfAborted(signal)
     const registration = this.registrations.get(route.provider)
     const defaults = registration?.config
-    const model = await this.resolveCallModel(route, registration)
+    const model = await this.resolveCallModel(route, registration, signal)
     const callRoute: ModelRoute = Object.freeze({
       provider: route.provider,
       model: route.model,

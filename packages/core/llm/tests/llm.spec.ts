@@ -1144,3 +1144,40 @@ test('29) 能力钩子抛错或返回非法结构按 provider 失败拒绝，不
     },
   )
 })
+
+test('30) prepareCall 传递取消信号：钩子收到 signal，已取消直接抛 AbortError', async () => {
+  const ctx = await boot()
+  let received: AbortSignal | undefined
+  ctx.llm.mountProvider(
+    stubDescriptor({
+      resolveModel: async (input) => {
+        received = input.signal
+        return { id: 'stub-1', maxOutputTokens: 256 }
+      },
+    }),
+    () => scripted([done('stop')]),
+  )
+  const controller = new AbortController()
+  const prepared = await ctx.llm.prepareCall(ROUTE, undefined, controller.signal)
+  assert.equal(prepared.maxTokens, 256)
+  assert.equal(received, controller.signal)
+
+  // 已取消的信号：连钩子都不调，直接 AbortError。
+  let called = 0
+  ctx.llm.mountProvider(
+    stubDescriptor({
+      resolveModel: async () => {
+        called += 1
+        return { id: 'stub-1' }
+      },
+    }),
+    () => scripted([done('stop')]),
+  )
+  const aborted = new AbortController()
+  aborted.abort()
+  await assert.rejects(
+    () => ctx.llm.prepareCall(ROUTE, undefined, aborted.signal),
+    (error: unknown) => error instanceof Error && error.name === 'AbortError',
+  )
+  assert.equal(called, 0)
+})

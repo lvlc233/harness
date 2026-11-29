@@ -56,6 +56,11 @@ export const deepseekDescriptor: LlmProviderDescriptor = Object.freeze({
 export function resolveDeepSeekModel(
   input: LlmModelResolveInput,
 ): Promise<LlmModelInfo | undefined> {
+  if (input.signal?.aborted === true) {
+    const error = new Error('model lookup cancelled')
+    error.name = 'AbortError'
+    return Promise.reject(error)
+  }
   const catalog = mergeModelCatalog(deepseekDescriptor.models ?? [], input.config.models)
   return Promise.resolve(catalog.find((model) => model.id === input.model))
 }
