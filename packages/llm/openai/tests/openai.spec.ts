@@ -549,3 +549,37 @@ test('18) 空块数组与未知块类型按 INVALID_REQUEST 拒绝；tool/assist
     { role: 'tool', content: '结果[image image/png]', tool_call_id: 'c1' },
   ])
 })
+
+test('19) 文件块在任何角色上都映射成 [file <name>] 文本占位，不报错也不带字节', async () => {
+  const captured: Captured = {}
+  const provider = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: capturingFetch(captured),
+  })
+  const attachment = {
+    id: 'b'.repeat(64),
+    mediaType: 'text/plain',
+    size: 5,
+    sha256: 'b'.repeat(64),
+    name: 'notes.txt',
+  }
+  await drain(provider, {
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: '看文件' }, { type: 'file', attachment }] },
+      { role: 'assistant', content: [{ type: 'file', attachment }] },
+      { role: 'tool', toolCallId: 'c1', content: [{ type: 'file', attachment }] },
+    ],
+  })
+  assert.deepEqual(captured.body?.messages, [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: '看文件' },
+        { type: 'text', text: '[file notes.txt]' },
+      ],
+    },
+    { role: 'assistant', content: '[file notes.txt]' },
+    { role: 'tool', content: '[file notes.txt]', tool_call_id: 'c1' },
+  ])
+})

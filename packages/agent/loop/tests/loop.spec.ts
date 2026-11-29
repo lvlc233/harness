@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { brandString } from '@new-harness/brand'
 import { AttachmentService } from '@new-harness/attachment'
-import type { ImageAttachmentRef } from '@new-harness/attachment'
+import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
 import { Context } from 'cordis'
 import type { Fiber } from 'cordis'
 import AgentRegistry from '@new-harness/agent'
@@ -1078,6 +1078,20 @@ class StubAttachments extends AttachmentService {
   async has(_ref: ImageAttachmentRef): Promise<boolean> {
     return true
   }
+
+  /**
+   * @param _ref - 已校验的文件引用。
+   * @param _data - 解码后的字节。
+   */
+  protected async storeFile(_ref: FileAttachmentRef, _data: Uint8Array): Promise<void> {}
+
+  /**
+   * @param _ref - 要读取的文件引用。
+   * @returns 固定的文本字节。
+   */
+  async readFile(_ref: FileAttachmentRef): Promise<{ mediaType: string; data: string }> {
+    return { mediaType: 'text/plain', data: 'ZmlsZQ==' }
+  }
 }
 
 /** 图片引用 id 的递增序号；同一用例里的引用各自不同。 */
@@ -1136,6 +1150,20 @@ class CountingAttachments extends AttachmentService {
    */
   async has(_ref: ImageAttachmentRef): Promise<boolean> {
     return true
+  }
+
+  /**
+   * @param _ref - 已校验的文件引用。
+   * @param _data - 解码后的字节。
+   */
+  protected async storeFile(_ref: FileAttachmentRef, _data: Uint8Array): Promise<void> {}
+
+  /**
+   * @param _ref - 要读取的文件引用。
+   * @returns 固定的文本字节。
+   */
+  async readFile(_ref: FileAttachmentRef): Promise<{ mediaType: string; data: string }> {
+    return { mediaType: 'text/plain', data: 'ZmlsZQ==' }
   }
 }
 
@@ -1421,4 +1449,48 @@ test('36) 工具返回图片：tool/result 写回 blocks，下一步请求里是
   // 日志里只有引用，没有 base64。
   assert.equal(JSON.stringify(record.events()).includes('"data":"'), false)
   await handle.dispose()
+})
+
+test('37) user 文件块不读字节、不占图片预算，组请求时变成 [file <name>] 文本占位', async () => {
+  const app = await boot()
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const attachments = new CountingAttachments(app.ctx)
+  const file = {
+    id: 'f'.repeat(64),
+    mediaType: 'text/plain',
+    size: 5,
+    sha256: 'f'.repeat(64),
+    name: 'notes.txt',
+  }
+  const image = imageRef(4, 'shot.png', { width: 512, height: 512 })
+  record.append('user/message', {
+    content: '看文件',
+    blocks: [
+      { type: 'text', text: '看文件' },
+      { type: 'file', attachment: file },
+      { type: 'image', attachment: image },
+    ],
+  })
+
+  const built = await buildRequest({
+    ctx: app.ctx,
+    agentId: brandString<AgentId>('agent-1'),
+    record,
+    binding: binding(app.recordId),
+    injected: [],
+    scopeKeys: ['agent-1'],
+    signal: new AbortController().signal,
+  })
+  assert.deepEqual(built.request.messages, [{
+    role: 'user',
+    content: [
+      { type: 'text', text: '看文件' },
+      { type: 'text', text: '[file notes.txt]' },
+      { type: 'image', mediaType: 'image/png', data: Buffer.alloc(4, 0x41).toString('base64') },
+    ],
+  }])
+  // 文件不读字节：只读图片；快照里也不复制文件内容。
+  assert.deepEqual(attachments.reads, [image.id])
+  assert.equal(JSON.stringify(built.snapshot).includes('notes.txt'), false)
 })

@@ -37,6 +37,7 @@ npm run chat -- profile install ./bundle-hello --profile coder
 npm run chat -- profile sync --profile coder
 npm run chat -- profile list --profile coder
 npm run chat -- profile remove @scope/bundle-x --profile coder
+npm run chat -- attachments gc --profile coder
 npm run chat -- run "explain the build" --json
 ```
 

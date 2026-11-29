@@ -1,13 +1,13 @@
 /**
- * 首参是子命令、同时又有同名 profile 时提示契约。
+ * CLI 参数解析的契约测试：
  *
- * `dsh chat` 永远按子命令解析；`<home>/profiles/chat/` 存在时不能让用户以为
- * 已经进了那个 profile，所以提示改用 `--profile`。
+ * - 首参是子命令、同时又有同名 profile 时提示改用 `--profile`；
+ * - `attachments gc` 接受 `--home`/`--profile`，未知动作与未知选项直接报错。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { KNOWN_COMMANDS, shadowedProfileWarning } from '../src/args.ts'
+import { KNOWN_COMMANDS, parseArgs, shadowedProfileWarning } from '../src/args.ts'
 
 test('1) 子命令遮蔽同名 profile 时提示 --profile 入口，其余情况不提示', () => {
   const warning = shadowedProfileWarning('chat', true)
@@ -25,4 +25,29 @@ test('1) 子命令遮蔽同名 profile 时提示 --profile 入口，其余情况
   for (const command of KNOWN_COMMANDS) {
     assert.match(shadowedProfileWarning(command, true) ?? '', new RegExp(`--profile ${command}`))
   }
+})
+
+test('2) attachments gc 解析 home 与 profile；缺动作、未知动作与未知选项报错', () => {
+  assert.deepEqual(parseArgs(['attachments', 'gc']), {
+    command: 'attachments',
+    action: 'gc',
+  })
+  assert.deepEqual(parseArgs(['attachments', 'gc', '--home', '/tmp/home', '--profile', 'work']), {
+    command: 'attachments',
+    action: 'gc',
+    home: '/tmp/home',
+    profile: 'work',
+  })
+  // 选项顺序无关。
+  assert.deepEqual(parseArgs(['attachments', '--profile', 'work', 'gc']), {
+    command: 'attachments',
+    action: 'gc',
+    profile: 'work',
+  })
+
+  assert.throws(() => parseArgs(['attachments']), /attachments needs an action/)
+  assert.throws(() => parseArgs(['attachments', 'prune']), /unknown attachments action/)
+  assert.throws(() => parseArgs(['attachments', 'gc', '--json']), /unknown option "--json" for attachments/)
+  assert.throws(() => parseArgs(['attachments', 'gc', '--home']), /needs a value/)
+  assert.throws(() => parseArgs(['attachments', 'gc', 'extra']), /unexpected argument/)
 })

@@ -8,7 +8,7 @@
  * @module @new-harness/llm/types
  */
 
-import type { ImageAttachmentRef } from '@new-harness/attachment'
+import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
 
 /** provider 身份：由注册方选定的稳定字符串，例如 `'openai'`。 */
 export type ProviderId = string
@@ -69,8 +69,21 @@ export interface AttachmentImageBlock {
 /** 一条消息里的图片块：附件引用，或已解析的内联字节（兼容输入）。 */
 export type ImageBlock = InlineImageBlock | AttachmentImageBlock
 
-/** 一条消息里的内容块；本轮只有文本与图片两种。 */
-export type ContentBlock = TextBlock | ImageBlock
+/**
+ * 一份非图片文件块：只带附件引用，字节留在 `ctx.attachments` 里。
+ *
+ * 请求组装层不解析文件字节，也不把它换成图片式的 data URL：`buildRequest()`
+ * 与适配器都把它映射成确定性文本占位 `[file <name|id>]`。
+ */
+export interface FileBlock {
+  /** 块类型判别字段。 */
+  readonly type: 'file'
+  /** 不可变文件字节的引用。 */
+  readonly attachment: FileAttachmentRef
+}
+
+/** 一条消息里的内容块：文本、图片与文件。 */
+export type ContentBlock = TextBlock | ImageBlock | FileBlock
 
 /**
  * 消息正文：纯文本字符串，或内容块数组。

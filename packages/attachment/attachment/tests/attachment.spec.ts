@@ -9,14 +9,16 @@ import { Context, Service } from 'cordis'
 import {
   AttachmentError,
   AttachmentService,
+  DEFAULT_MAX_FILE_BYTES,
   DEFAULT_MAX_IMAGE_BYTES,
   IMAGE_MEDIA_TYPES,
   IMAGE_TOKEN_TILE_PX,
   IMAGE_TOKENS_PER_TILE,
   estimateImageTokens,
+  fileExtension,
   imageDimensions,
 } from '../src/index.ts'
-import type { ImageAttachmentRef } from '../src/index.ts'
+import type { FileAttachmentRef, ImageAttachmentRef } from '../src/index.ts'
 
 /**
  * 造一个只含 PNG 签名与 IHDR 的字节串。
@@ -118,6 +120,8 @@ class MemoryAttachments extends AttachmentService {
   readonly refs: ImageAttachmentRef[] = []
   /** 引用 id 到字节的映射。 */
   readonly bytes = new Map<string, Uint8Array>()
+  /** 已写入的文件引用，按写入顺序。 */
+  readonly fileRefs: FileAttachmentRef[] = []
 
   /**
    * @param ctx - 拥有该 service 的 context。
@@ -151,6 +155,25 @@ class MemoryAttachments extends AttachmentService {
    */
   async has(ref: ImageAttachmentRef): Promise<boolean> {
     return this.bytes.has(ref.id)
+  }
+
+  /**
+   * @param ref - 已校验的文件引用。
+   * @param data - 解码后的字节。
+   */
+  protected async storeFile(ref: FileAttachmentRef, data: Uint8Array): Promise<void> {
+    this.fileRefs.push(ref)
+    this.bytes.set(ref.id, data)
+  }
+
+  /**
+   * @param ref - 要读取的文件引用。
+   * @returns 存进去的 MIME 与字节。
+   */
+  async readFile(ref: FileAttachmentRef): Promise<{ mediaType: string; data: string }> {
+    const data = this.bytes.get(ref.id)
+    if (data === undefined) throw new Error(`missing ${ref.id}`)
+    return { mediaType: ref.mediaType, data: Buffer.from(data).toString('base64') }
   }
 }
 
@@ -258,4 +281,48 @@ test('5) estimateImageTokens 按 512×512 分块 × 85 token；无尺寸返回 u
   assert.equal(estimateImageTokens({ ...base, width: 0, height: 512 }), undefined)
   assert.equal(estimateImageTokens({ ...base, width: 512.5, height: 512 }), undefined)
   assert.equal(estimateImageTokens({ ...base, width: 512, height: Number.NaN }), undefined)
+})
+
+test('6) putFile/readFile 往返与校验：不限图片白名单，拒绝空、坏 mediaType、缺名与超限', async () => {
+  const ctx = new Context()
+  const provider = new MemoryAttachments(ctx)
+  const data = Buffer.from('hello-file').toString('base64')
+
+  const ref = await provider.putFile({ mediaType: 'text/plain', data, name: 'notes.txt' })
+  assert.equal(ref.mediaType, 'text/plain')
+  assert.equal(ref.size, 10)
+  assert.equal(ref.name, 'notes.txt')
+  assert.match(ref.sha256, /^[0-9a-f]{64}$/)
+  assert.equal(ref.id, ref.sha256)
+  assert.equal(provider.fileRefs.length, 1)
+  assert.deepEqual(await provider.readFile(ref), { mediaType: 'text/plain', data })
+
+  // 扩展名只由 mediaType 推出：读取方据此重建路径，常见类型固定映射。
+  assert.equal(fileExtension('text/plain'), '.txt')
+  assert.equal(fileExtension('application/pdf'), '.pdf')
+  assert.equal(fileExtension('application/vnd.demo+json'), '.vnd-demo-json')
+
+  await assert.rejects(
+    () => provider.putFile({ mediaType: 'text/plain', data: '', name: 'empty.txt' }),
+    (error: unknown) => error instanceof AttachmentError && error.code === 'EMPTY_FILE',
+  )
+  await assert.rejects(
+    () => provider.putFile({ mediaType: 'plain', data, name: 'bad.txt' }),
+    (error: unknown) => error instanceof AttachmentError && error.code === 'UNSUPPORTED_MEDIA_TYPE',
+  )
+  await assert.rejects(
+    () => provider.putFile({ mediaType: 'text/plain', data, name: '  ' }),
+    (error: unknown) => error instanceof AttachmentError && error.code === 'INVALID_FILE',
+  )
+  await assert.rejects(
+    () => provider.putFile({
+      mediaType: 'application/octet-stream',
+      data: Buffer.alloc(DEFAULT_MAX_FILE_BYTES + 1).toString('base64'),
+      name: 'big.bin',
+    }),
+    (error: unknown) => error instanceof AttachmentError && error.code === 'TOO_LARGE',
+  )
+  // 非法输入不写任何文件。
+  assert.equal(provider.fileRefs.length, 1)
+  await ctx.fiber.dispose()
 })

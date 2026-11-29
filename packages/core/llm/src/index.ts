@@ -19,6 +19,7 @@ import { LlmError, LlmProviderError } from './types.ts'
 import type {
   ChatReply,
   ChatRequest,
+  FileBlock,
   FinishReason,
   ImageBlock,
   LlmCallControls,
@@ -93,9 +94,9 @@ function isStopList(value: unknown): value is readonly string[] {
 /**
  * 判断一个附件引用是否具备最小形状；只拦明显笔误，不读存储。
  * @param value - 候选引用。
- * @returns 引用的 id/sha256 非空且 size 为非负数字时为 true。
+ * @returns 引用的 id/mediaType/sha256 非空且 size 为非负整数时为 true。
  */
-function isImageAttachmentRef(value: unknown): boolean {
+function isAttachmentRef(value: unknown): boolean {
   if (value === null || typeof value !== 'object') return false
   const ref = value as { id?: unknown; mediaType?: unknown; size?: unknown; sha256?: unknown }
   return isNonEmptyString(ref.id)
@@ -104,6 +105,16 @@ function isImageAttachmentRef(value: unknown): boolean {
     && typeof ref.size === 'number'
     && Number.isInteger(ref.size)
     && ref.size >= 0
+}
+
+/**
+ * 判断一个文件引用是否具备最小形状；文件比图片多一个必需的非空展示名。
+ * @param value - 候选引用。
+ * @returns 引用形状完整且 name 为非空字符串时为 true。
+ */
+function isFileAttachmentRef(value: unknown): boolean {
+  if (!isAttachmentRef(value)) return false
+  return isNonEmptyString((value as { name?: unknown }).name)
 }
 
 /**
@@ -136,6 +147,20 @@ export function imagePlaceholderText(block: ImageBlock): string {
 }
 
 /**
+ * 一份文件块在任意角色上的确定性占位文本。
+ *
+ * 文件字节不进请求：user 消息由 `buildRequest()` 先换成本函数的文本，其它角色
+ * 由适配器换；两处形状一致——带上引用时是 `[file <name>]`，没有展示名时退回
+ * `[file <id>]`。这样日志里的引用能重建模型看到的文本。
+ * @param block - 一条消息里的文件块。
+ * @returns 交给模型的占位文本。
+ */
+export function filePlaceholderText(block: FileBlock): string {
+  const label = isNonEmptyString(block.attachment.name) ? block.attachment.name : block.attachment.id
+  return `[file ${label}]`
+}
+
+/**
  * 校验一条消息的正文：字符串直接通过，块数组必须非空且每块形状合法。
  *
  * 只拦形状，不判语义：哪种角色能带图、某个端点接不接受图片由适配器决定。
@@ -155,10 +180,15 @@ function assertValidContent(role: string, content: unknown): void {
     }
     if (block?.type === 'image') {
       // 新形状：只带附件引用；适配器收到前必须由 loop 解析成内联字节。
-      if (isImageAttachmentRef(block.attachment)) continue
+      if (isAttachmentRef(block.attachment)) continue
       // 兼容形状：调用方直接给内联 base64。
       if (isNonEmptyString(block.mediaType) && isNonEmptyString(block.data)) continue
       invalid('image blocks require either a non-empty mediaType + base64 data, or an attachment reference')
+    }
+    if (block?.type === 'file') {
+      // 文件块只带附件引用；字节永远不进请求，适配器/组装层映射成文本占位。
+      if (isFileAttachmentRef(block.attachment)) continue
+      invalid('file blocks require a stored file attachment reference')
     }
     invalid(`unsupported content block type "${String(block?.type)}"`)
   }

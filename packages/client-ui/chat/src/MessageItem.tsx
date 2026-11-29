@@ -5,14 +5,16 @@ import {
   CheckCircle2,
   ChevronRight,
   Copy,
+  FileText,
   GitBranch,
   Info,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
 } from 'lucide-react'
-import type { ChatItem, Source } from '@new-harness/client-ui-core/types'
+import type { ChatItem, FileAttachmentRef, Source } from '@new-harness/client-ui-core/types'
 import { clockTime } from '@new-harness/client-ui-core/format'
+import { downloadAttachmentFile } from '@new-harness/client-ui-core/harness-runtime'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { Logo } from '@new-harness/client-ui-kit/Logo'
 import { Modal } from '@new-harness/client-ui-kit/Modal'
@@ -190,9 +192,22 @@ function UserMessage({ item }: { item: MessageOf<'user'> }) {
   const [expanded, setExpanded] = useState(false)
   const [overflowing, setOverflowing] = useState(false)
   const textRef = useRef<HTMLParagraphElement>(null)
-  // 已上传图片渲染成缩略图；其余附件（本地文件、没有引用）仍用文本标签。
+  const pushToast = useUIStore((state) => state.pushToast)
+  // 已上传图片渲染成缩略图，已上传文件渲染成可下载的文件 chip；其余附件
+  // （本地文件、没有引用）仍用文本标签。
   const images = item.attachments?.filter((attachment) => attachment.kind === 'image' && attachment.ref !== undefined) ?? []
-  const chips = item.attachments?.filter((attachment) => !(attachment.kind === 'image' && attachment.ref !== undefined)) ?? []
+  const files = item.attachments?.filter((attachment) => attachment.kind === 'file' && attachment.fileRef !== undefined) ?? []
+  const chips = item.attachments?.filter(
+    (attachment) =>
+      !(attachment.kind === 'image' && attachment.ref !== undefined)
+      && !(attachment.kind === 'file' && attachment.fileRef !== undefined),
+  ) ?? []
+
+  const downloadFile = (fileRef: FileAttachmentRef): void => {
+    void downloadAttachmentFile(fileRef).catch((error: unknown) => {
+      pushToast(`文件下载失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+    })
+  }
 
   useLayoutEffect(() => {
     const element = textRef.current
@@ -208,13 +223,30 @@ function UserMessage({ item }: { item: MessageOf<'user'> }) {
     <article className="message message-user">
       <div className="user-stack">
         <div className="user-bubble">
-          {(chips.length > 0 || item.mentions?.length) && (
+          {(chips.length > 0 || item.mentions?.length || files.length > 0) && (
             <div className="user-context">
               {item.mentions?.map((mention) => (
                 <span className="user-context-chip mono" key={mention.id}>
                   @{mention.label}
                 </span>
               ))}
+              {files.map((attachment) => {
+                const fileRef = attachment.fileRef
+                if (fileRef === undefined) return null
+                return (
+                  <button
+                    type="button"
+                    className="user-context-chip user-file-chip mono"
+                    key={attachment.id}
+                    onClick={() => downloadFile(fileRef)}
+                    title={`下载 ${attachment.name}`}
+                  >
+                    <FileText size={10} />
+                    <span className="user-file-name">{attachment.name}</span>
+                    {attachment.size && <span className="user-file-size">{attachment.size}</span>}
+                  </button>
+                )
+              })}
               {chips.map((attachment) => (
                 <span className="user-context-chip mono" key={attachment.id}>
                   {attachment.name}
@@ -229,6 +261,7 @@ function UserMessage({ item }: { item: MessageOf<'user'> }) {
                   key={attachment.id}
                   attachment={attachment}
                   className="user-image"
+                  zoomable
                 />
               ))}
             </div>

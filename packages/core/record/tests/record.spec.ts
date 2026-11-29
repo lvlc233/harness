@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { brandString } from '@new-harness/brand'
 import { AttachmentService } from '@new-harness/attachment'
-import type { ImageAttachmentRef } from '@new-harness/attachment'
+import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
 import { Context } from 'cordis'
 import RecordStore from '../src/index.ts'
 import type { CallId, Message, RecordEvent, RecordId } from '../src/index.ts'
@@ -166,6 +166,54 @@ test('appendUserMessage 把内联图片归一成引用，派生与回放保留�
   assert.equal(attachments.refs.length, before)
 })
 
+test('appendUserMessage 接受文件引用：归一成引用块，派生与回放保留；半截引用被拒绝', async () => {
+  const ctx = await boot()
+  new StubAttachments(ctx)
+  const record = ctx.records.create(rid('r4e'))
+  const attachment = {
+    id: 'c'.repeat(64),
+    mediaType: 'text/plain',
+    size: 5,
+    sha256: 'c'.repeat(64),
+    name: 'notes.txt',
+  }
+
+  const event = await record.appendUserMessage({
+    content: '看文件',
+    blocks: [
+      { type: 'text', text: '看文件' },
+      { type: 'file', attachment },
+    ],
+  })
+  assert.deepEqual(event.data.blocks, [
+    { type: 'text', text: '看文件' },
+    { type: 'file', attachment },
+  ])
+  assert.deepEqual(record.deriveMessages(), [{
+    role: 'user',
+    content: '看文件',
+    blocks: [
+      { type: 'text', text: '看文件' },
+      { type: 'file', attachment },
+    ],
+  }])
+
+  // 派生出来的消息（带引用）可以原样写回。
+  await record.appendUserMessage({ content: '再看', blocks: [{ type: 'file', attachment }] })
+  const replayed = record.events().at(-1)?.data as { blocks: readonly { attachment: unknown }[] }
+  assert.deepEqual(replayed.blocks[0]?.attachment, attachment)
+
+  // 文件没有“内联字节 → 引用”的归一：半截引用必须被拒绝，不能写进日志。
+  await assert.rejects(
+    () => record.appendUserMessage({
+      content: '坏引用',
+      blocks: [{ type: 'file', attachment: { ...attachment, sha256: 'not-a-hash' } }],
+    }),
+    /complete file attachment reference/,
+  )
+  assert.equal(record.events().at(-1)?.type, 'user/message')
+})
+
 test('appendUserMessage 在无附件服务时纯文本仍可写', async () => {
   const ctx = await boot()
   const record = ctx.records.create(rid('r4d'))
@@ -210,6 +258,20 @@ class StubAttachments extends AttachmentService {
    */
   async has(ref: ImageAttachmentRef): Promise<boolean> {
     return this.bytes.has(ref.sha256)
+  }
+
+  /**
+   * @param _ref - 已校验的文件引用。
+   * @param _data - 解码后的字节。
+   */
+  protected async storeFile(_ref: FileAttachmentRef, _data: Uint8Array): Promise<void> {}
+
+  /**
+   * @param ref - 要读取的文件引用。
+   * @returns 空的文本字节。
+   */
+  async readFile(ref: FileAttachmentRef): Promise<{ mediaType: string; data: string }> {
+    return { mediaType: ref.mediaType, data: '' }
   }
 }
 

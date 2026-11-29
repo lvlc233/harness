@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/record` 提供 `ctx.records`：一个 `RecordStore` 服务，拥有活跃的 `Record`，以及所有 record 共享的一张 projection 表。一条 record 是只追加的日志，里面的 event 经过校验且不可变，`seq` 连续无洞；每个 event 的负载都会被深拷贝并冻结，所以调用方事后怎么改都改不了已提交的历史。同一条日志通过按类型注册的 projection 派生出模型可见消息，把被替换的区间从派生表面隐藏掉而不删除它们，还能 fork 出一条独立子 record 复制某段前缀。`user/message` 事件也可以带内容块，projection 会保留它们：带图片的一轮用户输入把图片交给派生历史，而不是压成一句说明。图片块存的是 `ImageAttachmentRef`，不是 base64：`appendUserMessage()` 在提交 event 之前通过 `ctx.attachments` 把内联输入归一成引用。本包只在内存里存东西，不认识 agent、loop 或提供方。挂载服务只注册 `ctx.records`，不创建任何 record。
+`@new-harness/record` 提供 `ctx.records`：一个 `RecordStore` 服务，拥有活跃的 `Record`，以及所有 record 共享的一张 projection 表。一条 record 是只追加的日志，里面的 event 经过校验且不可变，`seq` 连续无洞；每个 event 的负载都会被深拷贝并冻结，所以调用方事后怎么改都改不了已提交的历史。同一条日志通过按类型注册的 projection 派生出模型可见消息，把被替换的区间从派生表面隐藏掉而不删除它们，还能 fork 出一条独立子 record 复制某段前缀。`user/message` 事件也可以带内容块，projection 会保留它们：带图片或文件的一轮用户输入把附件交给派生历史，而不是压成一句说明。图片块存的是 `ImageAttachmentRef`，文件块存的是 `FileAttachmentRef`，都不是 base64 或文件字节：`appendUserMessage()` 在提交 event 之前通过 `ctx.attachments` 把内联图片归一成引用，并校验文件引用（文件没有字节输入形状）。本包只在内存里存东西，不认识 agent、loop 或提供方。挂载服务只注册 `ctx.records`，不创建任何 record。
 
 ## 目录
 
@@ -84,7 +84,7 @@ const messages: readonly Message[] = record.deriveMessages()
 | `assistant/message`（可选 `usage { inputTokens, outputTokens }` 与 `blocks`） | `{ role: 'assistant', content }`，event 带 `toolCalls` 与 `blocks` 时一并带上 |
 | `tool/result`（可选 `blocks`） | `{ role: 'tool', callId, content }`，event 带 `isError` 时补 `isError: true`，带 `blocks` 时一并带上 |
 
-`user/message` 事件可以在 `content` 旁边带 `blocks`：事件的 `content` 是拼平的文本（标题、检索与旧读取方用它），`blocks` 保留有序的块，让图片能在派生后留下。每块是 `{ type: 'text', text }` 或 `{ type: 'image', attachment }`，`attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef`；日志只存引用，不存 base64。写入时内联图片仍可作为兼容输入，但必须走异步的 `appendUserMessage()`：它先调用 `ctx.attachments.put()`，再提交得到的引用。
+`user/message` 事件可以在 `content` 旁边带 `blocks`：事件的 `content` 是拼平的文本（标题、检索与旧读取方用它），`blocks` 保留有序的块，让图片与文件能在派生后留下。每块是 `{ type: 'text', text }`、`{ type: 'image', attachment }` 或 `{ type: 'file', attachment }`，`attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef` / `FileAttachmentRef`；日志只存引用，不存 base64 或文件字节。写入时内联图片仍可作为兼容输入，但必须走异步的 `appendUserMessage()`：它先调用 `ctx.attachments.put()`，再提交得到的引用。文件没有内联形状：`appendUserMessage()` 只接受 `ctx.attachments.putFile()` 产出的完整引用，半截引用会被拒绝而不是写进日志。
 
 ```text
 await record.appendUserMessage({
@@ -92,9 +92,11 @@ await record.appendUserMessage({
   blocks: [
     { type: 'text', text: '这张图里是什么？' },
     { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+    { type: 'file', attachment: notesRef }, // 来自 ctx.attachments.putFile()
   ],
 })
-// 提交的 event：[{ type: 'text', text: '...' }, { type: 'image', attachment: { id, mediaType, size, sha256 } }]
+// 提交的 event：[{ type: 'text', text: '...' }, { type: 'image', attachment: { id, mediaType, size, sha256 } },
+//               { type: 'file', attachment: { id, mediaType, size, sha256, name } }]
 // deriveMessages(): [{ role: 'user', content: '这张图里是什么？', blocks: [...] }]
 ```
 
@@ -238,7 +240,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 |---|---|
 | [`src/index.ts`](src/index.ts) | `RecordStore` 服务：`create`、`get`、`list`、`remove`、projection 表、为 fork 服务的 `spawn`、可选的 `attachments()` 访问器、`publishAppend`、`ctx.records` 增强与默认导出 |
 | [`src/record.ts`](src/record.ts) | `Record`：追加校验（拒绝内联图片）、`appendUserMessage()` 归一、派生历史、`fork`，以及 `record/append` 事件声明 |
-| [`src/types.ts`](src/types.ts) | `RecordId`、`RecordSeq`、`CallId`、`AssistantToolCall`、`MessageImageBlock`、`MessageBlock`、`UserMessageImageInput`、`UserMessageBlockInput`、`UserMessageInput`、`Message`、`RecordEventMap`、`RecordEventType`、`RecordEvent`、`MessageProjection`、`AppendOptions`、`RecordMeta` |
+| [`src/types.ts`](src/types.ts) | `RecordId`、`RecordSeq`、`CallId`、`AssistantToolCall`、`MessageImageBlock`、`MessageFileBlock`、`MessageBlock`、`UserMessageImageInput`、`UserMessageFileInput`、`UserMessageBlockInput`、`UserMessageInput`、`Message`、`RecordEventMap`、`RecordEventType`、`RecordEvent`、`MessageProjection`、`AppendOptions`、`RecordMeta` |
 | [`tests/record.spec.ts`](tests/record.spec.ts) | 二十四条行为契约：提交、拒绝、脱离、派生（含附件引用的用户内容块）、覆盖、替换区间、fork、注册表、事件与生命周期请求头 |
 
 </details>
@@ -288,6 +290,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 - **`time` 是挂钟时间。** 同一毫秒提交的两条 event 共享时间戳；`seq` 是唯一的顺序依据。
 - **图片块是附件引用。** 事件里不存图片字节；独立 record 没有附件服务，内联图片会被拒绝而不是悄悄留下；要读回字节需要写入时使用的同一个 `ctx.attachments` provider。
 - **只写引用块。** `user/message`、`assistant/message` 与 `tool/result` 都可以带 `blocks`，但三者上的内联图片都会被拒绝；图片必须先进附件 provider。loop 自己写的 assistant 回复仍是文本（流里没有图片事件），工具返回的图片引用会原样透传。
+- **文件块只是引用。** 文件没有内联字节形状，record 里也没有归一上传路径：`appendUserMessage()` 只校验引用形状并拒绝半截引用，存字节仍是调用方的事（`ctx.attachments.putFile()`）。派生历史保留文件块，不碰存储。
 - **没有容量上限。** 日志长度、record 数量、store 占用的内存都没有边界。
 
 <a id="dev-note"></a>

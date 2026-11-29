@@ -6,7 +6,7 @@ import {
 } from './harness-session'
 import type { HistoryTurn, PageEvent, RunView } from './harness-session'
 import { attachmentsFromBlocks, chatBlocksFromComposer } from './attachments'
-import type { Attachment, ImageAttachmentRef } from './types'
+import type { Attachment, FileAttachmentRef, ImageAttachmentRef } from './types'
 
 // 当前后端只提供一套 `/api`：会话承载多轮对话，运行（run）由客户端在内存里
 // 记录。SSE 直接翻译成页面事件，写入内存 RunView；store 与组件只读页面模型。
@@ -240,6 +240,36 @@ export async function uploadImageAttachment(input: {
   return ref
 }
 
+/**
+ * 上传一份非图片文件到 `POST /api/attachments`。
+ *
+ * 显式带 `kind: 'file'`，因此 mediaType 即使看起来像图片也按文件存；响应里的
+ * 引用带展示名，文件 chip 与下载都用它。
+ * @param input - MIME、base64 与展示名。
+ * @returns 已持久化的文件引用。
+ */
+export async function uploadFileAttachment(input: {
+  readonly mediaType: string
+  readonly data: string
+  readonly name: string
+}): Promise<FileAttachmentRef> {
+  const body = await request<{ ref?: FileAttachmentRef }>('/attachments', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...input, kind: 'file' }),
+  })
+  const ref = body.ref
+  if (
+    ref === undefined
+    || typeof ref.sha256 !== 'string'
+    || typeof ref.mediaType !== 'string'
+    || typeof ref.name !== 'string'
+  ) {
+    throw new Error('本地 Harness 服务没有返回有效的文件引用。')
+  }
+  return ref
+}
+
 /** 已取回的缩略图 blob URL；按 sha256 缓存，同一图片只下载一次。 */
 const previewUrls = new Map<string, Promise<string>>()
 
@@ -265,6 +295,32 @@ export function attachmentPreviewUrl(ref: ImageAttachmentRef): Promise<string> {
   previewUrls.set(ref.sha256, task)
   task.catch(() => previewUrls.delete(ref.sha256))
   return task
+}
+
+/**
+ * 下载一份已上传文件。
+ *
+ * `<a download>` 不能带 Bearer 头，所以沿用缩略图那套：先用请求头取回字节，
+ * 转成 blob URL 后用临时 anchor 触发下载；`mediaType` 与 `name` 放在查询串里，
+ * 让后端按文件引用读回字节。blob URL 延后释放，避免浏览器还没开始读就被回收。
+ * @param ref - 文件引用。
+ */
+export async function downloadAttachmentFile(ref: FileAttachmentRef): Promise<void> {
+  const params = new URLSearchParams({ mediaType: ref.mediaType, name: ref.name })
+  const response = await fetch(
+    `${basePath}/attachments/${encodeURIComponent(ref.sha256)}?${params.toString()}`,
+    { headers: headersOf(), cache: 'no-store' },
+  )
+  if (!response.ok) throw new Error(`无法下载附件（HTTP ${response.status}）。`)
+  const blobUrl = URL.createObjectURL(await response.blob())
+  const anchor = document.createElement('a')
+  anchor.href = blobUrl
+  anchor.download = ref.name
+  anchor.rel = 'noopener'
+  document.body.append(anchor)
+  anchor.click()
+  anchor.remove()
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000)
 }
 
 export type RunOptions = {

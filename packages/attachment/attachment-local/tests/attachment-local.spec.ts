@@ -1,25 +1,29 @@
 /**
- * attachment-local 的契约测试：put/read 往返、同字节去重、校验失败，以及
- * 重启后仅凭引用仍能 has()/read()。
+ * attachment-local 的契约测试：put/read 往返、同字节去重、校验失败、重启后
+ * 仅凭引用仍能 has()/read()，以及总量配额与未被引用的附件 GC。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
-import { AttachmentError, DEFAULT_MAX_IMAGE_BYTES } from '@new-harness/attachment'
+import { AttachmentError, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_IMAGE_BYTES } from '@new-harness/attachment'
 import { LocalAttachmentService } from '../src/index.ts'
+import type { LocalAttachmentOptions } from '../src/index.ts'
 
 /** 一张小 PNG 的字节（内容不重要，只要求稳定）。 */
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03])
 
 /** 在临时 home 上启动一个本地 provider。 */
-async function boot(home?: string): Promise<{ ctx: Context; home: string; service: LocalAttachmentService }> {
+async function boot(
+  home?: string,
+  options: Omit<LocalAttachmentOptions, 'home'> = {},
+): Promise<{ ctx: Context; home: string; service: LocalAttachmentService }> {
   const directory = home ?? await mkdtemp(join(tmpdir(), 'harness-attachment-'))
   const ctx = new Context()
-  const service = new LocalAttachmentService(ctx, { home: directory })
+  const service = new LocalAttachmentService(ctx, { home: directory, ...options })
   return { ctx, home: directory, service }
 }
 
@@ -92,5 +96,157 @@ test('5) 不存在的引用：has() 为 false，read() 报 MISSING', async () =>
     () => service.read(missing),
     (error: unknown) => error instanceof AttachmentError && error.code === 'MISSING',
   )
+  await ctx.fiber.dispose()
+})
+
+test('6) putFile → readFile 往返，字节落成 <sha256>.txt；重启后仍可读', async () => {
+  const first = await boot()
+  const bytes = Buffer.from('hello, harness file')
+  const ref = await first.service.putFile({
+    mediaType: 'text/plain',
+    data: bytes.toString('base64'),
+    name: 'notes.txt',
+  })
+
+  assert.match(ref.sha256, /^[0-9a-f]{64}$/)
+  assert.equal(ref.id, ref.sha256)
+  assert.equal(ref.size, bytes.byteLength)
+  assert.equal(ref.mediaType, 'text/plain')
+  assert.equal(ref.name, 'notes.txt')
+  // 扩展名由 mediaType 推出，与展示名无关：读取方只凭 mediaType 就能重建路径。
+  assert.deepEqual(await readdir(join(first.home, 'attachments')), [`${ref.sha256}.txt`])
+  assert.deepEqual(await first.service.readFile(ref), {
+    mediaType: 'text/plain',
+    data: bytes.toString('base64'),
+  })
+  await first.ctx.fiber.dispose()
+
+  const second = await boot(first.home)
+  assert.deepEqual(await second.service.readFile(ref), {
+    mediaType: 'text/plain',
+    data: bytes.toString('base64'),
+  })
+  await second.ctx.fiber.dispose()
+})
+
+test('7) 文件校验失败不落盘：空、坏 mediaType、缺名与超限', async () => {
+  const { ctx, home, service } = await boot()
+  const data = Buffer.from('x').toString('base64')
+  await assert.rejects(
+    () => service.putFile({ mediaType: 'text/plain', data: '', name: 'empty.txt' }),
+    (error: unknown) => error instanceof AttachmentError && error.code === 'EMPTY_FILE',
+  )
+  await assert.rejects(
+    () => service.putFile({ mediaType: 'plain', data, name: 'bad.txt' }),
+    (error: unknown) => error instanceof AttachmentError && error.code === 'UNSUPPORTED_MEDIA_TYPE',
+  )
+  await assert.rejects(
+    () => service.putFile({ mediaType: 'text/plain', data, name: '' }),
+    (error: unknown) => error instanceof AttachmentError && error.code === 'INVALID_FILE',
+  )
+  await assert.rejects(
+    () => service.putFile({
+      mediaType: 'application/octet-stream',
+      data: Buffer.alloc(DEFAULT_MAX_FILE_BYTES + 1).toString('base64'),
+      name: 'big.bin',
+    }),
+    (error: unknown) => error instanceof AttachmentError && error.code === 'TOO_LARGE',
+  )
+  assert.deepEqual(await readdir(join(home, 'attachments')).catch(() => []), [])
+  await ctx.fiber.dispose()
+})
+
+test('8) 总量配额：超过 maxTotalBytes 报 QUOTA_EXCEEDED，不删仍被引用的文件', async () => {
+  const { ctx, home, service } = await boot(undefined, { maxTotalBytes: 20 })
+  const imageBytes = Buffer.from('1234567890')
+  const fileBytes = Buffer.from('abcdefghij')
+  const first = await service.put({ mediaType: 'image/png', data: imageBytes.toString('base64') })
+
+  // 同字节重复写入不额外占地。
+  await service.put({ mediaType: 'image/png', data: imageBytes.toString('base64') })
+  assert.equal(await service.totalBytes(), 10)
+
+  // 已经 10 字节，再写 11 字节会超限：稳定报 QUOTA_EXCEEDED，且已有文件不受影响。
+  await assert.rejects(
+    () => service.putFile({
+      mediaType: 'text/plain',
+      data: Buffer.from('12345678901').toString('base64'),
+      name: 'overflow.txt',
+    }),
+    (error: unknown) => error instanceof AttachmentError && error.code === 'QUOTA_EXCEEDED',
+  )
+  await assert.rejects(
+    () => service.put({ mediaType: 'image/png', data: Buffer.from('12345678901').toString('base64') }),
+    (error: unknown) => error instanceof AttachmentError && error.code === 'QUOTA_EXCEEDED',
+  )
+  assert.equal(await service.has(first), true)
+  assert.equal((await readdir(join(home, 'attachments'))).length, 1)
+
+  // 恰好占满上限仍然允许。
+  const second = await service.putFile({
+    mediaType: 'text/plain',
+    data: fileBytes.toString('base64'),
+    name: 'exact.txt',
+  })
+  assert.equal(await service.totalBytes(), 20)
+  assert.deepEqual(await service.readFile(second), {
+    mediaType: 'text/plain',
+    data: fileBytes.toString('base64'),
+  })
+  await ctx.fiber.dispose()
+})
+
+test('9) gc 只删未被会话日志引用的附件；引用仍保留，日志消失后一并清理', async () => {
+  const { ctx, home, service } = await boot()
+  const keptImage = await service.put({
+    mediaType: 'image/png',
+    data: Buffer.from('kept-image').toString('base64'),
+  })
+  const keptFile = await service.putFile({
+    mediaType: 'text/plain',
+    data: Buffer.from('kept-file').toString('base64'),
+    name: 'kept.txt',
+  })
+  const orphan = await service.put({
+    mediaType: 'image/png',
+    data: Buffer.from('orphan-image').toString('base64'),
+  })
+
+  // 会话日志只提到被引用附件的 sha/id；孤儿附件不出现。
+  await mkdir(join(home, 'sessions'), { recursive: true })
+  await writeFile(
+    join(home, 'sessions', 's1.jsonl'),
+    JSON.stringify({
+      events: [
+        { type: 'user/message', data: { blocks: [{ type: 'image', attachment: keptImage }] } },
+        { type: 'user/message', data: { blocks: [{ type: 'file', attachment: keptFile }] } },
+      ],
+    }),
+    'utf8',
+  )
+
+  assert.deepEqual(await service.gc(), {
+    removed: 1,
+    bytes: Buffer.byteLength('orphan-image'),
+  })
+  const names = await readdir(join(home, 'attachments'))
+  assert.ok(names.includes(`${keptImage.sha256}.png`))
+  assert.ok(names.includes(`${keptFile.sha256}.txt`))
+  assert.equal(names.includes(`${orphan.sha256}.png`), false)
+  // 保留的附件仍可读，删除只发生在未被引用的文件上。
+  assert.deepEqual(await service.read(keptImage), {
+    mediaType: 'image/png',
+    data: Buffer.from('kept-image').toString('base64'),
+  })
+  // 再跑一次是幂等的。
+  assert.deepEqual(await service.gc(), { removed: 0, bytes: 0 })
+
+  // 日志没了，全部附件都成了未被引用的字节。
+  await rm(join(home, 'sessions'), { recursive: true, force: true })
+  assert.deepEqual(await service.gc(), {
+    removed: 2,
+    bytes: Buffer.byteLength('kept-image') + Buffer.byteLength('kept-file'),
+  })
+  assert.deepEqual(await readdir(join(home, 'attachments')), [])
   await ctx.fiber.dispose()
 })

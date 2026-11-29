@@ -8,6 +8,7 @@
 
 import type { HiddenRange } from './types.ts'
 import type { RecordStore } from './index.ts'
+import type { FileAttachmentRef } from '@new-harness/attachment'
 import type {
   AppendOptions,
   Message,
@@ -39,6 +40,37 @@ interface InlineImageCarrier {
 function hasInlineImage(blocks: unknown): boolean {
   if (!Array.isArray(blocks)) return false
   return blocks.some((block: InlineImageCarrier) => block?.type === 'image' && block.data !== undefined)
+}
+
+/**
+ * 校验并复制一份文件引用，只保留 seam 声明的字段。
+ *
+ * 文件没有“内联字节 → 引用”的归一：写入方必须先用
+ * `ctx.attachments.putFile()` 存储，再把完整引用交进来。半截引用会让历史回放
+ * 与下载都失败，所以这里直接拒绝而不是原样写进日志。
+ * @param ref - 调用方给出的文件引用。
+ * @returns 冻结的、字段齐全的文件引用。
+ */
+function normalizeFileRef(ref: FileAttachmentRef): FileAttachmentRef {
+  if (
+    typeof ref?.id !== 'string' || ref.id === ''
+    || typeof ref.mediaType !== 'string' || !/^[^\s/]+\/[^\s/]+$/.test(ref.mediaType)
+    || typeof ref.size !== 'number' || !Number.isInteger(ref.size) || ref.size < 0
+    || typeof ref.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(ref.sha256)
+    || typeof ref.name !== 'string' || ref.name === ''
+  ) {
+    throw new Error(
+      'user message file block needs a complete file attachment reference from ctx.attachments.putFile(); '
+        + 'the log only stores references with id, mediaType, size, sha256 and name',
+    )
+  }
+  return Object.freeze({
+    id: ref.id,
+    mediaType: ref.mediaType,
+    size: ref.size,
+    sha256: ref.sha256,
+    name: ref.name,
+  })
 }
 
 declare module 'cordis' {
@@ -271,9 +303,13 @@ export class Record {
   }
 
   /**
-   * 把用户消息块里的内联图片归一成附件引用。
+   * 把用户消息块里的内联图片归一成附件引用，并校验文件引用。
+   *
+   * 图片的内联 base64 会被 `ctx.attachments.put()` 换成引用；文件必须已经是
+   * `ctx.attachments.putFile()` 给出的完整引用（本层不接收文件字节）。没有给
+   * 块时返回 undefined，派生消息因此保持只带 `content`。
    * @param blocks - 调用方给的内容块。
-   * @returns 只含文本与附件引用的块；没有给块时为 undefined。
+   * @returns 只含文本、图片引用与文件引用的块；没有给块时为 undefined。
    */
   private async normalizeBlocks(
     blocks: readonly UserMessageBlockInput[] | undefined,
@@ -283,6 +319,10 @@ export class Record {
     for (const block of blocks) {
       if (block.type === 'text') {
         normalized.push({ type: 'text', text: block.text })
+        continue
+      }
+      if (block.type === 'file') {
+        normalized.push({ type: 'file', attachment: normalizeFileRef(block.attachment) })
         continue
       }
       if ('attachment' in block) {

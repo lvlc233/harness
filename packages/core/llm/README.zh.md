@@ -141,9 +141,9 @@ const reply = await ctx.llm.call({
 // { text: 'hi', toolCalls: [], finishReason: 'stop' }
 ```
 
-### 在消息里带图片
+### 在消息里带图片或文件
 
-`LlmMessage.content` 是纯文本字符串，或非空的内容块数组。有两种块：`{ type: 'text', text }` 与 `image` 块。`image` 块有两种形状——`{ type: 'image', attachment }`，其中 `attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef`；以及兼容的内联形状 `{ type: 'image', mediaType, data }`，`data` 是不带 `data:` 前缀的标准 base64。带引用的块是消息/请求的中间形状：`@new-harness/loop` 通过 `ctx.attachments.read()` 解析它，只把内联形状交给适配器。字符串仍然是字符串，纯文本请求的 wire 字节不变。
+`LlmMessage.content` 是纯文本字符串，或非空的内容块数组。有三种块：`{ type: 'text', text }`、`image` 块与 `file` 块。`image` 块有两种形状——`{ type: 'image', attachment }`，其中 `attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef`；以及兼容的内联形状 `{ type: 'image', mediaType, data }`，`data` 是不带 `data:` 前缀的标准 base64。带引用的块是消息/请求的中间形状：`@new-harness/loop` 通过 `ctx.attachments.read()` 解析它，只把内联形状交给适配器。`file` 块是 `{ type: 'file', attachment }`，携带 `FileAttachmentRef`；它从不带字节——`buildRequest()` 与适配器都把它映射成确定性文本 `[file <name|id>]`。字符串仍然是字符串，纯文本请求的 wire 字节不变。
 
 ```text
 import type { LlmContent } from './src/index.ts'
@@ -151,12 +151,13 @@ import type { LlmContent } from './src/index.ts'
 const content: LlmContent = [
   { type: 'text', text: '这张图里是什么？' },
   { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+  { type: 'file', attachment: notesRef }, // 来自 ctx.attachments.putFile()
 ]
 
 await ctx.llm.call({ route, messages: [{ role: 'user', content }] })
 ```
 
-注册表只校验块的形状：数组必须非空，`text` 块要有字符串 `text`，`image` 块要么带非空附件引用，要么带非空 `mediaType` 与非空 base64 `data`，未知 `type` 报 `LLM_INVALID_REQUEST`。哪种角色能带图片、块怎么落到 wire 上由适配器决定：OpenAI 兼容适配器把 user 的内联图片块映射成 `image_url` data URL，Anthropic 映射成 base64 `image` source。`tool` 与 `assistant` 消息的 wire 形状只有文本：它们上面的图片块被映射成 `imagePlaceholderText()` 给出的确定性占位——引用是 `[image <附件 id>]`，兼容内联块是 `[image <mediaType>]`——base64 不会到达承载不了它的角色，图片也不会被悄悄丢掉。user 消息上未解析的引用块到达适配器仍报 `INVALID_REQUEST`；`inlineImageData()` 是适配器共用的守卫。
+注册表只校验块的形状：数组必须非空，`text` 块要有字符串 `text`，`image` 块要么带非空附件引用，要么带非空 `mediaType` 与非空 base64 `data`，`file` 块要有完整文件引用（id、mediaType、size、sha256、name），未知 `type` 报 `LLM_INVALID_REQUEST`。哪种角色能带图片、块怎么落到 wire 上由适配器决定：OpenAI 兼容适配器把 user 的内联图片块映射成 `image_url` data URL，Anthropic 映射成 base64 `image` source。`tool` 与 `assistant` 消息的 wire 形状只有文本：它们上面的图片块被映射成 `imagePlaceholderText()` 给出的确定性占位——引用是 `[image <附件 id>]`，兼容内联块是 `[image <mediaType>]`——base64 不会到达承载不了它的角色，图片也不会被悄悄丢掉。user 的文件块直接到达适配器时映射成 `filePlaceholderText()` 的 `[file <name>]`（没有展示名时退 `[file <id>]`），不报错。user 消息上未解析的图片引用块到达适配器仍报 `INVALID_REQUEST`；`inlineImageData()` 是适配器共用的守卫。
 
 ### 流式转发事件
 
@@ -395,7 +396,7 @@ discoverModels(provider):
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `LlmRegistry`：注册、`mountProvider`、`configure`、`listProviders`、`listModels`、`resolveModel`（展示面）、`prepareCall`（向适配器取能力）、`discoverModels`、`mergeModelCatalog`、`has`、`stream`、`call`、描述与配置校验、目录合并、拷贝与冻结、终止事件转发、错误归一、`ctx.llm` 增强与默认导出 |
-| [`src/types.ts`](src/types.ts) | `ProviderId`、`ModelRoute`、`LlmRole`、`TextBlock`、`InlineImageBlock`、`AttachmentImageBlock`、`ImageBlock`、`ContentBlock`、`LlmContent`、`LlmMessage`、`ToolSchema`、`LlmUsage`、`ChatRequest`、`FinishReason`、`ToolCall`、`LlmFailureCode`、`LlmProviderFailureCode`、`StreamEvent`、`ChatReply`、`LlmProvider`、`ProviderFactory`、`LlmInputModality`、`LlmSystemPromptUpdate`、`LlmReasoningEffort`、`LlmModelInfo`、`LlmProbeRoute`、`LlmModelProbeInput`、`LlmModelProbe`、`LlmModelResolveInput`、`LlmModelResolver`、`LlmProviderDescriptor`、`LlmProviderConfig`、`LlmProviderInfo`、`LlmCallControls`、`LlmPreparedCall`、`LlmProviderCreateInput`、`LlmProviderBuilder`、`LlmErrorCode`、`LlmProviderError`、`LlmError` |
+| [`src/types.ts`](src/types.ts) | `ProviderId`、`ModelRoute`、`LlmRole`、`TextBlock`、`InlineImageBlock`、`AttachmentImageBlock`、`ImageBlock`、`FileBlock`、`ContentBlock`、`LlmContent`、`LlmMessage`、`ToolSchema`、`LlmUsage`、`ChatRequest`、`FinishReason`、`ToolCall`、`LlmFailureCode`、`LlmProviderFailureCode`、`StreamEvent`、`ChatReply`、`LlmProvider`、`ProviderFactory`、`LlmInputModality`、`LlmSystemPromptUpdate`、`LlmReasoningEffort`、`LlmModelInfo`、`LlmProbeRoute`、`LlmModelProbeInput`、`LlmModelProbe`、`LlmModelResolveInput`、`LlmModelResolver`、`LlmProviderDescriptor`、`LlmProviderConfig`、`LlmProviderInfo`、`LlmCallControls`、`LlmPreparedCall`、`LlmProviderCreateInput`、`LlmProviderBuilder`、`LlmErrorCode`、`LlmProviderError`、`LlmError` |
 | [`tests/llm.spec.ts`](tests/llm.spec.ts) | 三十一条契约测试，全部对着脚本化的 provider |
 
 </details>
@@ -441,6 +442,7 @@ discoverModels(provider):
 - **一个 provider 一个注册槽位。** 最后注册的生效；没有优先级列表，也没有多 provider 路由。
 - **`has()` 不看模型。** 注册过的 provider 对任何模型名都答 `has()` 为真，包括它自己会拒绝的那些。
 - **图片字节在本包之外解析。** `ImageBlock` 可以携带附件引用，但适配器只接受内联形状；通过 `ctx.attachments.read()` 解析引用是 `@new-harness/loop` 的职责。按请求的图片预算（token 优先、字节兜底）与 offload 也属于 `@new-harness/loop`，不在本包。
+- **文件块从不变成字节。** `FileBlock` 只携带引用；loop 与适配器把它映射成 `[file <name|id>]` 文本。本包不读、不切分、不上传文件字节，也不从文档里抽取文本。
 - **只有 user 消息真正发送图片。** 适配器原生发送 user 的 `image` 块；在 `system`、`assistant` 与 `tool` 上换成 `imagePlaceholderText()`（`[image <id>]` / `[image <mediaType>]`），而不是发送 base64。图片从不被悄悄丢掉。
 - **压缩预算只算文本。** 共用压缩包按文本字符计量；图片字节不计入预算，也不会被截断。
 - **展示目录不是白名单。** 没出现在 `models` 里的模型仍原样转发给 provider；它在调用面受什么校验取决于适配器的 `resolveModel` 钩子，`resolveModel()` 对它返回 `undefined`。

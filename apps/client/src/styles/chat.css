@@ -173,6 +173,30 @@
   font-size: var(--chat-fs-meta);
 }
 
+/* 已上传文件的 chip：与文本标签同形，可点击下载；没有文件时 DOM 不出现。 */
+.user-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+}
+
+.user-file-chip:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.user-file-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-file-size {
+  color: var(--text-4);
+}
+
 /* 已上传图片的缩略图行；没有图片时不占位，原有消息视觉不变。 */
 .user-images {
   display: flex;
@@ -188,6 +212,61 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   object-fit: cover;
+}
+
+/* 可放大的缩略图：按钮只负责点击，尺寸仍由 img 的类名决定。 */
+.attachment-zoom {
+  display: inline-flex;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  cursor: zoom-in;
+}
+
+.attachment-zoom:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 全屏图片灯箱：点背景或 Esc 关闭，只显示原图，不做缩放与手势。 */
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 380;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg-overlay);
+  backdrop-filter: blur(6px);
+  animation: fade-in 150ms var(--ease);
+}
+
+.image-lightbox-img {
+  max-width: min(92vw, 1600px);
+  max-height: 88vh;
+  object-fit: contain;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-lg);
+}
+
+.image-lightbox-close {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  color: var(--text-2);
+}
+
+.image-lightbox-close:hover {
+  color: var(--text);
 }
 
 .context-thumb {

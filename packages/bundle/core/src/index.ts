@@ -99,7 +99,7 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   {
     id: 'attachments',
     mount: (ctx, input) => {
-      // 图片附件按 home 隔离，落在 <home>/attachments/<sha256>.<ext>。
+      // 附件按 home 隔离，落在 <home>/attachments/<sha256>.<ext>（图片与文件同一套存储）。
       new LocalAttachmentService(ctx, { home: input.home })
     },
   },

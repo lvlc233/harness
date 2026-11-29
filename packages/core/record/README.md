@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/record` provides `ctx.records` — a `RecordStore` service that owns live `Record`s and one projection table shared by all of them. A record is an append-only log of validated, immutable events with dense `seq`; each event's payload is deep-copied and frozen, so nothing a caller does afterwards can rewrite committed history. The same log derives model-visible messages through per-type projections, hides replaced ranges from that derived surface without deleting them, and forks into an independent child that copies a prefix. A `user/message` event may also carry content blocks, which the projection keeps: a user turn that includes an image hands that image to derived history instead of a flattened caption. Image blocks store an `ImageAttachmentRef`, not base64: `appendUserMessage()` normalizes inline input through `ctx.attachments` before the event is committed. The package stores nothing outside memory and knows nothing about agents, loops, or providers. Mounting the service registers `ctx.records` and creates no record.
+`@new-harness/record` provides `ctx.records` — a `RecordStore` service that owns live `Record`s and one projection table shared by all of them. A record is an append-only log of validated, immutable events with dense `seq`; each event's payload is deep-copied and frozen, so nothing a caller does afterwards can rewrite committed history. The same log derives model-visible messages through per-type projections, hides replaced ranges from that derived surface without deleting them, and forks into an independent child that copies a prefix. A `user/message` event may also carry content blocks, which the projection keeps: a user turn that includes an image or a file hands that attachment to derived history instead of a flattened caption. Image blocks store an `ImageAttachmentRef` and file blocks a `FileAttachmentRef`, never base64 or file bytes: `appendUserMessage()` normalizes inline images through `ctx.attachments` before the event is committed and validates file references (there is no file byte form). The package stores nothing outside memory and knows nothing about agents, loops, or providers. Mounting the service registers `ctx.records` and creates no record.
 
 ## Table of Contents
 
@@ -84,7 +84,7 @@ Three event types have a built-in projection; every other type stays in the log 
 | `assistant/message` (with optional `usage { inputTokens, outputTokens }` and `blocks`) | `{ role: 'assistant', content }`, plus `toolCalls` and `blocks` when the event carries them |
 | `tool/result` (with optional `blocks`) | `{ role: 'tool', callId, content }`, plus `isError: true` and `blocks` when the event has them |
 
-A `user/message` event may carry `blocks` next to `content`: the event's `content` is the flattened text (what titles, search, and old readers use), and `blocks` keeps the ordered pieces so an image survives derivation. Each block is `{ type: 'text', text }` or `{ type: 'image', attachment }`, where `attachment` is an `ImageAttachmentRef` from `@new-harness/attachment`; the log stores a reference, never base64. Inline images are accepted at write time but must go through the async `appendUserMessage()`, which calls `ctx.attachments.put()` first and commits the resulting reference:
+A `user/message` event may carry `blocks` next to `content`: the event's `content` is the flattened text (what titles, search, and old readers use), and `blocks` keeps the ordered pieces so an image or a file survives derivation. Each block is `{ type: 'text', text }`, `{ type: 'image', attachment }`, or `{ type: 'file', attachment }`, where `attachment` is an `ImageAttachmentRef` / `FileAttachmentRef` from `@new-harness/attachment`; the log stores a reference, never base64 or file bytes. Inline images are accepted at write time but must go through the async `appendUserMessage()`, which calls `ctx.attachments.put()` first and commits the resulting reference. Files have no inline form: `appendUserMessage()` accepts only a complete reference produced by `ctx.attachments.putFile()` and rejects a half-filled one instead of committing it:
 
 ```text
 await record.appendUserMessage({
@@ -92,9 +92,11 @@ await record.appendUserMessage({
   blocks: [
     { type: 'text', text: 'What is in this picture?' },
     { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+    { type: 'file', attachment: notesRef }, // from ctx.attachments.putFile()
   ],
 })
-// committed event: [{ type: 'text', text: '...' }, { type: 'image', attachment: { id, mediaType, size, sha256 } }]
+// committed event: [{ type: 'text', text: '...' }, { type: 'image', attachment: { id, mediaType, size, sha256 } },
+//                   { type: 'file', attachment: { id, mediaType, size, sha256, name } }]
 // deriveMessages(): [{ role: 'user', content: 'What is in this picture?', blocks: [...] }]
 ```
 
@@ -238,7 +240,7 @@ The `<reason>` after the JSON path is one of `non-finite number`, `unsupported b
 |---|---|
 | [`src/index.ts`](src/index.ts) | `RecordStore` service: `create`, `get`, `list`, `remove`, the projection table, `spawn` for forks, the optional `attachments()` accessor, `publishAppend`, the `ctx.records` augmentation, default export |
 | [`src/record.ts`](src/record.ts) | `Record`: append validation (inline-image refusal), `appendUserMessage()` normalization, derived history, `fork`, and the `record/append` event declaration |
-| [`src/types.ts`](src/types.ts) | `RecordId`, `RecordSeq`, `CallId`, `AssistantToolCall`, `MessageImageBlock`, `MessageBlock`, `UserMessageImageInput`, `UserMessageBlockInput`, `UserMessageInput`, `Message`, `RecordEventMap`, `RecordEventType`, `RecordEvent`, `MessageProjection`, `AppendOptions`, `RecordMeta` |
+| [`src/types.ts`](src/types.ts) | `RecordId`, `RecordSeq`, `CallId`, `AssistantToolCall`, `MessageImageBlock`, `MessageFileBlock`, `MessageBlock`, `UserMessageImageInput`, `UserMessageFileInput`, `UserMessageBlockInput`, `UserMessageInput`, `Message`, `RecordEventMap`, `RecordEventType`, `RecordEvent`, `MessageProjection`, `AppendOptions`, `RecordMeta` |
 | [`tests/record.spec.ts`](tests/record.spec.ts) | The twenty-four behavior contracts: commit, rejection, detachment, derivation (including attachment-backed user content blocks), overrides, replacement ranges, forks, registry, events, and the lifecycle header |
 
 </details>
@@ -287,6 +289,7 @@ These are current constraints of the contract, not a task backlog.
 - **Errors carry no code.** Callers must match message text, which is stable but not machine-readable.
 - **`time` is wall-clock.** Two events committed in the same millisecond share a timestamp; `seq` is the only ordering authority.
 - **Image blocks are attachment references.** The event stores no image bytes; a standalone record has no attachment service, so an inline image is refused rather than silently kept, and reading the bytes back needs the same `ctx.attachments` provider that wrote them.
+- **File blocks are references only.** There is no inline byte form for files and no normalizing upload path inside the record: `appendUserMessage()` validates the reference shape and rejects half-filled ones; storing the bytes stays the caller's job (`ctx.attachments.putFile()`). Derivation keeps the file block without touching storage.
 - **Only reference blocks are written.** `user/message`, `assistant/message`, and `tool/result` may all carry `blocks`, but an inline image on any of them is refused; images must be stored through an attachment provider first. The loop itself writes text-only assistant replies (the stream has no image events) and passes through the image references a tool returned.
 - **No size limit.** Nothing bounds the log length, the number of records, or the memory a store holds.
 

@@ -68,6 +68,20 @@ export interface ImageAttachmentRef {
   height?: number
 }
 
+/** 一份已上传文件的引用；与后端 attachment seam 的 `FileAttachmentRef` 同形。 */
+export interface FileAttachmentRef {
+  /** 稳定标识；当前实现里等于 sha256，可当作内容地址。 */
+  id: string
+  /** 文件 MIME 类型，形如 `type/subtype`。 */
+  mediaType: string
+  /** 解码后的字节数。 */
+  size: number
+  /** 字节的 sha256 十六进制摘要。 */
+  sha256: string
+  /** 展示名；文件 chip 与下载文件名用它。 */
+  name: string
+}
+
 export interface Attachment {
   id: string
   name: string
@@ -76,6 +90,8 @@ export interface Attachment {
   path?: string
   /** 已上传图片的引用；有它才能发图片块并取缩略图。 */
   ref?: ImageAttachmentRef
+  /** 已上传文件的引用；有它才能发文件块并下载。 */
+  fileRef?: FileAttachmentRef
 }
 
 export interface Mention {

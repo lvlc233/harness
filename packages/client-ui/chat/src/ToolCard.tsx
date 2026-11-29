@@ -786,7 +786,7 @@ export function ToolCard({ tool, defaultOpen = false }: { tool: ToolRun; default
           {images.length > 0 && (
             <div className="tool-images">
               {images.map((attachment) => (
-                <AttachmentThumb key={attachment.id} attachment={attachment} className="tool-image" />
+                <AttachmentThumb key={attachment.id} attachment={attachment} className="tool-image" zoomable />
               ))}
             </div>
           )}

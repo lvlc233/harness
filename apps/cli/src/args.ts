@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseExport, parseFork, parseModes, parseProfile, parseProviders, parseSearch, parseSessions, parseSettings, parseTurns } from './args/commands.ts'
+import { parseAttachments, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseSearch, parseSessions, parseSettings, parseTurns } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 
 /**
@@ -27,6 +27,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'providers',
   'profile',
   'run',
+  'attachments',
 ])
 
 /**
@@ -169,6 +170,15 @@ export interface ProvidersArgs {
   readonly profile?: string
 }
 
+/** 解析后的 attachments 参数。 */
+export interface AttachmentsArgs {
+  readonly command: 'attachments'
+  /** 当前只有 `gc`：删除没有被任何会话日志引用的附件。 */
+  readonly action: 'gc'
+  readonly home?: string
+  readonly profile?: string
+}
+
 /** 解析后的 profile 参数；三条动作各自必填的字段不同。 */
 export type ProfileArgs =
   | {
@@ -224,6 +234,7 @@ Commands:
   providers [--json] [--discover]  list llm providers and their <home>/llm.json diagnostics
   profile install <spec> | remove <name> | sync | list  manage bundle packages in a profile
   run <prompt>        run one non-interactive turn
+  attachments gc      delete attachment files that no session log references
 
 Chat options:
   --resume [id]       resume the latest session, or the given one
@@ -293,6 +304,10 @@ Profile options:
   --pm <npm|pnpm>     package manager for install/remove/sync (default: npm; pnpm is not exercised here)
   --pnpm              shorthand for --pm pnpm
 
+Attachments options:
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose attachments to clean (default: default)
+
 Run options:
   --home <dir>        base harness home (default: .harness)
   --cwd <dir>         working directory for tools
@@ -320,7 +335,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -332,11 +347,12 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   if (command === 'settings') return parseSettings(rest)
   if (command === 'providers') return parseProviders(rest)
   if (command === 'profile') return parseProfile(rest)
+  if (command === 'attachments') return parseAttachments(rest)
   if (command === 'fork') return parseFork(rest)
   if (command === 'modes') return parseModes(rest)
   if (command === 'turns') return parseTurns(rest)
   if (command === 'export') return parseExport(rest)
   if (command === 'run') return parseRun(rest)
   if (command === 'chat') return parseChat(rest)
-  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "settings", "providers", or "profile"`)
+  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "settings", "providers", "attachments", or "profile"`)
 }

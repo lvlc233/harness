@@ -1195,7 +1195,10 @@ export const useUIStore = create<UIState>()((set, get) => {
           ? `${body}\n[引用文件] ${mentions.map((mention) => mention.path).join('、')}`
           : body
       if (attachments.length > 0) {
-        const localOnly = attachments.filter((attachment) => attachment.kind !== 'image' || attachment.ref === undefined)
+        // 已上传的图片与文件随 blocks 发给服务端；只有本地路径标签（没有引用）只随消息显示。
+        const localOnly = attachments.filter(
+          (attachment) => attachment.ref === undefined && attachment.fileRef === undefined,
+        )
         if (localOnly.length > 0) {
           notify('这些附件只随消息显示，内容不会上传到本地服务', 'info')
         }

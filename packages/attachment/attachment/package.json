@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/attachment",
-  "description": "Image attachment seam: content-addressed references, validation, and the ctx.attachments service definition",
+  "description": "Attachment seam: content-addressed image and file references, validation, and the ctx.attachments service definition",
   "version": "0.0.0",
   "private": true,
   "type": "module",

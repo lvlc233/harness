@@ -8,7 +8,7 @@
  * @module @new-harness/llm-anthropic
  */
 
-import { LlmProviderError, imagePlaceholderText, inlineImageData, mergeModelCatalog } from '@new-harness/llm'
+import { LlmProviderError, filePlaceholderText, imagePlaceholderText, inlineImageData, mergeModelCatalog } from '@new-harness/llm'
 import type {
   ChatRequest,
   ContentBlock,
@@ -286,6 +286,10 @@ function textContent(content: LlmContent, role: LlmRole): string {
       text += imagePlaceholderText(block)
       continue
     }
+    if (block.type === 'file') {
+      text += filePlaceholderText(block)
+      continue
+    }
     throw invalidContent(`${(block as { type: string }).type} content is not supported on role="${role}"`)
   }
   return text
@@ -317,6 +321,8 @@ function toWireBlocks(blocks: readonly ContentBlock[], role: LlmRole): WireBlock
         source: { type: 'base64', media_type: inline.mediaType, data: inline.data },
       }
     }
+    // 文件不解析字节：wire 上只留确定性文本占位，任何角色都不报错。
+    if (block.type === 'file') return { type: 'text', text: filePlaceholderText(block) }
     throw invalidContent(`unsupported content block type "${(block as { type: string }).type}"`)
   })
 }

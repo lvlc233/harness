@@ -7,7 +7,7 @@
  */
 
 import type { Branded } from '@new-harness/brand'
-import type { ImageAttachmentRef } from '@new-harness/attachment'
+import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
 
 /** 单个 record 的稳定标识。 */
 export type RecordId = Branded<'RecordId'>
@@ -49,10 +49,23 @@ export type MessageImageBlock =
     readonly data: string
   }
 
+/**
+ * 用户消息里的一份文件：只带已存储的文件引用。
+ *
+ * 文件字节不进日志；日志只留引用，派生消息把它交给请求组装层换成文本占位。
+ */
+export interface MessageFileBlock {
+  /** 块类型判别字段。 */
+  readonly type: 'file'
+  /** 不可变文件字节的引用。 */
+  readonly attachment: FileAttachmentRef
+}
+
 /** 日志里一条用户消息的内容块。 */
 export type MessageBlock =
   | { readonly type: 'text'; readonly text: string }
   | MessageImageBlock
+  | MessageFileBlock
 
 /** `Record.appendUserMessage()` 接受的图片输入：引用，或兼容的内联 base64。 */
 export type UserMessageImageInput =
@@ -68,10 +81,14 @@ export type UserMessageImageInput =
     readonly name?: string
   }
 
+/** `Record.appendUserMessage()` 接受的文件输入：只能是已存储的引用。 */
+export type UserMessageFileInput = MessageFileBlock
+
 /** `Record.appendUserMessage()` 接受的内容块。 */
 export type UserMessageBlockInput =
   | { readonly type: 'text'; readonly text: string }
   | UserMessageImageInput
+  | UserMessageFileInput
 
 /** `Record.appendUserMessage()` 的输入。 */
 export interface UserMessageInput {

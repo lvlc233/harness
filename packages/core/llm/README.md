@@ -141,9 +141,9 @@ const reply = await ctx.llm.call({
 // { text: 'hi', toolCalls: [], finishReason: 'stop' }
 ```
 
-### Carry an image with a message
+### Carry an image or a file with a message
 
-`LlmMessage.content` is a plain string or a non-empty array of content blocks. Two block types exist: `{ type: 'text', text }` and an `image` block. The `image` block has two shapes — `{ type: 'image', attachment }`, where `attachment` is an `ImageAttachmentRef` from `@new-harness/attachment`, and the compatible inline form `{ type: 'image', mediaType, data }` with standard base64 bytes and no `data:` prefix. An attachment block is a message/request intermediate: `@new-harness/loop` resolves it through `ctx.attachments.read()` and hands adapters only the inline form. A string stays a string, so a text-only request keeps its exact wire bytes.
+`LlmMessage.content` is a plain string or a non-empty array of content blocks. Three block types exist: `{ type: 'text', text }`, an `image` block, and a `file` block. The `image` block has two shapes — `{ type: 'image', attachment }`, where `attachment` is an `ImageAttachmentRef` from `@new-harness/attachment`, and the compatible inline form `{ type: 'image', mediaType, data }` with standard base64 bytes and no `data:` prefix. An attachment block is a message/request intermediate: `@new-harness/loop` resolves it through `ctx.attachments.read()` and hands adapters only the inline form. The `file` block is `{ type: 'file', attachment }` with a `FileAttachmentRef`; it never carries bytes — `buildRequest()` and the adapters both map it to the deterministic `[file <name|id>]` text. A string stays a string, so a text-only request keeps its exact wire bytes.
 
 ```text
 import type { LlmContent } from './src/index.ts'
@@ -151,12 +151,13 @@ import type { LlmContent } from './src/index.ts'
 const content: LlmContent = [
   { type: 'text', text: 'What is in this picture?' },
   { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+  { type: 'file', attachment: notesRef }, // from ctx.attachments.putFile()
 ]
 
 await ctx.llm.call({ route, messages: [{ role: 'user', content }] })
 ```
 
-The registry checks the block structure only: the array must be non-empty, a `text` block needs a string `text`, an `image` block needs either a non-empty attachment reference or a non-empty `mediaType` plus non-empty base64 `data`, and an unknown `type` is `LLM_INVALID_REQUEST`. Which role may carry an image and how the block reaches the wire belongs to the adapter: the OpenAI-compatible adapters turn user image blocks into `image_url` data URLs and Anthropic turns them into base64 `image` sources. `tool` and `assistant` messages keep their text-only wire shape: an image block there is mapped to the deterministic placeholder from `imagePlaceholderText()` — `[image <attachment id>]` for a reference, `[image <mediaType>]` for the compatible inline form — so base64 never reaches a role that cannot carry it and the image is not silently dropped. An unresolved attachment block on a `user` message reaching an adapter is still `INVALID_REQUEST`; `inlineImageData()` is the guard the adapters share.
+The registry checks the block structure only: the array must be non-empty, a `text` block needs a string `text`, an `image` block needs either a non-empty attachment reference or a non-empty `mediaType` plus non-empty base64 `data`, a `file` block needs a complete file reference (id, mediaType, size, sha256, name), and an unknown `type` is `LLM_INVALID_REQUEST`. Which role may carry an image and how the block reaches the wire belongs to the adapter: the OpenAI-compatible adapters turn user image blocks into `image_url` data URLs and Anthropic turns them into base64 `image` sources. `tool` and `assistant` messages keep their text-only wire shape: an image block there is mapped to the deterministic placeholder from `imagePlaceholderText()` — `[image <attachment id>]` for a reference, `[image <mediaType>]` for the compatible inline form — so base64 never reaches a role that cannot carry it and the image is not silently dropped. A user file block reaching an adapter directly is mapped to `filePlaceholderText()` — `[file <name>]`, falling back to `[file <id>]` — instead of erroring. An unresolved image attachment block on a `user` message reaching an adapter is still `INVALID_REQUEST`; `inlineImageData()` is the guard the adapters share.
 
 ### Stream and forward events
 
@@ -395,7 +396,7 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `mountProvider`, `configure`, `listProviders`, `listModels`, `resolveModel` (display face), `prepareCall` (adapter capability lookup), `discoverModels`, `mergeModelCatalog`, `has`, `stream`, `call`, descriptor/config validation, catalog merging, copy/freeze, terminal-event forwarding, error normalization, the `ctx.llm` augmentation, default export |
-| [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `TextBlock`, `InlineImageBlock`, `AttachmentImageBlock`, `ImageBlock`, `ContentBlock`, `LlmContent`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `LlmFailureCode`, `LlmProviderFailureCode`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmInputModality`, `LlmSystemPromptUpdate`, `LlmReasoningEffort`, `LlmModelInfo`, `LlmProbeRoute`, `LlmModelProbeInput`, `LlmModelProbe`, `LlmModelResolveInput`, `LlmModelResolver`, `LlmProviderDescriptor`, `LlmProviderConfig`, `LlmProviderInfo`, `LlmCallControls`, `LlmPreparedCall`, `LlmProviderCreateInput`, `LlmProviderBuilder`, `LlmErrorCode`, `LlmProviderError`, `LlmError` |
+| [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `TextBlock`, `InlineImageBlock`, `AttachmentImageBlock`, `ImageBlock`, `FileBlock`, `ContentBlock`, `LlmContent`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `LlmFailureCode`, `LlmProviderFailureCode`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmInputModality`, `LlmSystemPromptUpdate`, `LlmReasoningEffort`, `LlmModelInfo`, `LlmProbeRoute`, `LlmModelProbeInput`, `LlmModelProbe`, `LlmModelResolveInput`, `LlmModelResolver`, `LlmProviderDescriptor`, `LlmProviderConfig`, `LlmProviderInfo`, `LlmCallControls`, `LlmPreparedCall`, `LlmProviderCreateInput`, `LlmProviderBuilder`, `LlmErrorCode`, `LlmProviderError`, `LlmError` |
 | [`tests/llm.spec.ts`](tests/llm.spec.ts) | The thirty-one contract tests, all against scripted providers |
 
 </details>
@@ -449,6 +450,7 @@ These are current constraints of the contract, not a task backlog.
 - **No default invention.** Missing `contextWindow`, `maxOutputTokens`, or `reasoningEfforts` stay absent; `prepareCall()` leaves those values `undefined` instead of guessing.
 - **`prepareCall()` does not mutate requests.** It returns values; putting them into a `ChatRequest` is the caller's spread.
 - **Image bytes are resolved outside this package.** `ImageBlock` may carry an attachment reference, but adapters only accept the inline form; resolving references through `ctx.attachments.read()` is `@new-harness/loop`'s job. The per-request image budgets (token-first, byte fallback) and image offload belong to `@new-harness/loop` too, not to this package.
+- **File blocks never become bytes.** `FileBlock` only carries a reference; the loop and the adapters map it to `[file <name|id>]` text. This package does not read, chunk, or upload file bytes, and it does not extract text from documents.
 - **Images are only transmitted on user messages.** The adapters send a user `image` block natively; on `system`, `assistant`, or `tool` they substitute `imagePlaceholderText()` (`[image <id>]` / `[image <mediaType>]`) instead of sending base64. Images are never silently dropped.
 - **Compaction budgets count text only.** The shared compaction packages measure text characters; image bytes do not count toward their budgets and are never truncated.
 - **Request data must be plain JSON.** `Date`, `Map`, `Set`, `Buffer`, and class instances are rejected with `LLM_INVALID_REQUEST` naming the offending path; they are never silently converted, so the caller must serialize such values before building the request.

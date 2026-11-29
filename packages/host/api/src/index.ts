@@ -9,7 +9,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { IMAGE_MEDIA_TYPES } from '@new-harness/attachment'
-import type { ImageAttachmentRef, ImageMediaType } from '@new-harness/attachment'
+import type { FileAttachmentRef, ImageAttachmentRef, ImageMediaType } from '@new-harness/attachment'
 import type { Harness } from '@new-harness/base'
 import { projectTurns } from '@new-harness/session-projection'
 import type { TurnSummary } from '@new-harness/session-projection'
@@ -129,14 +129,15 @@ export interface FilePayload {
 /**
  * `POST /api/attachments` 的响应体。
  *
- * 引用是纯 JSON；字节已经按内容寻址落在 harness home 的附件存储里。
+ * 引用是纯 JSON；字节已经按内容寻址落在 harness home 的附件存储里。图片与
+ * 文件的引用形状不同：图片可能带宽高，文件一定带展示名。
  */
 export interface AttachmentPayload {
-  /** 已持久化的图片引用。 */
-  readonly ref: ImageAttachmentRef
+  /** 已持久化的图片或文件引用。 */
+  readonly ref: ImageAttachmentRef | FileAttachmentRef
 }
 
-/** 单个 chat 请求允许的内容块数；防止客户端一次塞入过多图片引用。 */
+/** 单个 chat 请求允许的内容块数；防止客户端一次塞入过多附件引用。 */
 const MAX_CHAT_BLOCKS = 32
 
 /**
@@ -181,6 +182,30 @@ function imageRefOf(value: unknown): ImageAttachmentRef | undefined {
   })
 }
 
+/**
+ * 校验客户端给出的文件引用形状。
+ *
+ * 文件不限图片白名单，只要求 mediaType 形如 `type/subtype`；内容是否真的
+ * 存在由 `readFile()` 决定。
+ * @param value - 请求里的引用。
+ * @returns 收窄后的引用；形状不合法时为 undefined。
+ */
+function fileRefOf(value: unknown): FileAttachmentRef | undefined {
+  if (!isRecord(value)) return undefined
+  if (typeof value.id !== 'string' || value.id === '') return undefined
+  if (typeof value.mediaType !== 'string' || !/^[^\s/]+\/[^\s/]+$/.test(value.mediaType)) return undefined
+  if (typeof value.size !== 'number' || !Number.isFinite(value.size) || value.size < 0) return undefined
+  if (typeof value.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.sha256)) return undefined
+  if (typeof value.name !== 'string' || value.name === '') return undefined
+  return Object.freeze({
+    id: value.id,
+    mediaType: value.mediaType,
+    size: value.size,
+    sha256: value.sha256,
+    name: value.name,
+  })
+}
+
 /** `blocks` 里的一条图片块；只带引用，字节由附件服务提供。 */
 export interface ChatImageBlock {
   /** 块类型判别字段。 */
@@ -189,10 +214,19 @@ export interface ChatImageBlock {
   readonly attachment: ImageAttachmentRef
 }
 
-/** `POST /api/chat` 接受的一条内容块：文本或图片引用。 */
+/** `blocks` 里的一条文件块；只带引用，字节由附件服务提供。 */
+export interface ChatFileBlock {
+  /** 块类型判别字段。 */
+  readonly type: 'file'
+  /** 已上传文件的引用。 */
+  readonly attachment: FileAttachmentRef
+}
+
+/** `POST /api/chat` 接受的一条内容块：文本、图片引用或文件引用。 */
 export type ChatRequestBlock =
   | { readonly type: 'text'; readonly text: string }
   | ChatImageBlock
+  | ChatFileBlock
 
 /** `blocks` 校验结果：成功时给出块与拼好的文本。 */
 type ParsedChatBlocks =
@@ -202,8 +236,8 @@ type ParsedChatBlocks =
 /**
  * 校验 `POST /api/chat` 的 `blocks`。
  *
- * 约束：非空数组、块数上限、每块类型已知、图片引用形状合法；整体必须含非空
- * 文本块或至少一张图片。文本块原顺序拼成扁平 `content`。
+ * 约束：非空数组、块数上限、每块类型已知、图片/文件引用形状合法；整体必须
+ * 含非空文本块或至少一份附件。文本块原顺序拼成扁平 `content`。
  * @param value - 请求里的 `blocks`。
  * @returns 内容块与扁平文本，或一条可直接返回给客户端的错误。
  */
@@ -214,7 +248,7 @@ function parseChatBlocks(value: unknown): ParsedChatBlocks {
   }
   const blocks: ChatRequestBlock[] = []
   let text = ''
-  let hasImage = false
+  let hasAttachment = false
   for (const [index, block] of value.entries()) {
     if (!isRecord(block)) return { error: `blocks[${index}] must be an object` }
     if (block.type === 'text') {
@@ -228,12 +262,19 @@ function parseChatBlocks(value: unknown): ParsedChatBlocks {
       const attachment = imageRefOf(block.attachment)
       if (attachment === undefined) return { error: `blocks[${index}].attachment is not a valid image reference` }
       blocks.push({ type: 'image', attachment })
-      hasImage = true
+      hasAttachment = true
       continue
     }
-    return { error: `blocks[${index}].type must be "text" or "image"` }
+    if (block.type === 'file') {
+      const attachment = fileRefOf(block.attachment)
+      if (attachment === undefined) return { error: `blocks[${index}].attachment is not a valid file reference` }
+      blocks.push({ type: 'file', attachment })
+      hasAttachment = true
+      continue
+    }
+    return { error: `blocks[${index}].type must be "text", "image" or "file"` }
   }
-  if (text.trim() === '' && !hasImage) return { error: 'blocks must contain non-empty text or an image' }
+  if (text.trim() === '' && !hasAttachment) return { error: 'blocks must contain non-empty text or an attachment' }
   return { blocks, text }
 }
 
@@ -246,6 +287,7 @@ function attachmentErrorStatus(error: unknown): number {
   const code = isRecord(error) ? error.code : undefined
   if (code === 'UNSUPPORTED_MEDIA_TYPE') return 415
   if (code === 'TOO_LARGE') return 413
+  if (code === 'QUOTA_EXCEEDED') return 507
   return 400
 }
 
@@ -521,10 +563,12 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
   }
 
   /**
-   * `POST /api/attachments`：把 JSON 里的 base64 图片交给 `ctx.attachments`。
+   * `POST /api/attachments`：把 JSON 里的 base64 字节交给 `ctx.attachments`。
    *
-   * body 上限按单张图片上限换算成 base64 长度再加余量；附件错误按稳定 code
-   * 映射成 400/413/415，调用方不需要解析错误文本。
+   * body 里 `kind` 为 `'file'`、或省略 `kind` 且 `mediaType` 不是图片类型时按
+   * 文件处理（走 `putFile()`），否则按图片处理（走 `put()`）。body 上限按图片
+   * 与文件两者较大的单份上限换算成 base64 长度再加余量；附件错误按稳定 code
+   * 映射成 400/413/415/507，调用方不需要解析错误文本。
    * @param request - 请求。
    * @param response - 响应。
    * @param harness - 目标会话的 harness。
@@ -541,7 +585,10 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     }
     let raw: string
     try {
-      raw = await bodyOf(request, Math.ceil(service.maxBytes * 4 / 3) + 64 * 1024)
+      raw = await bodyOf(
+        request,
+        Math.ceil(Math.max(service.maxBytes, service.maxFileBytes) * 4 / 3) + 64 * 1024,
+      )
     } catch (error) {
       const tooLarge = error instanceof Error && /too large/i.test(error.message)
       json(response, tooLarge ? 413 : 400, {
@@ -550,9 +597,14 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       })
       return
     }
-    let input: { mediaType: string; data: string; name?: string }
+    let input: { mediaType: string; data: string; name?: string; file: boolean }
     try {
-      const parsed = JSON.parse(raw) as { mediaType?: unknown; data?: unknown; name?: unknown }
+      const parsed = JSON.parse(raw) as {
+        mediaType?: unknown
+        data?: unknown
+        name?: unknown
+        kind?: unknown
+      }
       if (typeof parsed.mediaType !== 'string' || typeof parsed.data !== 'string') {
         json(response, 400, { error: 'mediaType and data must be strings' })
         return
@@ -561,17 +613,33 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         json(response, 400, { error: 'name must be a string' })
         return
       }
+      if (parsed.kind !== undefined && parsed.kind !== 'image' && parsed.kind !== 'file') {
+        json(response, 400, { error: 'kind must be "image" or "file"' })
+        return
+      }
       input = {
         mediaType: parsed.mediaType,
         data: parsed.data,
         ...(parsed.name === undefined ? {} : { name: parsed.name }),
+        // 显式 kind 优先；省略时按 mediaType 是否图片类型判断。
+        file: parsed.kind === 'file' || (parsed.kind === undefined && !isImageMediaType(parsed.mediaType)),
       }
     } catch (error) {
       json(response, 400, { error: error instanceof Error ? error.message : String(error) })
       return
     }
     try {
-      const ref = await service.put(input)
+      const ref = input.file
+        ? await service.putFile({
+          mediaType: input.mediaType,
+          data: input.data,
+          name: input.name ?? 'file',
+        })
+        : await service.put({
+          mediaType: input.mediaType,
+          data: input.data,
+          ...(input.name === undefined ? {} : { name: input.name }),
+        })
       json(response, 200, { ref } satisfies AttachmentPayload)
     } catch (error) {
       json(response, attachmentErrorStatus(error), {
@@ -582,18 +650,19 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
   }
 
   /**
-   * `GET /api/attachments/<sha256>`：按内容地址读回图片字节。
+   * `GET /api/attachments/<sha256>`：按内容地址读回图片或文件字节。
    *
-   * 引用里只有 id（sha256）时无法直接知道扩展名，所以按允许的 MIME 依次
-   * `has()`；第一个存在的即读取。非法或缺失统一 404。内容寻址不会变化，
-   * 因此响应可以标 `immutable`。
+   * 查询串 `mediaType` 给出时，非图片类型按文件读取（`readFile()`）；图片类型
+   * 或没有 `mediaType` 时按允许的图片 MIME 依次 `has()`，第一个存在的即读取，
+   * 因此旧客户端与图片缩略图路径不受影响。非法或缺失统一 404。内容寻址不会
+   * 变化，因此响应可以标 `immutable`。
    * @param response - 响应。
-   * @param pathname - 已解析的请求路径。
+   * @param url - 已解析的请求 URL。
    * @param harness - 目标会话的 harness。
    */
   const readAttachment = async (
     response: ServerResponse,
-    pathname: string,
+    url: URL,
     harness: Harness,
   ): Promise<void> => {
     const service = harness.ctx.get('attachments')
@@ -601,7 +670,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       json(response, 404, { error: 'attachment not found' })
       return
     }
-    const raw = pathname.slice('/api/attachments/'.length)
+    const raw = url.pathname.slice('/api/attachments/'.length)
     let id: string
     try {
       id = decodeURIComponent(raw)
@@ -612,6 +681,32 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     if (!/^[0-9a-f]{64}$/.test(id)) {
       json(response, 404, { error: 'attachment not found' })
       return
+    }
+    const requested = url.searchParams.get('mediaType')
+    if (requested !== null && !isImageMediaType(requested)) {
+      const name = url.searchParams.get('name')
+      const ref: FileAttachmentRef = {
+        id,
+        mediaType: requested,
+        size: 0,
+        sha256: id,
+        name: name === null || name === '' ? id : name,
+      }
+      try {
+        const stored = await service.readFile(ref)
+        const body = Buffer.from(stored.data, 'base64')
+        response.writeHead(200, {
+          'content-type': stored.mediaType,
+          'content-length': body.byteLength,
+          // 内容寻址：同一地址的字节永远不变。
+          'cache-control': 'immutable',
+        })
+        response.end(body)
+        return
+      } catch {
+        json(response, 404, { error: 'attachment not found' })
+        return
+      }
     }
     for (const mediaType of IMAGE_MEDIA_TYPES) {
       const ref: ImageAttachmentRef = { id, mediaType, size: 0, sha256: id }
@@ -867,7 +962,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 404, { error: 'session not open' })
             return
           }
-          await readAttachment(response, url.pathname, harness)
+          await readAttachment(response, url, harness)
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/attach') {

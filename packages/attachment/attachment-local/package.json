@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/attachment-local",
-  "description": "Local attachment provider: content-addressed files under <home>/attachments with atomic writes and digest checks",
+  "description": "Local attachment provider: content-addressed images and files under <home>/attachments with atomic writes, digest checks, a total-size quota, and explicit GC",
   "version": "0.0.0",
   "private": true,
   "type": "module",

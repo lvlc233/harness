@@ -21,6 +21,7 @@ import type { Context } from 'cordis'
 import type { AgentId } from '@new-harness/agent'
 import { estimateImageTokens } from '@new-harness/attachment'
 import type { ImageAttachmentRef } from '@new-harness/attachment'
+import { filePlaceholderText } from '@new-harness/llm'
 import type { ResolvedSection } from '@new-harness/context'
 import type {
   AssistantToolCall,
@@ -188,13 +189,15 @@ type GenerationSource = Pick<ChatRequest, 'reasoningEffort' | 'maxTokens' | 'tem
 /**
  * 把一个 record 内容块翻译成 llm 的内容块。
  *
- * 日志里只有文本、附件引用两种新形状；兼容的内联 base64 原样透传，交给适配器
- * 按它认识的形状处理。
+ * 日志里只有文本、图片引用与文件引用三种新形状；兼容的内联 base64 原样透传，
+ * 交给适配器按它认识的形状处理。文件块在这一步仍然只带引用，换成文本占位是
+ * `buildRequest()` 的事。
  * @param block - record 派生消息里的内容块。
  * @returns llm 的内容块。
  */
 function toLlmBlock(block: MessageBlock): ContentBlock {
   if (block.type === 'text') return { type: 'text', text: block.text }
+  if (block.type === 'file') return { type: 'file', attachment: block.attachment }
   if ('attachment' in block) return { type: 'image', attachment: block.attachment }
   return { type: 'image', mediaType: block.mediaType, data: block.data }
 }
@@ -442,6 +445,29 @@ async function resolveAttachmentImages(
 }
 
 /**
+ * 把 user 消息里的文件块换成确定性文本占位。
+ *
+ * 文件字节不解析、不进请求，也不参与图片预算：一份文件在模型看来就是
+ * `[file <name>]` 这一行文本。只处理 user 消息——tool 与 assistant 的文件块由
+ * 适配器映射成同一形状的占位；没有文件块的消息原样返回，不复制数组。
+ * @param messages - 已组装、尚未发给适配器的消息。
+ * @returns 文件块都已换成文本占位的消息数组。
+ */
+function collapseFileBlocks(messages: readonly LlmMessage[]): readonly LlmMessage[] {
+  const hasFile = (message: LlmMessage): boolean =>
+    message.role === 'user'
+    && typeof message.content !== 'string'
+    && message.content.some((block) => block.type === 'file')
+  if (!messages.some(hasFile)) return messages
+  return messages.map((message): LlmMessage => {
+    if (!hasFile(message) || typeof message.content === 'string') return message
+    const blocks: ContentBlock[] = message.content.map((block) =>
+      block.type === 'file' ? { type: 'text', text: filePlaceholderText(block) } : block)
+    return { ...message, content: blocks }
+  })
+}
+
+/**
  * 把一条 record 事件投影成模型消息。
  *
  * 规则与 record 的内置投影一致（`user/message`、`assistant/message`、
@@ -589,15 +615,16 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
   // 附件引用在 context 组装之后、交给适配器之前解析：压缩与快照都只看到引用，
   // 内联字节不会写进日志；没有图片引用时这一步不碰 ctx.attachments。预算 token
   // 优先（有尺寸的图片），没有尺寸的图片回落到字节预算；占位只出现在发出去的
-  // 请求里，tool/assistant 的图片留给适配器映射成文本占位。
-  const assembledMessages = await resolveAttachmentImages(
+  // 请求里，tool/assistant 的图片留给适配器映射成文本占位。user 的文件块不读
+  // 字节、不占预算，直接换成 `[file <name>]` 文本。
+  const assembledMessages = collapseFileBlocks(await resolveAttachmentImages(
     input.ctx,
     assembly.messages,
     {
       tokens: input.binding.imageTokenBudget ?? DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET,
       bytes: input.binding.imageBytesBudget ?? DEFAULT_IMAGE_REQUEST_BYTES_BUDGET,
     },
-  )
+  ))
   const request: ChatRequest = {
     route: prepared.route,
     messages: system === ''

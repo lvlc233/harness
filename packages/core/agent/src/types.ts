@@ -50,13 +50,34 @@ export interface InboxImageRef {
 }
 
 /**
+ * 用户消息里的一份文件引用；与 attachment seam 的 `FileAttachmentRef` 同形。
+ *
+ * agent 层只透传它，不解析字节；driver 把引用写进 record，由请求组装层换成
+ * 文本占位。
+ */
+export interface InboxFileRef {
+  /** 稳定标识。 */
+  readonly id: string
+  /** 文件 MIME 类型，形如 `type/subtype`。 */
+  readonly mediaType: string
+  /** 解码后的字节数。 */
+  readonly size: number
+  /** 字节的 sha256 十六进制摘要。 */
+  readonly sha256: string
+  /** 展示名。 */
+  readonly name: string
+}
+
+/**
  * 一条用户消息的内容块；agent 层只透传，不解释。
  *
- * 文本块与图片块按原顺序交给 driver；图片块只带引用，字节在附件服务里。
+ * 文本、图片与文件块按原顺序交给 driver；图片与文件块只带引用，字节在附件
+ * 服务里。
  */
 export type InboxBlock =
   | { readonly type: 'text'; readonly text: string }
   | { readonly type: 'image'; readonly attachment: InboxImageRef }
+  | { readonly type: 'file'; readonly attachment: InboxFileRef }
 
 /**
  * 一条已经进入 agent 投递队列的用户消息。

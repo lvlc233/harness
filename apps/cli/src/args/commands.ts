@@ -4,7 +4,37 @@
  * @module @new-harness/cli/args/commands
  */
 
-import type { ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, SearchArgs, SessionsArgs, SettingsArgs, TurnsArgs } from '../args.ts'
+import type { AttachmentsArgs, ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, SearchArgs, SessionsArgs, SettingsArgs, TurnsArgs } from '../args.ts'
+
+export function parseAttachments(rest: readonly string[]): AttachmentsArgs {
+    let home: string | undefined
+    let profile: string | undefined
+    let action: 'gc' | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home' || flag === '--profile') {
+        const value = rest[index + 1]
+        if (value === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = value
+        else profile = value
+        index += 1
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for attachments`)
+      } else if (action === undefined) {
+        if (flag !== 'gc') throw new Error(`unknown attachments action "${flag}"; expected "gc"`)
+        action = flag
+      } else {
+        throw new Error(`unexpected argument "${flag}"`)
+      }
+    }
+    if (action === undefined) throw new Error('attachments needs an action: gc')
+    return {
+      command: 'attachments',
+      action,
+      ...(home === undefined ? {} : { home }),
+      ...(profile === undefined ? {} : { profile }),
+    }
+}
 
 export function parseSessions(rest: readonly string[]): SessionsArgs {
     let home: string | undefined

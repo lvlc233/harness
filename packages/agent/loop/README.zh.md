@@ -90,6 +90,8 @@ const handle = await ctx.agents.create({
 
 有展示名时用名字，没有就用引用 id。占位只存在于发出去的请求里：record、`request/snapshot` 与 `replayRequests()` 仍然只有引用，所以每步都会重新解析同样的图片、重新应用同一份预算。
 
+文件块单独处理，从不进图片预算。请求离开 `buildRequest()` 之前，每个 **user** 的 `{ type: 'file', attachment }` 块都会被改写成文本块 `[file <name>]`（没有名字时退 `[file <id>]`）；loop 根本不读文件字节。tool/assistant 的文件块留给适配器施加同一占位，因此一份文件在提示词里只占这一行标签。
+
 ### 可重放的 turn/step 边界
 
 每一轮都会在消息事件前后往绑定 record 里写生命周期事件：
@@ -321,6 +323,7 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - **快照不存消息。** 重建一步请求需要「截至这一步的 record 派生历史」，之后改历史事件会改变重建结果。重建还假设没有 `surface: 'replace'` 隐藏区间、没有用 `registerProjection()` 覆盖投影，并且镜像 `ctx.context.assemble()` 的注入插入位置——某个 hook 或 context 改动改写了消息，重建出的请求就会与发出去的不同。
 - **重放保留附件引用。** `replayRequests()` 是纯函数、不做 I/O，所以带图片的重建请求仍然携带 `ImageAttachmentRef` 块；要通过 `ctx.attachments` 解析它们才可能交给适配器。
 - **图片预算按请求、按步生效。** `LoopBinding.imageTokenBudget`（缺省 `DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`，4096 估算 token）约束有尺寸的 user 图片，`LoopBinding.imageBytesBudget`（缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`，8 MiB 解码后字节）是无尺寸图片的兜底；超出部分从最后一张开始换成 `[image omitted: <name 或 id>, ~<tokens> tokens, budget <budget> tokens]` 或 `[image omitted: <name 或 id>, <size> bytes, budget <budget>]`。record、`request/snapshot` 与重放仍然只留引用，所以每一步都会重新解析同样的图片、重新应用同一份预算，被省略的图片也仍留在派生历史里。估算只是本包本地的启发式，不做 provider 精确的视觉 token 记账；本切片之前的内联图片块会原样透传，不计入预算；tool/assistant 的图片引用从不内联，也不进预算。
+- **文件是标签，不是内容。** user 文件块在发出去的请求里变成 `[file <name|id>]` 文本，loop 从不读它的字节；没有任何东西抽取、摘要或按预算统计文档内容。模型看到的只有这个标签，每一步都会从引用重新推出同一个标签。
 - **压缩按步存输出。** 配置了 `binding.compact` 时，`request/snapshot.compacted` 保存压缩器交出的消息，去重 hash 也随之变化，所以这些步骤每次都写压缩后的历史；没有任何东西能从 record 派生它。
 - **补偿结果是合成的。** 工具批被 abort 时，`tool/result` 的文本是 `tool execution failed: <detail>`；真正的原因只在 `agent/error` 里可见，不在日志里。
 - **没有持久化。** record 活在内存里的 `ctx.records`；loop 除这个服务外不写也不读别处。

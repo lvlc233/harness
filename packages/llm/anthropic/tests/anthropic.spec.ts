@@ -636,6 +636,42 @@ test('21) 空块数组与未知块类型按 INVALID_REQUEST 拒绝；tool/assist
   ])
 })
 
+test('22) 文件块在任何角色上都映射成 [file <name>] 文本占位，不报错也不带字节', async () => {
+  const captured: Captured = {}
+  const provider = createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(captured) })
+  const attachment = {
+    id: 'b'.repeat(64),
+    mediaType: 'text/plain',
+    size: 5,
+    sha256: 'b'.repeat(64),
+    name: 'notes.txt',
+  }
+  await drain(provider, {
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: '看文件' }, { type: 'file', attachment }] },
+      { role: 'assistant', content: [{ type: 'file', attachment }] },
+      { role: 'tool', toolCallId: 'c1', content: [{ type: 'file', attachment }] },
+    ],
+  })
+  assert.deepEqual(captured.body?.messages, [
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: '看文件' },
+        { type: 'text', text: '[file notes.txt]' },
+      ],
+    },
+    {
+      role: 'assistant',
+      content: [{ type: 'text', text: '[file notes.txt]' }],
+    },
+    {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'c1', content: '[file notes.txt]' }],
+    },
+  ])
+})
+
 test('19) descriptor 的 resolveModel 钩子从空目录与配置覆盖解析调用能力', async () => {
   const resolveModel = anthropicDescriptor.resolveModel
   assert.ok(resolveModel !== undefined, 'descriptor 必须声明 resolveModel 钩子')

@@ -11,11 +11,13 @@ import { rm, stat, writeFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { join } from 'node:path'
+import { Context } from 'cordis'
 import { createHarness } from '@new-harness/base'
 import type { Harness } from '@new-harness/base'
 import { runOnce } from '@new-harness/headless'
 import { createApprovalPolicy } from '@new-harness/approval-policy'
 import type { ApprovalPolicy } from '@new-harness/approval-policy'
+import { LocalAttachmentService } from '@new-harness/attachment-local'
 import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { forkSession, listSessions, readSessionEvents, sessionMetaFile } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
@@ -343,6 +345,19 @@ async function main(): Promise<void> {
     } catch (error) {
       process.stderr.write(`new-harness: ${describe(error)}\n`)
       process.exitCode = 1
+    }
+    return
+  }
+  if (parsed.command === 'attachments') {
+    // 只清理存储，不打开会话、不启动 harness：先挂一个只做存储的 provider，
+    // gc() 扫描 <home>/attachments 与 <home>/sessions 后按引用删文件。
+    const ctx = new Context()
+    const service = new LocalAttachmentService(ctx, { home: dataHome })
+    try {
+      const result = await service.gc()
+      stdout.write(`removed ${result.removed} attachment(s), ${result.bytes} bytes\n`)
+    } finally {
+      await ctx.fiber.dispose()
     }
     return
   }

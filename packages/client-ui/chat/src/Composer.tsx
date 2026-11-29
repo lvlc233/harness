@@ -23,7 +23,7 @@ import {
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { cn, compactNumber, flattenFiles } from '@new-harness/client-ui-core/format'
 import { formatAttachmentBytes } from '@new-harness/client-ui-core/attachments'
-import { uploadImageAttachment } from '@new-harness/client-ui-core/harness-runtime'
+import { uploadFileAttachment, uploadImageAttachment } from '@new-harness/client-ui-core/harness-runtime'
 import type { Effort, Mention, PermissionMode } from '@new-harness/client-ui-core/types'
 import { Menu, MenuItem } from '@new-harness/client-ui-kit/Logo'
 import { AttachmentThumb } from './AttachmentImage'
@@ -272,12 +272,14 @@ export function Composer({
   })
 
   /**
-   * 取图片文件的 MIME；部分拖拽来源不给 `type`，按扩展名兜底。
+   * 取图片文件的 MIME；部分拖拽来源不给 `type`，按扩展名兜底。只认附件服务
+   * 白名单里的四种光栅图，其余（包括 svg 等非光栅图）按文件走文件路径。
    * @param file - 浏览器选中的文件。
    * @returns 后端认识的图片 MIME，或空串。
    */
   const imageMediaTypeOf = (file: File): string => {
-    if (file.type.startsWith('image/')) return file.type
+    const supported = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+    if (supported.includes(file.type)) return file.type
     const extension = file.name.split('.').pop()?.toLowerCase()
     if (extension === 'png') return 'image/png'
     if (extension === 'jpg' || extension === 'jpeg') return 'image/jpeg'
@@ -287,27 +289,55 @@ export function Composer({
   }
 
   /**
-   * 处理选择/拖入的文件：图片先上传成内容寻址引用，再作为待发送附件显示；
-   * 非图片仍按原行为只作为本地上下文标签。
+   * 取非图片文件的 MIME；浏览器没给 `type` 时退回二进制流，后端只要求
+   * `type/subtype` 形状。
+   * @param file - 浏览器选中的文件。
+   * @returns 交给附件接口的 mediaType。
+   */
+  const fileMediaTypeOf = (file: File): string => {
+    const mediaType = file.type.trim().toLowerCase()
+    if (/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(mediaType)) return mediaType
+    return 'application/octet-stream'
+  }
+
+  /**
+   * 处理选择/拖入的文件：图片先上传成内容寻址引用，非图片也走同一附件体系
+   * （`kind: 'file'`）上传，成功后显示文件 chip；上传失败只提示，不假装成功。
    * @param fileList - 浏览器给出的文件列表。
    */
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList) return
     for (const file of Array.from(fileList)) {
-      const mediaType = imageMediaTypeOf(file)
-      if (mediaType === '') {
-        addAttachment({
-          id: `att-${Math.random().toString(36).slice(2, 8)}`,
-          name: file.name,
-          kind: 'file',
-          size: formatAttachmentBytes(file.size),
-        })
+      const imageType = imageMediaTypeOf(file)
+      if (imageType === '') {
+        pushToast(`正在上传 ${file.name}…`, 'info')
+        try {
+          const data = await readBase64(file)
+          const ref = await uploadFileAttachment({
+            mediaType: fileMediaTypeOf(file),
+            data,
+            name: file.name,
+          })
+          addAttachment({
+            id: ref.id,
+            name: file.name,
+            kind: 'file',
+            size: formatAttachmentBytes(ref.size),
+            fileRef: ref,
+          })
+          pushToast(`已添加文件 ${file.name}`, 'success')
+        } catch (error) {
+          pushToast(
+            `文件上传失败：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
         continue
       }
       pushToast(`正在上传 ${file.name}…`, 'info')
       try {
         const data = await readBase64(file)
-        const ref = await uploadImageAttachment({ mediaType, data, name: file.name })
+        const ref = await uploadImageAttachment({ mediaType: imageType, data, name: file.name })
         addAttachment({
           id: ref.id,
           name: file.name,
@@ -430,7 +460,6 @@ export function Composer({
         ref={fileInputRef}
         type="file"
         multiple
-        accept="image/*"
         style={{ display: 'none' }}
         onChange={(event) => {
           void handleFiles(event.target.files)

@@ -13,7 +13,7 @@ import {
 } from '@new-harness/client-ui-core/attachments'
 import { runsFromTurns } from '@new-harness/client-ui-core/harness-session'
 import type { HistoryTurn } from '@new-harness/client-ui-core/harness-session'
-import type { Attachment, ImageAttachmentRef } from '@new-harness/client-ui-core/types'
+import type { Attachment, FileAttachmentRef, ImageAttachmentRef } from '@new-harness/client-ui-core/types'
 
 /** 一张测试用图片引用；sha 只需是 64 位小写十六进制。 */
 const ref: ImageAttachmentRef = {
@@ -22,6 +22,15 @@ const ref: ImageAttachmentRef = {
   size: 2048,
   sha256: 'a'.repeat(64),
   name: 'pixel.png',
+}
+
+/** 一份测试用文件引用；文件多一个必需的展示名。 */
+const fileRef: FileAttachmentRef = {
+  id: 'c'.repeat(64),
+  mediaType: 'text/plain',
+  size: 1024,
+  sha256: 'c'.repeat(64),
+  name: 'notes.txt',
 }
 
 /** 第二张图；用来确认多图顺序。 */
@@ -124,4 +133,69 @@ test('5) 没有图片块的轮次不产生 attachments', () => {
   const user = run.items[0]
   assert.ok(user !== undefined && user.kind === 'user')
   assert.equal(user.attachments, undefined)
+})
+
+test('6) 文本 + 已上传文件组装成 file block；无引用的本地文件跳过', () => {
+  const fileAttachment: Attachment = {
+    id: fileRef.id,
+    name: 'notes.txt',
+    kind: 'file',
+    size: formatAttachmentBytes(fileRef.size),
+    fileRef,
+  }
+  const blocks = chatBlocksFromComposer('看文件', [
+    fileAttachment,
+    imageAttachment(ref),
+    { id: 'local', name: 'local.txt', kind: 'file' },
+  ])
+  assert.deepEqual(blocks, [
+    { type: 'text', text: '看文件' },
+    { type: 'file', attachment: fileRef },
+    { type: 'image', attachment: ref },
+  ])
+  assert.deepEqual(chatBlocksFromComposer('', [fileAttachment]), [
+    { type: 'file', attachment: fileRef },
+  ])
+})
+
+test('7) 历史 file 块还原成可下载的文件附件；坏引用跳过', () => {
+  const attachments = attachmentsFromBlocks([
+    { type: 'file', attachment: fileRef },
+    { type: 'file', attachment: { ...fileRef, name: '' } },
+    { type: 'file', attachment: { ...fileRef, sha256: 'zz' } },
+    { type: 'file' },
+  ])
+  assert.deepEqual(attachments, [
+    { id: fileRef.id, name: 'notes.txt', kind: 'file', size: '1 KB', fileRef },
+  ])
+})
+
+test('8) runsFromTurns 把历史轮次的文件块映射到 user 消息的 attachments', () => {
+  const turn: HistoryTurn = {
+    turn: 1,
+    input: '看文件',
+    reply: '看过了',
+    outcome: 'completed',
+    events: [
+      { seq: 0, time: 3_000, type: 'turn/start', data: { input: '看文件' } },
+      {
+        seq: 1,
+        time: 3_001,
+        type: 'user/message',
+        data: {
+          content: '看文件',
+          blocks: [{ type: 'text', text: '看文件' }, { type: 'file', attachment: fileRef }],
+        },
+      },
+      { seq: 2, time: 3_002, type: 'assistant/message', data: { content: '看过了' } },
+      { seq: 3, time: 3_003, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
+    ],
+  }
+  const [run] = runsFromTurns('s-file', [turn], { now: 10_000 })
+  assert.ok(run !== undefined)
+  const user = run.items[0]
+  assert.ok(user !== undefined && user.kind === 'user')
+  assert.deepEqual(user.attachments, [
+    { id: fileRef.id, name: 'notes.txt', kind: 'file', size: '1 KB', fileRef },
+  ])
 })

@@ -1073,10 +1073,11 @@ test('25b) 图片附件上传/读取与 chat blocks 透传', async () => {
     assert.equal(image.headers.get('cache-control'), 'immutable')
     assert.deepEqual(Buffer.from(await image.arrayBuffer()), bytes)
 
+    // 显式声明 kind:'image' 时仍按图片白名单校验；非图片类型走文件路径（见 25c）。
     const unsupported = await fetch(`${host.url}/api/attachments`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mediaType: 'text/plain', data }),
+      body: JSON.stringify({ kind: 'image', mediaType: 'text/plain', data }),
     })
     assert.equal(unsupported.status, 415)
 
@@ -1114,6 +1115,95 @@ test('25b) 图片附件上传/读取与 chat blocks 透传', async () => {
     const userEvent = history.turns[0]?.events.find((event) => event.type === 'user/message')
     const imageBlock = userEvent?.data.blocks?.find((block) => block.type === 'image')
     assert.deepEqual(imageBlock?.attachment, ref)
+  } finally {
+    await host.close()
+  }
+})
+
+test('25c) 文件附件上传/下载与 chat file 块到模型占位', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const requests: ChatRequest[] = []
+  const capture: ProviderFactory = () => ({
+    async *stream(request) {
+      requests.push(request)
+      yield { type: 'text-delta', text: '看到文件了' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: capture })
+  try {
+    const bytes = Buffer.from('hello, file')
+    const data = bytes.toString('base64')
+    // 不带 kind：mediaType 不是图片类型时自动按文件处理。
+    const upload = await fetch(`${host.url}/api/attachments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mediaType: 'text/plain', data, name: 'notes.txt' }),
+    })
+    assert.equal(upload.status, 200)
+    const { ref } = await upload.json() as {
+      ref: { id: string; mediaType: string; size: number; sha256: string; name?: string }
+    }
+    assert.equal(ref.mediaType, 'text/plain')
+    assert.equal(ref.size, bytes.byteLength)
+    assert.equal(ref.name, 'notes.txt')
+    assert.equal(ref.sha256, createHash('sha256').update(bytes).digest('hex'))
+
+    // 按 ref.mediaType 读回文件字节。
+    const download = await fetch(
+      `${host.url}/api/attachments/${ref.sha256}?mediaType=text%2Fplain&name=notes.txt`,
+    )
+    assert.equal(download.status, 200)
+    assert.equal(download.headers.get('content-type'), 'text/plain')
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes)
+    // 没有 mediaType 时不会被当成图片：文件路径只认显式 mediaType。
+    assert.equal((await fetch(`${host.url}/api/attachments/${ref.sha256}`)).status, 404)
+
+    // 空文件与坏 mediaType 被拒绝，且不写进存储。
+    const empty = await fetch(`${host.url}/api/attachments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'file', mediaType: 'text/plain', data: '', name: 'empty.txt' }),
+    })
+    assert.equal(empty.status, 400)
+    const badType = await fetch(`${host.url}/api/attachments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'file', mediaType: 'plain', data, name: 'bad.txt' }),
+    })
+    assert.equal(badType.status, 415)
+
+    // chat 带 file 块：模型收到确定性文本占位，不解析字节、不把它当图片。
+    const chat = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        message: '看文件',
+        blocks: [
+          { type: 'text', text: '看文件' },
+          { type: 'file', attachment: ref },
+        ],
+      }),
+    })
+    assert.equal(chat.status, 200)
+    assert.match(await chat.text(), /event: done/)
+
+    const userRequest = requests[0]?.messages.find((message) => message.role === 'user')
+    assert.ok(userRequest !== undefined)
+    assert.ok(Array.isArray(userRequest.content))
+    assert.deepEqual(userRequest.content, [
+      { type: 'text', text: '看文件' },
+      { type: 'text', text: '[file notes.txt]' },
+    ])
+
+    // 历史回放保留文件块引用，页面据此渲染可下载的文件 chip。
+    const history = await (await fetch(`${host.url}/api/history`)).json() as {
+      turns: Array<{ events: Array<{ type: string; data: { blocks?: Array<{ type: string; attachment?: unknown }> } }> }>
+    }
+    const userEvent = history.turns[0]?.events.find((event) => event.type === 'user/message')
+    const fileBlock = userEvent?.data.blocks?.find((block) => block.type === 'file')
+    assert.deepEqual(fileBlock?.attachment, ref)
   } finally {
     await host.close()
   }
