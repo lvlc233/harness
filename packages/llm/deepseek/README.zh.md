@@ -119,6 +119,7 @@ authorization: Bearer <api key>
   "max_tokens": 64,                                // only when set
   "temperature": 0.2,                              // only when set
   "reasoning_effort": "high",                      // only when set
+  "stop": ["END"],                                 // only when set
   "stream": true,
   "stream_options": { "include_usage": true }
 }
@@ -131,7 +132,7 @@ authorization: Bearer <api key>
 | 不带工具调用的 assistant 消息 | `{ role: 'assistant', content }`，即使正文为空也原样保留 |
 | `role: 'tool'` 消息 | `{ role: 'tool', content, tool_call_id: toolCallId }` |
 | `tools` | `[{ type: 'function', function: { name, description, parameters } }]`；列表为空时整个字段不出现 |
-| `maxTokens` / `temperature` / `reasoningEffort` | `max_tokens` / `temperature` / `reasoning_effort`；未给出时对应字段不出现 |
+| `maxTokens` / `temperature` / `reasoningEffort` / `stop` | `max_tokens` / `temperature` / `reasoning_effort` / `stop`；未给出时对应字段不出现 |
 
 ### 回来的是什么
 
@@ -190,7 +191,7 @@ for await (const event of provider.stream(request, controller.signal)) {
 
 ```text
 ChatRequest
-  -> toWireMessage() per message, toWireTool() per tool, max_tokens/temperature/reasoning_effort when set
+  -> toWireMessage() per message, toWireTool() per tool, max_tokens/temperature/reasoning_effort/stop when set
   -> POST {baseUrl}/chat/completions   (stream: true, stream_options.include_usage)
   -> sseData(): split on blank lines, strip \r, keep data: payloads, join multi-line data
   -> per chunk: usage, content delta, tool_calls deltas keyed by index, finish_reason
@@ -256,7 +257,7 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 
 ### 模型看到什么
 
-按调用方顺序一一映射的消息数组：`system` 与 `user` 原样，assistant 消息的 `toolCalls` 变成 OpenAI 的 `tool_calls`，tool 结果变成靠 `tool_call_id` 绑定的 `tool` 消息。工具声明把调用方的 name、description 与 JSON Schema `parameters` 原样透传，不做解读。模型名来自 `route.model`，`max_tokens` 与 `temperature` 只在调用方给出时才发。适配器不加系统提示词、不加开场白、不加元数据；除了「带工具调用的空 assistant 消息正文置 null」这一条，它不改写任何东西。
+按调用方顺序一一映射的消息数组：`system` 与 `user` 原样，assistant 消息的 `toolCalls` 变成 OpenAI 的 `tool_calls`，tool 结果变成靠 `tool_call_id` 绑定的 `tool` 消息。工具声明把调用方的 name、description 与 JSON Schema `parameters` 原样透传，不做解读。模型名来自 `route.model`，`max_tokens`、`temperature` 与 `stop` 只在调用方给出时才发。适配器不加系统提示词、不加开场白、不加元数据；除了「带工具调用的空 assistant 消息正文置 null」这一条，它不改写任何东西。
 
 ### Token 影响
 

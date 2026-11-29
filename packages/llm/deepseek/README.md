@@ -119,6 +119,7 @@ authorization: Bearer <api key>
   "max_tokens": 64,                                // only when set
   "temperature": 0.2,                              // only when set
   "reasoning_effort": "high",                      // only when set
+  "stop": ["END"],                                 // only when set
   "stream": true,
   "stream_options": { "include_usage": true }
 }
@@ -131,7 +132,7 @@ authorization: Bearer <api key>
 | assistant message without tool calls | `{ role: 'assistant', content }`, kept verbatim even when empty |
 | `role: 'tool'` message | `{ role: 'tool', content, tool_call_id: toolCallId }` |
 | `tools` | `[{ type: 'function', function: { name, description, parameters } }]`; the field is omitted when the list is empty |
-| `maxTokens` / `temperature` / `reasoningEffort` | `max_tokens` / `temperature` / `reasoning_effort`; each field is omitted when unset |
+| `maxTokens` / `temperature` / `reasoningEffort` / `stop` | `max_tokens` / `temperature` / `reasoning_effort` / `stop`; each field is omitted when unset |
 
 ### What comes back
 
@@ -190,7 +191,7 @@ One class, one method, no registration. `DeepSeekProvider` holds four private va
 
 ```text
 ChatRequest
-  -> toWireMessage() per message, toWireTool() per tool, max_tokens/temperature/reasoning_effort when set
+  -> toWireMessage() per message, toWireTool() per tool, max_tokens/temperature/reasoning_effort/stop when set
   -> POST {baseUrl}/chat/completions   (stream: true, stream_options.include_usage)
   -> sseData(): split on blank lines, strip \r, keep data: payloads, join multi-line data
   -> per chunk: usage, content delta, tool_calls deltas keyed by index, finish_reason
@@ -256,7 +257,7 @@ This package writes the request, so it decides what the model sees — within wh
 
 ### What the model sees
 
-The messages array in caller order, mapped one-to-one: `system` and `user` messages unchanged, assistant messages with their `toolCalls` as OpenAI `tool_calls`, tool results as `tool` messages bound by `tool_call_id`. The tools declaration passes the caller's name, description, and JSON Schema `parameters` through unread. The model name comes from `route.model`, and `max_tokens` and `temperature` are sent only when the caller set them. The adapter adds no system prompt, no preamble, and no metadata, and it rewrites nothing beyond the null-content rule for an empty assistant message that carries tool calls.
+The messages array in caller order, mapped one-to-one: `system` and `user` messages unchanged, assistant messages with their `toolCalls` as OpenAI `tool_calls`, tool results as `tool` messages bound by `tool_call_id`. The tools declaration passes the caller's name, description, and JSON Schema `parameters` through unread. The model name comes from `route.model`, and `max_tokens`, `temperature`, and `stop` are sent only when the caller set them. The adapter adds no system prompt, no preamble, and no metadata, and it rewrites nothing beyond the null-content rule for an empty assistant message that carries tool calls.
 
 ### Token effect
 

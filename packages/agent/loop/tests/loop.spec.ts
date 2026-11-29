@@ -683,7 +683,7 @@ test('23) binding.controls 与 provider 默认值合并进请求，request/heade
   const handle = await app.ctx.agents.create({
     driver: {
       ...binding(app.recordId),
-      controls: { reasoningEffort: 'high', maxTokens: 128 },
+      controls: { reasoningEffort: 'high', maxTokens: 128, stop: ['END'] },
     },
   })
 
@@ -694,6 +694,7 @@ test('23) binding.controls 与 provider 默认值合并进请求，request/heade
   assert.equal(llm.requests[0]?.reasoningEffort, 'high')
   assert.equal(llm.requests[0]?.maxTokens, 128)
   assert.equal(llm.requests[0]?.temperature, 0.2)
+  assert.deepEqual(llm.requests[0]?.stop, ['END'])
   const header = record.events().find((event) => event.type === 'request/header')
   assert.deepEqual(header?.data, {
     step: 1,
@@ -702,6 +703,7 @@ test('23) binding.controls 与 provider 默认值合并进请求，request/heade
     reasoningEffort: 'high',
     maxTokens: 128,
     temperature: 0.2,
+    stop: ['END'],
   })
   await handle.dispose()
 })
@@ -719,4 +721,17 @@ test('24) 非法 binding.controls 在发请求前失败，错误指向绑定字�
   // 绑定校验在开轮之前失败，不留下半轮记录（与 route 非法时一致）。
   assert.deepEqual(turnLog(app), [])
   await handle.dispose()
+
+  // stop 与控制参数同口径：空数组在发请求前被拦下。
+  const badStop = await app.ctx.agents.create({
+    driver: { ...binding(app.recordId), controls: { stop: [] } },
+  })
+  badStop.send({ content: 'x' })
+  await assert.rejects(
+    badStop.whenIdle(),
+    /binding\.controls\.stop must be a non-empty array of non-empty strings/,
+  )
+  assert.equal(llm.requests.length, 0)
+  assert.deepEqual(turnLog(app), [])
+  await badStop.dispose()
 })

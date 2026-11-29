@@ -44,24 +44,40 @@ test('2) 优先级：显式 flag > profile route 行，逐字段回落', () => {
     reasoningEffort: 'low',
     maxTokens: 1024,
     temperature: 0.2,
+    stop: ['END'],
   })
 
-  // 没有 flag：route 行的三个字段原样进 generation。
+  // 没有 flag：route 行的字段原样进 generation；stop 没有 flag，只来自 profile。
   const bare = harnessOptionsFromProfile(parseChat([]), '.harness', {}, profile)
-  assert.deepEqual(bare.generation, { reasoningEffort: 'low', maxTokens: 1024, temperature: 0.2 })
+  assert.deepEqual(bare.generation, {
+    reasoningEffort: 'low',
+    maxTokens: 1024,
+    temperature: 0.2,
+    stop: ['END'],
+  })
 
-  // 只给 --max-tokens：其余两个仍来自 profile。
+  // 只给 --max-tokens：其余字段（含 stop）仍来自 profile。
   const partial = harnessOptionsFromProfile(parseChat(['--max-tokens', '64']), '.harness', {}, profile)
-  assert.deepEqual(partial.generation, { reasoningEffort: 'low', maxTokens: 64, temperature: 0.2 })
+  assert.deepEqual(partial.generation, {
+    reasoningEffort: 'low',
+    maxTokens: 64,
+    temperature: 0.2,
+    stop: ['END'],
+  })
 
-  // 三个都给：flag 全量覆盖。
+  // 三个都给：flag 全量覆盖三个标量，stop 仍来自 profile。
   const all = harnessOptionsFromProfile(
     parseChat(['--reasoning-effort', 'max', '--max-tokens', '32', '--temperature', '0']),
     '.harness',
     {},
     profile,
   )
-  assert.deepEqual(all.generation, { reasoningEffort: 'max', maxTokens: 32, temperature: 0 })
+  assert.deepEqual(all.generation, {
+    reasoningEffort: 'max',
+    maxTokens: 32,
+    temperature: 0,
+    stop: ['END'],
+  })
 })
 
 test('3) 三个 flag 在解析期拒绝非法值，run 子命令同口径', () => {

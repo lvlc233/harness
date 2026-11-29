@@ -68,7 +68,7 @@ kind: "package-reference"
 | 行 id | config | 映射到 |
 |---|---|---|
 | `system-prompt` | `{ "text": string }` | `systemPrompt`；基线行 config 为空，所以 `createHarness` 用自己的缺省 prompt |
-| `route` | `{ "provider": string, "model": string, "reasoningEffort"?: string, "maxTokens"?: 正整数, "temperature"?: [0,2] 内数字 }` | `route`，三个可选字段进 `generation` |
+| `route` | `{ "provider": string, "model": string, "reasoningEffort"?: string, "maxTokens"?: 正整数, "temperature"?: [0,2] 内数字, "stop"?: 非空字符串数组 }` | `route`，可选生成字段进 `generation` |
 | `compaction` | `{ "mode": "basic" \| "summary", "maxHistoryChars": 整数 }` | `compaction`、`maxHistoryChars` |
 | `environment` | `{ "enabled": boolean }` | `environment` |
 | `plugins` | `{ "enabled": boolean }` | `plugins` |
@@ -216,7 +216,7 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 
 `watchProfile(profileDir, onChange, { debounceMs?, pollMs? })` 监听 `<profileDir>/profile.json`，内容变化时调用 `onChange({ revision })`。三种状态都要工作：文件已存在、文件还不存在（等它被创建）、目录都还不存在（轮询等目录出现）。它同时挂着 `fs.watch(目录)` 取即时事件与 `fs.watchFile(文件)` 轮询兜底——Windows 上编辑器用重命名替换文件、网络盘等情况下前者可能不触发，而文件句柄被删掉重建时只有轮询能活下来。事件先按 `debounceMs`（缺省 200ms）合并，`revision` 是文件字节的 sha1，所以“保存了但内容没动”不会回调。基线在函数返回前同步读一次，调用方拿到 `stop` 之后写入的任何内容都算变化，初始异步读取不会把第一次修改吞掉。读取失败（文件被删、临时被锁）也照样回调，`revision` 换成错误码 + mtime 的摘要，由调用方决定含义。`stop()` 拆掉 watcher、轮询与待触发定时器，可重复调用；`fs.watch` 句柄与轮询定时器都 unref，不会单独把进程拖住。
 
-入口优先级（在 `apps/cli` 与 `apps/web` 里实现，不在这里）：显式 flag > `<home>/settings.json` > profile > `createHarness` 缺省。基线的 `route` 行刻意不传下去，因为传了会盖掉 preset 的 provider/model；所以显式 `--preset` 或会话 preset 会压过非缺省的 profile `route` 行。同一个 `route` 行上可选的生成参数（`reasoningEffort`、`maxTokens`、`temperature`）映射到 `ProfileOptions.generation`，入口再作为 `HarnessOptions.generation` 传下去；显式 CLI flag 逐字段压过它，provider/`llm.json` 默认与模型元数据排在它下面、由 `prepareCall()` 合并。`ProfileService`（`ctx.profile`）暴露 resolved 行、映射后的 options 与 `dump()`，入口也可以直接用纯函数；它没有挂载副作用。
+入口优先级（在 `apps/cli` 与 `apps/web` 里实现，不在这里）：显式 flag > `<home>/settings.json` > profile > `createHarness` 缺省。基线的 `route` 行刻意不传下去，因为传了会盖掉 preset 的 provider/model；所以显式 `--preset` 或会话 preset 会压过非缺省的 profile `route` 行。同一个 `route` 行上可选的生成参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`）映射到 `ProfileOptions.generation`，入口再作为 `HarnessOptions.generation` 传下去；显式 CLI flag 逐字段压过它（`stop` 没有 flag，只可能来自 profile），provider/`llm.json` 默认与模型元数据排在它下面、由 `prepareCall()` 合并（`stop` 没有这两层默认）。`ProfileService`（`ctx.profile`）暴露 resolved 行、映射后的 options 与 `dump()`，入口也可以直接用纯函数；它没有挂载副作用。
 
 `removeBundle({ home, profile, name, packageManager? })` 卸载包（只在 `package.json` 存在时动手，不会为了卸载去建 profile 目录）、从 `bundles` 里删掉列过的名字，然后清掉 `npm uninstall` 不会清的两处残留：空的 `node_modules/@scope` 目录，以及该包在 `package-lock.json` 里的记录（根 `dependencies` 键、`node_modules/<name>` 包键，以及本地 `file:` 依赖那条键为源路径的 `extraneous` 记录）。只有真的匹配到东西才重写 lock；坏掉或读不了的 lock 原样不动。
 

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm` provides `ctx.llm` — an `LlmRegistry` service that owns a provider registry, validates a `ChatRequest` against a minimal contract, deep-copies and freezes it, builds a provider for `route.provider`, and then either forwards that provider's `StreamEvent` stream untouched or aggregates it into a `ChatReply`. Every stream it forwards ends with exactly one terminal event — `done` on success, `error` on failure, `aborted` on cancellation — and adapters classify their failures through `LlmProviderError`, so callers branch on stable codes instead of parsing messages. It holds no model connection and performs no HTTP: providers are registered from outside and keep their connection details in their own closures. A provider can also be mounted from a static descriptor — identity, environment-variable names, a model catalog, and an optional `probeModels` — with an optional configuration overlay; the merged catalog is readable through `listProviders()`, `listModels()`, and `resolveModel()`, `prepareCall()` validates or materializes call controls (`reasoningEffort`, `maxTokens`) against it without inventing defaults, and `discoverModels(provider)` asks the endpoint which models it actually serves. Mount it when a loop, a tool executor, or a UI needs one provider-neutral way to call a model. Mounting the service starts nothing; until a provider is registered, `stream()` throws `LLM_NO_PROVIDER` and `call()` rejects with it.
+`@new-harness/llm` provides `ctx.llm` — an `LlmRegistry` service that owns a provider registry, validates a `ChatRequest` against a minimal contract, deep-copies and freezes it, builds a provider for `route.provider`, and then either forwards that provider's `StreamEvent` stream untouched or aggregates it into a `ChatReply`. Every stream it forwards ends with exactly one terminal event — `done` on success, `error` on failure, `aborted` on cancellation — and adapters classify their failures through `LlmProviderError`, so callers branch on stable codes instead of parsing messages. It holds no model connection and performs no HTTP: providers are registered from outside and keep their connection details in their own closures. A provider can also be mounted from a static descriptor — identity, environment-variable names, a model catalog, and an optional `probeModels` — with an optional configuration overlay; the merged catalog is readable through `listProviders()`, `listModels()`, and `resolveModel()`, `prepareCall()` validates or materializes call controls (`reasoningEffort`, `maxTokens`, `temperature`, `stop`) against it without inventing defaults, and `discoverModels(provider)` asks the endpoint which models it actually serves. Mount it when a loop, a tool executor, or a UI needs one provider-neutral way to call a model. Mounting the service starts nothing; until a provider is registered, `stream()` throws `LLM_NO_PROVIDER` and `call()` rejects with it.
 
 ## Table of Contents
 
@@ -106,14 +106,14 @@ A configuration is validated without throwing: `baseURL` must be a non-empty `ht
 
 ### Prepare call controls
 
-`prepareCall(route, controls?)` validates the controls and returns `{ route, model?, reasoningEffort?, maxTokens?, temperature? }`, frozen, ready to spread into a request. It never mutates a request and never calls a provider.
+`prepareCall(route, controls?)` is async: it validates the controls and resolves to `{ route, model?, reasoningEffort?, maxTokens?, temperature?, stop? }`, frozen, ready to spread into a request. It never mutates a request and never calls a provider. The async signature is reserved for a future lookup of exact model capabilities from the adapter; the current implementation still merges the same static catalog synchronously, so `await` does not change the result.
 
 ```text
-const prepared = ctx.llm.prepareCall(
+const prepared = await ctx.llm.prepareCall(
   { provider: 'stub', model: 'stub-1' },
-  { reasoningEffort: 'high', temperature: 0.2 },
+  { reasoningEffort: 'high', temperature: 0.2, stop: ['END'] },
 )
-// { route: { provider: 'stub', model: 'stub-1' }, model: {...}, reasoningEffort: 'high', temperature: 0.2 }
+// { route: { provider: 'stub', model: 'stub-1' }, model: {...}, reasoningEffort: 'high', temperature: 0.2, stop: ['END'] }
 
 const request = {
   ...chatRequest,
@@ -121,10 +121,11 @@ const request = {
   ...(prepared.reasoningEffort === undefined ? {} : { reasoningEffort: prepared.reasoningEffort }),
   ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
   ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
+  ...(prepared.stop === undefined ? {} : { stop: prepared.stop }),
 }
 ```
 
-Values resolve in layers: explicit `controls` first; `maxTokens` then falls to the model metadata's `maxOutputTokens` and only then to the provider configuration's `maxTokens` (a provider default is ignored while the model declares a cap); `reasoningEffort` and `temperature` fall to the provider configuration. The controls themselves are checked first — a given `reasoningEffort` must be non-empty, a given `maxTokens` a positive integer, a given `temperature` within `[0, 2]`, otherwise `LLM_INVALID_CALL_CONFIG`. When the model is not in the catalog, the merged controls come back unchanged and no model-level check runs: an unlisted id is still callable. When the model is listed, a declared `reasoningEfforts` list must contain the result (its ids are named in the error otherwise), a declared `maxOutputTokens` caps `maxTokens` and rejects a larger explicit value, and anything not declared stays `undefined` rather than being guessed.
+Values resolve in layers: explicit `controls` first; `maxTokens` then falls to the model metadata's `maxOutputTokens` and only then to the provider configuration's `maxTokens` (a provider default is ignored while the model declares a cap); `reasoningEffort` and `temperature` fall to the provider configuration. `stop` has no fallback layer at all: a provider configuration cannot declare stop sequences, the model catalog does not carry them, and the returned list is a frozen copy of the explicit controls array. The controls themselves are checked first — a given `reasoningEffort` must be non-empty, a given `maxTokens` a positive integer, a given `temperature` within `[0, 2]`, a given `stop` a non-empty array of non-empty strings, otherwise `LLM_INVALID_CALL_CONFIG`. When the model is not in the catalog, the merged controls come back unchanged and no model-level check runs: an unlisted id is still callable. When the model is listed, a declared `reasoningEfforts` list must contain the result (its ids are named in the error otherwise), a declared `maxOutputTokens` caps `maxTokens` and rejects a larger explicit value, and anything not declared stays `undefined` rather than being guessed.
 
 ### Call once and get a reply
 
@@ -188,6 +189,7 @@ Request validation happens at call time, synchronously, and always before the pr
 - `maxTokens`, when present, must be a positive integer.
 - `temperature`, when present, must be a finite number within `[0, 2]`.
 - `reasoningEffort`, when present, must be a non-empty string; it is forwarded to the provider uninterpreted.
+- `stop`, when present, must be a non-empty array whose entries are all non-empty strings; it is forwarded unread.
 
 Nothing else is checked. Model names, context limits, tool schemas, and the JSON inside `arguments` are provider concerns and are passed through unread.
 
@@ -274,23 +276,24 @@ The catalog is pure metadata: a registration stores the normalized descriptor di
 ### Call preparation
 
 ```text
-prepareCall(route, controls?):
+prepareCall(route, controls?): Promise     // async reserved for exact adapter capabilities
   assertValidControls(controls)                  -> throw LLM_INVALID_CALL_CONFIG
   model = resolveModel(route)
   defaults = registered provider configuration
   reasoningEffort = controls.reasoningEffort ?? defaults.reasoningEffort
   temperature     = controls.temperature     ?? defaults.temperature
   maxTokens       = controls.maxTokens       ?? defaults.maxTokens
-  if model === undefined: return frozen { route, reasoningEffort?, maxTokens?, temperature? }  (no model-level check)
+  stop            = controls.stop frozen copy   // no provider/model default layer
+  if model === undefined: return frozen { route, reasoningEffort?, maxTokens?, temperature?, stop? }  (no model-level check)
   if model.reasoningEfforts declares ids and reasoningEffort is given:
     must be one of them                           -> throw LLM_INVALID_CALL_CONFIG
   if model.maxOutputTokens:
     maxTokens = maxTokens ?? model.maxOutputTokens
     reject maxTokens > model.maxOutputTokens -> throw LLM_INVALID_CALL_CONFIG
-  return Object.freeze({ route, model, reasoningEffort?, maxTokens?, temperature? })
+  return Object.freeze({ route, model, reasoningEffort?, maxTokens?, temperature?, stop? })
 ```
 
-`prepareCall()` is a pure read: it builds a new frozen object and never writes to the caller's `route` or `controls`, and the same catalog is consulted as `listModels()` reports. The returned route is a fresh frozen copy, so a caller can spread the prepared values into a `ChatRequest` without sharing mutable state.
+`prepareCall()` is a pure read: it builds a new frozen object and never writes to the caller's `route` or `controls`, and the same catalog is consulted as `listModels()` reports. The returned route and `stop` array are fresh frozen copies, so a caller can spread the prepared values into a `ChatRequest` without sharing mutable state. The method is async only to reserve the call site for a future exact-capability lookup; today it awaits nothing.
 
 ### Aggregation
 
@@ -355,7 +358,7 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 
 ### Invariants
 
-- Validation and lookup are synchronous; an invalid request never reaches a provider.
+- Request validation and provider lookup are synchronous; an invalid request never reaches a provider. `prepareCall()` is async by signature but currently does no async work.
 - A provider receives a deep copy that is frozen at every level; it cannot mutate caller data.
 - Exactly one builder or factory call and one provider `stream()` per `stream()`/`call()`.
 - Stream events are forwarded as the same objects, in the provider's order, with nothing inserted, merged, or dropped — until the first terminal event, after which nothing is forwarded.
@@ -371,7 +374,7 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 |---|---|
 | [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `mountProvider`, `configure`, `listProviders`, `listModels`, `resolveModel`, `prepareCall`, `discoverModels`, `has`, `stream`, `call`, descriptor/config validation, catalog merging, copy/freeze, terminal-event forwarding, error normalization, the `ctx.llm` augmentation, default export |
 | [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `LlmFailureCode`, `LlmProviderFailureCode`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmInputModality`, `LlmSystemPromptUpdate`, `LlmReasoningEffort`, `LlmModelInfo`, `LlmProbeRoute`, `LlmModelProbeInput`, `LlmModelProbe`, `LlmProviderDescriptor`, `LlmProviderConfig`, `LlmProviderInfo`, `LlmCallControls`, `LlmPreparedCall`, `LlmProviderCreateInput`, `LlmProviderBuilder`, `LlmErrorCode`, `LlmProviderError`, `LlmError` |
-| [`tests/llm.spec.ts`](tests/llm.spec.ts) | The twenty-five contract tests, all against scripted providers |
+| [`tests/llm.spec.ts`](tests/llm.spec.ts) | The twenty-seven contract tests, all against scripted providers |
 
 </details>
 
@@ -383,7 +386,7 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 The package-level contract is enough for most callers; read these when you need the mechanics underneath it.
 
 - [`src/types.ts`](src/types.ts) — every shape in the layer and no behavior; the comments explain why `model` is opaque to the registry, why the catalog carries structure without vendor values, and why discovery input has no model.
-- [`tests/llm.spec.ts`](tests/llm.spec.ts) — twenty-five contracts against scripted providers: registration, descriptor mounting, catalog merging, configuration diagnostics, call preparation, validation, terminal-event guarantees, failure-code mapping, passthrough, aggregation, freezing, cancellation, fiber-scoped registration, and model discovery.
+- [`tests/llm.spec.ts`](tests/llm.spec.ts) — twenty-seven contracts against scripted providers: registration, descriptor mounting, catalog merging, configuration diagnostics, call preparation, validation, terminal-event guarantees, failure-code mapping, passthrough, aggregation, freezing, cancellation, fiber-scoped registration, and model discovery.
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts) — a provider that fills this contract against a real HTTP API, with an injected `fetch` so it stays testable.
 - [DSH reference implementation](../../../../deepseek-harness/packages/llm/llm/README.md) — the larger provider-neutral service in the reference implementation, for comparison.
 
@@ -396,7 +399,7 @@ This package is on the path of every model request, but it formats nothing. What
 
 ### What the model sees
 
-The messages the caller built, in caller order, with `role`, `content`, `toolCallId`, `name`, and `toolCalls` intact; the `tools` list when given, with each `parameters` object passed through unread; `maxTokens`, `temperature`, and `reasoningEffort` when given; and `route.model` as the model name. The registry adds no system prompt, no message, no tool, and no metadata, and it removes nothing: no trimming, no reordering, no deduplication, no history rewriting. `reasoningEffort` is opaque here — the catalog may gate it, but its meaning belongs to the provider.
+The messages the caller built, in caller order, with `role`, `content`, `toolCallId`, `name`, and `toolCalls` intact; the `tools` list when given, with each `parameters` object passed through unread; `maxTokens`, `temperature`, `reasoningEffort`, and `stop` when given; and `route.model` as the model name. The registry adds no system prompt, no message, no tool, and no metadata, and it removes nothing: no trimming, no reordering, no deduplication, no history rewriting. `reasoningEffort` is opaque here — the catalog may gate it, but its meaning belongs to the provider; `stop` is likewise forwarded unread and unscored.
 
 ### Token effect
 
@@ -437,7 +440,7 @@ These are current constraints of the contract, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate (and the client workspace check); `LlmRegistry`, `LlmError`, `LlmProviderError`, and every exported type carry JSDoc with `@param`/`@returns`, and every public method documents each parameter and its return value.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty-five use scripted providers only, so no test needs a key or a network.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty-seven use scripted providers only, so no test needs a key or a network.
 - `package.json` exports only `.` → `src/index.ts`; `cordis` is the only peer dependency, and the package imports nothing else.
 - Validation is deliberately conservative: it names the exact failing field and stops there, because a registry that guessed at model semantics would have to be updated with every provider. The descriptor catalog follows the same rule — structure is checked, vendor facts are not invented.
 - The six error codes keep failures distinguishable: a request typo is `LLM_INVALID_REQUEST`, a bad control/config value is the matching config code, a usable-looking but unconfigured provider is `LLM_PROVIDER_CONFIG`, and a provider with no probe is `LLM_DISCOVERY_UNSUPPORTED` rather than a generic failure.

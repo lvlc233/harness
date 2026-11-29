@@ -179,6 +179,10 @@ test('3) 请求校验失败同步抛 LLM_INVALID_REQUEST，且先于 provider �
     ['temperature 超过上界', chatRequest({ temperature: 2.01 })],
     ['temperature 低于下界', chatRequest({ temperature: -0.01 })],
     ['temperature 为 NaN', chatRequest({ temperature: Number.NaN })],
+    ['stop 为空数组', chatRequest({ stop: [] })],
+    ['stop 元素为空串', chatRequest({ stop: [''] })],
+    ['stop 元素为空白', chatRequest({ stop: ['  '] })],
+    ['stop 不是数组', chatRequest({ stop: 'STOP' as never })],
   ]
   for (const [label, request] of cases) {
     assert.throws(() => ctx.llm.stream(request), llmError('LLM_INVALID_REQUEST'), label)
@@ -204,6 +208,7 @@ test('4) 校验对 call 同样生效；边界值被接受', async () => {
     ],
     maxTokens: 1,
     temperature: 0,
+    stop: ['STOP'],
   }
   assert.equal((await ctx.llm.call(valid)).finishReason, 'stop')
   assert.equal((await ctx.llm.call(chatRequest({ temperature: 2 }))).finishReason, 'stop')
@@ -628,7 +633,7 @@ test('19) prepareCall：未列模型原样、力度校验、maxTokens 物化与�
   ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]))
 
   // 未列模型：控制参数原样返回，不做模型级校验。
-  const unknown = ctx.llm.prepareCall(
+  const unknown = await ctx.llm.prepareCall(
     { provider: 'stub', model: 'not-listed' },
     { reasoningEffort: 'ultra', maxTokens: 999999 },
   )
@@ -640,20 +645,20 @@ test('19) prepareCall：未列模型原样、力度校验、maxTokens 物化与�
   assert.equal(Object.isFrozen(unknown), true)
 
   // 未给 controls：不猜默认努力度；maxTokens 物化为模型上限。
-  const bare = ctx.llm.prepareCall(ROUTE)
+  const bare = await ctx.llm.prepareCall(ROUTE)
   assert.equal(bare.reasoningEffort, undefined)
   assert.equal(bare.maxTokens, 256)
   assert.equal(bare.model?.id, 'stub-1')
   assert.equal(Object.isFrozen(bare), true)
 
   // 命中的力度原样保留；不超过上限的 maxTokens 保留调用方的值。
-  const tuned = ctx.llm.prepareCall(ROUTE, { reasoningEffort: 'high', maxTokens: 64 })
+  const tuned = await ctx.llm.prepareCall(ROUTE, { reasoningEffort: 'high', maxTokens: 64 })
   assert.equal(tuned.reasoningEffort, 'high')
   assert.equal(tuned.maxTokens, 64)
 
   // 未命中的力度：拒绝并列出可用 id。
-  assert.throws(
-    () => ctx.llm.prepareCall(ROUTE, { reasoningEffort: 'ultra' }),
+  await assert.rejects(
+    ctx.llm.prepareCall(ROUTE, { reasoningEffort: 'ultra' }),
     (error: unknown) => {
       assert.ok(llmError('LLM_INVALID_CALL_CONFIG')(error))
       assert.match((error as Error).message, /"ultra"/)
@@ -663,22 +668,22 @@ test('19) prepareCall：未列模型原样、力度校验、maxTokens 物化与�
   )
 
   // 超过模型声明的输出上限：拒绝。
-  assert.throws(
-    () => ctx.llm.prepareCall(ROUTE, { maxTokens: 257 }),
+  await assert.rejects(
+    ctx.llm.prepareCall(ROUTE, { maxTokens: 257 }),
     llmError('LLM_INVALID_CALL_CONFIG'),
   )
 
   // 控制参数自身非法时先报调用参数错误，即使 provider 未注册。
-  assert.throws(
-    () => ctx.llm.prepareCall({ provider: 'missing', model: 'm' }, { reasoningEffort: ' ' }),
+  await assert.rejects(
+    ctx.llm.prepareCall({ provider: 'missing', model: 'm' }, { reasoningEffort: ' ' }),
     llmError('LLM_INVALID_CALL_CONFIG'),
   )
-  assert.throws(
-    () => ctx.llm.prepareCall(ROUTE, { maxTokens: 0 }),
+  await assert.rejects(
+    ctx.llm.prepareCall(ROUTE, { maxTokens: 0 }),
     llmError('LLM_INVALID_CALL_CONFIG'),
   )
-  assert.throws(
-    () => ctx.llm.prepareCall(ROUTE, { maxTokens: 2.5 }),
+  await assert.rejects(
+    ctx.llm.prepareCall(ROUTE, { maxTokens: 2.5 }),
     llmError('LLM_INVALID_CALL_CONFIG'),
   )
 })
@@ -908,13 +913,13 @@ test('26) prepareCall 按「显式 > 模型上限 > provider 默认」合并 max
   })
 
   // 没有显式 controls：力度与温度来自 provider 默认值；maxTokens 先用模型上限（256）。
-  const defaults = ctx.llm.prepareCall(ROUTE)
+  const defaults = await ctx.llm.prepareCall(ROUTE)
   assert.equal(defaults.reasoningEffort, 'low')
   assert.equal(defaults.maxTokens, 256)
   assert.equal(defaults.temperature, 0.3)
 
   // 显式 controls 逐字段覆盖 provider 默认值与模型上限。
-  const explicit = ctx.llm.prepareCall(ROUTE, {
+  const explicit = await ctx.llm.prepareCall(ROUTE, {
     reasoningEffort: 'high',
     maxTokens: 32,
     temperature: 0,
@@ -925,35 +930,70 @@ test('26) prepareCall 按「显式 > 模型上限 > provider 默认」合并 max
 
   // 模型有上限时 provider 默认的 maxTokens 不参与合并，也不因超过上限报错。
   ctx.llm.configure('stub', { maxTokens: 257 })
-  assert.equal(ctx.llm.prepareCall(ROUTE).maxTokens, 256)
+  assert.equal((await ctx.llm.prepareCall(ROUTE)).maxTokens, 256)
 
   // 模型不在目录里时没有上限可用，provider 默认的 maxTokens 原样透出。
-  assert.equal(ctx.llm.prepareCall({ provider: 'stub', model: 'not-listed' }).maxTokens, 257)
+  assert.equal((await ctx.llm.prepareCall({ provider: 'stub', model: 'not-listed' })).maxTokens, 257)
 
   // 没有 provider 默认值时仍按模型元数据物化 maxTokens；力度与温度不猜。
   const bare = await boot()
   bare.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]))
-  const materialized = bare.llm.prepareCall(ROUTE)
+  const materialized = await bare.llm.prepareCall(ROUTE)
   assert.equal(materialized.reasoningEffort, undefined)
   assert.equal(materialized.maxTokens, 256)
   assert.equal(materialized.temperature, undefined)
 
   // temperature 自身也要过 [0,2] 校验。
-  assert.throws(
-    () => ctx.llm.prepareCall(ROUTE, { temperature: 2.5 }),
+  await assert.rejects(
+    ctx.llm.prepareCall(ROUTE, { temperature: 2.5 }),
     llmError('LLM_INVALID_CALL_CONFIG'),
   )
-  assert.throws(
-    () => ctx.llm.prepareCall(ROUTE, { temperature: Number.NaN }),
+  await assert.rejects(
+    ctx.llm.prepareCall(ROUTE, { temperature: Number.NaN }),
     llmError('LLM_INVALID_CALL_CONFIG'),
   )
 
   // provider 默认的 reasoningEffort 仍要过模型级校验。
   ctx.llm.configure('stub', { reasoningEffort: 'ultra' })
-  assert.throws(() => ctx.llm.prepareCall(ROUTE), llmError('LLM_INVALID_CALL_CONFIG'))
+  await assert.rejects(ctx.llm.prepareCall(ROUTE), llmError('LLM_INVALID_CALL_CONFIG'))
 
   // 非法配置默认值让 provider 不可用，错误点名字段。
   const rejected = ctx.llm.configure('stub', { temperature: 2.5 })
   assert.equal(rejected.configured, false)
   assert.match(rejected.error ?? '', /config\.temperature/)
+})
+
+test('27) prepareCall 异步返回；stop 只来自显式 controls 并被复制冻结', async () => {
+  const ctx = await boot()
+  ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]), { temperature: 0.2 })
+
+  // 签名是异步的：返回 Promise，await 后得到与原来同形的冻结对象。
+  const pending = ctx.llm.prepareCall(ROUTE)
+  assert.equal(pending instanceof Promise, true)
+  const prepared = await pending
+  assert.equal(prepared.stop, undefined)
+  assert.equal(Object.isFrozen(prepared), true)
+
+  // stop 不在 provider 配置默认值里，只能由显式 controls 给出；数组复制并冻结。
+  const stops = ['END', '\n\nUser:']
+  const withStop = await ctx.llm.prepareCall(ROUTE, { stop: stops })
+  assert.deepEqual(withStop.stop, ['END', '\n\nUser:'])
+  assert.equal(Object.isFrozen(withStop.stop), true)
+  stops.push('late')
+  assert.deepEqual(withStop.stop, ['END', '\n\nUser:'], '返回值与调用方数组不共享引用')
+
+  // 未列入目录的模型同样保留 stop。
+  const unknown = await ctx.llm.prepareCall(
+    { provider: 'stub', model: 'not-listed' },
+    { stop: ['x'] },
+  )
+  assert.deepEqual(unknown.stop, ['x'])
+
+  // 非法 stop 与控制参数同口径拒绝。
+  for (const stop of [[], [''], ['  '], 'x']) {
+    await assert.rejects(
+      ctx.llm.prepareCall(ROUTE, { stop } as never),
+      llmError('LLM_INVALID_CALL_CONFIG'),
+    )
+  }
 })

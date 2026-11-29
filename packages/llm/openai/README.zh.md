@@ -87,7 +87,7 @@ const models = await ctx.llm.discoverModels('openai')
 
 ## Understand the implementation
 
-消息映射成 `system`/`user`/`assistant`/`tool` wire 消息；assistant 工具调用用 `tool_calls`，工具结果带 `tool_call_id`。工具用 `function` 形状。请求总是流式并带 `stream_options.include_usage`，`reasoningEffort` 只在调用方给出时才作为 `reasoning_effort` 转发。SSE 循环产出文本增量、按 index 累积工具调用分片、映射 `finish_reason`，最后按顺序发 `tool-call` 事件与一个带 usage 的 `done`。base URL 去掉尾部斜杠后拼 `/chat/completions`。
+消息映射成 `system`/`user`/`assistant`/`tool` wire 消息；assistant 工具调用用 `tool_calls`，工具结果带 `tool_call_id`。工具用 `function` 形状。请求总是流式并带 `stream_options.include_usage`，`reasoningEffort` 只在调用方给出时才作为 `reasoning_effort` 转发，`stop` 只在调用方给出时才作为 `stop` 转发。SSE 循环产出文本增量、按 index 累积工具调用分片、映射 `finish_reason`，最后按顺序发 `tool-call` 事件与一个带 usage 的 `done`。base URL 去掉尾部斜杠后拼 `/chat/completions`。
 
 `httpFailure(status, detail)` 是 HTTP 状态变失败码的唯一位置；流路径与探测路径共用它，而 `probeOpenAIModels()` 除它之外与聊天调用不共享任何东西——它发 `GET`、没有请求体、只解析 id。不是合法 JSON 的分片、没有 finish reason 就结束的流、没有响应体的响应都算 `PROVIDER_ERROR`，而不是被静默跳过：被截断的流是失败，不是部分成功。
 

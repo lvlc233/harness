@@ -101,8 +101,8 @@ export interface HarnessOptions {
    * 一次调用的生成参数；用于覆盖 provider 默认与模型元数据默认。
    *
    * 这是配置面（CLI flag / profile route 行）交给 loop 的显式值，按
-   * `prepareCall()` 的规则与 provider 默认值、模型上限合并。省略表示三层
-   * 默认依次生效，`ChatRequest` 不带对应字段。
+   * `prepareCall()` 的规则与 provider 默认值、模型上限合并；`stop` 没有这两层
+   * 默认。省略表示三层默认依次生效，`ChatRequest` 不带对应字段。
    */
   readonly generation?: LlmCallControls
   /** OpenAI 兼容 API key；缺省读 `OPENAI_API_KEY`。 */

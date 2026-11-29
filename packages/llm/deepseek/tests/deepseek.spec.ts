@@ -172,6 +172,7 @@ test('request maps assistant tool calls, tool results, tools and options to the 
     tools: [{ name: 'read', description: 'read a file', parameters: { type: 'object' } }],
     maxTokens: 64,
     temperature: 0.2,
+    stop: ['END'],
   })))
 
   assert.equal(captured.url, 'https://api.deepseek.com/chat/completions')
@@ -181,6 +182,7 @@ test('request maps assistant tool calls, tool results, tools and options to the 
   assert.deepEqual(body.stream_options, { include_usage: true })
   assert.equal(body.max_tokens, 64)
   assert.equal(body.temperature, 0.2)
+  assert.deepEqual(body.stop, ['END'])
   const assistant = body.messages[2] as Record<string, any>
   assert.equal(assistant.content, null)
   assert.deepEqual(assistant.tool_calls, [{

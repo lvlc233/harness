@@ -60,14 +60,14 @@ const handle = await ctx.agents.create({
   driver: {
     record: record.id,
     route: { provider: 'my-provider', model: 'my-model' },
-    controls: { reasoningEffort: 'high', maxTokens: 8192, temperature: 0.2 }, // optional
+    controls: { reasoningEffort: 'high', maxTokens: 8192, temperature: 0.2, stop: ['END'] }, // optional
     maxSteps: 8,             // optional; default 8
     maxParallelToolCalls: 4, // optional; default is the tools service default (10)
   },
 })
 ```
 
-Register the provider before creating agents (`ctx.llm.register('my-provider', makeProvider)`), or mount a provider package. The binding is read and validated at the start of every turn, not at `create()` time, so a missing record or a malformed route fails that turn with `agent/error` while the driver keeps waiting for the next input. `controls` carries only the explicit generation values from the configuration surface; every step passes them to `ctx.llm.prepareCall(route, controls)`, which layers the provider configuration defaults and the model's `maxOutputTokens` underneath. Values the caller did not set stay absent from `controls`.
+Register the provider before creating agents (`ctx.llm.register('my-provider', makeProvider)`), or mount a provider package. The binding is read and validated at the start of every turn, not at `create()` time, so a missing record or a malformed route fails that turn with `agent/error` while the driver keeps waiting for the next input. `controls` carries only the explicit generation values from the configuration surface; every step awaits `ctx.llm.prepareCall(route, controls)`, which layers the provider configuration defaults and the model's `maxOutputTokens` underneath. `stop` is the exception: it has no provider or model default layer, so it appears exactly when the caller put it in `controls` (the loop validates it as a non-empty array of non-empty strings). Values the caller did not set stay absent from `controls`.
 
 ### Tool visibility
 
@@ -81,14 +81,14 @@ Every turn writes lifecycle events into the bound record around the message even
 turn/start { input, source? }
 user/message
 step/start { index }        // index starts at 1
-request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, tools? }
+request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
 assistant/message ...
 assistant/attempt { step, outcome, error } // failed/cancelled tries, exactly one per failed or cancelled stream
 step/end { index, toolCalls }
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
-A tool-using turn repeats `step/start` / `step/end` around each model request and tool batch. `request/header` is written after the context assembly, so its `tools` field is the exact list of tool names that step advertised, in schema order, including schemas contributed by context sources; when a step sends no tools the field is omitted. Each step re-runs `prepareCall()`, so the header also records the effective `reasoningEffort` / `maxTokens` / `temperature`; fields whose value is absent stay out, which keeps the default `{ step, provider, model }` shape. Resuming a session resolves the binding from the current configuration surface and writes a fresh header rather than reusing the old one (the DSH waterfall-replaces-header semantics: the header is a per-step snapshot). A model, tool, or cancellation failure still writes `turn/end` with `failed` or `cancelled`, so a replay can tell an unfinished turn from a completed one. When the model stream itself ends in `error` or `aborted`, the loop writes `assistant/attempt` once with `outcome: 'failed' | 'cancelled'` and an `error` string of the form `<CODE>: <message>`; the throw that follows carries the same code in `LlmError.failure`, and the outer turn handler does not add a second attempt line. These events are logged but not projected into model history.
+A tool-using turn repeats `step/start` / `step/end` around each model request and tool batch. `request/header` is written after the context assembly, so its `tools` field is the exact list of tool names that step advertised, in schema order, including schemas contributed by context sources; when a step sends no tools the field is omitted. Each step re-runs `prepareCall()`, so the header also records the effective `reasoningEffort` / `maxTokens` / `temperature` / `stop`; fields whose value is absent stay out, which keeps the default `{ step, provider, model }` shape. `prepareCall()` is async and awaited here; today it only merges the static catalog, and the async signature reserves the call site for exact adapter capabilities later. Resuming a session resolves the binding from the current configuration surface and writes a fresh header rather than reusing the old one (the DSH waterfall-replaces-header semantics: the header is a per-step snapshot). A model, tool, or cancellation failure still writes `turn/end` with `failed` or `cancelled`, so a replay can tell an unfinished turn from a completed one. When the model stream itself ends in `error` or `aborted`, the loop writes `assistant/attempt` once with `outcome: 'failed' | 'cancelled'` and an `error` string of the form `<CODE>: <message>`; the throw that follows carries the same code in `LlmError.failure`, and the outer turn handler does not add a second attempt line. These events are logged but not projected into model history.
 
 ### Provide context and tools
 
@@ -147,9 +147,9 @@ user input ──> record: user/message
                    ├─ ctx.context.assemble({ agentId, recordId, messages, injected, tools })
                    ├─ assembly.system   ──> leading system message (only when non-empty)
                    ├─ assembly.messages ──> request messages
-                   ├─ ctx.llm.prepareCall(route, controls) ──> effective step controls
+                   ├─ await ctx.llm.prepareCall(route, controls) ──> effective step controls
                    ├─ assembly.tools    ──> request tools (omitted when empty)
-                   ├─ record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, tools? }
+                   ├─ record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
                    ├─ ctx.llm.stream(...) ──> events
                    ├─ no tool calls: record: assistant/message; turn ends
                    └─ tool calls:    record: assistant/message with toolCalls

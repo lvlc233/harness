@@ -27,7 +27,7 @@ export interface LoopBinding {
    * 显式生成参数；每步交给 `ctx.llm.prepareCall(route, controls)` 合并。
    *
    * 只放配置面显式给的值；provider 默认值与模型上限由 `prepareCall()` 补齐，
-   * 因此这里保持为空就是“全部走默认”。
+   * `stop` 没有默认层、写了才生效，因此这里保持为空就是“全部走默认”。
    */
   readonly controls?: LlmCallControls
   /** 一轮里允许的最大 step 数；缺省 8。 */

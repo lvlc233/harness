@@ -76,14 +76,16 @@
 
 ### 生成参数
 
-三个按次调用的生成参数（`reasoningEffort`、`maxTokens`、`temperature`）按下面的顺序取值，后者只在前者缺席时生效：
+四个按次调用的生成参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`）按下面的顺序取值，后者只在前者缺席时生效：
 
-1. CLI flag：`--reasoning-effort <id>`、`--max-tokens <n>`、`--temperature <n>`（`chat` 与 `run` 都支持，且逐字段覆盖）；
-2. profile 的 `route` 行：`{ "id": "route", "config": { "provider": "...", "model": "...", "reasoningEffort": "high", "maxTokens": 8192, "temperature": 0.2 } }`；
+1. CLI flag：`--reasoning-effort <id>`、`--max-tokens <n>`、`--temperature <n>`（`chat` 与 `run` 都支持，且逐字段覆盖）；`stop` 没有 CLI flag；
+2. profile 的 `route` 行：`{ "id": "route", "config": { "provider": "...", "model": "...", "reasoningEffort": "high", "maxTokens": 8192, "temperature": 0.2, "stop": ["END"] } }`；
 3. `llm.json` 的 provider 默认值：provider 条目上的 `reasoningEffort` / `maxTokens` / `temperature`；
 4. 模型元数据：`maxTokens` 按「显式 > `models[].maxOutputTokens` > provider 默认」合并——模型声明了上限就用上限，provider 默认的 `maxTokens` 不再参与；`reasoningEffort` 与 `temperature` 没有元数据默认，缺席就保持不设置。
 
-合并在每次调用时做：loop 每步用当前 route 和显式 controls 调 `ctx.llm.prepareCall(route, controls)`，把结果（含物化后的 `maxTokens`）放进 `ChatRequest`。因此 `request/header` 里直接记录这一步真正生效的 `reasoningEffort` / `maxTokens` / `temperature`，未生效的字段不写。`maxTokens` 超过模型的 `maxOutputTokens` 以 `LLM_INVALID_CALL_CONFIG` 拒绝；配置面里的非法值在解析期进 `llmWarnings` 并只丢弃该字段，不影响其它 provider。
+`stop` 只有显式来源：provider 配置与模型元数据都不提供它，CLI 也没有对应 flag，所以它只可能来自 profile 的 `route` 行；给出时必须是非空字符串数组。
+
+合并在每次调用时做：loop 每步用当前 route 和显式 controls `await ctx.llm.prepareCall(route, controls)`，把结果（含物化后的 `maxTokens` 与冻结的 `stop` 副本）放进 `ChatRequest`。因此 `request/header` 里直接记录这一步真正生效的 `reasoningEffort` / `maxTokens` / `temperature` / `stop`，未生效的字段不写。`prepareCall()` 声明为异步，是为将来向适配器取精确模型能力预留调用点；当前仍只是静态目录的同步合并，`await` 不改变结果。`maxTokens` 超过模型的 `maxOutputTokens`、`stop` 不是非空字符串数组，都以 `LLM_INVALID_CALL_CONFIG` 拒绝；配置面里的非法值在解析期进 `llmWarnings` 并只丢弃该字段，不影响其它 provider。
 
 会话恢复以**当前配置面**为准：恢复后第一步按当前的 flag / profile 行 / `llm.json` 重新解析，并写一条新的 `request/header`，不沿用旧 header 里的值（对应 DSH 的 request waterfall 语义：header 是当步快照，变化时替换）。
 
@@ -91,7 +93,7 @@ Anthropic 适配器把 `reasoningEffort` 翻成 Messages API 的 `thinking.budge
 
 ### durable session
 
-record 里持久化 `turn/start`、`step/start`、`request/header`（provider/model、当步工具名与生效的 `reasoningEffort`/`maxTokens`/`temperature`）、`assistant/attempt`、`tool/result`、`turn/end` 与 usage；JSONL 持久化、轮次投影、fork、resume 都从这些事件派生。
+record 里持久化 `turn/start`、`step/start`、`request/header`（provider/model、当步工具名与生效的 `reasoningEffort`/`maxTokens`/`temperature`/`stop`）、`assistant/attempt`、`tool/result`、`turn/end` 与 usage；JSONL 持久化、轮次投影、fork、resume 都从这些事件派生。
 
 ### host / client
 

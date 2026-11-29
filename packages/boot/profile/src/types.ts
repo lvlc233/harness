@@ -84,7 +84,8 @@ export interface ProfileRoute {
  * route 行可带的生成参数；与 `@new-harness/llm` 的 `LlmCallControls` 同形。
  *
  * 这里不 import llm 包，只保留字段；映射到 `HarnessOptions.generation` 后由
- * loop 交给 `prepareCall()` 合并。显式 CLI flag 覆盖这一层。
+ * loop 交给 `prepareCall()` 合并。显式 CLI flag 覆盖标量字段；`stop` 没有
+ * flag，只可能来自这里。
  */
 export interface ProfileGeneration {
   /** 推理力度；非空字符串。 */
@@ -93,6 +94,8 @@ export interface ProfileGeneration {
   readonly maxTokens?: number
   /** 采样温度；[0,2]。 */
   readonly temperature?: number
+  /** 停止序列；非空数组，每个元素非空。 */
+  readonly stop?: readonly string[]
 }
 
 /**
@@ -106,8 +109,9 @@ export interface ProfileOptions {
   /**
    * route 行声明的生成参数；映射到 `HarnessOptions.generation`。
    *
-   * 它只包含 profile 显式写的字段；CLI flag 优先于它，provider 默认与模型
-   * 元数据默认在 `prepareCall()` 里排在它之后。
+   * 它只包含 profile 显式写的字段；CLI flag 优先于标量字段，provider 默认与
+   * 模型元数据默认在 `prepareCall()` 里排在它之后。`stop` 没有 flag 与默认层，
+   * 只在这里出现。
    */
   readonly generation?: ProfileGeneration
   /** 预设名；提供时替换默认 system prompt 与模型。 */

@@ -35,6 +35,8 @@ interface SchemaNode {
   properties?: Record<string, SchemaNode>
   /** 数组元素。 */
   items?: SchemaNode
+  /** 数组最少元素数。 */
+  minItems?: number
   /** 必填键。 */
   required?: readonly string[]
   /** 枚举值。 */
@@ -174,6 +176,11 @@ test('3) dumpConfigSchema 给每个行 id 一个分支，config 用行自己的 
   const compaction = branchOf(rows.oneOf, 'compaction')
   assert.deepEqual(compaction?.properties?.config?.properties?.mode?.enum, ['basic', 'summary'])
   assert.equal(compaction?.properties?.config?.properties?.maxHistoryChars?.type, 'integer')
+  // route 行的生成参数（含 stop）在 schema 里可写。
+  const route = branchOf(rows.oneOf, 'route')
+  assert.equal(route?.properties?.config?.properties?.stop?.type, 'array')
+  assert.equal(route?.properties?.config?.properties?.stop?.minItems, 1)
+  assert.equal(route?.properties?.config?.properties?.stop?.items?.type, 'string')
   // 未知能力行没有分支，也没有“任意对象 config”的回落：未知 id 被 schema 拒绝。
   assert.equal(rows.oneOf.length, KNOWN_ROW_IDS.length)
   assert.equal(rows.oneOf.some((item) => item.properties?.id?.const === undefined), false)

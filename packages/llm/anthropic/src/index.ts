@@ -384,6 +384,8 @@ export class AnthropicProvider implements LlmProvider {
             ? {}
             : { temperature: request.temperature }),
           ...(thinking === undefined ? {} : { thinking }),
+          // 停止序列映射成 Messages API 的 stop_sequences；只在调用方给出时出现。
+          ...(request.stop === undefined ? {} : { stop_sequences: request.stop }),
           stream: true,
         }),
         signal,

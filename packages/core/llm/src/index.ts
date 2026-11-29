@@ -78,6 +78,11 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== ''
 }
 
+/** 停止序列：非空数组，且每个元素都是非空字符串。 */
+function isStopList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.length > 0 && value.every((entry) => isNonEmptyString(entry))
+}
+
 /** 校验请求的最小契约；只拦调用方笔误，不替 provider 判断模型语义。 */
 function assertValidRequest(request: ChatRequest): void {
   if (!isNonEmptyString(request.route?.provider)) invalid('route.provider must be a non-empty string')
@@ -119,6 +124,9 @@ function assertValidRequest(request: ChatRequest): void {
   }
   if (request.reasoningEffort !== undefined && !isNonEmptyString(request.reasoningEffort)) {
     invalid('reasoningEffort must be a non-empty string')
+  }
+  if (request.stop !== undefined && !isStopList(request.stop)) {
+    invalid('stop must be a non-empty array of non-empty strings')
   }
 }
 
@@ -463,6 +471,12 @@ function assertValidControls(controls: LlmCallControls | undefined): void {
       'invalid call config: temperature must be a number within [0,2]',
     )
   }
+  if (controls.stop !== undefined && !isStopList(controls.stop)) {
+    throw new LlmError(
+      'LLM_INVALID_CALL_CONFIG',
+      'invalid call config: stop must be a non-empty array of non-empty strings',
+    )
+  }
 }
 
 /**
@@ -687,18 +701,23 @@ export class LlmRegistry extends Service {
    * 校验调用参数并组装成一份可直接用于调用的参数。
    *
    * 控制参数本身先校验：`reasoningEffort` 给出时必须非空，`maxTokens`
-   * 给出时必须是正整数，`temperature` 给出时必须在 [0,2] 内，否则抛
-   * `LLM_INVALID_CALL_CONFIG`。`maxTokens` 按 DSH 的顺序合并：显式 controls >
-   * 模型 `maxOutputTokens` > provider 配置默认值；`reasoningEffort` 与
-   * `temperature` 是显式 controls > provider 配置默认值。模型未列入目录时
-   * 原样返回合并后的控制参数，不做模型级校验；已列出时：声明的推理力度必须
-   * 命中，`maxOutputTokens` 仍是硬上限并拒绝超限值。全部缺席的值保持
-   * undefined，不猜默认。
+   * 给出时必须是正整数，`temperature` 给出时必须在 [0,2] 内，`stop` 给出时
+   * 必须是非空数组且每个元素非空，否则抛 `LLM_INVALID_CALL_CONFIG`。
+   * `maxTokens` 按 DSH 的顺序合并：显式 controls > 模型 `maxOutputTokens` >
+   * provider 配置默认值；`reasoningEffort` 与 `temperature` 是显式 controls >
+   * provider 配置默认值。`stop` 不参与分层合并：只有显式 controls 提供，provider
+   * 配置与模型目录都不补默认值，数组会被复制并冻结。模型未列入目录时原样返回
+   * 合并后的控制参数，不做模型级校验；已列出时：声明的推理力度必须命中，
+   * `maxOutputTokens` 仍是硬上限并拒绝超限值。全部缺席的值保持 undefined，
+   * 不猜默认。
+   *
+   * 方法声明为异步，是为将来向适配器索取精确模型能力（例如真实上下文窗口）
+   * 预留调用点；当前实现仍只读本地静态目录，`await` 不改变结果。
    * @param route - 本次要调用的 route。
    * @param controls - 可选的调用控制参数。
    * @returns 冻结的调用参数。
    */
-  prepareCall(route: ModelRoute, controls?: LlmCallControls): LlmPreparedCall {
+  async prepareCall(route: ModelRoute, controls?: LlmCallControls): Promise<LlmPreparedCall> {
     assertValidControls(controls)
     const registration = this.registrations.get(route.provider)
     const defaults = registration?.config
@@ -707,6 +726,8 @@ export class LlmRegistry extends Service {
       provider: route.provider,
       model: route.model,
     })
+    // stop 只来自显式 controls；复制一份并冻结，避免与调用方共享可变数组。
+    const stop = controls?.stop === undefined ? undefined : Object.freeze([...controls.stop])
     // 显式值先于 provider 默认值；两者都没有时才落到模型元数据。
     const effort = controls?.reasoningEffort ?? defaults?.reasoningEffort
     const temperature = controls?.temperature ?? defaults?.temperature
@@ -717,6 +738,7 @@ export class LlmRegistry extends Service {
         ...(effort === undefined ? {} : { reasoningEffort: effort }),
         ...(requestedMaxTokens === undefined ? {} : { maxTokens: requestedMaxTokens }),
         ...(temperature === undefined ? {} : { temperature }),
+        ...(stop === undefined ? {} : { stop }),
       })
     }
     const efforts = model.reasoningEfforts
@@ -751,6 +773,7 @@ export class LlmRegistry extends Service {
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
       ...(maxTokens === undefined ? {} : { maxTokens }),
       ...(temperature === undefined ? {} : { temperature }),
+      ...(stop === undefined ? {} : { stop }),
     })
   }
 

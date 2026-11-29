@@ -369,7 +369,7 @@ function rowOptions(row: ProfileRow, where: string): Partial<ProfileOptions> {
       return text === undefined ? {} : { systemPrompt: text }
     }
     case 'route': {
-      assertKeys(config, ['provider', 'model', 'reasoningEffort', 'maxTokens', 'temperature'], where)
+      assertKeys(config, ['provider', 'model', 'reasoningEffort', 'maxTokens', 'temperature', 'stop'], where)
       const provider = readString(config, 'provider', where)
       const model = readString(config, 'model', where)
       if (provider === undefined || model === undefined) {
@@ -378,15 +378,26 @@ function rowOptions(row: ProfileRow, where: string): Partial<ProfileOptions> {
       const reasoningEffort = readString(config, 'reasoningEffort', where)
       const maxTokens = readPositiveInteger(config, 'maxTokens', where)
       const temperature = readTemperature(config, 'temperature', where)
+      const stop = readStringArray(config, 'stop', where)
+      if (
+        stop !== undefined
+        && (stop.length === 0 || stop.some((entry) => entry.trim() === ''))
+      ) {
+        throw new Error(`${where}: config.stop must be a non-empty array of non-empty strings`)
+      }
       return {
         route: Object.freeze({ provider, model }),
-        ...(reasoningEffort === undefined && maxTokens === undefined && temperature === undefined
+        ...(reasoningEffort === undefined
+          && maxTokens === undefined
+          && temperature === undefined
+          && stop === undefined
           ? {}
           : {
             generation: Object.freeze({
               ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
               ...(maxTokens === undefined ? {} : { maxTokens }),
               ...(temperature === undefined ? {} : { temperature }),
+              ...(stop === undefined ? {} : { stop }),
             }),
           }),
       }
@@ -1062,6 +1073,11 @@ const CAPABILITY_CONFIG_SCHEMAS: Readonly<Record<string, Readonly<Record<string,
       reasoningEffort: Object.freeze({ type: 'string', minLength: 1 }),
       maxTokens: Object.freeze({ type: 'integer', minimum: 1 }),
       temperature: Object.freeze({ type: 'number', minimum: 0, maximum: 2 }),
+      stop: Object.freeze({
+        type: 'array',
+        minItems: 1,
+        items: Object.freeze({ type: 'string', minLength: 1 }),
+      }),
     }),
     required: Object.freeze(['provider', 'model']),
     additionalProperties: false,

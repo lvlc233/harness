@@ -546,3 +546,16 @@ test('17) thinking 开启时不发送 temperature，其余情况照常透传', a
   assert.equal(plain.body?.temperature, 0.2)
   assert.equal('thinking' in (plain.body ?? {}), false)
 })
+
+test('18) stop 映射到 stop_sequences，未给出时不出现', async () => {
+  const plain: Captured = {}
+  await drain(createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(plain) }))
+  assert.equal('stop_sequences' in (plain.body ?? {}), false)
+
+  const stopping: Captured = {}
+  await drain(
+    createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(stopping) }),
+    { stop: ['END', '\n\nHuman:'] },
+  )
+  assert.deepEqual(stopping.body?.stop_sequences, ['END', '\n\nHuman:'])
+})

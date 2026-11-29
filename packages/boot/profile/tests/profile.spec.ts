@@ -313,13 +313,19 @@ test('13) route 行支持生成参数：映射到 generation，缺省时不出�
         reasoningEffort: 'high',
         maxTokens: 2048,
         temperature: 0.3,
+        stop: ['END'],
       },
     }],
   })
   const tuned = await loadProfile(home, 'tuned')
   const options = rowsToOptions(tuned.rows)
   assert.deepEqual(options.route, { provider: 'openai', model: 'gpt-x' })
-  assert.deepEqual(options.generation, { reasoningEffort: 'high', maxTokens: 2048, temperature: 0.3 })
+  assert.deepEqual(options.generation, {
+    reasoningEffort: 'high',
+    maxTokens: 2048,
+    temperature: 0.3,
+    stop: ['END'],
+  })
 
   // 基线 route 行没有生成参数：generation 不出现，全部交给 provider/模型默认。
   const plain = await loadProfile(home)
@@ -342,4 +348,28 @@ test('14) route 行的生成参数写坏时在解析期报错并点名字段', a
     rows: [{ id: 'route', config: { provider: 'p', model: 'm', reasoningEffort: '' } }],
   })
   await assert.rejects(() => loadProfile(home, 'bad-effort'), /config\.reasoningEffort must be a non-empty string/)
+
+  await writeProfile(home, 'bad-stop', {
+    rows: [{ id: 'route', config: { provider: 'p', model: 'm', stop: [''] } }],
+  })
+  await assert.rejects(
+    () => loadProfile(home, 'bad-stop'),
+    /config\.stop must be an array of non-empty strings/,
+  )
+
+  await writeProfile(home, 'empty-stop', {
+    rows: [{ id: 'route', config: { provider: 'p', model: 'm', stop: [] } }],
+  })
+  await assert.rejects(
+    () => loadProfile(home, 'empty-stop'),
+    /config\.stop must be a non-empty array of non-empty strings/,
+  )
+
+  await writeProfile(home, 'blank-stop', {
+    rows: [{ id: 'route', config: { provider: 'p', model: 'm', stop: ['  '] } }],
+  })
+  await assert.rejects(
+    () => loadProfile(home, 'blank-stop'),
+    /config\.stop must be a non-empty array of non-empty strings/,
+  )
 })

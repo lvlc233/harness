@@ -288,6 +288,8 @@ export class OpenAICompatibleProvider implements LlmProvider {
           ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
           // 推理力度只在调用方给出时才出现在 wire 上；语义由端点解释。
           ...(request.reasoningEffort === undefined ? {} : { reasoning_effort: request.reasoningEffort }),
+          // 停止序列同样只在调用方给出时透传；注册表已保证它是非空字符串数组。
+          ...(request.stop === undefined ? {} : { stop: request.stop }),
           stream: true,
           stream_options: { include_usage: true },
         }),

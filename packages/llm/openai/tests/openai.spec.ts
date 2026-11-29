@@ -443,3 +443,19 @@ test('14) 模型探测在 timeoutMs 后超时，报 PROVIDER_ERROR 且文案带�
   const elapsed = Date.now() - started
   assert.ok(elapsed < 1000, `probe waited ${elapsed}ms; it should use the injected timeout`)
 })
+
+test('15) stop 映射到 stop，未给出时不出现', async () => {
+  const plain: Captured = {}
+  await drain(createOpenAIProviderFromConfig(createInput(), {
+    apiKey: 'k',
+    fetch: capturingFetch(plain),
+  }))
+  assert.equal(Object.hasOwn(plain.body ?? {}, 'stop'), false)
+
+  const stopping: Captured = {}
+  await drain(
+    createOpenAIProviderFromConfig(createInput(), { apiKey: 'k', fetch: capturingFetch(stopping) }),
+    { stop: ['END', '\n\nUser:'] },
+  )
+  assert.deepEqual(stopping.body?.stop, ['END', '\n\nUser:'])
+})

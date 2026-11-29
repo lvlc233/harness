@@ -103,10 +103,11 @@ function readControls(controls: unknown): LlmCallControls | undefined {
   if (controls === null || typeof controls !== 'object' || Array.isArray(controls)) {
     throw new Error('agent loop binding.controls must be an object')
   }
-  const { reasoningEffort, maxTokens, temperature } = controls as {
+  const { reasoningEffort, maxTokens, temperature, stop } = controls as {
     reasoningEffort?: unknown
     maxTokens?: unknown
     temperature?: unknown
+    stop?: unknown
   }
   if (reasoningEffort !== undefined && !isNonEmptyString(reasoningEffort)) {
     throw new Error('agent loop binding.controls.reasoningEffort must be a non-empty string')
@@ -126,10 +127,17 @@ function readControls(controls: unknown): LlmCallControls | undefined {
   ) {
     throw new Error('agent loop binding.controls.temperature must be a number within [0,2]')
   }
+  if (
+    stop !== undefined
+    && (!Array.isArray(stop) || stop.length === 0 || stop.some((entry) => !isNonEmptyString(entry)))
+  ) {
+    throw new Error('agent loop binding.controls.stop must be a non-empty array of non-empty strings')
+  }
   return Object.freeze({
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
     ...(maxTokens === undefined ? {} : { maxTokens }),
     ...(temperature === undefined ? {} : { temperature }),
+    ...(stop === undefined ? {} : { stop: Object.freeze([...(stop as readonly string[])]) }),
   })
 }
 
@@ -360,8 +368,10 @@ class LoopDriver implements AgentDriver {
         tools: this.#ctx.tools.schemas(binding.toolFilter, scopeKeysOf(agent, binding)),
       })
       // 生成参数每步重算：显式 controls 先于 provider 配置默认值，再落到模型
-      // 上限；模型声明的 maxOutputTokens 会在这里物化成 maxTokens。
-      const prepared = this.#ctx.llm.prepareCall(binding.route, binding.controls)
+      // 上限；模型声明的 maxOutputTokens 会在这里物化成 maxTokens。`stop` 只有
+      // 显式 controls 一层，`prepareCall()` 是异步的，为将来向适配器取精确能力
+      // 预留调用点。
+      const prepared = await this.#ctx.llm.prepareCall(binding.route, binding.controls)
       // 工具面来自组装结果，而不是重新问注册表：deferred 工具的过滤与 context
       // 层贡献的 schema 都在 assembly.tools 里定型，header 记的就是这一步真正
       // 发出去的工具名。没有工具时省略该字段，与旧日志形状保持兼容；生成参数
@@ -373,6 +383,7 @@ class LoopDriver implements AgentDriver {
         ...(prepared.reasoningEffort === undefined ? {} : { reasoningEffort: prepared.reasoningEffort }),
         ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
         ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
+        ...(prepared.stop === undefined ? {} : { stop: prepared.stop }),
         ...(assembly.tools.length === 0
           ? {}
           : { tools: assembly.tools.map((tool) => tool.name) }),
@@ -404,6 +415,7 @@ class LoopDriver implements AgentDriver {
                 : { reasoningEffort: prepared.reasoningEffort }),
               ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
               ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
+              ...(prepared.stop === undefined ? {} : { stop: prepared.stop }),
             },
             { signal: controller.signal },
           )) {

@@ -44,7 +44,7 @@ await harness.dispose()
 - `cwd`——文件工具的工作目录，默认 `process.cwd()`；
 - `home`——harness home，默认 `HARNESS_HOME` 或 `<cwd>/.harness`；provider 配置从这里读 `<home>/llm.json`；
 - `route`——`{ provider, model }`，默认 `deepseek/deepseek-chat`；
-- `generation`——显式 `{ reasoningEffort?, maxTokens?, temperature? }`，作为 loop 的 `controls` 传下去；`prepareCall()` 把它垫在 `llm.json` provider 默认与模型元数据之上；
+- `generation`——显式 `{ reasoningEffort?, maxTokens?, temperature?, stop? }`，作为 loop 的 `controls` 传下去；`prepareCall()` 把它垫在 `llm.json` provider 默认与模型元数据之上。`stop` 没有默认层，只有调用方设了才传；
 - `apiKey`——传给 DeepSeek，默认读 `DEEPSEEK_API_KEY`；
 - `openaiApiKey`、`openaiBaseUrl`、`anthropicApiKey`——内置 provider 的显式密钥与端点；优先于环境变量和 `llm.json`；
 - `retries`——首个流事件前的重试次数，默认 `0`；

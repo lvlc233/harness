@@ -82,6 +82,12 @@ export interface ChatRequest {
    * 这里不枚举、不猜默认值：哪些力度可用由 provider 或它的模型目录声明。
    */
   readonly reasoningEffort?: string
+  /**
+   * 停止序列；给出时必须是非空数组且每个元素非空，原样交给 provider 解释。
+   *
+   * 注册表不裁剪、不排序、不合并重复项：命中即停的语义属于 provider。
+   */
+  readonly stop?: readonly string[]
 }
 
 /** 模型结束输出的原因。 */
@@ -329,6 +335,8 @@ export interface LlmCallControls {
   readonly maxTokens?: number
   /** 采样温度；给出时必须在 [0,2] 内。 */
   readonly temperature?: number
+  /** 停止序列；给出时必须是非空数组，且每个元素非空。 */
+  readonly stop?: readonly string[]
 }
 
 /**
@@ -336,7 +344,8 @@ export interface LlmCallControls {
  *
  * `model` 只在该模型出现在目录里时给出；其余字段是校验、物化后的结果，
  * 可以直接和 `ChatRequest` 合并使用。控制参数的取值顺序是：
- * 显式 controls > provider 配置默认值 > 模型元数据默认值。
+ * 显式 controls > provider 配置默认值 > 模型元数据默认值；`stop` 只有显式
+ * controls 一层，provider 配置不提供停止序列默认值。
  */
 export interface LlmPreparedCall {
   /** 本次要调用的 route。 */
@@ -349,6 +358,8 @@ export interface LlmPreparedCall {
   readonly maxTokens?: number
   /** 校验通过的采样温度。 */
   readonly temperature?: number
+  /** 校验通过的停止序列副本；只来自显式 controls。 */
+  readonly stop?: readonly string[]
 }
 
 /** `mountProvider()` 的构建器在每次构建 provider 时收到的输入。 */

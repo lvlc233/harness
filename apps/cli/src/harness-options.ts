@@ -2,9 +2,10 @@
  * 把 profile 解析结果、宿主设置与显式 flag 合成 `createHarness` 的选项。
  *
  * 优先级：显式 flag > `<home>/settings.json` > profile 行 > createHarness 缺省。
- * 生成参数（`reasoningEffort` / `maxTokens` / `temperature`）只有两段配置面：
- * 显式 flag > profile 的 route 行；再往下的 llm.json provider 默认与模型元数据
- * 默认由 `ctx.llm.prepareCall()` 在每次调用时合并，不在入口展开。
+ * 生成参数（`reasoningEffort` / `maxTokens` / `temperature` / `stop`）只有两段
+ * 配置面：显式 flag > profile 的 route 行；`stop` 没有 flag，只来自 profile。
+ * 再往下的 llm.json provider 默认与模型元数据默认由 `ctx.llm.prepareCall()` 在
+ * 每次调用时合并，不在入口展开。
  * 除了把行映射成能力选项，还要把整个 {@link ResolvedProfile} 原样传下去——
  * `bundles` / `compose` 是组装期输入，不能从选项里反推。
  *
@@ -92,6 +93,7 @@ function resolveRoute(
  * 合并显式生成参数与 profile route 行声明的默认值。
  *
  * 每个字段单独回落：只给 `--max-tokens` 时，profile 的力度与温度仍然生效。
+ * `stop` 没有 CLI flag，只可能来自 profile；它随其余字段一起透传。
  * 两者都没有的字段不出现，交给 `prepareCall()` 的 provider / 模型两层默认。
  * @param flags - 显式 flag。
  * @param profileGeneration - profile route 行声明的生成参数。
@@ -104,13 +106,20 @@ function resolveGeneration(
   const reasoningEffort = flags.reasoningEffort ?? profileGeneration?.reasoningEffort
   const maxTokens = flags.maxTokens ?? profileGeneration?.maxTokens
   const temperature = flags.temperature ?? profileGeneration?.temperature
-  if (reasoningEffort === undefined && maxTokens === undefined && temperature === undefined) {
+  const stop = profileGeneration?.stop
+  if (
+    reasoningEffort === undefined
+    && maxTokens === undefined
+    && temperature === undefined
+    && stop === undefined
+  ) {
     return undefined
   }
   return {
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
     ...(maxTokens === undefined ? {} : { maxTokens }),
     ...(temperature === undefined ? {} : { temperature }),
+    ...(stop === undefined ? {} : { stop }),
   }
 }
 
