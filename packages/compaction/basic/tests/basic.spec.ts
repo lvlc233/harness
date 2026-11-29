@@ -12,6 +12,16 @@ function text(role: 'user' | 'assistant', content: string): LlmMessage {
   return { role, content }
 }
 
+/**
+ * 把消息正文压成文本，供测试做字符串断言。
+ * @param content - 消息正文；字符串或内容块数组。
+ * @returns 字符串本身，或文本块拼起来的内容。
+ */
+function textOf(content: LlmMessage['content']): string {
+  if (typeof content === 'string') return content
+  return content.map((block) => (block.type === 'text' ? block.text : '')).join('')
+}
+
 /** 造一轮 tool 调用与结果。 */
 function toolRound(id: string, result: string): LlmMessage[] {
   return [
@@ -32,7 +42,7 @@ test('2) 旧的 tool 结果被替换，最近消息保留', () => {
     text('assistant', 'answer'),
   ]
   const compacted = compactMessages(messages, { maxChars: 100, keepRecentMessages: 2 })
-  assert.match(compacted[1]!.content, /^\[tool result pruned: 500 chars\]$/)
+  assert.match(textOf(compacted[1]!.content), /^\[tool result pruned: 500 chars\]$/)
   assert.equal(compacted[1]!.role, 'tool')
   assert.equal(compacted[1]!.toolCallId, 'c1')
   assert.equal(compacted.at(-1)!.content, 'answer')
@@ -47,7 +57,7 @@ test('3) 仍超预算时截断旧正文并保留 toolCalls', () => {
   const compacted = compactMessages(messages, { maxChars: 100, keepRecentMessages: 1, truncateTo: 40 })
   const first = compacted[0]!
   assert.equal(first.role, 'assistant')
-  assert.match(first.content, /chars omitted/)
+  assert.match(textOf(first.content), /chars omitted/)
   assert.deepEqual(first.role === 'assistant' ? first.toolCalls : undefined, [{ callId: 'c1', name: 'read_file', arguments: '{"path":"a"}' }])
 })
 
@@ -59,7 +69,7 @@ test('4) 极小预算下丢弃最旧前缀并插入省略标记，开头不是�
     text('user', 'latest'),
   ]
   const compacted = compactMessages(messages, { maxChars: 50, keepRecentMessages: 1, truncateTo: 10 })
-  assert.match(compacted[0]!.content, /^\[Earlier conversation omitted: \d+ messages\]$/)
+  assert.match(textOf(compacted[0]!.content), /^\[Earlier conversation omitted: \d+ messages\]$/)
   assert.notEqual(compacted[1]?.role, 'tool')
   assert.equal(compacted.at(-1)!.content, 'latest')
 })

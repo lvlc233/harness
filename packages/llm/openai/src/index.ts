@@ -10,7 +10,9 @@
 import { LlmProviderError, mergeModelCatalog } from '@new-harness/llm'
 import type {
   ChatRequest,
+  ContentBlock,
   FinishReason,
+  LlmContent,
   LlmMessage,
   LlmModelInfo,
   LlmModelProbeInput,
@@ -18,6 +20,7 @@ import type {
   LlmProvider,
   LlmProviderCreateInput,
   LlmProviderDescriptor,
+  LlmRole,
   LlmUsage,
   StreamEvent,
   ToolSchema,
@@ -148,10 +151,15 @@ function parseModelList(payload: unknown, name: string): readonly LlmModelInfo[]
   return Object.freeze(models)
 }
 
+/** OpenAI 兼容的多模态正文片段。 */
+type WireContentPart =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image_url'; readonly image_url: { readonly url: string } }
+
 /** OpenAI 兼容的 wire 消息。 */
 interface WireMessage {
   readonly role: 'system' | 'user' | 'assistant' | 'tool'
-  readonly content: string | null
+  readonly content: string | null | readonly WireContentPart[]
   readonly tool_calls?: readonly {
     readonly id: string
     readonly type: 'function'
@@ -177,18 +185,83 @@ interface WireChunk {
 }
 
 /**
+ * 造一个「请求非法」的稳定失败。
+ * @param reason - 人类可读的说明。
+ * @returns 带 `INVALID_REQUEST` 码的错误。
+ */
+function invalidContent(reason: string): LlmProviderError {
+  return new LlmProviderError('INVALID_REQUEST', `openai invalid request: ${reason}`)
+}
+
+/**
+ * 把正文块数组翻成 OpenAI 的 content parts。
+ *
+ * 字符串正文不走这里，保持原来的字符串形状与请求字节；块数组逐块映射，
+ * 图片只在 user 消息上合法（`image_url` 的 data URL 形式）。
+ * @param blocks - 消息正文块数组。
+ * @param role - 该消息的角色，用于判定与错误消息。
+ * @returns wire 正文片段。
+ */
+function toWireContentParts(
+  blocks: readonly ContentBlock[],
+  role: LlmRole,
+): readonly WireContentPart[] {
+  if (blocks.length === 0) throw invalidContent('content blocks must not be empty')
+  return blocks.map((block): WireContentPart => {
+    if (block.type === 'text') return { type: 'text', text: block.text }
+    if (block.type === 'image') {
+      if (role !== 'user') {
+        throw invalidContent(`image content is only valid on role="user", got role="${role}"`)
+      }
+      return {
+        type: 'image_url',
+        image_url: { url: `data:${block.mediaType};base64,${block.data}` },
+      }
+    }
+    throw invalidContent(`unsupported content block type "${(block as { type: string }).type}"`)
+  })
+}
+
+/**
+ * 把正文压成纯文本：字符串原样，块数组只接受文本块。
+ *
+ * system、tool 与带工具调用的 assistant 在 wire 上只收字符串，图片在这里
+ * 视为不支持，而不是悄悄丢掉。
+ * @param content - 消息正文。
+ * @param role - 该消息的角色，用于错误消息。
+ * @returns 纯文本正文。
+ */
+function textContent(content: LlmContent, role: LlmRole): string {
+  if (typeof content === 'string') return content
+  if (content.length === 0) throw invalidContent('content blocks must not be empty')
+  let text = ''
+  for (const block of content) {
+    if (block.type !== 'text') {
+      throw invalidContent(`${block.type} content is not supported on role="${role}"`)
+    }
+    text += block.text
+  }
+  return text
+}
+
+/**
  * 把一条 llm 消息映射成 wire 消息。
  * @param message - 本地消息。
  * @returns wire 消息。
  */
 function toWireMessage(message: LlmMessage): WireMessage {
   if (message.role === 'tool') {
-    return { role: 'tool', content: message.content, tool_call_id: message.toolCallId }
+    return {
+      role: 'tool',
+      content: textContent(message.content, message.role),
+      tool_call_id: message.toolCallId,
+    }
   }
   if (message.role === 'assistant' && message.toolCalls !== undefined && message.toolCalls.length > 0) {
+    const text = textContent(message.content, message.role)
     return {
       role: 'assistant',
-      content: message.content === '' ? null : message.content,
+      content: text === '' ? null : text,
       tool_calls: message.toolCalls.map((call) => ({
         id: call.callId,
         type: 'function',
@@ -196,7 +269,15 @@ function toWireMessage(message: LlmMessage): WireMessage {
       })),
     }
   }
-  return { role: message.role, content: message.content }
+  if (message.role === 'user') {
+    return {
+      role: 'user',
+      content: typeof message.content === 'string'
+        ? message.content
+        : toWireContentParts(message.content, message.role),
+    }
+  }
+  return { role: message.role, content: textContent(message.content, message.role) }
 }
 
 /**
@@ -296,6 +377,9 @@ export class OpenAICompatibleProvider implements LlmProvider {
       )
     }
     const doFetch = this.#fetch ?? fetch
+    // 消息映射放在 fetch 之前：非法内容块要以 INVALID_REQUEST 报出来，
+    // 不能被下面的网络错误分支改成 PROVIDER_ERROR。
+    const messages = request.messages.map(toWireMessage)
     let response: Response
     try {
       response = await doFetch(`${this.#baseUrl}/chat/completions`, {
@@ -307,7 +391,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
         },
         body: JSON.stringify({
           model: request.route.model,
-          messages: request.messages.map(toWireMessage),
+          messages,
           ...(request.tools === undefined || request.tools.length === 0
             ? {}
             : { tools: request.tools.map(toWireTool) }),

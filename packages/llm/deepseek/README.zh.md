@@ -1,5 +1,5 @@
 ---
-description: "DeepSeek 的 `LlmProvider`：`DeepSeekProvider` 与 `createDeepSeekProvider()`，外加带端点模型发现的 `deepseekDescriptor` 与按描述挂载用的 `createDeepSeekProviderFromConfig()`；把 `ChatRequest` 映射到 OpenAI 兼容的 `/chat/completions` 流式接口，再把 SSE 响应变回 `text-delta`、`tool-call` 与 `done` 事件，失败以稳定的 `LlmProviderError` 码报告。"
+description: "DeepSeek 的 `LlmProvider`：`DeepSeekProvider` 与 `createDeepSeekProvider()`，外加带端点模型发现的 `deepseekDescriptor` 与按描述挂载用的 `createDeepSeekProviderFromConfig()`；把 `ChatRequest`（含文本与内联 base64 图片内容块）映射到 OpenAI 兼容的 `/chat/completions` 流式接口，再把 SSE 响应变回 `text-delta`、`tool-call` 与 `done` 事件，失败以稳定的 `LlmProviderError` 码报告。"
 kind: "package-reference"
 ---
 
@@ -128,6 +128,7 @@ authorization: Bearer <api key>
 | 请求侧 | Wire 形态 |
 |---|---|
 | 角色为 `system` 或 `user` 的消息 | `{ role, content }`，原样 |
+| 带内容块的 user 消息 | `{ role: 'user', content: [parts] }`，每段是 `text` 段或带 `url: 'data:<mediaType>;base64,<data>'` 的 `image_url` 段；图片只在 `user` 上合法，空块或未知块报 `INVALID_REQUEST` |
 | 带工具调用的 assistant 消息 | 正文为 `''` 时 `{ role: 'assistant', content: null }`，并加 `tool_calls: [{ id, type: 'function', function: { name, arguments } }]` |
 | 不带工具调用的 assistant 消息 | `{ role: 'assistant', content }`，即使正文为空也原样保留 |
 | `role: 'tool'` 消息 | `{ role: 'tool', content, tool_call_id: toolCallId }` |
@@ -232,7 +233,7 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 |---|---|
 | [`src/index.ts`](src/index.ts) | `deepseekDescriptor`、`resolveDeepSeekModel`、`createDeepSeekProviderFromConfig`、`probeDeepSeekModelsFromConfig`、`DeepSeekProvider`、`createDeepSeekProvider`、wire 消息与工具映射、SSE 读取、工具调用拼装 |
 | [`src/types.ts`](src/types.ts) | `DeepSeekOptions` |
-| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | 十九条契约测试，全部注入 `fetch` |
+| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | 二十一条契约测试，全部注入 `fetch` |
 
 </details>
 
@@ -244,7 +245,7 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 适配器只有一个文件；接下来读这些。
 
 - [`src/index.ts`](src/index.ts)——全部翻译逻辑，包括描述、构建器、探测、SSE 读取与工具调用累加器。
-- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts)——十九条契约；`scriptedFetch` 与 `data()` 演示了不联网怎么脚本化一条 SSE 流，`expectFailure()`/`expectProbeFailure()` 把失败码钉住，`withEnv()` 演示配置构造相关的测试如何恢复 `process.env`。
+- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts)——二十一条契约；`scriptedFetch` 与 `data()` 演示了不联网怎么脚本化一条 SSE 流，`expectFailure()`/`expectProbeFailure()` 把失败码钉住，`withEnv()` 演示配置构造相关的测试如何恢复 `process.env`。
 - [`../../core/llm/src/index.ts`](../../core/llm/src/index.ts)——调用这个 provider 的注册表，包括调用方实际看到的错误归一。
 - [DSH 参考实现](../../../../deepseek-harness/packages/llm/llm-deepseek/README.md)——参考实现里的 DeepSeek 适配器，可作对比。
 
@@ -257,7 +258,7 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 
 ### 模型看到什么
 
-按调用方顺序一一映射的消息数组：`system` 与 `user` 原样，assistant 消息的 `toolCalls` 变成 OpenAI 的 `tool_calls`，tool 结果变成靠 `tool_call_id` 绑定的 `tool` 消息。工具声明把调用方的 name、description 与 JSON Schema `parameters` 原样透传，不做解读。模型名来自 `route.model`，`max_tokens`、`temperature` 与 `stop` 只在调用方给出时才发。适配器不加系统提示词、不加开场白、不加元数据；除了「带工具调用的空 assistant 消息正文置 null」这一条，它不改写任何东西。
+按调用方顺序一一映射的消息数组：`system` 与字符串正文的 `user` 原样，块正文的 `user` 变成文本片段加一个 `image_url` data URL，assistant 消息的 `toolCalls` 变成 OpenAI 的 `tool_calls`，tool 结果变成靠 `tool_call_id` 绑定的 `tool` 消息。工具声明把调用方的 name、description 与 JSON Schema `parameters` 原样透传，不做解读。模型名来自 `route.model`，`max_tokens`、`temperature` 与 `stop` 只在调用方给出时才发。适配器不加系统提示词、不加开场白、不加元数据；除了「带工具调用的空 assistant 消息正文置 null」这一条，它不改写任何东西。
 
 ### Token 影响
 
@@ -272,6 +273,7 @@ DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持�
 
 这些是当前适配器的约束，不是任务积压。
 
+- **图片是内联 base64，且只在 user 消息上。** `image` 块变成请求里的 `image_url` data URL——没有上传、没有附件引用、没有请求字节预算——而 `user` 之外的角色带图片报 `INVALID_REQUEST`，不会被丢掉。
 - **工具调用是缓冲的。** 因为 arguments 要跨分片累加，它们只在最后一条 SSE chunk 之后才产出；UI 无法展示 arguments 的流式到达。
 - **只读一个 choice。** 只读 `choices[0]`，也从不发送 `n`；多出来的 choice 会被忽略。
 - **finish reason 会塌缩。** 只有 `tool_calls` 与 `length` 保留；其他值，包括内容过滤这类厂商自定义值，都变成 `stop`。
@@ -295,7 +297,7 @@ DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持�
 <summary>维护者的工作上下文——点击展开</summary>
 
 - `npm run check`——TypeScript 加导出 JSDoc 门禁；`DeepSeekProvider`、`createDeepSeekProvider`、`deepseekDescriptor`、`createDeepSeekProviderFromConfig`、`probeDeepSeekModelsFromConfig` 与 `DeepSeekOptions` 都写了 JSDoc。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十条都注入 `fetch`，没有一条需要 key 或网络。描述与配置构造相关的测试在每次覆盖前后保存并恢复 `process.env`。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十一条都注入 `fetch`，没有一条需要 key 或网络。描述与配置构造相关的测试在每次覆盖前后保存并恢复 `process.env`。
 - `package.json` 只导出 `.` → `src/index.ts`。它在 `src/index.ts` 完全不 import `cordis` 的情况下仍把 `cordis` 声明为 peer dependency：适配器是 provider 值，不是 Cordis 服务，这个依赖是为了包的布局而不是为了这段代码。
 - 测试用 `data: <json>\n\n` 字符串拼 SSE 响应；加一条契约通常就是加一段脚本化的 chunk 序列，失败断言统一走 `expectFailure()`，所以契约是码而不是消息。
 

@@ -13,7 +13,7 @@
  * @module @new-harness/compaction-basic
  */
 
-import type { LlmMessage } from '@new-harness/llm'
+import type { LlmContent, LlmMessage } from '@new-harness/llm'
 
 /** 压缩选项。 */
 export interface CompactionOptions {
@@ -35,12 +35,28 @@ const DEFAULT_KEEP_RECENT = 8
 const DEFAULT_TRUNCATE_TO = 200
 
 /**
+ * 估算一段正文占用的字符数。
+ *
+ * 块数组只累加文本块的字数：图片字节不由字符预算衡量，也不截断。
+ * @param content - 消息正文。
+ * @returns 字符数。
+ */
+function contentSize(content: LlmContent): number {
+  if (typeof content === 'string') return content.length
+  let size = 0
+  for (const block of content) {
+    if (block.type === 'text') size += block.text.length
+  }
+  return size
+}
+
+/**
  * 估算一条消息占用的字符数。
  * @param message - 消息。
  * @returns 正文字符数加工具调用参数长度。
  */
 function sizeOf(message: LlmMessage): number {
-  let size = message.content.length
+  let size = contentSize(message.content)
   if (message.role === 'assistant' && message.toolCalls !== undefined) {
     for (const call of message.toolCalls) size += call.name.length + call.arguments.length
   }
@@ -68,7 +84,7 @@ function truncate(text: string, max: number): string {
 function pruneTool(message: LlmMessage): LlmMessage {
   return {
     ...message,
-    content: `[tool result pruned: ${message.content.length} chars]`,
+    content: `[tool result pruned: ${contentSize(message.content)} chars]`,
   }
 }
 
@@ -103,10 +119,11 @@ export function compactMessages(
   }
   if (total <= maxChars) return result
 
-  // 2. 仍超预算时截断旧正文；tool 已经处理过。
+  // 2. 仍超预算时截断旧正文；tool 已经处理过，块数组（带图片）不做截断。
   for (let index = 0; index < cutoff && total > maxChars; index += 1) {
     const message = result[index]!
-    if (message.role === 'tool' || message.content.length <= truncateTo) continue
+    if (message.role === 'tool' || typeof message.content !== 'string') continue
+    if (message.content.length <= truncateTo) continue
     const content = truncate(message.content, truncateTo)
     total -= message.content.length - content.length
     result[index] = { ...message, content }

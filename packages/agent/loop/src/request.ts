@@ -23,6 +23,7 @@ import type {
   AssistantToolCall,
   CallId,
   Message,
+  MessageBlock,
   Record as RecordLog,
   RecordEvent,
 } from '@new-harness/record'
@@ -176,6 +177,9 @@ type GenerationSource = Pick<ChatRequest, 'reasoningEffort' | 'maxTokens' | 'tem
 
 /**
  * 把 record 派生出来的消息翻译成 llm 的消息形状。
+ *
+ * user 消息带内容块（目前只可能是图片）时正文改用块数组，其余消息仍用字符串，
+ * 适配器因此保持纯文本请求原来的 wire 形状。
  * @param message - record 派生的模型消息。
  * @returns 同角色的 llm 消息；tool 结果带上它应答的调用 id，assistant 带回 tool calls。
  */
@@ -194,6 +198,9 @@ function toLlmMessage(message: Message): LlmMessage {
       })),
     }
   }
+  if (message.role === 'user' && message.blocks !== undefined && message.blocks.length > 0) {
+    return { role: 'user', content: message.blocks }
+  }
   return { role: message.role, content: message.content }
 }
 
@@ -208,8 +215,14 @@ function toLlmMessage(message: Message): LlmMessage {
  */
 function builtinMessageOf(event: RecordEvent): Message | undefined {
   switch (event.type) {
-    case 'user/message':
-      return { role: 'user', content: String((event.data as { content: string }).content) }
+    case 'user/message': {
+      const data = event.data as { content: string; blocks?: readonly MessageBlock[] }
+      return {
+        role: 'user',
+        content: String(data.content),
+        ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
+      }
+    }
     case 'assistant/message': {
       const data = event.data as { content: string; toolCalls?: readonly AssistantToolCall[] }
       const message = { role: 'assistant' as const, content: String(data.content) }

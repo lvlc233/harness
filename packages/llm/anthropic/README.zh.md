@@ -1,5 +1,5 @@
 ---
-description: "Anthropic Messages API provider：SSE 流式文本与 tool_use，映射工具结果，把 HTTP 与协议失败分类成稳定的 LlmProviderError 码，导出 createAnthropicProvider，外加带端点模型发现的 anthropicDescriptor 与按描述挂载用的 createAnthropicProviderFromConfig()。"
+description: "Anthropic Messages API provider：SSE 流式文本与 tool_use，映射文本与内联 base64 图片内容块，映射工具结果，把 HTTP 与协议失败分类成稳定的 LlmProviderError 码，导出 createAnthropicProvider，外加带端点模型发现的 anthropicDescriptor 与按描述挂载用的 createAnthropicProviderFromConfig()。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/llm-anthropic` 针对 Anthropic `/v1/messages` 流式 API 实现 harness 的 `LlmProvider`。它把 system 消息拆到顶层 `system`，把 assistant 工具调用映射成 `tool_use` block，把连续 tool 结果合并成一条 user 消息，并把 `input_json_delta` 分片聚合成完整的 `tool-call` 事件。失败以 `LlmProviderError` 加稳定码抛出——`MISSING_CREDENTIAL`、`AUTH`、`RATE_LIMIT`、`CONTEXT_WINDOW`、`INVALID_REQUEST` 或 `PROVIDER_ERROR`——因此注册表能把它们变成一条 `error` 终止事件。为注册表的描述挂载路径，它还导出 `anthropicDescriptor`（身份、`ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`、空模型目录——模型由端点决定——以及向 `/v1/models` 询问的 `probeModels`）、`createAnthropicProviderFromConfig(input, options)`，以及模型发现用的 `probeAnthropicModels(options)` / `probeAnthropicModelsFromConfig(input, options)`。
+`@new-harness/llm-anthropic` 针对 Anthropic `/v1/messages` 流式 API 实现 harness 的 `LlmProvider`。它把 system 消息拆到顶层 `system`，把 user 内容块映射成 `text` 与 base64 `image` block，把 assistant 工具调用映射成 `tool_use` block，把连续 tool 结果合并成一条 user 消息，并把 `input_json_delta` 分片聚合成完整的 `tool-call` 事件。失败以 `LlmProviderError` 加稳定码抛出——`MISSING_CREDENTIAL`、`AUTH`、`RATE_LIMIT`、`CONTEXT_WINDOW`、`INVALID_REQUEST` 或 `PROVIDER_ERROR`——因此注册表能把它们变成一条 `error` 终止事件。为注册表的描述挂载路径，它还导出 `anthropicDescriptor`（身份、`ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`、空模型目录——模型由端点决定——以及向 `/v1/models` 询问的 `probeModels`）、`createAnthropicProviderFromConfig(input, options)`，以及模型发现用的 `probeAnthropicModels(options)` / `probeAnthropicModelsFromConfig(input, options)`。
 
 ## Table of Contents
 
@@ -38,6 +38,25 @@ npm run chat -- --provider anthropic --model claude-sonnet-4-5
 ```
 
 base 把它注册为 provider `anthropic`；传 `anthropicApiKey` 可覆盖环境变量。
+
+### 用 user 消息发一张图片
+
+`user` 消息可以用内容块代替字符串。文本块变成 `{ type: 'text', text }` block；图片块变成 base64 图片 source：
+
+```text
+await provider.stream({ ...request, messages: [{
+  role: 'user',
+  content: [
+    { type: 'text', text: '这张图里是什么？' },
+    { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+  ],
+}] })
+// wire: { "role": "user", "content": [
+//   { "type": "text", "text": "这张图里是什么？" },
+//   { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" } } ] }
+```
+
+字符串正文保持字符串形状，纯文本请求字节不变。空块数组、未知块类型、形状不对的图片块，以及不在 `user` 消息上的图片，都会在发请求之前抛 `LlmProviderError('INVALID_REQUEST')`；`system` 与 assistant 的正文会被压成文本块拼起来的那串。
 
 ### 按描述挂载
 
@@ -84,6 +103,7 @@ const models = await ctx.llm.discoverModels('anthropic')
 | HTTP 429，或流内 `rate_limit_error` | `RATE_LIMIT` |
 | HTTP 400 且正文匹配 `context`、`length` 或 `token` | `CONTEXT_WINDOW` |
 | 其它 4xx，或流内 `invalid_request_error` | `INVALID_REQUEST` |
+| 空或未知的内容块，或不在 `user` 消息上的图片 | `INVALID_REQUEST` |
 | HTTP 5xx、网络错误、缺少响应体、坏 SSE、流内 `error` 事件或没有 stop reason | `PROVIDER_ERROR` |
 
 取消保持 `AbortError`，让注册表标成 `ABORTED`；适配器不吞、不重包。
@@ -123,7 +143,7 @@ const models = await ctx.llm.discoverModels('anthropic')
 - **模型探测默认 10 秒超时。** `probeAnthropicModels()` 与 `probeAnthropicModelsFromConfig()` 默认给 `/v1/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
 - **没有 redacted thinking block。** 扩展思考通过预算请求，但 thinking/redacted block 不暴露。
 - **工具参数错误退化成 `{}`。** 历史里非法 JSON 变成空对象。
-- **没有图片或文档。** 只映射文本 block。
+- **图片是内联 base64，且只在 user 消息上。** `image` 块变成请求里的 base64 `image` source——没有上传、没有附件引用、没有请求字节预算——而 `user` 之外的角色带图片报 `INVALID_REQUEST`，不会被丢掉。文档仍然不映射。
 - **不重试、不限流。** `RATE_LIMIT` 只报告情况；要不要重试是调用方的事。
 - **坏 SSE 让整条流失败。** 非法事件是 `PROVIDER_ERROR`，不会被跳过；错误正文保留前 500 字符。
 

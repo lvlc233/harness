@@ -1,5 +1,5 @@
 ---
-description: "`ctx.records` 背后的 `RecordStore` 服务：活跃的只追加 record 日志、经校验的无损 JSON 事件、按 event 类型注册的模型消息 projection、隐藏的替换区间，以及 fork。"
+description: "`ctx.records` 背后的 `RecordStore` 服务：活跃的只追加 record 日志、经校验的无损 JSON 事件、按 event 类型注册且保留用户内容块的模型消息 projection、隐藏的替换区间，以及 fork。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/record` 提供 `ctx.records`：一个 `RecordStore` 服务，拥有活跃的 `Record`，以及所有 record 共享的一张 projection 表。一条 record 是只追加的日志，里面的 event 经过校验且不可变，`seq` 连续无洞；每个 event 的负载都会被深拷贝并冻结，所以调用方事后怎么改都改不了已提交的历史。同一条日志通过按类型注册的 projection 派生出模型可见消息，把被替换的区间从派生表面隐藏掉而不删除它们，还能 fork 出一条独立子 record 复制某段前缀。本包只在内存里存东西，不认识 agent、loop 或提供方。挂载服务只注册 `ctx.records`，不创建任何 record。
+`@new-harness/record` 提供 `ctx.records`：一个 `RecordStore` 服务，拥有活跃的 `Record`，以及所有 record 共享的一张 projection 表。一条 record 是只追加的日志，里面的 event 经过校验且不可变，`seq` 连续无洞；每个 event 的负载都会被深拷贝并冻结，所以调用方事后怎么改都改不了已提交的历史。同一条日志通过按类型注册的 projection 派生出模型可见消息，把被替换的区间从派生表面隐藏掉而不删除它们，还能 fork 出一条独立子 record 复制某段前缀。`user/message` 事件也可以带内容块，projection 会保留它们：带图片的一轮用户输入把图片交给派生历史，而不是压成一句说明。本包只在内存里存东西，不认识 agent、loop 或提供方。挂载服务只注册 `ctx.records`，不创建任何 record。
 
 ## 目录
 
@@ -80,9 +80,22 @@ const messages: readonly Message[] = record.deriveMessages()
 
 | Event 类型 | 派生出的消息 |
 |---|---|
-| `user/message` | `{ role: 'user', content }` |
+| `user/message`（可选 `blocks`） | `{ role: 'user', content }`，event 带块时一并带 `blocks` |
 | `assistant/message`（可选 `usage { inputTokens, outputTokens }`） | `{ role: 'assistant', content }`，event 带 `toolCalls` 时一并带上 |
 | `tool/result` | `{ role: 'tool', callId, content }`，event 带 `isError` 时补 `isError: true` |
+
+`user/message` 事件可以在 `content` 旁边带 `blocks`：事件的 `content` 是拼平的文本（标题、检索与旧读取方用它），`blocks` 保留有序的块，让图片能在派生后留下。每块是 `{ type: 'text', text }` 或 `{ type: 'image', mediaType, data }`，`data` 是 base64 字节、不带 `data:` 前缀——在附件服务与图片 offload 落地前，这是过渡形状。纯文本会话只有 `content`，派生结果与以前完全一样。
+
+```text
+record.append('user/message', {
+  content: '这张图里是什么？',
+  blocks: [
+    { type: 'text', text: '这张图里是什么？' },
+    { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+  ],
+})
+// deriveMessages(): [{ role: 'user', content: '这张图里是什么？', blocks: [...] }]
+```
 
 ### 覆盖 projection
 
@@ -222,8 +235,8 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 |---|---|
 | [`src/index.ts`](src/index.ts) | `RecordStore` 服务：`create`、`get`、`list`、`remove`、projection 表、为 fork 服务的 `spawn`、`publishAppend`、`ctx.records` 增强与默认导出 |
 | [`src/record.ts`](src/record.ts) | `Record`：追加校验、派生历史、`fork`，以及 `record/append` 事件声明 |
-| [`src/types.ts`](src/types.ts) | `RecordId`、`RecordSeq`、`CallId`、`AssistantToolCall`、`Message`、`RecordEventMap`、`RecordEventType`、`RecordEvent`、`MessageProjection`、`AppendOptions`、`RecordMeta` |
-| [`tests/record.spec.ts`](tests/record.spec.ts) | 二十条行为契约：提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表、事件与生命周期请求头 |
+| [`src/types.ts`](src/types.ts) | `RecordId`、`RecordSeq`、`CallId`、`AssistantToolCall`、`MessageBlock`、`Message`、`RecordEventMap`、`RecordEventType`、`RecordEvent`、`MessageProjection`、`AppendOptions`、`RecordMeta` |
+| [`tests/record.spec.ts`](tests/record.spec.ts) | 二十一条行为契约：提交、拒绝、脱离、派生（含用户内容块）、覆盖、替换区间、fork、注册表、事件与生命周期请求头 |
 
 </details>
 
@@ -236,7 +249,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 
 - [`src/record.ts`](src/record.ts)——无损 JSON 快照校验、三个内置 projection 与 fork 都在一个文件里。
 - [`src/types.ts`](src/types.ts)——词汇表，包括可合并扩展的 `RecordEventMap` 与 `AppendOptions` 的表面控制。
-- [`tests/record.spec.ts`](tests/record.spec.ts)——二十条契约；里面的 `test/note` 增强就是新增 event 类型的完整示例。
+- [`tests/record.spec.ts`](tests/record.spec.ts)——二十一条契约；里面的 `test/note` 增强就是新增 event 类型的完整示例。
 - [`../../agent/loop/src/index.ts`](../../agent/loop/src/index.ts)——把派生消息映射到 `@new-harness/llm` 消息形状的调用方。
 
 -----
@@ -248,7 +261,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 
 ### 模型看到什么
 
-可能是派生的那个数组，而且只能经由调用方。一条派生 `Message` 带 `role` 与 `content`；assistant 消息还可能带 `toolCalls`（`callId`、`name`、`arguments`），tool 消息带 `callId` 与可选的 `isError`。record 不加系统提示词、不加封装、不加编号、不在消息之间加分隔：派生数组就是按 `seq` 顺序投影出来的 event。被 `surface: 'replace'` 隐藏的 event，正是模型看不到的那些。
+可能是派生的那个数组，而且只能经由调用方。一条派生 `Message` 带 `role` 与 `content`；user 消息还可能带 `blocks`（文本加内联 base64 图片），assistant 消息可能带 `toolCalls`（`callId`、`name`、`arguments`），tool 消息带 `callId` 与可选的 `isError`。record 不加系统提示词、不加封装、不加编号、不在消息之间加分隔：派生数组就是按 `seq` 顺序投影出来的 event。被 `surface: 'replace'` 隐藏的 event，正是模型看不到的那些。
 
 ### Token 影响
 
@@ -270,6 +283,8 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 - **新增 event 类型必须走 `/types` 子路径。** `RecordEventMap` 声明在 `src/types.ts`，该文件导出为 `@new-harness/record/types`；对包根做声明合并到不了这里，因为包根只是再导出这个接口。
 - **错误不带 code。** 调用方必须匹配消息文本，文本是稳定的但不可机器识别。
 - **`time` 是挂钟时间。** 同一毫秒提交的两条 event 共享时间戳；`seq` 是唯一的顺序依据。
+- **用户内容块是内联 base64。** 图片字节就提交在事件里；没有附件服务、没有 offload，也没有对单个事件携带量的上限。
+- **只有 `user/message` 带块。** assistant 回复仍是文本（loop 从流的文本增量拼出来），`tool/result` 也是文本，因此这两类消息暂时带不了图片。
 - **没有容量上限。** 日志长度、record 数量、store 占用的内存都没有边界。
 
 <a id="dev-note"></a>
@@ -279,7 +294,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 <summary>维护者的工作上下文——点击展开</summary>
 
 - `npm run check`——TypeScript 加导出 JSDoc 门禁；`RecordStore`、`Record` 与每个导出类型都写了 JSDoc。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十条覆盖提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表、事件与生命周期请求头。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十一条覆盖提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表、事件与生命周期请求头。
 - `package.json` 导出 `.` → `src/index.ts` 与 `./types` → `src/types.ts`；包根再导出全部类型与 `Record` 类，子路径则是 `RecordEventMap` 的声明合并入口。`cordis` 与 `@new-harness/brand` 是 peer dependency。
 - record 是仓库里模型历史的事实来源：`@new-harness/llm` 接受已经构造好的 `LlmMessage[]`，由 loop 把 `deriveMessages()` 的输出映射过去。本包从不 import LLM 包。
 

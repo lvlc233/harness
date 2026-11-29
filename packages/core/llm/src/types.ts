@@ -28,12 +28,47 @@ export interface ModelRoute {
 // [need review]
 export type LlmRole = 'system' | 'user' | 'assistant' | 'tool'
 
+/** 一段可见文本。 */
+export interface TextBlock {
+  /** 块类型判别字段。 */
+  readonly type: 'text'
+  /** 文本正文。 */
+  readonly text: string
+}
+
+/**
+ * 一张内联图片。
+ *
+ * 过渡形状：本轮直接带 base64 字节，不引用附件服务，也没有 offload 位置；
+ * 下一步接附件服务/offload 时换成附件引用（DSH 的 `ImageBlock.attachment`），
+ * 那时改的只是这个形状与各适配器的映射，`LlmContent` 的调用面不变。
+ */
+export interface ImageBlock {
+  /** 块类型判别字段。 */
+  readonly type: 'image'
+  /** 图片 MIME 类型，例如 `'image/png'`；原样进 data URL 与 `media_type`。 */
+  readonly mediaType: string
+  /** base64 编码的图片字节；不带 `data:` 前缀。 */
+  readonly data: string
+}
+
+/** 一条消息里的内容块；本轮只有文本与图片两种。 */
+export type ContentBlock = TextBlock | ImageBlock
+
+/**
+ * 消息正文：纯文本字符串，或内容块数组。
+ *
+ * 纯文本仍可以写成字符串，适配器因此保持原来的 wire 形状、不改变已有请求
+ * 字节；带图片时必须写成块数组。写入块数组时至少要有一块。
+ */
+export type LlmContent = string | readonly ContentBlock[]
+
 /** 一条发给模型的对话消息。 */
 export interface LlmMessage {
   /** 消息角色。 */
   readonly role: LlmRole
   /** 消息正文；`tool` 消息里是工具结果的文本。 */
-  readonly content: string
+  readonly content: LlmContent
   /** role='tool' 时必填：对应的调用 id。 */
   readonly toolCallId?: string
   /** role='tool' 时可选：工具名。 */

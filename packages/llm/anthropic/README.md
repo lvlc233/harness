@@ -1,5 +1,5 @@
 ---
-description: "Anthropic Messages API provider: stream text and tool_use over SSE, map tool results, classify HTTP and protocol failures into stable LlmProviderError codes, and expose createAnthropicProvider plus anthropicDescriptor with endpoint model discovery and createAnthropicProviderFromConfig() for descriptor-based mounting."
+description: "Anthropic Messages API provider: stream text and tool_use over SSE, map text and inline base64 image content blocks, map tool results, classify HTTP and protocol failures into stable LlmProviderError codes, and expose createAnthropicProvider plus anthropicDescriptor with endpoint model discovery and createAnthropicProviderFromConfig() for descriptor-based mounting."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm-anthropic` implements the harness `LlmProvider` against Anthropic's `/v1/messages` streaming API. It splits system messages into the top-level `system` field, maps assistant tool calls to `tool_use` blocks, merges consecutive tool results into one user message, and turns `input_json_delta` chunks into complete `tool-call` events. Failures are thrown as `LlmProviderError` with a stable code — `MISSING_CREDENTIAL`, `AUTH`, `RATE_LIMIT`, `CONTEXT_WINDOW`, `INVALID_REQUEST`, or `PROVIDER_ERROR` — so the registry can turn them into a single `error` terminal event. For the registry's descriptor path it also exports `anthropicDescriptor` (identity, `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`, an empty model catalog because the endpoint decides the models, and a `probeModels` that asks `/v1/models`), `createAnthropicProviderFromConfig(input, options)`, and `probeAnthropicModels(options)` / `probeAnthropicModelsFromConfig(input, options)` for model discovery.
+`@new-harness/llm-anthropic` implements the harness `LlmProvider` against Anthropic's `/v1/messages` streaming API. It splits system messages into the top-level `system` field, maps user content blocks to `text` and base64 `image` blocks, maps assistant tool calls to `tool_use` blocks, merges consecutive tool results into one user message, and turns `input_json_delta` chunks into complete `tool-call` events. Failures are thrown as `LlmProviderError` with a stable code — `MISSING_CREDENTIAL`, `AUTH`, `RATE_LIMIT`, `CONTEXT_WINDOW`, `INVALID_REQUEST`, or `PROVIDER_ERROR` — so the registry can turn them into a single `error` terminal event. For the registry's descriptor path it also exports `anthropicDescriptor` (identity, `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`, an empty model catalog because the endpoint decides the models, and a `probeModels` that asks `/v1/models`), `createAnthropicProviderFromConfig(input, options)`, and `probeAnthropicModels(options)` / `probeAnthropicModelsFromConfig(input, options)` for model discovery.
 
 ## Table of Contents
 
@@ -38,6 +38,25 @@ npm run chat -- --provider anthropic --model claude-sonnet-4-5
 ```
 
 The base composition registers it as provider `anthropic`; pass `anthropicApiKey` to override the environment.
+
+### Send an image with a user message
+
+A `user` message may carry content blocks instead of a string. A text block becomes a `{ type: 'text', text }` block; an image block becomes a base64 image source:
+
+```text
+await provider.stream({ ...request, messages: [{
+  role: 'user',
+  content: [
+    { type: 'text', text: 'What is in this picture?' },
+    { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+  ],
+}] })
+// wire: { "role": "user", "content": [
+//   { "type": "text", "text": "What is in this picture?" },
+//   { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" } } ] }
+```
+
+A plain-string content keeps its string shape, so text-only requests are byte-identical. An empty block array, an unknown block type, a malformed image block, or an image anywhere but on a `user` message throws `LlmProviderError('INVALID_REQUEST')` before a request is sent; `system` and assistant content is reduced to its text blocks' concatenation.
 
 ### Mount it by descriptor
 
@@ -84,6 +103,7 @@ The probe sends `GET {baseUrl}/v1/models` with `x-api-key` and `anthropic-versio
 | HTTP 429, or a `rate_limit_error` stream event | `RATE_LIMIT` |
 | HTTP 400 whose body matches `context`, `length`, or `token` | `CONTEXT_WINDOW` |
 | any other 4xx, or an `invalid_request_error` stream event | `INVALID_REQUEST` |
+| an empty or unknown content block, or an image outside a `user` message | `INVALID_REQUEST` |
 | HTTP 5xx, network error, missing body, malformed SSE, `error` stream event, or no stop reason | `PROVIDER_ERROR` |
 
 Abort stays an `AbortError` so the registry can mark it `ABORTED`; the adapter does not swallow or re-wrap it.
@@ -104,7 +124,7 @@ The request sends `x-api-key` and `anthropic-version`, `max_tokens` defaults to 
 
 ### What the model sees
 
-The same prompt and tool schemas, translated to Anthropic's message format. Tool results are `tool_result` blocks.
+The same prompt and tool schemas, translated to Anthropic's message format. Tool results are `tool_result` blocks, and a user image arrives as a base64 `image` block.
 
 ### Token effect
 
@@ -123,7 +143,7 @@ Anthropic caching is not requested; each turn sends the full prompt.
 - **Model discovery times out after 10s by default.** `probeAnthropicModels()` and `probeAnthropicModelsFromConfig()` pass an `AbortSignal.timeout` of 10 000 ms to the `/v1/models` request; `timeoutMs` overrides it. A timeout is `PROVIDER_ERROR`, while an external abort stays an `AbortError`. Streaming chat calls still have no deadline.
 - **No redacted thinking blocks.** Extended thinking is requested through a budget, but thinking/redacted blocks are not surfaced.
 - **Tool argument errors degrade to `{}`.** Invalid JSON from history becomes an empty object.
-- **No images or documents.** Only text blocks are mapped.
+- **Images are inline base64 and user-only.** An `image` block becomes a base64 `image` source inside the request — there is no upload, attachment reference, or request-byte budget — and an image on any role but `user` is `INVALID_REQUEST` instead of being dropped. Documents are still not mapped.
 - **No retry or rate-limit handling.** The `RATE_LIMIT` code reports the condition; retrying is the caller's decision.
 - **Bad SSE fails the stream.** A malformed event is `PROVIDER_ERROR` instead of being skipped, and error bodies keep their first 500 characters.
 

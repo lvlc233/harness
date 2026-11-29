@@ -64,11 +64,16 @@ async function drain(provider: LlmProvider, overrides: Partial<ChatRequest> = {}
  * 断言一次流式调用以指定的分类失败结束。
  * @param provider - 被调用的 provider。
  * @param code - 期望的失败码。
+ * @param overrides - 覆盖基础请求的字段。
  * @returns 捕获到的错误。
  */
-async function expectFailure(provider: LlmProvider, code: string): Promise<LlmProviderError> {
+async function expectFailure(
+  provider: LlmProvider,
+  code: string,
+  overrides: Partial<ChatRequest> = {},
+): Promise<LlmProviderError> {
   try {
-    for await (const _event of provider.stream(request())) { /* drain */ }
+    for await (const _event of provider.stream(request(overrides))) { /* drain */ }
   } catch (error) {
     assert.ok(error instanceof LlmProviderError, `expected LlmProviderError, got ${String(error)}`)
     assert.equal(error.code, code)
@@ -473,4 +478,50 @@ test('16) descriptor 的 resolveModel 钩子从空目录与配置覆盖解析调
   })
   assert.equal(listed?.label, 'Qwen2.5 7B')
   assert.equal(listed?.maxOutputTokens, 2048)
+})
+
+test('17) 纯文本正文保持字符串形状，带图片的 user 正文映射成 text/image_url parts', async () => {
+  const captured: Captured = {}
+  const provider = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: capturingFetch(captured),
+  })
+
+  await drain(provider)
+  assert.deepEqual(captured.body?.messages, [{ role: 'user', content: 'hi' }])
+
+  const blocks = [
+    { type: 'text' as const, text: '看图' },
+    { type: 'image' as const, mediaType: 'image/png', data: 'AAAA' },
+  ]
+  await drain(provider, { messages: [{ role: 'user', content: blocks }] })
+  assert.deepEqual(captured.body?.messages, [{
+    role: 'user',
+    content: [
+      { type: 'text', text: '看图' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+    ],
+  }])
+})
+
+test('18) 空块数组、未知块类型与非法位置都按 INVALID_REQUEST 拒绝', async () => {
+  const provider = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => new Response('unreachable', { status: 500 })) as typeof fetch,
+  })
+
+  await expectFailure(provider, 'INVALID_REQUEST', {
+    messages: [{ role: 'user', content: [] }],
+  })
+  await expectFailure(provider, 'INVALID_REQUEST', {
+    messages: [{ role: 'user', content: [{ type: 'audio', data: 'x' } as never] }],
+  })
+  await expectFailure(provider, 'INVALID_REQUEST', {
+    messages: [{
+      role: 'assistant',
+      content: [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }],
+    }],
+  })
 })

@@ -1,5 +1,5 @@
 ---
-description: "通用 OpenAI 兼容 provider：任意 /chat/completions 端点，可配置 base URL、key 环境变量、请求头与名字；把 HTTP 与协议失败分类成稳定的 LlmProviderError 码；descriptor 带端点模型发现，另带按描述挂载用的 createOpenAIProviderFromConfig()。"
+description: "通用 OpenAI 兼容 provider：任意 /chat/completions 端点，可配置 base URL、key 环境变量、请求头与名字；把文本与内联 base64 图片内容块映射到 wire 上，把 HTTP 与协议失败分类成稳定的 LlmProviderError 码；descriptor 带端点模型发现，另带按描述挂载用的 createOpenAIProviderFromConfig()。"
 kind: "package-reference"
 ---
 
@@ -35,6 +35,25 @@ const provider = createOpenAICompatibleProvider({
 ```
 
 base 注册 provider `openai`，读 `OPENAI_API_KEY` 与 `OPENAI_BASE_URL`（默认 `https://api.openai.com/v1`）。
+
+### 用 user 消息发一张图片
+
+`user` 消息可以用内容块代替字符串。文本块变成 `{ type: 'text', text }` 片段；图片块变成 `image_url` 片段，URL 是 `data:<mediaType>;base64,<data>`：
+
+```text
+await provider.stream({ ...request, messages: [{
+  role: 'user',
+  content: [
+    { type: 'text', text: '这张图里是什么？' },
+    { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+  ],
+}] })
+// wire: { "role": "user", "content": [
+//   { "type": "text", "text": "这张图里是什么？" },
+//   { "type": "image_url", "image_url": { "url": "data:image/png;base64,iVBORw0KGgo=" } } ] }
+```
+
+字符串正文仍然按字符串发，纯文本请求的字节不变。空块数组、未知块类型、形状不对的图片块，以及不在 `user` 消息上的图片，都会在发请求之前抛 `LlmProviderError('INVALID_REQUEST')`。`system`、`tool` 与 assistant 的正文会被压成文本块拼起来的那串。
 
 ### 按描述挂载
 
@@ -81,13 +100,14 @@ const models = await ctx.llm.discoverModels('openai')
 | HTTP 429 | `RATE_LIMIT` |
 | HTTP 400 且正文匹配 `context`、`length` 或 `token` | `CONTEXT_WINDOW` |
 | 其它 4xx | `INVALID_REQUEST` |
+| 空或未知的内容块，或不在 `user` 消息上的图片 | `INVALID_REQUEST` |
 | HTTP 5xx、网络错误、缺少响应体、坏 SSE 或没有 finish reason | `PROVIDER_ERROR` |
 
 取消保持 `AbortError`，让注册表标成 `ABORTED`；适配器不吞、不重包。
 
 ## Understand the implementation
 
-消息映射成 `system`/`user`/`assistant`/`tool` wire 消息；assistant 工具调用用 `tool_calls`，工具结果带 `tool_call_id`。工具用 `function` 形状。请求总是流式并带 `stream_options.include_usage`，`reasoningEffort` 只在调用方给出时才作为 `reasoning_effort` 转发，`stop` 只在调用方给出时才作为 `stop` 转发。SSE 循环产出文本增量、按 index 累积工具调用分片、映射 `finish_reason`，最后按顺序发 `tool-call` 事件与一个带 usage 的 `done`。base URL 去掉尾部斜杠后拼 `/chat/completions`。
+消息映射成 `system`/`user`/`assistant`/`tool` wire 消息；字符串正文仍按字符串发，块数组映射成 content parts（`text` 到 `text`，`image` 到 `image_url` data URL）；assistant 工具调用用 `tool_calls`，工具结果带 `tool_call_id`。工具用 `function` 形状。请求总是流式并带 `stream_options.include_usage`，`reasoningEffort` 只在调用方给出时才作为 `reasoning_effort` 转发，`stop` 只在调用方给出时才作为 `stop` 转发。SSE 循环产出文本增量、按 index 累积工具调用分片、映射 `finish_reason`，最后按顺序发 `tool-call` 事件与一个带 usage 的 `done`。base URL 去掉尾部斜杠后拼 `/chat/completions`。
 
 `httpFailure(status, detail)` 是 HTTP 状态变失败码的唯一位置；流路径与探测路径共用它，而 `probeOpenAIModels()` 除它之外与聊天调用不共享任何东西——它发 `GET`、没有请求体、只解析 id。不是合法 JSON 的分片、没有 finish reason 就结束的流、没有响应体的响应都算 `PROVIDER_ERROR`，而不是被静默跳过：被截断的流是失败，不是部分成功。
 
@@ -103,7 +123,7 @@ const models = await ctx.llm.discoverModels('openai')
 
 ### What the model sees
 
-相同的 prompt 与工具 schema，被翻译成兼容 wire 格式；区别只在端点与模型名。
+相同的 prompt 与工具 schema，被翻译成兼容 wire 格式；区别只在端点与模型名。带图片的 user 消息会以文本片段加一个 `image_url` data URL 的形式到达。
 
 ### Token effect
 
@@ -115,7 +135,9 @@ const models = await ctx.llm.discoverModels('openai')
 
 ## Known Limitations and Deferred Work
 
-- **只支持 chat completions。** 没有 responses API、embedding 或图片。
+- **只支持 chat completions。** 没有 responses API、embedding，也没有图片生成。
+- **图片是内联的。** 图片块变成请求里的 `data:` URL；没有上传、没有附件引用、也没有请求字节预算，图片越大请求越大。
+- **图片只在 user 消息上。** `system`、`assistant`、`tool` 上的图片块报 `INVALID_REQUEST`，而不是被丢掉；工具结果仍是文本。
 - **发现只读 id。** `/models` 响应可能带更多字段，但只保留 `data[].id`，而且发现结果返回给调用方，不并进注册表目录。
 - **模型探测默认 10 秒超时。** `probeOpenAIModels()` 与 `probeOpenAIModelsFromConfig()` 默认给 `/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
 - **`reasoningEffort` 只转发，不解释。** 给出时会变成 wire 上的 `reasoning_effort`；端点是否认这个字段是端点的事。响应里的推理/思考内容仍然不映射到任何事件。

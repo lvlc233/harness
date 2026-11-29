@@ -1,5 +1,5 @@
 ---
-description: "The DeepSeek `LlmProvider`: `DeepSeekProvider`, `createDeepSeekProvider()`, plus `deepseekDescriptor` with endpoint model discovery and `createDeepSeekProviderFromConfig()` for mounting it by descriptor; maps a `ChatRequest` onto the OpenAI-compatible `/chat/completions` streaming endpoint, turns the SSE response back into `text-delta`, `tool-call`, and `done` events, and reports failures as `LlmProviderError` with stable codes."
+description: "The DeepSeek `LlmProvider`: `DeepSeekProvider`, `createDeepSeekProvider()`, plus `deepseekDescriptor` with endpoint model discovery and `createDeepSeekProviderFromConfig()` for mounting it by descriptor; maps a `ChatRequest` (including text and inline base64 image content blocks) onto the OpenAI-compatible `/chat/completions` streaming endpoint, turns the SSE response back into `text-delta`, `tool-call`, and `done` events, and reports failures as `LlmProviderError` with stable codes."
 kind: "package-reference"
 ---
 
@@ -128,6 +128,7 @@ authorization: Bearer <api key>
 | Request side | Wire form |
 |---|---|
 | `messages` with role `system` or `user` | `{ role, content }`, unchanged |
+| user message with content blocks | `{ role: 'user', content: [parts] }` where each part is a `text` part or an `image_url` part carrying `url: 'data:<mediaType>;base64,<data>'`; images are accepted only on `user`, and an empty or unknown block is `INVALID_REQUEST` |
 | assistant message with tool calls | `{ role: 'assistant', content: null }` when the content is `''`, plus `tool_calls: [{ id, type: 'function', function: { name, arguments } }]` |
 | assistant message without tool calls | `{ role: 'assistant', content }`, kept verbatim even when empty |
 | `role: 'tool'` message | `{ role: 'tool', content, tool_call_id: toolCallId }` |
@@ -232,7 +233,7 @@ The accumulator is a `Map` keyed by the wire index and starts at `call-<index>` 
 |---|---|
 | [`src/index.ts`](src/index.ts) | `deepseekDescriptor`, `resolveDeepSeekModel`, `createDeepSeekProviderFromConfig`, `probeDeepSeekModelsFromConfig`, `DeepSeekProvider`, `createDeepSeekProvider`, wire message and tool mapping, the SSE reader, tool-call assembly |
 | [`src/types.ts`](src/types.ts) | `DeepSeekOptions` |
-| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | The nineteen contract tests, all with an injected `fetch` |
+| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | The twenty-one contract tests, all with an injected `fetch` |
 
 </details>
 
@@ -244,7 +245,7 @@ The accumulator is a `Map` keyed by the wire index and starts at `call-<index>` 
 The adapter is one file; these are the places to read next.
 
 - [`src/index.ts`](src/index.ts) — the whole translation, including the descriptor, the builder, the probe, the SSE reader and the tool-call accumulator.
-- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) — nineteen contracts; `scriptedFetch` and `data()` show how to script an SSE stream without a network, `expectFailure()`/`expectProbeFailure()` pin the failure codes, and `withEnv()` shows how the config-construction tests restore `process.env`.
+- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) — twenty-one contracts; `scriptedFetch` and `data()` show how to script an SSE stream without a network, `expectFailure()`/`expectProbeFailure()` pin the failure codes, and `withEnv()` shows how the config-construction tests restore `process.env`.
 - [`../../core/llm/src/index.ts`](../../core/llm/src/index.ts) — the registry this provider is called through, including the error normalization a caller actually sees.
 - [DSH reference implementation](../../../../deepseek-harness/packages/llm/llm-deepseek/README.md) — the DeepSeek adapter in the reference implementation, for comparison.
 
@@ -257,7 +258,7 @@ This package writes the request, so it decides what the model sees — within wh
 
 ### What the model sees
 
-The messages array in caller order, mapped one-to-one: `system` and `user` messages unchanged, assistant messages with their `toolCalls` as OpenAI `tool_calls`, tool results as `tool` messages bound by `tool_call_id`. The tools declaration passes the caller's name, description, and JSON Schema `parameters` through unread. The model name comes from `route.model`, and `max_tokens`, `temperature`, and `stop` are sent only when the caller set them. The adapter adds no system prompt, no preamble, and no metadata, and it rewrites nothing beyond the null-content rule for an empty assistant message that carries tool calls.
+The messages array in caller order, mapped one-to-one: `system` and string-content `user` messages unchanged, a block-content `user` message as its text parts plus an `image_url` data URL, assistant messages with their `toolCalls` as OpenAI `tool_calls`, tool results as `tool` messages bound by `tool_call_id`. The tools declaration passes the caller's name, description, and JSON Schema `parameters` through unread. The model name comes from `route.model`, and `max_tokens`, `temperature`, and `stop` are sent only when the caller set them. The adapter adds no system prompt, no preamble, and no metadata, and it rewrites nothing beyond the null-content rule for an empty assistant message that carries tool calls.
 
 ### Token effect
 
@@ -272,6 +273,7 @@ DeepSeek caches prompt prefixes server-side, and this adapter keeps that prefix 
 
 These are current constraints of the adapter, not a task backlog.
 
+- **Images are inline base64 and user-only.** An `image` block becomes an `image_url` data URL inside the request — there is no upload, attachment reference, or request-byte budget — and an image on any role but `user` is `INVALID_REQUEST` instead of being dropped.
 - **Tool calls are buffered.** They are yielded only after the last SSE chunk, because their arguments accumulate across fragments; a UI cannot show arguments streaming in.
 - **One choice only.** `choices[0]` is read and `n` is never sent; extra choices would be ignored.
 - **Finish reasons collapse.** Only `tool_calls` and `length` survive; every other value, including vendor-specific ones such as a content filter, becomes `stop`.
@@ -295,7 +297,7 @@ These are current constraints of the adapter, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate; `DeepSeekProvider`, `createDeepSeekProvider`, `deepseekDescriptor`, `createDeepSeekProviderFromConfig`, and `DeepSeekOptions` carry JSDoc.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty inject `fetch`, so no test needs a key or a network. The descriptor and config-construction tests save and restore `process.env` around every override.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty-one inject `fetch`, so no test needs a key or a network. The descriptor and config-construction tests save and restore `process.env` around every override.
 - `package.json` exports only `.` → `src/index.ts`. It declares `cordis` as a peer dependency although `src/index.ts` imports nothing from it: the adapter is a provider value, not a Cordis service, and the dependency is there for the package layout rather than for this code.
 - The tests build SSE responses from `data: <json>\n\n` strings; adding a contract usually means adding one scripted chunk sequence, and failures are asserted through `expectFailure()` so the code, not the message, is the contract.
 

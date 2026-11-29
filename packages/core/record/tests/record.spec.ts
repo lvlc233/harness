@@ -97,6 +97,32 @@ test('deriveMessages applies the built-in projections in seq order', async () =>
   ])
 })
 
+test('user content blocks survive derivation, plain text keeps the old shape', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r4b'))
+  record.append('user/message', { content: '看图' })
+  record.append('user/message', {
+    content: '看图',
+    blocks: [
+      { type: 'text', text: '看图' },
+      { type: 'image', mediaType: 'image/png', data: 'AAAA' },
+    ],
+  })
+
+  assert.deepEqual(record.deriveMessages(), [
+    { role: 'user', content: '看图' },
+    {
+      role: 'user',
+      content: '看图',
+      blocks: [
+        { type: 'text', text: '看图' },
+        { type: 'image', mediaType: 'image/png', data: 'AAAA' },
+      ],
+    },
+  ])
+  assert.ok(Object.isFrozen(record.events()[1]?.data), '带块的事件负载同样被冻结')
+})
+
 test('custom projections override built-ins and can be unregistered', async () => {
   const ctx = await boot()
   const record = ctx.records.create(rid('r5'))

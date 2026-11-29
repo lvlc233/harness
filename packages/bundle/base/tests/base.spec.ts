@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { createHarness } from '../src/index.ts'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { readOnlyToolPolicy } from '@new-harness/tool-policy'
-import type { ChatRequest, ProviderFactory } from '@new-harness/llm'
+import type { ChatRequest, LlmContent, ProviderFactory } from '@new-harness/llm'
 
 /** 每次调用固定回一段文本的 provider。 */
 const say = (text: string): ProviderFactory => () => ({
@@ -19,6 +19,16 @@ const say = (text: string): ProviderFactory => () => ({
     yield { type: 'done', finishReason: 'stop' }
   },
 })
+
+/**
+ * 把消息正文压成文本，供测试做字符串断言。
+ * @param content - 消息正文；字符串或内容块数组。
+ * @returns 字符串本身，或文本块拼起来的内容。
+ */
+function textOf(content: LlmContent | undefined): string {
+  if (typeof content === 'string') return content
+  return (content ?? []).map((block) => (block.type === 'text' ? block.text : '')).join('')
+}
 
 /**
  * 建一个临时 cwd 与 home。
@@ -106,7 +116,7 @@ test('5) maxHistoryChars 让旧历史在请求前被压缩', async () => {
   }
   const last = requests.at(-1)!
   assert.ok(last.messages.some((message) => (
-    message.role === 'user' && message.content.startsWith('[Earlier conversation omitted:')
+    message.role === 'user' && textOf(message.content).startsWith('[Earlier conversation omitted:')
   )))
   await harness.dispose()
 })
@@ -148,7 +158,7 @@ test('8) AGENTS.md 进入 system prompt', async () => {
   await harness.agent.whenIdle()
   const system = requests[0]?.messages[0]
   assert.equal(system?.role, 'system')
-  assert.match(system?.content ?? '', /PROJECT RULE: use tabs/)
+  assert.match(textOf(system?.content), /PROJECT RULE: use tabs/)
   await harness.dispose()
 })
 test('9) <home>/skills 下的技能可被 skill_load 加载', async () => {
@@ -182,8 +192,8 @@ test('10) preset 替换默认 system prompt，缺失时报错', async () => {
   harness.agent.send({ content: 'hi' })
   await harness.agent.whenIdle()
   const system = requests[0]?.messages[0]
-  assert.match(system?.content ?? '', /PRESET: answer PONG/)
-  assert.doesNotMatch(system?.content ?? '', /You are a coding agent/)
+  assert.match(textOf(system?.content), /PRESET: answer PONG/)
+  assert.doesNotMatch(textOf(system?.content), /You are a coding agent/)
   await harness.dispose()
 
   await assert.rejects(() => createHarness({ cwd, home, preset: 'missing', llmFactory: factory }), /not found/)
@@ -224,7 +234,7 @@ test('12) system prompt 包含环境信息', async () => {
   const harness = await createHarness({ cwd, home, llmFactory: factory })
   harness.agent.send({ content: 'hi' })
   await harness.agent.whenIdle()
-  const system = requests[0]?.messages[0]?.content ?? ''
+  const system = textOf(requests[0]?.messages[0]?.content)
   assert.match(system, /Current time:/)
   assert.match(system, new RegExp(`Working directory: ${cwd.replace(/\\/g, '\\\\')}`))
   await harness.dispose()
@@ -343,7 +353,7 @@ You are a locked mode.
   const second = await createHarness({ cwd, home, resume: true, llmFactory: capture })
   second.agent.send({ content: 'hi' })
   await second.agent.whenIdle()
-  assert.match(requests[0]?.messages[0]?.content ?? '', /locked mode/)
+  assert.match(textOf(requests[0]?.messages[0]?.content), /locked mode/)
   assert.deepEqual(requests[0]?.tools?.map((tool) => tool.name), ['read_file'])
   await second.dispose()
 })
@@ -487,7 +497,7 @@ test('27) workflow carry 把上一步结果带进下一步', async () => {
   const echo: ProviderFactory = () => ({
     async *stream(request) {
       const last = request.messages.at(-1)
-      yield { type: 'text-delta', text: last?.content ?? '' }
+      yield { type: 'text-delta', text: textOf(last?.content) }
       yield { type: 'done', finishReason: 'stop' }
     },
   })
@@ -540,7 +550,7 @@ You are CHILD PRESET.
     { agent: harness.agent.agent },
   )
   assert.equal(execution.results[0]?.isError, false)
-  assert.match(requests[0]?.messages[0]?.content ?? '', /CHILD PRESET/)
+  assert.match(textOf(requests[0]?.messages[0]?.content), /CHILD PRESET/)
   assert.ok(models.includes('child-preset-model'))
   assert.ok(!requests[0]?.tools?.some((tool) => tool.name === 'run_command'))
   assert.ok(requests[0]?.tools?.some((tool) => tool.name === 'read_file'))
@@ -662,14 +672,14 @@ DEFAULT CHILD MODE.
     { agent: harness.agent.agent },
   )
   assert.equal(execution.results[0]?.isError, false)
-  assert.match(requests[0]?.messages[0]?.content ?? '', /DEFAULT CHILD MODE/)
+  assert.match(textOf(requests[0]?.messages[0]?.content), /DEFAULT CHILD MODE/)
   await harness.dispose()
 })
 test('35) workflow dependsOn 把依赖结果带进下一步', async () => {
   const { cwd, home } = await dirs()
   const echo: ProviderFactory = () => ({
     async *stream(request) {
-      yield { type: 'text-delta', text: request.messages.at(-1)?.content ?? '' }
+      yield { type: 'text-delta', text: textOf(request.messages.at(-1)?.content) }
       yield { type: 'done', finishReason: 'stop' }
     },
   })
@@ -716,7 +726,7 @@ test('37) team dependsOn 分波次执行', async () => {
   const { cwd, home } = await dirs()
   const echo: ProviderFactory = () => ({
     async *stream(request) {
-      yield { type: 'text-delta', text: request.messages.at(-1)?.content ?? '' }
+      yield { type: 'text-delta', text: textOf(request.messages.at(-1)?.content) }
       yield { type: 'done', finishReason: 'stop' }
     },
   })

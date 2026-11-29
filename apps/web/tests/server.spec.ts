@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import type { ChatRequest, ProviderFactory } from '@new-harness/llm'
+import type { ChatRequest, LlmContent, ProviderFactory } from '@new-harness/llm'
 import { DEFAULT_BUNDLE_NAMES } from '@new-harness/profile'
 import { startWebHost } from '../src/server.ts'
 
@@ -23,6 +23,16 @@ const factory: ProviderFactory = () => ({
 
 /** 新前端产物是否已构建；`dist/` 不进 git，缺失时服务端回落到内联页面。 */
 const distBuilt = existsSync(new URL('../../client/dist/index.html', import.meta.url))
+
+/**
+ * 把消息正文压成文本，供测试做字符串断言。
+ * @param content - 消息正文；字符串或内容块数组。
+ * @returns 字符串本身，或文本块拼起来的内容。
+ */
+function textOf(content: LlmContent | undefined): string {
+  if (typeof content === 'string') return content
+  return (content ?? []).map((block) => (block.type === 'text' ? block.text : '')).join('')
+}
 
 /** 测试里拼一个 ui-plugins 插件包所需的最小清单。 */
 interface TestPlugin {
@@ -314,7 +324,7 @@ test('6) 按模式新建会话', async () => {
     assert.equal(chat.status, 200)
     await chat.text()
     assert.equal(requests[0]?.messages[0]?.role, 'system')
-    assert.match(requests[0]?.messages[0]?.content ?? '', /PONG/)
+    assert.match(textOf(requests[0]?.messages[0]?.content), /PONG/)
   } finally {
     await host.close()
   }
@@ -437,7 +447,7 @@ test('10) 模式编辑 API 与新建会话', async () => {
     })
     assert.equal(chat.status, 200)
     await chat.text()
-    assert.match(requests[0]?.messages[0]?.content ?? '', /EDITOR/)
+    assert.match(textOf(requests[0]?.messages[0]?.content), /EDITOR/)
     const deleted = await fetch(`${host.url}/api/modes/editor`, { method: 'DELETE' })
     assert.equal(deleted.status, 200)
     const listed = await (await fetch(`${host.url}/api/modes`)).json() as { modes: Array<{ name: string }> }

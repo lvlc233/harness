@@ -198,6 +198,42 @@ test('request maps assistant tool calls, tool results, tools and options to the 
   }])
 })
 
+test('user content blocks map to image_url parts while plain text keeps the string shape', async () => {
+  const captured: { url?: string; init?: RequestInit } = {}
+  const provider = new DeepSeekProvider({
+    apiKey: 'test-key',
+    fetch: scriptedFetch([data({ choices: [{ delta: {}, finish_reason: 'stop' }] })], captured),
+  })
+  const wireMessages = (): unknown => (
+    JSON.parse(String(captured.init?.body)) as Record<string, any>
+  ).messages
+
+  await collect(provider.stream(request()))
+  assert.deepEqual(wireMessages(), [{ role: 'user', content: '你好' }])
+
+  await collect(provider.stream(request({
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: '看图' },
+        { type: 'image', mediaType: 'image/jpeg', data: 'BBBB' },
+      ],
+    }],
+  })))
+  assert.deepEqual(wireMessages(), [{
+    role: 'user',
+    content: [
+      { type: 'text', text: '看图' },
+      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,BBBB' } },
+    ],
+  }])
+
+  await expectFailure(
+    provider.stream(request({ messages: [{ role: 'user', content: [] }] })),
+    'INVALID_REQUEST',
+  )
+})
+
 test('fragmented tool calls are assembled in index order', async () => {
   const provider = new DeepSeekProvider({ apiKey: 'test-key', fetch: scriptedFetch([
     data({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'read', arguments: '' } }] } }] }),

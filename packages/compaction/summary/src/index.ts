@@ -8,7 +8,7 @@
  */
 
 import { compactMessages } from '@new-harness/compaction-basic'
-import type { LlmMessage, ModelRoute } from '@new-harness/llm'
+import type { LlmContent, LlmMessage, ModelRoute } from '@new-harness/llm'
 
 /** 压缩器需要的模型调用面；`LlmRegistry` 满足这个形状。 */
 export interface SummarizerLlm {
@@ -47,12 +47,26 @@ const DEFAULT_KEEP_RECENT = 8
 const DEFAULT_SUMMARY_MAX = 2_000
 
 /**
+ * 估算一段正文占用的字符数：块数组只累加文本块，图片字节不计入预算。
+ * @param content - 消息正文。
+ * @returns 字符数。
+ */
+function contentSize(content: LlmContent): number {
+  if (typeof content === 'string') return content.length
+  let size = 0
+  for (const block of content) {
+    if (block.type === 'text') size += block.text.length
+  }
+  return size
+}
+
+/**
  * 估算一条消息的字符数。
  * @param message - 消息。
  * @returns 正文字符数加工具调用参数长度。
  */
 function sizeOf(message: LlmMessage): number {
-  let size = message.content.length
+  let size = contentSize(message.content)
   if (message.role === 'assistant' && message.toolCalls !== undefined) {
     for (const call of message.toolCalls) size += call.name.length + call.arguments.length
   }

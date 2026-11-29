@@ -89,6 +89,35 @@ function isStopList(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.length > 0 && value.every((entry) => isNonEmptyString(entry))
 }
 
+/**
+ * 校验一条消息的正文：字符串直接通过，块数组必须非空且每块形状合法。
+ *
+ * 只拦形状，不判语义：哪种角色能带图、某个端点接不接受图片由适配器决定。
+ * @param role - 该消息的角色，用于错误消息。
+ * @param content - 待校验的正文。
+ */
+function assertValidContent(role: string, content: unknown): void {
+  if (typeof content === 'string') return
+  if (!Array.isArray(content)) {
+    invalid(`role="${role}" content must be a string or an array of content blocks`)
+  }
+  if (content.length === 0) invalid('content blocks must not be empty')
+  for (const block of content as readonly Record<string, unknown>[]) {
+    if (block?.type === 'text') {
+      if (typeof block.text !== 'string') invalid('text blocks require a string text')
+      continue
+    }
+    if (block?.type === 'image') {
+      if (!isNonEmptyString(block.mediaType)) {
+        invalid('image blocks require a non-empty mediaType')
+      }
+      if (!isNonEmptyString(block.data)) invalid('image blocks require non-empty base64 data')
+      continue
+    }
+    invalid(`unsupported content block type "${String(block?.type)}"`)
+  }
+}
+
 /** 校验请求的最小契约；只拦调用方笔误，不替 provider 判断模型语义。 */
 function assertValidRequest(request: ChatRequest): void {
   if (!isNonEmptyString(request.route?.provider)) invalid('route.provider must be a non-empty string')
@@ -97,6 +126,8 @@ function assertValidRequest(request: ChatRequest): void {
     invalid('messages must contain at least one message')
   }
   for (const message of request.messages) {
+    // 正文必填：字符串或非空内容块数组，形状不对时在到达 provider 前拦下。
+    assertValidContent(message.role, message.content)
     // tool 结果必须能对回某次调用，否则 provider 无法把它接进对话。
     if (message.role === 'tool' && !isNonEmptyString(message.toolCallId)) {
       invalid('role="tool" messages require a non-empty toolCallId')

@@ -81,11 +81,16 @@ async function drain(provider: LlmProvider, overrides: Partial<ChatRequest> = {}
  * 断言一次流式调用以指定的分类失败结束。
  * @param provider - 被调用的 provider。
  * @param code - 期望的失败码。
+ * @param overrides - 覆盖基础请求的字段。
  * @returns 捕获到的错误。
  */
-async function expectFailure(provider: LlmProvider, code: string): Promise<LlmProviderError> {
+async function expectFailure(
+  provider: LlmProvider,
+  code: string,
+  overrides: Partial<ChatRequest> = {},
+): Promise<LlmProviderError> {
   try {
-    for await (const _event of provider.stream(baseRequest())) { /* drain */ }
+    for await (const _event of provider.stream(baseRequest(overrides))) { /* drain */ }
   } catch (error) {
     assert.ok(error instanceof LlmProviderError, `expected LlmProviderError, got ${String(error)}`)
     assert.equal(error.code, code)
@@ -558,6 +563,47 @@ test('18) stop 映射到 stop_sequences，未给出时不出现', async () => {
     { stop: ['END', '\n\nHuman:'] },
   )
   assert.deepEqual(stopping.body?.stop_sequences, ['END', '\n\nHuman:'])
+})
+
+test('20) 纯文本正文保持字符串形状，带图片的 user 正文映射成 image block', async () => {
+  const captured: Captured = {}
+  const provider = createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(captured) })
+
+  await drain(provider)
+  assert.deepEqual(captured.body?.messages, [{ role: 'user', content: 'hi' }])
+
+  const blocks = [
+    { type: 'text' as const, text: '看图' },
+    { type: 'image' as const, mediaType: 'image/png', data: 'AAAA' },
+  ]
+  await drain(provider, { messages: [{ role: 'user', content: blocks }] })
+  assert.deepEqual(captured.body?.messages, [{
+    role: 'user',
+    content: [
+      { type: 'text', text: '看图' },
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+    ],
+  }])
+})
+
+test('21) 空块数组、未知块类型与非 user 位置的图片按 INVALID_REQUEST 拒绝', async () => {
+  const provider = createAnthropicProvider({
+    apiKey: 'k',
+    fetch: (async () => new Response('unreachable', { status: 500 })) as typeof fetch,
+  })
+
+  await expectFailure(provider, 'INVALID_REQUEST', {
+    messages: [{ role: 'user', content: [] }],
+  })
+  await expectFailure(provider, 'INVALID_REQUEST', {
+    messages: [{ role: 'user', content: [{ type: 'audio', data: 'x' } as never] }],
+  })
+  await expectFailure(provider, 'INVALID_REQUEST', {
+    messages: [{
+      role: 'assistant',
+      content: [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }],
+    }],
+  })
 })
 
 test('19) descriptor 的 resolveModel 钩子从空目录与配置覆盖解析调用能力', async () => {

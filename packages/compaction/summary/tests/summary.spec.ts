@@ -7,6 +7,16 @@ import assert from 'node:assert/strict'
 import type { LlmMessage } from '@new-harness/llm'
 import { createSummarizingCompactor } from '../src/index.ts'
 
+/**
+ * 把消息正文压成文本，供测试做字符串断言。
+ * @param content - 消息正文；字符串或内容块数组。
+ * @returns 字符串本身，或文本块拼起来的内容。
+ */
+function textOf(content: LlmMessage['content'] | undefined): string {
+  if (typeof content === 'string') return content
+  return (content ?? []).map((block) => (block.type === 'text' ? block.text : '')).join('')
+}
+
 /** 测试路由。 */
 const ROUTE = { provider: 'stub', model: 'stub' } as const
 
@@ -52,7 +62,7 @@ test('2) 超预算时摘要旧前缀，保留最近 user 之后的消息', async
   assert.equal(fake.requests.length, 1)
   assert.equal(fake.requests[0]?.messages[0]?.role, 'system')
   assert.equal(compacted[0]?.role, 'user')
-  assert.match(compacted[0]?.content ?? '', /^\[Summary of earlier conversation\]\nSUMMARY/)
+  assert.match(textOf(compacted[0]?.content), /^\[Summary of earlier conversation\]\nSUMMARY/)
   assert.equal(compacted.at(-1)?.content, 'recent question')
 })
 
@@ -65,7 +75,7 @@ test('3) 模型失败时回退到确定性压缩', async () => {
     { role: 'user', content: 'recent' },
   ]
   const compacted = await compact(messages)
-  assert.ok(compacted.every((message) => !message.content.startsWith('[Summary of earlier conversation]')))
+  assert.ok(compacted.every((message) => !textOf(message.content).startsWith('[Summary of earlier conversation]')))
 })
 
 test('4) 没有 user 边界时不调用模型', async () => {

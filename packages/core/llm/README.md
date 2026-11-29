@@ -1,5 +1,5 @@
 ---
-description: "The `LlmRegistry` service behind `ctx.llm`: provider registration by route, a display model catalog merged with per-provider configuration, adapter-resolved exact model capabilities for call preparation, call-parameter validation, minimal request validation, deep-frozen requests, passthrough streaming that always ends in exactly one terminal event with a stable failure code, reply aggregation, endpoint model discovery, and the six `LLM_*` error codes."
+description: "The `LlmRegistry` service behind `ctx.llm`: provider registration by route, a display model catalog merged with per-provider configuration, adapter-resolved exact model capabilities for call preparation, call-parameter validation, minimal request validation including text/image content blocks, deep-frozen requests, passthrough streaming that always ends in exactly one terminal event with a stable failure code, reply aggregation, endpoint model discovery, and the six `LLM_*` error codes."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm` provides `ctx.llm` — an `LlmRegistry` service that owns a provider registry, validates a `ChatRequest` against a minimal contract, deep-copies and freezes it, builds a provider for `route.provider`, and then either forwards that provider's `StreamEvent` stream untouched or aggregates it into a `ChatReply`. Every stream it forwards ends with exactly one terminal event — `done` on success, `error` on failure, `aborted` on cancellation — and adapters classify their failures through `LlmProviderError`, so callers branch on stable codes instead of parsing messages. It holds no model connection and performs no HTTP: providers are registered from outside and keep their connection details in their own closures. A provider can also be mounted from a descriptor — identity, environment-variable names, a display model catalog, and optional `resolveModel` / `probeModels` hooks — with an optional configuration overlay. The merged catalog is the display face: `listProviders()`, `listModels()`, and `resolveModel()` read it for `/api/models` and UI listings. The call face is separate: `prepareCall()` awaits the adapter's `resolveModel` hook for that exact model's capabilities, validates or materializes call controls (`reasoningEffort`, `maxTokens`, `temperature`, `stop`) against what it returns without inventing defaults, and treats a missing hook or an undefined answer as “model not listed” (no model-level validation). `discoverModels(provider)` asks the endpoint which models it actually serves. Mount it when a loop, a tool executor, or a UI needs one provider-neutral way to call a model. Mounting the service starts nothing; until a provider is registered, `stream()` throws `LLM_NO_PROVIDER` and `call()` rejects with it.
+`@new-harness/llm` provides `ctx.llm` — an `LlmRegistry` service that owns a provider registry, validates a `ChatRequest` against a minimal contract, deep-copies and freezes it, builds a provider for `route.provider`, and then either forwards that provider's `StreamEvent` stream untouched or aggregates it into a `ChatReply`. `LlmMessage.content` is `LlmContent`: a plain string, or a non-empty array of content blocks — this slice carries `text` blocks and inline base64 `image` blocks, so a user turn can hand the model a picture without changing any text-only request bytes. The registry checks only the block structure; each adapter owns the wire mapping. Every stream it forwards ends with exactly one terminal event — `done` on success, `error` on failure, `aborted` on cancellation — and adapters classify their failures through `LlmProviderError`, so callers branch on stable codes instead of parsing messages. It holds no model connection and performs no HTTP: providers are registered from outside and keep their connection details in their own closures. A provider can also be mounted from a descriptor — identity, environment-variable names, a display model catalog, and optional `resolveModel` / `probeModels` hooks — with an optional configuration overlay. The merged catalog is the display face: `listProviders()`, `listModels()`, and `resolveModel()` read it for `/api/models` and UI listings. The call face is separate: `prepareCall()` awaits the adapter's `resolveModel` hook for that exact model's capabilities, validates or materializes call controls (`reasoningEffort`, `maxTokens`, `temperature`, `stop`) against what it returns without inventing defaults, and treats a missing hook or an undefined answer as “model not listed” (no model-level validation). `discoverModels(provider)` asks the endpoint which models it actually serves. Mount it when a loop, a tool executor, or a UI needs one provider-neutral way to call a model. Mounting the service starts nothing; until a provider is registered, `stream()` throws `LLM_NO_PROVIDER` and `call()` rejects with it.
 
 ## Table of Contents
 
@@ -141,6 +141,23 @@ const reply = await ctx.llm.call({
 // { text: 'hi', toolCalls: [], finishReason: 'stop' }
 ```
 
+### Carry an image with a message
+
+`LlmMessage.content` is a plain string or a non-empty array of content blocks. Two block types exist in this slice: `{ type: 'text', text }` and `{ type: 'image', mediaType, data }`, where `data` is base64 bytes without the `data:` prefix. The image shape is transitional — wiring an attachment service and image offload comes next, and only the block shape plus the adapter mapping change then. A string stays a string, so a text-only request keeps its exact wire bytes.
+
+```text
+import type { LlmContent } from './src/index.ts'
+
+const content: LlmContent = [
+  { type: 'text', text: 'What is in this picture?' },
+  { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+]
+
+await ctx.llm.call({ route, messages: [{ role: 'user', content }] })
+```
+
+The registry checks the block structure only: the array must be non-empty, a `text` block needs a string `text`, an `image` block needs a non-empty `mediaType` and non-empty base64 `data`, and an unknown `type` is `LLM_INVALID_REQUEST`. Which role may carry an image and how the block reaches the wire belongs to the adapter: the OpenAI-compatible adapters turn image blocks into `image_url` data URLs and Anthropic turns them into base64 `image` sources, both accepting them on `role: 'user'` only, and tool results stay text.
+
 ### Stream and forward events
 
 ```text
@@ -186,6 +203,7 @@ Request validation happens at call time, synchronously, and always before the pr
 
 - `route.provider` and `route.model` must be non-empty after trimming.
 - `messages` must be a non-empty array.
+- Every message's `content` must be a string or a non-empty content block array: a `text` block needs a string `text`, an `image` block a non-empty `mediaType` and non-empty base64 `data`, and an unknown block `type` is rejected.
 - A `role: 'tool'` message must carry a non-empty `toolCallId`.
 - `toolCalls` may appear only on `assistant` messages, must be an array, and each entry needs a non-empty `callId`, a non-empty `name`, and a string `arguments`.
 - `maxTokens`, when present, must be a positive integer.
@@ -377,8 +395,8 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `mountProvider`, `configure`, `listProviders`, `listModels`, `resolveModel` (display face), `prepareCall` (adapter capability lookup), `discoverModels`, `mergeModelCatalog`, `has`, `stream`, `call`, descriptor/config validation, catalog merging, copy/freeze, terminal-event forwarding, error normalization, the `ctx.llm` augmentation, default export |
-| [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `LlmFailureCode`, `LlmProviderFailureCode`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmInputModality`, `LlmSystemPromptUpdate`, `LlmReasoningEffort`, `LlmModelInfo`, `LlmProbeRoute`, `LlmModelProbeInput`, `LlmModelProbe`, `LlmModelResolveInput`, `LlmModelResolver`, `LlmProviderDescriptor`, `LlmProviderConfig`, `LlmProviderInfo`, `LlmCallControls`, `LlmPreparedCall`, `LlmProviderCreateInput`, `LlmProviderBuilder`, `LlmErrorCode`, `LlmProviderError`, `LlmError` |
-| [`tests/llm.spec.ts`](tests/llm.spec.ts) | The twenty-nine contract tests, all against scripted providers |
+| [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `TextBlock`, `ImageBlock`, `ContentBlock`, `LlmContent`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `LlmFailureCode`, `LlmProviderFailureCode`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmInputModality`, `LlmSystemPromptUpdate`, `LlmReasoningEffort`, `LlmModelInfo`, `LlmProbeRoute`, `LlmModelProbeInput`, `LlmModelProbe`, `LlmModelResolveInput`, `LlmModelResolver`, `LlmProviderDescriptor`, `LlmProviderConfig`, `LlmProviderInfo`, `LlmCallControls`, `LlmPreparedCall`, `LlmProviderCreateInput`, `LlmProviderBuilder`, `LlmErrorCode`, `LlmProviderError`, `LlmError` |
+| [`tests/llm.spec.ts`](tests/llm.spec.ts) | The thirty-one contract tests, all against scripted providers |
 
 </details>
 
@@ -390,7 +408,7 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 The package-level contract is enough for most callers; read these when you need the mechanics underneath it.
 
 - [`src/types.ts`](src/types.ts) — every shape in the layer and no behavior; the comments explain why `model` is opaque to the registry, why the catalog carries structure without vendor values, why the capability hook takes the model plus the current config, and why discovery input has no model.
-- [`tests/llm.spec.ts`](tests/llm.spec.ts) — twenty-nine contracts against scripted providers: registration, descriptor mounting, catalog merging, configuration diagnostics, call preparation through the adapter capability hook, validation, terminal-event guarantees, failure-code mapping, passthrough, aggregation, freezing, cancellation, fiber-scoped registration, and model discovery.
+- [`tests/llm.spec.ts`](tests/llm.spec.ts) — thirty-one contracts against scripted providers: registration, descriptor mounting, catalog merging, configuration diagnostics, call preparation through the adapter capability hook, validation including content blocks, terminal-event guarantees, failure-code mapping, passthrough, aggregation, freezing, cancellation, fiber-scoped registration, and model discovery.
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts) — a provider that fills this contract against a real HTTP API, with an injected `fetch` so it stays testable.
 - [DSH reference implementation](../../../../deepseek-harness/packages/llm/llm/README.md) — the larger provider-neutral service in the reference implementation, for comparison.
 
@@ -407,7 +425,7 @@ The messages the caller built, in caller order, with `role`, `content`, `toolCal
 
 ### Token effect
 
-None. The package does not count, estimate, truncate, or cap tokens; `maxTokens` travels as given, and `usage` in a reply is whatever the provider reported. `prepareCall()` can materialize `maxTokens` from a model's `maxOutputTokens`, but only into its own returned object — nothing is injected into the prompt, so the registry adds zero tokens by itself.
+None. The package does not count, estimate, truncate, or cap tokens; `maxTokens` travels as given, and `usage` in a reply is whatever the provider reported. Image bytes are not counted or estimated either — visual tokens are the provider's accounting, and `prepareCall()` can materialize `maxTokens` but only into its own returned object — nothing is injected into the prompt, so the registry adds zero tokens by itself.
 
 ### KV Cache effect
 
@@ -430,6 +448,9 @@ These are current constraints of the contract, not a task backlog.
 - **The registry validates discovery and capability structure, not vendor facts.** A result that passes the catalog rules is returned as given; a result with a non-string id or a bad optional field is rejected wholesale.
 - **No default invention.** Missing `contextWindow`, `maxOutputTokens`, or `reasoningEfforts` stay absent; `prepareCall()` leaves those values `undefined` instead of guessing.
 - **`prepareCall()` does not mutate requests.** It returns values; putting them into a `ChatRequest` is the caller's spread.
+- **Image blocks are inline base64.** The bytes live in the message itself; there is no attachment service, no durable image offload, and no per-request image byte budget. Moving to attachment references changes this block shape and the adapters' mapping only.
+- **Images are only valid on user messages.** All three adapters reject an `image` block on `system`, `assistant`, or `tool` with `INVALID_REQUEST` instead of dropping it; tool results stay text.
+- **Compaction budgets count text only.** The shared compaction packages measure text characters; image bytes do not count toward their budgets and are never truncated.
 - **Request data must be plain JSON.** `Date`, `Map`, `Set`, `Buffer`, and class instances are rejected with `LLM_INVALID_REQUEST` naming the offending path; they are never silently converted, so the caller must serialize such values before building the request.
 - **No cancellation of its own.** The signal is forwarded untouched; the registry neither aborts nor translates it, but a provider that stops because of it produces an `aborted` terminal event.
 - **Provider construction failures are still synchronous.** A factory or builder that throws makes `stream()` throw `LLM_PROVIDER_FAILED` before a stream exists, rather than returning a stream whose only event is an error.
@@ -444,7 +465,7 @@ These are current constraints of the contract, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate (and the client workspace check); `LlmRegistry`, `LlmError`, `LlmProviderError`, and every exported type carry JSDoc with `@param`/`@returns`, and every public method documents each parameter and its return value.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty-nine use scripted providers only, so no test needs a key or a network.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's thirty-one use scripted providers only, so no test needs a key or a network.
 - `package.json` exports only `.` → `src/index.ts`; `cordis` is the only peer dependency, and the package imports nothing else.
 - Validation is deliberately conservative: it names the exact failing field and stops there, because a registry that guessed at model semantics would have to be updated with every provider. The descriptor catalog follows the same rule — structure is checked, vendor facts are not invented; the call face asks the adapter for the exact model instead of reading the catalog.
 - The six error codes keep failures distinguishable: a request typo is `LLM_INVALID_REQUEST`, a bad control/config value is the matching config code, a usable-looking but unconfigured provider is `LLM_PROVIDER_CONFIG`, and a provider with no probe is `LLM_DISCOVERY_UNSUPPORTED` rather than a generic failure.

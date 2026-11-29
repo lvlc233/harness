@@ -27,9 +27,26 @@ export interface AssistantToolCall {
   readonly arguments: string
 }
 
+/**
+ * 用户消息里的一段内容块：文本或内联图片。
+ *
+ * 形状与 `@new-harness/llm` 的 `ContentBlock` 对齐，但这里不复用它的类型：
+ * record 不依赖 llm 包。图片用内联 base64，是过渡形状——下一步接附件服务与
+ * offload 时换成附件引用，事件里的文本仍然是同一条 `content`。
+ */
+export type MessageBlock =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image'; readonly mediaType: string; readonly data: string }
+
 /** 从日志派生出来的一条模型可见消息。 */
 export type Message =
-  | { readonly role: 'user'; readonly content: string }
+  | {
+    readonly role: 'user'
+    /** 扁平文本；带块时是各文本块拼起来的那份，供标题、检索与旧读取方使用。 */
+    readonly content: string
+    /** 带块时的事件内容块，按原顺序；纯文本消息没有这个字段。 */
+    readonly blocks?: readonly MessageBlock[]
+  }
   | { readonly role: 'assistant'; readonly content: string; readonly toolCalls?: readonly AssistantToolCall[] }
   | {
     readonly role: 'tool'
@@ -67,8 +84,8 @@ export interface RecordEventMap {
   'assistant/attempt': { step: number; outcome: 'failed' | 'cancelled'; error?: string }
   /** 一步结束；记录这一步发出的工具调用数。 */
   'step/end': { index: number; toolCalls: number }
-  /** 一条用户提示词。 */
-  'user/message': { content: string }
+  /** 一条用户提示词；`content` 是扁平文本，`blocks` 承载带图片时的完整内容。 */
+  'user/message': { content: string; blocks?: readonly MessageBlock[] }
   /** 一条 assistant 回复；可携带它请求的工具调用与本次模型调用的 token 用量。 */
   'assistant/message': { content: string; toolCalls?: readonly AssistantToolCall[]; usage?: TokenUsage }
   /** 一条 tool 结果，绑定到它所应答的调用；`isError` 区分失败与正常文本。 */

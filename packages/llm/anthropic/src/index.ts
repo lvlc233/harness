@@ -11,7 +11,9 @@
 import { LlmProviderError, mergeModelCatalog } from '@new-harness/llm'
 import type {
   ChatRequest,
+  ContentBlock,
   FinishReason,
+  LlmContent,
   LlmMessage,
   LlmModelInfo,
   LlmModelProbeInput,
@@ -19,6 +21,7 @@ import type {
   LlmProvider,
   LlmProviderCreateInput,
   LlmProviderDescriptor,
+  LlmRole,
   LlmUsage,
   StreamEvent,
   ToolSchema,
@@ -216,6 +219,10 @@ function parseModelList(payload: unknown): readonly LlmModelInfo[] {
 /** Anthropic 的 content block。 */
 type WireBlock =
   | { readonly type: 'text'; readonly text: string }
+  | {
+    readonly type: 'image'
+    readonly source: { readonly type: 'base64'; readonly media_type: string; readonly data: string }
+  }
   | { readonly type: 'tool_use'; readonly id: string; readonly name: string; readonly input: unknown }
   | { readonly type: 'tool_result'; readonly tool_use_id: string; readonly content: string }
 
@@ -248,6 +255,63 @@ interface WireEvent {
 }
 
 /**
+ * 造一个「请求非法」的稳定失败。
+ * @param reason - 人类可读的说明。
+ * @returns 带 `INVALID_REQUEST` 码的错误。
+ */
+function invalidContent(reason: string): LlmProviderError {
+  return new LlmProviderError('INVALID_REQUEST', `anthropic invalid request: ${reason}`)
+}
+
+/**
+ * 把正文压成纯文本：字符串原样，块数组只接受文本块。
+ *
+ * system 与 assistant 的 wire 正文只收文本，图片在这些角色上按不支持报错，
+ * 而不是悄悄丢掉。
+ * @param content - 消息正文。
+ * @param role - 该消息的角色，用于错误消息。
+ * @returns 纯文本正文。
+ */
+function textContent(content: LlmContent, role: LlmRole): string {
+  if (typeof content === 'string') return content
+  if (content.length === 0) throw invalidContent('content blocks must not be empty')
+  let text = ''
+  for (const block of content) {
+    if (block.type !== 'text') {
+      throw invalidContent(`${block.type} content is not supported on role="${role}"`)
+    }
+    text += block.text
+  }
+  return text
+}
+
+/**
+ * 把正文块数组翻成 Messages API 的 content blocks。
+ *
+ * 字符串正文不走这里，保持原来的字符串形状；块数组逐块映射，图片只在 user
+ * 消息上合法（base64 source）。
+ * @param blocks - 消息正文块数组。
+ * @param role - 该消息的角色，用于判定与错误消息。
+ * @returns wire content blocks。
+ */
+function toWireBlocks(blocks: readonly ContentBlock[], role: LlmRole): WireBlock[] {
+  if (blocks.length === 0) throw invalidContent('content blocks must not be empty')
+  return blocks.map((block): WireBlock => {
+    if (block.type === 'text') return { type: 'text', text: block.text }
+    if (block.type === 'image') {
+      if (role !== 'user') {
+        throw invalidContent(`image content is only valid on role="user", got role="${role}"`)
+      }
+      return {
+        type: 'image',
+        source: { type: 'base64', media_type: block.mediaType, data: block.data },
+      }
+    }
+    throw invalidContent(`unsupported content block type "${(block as { type: string }).type}"`)
+  })
+}
+
+/**
  * 把本地消息转成 Anthropic 的 system 与 messages。
  * @param messages - 本地消息。
  * @returns system 文本与 wire 消息。
@@ -257,14 +321,14 @@ function toWire(messages: readonly LlmMessage[]): { system: string; messages: Wi
   const wire: WireMessage[] = []
   for (const message of messages) {
     if (message.role === 'system') {
-      system.push(message.content)
+      system.push(textContent(message.content, message.role))
       continue
     }
     if (message.role === 'tool') {
       const block: WireBlock = {
         type: 'tool_result',
         tool_use_id: message.toolCallId ?? '',
-        content: message.content,
+        content: textContent(message.content, message.role),
       }
       const previous = wire.at(-1)
       // 连续 tool 结果合并进同一条 user 消息。
@@ -276,8 +340,9 @@ function toWire(messages: readonly LlmMessage[]): { system: string; messages: Wi
       continue
     }
     if (message.role === 'assistant') {
+      const text = textContent(message.content, message.role)
       const blocks: WireBlock[] = []
-      if (message.content.length > 0) blocks.push({ type: 'text', text: message.content })
+      if (text.length > 0) blocks.push({ type: 'text', text })
       for (const call of message.toolCalls ?? []) {
         let input: unknown = {}
         try {
@@ -287,10 +352,15 @@ function toWire(messages: readonly LlmMessage[]): { system: string; messages: Wi
         }
         blocks.push({ type: 'tool_use', id: call.callId, name: call.name, input })
       }
-      wire.push({ role: 'assistant', content: blocks.length === 0 ? message.content : blocks })
+      wire.push({ role: 'assistant', content: blocks.length === 0 ? text : blocks })
       continue
     }
-    wire.push({ role: 'user', content: message.content })
+    wire.push({
+      role: 'user',
+      content: typeof message.content === 'string'
+        ? message.content
+        : toWireBlocks(message.content, message.role),
+    })
   }
   return { system: system.join('\n\n'), messages: wire }
 }

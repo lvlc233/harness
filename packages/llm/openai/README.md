@@ -1,5 +1,5 @@
 ---
-description: "Generic OpenAI-compatible provider: any /chat/completions endpoint with configurable base URL, key env, headers, and name; classifies HTTP and protocol failures into stable LlmProviderError codes; ships a descriptor with endpoint model discovery plus createOpenAIProviderFromConfig() for descriptor-based mounting."
+description: "Generic OpenAI-compatible provider: any /chat/completions endpoint with configurable base URL, key env, headers, and name; maps text and inline base64 image content blocks onto the wire, classifies HTTP and protocol failures into stable LlmProviderError codes; ships a descriptor with endpoint model discovery plus createOpenAIProviderFromConfig() for descriptor-based mounting."
 kind: "package-reference"
 ---
 
@@ -35,6 +35,25 @@ const provider = createOpenAICompatibleProvider({
 ```
 
 Base registers provider `openai` with `OPENAI_API_KEY` and `OPENAI_BASE_URL` (default `https://api.openai.com/v1`).
+
+### Send an image with a user message
+
+A `user` message may carry content blocks instead of a string. A text block becomes a `{ type: 'text', text }` part; an image block becomes an `image_url` part whose URL is `data:<mediaType>;base64,<data>`:
+
+```text
+await provider.stream({ ...request, messages: [{
+  role: 'user',
+  content: [
+    { type: 'text', text: 'What is in this picture?' },
+    { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+  ],
+}] })
+// wire: { "role": "user", "content": [
+//   { "type": "text", "text": "What is in this picture?" },
+//   { "type": "image_url", "image_url": { "url": "data:image/png;base64,iVBORw0KGgo=" } } ] }
+```
+
+A plain-string content is still sent as a string, so text-only requests keep their exact bytes. An empty block array, an unknown block type, a malformed image block, or an image anywhere but on a `user` message throws `LlmProviderError('INVALID_REQUEST')` before a request is sent. `system`, `tool`, and assistant content is reduced to its text blocks' concatenation.
 
 ### Mount it by descriptor
 
@@ -81,13 +100,14 @@ The probe sends `GET {baseUrl}/models` with `Authorization: Bearer <key>` and re
 | HTTP 429 | `RATE_LIMIT` |
 | HTTP 400 whose body matches `context`, `length`, or `token` | `CONTEXT_WINDOW` |
 | any other 4xx | `INVALID_REQUEST` |
+| an empty or unknown content block, or an image outside a `user` message | `INVALID_REQUEST` |
 | HTTP 5xx, network error, missing body, malformed SSE, or no finish reason | `PROVIDER_ERROR` |
 
 Abort stays an `AbortError` so the registry can mark it `ABORTED`; the adapter does not swallow or re-wrap it.
 
 ## Understand the implementation
 
-Messages map to `system`/`user`/`assistant`/`tool` wire messages; assistant tool calls use `tool_calls` and tool results carry `tool_call_id`. Tools use the `function` shape. The request always streams with `stream_options.include_usage`, `reasoningEffort` is forwarded as `reasoning_effort` only when the caller set it, and `stop` is forwarded as `stop` only when the caller set it. The SSE loop yields text deltas, accumulates tool-call fragments by index, maps `finish_reason`, then emits ordered `tool-call` events and one `done` with usage. The base URL is stripped of trailing slashes and appended with `/chat/completions`.
+Messages map to `system`/`user`/`assistant`/`tool` wire messages; a string content stays a string, while a block array maps to content parts (`text` to `text`, `image` to an `image_url` data URL); assistant tool calls use `tool_calls` and tool results carry `tool_call_id`. Tools use the `function` shape. The request always streams with `stream_options.include_usage`, `reasoningEffort` is forwarded as `reasoning_effort` only when the caller set it, and `stop` is forwarded as `stop` only when the caller set it. The SSE loop yields text deltas, accumulates tool-call fragments by index, maps `finish_reason`, then emits ordered `tool-call` events and one `done` with usage. The base URL is stripped of trailing slashes and appended with `/chat/completions`.
 
 `httpFailure(status, detail)` is the single place that turns an HTTP status into a code; the stream path and the probe path share it, and `probeOpenAIModels()` shares nothing else with the chat call — it sends `GET`, has no body, and parses only ids. A chunk that is not valid JSON, a stream that ends without a finish reason, and a response with no body are all `PROVIDER_ERROR` rather than silent skips, because a truncated stream is a failure, not partial success.
 
@@ -103,7 +123,7 @@ Messages map to `system`/`user`/`assistant`/`tool` wire messages; assistant tool
 
 ### What the model sees
 
-The same prompts and tool schemas, translated to the compatible wire format. What differs is the endpoint and model name.
+The same prompts and tool schemas, translated to the compatible wire format. What differs is the endpoint and model name. A user message that carries an image arrives as its text parts plus an `image_url` data URL.
 
 ### Token effect
 
@@ -115,7 +135,9 @@ No provider-side caching is requested.
 
 ## Known Limitations and Deferred Work
 
-- **Chat completions only.** No responses API, embeddings, or images.
+- **Chat completions only.** No responses API, embeddings, or image generation.
+- **Images travel inline.** Image blocks become `data:` URLs inside the request; there is no upload, attachment reference, or request-byte budget, so a large image makes the request large.
+- **Images are user-only.** An image block on `system`, `assistant`, or `tool` is `INVALID_REQUEST` instead of being dropped; tool results stay text.
 - **Discovery reads ids only.** The `/models` response can carry more, but only `data[].id` is kept, and discovered entries are returned to the caller rather than merged into the registry catalog.
 - **Model discovery times out after 10s by default.** `probeOpenAIModels()` and `probeOpenAIModelsFromConfig()` pass an `AbortSignal.timeout` of 10 000 ms to the `/models` request; `timeoutMs` overrides it. A timeout is `PROVIDER_ERROR`, while an external abort stays an `AbortError`. Streaming chat calls still have no deadline.
 - **`reasoningEffort` is forwarded, not interpreted.** It becomes `reasoning_effort` on the wire when set; whether the endpoint honors it is the endpoint's business. Reasoning or thinking content in a response is still not mapped to any event.

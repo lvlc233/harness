@@ -193,6 +193,22 @@ test('3) 请求校验失败同步抛 LLM_INVALID_REQUEST，且先于 provider �
     ['stop 元素为空串', chatRequest({ stop: [''] })],
     ['stop 元素为空白', chatRequest({ stop: ['  '] })],
     ['stop 不是数组', chatRequest({ stop: 'STOP' as never })],
+    ['正文为数值', chatRequest({ messages: [{ role: 'user', content: 42 as never }] })],
+    ['内容块数组为空', chatRequest({ messages: [{ role: 'user', content: [] }] })],
+    [
+      '未知内容块类型',
+      chatRequest({ messages: [{ role: 'user', content: [{ type: 'video' } as never] }] }),
+    ],
+    [
+      'text 块缺 text',
+      chatRequest({ messages: [{ role: 'user', content: [{ type: 'text' } as never] }] }),
+    ],
+    [
+      'image 块缺 data',
+      chatRequest({
+        messages: [{ role: 'user', content: [{ type: 'image', mediaType: 'image/png', data: '' }] }],
+      }),
+    ],
   ]
   for (const [label, request] of cases) {
     assert.throws(() => ctx.llm.stream(request), llmError('LLM_INVALID_REQUEST'), label)
@@ -224,6 +240,21 @@ test('4) 校验对 call 同样生效；边界值被接受', async () => {
   assert.equal((await ctx.llm.call(chatRequest({ temperature: 2 }))).finishReason, 'stop')
   assert.equal(seen.length, 2)
   assert.deepEqual(seen[0], valid)
+})
+
+test('4b) 内容块通过校验，块数组原样（深拷贝后冻结）交给 provider', async () => {
+  const ctx = await boot()
+  const seen: ChatRequest[] = []
+  ctx.llm.register('stub', () => scripted([done('stop')], (request) => seen.push(request)))
+
+  const blocks = [
+    { type: 'text' as const, text: '看图' },
+    { type: 'image' as const, mediaType: 'image/png', data: 'AAAA' },
+  ]
+  await ctx.llm.call(chatRequest({ messages: [{ role: 'user', content: blocks }] }))
+
+  assert.deepEqual(seen[0]?.messages[0]?.content, blocks)
+  assert.ok(Object.isFrozen(seen[0]?.messages[0]?.content), '块数组与字符串正文一样被冻结')
 })
 
 test('5) stream 原样透传 provider 的事件与顺序', async () => {

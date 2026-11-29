@@ -11,6 +11,7 @@ import type { RecordStore } from './index.ts'
 import type {
   AppendOptions,
   Message,
+  MessageBlock,
   MessageProjection,
   RecordEvent,
   RecordEventMap,
@@ -87,8 +88,14 @@ function snapshot(value: unknown, path: string, seen: Set<object>): unknown {
 /** 为一个 event 类型派生内置消息。 */
 function builtinMessage(event: RecordEvent): Message | undefined {
   switch (event.type) {
-    case 'user/message':
-      return { role: 'user', content: String((event.data as { content: string }).content) }
+    case 'user/message': {
+      const data = event.data as { content: string; blocks?: readonly MessageBlock[] }
+      return {
+        role: 'user',
+        content: String(data.content),
+        ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
+      }
+    }
     case 'assistant/message': {
       const data = event.data as { content: string; toolCalls?: readonly AssistantToolCall[] }
       const message = { role: 'assistant' as const, content: String(data.content) }
