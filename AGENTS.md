@@ -47,9 +47,10 @@
 
 ## 包文档
 每个包必须有 README.md 与 README.zh.md，按同一套九段结构镜像（front matter、Summary、Table of Contents、Use、Understand、Further Exploration、Model Experience、Known Limitations、Dev Note）。架构、边界、用法、错误路径写 README；注释只解释代码本身，不承担文档职责。
+`packages/client-ui/*` 例外：浏览器组件包的导出是 React 组件，不参与根仓的导出 JSDoc 门禁，由 `apps/client` 的 tsc 与页面验收覆盖。
 
 ## 已知问题（未修）
-- 暂无。`RecordEventMap` 已开 `@new-harness/record/types` 子路径；`copyData()` 已对非普通对象抛 `LLM_INVALID_REQUEST`（2026-11-27）。
+见 `docs/待决策.md`（架构层未定项）与 `docs/repository-boundary.md`（仓库边界）。当前没有已知的实现缺陷。
 
  ## 日记
  agent包差不多了

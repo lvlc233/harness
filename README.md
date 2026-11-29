@@ -18,7 +18,7 @@
 
 ### 组装
 
-`@new-harness/base` 挂载服务、工具、会话、模式和宿主共享件。组装仍是代码（`createHarness(options)`），但装配与能力开关都可以从 profile 覆盖：`<home>/profiles/<name>/profile.json` 的 `bundles` 选择加载哪些 bundle 包（缺省 `@new-harness/bundle-core` → `bundle-tools` → `bundle-host`），`compose` 给这些行打补丁（`disabled: true` 删行、`config` 整行替换、`insert.before/after` 重排），`rows` 按能力 id 覆盖 `system-prompt`、`route`、`compaction`、`environment`、`plugins`、`memory`、`session-tools`、`sandbox`、`lsp`、`goal`、`schedule`、`feedback`、`subagents`、`team`、`retries`，`disabled: true` 删除一行；`default` 隐式、无文件。行 `config` 会被行真的读取：`compose` 写 `{ "id": "sandbox", "config": { "enabled": false } }` 就不挂 sandbox provider，写 `{ "id": "compaction", "config": { "mode": "summary" } }` 就换成摘要压缩器；config 没写的字段回落到 `createHarness` 选项，不写 config 时行为不变。不传 profile 时组装出的行集合与顺序与切片 1 的硬编码完全一致。CLI 与 Web 用 `--profile <name>` 选择；CLI 的 `--dump-profile` 打印解析结果（含 bundles/compose），`--dump-config` 在加载 bundle 后打印真正会挂载的行（`disabled`/`insert` 已生效），`--dump-config-schema` 打印 `profile.json` 的 JSON Schema（每个能力行与已加载的 bundle 行一个 `id` 钉住的分支，`rows[].config` 与 `compose[].config` 都带该行字段级 schema）。Web 在存在 `<home>/profiles/<name>/profile.json` 时热重载：文件内容变化后以同一 session id 重建活跃 harness，`/api/profile` 暴露 profile 名、内容 sha1 revision、bundle 名与组合行 id；CLI 不重建，只在这个文件启动时已存在的情况下监听它、往 stderr 打 `profile changed; restart to apply`。`profile install <spec>` 把 bundle 包装进 `<home>/profiles/<name>/`（缺省 npm）并写回 `bundles`；`profile sync` 在 `node_modules` 丢失或换机器后按 `package.json` 重装，并报告哪些 `bundles` 仍解析不到（warning，不失败）；`profile remove` 卸载后清掉空的 `node_modules/@scope` 目录与 lock 里该包的 extraneous 记录；bundle 用可选的 `engines.newHarness` 声明宿主兼容性，未声明视为兼容，不兼容时安装回滚、不落清单。profile 也决定运行时数据根：`default` 用 base home，其它 profile 的会话、`settings.json`、presets、commands 与插件数据都落在它自己的目录 `<home>/profiles/<name>`（`profileDataHome()`）。
+`@new-harness/base` 挂载服务、工具、会话、模式和宿主共享件。组装仍是代码（`createHarness(options)`），但装配与能力开关都可以从 profile 覆盖：`<home>/profiles/<name>/profile.json` 的 `bundles` 选择加载哪些 bundle 包（缺省 `@new-harness/bundle-core` → `bundle-tools` → `bundle-host`），`compose` 给这些行打补丁（`disabled: true` 删行、`config` 整行替换、`insert.before/after` 重排），`rows` 按能力 id 覆盖 `system-prompt`、`route`、`compaction`、`environment`、`plugins`、`memory`、`session-tools`、`sandbox`、`lsp`、`goal`、`schedule`、`feedback`、`subagents`、`team`、`retries`，`disabled: true` 删除一行；`default` 隐式、无文件。行 `config` 会被行真的读取：`compose` 写 `{ "id": "sandbox", "config": { "enabled": false } }` 就不挂 sandbox provider，写 `{ "id": "compaction", "config": { "mode": "summary" } }` 就换成摘要压缩器；config 没写的字段回落到 `createHarness` 选项，不写 config 时行为不变。不传 profile 时组装出的行集合与顺序与切片 1 的硬编码完全一致。CLI 与 Web 用 `--profile <name>` 选择；CLI 的 `--dump-profile` 打印解析结果（含 bundles/compose），`--dump-config` 在加载 bundle 后打印真正会挂载的行（`disabled`/`insert` 已生效），`--dump-config-schema` 打印 `profile.json` 的 JSON Schema（每个能力行与已加载的 bundle 行一个 `id` 钉住的分支，`rows[].config` 与 `compose[].config` 都带该行字段级 schema）。Web 在存在 `<home>/profiles/<name>/profile.json` 时热重载：文件内容变化后以同一 session id 重建活跃 harness，`/api/profile` 暴露 profile 名、内容 sha1 revision、bundle 名与组合行 id；CLI 也监听该文件，并在两次输入之间按新行重建 harness（沿用同一 session id，失败保留旧 harness）。`profile install <spec>` 把 bundle 包装进 `<home>/profiles/<name>/`（缺省 npm）并写回 `bundles`；`profile sync` 在 `node_modules` 丢失或换机器后按 `package.json` 重装，并报告哪些 `bundles` 仍解析不到（warning，不失败）；`profile remove` 卸载后清掉空的 `node_modules/@scope` 目录与 lock 里该包的 extraneous 记录；bundle 用可选的 `engines.newHarness` 声明宿主兼容性，未声明视为兼容，不兼容时安装回滚、不落清单。profile 也决定运行时数据根：`default` 用 base home，其它 profile 的会话、`settings.json`、presets、commands 与插件数据都落在它自己的目录 `<home>/profiles/<name>`（`profileDataHome()`）。
 
 ### agent 模式
 
@@ -140,7 +140,10 @@ export default function apply(api) {
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
 - scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；模式还不能声明 scoped 工具
 - 前端工作台：聊天、会话、文件已接当前后端；tasks/insights/extensions 仍用旧前端的本地数据，workbench 实例与 /api/workbenches 未接后端
-- 多 agent：subagent 运行时、delegate、team/workflow、子会话持久化与 parent 元数据已恢复
+
+### 多 agent
+
+subagent 运行时（`ctx.subagents` + delegation provider）、delegate/team/workflow 工具、子会话持久化与 parent 元数据已接；Web 有 subagents 面板与父子会话分组。界面还没有 agent 树/DAG 视图，是否要做见 `docs/待决策.md`。
 
 ### 目录约定
 
