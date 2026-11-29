@@ -62,6 +62,7 @@ import {
   streamRunUpdates,
   updateHarnessSession,
   updateRunPermission,
+  type ModelCatalog,
   type SessionSummary,
   type Workspace,
 } from './harness-runtime'
@@ -364,10 +365,41 @@ function projectForWorkspace(workspace: Workspace, projects: Project[]): Project
   )
 }
 
-function modelsFromCatalog(catalog: { default: { model: string; provider: string }; primaryRoutes: { model: string; provider: string }[] }): ModelInfo[] {
+/** provider 目录里展开出来的模型；`name` 已经算好，重复 id 先到先得。 */
+type ProviderModelEntry = { provider: string; name: string; contextWindow?: number }
+
+/** 用 provider label 与 model label 拼展示名；label 缺省时退回模型 id 的格式化结果。 */
+function providerModelName(providerLabel: string | undefined, modelLabel: string | undefined, id: string): string {
+  const label = modelLabel?.trim()
+  if (!label) return displayModelName(id)
+  const provider = providerLabel?.trim()
+  // 注册表的 model label 常常自带厂商名（例如 DeepSeek Chat），别再叠一次。
+  if (!provider || label.toLowerCase().startsWith(provider.toLowerCase())) return label
+  return `${provider} ${label}`
+}
+
+/**
+ * 把 `/api/models` 展开成模型下拉的条目：default 与 primaryRoutes 保持原来的
+ * 顺序和标记，providers 目录里的其余模型按 provider 顺序追加，按模型 id 去重。
+ */
+export function modelsFromCatalog(
+  catalog: Pick<ModelCatalog, 'default' | 'primaryRoutes' | 'providers'>,
+): ModelInfo[] {
+  const fromProviders = new Map<string, ProviderModelEntry>()
+  for (const provider of catalog.providers ?? []) {
+    for (const model of provider.models ?? []) {
+      if (!model?.id || fromProviders.has(model.id)) continue
+      fromProviders.set(model.id, {
+        provider: provider.id,
+        name: providerModelName(provider.label, model.label, model.id),
+        ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+      })
+    }
+  }
+
   const seen = new Set<string>()
-  const entries = [catalog.default, ...(catalog.primaryRoutes ?? [])]
   const models: ModelInfo[] = []
+  const entries = [catalog.default, ...(catalog.primaryRoutes ?? [])]
   for (const entry of entries) {
     if (!entry?.model || seen.has(entry.model)) continue
     seen.add(entry.model)
@@ -380,6 +412,19 @@ function modelsFromCatalog(catalog: { default: { model: string; provider: string
       priceOut: 0,
       enabled: true,
       isDefault: entry === catalog.default,
+    })
+  }
+  for (const [id, entry] of fromProviders) {
+    if (seen.has(id)) continue
+    seen.add(id)
+    models.push({
+      id,
+      name: entry.name,
+      provider: entry.provider,
+      context: entry.contextWindow ?? CONTEXT_WINDOW,
+      priceIn: 0,
+      priceOut: 0,
+      enabled: true,
     })
   }
   return models

@@ -37,6 +37,13 @@ export interface AutoTitleOptions {
   readonly persistence: SessionPersistence
   /** 标题长度上限。 */
   readonly maxLength?: number
+  /**
+   * 第一条 user/message 处理完（写入、跳过或读失败）后的回调。
+   *
+   * 参数是真正写进侧车的标题；已有标题、空消息或读失败时为 undefined。测试与
+   * 宿主用它确定异步写入已经结束，不需要轮询侧车文件。
+   */
+  readonly onSettled?: (title: string | undefined) => void
 }
 
 /**
@@ -53,13 +60,26 @@ export function watchAutoTitle(ctx: Context, options: AutoTitleOptions): () => v
     if (done || record.id !== options.record.id || event.type !== 'user/message') return
     done = true
     const content = (event.data as { content?: unknown }).content
-    if (typeof content !== 'string') return
+    if (typeof content !== 'string') {
+      options.onSettled?.(undefined)
+      return
+    }
     const title = deriveTitle(content, options.maxLength ?? DEFAULT_MAX_LENGTH)
-    if (title.length === 0) return
+    if (title.length === 0) {
+      options.onSettled?.(undefined)
+      return
+    }
     void (async () => {
-      const meta = await readSessionMeta(options.home, String(record.id))
-      if (meta.title !== undefined) return
-      await options.persistence.setTitle(String(record.id), title)
+      let written: string | undefined
+      try {
+        const meta = await readSessionMeta(options.home, String(record.id))
+        if (meta.title !== undefined) return
+        await options.persistence.setTitle(String(record.id), title)
+        written = title
+      } finally {
+        // 无论写入、跳过还是失败都通知一次：调用方据此等待，而不是轮询。
+        options.onSettled?.(written)
+      }
     })()
   })
   return off

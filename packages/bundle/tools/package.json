@@ -53,6 +53,7 @@
     "@new-harness/tool-session": "*",
     "@new-harness/tool-shell": "*",
     "@new-harness/tool-todo": "*",
-    "@new-harness/tool-web": "*"
+    "@new-harness/tool-web": "*",
+    "cordis": "^4.0.0-rc.13"
   }
 }

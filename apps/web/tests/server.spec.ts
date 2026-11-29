@@ -475,10 +475,12 @@ test('11) 新前端产物：入口、静态资源与 SPA 回落', { skip: !distB
     await host.close()
   }
 })
-test('12) 内联页面回落', { skip: distBuilt }, async () => {
+test('12) 内联页面回落：产物被禁用时走内联页，与 dist 是否构建无关', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  // `dist: false` 是测试覆盖点：不依赖重命名或删除仓库里的 dist/，两条 surface
+  // 都能在同一个构建状态下被测。
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory, dist: false })
   try {
     const page = await fetch(host.url)
     assert.equal(page.status, 200)

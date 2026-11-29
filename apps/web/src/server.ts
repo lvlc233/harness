@@ -55,6 +55,14 @@ export interface WebHostOptions extends Omit<HarnessOptions, 'profile'> {
    * 其它 profile 落在 `<home>/profiles/<name>`，`profile.json` 也在同一目录。
    */
   readonly home?: string
+  /**
+   * 前端产物的测试覆盖点。
+   *
+   * 字符串表示改用这个目录当产物；`false` 表示强制走内联页面。生产入口不传，
+   * 缺省用仓库里的 `apps/client/dist`。测试用它稳定覆盖两条 surface，不依赖
+   * `dist/` 是否构建过。
+   */
+  readonly dist?: string | false
 }
 
 /** 一个运行中的 Web host。 */
@@ -170,11 +178,13 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
 
 /**
  * 找到新前端产物目录与入口。
- * @returns 真实目录与入口 HTML；产物缺失时为 undefined。
+ * @param source - 产物目录；`false` 表示强制走内联页面。
+ * @returns 真实目录与入口 HTML；产物缺失或禁用时为 undefined。
  */
-async function findDist(): Promise<{ dir: string; index: string } | undefined> {
+async function findDist(source: string | URL | false): Promise<{ dir: string; index: string } | undefined> {
+  if (source === false) return undefined
   try {
-    const dir = await realpath(DIST_DIR)
+    const dir = await realpath(source)
     return { dir, index: await readFile(join(dir, 'index.html'), 'utf8') }
   } catch {
     return undefined
@@ -1003,6 +1013,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     yes: _yes,
     token: _token,
     home: _home,
+    dist: _dist,
     ...baseOptions
   } = options
   const build = async (
@@ -1238,7 +1249,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     file: (path) => readTextFile(cwd, path),
   })
 
-  const dist = await findDist()
+  const dist = await findDist(options.dist ?? DIST_DIR)
   const uiPlugins = join(dataHome, UI_PLUGINS_DIRNAME)
   const uiPluginEvents = createUiPluginEvents(uiPlugins)
 

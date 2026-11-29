@@ -56,7 +56,9 @@ npm run chat -- run "explain the build" --json
 
 入口没消费的选项只由该入口自己解析；`dsh <profile> --dump-profile`（以及 `--dump-config` / `--dump-config-schema`）先检查 profile 再退出，不启动任何入口。headless 没有位置参数时报 `headless entry needs a prompt`。Web 入口的数据根是 `<home>/profiles/<name>`，并继续监听 `profile.json` 做热重载，与 `new-harness-web --profile <name>` 一致。
 
-CLI 不重建运行中的 harness。REPL 启动时若 `profile.json` 存在，CLI 会监听它，每次内容变化（去抖后）往 stderr 打一行 `profile changed; restart to apply`；只有 Web 宿主做热重载。没有文件的 `default` profile 不监听。
+CLI 在两次输入之间按 profile 变化重建 harness。REPL 启动时若 `profile.json` 存在，CLI 会监听它（去抖）；变化后在下一个提示符前用新行重建，沿用当前 session id，打印 `[profile reloaded] <name>  session <id>`，再释放旧 harness。重建失败打印 `profile: reload failed: …; keeping the current harness` 并继续用旧的。没有文件的 `default` profile 不监听。Web 宿主用同一套“先建新的、再放旧的”顺序，只是它立即替换。
+
+profile 名与内建子命令重名（例如 `chat`）时子命令优先，CLI 会打印 `profile: profile "chat" is shadowed by the "chat" subcommand; use --profile chat to start that profile`。
 
 REPL 内：
 
@@ -80,7 +82,7 @@ REPL 内：
 | `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default`；非默认 profile 的会话、设置、presets、commands 与插件数据都放在 `<home>/profiles/<name>` |
 | `--dump-profile` | 打印解析后的 profile `{ name, entry, dir, bundles, compose, rows, warnings }` 并以 0 退出（只读清单，不加载 bundle） |
 | `--dump-config` | 加载 profile 的 bundle，打印组合后的行配置 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }` 并以 0 退出；`rows` 保持 `disabled`/`insert` 之后的挂载顺序 |
-| `--dump-config-schema` | 加载 bundle，打印 `profile.json` 的 draft 2020-12 JSON Schema（`entry` 来自 `PROFILE_ENTRIES`；每个能力行与每个已加载 bundle 行各一个 `id` 钉住的分支，`config` 用该行字段级 schema / `configSchema`，外加“未知 id + 任意对象 config”的回落分支；`compose` id 来自加载后、打补丁前的 bundle 行）并以 0 退出 |
+| `--dump-config-schema` | 加载 bundle，打印 `profile.json` 的 draft 2020-12 JSON Schema（`entry` 来自 `PROFILE_ENTRIES`；每个能力行与每个已加载 bundle 行各一个 `id` 钉住的分支，`config` 用该行字段级 schema / `configSchema`；未知行/compose id 不匹配任何分支，拼错会被拒绝而不是接受任意对象）并以 0 退出 |
 | `--read-only` | 禁止修改文件或执行命令的工具 |
 | `--sandbox windows-low` | 用低完整性令牌执行 shell/job 命令；MCP/LSP/插件不受限 |
 | `--telemetry` | 把本地遥测写进 `<home>/telemetry.jsonl` |

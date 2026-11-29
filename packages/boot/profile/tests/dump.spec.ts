@@ -41,7 +41,7 @@ interface SchemaNode {
   enum?: readonly string[]
   /** 钉住的常量值。 */
   const?: string
-  /** 取反约束；用来把已知行 id 从回落分支里排掉。 */
+  /** 旧“未知 id + 任意 config”回落分支的标记；现在不应再出现。 */
   not?: SchemaNode
   /** 是否允许额外键。 */
   additionalProperties?: boolean
@@ -174,26 +174,27 @@ test('3) dumpConfigSchema 给每个行 id 一个分支，config 用行自己的 
   const compaction = branchOf(rows.oneOf, 'compaction')
   assert.deepEqual(compaction?.properties?.config?.properties?.mode?.enum, ['basic', 'summary'])
   assert.equal(compaction?.properties?.config?.properties?.maxHistoryChars?.type, 'integer')
-  // 未知能力行回落到“id 排除已知词汇表 + 任意对象 config”的分支。
-  const rowsFallback = rows.oneOf.find((item) => item.properties?.id?.not !== undefined)
-  assert.deepEqual(rowsFallback?.properties?.id?.not?.enum, [...KNOWN_ROW_IDS])
-  assert.equal(rowsFallback?.properties?.config?.type, 'object')
+  // 未知能力行没有分支，也没有“任意对象 config”的回落：未知 id 被 schema 拒绝。
+  assert.equal(rows.oneOf.length, KNOWN_ROW_IDS.length)
+  assert.equal(rows.oneOf.some((item) => item.properties?.id?.const === undefined), false)
+  assert.equal(rows.oneOf.some((item) => item.properties?.id?.not !== undefined), false)
 
   const compose = schema.properties?.compose?.items
   assert.ok(compose?.oneOf !== undefined)
   const tuned = branchOf(compose.oneOf, 'tuned')
   assert.deepEqual(tuned?.properties?.config, sandboxSchema)
-  // 没声明 configSchema 的行把 config 约束成任意对象。
+  // 已知行没声明 configSchema 时把 config 约束成任意对象（随 bundle 决定）。
   assert.equal(branchOf(compose.oneOf, 'tool-fs')?.properties?.config?.type, 'object')
   const insert = branchOf(compose.oneOf, 'web')?.properties?.insert
   assert.equal(insert?.additionalProperties, false)
   assert.deepEqual(insert?.properties?.before?.enum, ['tool-fs', 'tuned', 'web'])
   assert.deepEqual(insert?.properties?.after?.enum, ['tool-fs', 'tuned', 'web'])
   assert.deepEqual(insert?.oneOf, [{ required: ['before'] }, { required: ['after'] }])
-  // 未知 compose 行也回落到任意对象 config。
-  const composeFallback = compose.oneOf.find((item) => item.properties?.id?.not !== undefined)
-  assert.deepEqual(composeFallback?.properties?.id?.not?.enum, ['tool-fs', 'tuned', 'web'])
-  assert.equal(composeFallback?.properties?.config?.type, 'object')
+  // 未知 compose id 同样没有分支：不再回落到“任意对象 config”。
+  assert.equal(compose.oneOf.length, 3)
+  assert.equal(compose.oneOf.some((item) => item.properties?.id?.const === undefined), false)
+  assert.equal(compose.oneOf.some((item) => item.properties?.id?.not !== undefined), false)
+
 
   // 同一组行换个顺序得到同一份 schema。
   assert.equal(

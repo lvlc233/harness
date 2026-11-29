@@ -41,6 +41,7 @@
     "@new-harness/subagent-local": "*",
     "@new-harness/telemetry": "*",
     "@new-harness/tool-subagent": "*",
-    "@new-harness/tool-team": "*"
+    "@new-harness/tool-team": "*",
+    "cordis": "^4.0.0-rc.13"
   }
 }

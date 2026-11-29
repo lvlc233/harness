@@ -10,6 +10,41 @@ import { parseChat } from './args/chat.ts'
 import { parseExport, parseFork, parseModes, parseProfile, parseProviders, parseSearch, parseSessions, parseSettings, parseTurns } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 
+/**
+ * 现有子命令；首参命中它们时按子命令解析，不会被当成 profile 名。
+ *
+ * 与 `parseArgs()` 的分支同源：这里的集合决定“首参优先当命令”。
+ */
+export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
+  'chat',
+  'sessions',
+  'search',
+  'export',
+  'turns',
+  'fork',
+  'modes',
+  'settings',
+  'providers',
+  'profile',
+  'run',
+])
+
+/**
+ * 首参既是子命令、又有同名 profile 时的提示。
+ *
+ * `dsh chat` 永远进 chat 子命令；如果 `<home>/profiles/chat/profile.json` 也
+ * 存在，用户很可能想进那个 profile。这里只提示，不改变优先级：命令解析已经
+ * 固定，静默走子命令才是坑。
+ *
+ * @param first - 命令行首参。
+ * @param profileExists - `<baseHome>/profiles/<first>/profile.json` 是否存在。
+ * @returns 要写到 stderr 的提示；首参不是命令或没有同名 profile 时为 undefined。
+ */
+export function shadowedProfileWarning(first: string | undefined, profileExists: boolean): string | undefined {
+  if (first === undefined || !KNOWN_COMMANDS.has(first) || !profileExists) return undefined
+  return `profile "${first}" is shadowed by the "${first}" subcommand; use --profile ${first} to start that profile`
+}
+
 /** 解析后的 chat 参数。 */
 export interface ChatArgs {
   readonly command: 'chat'

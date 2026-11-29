@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-title` provides `deriveTitle(text, max)` and `watchAutoTitle(ctx, { home, record, persistence })`. The watcher waits for the first `user/message`, flattens and truncates it, and writes it to the session sidecar — but only when no title is already set.
+`@new-harness/session-title` provides `deriveTitle(text, max)` and `watchAutoTitle(ctx, { home, record, persistence, onSettled? })`. The watcher waits for the first `user/message`, flattens and truncates it, and writes it to the session sidecar — but only when no title is already set. The optional `onSettled(title | undefined)` fires once after that write settles (written, skipped, or failed), so hosts and tests can wait for completion instead of polling the sidecar.
 
 ## Table of Contents
 

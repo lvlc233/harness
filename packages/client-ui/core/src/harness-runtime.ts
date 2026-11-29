@@ -176,11 +176,33 @@ export function readHarnessFile(_workspaceId: string, path: string, signal: Abor
   return request<{ text: string }>(`/file?${params}`, { signal })
 }
 
+/** `GET /api/models` 里一个模型的能力元数据；与 host-api 的 `ModelsProviderModel` 对齐。 */
+export type ModelProviderModel = {
+  id: string
+  label?: string
+  contextWindow?: number
+  maxOutputTokens?: number
+  reasoningEfforts?: { id: string; label?: string }[]
+  inputModalities?: ('text' | 'image')[]
+  systemPromptUpdate?: 'in-history' | 'leading'
+}
+
+/** `GET /api/models` 里的一个 provider 及其模型目录；与 host-api 的 `ModelsProviderInfo` 对齐。 */
+export type ModelProvider = {
+  id: string
+  label?: string
+  configured: boolean
+  error?: string
+  models: ModelProviderModel[]
+}
+
 /** `GET /api/models` 的模型目录。 */
 export type ModelCatalog = {
   schemaVersion: number
   default: { model: string; provider: string }
   primaryRoutes: { name: string; model: string; provider: string }[]
+  /** 已挂载的 provider 目录；宿主不提供时省略。 */
+  providers?: ModelProvider[]
 }
 
 export async function listHarnessModels(signal?: AbortSignal): Promise<ModelCatalog> {

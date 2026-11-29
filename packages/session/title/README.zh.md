@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-title` 提供 `deriveTitle(text, max)` 与 `watchAutoTitle(ctx, { home, record, persistence })`。watcher 等第一条 `user/message`，压成一行并截断，写入会话侧车——但仅在还没有标题时。
+`@new-harness/session-title` 提供 `deriveTitle(text, max)` 与 `watchAutoTitle(ctx, { home, record, persistence, onSettled? })`。watcher 等第一条 `user/message`，压成一行并截断，写入会话侧车——但仅在还没有标题时。可选的 `onSettled(title | undefined)` 在这次写入落定后（写入、跳过或失败）触发一次，宿主与测试用它等待完成，不必轮询侧车。
 
 ## Table of Contents
 

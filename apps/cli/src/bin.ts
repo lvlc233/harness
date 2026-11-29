@@ -12,6 +12,7 @@ import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { join } from 'node:path'
 import { createHarness } from '@new-harness/base'
+import type { Harness } from '@new-harness/base'
 import { runOnce } from '@new-harness/headless'
 import { createApprovalPolicy } from '@new-harness/approval-policy'
 import type { ApprovalPolicy } from '@new-harness/approval-policy'
@@ -24,11 +25,13 @@ import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { loadPresets } from '@new-harness/preset'
 import { DEFAULT_PROFILE_NAME, dumpConfig, dumpConfigSchema, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows, rowsToOptions, syncProfile, watchProfile } from '@new-harness/profile'
+import type { ResolvedProfile } from '@new-harness/profile'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
 import { harnessOptionsFromProfile } from './harness-options.ts'
-import { parseArgs } from './args.ts'
+import { KNOWN_COMMANDS, parseArgs, shadowedProfileWarning } from './args.ts'
+import { reloadProfileHarness } from './profile-reload.ts'
 import { entryArg, entryBaseHome, entryPositional, launchProfile } from './entry.ts'
 import type { EntryHosts } from './entry.ts'
 
@@ -105,20 +108,17 @@ function writeProfileWarnings(warnings: readonly string[]): void {
   for (const warning of warnings) process.stderr.write(`profile: ${warning}\n`)
 }
 
-/** 现有子命令；首参命中它们时按子命令解析，不会被当成 profile 名。 */
-const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
-  'chat',
-  'sessions',
-  'search',
-  'export',
-  'turns',
-  'fork',
-  'modes',
-  'settings',
-  'providers',
-  'profile',
-  'run',
-])
+/**
+ * 判断某个 profile 是否已经有自己的 `profile.json`。
+ * @param baseHome - base home，`profiles/` 的容器。
+ * @param name - profile 目录名。
+ * @returns 文件存在且是普通文件时为 true。
+ */
+async function hasProfileFile(baseHome: string, name: string): Promise<boolean> {
+  return await stat(join(baseHome, 'profiles', name, 'profile.json'))
+    .then((info) => info.isFile())
+    .catch(() => false)
+}
 
 /** `--dump-*` 只检查 profile，不启动任何入口。 */
 const DUMP_FLAGS: readonly string[] = ['--dump-profile', '--dump-config', '--dump-config-schema']
@@ -265,6 +265,12 @@ async function main(): Promise<void> {
   // `--home` 是 base home（`profiles/` 的容器）；运行时数据根按 profile 名映射：
   // default 仍是 base home，其它 profile 用 `<baseHome>/profiles/<name>`。
   const baseHome = parsed.home ?? resolveHarnessHome()
+  // 首参按子命令解析；若同一 home 下还有同名 profile，提示怎么进它，不静默吞掉。
+  const shadowed = shadowedProfileWarning(
+    first,
+    first === undefined ? false : await hasProfileFile(baseHome, first),
+  )
+  if (shadowed !== undefined) process.stderr.write(`profile: ${shadowed}\n`)
   const profileName = ('profile' in parsed ? parsed.profile : undefined) ?? DEFAULT_PROFILE_NAME
   const dataHome = profileDataHome(baseHome, profileName)
   if (
@@ -568,67 +574,90 @@ async function main(): Promise<void> {
     process.exitCode = 2
     return
   }
+  const chatArgs = parsed
   let rl: ReturnType<typeof createInterface> | undefined
-  const harness = await createHarness({
-    ...baseOptions,
-    ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
-    ask: async (request) => {
-      if (rl === undefined) throw new Error('no interactive input for ask_user')
-      const choices = request.options === undefined || request.options.length === 0
-        ? ''
-        : '\n' + request.options.map((option, index) => `${index + 1}. ${option}`).join('\n')
-      return await rl.question(`\n? ${request.question}${choices}\n> `)
-    },
-    approve: async (request) => {
-      const decision = policy.decide(request.command)
-      if (decision === 'allow') return true
-      if (decision === 'deny') return false
-      if (rl === undefined) return false
-      const answer = await rl.question(`\nrun command? ${request.command} [y/N] `).catch(() => '')
-      return /^y(es)?$/i.test(answer.trim())
-    },
-  })
-  for (const plugin of harness.plugins) {
-    if (plugin.error !== undefined) stdout.write(`[plugin] ${plugin.name}: ${plugin.error}\n`)
-  }
-  writeProfileWarnings(harness.composeWarnings)
-  // CLI 不重建运行中的 harness：REPL 已经绑定 agent。profile.json 变化只往
-  // stderr 提示一次重启；热重载是 Web 的行为。没有 profile.json 的 default
-  // 不监听，与 Web 的存在性判断一致。
-  const profileDir = profile.dir ?? join(baseHome, 'profiles', profileName)
-  const profileFileExists = await stat(join(profileDir, 'profile.json'))
-    .then((info) => info.isFile())
-    .catch(() => false)
-  const stopProfileWatch = profileFileExists
-    ? watchProfile(profileDir, () => {
-      process.stderr.write('profile changed; restart to apply\n')
+  /**
+   * 用一份 profile 造 chat harness；初始启动与热重载共用同一条路径。
+   * @param resolved - 要生效的 profile。
+   * @param sessionId - 要沿用的会话 id；缺省由 flag/resume 决定。
+   * @returns 造好的 harness。
+   */
+  const createChatHarness = async (resolved: ResolvedProfile, sessionId?: string): Promise<Harness> =>
+    await createHarness({
+      ...harnessOptionsFromProfile(chatArgs, dataHome, settings, resolved),
+      ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
+      ...(sessionId === undefined ? {} : { sessionId }),
+      ask: async (request) => {
+        if (rl === undefined) throw new Error('no interactive input for ask_user')
+        const choices = request.options === undefined || request.options.length === 0
+          ? ''
+          : '\n' + request.options.map((option, index) => `${index + 1}. ${option}`).join('\n')
+        return await rl.question(`\n? ${request.question}${choices}\n> `)
+      },
+      approve: async (request) => {
+        const decision = policy.decide(request.command)
+        if (decision === 'allow') return true
+        if (decision === 'deny') return false
+        if (rl === undefined) return false
+        const answer = await rl.question(`\nrun command? ${request.command} [y/N] `).catch(() => '')
+        return /^y(es)?$/i.test(answer.trim())
+      },
     })
-    : undefined
-  rl = createInterface({ input: stdin, output: stdout, terminal: true })
 
   let running = false
   let closing = false
   let turnDelta = false
-
-  harness.ctx.on('record/append', (record, event) => {
-    if (record.id !== harness.record.id) return
-    if (event.type === 'assistant/message') {
-      const data = event.data as { content: string; toolCalls?: readonly { name: string }[] }
-      if (!turnDelta && data.content.trim().length > 0) stdout.write(`\n${data.content}\n`)
-      for (const call of data.toolCalls ?? []) stdout.write(`[tool] ${call.name}\n`)
-    } else if (event.type === 'tool/result') {
-      const data = event.data as { content: string; isError?: boolean }
-      const short = data.content.split('\n').length <= 12 ? data.content.trimEnd() : oneLine(data.content)
-      stdout.write(`[${data.isError === true ? 'tool error' : 'tool result'}] ${short}\n`)
+  /**
+   * 打印 harness 级组装提示：插件失败与 compose warning。
+   * @param target - 当前 harness。
+   */
+  const reportHarness = (target: Harness): void => {
+    for (const plugin of target.plugins) {
+      if (plugin.error !== undefined) stdout.write(`[plugin] ${plugin.name}: ${plugin.error}\n`)
     }
-  })
-  harness.ctx.on('loop/delta', (_agent, text) => {
-    turnDelta = true
-    stdout.write(text)
-  })
-  harness.ctx.on('agent/error', (_agent, error) => {
-    stdout.write(`\n[error] ${describe(error)}\n`)
-  })
+    writeProfileWarnings(target.composeWarnings)
+  }
+  /**
+   * 把 REPL 的输出事件挂到当前 harness 上；换了 harness 必须重挂。
+   * @param target - 当前 harness。
+   */
+  const bindHarnessEvents = (target: Harness): void => {
+    target.ctx.on('record/append', (record, event) => {
+      if (record.id !== target.record.id) return
+      if (event.type === 'assistant/message') {
+        const data = event.data as { content: string; toolCalls?: readonly { name: string }[] }
+        if (!turnDelta && data.content.trim().length > 0) stdout.write(`\n${data.content}\n`)
+        for (const call of data.toolCalls ?? []) stdout.write(`[tool] ${call.name}\n`)
+      } else if (event.type === 'tool/result') {
+        const data = event.data as { content: string; isError?: boolean }
+        const short = data.content.split('\n').length <= 12 ? data.content.trimEnd() : oneLine(data.content)
+        stdout.write(`[${data.isError === true ? 'tool error' : 'tool result'}] ${short}\n`)
+      }
+    })
+    target.ctx.on('loop/delta', (_agent, text) => {
+      turnDelta = true
+      stdout.write(text)
+    })
+    target.ctx.on('agent/error', (_agent, error) => {
+      stdout.write(`\n[error] ${describe(error)}\n`)
+    })
+  }
+
+  let harness = await createChatHarness(profile)
+  reportHarness(harness)
+  bindHarnessEvents(harness)
+  // 只有真的存在 profile.json 才监听，与 Web 的存在性判断一致。事件只置标记，
+  // 真正的重建发生在上一次轮次结束、下一次读输入之前：REPL 已绑定 agent，不在
+  // 轮次中途换 harness。
+  const profileDir = profile.dir ?? join(baseHome, 'profiles', profileName)
+  const profileFileExists = await hasProfileFile(baseHome, profileName)
+  let reloadPending = false
+  const stopProfileWatch = profileFileExists
+    ? watchProfile(profileDir, () => {
+      reloadPending = true
+    })
+    : undefined
+  rl = createInterface({ input: stdin, output: stdout, terminal: true })
 
   rl.on('SIGINT', () => {
     if (running) {
@@ -644,6 +673,29 @@ async function main(): Promise<void> {
   stdout.write('Type a message, /exit to quit.\n')
 
   while (!closing) {
+    // profile 变化在两次输入之间应用：REPL 已经绑定 agent，轮次中途不换。
+    if (reloadPending) {
+      reloadPending = false
+      const reloaded = await reloadProfileHarness({
+        baseHome,
+        profileName,
+        current: harness,
+        sessionId: harness.sessionId,
+        build: (next, sessionId) => createChatHarness(next, sessionId),
+        dispose: async (previous) => {
+          await previous.dispose()
+        },
+      })
+      if (reloaded.status === 'reloaded') {
+        harness = reloaded.harness
+        writeProfileWarnings(reloaded.warnings)
+        reportHarness(harness)
+        bindHarnessEvents(harness)
+        stdout.write(`[profile reloaded] ${reloaded.profile.name}  session ${harness.sessionId}\n`)
+      } else {
+        process.stderr.write(`profile: reload failed: ${reloaded.message}; keeping the current harness\n`)
+      }
+    }
     let line: string
     try {
       line = await rl.question('\n> ')

@@ -56,7 +56,9 @@ Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the wo
 
 Options the entrance does not consume are still parsed only by that entrance; `dsh <profile> --dump-profile` (and `--dump-config` / `--dump-config-schema`) inspects the profile and exits before launching anything. A headless entry with no positional arguments fails with `headless entry needs a prompt`. The Web host uses `<home>/profiles/<name>` as its data root and keeps watching `profile.json` for hot reload, just like `new-harness-web --profile <name>`.
 
-The CLI does not rebuild a running harness. When `profile.json` exists at REPL start, the CLI watches it and prints `profile changed; restart to apply` to stderr on each content change (debounced); only the Web host hot-reloads. A `default` profile without a file is not watched.
+The CLI rebuilds the harness on profile changes between inputs. When `profile.json` exists at REPL start, the CLI watches it (debounced); after a change it rebuilds from the new rows before the next prompt, reusing the current session id, prints `[profile reloaded] <name>  session <id>`, and releases the old harness. A rebuild failure prints `profile: reload failed: …; keeping the current harness` and keeps the old one. A `default` profile without a file is not watched. The Web host uses the same open-new-then-dispose-old order but swaps immediately.
+
+If a profile name equals a built-in subcommand (for example `chat`), the subcommand wins; the CLI prints `profile: profile "chat" is shadowed by the "chat" subcommand; use --profile chat to start that profile`.
 
 Inside the REPL:
 
@@ -80,7 +82,7 @@ Inside the REPL:
 | `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default`; a non-default profile keeps its sessions, settings, presets, commands and plugin data in `<home>/profiles/<name>` |
 | `--dump-profile` | print the resolved profile `{ name, entry, dir, bundles, compose, rows, warnings }` as JSON and exit 0 (manifest only, no bundle loading) |
 | `--dump-config` | load the profile's bundles, print the composed row config `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }` as JSON and exit 0; `rows` keep mount order after `disabled`/`insert` |
-| `--dump-config-schema` | load the bundles, print the draft 2020-12 JSON Schema for `profile.json` (entry from `PROFILE_ENTRIES`; one `id`-pinned branch per capability row with its field-level config schema and one per loaded bundle row with that row's `configSchema`, plus an "unknown id + any object config" fallback; `compose` ids from the loaded bundle rows before compose) and exit 0 |
+| `--dump-config-schema` | load the bundles, print the draft 2020-12 JSON Schema for `profile.json` (entry from `PROFILE_ENTRIES`; one `id`-pinned branch per capability row with its field-level config schema and one per loaded bundle row with that row's `configSchema`; unknown row/compose ids match no branch, so a typo is rejected instead of accepting any object) and exit 0 |
 | `--read-only` | block tools that modify files or run commands |
 | `--sandbox windows-low` | run shell/job commands with a low-integrity token; MCP/LSP/plugins are not confined |
 | `--telemetry` | append local telemetry to `<home>/telemetry.jsonl` |

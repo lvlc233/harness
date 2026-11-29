@@ -977,7 +977,7 @@ export function dumpConfig(profile: ResolvedProfile, compose: ComposeResolution)
   return JSON.stringify(stableValue(payload), null, 2)
 }
 
-/** 没有 config schema 的行（以及未知行 id）共用的 config 约束：任意对象。 */
+/** 已加载、但没有声明 config schema 的行共用的 config 约束：任意对象。 */
 const OBJECT_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({ type: 'object' })
 
 /** 布尔能力行共用的 config schema：只有一个 `enabled`。 */
@@ -1055,13 +1055,15 @@ const CAPABILITY_CONFIG_SCHEMAS: Readonly<Record<string, Readonly<Record<string,
  * 输出 `profile.json` 的 JSON Schema（draft 2020-12），供 `--dump-config-schema`。
  *
  * `rows[]` 的每个已知能力 id 一个 `oneOf` 分支：`id` 用 `const` 钉住，`config`
- * 用 {@link CAPABILITY_CONFIG_SCHEMAS} 里的字段级 schema；不在
- * {@link KNOWN_ROW_IDS} 里的 id 回落到一个 `id` 排除已知词汇表、`config` 为任意
- * 对象的分支（解析器对未知行只给 warning，schema 不该比解析器更严）。`entry`
+ * 用 {@link CAPABILITY_CONFIG_SCHEMAS} 里的字段级 schema。不在
+ * {@link KNOWN_ROW_IDS} 里的 id 没有分支，因此被 schema 拒绝：加载器对这种行
+ * 只记 warning 并忽略，但如果 schema 也给“未知 id + 任意 config”的回落分支，
+ * 拼错的行在编辑器里看起来就是合法的——这里选择把错误暴露在编辑期。`entry`
  * 枚举 {@link PROFILE_ENTRIES}。
  *
- * `compose[]` 的每个 id 同样一个分支，`config` 用调用方传入的行自己的
- * `configSchema`，没有时回落到 `{ type: 'object' }`；`insert.before` /
+ * `compose[]` 的每个已加载行 id 同样一个分支，`config` 用调用方传入的行自己的
+ * `configSchema`，没有时回落到 `{ type: 'object' }`（这是“行没声明 schema”，
+ * 不是“id 未知”）；未知 compose id 同样没有分支。`insert.before` /
  * `insert.after` 枚举所有已加载行的 id。`rows` 参数来自装入 bundle 之后、
  * `compose` 打补丁之前的两批行（挂载行与会话行），因为用打补丁之后的结果会把
  * “被自己禁用掉的行”从枚举里去掉，让一份合法清单在自己的 schema 下变成非法。
@@ -1106,17 +1108,6 @@ export function dumpConfigSchema(rows: readonly ConfigSchemaRow[]): string {
     additionalProperties: false,
   })
   const composeItems: Record<string, unknown>[] = ids.map(composeItem)
-  composeItems.push({
-    type: 'object',
-    properties: {
-      id: { type: 'string', minLength: 1, not: { enum: ids } },
-      disabled: { type: 'boolean' },
-      config: OBJECT_CONFIG_SCHEMA,
-      insert,
-    },
-    required: ['id'],
-    additionalProperties: false,
-  })
   /**
    * 造 `rows[]` 的一个能力 id 分支。
    * @param id - 该分支钉住的能力行 id。
@@ -1133,16 +1124,6 @@ export function dumpConfigSchema(rows: readonly ConfigSchemaRow[]): string {
     additionalProperties: false,
   })
   const rowItems: Record<string, unknown>[] = KNOWN_ROW_IDS.map(rowItem)
-  rowItems.push({
-    type: 'object',
-    properties: {
-      id: { type: 'string', minLength: 1, not: { enum: [...KNOWN_ROW_IDS] } },
-      disabled: { type: 'boolean' },
-      config: OBJECT_CONFIG_SCHEMA,
-    },
-    required: ['id'],
-    additionalProperties: false,
-  })
   const schema = {
     $schema: 'https://json-schema.org/draft/2020-12/schema',
     title: 'new-harness profile',
