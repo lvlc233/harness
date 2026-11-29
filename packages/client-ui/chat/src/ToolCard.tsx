@@ -21,6 +21,7 @@ import {
 } from 'lucide-react'
 import type { DiffLine, ToolKind, ToolRun } from '@new-harness/client-ui-core/types'
 import { cn, formatDurationMs } from '@new-harness/client-ui-core/format'
+import { AttachmentThumb } from './AttachmentImage'
 
 const icons: Record<ToolKind, typeof FileText> = {
   read: FileText,
@@ -702,12 +703,14 @@ export function ToolCard({ tool, defaultOpen = false }: { tool: ToolRun; default
   const failure = toolFailure(tool)
   const summary = failure ? undefined : toolSummary(tool)
   const [manual, setManual] = useState<boolean | null>(null)
-  const autoOpen = defaultOpen || tool.kind === 'edit' || tool.kind === 'write' || Boolean(failure)
+  // 工具返回图片时卡片默认展开：缩略图就是这次调用的主要结果。
+  const images = tool.attachments?.filter((attachment) => attachment.kind === 'image' && attachment.ref !== undefined) ?? []
+  const autoOpen = defaultOpen || tool.kind === 'edit' || tool.kind === 'write' || Boolean(failure) || images.length > 0
   const open = manual ?? autoOpen
   const Icon = icons[tool.kind] ?? Wrench
   const duration = tool.endedAt ? formatDurationMs(tool.endedAt - tool.startedAt) : undefined
   const hasBody = Boolean(
-    failure || tool.output || tool.diff?.length || tool.sources?.length || tool.detail || tool.input,
+    failure || tool.output || tool.diff?.length || tool.sources?.length || tool.detail || tool.input || images.length > 0,
   )
 
   return (
@@ -780,6 +783,13 @@ export function ToolCard({ tool, defaultOpen = false }: { tool: ToolRun; default
 
       {open && hasBody && tool.kind !== 'subagent' && (
         <div className="tool-body">
+          {images.length > 0 && (
+            <div className="tool-images">
+              {images.map((attachment) => (
+                <AttachmentThumb key={attachment.id} attachment={attachment} className="tool-image" />
+              ))}
+            </div>
+          )}
           <ToolBody tool={tool} failure={failure} />
           {tool.sources && tool.sources.length > 0 && (
             <div className="tool-sources">

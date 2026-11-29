@@ -67,10 +67,11 @@ export function chatBlocksFromComposer(
 }
 
 /**
- * 把历史 `user/message` 的 `blocks` 还原成页面附件。
+ * 把历史事件（`user/message` 或 `tool/result`）的 `blocks` 还原成页面附件。
  *
  * 只认识带完整引用的图片块；形状不合法或旧的内联 base64 块直接跳过，历史里
- * 没有可渲染的缩略图。`size` 转成与 composer 一致的展示文本。
+ * 没有可渲染的缩略图。`size` 转成与 composer 一致的展示文本。实时 SSE 与历史
+ * 回放共用它，所以工具卡的图片附件在两处形状一致。
  * @param blocks - 历史事件里的内容块。
  * @returns 图片附件；顺序与原块一致。
  */
@@ -104,13 +105,25 @@ function imageRefOf(value: unknown): ImageAttachmentRef | undefined {
   if (typeof value.size !== 'number' || !Number.isFinite(value.size) || value.size < 0) return undefined
   if (typeof value.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(value.sha256)) return undefined
   if (value.name !== undefined && typeof value.name !== 'string') return undefined
+  const width = pixelOf(value.width)
+  const height = pixelOf(value.height)
   return {
     id: value.id,
     mediaType: value.mediaType,
     size: value.size,
     sha256: value.sha256,
     ...(value.name === undefined ? {} : { name: value.name }),
+    ...(width === undefined || height === undefined ? {} : { width, height }),
   }
+}
+
+/**
+ * 把可选字段读成正整数像素；形状不对时整项丢掉。
+ * @param value - 待读取的字段。
+ * @returns 正整数；不是正整数时为 undefined。
+ */
+function pixelOf(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
 }
 
 /**

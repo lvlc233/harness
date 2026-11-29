@@ -81,8 +81,8 @@ const messages: readonly Message[] = record.deriveMessages()
 | Event 类型 | 派生出的消息 |
 |---|---|
 | `user/message`（可选 `blocks`） | `{ role: 'user', content }`，event 带块时一并带 `blocks` |
-| `assistant/message`（可选 `usage { inputTokens, outputTokens }`） | `{ role: 'assistant', content }`，event 带 `toolCalls` 时一并带上 |
-| `tool/result` | `{ role: 'tool', callId, content }`，event 带 `isError` 时补 `isError: true` |
+| `assistant/message`（可选 `usage { inputTokens, outputTokens }` 与 `blocks`） | `{ role: 'assistant', content }`，event 带 `toolCalls` 与 `blocks` 时一并带上 |
+| `tool/result`（可选 `blocks`） | `{ role: 'tool', callId, content }`，event 带 `isError` 时补 `isError: true`，带 `blocks` 时一并带上 |
 
 `user/message` 事件可以在 `content` 旁边带 `blocks`：事件的 `content` 是拼平的文本（标题、检索与旧读取方用它），`blocks` 保留有序的块，让图片能在派生后留下。每块是 `{ type: 'text', text }` 或 `{ type: 'image', attachment }`，`attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef`；日志只存引用，不存 base64。写入时内联图片仍可作为兼容输入，但必须走异步的 `appendUserMessage()`：它先调用 `ctx.attachments.put()`，再提交得到的引用。
 
@@ -98,7 +98,7 @@ await record.appendUserMessage({
 // deriveMessages(): [{ role: 'user', content: '这张图里是什么？', blocks: [...] }]
 ```
 
-把内联图片交给同步 `append()` 会抛错并点名 `appendUserMessage()`；没有挂附件服务时，内联图片以 `no attachment service is mounted` 拒绝。只带引用、没有内联字节的块在写入时不需要服务，因此派生历史可以原样写回。本切片之前恢复的旧日志仍可能带内联块；派生会原样透传供读取，而所有新写入都走引用路径。纯文本会话只有 `content`，派生结果与以前完全一样。
+把内联图片交给同步 `append()` 会抛错并点名 `appendUserMessage()`；没有挂附件服务时，内联图片以 `no attachment service is mounted` 拒绝。`tool/result` 与 `assistant/message` 也接受 `blocks`（例如工具返回的图片引用），在这两类事件上写内联图片块同样会被拒绝——工具必须先用 `ctx.attachments.put()` 存好图片。只带引用、没有内联字节的块在写入时不需要服务，因此派生历史可以原样写回。本切片之前恢复的旧日志仍可能带内联块；派生会原样透传供读取，而所有新写入都走引用路径。纯文本会话只有 `content`，派生结果与以前完全一样。
 
 ### 覆盖 projection
 
@@ -239,7 +239,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 | [`src/index.ts`](src/index.ts) | `RecordStore` 服务：`create`、`get`、`list`、`remove`、projection 表、为 fork 服务的 `spawn`、可选的 `attachments()` 访问器、`publishAppend`、`ctx.records` 增强与默认导出 |
 | [`src/record.ts`](src/record.ts) | `Record`：追加校验（拒绝内联图片）、`appendUserMessage()` 归一、派生历史、`fork`，以及 `record/append` 事件声明 |
 | [`src/types.ts`](src/types.ts) | `RecordId`、`RecordSeq`、`CallId`、`AssistantToolCall`、`MessageImageBlock`、`MessageBlock`、`UserMessageImageInput`、`UserMessageBlockInput`、`UserMessageInput`、`Message`、`RecordEventMap`、`RecordEventType`、`RecordEvent`、`MessageProjection`、`AppendOptions`、`RecordMeta` |
-| [`tests/record.spec.ts`](tests/record.spec.ts) | 二十三条行为契约：提交、拒绝、脱离、派生（含附件引用的用户内容块）、覆盖、替换区间、fork、注册表、事件与生命周期请求头 |
+| [`tests/record.spec.ts`](tests/record.spec.ts) | 二十四条行为契约：提交、拒绝、脱离、派生（含附件引用的用户内容块）、覆盖、替换区间、fork、注册表、事件与生命周期请求头 |
 
 </details>
 
@@ -252,7 +252,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 
 - [`src/record.ts`](src/record.ts)——无损 JSON 快照校验、三个内置 projection 与 fork 都在一个文件里。
 - [`src/types.ts`](src/types.ts)——词汇表，包括可合并扩展的 `RecordEventMap` 与 `AppendOptions` 的表面控制。
-- [`tests/record.spec.ts`](tests/record.spec.ts)——二十三条契约；里面的 `test/note` 增强就是新增 event 类型的完整示例。
+- [`tests/record.spec.ts`](tests/record.spec.ts)——二十四条契约；里面的 `test/note` 增强就是新增 event 类型的完整示例。
 - [`../../agent/loop/src/index.ts`](../../agent/loop/src/index.ts)——把派生消息映射到 `@new-harness/llm` 消息形状的调用方。
 
 -----
@@ -287,7 +287,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 - **错误不带 code。** 调用方必须匹配消息文本，文本是稳定的但不可机器识别。
 - **`time` 是挂钟时间。** 同一毫秒提交的两条 event 共享时间戳；`seq` 是唯一的顺序依据。
 - **图片块是附件引用。** 事件里不存图片字节；独立 record 没有附件服务，内联图片会被拒绝而不是悄悄留下；要读回字节需要写入时使用的同一个 `ctx.attachments` provider。
-- **只有 `user/message` 带块。** assistant 回复仍是文本（loop 从流的文本增量拼出来），`tool/result` 也是文本，因此这两类消息暂时带不了图片。
+- **只写引用块。** `user/message`、`assistant/message` 与 `tool/result` 都可以带 `blocks`，但三者上的内联图片都会被拒绝；图片必须先进附件 provider。loop 自己写的 assistant 回复仍是文本（流里没有图片事件），工具返回的图片引用会原样透传。
 - **没有容量上限。** 日志长度、record 数量、store 占用的内存都没有边界。
 
 <a id="dev-note"></a>
@@ -297,7 +297,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 <summary>维护者的工作上下文——点击展开</summary>
 
 - `npm run check`——TypeScript 加导出 JSDoc 门禁；`RecordStore`、`Record` 与每个导出类型都写了 JSDoc。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十三条覆盖提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表、事件与生命周期请求头。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十四条覆盖提交、拒绝、脱离、派生、覆盖、替换区间、fork、注册表、事件与生命周期请求头。
 - `package.json` 导出 `.` → `src/index.ts` 与 `./types` → `src/types.ts`；包根再导出全部类型与 `Record` 类，子路径则是 `RecordEventMap` 的声明合并入口。`cordis`、`@new-harness/brand` 与 `@new-harness/attachment` 是 peer dependency。
 - record 是仓库里模型历史的事实来源：`@new-harness/llm` 接受已经构造好的 `LlmMessage[]`，由 loop 把 `deriveMessages()` 的输出映射过去。本包从不 import LLM 包。
 

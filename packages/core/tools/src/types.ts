@@ -9,7 +9,28 @@
 
 import type { ToolCall } from '@new-harness/llm'
 import type { Agent } from '@new-harness/agent'
+import type { ImageAttachmentRef } from '@new-harness/attachment'
 
+/**
+ * 工具结果里的一块内容：一段文本，或一张**已经存在**的图片引用。
+ *
+ * 图片必须由工具先经 `ctx.attachments` 存好再返回引用；工具结果的 blocks 不进
+ * 请求的内联字节，`@new-harness/loop` 把它原样写进 `tool/result`，适配器在
+ * wire 上把它映射成确定性文本占位。内联 base64 不是合法形状。
+ */
+export type ToolResultBlock =
+  | {
+    /** 块类型判别字段。 */
+    readonly type: 'text'
+    /** 文本正文。 */
+    readonly text: string
+  }
+  | {
+    /** 块类型判别字段。 */
+    readonly type: 'image'
+    /** 不可变图片字节的引用。 */
+    readonly attachment: ImageAttachmentRef
+  }
 
 /** 一次工具执行返回给模型的内容。 */
 export interface ToolResult {
@@ -17,6 +38,13 @@ export interface ToolResult {
   readonly content: string
   /** 是否为失败结果；失败不会让整批调用中断。 */
   readonly isError?: boolean
+  /**
+   * 可选的内容块；工具返回图片时给出。
+   *
+   * 只接受 {@link ToolResultBlock} 的形状：文本块，或带完整附件引用的图片块。
+   * 纯文本结果保持只给 `content`，形状与以前一致。
+   */
+  readonly blocks?: readonly ToolResultBlock[]
 }
 
 /** 执行工具时可用的上下文。 */
@@ -60,6 +88,8 @@ export interface ToolCallResult {
   readonly content: string
   /** 是否失败。 */
   readonly isError: boolean
+  /** 工具给出的内容块；纯文本结果没有这个字段。 */
+  readonly blocks?: readonly ToolResultBlock[]
 }
 
 /** 声明一个工具时的选项。 */

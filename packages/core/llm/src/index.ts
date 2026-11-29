@@ -122,6 +122,20 @@ export function inlineImageData(
 }
 
 /**
+ * 一张图片在不支持图片的角色（`tool`、`assistant` 等）上的确定性占位文本。
+ *
+ * tool 结果与 assistant 回复的 wire 形状只接受文本，图片不能塞 base64，也不能
+ * 被悄悄丢掉：两者都换成同一形状的文本——带附件引用时是 `[image <id>]`，兼容
+ * 的内联块没有稳定 id，用 `[image <mediaType>]`。user 消息不走这里，仍按各
+ * 适配器的图片块映射发送。
+ * @param block - 一条消息里的图片块。
+ * @returns 交给模型的占位文本。
+ */
+export function imagePlaceholderText(block: ImageBlock): string {
+  return 'attachment' in block ? `[image ${block.attachment.id}]` : `[image ${block.mediaType}]`
+}
+
+/**
  * 校验一条消息的正文：字符串直接通过，块数组必须非空且每块形状合法。
  *
  * 只拦形状，不判语义：哪种角色能带图、某个端点接不接受图片由适配器决定。

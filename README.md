@@ -66,7 +66,7 @@
 | 审批 | `@new-harness/approval` | `approval-policy` | `tool-shell`、`jobs` |
 | 图片附件 | `@new-harness/attachment` | `attachment-local` | `record`、`loop` |
 
-注意：`sandbox-local` 是 spawn 前的策略门（root + deny 子串），**不是 OS 隔离**。图片附件按内容寻址落在 `<home>/attachments/<sha256>.<ext>`；record 与日志只存引用，loop 组请求时才通过 `ctx.attachments` 解析成内联字节交给适配器。每个请求的图片总预算缺省 8 MiB（按解码后字节计，`LoopBinding.imageBytesBudget` 可覆盖）：超出时从最后一张开始换成占位文本 `[image omitted: <name 或 id>, <size> bytes, budget <budget>]`，增量读取在第一次超额后停下；占位只出现在发出去的请求里，record 与 `request/snapshot` 仍只有引用。
+注意：`sandbox-local` 是 spawn 前的策略门（root + deny 子串），**不是 OS 隔离**。图片附件按内容寻址落在 `<home>/attachments/<sha256>.<ext>`；record 与日志只存引用，loop 组请求时才通过 `ctx.attachments` 解析成内联字节交给适配器。写入时从 PNG/JPEG/WebP/GIF 头解析像素宽高，引用带可选的 `width`/`height`；估算按 `ceil(width/512) × ceil(height/512) × 85` token（附件包的 `estimateImageTokens()`）。每个请求的图片预算 token 优先：有尺寸的图片按估算 token 累计（`LoopBinding.imageTokenBudget`，缺省 4096），没有尺寸的图片（旧日志或头部解析失败）回落到字节预算（`LoopBinding.imageBytesBudget`，缺省 8 MiB，按解码后字节计）。超出时从最后一张开始换成占位文本 `[image omitted: <name 或 id>, ~<tokens> tokens, budget <budget> tokens]`（无尺寸图仍是 `[… <size> bytes, budget <budget>]`），增量读取在第一次超额后停下；占位只出现在发出去的请求里，record 与 `request/snapshot` 仍只有引用。user 消息的图片内联；`tool/result` 与 `assistant/message` 里的图片在 wire 上映射成确定性文本占位 `[image <id>]`。
 
 ### provider 配置
 

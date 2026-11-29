@@ -81,8 +81,8 @@ Three event types have a built-in projection; every other type stays in the log 
 | Event type | Derived message |
 |---|---|
 | `user/message` (with optional `blocks`) | `{ role: 'user', content }`, plus `blocks` when the event carries any |
-| `assistant/message` (with optional `usage { inputTokens, outputTokens }`) | `{ role: 'assistant', content }`, plus `toolCalls` when the event carries any |
-| `tool/result` | `{ role: 'tool', callId, content }`, plus `isError: true` when the event has it |
+| `assistant/message` (with optional `usage { inputTokens, outputTokens }` and `blocks`) | `{ role: 'assistant', content }`, plus `toolCalls` and `blocks` when the event carries them |
+| `tool/result` (with optional `blocks`) | `{ role: 'tool', callId, content }`, plus `isError: true` and `blocks` when the event has them |
 
 A `user/message` event may carry `blocks` next to `content`: the event's `content` is the flattened text (what titles, search, and old readers use), and `blocks` keeps the ordered pieces so an image survives derivation. Each block is `{ type: 'text', text }` or `{ type: 'image', attachment }`, where `attachment` is an `ImageAttachmentRef` from `@new-harness/attachment`; the log stores a reference, never base64. Inline images are accepted at write time but must go through the async `appendUserMessage()`, which calls `ctx.attachments.put()` first and commits the resulting reference:
 
@@ -98,7 +98,7 @@ await record.appendUserMessage({
 // deriveMessages(): [{ role: 'user', content: 'What is in this picture?', blocks: [...] }]
 ```
 
-Passing an inline image to the synchronous `append()` throws and names `appendUserMessage()`; with no attachment service mounted, an inline image is rejected with `no attachment service is mounted`. A reference-only block needs no service at write time, so derived history can be written back unchanged. Logs restored from before this slice may still contain inline blocks; derivation passes them through unchanged for reading, while every new write goes through the reference path. Plain-text sessions only ever have `content`, so their derived messages are exactly what they were before.
+Passing an inline image to the synchronous `append()` throws and names `appendUserMessage()`; with no attachment service mounted, an inline image is rejected with `no attachment service is mounted`. `tool/result` and `assistant/message` also accept `blocks` (for example the image references a tool returned), and an inline image block on either is rejected the same way — a tool must store its image through `ctx.attachments.put()` first. A reference-only block needs no service at write time, so derived history can be written back unchanged. Logs restored from before this slice may still contain inline blocks; derivation passes them through unchanged for reading, while every new write goes through the reference path. Plain-text sessions only ever have `content`, so their derived messages are exactly what they were before.
 
 ### Override a projection
 
@@ -239,7 +239,7 @@ The `<reason>` after the JSON path is one of `non-finite number`, `unsupported b
 | [`src/index.ts`](src/index.ts) | `RecordStore` service: `create`, `get`, `list`, `remove`, the projection table, `spawn` for forks, the optional `attachments()` accessor, `publishAppend`, the `ctx.records` augmentation, default export |
 | [`src/record.ts`](src/record.ts) | `Record`: append validation (inline-image refusal), `appendUserMessage()` normalization, derived history, `fork`, and the `record/append` event declaration |
 | [`src/types.ts`](src/types.ts) | `RecordId`, `RecordSeq`, `CallId`, `AssistantToolCall`, `MessageImageBlock`, `MessageBlock`, `UserMessageImageInput`, `UserMessageBlockInput`, `UserMessageInput`, `Message`, `RecordEventMap`, `RecordEventType`, `RecordEvent`, `MessageProjection`, `AppendOptions`, `RecordMeta` |
-| [`tests/record.spec.ts`](tests/record.spec.ts) | The twenty-three behavior contracts: commit, rejection, detachment, derivation (including attachment-backed user content blocks), overrides, replacement ranges, forks, registry, events, and the lifecycle header |
+| [`tests/record.spec.ts`](tests/record.spec.ts) | The twenty-four behavior contracts: commit, rejection, detachment, derivation (including attachment-backed user content blocks), overrides, replacement ranges, forks, registry, events, and the lifecycle header |
 
 </details>
 
@@ -252,7 +252,7 @@ The package-level contract is enough for most consumers; read these when you nee
 
 - [`src/record.ts`](src/record.ts) — the lossless-JSON snapshot validator, the three built-in projections, and fork, in one file.
 - [`src/types.ts`](src/types.ts) — the vocabulary, including the extensible `RecordEventMap` and the `AppendOptions` surface control.
-- [`tests/record.spec.ts`](tests/record.spec.ts) — twenty-three contracts; its `test/note` augmentation is the worked example of adding an event type.
+- [`tests/record.spec.ts`](tests/record.spec.ts) — twenty-four contracts; its `test/note` augmentation is the worked example of adding an event type.
 - [`../../agent/loop/src/index.ts`](../../agent/loop/src/index.ts) — the caller that maps derived messages onto `@new-harness/llm`'s message shape.
 
 -----
@@ -287,7 +287,7 @@ These are current constraints of the contract, not a task backlog.
 - **Errors carry no code.** Callers must match message text, which is stable but not machine-readable.
 - **`time` is wall-clock.** Two events committed in the same millisecond share a timestamp; `seq` is the only ordering authority.
 - **Image blocks are attachment references.** The event stores no image bytes; a standalone record has no attachment service, so an inline image is refused rather than silently kept, and reading the bytes back needs the same `ctx.attachments` provider that wrote them.
-- **Only `user/message` carries blocks.** Assistant replies stay text (the loop assembles them from the stream's text deltas) and `tool/result` stays text, so an image cannot appear on those messages yet.
+- **Only reference blocks are written.** `user/message`, `assistant/message`, and `tool/result` may all carry `blocks`, but an inline image on any of them is refused; images must be stored through an attachment provider first. The loop itself writes text-only assistant replies (the stream has no image events) and passes through the image references a tool returned.
 - **No size limit.** Nothing bounds the log length, the number of records, or the memory a store holds.
 
 <a id="dev-note"></a>
@@ -297,7 +297,7 @@ These are current constraints of the contract, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate; `RecordStore`, `Record`, and every exported type carry JSDoc.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty-three cover commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, events, and the lifecycle header.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty-four cover commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, events, and the lifecycle header.
 - `package.json` exports `.` → `src/index.ts` and `./types` → `src/types.ts`; the root re-exports all types and the `Record` class, while the subpath is the declaration-merging target for `RecordEventMap`. `cordis`, `@new-harness/brand`, and `@new-harness/attachment` are peer dependencies.
 - The record is the repository's source of truth for model history: `@new-harness/llm` accepts an already-built `LlmMessage[]`, and the loop maps `deriveMessages()` output onto it. This package never imports the LLM package.
 

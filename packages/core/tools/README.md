@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tools` provides `ctx.tools`, a `ToolRegistry` that declares tools and executes batches of model-issued calls. A declaration carries the name, the description, the JSON Schema parameters the model sees, and an `execute(input, context)` function. `execute(calls, options)` runs those calls with a bounded worker pool — ten at a time by default — and returns one result per call, in input order, each with `callId`, `name`, `content`, and `isError`. A single call's failure never rejects the batch: an unknown tool, unparsable arguments, a thrown error, or a tool that returns `isError: true` all become that call's error result. Only two things reject `execute()`: invalid options, and an abort signal that stops further calls from being scheduled. A scope can also `restrict({ allow, deny })` global tools for itself; `scopes` can be a chain and the nearest layer wins. Declarations can carry an optional `scope` key: `schemas(filter, scope)` and `execute(calls, { scope })` merge the global layer with that scope layer, with the scope winning on name collisions. A declaration can also be marked `deferred`, which keeps it out of `schemas()` until `activate(name)` releases it; activation is registry-wide and stack-shaped. The loop passes the agent id as the scope; the package still knows nothing about agents, records, or loops.
+`@new-harness/tools` provides `ctx.tools`, a `ToolRegistry` that declares tools and executes batches of model-issued calls. A declaration carries the name, the description, the JSON Schema parameters the model sees, and an `execute(input, context)` function. `execute(calls, options)` runs those calls with a bounded worker pool — ten at a time by default — and returns one result per call, in input order, each with `callId`, `name`, `content`, `isError`, and optional `blocks` (text or existing image references). A single call's failure never rejects the batch: an unknown tool, unparsable arguments, a thrown error, or a tool that returns `isError: true` all become that call's error result. Only two things reject `execute()`: invalid options, and an abort signal that stops further calls from being scheduled. A scope can also `restrict({ allow, deny })` global tools for itself; `scopes` can be a chain and the nearest layer wins. Declarations can carry an optional `scope` key: `schemas(filter, scope)` and `execute(calls, { scope })` merge the global layer with that scope layer, with the scope winning on name collisions. A declaration can also be marked `deferred`, which keeps it out of `schemas()` until `activate(name)` releases it; activation is registry-wide and stack-shaped. The loop passes the agent id as the scope; the package still knows nothing about agents, records, or loops.
 
 ## Table of Contents
 
@@ -149,7 +149,7 @@ There is exactly one path from a call to a thrown `execute()`: the abort check a
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `ToolRegistry`: `declare()`, `schemas()`, the worker-pool `execute()`, error normalization, `ctx.tools` augmentation |
-| [`src/types.ts`](src/types.ts) | `ToolDefinition`, `ToolResult`, `ToolExecutionContext`, `ToolCallResult`, `DeclareOptions`, `ExecuteOptions`, `ToolExecution` |
+| [`src/types.ts`](src/types.ts) | `ToolDefinition`, `ToolResult`, `ToolResultBlock`, `ToolExecutionContext`, `ToolCallResult`, `DeclareOptions`, `ExecuteOptions`, `ToolExecution` |
 | [`tests/tools.spec.ts`](tests/tools.spec.ts) | the behavior contracts: declaration, schema surface, ordering, error paths, concurrency cap, abort, scopes, guards, and deferred activation |
 
 </details>
@@ -174,11 +174,11 @@ This package shapes both halves of tool calling but never calls a model.
 
 ### What the model sees
 
-`schemas()` is what a request advertises as tools: name, description, and parameters, in declaration order. After the model requests calls, `content` and `isError` are what gets written back as tool results — error text is model-visible on purpose, so the model can correct itself instead of the run failing.
+`schemas()` is what a request advertises as tools: name, description, and parameters, in declaration order. After the model requests calls, `content` and `isError` are what gets written back as tool results — error text is model-visible on purpose, so the model can correct itself instead of the run failing. A tool may also return `blocks`: `{ type: 'text' }` blocks and/or `{ type: 'image', attachment }` blocks whose attachment already exists in `ctx.attachments`. The registry checks that shape before the blocks reach the record (a missing or malformed reference becomes that call's error result); it never stores or reads image bytes itself.
 
 ### Token effect
 
-Nothing is counted, truncated, or formatted here. Every schema is part of the request on every call, and every result's `content` is as long as the tool made it; bounding either belongs to the caller or to a context section.
+Nothing is counted, truncated, or formatted here. Every schema is part of the request on every call, and every result's `content` is as long as the tool made it; bounding either belongs to the caller or to a context section. Image blocks carry references, not bytes, so they add no prompt tokens of their own until the loop/adapters decide how to represent them.
 
 ### KV Cache effect
 
@@ -190,7 +190,7 @@ None of its own. Tool declarations are part of the request prefix, so a stable d
 These are current constraints of the contract, not a task backlog.
 
 - **No argument validation.** Only `JSON.parse` runs; `parameters` is never checked against the parsed input. A tool that needs a schema check must do it inside `execute()` and return `isError`.
-- **Results are text only.** `ToolResult` holds `content` and `isError`; there is no structured payload, attachment, image, or streaming result.
+- **Results are text plus image references.** `ToolResult` holds `content`, `isError`, and an optional `blocks` array of text or image-reference blocks. There is no structured payload, inline image bytes, or streaming result; a tool that wants to return an image must store it through `ctx.attachments` first.
 - **No per-tool timeout or retry.** A hanging tool holds its worker slot until it settles; the registry adds no deadline and no retry policy.
 - **Abort does not cancel tools by itself.** The registry only passes the signal through and stops scheduling; a tool that ignores `context.signal` keeps running after the batch has rejected.
 - **Scoped tools are explicit, but plugins can register them.** pi.declareTool(agentId, def) in @new-harness/plugin; other callers must pass the scope key. A caller must pass the scope key; the registry does not infer it from a Cordis child context.

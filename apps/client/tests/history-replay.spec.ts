@@ -7,8 +7,15 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { activityFromItems, pageEventsFromTurn, runsFromTurns } from '@new-harness/client-ui-core/harness-session'
+import {
+  LiveRunReducer,
+  activityFromItems,
+  pageEventsFromTurn,
+  runsFromTurns,
+} from '@new-harness/client-ui-core/harness-session'
 import type { HistoryTurn } from '@new-harness/client-ui-core/harness-session'
+import { attachmentsFromBlocks } from '@new-harness/client-ui-core/attachments'
+import type { ImageAttachmentRef } from '@new-harness/client-ui-core/types'
 
 /** 一轮带工具调用的正常历史：两 step，第一步读文件，第二步回答。 */
 const toolTurn: HistoryTurn = {
@@ -144,4 +151,77 @@ test('4) 老会话没有 events：仍按 input/reply 文本回放', () => {
   assert.ok(reply !== undefined && reply.kind === 'assistant')
   assert.equal(reply.text, '旧回答')
   assert.equal(run.usage, undefined)
+})
+
+/** 工具返回的一张图片引用；宽高由后端写入时解析。 */
+const toolImageRef: ImageAttachmentRef = {
+  id: 'c'.repeat(64),
+  mediaType: 'image/png',
+  size: 2048,
+  sha256: 'c'.repeat(64),
+  name: 'shot.png',
+  width: 640,
+  height: 480,
+}
+
+test('5) 历史轮次把工具结果的图片块重建到工具卡附件上', () => {
+  const turn: HistoryTurn = {
+    turn: 1,
+    input: '截个图',
+    reply: '截好了',
+    outcome: 'completed',
+    events: [
+      { seq: 0, time: 7_000, type: 'turn/start', data: { input: '截个图' } },
+      { seq: 1, time: 7_001, type: 'user/message', data: { content: '截个图' } },
+      { seq: 2, time: 7_002, type: 'step/start', data: { index: 1 } },
+      {
+        seq: 3,
+        time: 7_003,
+        type: 'assistant/message',
+        data: {
+          content: '',
+          toolCalls: [{ callId: 'c1', name: 'screenshot', arguments: '{}' }],
+        },
+      },
+      {
+        seq: 4,
+        time: 7_004,
+        type: 'tool/result',
+        data: {
+          callId: 'c1',
+          content: '已截图',
+          blocks: [
+            { type: 'text', text: '已截图' },
+            { type: 'image', attachment: toolImageRef },
+          ],
+        },
+      },
+      { seq: 5, time: 7_005, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
+    ],
+  }
+  const [run] = runsFromTurns('s5', [turn], { now: 10_000 })
+  assert.ok(run !== undefined)
+  const toolItem = run.items.find((item) => item.kind === 'tool')
+  assert.ok(toolItem !== undefined && toolItem.kind === 'tool')
+  assert.equal(toolItem.tool.output, '已截图')
+  assert.deepEqual(toolItem.tool.attachments, attachmentsFromBlocks([
+    { type: 'image', attachment: toolImageRef },
+  ]))
+  assert.equal(toolItem.tool.attachments?.[0]?.ref?.width, 640)
+})
+
+test('6) 实时归约把工具结果的 attachments 挂到工具卡上；没有图片时不加字段', () => {
+  const reducer = new LiveRunReducer({ scope: 'live' })
+  const attachments = attachmentsFromBlocks([{ type: 'image', attachment: toolImageRef }])
+  reducer.apply([
+    { type: 'tool-start', callId: 'c1', name: 'screenshot' },
+    { type: 'tool-result', callId: 'c1', content: '已截图', isError: false, attachments },
+    { type: 'tool-start', callId: 'c2', name: 'read' },
+    { type: 'tool-result', callId: 'c2', content: 'text', isError: false },
+  ])
+  const [withImage, plain] = reducer.items
+  assert.ok(withImage !== undefined && withImage.kind === 'tool')
+  assert.deepEqual(withImage.tool.attachments, attachments)
+  assert.ok(plain !== undefined && plain.kind === 'tool')
+  assert.equal(plain.tool.attachments, undefined)
 })

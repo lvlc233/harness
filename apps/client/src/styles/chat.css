@@ -885,6 +885,23 @@
   border-top: 1px solid var(--line-soft);
 }
 
+/* 工具返回的图片缩略图；没有图片时工具卡视觉不变。 */
+.tool-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--chat-space-1);
+  margin: 0 0 var(--chat-space-2);
+}
+
+.tool-image {
+  display: block;
+  max-width: 220px;
+  max-height: 160px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+}
+
 .tool-code {
   margin: 0 0 var(--chat-space-2);
   padding: var(--chat-space-2) var(--chat-space-3);

@@ -43,12 +43,24 @@ export interface LoopBinding {
   /** 追加到系统消息后的文本；子 agent 的 preset prompt。 */
   readonly systemPrompt?: string
   /**
-   * 每请求图片总预算，按图片解码后的字节计；必须是正整数。
+   * 每请求图片 token 预算；必须是正整数。
    *
-   * 缺省 8 MiB（`DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`）。一次请求里解析出的图片
-   * 字节总和超过它时，`buildRequest()` 从最后一张开始把图片换成占位文本，直到
-   * 总和回到预算内。占位只影响发出去的请求；record、`request/snapshot` 与重放
-   * 仍然只有附件引用。
+   * 缺省 4096（`DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`）。有尺寸的图片（引用上
+   * 带 `width`/`height`）按 `estimateImageTokens()` 的估算累计，超过预算时
+   * `buildRequest()` 从最后一张开始换成带 token 数的占位文本。没有尺寸的图片
+   * 估算不出 token，回落到 {@link imageBytesBudget} 按字节计；两套预算互相
+   * 独立。占位只影响发出去的请求；record、`request/snapshot` 与重放仍然只有
+   * 附件引用。
+   */
+  readonly imageTokenBudget?: number
+  /**
+   * 每请求图片字节预算，按图片解码后的字节计；必须是正整数。
+   *
+   * 缺省 8 MiB（`DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`）。它只约束**没有尺寸**
+   * 的图片（旧日志，或写入时文件头解析失败）：这些图片按字节累计，超过预算
+   * 时从最后一张开始换成占位文本。有尺寸的图片走 {@link imageTokenBudget}，
+   * 不消耗字节预算。占位只影响发出去的请求；record、`request/snapshot` 与
+   * 重放仍然只有附件引用。
    */
   readonly imageBytesBudget?: number
 }

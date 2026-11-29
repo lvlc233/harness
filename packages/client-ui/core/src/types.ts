@@ -62,6 +62,10 @@ export interface ImageAttachmentRef {
   sha256: string
   /** 可选的展示名。 */
   name?: string
+  /** 像素宽；后端写入时解析出来才有。 */
+  width?: number
+  /** 像素高；与 `width` 同来源。 */
+  height?: number
 }
 
 export interface Attachment {
@@ -110,6 +114,8 @@ export interface ToolRun {
   progress?: number
   meta?: string
   detail?: string
+  /** 工具返回的图片附件；工具结果带图片引用时才有，工具卡据此渲染缩略图。 */
+  attachments?: Attachment[]
 }
 
 export interface PlanStep {

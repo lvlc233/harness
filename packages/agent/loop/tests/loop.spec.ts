@@ -1087,9 +1087,10 @@ let imageRefSeq = 0
  * 造一张字节数固定、id 各不相同的图片引用。
  * @param bytes - 解码后的字节数，写进 `size`。
  * @param name - 可选的展示名。
+ * @param pixels - 可选的像素宽高；给出时引用带 `width`/`height`。
  * @returns 形状完整的图片引用。
  */
-function imageRef(bytes: number, name?: string): ImageAttachmentRef {
+function imageRef(bytes: number, name?: string, pixels?: { width: number; height: number }): ImageAttachmentRef {
   imageRefSeq += 1
   const sha256 = imageRefSeq.toString(16).padStart(64, '0')
   return {
@@ -1098,6 +1099,7 @@ function imageRef(bytes: number, name?: string): ImageAttachmentRef {
     size: bytes,
     sha256,
     ...(name === undefined ? {} : { name }),
+    ...(pixels === undefined ? {} : { width: pixels.width, height: pixels.height }),
   }
 }
 
@@ -1265,5 +1267,158 @@ test('33) imageBytesBudget 必须是正整数，坏值在写用户消息之前�
   await assert.rejects(handle.whenIdle(), /binding\.imageBytesBudget must be a positive integer/)
   assert.equal(handle.agent.phase, 'idle')
   assert.deepEqual(turnLog(app), [])
+  await handle.dispose()
+
+  const tokenHandle = await app.ctx.agents.create({
+    driver: { ...binding(app.recordId), imageTokenBudget: 0 },
+  })
+  tokenHandle.send({ content: 'x' })
+  await assert.rejects(tokenHandle.whenIdle(), /binding\.imageTokenBudget must be a positive integer/)
+  assert.deepEqual(turnLog(app), [])
+  await tokenHandle.dispose()
+})
+
+test('34) 有尺寸的图片按 token 预算省略：占位带 tokens，超出后不读字节', async () => {
+  const app = await boot()
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const attachments = new CountingAttachments(app.ctx)
+  const refs = [
+    imageRef(4, 'a.png', { width: 512, height: 512 }),
+    imageRef(4, 'b.png', { width: 512, height: 512 }),
+    imageRef(4, 'c.png', { width: 512, height: 512 }),
+  ]
+  record.append('user/message', {
+    content: '三张图',
+    blocks: refs.map((ref) => ({ type: 'image' as const, attachment: ref })),
+  })
+
+  const built = await buildRequest({
+    ctx: app.ctx,
+    agentId: brandString<AgentId>('agent-1'),
+    record,
+    // 字节预算故意压到 1：有尺寸的图片只消耗 token 预算，不该受它影响。
+    binding: { ...binding(app.recordId), imageTokenBudget: 170, imageBytesBudget: 1 },
+    injected: [],
+    scopeKeys: ['agent-1'],
+    signal: new AbortController().signal,
+  })
+
+  const [message] = built.request.messages
+  assert.ok(message)
+  assert.deepEqual(message.content, [
+    { type: 'image', mediaType: 'image/png', data: Buffer.alloc(4, 0x41).toString('base64') },
+    { type: 'image', mediaType: 'image/png', data: Buffer.alloc(4, 0x41).toString('base64') },
+    { type: 'text', text: `[image omitted: c.png, ~85 tokens, budget 170 tokens]` },
+  ])
+  // 第三张在 token 判定时已超预算，连字节都不读。
+  assert.deepEqual(attachments.reads, [refs[0]!.id, refs[1]!.id])
+  const serialized = JSON.stringify(built.snapshot)
+  assert.equal(serialized.includes('image omitted'), false)
+  assert.equal(serialized.includes(Buffer.alloc(4, 0x41).toString('base64')), false)
+})
+
+test('35) 没有尺寸的图片回落到字节预算，两套预算互不占用', async () => {
+  const app = await boot()
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const attachments = new CountingAttachments(app.ctx)
+  const sized = imageRef(4, 'sized.png', { width: 512, height: 512 })
+  const raw = imageRef(6, 'raw.png')
+  const sizedSecond = imageRef(4, 'sized-2.png', { width: 512, height: 512 })
+  record.append('user/message', {
+    content: '混合',
+    blocks: [sized, raw, sizedSecond].map((ref) => ({ type: 'image' as const, attachment: ref })),
+  })
+
+  const input = {
+    ctx: app.ctx,
+    agentId: brandString<AgentId>('agent-1'),
+    record,
+    injected: [] as string[],
+    scopeKeys: ['agent-1'],
+    signal: new AbortController().signal,
+  }
+  // token 预算只放得下一张 85 token 的图；无尺寸的 6 字节图片由字节预算放行。
+  const mixed = await buildRequest({
+    ...input,
+    binding: { ...binding(app.recordId), imageTokenBudget: 85, imageBytesBudget: 6 },
+  })
+  const [mixedMessage] = mixed.request.messages
+  assert.ok(mixedMessage)
+  assert.deepEqual(mixedMessage.content, [
+    { type: 'image', mediaType: 'image/png', data: Buffer.alloc(4, 0x41).toString('base64') },
+    { type: 'image', mediaType: 'image/png', data: Buffer.alloc(6, 0x41).toString('base64') },
+    { type: 'text', text: '[image omitted: sized-2.png, ~85 tokens, budget 85 tokens]' },
+  ])
+  // 无尺寸的那张在第一遍读字节；有尺寸的那张判定时只估算，保留后才在重写时读。
+  assert.deepEqual(attachments.reads, [raw.id, sized.id])
+
+  // 反过来：token 预算一张都放不下时，有尺寸的按 token 省略、无尺寸的仍按字节判定。
+  const tokenless = await buildRequest({
+    ...input,
+    binding: { ...binding(app.recordId), imageTokenBudget: 84, imageBytesBudget: 100 },
+  })
+  const [tokenlessMessage] = tokenless.request.messages
+  assert.ok(tokenlessMessage)
+  assert.deepEqual(tokenlessMessage.content, [
+    { type: 'text', text: `[image omitted: sized.png, ~85 tokens, budget 84 tokens]` },
+    { type: 'text', text: '[image omitted: raw.png, 6 bytes, budget 100]' },
+    { type: 'text', text: `[image omitted: sized-2.png, ~85 tokens, budget 84 tokens]` },
+  ])
+})
+
+test('36) 工具返回图片：tool/result 写回 blocks，下一步请求里是引用而不是内联字节', async () => {
+  const app = await boot()
+  const ref = imageRef(4, 'shot.png', { width: 640, height: 480 })
+  app.ctx.tools.declare({
+    name: 'screenshot',
+    description: 'take a screenshot',
+    parameters: { type: 'object' },
+    execute() {
+      return {
+        content: '已截图',
+        blocks: [
+          { type: 'text' as const, text: '已截图' },
+          { type: 'image' as const, attachment: ref },
+        ],
+      }
+    },
+  })
+  const llm = installLlm(app.ctx, [
+    [
+      { type: 'tool-call', callId: 'c1', name: 'screenshot', arguments: '{}' },
+      { type: 'done', finishReason: 'tool-calls' },
+    ],
+    say('看到了'),
+  ])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '截个图' })
+  await handle.whenIdle()
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const result = record.events().find((event) => event.type === 'tool/result')
+  assert.deepEqual((result?.data as { blocks?: unknown }).blocks, [
+    { type: 'text', text: '已截图' },
+    { type: 'image', attachment: ref },
+  ])
+  // 派生历史里 tool 消息带 blocks；下一步请求原样带着引用交给适配器（占位由适配器映射）。
+  assert.deepEqual(record.deriveMessages().at(-2), {
+    role: 'tool',
+    callId: 'c1',
+    content: '已截图',
+    blocks: [{ type: 'text', text: '已截图' }, { type: 'image', attachment: ref }],
+  })
+  const second = llm.requests[1]?.messages ?? []
+  const toolMessage = second.find((message) => message.role === 'tool')
+  assert.ok(toolMessage)
+  assert.deepEqual(toolMessage.content, [
+    { type: 'text', text: '已截图' },
+    { type: 'image', attachment: ref },
+  ])
+  // 日志里只有引用，没有 base64。
+  assert.equal(JSON.stringify(record.events()).includes('"data":"'), false)
   await handle.dispose()
 })

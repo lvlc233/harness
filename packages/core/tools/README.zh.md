@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/tools` 提供 `ctx.tools`：一个声明工具、并执行模型给出的一批调用的 `ToolRegistry`。一条声明包含名字、说明、模型看到的 JSON Schema 参数，以及 `execute(input, context)` 函数。`execute(calls, options)` 用有界 worker 池跑这些调用——默认同时十条——按输入顺序为每条调用返回一条结果，各带 `callId`、`name`、`content` 与 `isError`。单条调用失败从不拒绝整批：未知工具、参数无法解析、工具抛错，或工具返回 `isError: true`，都变成那一条的错误结果。只有两种情况会拒绝 `execute()`：选项不合法，以及取消信号让后续调用不再被调度。某个 scope 还可以用 `restrict({ allow, deny })` 为自己限制全局工具；`scopes` 可以是链，离得最近的层生效。声明可以带可选的 `scope` key：`schemas(filter, scope)` 与 `execute(calls, { scope })` 把全局层与该 scope 层合并，重名时 scope 层生效。声明还可以标成 `deferred`，让它默认不进 `schemas()`，直到 `activate(name)` 放出；激活是注册表级、栈式的。loop 把 agent id 当作 scope；本包仍然不认识 agent、record 或 loop。
+`@new-harness/tools` 提供 `ctx.tools`：一个声明工具、并执行模型给出的一批调用的 `ToolRegistry`。一条声明包含名字、说明、模型看到的 JSON Schema 参数，以及 `execute(input, context)` 函数。`execute(calls, options)` 用有界 worker 池跑这些调用——默认同时十条——按输入顺序为每条调用返回一条结果，各带 `callId`、`name`、`content`、`isError` 与可选的 `blocks`（文本或已存在的图片引用）。单条调用失败从不拒绝整批：未知工具、参数无法解析、工具抛错，或工具返回 `isError: true`，都变成那一条的错误结果。只有两种情况会拒绝 `execute()`：选项不合法，以及取消信号让后续调用不再被调度。某个 scope 还可以用 `restrict({ allow, deny })` 为自己限制全局工具；`scopes` 可以是链，离得最近的层生效。声明可以带可选的 `scope` key：`schemas(filter, scope)` 与 `execute(calls, { scope })` 把全局层与该 scope 层合并，重名时 scope 层生效。声明还可以标成 `deferred`，让它默认不进 `schemas()`，直到 `activate(name)` 放出；激活是注册表级、栈式的。loop 把 agent id 当作 scope；本包仍然不认识 agent、record 或 loop。
 
 ## 目录
 
@@ -149,7 +149,7 @@ maxParallelToolCalls not a positive integer    -> throws before any call runs
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `ToolRegistry`：`declare()`、`schemas()`、worker 池版 `execute()`、错误归一化，以及 `ctx.tools` 增强 |
-| [`src/types.ts`](src/types.ts) | `ToolDefinition`、`ToolResult`、`ToolExecutionContext`、`ToolCallResult`、`DeclareOptions`、`ExecuteOptions`、`ToolExecution` |
+| [`src/types.ts`](src/types.ts) | `ToolDefinition`、`ToolResult`、`ToolResultBlock`、`ToolExecutionContext`、`ToolCallResult`、`DeclareOptions`、`ExecuteOptions`、`ToolExecution` |
 | [`tests/tools.spec.ts`](tests/tools.spec.ts) | 行为契约：声明、schema 表面、顺序、错误路径、并发上限、abort、scope、guard 与 deferred 激活 |
 
 </details>
@@ -174,11 +174,11 @@ maxParallelToolCalls not a positive integer    -> throws before any call runs
 
 ### 模型看到什么
 
-`schemas()` 就是请求里声明的工具：名字、说明与参数，按声明顺序。模型给出调用之后，写回的工具结果就是 `content` 与 `isError`——错误文本是刻意对模型可见的，让模型自己纠正，而不是整轮失败。
+`schemas()` 就是请求里声明的工具：名字、说明与参数，按声明顺序。模型给出调用之后，写回的工具结果就是 `content` 与 `isError`——错误文本是刻意对模型可见的，让模型自己纠正，而不是整轮失败。工具还可以返回 `blocks`：`{ type: 'text' }` 块与/或 `{ type: 'image', attachment }` 块，后者引用的图片必须已经存在于 `ctx.attachments`。注册表在块进入 record 之前校验形状（缺失或畸形的引用会变成该调用的失败结果），但它从不自己存储或读取图片字节。
 
 ### Token 影响
 
-这里不统计、不截断、不格式化。每次调用每个 schema 都在请求里，每条结果的 `content` 有多长就多长；限制它的长度归调用方或某个 context section。
+这里不统计、不截断、不格式化。每次调用每个 schema 都在请求里，每条结果的 `content` 有多长就多长；限制它的长度归调用方或某个 context section。图片块带的是引用而不是字节，所以在 loop/适配器决定怎么表示它之前，它本身不增加提示词 token。
 
 ### KV Cache 影响
 
@@ -190,7 +190,7 @@ maxParallelToolCalls not a positive integer    -> throws before any call runs
 这些是当前约定本身的约束，不是任务积压。
 
 - **不校验参数。** 只跑 `JSON.parse`，`parameters` 从不与解析出的入参比对。需要 schema 校验的工具得自己在 `execute()` 里查并返回 `isError`。
-- **结果只有文本。** `ToolResult` 只有 `content` 与 `isError`；没有结构化载荷、附件、图片或流式结果。
+- **结果只有文本与图片引用。** `ToolResult` 有 `content`、`isError`，以及可选的 `blocks` 数组（文本块或图片引用块）。没有结构化载荷、内联图片字节或流式结果；想返回图片的工具必须先用 `ctx.attachments` 把图片存好。
 - **没有单工具超时或重试。** 挂住的工具会一直占着 worker 槽位直到结算；注册表不加截止时间，也没有重试策略。
 - **abort 不会自己取消工具。** 注册表只转发信号并停止调度；无视 `context.signal` 的工具在整批拒绝之后还会继续跑。
 - **并发上限是全局的。** `maxParallelToolCalls` 作用于整批而不是单个工具，多次 `execute()` 之间也没有限速或排队。

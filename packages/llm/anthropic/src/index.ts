@@ -8,7 +8,7 @@
  * @module @new-harness/llm-anthropic
  */
 
-import { LlmProviderError, inlineImageData, mergeModelCatalog } from '@new-harness/llm'
+import { LlmProviderError, imagePlaceholderText, inlineImageData, mergeModelCatalog } from '@new-harness/llm'
 import type {
   ChatRequest,
   ContentBlock,
@@ -264,10 +264,11 @@ function invalidContent(reason: string): LlmProviderError {
 }
 
 /**
- * 把正文压成纯文本：字符串原样，块数组只接受文本块。
+ * 把正文压成纯文本：字符串原样，块数组里的图片换成确定性占位文本。
  *
- * system 与 assistant 的 wire 正文只收文本，图片在这些角色上按不支持报错，
- * 而不是悄悄丢掉。
+ * system 与 assistant 的 wire 正文只收文本，tool 结果的 content 也是字符串；
+ * 图片换成 `imagePlaceholderText()` 的文本，不塞 base64、也不悄悄丢掉。
+ * user 的图片走 {@link toWireBlocks}，不受这里影响。
  * @param content - 消息正文。
  * @param role - 该消息的角色，用于错误消息。
  * @returns 纯文本正文。
@@ -277,10 +278,15 @@ function textContent(content: LlmContent, role: LlmRole): string {
   if (content.length === 0) throw invalidContent('content blocks must not be empty')
   let text = ''
   for (const block of content) {
-    if (block.type !== 'text') {
-      throw invalidContent(`${block.type} content is not supported on role="${role}"`)
+    if (block.type === 'text') {
+      text += block.text
+      continue
     }
-    text += block.text
+    if (block.type === 'image') {
+      text += imagePlaceholderText(block)
+      continue
+    }
+    throw invalidContent(`${(block as { type: string }).type} content is not supported on role="${role}"`)
   }
   return text
 }

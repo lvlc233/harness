@@ -98,7 +98,14 @@ export type RunView = {
 export type PageEvent = { at?: number } & (
   | { type: 'text-delta'; text: string }
   | { type: 'tool-start'; callId: string; name: string; arguments?: string }
-  | { type: 'tool-result'; callId: string; content: string; isError: boolean }
+  | {
+    type: 'tool-result'
+    callId: string
+    content: string
+    isError: boolean
+    /** 工具返回的图片附件；工具结果带图片时才有，卡片据此渲染缩略图。 */
+    attachments?: Attachment[]
+  }
   | { type: 'approval'; id: string; command: string }
   | { type: 'error'; message: string }
   | { type: 'done' }
@@ -292,12 +299,17 @@ export class LiveRunReducer {
     if (event.type === 'tool-result') {
       this.closeAssistant()
       const item = this.tools.get(event.callId)
+      const attachments = event.attachments !== undefined && event.attachments.length > 0
+        ? [...event.attachments]
+        : undefined
       if (item !== undefined) {
         item.tool.status = event.isError ? 'error' : 'done'
         item.tool.output = event.content
         item.tool.endedAt = at
         item.tool.progress = 100
         if (event.isError) item.tool.meta = '失败'
+        // 工具返回的图片：卡片里渲染缩略图；没有附件时形状与以前一致。
+        if (attachments !== undefined) item.tool.attachments = attachments
       } else {
         // 没有对应的发起事件时仍把结果显示出来，不丢内容。
         const tool: ToolRun = {
@@ -309,6 +321,7 @@ export class LiveRunReducer {
           endedAt: at,
           output: event.content,
           progress: 100,
+          ...(attachments === undefined ? {} : { attachments }),
         }
         this.run.items.push({ kind: 'tool', id: `${this.run.id}:tool:${event.callId}`, ts: at, tool })
       }
@@ -641,11 +654,14 @@ export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
     if (event.type === 'tool/result') {
       counter += 1
       const callId = typeof data?.callId === 'string' && data.callId !== '' ? data.callId : `call-${counter}`
+      // 工具结果的图片块还原成与实时相同的附件形状；纯文本结果没有附件。
+      const attachments = attachmentsFromBlocks(data?.blocks)
       emit({
         type: 'tool-result',
         callId,
         content: typeof data?.content === 'string' ? data.content : '',
         isError: data?.isError === true,
+        ...(attachments.length === 0 ? {} : { attachments }),
       })
       continue
     }

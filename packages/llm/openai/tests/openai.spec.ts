@@ -505,7 +505,7 @@ test('17) 纯文本正文保持字符串形状，带图片的 user 正文映射�
   }])
 })
 
-test('18) 空块数组、未知块类型与非法位置都按 INVALID_REQUEST 拒绝', async () => {
+test('18) 空块数组与未知块类型按 INVALID_REQUEST 拒绝；tool/assistant 的图片映射成文本占位', async () => {
   const provider = createOpenAICompatibleProvider({
     apiKey: 'k',
     baseUrl: 'https://example.test/v1',
@@ -518,10 +518,34 @@ test('18) 空块数组、未知块类型与非法位置都按 INVALID_REQUEST �
   await expectFailure(provider, 'INVALID_REQUEST', {
     messages: [{ role: 'user', content: [{ type: 'audio', data: 'x' } as never] }],
   })
-  await expectFailure(provider, 'INVALID_REQUEST', {
-    messages: [{
-      role: 'assistant',
-      content: [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }],
-    }],
+
+  // tool 结果与 assistant 回复的 wire 正文只收字符串：图片换成确定性占位，
+  // base64 不塞进这些角色。
+  const captured: Captured = {}
+  const mapping = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: capturingFetch(captured),
   })
+  const attachment = { id: 'a'.repeat(64), mediaType: 'image/png' as const, size: 3, sha256: 'a'.repeat(64) }
+  await drain(mapping, {
+    messages: [
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: '图：' }, { type: 'image', attachment }],
+      },
+      {
+        role: 'tool',
+        toolCallId: 'c1',
+        content: [
+          { type: 'text', text: '结果' },
+          { type: 'image', mediaType: 'image/png', data: 'AAAA' },
+        ],
+      },
+    ],
+  })
+  assert.deepEqual(captured.body?.messages, [
+    { role: 'assistant', content: `图：[image ${attachment.id}]` },
+    { role: 'tool', content: '结果[image image/png]', tool_call_id: 'c1' },
+  ])
 })

@@ -375,6 +375,65 @@ test('tool results preserve isError in the projection', async () => {
   record.append('tool/result', { callId, content: 'boom', isError: true })
 
   assert.deepEqual(record.deriveMessages(), [{ role: 'tool', callId, content: 'boom', isError: true }])
+})
+
+test('tool/result 与 assistant/message 的图片块派生到消息上；纯文本形状不变', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r16b'))
+  const callId = cid('call-image')
+  const ref: ImageAttachmentRef = {
+    id: 'a'.repeat(64),
+    mediaType: 'image/png',
+    size: 8,
+    sha256: 'a'.repeat(64),
+    width: 640,
+    height: 480,
+  }
+  record.append('tool/result', {
+    callId,
+    content: '[image screenshot]',
+    blocks: [
+      { type: 'text', text: '[image screenshot]' },
+      { type: 'image', attachment: ref },
+    ],
+  })
+  record.append('assistant/message', {
+    content: '看这张',
+    blocks: [
+      { type: 'text', text: '看这张' },
+      { type: 'image', attachment: ref },
+    ],
+  })
+  // 纯文本结果不带 blocks。
+  record.append('tool/result', { callId: cid('call-text'), content: 'ok' })
+
+  assert.deepEqual(record.deriveMessages(), [
+    {
+      role: 'tool',
+      callId,
+      content: '[image screenshot]',
+      blocks: [{ type: 'text', text: '[image screenshot]' }, { type: 'image', attachment: ref }],
+    },
+    {
+      role: 'assistant',
+      content: '看这张',
+      blocks: [{ type: 'text', text: '看这张' }, { type: 'image', attachment: ref }],
+    },
+    { role: 'tool', callId: cid('call-text'), content: 'ok' },
+  ])
+  // 日志只留引用：tool/result 里没有内联 base64。
+  const log = JSON.stringify(record.events())
+  assert.equal(log.includes('"data":"'), false)
+  assert.match(log, /a{64}/)
+  // 内联图片不能绕过附件服务直接写进工具结果。
+  assert.throws(
+    () => record.append('tool/result', {
+      callId: cid('call-inline'),
+      content: 'x',
+      blocks: [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }],
+    } as never),
+    /attachment provider first/,
+  )
 })// 让编译器仍然使用导出的 event 类型。
 const eventCheck: RecordEvent | undefined = undefined
 void eventCheck

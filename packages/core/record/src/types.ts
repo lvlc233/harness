@@ -90,13 +90,21 @@ export type Message =
     /** 带块时的事件内容块，按原顺序；纯文本消息没有这个字段。 */
     readonly blocks?: readonly MessageBlock[]
   }
-  | { readonly role: 'assistant'; readonly content: string; readonly toolCalls?: readonly AssistantToolCall[] }
+  | {
+    readonly role: 'assistant'
+    readonly content: string
+    readonly toolCalls?: readonly AssistantToolCall[]
+    /** 带块时的内容块（图片引用等）；纯文本回复没有这个字段。 */
+    readonly blocks?: readonly MessageBlock[]
+  }
   | {
     readonly role: 'tool'
     readonly callId: CallId
     readonly content: string
     /** 该结果是否代表工具失败；缺省表示成功。 */
     readonly isError?: boolean
+    /** 工具返回的内容块（图片引用等）；纯文本结果没有这个字段。 */
+    readonly blocks?: readonly MessageBlock[]
   }
 
 /** 一次模型调用的 token 用量。 */
@@ -130,9 +138,26 @@ export interface RecordEventMap {
   /** 一条用户提示词；`content` 是扁平文本，`blocks` 承载带图片时的完整内容。 */
   'user/message': { content: string; blocks?: readonly MessageBlock[] }
   /** 一条 assistant 回复；可携带它请求的工具调用与本次模型调用的 token 用量。 */
-  'assistant/message': { content: string; toolCalls?: readonly AssistantToolCall[]; usage?: TokenUsage }
+  'assistant/message': {
+    content: string
+    toolCalls?: readonly AssistantToolCall[]
+    usage?: TokenUsage
+    /** 回复的内容块；目前只有图片引用会走这条路径，纯文本回复省略。 */
+    blocks?: readonly MessageBlock[]
+  }
   /** 一条 tool 结果，绑定到它所应答的调用；`isError` 区分失败与正常文本。 */
-  'tool/result': { callId: CallId; content: string; isError?: boolean }
+  'tool/result': {
+    callId: CallId
+    content: string
+    isError?: boolean
+    /**
+     * 工具返回的内容块；工具返回图片时带图片引用。
+     *
+     * 图片必须是已存在的附件引用，工具不把内联 base64 写进日志；纯文本结果
+     * 保持只有 `content` 的形状。
+     */
+    blocks?: readonly MessageBlock[]
+  }
 }
 
 /** {@link RecordEventMap} 中声明的全部 event 类型。 */

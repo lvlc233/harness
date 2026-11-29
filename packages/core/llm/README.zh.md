@@ -156,7 +156,7 @@ const content: LlmContent = [
 await ctx.llm.call({ route, messages: [{ role: 'user', content }] })
 ```
 
-注册表只校验块的形状：数组必须非空，`text` 块要有字符串 `text`，`image` 块要么带非空附件引用，要么带非空 `mediaType` 与非空 base64 `data`，未知 `type` 报 `LLM_INVALID_REQUEST`。哪种角色能带图片、块怎么落到 wire 上由适配器决定：OpenAI 兼容适配器把内联图片块映射成 `image_url` data URL，Anthropic 映射成 base64 `image` source，两者都只接受 `role: 'user'` 上的图片，工具结果仍是文本。未解析的引用块到达适配器会报 `INVALID_REQUEST`；`inlineImageData()` 是适配器共用的守卫。
+注册表只校验块的形状：数组必须非空，`text` 块要有字符串 `text`，`image` 块要么带非空附件引用，要么带非空 `mediaType` 与非空 base64 `data`，未知 `type` 报 `LLM_INVALID_REQUEST`。哪种角色能带图片、块怎么落到 wire 上由适配器决定：OpenAI 兼容适配器把 user 的内联图片块映射成 `image_url` data URL，Anthropic 映射成 base64 `image` source。`tool` 与 `assistant` 消息的 wire 形状只有文本：它们上面的图片块被映射成 `imagePlaceholderText()` 给出的确定性占位——引用是 `[image <附件 id>]`，兼容内联块是 `[image <mediaType>]`——base64 不会到达承载不了它的角色，图片也不会被悄悄丢掉。user 消息上未解析的引用块到达适配器仍报 `INVALID_REQUEST`；`inlineImageData()` 是适配器共用的守卫。
 
 ### 流式转发事件
 
@@ -440,8 +440,8 @@ discoverModels(provider):
 - **流中途失败会丢掉聚合结果。** `call()` 直接拒绝，已经拿到的文本也没了；在意部分输出就用 `stream()`。
 - **一个 provider 一个注册槽位。** 最后注册的生效；没有优先级列表，也没有多 provider 路由。
 - **`has()` 不看模型。** 注册过的 provider 对任何模型名都答 `has()` 为真，包括它自己会拒绝的那些。
-- **图片字节在本包之外解析。** `ImageBlock` 可以携带附件引用，但适配器只接受内联形状；通过 `ctx.attachments.read()` 解析引用是 `@new-harness/loop` 的职责。按请求的图片字节预算与 offload 也属于 `@new-harness/loop`，不在本包。
-- **图片只在 user 消息上合法。** 三个适配器对 `system`、`assistant`、`tool` 上的 `image` 块报 `INVALID_REQUEST`，而不是把图片丢掉；工具结果仍是文本。
+- **图片字节在本包之外解析。** `ImageBlock` 可以携带附件引用，但适配器只接受内联形状；通过 `ctx.attachments.read()` 解析引用是 `@new-harness/loop` 的职责。按请求的图片预算（token 优先、字节兜底）与 offload 也属于 `@new-harness/loop`，不在本包。
+- **只有 user 消息真正发送图片。** 适配器原生发送 user 的 `image` 块；在 `system`、`assistant` 与 `tool` 上换成 `imagePlaceholderText()`（`[image <id>]` / `[image <mediaType>]`），而不是发送 base64。图片从不被悄悄丢掉。
 - **压缩预算只算文本。** 共用压缩包按文本字符计量；图片字节不计入预算，也不会被截断。
 - **展示目录不是白名单。** 没出现在 `models` 里的模型仍原样转发给 provider；它在调用面受什么校验取决于适配器的 `resolveModel` 钩子，`resolveModel()` 对它返回 `undefined`。
 - **配置失败是 provider 级的。** 一次非法 `configure()` 就让整个 provider 不可用（`has()` 为 false，`stream()` 抛 `LLM_PROVIDER_CONFIG`）；没有按模型禁用，也没有降级模式。

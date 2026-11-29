@@ -19,12 +19,24 @@ import type {
   ToolDefinition,
   ToolExecution,
   ToolGuard,
+  ToolResultBlock,
 } from './types.ts'
+import type { ImageAttachmentRef } from '@new-harness/attachment'
+import { IMAGE_MEDIA_TYPES } from '@new-harness/attachment'
 
 export * from './types.ts'
 
 /** 未显式给出并发上限时使用的默认值。 */
 const DEFAULT_MAX_PARALLEL = 10
+
+/**
+ * 把任意错误压成一行可读文本。
+ * @param error - 捕获到的错误。
+ * @returns 错误消息或字符串化结果。
+ */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
 
 /**
  * 把单个 scope 或 scope 链规范化为数组。
@@ -37,12 +49,85 @@ function scopesOf(scope: string | readonly string[] | undefined): readonly strin
 }
 
 /**
- * 把任意错误压成一行可读文本。
- * @param error - 捕获到的错误。
- * @returns 错误消息或字符串化结果。
+ * 校验工具返回的附件引用是否具备最小形状。
+ *
+ * 工具应当返回已经存好的引用；这里只挡明显笔误（缺字段、负数、非法 sha256），
+ * 不读附件存储、也不把内联 base64 当合法图片。
+ * @param value - 候选引用。
+ * @returns 收窄后的引用；形状不合法时为 undefined。
  */
-function describeError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+function resultImageRef(value: unknown): ImageAttachmentRef | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const ref = value as Record<string, unknown>
+  const id = ref.id
+  const mediaType = ref.mediaType
+  const size = ref.size
+  const sha256 = ref.sha256
+  if (typeof id !== 'string' || id === '') return undefined
+  const media = IMAGE_MEDIA_TYPES.find((entry) => entry === mediaType)
+  if (media === undefined) return undefined
+  if (typeof size !== 'number' || !Number.isInteger(size) || size < 0) return undefined
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return undefined
+  const name = ref.name
+  if (name !== undefined && typeof name !== 'string') return undefined
+  const width = ref.width
+  const height = ref.height
+  const sized = (Number.isInteger(width) && (width as number) > 0)
+    && (Number.isInteger(height) && (height as number) > 0)
+  const hasSize = width !== undefined || height !== undefined
+  return Object.freeze({
+    id,
+    mediaType: media,
+    size,
+    sha256,
+    ...(name === undefined ? {} : { name }),
+    ...(hasSize && sized ? { width: width as number, height: height as number } : {}),
+  })
+}
+
+/**
+ * 校验并冻结工具返回的内容块。
+ *
+ * 纯文本结果（没有 blocks）返回空对象；形状不合法返回 `error`，由执行器把它
+ * 转成失败结果，而不是把不可信的块写进 record。
+ * @param value - `ToolResult.blocks` 的原始值。
+ * @returns 规范化后的块，或错误说明；两者恰有其一。
+ */
+function resultBlocks(value: unknown): {
+  readonly blocks?: readonly ToolResultBlock[]
+  readonly error?: string
+} {
+  if (value === undefined) return {}
+  if (!Array.isArray(value) || value.length === 0) {
+    return { error: 'blocks must be a non-empty array' }
+  }
+  const blocks: ToolResultBlock[] = []
+  for (const [index, block] of value.entries()) {
+    if (block === null || typeof block !== 'object') {
+      return { error: `blocks[${index}] must be an object` }
+    }
+    const candidate = block as Record<string, unknown>
+    if (candidate.type === 'text') {
+      if (typeof candidate.text !== 'string') {
+        return { error: `blocks[${index}].text must be a string` }
+      }
+      blocks.push(Object.freeze({ type: 'text', text: candidate.text }))
+      continue
+    }
+    if (candidate.type === 'image') {
+      const attachment = resultImageRef(candidate.attachment)
+      if (attachment === undefined) {
+        return {
+          error: `blocks[${index}].attachment must be an existing attachment reference `
+            + '(id, mediaType, size, sha256), not inline image bytes',
+        }
+      }
+      blocks.push(Object.freeze({ type: 'image', attachment }))
+      continue
+    }
+    return { error: `blocks[${index}].type must be "text" or "image"` }
+  }
+  return { blocks: Object.freeze(blocks) }
 }
 
 /**
@@ -298,11 +383,22 @@ export class ToolRegistry extends Service {
       }
       try {
         const result = await tool.execute(input, guardContext)
+        // 工具可以返回图片：形状不合法时转成失败结果，不把不可信的块写进 record。
+        const blocks = resultBlocks(result.blocks)
+        if (blocks.error !== undefined) {
+          return {
+            callId: call.callId,
+            name: call.name,
+            content: `tool "${call.name}" returned invalid blocks: ${blocks.error}`,
+            isError: true,
+          }
+        }
         return {
           callId: call.callId,
           name: call.name,
           content: result.content,
           isError: result.isError === true,
+          ...(blocks.blocks === undefined ? {} : { blocks: blocks.blocks }),
         }
       } catch (error) {
         return {

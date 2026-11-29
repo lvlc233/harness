@@ -6,7 +6,9 @@
  * 作为兼容输入交给 `put()`，但写进 record 的只能是引用。
  *
  * 单张图片默认上限 10 MiB，只接受 png/jpeg/webp/gif；`id` 当前等于字节的
- * sha256，provider 可以把它当内容地址，也可以另选稳定标识。
+ * sha256，provider 可以把它当内容地址，也可以另选稳定标识。`put()` 会从文件头
+ * 读出像素宽高写进引用（读不出时不带，不阻断写入），供
+ * `estimateImageTokens()` 估算视觉 token。
  *
  * @module @new-harness/attachment
  */
@@ -15,6 +17,10 @@ import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
+import { imageDimensions } from './image-size.ts'
+
+export * from './image-size.ts'
+export * from './image-tokens.ts'
 
 /** 允许的图片 MIME 类型。 */
 export const IMAGE_MEDIA_TYPES = Object.freeze([
@@ -47,6 +53,16 @@ export interface ImageAttachmentRef {
   readonly sha256: string
   /** 可选的展示名；只是名字，不是路径。 */
   readonly name?: string
+  /**
+   * 像素宽；写入时从文件头解析，解析失败则整项缺席。
+   *
+   * 只用于视觉 token 估算与展示，不参与寻址；provider 读回的字节才是事实。
+   */
+  readonly width?: number
+  /**
+   * 像素高；与 {@link width} 同来源、同缺席规则。
+   */
+  readonly height?: number
 }
 
 /** `put()` 的输入：一张待存储的图片。 */
@@ -193,12 +209,15 @@ export abstract class AttachmentService extends Service {
       )
     }
     const sha256 = createHash('sha256').update(bytes).digest('hex')
+    // 尺寸只做估算与展示：解析失败就不带，不影响这次写入。
+    const dimensions = imageDimensions(bytes)
     const ref: ImageAttachmentRef = Object.freeze({
       id: sha256,
       mediaType,
       size: bytes.byteLength,
       sha256,
       ...(input.name === undefined ? {} : { name: input.name }),
+      ...(dimensions === undefined ? {} : { width: dimensions.width, height: dimensions.height }),
     })
     await this.store(ref, bytes)
     return ref

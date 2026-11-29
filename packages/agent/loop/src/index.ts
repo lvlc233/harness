@@ -132,7 +132,7 @@ function readBinding(payload: unknown): LoopBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget } = payload as {
+  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget, imageTokenBudget } = payload as {
     record?: unknown
     route?: unknown
     maxSteps?: unknown
@@ -143,6 +143,7 @@ function readBinding(payload: unknown): LoopBinding {
     systemPrompt?: unknown
     controls?: unknown
     imageBytesBudget?: unknown
+    imageTokenBudget?: unknown
   }
   if (typeof record !== 'string' || record.trim() === '') {
     throw new Error('agent loop binding.record must be a non-empty record id')
@@ -186,6 +187,12 @@ function readBinding(payload: unknown): LoopBinding {
   ) {
     throw new Error('agent loop binding.imageBytesBudget must be a positive integer')
   }
+  if (
+    imageTokenBudget !== undefined
+    && (!Number.isInteger(imageTokenBudget) || (imageTokenBudget as number) <= 0)
+  ) {
+    throw new Error('agent loop binding.imageTokenBudget must be a positive integer')
+  }
   const parsedControls = readControls(controls)
   return {
     record: record as RecordId,
@@ -204,6 +211,7 @@ function readBinding(payload: unknown): LoopBinding {
     ...(scopeParents === undefined ? {} : { scopeParents: scopeParents as readonly string[] }),
     ...(systemPrompt === undefined ? {} : { systemPrompt: systemPrompt as string }),
     ...(imageBytesBudget === undefined ? {} : { imageBytesBudget: imageBytesBudget as number }),
+    ...(imageTokenBudget === undefined ? {} : { imageTokenBudget: imageTokenBudget as number }),
   }
 }
 
@@ -462,10 +470,12 @@ class LoopDriver implements AgentDriver {
           throw error
         })
         for (const result of execution.results) {
+          // 工具可以返回图片：blocks 里只有已存在的引用，原样写进日志。
           record.append('tool/result', {
             callId: brandString<CallId>(result.callId),
             content: result.content,
             ...(result.isError ? { isError: true } : {}),
+            ...(result.blocks === undefined ? {} : { blocks: result.blocks }),
           })
         }
         record.append('step/end', { index: this.#turnSteps, toolCalls: reply.toolCalls.length })

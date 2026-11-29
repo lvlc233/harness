@@ -5,7 +5,7 @@ import {
   titleFromTurns,
 } from './harness-session'
 import type { HistoryTurn, PageEvent, RunView } from './harness-session'
-import { chatBlocksFromComposer } from './attachments'
+import { attachmentsFromBlocks, chatBlocksFromComposer } from './attachments'
 import type { Attachment, ImageAttachmentRef } from './types'
 
 // 当前后端只提供一套 `/api`：会话承载多轮对话，运行（run）由客户端在内存里
@@ -504,11 +504,14 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
       const pending = state.openTools.indexOf(callId)
       if (pending >= 0) state.openTools.splice(pending, 1)
     }
+    // 工具返回的图片引用：与历史回放用同一个还原函数，卡片据此渲染缩略图。
+    const attachments = attachmentsFromBlocks(payload.blocks)
     return {
       type: 'tool-result',
       callId,
       content: typeof payload.content === 'string' ? payload.content : '',
       isError: payload.isError === true,
+      ...(attachments.length === 0 ? {} : { attachments }),
     }
   }
   if (name === 'approval') {

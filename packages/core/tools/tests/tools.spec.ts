@@ -67,6 +67,59 @@ test('execute runs calls and preserves input order', async () => {
   assert.deepEqual(execution.results.map((result) => result.isError), [false, false])
 })
 
+test('工具返回图片块时带进结果；内联 base64 或坏形状变成失败结果', async () => {
+  const ctx = await boot()
+  const ref = {
+    id: 'a'.repeat(64),
+    mediaType: 'image/png' as const,
+    size: 8,
+    sha256: 'a'.repeat(64),
+    width: 640,
+    height: 480,
+  }
+  ctx.tools.declare({
+    name: 'screenshot',
+    description: 'screenshot',
+    parameters: { type: 'object' },
+    execute() {
+      return {
+        content: 'ok',
+        blocks: [
+          { type: 'text', text: 'ok' },
+          { type: 'image', attachment: ref },
+        ],
+      }
+    },
+  })
+  ctx.tools.declare({
+    name: 'inline',
+    description: 'inline image',
+    parameters: { type: 'object' },
+    execute() {
+      // 工具必须返回已存在的引用；内联字节不是合法形状。
+      return {
+        content: 'x',
+        blocks: [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }],
+      } as never
+    },
+  })
+
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'screenshot', arguments: '{}' },
+    { callId: 'c2', name: 'inline', arguments: '{}' },
+  ])
+  assert.equal(execution.results[0]?.isError, false)
+  assert.deepEqual(execution.results[0]?.blocks, [
+    { type: 'text', text: 'ok' },
+    { type: 'image', attachment: ref },
+  ])
+  assert.equal(execution.results[1]?.isError, true)
+  assert.match(execution.results[1]?.content ?? '', /returned invalid blocks/)
+  // 纯文本结果没有 blocks 字段。
+  const plain = await ctx.tools.execute([{ callId: 'c3', name: 'echo', arguments: '{}' }])
+  assert.equal('blocks' in (plain.results[0] ?? {}), false)
+})
+
 test('unknown tools become error results without failing the batch', async () => {
   const ctx = await boot()
   ctx.tools.declare(echo('echo'))

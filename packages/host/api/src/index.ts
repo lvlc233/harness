@@ -475,11 +475,18 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           sse(response, 'tool', { callId: call.callId, name: call.name, arguments: call.arguments })
         }
       } else if (event.type === 'tool/result') {
-        const data = event.data as { callId: string; content: string; isError?: boolean }
+        const data = event.data as {
+          callId: string
+          content: string
+          isError?: boolean
+          blocks?: readonly unknown[]
+        }
+        // blocks 里只有图片引用：客户端用它在工具卡里渲染缩略图，老客户端忽略。
         sse(response, 'tool-result', {
           callId: data.callId,
           content: data.content,
           isError: data.isError === true,
+          ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
         })
       }
     }))

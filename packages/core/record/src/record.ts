@@ -115,17 +115,31 @@ function builtinMessage(event: RecordEvent): Message | undefined {
       }
     }
     case 'assistant/message': {
-      const data = event.data as { content: string; toolCalls?: readonly AssistantToolCall[] }
-      const message = { role: 'assistant' as const, content: String(data.content) }
-      return data.toolCalls === undefined ? message : { ...message, toolCalls: data.toolCalls }
+      const data = event.data as {
+        content: string
+        toolCalls?: readonly AssistantToolCall[]
+        blocks?: readonly MessageBlock[]
+      }
+      return {
+        role: 'assistant',
+        content: String(data.content),
+        ...(data.toolCalls === undefined ? {} : { toolCalls: data.toolCalls }),
+        ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
+      }
     }
     case 'tool/result': {
-      const data = event.data as { callId: CallId; content: string; isError?: boolean }
+      const data = event.data as {
+        callId: CallId
+        content: string
+        isError?: boolean
+        blocks?: readonly MessageBlock[]
+      }
       return {
         role: 'tool',
         callId: data.callId,
         content: String(data.content),
         ...(data.isError === true ? { isError: true } : {}),
+        ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
       }
     }
     default:
@@ -200,9 +214,13 @@ export class Record {
     if (this.detached) {
       throw new Error(`record "${this.id}" has been removed from its store`)
     }
-    if (type === 'user/message' && hasInlineImage((data as { blocks?: unknown }).blocks)) {
+    if (
+      (type === 'user/message' || type === 'tool/result' || type === 'assistant/message')
+      && hasInlineImage((data as { blocks?: unknown }).blocks)
+    ) {
       throw new Error(
-        'record user/message blocks with inline image data must be written through record.appendUserMessage(); '
+        `record ${type} blocks with inline image data must be written through an attachment provider first `
+          + '(user messages: record.appendUserMessage(); tool results: ctx.attachments.put()); '
           + 'the log only stores attachment references',
       )
     }

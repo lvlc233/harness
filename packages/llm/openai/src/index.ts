@@ -7,7 +7,7 @@
  * @module @new-harness/llm-openai
  */
 
-import { LlmProviderError, inlineImageData, mergeModelCatalog } from '@new-harness/llm'
+import { LlmProviderError, imagePlaceholderText, inlineImageData, mergeModelCatalog } from '@new-harness/llm'
 import type {
   ChatRequest,
   ContentBlock,
@@ -227,10 +227,11 @@ function toWireContentParts(
 }
 
 /**
- * 把正文压成纯文本：字符串原样，块数组只接受文本块。
+ * 把正文压成纯文本：字符串原样，块数组里的图片换成确定性占位文本。
  *
- * system、tool 与带工具调用的 assistant 在 wire 上只收字符串，图片在这里
- * 视为不支持，而不是悄悄丢掉。
+ * system、tool 与带工具调用的 assistant 在 wire 上只收字符串，base64 不能塞给
+ * 这些角色；图片换成 `imagePlaceholderText()` 的文本，而不是报错或悄悄丢掉。
+ * user 的图片走 {@link toWireContentParts}，不受这里影响。
  * @param content - 消息正文。
  * @param role - 该消息的角色，用于错误消息。
  * @returns 纯文本正文。
@@ -240,10 +241,15 @@ function textContent(content: LlmContent, role: LlmRole): string {
   if (content.length === 0) throw invalidContent('content blocks must not be empty')
   let text = ''
   for (const block of content) {
-    if (block.type !== 'text') {
-      throw invalidContent(`${block.type} content is not supported on role="${role}"`)
+    if (block.type === 'text') {
+      text += block.text
+      continue
     }
-    text += block.text
+    if (block.type === 'image') {
+      text += imagePlaceholderText(block)
+      continue
+    }
+    throw invalidContent(`${(block as { type: string }).type} content is not supported on role="${role}"`)
   }
   return text
 }
