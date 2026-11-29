@@ -87,14 +87,33 @@ export type RunView = {
   contextUsed?: number
 }
 
-/** `/api/chat` 的 SSE 在页面侧的形态；不再经过后端协议事件中间层。 */
-export type PageEvent =
+/**
+ * `/api/chat` 的 SSE 在页面侧的形态；不再经过后端协议事件中间层。
+ *
+ * `at` 是事件发生时刻：历史回放取 record 事件时间，实时事件省略（归约时取当前
+ * 时间）。形状与实时是同一套，区别只在时间来源。
+ */
+export type PageEvent = { at?: number } & (
   | { type: 'text-delta'; text: string }
-  | { type: 'tool-start'; callId: string; name: string }
+  | { type: 'tool-start'; callId: string; name: string; arguments?: string }
   | { type: 'tool-result'; callId: string; content: string; isError: boolean }
   | { type: 'approval'; id: string; command: string }
   | { type: 'error'; message: string }
   | { type: 'done' }
+)
+
+/**
+ * `/api/history` 轮次里的一条 record 事件；字段与 record 的 `RecordEvent` 一致。
+ *
+ * 客户端不依赖 `@new-harness/record`，只按 JSON 形状读：`type` 决定怎么翻译，
+ * `data` 用局部收窄取字段，未知类型直接跳过。
+ */
+export type HistoryRecordEvent = {
+  seq: number
+  time: number
+  type: string
+  data: unknown
+}
 
 /** `GET /api/history` 的轮次摘要（当前后端 TurnSummary 的页面侧形状）。 */
 export type HistoryTurn = {
@@ -104,6 +123,8 @@ export type HistoryTurn = {
   outcome?: 'completed' | 'failed' | 'cancelled'
   inputTokens?: number
   outputTokens?: number
+  /** 该轮的原始 record 事件切片；老会话没有，省略。 */
+  events?: readonly HistoryRecordEvent[]
 }
 
 export function isHistoryTurn(value: unknown): value is HistoryTurn {
@@ -175,7 +196,7 @@ export class LiveRunReducer {
 
   apply(events: PageEvent[]): ChatItem[] {
     for (const event of events) this.consume(event)
-    this.run.updatedAt = Date.now()
+    this.run.updatedAt = events.at(-1)?.at ?? Date.now()
     return this.run.items
   }
 
@@ -212,6 +233,7 @@ export class LiveRunReducer {
   }
 
   private consume(event: PageEvent): void {
+    const at = event.at ?? Date.now()
     if (event.type === 'text-delta') {
       if (!event.text) return
       if (this.run.status === 'waiting') this.run.status = 'running'
@@ -223,7 +245,7 @@ export class LiveRunReducer {
       const item: ChatAssistantItem = {
         kind: 'assistant',
         id: `${this.run.id}:text:${this.textCount}`,
-        ts: Date.now(),
+        ts: at,
         text: event.text,
         streaming: this.active,
         model: this.run.model || undefined,
@@ -240,13 +262,14 @@ export class LiveRunReducer {
         kind: mapToolKind(event.name),
         label: event.name,
         status: 'running',
-        startedAt: Date.now(),
+        startedAt: at,
+        ...(event.arguments === undefined ? {} : { input: event.arguments }),
         progress: event.name.startsWith('delegate_') ? 42 : undefined,
       }
       const item: ChatToolItem = {
         kind: 'tool',
         id: `${this.run.id}:tool:${event.callId}`,
-        ts: Date.now(),
+        ts: at,
         tool,
       }
       this.tools.set(event.callId, item)
@@ -261,7 +284,7 @@ export class LiveRunReducer {
       if (item !== undefined) {
         item.tool.status = event.isError ? 'error' : 'done'
         item.tool.output = event.content
-        item.tool.endedAt = Date.now()
+        item.tool.endedAt = at
         item.tool.progress = 100
         if (event.isError) item.tool.meta = '失败'
       } else {
@@ -271,12 +294,12 @@ export class LiveRunReducer {
           kind: 'mcp',
           label: '工具结果',
           status: event.isError ? 'error' : 'done',
-          startedAt: Date.now(),
-          endedAt: Date.now(),
+          startedAt: at,
+          endedAt: at,
           output: event.content,
           progress: 100,
         }
-        this.run.items.push({ kind: 'tool', id: `${this.run.id}:tool:${event.callId}`, ts: Date.now(), tool })
+        this.run.items.push({ kind: 'tool', id: `${this.run.id}:tool:${event.callId}`, ts: at, tool })
       }
       if (this.run.status === 'waiting') this.run.status = 'running'
       return
@@ -287,7 +310,7 @@ export class LiveRunReducer {
       const approval: ChatApprovalItem = {
         kind: 'approval',
         id: `${this.run.id}:approval:${event.id}`,
-        ts: Date.now(),
+        ts: at,
         approval: {
           id: event.id,
           title: '命令审批',
@@ -316,7 +339,7 @@ export class LiveRunReducer {
       this.run.items.push({
         kind: 'notice',
         id: `${this.run.id}:error:${this.errorCount}`,
-        ts: Date.now(),
+        ts: at,
         text: event.message,
         tone: 'error',
       })
@@ -507,45 +530,178 @@ export type RunChainOptions = {
 }
 
 /**
+ * 取一条历史事件的 data 对象视图。
+ * @param event - 历史事件。
+ * @returns data 对象；不是对象时为 undefined。
+ */
+function dataOf(event: HistoryRecordEvent): Record<string, unknown> | undefined {
+  return event.data !== null && typeof event.data === 'object'
+    ? event.data as Record<string, unknown>
+    : undefined
+}
+
+/**
+ * 该轮实际使用的模型：取第一条 `request/header` 记录的模型名。
+ * @param turn - 历史轮次。
+ * @param fallback - 没有 header 时（老会话）用的默认模型。
+ * @returns 模型名。
+ */
+function modelOfTurn(turn: HistoryTurn, fallback: string): string {
+  for (const event of Array.isArray(turn.events) ? turn.events : []) {
+    if (event.type !== 'request/header') continue
+    const model = dataOf(event)?.model
+    if (typeof model === 'string' && model !== '') return model
+  }
+  return fallback
+}
+
+/**
+ * 轮次结束结果到页面运行状态的映射。
+ * @param outcome - 轮次结果。
+ * @returns 运行状态。
+ */
+function phaseOfTurn(outcome: HistoryTurn['outcome']): RunView['status'] {
+  if (outcome === 'failed') return 'failed'
+  if (outcome === 'cancelled') return 'stopped'
+  return 'done'
+}
+
+/**
+ * 把一轮的原始 record 事件翻译成页面事件，顺序与实时 SSE 一致：文本、这一条
+ * assistant 请求的工具调用，然后是配对的 `tool/result`。
+ *
+ * 不映射的类型（`turn/*`、`step/*`、`user/message`、`request/header`）直接跳过：
+ * 输入文本与状态由调用方从摘要取。`assistant/attempt` 只在失败时给一条 error
+ * 通知——用户自己取消的尝试不是错误，状态已经由轮次结果表达。
+ * @param turn - 历史轮次。
+ * @returns 页面事件；老会话没有 events 时是空数组。
+ */
+export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
+  const pages: PageEvent[] = []
+  let counter = 0
+  for (const event of Array.isArray(turn.events) ? turn.events : []) {
+    const at = typeof event.time === 'number' ? event.time : undefined
+    const data = dataOf(event)
+    /**
+     * 收一条页面事件；历史时间随事件带上，归约后的 item 时间才不是“刚刚”。
+     * @param page - 页面事件。
+     */
+    const emit = (page: PageEvent): void => {
+      if (at !== undefined) page.at = at
+      pages.push(page)
+    }
+    if (event.type === 'assistant/message') {
+      const content = typeof data?.content === 'string' ? data.content : ''
+      if (content !== '') emit({ type: 'text-delta', text: content })
+      for (const call of Array.isArray(data?.toolCalls) ? data.toolCalls : []) {
+        counter += 1
+        const fields = call !== null && typeof call === 'object'
+          ? call as Record<string, unknown>
+          : {}
+        const callId = typeof fields.callId === 'string' && fields.callId !== ''
+          ? fields.callId
+          : `call-${counter}`
+        const name = typeof fields.name === 'string' && fields.name !== '' ? fields.name : '工具调用'
+        emit({
+          type: 'tool-start',
+          callId,
+          name,
+          ...(typeof fields.arguments === 'string' ? { arguments: fields.arguments } : {}),
+        })
+      }
+      continue
+    }
+    if (event.type === 'tool/result') {
+      counter += 1
+      const callId = typeof data?.callId === 'string' && data.callId !== '' ? data.callId : `call-${counter}`
+      emit({
+        type: 'tool-result',
+        callId,
+        content: typeof data?.content === 'string' ? data.content : '',
+        isError: data?.isError === true,
+      })
+      continue
+    }
+    if (event.type === 'assistant/attempt' && data?.outcome === 'failed') {
+      emit({
+        type: 'error',
+        message: typeof data.error === 'string' && data.error !== '' ? data.error : '模型调用失败。',
+      })
+    }
+  }
+  return pages
+}
+
+/**
  * 把 `GET /api/history` 的轮次映射成 RunView。历史数据进入页面模型只在这一处。
+ *
+ * 轮次带 `events` 时用页面事件重放，工具卡/错误/文本与实时到达时同一套归约；
+ * 老会话没有事件，退回只回放 input/reply 文本。审批与运行权限不进 record，
+ * 历史里没有对应的卡片与档位；被拒绝的命令以失败的工具卡出现。
  */
 export function runsFromTurns(sessionId: string, turns: HistoryTurn[], options: RunChainOptions = {}): RunView[] {
   const now = options.now ?? Date.now()
-  const model = options.model ?? ''
+  const fallbackModel = options.model ?? ''
   const total = turns.length
   return turns.map((turn, index) => {
-    // 轮次没有时间戳：按顺序往过去递推，保证链内 createdAt 递增。
-    const time = now - (total - index) * 1000
     const id = `turn-${sessionId}-${turn.turn}`
-    const items: ChatItem[] = [
-      { kind: 'user', id: `${id}:user`, ts: time, text: turn.input },
-    ]
-    const reply = typeof turn.reply === 'string' ? turn.reply : ''
-    if (reply.trim() !== '') {
-      items.push({
-        kind: 'assistant',
-        id: `${id}:reply`,
-        ts: time + 1,
-        text: reply,
-        streaming: false,
-        model: model || undefined,
-      })
-    }
+    const model = modelOfTurn(turn, fallbackModel)
     const usage = turn.inputTokens !== undefined || turn.outputTokens !== undefined
       ? { input: turn.inputTokens ?? 0, output: turn.outputTokens ?? 0 }
       : undefined
-    return {
-      id,
-      prompt: turn.input,
-      model,
-      status: turn.outcome === 'failed' ? 'failed' : 'done',
-      createdAt: time,
-      updatedAt: time + 500,
-      items,
-      activities: activityFromItems(id, items),
-      ...(usage === undefined ? {} : { usage }),
-      ...(usage === undefined ? {} : { contextUsed: usage.input }),
+    const pages = pageEventsFromTurn(turn)
+    let run: RunView
+    if (pages.length > 0) {
+      // 有原始事件：交给实时那套归约器，产出与实时一致的 items。起点用切片
+      // 第一条事件（turn/start 或 user/message）的时间，链内顺序才有依据。
+      const openedAt = typeof turn.events?.[0]?.time === 'number'
+        ? turn.events[0]!.time
+        : now - (total - index) * 1000
+      const reducer = new LiveRunReducer({
+        scope: id,
+        prompt: turn.input,
+        time: openedAt,
+        active: false,
+        model,
+      })
+      reducer.apply(pages)
+      run = reducer.run
+      // 归约器不填 activities（实时运行也一样）：活动列表由 activityFromItems
+      // 从 items 现算，避免同一张工具卡在 Inspector 里出现两次。
+      run.status = phaseOfTurn(turn.outcome)
+    } else {
+      // 老会话只有摘要：按 input/reply 文本回放，时间戳按顺序往过去递推。
+      const time = now - (total - index) * 1000
+      const items: ChatItem[] = [
+        { kind: 'user', id: `${id}:user`, ts: time, text: turn.input },
+      ]
+      const reply = typeof turn.reply === 'string' ? turn.reply : ''
+      if (reply.trim() !== '') {
+        items.push({
+          kind: 'assistant',
+          id: `${id}:reply`,
+          ts: time + 1,
+          text: reply,
+          streaming: false,
+          model: model || undefined,
+        })
+      }
+      run = {
+        id,
+        prompt: turn.input,
+        model,
+        status: phaseOfTurn(turn.outcome),
+        createdAt: time,
+        updatedAt: time + 500,
+        items,
+        activities: activityFromItems(id, items),
+      }
     }
+    if (usage !== undefined) {
+      run.usage = usage
+      run.contextUsed = usage.input
+    }
+    return run
   })
 }
 

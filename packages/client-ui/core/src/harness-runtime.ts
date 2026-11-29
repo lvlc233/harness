@@ -427,14 +427,27 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
   }
   if (name === 'tool') {
     state.tools += 1
-    const callId = `call-${state.tools}`
+    // 后端带上 record 的 callId/参数；老服务端没有时按顺序兜底。
+    const callId = typeof payload.callId === 'string' && payload.callId !== ''
+      ? payload.callId
+      : `call-${state.tools}`
     state.openTools.push(callId)
     const toolName = typeof payload.name === 'string' && payload.name !== '' ? payload.name : '工具调用'
-    return { type: 'tool-start', callId, name: toolName }
+    return {
+      type: 'tool-start',
+      callId,
+      name: toolName,
+      ...(typeof payload.arguments === 'string' ? { arguments: payload.arguments } : {}),
+    }
   }
   if (name === 'tool-result') {
-    // 事件里没有调用 id，按发起顺序（FIFO）配对最早一个未完成调用。
-    const callId = state.openTools.shift() ?? `call-${++state.tools}`
+    // 有 callId 时直接配对；老服务端没带 id，按发起顺序（FIFO）兜底。
+    const known = typeof payload.callId === 'string' && payload.callId !== ''
+    const callId = known ? payload.callId as string : state.openTools.shift() ?? `call-${++state.tools}`
+    if (known) {
+      const pending = state.openTools.indexOf(callId)
+      if (pending >= 0) state.openTools.splice(pending, 1)
+    }
     return {
       type: 'tool-result',
       callId,

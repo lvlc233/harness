@@ -131,10 +131,28 @@ test('4) status、models 与 history 的载荷', async () => {
     default: { model: 'm', provider: 'p' },
     primaryRoutes: [{ name: 'primary', model: 'm', provider: 'p' }],
   } as const
+  const turns = [{
+    turn: 1,
+    startSeq: 0,
+    endSeq: 3,
+    input: 'hi',
+    steps: 1,
+    outcome: 'completed' as const,
+    toolCalls: 0,
+    attempts: 0,
+    reply: 'ok',
+    // 每轮带原始事件切片：客户端靠它重放工具卡/错误/usage。
+    events: [
+      { seq: 0, time: 1, type: 'turn/start' as const, data: { input: 'hi' } },
+      { seq: 1, time: 2, type: 'user/message' as const, data: { content: 'hi' } },
+      { seq: 2, time: 3, type: 'assistant/message' as const, data: { content: 'ok' } },
+      { seq: 3, time: 4, type: 'turn/end' as const, data: { steps: 1, outcome: 'completed' as const } },
+    ],
+  }]
   const host = await boot(undefined, {
     status: () => status,
     models: () => models,
-    history: () => [{ outcome: 'completed' }],
+    history: () => turns,
   })
   try {
     const statusResponse = await fetch(`${host.url}/api/status`)
@@ -147,8 +165,22 @@ test('4) status、models 与 history 的载荷', async () => {
     assert.match(modelsResponse.headers.get('content-type') ?? '', /application\/json/)
     assert.deepEqual(await modelsResponse.json(), models)
 
-    const history = await (await fetch(`${host.url}/api/history`)).json() as { turns: unknown[] }
-    assert.deepEqual(history, { turns: [{ outcome: 'completed' }] })
+    const history = await (await fetch(`${host.url}/api/history`)).json() as {
+      turns: Array<{ turn: number; events: Array<{ type: string; data: unknown }> }>
+    }
+    assert.deepEqual(history, {
+      turns: [
+        {
+          ...turns[0],
+          events: [
+            { seq: 0, time: 1, type: 'turn/start', data: { input: 'hi' } },
+            { seq: 1, time: 2, type: 'user/message', data: { content: 'hi' } },
+            { seq: 2, time: 3, type: 'assistant/message', data: { content: 'ok' } },
+            { seq: 3, time: 4, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
+          ],
+        },
+      ],
+    })
   } finally {
     await host.close()
   }

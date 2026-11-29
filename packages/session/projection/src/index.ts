@@ -2,7 +2,8 @@
  * 会话投影：从 record 事件派生每轮的摘要，供 CLI/UI 读，而不需要重放模型历史。
  *
  * 优先使用 `turn/start` / `turn/end` / `step/*`；老会话没有这些事件时，退回
- * 按 `user/message` 分组成轮，摘要里不给出步数与结果。
+ * 按 `user/message` 分组成轮，摘要里不给出步数与结果。每轮同时带一份原始
+ * 事件切片，UI 用它重放工具卡、错误与 usage，而不是只看摘要文本。
  *
  * @module @new-harness/session-projection
  */
@@ -33,6 +34,15 @@ export interface TurnSummary {
   readonly outputTokens?: number
   /** 这一轮最后一条 assistant 文本；没有时省略。 */
   readonly reply?: string
+  /**
+   * 这一轮的原始 record 事件切片，供 UI 重放工具卡、错误与 usage。
+   *
+   * 切法：`turn/start` 到 `turn/end`（两端都含，未闭合时切到日志末尾）；
+   * 老会话没有 turn 事件，切到下一条 `user/message` 之前。读取方不需要
+   * 再按 seq 过滤，切片本身就是这一轮的全部证据。数组与元素都可安全
+   * JSON 序列化（事件对象在 append 时已冻结）。
+   */
+  readonly events: readonly RecordEvent[]
 }
 
 /**
@@ -67,8 +77,14 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
     reply?: string
   } | undefined
   let count = 0
+  /** 当前轮在 `events` 里的起点下标；关闭时按它切片。 */
+  let from = 0
 
-  const close = (): void => {
+  /**
+   * 收尾当前轮，事件切到 `to`（含）。
+   * @param to - 切片的最后一个下标。
+   */
+  const close = (to: number): void => {
     if (current === undefined) return
     turns.push(Object.freeze({
       turn: current.turn,
@@ -83,14 +99,18 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
         ? { inputTokens: current.inputTokens, outputTokens: current.outputTokens }
         : {}),
       ...(current.reply === undefined ? {} : { reply: current.reply }),
+      events: Object.freeze(events.slice(from, to + 1)),
     }))
     current = undefined
   }
 
-  for (const event of events) {
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!
     if (event.type === 'turn/start') {
-      close()
+      // 上一轮的事件到这一条之前为止：turn/start 属于新一轮。
+      close(index - 1)
       count += 1
+      from = index
       const data = event.data as { input: string }
       current = {
         turn: count,
@@ -126,31 +146,48 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
       current.outcome = data.outcome
       current.endSeq = event.seq
       current.steps = Math.max(current.steps, data.steps)
-      close()
+      close(index)
     }
   }
-  close()
+  close(events.length - 1)
   return Object.freeze(turns)
 }
 
 /**
- * 老会话没有 turn 事件：按 user/message 分轮。
+ * 老会话没有 turn 事件：按 user/message 分轮，事件切到下一条 user/message 之前。
  * @param events - record 事件。
  * @returns 轮次摘要。
  */
 function projectLegacy(events: readonly RecordEvent[]): readonly TurnSummary[] {
-  const turns: Array<{ turn: number; startSeq: number; input: string; reply?: string }> = []
-  for (const event of events) {
+  const drafts: Array<{
+    turn: number
+    startSeq: number
+    input: string
+    reply?: string
+    from: number
+    to: number
+  }> = []
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!
     if (event.type === 'user/message') {
-      turns.push({
-        turn: turns.length + 1,
+      // 上一条 user/message 之后的事件属于上一轮；第一条之前的日志没有归属，丢掉。
+      if (drafts.length > 0) drafts.at(-1)!.to = index - 1
+      drafts.push({
+        turn: drafts.length + 1,
         startSeq: event.seq,
         input: (event.data as { content: string }).content,
+        from: index,
+        to: events.length - 1,
       })
-    } else if (event.type === 'assistant/message' && turns.length > 0) {
-      const last = turns.at(-1)!
-      last.reply = (event.data as { content: string }).content
+    } else if (event.type === 'assistant/message' && drafts.length > 0) {
+      drafts.at(-1)!.reply = (event.data as { content: string }).content
     }
   }
-  return Object.freeze(turns.map((turn) => Object.freeze({ ...turn })))
+  return Object.freeze(drafts.map((draft) => Object.freeze({
+    turn: draft.turn,
+    startSeq: draft.startSeq,
+    input: draft.input,
+    ...(draft.reply === undefined ? {} : { reply: draft.reply }),
+    events: Object.freeze(events.slice(draft.from, draft.to + 1)),
+  })))
 }

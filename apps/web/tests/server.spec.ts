@@ -552,12 +552,21 @@ test('13) 状态、模型与历史端点', async () => {
     await chat.text()
 
     const after = await (await fetch(`${host.url}/api/history`)).json() as {
-      turns: Array<{ input: string; reply: string; outcome: string }>
+      turns: Array<{
+        input: string
+        reply: string
+        outcome: string
+        events?: Array<{ seq: number; type: string }>
+      }>
     }
     assert.equal(after.turns.length, 1)
     assert.equal(after.turns[0]?.input, 'hi')
     assert.equal(after.turns[0]?.reply, 'hello web')
     assert.equal(after.turns[0]?.outcome, 'completed')
+    // 历史带整轮事件切片：页面重连后能重放文本，而不是只有 input/reply 摘要。
+    const historyTypes = (after.turns[0]?.events ?? []).map((event) => event.type)
+    assert.deepEqual(historyTypes, ['turn/start', 'user/message', 'step/start', 'request/header',
+      'assistant/message', 'step/end', 'turn/end'])
   } finally {
     await host.close()
   }

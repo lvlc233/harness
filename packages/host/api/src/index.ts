@@ -11,6 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { saveAttachment } from '@new-harness/attachment'
 import type { Harness } from '@new-harness/base'
 import { projectTurns } from '@new-harness/session-projection'
+import type { TurnSummary } from '@new-harness/session-projection'
 import type { ApprovalBroker } from './approval.ts'
 
 export * from './approval.ts'
@@ -168,8 +169,13 @@ export interface HarnessApiOptions {
   readonly status?: () => StatusPayload
   /** 模型目录；提供时启用 `GET /api/models`。 */
   readonly models?: () => ModelsPayload
-  /** 会话轮次；提供时启用 `GET /api/history`。 */
-  readonly history?: () => readonly unknown[]
+  /**
+   * 会话轮次；提供时启用 `GET /api/history`。
+   *
+   * 每一轮都带 `events`（该轮的原始 record 事件切片），客户端靠它重放工具卡、
+   * 错误与 usage，而不是只按摘要文本回放。
+   */
+  readonly history?: () => readonly TurnSummary[]
   /** 列一层目录（path 相对 cwd）；提供时启用 `GET /api/tree`。 */
   readonly tree?: (path: string) => Promise<TreePayload>
   /** 读一个文本文件（path 相对 cwd）；提供时启用 `GET /api/file`。 */
@@ -323,11 +329,20 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     disposers.push(harness.ctx.on('record/append', (record, event) => {
       if (finished || record.id !== harness.record.id) return
       if (event.type === 'assistant/message') {
-        const data = event.data as { toolCalls?: readonly { name: string }[] }
-        for (const call of data.toolCalls ?? []) sse(response, 'tool', { name: call.name })
+        const data = event.data as {
+          toolCalls?: readonly { callId: string; name: string; arguments: string }[]
+        }
+        // 带上 callId 与参数：客户端按 callId 配对结果，历史回放才能和实时一致。
+        for (const call of data.toolCalls ?? []) {
+          sse(response, 'tool', { callId: call.callId, name: call.name, arguments: call.arguments })
+        }
       } else if (event.type === 'tool/result') {
-        const data = event.data as { content: string; isError?: boolean }
-        sse(response, 'tool-result', { content: data.content, isError: data.isError === true })
+        const data = event.data as { callId: string; content: string; isError?: boolean }
+        sse(response, 'tool-result', {
+          callId: data.callId,
+          content: data.content,
+          isError: data.isError === true,
+        })
       }
     }))
     disposers.push(harness.ctx.on('agent/error', (_agent, error) => {
