@@ -1209,6 +1209,55 @@ test('25c) 文件附件上传/下载与 chat file 块到模型占位', async () 
   }
 })
 
+test('25d) 助手回复图片：SSE assistant-blocks 与历史 assistant/message.blocks', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const drawing: ProviderFactory = () => ({
+    async *stream() {
+      yield { type: 'image', mediaType: 'image/png', data: 'AAAA' }
+      yield { type: 'text-delta', text: '图来了' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: drawing })
+  try {
+    const chat = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: '画一张' }),
+    })
+    assert.equal(chat.status, 200)
+    const sse = await chat.text()
+    assert.match(sse, /event: done/)
+    // 实时路径：图片块先于 tool 事件发给客户端（这里没有工具，只有图片）。
+    assert.match(sse, /event: assistant-blocks/)
+    assert.match(sse, /"type":"image"/)
+
+    // 历史路径保留引用，页面可以还原成缩略图。
+    const history = await (await fetch(`${host.url}/api/history`)).json() as {
+      turns: Array<{
+        events: Array<{
+          type: string
+          data: { blocks?: Array<{ type: string; attachment?: { sha256: string; mediaType: string } }> }
+        }>
+      }>
+    }
+    const assistantEvent = history.turns[0]?.events.find((event) => event.type === 'assistant/message')
+    const blocks = assistantEvent?.data.blocks
+    assert.deepEqual(blocks?.map((block) => block.type), ['text', 'image'])
+    const ref = blocks?.[1]?.attachment
+    assert.ok(ref !== undefined)
+    assert.equal(ref.mediaType, 'image/png')
+
+    // 图片字节已经按内容寻址落盘，能用同一附件路由读回。
+    const download = await fetch(`${host.url}/api/attachments/${ref.sha256}`)
+    assert.equal(download.status, 200)
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), Buffer.from('AAAA', 'base64'))
+  } finally {
+    await host.close()
+  }
+})
+
 test('25) 默认 profile 无文件时不监听，/api/profile 保持不变', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))

@@ -228,17 +228,30 @@ export class LocalAttachmentService extends AttachmentService {
   }
 
   /**
-   * 按总量配额预占字节；超限时抛 `QUOTA_EXCEEDED`。
+   * 按总量配额预占字节；超限时先做一次受控回收，仍超才抛 `QUOTA_EXCEEDED`。
+   *
+   * 回收就是 `gc()`：只删没有被任何会话日志引用的附件，临时文件与引用中的
+   * 附件都不动。它不会为了给这次写入腾地方而删掉仍被引用的字节；回收后仍放
+   * 不下时，写入以稳定错误失败。
    * @param extra - 即将写入的字节数。
    */
   private async reserve(extra: number): Promise<void> {
     const total = await this.totalBytes()
-    if (total + extra > this.maxTotalBytes) {
+    if (total + extra <= this.maxTotalBytes) return
+    const reclaimed = await this.gc()
+    if (reclaimed.removed === 0) {
       throw new AttachmentError(
         'QUOTA_EXCEEDED',
         `attachments use ${total} bytes; adding ${extra} would exceed the ${this.maxTotalBytes} byte quota`,
       )
     }
+    // gc() 让缓存失效：重新扫描后才能确认回收是否足够。
+    const after = await this.totalBytes()
+    if (after + extra <= this.maxTotalBytes) return
+    throw new AttachmentError(
+      'QUOTA_EXCEEDED',
+      `attachments use ${after} bytes after reclaiming ${reclaimed.bytes}; adding ${extra} would exceed the ${this.maxTotalBytes} byte quota`,
+    )
   }
 
   /**

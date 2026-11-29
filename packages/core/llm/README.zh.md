@@ -166,10 +166,13 @@ const controller = new AbortController()
 for await (const event of ctx.llm.stream(request, { signal: controller.signal })) {
   if (event.type === 'text-delta') process.stdout.write(event.text)
   else if (event.type === 'tool-call') console.log(event.callId, event.name, event.arguments)
+  else if (event.type === 'image') save(event.mediaType, event.data) // 回复里的 base64 图片
   else if (event.type === 'done') console.log(event.finishReason, event.usage)
   else console.log(event.type, event.code, event.message) // error | aborted
 }
 ```
+
+除文本与工具调用外，provider 流还可能带 `{ type: 'image', mediaType, data }` 事件：provider 在回复里带回的图片，`data` 是不带 `data:` 前缀的标准 base64。OpenAI 兼容适配器对 URL 是 base64 data URL 的 `image_url` content part 发这个事件（远端 URL 报 `PROVIDER_ERROR`），Anthropic 适配器对带 base64 source 的回复 `image` 块发这个事件。注册表原样转发；`@new-harness/loop` 通过 `ctx.attachments` 存成引用并写进 `assistant/message.blocks`。`call()` 只聚合文本与工具调用，所以需要回复图片的调用方必须消费 `stream()`。
 
 `stream()` 按 provider 吐出事件的节奏原样转发，顺序不变、对象不变，并且必然以恰好一个终止事件结束：
 
@@ -177,7 +180,7 @@ for await (const event of ctx.llm.stream(request, { signal: controller.signal })
 - `error`——provider 失败，带稳定 `code`（见下面的失败码表）、说明与可选 `usage`。
 - `aborted`——调用被取消：调用方的信号已中止，或 provider 抛了 `AbortError`；码固定是 `'ABORTED'`。
 
-provider 没有给出结尾时由注册表补：正常结束却没有终止事件的 provider 得到合成的 `{ type: 'error', code: 'PROVIDER_ERROR', message: 'provider stream ended without a terminal event' }`；抛 `LlmProviderError` 的 provider 得到带该码的 `error`；抛其它错误得到 `PROVIDER_ERROR`；信号已中止时抛错得到 `aborted`。终止事件原样透传并立即停止转发：provider 之后吐出的事件一律丢弃，生成器随之关闭。`call()` 是同一条流聚合出来的——遇到 `done` 返回，遇到 `error`/`aborted` 抛 `LLM_PROVIDER_FAILED`，并带 `failure: { code, message }`。
+provider 没有给出结尾时由注册表补：正常结束却没有终止事件的 provider 得到合成的 `{ type: 'error', code: 'PROVIDER_ERROR', message: 'provider stream ended without a terminal event' }`；抛 `LlmProviderError` 的 provider 得到带该码的 `error`；抛其它错误得到 `PROVIDER_ERROR`；信号已中止时抛错得到 `aborted`。终止事件原样透传并立即停止转发：provider 之后吐出的事件一律丢弃，生成器随之关闭。`call()` 是同一条流聚合出来的——遇到 `done` 返回，遇到 `error`/`aborted` 抛 `LLM_PROVIDER_FAILED`，并带 `failure: { code, message }`。`image` 事件被 `call()` 丢掉：`ChatReply` 没有图片字段，需要回复图片的调用方读流并自己持久化。
 
 取消信号原样转交给 provider，注册表自己不中止任何东西。
 
@@ -443,6 +446,7 @@ discoverModels(provider):
 - **`has()` 不看模型。** 注册过的 provider 对任何模型名都答 `has()` 为真，包括它自己会拒绝的那些。
 - **图片字节在本包之外解析。** `ImageBlock` 可以携带附件引用，但适配器只接受内联形状；通过 `ctx.attachments.read()` 解析引用是 `@new-harness/loop` 的职责。按请求的图片预算（token 优先、字节兜底）与 offload 也属于 `@new-harness/loop`，不在本包。
 - **文件块从不变成字节。** `FileBlock` 只携带引用；loop 与适配器把它映射成 `[file <name|id>]` 文本。本包不读、不切分、不上传文件字节，也不从文档里抽取文本。
+- **回复图片只走流。** `StreamEvent` 可以带 `image` 事件，但 `ChatReply` 没有图片字段，`call()` 会忽略它们。保存、寻址与回放回复图片属于 `@new-harness/loop`（经 `ctx.attachments`）。provider 给出的非 base64 图片来源报 `PROVIDER_ERROR`，不会静默丢掉。
 - **只有 user 消息真正发送图片。** 适配器原生发送 user 的 `image` 块；在 `system`、`assistant` 与 `tool` 上换成 `imagePlaceholderText()`（`[image <id>]` / `[image <mediaType>]`），而不是发送 base64。图片从不被悄悄丢掉。
 - **压缩预算只算文本。** 共用压缩包按文本字符计量；图片字节不计入预算，也不会被截断。
 - **展示目录不是白名单。** 没出现在 `models` 里的模型仍原样转发给 provider；它在调用面受什么校验取决于适配器的 `resolveModel` 钩子，`resolveModel()` 对它返回 `undefined`。

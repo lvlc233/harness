@@ -66,12 +66,24 @@ class MyAttachments extends AttachmentService {
 
 `put()` also reads the pixel dimensions from the file header and records them as optional `width`/`height` on the reference. `estimateImageTokens(ref)` turns those dimensions into a request-budget estimate: `ceil(width / 512) * ceil(height / 512) * 85` tokens (one 512×512 tile is 85 tokens, the OpenAI low-detail order of magnitude). It returns `undefined` when the reference has no usable dimensions, so callers fall back to byte accounting.
 
+`estimateImageTokensFor(providerId, ref, options?)` applies a provider-aware estimate on top of the same dimensions:
+
+| `providerId` | Estimate |
+|---|---|
+| `openai`, `deepseek` | low detail: fixed 85; high detail: `85 + 170 × ceil(w/512) × ceil(h/512)` (the default, matching the endpoint's high/auto behaviour) |
+| `anthropic` | `ceil(w × h / 750)` |
+| anything else | the generic 512×512 tiles × 85 fallback |
+
 ```text
 const ref = await ctx.attachments.put({ mediaType: 'image/png', data })
 ref.width   // 640 when the header parsed, undefined otherwise
 ref.height  // 480
-estimateImageTokens(ref) // 2 tiles wide × 1 tall = 170
+estimateImageTokens(ref)                     // generic: 2 tiles wide × 1 tall = 170
+estimateImageTokensFor('openai', ref)        // 85 + 170 × 2 = 425 at high detail
+estimateImageTokensFor('anthropic', ref)     // ceil(640 × 480 / 750) = 410
 ```
+
+These are **local budgeting heuristics, not provider billing**: the provider's reported `usage` stays authoritative. The numbers only decide what `@new-harness/loop` keeps inside `imageTokenBudget`, and `estimateImageTokensFor` returns `undefined` for a reference without usable dimensions, so the loop falls back to `imageBytesBudget`.
 
 ## Understand the implementation
 
@@ -96,7 +108,7 @@ The model never sees an image reference: the loop resolves attachment references
 
 ### Token effect
 
-References add no prompt text of their own; their JSON is metadata. Image bytes reach the provider only in the request, and the provider's reported `usage` is authoritative for billing. `estimateImageTokens()` is only the loop's local budgeting heuristic — 85 tokens per 512×512 tile — not a bill. Files are not counted by the image budget at all.
+References add no prompt text of their own; their JSON is metadata. Image bytes reach the provider only in the request, and the provider's reported `usage` is authoritative for billing. `estimateImageTokens()` / `estimateImageTokensFor()` are only the loop's local, provider-aware budgeting heuristics — generic 512×512 tiles × 85, OpenAI-compatible low/high, Anthropic pixels / 750 — not a bill. Files are not counted by the image budget at all.
 
 ### KV Cache effect
 

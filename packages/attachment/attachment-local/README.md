@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/attachment-local` implements `ctx.attachments` on local disk. Every image or file becomes one file named `<sha256>.<ext>` under `<home>/attachments/`; identical bytes resolve to the same file, writes go through a temporary file plus `rename`, and `read()` re-hashes the bytes before returning them. The provider is isolated per harness home, so two profiles with different homes never share attachments. Restarting the process changes nothing: `has()` and `read()` work from the path alone. A total-size quota (`maxTotalBytes`, default 1 GiB) rejects writes that would exceed it with `QUOTA_EXCEEDED`, and `gc()` deletes only attachments that no session log references.
+`@new-harness/attachment-local` implements `ctx.attachments` on local disk. Every image or file becomes one file named `<sha256>.<ext>` under `<home>/attachments/`; identical bytes resolve to the same file, writes go through a temporary file plus `rename`, and `read()` re-hashes the bytes before returning them. The provider is isolated per harness home, so two profiles with different homes never share attachments. Restarting the process changes nothing: `has()` and `read()` work from the path alone. A total-size quota (`maxTotalBytes`, default 1 GiB) first runs a controlled GC when a write would exceed it — deleting only attachments that no session log references — and only when that still does not free enough does the write fail with `QUOTA_EXCEEDED`. `gc()` can also be called explicitly.
 
 ## Table of Contents
 
@@ -54,7 +54,8 @@ removed 2 attachment(s), 8192 bytes
 
 `AttachmentService.put()` / `putFile()` perform media-type, base64, emptiness, size, and sha256 validation; this package only implements the storage half:
 
-- `store(ref, bytes)` / `storeFile(ref, bytes)` skip the write when `<sha256>.<ext>` already exists, otherwise check the total-size quota, create `attachments/`, write a `.tmp` file with `flag: 'wx'` in the same directory, and rename it onto the final name. On Windows, where `rename` cannot overwrite an existing target, losing a race with another writer is treated as success and the temporary file is removed.
+- `store(ref, bytes)` / `storeFile(ref, bytes)` skip the write when `<sha256>.<ext>` already exists, otherwise reserve the bytes against the total-size quota, create `attachments/`, write a `.tmp` file with `flag: 'wx'` in the same directory, and rename it onto the final name. On Windows, where `rename` cannot overwrite an existing target, losing a race with another writer is treated as success and the temporary file is removed.
+- The quota reservation first checks the cached total. If the write would exceed `maxTotalBytes`, it runs the same controlled GC as `gc()` (only unreferenced attachments are deleted, temporary files untouched), rescans, and retries the check. If the total is still too large — typically because every attachment is referenced by a session log — the write throws `QUOTA_EXCEEDED`; referenced bytes are never deleted to make room.
 - `read(ref)` / `readFile(ref)` read the file, compute its sha256, and reject with `CORRUPT` when the digest differs from the reference. A missing file is `MISSING`, not an empty success.
 - `has(ref)` maps an image reference to a path and stats it; an invalid reference (bad sha256 or unsupported media type) answers `false` instead of throwing.
 - `totalBytes()` returns the cached total used for quota checks; the cache is filled by a directory scan on first use, incremented after each successful write, and invalidated by `gc()`.
@@ -62,7 +63,7 @@ removed 2 attachment(s), 8192 bytes
 
 The file name is derived from `ref.sha256` and `ref.mediaType` only: image types use the fixed `.png` / `.jpg` / `.webp` / `.gif` mapping, files use `fileExtension()` (for example `text/plain` → `.txt`). The display name never affects the path, so a reader can rebuild it from `mediaType` alone. That keeps the store content-addressed and idempotent, and it means a hand-edited log that names a valid-looking digest cannot escape `attachments/`.
 
-Quota accounting is approximate under concurrency (two simultaneous writes can both pass the check before either lands), which is acceptable for a single-process local store; it never deletes existing attachments, so a full store fails new writes instead of dropping referenced bytes.
+Quota accounting is approximate under concurrency (two simultaneous writes can both pass the check before either lands), which is acceptable for a single-process local store. The automatic reclaim is deliberately conservative: it only deletes bytes no session log mentions, never referenced attachments and never temporary files, so a store whose referenced attachments alone exceed the quota keeps failing new writes instead of dropping history.
 
 ## Further Exploration
 
@@ -88,7 +89,7 @@ None. Files are immutable and content-addressed, but nothing in the cache path o
 ## Known Limitations and Deferred Work
 
 - **Local disk only.** No object storage, signed URLs, or shared storage between machines.
-- **GC is manual and coarse.** `gc()` keeps any digest that appears anywhere in a session log, including replaced/hidden events and unrelated 64-hex strings; it never checks whether a live record actually still resolves the reference. Nothing schedules it automatically.
+- **Reclaim is coarse and log-based.** Both `gc()` and the quota path keep any digest that appears anywhere in a session log, including replaced/hidden events and unrelated 64-hex strings; neither checks whether a live record actually still resolves the reference, and neither runs on a schedule. A quota write can therefore reclaim a just-written attachment whose message is not in a log yet — the log is the only liveness signal this provider has.
 - **Quota is per provider instance and approximate.** It is computed from a directory scan and then cached; a second process writing into the same home is not reflected until a restart or GC.
 - **No image decoding.** The extension comes from the declared media type, and the content is stored verbatim; a mislabeled image stays mislabeled.
 - **No per-home sandbox.** The provider trusts `home` as given by the composition layer; it does not restrict it further.

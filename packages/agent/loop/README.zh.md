@@ -71,7 +71,7 @@ const handle = await ctx.agents.create({
 
 创建 agent 之前先注册 provider（`ctx.llm.register('my-provider', makeProvider)`），或者挂载某个 provider 包。绑定在每一轮开始时读取并校验，而不是在 `create()` 时，所以 record 缺失或 route 畸形只让当轮以 `agent/error` 失败，driver 继续等下一条输入。`controls` 只放配置面显式给出的生成参数；每一步会 await `ctx.llm.prepareCall(route, controls)`，由后者在下面补上 provider 配置默认值与模型 `maxOutputTokens`。`stop` 是例外：它没有 provider / 模型默认层，只有调用方写进 `controls` 时才出现（loop 会把它校验为非空字符串数组）。调用方没设的字段不出现在 `controls` 里。
 
-`imageTokenBudget` 限制一次请求最多内联多少图片，按估算的视觉 token 计——只对有 `width`/`height` 的引用有效。它缺省是 `DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`（4096），且必须是正整数。没有尺寸的图片（旧日志，或附件包读不出文件头）估算不出来，回落到 `imageBytesBudget`：缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`（8 MiB 解码后字节），同样必须是正整数。两套预算互相独立：有尺寸的图片只消耗 token 预算，无尺寸的图片只消耗字节预算。图片只在压缩与 context 组装之后才解析，所以预算只作用于真正发出去的请求，从不作用于 record——见[图片与每请求预算](#图片与每请求预算)。
+`imageTokenBudget` 限制一次请求最多内联多少图片，按估算的视觉 token 计——只对有 `width`/`height` 的引用有效。它缺省是 `DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`（4096），且必须是正整数。每张图的估算按 provider 选口径：`estimateImageTokensFor(route.provider, ref)` 对 `openai`/`deepseek` 用 OpenAI 兼容的 low/high 公式，对 `anthropic` 用 `ceil(w × h / 750)`，其余回落到 512 分块 × 85；这些数值是本地预算的启发式，不是 provider 账单。没有尺寸的图片（旧日志，或附件包读不出文件头）估算不出来，回落到 `imageBytesBudget`：缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`（8 MiB 解码后字节），同样必须是正整数。两套预算互相独立：有尺寸的图片只消耗 token 预算，无尺寸的图片只消耗字节预算。图片只在压缩与 context 组装之后才解析，所以预算只作用于真正发出去的请求，从不作用于 record——见[图片与每请求预算](#图片与每请求预算)。
 
 ### 工具可见性
 
@@ -100,7 +100,7 @@ const handle = await ctx.agents.create({
 turn/start { input, source? }
 user/message
 step/start { index }        // index starts at 1
-request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
+request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, imageTokens?, tools? }
 request/snapshot { step, hash, snapshot? }
 assistant/message ...
 assistant/attempt { step, outcome, error } // 每条失败/取消的模型流恰好记一条
@@ -108,7 +108,7 @@ step/end { index, toolCalls }
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
-使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。`request/header` 在 context 组装之后写，所以它的 `tools` 字段就是这一步实际声明的工具名，按 schema 顺序，包含 context 来源贡献的 schema；这一步没有任何工具时省略该字段。每一步都会重跑 `prepareCall()`，因此 header 同时记录这一步真正生效的 `reasoningEffort` / `maxTokens` / `temperature` / `stop`；值为空的字段不写，默认配置下事件仍是 `{ step, provider, model }` 形状。`prepareCall()` 是异步的，这里 await 它；当前它只合并静态目录，异步签名是为将来向适配器取精确能力预留调用点。恢复会话时绑定来自当前配置面，会写一条新 header，而不是沿用旧 header（DSH 的 waterfall 替换语义：header 是当步快照）。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。
+使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。`request/header` 在 context 组装之后写，所以它的 `tools` 字段就是这一步实际声明的工具名，按 schema 顺序，包含 context 来源贡献的 schema；这一步没有任何工具时省略该字段。每一步都会重跑 `prepareCall()`，因此 header 同时记录这一步真正生效的 `reasoningEffort` / `maxTokens` / `temperature` / `stop`；值为空的字段不写，默认配置下事件仍是 `{ step, provider, model }` 形状。这一步至少内联了一张可估算的图片时，header 还会带 `imageTokens`：对真正进入请求的图片逐张 `estimateImageTokensFor(route.provider, ref)` 后求和（被省略的不计；一张都估算不出时整项省略）。它是预算估算，不是 provider 的计费 token 数。`prepareCall()` 是异步的，这里 await 它；当前它只合并静态目录，异步签名是为将来向适配器取精确能力预留调用点。恢复会话时绑定来自当前配置面，会写一条新 header，而不是沿用旧 header（DSH 的 waterfall 替换语义：header 是当步快照）。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。
 
 ### 请求快照
 
@@ -182,7 +182,7 @@ user input ──> record: user/message
                    │    │      也会取消适配器的能力查询）
                    │    ├─ assembly.system + binding.systemPrompt ──> 首条 system 消息（为空时省略）
                    │    └─ ──> ChatRequest { route, messages, tools?, 生效的生成参数 }
-                   ├─ requestHeader(request) ──> record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
+                   ├─ requestHeader(request) ──> record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, imageTokens?, tools? }
                    ├─ requestSnapshotEvent(record, built) ──> record: request/snapshot { step, hash, snapshot? }
                    │    （snapshot = system、injected、compacted?、tools、context；非派生输入不变时只写 hash）
                    ├─ ctx.llm.stream(request, { signal }) ──> events
@@ -194,13 +194,13 @@ user input ──> record: user/message
 
 driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来源，所以第 *n* 步写下的工具结果，第 *n+1* 步的请求不用复制就能看到。`buildRequest()` 在补上 system 消息后原样使用 `assembly.messages`；loop 不额外插入自己的消息，step 循环也不再自己拼 system、messages、header 或快照。快照只记重建不出来的输入，所以 `replayRequests()` 可以靠「这一步之前的事件重新派生历史 + 快照输入」把每一步请求重建出来。
 
-图片块是组装之后唯一的额外一步：record 的图片块带 `ImageAttachmentRef`，`buildRequest()` 在请求交给适配器之前，通过 `ctx.attachments.read()` 把 **user** 消息里的每个引用解析成内联 `{ mediaType, data }` 块。tool 结果与 assistant 回复保留引用：适配器把它们映射成确定性文本占位 `[image <id>]`，所以 base64 不会到达那些 wire 形状只有文本的角色。解析发生在压缩与组装之后，所以事件与 `request/snapshot.compacted` 都不会出现图片字节；消息里没有引用时这一步不碰 `ctx.attachments`，而没有挂附件服务却遇到引用时，这一步以点名 `ctx.attachments` 的错误收场，不会静默丢掉图片。引用是增量读取的，这一步的预算会让读取停下来：所有 user 图片块都经过 `resolveAttachmentImages()`，有尺寸的带上 `binding.imageTokenBudget`（缺省 `DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`），无尺寸的带上 `binding.imageBytesBudget`（缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`）；它保留放得下的最长前缀，把其余从最后一张开始换成 `[image omitted: …]` 文本块。省略与否按估算（或真正读到的字节）判定，而不是整份存储。
+图片块是组装之后唯一的额外一步：record 的图片块带 `ImageAttachmentRef`，`buildRequest()` 在请求交给适配器之前，通过 `ctx.attachments.read()` 把 **user** 消息里的每个引用解析成内联 `{ mediaType, data }` 块。tool 结果与 assistant 回复保留引用：适配器把它们映射成确定性文本占位 `[image <id>]`，所以 base64 不会到达那些 wire 形状只有文本的角色。解析发生在压缩与组装之后，所以事件与 `request/snapshot.compacted` 都不会出现图片字节；消息里没有引用时这一步不碰 `ctx.attachments`，而没有挂附件服务却遇到引用时，这一步以点名 `ctx.attachments` 的错误收场，不会静默丢掉图片。引用是增量读取的，这一步的预算会让读取停下来：所有 user 图片块都经过 `resolveAttachmentImages()`，有尺寸的带上 `binding.imageTokenBudget`（缺省 `DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`），无尺寸的带上 `binding.imageBytesBudget`（缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`）；它保留放得下的最长前缀，把其余从最后一张开始换成 `[image omitted: …]` 文本块。token 一侧用 `estimateImageTokensFor(route.provider, ref)`（provider-aware 的本地启发式，不是 provider 账单），真正内联的图片估算和写进 `request/header.imageTokens`。省略与否按估算（或真正读到的字节）判定，而不是整份存储。
 
 一轮的 `user/message` 走 `record.appendUserMessage()`，不走同步 `append()`：异步写入才做内联图片到附件引用的归一，纯文本轮也走同一条路径。
 
 ### 流式输出
 
-每一步消费 `ctx.llm.stream`，不再等完整回复。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。`tool-call` 与 `done` 终止事件同样从流里收集；`error` 或 `aborted` 终止事件写一条带码的 `assistant/attempt` 并让该 step 失败。注册表保证流一定以终止事件结束，所以这一步不会等一个永远不来的结尾。record 与持久化格式不变。
+每一步消费 `ctx.llm.stream`，不再等完整回复。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。`tool-call` 与 `done` 终止事件同样从流里收集；`error` 或 `aborted` 终止事件写一条带码的 `assistant/attempt` 并让该 step 失败。流里的 `image` 事件经 `ctx.attachments.put()` 存成引用，引用写进该 `assistant/message.blocks`（与文本块并列）；没有挂附件服务时这一步显式失败，而不是把图片丢掉。这些引用就是下一请求交给适配器、由适配器映射成 `[image <id>]` 占位的东西。注册表保证流一定以终止事件结束，所以这一步不会等一个永远不来的结尾。record 与持久化格式不变。
 
 ### 失败记账
 
@@ -300,7 +300,7 @@ catch:
 
 ### Token 影响
 
-文本不统计、不截断、不摘要。每个工具 step 至少让历史增长两条事件，且每一步都整份重发，所以 token 开销随 step 数与 record 长度增长。`maxSteps` 限制的是 step 数，不是任何一次请求的大小。图片是唯一被度量的输入：有尺寸的图片按每块 512×512 计 85 token 与 `imageTokenBudget` 比较，无尺寸的按字节与 `imageBytesBudget` 比较，哪套超了就去掉最后几张（见[图片与每请求预算](#图片与每请求预算)）。
+文本不统计、不截断、不摘要。每个工具 step 至少让历史增长两条事件，且每一步都整份重发，所以 token 开销随 step 数与 record 长度增长。`maxSteps` 限制的是 step 数，不是任何一次请求的大小。图片是唯一被度量的输入：有尺寸的图片按 provider 口径（`estimateImageTokensFor`）与 `imageTokenBudget` 比较，无尺寸的按字节与 `imageBytesBudget` 比较，哪套超了就去掉最后几张（见[图片与每请求预算](#图片与每请求预算)）。
 
 ### KV Cache 影响
 
@@ -322,7 +322,7 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - **`request/header.tools` 只记名字。** 它保存这一步的工具名与 schema 顺序，不保存 schema 本身；这一步完整的 schema 在 `request/snapshot.tools` 里（非派生输入变化时才写）。调用参数在请求它们的 assistant 消息里。
 - **快照不存消息。** 重建一步请求需要「截至这一步的 record 派生历史」，之后改历史事件会改变重建结果。重建还假设没有 `surface: 'replace'` 隐藏区间、没有用 `registerProjection()` 覆盖投影，并且镜像 `ctx.context.assemble()` 的注入插入位置——某个 hook 或 context 改动改写了消息，重建出的请求就会与发出去的不同。
 - **重放保留附件引用。** `replayRequests()` 是纯函数、不做 I/O，所以带图片的重建请求仍然携带 `ImageAttachmentRef` 块；要通过 `ctx.attachments` 解析它们才可能交给适配器。
-- **图片预算按请求、按步生效。** `LoopBinding.imageTokenBudget`（缺省 `DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`，4096 估算 token）约束有尺寸的 user 图片，`LoopBinding.imageBytesBudget`（缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`，8 MiB 解码后字节）是无尺寸图片的兜底；超出部分从最后一张开始换成 `[image omitted: <name 或 id>, ~<tokens> tokens, budget <budget> tokens]` 或 `[image omitted: <name 或 id>, <size> bytes, budget <budget>]`。record、`request/snapshot` 与重放仍然只留引用，所以每一步都会重新解析同样的图片、重新应用同一份预算，被省略的图片也仍留在派生历史里。估算只是本包本地的启发式，不做 provider 精确的视觉 token 记账；本切片之前的内联图片块会原样透传，不计入预算；tool/assistant 的图片引用从不内联，也不进预算。
+- **图片预算按请求、按步生效。** `LoopBinding.imageTokenBudget`（缺省 `DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`，4096 估算 token）约束有尺寸的 user 图片，`LoopBinding.imageBytesBudget`（缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`，8 MiB 解码后字节）是无尺寸图片的兜底；超出部分从最后一张开始换成 `[image omitted: <name 或 id>, ~<tokens> tokens, budget <budget> tokens]` 或 `[image omitted: <name 或 id>, <size> bytes, budget <budget>]`。token 估算按 provider 选口径（`openai`/`deepseek` 的 low/high、`anthropic` 的 pixels/750、其余 512 分块兜底），但仍是本地预算启发式，不是 provider 的计费 token 数；`request/header.imageTokens` 记的是同一套启发式。record、`request/snapshot` 与重放仍然只留引用，所以每一步都会重新解析同样的图片、重新应用同一份预算，被省略的图片也仍留在派生历史里；本切片之前的内联图片块会原样透传，不计入预算；tool/assistant 的图片引用从不内联，也不进预算。
 - **文件是标签，不是内容。** user 文件块在发出去的请求里变成 `[file <name|id>]` 文本，loop 从不读它的字节；没有任何东西抽取、摘要或按预算统计文档内容。模型看到的只有这个标签，每一步都会从引用重新推出同一个标签。
 - **压缩按步存输出。** 配置了 `binding.compact` 时，`request/snapshot.compacted` 保存压缩器交出的消息，去重 hash 也随之变化，所以这些步骤每次都写压缩后的历史；没有任何东西能从 record 派生它。
 - **补偿结果是合成的。** 工具批被 abort 时，`tool/result` 的文本是 `tool execution failed: <detail>`；真正的原因只在 `agent/error` 里可见，不在日志里。

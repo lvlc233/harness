@@ -24,7 +24,7 @@ import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
 import AgentLoop from '../src/index.ts'
 import type { LoopBinding } from '../src/index.ts'
-import { buildRequest, replayRequests, requestSnapshotHash } from '../src/request.ts'
+import { buildRequest, replayRequests, requestHeader, requestSnapshotHash } from '../src/request.ts'
 import type { RequestSnapshot, RequestSnapshotEvent } from '../src/request.ts'
 
 /** 脚本里「挂起到被 abort 为止」的一步。 */
@@ -1493,4 +1493,124 @@ test('37) user 文件块不读字节、不占图片预算，组请求时变成 [
   // 文件不读字节：只读图片；快照里也不复制文件内容。
   assert.deepEqual(attachments.reads, [image.id])
   assert.equal(JSON.stringify(built.snapshot).includes('notes.txt'), false)
+})
+
+test('38) provider-aware 估算：预算按 route.provider 的公式判定，header 记本步图片估算和', async () => {
+  const app = await boot()
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  new CountingAttachments(app.ctx)
+  // 512×512：OpenAI high = 85 + 170×1 = 255；Anthropic = ceil(512×512/750) = 350；
+  // 未知 provider 回落 512 分块 × 85 = 85。
+  const image = imageRef(4, 'square.png', { width: 512, height: 512 })
+  record.append('user/message', {
+    content: '看图',
+    blocks: [{ type: 'image', attachment: image }],
+  })
+  const inputFor = (provider: string) => ({
+    ctx: app.ctx,
+    agentId: brandString<AgentId>('agent-1'),
+    record,
+    binding: {
+      ...binding(app.recordId),
+      route: { provider, model: 'm' },
+      imageTokenBudget: 255,
+      imageBytesBudget: 1,
+    },
+    injected: [],
+    scopeKeys: ['agent-1'],
+    signal: new AbortController().signal,
+  })
+
+  const openai = await buildRequest(inputFor('openai'))
+  assert.equal(openai.imageTokens, 255)
+  assert.deepEqual(openai.request.messages.at(-1)?.content, [
+    { type: 'image', mediaType: 'image/png', data: Buffer.alloc(4, 0x41).toString('base64') },
+  ])
+  const openaiHeader = requestHeader(openai.request, 1, openai.imageTokens)
+  assert.equal(openaiHeader.provider, 'openai')
+  assert.equal(openaiHeader.imageTokens, 255)
+
+  // deepseek 复用同一套 OpenAI 兼容口径。
+  assert.equal((await buildRequest(inputFor('deepseek'))).imageTokens, 255)
+
+  // Anthropic 的 350 放不进 255 的预算：图片被省略，header 不写估算。
+  const anthropic = await buildRequest(inputFor('anthropic'))
+  assert.equal(anthropic.imageTokens, undefined)
+  assert.equal(requestHeader(anthropic.request, 1, anthropic.imageTokens).imageTokens, undefined)
+  assert.match(JSON.stringify(anthropic.request.messages), /image omitted/)
+
+  // 未知 provider 回落到旧口径 85，放得下。
+  const unknown = await buildRequest(inputFor('stub'))
+  assert.equal(unknown.imageTokens, 85)
+
+  // 走一轮真实 loop：`request/header` 里落本步估算和。
+  app.ctx.llm.register('openai', () => ({
+    async *stream() {
+      yield { type: 'text-delta', text: '好' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  }))
+  const fresh = app.ctx.records.create()
+  const handle = await app.ctx.agents.create({
+    driver: {
+      ...binding(fresh.id),
+      route: { provider: 'openai', model: 'm' },
+      imageTokenBudget: 255,
+      imageBytesBudget: 1,
+    },
+  })
+  handle.send({ content: '再看', blocks: [{ type: 'image', attachment: image }] })
+  await handle.whenIdle()
+  const header = fresh.events()
+    .filter((event) => event.type === 'request/header')
+    .at(-1)?.data as { imageTokens?: number } | undefined
+  assert.equal(header?.imageTokens, 255)
+  await handle.dispose()
+})
+
+test('39) 回复流里的 image 事件经 ctx.attachments.put() 写成 assistant/message.blocks', async () => {
+  const app = await boot()
+  new CountingAttachments(app.ctx)
+  const llm = installLlm(app.ctx, [
+    [
+      { type: 'image', mediaType: 'image/png', data: 'AAAA' },
+      { type: 'text-delta', text: '图来了' },
+      { type: 'done', finishReason: 'stop' },
+    ],
+    say('收到'),
+  ])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+  handle.send({ content: '画一张' })
+  await handle.whenIdle()
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const assistant = record.events().find((event) => event.type === 'assistant/message')
+  const blocks = (assistant?.data as {
+    blocks?: Array<{ type: string; text?: string; attachment?: ImageAttachmentRef }>
+  } | undefined)?.blocks
+  assert.ok(blocks, 'assistant/message 应带 blocks')
+  assert.deepEqual(blocks.map((block) => block.type), ['text', 'image'])
+  const ref = blocks[1]?.attachment
+  assert.ok(ref, '图片块应带附件引用')
+  assert.equal(ref.mediaType, 'image/png')
+  assert.equal(ref.size, 3, "'AAAA' 解码为 3 字节")
+  assert.match(ref.sha256, /^[0-9a-f]{64}$/)
+  // 日志里只有引用，没有 base64。
+  assert.equal(JSON.stringify(record.events()).includes('AAAA'), false)
+
+  // 派生历史保留引用；下一请求把 assistant 的图片块原样带给适配器（适配器再
+  // 映射成 `[image <id>]` 占位，见 openai/anthropic 的映射测试）。
+  assert.deepEqual(record.deriveMessages().at(-1)?.blocks?.map((block) => block.type), ['text', 'image'])
+  handle.send({ content: '继续' })
+  await handle.whenIdle()
+  const second = llm.requests[1]?.messages ?? []
+  const assistantRequest = second.find((message) => message.role === 'assistant')
+  assert.ok(assistantRequest !== undefined)
+  assert.ok(Array.isArray(assistantRequest.content))
+  const content = assistantRequest.content as Array<{ type: string; attachment?: ImageAttachmentRef }>
+  assert.deepEqual(content.map((block) => block.type), ['text', 'image'])
+  assert.deepEqual(content[1]?.attachment, ref)
+  await handle.dispose()
 })

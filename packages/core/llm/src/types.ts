@@ -197,6 +197,20 @@ export type LlmProviderFailureCode = Exclude<LlmFailureCode, 'ABORTED'>
 export type StreamEvent =
   | { readonly type: 'text-delta'; readonly text: string }
   | { readonly type: 'tool-call'; readonly callId: string; readonly name: string; readonly arguments: string }
+  | {
+    /**
+     * provider 在回复流里带回的一张图片。
+     *
+     * 字节是标准 base64（不带 `data:` 前缀）；`@new-harness/loop` 把它存进
+     * `ctx.attachments` 再写成 `assistant/message.blocks` 里的引用。`call()`
+     * 的聚合回复只有文本与工具调用，不保留图片，所以需要图片时必须消费流。
+     */
+    readonly type: 'image'
+    /** 图片 MIME 类型，例如 `image/png`。 */
+    readonly mediaType: string
+    /** 标准 base64 字节；不带 `data:` 前缀。 */
+    readonly data: string
+  }
   | { readonly type: 'done'; readonly finishReason: FinishReason; readonly usage?: LlmUsage }
   | {
     readonly type: 'error'

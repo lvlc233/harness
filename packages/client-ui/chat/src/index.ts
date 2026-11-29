@@ -7,6 +7,7 @@
 import { ChatView } from './ChatView'
 
 export { ChatView }
+export { AttachmentThumb } from './AttachmentImage'
 
 /** 主区域的对话行。 */
 export const manifest = { id: 'chat', slot: 'stage', title: '对话', component: ChatView } as const

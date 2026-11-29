@@ -11,7 +11,7 @@ import {
   chatBlocksFromComposer,
   formatAttachmentBytes,
 } from '@new-harness/client-ui-core/attachments'
-import { runsFromTurns } from '@new-harness/client-ui-core/harness-session'
+import { LiveRunReducer, runsFromTurns } from '@new-harness/client-ui-core/harness-session'
 import type { HistoryTurn } from '@new-harness/client-ui-core/harness-session'
 import type { Attachment, FileAttachmentRef, ImageAttachmentRef } from '@new-harness/client-ui-core/types'
 
@@ -198,4 +198,58 @@ test('8) runsFromTurns 把历史轮次的文件块映射到 user 消息的 attac
   assert.deepEqual(user.attachments, [
     { id: fileRef.id, name: 'notes.txt', kind: 'file', size: '1 KB', fileRef },
   ])
+})
+
+test('9) 历史 assistant/message 的图片块还原到助手气泡的 attachments', () => {
+  const turn: HistoryTurn = {
+    turn: 1,
+    input: '画一张',
+    reply: '图来了',
+    outcome: 'completed',
+    events: [
+      { seq: 0, time: 4_000, type: 'turn/start', data: { input: '画一张' } },
+      { seq: 1, time: 4_001, type: 'user/message', data: { content: '画一张' } },
+      {
+        seq: 2,
+        time: 4_002,
+        type: 'assistant/message',
+        data: {
+          content: '图来了',
+          blocks: [{ type: 'text', text: '图来了' }, { type: 'image', attachment: ref }],
+        },
+      },
+      { seq: 3, time: 4_003, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
+    ],
+  }
+  const [run] = runsFromTurns('s-assistant-image', [turn], { now: 10_000 })
+  assert.ok(run !== undefined)
+  const assistant = run.items.find((item) => item.kind === 'assistant')
+  assert.ok(assistant !== undefined && assistant.kind === 'assistant')
+  assert.equal(assistant.text, '图来了')
+  assert.deepEqual(assistant.attachments, [
+    { id: ref.id, name: 'pixel.png', kind: 'image', size: '2 KB', ref },
+  ])
+})
+
+test('10) 实时 assistant-attachments 事件挂到当前助手气泡；只有图片时新建气泡', () => {
+  const reducer = new LiveRunReducer({ scope: 'live', prompt: '画一张', time: 1 })
+  const first: Attachment = { id: ref.id, name: 'pixel.png', kind: 'image', size: '2 KB', ref }
+
+  // 没有正文、先到图片：新建一个空正文的助手气泡，不丢图片。
+  reducer.apply([{ type: 'assistant-attachments', attachments: [first] }])
+  const created = reducer.run.items.at(-1)
+  assert.ok(created !== undefined && created.kind === 'assistant')
+  assert.equal(created.text, '')
+  assert.deepEqual(created.attachments, [first])
+
+  // 后续文本继续写进同一个气泡，再到的图片追加而不是覆盖。
+  const second: Attachment = { ...first, id: 'b'.repeat(64), ref: { ...ref, id: 'b'.repeat(64), sha256: 'b'.repeat(64) } }
+  reducer.apply([
+    { type: 'text-delta', text: '看图' },
+    { type: 'assistant-attachments', attachments: [second] },
+  ])
+  const same = reducer.run.items.at(-1)
+  assert.ok(same !== undefined && same.kind === 'assistant')
+  assert.equal(same.text, '看图')
+  assert.deepEqual(same.attachments?.map((attachment) => attachment.id), [ref.id, 'b'.repeat(64)])
 })

@@ -19,7 +19,7 @@ import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import type { Context } from 'cordis'
 import type { AgentId } from '@new-harness/agent'
-import { estimateImageTokens } from '@new-harness/attachment'
+import { estimateImageTokensFor } from '@new-harness/attachment'
 import type { ImageAttachmentRef } from '@new-harness/attachment'
 import { filePlaceholderText } from '@new-harness/llm'
 import type { ResolvedSection } from '@new-harness/context'
@@ -120,6 +120,13 @@ export interface BuiltRequest {
   readonly snapshot: RequestSnapshot
   /** {@link snapshot} 的 canonical sha1；写进 `request/snapshot` 事件。 */
   readonly snapshotHash: string
+  /**
+   * 本步实际内联图片的估算 token 和，按 `route.provider` 的口径计。
+   *
+   * 只统计真正进入请求的图片：被预算省略的、没有尺寸因而估算不出的都不计入；
+   * 一张可估算的都没有时整项省略。这是预算用的估算，不是 provider 回执的精确计费。
+   */
+  readonly imageTokens?: number
 }
 
 /**
@@ -144,6 +151,13 @@ export interface RequestHeader {
   readonly temperature?: number
   /** 生效的停止序列。 */
   readonly stop?: readonly string[]
+  /**
+   * 本步实际内联图片的估算 token 和；没有可估算的图片时省略。
+   *
+   * 按 route 的 provider 口径估算，是本地预算用的启发式，不是 provider 回执
+   * 的精确计费。
+   */
+  readonly imageTokens?: number
   /** 当步请求里声明的工具名，按 schema 顺序；没有工具时省略。 */
   readonly tools?: readonly string[]
 }
@@ -256,11 +270,11 @@ function isAttachmentImage(block: ContentBlock): block is AttachmentImage {
 }
 
 /**
- * 每请求图片 token 预算的缺省值：4096，按 `estimateImageTokens()` 的估算计。
+ * 每请求图片 token 预算的缺省值：4096，按 `estimateImageTokensFor()` 的估算计。
  *
- * 有尺寸的图片（写入时从文件头解析出了宽高）按估算 token 累计，超过预算时
- * `buildRequest()` 从最后一张开始换成占位文本；`LoopBinding.imageTokenBudget`
- * 可以按绑定覆盖它。
+ * 有尺寸的图片（写入时从文件头解析出了宽高）按 route 的 provider 口径累计，
+ * 超过预算时 `buildRequest()` 从最后一张开始换成占位文本；
+ * `LoopBinding.imageTokenBudget` 可以按绑定覆盖它。
  */
 export const DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET = 4_096
 
@@ -325,6 +339,14 @@ interface ImageSlot {
   image?: ResolvedImage
 }
 
+/** 图片解析与预算判定的结果：重写后的消息，以及本步实际内联图片的估算和。 */
+interface ResolvedAttachments {
+  /** 图片块都已内联或换成占位文本的消息数组。 */
+  readonly messages: readonly LlmMessage[]
+  /** 本步实际内联图片的估算 token 和；没有可估算的图片时省略。 */
+  readonly imageTokens?: number
+}
+
 /**
  * 把消息里的附件引用解析成内联字节，并按每请求图片预算省略超出的图片。
  *
@@ -333,35 +355,38 @@ interface ImageSlot {
  * 消耗这一步的图片预算。
  *
  * 判定分两遍。第一遍按出现顺序累计，第一次超预算就停：有尺寸的图片用
- * `estimateImageTokens()` 计 token，没有尺寸的图片读字节按解码后大小计字节，
- * 停下的位置之后连字节都不读。第二遍在已判定范围内求最大可保留前缀（两套
- * 预算独立累计），于是省略的总是最后几张、且只省略必要的张数。
+ * `estimateImageTokensFor()` 按 route 的 provider 口径计 token，没有尺寸的图片
+ * 读字节按解码后大小计字节，停下的位置之后连字节都不读。第二遍在已判定范围内
+ * 求最大可保留前缀（两套预算独立累计），于是省略的总是最后几张、且只省略必要
+ * 的张数。
  *
  * 没有任何图片引用时原样返回，不碰 `ctx.attachments`；有引用但服务未挂载时
  * 显式报错，不静默跳过图片。解析与占位只用于这一步发出去的请求，不进快照。
  * @param ctx - 提供 `attachments` 服务的 context。
  * @param messages - 已组装、尚未发给适配器的消息。
  * @param budgets - 每请求图片的 token 与字节预算。
- * @returns 图片块都已内联或换成占位文本的消息数组。
+ * @param provider - route 的 provider 身份，决定视觉 token 的估算口径。
+ * @returns 重写后的消息与本步实际内联图片的估算和。
  */
 async function resolveAttachmentImages(
   ctx: Context,
   messages: readonly LlmMessage[],
   budgets: ImageRequestBudgets,
-): Promise<readonly LlmMessage[]> {
+  provider: string,
+): Promise<ResolvedAttachments> {
   const slots: ImageSlot[] = []
   for (const message of messages) {
     if (message.role !== 'user' || typeof message.content === 'string') continue
     for (const block of message.content) {
       if (!isAttachmentImage(block)) continue
-      const tokens = estimateImageTokens(block.attachment)
+      const tokens = estimateImageTokensFor(provider, block.attachment)
       slots.push({
         ref: block.attachment,
         ...(tokens === undefined ? {} : { tokens }),
       })
     }
   }
-  if (slots.length === 0) return messages
+  if (slots.length === 0) return { messages }
 
   const attachments = ctx.get('attachments')
   if (attachments === undefined) {
@@ -418,6 +443,8 @@ async function resolveAttachmentImages(
   // 第三遍：按消息顺序重写，保留的引用换成内联字节，其余换成占位文本。
   const resolved: LlmMessage[] = []
   let ordinal = 0
+  // 本步真正内联、且能按 provider 口径估算的图片和；没有一张可估算时保持 undefined。
+  let imageTokens: number | undefined
   for (const message of messages) {
     if (message.role !== 'user' || typeof message.content === 'string') {
       resolved.push(message)
@@ -435,13 +462,14 @@ async function resolveAttachmentImages(
       if (slot !== undefined && index < kept) {
         const image = slot.image ?? await attachments.read(slot.ref)
         blocks.push({ type: 'image', mediaType: image.mediaType, data: image.data })
+        if (slot.tokens !== undefined) imageTokens = (imageTokens ?? 0) + slot.tokens
       } else {
         blocks.push({ type: 'text', text: imageOmittedText(block.attachment, budgets, slot?.tokens) })
       }
     }
     resolved.push({ ...message, content: blocks })
   }
-  return resolved
+  return { messages: resolved, ...(imageTokens === undefined ? {} : { imageTokens }) }
 }
 
 /**
@@ -614,17 +642,19 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
     .join('\n\n')
   // 附件引用在 context 组装之后、交给适配器之前解析：压缩与快照都只看到引用，
   // 内联字节不会写进日志；没有图片引用时这一步不碰 ctx.attachments。预算 token
-  // 优先（有尺寸的图片），没有尺寸的图片回落到字节预算；占位只出现在发出去的
-  // 请求里，tool/assistant 的图片留给适配器映射成文本占位。user 的文件块不读
-  // 字节、不占预算，直接换成 `[file <name>]` 文本。
-  const assembledMessages = collapseFileBlocks(await resolveAttachmentImages(
+  // 优先（有尺寸的图片，按 route 的 provider 口径估算），没有尺寸的图片回落到
+  // 字节预算；占位只出现在发出去的请求里，tool/assistant 的图片留给适配器映射
+  // 成文本占位。user 的文件块不读字节、不占预算，直接换成 `[file <name>]` 文本。
+  const resolved = await resolveAttachmentImages(
     input.ctx,
     assembly.messages,
     {
       tokens: input.binding.imageTokenBudget ?? DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET,
       bytes: input.binding.imageBytesBudget ?? DEFAULT_IMAGE_REQUEST_BYTES_BUDGET,
     },
-  ))
+    input.binding.route.provider,
+  )
+  const assembledMessages = collapseFileBlocks(resolved.messages)
   const request: ChatRequest = {
     route: prepared.route,
     messages: system === ''
@@ -646,7 +676,13 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
     tools: request.tools ?? [],
     context: { sections: assembly.sections, variables: assembly.variables },
   }
-  return { request, system, snapshot, snapshotHash: requestSnapshotHash(snapshot) }
+  return {
+    request,
+    system,
+    snapshot,
+    snapshotHash: requestSnapshotHash(snapshot),
+    ...(resolved.imageTokens === undefined ? {} : { imageTokens: resolved.imageTokens }),
+  }
 }
 
 /**
@@ -656,14 +692,20 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
  * 字段整项省略。
  * @param request - `buildRequest()` 交出的请求。
  * @param step - 这一步在当轮里的序号，从 1 开始。
+ * @param imageTokens - `buildRequest()` 给出的本步图片估算和；没有可估算图片时省略。
  * @returns 可交给 `record.append('request/header', …)` 的负载。
  */
-export function requestHeader(request: ChatRequest, step: number): RequestHeader {
+export function requestHeader(
+  request: ChatRequest,
+  step: number,
+  imageTokens?: number,
+): RequestHeader {
   return {
     step,
     provider: request.route.provider,
     model: request.route.model,
     ...generationOf(request),
+    ...(imageTokens === undefined ? {} : { imageTokens }),
     ...(request.tools === undefined || request.tools.length === 0
       ? {}
       : { tools: request.tools.map((tool) => tool.name) }),

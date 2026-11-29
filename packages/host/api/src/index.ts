@@ -511,6 +511,12 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       if (event.type === 'assistant/message') {
         const data = event.data as {
           toolCalls?: readonly { callId: string; name: string; arguments: string }[]
+          blocks?: readonly unknown[]
+        }
+        // 先发 assistant 的图片块：客户端把它们挂到当前 assistant 气泡上；工具
+        // 事件随后到达时会关闭这条 assistant 消息。老客户端忽略这个事件。
+        if (data.blocks !== undefined && data.blocks.length > 0) {
+          sse(response, 'assistant-blocks', { blocks: data.blocks })
         }
         // 带上 callId 与参数：客户端按 callId 配对结果，历史回放才能和实时一致。
         for (const call of data.toolCalls ?? []) {

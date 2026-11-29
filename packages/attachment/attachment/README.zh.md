@@ -66,12 +66,24 @@ class MyAttachments extends AttachmentService {
 
 `put()` 还会从文件头读出像素宽高，作为可选的 `width`/`height` 记进引用。`estimateImageTokens(ref)` 把尺寸换算成请求预算的估算值：`ceil(width / 512) * ceil(height / 512) * 85` token（一块 512×512 计 85 token，取 OpenAI 低细节图的数量级）。引用没有可用尺寸时返回 `undefined`，调用方回落到按字节计。
 
+`estimateImageTokensFor(providerId, ref, options?)` 在同一份尺寸上按 provider 选择口径：
+
+| `providerId` | 估算 |
+|---|---|
+| `openai`、`deepseek` | low detail 固定 85；high detail `85 + 170 × ceil(w/512) × ceil(h/512)`（缺省取 high，贴近端点 auto/high 的默认行为） |
+| `anthropic` | `ceil(w × h / 750)` |
+| 其它 | 通用回落：512×512 分块 × 85 |
+
 ```text
 const ref = await ctx.attachments.put({ mediaType: 'image/png', data })
 ref.width   // 头部解析成功时是 640，否则 undefined
 ref.height  // 480
-estimateImageTokens(ref) // 2 列 × 1 行 = 170
+estimateImageTokens(ref)                     // 通用：2 列 × 1 行 = 170
+estimateImageTokensFor('openai', ref)        // high detail：85 + 170 × 2 = 425
+estimateImageTokensFor('anthropic', ref)     // ceil(640 × 480 / 750) = 410
 ```
+
+这些是**本地预算的启发式估算，不是 provider 的精确计费**：账单仍以 provider 返回的 `usage` 为准。数值只决定 `@new-harness/loop` 的 `imageTokenBudget` 保留哪些图片；引用没有可用尺寸时 `estimateImageTokensFor` 返回 `undefined`，loop 回落到 `imageBytesBudget`。
 
 ## 理解实现
 
@@ -96,7 +108,7 @@ estimateImageTokens(ref) // 2 列 × 1 行 = 170
 
 ### Token 影响
 
-引用本身不增加提示词文本，它们只是元数据。图片字节只在请求里到达 provider，计费以 provider 报告的 `usage` 为准；`estimateImageTokens()` 只是 loop 本地的预算启发式——每块 512×512 计 85 token——不是账单。文件不参与图片预算统计。
+引用本身不增加提示词文本，它们只是元数据。图片字节只在请求里到达 provider，计费以 provider 报告的 `usage` 为准；`estimateImageTokens()` / `estimateImageTokensFor()` 只是 loop 本地的 provider-aware 预算启发式——通用 512×512 分块 × 85、OpenAI 兼容 low/high、Anthropic 像素 / 750——不是账单。文件不参与图片预算统计。
 
 ### KV Cache 影响
 

@@ -685,3 +685,47 @@ test('19) descriptor 的 resolveModel 钩子从空目录与配置覆盖解析调
   })
   assert.equal(listed?.maxOutputTokens, 8192)
 })
+
+test('23) 回复里的 image 块发 image 事件；非 base64 source 报 PROVIDER_ERROR', async () => {
+  const provider = createAnthropicProvider({
+    apiKey: 'k',
+    fetch: (async () => sse([
+      { type: 'message_start', message: { usage: { input_tokens: 1, output_tokens: 0 } } },
+      {
+        type: 'content_block_start',
+        index: 0,
+        content_block: {
+          type: 'image',
+          source: { type: 'base64', media_type: 'image/png', data: 'AAAA' },
+        },
+      },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+      { type: 'message_stop' },
+    ])) as typeof fetch,
+  })
+  const events = []
+  for await (const event of provider.stream(request([{ role: 'user', content: 'hi' }]))) events.push(event)
+  assert.deepEqual(events.filter((event) => event.type === 'image'), [
+    { type: 'image', mediaType: 'image/png', data: 'AAAA' },
+  ])
+  assert.equal((events.at(-1) as { type?: string } | undefined)?.type, 'done')
+
+  const remote = createAnthropicProvider({
+    apiKey: 'k',
+    fetch: (async () => sse([
+      { type: 'message_start', message: { usage: {} } },
+      {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'image', source: { type: 'url', data: 'https://example.test/cat.png' } },
+      },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+    ])) as typeof fetch,
+  })
+  await assert.rejects(
+    async () => {
+      for await (const _event of remote.stream(request([{ role: 'user', content: 'hi' }]))) { /* drain */ }
+    },
+    (error: unknown) => error instanceof LlmProviderError && error.code === 'PROVIDER_ERROR',
+  )
+})

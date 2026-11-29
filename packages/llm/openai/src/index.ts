@@ -168,11 +168,18 @@ interface WireMessage {
   readonly tool_call_id?: string
 }
 
+/** OpenAI 兼容流式 delta 里的一个内容 part（部分兼容端点会返回数组形态）。 */
+interface WireDeltaPart {
+  readonly type?: string
+  readonly text?: string
+  readonly image_url?: { readonly url?: string }
+}
+
 /** OpenAI 兼容的流式 chunk。 */
 interface WireChunk {
   readonly choices?: readonly {
     readonly delta?: {
-      readonly content?: string | null
+      readonly content?: string | null | readonly WireDeltaPart[]
       readonly tool_calls?: readonly {
         readonly index: number
         readonly id?: string
@@ -182,6 +189,25 @@ interface WireChunk {
     readonly finish_reason?: string | null
   }[]
   readonly usage?: { readonly prompt_tokens?: number; readonly completion_tokens?: number }
+}
+
+/**
+ * 解析 `data:<mediaType>;base64,<data>` 形态的图片 URL。
+ *
+ * 只有 base64 data URL 能变成 `image` 事件：远端 URL 需要额外抓取，不属于本
+ * 适配器的职责，因此显式报错而不是静默丢掉图片。
+ * @param url - content part 里的图片 URL。
+ * @returns MIME 与 base64 字节。
+ */
+function imageFromDataUrl(url: string | undefined): { readonly mediaType: string; readonly data: string } {
+  const match = typeof url === 'string' ? /^data:([^;,]+);base64,(.+)$/.exec(url) : null
+  if (match === null) {
+    throw new LlmProviderError(
+      'PROVIDER_ERROR',
+      'openai image part must be a base64 data URL',
+    )
+  }
+  return { mediaType: match[1]!, data: match[2]! }
 }
 
 /**
@@ -462,6 +488,17 @@ export class OpenAICompatibleProvider implements LlmProvider {
       const content = choice.delta?.content
       if (typeof content === 'string' && content !== '') {
         yield { type: 'text-delta', text: content }
+      } else if (Array.isArray(content)) {
+        // 部分 OpenAI 兼容端点把回复 content 返回成 parts 数组：文本照常发
+        // text-delta，图片发 image 事件（由 loop 存成附件引用）。
+        for (const part of content) {
+          if (part?.type === 'text' && typeof part.text === 'string' && part.text !== '') {
+            yield { type: 'text-delta', text: part.text }
+          } else if (part?.type === 'image_url') {
+            const image = imageFromDataUrl(part.image_url?.url)
+            yield { type: 'image', mediaType: image.mediaType, data: image.data }
+          }
+        }
       }
       for (const delta of choice.delta?.tool_calls ?? []) {
         const current = calls.get(delta.index) ?? { callId: `call-${delta.index}`, name: '', arguments: '' }

@@ -205,7 +205,16 @@
   margin-bottom: var(--chat-space-2);
 }
 
-.user-image {
+/* 模型回复里的图片：与用户图片同尺寸，放在正文上方。 */
+.assistant-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--chat-space-1);
+  margin-bottom: var(--chat-space-2);
+}
+
+.user-image,
+.assistant-image {
   display: block;
   max-width: 220px;
   max-height: 160px;

@@ -21,6 +21,7 @@ import type {
   CancelCause,
   InboxEntry,
 } from '@new-harness/agent'
+import type { ImageAttachmentRef } from '@new-harness/attachment'
 import type { CallId, Record as RecordLog, RecordId } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
 import type { FinishReason, LlmCallControls, LlmFailureCode, LlmUsage } from '@new-harness/llm'
@@ -377,11 +378,15 @@ class LoopDriver implements AgentDriver {
         })
         const { request } = built
         // header 与快照从同一份请求压出来，记的就是这一步真正发出去的
-        // provider/model、生成参数与工具名；快照的 hash 与上一条相同则只写 hash。
-        record.append('request/header', requestHeader(request, this.#turnSteps))
+        // provider/model、生成参数、工具名与本步图片估算和；快照的 hash 与上一条
+        // 相同则只写 hash。
+        record.append('request/header', requestHeader(request, this.#turnSteps, built.imageTokens))
         record.append('request/snapshot', requestSnapshotEvent(record, built, this.#turnSteps))
         const parts: string[] = []
         const requested: Array<{ callId: string; name: string; arguments: string }> = []
+        // provider 在回复流里带回的图片：先存成附件引用，随 assistant/message 的
+        // blocks 写进日志；字节不进 record。
+        const images: ImageAttachmentRef[] = []
         let finishReason: FinishReason | undefined
         let usage: LlmUsage | undefined
         // 终止事件已经写过 assistant/attempt 时置位，避免再记第二条。
@@ -393,6 +398,15 @@ class LoopDriver implements AgentDriver {
               this.#ctx.emit('loop/delta', agent, event.text)
             } else if (event.type === 'tool-call') {
               requested.push({ callId: event.callId, name: event.name, arguments: event.arguments })
+            } else if (event.type === 'image') {
+              const attachments = this.#ctx.get('attachments')
+              if (attachments === undefined) {
+                throw new Error(
+                  'assistant message contains an image but no attachment service is mounted (ctx.attachments); '
+                    + 'mount an attachment provider such as @new-harness/attachment-local',
+                )
+              }
+              images.push(await attachments.put({ mediaType: event.mediaType, data: event.data }))
             } else if (event.type === 'done') {
               finishReason = event.finishReason
               usage = event.usage
@@ -435,10 +449,19 @@ class LoopDriver implements AgentDriver {
           finishReason,
           ...(usage === undefined ? {} : { usage }),
         }
+        // assistant 的 blocks 与 tool/result 同形：文本块（有正文时）+ 图片引用。
+        // 后续请求里适配器把 assistant 图片块映射成 `[image <id>]` 占位。
+        const assistantBlocks = images.length === 0
+          ? undefined
+          : [
+            ...(reply.text === '' ? [] : [{ type: 'text' as const, text: reply.text }]),
+            ...images.map((attachment) => ({ type: 'image' as const, attachment })),
+          ]
         if (reply.toolCalls.length === 0) {
           record.append('assistant/message', {
             content: reply.text,
             ...(usage === undefined ? {} : { usage }),
+            ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
           })
           record.append('step/end', { index: this.#turnSteps, toolCalls: 0 })
           this.#finishTurn(record, 'completed')
@@ -449,7 +472,12 @@ class LoopDriver implements AgentDriver {
           name: call.name,
           arguments: call.arguments,
         }))
-        record.append('assistant/message', { content: reply.text, toolCalls, ...(usage === undefined ? {} : { usage }) })
+        record.append('assistant/message', {
+          content: reply.text,
+          toolCalls,
+          ...(usage === undefined ? {} : { usage }),
+          ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
+        })
         const execution = await this.#ctx.tools.execute(reply.toolCalls, {
           signal: controller.signal,
           maxParallelToolCalls: binding.maxParallelToolCalls,

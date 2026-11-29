@@ -15,6 +15,7 @@ import {
   IMAGE_TOKEN_TILE_PX,
   IMAGE_TOKENS_PER_TILE,
   estimateImageTokens,
+  estimateImageTokensFor,
   fileExtension,
   imageDimensions,
 } from '../src/index.ts'
@@ -325,4 +326,34 @@ test('6) putFile/readFile 往返与校验：不限图片白名单，拒绝空、
   // 非法输入不写任何文件。
   assert.equal(provider.fileRefs.length, 1)
   await ctx.fiber.dispose()
+})
+
+test('7) provider-aware 估算：OpenAI/DeepSeek 的 low/high、Anthropic 的像素口径与未知回落', () => {
+  const square = { width: 512, height: 512 }
+  const wide = { width: 1024, height: 512 }
+
+  // OpenAI 兼容：low 固定 85；high = 85 + 170 × tiles。
+  assert.equal(estimateImageTokensFor('openai', square), 85 + 170)
+  assert.equal(estimateImageTokensFor('openai', wide), 85 + 170 * 2)
+  assert.equal(estimateImageTokensFor('openai', square, { detail: 'low' }), 85)
+  assert.equal(estimateImageTokensFor('openai', wide, { detail: 'low' }), 85)
+  // DeepSeek 复用 OpenAI 兼容口径；provider 身份大小写不敏感。
+  assert.equal(estimateImageTokensFor('deepseek', square), 255)
+  assert.equal(estimateImageTokensFor('DeepSeek', wide), 425)
+
+  // Anthropic：ceil(width × height / 750)。
+  assert.equal(estimateImageTokensFor('anthropic', { width: 750, height: 750 }), 750)
+  assert.equal(estimateImageTokensFor('anthropic', { width: 100, height: 100 }), 14)
+
+  // 未知 provider 回落到 512 分块 × 85（与 estimateImageTokens 一致）。
+  assert.equal(estimateImageTokensFor('acme', square), 85)
+  assert.equal(estimateImageTokensFor('acme', wide), 170)
+  assert.equal(estimateImageTokensFor('acme', wide), estimateImageTokens(wide))
+
+  // 没有可用尺寸：任何 provider 都估算不出。
+  for (const provider of ['openai', 'deepseek', 'anthropic', 'acme']) {
+    assert.equal(estimateImageTokensFor(provider, {}), undefined, provider)
+    assert.equal(estimateImageTokensFor(provider, { width: 0, height: 512 }), undefined, provider)
+    assert.equal(estimateImageTokensFor(provider, { width: 512.5, height: 512 }), undefined, provider)
+  }
 })

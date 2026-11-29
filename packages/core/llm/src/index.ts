@@ -1039,6 +1039,9 @@ export class LlmRegistry extends Service {
       if (event.type === 'text-delta') parts.push(event.text)
       else if (event.type === 'tool-call') {
         toolCalls.push({ callId: event.callId, name: event.name, arguments: event.arguments })
+      } else if (event.type === 'image') {
+        // 聚合回复只有文本与工具调用：图片不属于 ChatReply，需要图片的调用方
+        // 必须消费 `stream()`，由 loop 把字节存成附件引用。
       } else if (event.type === 'done') {
         finishReason = event.finishReason
         usage = event.usage

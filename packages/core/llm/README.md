@@ -166,10 +166,13 @@ const controller = new AbortController()
 for await (const event of ctx.llm.stream(request, { signal: controller.signal })) {
   if (event.type === 'text-delta') process.stdout.write(event.text)
   else if (event.type === 'tool-call') console.log(event.callId, event.name, event.arguments)
+  else if (event.type === 'image') save(event.mediaType, event.data) // base64 reply image
   else if (event.type === 'done') console.log(event.finishReason, event.usage)
   else console.log(event.type, event.code, event.message) // error | aborted
 }
 ```
+
+Besides text and tool calls, a provider stream may carry `{ type: 'image', mediaType, data }` events: an image the provider returned as part of its reply, with standard base64 bytes and no `data:` prefix. The OpenAI-compatible adapter emits one for an `image_url` content part whose URL is a base64 data URL (a remote URL is a `PROVIDER_ERROR`), and the Anthropic adapter emits one for a reply `image` block with a base64 source. The registry forwards these events unchanged; `@new-harness/loop` stores them through `ctx.attachments` and writes the references into `assistant/message.blocks`. `call()` aggregates only text and tool calls, so a caller that needs reply images must consume `stream()`.
 
 `stream()` yields the provider's events as it yields them, in order and as the same objects, and always ends with exactly one terminal event:
 
@@ -224,7 +227,7 @@ Nothing else is checked. Model names, context limits, tool schemas, and the JSON
 
 ### Replies and failures
 
-`call()` joins every `text-delta` in arrival order into `text`, collects `tool-call` events in arrival order, and takes `finishReason` and optional `usage` from the `done` terminal event. An `error` terminal event rejects with `LLM_PROVIDER_FAILED` carrying `failure: { code, message }`; an `aborted` terminal event rejects the same way with `failure.code === 'ABORTED'`. Events already yielded before the terminal event were delivered and are not replayed. A registered provider whose configuration failed rejects with `LLM_PROVIDER_CONFIG` after the request is validated but before the provider is built.
+`call()` joins every `text-delta` in arrival order into `text`, collects `tool-call` events in arrival order, and takes `finishReason` and optional `usage` from the `done` terminal event. `image` events are dropped by `call()`: `ChatReply` has no image field, so consumers that need reply pictures read the stream and persist the bytes themselves. An `error` terminal event rejects with `LLM_PROVIDER_FAILED` carrying `failure: { code, message }`; an `aborted` terminal event rejects the same way with `failure.code === 'ABORTED'`. Events already yielded before the terminal event were delivered and are not replayed. A registered provider whose configuration failed rejects with `LLM_PROVIDER_CONFIG` after the request is validated but before the provider is built.
 
 The failure codes a terminal `error` event can carry:
 
@@ -451,6 +454,7 @@ These are current constraints of the contract, not a task backlog.
 - **`prepareCall()` does not mutate requests.** It returns values; putting them into a `ChatRequest` is the caller's spread.
 - **Image bytes are resolved outside this package.** `ImageBlock` may carry an attachment reference, but adapters only accept the inline form; resolving references through `ctx.attachments.read()` is `@new-harness/loop`'s job. The per-request image budgets (token-first, byte fallback) and image offload belong to `@new-harness/loop` too, not to this package.
 - **File blocks never become bytes.** `FileBlock` only carries a reference; the loop and the adapters map it to `[file <name|id>]` text. This package does not read, chunk, or upload file bytes, and it does not extract text from documents.
+- **Reply images are stream-only.** `StreamEvent` can carry `image` events, but `ChatReply` has no image field and `call()` ignores them. Saving, addressing, and replaying reply images belongs to `@new-harness/loop` (through `ctx.attachments`). Non-base64 image sources from a provider are a `PROVIDER_ERROR`, not silently dropped.
 - **Images are only transmitted on user messages.** The adapters send a user `image` block natively; on `system`, `assistant`, or `tool` they substitute `imagePlaceholderText()` (`[image <id>]` / `[image <mediaType>]`) instead of sending base64. Images are never silently dropped.
 - **Compaction budgets count text only.** The shared compaction packages measure text characters; image bytes do not count toward their budgets and are never truncated.
 - **Request data must be plain JSON.** `Date`, `Map`, `Set`, `Buffer`, and class instances are rejected with `LLM_INVALID_REQUEST` naming the offending path; they are never silently converted, so the caller must serialize such values before building the request.

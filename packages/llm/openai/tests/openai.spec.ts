@@ -583,3 +583,45 @@ test('19) 文件块在任何角色上都映射成 [file <name>] 文本占位，�
     { role: 'tool', content: '[file notes.txt]', tool_call_id: 'c1' },
   ])
 })
+
+test('20) 回复 content parts 的 image_url 发 image 事件；非 data URL 报 PROVIDER_ERROR', async () => {
+  const provider = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => sse([{
+      choices: [{
+        delta: {
+          content: [
+            { type: 'text', text: '图：' },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+          ],
+        },
+        finish_reason: 'stop',
+      }],
+    }])) as typeof fetch,
+  })
+  const events: unknown[] = []
+  for await (const event of provider.stream(request())) events.push(event)
+  assert.deepEqual(events, [
+    { type: 'text-delta', text: '图：' },
+    { type: 'image', mediaType: 'image/png', data: 'AAAA' },
+    { type: 'done', finishReason: 'stop' },
+  ])
+
+  const remote = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => sse([{
+      choices: [{
+        delta: { content: [{ type: 'image_url', image_url: { url: 'https://example.test/cat.png' } }] },
+        finish_reason: 'stop',
+      }],
+    }])) as typeof fetch,
+  })
+  await assert.rejects(
+    async () => {
+      for await (const _event of remote.stream(request())) { /* drain */ }
+    },
+    (error: unknown) => error instanceof LlmProviderError && error.code === 'PROVIDER_ERROR',
+  )
+})

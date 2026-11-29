@@ -107,6 +107,11 @@ export type PageEvent = { at?: number } & (
     attachments?: Attachment[]
   }
   | { type: 'approval'; id: string; command: string }
+  | {
+    type: 'assistant-attachments'
+    /** 模型回复里的图片附件；有图片时才有。 */
+    attachments: Attachment[]
+  }
   | { type: 'error'; message: string }
   | { type: 'done' }
 )
@@ -270,6 +275,28 @@ export class LiveRunReducer {
       }
       this.assistant = item
       this.run.items.push(item)
+      return
+    }
+
+    if (event.type === 'assistant-attachments') {
+      if (event.attachments.length === 0) return
+      // 回复只有图片、没有文本时还没有 assistant 气泡：先建一个空正文的气泡，
+      // 再把图片挂上去，避免图片丢失。
+      if (this.assistant === null) {
+        this.textCount += 1
+        const item: ChatAssistantItem = {
+          kind: 'assistant',
+          id: `${this.run.id}:text:${this.textCount}`,
+          ts: at,
+          text: '',
+          streaming: this.active,
+          model: this.run.model || undefined,
+        }
+        this.assistant = item
+        this.run.items.push(item)
+      }
+      this.assistant.attachments = [...(this.assistant.attachments ?? []), ...event.attachments]
+      if (this.run.status === 'waiting') this.run.status = 'running'
       return
     }
 
@@ -633,6 +660,10 @@ export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
     if (event.type === 'assistant/message') {
       const content = typeof data?.content === 'string' ? data.content : ''
       if (content !== '') emit({ type: 'text-delta', text: content })
+      // 回复里的图片块：与实时 `assistant-blocks` 走同一个还原函数，挂在当前
+      // assistant 气泡上；有工具调用时先挂图片再发 tool-start，顺序与实时一致。
+      const attachments = attachmentsFromBlocks(data?.blocks)
+      if (attachments.length > 0) emit({ type: 'assistant-attachments', attachments })
       for (const call of Array.isArray(data?.toolCalls) ? data.toolCalls : []) {
         counter += 1
         const fields = call !== null && typeof call === 'object'

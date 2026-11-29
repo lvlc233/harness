@@ -192,6 +192,8 @@ export interface ChatAssistantItem {
   streaming?: boolean
   model?: string
   citations?: Source[]
+  /** 模型回复里带回的图片；实时与历史回放都还原成同一附件形状。 */
+  attachments?: Attachment[]
 }
 export interface ChatReasoningItem {
   kind: 'reasoning'

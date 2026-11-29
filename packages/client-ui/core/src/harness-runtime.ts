@@ -570,6 +570,12 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
       ...(attachments.length === 0 ? {} : { attachments }),
     }
   }
+  if (name === 'assistant-blocks') {
+    // 模型回复里的图片引用：与历史回放用同一个还原函数，挂在当前 assistant
+    // 气泡上；没有可渲染附件时返回 null（老服务端不会发这个事件）。
+    const attachments = attachmentsFromBlocks(payload.blocks)
+    return attachments.length === 0 ? null : { type: 'assistant-attachments', attachments }
+  }
   if (name === 'approval') {
     const id = typeof payload.id === 'string' && payload.id !== ''
       ? payload.id

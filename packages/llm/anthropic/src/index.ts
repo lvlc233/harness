@@ -244,6 +244,12 @@ interface WireEvent {
     readonly type?: string
     readonly id?: string
     readonly name?: string
+    /** `image` 块的字节来源；只支持 base64。 */
+    readonly source?: {
+      readonly type?: string
+      readonly media_type?: string
+      readonly data?: string
+    }
   }
   readonly delta?: {
     readonly type?: string
@@ -547,6 +553,23 @@ export class AnthropicProvider implements LlmProvider {
             name: event.content_block.name ?? '',
             arguments: '',
           })
+        }
+        // 回复里出现 image 块时发 image 事件；只接受 base64 source，url source
+        // 需要额外抓取，不属于适配器职责，显式报错而不是静默丢掉图片。
+        if (event.content_block?.type === 'image') {
+          const source = event.content_block.source
+          if (
+            source?.type !== 'base64'
+            || typeof source.media_type !== 'string'
+            || typeof source.data !== 'string'
+            || source.data === ''
+          ) {
+            throw new LlmProviderError(
+              'PROVIDER_ERROR',
+              'anthropic image block must carry a base64 source',
+            )
+          }
+          yield { type: 'image', mediaType: source.media_type, data: source.data }
         }
       }
       if (event.type === 'content_block_delta') {

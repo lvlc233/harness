@@ -289,6 +289,10 @@ function UserMessage({ item }: { item: MessageOf<'user'> }) {
 function AssistantMessage({ item }: { item: MessageOf<'assistant'> }) {
   const models = useUIStore((state) => state.models)
   const model = models.find((entry) => entry.id === item.model)
+  // 模型回复里的图片与用户图片用同一套缩略图/灯箱；没有图片时 DOM 不变。
+  const images = item.attachments?.filter(
+    (attachment) => attachment.kind === 'image' && attachment.ref !== undefined,
+  ) ?? []
 
   return (
     <article className="message message-assistant">
@@ -301,6 +305,18 @@ function AssistantMessage({ item }: { item: MessageOf<'assistant'> }) {
           {model && <span className="assistant-model mono">{model.name}</span>}
           {item.streaming && <span className="streaming-dot" title="正在生成" />}
         </div>
+        {images.length > 0 && (
+          <div className="assistant-images">
+            {images.map((attachment) => (
+              <AttachmentThumb
+                key={attachment.id}
+                attachment={attachment}
+                className="assistant-image"
+                zoomable
+              />
+            ))}
+          </div>
+        )}
         <div className="assistant-body">
           <Markdown source={item.text} />
           {item.streaming && <span className="stream-caret" />}

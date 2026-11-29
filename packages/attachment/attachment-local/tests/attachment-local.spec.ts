@@ -156,17 +156,34 @@ test('7) 文件校验失败不落盘：空、坏 mediaType、缺名与超限', a
   await ctx.fiber.dispose()
 })
 
-test('8) 总量配额：超过 maxTotalBytes 报 QUOTA_EXCEEDED，不删仍被引用的文件', async () => {
+test('8) 总量配额：全被引用时超限报 QUOTA_EXCEEDED，不删任何文件', async () => {
   const { ctx, home, service } = await boot(undefined, { maxTotalBytes: 20 })
   const imageBytes = Buffer.from('1234567890')
   const fileBytes = Buffer.from('abcdefghij')
   const first = await service.put({ mediaType: 'image/png', data: imageBytes.toString('base64') })
+  const second = await service.putFile({
+    mediaType: 'text/plain',
+    data: fileBytes.toString('base64'),
+    name: 'exact.txt',
+  })
+  await mkdir(join(home, 'sessions'), { recursive: true })
+  await writeFile(
+    join(home, 'sessions', 's1.jsonl'),
+    JSON.stringify({
+      events: [
+        { type: 'user/message', data: { blocks: [{ type: 'image', attachment: first }] } },
+        { type: 'user/message', data: { blocks: [{ type: 'file', attachment: second }] } },
+      ],
+    }),
+    'utf8',
+  )
+  assert.equal(await service.totalBytes(), 20)
 
   // 同字节重复写入不额外占地。
   await service.put({ mediaType: 'image/png', data: imageBytes.toString('base64') })
-  assert.equal(await service.totalBytes(), 10)
 
-  // 已经 10 字节，再写 11 字节会超限：稳定报 QUOTA_EXCEEDED，且已有文件不受影响。
+  // 已经占满，再写 11 字节会超限。受控回收删不掉任何东西（两份都被引用），
+  // 所以稳定报 QUOTA_EXCEEDED，且已有文件不受影响。
   await assert.rejects(
     () => service.putFile({
       mediaType: 'text/plain',
@@ -180,14 +197,7 @@ test('8) 总量配额：超过 maxTotalBytes 报 QUOTA_EXCEEDED，不删仍被�
     (error: unknown) => error instanceof AttachmentError && error.code === 'QUOTA_EXCEEDED',
   )
   assert.equal(await service.has(first), true)
-  assert.equal((await readdir(join(home, 'attachments'))).length, 1)
-
-  // 恰好占满上限仍然允许。
-  const second = await service.putFile({
-    mediaType: 'text/plain',
-    data: fileBytes.toString('base64'),
-    name: 'exact.txt',
-  })
+  assert.equal((await readdir(join(home, 'attachments'))).length, 2)
   assert.equal(await service.totalBytes(), 20)
   assert.deepEqual(await service.readFile(second), {
     mediaType: 'text/plain',
@@ -248,5 +258,68 @@ test('9) gc 只删未被会话日志引用的附件；引用仍保留，日志�
     bytes: Buffer.byteLength('kept-image') + Buffer.byteLength('kept-file'),
   })
   assert.deepEqual(await readdir(join(home, 'attachments')), [])
+  await ctx.fiber.dispose()
+})
+
+test('10) 配额超限先自动清理未被引用的附件；清理后仍不够才报 QUOTA_EXCEEDED', async () => {
+  const { ctx, home, service } = await boot(undefined, { maxTotalBytes: 30 })
+  const kept = await service.putFile({
+    mediaType: 'text/plain',
+    data: Buffer.from('0123456789').toString('base64'),
+    name: 'kept.txt',
+  })
+  const orphan = await service.put({
+    mediaType: 'image/png',
+    data: Buffer.from('abcdefghij').toString('base64'),
+  })
+  await mkdir(join(home, 'sessions'), { recursive: true })
+  const writeLog = async (refs: readonly unknown[]): Promise<void> => {
+    await writeFile(
+      join(home, 'sessions', 's1.jsonl'),
+      JSON.stringify({
+        events: refs.map((attachment) => ({
+          type: 'user/message',
+          data: { blocks: [{ type: 'image', attachment }] },
+        })),
+      }),
+      'utf8',
+    )
+  }
+  await writeLog([kept])
+
+  // 写入过程中的临时文件（点开头）不参与配额统计，也不被自动清理删除。
+  const temporary = join(home, 'attachments', '.pending.1234.tmp')
+  await writeFile(temporary, 'temp-bytes')
+
+  // 20 字节已用，再写 15 字节会超 30；自动 GC 删掉未被引用的 orphan 后放得下。
+  const fresh = await service.putFile({
+    mediaType: 'text/plain',
+    data: Buffer.from('0123456789abcde').toString('base64'),
+    name: 'fresh.txt',
+  })
+  const names = await readdir(join(home, 'attachments'))
+  assert.equal(names.includes(`${orphan.sha256}.png`), false, '未被引用的附件应被自动清理')
+  assert.ok(names.includes(`${kept.sha256}.txt`), '被引用的附件必须保留')
+  assert.ok(names.includes('.pending.1234.tmp'), '临时文件不能被自动清理删除')
+  assert.deepEqual(await service.readFile(fresh), {
+    mediaType: 'text/plain',
+    data: Buffer.from('0123456789abcde').toString('base64'),
+  })
+  assert.equal(await service.totalBytes(), 25)
+
+  // 现在两份都被日志引用：再写 6 字节放不下，GC 无可回收，稳定报错。
+  await writeLog([kept, fresh])
+  await assert.rejects(
+    () => service.put({ mediaType: 'image/png', data: Buffer.from('123456').toString('base64') }),
+    (error: unknown) => error instanceof AttachmentError && error.code === 'QUOTA_EXCEEDED',
+  )
+  // `has()` 只接受图片引用；文件引用用 readFile() 或目录列表确认。
+  const remaining = await readdir(join(home, 'attachments'))
+  assert.ok(remaining.includes(`${fresh.sha256}.txt`), '被引用的文件必须保留')
+  assert.ok(remaining.includes(`${kept.sha256}.txt`))
+  assert.deepEqual(await service.readFile(fresh), {
+    mediaType: 'text/plain',
+    data: Buffer.from('0123456789abcde').toString('base64'),
+  })
   await ctx.fiber.dispose()
 })
