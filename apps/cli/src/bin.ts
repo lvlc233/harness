@@ -7,9 +7,10 @@
  * @module @new-harness/cli/bin
  */
 
-import { rm, writeFile } from 'node:fs/promises'
+import { rm, stat, writeFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
+import { join } from 'node:path'
 import { createHarness } from '@new-harness/base'
 import { runOnce } from '@new-harness/headless'
 import { createApprovalPolicy } from '@new-harness/approval-policy'
@@ -22,7 +23,7 @@ import { projectTurns } from '@new-harness/session-projection'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { loadPresets } from '@new-harness/preset'
-import { DEFAULT_PROFILE_NAME, dumpConfig, dumpConfigSchema, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows, rowsToOptions } from '@new-harness/profile'
+import { DEFAULT_PROFILE_NAME, dumpConfig, dumpConfigSchema, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows, rowsToOptions, syncProfile, watchProfile } from '@new-harness/profile'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
@@ -288,11 +289,11 @@ async function main(): Promise<void> {
       return
     }
     // schema 的 compose 词汇表必须包含“还没被 compose 删掉的行”：否则一份
-    // `{ "id": "x", "disabled": true }` 会让自己变成非法清单。所以这里用加载后、
-    // 打补丁前的两批行 id，而不是 compose 的结果。
+    // `{ "id": "x", "disabled": true }` 会让自己变成非法清单。所以这里传加载后、
+    // 打补丁前的两批行（带各自的 configSchema），而不是 compose 的结果。
     const schemaRows = bundles.flatMap((bundle) => [
-      ...bundle.rows.map((row) => row.id),
-      ...(bundle.sessionRows ?? []).map((row) => row.id),
+      ...bundle.rows,
+      ...(bundle.sessionRows ?? []),
     ])
     stdout.write(dumpConfigSchema(schemaRows) + '\n')
     return
@@ -319,6 +320,17 @@ async function main(): Promise<void> {
         stdout.write(removed
           ? `removed ${parsed.name} from profile "${parsed.profile}"\n`
           : `bundle "${parsed.name}" is not in profile "${parsed.profile}"\n`)
+      } else if (parsed.action === 'sync') {
+        const synced = await syncProfile(baseHome, parsed.profile, { packageManager: parsed.packageManager })
+        stdout.write(`synced profile "${parsed.profile}" (${parsed.packageManager})\n`)
+        if (synced.installed.length === 0) {
+          stdout.write('  (no bundles resolved)\n')
+        } else {
+          for (const bundle of synced.installed) stdout.write(`  ${bundle}\n`)
+        }
+        // bundle 起不来只提示，不把 sync 判成失败：默认 bundle 由宿主提供，
+        // “从 profile 目录解析不到”不一定意味着整套 harness 不可用。
+        writeProfileWarnings(synced.warnings)
       } else {
         for (const bundle of await listProfileBundles(baseHome, parsed.profile)) stdout.write(`${bundle}\n`)
       }
@@ -580,6 +592,18 @@ async function main(): Promise<void> {
     if (plugin.error !== undefined) stdout.write(`[plugin] ${plugin.name}: ${plugin.error}\n`)
   }
   writeProfileWarnings(harness.composeWarnings)
+  // CLI 不重建运行中的 harness：REPL 已经绑定 agent。profile.json 变化只往
+  // stderr 提示一次重启；热重载是 Web 的行为。没有 profile.json 的 default
+  // 不监听，与 Web 的存在性判断一致。
+  const profileDir = profile.dir ?? join(baseHome, 'profiles', profileName)
+  const profileFileExists = await stat(join(profileDir, 'profile.json'))
+    .then((info) => info.isFile())
+    .catch(() => false)
+  const stopProfileWatch = profileFileExists
+    ? watchProfile(profileDir, () => {
+      process.stderr.write('profile changed; restart to apply\n')
+    })
+    : undefined
   rl = createInterface({ input: stdin, output: stdout, terminal: true })
 
   let running = false
@@ -666,6 +690,7 @@ async function main(): Promise<void> {
   }
 
   rl.close()
+  stopProfileWatch?.()
   await harness.dispose()
 }
 

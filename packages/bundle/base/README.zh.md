@@ -40,7 +40,7 @@ await harness.dispose()
 
 选项：
 
-- `profile`——`loadProfile(home, name)` 得到的 `ResolvedProfile`：`bundles` 选择加载哪些 bundle 包（空或缺省即 core → tools → host），`compose` 给它们的行打补丁（`disabled`、整行 `config`、`insert.before/after`）；应用不了的条目进 `composeWarnings`，不抛错；
+- `profile`——`loadProfile(home, name)` 得到的 `ResolvedProfile`：`bundles` 选择加载哪些 bundle 包（空或缺省即 core → tools → host），`compose` 给它们的行打补丁（`disabled`、整行 `config`、`insert.before/after`）；被补的行在 `mount()` 里读它的 `config`（`compose` 的 config 压过对应选项，没写的字段回落到选项），应用不了的条目进 `composeWarnings`，不抛错；
 - `cwd`——文件工具的工作目录，默认 `process.cwd()`；
 - `home`——harness home，默认 `HARNESS_HOME` 或 `<cwd>/.harness`；provider 配置从这里读 `<home>/llm.json`；
 - `route`——`{ provider, model }`，默认 `deepseek/deepseek-chat`；
@@ -137,4 +137,4 @@ system section、环境块、指令、对话历史与工具 schema 每一步都�
 
 这个包现在刻意很薄：它拥有 `HarnessOptions`、`Harness`、bundle 选择、compose 应用、开会话、建 agent 与 dispose。以前内联挂载的东西都在三个 bundle 里；`providers.ts` 与 `llm-config.ts` 已搬进 `@new-harness/bundle-core`。
 
-`tests/base.spec.ts` 端到端覆盖组装行为（39 条契约测试，profile 这一片没改它们——它们就是默认等价性的检查）。`tests/profile-compose.spec.ts` 补 profile 路径：只装 core 也必须能跑完一轮、`compose` 关掉 `web`/`subagents`、以及 `insert.before` 把 `todo` 与 `tool-fs` 的工具 schema 顺序翻过来。`tests/llm-config.spec.ts` 用临时目录与假 descriptor 覆盖 `<home>/llm.json` 的解析、warning 路径与 apply 语义，不需要 key 也不联网。`npx tsx scripts/llm-providers.ts --json` 从种子临时 home 打印 provider 目录、合并后的模型与 warning；`--home <dir>` 可以看真实的 home。
+`tests/base.spec.ts` 端到端覆盖组装行为（39 条契约测试，profile 这一片没改它们——它们就是默认等价性的检查）。`tests/profile-compose.spec.ts` 补 profile 路径：只装 core 也必须能跑完一轮、`compose` 关掉 `web`/`subagents`、以及 `insert.before` 把 `todo` 与 `tool-fs` 的工具 schema 顺序翻过来。`tests/row-config.spec.ts` 端到端覆盖 config 缝：`compose` 给 `sandbox`/`compaction`/`memory`/`goal` 的 config 改变挂载结果、缺字段回落到 `HarnessOptions`、完全不写行 config 时工具集合与默认一致。`tests/llm-config.spec.ts` 用临时目录与假 descriptor 覆盖 `<home>/llm.json` 的解析、warning 路径与 apply 语义，不需要 key 也不联网。`npx tsx scripts/llm-providers.ts --json` 从种子临时 home 打印 provider 目录、合并后的模型与 warning；`--home <dir>` 可以看真实的 home。

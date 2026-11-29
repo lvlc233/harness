@@ -15,7 +15,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rmdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -74,6 +74,20 @@ export interface RemoveBundleOptions {
   readonly name: string
   /** 包管理器；缺省 npm。 */
   readonly packageManager?: PackageManager
+}
+
+/** `syncProfile()` 的选项。 */
+export interface SyncProfileOptions {
+  /** 包管理器；缺省 npm。 */
+  readonly packageManager?: PackageManager
+}
+
+/** `syncProfile()` 的结果：从 profile 目录解析到的 bundle 与解析不到的警告。 */
+export interface SyncProfileResult {
+  /** 安装后能从 profile 目录解析到的 bundle 名，保持清单顺序。 */
+  readonly installed: readonly string[]
+  /** 解析不到的 bundle；只提示，不抛错。 */
+  readonly warnings: readonly string[]
 }
 
 /** `locateBundleManifest()` 的选项。 */
@@ -635,7 +649,9 @@ export async function installBundle(options: InstallBundleOptions): Promise<Inst
  * 从 profile 卸载一个 bundle 包，并从 `bundles` 里移除。
  *
  * package.json 存在时才执行 uninstall；profile 目录还没初始化时直接返回 false，
- * 不为了卸载去建目录。返回值只表示“清单里原本有它并被移除了”，因为 npm 卸载
+ * 不为了卸载去建目录。卸载后清掉残留：空的 `node_modules/@scope` 目录，以及
+ * package-lock.json 里该包的 extraneous 条目（本地路径依赖会在 lock 里留一条
+ * 指向源目录的残渣）。返回值只表示“清单里原本有它并被移除了”，因为 npm 卸载
  * 一个本来就没装的包也算成功。
  *
  * @param options - home、profile、包名与包管理器。
@@ -655,6 +671,7 @@ export async function removeBundle(options: RemoveBundleOptions): Promise<boolea
   const listed = bundles.includes(name)
   if (await readJsonIfExists(join(dir, 'package.json')) !== undefined) {
     runPackageManager(options.packageManager ?? 'npm', ['uninstall', '--no-audit', '--no-fund', '--ignore-scripts', name], dir)
+    await cleanupAfterRemove(dir, name)
   }
   if (!listed) return false
   await writeManifestFile(profileFile, { ...(manifest ?? {}), bundles: bundles.filter((entry) => entry !== name) })
@@ -680,4 +697,140 @@ export async function listProfileBundles(
   const file = join(profileDirectory(home, profile), 'profile.json')
   const manifest = await readManifestFile(file)
   return manifest === undefined ? DEFAULT_BUNDLE_NAMES : manifestBundles(manifest, file)
+}
+
+/**
+ * 判断一个 bundle 包能不能从 profile 目录解析到。
+ *
+ * 与 `loadBundles({ baseDir })` 用同一套解析：先按 profile 的 package.json 找到
+ * 入口文件，再顺着入口定位包清单。安装进 profile `node_modules` 的包命中第一条
+ * 路径；workspace 里的默认 bundle 靠 Node 向上查找命中第二条。
+ *
+ * @param dir - profile 目录。
+ * @param name - bundle 包名。
+ * @returns 解析到入口与包清单时为 true。
+ */
+async function bundleResolvable(dir: string, name: string): Promise<boolean> {
+  let entryUrl: string
+  try {
+    entryUrl = pathToFileURL(createRequire(join(dir, 'package.json')).resolve(name)).href
+  } catch {
+    return false
+  }
+  const manifest = await locateBundleManifest(name, { baseDir: dir, entryUrl })
+  return manifest !== undefined
+}
+
+/**
+ * 删掉卸载后留下的空 scope 目录（`node_modules/@scope`）。
+ *
+ * npm 卸掉 `@scope/name` 后不清理空的 scope 目录；它不是包，但会让
+ * `node_modules` 里留下一个指向已卸载包的目录名。
+ *
+ * @param dir - profile 目录。
+ * @param name - 刚卸载的包名。
+ */
+async function removeEmptyScopeDirectory(dir: string, name: string): Promise<void> {
+  if (!name.startsWith('@')) return
+  const slash = name.indexOf('/')
+  if (slash < 0) return
+  const scopeDir = join(dir, 'node_modules', name.slice(0, slash))
+  try {
+    if ((await readdir(scopeDir)).length === 0) await rmdir(scopeDir)
+  } catch {
+    // 目录不存在或读不了：没有可清理的东西。
+  }
+}
+
+/**
+ * 从 package-lock.json 里删掉一个已卸载包的残留条目。
+ *
+ * `npm uninstall` 会清掉根 `dependencies` 与已安装树，但本地路径（`file:`）的
+ * 依赖会在 lock 的 `packages` 里留一条 `extraneous: true`，指向源目录的相对
+ * 路径；不清掉的话下一次 sync/install 会把它当作“锁里有、清单里没有”的残渣。
+ * 只删与该包名匹配的条目：根依赖字段、`node_modules/<name>` 键、以及
+ * `name` 相同且标了 `extraneous` 的键（本地路径条目就长这样）。
+ *
+ * @param dir - profile 目录。
+ * @param name - 刚卸载的包名。
+ */
+async function pruneLockfileEntries(dir: string, name: string): Promise<void> {
+  const file = join(dir, 'package-lock.json')
+  const value = await readJsonIfExists(file).catch(() => undefined)
+  if (!isRecord(value)) return
+  let changed = false
+  const root = isRecord(value.packages) ? value.packages[''] : undefined
+  if (isRecord(root)) {
+    for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+      const entries = root[field]
+      if (isRecord(entries) && entries[name] !== undefined) {
+        delete entries[name]
+        changed = true
+      }
+    }
+  }
+  if (isRecord(value.packages)) {
+    for (const [key, entry] of Object.entries(value.packages)) {
+      const installedAt = key === `node_modules/${name}` || key.endsWith(`/node_modules/${name}`)
+      const extraneous = isRecord(entry) && entry.extraneous === true && entry.name === name
+      if (!installedAt && !extraneous) continue
+      delete value.packages[key]
+      changed = true
+    }
+  }
+  // lockfileVersion 1/2 的顶层 dependencies 也要清；v3 里它通常不存在。
+  if (isRecord(value.dependencies) && value.dependencies[name] !== undefined) {
+    delete value.dependencies[name]
+    changed = true
+  }
+  if (!changed) return
+  await writeFile(file, JSON.stringify(value, null, 2) + '\n', 'utf8')
+}
+
+/**
+ * 清掉一次卸载后在目录里留下的残渣。
+ * @param dir - profile 目录。
+ * @param name - 刚卸载的包名。
+ */
+async function cleanupAfterRemove(dir: string, name: string): Promise<void> {
+  await removeEmptyScopeDirectory(dir, name)
+  await pruneLockfileEntries(dir, name)
+}
+
+/**
+ * 按 profile 的 `package.json` 恢复 bundle 包，并逐个校验能否从 profile 目录解析。
+ *
+ * 用于 node_modules 丢失、换机器或刚拉下 profile 目录之后：确保 profile 目录与
+ * `package.json` 存在 → 在该目录执行 `<pm> install --no-audit --no-fund
+ * --ignore-scripts`（没有 spec，重装清单里声明的依赖）→ 按 `profile.json` 的
+ * `bundles` 顺序逐个解析。解析不到的只记 warning：默认 bundle 靠宿主提供，
+ * 提示“这个 profile 现在起不来”比抛错有用，也不把警告当失败。
+ *
+ * @param home - harness home；profile 目录是 `<home>/profiles/<name>/`。
+ * @param name - profile 名；缺省 `default`。
+ * @param options - 包管理器。
+ * @returns 解析到的 bundle 名与解析不到的 warning。
+ * @throws profile 名非法、profile.json 非法、包管理器失败时。
+ */
+export async function syncProfile(
+  home: string,
+  name: string = DEFAULT_PROFILE_NAME,
+  options: SyncProfileOptions = {},
+): Promise<SyncProfileResult> {
+  assertProfileName(name)
+  const packageManager = options.packageManager ?? 'npm'
+  const dir = profileDirectory(home, name)
+  await ensureProfilePackage(dir, name)
+  runPackageManager(packageManager, ['install', '--no-audit', '--no-fund', '--ignore-scripts'], dir)
+
+  const file = join(dir, 'profile.json')
+  const manifest = await readManifestFile(file)
+  const bundles = manifest === undefined ? DEFAULT_BUNDLE_NAMES : manifestBundles(manifest, file)
+  const installed: string[] = []
+  const warnings: string[] = []
+  for (const bundle of bundles) {
+    if (await bundleResolvable(dir, bundle)) installed.push(bundle)
+    else warnings.push(`bundle "${bundle}" cannot be resolved from ${dir}; install it in this profile or declare it in its package.json`)
+  }
+  return { installed: Object.freeze(installed), warnings: Object.freeze(warnings) }
 }

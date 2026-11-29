@@ -34,6 +34,7 @@ npm run chat -- providers --profile coder
 npm run chat -- providers --json
 npm run chat -- providers --discover
 npm run chat -- profile install ./bundle-hello --profile coder
+npm run chat -- profile sync --profile coder
 npm run chat -- profile list --profile coder
 npm run chat -- profile remove @scope/bundle-x --profile coder
 npm run chat -- run "explain the build" --json
@@ -54,6 +55,8 @@ Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the wo
 | `acp` | nothing: exits 1 with `profile entry "acp" is not available in this build` | — |
 
 Options the entrance does not consume are still parsed only by that entrance; `dsh <profile> --dump-profile` (and `--dump-config` / `--dump-config-schema`) inspects the profile and exits before launching anything. A headless entry with no positional arguments fails with `headless entry needs a prompt`. The Web host uses `<home>/profiles/<name>` as its data root and keeps watching `profile.json` for hot reload, just like `new-harness-web --profile <name>`.
+
+The CLI does not rebuild a running harness. When `profile.json` exists at REPL start, the CLI watches it and prints `profile changed; restart to apply` to stderr on each content change (debounced); only the Web host hot-reloads. A `default` profile without a file is not watched.
 
 Inside the REPL:
 
@@ -77,7 +80,7 @@ Inside the REPL:
 | `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default`; a non-default profile keeps its sessions, settings, presets, commands and plugin data in `<home>/profiles/<name>` |
 | `--dump-profile` | print the resolved profile `{ name, entry, dir, bundles, compose, rows, warnings }` as JSON and exit 0 (manifest only, no bundle loading) |
 | `--dump-config` | load the profile's bundles, print the composed row config `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }` as JSON and exit 0; `rows` keep mount order after `disabled`/`insert` |
-| `--dump-config-schema` | load the bundles, print the draft 2020-12 JSON Schema for `profile.json` (entry from `PROFILE_ENTRIES`, capability ids from `KNOWN_ROW_IDS`, `compose` ids from the loaded bundle rows before compose) and exit 0 |
+| `--dump-config-schema` | load the bundles, print the draft 2020-12 JSON Schema for `profile.json` (entry from `PROFILE_ENTRIES`; one `id`-pinned branch per capability row with its field-level config schema and one per loaded bundle row with that row's `configSchema`, plus an "unknown id + any object config" fallback; `compose` ids from the loaded bundle rows before compose) and exit 0 |
 | `--read-only` | block tools that modify files or run commands |
 | `--sandbox windows-low` | run shell/job commands with a low-integrity token; MCP/LSP/plugins are not confined |
 | `--telemetry` | append local telemetry to `<home>/telemetry.jsonl` |
@@ -95,7 +98,7 @@ Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turn
 
 `--discover` additionally asks every provider endpoint which models it serves and prints `discovered: <ids>` under that provider; a provider without a probe is reported as `discover error (LLM_DISCOVERY_UNSUPPORTED)`, and any other failure is reported per provider as `discover error (<code>): <message>` while the remaining providers are still queried. Discovery does need credentials and network access — a missing key shows up as `discover error (MISSING_CREDENTIAL)`. With `--json`, each provider entry gains either `discovered: string[]` or `discoverError: { code, message }`.
 
-`new-harness profile install <spec> | remove <name> | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` manages the bundle packages installed inside `<home>/profiles/<name>/`, default profile `default`. `install` writes the profile's `package.json` when missing, runs `npm install --no-audit --no-fund --ignore-scripts <spec>` there, prints the installed name/version/`engines.newHarness`, and appends the package to the profile's `bundles`; a bundle whose declared `engines.newHarness` does not accept the host version fails the install, is uninstalled again, and exits 1 with the reason on stderr. `remove` uninstalls the package and drops the name from `bundles` (`bundle "x" is not in profile "y"` when it was not listed). `list` prints one bundle name per line. `--pm pnpm` is passed through but untested here; npm is the default and the supported path.
+`new-harness profile install <spec> | remove <name> | sync | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` manages the bundle packages installed inside `<home>/profiles/<name>/`, default profile `default`. `install` writes the profile's `package.json` when missing, runs `npm install --no-audit --no-fund --ignore-scripts <spec>` there, prints the installed name/version/`engines.newHarness`, and appends the package to the profile's `bundles`; a bundle whose declared `engines.newHarness` does not accept the host version fails the install, is uninstalled again, and exits 1 with the reason on stderr. `sync` reinstalls the profile's declared dependencies (no spec) and prints the bundles it can resolve from the profile directory; unresolvable names go to stderr as `profile:` warnings and do not fail the command (use it after `node_modules` is lost or the profile moved machines). `remove` uninstalls the package, drops the name from `bundles` (`bundle "x" is not in profile "y"` when it was not listed), deletes the empty `node_modules/@scope` directory and prunes the package's leftover `package-lock.json` records, so a local `file:` dependency does not leave an `extraneous` entry pointing at its source. `list` prints one bundle name per line. `--pm pnpm` (or the `--pnpm` shorthand) is passed through but untested here; npm is the default and the supported path.
 
 Profile precedence is explicit flag > `<home>/settings.json` > profile row > `createHarness` default; a `--preset` wins over a non-default profile `route` row. The whole resolved profile is passed to `createHarness`, so its `bundles` select the bundle packages and its `compose` patches their rows; `compose` entries that cannot be applied (unknown row id, missing insert anchor) are printed to stderr as `profile: compose: ...` without stopping the session, and `--dump-profile` prints `bundles`/`compose` alongside the resolved rows. The three dump flags are independent read-only exits: `--dump-profile` reads only the manifest, while `--dump-config` and `--dump-config-schema` load the bundles first (a bundle that fails to load exits 1) so what they print is the rows that would really mount. `run` accepts the same flags without a prompt.
 
@@ -110,7 +113,7 @@ Profile precedence is explicit flag > `<home>/settings.json` > profile row > `cr
 - `todo_write` / `todo_read` keep an in-memory task list for the session.
 - `skill_list` / `skill_load` read skills from `<home>/skills/*/SKILL.md`.
 - MCP servers listed in `<home>/mcp.json` expose `<server>__<tool>` tools.
-- `profile install` runs npm only; installed bundles resolve from the profile directory because `createHarness` passes the profile's own directory as the bundle `baseDir`.
+- `profile install` / `profile sync` run npm only; installed bundles resolve from the profile directory because `createHarness` passes the profile's own directory as the bundle `baseDir`.
 - Profile entry `acp` is declarable but not implemented; it exits 1 instead of falling back to chat. `web`/`sdk`/`headless` are imported dynamically, so a broken install of one of those packages only fails when that entry is actually selected.
 - The `sdk` entry REPL needs a TTY; with piped stdin it exits immediately (scripts should use a `headless` profile).
 - One session per process; no session picker.

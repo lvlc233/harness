@@ -38,12 +38,84 @@ import { mountShellTool } from '@new-harness/tool-shell'
 import { mountTodoTools } from '@new-harness/tool-todo'
 import { mountWebTools } from '@new-harness/tool-web'
 
+/** 布尔开关行共用的 config schema：只有一个 `enabled`。 */
+const ENABLED_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+  type: 'object',
+  properties: Object.freeze({ enabled: Object.freeze({ type: 'boolean', default: true }) }),
+  additionalProperties: false,
+})
+
+/** `sandbox` 行的 config schema；与 `profile` 能力行的同名配置同形。 */
+const SANDBOX_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+  type: 'object',
+  properties: Object.freeze({
+    enabled: Object.freeze({ type: 'boolean', default: true }),
+    kind: Object.freeze({ enum: Object.freeze(['local', 'windows-low']), default: 'local' }),
+    deny: Object.freeze({
+      type: 'array',
+      items: Object.freeze({ type: 'string', minLength: 1 }),
+    }),
+  }),
+  additionalProperties: false,
+})
+
+/**
+ * 读开关行的 `enabled`：行 config 优先，没写时回落到入口选项。
+ * @param config - `compose` 交给该行的配置。
+ * @param fallback - 入口选项里的同名字段；只有显式 false 才关闭。
+ * @returns 该能力是否挂载。
+ */
+function rowEnabled(
+  config: Readonly<Record<string, unknown>> | undefined,
+  fallback: boolean | undefined,
+): boolean {
+  const enabled = config?.enabled
+  if (typeof enabled === 'boolean') return enabled
+  return fallback !== false
+}
+
+/**
+ * 读 `sandbox` 行的模式：行 config 优先，没写时回落到入口选项。
+ * @param config - 行配置里的 `enabled` / `kind`。
+ * @param fallback - 入口选项的 `sandbox`。
+ * @returns `false` 关闭、`'windows-low'` 低完整性、`true` 本地策略即入口的缺省。
+ */
+function sandboxMode(
+  config: Readonly<Record<string, unknown>> | undefined,
+  fallback: boolean | 'windows-low' | undefined,
+): boolean | 'windows-low' | undefined {
+  if (config?.enabled === false) return false
+  if (config?.kind === 'windows-low') return 'windows-low'
+  if (config?.kind === 'local') return true
+  if (config?.enabled === true) return true
+  return fallback
+}
+
+/**
+ * 读 `sandbox` 行的拒绝子串：行 config 优先，没写时回落到入口选项。
+ * @param config - 行配置里的 `deny`。
+ * @param fallback - 入口选项的 `sandboxDeny`。
+ * @returns 拒绝子串；都没指定时为 undefined。
+ */
+function sandboxDeny(
+  config: Readonly<Record<string, unknown>> | undefined,
+  fallback: readonly string[] | undefined,
+): readonly string[] | undefined {
+  const deny = config?.deny
+  if (!Array.isArray(deny)) return fallback
+  return deny.every((item) => typeof item === 'string') ? (deny as readonly string[]) : fallback
+}
+
 /**
  * tools 行：能力 provider 与工具插件。
  *
  * 所有行读 `input.cwd` / `input.home` / `input.options`；`sandbox` 行还读
  * `state.preset`（preset 的 `sandboxDeny` 是选项缺省的后备），所以入口必须先
  * 跑完 core 包的 `session` 行再挂这一批。
+ *
+ * 带 `configSchema` 的行会消费 `compose` 传进来的 `config`（第三个参数）：行
+ * config 优先，没写的字段回落到 `input.options`，因此不传 profile 时行为与
+ * 之前完全一致。
  */
 export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   {
@@ -96,32 +168,41 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   },
   {
     id: 'skills',
-    mount: async (ctx, input) => {
-      const skills = input.options.skills === false ? [] : await loadSkills(join(input.home, 'skills'))
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: async (ctx, input, config) => {
+      const skills = rowEnabled(config, input.options.skills)
+        ? await loadSkills(join(input.home, 'skills'))
+        : []
       return mountSkillTools(ctx, skills)
     },
   },
   {
     id: 'mcp',
-    mount: async (ctx, input) => input.options.mcp === false ? undefined : await mountMcpTools(ctx, input.home),
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: async (ctx, input, config) => rowEnabled(config, input.options.mcp)
+      ? await mountMcpTools(ctx, input.home)
+      : undefined,
   },
   {
     id: 'lsp',
-    mount: async (ctx, input) => input.options.lsp === false
-      ? undefined
-      : await mountLspTools(ctx, { home: input.home, cwd: input.cwd }),
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: async (ctx, input, config) => rowEnabled(config, input.options.lsp)
+      ? await mountLspTools(ctx, { home: input.home, cwd: input.cwd })
+      : undefined,
   },
   {
     id: 'session-tools',
-    mount: (ctx, input) => input.options.sessionTools === false
-      ? undefined
-      : mountSessionTools(ctx, { home: input.home }),
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => rowEnabled(config, input.options.sessionTools)
+      ? mountSessionTools(ctx, { home: input.home })
+      : undefined,
   },
   {
     id: 'memory',
-    mount: (ctx, input) => input.options.memory === false
-      ? undefined
-      : mountMemoryTools(ctx, { home: input.home }),
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => rowEnabled(config, input.options.memory)
+      ? mountMemoryTools(ctx, { home: input.home })
+      : undefined,
   },
   {
     id: 'web',
@@ -131,11 +212,13 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   },
   {
     id: 'sandbox',
-    mount: (ctx, input) => {
-      if (input.options.sandbox === 'windows-low') {
+    configSchema: SANDBOX_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => {
+      const mode = sandboxMode(config, input.options.sandbox)
+      if (mode === 'windows-low') {
         new WindowsLowSandboxProvider(ctx, { root: input.cwd, labelRoot: true })
-      } else if (input.options.sandbox !== false) {
-        const deny = input.options.sandboxDeny ?? input.state.preset?.sandboxDeny
+      } else if (mode !== false) {
+        const deny = sandboxDeny(config, input.options.sandboxDeny) ?? input.state.preset?.sandboxDeny
         new LocalSandboxProvider(ctx, {
           root: input.cwd,
           ...(deny === undefined ? {} : { deny }),

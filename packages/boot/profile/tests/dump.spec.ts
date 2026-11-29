@@ -39,6 +39,10 @@ interface SchemaNode {
   required?: readonly string[]
   /** 枚举值。 */
   enum?: readonly string[]
+  /** 钉住的常量值。 */
+  const?: string
+  /** 取反约束；用来把已知行 id 从回落分支里排掉。 */
+  not?: SchemaNode
   /** 是否允许额外键。 */
   additionalProperties?: boolean
   /** 互斥分支。 */
@@ -126,8 +130,18 @@ test('2) dumpConfig 稳定：键排序、warning 排序，行保持挂载顺序'
   assert.ok(first.indexOf('"bundles"') < first.indexOf('"name"'))
 })
 
-test('3) dumpConfigSchema 的枚举、必填与 additionalProperties', () => {
-  const schema = JSON.parse(dumpConfigSchema(['tool-fs', 'web', 'tool-fs'])) as SchemaNode
+test('3) dumpConfigSchema 给每个行 id 一个分支，config 用行自己的 schema', () => {
+  const sandboxSchema = {
+    type: 'object',
+    properties: { deny: { type: 'array', items: { type: 'string' } } },
+    additionalProperties: false,
+  }
+  const schema = JSON.parse(dumpConfigSchema([
+    { id: 'tool-fs' },
+    { id: 'web' },
+    { id: 'tuned', configSchema: sandboxSchema },
+    { id: 'tool-fs', configSchema: sandboxSchema },
+  ])) as SchemaNode
   assert.equal(schema.$schema, 'https://json-schema.org/draft/2020-12/schema')
   assert.equal(schema.type, 'object')
   assert.equal(schema.additionalProperties, false)
@@ -137,23 +151,53 @@ test('3) dumpConfigSchema 的枚举、必填与 additionalProperties', () => {
   )
   assert.deepEqual(schema.properties?.entry?.enum, [...PROFILE_ENTRIES])
 
+  /**
+   * 按分支里钉住的 id 找分支。
+   * @param items - `oneOf` 的分支列表。
+   * @param id - 分支钉住的行 id。
+   * @returns 该 id 的分支。
+   */
+  const branchOf = (items: readonly SchemaNode[] | undefined, id: string): SchemaNode | undefined =>
+    items?.find((item) => item.properties?.id?.const === id)
+
   const rows = schema.properties?.rows?.items
-  assert.deepEqual(rows?.required, ['id'])
-  assert.equal(rows?.additionalProperties, false)
-  assert.deepEqual(rows?.properties?.id?.enum, [...KNOWN_ROW_IDS])
-  assert.equal(rows?.properties?.disabled?.type, 'boolean')
-  assert.equal(rows?.properties?.config?.type, 'object')
+  assert.ok(rows?.oneOf !== undefined)
+  // 每个已知能力 id 都有分支，且 `config` 是字段级 schema 而不是裸 object。
+  for (const id of KNOWN_ROW_IDS) assert.ok(branchOf(rows.oneOf, id) !== undefined, `missing rows branch ${id}`)
+  const sandbox = branchOf(rows.oneOf, 'sandbox')
+  assert.deepEqual(sandbox?.required, ['id'])
+  assert.equal(sandbox?.additionalProperties, false)
+  assert.equal(sandbox?.properties?.disabled?.type, 'boolean')
+  assert.equal(sandbox?.properties?.config?.properties?.enabled?.type, 'boolean')
+  assert.deepEqual(sandbox?.properties?.config?.properties?.kind?.enum, ['local', 'windows-low'])
+  assert.equal(sandbox?.properties?.config?.properties?.deny?.items?.type, 'string')
+  const compaction = branchOf(rows.oneOf, 'compaction')
+  assert.deepEqual(compaction?.properties?.config?.properties?.mode?.enum, ['basic', 'summary'])
+  assert.equal(compaction?.properties?.config?.properties?.maxHistoryChars?.type, 'integer')
+  // 未知能力行回落到“id 排除已知词汇表 + 任意对象 config”的分支。
+  const rowsFallback = rows.oneOf.find((item) => item.properties?.id?.not !== undefined)
+  assert.deepEqual(rowsFallback?.properties?.id?.not?.enum, [...KNOWN_ROW_IDS])
+  assert.equal(rowsFallback?.properties?.config?.type, 'object')
 
   const compose = schema.properties?.compose?.items
-  assert.deepEqual(compose?.required, ['id'])
-  assert.equal(compose?.additionalProperties, false)
-  assert.deepEqual(compose?.properties?.id?.enum, ['tool-fs', 'web'])
-  const insert = compose?.properties?.insert
+  assert.ok(compose?.oneOf !== undefined)
+  const tuned = branchOf(compose.oneOf, 'tuned')
+  assert.deepEqual(tuned?.properties?.config, sandboxSchema)
+  // 没声明 configSchema 的行把 config 约束成任意对象。
+  assert.equal(branchOf(compose.oneOf, 'tool-fs')?.properties?.config?.type, 'object')
+  const insert = branchOf(compose.oneOf, 'web')?.properties?.insert
   assert.equal(insert?.additionalProperties, false)
-  assert.deepEqual(insert?.properties?.before?.enum, ['tool-fs', 'web'])
-  assert.deepEqual(insert?.properties?.after?.enum, ['tool-fs', 'web'])
+  assert.deepEqual(insert?.properties?.before?.enum, ['tool-fs', 'tuned', 'web'])
+  assert.deepEqual(insert?.properties?.after?.enum, ['tool-fs', 'tuned', 'web'])
   assert.deepEqual(insert?.oneOf, [{ required: ['before'] }, { required: ['after'] }])
+  // 未知 compose 行也回落到任意对象 config。
+  const composeFallback = compose.oneOf.find((item) => item.properties?.id?.not !== undefined)
+  assert.deepEqual(composeFallback?.properties?.id?.not?.enum, ['tool-fs', 'tuned', 'web'])
+  assert.equal(composeFallback?.properties?.config?.type, 'object')
 
-  // 同一组行 id 换个顺序得到同一份 schema。
-  assert.equal(dumpConfigSchema(['web', 'tool-fs']), dumpConfigSchema(['tool-fs', 'web']))
+  // 同一组行换个顺序得到同一份 schema。
+  assert.equal(
+    dumpConfigSchema([{ id: 'web' }, { id: 'tool-fs' }, { id: 'tuned', configSchema: sandboxSchema }]),
+    dumpConfigSchema([{ id: 'tool-fs' }, { id: 'web' }, { id: 'tuned', configSchema: sandboxSchema }]),
+  )
 })

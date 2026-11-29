@@ -42,23 +42,119 @@ const DEFAULT_SYSTEM_PROMPT = [
   'Keep answers short; show what you changed and any command output that matters.',
 ].join(' ')
 
+/** 布尔开关行共用的 config schema：只有一个 `enabled`。 */
+const ENABLED_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+  type: 'object',
+  properties: Object.freeze({ enabled: Object.freeze({ type: 'boolean', default: true }) }),
+  additionalProperties: false,
+})
+
+/** `telemetry` 行的 config schema：默认关闭，所以缺省值是 false。 */
+const TELEMETRY_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+  type: 'object',
+  properties: Object.freeze({ enabled: Object.freeze({ type: 'boolean', default: false }) }),
+  additionalProperties: false,
+})
+
+/** `system-prompt` 行的 config schema。 */
+const SYSTEM_PROMPT_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+  type: 'object',
+  properties: Object.freeze({ text: Object.freeze({ type: 'string', minLength: 1 }) }),
+  additionalProperties: false,
+})
+
+/** `compaction` 行的 config schema；与 `profile` 能力行的同名配置同形。 */
+const COMPACTION_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+  type: 'object',
+  properties: Object.freeze({
+    mode: Object.freeze({ enum: Object.freeze(['basic', 'summary']) }),
+    maxHistoryChars: Object.freeze({ type: 'integer', minimum: 0 }),
+  }),
+  additionalProperties: false,
+})
+
+/**
+ * 读开关行的 `enabled`：行 config 优先，没写时回落到入口选项。
+ * @param config - `compose` 交给该行的配置。
+ * @param fallback - 入口选项里的同名字段；只有显式 false 才关闭。
+ * @returns 该能力是否挂载。
+ */
+function rowEnabled(
+  config: Readonly<Record<string, unknown>> | undefined,
+  fallback: boolean | undefined,
+): boolean {
+  const enabled = config?.enabled
+  if (typeof enabled === 'boolean') return enabled
+  return fallback !== false
+}
+
+/**
+ * 读 `system-prompt` 行的文本：行 config 优先，没写时回落到入口选项。
+ * @param config - 行配置里的 `text`。
+ * @param fallback - 入口选项的 `systemPrompt`。
+ * @returns 非空文本；都没指定时为 undefined。
+ */
+function rowText(
+  config: Readonly<Record<string, unknown>> | undefined,
+  fallback: string | undefined,
+): string | undefined {
+  const text = config?.text
+  if (typeof text === 'string' && text !== '') return text
+  return fallback
+}
+
+/**
+ * 读 `compaction` 行的模式：行 config 优先，没写时回落到入口选项。
+ * @param config - 行配置里的 `mode`。
+ * @param fallback - 入口选项的 `compaction`。
+ * @returns `'basic'` / `'summary'`；都没指定时为 undefined（驱动用缺省）。
+ */
+function rowMode(
+  config: Readonly<Record<string, unknown>> | undefined,
+  fallback: 'basic' | 'summary' | undefined,
+): 'basic' | 'summary' | undefined {
+  const mode = config?.mode
+  return mode === 'basic' || mode === 'summary' ? mode : fallback
+}
+
+/**
+ * 读 `compaction` 行的字符预算：行 config 优先，没写时回落到入口选项。
+ * @param config - 行配置里的 `maxHistoryChars`。
+ * @param fallback - 入口选项的 `maxHistoryChars`。
+ * @returns 非负整数预算；都没指定时为缺省 24_000。
+ */
+function rowBudget(
+  config: Readonly<Record<string, unknown>> | undefined,
+  fallback: number | undefined,
+): number {
+  const budget = config?.maxHistoryChars
+  if (typeof budget === 'number' && Number.isInteger(budget) && budget >= 0) return budget
+  return fallback ?? 24_000
+}
+
 /**
  * host 行：不依赖已打开会话的宿主集成。
  *
  * 这些行可以读 `state.route` / `state.preset`（core 的 `session` 行产出），
  * 但不能读 `opened` 或 `agent`——那是 {@link sessionRows} 的输入。
+ *
+ * 带 `configSchema` 的行会消费 `compose` 传进来的 `config`（第三个参数）：行
+ * config 优先，没写的字段回落到 `input.options`，因此不传 profile 时行为与
+ * 之前完全一致。
  */
 export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   {
     id: 'environment',
-    mount: (ctx, input) => input.options.environment === false
-      ? undefined
-      : mountEnvironmentContext(ctx, { cwd: input.cwd }),
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => rowEnabled(config, input.options.environment)
+      ? mountEnvironmentContext(ctx, { cwd: input.cwd })
+      : undefined,
   },
   {
     id: 'subagents',
-    mount: (ctx, input) => {
-      if (input.options.subagents === false) {
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => {
+      if (!rowEnabled(config, input.options.subagents)) {
         input.state.subagents = false
         return
       }
@@ -83,21 +179,28 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   },
   {
     id: 'team',
-    mount: (ctx, input) => {
-      if (input.state.subagents !== true || input.options.team === false) return
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => {
+      if (input.state.subagents !== true || !rowEnabled(config, input.options.team)) return
       new TeamTools(ctx)
     },
   },
   {
     id: 'telemetry',
-    mount: (ctx, input) => {
-      input.state.telemetry = input.options.telemetry === true ? attachTelemetry(ctx, { home: input.home }) : undefined
+    configSchema: TELEMETRY_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => {
+      input.state.telemetry = rowEnabled(config, input.options.telemetry === true)
+        ? attachTelemetry(ctx, { home: input.home })
+        : undefined
     },
   },
   {
     id: 'system-prompt',
-    mount: (ctx, input) => {
-      const systemText = input.state.preset?.content ?? input.options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT
+    configSchema: SYSTEM_PROMPT_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => {
+      const systemText = input.state.preset?.content
+        ?? rowText(config, input.options.systemPrompt)
+        ?? DEFAULT_SYSTEM_PROMPT
       ctx.context.registerSection({
         name: 'harness',
         order: 0,
@@ -107,8 +210,9 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   },
   {
     id: 'project-instructions',
-    mount: async (ctx, input) => {
-      if (input.options.instructions === false) return
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: async (ctx, input, config) => {
+      if (!rowEnabled(config, input.options.instructions)) return
       const files = await loadInstructions(input.cwd)
       const text = formatInstructions(files)
       if (text.length > 0) {
@@ -118,17 +222,19 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   },
   {
     id: 'plugins',
-    mount: async (ctx, input) => {
-      input.state.plugins = input.options.plugins === false
-        ? []
-        : await new PluginHost(ctx, { home: input.home }).load()
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: async (ctx, input, config) => {
+      input.state.plugins = rowEnabled(config, input.options.plugins)
+        ? await new PluginHost(ctx, { home: input.home }).load()
+        : []
     },
   },
   {
     id: 'compaction',
-    mount: (ctx, input) => {
-      const maxHistoryChars = input.options.maxHistoryChars ?? 24_000
-      input.state.compact = input.options.compaction === 'summary'
+    configSchema: COMPACTION_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => {
+      const maxHistoryChars = rowBudget(config, input.options.maxHistoryChars)
+      input.state.compact = rowMode(config, input.options.compaction) === 'summary'
         ? createSummarizingCompactor({
           llm: ctx.llm,
           route: input.state.route,
@@ -158,21 +264,24 @@ export const sessionRows: readonly RowMount<SessionComposeInput>[] = Object.free
   },
   {
     id: 'feedback',
-    mount: (ctx, input) => input.options.feedback === false
-      ? undefined
-      : mountFeedbackTool(ctx, { home: input.home, sessionId: input.opened.sessionId }),
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => rowEnabled(config, input.options.feedback)
+      ? mountFeedbackTool(ctx, { home: input.home, sessionId: input.opened.sessionId })
+      : undefined,
   },
   {
     id: 'schedule',
-    mount: (ctx, input) => input.options.schedule === false
-      ? undefined
-      : mountScheduleTools(ctx, { agent: input.agent }),
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => rowEnabled(config, input.options.schedule)
+      ? mountScheduleTools(ctx, { agent: input.agent })
+      : undefined,
   },
   {
     id: 'goal',
-    mount: (ctx, input) => input.options.goal === false
-      ? undefined
-      : mountGoalTools(ctx, { home: input.home }),
+    configSchema: ENABLED_CONFIG_SCHEMA,
+    mount: (ctx, input, config) => rowEnabled(config, input.options.goal)
+      ? mountGoalTools(ctx, { home: input.home })
+      : undefined,
   },
 ])
 

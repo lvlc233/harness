@@ -148,6 +148,13 @@ export type ProfileArgs =
   }
   | {
     readonly command: 'profile'
+    readonly action: 'sync'
+    readonly profile: string
+    readonly packageManager: 'npm' | 'pnpm'
+    readonly home?: string
+  }
+  | {
+    readonly command: 'profile'
     readonly action: 'list'
     readonly profile: string
     readonly home?: string
@@ -174,7 +181,7 @@ Commands:
   modes               list agent modes from <home>/presets
   settings [set|unset <key> [value]]  show or change persistent defaults
   providers [--json] [--discover]  list llm providers and their <home>/llm.json diagnostics
-  profile install <spec> | remove <name> | list  manage bundle packages in a profile
+  profile install <spec> | remove <name> | sync | list  manage bundle packages in a profile
   run <prompt>        run one non-interactive turn
 
 Chat options:
@@ -239,7 +246,8 @@ Providers options:
 Profile options:
   --home <dir>        base harness home (default: .harness)
   --profile <name>    profile whose directory holds the bundles (default: default)
-  --pm <npm|pnpm>     package manager for install/remove (default: npm; pnpm is not exercised here)
+  --pm <npm|pnpm>     package manager for install/remove/sync (default: npm; pnpm is not exercised here)
+  --pnpm              shorthand for --pm pnpm
 
 Run options:
   --home <dir>        base harness home (default: .harness)

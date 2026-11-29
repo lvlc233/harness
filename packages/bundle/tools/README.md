@@ -35,7 +35,7 @@ await applyRows(ctx, rows, input) // input: BaseComposeInput with resolved cwd/h
 await ctx.tools.execute([{ callId: 'c1', name: 'read_file', arguments: '{"path":"a.txt"}' }])
 ```
 
-Rows, in mount order, with the option that switches each off:
+Rows, in mount order, with the option that switches each off (the switch rows also accept the same switch as a `compose` row `config`, shown below the table):
 
 | Row id | Mounts | Off switch |
 |---|---|---|
@@ -48,15 +48,17 @@ Rows, in mount order, with the option that switches each off:
 | `jobs` | `job_start`/`job_output`/`job_kill` | always on |
 | `todo` | `todo_write`, `todo_read` | always on |
 | `ask-user` | `ask_user` | no `ask` callback |
-| `skills` | `skill_list`, `skill_load` from `<home>/skills` | `skills: false` |
-| `mcp` | tools from `<home>/mcp.json` | `mcp: false` |
-| `lsp` | tools from `<home>/lsp.json` | `lsp: false` |
-| `session-tools` | `session_search`, `session_list` | `sessionTools: false` |
-| `memory` | `memory_add`, `memory_search`, `memory_list` | `memory: false` |
+| `skills` | `skill_list`, `skill_load` from `<home>/skills` | `skills: false` or row `config: { "enabled": false }` |
+| `mcp` | tools from `<home>/mcp.json` | `mcp: false` or row `config: { "enabled": false }` |
+| `lsp` | tools from `<home>/lsp.json` | `lsp: false` or row `config: { "enabled": false }` |
+| `session-tools` | `session_search`, `session_list` | `sessionTools: false` or row `config: { "enabled": false }` |
+| `memory` | `memory_add`, `memory_search`, `memory_list` | `memory: false` or row `config: { "enabled": false }` |
 | `web` | `fetch_url`, plus `web_search` when a backend is supplied | no `search` backend removes `web_search` only |
-| `sandbox` | `LocalSandboxProvider`, or the Windows low-integrity sandbox | `sandbox: false` |
+| `sandbox` | `LocalSandboxProvider`, or the Windows low-integrity sandbox | `sandbox: false` or row `config: { "enabled": false }` |
 | `shell-provider` | `LocalShellProvider` | always on |
 | `tool-shell` | `run_command` | always on |
+
+The rows that read config declare a `configSchema`: `skills`, `mcp`, `lsp`, `session-tools` and `memory` take `{ "enabled"?: boolean }`, and `sandbox` takes `{ "enabled"?: boolean, "kind"?: "local" | "windows-low", "deny"?: string[] }`. The row config wins over the matching option and fields it omits fall back to `input.options` (for `sandbox`, `config.deny` falls back to `options.sandboxDeny` and then to the preset's `sandboxDeny`), so a profile that writes no config behaves exactly as before. Rows without a `configSchema` ignore the config argument.
 
 ## Understand the implementation
 
@@ -64,7 +66,7 @@ Providers come before the tools that read them: `tool-fs` needs `ctx.fs`, `tool-
 
 Disabled rows return `undefined` instead of a no-op disposer: the row contract only registers a cleanup when there is something to clean up. Enabled rows return the disposer that the mount function already produced, so `ctx.fiber.dispose()` tears down tools, timers, and MCP/LSP clients in reverse mount order. `ask-user` and `web` are conditional on callbacks the entrance supplies (`ask`, `search`); without them the tool is simply absent, never a stub.
 
-`sandbox` reads `state.preset?.sandboxDeny` as the fallback for `options.sandboxDeny`, so this bundle must run after the core `session` row resolved the preset. `subprocess` and `sandbox` both branch on `sandbox: 'windows-low'`: that mode swaps in the low-integrity backends for both confinement and command execution.
+`sandbox` reads `state.preset?.sandboxDeny` as the fallback for `options.sandboxDeny`, so this bundle must run after the core `session` row resolved the preset. `subprocess` and `sandbox` both branch on `sandbox: 'windows-low'`: that mode swaps in the low-integrity backends for both confinement and command execution. Only the `sandbox` row itself consumes its row `config` (`enabled`/`kind`/`deny`); `subprocess` stays option-driven, so a compose config that turns the sandbox row off does not change which subprocess backend is mounted.
 
 ## Further Exploration
 

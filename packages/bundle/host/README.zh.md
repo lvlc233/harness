@@ -36,28 +36,30 @@ await applyRows(ctx, rows, input)        // BaseComposeInput；需要 core 的 s
 await applyRows(ctx, sessionRows, { ...input, opened, agent })
 ```
 
-`rows`、挂载顺序与各自的开关：
+`rows`、挂载顺序与各自的开关（这些开关行也接受 `compose` 行 `config` 里的同名字段，见表格下方）：
 
 | 行 id | 挂载什么 | 关闭方式 |
 |---|---|---|
-| `environment` | 每次组装都追加时间/时区/目录/平台的 hook | `environment: false` |
-| `subagents` | `SubagentRuntime` 与本地 provider（route、home、cwd、preset `maxSteps`） | `subagents: false` |
+| `environment` | 每次组装都追加时间/时区/目录/平台的 hook | `environment: false` 或行 `config: { "enabled": false }` |
+| `subagents` | `SubagentRuntime` 与本地 provider（route、home、cwd、preset `maxSteps`） | `subagents: false` 或行 `config: { "enabled": false }` |
 | `delegate` | `delegate` 工具 | `subagents: false` |
-| `team` | `team` 与 `workflow` 工具 | `subagents: false` 或 `team: false` |
-| `telemetry` | `<home>/telemetry.jsonl` 的本地遥测 | `telemetry` 不是 `true` |
-| `system-prompt` | `harness` context section（preset 正文、`systemPrompt` 或内置默认） | 总是开 |
-| `project-instructions` | 最近一层 `AGENTS.md` 链作为 `project-instructions` section | `instructions: false` |
-| `plugins` | `<home>/plugins/*.mjs` 模块 | `plugins: false` |
-| `compaction` | `state.compact` 里的压缩函数（`basic` 裁剪或 `summary` 模型调用） | 总是开；模式走 `compaction` |
+| `team` | `team` 与 `workflow` 工具 | `subagents: false` 或 `team: false` 或行 `config: { "enabled": false }` |
+| `telemetry` | `<home>/telemetry.jsonl` 的本地遥测 | `telemetry` 不是 `true`，或行 `config: { "enabled": false }` |
+| `system-prompt` | `harness` context section（preset 正文、`systemPrompt` 或内置默认） | 总是开；正文走行 `config: { "text": "..." }` |
+| `project-instructions` | 最近一层 `AGENTS.md` 链作为 `project-instructions` section | `instructions: false` 或行 `config: { "enabled": false }` |
+| `plugins` | `<home>/plugins/*.mjs` 模块 | `plugins: false` 或行 `config: { "enabled": false }` |
+| `compaction` | `state.compact` 里的压缩函数（`basic` 裁剪或 `summary` 模型调用） | 总是开；模式/预算走 `compaction`/`maxHistoryChars` 或行 `config: { "mode", "maxHistoryChars" }` |
+
+读 config 的行都声明了 `configSchema`：布尔行收 `{ "enabled"?: boolean }`（`telemetry` 的缺省是 `false`），`system-prompt` 收 `{ "text"?: string }`，`compaction` 收 `{ "mode"?: "basic" | "summary", "maxHistoryChars"?: 整数 }`。行 config 压过对应选项，没写的字段回落到 `input.options`，所以不写 config 的 profile 行为与之前完全一致。`system-prompt` 的优先级是 preset 正文 → 行 `config.text` → `options.systemPrompt` → 内置默认。
 
 `sessionRows`、挂载顺序：
 
 | 行 id | 挂载什么 | 关闭方式 |
 |---|---|---|
 | `session-title` | 显式写入标题，或首条 user 消息的自动标题监听 | 给了 `title` 就是显式写入 |
-| `feedback` | 写 `<home>/feedback.jsonl` 的 `feedback` 工具 | `feedback: false` |
-| `schedule` | 绑定已建 agent 的 `schedule_create` | `schedule: false` |
-| `goal` | 绑定 `<home>` 的 goal 工具 | `goal: false` |
+| `feedback` | 写 `<home>/feedback.jsonl` 的 `feedback` 工具 | `feedback: false` 或行 `config: { "enabled": false }` |
+| `schedule` | 绑定已建 agent 的 `schedule_create` | `schedule: false` 或行 `config: { "enabled": false }` |
+| `goal` | 绑定 `<home>` 的 goal 工具 | `goal: false` 或行 `config: { "enabled": false }` |
 
 ## Understand the implementation
 
@@ -65,7 +67,7 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 
 与旧的单函数 `createHarness` 相比，host 批内顺序保留（`environment → subagents → delegate → team → telemetry → system-prompt → project-instructions → plugins → compaction`）。`environment`（旧位置在 agent 服务之前）与 `plugins`（旧位置在 web/sandbox/shell 之前）的相对位置变了，因为 bundle 固定按 core → tools → host 应用；这两行都不依赖先挂。
 
-压缩是“值”不是挂载：行把函数写进 `state.compact`，入口在建 agent 时作为 driver 的 `compact` 传下去。`basic` 用 `compactMessages` 裁剪；`summary` 用 `createSummarizingCompactor`，对旧前缀发一次模型请求，失败时回落到裁剪。
+压缩是“值”不是挂载：行把函数写进 `state.compact`，入口在建 agent 时作为 driver 的 `compact` 传下去。`basic` 用 `compactMessages` 裁剪；`summary` 用 `createSummarizingCompactor`，对旧前缀发一次模型请求，失败时回落到裁剪。它的行 config 与布尔行同一读法：`config.mode` / `config.maxHistoryChars` 压过 `options.compaction` / `options.maxHistoryChars`，缺字段回落选项（预算缺省 24_000）。
 
 自动标题尽力而为：监听 record 上第一条 `user/message`，派生单行标题并写会话元数据；显式给了 `title` 就完全跳过监听。
 

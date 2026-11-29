@@ -35,7 +35,7 @@ await applyRows(ctx, rows, input) // input: 已解析 cwd/home 与 state.route/p
 await ctx.tools.execute([{ callId: 'c1', name: 'read_file', arguments: '{"path":"a.txt"}' }])
 ```
 
-行、挂载顺序与各自的开关：
+行、挂载顺序与各自的开关（这些开关行也接受 `compose` 行 `config` 里的同名字段，见表格下方）：
 
 | 行 id | 挂载什么 | 关闭方式 |
 |---|---|---|
@@ -48,15 +48,17 @@ await ctx.tools.execute([{ callId: 'c1', name: 'read_file', arguments: '{"path":
 | `jobs` | `job_start`/`job_output`/`job_kill` | 总是开 |
 | `todo` | `todo_write`、`todo_read` | 总是开 |
 | `ask-user` | `ask_user` | 没有 `ask` 回调 |
-| `skills` | `<home>/skills` 的 `skill_list`、`skill_load` | `skills: false` |
-| `mcp` | `<home>/mcp.json` 的工具 | `mcp: false` |
-| `lsp` | `<home>/lsp.json` 的工具 | `lsp: false` |
-| `session-tools` | `session_search`、`session_list` | `sessionTools: false` |
-| `memory` | `memory_add`、`memory_search`、`memory_list` | `memory: false` |
+| `skills` | `<home>/skills` 的 `skill_list`、`skill_load` | `skills: false` 或行 `config: { "enabled": false }` |
+| `mcp` | `<home>/mcp.json` 的工具 | `mcp: false` 或行 `config: { "enabled": false }` |
+| `lsp` | `<home>/lsp.json` 的工具 | `lsp: false` 或行 `config: { "enabled": false }` |
+| `session-tools` | `session_search`、`session_list` | `sessionTools: false` 或行 `config: { "enabled": false }` |
+| `memory` | `memory_add`、`memory_search`、`memory_list` | `memory: false` 或行 `config: { "enabled": false }` |
 | `web` | `fetch_url`，给了后端再加 `web_search` | 没有 `search` 只去掉 `web_search` |
-| `sandbox` | `LocalSandboxProvider`，或 Windows 低完整性 sandbox | `sandbox: false` |
+| `sandbox` | `LocalSandboxProvider`，或 Windows 低完整性 sandbox | `sandbox: false` 或行 `config: { "enabled": false }` |
 | `shell-provider` | `LocalShellProvider` | 总是开 |
 | `tool-shell` | `run_command` | 总是开 |
+
+读 config 的行都声明了 `configSchema`：`skills`、`mcp`、`lsp`、`session-tools`、`memory` 收 `{ "enabled"?: boolean }`，`sandbox` 收 `{ "enabled"?: boolean, "kind"?: "local" | "windows-low", "deny"?: string[] }`。行 config 压过对应选项，没写的字段回落到 `input.options`（`sandbox` 的 `config.deny` 依次回落到 `options.sandboxDeny` 与 preset 的 `sandboxDeny`），所以不写 config 的 profile 行为与之前完全一致。没有 `configSchema` 的行忽略第三个参数。
 
 ## Understand the implementation
 
@@ -64,7 +66,7 @@ provider 排在读它的工具前面：`tool-fs` 要 `ctx.fs`，`tool-shell` 要
 
 被关闭的行返回 `undefined` 而不是空 disposer：行契约只在真有东西要清时注册清理。启用的行直接返回挂载函数本来就有的 disposer，所以 `ctx.fiber.dispose()` 会按挂载逆序拆掉工具、定时器与 MCP/LSP 客户端。`ask-user` 与 `web` 以入口提供的回调（`ask`、`search`）为条件；没有回调时工具直接不存在，不会留一个空壳。
 
-`sandbox` 把 `state.preset?.sandboxDeny` 当成 `options.sandboxDeny` 的后备，所以这个 bundle 必须排在 core 的 `session` 行之后。`subprocess` 与 `sandbox` 都对 `sandbox: 'windows-low'` 分支：该模式把限制与命令执行都换成低完整性后端。
+`sandbox` 把 `state.preset?.sandboxDeny` 当成 `options.sandboxDeny` 的后备，所以这个 bundle 必须排在 core 的 `session` 行之后。`subprocess` 与 `sandbox` 都对 `sandbox: 'windows-low'` 分支：该模式把限制与命令执行都换成低完整性后端。只有 `sandbox` 行自己消费行 config（`enabled`/`kind`/`deny`）；`subprocess` 仍由选项驱动，所以用 compose config 关掉 sandbox 行不会改变挂的是哪个 subprocess 后端。
 
 ## Further Exploration
 

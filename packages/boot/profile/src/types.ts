@@ -133,6 +133,23 @@ export interface RowResolution {
 }
 
 /**
+ * `dumpConfigSchema()` 需要的一行：id 与可选的 config schema。
+ *
+ * `RowMount` 结构上满足它，所以调用方可以直接把加载到的行数组传进来。
+ */
+export interface ConfigSchemaRow {
+  /** 行 id。 */
+  readonly id: string
+  /**
+   * 该行 `config` 的 JSON Schema（draft 2020-12，`type: "object"`）。
+   *
+   * 缺省时该行 config 只约束成 `{ type: "object" }`——不读配置的行不需要
+   * 更细的 schema。
+   */
+  readonly configSchema?: Readonly<Record<string, unknown>>
+}
+
+/**
  * 一行可挂载的能力。
  *
  * `mount()` 把自己的服务、工具或监听装进 `ctx`；需要拆掉时返回一个清理函数，
@@ -147,6 +164,14 @@ export interface RowMount<T> {
    * bundle 自带缺省配置，`compose` 覆盖是整行替换，不做深合并。
    */
   readonly config?: Readonly<Record<string, unknown>>
+  /**
+   * 该行 `config` 的 JSON Schema（draft 2020-12，`type: "object"`）。
+   *
+   * 只写该行真正读取的字段；`dumpConfigSchema()` 用它生成 `profile.json` 里
+   * `rows[].config` 与 `compose[].config` 的分支。没有 `configSchema` 的行把
+   * config 约束成任意对象。
+   */
+  readonly configSchema?: Readonly<Record<string, unknown>>
   /**
    * 执行挂载。
    * @param ctx - 承载该行的 context；行可以把 effect 都登记在它上面。

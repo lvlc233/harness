@@ -31,6 +31,7 @@ import { assertProfileName, DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, stripBom
 import type {
   ComposeOverride,
   ComposeResolution,
+  ConfigSchemaRow,
   ProfileBundle,
   ProfileEntry,
   ProfileOptions,
@@ -478,6 +479,9 @@ function parseBundleRows<T>(value: unknown, where: string): readonly RowMount<T>
     }
     if (row.config !== undefined && !isRecord(row.config)) {
       throw new Error(`${where}[${index}] ("${row.id}").config must be an object`)
+    }
+    if (row.configSchema !== undefined && !isRecord(row.configSchema)) {
+      throw new Error(`${where}[${index}] ("${row.id}").configSchema must be an object`)
     }
   }
   return rows
@@ -973,22 +977,109 @@ export function dumpConfig(profile: ResolvedProfile, compose: ComposeResolution)
   return JSON.stringify(stableValue(payload), null, 2)
 }
 
+/** 没有 config schema 的行（以及未知行 id）共用的 config 约束：任意对象。 */
+const OBJECT_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({ type: 'object' })
+
+/** 布尔能力行共用的 config schema：只有一个 `enabled`。 */
+const ENABLED_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+  type: 'object',
+  properties: Object.freeze({ enabled: Object.freeze({ type: 'boolean', default: true }) }),
+  additionalProperties: false,
+})
+
+/**
+ * 能力行（`rows[]`）自己的 config schema，与 `rowOptions()` 的校验一一对应。
+ *
+ * `rows` 轨道的词汇表是本包定义的（见 {@link KNOWN_ROW_IDS}），schema 也留在
+ * 本包，不去借用 bundle 行的 `configSchema`：同一个 id 在两条轨道上语义相同，
+ * 但 track 的 owner 不同，混用会让 schema 随装入哪些 bundle 漂移。
+ */
+const CAPABILITY_CONFIG_SCHEMAS: Readonly<Record<string, Readonly<Record<string, unknown>>>> = Object.freeze({
+  'system-prompt': Object.freeze({
+    type: 'object',
+    properties: Object.freeze({ text: Object.freeze({ type: 'string', minLength: 1 }) }),
+    additionalProperties: false,
+  }),
+  route: Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      provider: Object.freeze({ type: 'string', minLength: 1 }),
+      model: Object.freeze({ type: 'string', minLength: 1 }),
+    }),
+    required: Object.freeze(['provider', 'model']),
+    additionalProperties: false,
+  }),
+  compaction: Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      mode: Object.freeze({ enum: Object.freeze(['basic', 'summary']) }),
+      maxHistoryChars: Object.freeze({ type: 'integer', minimum: 0 }),
+    }),
+    additionalProperties: false,
+  }),
+  environment: ENABLED_CONFIG_SCHEMA,
+  plugins: ENABLED_CONFIG_SCHEMA,
+  memory: ENABLED_CONFIG_SCHEMA,
+  'session-tools': ENABLED_CONFIG_SCHEMA,
+  sandbox: Object.freeze({
+    type: 'object',
+    properties: Object.freeze({
+      enabled: Object.freeze({ type: 'boolean', default: true }),
+      kind: Object.freeze({ enum: Object.freeze(['local', 'windows-low']), default: 'local' }),
+      deny: Object.freeze({
+        type: 'array',
+        items: Object.freeze({ type: 'string', minLength: 1 }),
+      }),
+    }),
+    additionalProperties: false,
+  }),
+  lsp: ENABLED_CONFIG_SCHEMA,
+  goal: ENABLED_CONFIG_SCHEMA,
+  schedule: ENABLED_CONFIG_SCHEMA,
+  feedback: ENABLED_CONFIG_SCHEMA,
+  subagents: ENABLED_CONFIG_SCHEMA,
+  team: ENABLED_CONFIG_SCHEMA,
+  retries: Object.freeze({
+    type: 'object',
+    properties: Object.freeze({ retries: Object.freeze({ type: 'integer', minimum: 0, default: 0 }) }),
+    additionalProperties: false,
+  }),
+  preset: Object.freeze({
+    type: 'object',
+    properties: Object.freeze({ name: Object.freeze({ type: 'string', minLength: 1 }) }),
+    additionalProperties: false,
+  }),
+})
+
 /**
  * 输出 `profile.json` 的 JSON Schema（draft 2020-12），供 `--dump-config-schema`。
  *
- * `rows` 的 id 枚举是 {@link KNOWN_ROW_IDS}（能力行词汇表）；`entry` 枚举
- * {@link PROFILE_ENTRIES}；`compose` 的 id 与 `insert.before` / `insert.after`
- * 枚举是调用方传入的 `rowIds`——那是装入 bundle 之后、`compose` 打补丁之前两批
- * 行（挂载行与会话行）的并集，只有加载过 bundle 才拿得到。用打补丁之后的结果会
- * 把“被自己禁用掉的行”排除掉，让一份合法清单在自己的 schema 下变成非法。
+ * `rows[]` 的每个已知能力 id 一个 `oneOf` 分支：`id` 用 `const` 钉住，`config`
+ * 用 {@link CAPABILITY_CONFIG_SCHEMAS} 里的字段级 schema；不在
+ * {@link KNOWN_ROW_IDS} 里的 id 回落到一个 `id` 排除已知词汇表、`config` 为任意
+ * 对象的分支（解析器对未知行只给 warning，schema 不该比解析器更严）。`entry`
+ * 枚举 {@link PROFILE_ENTRIES}。
+ *
+ * `compose[]` 的每个 id 同样一个分支，`config` 用调用方传入的行自己的
+ * `configSchema`，没有时回落到 `{ type: 'object' }`；`insert.before` /
+ * `insert.after` 枚举所有已加载行的 id。`rows` 参数来自装入 bundle 之后、
+ * `compose` 打补丁之前的两批行（挂载行与会话行），因为用打补丁之后的结果会把
+ * “被自己禁用掉的行”从枚举里去掉，让一份合法清单在自己的 schema 下变成非法。
  * `insert` 要求 `before`/`after` 恰好出现一个，与清单校验一致。所有对象都
  * `additionalProperties: false`，写到文件里的拼写错误会在编辑器里直接标红。
  *
- * @param rowIds - 装入 bundle 后、compose 之前的行 id（两批合并）。
+ * @param rows - 装入 bundle 后、compose 之前的行（两批合并），带各自的 config schema。
  * @returns 两个空格缩进的 JSON 文本，不含结尾换行。
  */
-export function dumpConfigSchema(rowIds: readonly string[]): string {
-  const ids = [...new Set(rowIds)].sort(compareText)
+export function dumpConfigSchema(rows: readonly ConfigSchemaRow[]): string {
+  const ids = [...new Set(rows.map((row) => row.id))].sort(compareText)
+  const configSchemas = new Map<string, Readonly<Record<string, unknown>>>()
+  for (const row of rows) {
+    // 同一 id 跨 bundle 重复时以先声明的为准；没有 configSchema 的行回落到 object。
+    if (!configSchemas.has(row.id)) {
+      configSchemas.set(row.id, row.configSchema ?? OBJECT_CONFIG_SCHEMA)
+    }
+  }
   const insert = {
     type: 'object',
     properties: {
@@ -998,27 +1089,60 @@ export function dumpConfigSchema(rowIds: readonly string[]): string {
     additionalProperties: false,
     oneOf: [{ required: ['before'] }, { required: ['after'] }],
   }
-  const composeItem = {
+  /**
+   * 造 `compose[]` 的一个 id 分支。
+   * @param id - 该分支钉住的行 id。
+   * @returns 该 id 的分支 schema。
+   */
+  const composeItem = (id: string): Record<string, unknown> => ({
     type: 'object',
     properties: {
-      id: { enum: ids },
+      id: { const: id },
       disabled: { type: 'boolean' },
-      config: { type: 'object' },
+      config: configSchemas.get(id) ?? OBJECT_CONFIG_SCHEMA,
       insert,
     },
     required: ['id'],
     additionalProperties: false,
-  }
-  const rowItem = {
+  })
+  const composeItems: Record<string, unknown>[] = ids.map(composeItem)
+  composeItems.push({
     type: 'object',
     properties: {
-      id: { enum: [...KNOWN_ROW_IDS] },
+      id: { type: 'string', minLength: 1, not: { enum: ids } },
       disabled: { type: 'boolean' },
-      config: { type: 'object' },
+      config: OBJECT_CONFIG_SCHEMA,
+      insert,
     },
     required: ['id'],
     additionalProperties: false,
-  }
+  })
+  /**
+   * 造 `rows[]` 的一个能力 id 分支。
+   * @param id - 该分支钉住的能力行 id。
+   * @returns 该 id 的分支 schema。
+   */
+  const rowItem = (id: string): Record<string, unknown> => ({
+    type: 'object',
+    properties: {
+      id: { const: id },
+      disabled: { type: 'boolean' },
+      config: CAPABILITY_CONFIG_SCHEMAS[id] ?? OBJECT_CONFIG_SCHEMA,
+    },
+    required: ['id'],
+    additionalProperties: false,
+  })
+  const rowItems: Record<string, unknown>[] = KNOWN_ROW_IDS.map(rowItem)
+  rowItems.push({
+    type: 'object',
+    properties: {
+      id: { type: 'string', minLength: 1, not: { enum: [...KNOWN_ROW_IDS] } },
+      disabled: { type: 'boolean' },
+      config: OBJECT_CONFIG_SCHEMA,
+    },
+    required: ['id'],
+    additionalProperties: false,
+  })
   const schema = {
     $schema: 'https://json-schema.org/draft/2020-12/schema',
     title: 'new-harness profile',
@@ -1027,8 +1151,8 @@ export function dumpConfigSchema(rowIds: readonly string[]): string {
       name: { type: 'string', minLength: 1 },
       entry: { enum: [...PROFILE_ENTRIES] },
       bundles: { type: 'array', items: { type: 'string', minLength: 1 } },
-      rows: { type: 'array', items: rowItem },
-      compose: { type: 'array', items: composeItem },
+      rows: { type: 'array', items: { oneOf: rowItems } },
+      compose: { type: 'array', items: { oneOf: composeItems } },
     },
     additionalProperties: false,
   }

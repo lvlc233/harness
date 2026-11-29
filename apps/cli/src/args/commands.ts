@@ -259,7 +259,7 @@ export function parseExport(rest: readonly string[]): ExportArgs {
 }
 
 export function parseProfile(rest: readonly string[]): ProfileArgs {
-    let action: 'install' | 'remove' | 'list' | undefined
+    let action: 'install' | 'remove' | 'sync' | 'list' | undefined
     let spec: string | undefined
     let name: string | undefined
     let profile = 'default'
@@ -279,11 +279,14 @@ export function parseProfile(rest: readonly string[]): ProfileArgs {
           packageManager = next
         }
         index += 1
+      } else if (argument === '--pnpm') {
+        // `--pm pnpm` 的简写；sync 最常用，install/remove 也接受。
+        packageManager = 'pnpm'
       } else if (argument.startsWith('--')) {
         throw new Error(`unknown option "${argument}" for profile`)
       } else if (action === undefined) {
-        if (argument !== 'install' && argument !== 'remove' && argument !== 'list') {
-          throw new Error(`unknown profile action "${argument}"; expected "install", "remove" or "list"`)
+        if (argument !== 'install' && argument !== 'remove' && argument !== 'sync' && argument !== 'list') {
+          throw new Error(`unknown profile action "${argument}"; expected "install", "remove", "sync" or "list"`)
         }
         action = argument
       } else if (action === 'install' && spec === undefined) {
@@ -294,7 +297,7 @@ export function parseProfile(rest: readonly string[]): ProfileArgs {
         throw new Error(`unexpected argument "${argument}"`)
       }
     }
-    if (action === undefined) throw new Error('profile needs an action: install, remove, or list')
+    if (action === undefined) throw new Error('profile needs an action: install, remove, sync, or list')
     if (action === 'install') {
       if (spec === undefined) throw new Error('profile install needs a package spec')
       return {
@@ -312,6 +315,15 @@ export function parseProfile(rest: readonly string[]): ProfileArgs {
         command: 'profile',
         action,
         name,
+        profile,
+        packageManager,
+        ...(home === undefined ? {} : { home }),
+      }
+    }
+    if (action === 'sync') {
+      return {
+        command: 'profile',
+        action,
         profile,
         packageManager,
         ...(home === undefined ? {} : { home }),

@@ -1,4 +1,4 @@
-﻿---
+---
 description: "能力 profile：<home>/profiles/<name>/profile.json 选择 bundle、用 compose 给行打补丁、把能力行解析成 createHarness 选项，可用 entry 选入口，可 dump 清单 / 组合行 / JSON Schema，并可监听文件热重载。"
 kind: "package-reference"
 ---
@@ -9,11 +9,11 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/profile` 是 profile 文件与 `createHarness` 之间的数据层，分三条线。能力线：`BASE_ROWS` 把当前 `createHarness` 的缺省按能力各写一行；`<home>/profiles/<name>/profile.json` 里的用户 profile 按 id 覆盖行、用 `"disabled": true` 删除行、未知 id 得到 warning；`rowsToOptions()` 把最终行映射成 `HarnessOptions` 的能力子集。装配线：`bundles` 选择要加载哪些 bundle 包（`loadBundles()`），`compose` 在挂载前用 `disabled` / 整行 `config` 替换 / `insert` 重排给这些行打补丁（`resolveComposeRows()`），最后 `applyRows()` 挂载。安装线：`installBundle()` / `removeBundle()` / `listProfileBundles()` 在 `<home>/profiles/<name>/` 里跑 npm，按 `engines.newHarness` 检查每个包与宿主的兼容性，不兼容就回滚，并把包名维护在清单的 `bundles` 里。`dumpProfile()` 为两条数据线输出同一份稳定 JSON，给 `--dump-profile` 用；`dumpConfig()` 输出真正会挂载的行（打过 `compose`、按挂载顺序），给 `--dump-config` 用；`dumpConfigSchema()` 输出 `profile.json` 的 draft 2020-12 JSON Schema，给 `--dump-config-schema` 用，其中 `compose` 的词汇表来自实际加载的 bundle 行 id。`watchProfile()` 把 `profile.json` 的修改报成内容 sha1 revision，Web 宿主靠它做运行中热重载。
+`@new-harness/profile` 是 profile 文件与 `createHarness` 之间的数据层，分三条线。能力线：`BASE_ROWS` 把当前 `createHarness` 的缺省按能力各写一行；`<home>/profiles/<name>/profile.json` 里的用户 profile 按 id 覆盖行、用 `"disabled": true` 删除行、未知 id 得到 warning；`rowsToOptions()` 把最终行映射成 `HarnessOptions` 的能力子集。装配线：`bundles` 选择要加载哪些 bundle 包（`loadBundles()`），`compose` 在挂载前用 `disabled` / 整行 `config` 替换 / `insert` 重排给这些行打补丁（`resolveComposeRows()`），最后 `applyRows()` 挂载，并把每行的 `config` 作为 `mount()` 的第三个参数传下去——三个 bundle 会读它，所以 `compose` 的 config 真的能关掉一行的能力或改它的模式，config 没写的字段回落到 `input.options`。安装线：`installBundle()` / `removeBundle()` / `syncProfile()` / `listProfileBundles()` 在 `<home>/profiles/<name>/` 里跑 npm，按 `engines.newHarness` 检查每个包与宿主的兼容性，不兼容就回滚，把包名维护在清单的 `bundles` 里，并在 `sync` 时按清单重装依赖（`node_modules` 丢失后恢复），解析不到的 bundle 只记 warning。`dumpProfile()` 为两条数据线输出同一份稳定 JSON，给 `--dump-profile` 用；`dumpConfig()` 输出真正会挂载的行（打过 `compose`、按挂载顺序），给 `--dump-config` 用；`dumpConfigSchema()` 输出 `profile.json` 的 draft 2020-12 JSON Schema，给 `--dump-config-schema` 用，每个能力行 / 已加载 bundle 行一个钉住 `id` 的分支，`rows[].config` 与 `compose[].config` 都用该行自己的 `configSchema`。`watchProfile()` 把 `profile.json` 的修改报成内容 sha1 revision，Web 宿主靠它做运行中热重载，CLI 只用来打 `profile changed; restart to apply`。
 
 清单里可选的 `entry` 决定 `dsh <profile>` 启动什么：`chat`（缺省，终端 REPL）、`web`（HTTP 宿主）、`headless`（一条 prompt、一次回答、退出）、`sdk`（程序化客户端的 REPL）、`acp`（保留值，本构建报不可用）。这个包只负责保存与校验它（`profile.entry`，按 `PROFILE_ENTRIES` 检查）；真正分派在 CLI 启动器里。
 
-这个包不组装 harness，也不 import `@new-harness/base`；它只产出选项对象与行清单。bundle 包按名字在运行期动态加载，所以它对 bundle 没有静态依赖。它还拥有行挂载契约：`RowMount<T>` 是一行，`mount(ctx, input, config)` 把自己的能力装进去；`applyRows(ctx, rows, input)` 按顺序跑一串行，把 `row.config` 作为第三个参数传进去，把返回的清理函数登记到 `ctx.effect`，同一 id 的后一行覆盖前一行。
+这个包不组装 harness，也不 import `@new-harness/base`；它只产出选项对象与行清单。bundle 包按名字在运行期动态加载，所以它对 bundle 没有静态依赖。它还拥有行挂载契约：`RowMount<T>` 是一行，`mount(ctx, input, config)` 把自己的能力装进去；`applyRows(ctx, rows, input)` 按顺序跑一串行，把 `row.config` 作为第三个参数传进去，把返回的清理函数登记到 `ctx.effect`，同一 id 的后一行覆盖前一行。行还可以声明 `configSchema`——它自己 `config` 的 JSON Schema——`dumpConfigSchema()` 会把它用作该行 id 在 `compose[].config` 上的分支。
 
 它还拥有 base home → 数据根的映射：`profileDataHome(baseHome, name)` 对 `default` 返回 `baseHome`，对其它 profile 返回 `<baseHome>/profiles/<name>`，所以命名 profile 的会话、设置、presets 与插件数据都和它自己的 `profile.json` 放在一起。
 
@@ -59,6 +59,8 @@ kind: "package-reference"
 
 上面的 `rows` 配能力、映射成 `HarnessOptions`；`compose` 给 bundle 真正挂载的行打补丁。两者的 id 属于不同词汇表：`compose` 用 bundle 行 id（`fs-provider`、`tool-fs`、`web`、`subagents`、`delegate`、`session-title`……），`rows` 用下表的能力 id。bundle 行 id 在各 bundle 的 README 里（[core](../../bundle/core/README.md)、[tools](../../bundle/tools/README.md)、[host](../../bundle/host/README.md)）。
 
+`compose` 条目的 `config` 是真的会被读的：三个 bundle 把它当作 `mount()` 的第三个参数，并让它压过 `HarnessOptions`，所以 `{ "id": "sandbox", "config": { "enabled": false } }` 不挂 sandbox provider，`{ "id": "compaction", "config": { "mode": "summary" } }` 换成摘要压缩器，`{ "id": "memory", "config": { "enabled": false } }` 去掉 memory 工具。config 没写的字段回落到 `input.options`；不写 `config` 的行行为与“行配置还没被消费”时完全一致——profile 不需要把要覆盖的选项再抄一遍。哪些行读 config、有哪些字段，写在各 bundle 的 README 里；选项本身是函数或凭证的行（`ask`、`search`、`approve`、`guard`、`llmFactory`、API key）以及 core 的 session/route 行刻意只走选项，因为 JSON config 带不了它们。
+
 `entry`（上面的 `"chat"`）决定入口：`dsh coder` 不再总是开 chat REPL，而是按它启动。`chat`（缺省）开终端 REPL；`web` 起 HTTP 宿主；`headless` 把剩余位置参数当 prompt 跑一轮后退出；`sdk` 开程序化客户端的 REPL；`acp` 预留给将来的 ACP 入口，本构建报 `profile entry "acp" is not available in this build`。未知值在加载时报错并列出五个合法值。入口自己的选项（`web` 的 `--port`、`--token`、`--yes`、`--model`、`--preset`、`--title`；`headless` 的 `--yes`）留在命令行上由启动器透传，不写进 profile。
 
 能力行 id 与配置字段（config 整行替换，不做深合并）：
@@ -97,7 +99,7 @@ npm run chat -- sessions --profile coder
 
 `new-harness <profile>`（本仓库里是 `npm run chat -- <profile>`）先读 profile，再按它的 `entry` 启动；已知子命令优先，所以名字与子命令相同的 profile 只能用 `--profile <name>` 选择。profile 形式也接受 `--dump-profile`，只看不启动。
 
-`--dump-profile` 只读清单：`{ name, entry, dir, bundles, compose, rows, warnings }`，行按 id 排序。`--dump-config` 还会加载 bundle，输出 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }`：`rows` 是打过 `compose` 的行、按挂载顺序排列（disabled 已剔除、`insert` 已生效，每项 `{ id, config? }`），`sessionRows` 只有 id；当某条 `compose` 看起来没起作用时，这是用来核对的实际快照。`--dump-config-schema` 输出 `profile.json` 的 draft 2020-12 schema：`entry` 枚举 `PROFILE_ENTRIES`，能力行 id 来自 `KNOWN_ROW_IDS`，`compose` id 与它的 `insert` 锚点来自加载后 bundle 导出、`compose` 打补丁之前的行（所以你禁用的行仍然是合法的目标）。后两者在 bundle 加载失败时以 1 退出，warning 写 stderr。
+`--dump-profile` 只读清单：`{ name, entry, dir, bundles, compose, rows, warnings }`，行按 id 排序。`--dump-config` 还会加载 bundle，输出 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }`：`rows` 是打过 `compose` 的行、按挂载顺序排列（disabled 已剔除、`insert` 已生效，每项 `{ id, config? }`），`sessionRows` 只有 id；当某条 `compose` 看起来没起作用时，这是用来核对的实际快照——它显示的 `config` 就是该行真正会读的那份。`--dump-config-schema` 输出 `profile.json` 的 draft 2020-12 schema：`entry` 枚举 `PROFILE_ENTRIES`；`rows[]` 每个能力 id 一个 `oneOf` 分支，`id` 用 `const` 钉住、`config` 是该能力的字段级 schema，另加一个“未知 id + 任意对象 config”的回落分支；`compose[]` 每个加载后 bundle 导出的行 id（取 `compose` 打补丁**之前**，所以你禁用的行仍然是合法目标）一个分支，`config` 用它自己的 `configSchema`（没声明时是 `{ "type": "object" }`），`insert` 锚点也枚举同一组 id。后两者在 bundle 加载失败时以 1 退出，warning 写 stderr。
 
 `--home` 是 base home；带 `--profile coder` 时 CLI 读写该 profile 的会话、设置、presets、commands 与插件数据，都在 `<home>/profiles/coder` 下；`default` 仍用 `<home>`。
 
@@ -106,11 +108,12 @@ npm run chat -- sessions --profile coder
 ```sh
 new-harness profile install ./bundle-hello --profile coder
 new-harness profile install @scope/bundle-x@^1.2.0 --profile coder
+new-harness profile sync --profile coder
 new-harness profile list --profile coder
 new-harness profile remove @scope/bundle-x --profile coder
 ```
 
-`profile install` 在 `<home>/profiles/<name>/package.json` 缺失时写最小清单（`{ "name": "new-harness-profile-<name>", "private": true, "type": "module" }`；已有文件原样不动），在该目录跑 `<pm> install --no-audit --no-fund --ignore-scripts <spec>`，检查装上的包的 `engines.newHarness`，把包名追加进 `profile.json` 的 `bundles`（保留其它字段，按排序后的键稳定写回），并打印包名、版本与声明的 range。`bundles` 缺省或 `[]` 表示默认的 core → tools → host 列表，所以安装是往这个列表追加，而不是替换它。`profile remove` 卸载包并从 `bundles` 里删掉名字；名字本来就不在清单里时只卸载、仍然以 0 退出。`list` 每行打印一个 bundle 名。
+`profile install` 在 `<home>/profiles/<name>/package.json` 缺失时写最小清单（`{ "name": "new-harness-profile-<name>", "private": true, "type": "module" }`；已有文件原样不动），在该目录跑 `<pm> install --no-audit --no-fund --ignore-scripts <spec>`，检查装上的包的 `engines.newHarness`，把包名追加进 `profile.json` 的 `bundles`（保留其它字段，按排序后的键稳定写回），并打印包名、版本与声明的 range。`bundles` 缺省或 `[]` 表示默认的 core → tools → host 列表，所以安装是往这个列表追加，而不是替换它。`profile sync` 在同一目录按 `package.json` 重装声明的依赖（不带 spec），再逐个校验 `bundles` 里的名字能否从 profile 目录解析到——恢复成功的打印出来，解析不到的以 `profile:` warning 写 stderr、不让命令失败；丢 `node_modules` 或换机器之后用它。`profile remove` 卸载包、从 `bundles` 里删掉名字、删掉卸载后变空的 `node_modules/@scope` 目录，并清掉该包在 `package-lock.json` 里的残留条目（本地 `file:` 依赖会留一条指向源目录的 `extraneous` 记录）；名字本来就不在清单里时只卸载、仍然以 0 退出。`list` 每行打印一个 bundle 名。
 
 bundle 用可选的旧式 range 声明宿主兼容性：
 
@@ -130,7 +133,7 @@ npm run web:serve -- --profile coder --dump-profile
 程序化调用：
 
 ```ts
-import { applyRows, dumpConfig, dumpConfigSchema, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows, rowsToOptions, watchProfile } from '@new-harness/profile'
+import { applyRows, dumpConfig, dumpConfigSchema, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows, rowsToOptions, syncProfile, watchProfile } from '@new-harness/profile'
 
 const profile = await loadProfile(home, 'coder')
 const options = rowsToOptions(profile.rows) // 展开给 createHarness
@@ -151,8 +154,10 @@ await applyRows(ctx, composed.rows, input)
 console.log(dumpProfile(profile))
 
 // 真正会挂载的行（按挂载顺序），以及 profile 编辑器需要的 schema。
+// schema 直接收行对象：每行自己的 configSchema 成为该行 id 在
+// `rows[].config` / `compose[].config` 上的分支。
 console.log(dumpConfig(profile, composed))
-console.log(dumpConfigSchema(composed.rows.map((row) => row.id)))
+console.log(dumpConfigSchema([...bundles.flatMap((bundle) => [...bundle.rows, ...(bundle.sessionRows ?? [])])]))
 
 // 监听 <home>/profiles/coder/profile.json；只有内容 sha1 变化才回调
 // （同内容再保存一次不算）。
@@ -164,6 +169,9 @@ stop() // 幂等
 // 安装线。
 const installed = await installBundle({ home, profile: 'coder', spec: './bundle-hello' }) // { name, version?, engines? }
 const names = await listProfileBundles(home, 'coder')
+// node_modules 丢了或 profile 换机器后，按 package.json 恢复：
+// installed 是解析到的 bundle，warnings 是其余解析不到的。
+const synced = await syncProfile(home, 'coder') // { installed: string[], warnings: string[] }
 const removed = await removeBundle({ home, profile: 'coder', name: installed.name })
 ```
 
@@ -190,6 +198,8 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 
 `loadBundles(names, { importModule?, baseDir?, hostVersion? })` 按顺序 import 每个名字并读它的 `profileBundle` 导出；直接导出两批行的包则回落到顶层 `rows` / `sessionRows`。给了 `baseDir` 时先用 `createRequire(<baseDir>/package.json)` 解析包名——装进 `<home>/profiles/<name>/node_modules` 的 bundle 靠这条路径被找到——失败再退回普通 `import(name)`。`@new-harness/base` 的 `composeHarness()` 就是把 `profile.dir` 当作这个 `baseDir` 传进去的，所以非默认 profile 即使 `home` 已经是它自己的数据根，也能找到装进 profile 目录的 bundle。每个 bundle 都会校验：行必须是带非空字符串 `id` 与函数 `mount` 的对象，缺导出直接抛错。真实 import 之后会定位该包自己的 `package.json` 检查 `engines.newHarness`：不兼容就抛错，错误里带包名、版本与 range（`cannot load bundle "@scope/x"@1.0.0: requires engines.newHarness ">=9.0.0" but the host is 0.1.0`）。定位不到包清单时跳过检查——“找不到”不等于“不兼容”。所有失败都带 bundle 名（`cannot load bundle "@new-harness/bundle-x": ...`），因为包名写错是这里最常见的坏法。`importModule` 是给测试与自定义加载器的缝；注入模块时既不做包解析也不做 engines 检查。
 
+`syncProfile(home, name, { packageManager? })` 是恢复路径：先确保 profile 目录与它的 `package.json` 存在，在该目录跑不带 spec 的 `<pm> install --no-audit --no-fund --ignore-scripts`（重装 `package.json` 里声明的东西），再按 `loadBundles({ baseDir })` 的方式逐个从 profile 目录解析 `bundles`，返回 `{ installed, warnings }`。仍解析不到的 bundle 只记 warning、不抛错：默认的 core/tools/host 由宿主自己的 `node_modules` 提供、靠 Node 向上查找解析，所以“不在 profile 里”不等于 harness 坏了。它不会安装只出现在 `bundles` 里、却没写进 `package.json` 的包——那是 `profile install` 的事。
+
 `installBundle({ home, profile, spec, packageManager?, hostVersion? })` 跑完整条目录流程：`ensureProfilePackage()` 写最小 `package.json`（已有文件原样不动，不管它写了什么）；先解析 spec 对应的包名（本地路径读它的 `package.json`，所以坏 spec 在动手之前就失败）；在 profile 目录（`cwd`）里跑 `<pm> install --no-audit --no-fund --ignore-scripts <spec>`；用 `dependencies` 里新增/变化的键得到装上的包名；逐个读包清单并调用 `checkBundleEngines(pkgJson, hostVersion)`；全部通过才更新 `bundles`。不兼容时先 `uninstall` 本次新增或变化的每个包（变化过的再装回旧 spec），再抛错。`checkBundleEngines()` 把缺 `engines` 字段、缺 `engines.newHarness` 键、`engines` 不是对象都视为兼容；声明了就必须是合法 semver range，否则返回 `reason` 而不是抛错。
 
 包管理器在调用时选择：`'npm'` 是缺省，按 `node <npm-cli.js> …` 执行（Windows 上直接 spawn `npm.cmd` 会报 `EINVAL`，走 shell 又会把用户 spec 拼进命令行）。`'pnpm'` 按命令名加 shell 透传；本机的 pnpm 是 corepack shim，调用它可能自己联网下载、并把 `packageManager` 写进 profile 的 `package.json`，所以它从不是缺省，测试也从不跑它。`resolveHostVersion()` 从本包向上找 `new-harness` 仓库根的 `package.json`，在仓库外使用时回退 `NEW_HARNESS_VERSION` / `0.0.0`。
@@ -202,13 +212,15 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 
 `dumpConfig(profile, composed)` 输出 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }`。它与 `dumpProfile()` 的区别是记录装配结果而不是清单：`rows` 是把 `resolveComposeRows().rows` 投影成 `{ id, config? }`、按挂载顺序排列——disabled 行已经不在、`insert` 已经挪过——所以行刻意**不**排序，顺序本身就是内容。`sessionRows` 只有 id（那批行要等会话打开才挂）。对象键递归排序、两组 warning 排序，所以同一份 profile 加同一组 bundle 每次得到同一文本。`config` 是 bundle/挂载侧看到的整行配置，因此 `--dump-config` 就是核对 `compose` 到底改出了什么的工具。
 
-`dumpConfigSchema(rowIds)` 输出 `profile.json` 的 JSON Schema（draft 2020-12）：顶层 `name` / `entry` / `bundles` / `rows` / `compose`，处处 `additionalProperties: false`；`entry` 枚举 `PROFILE_ENTRIES`，`rows[].id` 枚举 `KNOWN_ROW_IDS`，`compose[].id` 与 `compose[].insert.before|after` 枚举传入的 `rowIds`——那是加载后 bundle 导出的两批行（挂载行与会话行）的并集，且取 `compose` 打补丁**之前**的 id。这个“之前”有实际意义：用打补丁之后的行会把清单刚禁用的行排除掉，让一份合法清单在自己的 schema 下变成非法。id 由调用方给，因为这个包自己不加载 bundle。`insert` 带 `oneOf: [{ required: ["before"] }, { required: ["after"] }]`，与加载器“恰好一个锚点”的规则一致。行 config 只约束到 `type: "object"`，因为字段随行 id 变。
+`dumpConfigSchema(rows)` 输出 `profile.json` 的 JSON Schema（draft 2020-12）：顶层 `name` / `entry` / `bundles` / `rows` / `compose`，处处 `additionalProperties: false`；`entry` 枚举 `PROFILE_ENTRIES`。两个数组都是 `oneOf` 的 `id` 钉住分支：`rows[]` 每个 `KNOWN_ROW_IDS` 能力一个分支，`config` 用本包的 `CAPABILITY_CONFIG_SCHEMAS[id]`；`compose[]` 每个已加载行 id 一个分支，`config` 用该行自己的 `configSchema`（没声明时 `{ "type": "object" }`），`insert.before|after` 枚举传入的 id。两个数组还各有一个回落分支：`id` 是非空字符串且 `not: { enum: [...已知 id] }`，`config` 是任意对象——加载器对未知 id 只 warning，schema 不能比它更严。行由调用方给，因为这个包自己不加载 bundle；给的是 `compose` 打补丁**之前**的已加载行，因为用打补丁之后的行会把清单刚禁用的行排除掉，让一份合法清单在自己的 schema 下变成非法。`insert` 带 `oneOf: [{ required: ["before"] }, { required: ["after"] }]`，与加载器“恰好一个锚点”的规则一致。能力行的 config schema 留在本包（与 `rowOptions()` 的校验一一对应），bundle 行的 config schema 由 bundle 自己声明，schema 因此跟着 profile 实际加载的 bundle 走。
 
 `watchProfile(profileDir, onChange, { debounceMs?, pollMs? })` 监听 `<profileDir>/profile.json`，内容变化时调用 `onChange({ revision })`。三种状态都要工作：文件已存在、文件还不存在（等它被创建）、目录都还不存在（轮询等目录出现）。它同时挂着 `fs.watch(目录)` 取即时事件与 `fs.watchFile(文件)` 轮询兜底——Windows 上编辑器用重命名替换文件、网络盘等情况下前者可能不触发，而文件句柄被删掉重建时只有轮询能活下来。事件先按 `debounceMs`（缺省 200ms）合并，`revision` 是文件字节的 sha1，所以“保存了但内容没动”不会回调。基线在函数返回前同步读一次，调用方拿到 `stop` 之后写入的任何内容都算变化，初始异步读取不会把第一次修改吞掉。读取失败（文件被删、临时被锁）也照样回调，`revision` 换成错误码 + mtime 的摘要，由调用方决定含义。`stop()` 拆掉 watcher、轮询与待触发定时器，可重复调用；`fs.watch` 句柄与轮询定时器都 unref，不会单独把进程拖住。
 
 入口优先级（在 `apps/cli` 与 `apps/web` 里实现，不在这里）：显式 flag > `<home>/settings.json` > profile > `createHarness` 缺省。基线的 `route` 行刻意不传下去，因为传了会盖掉 preset 的 provider/model；所以显式 `--preset` 或会话 preset 会压过非缺省的 profile `route` 行。`ProfileService`（`ctx.profile`）暴露 resolved 行、映射后的 options 与 `dump()`，入口也可以直接用纯函数；它没有挂载副作用。
 
-`applyRows(ctx, rows, input)` 是同一套行词汇表的挂载侧。它先按 id 去重，保留最后一次声明并放在第一次出现的位置（与 `resolveRows()` 对数据的“原位整行替换”同一规则），再按顺序 `await` 每个 `mount()`，把 `row.config` 作为第三个参数传进去（没有 `config` 的行收到 `undefined`）。`mount()` 可以返回清理函数，`applyRows` 把它登记成标签为 `row:<id>` 的 `ctx.effect`，于是 `ctx.fiber.dispose()` 按逆序拆行，行自己不用记着卸载。`mount()` 抛错时错误向上传播；已挂好的行保持挂载，随 context 一起清理。
+`removeBundle({ home, profile, name, packageManager? })` 卸载包（只在 `package.json` 存在时动手，不会为了卸载去建 profile 目录）、从 `bundles` 里删掉列过的名字，然后清掉 `npm uninstall` 不会清的两处残留：空的 `node_modules/@scope` 目录，以及该包在 `package-lock.json` 里的记录（根 `dependencies` 键、`node_modules/<name>` 包键，以及本地 `file:` 依赖那条键为源路径的 `extraneous` 记录）。只有真的匹配到东西才重写 lock；坏掉或读不了的 lock 原样不动。
+
+`applyRows(ctx, rows, input)` 是同一套行词汇表的挂载侧。它先按 id 去重，保留最后一次声明并放在第一次出现的位置（与 `resolveRows()` 对数据的“原位整行替换”同一规则），再按顺序 `await` 每个 `mount()`，把 `row.config` 作为第三个参数传进去（没有 `config` 的行收到 `undefined`）。行的 `configSchema` 只服务于 schema 输出，不参与挂载：加载器不按它校验 `compose[].config`，行自己用类型检查读字段、缺失或类型不对就回落到 `input.options`。`mount()` 可以返回清理函数，`applyRows` 把它登记成标签为 `row:<id>` 的 `ctx.effect`，于是 `ctx.fiber.dispose()` 按逆序拆行，行自己不用记着卸载。`mount()` 抛错时错误向上传播；已挂好的行保持挂载，随 context 一起清理。
 
 ## Further Exploration
 
@@ -235,16 +247,17 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 ## Known Limitations and Deferred Work
 
 - **`compose` 不能新增行。** 它能删、能改配置、能重排 bundle 已经导出的行，但不能引入 bundle 没有的行；新行得由 bundle（或导出行的插件）提供。
-- **行的 `config` 只接了线，还没人读。** `applyRows()` 会把 `row.config` 作为第三个参数传给 `mount()`，`compose` 也能整行替换它，但三个 bundle 目前都不读行配置——能力设置仍走 `rows` 线。缝留给 bundle 行以后接入。
+- **不是每个行都读 config。** 能力开关行会读（`sandbox`、`compaction`、各布尔行、`plugins`、`environment`、`system-prompt`……），但选项本身是函数、凭证或入口级取值的行（`ask`、`search`、`approve`、`guard`、API key、`session`、`route`、`preset`）只走选项——JSON profile 表达不了它们。给这些行写 `compose` config 会被接受并忽略。
+- **行 config 的 schema 只是编辑器的。** `configSchema` 驱动 `--dump-config-schema`（补全/校验）；加载器不按它校验 `compose[].config`，行读字段时做类型检查、缺失或类型不对就回落 `input.options`。所以 compose config 里的拼写错误在挂载时表现为静默回落，而不是加载错误。
 - **重排可能破坏依赖。** 行是按依赖排序的（`fs-provider` 在 `tool-fs` 前、`subagents` 在 `delegate` 前）。`insert` 不做依赖检查：把 provider 挪到消费者后面会在挂载时失败。`disabled` 是唯一有文档化级联的情况——`delegate` 与 `team` 读 `subagents` 行的状态，删掉 `subagents` 也会带走这些工具。
 - **整行替换。** 能力行与 `compose` 里的 `config` 都是整行替换，没有深合并；只写 `mode` 的 compaction 行会回落到 `createHarness` 的缺省预算。
 - **缺省加载没有搜索路径。** 不给 `baseDir` 时 `loadBundles()` 用普通动态 `import` 解析名字，所以 bundle 必须是可解析的包名（workspace 里的 `@new-harness/bundle-*`）。装进 profile 目录的 bundle 由 `composeHarness()` 传 `profile.dir` 作 `baseDir` 来解析。没有排序权重——数组顺序就是挂载顺序。
-- **安装流是 npm 形状的。** `profile install` 在 profile 目录里跑一次 `npm install`；它不建依赖图、不与 workspace 去重、也不验证 bundle 的导出（那是下一次 `loadBundles()` 的事）。`--pm pnpm` 透传但没被测试覆盖，corepack shim 可能尝试下载 pnpm。
+- **安装流是 npm 形状的。** `profile install` 在 profile 目录里跑一次 `npm install`；它不建依赖图、不与 workspace 去重、也不验证 bundle 的导出（那是下一次 `loadBundles()` 的事）。`profile sync` 同样只重放 profile 的 `package.json`：只在 `bundles` 里出现、从没写成依赖的 bundle 会被报成解析不到而不是被装上，sync 也不重跑 `engines.newHarness` 检查。`--pm pnpm` 透传但没被测试覆盖，corepack shim 可能尝试下载 pnpm。
 - **engines 是声明，不是硬契约。** 不写 `engines.newHarness` 按设计视为兼容（缺省 workspace bundle 都没声明），所以这个检查只能挡住“声明了不支持”的 bundle，不能把 bundle 钉在某个宿主 API 版本上。
 - **preset 压过 route。** 显式 `--preset`/会话 preset 在场时 profile 的 `route` 行会被丢掉；取值等于缺省的 `route` 行也从不传下去。profile 表达不了“我的 route 加 preset 的工具”。
 - **严格 config。** 类型不对、未知 config 键、`bundles` 形状不对、`compose` 形状不对都报错；`compose` 里的未知 id 只 warning。没有 schema 版本，也没有迁移。
 - **没有锁。** 两个进程同时写同一个 profile 可能丢更新。
-- **加载时机是进程启动，Web 除外。** CLI 与新进程只读一次 profile；Web 宿主用 `watchProfile()` 监听 `<baseHome>/profiles/<name>/profile.json`，变化时重读 profile 并以同一 session id 重建活跃 harness（重读或重建失败时保留旧 harness、写 stderr，并把失败记进 `/api/profile` 的 `warnings`）。已运行的 CLI 会话与 SDK 不会重载。
+- **加载时机是进程启动，Web 除外。** CLI 与新进程只读一次 profile；Web 宿主用 `watchProfile()` 监听 `<baseHome>/profiles/<name>/profile.json`，变化时重读 profile 并以同一 session id 重建活跃 harness（重读或重建失败时保留旧 harness、写 stderr，并把失败记进 `/api/profile` 的 `warnings`）。CLI 也会监听启动时已存在的 profile 清单，但只往 stderr 打 `profile changed; restart to apply`，不重建运行中的 harness。已运行的 CLI 会话与 SDK 不会重载。
 - **热重载是重建，不是打补丁。** profile 变化会拆掉活跃 harness 再建一个新的，所以只活在旧 context 里的会话内状态——`todo_write` 列表、已挂载的 MCP/LSP 客户端、插件运行态——会重来；JSONL 会话记录会重新打开，对话历史还在。Web `SessionHost` 里其它已打开的会话也随旧宿主释放，下次切回去时从磁盘重建。
 - **`watchProfile()` 报的是内容，不是意图。** 它比较内容 sha1，说不出改了哪个字段；写到一半失败时可能先产生一个中间 revision 再到最终 revision，`debounceMs` 只能减少、不能消除这种情况。拿到 revision 后应该去 `loadProfile()` 读内容，而不要假设“一次逻辑编辑一个回调”。
 - **`entry` 只选入口，不选选项。** profile 可以写 `web`，但 `--port`、`--token`、`--yes` 与模型 flag 仍在命令行上；profile 固定不了它们。名字与子命令相同的 profile（`chat`、`run` 等）必须用 `--profile <name>` 选择，因为已知子命令优先。
@@ -259,4 +272,4 @@ bundle 加载是运行期动态 `import`，所以这个包对 bundle 没有静�
 
 `compose` 在所有 bundle 展开之后才跑，因此覆盖能跨 bundle——tools 的 `insert` 可以锚定 core 的行。重排刻意不做依赖检查；bundle 通过 `state` 自己强制的那一条依赖是 `subagents` → `delegate`/`team`，因为让这些工具在没有运行时的前提下挂着，只会在第一次调用时失败。
 
-安装线的测试建临时 home 与临时的本地 fixture bundle，然后真的用绝对路径对 fixture 跑 npm（`--no-audit --no-fund --ignore-scripts`，离线，每次约 1.5 秒）。测试注入固定的 `hostVersion`，不依赖仓库版本；另一种做法——把包管理器 mock 掉——证明不了 `dependencies` 与 `node_modules` 真的落在 `loadBundles({ baseDir })` 会看的位置。`removeBundle()` 报的是“清单里原本有没有这个名字”，不是 npm 找没找到可卸载的东西，因为 `npm uninstall` 一个不存在的包也会成功；不区分这两件事，`profile remove` 就没法把写错的名字报出来。
+安装线的测试建临时 home 与临时的本地 fixture bundle，然后真的用绝对路径对 fixture 跑 npm（`--no-audit --no-fund --ignore-scripts`，离线，每次约 1.5 秒）。`tests/sync.spec.ts` 用同样的方式跑恢复路径——安装、删 `node_modules`、`syncProfile()` 再加载——外加一个只该 warning 的缺失 bundle，和一次必须既不留 lock 条目、也不留空 `@scope` 目录的 remove。测试注入固定的 `hostVersion`，不依赖仓库版本；另一种做法——把包管理器 mock 掉——证明不了 `dependencies` 与 `node_modules` 真的落在 `loadBundles({ baseDir })` 会看的位置。`removeBundle()` 报的是“清单里原本有没有这个名字”，不是 npm 找没找到可卸载的东西，因为 `npm uninstall` 一个不存在的包也会成功；不区分这两件事，`profile remove` 就没法把写错的名字报出来。
