@@ -5,6 +5,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -322,4 +323,43 @@ test('10) 配额超限先自动清理未被引用的附件；清理后仍不够�
     data: Buffer.from('0123456789abcde').toString('base64'),
   })
   await ctx.fiber.dispose()
+})
+
+test('11) 启动时清理未被引用的附件；首次写入等清理结束，不误删刚写入的文件', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'harness-attachment-startup-'))
+  await mkdir(join(home, 'attachments'), { recursive: true })
+  await mkdir(join(home, 'sessions'), { recursive: true })
+  const shaOf = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
+  const keptBytes = Buffer.from('kept-at-startup')
+  const orphanBytes = Buffer.from('orphan-at-startup')
+  await writeFile(join(home, 'attachments', `${shaOf(keptBytes)}.png`), keptBytes)
+  await writeFile(join(home, 'attachments', `${shaOf(orphanBytes)}.png`), orphanBytes)
+  await writeFile(
+    join(home, 'sessions', 's1.jsonl'),
+    JSON.stringify({
+      events: [{
+        type: 'user/message',
+        data: { blocks: [{ type: 'image', attachment: { id: shaOf(keptBytes) } }] },
+      }],
+    }),
+    'utf8',
+  )
+
+  const { ctx, service } = await boot(home)
+  // 首次写入会等启动 GC 结束，避免把还没被日志引用的新文件删掉。
+  const fresh = await service.put({ mediaType: 'image/png', data: PNG.toString('base64') })
+  const names = await readdir(join(home, 'attachments'))
+  assert.ok(names.includes(`${shaOf(keptBytes)}.png`), '被引用的附件必须保留')
+  assert.equal(names.includes(`${shaOf(orphanBytes)}.png`), false, '未被引用的附件应在启动时清理')
+  assert.ok(names.includes(`${fresh.sha256}.png`), '启动后写入的文件不能被清理误删')
+  await ctx.fiber.dispose()
+
+  // gcOnStart: false 时不清理，孤儿仍在。
+  const disabledHome = await mkdtemp(join(tmpdir(), 'harness-attachment-startup-off-'))
+  await mkdir(join(disabledHome, 'attachments'), { recursive: true })
+  await writeFile(join(disabledHome, 'attachments', `${shaOf(orphanBytes)}.png`), orphanBytes)
+  const off = await boot(disabledHome, { gcOnStart: false })
+  await off.service.put({ mediaType: 'image/png', data: PNG.toString('base64') })
+  assert.ok((await readdir(join(disabledHome, 'attachments'))).includes(`${shaOf(orphanBytes)}.png`))
+  await off.ctx.fiber.dispose()
 })

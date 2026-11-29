@@ -54,6 +54,13 @@ export interface LocalAttachmentOptions {
   readonly maxFileBytes?: number
   /** 附件目录的总量上限；缺省 1 GiB。 */
   readonly maxTotalBytes?: number
+  /**
+   * 启动时先清理一次未被任何会话引用的附件；缺省 true。
+   *
+   * 首次写入会等这次清理结束再落盘，避免把刚写入、但会话日志还没引用到的
+   * 附件误删；清理失败不阻止服务启动。
+   */
+  readonly gcOnStart?: boolean
 }
 
 /** 一条被会话日志引用的 64 位小写十六进制 id（当前实现里就是 sha256）。 */
@@ -73,6 +80,8 @@ export class LocalAttachmentService extends AttachmentService {
   private readonly directory: string
   /** 已写字节的缓存；首次写入或读取前按目录扫描一次，写入成功后累加。 */
   private cachedTotalBytes: number | undefined
+  /** 启动清理；首次写入前等它结束，避免误删刚写入的附件。 */
+  private readonly startupGc: Promise<void> | undefined
 
   /**
    * @param ctx - 拥有该 service 的 context。
@@ -83,6 +92,9 @@ export class LocalAttachmentService extends AttachmentService {
     this.home = options.home
     this.directory = join(this.home, 'attachments')
     this.maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_ATTACHMENT_BYTES
+    this.startupGc = options.gcOnStart === false
+      ? undefined
+      : this.gc().then(() => undefined).catch(() => undefined)
   }
 
   /**
@@ -135,6 +147,7 @@ export class LocalAttachmentService extends AttachmentService {
    * @param bytes - 解码后的字节。
    */
   protected async store(ref: ImageAttachmentRef, bytes: Uint8Array): Promise<void> {
+    if (this.startupGc !== undefined) await this.startupGc
     await this.writeOnce(this.pathOf(ref), ref.sha256, bytes)
   }
 
@@ -144,6 +157,7 @@ export class LocalAttachmentService extends AttachmentService {
    * @param bytes - 解码后的字节。
    */
   protected async storeFile(ref: FileAttachmentRef, bytes: Uint8Array): Promise<void> {
+    if (this.startupGc !== undefined) await this.startupGc
     await this.writeOnce(this.pathOfFile(ref), ref.sha256, bytes)
   }
 

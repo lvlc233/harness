@@ -43,7 +43,7 @@ const result = await service.gc() // { removed, bytes }
 
 `@new-harness/bundle-core` 在 `attachments` 行上带着 harness home 挂载它，所以默认 harness 已经有 `ctx.attachments`。目录在第一次写入时才创建；挂载 provider 不写任何东西。
 
-CLI 把同一个 GC 显式暴露出来，不会自动执行：
+provider 默认在启动时先做一次受控 GC（`gcOnStart: false` 可关）；首次写入会等这一轮结束，避免把刚写入的附件误判成孤儿。同一套 GC 也会在配额压力时触发。CLI 另外提供显式入口：
 
 ```text
 new-harness attachments gc [--profile <name>] [--home <dir>]

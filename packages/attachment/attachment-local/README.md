@@ -43,7 +43,7 @@ const result = await service.gc() // { removed, bytes }
 
 `@new-harness/bundle-core` mounts this provider with the harness home on its `attachments` row, so a default harness already has `ctx.attachments`. The directory is created lazily on the first write; mounting the provider writes nothing.
 
-The CLI exposes the same GC explicitly; it never runs automatically:
+The provider runs one controlled GC at startup by default (`gcOnStart: false` disables it); the first write waits for that pass so a just-written attachment is never mistaken for an orphan. The same GC also runs on quota pressure. The CLI exposes it explicitly:
 
 ```text
 new-harness attachments gc [--profile <name>] [--home <dir>]
