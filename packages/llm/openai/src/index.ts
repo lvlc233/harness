@@ -7,7 +7,7 @@
  * @module @new-harness/llm-openai
  */
 
-import { LlmProviderError, mergeModelCatalog } from '@new-harness/llm'
+import { LlmProviderError, inlineImageData, mergeModelCatalog } from '@new-harness/llm'
 import type {
   ChatRequest,
   ContentBlock,
@@ -213,9 +213,13 @@ function toWireContentParts(
       if (role !== 'user') {
         throw invalidContent(`image content is only valid on role="user", got role="${role}"`)
       }
+      const inline = inlineImageData(block)
+      if (inline === undefined) {
+        throw invalidContent('image attachment must be resolved to inline bytes before it reaches a provider')
+      }
       return {
         type: 'image_url',
-        image_url: { url: `data:${block.mediaType};base64,${block.data}` },
+        image_url: { url: `data:${inline.mediaType};base64,${inline.data}` },
       }
     }
     throw invalidContent(`unsupported content block type "${(block as { type: string }).type}"`)

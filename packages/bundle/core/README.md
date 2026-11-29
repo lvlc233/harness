@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/bundle-core` exports `rows`, an ordered list of `RowMount<BaseComposeInput>` that mounts the services everything else depends on: `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `ScopeRegistry`, `AgentRelationRegistry`, `AgentRegistry`, `AgentLoop`, and `SessionPersistence`; it then resolves the session id, preset, and model route, installs approval and tool policy, and mounts the DeepSeek, Anthropic, and OpenAI-compatible providers from their descriptors with `<home>/llm.json` applied on top. `DEFAULT_ROUTE`, `registerProviders`, `loadProviderConfig`, and `applyProviderConfigs` live here too. `profileBundle` (`{ id: "@new-harness/bundle-core", rows }`) is the same list wrapped for `loadBundles()`, so a profile can name this package in its `bundles`. The package mounts no tools and registers no system-prompt sections; those are `@new-harness/bundle-tools` and `@new-harness/bundle-host`.
+`@new-harness/bundle-core` exports `rows`, an ordered list of `RowMount<BaseComposeInput>` that mounts the services everything else depends on: `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `ScopeRegistry`, `AgentRelationRegistry`, `AgentRegistry`, `AgentLoop`, `SessionPersistence`, and `LocalAttachmentService` (`ctx.attachments`); it then resolves the session id, preset, and model route, installs approval and tool policy, and mounts the DeepSeek, Anthropic, and OpenAI-compatible providers from their descriptors with `<home>/llm.json` applied on top. `DEFAULT_ROUTE`, `registerProviders`, `loadProviderConfig`, and `applyProviderConfigs` live here too. `profileBundle` (`{ id: "@new-harness/bundle-core", rows }`) is the same list wrapped for `loadBundles()`, so a profile can name this package in its `bundles`. The package mounts no tools and registers no system-prompt sections; those are `@new-harness/bundle-tools` and `@new-harness/bundle-host`.
 
 ## Table of Contents
 
@@ -49,6 +49,7 @@ Rows, in mount order:
 | `scope` | `ScopeRegistry` (`ctx.scopes`) |
 | `agent-relation` | `AgentRelationRegistry` |
 | `session-persistence` | `SessionPersistence` reading and writing `<home>/sessions/` |
+| `attachments` | `LocalAttachmentService` storing images under `<home>/attachments/<sha256>.<ext>` |
 | `session` | resolves `requestedSession` (`sessionId`, else the latest session for `resume`), the preset (`options.preset` or the session's stored preset), and the route (`options.route`, else the preset's, else `DEFAULT_ROUTE`) into `state` |
 | `approval` | `PolicyApprovalProvider` from the preset's `approval` rules or the `approve` callback |
 | `tool-policy` | `guard` on the tool registry, plus the read-only policy when the preset asks for it |

@@ -10,9 +10,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { brandString } from '@new-harness/brand'
+import { AttachmentService } from '@new-harness/attachment'
+import type { ImageAttachmentRef } from '@new-harness/attachment'
 import { Context } from 'cordis'
 import type { Fiber } from 'cordis'
 import AgentRegistry from '@new-harness/agent'
+import type { AgentId } from '@new-harness/agent'
 import RecordStore from '@new-harness/record'
 import type { CallId, RecordId } from '@new-harness/record'
 import LlmRegistry from '@new-harness/llm'
@@ -21,7 +24,7 @@ import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
 import AgentLoop from '../src/index.ts'
 import type { LoopBinding } from '../src/index.ts'
-import { replayRequests, requestSnapshotHash } from '../src/request.ts'
+import { buildRequest, replayRequests, requestSnapshotHash } from '../src/request.ts'
 import type { RequestSnapshot, RequestSnapshotEvent } from '../src/request.ts'
 
 /** 脚本里「挂起到被 abort 为止」的一步。 */
@@ -977,3 +980,102 @@ test('28) system 变化时写新快照：重放按 hash 分辨两步，section �
   for (const step of replayed) assert.equal(requestSnapshotHash(step.snapshot), step.hash)
   await handle.dispose()
 })
+
+test('29) 图片引用在 buildRequest 里解析成内联字节；无附件服务时报清晰错误', async () => {
+  const app = await boot()
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  // 旧日志（本切片之前）里的内联块仍可派生：没有附件服务时也原样交给适配器。
+  const legacy = app.ctx.records.restore(brandString<RecordId>('legacy'), [{
+    seq: 0,
+    time: Date.now(),
+    type: 'user/message',
+    data: {
+      content: '旧图',
+      blocks: [
+        { type: 'text', text: '旧图' },
+        { type: 'image', mediaType: 'image/png', data: 'BBBB' },
+      ],
+    },
+  }])
+  const legacyBuilt = await buildRequest({
+    ctx: app.ctx,
+    agentId: brandString<AgentId>('agent-legacy'),
+    record: legacy,
+    binding: { record: legacy.id, route: { provider: ROUTE.provider, model: ROUTE.model } },
+    injected: [],
+    scopeKeys: ['agent-legacy'],
+    signal: new AbortController().signal,
+  })
+  assert.deepEqual(legacyBuilt.request.messages, [{
+    role: 'user',
+    content: [
+      { type: 'text', text: '旧图' },
+      { type: 'image', mediaType: 'image/png', data: 'BBBB' },
+    ],
+  }])
+
+  const ref: ImageAttachmentRef = {
+    id: 'a'.repeat(64),
+    mediaType: 'image/png',
+    size: 3,
+    sha256: 'a'.repeat(64),
+  }
+  // 引用形状可以同步写进日志；解析发生在组请求时。
+  record.append('user/message', {
+    content: '看图',
+    blocks: [{ type: 'image', attachment: ref }],
+  })
+
+  const input = {
+    ctx: app.ctx,
+    agentId: brandString<AgentId>('agent-1'),
+    record,
+    binding: binding(app.recordId),
+    injected: [],
+    scopeKeys: ['agent-1'],
+    signal: new AbortController().signal,
+  }
+  await assert.rejects(() => buildRequest(input), /no attachment service is mounted/)
+
+  new StubAttachments(app.ctx)
+  const built = await buildRequest(input)
+  assert.deepEqual(built.request.messages, [{
+    role: 'user',
+    content: [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }],
+  }])
+  // 快照只存派生不出来的输入，不含解析后的字节。
+  assert.equal(JSON.stringify(built.snapshot).includes('AAAA'), false)
+})
+
+/** 只返回固定字节的内存附件 provider，供请求解析测试使用。 */
+class StubAttachments extends AttachmentService {
+  /**
+   * @param ctx - 拥有该 service 的 context。
+   */
+  constructor(ctx: Context) {
+    super(ctx)
+  }
+
+  /**
+   * @param _ref - 已校验的引用。
+   * @param _data - 解码后的字节。
+   */
+  protected async store(_ref: ImageAttachmentRef, _data: Uint8Array): Promise<void> {}
+
+  /**
+   * @param _ref - 要读取的引用。
+   * @returns 固定的 PNG 字节。
+   */
+  async read(_ref: ImageAttachmentRef): Promise<{ mediaType: 'image/png'; data: string }> {
+    return { mediaType: 'image/png', data: 'AAAA' }
+  }
+
+  /**
+   * @param _ref - 要检查的引用。
+   * @returns 恒为 true。
+   */
+  async has(_ref: ImageAttachmentRef): Promise<boolean> {
+    return true
+  }
+}

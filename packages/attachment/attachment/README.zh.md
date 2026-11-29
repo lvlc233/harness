@@ -1,5 +1,5 @@
 ---
-description: "把上传内容保存到 <cwd>/attachments：净化文件名、重名编号、默认 10 MiB 上限。"
+description: "图片附件 seam：内容寻址引用、标准 base64 准入、媒体类型与大小校验，以及 ctx.attachments 服务定义。"
 kind: "package-reference"
 ---
 
@@ -7,65 +7,89 @@ kind: "package-reference"
 
 [English](README.md) | 中文
 
-## Summary
+## 概述
 
-`@new-harness/attachment` 把上传的原始字节保存到 `<cwd>/attachments/`，返回相对 POSIX 路径。文件名只保留安全的 basename，重名加 `-1`、`-2` 后缀，默认上限 10 MiB。不解析 multipart；调用方交字节进来。
+`@new-harness/attachment` 定义图片附件 seam：一个 `ImageAttachmentRef`（id、媒体类型、字节数、sha256 与可选展示名组成的纯 JSON 对象），以及注册为 `ctx.attachments` 的抽象 `AttachmentService`。`put()` 校验 base64 图片、算摘要，把字节交给 provider 的存储；`read()` 取回字节；`has()` 回答引用是否还能解析。本包不碰磁盘、网络或密钥。它的职责是让消息与 record 日志带引用而不是 base64，而 adapter 仍然从请求组装层拿到内联字节。
 
-## Table of Contents
+## 目录
 
-- [Use this package](#use-this-package)
-- [Understand the implementation](#understand-the-implementation)
-- [Further Exploration](#further-exploration)
-- [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
-- [Dev Note](#dev-note)
+- [使用本包](#use-this-package)
+- [理解实现](#understand-the-implementation)
+- [进一步探索](#further-exploration)
+- [模型体验](#model-experience)
+- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [开发备注](#dev-note)
 
 -----
 
 <a id="use-this-package"></a>
-## Use this package
+## 使用本包
+
+挂一个 provider（例如 `@new-harness/attachment-local`），然后通过 `ctx.attachments` 调用：
 
 ```text
-import { listAttachments, saveAttachment } from '@new-harness/attachment'
+import { AttachmentService, AttachmentError } from '@new-harness/attachment'
+import type { ImageAttachmentRef } from '@new-harness/attachment'
 
-const saved = await saveAttachment(cwd, 'note.txt', bytes)
-// { path: 'attachments/note.txt', bytes: 5 }
-await listAttachments(cwd)
+const ref: ImageAttachmentRef = await ctx.attachments.put({
+  mediaType: 'image/png',
+  data: 'iVBORw0KGgo=', // 标准 base64，不带 data: 前缀
+  name: 'cat.png',
+})
+
+await ctx.attachments.has(ref) // provider 仍持有字节时为 true
+const stored = await ctx.attachments.read(ref) // { mediaType, data }
 ```
 
-Web host 提供 `POST /api/attach?name=<file>` 接收原始 body。
+provider 实现三个存储方法：
 
-## Understand the implementation
+```text
+class MyAttachments extends AttachmentService {
+  protected async store(ref: ImageAttachmentRef, bytes: Uint8Array): Promise<void> { /* ... */ }
+  async read(ref: ImageAttachmentRef): Promise<StoredImage> { /* ... */ }
+  async has(ref: ImageAttachmentRef): Promise<boolean> { /* ... */ }
+}
+// new MyAttachments(ctx) 注册 ctx.attachments
+```
 
-`sanitizeName` 取 basename（兼容两种分隔符），把不安全字符换成 `_`，去掉开头点，拒绝空名或纯点名，长度上限 120。`uniqueName` 探测目录，在扩展名前追加数字后缀。`saveAttachment` 检查大小、创建 `attachments/`、写字节、返回相对路径。`listAttachments` 返回排序后的文件名，目录不存在时返回空数组。
+`put()` 抛带稳定 `code` 的 `AttachmentError`：`UNSUPPORTED_MEDIA_TYPE`、`INVALID_BASE64`、`EMPTY_IMAGE`、`TOO_LARGE`。`sha256` 不是 64 位小写十六进制的引用会在构造任何路径前被 `refSha256()` 拒绝。
 
-## Further Exploration
+## 理解实现
 
-- [`@new-harness/cli`](../../../apps/cli/README.md)——暂不支持上传；文件由工具读取。
-- [`apps/web`](../../../apps/web/README.md)——上传端点与 Attach 按钮。
+`AttachmentService` 拥有校验、摘要与引用形状；provider 只负责持久化与读回字节。接受的媒体类型是 `image/png`、`image/jpeg`、`image/webp`、`image/gif`；默认上限 10 MiB，provider 可以通过构造函数给更小的 `maxBytes`。`put()` 解码标准 base64（长度是 4 的倍数、填充只在末尾），拒绝空输入，对解码后的字节算 sha256，并让 `id` 等于该摘要。校验发生在写入之前，被拒绝的图片不会落任何东西。
 
-## Model Experience
+引用刻意既不含路径也不含 URL：`id` 是不透明内容地址，所有读取方都必须走 `read()`（或未来 provider 的路径解析）。`imageExtension()` 把媒体类型映射到 `.png` / `.jpg` / `.webp` / `.gif`，provider 用它挑文件名。
 
-### What the model sees
+## 进一步探索
 
-只看到宿主放进 prompt 的路径（`[attached: attachments/note.txt]`）；字节不进入上下文。
+- [`@new-harness/attachment-local`](../attachment-local/README.zh.md)——本地 provider：`<home>/attachments/<sha256>.<ext>`、原子写、读时核对摘要。
+- [`@new-harness/llm`](../../core/llm/README.zh.md)——`ImageBlock` 携带附件引用或内联字节。
+- [`@new-harness/record`](../../core/record/README.zh.md)——`appendUserMessage()` 把内联图片归一成引用。
+- [`@new-harness/loop`](../../agent/loop/README.zh.md)——`buildRequest()` 把引用解析成内联字节交给 adapter。
 
-### Token effect
+## 模型体验
 
-附件增加一行路径，不是文件内容。
+### 模型看到什么
 
-### KV Cache effect
+模型看不到引用：loop 在 adapter 映射请求之前，把每个附件引用解析成内联 base64。日志里只留引用。
 
-无。
+### Token 影响
 
-## Known Limitations and Deferred Work
+引用本身不增加 token。图片字节只在请求里到达 provider，视觉 token 的账由 provider 记。
 
-- **只有原始字节。** 不解析 multipart/form-data。
-- **不检查内容。** 扩展名与 MIME 都不验证。
-- **不清理。** 附件会在工作目录里累积。
-- **只在本地磁盘。** 没有对象存储或签名 URL。
-- **命名冲突是设计。** `a.txt` 与 `a-1.txt` 可以同时存在，这是有意的。
+### KV Cache 影响
 
-## Dev Note
+无。服务不持有提示词状态。
 
-这个包是一个小存储策略，与 HTTP 层分开，让 CLI 或 SDK 以后也能用同一套命名规则附加文件。
+## 已知限制与延期工作
+
+- **只收光栅图。** 没有文件、音频或视频；媒体类型由调用方声明，不从字节嗅探。
+- **不解码图片。** `put()` 不解析光栅，所以头部合法但内容坏掉的 PNG 也会被收下；像素与尺寸上限留到后续切片。
+- **没有 offload 预算。** 没有按请求的图片数量/字节预算，也没有被省略图片的文本占位。
+- **没有保留策略。** 内容寻址的字节会一直在，直到本包之外的某个东西删掉它们；seam 没有列表、GC 或引用计数。
+- **整段解码。** `put()` 把完整 base64 字符串与解码缓冲读进内存，不流式处理。
+- **没有 UI 上传。** 本切片不接受浏览器上传；`POST /api/attach` 仍是宿主另一条旧的文件上传路径。
+
+## 开发备注
+
+这个 seam 让 `llm`、`record`、`loop` 在没有存储后端依赖的情况下对同一个可序列化图片形状达成一致。`id = sha256` 是有意的简化：去重与损坏校验因此免费；以后的 provider 可以加一个独立的不透明 id，而不改变日志形状。

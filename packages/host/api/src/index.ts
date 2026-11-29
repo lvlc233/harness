@@ -8,13 +8,14 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { saveAttachment } from '@new-harness/attachment'
 import type { Harness } from '@new-harness/base'
 import { projectTurns } from '@new-harness/session-projection'
 import type { TurnSummary } from '@new-harness/session-projection'
 import type { ApprovalBroker } from './approval.ts'
+import { saveAttachment } from './attach.ts'
 
 export * from './approval.ts'
+export * from './attach.ts'
 
 /** `GET /api/status` 的状态载荷。 */
 export interface StatusPayload {

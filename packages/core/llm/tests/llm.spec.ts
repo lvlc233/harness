@@ -255,6 +255,18 @@ test('4b) 内容块通过校验，块数组原样（深拷贝后冻结）交给 
 
   assert.deepEqual(seen[0]?.messages[0]?.content, blocks)
   assert.ok(Object.isFrozen(seen[0]?.messages[0]?.content), '块数组与字符串正文一样被冻结')
+
+  // 新形状：只带附件引用的块也能通过校验，交给适配器前由 loop 解析。
+  const attachment = {
+    id: 'a'.repeat(64),
+    mediaType: 'image/png' as const,
+    size: 3,
+    sha256: 'a'.repeat(64),
+  }
+  await ctx.llm.call(chatRequest({
+    messages: [{ role: 'user', content: [{ type: 'image', attachment }] }],
+  }))
+  assert.deepEqual(seen[1]?.messages[0]?.content, [{ type: 'image', attachment }])
 })
 
 test('5) stream 原样透传 provider 的事件与顺序', async () => {

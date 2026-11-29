@@ -335,7 +335,9 @@ class LoopDriver implements AgentDriver {
       input: entry.content,
       ...(entry.source === undefined ? {} : { source: entry.source }),
     })
-    record.append('user/message', { content: entry.content })
+    // 纯文本也走同一条异步写入：写入口只有一个，图片的 inline→ref 归一留在
+    // record 层，loop 不重复判断。
+    await record.appendUserMessage({ content: entry.content })
     const maxSteps = binding.maxSteps ?? DEFAULT_MAX_STEPS
     for (let step = 0; step < maxSteps; step += 1) {
       this.#turnSteps += 1

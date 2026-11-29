@@ -5,6 +5,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { brandString } from '@new-harness/brand'
+import { AttachmentService } from '@new-harness/attachment'
+import type { ImageAttachmentRef } from '@new-harness/attachment'
 import { Context } from 'cordis'
 import RecordStore from '../src/index.ts'
 import type { CallId, Message, RecordEvent, RecordId } from '../src/index.ts'
@@ -101,27 +103,115 @@ test('user content blocks survive derivation, plain text keeps the old shape', a
   const ctx = await boot()
   const record = ctx.records.create(rid('r4b'))
   record.append('user/message', { content: '看图' })
-  record.append('user/message', {
+  const inline = { type: 'image', mediaType: 'image/png', data: 'AAAA' } as const
+  assert.throws(
+    () => record.append('user/message', {
+      content: '看图',
+      blocks: [{ type: 'text', text: '看图' }, inline],
+    } as never),
+    /appendUserMessage\(\)/,
+    '同步 append 不能把 base64 写进日志',
+  )
+  // 没有附件服务时仍然拒绝内联图片，而不是悄悄落盘。
+  await assert.rejects(
+    () => record.appendUserMessage({
+      content: '看图',
+      blocks: [{ type: 'text', text: '看图' }, inline],
+    }),
+    /no attachment service is mounted/,
+  )
+
+  assert.deepEqual(record.deriveMessages(), [{ role: 'user', content: '看图' }])
+  assert.equal(record.events()[1], undefined, '被拒绝的写入不产生 event')
+  assert.ok(Object.isFrozen(record.events()[0]?.data))
+})
+
+test('appendUserMessage 把内联图片归一成引用，派生与回放保留引用', async () => {
+  const ctx = await boot()
+  const attachments = new StubAttachments(ctx)
+  const record = ctx.records.create(rid('r4c'))
+  const event = await record.appendUserMessage({
     content: '看图',
     blocks: [
       { type: 'text', text: '看图' },
-      { type: 'image', mediaType: 'image/png', data: 'AAAA' },
+      { type: 'image', mediaType: 'image/png', data: 'AAAA', name: 'cat.png' },
     ],
   })
 
-  assert.deepEqual(record.deriveMessages(), [
-    { role: 'user', content: '看图' },
-    {
-      role: 'user',
-      content: '看图',
-      blocks: [
-        { type: 'text', text: '看图' },
-        { type: 'image', mediaType: 'image/png', data: 'AAAA' },
-      ],
-    },
-  ])
-  assert.ok(Object.isFrozen(record.events()[1]?.data), '带块的事件负载同样被冻结')
+  const blocks = (event.data as { blocks: readonly { type: string; attachment?: ImageAttachmentRef }[] }).blocks
+  assert.equal(blocks[1]?.type, 'image')
+  const ref = blocks[1]?.attachment
+  assert.ok(ref)
+  assert.equal(ref.mediaType, 'image/png')
+  assert.equal(ref.size, 3)
+  assert.equal(ref.name, 'cat.png')
+  assert.equal(attachments.refs.length, 1)
+  assert.equal(ref.id, ref.sha256)
+  assert.equal('data' in (blocks[1] as object), false, '日志里不保留 base64')
+
+  assert.deepEqual(record.deriveMessages(), [{
+    role: 'user',
+    content: '看图',
+    blocks: [{ type: 'text', text: '看图' }, { type: 'image', attachment: ref }],
+  }])
+
+  // 派生出来的消息（带引用）可以原样写回，不需要解析。
+  await record.appendUserMessage({ content: '再看', blocks: [{ type: 'image', attachment: ref }] })
+  const replayed = record.events().at(-1)?.data as { blocks: readonly { attachment: ImageAttachmentRef }[] }
+  assert.deepEqual(replayed.blocks[0]?.attachment, ref)
+
+  // 纯文本写入不碰附件服务。
+  const before = attachments.refs.length
+  await record.appendUserMessage({ content: '纯文本' })
+  assert.equal(attachments.refs.length, before)
 })
+
+test('appendUserMessage 在无附件服务时纯文本仍可写', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r4d'))
+  await record.appendUserMessage({ content: 'hi' })
+  assert.deepEqual(record.deriveMessages(), [{ role: 'user', content: 'hi' }])
+})
+
+/** 只保存在内存里的附件 provider，供 record 归一测试使用。 */
+class StubAttachments extends AttachmentService {
+  /** 写入过的引用，按顺序。 */
+  readonly refs: ImageAttachmentRef[] = []
+  /** sha256 → base64 字节。 */
+  readonly bytes = new Map<string, string>()
+
+  /**
+   * @param ctx - 拥有该 service 的 context。
+   */
+  constructor(ctx: Context) {
+    super(ctx)
+  }
+
+  /**
+   * @param ref - 已校验的引用。
+   * @param data - 解码后的字节。
+   */
+  protected async store(ref: ImageAttachmentRef, data: Uint8Array): Promise<void> {
+    this.refs.push(ref)
+    this.bytes.set(ref.sha256, Buffer.from(data).toString('base64'))
+  }
+
+  /**
+   * @param ref - 要读取的引用。
+   * @returns 存进去的 MIME 与字节。
+   */
+  async read(ref: ImageAttachmentRef): Promise<{ mediaType: 'image/png'; data: string }> {
+    return { mediaType: 'image/png', data: this.bytes.get(ref.sha256) ?? '' }
+  }
+
+  /**
+   * @param ref - 要检查的引用。
+   * @returns 是否写过该引用。
+   */
+  async has(ref: ImageAttachmentRef): Promise<boolean> {
+    return this.bytes.has(ref.sha256)
+  }
+}
 
 test('custom projections override built-ins and can be unregistered', async () => {
   const ctx = await boot()

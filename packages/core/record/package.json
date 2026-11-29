@@ -9,10 +9,12 @@
     "./types": "./src/types.ts"
   },
   "peerDependencies": {
+    "@new-harness/attachment": "*",
     "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
+    "@new-harness/attachment": "*",
     "@new-harness/brand": "*",
     "cordis": "^4.0.0-rc.13"
   }

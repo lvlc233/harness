@@ -21,7 +21,25 @@ import type {
   RecordSeq,
   AssistantToolCall,
   CallId,
+  UserMessageBlockInput,
+  UserMessageInput,
 } from './types.ts'
+
+/** 同步 `append()` 禁止写入的图片形状：还没归一成引用。 */
+interface InlineImageCarrier {
+  readonly type: 'image'
+  readonly data?: unknown
+}
+
+/**
+ * 判断一段用户消息块里是否还有未归一的内联图片。
+ * @param blocks - 调用方交给同步 `append()` 的内容块。
+ * @returns 存在 `{ type: 'image', data }` 块时为 true。
+ */
+function hasInlineImage(blocks: unknown): boolean {
+  if (!Array.isArray(blocks)) return false
+  return blocks.some((block: InlineImageCarrier) => block?.type === 'image' && block.data !== undefined)
+}
 
 declare module 'cordis' {
   interface Events {
@@ -182,6 +200,12 @@ export class Record {
     if (this.detached) {
       throw new Error(`record "${this.id}" has been removed from its store`)
     }
+    if (type === 'user/message' && hasInlineImage((data as { blocks?: unknown }).blocks)) {
+      throw new Error(
+        'record user/message blocks with inline image data must be written through record.appendUserMessage(); '
+          + 'the log only stores attachment references',
+      )
+    }
     if (options.surface === 'replace') {
       const { startSeq, endSeq } = options
       if (startSeq === undefined || endSeq === undefined) {
@@ -205,6 +229,66 @@ export class Record {
     this.log.push(event)
     this.store.publishAppend(this, event)
     return event
+  }
+
+  /**
+   * 写入一条用户消息，把内联图片先落到附件服务再存引用。
+   *
+   * 纯文本或不带块的调用不会碰 `ctx.attachments`；只有出现内联图片时才要求
+   * 服务存在，缺失时明确报错。已经带引用的图片块原样保留，因此从日志派生的
+   * 消息可以再次写回。
+   * @param input - 扁平文本与可选内容块。
+   * @param options - 可选的派生历史表面替换。
+   * @returns 已提交的 `user/message` event。
+   */
+  async appendUserMessage(
+    input: UserMessageInput,
+    options: AppendOptions = {},
+  ): Promise<RecordEvent<'user/message'>> {
+    const blocks = await this.normalizeBlocks(input.blocks)
+    return this.append('user/message', {
+      content: input.content,
+      ...(blocks === undefined ? {} : { blocks }),
+    }, options)
+  }
+
+  /**
+   * 把用户消息块里的内联图片归一成附件引用。
+   * @param blocks - 调用方给的内容块。
+   * @returns 只含文本与附件引用的块；没有给块时为 undefined。
+   */
+  private async normalizeBlocks(
+    blocks: readonly UserMessageBlockInput[] | undefined,
+  ): Promise<readonly MessageBlock[] | undefined> {
+    if (blocks === undefined) return undefined
+    const normalized: MessageBlock[] = []
+    for (const block of blocks) {
+      if (block.type === 'text') {
+        normalized.push({ type: 'text', text: block.text })
+        continue
+      }
+      if ('attachment' in block) {
+        normalized.push({ type: 'image', attachment: block.attachment })
+        continue
+      }
+      const attachments = this.store.attachments()
+      if (attachments === undefined) {
+        throw new Error(
+          'user message contains an inline image but no attachment service is mounted (ctx.attachments); '
+            + 'mount an attachment provider or pass an attachment reference',
+        )
+      }
+      const name = 'name' in block ? block.name : undefined
+      normalized.push({
+        type: 'image',
+        attachment: await attachments.put({
+          mediaType: block.mediaType,
+          data: block.data,
+          ...(name === undefined ? {} : { name }),
+        }),
+      })
+    }
+    return normalized
   }
 
   /**

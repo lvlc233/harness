@@ -27,7 +27,7 @@ import type {
   Record as RecordLog,
   RecordEvent,
 } from '@new-harness/record'
-import type { ChatRequest, LlmMessage, ToolSchema } from '@new-harness/llm'
+import type { ChatRequest, ContentBlock, ImageBlock, LlmMessage, ToolSchema } from '@new-harness/llm'
 import type { LoopBinding } from './types.ts'
 
 /** `buildRequest()` 的入参：这一步的全部材料来源。 */
@@ -179,7 +179,8 @@ type GenerationSource = Pick<ChatRequest, 'reasoningEffort' | 'maxTokens' | 'tem
  * 把 record 派生出来的消息翻译成 llm 的消息形状。
  *
  * user 消息带内容块（目前只可能是图片）时正文改用块数组，其余消息仍用字符串，
- * 适配器因此保持纯文本请求原来的 wire 形状。
+ * 适配器因此保持纯文本请求原来的 wire 形状。record 的图片块只带附件引用，
+ * 解析成内联字节发生在 `buildRequest()` 的请求组装阶段，不在这一步。
  * @param message - record 派生的模型消息。
  * @returns 同角色的 llm 消息；tool 结果带上它应答的调用 id，assistant 带回 tool calls。
  */
@@ -199,9 +200,74 @@ function toLlmMessage(message: Message): LlmMessage {
     }
   }
   if (message.role === 'user' && message.blocks !== undefined && message.blocks.length > 0) {
-    return { role: 'user', content: message.blocks }
+    return {
+      role: 'user',
+      content: message.blocks.map((block): ContentBlock => {
+        if (block.type === 'text') return { type: 'text', text: block.text }
+        // 新日志只会有引用；旧日志里的内联块原样透传，不需要附件服务。
+        if ('attachment' in block) return { type: 'image', attachment: block.attachment }
+        return { type: 'image', mediaType: block.mediaType, data: block.data }
+      }),
+    }
   }
   return { role: message.role, content: message.content }
+}
+
+/** 一块不带内联字节、需要附件服务解析的图片。 */
+type AttachmentImage = Extract<ImageBlock, { attachment: unknown }>
+
+/** 一块不带内联字节、需要附件服务解析的图片。 */
+function isAttachmentImage(block: ContentBlock): block is AttachmentImage {
+  return block.type === 'image' && !('data' in block)
+}
+
+/**
+ * 把消息里的附件引用解析成内联字节，供适配器直接发送。
+ *
+ * 没有任何图片引用时原样返回，不碰 `ctx.attachments`；有引用但服务未挂载时
+ * 显式报错，不静默跳过图片。解析结果只用于本步请求，不进 `request/snapshot`。
+ * @param ctx - 提供 `attachments` 服务的 context。
+ * @param messages - 已组装、尚未发给适配器的消息。
+ * @returns 所有图片块都带内联字节的消息数组。
+ */
+async function resolveAttachmentImages(
+  ctx: Context,
+  messages: readonly LlmMessage[],
+): Promise<readonly LlmMessage[]> {
+  let pending: AttachmentImage | undefined
+  for (const message of messages) {
+    if (typeof message.content === 'string') continue
+    pending = message.content.find(isAttachmentImage)
+    if (pending !== undefined) break
+  }
+  if (pending === undefined) return messages
+
+  const attachments = ctx.get('attachments')
+  if (attachments === undefined) {
+    throw new Error(
+      `image attachment "${pending.attachment.id}" cannot be resolved: no attachment service is mounted `
+        + '(ctx.attachments); mount an attachment provider such as @new-harness/attachment-local',
+    )
+  }
+
+  const resolved: LlmMessage[] = []
+  for (const message of messages) {
+    if (typeof message.content === 'string') {
+      resolved.push(message)
+      continue
+    }
+    const blocks: ContentBlock[] = []
+    for (const block of message.content) {
+      if (!isAttachmentImage(block)) {
+        blocks.push(block)
+        continue
+      }
+      const stored = await attachments.read(block.attachment)
+      blocks.push({ type: 'image', mediaType: stored.mediaType, data: stored.data })
+    }
+    resolved.push({ ...message, content: blocks })
+  }
+  return resolved
 }
 
 /**
@@ -335,11 +401,14 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
   const system = [assembly.system, input.binding.systemPrompt ?? '']
     .filter((part) => part.length > 0)
     .join('\n\n')
+  // 附件引用在 context 组装之后、交给适配器之前解析：压缩与快照都只看到引用，
+  // 内联字节不会写进日志；没有图片引用时这一步不碰 ctx.attachments。
+  const assembledMessages = await resolveAttachmentImages(input.ctx, assembly.messages)
   const request: ChatRequest = {
     route: prepared.route,
     messages: system === ''
-      ? assembly.messages
-      : [{ role: 'system', content: system }, ...assembly.messages],
+      ? assembledMessages
+      : [{ role: 'system', content: system }, ...assembledMessages],
     // 工具面来自组装结果，而不是重新问注册表：deferred 工具的过滤与 context
     // 层贡献的 schema 都在 assembly.tools 里定型。没有工具时整项省略，与旧
     // 日志形状一致。

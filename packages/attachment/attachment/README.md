@@ -1,5 +1,5 @@
 ---
-description: "Save uploaded files under <cwd>/attachments with sanitized names, numeric suffixes for duplicates, and a 10 MiB default cap."
+description: "Image attachment seam: content-addressed references, standard-base64 admission, media-type and size validation, and the ctx.attachments service definition."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/attachment` saves raw uploaded bytes to `<cwd>/attachments/` and returns a relative POSIX path. Names are reduced to a safe basename, duplicates get `-1`, `-2`, suffixes, and the default size cap is 10 MiB. Multipart parsing is not included; callers pass bytes.
+`@new-harness/attachment` defines the image-attachment seam: an `ImageAttachmentRef` (a small JSON object with an id, media type, byte count, sha256, and optional display name) plus the abstract `AttachmentService` registered as `ctx.attachments`. `put()` validates a base64 image, hashes it, and hands the bytes to the provider's storage; `read()` returns the bytes; `has()` answers whether a reference still resolves. The package itself never touches a filesystem, a network, or a credential. Its job is that messages and record logs can carry a reference instead of base64, while adapters still receive inline bytes from the request-assembly layer.
 
 ## Table of Contents
 
@@ -25,47 +25,71 @@ English | [中文](README.zh.md)
 <a id="use-this-package"></a>
 ## Use this package
 
-```text
-import { listAttachments, saveAttachment } from '@new-harness/attachment'
+Mount a provider (for example `@new-harness/attachment-local`), then call the service through `ctx.attachments`:
 
-const saved = await saveAttachment(cwd, 'note.txt', bytes)
-// { path: 'attachments/note.txt', bytes: 5 }
-await listAttachments(cwd)
+```text
+import { AttachmentService, AttachmentError } from '@new-harness/attachment'
+import type { ImageAttachmentRef } from '@new-harness/attachment'
+
+const ref: ImageAttachmentRef = await ctx.attachments.put({
+  mediaType: 'image/png',
+  data: 'iVBORw0KGgo=', // standard base64, no data: prefix
+  name: 'cat.png',
+})
+
+await ctx.attachments.has(ref) // true while the provider still holds the bytes
+const stored = await ctx.attachments.read(ref) // { mediaType, data }
 ```
 
-The web host exposes `POST /api/attach?name=<file>` for raw bodies.
+A provider implements three storage methods:
+
+```text
+class MyAttachments extends AttachmentService {
+  protected async store(ref: ImageAttachmentRef, bytes: Uint8Array): Promise<void> { /* ... */ }
+  async read(ref: ImageAttachmentRef): Promise<StoredImage> { /* ... */ }
+  async has(ref: ImageAttachmentRef): Promise<boolean> { /* ... */ }
+}
+// new MyAttachments(ctx) registers ctx.attachments
+```
+
+`put()` throws `AttachmentError` with a stable `code`: `UNSUPPORTED_MEDIA_TYPE`, `INVALID_BASE64`, `EMPTY_IMAGE`, or `TOO_LARGE`. A reference whose `sha256` is not 64 lowercase hex characters is rejected by `refSha256()` before any path is built.
 
 ## Understand the implementation
 
-`sanitizeName` takes the basename (handling both separators), replaces unsafe characters with `_`, strips leading dots, rejects empty or dot-only names, and caps length at 120. `uniqueName` probes the directory and appends a numeric suffix before the extension. `saveAttachment` checks size, creates `attachments/`, writes the bytes, and returns the relative path. `listAttachments` returns sorted file names or an empty array when the directory is absent.
+`AttachmentService` owns validation, hashing, and the reference shape; the provider only persists and reads bytes. The accepted media types are `image/png`, `image/jpeg`, `image/webp`, and `image/gif`; the default cap is 10 MiB and a provider may pass a smaller `maxBytes` to the constructor. `put()` decodes standard base64 (length multiple of four, padding only at the end), rejects empty input, hashes the decoded bytes with sha256, and sets `id` equal to that digest. The check happens before storage, so a rejected image writes nothing.
+
+The reference is deliberately path-free and URL-free: `id` is an opaque content address, and every reader must go through `read()` (or a provider-specific path resolver in a future slice). `imageExtension()` maps a media type to `.png` / `.jpg` / `.webp` / `.gif`; providers use it to choose a file name.
 
 ## Further Exploration
 
-- [`@new-harness/cli`](../../../apps/cli/README.md) — no uploads yet; files are read by tools.
-- [`apps/web`](../../../apps/web/README.md) — the upload endpoint and Attach button.
+- [`@new-harness/attachment-local`](../attachment-local/README.md) — the local provider: `<home>/attachments/<sha256>.<ext>`, atomic writes, digest-verified reads.
+- [`@new-harness/llm`](../../core/llm/README.md) — `ImageBlock` carries either an attachment reference or inline bytes.
+- [`@new-harness/record`](../../core/record/README.md) — `appendUserMessage()` normalizes inline images into references.
+- [`@new-harness/loop`](../../agent/loop/README.md) — `buildRequest()` resolves references into inline bytes for adapters.
 
 ## Model Experience
 
 ### What the model sees
 
-Only the path the host puts into the prompt (`[attached: attachments/note.txt]`); the bytes stay outside the context.
+The model never sees a reference: the loop resolves every attachment reference into inline base64 before the adapter maps the request. What the log stores is only the reference.
 
 ### Token effect
 
-An attachment adds a path line, not file content.
+References add no tokens of their own. Image bytes reach the provider only in the request, and visual-token accounting stays with the provider.
 
 ### KV Cache effect
 
-None.
+None. The service holds no prompt state.
 
 ## Known Limitations and Deferred Work
 
-- **Raw bytes only.** No multipart/form-data parsing.
-- **No content inspection.** Extension and MIME are not verified.
-- **No cleanup.** Attachments accumulate in the working directory.
-- **Local disk only.** No object storage or signed URLs.
-- **Name collisions by design.** `a.txt` and `a-1.txt` can both exist; that is intentional.
+- **Raster images only.** No files, audio, or video; the media type is declared by the caller, not sniffed from the bytes.
+- **No image decoding.** `put()` does not decode the raster, so a broken PNG with a valid header is accepted; pixel and dimension limits wait for a later slice.
+- **No offload budget.** There is no per-request image count/byte budget and no text placeholder for omitted images.
+- **No retention policy.** Content-addressed bytes stay until something outside this package deletes them; the seam has no listing, GC, or reference counting.
+- **Whole-input decoding.** `put()` reads the complete base64 string and decoded buffer into memory; it does not stream.
+- **No UI upload.** Nothing in this slice accepts a browser upload; `POST /api/attach` remains the host's separate legacy file upload.
 
 ## Dev Note
 
-The package is a small storage policy, separated from the HTTP layer so the CLI or SDK can attach files later with the same naming rules.
+The seam exists so `llm`, `record`, and `loop` can agree on one serializable image shape without depending on a storage backend. `id = sha256` is a deliberate simplification: it makes deduplication and corruption checks free, and a later provider can add a separate opaque id without changing the log shape.

@@ -20,6 +20,7 @@ import type {
   ChatReply,
   ChatRequest,
   FinishReason,
+  ImageBlock,
   LlmCallControls,
   LlmModelInfo,
   LlmModelProbe,
@@ -90,6 +91,37 @@ function isStopList(value: unknown): value is readonly string[] {
 }
 
 /**
+ * 判断一个附件引用是否具备最小形状；只拦明显笔误，不读存储。
+ * @param value - 候选引用。
+ * @returns 引用的 id/sha256 非空且 size 为非负数字时为 true。
+ */
+function isImageAttachmentRef(value: unknown): boolean {
+  if (value === null || typeof value !== 'object') return false
+  const ref = value as { id?: unknown; mediaType?: unknown; size?: unknown; sha256?: unknown }
+  return isNonEmptyString(ref.id)
+    && isNonEmptyString(ref.mediaType)
+    && isNonEmptyString(ref.sha256)
+    && typeof ref.size === 'number'
+    && Number.isInteger(ref.size)
+    && ref.size >= 0
+}
+
+/**
+ * 取出一张图片块里的内联字节。
+ *
+ * 适配器用它把「已解析的图片」和「还没解析的附件引用」在类型上分开：
+ * 返回 undefined 表示这块必须由请求组装层先解析，adapter 不应直接发送。
+ * @param block - 一条消息里的图片块。
+ * @returns MIME 与 base64 字节；块只带附件引用时为 undefined。
+ */
+export function inlineImageData(
+  block: ImageBlock,
+): { readonly mediaType: string; readonly data: string } | undefined {
+  if (!('data' in block)) return undefined
+  return { mediaType: block.mediaType, data: block.data }
+}
+
+/**
  * 校验一条消息的正文：字符串直接通过，块数组必须非空且每块形状合法。
  *
  * 只拦形状，不判语义：哪种角色能带图、某个端点接不接受图片由适配器决定。
@@ -108,11 +140,11 @@ function assertValidContent(role: string, content: unknown): void {
       continue
     }
     if (block?.type === 'image') {
-      if (!isNonEmptyString(block.mediaType)) {
-        invalid('image blocks require a non-empty mediaType')
-      }
-      if (!isNonEmptyString(block.data)) invalid('image blocks require non-empty base64 data')
-      continue
+      // 新形状：只带附件引用；适配器收到前必须由 loop 解析成内联字节。
+      if (isImageAttachmentRef(block.attachment)) continue
+      // 兼容形状：调用方直接给内联 base64。
+      if (isNonEmptyString(block.mediaType) && isNonEmptyString(block.data)) continue
+      invalid('image blocks require either a non-empty mediaType + base64 data, or an attachment reference')
     }
     invalid(`unsupported content block type "${String(block?.type)}"`)
   }

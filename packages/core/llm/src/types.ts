@@ -8,6 +8,8 @@
  * @module @new-harness/llm/types
  */
 
+import type { ImageAttachmentRef } from '@new-harness/attachment'
+
 /** provider 身份：由注册方选定的稳定字符串，例如 `'openai'`。 */
 export type ProviderId = string
 
@@ -37,13 +39,12 @@ export interface TextBlock {
 }
 
 /**
- * 一张内联图片。
+ * 一张内联图片块：base64 字节已经在请求里。
  *
- * 过渡形状：本轮直接带 base64 字节，不引用附件服务，也没有 offload 位置；
- * 下一步接附件服务/offload 时换成附件引用（DSH 的 `ImageBlock.attachment`），
- * 那时改的只是这个形状与各适配器的映射，`LlmContent` 的调用面不变。
+ * 这是适配器唯一认识、也只应该收到的形状。loop 在组请求前把附件引用解析成
+ * 它；适配器映射函数不需要认识附件服务。
  */
-export interface ImageBlock {
+export interface InlineImageBlock {
   /** 块类型判别字段。 */
   readonly type: 'image'
   /** 图片 MIME 类型，例如 `'image/png'`；原样进 data URL 与 `media_type`。 */
@@ -51,6 +52,22 @@ export interface ImageBlock {
   /** base64 编码的图片字节；不带 `data:` 前缀。 */
   readonly data: string
 }
+
+/**
+ * 一张只带附件引用的图片块：字节在 `ctx.attachments` 里，消息与日志只留引用。
+ *
+ * 这是历史消息与请求组装的中间形状；`buildRequest()` 交给适配器前会把它解析成
+ * {@link InlineImageBlock}。直接把它交给 provider 是调用方错误。
+ */
+export interface AttachmentImageBlock {
+  /** 块类型判别字段。 */
+  readonly type: 'image'
+  /** 不可变图片字节的引用。 */
+  readonly attachment: ImageAttachmentRef
+}
+
+/** 一条消息里的图片块：附件引用，或已解析的内联字节（兼容输入）。 */
+export type ImageBlock = InlineImageBlock | AttachmentImageBlock
 
 /** 一条消息里的内容块；本轮只有文本与图片两种。 */
 export type ContentBlock = TextBlock | ImageBlock

@@ -55,7 +55,7 @@ Routes:
 
 ## Understand the implementation
 
-The handler checks `authorize` first and returns 401; otherwise it routes by method and pathname. Requests may target an open session with `x-session-id` (or `?sessionId=`) when the host provides `harnessFor`; unknown ids return 404. Chat rejects concurrent turns on the same session with 409, subscribes to `loop/delta`, `record/append`, `agent/error`, and the approval broker, sends the prompt, awaits idle, unsubscribes, and emits `done`. `createApprovalBroker()` turns a pending `approve` callback into an SSE `approval` event; a client response resolves it, a disconnect or turn end denies the rest. Client disconnect cancels the turn. Attachments are read as a raw body and saved through `@new-harness/attachment`. Turn queries project the current record with `@new-harness/session-projection`.
+The handler checks `authorize` first and returns 401; otherwise it routes by method and pathname. Requests may target an open session with `x-session-id` (or `?sessionId=`) when the host provides `harnessFor`; unknown ids return 404. Chat rejects concurrent turns on the same session with 409, subscribes to `loop/delta`, `record/append`, `agent/error`, and the approval broker, sends the prompt, awaits idle, unsubscribes, and emits `done`. `createApprovalBroker()` turns a pending `approve` callback into an SSE `approval` event; a client response resolves it, a disconnect or turn end denies the rest. Client disconnect cancels the turn. Attachments are read as a raw body and saved by the host's own `attach.ts` helper (`<cwd>/attachments/<name>`, a legacy file-upload path separate from image-message attachments). Turn queries project the current record with `@new-harness/session-projection`.
 
 ## Further Exploration
 

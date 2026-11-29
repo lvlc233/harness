@@ -175,6 +175,10 @@ user input ──> record: user/message
 
 The driver holds no conversation state: `record.deriveMessages()` is the only source of history, which is why a tool result written in step *n* is visible to the request in step *n+1* with no copying. `buildRequest()` uses `assembly.messages` as-is after prepending the system message; the loop adds no messages of its own, and the step loop never assembles system, messages, header or snapshot itself. The snapshot only records the non-derivable inputs, so `replayRequests()` can rebuild each request by re-deriving history from the events before that step.
 
+Image blocks are the one post-assembly step: a record image block carries an `ImageAttachmentRef`, and `buildRequest()` resolves every reference through `ctx.attachments.read()` into inline `{ mediaType, data }` blocks just before the request is handed to the adapter. Resolution happens after compaction and assembly, so neither the events nor `request/snapshot.compacted` ever contain image bytes; a step whose messages hold no reference never touches `ctx.attachments`, and a reference with no mounted attachment service fails the step with an error naming `ctx.attachments` instead of silently dropping the image.
+
+The turn writes `user/message` through `record.appendUserMessage()`, not the synchronous `append()`: the async write is what normalizes an inline image into an attachment reference, and plain-text turns take the same path.
+
 ### Streaming
 
 Each step consumes `ctx.llm.stream` instead of waiting for a whole reply. `text-delta` events are re-emitted as `loop/delta(agent, text)` for incremental UIs, and the same events are aggregated into one `assistant/message` record entry. `tool-call` events and the `done` terminal event are collected the same way; an `error` or `aborted` terminal event writes one `assistant/attempt` line with its code and fails the step. The registry guarantees the stream ends in a terminal event, so the step never waits for an ending that will not come. Record and persistence formats do not change.
@@ -243,7 +247,7 @@ Every request in the turn is rebuilt from this log, and the log is the only dura
 | [`src/index.ts`](src/index.ts) | `AgentLoop` service and driver registration; `LoopDriver` with binding validation, the turn/step loop, terminal-event handling, tool execution, and error compensation |
 | [`src/request.ts`](src/request.ts) | `buildRequest()` — the single request construction point (history translation, compaction, context assembly, `prepareCall()`, system message) — plus `requestHeader()`, `requestSnapshotHash()`, `requestSnapshotEvent()` and `replayRequests()`; `BuildRequestInput`, `BuiltRequest`, `RequestHeader`, `RequestSnapshot`, `RequestSnapshotEvent`, `ReplayedRequest` |
 | [`src/types.ts`](src/types.ts) | `LoopBinding`: `record`, `route`, optional `maxSteps` and `maxParallelToolCalls` |
-| [`tests/loop.spec.ts`](tests/loop.spec.ts) | the twenty-eight behavior contracts: rounds and history, binding failures, provider failures and stable codes, cancel, dispose, ReAct tool turns, `maxSteps`, injection, schemas, the per-step tool face, the request shape, and request snapshots with their rebuild |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | the twenty-nine behavior contracts: rounds and history, binding failures, provider failures and stable codes, cancel, dispose, ReAct tool turns, `maxSteps`, injection, schemas, the per-step tool face, the request shape, and request snapshots with their rebuild |
 
 </details>
 
@@ -256,7 +260,7 @@ The package-level contract is enough for most consumers; read these when you nee
 
 - [`src/index.ts`](src/index.ts) — the driver: one validation function, one run loop, one turn function.
 - [`src/request.ts`](src/request.ts) — the one place a step's `ChatRequest`, `request/header` and `request/snapshot` are constructed, and the `replayRequests()` side that rebuilds them from a record.
-- [`tests/loop.spec.ts`](tests/loop.spec.ts) — the twenty-eight behavior contracts, driven by a scripted provider with no network.
+- [`tests/loop.spec.ts`](tests/loop.spec.ts) — the twenty-nine behavior contracts, driven by a scripted provider with no network.
 - [`src/types.ts`](src/types.ts) — the three required and two optional fields of a binding.
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts) — a runnable ReAct turn: scripted provider, one tool, no network.
 
@@ -294,6 +298,7 @@ These are current constraints of the contract, not a task backlog.
 - **The driver holds no state of its own.** Anything not written to the record — including injects not yet drained — cannot be recovered; a new agent bound to the same record continues from the log, but an in-memory context is lost with the old agent.
 - **`request/header.tools` records names only.** It holds the step's tool names in schema order, not the schemas themselves; the full schemas of the step live in `request/snapshot.tools` (written only when the non-derivable inputs change). Call arguments are in the assistant message that requested them.
 - **The snapshot does not carry messages.** Rebuilding a step needs the record-derived history as of that step; a later edit to history events changes the rebuild. The rebuild also assumes no `surface: 'replace'` hidden ranges and no custom `registerProjection()` overrides, and mirrors `ctx.context.assemble()`'s injection placement — a hook or context change that rewrites messages would make the rebuilt request differ from what was sent.
+- **Replay keeps attachment references.** `replayRequests()` is pure and performs no I/O, so a rebuilt request that contains images still carries `ImageAttachmentRef` blocks; resolving them through `ctx.attachments` is a separate step before an adapter could send the request.
 - **Compaction stores its output per step.** When `binding.compact` is configured, `request/snapshot.compacted` holds the compactor's messages and the dedup hash changes with them, so those steps write the compacted history each time; nothing derives it from the record.
 - **Compensation results are synthetic.** When a tool batch is aborted, the `tool/result` entries read `tool execution failed: <detail>`; the original cause is only visible in the `agent/error`, not in the log.
 - **No persistence.** Records live in `ctx.records` in memory; the loop neither writes nor reads anything beyond that service.
@@ -309,6 +314,6 @@ These are current constraints of the contract, not a task backlog.
 - `npm test` — contract tests under `packages/**/tests/*.spec.ts`.
 - `npx tsx tmp/loop-demo.ts` — prints a scripted ReAct turn's record events, derived history, and agent phase; no network.
 
-The driver stays one path on purpose. Adding recursion, a second model call shape, or compaction means writing a different driver and registering it, not growing this file. The twenty-eight contract tests are the reference for the behavior described above.
+The driver stays one path on purpose. Adding recursion, a second model call shape, or compaction means writing a different driver and registering it, not growing this file. The twenty-nine contract tests are the reference for the behavior described above.
 
 </details>

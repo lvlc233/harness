@@ -3,14 +3,14 @@
  *
  * 行顺序等价于拆分前 `@new-harness/base` 单函数里的挂载顺序：
  * records → llm → context → tools → scope → agent-relation → session-persistence
- * → session → approval → tool-policy → agent → agent-loop → llm-providers。
+ * → attachments → session → approval → tool-policy → agent → agent-loop → llm-providers。
  * 拆分前 provider 排在 subagents 之后，subagents 现在归 host 包；provider 只往
  * `ctx.llm` 里放工厂，先于 host 行挂载不影响任何行为。
  *
  * 这些行不产生工具，也不读宿主文件之外的东西：provider 配置读 `<home>/llm.json`
  * 并把诊断写进 `state.llmWarnings`，会话元数据读 `<home>/sessions/` 解析出
- * preset 与路由。`session` 行把要打开的会话 id 留在 `state.requestedSession`，
- * 真正的 `open()` 由入口在组装完成后调用。
+ * preset 与路由，图片附件落在 `<home>/attachments/`。`session` 行把要打开的会话
+ * id 留在 `state.requestedSession`，真正的 `open()` 由入口在组装完成后调用。
  *
  * @module @new-harness/bundle-core
  */
@@ -18,6 +18,7 @@
 import AgentRegistry from '@new-harness/agent'
 import AgentRelationRegistry from '@new-harness/agent-relation'
 import { PolicyApprovalProvider } from '@new-harness/approval-policy'
+import { LocalAttachmentService } from '@new-harness/attachment-local'
 import ContextRegistry from '@new-harness/context'
 import LlmRegistry from '@new-harness/llm'
 import type { ModelRoute } from '@new-harness/llm'
@@ -93,6 +94,13 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     id: 'session-persistence',
     mount: (ctx, input) => {
       new SessionPersistence(ctx, { home: input.home })
+    },
+  },
+  {
+    id: 'attachments',
+    mount: (ctx, input) => {
+      // 图片附件按 home 隔离，落在 <home>/attachments/<sha256>.<ext>。
+      new LocalAttachmentService(ctx, { home: input.home })
     },
   },
   {

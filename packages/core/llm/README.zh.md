@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/llm` 提供 `ctx.llm`：一个 `LlmRegistry` 服务，拥有 provider 注册表，按最小契约校验 `ChatRequest`，把请求深拷贝并冻结，按 `route.provider` 构建 provider，然后要么原样转发该 provider 的 `StreamEvent` 流，要么把它聚合成一条 `ChatReply`。`LlmMessage.content` 是 `LlmContent`：纯文本字符串，或非空的内容块数组——本轮有 `text` 块与内联 base64 的 `image` 块，因此一轮用户输入可以把图片交给模型，而纯文本请求的字节一点也不变。注册表只校验块的形状，wire 映射由各适配器负责。它转发的每条流都以恰好一个终止事件结束——成功是 `done`，失败是 `error`，取消是 `aborted`；适配器用 `LlmProviderError` 分类失败，因此调用方按稳定码分支，不解析错误文本。本包不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在它们自己的闭包里。provider 也可以从一份描述挂载——身份、环境变量名、展示用模型目录，以及可选的 `resolveModel`/`probeModels` 钩子——再叠加可选配置。合并后的目录是展示面：`listProviders()`、`listModels()` 与 `resolveModel()` 读它，供 `/api/models` 与 UI 列目录。调用面是另一条路：`prepareCall()` await 适配器的 `resolveModel` 钩子，拿该精确模型的能力来校验或物化调用参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`），但不猜默认值；适配器没有钩子或钩子返回 undefined 时按「模型未列出」处理，不做模型级校验。`discoverModels(provider)` 则向端点询问它实际提供哪些模型。loop、工具执行器或 UI 需要一种不绑定提供方的模型调用方式时，挂载它。挂载服务不会启动任何东西；在注册 provider 之前，`stream()` 抛 `LLM_NO_PROVIDER`，`call()` 以它拒绝。
+`@new-harness/llm` 提供 `ctx.llm`：一个 `LlmRegistry` 服务，拥有 provider 注册表，按最小契约校验 `ChatRequest`，把请求深拷贝并冻结，按 `route.provider` 构建 provider，然后要么原样转发该 provider 的 `StreamEvent` 流，要么把它聚合成一条 `ChatReply`。`LlmMessage.content` 是 `LlmContent`：纯文本字符串，或非空的内容块数组——本轮有 `text` 块与 `image` 块，图片既可以是附件引用，也可以是兼容的内联 base64 形状。因此一轮用户输入可以把图片交给模型，而纯文本请求的字节一点也不变；引用由 loop 在发出前解析，注册表与适配器看到的仍是内联字节。注册表只校验块的形状，wire 映射由各适配器负责。它转发的每条流都以恰好一个终止事件结束——成功是 `done`，失败是 `error`，取消是 `aborted`；适配器用 `LlmProviderError` 分类失败，因此调用方按稳定码分支，不解析错误文本。本包不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在它们自己的闭包里。provider 也可以从一份描述挂载——身份、环境变量名、展示用模型目录，以及可选的 `resolveModel`/`probeModels` 钩子——再叠加可选配置。合并后的目录是展示面：`listProviders()`、`listModels()` 与 `resolveModel()` 读它，供 `/api/models` 与 UI 列目录。调用面是另一条路：`prepareCall()` await 适配器的 `resolveModel` 钩子，拿该精确模型的能力来校验或物化调用参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`），但不猜默认值；适配器没有钩子或钩子返回 undefined 时按「模型未列出」处理，不做模型级校验。`discoverModels(provider)` 则向端点询问它实际提供哪些模型。loop、工具执行器或 UI 需要一种不绑定提供方的模型调用方式时，挂载它。挂载服务不会启动任何东西；在注册 provider 之前，`stream()` 抛 `LLM_NO_PROVIDER`，`call()` 以它拒绝。
 
 ## 目录
 
@@ -143,7 +143,7 @@ const reply = await ctx.llm.call({
 
 ### 在消息里带图片
 
-`LlmMessage.content` 是纯文本字符串，或非空的内容块数组。本轮有两种块：`{ type: 'text', text }` 与 `{ type: 'image', mediaType, data }`，其中 `data` 是不带 `data:` 前缀的 base64 字节。图片是过渡形状——下一步接附件服务与图片 offload 时，改的只是块形状与适配器映射。字符串仍然是字符串，纯文本请求的 wire 字节不变。
+`LlmMessage.content` 是纯文本字符串，或非空的内容块数组。有两种块：`{ type: 'text', text }` 与 `image` 块。`image` 块有两种形状——`{ type: 'image', attachment }`，其中 `attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef`；以及兼容的内联形状 `{ type: 'image', mediaType, data }`，`data` 是不带 `data:` 前缀的标准 base64。带引用的块是消息/请求的中间形状：`@new-harness/loop` 通过 `ctx.attachments.read()` 解析它，只把内联形状交给适配器。字符串仍然是字符串，纯文本请求的 wire 字节不变。
 
 ```text
 import type { LlmContent } from './src/index.ts'
@@ -156,7 +156,7 @@ const content: LlmContent = [
 await ctx.llm.call({ route, messages: [{ role: 'user', content }] })
 ```
 
-注册表只校验块的形状：数组必须非空，`text` 块要有字符串 `text`，`image` 块要有非空 `mediaType` 与非空 base64 `data`，未知 `type` 报 `LLM_INVALID_REQUEST`。哪种角色能带图片、块怎么落到 wire 上由适配器决定：OpenAI 兼容适配器把图片块映射成 `image_url` data URL，Anthropic 映射成 base64 `image` source，两者都只接受 `role: 'user'` 上的图片，工具结果仍是文本。
+注册表只校验块的形状：数组必须非空，`text` 块要有字符串 `text`，`image` 块要么带非空附件引用，要么带非空 `mediaType` 与非空 base64 `data`，未知 `type` 报 `LLM_INVALID_REQUEST`。哪种角色能带图片、块怎么落到 wire 上由适配器决定：OpenAI 兼容适配器把内联图片块映射成 `image_url` data URL，Anthropic 映射成 base64 `image` source，两者都只接受 `role: 'user'` 上的图片，工具结果仍是文本。未解析的引用块到达适配器会报 `INVALID_REQUEST`；`inlineImageData()` 是适配器共用的守卫。
 
 ### 流式转发事件
 
@@ -203,7 +203,7 @@ const live = await ctx.llm.discoverModels('deepseek')
 
 - `route.provider` 与 `route.model` 去掉首尾空白后必须非空。
 - `messages` 必须是非空数组。
-- 每条消息的 `content` 必须是字符串或非空内容块数组：`text` 块要有字符串 `text`，`image` 块要有非空 `mediaType` 与非空 base64 `data`，未知块 `type` 直接拒绝。
+- 每条消息的 `content` 必须是字符串或非空内容块数组：`text` 块要有字符串 `text`，`image` 块要么带非空附件引用，要么带非空 `mediaType` 与非空 base64 `data`，未知块 `type` 直接拒绝。
 - `role: 'tool'` 消息必须带非空的 `toolCallId`。
 - `toolCalls` 只能出现在 `assistant` 消息上，必须是数组，每项要有非空 `callId`、非空 `name` 与字符串 `arguments`。
 - 给出 `maxTokens` 时，它必须是正整数。
@@ -395,7 +395,7 @@ discoverModels(provider):
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `LlmRegistry`：注册、`mountProvider`、`configure`、`listProviders`、`listModels`、`resolveModel`（展示面）、`prepareCall`（向适配器取能力）、`discoverModels`、`mergeModelCatalog`、`has`、`stream`、`call`、描述与配置校验、目录合并、拷贝与冻结、终止事件转发、错误归一、`ctx.llm` 增强与默认导出 |
-| [`src/types.ts`](src/types.ts) | `ProviderId`、`ModelRoute`、`LlmRole`、`TextBlock`、`ImageBlock`、`ContentBlock`、`LlmContent`、`LlmMessage`、`ToolSchema`、`LlmUsage`、`ChatRequest`、`FinishReason`、`ToolCall`、`LlmFailureCode`、`LlmProviderFailureCode`、`StreamEvent`、`ChatReply`、`LlmProvider`、`ProviderFactory`、`LlmInputModality`、`LlmSystemPromptUpdate`、`LlmReasoningEffort`、`LlmModelInfo`、`LlmProbeRoute`、`LlmModelProbeInput`、`LlmModelProbe`、`LlmModelResolveInput`、`LlmModelResolver`、`LlmProviderDescriptor`、`LlmProviderConfig`、`LlmProviderInfo`、`LlmCallControls`、`LlmPreparedCall`、`LlmProviderCreateInput`、`LlmProviderBuilder`、`LlmErrorCode`、`LlmProviderError`、`LlmError` |
+| [`src/types.ts`](src/types.ts) | `ProviderId`、`ModelRoute`、`LlmRole`、`TextBlock`、`InlineImageBlock`、`AttachmentImageBlock`、`ImageBlock`、`ContentBlock`、`LlmContent`、`LlmMessage`、`ToolSchema`、`LlmUsage`、`ChatRequest`、`FinishReason`、`ToolCall`、`LlmFailureCode`、`LlmProviderFailureCode`、`StreamEvent`、`ChatReply`、`LlmProvider`、`ProviderFactory`、`LlmInputModality`、`LlmSystemPromptUpdate`、`LlmReasoningEffort`、`LlmModelInfo`、`LlmProbeRoute`、`LlmModelProbeInput`、`LlmModelProbe`、`LlmModelResolveInput`、`LlmModelResolver`、`LlmProviderDescriptor`、`LlmProviderConfig`、`LlmProviderInfo`、`LlmCallControls`、`LlmPreparedCall`、`LlmProviderCreateInput`、`LlmProviderBuilder`、`LlmErrorCode`、`LlmProviderError`、`LlmError` |
 | [`tests/llm.spec.ts`](tests/llm.spec.ts) | 三十一条契约测试，全部对着脚本化的 provider |
 
 </details>
@@ -440,7 +440,7 @@ discoverModels(provider):
 - **流中途失败会丢掉聚合结果。** `call()` 直接拒绝，已经拿到的文本也没了；在意部分输出就用 `stream()`。
 - **一个 provider 一个注册槽位。** 最后注册的生效；没有优先级列表，也没有多 provider 路由。
 - **`has()` 不看模型。** 注册过的 provider 对任何模型名都答 `has()` 为真，包括它自己会拒绝的那些。
-- **图片块是内联 base64。** 字节就在消息里；没有附件服务、没有持久化图片 offload、也没有按请求的图片字节预算。换成附件引用时只改这个块形状与适配器映射。
+- **图片字节在本包之外解析。** `ImageBlock` 可以携带附件引用，但适配器只接受内联形状；通过 `ctx.attachments.read()` 解析引用是 `@new-harness/loop` 的职责。本包没有按请求的图片字节预算，也没有 offload。
 - **图片只在 user 消息上合法。** 三个适配器对 `system`、`assistant`、`tool` 上的 `image` 块报 `INVALID_REQUEST`，而不是把图片丢掉；工具结果仍是文本。
 - **压缩预算只算文本。** 共用压缩包按文本字符计量；图片字节不计入预算，也不会被截断。
 - **展示目录不是白名单。** 没出现在 `models` 里的模型仍原样转发给 provider；它在调用面受什么校验取决于适配器的 `resolveModel` 钩子，`resolveModel()` 对它返回 `undefined`。

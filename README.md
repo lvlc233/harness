@@ -64,8 +64,9 @@
 | shell | `@new-harness/shell` | `shell-local` | `tool-shell` |
 | 沙箱 | `@new-harness/sandbox` | `sandbox-local` | `shell-local` |
 | 审批 | `@new-harness/approval` | `approval-policy` | `tool-shell`、`jobs` |
+| 图片附件 | `@new-harness/attachment` | `attachment-local` | `record`、`loop` |
 
-注意：`sandbox-local` 是 spawn 前的策略门（root + deny 子串），**不是 OS 隔离**。
+注意：`sandbox-local` 是 spawn 前的策略门（root + deny 子串），**不是 OS 隔离**。图片附件按内容寻址落在 `<home>/attachments/<sha256>.<ext>`；record 与日志只存引用，loop 组请求时才通过 `ctx.attachments` 解析成内联字节交给适配器。
 
 ### provider 配置
 

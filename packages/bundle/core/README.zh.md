@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/bundle-core` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，装的是所有其它能力都依赖的服务——`RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`ScopeRegistry`、`AgentRelationRegistry`、`AgentRegistry`、`AgentLoop` 与 `SessionPersistence`；随后解析会话 id、preset 与模型路由，装审批与工具策略，再按描述符挂载 DeepSeek、Anthropic 与 OpenAI 兼容三个 provider，并在其上应用 `<home>/llm.json`。`DEFAULT_ROUTE`、`registerProviders`、`loadProviderConfig`、`applyProviderConfigs` 也在这里。`profileBundle`（`{ id: "@new-harness/bundle-core", rows }`）是同一串行给 `loadBundles()` 用的包装，profile 可以在 `bundles` 里点这个包。它不挂工具、不注册 system prompt section——那些是 `@new-harness/bundle-tools` 与 `@new-harness/bundle-host` 的事。
+`@new-harness/bundle-core` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，装的是所有其它能力都依赖的服务——`RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`ScopeRegistry`、`AgentRelationRegistry`、`AgentRegistry`、`AgentLoop`、`SessionPersistence` 与 `LocalAttachmentService`（`ctx.attachments`）；随后解析会话 id、preset 与模型路由，装审批与工具策略，再按描述符挂载 DeepSeek、Anthropic 与 OpenAI 兼容三个 provider，并在其上应用 `<home>/llm.json`。`DEFAULT_ROUTE`、`registerProviders`、`loadProviderConfig`、`applyProviderConfigs` 也在这里。`profileBundle`（`{ id: "@new-harness/bundle-core", rows }`）是同一串行给 `loadBundles()` 用的包装，profile 可以在 `bundles` 里点这个包。它不挂工具、不注册 system prompt section——那些是 `@new-harness/bundle-tools` 与 `@new-harness/bundle-host` 的事。
 
 ## Table of Contents
 
@@ -49,6 +49,7 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 | `scope` | `ScopeRegistry`（`ctx.scopes`） |
 | `agent-relation` | `AgentRelationRegistry` |
 | `session-persistence` | 读写 `<home>/sessions/` 的 `SessionPersistence` |
+| `attachments` | 把图片写到 `<home>/attachments/<sha256>.<ext>` 的 `LocalAttachmentService` |
 | `session` | 把 `requestedSession`（`sessionId`，`resume` 时取最近会话）、preset（`options.preset` 或会话存下的 preset）与路由（`options.route`、否则 preset 的、否则 `DEFAULT_ROUTE`）解析进 `state` |
 | `approval` | 按 preset 的 `approval` 规则或 `approve` 回调装 `PolicyApprovalProvider` |
 | `tool-policy` | 工具注册表上的 `guard`，preset 要求时再加只读策略 |

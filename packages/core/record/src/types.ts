@@ -7,6 +7,7 @@
  */
 
 import type { Branded } from '@new-harness/brand'
+import type { ImageAttachmentRef } from '@new-harness/attachment'
 
 /** 单个 record 的稳定标识。 */
 export type RecordId = Branded<'RecordId'>
@@ -28,15 +29,57 @@ export interface AssistantToolCall {
 }
 
 /**
- * 用户消息里的一段内容块：文本或内联图片。
+ * 用户消息里的一张图片：附件引用，或旧日志/兼容输入里的内联 base64。
  *
- * 形状与 `@new-harness/llm` 的 `ContentBlock` 对齐，但这里不复用它的类型：
- * record 不依赖 llm 包。图片用内联 base64，是过渡形状——下一步接附件服务与
- * offload 时换成附件引用，事件里的文本仍然是同一条 `content`。
+ * 新写入只产生引用；内联形状保留为读取兼容——本切片之前写下的会话仍能派生。
  */
+export type MessageImageBlock =
+  | {
+    /** 块类型判别字段。 */
+    readonly type: 'image'
+    /** 不可变图片字节的引用。 */
+    readonly attachment: ImageAttachmentRef
+  }
+  | {
+    /** 块类型判别字段。 */
+    readonly type: 'image'
+    /** 图片 MIME 类型。 */
+    readonly mediaType: string
+    /** 标准 base64 字节；兼容旧日志，不参与新写入。 */
+    readonly data: string
+  }
+
+/** 日志里一条用户消息的内容块。 */
 export type MessageBlock =
   | { readonly type: 'text'; readonly text: string }
-  | { readonly type: 'image'; readonly mediaType: string; readonly data: string }
+  | MessageImageBlock
+
+/** `Record.appendUserMessage()` 接受的图片输入：引用，或兼容的内联 base64。 */
+export type UserMessageImageInput =
+  | MessageImageBlock
+  | {
+    /** 块类型判别字段。 */
+    readonly type: 'image'
+    /** 图片 MIME 类型。 */
+    readonly mediaType: string
+    /** 标准 base64 字节；写入时先 `put()` 再存引用。 */
+    readonly data: string
+    /** 可选展示名；写进附件引用。 */
+    readonly name?: string
+  }
+
+/** `Record.appendUserMessage()` 接受的内容块。 */
+export type UserMessageBlockInput =
+  | { readonly type: 'text'; readonly text: string }
+  | UserMessageImageInput
+
+/** `Record.appendUserMessage()` 的输入。 */
+export interface UserMessageInput {
+  /** 扁平文本；投影与旧读取方仍用它。 */
+  readonly content: string
+  /** 完整内容块；内联图片会在写入前归一成附件引用。 */
+  readonly blocks?: readonly UserMessageBlockInput[]
+}
 
 /** 从日志派生出来的一条模型可见消息。 */
 export type Message =

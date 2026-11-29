@@ -175,6 +175,10 @@ user input ──> record: user/message
 
 driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来源，所以第 *n* 步写下的工具结果，第 *n+1* 步的请求不用复制就能看到。`buildRequest()` 在补上 system 消息后原样使用 `assembly.messages`；loop 不额外插入自己的消息，step 循环也不再自己拼 system、messages、header 或快照。快照只记重建不出来的输入，所以 `replayRequests()` 可以靠「这一步之前的事件重新派生历史 + 快照输入」把每一步请求重建出来。
 
+图片块是组装之后唯一的额外一步：record 的图片块带 `ImageAttachmentRef`，`buildRequest()` 在请求交给适配器之前，通过 `ctx.attachments.read()` 把每个引用解析成内联 `{ mediaType, data }` 块。解析发生在压缩与组装之后，所以事件与 `request/snapshot.compacted` 都不会出现图片字节；消息里没有引用时这一步不碰 `ctx.attachments`，而没有挂附件服务却遇到引用时，这一步以点名 `ctx.attachments` 的错误收场，不会静默丢掉图片。
+
+一轮的 `user/message` 走 `record.appendUserMessage()`，不走同步 `append()`：异步写入才做内联图片到附件引用的归一，纯文本轮也走同一条路径。
+
 ### 流式输出
 
 每一步消费 `ctx.llm.stream`，不再等完整回复。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。`tool-call` 与 `done` 终止事件同样从流里收集；`error` 或 `aborted` 终止事件写一条带码的 `assistant/attempt` 并让该 step 失败。注册表保证流一定以终止事件结束，所以这一步不会等一个永远不来的结尾。record 与持久化格式不变。
@@ -243,7 +247,7 @@ catch:
 | [`src/index.ts`](src/index.ts) | `AgentLoop` 服务与 driver 注册；`LoopDriver` 的绑定校验、轮/step 循环、终止事件处理、工具执行与错误补偿 |
 | [`src/request.ts`](src/request.ts) | `buildRequest()`——唯一的请求构造点（历史转换、压缩、context 组装、`prepareCall()`、system 消息）——以及 `requestHeader()`、`requestSnapshotHash()`、`requestSnapshotEvent()`、`replayRequests()`；`BuildRequestInput`、`BuiltRequest`、`RequestHeader`、`RequestSnapshot`、`RequestSnapshotEvent`、`ReplayedRequest` |
 | [`src/types.ts`](src/types.ts) | `LoopBinding`：`record`、`route`、可选的 `maxSteps` 与 `maxParallelToolCalls` |
-| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 二十八条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入、schema、每步工具面、请求形状，以及请求快照与它的重建 |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 二十九条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入、schema、每步工具面、请求形状，以及请求快照与它的重建 |
 
 </details>
 
@@ -256,7 +260,7 @@ catch:
 
 - [`src/index.ts`](src/index.ts)——driver：一个校验函数、一个运行循环、一个轮函数。
 - [`src/request.ts`](src/request.ts)——一步的 `ChatRequest`、`request/header` 与 `request/snapshot` 唯一的构造处，以及从 record 重建它们的 `replayRequests()`。
-- [`tests/loop.spec.ts`](tests/loop.spec.ts)——二十八条行为契约，由脚本化 provider 驱动，不联网。
+- [`tests/loop.spec.ts`](tests/loop.spec.ts)——二十九条行为契约，由脚本化 provider 驱动，不联网。
 - [`src/types.ts`](src/types.ts)——绑定的三个必填字段与两个可选字段。
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts)——一次可运行的 ReAct 轮：脚本化 provider、一个工具、不联网。
 
@@ -294,6 +298,7 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - **driver 自己没有状态。** 没写进 record 的东西——包括还没被取走的注入——都找不回来；绑定同一条 record 的新 agent 从日志继续，但旧 agent 的内存上下文随之消失。
 - **`request/header.tools` 只记名字。** 它保存这一步的工具名与 schema 顺序，不保存 schema 本身；这一步完整的 schema 在 `request/snapshot.tools` 里（非派生输入变化时才写）。调用参数在请求它们的 assistant 消息里。
 - **快照不存消息。** 重建一步请求需要「截至这一步的 record 派生历史」，之后改历史事件会改变重建结果。重建还假设没有 `surface: 'replace'` 隐藏区间、没有用 `registerProjection()` 覆盖投影，并且镜像 `ctx.context.assemble()` 的注入插入位置——某个 hook 或 context 改动改写了消息，重建出的请求就会与发出去的不同。
+- **重放保留附件引用。** `replayRequests()` 是纯函数、不做 I/O，所以带图片的重建请求仍然携带 `ImageAttachmentRef` 块；要通过 `ctx.attachments` 解析它们才可能交给适配器。
 - **压缩按步存输出。** 配置了 `binding.compact` 时，`request/snapshot.compacted` 保存压缩器交出的消息，去重 hash 也随之变化，所以这些步骤每次都写压缩后的历史；没有任何东西能从 record 派生它。
 - **补偿结果是合成的。** 工具批被 abort 时，`tool/result` 的文本是 `tool execution failed: <detail>`；真正的原因只在 `agent/error` 里可见，不在日志里。
 - **没有持久化。** record 活在内存里的 `ctx.records`；loop 除这个服务外不写也不读别处。
@@ -309,6 +314,6 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - `npm test`——`packages/**/tests/*.spec.ts` 下的契约测试。
 - `npx tsx tmp/loop-demo.ts`——打印一次脚本化 ReAct 轮的 record 事件、派生历史与 agent 阶段；不联网。
 
-driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以二十八条契约测试为准。
+driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以二十九条契约测试为准。
 
 </details>

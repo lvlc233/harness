@@ -7,6 +7,7 @@
  */
 
 import { brandString } from '@new-harness/brand'
+import type { AttachmentService } from '@new-harness/attachment'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import { Record } from './record.ts'
@@ -95,6 +96,17 @@ export class RecordStore extends Service {
       if (previous === undefined) this.projections.delete(type)
       else this.projections.set(type, previous)
     }
+  }
+
+  /**
+   * 读取当前挂载的附件服务；没有 provider 时返回 undefined。
+   *
+   * 用 `ctx.get()` 而不是 `static inject`：附件是可选能力，纯文本会话不需要
+   * 它，缺失时只有真的写入内联图片才报错。
+   * @returns 附件服务；未挂载时为 undefined。
+   */
+  attachments(): AttachmentService | undefined {
+    return this.ctx.get('attachments')
   }
 
   /**

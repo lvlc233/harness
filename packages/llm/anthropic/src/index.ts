@@ -8,7 +8,7 @@
  * @module @new-harness/llm-anthropic
  */
 
-import { LlmProviderError, mergeModelCatalog } from '@new-harness/llm'
+import { LlmProviderError, inlineImageData, mergeModelCatalog } from '@new-harness/llm'
 import type {
   ChatRequest,
   ContentBlock,
@@ -302,9 +302,13 @@ function toWireBlocks(blocks: readonly ContentBlock[], role: LlmRole): WireBlock
       if (role !== 'user') {
         throw invalidContent(`image content is only valid on role="user", got role="${role}"`)
       }
+      const inline = inlineImageData(block)
+      if (inline === undefined) {
+        throw invalidContent('image attachment must be resolved to inline bytes before it reaches a provider')
+      }
       return {
         type: 'image',
-        source: { type: 'base64', media_type: block.mediaType, data: block.data },
+        source: { type: 'base64', media_type: inline.mediaType, data: inline.data },
       }
     }
     throw invalidContent(`unsupported content block type "${(block as { type: string }).type}"`)
