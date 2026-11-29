@@ -24,10 +24,11 @@ import type {
 import type { CallId, Record as RecordLog, RecordId } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
 import type { FinishReason, LlmCallControls, LlmFailureCode, LlmUsage } from '@new-harness/llm'
-import { buildRequest, requestHeader } from './request.ts'
+import { buildRequest, requestHeader, requestSnapshotEvent } from './request.ts'
 import type { LoopBinding } from './types.ts'
 
 export * from './types.ts'
+export * from './request.ts'
 
 /** 一轮里允许的最大 step 数；防止工具调用死循环。 */
 const DEFAULT_MAX_STEPS = 8
@@ -304,10 +305,14 @@ class LoopDriver implements AgentDriver {
    *
    * 每一步：`buildRequest()` 一步交出请求（派生历史 → 压缩 → context 组装 →
    * `prepareCall()` 合并生成参数 → 拼 system）→ 从请求压出 `request/header` →
+   * 从同一份请求压出 `request/snapshot`（内容未变时只写 hash）→
    * 调模型 → 没有 tool calls 就收尾；有则把 assistant 的 tool calls 写进
    * record、执行工具、把结果写回去，再进入下一步。
    *
    * `request/header` 每步都写（现有行为），记录的是这一步真正发出去的参数；
+   * `request/snapshot` 与它同位置、同一份事实，只记 record 派生不出来的输入
+   * （system、注入、压缩结果、工具声明、context），重放时用 `replayRequests()`
+   * 就能把每一步的请求重建出来。
    * 会话恢复时 binding 来自当前配置面，因此以当前配置为准重新解析，而不是
    * 沿用旧 header（对应 DSH 的 waterfall 替换语义：新快照替换旧 header）。
    * @param agent - 只读的 agent 视图，作为上下文身份。
@@ -340,7 +345,7 @@ class LoopDriver implements AgentDriver {
       const controller = new AbortController()
       this.#inflight = controller
       try {
-        const { request } = await buildRequest({
+        const built = await buildRequest({
           ctx: this.#ctx,
           agentId: agent.id,
           record,
@@ -349,9 +354,11 @@ class LoopDriver implements AgentDriver {
           scopeKeys: scopeKeysOf(agent, binding),
           signal: controller.signal,
         })
-        // header 从请求本体压出来，记的就是这一步真正发出去的 provider/model、
-        // 生成参数与工具名。
+        const { request } = built
+        // header 与快照从同一份请求压出来，记的就是这一步真正发出去的
+        // provider/model、生成参数与工具名；快照的 hash 与上一条相同则只写 hash。
         record.append('request/header', requestHeader(request, this.#turnSteps))
+        record.append('request/snapshot', requestSnapshotEvent(record, built, this.#turnSteps))
         const parts: string[] = []
         const requested: Array<{ callId: string; name: string; arguments: string }> = []
         let finishReason: FinishReason | undefined

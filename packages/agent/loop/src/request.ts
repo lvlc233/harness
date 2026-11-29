@@ -1,18 +1,32 @@
 /**
  * 模型请求的唯一构造点：把一个 agent 绑定的一步材料（record 派生历史、压缩、
  * context 组装、system prompt、生成参数）收敛成一次 `ChatRequest`，并把它压成
- * 同一步的 `request/header`。
+ * 同一步的 `request/header` 与 `request/snapshot`。
  *
- * step 循环只调用这里，不再自己拼 system / messages / header。请求快照归
- * 后续的 B′，本模块目前只交出请求与 system 文本。
+ * step 循环只调用这里，不再自己拼 system / messages / header。llm 层保持纯粹：
+ * 它只收 `ChatRequest`，不知道 session 的存在；把「模型这一步看到什么」写进
+ * record、并保证日志能重建它，是本模块的职责。
+ *
+ * 快照只记 **record 派生不出来的输入**：system 文本、本步注入、压缩器输出、
+ * 工具声明与 context 组装结果。历史消息每步都从 record 重新派生，不进快照，
+ * 所以多步轮的日志不会把整段历史复制一遍。生成参数只留在 `request/header`，
+ * 回放时把「按 record 派生的历史 + 快照输入 + header 参数」拼回一次请求。
  *
  * @module @new-harness/loop/request
  */
 
+import { createHash } from 'node:crypto'
 import type { Context } from 'cordis'
 import type { AgentId } from '@new-harness/agent'
-import type { Message, Record as RecordLog } from '@new-harness/record'
-import type { ChatRequest, LlmMessage } from '@new-harness/llm'
+import type { ResolvedSection } from '@new-harness/context'
+import type {
+  AssistantToolCall,
+  CallId,
+  Message,
+  Record as RecordLog,
+  RecordEvent,
+} from '@new-harness/record'
+import type { ChatRequest, LlmMessage, ToolSchema } from '@new-harness/llm'
 import type { LoopBinding } from './types.ts'
 
 /** `buildRequest()` 的入参：这一步的全部材料来源。 */
@@ -33,19 +47,75 @@ export interface BuildRequestInput {
   readonly signal: AbortSignal
 }
 
-/** 一步的构造结果：要发出去的请求，以及它的 system 文本。 */
+/**
+ * 一步请求里生效的生成参数；未生效的字段整项省略。
+ *
+ * 取值每步由 `ctx.llm.prepareCall()` 重算，所以 header 记的是这一步真正生效的
+ * 值，而不是 binding 里的显式值。快照不重复它，回放时从 header 取。
+ */
+export interface RequestGeneration {
+  /** 生效的推理力度。 */
+  readonly reasoningEffort?: string
+  /** 生效的输出 token 上限。 */
+  readonly maxTokens?: number
+  /** 生效的采样温度。 */
+  readonly temperature?: number
+  /** 生效的停止序列。 */
+  readonly stop?: readonly string[]
+}
+
+/**
+ * 一步请求的 system 材料来源：组装出的 section 与本次生效的变量。
+ *
+ * 这一层能直接从 `ctx.context.assemble()` 的产物拿到，所以一并记进快照：只看
+ * 最终 system 文本无法分辨是哪个 section 贡献了哪一段。
+ */
+export interface RequestContextSnapshot {
+  /** 按 order/name 排好序、已插值的 section。 */
+  readonly sections: readonly ResolvedSection[]
+  /** 本次生效的变量：注册表与组装入参合并后的结果。 */
+  readonly variables: Readonly<Record<string, string>>
+}
+
+/**
+ * 一步请求里 record 派生不出来的输入。
+ *
+ * 这些是「模型看到的东西」中唯一无法从历史事件推回的部分：system 由 context
+ * 注册表在当步拼出，注入与压缩是 loop 当步的选择，工具声明来自注册表快照，
+ * 而历史消息本身每步都由 record 重新派生。合起来它就是重放一步请求所需的
+ * 全部增量；生成参数与路由在 `request/header` 里记一份。
+ */
+export interface RequestSnapshot {
+  /** 最终 system 文本：`assembly.system` 与 `binding.systemPrompt` 拼好的结果。 */
+  readonly system: string
+  /** 本步注入的文本，按 `host.takeInjected()` 给出的顺序；没有注入时为空数组。 */
+  readonly injected: readonly string[]
+  /** 压缩器交出的历史；没有配置 `binding.compact` 时省略。 */
+  readonly compacted?: readonly LlmMessage[]
+  /** 本步声明的工具 schema，按 schema 顺序；没有工具时为空数组。 */
+  readonly tools: readonly ToolSchema[]
+  /** 组装出的 section 与变量。 */
+  readonly context: RequestContextSnapshot
+}
+
+/** 一步的构造结果：要发出去的请求，以及它的 system 文本与可重建快照。 */
 export interface BuiltRequest {
   /** 可直接交给 `ctx.llm.stream()` 的请求。 */
   readonly request: ChatRequest
   /** 已拼好的 system 文本；为空表示请求不带 system 消息。 */
   readonly system: string
+  /** 这一步请求里 record 派生不出来的输入，与 `request` 同源压出。 */
+  readonly snapshot: RequestSnapshot
+  /** {@link snapshot} 的 canonical sha1；写进 `request/snapshot` 事件。 */
+  readonly snapshotHash: string
 }
 
 /**
  * 一步的 `request/header` 负载：这一步真正生效的路由、生成参数与工具名。
  *
  * `step` / `provider` / `model` / `tools` 与 record 的 event 形状一致；生成参数
- * 在这些字段缺席时整项省略，与本包 README 记录的形状一致。
+ * 在这些字段缺席时整项省略，与本包 README 记录的形状一致。回放重建请求时，
+ * `provider` / `model` 与生成参数都从这里取。
  */
 export interface RequestHeader {
   /** 这一步在当轮里的序号，从 1 开始。 */
@@ -65,6 +135,44 @@ export interface RequestHeader {
   /** 当步请求里声明的工具名，按 schema 顺序；没有工具时省略。 */
   readonly tools?: readonly string[]
 }
+
+/**
+ * `request/snapshot` 的负载：这一步请求的 hash，以及内容（与上一条相同时省略）。
+ *
+ * 去重的粒度是「这条 record 里上一条 `request/snapshot`」：hash 相同就只写
+ * hash，重放时沿用上一条的 `snapshot`。hash 只覆盖 record 派生不出来的输入，
+ * 所以历史增长本身不会让 hash 变。
+ */
+export interface RequestSnapshotEvent {
+  /** 这一步在当轮里的序号，从 1 开始。 */
+  readonly step: number
+  /** {@link snapshot} 的 canonical sha1；省略内容时它仍然每步都写。 */
+  readonly hash: string
+  /** 快照内容；与上一条快照 hash 相同时省略。 */
+  readonly snapshot?: RequestSnapshot
+}
+
+/** 重放出来的一步：步号、日志里记的 hash、解析出的快照与重建出的请求。 */
+export interface ReplayedRequest {
+  /** 这一步在当轮里的序号，从 1 开始。 */
+  readonly step: number
+  /** 日志里这一步记的 hash。 */
+  readonly hash: string
+  /** 解析出的快照：本条写了内容就用本条，否则沿用上一条。 */
+  readonly snapshot: RequestSnapshot
+  /** 用截至这一步的 record 事件与快照输入重建出的请求。 */
+  readonly request: ChatRequest
+}
+
+declare module '@new-harness/record/types' {
+  interface RecordEventMap {
+    /** 一步请求里 record 派生不出来的输入；与上一条 hash 相同时只写 hash。 */
+    'request/snapshot': RequestSnapshotEvent
+  }
+}
+
+/** 生成参数的来源形状：`ChatRequest`、`prepareCall()` 产物与 `RequestHeader` 都有这四个字段。 */
+type GenerationSource = Pick<ChatRequest, 'reasoningEffort' | 'maxTokens' | 'temperature' | 'stop'>
 
 /**
  * 把 record 派生出来的消息翻译成 llm 的消息形状。
@@ -90,23 +198,116 @@ function toLlmMessage(message: Message): LlmMessage {
 }
 
 /**
+ * 把一条 record 事件投影成模型消息。
+ *
+ * 规则与 record 的内置投影一致（`user/message`、`assistant/message`、
+ * `tool/result` 三类进历史，其余不进）。回放只拿得到事件切片、拿不到 store 的
+ * projection 表，所以自注册的 projection 在回放里不生效——见 README 的已知限制。
+ * @param event - 一条已提交的 record 事件。
+ * @returns 对应的模型消息；不进历史的事件为 undefined。
+ */
+function builtinMessageOf(event: RecordEvent): Message | undefined {
+  switch (event.type) {
+    case 'user/message':
+      return { role: 'user', content: String((event.data as { content: string }).content) }
+    case 'assistant/message': {
+      const data = event.data as { content: string; toolCalls?: readonly AssistantToolCall[] }
+      const message = { role: 'assistant' as const, content: String(data.content) }
+      return data.toolCalls === undefined ? message : { ...message, toolCalls: data.toolCalls }
+    }
+    case 'tool/result': {
+      const data = event.data as { callId: CallId; content: string; isError?: boolean }
+      return {
+        role: 'tool',
+        callId: data.callId,
+        content: String(data.content),
+        ...(data.isError === true ? { isError: true } : {}),
+      }
+    }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * 把快照序列化成键排序的规范文本。
+ *
+ * 同一内容（与键的插入顺序无关）得到同一文本，这是快照 hash 只依赖内容的前提。
+ * 值域限定为无损 JSON：`undefined`、非有限数等会让 hash 与 record 里存下的副本
+ * 对不上，因此直接报错，而不是静默跳过。
+ * @param value - 快照里的一个 JSON 值。
+ * @returns 规范文本。
+ */
+function canonicalJson(value: unknown): string {
+  if (value === null) return 'null'
+  switch (typeof value) {
+    case 'string':
+    case 'boolean':
+      return JSON.stringify(value)
+    case 'number':
+      if (!Number.isFinite(value)) {
+        throw new Error('request snapshot cannot hash a non-finite number')
+      }
+      return JSON.stringify(value)
+    case 'object':
+      break
+    default:
+      throw new Error(`request snapshot cannot hash a ${typeof value} value`)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+  if (entries.some(([, entry]) => entry === undefined)) {
+    throw new Error('request snapshot cannot hash an undefined value')
+  }
+  entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+  return `{${entries
+    .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+    .join(',')}}`
+}
+
+/**
+ * 计算一步快照的 canonical sha1。
+ * @param snapshot - `buildRequest()` 产出的快照，或从日志里解析出的快照。
+ * @returns 40 位十六进制 sha1；与键的插入顺序无关。
+ */
+export function requestSnapshotHash(snapshot: RequestSnapshot): string {
+  return createHash('sha1').update(canonicalJson(snapshot), 'utf8').digest('hex')
+}
+
+/**
+ * 从构造好的请求压出生效的生成参数；写请求时与快照、header 共用这一处。
+ * @param request - 这一步要发出去的请求，或 `prepareCall()` 的产物、`RequestHeader`。
+ * @returns 只含已生效字段的生成参数；全未生效时是空对象。
+ */
+function generationOf(request: GenerationSource): RequestGeneration {
+  return {
+    ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }),
+    ...(request.maxTokens === undefined ? {} : { maxTokens: request.maxTokens }),
+    ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
+    ...(request.stop === undefined ? {} : { stop: request.stop }),
+  }
+}
+
+/**
  * 构造一步要发出去的模型请求。
  *
  * 顺序固定：`deriveMessages()` → 可选压缩 → `context.assemble()`（含注入与
  * 工具 schema）→ `prepareCall()` 合并生成参数 → 拼 system 首条消息。任何一步
- * 抛出都不写 `request/header`，让这一轮以失败收场。
+ * 抛出都不写 `request/header` / `request/snapshot`，让这一轮以失败收场。
  * @param input - 这一步的材料来源。
- * @returns 请求本体与它的 system 文本。
+ * @returns 请求本体、它的 system 文本，以及从同一份请求压出的快照与 hash。
  */
 export async function buildRequest(input: BuildRequestInput): Promise<BuiltRequest> {
   const derived = input.record.deriveMessages().map(toLlmMessage)
-  const messages = input.binding.compact === undefined
-    ? derived
+  const compacted = input.binding.compact === undefined
+    ? undefined
     : await input.binding.compact(derived)
   const assembly = input.ctx.context.assemble({
     agentId: input.agentId,
     recordId: input.record.id,
-    messages,
+    messages: compacted ?? derived,
     injected: input.injected,
     tools: input.ctx.tools.schemas(input.binding.toolFilter, input.scopeKeys),
   })
@@ -130,12 +331,19 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
     // 层贡献的 schema 都在 assembly.tools 里定型。没有工具时整项省略，与旧
     // 日志形状一致。
     tools: assembly.tools.length > 0 ? assembly.tools : undefined,
-    ...(prepared.reasoningEffort === undefined ? {} : { reasoningEffort: prepared.reasoningEffort }),
-    ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
-    ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
-    ...(prepared.stop === undefined ? {} : { stop: prepared.stop }),
+    ...generationOf(prepared),
   }
-  return { request, system }
+  // 快照只留 record 派生不出来的输入：历史消息由 record 每步重新派生，不重复
+  // 存；system 文本与工具声明各取请求里的同一份事实，header 与快照不会各写
+  // 一份而漂移。
+  const snapshot: RequestSnapshot = {
+    system,
+    injected: [...input.injected],
+    ...(compacted === undefined ? {} : { compacted }),
+    tools: request.tools ?? [],
+    context: { sections: assembly.sections, variables: assembly.variables },
+  }
+  return { request, system, snapshot, snapshotHash: requestSnapshotHash(snapshot) }
 }
 
 /**
@@ -152,12 +360,149 @@ export function requestHeader(request: ChatRequest, step: number): RequestHeader
     step,
     provider: request.route.provider,
     model: request.route.model,
-    ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }),
-    ...(request.maxTokens === undefined ? {} : { maxTokens: request.maxTokens }),
-    ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
-    ...(request.stop === undefined ? {} : { stop: request.stop }),
+    ...generationOf(request),
     ...(request.tools === undefined || request.tools.length === 0
       ? {}
       : { tools: request.tools.map((tool) => tool.name) }),
   }
+}
+
+/**
+ * 从 record 已提交的日志里找上一条 `request/snapshot` 的 hash。
+ *
+ * 从日志尾部往前找：快照事件只会在每一步写一条，通常上一两步就能命中；从日志
+ * 读而不是在驱动里缓存，同一 record 被另一个 agent 续写时也不会误判。
+ * @param record - 这一步要写入的 record。
+ * @returns 上一条快照的 hash；日志里还没有快照时为 undefined。
+ */
+function lastSnapshotHash(record: RecordLog): string | undefined {
+  for (let seq = record.seq - 1; seq >= 0; seq -= 1) {
+    const event = record.eventAt(seq)
+    if (event?.type !== 'request/snapshot') continue
+    return (event.data as RequestSnapshotEvent).hash
+  }
+  return undefined
+}
+
+/**
+ * 把一步的快照压成 `request/snapshot` 负载。
+ *
+ * 去重规则：hash 与上一条快照相同就省略 `snapshot`，只写 hash；`hash` 每步都写。
+ * hash 只覆盖 record 派生不出来的输入，所以同一轮的后续步骤在 system、注入、
+ * 压缩结果、工具声明与 context 都没变时不会重复存快照，历史增长不影响它。
+ * @param record - 这一步要写入的 record，用来读上一条快照的 hash。
+ * @param built - `buildRequest()` 的结果。
+ * @param step - 这一步在当轮里的序号，从 1 开始。
+ * @returns 可交给 `record.append('request/snapshot', …)` 的负载。
+ */
+export function requestSnapshotEvent(
+  record: RecordLog,
+  built: Pick<BuiltRequest, 'snapshot' | 'snapshotHash'>,
+  step: number,
+): RequestSnapshotEvent {
+  return {
+    step,
+    hash: built.snapshotHash,
+    ...(lastSnapshotHash(record) === built.snapshotHash ? {} : { snapshot: built.snapshot }),
+  }
+}
+
+/**
+ * 用一步之前的 record 事件与快照输入重建这一次请求。
+ *
+ * 历史按 record 的内置投影线性派生；压缩器交出的历史优先（它就是 loop 当时用
+ * 的那份）。注入内容按 `ctx.context.assemble()` 的规则插在最后一条 user 消息
+ * 之前——这里是同一套规则的纯函数版本，`assemble()` 改了插入策略就要跟着改。
+ * @param header - 同一步的 `request/header`，提供路由与生效生成参数。
+ * @param snapshot - 同一步的快照，提供 system、注入、压缩结果、工具与 context。
+ * @param events - 这一步之前的 record 事件，按 seq 顺序。
+ * @param end - 前缀终点（不含）；事件切片不复制数组。
+ * @returns 重建出的请求。
+ */
+function rebuildRequest(
+  header: RequestHeader,
+  snapshot: RequestSnapshot,
+  events: readonly RecordEvent[],
+  end: number,
+): ChatRequest {
+  const derived: LlmMessage[] = []
+  for (let index = 0; index < end; index += 1) {
+    const message = builtinMessageOf(events[index]!)
+    if (message !== undefined) derived.push(toLlmMessage(message))
+  }
+  const messages: LlmMessage[] = [...(snapshot.compacted ?? derived)]
+  if (snapshot.injected.length > 0) {
+    const injected: LlmMessage[] = snapshot.injected.map((content) => ({ role: 'user', content }))
+    const last = messages[messages.length - 1]
+    if (last?.role === 'user') messages.splice(messages.length - 1, 0, ...injected)
+    else messages.push(...injected)
+  }
+  return {
+    route: { provider: header.provider, model: header.model },
+    messages: snapshot.system === ''
+      ? messages
+      : [{ role: 'system', content: snapshot.system }, ...messages],
+    tools: snapshot.tools.length > 0 ? snapshot.tools : undefined,
+    ...generationOf(header),
+  }
+}
+
+/**
+ * 从 record 事件里重建每一步的请求。
+ *
+ * 按事件顺序扫一遍：`request/snapshot` 写了内容的就用它，并核对它与 hash 一致；
+ * 省略内容的沿用上一条快照，并核对 hash 与上一条相同；`request/header` 提供
+ * 每一步的路由与生成参数。任一核对失败说明日志被改过或写入端与重放端不是同一
+ * 套 canonical 规则，直接报错而不是给出可疑请求。
+ * @param events - 一段 record 事件，按 seq 顺序；通常来自 `record.events()`。
+ * @returns 每一步的步号、hash、快照与重建出的请求，顺序与日志一致。
+ */
+export function replayRequests(events: readonly RecordEvent[]): readonly ReplayedRequest[] {
+  const replayed: ReplayedRequest[] = []
+  let header: RequestHeader | undefined
+  let previous: { readonly hash: string; readonly snapshot: RequestSnapshot } | undefined
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!
+    if (event.type === 'request/header') {
+      header = event.data as RequestHeader
+      continue
+    }
+    if (event.type !== 'request/snapshot') continue
+    const data = event.data as RequestSnapshotEvent
+    let snapshot: RequestSnapshot
+    if (data.snapshot === undefined) {
+      if (previous === undefined) {
+        throw new Error(
+          `request/snapshot at seq ${event.seq} omits its snapshot but no earlier snapshot exists`,
+        )
+      }
+      if (previous.hash !== data.hash) {
+        throw new Error(
+          `request/snapshot at seq ${event.seq} omits its snapshot but its hash ${data.hash} does not match the previous snapshot ${previous.hash}`,
+        )
+      }
+      snapshot = previous.snapshot
+    } else {
+      const actual = requestSnapshotHash(data.snapshot)
+      if (actual !== data.hash) {
+        throw new Error(
+          `request/snapshot at seq ${event.seq} hashes to ${actual} but the log says ${data.hash}`,
+        )
+      }
+      snapshot = data.snapshot
+      previous = { hash: data.hash, snapshot }
+    }
+    if (header === undefined || header.step !== data.step) {
+      throw new Error(
+        `request/snapshot at seq ${event.seq} has no matching request/header for step ${data.step}`,
+      )
+    }
+    replayed.push({
+      step: data.step,
+      hash: data.hash,
+      snapshot,
+      request: rebuildRequest(header, snapshot, events, index),
+    })
+  }
+  return replayed
 }

@@ -1,5 +1,5 @@
 ---
-description: "The `ctx.agentLoop` driver factory: a ReAct step loop that writes each turn into a bound record — section assembly, one model call per step, tool execution, `isError` results for unanswered calls, and one `assistant/attempt` line per failed or cancelled model stream."
+description: "The `ctx.agentLoop` driver factory: a ReAct step loop that writes each turn into a bound record — section assembly, one model call per step, tool execution, `isError` results for unanswered calls, one `assistant/attempt` line per failed or cancelled model stream, and a per-step `request/snapshot` that makes the model-visible request rebuildable from the log."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/loop` provides `ctx.agentLoop`, an `AgentLoop` service that registers a driver factory with `ctx.agents`. Every agent created with a loop binding runs turns: one user input becomes one record entry, then a ReAct step loop — assemble material, call the model, and if the reply requests tools, write the assistant's `toolCalls`, execute the tools, write their results, and call the model again. A turn ends when the model stops requesting tools; a turn that does not finish within `maxSteps` (default 8) ends as a failure. Model streams are consumed as events: `text-delta` and `tool-call` build the reply, `done` completes the step, and `error`/`aborted` terminate it — the loop writes exactly one `assistant/attempt` line carrying the stable code (for example `PROVIDER_ERROR: …` or `ABORTED: …`) and rethrows an `LlmError` that keeps `failure`. Each step's request is built in one place (`src/request.ts`): history derived from the record, optional compaction, context assembly, `prepareCall()`, then the system message. From that request the loop writes `request/header` with the route, the effective generation values and the tool names that step advertised, so the log records the per-step tool surface. Everything the agent knows lives in the bound record: history is re-derived from it at every step, so nothing is cached in the driver. The package is deliberately one path only — no recursion, no sub-agents, no retries, no compaction — and a different organization is a different driver, not a change here.
+`@new-harness/loop` provides `ctx.agentLoop`, an `AgentLoop` service that registers a driver factory with `ctx.agents`. Every agent created with a loop binding runs turns: one user input becomes one record entry, then a ReAct step loop — assemble material, call the model, and if the reply requests tools, write the assistant's `toolCalls`, execute the tools, write their results, and call the model again. A turn ends when the model stops requesting tools; a turn that does not finish within `maxSteps` (default 8) ends as a failure. Model streams are consumed as events: `text-delta` and `tool-call` build the reply, `done` completes the step, and `error`/`aborted` terminate it — the loop writes exactly one `assistant/attempt` line carrying the stable code (for example `PROVIDER_ERROR: …` or `ABORTED: …`) and rethrows an `LlmError` that keeps `failure`. Each step's request is built in one place (`src/request.ts`): history derived from the record, optional compaction, context assembly, `prepareCall()`, then the system message. From that one request the loop writes two same-source events: `request/header` with the route, the effective generation values and the tool names that step advertised, and `request/snapshot` with only the inputs the record cannot re-derive — the final system text, this step's injections, the compactor's output when compaction is configured, the full tool schemas and the assembled sections/variables — plus a canonical SHA-1 of that content. History messages are not stored: they are re-derived from the record at every step. `replayRequests()` reads a record's events back into one `{ step, hash, snapshot, request }` entry per step, rebuilding each request from the record-derived history plus the snapshot inputs and the header's route and generation values, so "what the model saw" is checkable against the log instead of being trusted. The `llm` layer stays pure: it receives a `ChatRequest` and knows nothing about sessions. Everything the agent knows lives in the bound record: history is re-derived from it at every step, so nothing is cached in the driver. The package is deliberately one path only — no recursion, no sub-agents, no retries, no compaction — and a different organization is a different driver, not a change here.
 
 ## Table of Contents
 
@@ -82,6 +82,7 @@ turn/start { input, source? }
 user/message
 step/start { index }        // index starts at 1
 request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
+request/snapshot { step, hash, snapshot? }
 assistant/message ...
 assistant/attempt { step, outcome, error } // failed/cancelled tries, exactly one per failed or cancelled stream
 step/end { index, toolCalls }
@@ -89,6 +90,16 @@ turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
 A tool-using turn repeats `step/start` / `step/end` around each model request and tool batch. `request/header` is written after the context assembly, so its `tools` field is the exact list of tool names that step advertised, in schema order, including schemas contributed by context sources; when a step sends no tools the field is omitted. Each step re-runs `prepareCall()`, so the header also records the effective `reasoningEffort` / `maxTokens` / `temperature` / `stop`; fields whose value is absent stay out, which keeps the default `{ step, provider, model }` shape. `prepareCall()` is async and awaited here; today it only merges the static catalog, and the async signature reserves the call site for exact adapter capabilities later. Resuming a session resolves the binding from the current configuration surface and writes a fresh header rather than reusing the old one (the DSH waterfall-replaces-header semantics: the header is a per-step snapshot). A model, tool, or cancellation failure still writes `turn/end` with `failed` or `cancelled`, so a replay can tell an unfinished turn from a completed one. When the model stream itself ends in `error` or `aborted`, the loop writes `assistant/attempt` once with `outcome: 'failed' | 'cancelled'` and an `error` string of the form `<CODE>: <message>`; the throw that follows carries the same code in `LlmError.failure`, and the outer turn handler does not add a second attempt line. These events are logged but not projected into model history.
+
+### Request snapshots
+
+`request/snapshot` is written next to `request/header` from the same request, and it records only what the record cannot re-derive: the final `system` text, this step's `injected` strings, the compactor's output when `binding.compact` is configured (`compacted`), the step's full `tools` schemas, and the assembled `context.sections` / `context.variables`. History messages are deliberately absent — the loop re-derives them from the record at every step, so storing them again would copy the whole conversation into every step of the log. Route and effective generation values stay in `request/header`; one header plus one snapshot is exactly one `ChatRequest`.
+
+`hash` is the SHA-1 of the snapshot serialized canonically (sorted keys), and it is written on every step. When it equals the previous `request/snapshot`'s hash, `snapshot` is omitted and the old content stays authoritative — because the hash covers only non-derivable inputs, the growing history does not change it, so a straightforward tool turn stores the snapshot once and then writes one hash per step. A system change, a new injection, a compactor output or a tool-surface change makes the hash differ and a fresh full snapshot is written. Dedup reads the last hash from the record itself, not from driver memory.
+
+`replayRequests(record.events())` rebuilds every step: derived history from the events before that step (or `snapshot.compacted` when present), injections inserted before the last user message the way `ctx.context.assemble()` inserts them, the snapshot's `system` and `tools`, and the header's route and generation values. It returns `{ step, hash, snapshot, request }` per step and verifies every hash on the way, so a mutated log or a serialization mismatch fails loudly instead of yielding a plausible-looking request. The rebuilt request is the "model visible ⟺ log rebuildable" check: the contract tests assert it deep-equals the request the scripted provider actually received.
+
+`@new-harness/session-projection` filters `request/snapshot` out of `TurnSummary.events` for exactly that reason: it is audit/reconstruction material, and the UI event slice would otherwise carry the model-visible inputs it does not need. The record keeps it.
 
 ### Provide context and tools
 
@@ -153,6 +164,8 @@ user input ──> record: user/message
                    │    ├─ assembly.system + binding.systemPrompt ──> leading system message (only when non-empty)
                    │    └─ ──> ChatRequest { route, messages, tools?, effective controls }
                    ├─ requestHeader(request) ──> record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
+                   ├─ requestSnapshotEvent(record, built) ──> record: request/snapshot { step, hash, snapshot? }
+                   │    (snapshot = system, injected, compacted?, tools, context; unchanged non-derivable input ⇒ hash only)
                    ├─ ctx.llm.stream(request, { signal }) ──> events
                    ├─ no tool calls: record: assistant/message; turn ends
                    └─ tool calls:    record: assistant/message with toolCalls
@@ -160,7 +173,7 @@ user input ──> record: user/message
                                      next step
 ```
 
-The driver holds no conversation state: `record.deriveMessages()` is the only source of history, which is why a tool result written in step *n* is visible to the request in step *n+1* with no copying. `buildRequest()` uses `assembly.messages` as-is after prepending the system message; the loop adds no messages of its own, and the step loop never assembles system, messages or header itself.
+The driver holds no conversation state: `record.deriveMessages()` is the only source of history, which is why a tool result written in step *n* is visible to the request in step *n+1* with no copying. `buildRequest()` uses `assembly.messages` as-is after prepending the system message; the loop adds no messages of its own, and the step loop never assembles system, messages, header or snapshot itself. The snapshot only records the non-derivable inputs, so `replayRequests()` can rebuild each request by re-deriving history from the events before that step.
 
 ### Streaming
 
@@ -228,9 +241,9 @@ Every request in the turn is rebuilt from this log, and the log is the only dura
 | File | Role |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `AgentLoop` service and driver registration; `LoopDriver` with binding validation, the turn/step loop, terminal-event handling, tool execution, and error compensation |
-| [`src/request.ts`](src/request.ts) | `buildRequest()` — the single request construction point (history translation, compaction, context assembly, `prepareCall()`, system message) — and `requestHeader()`; `BuildRequestInput`, `BuiltRequest`, `RequestHeader` |
+| [`src/request.ts`](src/request.ts) | `buildRequest()` — the single request construction point (history translation, compaction, context assembly, `prepareCall()`, system message) — plus `requestHeader()`, `requestSnapshotHash()`, `requestSnapshotEvent()` and `replayRequests()`; `BuildRequestInput`, `BuiltRequest`, `RequestHeader`, `RequestSnapshot`, `RequestSnapshotEvent`, `ReplayedRequest` |
 | [`src/types.ts`](src/types.ts) | `LoopBinding`: `record`, `route`, optional `maxSteps` and `maxParallelToolCalls` |
-| [`tests/loop.spec.ts`](tests/loop.spec.ts) | the twenty-five behavior contracts: rounds and history, binding failures, provider failures and stable codes, cancel, dispose, ReAct tool turns, `maxSteps`, injection, schemas, the per-step tool face, and the request shape |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | the twenty-eight behavior contracts: rounds and history, binding failures, provider failures and stable codes, cancel, dispose, ReAct tool turns, `maxSteps`, injection, schemas, the per-step tool face, the request shape, and request snapshots with their rebuild |
 
 </details>
 
@@ -242,8 +255,8 @@ Every request in the turn is rebuilt from this log, and the log is the only dura
 The package-level contract is enough for most consumers; read these when you need the surrounding mechanics or the design this package follows.
 
 - [`src/index.ts`](src/index.ts) — the driver: one validation function, one run loop, one turn function.
-- [`src/request.ts`](src/request.ts) — the one place a step's `ChatRequest` and `request/header` are constructed.
-- [`tests/loop.spec.ts`](tests/loop.spec.ts) — the twenty-five behavior contracts, driven by a scripted provider with no network.
+- [`src/request.ts`](src/request.ts) — the one place a step's `ChatRequest`, `request/header` and `request/snapshot` are constructed, and the `replayRequests()` side that rebuilds them from a record.
+- [`tests/loop.spec.ts`](tests/loop.spec.ts) — the twenty-eight behavior contracts, driven by a scripted provider with no network.
 - [`src/types.ts`](src/types.ts) — the three required and two optional fields of a binding.
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts) — a runnable ReAct turn: scripted provider, one tool, no network.
 
@@ -256,7 +269,7 @@ This package makes every model request a turn needs; the request shape is the ob
 
 ### What the model sees
 
-One request per step: a leading system message built from the context sections (omitted when `assembly.system` is empty), the history derived from the record, injected text as user messages placed before the last user message, and the tool declarations from the context assembly. Tool calls are written back as `tool/result` messages with their `callId`, and the assistant message that requested them is replayed with `toolCalls` intact, so the model sees its own plan on the next step.
+One request per step: a leading system message built from the context sections (omitted when `assembly.system` is empty), the history derived from the record, injected text as user messages placed before the last user message, and the tool declarations from the context assembly. Tool calls are written back as `tool/result` messages with their `callId`, and the assistant message that requested them is replayed with `toolCalls` intact, so the model sees its own plan on the next step. Each step also writes the non-derivable half of that request into `request/snapshot`, so the exact request can be rebuilt from the record and compared with what was sent.
 
 ### Token effect
 
@@ -279,7 +292,9 @@ These are current constraints of the contract, not a task backlog.
 - **`maxSteps` ends the turn with an error.** A model that keeps requesting tools hits `agent loop exceeded maxSteps (N) without finishing the turn`; the partial history stays.
 - **Binding validation is per turn, not per create.** A bad binding is reported as `agent/error` on every input instead of failing `create()`.
 - **The driver holds no state of its own.** Anything not written to the record — including injects not yet drained — cannot be recovered; a new agent bound to the same record continues from the log, but an in-memory context is lost with the old agent.
-- **`request/header.tools` records names only.** It holds the step's tool names in schema order, not the schemas themselves, their descriptions, or the arguments of any call; replaying a step's exact tool surface needs the declarations, not just the log.
+- **`request/header.tools` records names only.** It holds the step's tool names in schema order, not the schemas themselves; the full schemas of the step live in `request/snapshot.tools` (written only when the non-derivable inputs change). Call arguments are in the assistant message that requested them.
+- **The snapshot does not carry messages.** Rebuilding a step needs the record-derived history as of that step; a later edit to history events changes the rebuild. The rebuild also assumes no `surface: 'replace'` hidden ranges and no custom `registerProjection()` overrides, and mirrors `ctx.context.assemble()`'s injection placement — a hook or context change that rewrites messages would make the rebuilt request differ from what was sent.
+- **Compaction stores its output per step.** When `binding.compact` is configured, `request/snapshot.compacted` holds the compactor's messages and the dedup hash changes with them, so those steps write the compacted history each time; nothing derives it from the record.
 - **Compensation results are synthetic.** When a tool batch is aborted, the `tool/result` entries read `tool execution failed: <detail>`; the original cause is only visible in the `agent/error`, not in the log.
 - **No persistence.** Records live in `ctx.records` in memory; the loop neither writes nor reads anything beyond that service.
 - **The newest registered driver wins.** If another package registers a driver factory after the loop, `create()` uses that one; the loop does not detect or report the conflict.
@@ -294,6 +309,6 @@ These are current constraints of the contract, not a task backlog.
 - `npm test` — contract tests under `packages/**/tests/*.spec.ts`.
 - `npx tsx tmp/loop-demo.ts` — prints a scripted ReAct turn's record events, derived history, and agent phase; no network.
 
-The driver stays one path on purpose. Adding recursion, a second model call shape, or compaction means writing a different driver and registering it, not growing this file. The twenty-five contract tests are the reference for the behavior described above.
+The driver stays one path on purpose. Adding recursion, a second model call shape, or compaction means writing a different driver and registering it, not growing this file. The twenty-eight contract tests are the reference for the behavior described above.
 
 </details>

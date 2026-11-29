@@ -163,3 +163,34 @@ test('7) 老会话的事件切片按 user 消息分轮', () => {
   assert.equal(turns[0]?.reply, 'a1')
   assert.equal(turns[1]?.reply, 'a2')
 })
+
+test('8) request/snapshot 只服务审计：record 里有，UI 事件切片里没有', () => {
+  const snapshot = { step: 1, hash: 'h1', snapshot: { system: 's' } }
+  const lifecycle = [
+    event(0, 'turn/start', { input: 'x' }),
+    event(1, 'user/message', { content: 'x' }),
+    event(2, 'step/start', { index: 1 }),
+    event(3, 'request/header', { step: 1, provider: 'p', model: 'm' }),
+    event(4, 'request/snapshot', snapshot),
+    event(5, 'assistant/message', { content: 'done' }),
+    event(6, 'step/end', { index: 1, toolCalls: 0 }),
+    event(7, 'turn/end', { steps: 1, outcome: 'completed' }),
+  ]
+  const turns = projectTurns(lifecycle)
+  assert.equal(turns.length, 1)
+  // record 事件仍在输入里；UI 切片保留 header 与消息，跳过快照。
+  assert.equal(lifecycle.some((item) => item.type === 'request/snapshot'), true)
+  assert.deepEqual(turns[0]?.events.map((item) => item.seq), [0, 1, 2, 3, 5, 6, 7])
+  assert.equal(turns[0]?.events.some((item) => item.type === 'request/snapshot'), false)
+
+  // 老会话的切片走另一条路径，同样跳过快照。
+  const legacy = [
+    event(0, 'user/message', { content: 'one' }),
+    event(1, 'request/snapshot', snapshot),
+    event(2, 'assistant/message', { content: 'a1' }),
+  ]
+  assert.deepEqual(
+    projectTurns(legacy)[0]?.events.map((item) => item.seq),
+    [0, 2],
+  )
+})

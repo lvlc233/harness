@@ -1,6 +1,7 @@
 /**
  * loop 包的契约测试：一轮 user→assistant、两次输入的先后、绑定校验失败、
- * 模型失败、cancel 中止、dispose，以及工具调用的投影与不执行。
+ * 模型失败、cancel 中止、dispose、工具调用的投影与不执行，以及 request/snapshot
+ * 的去重与「按日志重建每一步请求」。
  *
  * 模型一律是注册进 `ctx.llm` 的脚本化 provider，不涉及任何真实网络；
  * record 用内存里的 `ctx.records`，不加持久化。
@@ -20,6 +21,8 @@ import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
 import AgentLoop from '../src/index.ts'
 import type { LoopBinding } from '../src/index.ts'
+import { replayRequests, requestSnapshotHash } from '../src/request.ts'
+import type { RequestSnapshot, RequestSnapshotEvent } from '../src/request.ts'
 
 /** 脚本里「挂起到被 abort 为止」的一步。 */
 interface Hold {
@@ -137,6 +140,19 @@ async function waitFor(label: string, predicate: () => boolean, timeoutMs = 1000
     if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${label}`)
     await new Promise((resolve) => setTimeout(resolve, 2))
   }
+}
+
+/**
+ * 读出 record 里的全部 `request/snapshot` 负载。
+ * @param app - 已启动的应用。
+ * @returns 快照事件负载，按日志顺序。
+ */
+function snapshotEvents(app: Booted): RequestSnapshotEvent[] {
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record, 'bound record should still be registered')
+  return record.events()
+    .filter((event) => event.type === 'request/snapshot')
+    .map((event) => event.data as RequestSnapshotEvent)
 }
 
 test('1) 一轮：用户消息进 record，派生历史调模型，回复写回，agent 回 idle', async () => {
@@ -572,13 +588,14 @@ test('19) turn/step 生命周期写入 record，步骤与结果可从日志重�
     'user/message',
     'step/start',
     'request/header',
+    'request/snapshot',
     'assistant/message',
     'step/end',
     'turn/end',
   ])
   assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'completed' })
   assert.deepEqual(events[2]?.data, { index: 1 })
-  assert.deepEqual(events[5]?.data, { index: 1, toolCalls: 0 })
+  assert.deepEqual(events[6]?.data, { index: 1, toolCalls: 0 })
   await handle.dispose()
 })
 
@@ -598,11 +615,12 @@ test('20) 模型失败时 attempt 只记一次并带稳定码，turn/end 记录 
     'user/message',
     'step/start',
     'request/header',
+    'request/snapshot',
     'assistant/attempt',
     'turn/end',
   ])
   assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'failed' })
-  assert.deepEqual(events[4]?.data, {
+  assert.deepEqual(events[5]?.data, {
     step: 1,
     outcome: 'failed',
     error: 'PROVIDER_ERROR: provider "stub" failed: boom',
@@ -785,5 +803,177 @@ test('25) 请求形状契约：system 拼接、工具名与 request/header 逐�
     maxTokens: 64,
     tools: ['read', 'ctx-tool'],
   })
+  await handle.dispose()
+})
+
+
+test('26) request/snapshot 的 hash 与键序无关；非派生输入不变时只写一次快照', async () => {
+  // canonical 规则：同一内容、不同键序 → 同一个 hash。
+  const left: RequestSnapshot = {
+    system: '你是助手',
+    injected: [],
+    tools: [],
+    context: {
+      sections: [{ name: 'persona', order: 0, text: '你是助手' }],
+      variables: { workspace: '/repo' },
+    },
+  }
+  const right: RequestSnapshot = {
+    context: {
+      variables: { workspace: '/repo' },
+      sections: [{ text: '你是助手', order: 0, name: 'persona' }],
+    },
+    tools: [],
+    injected: [],
+    system: '你是助手',
+  }
+  assert.equal(requestSnapshotHash(left), requestSnapshotHash(right))
+
+  const app = await boot()
+  app.ctx.tools.declare({
+    name: 'read',
+    description: 'read a path',
+    parameters: { type: 'object' },
+    execute() {
+      return { content: 'a.txt' }
+    },
+  })
+  installLlm(app.ctx, [
+    [
+      { type: 'tool-call', callId: 'c1', name: 'read', arguments: '{}' },
+      { type: 'done', finishReason: 'tool-calls' },
+    ],
+    say('读完了'),
+  ])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '读 a.txt' })
+  await handle.whenIdle()
+
+  const events = snapshotEvents(app)
+  assert.equal(events.length, 2)
+  const first = events[0]
+  const second = events[1]
+  const snapshot = first?.snapshot
+  assert.ok(snapshot, '第一步写全量快照')
+  assert.ok(second)
+  // 历史长了，但快照里的非派生输入没变：第二步只写 hash。
+  assert.equal(second.hash, first?.hash)
+  assert.equal(Object.hasOwn(second, 'snapshot'), false, '非派生输入未变时省略 snapshot')
+  assert.equal(requestSnapshotHash(snapshot), first?.hash)
+
+  // 回放：第二步沿用第一条快照，两步重建出的请求各自从 record 派生历史。
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const replayed = replayRequests(record.events())
+  assert.equal(replayed.length, 2)
+  assert.deepEqual(replayed[1]?.snapshot, snapshot)
+  for (const step of replayed) assert.equal(requestSnapshotHash(step.snapshot), step.hash)
+  assert.deepEqual(replayed[0]?.request.messages, [{ role: 'user', content: '读 a.txt' }])
+  assert.deepEqual(
+    replayed[1]?.request.messages.map((message) => message.role),
+    ['user', 'assistant', 'tool'],
+  )
+  await handle.dispose()
+})
+
+test('27) 两步 ReAct 的请求可从 record 重建：逐字段等于模型收到的请求', async () => {
+  const app = await boot()
+  app.ctx.tools.declare({
+    name: 'read',
+    description: 'read a path',
+    parameters: { type: 'object' },
+    execute(input) {
+      return { content: `read:${(input as { path: string }).path}` }
+    },
+  })
+  const llm = installLlm(app.ctx, [
+    [
+      { type: 'tool-call', callId: 'c1', name: 'read', arguments: '{"path":"a.txt"}' },
+      { type: 'done', finishReason: 'tool-calls' },
+    ],
+    say('读完了'),
+  ])
+  const handle = await app.ctx.agents.create({
+    driver: {
+      ...binding(app.recordId),
+      systemPrompt: '子 agent 追加段',
+      controls: { maxTokens: 64 },
+    },
+  })
+
+  handle.inject({ content: '工作区备注' })
+  handle.send({ content: '读 a.txt' })
+  await handle.whenIdle()
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const replayed = replayRequests(record.events())
+  assert.equal(replayed.length, 2)
+  // 重建出的请求与假 provider 收到的请求完全相同：system、注入、历史、工具、生成参数。
+  assert.deepEqual(replayed[0]?.request, llm.requests[0])
+  assert.deepEqual(replayed[1]?.request, llm.requests[1])
+  // 注入只在这一步生效，按 context 的规则插在当前提问之前。
+  assert.deepEqual(
+    replayed[0]?.request.messages.map((message) => message.role),
+    ['system', 'user', 'user'],
+  )
+  assert.equal(replayed[0]?.request.messages[1]?.content, '工作区备注')
+  // 快照只存非派生输入：没有 messages 字段，历史由 record 派生。
+  assert.deepEqual(
+    Object.keys(replayed[0]?.snapshot ?? {}).sort(),
+    ['context', 'injected', 'system', 'tools'],
+  )
+  assert.deepEqual(replayed[0]?.snapshot.injected, ['工作区备注'])
+  await handle.dispose()
+})
+
+test('28) system 变化时写新快照：重放按 hash 分辨两步，section 与变量都在快照里', async () => {
+  const app = await boot()
+  app.ctx.context.registerSection({ name: 'persona', text: '你是助手' })
+  app.ctx.context.registerVariable('workspace', '/repo')
+  app.ctx.tools.declare({
+    name: 'grow',
+    description: 'add a section',
+    parameters: { type: 'object' },
+    execute() {
+      app.ctx.context.registerSection({ name: 'added', text: '后加的段' })
+      return { content: 'ok' }
+    },
+  })
+  const llm = installLlm(app.ctx, [
+    [
+      { type: 'tool-call', callId: 'c1', name: 'grow', arguments: '{}' },
+      { type: 'done', finishReason: 'tool-calls' },
+    ],
+    say('完成'),
+  ])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '开始' })
+  await handle.whenIdle()
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const events = snapshotEvents(app)
+  assert.equal(events.length, 2)
+  assert.ok(events[0]?.snapshot, '第一步写全量快照')
+  assert.ok(events[1]?.snapshot, 'system 变了，第二步要写新快照')
+
+  const replayed = replayRequests(record.events())
+  const [first, second] = replayed
+  assert.ok(first)
+  assert.ok(second)
+  assert.notEqual(first.hash, second.hash)
+  assert.equal(first.snapshot.system, '你是助手')
+  assert.equal(second.snapshot.system, '后加的段\n\n你是助手')
+  assert.deepEqual(
+    second.snapshot.context.sections.map((section) => section.name),
+    ['added', 'persona'],
+  )
+  assert.deepEqual(second.snapshot.context.variables, { workspace: '/repo' })
+  // 重建出的第二步请求与模型收到的完全一致。
+  assert.deepEqual(second.request, llm.requests[1])
+  for (const step of replayed) assert.equal(requestSnapshotHash(step.snapshot), step.hash)
   await handle.dispose()
 })

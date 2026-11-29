@@ -3,7 +3,8 @@
  *
  * 优先使用 `turn/start` / `turn/end` / `step/*`；老会话没有这些事件时，退回
  * 按 `user/message` 分组成轮，摘要里不给出步数与结果。每轮同时带一份原始
- * 事件切片，UI 用它重放工具卡、错误与 usage，而不是只看摘要文本。
+ * 事件切片，UI 用它重放工具卡、错误与 usage，而不是只看摘要文本。只服务审计
+ * 与请求重建的事件（`request/snapshot`）留在 record 里、不进这份切片。
  *
  * @module @new-harness/session-projection
  */
@@ -39,10 +40,24 @@ export interface TurnSummary {
    *
    * 切法：`turn/start` 到 `turn/end`（两端都含，未闭合时切到日志末尾）；
    * 老会话没有 turn 事件，切到下一条 `user/message` 之前。读取方不需要
-   * 再按 seq 过滤，切片本身就是这一轮的全部证据。数组与元素都可安全
-   * JSON 序列化（事件对象在 append 时已冻结）。
+   * 再按 seq 过滤，切片本身就是这一轮的全部证据。只服务审计与重建的事件
+   * （`request/snapshot`）不进切片——它们只留在 record 里；数组与元素都可
+   * 安全 JSON 序列化（事件对象在 append 时已冻结）。
    */
   readonly events: readonly RecordEvent[]
+}
+
+/**
+ * UI 侧的事件切片：去掉只服务审计与重建的 `request/snapshot`。
+ *
+ * 快照每步一条，体积上是「模型可见输入」的增量，页面重放文本、工具卡与错误
+ * 用不到它；但它是重建请求的唯一依据，所以 record 里必须保留。这里只做投影
+ * 过滤，不改日志。
+ * @param events - 本轮事件切片（两端含）。
+ * @returns 过滤后的事件，顺序不变。
+ */
+function uiEvents(events: readonly RecordEvent[]): readonly RecordEvent[] {
+  return events.filter((event) => event.type !== 'request/snapshot')
 }
 
 /**
@@ -99,7 +114,7 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
         ? { inputTokens: current.inputTokens, outputTokens: current.outputTokens }
         : {}),
       ...(current.reply === undefined ? {} : { reply: current.reply }),
-      events: Object.freeze(events.slice(from, to + 1)),
+      events: Object.freeze(uiEvents(events.slice(from, to + 1))),
     }))
     current = undefined
   }
@@ -188,6 +203,6 @@ function projectLegacy(events: readonly RecordEvent[]): readonly TurnSummary[] {
     startSeq: draft.startSeq,
     input: draft.input,
     ...(draft.reply === undefined ? {} : { reply: draft.reply }),
-    events: Object.freeze(events.slice(draft.from, draft.to + 1)),
+    events: Object.freeze(uiEvents(events.slice(draft.from, draft.to + 1))),
   })))
 }

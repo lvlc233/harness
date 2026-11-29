@@ -1,5 +1,5 @@
 ---
-description: "`ctx.agentLoop` 驱动工厂：把每一轮写进绑定 record 的 ReAct step 循环——section 组装、每步一次模型调用、工具执行、为未应答调用补 `isError` 结果，并在模型流失败或取消时只记一条带稳定码的 `assistant/attempt`。"
+description: "`ctx.agentLoop` 驱动工厂：把每一轮写进绑定 record 的 ReAct step 循环——section 组装、每步一次模型调用、工具执行、为未应答调用补 `isError` 结果、每条失败或取消的模型流只记一条 `assistant/attempt`，以及每步一条让模型可见请求可从日志重建的 `request/snapshot`。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后进入 ReAct step 循环——组装材料、调模型；回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型。模型不再请求工具时这一轮结束；超过 `maxSteps`（默认 8）还没结束则以失败收场。模型流按事件消费：`text-delta` 与 `tool-call` 拼出回复，`done` 完成这一步，`error`/`aborted` 终止它——loop 只写一条带稳定码的 `assistant/attempt`（例如 `PROVIDER_ERROR: …` 或 `ABORTED: …`），再抛出保留 `failure` 的 `LlmError`。每一步的请求只在一个地方构造（`src/request.ts`）：从 record 派生历史、可选压缩、context 组装、`prepareCall()`，最后拼 system 消息。header 从这份请求压出来，带上模型路由、生效的生成参数与这一步实际声明的工具名，所以日志里留下了每步的工具面。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包刻意只有一条路径——不递归、没有子 agent、不重试、不压缩——要换组织方式就换一个 driver，而不是改这里。
+`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后进入 ReAct step 循环——组装材料、调模型；回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型。模型不再请求工具时这一轮结束；超过 `maxSteps`（默认 8）还没结束则以失败收场。模型流按事件消费：`text-delta` 与 `tool-call` 拼出回复，`done` 完成这一步，`error`/`aborted` 终止它——loop 只写一条带稳定码的 `assistant/attempt`（例如 `PROVIDER_ERROR: …` 或 `ABORTED: …`），再抛出保留 `failure` 的 `LlmError`。每一步的请求只在一个地方构造（`src/request.ts`）：从 record 派生历史、可选压缩、context 组装、`prepareCall()`，最后拼 system 消息。从这同一份请求压出两个同源事件：`request/header` 带模型路由、生效的生成参数与这一步实际声明的工具名；`request/snapshot` 只带 record 派生不出来的输入——最终 system 文本、本步注入、配置了压缩时的压缩器输出、完整工具 schema，以及组装出的 sections/variables——加上这些内容的 canonical sha1。历史消息不进快照：它们每步都由 record 重新派生。`replayRequests()` 把一条 record 的事件读回成每步一条 `{ step, hash, snapshot, request }`：用 record 派生的历史、快照输入，以及 header 里的路由与生成参数把请求重建出来，所以「模型看到什么」可以拿日志核对，而不是只能信。llm 层保持纯粹：它只收 `ChatRequest`，不知道 session 的存在。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包刻意只有一条路径——不递归、没有子 agent、不重试、不压缩——要换组织方式就换一个 driver，而不是改这里。
 
 ## 目录
 
@@ -82,6 +82,7 @@ turn/start { input, source? }
 user/message
 step/start { index }        // index starts at 1
 request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
+request/snapshot { step, hash, snapshot? }
 assistant/message ...
 assistant/attempt { step, outcome, error } // 每条失败/取消的模型流恰好记一条
 step/end { index, toolCalls }
@@ -89,6 +90,16 @@ turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
 使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。`request/header` 在 context 组装之后写，所以它的 `tools` 字段就是这一步实际声明的工具名，按 schema 顺序，包含 context 来源贡献的 schema；这一步没有任何工具时省略该字段。每一步都会重跑 `prepareCall()`，因此 header 同时记录这一步真正生效的 `reasoningEffort` / `maxTokens` / `temperature` / `stop`；值为空的字段不写，默认配置下事件仍是 `{ step, provider, model }` 形状。`prepareCall()` 是异步的，这里 await 它；当前它只合并静态目录，异步签名是为将来向适配器取精确能力预留调用点。恢复会话时绑定来自当前配置面，会写一条新 header，而不是沿用旧 header（DSH 的 waterfall 替换语义：header 是当步快照）。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。
+
+### 请求快照
+
+`request/snapshot` 与 `request/header` 同位置、从同一份请求压出，只记 record 重建不出来的输入：最终 `system` 文本、本步的 `injected` 文本、配置了 `binding.compact` 时的压缩器输出（`compacted`）、这一步完整的 `tools` schema，以及组装出的 `context.sections` / `context.variables`。历史消息刻意不存——loop 每步都从 record 重新派生它们，再存一份等于把整段对话复制进日志的每一步。路由与生效生成参数只留在 `request/header`；一条 header 加一条 snapshot 正好等于一次 `ChatRequest`。
+
+`hash` 是快照按 canonical 规则（键排序）序列化后的 SHA-1，每步都写。它与上一条 `request/snapshot` 的 hash 相同时省略 `snapshot`，沿用旧内容——因为 hash 只覆盖重建不出来的输入，历史增长不会改变它，所以一次普通的工具轮只在第一步存快照，后面每步只写一条 hash。system 变化、出现新注入、压缩器输出变化或工具面变化都会让 hash 不同，从而写一份新的全量快照。去重从 record 自身读上一条 hash，不在 driver 里存状态。
+
+`replayRequests(record.events())` 重建每一步：用这一步之前的事件派生历史（有 `snapshot.compacted` 时用它），按 `ctx.context.assemble()` 的规则把注入插在最后一条 user 消息之前，再加上快照的 `system`、`tools` 与 header 的路由、生成参数。它每步返回 `{ step, hash, snapshot, request }`，并在过程中核对每个 hash：日志被改过或序列化规则不一致会直接报错，而不是给出一份看着像的请求。重建出的请求就是「模型可见 ⟺ 日志可重建」的核对点：契约测试断言它与脚本化 provider 真正收到的请求逐字段相等。
+
+`@new-harness/session-projection` 因此把 `request/snapshot` 从 `TurnSummary.events` 里过滤掉：它是审计与重建材料，UI 的事件切片不需要它，否则每步快照会把模型可见输入再带一遍。record 里仍然保留。
 
 ### 提供 context 与工具
 
@@ -153,6 +164,8 @@ user input ──> record: user/message
                    │    ├─ assembly.system + binding.systemPrompt ──> 首条 system 消息（为空时省略）
                    │    └─ ──> ChatRequest { route, messages, tools?, 生效的生成参数 }
                    ├─ requestHeader(request) ──> record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
+                   ├─ requestSnapshotEvent(record, built) ──> record: request/snapshot { step, hash, snapshot? }
+                   │    （snapshot = system、injected、compacted?、tools、context；非派生输入不变时只写 hash）
                    ├─ ctx.llm.stream(request, { signal }) ──> events
                    ├─ no tool calls: record: assistant/message; turn ends
                    └─ tool calls:    record: assistant/message with toolCalls
@@ -160,7 +173,7 @@ user input ──> record: user/message
                                      next step
 ```
 
-driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来源，所以第 *n* 步写下的工具结果，第 *n+1* 步的请求不用复制就能看到。`buildRequest()` 在补上 system 消息后原样使用 `assembly.messages`；loop 不额外插入自己的消息，step 循环也不再自己拼 system、messages 或 header。
+driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来源，所以第 *n* 步写下的工具结果，第 *n+1* 步的请求不用复制就能看到。`buildRequest()` 在补上 system 消息后原样使用 `assembly.messages`；loop 不额外插入自己的消息，step 循环也不再自己拼 system、messages、header 或快照。快照只记重建不出来的输入，所以 `replayRequests()` 可以靠「这一步之前的事件重新派生历史 + 快照输入」把每一步请求重建出来。
 
 ### 流式输出
 
@@ -228,9 +241,9 @@ catch:
 | 文件 | 职责 |
 |---|---|
 | [`src/index.ts`](src/index.ts) | `AgentLoop` 服务与 driver 注册；`LoopDriver` 的绑定校验、轮/step 循环、终止事件处理、工具执行与错误补偿 |
-| [`src/request.ts`](src/request.ts) | `buildRequest()`——唯一的请求构造点（历史转换、压缩、context 组装、`prepareCall()`、system 消息）——与 `requestHeader()`；`BuildRequestInput`、`BuiltRequest`、`RequestHeader` |
+| [`src/request.ts`](src/request.ts) | `buildRequest()`——唯一的请求构造点（历史转换、压缩、context 组装、`prepareCall()`、system 消息）——以及 `requestHeader()`、`requestSnapshotHash()`、`requestSnapshotEvent()`、`replayRequests()`；`BuildRequestInput`、`BuiltRequest`、`RequestHeader`、`RequestSnapshot`、`RequestSnapshotEvent`、`ReplayedRequest` |
 | [`src/types.ts`](src/types.ts) | `LoopBinding`：`record`、`route`、可选的 `maxSteps` 与 `maxParallelToolCalls` |
-| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 二十五条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入、schema、每步工具面与请求形状 |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 二十八条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入、schema、每步工具面、请求形状，以及请求快照与它的重建 |
 
 </details>
 
@@ -242,8 +255,8 @@ catch:
 多数消费方看包级约定就够了；需要周边机制或设计出处时再读下面这些。
 
 - [`src/index.ts`](src/index.ts)——driver：一个校验函数、一个运行循环、一个轮函数。
-- [`src/request.ts`](src/request.ts)——一步的 `ChatRequest` 与 `request/header` 唯一的构造处。
-- [`tests/loop.spec.ts`](tests/loop.spec.ts)——二十五条行为契约，由脚本化 provider 驱动，不联网。
+- [`src/request.ts`](src/request.ts)——一步的 `ChatRequest`、`request/header` 与 `request/snapshot` 唯一的构造处，以及从 record 重建它们的 `replayRequests()`。
+- [`tests/loop.spec.ts`](tests/loop.spec.ts)——二十八条行为契约，由脚本化 provider 驱动，不联网。
 - [`src/types.ts`](src/types.ts)——绑定的三个必填字段与两个可选字段。
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts)——一次可运行的 ReAct 轮：脚本化 provider、一个工具、不联网。
 
@@ -256,7 +269,7 @@ catch:
 
 ### 模型看到什么
 
-每步一次请求：由 context section 拼出的首条 system 消息（`assembly.system` 为空时省略）、从 record 派生的历史、插在最后一条用户消息之前的注入文本，以及来自 context 组装的工具声明。工具调用以带 `callId` 的 `tool/result` 消息写回，请求它们的 assistant 消息带着 `toolCalls` 原样重放，所以模型下一步看得到自己上一步的计划。
+每步一次请求：由 context section 拼出的首条 system 消息（`assembly.system` 为空时省略）、从 record 派生的历史、插在最后一条用户消息之前的注入文本，以及来自 context 组装的工具声明。工具调用以带 `callId` 的 `tool/result` 消息写回，请求它们的 assistant 消息带着 `toolCalls` 原样重放，所以模型下一步看得到自己上一步的计划。每一步还把这份请求里重建不出来的那一半写进 `request/snapshot`，所以可以从日志把这次请求重建出来，与真正发出去的那份对照。
 
 ### Token 影响
 
@@ -279,7 +292,9 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - **`maxSteps` 以错误结束这一轮。** 一直请求工具的模型会撞上 `agent loop exceeded maxSteps (N) without finishing the turn`；已经写下的部分历史会保留。
 - **绑定校验是每轮做的，不是创建时。** 坏绑定在每条输入上都报 `agent/error`，而不是让 `create()` 失败。
 - **driver 自己没有状态。** 没写进 record 的东西——包括还没被取走的注入——都找不回来；绑定同一条 record 的新 agent 从日志继续，但旧 agent 的内存上下文随之消失。
-- **`request/header.tools` 只记名字。** 它保存这一步的工具名与 schema 顺序，不保存 schema 本身、说明或任何调用参数；要重放一步的确切工具面，需要声明而不只是日志。
+- **`request/header.tools` 只记名字。** 它保存这一步的工具名与 schema 顺序，不保存 schema 本身；这一步完整的 schema 在 `request/snapshot.tools` 里（非派生输入变化时才写）。调用参数在请求它们的 assistant 消息里。
+- **快照不存消息。** 重建一步请求需要「截至这一步的 record 派生历史」，之后改历史事件会改变重建结果。重建还假设没有 `surface: 'replace'` 隐藏区间、没有用 `registerProjection()` 覆盖投影，并且镜像 `ctx.context.assemble()` 的注入插入位置——某个 hook 或 context 改动改写了消息，重建出的请求就会与发出去的不同。
+- **压缩按步存输出。** 配置了 `binding.compact` 时，`request/snapshot.compacted` 保存压缩器交出的消息，去重 hash 也随之变化，所以这些步骤每次都写压缩后的历史；没有任何东西能从 record 派生它。
 - **补偿结果是合成的。** 工具批被 abort 时，`tool/result` 的文本是 `tool execution failed: <detail>`；真正的原因只在 `agent/error` 里可见，不在日志里。
 - **没有持久化。** record 活在内存里的 `ctx.records`；loop 除这个服务外不写也不读别处。
 - **最后注册的 driver 生效。** 如果别的包在 loop 之后注册了 driver 工厂，`create()` 会用那一个；loop 不检测也不报告这种冲突。
@@ -294,6 +309,6 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - `npm test`——`packages/**/tests/*.spec.ts` 下的契约测试。
 - `npx tsx tmp/loop-demo.ts`——打印一次脚本化 ReAct 轮的 record 事件、派生历史与 agent 阶段；不联网。
 
-driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以二十五条契约测试为准。
+driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以二十八条契约测试为准。
 
 </details>
