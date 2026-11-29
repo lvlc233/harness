@@ -688,12 +688,12 @@ export class LlmRegistry extends Service {
    *
    * 控制参数本身先校验：`reasoningEffort` 给出时必须非空，`maxTokens`
    * 给出时必须是正整数，`temperature` 给出时必须在 [0,2] 内，否则抛
-   * `LLM_INVALID_CALL_CONFIG`。取值按「显式 controls > provider 配置默认值 >
-   * 模型元数据默认值」合并：provider 的 `reasoningEffort` / `maxTokens` /
-   * `temperature` 只在显式值缺席时生效，模型的 `maxOutputTokens` 在两者都
-   * 缺席时物化成 `maxTokens`。模型未列入目录时原样返回合并后的控制参数，
-   * 不做模型级校验；已列出时：声明的推理力度必须命中，`maxOutputTokens`
-   * 仍是硬上限并拒绝超限值。全部缺席的值保持 undefined，不猜默认。
+   * `LLM_INVALID_CALL_CONFIG`。`maxTokens` 按 DSH 的顺序合并：显式 controls >
+   * 模型 `maxOutputTokens` > provider 配置默认值；`reasoningEffort` 与
+   * `temperature` 是显式 controls > provider 配置默认值。模型未列入目录时
+   * 原样返回合并后的控制参数，不做模型级校验；已列出时：声明的推理力度必须
+   * 命中，`maxOutputTokens` 仍是硬上限并拒绝超限值。全部缺席的值保持
+   * undefined，不猜默认。
    * @param route - 本次要调用的 route。
    * @param controls - 可选的调用控制参数。
    * @returns 冻结的调用参数。
@@ -729,15 +729,21 @@ export class LlmRegistry extends Service {
         )
       }
     }
-    let maxTokens = requestedMaxTokens
-    if (model.maxOutputTokens !== undefined) {
-      if (maxTokens !== undefined && maxTokens > model.maxOutputTokens) {
+    // maxTokens 按 DSH 顺序：显式 > 模型上限 > provider 默认。
+    const explicitMaxTokens = controls?.maxTokens
+    let maxTokens: number | undefined
+    if (explicitMaxTokens !== undefined) {
+      if (model.maxOutputTokens !== undefined && explicitMaxTokens > model.maxOutputTokens) {
         throw new LlmError(
           'LLM_INVALID_CALL_CONFIG',
-          `invalid call config: maxTokens ${maxTokens} exceeds maxOutputTokens ${model.maxOutputTokens} of model "${route.model}"`,
+          `invalid call config: maxTokens ${explicitMaxTokens} exceeds maxOutputTokens ${model.maxOutputTokens} of model "${route.model}"`,
         )
       }
-      if (maxTokens === undefined) maxTokens = model.maxOutputTokens
+      maxTokens = explicitMaxTokens
+    } else if (model.maxOutputTokens !== undefined) {
+      maxTokens = model.maxOutputTokens
+    } else {
+      maxTokens = defaults?.maxTokens
     }
     return Object.freeze({
       route: callRoute,

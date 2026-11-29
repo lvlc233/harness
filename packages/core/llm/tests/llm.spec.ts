@@ -899,7 +899,7 @@ test('25) discoverModels：未注册、无探测、成功结果与失败分类',
   )
 })
 
-test('26) prepareCall 按「显式 > provider 默认 > 模型元数据」合并 temperature 与另外两个参数', async () => {
+test('26) prepareCall 按「显式 > 模型上限 > provider 默认」合并 maxTokens，temperature 走 provider 默认', async () => {
   const ctx = await boot()
   ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]), {
     reasoningEffort: 'low',
@@ -907,13 +907,13 @@ test('26) prepareCall 按「显式 > provider 默认 > 模型元数据」合并 
     temperature: 0.3,
   })
 
-  // 没有显式 controls：三个字段都来自 provider 配置默认值。
+  // 没有显式 controls：力度与温度来自 provider 默认值；maxTokens 先用模型上限（256）。
   const defaults = ctx.llm.prepareCall(ROUTE)
   assert.equal(defaults.reasoningEffort, 'low')
-  assert.equal(defaults.maxTokens, 64)
+  assert.equal(defaults.maxTokens, 256)
   assert.equal(defaults.temperature, 0.3)
 
-  // 显式 controls 逐字段覆盖 provider 默认值。
+  // 显式 controls 逐字段覆盖 provider 默认值与模型上限。
   const explicit = ctx.llm.prepareCall(ROUTE, {
     reasoningEffort: 'high',
     maxTokens: 32,
@@ -922,6 +922,13 @@ test('26) prepareCall 按「显式 > provider 默认 > 模型元数据」合并 
   assert.equal(explicit.reasoningEffort, 'high')
   assert.equal(explicit.maxTokens, 32)
   assert.equal(explicit.temperature, 0)
+
+  // 模型有上限时 provider 默认的 maxTokens 不参与合并，也不因超过上限报错。
+  ctx.llm.configure('stub', { maxTokens: 257 })
+  assert.equal(ctx.llm.prepareCall(ROUTE).maxTokens, 256)
+
+  // 模型不在目录里时没有上限可用，provider 默认的 maxTokens 原样透出。
+  assert.equal(ctx.llm.prepareCall({ provider: 'stub', model: 'not-listed' }).maxTokens, 257)
 
   // 没有 provider 默认值时仍按模型元数据物化 maxTokens；力度与温度不猜。
   const bare = await boot()
@@ -941,11 +948,9 @@ test('26) prepareCall 按「显式 > provider 默认 > 模型元数据」合并 
     llmError('LLM_INVALID_CALL_CONFIG'),
   )
 
-  // provider 默认值同样过模型级校验：力度不在声明列表、maxTokens 超上限都拒绝。
+  // provider 默认的 reasoningEffort 仍要过模型级校验。
   ctx.llm.configure('stub', { reasoningEffort: 'ultra' })
   assert.throws(() => ctx.llm.prepareCall(ROUTE), llmError('LLM_INVALID_CALL_CONFIG'))
-  ctx.llm.configure('stub', { maxTokens: 257 })
-  assert.throws(() => ctx.llm.prepareCall(ROUTE), /exceeds maxOutputTokens/)
 
   // 非法配置默认值让 provider 不可用，错误点名字段。
   const rejected = ctx.llm.configure('stub', { temperature: 2.5 })

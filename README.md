@@ -81,7 +81,7 @@
 1. CLI flag：`--reasoning-effort <id>`、`--max-tokens <n>`、`--temperature <n>`（`chat` 与 `run` 都支持，且逐字段覆盖）；
 2. profile 的 `route` 行：`{ "id": "route", "config": { "provider": "...", "model": "...", "reasoningEffort": "high", "maxTokens": 8192, "temperature": 0.2 } }`；
 3. `llm.json` 的 provider 默认值：provider 条目上的 `reasoningEffort` / `maxTokens` / `temperature`；
-4. 模型元数据默认：以上都没给 `maxTokens` 时，`models[].maxOutputTokens` 物化成 `maxTokens`；`reasoningEffort` 与 `temperature` 没有元数据默认，缺席就保持不设置。
+4. 模型元数据：`maxTokens` 按「显式 > `models[].maxOutputTokens` > provider 默认」合并——模型声明了上限就用上限，provider 默认的 `maxTokens` 不再参与；`reasoningEffort` 与 `temperature` 没有元数据默认，缺席就保持不设置。
 
 合并在每次调用时做：loop 每步用当前 route 和显式 controls 调 `ctx.llm.prepareCall(route, controls)`，把结果（含物化后的 `maxTokens`）放进 `ChatRequest`。因此 `request/header` 里直接记录这一步真正生效的 `reasoningEffort` / `maxTokens` / `temperature`，未生效的字段不写。`maxTokens` 超过模型的 `maxOutputTokens` 以 `LLM_INVALID_CALL_CONFIG` 拒绝；配置面里的非法值在解析期进 `llmWarnings` 并只丢弃该字段，不影响其它 provider。
 

@@ -124,7 +124,7 @@ const request = {
 }
 ```
 
-取值分三层：显式 `controls` 最先，其次是 provider 配置里的 `reasoningEffort` / `maxTokens` / `temperature`，最后是模型元数据（只有前两层都没给 `maxTokens` 时才用 `maxOutputTokens` 物化；元数据没有力度或温度默认）。先校验控制参数本身：给出 `reasoningEffort` 时必须非空，给出 `maxTokens` 时必须是正整数，给出 `temperature` 时必须在 `[0,2]` 内，否则抛 `LLM_INVALID_CALL_CONFIG`。模型不在目录里时返回合并后的控制参数，不做模型级校验：没列出的 id 仍然可以调用。模型在目录里时，声明了 `reasoningEfforts` 就必须命中其中一个 id（没命中时错误里列出可用 id），声明了 `maxOutputTokens` 就把它作为 `maxTokens` 的硬上限（超过就拒绝，provider 默认值同样受这一条约束），没声明的值保持 `undefined`，不猜。
+取值分层：显式 `controls` 最先；`maxTokens` 然后落到模型元数据的 `maxOutputTokens`，两者都没有时才用 provider 配置的 `maxTokens`（模型声明了上限时 provider 默认不参与）；`reasoningEffort` 与 `temperature` 落到 provider 配置。先校验控制参数本身：给出 `reasoningEffort` 时必须非空，给出 `maxTokens` 时必须是正整数，给出 `temperature` 时必须在 `[0,2]` 内，否则抛 `LLM_INVALID_CALL_CONFIG`。模型不在目录里时返回合并后的控制参数，不做模型级校验：没列出的 id 仍然可以调用。模型在目录里时，声明了 `reasoningEfforts` 就必须命中其中一个 id（没命中时错误里列出可用 id），声明了 `maxOutputTokens` 就把它作为 `maxTokens` 的硬上限（显式值超过就拒绝），没声明的值保持 `undefined`，不猜。
 
 ### 调用一次并拿到回复
 
