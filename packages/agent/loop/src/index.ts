@@ -21,9 +21,10 @@ import type {
   CancelCause,
   InboxEntry,
 } from '@new-harness/agent'
-import type { CallId, Message, Record as RecordLog, RecordId } from '@new-harness/record'
+import type { CallId, Record as RecordLog, RecordId } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
-import type { FinishReason, LlmCallControls, LlmFailureCode, LlmMessage, LlmUsage } from '@new-harness/llm'
+import type { FinishReason, LlmCallControls, LlmFailureCode, LlmUsage } from '@new-harness/llm'
+import { buildRequest, requestHeader } from './request.ts'
 import type { LoopBinding } from './types.ts'
 
 export * from './types.ts'
@@ -48,29 +49,6 @@ function scopeKeysOf(agent: Agent, binding: LoopBinding): readonly string[] {
     scope = scope.parent
   }
   return keys.length === 0 ? [String(agent.id)] : keys
-}
-
-/**
- * 把 record 派生出来的消息翻译成 llm 的消息形状。
- * @param message - record 派生的模型消息。
- * @returns 同角色的 llm 消息；tool 结果带上它应答的调用 id，assistant 带回 tool calls。
- */
-function toLlmMessage(message: Message): LlmMessage {
-  if (message.role === 'tool') {
-    return { role: 'tool', content: message.content, toolCallId: message.callId }
-  }
-  if (message.role === 'assistant' && message.toolCalls !== undefined) {
-    return {
-      role: 'assistant',
-      content: message.content,
-      toolCalls: message.toolCalls.map((call) => ({
-        callId: call.callId,
-        name: call.name,
-        arguments: call.arguments,
-      })),
-    }
-  }
-  return { role: message.role, content: message.content }
 }
 
 /**
@@ -324,10 +302,10 @@ class LoopDriver implements AgentDriver {
   /**
    * 执行一轮：写用户消息，然后按 ReAct 跑 step 循环，直到模型不再请求工具。
    *
-   * 每一步：context 组装材料 → `prepareCall(route, controls)` 合并显式参数、
-   * provider 默认与模型上限 → 写 `request/header`（含当步工具名与生效的生成
-   * 参数）→ 调模型 → 没有 tool calls 就收尾；有则把 assistant 的 tool calls
-   * 写进 record、执行工具、把结果写回去，再进入下一步。
+   * 每一步：`buildRequest()` 一步交出请求（派生历史 → 压缩 → context 组装 →
+   * `prepareCall()` 合并生成参数 → 拼 system）→ 从请求压出 `request/header` →
+   * 调模型 → 没有 tool calls 就收尾；有则把 assistant 的 tool calls 写进
+   * record、执行工具、把结果写回去，再进入下一步。
    *
    * `request/header` 每步都写（现有行为），记录的是这一步真正发出去的参数；
    * 会话恢复时 binding 来自当前配置面，因此以当前配置为准重新解析，而不是
@@ -357,50 +335,23 @@ class LoopDriver implements AgentDriver {
     for (let step = 0; step < maxSteps; step += 1) {
       this.#turnSteps += 1
       record.append('step/start', { index: this.#turnSteps })
-      const derived = record.deriveMessages().map(toLlmMessage)
-      const messages = binding.compact === undefined ? derived : await binding.compact(derived)
       const injected = host.takeInjected().map((injection) => injection.content)
-      const assembly = this.#ctx.context.assemble({
-        agentId: agent.id,
-        recordId: record.id,
-        messages,
-        injected,
-        tools: this.#ctx.tools.schemas(binding.toolFilter, scopeKeysOf(agent, binding)),
-      })
-      // 生成参数每步重算：显式 controls 先于 provider 配置默认值，再落到模型
-      // 上限；模型声明的 maxOutputTokens 会在这里物化成 maxTokens。`stop` 只有
-      // 显式 controls 一层。信号在建请求前就挂上，适配器的能力查询也能被取消。
+      // 信号在建请求前就挂上：`prepareCall()` 的能力查询与随后的模型流共用它。
       const controller = new AbortController()
       this.#inflight = controller
       try {
-        const prepared = await this.#ctx.llm.prepareCall(
-          binding.route,
-          binding.controls,
-          controller.signal,
-        )
-        // 工具面来自组装结果，而不是重新问注册表：deferred 工具的过滤与 context
-        // 层贡献的 schema 都在 assembly.tools 里定型，header 记的就是这一步真正
-        // 发出去的工具名。没有工具时省略该字段，与旧日志形状保持兼容；生成参数
-        // 未生效时同样省略，因此默认配置下 header 形状不变。
-        record.append('request/header', {
-          step: this.#turnSteps,
-          provider: prepared.route.provider,
-          model: prepared.route.model,
-          ...(prepared.reasoningEffort === undefined ? {} : { reasoningEffort: prepared.reasoningEffort }),
-          ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
-          ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
-          ...(prepared.stop === undefined ? {} : { stop: prepared.stop }),
-          ...(assembly.tools.length === 0
-            ? {}
-            : { tools: assembly.tools.map((tool) => tool.name) }),
+        const { request } = await buildRequest({
+          ctx: this.#ctx,
+          agentId: agent.id,
+          record,
+          binding,
+          injected,
+          scopeKeys: scopeKeysOf(agent, binding),
+          signal: controller.signal,
         })
-        const system = [assembly.system, binding.systemPrompt ?? '']
-          .filter((part) => part.length > 0)
-          .join('\n\n')
-        const requestMessages =
-          system === ''
-            ? assembly.messages
-            : [{ role: 'system' as const, content: system }, ...assembly.messages]
+        // header 从请求本体压出来，记的就是这一步真正发出去的 provider/model、
+        // 生成参数与工具名。
+        record.append('request/header', requestHeader(request, this.#turnSteps))
         const parts: string[] = []
         const requested: Array<{ callId: string; name: string; arguments: string }> = []
         let finishReason: FinishReason | undefined
@@ -408,20 +359,7 @@ class LoopDriver implements AgentDriver {
         // 终止事件已经写过 assistant/attempt 时置位，避免再记第二条。
         let attemptRecorded = false
         try {
-          for await (const event of this.#ctx.llm.stream(
-            {
-              route: prepared.route,
-              messages: requestMessages,
-              tools: assembly.tools.length > 0 ? assembly.tools : undefined,
-              ...(prepared.reasoningEffort === undefined
-                ? {}
-                : { reasoningEffort: prepared.reasoningEffort }),
-              ...(prepared.maxTokens === undefined ? {} : { maxTokens: prepared.maxTokens }),
-              ...(prepared.temperature === undefined ? {} : { temperature: prepared.temperature }),
-              ...(prepared.stop === undefined ? {} : { stop: prepared.stop }),
-            },
-            { signal: controller.signal },
-          )) {
+          for await (const event of this.#ctx.llm.stream(request, { signal: controller.signal })) {
             if (event.type === 'text-delta') {
               parts.push(event.text)
               this.#ctx.emit('loop/delta', agent, event.text)

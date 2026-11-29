@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/loop` provides `ctx.agentLoop`, an `AgentLoop` service that registers a driver factory with `ctx.agents`. Every agent created with a loop binding runs turns: one user input becomes one record entry, then a ReAct step loop — assemble material, call the model, and if the reply requests tools, write the assistant's `toolCalls`, execute the tools, write their results, and call the model again. A turn ends when the model stops requesting tools; a turn that does not finish within `maxSteps` (default 8) ends as a failure. Model streams are consumed as events: `text-delta` and `tool-call` build the reply, `done` completes the step, and `error`/`aborted` terminate it — the loop writes exactly one `assistant/attempt` line carrying the stable code (for example `PROVIDER_ERROR: …` or `ABORTED: …`) and rethrows an `LlmError` that keeps `failure`. After each step's context assembly, the loop writes `request/header` with the route and the tool names that step advertised, so the log records the per-step tool surface. Everything the agent knows lives in the bound record: history is re-derived from it at every step, so nothing is cached in the driver. The package is deliberately one path only — no recursion, no sub-agents, no retries, no compaction — and a different organization is a different driver, not a change here.
+`@new-harness/loop` provides `ctx.agentLoop`, an `AgentLoop` service that registers a driver factory with `ctx.agents`. Every agent created with a loop binding runs turns: one user input becomes one record entry, then a ReAct step loop — assemble material, call the model, and if the reply requests tools, write the assistant's `toolCalls`, execute the tools, write their results, and call the model again. A turn ends when the model stops requesting tools; a turn that does not finish within `maxSteps` (default 8) ends as a failure. Model streams are consumed as events: `text-delta` and `tool-call` build the reply, `done` completes the step, and `error`/`aborted` terminate it — the loop writes exactly one `assistant/attempt` line carrying the stable code (for example `PROVIDER_ERROR: …` or `ABORTED: …`) and rethrows an `LlmError` that keeps `failure`. Each step's request is built in one place (`src/request.ts`): history derived from the record, optional compaction, context assembly, `prepareCall()`, then the system message. From that request the loop writes `request/header` with the route, the effective generation values and the tool names that step advertised, so the log records the per-step tool surface. Everything the agent knows lives in the bound record: history is re-derived from it at every step, so nothing is cached in the driver. The package is deliberately one path only — no recursion, no sub-agents, no retries, no compaction — and a different organization is a different driver, not a change here.
 
 ## Table of Contents
 
@@ -142,24 +142,25 @@ The loop is a driver, not a scheduler. It is started by the agent runtime and ta
 user input ──> record: user/message
                    │
             each step (up to maxSteps):
-                   ├─ record.deriveMessages() ──> LlmMessage[]
                    ├─ host.takeInjected()     ──> string[]
-                   ├─ ctx.context.assemble({ agentId, recordId, messages, injected, tools })
-                   ├─ assembly.system   ──> leading system message (only when non-empty)
-                   ├─ assembly.messages ──> request messages
-                   ├─ await ctx.llm.prepareCall(route, controls, signal) ──> effective step controls
-                   │    (the step's AbortController is created first; cancelling the turn
-                   │     also cancels the adapter's model-capability lookup)
-                   ├─ assembly.tools    ──> request tools (omitted when empty)
-                   ├─ record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
-                   ├─ ctx.llm.stream(...) ──> events
+                   ├─ buildRequest({ ctx, agentId, record, binding, injected, scopeKeys, signal })
+                   │    ├─ record.deriveMessages() ──> LlmMessage[]
+                   │    ├─ binding.compact (optional)
+                   │    ├─ ctx.context.assemble({ agentId, recordId, messages, injected, tools })
+                   │    ├─ await ctx.llm.prepareCall(route, controls, signal) ──> effective step controls
+                   │    │    (the step's AbortController is created first; cancelling the turn
+                   │    │     also cancels the adapter's model-capability lookup)
+                   │    ├─ assembly.system + binding.systemPrompt ──> leading system message (only when non-empty)
+                   │    └─ ──> ChatRequest { route, messages, tools?, effective controls }
+                   ├─ requestHeader(request) ──> record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
+                   ├─ ctx.llm.stream(request, { signal }) ──> events
                    ├─ no tool calls: record: assistant/message; turn ends
                    └─ tool calls:    record: assistant/message with toolCalls
                                      ctx.tools.execute(...) ──> record: tool/result per call
                                      next step
 ```
 
-The driver holds no conversation state: `record.deriveMessages()` is the only source of history, which is why a tool result written in step *n* is visible to the request in step *n+1* with no copying. The `assembly.messages` array is used as-is after prepending the system message; the loop adds no messages of its own.
+The driver holds no conversation state: `record.deriveMessages()` is the only source of history, which is why a tool result written in step *n* is visible to the request in step *n+1* with no copying. `buildRequest()` uses `assembly.messages` as-is after prepending the system message; the loop adds no messages of its own, and the step loop never assembles system, messages or header itself.
 
 ### Streaming
 
@@ -183,7 +184,7 @@ The flag that suppresses the catch-all keeps the record at exactly one attempt p
 
 ### Compaction
 
-`LoopBinding.compact` is applied to the derived history before assembly; it may return a value or a promise. It is optional and pure; the loop does not choose a policy. `@new-harness/compaction-basic` is one implementation.
+`LoopBinding.compact` is applied inside `buildRequest()`, to the derived history before assembly; it may return a value or a promise. It is optional and pure; the loop does not choose a policy. `@new-harness/compaction-basic` is one implementation.
 
 ### Tool failure compensation
 
@@ -226,9 +227,10 @@ Every request in the turn is rebuilt from this log, and the log is the only dura
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `AgentLoop` service and driver registration; `LoopDriver` with binding validation, the turn/step loop, terminal-event handling, tool execution, and error compensation; `record` message translation |
+| [`src/index.ts`](src/index.ts) | `AgentLoop` service and driver registration; `LoopDriver` with binding validation, the turn/step loop, terminal-event handling, tool execution, and error compensation |
+| [`src/request.ts`](src/request.ts) | `buildRequest()` — the single request construction point (history translation, compaction, context assembly, `prepareCall()`, system message) — and `requestHeader()`; `BuildRequestInput`, `BuiltRequest`, `RequestHeader` |
 | [`src/types.ts`](src/types.ts) | `LoopBinding`: `record`, `route`, optional `maxSteps` and `maxParallelToolCalls` |
-| [`tests/loop.spec.ts`](tests/loop.spec.ts) | the twenty-two behavior contracts: rounds and history, binding failures, provider failures and stable codes, cancel, dispose, ReAct tool turns, `maxSteps`, injection, schemas, and the per-step tool face |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | the twenty-five behavior contracts: rounds and history, binding failures, provider failures and stable codes, cancel, dispose, ReAct tool turns, `maxSteps`, injection, schemas, the per-step tool face, and the request shape |
 
 </details>
 
@@ -239,8 +241,9 @@ Every request in the turn is rebuilt from this log, and the log is the only dura
 
 The package-level contract is enough for most consumers; read these when you need the surrounding mechanics or the design this package follows.
 
-- [`src/index.ts`](src/index.ts) — the whole driver: one validation function, one run loop, one turn function.
-- [`tests/loop.spec.ts`](tests/loop.spec.ts) — the twenty-two behavior contracts, driven by a scripted provider with no network.
+- [`src/index.ts`](src/index.ts) — the driver: one validation function, one run loop, one turn function.
+- [`src/request.ts`](src/request.ts) — the one place a step's `ChatRequest` and `request/header` are constructed.
+- [`tests/loop.spec.ts`](tests/loop.spec.ts) — the twenty-five behavior contracts, driven by a scripted provider with no network.
 - [`src/types.ts`](src/types.ts) — the three required and two optional fields of a binding.
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts) — a runnable ReAct turn: scripted provider, one tool, no network.
 
@@ -291,6 +294,6 @@ These are current constraints of the contract, not a task backlog.
 - `npm test` — contract tests under `packages/**/tests/*.spec.ts`.
 - `npx tsx tmp/loop-demo.ts` — prints a scripted ReAct turn's record events, derived history, and agent phase; no network.
 
-The driver stays one path on purpose. Adding recursion, a second model call shape, or compaction means writing a different driver and registering it, not growing this file. The twenty-two contract tests are the reference for the behavior described above.
+The driver stays one path on purpose. Adding recursion, a second model call shape, or compaction means writing a different driver and registering it, not growing this file. The twenty-five contract tests are the reference for the behavior described above.
 
 </details>

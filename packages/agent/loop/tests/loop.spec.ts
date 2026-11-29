@@ -735,3 +735,55 @@ test('24) 非法 binding.controls 在发请求前失败，错误指向绑定字�
   assert.deepEqual(turnLog(app), [])
   await badStop.dispose()
 })
+
+test('25) 请求形状契约：system 拼接、工具名与 request/header 逐字段一致', async () => {
+  const app = await boot()
+  app.ctx.context.registerSection({ name: 'persona', text: '你是助手' })
+  app.ctx.context.registerToolSchemas({
+    name: 'extra',
+    schemas: () => [{ name: 'ctx-tool', description: 'context 提供的工具', parameters: { type: 'object' } }],
+  })
+  app.ctx.tools.declare({
+    name: 'read',
+    description: 'read a path',
+    parameters: { type: 'object' },
+    execute() {
+      return { content: 'ok' }
+    },
+  })
+  const llm = installLlm(app.ctx, [say('好')])
+  const handle = await app.ctx.agents.create({
+    driver: {
+      ...binding(app.recordId),
+      systemPrompt: '子 agent 追加段',
+      controls: { maxTokens: 64 },
+    },
+  })
+
+  handle.inject({ content: '工作区备注' })
+  handle.send({ content: '开始' })
+  await handle.whenIdle()
+
+  // system = context sections 与 binding.systemPrompt 用空行连接，作为首条消息。
+  const request = llm.requests[0]
+  assert.deepEqual(request?.messages, [
+    { role: 'system', content: '你是助手\n\n子 agent 追加段' },
+    { role: 'user', content: '工作区备注' },
+    { role: 'user', content: '开始' },
+  ])
+  assert.deepEqual(request?.tools?.map((tool) => tool.name), ['read', 'ctx-tool'])
+  assert.equal(request?.maxTokens, 64)
+
+  // header 与真正发出去的请求同一份事实：路由、生效参数、工具名。
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const header = record.events().find((event) => event.type === 'request/header')
+  assert.deepEqual(header?.data, {
+    step: 1,
+    provider: ROUTE.provider,
+    model: ROUTE.model,
+    maxTokens: 64,
+    tools: ['read', 'ctx-tool'],
+  })
+  await handle.dispose()
+})

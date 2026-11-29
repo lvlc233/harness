@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后进入 ReAct step 循环——组装材料、调模型；回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型。模型不再请求工具时这一轮结束；超过 `maxSteps`（默认 8）还没结束则以失败收场。模型流按事件消费：`text-delta` 与 `tool-call` 拼出回复，`done` 完成这一步，`error`/`aborted` 终止它——loop 只写一条带稳定码的 `assistant/attempt`（例如 `PROVIDER_ERROR: …` 或 `ABORTED: …`），再抛出保留 `failure` 的 `LlmError`。每一步的 context 组装完成后，loop 写 `request/header`，带上模型路由与这一步实际声明的工具名，所以日志里留下了每步的工具面。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包刻意只有一条路径——不递归、没有子 agent、不重试、不压缩——要换组织方式就换一个 driver，而不是改这里。
+`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后进入 ReAct step 循环——组装材料、调模型；回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型。模型不再请求工具时这一轮结束；超过 `maxSteps`（默认 8）还没结束则以失败收场。模型流按事件消费：`text-delta` 与 `tool-call` 拼出回复，`done` 完成这一步，`error`/`aborted` 终止它——loop 只写一条带稳定码的 `assistant/attempt`（例如 `PROVIDER_ERROR: …` 或 `ABORTED: …`），再抛出保留 `failure` 的 `LlmError`。每一步的请求只在一个地方构造（`src/request.ts`）：从 record 派生历史、可选压缩、context 组装、`prepareCall()`，最后拼 system 消息。header 从这份请求压出来，带上模型路由、生效的生成参数与这一步实际声明的工具名，所以日志里留下了每步的工具面。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包刻意只有一条路径——不递归、没有子 agent、不重试、不压缩——要换组织方式就换一个 driver，而不是改这里。
 
 ## 目录
 
@@ -142,22 +142,25 @@ loop 是 driver，不是调度器。它由 agent 运行时启动，只通过 `ct
 user input ──> record: user/message
                    │
             each step (up to maxSteps):
-                   ├─ record.deriveMessages() ──> LlmMessage[]
                    ├─ host.takeInjected()     ──> string[]
-                   ├─ ctx.context.assemble({ agentId, recordId, messages, injected, tools })
-                   ├─ assembly.system   ──> leading system message (only when non-empty)
-                   ├─ assembly.messages ──> request messages
-                   ├─ assembly.tools    ──> request tools (omitted when empty)
-                   ├─ await ctx.llm.prepareCall(route, controls) ──> 本步生效的生成参数
-                   ├─ record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
-                   ├─ ctx.llm.stream(...) ──> events
+                   ├─ buildRequest({ ctx, agentId, record, binding, injected, scopeKeys, signal })
+                   │    ├─ record.deriveMessages() ──> LlmMessage[]
+                   │    ├─ binding.compact（可选）
+                   │    ├─ ctx.context.assemble({ agentId, recordId, messages, injected, tools })
+                   │    ├─ await ctx.llm.prepareCall(route, controls, signal) ──> 本步生效的生成参数
+                   │    │    （当步的 AbortController 先建好；取消这一轮
+                   │    │      也会取消适配器的能力查询）
+                   │    ├─ assembly.system + binding.systemPrompt ──> 首条 system 消息（为空时省略）
+                   │    └─ ──> ChatRequest { route, messages, tools?, 生效的生成参数 }
+                   ├─ requestHeader(request) ──> record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, tools? }
+                   ├─ ctx.llm.stream(request, { signal }) ──> events
                    ├─ no tool calls: record: assistant/message; turn ends
                    └─ tool calls:    record: assistant/message with toolCalls
                                      ctx.tools.execute(...) ──> record: tool/result per call
                                      next step
 ```
 
-driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来源，所以第 *n* 步写下的工具结果，第 *n+1* 步的请求不用复制就能看到。`assembly.messages` 在补上 system 消息后原样使用；loop 不额外插入自己的消息。
+driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来源，所以第 *n* 步写下的工具结果，第 *n+1* 步的请求不用复制就能看到。`buildRequest()` 在补上 system 消息后原样使用 `assembly.messages`；loop 不额外插入自己的消息，step 循环也不再自己拼 system、messages 或 header。
 
 ### 流式输出
 
@@ -181,7 +184,7 @@ catch:
 
 ### 压缩
 
-`LoopBinding.compact` 在组装之前作用于派生历史；它可以返回值或 promise。它是可选的纯函数；loop 不决定压缩策略。`@new-harness/compaction-basic` 是一种实现。
+`LoopBinding.compact` 在 `buildRequest()` 里、组装之前作用于派生历史；它可以返回值或 promise。它是可选的纯函数；loop 不决定压缩策略。`@new-harness/compaction-basic` 是一种实现。
 
 ### 工具失败补偿
 
@@ -224,9 +227,10 @@ catch:
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `AgentLoop` 服务与 driver 注册；`LoopDriver` 的绑定校验、轮/step 循环、终止事件处理、工具执行与错误补偿；record 消息转换 |
+| [`src/index.ts`](src/index.ts) | `AgentLoop` 服务与 driver 注册；`LoopDriver` 的绑定校验、轮/step 循环、终止事件处理、工具执行与错误补偿 |
+| [`src/request.ts`](src/request.ts) | `buildRequest()`——唯一的请求构造点（历史转换、压缩、context 组装、`prepareCall()`、system 消息）——与 `requestHeader()`；`BuildRequestInput`、`BuiltRequest`、`RequestHeader` |
 | [`src/types.ts`](src/types.ts) | `LoopBinding`：`record`、`route`、可选的 `maxSteps` 与 `maxParallelToolCalls` |
-| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 二十二条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入、schema 与每步工具面 |
+| [`tests/loop.spec.ts`](tests/loop.spec.ts) | 二十五条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入、schema、每步工具面与请求形状 |
 
 </details>
 
@@ -237,8 +241,9 @@ catch:
 
 多数消费方看包级约定就够了；需要周边机制或设计出处时再读下面这些。
 
-- [`src/index.ts`](src/index.ts)——整个 driver：一个校验函数、一个运行循环、一个轮函数。
-- [`tests/loop.spec.ts`](tests/loop.spec.ts)——二十二条行为契约，由脚本化 provider 驱动，不联网。
+- [`src/index.ts`](src/index.ts)——driver：一个校验函数、一个运行循环、一个轮函数。
+- [`src/request.ts`](src/request.ts)——一步的 `ChatRequest` 与 `request/header` 唯一的构造处。
+- [`tests/loop.spec.ts`](tests/loop.spec.ts)——二十五条行为契约，由脚本化 provider 驱动，不联网。
 - [`src/types.ts`](src/types.ts)——绑定的三个必填字段与两个可选字段。
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts)——一次可运行的 ReAct 轮：脚本化 provider、一个工具、不联网。
 
@@ -289,6 +294,6 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - `npm test`——`packages/**/tests/*.spec.ts` 下的契约测试。
 - `npx tsx tmp/loop-demo.ts`——打印一次脚本化 ReAct 轮的 record 事件、派生历史与 agent 阶段；不联网。
 
-driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以二十二条契约测试为准。
+driver 刻意保持一条路径。加递归、加第二种模型调用形状或加压缩，意味着写另一个 driver 并注册它，而不是把这个文件撑大。上面描述的行为以二十五条契约测试为准。
 
 </details>
