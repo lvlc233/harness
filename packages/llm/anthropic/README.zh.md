@@ -120,6 +120,7 @@ const models = await ctx.llm.discoverModels('anthropic')
 - **`reasoningEffort` 不映射。** `ChatRequest.reasoningEffort` 被忽略而不是翻译：Messages API 的请求体没有对应字段，也不请求 `thinking` block。需要扩展思考的宿主目前无法通过这个适配器表达。
 - **目录默认为空。** `anthropicDescriptor.models` 是 `[]`，因为模型由端点决定；想让 `prepareCall()` 做校验的宿主通过 `config.models` 列出 id。目录为空时没有力度与 `maxTokens` 校验。
 - **发现只读 id 与显示名。** `/v1/models` 的其它字段被丢掉，发现结果返回给调用方，不并进注册表目录。
+- **模型探测默认 10 秒超时。** `probeAnthropicModels()` 与 `probeAnthropicModelsFromConfig()` 默认给 `/v1/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
 - **没有 thinking/redacted block。** 不请求、不暴露扩展思考。
 - **工具参数错误退化成 `{}`。** 历史里非法 JSON 变成空对象。
 - **没有图片或文档。** 只映射文本 block。

@@ -231,7 +231,7 @@ The accumulator is a `Map` keyed by the wire index and starts at `call-<index>` 
 |---|---|
 | [`src/index.ts`](src/index.ts) | `deepseekDescriptor`, `createDeepSeekProviderFromConfig`, `probeDeepSeekModelsFromConfig`, `DeepSeekProvider`, `createDeepSeekProvider`, wire message and tool mapping, the SSE reader, tool-call assembly |
 | [`src/types.ts`](src/types.ts) | `DeepSeekOptions` |
-| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | The eighteen contract tests, all with an injected `fetch` |
+| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | The nineteen contract tests, all with an injected `fetch` |
 
 </details>
 
@@ -243,7 +243,7 @@ The accumulator is a `Map` keyed by the wire index and starts at `call-<index>` 
 The adapter is one file; these are the places to read next.
 
 - [`src/index.ts`](src/index.ts) — the whole translation, including the descriptor, the builder, the probe, the SSE reader and the tool-call accumulator.
-- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) — eighteen contracts; `scriptedFetch` and `data()` show how to script an SSE stream without a network, `expectFailure()`/`expectProbeFailure()` pin the failure codes, and `withEnv()` shows how the config-construction tests restore `process.env`.
+- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) — nineteen contracts; `scriptedFetch` and `data()` show how to script an SSE stream without a network, `expectFailure()`/`expectProbeFailure()` pin the failure codes, and `withEnv()` shows how the config-construction tests restore `process.env`.
 - [`../../core/llm/src/index.ts`](../../core/llm/src/index.ts) — the registry this provider is called through, including the error normalization a caller actually sees.
 - [DSH reference implementation](../../../../deepseek-harness/packages/llm/llm-deepseek/README.md) — the DeepSeek adapter in the reference implementation, for comparison.
 
@@ -278,10 +278,11 @@ These are current constraints of the adapter, not a task backlog.
 - **The catalog only lists ids and labels.** `deepseekDescriptor.models` names `deepseek-chat` and `deepseek-reasoner` and nothing numeric; `contextWindow`, `maxOutputTokens`, `reasoningEfforts`, and modalities stay unknown, so `prepareCall()` cannot validate efforts or cap `maxTokens` from the catalog alone.
 - **The catalog is not a whitelist.** `mountProvider()` and `prepareCall()` treat an unlisted model as unknown, not invalid; a call to a model outside the catalog still reaches this adapter.
 - **Discovery is not folded in.** `probeDeepSeekModelsFromConfig()` returns what the endpoint reports, but `deepseekDescriptor.models` never changes; a host that wants catalog validation lists ids through `config.models`.
+- **Model discovery times out after 10s by default.** `probeDeepSeekModelsFromConfig()` passes an `AbortSignal.timeout` of 10 000 ms to the `/models` request; `timeoutMs` overrides it. A timeout is `PROVIDER_ERROR`, while an external abort stays an `AbortError`. Streaming chat calls still have no deadline.
 - **The builder trusts its input.** `createDeepSeekProviderFromConfig()` assumes the registry already validated `config`; calling it with a malformed `baseURL` passes it through unchanged.
 - **SSE `event:` fields are ignored.** Only `data:` payloads are read, and a multi-line data field is joined with newlines; a payload that is not valid JSON fails the stream.
 - **Stable codes, fixed messages.** `LlmProviderError.code` is one of the six `LlmFailureCode` values; the message text is for humans and may change between releases.
-- **No retry, timeout, or backoff.** One `fetch` per call; a connection that never answers hangs until the caller aborts.
+- **No retry, timeout, or backoff on chat calls.** One `fetch` per call, and a streaming connection that never answers hangs until the caller aborts; only model discovery has the 10-second deadline above.
 - **No non-streaming path.** `stream: true` and `stream_options` are always sent.
 - **HTTP detail is truncated.** The first 500 characters of an error body are kept, and the rest is dropped.
 - **`usage` may be absent.** The adapter requests `include_usage`, but a provider that still omits it yields a `done` event with no `usage`.
@@ -293,7 +294,7 @@ These are current constraints of the adapter, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate; `DeepSeekProvider`, `createDeepSeekProvider`, `deepseekDescriptor`, `createDeepSeekProviderFromConfig`, and `DeepSeekOptions` carry JSDoc.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's eighteen inject `fetch`, so no test needs a key or a network. The descriptor and config-construction tests save and restore `process.env` around every override.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's nineteen inject `fetch`, so no test needs a key or a network. The descriptor and config-construction tests save and restore `process.env` around every override.
 - `package.json` exports only `.` → `src/index.ts`. It declares `cordis` as a peer dependency although `src/index.ts` imports nothing from it: the adapter is a provider value, not a Cordis service, and the dependency is there for the package layout rather than for this code.
 - The tests build SSE responses from `data: <json>\n\n` strings; adding a contract usually means adding one scripted chunk sequence, and failures are asserted through `expectFailure()` so the code, not the message, is the contract.
 

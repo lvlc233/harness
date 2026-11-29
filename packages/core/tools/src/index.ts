@@ -130,8 +130,9 @@ export class ToolRegistry extends Service {
    *
    * 激活是注册表级的：一次激活对所有 scope 的 `schemas()` 都生效，没有
    * per-session 或 per-agent 的隔离。每次调用压一层，返回的 disposer 只
-   * 撤自己那一层；对同一工具激活两次，撤掉一层后它仍然可见。未知工具名
-   * 抛 `unknown tool "<name>"`。
+   * 撤自己那一层；对同一工具激活两次，撤掉一层后它仍然可见。激活挂在
+   * 调用方 fiber 上，fiber 释放时自动撤掉这一层，因此子 context 的激活
+   * 不会泄漏到父 context。未知工具名抛 `unknown tool "<name>"`。
    * @param name - 工具名；必须已被声明过。
    * @returns 撤销这一层激活的 disposer；重复调用只撤一次。
    */
@@ -141,13 +142,13 @@ export class ToolRegistry extends Service {
     }
     this.activations.set(name, (this.activations.get(name) ?? 0) + 1)
     let released = false
-    return () => {
+    return this.ctx.effect(() => () => {
       if (released) return
       released = true
       const depth = (this.activations.get(name) ?? 0) - 1
       if (depth <= 0) this.activations.delete(name)
       else this.activations.set(name, depth)
-    }
+    }, `tools.activate(${name})`)
   }
 
   /**

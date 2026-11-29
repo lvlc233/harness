@@ -22,9 +22,12 @@ import type {
   StreamEvent,
   ToolSchema,
 } from '@new-harness/llm'
-import type { AnthropicOptions } from './types.ts'
+import type { AnthropicModelProbeOptions, AnthropicOptions } from './types.ts'
 
 export * from './types.ts'
+
+/** 模型探测的默认超时；端点不回话时不无限等下去。 */
+const DEFAULT_PROBE_TIMEOUT_MS = 10_000
 
 /**
  * Anthropic provider 的静态描述。
@@ -75,6 +78,18 @@ function httpFailure(status: number, detail: string): LlmProviderError {
   }
   if (status >= 400 && status < 500) return new LlmProviderError('INVALID_REQUEST', message)
   return new LlmProviderError('PROVIDER_ERROR', message)
+}
+
+/**
+ * 判断错误是否来自 `AbortSignal.timeout()` 的超时中止。
+ *
+ * 超时的 reason 是 `DOMException`，名字为 `TimeoutError`；外部传进来的
+ * `AbortController` 中止则是 `AbortError`，两者要分开处理。
+ * @param error - 捕获到的错误。
+ * @returns 是超时中止时为 true。
+ */
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError'
 }
 
 /**
@@ -450,11 +465,13 @@ export function createAnthropicProviderFromConfig(
  * 认证用 `x-api-key` 与 `anthropic-version`；只读 `data[].id`，并把
  * `display_name` 作为 `label`；端点没有声明的事实（上下文窗口等）不补。
  * 缺 key、鉴权、限流、请求非法与端点错误都按可分类的 `LlmProviderError` 抛出。
- * @param options - key、base URL、API 版本与可注入的 fetch。
+ * 请求默认带 `timeoutMs`（10 秒）的超时；超时报 `PROVIDER_ERROR`，外部
+ * 取消保持原样抛出。
+ * @param options - key、base URL、API 版本、超时与可注入的 fetch。
  * @returns 冻结的模型元数据列表；端点返回空列表时就是空数组。
  */
 export async function probeAnthropicModels(
-  options: AnthropicOptions = {},
+  options: AnthropicModelProbeOptions = {},
 ): Promise<readonly LlmModelInfo[]> {
   const apiKeyEnv = options.apiKeyEnv ?? 'ANTHROPIC_API_KEY'
   const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
@@ -467,6 +484,7 @@ export async function probeAnthropicModels(
   const doFetch = options.fetch ?? fetch
   const baseUrl = (options.baseUrl ?? 'https://api.anthropic.com').replace(/\/+$/, '')
   const version = options.version ?? '2023-06-01'
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
   let response: Response
   try {
     response = await doFetch(`${baseUrl}/v1/models`, {
@@ -475,8 +493,15 @@ export async function probeAnthropicModels(
         'x-api-key': apiKey,
         'anthropic-version': version,
       },
+      signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (error) {
+    if (isTimeoutError(error)) {
+      throw new LlmProviderError(
+        'PROVIDER_ERROR',
+        `anthropic model discovery timed out after ${timeoutMs}ms`,
+      )
+    }
     if (error instanceof Error && error.name === 'AbortError') throw error
     const detail = error instanceof Error ? error.message : String(error)
     throw new LlmProviderError('PROVIDER_ERROR', `anthropic model discovery failed: ${detail}`)
@@ -503,14 +528,15 @@ export async function probeAnthropicModels(
  *
  * baseURL 与密钥环境变量的解析顺序与
  * {@link createAnthropicProviderFromConfig} 一致，因此探测和真正调用走同一个
- * 端点。`options` 里的 apiKey 与 fetch 只用于宿主固定 key 或测试离线。
+ * 端点。`options` 里的 apiKey、fetch 与 timeoutMs 只用于宿主固定 key、
+ * 离线测试或调整探测超时。
  * @param input - 探测目标的路由（只有 provider）与当前生效的配置。
- * @param options - 显式 apiKey 与可注入的 fetch（测试用）。
+ * @param options - 显式 apiKey、可注入的 fetch（测试用）与探测超时。
  * @returns 冻结的模型元数据列表。
  */
 export function probeAnthropicModelsFromConfig(
   input: LlmModelProbeInput,
-  options: { apiKey?: string; fetch?: typeof fetch } = {},
+  options: { apiKey?: string; fetch?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<readonly LlmModelInfo[]> {
   const apiKeyEnv = input.config.apiKeyEnv
     ?? anthropicDescriptor.apiKeyEnv?.[0]
@@ -524,5 +550,6 @@ export function probeAnthropicModelsFromConfig(
       ?? 'https://api.anthropic.com',
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
   })
 }

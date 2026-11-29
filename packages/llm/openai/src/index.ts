@@ -21,9 +21,12 @@ import type {
   StreamEvent,
   ToolSchema,
 } from '@new-harness/llm'
-import type { OpenAICompatibleOptions } from './types.ts'
+import type { OpenAICompatibleOptions, OpenAIModelProbeOptions } from './types.ts'
 
 export * from './types.ts'
+
+/** 模型探测的默认超时；端点不回话时不无限等下去。 */
+const DEFAULT_PROBE_TIMEOUT_MS = 10_000
 
 /**
  * OpenAI 兼容 provider 的静态描述。
@@ -75,6 +78,18 @@ function httpFailure(name: string, status: number, detail: string): LlmProviderE
   }
   if (status >= 400 && status < 500) return new LlmProviderError('INVALID_REQUEST', message)
   return new LlmProviderError('PROVIDER_ERROR', message)
+}
+
+/**
+ * 判断错误是否来自 `AbortSignal.timeout()` 的超时中止。
+ *
+ * 超时的 reason 是 `DOMException`，名字为 `TimeoutError`；外部传进来的
+ * `AbortController` 中止则是 `AbortError`，两者要分开处理。
+ * @param error - 捕获到的错误。
+ * @returns 是超时中止时为 true。
+ */
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError'
 }
 
 /**
@@ -385,12 +400,13 @@ export function createOpenAIProviderFromConfig(
  *
  * 只读 `data[].id`，不补上下文窗口、输出上限等端点没有声明的事实；缺 key、
  * 鉴权、限流、请求非法与端点错误都按可分类的 `LlmProviderError` 抛出。
- * 取消或网络错误同样不会吞掉：取消原样抛出，网络错误归为 `PROVIDER_ERROR`。
- * @param options - key 来源、base URL、额外请求头与可注入的 fetch。
+ * 请求默认带 `timeoutMs`（10 秒）的超时；超时报 `PROVIDER_ERROR`，外部
+ * 取消保持原样抛出，网络错误归为 `PROVIDER_ERROR`。
+ * @param options - key 来源、base URL、额外请求头、超时与可注入的 fetch。
  * @returns 冻结的模型元数据列表；端点返回空列表时就是空数组。
  */
 export async function probeOpenAIModels(
-  options: OpenAICompatibleOptions,
+  options: OpenAIModelProbeOptions,
 ): Promise<readonly LlmModelInfo[]> {
   const name = options.name ?? 'openai-compatible'
   const apiKeyEnv = options.apiKeyEnv ?? 'OPENAI_API_KEY'
@@ -403,6 +419,7 @@ export async function probeOpenAIModels(
   }
   const doFetch = options.fetch ?? fetch
   const baseUrl = options.baseUrl.replace(/\/+$/, '')
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
   let response: Response
   try {
     response = await doFetch(`${baseUrl}/models`, {
@@ -411,8 +428,15 @@ export async function probeOpenAIModels(
         authorization: `Bearer ${apiKey}`,
         ...options.headers,
       },
+      signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (error) {
+    if (isTimeoutError(error)) {
+      throw new LlmProviderError(
+        'PROVIDER_ERROR',
+        `${name} model discovery timed out after ${timeoutMs}ms`,
+      )
+    }
     if (error instanceof Error && error.name === 'AbortError') throw error
     const detail = error instanceof Error ? error.message : String(error)
     throw new LlmProviderError('PROVIDER_ERROR', `${name} model discovery failed: ${detail}`)
@@ -439,14 +463,15 @@ export async function probeOpenAIModels(
  *
  * baseURL 与密钥环境变量的解析顺序与
  * {@link createOpenAIProviderFromConfig} 完全一致，因此探测和真正调用走的是
- * 同一个端点。`options` 里的 apiKey 与 fetch 只用于宿主固定 key 或测试离线。
+ * 同一个端点。`options` 里的 apiKey、fetch 与 timeoutMs 只用于宿主固定 key、
+ * 离线测试或调整探测超时。
  * @param input - 探测目标的路由（只有 provider）与当前生效的配置。
- * @param options - 显式 apiKey 与可注入的 fetch（测试用）。
+ * @param options - 显式 apiKey、可注入的 fetch（测试用）与探测超时。
  * @returns 冻结的模型元数据列表。
  */
 export function probeOpenAIModelsFromConfig(
   input: LlmModelProbeInput,
-  options: { apiKey?: string; fetch?: typeof fetch } = {},
+  options: { apiKey?: string; fetch?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<readonly LlmModelInfo[]> {
   const apiKeyEnv = input.config.apiKeyEnv ?? openAIDescriptor.apiKeyEnv?.[0] ?? 'OPENAI_API_KEY'
   const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
@@ -458,6 +483,7 @@ export function probeOpenAIModelsFromConfig(
       ?? 'https://api.openai.com/v1',
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     name: 'openai',
   })
 }

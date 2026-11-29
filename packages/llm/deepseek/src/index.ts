@@ -15,7 +15,7 @@ import type {
   LlmProviderCreateInput,
   LlmProviderDescriptor,
 } from '@new-harness/llm'
-import type { DeepSeekOptions } from './types.ts'
+import type { DeepSeekModelProbeOptions, DeepSeekOptions } from './types.ts'
 
 export * from './types.ts'
 
@@ -112,14 +112,14 @@ export function createDeepSeekProviderFromConfig(
  * 复用 OpenAI 兼容实现（`GET {baseUrl}/models`），baseURL 与密钥环境变量的
  * 解析顺序与 {@link createDeepSeekProviderFromConfig} 一致：`config.baseURL`、
  * `DEEPSEEK_BASE_URL`、描述默认值。失败按 `LlmProviderError` 分类抛出，
- * 不写死任何模型清单。
+ * 不写死任何模型清单。探测默认带 10 秒超时，可用 `timeoutMs` 调整。
  * @param input - 探测目标的路由（只有 provider）与当前生效的配置。
- * @param options - 显式 apiKey 与可注入的 fetch（测试用）。
+ * @param options - 显式 apiKey、可注入的 fetch（测试用）与探测超时。
  * @returns 冻结的模型元数据列表。
  */
 export function probeDeepSeekModelsFromConfig(
   input: LlmModelProbeInput,
-  options: { apiKey?: string; fetch?: typeof fetch } = {},
+  options: DeepSeekModelProbeOptions = {},
 ): Promise<readonly LlmModelInfo[]> {
   const apiKeyEnv = input.config.apiKeyEnv ?? deepseekDescriptor.apiKeyEnv?.[0] ?? 'DEEPSEEK_API_KEY'
   const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
@@ -131,6 +131,7 @@ export function probeDeepSeekModelsFromConfig(
       ?? 'https://api.deepseek.com',
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     name: 'deepseek',
   })
 }

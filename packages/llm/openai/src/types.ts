@@ -19,3 +19,9 @@ export interface OpenAICompatibleOptions {
   /** 可注入的 fetch；测试用。 */
   readonly fetch?: typeof globalThis.fetch
 }
+
+/** 模型探测的选项：连接选项加超时。 */
+export interface OpenAIModelProbeOptions extends OpenAICompatibleOptions {
+  /** 探测超时（毫秒）；默认 `10_000`。 */
+  readonly timeoutMs?: number
+}

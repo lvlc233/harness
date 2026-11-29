@@ -85,7 +85,7 @@ ctx.tools.schemas()        // [{ name: 'search_docs', description: 'search the d
 release()                  // 又隐藏起来
 ```
 
-`deferred` 只影响 `schemas()`，从不影响 `execute()`：指名一个 deferred 工具的调用照常执行。激活是注册表级的：一次 `activate()` 让该名字对每个 scope 的 `schemas()` 都可见，没有按会话或按 agent 的激活。每次 `activate()` 压一层，返回的 disposer 只撤自己那层，所以激活两次就需要两个 disposer 才能重新隐藏；对同一个 disposer 重复调用是空操作。`listDeferred()` 按声明顺序列出已声明但未激活的 deferred 名字。对从未声明过的名字调用 `activate()` 会抛 `unknown tool "<name>"`。`restrict()` 仍然叠在上面：某个 scope 拒绝的已激活工具，在那个 scope 里依旧不可见。
+`deferred` 只影响 `schemas()`，从不影响 `execute()`：指名一个 deferred 工具的调用照常执行。激活是注册表级的：一次 `activate()` 让该名字对每个 scope 的 `schemas()` 都可见，没有按会话或按 agent 的激活。每次 `activate()` 压一层，返回的 disposer 只撤自己那层，所以激活两次就需要两个 disposer 才能重新隐藏；对同一个 disposer 重复调用是空操作。这一层是挂在调用方 fiber 上的 effect，因此释放该 fiber（例如子 context）会自动撤掉它，不影响别处注册的层。`listDeferred()` 按声明顺序列出已声明但未激活的 deferred 名字。对从未声明过的名字调用 `activate()` 会抛 `unknown tool "<name>"`。`restrict()` 仍然叠在上面：某个 scope 拒绝的已激活工具，在那个 scope 里依旧不可见。
 
 ### 限制并发与取消
 
@@ -196,7 +196,8 @@ maxParallelToolCalls not a positive integer    -> throws before any call runs
 - **并发上限是全局的。** `maxParallelToolCalls` 作用于整批而不是单个工具，多次 `execute()` 之间也没有限速或排队。
 - **声明对注册表全局可见。** 没有按 agent 或按轮次的工具可见性；过滤归调用方（context 层负责合并 schema）或另一个注册表。
 - **激活是注册表级的。** 一个 deferred 工具对整个注册表要么隐藏要么可见：一次 `activate()` 会作用到每个 scope 的 `schemas()`，没有按会话、按 agent 或按轮次的激活。需要隔离激活的调用方应把工具分到不同注册表里，用名字区分。
-- **deferred 是名字的属性，不是 scope 的。** deferred 标记与激活栈都按名字记，所以任意一层把某个名字标成 deferred，该名字在所有地方都默认隐藏，直到激活；不同 scope 里同名声明共享同一个激活计数。释放某个名字的最后一条声明会一并清掉它的激活状态。
+- **deferred 没有产品级声明/激活入口。** 只有注册表 API 暴露 `deferred` 与 `activate()`；harness 里还没有哪一层会声明 deferred 工具或替模型切换激活，想要这两件事的调用方只能自己调 `declare(..., { deferred: true })` 与 `activate()`。
+- **deferred 是名字的属性，不是 scope 的。** deferred 标记与激活栈都按名字记，所以任意一层把某个名字标成 deferred，该名字在所有地方都默认隐藏，直到激活；不同 scope 里同名声明共享同一个激活计数。一个 scope 里标 deferred、另一个 scope 里同名却是 immediate 时，这个名字会整体隐藏到激活为止。释放某个名字的最后一条声明会一并清掉它的激活状态。
 - **没有权限与沙箱。** 注册表执行任何被声明的工具；安全是声明方插件的责任。
 - **不截断结果。** 长工具输出会完整返回，除非上游有人裁剪，否则会一路进到模型。
 - **重名是拒绝而不是替换。** 重新声明必须先释放旧声明。

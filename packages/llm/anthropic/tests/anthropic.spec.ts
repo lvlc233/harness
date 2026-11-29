@@ -117,6 +117,30 @@ async function withEnv<T>(values: Readonly<Record<string, string | undefined>>, 
   }
 }
 
+/**
+ * 在 signal 中止时 reject 一个 `TimeoutError` 的 fetch，模拟 `AbortSignal.timeout()`。
+ * @returns 注入用的 fetch。
+ */
+function timeoutFetch(): typeof fetch {
+  return (async (_url: string | URL | Request, init?: RequestInit) => {
+    const signal = init?.signal
+    assert.ok(signal !== null && signal !== undefined, 'probe must pass an AbortSignal')
+    // AbortSignal.timeout 的计时器是 unref 的：挂一个 ref 的保活计时器，
+    // 否则事件循环可能在超时触发前结束，测试会被判成挂起。
+    const keepAlive = setTimeout(() => {}, 1_000)
+    try {
+      await new Promise<void>((_resolve, reject) => {
+        const abort = () => reject(new DOMException('timeout', 'TimeoutError'))
+        if (signal.aborted) abort()
+        else signal.addEventListener('abort', abort, { once: true })
+      })
+    } finally {
+      clearTimeout(keepAlive)
+    }
+    return new Response('unreachable', { status: 500 })
+  }) as typeof fetch
+}
+
 test('1) 文本增量与 usage', async () => {
   const provider = createAnthropicProvider({
     apiKey: 'k',
@@ -444,4 +468,24 @@ test('13) 探测失败同样分类；descriptor 暴露探测函数', async () =>
   )
 
   assert.equal(typeof anthropicDescriptor.probeModels, 'function')
+})
+
+test('14) 模型探测在 timeoutMs 后超时，报 PROVIDER_ERROR 且文案带毫秒数', async () => {
+  const started = Date.now()
+  await assert.rejects(
+    probeAnthropicModels({
+      apiKey: 'k',
+      baseUrl: 'https://example.test',
+      timeoutMs: 10,
+      fetch: timeoutFetch(),
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof LlmProviderError)
+      assert.equal(error.code, 'PROVIDER_ERROR')
+      assert.match(error.message, /anthropic model discovery timed out after 10ms/)
+      return true
+    },
+  )
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 1000, `probe waited ${elapsed}ms; it should use the injected timeout`)
 })

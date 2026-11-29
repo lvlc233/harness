@@ -231,7 +231,7 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 |---|---|
 | [`src/index.ts`](src/index.ts) | `deepseekDescriptor`、`createDeepSeekProviderFromConfig`、`probeDeepSeekModelsFromConfig`、`DeepSeekProvider`、`createDeepSeekProvider`、wire 消息与工具映射、SSE 读取、工具调用拼装 |
 | [`src/types.ts`](src/types.ts) | `DeepSeekOptions` |
-| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | 十八条契约测试，全部注入 `fetch` |
+| [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | 十九条契约测试，全部注入 `fetch` |
 
 </details>
 
@@ -243,7 +243,7 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 适配器只有一个文件；接下来读这些。
 
 - [`src/index.ts`](src/index.ts)——全部翻译逻辑，包括描述、构建器、探测、SSE 读取与工具调用累加器。
-- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts)——十八条契约；`scriptedFetch` 与 `data()` 演示了不联网怎么脚本化一条 SSE 流，`expectFailure()`/`expectProbeFailure()` 把失败码钉住，`withEnv()` 演示配置构造相关的测试如何恢复 `process.env`。
+- [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts)——十九条契约；`scriptedFetch` 与 `data()` 演示了不联网怎么脚本化一条 SSE 流，`expectFailure()`/`expectProbeFailure()` 把失败码钉住，`withEnv()` 演示配置构造相关的测试如何恢复 `process.env`。
 - [`../../core/llm/src/index.ts`](../../core/llm/src/index.ts)——调用这个 provider 的注册表，包括调用方实际看到的错误归一。
 - [DSH 参考实现](../../../../deepseek-harness/packages/llm/llm-deepseek/README.md)——参考实现里的 DeepSeek 适配器，可作对比。
 
@@ -278,10 +278,11 @@ DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持�
 - **目录只有 id 与 label。** `deepseekDescriptor.models` 只列 `deepseek-chat` 与 `deepseek-reasoner`，没有任何数值；`contextWindow`、`maxOutputTokens`、`reasoningEfforts` 与模态都是未知，所以 `prepareCall()` 无法只凭目录校验力度或给 `maxTokens` 设上限。
 - **目录不是白名单。** `mountProvider()` 与 `prepareCall()` 把未列出的模型当未知而不是非法；目录之外的模型照样能到达这个适配器。
 - **发现结果不会并进目录。** `probeDeepSeekModelsFromConfig()` 返回端点报的内容，但 `deepseekDescriptor.models` 永远不变；想让目录做校验的宿主通过 `config.models` 列出 id。
+- **模型探测默认 10 秒超时。** `probeDeepSeekModelsFromConfig()` 默认给 `/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
 - **构建器信任输入。** `createDeepSeekProviderFromConfig()` 假定注册表已校验过 `config`；直接用非法 `baseURL` 调用它，值会原样透传。
 - **SSE 的 `event:` 字段被忽略。** 只读 `data:` 负载，多行 data 用换行连接；不是合法 JSON 的负载让整条流失败。
 - **稳定码，固定消息。** `LlmProviderError.code` 是六个 `LlmFailureCode` 之一；消息文本是给人看的，可能随版本变化。
-- **没有重试、超时或退避。** 每次调用一次 `fetch`；一直不回的连接会挂到调用方中止为止。
+- **聊天调用没有重试、超时或退避。** 每次调用一次 `fetch`，一直不回的流式连接会挂到调用方中止为止；只有模型探测有上面的 10 秒截止时间。
 - **没有非流式路径。** `stream: true` 与 `stream_options` 永远都会发。
 - **HTTP 细节被截断。** 错误响应体只保留前 500 个字符，其余丢弃。
 - **`usage` 可能缺席。** 适配器请求了 `include_usage`，但 provider 仍然不给时，产出的 `done` 就没有 `usage`。
@@ -293,7 +294,7 @@ DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持�
 <summary>维护者的工作上下文——点击展开</summary>
 
 - `npm run check`——TypeScript 加导出 JSDoc 门禁；`DeepSeekProvider`、`createDeepSeekProvider`、`deepseekDescriptor`、`createDeepSeekProviderFromConfig`、`probeDeepSeekModelsFromConfig` 与 `DeepSeekOptions` 都写了 JSDoc。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包十八条都注入 `fetch`，没有一条需要 key 或网络。描述与配置构造相关的测试在每次覆盖前后保存并恢复 `process.env`。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包十九条都注入 `fetch`，没有一条需要 key 或网络。描述与配置构造相关的测试在每次覆盖前后保存并恢复 `process.env`。
 - `package.json` 只导出 `.` → `src/index.ts`。它在 `src/index.ts` 完全不 import `cordis` 的情况下仍把 `cordis` 声明为 peer dependency：适配器是 provider 值，不是 Cordis 服务，这个依赖是为了包的布局而不是为了这段代码。
 - 测试用 `data: <json>\n\n` 字符串拼 SSE 响应；加一条契约通常就是加一段脚本化的 chunk 序列，失败断言统一走 `expectFailure()`，所以契约是码而不是消息。
 

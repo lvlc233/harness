@@ -120,6 +120,7 @@ Anthropic caching is not requested; each turn sends the full prompt.
 - **`reasoningEffort` is not mapped.** `ChatRequest.reasoningEffort` is ignored rather than translated: the Messages API request body has no corresponding field, and no `thinking` block is requested. A host that needs extended thinking cannot express it through this adapter yet.
 - **The catalog is empty by default.** `anthropicDescriptor.models` is `[]` because the endpoint decides the models; a host that wants `prepareCall()` validation lists ids through `config.models`. With an empty catalog there is no effort or `maxTokens` validation.
 - **Discovery reads ids and display names only.** Other fields from `/v1/models` are dropped, and discovered entries are returned to the caller rather than merged into the registry catalog.
+- **Model discovery times out after 10s by default.** `probeAnthropicModels()` and `probeAnthropicModelsFromConfig()` pass an `AbortSignal.timeout` of 10 000 ms to the `/v1/models` request; `timeoutMs` overrides it. A timeout is `PROVIDER_ERROR`, while an external abort stays an `AbortError`. Streaming chat calls still have no deadline.
 - **No thinking/redacted blocks.** Extended thinking is not requested or surfaced.
 - **Tool argument errors degrade to `{}`.** Invalid JSON from history becomes an empty object.
 - **No images or documents.** Only text blocks are mapped.

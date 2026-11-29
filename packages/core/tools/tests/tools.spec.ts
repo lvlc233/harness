@@ -276,6 +276,37 @@ test('listDeferred 按声明顺序，未声明工具 activate 抛错，非 defer
   assert.deepEqual(ctx.tools.listDeferred(), ['first', 'second'])
   await ctx.fiber.dispose()
 })
+test('activate 挂在调用方 fiber 上：子 fiber 释放撤一层，父 context 的激活不受影响', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('lazy'), { deferred: true })
+
+  // 父 context 先压一层。
+  const releaseParent = ctx.tools.activate('lazy')
+
+  // 子 fiber 里再压一层；这一层随子 fiber 一起释放。
+  let releaseChild: (() => void) | undefined
+  const fiber = ctx.inject(['tools'], (inner) => {
+    releaseChild = inner.tools.activate('lazy')
+  })
+  await fiber
+  assert.equal(typeof releaseChild, 'function')
+  assert.deepEqual(ctx.tools.listDeferred(), [])
+
+  await fiber.dispose()
+  // 子 fiber 那一层被自动撤掉，父 context 的激活仍然有效。
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['lazy'])
+  assert.deepEqual(ctx.tools.listDeferred(), [])
+
+  releaseParent()
+  assert.deepEqual(ctx.tools.listDeferred(), ['lazy'])
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), [])
+
+  // 已被 fiber 自动撤销的那一层，其 disposer 再调用仍是幂等的空操作。
+  releaseChild?.()
+  assert.deepEqual(ctx.tools.listDeferred(), ['lazy'])
+  await ctx.fiber.dispose()
+})
+
 test('deferred 与 scope/restrict：激活只影响 schema，执行路径不变', async () => {
   const ctx = await boot()
   ctx.tools.declare(echo('lazy'), { scope: 'agent-1', deferred: true })

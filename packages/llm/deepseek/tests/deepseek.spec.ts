@@ -476,3 +476,38 @@ test('probe failures are classified: missing key, HTTP status, network and malfo
 test('the descriptor exposes a probe for model discovery', () => {
   assert.equal(typeof deepseekDescriptor.probeModels, 'function')
 })
+
+test('model discovery times out with PROVIDER_ERROR after timeoutMs', async () => {
+  const started = Date.now()
+  await assert.rejects(
+    probeDeepSeekModelsFromConfig(createInput(), {
+      apiKey: 'k',
+      timeoutMs: 10,
+      fetch: (async (_url: string | URL | Request, init?: RequestInit) => {
+        const signal = init?.signal
+        assert.ok(signal !== null && signal !== undefined, 'probe must pass an AbortSignal')
+        // AbortSignal.timeout 的计时器是 unref 的：挂一个 ref 的保活计时器，
+        // 否则事件循环可能在超时触发前结束，测试会被判成挂起。
+        const keepAlive = setTimeout(() => {}, 1_000)
+        try {
+          await new Promise<void>((_resolve, reject) => {
+            const abort = () => reject(new DOMException('timeout', 'TimeoutError'))
+            if (signal.aborted) abort()
+            else signal.addEventListener('abort', abort, { once: true })
+          })
+        } finally {
+          clearTimeout(keepAlive)
+        }
+        return new Response('unreachable', { status: 500 })
+      }) as typeof fetch,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof LlmProviderError)
+      assert.equal(error.code, 'PROVIDER_ERROR')
+      assert.match(error.message, /deepseek model discovery timed out after 10ms/)
+      return true
+    },
+  )
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 1000, `probe waited ${elapsed}ms; it should use the injected timeout`)
+})
