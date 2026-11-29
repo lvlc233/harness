@@ -48,7 +48,7 @@ const reply = await ctx.llm.call({
 
 ### 按描述挂载
 
-`deepseekDescriptor` 描述 provider 但没有任何密钥：身份、settings key、环境变量名，以及一个只列两个有文档依据的 id 与显示名的模型目录。`createDeepSeekProviderFromConfig()` 是注册表每次请求调用的构建器：
+`deepseekDescriptor` 描述 provider 但没有任何密钥：身份、settings key、环境变量名，以及一个只列两个有文档依据的 id 与显示名的模型目录。它还带一个 `resolveModel` 钩子：`prepareCall()` await 它取某个精确模型的能力，返回的是合并结果（描述目录被 `config.models` 覆盖），不认识的模型返回 undefined。钩子是调用面，也是以后换成真实 listing/探测查询的接缝；`models` 目录仍是供 `/api/models` 与 UI 列目录用的展示面。`createDeepSeekProviderFromConfig()` 是注册表每次请求调用的构建器：
 
 ```text
 import { deepseekDescriptor, createDeepSeekProviderFromConfig } from '@new-harness/llm-deepseek'
@@ -183,7 +183,7 @@ for await (const event of provider.stream(request, controller.signal)) {
 
 ### 描述与配置构造
 
-`deepseekDescriptor` 是数据而不是行为：它声明 `id: 'deepseek'`、显示名与 settings key、`https://api.deepseek.com`、两个环境变量名、恰好两条的目录——`{ id: 'deepseek-chat', label: 'DeepSeek Chat' }` 与 `{ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }`——以及一个委托给共享 OpenAI 兼容探测的 `probeModels`。它刻意不声明 `contextWindow`、`maxOutputTokens`、`reasoningEfforts` 与模态：这些数值没有随包证据，所以目录写"未知"而不猜。注册表会把这份目录与调用方给的 `config.models` 合并。
+`deepseekDescriptor` 基本是数据：它声明 `id: 'deepseek'`、显示名与 settings key、`https://api.deepseek.com`、两个环境变量名、恰好两条的目录——`{ id: 'deepseek-chat', label: 'DeepSeek Chat' }` 与 `{ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }`——一个从这份目录加 `config.models` 回答某个精确模型的 `resolveModel`，以及一个委托给共享 OpenAI 兼容探测的 `probeModels`。它刻意不声明 `contextWindow`、`maxOutputTokens`、`reasoningEfforts` 与模态：这些数值没有随包证据，所以目录写"未知"而不猜。展示面由注册表把这份目录与调用方给的 `config.models` 合并；调用面由 `resolveModel` 做同一次合并。
 
 `createDeepSeekProviderFromConfig(input, options)` 是解析器，不是第二个适配器：它把当前 `config` 与环境合成构造器要的同一份 `DeepSeekOptions`，再调用 `createDeepSeekProvider()`。它不持有状态；注册表每次调用都构建一个 provider，所以改过的 `baseURL` 或轮换过的环境变量对下一次请求就生效。构建器不做配置校验——`mountProvider()` / `configure()` 在任何请求被构建之前就已经拒绝了非法值。
 
@@ -230,7 +230,7 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `deepseekDescriptor`、`createDeepSeekProviderFromConfig`、`probeDeepSeekModelsFromConfig`、`DeepSeekProvider`、`createDeepSeekProvider`、wire 消息与工具映射、SSE 读取、工具调用拼装 |
+| [`src/index.ts`](src/index.ts) | `deepseekDescriptor`、`resolveDeepSeekModel`、`createDeepSeekProviderFromConfig`、`probeDeepSeekModelsFromConfig`、`DeepSeekProvider`、`createDeepSeekProvider`、wire 消息与工具映射、SSE 读取、工具调用拼装 |
 | [`src/types.ts`](src/types.ts) | `DeepSeekOptions` |
 | [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | 十九条契约测试，全部注入 `fetch` |
 
@@ -276,9 +276,9 @@ DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持�
 - **只读一个 choice。** 只读 `choices[0]`，也从不发送 `n`；多出来的 choice 会被忽略。
 - **finish reason 会塌缩。** 只有 `tool_calls` 与 `length` 保留；其他值，包括内容过滤这类厂商自定义值，都变成 `stop`。
 - **不映射推理输出。** `reasoningEffort` 会作为 `reasoning_effort` 发出去，但返回 chunk 里的推理/思考内容不映射到任何事件。
-- **目录只有 id 与 label。** `deepseekDescriptor.models` 只列 `deepseek-chat` 与 `deepseek-reasoner`，没有任何数值；`contextWindow`、`maxOutputTokens`、`reasoningEfforts` 与模态都是未知，所以 `prepareCall()` 无法只凭目录校验力度或给 `maxTokens` 设上限。
-- **目录不是白名单。** `mountProvider()` 与 `prepareCall()` 把未列出的模型当未知而不是非法；目录之外的模型照样能到达这个适配器。
-- **发现结果不会并进目录。** `probeDeepSeekModelsFromConfig()` 返回端点报的内容，但 `deepseekDescriptor.models` 永远不变；想让目录做校验的宿主通过 `config.models` 列出 id。
+- **目录只有 id 与 label。** `deepseekDescriptor.models` 只列 `deepseek-chat` 与 `deepseek-reasoner`，没有任何数值；`contextWindow`、`maxOutputTokens`、`reasoningEfforts` 与模态都是未知，所以在宿主通过 `config.models` 补上事实之前，`resolveModel` 没有力度可校验、也没有上限可执行。
+- **目录不是白名单。** `prepareCall()` 把 `resolveModel` 钩子回答 undefined 的模型当未知而不是非法；目录之外的模型照样能到达这个适配器。
+- **发现结果不会并进目录。** `probeDeepSeekModelsFromConfig()` 返回端点报的内容，但 `deepseekDescriptor.models` 与 `resolveModel` 都不变；想让发现的模型事实进入调用面，适配器得自己从钩子里返回它们。
 - **模型探测默认 10 秒超时。** `probeDeepSeekModelsFromConfig()` 默认给 `/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
 - **构建器信任输入。** `createDeepSeekProviderFromConfig()` 假定注册表已校验过 `config`；直接用非法 `baseURL` 调用它，值会原样透传。
 - **SSE 的 `event:` 字段被忽略。** 只读 `data:` 负载，多行 data 用换行连接；不是合法 JSON 的负载让整条流失败。
@@ -295,7 +295,7 @@ DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持�
 <summary>维护者的工作上下文——点击展开</summary>
 
 - `npm run check`——TypeScript 加导出 JSDoc 门禁；`DeepSeekProvider`、`createDeepSeekProvider`、`deepseekDescriptor`、`createDeepSeekProviderFromConfig`、`probeDeepSeekModelsFromConfig` 与 `DeepSeekOptions` 都写了 JSDoc。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包十九条都注入 `fetch`，没有一条需要 key 或网络。描述与配置构造相关的测试在每次覆盖前后保存并恢复 `process.env`。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十条都注入 `fetch`，没有一条需要 key 或网络。描述与配置构造相关的测试在每次覆盖前后保存并恢复 `process.env`。
 - `package.json` 只导出 `.` → `src/index.ts`。它在 `src/index.ts` 完全不 import `cordis` 的情况下仍把 `cordis` 声明为 peer dependency：适配器是 provider 值，不是 Cordis 服务，这个依赖是为了包的布局而不是为了这段代码。
 - 测试用 `data: <json>\n\n` 字符串拼 SSE 响应；加一条契约通常就是加一段脚本化的 chunk 序列，失败断言统一走 `expectFailure()`，所以契约是码而不是消息。
 

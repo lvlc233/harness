@@ -459,3 +459,18 @@ test('15) stop 映射到 stop，未给出时不出现', async () => {
   )
   assert.deepEqual(stopping.body?.stop, ['END', '\n\nUser:'])
 })
+
+test('16) descriptor 的 resolveModel 钩子从空目录与配置覆盖解析调用能力', async () => {
+  const resolveModel = openAIDescriptor.resolveModel
+  assert.ok(resolveModel !== undefined, 'descriptor 必须声明 resolveModel 钩子')
+
+  // 描述目录为空：没有宿主配置时任何模型都未列出。
+  assert.equal(await resolveModel({ model: 'gpt-4.1', config: {} }), undefined)
+
+  const listed = await resolveModel({
+    model: 'qwen2.5:7b',
+    config: { models: [{ id: 'qwen2.5:7b', label: 'Qwen2.5 7B', maxOutputTokens: 2048 }] },
+  })
+  assert.equal(listed?.label, 'Qwen2.5 7B')
+  assert.equal(listed?.maxOutputTokens, 2048)
+})

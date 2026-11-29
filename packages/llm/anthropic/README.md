@@ -52,7 +52,7 @@ ctx.llm.configure('anthropic', {
 })
 ```
 
-The descriptor's `models` is empty on purpose: the deployed endpoint decides which models exist, so the catalog only grows when the host lists ids through `config.models`. Resolution order per call:
+The descriptor's `models` is empty on purpose: the deployed endpoint decides which models exist, so the catalog only grows when the host lists ids through `config.models`. That catalog is the display face. The call face is the descriptor's `resolveModel` hook, which `prepareCall()` awaits for one exact model: it returns the merged entry (config models over the empty descriptor catalog) or `undefined` for a model it does not know, and it is the seam to replace with a real listing/probe query later. Resolution order per call:
 
 | Value | Order |
 |---|---|
@@ -118,8 +118,8 @@ Anthropic caching is not requested; each turn sends the full prompt.
 
 - **No prompt caching.** No `cache_control` blocks.
 - **Extended thinking is request-only.** `reasoningEffort` maps to `thinking.budget_tokens` (low=2048, medium=4096, high=8192, max=16384, clamped below `max_tokens`; unknown ids such as `off` are not mapped), but thinking deltas are not surfaced as events. Enabling thinking also drops `temperature` from the body, because the API only accepts 1 in that mode.
-- **The catalog is empty by default.** `anthropicDescriptor.models` is `[]` because the endpoint decides the models; a host that wants `prepareCall()` validation lists ids through `config.models`. With an empty catalog there is no effort or `maxTokens` validation.
-- **Discovery reads ids and display names only.** Other fields from `/v1/models` are dropped, and discovered entries are returned to the caller rather than merged into the registry catalog.
+- **The catalog is empty by default.** `anthropicDescriptor.models` is `[]` because the endpoint decides the models; a host that wants `prepareCall()` validation lists ids (with any facts) through `config.models`, which the `resolveModel` hook reads. With no resolved capabilities there is no effort or `maxTokens` validation.
+- **Discovery reads ids and display names only.** Other fields from `/v1/models` are dropped, and discovered entries are returned to the caller rather than merged into the descriptor catalog or the `resolveModel` hook.
 - **Model discovery times out after 10s by default.** `probeAnthropicModels()` and `probeAnthropicModelsFromConfig()` pass an `AbortSignal.timeout` of 10 000 ms to the `/v1/models` request; `timeoutMs` overrides it. A timeout is `PROVIDER_ERROR`, while an external abort stays an `AbortError`. Streaming chat calls still have no deadline.
 - **No redacted thinking blocks.** Extended thinking is requested through a budget, but thinking/redacted blocks are not surfaced.
 - **Tool argument errors degrade to `{}`.** Invalid JSON from history becomes an empty object.

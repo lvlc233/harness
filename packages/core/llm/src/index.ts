@@ -1,6 +1,11 @@
 /**
- * LLM service（`ctx.llm`）：拥有 provider 工厂注册表与静态模型目录，按 route 选择
- * provider，校验请求与调用参数后原样转发事件流，或把事件流聚合成一条完整回复。
+ * LLM service（`ctx.llm`）：拥有 provider 工厂注册表与展示用模型目录，按 route
+ * 选择 provider，校验请求与调用参数后原样转发事件流，或把事件流聚合成一条
+ * 完整回复。
+ *
+ * 模型能力分两面：`listModels()`/`resolveModel()` 读描述与配置合并出的目录，
+ * 服务 `/api/models` 与 UI 列目录；`prepareCall()` 不再读这份静态目录，而是
+ * await 适配器的 `resolveModel` 钩子，现场取该精确模型的调用能力。
  *
  * 本模块不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在
  * provider 自己的闭包里。形状词汇在 `types.ts`。
@@ -18,6 +23,7 @@ import type {
   LlmCallControls,
   LlmModelInfo,
   LlmModelProbe,
+  LlmModelResolver,
   LlmPreparedCall,
   LlmProvider,
   LlmProviderBuilder,
@@ -208,8 +214,10 @@ interface ProviderDescriptor {
   readonly baseURLEnv?: readonly string[]
   /** 可提供 API key 的环境变量名。 */
   readonly apiKeyEnv?: readonly string[]
-  /** 描述里声明的模型目录。 */
+  /** 描述里声明的模型目录；只服务展示面。 */
   readonly models: readonly LlmModelInfo[]
+  /** 调用面：向适配器现场取精确模型能力；没有时省略。 */
+  readonly resolveModel?: LlmModelResolver
   /** 描述里声明的端点探测；不支持发现时省略。 */
   readonly probeModels?: LlmModelProbe
 }
@@ -282,6 +290,9 @@ function normalizeDescriptor(descriptor: LlmProviderDescriptor): ProviderDescrip
       ? {}
       : { apiKeyEnv: Object.freeze([...descriptor.apiKeyEnv]) }),
     models: Object.freeze((descriptor.models ?? []).map((model) => normalizeModel(model))),
+    ...(descriptor.resolveModel === undefined
+      ? {}
+      : { resolveModel: descriptor.resolveModel }),
     ...(descriptor.probeModels === undefined
       ? {}
       : { probeModels: descriptor.probeModels }),
@@ -374,6 +385,9 @@ function descriptorError(descriptor: LlmProviderDescriptor): string | undefined 
     const issue = modelCatalogError(descriptor.models, 'descriptor.models')
     if (issue !== undefined) return issue
   }
+  if (descriptor.resolveModel !== undefined && typeof descriptor.resolveModel !== 'function') {
+    return 'descriptor.resolveModel must be a function'
+  }
   if (descriptor.probeModels !== undefined && typeof descriptor.probeModels !== 'function') {
     return 'descriptor.probeModels must be a function'
   }
@@ -422,8 +436,16 @@ function configError(config: LlmProviderConfig): string | undefined {
   return undefined
 }
 
-/** 按 id 合并两份模型目录：同 id 用配置项覆盖，新 id 追加在后。 */
-function mergeModels(
+/**
+ * 按 id 合并两份模型目录：同 id 用 `extra` 的整项覆盖，新 id 追加在后。
+ *
+ * 注册表合并描述目录与配置目录、适配器在自己的 `resolveModel` 钩子里把
+ * `config.models` 叠到描述目录上，都走同一套规则，两边看到的目录形状一致。
+ * @param base - 先出现的目录，通常来自描述里的 `models`。
+ * @param extra - 后出现的目录，通常来自配置里的 `models`；省略时只复制 `base`。
+ * @returns 冻结的合并结果；同 id 保留 `extra` 的整项，不逐字段合并。
+ */
+export function mergeModelCatalog(
   base: readonly LlmModelInfo[],
   extra: readonly LlmModelInfo[] | undefined,
 ): readonly LlmModelInfo[] {
@@ -546,13 +568,13 @@ export class LlmRegistry extends Service {
       builder: build,
       descriptor: normalized,
       config: EMPTY_CONFIG,
-      models: mergeModels(normalized.models, undefined),
+      models: mergeModelCatalog(normalized.models, undefined),
     }
     if (config !== undefined) {
       const problem = configError(config)
       if (problem === undefined) {
         registration.config = normalizeConfig(config)
-        registration.models = mergeModels(normalized.models, registration.config.models)
+        registration.models = mergeModelCatalog(normalized.models, registration.config.models)
       } else {
         registration.configError = `invalid provider config: ${problem}`
       }
@@ -582,7 +604,7 @@ export class LlmRegistry extends Service {
     }
     registration.config = normalizeConfig(config)
     registration.configError = undefined
-    registration.models = mergeModels(
+    registration.models = mergeModelCatalog(
       registration.descriptor?.models ?? [],
       registration.config.models,
     )
@@ -687,7 +709,9 @@ export class LlmRegistry extends Service {
   /**
    * 在 route 所属 provider 的合并目录里按模型 id 查找。
    *
-   * provider 未注册或模型未列入目录时返回 undefined，不抛错：
+   * 这是展示面：`/api/models` 与 UI 列目录用它读出描述与配置合并后的目录。
+   * 调用面不走这里——`prepareCall()` 向适配器的 `resolveModel` 钩子现场取
+   * 精确能力。provider 未注册或模型未列入目录时返回 undefined，不抛错：
    * 目录是元数据，不是白名单。
    * @param route - 要解析的 route。
    * @returns 命中的模型元数据，或 undefined。
@@ -698,21 +722,73 @@ export class LlmRegistry extends Service {
   }
 
   /**
+   * 向适配器现场取一次精确模型能力。
+   *
+   * 没有 `resolveModel` 钩子、模型未被适配器识别（返回 undefined）时返回
+   * undefined，调用面就按「模型未列出」处理。钩子抛出的分类失败与返回的
+   * 非法结构都按 provider 失败抛出，不悄悄降级成「未列出」：能力查不到和
+   * 适配器坏了是两件事。
+   * @param route - 本次要调用的 route。
+   * @param registration - 该 route 的注册记录；未注册时 undefined。
+   * @returns 冻结的模型能力，或 undefined。
+   */
+  private async resolveCallModel(
+    route: ModelRoute,
+    registration: ProviderRegistration | undefined,
+  ): Promise<LlmModelInfo | undefined> {
+    const resolver = registration?.descriptor?.resolveModel
+    if (registration === undefined || resolver === undefined) return undefined
+    let resolved: LlmModelInfo | undefined
+    try {
+      resolved = await resolver({ model: route.model, config: registration.config })
+    } catch (error) {
+      if (error instanceof LlmProviderError) {
+        throw new LlmError(
+          'LLM_PROVIDER_FAILED',
+          `provider "${route.provider}" model capability lookup failed: ${error.message}`,
+          { code: error.code, message: error.message },
+        )
+      }
+      throw providerFailure(route, error)
+    }
+    if (resolved === undefined) return undefined
+    const issue = modelCatalogError([resolved], 'resolved model')
+    if (issue !== undefined) {
+      throw new LlmError(
+        'LLM_PROVIDER_FAILED',
+        `provider "${route.provider}" returned invalid model capability: ${issue}`,
+        { code: 'PROVIDER_ERROR', message: issue },
+      )
+    }
+    if (resolved.id !== route.model) {
+      const message = `resolved model "${resolved.id}" for requested model "${route.model}"`
+      throw new LlmError(
+        'LLM_PROVIDER_FAILED',
+        `provider "${route.provider}" returned ${message}`,
+        { code: 'PROVIDER_ERROR', message },
+      )
+    }
+    return normalizeModel(resolved)
+  }
+
+  /**
    * 校验调用参数并组装成一份可直接用于调用的参数。
    *
    * 控制参数本身先校验：`reasoningEffort` 给出时必须非空，`maxTokens`
    * 给出时必须是正整数，`temperature` 给出时必须在 [0,2] 内，`stop` 给出时
    * 必须是非空数组且每个元素非空，否则抛 `LLM_INVALID_CALL_CONFIG`。
-   * `maxTokens` 按 DSH 的顺序合并：显式 controls > 模型 `maxOutputTokens` >
-   * provider 配置默认值；`reasoningEffort` 与 `temperature` 是显式 controls >
-   * provider 配置默认值。`stop` 不参与分层合并：只有显式 controls 提供，provider
-   * 配置与模型目录都不补默认值，数组会被复制并冻结。模型未列入目录时原样返回
-   * 合并后的控制参数，不做模型级校验；已列出时：声明的推理力度必须命中，
-   * `maxOutputTokens` 仍是硬上限并拒绝超限值。全部缺席的值保持 undefined，
-   * 不猜默认。
    *
-   * 方法声明为异步，是为将来向适配器索取精确模型能力（例如真实上下文窗口）
-   * 预留调用点；当前实现仍只读本地静态目录，`await` 不改变结果。
+   * 模型能力来自适配器：先 `await` 描述里 `resolveModel` 钩子的返回值，
+   * 拿它做 `maxTokens` 上限与 `reasoningEfforts` 校验，不再读注册表里的静态
+   * 展示目录。适配器没有钩子或返回 undefined 时按「模型未列出」处理：controls
+   * 原样返回，不做模型级校验；provider 配置默认值仍然生效。
+   *
+   * 合并顺序：`maxTokens` 是显式 controls > 模型 `maxOutputTokens` > provider
+   * 配置默认值；`reasoningEffort` 与 `temperature` 是显式 controls > provider
+   * 配置默认值。`stop` 不参与分层合并：只有显式 controls 提供，provider 配置
+   * 与模型能力都不补默认值，数组会被复制并冻结。模型已解析时：声明的推理力度
+   * 必须命中，`maxOutputTokens` 是硬上限并拒绝超限值。全部缺席的值保持
+   * undefined，不猜默认。
    * @param route - 本次要调用的 route。
    * @param controls - 可选的调用控制参数。
    * @returns 冻结的调用参数。
@@ -721,14 +797,14 @@ export class LlmRegistry extends Service {
     assertValidControls(controls)
     const registration = this.registrations.get(route.provider)
     const defaults = registration?.config
-    const model = this.resolveModel(route)
+    const model = await this.resolveCallModel(route, registration)
     const callRoute: ModelRoute = Object.freeze({
       provider: route.provider,
       model: route.model,
     })
     // stop 只来自显式 controls；复制一份并冻结，避免与调用方共享可变数组。
     const stop = controls?.stop === undefined ? undefined : Object.freeze([...controls.stop])
-    // 显式值先于 provider 默认值；两者都没有时才落到模型元数据。
+    // 显式值先于 provider 默认值；两者都没有时才落到模型能力。
     const effort = controls?.reasoningEffort ?? defaults?.reasoningEffort
     const temperature = controls?.temperature ?? defaults?.temperature
     const requestedMaxTokens = controls?.maxTokens ?? defaults?.maxTokens

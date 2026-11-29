@@ -7,13 +7,14 @@
  * @module @new-harness/llm-openai
  */
 
-import { LlmProviderError } from '@new-harness/llm'
+import { LlmProviderError, mergeModelCatalog } from '@new-harness/llm'
 import type {
   ChatRequest,
   FinishReason,
   LlmMessage,
   LlmModelInfo,
   LlmModelProbeInput,
+  LlmModelResolveInput,
   LlmProvider,
   LlmProviderCreateInput,
   LlmProviderDescriptor,
@@ -31,8 +32,10 @@ const DEFAULT_PROBE_TIMEOUT_MS = 10_000
 /**
  * OpenAI 兼容 provider 的静态描述。
  *
- * 目录留空：模型由端点决定，这里不猜厂商清单；`probeModels` 让
- * `ctx.llm.discoverModels('openai')` 向端点问一次实际可用的模型。
+ * 目录留空：模型由端点决定，这里不猜厂商清单；`resolveModel` 是调用面，
+ * 把配置里列出的模型（以及以后换成真实 listing/探测得到的模型）报给
+ * `prepareCall()`；`probeModels` 让 `ctx.llm.discoverModels('openai')` 向
+ * 端点问一次实际可用的模型。
  */
 export const openAIDescriptor: LlmProviderDescriptor = Object.freeze({
   id: 'openai',
@@ -42,8 +45,27 @@ export const openAIDescriptor: LlmProviderDescriptor = Object.freeze({
   baseURLEnv: Object.freeze(['OPENAI_BASE_URL']),
   apiKeyEnv: Object.freeze(['OPENAI_API_KEY']),
   models: Object.freeze([]),
+  resolveModel: (input: LlmModelResolveInput) => resolveOpenAIModel(input),
   probeModels: (input: LlmModelProbeInput) => probeOpenAIModelsFromConfig(input),
 })
+
+/**
+ * 向注册表报告某个精确模型的调用能力。
+ *
+ * 现在只读描述目录与配置里的模型覆盖（`config.models`）：描述目录为空，
+ * 所以模型能力完全由宿主的配置给出；模型未命中时返回 undefined，调用面就
+ * 按「模型未列出」处理。以后要换成真实探测或端点 listing 查询时，把这个
+ * 函数体换成对端点的请求即可——注册表只消费返回的 `LlmModelInfo`，不关心
+ * 它来自哪里。
+ * @param input - 要解析的模型名与当前生效的配置。
+ * @returns 该模型的能力；模型未命中时为 undefined。
+ */
+export function resolveOpenAIModel(
+  input: LlmModelResolveInput,
+): Promise<LlmModelInfo | undefined> {
+  const catalog = mergeModelCatalog(openAIDescriptor.models ?? [], input.config.models)
+  return Promise.resolve(catalog.find((model) => model.id === input.model))
+}
 
 /**
  * 按顺序取第一个已设置且非空的环境变量值。

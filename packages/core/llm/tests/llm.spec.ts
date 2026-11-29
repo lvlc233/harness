@@ -11,13 +11,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import LlmRegistry from '../src/index.ts'
-import { LlmError, LlmProviderError } from '../src/index.ts'
+import { LlmError, LlmProviderError, mergeModelCatalog } from '../src/index.ts'
 import type {
   ChatRequest,
   FinishReason,
   LlmErrorCode,
   LlmMessage,
   LlmModelInfo,
+  LlmModelResolveInput,
   LlmProvider,
   LlmProviderBuilder,
   LlmProviderConfig,
@@ -57,6 +58,15 @@ function stubDescriptor(patch: Partial<LlmProviderDescriptor> = {}): LlmProvider
     models: CATALOG,
     ...patch,
   }
+}
+
+/**
+ * 按 CATALOG 与配置覆盖回答的能力钩子，模拟适配器现场解析模型。
+ * @param input - 要解析的模型名与当前生效的配置。
+ * @returns 命中的模型能力；未命中时为 undefined。
+ */
+async function catalogResolver(input: LlmModelResolveInput): Promise<LlmModelInfo | undefined> {
+  return mergeModelCatalog(CATALOG, input.config.models).find((model) => model.id === input.model)
 }
 
 /** 事件流里的一个步骤：要么是事件，要么是要抛出的错误。 */
@@ -630,7 +640,7 @@ test('18) listModels 汇总去重；未注册 provider 抛错；resolveModel 未
 
 test('19) prepareCall：未列模型原样、力度校验、maxTokens 物化与超限拒绝', async () => {
   const ctx = await boot()
-  ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]))
+  ctx.llm.mountProvider(stubDescriptor({ resolveModel: catalogResolver }), () => scripted([done('stop')]))
 
   // 未列模型：控制参数原样返回，不做模型级校验。
   const unknown = await ctx.llm.prepareCall(
@@ -906,7 +916,7 @@ test('25) discoverModels：未注册、无探测、成功结果与失败分类',
 
 test('26) prepareCall 按「显式 > 模型上限 > provider 默认」合并 maxTokens，temperature 走 provider 默认', async () => {
   const ctx = await boot()
-  ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]), {
+  ctx.llm.mountProvider(stubDescriptor({ resolveModel: catalogResolver }), () => scripted([done('stop')]), {
     reasoningEffort: 'low',
     maxTokens: 64,
     temperature: 0.3,
@@ -937,7 +947,7 @@ test('26) prepareCall 按「显式 > 模型上限 > provider 默认」合并 max
 
   // 没有 provider 默认值时仍按模型元数据物化 maxTokens；力度与温度不猜。
   const bare = await boot()
-  bare.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]))
+  bare.llm.mountProvider(stubDescriptor({ resolveModel: catalogResolver }), () => scripted([done('stop')]))
   const materialized = await bare.llm.prepareCall(ROUTE)
   assert.equal(materialized.reasoningEffort, undefined)
   assert.equal(materialized.maxTokens, 256)
@@ -996,4 +1006,141 @@ test('27) prepareCall 异步返回；stop 只来自显式 controls 并被复制�
       llmError('LLM_INVALID_CALL_CONFIG'),
     )
   }
+})
+
+test('28) prepareCall 向适配器现场取能力：await 钩子、用于校验；未命中/无钩子按未列出处理', async () => {
+  const ctx = await boot()
+  const calls: LlmModelResolveInput[] = []
+  ctx.llm.mountProvider(
+    stubDescriptor({
+      // 展示目录与钩子故意给出不同的上限与力度：校验只能来自钩子。
+      models: [{ id: 'listed-only', maxOutputTokens: 4096, reasoningEfforts: [{ id: 'ultra' }] }],
+      resolveModel: async (input) => {
+        calls.push(input)
+        // 先让出一次微任务：不 await 的调用拿不到这个返回值。
+        await Promise.resolve()
+        return input.model === 'probe-1'
+          ? { id: 'probe-1', maxOutputTokens: 128, reasoningEfforts: [{ id: 'low' }, { id: 'high' }] }
+          : undefined
+      },
+    }),
+    () => scripted([done('stop')]),
+  )
+
+  // 钩子被 await：maxTokens 物化为钩子声明的 128，而不是展示目录的 4096。
+  const bare = await ctx.llm.prepareCall({ provider: 'stub', model: 'probe-1' })
+  assert.equal(bare.maxTokens, 128)
+  assert.equal(bare.model?.id, 'probe-1')
+  assert.deepEqual(calls.map((call) => call.model), ['probe-1'])
+  assert.equal(Object.isFrozen(bare.model), true)
+
+  // 命中的力度保留；超过钩子上限的显式值拒绝。
+  const tuned = await ctx.llm.prepareCall(
+    { provider: 'stub', model: 'probe-1' },
+    { reasoningEffort: 'low', maxTokens: 64 },
+  )
+  assert.equal(tuned.reasoningEffort, 'low')
+  assert.equal(tuned.maxTokens, 64)
+  await assert.rejects(
+    ctx.llm.prepareCall({ provider: 'stub', model: 'probe-1' }, { reasoningEffort: 'ultra' }),
+    (error: unknown) => {
+      assert.ok(llmError('LLM_INVALID_CALL_CONFIG')(error))
+      assert.match((error as Error).message, /low, high/)
+      return true
+    },
+  )
+  await assert.rejects(
+    ctx.llm.prepareCall({ provider: 'stub', model: 'probe-1' }, { maxTokens: 129 }),
+    llmError('LLM_INVALID_CALL_CONFIG'),
+  )
+
+  // 钩子返回 undefined：即使展示目录列了同 id 的 4096 上限，也按未列出处理。
+  const unlisted = await ctx.llm.prepareCall(
+    { provider: 'stub', model: 'listed-only' },
+    { reasoningEffort: 'nothing', maxTokens: 999_999 },
+  )
+  assert.equal(unlisted.model, undefined)
+  assert.deepEqual(unlisted, {
+    route: { provider: 'stub', model: 'listed-only' },
+    reasoningEffort: 'nothing',
+    maxTokens: 999_999,
+  })
+
+  // 钩子收到当前生效的配置，能读到调用方后来补的模型覆盖。
+  ctx.llm.configure('stub', { maxTokens: 77 })
+  await ctx.llm.prepareCall({ provider: 'stub', model: 'probe-1' })
+  assert.equal(calls.at(-1)?.config.maxTokens, 77)
+
+  // register 路径没有能力钩子：不读任何静态目录，controls 原样、provider 默认值仍生效。
+  const plain = await boot()
+  plain.llm.register('stub', () => scripted([done('stop')]))
+  plain.llm.configure('stub', { maxTokens: 55, reasoningEffort: 'high' })
+  const defaults = await plain.llm.prepareCall({ provider: 'stub', model: 'stub-1' })
+  assert.equal(defaults.reasoningEffort, 'high')
+  assert.equal(defaults.maxTokens, 55)
+  assert.equal(defaults.model, undefined)
+})
+
+test('29) 能力钩子抛错或返回非法结构按 provider 失败拒绝，不退化成未列出', async () => {
+  const ctx = await boot()
+  ctx.llm.mountProvider(
+    stubDescriptor({
+      resolveModel: async () => {
+        throw new LlmProviderError('AUTH', 'bad key')
+      },
+    }),
+    () => scripted([done('stop')]),
+  )
+  await assert.rejects(ctx.llm.prepareCall(ROUTE), (error: unknown) => {
+    assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
+    assert.deepEqual((error as LlmError).failure, { code: 'AUTH', message: 'bad key' })
+    return true
+  })
+
+  // 返回结构过不了目录规则：整份拒绝，不做部分采纳。
+  ctx.llm.mountProvider(
+    stubDescriptor({
+      id: 'junk',
+      resolveModel: async () => ({ id: 'stub-1', maxOutputTokens: -1 }),
+    }),
+    () => scripted([done('stop')]),
+  )
+  await assert.rejects(
+    ctx.llm.prepareCall({ provider: 'junk', model: 'stub-1' }),
+    (error: unknown) => {
+      assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
+      assert.match((error as Error).message, /invalid model capability/)
+      return true
+    },
+  )
+
+  // 返回了别的模型 id：能力不能张冠李戴。
+  ctx.llm.mountProvider(
+    stubDescriptor({
+      id: 'mismatch',
+      resolveModel: async () => ({ id: 'other' }),
+    }),
+    () => scripted([done('stop')]),
+  )
+  await assert.rejects(
+    ctx.llm.prepareCall({ provider: 'mismatch', model: 'stub-1' }),
+    (error: unknown) => {
+      assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
+      assert.match((error as Error).message, /"other"/)
+      return true
+    },
+  )
+
+  // 描述里的 resolveModel 必须是函数。
+  assert.throws(
+    () => ctx.llm.mountProvider(
+      stubDescriptor({ id: 'bad-resolver', resolveModel: 'nope' as never }),
+      () => scripted([done('stop')]),
+    ),
+    (error: unknown) => {
+      assert.ok(llmError('LLM_INVALID_REQUEST')(error))
+      assert.match((error as Error).message, /resolveModel/)
+      return true
+    },
+  )
 })

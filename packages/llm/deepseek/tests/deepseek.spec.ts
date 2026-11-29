@@ -475,6 +475,27 @@ test('probe failures are classified: missing key, HTTP status, network and malfo
   )
 })
 
+test('the descriptor resolves exact model capabilities from its catalog and config overrides', async () => {
+  const resolveModel = deepseekDescriptor.resolveModel
+  assert.ok(resolveModel !== undefined, 'descriptor 必须声明 resolveModel 钩子')
+
+  const chat = await resolveModel({ model: 'deepseek-chat', config: {} })
+  assert.equal(chat?.label, 'DeepSeek Chat')
+  assert.equal(await resolveModel({ model: 'unlisted', config: {} }), undefined)
+
+  // 配置里的同名模型整项覆盖描述目录，不逐字段合并。
+  const overridden = await resolveModel({
+    model: 'deepseek-chat',
+    config: { models: [{ id: 'deepseek-chat', maxOutputTokens: 512 }] },
+  })
+  assert.equal(overridden?.maxOutputTokens, 512)
+  assert.equal(overridden?.label, undefined)
+
+  // 宿主补的模型也能被解析出来。
+  const proxy = await resolveModel({ model: 'private-proxy', config: { models: [{ id: 'private-proxy' }] } })
+  assert.equal(proxy?.id, 'private-proxy')
+})
+
 test('the descriptor exposes a probe for model discovery', () => {
   assert.equal(typeof deepseekDescriptor.probeModels, 'function')
 })

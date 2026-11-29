@@ -48,7 +48,7 @@ const reply = await ctx.llm.call({
 
 ### Mount it by descriptor
 
-`deepseekDescriptor` describes the provider without any secret: identity, settings key, env variable names, and a model catalog that lists only the two documented ids and their labels. `createDeepSeekProviderFromConfig()` is the builder the registry calls once per request:
+`deepseekDescriptor` describes the provider without any secret: identity, settings key, env variable names, and a model catalog that lists only the two documented ids and their labels. It also carries a `resolveModel` hook: `prepareCall()` awaits it for one exact model and gets the merged answer (descriptor catalog overridden by `config.models`); the hook answers `undefined` for a model it does not know. That hook is the call face and is the seam to swap for a real listing/probe query later; the `models` catalog stays the display face for `/api/models` and UI listings. `createDeepSeekProviderFromConfig()` is the builder the registry calls once per request:
 
 ```text
 import { deepseekDescriptor, createDeepSeekProviderFromConfig } from '@new-harness/llm-deepseek'
@@ -183,7 +183,7 @@ One class, one method, no registration. `DeepSeekProvider` holds four private va
 
 ### Descriptor and config construction
 
-`deepseekDescriptor` is data, not behavior: it declares `id: 'deepseek'`, the label and settings key, `https://api.deepseek.com`, the two env variable names, a catalog of exactly two entries, `{ id: 'deepseek-chat', label: 'DeepSeek Chat' }` and `{ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }`, and a `probeModels` that delegates to the shared OpenAI-compatible probe. The catalog deliberately declares no `contextWindow`, `maxOutputTokens`, `reasoningEfforts`, or modalities: those numbers are not shipped evidence, so the catalog says "unknown" rather than guessing. The registry merges this catalog with whatever `config.models` the caller supplies.
+`deepseekDescriptor` is mostly data: it declares `id: 'deepseek'`, the label and settings key, `https://api.deepseek.com`, the two env variable names, a catalog of exactly two entries, `{ id: 'deepseek-chat', label: 'DeepSeek Chat' }` and `{ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }`, a `resolveModel` that answers one exact model from that catalog plus `config.models`, and a `probeModels` that delegates to the shared OpenAI-compatible probe. The catalog deliberately declares no `contextWindow`, `maxOutputTokens`, `reasoningEfforts`, or modalities: those numbers are not shipped evidence, so the catalog says "unknown" rather than guessing. The registry merges this catalog with whatever `config.models` the caller supplies for display; `resolveModel` performs the same merge for the call face.
 
 `createDeepSeekProviderFromConfig(input, options)` is a resolver, not a second adapter: it turns the current `config` plus the environment into the same `DeepSeekOptions` the constructor takes, then calls `createDeepSeekProvider()`. It holds no state, and because the registry builds a provider per call, a changed `baseURL` or a rotated env variable applies to the next request. The builder does not validate config — `mountProvider()` / `configure()` already rejected malformed values before any request is built.
 
@@ -230,7 +230,7 @@ The accumulator is a `Map` keyed by the wire index and starts at `call-<index>` 
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `deepseekDescriptor`, `createDeepSeekProviderFromConfig`, `probeDeepSeekModelsFromConfig`, `DeepSeekProvider`, `createDeepSeekProvider`, wire message and tool mapping, the SSE reader, tool-call assembly |
+| [`src/index.ts`](src/index.ts) | `deepseekDescriptor`, `resolveDeepSeekModel`, `createDeepSeekProviderFromConfig`, `probeDeepSeekModelsFromConfig`, `DeepSeekProvider`, `createDeepSeekProvider`, wire message and tool mapping, the SSE reader, tool-call assembly |
 | [`src/types.ts`](src/types.ts) | `DeepSeekOptions` |
 | [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | The nineteen contract tests, all with an injected `fetch` |
 
@@ -276,9 +276,9 @@ These are current constraints of the adapter, not a task backlog.
 - **One choice only.** `choices[0]` is read and `n` is never sent; extra choices would be ignored.
 - **Finish reasons collapse.** Only `tool_calls` and `length` survive; every other value, including vendor-specific ones such as a content filter, becomes `stop`.
 - **No reasoning output mapping.** `reasoningEffort` is forwarded as `reasoning_effort`, but reasoning or thinking content in a returned chunk is not mapped to any event.
-- **The catalog only lists ids and labels.** `deepseekDescriptor.models` names `deepseek-chat` and `deepseek-reasoner` and nothing numeric; `contextWindow`, `maxOutputTokens`, `reasoningEfforts`, and modalities stay unknown, so `prepareCall()` cannot validate efforts or cap `maxTokens` from the catalog alone.
-- **The catalog is not a whitelist.** `mountProvider()` and `prepareCall()` treat an unlisted model as unknown, not invalid; a call to a model outside the catalog still reaches this adapter.
-- **Discovery is not folded in.** `probeDeepSeekModelsFromConfig()` returns what the endpoint reports, but `deepseekDescriptor.models` never changes; a host that wants catalog validation lists ids through `config.models`.
+- **The catalog only lists ids and labels.** `deepseekDescriptor.models` names `deepseek-chat` and `deepseek-reasoner` and nothing numeric; `contextWindow`, `maxOutputTokens`, `reasoningEfforts`, and modalities stay unknown, so `resolveModel` has no effort list to validate or cap to enforce until the host supplies facts through `config.models`.
+- **The catalog is not a whitelist.** `prepareCall()` treats a model the `resolveModel` hook answers with `undefined` as unknown, not invalid; a call to a model outside the catalog still reaches this adapter.
+- **Discovery is not folded in.** `probeDeepSeekModelsFromConfig()` returns what the endpoint reports, but neither `deepseekDescriptor.models` nor `resolveModel` changes; an adapter that wants discovered facts at call time must read them from its hook.
 - **Model discovery times out after 10s by default.** `probeDeepSeekModelsFromConfig()` passes an `AbortSignal.timeout` of 10 000 ms to the `/models` request; `timeoutMs` overrides it. A timeout is `PROVIDER_ERROR`, while an external abort stays an `AbortError`. Streaming chat calls still have no deadline.
 - **The builder trusts its input.** `createDeepSeekProviderFromConfig()` assumes the registry already validated `config`; calling it with a malformed `baseURL` passes it through unchanged.
 - **SSE `event:` fields are ignored.** Only `data:` payloads are read, and a multi-line data field is joined with newlines; a payload that is not valid JSON fails the stream.
@@ -295,7 +295,7 @@ These are current constraints of the adapter, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate; `DeepSeekProvider`, `createDeepSeekProvider`, `deepseekDescriptor`, `createDeepSeekProviderFromConfig`, and `DeepSeekOptions` carry JSDoc.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's nineteen inject `fetch`, so no test needs a key or a network. The descriptor and config-construction tests save and restore `process.env` around every override.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty inject `fetch`, so no test needs a key or a network. The descriptor and config-construction tests save and restore `process.env` around every override.
 - `package.json` exports only `.` → `src/index.ts`. It declares `cordis` as a peer dependency although `src/index.ts` imports nothing from it: the adapter is a provider value, not a Cordis service, and the dependency is there for the package layout rather than for this code.
 - The tests build SSE responses from `data: <json>\n\n` strings; adding a contract usually means adding one scripted chunk sequence, and failures are asserted through `expectFailure()` so the code, not the message, is the contract.
 

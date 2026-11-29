@@ -49,7 +49,7 @@ ctx.llm.configure('openai', {
 })
 ```
 
-描述里的 `models` 故意为空：宿主指向的 `/chat/completions` 端点决定有哪些模型，所以目录只在宿主通过 `config.models` 列出 id 时才增长。每次调用的解析顺序：
+描述里的 `models` 故意为空：宿主指向的 `/chat/completions` 端点决定有哪些模型，所以目录只在宿主通过 `config.models` 列出 id 时才增长。那份目录是展示面。调用面是描述里的 `resolveModel` 钩子，`prepareCall()` await 它取某个精确模型的能力：返回合并后的条目（配置模型覆盖空的描述目录），不认识的模型返回 undefined。它也是以后换成真实 listing/探测查询的接缝。每次调用的解析顺序：
 
 | 值 | 顺序 |
 |---|---|
@@ -119,8 +119,9 @@ const models = await ctx.llm.discoverModels('openai')
 - **发现只读 id。** `/models` 响应可能带更多字段，但只保留 `data[].id`，而且发现结果返回给调用方，不并进注册表目录。
 - **模型探测默认 10 秒超时。** `probeOpenAIModels()` 与 `probeOpenAIModelsFromConfig()` 默认给 `/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
 - **`reasoningEffort` 只转发，不解释。** 给出时会变成 wire 上的 `reasoning_effort`；端点是否认这个字段是端点的事。响应里的推理/思考内容仍然不映射到任何事件。
-- **目录默认为空。** `openAIDescriptor.models` 是 `[]`，因为模型由端点决定；想让 `prepareCall()` 做校验的宿主通过 `config.models` 列出 id。
-- **空目录等于没有力度校验。** 目录为空时，`prepareCall()` 无法拿声明的力度校验 `reasoningEffort`，也无法给 `maxTokens` 设上限。
+- **目录默认为空。** `openAIDescriptor.models` 是 `[]`，因为模型由端点决定；想让 `prepareCall()` 做校验的宿主通过 `config.models` 列出 id（连同已知事实），`resolveModel` 钩子会读到它们。
+- **空目录等于没有力度校验。** 没有解析出能力时，`prepareCall()` 无法拿声明的力度校验 `reasoningEffort`，也无法给 `maxTokens` 设上限。
+- **发现结果不进调用面。** 发现条目返回给调用方，不并进描述目录，也不进 `resolveModel` 钩子。
 - **usage 可选。** 服务器不返回时 `done` 不带 usage。
 - **错误消息会截断。** 错误正文保留前 500 字符；坏 SSE 分片让整条流失败，而不是被跳过。
 - **聊天调用不重试、不超时、不限流。** `RATE_LIMIT` 只报告状态；要不要重试是调用方的事。只有模型探测有上面的 10 秒截止时间。

@@ -198,10 +198,11 @@ export interface LlmReasoningEffort {
 }
 
 /**
- * 目录里一个模型的元数据。
+ * 一个模型的元数据。
  *
- * 所有字段都由声明方给出，注册表只做结构校验，不补数值、不猜默认；
- * 没有声明的东西就是未知，不在调用时替 provider 判断。
+ * 来源有两处：描述/配置里的展示目录，以及适配器在 `resolveModel` 钩子里
+ * 给出的调用能力。所有字段都由声明方给出，注册表只做结构校验，不补数值、
+ * 不猜默认；没有声明的东西就是未知，不在调用时替 provider 判断。
  */
 export interface LlmModelInfo {
   /** provider 理解的模型名，与 `route.model` 对应。 */
@@ -247,11 +248,33 @@ export interface LlmModelProbeInput {
  */
 export type LlmModelProbe = (input: LlmModelProbeInput) => Promise<readonly LlmModelInfo[]>
 
+/** 一次精确模型能力查询的输入：要解析的模型名与当前生效的配置。 */
+export interface LlmModelResolveInput {
+  /** 要解析的模型名，与 `route.model` 相同。 */
+  readonly model: string
+  /** 当前生效的 provider 配置；未配置时是空对象，适配器可据此读取模型覆盖。 */
+  readonly config: LlmProviderConfig
+}
+
 /**
- * provider 的静态描述：身份、环境变量名与模型目录。
+ * 向适配器现场索取某个精确模型的调用能力。
  *
- * 描述里不含任何密钥，只放环境变量名；它由提供方的插件在挂载时给出，
- * 与调用方后来给的 {@link LlmProviderConfig} 合并成一份目录。
+ * 与 {@link LlmModelProbe} 同形：由适配器实现，注册表只消费返回值。返回该
+ * 模型的精确能力（`maxOutputTokens`、`reasoningEfforts`、`inputModalities`
+ * 等）；模型不在适配器掌握的目录里时返回 undefined，调用面就按「模型未列出」
+ * 处理。适配器可以读自己的本地目录，也可以换成端点 listing/真实探测，注册表
+ * 不关心来源。
+ */
+export type LlmModelResolver = (
+  input: LlmModelResolveInput,
+) => Promise<LlmModelInfo | undefined>
+
+/**
+ * provider 的静态描述：身份、环境变量名、展示用模型目录与能力钩子。
+ *
+ * 描述里不含任何密钥，只放环境变量名；它由提供方的插件在挂载时给出。
+ * `models` 是展示面（`/api/models` 与 UI 列目录）用的目录；调用面由
+ * {@link LlmProviderDescriptor.resolveModel} 现场向适配器取精确能力。
  */
 export interface LlmProviderDescriptor {
   /** provider 身份；与 `route.provider` 对应。 */
@@ -266,8 +289,16 @@ export interface LlmProviderDescriptor {
   readonly baseURLEnv?: readonly string[]
   /** 可提供 API key 的环境变量名，按顺序尝试；这里只有名字。 */
   readonly apiKeyEnv?: readonly string[]
-  /** 该 provider 声明的模型目录。 */
+  /** 该 provider 声明的模型目录；只服务展示面，不参与 `prepareCall()` 的模型级校验。 */
   readonly models?: readonly LlmModelInfo[]
+  /**
+   * 可选的调用能力钩子：给出某个精确模型时返回它的能力。
+   *
+   * `prepareCall()` 优先 await 它来决定 `maxTokens` 上限与 `reasoningEfforts`
+   * 校验；省略它或它返回 undefined 时，该模型按「未列出」处理，不做模型级校验。
+   * 与 `models` 不同，这条路径属于调用面。
+   */
+  readonly resolveModel?: LlmModelResolver
   /**
    * 可选的端点探测：向端点问它实际提供哪些模型。
    *
@@ -327,7 +358,7 @@ export interface LlmProviderInfo {
   readonly error?: string
 }
 
-/** 一次调用可调的控制参数；由 `prepareCall()` 按 provider 默认值与模型目录校验。 */
+/** 一次调用可调的控制参数；由 `prepareCall()` 按 provider 默认值与适配器返回的模型能力校验。 */
 export interface LlmCallControls {
   /** 推理力度；给出时必须非空，且命中模型声明的可用力度。 */
   readonly reasoningEffort?: string
@@ -342,15 +373,15 @@ export interface LlmCallControls {
 /**
  * `prepareCall()` 组装出的调用参数。
  *
- * `model` 只在该模型出现在目录里时给出；其余字段是校验、物化后的结果，
- * 可以直接和 `ChatRequest` 合并使用。控制参数的取值顺序是：
- * 显式 controls > provider 配置默认值 > 模型元数据默认值；`stop` 只有显式
+ * `model` 只在适配器为这个 route 解析出精确能力时给出；其余字段是校验、
+ * 物化后的结果，可以直接和 `ChatRequest` 合并使用。控制参数的取值顺序是：
+ * 显式 controls > provider 配置默认值 > 模型能力里的默认值；`stop` 只有显式
  * controls 一层，provider 配置不提供停止序列默认值。
  */
 export interface LlmPreparedCall {
   /** 本次要调用的 route。 */
   readonly route: ModelRoute
-  /** 命中的模型元数据；模型未列入目录时省略。 */
+  /** 适配器解析出的模型能力；没有钩子、未命中或钩子返回 undefined 时省略。 */
   readonly model?: LlmModelInfo
   /** 校验通过的推理力度。 */
   readonly reasoningEffort?: string

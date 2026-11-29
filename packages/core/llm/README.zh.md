@@ -1,5 +1,5 @@
 ---
-description: "`ctx.llm` 背后的 `LlmRegistry` 服务：按 route 注册 provider、静态模型目录与 provider 配置按 id 合并、调用参数校验、最小请求校验、深度冻结的请求、必然以恰好一个终止事件结束且带稳定失败码的透传流、回复聚合、端点模型发现，以及六个 `LLM_*` 错误码。"
+description: "`ctx.llm` 背后的 `LlmRegistry` 服务：按 route 注册 provider、展示用模型目录与 provider 配置按 id 合并、调用面向适配器现场取精确模型能力、调用参数校验、最小请求校验、深度冻结的请求、必然以恰好一个终止事件结束且带稳定失败码的透传流、回复聚合、端点模型发现，以及六个 `LLM_*` 错误码。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/llm` 提供 `ctx.llm`：一个 `LlmRegistry` 服务，拥有 provider 注册表，按最小契约校验 `ChatRequest`，把请求深拷贝并冻结，按 `route.provider` 构建 provider，然后要么原样转发该 provider 的 `StreamEvent` 流，要么把它聚合成一条 `ChatReply`。它转发的每条流都以恰好一个终止事件结束——成功是 `done`，失败是 `error`，取消是 `aborted`；适配器用 `LlmProviderError` 分类失败，因此调用方按稳定码分支，不解析错误文本。本包不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在它们自己的闭包里。provider 也可以从一份静态描述挂载——身份、环境变量名、模型目录与可选的 `probeModels`——再叠加可选配置；合并后的目录可以通过 `listProviders()`、`listModels()` 与 `resolveModel()` 读取，`prepareCall()` 会按这份目录校验或物化调用参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`），但不猜默认值，`discoverModels(provider)` 则向端点询问它实际提供哪些模型。loop、工具执行器或 UI 需要一种不绑定提供方的模型调用方式时，挂载它。挂载服务不会启动任何东西；在注册 provider 之前，`stream()` 抛 `LLM_NO_PROVIDER`，`call()` 以它拒绝。
+`@new-harness/llm` 提供 `ctx.llm`：一个 `LlmRegistry` 服务，拥有 provider 注册表，按最小契约校验 `ChatRequest`，把请求深拷贝并冻结，按 `route.provider` 构建 provider，然后要么原样转发该 provider 的 `StreamEvent` 流，要么把它聚合成一条 `ChatReply`。它转发的每条流都以恰好一个终止事件结束——成功是 `done`，失败是 `error`，取消是 `aborted`；适配器用 `LlmProviderError` 分类失败，因此调用方按稳定码分支，不解析错误文本。本包不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在它们自己的闭包里。provider 也可以从一份描述挂载——身份、环境变量名、展示用模型目录，以及可选的 `resolveModel`/`probeModels` 钩子——再叠加可选配置。合并后的目录是展示面：`listProviders()`、`listModels()` 与 `resolveModel()` 读它，供 `/api/models` 与 UI 列目录。调用面是另一条路：`prepareCall()` await 适配器的 `resolveModel` 钩子，拿该精确模型的能力来校验或物化调用参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`），但不猜默认值；适配器没有钩子或钩子返回 undefined 时按「模型未列出」处理，不做模型级校验。`discoverModels(provider)` 则向端点询问它实际提供哪些模型。loop、工具执行器或 UI 需要一种不绑定提供方的模型调用方式时，挂载它。挂载服务不会启动任何东西；在注册 provider 之前，`stream()` 抛 `LLM_NO_PROVIDER`，`call()` 以它拒绝。
 
 ## 目录
 
@@ -86,9 +86,11 @@ const off = ctx.llm.mountProvider(
 
 目录只列结构：每个数字、力度与模态都是声明方放进去的。注册表从不猜 `contextWindow`、`maxOutputTokens` 或默认力度；没写 `models` 的描述就是空目录。
 
+`models` 是展示面：它喂给 `listProviders()`、`listModels()` 与 `resolveModel()`。调用面是描述里可选的 `resolveModel` 钩子——一个异步的 `(input) => LlmModelInfo | undefined`，由适配器按自己信任的来源回答某个精确模型的能力（现在读本地目录，以后可以换成端点 listing 或真实探测）。`prepareCall()` await 它来校验 `reasoningEfforts` 并限制 `maxTokens`。没有钩子、或钩子返回 undefined 时，即使模型出现在 `models` 里，调用面也按「未列出」处理；provider 配置默认值仍然生效。钩子抛错、返回非法结构、或返回的 id 与请求的模型不一致时抛 `LLM_PROVIDER_FAILED`，不会悄悄降级成「未列出」。
+
 ### 查看与配置 provider
 
-`listProviders()` 按首次注册顺序为每个 provider 返回一份视图，含描述字段、合并后的目录与配置状态。`listModels(provider?)` 返回某个 provider 的合并目录；不给 provider 时把全部目录串起来，同 id 只保留首次出现。`resolveModel(route)` 按 id 查一个模型，provider 或 id 未知时返回 `undefined`——目录是元数据，不是白名单。任何视图都不含密钥，只有能存放密钥的环境变量名。
+`listProviders()` 按首次注册顺序为每个 provider 返回一份视图，含描述字段、合并后的目录与配置状态。`listModels(provider?)` 返回某个 provider 的合并目录；不给 provider 时把全部目录串起来，同 id 只保留首次出现。`resolveModel(route)` 按 id 查一个模型，provider 或 id 未知时返回 `undefined`——目录是元数据，不是白名单，而且这个方法只服务展示面：`prepareCall()` 不读它。任何视图都不含密钥，只有能存放密钥的环境变量名。
 
 ```text
 ctx.llm.configure('stub', {
@@ -106,7 +108,7 @@ const model = ctx.llm.resolveModel({ provider: 'stub', model: 'stub-1' })
 
 ### 组装调用参数
 
-`prepareCall(route, controls?)` 是异步的：校验控制参数后 resolve 出冻结的 `{ route, model?, reasoningEffort?, maxTokens?, temperature?, stop? }`，可直接摊进请求。它不改写请求，也不调用 provider。异步签名是为将来向适配器索取精确模型能力预留的；当前实现仍然只做同一份静态目录的同步合并，`await` 不改变结果。
+`prepareCall(route, controls?)` 是异步的：先校验控制参数，再 await 适配器的 `resolveModel` 钩子取该精确模型的能力，最后 resolve 出冻结的 `{ route, model?, reasoningEffort?, maxTokens?, temperature?, stop? }`，可直接摊进请求。它不改写请求，也不调用 provider。模型查询走调用面——这里不读描述里的静态展示目录；`resolveModel()` 仍然是 `/api/models` 与 UI 列目录用的展示面查询。
 
 ```text
 const prepared = await ctx.llm.prepareCall(
@@ -125,7 +127,7 @@ const request = {
 }
 ```
 
-取值分层：显式 `controls` 最先；`maxTokens` 然后落到模型元数据的 `maxOutputTokens`，两者都没有时才用 provider 配置的 `maxTokens`（模型声明了上限时 provider 默认不参与）；`reasoningEffort` 与 `temperature` 落到 provider 配置。`stop` 完全没有回落层：provider 配置不能声明停止序列，模型目录也不带它，返回值是显式 controls 数组的冻结副本。先校验控制参数本身：给出 `reasoningEffort` 时必须非空，给出 `maxTokens` 时必须是正整数，给出 `temperature` 时必须在 `[0,2]` 内，给出 `stop` 时必须是非空数组且每个元素非空，否则抛 `LLM_INVALID_CALL_CONFIG`。模型不在目录里时返回合并后的控制参数，不做模型级校验：没列出的 id 仍然可以调用。模型在目录里时，声明了 `reasoningEfforts` 就必须命中其中一个 id（没命中时错误里列出可用 id），声明了 `maxOutputTokens` 就把它作为 `maxTokens` 的硬上限（显式值超过就拒绝），没声明的值保持 `undefined`，不猜。
+取值分层：显式 `controls` 最先；`maxTokens` 然后落到适配器返回能力的 `maxOutputTokens`，两者都没有时才用 provider 配置的 `maxTokens`（适配器声明了上限时 provider 默认不参与）；`reasoningEffort` 与 `temperature` 落到 provider 配置。`stop` 完全没有回落层：provider 配置不能声明停止序列，模型能力也不带它，返回值是显式 controls 数组的冻结副本。先校验控制参数本身：给出 `reasoningEffort` 时必须非空，给出 `maxTokens` 时必须是正整数，给出 `temperature` 时必须在 `[0,2]` 内，给出 `stop` 时必须是非空数组且每个元素非空，否则抛 `LLM_INVALID_CALL_CONFIG`。适配器没有 `resolveModel` 钩子或返回 undefined 时，返回合并后的控制参数，不做模型级校验：没列出的 id 仍然可以调用，provider 配置默认值仍然生效。钩子返回能力时，声明了 `reasoningEfforts` 就必须命中其中一个 id（没命中时错误里列出可用 id），声明了 `maxOutputTokens` 就把它作为 `maxTokens` 的硬上限（显式值超过就拒绝），没声明的值保持 `undefined`，不猜。
 
 ### 调用一次并拿到回复
 
@@ -176,7 +178,7 @@ const live = await ctx.llm.discoverModels('deepseek')
 - 探测本身抛错时变成 `LLM_PROVIDER_FAILED`，探测的失败码放在 `failure` 里。
 - 探测结果过不了目录结构规则时同样变成 `LLM_PROVIDER_FAILED`，不做部分采纳。
 
-发现是一次读取：它不改描述目录、`listModels()` 或 `prepareCall()` 的校验结果。结果是元数据，调用方可以展示，也可以自己喂给 `configure({ models })`。
+发现是一次读取：它不改描述目录、`listModels()` 或 `resolveModel()`。结果是元数据，调用方可以展示，也可以自己喂给 `configure({ models })`。`prepareCall()` 校验的是适配器 `resolveModel` 钩子返回的内容，所以想让发现的模型事实进入调用面，适配器得从那个钩子里返回它们。
 
 ### 注册表校验什么
 
@@ -231,7 +233,7 @@ const live = await ctx.llm.discoverModels('deepseek')
 
 ### 设计理念
 
-本包是注册表加一个调度器，不是客户端。`LlmRegistry` 持有一张 `ProviderId` 到注册记录的表和四个操作：注册、查找、描述目录、转发。provider 契约只有一个方法，所以适配器可以二十行，也可以包一层厂商 SDK，本包永远不需要知道是哪一种。两个决定让接缝保持窄：请求离开注册表之前先被拷贝并冻结；每个失败都被归一成六个错误码之一，调用方不必按提供方分支。结尾由转发层负责：到达调用方的流一定以恰好一个终止事件结束，无论它是 provider 自己给的、由失败补的，还是由取消补的。
+本包是注册表加一个调度器，不是客户端。`LlmRegistry` 持有一张 `ProviderId` 到注册记录的表，以及围绕它的操作：注册、查找、描述展示目录、组装调用参数、转发。provider 契约只有一个方法，所以适配器可以二十行，也可以包一层厂商 SDK，本包永远不需要知道是哪一种。两个决定让接缝保持窄：请求离开注册表之前先被拷贝并冻结；每个失败都被归一成六个错误码之一，调用方不必按提供方分支。结尾由转发层负责：到达调用方的流一定以恰好一个终止事件结束，无论它是 provider 自己给的、由失败补的，还是由取消补的。模型事实也照这条切开：描述目录服务展示，调用面由适配器现场回答能力问题。
 
 ### 请求路径
 
@@ -267,7 +269,7 @@ describe(registration):
   { id, label?, settingsKey?, defaultBaseURL?, baseURLEnv?, apiKeyEnv?, models, configured, error? }
 ```
 
-目录是纯元数据：注册记录保存规范化后的描述目录，再把配置目录按 id 合并上去（同 id 整项替换，新 id 追加）。`listProviders()` 按 map 顺序读注册记录，也就是首次注册顺序；重新注册同一个 id 会原地替换记录，不改变位置。不带参数的 `listModels()` 把每个注册记录的目录串起来，每个 id 只保留首次出现。这些函数都不复制密钥，因为本包从不存密钥，只存环境变量名。
+目录是纯元数据，也是展示面：注册记录保存规范化后的描述目录，再把配置目录按 id 合并上去（同 id 整项替换，新 id 追加）。`listProviders()` 按 map 顺序读注册记录，也就是首次注册顺序；重新注册同一个 id 会原地替换记录，不改变位置。不带参数的 `listModels()` 把每个注册记录的目录串起来，每个 id 只保留首次出现。这些函数都不复制密钥，因为本包从不存密钥，只存环境变量名。调用面不读这份目录；它问适配器的 `resolveModel` 钩子，并把当前配置传过去，这样 `configure({ models })` 的覆盖也能到达调用路径。
 
 ### 拷贝与冻结
 
@@ -276,9 +278,10 @@ describe(registration):
 ### 调用参数组装
 
 ```text
-prepareCall(route, controls?): Promise     // 异步是为将来向适配器取精确能力预留
+prepareCall(route, controls?): Promise
   assertValidControls(controls)                  -> throw LLM_INVALID_CALL_CONFIG
-  model = resolveModel(route)
+  model = await descriptor.resolveModel({ model: route.model, config })
+                                                 // 无钩子或返回 undefined -> 按未列出处理
   defaults = 已注册 provider 的配置
   reasoningEffort = controls.reasoningEffort ?? defaults.reasoningEffort
   temperature     = controls.temperature     ?? defaults.temperature
@@ -293,7 +296,7 @@ prepareCall(route, controls?): Promise     // 异步是为将来向适配器取�
   return Object.freeze({ route, model, reasoningEffort?, maxTokens?, temperature?, stop? })
 ```
 
-`prepareCall()` 是纯读取：它构造一个新的冻结对象，从不写调用方的 `route` 或 `controls`，查的就是 `listModels()` 报告的那份目录。返回的 route 与 `stop` 数组都是新的冻结拷贝，调用方把它摊进 `ChatRequest` 时不会共享可变状态。声明成异步只是为将来的精确能力查询预留调用点；当前实现没有需要 await 的工作。
+`prepareCall()` 是纯读取：它构造一个新的冻结对象，从不写调用方的 `route` 或 `controls`。能力来源是适配器的 `resolveModel` 钩子，而不是注册表的展示目录；钩子收到模型 id 与当前生效配置（`configure({ models })` 的覆盖就是靠这条进入调用面）。注册表用同一套目录规则校验返回结构，要求返回的 `id` 等于 `route.model`，再把结果规范化并冻结。钩子抛 `LlmProviderError` 时变成带该失败码的 `LLM_PROVIDER_FAILED`；抛别的错误同样变成 `LLM_PROVIDER_FAILED`；返回非法结构则直接拒绝，不当作「未列出」。返回的 route 与 `stop` 数组都是新的冻结拷贝，调用方把它摊进 `ChatRequest` 时不会共享可变状态。
 
 ### 聚合
 
@@ -358,23 +361,24 @@ discoverModels(provider):
 
 ### 不变量
 
-- 请求校验与 provider 查找是同步的；格式错误的请求永远到不了 provider。`prepareCall()` 的签名是异步的，但当前没有异步工作。
+- 请求校验与 provider 查找是同步的；格式错误的请求永远到不了 provider。`prepareCall()` 是异步的，因为要 await 适配器的 `resolveModel` 钩子。
 - provider 收到的是每一层都冻结的深拷贝；它改不动调用方的数据。
 - 每次 `stream()`/`call()` 只调一次构建器或工厂、只开一次 provider 流。
 - 流事件按 provider 的顺序、以同一批对象转发，不插入、不合并、不丢弃——直到第一个终止事件，之后什么都不再转发。
 - 每条被转发的流都以恰好一个终止事件结束：provider 自己的，或注册表从抛错、缺结尾、取消里补出来的。
 - 终止事件不会重复：provider 发了两个终止事件时只转发第一个。
 - 注册身份按次：注销一次较早的注册摘不掉较新的那个。
-- 目录只是元数据：没列出的 id 仍原样转发给 provider，发现结果也不会扩充目录。
+- 展示目录只是元数据：它喂给 `listModels()`/`resolveModel()`，不在目录里的 id 照样可以调用。调用面问适配器的 `resolveModel` 钩子，从不读这份目录。
 - `configure()` 失败时保留上一份配置，只把该 provider 标为不可用。
+- `prepareCall()` 把「没有钩子或返回 undefined」当作未列出，但钩子抛错或返回非法、id 不一致的能力属于 provider 失败，不是未列出。
 
 ### 源码地图
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `LlmRegistry`：注册、`mountProvider`、`configure`、`listProviders`、`listModels`、`resolveModel`、`prepareCall`、`discoverModels`、`has`、`stream`、`call`、描述与配置校验、目录合并、拷贝与冻结、终止事件转发、错误归一、`ctx.llm` 增强与默认导出 |
-| [`src/types.ts`](src/types.ts) | `ProviderId`、`ModelRoute`、`LlmRole`、`LlmMessage`、`ToolSchema`、`LlmUsage`、`ChatRequest`、`FinishReason`、`ToolCall`、`LlmFailureCode`、`LlmProviderFailureCode`、`StreamEvent`、`ChatReply`、`LlmProvider`、`ProviderFactory`、`LlmInputModality`、`LlmSystemPromptUpdate`、`LlmReasoningEffort`、`LlmModelInfo`、`LlmProbeRoute`、`LlmModelProbeInput`、`LlmModelProbe`、`LlmProviderDescriptor`、`LlmProviderConfig`、`LlmProviderInfo`、`LlmCallControls`、`LlmPreparedCall`、`LlmProviderCreateInput`、`LlmProviderBuilder`、`LlmErrorCode`、`LlmProviderError`、`LlmError` |
-| [`tests/llm.spec.ts`](tests/llm.spec.ts) | 二十七条契约测试，全部对着脚本化的 provider |
+| [`src/index.ts`](src/index.ts) | `LlmRegistry`：注册、`mountProvider`、`configure`、`listProviders`、`listModels`、`resolveModel`（展示面）、`prepareCall`（向适配器取能力）、`discoverModels`、`mergeModelCatalog`、`has`、`stream`、`call`、描述与配置校验、目录合并、拷贝与冻结、终止事件转发、错误归一、`ctx.llm` 增强与默认导出 |
+| [`src/types.ts`](src/types.ts) | `ProviderId`、`ModelRoute`、`LlmRole`、`LlmMessage`、`ToolSchema`、`LlmUsage`、`ChatRequest`、`FinishReason`、`ToolCall`、`LlmFailureCode`、`LlmProviderFailureCode`、`StreamEvent`、`ChatReply`、`LlmProvider`、`ProviderFactory`、`LlmInputModality`、`LlmSystemPromptUpdate`、`LlmReasoningEffort`、`LlmModelInfo`、`LlmProbeRoute`、`LlmModelProbeInput`、`LlmModelProbe`、`LlmModelResolveInput`、`LlmModelResolver`、`LlmProviderDescriptor`、`LlmProviderConfig`、`LlmProviderInfo`、`LlmCallControls`、`LlmPreparedCall`、`LlmProviderCreateInput`、`LlmProviderBuilder`、`LlmErrorCode`、`LlmProviderError`、`LlmError` |
+| [`tests/llm.spec.ts`](tests/llm.spec.ts) | 二十九条契约测试，全部对着脚本化的 provider |
 
 </details>
 
@@ -385,8 +389,8 @@ discoverModels(provider):
 
 多数调用方看包级约定就够了；需要下面的机制时再读这些。
 
-- [`src/types.ts`](src/types.ts)——这一层的全部形状，没有行为；注释解释了为什么 `model` 对注册表不透明，为什么目录只承载结构、不承载厂商事实，以及为什么探测输入里没有 model。
-- [`tests/llm.spec.ts`](tests/llm.spec.ts)——对着脚本化 provider 的二十七条契约：注册、描述挂载、目录合并、配置诊断、调用参数组装、校验、终止事件保证、失败码映射、透传、聚合、冻结、非普通对象拒绝、取消、fiber 作用域注册与模型发现。
+- [`src/types.ts`](src/types.ts)——这一层的全部形状，没有行为；注释解释了为什么 `model` 对注册表不透明，为什么目录只承载结构、不承载厂商事实，为什么能力钩子收模型名加当前配置，以及为什么探测输入里没有 model。
+- [`tests/llm.spec.ts`](tests/llm.spec.ts)——对着脚本化 provider 的二十九条契约：注册、描述挂载、目录合并、配置诊断、经适配器能力钩子组装调用参数、校验、终止事件保证、失败码映射、透传、聚合、冻结、非普通对象拒绝、取消、fiber 作用域注册与模型发现。
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts)——用真实 HTTP API 填这个契约的 provider，`fetch` 可注入，因此仍然可测。
 - [DSH 参考实现](../../../../deepseek-harness/packages/llm/llm/README.md)——参考实现里更大范围的 provider 中立服务，可作对比。
 
@@ -403,7 +407,7 @@ discoverModels(provider):
 
 ### Token 影响
 
-没有。本包不统计、不估算、不截断、不设上限；`maxTokens` 原样传递，回复里的 `usage` 是 provider 报的。`prepareCall()` 可以把模型的 `maxOutputTokens` 物化成 `maxTokens`，但只写进它自己返回的对象——提示词里不注入任何东西，所以注册表本身贡献零 token。
+没有。本包不统计、不估算、不截断、不设上限；`maxTokens` 原样传递，回复里的 `usage` 是 provider 报的。`prepareCall()` 可以把适配器返回能力的 `maxOutputTokens` 物化成 `maxTokens`，但只写进它自己返回的对象——提示词里不注入任何东西，所以注册表本身贡献零 token。
 
 ### KV Cache 影响
 
@@ -418,12 +422,12 @@ discoverModels(provider):
 - **流中途失败会丢掉聚合结果。** `call()` 直接拒绝，已经拿到的文本也没了；在意部分输出就用 `stream()`。
 - **一个 provider 一个注册槽位。** 最后注册的生效；没有优先级列表，也没有多 provider 路由。
 - **`has()` 不看模型。** 注册过的 provider 对任何模型名都答 `has()` 为真，包括它自己会拒绝的那些。
-- **目录不是白名单。** 没出现在 `models` 里的模型仍原样转发给 provider；此时 `prepareCall()` 跳过全部模型级校验，`resolveModel()` 返回 `undefined`。
+- **展示目录不是白名单。** 没出现在 `models` 里的模型仍原样转发给 provider；它在调用面受什么校验取决于适配器的 `resolveModel` 钩子，`resolveModel()` 对它返回 `undefined`。
 - **配置失败是 provider 级的。** 一次非法 `configure()` 就让整个 provider 不可用（`has()` 为 false，`stream()` 抛 `LLM_PROVIDER_CONFIG`）；没有按模型禁用，也没有降级模式。
 - **不存密钥、不读环境。** 描述与配置只带环境变量名、不带值，注册表自己也从不读环境变量。
-- **目录是静态的。** 只有 `mountProvider()`/`configure()` 能改它；`discoverModels()` 返回一份新列表，但不缓存、不并进目录，也不会以后再刷新。
-- **发现只是元数据。** 发现的模型仍要通过 `configure({ models })` 进入目录，`prepareCall()` 才会对它校验力度或限制 `maxTokens`。
-- **注册表只校验发现结果的结构，不校验厂商事实。** 过得了目录规则的探测结果原样返回；id 不是字符串或可选字段不合法的结果整份拒绝。
+- **展示目录是静态的。** 只有 `mountProvider()`/`configure()` 能改它；`discoverModels()` 返回一份新列表，但不缓存、不并进目录，也不会以后再刷新。
+- **发现只是元数据。** 它本身不进 `prepareCall()`；想让发现的模型事实进入调用面，适配器得从 `resolveModel` 钩子里返回它们。
+- **注册表只校验发现结果与能力结果的结构，不校验厂商事实。** 过得了目录规则的结果原样返回；id 不是字符串或可选字段不合法的结果整份拒绝。
 - **不发明默认值。** 没给的 `contextWindow`、`maxOutputTokens`、`reasoningEfforts` 就保持缺失；`prepareCall()` 让这些值是 `undefined`，而不是猜一个。
 - **`prepareCall()` 不改请求。** 它只返回值；把值放进 `ChatRequest` 是调用方自己摊进去的事。
 - **请求数据必须是普通 JSON。** `Date`、`Map`、`Set`、`Buffer` 与类实例会以 `LLM_INVALID_REQUEST` 被拒绝，消息里点名出问题的路径；它们不会被静默转换，调用方必须在构造请求前把这类值序列化。
@@ -440,7 +444,7 @@ discoverModels(provider):
 <summary>维护者的工作上下文——点击展开</summary>
 
 - `npm run check`——TypeScript 加导出 JSDoc 门禁（以及 client workspace 检查）；`LlmRegistry`、`LlmError`、`LlmProviderError` 与每个导出类型都写了 JSDoc，公开方法为每个参数和返回值都写了 `@param`/`@returns`。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十七条只用脚本化 provider，没有一条测试需要 key 或网络。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包二十九条只用脚本化 provider，没有一条测试需要 key 或网络。
 - `package.json` 只导出 `.` → `src/index.ts`；`cordis` 是唯一的 peer dependency，本包不 import 别的包。
 - 校验被刻意收得很窄：点明失败的那个字段就停，因为一个去猜模型语义的注册表得跟着每个 provider 一起改。描述目录遵守同一条规则——只查结构，不发明厂商事实。
 - 六个错误码让失败原因可区分：请求笔误是 `LLM_INVALID_REQUEST`，参数或配置值不合法是对应的 config 码，“注册了但没配置成功”的 provider 报 `LLM_PROVIDER_CONFIG`，而没有探测函数的 provider 报 `LLM_DISCOVERY_UNSUPPORTED`，不是笼统失败。

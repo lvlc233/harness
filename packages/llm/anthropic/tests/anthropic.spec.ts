@@ -559,3 +559,17 @@ test('18) stop 映射到 stop_sequences，未给出时不出现', async () => {
   )
   assert.deepEqual(stopping.body?.stop_sequences, ['END', '\n\nHuman:'])
 })
+
+test('19) descriptor 的 resolveModel 钩子从空目录与配置覆盖解析调用能力', async () => {
+  const resolveModel = anthropicDescriptor.resolveModel
+  assert.ok(resolveModel !== undefined, 'descriptor 必须声明 resolveModel 钩子')
+
+  // 描述目录为空：没有宿主配置时任何模型都未列出。
+  assert.equal(await resolveModel({ model: 'claude-sonnet-4-5', config: {} }), undefined)
+
+  const listed = await resolveModel({
+    model: 'claude-sonnet-4-5',
+    config: { models: [{ id: 'claude-sonnet-4-5', maxOutputTokens: 8192 }] },
+  })
+  assert.equal(listed?.maxOutputTokens, 8192)
+})

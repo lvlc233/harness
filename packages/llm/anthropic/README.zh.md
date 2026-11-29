@@ -52,7 +52,7 @@ ctx.llm.configure('anthropic', {
 })
 ```
 
-描述里的 `models` 故意为空：部署的端点决定有哪些模型，所以目录只在宿主通过 `config.models` 列出 id 时才增长。每次调用的解析顺序：
+描述里的 `models` 故意为空：部署的端点决定有哪些模型，所以目录只在宿主通过 `config.models` 列出 id 时才增长。那份目录是展示面。调用面是描述里的 `resolveModel` 钩子，`prepareCall()` await 它取某个精确模型的能力：返回合并后的条目（配置模型覆盖空的描述目录），不认识的模型返回 undefined，它也是以后换成真实 listing/探测查询的接缝。每次调用的解析顺序：
 
 | 值 | 顺序 |
 |---|---|
@@ -118,8 +118,8 @@ const models = await ctx.llm.discoverModels('anthropic')
 
 - **没有 prompt caching。** 不使用 `cache_control`。
 - **扩展思考只到请求层。** `reasoningEffort` 映射成 `thinking.budget_tokens`（low=2048、medium=4096、high=8192、max=16384，收敛到 `max_tokens` 以下；`off` 等未知力度不映射），但 thinking 增量不暴露成事件。开启 thinking 时不发 `temperature`，因为 API 只接受 1。
-- **目录默认为空。** `anthropicDescriptor.models` 是 `[]`，因为模型由端点决定；想让 `prepareCall()` 做校验的宿主通过 `config.models` 列出 id。目录为空时没有力度与 `maxTokens` 校验。
-- **发现只读 id 与显示名。** `/v1/models` 的其它字段被丢掉，发现结果返回给调用方，不并进注册表目录。
+- **目录默认为空。** `anthropicDescriptor.models` 是 `[]`，因为模型由端点决定；想让 `prepareCall()` 做校验的宿主通过 `config.models` 列出 id（连同已知事实），`resolveModel` 钩子会读到它们。没有解析出能力时就没有力度与 `maxTokens` 校验。
+- **发现只读 id 与显示名。** `/v1/models` 的其它字段被丢掉，发现结果返回给调用方，不并进描述目录，也不进 `resolveModel` 钩子。
 - **模型探测默认 10 秒超时。** `probeAnthropicModels()` 与 `probeAnthropicModelsFromConfig()` 默认给 `/v1/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
 - **没有 redacted thinking block。** 扩展思考通过预算请求，但 thinking/redacted block 不暴露。
 - **工具参数错误退化成 `{}`。** 历史里非法 JSON 变成空对象。

@@ -8,9 +8,11 @@
  */
 
 import { OpenAICompatibleProvider, probeOpenAIModels } from '@new-harness/llm-openai'
+import { mergeModelCatalog } from '@new-harness/llm'
 import type {
   LlmModelInfo,
   LlmModelProbeInput,
+  LlmModelResolveInput,
   LlmProvider,
   LlmProviderCreateInput,
   LlmProviderDescriptor,
@@ -37,8 +39,26 @@ export const deepseekDescriptor: LlmProviderDescriptor = Object.freeze({
     Object.freeze({ id: 'deepseek-chat', label: 'DeepSeek Chat' }),
     Object.freeze({ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }),
   ]),
+  resolveModel: (input: LlmModelResolveInput) => resolveDeepSeekModel(input),
   probeModels: (input: LlmModelProbeInput) => probeDeepSeekModelsFromConfig(input),
 })
+
+/**
+ * 向注册表报告某个精确模型的调用能力。
+ *
+ * 现在读描述目录与配置里的模型覆盖（`config.models`），合并规则与注册表
+ * 目录一致；模型未命中时返回 undefined，调用面就按「模型未列出」处理。
+ * 以后要换成真实探测或端点 listing 查询时，把这个函数体换成对端点的请求
+ * 即可——注册表只消费返回的 `LlmModelInfo`，不关心它来自哪里。
+ * @param input - 要解析的模型名与当前生效的配置。
+ * @returns 该模型的能力；模型未命中时为 undefined。
+ */
+export function resolveDeepSeekModel(
+  input: LlmModelResolveInput,
+): Promise<LlmModelInfo | undefined> {
+  const catalog = mergeModelCatalog(deepseekDescriptor.models ?? [], input.config.models)
+  return Promise.resolve(catalog.find((model) => model.id === input.model))
+}
 
 /**
  * 按顺序取第一个已设置且非空的环境变量值。

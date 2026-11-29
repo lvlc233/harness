@@ -49,7 +49,7 @@ ctx.llm.configure('openai', {
 })
 ```
 
-The descriptor's `models` is empty on purpose: whatever `/chat/completions` endpoint the host points at decides which models exist, so the catalog only grows when the host lists ids through `config.models`. Resolution order per call:
+The descriptor's `models` is empty on purpose: whatever `/chat/completions` endpoint the host points at decides which models exist, so the catalog only grows when the host lists ids through `config.models`. That catalog is the display face. The call face is the descriptor's `resolveModel` hook, which `prepareCall()` awaits for one exact model: it returns the merged entry (config models over the empty descriptor catalog) or `undefined` for a model it does not know. It is the seam to replace with a real listing/probe query later. Resolution order per call:
 
 | Value | Order |
 |---|---|
@@ -119,8 +119,9 @@ No provider-side caching is requested.
 - **Discovery reads ids only.** The `/models` response can carry more, but only `data[].id` is kept, and discovered entries are returned to the caller rather than merged into the registry catalog.
 - **Model discovery times out after 10s by default.** `probeOpenAIModels()` and `probeOpenAIModelsFromConfig()` pass an `AbortSignal.timeout` of 10 000 ms to the `/models` request; `timeoutMs` overrides it. A timeout is `PROVIDER_ERROR`, while an external abort stays an `AbortError`. Streaming chat calls still have no deadline.
 - **`reasoningEffort` is forwarded, not interpreted.** It becomes `reasoning_effort` on the wire when set; whether the endpoint honors it is the endpoint's business. Reasoning or thinking content in a response is still not mapped to any event.
-- **The catalog is empty by default.** `openAIDescriptor.models` is `[]` because the endpoint decides the models; a host that wants `prepareCall()` validation lists ids through `config.models`.
-- **No catalog means no effort validation.** With an empty catalog, `prepareCall()` cannot check `reasoningEffort` against declared efforts or cap `maxTokens`.
+- **The catalog is empty by default.** `openAIDescriptor.models` is `[]` because the endpoint decides the models; a host that wants `prepareCall()` validation lists ids (with any facts) through `config.models`, which the `resolveModel` hook reads.
+- **No catalog means no effort validation.** With no resolved capabilities, `prepareCall()` cannot check `reasoningEffort` against declared efforts or cap `maxTokens`.
+- **Discovery does not feed the call face.** Discovered entries are returned to the caller and are not merged into the descriptor catalog or the `resolveModel` hook.
 - **Usage is optional.** A server that omits usage yields `done` without it.
 - **Failure messages are truncated.** Error bodies keep their first 500 characters; a malformed SSE chunk fails the stream instead of being skipped.
 - **No retry, timeout, or rate-limit handling on chat calls.** The `RATE_LIMIT` code reports the status; retrying is the caller's decision. Only model discovery has the 10-second deadline above.
