@@ -1,0 +1,24 @@
+{
+  "name": "@new-harness/tui",
+  "description": "Full-screen terminal UI: streaming messages, tool cards, inline approvals",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "new-harness-tui": "src/main.ts"
+  },
+  "exports": {
+    ".": "./src/main.ts"
+  },
+  "dependencies": {
+    "@new-harness/base": "*",
+    "@new-harness/home-paths": "*",
+    "@new-harness/preset": "*",
+    "@new-harness/profile": "*",
+    "@new-harness/settings": "*"
+  },
+  "devDependencies": {
+    "@new-harness/llm": "*",
+    "@new-harness/tools": "*"
+  }
+}

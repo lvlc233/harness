@@ -213,6 +213,16 @@ npm run chat -- eval run packages/eval/eval/tests/fixtures
 
 会话写在 `--home` 指定目录的 `sessions/<id>.jsonl`；默认是当前目录下的 `.harness`。带 `--profile <name>` 时 `--home` 是 base home，非默认 profile 的会话、设置、presets、commands 与插件数据都落在 `<home>/profiles/<name>`。
 
+## 运行 TUI
+
+```sh
+npm run tui
+npm run tui -- --resume
+npm run tui -- --session my-session --cwd ./project
+```
+
+全屏界面（alternate screen + raw mode）：流式正文、每次工具调用一张卡片、输入行上方 `[y/N]` 审批，`--yes` 跳过审批。stdin/stdout 不是 TTY（CI、管道）时直接打印错误并以退出码 2 结束，不会挂住；脚本化输入用 `npm run chat`。
+
 ## 运行 Web
 
 ```sh

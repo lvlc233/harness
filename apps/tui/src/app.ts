@@ -1,0 +1,588 @@
+/**
+ * TUI 状态机：键与 harness 事件都压成 {@link TuiAction}，{@link reduce} 只把
+ * 旧状态换成新状态；副作用（发送、取消、退出、审批应答）以 {@link TuiEffect}
+ * 交回调用方。这样界面行为可以脱离终端与 harness 单测。
+ *
+ * 渲染在 `render.ts`，终端 I/O 在 `terminal.ts`，组装与生命周期在 `main.ts`。
+ *
+ * @module @new-harness/tui/app
+ */
+
+/** 终端能识别出的按键名；`char` 表示一个可打印字符，正文放在 `text`。 */
+export type KeyName =
+  | 'char'
+  | 'enter'
+  | 'backspace'
+  | 'escape'
+  | 'tab'
+  | 'up'
+  | 'down'
+  | 'left'
+  | 'right'
+  | 'pageup'
+  | 'pagedown'
+  | 'ctrl-c'
+  | 'ctrl-d'
+
+/** 一次按键；只有 `char` 带输入正文。 */
+export interface KeyPress {
+  /** 归一化后的键名。 */
+  readonly name: KeyName
+  /** `char` 的正文（单个码点）。 */
+  readonly text?: string
+}
+
+/** 正等待用户应答的审批请求。 */
+export interface ApprovalPrompt {
+  /** 请求 id；应答时带回，避免迟到的应答作用到下一次请求。 */
+  readonly id: string
+  /** 要执行的命令原文。 */
+  readonly command: string
+  /** 执行目录。 */
+  readonly cwd: string
+}
+
+/** `assistant/message` 里请求的一次工具调用。 */
+export interface ToolCallInfo {
+  /** 调用 id；`tool/result` 按它配对。 */
+  readonly callId: string
+  /** 工具名。 */
+  readonly name: string
+  /** 模型给出的原始参数 JSON 文本。 */
+  readonly arguments: string
+}
+
+/** 对话区的一条；工具卡按 `callId` 更新同一条。 */
+export type Entry =
+  | {
+    /** 用户输入。 */
+    readonly kind: 'user'
+    /** 稳定序号，渲染与测试用来避免重复。 */
+    readonly id: number
+    /** 正文。 */
+    readonly text: string
+  }
+  | {
+    /** assistant 的流式或最终正文。 */
+    readonly kind: 'assistant'
+    /** 稳定序号。 */
+    readonly id: number
+    /** 已收到的正文。 */
+    readonly text: string
+    /** 流还没结束时，在每个增量后为 true。 */
+    readonly streaming: boolean
+  }
+  | {
+    /** 一张工具卡。 */
+    readonly kind: 'tool'
+    /** 稳定序号。 */
+    readonly id: number
+    /** 调用 id，`tool/result` 靠它找到这张卡。 */
+    readonly callId: string
+    /** 工具名。 */
+    readonly name: string
+    /** 参数 JSON 文本。 */
+    readonly arguments: string
+    /** 执行状态：运行中 / 成功 / 失败。 */
+    readonly status: 'running' | 'ok' | 'error'
+    /** 工具返回的正文；运行中时省略。 */
+    readonly result?: string
+  }
+  | {
+    /** 一轮或一次调用失败。 */
+    readonly kind: 'error'
+    /** 稳定序号。 */
+    readonly id: number
+    /** 错误正文。 */
+    readonly text: string
+  }
+  | {
+    /** 组装诊断、取消提示一类的非对话文本。 */
+    readonly kind: 'notice'
+    /** 稳定序号。 */
+    readonly id: number
+    /** 正文。 */
+    readonly text: string
+  }
+
+/** 一帧需要展示的全部状态；`main.ts` 从 harness 与会话信息建出初始值。 */
+export interface TuiState {
+  /** 当前会话 id。 */
+  readonly sessionId: string
+  /** harness home；只在状态里保留，不展示。 */
+  readonly home: string
+  /** 工具工作目录。 */
+  readonly cwd: string
+  /** 生效的 provider 名。 */
+  readonly provider: string
+  /** 生效的模型名。 */
+  readonly model: string
+  /** agent 模式（preset）名；没有时是 `default`。 */
+  readonly mode: string
+  /** 对话区条目，按发生顺序。 */
+  readonly entries: readonly Entry[]
+  /** 尚未发送的输入。 */
+  readonly input: string
+  /** 是否有一轮在跑（含等待审批）。 */
+  readonly busy: boolean
+  /** 正在等待应答的审批；没有时省略。 */
+  readonly approval?: ApprovalPrompt
+  /** 对话区是否贴底跟随新内容。 */
+  readonly follow: boolean
+  /** 用户上滚的行数；`follow` 为 true 时忽略。 */
+  readonly scroll: number
+  /** 终端列数。 */
+  readonly cols: number
+  /** 终端行数。 */
+  readonly rows: number
+  /** 下一条 entry 的序号。 */
+  readonly nextId: number
+  /** 已请求退出。 */
+  readonly exiting: boolean
+}
+
+/** 建初始状态要的会话信息与终端尺寸。 */
+export interface TuiIdentity {
+  /** 当前会话 id。 */
+  readonly sessionId: string
+  /** harness home。 */
+  readonly home: string
+  /** 工具工作目录。 */
+  readonly cwd: string
+  /** 生效的 provider。 */
+  readonly provider: string
+  /** 生效的模型。 */
+  readonly model: string
+  /** agent 模式名。 */
+  readonly mode: string
+  /** 终端列数。 */
+  readonly cols: number
+  /** 终端行数。 */
+  readonly rows: number
+}
+
+/** 一次 PgUp/PgDn 滚动的行数。 */
+export const PAGE_LINES = 10
+
+/** 状态机接受的动作：按键、harness 事件、终端尺寸变化。 */
+export type TuiAction =
+  | {
+    /** 一次按键。 */
+    readonly type: 'key'
+    /** 归一化后的按键。 */
+    readonly key: KeyPress
+  }
+  | {
+    /** 模型流式吐出的一段正文。 */
+    readonly type: 'delta'
+    /** 增量文本。 */
+    readonly text: string
+  }
+  | {
+    /** 一条 assistant/message 落盘。 */
+    readonly type: 'message'
+    /** 完整正文；流式过时用它校正。 */
+    readonly text: string
+    /** 这条消息请求的工具调用。 */
+    readonly toolCalls?: readonly ToolCallInfo[]
+  }
+  | {
+    /** 一次工具调用开始。 */
+    readonly type: 'tool-start'
+    /** 调用 id。 */
+    readonly callId: string
+    /** 工具名。 */
+    readonly name: string
+    /** 参数 JSON 文本。 */
+    readonly arguments: string
+  }
+  | {
+    /** 一次工具调用结束。 */
+    readonly type: 'tool-result'
+    /** 调用 id。 */
+    readonly callId: string
+    /** 返回给模型的正文。 */
+    readonly content: string
+    /** 是否失败结果。 */
+    readonly isError: boolean
+  }
+  | {
+    /** 审批回调要求用户应答。 */
+    readonly type: 'approval-request'
+    /** 要展示并等待应答的请求。 */
+    readonly request: ApprovalPrompt
+  }
+  | {
+    /** 审批已有结果（应答或取消）。 */
+    readonly type: 'approval-resolved'
+    /** 请求 id。 */
+    readonly id: string
+    /** 是否放行。 */
+    readonly allow: boolean
+  }
+  | {
+    /** 终端尺寸变化。 */
+    readonly type: 'resize'
+    /** 新列数。 */
+    readonly cols: number
+    /** 新行数。 */
+    readonly rows: number
+  }
+  | {
+    /** 一轮/一次调用失败。 */
+    readonly type: 'error'
+    /** 错误正文。 */
+    readonly message: string
+  }
+  | {
+    /** 一轮结束（正常或取消）。 */
+    readonly type: 'done'
+  }
+  | {
+    /** 组装诊断一类的提示。 */
+    readonly type: 'notice'
+    /** 提示正文。 */
+    readonly text: string
+  }
+
+/** 状态机要求调用方执行的一次副作用。 */
+export type TuiEffect =
+  | {
+    /** 发送一条用户消息。 */
+    readonly type: 'send'
+    /** 要发送的正文。 */
+    readonly text: string
+  }
+  | {
+    /** 取消当前这一轮。 */
+    readonly type: 'cancel'
+  }
+  | {
+    /** 退出界面。 */
+    readonly type: 'exit'
+  }
+  | {
+    /** 应答一次审批。 */
+    readonly type: 'approval'
+    /** 对应的请求 id。 */
+    readonly id: string
+    /** 是否放行。 */
+    readonly allow: boolean
+  }
+
+/** {@link reduce} 的结果：新状态与需要执行的副作用。 */
+export interface ReduceResult {
+  /** 迁移后的状态；没有变化时是同一个对象。 */
+  readonly state: TuiState
+  /** 需要调用方执行的副作用；纯迁移时省略。 */
+  readonly effect?: TuiEffect
+}
+
+/**
+ * 建初始状态：空对话、空输入、贴底跟随。
+ * @param identity - 会话信息与终端尺寸。
+ * @returns 初始状态。
+ */
+export function initialState(identity: TuiIdentity): TuiState {
+  return {
+    sessionId: identity.sessionId,
+    home: identity.home,
+    cwd: identity.cwd,
+    provider: identity.provider,
+    model: identity.model,
+    mode: identity.mode,
+    entries: [],
+    input: '',
+    busy: false,
+    follow: true,
+    scroll: 0,
+    cols: identity.cols,
+    rows: identity.rows,
+    nextId: 1,
+    exiting: false,
+  }
+}
+
+/**
+ * 追加一条 entry 并把序号加一。
+ * @param state - 当前状态。
+ * @param build - 用分配到的序号造 entry。
+ * @returns 新状态。
+ */
+function push(state: TuiState, build: (id: number) => Entry): TuiState {
+  const id = state.nextId
+  return { ...state, entries: [...state.entries, build(id)], nextId: id + 1 }
+}
+
+/**
+ * 追加一条 notice；notice 不改变 busy 与跟随状态。
+ * @param state - 当前状态。
+ * @param text - 提示正文。
+ * @returns 新状态。
+ */
+function withNotice(state: TuiState, text: string): TuiState {
+  return push(state, (id) => ({ kind: 'notice', id, text }))
+}
+
+/**
+ * 把最后一条仍在流式的 assistant 标记为结束。
+ * @param state - 当前状态。
+ * @returns 已结束时的状态；最后一条不是流式 assistant 时原样返回。
+ */
+function closeStreaming(state: TuiState): TuiState {
+  const last = state.entries[state.entries.length - 1]
+  if (last === undefined || last.kind !== 'assistant' || !last.streaming) return state
+  return {
+    ...state,
+    entries: [...state.entries.slice(0, -1), { ...last, streaming: false }],
+  }
+}
+
+/**
+ * 按 `callId` 更新一张工具卡；找不到时补一张。
+ * @param state - 当前状态。
+ * @param callId - 调用 id。
+ * @param patch - 要覆盖的字段。
+ * @param fallback - 找不到时用来造卡的名字。
+ * @returns 新状态。
+ */
+function patchTool(
+  state: TuiState,
+  callId: string,
+  patch: { readonly status: 'running' | 'ok' | 'error'; readonly result?: string },
+  fallback: { readonly name: string; readonly arguments: string } | undefined,
+): TuiState {
+  const index = state.entries.findIndex((entry) => entry.kind === 'tool' && entry.callId === callId)
+  if (index < 0) {
+    if (fallback === undefined) return state
+    return push(state, (id) => ({
+      kind: 'tool',
+      id,
+      callId,
+      name: fallback.name,
+      arguments: fallback.arguments,
+      status: patch.status,
+      ...(patch.result === undefined ? {} : { result: patch.result }),
+    }))
+  }
+  const entry = state.entries[index]
+  if (entry === undefined || entry.kind !== 'tool') return state
+  const next: Entry = {
+    ...entry,
+    status: patch.status,
+    ...(patch.result === undefined ? {} : { result: patch.result }),
+  }
+  const entries = [...state.entries]
+  entries[index] = next
+  return { ...state, entries }
+}
+
+/**
+ * 处理一次按键。
+ * @param state - 当前状态。
+ * @param key - 归一化后的按键。
+ * @returns 迁移结果。
+ */
+function reduceKey(state: TuiState, key: KeyPress): ReduceResult {
+  if (state.exiting) return { state }
+
+  // 审批优先：此时只接受 y / n / Enter（拒绝）/ Ctrl-C（拒绝并取消）。
+  const approval = state.approval
+  if (approval !== undefined) {
+    if (key.name === 'char' && (key.text === 'y' || key.text === 'Y')) {
+      return { state: { ...state, approval: undefined }, effect: { type: 'approval', id: approval.id, allow: true } }
+    }
+    if (key.name === 'char' && (key.text === 'n' || key.text === 'N')) {
+      return { state: { ...state, approval: undefined }, effect: { type: 'approval', id: approval.id, allow: false } }
+    }
+    if (key.name === 'enter') {
+      return { state: { ...state, approval: undefined }, effect: { type: 'approval', id: approval.id, allow: false } }
+    }
+    if (key.name === 'ctrl-c') {
+      return {
+        state: withNotice({ ...state, approval: undefined }, '[approval denied]'),
+        effect: { type: 'cancel' },
+      }
+    }
+    return { state }
+  }
+
+  switch (key.name) {
+    case 'char': {
+      const text = key.text ?? ''
+      if (text === '') return { state }
+      // 无输入、空闲时 `q` 退出；否则 `q` 和其它字符一样进入输入行。
+      if (text === 'q' && state.input === '' && !state.busy) {
+        return { state: { ...state, exiting: true }, effect: { type: 'exit' } }
+      }
+      return { state: { ...state, input: state.input + text } }
+    }
+    case 'enter': {
+      if (state.busy) {
+        if (state.input.trim() === '') return { state }
+        return { state: withNotice(state, 'a turn is still running; wait for it or press Ctrl-C') }
+      }
+      const text = state.input.trim()
+      if (text === '') return { state }
+      const next = push({ ...state, input: '', busy: true }, (id) => ({ kind: 'user', id, text }))
+      return { state: next, effect: { type: 'send', text } }
+    }
+    case 'backspace': {
+      if (state.input === '') return { state }
+      return { state: { ...state, input: [...state.input].slice(0, -1).join('') } }
+    }
+    case 'escape': {
+      if (state.input === '') return { state }
+      return { state: { ...state, input: '' } }
+    }
+    case 'pageup': {
+      return { state: { ...state, follow: false, scroll: state.scroll + PAGE_LINES } }
+    }
+    case 'pagedown': {
+      return scrollDown(state, PAGE_LINES)
+    }
+    case 'up': {
+      return { state: { ...state, follow: false, scroll: state.scroll + 1 } }
+    }
+    case 'down': {
+      return scrollDown(state, 1)
+    }
+    case 'ctrl-c': {
+      if (state.busy) {
+        return { state: withNotice(state, '[cancelled]'), effect: { type: 'cancel' } }
+      }
+      return { state: { ...state, exiting: true }, effect: { type: 'exit' } }
+    }
+    case 'ctrl-d': {
+      if (state.busy || state.input !== '') return { state }
+      return { state: { ...state, exiting: true }, effect: { type: 'exit' } }
+    }
+    default:
+      return { state }
+  }
+}
+
+/**
+ * 向下滚动，滚到底时恢复贴底跟随。
+ * @param state - 当前状态。
+ * @param lines - 本次滚动的行数。
+ * @returns 迁移结果。
+ */
+function scrollDown(state: TuiState, lines: number): ReduceResult {
+  const scroll = Math.max(0, state.scroll - lines)
+  return { state: { ...state, scroll, follow: scroll === 0 } }
+}
+
+/**
+ * 把一个动作应用到状态上；纯函数，不碰终端与 harness。
+ * @param state - 当前状态。
+ * @param action - 要处理的动作。
+ * @returns 新状态与可选的副作用。
+ */
+export function reduce(state: TuiState, action: TuiAction): ReduceResult {
+  if (state.exiting && action.type !== 'resize') return { state }
+
+  switch (action.type) {
+    case 'key':
+      return reduceKey(state, action.key)
+    case 'delta': {
+      if (action.text === '') return { state }
+      const last = state.entries[state.entries.length - 1]
+      if (last !== undefined && last.kind === 'assistant' && last.streaming) {
+        const entries = [...state.entries.slice(0, -1), { ...last, text: last.text + action.text }]
+        return { state: { ...state, entries, busy: true } }
+      }
+      return {
+        state: push({ ...state, busy: true }, (id) => ({ kind: 'assistant', id, text: action.text, streaming: true })),
+      }
+    }
+    case 'message': {
+      const toolCalls = action.toolCalls ?? []
+      if (action.text === '' && toolCalls.length === 0) return { state }
+      let entries = [...state.entries]
+      let nextId = state.nextId
+      const last = entries[entries.length - 1]
+      if (last !== undefined && last.kind === 'assistant' && last.streaming) {
+        // 落盘正文是权威版本；流式拼出来的可能少了首尾空白。
+        entries[entries.length - 1] = {
+          ...last,
+          text: action.text === '' ? last.text : action.text,
+          streaming: false,
+        }
+      } else if (action.text !== '') {
+        entries.push({ kind: 'assistant', id: nextId, text: action.text, streaming: false })
+        nextId += 1
+      }
+      for (const call of toolCalls) {
+        if (entries.some((entry) => entry.kind === 'tool' && entry.callId === call.callId)) continue
+        entries.push({
+          kind: 'tool',
+          id: nextId,
+          callId: call.callId,
+          name: call.name,
+          arguments: call.arguments,
+          status: 'running',
+        })
+        nextId += 1
+      }
+      return { state: { ...state, entries, nextId, busy: true } }
+    }
+    case 'tool-start': {
+      return {
+        state: patchTool(
+          state,
+          action.callId,
+          { status: 'running' },
+          { name: action.name, arguments: action.arguments },
+        ),
+      }
+    }
+    case 'tool-result': {
+      return {
+        state: patchTool(
+          state,
+          action.callId,
+          { status: action.isError ? 'error' : 'ok', result: action.content },
+          undefined,
+        ),
+      }
+    }
+    case 'approval-request': {
+      return { state: { ...state, approval: action.request, busy: true } }
+    }
+    case 'approval-resolved': {
+      if (state.approval === undefined || state.approval.id !== action.id) return { state }
+      return { state: { ...state, approval: undefined } }
+    }
+    case 'resize': {
+      if (state.cols === action.cols && state.rows === action.rows) return { state }
+      return { state: { ...state, cols: action.cols, rows: action.rows } }
+    }
+    case 'error': {
+      return { state: withNotice(closeStreaming(state), `[error] ${action.message}`) }
+    }
+    case 'done': {
+      return { state: closeStreaming({ ...state, busy: false, approval: undefined }) }
+    }
+    case 'notice': {
+      return { state: withNotice(state, action.text) }
+    }
+  }
+}
+
+/**
+ * 把动作列表依次应用，并收集每一步返回的副作用；测试与调用方都能用它回放一串事件。
+ * @param state - 起始状态。
+ * @param actions - 要依次应用的动作。
+ * @returns 最终状态与按顺序收集到的全部副作用。
+ */
+export function reduceAll(state: TuiState, actions: readonly TuiAction[]): { readonly state: TuiState; readonly effects: readonly TuiEffect[] } {
+  const effects: TuiEffect[] = []
+  let current = state
+  for (const action of actions) {
+    const result = reduce(current, action)
+    current = result.state
+    if (result.effect !== undefined) effects.push(result.effect)
+  }
+  return { state: current, effects }
+}
