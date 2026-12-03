@@ -4,7 +4,7 @@
  * @module @new-harness/cli/args/commands
  */
 
-import type { AttachmentsArgs, ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, SearchArgs, SessionsArgs, SettingsArgs, TurnsArgs } from '../args.ts'
+import type { AttachmentsArgs, ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, SearchArgs, SessionsArgs, SettingsArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
 
 export function parseAttachments(rest: readonly string[]): AttachmentsArgs {
     let home: string | undefined
@@ -251,6 +251,72 @@ export function parseTurns(rest: readonly string[]): TurnsArgs {
     return {
       command: 'turns',
       sessionId,
+      ...(home === undefined ? {} : { home }),
+      ...(profile === undefined ? {} : { profile }),
+    }
+}
+
+export function parseTrace(rest: readonly string[]): TraceArgs {
+    let home: string | undefined
+    let profile: string | undefined
+    let json = false
+    let sessionId: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home' || flag === '--profile' || flag === '--session') {
+        const next = rest[index + 1]
+        if (next === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = next
+        else if (flag === '--profile') profile = next
+        else sessionId = next
+        index += 1
+      } else if (flag === '--json') {
+        json = true
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for trace`)
+      } else if (sessionId === undefined) {
+        sessionId = flag
+      } else {
+        throw new Error(`unexpected argument "${flag}"`)
+      }
+    }
+    return {
+      command: 'trace',
+      ...(sessionId === undefined ? {} : { sessionId }),
+      json,
+      ...(home === undefined ? {} : { home }),
+      ...(profile === undefined ? {} : { profile }),
+    }
+}
+
+export function parseUsage(rest: readonly string[]): UsageArgs {
+    let home: string | undefined
+    let profile: string | undefined
+    let json = false
+    let sessionId: string | undefined
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index]!
+      if (flag === '--home' || flag === '--profile' || flag === '--session') {
+        const next = rest[index + 1]
+        if (next === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = next
+        else if (flag === '--profile') profile = next
+        else sessionId = next
+        index += 1
+      } else if (flag === '--json') {
+        json = true
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for usage`)
+      } else if (sessionId === undefined) {
+        sessionId = flag
+      } else {
+        throw new Error(`unexpected argument "${flag}"`)
+      }
+    }
+    return {
+      command: 'usage',
+      ...(sessionId === undefined ? {} : { sessionId }),
+      json,
       ...(home === undefined ? {} : { home }),
       ...(profile === undefined ? {} : { profile }),
     }

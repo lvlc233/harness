@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/llm-pricing",
+  "description": "Local model price table loading and token cost math over record usage",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/record": "*"
+  },
+  "devDependencies": {
+    "@new-harness/record": "*"
+  }
+}

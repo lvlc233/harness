@@ -25,6 +25,12 @@ npm run chat -- sessions
 npm run chat -- search hello
 npm run chat -- export <id> --out session.md
 npm run chat -- turns <id>
+npm run chat -- usage <id>
+npm run chat -- usage            # most recently updated session
+npm run chat -- usage <id> --json
+npm run chat -- trace <id>
+npm run chat -- trace            # most recently updated session
+npm run chat -- trace <id> --json
 npm run chat -- modes
 npm run chat -- fork <id> [--at <seq>]
 npm run chat -- settings
@@ -95,7 +101,19 @@ Inside the REPL:
 
 `new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` searches message text and titles across saved sessions.
 
-Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `fork`, `modes`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
+`new-harness usage [<id>|--session <id>] [--json]` reports the token usage recorded in a saved session: call count, input/output totals, and — when the profile's `<home>/pricing.json` prices those models — per-model cost and a total in the table's currency. Without a price the command still exits 0 and reports tokens plus `unknownCalls` instead of inventing money. Output:
+
+```text
+usage  session-mx7497ut-di727a  calls=2  input=3000000  output=500000
+  stub-1  calls=2  input=3000000  output=500000  cost=4
+cost  4 USD
+```
+
+`--json` prints `{ session, calls, inputTokens, outputTokens, currency, models, total, unknownModels, unknownCalls }`. Sessions whose model calls carry no usage report `no usage recorded in this session`.
+
+`new-harness trace [<id>|--session <id>] [--json]` prints the turn → step → model/tool span tree of a saved session with each span's duration and status (`ok`, `error`, `cancelled`, `running`); without an id it reads the most recently updated session, and `--json` prints the same tree as structured `TurnTrace[]`.
+
+Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `usage`, `trace`, `fork`, `modes`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
 
 `new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` prints the mounted provider catalog for that profile: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the profile's `llm.json` diagnostics (`Harness.llmWarnings`). The first line names the profile and its data root; `--json` prints `{ profile, providers, warnings }`. It assembles the harness with the profile's rows and calls no model; a rejected override or an unknown provider still exits 0.
 

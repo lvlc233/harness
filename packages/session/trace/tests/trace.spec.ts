@@ -1,0 +1,367 @@
+/**
+ * trace 投影的契约测试：正常多步轮、失败尝试、未闭合 span、老会话退化、
+ * callId 配对与顺序兜底、时间推算、读取真实会话文件，以及 CLI 用的文本树。
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { RecordEvent } from '@new-harness/record'
+import { buildTrace, readTrace, renderTrace } from '../src/index.ts'
+
+/**
+ * 造一个事件；`time` 缺省按 seq 放大成整数，便于断言时长。
+ * @param seq - 序号。
+ * @param type - 类型。
+ * @param data - 负载。
+ * @param time - epoch 毫秒。
+ * @returns 事件。
+ */
+function event(seq: number, type: string, data: unknown, time: number = seq * 100): RecordEvent {
+  return { seq, time, type, data } as unknown as RecordEvent
+}
+
+/**
+ * 造一个没有 `time` 的事件，用来验证时间推算。
+ * @param seq - 序号。
+ * @param type - 类型。
+ * @param data - 负载。
+ * @returns 事件。
+ */
+function timeless(seq: number, type: string, data: unknown): RecordEvent {
+  return { seq, type, data } as unknown as RecordEvent
+}
+
+/** 一轮：两个 step，第一步一次工具调用，第二步收尾。 */
+const TWO_STEP_TURN: readonly RecordEvent[] = [
+  event(0, 'turn/start', { input: 'do it' }, 0),
+  event(1, 'user/message', { content: 'do it' }, 10),
+  event(2, 'step/start', { index: 1 }, 20),
+  event(3, 'request/header', {
+    step: 1,
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    tools: ['read'],
+  }, 30),
+  event(4, 'assistant/message', {
+    content: '',
+    toolCalls: [{ callId: 'c1', name: 'read', arguments: '{"path":"a.ts"}' }],
+    usage: { inputTokens: 10, outputTokens: 2 },
+  }, 130),
+  event(5, 'tool/result', { callId: 'c1', content: 'hello' }, 160),
+  event(6, 'step/end', { index: 1, toolCalls: 1 }, 165),
+  event(7, 'step/start', { index: 2 }, 170),
+  event(8, 'request/header', { step: 2, provider: 'deepseek', model: 'deepseek-chat' }, 175),
+  event(9, 'assistant/message', { content: 'done', usage: { inputTokens: 12, outputTokens: 3 } }, 370),
+  event(10, 'step/end', { index: 2, toolCalls: 0 }, 375),
+  event(11, 'turn/end', { steps: 2, outcome: 'completed' }, 380),
+]
+
+test('1) 正常两 step 轮：父子、时长、状态与计数', () => {
+  const turns = buildTrace(TWO_STEP_TURN)
+  assert.equal(turns.length, 1)
+  const turn = turns[0]!
+  assert.equal(turn.turn, 1)
+  assert.equal(turn.kind, 'turn')
+  assert.equal(turn.id, 'turn-1')
+  assert.equal(turn.startSeq, 0)
+  assert.equal(turn.endSeq, 11)
+  assert.equal(turn.startAt, 0)
+  assert.equal(turn.endAt, 380)
+  assert.equal(turn.durationMs, 380)
+  assert.equal(turn.status, 'ok')
+  assert.equal(turn.outcome, 'completed')
+  assert.equal(turn.steps.length, 2)
+  assert.equal(turn.toolCount, 1)
+  assert.equal(turn.modelCalls, 2)
+  assert.equal(turn.attributes.input, 'do it')
+
+  const [first, second] = turn.steps
+  assert.equal(first?.step, 1)
+  assert.equal(first?.id, 'turn-1/step-1')
+  assert.equal(first?.startSeq, 2)
+  assert.equal(first?.endSeq, 6)
+  assert.equal(first?.startAt, 20)
+  assert.equal(first?.endAt, 165)
+  assert.equal(first?.durationMs, 145)
+  assert.equal(first?.status, 'ok')
+
+  const model = first?.models[0]!
+  assert.equal(model.kind, 'model')
+  assert.equal(model.id, 'turn-1/step-1/model-1')
+  assert.equal(model.name, 'deepseek/deepseek-chat')
+  assert.equal(model.startSeq, 3)
+  assert.equal(model.endSeq, 4)
+  assert.equal(model.startAt, 30)
+  assert.equal(model.endAt, 130)
+  assert.equal(model.durationMs, 100)
+  assert.equal(model.status, 'ok')
+  assert.equal(model.attributes.provider, 'deepseek')
+  assert.equal(model.attributes.model, 'deepseek-chat')
+  assert.equal(model.attributes.inputTokens, 10)
+  assert.equal(model.attributes.outputTokens, 2)
+
+  const tool = first?.tools[0]!
+  assert.equal(tool.kind, 'tool')
+  assert.equal(tool.name, 'read')
+  assert.equal(tool.callId, 'c1')
+  assert.equal(tool.id, 'turn-1/step-1/tool-c1')
+  assert.equal(tool.startSeq, 4)
+  assert.equal(tool.endSeq, 5)
+  assert.equal(tool.startAt, 130)
+  assert.equal(tool.endAt, 160)
+  assert.equal(tool.durationMs, 30)
+  assert.equal(tool.status, 'ok')
+  assert.equal(tool.attributes.arguments, '{"path":"a.ts"}')
+  assert.equal(tool.attributes.contentLength, 5)
+
+  assert.equal(second?.step, 2)
+  assert.equal(second?.id, 'turn-1/step-2')
+  assert.equal(second?.startSeq, 7)
+  assert.equal(second?.endSeq, 10)
+  assert.equal(second?.durationMs, 205)
+  assert.equal(second?.tools.length, 0)
+  assert.equal(second?.models[0]?.durationMs, 195)
+  // 所有 span 都冻结：读取方改不到投影内部。
+  assert.equal(Object.isFrozen(turn), true)
+  assert.equal(Object.isFrozen(turn.steps), true)
+  assert.equal(Object.isFrozen(model), true)
+})
+
+test('2) 同一 step 两个工具：按 callId 配对，结果乱序到达也不串', () => {
+  const events = [
+    event(0, 'turn/start', { input: 'two tools' }, 0),
+    event(1, 'step/start', { index: 1 }, 10),
+    event(2, 'request/header', { step: 1, provider: 'p', model: 'm' }, 20),
+    event(3, 'assistant/message', {
+      content: '',
+      toolCalls: [
+        { callId: 'c1', name: 'read', arguments: '{}' },
+        { callId: 'c2', name: 'list', arguments: '{}' },
+      ],
+    }, 100),
+    // 后请求的结果先到：按 callId 配对，不按到达顺序。
+    event(4, 'tool/result', { callId: 'c2', content: 'two' }, 120),
+    event(5, 'tool/result', { callId: 'c1', content: 'one' }, 140),
+    event(6, 'step/end', { index: 1, toolCalls: 2 }, 150),
+    event(7, 'turn/end', { steps: 1, outcome: 'completed' }, 160),
+  ]
+  const turn = buildTrace(events)[0]!
+  assert.equal(turn.toolCount, 2)
+  const tools = turn.steps[0]!.tools
+  assert.deepEqual(tools.map((tool) => tool.callId), ['c1', 'c2'])
+  assert.deepEqual(tools.map((tool) => tool.startSeq), [3, 3])
+  assert.deepEqual(tools.map((tool) => tool.endSeq), [5, 4])
+  assert.deepEqual(tools.map((tool) => tool.durationMs), [40, 20])
+})
+
+test('3) 失败的模型尝试：attempt 收模型 span，turn/end 把整棵树收成 error', () => {
+  const events = [
+    event(0, 'turn/start', { input: 'bad' }, 0),
+    event(1, 'step/start', { index: 1 }, 10),
+    event(2, 'request/header', { step: 1, provider: 'p', model: 'm' }, 20),
+    event(3, 'assistant/attempt', { step: 1, outcome: 'failed', error: 'PROVIDER_ERROR: boom' }, 120),
+    // 失败时 loop 不写 step/end，只写 turn/end 收尾。
+    event(4, 'turn/end', { steps: 1, outcome: 'failed' }, 130),
+  ]
+  const turn = buildTrace(events)[0]!
+  assert.equal(turn.status, 'error')
+  assert.equal(turn.outcome, 'failed')
+  assert.equal(turn.modelCalls, 1)
+  assert.equal(turn.endSeq, 4)
+  const step = turn.steps[0]!
+  assert.equal(step.status, 'error')
+  assert.equal(step.endSeq, 4)
+  const model = step.models[0]!
+  assert.equal(model.status, 'error')
+  assert.equal(model.endSeq, 3)
+  assert.equal(model.durationMs, 100)
+  assert.equal(model.attributes.error, 'PROVIDER_ERROR: boom')
+})
+
+test('4) 取消的尝试：span 与树都标 cancelled', () => {
+  const events = [
+    event(0, 'turn/start', { input: 'stop' }, 0),
+    event(1, 'step/start', { index: 1 }, 10),
+    event(2, 'assistant/attempt', { step: 1, outcome: 'cancelled', error: 'ABORTED: stop' }, 60),
+    event(3, 'turn/end', { steps: 1, outcome: 'cancelled' }, 70),
+  ]
+  const turn = buildTrace(events)[0]!
+  assert.equal(turn.status, 'cancelled')
+  assert.equal(turn.outcome, 'cancelled')
+  assert.equal(turn.steps[0]?.status, 'cancelled')
+  assert.equal(turn.steps[0]?.models[0]?.status, 'cancelled')
+  // 没有 request/header 时模型 span 从步起点起算。
+  assert.equal(turn.steps[0]?.models[0]?.startSeq, 1)
+})
+
+test('5) 未闭合 turn：收尾到日志末尾，标 running，endSeq 留空', () => {
+  const events = [
+    event(0, 'turn/start', { input: 'open' }, 0),
+    event(1, 'step/start', { index: 1 }, 10),
+    event(2, 'request/header', { step: 1, provider: 'p', model: 'm' }, 20),
+    event(3, 'assistant/message', { content: 'still going' }, 120),
+  ]
+  const turns = buildTrace(events)
+  assert.equal(turns.length, 1)
+  const turn = turns[0]!
+  assert.equal(turn.status, 'running')
+  assert.equal(turn.endSeq, undefined)
+  assert.equal(turn.endAt, 120)
+  assert.equal(turn.durationMs, 120)
+  assert.equal(turn.outcome, undefined)
+  const step = turn.steps[0]!
+  assert.equal(step.status, 'running')
+  assert.equal(step.endSeq, undefined)
+  assert.equal(step.endAt, 120)
+  // 模型 span 有明确结束事件（assistant/message），状态仍是 ok。
+  assert.equal(step.models[0]?.status, 'ok')
+  assert.equal(step.models[0]?.endSeq, 3)
+  assert.equal(step.models[0]?.endAt, 120)
+})
+
+test('6) 老会话退化：按 user 消息分轮，每条回复合成一步', () => {
+  const events = [
+    event(0, 'user/message', { content: 'one' }, 0),
+    event(1, 'assistant/message', {
+      content: '',
+      toolCalls: [{ callId: 'c1', name: 'read', arguments: '{}' }],
+    }, 100),
+    event(2, 'tool/result', { callId: 'c1', content: 'x' }, 130),
+    event(3, 'assistant/message', { content: 'a1' }, 200),
+    event(4, 'user/message', { content: 'two' }, 300),
+    event(5, 'assistant/message', { content: 'a2' }, 400),
+  ]
+  const turns = buildTrace(events)
+  assert.equal(turns.length, 2)
+  const [first, second] = turns
+  assert.equal(first?.turn, 1)
+  assert.equal(first?.startSeq, 0)
+  assert.equal(first?.startAt, 0)
+  assert.equal(first?.endAt, 200)
+  assert.equal(first?.endSeq, undefined)
+  assert.equal(first?.status, 'ok')
+  assert.equal(first?.steps.length, 2)
+  assert.equal(first?.toolCount, 1)
+  assert.equal(first?.modelCalls, 2)
+  assert.equal(first?.steps[0]?.attributes.synthetic, true)
+
+  const step = first?.steps[0]!
+  assert.equal(step.startSeq, 0)
+  assert.equal(step.startAt, 0)
+  assert.equal(step.endSeq, 1)
+  assert.equal(step.status, 'ok')
+  // 合成 step 的终点扩到工具结果之后，父 span 不短于子 span。
+  assert.equal(step.durationMs, 130)
+  const tool = step.tools[0]!
+  assert.equal(tool.callId, 'c1')
+  assert.equal(tool.startSeq, 1)
+  assert.equal(tool.endSeq, 2)
+  assert.equal(tool.durationMs, 30)
+  assert.equal(tool.status, 'ok')
+  assert.equal(first?.steps[1]?.endSeq, 3)
+  assert.equal(second?.startSeq, 4)
+  assert.equal(second?.startAt, 300)
+  assert.equal(second?.endAt, 400)
+  assert.equal(second?.status, 'ok')
+  assert.equal(second?.steps.length, 1)
+})
+
+test('7) 老会话缺 callId：按出现顺序兜底配对', () => {
+  const events = [
+    event(0, 'user/message', { content: 'legacy' }, 0),
+    event(1, 'assistant/message', {
+      content: '',
+      toolCalls: [{ callId: 'c1', name: 'read', arguments: '{}' }],
+    }, 100),
+    event(2, 'tool/result', { content: 'no callId here' }, 120),
+  ]
+  const turn = buildTrace(events)[0]!
+  const tool = turn.steps[0]?.tools[0]
+  assert.equal(tool?.callId, 'c1')
+  assert.equal(tool?.endSeq, 2)
+  assert.equal(tool?.status, 'ok')
+  // 回复请求过工具且没有后续回复：这一轮没有收尾。
+  assert.equal(turn.status, 'running')
+})
+
+test('8) 乱序事件数组：seq 完整时先按 seq 排序再配对', () => {
+  const shuffled = [
+    event(10, 'step/end', { index: 1, toolCalls: 1 }, 165),
+    event(5, 'tool/result', { callId: 'c1', content: 'hello' }, 160),
+    event(0, 'turn/start', { input: 'do it' }, 0),
+    event(4, 'assistant/message', {
+      content: '',
+      toolCalls: [{ callId: 'c1', name: 'read', arguments: '{}' }],
+    }, 130),
+    event(11, 'turn/end', { steps: 1, outcome: 'completed' }, 380),
+    event(2, 'step/start', { index: 1 }, 20),
+  ]
+  const turn = buildTrace(shuffled)[0]!
+  assert.equal(turn.startSeq, 0)
+  assert.equal(turn.endSeq, 11)
+  assert.equal(turn.status, 'ok')
+  assert.equal(turn.steps[0]?.models[0]?.endSeq, 4)
+  assert.equal(turn.steps[0]?.tools[0]?.endSeq, 5)
+  assert.equal(turn.steps[0]?.tools[0]?.durationMs, 30)
+})
+
+test('9) 事件缺 time：用前后相邻事件推算，时长不为 NaN', () => {
+  const events = [
+    timeless(0, 'turn/start', { input: 'no clock' }),
+    event(1, 'step/start', { index: 1 }, 1000),
+    timeless(2, 'assistant/message', { content: 'done' }),
+    event(3, 'turn/end', { steps: 1, outcome: 'completed' }, 2000),
+  ]
+  const turn = buildTrace(events)[0]!
+  // 0 号事件没有时间，用后面第一条已知时间（1000）；2 号用前一条（1000）。
+  assert.equal(turn.startAt, 1000)
+  assert.equal(turn.durationMs, 1000)
+  assert.equal(turn.steps[0]?.startAt, 1000)
+  assert.equal(turn.steps[0]?.models[0]?.startAt, 1000)
+  assert.equal(turn.steps[0]?.models[0]?.endAt, 1000)
+  assert.equal(turn.steps[0]?.models[0]?.durationMs, 0)
+  assert.equal(Number.isFinite(turn.durationMs), true)
+})
+
+test('10) readTrace 从会话文件读出同一棵树，CLI 文本树按层缩进', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'session-trace-'))
+  await mkdir(join(home, 'sessions'), { recursive: true })
+  const header = {
+    format: 'new-harness.session',
+    version: 2,
+    recordId: 'trace-demo',
+    meta: {},
+    hidden: [],
+  }
+  const lines = [JSON.stringify(header), ...TWO_STEP_TURN.map((item) => JSON.stringify(item))]
+  await writeFile(join(home, 'sessions', 'trace-demo.jsonl'), lines.join('\n') + '\n', 'utf8')
+
+  const turns = await readTrace(home, 'trace-demo')
+  assert.deepEqual(turns, buildTrace(TWO_STEP_TURN))
+
+  assert.equal(renderTrace([]), '')
+  assert.deepEqual(renderTrace(turns).split('\n'), [
+    'turn 1  ok  380ms  steps=2 tools=1 models=2',
+    '  step 1  ok  145ms  tools=1',
+    '    deepseek/deepseek-chat  ok  100ms  tokens=10/2',
+    '    read  ok  30ms  callId=c1',
+    '  step 2  ok  205ms  tools=0',
+    '    deepseek/deepseek-chat  ok  195ms  tokens=12/3',
+  ])
+})
+
+test('11) 空日志与轮外残留：不造树、不抛错', () => {
+  assert.deepEqual(buildTrace([]), [])
+  // 没有 turn/start 时按老会话处理，第一条 user/message 之前的孤立回复被丢掉。
+  const turns = buildTrace([
+    event(0, 'assistant/message', { content: 'orphan' }, 0),
+    event(1, 'user/message', { content: 'hi' }, 10),
+    event(2, 'assistant/message', { content: 'hello' }, 20),
+  ])
+  assert.equal(turns.length, 1)
+  assert.equal(turns[0]?.startSeq, 1)
+  assert.equal(turns[0]?.steps.length, 1)
+})

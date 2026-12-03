@@ -94,6 +94,8 @@
 
 坏配置不阻断启动：解析或 apply 的问题变成带文件名与字段路径的 warning（例如 `llm.json: providers.openai.baseURL must start with "http://" or "https://"`、`llm.json: unknown provider "local-proxy"`、`llm.json: providers.openai.models[0].id must be a non-empty string`、`llm.json: providers.openai.temperature must be a number within [0,2]`）；单个 provider 的配置被拒只让该 provider `configured=false` 并带 `error`，其它 provider 照常可用。查看入口：CLI `new-harness providers [--profile <name>] [--json]`，Web `GET /api/models` 的 `providers` 与 `llmWarnings`。
 
+同一数据根下的 `pricing.json` 是 `usage` 的唯一价格来源（默认 profile 读 `<home>/pricing.json`，命名 profile 读 `<home>/profiles/<name>/pricing.json`）：按模型 id 声明每百万 token 的输入/输出价，`usage` 用它把会话里已记录的 token 换成金额；文件缺失或没有对应模型时不猜价，只报 token 与 `unknownCalls`。
+
 ### 生成参数
 
 四个按次调用的生成参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`）按下面的顺序取值，后者只在前者缺席时生效：
@@ -203,6 +205,8 @@ npm run chat
 npm run chat -- --resume
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
+npm run chat -- usage --session my-session
+npm run chat -- trace --session my-session
 ```
 
 会话写在 `--home` 指定目录的 `sessions/<id>.jsonl`；默认是当前目录下的 `.harness`。带 `--profile <name>` 时 `--home` 是 base home，非默认 profile 的会话、设置、presets、commands 与插件数据都落在 `<home>/profiles/<name>`。

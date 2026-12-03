@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseAttachments, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseSearch, parseSessions, parseSettings, parseTurns } from './args/commands.ts'
+import { parseAttachments, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 
 /**
@@ -21,6 +21,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'search',
   'export',
   'turns',
+  'trace',
   'fork',
   'modes',
   'settings',
@@ -28,6 +29,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'profile',
   'run',
   'attachments',
+  'usage',
 ])
 
 /**
@@ -150,6 +152,28 @@ export interface TurnsArgs {
   readonly profile?: string
 }
 
+/** 解析后的 usage 参数。 */
+export interface UsageArgs {
+  readonly command: 'usage'
+  /** 要统计的会话；缺省取最近一条会话。 */
+  readonly sessionId?: string
+  /** 打印结构化 JSON，而不是人类可读文本。 */
+  readonly json: boolean
+  readonly home?: string
+  readonly profile?: string
+}
+
+/** 解析后的 trace 参数。 */
+export interface TraceArgs {
+  readonly command: 'trace'
+  /** 要投影的会话；缺省取最近一条会话。 */
+  readonly sessionId?: string
+  /** 打印结构化 JSON，而不是缩进树。 */
+  readonly json: boolean
+  readonly home?: string
+  readonly profile?: string
+}
+
 /** 解析后的 settings 参数。 */
 export interface SettingsArgs {
   readonly command: 'settings'
@@ -228,6 +252,8 @@ Commands:
   search <query>      search saved sessions
   export <id>         export a saved session as Markdown
   turns <id>          list turn summaries from a saved session
+  usage [--session <id>] [--json]  report token usage and cost from a saved session
+  trace [--session <id>] [--json]  print the turn/step/model/tool span tree of a saved session
   fork <id>           fork a saved session at a turn boundary
   modes               list agent modes from <home>/presets
   settings [set|unset <key> [value]]  show or change persistent defaults
@@ -278,6 +304,18 @@ Export options:
 Turns options:
   --home <dir>        base harness home (default: .harness)
   --profile <name>    profile whose data root to read (default: default)
+
+Usage options:
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose data root holds sessions and pricing.json (default: default)
+  --session <id>      read this session (default: the most recently updated one)
+  --json              print { session, currency, models, total, unknownModels, unknownCalls } as JSON
+
+Trace options:
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose data root to read (default: default)
+  --session <id>      read this session (default: the most recently updated one)
+  --json              print the span tree as JSON instead of an indented tree
 
 Modes options:
   --home <dir>        base harness home (default: .harness)
@@ -335,7 +373,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -351,8 +389,10 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   if (command === 'fork') return parseFork(rest)
   if (command === 'modes') return parseModes(rest)
   if (command === 'turns') return parseTurns(rest)
+  if (command === 'usage') return parseUsage(rest)
+  if (command === 'trace') return parseTrace(rest)
   if (command === 'export') return parseExport(rest)
   if (command === 'run') return parseRun(rest)
   if (command === 'chat') return parseChat(rest)
-  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "settings", "providers", "attachments", or "profile"`)
+  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "usage", "trace", "settings", "providers", "attachments", or "profile"`)
 }

@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/session-trace",
+  "description": "Project a turn/step/model/tool span tree from session record events, tolerating unclosed spans and logs without lifecycle events",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/record": "*",
+    "@new-harness/session-persistence-jsonl": "*"
+  },
+  "devDependencies": {
+    "@new-harness/record": "*",
+    "@new-harness/session-persistence-jsonl": "*"
+  }
+}

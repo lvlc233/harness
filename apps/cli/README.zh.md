@@ -25,6 +25,12 @@ npm run chat -- sessions
 npm run chat -- search hello
 npm run chat -- export <id> --out session.md
 npm run chat -- turns <id>
+npm run chat -- usage <id>
+npm run chat -- usage            # 最近更新的会话
+npm run chat -- usage <id> --json
+npm run chat -- trace <id>
+npm run chat -- trace            # 最近更新的会话
+npm run chat -- trace <id> --json
 npm run chat -- modes
 npm run chat -- fork <id> [--at <seq>]
 npm run chat -- settings
@@ -95,7 +101,19 @@ REPL 内：
 
 `new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` 跨会话搜索消息与标题。
 
-所有读写运行时数据的命令（`chat`、`run`、`sessions`、`search`、`export`、`turns`、`fork`、`modes`、`settings`、`providers`）都接受 `--profile <name>`。`--home` 是 *base* home（`profiles/` 的容器）；`default` 直接用它，其它 profile 读写 `<home>/profiles/<name>`——会话、`settings.json`、presets、commands、`llm.json` 与插件数据都和该 profile 的 `profile.json` 放在一起。
+`new-harness usage [<id>|--session <id>] [--json]` 统计已保存会话里记录的 token 用量：调用次数、输入/输出总量，以及 profile 的 `<home>/pricing.json` 给这些模型定过价时的分模型成本与总额（币种取价格表声明）。没有价格时命令照样以 0 退出，只报 token 与 `unknownCalls`，不编造金额。输出：
+
+```text
+usage  session-mx7497ut-di727a  calls=2  input=3000000  output=500000
+  stub-1  calls=2  input=3000000  output=500000  cost=4
+cost  4 USD
+```
+
+`--json` 输出 `{ session, calls, inputTokens, outputTokens, currency, models, total, unknownModels, unknownCalls }`。会话里的模型调用没有 usage 时打印 `no usage recorded in this session`。
+
+`new-harness trace [<id>|--session <id>] [--json]` 打印已保存会话的 turn → step → model/tool span 树，每个 span 带时长与状态（`ok`、`error`、`cancelled`、`running`）；不给 id 时读最近更新的会话，`--json` 输出结构化的 `TurnTrace[]`。
+
+所有读写运行时数据的命令（`chat`、`run`、`sessions`、`search`、`export`、`turns`、`usage`、`trace`、`fork`、`modes`、`settings`、`providers`）都接受 `--profile <name>`。`--home` 是 *base* home（`profiles/` 的容器）；`default` 直接用它，其它 profile 读写 `<home>/profiles/<name>`——会话、`settings.json`、presets、commands、`llm.json` 与插件数据都和该 profile 的 `profile.json` 放在一起。
 
 `new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` 打印该 profile 已挂载的 provider 目录：每个 provider 的 id、`configured`、baseURL 来源（设置键与描述缺省值）和模型 id 列表，随后是该 profile `llm.json` 的诊断（`Harness.llmWarnings`）。首行给出 profile 名与数据根；`--json` 输出 `{ profile, providers, warnings }`。它按 profile 的行组装 harness，不调用模型；配置被拒或 provider 未挂载时退出码仍为 0。
 

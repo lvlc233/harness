@@ -7,6 +7,7 @@
  * @module @new-harness/cli/bin
  */
 
+import { existsSync } from 'node:fs'
 import { rm, stat, writeFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
@@ -19,10 +20,12 @@ import { createApprovalPolicy } from '@new-harness/approval-policy'
 import type { ApprovalPolicy } from '@new-harness/approval-policy'
 import { LocalAttachmentService } from '@new-harness/attachment-local'
 import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
+import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { forkSession, listSessions, readSessionEvents, sessionMetaFile } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
 import { exportSession } from '@new-harness/session-export'
 import { projectTurns } from '@new-harness/session-projection'
+import { readTrace, renderTrace } from '@new-harness/session-trace'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { loadPresets } from '@new-harness/preset'
@@ -55,6 +58,15 @@ function oneLine(text: string, max = 240): string {
  */
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 找最近更新的会话 id，作为只读命令的缺省目标。
+ * @param home - profile 数据根（sessions/ 所在目录）。
+ * @returns 最近一条会话 id；没有任何会话时为 undefined。
+ */
+async function latestSessionId(home: string): Promise<string | undefined> {
+  return (await listSessions(home))[0]?.id
 }
 
 /** `providers` 子命令输出的一条 provider 报告；带 `--discover` 时多出探测结果。 */
@@ -412,6 +424,75 @@ async function main(): Promise<void> {
         stdout.write(`#${turn.turn} ${state} ${steps} ${tools} ${attempts} ${tokens}\n  input: ${oneLine(turn.input)}\n`)
         if (turn.reply !== undefined) stdout.write(`  reply: ${oneLine(turn.reply)}\n`)
       }
+    }
+    return
+  }
+  if (parsed.command === 'usage') {
+    // 只读会话日志：--session 缺省取最近一条；pricing.json 与 llm.json 一样
+    // 落在 profile 数据根，而不是 base home。
+    const sessionId = parsed.sessionId ?? await latestSessionId(dataHome)
+    if (sessionId === undefined) {
+      stdout.write(`no sessions in ${dataHome}\n`)
+      return
+    }
+    const events = await readSessionEvents(dataHome, sessionId)
+    const samples = samplesFromEvents(events)
+    const summary = summarizeCost(samples, loadPricing(dataHome))
+    let inputTokens = 0
+    let outputTokens = 0
+    for (const sample of samples) {
+      inputTokens += sample.usage.inputTokens
+      outputTokens += sample.usage.outputTokens
+    }
+    if (parsed.json) {
+      stdout.write(JSON.stringify({
+        session: sessionId,
+        calls: samples.length,
+        inputTokens,
+        outputTokens,
+        currency: summary.currency,
+        models: summary.models,
+        total: summary.total,
+        unknownModels: summary.unknownModels,
+        unknownCalls: summary.unknownCalls,
+      }, null, 2) + '\n')
+      return
+    }
+    stdout.write(`usage  ${sessionId}  calls=${samples.length}  input=${inputTokens}  output=${outputTokens}\n`)
+    if (samples.length === 0) {
+      stdout.write('no usage recorded in this session\n')
+      return
+    }
+    if (summary.models.length === 0) {
+      const file = join(dataHome, 'pricing.json')
+      stdout.write(existsSync(file)
+        ? `cost: unknown (${file} has no price for the recorded models)\n`
+        : `cost: unknown (no ${file})\n`)
+    } else {
+      for (const model of summary.models) {
+        stdout.write(`  ${model.model}  calls=${model.calls}  input=${model.inputTokens}  output=${model.outputTokens}  cost=${model.total}\n`)
+      }
+      stdout.write(`cost  ${summary.total} ${summary.currency}\n`)
+    }
+    if (summary.unknownCalls > 0) {
+      const models = summary.unknownModels.map((model) => `${model.model} x${model.calls}`).join(', ')
+      stdout.write(`unknown  ${models}  calls=${summary.unknownCalls}\n`)
+    }
+    return
+  }
+  if (parsed.command === 'trace') {
+    const sessionId = parsed.sessionId ?? await latestSessionId(dataHome)
+    if (sessionId === undefined) {
+      stdout.write(`no sessions in ${dataHome}\n`)
+      return
+    }
+    const turns = await readTrace(dataHome, sessionId)
+    if (parsed.json) {
+      stdout.write(JSON.stringify(turns, null, 2) + '\n')
+    } else if (turns.length === 0) {
+      stdout.write('(no turns)\n')
+    } else {
+      stdout.write(renderTrace(turns) + '\n')
     }
     return
   }
