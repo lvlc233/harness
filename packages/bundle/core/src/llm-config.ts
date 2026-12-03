@@ -51,10 +51,41 @@ const MODEL_KEYS = new Set([
 /** 推理力度条目里认识的字段。 */
 const EFFORT_KEYS = new Set(['id', 'label'])
 
+/** 全局限流配置里认识的字段。 */
+const LIMIT_KEYS = new Set(['concurrency', 'requestsPerMinute'])
+
+/** 一条 fallback 声明里认识的字段。 */
+const FALLBACK_KEYS = new Set(['provider', 'to', 'model'])
+
+/** 没有 fallback 声明时共享的空数组。 */
+const NO_FALLBACK: readonly ProviderFallback[] = Object.freeze([])
+
+/** `<home>/llm.json` 的全局限流配置。 */
+export interface ProviderLimits {
+  /** 同时进行中的调用上限；正整数才生效。 */
+  readonly concurrency?: number
+  /** 每分钟允许开始的调用数上限；正整数才生效。 */
+  readonly requestsPerMinute?: number
+}
+
+/** `<home>/llm.json` 里的一条 fallback 声明。 */
+export interface ProviderFallback {
+  /** 主 provider id；必须是已挂载的 provider。 */
+  readonly provider: string
+  /** 首事件前失败后切到的 provider id；必须已挂载且不同于 `provider`。 */
+  readonly to: string
+  /** 切换后的模型名；省略时沿用请求里的模型名。 */
+  readonly model?: string
+}
+
 /** `loadProviderConfig()` 的结果。 */
 export interface LoadedProviderConfig {
   /** 按 provider id 索引的配置；文件里没出现的 provider 不在这里。 */
   readonly providers: Readonly<Record<string, LlmProviderConfig>>
+  /** 全局限流配置；没有配置时为 undefined。 */
+  readonly limits?: ProviderLimits
+  /** fallback 声明，按文件顺序；没有配置时是空数组。 */
+  readonly fallback: readonly ProviderFallback[]
   /** 解析过程中的诊断；每条都带文件名与字段路径。 */
   readonly warnings: readonly string[]
 }
@@ -332,17 +363,116 @@ function parseProvider(id: string, raw: Record<string, unknown>, state: ParseSta
 }
 
 /**
+ * 解析一个正整数限制值。
+ * @param value - 原始值。
+ * @param path - 字段路径，用于 warning。
+ * @param state - warning 收集器。
+ * @returns 合法的正整数；缺失或非法时为 undefined。
+ */
+function parsePositiveLimit(value: unknown, path: string, state: ParseState): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    warnAt(state, path, 'must be a positive integer')
+    return undefined
+  }
+  return value
+}
+
+/**
+ * 校验 `limits` 段。
+ *
+ * 未知字段与非法值只丢该字段并留 warning；两档限制都没有可应用的值时返回
+ * undefined，调用方据此保持「缺省不包装」。
+ * @param raw - 待校验的原始值。
+ * @param state - warning 收集器。
+ * @returns 生效的限流配置；没有生效字段时为 undefined。
+ */
+function parseLimits(raw: unknown, state: ParseState): ProviderLimits | undefined {
+  if (!isRecord(raw)) {
+    warnAt(state, 'limits', 'must be an object')
+    return undefined
+  }
+  for (const key of Object.keys(raw)) {
+    if (!LIMIT_KEYS.has(key)) warnAt(state, `limits.${key}`, 'is an unknown field and was ignored')
+  }
+  const concurrency = parsePositiveLimit(raw.concurrency, 'limits.concurrency', state)
+  const requestsPerMinute = parsePositiveLimit(raw.requestsPerMinute, 'limits.requestsPerMinute', state)
+  if (concurrency === undefined && requestsPerMinute === undefined) return undefined
+  return Object.freeze({
+    ...(concurrency === undefined ? {} : { concurrency }),
+    ...(requestsPerMinute === undefined ? {} : { requestsPerMinute }),
+  })
+}
+
+/**
+ * 校验 `fallback` 段。
+ *
+ * 每条声明必须是带非空 `provider` 与 `to` 的对象；缺字段或写坏的整条丢弃并
+ * 留 warning，其余照常保留。未知字段只丢该字段。
+ * @param raw - 待校验的原始值。
+ * @param state - warning 收集器。
+ * @returns 通过校验的 fallback 声明，按文件顺序；没有时是空数组。
+ */
+function parseFallback(raw: unknown, state: ParseState): readonly ProviderFallback[] {
+  if (!Array.isArray(raw)) {
+    warnAt(state, 'fallback', 'must be an array')
+    return NO_FALLBACK
+  }
+  const entries: ProviderFallback[] = []
+  for (const [index, entry] of raw.entries()) {
+    const path = `fallback[${index}]`
+    if (!isRecord(entry)) {
+      warnAt(state, path, 'must be an object')
+      continue
+    }
+    for (const key of Object.keys(entry)) {
+      if (!FALLBACK_KEYS.has(key)) {
+        warnAt(state, `${path}.${key}`, 'is an unknown field and was ignored')
+      }
+    }
+    if (!isNonEmptyString(entry.provider)) {
+      warnAt(state, `${path}.provider`, 'must be a non-empty string')
+      continue
+    }
+    if (!isNonEmptyString(entry.to)) {
+      warnAt(state, `${path}.to`, 'must be a non-empty string')
+      continue
+    }
+    let model: string | undefined
+    if (entry.model !== undefined) {
+      if (isNonEmptyString(entry.model)) model = entry.model
+      else {
+        warnAt(state, `${path}.model`, 'must be a non-empty string')
+        continue
+      }
+    }
+    entries.push(Object.freeze({
+      provider: entry.provider,
+      to: entry.to,
+      ...(model === undefined ? {} : { model }),
+    }))
+  }
+  return Object.freeze(entries)
+}
+
+/**
  * 冻结并返回加载结果。
  * @param providers - 已解析的 provider 配置。
+ * @param limits - 已解析的限流配置；没有时为 undefined。
+ * @param fallback - 已解析的 fallback 声明。
  * @param warnings - 已收集的 warning。
  * @returns 冻结后的结果。
  */
 function result(
   providers: Record<string, LlmProviderConfig>,
+  limits: ProviderLimits | undefined,
+  fallback: readonly ProviderFallback[],
   warnings: readonly string[],
 ): LoadedProviderConfig {
   return Object.freeze({
     providers: Object.freeze({ ...providers }),
+    ...(limits === undefined ? {} : { limits }),
+    fallback,
     warnings: Object.freeze([...warnings]),
   })
 }
@@ -362,18 +492,24 @@ export async function loadProviderConfig(home: string): Promise<LoadedProviderCo
   try {
     text = await readFile(file, 'utf8')
   } catch (error) {
-    if (isNotFound(error)) return result({}, [])
-    return result({}, [`${CONFIG_FILE}: cannot read ${file}: ${describeError(error)}`])
+    if (isNotFound(error)) return result({}, undefined, NO_FALLBACK, [])
+    return result({}, undefined, NO_FALLBACK, [
+      `${CONFIG_FILE}: cannot read ${file}: ${describeError(error)}`,
+    ])
   }
   let parsed: unknown
   try {
     // Windows 编辑器可能写入 BOM；JSON.parse 不接受它，先剥掉。
     parsed = JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch (error) {
-    return result({}, [`${CONFIG_FILE}: invalid JSON: ${describeError(error)}`])
+    return result({}, undefined, NO_FALLBACK, [
+      `${CONFIG_FILE}: invalid JSON: ${describeError(error)}`,
+    ])
   }
   if (!isRecord(parsed)) {
-    return result({}, [`${CONFIG_FILE}: top-level value must be an object`])
+    return result({}, undefined, NO_FALLBACK, [
+      `${CONFIG_FILE}: top-level value must be an object`,
+    ])
   }
   const state: ParseState = { warnings: [] }
   if (parsed.schemaVersion !== SCHEMA_VERSION) {
@@ -382,14 +518,16 @@ export async function loadProviderConfig(home: string): Promise<LoadedProviderCo
     )
   }
   for (const key of Object.keys(parsed)) {
-    if (key !== 'schemaVersion' && key !== 'providers') {
+    if (key !== 'schemaVersion' && key !== 'providers' && key !== 'limits' && key !== 'fallback') {
       warnAt(state, key, 'is an unknown top-level key and was ignored')
     }
   }
-  if (parsed.providers === undefined) return result({}, state.warnings)
+  const limits = parsed.limits === undefined ? undefined : parseLimits(parsed.limits, state)
+  const fallback = parsed.fallback === undefined ? NO_FALLBACK : parseFallback(parsed.fallback, state)
+  if (parsed.providers === undefined) return result({}, limits, fallback, state.warnings)
   if (!isRecord(parsed.providers)) {
     warnAt(state, 'providers', 'must be an object')
-    return result({}, state.warnings)
+    return result({}, limits, fallback, state.warnings)
   }
   const providers: Record<string, LlmProviderConfig> = {}
   for (const [id, raw] of Object.entries(parsed.providers)) {
@@ -403,5 +541,5 @@ export async function loadProviderConfig(home: string): Promise<LoadedProviderCo
     }
     providers[id] = parseProvider(id, raw, state)
   }
-  return result(providers, state.warnings)
+  return result(providers, limits, fallback, state.warnings)
 }

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/bundle-core` exports `rows`, an ordered list of `RowMount<BaseComposeInput>` that mounts the services everything else depends on: `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `ScopeRegistry`, `AgentRelationRegistry`, `AgentRegistry`, `AgentLoop`, `SessionPersistence`, and `LocalAttachmentService` (`ctx.attachments`); it then resolves the session id, preset, and model route, installs approval and tool policy, and mounts the DeepSeek, Anthropic, and OpenAI-compatible providers from their descriptors with `<home>/llm.json` applied on top. `DEFAULT_ROUTE`, `registerProviders`, `loadProviderConfig`, and `applyProviderConfigs` live here too. `profileBundle` (`{ id: "@new-harness/bundle-core", rows }`) is the same list wrapped for `loadBundles()`, so a profile can name this package in its `bundles`. The package mounts no tools and registers no system-prompt sections; those are `@new-harness/bundle-tools` and `@new-harness/bundle-host`.
+`@new-harness/bundle-core` exports `rows`, an ordered list of `RowMount<BaseComposeInput>` that mounts the services everything else depends on: `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `ScopeRegistry`, `AgentRelationRegistry`, `AgentRegistry`, `AgentLoop`, `SessionPersistence`, and `LocalAttachmentService` (`ctx.attachments`); it then resolves the session id, preset, and model route, installs approval and tool policy, and mounts the DeepSeek, Anthropic, and OpenAI-compatible providers from their descriptors with `<home>/llm.json` applied on top, including the optional `limits` and `fallback` resilience wrappers. `DEFAULT_ROUTE`, `registerProviders`, `loadProviderConfig`, and `applyProviderConfigs` live here too. `profileBundle` (`{ id: "@new-harness/bundle-core", rows }`) is the same list wrapped for `loadBundles()`, so a profile can name this package in its `bundles`. The package mounts no tools and registers no system-prompt sections; those are `@new-harness/bundle-tools` and `@new-harness/bundle-host`.
 
 ## Table of Contents
 
@@ -55,7 +55,7 @@ Rows, in mount order:
 | `tool-policy` | `guard` on the tool registry, plus the read-only policy when the preset asks for it |
 | `agent` | `AgentRegistry` (`ctx.agents`) |
 | `agent-loop` | `AgentLoop` |
-| `llm-providers` | the three descriptors, retry wrapper, and `<home>/llm.json`; warnings land in `state.llmWarnings` |
+| `llm-providers` | the three descriptors, retry/fallback/limit wrappers, and `<home>/llm.json`; warnings land in `state.llmWarnings` |
 
 ## Understand the implementation
 
@@ -68,6 +68,8 @@ The order is the dependency order, and it also reproduces the mount order of the
 The provider helpers are moved verbatim from `@new-harness/base`. `llm.json` is read once per compose, never blocks startup, and every diagnostic is a warning: a missing file is `({}, [])`, a syntax error is one warning, and a structurally valid file with bad fields keeps the good parts and warns per bad path. A provider entry may also carry generation defaults (`reasoningEffort`, `maxTokens`, `temperature`); a bad value drops only that field with a warning, and `prepareCall()` layers the surviving defaults under explicit call controls. A rejected provider configuration is recorded as a warning and the provider stays `configured: false` while the rest keep working.
 
 `HarnessOptions.generation` carries the explicit generation values resolved by the entrance (CLI flags over the profile route row); `@new-harness/base` puts it into the loop binding as `controls`, and the loop merges it with these provider defaults per step.
+
+`llm.json` may also carry `limits` (`{ concurrency?, requestsPerMinute? }`) and `fallback` (`[{ provider, to, model? }]`), both applied here through `@new-harness/llm-resilience`. `limits` is global: the three built-in providers share one FIFO quota, so `concurrency: 1` serialises calls across providers, and `requestsPerMinute` queues over a 60-second sliding window instead of rejecting. `fallback` switches to `to` only when the primary fails before its first event; `to` must already be mounted and differ from `provider`, otherwise the entry is ignored with a warning. The wrappers compose from outside in as limit → fallback → retry → provider: one logical call holds one permit, retries happen inside an attempt, fallback runs after that attempt's retries are exhausted. Both keys are optional, and without them no wrapper is installed. Applied and ignored entries are reported as `llmWarnings` lines (`llm.json: limits applied (...)`, `llm.json: fallback[0] applied: "deepseek" → "openai"`, `llm.json: fallback[0].to "ghost" is not mounted and was ignored`), so `providers [--json]` shows them next to the catalog without a new field.
 
 ## Further Exploration
 
@@ -99,8 +101,10 @@ None. The route selected here decides which model answers, but does not change t
 - **One state bag.** Rows share `ComposeState` by writing fields; reading a field before its writer produces `undefined` instead of a compile error.
 - **The built-in provider set is fixed.** DeepSeek, Anthropic, and one OpenAI-compatible provider; another vendor needs `llmFactory` or a new adapter, and `llm.json` can only configure ids that are already mounted.
 - **The catalog is not a whitelist.** A model id absent from descriptors and `llm.json` is still sent to the provider unchanged.
+- **One fallback level.** `fallback` targets are tried in declaration order and do not use their own fallback chains.
+- **Fallback targets use the startup snapshot.** They are built from the parsed `llm.json` config; the primary provider reads the registry's current config.
 - **Type-only dependency on `@new-harness/base`.** `BaseComposeInput` reuses `HarnessOptions`; the import is erased at runtime, so there is no runtime cycle, but the two packages refer to each other.
 
 ## Dev Note
 
-This package absorbed `providers.ts` and `llm-config.ts` from `@new-harness/base` when the composition was split. `tests/llm-config.spec.ts` in that package still covers the config parser and apply semantics; `tests/base.spec.ts` covers the composed behavior end to end. When the row order changes, update the table above and re-check `@new-harness/base`'s order comment, which repeats the same sequence.
+This package absorbed `providers.ts` and `llm-config.ts` from `@new-harness/base` when the composition was split. `tests/llm-config.spec.ts` in that package still covers the config parser and apply semantics; `tests/base.spec.ts` covers the composed behavior end to end; this package's `tests/resilience.spec.ts` covers the `limits`/`fallback` wiring. When the row order changes, update the table above and re-check `@new-harness/base`'s order comment, which repeats the same sequence.

@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/bundle-core` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，装的是所有其它能力都依赖的服务——`RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`ScopeRegistry`、`AgentRelationRegistry`、`AgentRegistry`、`AgentLoop`、`SessionPersistence` 与 `LocalAttachmentService`（`ctx.attachments`）；随后解析会话 id、preset 与模型路由，装审批与工具策略，再按描述符挂载 DeepSeek、Anthropic 与 OpenAI 兼容三个 provider，并在其上应用 `<home>/llm.json`。`DEFAULT_ROUTE`、`registerProviders`、`loadProviderConfig`、`applyProviderConfigs` 也在这里。`profileBundle`（`{ id: "@new-harness/bundle-core", rows }`）是同一串行给 `loadBundles()` 用的包装，profile 可以在 `bundles` 里点这个包。它不挂工具、不注册 system prompt section——那些是 `@new-harness/bundle-tools` 与 `@new-harness/bundle-host` 的事。
+`@new-harness/bundle-core` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，装的是所有其它能力都依赖的服务——`RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`ScopeRegistry`、`AgentRelationRegistry`、`AgentRegistry`、`AgentLoop`、`SessionPersistence` 与 `LocalAttachmentService`（`ctx.attachments`）；随后解析会话 id、preset 与模型路由，装审批与工具策略，再按描述符挂载 DeepSeek、Anthropic 与 OpenAI 兼容三个 provider，并在其上应用 `<home>/llm.json`（含可选的 `limits` 与 `fallback` 韧性包装）。`DEFAULT_ROUTE`、`registerProviders`、`loadProviderConfig`、`applyProviderConfigs` 也在这里。`profileBundle`（`{ id: "@new-harness/bundle-core", rows }`）是同一串行给 `loadBundles()` 用的包装，profile 可以在 `bundles` 里点这个包。它不挂工具、不注册 system prompt section——那些是 `@new-harness/bundle-tools` 与 `@new-harness/bundle-host` 的事。
 
 ## Table of Contents
 
@@ -55,7 +55,7 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 | `tool-policy` | 工具注册表上的 `guard`，preset 要求时再加只读策略 |
 | `agent` | `AgentRegistry`（`ctx.agents`） |
 | `agent-loop` | `AgentLoop` |
-| `llm-providers` | 三个描述符、重试包装与 `<home>/llm.json`；诊断落到 `state.llmWarnings` |
+| `llm-providers` | 三个描述符、重试/fallback/限流包装与 `<home>/llm.json`；诊断落到 `state.llmWarnings` |
 
 ## Understand the implementation
 
@@ -68,6 +68,8 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件是 `({}, [])`，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目也可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
 
 `HarnessOptions.generation` 装入口解析出的显式生成参数（CLI flag 覆盖 profile route 行）；`@new-harness/base` 把它作为 `controls` 放进 loop 绑定，loop 每步把它与这里的 provider 默认值合并。
+
+`llm.json` 还可以带 `limits`（`{ concurrency?, requestsPerMinute? }`）与 `fallback`（`[{ provider, to, model? }]`），两者都由这里的 `@new-harness/llm-resilience` 应用。`limits` 是全局的：三个内置 provider 共享一份 FIFO 配额，所以 `concurrency: 1` 会串行化跨 provider 的调用，`requestsPerMinute` 满窗时按 60 秒滑动窗口排队、不拒绝。`fallback` 只在主 provider 首事件前失败时切到 `to`；`to` 必须已挂载且与 `provider` 不同，否则整条忽略并留 warning。包装从外到内是「限流 → fallback → 重试 → provider」：一次逻辑调用占一个配额，重试在单次尝试内部进行，重试耗尽后才切换。两个键都可选，不写就不包装。已应用与已忽略的条目都作为 `llmWarnings` 行上报（`llm.json: limits applied (...)`、`llm.json: fallback[0] applied: "deepseek" → "openai"`、`llm.json: fallback[0].to "ghost" is not mounted and was ignored`），因此 `providers [--json]` 不加新字段也能看到它们。
 
 ## Further Exploration
 
@@ -99,8 +101,10 @@ provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组
 - **一个状态袋。** 行通过写 `ComposeState` 共享结果；在写它的行之前读，只会得到 `undefined` 而不是编译错误。
 - **内置 provider 集合固定。** DeepSeek、Anthropic 与一个 OpenAI 兼容 provider；换厂商要 `llmFactory` 或新适配器，`llm.json` 只能配置已挂载的 id。
 - **目录不是白名单。** 描述符与 `llm.json` 里都没有的模型 id 仍会原样发给 provider。
+- **fallback 只有一层。** 目标按声明顺序尝试，不会使用目标自己的 fallback 链。
+- **fallback 目标用启动时的配置快照。** 它们由解析后的 `llm.json` 配置构建；主 provider 读注册表当前配置。
 - **对 `@new-harness/base` 有 type-only 依赖。** `BaseComposeInput` 复用 `HarnessOptions`；运行时 import 被擦除，没有运行时环，但两个包互相引用。
 
 ## Dev Note
 
-拆分组装时，这个包吸收了 `@new-harness/base` 的 `providers.ts` 与 `llm-config.ts`。那个包的 `tests/llm-config.spec.ts` 仍然覆盖配置解析与 apply 语义，`tests/base.spec.ts` 端到端覆盖组装后的行为。改行顺序时，同步改上面的表，并复查 `@new-harness/base` 里重复同一串顺序的注释。
+拆分组装时，这个包吸收了 `@new-harness/base` 的 `providers.ts` 与 `llm-config.ts`。那个包的 `tests/llm-config.spec.ts` 仍然覆盖配置解析与 apply 语义，`tests/base.spec.ts` 端到端覆盖组装后的行为；本包的 `tests/resilience.spec.ts` 覆盖 `limits`/`fallback` 接线。改行顺序时，同步改上面的表，并复查 `@new-harness/base` 里重复同一串顺序的注释。

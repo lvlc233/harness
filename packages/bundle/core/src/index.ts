@@ -38,7 +38,7 @@ export * from './types.ts'
 export { applyProviderConfigs, registerProviders } from './providers.ts'
 export type { ProviderMountOptions, ProviderMountResult, ProviderOptions } from './providers.ts'
 export { loadProviderConfig } from './llm-config.ts'
-export type { LoadedProviderConfig } from './llm-config.ts'
+export type { LoadedProviderConfig, ProviderFallback, ProviderLimits } from './llm-config.ts'
 
 /** 默认模型路由。 */
 export const DEFAULT_ROUTE: ModelRoute = Object.freeze({
