@@ -16,6 +16,7 @@
     "@new-harness/base": "*",
     "@new-harness/command": "*",
     "cordis": "^4.0.0-rc.13",
+    "@new-harness/eval": "*",
     "@new-harness/headless": "*",
     "@new-harness/home-paths": "*",
     "@new-harness/llm-pricing": "*",

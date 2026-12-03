@@ -1,0 +1,8 @@
+{
+  "name": "two-turns-with-tool",
+  "expect": {
+    "turns": 2,
+    "tools": ["read_note"],
+    "replies": ["The note says: hello", "Title: demo"]
+  }
+}

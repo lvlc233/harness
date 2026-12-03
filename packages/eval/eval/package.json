@@ -1,0 +1,26 @@
+{
+  "name": "@new-harness/eval",
+  "description": "Deterministic case runner: replay a recorded session log against a minimal harness with a scripted provider and replayed tool results, assert turns/tools/final replies, and prove provider faults fail loudly",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/base": "*",
+    "@new-harness/llm": "*",
+    "@new-harness/profile": "*",
+    "@new-harness/record": "*",
+    "@new-harness/session-replay": "*",
+    "@new-harness/tools": "*"
+  },
+  "devDependencies": {
+    "@new-harness/base": "*",
+    "@new-harness/llm": "*",
+    "@new-harness/profile": "*",
+    "@new-harness/record": "*",
+    "@new-harness/session-replay": "*",
+    "@new-harness/tools": "*"
+  }
+}

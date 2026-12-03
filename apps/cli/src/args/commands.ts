@@ -4,7 +4,36 @@
  * @module @new-harness/cli/args/commands
  */
 
-import type { AttachmentsArgs, ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, ReplayArgs, SearchArgs, SessionsArgs, SettingsArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
+import type { AttachmentsArgs, EvalArgs, ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, ReplayArgs, SearchArgs, SessionsArgs, SettingsArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
+
+export function parseEval(rest: readonly string[]): EvalArgs {
+    let action: 'run' | undefined
+    let dir: string | undefined
+    let json = false
+    for (let index = 0; index < rest.length; index += 1) {
+      const argument = rest[index]!
+      if (argument === '--json') {
+        json = true
+      } else if (argument.startsWith('--')) {
+        throw new Error(`unknown option "${argument}" for eval`)
+      } else if (action === undefined) {
+        if (argument !== 'run') throw new Error(`unknown eval action "${argument}"; expected "run"`)
+        action = argument
+      } else if (dir === undefined) {
+        dir = argument
+      } else {
+        throw new Error(`unexpected argument "${argument}"`)
+      }
+    }
+    if (action === undefined) throw new Error('eval needs an action: run')
+    if (dir === undefined) throw new Error('eval run needs a fixture directory')
+    return {
+      command: 'eval',
+      action,
+      dir,
+      json,
+    }
+}
 
 export function parseAttachments(rest: readonly string[]): AttachmentsArgs {
     let home: string | undefined

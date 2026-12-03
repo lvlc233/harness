@@ -1,0 +1,7 @@
+{
+  "name": "reply-mismatch",
+  "expect": {
+    "turns": 1,
+    "replies": ["goodbye"]
+  }
+}

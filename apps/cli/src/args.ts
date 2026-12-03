@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseAttachments, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseReplay, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
+import { parseAttachments, parseEval, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseReplay, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 
 /**
@@ -31,6 +31,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'run',
   'attachments',
   'usage',
+  'eval',
 ])
 
 /**
@@ -215,6 +216,17 @@ export interface AttachmentsArgs {
   readonly profile?: string
 }
 
+/** 解析后的 eval 参数：夹具目录自带录制，不需要 home/profile。 */
+export interface EvalArgs {
+  readonly command: 'eval'
+  /** 当前只有 `run`：逐个执行夹具子目录。 */
+  readonly action: 'run'
+  /** 夹具根目录。 */
+  readonly dir: string
+  /** 打印结构化报告，而不是逐用例文本。 */
+  readonly json: boolean
+}
+
 /** 解析后的 profile 参数；三条动作各自必填的字段不同。 */
 export type ProfileArgs =
   | {
@@ -274,6 +286,7 @@ Commands:
   profile install <spec> | remove <name> | sync | list  manage bundle packages in a profile
   run <prompt>        run one non-interactive turn
   attachments gc      delete attachment files that no session log references
+  eval run <dir> [--json]  replay fixture cases (session.jsonl + case.json) against a minimal harness
 
 Chat options:
   --resume [id]       resume the latest session, or the given one
@@ -365,6 +378,9 @@ Attachments options:
   --home <dir>        base harness home (default: .harness)
   --profile <name>    profile whose attachments to clean (default: default)
 
+Eval options:
+  --json              print { dir, ok, cases } as JSON; exits 1 when any case fails
+
 Run options:
   --home <dir>        base harness home (default: .harness)
   --cwd <dir>         working directory for tools
@@ -392,7 +408,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -405,6 +421,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   if (command === 'providers') return parseProviders(rest)
   if (command === 'profile') return parseProfile(rest)
   if (command === 'attachments') return parseAttachments(rest)
+  if (command === 'eval') return parseEval(rest)
   if (command === 'fork') return parseFork(rest)
   if (command === 'modes') return parseModes(rest)
   if (command === 'turns') return parseTurns(rest)
@@ -414,5 +431,5 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   if (command === 'export') return parseExport(rest)
   if (command === 'run') return parseRun(rest)
   if (command === 'chat') return parseChat(rest)
-  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", or "profile"`)
+  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", "eval", or "profile"`)
 }

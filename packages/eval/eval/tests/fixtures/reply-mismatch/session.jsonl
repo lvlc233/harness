@@ -1,0 +1,6 @@
+{"seq":0,"time":1,"type":"turn/start","data":{"input":"say hi"}}
+{"seq":1,"time":2,"type":"user/message","data":{"content":"say hi"}}
+{"seq":2,"time":3,"type":"step/start","data":{"index":1}}
+{"seq":3,"time":4,"type":"assistant/message","data":{"content":"hello"}}
+{"seq":4,"time":5,"type":"step/end","data":{"index":1,"toolCalls":0}}
+{"seq":5,"time":6,"type":"turn/end","data":{"steps":1,"outcome":"completed"}}

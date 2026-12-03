@@ -27,6 +27,7 @@ import { exportSession } from '@new-harness/session-export'
 import { projectTurns } from '@new-harness/session-projection'
 import { readTrace, renderTrace } from '@new-harness/session-trace'
 import { renderReplay, verifySession } from '@new-harness/session-replay'
+import { renderEvalReport, runFixtures } from '@new-harness/eval'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { loadPresets } from '@new-harness/preset'
@@ -279,7 +280,8 @@ async function main(): Promise<void> {
   }
   // `--home` 是 base home（`profiles/` 的容器）；运行时数据根按 profile 名映射：
   // default 仍是 base home，其它 profile 用 `<baseHome>/profiles/<name>`。
-  const baseHome = parsed.home ?? resolveHarnessHome()
+  // eval 的夹具自带录制、不读用户 home，所以它没有这个字段。
+  const baseHome = ('home' in parsed ? parsed.home : undefined) ?? resolveHarnessHome()
   // 首参按子命令解析；若同一 home 下还有同名 profile，提示怎么进它，不静默吞掉。
   const shadowed = shadowedProfileWarning(
     first,
@@ -511,6 +513,21 @@ async function main(): Promise<void> {
     } else {
       stdout.write(renderReplay(report) + '\n')
     }
+    if (!report.ok) process.exitCode = 1
+    return
+  }
+  if (parsed.command === 'eval') {
+    // 夹具自带录制：执行只读夹具目录，在临时 home/cwd 上组最小 harness，
+    // 不打开用户会话、不挂真实工具。任一用例失败都以退出码 1 收场。
+    let report
+    try {
+      report = await runFixtures(parsed.dir)
+    } catch (error) {
+      stdout.write(`new-harness: ${describe(error)}\n`)
+      process.exitCode = 1
+      return
+    }
+    stdout.write(parsed.json ? JSON.stringify(report, null, 2) + '\n' : renderEvalReport(report) + '\n')
     if (!report.ok) process.exitCode = 1
     return
   }

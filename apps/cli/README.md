@@ -34,6 +34,8 @@ npm run chat -- trace <id> --json
 npm run chat -- replay <id>
 npm run chat -- replay           # most recently updated session
 npm run chat -- replay <id> --json
+npm run chat -- eval run tests/fixtures
+npm run chat -- eval run tests/fixtures --json
 npm run chat -- modes
 npm run chat -- fork <id> [--at <seq>]
 npm run chat -- settings
@@ -117,6 +119,8 @@ cost  4 USD
 `new-harness trace [<id>|--session <id>] [--json]` prints the turn → step → model/tool span tree of a saved session with each span's duration and status (`ok`, `error`, `cancelled`, `running`); without an id it reads the most recently updated session, and `--json` prints the same tree as structured `TurnTrace[]`.
 
 `new-harness replay [<id>|--session <id>] [--json]` rebuilds every step's model request from the saved log and verifies it, printing the per-turn/per-step request summary plus the checks (`seq/monotonic`, `request/rebuild`, `tool/results`, `turn/closed`, `events/readable`) and any degraded notes; a failing check names the event `seq` and type behind it and the command exits 1. `--json` prints the whole `ReplayReport`. Sessions written before request logging show `degraded` notes instead of failing.
+
+`new-harness eval run <dir> [--json]` replays each case directory under `<dir>` (a directory of its own counts as one case) against a minimal core-only harness: `<case>/session.jsonl` is the recording, `<case>/case.json` is optional `{ name, expect: { turns, tools, replies }, fault: { call, kind } }`. The runner first verifies the recording, then feeds the recorded inputs with a scripted provider and replayed tool results — no real tool runs, no network, no user session is opened. It prints `PASS`/`FAIL` per case with turn/tool/call counts and, for failures, the assertion with expected vs actual; a failing case exits 1. `--json` prints `{ dir, ok, cases }` where each case carries `failures` and the produced turns/replies/tools/outcomes/errors. A `fault` case passes only when the injected model call actually surfaces as `agent/error` and its turn ends failed (`throw`) or cancelled (`abort`); an injection that never fires fails the case.
 
 Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `usage`, `trace`, `replay`, `fork`, `modes`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
 

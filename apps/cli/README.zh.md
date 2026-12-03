@@ -34,6 +34,8 @@ npm run chat -- trace <id> --json
 npm run chat -- replay <id>
 npm run chat -- replay           # 最近更新的会话
 npm run chat -- replay <id> --json
+npm run chat -- eval run tests/fixtures
+npm run chat -- eval run tests/fixtures --json
 npm run chat -- modes
 npm run chat -- fork <id> [--at <seq>]
 npm run chat -- settings
@@ -117,6 +119,8 @@ cost  4 USD
 `new-harness trace [<id>|--session <id>] [--json]` 打印已保存会话的 turn → step → model/tool span 树，每个 span 带时长与状态（`ok`、`error`、`cancelled`、`running`）；不给 id 时读最近更新的会话，`--json` 输出结构化的 `TurnTrace[]`。
 
 `new-harness replay [<id>|--session <id>] [--json]` 从已保存日志重建每步的模型请求并校验：打印每轮/每步请求摘要与 checks（`seq/monotonic`、`request/rebuild`、`tool/results`、`turn/closed`、`events/readable`），以及降级说明；失败的 check 会点名它依据的事件 `seq` 与类型，命令以退出码 1 结束。`--json` 输出完整 `ReplayReport`。写入时还没有请求日志的旧会话只给 `degraded` 说明，不算失败。
+
+`new-harness eval run <dir> [--json]` 把 `<dir>` 下的用例目录（目录本身也算一个用例）在只装 core 行的最小 harness 上重跑：`<case>/session.jsonl` 是录制，`<case>/case.json` 可选，形如 `{ name, expect: { turns, tools, replies }, fault: { call, kind } }`。运行器先校验录制，再用脚本化 provider 与回放的工具结果逐轮喂录制里的输入——不跑真实工具、不访问网络、不打开用户会话。每个用例打印 `PASS`/`FAIL` 与轮数/工具数/调用数，失败时给出断言与期望 vs 实际；有失败即以退出码 1 结束。`--json` 输出 `{ dir, ok, cases }`，每个用例带 `failures` 与实际产出的 turns/replies/tools/outcomes/errors。`fault` 用例只有在注入的那次模型调用真的以 `agent/error` 暴露、且该轮以 `failed`（`throw`）或 `cancelled`（`abort`）收尾时才算通过；注入从未发生判失败。
 
 所有读写运行时数据的命令（`chat`、`run`、`sessions`、`search`、`export`、`turns`、`usage`、`trace`、`replay`、`fork`、`modes`、`settings`、`providers`）都接受 `--profile <name>`。`--home` 是 *base* home（`profiles/` 的容器）；`default` 直接用它，其它 profile 读写 `<home>/profiles/<name>`——会话、`settings.json`、presets、commands、`llm.json` 与插件数据都和该 profile 的 `profile.json` 放在一起。
 

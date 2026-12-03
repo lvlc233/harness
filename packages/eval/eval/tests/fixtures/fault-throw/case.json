@@ -1,0 +1,11 @@
+{
+  "name": "fault-throw",
+  "expect": {
+    "turns": 1,
+    "tools": ["read_note"]
+  },
+  "fault": {
+    "call": 2,
+    "kind": "throw"
+  }
+}

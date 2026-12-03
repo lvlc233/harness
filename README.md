@@ -208,6 +208,7 @@ npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- usage --session my-session
 npm run chat -- trace --session my-session
 npm run chat -- replay --session my-session
+npm run chat -- eval run packages/eval/eval/tests/fixtures
 ```
 
 会话写在 `--home` 指定目录的 `sessions/<id>.jsonl`；默认是当前目录下的 `.harness`。带 `--profile <name>` 时 `--home` 是 base home，非默认 profile 的会话、设置、presets、commands 与插件数据都落在 `<home>/profiles/<name>`。
