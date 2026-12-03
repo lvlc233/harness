@@ -28,6 +28,7 @@ import { projectTurns } from '@new-harness/session-projection'
 import { readTrace, renderTrace } from '@new-harness/session-trace'
 import { renderReplay, verifySession } from '@new-harness/session-replay'
 import { renderEvalReport, runFixtures } from '@new-harness/eval'
+import { runStdioRpc } from '@new-harness/sdk-rpc'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { loadPresets } from '@new-harness/preset'
@@ -675,6 +676,35 @@ async function main(): Promise<void> {
   const commands = await loadCommands(dataHome)
   const profile = await loadProfile(baseHome, profileName)
   writeProfileWarnings(profile.warnings)
+  if (parsed.command === 'rpc') {
+    // stdio 协议：stdout 只写 JSON-RPC，所以诊断（profile warning、组装失败）全走
+    // stderr；`runStdioRpc()` 在 shutdown/EOF/信号后释放 harness 才返回。
+    try {
+      await runStdioRpc({
+        harnessOptions: {
+          ...harnessOptionsFromProfile({
+            resume: parsed.resume,
+            readOnly: false,
+            telemetry: false,
+            ...(parsed.cwd === undefined ? {} : { cwd: parsed.cwd }),
+            ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
+          }, dataHome, settings, profile),
+          // 与 chat/run 一致：有搜索后端时挂上 web_search。
+          ...(process.env.TAVILY_API_KEY !== undefined
+            ? { search: createTavilySearch() }
+            : process.env.SEARXNG_URL !== undefined
+              ? { search: createSearxngSearch() }
+              : {}),
+          // 没有交互 UI：缺省拒绝，`--yes` 才放行。
+          approve: async () => parsed.yes,
+        },
+      })
+    } catch (error) {
+      process.stderr.write(`new-harness rpc: ${describe(error)}\n`)
+      process.exitCode = 1
+    }
+    return
+  }
   const baseOptions = harnessOptionsFromProfile(parsed, dataHome, settings, profile)
   if (parsed.command === 'run') {
     const result = await runOnce(parsed.prompt, {

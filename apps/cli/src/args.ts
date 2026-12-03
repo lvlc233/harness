@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseAttachments, parseEval, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseReplay, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
+import { parseAttachments, parseEval, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 
 /**
@@ -32,6 +32,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'attachments',
   'usage',
   'eval',
+  'rpc',
 ])
 
 /**
@@ -227,6 +228,28 @@ export interface EvalArgs {
   readonly json: boolean
 }
 
+/**
+ * 解析后的 rpc 参数。
+ *
+ * stdio 上没有交互 UI，所以只暴露目录、会话与审批开关；模型/生成参数来自
+ * profile 的 route 行与 `<home>/llm.json`。
+ */
+export interface RpcArgs {
+  readonly command: 'rpc'
+  /** 把 shell 审批设成放行；缺省拒绝。 */
+  readonly yes: boolean
+  /** 恢复最近会话，而不是新建。 */
+  readonly resume: boolean
+  /** 打开或创建指定会话。 */
+  readonly sessionId?: string
+  /** 工具的工作目录。 */
+  readonly cwd?: string
+  /** base harness home。 */
+  readonly home?: string
+  /** 能力 profile 名。 */
+  readonly profile?: string
+}
+
 /** 解析后的 profile 参数；三条动作各自必填的字段不同。 */
 export type ProfileArgs =
   | {
@@ -287,6 +310,7 @@ Commands:
   run <prompt>        run one non-interactive turn
   attachments gc      delete attachment files that no session log references
   eval run <dir> [--json]  replay fixture cases (session.jsonl + case.json) against a minimal harness
+  rpc [options]       serve JSON-RPC 2.0 over stdio (one turn per "run" request)
 
 Chat options:
   --resume [id]       resume the latest session, or the given one
@@ -381,6 +405,14 @@ Attachments options:
 Eval options:
   --json              print { dir, ok, cases } as JSON; exits 1 when any case fails
 
+Rpc options:
+  --home <dir>        base harness home (default: .harness)
+  --cwd <dir>         working directory for tools
+  --profile <name>    capability profile from <home>/profiles/<name>/profile.json (default: default)
+  --session <id>      open or create the given session (default: a new session)
+  --resume            resume the latest session instead of creating a new one
+  --yes               allow shell commands without approval (default deny)
+
 Run options:
   --home <dir>        base harness home (default: .harness)
   --cwd <dir>         working directory for tools
@@ -408,7 +440,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -430,6 +462,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   if (command === 'replay') return parseReplay(rest)
   if (command === 'export') return parseExport(rest)
   if (command === 'run') return parseRun(rest)
+  if (command === 'rpc') return parseRpc(rest)
   if (command === 'chat') return parseChat(rest)
-  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", "eval", or "profile"`)
+  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", "eval", "rpc", or "profile"`)
 }

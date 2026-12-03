@@ -33,6 +33,7 @@
     "@new-harness/preset": "*",
     "@new-harness/profile": "*",
     "@new-harness/sdk": "*",
+    "@new-harness/sdk-rpc": "*",
     "@new-harness/web": "*"
   }
 }

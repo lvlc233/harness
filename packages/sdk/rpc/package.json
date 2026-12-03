@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/sdk-rpc",
+  "description": "JSON-RPC 2.0 stdio server over createHarness: run/cancel/shutdown methods, event notifications, and a CLI rpc command",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/base": "*"
+  },
+  "devDependencies": {
+    "@new-harness/base": "*",
+    "@new-harness/llm": "*",
+    "@new-harness/tools": "*"
+  }
+}

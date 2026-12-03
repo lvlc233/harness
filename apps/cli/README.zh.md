@@ -50,6 +50,7 @@ npm run chat -- profile list --profile coder
 npm run chat -- profile remove @scope/bundle-x --profile coder
 npm run chat -- attachments gc --profile coder
 npm run chat -- run "explain the build" --json
+npm run chat -- rpc --home .harness
 ```
 
 第一次真实对话前设置 `DEEPSEEK_API_KEY`。工作目录及其祖先的 `AGENTS.md` 会进入 system prompt。agent 可以读写文件，并在每次 shell 命令前询问。
@@ -122,6 +123,8 @@ cost  4 USD
 
 `new-harness eval run <dir> [--json]` 把 `<dir>` 下的用例目录（目录本身也算一个用例）在只装 core 行的最小 harness 上重跑：`<case>/session.jsonl` 是录制，`<case>/case.json` 可选，形如 `{ name, expect: { turns, tools, replies }, fault: { call, kind } }`。运行器先校验录制，再用脚本化 provider 与回放的工具结果逐轮喂录制里的输入——不跑真实工具、不访问网络、不打开用户会话。每个用例打印 `PASS`/`FAIL` 与轮数/工具数/调用数，失败时给出断言与期望 vs 实际；有失败即以退出码 1 结束。`--json` 输出 `{ dir, ok, cases }`，每个用例带 `failures` 与实际产出的 turns/replies/tools/outcomes/errors。`fault` 用例只有在注入的那次模型调用真的以 `agent/error` 暴露、且该轮以 `failed`（`throw`）或 `cancelled`（`abort`）收尾时才算通过；注入从未发生判失败。
 
+`new-harness rpc [--home <dir>] [--cwd <dir>] [--profile <name>] [--session <id>] [--resume] [--yes]` 不启动 REPL，而是在 stdin/stdout 上起一个 JSON-RPC 2.0 server：每行一条 JSON 消息，stdout 只写协议，诊断走 stderr。它先发一条 `ready` 通知，然后应答 `run`（用 `event` 通知报正文增量、工具调用、工具结果与错误）、`cancel` 与 `shutdown`；`shutdown` 与 stdin EOF 都会释放 harness。会话缺省新建（`--session`/`--resume` 可改），不传 `--yes` 时 shell 审批一律拒绝。协议表、错误码与限制见 [`@new-harness/sdk-rpc`](../../packages/sdk/rpc/README.zh.md)。
+
 所有读写运行时数据的命令（`chat`、`run`、`sessions`、`search`、`export`、`turns`、`usage`、`trace`、`replay`、`fork`、`modes`、`settings`、`providers`）都接受 `--profile <name>`。`--home` 是 *base* home（`profiles/` 的容器）；`default` 直接用它，其它 profile 读写 `<home>/profiles/<name>`——会话、`settings.json`、presets、commands、`llm.json` 与插件数据都和该 profile 的 `profile.json` 放在一起。
 
 `new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` 打印该 profile 已挂载的 provider 目录：每个 provider 的 id、`configured`、baseURL 来源（设置键与描述缺省值）和模型 id 列表，随后是该 profile `llm.json` 的诊断（`Harness.llmWarnings`）。首行给出 profile 名与数据根；`--json` 输出 `{ profile, providers, warnings }`。它按 profile 的行组装 harness，不调用模型；配置被拒或 provider 未挂载时退出码仍为 0。
@@ -146,4 +149,5 @@ cost  4 USD
 - `profile install` / `profile sync` 只跑 npm；装上的 bundle 由 `createHarness` 把 profile 自己的目录当作 bundle `baseDir` 解析。
 - profile 入口 `acp` 可以声明但没实现：以退出码 1 结束，不会回落到 chat。`web`/`sdk`/`headless` 都是动态 import，选中的那个入口包坏了只会在这个入口真正启用时失败。
 - `sdk` 入口的 REPL 需要 TTY；stdin 来自管道时直接退出（脚本应改用 `headless` 入口的 profile）。
+- `rpc` 没有交互审批、也不注册 `ask_user`：不传 `--yes` 时 shell 命令一律拒绝，协议里没有回答审批的通道；改了 `profile.json` 也不会热重载（重启 server）。
 - 一个进程一个会话；没有会话选择器。

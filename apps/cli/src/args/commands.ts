@@ -4,7 +4,48 @@
  * @module @new-harness/cli/args/commands
  */
 
-import type { AttachmentsArgs, EvalArgs, ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, ReplayArgs, SearchArgs, SessionsArgs, SettingsArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
+import type { AttachmentsArgs, EvalArgs, ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, ReplayArgs, RpcArgs, SearchArgs, SessionsArgs, SettingsArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
+
+/**
+ * 解析 rpc 参数；只暴露 stdio server 需要的目录、会话与审批开关。
+ * @param rest - 子命令之后的参数。
+ * @returns rpc 参数。
+ */
+export function parseRpc(rest: readonly string[]): RpcArgs {
+  let yes = false
+  let resume = false
+  let sessionId: string | undefined
+  let profile: string | undefined
+  let cwd: string | undefined
+  let home: string | undefined
+  for (let index = 0; index < rest.length; index += 1) {
+    const flag = rest[index]!
+    if (flag === '--yes') {
+      yes = true
+    } else if (flag === '--resume') {
+      resume = true
+    } else if (flag === '--session' || flag === '--profile' || flag === '--cwd' || flag === '--home') {
+      const value = rest[index + 1]
+      if (value === undefined) throw new Error(`option "${flag}" needs a value`)
+      if (flag === '--session') sessionId = value
+      else if (flag === '--profile') profile = value
+      else if (flag === '--cwd') cwd = value
+      else home = value
+      index += 1
+    } else {
+      throw new Error(`unknown option "${flag}" for rpc`)
+    }
+  }
+  return {
+    command: 'rpc',
+    yes,
+    resume,
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(profile === undefined ? {} : { profile }),
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(home === undefined ? {} : { home }),
+  }
+}
 
 export function parseEval(rest: readonly string[]): EvalArgs {
     let action: 'run' | undefined

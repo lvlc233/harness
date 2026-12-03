@@ -50,6 +50,7 @@ npm run chat -- profile list --profile coder
 npm run chat -- profile remove @scope/bundle-x --profile coder
 npm run chat -- attachments gc --profile coder
 npm run chat -- run "explain the build" --json
+npm run chat -- rpc --home .harness
 ```
 
 Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the working directory and its ancestors are loaded into the system prompt. The agent can read/write files and asks before each shell command.
@@ -122,6 +123,8 @@ cost  4 USD
 
 `new-harness eval run <dir> [--json]` replays each case directory under `<dir>` (a directory of its own counts as one case) against a minimal core-only harness: `<case>/session.jsonl` is the recording, `<case>/case.json` is optional `{ name, expect: { turns, tools, replies }, fault: { call, kind } }`. The runner first verifies the recording, then feeds the recorded inputs with a scripted provider and replayed tool results — no real tool runs, no network, no user session is opened. It prints `PASS`/`FAIL` per case with turn/tool/call counts and, for failures, the assertion with expected vs actual; a failing case exits 1. `--json` prints `{ dir, ok, cases }` where each case carries `failures` and the produced turns/replies/tools/outcomes/errors. A `fault` case passes only when the injected model call actually surfaces as `agent/error` and its turn ends failed (`throw`) or cancelled (`abort`); an injection that never fires fails the case.
 
+`new-harness rpc [--home <dir>] [--cwd <dir>] [--profile <name>] [--session <id>] [--resume] [--yes]` starts a JSON-RPC 2.0 server on stdin/stdout instead of a REPL: one JSON message per line, protocol JSON only on stdout and diagnostics on stderr. It writes one `ready` notification first, then answers `run` (with `event` notifications for deltas, tool calls, tool results and errors), `cancel`, and `shutdown`; `shutdown` and stdin EOF both release the harness. The session defaults to a new one (`--session`/`--resume` change that), and shell approval is denied unless `--yes` is passed. The protocol table, error codes and limits are documented in [`@new-harness/sdk-rpc`](../../packages/sdk/rpc/README.md).
+
 Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `usage`, `trace`, `replay`, `fork`, `modes`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
 
 `new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` prints the mounted provider catalog for that profile: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the profile's `llm.json` diagnostics (`Harness.llmWarnings`). The first line names the profile and its data root; `--json` prints `{ profile, providers, warnings }`. It assembles the harness with the profile's rows and calls no model; a rejected override or an unknown provider still exits 0.
@@ -146,4 +149,5 @@ Configuration precedence, including the row-mount exception, is defined once in 
 - `profile install` / `profile sync` run npm only; installed bundles resolve from the profile directory because `createHarness` passes the profile's own directory as the bundle `baseDir`.
 - Profile entry `acp` is declarable but not implemented; it exits 1 instead of falling back to chat. `web`/`sdk`/`headless` are imported dynamically, so a broken install of one of those packages only fails when that entry is actually selected.
 - The `sdk` entry REPL needs a TTY; with piped stdin it exits immediately (scripts should use a `headless` profile).
+- `rpc` has no interactive approval or `ask_user`: shell commands are denied unless `--yes` is passed, there is no protocol channel to answer an approval prompt, and a changed `profile.json` is not hot-reloaded (restart the server).
 - One session per process; no session picker.
