@@ -31,6 +31,9 @@ npm run chat -- usage <id> --json
 npm run chat -- trace <id>
 npm run chat -- trace            # most recently updated session
 npm run chat -- trace <id> --json
+npm run chat -- replay <id>
+npm run chat -- replay           # most recently updated session
+npm run chat -- replay <id> --json
 npm run chat -- modes
 npm run chat -- fork <id> [--at <seq>]
 npm run chat -- settings
@@ -113,7 +116,9 @@ cost  4 USD
 
 `new-harness trace [<id>|--session <id>] [--json]` prints the turn → step → model/tool span tree of a saved session with each span's duration and status (`ok`, `error`, `cancelled`, `running`); without an id it reads the most recently updated session, and `--json` prints the same tree as structured `TurnTrace[]`.
 
-Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `usage`, `trace`, `fork`, `modes`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
+`new-harness replay [<id>|--session <id>] [--json]` rebuilds every step's model request from the saved log and verifies it, printing the per-turn/per-step request summary plus the checks (`seq/monotonic`, `request/rebuild`, `tool/results`, `turn/closed`, `events/readable`) and any degraded notes; a failing check names the event `seq` and type behind it and the command exits 1. `--json` prints the whole `ReplayReport`. Sessions written before request logging show `degraded` notes instead of failing.
+
+Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `usage`, `trace`, `replay`, `fork`, `modes`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
 
 `new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` prints the mounted provider catalog for that profile: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the profile's `llm.json` diagnostics (`Harness.llmWarnings`). The first line names the profile and its data root; `--json` prints `{ profile, providers, warnings }`. It assembles the harness with the profile's rows and calls no model; a rejected override or an unknown provider still exits 0.
 

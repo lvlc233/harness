@@ -26,6 +26,7 @@ import { searchSessions } from '@new-harness/session-query'
 import { exportSession } from '@new-harness/session-export'
 import { projectTurns } from '@new-harness/session-projection'
 import { readTrace, renderTrace } from '@new-harness/session-trace'
+import { renderReplay, verifySession } from '@new-harness/session-replay'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
 import { loadPresets } from '@new-harness/preset'
@@ -494,6 +495,23 @@ async function main(): Promise<void> {
     } else {
       stdout.write(renderTrace(turns) + '\n')
     }
+    return
+  }
+  if (parsed.command === 'replay') {
+    // 只读会话日志：按 request/header + request/snapshot 重建每步请求并校验，
+    // 不重发模型请求。任何一条 check 失败都以退出码 1 收场，`--json` 输出完整报告。
+    const sessionId = parsed.sessionId ?? await latestSessionId(dataHome)
+    if (sessionId === undefined) {
+      stdout.write(`no sessions in ${dataHome}\n`)
+      return
+    }
+    const report = await verifySession(dataHome, sessionId)
+    if (parsed.json) {
+      stdout.write(JSON.stringify(report, null, 2) + '\n')
+    } else {
+      stdout.write(renderReplay(report) + '\n')
+    }
+    if (!report.ok) process.exitCode = 1
     return
   }
   if (parsed.command === 'export') {

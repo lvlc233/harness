@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseAttachments, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
+import { parseAttachments, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseReplay, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 
 /**
@@ -22,6 +22,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'export',
   'turns',
   'trace',
+  'replay',
   'fork',
   'modes',
   'settings',
@@ -174,6 +175,17 @@ export interface TraceArgs {
   readonly profile?: string
 }
 
+/** 解析后的 replay 参数。 */
+export interface ReplayArgs {
+  readonly command: 'replay'
+  /** 要回放的会话；缺省取最近一条会话。 */
+  readonly sessionId?: string
+  /** 打印结构化报告，而不是文本报告。 */
+  readonly json: boolean
+  readonly home?: string
+  readonly profile?: string
+}
+
 /** 解析后的 settings 参数。 */
 export interface SettingsArgs {
   readonly command: 'settings'
@@ -254,6 +266,7 @@ Commands:
   turns <id>          list turn summaries from a saved session
   usage [--session <id>] [--json]  report token usage and cost from a saved session
   trace [--session <id>] [--json]  print the turn/step/model/tool span tree of a saved session
+  replay [--session <id>] [--json]  rebuild every step's model request from a saved session and verify the log
   fork <id>           fork a saved session at a turn boundary
   modes               list agent modes from <home>/presets
   settings [set|unset <key> [value]]  show or change persistent defaults
@@ -317,6 +330,12 @@ Trace options:
   --session <id>      read this session (default: the most recently updated one)
   --json              print the span tree as JSON instead of an indented tree
 
+Replay options:
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose data root to read (default: default)
+  --session <id>      replay this session (default: the most recently updated one)
+  --json              print the replay report as JSON; exits 1 when any check fails
+
 Modes options:
   --home <dir>        base harness home (default: .harness)
   --profile <name>    profile whose presets to list (default: default)
@@ -373,7 +392,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -391,8 +410,9 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   if (command === 'turns') return parseTurns(rest)
   if (command === 'usage') return parseUsage(rest)
   if (command === 'trace') return parseTrace(rest)
+  if (command === 'replay') return parseReplay(rest)
   if (command === 'export') return parseExport(rest)
   if (command === 'run') return parseRun(rest)
   if (command === 'chat') return parseChat(rest)
-  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "usage", "trace", "settings", "providers", "attachments", or "profile"`)
+  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", or "profile"`)
 }

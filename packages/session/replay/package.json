@@ -1,0 +1,22 @@
+{
+  "name": "@new-harness/session-replay",
+  "description": "Rebuild every step's model request from a saved session's record events and verify that the log is replayable, explaining each failure by event seq and type",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/loop": "*",
+    "@new-harness/record": "*",
+    "@new-harness/session-persistence-jsonl": "*",
+    "@new-harness/session-projection": "*"
+  },
+  "devDependencies": {
+    "@new-harness/loop": "*",
+    "@new-harness/record": "*",
+    "@new-harness/session-persistence-jsonl": "*",
+    "@new-harness/session-projection": "*"
+  }
+}

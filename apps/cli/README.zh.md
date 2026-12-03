@@ -31,6 +31,9 @@ npm run chat -- usage <id> --json
 npm run chat -- trace <id>
 npm run chat -- trace            # 最近更新的会话
 npm run chat -- trace <id> --json
+npm run chat -- replay <id>
+npm run chat -- replay           # 最近更新的会话
+npm run chat -- replay <id> --json
 npm run chat -- modes
 npm run chat -- fork <id> [--at <seq>]
 npm run chat -- settings
@@ -113,7 +116,9 @@ cost  4 USD
 
 `new-harness trace [<id>|--session <id>] [--json]` 打印已保存会话的 turn → step → model/tool span 树，每个 span 带时长与状态（`ok`、`error`、`cancelled`、`running`）；不给 id 时读最近更新的会话，`--json` 输出结构化的 `TurnTrace[]`。
 
-所有读写运行时数据的命令（`chat`、`run`、`sessions`、`search`、`export`、`turns`、`usage`、`trace`、`fork`、`modes`、`settings`、`providers`）都接受 `--profile <name>`。`--home` 是 *base* home（`profiles/` 的容器）；`default` 直接用它，其它 profile 读写 `<home>/profiles/<name>`——会话、`settings.json`、presets、commands、`llm.json` 与插件数据都和该 profile 的 `profile.json` 放在一起。
+`new-harness replay [<id>|--session <id>] [--json]` 从已保存日志重建每步的模型请求并校验：打印每轮/每步请求摘要与 checks（`seq/monotonic`、`request/rebuild`、`tool/results`、`turn/closed`、`events/readable`），以及降级说明；失败的 check 会点名它依据的事件 `seq` 与类型，命令以退出码 1 结束。`--json` 输出完整 `ReplayReport`。写入时还没有请求日志的旧会话只给 `degraded` 说明，不算失败。
+
+所有读写运行时数据的命令（`chat`、`run`、`sessions`、`search`、`export`、`turns`、`usage`、`trace`、`replay`、`fork`、`modes`、`settings`、`providers`）都接受 `--profile <name>`。`--home` 是 *base* home（`profiles/` 的容器）；`default` 直接用它，其它 profile 读写 `<home>/profiles/<name>`——会话、`settings.json`、presets、commands、`llm.json` 与插件数据都和该 profile 的 `profile.json` 放在一起。
 
 `new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` 打印该 profile 已挂载的 provider 目录：每个 provider 的 id、`configured`、baseURL 来源（设置键与描述缺省值）和模型 id 列表，随后是该 profile `llm.json` 的诊断（`Harness.llmWarnings`）。首行给出 profile 名与数据根；`--json` 输出 `{ profile, providers, warnings }`。它按 profile 的行组装 harness，不调用模型；配置被拒或 provider 未挂载时退出码仍为 0。
 
