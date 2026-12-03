@@ -54,11 +54,13 @@ await ctx.tools.execute([{ callId: 'c1', name: 'read_file', arguments: '{"path":
 | `session-tools` | `session_search`、`session_list` | `sessionTools: false` 或行 `config: { "enabled": false }` |
 | `memory` | `memory_add`、`memory_search`、`memory_list` | `memory: false` 或行 `config: { "enabled": false }` |
 | `web` | `fetch_url`，给了后端再加 `web_search` | 没有 `search` 只去掉 `web_search` |
+| `browser` | `BrowserService` + `LocalBrowserProvider`（headless Edge/Chrome） | 行 `config: { "enabled": false }` |
+| `tool-browser` | `browser_open`、`browser_screenshot` | 行 `config: { "enabled": false }` |
 | `sandbox` | `LocalSandboxProvider`，或 Windows 低完整性 sandbox | `sandbox: false` 或行 `config: { "enabled": false }` |
 | `shell-provider` | `LocalShellProvider` | 总是开 |
 | `tool-shell` | `run_command` | 总是开 |
 
-读 config 的行都声明了 `configSchema`：`skills`、`mcp`、`lsp`、`session-tools`、`memory` 收 `{ "enabled"?: boolean }`，`sandbox` 收 `{ "enabled"?: boolean, "kind"?: "local" | "windows-low", "deny"?: string[] }`。行 config 压过对应选项，没写的字段回落到 `input.options`（`sandbox` 的 `config.deny` 依次回落到 `options.sandboxDeny` 与 preset 的 `sandboxDeny`），所以不写 config 的 profile 行为与之前完全一致。没有 `configSchema` 的行忽略第三个参数。
+读 config 的行都声明了 `configSchema`：`skills`、`mcp`、`lsp`、`session-tools`、`memory` 收 `{ "enabled"?: boolean }`，`sandbox` 收 `{ "enabled"?: boolean, "kind"?: "local" | "windows-low", "deny"?: string[] }`，`browser`/`tool-browser` 收 `{ "enabled"?: boolean, "executablePath"?: string, "timeoutMs"?: number, "waitMs"?: number, "width"?: number, "height"?: number, "maxChars"?: number }`。行 config 压过对应选项，没写的字段回落到 `input.options`（`sandbox` 的 `config.deny` 依次回落到 `options.sandboxDeny` 与 preset 的 `sandboxDeny`），所以不写 config 的 profile 行为与之前完全一致。没有 `configSchema` 的行忽略第三个参数。
 
 ## Understand the implementation
 

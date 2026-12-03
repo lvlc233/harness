@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/browser",
+  "description": "Browser service definition: fetch a page as text and take a screenshot behind a replaceable provider",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

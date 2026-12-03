@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseAttachments, parseEval, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
+import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 
 /**
@@ -33,6 +33,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'usage',
   'eval',
   'rpc',
+  'browser',
 ])
 
 /**
@@ -250,6 +251,19 @@ export interface RpcArgs {
   readonly profile?: string
 }
 
+/** 解析后的 browser 参数：打开一个 http(s) 页面，或对它截图。 */
+export interface BrowserArgs {
+  readonly command: 'browser'
+  /** `open` 取回标题与正文；`shot` 存一张 PNG。 */
+  readonly action: 'open' | 'shot'
+  /** 目标地址；只接受 http/https。 */
+  readonly url: string
+  /** 打印结构化 JSON，而不是人类可读文本。 */
+  readonly json: boolean
+  /** `shot` 的输出路径；省略时写系统临时目录。 */
+  readonly out?: string
+}
+
 /** 解析后的 profile 参数；三条动作各自必填的字段不同。 */
 export type ProfileArgs =
   | {
@@ -311,6 +325,8 @@ Commands:
   attachments gc      delete attachment files that no session log references
   eval run <dir> [--json]  replay fixture cases (session.jsonl + case.json) against a minimal harness
   rpc [options]       serve JSON-RPC 2.0 over stdio (one turn per "run" request)
+  browser open <url> [--json]  open an http(s) URL in headless Edge/Chrome and print its text
+  browser shot <url> [--out <file>] [--json]  screenshot an http(s) URL to a PNG file
 
 Chat options:
   --resume [id]       resume the latest session, or the given one
@@ -413,6 +429,11 @@ Rpc options:
   --resume            resume the latest session instead of creating a new one
   --yes               allow shell commands without approval (default deny)
 
+Browser options:
+  --json              print the page or screenshot record as JSON
+  --out <file>        screenshot output path (default: a PNG in the system temp directory)
+  BROWSER_PATH        environment variable naming the Edge/Chrome executable to use
+
 Run options:
   --home <dir>        base harness home (default: .harness)
   --cwd <dir>         working directory for tools
@@ -440,7 +461,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -463,6 +484,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   if (command === 'export') return parseExport(rest)
   if (command === 'run') return parseRun(rest)
   if (command === 'rpc') return parseRpc(rest)
+  if (command === 'browser') return parseBrowser(rest)
   if (command === 'chat') return parseChat(rest)
-  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", "eval", "rpc", or "profile"`)
+  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", "eval", "rpc", "browser", or "profile"`)
 }

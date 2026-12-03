@@ -1,0 +1,21 @@
+{
+  "name": "@new-harness/tool-browser",
+  "description": "Browser tools for the harness agent: browser_open and browser_screenshot over ctx.browser",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/browser": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/browser": "*",
+    "@new-harness/browser-local": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

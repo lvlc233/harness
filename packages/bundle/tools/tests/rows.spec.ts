@@ -69,6 +69,8 @@ test('1) 行集合、顺序与 profileBundle 声明', () => {
     'session-tools',
     'memory',
     'web',
+    'browser',
+    'tool-browser',
     'sandbox',
     'shell-provider',
     'tool-shell',
@@ -191,3 +193,4 @@ test('6) fs-provider 行把可读写的 fs 挂到 ctx', async () => {
     await rm(home, { recursive: true, force: true })
   }
 })
+

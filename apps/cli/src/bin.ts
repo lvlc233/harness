@@ -15,6 +15,8 @@ import { join } from 'node:path'
 import { Context } from 'cordis'
 import { createHarness } from '@new-harness/base'
 import type { Harness } from '@new-harness/base'
+import { BrowserService } from '@new-harness/browser'
+import { LocalBrowserProvider } from '@new-harness/browser-local'
 import { runOnce } from '@new-harness/headless'
 import { createApprovalPolicy } from '@new-harness/approval-policy'
 import type { ApprovalPolicy } from '@new-harness/approval-policy'
@@ -42,6 +44,9 @@ import { KNOWN_COMMANDS, parseArgs, shadowedProfileWarning } from './args.ts'
 import { reloadProfileHarness } from './profile-reload.ts'
 import { entryArg, entryBaseHome, entryPositional, launchProfile } from './entry.ts'
 import type { EntryHosts } from './entry.ts'
+
+/** `browser open` 打到终端的正文字符上限；provider 自己允许更长，终端不合适。 */
+const BROWSER_TEXT_CHARS = 8000
 
 /**
  * 把一段文本压成单行并截断。
@@ -530,6 +535,43 @@ async function main(): Promise<void> {
     }
     stdout.write(parsed.json ? JSON.stringify(report, null, 2) + '\n' : renderEvalReport(report) + '\n')
     if (!report.ok) process.exitCode = 1
+    return
+  }
+  if (parsed.command === 'browser') {
+    // 只挂 seam + 本地 provider：不开会话、不加载 profile，浏览器命令与聊天
+    // 完全解耦。找不到 Edge/Chrome 时 printError + 退出码 1，不挂起等待。
+    const ctx = new Context()
+    await ctx.use(BrowserService)
+    ctx.browser.registerProvider(new LocalBrowserProvider({}))
+    try {
+      if (parsed.action === 'open') {
+        const page = await ctx.browser.fetchPage(parsed.url)
+        if (parsed.json) {
+          stdout.write(JSON.stringify(page, null, 2) + '\n')
+          return
+        }
+        const shown = page.text.length > BROWSER_TEXT_CHARS
+          ? `${page.text.slice(0, BROWSER_TEXT_CHARS)}\n[truncated]`
+          : page.text
+        stdout.write(`${page.title ?? '(no title)'}\n${page.finalUrl}\n\n${shown}\n`)
+      } else {
+        const shot = await ctx.browser.screenshot(
+          parsed.url,
+          parsed.out === undefined ? {} : { path: parsed.out },
+        )
+        if (parsed.json) {
+          stdout.write(JSON.stringify(shot, null, 2) + '\n')
+          return
+        }
+        const size = shot.width === undefined || shot.height === undefined ? '' : ` (${shot.width}x${shot.height})`
+        stdout.write(`screenshot saved to ${shot.path}${size}\n`)
+      }
+    } catch (error) {
+      process.stderr.write(`new-harness browser: ${describe(error)}\n`)
+      process.exitCode = 1
+    } finally {
+      await ctx.fiber.dispose()
+    }
     return
   }
   if (parsed.command === 'export') {

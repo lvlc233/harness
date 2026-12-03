@@ -14,6 +14,8 @@
     "@new-harness/approval-policy": "*",
     "@new-harness/attachment-local": "*",
     "@new-harness/base": "*",
+    "@new-harness/browser": "*",
+    "@new-harness/browser-local": "*",
     "@new-harness/command": "*",
     "cordis": "^4.0.0-rc.13",
     "@new-harness/eval": "*",

@@ -54,11 +54,13 @@ Rows, in mount order, with the option that switches each off (the switch rows al
 | `session-tools` | `session_search`, `session_list` | `sessionTools: false` or row `config: { "enabled": false }` |
 | `memory` | `memory_add`, `memory_search`, `memory_list` | `memory: false` or row `config: { "enabled": false }` |
 | `web` | `fetch_url`, plus `web_search` when a backend is supplied | no `search` backend removes `web_search` only |
+| `browser` | `BrowserService` + `LocalBrowserProvider` (headless Edge/Chrome) | row `config: { "enabled": false }` |
+| `tool-browser` | `browser_open`, `browser_screenshot` | row `config: { "enabled": false }` |
 | `sandbox` | `LocalSandboxProvider`, or the Windows low-integrity sandbox | `sandbox: false` or row `config: { "enabled": false }` |
 | `shell-provider` | `LocalShellProvider` | always on |
 | `tool-shell` | `run_command` | always on |
 
-The rows that read config declare a `configSchema`: `skills`, `mcp`, `lsp`, `session-tools` and `memory` take `{ "enabled"?: boolean }`, and `sandbox` takes `{ "enabled"?: boolean, "kind"?: "local" | "windows-low", "deny"?: string[] }`. The row config wins over the matching option and fields it omits fall back to `input.options` (for `sandbox`, `config.deny` falls back to `options.sandboxDeny` and then to the preset's `sandboxDeny`), so a profile that writes no config behaves exactly as before. Rows without a `configSchema` ignore the config argument.
+The rows that read config declare a `configSchema`: `skills`, `mcp`, `lsp`, `session-tools` and `memory` take `{ "enabled"?: boolean }`, `sandbox` takes `{ "enabled"?: boolean, "kind"?: "local" | "windows-low", "deny"?: string[] }`, and `browser`/`tool-browser` take `{ "enabled"?: boolean, "executablePath"?: string, "timeoutMs"?: number, "waitMs"?: number, "width"?: number, "height"?: number, "maxChars"?: number }`. The row config wins over the matching option and fields it omits fall back to `input.options` (for `sandbox`, `config.deny` falls back to `options.sandboxDeny` and then to the preset's `sandboxDeny`), so a profile that writes no config behaves exactly as before. Rows without a `configSchema` ignore the config argument.
 
 ## Understand the implementation
 

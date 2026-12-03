@@ -51,3 +51,38 @@ test('2) attachments gc 解析 home 与 profile；缺动作、未知动作与未
   assert.throws(() => parseArgs(['attachments', 'gc', '--home']), /needs a value/)
   assert.throws(() => parseArgs(['attachments', 'gc', 'extra']), /unexpected argument/)
 })
+
+test('3) browser open/shot 解析 URL、--json 与 --out', () => {
+  assert.deepEqual(parseArgs(['browser', 'open', 'https://example.com/']), {
+    command: 'browser',
+    action: 'open',
+    url: 'https://example.com/',
+    json: false,
+  })
+  assert.deepEqual(parseArgs(['browser', 'open', 'https://example.com/', '--json']), {
+    command: 'browser',
+    action: 'open',
+    url: 'https://example.com/',
+    json: true,
+  })
+  assert.deepEqual(parseArgs(['browser', 'shot', 'http://127.0.0.1:8080/', '--out', 'shot.png', '--json']), {
+    command: 'browser',
+    action: 'shot',
+    url: 'http://127.0.0.1:8080/',
+    json: true,
+    out: 'shot.png',
+  })
+
+  assert.throws(() => parseArgs(['browser']), /browser needs an action: open or shot/)
+  assert.throws(() => parseArgs(['browser', 'click', 'https://example.com/']), /unknown browser action "click"/)
+  assert.throws(() => parseArgs(['browser', 'open']), /browser open needs a URL/)
+  assert.throws(() => parseArgs(['browser', 'shot', 'https://example.com/', '--out']), /needs a value/)
+  assert.throws(() => parseArgs(['browser', 'open', 'https://example.com/', '--out', 'x.png']), /only applies to browser shot/)
+  assert.throws(() => parseArgs(['browser', 'open', 'https://example.com/', '--timeout', '5']), /unknown option "--timeout"/)
+  assert.throws(() => parseArgs(['browser', 'open', 'https://example.com/', 'extra']), /unexpected argument "extra"/)
+
+  const help = parseArgs(['--help'])
+  assert.match('text' in help ? help.text : '', /browser shot <url>/)
+  assert.match('text' in help ? help.text : '', /BROWSER_PATH/)
+  assert.ok(KNOWN_COMMANDS.has('browser'))
+})

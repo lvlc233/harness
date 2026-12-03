@@ -65,6 +65,9 @@
 | 沙箱 | `@new-harness/sandbox` | `sandbox-local` | `shell-local` |
 | 审批 | `@new-harness/approval` | `approval-policy` | `tool-shell`、`jobs` |
 | 图片附件 | `@new-harness/attachment` | `attachment-local` | `record`、`loop` |
+| 浏览器 | `@new-harness/browser` | `browser-local`（本机 headless Edge/Chrome） | `tool-browser` |
+
+浏览器 seam 的本地 provider 用本机 Edge/Chrome 的 headless 模式打开页面，只读：`browser_open` 取标题/正文、`browser_screenshot` 存 PNG，不支持点击/输入；找不到浏览器时工具返回明确错误。
 
 注意：`sandbox-local` 是 spawn 前的策略门（root + deny 子串），**不是 OS 隔离**。图片附件按内容寻址落在 `<home>/attachments/<sha256>.<ext>`；record 与日志只存引用，loop 组请求时才通过 `ctx.attachments` 解析成内联字节交给适配器。写入时从 PNG/JPEG/WebP/GIF 头解析像素宽高，引用带可选的 `width`/`height`；估算按 `ceil(width/512) × ceil(height/512) × 85` token（附件包的 `estimateImageTokens()`）。每个请求的图片预算 token 优先：有尺寸的图片按估算 token 累计（`LoopBinding.imageTokenBudget`，缺省 4096），没有尺寸的图片（旧日志或头部解析失败）回落到字节预算（`LoopBinding.imageBytesBudget`，缺省 8 MiB，按解码后字节计）。超出时从最后一张开始换成占位文本 `[image omitted: <name 或 id>, ~<tokens> tokens, budget <budget> tokens]`（无尺寸图仍是 `[… <size> bytes, budget <budget>]`），增量读取在第一次超额后停下；占位只出现在发出去的请求里，record 与 `request/snapshot` 仍只有引用。user 消息的图片内联；`tool/result` 与 `assistant/message` 里的图片在 wire 上映射成确定性文本占位 `[image <id>]`。
 

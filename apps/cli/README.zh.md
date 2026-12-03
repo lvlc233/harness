@@ -51,6 +51,9 @@ npm run chat -- profile remove @scope/bundle-x --profile coder
 npm run chat -- attachments gc --profile coder
 npm run chat -- run "explain the build" --json
 npm run chat -- rpc --home .harness
+npm run chat -- browser open https://example.com/
+npm run chat -- browser open https://example.com/ --json
+npm run chat -- browser shot https://example.com/ --out example.png
 ```
 
 第一次真实对话前设置 `DEEPSEEK_API_KEY`。工作目录及其祖先的 `AGENTS.md` 会进入 system prompt。agent 可以读写文件，并在每次 shell 命令前询问。
@@ -125,6 +128,8 @@ cost  4 USD
 
 `new-harness rpc [--home <dir>] [--cwd <dir>] [--profile <name>] [--session <id>] [--resume] [--yes]` 不启动 REPL，而是在 stdin/stdout 上起一个 JSON-RPC 2.0 server：每行一条 JSON 消息，stdout 只写协议，诊断走 stderr。它先发一条 `ready` 通知，然后应答 `run`（用 `event` 通知报正文增量、工具调用、工具结果与错误）、`cancel` 与 `shutdown`；`shutdown` 与 stdin EOF 都会释放 harness。会话缺省新建（`--session`/`--resume` 可改），不传 `--yes` 时 shell 审批一律拒绝。协议表、错误码与限制见 [`@new-harness/sdk-rpc`](../../packages/sdk/rpc/README.zh.md)。
 
+`new-harness browser open <url> [--json]` 用本机 headless Edge/Chrome 打开一个 http(s) 地址，打印页面标题、最终地址与可见正文（正文在 8000 字符处截断并标 `[truncated]`）；`--json` 改打完整的 `BrowserPage` 记录。`new-harness browser shot <url> [--out <file>] [--json]` 存一张 PNG 并打印 `screenshot saved to <path> (1280x800)`，不给 `--out` 时落在系统临时目录；`--json` 打印 `{ path, width, height }`。这条命令只挂 `ctx.browser` 与 `@new-harness/browser-local`，不打开会话、不读 profile、不组 harness。`BROWSER_PATH` 用来指定浏览器可执行文件。机器上没有 Edge/Chrome、或 `BROWSER_PATH` 指向不存在的文件时，命令把 `new-harness browser: <原因>` 写到 stderr 并以退出码 1 结束，不会挂起等待。
+
 所有读写运行时数据的命令（`chat`、`run`、`sessions`、`search`、`export`、`turns`、`usage`、`trace`、`replay`、`fork`、`modes`、`settings`、`providers`）都接受 `--profile <name>`。`--home` 是 *base* home（`profiles/` 的容器）；`default` 直接用它，其它 profile 读写 `<home>/profiles/<name>`——会话、`settings.json`、presets、commands、`llm.json` 与插件数据都和该 profile 的 `profile.json` 放在一起。
 
 `new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` 打印该 profile 已挂载的 provider 目录：每个 provider 的 id、`configured`、baseURL 来源（设置键与描述缺省值）和模型 id 列表，随后是该 profile `llm.json` 的诊断（`Harness.llmWarnings`）。首行给出 profile 名与数据根；`--json` 输出 `{ profile, providers, warnings }`。它按 profile 的行组装 harness，不调用模型；配置被拒或 provider 未挂载时退出码仍为 0。
@@ -150,4 +155,5 @@ cost  4 USD
 - profile 入口 `acp` 可以声明但没实现：以退出码 1 结束，不会回落到 chat。`web`/`sdk`/`headless` 都是动态 import，选中的那个入口包坏了只会在这个入口真正启用时失败。
 - `sdk` 入口的 REPL 需要 TTY；stdin 来自管道时直接退出（脚本应改用 `headless` 入口的 profile）。
 - `rpc` 没有交互审批、也不注册 `ask_user`：不传 `--yes` 时 shell 命令一律拒绝，协议里没有回答审批的通道；改了 `profile.json` 也不会热重载（重启 server）。
+- `browser open` / `browser shot` 需要本机装有 Edge 或 Chrome（`BROWSER_PATH` 可覆盖路径），只读、不能点击输入，等待靠 `--virtual-time-budget` 而不是真实网络静默，加载晚的页面可能被提前截住。
 - 一个进程一个会话；没有会话选择器。

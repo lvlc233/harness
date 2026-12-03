@@ -51,6 +51,9 @@ npm run chat -- profile remove @scope/bundle-x --profile coder
 npm run chat -- attachments gc --profile coder
 npm run chat -- run "explain the build" --json
 npm run chat -- rpc --home .harness
+npm run chat -- browser open https://example.com/
+npm run chat -- browser open https://example.com/ --json
+npm run chat -- browser shot https://example.com/ --out example.png
 ```
 
 Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the working directory and its ancestors are loaded into the system prompt. The agent can read/write files and asks before each shell command.
@@ -125,6 +128,8 @@ cost  4 USD
 
 `new-harness rpc [--home <dir>] [--cwd <dir>] [--profile <name>] [--session <id>] [--resume] [--yes]` starts a JSON-RPC 2.0 server on stdin/stdout instead of a REPL: one JSON message per line, protocol JSON only on stdout and diagnostics on stderr. It writes one `ready` notification first, then answers `run` (with `event` notifications for deltas, tool calls, tool results and errors), `cancel`, and `shutdown`; `shutdown` and stdin EOF both release the harness. The session defaults to a new one (`--session`/`--resume` change that), and shell approval is denied unless `--yes` is passed. The protocol table, error codes and limits are documented in [`@new-harness/sdk-rpc`](../../packages/sdk/rpc/README.md).
 
+`new-harness browser open <url> [--json]` opens an http(s) URL with the machine's headless Edge/Chrome and prints the page title, the final URL, and the visible text (cut at 8000 chars with a `[truncated]` marker); `--json` prints the `BrowserPage` record instead. `new-harness browser shot <url> [--out <file>] [--json]` saves a PNG and prints `screenshot saved to <path> (1280x800)`, defaulting to a file in the system temp directory; `--json` prints `{ path, width, height }`. The command mounts `ctx.browser` with `@new-harness/browser-local` only — no session, profile, or harness assembly. `BROWSER_PATH` selects the browser executable. When no Edge/Chrome is installed — or `BROWSER_PATH` points at a file that does not exist — the command writes `new-harness browser: <reason>` to stderr and exits 1 instead of waiting.
+
 Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `usage`, `trace`, `replay`, `fork`, `modes`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
 
 `new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` prints the mounted provider catalog for that profile: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the profile's `llm.json` diagnostics (`Harness.llmWarnings`). The first line names the profile and its data root; `--json` prints `{ profile, providers, warnings }`. It assembles the harness with the profile's rows and calls no model; a rejected override or an unknown provider still exits 0.
@@ -150,4 +155,5 @@ Configuration precedence, including the row-mount exception, is defined once in 
 - Profile entry `acp` is declarable but not implemented; it exits 1 instead of falling back to chat. `web`/`sdk`/`headless` are imported dynamically, so a broken install of one of those packages only fails when that entry is actually selected.
 - The `sdk` entry REPL needs a TTY; with piped stdin it exits immediately (scripts should use a `headless` profile).
 - `rpc` has no interactive approval or `ask_user`: shell commands are denied unless `--yes` is passed, there is no protocol channel to answer an approval prompt, and a changed `profile.json` is not hot-reloaded (restart the server).
+- `browser open` / `browser shot` need Edge or Chrome installed (`BROWSER_PATH` overrides the path), are read-only (no click/type), and wait on `--virtual-time-budget` rather than real network quiescence, so a page that loads late can be captured early.
 - One session per process; no session picker.

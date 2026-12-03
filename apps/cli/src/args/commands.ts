@@ -4,7 +4,51 @@
  * @module @new-harness/cli/args/commands
  */
 
-import type { AttachmentsArgs, EvalArgs, ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, ReplayArgs, RpcArgs, SearchArgs, SessionsArgs, SettingsArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
+import type { AttachmentsArgs, BrowserArgs, EvalArgs, ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, ReplayArgs, RpcArgs, SearchArgs, SessionsArgs, SettingsArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
+
+/**
+ * 解析 browser 参数：`browser open <url>` 或 `browser shot <url> [--out <file>]`。
+ * @param rest - 子命令之后的参数。
+ * @returns browser 参数。
+ */
+export function parseBrowser(rest: readonly string[]): BrowserArgs {
+  let action: 'open' | 'shot' | undefined
+  let url: string | undefined
+  let json = false
+  let out: string | undefined
+  for (let index = 0; index < rest.length; index += 1) {
+    const argument = rest[index]!
+    if (argument === '--json') {
+      json = true
+    } else if (argument === '--out') {
+      const value = rest[index + 1]
+      if (value === undefined) throw new Error('option "--out" needs a value')
+      out = value
+      index += 1
+    } else if (argument.startsWith('--')) {
+      throw new Error(`unknown option "${argument}" for browser`)
+    } else if (action === undefined) {
+      if (argument !== 'open' && argument !== 'shot') {
+        throw new Error(`unknown browser action "${argument}"; expected "open" or "shot"`)
+      }
+      action = argument
+    } else if (url === undefined) {
+      url = argument
+    } else {
+      throw new Error(`unexpected argument "${argument}"`)
+    }
+  }
+  if (action === undefined) throw new Error('browser needs an action: open or shot')
+  if (url === undefined) throw new Error(`browser ${action} needs a URL`)
+  if (action === 'open' && out !== undefined) throw new Error('option "--out" only applies to browser shot')
+  return {
+    command: 'browser',
+    action,
+    url,
+    json,
+    ...(out === undefined ? {} : { out }),
+  }
+}
 
 /**
  * 解析 rpc 参数；只暴露 stdio server 需要的目录、会话与审批开关。

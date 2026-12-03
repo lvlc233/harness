@@ -1,0 +1,17 @@
+{
+  "name": "@new-harness/browser-local",
+  "description": "Local headless Edge/Chrome provider for @new-harness/browser; no extra npm dependencies",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/browser": "*"
+  },
+  "devDependencies": {
+    "@new-harness/browser": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

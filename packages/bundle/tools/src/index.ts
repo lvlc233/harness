@@ -37,6 +37,9 @@ import { mountSessionTools } from '@new-harness/tool-session'
 import { mountShellTool } from '@new-harness/tool-shell'
 import { mountTodoTools } from '@new-harness/tool-todo'
 import { mountWebTools } from '@new-harness/tool-web'
+import { BrowserService } from '@new-harness/browser'
+import { LocalBrowserProvider } from '@new-harness/browser-local'
+import { mountBrowserTools } from '@new-harness/tool-browser'
 
 /** 布尔开关行共用的 config schema：只有一个 `enabled`。 */
 const ENABLED_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
@@ -58,6 +61,35 @@ const SANDBOX_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
   }),
   additionalProperties: false,
 })
+
+/** `browser` / `tool-browser` 行的 config schema；缺省全部走 provider 默认值。 */
+const BROWSER_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
+  type: 'object',
+  properties: Object.freeze({
+    enabled: Object.freeze({ type: 'boolean', default: true }),
+    executablePath: Object.freeze({ type: 'string' }),
+    timeoutMs: Object.freeze({ type: 'number' }),
+    waitMs: Object.freeze({ type: 'number' }),
+    width: Object.freeze({ type: 'number' }),
+    height: Object.freeze({ type: 'number' }),
+    maxChars: Object.freeze({ type: 'number' }),
+  }),
+  additionalProperties: false,
+})
+
+/**
+ * 从行 config 里取一个数字字段；不是有限正数时省略。
+ * @param config - 行配置。
+ * @param key - 字段名。
+ * @returns 合法数字或 undefined。
+ */
+function numberField(
+  config: Readonly<Record<string, unknown>> | undefined,
+  key: string,
+): number | undefined {
+  const value = config?.[key]
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
 
 /**
  * 读开关行的 `enabled`：行 config 优先，没写时回落到入口选项。
@@ -209,6 +241,34 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     mount: (ctx, input) => mountWebTools(ctx, {
       ...(input.options.search === undefined ? {} : { search: input.options.search }),
     }),
+  },
+  {
+    id: 'browser',
+    configSchema: BROWSER_CONFIG_SCHEMA,
+    mount: (ctx, _input, config) => {
+      if (!rowEnabled(config, true)) return
+      const browser = new BrowserService(ctx)
+      browser.registerProvider(new LocalBrowserProvider({
+        ...(typeof config?.executablePath === 'string' && config.executablePath !== ''
+          ? { executablePath: config.executablePath }
+          : {}),
+        ...(numberField(config, 'timeoutMs') === undefined ? {} : { timeoutMs: numberField(config, 'timeoutMs') }),
+        ...(numberField(config, 'waitMs') === undefined ? {} : { waitMs: numberField(config, 'waitMs') }),
+        ...(numberField(config, 'width') === undefined ? {} : { width: numberField(config, 'width') }),
+        ...(numberField(config, 'height') === undefined ? {} : { height: numberField(config, 'height') }),
+      }))
+    },
+  },
+  {
+    id: 'tool-browser',
+    configSchema: BROWSER_CONFIG_SCHEMA,
+    mount: (ctx, _input, config) => {
+      if (!rowEnabled(config, true)) return
+      return mountBrowserTools(ctx, {
+        ...(numberField(config, 'maxChars') === undefined ? {} : { maxChars: numberField(config, 'maxChars') }),
+        ...(numberField(config, 'timeoutMs') === undefined ? {} : { timeoutMs: numberField(config, 'timeoutMs') }),
+      })
+    },
   },
   {
     id: 'sandbox',
