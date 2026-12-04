@@ -517,6 +517,7 @@ test('13) 状态、模型与历史端点', async () => {
       accepting: true,
       closing: false,
       storageHealthy: true,
+      plan: false,
     })
 
     const models = await (await fetch(`${host.url}/api/models`)).json() as {

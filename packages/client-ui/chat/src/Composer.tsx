@@ -10,6 +10,7 @@ import {
   File as FileIcon,
   FileImage,
   FolderOpen,
+  ListChecks,
   ListTree,
   Paperclip,
   Shield,
@@ -95,6 +96,7 @@ export function Composer({
   const draftModel = useUIStore((state) => state.draftModel)
   const draftEffort = useUIStore((state) => state.draftEffort)
   const draftPermission = useUIStore((state) => state.draftPermission)
+  const draftPlan = useUIStore((state) => state.draftPlan)
   const setDraft = useUIStore((state) => state.setComposerDraft)
   const addAttachment = useUIStore((state) => state.addAttachment)
   const removeAttachment = useUIStore((state) => state.removeAttachment)
@@ -447,6 +449,12 @@ export function Composer({
       />
 
       <div className="composer-wrap">
+        {(session?.planMode === true || (!session && draftPlan)) && (
+          <div className="composer-alert" role="status" data-plan="true">
+            <ListChecks size={13} />
+            <span>计划模式：先计划，经批准后再执行（输入 /plan off 关闭）</span>
+          </div>
+        )}
         {waiting && (
           <div className="composer-alert" role="status">
             <ShieldAlert size={13} />

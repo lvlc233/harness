@@ -6,7 +6,9 @@ import { clockTime } from '@new-harness/client-ui-core/format'
 
 export function ApprovalCard({ approval }: { approval: Approval }) {
   const respond = useUIStore((state) => state.respondApproval)
-  const isPlan = approval.toolKind === 'todo'
+  // 计划评审与命令审批共用同一个事件与卡片；`toolKind === 'plan'` 时计划原文在
+  // `command` 里，卡片用计划文案渲染。
+  const isPlan = approval.toolKind === 'plan'
   const [expanded, setExpanded] = useState(isPlan)
   const pending = approval.status === 'pending'
 

@@ -39,6 +39,8 @@ export interface StatusPayload {
   readonly closing: boolean
   /** 会话存储是否健康。 */
   readonly storageHealthy: boolean
+  /** 当前会话是否处于计划模式；宿主不报告时省略。 */
+  readonly plan?: boolean
 }
 
 /**
@@ -380,6 +382,7 @@ export interface HarnessApiOptions {
     provider?: string
     model?: string
     reasoningEffort?: string
+    plan?: boolean
   }[]>
   /** 列出 agent 模式；提供时启用 `GET /api/modes`。 */
   readonly listModes?: () => Promise<readonly { name: string; description?: string; builtin?: boolean; nodes?: number }[]>
@@ -584,6 +587,14 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       }
     })
     if (offApproval !== undefined) disposers.push(offApproval)
+    // 计划评审与命令审批走同一条 SSE 通道；事件带 `kind: 'plan'` 与计划原文，
+    // 客户端用同一个 `POST /api/approval` 回应（allow=true 表示批准）。
+    const offPlanReview = options.approvalBroker?.onPlanPrompt((prompt) => {
+      if (!finished && (prompt.sessionId === undefined || prompt.sessionId === harness.sessionId)) {
+        sse(response, 'approval', prompt)
+      }
+    })
+    if (offPlanReview !== undefined) disposers.push(offPlanReview)
     disposers.push(harness.ctx.on('loop/delta', (_agent, text) => {
       if (!finished) sse(response, 'delta', { text })
     }))
@@ -836,7 +847,35 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             sessionId: harness.sessionId,
             home: harness.home,
             selection: harness.modelSelection,
+            plan: harness.planMode,
           })
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/session/plan') {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          let active: boolean
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { active?: unknown }
+            if (typeof parsed.active !== 'boolean') {
+              json(response, 400, { error: 'active must be a boolean' })
+              return
+            }
+            active = parsed.active
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          // 运行中允许切换：语义是下一次请求生效，正在执行的请求不受影响。
+          try {
+            const plan = await harness.setPlanMode(active)
+            json(response, 200, { sessionId: harness.sessionId, plan })
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/session/model') {

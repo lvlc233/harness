@@ -39,8 +39,14 @@ console.log(harness.modelSelection) // { provider, model, reasoningEffort? } 的
 await harness.selectModel({ provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'low' })
 harness.agent.send({ content: 'use the new model' }) // 下一次请求开始用新选择
 
+console.log(harness.planMode) // 计划模式是否激活（会话级状态，resume/fork 保留）
+await harness.setPlanMode(true) // 下一次请求的系统提示词多一段计划策略；工具目录不变
+await harness.setPlanMode(false)
+
 await harness.dispose()
 ```
+
+计划模式退出要经人评审：`Harness` 本身不弹窗，入口通过 `reviewPlan` 选项提供通道（CLI 用终端提问，Web 用审批弹层）。没有通道时 `exit_plan_mode` 失败关闭。
 
 选项：
 
@@ -78,6 +84,7 @@ await harness.dispose()
 - `search`——可选 web 搜索后端；没有时不注册 `web_search`；
 - `ask`——可选的人工提问实现；没有时不注册 `ask_user`；
 - `approve`——审批回调；作为 `ctx.approval` provider 被 shell 与 jobs 使用；
+- `reviewPlan`——计划评审通道 `(request: { plan }) => Promise<{ approved, feedback? }>`；`exit_plan_mode` 只通过它退出计划模式。省略时工具失败关闭。Web 入口把它接到审批弹层，CLI 接到终端提问；
 - `llmFactory`——整体替换 provider 工厂：只注册 `route.provider`，不挂内置 provider，匹配的 `llm.json` 条目仍然 apply（测试、其它后端）。
 
 更底层的入口：
@@ -102,6 +109,8 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 组装完成后，`createHarness()` 打开会话（`sessionId`、`resume` 时最近一个、否则新 id），新建会话时写入 provider/model/preset 元数据，按 preset 的工具策略建 agent 并把压缩函数作为 loop driver 的 `compact`，adopt agent scope，最后用带 opened 与 agent handle 的输入应用组装出的 `sessionRows`（标题、feedback、schedule、goal——bundle 与覆盖之后剩下哪些就挂哪些）。
 
 恢复已有会话时，会话头里的 provider/model 是可恢复的模型选择：core 的 `session` 行把它解析成路由（入口显式 `route` 在场时以入口为准），`createHarness()` 再把 `{ provider, model, reasoningEffort? }` 这个**可变对象**作为 `selection` 放进 loop 绑定。loop 每次构造请求前重读它，所以 `selectModel()` 原地更新即可让下一次请求换模型；它先写会话头，写失败时不改内存里的选择。正在流式执行的请求已经用启动时的选择构造好请求，不受切换影响；节点级 `provider`/`model` 仍然优先。
+
+计划模式走同一个「组装层持有状态、入口提供能力」的形状：core 的 `plan-mode` 行创建 `ctx.planMode`，`createHarness()` 在会话打开后调用 `attach(sessionId, 会话头恢复出的状态)`，把 `reviewPlan` 回调接进服务和 `exit_plan_mode` 工具。`Harness.planMode` / `setPlanMode()` 是它的公开门面；切换先写会话头，再注册/撤销 `plan-policy` 段，所以下一次请求就按新状态组装。`profile` 删掉 `plan-mode` 行时 `ctx.get('planMode')` 缺席，getter 恒为 false、`setPlanMode()` 明确报错。
 
 `dispose()` 先销毁 agent，再 `ctx.fiber.dispose()`。行清理、服务拆除与 JSONL 持久化 flush 都走这条级联，按挂载逆序执行；promise resolve 时会话文件已经完整。
 
@@ -142,6 +151,7 @@ system section、环境块、指令、对话历史与工具 schema 每一步都�
 - **内置 provider 集合固定。** DeepSeek、Anthropic 与一个 OpenAI 兼容 provider；换厂商要 `llmFactory` 或新适配器。
 - **provider 配置坏了也不阻断启动。** 所有诊断都是 `llmWarnings` 上的 warning；校验失败的 provider 保持 `configured: false` 直到下次 configure 成功。
 - **切换只写会话头，不追加事件。** `selectModel()` 更新会话头的 provider/model/reasoningEffort 并原地改内存选择；切换之前的 `request/header` 保留旧路由，所以日志仍能说明每一步实际用的模型。它不校验 provider 是否已配置或模型是否在目录里——那在调用时由 `ctx.llm` 报错。入口/配置面显式给出 `route` 时，恢复的会话以显式 route 为准，不沿用旧的会话选择。
+- **计划模式是会话级软约束。** `setPlanMode()` 只写会话头的 `plan` 并注册/撤销提示词段，不改变工具目录；`exit_plan_mode` 必须经 `reviewPlan` 通道退出，没有通道就失败关闭。`plan-mode` 行被 profile 删掉时 `setPlanMode()` 明确报错而不是静默成功。
 
 ## Dev Note
 

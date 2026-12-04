@@ -85,7 +85,14 @@ REPL 内：
 - `/exit`——退出；
 - `/session`——打印当前会话 id；
 - `/help`——列出命令；
+- `/plan`——进入计划模式（会话级状态，写进会话头；下一轮请求的系统提示词多一段计划策略，工具目录不变）；
+- `/plan off`——退出计划模式；
+- `/plan <message>`——进入计划模式并把 `<message>` 当普通消息发送；
 - `Ctrl-C`——取消当前轮；在提示符处则退出。
+
+计划模式激活时模型可以调用 `exit_plan_mode` 提交计划：CLI 先打印计划原文，再问 `approve plan? [y/N]`。回答 `y` 退出计划模式并返回 `{"approved":true}`；回答其它内容会再问一行可选的反馈，计划模式保持、工具结果带反馈。拒绝或没有交互输入时 `exit_plan_mode` 失败关闭。`/plan`、`/plan off` 与评审提示本身都不进模型历史。
+
+REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底），所以管道/脚本一次写入多行（`/plan`、消息、`y`）也能按顺序被消费；这在写自动化脚本或端到端冒烟时用得到。
 
 ## Options
 
@@ -161,3 +168,5 @@ cost  4 USD
 - `rpc` 没有交互审批、也不注册 `ask_user`：不传 `--yes` 时 shell 命令一律拒绝，协议里没有回答审批的通道；改了 `profile.json` 也不会热重载（重启 server）。
 - `browser open` / `browser shot` 需要本机装有 Edge 或 Chrome（`BROWSER_PATH` 可覆盖路径），只读、不能点击输入，等待靠 `--virtual-time-budget` 而不是真实网络静默，加载晚的页面可能被提前截住。
 - 一个进程一个会话；没有会话选择器。
+- 计划模式需要交互评审：`run` 一次性入口与非 TTY 的 `rpc` 没有评审通道，模型调到 `exit_plan_mode` 会失败关闭（计划模式保持）；`chat` 的评审走终端提问。
+- `/plan` 与 `/plan off` 不接受附件（CLI 本身没有附件输入）；`/plan <message>` 只发送文本。

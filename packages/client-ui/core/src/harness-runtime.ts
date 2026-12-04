@@ -248,6 +248,29 @@ export async function selectHarnessModel(
 }
 
 /**
+ * 切换会话的计划模式：`POST /api/session/plan { active }`。
+ *
+ * 后端先写会话头再改内存状态，成功返回表示切换已生效；从下一次模型请求开始
+ * 使用新的系统提示词（计划模式只加提示词段，不改工具目录）。会话还没打开时
+ * 先用 `/api/session` 打开它。
+ * @param sessionId - 目标会话 id。
+ * @param active - 是否激活计划模式。
+ * @returns 生效后的状态。
+ */
+export async function setHarnessPlanMode(sessionId: string, active: boolean): Promise<boolean> {
+  await ensureSession(sessionId)
+  const body = await request<{ plan?: boolean }>('/session/plan', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-session-id': sessionId },
+    body: JSON.stringify({ active }),
+  })
+  if (typeof body.plan !== 'boolean') {
+    throw new Error('本地 Harness 服务没有返回计划模式状态。')
+  }
+  return body.plan
+}
+
+/**
  * 上传一张图片到 `POST /api/attachments`。
  *
  * 请求体是 `{ mediaType, data, name? }`，`data` 为标准 base64（不带 `data:`
@@ -383,6 +406,8 @@ export type SessionSummary = {
   skeleton?: readonly { readonly id?: string; readonly kind?: string }[]
   /** 会话当前的模型选择；`/api/sessions` 不报告时省略。 */
   selection?: SessionModelSelection
+  /** 会话是否处于计划模式；`/api/sessions` 不报告时按 false 处理。 */
+  plan?: boolean
 }
 
 export type SessionDetail = SessionSummary & { runIds: string[] }
@@ -397,6 +422,7 @@ type RawSession = {
   provider?: unknown
   model?: unknown
   reasoningEffort?: unknown
+  plan?: unknown
 }
 
 /**
@@ -470,6 +496,7 @@ export async function listHarnessSessions(
       runCount: 0,
       ...modeFieldsOf(session),
       ...selectionFieldsOf(session),
+      plan: session.plan === true,
       // `/api/sessions` 不报告运行状态。这里的 active 不能拿“当前会话”顶替：
       // store 把它当作“正在运行”，标错会禁掉该会话的发送。
       active: false,
@@ -969,7 +996,15 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
     const id = typeof payload.id === 'string' && payload.id !== ''
       ? payload.id
       : `approval-${++state.approvals}`
-    return { type: 'approval', id, command: typeof payload.command === 'string' ? payload.command : '' }
+    // 计划评审走同一条 `approval` 事件：带 `kind: 'plan'` 与计划原文，回应仍是
+    // `POST /api/approval { id, allow }`（allow=true 表示批准计划）。
+    const plan = payload.kind === 'plan' && typeof payload.plan === 'string' ? payload.plan : undefined
+    return {
+      type: 'approval',
+      id,
+      command: typeof payload.command === 'string' ? payload.command : '',
+      ...(plan === undefined ? {} : { plan }),
+    }
   }
   if (name === 'error') {
     return {

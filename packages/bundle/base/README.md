@@ -39,8 +39,14 @@ console.log(harness.modelSelection) // current { provider, model, reasoningEffor
 await harness.selectModel({ provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'low' })
 harness.agent.send({ content: 'use the new model' }) // the next request uses the switch
 
+console.log(harness.planMode) // whether plan mode is active (session-level, kept by resume/fork)
+await harness.setPlanMode(true) // the next request's system prompt gains a plan policy section; the tool catalog is unchanged
+await harness.setPlanMode(false)
+
 await harness.dispose()
 ```
+
+Leaving plan mode requires human review: `Harness` never prompts by itself; entrances provide the channel through the `reviewPlan` option (the CLI asks in the terminal, the Web host uses the approval overlay). Without a channel, `exit_plan_mode` fails closed.
 
 Options:
 
@@ -78,6 +84,7 @@ Options:
 - `search` — optional web search backend; without it `web_search` is not registered;
 - `ask` — optional human-question implementation; without it `ask_user` is not registered;
 - `approve` — approval callback; registered as a `ctx.approval` provider consumed by shell and jobs;
+- `reviewPlan` — the plan review channel `(request: { plan }) => Promise<{ approved, feedback? }>`; `exit_plan_mode` leaves plan mode only through it. Omitted means the tool fails closed. The Web entrance wires it to the approval overlay, the CLI to a terminal prompt;
 - `llmFactory` — replace the provider factory entirely: only `route.provider` is registered, no built-in provider is mounted, and a matching `llm.json` entry still applies (tests, other backends).
 
 Lower-level entry points:
@@ -102,6 +109,8 @@ console.log(composed.sessionRows) // already patched by profile.compose
 After composing, `createHarness()` opens the session (`sessionId`, or the latest one for `resume`, or a new id), writes provider/model/preset metadata when the session is new, creates the agent with the preset's tool scoping and the compactor as the loop driver's `compact`, adopts the agent scope, and applies the composed `sessionRows` (title, feedback, schedule, goal — whatever the bundles and overrides left) with an input that carries the opened session and the agent handle.
 
 Restoring an existing session treats the header's provider/model as the restorable model selection: core's `session` row resolves it into the route (an explicit entry `route` still wins), and `createHarness()` passes `{ provider, model, reasoningEffort? }` as a **mutable** `selection` object into the loop binding. The loop re-reads it before building every request, so `selectModel()` only has to update it in place for the next request to use the new model. `selectModel()` writes the session header first and leaves the in-memory selection alone when that write fails. A request that is already streaming keeps the selection it started with; a node's own `provider`/`model` still wins.
+
+Plan mode follows the same shape of "assembly holds state, the entrance provides the capability": core's `plan-mode` row creates `ctx.planMode`, and `createHarness()` calls `attach(sessionId, state restored from the header)` after opening the session, wiring the `reviewPlan` callback into the service and the `exit_plan_mode` tool. `Harness.planMode` / `setPlanMode()` are the public facade; a switch writes the session header first and then registers/removes the `plan-policy` section, so the next request assembles with the new state. When a profile drops the `plan-mode` row, `ctx.get('planMode')` is absent: the getter is always false and `setPlanMode()` fails with a clear error.
 
 `dispose()` disposes the agent first, then `ctx.fiber.dispose()`. Row cleanups, service teardown, and the JSONL persistence flush all run through that cascade, in reverse mount order; the session file is complete when the promise resolves.
 
@@ -142,6 +151,7 @@ A stable system section and prefix allow provider-side prefix reuse; the environ
 - **The built-in provider set is fixed.** DeepSeek, Anthropic, and one OpenAI-compatible provider; another vendor needs `llmFactory` or a new adapter.
 - **A bad provider configuration never stops startup.** Every diagnostic is a warning on `llmWarnings`; a provider that fails validation stays `configured: false` until the next successful `configure()`.
 - **A switch writes only the session header, no new event.** `selectModel()` updates the header's provider/model/reasoningEffort and the in-memory selection; `request/header` events written before the switch keep the old route, so the log still shows which model each step actually used. It does not check that the provider is configured or the model is in a catalog — `ctx.llm` reports that at call time. When the entry/configuration surface supplies an explicit `route`, a restored session uses that route instead of the saved selection.
+- **Plan mode is a session-level soft constraint.** `setPlanMode()` only writes the header's `plan` and registers/removes the prompt section; it never changes the tool catalog. `exit_plan_mode` leaves plan mode only through the `reviewPlan` channel and fails closed without one. When a profile drops the `plan-mode` row, `setPlanMode()` reports an error instead of silently succeeding.
 
 ## Dev Note
 

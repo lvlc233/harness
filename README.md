@@ -53,6 +53,8 @@
 
 入口：CLI `--preset`；`new-harness modes` 列出模式，`modes show/validate/use <name>` 查看、校验、设为默认。Web 在设置 → 模式里列出、校验、编辑、删除模式，并可用某个模式新建会话（`/api/modes`、`/api/modes/validate`）。会话元数据记录模式与骨架快照，`--resume` 自动恢复。
 
+计划模式是会话级开关（`SessionMeta.plan`）：激活时向系统提示词注入固定策略段，工具目录不变；`exit_plan_mode` 必须经人评审，批准才退出，拒绝可带反馈，没有评审通道时失败关闭。CLI 支持 `/plan`、`/plan off`、`/plan <message>`，Web composer 识别同样的 `/plan` 前缀；HTTP 是 `POST /api/session/plan`，`/api/session`、`/api/sessions` 与 `/api/status` 都报告 `plan`。
+
 ### capability seam
 
 每个 seam 都是 definition + provider + consumer，换 provider 不改工具：
@@ -126,7 +128,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`（provider/mo
 
 `apps/client` 是工作台前端（React + Vite）：`npm run build:client` 产出 `apps/client/dist`，`apps/web` 只服务这份产物；产物缺失时启动直接报错（先构建，或用 `HARNESS_DIST` 指向一个带 `index.html` 的目录）。会话、对话、文件、模式、插件、子代理与用量走当前 `/api`；只有任务视图仍是只读演示数据（seed），不发请求。`/api` 由宿主提供给前端与其它客户端：
 
-- 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`GET /api/sessions`、`GET /api/history`、`GET /api/turns`
+- 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划模式）、`GET /api/sessions`、`GET /api/history`、`GET /api/turns`
 - 对话：`POST /api/chat`（SSE：`delta` / `tool` / `tool-result` / `approval` / `error` / `done`）、`POST /api/approval`
 - 工作台：`GET /api/status`、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型与构成阶段的 token/成本）
 - 其余：`/api/modes`、`/api/plugins`、`/api/subagents`
@@ -187,7 +189,7 @@ export default function apply(api) {
 - session 格式：只有一个当前版本（`SESSION_FORMAT_VERSION = 2`），读到其它版本直接报错、不做迁移；没有 v3、格式目录或 sqlite 后端
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
 - scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；模式还不能声明 scoped 工具
-- 前端工作台：聊天、会话、文件、模式（设置 → 模式：列出/校验/编辑/删除/用模式新建会话）、插件（扩展：列出/重载/禁用/启用）、子代理（右侧面板：活跃列表/停止/默认子模式）、用量（按模型与构成阶段的 token/成本）接当前后端；tasks 为只读演示数据（seed）；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），权限控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
+- 前端工作台：聊天、会话、文件、模式（设置 → 模式：列出/校验/编辑/删除/用模式新建会话）、插件（扩展：列出/重载/禁用/启用）、子代理（右侧面板：活跃列表/停止/默认子模式）、用量（按模型与构成阶段的 token/成本）、计划模式（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）接当前后端；tasks 为只读演示数据（seed）；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），权限控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
 
 ### 多 agent
 

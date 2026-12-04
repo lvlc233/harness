@@ -46,6 +46,8 @@ import type { HarnessOptions } from '@new-harness/bundle-core'
 
 // 组装层都是同一个 ModelSelection 形状；这里原样再导出，入口不用跨包 import。
 export type { ModelSelection }
+// 计划评审通道的类型也由入口直接使用（CLI 终端提问、Web 审批弹层）。
+export type { PlanReviewDecision, PlanReviewRequest, PlanReviewer } from '@new-harness/bundle-core'
 
 export type { HarnessOptions }
 
@@ -77,6 +79,24 @@ export interface Harness {
    * @returns 生效后的选择快照。
    */
   selectModel(selection: ModelSelection): Promise<ModelSelection>
+  /**
+   * 计划模式当前是否激活。
+   *
+   * 它和模型选择一样是会话级状态：resume 与 fork 都保留；激活时下一次请求的
+   * 系统提示词多一段计划策略（工具目录不变）。
+   */
+  readonly planMode: boolean
+  /**
+   * 切换本会话的计划模式。
+   *
+   * 先写会话头再改内存状态：写失败时状态保持原样并抛出。切换从**下一次模型
+   * 请求**生效；已经构造好、正在流式执行的请求不受影响。计划模式是软约束：
+   * 它只追加系统提示词段，不改变工具目录；退出只能经人评审（`exit_plan_mode`）
+   * 或再次调用本方法。
+   * @param active - 是否激活。
+   * @returns 生效后的状态。
+   */
+  setPlanMode(active: boolean): Promise<boolean>
   /**
    * provider 配置的加载与 apply 诊断。
    *
@@ -270,6 +290,10 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       ...(composed.preset?.skeleton === undefined ? {} : { skeleton: composed.preset.skeleton }),
     })
   }
+  // 计划模式服务由 core 的 plan-mode 行提供；profile 用 compose 删掉那行时缺席，
+  // 此时 Harness 仍可使用，只是没有计划模式（getter false、setPlanMode 报错）。
+  const planModeService = ctx.get('planMode')
+  planModeService?.attach(opened.sessionId, composed.input.state.planMode === true)
   // 会话级模型选择：恢复出来的选择优先带推理力度，但显式生成参数在场时以它为准。
   const persisted = composed.input.state.sessionModel
   const persistedEffort = persisted?.reasoningEffort
@@ -347,6 +371,15 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       if (normalized.reasoningEffort === undefined) delete selection.reasoningEffort
       else selection.reasoningEffort = normalized.reasoningEffort
       return snapshotSelection()
+    },
+    get planMode(): boolean {
+      return planModeService?.active === true
+    },
+    setPlanMode: async (active: boolean): Promise<boolean> => {
+      if (planModeService === undefined) {
+        throw new Error('plan mode is not available in this harness (the plan-mode row is not mounted)')
+      }
+      return await planModeService.set(active)
     },
     llmWarnings: composed.llmWarnings,
     composeWarnings: composed.composeWarnings,

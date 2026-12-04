@@ -85,7 +85,14 @@ Inside the REPL:
 - `/exit` — quit;
 - `/session` — print the current session id;
 - `/help` — list commands;
+- `/plan` — enter plan mode (session-level state written into the session header; the next request's system prompt gains a plan policy section and the tool catalog is unchanged);
+- `/plan off` — leave plan mode;
+- `/plan <message>` — enter plan mode and send `<message>` as an ordinary message;
 - `Ctrl-C` — cancel the running turn; at the prompt, exit.
+
+While plan mode is active the model may call `exit_plan_mode` to submit a plan: the CLI prints the plan text, then asks `approve plan? [y/N]`. `y` leaves plan mode and returns `{"approved":true}`; any other answer triggers one more optional feedback line, plan mode stays, and the tool result carries the feedback. A rejection or missing interactive input makes `exit_plan_mode` fail closed. `/plan`, `/plan off` and the review prompts themselves never enter the model history.
+
+The REPL reads input through a line queue instead of nested `rl.question` calls, so a pipe or script that writes several lines at once (`/plan`, the message, `y`) has them consumed in order. That is what makes scripted end-to-end smoke runs possible.
 
 ## Options
 
@@ -161,3 +168,5 @@ Configuration precedence, including the row-mount exception, is defined once in 
 - `rpc` has no interactive approval or `ask_user`: shell commands are denied unless `--yes` is passed, there is no protocol channel to answer an approval prompt, and a changed `profile.json` is not hot-reloaded (restart the server).
 - `browser open` / `browser shot` need Edge or Chrome installed (`BROWSER_PATH` overrides the path), are read-only (no click/type), and wait on `--virtual-time-budget` rather than real network quiescence, so a page that loads late can be captured early.
 - One session per process; no session picker.
+- Plan mode needs interactive review: the one-shot `run` entrance and non-TTY `rpc` have no review channel, so `exit_plan_mode` fails closed there (plan mode stays). The `chat` review uses a terminal prompt.
+- `/plan` and `/plan off` accept no attachments (the CLI has no attachment input); `/plan <message>` sends text only.

@@ -248,6 +248,7 @@ export async function forkSession(
       ...(meta.provider === undefined ? {} : { provider: meta.provider }),
       ...(meta.model === undefined ? {} : { model: meta.model }),
       ...(meta.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
+      ...(meta.plan === undefined ? {} : { plan: meta.plan }),
     },
   }
   await mkdir(join(home, 'sessions'), { recursive: true })
@@ -280,6 +281,8 @@ export interface SessionSummary {
   readonly skeleton?: readonly SessionSkeletonNode[]
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
+  /** 计划模式是否激活；没有进入过计划模式的会话是 `false`。 */
+  readonly plan: boolean
   /** 第一条 user 消息的单行预览；没有或读不出时省略。 */
   readonly preview?: string
 }
@@ -340,6 +343,7 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
       ...(meta.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
       ...(meta.skeleton === undefined ? {} : { skeleton: meta.skeleton }),
       ...(meta.parent === undefined ? {} : { parent: meta.parent }),
+      plan: meta.plan === true,
       ...(preview === undefined ? {} : { preview }),
     })
   }

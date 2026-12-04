@@ -41,6 +41,8 @@ The files were moved verbatim from `apps/client/src/shared` and `apps/client/src
 
 The session-level model selection also goes through `harness-runtime`: `selectHarnessModel(sessionId, { provider, model, reasoningEffort? })` first makes sure the session is open, then calls `POST /api/session/model`; the `selection` in `/api/models` and the `provider`/`model`/`reasoningEffort` on each `/api/sessions` row are the same selection. The store's `setModel()` / `setEffort()` patch locally first so the menu reacts immediately, then send the request; a failure rolls back and shows a toast. With no session yet (the hero page) they only remember a draft, and the store writes that draft as the session selection once the first message creates the session.
 
+Plan mode has a client-side entry too: `setHarnessPlanMode(sessionId, active)` calls `POST /api/session/plan`, and the `plan` on each `/api/sessions` row is read back as the session's `planMode`. The store's `sendMessage()` recognises a `/plan` prefix (`planCommandOf()`) before handing anything to a run: `/plan` and `/plan off` only switch the state and produce no message, `/plan <message>` switches first and then sends the remaining text; with no session (the hero page) it only remembers `draftPlan` and writes it into the session header at creation. Plan review shares the SSE `approval` event with command approval; an event carrying `plan` reduces to a plan card (`toolKind === 'plan'`).
+
 ## Further Exploration
 
 - [`apps/client` rows](../../../apps/client/src/ui/rows.ts) — how default rows are resolved and overridden.
@@ -67,6 +69,8 @@ None.
 - Types are hand-written to match the wire format; nothing generates them from the server.
 - Only the selected workbench id is persisted (localStorage); the rest of the store is in-memory.
 - `ModelInfo` carries presentation fields only, not a model's `reasoningEfforts` metadata; the effort options are the fixed three levels in `Composer`.
+- The `/plan` prefix match is plain text matching (lowercase, start of line); anything other than `off` becomes the message body, and there is no slash-command argument parser or completion.
+- The plan review card only offers approve/reject; there is no "keep planning with feedback" input in v1 — the feedback field only exists on the CLI path.
 
 ## Dev Note
 

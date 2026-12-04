@@ -106,7 +106,7 @@ export type PageEvent = { at?: number } & (
     /** 工具返回的图片附件；工具结果带图片时才有，卡片据此渲染缩略图。 */
     attachments?: Attachment[]
   }
-  | { type: 'approval'; id: string; command: string }
+  | { type: 'approval'; id: string; command: string; plan?: string }
   | {
     type: 'assistant-attachments'
     /** 模型回复里的图片附件；有图片时才有。 */
@@ -370,17 +370,22 @@ export class LiveRunReducer {
 
     if (event.type === 'approval') {
       this.closeAssistant()
+      // 计划评审与命令审批是同一个事件：带 plan 时渲染成计划卡，计划原文放在
+      // command 字段里显示（ApprovalCard 按 toolKind 选择文案与图标）。
+      const plan = event.plan
       const approval: ChatApprovalItem = {
         kind: 'approval',
         id: `${this.run.id}:approval:${event.id}`,
         ts: at,
         approval: {
           id: event.id,
-          title: '命令审批',
-          toolKind: 'bash',
-          reason: event.command !== '' ? event.command : '命令需要确认',
-          command: event.command,
-          risk: 'medium',
+          title: plan === undefined ? '命令审批' : '计划评审',
+          toolKind: plan === undefined ? 'bash' : 'plan',
+          reason: plan === undefined
+            ? (event.command !== '' ? event.command : '命令需要确认')
+            : 'Agent 提交了计划，等待你的评审',
+          command: plan ?? event.command,
+          risk: plan === undefined ? 'medium' : 'low',
           status: 'pending',
         },
       }
@@ -449,14 +454,18 @@ export function activityFromItems(sessionId: string, items: ChatItem[]): Activit
                 : 'done',
       })
     } else if (item.kind === 'approval') {
+      // 计划评审的 command 字段是整份计划，轨迹里只写「计划」，不把正文塞进一行。
+      const subject = item.approval.toolKind === 'plan'
+        ? item.approval.title
+        : item.approval.command ?? item.approval.title
       events.push({
         id: `${sessionId}-${item.id}`,
         ts: item.ts,
         kind: 'approval',
         label:
           item.approval.status === 'pending'
-            ? `等待批准 · ${item.approval.command ?? item.approval.title}`
-            : `${item.approval.status === 'denied' ? '拒绝' : '批准'} · ${item.approval.command ?? item.approval.title}`,
+            ? `等待批准 · ${subject}`
+            : `${item.approval.status === 'denied' ? '拒绝' : '批准'} · ${subject}`,
         status:
           item.approval.status === 'pending'
             ? 'waiting'

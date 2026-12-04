@@ -61,6 +61,13 @@ export interface SessionMeta {
   readonly reasoningEffort?: string
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
+  /**
+   * 计划模式是否激活。
+   *
+   * 会话级状态：`Harness.setPlanMode()` 写回这里，恢复与 fork 都带着它。只在
+   * 会话进入过计划模式后出现；`false` 表示主动退出过。
+   */
+  readonly plan?: boolean
 }
 
 /** 打开或恢复出来的会话。 */

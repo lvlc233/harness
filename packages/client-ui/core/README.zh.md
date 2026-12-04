@@ -41,6 +41,8 @@ const view = useUIStore((state) => state.view)
 
 会话级模型选择也走 `harness-runtime`：`selectHarnessModel(sessionId, { provider, model, reasoningEffort? })` 先确保会话已打开，再 `POST /api/session/model`；`/api/models` 的 `selection` 与 `/api/sessions` 每行的 `provider`/`model`/`reasoningEffort` 是同一份选择。store 的 `setModel()` / `setEffort()` 先本地更新让菜单立刻生效，再发请求，失败时回滚并弹错误提示；hero 首屏没有会话时只记草稿，首条消息建会话后由 store 把草稿写成会话选择。
 
+计划模式同样有客户端一侧的入口：`setHarnessPlanMode(sessionId, active)` 走 `POST /api/session/plan`，`/api/sessions` 的 `plan` 被读成会话的 `planMode`。store 的 `sendMessage()` 在把内容交给运行之前先识别 `/plan` 前缀（`planCommandOf()`）：`/plan` 与 `/plan off` 只切换状态、不产生消息，`/plan <message>` 先切状态再发剩余正文；hero 首屏只记 `draftPlan`，建会话时写进会话头。计划评审与命令审批共用同一个 SSE `approval` 事件，事件带 `plan` 时归约成计划卡（`toolKind === 'plan'`）。
+
 ## Further Exploration
 
 - [`apps/client` 行解析](../../../apps/client/src/ui/rows.ts)——默认行如何解析与覆盖。
@@ -67,6 +69,8 @@ const view = useUIStore((state) => state.view)
 - 类型手写对齐线上协议，没有从服务端生成。
 - 只有选中的工作台 id 会持久化（localStorage），仓库其余部分在内存里。
 - `ModelInfo` 只带展示用字段，没有模型的 `reasoningEfforts` 元数据；推理强度选项由 `Composer` 固定三档。
+- `/plan` 前缀识别是纯字符串匹配（小写、行首）；`/plan off` 之外的参数都当消息正文，不支持斜杠命令参数解析或补全。
+- 计划评审卡只支持批准/拒绝，没有「继续计划并附反馈」的输入框（v1）；拒绝即拒绝，反馈字段仅命令行入口提供。
 
 ## Dev Note
 

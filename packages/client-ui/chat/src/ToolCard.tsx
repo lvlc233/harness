@@ -13,6 +13,7 @@ import {
   Folder,
   FolderSearch,
   Globe2,
+  ListChecks,
   Loader2,
   Plug,
   Search,
@@ -36,6 +37,7 @@ const icons: Record<ToolKind, typeof FileText> = {
   todo: Wrench,
   think: Bot,
   artifact: FileText,
+  plan: ListChecks,
 }
 
 const tone: Record<ToolKind, string> = {
@@ -51,6 +53,7 @@ const tone: Record<ToolKind, string> = {
   todo: 'muted',
   think: 'muted',
   artifact: 'accent',
+  plan: 'accent',
 }
 
 type JsonObject = Record<string, unknown>

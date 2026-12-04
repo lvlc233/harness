@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-persistence-jsonl` 提供 `ctx.sessionPersistence`。它把每个已提交的 record event 写到 `<home>/sessions/<sessionId>.jsonl`，用 `ctx.records.restore()` 从文件恢复 record，查找最近会话，并 flush 待写入。第一行是 header；会话元数据（标题、createdAt、preset/provider/model/reasoningEffort）也写在 header。之后一行一个 event。恢复时忽略文件末尾写了一半的行。`readSessionEvents(home, id)` 只读事件而不打开会话；`forkSession(home, id, { at? })` 把前缀复制成新会话（连模型选择一起复制），默认切在最后一个 `turn/end`。
+`@new-harness/session-persistence-jsonl` 提供 `ctx.sessionPersistence`。它把每个已提交的 record event 写到 `<home>/sessions/<sessionId>.jsonl`，用 `ctx.records.restore()` 从文件恢复 record，查找最近会话，并 flush 待写入。第一行是 header；会话元数据（标题、createdAt、preset/provider/model/reasoningEffort、计划模式 `plan`）也写在 header。之后一行一个 event。恢复时忽略文件末尾写了一半的行。`readSessionEvents(home, id)` 只读事件而不打开会话；`forkSession(home, id, { at? })` 把前缀复制成新会话（连模型选择与计划模式一起复制），默认切在最后一个 `turn/end`。
 
 ## Table of Contents
 
@@ -46,7 +46,7 @@ restored.record.deriveMessages()
 
 `open(id?)` 在文件存在时恢复，否则创建文件与 record。`latest()` 返回最近修改的会话 id。`list()` 按从新到旧返回 id。`flush()` 等所有待写入完成。
 
-本包还导出 `listSessions(home)`：不创建 context，直接读会话文件，返回 `{ id, updatedAt, title?, preview?, provider?, model?, reasoningEffort?, preset?, skeleton?, parent? }`，`preview` 是第一条 user 消息压成的一行，`provider`/`model`/`reasoningEffort` 是会话当前的模型选择（客户端列表因此不用打开会话正文就能显示模型）。`setTitle(id, title)` 写旁路文件 `<id>.meta.json`；`listSessions` 优先使用显式标题。CLI 的 `sessions` 命令两者都用。
+本包还导出 `listSessions(home)`：不创建 context，直接读会话文件，返回 `{ id, updatedAt, title?, preview?, provider?, model?, reasoningEffort?, plan, preset?, skeleton?, parent? }`，`preview` 是第一条 user 消息压成的一行，`provider`/`model`/`reasoningEffort` 是会话当前的模型选择，`plan` 是计划模式状态（`false` 也明确给出）——客户端列表因此不用打开会话正文就能显示模型与计划模式。`setTitle(id, title)` 写旁路文件 `<id>.meta.json`；`listSessions` 优先使用显式标题。CLI 的 `sessions` 命令两者都用。
 
 ## Understand the implementation
 

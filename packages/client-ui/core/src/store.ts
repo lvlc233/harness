@@ -49,6 +49,7 @@ import {
   respondToHarnessRequest,
   retryRun as requestRetryRun,
   selectHarnessModel,
+  setHarnessPlanMode,
   startRun,
   streamRunUpdates,
   updateHarnessSession,
@@ -124,6 +125,11 @@ interface UIState {
   draftPermission: PermissionMode
   /** 下一条消息要创建的会话用哪个构成模式；空串表示服务端默认。 */
   draftMode: string
+  /**
+   * Hero 首屏的计划模式草稿：没有会话时 `/plan` 只能记住它，等首条消息建好
+   * 会话后再写进会话头。
+   */
+  draftPlan: boolean
   service: ServiceState
   workspaces: Workspace[]
 
@@ -385,6 +391,30 @@ function effortOf(value: string | undefined): Effort | undefined {
   return value === 'low' || value === 'medium' || value === 'high' ? value : undefined
 }
 
+/**
+ * Composer 里的 `/plan` 命令。
+ *
+ * 与 CLI 的规则一致：`/plan` 进入，`/plan off` 退出，`/plan <message>` 进入并把
+ * 剩余正文当普通消息发出去；命令本身永远不发给模型。
+ */
+export type PlanCommand =
+  | { readonly kind: 'on' | 'off' }
+  | { readonly kind: 'message'; readonly message: string }
+
+/**
+ * 解析输入框内容里的 `/plan` 前缀。
+ * @param text - 输入框文本（已 trim）。
+ * @returns 解析出的命令；不是 `/plan` 命令时为 undefined。
+ */
+export function planCommandOf(text: string): PlanCommand | undefined {
+  const match = /^\/plan(?:\s+([\s\S]*))?$/.exec(text.trim())
+  if (match === null) return undefined
+  const rest = (match[1] ?? '').trim()
+  if (rest === '') return { kind: 'on' }
+  if (rest === 'off') return { kind: 'off' }
+  return { kind: 'message', message: rest }
+}
+
 export const useUIStore = create<UIState>()((set, get) => {
   const patchSession = (sessionId: string, patch: Partial<Session>) => {
     set((state) => ({
@@ -430,6 +460,28 @@ export const useUIStore = create<UIState>()((set, get) => {
   // rejected send stays readable instead of being dismissed in the same tick.
   const notify = (text: string, tone: Toast['tone'] = 'info') => {
     setTimeout(() => get().pushToast(text, tone), 30)
+  }
+
+  /**
+   * 应用一次计划模式切换：有会话时走后端 API，没有会话时只记草稿。
+   *
+   * `/plan` 命令本身不发给模型；这里只负责把状态写进会话头（下一次请求生效）
+   * 并更新本地显示。失败时抛错，由调用方提示。
+   * @param session - 当前活跃会话；Hero 首屏为 undefined。
+   * @param active - 是否激活计划模式。
+   */
+  const applyPlanMode = async (session: Session | undefined, active: boolean): Promise<void> => {
+    if (session === undefined) {
+      set({ draftPlan: active })
+      notify(
+        active ? '计划模式将在会话创建后开启' : '计划模式将在会话创建后保持关闭',
+        'info',
+      )
+      return
+    }
+    const applied = await setHarnessPlanMode(session.id, active)
+    patchSession(session.id, { planMode: applied })
+    notify(applied ? '计划模式已开启：先计划，批准后执行' : '计划模式已关闭', 'info')
   }
 
   const setActivity = (sessionId: string, events: ActivityEvent[]) => {
@@ -610,7 +662,13 @@ export const useUIStore = create<UIState>()((set, get) => {
   const resetDraftSettings = () => {
     const models = get().models
     const fallbackModel = models.find((entry) => entry.isDefault) ?? models[0]
-    set({ draftModel: fallbackModel?.id ?? '', draftEffort: 'high', draftPermission: 'ask', draftMode: '' })
+    set({
+      draftModel: fallbackModel?.id ?? '',
+      draftEffort: 'high',
+      draftPermission: 'ask',
+      draftMode: '',
+      draftPlan: false,
+    })
   }
 
   // Dispatching a run always goes through here: the caller has already written
@@ -734,6 +792,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     draftEffort: 'high',
     draftPermission: 'ask',
     draftMode: '',
+    draftPlan: false,
     service: { status: 'connecting', model: '' },
     workspaces: [],
 
@@ -819,6 +878,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               model: summary.selection?.model ?? chain?.model ?? fallbackModel?.id ?? '',
               effort: effortOf(summary.selection?.reasoningEffort) ?? chain?.effort ?? 'high',
               permission: chain?.permission ?? 'ask',
+              planMode: summary.plan === true,
               ...(summary.mode === undefined ? {} : { mode: summary.mode }),
               ...(summary.skeleton === undefined ? {} : { skeleton: summary.skeleton }),
               tokens: chain?.tokens ?? { input: 0, output: 0 },
@@ -1106,6 +1166,34 @@ export const useUIStore = create<UIState>()((set, get) => {
         return
       }
       const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
+      // `/plan` 是输入框命令：先处理它，命令本身绝不作为消息发给模型。运行中
+      // 也允许切换——它只写下一次请求的系统提示词状态。
+      const requested = (text ?? state.composerDraft).trim()
+      const planCommand = planCommandOf(requested)
+      if (planCommand !== undefined) {
+        if (planCommand.kind === 'message') {
+          // `/plan <message>`：命令本身不发给模型；先切模式，再把剩余正文按普通
+          // 消息提交（附件与 @ 引用照常跟着这条消息走）。
+          set({ composerDraft: planCommand.message })
+          void (async () => {
+            try {
+              await applyPlanMode(session, true)
+            } catch (error) {
+              notify(`计划模式没有切换：${error instanceof Error ? error.message : String(error)}`, 'error')
+              return
+            }
+            get().sendMessage()
+          })()
+          return
+        }
+        const attachmentCount = state.composerAttachments.length + state.composerMentions.length
+        set({ composerDraft: '' })
+        void applyPlanMode(session, planCommand.kind === 'on').catch((error) => {
+          notify(`计划模式没有切换：${error instanceof Error ? error.message : String(error)}`, 'error')
+        })
+        if (attachmentCount > 0) notify('附件不会随 /plan 发送，已留在输入框', 'info')
+        return
+      }
       if (session) {
         if (session.status === 'running') {
           notify('当前运行还未结束，请先停止', 'warning')
@@ -1202,6 +1290,17 @@ export const useUIStore = create<UIState>()((set, get) => {
                 )
               }
             }
+            // Hero 首条消息：把草稿里的计划模式写成会话状态，再从这一轮起生效。
+            if (state.draftPlan) {
+              try {
+                await setHarnessPlanMode(detail.id, true)
+              } catch (error) {
+                notify(
+                  `计划模式没有生效：${error instanceof Error ? error.message : String(error)}`,
+                  'error',
+                )
+              }
+            }
             const created: Session = {
               id: detail.id,
               projectId: project.id,
@@ -1216,6 +1315,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               model: draftModel,
               effort: draftEffort,
               permission: draftPermission,
+              planMode: state.draftPlan,
               ...(state.draftMode === '' ? {} : { mode: state.draftMode }),
               tokens: { input: 0, output: 0 },
               contextUsed: 0,
@@ -1232,6 +1332,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               composerDraft: '',
               composerAttachments: [],
               composerMentions: [],
+              draftPlan: false,
             }))
             await launchRun(created.id, project, prompt, {
               baseMessages: [userItem],

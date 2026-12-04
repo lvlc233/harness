@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-chat` holds the default conversation stage: the session list, message stream, composer, and the tool, approval, question, plan and artifact cards. It exports `ChatView` (eagerly imported, as before) plus the `chat` stage row. The model and reasoning-effort controls next to the composer are enabled: a choice becomes the session-level model selection (`POST /api/session/model`) and applies from the next model request; the permission control is still unbacked and stays hidden.
+`@new-harness/client-ui-chat` holds the default conversation stage: the session list, message stream, composer, and the tool, approval, question, plan and artifact cards. It exports `ChatView` (eagerly imported, as before) plus the `chat` stage row. The model and reasoning-effort controls next to the composer are enabled: a choice becomes the session-level model selection (`POST /api/session/model`) and applies from the next model request; the permission control is still unbacked and stays hidden. The composer also recognises a `/plan` prefix: `/plan` and `/plan off` switch plan mode without sending anything to the model, and `/plan <message>` switches first and then sends the message.
 
 ## Table of Contents
 
@@ -36,6 +36,10 @@ import { ChatView, manifest } from '@new-harness/client-ui-chat'
 
 The host collects `manifest` into `DEFAULT_ROWS`, so the chat view is chosen by row id `chat` in the `stage` slot. `showDemoFeatures` is passed through `UiSlot`'s `rowProps`; every component ignores properties it does not declare, so the same props can be handed to every stage row.
 
+`Composer`'s model and effort buttons read the store's `session.model` / `session.effort` (with `draftModel` / `draftEffort` on the hero page) and call `setModel()` / `setEffort()`: with an active session they update locally and then call `POST /api/session/model`, rolling back and toasting on failure; on the hero page they only remember a draft that the store writes as the session selection once the first message creates the session. The menu footer says "applies from the next request". The permission button container stays `display: none` because it has no backend contract.
+
+Plan mode is a "command plus notice" at the composer layer: the store's `sendMessage()` recognises the `/plan` prefix before anything is sent, so `Composer` never hands the command to the model; while plan mode is active (the session's `planMode` or the hero's `draftPlan`) a notice strip (`.composer-alert[data-plan]`) sits above the composer and explains how `/plan off` leaves it. `exit_plan_mode` reviews reuse `ApprovalCard`: with `approval.toolKind === 'plan'` the card uses plan-review copy, the plan text occupies the former command area, and the buttons read "reject execution / approve and execute".
+
 ## Further Exploration
 
 - [`apps/client` rows](../../../apps/client/src/ui/rows.ts) — how default rows are resolved and overridden.
@@ -61,6 +65,7 @@ None.
 - The view assumes the zustand store is already connected to a session; the host owns connection and workbench logic.
 - Demo data comes from `@new-harness/client-ui-core/seed` when no backend is available; that is a UI fallback, not a fake backend.
 - The model/effort controls only switch the session-level selection; permissions are still unbacked and the button stays hidden. Effort is fixed to three levels (low/medium/high) and is not narrowed by a model's `reasoningEfforts` metadata.
+- The plan review card can only approve or reject; a "keep planning with feedback" input does not exist yet. `/plan` recognition lives in the store; `Composer` only renders the status notice.
 
 ## Dev Note
 

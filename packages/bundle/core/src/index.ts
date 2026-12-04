@@ -3,9 +3,12 @@
  *
  * 行顺序等价于拆分前 `@new-harness/base` 单函数里的挂载顺序：
  * records → llm → context → tools → scope → agent-relation → session-persistence
- * → attachments → session → approval → tool-policy → agent → agent-loop → llm-providers。
+ * → attachments → session → approval → tool-policy → agent → agent-loop →
+ * plan-mode → llm-providers。
  * 拆分前 provider 排在 subagents 之后，subagents 现在归 host 包；provider 只往
- * `ctx.llm` 里放工厂，先于 host 行挂载不影响任何行为。
+ * `ctx.llm` 里放工厂，先于 host 行挂载不影响任何行为。`plan-mode` 排在 context
+ * 与 tools 之后：它要注册策略段、声明 `exit_plan_mode`，并在会话打开后被
+ * `createHarness()` 接上。
  *
  * 这些行不产生工具，也不读宿主文件之外的东西：provider 配置读 `<home>/llm.json`
  * 并把诊断写进 `state.llmWarnings`，会话元数据读 `<home>/sessions/` 解析出
@@ -32,9 +35,12 @@ import { readOnlyToolPolicy } from '@new-harness/tool-policy'
 import ToolRegistry from '@new-harness/tools'
 import { registerProviders } from './providers.ts'
 import type { ProviderMountOptions } from './providers.ts'
+import { PlanModeService } from './plan-mode.ts'
 import type { BaseComposeInput } from './types.ts'
 
 export * from './types.ts'
+export { PLAN_POLICY_SECTION, PlanModeService } from './plan-mode.ts'
+export type { PlanModeOptions } from './plan-mode.ts'
 export { applyProviderConfigs, registerProviders } from './providers.ts'
 export type { ProviderMountOptions, ProviderMountResult, ProviderOptions } from './providers.ts'
 export { loadProviderConfig } from './llm-config.ts'
@@ -114,6 +120,11 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
         : await readSessionMeta(input.home, requestedSession)
       const presetName = input.options.preset ?? resumedMeta?.preset
       const preset = presetName === undefined ? undefined : await getPreset(input.home, presetName)
+      // 会话头的 `plan` 只接受布尔值：坏值直接报错，不按 false 猜（会话头格式本来
+      // 就是恢复的输入，猜错会让计划模式静默丢失）。
+      if (resumedMeta !== undefined && resumedMeta.plan !== undefined && typeof resumedMeta.plan !== 'boolean') {
+        throw new Error(`session "${requestedSession}" header field "plan" must be a boolean`)
+      }
       // 会话头里记着上一次的模型选择：恢复时它是比 profile / preset 更具体的
       // 一层；入口或配置面显式解析出 route 时仍以显式 route 为准（那是本次运行的
       // 意图），此时不把旧选择带进 selection。
@@ -138,6 +149,8 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
       input.state.requestedSession = requestedSession
       input.state.preset = preset
       input.state.route = route
+      // 计划模式是会话级状态：只有恢复出来的会话进入过计划模式时才为 true。
+      input.state.planMode = resumedMeta?.plan === true
       if (input.options.route === undefined && resumedModel !== undefined) {
         input.state.sessionModel = resumedModel
       }
@@ -181,6 +194,12 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     mount: async (ctx) => {
       await ctx.use(AgentLoop)
     },
+  },
+  {
+    id: 'plan-mode',
+    mount: (ctx, input) => new PlanModeService(ctx, {
+      ...(input.options.reviewPlan === undefined ? {} : { reviewPlan: input.options.reviewPlan }),
+    }),
   },
   {
     id: 'llm-providers',

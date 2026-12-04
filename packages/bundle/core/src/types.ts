@@ -25,6 +25,27 @@ import type { Telemetry } from '@new-harness/telemetry'
 // 组装层（bundle/base、host-api、客户端）都用同一个选择形状，不另造一份。
 export type { ModelSelection }
 
+/** 一次计划评审请求：待评审的完整计划文本。 */
+export interface PlanReviewRequest {
+  /** 模型通过 `exit_plan_mode` 交出的计划（markdown）。 */
+  readonly plan: string
+}
+
+/** 一次计划评审的决定。 */
+export interface PlanReviewDecision {
+  /** 是否批准；批准即离开计划模式。 */
+  readonly approved: boolean
+  /** 拒绝时附带的修改意见；模型会在下一条消息里看到。 */
+  readonly feedback?: string
+}
+
+/**
+ * 计划评审通道：入口（CLI 的终端提问、Web 的审批弹层）提供的唯一人工出口。
+ *
+ * 没有这个通道时 `exit_plan_mode` 一律失败关闭，不自动通过。
+ */
+export type PlanReviewer = (request: PlanReviewRequest) => Promise<PlanReviewDecision>
+
 /** 历史压缩函数；同步裁剪与模型摘要两种实现都满足它。 */
 export type HistoryCompactor = (
   messages: readonly LlmMessage[],
@@ -49,6 +70,12 @@ export interface ComposeState {
   sessionModel?: ModelSelection
   /** 会话恢复或显式选项解析出的 preset；没有时为 undefined。 */
   preset?: Preset
+  /**
+   * 会话头恢复出来的计划模式状态；`session` 行写入。
+   *
+   * 只有 `resume` 到一个进入过计划模式的会话时才为 true。
+   */
+  planMode?: boolean
   /** 要打开或恢复的会话 id；`resume` 且没有显式 id 时由 `session` 行填充。 */
   requestedSession?: string
   /** provider 配置加载与 apply 的诊断；`llm-providers` 行写入。 */
@@ -186,6 +213,14 @@ export interface HarnessOptions {
    * 仍由 preset 决定。受信自动化要放行命令必须显式传入。
    */
   readonly approve?: ShellApprover
+  /**
+   * 计划评审通道；没有时 `exit_plan_mode` 一律失败关闭。
+   *
+   * 计划模式本身不强制任何工具面，退出只能由人批准或拒绝：CLI 用终端提问，
+   * Web 用审批弹层，测试注入替身。省略时模型仍能进入计划模式，但无法经评审
+   * 退出（只能由用户 `/plan off`）。
+   */
+  readonly reviewPlan?: PlanReviewer
   /** 测试或自定义后端用：替换 provider 工厂。 */
   readonly llmFactory?: ProviderFactory
 }

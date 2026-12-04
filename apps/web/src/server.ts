@@ -1102,9 +1102,18 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
           cwd: request.cwd,
           ...(sessionId === undefined ? {} : { sessionId }),
         }))
+    // 计划评审复用同一条审批通道：SSE `approval` 事件 + `POST /api/approval`。
+    // 没有浏览器连接时挂起直到超时，超时按拒绝处理（计划模式保持激活）。
+    const reviewPlan = options.reviewPlan ?? (async (request: { plan: string }) => ({
+      approved: await approvalBroker.askPlan({
+        plan: request.plan,
+        ...(sessionId === undefined ? {} : { sessionId }),
+      }),
+    }))
     const harness = await createHarness({
       ...webHarnessOptions(resolvedProfile, source, target, { cwd, home: dataHome }),
       approve,
+      reviewPlan,
     })
     for (const warning of harness.composeWarnings) process.stderr.write(`profile: ${warning}\n`)
     sessionId = harness.sessionId
@@ -1293,6 +1302,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       accepting: true,
       closing: false,
       storageHealthy: true,
+      plan: sessionHost.active.planMode,
     }),
     models: () => {
       const providers = sessionHost.active.ctx.llm.listProviders().map((provider) => ({
