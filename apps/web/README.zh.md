@@ -48,6 +48,7 @@ npm run web -- --profile coder
 - `POST /api/session/plan`，body `{ active: boolean }`——切换会话的计划模式，返回 `{ sessionId, plan }`。激活时下一次请求的系统提示词多一段计划策略（工具目录不变），`exit_plan_mode` 提交计划后经审批弹层评审：批准退出计划模式，拒绝保持并返回反馈。计划评审复用 `approval` SSE 事件与 `POST /api/approval { id, allow }`（`allow: true` 表示批准）；
 - `GET /api/profile`——profile 快照 `{ name, dir, bundles, rows, sessionRows, warnings }`：`bundles` 保持声明顺序，`rows`/`sessionRows` 是打过 bundle `compose`、按挂载顺序排列的行 id，`warnings` 合并 profile 解析与 compose 警告，也包含热重载失败记录。与 `/api/*` 同样需要鉴权；非 GET 返回 `405`；
 - `GET /api/sessions`、`GET /api/turns`——已保存会话与某个会话的轮次摘要；
+- `GET /api/jobs`、`GET /api/jobs/<id>/output?offset=`、`POST /api/jobs/<id>/kill`——当前会话可见的后台任务列表（实时 + 记录折叠出的历史）、按偏移读保留输出（不消耗模型游标）、代用户停止。owner 校验由任务注册表按 `x-session-id` 执行；历史任务没有输出环，输出接口返回 `unavailable`。任务页轮询 `/api/jobs`（2 秒）观察状态，因为宿主没有会话级推送通道；
 - `GET /api/modes`、`GET|DELETE /api/modes/:name`、`POST /api/modes`、`POST /api/modes/validate`——列出（带 `builtin`/`nodes`）、读取、删除、保存、校验模式；
 - `GET /api/subagents`、`POST /api/subagents/stop`、`GET|POST /api/subagents/mode`——活跃子 agent、停止、默认子模式；
 - `GET /api/plugins`、`POST /api/plugins/reload|disable|enable`——插件列表与生命周期；
@@ -60,6 +61,8 @@ npm run web -- --profile coder
 - `GET /api/health`。
 
 同一时刻只处理一条消息；并发 POST 返回 `409`。
+
+工作台「任务」页是真实数据：列出当前会话可见的后台任务（状态、输出字节数、启动与耗时），运行中的任务可打开输出弹窗（读 `/api/jobs/<id>/output`，不消耗模型游标）并停止；历史任务只显示生命周期事实，输出一栏明确说不可用。空态、加载失败与历史缺结算（`unknown`）都是真实状态，不再有种子任务或演示自动化。
 
 工作台输入框识别 `/plan` 前缀：`/plan`、`/plan off` 只切换计划模式、不发给模型；`/plan <message>` 先切模式再把剩余正文当普通消息发送（`/plan` 与 `/plan off` 不随附件发送，附件留在输入框）。计划模式激活时输入框上方显示提示条；`exit_plan_mode` 的计划评审以计划卡出现在对话里，点「批准并执行」才退出计划模式。
 
@@ -83,6 +86,7 @@ npm run web -- --profile coder
 - 单用户、一个 active 会话；已打开的会话留在 `SessionHost` 里，切换不重建 harness。profile 变化只重建 active 会话（session id 不变），其余缓存 harness 一起释放。loopback 绑定下 Bearer token 可选，其它绑定必须配 token；没有账号体系，也不做 TLS。
 - 模型切换是会话级的：`POST /api/session/model` 写会话头并在下一次请求生效，客户端刷新后用 `/api/sessions` 里的 `provider`/`model`/`reasoningEffort` 显示；provider 未配置、模型不在目录里时切换仍会成功，错误在调用时由 `ctx.llm` 报出。
 - 计划模式也是会话级的：`POST /api/session/plan` 写会话头，刷新后 `/api/sessions` 的 `plan` 可恢复；评审只走本页的审批弹层，没有浏览器连接时挂起直到超时并按拒绝处理（计划模式保持）。`/plan <message>` 与 `/plan` 命令都不进模型历史。
+- 任务只在宿主进程里：`/api/jobs` 能列历史，但重启后输出环消失，`/output` 对历史任务返回 `unavailable`；任务页用轮询而不是推送。
 - shell 审批是页面里逐次 Allow/Deny；`--yes` 自动放行。`ask_user` 没有对话框，因为宿主没有传 `ask`。
 - 搜索：启动时 `TAVILY_API_KEY` 或 `SEARXNG_URL` 取第一个命中的提供 `web_search`；都没有就不注册该工具。
 - 客户端由 `apps/client/dist` 提供；产物缺失时启动直接报错，没有回落页。流断开不会自动重连。

@@ -84,6 +84,9 @@ Inside the REPL:
 
 - `/exit` — quit;
 - `/session` — print the current session id;
+- `/jobs` — list background jobs visible in this process (its own plus unowned), with status, output bytes and owner;
+- `/job <id>` — read output added after the model cursor (advancing it) and print the settlement detail;
+- `/job kill <id>` — stop the job and await settlement (reason `cancelled by the user`);
 - `/help` — list commands;
 - `/plan` — enter plan mode (session-level state written into the session header; the next request's system prompt gains a plan policy section and the tool catalog is unchanged);
 - `/plan off` — leave plan mode;
@@ -93,6 +96,10 @@ Inside the REPL:
 While plan mode is active the model may call `exit_plan_mode` to submit a plan: the CLI prints the plan text, then asks `approve plan? [y/N]`. `y` leaves plan mode and returns `{"approved":true}`; any other answer triggers one more optional feedback line, plan mode stays, and the tool result carries the feedback. A rejection or missing interactive input makes `exit_plan_mode` fail closed. `/plan`, `/plan off` and the review prompts themselves never enter the model history.
 
 The REPL reads input through a line queue instead of nested `rl.question` calls, so a pipe or script that writes several lines at once (`/plan`, the message, `y`) has them consumed in order. That is what makes scripted end-to-end smoke runs possible.
+
+### Jobs
+
+`new-harness jobs [--session <id>] [--json]` folds `job/start` / `job/end` from the session record and lists historical jobs (id, kind, status, exit code, start/end times); a job with a start but no end is `unknown` — incomplete history, never inferred as completed or failed. `jobs output <id>` and `jobs kill <id>` need the **live host process**: a standalone CLI process has no job registry, so those commands state that explicitly and point to the chat REPL's `/job` commands or the Web tasks page.
 
 ## Options
 
@@ -170,3 +177,4 @@ Configuration precedence, including the row-mount exception, is defined once in 
 - One session per process; no session picker.
 - Plan mode needs interactive review: the one-shot `run` entrance and non-TTY `rpc` have no review channel, so `exit_plan_mode` fails closed there (plan mode stays). The `chat` review uses a terminal prompt.
 - `/plan` and `/plan off` accept no attachments (the CLI has no attachment input); `/plan <message>` sends text only.
+- Jobs are controllable only inside the chat process: `/jobs`, `/job` and `/job kill` exist only in the chat REPL; `new-harness jobs` reads history, while `jobs output|kill` report honestly that a standalone process has no registry. Jobs still running when the process exits are cancelled, but the teardown `job/end` may miss the disk (history stays `unknown`).

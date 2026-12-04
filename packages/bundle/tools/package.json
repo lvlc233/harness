@@ -32,7 +32,8 @@
     "@new-harness/tool-session": "*",
     "@new-harness/tool-shell": "*",
     "@new-harness/tool-todo": "*",
-    "@new-harness/tool-web": "*"
+    "@new-harness/tool-web": "*",
+    "@new-harness/workspace-snapshot": "*"
   },
   "devDependencies": {
     "@new-harness/browser": "*",
@@ -60,6 +61,7 @@
     "@new-harness/tool-shell": "*",
     "@new-harness/tool-todo": "*",
     "@new-harness/tool-web": "*",
+    "@new-harness/workspace-snapshot": "*",
     "cordis": "^4.0.0-rc.13"
   }
 }

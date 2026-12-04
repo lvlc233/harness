@@ -43,6 +43,8 @@ The session-level model selection also goes through `harness-runtime`: `selectHa
 
 Plan mode has a client-side entry too: `setHarnessPlanMode(sessionId, active)` calls `POST /api/session/plan`, and the `plan` on each `/api/sessions` row is read back as the session's `planMode`. The store's `sendMessage()` recognises a `/plan` prefix (`planCommandOf()`) before handing anything to a run: `/plan` and `/plan off` only switch the state and produce no message, `/plan <message>` switches first and then sends the remaining text; with no session (the hero page) it only remembers `draftPlan` and writes it into the session header at creation. Plan review shares the SSE `approval` event with command approval; an event carrying `plan` reduces to a plan card (`toolKind === 'plan'`).
 
+Background jobs go through three `harness-runtime` functions: `listHarnessJobs()` (`GET /api/jobs`, returning live rows plus history folded from the record, with history rows marked `live: false`), `readHarnessJobOutput()` (`GET /api/jobs/<id>/output?offset=`, human observation that never consumes the model cursor) and `killHarnessJob()` (`POST /api/jobs/<id>/kill`). The store's `refreshJobs()` stores the result in `jobs` and tracks `jobsError` / `jobsLoaded`; `killJob()` and `readJobOutput()` only run on user action. Job state has no seed data and no local optimistic updates — the page shows exactly what the host returned.
+
 ## Further Exploration
 
 - [`apps/client` rows](../../../apps/client/src/ui/rows.ts) — how default rows are resolved and overridden.
@@ -71,6 +73,7 @@ None.
 - `ModelInfo` carries presentation fields only, not a model's `reasoningEfforts` metadata; the effort options are the fixed three levels in `Composer`.
 - The `/plan` prefix match is plain text matching (lowercase, start of line); anything other than `off` becomes the message body, and there is no slash-command argument parser or completion.
 - The plan review card only offers approve/reject; there is no "keep planning with feedback" input in v1 — the feedback field only exists on the CLI path.
+- The job list polls `/api/jobs` (the tasks page every 2 s); there is no push channel. `jobsLoaded` is only true after a successful fetch, and a failure keeps `jobsError` and shows it on the page.
 
 ## Dev Note
 

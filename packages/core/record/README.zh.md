@@ -65,6 +65,8 @@ record.events()     // readonly RecordEvent[], frozen, in seq order
 
 除了三种消息事件，loop 还会写持久化生命周期事件：`turn/start { input, source? }`、`turn/end { steps, outcome }`、`step/start { index, phase?, node? }`、`step/end { index, toolCalls }`、`request/header { step, provider, model, tools? }` 与 `assistant/attempt { step, outcome, error? }`。`request/header.tools` 按 schema 顺序列出这一步发给模型的工具名，这一步没有工具时省略该字段——所以没有它的旧日志形状不变。`step/start.phase` 对构成模式跑出的 step 记 `think`、`react` 或 `gate`，`step/start.node` 记骨架节点 id；两者都只是元数据，不改变模型看到的内容。这些事件只进日志，不投影进模型历史，所以重放能重建 turn/step 边界，以及每一步的模型路由与工具面，而模型看到的内容不变。
 
+任务注册表还写两条后台任务生命周期事件：`job/start { id, kind, label, startedAt, tool? }` 与 `job/end { id, status, exitCode?, endedAt, detail? }`；`status` 是 `completed`、`killed` 或 `failed`。同一 id 只有 start、没有 end 表示结算没有被记录（进程在任务结束前退出）：读日志的一方必须把它保留为**不完整历史**，不能推断完成或失败，也不能重放。逐条输出不进 record——输出环只在宿主进程内存里。
+
 ### 派生模型历史
 
 ```text

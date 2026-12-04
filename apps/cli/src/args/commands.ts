@@ -4,7 +4,7 @@
  * @module @new-harness/cli/args/commands
  */
 
-import type { AttachmentsArgs, BrowserArgs, EvalArgs, ExportArgs, ForkArgs, ModesArgs, ProfileArgs, ProvidersArgs, ReplayArgs, RpcArgs, SearchArgs, SessionsArgs, SettingsArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
+import type { AttachmentsArgs, BrowserArgs, EvalArgs, ExportArgs, ForkArgs, JobsArgs, ModesArgs, ProfileArgs, ProvidersArgs, ReplayArgs, RpcArgs, SearchArgs, SessionsArgs, SettingsArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
 
 /**
  * 解析 browser 参数：`browser open <url>` 或 `browser shot <url> [--out <file>]`。
@@ -595,4 +595,61 @@ export function parseProfile(rest: readonly string[]): ProfileArgs {
       profile,
       ...(home === undefined ? {} : { home }),
     }
+}
+
+/**
+ * 解析 jobs 参数：`jobs [list] [--session <id>] [--json]`、
+ * `jobs output <id> [--offset <n>]`、`jobs kill <id>`。
+ *
+ * 历史任务只从会话记录里读；`output` / `kill` 的实时执行只存在于 chat REPL，
+ * 独立进程里没有注册表——这两个动作在这里只解析参数，由调用方如实报告。
+ * @param rest - 子命令之后的参数。
+ * @returns jobs 参数。
+ */
+export function parseJobs(rest: readonly string[]): JobsArgs {
+  let action: JobsArgs['action'] = 'list'
+  let jobId: string | undefined
+  let offset: number | undefined
+  let json = false
+  let sessionId: string | undefined
+  let home: string | undefined
+  let profile: string | undefined
+  for (let index = 0; index < rest.length; index += 1) {
+    const flag = rest[index]!
+    if (flag === '--json') {
+      json = true
+    } else if (flag === '--home' || flag === '--profile' || flag === '--session') {
+      const value = rest[index + 1]
+      if (value === undefined) throw new Error(`option "${flag}" needs a value`)
+      if (flag === '--home') home = value
+      else if (flag === '--profile') profile = value
+      else sessionId = value
+      index += 1
+    } else if (flag === '--offset') {
+      const value = rest[index + 1]
+      if (value === undefined) throw new Error('option "--offset" needs a value')
+      if (!/^\d+$/.test(value)) throw new Error('option "--offset" must be a non-negative integer')
+      offset = Number(value)
+      index += 1
+    } else if (flag.startsWith('--')) {
+      throw new Error(`unknown option "${flag}" for jobs`)
+    } else if (action === 'list' && (flag === 'output' || flag === 'kill')) {
+      action = flag
+    } else if (jobId === undefined) {
+      jobId = flag
+    } else {
+      throw new Error(`unexpected argument "${flag}" for jobs`)
+    }
+  }
+  if (action !== 'list' && jobId === undefined) throw new Error(`jobs ${action} needs a job id`)
+  return {
+    command: 'jobs',
+    action,
+    ...(jobId === undefined ? {} : { jobId }),
+    ...(offset === undefined ? {} : { offset }),
+    json,
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(home === undefined ? {} : { home }),
+    ...(profile === undefined ? {} : { profile }),
+  }
 }

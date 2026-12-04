@@ -8,6 +8,7 @@ import type {
   Effort,
   InspectorTab,
   Job,
+  JobOutput,
   Mention,
   ModelInfo,
   Notification,
@@ -15,22 +16,17 @@ import type {
   Project,
   Session,
   SettingsTab,
-  SubAgentRun,
   ThemeMode,
   Toast,
-  Automation,
   ViewId,
   FileNode,
   Preferences,
   ServiceState,
 } from './types'
 import {
-  automationSeed,
   fileTreeSeed,
-  jobSeed,
   notificationSeed,
   projectSeed,
-  subAgentSeed,
 } from './seed'
 import { downloadText, uid } from './format'
 import {
@@ -39,9 +35,12 @@ import {
   createHarnessSession,
   deleteHarnessSession,
   forkRun,
+  killHarnessJob,
+  listHarnessJobs,
   listHarnessModels,
   listHarnessSessions,
   listHarnessWorkspaces,
+  readHarnessJobOutput,
   readHarnessServiceStatus,
   readHarnessSession,
   readRun,
@@ -76,9 +75,6 @@ interface Persisted {
   density: Density
   motion: boolean
   projects: Project[]
-  automations: Automation[]
-  jobs: Job[]
-  subAgents: SubAgentRun[]
   notifications: Notification[]
   activeProjectId: string
   activeSessionId: string
@@ -106,9 +102,17 @@ interface UIState {
   projects: Project[]
   sessions: Session[]
   models: ModelInfo[]
-  automations: Automation[]
+  /**
+   * 任务页的数据：后台任务的实时投影（当前会话自己的 + 无主任务）。
+   *
+   * 只来自 `/api/jobs`，不再有种子数据；`jobsError` 记录最近一次刷新失败，
+   * `jobsLoaded` 区分“还没拉取”与“拉到了空列表”。
+   */
   jobs: Job[]
-  subAgents: SubAgentRun[]
+  /** 最近一次任务刷新失败的原因；成功后清空。 */
+  jobsError?: string
+  /** 至少成功拉取过一次任务列表。 */
+  jobsLoaded: boolean
   notifications: Notification[]
   activityBySession: Record<string, ActivityEvent[]>
   files: FileNode[]
@@ -172,6 +176,12 @@ interface UIState {
   stopRun: (sessionId?: string) => void
   respondApproval: (approvalId: string, decision: 'approved' | 'denied' | 'always') => void
   answerQuestion: (questionId: string, answers: string[]) => void
+  /** 拉取当前会话可见的后台任务（`/api/jobs`）。 */
+  refreshJobs: () => Promise<void>
+  /** 停止一个运行中的任务；历史任务会被宿主拒绝。 */
+  killJob: (id: string) => Promise<void>
+  /** 读一个任务的保留输出（绝对偏移，不消耗模型游标）。 */
+  readJobOutput: (id: string, offset?: number) => Promise<JobOutput>
   setModel: (modelId: string) => void
   setEffort: (effort: Effort) => void
   setDraftMode: (mode: string) => void
@@ -775,9 +785,9 @@ export const useUIStore = create<UIState>()((set, get) => {
     projects: saved?.projects ?? projectSeed,
     sessions: [],
     models: [],
-    automations: saved?.automations ?? automationSeed,
-    jobs: saved?.jobs ?? jobSeed,
-    subAgents: saved?.subAgents ?? subAgentSeed,
+    // 任务只来自 `/api/jobs`；初始为空，任务页自己拉取。
+    jobs: [],
+    jobsLoaded: false,
     notifications: saved?.notifications ?? notificationSeed,
     activityBySession: {},
     files: fileTreeSeed,
@@ -1630,6 +1640,35 @@ export const useUIStore = create<UIState>()((set, get) => {
       }))
       get().pushToast('已记录你的选择', 'info')
     },
+    refreshJobs: async () => {
+      const sessionId = get().activeSessionId
+      try {
+        const jobs = await listHarnessJobs(sessionId === '' ? undefined : sessionId)
+        set({ jobs, jobsLoaded: true, jobsError: undefined })
+      } catch (error) {
+        set({
+          jobsError: error instanceof Error ? error.message : String(error),
+          jobsLoaded: true,
+        })
+      }
+    },
+    killJob: async (id) => {
+      const sessionId = get().activeSessionId
+      try {
+        await killHarnessJob(sessionId === '' ? undefined : sessionId, id)
+        await get().refreshJobs()
+      } catch (error) {
+        get().pushToast(
+          `停止任务失败：${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        )
+        await get().refreshJobs()
+      }
+    },
+    readJobOutput: async (id, offset = 0) => {
+      const sessionId = get().activeSessionId
+      return await readHarnessJobOutput(sessionId === '' ? undefined : sessionId, id, offset)
+    },
     setModel: (modelId) => {
       const activeSessionId = get().activeSessionId
       const session = get().sessions.find((entry) => entry.id === activeSessionId)
@@ -1746,9 +1785,6 @@ function persistWorkspace() {
     density: state.density,
     motion: state.motion,
     projects: state.projects,
-    automations: state.automations,
-    jobs: state.jobs,
-    subAgents: state.subAgents,
     notifications: state.notifications,
     activeProjectId: state.activeProjectId,
     activeSessionId: state.activeSessionId,

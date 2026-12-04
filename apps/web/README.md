@@ -48,6 +48,7 @@ A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile
 - `POST /api/session/plan` with `{ active: boolean }` — switch the session's plan mode and return `{ sessionId, plan }`. While active the next request's system prompt gains a plan policy section (the tool catalog is unchanged), and `exit_plan_mode` submits the plan for review through the approval overlay: approval leaves plan mode, rejection keeps it and returns feedback. Plan review reuses the `approval` SSE event and `POST /api/approval { id, allow }` (`allow: true` approves);
 - `GET /api/profile` — the profile snapshot `{ name, dir, bundles, rows, sessionRows, warnings }`: `bundles` keep declaration order, `rows`/`sessionRows` are the composed row ids in mount order (profile + bundle `compose` applied), and `warnings` merges profile-resolution and compose warnings, including a failed hot reload. Requires the same authorization as `/api/*`; non-GET is `405`;
 - `GET /api/sessions`, `GET /api/turns` — saved sessions and a session's turn summaries;
+- `GET /api/jobs`, `GET /api/jobs/<id>/output?offset=`, `POST /api/jobs/<id>/kill` — background jobs visible to this session (live plus history folded from the record), retained output read by offset (never consuming the model cursor), and stopping on the user's behalf. The owner fence is enforced by the job registry through `x-session-id`; historical jobs have no output ring, so the output route answers `unavailable`. The tasks page polls `/api/jobs` every 2 s because the host has no session-wide push channel;
 - `GET /api/modes`, `GET|DELETE /api/modes/:name`, `POST /api/modes`, `POST /api/modes/validate` — list (with `builtin`/`nodes`), read, delete, save, validate a mode;
 - `GET /api/subagents`, `POST /api/subagents/stop`, `GET|POST /api/subagents/mode` — active child agents, stop, default child mode;
 - `GET /api/plugins`, `POST /api/plugins/reload|disable|enable` — plugin list and lifecycle;
@@ -62,6 +63,8 @@ A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile
 One message is processed at a time; a second concurrent POST gets `409`.
 
 The workbench composer recognises a `/plan` prefix: `/plan` and `/plan off` only switch plan mode and are never sent to the model, while `/plan <message>` switches the mode first and then sends the rest as an ordinary message (`/plan` and `/plan off` do not send attachments; they stay in the composer). While plan mode is active a notice strip appears above the composer, and an `exit_plan_mode` review shows up as a plan card in the conversation; only "approve and execute" leaves plan mode.
+
+The workbench "Tasks" page is real data: it lists background jobs visible to the current session (status, output bytes, start time and duration), opens a live job's output (reading `/api/jobs/<id>/output`, which never consumes the model cursor) and stops it; history rows show lifecycle facts only, with the output pane explicitly reporting that output is unavailable. Empty, load-failure and missing-settlement (`unknown`) states are all real — no seeded jobs or demo automations remain.
 
 ## Options
 
@@ -83,6 +86,7 @@ The workbench composer recognises a `/plan` prefix: `/plan` and `/plan off` only
 - Single user, one active session; opened sessions stay cached in `SessionHost`, so switching does not rebuild the harness. A profile change rebuilds only the active session (same session id) and disposes the other cached harnesses. Bearer token optional on a loopback bind, required on any other bind; no accounts, no TLS.
 - Model switching is session-level: `POST /api/session/model` writes the session header and applies from the next request; after a refresh the client shows it from `provider`/`model`/`reasoningEffort` in `/api/sessions`. A switch to an unconfigured provider or a model outside the catalog still succeeds; the error surfaces from `ctx.llm` at call time.
 - Plan mode is session-level too: `POST /api/session/plan` writes the session header and `/api/sessions` exposes `plan` after a refresh. Review only exists through this page's approval overlay; without a browser connection the review hangs until it times out and is treated as a rejection (plan mode stays). Neither `/plan` nor `/plan <message>` ever enters the model history.
+- Jobs live only in the host process: `/api/jobs` can list history, but a restart loses the output rings and `/output` answers `unavailable` for history rows; the tasks page polls instead of receiving pushes.
 - Shell approval is a per-request Allow/Deny in the page; `--yes` auto-allows. `ask_user` has no dialog because the host passes no `ask` handler.
 - Search: at startup `TAVILY_API_KEY` or `SEARXNG_URL` (first match) provides `web_search`; with neither, the tool is not registered.
 - The client is served from `apps/client/dist`; a missing build fails startup (no fallback page). A dropped stream does not reconnect.

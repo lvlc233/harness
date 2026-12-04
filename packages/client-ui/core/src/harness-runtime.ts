@@ -270,6 +270,165 @@ export async function setHarnessPlanMode(sessionId: string, active: boolean): Pr
   return body.plan
 }
 
+/** `GET /api/jobs` 的一行任务；与宿主 `JobRow` 的形状一致。 */
+export type HarnessJob = {
+  /** 稳定任务 id。 */
+  id: string
+  /** 任务类型。 */
+  kind: string
+  /** 一行标签。 */
+  label: string
+  /** 状态；`unknown` 表示日志里只有 job/start。 */
+  status: 'running' | 'stopping' | 'completed' | 'killed' | 'failed' | 'unknown'
+  /** 退出码。 */
+  exitCode?: number | null
+  /** 启动时间。 */
+  startedAt: number
+  /** 结算时间。 */
+  endedAt?: number
+  /** 结算说明。 */
+  detail?: string
+  /** 拥有会话；无主任务省略。 */
+  owner?: string
+  /** 是否有实时输出环。 */
+  live: boolean
+  /** 累计输出字节数。 */
+  outputBytes?: number
+  /** 环里保留的字节数。 */
+  retainedBytes?: number
+}
+
+/** `GET /api/jobs/:id/output` 的响应；与宿主 `JobOutputPayload` 一致。 */
+export type HarnessJobOutput = {
+  /** 任务 id。 */
+  id: string
+  /** 任务状态。 */
+  status: HarnessJob['status']
+  /** 是否有实时输出环。 */
+  live: boolean
+  /** 读到的文本。 */
+  output: string
+  /** 起始绝对字节偏移。 */
+  from: number
+  /** 结束绝对字节偏移。 */
+  nextOffset: number
+  /** 因环淘汰读不到的字节数。 */
+  lostBytes: number
+  /** 累计输出字节数。 */
+  outputBytes: number
+  /** 历史任务没有输出环时为 true。 */
+  unavailable?: boolean
+  /** 不可用原因。 */
+  reason?: string
+}
+
+/**
+ * 校验宿主返回的一行任务；形状不对直接报错，不静默丢弃。
+ * @param value - 原始值。
+ * @returns 收窄后的任务行。
+ */
+function parseHarnessJob(value: unknown): HarnessJob {
+  if (value === null || typeof value !== 'object') throw new Error('任务行必须是对象')
+  const row = value as Record<string, unknown>
+  if (typeof row.id !== 'string' || typeof row.kind !== 'string' || typeof row.label !== 'string') {
+    throw new Error('任务行缺少 id/kind/label')
+  }
+  const statuses = new Set(['running', 'stopping', 'completed', 'killed', 'failed', 'unknown'])
+  if (typeof row.status !== 'string' || !statuses.has(row.status)) {
+    throw new Error(`任务 "${row.id}" 的状态无效：${String(row.status)}`)
+  }
+  if (typeof row.startedAt !== 'number' || typeof row.live !== 'boolean') {
+    throw new Error(`任务 "${row.id}" 缺少 startedAt/live`)
+  }
+  return {
+    id: row.id,
+    kind: row.kind,
+    label: row.label,
+    status: row.status as HarnessJob['status'],
+    ...(typeof row.exitCode === 'number' || row.exitCode === null ? { exitCode: row.exitCode } : {}),
+    startedAt: row.startedAt,
+    ...(typeof row.endedAt === 'number' ? { endedAt: row.endedAt } : {}),
+    ...(typeof row.detail === 'string' ? { detail: row.detail } : {}),
+    ...(typeof row.owner === 'string' ? { owner: row.owner } : {}),
+    live: row.live,
+    ...(typeof row.outputBytes === 'number' ? { outputBytes: row.outputBytes } : {}),
+    ...(typeof row.retainedBytes === 'number' ? { retainedBytes: row.retainedBytes } : {}),
+  }
+}
+
+/**
+ * 列出会话可见的后台任务：`GET /api/jobs`。
+ *
+ * 宿主把所有会话自己的任务与无主任务合并返回；别人的任务不会出现。
+ * @param sessionId - 目标会话；省略时用宿主当前会话。
+ * @param signal - 可选取消信号。
+ * @returns 按启动时间从新到旧的任务行。
+ */
+export async function listHarnessJobs(sessionId?: string, signal?: AbortSignal): Promise<HarnessJob[]> {
+  if (sessionId !== undefined) await ensureSession(sessionId)
+  const headers = sessionId === undefined ? undefined : { 'x-session-id': sessionId }
+  const body = await request<{ jobs?: unknown }>('/jobs', { ...(headers === undefined ? {} : { headers }), signal })
+  if (!Array.isArray(body.jobs)) throw new Error('本地 Harness 服务没有返回任务列表。')
+  return body.jobs.map((entry) => parseHarnessJob(entry))
+}
+
+/**
+ * 读一个任务的保留输出：`GET /api/jobs/:id/output?offset=`。
+ *
+ * 这是人类观察路径，不消耗模型游标；历史任务会返回 `unavailable`。
+ * @param sessionId - 目标会话。
+ * @param id - 任务 id。
+ * @param offset - 起始绝对字节偏移。
+ * @returns 输出投影。
+ */
+export async function readHarnessJobOutput(
+  sessionId: string | undefined,
+  id: string,
+  offset = 0,
+): Promise<HarnessJobOutput> {
+  if (sessionId !== undefined) await ensureSession(sessionId)
+  const query = new URLSearchParams({ offset: String(offset) })
+  const body = await request<Record<string, unknown>>(
+    `/jobs/${encodeURIComponent(id)}/output?${query.toString()}`,
+    sessionId === undefined ? {} : { headers: { 'x-session-id': sessionId } },
+  )
+  if (typeof body.output !== 'string' || typeof body.from !== 'number' || typeof body.nextOffset !== 'number') {
+    throw new Error('本地 Harness 服务没有返回任务输出。')
+  }
+  return {
+    id: typeof body.id === 'string' ? body.id : id,
+    status: typeof body.status === 'string' ? body.status as HarnessJob['status'] : 'unknown',
+    live: body.live === true,
+    output: body.output,
+    from: body.from,
+    nextOffset: body.nextOffset,
+    lostBytes: typeof body.lostBytes === 'number' ? body.lostBytes : 0,
+    outputBytes: typeof body.outputBytes === 'number' ? body.outputBytes : 0,
+    ...(body.unavailable === true ? { unavailable: true } : {}),
+    ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+  }
+}
+
+/**
+ * 停止一个任务：`POST /api/jobs/:id/kill`。
+ *
+ * 宿主按 owner 校验可见性；别人的或历史任务会被拒绝。
+ * @param sessionId - 目标会话。
+ * @param id - 任务 id。
+ * @returns 宿主返回的结局与任务行。
+ */
+export async function killHarnessJob(sessionId: string | undefined, id: string): Promise<{ outcome: 'requested' | 'already-finished'; job: HarnessJob }> {
+  if (sessionId !== undefined) await ensureSession(sessionId)
+  const body = await request<{ outcome?: unknown; job?: unknown }>(
+    `/jobs/${encodeURIComponent(id)}/kill`,
+    { method: 'POST', ...(sessionId === undefined ? {} : { headers: { 'x-session-id': sessionId } }) },
+  )
+  if (body.outcome !== 'requested' && body.outcome !== 'already-finished') {
+    throw new Error('本地 Harness 服务没有返回停止结果。')
+  }
+  return { outcome: body.outcome, job: parseHarnessJob(body.job) }
+}
+
 /**
  * 上传一张图片到 `POST /api/attachments`。
  *

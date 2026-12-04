@@ -168,6 +168,10 @@ export function statusLabel(status: string) {
     denied: '已拒绝',
     always: '始终允许',
     active: '进行中',
+    stopping: '停止中',
+    completed: '已完成',
+    killed: '已停止',
+    unknown: '状态未知',
   }
   return map[status] ?? status
 }

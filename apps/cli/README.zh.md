@@ -84,6 +84,9 @@ REPL 内：
 
 - `/exit`——退出；
 - `/session`——打印当前会话 id；
+- `/jobs`——列出本进程可见的后台任务（自己的 + 无主任务），带状态、输出字节数与 owner；
+- `/job <id>`——读该任务模型游标之后的新输出（会推进游标），并打印结算说明；
+- `/job kill <id>`——停止并等结算（原因 `cancelled by the user`）；
 - `/help`——列出命令；
 - `/plan`——进入计划模式（会话级状态，写进会话头；下一轮请求的系统提示词多一段计划策略，工具目录不变）；
 - `/plan off`——退出计划模式；
@@ -93,6 +96,10 @@ REPL 内：
 计划模式激活时模型可以调用 `exit_plan_mode` 提交计划：CLI 先打印计划原文，再问 `approve plan? [y/N]`。回答 `y` 退出计划模式并返回 `{"approved":true}`；回答其它内容会再问一行可选的反馈，计划模式保持、工具结果带反馈。拒绝或没有交互输入时 `exit_plan_mode` 失败关闭。`/plan`、`/plan off` 与评审提示本身都不进模型历史。
 
 REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底），所以管道/脚本一次写入多行（`/plan`、消息、`y`）也能按顺序被消费；这在写自动化脚本或端到端冒烟时用得到。
+
+### 任务
+
+`new-harness jobs [--session <id>] [--json]` 从会话记录里折叠 `job/start` / `job/end`，列出历史任务（id、kind、状态、退出码、起止时间）；只有 start 没有 end 的任务状态是 `unknown`——不完整历史，不推断完成或失败。`jobs output <id>` / `jobs kill <id>` 需要**活着的宿主进程**：独立 CLI 进程没有任务注册表，命令会明确报错并提示改用 chat REPL 的 `/job` 或 Web 任务页。
 
 ## Options
 
@@ -170,3 +177,4 @@ cost  4 USD
 - 一个进程一个会话；没有会话选择器。
 - 计划模式需要交互评审：`run` 一次性入口与非 TTY 的 `rpc` 没有评审通道，模型调到 `exit_plan_mode` 会失败关闭（计划模式保持）；`chat` 的评审走终端提问。
 - `/plan` 与 `/plan off` 不接受附件（CLI 本身没有附件输入）；`/plan <message>` 只发送文本。
+- 任务只在 chat 进程里可控：`/jobs`、`/job`、`/job kill` 只在 chat REPL 有效；`new-harness jobs` 读历史，`jobs output|kill` 在独立进程里如实报错。进程退出时仍在运行的任务会被取消，但 teardown 的 `job/end` 可能来不及落盘（历史保持 `unknown`）。

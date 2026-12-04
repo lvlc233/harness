@@ -40,6 +40,9 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `GET /api/session` → `{ sessionId, home, selection, plan }`；`selection` 是该会话当前的 `{ provider, model, reasoningEffort? }`，`plan` 是计划模式是否激活；
 - `POST /api/session/model`，body `{ provider, model, reasoningEffort? }` → `{ selection }`：切换既有会话的模型选择。缺 `provider`/`model`、或 `reasoningEffort` 为空串时 `400`；会话没打开时 `404`；写会话头失败时 `500`。运行中允许切换：切换从下一次模型请求生效，正在流式执行的请求保持启动时的选择；
 - `POST /api/session/plan`，body `{ active: boolean }` → `{ sessionId, plan }`：切换会话的计划模式。`active` 不是布尔值 `400`，会话没打开 `404`，写会话头失败 `500`。运行中允许切换：从下一次请求生效（系统提示词多/少一段计划策略；工具目录不变）；
+- `GET /api/jobs` → `{ schemaVersion, available, jobs }`：当前会话可见的后台任务（自己的 + 无主任务），按启动时间从新到旧。实时行来自 `ctx.jobs`（`live: true`，带输出字节数）；进程里没有的任务从会话 record 的 `job/start` / `job/end` 折叠出来（`live: false`）。只有 start 没有 end 的行状态是 `unknown`：不完整历史，不推断、不重放。`available: false` 表示 harness 没挂载任务注册表；
+- `GET /api/jobs/<id>/output?offset=` → 按绝对字节偏移读保留输出，**不消耗模型游标**：`{ id, status, live, output, from, nextOffset, lostBytes, outputBytes }`。历史任务没有输出环，返回 `unavailable: true` 与原因（输出只在内存里）；未知或不可见 id 返回 `404`，`offset` 不是非负整数返回 `400`；
+- `POST /api/jobs/<id>/kill` → `{ outcome: 'requested' | 'already-finished', job }`：代用户停止一个任务（原因 `cancelled by the user`）。未知或不可见 id 返回 `404`，只有历史记录、进程里已不在运行的任务返回 `409`；`already-finished` 表示任务早已结算。owner 校验由注册表按 `x-session-id` 强制，别人的任务同样按不存在处理；
 - `GET /api/turns` → `{ turns }`，来自 session projection；
 - `GET /api/health` → `{ ok: true }`；
 - `POST /api/attachments`，body `{ mediaType, data, name?, kind? }` → `{ ref }`；body 里的 `data` 是 base64。`kind: 'file'`（或省略 `kind` 且 `mediaType` 非图片类型）走 `ctx.attachments.putFile()`，存成带必需 `name` 的文件引用；其余按图片走 `put()`。附件错误按 `400`（形状/base64 非法）、`413`（过大）、`415`（类型不支持）、`507`（存储配额超限）映射；
@@ -57,7 +60,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 
 ## Understand the implementation
 
-处理器先按 `requireLoopbackHost` 校验 Host（必须是 loopback 名字，否则 `403 host not allowed`），再对改变状态的方法做同源判定：`Origin` 或 `Sec-Fetch-Site` 指向别的来源时直接 403；两个头都没有（curl、SDK）放行——浏览器跨站写请求至少会带其中一个。然后调用 `authorize`，失败统一 401；再按方法与路径分发。宿主提供 `harnessFor` 时，请求可用 `x-session-id`（或 `?sessionId=`）指定已打开会话；未知 id 返回 404。模型切换直接调 `Harness.selectModel()`、计划模式切换调 `Harness.setPlanMode()`：body 形状先校验成 400，持久化或写头失败是 500；`busySessions` 不拦它们，因为切换的语义本来就是「下一次请求生效」。同一会话并发 Chat 返回 409，订阅 `loop/delta`、`record/append`、`agent/error` 与审批 broker，发送提示词，等 idle，取消订阅，最后发 `done`。`createApprovalBroker()` 把挂起的 `approve` 回调变成 SSE `approval` 事件，计划评审用同一通道（`onPlanPrompt` 推送 `kind: 'plan'` 的提示，`resolve()` 共用一份挂起表）；客户端回应后 resolve，断开或轮次结束会拒绝剩余请求。客户端断开连接会取消当轮。附件按原始 body 读取，由宿主自己的 `attach.ts` 保存（`<cwd>/attachments/<name>`，这是旧的文件上传路径，与消息附件引用不同）。消息附件走会话的 `ctx.attachments`：`POST /api/attachments` 校验 JSON body 后交给 `put()` 或 `putFile()`；`GET /api/attachments/<sha256>` 在查询串给出非图片 `mediaType` 时走 `readFile()`，否则按四种允许的图片 mediaType 依次 `has()`，命中后 `read()` 再返回字节。轮次查询用 `@new-harness/session-projection` 投影当前 record。
+处理器先按 `requireLoopbackHost` 校验 Host（必须是 loopback 名字，否则 `403 host not allowed`），再对改变状态的方法做同源判定：`Origin` 或 `Sec-Fetch-Site` 指向别的来源时直接 403；两个头都没有（curl、SDK）放行——浏览器跨站写请求至少会带其中一个。然后调用 `authorize`，失败统一 401；再按方法与路径分发。宿主提供 `harnessFor` 时，请求可用 `x-session-id`（或 `?sessionId=`）指定已打开会话；未知 id 返回 404。模型切换直接调 `Harness.selectModel()`、计划模式切换调 `Harness.setPlanMode()`：body 形状先校验成 400，持久化或写头失败是 500；`busySessions` 不拦它们，因为切换的语义本来就是「下一次请求生效」。同一会话并发 Chat 返回 409，订阅 `loop/delta`、`record/append`、`agent/error` 与审批 broker，发送提示词，等 idle，取消订阅，最后发 `done`。`createApprovalBroker()` 把挂起的 `approve` 回调变成 SSE `approval` 事件，计划评审用同一通道（`onPlanPrompt` 推送 `kind: 'plan'` 的提示，`resolve()` 共用一份挂起表）；客户端回应后 resolve，断开或轮次结束会拒绝剩余请求。任务路由把 `harness.ctx.get('jobs')` 与 `harness.record.events()` 合并：实时注册表优先，历史只补进程里已经不在的任务；每次读取都带调用方会话 id，owner 围栏由注册表本身执行。客户端断开连接会取消当轮。附件按原始 body 读取，由宿主自己的 `attach.ts` 保存（`<cwd>/attachments/<name>`，这是旧的文件上传路径，与消息附件引用不同）。消息附件走会话的 `ctx.attachments`：`POST /api/attachments` 校验 JSON body 后交给 `put()` 或 `putFile()`；`GET /api/attachments/<sha256>` 在查询串给出非图片 `mediaType` 时走 `readFile()`，否则按四种允许的图片 mediaType 依次 `has()`，命中后 `read()` 再返回字节。轮次查询用 `@new-harness/session-projection` 投影当前 record。
 
 ## Further Exploration
 
@@ -85,6 +88,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - **模型切换不校验可用性。** `POST /api/session/model` 只校验形状；provider 未配置或模型不在目录里由下一次请求的 `ctx.llm` 报错，与「目录名仅供呈现」一致。
 - **同一时刻只处理一条 chat。** 没有队列；第二个请求得到 409。模型切换与计划模式切换不受这条限制。
 - **计划评审复用审批通道。** broker 用 `askPlan()` 推一条 `kind: 'plan'` 的提示，客户端仍用 `POST /api/approval { id, allow }` 回应；没有 broker 时宿主不提供评审，`exit_plan_mode` 由 harness 层失败关闭。回应体里没有反馈字段（v1 的拒绝就是拒绝）。
+- **任务输出只在宿主进程里。** `/api/jobs` 能列出历史任务（从 record 折叠），但 `/output` 对历史行只返回 `unavailable`；进程重启后输出不可恢复。`known` 之外的历史状态保持 `unknown`，不猜完成/失败。
 - **没有 WebSocket 或可恢复流。** 断开即取消，没有恢复游标。
 - **鉴权是回调。** token 语义留在宿主。
 - **没有 CORS 或 TLS。** 部署问题不在这个包。

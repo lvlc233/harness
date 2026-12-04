@@ -61,6 +61,7 @@ test('1) 行集合、顺序与 profileBundle 声明', () => {
     'tool-search',
     'tool-git',
     'jobs',
+    'workspace-snapshot',
     'todo',
     'ask-user',
     'skills',

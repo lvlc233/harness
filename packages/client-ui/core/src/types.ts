@@ -339,45 +339,49 @@ export interface ModelInfo {
   note?: string
 }
 
-export interface Automation {
-  id: string
-  name: string
-  schedule: string
-  description: string
-  enabled: boolean
-  lastRun: string
-  nextRun: string
-  runs: number
-  tone: 'info' | 'success' | 'warning' | 'danger'
-}
+/** 后台任务的状态；`unknown` 表示日志里只有 job/start、没有 job/end。 */
+export type JobStatus = 'running' | 'stopping' | 'completed' | 'killed' | 'failed' | 'unknown'
 
+/** 任务页里的一行后台任务（`/api/jobs` 的投影）。 */
 export interface Job {
+  /** 稳定任务 id。 */
   id: string
-  title: string
-  kind: 'background' | 'subagent' | 'automation'
-  status: 'running' | 'done' | 'failed' | 'queued'
-  agent: string
+  /** 任务类型，例如 shell。 */
+  kind: string
+  /** 一行可读标签。 */
+  label: string
+  /** 状态。 */
+  status: JobStatus
+  /** 退出码；没有进程或历史缺失时省略。 */
+  exitCode?: number | null
+  /** 启动时间（epoch 毫秒）。 */
   startedAt: number
-  durationSec: number
-  tokens: number
-  progress: number
-  detail: string
-  sessionId?: string
-  startedLabel: string
+  /** 结算时间（epoch 毫秒）。 */
+  endedAt?: number
+  /** 结算说明。 */
+  detail?: string
+  /** 拥有任务的会话 id；无主任务省略。 */
+  owner?: string
+  /** 是否仍由宿主进程跟踪（有输出环、可停止）。 */
+  live: boolean
+  /** 累计输出字节数。 */
+  outputBytes?: number
+  /** 有界环里保留的输出字节数。 */
+  retainedBytes?: number
 }
 
-export interface SubAgentRun {
+/** `GET /api/jobs/:id/output` 的投影。 */
+export interface JobOutput {
   id: string
-  name: string
-  role: string
-  model: string
-  status: 'running' | 'done' | 'failed' | 'queued'
-  progress: number
-  tokens: number
-  task: string
-  startedAt: number
-  step: string
-  parentId?: string
+  status: JobStatus
+  live: boolean
+  output: string
+  from: number
+  nextOffset: number
+  lostBytes: number
+  outputBytes: number
+  unavailable?: boolean
+  reason?: string
 }
 
 export interface ActivityEvent {

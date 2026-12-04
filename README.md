@@ -126,14 +126,14 @@ record 里持久化 `turn/start`、`step/start`、`request/header`（provider/mo
 
 `@new-harness/host-api` 拥有 `/api/*` 与 SSE，`@new-harness/host-sessions` 管理当前 harness；`apps/web` 组装、端口、静态服务。
 
-`apps/client` 是工作台前端（React + Vite）：`npm run build:client` 产出 `apps/client/dist`，`apps/web` 只服务这份产物；产物缺失时启动直接报错（先构建，或用 `HARNESS_DIST` 指向一个带 `index.html` 的目录）。会话、对话、文件、模式、插件、子代理与用量走当前 `/api`；只有任务视图仍是只读演示数据（seed），不发请求。`/api` 由宿主提供给前端与其它客户端：
+`apps/client` 是工作台前端（React + Vite）：`npm run build:client` 产出 `apps/client/dist`，`apps/web` 只服务这份产物；产物缺失时启动直接报错（先构建，或用 `HARNESS_DIST` 指向一个带 `index.html` 的目录）。会话、对话、文件、模式、插件、子代理、用量与任务都走当前 `/api`。`/api` 由宿主提供给前端与其它客户端：
 
 - 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划模式）、`GET /api/sessions`、`GET /api/history`、`GET /api/turns`
 - 对话：`POST /api/chat`（SSE：`delta` / `tool` / `tool-result` / `approval` / `error` / `done`）、`POST /api/approval`
-- 工作台：`GET /api/status`、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型与构成阶段的 token/成本）
+- 工作台：`GET /api/status`、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型与构成阶段的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`
 - 其余：`/api/modes`、`/api/plugins`、`/api/subagents`
 
-新工作台仍保留的分支 / 重试 / 改名 / 删除 / 置顶没有后端路由，操作会明确报“当前后端未接入”（resume 没有入口）。旧内联页已删除，`apps/web` 只服务构建产物。本轮已删除压缩、检查点、还原/提交、终端执行、新建 Harness、添加工作区等假成功入口，也删掉了 MCP/技能/钩子演示页；任务仍是只读 DEMO，模式/插件/子代理/用量都走真实后端。
+新工作台仍保留的分支 / 重试 / 改名 / 删除 / 置顶没有后端路由，操作会明确报“当前后端未接入”（resume 没有入口）。旧内联页已删除，`apps/web` 只服务构建产物。本轮已删除压缩、检查点、还原/提交、终端执行、新建 Harness、添加工作区等假成功入口，也删掉了 MCP/技能/钩子演示页；模式、插件、子代理、用量、计划模式与任务都走真实后端。
 
 UI 按挂载点拆成 `@new-harness/client-ui-*` 包：`core`（store/类型/运行时）、`kit`（弹窗与基础件）、`shell`（骨架）、`chat`、`inspector`、`files`、`tasks`、`insights`、`extensions`、`settings`、`terminal`、`palette`。内容区不是静态 import，而是 **UI 行**：每个包导出 `manifest = { id, slot, component }`，`apps/client/src/ui` 负责装配：
 
@@ -189,7 +189,7 @@ export default function apply(api) {
 - session 格式：只有一个当前版本（`SESSION_FORMAT_VERSION = 2`），读到其它版本直接报错、不做迁移；没有 v3、格式目录或 sqlite 后端
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
 - scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；模式还不能声明 scoped 工具
-- 前端工作台：聊天、会话、文件、模式（设置 → 模式：列出/校验/编辑/删除/用模式新建会话）、插件（扩展：列出/重载/禁用/启用）、子代理（右侧面板：活跃列表/停止/默认子模式）、用量（按模型与构成阶段的 token/成本）、计划模式（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）接当前后端；tasks 为只读演示数据（seed）；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），权限控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
+- 前端工作台：聊天、会话、文件、模式（设置 → 模式：列出/校验/编辑/删除/用模式新建会话）、插件（扩展：列出/重载/禁用/启用）、子代理（右侧面板：活跃列表/停止/默认子模式）、用量（按模型与构成阶段的 token/成本）、计划模式（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（`/api/jobs`：真实列表/输出/停止，历史任务只保留生命周期事实）接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），权限控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
 
 ### 多 agent
 

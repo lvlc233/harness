@@ -45,7 +45,8 @@ Rows, in mount order, with the option that switches each off (the switch rows al
 | `tool-fs` | `read_file`, `write_file`, `list_dir` | always on |
 | `tool-search` | `find_files`, `search_text` | always on |
 | `tool-git` | `git_status`, `git_diff`, `git_log` | always on |
-| `jobs` | `job_start`/`job_output`/`job_kill` | always on |
+| `jobs` | the `ctx.jobs` registry plus `job_start`/`job_list`/`job_output`/`job_kill` | always on |
+| `workspace-snapshot` | `workspace_snapshot_create`/`list`/`diff`/`restore` over `<home>/workspace-snapshots` | always on |
 | `todo` | `todo_write`, `todo_read` | always on |
 | `ask-user` | `ask_user` | no `ask` callback |
 | `skills` | `skill_list`, `skill_load` from `<home>/skills` | `skills: false` or row `config: { "enabled": false }` |

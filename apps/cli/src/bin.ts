@@ -42,6 +42,7 @@ import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
 import { harnessOptionsFromProfile } from './harness-options.ts'
 import { KNOWN_COMMANDS, parseArgs, shadowedProfileWarning } from './args.ts'
+import { foldJobHistory, liveJobsOf, renderJobHistory, renderLiveJobs } from './jobs.ts'
 import { reloadProfileHarness } from './profile-reload.ts'
 import { parsePlanCommand } from './plan.ts'
 import { entryArg, entryBaseHome, entryPositional, launchProfile } from './entry.ts'
@@ -689,6 +690,29 @@ async function main(): Promise<void> {
     return
   }
 
+  if (parsed.command === 'jobs') {
+    const sessionId = parsed.sessionId ?? (await listSessions(dataHome))[0]?.id
+    if (sessionId === undefined) {
+      stdout.write(`no sessions in ${dataHome}\n`)
+      return
+    }
+    const rows = foldJobHistory(await readSessionEvents(dataHome, sessionId))
+    if (parsed.json) {
+      stdout.write(JSON.stringify({ session: sessionId, jobs: rows }, null, 2) + '\n')
+      return
+    }
+    stdout.write(`session ${sessionId}\n`)
+    stdout.write(renderJobHistory(rows))
+    if (parsed.action !== 'list') {
+      // 独立进程没有活体注册表：输出环与停止只存在于 chat REPL / Web 宿主进程。
+      stdout.write(
+        'jobs output/kill need the live process that owns the job; run them in chat (/job <id>, /job kill <id>) or use the Web tasks page\n',
+      )
+      process.exitCode = 1
+    }
+    return
+  }
+
   if (parsed.command === 'settings') {
     if (parsed.action === 'show') {
       stdout.write(JSON.stringify(await loadSettings(dataHome), null, 2) + '\n')
@@ -1030,7 +1054,7 @@ async function main(): Promise<void> {
     if (text.length === 0) continue
     if (text === '/exit' || text === '/quit') break
     if (text === '/help') {
-      stdout.write('Commands: /exit, /help, /session, /commands, /plan [off|<message>]; custom commands from <home>/commands\n')
+      stdout.write('Commands: /exit, /help, /session, /jobs, /job <id>, /job kill <id>, /commands, /plan [off|<message>]; custom commands from <home>/commands\n')
       continue
     }
     if (text === '/commands') {
@@ -1040,6 +1064,45 @@ async function main(): Promise<void> {
     }
     if (text === '/session') {
       stdout.write(`${harness.sessionId}\n`)
+      continue
+    }
+    // `/jobs` 列出本进程可见的任务；`/job <id>` 读模型游标后的新输出；
+    // `/job kill <id>` 停止并等结算。历史任务在 `new-harness jobs` 里看。
+    if (text === '/jobs') {
+      const service = liveJobsOf(harness.ctx)
+      if (service === undefined) stdout.write('(jobs service is not mounted)\n')
+      else stdout.write(renderLiveJobs(service.list(harness.sessionId)))
+      continue
+    }
+    const jobCommand = /^\/job(?:\s+([\s\S]*))?$/.exec(text)
+    if (jobCommand !== null) {
+      const rest = (jobCommand[1] ?? '').trim()
+      const service = liveJobsOf(harness.ctx)
+      if (service === undefined) {
+        stdout.write('[job] jobs service is not mounted\n')
+        continue
+      }
+      if (rest === '') {
+        stdout.write('usage: /job <id> | /job kill <id>\n')
+        continue
+      }
+      if (rest.startsWith('kill ')) {
+        const id = rest.slice('kill '.length).trim()
+        try {
+          const job = await service.kill(id, harness.sessionId, 'cancelled by the user')
+          stdout.write(`[job ${job.id}] ${job.status}${job.detail === undefined ? '' : ` · ${job.detail}`}\n`)
+        } catch (error) {
+          stdout.write(`[job] ${describe(error)}\n`)
+        }
+        continue
+      }
+      try {
+        const read = service.read(rest, harness.sessionId)
+        stdout.write(`[job ${rest}] ${read.job.status}${read.job.detail === undefined ? '' : ` · ${read.job.detail}`}\n`)
+        stdout.write(`${read.output}${read.lostBytes > 0 ? `\n[lost ${read.lostBytes} bytes to the output ring]` : ''}\n`)
+      } catch (error) {
+        stdout.write(`[job] ${describe(error)}\n`)
+      }
       continue
     }
     // `/plan` 是内建命令：它切换会话级计划模式，命令本身绝不作为消息发给模型。

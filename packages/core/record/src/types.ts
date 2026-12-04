@@ -192,6 +192,44 @@ export interface RecordEventMap {
      */
     blocks?: readonly MessageBlock[]
   }
+  /**
+   * 一个后台任务的注册；由任务注册表在启动提交时同步追加。
+   *
+   * 同一 id 的 `job/end` 缺失表示结算没有被记录（进程在任务结束前退出/崩溃）：
+   * 读日志的一方必须把它当成**不完整历史**，不能推断它是完成还是失败，也不能
+   * 重放执行。
+   */
+  'job/start': {
+    /** 任务 id，形如 `<kind>-<16 位小写十六进制>`。 */
+    id: string
+    /** 任务类型，例如 `shell`。 */
+    kind: string
+    /** 一行可读标签；不承载命令输出。 */
+    label: string
+    /** 启动时间（epoch 毫秒），与事件时间同源。 */
+    startedAt: number
+    /** 发起任务的工具名；可省略。 */
+    tool?: string
+  }
+  /**
+   * 一个后台任务的结算；同一 id 至多一条。
+   *
+   * 状态只记结算事实：`completed` 表示正常结束（退出码可能非 0），`killed` 表示
+   * 被取消（模型、用户或 teardown），`failed` 表示生产方报告失败（启动失败、
+   * 取消异常等）。逐条输出的历史不在这里，输出环只在内存。
+   */
+  'job/end': {
+    /** 与 `job/start` 相同的任务 id。 */
+    id: string
+    /** 结算状态。 */
+    status: 'completed' | 'killed' | 'failed'
+    /** 进程退出码；没有进程或不可用时省略。 */
+    exitCode?: number | null
+    /** 结算时间（epoch 毫秒）。 */
+    endedAt: number
+    /** 结算说明，例如取消原因；没有时省略。 */
+    detail?: string
+  }
 }
 
 /** {@link RecordEventMap} 中声明的全部 event 类型。 */

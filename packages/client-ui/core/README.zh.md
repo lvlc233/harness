@@ -43,6 +43,8 @@ const view = useUIStore((state) => state.view)
 
 计划模式同样有客户端一侧的入口：`setHarnessPlanMode(sessionId, active)` 走 `POST /api/session/plan`，`/api/sessions` 的 `plan` 被读成会话的 `planMode`。store 的 `sendMessage()` 在把内容交给运行之前先识别 `/plan` 前缀（`planCommandOf()`）：`/plan` 与 `/plan off` 只切换状态、不产生消息，`/plan <message>` 先切状态再发剩余正文；hero 首屏只记 `draftPlan`，建会话时写进会话头。计划评审与命令审批共用同一个 SSE `approval` 事件，事件带 `plan` 时归约成计划卡（`toolKind === 'plan'`）。
 
+后台任务走 `harness-runtime` 的三个函数：`listHarnessJobs()`（`GET /api/jobs`，返回实时行与 record 折叠出的历史行，历史行 `live: false`）、`readHarnessJobOutput()`（`GET /api/jobs/<id>/output?offset=`，人类观察，不消耗模型游标）、`killHarnessJob()`（`POST /api/jobs/<id>/kill`）。store 的 `refreshJobs()` 把结果放进 `jobs` 并记录 `jobsError`/`jobsLoaded`；`killJob()` 与 `readJobOutput()` 只在用户操作时调用。任务状态没有种子数据，也没有本地乐观更新——页面如实显示宿主返回的内容。
+
 ## Further Exploration
 
 - [`apps/client` 行解析](../../../apps/client/src/ui/rows.ts)——默认行如何解析与覆盖。
@@ -71,6 +73,7 @@ const view = useUIStore((state) => state.view)
 - `ModelInfo` 只带展示用字段，没有模型的 `reasoningEfforts` 元数据；推理强度选项由 `Composer` 固定三档。
 - `/plan` 前缀识别是纯字符串匹配（小写、行首）；`/plan off` 之外的参数都当消息正文，不支持斜杠命令参数解析或补全。
 - 计划评审卡只支持批准/拒绝，没有「继续计划并附反馈」的输入框（v1）；拒绝即拒绝，反馈字段仅命令行入口提供。
+- 任务列表靠轮询 `/api/jobs`（任务页 2 秒一次），没有推送通道；只有成功拉取过才是 `jobsLoaded`，失败保留 `jobsError` 并显示在页面上。
 
 ## Dev Note
 

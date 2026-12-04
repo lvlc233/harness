@@ -43,6 +43,81 @@ export interface StatusPayload {
   readonly plan?: boolean
 }
 
+/** `GET /api/jobs` 里的一行任务。 */
+export interface JobRow {
+  /** 稳定任务 id。 */
+  readonly id: string
+  /** 任务类型，例如 `shell`。 */
+  readonly kind: string
+  /** 一行可读标签。 */
+  readonly label: string
+  /**
+   * 状态：运行中的实时状态，或从 record 折叠出来的历史结算状态。
+   *
+   * `unknown` 表示日志里只有 `job/start`、没有 `job/end`：这是不完整历史，
+   * 不能推断成完成或失败，也不能重放。
+   */
+  readonly status: 'running' | 'stopping' | 'completed' | 'killed' | 'failed' | 'unknown'
+  /** 退出码；没有进程或历史里没有记录时省略。 */
+  readonly exitCode?: number | null
+  /** 启动时间（epoch 毫秒）。 */
+  readonly startedAt: number
+  /** 结算时间；未结算或历史缺失时省略。 */
+  readonly endedAt?: number
+  /** 结算说明。 */
+  readonly detail?: string
+  /** 拥有任务的会话 id；省略表示无主。 */
+  readonly owner?: string
+  /** 任务是否仍由本进程的注册表跟踪（有输出环、可停止）。 */
+  readonly live: boolean
+  /** 累计输出字节数；历史行没有输出环时省略。 */
+  readonly outputBytes?: number
+  /** 有界环里保留的输出字节数；历史行省略。 */
+  readonly retainedBytes?: number
+}
+
+/** `GET /api/jobs` 的载荷。 */
+export interface JobsPayload {
+  /** 载荷版本；当前为 1。 */
+  readonly schemaVersion: 1
+  /** 本 harness 是否挂载了任务注册表。 */
+  readonly available: boolean
+  /** 当前会话可见的任务：自己的任务加无主任务，按启动时间从新到旧。 */
+  readonly jobs: readonly JobRow[]
+}
+
+/** `GET /api/jobs/:id/output` 的载荷。 */
+export interface JobOutputPayload {
+  /** 任务 id。 */
+  readonly id: string
+  /** 任务状态。 */
+  readonly status: JobRow['status']
+  /** 是否有实时输出环（历史任务没有）。 */
+  readonly live: boolean
+  /** 读到的文本；历史任务为空。 */
+  readonly output: string
+  /** 这段文本起始的绝对字节偏移。 */
+  readonly from: number
+  /** 这段文本结束的绝对字节偏移。 */
+  readonly nextOffset: number
+  /** 因环淘汰而读不到的字节数。 */
+  readonly lostBytes: number
+  /** 累计输出字节数。 */
+  readonly outputBytes: number
+  /** 没有实时输出环时为 true，`reason` 说明原因。 */
+  readonly unavailable?: boolean
+  /** 不可用原因。 */
+  readonly reason?: string
+}
+
+/** `POST /api/jobs/:id/kill` 的载荷。 */
+export interface JobKillPayload {
+  /** `requested` 表示已发出取消并等结算，`already-finished` 表示任务早已结算。 */
+  readonly outcome: 'requested' | 'already-finished'
+  /** 结算后的任务行。 */
+  readonly job: JobRow
+}
+
 /**
  * `GET /api/models` 里一个模型的能力元数据。
  *
@@ -352,8 +427,165 @@ export interface UsagePayload {
   readonly unknownCalls: number
 }
 
-/** `createHarnessApi()` 的选项。 */
-export interface HarnessApiOptions {
+/** 任务注册表返回的一份投影（与 `@new-harness/jobs` 的 `JobView` 结构一致）。 */
+interface JobServiceView {
+  /** 任务 id。 */
+  readonly id: string
+  /** 任务类型。 */
+  readonly kind: string
+  /** 一行标签。 */
+  readonly label: string
+  /** 拥有会话；无主任务省略。 */
+  readonly owner?: string
+  /** 实时状态。 */
+  readonly status: 'running' | 'stopping' | 'completed' | 'killed' | 'failed'
+  /** 退出码。 */
+  readonly exitCode?: number | null
+  /** 启动时间。 */
+  readonly startedAt: number
+  /** 结算时间。 */
+  readonly endedAt?: number
+  /** 累计输出字节数。 */
+  readonly outputBytes: number
+  /** 环里保留的字节数。 */
+  readonly retainedBytes: number
+  /** 结算说明。 */
+  readonly detail?: string
+}
+
+/** 任务注册表里 host-api 用到的最小形状；不 import jobs 包的类型。 */
+interface JobServiceLike {
+  /**
+   * 列出调用方可见的任务。
+   * @param owner - 调用方会话 id。
+   */
+  list(owner?: string): readonly JobServiceView[]
+  /**
+   * 取一个可见任务。
+   * @param id - 任务 id。
+   * @param owner - 调用方会话 id。
+   */
+  get(id: string, owner?: string): JobServiceView | undefined
+  /**
+   * 按绝对偏移读保留输出，不推进模型游标。
+   * @param id - 任务 id。
+   * @param owner - 调用方会话 id。
+   * @param offset - 起始绝对字节偏移。
+   */
+  readAt(id: string, owner?: string, offset?: number): {
+    readonly job: JobServiceView
+    readonly output: string
+    readonly from: number
+    readonly nextOffset: number
+    readonly lostBytes: number
+  }
+  /**
+   * 取消任务并等结算。
+   * @param id - 任务 id。
+   * @param owner - 调用方会话 id。
+   * @param reason - 取消原因。
+   */
+  kill(id: string, owner?: string, reason?: string): Promise<JobServiceView>
+}
+
+/**
+ * 把注册表投影转成 API 行。
+ * @param view - 注册表投影。
+ * @returns API 行。
+ */
+function jobRowOf(view: JobServiceView): JobRow {
+  return {
+    id: view.id,
+    kind: view.kind,
+    label: view.label,
+    status: view.status,
+    ...(view.exitCode === undefined ? {} : { exitCode: view.exitCode }),
+    startedAt: view.startedAt,
+    ...(view.endedAt === undefined ? {} : { endedAt: view.endedAt }),
+    ...(view.detail === undefined ? {} : { detail: view.detail }),
+    ...(view.owner === undefined ? {} : { owner: view.owner }),
+    live: true,
+    outputBytes: view.outputBytes,
+    retainedBytes: view.retainedBytes,
+  }
+}
+
+/**
+ * 从会话 record 折叠历史任务行。
+ *
+ * 只认 `job/start` / `job/end`；只有 start 没有 end 的行状态是 `unknown`——
+ * 不完整历史不能被推断成完成或失败，也不参与重放。
+ * @param events - 会话 record 事件。
+ * @returns 任务 id → 历史行。
+ */
+function historyJobRows(events: readonly { readonly type: string; readonly time: number; readonly data: unknown }[]): Map<string, JobRow> {
+  const rows = new Map<string, JobRow>()
+  for (const event of events) {
+    if (!isRecord(event.data)) continue
+    const data = event.data
+    if (event.type === 'job/start') {
+      if (typeof data.id !== 'string' || typeof data.kind !== 'string' || typeof data.label !== 'string') continue
+      rows.set(data.id, {
+        id: data.id,
+        kind: data.kind,
+        label: data.label,
+        status: 'unknown',
+        startedAt: typeof data.startedAt === 'number' ? data.startedAt : event.time,
+        live: false,
+      })
+      continue
+    }
+    if (event.type !== 'job/end') continue
+    if (typeof data.id !== 'string') continue
+    const current = rows.get(data.id)
+    if (current === undefined) continue
+    const status = data.status === 'completed' || data.status === 'killed' || data.status === 'failed'
+      ? data.status
+      : 'unknown'
+    rows.set(data.id, {
+      ...current,
+      status,
+      ...(typeof data.exitCode === 'number' || data.exitCode === null ? { exitCode: data.exitCode } : {}),
+      ...(typeof data.endedAt === 'number' ? { endedAt: data.endedAt } : {}),
+      ...(typeof data.detail === 'string' ? { detail: data.detail } : {}),
+    })
+  }
+  return rows
+}
+
+/**
+ * 合并实时任务与历史任务：实时行优先，历史行补上已不在进程里的任务。
+ * @param live - 注册表实时行。
+ * @param history - record 折叠出来的历史行。
+ * @returns 按启动时间从新到旧的行。
+ */
+function mergeJobRows(live: readonly JobRow[], history: ReadonlyMap<string, JobRow>): JobRow[] {
+  const merged = [...live]
+  const liveIds = new Set(live.map((row) => row.id))
+  for (const [id, row] of history) {
+    if (!liveIds.has(id)) merged.push(row)
+  }
+  return merged.sort((left, right) => right.startedAt - left.startedAt)
+}
+
+/**
+ * 从 `/api/jobs/<id>/<suffix>` 里解出任务 id。
+ * @param pathname - 请求路径。
+ * @param suffix - 末尾动作段，例如 `/output` 或 `/kill`。
+ * @returns 任务 id；路径形状不对时为 undefined。
+ */
+function decodeJobId(pathname: string, suffix: string): string | undefined {
+  const raw = pathname.slice('/api/jobs/'.length, pathname.length - suffix.length)
+  if (raw === '' || raw.includes('/')) return undefined
+  try {
+    const id = decodeURIComponent(raw)
+    return id === '' ? undefined : id
+  } catch {
+    return undefined
+  }
+}
+
+/** `createHarnessApi()` 的选项。 */export interface HarnessApiOptions {
   /** 当前 harness，或返回当前 harness 的函数（多会话宿主）。 */
   readonly harness: Harness | (() => Harness)
   /** 鉴权回调；返回 false 时 API 统一 401。缺省放行。 */
@@ -920,6 +1152,109 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 200, { selection: await harness.selectModel(next) })
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/jobs') {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          const service = harness.ctx.get('jobs') as JobServiceLike | undefined
+          const live = (service?.list(harness.sessionId) ?? []).map((view) => jobRowOf(view))
+          const history = historyJobRows(harness.record.events())
+          json(response, 200, {
+            schemaVersion: 1,
+            available: service !== undefined,
+            jobs: mergeJobRows(live, history),
+          } satisfies JobsPayload)
+          return
+        }
+        if (request.method === 'GET' && url.pathname.startsWith('/api/jobs/') && url.pathname.endsWith('/output')) {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          const id = decodeJobId(url.pathname, '/output')
+          if (id === undefined) {
+            json(response, 404, { error: 'job not found' })
+            return
+          }
+          const rawOffset = url.searchParams.get('offset')
+          const offset = rawOffset === null ? 0 : Number(rawOffset)
+          if (!Number.isInteger(offset) || offset < 0) {
+            json(response, 400, { error: 'offset must be a non-negative integer' })
+            return
+          }
+          const service = harness.ctx.get('jobs') as JobServiceLike | undefined
+          const view = service?.get(id, harness.sessionId)
+          if (service !== undefined && view !== undefined) {
+            const read = service.readAt(id, harness.sessionId, offset)
+            json(response, 200, {
+              id,
+              status: read.job.status,
+              live: true,
+              output: read.output,
+              from: read.from,
+              nextOffset: read.nextOffset,
+              lostBytes: read.lostBytes,
+              outputBytes: read.job.outputBytes,
+            } satisfies JobOutputPayload)
+            return
+          }
+          const history = historyJobRows(harness.record.events()).get(id)
+          if (history === undefined) {
+            json(response, 404, { error: 'job not found' })
+            return
+          }
+          // 输出环只在内存里：历史任务没有可观察的输出，明确报告而不是给假内容。
+          json(response, 200, {
+            id,
+            status: history.status,
+            live: false,
+            output: '',
+            from: 0,
+            nextOffset: 0,
+            lostBytes: 0,
+            outputBytes: history.outputBytes ?? 0,
+            unavailable: true,
+            reason: 'output is retained only in memory; no live job record exists. Programmatic callers should rely on the session record for lifecycle facts.',
+          } satisfies JobOutputPayload)
+          return
+        }
+        if (request.method === 'POST' && url.pathname.startsWith('/api/jobs/') && url.pathname.endsWith('/kill')) {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          const id = decodeJobId(url.pathname, '/kill')
+          if (id === undefined) {
+            json(response, 404, { error: 'job not found' })
+            return
+          }
+          const service = harness.ctx.get('jobs') as JobServiceLike | undefined
+          const view = service?.get(id, harness.sessionId)
+          if (service === undefined || view === undefined) {
+            const history = historyJobRows(harness.record.events()).get(id)
+            if (history === undefined) {
+              json(response, 404, { error: 'job not found' })
+              return
+            }
+            json(response, 409, { error: 'job is not running in this process' })
+            return
+          }
+          if (view.status !== 'running' && view.status !== 'stopping') {
+            json(response, 200, { outcome: 'already-finished', job: jobRowOf(view) } satisfies JobKillPayload)
+            return
+          }
+          try {
+            const killed = await service.kill(id, harness.sessionId, 'cancelled by the user')
+            json(response, 200, { outcome: 'requested', job: jobRowOf(killed) } satisfies JobKillPayload)
+          } catch (error) {
+            json(response, 404, { error: error instanceof Error ? error.message : String(error) })
           }
           return
         }

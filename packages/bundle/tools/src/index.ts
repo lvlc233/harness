@@ -3,8 +3,8 @@
  *
  * 行顺序等价于拆分前 `@new-harness/base` 单函数里的挂载顺序：
  * fs-provider → fs-observation → subprocess → tool-fs → tool-search → tool-git
- * → jobs → todo → ask-user → skills → mcp → lsp → session-tools → memory → web
- * → sandbox → shell-provider → tool-shell。
+ * → jobs → workspace-snapshot → todo → ask-user → skills → mcp → lsp → session-tools
+ * → memory → web → sandbox → shell-provider → tool-shell。
  *
  * provider 必须排在用它的工具前面：`tool-fs` 要 `ctx.fs`，`tool-shell` 要
  * `ctx.shell` 与 `ctx.subprocess`，`sandbox` 要在 `tool-shell` 之前把策略装上。
@@ -20,6 +20,7 @@ import { LocalFsProvider } from '@new-harness/fs-local'
 import { FsObservationPolicy } from '@new-harness/fs-observation'
 import { mountGitTools } from '@new-harness/tool-git'
 import { mountJobTools } from '@new-harness/jobs'
+import { mountWorkspaceSnapshotTools } from '@new-harness/workspace-snapshot'
 import { mountLspTools } from '@new-harness/lsp'
 import { mountMcpTools } from '@new-harness/mcp'
 import { mountMemoryTools } from '@new-harness/memory'
@@ -185,6 +186,13 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   {
     id: 'jobs',
     mount: (ctx, input) => mountJobTools(ctx, { cwd: input.cwd }),
+  },
+  {
+    id: 'workspace-snapshot',
+    mount: (ctx, input) => mountWorkspaceSnapshotTools(ctx, {
+      home: input.home,
+      cwd: input.cwd,
+    }),
   },
   {
     id: 'todo',

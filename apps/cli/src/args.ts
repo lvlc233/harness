@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseModes, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
+import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseJobs, parseModes, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 
 /**
@@ -18,6 +18,7 @@ import { parseRun } from './args/run.ts'
 export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'chat',
   'sessions',
+  'jobs',
   'search',
   'export',
   'turns',
@@ -158,6 +159,23 @@ export interface ModesArgs {
 export interface TurnsArgs {
   readonly command: 'turns'
   readonly sessionId: string
+  readonly home?: string
+  readonly profile?: string
+}
+
+/** 解析后的 jobs 参数。 */
+export interface JobsArgs {
+  readonly command: 'jobs'
+  /** `list` 读会话记录里的历史任务；`output` / `kill` 需要活跃的 chat 进程里的注册表。 */
+  readonly action: 'list' | 'output' | 'kill'
+  /** `output` / `kill` 的目标任务 id。 */
+  readonly jobId?: string
+  /** `output` 的起始绝对字节偏移。 */
+  readonly offset?: number
+  /** 打印结构化 JSON。 */
+  readonly json: boolean
+  /** 要读的会话；缺省取最近一条会话。 */
+  readonly sessionId?: string
   readonly home?: string
   readonly profile?: string
 }
@@ -316,6 +334,9 @@ Commands:
                       entry chat (default) | web | headless | sdk; acp is not available in this build
   chat                start a chat session
   sessions            list saved sessions
+  jobs [list] [--session <id>] [--json]  list background jobs recorded in a session log
+  jobs output <id> [--offset <n>]  read retained output (live chat session only)
+  jobs kill <id>      stop a job (live chat session only)
   search <query>      search saved sessions
   export <id>         export a saved session as Markdown
   turns <id>          list turn summaries from a saved session
@@ -468,7 +489,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | JobsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -476,6 +497,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Se
   // 没有子命令、直接以 flag 开头时按 chat 解析：`--profile x --dump-profile` 走这里。
   if (command !== undefined && command.startsWith('-')) return parseChat(argv)
   if (command === 'sessions') return parseSessions(rest)
+  if (command === 'jobs') return parseJobs(rest)
   if (command === 'search') return parseSearch(rest)
   if (command === 'settings') return parseSettings(rest)
   if (command === 'providers') return parseProviders(rest)

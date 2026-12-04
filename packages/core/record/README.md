@@ -65,6 +65,8 @@ record.events()     // readonly RecordEvent[], frozen, in seq order
 
 Besides the three message events, the loop writes durable lifecycle events: `turn/start { input, source? }`, `turn/end { steps, outcome }`, `step/start { index, phase?, node? }`, `step/end { index, toolCalls }`, `request/header { step, provider, model, tools? }`, and `assistant/attempt { step, outcome, error? }`. `request/header.tools` lists the tool names that step advertised to the model, in schema order, and is omitted when the step sent no tools — so a log without it keeps its old shape. `step/start.phase` is `think`, `react` or `gate` for steps run by a composition mode, and `step/start.node` is the skeleton node id; both are metadata only and do not change what the model sees. These events are logged but not projected into model history, so replay can reconstruct turn/step boundaries and each step's model route and tool surface without changing what the model sees.
 
+The job registry writes two background-task lifecycle events: `job/start { id, kind, label, startedAt, tool? }` and `job/end { id, status, exitCode?, endedAt, detail? }`, where `status` is `completed`, `killed` or `failed`. A start without a matching end means the settlement was never recorded (the process exited before the job finished): readers must keep that interval as **incomplete history**, not infer completion or failure and never replay it. Per-chunk output never enters the record — the output ring lives only in the host process.
+
 ### Derive model history
 
 ```text
