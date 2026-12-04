@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/tool-subagent` 注册面向模型的 `delegate` 工具。一次调用带 `{ prompt, label?, provider? }`；工具从 `ToolExecutionContext.caller` 解析调用方 agent，启动一次 subagent activation，等结果并在返回前释放 activation，把子 agent 的最终文本交给模型。它是一次性的：模型拿到回答，不拿到活动句柄。
+`@new-harness/tool-subagent` 注册面向模型的 subagent 工具：`delegate`（一次性）以及用于多轮子 agent 的 `subagent_start` / `subagent_send` / `subagent_stop`。`delegate` 带 `{ prompt, label?, provider? }`；它从 `ToolExecutionContext.agent` 解析调用方 agent，启动一次 activation，等结果并在返回前释放 activation，把子 agent 的最终文本交给模型。控制工具保持 activation 存活，交给模型的是 `childId` 而不是句柄。
 
 ## Table of Contents
 
@@ -55,6 +55,8 @@ await ctx.use(SubagentDelegateTool)
 
 loop 执行工具批时会自动传入调用方 agent；直接调 `ctx.tools.execute()` 需要自己传 `{ agent: <Agent> }`。
 
+多轮路径是显式的：`subagent_start { prompt, label?, preset?, model? }` 返回 `childId=<id>` 与第一条回答；`subagent_send { childId, content }` 追加一轮并等待；`subagent_stop { childId }` 释放 activation。只有 `delegate` 是一次性的。
+
 ## Understand the implementation
 
 ### Caller resolution
@@ -79,7 +81,7 @@ loop 执行工具批时会自动传入调用方 agent；直接调 `ctx.tools.exe
 
 ### What the model sees
 
-一个 `delegate` 工具，参数是 `prompt` 与可选的 `label` / `provider`；结果是子 agent 的最终文本。模型看不到子 agent 的 record、工具或中间步骤。
+一次性的 `delegate` 工具，参数是 `prompt` 与可选的 `label` / `provider`；结果是子 agent 的最终文本。控制工具（`subagent_start` / `subagent_send` / `subagent_stop`）暴露 `childId`，让模型继续或停止子 agent。模型看不到子 agent 的 record、工具或中间步骤。
 
 ### Token effect
 
@@ -91,12 +93,12 @@ loop 执行工具批时会自动传入调用方 agent；直接调 `ctx.tools.exe
 
 ## Known Limitations and Deferred Work
 
-- **只有一次性。** 返回前 activation 已释放，模型不能对同一个子 agent 追加输入。
-- **阻塞到结束。** 子 agent 轮次长，工具调用就一直挂着；没有后台 activation 模式。
+- **`delegate` 是一次性的，续轮走控制工具。** `delegate` 返回前释放 activation。`subagent_start` 保持 activation 存活并返回 `childId`；`subagent_send` / `subagent_stop` 按这个 id 操作。存活的 child id 只在当前工具实例内有效，重启或卸载后丢失。
+- **结果阻塞。** `delegate`、`subagent_start`、`subagent_send` 都会等子 agent 的回答；没有后台 activation 模式。
 - **只有文本结果。** `outputSchema` 与结构化结果没有暴露。
 - **provider 默认取第一个注册的。** 没有 per-agent 的 provider 偏好。
-- **没有取消工具。** 模型能停自己的工具调用，但不能中断别的 activation。
+- **停止是显式的。** `subagent_stop` 按 id 释放一个 activation；忘了调的父方会一直留着子 agent，直到运行时释放。
 
 ## Dev Note
 
-这个包把面向模型的适配面与 subagent 运行时分开：运行时拥有树与释放，工具只拥有 schema、调用方解析和一次性语义。将来需要 continuation，应该加控制工具（send/wait/interrupt），而不是让这个工具返回 handle。
+这个包把面向模型的适配面与 subagent 运行时分开：运行时拥有树与释放，工具只拥有 schema、调用方解析和一次性委派语义。多轮由控制工具（start/send/stop）暴露，`delegate` 本身仍不返回句柄。

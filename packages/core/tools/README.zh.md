@@ -193,8 +193,9 @@ maxParallelToolCalls not a positive integer    -> throws before any call runs
 - **结果只有文本与图片引用。** `ToolResult` 有 `content`、`isError`，以及可选的 `blocks` 数组（文本块或图片引用块）。没有结构化载荷、内联图片字节或流式结果；想返回图片的工具必须先用 `ctx.attachments` 把图片存好。
 - **没有单工具超时或重试。** 挂住的工具会一直占着 worker 槽位直到结算；注册表不加截止时间，也没有重试策略。
 - **abort 不会自己取消工具。** 注册表只转发信号并停止调度；无视 `context.signal` 的工具在整批拒绝之后还会继续跑。
+- **scoped 工具是显式的。** 声明可以带 `scope`；`@new-harness/plugin` 的 `api.declareTool(agent, definition)` 会自动绑定调用方 agent，其它调用方必须自己传 scope key——注册表不会从 Cordis 子 context 推断。
 - **并发上限是全局的。** `maxParallelToolCalls` 作用于整批而不是单个工具，多次 `execute()` 之间也没有限速或排队。
-- **声明对注册表全局可见。** 没有按 agent 或按轮次的工具可见性；过滤归调用方（context 层负责合并 schema）或另一个注册表。
+- **声明对注册表全局可见，但可见性能按 scope 过滤。** `restrict(scope, …)` 与 `ScopedTools` 让不同 agent scope 看到不同的工具面；没有按轮次的过滤。
 - **激活是注册表级的。** 一个 deferred 工具对整个注册表要么隐藏要么可见：一次 `activate()` 会作用到每个 scope 的 `schemas()`，没有按会话、按 agent 或按轮次的激活。需要隔离激活的调用方应把工具分到不同注册表里，用名字区分。
 - **deferred 没有产品级声明/激活入口。** 只有注册表 API 暴露 `deferred` 与 `activate()`；harness 里还没有哪一层会声明 deferred 工具或替模型切换激活，想要这两件事的调用方只能自己调 `declare(..., { deferred: true })` 与 `activate()`。
 - **deferred 是名字的属性，不是 scope 的。** deferred 标记与激活栈都按名字记，所以任意一层把某个名字标成 deferred，该名字在所有地方都默认隐藏，直到激活；不同 scope 里同名声明共享同一个激活计数。一个 scope 里标 deferred、另一个 scope 里同名却是 immediate 时，这个名字会整体隐藏到激活为止。释放某个名字的最后一条声明会一并清掉它的激活状态。

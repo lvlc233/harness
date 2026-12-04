@@ -40,6 +40,14 @@ export interface FsStat {
  */
 export abstract class FsService extends Service {
   /**
+   * 工作区根目录的绝对路径；有固定根的 provider 提供它。
+   *
+   * 可选：内存或远程实现可能没有单一根。需要把「模型给的路径」约束到工作区的
+   * consumer 先读它，取不到时自己兜底（例如用进程工作目录）。
+   */
+  readonly root?: () => string | undefined
+
+  /**
    * @param ctx - 拥有该 service 的 context。
    */
   constructor(ctx: Context) {

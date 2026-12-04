@@ -117,7 +117,7 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- **No tool adapter.** A `delegate` tool cannot be registered safely yet because tool execution carries only a `signal`, not the calling agent.
+- **No tool declarations here.** The runtime registers no tools; `delegate` (and the team tools) live in `@new-harness/tool-subagent` and call `ctx.subagents.startActivation()` with the calling agent taken from the tool context. A host that wants a different tool surface must add its own adapter.
 - **Provider owns creation.** This package does not create agents, records, or drivers; all of that is the provider's job.
 - **The tree is not this package's.** Depth and ancestry are delegated to `ctx.agentRelations`; if the edge is released, this runtime cannot answer for that child any more. `depthOf()` returns `undefined` for anything that is not a live child here.
 - **In memory only.** Neither the activation nodes nor the relation graph is persisted; a restart starts with no activations.

@@ -66,7 +66,7 @@ class DenyRm extends SandboxService {
 - **不执行文件系统约束。** `ctx.fs` provider 是分开的。
 - **没有资源限制。** CPU、内存、网络不在范围内。
 - **不协商能力。** provider 不能声明自己做了哪些检查。
-- **还没有 OS 后端。** ACL/容器 provider 是后续工作。
+- **还没有容器/AppContainer 后端。** 这个 seam 是策略门；`windows-low` 提供 CLI 完整性标签，AppContainer/容器隔离仍是后续工作。
 
 ## Dev Note
 

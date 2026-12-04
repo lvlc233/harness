@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/jobs` 挂载四个工具：`job_start`、`job_list`、`job_output`、`job_kill`。任务在工作目录执行 shell 命令，stdout/stderr 在内存累积到 256 KiB，暴露状态、退出码与时间戳。启动任务要过审批钩子；默认拒绝。
+`@new-harness/jobs` 挂载四个工具：`job_start`、`job_list`、`job_output`、`job_kill`。任务在工作目录执行 shell 命令，stdout/stderr 在内存累积到 256 KiB，暴露状态、退出码与时间戳。启动任务要过审批钩子；默认拒绝。审批之后命令还要过 sandbox（`agent.scopedSandbox` → `ctx.sandbox` → `sandbox` 选项）：root 与 deny 子串与 `run_command` 同一套规则，没有 sandbox 时拒绝启动而不是裸跑。
 
 ## Table of Contents
 

@@ -22,11 +22,20 @@ async function home() {
   return dir
 }
 
-test('1) 列出非空的 .md 预设', async () => {
+test('1) 列出非空的 .md 预设与内置模式', async () => {
   const dir = await home()
   const presets = await loadPresets(dir)
-  assert.deepEqual(presets.map((preset) => preset.name), ['coder'])
-  assert.match(presets[0]?.content ?? '', /concise coding agent/)
+  assert.deepEqual(presets.map((preset) => preset.name), [
+    'coder',
+    'plan-execute',
+    'react',
+    'review-critic',
+    'think-gate',
+  ])
+  const coder = presets.find((preset) => preset.name === 'coder')
+  assert.match(coder?.content ?? '', /concise coding agent/)
+  assert.equal(coder?.builtin, undefined)
+  assert.equal(presets.find((preset) => preset.name === 'react')?.builtin, true)
 })
 
 test('2) 读取指定预设', async () => {
@@ -43,9 +52,11 @@ test('3) 缺失、空文件与非法名字都报错', async () => {
   await assert.rejects(() => getPreset(dir, '../coder'), /invalid preset name/)
 })
 
-test('4) 没有预设目录时列表为空', async () => {
+test('4) 没有预设目录时列出内置模式', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'harness-preset-empty-'))
-  assert.deepEqual(await loadPresets(dir), [])
+  const presets = await loadPresets(dir)
+  assert.deepEqual(presets.map((preset) => preset.name), ['plan-execute', 'react', 'review-critic', 'think-gate'])
+  assert.ok(presets.every((preset) => preset.builtin === true))
 })
 
 test('5) front matter 选择模型、工具与只读', async () => {

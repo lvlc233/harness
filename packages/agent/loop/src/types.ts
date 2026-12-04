@@ -11,6 +11,53 @@ import type { LlmCallControls, LlmMessage, ModelRoute, ToolSchema } from '@new-h
 import type { RecordId } from '@new-harness/record'
 
 /**
+ * 所有可执行节点共有的配置；`stop` 不接受这些字段。
+ */
+export interface LoopNodeBase {
+  /** 节点 id，模式内唯一。 */
+  readonly id: string
+  /** 下一个节点 id；省略时走数组里的下一个。 */
+  readonly next?: string
+  /** 覆盖本轮默认 provider；省略时继承绑定路由。 */
+  readonly provider?: string
+  /** 覆盖本轮默认模型；省略时继承绑定路由。 */
+  readonly model?: string
+  /** 该节点的工具可见面；省略时沿用绑定的工具过滤。 */
+  readonly tools?: {
+    /** 只允许的工具名。 */
+    readonly allow?: readonly string[]
+    /** 拒绝的工具名；优先于 allow。 */
+    readonly deny?: readonly string[]
+  }
+  /** 该节点内最多跑几个 step；省略时只受本轮总预算约束。 */
+  readonly maxSteps?: number
+}
+
+/**
+ * 构成模式骨架里的一个节点。
+ *
+ * `think`/`gate` 是一次不提供工具的模型调用（gate 还会按输出路由到后续节点），
+ * `react` 是工具循环，`stop` 结束本轮。节点按数组顺序推进，跳转只能向前。
+ */
+export type LoopNode =
+  | (LoopNodeBase & {
+    readonly kind: 'think'
+    readonly prompt: string
+  })
+  | (LoopNodeBase & {
+    readonly kind: 'react'
+  })
+  | (LoopNodeBase & {
+    readonly kind: 'gate'
+    readonly prompt: string
+    readonly routes: Readonly<Record<string, string>>
+  })
+  | {
+    readonly id: string
+    readonly kind: 'stop'
+  }
+
+/**
  * loop driver 的创建负载：告诉这个 agent 往哪条 record 写、走哪个模型路由、
  * 用哪组显式生成参数。
  *
@@ -32,9 +79,22 @@ export interface LoopBinding {
   readonly controls?: LlmCallControls
   /** 一轮里允许的最大 step 数；缺省 8。 */
   readonly maxSteps?: number
+  /**
+   * 构成模式骨架：节点序列；缺省等价于 `[{ id: 'step1', kind: 'react' }]`。
+   *
+   * 每个节点的每次模型调用都算一个 step，共用 `maxSteps` 预算。
+   */
+  readonly skeleton?: readonly LoopNode[]
   /** 同一步内工具调用的并发上限；缺省由 tools 服务决定。 */
   readonly maxParallelToolCalls?: number
-  /** 组装前压缩历史的可选函数；缺省不压缩。 */
+  /**
+   * 组装前压缩历史的可选函数；缺省不压缩。
+   *
+   * 契约：没有改写输入时必须返回**同一个数组引用**（内建压缩器在预算内就是
+   * 原样返回）。loop 用引用比较判断是否改写：改写后的输出会写进
+   * `request/snapshot.compacted` 以便回放；未改写则回放从 record 重新派生。
+   * 返回内容相同的新数组会被当成改写（日志多存一份，但结果仍正确）。
+   */
   readonly compact?: (messages: readonly LlmMessage[]) => readonly LlmMessage[] | Promise<readonly LlmMessage[]>
   /** 本次组装可见工具 schema 的过滤器；缺省可见全部。 */
   readonly toolFilter?: (tool: ToolSchema) => boolean

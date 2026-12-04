@@ -68,7 +68,7 @@ Providers come before the tools that read them: `tool-fs` needs `ctx.fs`, `tool-
 
 Disabled rows return `undefined` instead of a no-op disposer: the row contract only registers a cleanup when there is something to clean up. Enabled rows return the disposer that the mount function already produced, so `ctx.fiber.dispose()` tears down tools, timers, and MCP/LSP clients in reverse mount order. `ask-user` and `web` are conditional on callbacks the entrance supplies (`ask`, `search`); without them the tool is simply absent, never a stub.
 
-`sandbox` reads `state.preset?.sandboxDeny` as the fallback for `options.sandboxDeny`, so this bundle must run after the core `session` row resolved the preset. `subprocess` and `sandbox` both branch on `sandbox: 'windows-low'`: that mode swaps in the low-integrity backends for both confinement and command execution. Only the `sandbox` row itself consumes its row `config` (`enabled`/`kind`/`deny`); `subprocess` stays option-driven, so a compose config that turns the sandbox row off does not change which subprocess backend is mounted.
+`sandbox` reads `state.preset?.sandboxDeny` as the fallback for `options.sandboxDeny`, so this bundle must run after the core `session` row resolved the preset. `sandbox: 'windows-low'` swaps in the low-integrity backends for both confinement and command execution. The effective mode is resolved once from the sandbox row `config` (`enabled`/`kind`) falling back to `options.sandbox`, and assembly folds that same value back into the options, so `subprocess` cannot pick a different backend than the mounted policy: turning the sandbox row off mounts no policy and also leaves `subprocess` on the local backend. The `config.deny` → `options.sandboxDeny` → preset `sandboxDeny` chain applies to both backends, windows-low included.
 
 ## Further Exploration
 
@@ -94,8 +94,9 @@ Removing or adding tools changes the request's tool list and therefore the promp
 
 ## Known Limitations and Deferred Work
 
-- **All-or-nothing conditions.** Each row is on/off from `HarnessOptions`; there is no per-tool filter inside a row (`guard` and preset `tools` handle visibility at execute time instead).
+- **All-or-nothing conditions.** Each row is on/off from `HarnessOptions`; there is no per-tool filter inside a row. Preset `tools` narrows the schema surface through the agent scope (`ScopedTools`), and `guard` runs at execute time.
 - **Preset-dependent rows.** `sandbox` reads the resolved preset; composing this bundle without the core `session` row silently loses the preset denylist.
+- **Sandbox off means no command execution.** With no sandbox provider mounted (`enabled: false`, `sandbox: false`, or the row deleted), `run_command` returns `sandbox unavailable: no sandbox provider mounted; command not run` and `job_start` rejects with `job rejected: no sandbox provider mounted` instead of running unconfined. That is deliberate: mount a sandbox provider to execute commands.
 - **Process-bound clients.** MCP and LSP rows start servers/processes; a failed server is handled by their packages, not here.
 - **No reordering.** The array is frozen; a caller wanting a different order composes its own list.
 

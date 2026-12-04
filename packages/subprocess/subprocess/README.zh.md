@@ -62,7 +62,7 @@ class Remote extends SubprocessService {
 - **流是 Node `Readable`。** 不是完全传输中立的进程 API。
 - **没有 PTY 或 stdin 辅助。** 需要时由 consumer 处理。
 - **不管理进程树。** kill shell 可能留下孙进程。
-- **没有沙箱语义。** 受限 provider 会实现这个接口。
+- **seam 本身没有沙箱语义。** 受限 provider（`windows-low`）实现了这个接口；隔离在 provider 里，不在 `spawn()` 里。
 - **退出码只做 `null` 归一。**
 
 ## Dev Note

@@ -26,14 +26,21 @@ import type { ModelRoute } from '@new-harness/llm'
 import type { PluginInfo } from '@new-harness/plugin'
 import type { Preset } from '@new-harness/preset'
 import { join } from 'node:path'
-import { DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, applyRows, loadBundles, resolveComposeRows } from '@new-harness/profile'
+import { DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, applyRows, loadBundles, profileOverrides, resolveComposeRows, sandboxModeFromConfig } from '@new-harness/profile'
 import type { RowMount } from '@new-harness/profile'
 import type { Record } from '@new-harness/record'
 import { scopeOf } from '@new-harness/scope'
 import type { Telemetry } from '@new-harness/telemetry'
 import { ScopedTools } from '@new-harness/tools'
+import { assembleHarnessOptions } from './options.ts'
 
 export { DEFAULT_ROUTE }
+export { assembleHarnessOptions, resolveHarnessOptions } from './options.ts'
+export type {
+  HarnessAssemblyInput,
+  HarnessExplicitLayer,
+  HarnessSettingsLayer,
+} from './options.ts'
 
 import type { HarnessOptions } from '@new-harness/bundle-core'
 
@@ -102,13 +109,13 @@ export interface ComposedHarness {
 }
 
 /**
- * 建一个行组装输入；目录解析只在这里做一次。
- * @param options - 入口选项。
+ * 建一个行组装输入；目录解析只在入口做一次。
+ * @param options - 入口选项（行 config 已折回）。
+ * @param cwd - 已解析的工作目录。
+ * @param home - 已解析的 harness home。
  * @returns 所有 bundle 行共享的输入。
  */
-function createComposeInput(options: HarnessOptions): BaseComposeInput {
-  const cwd = options.cwd ?? process.cwd()
-  const home = options.home ?? resolveHarnessHome(process.env, cwd)
+function createComposeInput(options: HarnessOptions, cwd: string, home: string): BaseComposeInput {
   return {
     options,
     cwd,
@@ -122,15 +129,38 @@ function createComposeInput(options: HarnessOptions): BaseComposeInput {
 }
 
 /**
+ * 把 `sandbox` 行的 config 折进入口选项。
+ *
+ * `subprocess` 行排在 `sandbox` 行前面、只读入口选项，行 config 只挂在行上时
+ * 会出现“sandbox 策略没装、子进程却按 windows-low 起”。这里按行 config 优先的
+ * 同一套语义（`sandboxModeFromConfig`）把生效模式写回选项，两个消费者拿到同一
+ * 个值；行没写 config 时选项原样返回，flag 照旧生效。
+ *
+ * @param options - 入口选项。
+ * @param rows - 组装后的行。
+ * @returns 行 config 已折回的选项；没有变化时返回原对象。
+ */
+function effectiveOptions<R>(options: HarnessOptions, rows: readonly RowMount<R>[]): HarnessOptions {
+  const sandboxRow = rows.find((row) => row.id === 'sandbox')
+  if (sandboxRow === undefined) return options
+  const sandbox = sandboxModeFromConfig(sandboxRow.config, options.sandbox)
+  return sandbox === options.sandbox ? options : { ...options, sandbox }
+}
+
+/**
  * 按 profile 的 `bundles` / `compose` 把行挂进 context，不打开会话也不建 agent。
  *
  * bundle 名缺省或为空时用 {@link DEFAULT_BUNDLE_NAMES}（core → tools → host），
  * 顺序就是拆分前单函数的挂载顺序：core 的 `session` 行先解析出路由与 preset，
  * tools 行才读得到 `state.preset`，host 行最后挂系统提示、插件与压缩。
  *
- * `compose` 覆盖在展开之后才生效，因此 `disabled` 能删掉任意 bundle 的行，
- * `insert` 能跨 bundle 重排。没有 `compaction` 行时 `compact` 为 undefined：
- * 只装 core 的 profile 也能跑，driver 不传压缩函数即可。
+ * profile 的覆盖链由 `profileOverrides()` 给出：`rows[]` 的 `config` / `disabled`
+ * 先打，`compose` 后打（同 id 时 `compose` 胜），因此 `disabled` 能删掉任意
+ * bundle 的行，`insert` 能跨 bundle 重排。没有 `compaction` 行时 `compact` 为
+ * undefined：只装 core 的 profile 也能跑，driver 不传压缩函数即可。
+ *
+ * 传进来的选项先过 {@link assembleHarnessOptions}：`{ profile }` 与已解析好的
+ * 入口结果都接受，前者补上 profile 行的能力开关与 route/generation。
  *
  * @param ctx - 新建的 harness context。
  * @param options - 目录、模型、会话与 prompt 选项。
@@ -140,16 +170,21 @@ export async function composeHarness(
   ctx: Context,
   options: HarnessOptions = {},
 ): Promise<ComposedHarness> {
-  const input = createComposeInput(options)
-  const names = options.profile !== undefined && options.profile.bundles.length > 0
-    ? options.profile.bundles
+  const resolvedOptions = assembleHarnessOptions(options)
+  const cwd = resolvedOptions.cwd ?? process.cwd()
+  const home = resolvedOptions.home ?? resolveHarnessHome(process.env, cwd)
+  const names = resolvedOptions.profile !== undefined && resolvedOptions.profile.bundles.length > 0
+    ? resolvedOptions.profile.bundles
     : DEFAULT_BUNDLE_NAMES
   // 装了插件的 bundle 先在 profile 目录的 node_modules 里解析，再回落到宿主。
   // profile 自带目录时以它为准：非默认 profile 的 data home 就是 profile 目录。
-  const profileDir = options.profile?.dir
-    ?? join(input.home, 'profiles', options.profile?.name ?? DEFAULT_PROFILE_NAME)
+  const profileDir = resolvedOptions.profile?.dir
+    ?? join(home, 'profiles', resolvedOptions.profile?.name ?? DEFAULT_PROFILE_NAME)
   const bundles = await loadBundles<BaseComposeInput, SessionComposeInput>(names, { baseDir: profileDir })
-  const composed = resolveComposeRows(bundles, options.profile?.compose ?? [])
+  const composed = resolveComposeRows(bundles, profileOverrides(bundles, resolvedOptions.profile))
+  // 行 config 折回选项必须在 applyRows 之前：行按 config 优先挂，读选项的行
+  // （subprocess）也要看到同一个值。
+  const input = createComposeInput(effectiveOptions(resolvedOptions, composed.rows), cwd, home)
   await applyRows(ctx, composed.rows, input)
   return {
     input,
@@ -173,8 +208,11 @@ export async function composeHarness(
  * @returns 装好的 harness。
  */
 export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
+  // 入口与 `{ profile }` 两种输入都先合成一遍：profile 行的能力开关、route 与
+  // generation 在这里补上，入口不再各算一份。
+  const resolvedOptions = assembleHarnessOptions(options)
   const ctx = new Context()
-  const composed = await composeHarness(ctx, options)
+  const composed = await composeHarness(ctx, resolvedOptions)
   const persistence = ctx.sessionPersistence
   const opened = await persistence.open(composed.requestedSession)
   if (opened.created) {
@@ -182,6 +220,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       provider: composed.route.provider,
       model: composed.route.model,
       ...(composed.preset?.name === undefined ? {} : { preset: composed.preset.name }),
+      ...(composed.preset?.skeleton === undefined ? {} : { skeleton: composed.preset.skeleton }),
     })
   }
   const harnessScope = ctx.scopes.root()
@@ -207,9 +246,12 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     driver: {
       record: opened.record.id,
       route: composed.route,
-      ...(options.generation === undefined ? {} : { controls: options.generation }),
+      ...(composed.input.options.generation === undefined
+        ? {}
+        : { controls: composed.input.options.generation }),
       ...(composed.compact === undefined ? {} : { compact: composed.compact }),
       ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
+      ...(preset?.skeleton === undefined ? {} : { skeleton: preset.skeleton }),
     },
   })
   const agentScope = scopeOf(agent.agent.ctx)

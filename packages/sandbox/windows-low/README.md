@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/sandbox-windows-low` implements `ctx.sandbox` for Windows. On construction it runs `icacls <root> /setintegritylevel (OI)(CI)L`, marking the workspace Low integrity; `prepare` rejects cwd outside the root. Combined with `subprocess-windows-low`, commands can write inside the workspace and are denied writes elsewhere. It does not restrict reads or network.
+`@new-harness/sandbox-windows-low` implements `ctx.sandbox` for Windows. On construction it runs `icacls <root> /setintegritylevel (OI)(CI)L`, marking the workspace Low integrity; `prepare` rejects cwd outside the root and commands containing a configured `deny` substring (same semantics as `sandbox-local` — low integrity only limits writes, not reads or network, so the command gate is still needed). Combined with `subprocess-windows-low`, commands can write inside the workspace and are denied writes elsewhere. It does not restrict reads or network.
 
 ## Table of Contents
 
@@ -28,14 +28,14 @@ English | [中文](README.zh.md)
 ```text
 import { WindowsLowSandboxProvider } from '@new-harness/sandbox-windows-low'
 
-new WindowsLowSandboxProvider(ctx, { root: cwd, labelRoot: true })
+new WindowsLowSandboxProvider(ctx, { root: cwd, deny: ['rm '], labelRoot: true })
 ```
 
 `base` mounts it with `sandbox: 'windows-low'`.
 
 ## Understand the implementation
 
-The constructor checks `process.platform === 'win32'`, resolves the root, and optionally labels it recursively with `icacls`. `prepare` resolves the requested cwd, computes `relative(root, cwd)`, and rejects paths with `..` or an absolute remainder. It returns the command unchanged. Labeling is a persistent ACL side effect on the workspace; opt out with `labelRoot: false` when another step owns labels.
+The constructor checks `process.platform === 'win32'`, resolves the root, and optionally labels it recursively with `icacls`. `prepare` resolves the requested cwd, computes `relative(root, cwd)`, and rejects paths with `..` or an absolute remainder; it then rejects commands containing any configured `deny` substring. It returns the command unchanged. Labeling is a persistent ACL side effect on the workspace — it is not reverted when the provider is disposed, and every low-integrity process on the machine can write the marked tree from then on; opt out with `labelRoot: false` when another step owns labels.
 
 ## Further Exploration
 

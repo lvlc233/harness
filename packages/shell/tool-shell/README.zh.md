@@ -65,7 +65,7 @@ mountShellTool(ctx, {
 
 ## Known Limitations and Deferred Work
 
-- **审批是唯一边界。** 命令可以 `cd` 出 `cwd` 或访问绝对路径；没有沙箱。
+- **命令文本不被解析。** `shell-local` 在 spawn 前调用 `ctx.sandbox.prepare()`：没有沙箱 provider 时命令不执行、结果是 `exit 126`（`sandbox unavailable: no sandbox provider mounted`）；挂载了 provider 时，root 外的 `cwd` 或命中的 deny 子串会被拒。命令字符串本身不检查，所以允许的 `cwd` 内的 `cd` 或绝对路径仍归策略层管——`sandbox-local` 是 spawn 前的策略门，不是 OS 隔离。
 - **输出合并。** stdout 与 stderr 混在一起，没有单独通道。
 - **kill 不保证整棵进程树。** 某些平台上子进程可能存活。
 - **审批串行。** 并行工具调用要互相等提示。
@@ -73,4 +73,6 @@ mountShellTool(ctx, {
 
 ## Dev Note
 
-工具不拥有策略：它只问 `approve` 并报告事实。这样 CLI 可以实现 y/n、白名单或未来的沙箱，而不需要改工具。
+工具不拥有策略：它只问 `approve` 并报告事实。这样 CLI 可以实现 y/n、白名单或沙箱策略，而不需要改工具。
+
+既没有 `approve`、也没有 per-agent 的 `scopedApproval`、也没有 `ctx.approval` 时，工具拒绝执行并返回 `no approval provider mounted; pass options.approve or --yes`：没配审批不等于允许。

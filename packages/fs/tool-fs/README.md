@@ -67,7 +67,7 @@ None.
 
 - **Text only.** Binary files and encodings other than UTF-8 are not handled.
 - **No edit/patch tool.** Writing replaces the whole file.
-- **No approval or sandbox.** The working-directory check is the only boundary; it is not a security sandbox.
+- **No approval or sandbox.** The boundaries are the fs provider root, the working-directory check, and `fs/observation` (read-before-write); none of them is a security sandbox.
 - **No ignore rules.** `list_dir` shows everything, including `.git` and `node_modules`.
 - **One working directory per mount.** Changing directories means mounting again.
 

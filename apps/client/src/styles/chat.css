@@ -2660,13 +2660,6 @@
   box-shadow: var(--glow), 0 10px 34px rgba(0, 0, 0, 0.2);
 }
 
-.composer.plan-mode {
-  border-color: var(--accent-line);
-  background:
-    linear-gradient(180deg, var(--accent-softer), transparent 52%),
-    var(--bg-elevated);
-}
-
 .composer.dragging {
   border-color: var(--accent);
   background: var(--accent-softer);

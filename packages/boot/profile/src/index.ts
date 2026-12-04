@@ -315,6 +315,46 @@ function readStringArray(
 }
 
 /**
+ * 从行 config 读 sandbox 的生效模式。
+ *
+ * 这是 `sandbox` 行语义的唯一实现：`rows[]` 映射成选项、bundle 的 `sandbox`
+ * 行挂 provider、`subprocess` 行选后端都调它。行 config 优先（`enabled: false`
+ * 关闭、`kind` 决定本地策略还是 windows-low），没写的字段回落 `fallback`。
+ *
+ * 参数里刻意不做校验：`rows[]` 在解析期已经校验过；`compose` 的 config 是用户
+ * 直接写的，按“能认的字段才认”宽容读取，拼错键由 `--dump-config-schema` 报。
+ *
+ * @param config - 行配置；缺省或空对象表示没写。
+ * @param fallback - 入口选项里的 sandbox 值。
+ * @returns 生效模式；两边都没指定时为 undefined。
+ */
+export function sandboxModeFromConfig(
+  config: Readonly<Record<string, unknown>> | undefined,
+  fallback: boolean | 'windows-low' | undefined,
+): boolean | 'windows-low' | undefined {
+  if (config?.enabled === false) return false
+  if (config?.kind === 'windows-low') return 'windows-low'
+  if (config?.kind === 'local') return true
+  if (config?.enabled === true) return true
+  return fallback
+}
+
+/**
+ * 从行 config 读 sandbox 的拒绝命令子串；没写或形状不对时回落入口选项。
+ * @param config - 行配置。
+ * @param fallback - 入口选项里的 `sandboxDeny`。
+ * @returns 拒绝子串；都没指定时为 undefined。
+ */
+export function sandboxDenyFromConfig(
+  config: Readonly<Record<string, unknown>> | undefined,
+  fallback: readonly string[] | undefined,
+): readonly string[] | undefined {
+  const deny = config?.deny
+  if (!Array.isArray(deny)) return fallback
+  return deny.every((item) => typeof item === 'string') ? (deny as readonly string[]) : fallback
+}
+
+/**
  * 把一行映射成选项；未知 id 返回空对象（忽略）。
  * @param row - 一行能力开关。
  * @param where - 报错定位前缀。
@@ -416,16 +456,14 @@ function rowOptions(row: ProfileRow, where: string): Partial<ProfileOptions> {
     }
     case 'sandbox': {
       assertKeys(config, ['enabled', 'kind', 'deny'], where)
-      const enabled = readBoolean(config, 'enabled', where)
+      // 先校验形状（错误带文件与行号），语义映射只有 sandboxModeFromConfig 一份。
+      readBoolean(config, 'enabled', where)
       const kind = readString(config, 'kind', where)
       if (kind !== undefined && kind !== 'local' && kind !== 'windows-low') {
         throw new Error(`${where}: config.kind must be "local" or "windows-low", got ${describeValue(kind)}`)
       }
       const deny = readStringArray(config, 'deny', where)
-      let sandbox: boolean | 'windows-low' | undefined
-      if (enabled === false) sandbox = false
-      else if (kind === 'windows-low') sandbox = 'windows-low'
-      else if (enabled === true || kind === 'local') sandbox = true
+      const sandbox = sandboxModeFromConfig(config, undefined)
       return {
         ...(sandbox === undefined ? {} : { sandbox }),
         ...(deny === undefined ? {} : { sandboxDeny: deny }),
@@ -621,6 +659,7 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
         dir: join(home, 'profiles', name),
         bundles: DEFAULT_BUNDLE_NAMES,
         compose: Object.freeze([]),
+        rowOverrides: Object.freeze([]),
         rows: BASE_ROWS,
         warnings: Object.freeze([]),
       }
@@ -668,12 +707,22 @@ export async function loadProfile(home: string, name: string = DEFAULT_PROFILE_N
 
   const resolved = resolveRows(BASE_ROWS, userRows)
   warnings.push(...resolved.warnings)
+  // `rows[]` 是能力开关，但它写的 config / disabled 对 bundle 里的同名行同样生效：
+  // 这里留一份补丁，组装期与 `compose` 并成一条覆盖链。只收真的改了东西的行；
+  // 未知 id 已经被忽略（只留 warning），不要让它进挂载通道。
+  const rowOverrides: ComposeOverride[] = []
+  for (const row of userRows) {
+    if (!KNOWN_ROW_IDS.includes(row.id)) continue
+    const patch = rowPatch(row)
+    if (patch !== undefined) rowOverrides.push(patch)
+  }
   return {
     name: typeof overrideName === 'string' ? overrideName : name,
     entry,
     dir: join(home, 'profiles', name),
     bundles,
     compose,
+    rowOverrides: Object.freeze(rowOverrides),
     rows: resolved.rows,
     warnings: Object.freeze(warnings),
   }
@@ -802,6 +851,83 @@ export function resolveComposeRows<T = unknown, S = unknown>(
     sessionRows: Object.freeze(sessionRows),
     warnings: Object.freeze(warnings),
   }
+}
+
+/** `BASE_ROWS` 按 id 索引；用来判断一行是不是 createHarness 缺省本身。 */
+const BASE_ROW_BY_ID: ReadonlyMap<string, ProfileRow> = new Map(
+  BASE_ROWS.map((row) => [row.id, row] as const),
+)
+
+/**
+ * 把一行用户行折成一条挂载补丁；没写 config 也没 disabled 时返回 undefined。
+ * @param row - 用户行。
+ * @returns 挂载补丁；没有可传播的字段时为 undefined。
+ */
+function rowPatch(row: ProfileRow): ComposeOverride | undefined {
+  const hasConfig = row.config !== undefined && Object.keys(row.config).length > 0
+  if (row.disabled !== true && !hasConfig) return undefined
+  return Object.freeze({
+    id: row.id,
+    ...(row.disabled === true ? { disabled: true } : {}),
+    ...(hasConfig ? { config: row.config } : {}),
+  })
+}
+
+/**
+ * 把最终行里“调用方改过”的行折成补丁，兜住手搓的 `ResolvedProfile`。
+ *
+ * `loadProfile()` 会预计算 `rowOverrides`；调用方自己拼 profile 时没有这个字段，
+ * 或者展开旧 profile 后替换 `rows` 却留着旧的空数组。判定“改过”用对象身份：
+ * `BASE_ROWS` 的行是模块级常量、`loadProfile()` 原样返回，所以没被替换的缺省行
+ * 仍是同一个对象，不会把缺省值当成显式配置去压 CLI flag。
+ *
+ * @param rows - 最终行。
+ * @returns 按行顺序排列的补丁；缺省行不出现在里面。
+ */
+function rowPatchesFromRows(rows: readonly ProfileRow[]): readonly ComposeOverride[] {
+  const patches: ComposeOverride[] = []
+  for (const row of rows) {
+    if (BASE_ROW_BY_ID.get(row.id) === row) continue
+    const patch = rowPatch(row)
+    if (patch !== undefined) patches.push(patch)
+  }
+  return patches
+}
+
+/**
+ * 把 profile 的 `rows[]` 补丁与 `compose[]` 并成一条覆盖链。
+ *
+ * `rows[]` 的 `config` / `disabled` 只对已加载 bundle 里真实存在的行生效：先按
+ * 两批行的 id 过滤，`bundle` 里没有的 id（`route` / `retries` / `preset`）留在
+ * 选项通道，不产生“unknown row” warning。过滤后 `rows[]` 的补丁排在前面，
+ * `compose[]` 排在后面——后应用的胜，与 {@link resolveComposeRows} 的既有语义一致。
+ *
+ * 组装期（`composeHarness`）与 `--dump-config` 都走这一个函数，否则打印出来的
+ * 行和真正挂载的行会各算一套。
+ *
+ * @param bundles - 已加载的 bundle，决定哪些行 id 可覆盖。
+ * @param profile - 解析后的 profile；没有 profile 时返回空覆盖链。
+ * @returns 交给 {@link resolveComposeRows} 的覆盖链。
+ */
+export function profileOverrides<T = unknown, S = unknown>(
+  bundles: readonly ProfileBundle<T, S>[],
+  profile: ResolvedProfile | undefined,
+): readonly ComposeOverride[] {
+  if (profile === undefined) return []
+  const ids = new Set<string>()
+  for (const bundle of bundles) {
+    for (const row of bundle.rows) ids.add(row.id)
+    for (const row of bundle.sessionRows ?? []) ids.add(row.id)
+  }
+  // 预计算字段优先；没有时（手搓 profile）从最终行派生。两种来源按 id 去重，
+  // 后写的胜——与 resolveRows() 的“最后一次声明”一致。
+  const patches = new Map<string, ComposeOverride>()
+  for (const override of profile.rowOverrides ?? []) patches.set(override.id, override)
+  for (const patch of rowPatchesFromRows(profile.rows)) {
+    if (!patches.has(patch.id)) patches.set(patch.id, patch)
+  }
+  const fromRows = [...patches.values()].filter((override) => ids.has(override.id))
+  return [...fromRows, ...profile.compose]
 }
 
 /**

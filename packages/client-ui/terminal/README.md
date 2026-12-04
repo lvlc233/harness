@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-terminal` holds `TerminalPanel`: the bottom panel that prints terminal lines. It exports a lazy `TerminalPanel` and the `terminal` overlay row.
+`@new-harness/client-ui-terminal` holds `TerminalPanel`: the bottom overlay. It currently renders a "terminal not wired" empty state — there is no shell channel — and exports a lazy `TerminalPanel` plus the `terminal` overlay row.
 
 ## Table of Contents
 
@@ -57,7 +57,7 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- The panel does not run commands itself; it renders lines the store already holds.
+- **No shell channel.** The panel does not run commands and has no store connection; it renders the "terminal not wired" empty state (`不运行命令` in the header).
 - Keyboard toggles are host logic and stay active even when the row is disabled.
 
 ## Dev Note

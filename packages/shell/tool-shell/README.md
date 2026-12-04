@@ -65,7 +65,7 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- **Approval is the only boundary.** The command can `cd` out of `cwd` or touch absolute paths; there is no sandbox.
+- **The command text is not parsed.** `shell-local` calls `ctx.sandbox.prepare()` before spawn: with no sandbox provider mounted the command is not run and the result is `exit 126` (`sandbox unavailable: no sandbox provider mounted`); a mounted provider rejects a `cwd` outside its root or a denied substring. The command string itself is not inspected, so `cd` or absolute paths inside an allowed `cwd` are still the policy's job — `sandbox-local` is a pre-spawn policy gate, not OS isolation.
 - **Combined output.** stdout and stderr interleave; there is no separate channel.
 - **Kill is not a process tree guarantee.** Child processes may survive on some platforms.
 - **Serialized approval.** Parallel tool calls wait for each other's prompts.
@@ -73,4 +73,6 @@ None.
 
 ## Dev Note
 
-The tool does not own policy: it asks `approve` and reports facts. This keeps the CLI free to implement y/n, allowlists, or a future sandbox without changing the tool.
+The tool does not own policy: it asks `approve` and reports facts. This keeps the CLI free to implement y/n, allowlists, or a sandbox policy without changing the tool.
+
+With no `approve`, no per-agent `scopedApproval`, and no `ctx.approval`, the tool rejects the command (`no approval provider mounted; pass options.approve or --yes`) instead of running it: not configuring an approval is not the same as allowing one.

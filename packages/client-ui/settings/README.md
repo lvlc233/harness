@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-settings` holds `SettingsModal`: appearance, model, permissions, MCP and advanced tabs in a portal dialog. It exports a lazy `SettingsModal` and the `settings` overlay row.
+`@new-harness/client-ui-settings` holds `SettingsModal`: general, appearance, model catalog, composition modes, permissions, shortcuts and data tabs in a portal dialog. It exports a lazy `SettingsModal` and the `settings` overlay row.
 
 ## Table of Contents
 

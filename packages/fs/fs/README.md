@@ -68,7 +68,6 @@ None.
 - **Absolute paths.** Consumers resolve before calling; no root-relative API.
 - **No capability negotiation.** A provider cannot declare which methods it supports.
 - **No event stream.** No change notifications.
-- **Search is not migrated yet.** `tool-search` still uses `node:fs` directly.
 
 ## Dev Note
 

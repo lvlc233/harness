@@ -37,12 +37,21 @@ import {
   totalDiff,
 } from '@new-harness/client-ui-core/format'
 import type { ActivityEvent, Session } from '@new-harness/client-ui-core/types'
+import {
+  listModes,
+  listSubagents,
+  readChildMode,
+  stopSubagent,
+  writeChildMode,
+} from '@new-harness/client-ui-core/harness-runtime'
+import type { SubagentSummary } from '@new-harness/client-ui-core/harness-runtime'
 
 const tabDefs = [
   { id: 'activity' as const, label: '轨迹', icon: Activity },
   { id: 'files' as const, label: '文件', icon: Files },
   { id: 'changes' as const, label: '变更', icon: GitCompareArrows },
   { id: 'context' as const, label: '上下文', icon: Gauge },
+  { id: 'subagents' as const, label: '子代理', icon: Bot },
 ]
 
 export function Inspector() {
@@ -97,6 +106,7 @@ export function Inspector() {
         {tab === 'files' && <FilesTab session={session} />}
         {tab === 'changes' && <ChangesTab session={session} />}
         {tab === 'context' && <ContextTab session={session} />}
+        {tab === 'subagents' && <SubagentsTab />}
       </div>
     </aside>
   )
@@ -899,27 +909,8 @@ function FilesTab({ session }: { session: Session }) {
 
 function ChangesTab({ session }: { session: Session }) {
   const openFile = useUIStore((state) => state.openFile)
-  const revert = useUIStore((state) => state.revertChanges)
-  const checkpoint = useUIStore((state) => state.createCheckpoint)
-  const commit = useUIStore((state) => state.commitChanges)
   const stats = totalDiff(session.changes)
   const max = Math.max(1, ...session.changes.map((change) => change.additions + change.deletions))
-  const confirmRevert = () => {
-    if (
-      session.changes.length > 0 &&
-      window.confirm(`还原全部 ${session.changes.length} 个文件？这会丢弃当前工作区里的这些改动。`)
-    ) {
-      revert()
-    }
-  }
-  const confirmCommit = () => {
-    if (
-      session.changes.length > 0 &&
-      window.confirm(`提交 ${session.changes.length} 个文件到当前工作区？`)
-    ) {
-      commit()
-    }
-  }
 
   return (
     <div className="inspector-scroll">
@@ -948,19 +939,6 @@ function ChangesTab({ session }: { session: Session }) {
           <b>{session.changes.length}</b>
         </div>
       </div>
-
-      {session.checkpoint && (
-        <div className="checkpoint-row">
-          <Camera size={12} />
-          <div>
-            <b>{session.checkpoint}</b>
-            <span>可以还原到此检查点</span>
-          </div>
-          <button type="button" className="icon-btn sm" onClick={confirmRevert} title="还原所有变更">
-            <RotateCcw size={12} />
-          </button>
-        </div>
-      )}
 
       <div className="inspector-section-head">
         <span className="eyebrow">文件</span>
@@ -991,25 +969,6 @@ function ChangesTab({ session }: { session: Session }) {
           </button>
         ))}
       </div>
-
-      <div className="changes-actions">
-        <button type="button" className="btn btn-sm" onClick={checkpoint}>
-          <Camera size={12} /> 创建检查点
-        </button>
-        <button
-          type="button"
-          className="btn btn-sm btn-danger"
-          onClick={confirmRevert}
-          disabled={session.changes.length === 0}
-        >
-          <RotateCcw size={12} /> 还原全部
-        </button>
-      </div>
-      {session.changes.length > 0 && (
-        <button type="button" className="btn btn-sm btn-primary changes-commit" onClick={confirmCommit}>
-          <CheckCircle2 size={12} /> 提交 {session.changes.length} 个文件
-        </button>
-      )}
     </div>
   )
 }
@@ -1020,8 +979,110 @@ const memoryEntries = [
   { id: 'mem-3', text: '界面文案使用中文，技术名词保留英文', source: '用户偏好' },
 ]
 
+/**
+ * 子代理面板：列出当前活跃的子 agent、默认子模式，并可停止某个子 agent。
+ *
+ * 子 agent 在运行中才出现；打开面板后每 3 秒刷新一次，离开即停。
+ */
+function SubagentsTab() {
+  const pushToast = useUIStore((state) => state.pushToast)
+  const [subagents, setSubagents] = useState<readonly SubagentSummary[]>([])
+  const [modes, setModes] = useState<readonly string[]>([])
+  const [childMode, setChildMode] = useState('')
+  const [error, setError] = useState<string | undefined>(undefined)
+
+  useEffect(() => {
+    let closed = false
+    const load = async (): Promise<void> => {
+      try {
+        const [list, child] = await Promise.all([listSubagents(), readChildMode()])
+        if (closed) return
+        setSubagents(list)
+        setChildMode(child.defaultPreset ?? '')
+        setError(undefined)
+      } catch (err) {
+        if (!closed) setError(err instanceof Error ? err.message : String(err))
+      }
+    }
+    void load()
+    const timer = setInterval(() => {
+      void load()
+    }, 3000)
+    return () => {
+      closed = true
+      clearInterval(timer)
+    }
+  }, [])
+
+  useEffect(() => {
+    void listModes()
+      .then((next) => setModes(next.map((mode) => mode.name)))
+      .catch(() => {})
+  }, [])
+
+  const chooseChildMode = async (name: string): Promise<void> => {
+    setChildMode(name)
+    try {
+      await writeChildMode(name === '' ? undefined : name)
+      pushToast(name === '' ? '子代理默认模式已清空' : `子代理默认模式：${name}`, 'success')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <div className="inspector-scroll">
+      <div className="inspector-section-head" style={{ marginTop: 0 }}>
+        <span className="eyebrow">DEFAULT CHILD MODE</span>
+      </div>
+      <select
+        value={childMode}
+        onChange={(event) => {
+          void chooseChildMode(event.target.value)
+        }}
+        style={{ width: '100%', marginBottom: 4 }}
+      >
+        <option value="">服务端默认</option>
+        {modes.map((name) => (
+          <option key={name} value={name}>{name}</option>
+        ))}
+      </select>
+
+      <div className="inspector-section-head" style={{ marginTop: 18 }}>
+        <span className="eyebrow">ACTIVE SUBAGENTS</span>
+        <span className="chip mono">{subagents.length}</span>
+      </div>
+      {subagents.length === 0 && <div className="inspector-empty">当前没有活跃子代理。子代理在运行中出现。</div>}
+      {subagents.map((subagent) => (
+        <div
+          key={subagent.childId}
+          style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '1px solid var(--line)' }}
+        >
+          <span className="mono" style={{ fontSize: 11.5, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {subagent.name}
+          </span>
+          <span className="chip mono" style={{ height: 16 }}>{subagent.preset ?? '默认'}</span>
+          <span className="mono" style={{ fontSize: 10.5, opacity: 0.7 }}>depth {subagent.depth}</span>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => {
+              void stopSubagent(subagent.childId).then(
+                () => pushToast('已请求停止子代理', 'info'),
+                (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
+              )
+            }}
+          >
+            停止
+          </button>
+        </div>
+      ))}
+      {error !== undefined && <p style={{ color: 'var(--danger)', fontSize: 12, marginTop: 8 }}>{error}</p>}
+    </div>
+  )
+}
+
 function ContextTab({ session }: { session: Session }) {
-  const compact = useUIStore((state) => state.compactContext)
   const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
   const [activeMemory, setActiveMemory] = useState<Set<string>>(
     new Set(memoryEntries.map((entry) => entry.id)),
@@ -1102,9 +1163,6 @@ function ContextTab({ session }: { session: Session }) {
       </div>
 
       <div className="context-actions">
-        <button type="button" className="btn btn-sm" onClick={compact}>
-          <Minimize2 size={12} /> 压缩上下文
-        </button>
         <button type="button" className="btn btn-sm" onClick={() => setSettingsOpen(true, 'general')}>
           <Brain size={12} /> 记忆设置
         </button>

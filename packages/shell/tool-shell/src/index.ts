@@ -2,7 +2,8 @@
  * shell 工具：在工作目录里执行一条命令。
  *
  * 工具只做审批、参数限制与结果格式化；真正执行在 `ctx.shell`。审批是
- * consumer 的安全边界：`approve` 返回 false 时不调用 provider。输出有上限，
+ * consumer 的安全边界：`approve` 返回 false 时不调用 provider；既没有 `approve`、
+ * 也没有 `ctx.approval` 时按拒绝处理（未配置不等于允许）。输出有上限，
  * 超时与取消由 provider 处理。非零退出码作为 `isError` 返回，但输出仍交给模型。
  *
  * @module @new-harness/tool-shell
@@ -28,7 +29,7 @@ export type ShellApprover = (request: ShellApprovalRequest) => boolean | Promise
 export interface ShellToolOptions {
   /** 执行目录。 */
   readonly cwd: string
-  /** 审批函数；缺省直接放行。 */
+  /** 审批函数；缺省回落到 `ctx.approval`，两者都没有时拒绝执行。 */
   readonly approve?: ShellApprover
   /** 默认超时；默认 120 秒。 */
   readonly timeoutMs?: number
@@ -92,18 +93,28 @@ export function mountShellTool(ctx: Context, options: ShellToolOptions): () => v
       let release!: () => void
       chain = new Promise<void>((resolve) => { release = resolve })
       let allowed = false
+      let missingProvider = false
       try {
         await previous.catch(() => {})
         const scoped = context.agent?.scopedApproval
-        allowed = options.approve !== undefined
-          ? await options.approve({ command, cwd })
-          : scoped !== undefined
-            ? await scoped.decide({ kind: 'command', command, cwd, tool: 'run_command' })
-            : approval === undefined
-              ? true
-              : await approval.decide({ kind: 'command', command, cwd, tool: 'run_command' })
+        if (options.approve !== undefined) {
+          allowed = await options.approve({ command, cwd })
+        } else if (scoped !== undefined) {
+          allowed = await scoped.decide({ kind: 'command', command, cwd, tool: 'run_command' })
+        } else if (approval === undefined) {
+          // 没有审批可问时默认拒绝：放行等于把「未配置」当成「允许」。
+          missingProvider = true
+        } else {
+          allowed = await approval.decide({ kind: 'command', command, cwd, tool: 'run_command' })
+        }
       } finally {
         release()
+      }
+      if (missingProvider) {
+        return {
+          content: `command rejected: ${command}\nno approval provider mounted; pass options.approve or --yes`,
+          isError: true,
+        }
       }
       if (!allowed) {
         return { content: `command rejected: ${command}`, isError: true }

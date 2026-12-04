@@ -9,12 +9,15 @@
   },
   "peerDependencies": {
     "@new-harness/browser": "*",
+    "@new-harness/fs": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
     "@new-harness/browser": "*",
     "@new-harness/browser-local": "*",
+    "@new-harness/fs": "*",
+    "@new-harness/fs-local": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"
   }

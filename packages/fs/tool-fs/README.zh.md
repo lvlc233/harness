@@ -67,7 +67,7 @@ const dispose = mountFsTools(ctx, { cwd: process.cwd(), maxFileBytes: 1024 * 102
 
 - **只处理文本。** 二进制文件与非 UTF-8 编码不支持。
 - **没有编辑/补丁工具。** 写入会替换整个文件。
-- **没有审批与沙箱。** 工作目录检查是唯一边界，不是安全沙箱。
+- **没有审批与沙箱。** 边界是 fs provider 的根、工作目录检查与 `fs/observation`（先读后写）；它们都不是安全沙箱。
 - **没有忽略规则。** `list_dir` 会列出 `.git`、`node_modules` 等全部内容。
 - **一次挂载一个工作目录。** 换目录需要重新挂载。
 

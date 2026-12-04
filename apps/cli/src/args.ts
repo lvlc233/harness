@@ -144,6 +144,12 @@ export interface ForkArgs {
 /** 解析后的 modes 参数。 */
 export interface ModesArgs {
   readonly command: 'modes'
+  /** 子动作：列表、查看原文、校验、设为默认。 */
+  readonly action: 'list' | 'show' | 'validate' | 'use'
+  /** show / validate / use 的目标模式名。 */
+  readonly name?: string
+  /** 以 JSON 输出解析结果。 */
+  readonly json: boolean
   readonly home?: string
   readonly profile?: string
 }
@@ -317,7 +323,7 @@ Commands:
   trace [--session <id>] [--json]  print the turn/step/model/tool span tree of a saved session
   replay [--session <id>] [--json]  rebuild every step's model request from a saved session and verify the log
   fork <id>           fork a saved session at a turn boundary
-  modes               list agent modes from <home>/presets
+  modes [show|validate|use <name>] [--json]  list, inspect, validate, or select an agent mode (built-ins included)
   settings [set|unset <key> [value]]  show or change persistent defaults
   providers [--json] [--discover]  list llm providers and their <home>/llm.json diagnostics
   profile install <spec> | remove <name> | sync | list  manage bundle packages in a profile
@@ -392,6 +398,7 @@ Replay options:
 Modes options:
   --home <dir>        base harness home (default: .harness)
   --profile <name>    profile whose presets to list (default: default)
+  --json              print the parsed mode (skeleton included) as JSON for show/validate
 
 Fork options:
   --home <dir>        base harness home (default: .harness)

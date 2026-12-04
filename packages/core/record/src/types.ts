@@ -29,25 +29,16 @@ export interface AssistantToolCall {
 }
 
 /**
- * 用户消息里的一张图片：附件引用，或旧日志/兼容输入里的内联 base64。
+ * 用户消息里的一张图片：只带已存储的附件引用。
  *
- * 新写入只产生引用；内联形状保留为读取兼容——本切片之前写下的会话仍能派生。
+ * 日志从不写图片字节；内联 base64 在旧实现里有过读取兼容，现在已移除。
  */
-export type MessageImageBlock =
-  | {
-    /** 块类型判别字段。 */
-    readonly type: 'image'
-    /** 不可变图片字节的引用。 */
-    readonly attachment: ImageAttachmentRef
-  }
-  | {
-    /** 块类型判别字段。 */
-    readonly type: 'image'
-    /** 图片 MIME 类型。 */
-    readonly mediaType: string
-    /** 标准 base64 字节；兼容旧日志，不参与新写入。 */
-    readonly data: string
-  }
+export type MessageImageBlock = {
+  /** 块类型判别字段。 */
+  readonly type: 'image'
+  /** 不可变图片字节的引用。 */
+  readonly attachment: ImageAttachmentRef
+}
 
 /**
  * 用户消息里的一份文件：只带已存储的文件引用。
@@ -67,19 +58,8 @@ export type MessageBlock =
   | MessageImageBlock
   | MessageFileBlock
 
-/** `Record.appendUserMessage()` 接受的图片输入：引用，或兼容的内联 base64。 */
-export type UserMessageImageInput =
-  | MessageImageBlock
-  | {
-    /** 块类型判别字段。 */
-    readonly type: 'image'
-    /** 图片 MIME 类型。 */
-    readonly mediaType: string
-    /** 标准 base64 字节；写入时先 `put()` 再存引用。 */
-    readonly data: string
-    /** 可选展示名；写进附件引用。 */
-    readonly name?: string
-  }
+/** `Record.appendUserMessage()` 接受的图片输入：只接受已存储的引用。 */
+export type UserMessageImageInput = MessageImageBlock
 
 /** `Record.appendUserMessage()` 接受的文件输入：只能是已存储的引用。 */
 export type UserMessageFileInput = MessageFileBlock
@@ -94,7 +74,7 @@ export type UserMessageBlockInput =
 export interface UserMessageInput {
   /** 扁平文本；投影与旧读取方仍用它。 */
   readonly content: string
-  /** 完整内容块；内联图片会在写入前归一成附件引用。 */
+  /** 完整内容块；图片与文件都只接受已存储的引用。 */
   readonly blocks?: readonly UserMessageBlockInput[]
 }
 
@@ -139,7 +119,17 @@ export interface RecordEventMap {
   /** 一轮结束；记录步数与结果。 */
   'turn/end': { steps: number; outcome: 'completed' | 'failed' | 'cancelled' }
   /** 一步开始；`index` 从 1 开始。 */
-  'step/start': { index: number }
+  'step/start': {
+    index: number
+    /**
+     * 这一步属于构成模式的哪种节点；未声明骨架的旧日志省略。
+     *
+     * 只是记录元数据，不参与请求重建：回放仍按 header + snapshot 走。
+     */
+    phase?: 'think' | 'react' | 'gate'
+    /** 骨架节点 id；未声明骨架的旧日志省略。 */
+    node?: string
+  }
   /** 一步的请求头：这一步用哪条模型路由、模型当步能看到哪些工具。 */
   'request/header': {
     step: number
@@ -148,10 +138,37 @@ export interface RecordEventMap {
     /** 当步请求里声明的工具名，按 schema 顺序；没有工具时省略。 */
     tools?: readonly string[]
   }
-  /** 一次失败的模型尝试；`step` 对应它所在的步。 */
-  'assistant/attempt': { step: number; outcome: 'failed' | 'cancelled'; error?: string }
-  /** 一步结束；记录这一步发出的工具调用数。 */
-  'step/end': { index: number; toolCalls: number }
+  /**
+   * 一次失败的模型尝试；`step` 对应它所在的步。
+   *
+   * `usage` 是 provider 在 `error` / `aborted` 终止事件里带回的计量；失败不代表
+   * 没花 token，带上它 pricing 才能把这次调用计入成本。
+   */
+  'assistant/attempt': {
+    step: number
+    outcome: 'failed' | 'cancelled'
+    error?: string
+    /** provider 在失败/取消终止事件里带回的 token 用量；没带时省略。 */
+    usage?: TokenUsage
+  }
+  /**
+   * 一步结束；记录这一步发出的工具调用数。
+   *
+   * 成功步只写 `{ index, toolCalls }`，形状与旧日志一致。请求构造阶段就失败、
+   * 从未写出 `request/header` / `request/snapshot` 的步再带 `outcome` 与
+   * `error`：这是这一步的失败终态，回放据此把该步记成「未发出请求」，
+   * 而不是当成缺了请求证据的坏日志。
+   */
+  'step/end': {
+    /** 这一步在当轮里的序号，从 1 开始。 */
+    index: number
+    /** 这一步发出的工具调用数；请求没发出时为 0。 */
+    toolCalls: number
+    /** 请求构造阶段失败的终态；成功步省略。 */
+    outcome?: 'failed' | 'cancelled'
+    /** 失败说明，形状 `<CODE>: <message>` 或原始错误文本；成功步省略。 */
+    error?: string
+  }
   /** 一条用户提示词；`content` 是扁平文本，`blocks` 承载带图片时的完整内容。 */
   'user/message': { content: string; blocks?: readonly MessageBlock[] }
   /** 一条 assistant 回复；可携带它请求的工具调用与本次模型调用的 token 用量。 */

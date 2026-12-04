@@ -3,14 +3,16 @@
  * 截图存文件。
  *
  * 工具只依赖 `ctx.browser`，不启动进程、不认识 Edge/Chrome；URL 在这里先按
- * http/https 校验一次，再交给 provider。正文按字符上限截断，避免把整页 DOM
- * 塞进模型上下文。
+ * http/https 校验一次，再交给 provider。截图输出路径被约束在 `ctx.fs` 的根内。
+ * 正文按字符上限截断，避免把整页 DOM 塞进模型上下文。
  *
  * @module @new-harness/tool-browser
  */
 
+import { resolve, sep } from 'node:path'
 import type { Context } from 'cordis'
 import { BrowserService, parseHttpUrl } from '@new-harness/browser'
+import type { FsService } from '@new-harness/fs'
 import type { ToolDefinition, ToolResult } from '@new-harness/tools'
 
 /** `mountBrowserTools()` 的选项。 */
@@ -19,6 +21,13 @@ export interface BrowserToolOptions {
   readonly browser?: BrowserService
   /** 要使用的 provider 名；缺省用第一个注册的。 */
   readonly provider?: string
+  /**
+   * `browser_screenshot` 的输出根目录。
+   *
+   * 缺省读 `ctx.fs.root()`，再缺省用进程工作目录。模型给的 `path` 必须落在
+   * 这个根内：截图写出工作区和 `write_file` 写出工作区是同一种越界。
+   */
+  readonly root?: string
   /** `browser_open` 返回正文的字符上限；默认 4000。 */
   readonly maxChars?: number
   /** 一次打开的默认超时毫秒；缺省交给 provider。 */
@@ -44,6 +53,20 @@ function requireString(input: unknown, key: string): string {
 }
 
 /**
+ * 把截图输出路径限制在根目录内。
+ * @param root - 已解析的根目录。
+ * @param path - 模型给的路径；相对路径相对根目录。
+ * @returns 绝对路径。
+ */
+function insideRoot(root: string, path: string): string {
+  const target = resolve(root, path)
+  if (target !== root && !target.startsWith(root + sep)) {
+    throw new Error(`"path" escapes the filesystem root: ${path}`)
+  }
+  return target
+}
+
+/**
  * 挂载两个浏览器工具。
  * @param ctx - 拥有 tools 服务与 browser service 的 context。
  * @param options - 显式 provider、正文上限与超时。
@@ -56,6 +79,20 @@ export function mountBrowserTools(ctx: Context, options: BrowserToolOptions = {}
   }
   const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS
   const disposers: Array<() => void> = []
+
+  /**
+   * 截图输出根目录：显式选项 → `ctx.fs.root()` → 进程工作目录。
+   *
+   * 每次调用时解析：fs provider 可能比工具晚挂载，捕获一次会拿不到根。
+   * @returns 已解析的绝对根目录。
+   */
+  const workspaceRoot = (): string => {
+    if (options.root !== undefined) return resolve(options.root)
+    // 运行时可能还没挂 fs provider，所以先在类型上留出 undefined。
+    const fs: FsService | undefined = ctx.fs
+    const fromFs = fs === undefined ? undefined : fs.root?.()
+    return resolve(fromFs ?? process.cwd())
+  }
 
   const openTool: ToolDefinition = {
     name: 'browser_open',
@@ -91,7 +128,7 @@ export function mountBrowserTools(ctx: Context, options: BrowserToolOptions = {}
       type: 'object',
       properties: {
         url: { type: 'string', description: 'Absolute http or https URL.' },
-        path: { type: 'string', description: 'Optional output PNG path; the provider picks a default when omitted.' },
+        path: { type: 'string', description: 'Optional output PNG path inside the working directory; the provider picks a default when omitted.' },
       },
       required: ['url'],
       additionalProperties: false,
@@ -103,10 +140,12 @@ export function mountBrowserTools(ctx: Context, options: BrowserToolOptions = {}
       if (requested !== undefined && (typeof requested !== 'string' || requested.length === 0)) {
         throw new Error('"path" must be a non-empty string when given')
       }
+      // 路径必须先落到根内再交给 provider：provider 只认识绝对路径，不知道工作区。
+      const path = requested === undefined ? undefined : insideRoot(workspaceRoot(), requested as string)
       const shot = await browser.screenshot(url.href, {
         ...(options.provider === undefined ? {} : { provider: options.provider }),
         ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-        ...(requested === undefined ? {} : { path: requested as string }),
+        ...(path === undefined ? {} : { path }),
       })
       const size = shot.width === undefined || shot.height === undefined ? '' : ` (${shot.width}x${shot.height})`
       return { content: `screenshot saved to ${shot.path}${size}` }

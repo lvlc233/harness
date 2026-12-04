@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
+import { LocalFsProvider } from '@new-harness/fs-local'
 import ToolRegistry from '@new-harness/tools'
 import { loadLspConfig, mountLspTools } from '../src/index.ts'
 
@@ -16,9 +17,10 @@ const FIXTURE = fileURLToPath(new URL('./fixtures/fake-lsp.mjs', import.meta.url
 
 /**
  * 建一个带 lsp.json 的 home 与工作目录。
+ * @param options - 单文件读取上限。
  * @returns home、cwd 与可执行器。
  */
-async function boot() {
+async function boot(options: { maxFileBytes?: number } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'harness-lsp-home-'))
   const cwd = await mkdtemp(join(tmpdir(), 'harness-lsp-cwd-'))
   await mkdir(home, { recursive: true })
@@ -28,7 +30,12 @@ async function boot() {
   await writeFile(join(cwd, 'a.ts'), 'const x = 1\n', 'utf8')
   const ctx = new Context()
   await ctx.use(ToolRegistry)
-  const dispose = await mountLspTools(ctx, { home, cwd })
+  new LocalFsProvider(ctx, { root: cwd })
+  const dispose = await mountLspTools(ctx, {
+    home,
+    cwd,
+    ...(options.maxFileBytes === undefined ? {} : { maxFileBytes: options.maxFileBytes }),
+  })
   const run = async (name: string, input: unknown) => {
     const execution = await ctx.tools.execute([
       { callId: 'c1', name, arguments: JSON.stringify(input) },
@@ -65,5 +72,30 @@ test('3) diagnostics 与路径逃逸', async () => {
   assert.equal(escaped.isError, true)
   assert.match(escaped.content, /escapes the working directory/)
   dispose()
+  await ctx.fiber.dispose()
+})
+
+test('4) 读文件受 provider 的大小上限约束', async () => {
+  // 1 字节上限：修复前直接 node:fs 读全文，判据成立不了。
+  const { ctx, dispose, run } = await boot({ maxFileBytes: 1 })
+  const hover = await run('lsp_hover', { path: 'a.ts', line: 1, character: 1 })
+  assert.equal(hover.isError, true)
+  assert.match(hover.content, /limit is 1/)
+  dispose()
+  await ctx.fiber.dispose()
+})
+
+test('5) 没有 fs provider 时挂载失败而不是绕过', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'harness-lsp-nofs-'))
+  await writeFile(join(home, 'lsp.json'), JSON.stringify([
+    { name: 'fake', command: process.execPath, args: [FIXTURE], extensions: ['.ts'] },
+  ]), 'utf8')
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-lsp-nofs-cwd-'))
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  await assert.rejects(
+    () => mountLspTools(ctx, { home, cwd }),
+    /requires a filesystem provider/,
+  )
   await ctx.fiber.dispose()
 })

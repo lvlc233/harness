@@ -28,7 +28,7 @@ const viewLabels: Record<string, string> = {
 }
 
 export function TopBar({ children, showDefaultViews, sidePanel, showTerminal }: {
-  children: ReactNode
+  children?: ReactNode
   showDefaultViews: boolean
   sidePanel?: 'inspector' | 'files'
   showTerminal: boolean

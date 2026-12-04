@@ -68,7 +68,7 @@ Adding or removing a server changes the tool list and the prefix.
 
 ## Known Limitations and Deferred Work
 
-- **Tools only.** No resources, prompts, sampling, or notifications beyond initialization.
+- **Tools and resources, nothing else.** Resources are surfaced as two extra tools per server (`<name>__list_resources`, `<name>__read_resource`); prompts, sampling, and notifications beyond initialization are not implemented.
 - **No reconnection.** A crashed server leaves its tools failing until the harness restarts.
 - **Line framing only.** No Content-Length framing; servers that require it will not work.
 - **No per-server timeouts or concurrency limits.** One global 30 s request timeout.

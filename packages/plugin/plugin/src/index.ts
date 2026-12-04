@@ -1,8 +1,13 @@
 /**
  * 本地插件：加载 `<home>/plugins/*.mjs`，调用每个模块导出的 `apply(ctx, api)`。
  *
- * 插件是任意代码，拥有完整 ctx；加载失败只记录错误，不让宿主启动失败。
- * 没有清单、版本、沙箱或卸载协议——插件通过 `ctx.effect` 跟随 context 释放。
+ * 插件是任意代码；每个插件在独立作用域 fiber 上执行，`ctx.on`/`ctx.effect`/
+ * `ctx.provide` 这些注册在禁用或重载时会随 fiber 级联撤回。没有清单、版本、
+ * 沙箱或卸载协议；插件自己起的进程、写下的文件撤销不了。
+ *
+ * 插件拿到的 ctx 是两层：服务读取委托给宿主 ctx（与没有作用域之前一致），
+ * 注册类成员（`on`/`once`/`effect`/`provide`/`accessor`/`mixin`/`use`/`inject`）
+ * 绑在作用域 fiber 上。这样插件照旧能访问宿主能力，而 disable 能真的撤回注册。
  *
  * @module @new-harness/plugin
  */
@@ -11,10 +16,53 @@ import { readFile, readdir, writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Service } from 'cordis'
-import type { Context } from 'cordis'
+import type { Context, Fiber } from 'cordis'
 import type { ToolDefinition } from '@new-harness/tools'
 import type { Agent } from '@new-harness/agent'
 import { scopeOf } from '@new-harness/scope'
+
+/**
+ * 插件作用域里改由 scope fiber 承载的 ctx 成员。
+ *
+ * 只搬「注册」类成员：把它们绑到作用域 fiber 上，禁用/重载时随 fiber 撤回。
+ * 读取服务（`ctx.tools` 等）仍走宿主 ctx，语义与没有作用域之前一致。
+ */
+const SCOPED_MEMBERS = [
+  'on',
+  'once',
+  'effect',
+  'provide',
+  'accessor',
+  'mixin',
+  'use',
+  'plugin',
+  'inject',
+] as const
+
+/**
+ * 建插件作用域：一个子 fiber，加一个「宿主服务面 + 作用域注册面」的 ctx。
+ *
+ * 不能直接把组件 fiber 的 ctx 交给插件：Cordis 只让组件访问它 `inject` 声明
+ * 的服务，而插件想用哪些宿主服务是加载时才知道的。反过来也不能把宿主 ctx
+ * 直接给插件：那样 `ctx.on`/`ctx.effect` 会挂在宿主上，disable 撤回不掉。
+ * 所以服务读取委托给宿主 ctx，注册类成员绑到 scope fiber。
+ * @param ctx - 宿主 context。
+ * @param name - 插件名，用作 fiber 标签。
+ * @returns 作用域 fiber 与插件用的 ctx。
+ */
+async function createPluginScope(ctx: Context, name: string): Promise<{ fiber: Fiber; ctx: Context }> {
+  const fiber = ctx.use({ name: `plugin:${name}`, apply() {} })
+  await fiber
+  const scope = fiber.ctx
+  const pluginCtx = Object.create(ctx) as Context
+  for (const member of SCOPED_MEMBERS) {
+    Object.defineProperty(pluginCtx, member, {
+      configurable: true,
+      get: () => Reflect.get(scope, member, scope),
+    })
+  }
+  return { fiber, ctx: pluginCtx }
+}
 
 /** 插件拿到的 API。 */
 export interface PluginApi {
@@ -74,6 +122,7 @@ export async function loadPlugins(ctx: Context, options: { home: string }): Prom
     if (!EXTENSIONS.some((extension) => file.endsWith(extension))) continue
     const path = join(dir, file)
     const name = file.slice(0, file.lastIndexOf('.'))
+    let fiber: Fiber | undefined
     try {
       const module = await import(pathToFileURL(path).href + `?v=${Date.now()}`) as {
         apply?: unknown
@@ -88,14 +137,19 @@ export async function loadPlugins(ctx: Context, options: { home: string }): Prom
         infos.push({ name, path, error: 'plugin does not export apply()' })
         continue
       }
-      await (apply as PluginApply)(ctx, {
+      // 每个插件一个子作用域：它注册的监听/effect 跟着 scope fiber 走。
+      const scope = await createPluginScope(ctx, name)
+      fiber = scope.fiber
+      const pluginCtx = scope.ctx
+      await (apply as PluginApply)(pluginCtx, {
         home: options.home,
-        declareTool: (agent, definition) => ctx.tools.declare(definition, {
+        declareTool: (agent, definition) => pluginCtx.tools.declare(definition, {
           scope: typeof agent === 'string' ? agent : (scopeOf(agent.ctx)?.key ?? String(agent.id)),
         }),
       })
       infos.push({ name, path, status: 'loaded', ...(version === undefined ? {} : { version }) })
     } catch (error) {
+      await fiber?.dispose().catch(() => {})
       infos.push({ name, path, status: 'failed', error: error instanceof Error ? error.message : String(error) })
     }
   }
@@ -107,6 +161,8 @@ interface LoadedPlugin {
   info: PluginInfo
   dispose?: PluginDisposer
   cleanups?: Array<() => void>
+  /** 插件自己的作用域 fiber；禁用/重载时随它撤回监听与 effect。 */
+  fiber?: Fiber
 }
 
 /** `PluginHost` 的选项。 */
@@ -199,6 +255,10 @@ export class PluginHost extends Service {
       for (const cleanup of entry.cleanups ?? []) cleanup()
       entry.cleanups = []
       entry.dispose = undefined
+      // 作用域 fiber 销毁会撤回插件通过 scope ctx 注册的监听、effect 与服务。
+      const fiber = entry.fiber
+      entry.fiber = undefined
+      await fiber?.dispose()
     }
   }
 
@@ -246,6 +306,7 @@ export class PluginHost extends Service {
    */
   private async loadOne(name: string, path: string): Promise<PluginInfo> {
     const cleanups: Array<() => void> = []
+    let fiber: Fiber | undefined
     try {
       const module = await import(pathToFileURL(path).href + `?v=${Date.now()}`) as {
         apply?: unknown
@@ -257,24 +318,31 @@ export class PluginHost extends Service {
         ? module.apply
         : typeof module.default === 'function' ? module.default : undefined
       if (apply === undefined) throw new Error('plugin does not export apply()')
+      // 每个插件一个作用域 fiber：插件的 ctx.on/ctx.effect/ctx.provide 都挂在它下面，
+      // 禁用或重载销毁 fiber 时一起撤回。插件自己 spawn 的进程撤销不了。
+      const scope = await createPluginScope(this.ctx, name)
+      fiber = scope.fiber
+      const pluginCtx = scope.ctx
       const api: PluginApi = {
         home: this.home,
         declareTool: (agent, definition) => {
           const agentId = typeof agent === 'string' ? agent : (scopeOf(agent.ctx)?.key ?? String(agent.id))
-          const remove = this.ctx.tools.declare(definition, { scope: agentId })
+          const remove = pluginCtx.tools.declare(definition, { scope: agentId })
           cleanups.push(remove)
           return remove
         },
       }
-      const result = await (apply as PluginApply)(this.ctx, api)
+      const result = await (apply as PluginApply)(pluginCtx, api)
       this.loaded.set(name, {
         info: { name, path, status: 'loaded', ...(version === undefined ? {} : { version }) },
         cleanups,
+        fiber,
         ...(typeof result === 'function' ? { dispose: result } : {}),
       })
       return this.loaded.get(name)!.info
     } catch (error) {
       for (const cleanup of cleanups) cleanup()
+      await fiber?.dispose().catch(() => {})
       const info: PluginInfo = {
         name,
         path,

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/jobs` mounts four tools: `job_start`, `job_list`, `job_output`, and `job_kill`. Jobs run shell commands through ctx.subprocess in the working directory, accumulate stdout/stderr in memory up to 256 KiB, and expose status, exit code, and timestamps. Starting a job goes through an approval hook (ctx.approval by default); the default is deny.
+`@new-harness/jobs` mounts four tools: `job_start`, `job_list`, `job_output`, and `job_kill`. Jobs run shell commands through ctx.subprocess in the working directory, accumulate stdout/stderr in memory up to 256 KiB, and expose status, exit code, and timestamps. Starting a job goes through an approval hook (ctx.approval by default); the default is deny. After approval the command must also pass the sandbox (`agent.scopedSandbox` → `ctx.sandbox` → the `sandbox` option): the same root and deny-substring rules as `run_command` apply, and a missing sandbox rejects the job instead of running it unsandboxed.
 
 ## Table of Contents
 

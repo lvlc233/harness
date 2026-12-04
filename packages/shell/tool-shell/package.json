@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@new-harness/approval": "*",
+    "@new-harness/sandbox-local": "*",
     "@new-harness/shell": "*",
     "@new-harness/shell-local": "*",
     "@new-harness/subprocess-local": "*",

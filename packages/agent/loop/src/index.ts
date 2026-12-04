@@ -26,13 +26,16 @@ import type { CallId, Record as RecordLog, RecordId } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
 import type { FinishReason, LlmCallControls, LlmFailureCode, LlmUsage } from '@new-harness/llm'
 import { buildRequest, requestHeader, requestSnapshotEvent } from './request.ts'
-import type { LoopBinding } from './types.ts'
+import type { LoopBinding, LoopNode } from './types.ts'
 
 export * from './types.ts'
 export * from './request.ts'
 
 /** 一轮里允许的最大 step 数；防止工具调用死循环。 */
 const DEFAULT_MAX_STEPS = 8
+
+/** 没有声明骨架时的默认节点：一段 react。 */
+const DEFAULT_SKELETON: readonly LoopNode[] = Object.freeze([{ id: 'step1', kind: 'react' }])
 
 /**
  * 从 agent 的 scope 链与绑定额外父 key 生成工具 scope keys。
@@ -63,6 +66,27 @@ function scopeKeysOf(agent: Agent, binding: LoopBinding): readonly string[] {
  */
 function failureCodeOf(error: unknown): LlmFailureCode | undefined {
   return error instanceof LlmError ? error.failure?.code : undefined
+}
+
+/**
+ * 判断错误是否来自取消：AbortError，或消息里带 abort。
+ * @param error - 捕获到的错误。
+ * @returns 是取消时为 true。
+ */
+function isAbort(error: unknown): boolean {
+  return error instanceof Error
+    && (error.name === 'AbortError' || /abort/i.test(error.message))
+}
+
+/**
+ * 把捕获的错误压成与 `assistant/attempt.error` 同形的单行文本。
+ * @param error - 捕获到的错误。
+ * @returns 有稳定码时是 `<CODE>: <message>`，否则是原始说明。
+ */
+function failureTextOf(error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error)
+  const code = failureCodeOf(error)
+  return code === undefined ? detail : `${code}: ${detail}`
 }
 
 /** 非空字符串（去掉首尾空白后仍非空）。 */
@@ -122,6 +146,132 @@ function readControls(controls: unknown): LlmCallControls | undefined {
 }
 
 /**
+ * 校验一个节点里与类型无关的公共字段。
+ * @param node - 原始节点 payload。
+ * @param where - 错误消息里的位置。
+ * @returns 可直接展开进节点对象的公共字段。
+ */
+function readNodeCommon(node: Record<string, unknown>, where: string): {
+  id: string
+  next?: string
+  provider?: string
+  model?: string
+  tools?: { allow?: readonly string[]; deny?: readonly string[] }
+  maxSteps?: number
+} {
+  if (typeof node.id !== 'string' || node.id.trim() === '') {
+    throw new Error(`${where}.id must be a non-empty string`)
+  }
+  if (node.next !== undefined && (typeof node.next !== 'string' || node.next.trim() === '')) {
+    throw new Error(`${where}.next must be a non-empty node id`)
+  }
+  if (node.provider !== undefined && (typeof node.provider !== 'string' || node.provider.trim() === '')) {
+    throw new Error(`${where}.provider must be a non-empty string`)
+  }
+  if (node.model !== undefined && (typeof node.model !== 'string' || node.model.trim() === '')) {
+    throw new Error(`${where}.model must be a non-empty string`)
+  }
+  if (node.maxSteps !== undefined && (!Number.isInteger(node.maxSteps) || (node.maxSteps as number) < 1)) {
+    throw new Error(`${where}.maxSteps must be a positive integer`)
+  }
+  let tools: { allow?: readonly string[]; deny?: readonly string[] } | undefined
+  if (node.tools !== undefined) {
+    if (node.tools === null || typeof node.tools !== 'object' || Array.isArray(node.tools)) {
+      throw new Error(`${where}.tools must be a mapping`)
+    }
+    const raw = node.tools as Record<string, unknown>
+    const unknown = Object.keys(raw).filter((key) => key !== 'allow' && key !== 'deny')
+    if (unknown.length > 0) throw new Error(`${where}.tools has unknown field "${unknown[0]}"`)
+    const readList = (value: unknown, field: string): readonly string[] => {
+      if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || entry.trim() === '')) {
+        throw new Error(`${where}.tools.${field} must be an array of non-empty strings`)
+      }
+      return Object.freeze(value as string[])
+    }
+    const allow = raw.allow === undefined ? undefined : readList(raw.allow, 'allow')
+    const deny = raw.deny === undefined ? undefined : readList(raw.deny, 'deny')
+    if (allow === undefined && deny === undefined) throw new Error(`${where}.tools must set allow or deny`)
+    tools = Object.freeze({
+      ...(allow === undefined ? {} : { allow }),
+      ...(deny === undefined ? {} : { deny }),
+    })
+  }
+  return {
+    id: node.id,
+    ...(node.next === undefined ? {} : { next: node.next as string }),
+    ...(node.provider === undefined ? {} : { provider: node.provider as string }),
+    ...(node.model === undefined ? {} : { model: node.model as string }),
+    ...(tools === undefined ? {} : { tools }),
+    ...(node.maxSteps === undefined ? {} : { maxSteps: node.maxSteps as number }),
+  }
+}
+
+/**
+ * 解析绑定里的构成模式骨架。
+ *
+ * 缺省返回 undefined，调用方回落到 {@link DEFAULT_SKELETON}。这里只校验形状：
+ * id 唯一、`think`/`gate` 必须带非空 prompt、`gate` 必须有非空 routes。图结构
+ * （跳转目标、环、可达性）由模式文件解析器负责，这里不重复实现。
+ * @param value - 绑定里的 `skeleton`。
+ * @returns 冻结的节点序列；未给时为 undefined。
+ */
+function readSkeleton(value: unknown): readonly LoopNode[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error('agent loop binding.skeleton must be a non-empty array')
+  }
+  const ids = new Set<string>()
+  return Object.freeze(value.map((item, index) => {
+    const where = `agent loop binding.skeleton[${index}]`
+    if (item === null || typeof item !== 'object') {
+      throw new Error(`${where} must be an object`)
+    }
+    const node = item as Record<string, unknown>
+    if (typeof node.id !== 'string' || node.id.trim() === '') {
+      throw new Error(`${where}.id must be a non-empty string`)
+    }
+    if (ids.has(node.id)) throw new Error(`${where}.id "${node.id}" is duplicated`)
+    ids.add(node.id)
+    if (node.kind === 'stop') {
+      const extra = ['next', 'provider', 'model', 'tools', 'maxSteps'].filter((key) => node[key] !== undefined)
+      if (extra.length > 0) throw new Error(`${where}.stop cannot set "${extra[0]}"`)
+      return Object.freeze({ id: node.id, kind: 'stop' as const })
+    }
+    const common = readNodeCommon(node, where)
+    if (node.kind === 'react') return Object.freeze({ ...common, kind: 'react' as const })
+    if (node.kind === 'think') {
+      if (typeof node.prompt !== 'string' || node.prompt.trim() === '') {
+        throw new Error(`${where}.prompt must be a non-empty string`)
+      }
+      return Object.freeze({ ...common, kind: 'think' as const, prompt: node.prompt.trim() })
+    }
+    if (node.kind === 'gate') {
+      if (typeof node.prompt !== 'string' || node.prompt.trim() === '') {
+        throw new Error(`${where}.prompt must be a non-empty string`)
+      }
+      const routes = node.routes
+      if (routes === null || typeof routes !== 'object' || Array.isArray(routes) || Object.keys(routes).length === 0) {
+        throw new Error(`${where}.routes must be a non-empty mapping`)
+      }
+      const parsed: Record<string, string> = {}
+      for (const [decision, target] of Object.entries(routes)) {
+        if (typeof target !== 'string' || target.trim() === '') {
+          throw new Error(`${where}.routes.${decision} must be a node id`)
+        }
+        parsed[decision] = target
+      }
+      return Object.freeze({
+        ...common,
+        kind: 'gate' as const,
+        prompt: node.prompt.trim(),
+        routes: Object.freeze(parsed),
+      })
+    }
+    throw new Error(`${where}.kind must be "think", "react", "gate" or "stop"`)
+  }))
+}
+
+/**
  * 校验并读出一个 agent 的绑定。
  *
  * 负载由调用方原样给到 agent，因此这里要挡的不只是「字段错」，还有
@@ -133,7 +283,7 @@ function readBinding(payload: unknown): LoopBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget, imageTokenBudget } = payload as {
+  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget, imageTokenBudget, skeleton } = payload as {
     record?: unknown
     route?: unknown
     maxSteps?: unknown
@@ -145,6 +295,7 @@ function readBinding(payload: unknown): LoopBinding {
     controls?: unknown
     imageBytesBudget?: unknown
     imageTokenBudget?: unknown
+    skeleton?: unknown
   }
   if (typeof record !== 'string' || record.trim() === '') {
     throw new Error('agent loop binding.record must be a non-empty record id')
@@ -195,10 +346,12 @@ function readBinding(payload: unknown): LoopBinding {
     throw new Error('agent loop binding.imageTokenBudget must be a positive integer')
   }
   const parsedControls = readControls(controls)
+  const parsedSkeleton = readSkeleton(skeleton)
   return {
     record: record as RecordId,
     route: { provider, model },
     ...(parsedControls === undefined ? {} : { controls: parsedControls }),
+    ...(parsedSkeleton === undefined ? {} : { skeleton: parsedSkeleton }),
     ...(maxSteps === undefined ? {} : { maxSteps: maxSteps as number }),
     ...(maxParallelToolCalls === undefined
       ? {}
@@ -214,6 +367,24 @@ function readBinding(payload: unknown): LoopBinding {
     ...(imageBytesBudget === undefined ? {} : { imageBytesBudget: imageBytesBudget as number }),
     ...(imageTokenBudget === undefined ? {} : { imageTokenBudget: imageTokenBudget as number }),
   }
+}
+
+/**
+ * 节点级工具 allow/deny 判定。
+ *
+ * `deny` 优先；只写了 `allow` 时其它工具全部隐藏；两者都没写时全部可见。
+ * @param tools - 节点声明的工具策略。
+ * @param name - 工具名。
+ * @returns 该工具在节点里是否可见。
+ */
+function nodeToolsMatch(
+  tools: { readonly allow?: readonly string[]; readonly deny?: readonly string[] } | undefined,
+  name: string,
+): boolean {
+  if (tools === undefined) return true
+  if (tools.deny?.includes(name) === true) return false
+  if (tools.allow !== undefined) return tools.allow.includes(name)
+  return true
 }
 
 /** 单个 agent 的一轮驱动：串行地取输入、调模型、写 record。 */
@@ -286,9 +457,7 @@ class LoopDriver implements AgentDriver {
       } catch (error) {
         // 绑定不合法、record 未注册、模型失败或 abort：先把当前轮收尾，再上报。
         if (this.#turnRecord !== undefined) {
-          const cancelled = error instanceof Error
-            && (error.name === 'AbortError' || /abort/i.test(error.message))
-          this.#finishTurn(this.#turnRecord, cancelled ? 'cancelled' : 'failed')
+          this.#finishTurn(this.#turnRecord, isAbort(error) ? 'cancelled' : 'failed')
         }
         host.fail(error)
         host.idle()
@@ -318,24 +487,61 @@ class LoopDriver implements AgentDriver {
   }
 
   /**
-   * 执行一轮：写用户消息，然后按 ReAct 跑 step 循环，直到模型不再请求工具。
+   * 一步结束后下一个节点的下标。
+   *
+   * `gate` 按模型输出大小写不敏感地命中 `routes`；没命中时走兜底 `next`，两个
+   * 都没有就返回 undefined（这一步以失败收场）。`think`/`react` 优先走显式
+   * `next`，否则走数组里的下一个。跳转目标不存在时同样返回 undefined。
+   * @param node - 刚结束的节点。
+   * @param current - 该节点在骨架里的下标。
+   * @param indexOf - 节点 id 到下标。
+   * @param reply - 模型这一步的文本输出。
+   * @returns 下一个节点下标；无法继续时为 undefined。
+   */
+  #nextNode(
+    node: LoopNode,
+    current: number,
+    indexOf: ReadonlyMap<string, number>,
+    reply: string,
+  ): number | undefined {
+    if (node.kind === 'gate') {
+      const decision = reply.trim().toLowerCase()
+      for (const [key, target] of Object.entries(node.routes)) {
+        if (key.toLowerCase() === decision) return indexOf.get(target)
+      }
+      return node.next === undefined ? undefined : indexOf.get(node.next)
+    }
+    if (node.kind === 'stop') return undefined
+    if (node.next === undefined) return current + 1
+    return indexOf.get(node.next)
+  }
+
+  /**
+   * 执行一轮：写用户消息，然后按绑定的节点序列推进。
+   *
+   * 节点来自构成模式骨架（`binding.skeleton`），缺省只有一段 `react`，与旧行为
+   * 一致。`think` 只走一个不提供工具的模型调用；`gate` 同样是单次调用，但会按
+   * 输出在小写不敏感命中 `routes` 后跳到目标节点；`react` 按 ReAct 循环推进，
+   * 直到模型不再请求工具；`stop` 直接结束本轮。所有节点的 step 共用 `maxSteps`
+   * 预算，跳转只能向前。
    *
    * 每一步：`buildRequest()` 一步交出请求（派生历史 → 压缩 → context 组装 →
    * `prepareCall()` 合并生成参数 → 拼 system）→ 从请求压出 `request/header` →
    * 从同一份请求压出 `request/snapshot`（内容未变时只写 hash）→
-   * 调模型 → 没有 tool calls 就收尾；有则把 assistant 的 tool calls 写进
-   * record、执行工具、把结果写回去，再进入下一步。
+   * 调模型 → 没有 tool calls 就按节点类型决定下一个节点；有则把 assistant 的
+   * tool calls 写进 record、执行工具、把结果写回去，再进入下一步。
    *
-   * `request/header` 每步都写（现有行为），记录的是这一步真正发出去的参数；
-   * `request/snapshot` 与它同位置、同一份事实，只记 record 派生不出来的输入
-   * （system、注入、压缩结果、工具声明、context），重放时用 `replayRequests()`
-   * 就能把每一步的请求重建出来。
+   * `request/header` 每步都写（现有行为），记录的是 `prepareCall()` 的准备值
+   * （适配器可能在 wire 上补 provider 缺省值或丢不兼容参数）；
+   * `request/snapshot` 与它同位置、只记 record 派生不出来的输入（system、注入、
+   * 压缩器**改写后**的历史、工具声明、context、图片保留张数），重放时用
+   * `replayRequests()` 就能把每一步的请求重建出来。
    * 会话恢复时 binding 来自当前配置面，因此以当前配置为准重新解析，而不是
    * 沿用旧 header（对应 DSH 的 waterfall 替换语义：新快照替换旧 header）。
    * @param agent - 只读的 agent 视图，作为上下文身份。
    * @param host - 取注入内容与上报状态。
    * @param record - 绑定的 record。
-   * @param binding - 模型路由、显式生成参数与步数/并发策略。
+   * @param binding - 模型路由、显式生成参数、节点序列与步数/并发策略。
    * @param entry - 本轮的用户输入。
    */
   async #turn(
@@ -358,30 +564,86 @@ class LoopDriver implements AgentDriver {
       content: entry.content,
       ...(entry.blocks === undefined ? {} : { blocks: entry.blocks }),
     })
+    const skeleton = binding.skeleton ?? DEFAULT_SKELETON
     const maxSteps = binding.maxSteps ?? DEFAULT_MAX_STEPS
-    for (let step = 0; step < maxSteps; step += 1) {
+    const indexOfNode = new Map(skeleton.map((node, index) => [node.id, index]))
+    // 节点游标：react 节点在有工具调用时停在本节点，其它节点只走一步。
+    let cursor = 0
+    let lastCursor = -1
+    let stepsInNode = 0
+    while (cursor < skeleton.length) {
+      const node = skeleton[cursor]!
+      if (node.kind === 'stop') {
+        this.#finishTurn(record, 'completed')
+        return
+      }
+      if (cursor !== lastCursor) {
+        lastCursor = cursor
+        stepsInNode = 0
+      }
+      if (node.maxSteps !== undefined && stepsInNode >= node.maxSteps) {
+        this.#finishTurn(record, 'failed')
+        throw new Error(`agent loop node "${node.id}" exceeded maxSteps (${node.maxSteps})`)
+      }
+      if (this.#turnSteps >= maxSteps) {
+        this.#finishTurn(record, 'failed')
+        throw new Error(`agent loop exceeded maxSteps (${maxSteps}) without finishing the turn`)
+      }
       this.#turnSteps += 1
-      record.append('step/start', { index: this.#turnSteps })
+      stepsInNode += 1
+      record.append('step/start', { index: this.#turnSteps, phase: node.kind, node: node.id })
+      // think/gate 不向模型提供工具，并把节点 prompt（gate 还要附上合法取值）
+      // 追加到本步 system 文本；react 保留模式工具面，再叠节点自己的 allow/deny。
+      const nodePrompt = node.kind === 'think'
+        ? node.prompt
+        : node.kind === 'gate'
+          ? `${node.prompt}\nReply with exactly one of: ${Object.keys(node.routes).join(', ')}.`
+          : undefined
+      const route = {
+        provider: node.provider ?? binding.route.provider,
+        model: node.model ?? binding.route.model,
+      }
+      const baseFilter = binding.toolFilter
+      const toolFilter: LoopBinding['toolFilter'] = node.kind === 'react'
+        ? (tool) => (baseFilter === undefined || baseFilter(tool)) && nodeToolsMatch(node.tools, tool.name)
+        : node.kind === 'think' || node.kind === 'gate'
+          ? () => false
+          : baseFilter
+      const stepBinding: LoopBinding = {
+        ...binding,
+        route,
+        ...(toolFilter === undefined ? {} : { toolFilter }),
+        ...(nodePrompt === undefined
+          ? {}
+          : {
+            systemPrompt: binding.systemPrompt === undefined
+              ? nodePrompt
+              : `${binding.systemPrompt}\n\n${nodePrompt}`,
+          }),
+      }
       const injected = host.takeInjected().map((injection) => injection.content)
       // 信号在建请求前就挂上：`prepareCall()` 的能力查询与随后的模型流共用它。
       const controller = new AbortController()
       this.#inflight = controller
+      // 本步是否已经写出请求日志；请求构造阶段失败时没有，回放据此把该步记成
+      // 「未发出请求」，而不是缺了请求证据的坏日志。
+      let requestRecorded = false
       try {
         const built = await buildRequest({
           ctx: this.#ctx,
           agentId: agent.id,
           record,
-          binding,
+          binding: stepBinding,
           injected,
           scopeKeys: scopeKeysOf(agent, binding),
           signal: controller.signal,
         })
         const { request } = built
-        // header 与快照从同一份请求压出来，记的就是这一步真正发出去的
-        // provider/model、生成参数、工具名与本步图片估算和；快照的 hash 与上一条
-        // 相同则只写 hash。
-        record.append('request/header', requestHeader(request, this.#turnSteps, built.imageTokens))
+        // header 与快照从同一份请求压出来：header 记 prepareCall() 的准备值，
+        // 快照记非派生输入；快照 hash 与上一条相同则只写 hash。
+        record.append('request/header', requestHeader(request, this.#turnSteps, built.imageTokens, built.imageBudget))
         record.append('request/snapshot', requestSnapshotEvent(record, built, this.#turnSteps))
+        requestRecorded = true
         const parts: string[] = []
         const requested: Array<{ callId: string; name: string; arguments: string }> = []
         // provider 在回复流里带回的图片：先存成附件引用，随 assistant/message 的
@@ -412,12 +674,14 @@ class LoopDriver implements AgentDriver {
               usage = event.usage
             } else {
               // 终止事件是 error 或 aborted：先把它记进 record，再用带 failure
-              // 的 LlmError 交给外层收尾。
+              // 的 LlmError 交给外层收尾。终止事件带的 usage 一并落盘——失败
+              // 不代表没花 token，pricing 要靠它计入这次调用。
               const outcome = event.type === 'aborted' ? 'cancelled' : 'failed'
               record.append('assistant/attempt', {
                 step: this.#turnSteps,
                 outcome,
                 error: `${event.code}: ${event.message}`,
+                ...(event.usage === undefined ? {} : { usage: event.usage }),
               })
               attemptRecorded = true
               throw new LlmError(
@@ -429,14 +693,10 @@ class LoopDriver implements AgentDriver {
           }
         } catch (error) {
           if (!attemptRecorded) {
-            const cancelled = error instanceof Error
-              && (error.name === 'AbortError' || /abort/i.test(error.message))
-            const detail = error instanceof Error ? error.message : String(error)
-            const code = failureCodeOf(error)
             record.append('assistant/attempt', {
               step: this.#turnSteps,
-              outcome: cancelled ? 'cancelled' : 'failed',
-              error: code === undefined ? detail : `${code}: ${detail}`,
+              outcome: isAbort(error) ? 'cancelled' : 'failed',
+              error: failureTextOf(error),
             })
           }
           throw error
@@ -463,9 +723,33 @@ class LoopDriver implements AgentDriver {
             ...(usage === undefined ? {} : { usage }),
             ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
           })
+          const next = this.#nextNode(node, cursor, indexOfNode, reply.text)
+          if (next === undefined) {
+            const detail = node.kind === 'gate'
+              ? `gate node "${node.id}" decision "${reply.text.trim()}" did not match routes`
+              : `node "${node.id}" jumps to an unknown node`
+            record.append('step/end', {
+              index: this.#turnSteps,
+              toolCalls: 0,
+              outcome: 'failed',
+              error: detail,
+            })
+            throw new Error(detail)
+          }
           record.append('step/end', { index: this.#turnSteps, toolCalls: 0 })
-          this.#finishTurn(record, 'completed')
-          return
+          cursor = next
+          continue
+        }
+        if (node.kind !== 'react') {
+          // think/gate 不提供工具；模型仍要工具说明模式契约被破坏，不静默丢弃调用。
+          const detail = `${node.kind} node "${node.id}" must not request tools`
+          record.append('step/end', {
+            index: this.#turnSteps,
+            toolCalls: reply.toolCalls.length,
+            outcome: 'failed',
+            error: detail,
+          })
+          throw new Error(detail)
         }
         const toolCalls = reply.toolCalls.map((call) => ({
           callId: brandString<CallId>(call.callId),
@@ -507,12 +791,23 @@ class LoopDriver implements AgentDriver {
           })
         }
         record.append('step/end', { index: this.#turnSteps, toolCalls: reply.toolCalls.length })
+      } catch (error) {
+        // 请求构造阶段的失败没有模型尝试：补一条失败终态再上抛；已经写出
+        // header/snapshot 的失败由 assistant/attempt 记录，不在这里重复。
+        if (!requestRecorded) {
+          record.append('step/end', {
+            index: this.#turnSteps,
+            toolCalls: 0,
+            outcome: isAbort(error) ? 'cancelled' : 'failed',
+            error: failureTextOf(error),
+          })
+        }
+        throw error
       } finally {
         if (this.#inflight === controller) this.#inflight = undefined
       }
     }
-    this.#finishTurn(record, 'failed')
-    throw new Error(`agent loop exceeded maxSteps (${maxSteps}) without finishing the turn`)
+    this.#finishTurn(record, 'completed')
   }
 }
 

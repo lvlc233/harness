@@ -36,7 +36,7 @@ async function boot(
   const cwd = await mkdtemp(join(tmpdir(), 'harness-api-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-api-home-'))
   const harness: Harness = await createHarness({ cwd, home, llmFactory: factory })
-  const api = createHarnessApi({ harness, cwd, ...extra, ...(authorize === undefined ? {} : { authorize }) })
+  const api = createHarnessApi({ harness, ...extra, ...(authorize === undefined ? {} : { authorize }) })
   const server: Server = createServer((request, response) => { void api.handle(request, response) })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
   const address = server.address()
@@ -81,17 +81,14 @@ test('1) 会话、轮次与 chat SSE', async () => {
   }
 })
 
-test('2) 附件上传与鉴权', async () => {
+test('2) 鉴权边界', async () => {
   const host = await boot((request) => request.headers.authorization === 'Bearer secret')
   try {
     assert.equal((await fetch(`${host.url}/api/session`)).status, 401)
-    const upload = await fetch(`${host.url}/api/attach?name=a.txt`, {
-      method: 'POST',
+    const authorized = await fetch(`${host.url}/api/session`, {
       headers: { authorization: 'Bearer secret' },
-      body: 'hello',
     })
-    assert.equal(upload.status, 200)
-    assert.deepEqual(await upload.json(), { path: 'attachments/a.txt', bytes: 5 })
+    assert.equal(authorized.status, 200)
   } finally {
     await host.close()
   }
@@ -105,7 +102,10 @@ test('3) approval broker 挂起、回应与拒绝全部', async () => {
   assert.equal(prompts.length, 1)
   assert.equal(prompts[0]?.command, 'echo x')
   assert.equal(prompts[0]?.sessionId, 's1')
-  assert.equal(broker.resolve(prompts[0]!.id, true), true)
+  // 挂起项绑定了会话：不带会话或会话不符都不解决。
+  assert.equal(broker.resolve(prompts[0]!.id, true), false)
+  assert.equal(broker.resolve(prompts[0]!.id, true, 's2'), false)
+  assert.equal(broker.resolve(prompts[0]!.id, true, 's1'), true)
   assert.equal(await pending, true)
   assert.equal(broker.resolve('missing', true), false)
   const pending2 = broker.ask({ kind: 'command', command: 'echo y', cwd: '.' })

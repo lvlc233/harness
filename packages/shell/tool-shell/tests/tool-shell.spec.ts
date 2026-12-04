@@ -13,6 +13,7 @@ import { ShellService } from '@new-harness/shell'
 import { ApprovalService } from '@new-harness/approval'
 import type { ShellResult } from '@new-harness/shell'
 import { LocalShellProvider } from '@new-harness/shell-local'
+import { LocalSandboxProvider } from '@new-harness/sandbox-local'
 import { LocalSubprocessProvider } from '@new-harness/subprocess-local'
 import { mountShellTool } from '../src/index.ts'
 
@@ -26,6 +27,7 @@ async function boot(approve?: (request: { command: string }) => boolean) {
   const ctx = new Context()
   await ctx.use(ToolRegistry)
   new LocalSubprocessProvider(ctx)
+  new LocalSandboxProvider(ctx, { root: cwd })
   new LocalShellProvider(ctx, { cwd })
   mountShellTool(ctx, { cwd, ...(approve === undefined ? {} : { approve }) })
   const run = async (command: string) => {
@@ -111,5 +113,36 @@ test('6) 没有显式 approve 时消费 ctx.approval', async () => {
   ])
   assert.equal(execution.results[0]?.isError, true)
   assert.match(execution.results[0]?.content ?? '', /rejected/)
+  await ctx.fiber.dispose()
+})
+
+test('7) 没有 approve 也没有 ctx.approval 时默认拒绝', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-nogate-'))
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  new LocalSubprocessProvider(ctx)
+  new LocalShellProvider(ctx, { cwd })
+  mountShellTool(ctx, { cwd })
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'run_command', arguments: JSON.stringify({ command: 'node -e "console.log(123)"' }) },
+  ])
+  assert.equal(execution.results[0]?.isError, true)
+  assert.match(execution.results[0]?.content ?? '', /no approval provider mounted/)
+  assert.doesNotMatch(execution.results[0]?.content ?? '', /exit 0/)
+  await ctx.fiber.dispose()
+})
+
+test('8) 审批通过但没有 sandbox 时拒绝执行', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-nosandbox-'))
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  new LocalSubprocessProvider(ctx)
+  new LocalShellProvider(ctx, { cwd })
+  mountShellTool(ctx, { cwd, approve: () => true })
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'run_command', arguments: JSON.stringify({ command: 'node -e "console.log(1)"' }) },
+  ])
+  assert.equal(execution.results[0]?.isError, true)
+  assert.match(execution.results[0]?.content ?? '', /no sandbox provider mounted/)
   await ctx.fiber.dispose()
 })

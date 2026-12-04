@@ -23,6 +23,7 @@ import { mountJobTools } from '@new-harness/jobs'
 import { mountLspTools } from '@new-harness/lsp'
 import { mountMcpTools } from '@new-harness/mcp'
 import { mountMemoryTools } from '@new-harness/memory'
+import { sandboxDenyFromConfig, sandboxModeFromConfig } from '@new-harness/profile'
 import type { ProfileBundle, RowMount } from '@new-harness/profile'
 import { LocalSandboxProvider } from '@new-harness/sandbox-local'
 import { WindowsLowSandboxProvider } from '@new-harness/sandbox-windows-low'
@@ -108,6 +109,9 @@ function rowEnabled(
 
 /**
  * 读 `sandbox` 行的模式：行 config 优先，没写时回落到入口选项。
+ *
+ * 语义在 `@new-harness/profile` 的 `sandboxModeFromConfig()`：组装期要把行 config
+ * 折回入口选项（`subprocess` 行只读选项），两处必须是同一份映射。
  * @param config - 行配置里的 `enabled` / `kind`。
  * @param fallback - 入口选项的 `sandbox`。
  * @returns `false` 关闭、`'windows-low'` 低完整性、`true` 本地策略即入口的缺省。
@@ -116,11 +120,7 @@ function sandboxMode(
   config: Readonly<Record<string, unknown>> | undefined,
   fallback: boolean | 'windows-low' | undefined,
 ): boolean | 'windows-low' | undefined {
-  if (config?.enabled === false) return false
-  if (config?.kind === 'windows-low') return 'windows-low'
-  if (config?.kind === 'local') return true
-  if (config?.enabled === true) return true
-  return fallback
+  return sandboxModeFromConfig(config, fallback)
 }
 
 /**
@@ -133,9 +133,7 @@ function sandboxDeny(
   config: Readonly<Record<string, unknown>> | undefined,
   fallback: readonly string[] | undefined,
 ): readonly string[] | undefined {
-  const deny = config?.deny
-  if (!Array.isArray(deny)) return fallback
-  return deny.every((item) => typeof item === 'string') ? (deny as readonly string[]) : fallback
+  return sandboxDenyFromConfig(config, fallback)
 }
 
 /**
@@ -275,10 +273,17 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     configSchema: SANDBOX_CONFIG_SCHEMA,
     mount: (ctx, input, config) => {
       const mode = sandboxMode(config, input.options.sandbox)
+      if (mode === false) return
+      // deny 对两种实现同语义：行 config 优先，没写时回落到选项，再回落到 preset。
+      // windows-low 只限制写、不限制命令，护栏不能只在 local 分支生效。
+      const deny = sandboxDeny(config, input.options.sandboxDeny) ?? input.state.preset?.sandboxDeny
       if (mode === 'windows-low') {
-        new WindowsLowSandboxProvider(ctx, { root: input.cwd, labelRoot: true })
-      } else if (mode !== false) {
-        const deny = sandboxDeny(config, input.options.sandboxDeny) ?? input.state.preset?.sandboxDeny
+        new WindowsLowSandboxProvider(ctx, {
+          root: input.cwd,
+          labelRoot: true,
+          ...(deny === undefined ? {} : { deny }),
+        })
+      } else {
         new LocalSandboxProvider(ctx, {
           root: input.cwd,
           ...(deny === undefined ? {} : { deny }),

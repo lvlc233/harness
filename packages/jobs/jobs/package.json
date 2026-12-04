@@ -8,14 +8,19 @@
     ".": "./src/index.ts"
   },
   "peerDependencies": {
+    "@new-harness/agent": "*",
     "@new-harness/approval": "*",
+    "@new-harness/sandbox": "*",
     "@new-harness/subprocess": "*",
     "@new-harness/subprocess-local": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
+    "@new-harness/agent": "*",
     "@new-harness/approval": "*",
+    "@new-harness/sandbox": "*",
+    "@new-harness/sandbox-local": "*",
     "@new-harness/subprocess": "*",
     "@new-harness/subprocess-local": "*",
     "@new-harness/tools": "*",

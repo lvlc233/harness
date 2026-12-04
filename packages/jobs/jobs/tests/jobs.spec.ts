@@ -9,19 +9,22 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import ToolRegistry from '@new-harness/tools'
+import { LocalSandboxProvider } from '@new-harness/sandbox-local'
 import { LocalSubprocessProvider } from '@new-harness/subprocess-local'
 import { mountJobTools } from '../src/index.ts'
 
 /**
  * 挂载任务工具。
  * @param approve - 审批函数。
+ * @param deny - sandbox 的拒绝子串；省略表示不拒绝任何命令。
  * @returns context 与执行器。
  */
-async function boot(approve: (request: { command: string }) => boolean = () => true) {
+async function boot(approve: (request: { command: string }) => boolean = () => true, deny?: readonly string[]) {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-jobs-'))
   const ctx = new Context()
   await ctx.use(ToolRegistry)
   new LocalSubprocessProvider(ctx)
+  new LocalSandboxProvider(ctx, { root: cwd, ...(deny === undefined ? {} : { deny }) })
   mountJobTools(ctx, { cwd, approve, timeoutMs: 5000 })
   const run = async (name: string, input: unknown) => {
     const execution = await ctx.tools.execute([
@@ -77,5 +80,30 @@ test('3) 审批拒绝时任务不启动', async () => {
   const started = await run('job_start', { command: 'node -e "console.log(1)"' })
   assert.equal(started.isError, true)
   assert.match(started.content, /rejected/)
+  await ctx.fiber.dispose()
+})
+
+test('4) sandbox 的 deny 子串同样拦 job_start', async () => {
+  const { ctx, run } = await boot(() => true, ['blocked'])
+  const started = await run('job_start', { command: 'echo blocked > never.txt' })
+  assert.equal(started.isError, true)
+  assert.match(started.content, /sandbox denied/)
+  const allowed = await run('job_start', { command: 'echo fine' })
+  assert.equal(allowed.isError, false)
+  await ctx.fiber.dispose()
+})
+
+test('5) 没有 sandbox provider 时拒绝启动而不是裸跑', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-jobs-nosandbox-'))
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  new LocalSubprocessProvider(ctx)
+  mountJobTools(ctx, { cwd, approve: () => true, timeoutMs: 5000 })
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'job_start', arguments: JSON.stringify({ command: 'echo runaway' }) },
+  ])
+  const result = execution.results[0]!
+  assert.equal(result.isError, true)
+  assert.match(result.content, /no sandbox provider mounted/)
   await ctx.fiber.dispose()
 })

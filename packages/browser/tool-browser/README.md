@@ -47,7 +47,7 @@ An empty page prints `(no visible text)`. `browser_screenshot` returns `screensh
 
 ## Understand the implementation
 
-Both tools validate the URL through `parseHttpUrl` before touching the browser service, so `file:`, `javascript:`, and garbage fail with `unsupported protocol` / `invalid URL` instead of reaching a process. `browser_open` asks `ctx.browser.fetchPage` for a `BrowserPage` and truncates `text` at `maxChars` (default 4000), appending `[truncated]` so the model knows the page continued. `browser_screenshot` passes an optional `path` through unchanged and reports whatever absolute path the provider wrote.
+Both tools validate the URL through `parseHttpUrl` before touching the browser service, so `file:`, `javascript:`, and garbage fail with `unsupported protocol` / `invalid URL` instead of reaching a process. `browser_open` asks `ctx.browser.fetchPage` for a `BrowserPage` and truncates `text` at `maxChars` (default 4000), appending `[truncated]` so the model knows the page continued. `browser_screenshot` resolves an optional `path` against the workspace root (`options.root` → `ctx.fs.root()` → process cwd) and rejects anything outside it with `"path" escapes the filesystem root` before the provider is called; without a path the provider writes its default file under its own temp root. The result reports the absolute path the provider wrote.
 
 Errors from the seam propagate as tool error results: a provider without screenshot support yields `browser provider "<name>" does not support screenshots`; a missing browser yields the `BROWSER_NOT_FOUND` message; a timeout yields the `BROWSER_TIMEOUT` message. None of them abort the batch — the tools layer turns a throw into an `isError` result.
 

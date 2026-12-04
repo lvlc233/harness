@@ -68,7 +68,7 @@ provider 排在读它的工具前面：`tool-fs` 要 `ctx.fs`，`tool-shell` 要
 
 被关闭的行返回 `undefined` 而不是空 disposer：行契约只在真有东西要清时注册清理。启用的行直接返回挂载函数本来就有的 disposer，所以 `ctx.fiber.dispose()` 会按挂载逆序拆掉工具、定时器与 MCP/LSP 客户端。`ask-user` 与 `web` 以入口提供的回调（`ask`、`search`）为条件；没有回调时工具直接不存在，不会留一个空壳。
 
-`sandbox` 把 `state.preset?.sandboxDeny` 当成 `options.sandboxDeny` 的后备，所以这个 bundle 必须排在 core 的 `session` 行之后。`subprocess` 与 `sandbox` 都对 `sandbox: 'windows-low'` 分支：该模式把限制与命令执行都换成低完整性后端。只有 `sandbox` 行自己消费行 config（`enabled`/`kind`/`deny`）；`subprocess` 仍由选项驱动，所以用 compose config 关掉 sandbox 行不会改变挂的是哪个 subprocess 后端。
+`sandbox` 把 `state.preset?.sandboxDeny` 当成 `options.sandboxDeny` 的后备，所以这个 bundle 必须排在 core 的 `session` 行之后。`sandbox: 'windows-low'` 把限制与命令执行都换成低完整性后端。生效模式只从 sandbox 行的 config（`enabled`/`kind`）解析一次，没写时回落 `options.sandbox`；组装期会把这个值折回选项，所以 `subprocess` 不可能挂出与真正生效策略不一致的后端：关掉 sandbox 行就既不挂策略、也留本地 subprocess。`config.deny` → `options.sandboxDeny` → preset `sandboxDeny` 这条链对两种后端都生效，windows-low 也一样。
 
 ## Further Exploration
 
@@ -94,8 +94,9 @@ provider 排在读它的工具前面：`tool-fs` 要 `ctx.fs`，`tool-shell` 要
 
 ## Known Limitations and Deferred Work
 
-- **条件只有整行开关。** 每行由 `HarnessOptions` 整体开关，行内没有按工具过滤；可见性靠 `guard` 与 preset 的 `tools` 在执行时处理。
+- **条件只有整行开关。** 每行由 `HarnessOptions` 整体开关，行内没有按工具过滤；preset 的 `tools` 通过 agent scope 收窄 schema 可见面（`ScopedTools`），`guard` 在 execute 时生效。
 - **依赖 preset 的行。** `sandbox` 读解析后的 preset；不跑 core 的 `session` 行就组这个 bundle，会静默丢掉 preset 的禁用列表。
+- **关掉 sandbox 等于不能执行命令。** 没有挂 sandbox provider 时（`enabled: false`、`sandbox: false`、或删掉该行），`run_command` 返回 `sandbox unavailable: no sandbox provider mounted; command not run`，`job_start` 以 `job rejected: no sandbox provider mounted` 拒绝，而不是裸跑。这是刻意的：要执行命令就得挂上 sandbox provider。
 - **进程型客户端。** MCP 与 LSP 行会起服务/进程；起失败由它们自己的包处理，不在这里。
 - **不能换序。** 数组是冻结的；想换顺序的调用方自己组列表。
 

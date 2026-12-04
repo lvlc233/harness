@@ -17,19 +17,21 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_ROUTE, createHarness } from '@new-harness/base'
+import { DEFAULT_ROUTE, assembleHarnessOptions, createHarness } from '@new-harness/base'
 import { readDefaultChildPreset, writeDefaultChildPreset } from '@new-harness/subagent-local'
 import type { Harness, HarnessOptions } from '@new-harness/base'
 import { resolveHarnessHome } from '@new-harness/home-paths'
-import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, resolveComposeRows, rowsToOptions, watchProfile } from '@new-harness/profile'
-import type { ProfileOptions, ProfileRoute, ResolvedProfile } from '@new-harness/profile'
-import { createApprovalBroker, createHarnessApi } from '@new-harness/host-api'
-import type { FilePayload, TreePayload } from '@new-harness/host-api'
+import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
+import type { ResolvedProfile } from '@new-harness/profile'
+import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackHostHeader } from '@new-harness/host-api'
+import type { FilePayload, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { projectTurns } from '@new-harness/session-projection'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
-import { deletePreset, loadPresets, readPresetFile, writePreset } from '@new-harness/preset'
+import { deletePreset, loadPresets, parsePresetText, readPresetFile, writePreset } from '@new-harness/preset'
+import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
+import type { RecordEvent } from '@new-harness/record'
 
 /**
  * `startWebHost()` 的选项。
@@ -40,7 +42,12 @@ import { deletePreset, loadPresets, readPresetFile, writePreset } from '@new-har
 export interface WebHostOptions extends Omit<HarnessOptions, 'profile'> {
   /** 监听端口；默认 4173，0 表示随机端口。 */
   readonly port?: number
-  /** 监听地址；默认 127.0.0.1。 */
+  /**
+   * 监听地址；默认 `127.0.0.1`。
+   *
+   * loopback 绑定时只接受 loopback 的 `Host`（挡 DNS rebinding）；绑定非
+   * loopback 地址必须同时给 `token`，否则启动即报错。
+   */
   readonly host?: string
   /** 没有交互审批时允许 shell 命令；默认拒绝。 */
   readonly yes?: boolean
@@ -55,14 +62,6 @@ export interface WebHostOptions extends Omit<HarnessOptions, 'profile'> {
    * 其它 profile 落在 `<home>/profiles/<name>`，`profile.json` 也在同一目录。
    */
   readonly home?: string
-  /**
-   * 前端产物的测试覆盖点。
-   *
-   * 字符串表示改用这个目录当产物；`false` 表示强制走内联页面。生产入口不传，
-   * 缺省用仓库里的 `apps/client/dist`。测试用它稳定覆盖两条 surface，不依赖
-   * `dist/` 是否构建过。
-   */
-  readonly dist?: string | false
 }
 
 /** 一个运行中的 Web host。 */
@@ -75,12 +74,7 @@ export interface WebHost {
   close(): Promise<void>
 }
 
-/** 单页聊天界面；客户端产物独立于服务端代码。 */
-const PAGE = await readFile(new URL('./client.html', import.meta.url), 'utf8')
-const CLIENT_JS = await readFile(new URL('./client.js', import.meta.url), 'utf8')
-const CLIENT_CSS = await readFile(new URL('./client.css', import.meta.url), 'utf8')
-
-/** 新前端构建产物目录；缺失时回落到内联页面。 */
+/** 前端构建产物目录；缺失时启动报错，不再回落到旧内联页。 */
 const DIST_DIR = new URL('../../client/dist/', import.meta.url)
 
 /** 仓库根目录；读宿主 release 版本与跑 git 用。 */
@@ -177,18 +171,30 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
 }
 
 /**
- * 找到新前端产物目录与入口。
- * @param source - 产物目录；`false` 表示强制走内联页面。
- * @returns 真实目录与入口 HTML；产物缺失或禁用时为 undefined。
+ * 找到前端产物目录与入口。
+ * @param source - 产物目录。
+ * @returns 真实目录与入口 HTML；产物缺失时为 undefined。
  */
-async function findDist(source: string | URL | false): Promise<{ dir: string; index: string } | undefined> {
-  if (source === false) return undefined
+async function findDist(source: string | URL): Promise<{ dir: string; index: string } | undefined> {
   try {
     const dir = await realpath(source)
     return { dir, index: await readFile(join(dir, 'index.html'), 'utf8') }
   } catch {
     return undefined
   }
+}
+
+/**
+ * 前端产物来源：只有测试会设 `HARNESS_DIST`。
+ *
+ * 未设置时用仓库里的 `apps/client/dist/`；设置时当作产物目录。`HARNESS_DIST`
+ * 指向的目录也必须带 `index.html`，否则启动报错。
+ * @returns 产物目录。
+ */
+function distSource(): string | URL {
+  const value = process.env.HARNESS_DIST
+  if (value === undefined || value === '') return DIST_DIR
+  return value
 }
 
 /**
@@ -862,56 +868,40 @@ function createUiPluginEvents(root: string): UiPluginEvents {
 }
 
 /**
- * 去掉值为 undefined 的键。
+ * 一个会话实际使用的 harness 选项。
  *
- * profile 是底；宿主选项里显式出现（非 undefined）的字段才覆盖它。直接展开带
- * `undefined` 的对象会把 profile 的值盖成缺省。
+ * Web 是薄入口：route / generation / preset / retries / sandbox / cwd 的合并交给
+ * `@new-harness/base` 的 `assembleHarnessOptions()`（内部就是
+ * `resolveHarnessOptions()`），这里只决定显式层是什么——host options 加上本次
+ * 会话的 preset 与 sessionId。Web 不读 `settings.json`：这一层缺席，与
+ * SDK/headless 一致。
  *
- * @param options - 宿主传入的 harness 选项。
- * @returns 只含已定义键的副本。
+ * @param profile - 当前生效的 profile（热重载后是新解析结果）。
+ * @param source - 宿主选项；显式字段压过 profile 行。
+ * @param target - 本次要开的会话：preset 与 sessionId 覆盖宿主选项。
+ * @param base - 已解析的 cwd 与数据根 home。
+ * @returns 交给 createHarness 的选项。
  */
-function definedHarnessOptions(options: HarnessOptions): HarnessOptions {
-  const defined: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(options)) {
-    if (value !== undefined) defined[key] = value
-  }
-  return defined as unknown as HarnessOptions
+export function webHarnessOptions(
+  profile: ResolvedProfile,
+  source: HarnessOptions,
+  target: { readonly preset?: string; readonly sessionId?: string },
+  base: { readonly cwd: string; readonly home: string },
+): HarnessOptions {
+  return assembleHarnessOptions({
+    ...source,
+    profile,
+    ...(target.preset === undefined ? {} : { preset: target.preset }),
+    ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+    cwd: base.cwd,
+    home: base.home,
+  })
 }
 
-/**
- * 解析一个会话实际使用的路由。
- *
- * 显式 route 一定生效；显式 preset 或会话 preset 在场时 profile 的 route 让位；
- * 取值等于 createHarness 缺省的 profile route 不传下去，否则会盖掉 resumed
- * 会话里记录的 preset 模型。
- *
- * @param explicitRoute - 宿主显式给出的 route。
- * @param presetName - 最终 preset 名。
- * @param profileRoute - profile 的 route 行。
- * @returns 要传给 createHarness 的 route；交给缺省时为 undefined。
- */
-function routeOptionFor(
-  explicitRoute: HarnessOptions['route'],
-  presetName: string | undefined,
-  profileRoute: ProfileRoute | undefined,
-): HarnessOptions['route'] {
-  if (explicitRoute !== undefined) return explicitRoute
-  if (presetName !== undefined || profileRoute === undefined) return undefined
-  if (
-    profileRoute.provider === DEFAULT_ROUTE.provider
-    && profileRoute.model === DEFAULT_ROUTE.model
-  ) {
-    return undefined
-  }
-  return { provider: profileRoute.provider, model: profileRoute.model }
-}
-
-/** `/api/profile` 的响应体：当前 profile 的组合结果与监听到的 revision。 */
+/** `/api/profile` 的响应体：当前 profile 的组合结果。 */
 interface ProfileStatus {
   /** profile 名；清单里写了 `name` 时以清单为准。 */
   readonly name: string
-  /** `profile.json` 内容的 sha1；文件不存在（default 无文件）时为空串。 */
-  readonly revision: string
   /** profile 目录；`loadProfile()` 总会给出路径。 */
   readonly dir?: string
   /** 要加载的 bundle 包名，保持声明顺序。 */
@@ -925,36 +915,23 @@ interface ProfileStatus {
 }
 
 /**
- * 读 `profile.json` 的内容摘要。
- * @param file - `profile.json` 的绝对路径。
- * @returns 40 位十六进制 sha1；文件不存在或读不到时为空串。
- */
-async function readProfileRevision(file: string): Promise<string> {
-  try {
-    return createHash('sha1').update(await readFile(file)).digest('hex')
-  } catch {
-    return ''
-  }
-}
-
-/**
  * 计算一次 `/api/profile` 快照：解析清单、加载 bundle、按 compose 打补丁。
  *
  * `rows` 是真实挂载结果而不是清单声明的行；`warnings` 把 profile 解析期与
  * compose 覆盖期的提示合成一份，调用方不需要分别取。
  *
  * @param resolved - 已解析的 profile。
- * @param file - `profile.json` 的绝对路径；用来算 revision。
  * @returns 可直接序列化为响应的快照。
  */
-async function readProfileStatus(resolved: ResolvedProfile, file: string): Promise<ProfileStatus> {
+async function readProfileStatus(resolved: ResolvedProfile): Promise<ProfileStatus> {
   const bundles = resolved.dir === undefined
     ? await loadBundles(resolved.bundles)
     : await loadBundles(resolved.bundles, { baseDir: resolved.dir })
-  const composed = resolveComposeRows(bundles, resolved.compose)
+  // 与组装期同一条覆盖链：rows[] 的 config/disabled 也在这里生效，否则
+  // /api/profile 的 rows 快照与真正挂载的行会各算一套。
+  const composed = resolveComposeRows(bundles, profileOverrides(bundles, resolved))
   return {
     name: resolved.name,
-    revision: await readProfileRevision(file),
     ...(resolved.dir === undefined ? {} : { dir: resolved.dir }),
     bundles: [...resolved.bundles],
     rows: composed.rows.map((row) => row.id),
@@ -973,6 +950,93 @@ function describeError(error: unknown): string {
 }
 
 /**
+ * 汇总一个会话的模型用量与构成节点用量。
+ *
+ * 模型调用来自 `samplesFromEvents()`；节点归属由 `step/start` 的 `node` 与
+ * `assistant/message.usage` 配对得到。价格表缺失时不猜金额，只给 token 与
+ * `unknownCalls`。
+ * @param events - 会话 record 事件。
+ * @param dataHome - profile 数据根，`pricing.json` 所在目录。
+ * @param sessionId - 会话 id。
+ * @returns `/api/usage` 载荷。
+ */
+function usageOf(events: readonly RecordEvent[], dataHome: string, sessionId: string): UsagePayload {
+  const samples = samplesFromEvents(events)
+  const summary = summarizeCost(samples, loadPricing(dataHome))
+  let inputTokens = 0
+  let outputTokens = 0
+  const perModel = new Map<string, { calls: number; inputTokens: number; outputTokens: number }>()
+  for (const sample of samples) {
+    inputTokens += sample.usage.inputTokens
+    outputTokens += sample.usage.outputTokens
+    const row = perModel.get(sample.model) ?? { calls: 0, inputTokens: 0, outputTokens: 0 }
+    row.calls += 1
+    row.inputTokens += sample.usage.inputTokens
+    row.outputTokens += sample.usage.outputTokens
+    perModel.set(sample.model, row)
+  }
+  const costByModel = new Map(summary.models.map((row) => [row.model, row.total]))
+  const models: UsageModelRow[] = [...perModel.entries()]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([model, row]) => ({
+      model,
+      ...row,
+      ...(costByModel.has(model) ? { total: costByModel.get(model) } : {}),
+    }))
+
+  // 节点归属：turn/start 清空当前节点，step/start 记住 node/phase，
+  // assistant/message 带 usage 时累加到当前节点。
+  let node = ''
+  let phase: string | undefined
+  const perNode = new Map<string, { node: string; phase?: string; calls: number; inputTokens: number; outputTokens: number }>()
+  for (const event of events) {
+    if (event.type === 'turn/start') {
+      node = ''
+      phase = undefined
+      continue
+    }
+    if (event.type === 'step/start') {
+      const data = event.data as { node?: unknown; phase?: unknown }
+      node = typeof data.node === 'string' ? data.node : ''
+      phase = typeof data.phase === 'string' ? data.phase : undefined
+      continue
+    }
+    if (event.type !== 'assistant/message') continue
+    const data = event.data as { usage?: { inputTokens?: unknown; outputTokens?: unknown } }
+    if (data.usage === undefined) continue
+    const input = typeof data.usage.inputTokens === 'number' ? data.usage.inputTokens : 0
+    const output = typeof data.usage.outputTokens === 'number' ? data.usage.outputTokens : 0
+    const key = node === '' ? '(unattributed)' : node
+    const row = perNode.get(key) ?? {
+      node: key,
+      ...(phase === undefined ? {} : { phase }),
+      calls: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+    }
+    row.calls += 1
+    row.inputTokens += input
+    row.outputTokens += output
+    perNode.set(key, row)
+  }
+  const byNode = [...perNode.values()].sort(
+    (left, right) => (right.inputTokens + right.outputTokens) - (left.inputTokens + left.outputTokens),
+  )
+
+  return {
+    schemaVersion: 1,
+    sessionId,
+    calls: samples.length,
+    inputTokens,
+    outputTokens,
+    ...(summary.models.length === 0 ? {} : { currency: summary.currency, total: summary.total }),
+    models,
+    byNode,
+    unknownCalls: summary.unknownCalls,
+  }
+}
+
+/**
  * 启动 Web host：组装 harness、挂载 API、服务单页。
  * @param options - 端口、目录、模型与会话选项。
  * @returns 地址与关闭函数。
@@ -984,24 +1048,6 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
   const profileName = options.profile ?? DEFAULT_PROFILE_NAME
   const dataHome = profileDataHome(baseHome, profileName)
   const profileFile = join(baseHome, 'profiles', profileName, 'profile.json')
-  // profile 及其派生的能力选项会被热重载替换，所以用 let；闭包在调用时读当前值。
-  let resolvedProfile = await loadProfile(baseHome, profileName)
-  for (const warning of resolvedProfile.warnings) process.stderr.write(`profile: ${warning}\n`)
-  let profileCapabilities: Omit<ProfileOptions, 'route'>
-  let profileRoute: ProfileRoute | undefined
-  let route: typeof DEFAULT_ROUTE
-  /**
-   * 用一份解析后的 profile 刷新派生的能力选项与路由。
-   * @param next - 要生效的 profile。
-   */
-  const applyProfile = (next: ResolvedProfile): void => {
-    resolvedProfile = next
-    const { route: rowRoute, ...capabilities } = rowsToOptions(next.rows)
-    profileCapabilities = capabilities
-    profileRoute = rowRoute
-    route = options.route ?? profileRoute ?? DEFAULT_ROUTE
-  }
-  applyProfile(resolvedProfile)
   const approvalBroker = createApprovalBroker()
   const {
     sessionId: _sessionId,
@@ -1013,9 +1059,35 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     yes: _yes,
     token: _token,
     home: _home,
-    dist: _dist,
     ...baseOptions
   } = options
+  const bindHost = options.host ?? '127.0.0.1'
+  // 默认本机部署是「loopback 绑定 + 可选 token」：无 token 时用 Host allowlist
+  // 挡 DNS rebinding。非 loopback 绑定没有这层保护，必须显式 token，否则不启动。
+  const loopbackBind = isLoopbackBindHost(bindHost)
+  const auth = createTokenAuth({ ...(options.token === undefined ? {} : { token: options.token }) })
+  if (!loopbackBind && auth === undefined) {
+    throw new Error(
+      `refusing to bind ${bindHost} without a token; pass --token (or HARNESS_WEB_TOKEN) or bind 127.0.0.1`,
+    )
+  }
+  // profile 与派生的选项会被热重载替换，所以用 let；闭包在调用时读当前值。
+  let resolvedProfile = await loadProfile(baseHome, profileName)
+  for (const warning of resolvedProfile.warnings) process.stderr.write(`profile: ${warning}\n`)
+  /** `/api/status` 与 `/api/models` 展示用的路由；没有显式值时是 createHarness 缺省。 */
+  let route: typeof DEFAULT_ROUTE = DEFAULT_ROUTE
+  /**
+   * 用一份解析后的 profile 刷新展示路由。
+   *
+   * 路由本身由 `webHarnessOptions()`（也就是 `resolveHarnessOptions()`）算，
+   * 与每个会话真正传给 `createHarness` 的那份是同一套规则。
+   * @param next - 要生效的 profile。
+   */
+  const applyProfile = (next: ResolvedProfile): void => {
+    resolvedProfile = next
+    route = webHarnessOptions(next, baseOptions, {}, { cwd, home: dataHome }).route ?? DEFAULT_ROUTE
+  }
+  applyProfile(resolvedProfile)
   const build = async (
     target: { sessionId?: string; preset?: string },
     source: HarnessOptions = baseOptions,
@@ -1030,26 +1102,16 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
           cwd: request.cwd,
           ...(sessionId === undefined ? {} : { sessionId }),
         }))
-    const { route: explicitRoute, ...overrides } = definedHarnessOptions(source)
-    const presetName = target.preset ?? overrides.preset ?? profileCapabilities.preset
-    const routeOption = routeOptionFor(explicitRoute, presetName, profileRoute)
     const harness = await createHarness({
-      ...profileCapabilities,
-      ...overrides,
-      cwd,
-      home: dataHome,
+      ...webHarnessOptions(resolvedProfile, source, target, { cwd, home: dataHome }),
       approve,
-      profile: resolvedProfile,
-      ...(routeOption === undefined ? {} : { route: routeOption }),
-      ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
-      ...(target.preset === undefined ? {} : { preset: target.preset }),
     })
     for (const warning of harness.composeWarnings) process.stderr.write(`profile: ${warning}\n`)
     sessionId = harness.sessionId
     return harness
   }
   const initial: Harness = await build({}, baseOptions)
-  let profileStatus: ProfileStatus = await readProfileStatus(resolvedProfile, profileFile)
+  let profileStatus: ProfileStatus = await readProfileStatus(resolvedProfile)
   let sessionHost = new SessionHost({
     initial,
     create: async (target) => build(target),
@@ -1099,7 +1161,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     }
     let nextStatus: ProfileStatus
     try {
-      nextStatus = await readProfileStatus(next, profileFile)
+      nextStatus = await readProfileStatus(next)
     } catch (error) {
       noteReloadFailure('profile reload failed', error)
       return
@@ -1156,8 +1218,9 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       void reloadProfile()
     })
     : undefined
-  const auth = createTokenAuth({ ...(options.token === undefined ? {} : { token: options.token }) })
   const authorized = (request: IncomingMessage): boolean => {
+    // 跨站写请求由 host-api 在每条 /api/* 上判；这里只处理页面与 /api/profile，
+    // 两者都是 GET，不再重复求值同一判据。
     if (auth === undefined) return true
     if (auth.check(request.headers.authorization)) return true
     const query = tokenFromUrl(request.url)
@@ -1165,13 +1228,23 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
   }
   const api = createHarnessApi({
     harness: () => sessionHost.active,
-    cwd,
+    requireLoopbackHost: loopbackBind,
     authorize: authorized,
     listSessions: () => listSessions(dataHome),
     listModes: async () => (await loadPresets(dataHome)).map((preset) => ({
       name: preset.name,
       ...(preset.description === undefined ? {} : { description: preset.description }),
+      builtin: preset.builtin === true,
+      ...(preset.skeleton === undefined ? {} : { nodes: preset.skeleton.length }),
     })),
+    validateMode: (name, content) => {
+      const preset = parsePresetText(name, content)
+      return {
+        name: preset.name,
+        ...(preset.description === undefined ? {} : { description: preset.description }),
+        skeleton: preset.skeleton ?? null,
+      }
+    },
     switchSession: async (target) => {
       const next = await sessionHost.switch(target)
       return { sessionId: next.sessionId }
@@ -1244,12 +1317,18 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
         llmWarnings: sessionHost.active.llmWarnings,
       }
     },
+    usage: () => usageOf(sessionHost.active.record.events(), dataHome, sessionHost.active.sessionId),
     history: () => projectTurns(sessionHost.active.record.events()),
     tree: (path) => listDirectory(cwd, path),
     file: (path) => readTextFile(cwd, path),
   })
 
-  const dist = await findDist(options.dist ?? DIST_DIR)
+  const dist = await findDist(distSource())
+  if (dist === undefined) {
+    throw new Error(
+      'client build not found: run "npm run build:client" first (or point HARNESS_DIST at a built directory)',
+    )
+  }
   const uiPlugins = join(dataHome, UI_PLUGINS_DIRNAME)
   const uiPluginEvents = createUiPluginEvents(uiPlugins)
 
@@ -1271,6 +1350,13 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
 
   const handler = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     try {
+      // loopback 部署的 Host allowlist 覆盖宿主自己应答的路由（页面、静态、SSE、
+      // /api/profile）；`/api/*` 由 host-api 用同一判据再拦一次。
+      if (loopbackBind && !isLoopbackHostHeader(request.headers.host)) {
+        response.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+        response.end('host not allowed\n')
+        return
+      }
       const url = request.url ?? '/'
       // profile 诊断走自己的处理器：它读的是热重载快照，不经过 harness API。
       if (url === '/api/profile' || url.startsWith('/api/profile?')) {
@@ -1327,38 +1413,20 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
         response.end('not found')
         return
       }
-      if (dist !== undefined) {
-        if (pathname === undefined) {
-          response.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
-          response.end('bad request\n')
-          return
-        }
-        if (request.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-          sendPage(request, response, dist.index)
-          return
-        }
-        if (request.method === 'GET' && await serveStatic(dist.dir, pathname, response)) return
-        // 其它 GET 路径回落入口页（SPA）。
-        if (request.method === 'GET') {
-          sendPage(request, response, dist.index)
-          return
-        }
-      } else {
-        const isPage = request.method === 'GET' && (url === '/' || url.startsWith('/?') || url === '/index.html')
-        if (request.method === 'GET' && url === '/client.js') {
-          response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
-          response.end(CLIENT_JS)
-          return
-        }
-        if (request.method === 'GET' && url === '/client.css') {
-          response.writeHead(200, { 'content-type': 'text/css; charset=utf-8' })
-          response.end(CLIENT_CSS)
-          return
-        }
-        if (isPage) {
-          sendPage(request, response, PAGE)
-          return
-        }
+      if (pathname === undefined) {
+        response.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' })
+        response.end('bad request\n')
+        return
+      }
+      if (request.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+        sendPage(request, response, dist.index)
+        return
+      }
+      if (request.method === 'GET' && await serveStatic(dist.dir, pathname, response)) return
+      // 其它 GET 路径回落入口页（SPA）。
+      if (request.method === 'GET') {
+        sendPage(request, response, dist.index)
+        return
       }
       response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
       response.end('not found')
@@ -1376,7 +1444,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     void handler(request, response)
   })
   const port = options.port ?? 4173
-  const host = options.host ?? '127.0.0.1'
+  const host = bindHost
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(port, host, () => resolve())

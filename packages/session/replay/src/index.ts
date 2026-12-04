@@ -8,9 +8,9 @@
  * `tool/result`、`turn/start` 都被 `turn/end` 收尾、事件在 JSON 层可读。
  * 每条 check 的 `detail` 都带 seq 与事件类型，失败时能直接定位到日志里的一行。
  *
- * 旧会话（没有 `request/header`）不抛异常：报告里给出可读的降级说明，`ok` 仍为
- * true——没有可校验的东西不等于校验失败。真实重放（重新发请求、对比回复）不在
- * 这一片；报告里的 `mode` 固定是 `verify`。
+ * 没有 `request/header` / `request/snapshot` 的日志不是「旧但正常」：缺请求
+ * 证据就是不可回放，`request/rebuild` 记失败、`ok` 为 false。真实重放（重新发
+ * 请求、对比回复）不在这一片；报告里的 `mode` 固定是 `verify`。
  *
  * @module @new-harness/session-replay
  */
@@ -87,6 +87,18 @@ export interface ReplayOptions {
   readonly expect?: ReplayExpectation
 }
 
+/** 一次没有写出请求的失败步：失败发生在请求构造阶段。 */
+export interface NotSentStep {
+  /** 1-based 轮次。 */
+  readonly turn: number
+  /** 这一步在当轮里的序号，从 1 开始。 */
+  readonly step: number
+  /** 这一步的失败终态。 */
+  readonly outcome: 'failed' | 'cancelled'
+  /** 失败说明；日志里有 `step/end.error` 时带上。 */
+  readonly error?: string
+}
+
 /** 一次校验回放的结果。 */
 export interface ReplayReport {
   /** 会话 id；纯函数调用方没传时为 undefined。 */
@@ -99,15 +111,22 @@ export interface ReplayReport {
   readonly turns: readonly TurnSummary[]
   /** 每一步重建出的请求摘要，按日志顺序。 */
   readonly requests: readonly ReplayRequest[]
+  /**
+   * 有失败终态、但从未写出请求的步；不参与 `ok`。
+   *
+   * 这些步在请求构造阶段失败，日志里有 `step/start` 与 `step/end.outcome`，
+   * 但没有 `request/header`/`request/snapshot`。它们是「这一步没发出请求」的
+   * 证据，不是缺证据。
+   */
+  readonly notSent: readonly NotSentStep[]
   /** 校验项，按固定顺序：seq、请求配对、工具配对、轮次闭合、可读性，最后是可选的 expect。 */
   readonly checks: readonly ReplayCheck[]
   /** 失败项的 `id: detail`，供 `--json` 之外的地方直接取用。 */
   readonly errors: readonly string[]
   /**
-   * 可读的降级说明：这次报告没有覆盖什么、为什么。
+   * 可读的补充说明：这次报告没有覆盖什么、为什么。
    *
-   * 例如旧会话没有生命周期事件时，轮次闭合与请求重建都无从校验；这些不是
-   * 失败，但读报告的人需要知道哪个结论不成立。
+   * 目前只在日志为空时出现一条；缺请求证据的情况按失败记，不再降级成成功。
    */
   readonly degraded: readonly string[]
 }
@@ -142,6 +161,8 @@ interface Positions {
   readonly toolCalls: readonly ToolCallMark[]
   /** 全部 `tool/result` 的 callId。 */
   readonly toolResultIds: ReadonlySet<string>
+  /** 带失败终态的 `step/end`，键是 `turn/step`。 */
+  readonly failedSteps: ReadonlyMap<string, NotSentStep>
 }
 
 /** 一条被请求的工具调用。 */
@@ -216,6 +237,38 @@ function describeMark(mark: EventMark): string {
 }
 
 /**
+ * 描述一个未发出请求的失败步：`turn 2 step 1 (failed)`。
+ * @param entry - 失败步。
+ * @returns 单行描述。
+ */
+function describeNotSent(entry: NotSentStep): string {
+  return `turn ${entry.turn} step ${entry.step} (${entry.outcome})`
+}
+
+/**
+ * 找出有失败终态、但从未写出请求的步。
+ *
+ * 只看日志里明确的 `step/end.outcome`；不再从轮次结果推断旧日志形状。completed
+ * 轮缺快照由 `checkRequests()` 判失败，不在这里当成「未发出请求」。
+ * @param positions - 位置事实。
+ * @returns 未发出请求的失败步，按日志顺序。
+ */
+function notSentSteps(positions: Positions): readonly NotSentStep[] {
+  const recorded = new Set<string>()
+  for (const mark of positions.headers) recorded.add(`${mark.turn}/${mark.step}`)
+  for (const mark of positions.snapshots) recorded.add(`${mark.turn}/${mark.step}`)
+
+  const notSent: NotSentStep[] = []
+  for (const mark of positions.steps) {
+    const key = `${mark.turn}/${mark.step}`
+    if (recorded.has(key)) continue
+    const failed = positions.failedSteps.get(key)
+    if (failed !== undefined) notSent.push(Object.freeze({ ...failed }))
+  }
+  return Object.freeze(notSent)
+}
+
+/**
  * 线性扫一遍日志，收集所有 check 需要的位置事实。
  *
  * 轮次按 `turn/start` 递增；没有生命周期事件时退回按 `user/message` 递增。
@@ -233,6 +286,7 @@ function scanPositions(events: readonly RecordEvent[]): Positions {
   const orphanEndSeqs: number[] = []
   const toolCalls: ToolCallMark[] = []
   const toolResultIds = new Set<string>()
+  const failedSteps = new Map<string, NotSentStep>()
   let turn = 0
   let step = 0
   let open: EventMark | undefined
@@ -282,6 +336,19 @@ function scanPositions(events: readonly RecordEvent[]): Positions {
       snapshots.push({ seq, turn, step: stepOf((event.data as { step?: unknown }).step) })
       continue
     }
+    if (event.type === 'step/end') {
+      const data = event.data as { index?: unknown; outcome?: unknown; error?: unknown }
+      if (data.outcome === 'failed' || data.outcome === 'cancelled') {
+        const stepIndex = stepOf(data.index)
+        failedSteps.set(`${turn}/${stepIndex}`, {
+          turn,
+          step: stepIndex,
+          outcome: data.outcome,
+          ...(typeof data.error === 'string' ? { error: data.error } : {}),
+        })
+      }
+      continue
+    }
     if (event.type === 'tool/result') {
       const callId = (event.data as { callId?: unknown }).callId
       if (typeof callId === 'string') toolResultIds.add(callId)
@@ -312,6 +379,7 @@ function scanPositions(events: readonly RecordEvent[]): Positions {
     orphanEndSeqs,
     toolCalls,
     toolResultIds,
+    failedSteps,
   }
 }
 
@@ -366,12 +434,18 @@ function checkSeqOrder(events: readonly RecordEvent[]): ReplayCheck {
  *
  * 三方对照 `request/header`、`request/snapshot`、`step/start`：`replayRequests()`
  * 拒绝日志时把它的原因原样记进 detail；数量对不上时点名缺请求的 step。
- * 旧会话没有任何 `request/header` 时退化为可读的成功说明。
+ * 有失败终态、从未写出请求的步（`notSent`）不算缺证据。没有任何请求证据的日志
+ * 直接记失败——缺证据就是不可回放，不降级成成功。
  * @param positions - 位置事实。
  * @param replayed - `replayRequests()` 的尝试结果。
+ * @param notSent - 有失败终态、但没有请求的步。
  * @returns 校验项。
  */
-function checkRequests(positions: Positions, replayed: ReplayedLog): ReplayCheck {
+function checkRequests(
+  positions: Positions,
+  replayed: ReplayedLog,
+  notSent: readonly NotSentStep[],
+): ReplayCheck {
   const id = 'request/rebuild'
   if (replayed.rebuilt === undefined) {
     return {
@@ -381,20 +455,14 @@ function checkRequests(positions: Positions, replayed: ReplayedLog): ReplayCheck
     }
   }
   const rebuilt = replayed.rebuilt
-  // 没有任何 request/snapshot：这份日志写在快照写入之前，没有可重建的证据。
-  // 这是「旧」，不是「坏」——旧会话照旧给出可读结论，ok 仍为 true。
+  // 没有任何 request/snapshot：这份日志没有可重建的请求证据。
   if (positions.snapshots.length === 0) {
-    if (positions.headers.length === 0) {
-      return {
-        id,
-        ok: true,
-        detail: `no request/header events (legacy session); ${positions.steps.length} step(s) recorded but no request can be rebuilt`,
-      }
-    }
     return {
       id,
-      ok: true,
-      detail: `${positions.headers.length} request/header event(s) but no request/snapshot events (session predates request snapshots); ${positions.steps.length} step(s) recorded and no request can be rebuilt`,
+      ok: false,
+      detail: positions.headers.length === 0
+        ? `no request/header or request/snapshot events; ${positions.steps.length} step(s) recorded but no request can be rebuilt`
+        : `${positions.headers.length} request/header event(s) but no request/snapshot events; no request can be rebuilt`,
     }
   }
 
@@ -410,7 +478,11 @@ function checkRequests(positions: Positions, replayed: ReplayedLog): ReplayCheck
     const entry = rebuilt[index]!
     rebuiltKeys.add(`${mark?.turn ?? 0}/${entry.step}`)
   }
-  const missingSteps = positions.steps.filter((mark) => !rebuiltKeys.has(`${mark.turn}/${mark.step}`))
+  const exempt = new Set(notSent.map((entry) => `${entry.turn}/${entry.step}`))
+  const missingSteps = positions.steps.filter((mark) => {
+    const key = `${mark.turn}/${mark.step}`
+    return !rebuiltKeys.has(key) && !exempt.has(key)
+  })
   if (missingSteps.length > 0) {
     problems.push(
       `${missingSteps.length} step(s) without a rebuildable request: ${listed(missingSteps.map(describeMark))}`,
@@ -419,10 +491,13 @@ function checkRequests(positions: Positions, replayed: ReplayedLog): ReplayCheck
   if (problems.length > 0) {
     return { id, ok: false, detail: problems.join('; ') }
   }
+  const notSentNote = notSent.length === 0
+    ? ''
+    : `; ${notSent.length} step(s) not sent (no request logged): ${listed(notSent.map(describeNotSent))}`
   return {
     id,
     ok: true,
-    detail: `${rebuilt.length} request(s) rebuilt from ${positions.headers.length} request/header event(s)`,
+    detail: `${rebuilt.length} request(s) rebuilt from ${positions.headers.length} request/header event(s)${notSentNote}`,
   }
 }
 
@@ -508,8 +583,8 @@ function checkTurnClosure(positions: Positions, allowOpenTail: boolean): ReplayC
     }
     return {
       id,
-      ok: true,
-      detail: 'no turn/start events (legacy session); turn closure is not verifiable',
+      ok: false,
+      detail: 'no turn/start events; turn closure is not verifiable',
     }
   }
   const problems: string[] = []
@@ -632,6 +707,7 @@ function checkExpect(
 export function buildReplay(events: readonly RecordEvent[], options: ReplayOptions = {}): ReplayReport {
   const positions = scanPositions(events)
   const turns = projectTurns(events)
+  const notSent = notSentSteps(positions)
   let replayed: ReplayedLog
   try {
     replayed = { rebuilt: replayRequests(events) }
@@ -640,27 +716,14 @@ export function buildReplay(events: readonly RecordEvent[], options: ReplayOptio
   }
   const checks: ReplayCheck[] = [
     checkSeqOrder(events),
-    checkRequests(positions, replayed),
+    checkRequests(positions, replayed, notSent),
     checkToolResults(positions),
     checkTurnClosure(positions, options.allowOpenTail === true),
     checkEventsReadable(events),
     ...(options.expect === undefined ? [] : [checkExpect(positions, turns, options.expect)]),
   ]
   const degraded: string[] = []
-  if (events.length === 0) {
-    degraded.push('the log is empty; nothing to replay')
-  } else {
-    if (!positions.lifecycle) {
-      degraded.push('no turn/start events (legacy session); turn closure is not verifiable')
-    }
-    if (positions.snapshots.length === 0) {
-      degraded.push(
-        positions.headers.length === 0
-          ? `no request/header events (legacy session); ${positions.steps.length} step(s) recorded but no request can be rebuilt`
-          : `${positions.headers.length} request/header event(s) but no request/snapshot events (session predates request snapshots); no request can be rebuilt`,
-      )
-    }
-  }
+  if (events.length === 0) degraded.push('the log is empty; nothing to replay')
   const frozenChecks = Object.freeze(checks.map((check) => Object.freeze(check)))
   return Object.freeze({
     ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
@@ -668,6 +731,7 @@ export function buildReplay(events: readonly RecordEvent[], options: ReplayOptio
     ok: frozenChecks.every((check) => check.ok),
     turns,
     requests: replayRequestsOf(positions, replayed.rebuilt ?? []),
+    notSent,
     checks: frozenChecks,
     errors: Object.freeze(frozenChecks.filter((check) => !check.ok).map((check) => `${check.id}: ${check.detail}`)),
     degraded: Object.freeze(degraded),
@@ -687,8 +751,9 @@ export async function verifySession(home: string, sessionId: string): Promise<Re
 /**
  * 把回放报告渲染成 CLI 文本。
  *
- * 结构是「首行摘要 → 每轮及其每步请求 → checks → degraded」。失败项在 checks 块
- * 里以 `FAIL` 标出并带完整 detail，所以 `ok=false` 时能直接读出为什么失败。
+ * 结构是「首行摘要 → 每轮及其每步请求 → not sent（有失败步时）→ checks →
+ * degraded」。失败项在 checks 块里以 `FAIL` 标出并带完整 detail，所以
+ * `ok=false` 时能直接读出为什么失败。
  * @param report - {@link buildReplay} 或 {@link verifySession} 的返回值。
  * @returns 多行文本，不含结尾换行。
  */
@@ -718,6 +783,13 @@ export function renderReplay(report: ReplayReport): string {
     if (rendered.has(turn)) continue
     lines.push(`turn ${turn}  (no turn summary; events outside the turn projection)`)
     for (const request of requests) lines.push(renderRequest(request))
+  }
+  if (report.notSent.length > 0) {
+    lines.push('not sent')
+    for (const entry of report.notSent) {
+      const error = entry.error === undefined ? '' : `  ${oneLine(entry.error)}`
+      lines.push(`  turn ${entry.turn} step ${entry.step}  ${entry.outcome}${error}`)
+    }
   }
   lines.push('checks')
   for (const check of report.checks) {

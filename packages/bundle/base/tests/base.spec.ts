@@ -633,7 +633,9 @@ sandboxDeny: ["blocked"]
 ---
 Sandboxed child.
 `, 'utf8')
-  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  // 审批先放行，才能测到 sandboxDeny 这一层：默认拒绝审批后，未配置审批的命令
+  // 在进入 sandbox 之前就被拒了。
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok'), approve: async () => true })
   const start = await harness.ctx.tools.execute(
     [{ callId: 'c1', name: 'subagent_start', arguments: JSON.stringify({ prompt: 'x', preset: 'sandboxed' }) }],
     { agent: harness.agent.agent },
@@ -777,7 +779,8 @@ sandbox: windows-low
 ---
 OS child.
 `, 'utf8')
-  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  // 这条测的是低完整性 subprocess 能跑通，不是「无审批也能跑」；审批必须显式给。
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok'), approve: async () => true })
   const start = await harness.ctx.tools.execute(
     [{ callId: 'c1', name: 'subagent_start', arguments: JSON.stringify({ prompt: 'x', preset: 'os' }) }],
     { agent: harness.agent.agent },
@@ -792,4 +795,40 @@ OS child.
   assert.match(result.results[0]?.content ?? '', /low-ok/)
   await harness.ctx.subagents.stop(childId!)
   await harness.dispose()
+})
+test('40) preset sandboxDeny 对 run_command 与 job_start 同向', async () => {
+  const { cwd, home } = await dirs()
+  await mkdir(join(home, 'presets'), { recursive: true })
+  await writeFile(join(home, 'presets', 'sandboxed-shell.md'), `---
+sandboxDeny: ["blocked"]
+---
+Sandboxed shell/jobs.
+`, 'utf8')
+  const harness = await createHarness({
+    cwd,
+    home,
+    preset: 'sandboxed-shell',
+    approve: async () => true,
+    llmFactory: say('ok'),
+  })
+  try {
+    const shell = await harness.ctx.tools.execute([
+      { callId: 'c1', name: 'run_command', arguments: JSON.stringify({ command: 'echo blocked' }) },
+    ])
+    assert.equal(shell.results[0]?.isError, true)
+    assert.match(shell.results[0]?.content ?? '', /sandbox denied/)
+    // 修复前 job_start 不经过 sandbox：同一条被拒命令会在后台跑起来。
+    const job = await harness.ctx.tools.execute([
+      { callId: 'c2', name: 'job_start', arguments: JSON.stringify({ command: 'echo blocked' }) },
+    ])
+    assert.equal(job.results[0]?.isError, true)
+    assert.match(job.results[0]?.content ?? '', /sandbox denied/)
+    // 同一条门也放行合法命令，证明不是一律拒绝。
+    const allowed = await harness.ctx.tools.execute([
+      { callId: 'c3', name: 'job_start', arguments: JSON.stringify({ command: 'echo fine' }) },
+    ])
+    assert.equal(allowed.results[0]?.isError, false)
+  } finally {
+    await harness.dispose()
+  }
 })

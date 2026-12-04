@@ -8,9 +8,10 @@
  * record、并保证日志能重建它，是本模块的职责。
  *
  * 快照只记 **record 派生不出来的输入**：system 文本、本步注入、压缩器输出、
- * 工具声明与 context 组装结果。历史消息每步都从 record 重新派生，不进快照，
- * 所以多步轮的日志不会把整段历史复制一遍。生成参数只留在 `request/header`，
- * 回放时把「按 record 派生的历史 + 快照输入 + header 参数」拼回一次请求。
+ * 图片保留张数（预算判定的结果）、工具声明与 context 组装结果。历史消息每步都
+ * 从 record 重新派生，不进快照，所以多步轮的日志不会把整段历史复制一遍。
+ * 生成参数只留在 `request/header`，回放时把「按 record 派生的历史 + 快照输入 +
+ * header 参数」拼回一次请求。
  *
  * @module @new-harness/loop/request
  */
@@ -20,7 +21,7 @@ import { createHash } from 'node:crypto'
 import type { Context } from 'cordis'
 import type { AgentId } from '@new-harness/agent'
 import { estimateImageTokensFor } from '@new-harness/attachment'
-import type { ImageAttachmentRef } from '@new-harness/attachment'
+import type { ImageAttachmentRef, StoredImage } from '@new-harness/attachment'
 import { filePlaceholderText } from '@new-harness/llm'
 import type { ResolvedSection } from '@new-harness/context'
 import type {
@@ -60,19 +61,21 @@ export interface BuildRequestInput {
 }
 
 /**
- * 一步请求里生效的生成参数；未生效的字段整项省略。
+ * 一步请求生成的生成参数（`prepareCall()` 的返回值）；未给出的字段整项省略。
  *
- * 取值每步由 `ctx.llm.prepareCall()` 重算，所以 header 记的是这一步真正生效的
- * 值，而不是 binding 里的显式值。快照不重复它，回放时从 header 取。
+ * 这是本层与 llm 注册表合并后的**准备值**，不是 wire 请求体：适配器可能在
+ * 发送时补 provider 缺省值（Anthropic 在 `maxTokens` 缺席时补 `max_tokens: 4096`）
+ * 或丢掉 API 不接受的参数（开启 thinking 时 Anthropic 不接受 `temperature`）。
+ * 快照不重复它，回放时从 header 取。
  */
 export interface RequestGeneration {
-  /** 生效的推理力度。 */
+  /** `prepareCall()` 给出的推理力度。 */
   readonly reasoningEffort?: string
-  /** 生效的输出 token 上限。 */
+  /** `prepareCall()` 给出的输出 token 上限。 */
   readonly maxTokens?: number
-  /** 生效的采样温度。 */
+  /** `prepareCall()` 给出的采样温度。 */
   readonly temperature?: number
-  /** 生效的停止序列。 */
+  /** `prepareCall()` 给出的停止序列。 */
   readonly stop?: readonly string[]
 }
 
@@ -102,8 +105,19 @@ export interface RequestSnapshot {
   readonly system: string
   /** 本步注入的文本，按 `host.takeInjected()` 给出的顺序；没有注入时为空数组。 */
   readonly injected: readonly string[]
-  /** 压缩器交出的历史；没有配置 `binding.compact` 时省略。 */
+  /**
+   * 压缩器**改写**后的历史；没配置 `binding.compact`、或压缩器原样返回输入时
+   * 省略（回放从 record 重新派生同样的历史）。
+   */
   readonly compacted?: readonly LlmMessage[]
+  /**
+   * 本步实际内联的 user 图片张数；没有 user 图片引用时省略。
+   *
+   * 预算判定依赖图片的真实字节（无尺寸图片按解码后字节累计），回放拿不到当时
+   * 的读取顺序与字节数，所以把结果记下来：配合 header 里生效的两条预算，回放
+   * 能重建同样的「前 N 张内联、其余占位」。值只在判定结果变化时改变。
+   */
+  readonly imageKept?: number
   /** 本步声明的工具 schema，按 schema 顺序；没有工具时为空数组。 */
   readonly tools: readonly ToolSchema[]
   /** 组装出的 section 与变量。 */
@@ -127,14 +141,23 @@ export interface BuiltRequest {
    * 一张可估算的都没有时整项省略。这是预算用的估算，不是 provider 回执的精确计费。
    */
   readonly imageTokens?: number
+  /**
+   * 本步生效的 user 图片预算；没有 user 图片引用时省略。
+   *
+   * 预算来自 `LoopBinding.imageTokenBudget` / `imageBytesBudget` 或两者的缺省；
+   * 写进 header，回放才能用同一套预算重建占位文本。
+   */
+  readonly imageBudget?: ImageRequestBudgets
 }
 
 /**
- * 一步的 `request/header` 负载：这一步真正生效的路由、生成参数与工具名。
+ * 一步的 `request/header` 负载：这一步的路由、`prepareCall()` 准备值与工具名。
  *
- * `step` / `provider` / `model` / `tools` 与 record 的 event 形状一致；生成参数
- * 在这些字段缺席时整项省略，与本包 README 记录的形状一致。回放重建请求时，
- * `provider` / `model` 与生成参数都从这里取。
+ * 字段是**准备值**，不是 wire 请求体：适配器发送时可能补 provider 缺省值或丢弃
+ * 不兼容参数（见 {@link RequestGeneration}）。`step` / `provider` / `model` /
+ * `tools` 与 record 的 event 形状一致；生成参数在这些字段缺席时整项省略，与本包
+ * README 记录的形状一致。回放重建请求时，`provider` / `model` 与生成参数都从
+ * 这里取。
  */
 export interface RequestHeader {
   /** 这一步在当轮里的序号，从 1 开始。 */
@@ -143,13 +166,13 @@ export interface RequestHeader {
   readonly provider: string
   /** 实际调用的模型。 */
   readonly model: string
-  /** 生效的推理力度。 */
+  /** `prepareCall()` 给出的推理力度。 */
   readonly reasoningEffort?: string
-  /** 生效的输出 token 上限。 */
+  /** `prepareCall()` 给出的输出 token 上限。 */
   readonly maxTokens?: number
-  /** 生效的采样温度。 */
+  /** `prepareCall()` 给出的采样温度。 */
   readonly temperature?: number
-  /** 生效的停止序列。 */
+  /** `prepareCall()` 给出的停止序列。 */
   readonly stop?: readonly string[]
   /**
    * 本步实际内联图片的估算 token 和；没有可估算的图片时省略。
@@ -158,6 +181,18 @@ export interface RequestHeader {
    * 的精确计费。
    */
   readonly imageTokens?: number
+  /**
+   * 本步生效的 user 图片 token 预算；没有 user 图片引用时省略。
+   *
+   * 回放用它和 {@link imageBytesBudget} 重新生成被省略图片的占位文本。
+   */
+  readonly imageTokenBudget?: number
+  /**
+   * 本步生效的 user 图片字节预算；没有 user 图片引用时省略。
+   *
+   * 只约束没有尺寸的图片；与 {@link imageTokenBudget} 相互独立。
+   */
+  readonly imageBytesBudget?: number
   /** 当步请求里声明的工具名，按 schema 顺序；没有工具时省略。 */
   readonly tools?: readonly string[]
 }
@@ -167,7 +202,8 @@ export interface RequestHeader {
  *
  * 去重的粒度是「这条 record 里上一条 `request/snapshot`」：hash 相同就只写
  * hash，重放时沿用上一条的 `snapshot`。hash 只覆盖 record 派生不出来的输入，
- * 所以历史增长本身不会让 hash 变。
+ * 所以历史增长本身不会让 hash 变；只有压缩器**改写**历史时，改写结果作为
+ * 非派生输入才让 hash 变化。
  */
 export interface RequestSnapshotEvent {
   /** 这一步在当轮里的序号，从 1 开始。 */
@@ -203,17 +239,16 @@ type GenerationSource = Pick<ChatRequest, 'reasoningEffort' | 'maxTokens' | 'tem
 /**
  * 把一个 record 内容块翻译成 llm 的内容块。
  *
- * 日志里只有文本、图片引用与文件引用三种新形状；兼容的内联 base64 原样透传，
- * 交给适配器按它认识的形状处理。文件块在这一步仍然只带引用，换成文本占位是
- * `buildRequest()` 的事。
+ * 日志里只有文本、图片引用与文件引用三种形状，没有内联 base64；图片字节由
+ * `resolveAttachmentImages()` 在组请求时解析。文件块在这一步仍然只带引用，
+ * 换成文本占位是 `buildRequest()` 的事。
  * @param block - record 派生消息里的内容块。
  * @returns llm 的内容块。
  */
 function toLlmBlock(block: MessageBlock): ContentBlock {
   if (block.type === 'text') return { type: 'text', text: block.text }
   if (block.type === 'file') return { type: 'file', attachment: block.attachment }
-  if ('attachment' in block) return { type: 'image', attachment: block.attachment }
-  return { type: 'image', mediaType: block.mediaType, data: block.data }
+  return { type: 'image', attachment: block.attachment }
 }
 
 /**
@@ -289,7 +324,7 @@ export const DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET = 4_096
 export const DEFAULT_IMAGE_REQUEST_BYTES_BUDGET = 8 * 1024 * 1024
 
 /** 一步请求生效的两条图片预算；见两个 `DEFAULT_IMAGE_REQUEST_*_BUDGET`。 */
-interface ImageRequestBudgets {
+export interface ImageRequestBudgets {
   /** 视觉 token 预算；有尺寸的图片按估算累计。 */
   readonly tokens: number
   /** 字节预算；没有尺寸的图片按解码后字节累计。 */
@@ -319,14 +354,6 @@ function imageOmittedText(
   return `[image omitted: ${ref.name ?? ref.id}, ${ref.size} bytes, budget ${budgets.bytes}]`
 }
 
-/** 一张已解析、可以直接交给适配器的内联图片。 */
-interface ResolvedImage {
-  /** 图片 MIME 类型。 */
-  readonly mediaType: string
-  /** 标准 base64 字节；不带 `data:` 前缀。 */
-  readonly data: string
-}
-
 /** 预算判定里的一个图片槽位：有尺寸的图片只需估算，没有尺寸的要读字节才知道大小。 */
 interface ImageSlot {
   /** 该图片的附件引用。 */
@@ -336,7 +363,7 @@ interface ImageSlot {
   /** 解码后的实际字节数；没有尺寸的图片读过字节后才有。 */
   size?: number
   /** 已读取的内联字节；被保留或参与字节判定的图片才有。 */
-  image?: ResolvedImage
+  image?: StoredImage
 }
 
 /** 图片解析与预算判定的结果：重写后的消息，以及本步实际内联图片的估算和。 */
@@ -345,6 +372,66 @@ interface ResolvedAttachments {
   readonly messages: readonly LlmMessage[]
   /** 本步实际内联图片的估算 token 和；没有可估算的图片时省略。 */
   readonly imageTokens?: number
+  /** 本步是否出现过需要解析的 user 图片引用。 */
+  readonly hasImages: boolean
+  /** 实际内联的 user 图片张数；没有引用时为 0。 */
+  readonly kept: number
+}
+
+/** 一步 user 图片解析的实现计划：保留前多少张、按哪套预算生成占位。 */
+interface ImagePlan {
+  /** 实际内联的张数；其余按出现顺序换成占位文本。 */
+  readonly kept: number
+  /** 本步生效的两条预算，占位文本里要写出。 */
+  readonly budgets: ImageRequestBudgets
+}
+
+/**
+ * 按 {@link ImagePlan} 重写消息里的 user 图片块。
+ *
+ * 保留的引用换成内联字节，其余换成占位文本；file 块不在这里处理。读字节由
+ * 调用方给同步函数：loop 构造请求时先异步读完再调用，回放直接给映射，两处
+ * 走同一份重写逻辑。
+ * @param messages - 已组装、尚未发给适配器的消息。
+ * @param plan - 保留张数与预算。
+ * @param provider - route 的 provider 身份，决定保留图片的 token 估算口径。
+ * @param read - 按引用取已读字节；保留的图片缺失是调用方的错误。
+ * @returns 重写后的消息与本步实际内联图片的估算和。
+ */
+function applyImagePlan(
+  messages: readonly LlmMessage[],
+  plan: ImagePlan,
+  provider: string,
+  read: (ref: ImageAttachmentRef) => StoredImage,
+): { messages: readonly LlmMessage[]; imageTokens?: number } {
+  const resolved: LlmMessage[] = []
+  let ordinal = 0
+  let imageTokens: number | undefined
+  for (const message of messages) {
+    if (message.role !== 'user' || typeof message.content === 'string') {
+      resolved.push(message)
+      continue
+    }
+    const blocks: ContentBlock[] = []
+    for (const block of message.content) {
+      if (!isAttachmentImage(block)) {
+        blocks.push(block)
+        continue
+      }
+      const index = ordinal
+      ordinal += 1
+      const tokens = estimateImageTokensFor(provider, block.attachment)
+      if (index < plan.kept) {
+        const image = read(block.attachment)
+        blocks.push({ type: 'image', mediaType: image.mediaType, data: image.data })
+        if (tokens !== undefined) imageTokens = (imageTokens ?? 0) + tokens
+      } else {
+        blocks.push({ type: 'text', text: imageOmittedText(block.attachment, plan.budgets, tokens) })
+      }
+    }
+    resolved.push({ ...message, content: blocks })
+  }
+  return { messages: resolved, ...(imageTokens === undefined ? {} : { imageTokens }) }
 }
 
 /**
@@ -361,7 +448,9 @@ interface ResolvedAttachments {
  * 的张数。
  *
  * 没有任何图片引用时原样返回，不碰 `ctx.attachments`；有引用但服务未挂载时
- * 显式报错，不静默跳过图片。解析与占位只用于这一步发出去的请求，不进快照。
+ * 显式报错，不静默跳过图片。内联字节与占位只用于这一步发出去的请求，不进日志；
+ * 唯一进快照的是保留张数 `imageKept`（预算判定的结果），回放据此还原同样的
+ * 内联/占位，但需要调用方提供图片字节。
  * @param ctx - 提供 `attachments` 服务的 context。
  * @param messages - 已组装、尚未发给适配器的消息。
  * @param budgets - 每请求图片的 token 与字节预算。
@@ -386,7 +475,7 @@ async function resolveAttachmentImages(
       })
     }
   }
-  if (slots.length === 0) return { messages }
+  if (slots.length === 0) return { messages, hasImages: false, kept: 0 }
 
   const attachments = ctx.get('attachments')
   if (attachments === undefined) {
@@ -411,9 +500,8 @@ async function resolveAttachmentImages(
       continue
     }
     const stored = await attachments.read(slot.ref)
-    const image = { mediaType: stored.mediaType, data: stored.data }
     const size = Buffer.byteLength(stored.data, 'base64')
-    slot.image = image
+    slot.image = stored
     slot.size = size
     bytes += size
     if (bytes > budgets.bytes) {
@@ -440,36 +528,25 @@ async function resolveAttachmentImages(
     kept += 1
   }
 
-  // 第三遍：按消息顺序重写，保留的引用换成内联字节，其余换成占位文本。
-  const resolved: LlmMessage[] = []
-  let ordinal = 0
-  // 本步真正内联、且能按 provider 口径估算的图片和；没有一张可估算时保持 undefined。
-  let imageTokens: number | undefined
-  for (const message of messages) {
-    if (message.role !== 'user' || typeof message.content === 'string') {
-      resolved.push(message)
-      continue
-    }
-    const blocks: ContentBlock[] = []
-    for (const block of message.content) {
-      if (!isAttachmentImage(block)) {
-        blocks.push(block)
-        continue
-      }
-      const index = ordinal
-      ordinal += 1
-      const slot = slots[index]
-      if (slot !== undefined && index < kept) {
-        const image = slot.image ?? await attachments.read(slot.ref)
-        blocks.push({ type: 'image', mediaType: image.mediaType, data: image.data })
-        if (slot.tokens !== undefined) imageTokens = (imageTokens ?? 0) + slot.tokens
-      } else {
-        blocks.push({ type: 'text', text: imageOmittedText(block.attachment, budgets, slot?.tokens) })
-      }
-    }
-    resolved.push({ ...message, content: blocks })
+  // 第三遍：保留下来的图片先异步读完，再交给与回放共用的同步重写逻辑。
+  const images = new Map<string, StoredImage>()
+  for (let index = 0; index < kept; index += 1) {
+    const slot = slots[index]!
+    images.set(slot.ref.id, slot.image ?? await attachments.read(slot.ref))
   }
-  return { messages: resolved, ...(imageTokens === undefined ? {} : { imageTokens }) }
+  const applied = applyImagePlan(messages, { kept, budgets }, provider, (ref) => {
+    const image = images.get(ref.id)
+    if (image === undefined) {
+      throw new Error(`image attachment "${ref.id}" was not read for this request`)
+    }
+    return image
+  })
+  return {
+    messages: applied.messages,
+    ...(applied.imageTokens === undefined ? {} : { imageTokens: applied.imageTokens }),
+    hasImages: true,
+    kept,
+  }
 }
 
 /**
@@ -595,9 +672,9 @@ export function requestSnapshotHash(snapshot: RequestSnapshot): string {
 }
 
 /**
- * 从构造好的请求压出生效的生成参数；写请求时与快照、header 共用这一处。
+ * 从构造好的请求压出 `prepareCall()` 的生成参数；写请求时与快照、header 共用这一处。
  * @param request - 这一步要发出去的请求，或 `prepareCall()` 的产物、`RequestHeader`。
- * @returns 只含已生效字段的生成参数；全未生效时是空对象。
+ * @returns 只含已给出字段的生成参数；全未给出时是空对象。
  */
 function generationOf(request: GenerationSource): RequestGeneration {
   return {
@@ -622,6 +699,10 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
   const compacted = input.binding.compact === undefined
     ? undefined
     : await input.binding.compact(derived)
+  // 压缩器没改写时约定返回入参数组本身（内建 basic/summary 在预算内都是原样
+  // 返回），所以这里是 O(1) 判等。只有真改写了才把输出存进快照；否则回放每步
+  // 从 record 重新派生，默认配置下同一轮不会把整段历史复制进日志。
+  const compactionChanged = compacted !== undefined && compacted !== derived
   const assembly = input.ctx.context.assemble({
     agentId: input.agentId,
     recordId: input.record.id,
@@ -645,13 +726,14 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
   // 优先（有尺寸的图片，按 route 的 provider 口径估算），没有尺寸的图片回落到
   // 字节预算；占位只出现在发出去的请求里，tool/assistant 的图片留给适配器映射
   // 成文本占位。user 的文件块不读字节、不占预算，直接换成 `[file <name>]` 文本。
+  const imageBudget: ImageRequestBudgets = {
+    tokens: input.binding.imageTokenBudget ?? DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET,
+    bytes: input.binding.imageBytesBudget ?? DEFAULT_IMAGE_REQUEST_BYTES_BUDGET,
+  }
   const resolved = await resolveAttachmentImages(
     input.ctx,
     assembly.messages,
-    {
-      tokens: input.binding.imageTokenBudget ?? DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET,
-      bytes: input.binding.imageBytesBudget ?? DEFAULT_IMAGE_REQUEST_BYTES_BUDGET,
-    },
+    imageBudget,
     input.binding.route.provider,
   )
   const assembledMessages = collapseFileBlocks(resolved.messages)
@@ -672,7 +754,8 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
   const snapshot: RequestSnapshot = {
     system,
     injected: [...input.injected],
-    ...(compacted === undefined ? {} : { compacted }),
+    ...(compactionChanged && compacted !== undefined ? { compacted } : {}),
+    ...(resolved.hasImages ? { imageKept: resolved.kept } : {}),
     tools: request.tools ?? [],
     context: { sections: assembly.sections, variables: assembly.variables },
   }
@@ -682,23 +765,26 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
     snapshot,
     snapshotHash: requestSnapshotHash(snapshot),
     ...(resolved.imageTokens === undefined ? {} : { imageTokens: resolved.imageTokens }),
+    ...(resolved.hasImages ? { imageBudget } : {}),
   }
 }
 
 /**
  * 从构造好的请求压出这一步的 `request/header` 负载。
  *
- * 字段直接取自请求本体，header 与真正发出去的请求不会再各拼一份；未生效的
- * 字段整项省略。
+ * 字段取自 `buildRequest()` 的产物，是 `prepareCall()` 的**准备值**；适配器可能在
+ * wire 上补缺省值或丢不兼容参数，header 不承诺等于请求体。未给出的字段整项省略。
  * @param request - `buildRequest()` 交出的请求。
  * @param step - 这一步在当轮里的序号，从 1 开始。
  * @param imageTokens - `buildRequest()` 给出的本步图片估算和；没有可估算图片时省略。
+ * @param imageBudget - 本步生效的图片预算；没有 user 图片引用时省略。
  * @returns 可交给 `record.append('request/header', …)` 的负载。
  */
 export function requestHeader(
   request: ChatRequest,
   step: number,
   imageTokens?: number,
+  imageBudget?: ImageRequestBudgets,
 ): RequestHeader {
   return {
     step,
@@ -706,6 +792,9 @@ export function requestHeader(
     model: request.route.model,
     ...generationOf(request),
     ...(imageTokens === undefined ? {} : { imageTokens }),
+    ...(imageBudget === undefined
+      ? {}
+      : { imageTokenBudget: imageBudget.tokens, imageBytesBudget: imageBudget.bytes }),
     ...(request.tools === undefined || request.tools.length === 0
       ? {}
       : { tools: request.tools.map((tool) => tool.name) }),
@@ -734,7 +823,7 @@ function lastSnapshotHash(record: RecordLog): string | undefined {
  *
  * 去重规则：hash 与上一条快照相同就省略 `snapshot`，只写 hash；`hash` 每步都写。
  * hash 只覆盖 record 派生不出来的输入，所以同一轮的后续步骤在 system、注入、
- * 压缩结果、工具声明与 context 都没变时不会重复存快照，历史增长不影响它。
+ * 压缩器改写结果、工具声明与 context 都没变时不会重复存快照，历史增长不影响它。
  * @param record - 这一步要写入的 record，用来读上一条快照的 hash。
  * @param built - `buildRequest()` 的结果。
  * @param step - 这一步在当轮里的序号，从 1 开始。
@@ -753,15 +842,32 @@ export function requestSnapshotEvent(
 }
 
 /**
+ * `replayRequests()` 的选项：只在需要把 user 图片还原成实发字节时给出。
+ */
+export interface ReplayRequestOptions {
+  /**
+   * 图片引用 id → 已读字节。
+   *
+   * 给出时重建会把保留下来的 user 图片内联、其余按 header 里的预算换成相同的
+   * 占位文本；缺一张保留图片会报错。不给出时重建保留附件引用，纯校验路径
+   * （`verifySession`）因此不读盘。
+   */
+  readonly images?: ReadonlyMap<string, StoredImage>
+}
+
+/**
  * 用一步之前的 record 事件与快照输入重建这一次请求。
  *
  * 历史按 record 的内置投影线性派生；压缩器交出的历史优先（它就是 loop 当时用
  * 的那份）。注入内容按 `ctx.context.assemble()` 的规则插在最后一条 user 消息
  * 之前——这里是同一套规则的纯函数版本，`assemble()` 改了插入策略就要跟着改。
- * @param header - 同一步的 `request/header`，提供路由与生效生成参数。
- * @param snapshot - 同一步的快照，提供 system、注入、压缩结果、工具与 context。
+ * user 文件块总换成确定性文本占位；user 图片只有给了 `images` 才按快照里的
+ * `imageKept` 与 header 预算还原成内联字节/占位文本。
+ * @param header - 同一步的 `request/header`，提供路由与 `prepareCall()` 结果。
+ * @param snapshot - 同一步的快照，提供 system、注入、压缩器改写历史、工具与 context。
  * @param events - 这一步之前的 record 事件，按 seq 顺序。
  * @param end - 前缀终点（不含）；事件切片不复制数组。
+ * @param images - 图片引用 id → 已读字节；undefined 表示保留引用。
  * @returns 重建出的请求。
  */
 function rebuildRequest(
@@ -769,6 +875,7 @@ function rebuildRequest(
   snapshot: RequestSnapshot,
   events: readonly RecordEvent[],
   end: number,
+  images: ReadonlyMap<string, StoredImage> | undefined,
 ): ChatRequest {
   const derived: LlmMessage[] = []
   for (let index = 0; index < end; index += 1) {
@@ -782,11 +889,33 @@ function rebuildRequest(
     if (last?.role === 'user') messages.splice(messages.length - 1, 0, ...injected)
     else messages.push(...injected)
   }
+  const finalized = images === undefined
+    ? collapseFileBlocks(messages)
+    : collapseFileBlocks(applyImagePlan(
+      messages,
+      {
+        kept: snapshot.imageKept ?? Number.POSITIVE_INFINITY,
+        budgets: {
+          tokens: header.imageTokenBudget ?? DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET,
+          bytes: header.imageBytesBudget ?? DEFAULT_IMAGE_REQUEST_BYTES_BUDGET,
+        },
+      },
+      header.provider,
+      (ref) => {
+        const image = images.get(ref.id)
+        if (image === undefined) {
+          throw new Error(
+            `replayed request cannot materialize image attachment "${ref.id}": pass it in ReplayRequestOptions.images`,
+          )
+        }
+        return image
+      },
+    ).messages)
   return {
     route: { provider: header.provider, model: header.model },
     messages: snapshot.system === ''
-      ? messages
-      : [{ role: 'system', content: snapshot.system }, ...messages],
+      ? finalized
+      : [{ role: 'system', content: snapshot.system }, ...finalized],
     tools: snapshot.tools.length > 0 ? snapshot.tools : undefined,
     ...generationOf(header),
   }
@@ -800,9 +929,13 @@ function rebuildRequest(
  * 每一步的路由与生成参数。任一核对失败说明日志被改过或写入端与重放端不是同一
  * 套 canonical 规则，直接报错而不是给出可疑请求。
  * @param events - 一段 record 事件，按 seq 顺序；通常来自 `record.events()`。
+ * @param options - 可选的图片字节映射；给出时把 user 图片还原成实发内容。
  * @returns 每一步的步号、hash、快照与重建出的请求，顺序与日志一致。
  */
-export function replayRequests(events: readonly RecordEvent[]): readonly ReplayedRequest[] {
+export function replayRequests(
+  events: readonly RecordEvent[],
+  options: ReplayRequestOptions = {},
+): readonly ReplayedRequest[] {
   const replayed: ReplayedRequest[] = []
   let header: RequestHeader | undefined
   let previous: { readonly hash: string; readonly snapshot: RequestSnapshot } | undefined
@@ -846,7 +979,7 @@ export function replayRequests(events: readonly RecordEvent[]): readonly Replaye
       step: data.step,
       hash: data.hash,
       snapshot,
-      request: rebuildRequest(header, snapshot, events, index),
+      request: rebuildRequest(header, snapshot, events, index, options.images),
     })
   }
   return replayed

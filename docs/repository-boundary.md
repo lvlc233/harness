@@ -8,7 +8,7 @@
 - `apps/`：入口与组装。`cli`、`web`、`client` 只调用 `@new-harness/base` / `@new-harness/profile` 与少数辅助包，不复制组装逻辑。
 - 依赖方向：`apps → packages`，包之间用 `@new-harness/*` 包名与 `peerDependencies`；禁止跨包相对路径 import（`../other-package/src`）。
 - 分层（core / agent / tools / session …）只是目录习惯与理解方式，不是运行时层级；真正的边界由包与依赖表达。
-- `old/` 是迁移前的完整副本：不参与编译、不参考、不修改，新代码不得 import 它。
+- 迁移副本不随仓库保留；若本地存在，不参与编译、不参考、不修改，新代码不得 import 它。
 - 一个能力只有一个实现入口：新实现通过 seam 替换，不并行维护两条调用路径。
 
 ## 文档

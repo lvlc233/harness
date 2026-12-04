@@ -4,7 +4,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-A web host for the harness: the built client in `apps/client/dist` (with the inline page in `src/client.html` as a fallback), the `@new-harness/host-api` routes, and a `SessionHost` that can switch sessions. It reuses `createHarness` from `@new-harness/base`; the server owns no page markup.
+A web host for the harness: the built client in `apps/client/dist`, the `@new-harness/host-api` routes, and a `SessionHost` that can switch sessions. It reuses `createHarness` from `@new-harness/base`; the server owns no page markup. A missing build fails startup instead of falling back to any other page.
 
 ## Usage
 
@@ -17,6 +17,12 @@ npm run web -- --profile coder
 
 Open the printed URL. `Ctrl+C` stops the server and disposes the harness. With a token configured, open `<url>/?token=<secret>` so the page can authorize its API calls.
 
+### Security model
+
+The default deployment is **loopback + no token**, and that is only safe because of two checks. The server binds `127.0.0.1` and accepts only `Host` headers naming `127.0.0.1`, `localhost` or `[::1]` (port ignored); anything else gets `403 host not allowed`. That allowlist is what stops DNS rebinding: a page loaded from `evil.com` that rebinds the name to `127.0.0.1` sends `Host: evil.com` with `Origin: http://evil.com` — a same-origin pair the `Origin`/`Host` equality check alone cannot reject. Cross-site writes are additionally rejected by the `Origin`/`Sec-Fetch-Site` check.
+
+Binding a non-loopback address (`WebHostOptions.host`) turns the allowlist off, so the host requires an explicit token: with no `--token`/`HARNESS_WEB_TOKEN` it refuses to start (`refusing to bind <host> without a token`) instead of exposing an unauthenticated API. There is no TLS, so on a non-loopback bind the bearer token crosses the network in clear text — put a TLS-terminating proxy in front of it.
+
 `--home` is the *base* home (the `profiles/` container). `default` uses it directly; with `--profile <name>` the server resolves the data root to `<home>/profiles/<name>`, so sessions, `settings.json`, presets, modes, plugin data and `ui-plugins/` live next to that profile's `profile.json`. `WebHostOptions.home` keeps the base-home meaning; the server maps it with `profileDataHome()`.
 
 Each session is built with the profile as its base, then the explicit `WebHostOptions` fields; a session `preset` wins over a non-default profile `route` row. `--dump-profile` loads once, prints, and exits before the socket is opened. The resolved profile is passed to `createHarness` as `profile`, so its `bundles` choose the bundle packages and its `compose` patches their rows; ignored compose entries are written to stderr as `profile: compose: ...` when a harness is built. `WebHostOptions.profile` stays the profile *name* — the server resolves it and passes the `ResolvedProfile` itself.
@@ -25,12 +31,11 @@ A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile
 
 ## API
 
-- `GET /` — the built client entry (`apps/client/dist/index.html`) or the inline page when `dist` is absent; other GET paths fall back to the entry (SPA);
+- `GET /` — the built client entry (`apps/client/dist/index.html`); a missing build fails startup instead of serving another page; other GET paths fall back to the entry (SPA);
 - `GET /assets/*`, `/favicon.svg` — build assets with their content type, no token required;
 - `GET /ui-plugins/boot.json` — the composed UI plugin boot graph: `{ release: { version, commit }, revision, entries: [{ id, url, inject, rows, rev, external, styles }], warnings }`. Entries come from `<home>/ui-plugins/*/package.json` (`newHarness.client`), are topologically sorted by `inject`, and plugins that are disabled, missing, or part of a cycle are dropped with a warning; `entry.rev` is that plugin's artifact hash, `external`/`styles` are passed through from the manifest, and `revision` changes whenever the composed graph or any artifact changes;
 - `GET /ui-plugins/<dir>/<file>` — files of a plugin package (two path segments, `.js`/`.mjs`/`.css`/`.json`/`.map` only, `text/javascript` for modules) with `cache-control: no-store`; escapes, subdirectories beyond the package, symlinks, and other extensions are `404`;
 - `GET /ui-plugins/events` — SSE stream pushing `{ revision }` when plugin manifests or files change; the page hot-swaps plugin rows on the new graph and reloads only when the host `release` changed;
-- `GET /client.js`, `GET /client.css` — the inline client, only when `dist` is absent;
 - `POST /api/chat` with `{ "message": "..." }` or `{ "blocks": [...] }` — `text/event-stream`; blocks are `{ type: "text", text }` / `{ type: "image", attachment }` and take priority over `message` when present:
   - `delta { text }` — streaming assistant text;
   - `tool { name }` — a tool call;
@@ -39,15 +44,15 @@ A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile
   - `error { message }` — turn failure;
   - `done { sessionId }`;
 - `GET /api/session`, `POST /api/session` — current session, and create or switch;
-- `GET /api/profile` — the profile snapshot `{ name, revision, dir, bundles, rows, sessionRows, warnings }`: `revision` is the sha1 of `profile.json` (empty string for `default` with no file), `bundles` keep declaration order, `rows`/`sessionRows` are the composed row ids in mount order (profile + bundle `compose` applied), and `warnings` merges profile-resolution and compose warnings, including a failed hot reload. Requires the same authorization as `/api/*`; non-GET is `405`;
+- `GET /api/profile` — the profile snapshot `{ name, dir, bundles, rows, sessionRows, warnings }`: `bundles` keep declaration order, `rows`/`sessionRows` are the composed row ids in mount order (profile + bundle `compose` applied), and `warnings` merges profile-resolution and compose warnings, including a failed hot reload. Requires the same authorization as `/api/*`; non-GET is `405`;
 - `GET /api/sessions`, `GET /api/turns` — saved sessions and a session's turn summaries;
-- `GET /api/modes`, `GET|DELETE /api/modes/:name`, `POST /api/modes` — list, read, delete, save a mode;
+- `GET /api/modes`, `GET|DELETE /api/modes/:name`, `POST /api/modes`, `POST /api/modes/validate` — list (with `builtin`/`nodes`), read, delete, save, validate a mode;
 - `GET /api/subagents`, `POST /api/subagents/stop`, `GET|POST /api/subagents/mode` — active child agents, stop, default child mode;
 - `GET /api/plugins`, `POST /api/plugins/reload|disable|enable` — plugin list and lifecycle;
 - `GET /api/status`, `GET /api/history` — host status and projected turns;
 - `GET /api/models` — `{ schemaVersion, default, primaryRoutes, providers, llmWarnings }`. `providers` is projected from the active session's `ctx.llm.listProviders()`: `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`, and `llmWarnings` is the active session's `llm.json` diagnostics (`Harness.llmWarnings`, `[]` when clean), so a client can list mounted providers, their config status, and model metadata; `default`/`primaryRoutes` still report the host route;
+- `GET /api/usage` — the active session's usage: totals, per-model rows (tokens plus cost from `<home>/pricing.json`), and per-composition-node rows (`step/start.node` + `assistant/message.usage`); models without a price are counted in `unknownCalls` instead of being priced by guesswork;
 - `GET /api/tree?path=<dir>`, `GET /api/file?path=<file>` — one directory level and one text file, both relative to `--cwd`. Paths are resolved with `realpath` and rejected when they leave `--cwd` (`400`); files must be regular files of at most 1 MiB, and a directory listing is cut at 2000 entries with `truncated: true`;
-- `POST /api/attach?name=<file>` — save a legacy file attachment;
 - `POST /api/attachments` with `{ mediaType, data, name? }` — store an image by content and return `{ ref }`; errors map to `400`/`413`/`415` (invalid base64/shape, oversized, unsupported type);
 - `GET /api/attachments/<sha256>` — return the stored bytes with the reference's `content-type` and `cache-control: immutable`; unknown or invalid ids are `404`;
 - `GET /api/health`.
@@ -71,8 +76,8 @@ One message is processed at a time; a second concurrent POST gets `409`.
 
 ## Known Limitations
 
-- Single user, one active session; opened sessions stay cached in `SessionHost`, so switching does not rebuild the harness. A profile change rebuilds only the active session (same session id) and disposes the other cached harnesses. Optional Bearer token; no accounts, no TLS.
+- Single user, one active session; opened sessions stay cached in `SessionHost`, so switching does not rebuild the harness. A profile change rebuilds only the active session (same session id) and disposes the other cached harnesses. Bearer token optional on a loopback bind, required on any other bind; no accounts, no TLS.
 - Shell approval is a per-request Allow/Deny in the page; `--yes` auto-allows. `ask_user` has no dialog because the host passes no `ask` handler.
 - Search: at startup `TAVILY_API_KEY` or `SEARXNG_URL` (first match) provides `web_search`; with neither, the tool is not registered.
-- The client is served from `apps/client/dist` when built (`apps/client` builds it), with the inline `client.js`/`client.css` as a fallback; a dropped stream does not reconnect.
+- The client is served from `apps/client/dist`; a missing build fails startup (no fallback page). A dropped stream does not reconnect.
 - No agent-tree or DAG view: parentage shows up only as grouping in the session picker and `depth` in the Subagents panel.

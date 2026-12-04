@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/llm-pricing` 把已记录的 token 用量换成金额，但包内不含任何供应商价格，也不访问网络。`loadPricing(home)` 读 `<home>/pricing.json`；`costOf(usage, price)` 把一次用量拆成输入/输出/缓存读/缓存写四项成本，总额保留 6 位小数；`summarizeCost(samples, pricing)` 按模型聚合这些样本，并统计价格表里查不到的模型次数。`samplesFromEvents(events)` 走一遍 record 已提交的事件，把每条带 `usage` 的 `assistant/message` 归到最近一次 `request/header` 的模型上，于是“会话日志 → 账单”只要两次调用。价格表缺失或损坏就是空表：所有模型都算未知，`costOf` 返回 `undefined`，汇总只报 `unknownCalls`，不编造金额。
+`@new-harness/llm-pricing` 把已记录的 token 用量换成金额，但包内不含任何供应商价格，也不访问网络。`loadPricing(home)` 读 `<home>/pricing.json`；`costOf(usage, price)` 把一次用量拆成输入/输出/缓存读/缓存写四项成本，总额保留 6 位小数；`summarizeCost(samples, pricing)` 按模型聚合这些样本，并统计价格表里查不到的模型次数。`samplesFromEvents(events)` 走一遍 record 已提交的事件，把每条带 `usage` 的 `assistant/message` 或 `assistant/attempt` 归到最近一次 `request/header` 的模型上，于是“会话日志 → 账单”只要两次调用。价格表缺失或损坏就是空表：所有模型都算未知，`costOf` 返回 `undefined`，汇总只报 `unknownCalls`，不编造金额。
 
 ## Table of Contents
 
@@ -74,14 +74,14 @@ const cost = costOf({ inputTokens: 1200, outputTokens: 300 }, price)
 
 `costOf(usage, price)` 是纯算术。token 数先收敛成非负有限数。缓存字段按 **`inputTokens` 的子集**解释（Known Limitations 里会再写一遍这个假设）：缓存读/缓存写的 token 从 `inputTokens` 里扣出来——`inputTokens - cacheReadTokens - cacheWriteTokens` 按 `inputPerMTok` 计价，缓存部分按各自的缓存价，缓存价缺失时回退到输入价。缓存数超过输入总量时按先读后写的顺序夹进输入总量。输出直接按 `outputPerMTok` 计价。四项各自四舍五入到 6 位小数，`total` 是这四个已取整分项之和再取整，所以打印出来的分项加起来一定等于打印出来的总额。没有价格就没有数字：`costOf` 返回 `undefined`，从不补一个默认值。
 
-`samplesFromEvents(events)` 按 `seq` 顺序走事件，记住每条 `request/header` 的模型 id；此后每条带 `usage` 的 `assistant/message` 变成一条 `{ model, usage }` 样本。前面没有 header 的用量无从归属，直接跳过。被 `surface: 'replace'` 隐藏的区间照样计入：那些 token 已经花掉。
+`samplesFromEvents(events)` 按 `seq` 顺序走事件，记住每条 `request/header` 的模型 id；此后每条带 `usage` 的 `assistant/message` 或 `assistant/attempt` 变成一条 `{ model, usage }` 样本：失败/取消的流也可能已经消耗 token，按普通调用计价。前面没有 header 的用量无从归属，直接跳过。没有 `usage` 的 attempt 不产生样本（不按 0 token 计一次调用），因此也不会进 `unknownCalls`。被 `surface: 'replace'` 隐藏的区间照样计入：那些 token 已经花掉。
 
 `summarizeCost(samples, pricing)` 按模型 id 分组，累加 token 数（与 `costOf` 用同一套夹取规则）和四项单次成本，然后按 id 排序模型与未知模型，保证输出稳定。有价格的模型进 `models`；没价格的进 `unknownModels` 并带调用次数，`total` 只含有价格的模型。`currency` 原样来自价格表；这里不做任何币种换算。
 
 ## Further Exploration
 
-- [`@new-harness/record`](../../core/record/README.md)——事件日志，提供 `assistant/message.usage` 与 `request/header.model`。
-- [`@new-harness/loop`](../../agent/loop/README.md)——写入这两类事件、每步一条 `assistant/message` 的循环。
+- [`@new-harness/record`](../../core/record/README.md)——事件日志，提供 `assistant/message.usage`、`assistant/attempt.usage` 与 `request/header.model`。
+- [`@new-harness/loop`](../../agent/loop/README.md)——写入这些事件、每条模型流一条 `assistant/message` 或 `assistant/attempt` 的循环。
 - [`@new-harness/home-paths`](../../util/home-paths/README.md)——解析传给 `loadPricing()` 的 `<home>`。
 - [`@new-harness/llm`](../../core/llm/README.md)——`LlmUsage`，usage 进入 record 之前的形状。
 
@@ -106,7 +106,7 @@ const cost = costOf({ inputTokens: 1200, outputTokens: 300 }, price)
 - **包内不带任何价格。** 文件缺失或为空时所有模型都是未知：成本以 `undefined`/`unknownCalls` 呈现，从不估算。
 - **只用模型 id 作键。** 两个 provider 服务同一个模型 id 时共用一条价格，没有按 provider 覆盖的入口。
 - **分项各留 6 位小数。** 总额是已取整分项之和，因此与“先加总再取整”可能相差每个分项最多 10⁻⁶。
-- **没有 header 的用量被丢掉。** 如果一条 `assistant/message` 带 usage 但前面没有 `request/header`，`samplesFromEvents()` 无法归属，会跳过它。
+- **没有 header 的用量被丢掉。** 如果一条 `assistant/message` 或 `assistant/attempt` 带 usage 但前面没有 `request/header`，`samplesFromEvents()` 无法归属，会跳过它。
 - **不缓存、不监听。** `loadPricing()` 每次调用都重新读文件，何时重载由调用方决定。
 - **坏的缓存价丢掉整个条目。** 不保留基础价、悄悄忽略坏掉的缓存价。
 

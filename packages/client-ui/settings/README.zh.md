@@ -1,5 +1,5 @@
 ---
-description: "设置浮层：外观、模型、权限、MCP 与高级选项"
+description: "设置浮层：常规、外观、模型、构成模式、权限、快捷键与数据"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/client-ui-settings` 放 `SettingsModal`：外观、模型、权限、MCP 与高级标签页组成的 portal 弹窗。它导出 lazy 的 `SettingsModal` 与 `settings` 浮层行。
+`@new-harness/client-ui-settings` 放 `SettingsModal`：常规、外观、模型目录、构成模式、权限、快捷键与数据标签页组成的 portal 弹窗。它导出 lazy 的 `SettingsModal` 与 `settings` 浮层行。
 
 ## Table of Contents
 

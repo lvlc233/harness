@@ -65,7 +65,7 @@ None.
 - **No environment control.** Providers inherit or choose their own env.
 - **No shell abstraction.** The command is a string interpreted by the provider.
 - **Approval is not here.** A provider cannot enforce policy; the consumer must.
-- **No sandbox semantics.** A sandbox provider would implement this interface, but none exists yet.
+- **Sandbox is a separate seam.** `ctx.shell` has no sandbox capability; providers are asked to `prepare` the command before spawn (`shell-local` refuses to run without one), and the sandbox provider is mounted separately.
 
 ## Dev Note
 

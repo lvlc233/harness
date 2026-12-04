@@ -253,28 +253,7 @@ export function App() {
       </a>
       <Rail showDefaultViews={useDefaultViews} />
       <div className="main" id="main-content" tabIndex={-1}>
-        <TopBar showDefaultViews={useDefaultViews} sidePanel={definition.side} showTerminal={definition.bottom === 'terminal'}>
-          <div className="workbench-controls">
-            <select
-              aria-label="切换 Harness"
-              value={activeWorkbench?.id ?? ''}
-              disabled={!workbenchesLoaded || creatingWorkbench}
-              onChange={(event) => openWorkbench(workbenches.find((instance) => instance.id === event.target.value))}
-            >
-              <option value="">默认会话</option>
-              {workbenches.map((instance) => <option key={instance.id} value={instance.id}>{instance.name}</option>)}
-            </select>
-            <button
-              className="tasks-pill workbench-create"
-              type="button"
-              disabled={!workbenchesLoaded || serviceStatus !== 'connected' || !boundWorkspace || creatingWorkbench}
-              title={boundWorkspace ? undefined : '请先选择已绑定的工作区'}
-              onClick={() => void newWorkbench()}
-            >
-              {creatingWorkbench ? '创建中…' : '新建 Harness'}
-            </button>
-          </div>
-        </TopBar>
+        <TopBar showDefaultViews={useDefaultViews} sidePanel={definition.side} showTerminal={false} />
         <div className="main-body">
           <div className="workspace">
             <div className="stage">
@@ -293,11 +272,6 @@ export function App() {
               </aside>
             )}
           </div>
-          {definition.bottom === 'terminal' && terminalOpen && (
-            <Suspense fallback={null}>
-              <UiSlot name="overlay" id="terminal" rows={rows} />
-            </Suspense>
-          )}
         </div>
         <StatusBar showDefaultViews={useDefaultViews} />
       </div>

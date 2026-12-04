@@ -74,7 +74,8 @@ Depends on what the plugin changes.
 - **Arbitrary code.** Plugins run in-process with full context; there is no sandbox.
 - **No manifest, permissions, or dependencies.** Version is read from an exported string.
 - **Agent scopes are real.** `agent.ctx` is a scope; `scopeOf(agent.ctx)` and `ctx.agents.each` are available.
-- **Clean unload needs a returned disposer, unless you use `api.declareTool`.** Direct `ctx.tools.declare` and listeners are not tracked; `api.declareTool` is.
+- **Each plugin has its own scope fiber.** `apply` receives a context that delegates service reads to the host context and binds `on`/`once`/`effect`/`provide`/`accessor`/`mixin`/`use`/`inject` to a child fiber. Registrations via those members are withdrawn when the plugin is disabled, reloaded or unloaded; services stay reachable exactly as before. Effects on the process outside the context (spawned processes, written files, timers created via `setInterval`) are not reverted.
+- **Clean unload needs a returned disposer, unless you use `api.declareTool`.** Direct `ctx.tools.declare` is not tracked by the fiber; `api.declareTool` is.
 - **Reload is explicit.** `reload(name)` re-imports the file; there is no filesystem watcher.
 - **Errors are not fatal.** A broken plugin is reported, not fixed or retried.
 

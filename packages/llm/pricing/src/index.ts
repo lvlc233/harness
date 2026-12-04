@@ -310,7 +310,9 @@ function dataOf<T extends RecordEventType>(event: RecordEvent, type: T): RecordE
  * 把 record 事件序列压成用量样本。
  *
  * `request/header` 记住当步的模型；之后带 `usage` 的 `assistant/message`
- * 都归到这个模型。没有前置 `request/header` 的用量无法归属，直接跳过。
+ * 与失败/取消的 `assistant/attempt` 都归到这个模型。失败调用同样花了 token，
+ * 不能因为没有成功回复就不计成本。没有前置 `request/header` 的用量无法归属，
+ * 直接跳过；没有 `usage` 的 attempt 不产生样本（不按 0 计一次调用）。
  * `surface:'replace'` 隐藏的区间仍然计入：token 已经花掉，隐藏不退还成本。
  * @param events - 按 seq 递增的 record 事件。
  * @returns 按事件顺序排列的样本；没有用量的事件不产生样本。
@@ -325,8 +327,15 @@ export function samplesFromEvents(events: readonly RecordEvent[]): UsageSample[]
       continue
     }
     const message = dataOf(event, 'assistant/message')
-    if (message === undefined || message.usage === undefined || model === undefined) continue
-    samples.push(Object.freeze({ model, usage: message.usage }))
+    if (message !== undefined) {
+      if (message.usage !== undefined && model !== undefined) {
+        samples.push(Object.freeze({ model, usage: message.usage }))
+      }
+      continue
+    }
+    const attempt = dataOf(event, 'assistant/attempt')
+    if (attempt === undefined || attempt.usage === undefined || model === undefined) continue
+    samples.push(Object.freeze({ model, usage: attempt.usage }))
   }
   return samples
 }

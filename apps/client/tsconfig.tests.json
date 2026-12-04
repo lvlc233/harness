@@ -1,0 +1,11 @@
+{
+  // apps/client 的测试类型门禁：src 的浏览器口径由 tsconfig.json 保持
+  // （types 只有 vite/client，防止浏览器代码误用 Node 全局）；测试要用
+  // node:test / node:fs / node:path，所以单独一个 project 补 node 类型。
+  // `npm run check --workspace @new-harness/client` 会跑这份配置。
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "vite/client"]
+  },
+  "include": ["src", "tests", "vite.config.ts"]
+}

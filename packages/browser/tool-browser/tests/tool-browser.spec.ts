@@ -5,9 +5,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Context } from 'cordis'
 import BrowserService from '@new-harness/browser'
 import type { BrowserOpenOptions, BrowserPage, BrowserScreenshotOptions } from '@new-harness/browser'
+import { LocalFsProvider } from '@new-harness/fs-local'
 import ToolRegistry from '@new-harness/tools'
 import { mountBrowserTools } from '../src/index.ts'
 
@@ -21,13 +25,18 @@ interface Recorded {
 /**
  * 挂一个带 stub provider 的 context 并挂工具。
  * @param page - stub 返回的页面。
- * @param options - 工具选项与是否给 provider 截图能力。
- * @returns context、执行器与调用记录。
+ * @param options - 工具选项、是否给 provider 截图能力、根目录与是否挂 fs。
+ * @returns context、执行器、调用记录与根目录。
  */
-async function boot(page: Partial<BrowserPage> = {}, options: { screenshot?: boolean; maxChars?: number } = {}) {
+async function boot(
+  page: Partial<BrowserPage> = {},
+  options: { screenshot?: boolean; maxChars?: number; root?: string; mountFs?: boolean } = {},
+) {
   const ctx = new Context()
   await ctx.use(ToolRegistry)
   await ctx.use(BrowserService)
+  const root = options.root ?? await mkdtemp(join(tmpdir(), 'harness-browser-root-'))
+  if (options.mountFs === true) new LocalFsProvider(ctx, { root })
   const recorded: Recorded[] = []
   ctx.browser.registerProvider({
     name: 'stub',
@@ -49,14 +58,17 @@ async function boot(page: Partial<BrowserPage> = {}, options: { screenshot?: boo
       }
       : {}),
   })
-  mountBrowserTools(ctx, options.maxChars === undefined ? {} : { maxChars: options.maxChars })
+  mountBrowserTools(ctx, {
+    ...(options.maxChars === undefined ? {} : { maxChars: options.maxChars }),
+    ...(options.mountFs === true ? {} : { root }),
+  })
   const run = async (name: string, input: unknown) => {
     const execution = await ctx.tools.execute([
       { callId: 'c1', name, arguments: JSON.stringify(input) },
     ])
     return execution.results[0]!
   }
-  return { ctx, run, recorded }
+  return { ctx, run, recorded, root }
 }
 
 test('1) 挂载后声明 browser_open 与 browser_screenshot', async () => {
@@ -100,12 +112,13 @@ test('5) 非 http(s) URL 是错误结果', async () => {
   await ctx.fiber.dispose()
 })
 
-test('6) 截图把路径透传给 provider 并返回保存位置', async () => {
-  const { ctx, run, recorded } = await boot({}, { screenshot: true })
-  const result = await run('browser_screenshot', { url: 'https://example.com/', path: 'C:\\shots\\a.png' })
+test('6) 工作区内的截图路径按根解析后交给 provider', async () => {
+  const { ctx, run, recorded, root } = await boot({}, { screenshot: true })
+  const result = await run('browser_screenshot', { url: 'https://example.com/', path: 'shots/a.png' })
+  const expected = join(root, 'shots', 'a.png')
   assert.equal(result.isError, false)
-  assert.equal(result.content, 'screenshot saved to C:\\shots\\a.png (1280x800)')
-  assert.equal(recorded[0]!.shot?.path, 'C:\\shots\\a.png')
+  assert.equal(result.content, `screenshot saved to ${expected} (1280x800)`)
+  assert.equal(recorded[0]!.shot?.path, expected)
   await ctx.fiber.dispose()
 })
 
@@ -124,5 +137,27 @@ test('8) 没有 browser service 时挂载直接失败', async () => {
     () => mountBrowserTools(ctx),
     /mountBrowserTools requires a browser provider; mount @new-harness\/browser \+ @new-harness\/browser-local or pass options\.browser/,
   )
+  await ctx.fiber.dispose()
+})
+
+test('9) 越界截图路径被拒且不调用 provider', async () => {
+  const { ctx, run, recorded } = await boot({}, { screenshot: true })
+  for (const path of ['../escaped.png', '../../escaped.png', join('..', '..', 'escaped.png')]) {
+    const result = await run('browser_screenshot', { url: 'https://example.com/', path })
+    assert.equal(result.isError, true)
+    assert.match(result.content, /escapes the filesystem root/)
+  }
+  assert.equal(recorded.length, 0)
+  await ctx.fiber.dispose()
+})
+
+test('10) 不传 root 时用 ctx.fs 的根约束截图路径', async () => {
+  const { ctx, run, recorded, root } = await boot({}, { screenshot: true, mountFs: true })
+  const inside = await run('browser_screenshot', { url: 'https://example.com/', path: 'inside.png' })
+  assert.equal(inside.isError, false)
+  assert.equal(recorded[0]!.shot?.path, join(root, 'inside.png'))
+  const escaped = await run('browser_screenshot', { url: 'https://example.com/', path: '../escape.png' })
+  assert.equal(escaped.isError, true)
+  assert.match(escaped.content, /escapes the filesystem root/)
   await ctx.fiber.dispose()
 })

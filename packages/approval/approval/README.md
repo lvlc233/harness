@@ -65,7 +65,7 @@ None.
 - **No priority chain.** The last registered provider wins; there is no multi-provider waterfall.
 - **No audit log.** Decisions are not persisted.
 - **No async user UI beyond the provider.**
-- **No preset integration yet.** Modes can select tools, not approval providers.
+- **Preset configures rules, not the provider.** A preset's `approval.allow` / `deny` feed the mounted provider, but a mode cannot replace the approval provider itself.
 
 ## Dev Note
 

@@ -3,7 +3,8 @@
  * diagnostics 三个工具。
  *
  * 只实现 Content-Length 分帧、initialize/didOpen 与三个请求；不做补全、重命名、
- * 代码操作或服务器能力协商。路径限制在工作目录内。
+ * 代码操作或服务器能力协商。文件内容经 `ctx.fs` 读取：路径限制、大小上限与
+ * provider 的根语义都走同一套，不再直接 `node:fs`。
  *
  * @module @new-harness/lsp
  */
@@ -14,6 +15,7 @@ import { readFile } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Context } from 'cordis'
+import type { FsService } from '@new-harness/fs'
 import type { ToolDefinition, ToolResult } from '@new-harness/tools'
 
 /** 一个语言服务器配置。 */
@@ -376,16 +378,37 @@ function pick(servers: readonly ServerConnection[], path: string): ServerConnect
   return chosen
 }
 
+/** 读取全文的默认上限：4 MiB。 */
+const DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024
+
 /**
  * 挂载 LSP 工具。
  * @param ctx - 拥有 tools 服务的 context。
- * @param options - home 与工作目录。
+ * @param options - home、工作目录、可选 fs provider 与单文件读取上限。
  * @returns 关闭服务器并移除工具的 disposer。
  */
-export async function mountLspTools(ctx: Context, options: { home: string; cwd: string }): Promise<() => void> {
+export async function mountLspTools(
+  ctx: Context,
+  options: { home: string; cwd: string; fs?: FsService; maxFileBytes?: number },
+): Promise<() => void> {
   const configs = await loadLspConfig(options.home)
   if (configs.length === 0) return () => {}
   const root = resolve(options.cwd)
+  // 语言服务器协议要全文：只读 provider 的 read，不绕过根与大小上限。
+  const provider: FsService | undefined = options.fs ?? ctx.fs
+  if (provider === undefined) {
+    throw new Error('mountLspTools requires a filesystem provider; mount @new-harness/fs-local or pass options.fs')
+  }
+  const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
+  /**
+   * 通过 fs provider 读一个文本文件。
+   * @param file - 绝对路径。
+   * @returns 文件文本。
+   */
+  const readText = async (file: string): Promise<string> => {
+    const bytes = await provider.read(file, maxFileBytes)
+    return new TextDecoder().decode(bytes)
+  }
   const servers: ServerConnection[] = []
   const disposers: Array<() => void> = []
   const fileOf = (path: string): string => {
@@ -438,7 +461,7 @@ export async function mountLspTools(ctx: Context, options: { home: string; cwd: 
       const file = fileOf(value.path)
       const { line, character } = position(value)
       const server = pick(servers, file)
-      server.client.open(file, languageOf(file), await readFile(file, 'utf8'))
+      server.client.open(file, languageOf(file), await readText(file))
       return { content: formatHover(await server.client.hover(file, line, character)) }
     },
   }
@@ -463,7 +486,7 @@ export async function mountLspTools(ctx: Context, options: { home: string; cwd: 
       const file = fileOf(value.path)
       const { line, character } = position(value)
       const server = pick(servers, file)
-      server.client.open(file, languageOf(file), await readFile(file, 'utf8'))
+      server.client.open(file, languageOf(file), await readText(file))
       return { content: formatDefinition(await server.client.definition(file, line, character)) }
     },
   }
@@ -483,7 +506,7 @@ export async function mountLspTools(ctx: Context, options: { home: string; cwd: 
       if (typeof value.path !== 'string') throw new Error('"path" must be a string')
       const file = fileOf(value.path)
       const server = pick(servers, file)
-      server.client.open(file, languageOf(file), await readFile(file, 'utf8'))
+      server.client.open(file, languageOf(file), await readText(file))
       const diagnostics = await server.client.readDiagnostics(file)
       if (diagnostics.length === 0) return { content: 'no diagnostics' }
       const lines = diagnostics.map((diagnostic) => {

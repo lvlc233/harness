@@ -80,7 +80,7 @@ EvalReport { dir, ok, cases: CaseResult[] }
 
 加载：`loadCase()` 读 `session.jsonl`（文件缺失或读不动是 `load:` 失败，不会从 `runCase()` 里抛出），跳过开头的会话格式 header，并拒绝不是「带数值 `seq` 与非空 `type` 的 JSON 对象」的行。`case.json` 可选，字段严格校验。
 
-校验：对录制事件跑 `buildReplay()`。它的 `ok: false` 变成 `structure: <check id>: <detail>` 失败项，用例到此为止——不组 harness、不调用模型。录制可以带 `request/header` + `request/snapshot`，那时 `buildReplay()` 还会重建每步请求；手写的夹具通常两者都没有，replay 为这种情况给出的 `degraded` 说明不算失败。
+校验：对录制事件跑 `buildReplay()`。除一项外，任何失败的 check 都变成 `structure: <check id>: <detail>` 失败项，用例到此为止——不组 harness、不调用模型。录制带 `request/header` + `request/snapshot` 时，`request/rebuild` 必须通过；手写夹具通常两者都没有，这时跳过 `request/rebuild`——它是会话回放的契约，不是用例结构的前提；seq、工具配对、轮次闭合与可读性仍然生效。
 
 计划：`planRecording()` 抽出用户输入（`turn/start.input`）、每次模型调用要回放的一条回复（`assistant/message.content` + `toolCalls`，含 `usage`）、按序的工具调用，以及 `callId → tool/result` 映射。
 

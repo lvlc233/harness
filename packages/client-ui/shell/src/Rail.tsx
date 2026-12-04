@@ -26,7 +26,6 @@ export function Rail({ showDefaultViews }: { showDefaultViews: boolean }) {
   const setPaletteOpen = useUIStore((state) => state.setPaletteOpen)
   const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
   const setSidebarOpen = useUIStore((state) => state.setSidebarOpen)
-  const setUsageRange = useUIStore((state) => state.setUsageRange)
 
   return (
     <nav className="rail" aria-label="主导航">
@@ -49,7 +48,6 @@ export function Rail({ showDefaultViews }: { showDefaultViews: boolean }) {
               className="rail-item"
               data-active={view === item.id}
               onClick={() => {
-                if (item.id === 'insights') setUsageRange('7')
                 setView(item.id)
                 if (item.id === 'chat' && window.innerWidth <= 960) setSidebarOpen(true)
               }}

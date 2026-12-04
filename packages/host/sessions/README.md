@@ -64,7 +64,7 @@ Switching changes the system prompt and history, so the prefix changes.
 ## Known Limitations and Deferred Work
 
 - **One active id.** Many harnesses can be open; only one is `active` for the single-active API.
-- **Switching does not cancel turns.** In-flight work must be rejected by the caller; the API still needs per-session routing.
+- **Switching does not cancel turns.** In-flight work must be rejected by the caller; the API's `x-session-id` header selects the harness but does not cancel its runs.
 - **No session metadata.** Listing belongs to persistence/API.
 - **No cache.** Reopening a session builds a fresh harness.
 - **No failure recovery.** A failed create leaves the host empty.

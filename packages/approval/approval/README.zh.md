@@ -65,7 +65,7 @@ Provider 注册为 `ctx.approval`；工具在没有显式 `approve` 时使用它
 - **没有优先级链。** 最后注册的 provider 生效；没有多 provider 瀑布。
 - **没有审计日志。** 决定不持久化。
 - **没有 provider 之外的异步 UI。**
-- **还没接 preset。** 模式能选工具，还不能选 approval provider。
+- **preset 只能配规则，不能换 provider。** 模式的 `approval.allow` / `deny` 交给已挂载的 provider，但模式不能替换 approval provider 本身。
 
 ## Dev Note
 

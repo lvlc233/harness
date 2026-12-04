@@ -1,5 +1,5 @@
 ---
-description: "小型 UI 原语：弹窗、确认框、Logo、MCP 接入弹窗与 MCP 日志弹窗"
+description: "小型 UI 原语：弹窗、确认框与 Logo"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/client-ui-kit` 放依赖很轻的原语，其它 UI 包都通过它们渲染：`Modal`（portal + Escape/遮罩关闭、`hasOpenModal()`）、`ConfirmDialog`、`Logo`（含 `Menu` / `MenuItem`）、`AddMcpModal` 与 `McpLogModal`。
+`@new-harness/client-ui-kit` 放依赖很轻的原语，其它 UI 包都通过它们渲染：`Modal`（portal + Escape/遮罩关闭、`hasOpenModal()`）、`ConfirmDialog`、`Logo`（含 `Menu` / `MenuItem`）。
 
 ## Table of Contents
 
@@ -31,7 +31,7 @@ import { ConfirmDialog } from '@new-harness/client-ui-kit/ConfirmDialog'
 import { Logo, Menu, MenuItem } from '@new-harness/client-ui-kit/Logo'
 ```
 
-子路径：`./Modal`、`./ConfirmDialog`、`./Logo`、`./AddMcpModal`、`./McpLogModal`；`.` 汇总导出它们。
+子路径：`./Modal`、`./ConfirmDialog`、`./Logo`；`.` 汇总导出它们。
 
 ## Understand the implementation
 

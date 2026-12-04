@@ -40,6 +40,21 @@ function reply(seq: number, usage?: UsageTokens): RecordEvent<'assistant/message
   }
 }
 
+/** 构造一条 assistant/attempt 事件；带 usage 表示失败/取消也带回了计量。 */
+function attempt(seq: number, usage?: UsageTokens): RecordEvent<'assistant/attempt'> {
+  return {
+    seq,
+    time: seq,
+    type: 'assistant/attempt',
+    data: {
+      step: 1,
+      outcome: 'failed',
+      error: 'boom',
+      ...(usage === undefined ? {} : { usage }),
+    },
+  }
+}
+
 /** 断言一次成本分项。 */
 function assertCost(actual: CostBreakdown | undefined, expected: CostBreakdown): void {
   assert.ok(actual !== undefined)
@@ -217,6 +232,36 @@ test('samplesFromEvents 按 request/header 归属模型并跳过无用量事件'
     { model: 'm-a', usage: { inputTokens: 10, outputTokens: 5 } },
     { model: 'm-b', usage: { inputTokens: 20, outputTokens: 7 } },
   ] satisfies UsageSample[])
+})
+
+test('samplesFromEvents 也收集带 usage 的失败/取消尝试，没有 usage 的尝试不计', () => {
+  const samples = samplesFromEvents([
+    header(0, 'm-a'),
+    attempt(1, { inputTokens: 3, outputTokens: 2 }),
+    reply(2, { inputTokens: 10, outputTokens: 5 }),
+    attempt(3),
+    header(4, 'm-b'),
+    attempt(5, { inputTokens: 7, outputTokens: 1 }),
+  ])
+  assert.deepEqual(samples, [
+    { model: 'm-a', usage: { inputTokens: 3, outputTokens: 2 } },
+    { model: 'm-a', usage: { inputTokens: 10, outputTokens: 5 } },
+    { model: 'm-b', usage: { inputTokens: 7, outputTokens: 1 } },
+  ] satisfies UsageSample[])
+})
+
+test('已带 usage 的失败调用按正常调用计价，不落进 unknownCalls', () => {
+  const pricing: PricingTable = {
+    currency: 'USD',
+    models: { 'm-a': { inputPerMTok: 1, outputPerMTok: 2 } },
+  }
+  const summary = summarizeCost(samplesFromEvents([
+    header(0, 'm-a'),
+    attempt(1, { inputTokens: 1_000_000, outputTokens: 0 }),
+  ]), pricing)
+  assert.equal(summary.models[0]?.calls, 1)
+  assert.equal(summary.models[0]?.total, 1)
+  assert.equal(summary.unknownCalls, 0)
 })
 
 test('summarizeCost 按模型聚合调用数、token 与分项', () => {

@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/sandbox-windows-low` 为 Windows 实现 `ctx.sandbox`。构造时执行 `icacls <root> /setintegritylevel (OI)(CI)L`，把工作目录标成 Low 完整性；`prepare` 拒绝越出 root 的 cwd。配合 `subprocess-windows-low`，命令可以写工作目录，写到外面被系统拒绝。它不限制读或网络。
+`@new-harness/sandbox-windows-low` 为 Windows 实现 `ctx.sandbox`。构造时执行 `icacls <root> /setintegritylevel (OI)(CI)L`，把工作目录标成 Low 完整性；`prepare` 拒绝越出 root 的 cwd，并拒绝包含配置 `deny` 子串的命令（与 `sandbox-local` 同语义——低完整性只限制写、不限制读与网络，命令护栏不能省）。配合 `subprocess-windows-low`，命令可以写工作目录，写到外面被系统拒绝。它不限制读或网络。
 
 ## Table of Contents
 
@@ -28,14 +28,14 @@ kind: "package-reference"
 ```text
 import { WindowsLowSandboxProvider } from '@new-harness/sandbox-windows-low'
 
-new WindowsLowSandboxProvider(ctx, { root: cwd, labelRoot: true })
+new WindowsLowSandboxProvider(ctx, { root: cwd, deny: ['rm '], labelRoot: true })
 ```
 
 `base` 用 `sandbox: 'windows-low'` 挂载它。
 
 ## Understand the implementation
 
-构造时检查 `process.platform === 'win32'`、解析 root，并按需用 `icacls` 递归打 Low 标签。`prepare` 解析 cwd，计算 `relative(root, cwd)`，对含 `..` 或绝对剩余部分的路径抛错。命令原样返回。打标签是对工作区的持久 ACL 副作用；由别处负责标签时用 `labelRoot: false` 关闭。
+构造时检查 `process.platform === 'win32'`、解析 root，并按需用 `icacls` 递归打 Low 标签。`prepare` 解析 cwd，计算 `relative(root, cwd)`，对含 `..` 或绝对剩余部分的路径抛错；然后拒绝包含任一 `deny` 子串的命令。命令原样返回。打标签是对工作区的持久 ACL 副作用：provider 销毁不会撤销，被打过的工作区此后任何低完整性进程都能写；由别处负责标签时用 `labelRoot: false` 关闭。
 
 ## Further Exploration
 

@@ -275,6 +275,17 @@ export function ChatSessions() {
                     ) : (
                       <>
                         <span className="session-title">{session.title}</span>
+                        {session.mode !== undefined && (
+                          <span
+                            className="chip mono"
+                            style={{ height: 15, padding: '0 4px', fontSize: 9.5 }}
+                            title={session.skeleton === undefined
+                              ? `模式 ${session.mode}（默认 react）`
+                              : `模式 ${session.mode}：${session.skeleton.map((node) => node.kind ?? '?').join(' → ')}`}
+                          >
+                            {session.mode}
+                          </span>
+                        )}
                         {session.pinned && <Pin size={10} className="session-pin" />}
                         <span className="session-time">{relativeTime(session.updatedAt)}</span>
                         <button
@@ -382,7 +393,6 @@ export function WorkspacePicker({ compact = false }: { compact?: boolean }) {
   const activeProjectId = useUIStore((state) => state.activeProjectId)
   const setActiveProject = useUIStore((state) => state.setActiveProject)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [addOpen, setAddOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
 
   const active = projects.find((project) => project.id === activeProjectId) ?? projects[0]
@@ -454,19 +464,8 @@ export function WorkspacePicker({ compact = false }: { compact?: boolean }) {
             </button>
           )
         })}
-        <div className="menu-sep" />
-        <MenuItem
-          icon={<FolderPlus size={14} />}
-          onClick={() => {
-            setAddOpen(true)
-            setMenuOpen(false)
-          }}
-        >
-          添加本地工作区…
-        </MenuItem>
       </WorkspaceMenu>
 
-      <AddProjectModal open={addOpen} onClose={() => setAddOpen(false)} />
     </div>
   )
 }
@@ -605,66 +604,4 @@ function SessionContextMenu({
   )
 }
 
-function AddProjectModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const addProject = useUIStore((state) => state.addProject)
-  const [name, setName] = useState('')
-  const [path, setPath] = useState('')
 
-  useEffect(() => {
-    if (open) {
-      setName('')
-      setPath('')
-    }
-  }, [open])
-
-  const submit = () => {
-    if (!name.trim()) return
-    addProject(name, path)
-    onClose()
-  }
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="添加本地工作区"
-      description="工作区只保存在本机。Harness 不会上传路径或文件。"
-    >
-      <div className="form-field">
-        <label htmlFor="project-name">名称</label>
-        <input
-          id="project-name"
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder="例如 my-app"
-          autoFocus
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') submit()
-          }}
-        />
-      </div>
-      <div className="form-field">
-        <label htmlFor="project-path">路径（可选）</label>
-        <input
-          id="project-path"
-          value={path}
-          onChange={(event) => setPath(event.target.value)}
-          placeholder="G:\work\my-app"
-          className="mono"
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') submit()
-          }}
-        />
-        <span className="form-hint">留空会自动使用 G:\work\&lt;名称&gt;。</span>
-      </div>
-      <div className="modal-actions">
-        <button type="button" className="btn" onClick={onClose}>
-          取消
-        </button>
-        <button type="button" className="btn btn-primary" onClick={submit} disabled={!name.trim()}>
-          添加工作区
-        </button>
-      </div>
-    </Modal>
-  )
-}

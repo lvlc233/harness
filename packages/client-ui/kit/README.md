@@ -1,5 +1,5 @@
 ---
-description: "Small UI primitives for the Harness workspace client: Modal, ConfirmDialog, Logo, AddMcpModal and McpLogModal"
+description: "Small UI primitives for the Harness workspace client: Modal, ConfirmDialog and Logo"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-kit` holds the dependency-light primitives every other UI package renders through: `Modal` (portal + Escape/overlay close, `hasOpenModal()`), `ConfirmDialog`, `Logo` (with `Menu` / `MenuItem`), `AddMcpModal` and `McpLogModal`.
+`@new-harness/client-ui-kit` holds the dependency-light primitives every other UI package renders through: `Modal` (portal + Escape/overlay close, `hasOpenModal()`), `ConfirmDialog`, and `Logo` (with `Menu` / `MenuItem`).
 
 ## Table of Contents
 
@@ -31,7 +31,7 @@ import { ConfirmDialog } from '@new-harness/client-ui-kit/ConfirmDialog'
 import { Logo, Menu, MenuItem } from '@new-harness/client-ui-kit/Logo'
 ```
 
-Subpaths: `./Modal`, `./ConfirmDialog`, `./Logo`, `./AddMcpModal`, `./McpLogModal`; `.` re-exports all of them.
+Subpaths: `./Modal`, `./ConfirmDialog`, `./Logo`; `.` re-exports all of them.
 
 ## Understand the implementation
 

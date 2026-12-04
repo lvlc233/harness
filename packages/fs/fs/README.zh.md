@@ -68,7 +68,6 @@ class MemoryFs extends FsService {
 - **绝对路径。** consumer 先解析；没有根相对 API。
 - **不协商能力。** provider 不能声明支持哪些方法。
 - **没有事件流。** 没有变更通知。
-- **搜索还没迁移。** `tool-search` 仍直接使用 `node:fs`。
 
 ## Dev Note
 

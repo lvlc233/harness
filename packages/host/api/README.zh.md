@@ -29,22 +29,24 @@ kind: "package-reference"
 import { createHarnessApi } from '@new-harness/host-api'
 import { createServer } from 'node:http'
 
-const api = createHarnessApi({ harness, cwd, authorize })
+const api = createHarnessApi({ harness, cwd, authorize, requireLoopbackHost: true })
 createServer((request, response) => { void api.handle(request, response) }).listen(4173)
 ```
+
+`requireLoopbackHost: true` 让处理器只接受指向 loopback 的 `Host`（`127.0.0.1`、`localhost`、`[::1]`，忽略端口），其余一律 `403 host not allowed`。无 token 的本机部署应当打开它：它挡的正是 DNS rebinding——`evil.com` 上的页面把域名指到 `127.0.0.1`，浏览器发 `Host: evil.com` 配 `Origin: http://evil.com`，这对「同源」用 `Origin`/`Host` 等值比对是拦不住的。非 loopback 绑定只有在强制 token 时才应关掉它。
 
 路由：
 
 - `GET /api/session` → `{ sessionId, home }`；
 - `GET /api/turns` → `{ turns }`，来自 session projection；
 - `GET /api/health` → `{ ok: true }`；
-- `POST /api/attach?name=<file>` → `{ path, bytes }`（旧的文件上传路径）；
 - `POST /api/attachments`，body `{ mediaType, data, name?, kind? }` → `{ ref }`；body 里的 `data` 是 base64。`kind: 'file'`（或省略 `kind` 且 `mediaType` 非图片类型）走 `ctx.attachments.putFile()`，存成带必需 `name` 的文件引用；其余按图片走 `put()`。附件错误按 `400`（形状/base64 非法）、`413`（过大）、`415`（类型不支持）、`507`（存储配额超限）映射；
 - `GET /api/attachments/<sha256>` → 返回存储的字节，`content-type` 取引用的 mediaType，`cache-control: immutable`。带 `?mediaType=<type>&name=<file>` 且类型非图片时走 `readFile()` 读文件；图片类型或没有 `mediaType` 时按四种允许的图片 mediaType 依次 `has()`，命中后 `read()`。非法或缺失 id 返回 `404`；没有挂载附件 provider 时两条附件路由都返回 `404`；
 - `POST /api/chat`，body `{ message }` 或 `{ blocks }` → `text/event-stream`，事件 `delta`、`assistant-blocks`、`tool`、`tool-result`、`approval`、`error`、`done`；blocks 为 `{ type: 'text', text }` / `{ type: 'image', attachment }` / `{ type: 'file', attachment }`，存在时优先于 `message`，最多 32 条，且至少要有非空文本或一份附件。`assistant-blocks` 携带 `assistant/message` 的 `blocks`（助手回复图片只给引用），并在该消息的 `tool` 事件之前发出，客户端据此把图片挂到当前助手气泡；老客户端忽略它；
-- `POST /api/approval`，body `{ id, allow }` → `{ resolved }`（提供 broker 时）；
+- `POST /api/approval`，body `{ id, allow }` → `{ resolved }`（提供 broker 时）。body 按 JSON 解析（格式错 → `400`）；挂起项绑定了会话时，请求必须用 `x-session-id`（或 `?sessionId=`）带上同一会话。id 是随机 UUID，不是自增序号。跨站写在进入这个处理器之前已被拒绝（见 host README 的威胁模型）；这里不再检查 content-type，因为 Origin 层已经覆盖浏览器的表单提交；
 - `GET /api/status` → 宿主状态载荷（提供 `status` 时）；
 - `GET /api/models` → 宿主模型目录（提供 `models` 时）：`{ schemaVersion, default, primaryRoutes, providers?, llmWarnings? }`，其中 `providers` 为 `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`，`llmWarnings` 为该 profile 的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时是空数组）；宿主把自己的 LLM 注册表与配置诊断投影成这两个形状，没有对应信息时省略 `providers`/`llmWarnings`；
+- `GET /api/usage` → `{ schemaVersion, sessionId, calls, inputTokens, outputTokens, currency?, total?, models, byNode, unknownCalls }`（提供 `usage` 时）。`byNode` 把每次模型调用的 usage 归到骨架节点（`step/start.node` + `assistant/message.usage`）；没有价格条目的模型不给 `total`，调用数计进 `unknownCalls`；
 - `GET /api/history` → `{ turns }`，取自宿主的 `history` 回调；
 - `GET /api/tree?path=<dir>` → 一层目录（`entries`、`truncated`，提供 `tree` 时）；
 - `GET /api/file?path=<file>` → `{ text }`（提供 `file` 时）。
@@ -53,7 +55,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 
 ## Understand the implementation
 
-处理器先调用 `authorize`，失败统一 401；然后按方法与路径分发。宿主提供 `harnessFor` 时，请求可用 `x-session-id`（或 `?sessionId=`）指定已打开会话；未知 id 返回 404。同一会话并发 Chat 返回 409，订阅 `loop/delta`、`record/append`、`agent/error` 与审批 broker，发送提示词，等 idle，取消订阅，最后发 `done`。`createApprovalBroker()` 把挂起的 `approve` 回调变成 SSE `approval` 事件；客户端回应后 resolve，断开或轮次结束会拒绝剩余请求。客户端断开连接会取消当轮。附件按原始 body 读取，由宿主自己的 `attach.ts` 保存（`<cwd>/attachments/<name>`，这是旧的文件上传路径，与消息附件引用不同）。消息附件走会话的 `ctx.attachments`：`POST /api/attachments` 校验 JSON body 后交给 `put()` 或 `putFile()`；`GET /api/attachments/<sha256>` 在查询串给出非图片 `mediaType` 时走 `readFile()`，否则按四种允许的图片 mediaType 依次 `has()`，命中后 `read()` 再返回字节。轮次查询用 `@new-harness/session-projection` 投影当前 record。
+处理器先按 `requireLoopbackHost` 校验 Host（必须是 loopback 名字，否则 `403 host not allowed`），再对改变状态的方法做同源判定：`Origin` 或 `Sec-Fetch-Site` 指向别的来源时直接 403；两个头都没有（curl、SDK）放行——浏览器跨站写请求至少会带其中一个。然后调用 `authorize`，失败统一 401；再按方法与路径分发。宿主提供 `harnessFor` 时，请求可用 `x-session-id`（或 `?sessionId=`）指定已打开会话；未知 id 返回 404。同一会话并发 Chat 返回 409，订阅 `loop/delta`、`record/append`、`agent/error` 与审批 broker，发送提示词，等 idle，取消订阅，最后发 `done`。`createApprovalBroker()` 把挂起的 `approve` 回调变成 SSE `approval` 事件；客户端回应后 resolve，断开或轮次结束会拒绝剩余请求。客户端断开连接会取消当轮。附件按原始 body 读取，由宿主自己的 `attach.ts` 保存（`<cwd>/attachments/<name>`，这是旧的文件上传路径，与消息附件引用不同）。消息附件走会话的 `ctx.attachments`：`POST /api/attachments` 校验 JSON body 后交给 `put()` 或 `putFile()`；`GET /api/attachments/<sha256>` 在查询串给出非图片 `mediaType` 时走 `readFile()`，否则按四种允许的图片 mediaType 依次 `has()`，命中后 `read()` 再返回字节。轮次查询用 `@new-harness/session-projection` 投影当前 record。
 
 ## Further Exploration
 

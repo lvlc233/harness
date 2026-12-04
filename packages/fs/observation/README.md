@@ -60,7 +60,7 @@ None.
 ## Known Limitations and Deferred Work
 
 - **In-memory only.** Restarting the harness forgets what was read.
-- **Only `write_file` consults it.** Shell commands can still overwrite blindly; approval is the shell boundary.
+- **Only `write_file` consults it.** Shell commands can still overwrite blindly; their boundary is the shell tool's approval + sandbox gate, not this policy.
 - **No content hash.** mtime+size can miss same-size same-mtime edits.
 - **No directories or deletes.**
 - **Not a sandbox or permission check.**

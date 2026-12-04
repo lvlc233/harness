@@ -66,7 +66,7 @@ None.
 - **No filesystem enforcement.** The `ctx.fs` provider is separate.
 - **No resource limits.** CPU, memory, and network are out of scope.
 - **No capability negotiation.** Providers cannot declare which checks they perform.
-- **No OS backend yet.** ACL/container providers are future work.
+- **No container or AppContainer backend.** The seam is a policy gate; `windows-low` adds CLI integrity labeling, but AppContainer/container isolation remains future work.
 
 ## Dev Note
 

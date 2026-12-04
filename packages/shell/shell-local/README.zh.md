@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/shell-local` 通过 `spawn(..., { shell: true })` 在默认目录实现 `ctx.shell`。它合并 stdout/stderr，在超时或取消时 kill，并按字节上限截断输出。审批与路径策略不属于这个 provider。
+`@new-harness/shell-local` 通过 `spawn(..., { shell: true })` 在默认目录实现 `ctx.shell`。它合并 stdout/stderr，在超时或取消时 kill，并按字节上限截断输出。审批不属于这个 provider。spawn 前必须让 sandbox（`agent.scopedSandbox` → `sandbox` 选项 → `ctx.sandbox`）`prepare` 命令；没有挂 sandbox 时返回退出码 126 与 `sandbox unavailable: no sandbox provider mounted`，不会不检查就执行。
 
 ## Table of Contents
 
@@ -57,7 +57,8 @@ new LocalShellProvider(ctx, { cwd: process.cwd(), timeoutMs: 120_000 })
 
 ## Known Limitations and Deferred Work
 
-- **没有沙箱。** 命令可以读写默认 cwd 之外。
+- **没有 OS 隔离。** sandbox seam 是策略门；一旦 provider 放行，命令仍可读写默认 cwd 之外。
+- **必须有 sandbox provider。** 没有挂载时 provider 拒绝执行（`exitCode 126`），没有「不检查」的模式。
 - **没有环境隔离。** 子进程继承宿主环境。
 - **没有 PTY 或 stdin。**
 - **不保证清理进程树。** kill shell 后可能留下孙进程。

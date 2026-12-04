@@ -57,7 +57,7 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- Assumes the store already carries the task list; there is no fetch of its own.
+- **Demo data only.** The task list comes from the client-side seed; the view never fetches a backend, and the rows are read-only (the header is marked `DEMO`).
 - Export writes a text file through a download helper; nothing is uploaded.
 
 ## Dev Note

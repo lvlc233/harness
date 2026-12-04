@@ -12,36 +12,31 @@ import {
   Moon,
   Palette,
   Play,
-  Plug,
   RotateCcw,
   Settings2,
   Shield,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Sun,
   Trash2,
-  Webhook,
   X,
   Zap,
 } from 'lucide-react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import type { SettingsTab } from '@new-harness/client-ui-core/types'
+import { deleteMode, listModes, readMode, saveMode, validateMode } from '@new-harness/client-ui-core/harness-runtime'
+import type { ModeSummary, ModeValidation } from '@new-harness/client-ui-core/harness-runtime'
 import { compactNumber, downloadText, formatTokens, statusLabel } from '@new-harness/client-ui-core/format'
 import { altLabel, modKey } from '@new-harness/client-ui-core/platform'
 import { Logo } from '@new-harness/client-ui-kit/Logo'
-import { AddMcpModal } from '@new-harness/client-ui-kit/AddMcpModal'
-import { McpLogModal } from '@new-harness/client-ui-kit/McpLogModal'
-import { hasOpenModal, Modal } from '@new-harness/client-ui-kit/Modal'
+import { hasOpenModal } from '@new-harness/client-ui-kit/Modal'
 
 const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Settings2; title: string; description: string }> = [
   { id: 'general', label: '常规', icon: Settings2, title: '常规', description: '语言、默认工作区与启动行为。' },
   { id: 'appearance', label: '外观', icon: Palette, title: '外观', description: '主题、强调色、信息密度与动效。' },
-  { id: 'models', label: '模型', icon: Cpu, title: '模型与提供方', description: '选择默认模型，管理上下文窗口与 API 凭据。' },
+  { id: 'models', label: '模型', icon: Cpu, title: '模型', description: '本地服务提供的模型目录，只读展示。' },
+  { id: 'modes', label: '模式', icon: Blocks, title: '构成模式', description: '选择或编辑 Agent 的运行骨架；内置模式可被同名文件覆盖。' },
   { id: 'permissions', label: '权限与沙箱', icon: Shield, title: '权限与沙箱', description: '决定 Harness 可以执行什么，以及何时需要你的批准。' },
-  { id: 'mcp', label: 'MCP', icon: Plug, title: 'MCP 服务器', description: '连接外部工具、资源与提示词。' },
-  { id: 'skills', label: '技能', icon: Sparkles, title: '技能', description: '按需加载的工作方法与领域知识。' },
-  { id: 'hooks', label: '钩子', icon: Webhook, title: '钩子', description: '在工具调用前后自动执行的动作。' },
   { id: 'shortcuts', label: '快捷键', icon: Keyboard, title: '键盘快捷键', description: '不用离开键盘就能完成的操作。' },
   { id: 'data', label: '数据', icon: Database, title: '数据与存储', description: '服务存储、浏览器本地状态与导出。' },
 ]
@@ -182,10 +177,8 @@ export function SettingsModal() {
             {tab === 'general' && <GeneralSection />}
             {tab === 'appearance' && <AppearanceSection />}
             {tab === 'models' && <ModelsSection />}
+            {tab === 'modes' && <ModesSection />}
             {tab === 'permissions' && <PermissionsSection />}
-            {tab === 'mcp' && <McpSection />}
-            {tab === 'skills' && <SkillsSection />}
-            {tab === 'hooks' && <HooksSection />}
             {tab === 'shortcuts' && <ShortcutsSection />}
             {tab === 'data' && <DataSection />}
           </div>
@@ -208,7 +201,6 @@ function GeneralSection() {
   const models = useUIStore((state) => state.models)
   const activeProjectId = useUIStore((state) => state.activeProjectId)
   const setActiveProject = useUIStore((state) => state.setActiveProject)
-  const setDefaultModel = useUIStore((state) => state.setDefaultModel)
   const resetDemo = useUIStore((state) => state.resetDemo)
   const pushToast = useUIStore((state) => state.pushToast)
   const preferences = useUIStore((state) => state.preferences)
@@ -236,18 +228,8 @@ function GeneralSection() {
             ))}
           </select>
         </SettingRow>
-        <SettingRow title="默认模型" description="新会话使用的模型，可在输入框底栏单独切换。">
-          <select
-            className="select"
-            value={defaultModel?.id}
-            onChange={(event) => setDefaultModel(event.target.value)}
-          >
-            {models.map((model) => (
-              <option value={model.id} key={model.id}>
-                {model.name}
-              </option>
-            ))}
-          </select>
+        <SettingRow title="默认模型" description="当前由本地服务配置决定；这里只读展示。">
+          <span className="chip" style={{ height: 22 }}>{defaultModel?.name ?? '未配置'}</span>
         </SettingRow>
       </section>
 
@@ -288,7 +270,7 @@ function GeneralSection() {
           <span className="demo-badge">DEMO</span>
           <div>
             <h3>演示数据</h3>
-            <p>任务、文件、洞察与扩展仍是演示数据，保存在浏览器本地；会话与运行记录来自本地 Harness 服务。</p>
+            <p>任务、洞察、扩展、子代理与用量是只读演示数据，保存在浏览器本地；会话、文件与运行记录来自本地 Harness 服务。</p>
           </div>
         </div>
         <div className="demo-actions">
@@ -426,256 +408,35 @@ function AppearanceSection() {
 
 function ModelsSection() {
   const models = useUIStore((state) => state.models)
-  const setDefaultModel = useUIStore((state) => state.setDefaultModel)
-  const toggleModel = useUIStore((state) => state.toggleModel)
-  const configureProvider = useUIStore((state) => state.configureProvider)
-  const pushToast = useUIStore((state) => state.pushToast)
-  const [credentialProvider, setCredentialProvider] = useState<string | null>(null)
-  const [credentialValue, setCredentialValue] = useState('')
-  const [addProviderOpen, setAddProviderOpen] = useState(false)
-  const [providerName, setProviderName] = useState('')
-  const [providerBase, setProviderBase] = useState('')
-  const [providerKey, setProviderKey] = useState('')
-  const [extraProviders, setExtraProviders] = useState<string[]>(() => {
-    try {
-      const parsed = JSON.parse(localStorage.getItem('harness.extraProviders') ?? '[]')
-      return Array.isArray(parsed) ? parsed.filter((entry) => typeof entry === 'string') : []
-    } catch {
-      return []
-    }
-  })
-
-  const enabled = models.filter((model) => model.enabled).length
-  const anthropicReady = models.find((model) => model.id === 'claude-sonnet-4.6')?.note !== '未配置 API Key'
-  const localReady = models.find((model) => model.id === 'qwen3.5-32b')?.note !== '本机模型未启动'
-  const configuredProviders = 2 + (anthropicReady ? 1 : 0) + (localReady ? 1 : 0) + extraProviders.length
-
-  const openCredential = (provider: string) => {
-    setCredentialProvider(provider)
-    setCredentialValue('')
-  }
-
-  const saveCredential = () => {
-    if (!credentialProvider || !credentialValue.trim()) return
-    try {
-      localStorage.setItem(`harness.credential.${credentialProvider}`, 'configured')
-    } catch {
-      /* storage might be unavailable */
-    }
-    if (credentialProvider === 'Anthropic' || credentialProvider === '本地') {
-      configureProvider(credentialProvider)
-    }
-    pushToast(`${credentialProvider} 凭据已保存（演示）`, 'success')
-    setCredentialProvider(null)
-    setCredentialValue('')
-  }
-
-  const saveProvider = () => {
-    const name = providerName.trim()
-    if (!name) return
-    const next = [...extraProviders, name]
-    setExtraProviders(next)
-    try {
-      localStorage.setItem('harness.extraProviders', JSON.stringify(next))
-    } catch {
-      /* storage might be unavailable */
-    }
-    setAddProviderOpen(false)
-    setProviderName('')
-    setProviderBase('')
-    setProviderKey('')
-    pushToast('提供方已添加（演示）', 'success')
-  }
 
   return (
     <div className="settings-stack">
-      <div className="settings-summary">
-        <div>
-          <b>{enabled}</b>
-          <span>个模型已启用</span>
-        </div>
-        <div>
-          <b>{models.filter((model) => model.isDefault).length}</b>
-          <span>个默认模型</span>
-        </div>
-        <div>
-          <b>{configuredProviders}</b>
-          <span>个提供方已配置</span>
-        </div>
-        <button type="button" className="btn btn-sm" onClick={() => setAddProviderOpen(true)}>
-          <PlusIcon /> 添加提供方
-        </button>
-      </div>
-
       <section className="settings-card">
         <h3>模型</h3>
         <div className="model-list">
           {models.map((model) => (
-            <div className="model-row" key={model.id} data-disabled={!model.enabled}>
-              <button
-                type="button"
+            <div className="model-row" key={model.id}>
+              <span
                 className="model-radio"
                 data-active={model.isDefault}
-                onClick={() => setDefaultModel(model.id)}
-                aria-label={`设为默认：${model.name}`}
+                aria-hidden="true"
               >
                 {model.isDefault && <Check size={10} />}
-              </button>
+              </span>
               <div className="model-logo">{model.provider.slice(0, 1)}</div>
               <div className="model-info">
                 <div className="model-info-top">
                   <b>{model.name}</b>
                   {model.isDefault && <span className="chip" data-tone="accent" style={{ height: 16 }}>默认</span>}
-                  {model.provider.includes('本地') && <span className="chip" style={{ height: 16 }}>本机</span>}
                 </div>
                 <div className="model-info-meta">
                   <span className="mono">{compactNumber(model.context)} ctx</span>
-                  <span className="mono">${model.priceIn} / ${model.priceOut} per 1M</span>
-                  <span className="mono">{model.latency}</span>
-                  <span>{model.note}</span>
                 </div>
               </div>
-              <Switch
-                checked={model.enabled}
-                onChange={() => toggleModel(model.id)}
-                label={`${model.enabled ? '停用' : '启用'} ${model.name}`}
-                disabled={!model.enabled && /未配置|未启动/.test(model.note ?? '')}
-              />
             </div>
           ))}
         </div>
       </section>
-
-      <section className="settings-card">
-        <h3>提供方</h3>
-        <SettingRow title="DeepSeek" description="已配置 API Key · 2 个模型" badge="已配置">
-          <button type="button" className="btn btn-sm" onClick={() => openCredential('DeepSeek')}>
-            管理凭据
-          </button>
-        </SettingRow>
-        <SettingRow title="OpenAI" description="已配置 API Key · 1 个模型" badge="已配置">
-          <button type="button" className="btn btn-sm" onClick={() => openCredential('OpenAI')}>
-            管理凭据
-          </button>
-        </SettingRow>
-        <SettingRow
-          title="Anthropic"
-          description={anthropicReady ? '已配置 API Key · 1 个模型' : '未配置 API Key，模型不可用'}
-          badge={anthropicReady ? '已配置' : '未配置'}
-        >
-          <button type="button" className="btn btn-sm" onClick={() => openCredential('Anthropic')}>
-            {anthropicReady ? '管理凭据' : '添加 Key'}
-          </button>
-        </SettingRow>
-        <SettingRow
-          title="本地 llama.cpp"
-          description={localReady ? '本地模型端点已连接' : '未检测到运行中的本地模型端点'}
-          badge={localReady ? '已配置' : '未启动'}
-        >
-          <button type="button" className="btn btn-sm" onClick={() => openCredential('本地')}>
-            {localReady ? '管理端点' : '配置端点'}
-          </button>
-        </SettingRow>
-        {extraProviders.map((provider) => (
-          <SettingRow key={provider} title={provider} description="本地添加的提供方（演示）" badge="已配置">
-            <button type="button" className="btn btn-sm" onClick={() => openCredential(provider)}>
-              管理凭据
-            </button>
-          </SettingRow>
-        ))}
-      </section>
-
-      <Modal
-        open={Boolean(credentialProvider)}
-        onClose={() => setCredentialProvider(null)}
-        title={`${credentialProvider ?? ''} 凭据`}
-        description="凭据只保存在本机；演示环境不会发起真实请求。"
-        width={460}
-      >
-        <div className="form-field">
-          <label htmlFor="provider-credential">API Key</label>
-          <input
-            id="provider-credential"
-            type="password"
-            value={credentialValue}
-            onChange={(event) => setCredentialValue(event.target.value)}
-            placeholder="sk-…"
-            autoFocus
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') saveCredential()
-            }}
-          />
-          <span className="form-hint">保存后会出现在本机凭据列表；不会上传。</span>
-        </div>
-        <div className="modal-actions">
-          <button type="button" className="btn" onClick={() => setCredentialProvider(null)}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!credentialValue.trim()}
-            onClick={saveCredential}
-          >
-            保存凭据
-          </button>
-        </div>
-      </Modal>
-
-      <Modal
-        open={addProviderOpen}
-        onClose={() => setAddProviderOpen(false)}
-        title="添加提供方"
-        description="只保存到本机；演示环境不会发起真实请求。"
-        width={480}
-      >
-        <div className="form-field">
-          <label htmlFor="provider-name">名称</label>
-          <input
-            id="provider-name"
-            value={providerName}
-            onChange={(event) => setProviderName(event.target.value)}
-            placeholder="例如 Together"
-            autoFocus
-          />
-        </div>
-        <div className="form-field">
-          <label htmlFor="provider-base">基础 URL（可选）</label>
-          <input
-            id="provider-base"
-            className="mono"
-            value={providerBase}
-            onChange={(event) => setProviderBase(event.target.value)}
-            placeholder="https://api.example.com/v1"
-          />
-        </div>
-        <div className="form-field">
-          <label htmlFor="provider-key">API Key</label>
-          <input
-            id="provider-key"
-            type="password"
-            value={providerKey}
-            onChange={(event) => setProviderKey(event.target.value)}
-            placeholder="sk-…"
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') saveProvider()
-            }}
-          />
-        </div>
-        <div className="modal-actions">
-          <button type="button" className="btn" onClick={() => setAddProviderOpen(false)}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!providerName.trim()}
-            onClick={saveProvider}
-          >
-            添加
-          </button>
-        </div>
-      </Modal>
     </div>
   )
 }
@@ -684,10 +445,241 @@ function PlusIcon() {
   return <span style={{ fontSize: 13, lineHeight: 1 }}>＋</span>
 }
 
+/** 新建模式的起手模板：gate 路由 + react + stop。 */
+const MODE_TEMPLATE = `---
+description: 我的构成模式
+skeleton:
+  - id: gate
+    gate:
+      prompt: Decide whether this task needs tools.
+      routes:
+        act: work
+        answer: done
+  - id: work
+    react: {}
+  - id: done
+    stop: {}
+---
+You solve the task. Follow the gate's conclusion.
+`
+
+/**
+ * 构成模式作者面：列出模式、读原文、校验、保存、删除，并用某个模式新建会话。
+ *
+ * 内置模式没有文件，保存会写一个同名文件覆盖它；删除内置模式没有文件可删。
+ */
+function ModesSection() {
+  const pushToast = useUIStore((state) => state.pushToast)
+  const createSession = useUIStore((state) => state.createSession)
+  const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
+  const [modes, setModes] = useState<readonly ModeSummary[]>([])
+  const [selected, setSelected] = useState<string | undefined>(undefined)
+  const [content, setContent] = useState('')
+  const [validation, setValidation] = useState<ModeValidation | null>(null)
+  const [error, setError] = useState<string | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+  const [newName, setNewName] = useState('')
+
+  const open = async (name: string): Promise<void> => {
+    setSelected(name)
+    setValidation(null)
+    setError(undefined)
+    try {
+      const file = await readMode(name)
+      setContent(file.content)
+    } catch (err) {
+      setContent('')
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const load = async (pick?: string): Promise<void> => {
+    try {
+      const list = await listModes()
+      setModes(list)
+      const name = pick ?? selected ?? list[0]?.name
+      if (name !== undefined) await open(name)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  useEffect(() => {
+    void load()
+  }, [])
+
+  const run = async (action: () => Promise<void>): Promise<void> => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      await action()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const current = modes.find((mode) => mode.name === selected)
+  const textStyle = {
+    width: '100%',
+    minHeight: 220,
+    fontFamily: 'var(--mono, ui-monospace, monospace)',
+    fontSize: 12,
+    lineHeight: 1.55,
+    background: 'var(--bg-sunken, transparent)',
+    color: 'inherit',
+    border: '1px solid var(--line)',
+    borderRadius: 8,
+    padding: 10,
+    resize: 'vertical',
+  } as const
+
+  return (
+    <div className="settings-stack">
+      <section className="settings-card">
+        <h3>构成模式</h3>
+        <p className="form-hint">
+          模式是 Agent 的运行骨架：节点（think / gate / react / stop）按顺序执行，gate 按输出路由。内置模式可以被同名文件覆盖。
+        </p>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+          {modes.map((mode) => (
+            <button
+              key={mode.name}
+              type="button"
+              className="chip"
+              data-tone={mode.name === selected ? 'accent' : undefined}
+              style={{ height: 24 }}
+              onClick={() => {
+                void open(mode.name)
+              }}
+            >
+              {mode.name}
+              {mode.builtin ? ' · 内置' : ''}
+              {mode.nodes === undefined ? '' : ` · ${mode.nodes} 节点`}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {selected !== undefined && (
+        <section className="settings-card">
+          <h3>
+            {selected}
+            {current?.builtin === true ? '（内置）' : ''}
+          </h3>
+          <textarea
+            aria-label="模式原文"
+            value={content}
+            spellCheck={false}
+            onChange={(event) => {
+              setContent(event.target.value)
+              setValidation(null)
+            }}
+            style={textStyle}
+          />
+          <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => {
+                void run(async () => {
+                  const next = await validateMode(selected, content)
+                  setValidation(next)
+                  pushToast('模式校验通过', 'success')
+                })
+              }}
+            >
+              校验
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              onClick={() => {
+                void run(async () => {
+                  await saveMode(selected, content)
+                  pushToast('模式已保存', 'success')
+                  await load(selected)
+                })
+              }}
+            >
+              保存
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || current?.builtin === true}
+              onClick={() => {
+                void run(async () => {
+                  const deleted = await deleteMode(selected)
+                  pushToast(deleted ? '模式已删除' : '内置模式没有文件可删', 'info')
+                  setValidation(null)
+                  await load()
+                })
+              }}
+            >
+              删除
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => {
+                createSession(undefined, selected)
+                setSettingsOpen(false)
+                pushToast(`新会话将使用模式 ${selected}`, 'success')
+              }}
+            >
+              用此模式新建会话
+            </button>
+          </div>
+          {validation !== null && (
+            <pre style={{ marginTop: 10, fontSize: 11.5, lineHeight: 1.55, whiteSpace: 'pre-wrap', maxHeight: 220, overflow: 'auto', border: '1px solid var(--line)', borderRadius: 8, padding: 10 }}>
+              {validation.skeleton === null ? 'skeleton: 默认 react' : JSON.stringify(validation.skeleton, null, 2)}
+            </pre>
+          )}
+          {error !== undefined && (
+            <p style={{ color: 'var(--danger)', fontSize: 12, marginTop: 8 }}>{error}</p>
+          )}
+        </section>
+      )}
+
+      <section className="settings-card">
+        <h3>新建模式</h3>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            value={newName}
+            aria-label="新模式名"
+            placeholder="模式名，例如 my-gate"
+            onChange={(event) => setNewName(event.target.value)}
+          />
+          <button
+            type="button"
+            className="btn"
+            disabled={newName.trim() === ''}
+            onClick={() => {
+              const name = newName.trim()
+              setNewName('')
+              setSelected(name)
+              setContent(MODE_TEMPLATE)
+              setValidation(null)
+              setError(undefined)
+              pushToast('填好后点保存', 'info')
+            }}
+          >
+            新建
+          </button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
 function PermissionsSection() {
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
-  const setPermission = useUIStore((state) => state.setPermission)
   const pushToast = useUIStore((state) => state.pushToast)
   const preferences = useUIStore((state) => state.preferences)
   const setPreference = useUIStore((state) => state.setPreference)
@@ -708,16 +700,11 @@ function PermissionsSection() {
           {options.map((option) => {
             const Icon = option.icon
             return (
-              <button
-                type="button"
+              <div
                 key={option.id}
                 className="permission-option"
                 data-active={session?.permission === option.id}
                 data-danger={option.id === 'full'}
-                onClick={() => {
-                  setPermission(option.id)
-                  pushToast(`权限模式已切换为「${option.label}」`, option.id === 'full' ? 'warning' : 'success')
-                }}
               >
                 <span className="permission-icon"><Icon size={15} /></span>
                 <span className="permission-text">
@@ -727,7 +714,7 @@ function PermissionsSection() {
                 <span className="permission-check">
                   {session?.permission === option.id && <Check size={11} />}
                 </span>
-              </button>
+              </div>
             )
           })}
         </div>
@@ -794,164 +781,13 @@ function PermissionsSection() {
         </SettingRow>
         <div className="rule-list">
           <span className="rule-chip allow mono">npm run check</span>
-          <span className="rule-chip allow mono">npm test</span>
+          <span className="rule-chip allow mono">npm run test</span>
           <span className="rule-chip allow mono">git status</span>
           <span className="rule-chip ask mono">*</span>
           <span className="rule-chip deny mono">rm -rf *</span>
           <span className="rule-chip deny mono">format *</span>
         </div>
       </section>
-    </div>
-  )
-}
-
-function McpSection() {
-  const servers = useUIStore((state) => state.mcpServers)
-  const toggle = useUIStore((state) => state.toggleMcp)
-  const [logServerId, setLogServerId] = useState<string | null>(null)
-  const [addServerOpen, setAddServerOpen] = useState(false)
-  const connected = servers.filter((server) => server.status === 'connected').length
-  const tools = servers.reduce((total, server) => total + server.tools.length, 0)
-
-  return (
-    <div className="settings-stack">
-      <div className="settings-summary">
-        <div>
-          <b>{connected}</b>
-          <span>已连接</span>
-        </div>
-        <div>
-          <b>{servers.length}</b>
-          <span>个服务器</span>
-        </div>
-        <div>
-          <b>{tools}</b>
-          <span>个工具</span>
-        </div>
-        <button type="button" className="btn btn-sm" onClick={() => setAddServerOpen(true)}>
-          <PlusIcon /> 添加服务器
-        </button>
-      </div>
-      <section className="settings-card">
-        <h3>服务器</h3>
-        <div className="settings-list">
-          {servers.map((server) => (
-            <div className="settings-list-row" key={server.id} data-disabled={server.status === 'disabled'}>
-              <span className="status-dot" data-status={server.status} />
-              <div className="settings-list-main">
-                <b>{server.name}</b>
-                <span className="mono">
-                  {server.transport} · {server.tools.length} tools · {server.resources} resources
-                </span>
-              </div>
-              <span className="settings-status-label mono">{statusLabel(server.status)}</span>
-              <button
-                type="button"
-                className="chip mono settings-log-chip"
-                onClick={() => setLogServerId(server.id)}
-              >
-                日志
-              </button>
-              <Switch checked={server.status !== 'disabled'} onChange={() => toggle(server.id)} label={`${server.status !== 'disabled' ? '停用' : '启用'} ${server.name}`} />
-            </div>
-          ))}
-        </div>
-      </section>
-      <McpLogModal
-        server={servers.find((server) => server.id === logServerId) ?? null}
-        onClose={() => setLogServerId(null)}
-      />
-      <AddMcpModal open={addServerOpen} onClose={() => setAddServerOpen(false)} />
-    </div>
-  )
-}
-
-function SkillsSection() {
-  const skills = useUIStore((state) => state.skills)
-  const toggle = useUIStore((state) => state.toggleSkill)
-  const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
-  const setComposerDraft = useUIStore((state) => state.setComposerDraft)
-  const setView = useUIStore((state) => state.setView)
-  const pushToast = useUIStore((state) => state.pushToast)
-
-  return (
-    <div className="settings-stack">
-      <section className="settings-card">
-        <h3>已安装的技能</h3>
-        <div className="skill-settings-list">
-          {skills.map((skill) => (
-            <div className="skill-settings-row" key={skill.id}>
-              <div className="skill-settings-icon"><Sparkles size={13} /></div>
-              <div className="skill-settings-main">
-                <b>{skill.name}</b>
-                <span>{skill.description}</span>
-                <span className="skill-settings-meta mono">
-                  {skill.command} · {skill.source}
-                </span>
-              </div>
-              <span className="chip mono" style={{ height: 18 }}>{skill.uses} 次</span>
-              <button
-                type="button"
-                className="btn btn-sm skill-run-btn"
-                disabled={!skill.enabled}
-                onClick={() => {
-                  setSettingsOpen(false)
-                  setComposerDraft(`${skill.command} `)
-                  setView('chat')
-                  window.dispatchEvent(new Event('harness:focus-composer'))
-                  pushToast(`已填入 ${skill.command}`, 'info')
-                }}
-              >
-                <Play size={10} /> 运行
-              </button>
-              <Switch checked={skill.enabled} onChange={() => toggle(skill.id)} label={`${skill.enabled ? '停用' : '启用'} ${skill.name}`} />
-            </div>
-          ))}
-        </div>
-      </section>
-      <button type="button" className="btn" onClick={() => pushToast('技能目录：~/.harness/skills', 'info')}>
-        <PlusIcon /> 打开技能目录
-      </button>
-    </div>
-  )
-}
-
-function HooksSection() {
-  const hooks = useUIStore((state) => state.hooks)
-  const toggle = useUIStore((state) => state.toggleHook)
-  const runHook = useUIStore((state) => state.runHook)
-  const pushToast = useUIStore((state) => state.pushToast)
-
-  return (
-    <div className="settings-stack">
-      <section className="settings-card">
-        <h3>钩子</h3>
-        <div className="hook-list">
-          {hooks.map((hook) => (
-            <div className="hook-row" key={hook.id}>
-              <div className="hook-event mono">{hook.event}</div>
-              <div className="hook-main">
-                <b>{hook.name}</b>
-                <span>{hook.description}</span>
-                <code>{hook.action}</code>
-              </div>
-              <span className="hook-last">最近 {hook.lastRun ?? '从未'}</span>
-              <button
-                type="button"
-                className="btn btn-sm hook-run-btn"
-                disabled={!hook.enabled}
-                onClick={() => runHook(hook.id)}
-              >
-                <Play size={10} /> 运行
-              </button>
-              <Switch checked={hook.enabled} onChange={() => toggle(hook.id)} label={`${hook.enabled ? '停用' : '启用'} ${hook.name}`} />
-            </div>
-          ))}
-        </div>
-      </section>
-      <button type="button" className="btn" onClick={() => pushToast('钩子编辑器需要后端权限层支持', 'info')}>
-        <PlusIcon /> 新建钩子
-      </button>
     </div>
   )
 }

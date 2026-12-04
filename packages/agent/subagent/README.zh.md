@@ -117,7 +117,7 @@ await ctx.subagents.disposeDescendants(parent.agent.id)
 
 ## Known Limitations and Deferred Work
 
-- **没有工具适配。** `delegate` 工具还不能安全注册，因为工具执行只带 `signal`，不带调用方 agent。
+- **这里不声明工具。** 运行时不注册任何工具；`delegate`（以及 team 工具）在 `@new-harness/tool-subagent` 里，从工具上下文拿到调用方 agent 后调用 `ctx.subagents.startActivation()`。宿主想要不同的工具面要自己加适配。
 - **创建归 provider。** 本包不创建 agent、record 或 driver；这些都由 provider 负责。
 - **树不归本包。** 深度与祖先委托给 `ctx.agentRelations`；边一旦被摘除，本运行时就不再能回答那个子。`depthOf()` 对不是本层 live 子的身份返回 `undefined`。
 - **只在内存。** activation 节点与关系图都不持久化；重启后没有 activation。

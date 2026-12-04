@@ -29,26 +29,29 @@ English | [中文](README.zh.md)
 import { createHarnessApi } from '@new-harness/host-api'
 import { createServer } from 'node:http'
 
-const api = createHarnessApi({ harness, cwd, authorize })
+const api = createHarnessApi({ harness, cwd, authorize, requireLoopbackHost: true })
 createServer((request, response) => { void api.handle(request, response) }).listen(4173)
 ```
+
+`requireLoopbackHost: true` makes the handler accept only `Host` values naming the loopback (`127.0.0.1`, `localhost`, `[::1]`, port ignored); everything else is `403 host not allowed`. Turn it on for a token-free local deployment: it is what rejects DNS rebinding, where a page on `evil.com` rebinds the name to `127.0.0.1` and sends `Host: evil.com` with `Origin: http://evil.com` — a same-origin pair that the `Origin`/`Host` equality check alone cannot reject. For non-loopback binds, keep this off only when the handler is behind a required token.
 
 Routes:
 
 - `GET /api/session` → `{ sessionId, home }`;
 - `GET /api/turns` → `{ turns }` from session projection;
 - `GET /api/health` → `{ ok: true }`;
-- `POST /api/attach?name=<file>` → `{ path, bytes }` (legacy raw-file upload);
 - `POST /api/attachments` with `{ mediaType, data, name?, kind? }` → `{ ref }`; the body is base64. `kind: 'file'` (or an omitted `kind` with a non-image `mediaType`) goes through `ctx.attachments.putFile()` and stores a file reference with a required `name`; everything else goes through `put()` as an image. Attachment errors map to `400` (bad shape/base64), `413` (too large), `415` (unsupported media type), or `507` (store quota exceeded);
 - `GET /api/attachments/<sha256>` → the stored bytes with the reference's `content-type` and `cache-control: immutable`. With `?mediaType=<type>&name=<file>` and a non-image type it reads the file through `readFile()`; with an image type or no `mediaType` it probes `has()` across the four allowed image media types and reads the first match. Invalid or missing ids are `404`; without a mounted attachment provider both attachment routes are `404`;
 - `POST /api/chat` with `{ message }` or `{ blocks }` → `text/event-stream` with `delta`, `assistant-blocks`, `tool`, `tool-result`, `approval`, `error`, `done`; blocks are `{ type: 'text', text }` / `{ type: 'image', attachment }` / `{ type: 'file', attachment }`, take priority over `message`, are capped at 32 entries, and must contain non-empty text or at least one attachment. `assistant-blocks` carries the `blocks` of an `assistant/message` (reply images as references) and is emitted before that message's `tool` events, so the client can attach the pictures to the current assistant bubble; old clients ignore it;
-- `POST /api/approval` with `{ id, allow }` → `{ resolved }` when a broker is provided;
-- `GET/POST/DELETE /api/modes[/:name]` → list/read/save/delete modes when callbacks are provided;
+- `POST /api/approval` with `{ id, allow }` → `{ resolved }` when a broker is provided. The body is parsed as JSON (malformed → `400`); when the pending prompt is bound to a session, the request must carry that session through `x-session-id` (or `?sessionId=`). Ids are random UUIDs, not counters. Cross-site writes are rejected before this handler (see the threat-model note in the host README); the content-type is not checked here because the origin guard already covers browser form posts;
+- `GET/POST/DELETE /api/modes[/:name]` → list/read/save/delete modes when callbacks are provided; list entries carry `builtin` and (when a skeleton is declared) `nodes`;
+- `POST /api/modes/validate` with `{ name, content }` → `{ ok: true, mode }` or `400 { ok: false, error }` when a `validateMode` callback is provided; parsing and field-level errors stay in the preset package;
 - `GET /api/subagents`, `POST /api/subagents/stop` → active child agents and stop;
 - `GET/POST /api/subagents/mode` → read/set the default child preset;
 - `GET /api/plugins`, `POST /api/plugins/reload` → plugin status and reload when callbacks are provided;
 - `GET /api/status` → the host status payload when `status` is provided;
 - `GET /api/models` → the host model catalog when `models` is provided: `{ schemaVersion, default, primaryRoutes, providers?, llmWarnings? }`, where `providers` is `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]` and `llmWarnings` is the profile's `llm.json` diagnostics (`Harness.llmWarnings`, `[]` when clean) — the host projects its LLM registry and config warnings into these shapes; omit `providers`/`llmWarnings` when the host exposes no such catalog;
+- `GET /api/usage` → `{ schemaVersion, sessionId, calls, inputTokens, outputTokens, currency?, total?, models, byNode, unknownCalls }` when `usage` is provided. `byNode` attributes each model call's usage to the skeleton node (`step/start.node` + `assistant/message.usage`); a model with no price entry has no `total` and its calls are counted in `unknownCalls`;
 - `GET /api/history` → `{ turns }` from the host `history` callback;
 - `GET /api/tree?path=<dir>` → one directory level (`entries`, `truncated`) when `tree` is provided;
 - `GET /api/file?path=<file>` → `{ text }` when `file` is provided.
@@ -57,7 +60,7 @@ Routes:
 
 ## Understand the implementation
 
-The handler checks `authorize` first and returns 401; otherwise it routes by method and pathname. Requests may target an open session with `x-session-id` (or `?sessionId=`) when the host provides `harnessFor`; unknown ids return 404. Chat rejects concurrent turns on the same session with 409, subscribes to `loop/delta`, `record/append`, `agent/error`, and the approval broker, sends the prompt, awaits idle, unsubscribes, and emits `done`. `createApprovalBroker()` turns a pending `approve` callback into an SSE `approval` event; a client response resolves it, a disconnect or turn end denies the rest. Client disconnect cancels the turn. Attachments are read as a raw body and saved by the host's own `attach.ts` helper (`<cwd>/attachments/<name>`, a legacy file-upload path separate from message attachments). Message attachments go through the session's `ctx.attachments`: `POST /api/attachments` validates the JSON body and forwards it to `put()` or `putFile()`, while `GET /api/attachments/<sha256>` reads a file via `readFile()` when the query names a non-image `mediaType`, and otherwise probes `has()` across the four allowed image media types before `read()`. Turn queries project the current record with `@new-harness/session-projection`.
+The handler first enforces the host allowlist when `requireLoopbackHost` is set (`Host` must be a loopback name, otherwise `403 host not allowed`), then screens state-changing methods: a request whose `Origin`/`Sec-Fetch-Site` names another origin is rejected with 403, while a request carrying neither header (curl, SDK) passes — browsers always send at least one on cross-site writes. Then it checks `authorize` and returns 401; otherwise it routes by method and pathname. Requests may target an open session with `x-session-id` (or `?sessionId=`) when the host provides `harnessFor`; unknown ids return 404. Chat rejects concurrent turns on the same session with 409, subscribes to `loop/delta`, `record/append`, `agent/error`, and the approval broker, sends the prompt, awaits idle, unsubscribes, and emits `done`. `createApprovalBroker()` turns a pending `approve` callback into an SSE `approval` event; a client response resolves it, a disconnect or turn end denies the rest. Client disconnect cancels the turn. Attachments are read as a raw body and saved by the host's own `attach.ts` helper (`<cwd>/attachments/<name>`, a legacy file-upload path separate from message attachments). Message attachments go through the session's `ctx.attachments`: `POST /api/attachments` validates the JSON body and forwards it to `put()` or `putFile()`, while `GET /api/attachments/<sha256>` reads a file via `readFile()` when the query names a non-image `mediaType`, and otherwise probes `has()` across the four allowed image media types before `read()`. Turn queries project the current record with `@new-harness/session-projection`.
 
 ## Further Exploration
 

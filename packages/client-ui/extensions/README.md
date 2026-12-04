@@ -1,5 +1,5 @@
 ---
-description: "MCP, skill, hook and automation extensions view for the Harness workspace client"
+description: "Plugin management view for the Harness workspace client (list, reload, disable, enable)"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-extensions` holds `ExtensionsView`: MCP servers, skills, hooks and automations, with the add-MCP and MCP-log dialogs. It exports a lazy `ExtensionsView` and the `extensions` stage row.
+`@new-harness/client-ui-extensions` holds `ExtensionsView`: the loaded plugins and their reload/disable/enable actions, backed by `GET /api/plugins` and the plugin action routes. It exports a lazy `ExtensionsView` and the `extensions` stage row.
 
 ## Table of Contents
 
@@ -33,13 +33,13 @@ import { ExtensionsView, manifest } from '@new-harness/client-ui-extensions'
 
 ## Understand the implementation
 
-The view combines four sections in one scroll container and opens `AddMcpModal` / `McpLogModal` from the kit. All data reads go through the store; nothing is fetched here.
+The view calls `listPlugins()` on mount and renders one card per plugin: name, version, status and error. Reload/disable/enable call the matching host action and then re-read the list; failures stay inline instead of a silent no-op. There is no demo data in this view.
 
 ## Further Exploration
 
 - [`apps/client` rows](../../../apps/client/src/ui/rows.ts) — how default rows are resolved and overridden.
 - [`apps/client` App](../../../apps/client/src/app/App.tsx) — where the slots are rendered.
-- [`@new-harness/client-ui-core`](../core/README.md) — shared state and types.
+- [`@new-harness/client-ui-core`](../core/README.md) — shared state and runtime calls.
 
 ## Model Experience
 
@@ -57,9 +57,9 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- MCP mutations are store actions; when the backend lacks a route the store reports the failure and the view shows it.
-- One row covers all four extension kinds; there is no per-section row.
+- **No install UI.** Plugins are files under `<home>/plugins/` loaded at host start; this view only manages the already-loaded set.
+- **Plugins are trusted local code.** There is no sandbox; disabling stops later reloads, it does not undo side effects already applied.
 
 ## Dev Note
 
-Moved verbatim from `apps/client/src/features/extensions`; import paths changed and the lazy entry lives in `src/index.ts` now.
+Was a three-tab demo (MCP/skills/hooks); those demo tabs and their seed state were deleted. The remaining view is the real plugin surface.

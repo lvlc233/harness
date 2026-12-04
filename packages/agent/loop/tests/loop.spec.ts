@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { brandString } from '@new-harness/brand'
 import { AttachmentService } from '@new-harness/attachment'
-import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
+import type { FileAttachmentRef, ImageAttachmentRef, StoredImage } from '@new-harness/attachment'
 import { Context } from 'cordis'
 import type { Fiber } from 'cordis'
 import AgentRegistry from '@new-harness/agent'
@@ -19,12 +19,18 @@ import type { AgentId } from '@new-harness/agent'
 import RecordStore from '@new-harness/record'
 import type { CallId, RecordId } from '@new-harness/record'
 import LlmRegistry from '@new-harness/llm'
-import type { ChatRequest, StreamEvent } from '@new-harness/llm'
+import type { ChatRequest, LlmMessage, StreamEvent } from '@new-harness/llm'
 import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
 import AgentLoop from '../src/index.ts'
 import type { LoopBinding } from '../src/index.ts'
-import { buildRequest, replayRequests, requestHeader, requestSnapshotHash } from '../src/request.ts'
+import {
+  buildRequest,
+  replayRequests,
+  requestHeader,
+  requestSnapshotEvent,
+  requestSnapshotHash,
+} from '../src/request.ts'
 import type { RequestSnapshot, RequestSnapshotEvent } from '../src/request.ts'
 
 /** 脚本里「挂起到被 abort 为止」的一步。 */
@@ -597,7 +603,7 @@ test('19) turn/step 生命周期写入 record，步骤与结果可从日志重�
     'turn/end',
   ])
   assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'completed' })
-  assert.deepEqual(events[2]?.data, { index: 1 })
+  assert.deepEqual(events[2]?.data, { index: 1, phase: 'react', node: 'step1' })
   assert.deepEqual(events[6]?.data, { index: 1, toolCalls: 0 })
   await handle.dispose()
 })
@@ -795,7 +801,7 @@ test('25) 请求形状契约：system 拼接、工具名与 request/header 逐�
   assert.deepEqual(request?.tools?.map((tool) => tool.name), ['read', 'ctx-tool'])
   assert.equal(request?.maxTokens, 64)
 
-  // header 与真正发出去的请求同一份事实：路由、生效参数、工具名。
+  // header 与 buildRequest 的产物同一份事实：路由、prepareCall 准备值、工具名。
   const record = app.ctx.records.get(app.recordId)
   assert.ok(record)
   const header = record.events().find((event) => event.type === 'request/header')
@@ -985,36 +991,6 @@ test('29) 图片引用在 buildRequest 里解析成内联字节；无附件服�
   const app = await boot()
   const record = app.ctx.records.get(app.recordId)
   assert.ok(record)
-  // 旧日志（本切片之前）里的内联块仍可派生：没有附件服务时也原样交给适配器。
-  const legacy = app.ctx.records.restore(brandString<RecordId>('legacy'), [{
-    seq: 0,
-    time: Date.now(),
-    type: 'user/message',
-    data: {
-      content: '旧图',
-      blocks: [
-        { type: 'text', text: '旧图' },
-        { type: 'image', mediaType: 'image/png', data: 'BBBB' },
-      ],
-    },
-  }])
-  const legacyBuilt = await buildRequest({
-    ctx: app.ctx,
-    agentId: brandString<AgentId>('agent-legacy'),
-    record: legacy,
-    binding: { record: legacy.id, route: { provider: ROUTE.provider, model: ROUTE.model } },
-    injected: [],
-    scopeKeys: ['agent-legacy'],
-    signal: new AbortController().signal,
-  })
-  assert.deepEqual(legacyBuilt.request.messages, [{
-    role: 'user',
-    content: [
-      { type: 'text', text: '旧图' },
-      { type: 'image', mediaType: 'image/png', data: 'BBBB' },
-    ],
-  }])
-
   const ref: ImageAttachmentRef = {
     id: 'a'.repeat(64),
     mediaType: 'image/png',
@@ -1612,5 +1588,217 @@ test('39) 回复流里的 image 事件经 ctx.attachments.put() 写成 assistant
   const content = assistantRequest.content as Array<{ type: string; attachment?: ImageAttachmentRef }>
   assert.deepEqual(content.map((block) => block.type), ['text', 'image'])
   assert.deepEqual(content[1]?.attachment, ref)
+  await handle.dispose()
+})
+
+test('40) 图片/文件请求可从 record 深等重建：预算与保留张数写进日志，字节由回放映射提供', async () => {
+  const app = await boot()
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const attachments = new CountingAttachments(app.ctx)
+  const first = imageRef(4, 'first.png', { width: 512, height: 512 })
+  const second = imageRef(6, 'second.png', { width: 512, height: 512 })
+  const file = {
+    id: 'f'.repeat(64),
+    mediaType: 'text/plain',
+    size: 5,
+    sha256: 'f'.repeat(64),
+    name: 'notes.txt',
+  }
+  record.append('user/message', {
+    content: '看图与文件',
+    blocks: [
+      { type: 'text', text: '看图与文件' },
+      { type: 'image', attachment: first },
+      { type: 'file', attachment: file },
+      { type: 'image', attachment: second },
+    ],
+  })
+
+  const built = await buildRequest({
+    ctx: app.ctx,
+    agentId: brandString<AgentId>('agent-1'),
+    record,
+    binding: { ...binding(app.recordId), imageTokenBudget: 85 },
+    injected: [],
+    scopeKeys: ['agent-1'],
+    signal: new AbortController().signal,
+  })
+  // 未知 provider 回落 85 tokens/张；预算 85 只留第一张，第二张换成占位。
+  assert.equal(built.imageTokens, 85)
+  assert.equal(built.snapshot.imageKept, 1)
+  assert.deepEqual(built.imageBudget, { tokens: 85, bytes: 8 * 1024 * 1024 })
+  assert.match(
+    JSON.stringify(built.request.messages),
+    /\[image omitted: second\.png, ~85 tokens, budget 85 tokens\]/,
+  )
+  record.append('request/header', requestHeader(built.request, 1, built.imageTokens, built.imageBudget))
+  record.append('request/snapshot', requestSnapshotEvent(record, built, 1))
+
+  const images = new Map<string, StoredImage>([[first.id, await attachments.read(first)]])
+  const replayed = replayRequests(record.events(), { images })
+  assert.equal(replayed.length, 1)
+  // 重建与实发逐字段相等：内联字节、占位文本、文件占位、预算与路由。
+  assert.deepEqual(replayed[0]?.request, built.request)
+  // 日志里只有引用，没有 base64。
+  assert.equal(JSON.stringify(record.events()).includes('"data":"'), false)
+})
+
+test('41) 请求构造失败：失败步写 step/end 终态，成功步形状不变', async () => {
+  const app = await boot()
+  app.ctx.tools.declare({
+    name: 'read',
+    description: 'read a file',
+    parameters: { type: 'object' },
+    execute() {
+      return { content: 'ok' }
+    },
+  })
+  installLlm(app.ctx, [say('第一轮完成')])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '第一轮' })
+  await handle.whenIdle()
+
+  // 第二轮组装时出现同名工具 schema，context.assemble 在 buildRequest 里抛错。
+  app.ctx.context.registerToolSchemas({
+    name: 'dup',
+    schemas: () => [{ name: 'read', description: 'dup', parameters: { type: 'object' } }],
+  })
+  handle.send({ content: '第二轮' })
+  await assert.rejects(handle.whenIdle(), /duplicate tool schema "read"/)
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const events = record.events()
+  const stepEnds = events.filter((event) => event.type === 'step/end')
+  // 成功步与旧形状逐字一致。
+  assert.deepEqual(stepEnds[0]?.data, { index: 1, toolCalls: 0 })
+  // 失败步有失败终态；错误与 assemble 抛出的文本一致。step 序号按轮重置，
+  // 所以第二轮失败步仍是 index 1（不是跨轮累计的 2）。
+  assert.deepEqual(stepEnds[1]?.data, {
+    index: 1,
+    toolCalls: 0,
+    outcome: 'failed',
+    error: 'duplicate tool schema "read" from sources "input.tools" and "dup"',
+  })
+  // 失败步没有写出请求日志，但整轮仍以 turn/end 收尾。
+  assert.equal(events.filter((event) => event.type === 'request/header').length, 1)
+  assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'failed' })
+  await handle.dispose()
+})
+
+test('42) 压缩器未改写时不写 compacted：10 步工具轮的快照总字节有硬上限', async () => {
+  const app = await boot()
+  app.ctx.tools.declare({
+    name: 'read',
+    description: 'read a file',
+    parameters: { type: 'object' },
+    execute() {
+      return { content: 'ok' }
+    },
+  })
+  const scripts: Step[][] = Array.from({ length: 9 }, (_, index): Step[] => [
+    { type: 'tool-call', callId: `c${index}`, name: 'read', arguments: '{}' },
+    { type: 'done', finishReason: 'tool-calls' },
+  ])
+  scripts.push(say('完成'))
+  installLlm(app.ctx, scripts)
+  const handle = await app.ctx.agents.create({
+    driver: {
+      ...binding(app.recordId),
+      maxSteps: 10,
+      // 内建压缩器在预算内原样返回入参；这里用同一个契约模拟默认配置。
+      compact: (messages: readonly LlmMessage[]) => messages,
+    },
+  })
+
+  handle.send({ content: '跑十步' })
+  await handle.whenIdle()
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const snapshots = record.events().filter((event) => event.type === 'request/snapshot')
+  assert.equal(snapshots.length, 10, '每步一条 request/snapshot')
+  const withContent = snapshots.filter(
+    (event) => (event.data as RequestSnapshotEvent).snapshot !== undefined,
+  )
+  assert.equal(withContent.length, 1, '非派生输入未变时只写一份内容，其余只写 hash')
+  const bytes = snapshots.reduce(
+    (sum, event) => sum + Buffer.byteLength(JSON.stringify(event), 'utf8'),
+    0,
+  )
+  // 夹具标定上限：一份非派生输入 + 9 条 hash 约 1.5 KiB；退回「每步复制历史」会远超 4 KiB。
+  assert.ok(bytes <= 4 * 1024, `request/snapshot total bytes ${bytes} exceeds 4096`)
+  await handle.dispose()
+})
+
+test('43) 压缩器改写时仍写 compacted，回放用压缩后的历史重建', async () => {
+  const app = await boot()
+  installLlm(app.ctx, [say('好')])
+  const handle = await app.ctx.agents.create({
+    driver: {
+      ...binding(app.recordId),
+      compact: (messages: readonly LlmMessage[]) => [
+        { role: 'user' as const, content: '[summary]' },
+        ...messages.slice(-1),
+      ],
+    },
+  })
+
+  handle.send({ content: '压缩我' })
+  await handle.whenIdle()
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const snapshot = record.events()
+    .filter((event) => event.type === 'request/snapshot')
+    .at(-1)?.data as RequestSnapshotEvent | undefined
+  assert.ok(snapshot?.snapshot?.compacted, '改写过就必须写 compacted')
+  const replayed = replayRequests(record.events())
+  assert.equal(replayed.length, 1)
+  assert.deepEqual(replayed[0]?.request.messages, [
+    { role: 'user', content: '[summary]' },
+    { role: 'user', content: '压缩我' },
+  ])
+  await handle.dispose()
+})
+
+test('44) error/aborted 终止事件带的 usage 落进 assistant/attempt', async () => {
+  const app = await boot()
+  installLlm(app.ctx, [
+    [{
+      type: 'error',
+      code: 'PROVIDER_ERROR',
+      message: 'boom',
+      usage: { inputTokens: 3, outputTokens: 2 },
+    }],
+    [{
+      type: 'aborted',
+      code: 'ABORTED',
+      message: 'stop',
+      usage: { inputTokens: 5, outputTokens: 1 },
+    }],
+  ])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '第一轮' })
+  await assert.rejects(handle.whenIdle(), /boom/)
+  handle.send({ content: '第二轮' })
+  await assert.rejects(handle.whenIdle(), /aborted/)
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const attempts = record.events()
+    .filter((event) => event.type === 'assistant/attempt')
+    .map((event) => event.data as {
+      outcome: string
+      usage?: { inputTokens: number; outputTokens: number }
+    })
+  assert.equal(attempts.length, 2)
+  assert.equal(attempts[0]?.outcome, 'failed')
+  assert.deepEqual(attempts[0]?.usage, { inputTokens: 3, outputTokens: 2 })
+  assert.equal(attempts[1]?.outcome, 'cancelled')
+  assert.deepEqual(attempts[1]?.usage, { inputTokens: 5, outputTokens: 1 })
   await handle.dispose()
 })

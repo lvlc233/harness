@@ -37,6 +37,10 @@ npm run chat -- replay <id> --json
 npm run chat -- eval run tests/fixtures
 npm run chat -- eval run tests/fixtures --json
 npm run chat -- modes
+npm run chat -- modes show think-gate
+npm run chat -- modes validate plan-execute
+npm run chat -- modes use think-gate
+npm run chat -- modes --json
 npm run chat -- fork <id> [--at <seq>]
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
@@ -122,7 +126,7 @@ cost  4 USD
 
 `new-harness trace [<id>|--session <id>] [--json]` 打印已保存会话的 turn → step → model/tool span 树，每个 span 带时长与状态（`ok`、`error`、`cancelled`、`running`）；不给 id 时读最近更新的会话，`--json` 输出结构化的 `TurnTrace[]`。
 
-`new-harness replay [<id>|--session <id>] [--json]` 从已保存日志重建每步的模型请求并校验：打印每轮/每步请求摘要与 checks（`seq/monotonic`、`request/rebuild`、`tool/results`、`turn/closed`、`events/readable`），以及降级说明；失败的 check 会点名它依据的事件 `seq` 与类型，命令以退出码 1 结束。`--json` 输出完整 `ReplayReport`。写入时还没有请求日志的旧会话只给 `degraded` 说明，不算失败。
+`new-harness replay [<id>|--session <id>] [--json]` 从已保存日志重建每步的模型请求并校验：打印每轮/每步请求摘要与 checks（`seq/monotonic`、`request/rebuild`、`tool/results`、`turn/closed`、`events/readable`），以及降级说明；失败的 check 会点名它依据的事件 `seq` 与类型，命令以退出码 1 结束。`--json` 输出完整 `ReplayReport`。没有请求证据的日志判 `request/rebuild` 失败（退出码 1）；`degraded` 只在空日志时出现。
 
 `new-harness eval run <dir> [--json]` 把 `<dir>` 下的用例目录（目录本身也算一个用例）在只装 core 行的最小 harness 上重跑：`<case>/session.jsonl` 是录制，`<case>/case.json` 可选，形如 `{ name, expect: { turns, tools, replies }, fault: { call, kind } }`。运行器先校验录制，再用脚本化 provider 与回放的工具结果逐轮喂录制里的输入——不跑真实工具、不访问网络、不打开用户会话。每个用例打印 `PASS`/`FAIL` 与轮数/工具数/调用数，失败时给出断言与期望 vs 实际；有失败即以退出码 1 结束。`--json` 输出 `{ dir, ok, cases }`，每个用例带 `failures` 与实际产出的 turns/replies/tools/outcomes/errors。`fault` 用例只有在注入的那次模型调用真的以 `agent/error` 暴露、且该轮以 `failed`（`throw`）或 `cancelled`（`abort`）收尾时才算通过；注入从未发生判失败。
 
@@ -143,7 +147,7 @@ cost  4 USD
 ## Known Limitations
 
 - 流式只覆盖正文；工具调用与结果在 step 结束后显示。
-- shell 命令默认询问 `y/N`，除非命中规则；审批是唯一边界（没有沙箱）。
+- shell 命令默认询问 `y/N`，除非命中规则；`--sandbox windows-low` 增加 OS 级写隔离。
 - 可用 `fetch_url`；设置 `TAVILY_API_KEY` 后启用 `web_search`。
 - `git_status` / `git_diff` / `git_log` 是只读 git 工具。
 - system prompt 每轮包含当前时间、时区、工作目录与平台。

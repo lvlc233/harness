@@ -1,17 +1,21 @@
 /**
- * Web host 的契约测试：新前端产物/内联回落、状态端点、tree/file 边界、SSE 对话与关闭。
+ * Web host 的契约测试：前端产物、状态端点、tree/file 边界、SSE 对话与关闭。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { ChatRequest, LlmContent, ProviderFactory } from '@new-harness/llm'
 import { DEFAULT_BUNDLE_NAMES } from '@new-harness/profile'
 import { startWebHost } from '../src/server.ts'
+import { makeDistFixture } from './dist-fixture.ts'
+
+// 测试不构建 apps/client：用夹具产物让 host 有页面可服务。
+process.env.HARNESS_DIST = await makeDistFixture()
 
 /** 固定回一段文本的 provider。 */
 const factory: ProviderFactory = () => ({
@@ -20,9 +24,6 @@ const factory: ProviderFactory = () => ({
     yield { type: 'done', finishReason: 'stop' }
   },
 })
-
-/** 新前端产物是否已构建；`dist/` 不进 git，缺失时服务端回落到内联页面。 */
-const distBuilt = existsSync(new URL('../../client/dist/index.html', import.meta.url))
 
 /**
  * 把消息正文压成文本，供测试做字符串断言。
@@ -98,8 +99,6 @@ async function writePlugin(home: string, dir: string, plugin: TestPlugin): Promi
 interface ProfileBody {
   /** profile 名。 */
   readonly name: string
-  /** `profile.json` 内容的 sha1；无文件时为空串。 */
-  readonly revision: string
   /** profile 目录。 */
   readonly dir?: string
   /** bundle 包名。 */
@@ -195,8 +194,7 @@ test('1) 首页与 SSE 对话', async () => {
     assert.equal(page.status, 200)
     assert.match(page.headers.get('content-type') ?? '', /text\/html/)
     const html = await page.text()
-    // 构建产物存在时是 Vite 入口，缺失时是内联页面。
-    assert.ok(html.includes('id="root"') || html.includes('id="sessions"'), html)
+    assert.match(html, /id="root"/)
 
     const response = await fetch(`${host.url}/api/chat`, {
       method: 'POST',
@@ -231,20 +229,13 @@ test('2) 空消息返回 400', async () => {
   }
 })
 
-test('3) 上传附件保存到 attachments/', async () => {
+test('3) 旧 /api/attach 已移除', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
   try {
-    const response = await fetch(`${host.url}/api/attach?name=note.txt`, {
-      method: 'POST',
-      body: 'hello',
-    })
-    assert.equal(response.status, 200)
-    const saved = await response.json() as { path: string; bytes: number }
-    assert.equal(saved.path, 'attachments/note.txt')
-    assert.equal(saved.bytes, 5)
-    assert.equal(await readFile(join(cwd, saved.path), 'utf8'), 'hello')
+    const response = await fetch(`${host.url}/api/attach?name=note.txt`, { method: 'POST', body: 'hello' })
+    assert.equal(response.status, 404)
   } finally {
     await host.close()
   }
@@ -456,7 +447,7 @@ test('10) 模式编辑 API 与新建会话', async () => {
     await host.close()
   }
 })
-test('11) 新前端产物：入口、静态资源与 SPA 回落', { skip: !distBuilt }, async () => {
+test('11) 前端产物：入口、静态资源与 SPA 回落', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
@@ -485,26 +476,19 @@ test('11) 新前端产物：入口、静态资源与 SPA 回落', { skip: !distB
     await host.close()
   }
 })
-test('12) 内联页面回落：产物被禁用时走内联页，与 dist 是否构建无关', async () => {
+test('12) 产物缺失时启动报错，不回落到旧内联页', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  // `dist: false` 是测试覆盖点：不依赖重命名或删除仓库里的 dist/，两条 surface
-  // 都能在同一个构建状态下被测。
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory, dist: false })
+  const previous = process.env.HARNESS_DIST
+  process.env.HARNESS_DIST = join(cwd, 'missing-dist')
   try {
-    const page = await fetch(host.url)
-    assert.equal(page.status, 200)
-    const html = await page.text()
-    assert.match(html, /id="sessions"/)
-    assert.match(html, /src="\/client.js"/)
-    const script = await fetch(`${host.url}/client.js`)
-    assert.equal(script.status, 200)
-    assert.match(await script.text(), /refreshSessions/)
-    const style = await fetch(`${host.url}/client.css`)
-    assert.equal(style.status, 200)
-    assert.match(style.headers.get('content-type') ?? '', /text\/css/)
+    await assert.rejects(
+      () => startWebHost({ port: 0, cwd, home, llmFactory: factory }),
+      /client build not found/,
+    )
   } finally {
-    await host.close()
+    if (previous === undefined) delete process.env.HARNESS_DIST
+    else process.env.HARNESS_DIST = previous
   }
 })
 test('13) 状态、模型与历史端点', async () => {
@@ -979,7 +963,6 @@ test('23) /api/profile 暴露 profile 名、revision、bundle 与组合行', asy
     assert.equal(body.name, 'demo')
     assert.equal(body.dir, profileDir)
     assert.deepEqual(body.bundles, [...DEFAULT_BUNDLE_NAMES])
-    assert.equal(body.revision, createHash('sha1').update(content, 'utf8').digest('hex'))
     // rows 是装入 bundle 后的最终行：compose 的 disabled 已经生效。
     assert.ok(body.rows.includes('tool-fs'))
     assert.equal(body.rows.includes('web'), false)
@@ -988,6 +971,28 @@ test('23) /api/profile 暴露 profile 名、revision、bundle 与组合行', asy
 
     const post = await fetch(`${host.url}/api/profile`, { method: 'POST' })
     assert.equal(post.status, 405)
+  } finally {
+    await host.close()
+  }
+})
+
+test('23b) /api/profile 与运行期同真：rows[] 的 disabled 在快照里也生效', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const profileDir = join(home, 'profiles', 'demo')
+  await mkdir(profileDir, { recursive: true })
+  await writeFile(
+    join(profileDir, 'profile.json'),
+    JSON.stringify({ name: 'demo', rows: [{ id: 'memory', disabled: true }] }, null, 2),
+    'utf8',
+  )
+  const host = await startWebHost({ port: 0, cwd, home, profile: 'demo', llmFactory: factory })
+  try {
+    const body = await profileOf(host.url)
+    // rows[] 的 disabled 与 compose 走同一条覆盖链，快照不能只反映 compose。
+    assert.equal(body.rows.includes('memory'), false)
+    assert.ok(body.rows.includes('tool-fs'))
+    assert.deepEqual(body.warnings, [])
   } finally {
     await host.close()
   }
@@ -1014,8 +1019,8 @@ test('24) 改 profile.json 后 /api/profile 热重载，不崩进程且保持 se
       ],
     }, null, 2), 'utf8')
 
-    const after = await waitForProfile(host.url, (body) => body.revision !== first.revision, 8000)
-    assert.ok(after, '8s 内 /api/profile revision 没变化：热重载没生效')
+    const after = await waitForProfile(host.url, (body) => !body.rows.includes('tool-fs'), 8000)
+    assert.ok(after, '8s 内 /api/profile 的 rows 没变化：热重载没生效')
     assert.equal(after.rows.includes('tool-fs'), false)
     assert.equal(after.rows.includes('fs-provider'), true)
     assert.ok(after.warnings.some((warning) => warning.includes('ghost-row')))
@@ -1265,7 +1270,6 @@ test('25) 默认 profile 无文件时不监听，/api/profile 保持不变', asy
   try {
     const before = await profileOf(host.url)
     assert.equal(before.name, 'default')
-    assert.equal(before.revision, '')
     assert.ok(before.rows.includes('tool-fs'))
 
     // 事后创建 default 的清单也不该被监听：启动时没有文件就装的是同一套缺省。
@@ -1278,8 +1282,7 @@ test('25) 默认 profile 无文件时不监听，/api/profile 保持不变', asy
       setTimeout(resolve, 700)
     })
     const after = await profileOf(host.url)
-    assert.equal(after.revision, '')
-    assert.ok(after.rows.includes('tool-fs'))
+    assert.deepEqual(after.rows, before.rows)
   } finally {
     await host.close()
   }

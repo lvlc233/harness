@@ -60,7 +60,7 @@ new FsObservationPolicy(ctx) // provides ctx.fsObservation
 ## Known Limitations and Deferred Work
 
 - **只在内存。** 重启 harness 后忘记读过什么。
-- **只有 `write_file` 遵守。** shell 命令仍可盲写；shell 的边界是审批。
+- **只有 `write_file` 遵守。** shell 命令仍可盲写；它们的边界是 shell 工具的审批 + 沙箱门，不是这条策略。
 - **不做内容哈希。** mtime+size 相同但内容不同的编辑可能漏掉。
 - **不管目录或删除。**
 - **不是沙箱或权限检查。**

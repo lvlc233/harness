@@ -6,10 +6,8 @@ import type {
   ChatItem,
   Density,
   Effort,
-  Hook,
   InspectorTab,
   Job,
-  McpServer,
   Mention,
   ModelInfo,
   Notification,
@@ -17,13 +15,10 @@ import type {
   Project,
   Session,
   SettingsTab,
-  Skill,
   SubAgentRun,
-  TerminalLine,
   ThemeMode,
   Toast,
   Automation,
-  UsageDay,
   ViewId,
   FileNode,
   Preferences,
@@ -32,17 +27,12 @@ import type {
 import {
   automationSeed,
   fileTreeSeed,
-  hookSeed,
   jobSeed,
-  mcpSeed,
   notificationSeed,
   projectSeed,
-  skillSeed,
   subAgentSeed,
-  terminalSeed,
-  usageSeed,
 } from './seed'
-import { downloadText, findFile, uid } from './format'
+import { downloadText, uid } from './format'
 import {
   bindHarnessWorkspace,
   cancelRun,
@@ -61,7 +51,6 @@ import {
   startRun,
   streamRunUpdates,
   updateHarnessSession,
-  updateRunPermission,
   type ModelCatalog,
   type SessionSummary,
   type Workspace,
@@ -85,9 +74,6 @@ interface Persisted {
   density: Density
   motion: boolean
   projects: Project[]
-  mcpServers: McpServer[]
-  skills: Skill[]
-  hooks: Hook[]
   automations: Automation[]
   jobs: Job[]
   subAgents: SubAgentRun[]
@@ -104,7 +90,6 @@ interface UIState {
   motion: boolean
   preferences: Preferences
   view: ViewId
-  usageRange: '7' | '14' | '30'
   activeProjectId: string
   activeSessionId: string
   inspectorOpen: boolean
@@ -119,17 +104,12 @@ interface UIState {
   projects: Project[]
   sessions: Session[]
   models: ModelInfo[]
-  mcpServers: McpServer[]
-  skills: Skill[]
-  hooks: Hook[]
   automations: Automation[]
   jobs: Job[]
   subAgents: SubAgentRun[]
   notifications: Notification[]
   activityBySession: Record<string, ActivityEvent[]>
   files: FileNode[]
-  terminalLines: TerminalLine[]
-  usage: UsageDay[]
   openFiles: string[]
   activeFile: string | null
   fileProjectId: string | null
@@ -141,7 +121,8 @@ interface UIState {
   draftModel: string
   draftEffort: Effort
   draftPermission: PermissionMode
-  planMode: boolean
+  /** 下一条消息要创建的会话用哪个构成模式；空串表示服务端默认。 */
+  draftMode: string
   service: ServiceState
   workspaces: Workspace[]
 
@@ -152,7 +133,6 @@ interface UIState {
   toggleMotion: () => void
   setPreference: <K extends keyof Preferences>(key: K, value: Preferences[K]) => void
   setView: (view: ViewId) => void
-  setUsageRange: (range: '7' | '14' | '30') => void
   setActiveProject: (projectId: string) => void
   setActiveSession: (sessionId: string) => void
   setSidebarOpen: (open: boolean) => void
@@ -173,8 +153,7 @@ interface UIState {
   removeAttachment: (id: string) => void
   addMention: (mention: Mention) => void
   removeMention: (id: string) => void
-  setPlanMode: (value: boolean) => void
-  createSession: (projectId?: string) => void
+  createSession: (projectId?: string, mode?: string) => void
   deleteSession: (sessionId: string) => void
   renameSession: (sessionId: string, title: string) => void
   togglePin: (sessionId: string) => void
@@ -187,32 +166,12 @@ interface UIState {
   respondApproval: (approvalId: string, decision: 'approved' | 'denied' | 'always') => void
   answerQuestion: (questionId: string, answers: string[]) => void
   setModel: (modelId: string) => void
-  setDefaultModel: (modelId: string) => void
-  toggleModel: (modelId: string) => void
-  configureProvider: (provider: string) => void
   setEffort: (effort: Effort) => void
-  setPermission: (permission: PermissionMode) => void
-  addProject: (name: string, path: string) => void
+  setDraftMode: (mode: string) => void
   openFile: (path: string, navigate?: boolean) => void
   closeFile: (path: string) => void
   setActiveFile: (path: string, navigate?: boolean) => void
   setFileQuery: (query: string) => void
-  toggleMcp: (id: string) => void
-  restartMcp: (id: string) => void
-  addMcpServer: (name: string, command: string, transport: McpServer['transport']) => void
-  removeMcpServer: (id: string) => void
-  toggleSkill: (id: string) => void
-  toggleHook: (id: string) => void
-  runHook: (id: string) => void
-  toggleAutomation: (id: string) => void
-  addJob: (input: { title: string; agent: string; detail: string }) => void
-  cancelJob: (id: string) => void
-  compactContext: () => void
-  revertChanges: () => void
-  createCheckpoint: () => void
-  commitChanges: () => void
-  runTerminalCommand: (command: string) => void
-  clearTerminal: () => void
   pushToast: (text: string, tone?: Toast['tone']) => void
   dismissToast: (id: string) => void
   resetDemo: () => void
@@ -237,20 +196,6 @@ function readSaved(): Partial<Persisted> | null {
 }
 
 const saved = readSaved()
-
-function recentUsage(days: UsageDay[]): UsageDay[] {
-  const today = new Date()
-  return days.map((entry, index) => {
-    const date = new Date(today)
-    date.setDate(today.getDate() - (days.length - 1 - index))
-    return {
-      ...entry,
-      day: `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
-    }
-  })
-}
-
-const seededUsage = recentUsage(usageSeed)
 
 const defaultPreferences: Preferences = {
   restoreSession: true,
@@ -657,7 +602,7 @@ export const useUIStore = create<UIState>()((set, get) => {
   const resetDraftSettings = () => {
     const models = get().models
     const fallbackModel = models.find((entry) => entry.isDefault) ?? models[0]
-    set({ draftModel: fallbackModel?.id ?? '', draftEffort: 'high', draftPermission: 'ask' })
+    set({ draftModel: fallbackModel?.id ?? '', draftEffort: 'high', draftPermission: 'ask', draftMode: '' })
   }
 
   // Dispatching a run always goes through here: the caller has already written
@@ -672,7 +617,6 @@ export const useUIStore = create<UIState>()((set, get) => {
       baseTokens: Session['tokens']
       baseContextUsed: number
       permission: 'ask' | 'workspace' | 'full'
-      mode?: 'plan'
       effort: Effort
       model?: string
       /** 随消息发送的附件；图片引用会组装成 chat blocks。 */
@@ -687,7 +631,6 @@ export const useUIStore = create<UIState>()((set, get) => {
       // 当前后端以会话承载多轮：继续对话直接发 /api/chat，不再为每次追加
       // 单独创建/续跑一个服务端运行。runChain 仍记录本页面追加的本地运行。
       const created = await startRun(workspace, prompt, {
-        mode: settings.mode,
         permission: settings.permission,
         reasoningEffort: settings.effort,
         sessionId: current.id,
@@ -752,7 +695,6 @@ export const useUIStore = create<UIState>()((set, get) => {
     motion: saved?.motion ?? true,
     preferences: savedPreferences,
     view: 'chat',
-    usageRange: '14',
     activeProjectId: initialActiveProject,
     activeSessionId: initialActiveSession,
     inspectorOpen: true,
@@ -767,17 +709,12 @@ export const useUIStore = create<UIState>()((set, get) => {
     projects: saved?.projects ?? projectSeed,
     sessions: [],
     models: [],
-    mcpServers: saved?.mcpServers ?? mcpSeed,
-    skills: saved?.skills ?? skillSeed,
-    hooks: saved?.hooks ?? hookSeed,
     automations: saved?.automations ?? automationSeed,
     jobs: saved?.jobs ?? jobSeed,
     subAgents: saved?.subAgents ?? subAgentSeed,
     notifications: saved?.notifications ?? notificationSeed,
     activityBySession: {},
     files: fileTreeSeed,
-    terminalLines: terminalSeed,
-    usage: seededUsage,
     openFiles: [],
     activeFile: null,
     fileProjectId: null,
@@ -788,8 +725,8 @@ export const useUIStore = create<UIState>()((set, get) => {
     draftModel: '',
     draftEffort: 'high',
     draftPermission: 'ask',
-    planMode: false,
-    service: { status: 'connecting', model: '', permissionUpdates: false },
+    draftMode: '',
+    service: { status: 'connecting', model: '' },
     workspaces: [],
 
     connectHarness: async () => {
@@ -799,7 +736,6 @@ export const useUIStore = create<UIState>()((set, get) => {
           service: {
             status: 'offline',
             model: '',
-            permissionUpdates: false,
             error:
               status.kind === 'unauthorized'
                 ? '鉴权失败：请通过带 token 的地址打开工作台。'
@@ -873,6 +809,8 @@ export const useUIStore = create<UIState>()((set, get) => {
               model: chain?.model ?? fallbackModel?.id ?? '',
               effort: chain?.effort ?? 'high',
               permission: chain?.permission ?? 'ask',
+              ...(summary.mode === undefined ? {} : { mode: summary.mode }),
+              ...(summary.skeleton === undefined ? {} : { skeleton: summary.skeleton }),
               tokens: chain?.tokens ?? { input: 0, output: 0 },
               contextUsed: chain?.contextUsed ?? 0,
               contextWindow: CONTEXT_WINDOW,
@@ -923,7 +861,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         service: {
           status: 'connected',
           model: modelName,
-          permissionUpdates: status.permissionUpdates === true,
         },
       })
       resetDraftSettings()
@@ -943,7 +880,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         notificationsOpen: false,
         sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
       })),
-    setUsageRange: (usageRange) => set({ usageRange }),
     setActiveProject: (projectId) => {
       set({ activeProjectId: projectId })
       const sessions = get().sessions.filter((session) => session.projectId === projectId)
@@ -1021,9 +957,8 @@ export const useUIStore = create<UIState>()((set, get) => {
       set((state) => ({
         composerMentions: state.composerMentions.filter((entry) => entry.id !== id),
       })),
-    setPlanMode: (value) => set({ planMode: value }),
 
-    createSession: (projectId) => {
+    createSession: (projectId, mode) => {
       const state = get()
       const targetProject = projectId ?? state.activeProjectId
       const project = state.projects.find((entry) => entry.id === targetProject)
@@ -1038,6 +973,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
       })
       resetDraftSettings()
+      if (mode !== undefined && mode !== '') set({ draftMode: mode })
     },
     deleteSession: (sessionId) => {
       if (!get().sessions.some((session) => session.id === sessionId)) return
@@ -1099,7 +1035,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         try {
           // 当前后端没有分叉路由；调用直接抛“未接入”，不会被当成成功。
           await forkRun(latestRunId, 0, instruction)
-          get().pushToast('已创建分叉会话', 'success')
         } catch (error) {
           notify(
             `无法创建分支：${error instanceof Error ? error.message : String(error)}`,
@@ -1133,7 +1068,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         try {
           // 当前后端没有分叉路由；调用直接抛“未接入”，不会被当成成功。
           await forkRun(runId, 0, instruction)
-          get().pushToast('已创建分支会话', 'success')
         } catch (error) {
           notify(
             `无法从这条消息分支：${error instanceof Error ? error.message : String(error)}`,
@@ -1233,11 +1167,14 @@ export const useUIStore = create<UIState>()((set, get) => {
         const draftPermission = state.draftPermission
         const permission: 'ask' | 'workspace' | 'full' =
           draftPermission === 'full' ? 'full' : draftPermission === 'auto' ? 'workspace' : 'ask'
-        const planMode = state.planMode
         void (async () => {
           try {
             const workspace = await resolveWorkspace(project)
-            const detail = await createHarnessSession(workspace.id)
+            const detail = await createHarnessSession(
+              workspace.id,
+              undefined,
+              state.draftMode === '' ? undefined : state.draftMode,
+            )
             const created: Session = {
               id: detail.id,
               projectId: project.id,
@@ -1252,6 +1189,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               model: draftModel,
               effort: draftEffort,
               permission: draftPermission,
+              ...(state.draftMode === '' ? {} : { mode: state.draftMode }),
               tokens: { input: 0, output: 0 },
               contextUsed: 0,
               contextWindow: CONTEXT_WINDOW,
@@ -1273,7 +1211,6 @@ export const useUIStore = create<UIState>()((set, get) => {
               baseTokens: { input: 0, output: 0 },
               baseContextUsed: 0,
               permission,
-              mode: planMode ? 'plan' : undefined,
               effort: draftEffort,
               model: draftModel || undefined,
               attachments,
@@ -1295,7 +1232,6 @@ export const useUIStore = create<UIState>()((set, get) => {
       const baseContextUsed = session.contextUsed
       const permission: 'ask' | 'workspace' | 'full' =
         session.permission === 'full' ? 'full' : session.permission === 'auto' ? 'workspace' : 'ask'
-      const mode: 'plan' | undefined = state.planMode ? 'plan' : undefined
       const effort = session.effort
 
       updateSession(session.id, (entry) => ({
@@ -1313,7 +1249,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         baseTokens,
         baseContextUsed,
         permission,
-        mode,
         effort,
         attachments,
       })
@@ -1581,31 +1516,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         contextWindow: model?.context ?? session.contextWindow,
       })
     },
-    setDefaultModel: (modelId) => {
-      set((state) => ({
-        models: state.models.map((model) => ({ ...model, isDefault: model.id === modelId })),
-      }))
-      get().pushToast('默认模型已更新', 'success')
-    },
-    toggleModel: (modelId) => {
-      const model = get().models.find((entry) => entry.id === modelId)
-      if (model && !model.enabled && /未配置|未启动/.test(model.note ?? '')) {
-        get().pushToast('请先配置该模型的凭据或端点', 'warning')
-        return
-      }
-      set((state) => ({
-        models: state.models.map((model) =>
-          model.id === modelId ? { ...model, enabled: !model.enabled } : model,
-        ),
-      }))
-    },
-    configureProvider: (provider) => {
-      set((state) => ({
-        models: state.models.map((model) =>
-          model.provider.includes(provider) ? { ...model, note: '已配置凭据' } : model,
-        ),
-      }))
-    },
     setEffort: (effort) => {
       const session = get().sessions.find((entry) => entry.id === get().activeSessionId)
       if (!session) {
@@ -1614,59 +1524,10 @@ export const useUIStore = create<UIState>()((set, get) => {
       }
       patchSession(session.id, { effort })
     },
-    setPermission: (permission) => {
-      const state = get()
-      const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
-      if (!session) {
-        set({ draftPermission: permission })
-        return
-      }
-      const runId = session.runId
-      const live = Boolean(runId) && (session.status === 'running' || session.status === 'waiting')
-      if (!live || !runId || !state.service.permissionUpdates) {
-        // No active run, or an older service: the choice applies to the next run.
-        patchSession(session.id, { permission })
-        return
-      }
-      const previous = session.permission
-      if (previous === permission) return
-      const serverPermission: 'ask' | 'workspace' | 'full' =
-        permission === 'full' ? 'full' : permission === 'auto' ? 'workspace' : 'ask'
-      patchSession(session.id, { permission })
-      void updateRunPermission(runId, serverPermission).then(
-        () => {
-          get().pushToast('权限已更新，本次运行立即生效', 'success')
-        },
-        (error: unknown) => {
-          patchSession(session.id, { permission: previous })
-          get().pushToast(
-            `无法更新本次运行权限：${error instanceof Error ? error.message : String(error)}`,
-            'error',
-          )
-        },
-      )
+    setDraftMode: (mode) => {
+      set({ draftMode: mode })
     },
 
-    addProject: (name, path) => {
-      const clean = name.trim()
-      if (!clean) return
-      const palette = ['#E8A46B', '#8FB2E8', '#9FC49A', '#B8A2E8', '#E0AF68']
-      const project: Project = {
-        id: `${clean.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Math.random().toString(36).slice(2, 5)}`,
-        name: clean,
-        path: path.trim() || `G:\\work\\${clean}`,
-        branch: 'main',
-        color: palette[get().projects.length % palette.length],
-        description: '本地工作区',
-        addedAt: Date.now(),
-      }
-      set((state) => ({
-        projects: [...state.projects, project],
-        activeProjectId: project.id,
-      }))
-      get().createSession(project.id)
-      get().pushToast(`已添加工作区 ${clean}`, 'success')
-    },
     openFile: (path, navigate = true) => {
       set((state) => {
         const openFiles = state.fileProjectId === state.activeProjectId ? state.openFiles : []
@@ -1695,272 +1556,6 @@ export const useUIStore = create<UIState>()((set, get) => {
     })),
     setFileQuery: (query) => set({ fileQuery: query }),
 
-    toggleMcp: (id) => {
-      const server = get().mcpServers.find((entry) => entry.id === id)
-      if (!server) return
-      const nextStatus = server.status === 'disabled' ? 'connecting' : 'disabled'
-      set((state) => ({
-        mcpServers: state.mcpServers.map((entry) =>
-          entry.id === id ? { ...entry, status: nextStatus } : entry,
-        ),
-      }))
-      if (nextStatus === 'connecting') {
-        setTimeout(() => {
-          set((state) => ({
-            mcpServers: state.mcpServers.map((entry) =>
-              entry.id === id ? { ...entry, status: 'connected', lastError: undefined } : entry,
-            ),
-          }))
-          get().pushToast(`${server.name} 已连接`, 'success')
-        }, 900)
-      }
-    },
-    restartMcp: (id) => {
-      const server = get().mcpServers.find((entry) => entry.id === id)
-      if (!server) return
-      set((state) => ({
-        mcpServers: state.mcpServers.map((entry) =>
-          entry.id === id ? { ...entry, status: 'connecting', lastError: undefined } : entry,
-        ),
-      }))
-      setTimeout(() => {
-        set((state) => ({
-          mcpServers: state.mcpServers.map((entry) =>
-            entry.id === id ? { ...entry, status: 'connected' } : entry,
-          ),
-        }))
-        get().pushToast(`${server.name} 已重新连接`, 'success')
-      }, 1400)
-    },
-    addMcpServer: (name, command, transport) => {
-      const server: McpServer = {
-        id: uid('mcp'),
-        name,
-        transport,
-        status: 'connecting',
-        tools: ['search', 'read', 'list'],
-        resources: 0,
-        prompts: 0,
-        version: '0.1.0',
-        description: '本地添加的 MCP 服务器',
-        command,
-      }
-      set((state) => ({ mcpServers: [server, ...state.mcpServers] }))
-      setTimeout(() => {
-        set((state) => ({
-          mcpServers: state.mcpServers.map((entry) =>
-            entry.id === server.id ? { ...entry, status: 'connected' } : entry,
-          ),
-        }))
-        get().pushToast(`${name} 已连接`, 'success')
-      }, 2500)
-    },
-    removeMcpServer: (id) => {
-      set((state) => ({ mcpServers: state.mcpServers.filter((entry) => entry.id !== id) }))
-      get().pushToast('MCP 服务器已移除', 'info')
-    },
-    toggleSkill: (id) => {
-      set((state) => ({
-        skills: state.skills.map((entry) =>
-          entry.id === id ? { ...entry, enabled: !entry.enabled } : entry,
-        ),
-      }))
-      const skill = get().skills.find((entry) => entry.id === id)
-      if (skill) get().pushToast(`${skill.name} ${skill.enabled ? '已启用' : '已停用'}`, 'info')
-    },
-    toggleHook: (id) => {
-      set((state) => ({
-        hooks: state.hooks.map((entry) =>
-          entry.id === id ? { ...entry, enabled: !entry.enabled } : entry,
-        ),
-      }))
-    },
-    runHook: (id) => {
-      const hook = get().hooks.find((entry) => entry.id === id)
-      if (!hook) return
-      set((state) => ({
-        hooks: state.hooks.map((entry) =>
-          entry.id === id ? { ...entry, lastRun: '刚刚' } : entry,
-        ),
-      }))
-      get().pushToast(`${hook.name} 已运行`, 'success')
-    },
-    toggleAutomation: (id) => {
-      set((state) => ({
-        automations: state.automations.map((entry) =>
-          entry.id === id
-            ? { ...entry, enabled: !entry.enabled, nextRun: entry.enabled ? '已暂停' : '下一个周期' }
-            : entry,
-        ),
-      }))
-      const automation = get().automations.find((entry) => entry.id === id)
-      if (automation) get().pushToast(`${automation.name} ${automation.enabled ? '已启用' : '已暂停'}`, 'info')
-    },
-    addJob: ({ title, agent, detail }) => {
-      const now = Date.now()
-      const job: Job = {
-        id: uid('job'),
-        title,
-        kind: 'background',
-        status: 'queued',
-        agent,
-        startedAt: now,
-        durationSec: 0,
-        tokens: 0,
-        progress: 0,
-        detail,
-        sessionId: get().activeSessionId,
-        startedLabel: '刚刚',
-      }
-      set((state) => ({ jobs: [job, ...state.jobs] }))
-      get().pushToast('任务已加入本地队列', 'success')
-    },
-    cancelJob: (id) => {
-      set((state) => ({
-        jobs: state.jobs.map((entry) =>
-          entry.id === id && entry.status === 'running'
-            ? { ...entry, status: 'failed', detail: '已手动取消' }
-            : entry,
-        ),
-      }))
-      get().pushToast('任务已取消', 'info')
-    },
-    compactContext: () => {
-      const state = get()
-      const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
-      if (!session) return
-      const compacted = Math.round(session.contextUsed * 0.42)
-      patchSession(session.id, {
-        contextUsed: compacted,
-        lastEvent: '上下文已压缩',
-      })
-      addActivity(session.id, {
-        id: uid('ev'),
-        ts: Date.now(),
-        kind: 'system',
-        label: '压缩上下文',
-        detail: `${Math.round(session.contextUsed / 1000)}k → ${Math.round(compacted / 1000)}k tokens`,
-        status: 'done',
-      })
-      state.pushToast('上下文已压缩，历史消息保留', 'success')
-    },
-    revertChanges: () => {
-      const state = get()
-      const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
-      if (!session || session.changes.length === 0) return
-      patchSession(session.id, { changes: [], checkpoint: undefined, lastEvent: '变更已还原' })
-      state.pushToast('已还原到上一个检查点', 'success')
-    },
-    createCheckpoint: () => {
-      const state = get()
-      const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
-      if (!session) return
-      const checkpoint = `checkpoint-${new Date().toTimeString().slice(0, 5).replace(':', '-')}`
-      patchSession(session.id, { checkpoint, lastEvent: `检查点 ${checkpoint}` })
-      addActivity(session.id, {
-        id: uid('ev'),
-        ts: Date.now(),
-        kind: 'system',
-        label: `创建检查点 ${checkpoint}`,
-        status: 'done',
-      })
-      state.pushToast('检查点已创建', 'success')
-    },
-    commitChanges: () => {
-      const state = get()
-      const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
-      if (!session || session.changes.length === 0) return
-      const count = session.changes.length
-      const short = Math.random().toString(16).slice(2, 9)
-      patchSession(session.id, {
-        changes: [],
-        checkpoint: undefined,
-        lastEvent: `已提交 ${count} 个文件 · ${short}`,
-      })
-      addActivity(session.id, {
-        id: uid('ev'),
-        ts: Date.now(),
-        kind: 'system',
-        label: `提交变更 · ${short}`,
-        detail: `${count} 个文件`,
-        status: 'done',
-      })
-      state.pushToast(`已提交 ${count} 个文件 · ${short}`, 'success')
-    },
-    runTerminalCommand: (command) => {
-      const trimmed = command.trim()
-      if (!trimmed) return
-      if (trimmed === 'clear') {
-        set({ terminalLines: [] })
-        return
-      }
-      const state = get()
-      const now = Date.now()
-      const input: TerminalLine = { id: uid('tl'), kind: 'input', text: trimmed }
-      const outputs: TerminalLine[] = []
-      const add = (kind: TerminalLine['kind'], text: string) =>
-        outputs.push({ id: uid('tl'), kind, text })
-
-      if (trimmed === 'help') {
-        add('output', '可用命令：help, ls [-la], pwd, git status, git diff --stat, npm run check, npm test, cat <file>, open <file>, clear')
-      } else if (/^ls(\s|$)/.test(trimmed)) {
-        if (trimmed.includes('-l')) {
-          add(
-            'output',
-            'total 8\n' +
-              'drwxr-xr-x  1 local  staff   192 Nov 14 10:20 .\n' +
-              'drwxr-xr-x  1 local  staff   128 Nov 14 09:45 ..\n' +
-              '-rw-r--r--  1 local  staff  1288 Nov 14 10:19 AGENTS.md\n' +
-              '-rw-r--r--  1 local  staff  2330 Nov 14 10:19 README.md\n' +
-              'drwxr-xr-x  4 local  staff   128 Nov 14 10:15 artifacts\n' +
-              'drwxr-xr-x  3 local  staff    96 Nov 14 09:50 docs\n' +
-              '-rw-r--r--  1 local  staff   879 Nov 14 09:44 package.json\n' +
-              'drwxr-xr-x  6 local  staff   192 Nov 14 10:18 src\n' +
-              'drwxr-xr-x  3 local  staff    96 Nov 14 10:17 tests',
-          )
-        } else {
-          add('output', 'AGENTS.md  README.md  artifacts/  docs/  package.json  src/  tests/')
-        }
-      } else if (trimmed === 'pwd') {
-        add('output', 'G:\\work\\harness')
-      } else if (trimmed === 'whoami') {
-        add('output', 'harness · local user · no sandbox')
-      } else if (trimmed === 'git status' || trimmed === 'git status --short') {
-        add('output', ' M README.md\n M src/App.tsx\n M src/components/ChatStream.tsx\n M src/components/Composer.tsx\n M src/lib/events.ts\n M src/styles/tokens.css\n?? src/components/RunInspector.tsx')
-      } else if (trimmed === 'git diff --stat') {
-        add('output', ' 7 files changed, 164 insertions(+), 41 deletions(-)')
-      } else if (trimmed.startsWith('npm run check')) {
-        add('output', '> harness-web@0.1.0 check\n> tsc --noEmit\n')
-        add('success', '✓ 0 errors · 1.24s')
-      } else if (trimmed.startsWith('npm test')) {
-        add('output', '▶ stream replay\n  ✔ replays only events after the cursor\n  ✔ keeps the cursor monotonic after reconnect\n')
-        add('success', '2 passing · 0 failing · 5.0ms')
-      } else if (trimmed.startsWith('cat ')) {
-        const path = trimmed.slice(4).trim()
-        const file = findFile(state.files, path)
-        if (!file || file.type === 'dir') {
-          add('error', `cat: ${path}: No such file`)
-        } else {
-          add('output', (file.content ?? '').split('\n').slice(0, 40).join('\n'))
-        }
-      } else if (trimmed.startsWith('open ')) {
-        const path = trimmed.slice(5).trim()
-        const file = findFile(state.files, path)
-        if (file) {
-          state.openFile(path)
-          add('success', `已打开 ${path}`)
-        } else {
-          add('error', `open: ${path}: No such file`)
-        }
-      } else {
-        add('error', `command not found: ${trimmed.split(' ')[0]}`)
-      }
-      set((current) => ({
-        terminalLines: [...current.terminalLines, input, ...outputs, { id: uid('tl'), kind: 'meta', text: '' }],
-      }))
-      void now
-    },
-    clearTerminal: () => set({ terminalLines: [] }),
     pushToast: (text, tone = 'info') => {
       const id = uid('toast')
       set((state) => ({ toasts: [...state.toasts, { id, text, tone }] }))
@@ -1995,9 +1590,6 @@ function persistWorkspace() {
     density: state.density,
     motion: state.motion,
     projects: state.projects,
-    mcpServers: state.mcpServers,
-    skills: state.skills,
-    hooks: state.hooks,
     automations: state.automations,
     jobs: state.jobs,
     subAgents: state.subAgents,

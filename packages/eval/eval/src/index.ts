@@ -258,13 +258,18 @@ export async function runCase(dir: string, options: RunCaseOptions = {}): Promis
   }
 
   const structure = buildReplay(evalCase.events)
-  if (!structure.ok) {
-    return caseResult(
-      evalCase.name,
-      dir,
-      structure.errors.map((entry) => `structure: ${entry}`),
-      undefined,
-    )
+  // 夹具是手写/录制的对话事件，通常没有 request/header 与 request/snapshot；
+  // `request/rebuild` 要求请求证据，那是会话回放的契约，不是用例结构的前提。
+  // 其它 check（seq、工具配对、轮次闭合、可读性）仍然是结构校验。
+  const hasRequestEvidence = evalCase.events.some(
+    (event) => event.type === 'request/header' || event.type === 'request/snapshot',
+  )
+  const structureErrors = structure.checks
+    .filter((check) => !check.ok)
+    .filter((check) => hasRequestEvidence || check.id !== 'request/rebuild')
+    .map((check) => `structure: ${check.id}: ${check.detail}`)
+  if (structureErrors.length > 0) {
+    return caseResult(evalCase.name, dir, structureErrors, undefined)
   }
 
   const plan = planRecording(evalCase.events)

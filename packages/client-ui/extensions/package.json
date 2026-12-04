@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/client-ui-extensions",
-  "description": "MCP, skill, hook and automation extensions view for the Harness workspace client",
+  "description": "MCP, skills and hooks extensions view for the Harness workspace client; automations live in the tasks view",
   "version": "0.0.0",
   "private": true,
   "type": "module",

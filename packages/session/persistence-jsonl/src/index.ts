@@ -13,7 +13,7 @@ import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/p
 import { join } from 'node:path'
 import { brandString } from '@new-harness/brand'
 import { SessionPersistenceService } from '@new-harness/session-persistence'
-import type { OpenedSession, SessionMeta } from '@new-harness/session-persistence'
+import type { OpenedSession, SessionMeta, SessionSkeletonNode } from '@new-harness/session-persistence'
 import type { Context } from 'cordis'
 import { sessionFile } from '@new-harness/home-paths'
 import type {
@@ -24,7 +24,7 @@ import type {
 } from '@new-harness/record'
 
 // 类型定义在 seam 包；这里再导出，保持既有 import 不必改动。
-export type { OpenedSession, SessionMeta }
+export type { OpenedSession, SessionMeta, SessionSkeletonNode }
 
 /**
  * 当前会话文件格式版本。
@@ -264,6 +264,8 @@ export interface SessionSummary {
   readonly title?: string
   /** 创建会话时的 agent 模式。 */
   readonly preset?: string
+  /** 创建会话时冻结的骨架快照；省略表示默认 react。 */
+  readonly skeleton?: readonly SessionSkeletonNode[]
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
   /** 第一条 user 消息的单行预览；没有或读不出时省略。 */
@@ -321,6 +323,7 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
       updatedAt: info.mtimeMs,
       ...(meta.title === undefined ? {} : { title: meta.title }),
       ...(meta.preset === undefined ? {} : { preset: meta.preset }),
+      ...(meta.skeleton === undefined ? {} : { skeleton: meta.skeleton }),
       ...(meta.parent === undefined ? {} : { parent: meta.parent }),
       ...(preview === undefined ? {} : { preview }),
     })

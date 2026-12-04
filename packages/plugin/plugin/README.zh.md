@@ -73,7 +73,8 @@ const infos = await loadPlugins(ctx, { home })
 
 - **任意代码。** 插件在进程内运行，拥有完整 context；没有沙箱。
 - **没有清单、权限或依赖。** 版本来自导出的字符串。
-- **干净卸载需要返回 disposer，除非用 `api.declareTool`。** 直接 `ctx.tools.declare` 与监听不会被跟踪；`api.declareTool` 会。
+- **每个插件有自己的作用域 fiber。** `apply` 拿到的 context 把服务读取委托给宿主 ctx，把 `on`/`once`/`effect`/`provide`/`accessor`/`mixin`/`use`/`inject` 绑到子 fiber。经这些成员做的注册会在禁用/重载/卸载时撤回，服务访问与没有作用域之前一致；context 之外的进程副作用（spawn 的进程、写下的文件、`setInterval` 定时器）不会被撤销。
+- **干净卸载需要返回 disposer，除非用 `api.declareTool`。** 直接 `ctx.tools.declare` 不被 fiber 跟踪；`api.declareTool` 会。
 - **重载是显式的。** `reload(name)` 重新 import；没有文件监听。
 - **错误不致命。** 坏插件只会被报告，不修复、不重试。
 

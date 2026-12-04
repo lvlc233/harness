@@ -189,6 +189,7 @@ export class LocalSubagentProvider implements SubagentProvider {
         ...((preset?.maxSteps ?? this.options.maxSteps) === undefined
           ? {}
           : { maxSteps: preset?.maxSteps ?? this.options.maxSteps }),
+        ...(preset?.skeleton === undefined ? {} : { skeleton: preset.skeleton }),
         scopeParents: parentKeys,
       },
     })

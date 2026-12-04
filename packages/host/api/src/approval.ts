@@ -2,16 +2,22 @@
  * 审批经纪人：把 `ctx.approval` 的 ask 挂起，等待 HTTP 客户端回应。
  *
  * 只在 host-api 内使用；它不执行命令，也不决定策略。prompt 通过监听器推给
- * 当前 chat 的 SSE，客户端 POST 回来后才 resolve。超时或聊天结束都拒绝。
+ * 当前 chat 的 SSE，客户端 POST 回来后才 resolve。超时、聊天结束或会话不符都
+ * 拒绝。
+ *
+ * id 用随机 UUID 而不是自增序号：HTTP 客户端只要拿到 id 就能批准一条挂起命令，
+ * 可枚举的 id 等于把「批准」交给任何能发 POST 的本机进程。回应的请求还必须带上
+ * 挂起时绑定的会话，否则跨会话（或跨站）的回应也能命中。
  *
  * @module @new-harness/host-api/approval
  */
 
+import { randomUUID } from 'node:crypto'
 import type { ApprovalRequest } from '@new-harness/approval'
 
 /** 推给客户端的审批提示。 */
 export interface ApprovalPrompt {
-  /** 本次审批 id。 */
+  /** 本次审批 id；随机 UUID，不可枚举。 */
   readonly id: string
   /** 命令原文。 */
   readonly command: string
@@ -42,9 +48,10 @@ export interface ApprovalBroker {
    * 回应一次审批。
    * @param id - 提示 id。
    * @param allow - 是否允许。
-   * @returns 是否找到了挂起项。
+   * @param sessionId - 回应方声明的会话；挂起项绑定了会话时必须一致。
+   * @returns 是否找到了挂起项并解决；会话不符时不解决、返回 false。
    */
-  resolve(id: string, allow: boolean): boolean
+  resolve(id: string, allow: boolean, sessionId?: string): boolean
   /** 拒绝所有挂起项。 */
   denyAll(): void
 }
@@ -71,12 +78,10 @@ export function createApprovalBroker(options: ApprovalBrokerOptions = {}): Appro
   const timeoutMs = options.timeoutMs ?? 120_000
   const pending = new Map<string, PendingApproval>()
   const listeners = new Set<(prompt: ApprovalPrompt) => void>()
-  let counter = 0
 
   return {
     ask(request: ApprovalAsk): Promise<boolean> {
-      counter += 1
-      const id = `approval-${counter}`
+      const id = randomUUID()
       return new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => {
           pending.delete(id)
@@ -106,9 +111,11 @@ export function createApprovalBroker(options: ApprovalBrokerOptions = {}): Appro
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    resolve(id: string, allow: boolean): boolean {
+    resolve(id: string, allow: boolean, sessionId?: string): boolean {
       const entry = pending.get(id)
       if (entry === undefined) return false
+      // 挂起项绑定了会话时，回应必须来自同一会话；不匹配不解决，保持挂起。
+      if (entry.prompt.sessionId !== undefined && entry.prompt.sessionId !== sessionId) return false
       pending.delete(id)
       clearTimeout(entry.timer)
       entry.resolve(allow)

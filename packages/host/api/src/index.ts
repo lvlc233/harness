@@ -14,10 +14,10 @@ import type { Harness } from '@new-harness/base'
 import { projectTurns } from '@new-harness/session-projection'
 import type { TurnSummary } from '@new-harness/session-projection'
 import type { ApprovalBroker } from './approval.ts'
-import { saveAttachment } from './attach.ts'
+import { isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod } from './origin.ts'
 
 export * from './approval.ts'
-export * from './attach.ts'
+export * from './origin.ts'
 
 /** `GET /api/status` 的状态载荷。 */
 export interface StatusPayload {
@@ -291,22 +291,83 @@ function attachmentErrorStatus(error: unknown): number {
   return 400
 }
 
+/** 一个模型在会话里的用量与成本。 */
+export interface UsageModelRow {
+  /** 模型 id。 */
+  readonly model: string
+  /** 调用次数。 */
+  readonly calls: number
+  /** 累计输入 token。 */
+  readonly inputTokens: number
+  /** 累计输出 token。 */
+  readonly outputTokens: number
+  /** 成本；价格表没有该模型时省略。 */
+  readonly total?: number
+}
+
+/** 一个构成模式节点在会话里的 token 用量。 */
+export interface UsageNodeRow {
+  /** 节点 id；无法归属时为 `(unattributed)`。 */
+  readonly node: string
+  /** 节点类型；日志没有 phase 时省略。 */
+  readonly phase?: string
+  /** 落在该节点的模型调用次数。 */
+  readonly calls: number
+  /** 累计输入 token。 */
+  readonly inputTokens: number
+  /** 累计输出 token。 */
+  readonly outputTokens: number
+}
+
+/** `GET /api/usage` 的会话用量。 */
+export interface UsagePayload {
+  /** 载荷版本；当前为 1。 */
+  readonly schemaVersion: 1
+  /** 会话 id。 */
+  readonly sessionId: string
+  /** 有 usage 的模型调用次数。 */
+  readonly calls: number
+  /** 累计输入 token。 */
+  readonly inputTokens: number
+  /** 累计输出 token。 */
+  readonly outputTokens: number
+  /** 金额单位；价格表缺失时省略。 */
+  readonly currency?: string
+  /** 有价格的模型成本之和；没有可计价调用时省略。 */
+  readonly total?: number
+  /** 按模型的用量，按模型 id 升序。 */
+  readonly models: readonly UsageModelRow[]
+  /** 按构成模式节点的用量，按 token 总量降序。 */
+  readonly byNode: readonly UsageNodeRow[]
+  /** 查不到价格的调用数。 */
+  readonly unknownCalls: number
+}
+
 /** `createHarnessApi()` 的选项。 */
 export interface HarnessApiOptions {
   /** 当前 harness，或返回当前 harness 的函数（多会话宿主）。 */
   readonly harness: Harness | (() => Harness)
-  /** 附件保存目录。 */
-  readonly cwd: string
   /** 鉴权回调；返回 false 时 API 统一 401。缺省放行。 */
   readonly authorize?: (request: IncomingMessage) => boolean
+  /**
+   * 只接受 loopback 的 `Host`（默认本地部署开启）。
+   *
+   * 开启时 `Host` 必须是 `127.0.0.1`、`localhost` 或 `[::1]`（可带端口），否则
+   * 一律 403。它挡的是 DNS rebinding：`Origin` 与 `Host` 的等值比对挡不住
+   * 「同一个 evil.com 既写在 Origin 又写在 Host」。非 loopback 部署应改用
+   * token，而不是关掉这条。
+   */
+  readonly requireLoopbackHost?: boolean
   /** JSON 请求体上限；默认 1 MiB。 */
   readonly maxBodyBytes?: number
   /** 列出已保存会话；提供时启用 `GET /api/sessions`。 */
   readonly listSessions?: () => Promise<readonly { id: string; title?: string; updatedAt: number }[]>
   /** 列出 agent 模式；提供时启用 `GET /api/modes`。 */
-  readonly listModes?: () => Promise<readonly { name: string; description?: string }[]>
+  readonly listModes?: () => Promise<readonly { name: string; description?: string; builtin?: boolean; nodes?: number }[]>
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
   readonly switchSession?: (target: { sessionId?: string; preset?: string }) => Promise<{ sessionId: string }>
+  /** 校验一段模式文本；提供时启用 `POST /api/modes/validate`。返回任意可序列化摘要。 */
+  readonly validateMode?: (name: string, content: string) => unknown
   /** 审批经纪人；提供时启用 SSE approval 与 `POST /api/approval`。 */
   readonly approvalBroker?: ApprovalBroker
   /** 列出已加载插件；提供时启用 `GET /api/plugins`。 */
@@ -337,6 +398,8 @@ export interface HarnessApiOptions {
   readonly status?: () => StatusPayload
   /** 模型目录；提供时启用 `GET /api/models`。 */
   readonly models?: () => ModelsPayload
+  /** 会话用量；提供时启用 `GET /api/usage`。 */
+  readonly usage?: () => UsagePayload
   /**
    * 会话轮次；提供时启用 `GET /api/history`。
    *
@@ -415,7 +478,6 @@ function json(response: ServerResponse, status: number, value: unknown): void {
  * @returns 处理器。
  */
 export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
-  const cwd = options.cwd
   const source = options.harness
   const getHarness: () => Harness = typeof source === 'function' ? source : () => source
   const maxBodyBytes = options.maxBodyBytes ?? 1024 * 1024
@@ -555,17 +617,6 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     sse(response, 'done', { sessionId: harness.sessionId })
     response.end()
     busySessions.delete(harness.sessionId)
-  }
-
-  const attach = async (request: IncomingMessage, url: URL, response: ServerResponse): Promise<void> => {
-    try {
-      const name = url.searchParams.get('name') ?? 'file'
-      const bytes = await bodyBytes(request, 10 * 1024 * 1024)
-      const saved = await saveAttachment(cwd, name, bytes)
-      json(response, 200, saved)
-    } catch (error) {
-      json(response, 400, { error: error instanceof Error ? error.message : String(error) })
-    }
   }
 
   /**
@@ -738,6 +789,18 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
   return {
     async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
       try {
+        // loopback 部署的 Host allowlist 先拦：DNS rebinding 的请求 Origin 与 Host
+        // 是同一个外来域名，同源比对拦不住，只有 Host 名本身能区分。
+        if (options.requireLoopbackHost === true && !isLoopbackHostHeader(request.headers.host)) {
+          json(response, 403, { error: 'host not allowed' })
+          return
+        }
+        // 跨站写请求先于鉴权拒绝：浏览器只要带了外来 Origin / Sec-Fetch-Site，
+        // 无论是哪个宿主挂的 API，都不该继续往下走。缺这两个头的是 curl/SDK。
+        if (isStateChangingMethod(request.method) && !isSameOriginRequest(request)) {
+          json(response, 403, { error: 'cross-site request rejected' })
+          return
+        }
         if (!authorize(request)) {
           response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
           response.end('unauthorized\n')
@@ -768,6 +831,10 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         if (request.method === 'GET' && url.pathname === '/api/models' && options.models !== undefined) {
           json(response, 200, options.models())
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/usage' && options.usage !== undefined) {
+          json(response, 200, options.usage())
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/history' && options.history !== undefined) {
@@ -806,6 +873,19 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             return
           }
           json(response, 200, mode)
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/modes/validate' && options.validateMode !== undefined) {
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { name?: unknown; content?: unknown }
+            if (typeof parsed.name !== 'string' || typeof parsed.content !== 'string') {
+              json(response, 400, { ok: false, error: 'name and content must be strings' })
+              return
+            }
+            json(response, 200, { ok: true, mode: options.validateMode(parsed.name, parsed.content) })
+          } catch (error) {
+            json(response, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+          }
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/modes' && options.saveMode !== undefined) {
@@ -947,7 +1027,10 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
               json(response, 400, { error: 'id must be a string and allow must be a boolean' })
               return
             }
-            json(response, 200, { resolved: options.approvalBroker.resolve(parsed.id, parsed.allow) })
+            // 会话绑定：挂起项标了会话时，回应必须带同一会话（header 或 query）。
+            json(response, 200, {
+              resolved: options.approvalBroker.resolve(parsed.id, parsed.allow, requestedSession(request, url)),
+            })
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
           }
@@ -969,10 +1052,6 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             return
           }
           await readAttachment(response, url, harness)
-          return
-        }
-        if (request.method === 'POST' && url.pathname === '/api/attach') {
-          await attach(request, url, response)
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/chat') {

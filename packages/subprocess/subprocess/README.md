@@ -62,7 +62,7 @@ None.
 - **Streams are Node `Readable`s.** Not a fully transport-neutral process API.
 - **No PTY or stdin helpers.** Consumers handle stdin if needed.
 - **No process-tree management.** Killing a shell may leave grandchildren.
-- **No sandbox semantics.** A confined provider would implement this interface.
+- **The seam has no sandbox semantics.** A confined provider (`windows-low`) implements this interface; isolation lives in the provider, not in `spawn()`.
 - **No exit-code normalization beyond `null`.**
 
 ## Dev Note

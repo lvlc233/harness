@@ -8,10 +8,13 @@
     ".": "./src/index.ts"
   },
   "peerDependencies": {
+    "@new-harness/fs": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
+    "@new-harness/fs": "*",
+    "@new-harness/fs-local": "*",
     "@new-harness/tools": "*",
     "cordis": "^4.0.0-rc.13"
   }

@@ -80,7 +80,7 @@ Failure entries always name the assertion and the expected vs actual value, for 
 
 Load: `loadCase()` reads `session.jsonl` (a missing or unreadable file is a `load:` failure, not a throw out of `runCase()`), skips a leading session-format header, and rejects lines that are not JSON objects with a numeric `seq` and a non-empty `type`. `case.json` is optional and strictly validated.
 
-Verify: `buildReplay()` runs on the recorded events. Its `ok: false` becomes `structure: <check id>: <detail>` failures and the case stops there — no harness, no model call. A recording may carry `request/header` + `request/snapshot`; `buildReplay()` then also rebuilds every step request. Hand-written fixtures usually have neither, and replay's `degraded` notes for that are not failures.
+Verify: `buildReplay()` runs on the recorded events. Every failing check except one becomes a `structure: <check id>: <detail>` failure and the case stops there — no harness, no model call. A recording may carry `request/header` + `request/snapshot`; when it does, `request/rebuild` must pass. Hand-written fixtures usually carry neither, and for those the `request/rebuild` check is skipped — it is a session-replay contract, not a case-structure prerequisite; seq order, tool pairing, turn closure and readability still apply.
 
 Plan: `planRecording()` extracts the user inputs (`turn/start.input`), one reply per model call (`assistant/message.content` + `toolCalls`, with `usage`), the ordered tool calls, and a `callId → tool/result` map.
 

@@ -23,18 +23,21 @@ function delay(ms: number): Promise<void> {
 }
 
 /**
- * 轮询等待一个条件成立。
+ * 轮询等待一个条件成立；超时时打印现场（diagnose），时限不变。
  * @param check - 条件。
  * @param timeoutMs - 上限。
+ * @param diagnose - 超时时输出的现场信息。
  * @returns 超时前成立时为 true。
  */
-async function waitUntil(check: () => boolean, timeoutMs: number): Promise<boolean> {
+async function waitUntil(check: () => boolean, timeoutMs: number, diagnose?: () => string): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (check()) return true
     await delay(25)
   }
-  return check()
+  if (check()) return true
+  if (diagnose !== undefined) process.stderr.write(`[watch.spec] timeout after ${timeoutMs}ms: ${diagnose()}\n`)
+  return false
 }
 
 /**
@@ -48,13 +51,29 @@ function hashOf(text: string): string {
 
 /**
  * 原子替换文件内容：先写临时文件再 rename，避免 watcher 看到半截内容。
+ *
+ * Windows 上 rename 可能被 watcher / 杀毒 / 索引器短暂持有目标句柄而失败
+ * （EPERM / EBUSY）。只对这两种错误做有限重试（10 × 50ms），其它错误原样抛出；
+ * 重试耗尽是测试基础设施问题，不是 watchProfile 的契约。
  * @param file - 目标文件。
  * @param content - 新内容。
  */
 async function replaceFile(file: string, content: string): Promise<void> {
   const temp = `${file}.${process.pid}.tmp`
   await writeFile(temp, content, 'utf8')
-  await rename(temp, file)
+  let last: unknown
+  for (let attempt = 1; attempt <= 10; attempt += 1) {
+    try {
+      await rename(temp, file)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EPERM' && code !== 'EBUSY') throw error
+      last = error
+      if (attempt < 10) await delay(50)
+    }
+  }
+  throw new Error(`rename ${temp} -> ${file} still failing after 10 attempts: ${String(last)}`)
 }
 
 /**
@@ -143,14 +162,29 @@ test('5) 读取失败（删除）也回调，恢复后 revision 回到内容摘�
   const stop = watchProfile(dir, (event) => revisions.push(event.revision), { debounceMs: 40, pollMs: 100 })
   try {
     await rm(file)
-    assert.ok(await waitUntil(() => revisions.length > 0, 5000), '5s 内没有收到删除后的回调')
+    assert.ok(
+      await waitUntil(
+        () => revisions.length > 0 && revisions[0] !== hashOf(content),
+        5000,
+        () => `revisions=${JSON.stringify(revisions)}`,
+      ),
+      '5s 内没有收到删除后的回调',
+    )
     assert.match(revisions[0]!, /^[0-9a-f]{40}$/)
     assert.notEqual(revisions[0], hashOf(content))
+    // 排空去抖窗口（40ms）与一次轮询（100ms）：删除只应产生这一次回调。
+    // 否则第二次刷新可能落在恢复写入之后，把恢复内容算进删除阶段。
+    await delay(250)
+    assert.equal(revisions.length, 1, '删除阶段只应回调一次')
 
     const restored = '{"rows":[{"id":"goal","disabled":true}]}'
     await writeFile(file, restored, 'utf8')
     assert.ok(
-      await waitUntil(() => revisions.length > 1, 5000),
+      await waitUntil(
+        () => revisions.at(-1) === hashOf(restored),
+        5000,
+        () => `revisions=${JSON.stringify(revisions)}`,
+      ),
       '5s 内没有收到恢复后的回调',
     )
     assert.equal(revisions.at(-1), hashOf(restored))

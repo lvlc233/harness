@@ -47,7 +47,7 @@ mountBrowserTools(ctx, { maxChars: 2000, provider: 'local' })
 
 ## Understand the implementation
 
-两个工具都先用 `parseHttpUrl` 校验 URL，再碰 browser service，所以 `file:`、`javascript:` 与随手写的字符串在启动进程之前就以 `unsupported protocol` / `invalid URL` 失败。`browser_open` 向 `ctx.browser.fetchPage` 要一个 `BrowserPage`，把 `text` 按 `maxChars`（默认 4000）截断并补 `[truncated]`，让模型知道页面还有下文。`browser_screenshot` 把可选的 `path` 原样透传，报告 provider 实际写出的绝对路径。
+两个工具都先用 `parseHttpUrl` 校验 URL，再碰 browser service，所以 `file:`、`javascript:` 与随手写的字符串在启动进程之前就以 `unsupported protocol` / `invalid URL` 失败。`browser_open` 向 `ctx.browser.fetchPage` 要一个 `BrowserPage`，把 `text` 按 `maxChars`（默认 4000）截断并补 `[truncated]`，让模型知道页面还有下文。`browser_screenshot` 把可选的 `path` 按工作区根解析（`options.root` → `ctx.fs.root()` → 进程 cwd），root 之外直接以 `"path" escapes the filesystem root` 拒绝、不调用 provider；不传 `path` 时由 provider 在它自己的临时根下写默认文件。结果报告 provider 实际写出的绝对路径。
 
 seam 的错误会变成工具错误结果：provider 没有截图能力是 `browser provider "<name>" does not support screenshots`；找不到浏览器是 `BROWSER_NOT_FOUND` 的消息；超时是 `BROWSER_TIMEOUT` 的消息。它们都不会中断整批调用——tools 层把抛出转成 `isError` 结果。
 

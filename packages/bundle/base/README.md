@@ -78,6 +78,8 @@ Options:
 
 Lower-level entry points:
 
+`resolveHarnessOptions()` is the single place that merges the precedence layers, and every entrance calls it: profile `rows` → `settings.json` → explicit input. `settings` is an optional layer — `chat`/`run`/`tui` pass it, Web and SDK/headless do not read `settings.json`. `assembleHarnessOptions(options)` re-runs the merge for an already-shaped `HarnessOptions` (Web host options, or `createHarness({ profile })` itself); that is what makes `createHarness({ profile })` honor the profile's `rows`, and why passing an entrance-resolved options object again is idempotent.
+
 ```text
 import { Context } from 'cordis'
 import { composeHarness } from '@new-harness/base'
@@ -130,7 +132,7 @@ A stable system section and prefix allow provider-side prefix reuse; the environ
 - **Compose cannot add rows.** `compose` patches rows a bundle exported; new rows need a bundle that exports them.
 - **Post-session rows need the entrance.** `title`/`feedback`/`schedule`/`goal` are mounted by `createHarness()`; calling `composeHarness()` alone leaves them out.
 - **No reconfiguration.** `createHarness()` runs once per process/session; there is no hot reload of `llm.json`, skills, MCP servers, or plugins.
-- **Sandbox is policy or write confinement.** `sandbox-local` is a command denylist; `windows-low` confines writes but does not restrict reads or network. File tools enforce the working-directory boundary; shell runs whatever the approval hook allows.
+- **Sandbox is policy or write confinement.** `sandbox-local` is a command denylist; `windows-low` confines writes but does not restrict reads or network. File tools enforce the working-directory boundary; shell runs a command only after the approval hook allows it and `sandbox.prepare()` accepts the cwd/command.
 - **The built-in provider set is fixed.** DeepSeek, Anthropic, and one OpenAI-compatible provider; another vendor needs `llmFactory` or a new adapter.
 - **A bad provider configuration never stops startup.** Every diagnostic is a warning on `llmWarnings`; a provider that fails validation stays `configured: false` until the next successful `configure()`.
 

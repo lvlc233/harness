@@ -194,3 +194,36 @@ test('6) fs-provider 行把可读写的 fs 挂到 ctx', async () => {
   }
 })
 
+// windows-low provider 构造时会打 ACL 标签，只能在 Windows 上验。
+test('7) windows-low 模式的 deny 接线：行 config 与 preset 兜底都生效', { skip: process.platform !== 'win32' }, async () => {
+  const cwd = await tempDir()
+  const home = await tempDir()
+  try {
+    const fromConfig = new Context()
+    try {
+      await row('sandbox').mount(fromConfig, input(cwd, home), { kind: 'windows-low', deny: ['blocked '] })
+      const sandbox = fromConfig.get('sandbox')!
+      await assert.rejects(() => sandbox.prepare({ command: 'run blocked now', cwd }), /denied by sandbox/)
+      assert.equal((await sandbox.prepare({ command: 'run ok now', cwd })).command, 'run ok now')
+    } finally {
+      await fromConfig.fiber.dispose()
+    }
+
+    // 行 config 没写 deny 时用 preset 的 sandboxDeny：低完整性只限制写，
+    // 命令护栏不能因为换了后端就整条失效。
+    const fromPreset = new Context()
+    try {
+      const presetInput = input(cwd, home)
+      Object.assign(presetInput.state, { preset: { sandboxDeny: ['curl '] } })
+      await row('sandbox').mount(fromPreset, presetInput, { kind: 'windows-low' })
+      const sandbox = fromPreset.get('sandbox')!
+      await assert.rejects(() => sandbox.prepare({ command: 'curl example.com', cwd }), /denied by sandbox/)
+    } finally {
+      await fromPreset.fiber.dispose()
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true })
+  }
+})
+

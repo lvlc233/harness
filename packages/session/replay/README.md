@@ -46,9 +46,10 @@ Shape:
 
 ```text
 ReplayReport { sessionId?, mode: 'verify', ok, turns: TurnSummary[],
-               requests: ReplayRequest[], checks: ReplayCheck[],
-               errors: string[], degraded: string[] }
+               requests: ReplayRequest[], notSent: NotSentStep[],
+               checks: ReplayCheck[], errors: string[], degraded: string[] }
 ReplayRequest { turn, step, model?, messageCount, toolCount, tools: string[], hasHeader }
+NotSentStep   { turn, step, outcome: 'failed' | 'cancelled', error?, source: 'recorded' | 'legacy' }
 ReplayCheck   { id, ok, detail }
 ```
 
@@ -57,7 +58,7 @@ ReplayCheck   { id, ok, detail }
 | id | passes when | detail on failure names |
 |---|---|---|
 | `seq/monotonic` | every event has a numeric `seq`, strictly increasing, no duplicates | duplicate/backwards seq, the two event indexes and their types |
-| `request/rebuild` | `replayRequests()` accepts the log, every `step/start` has a rebuilt request, header and snapshot counts agree | the exception text from `replayRequests()`, or each step without a request (`turn N step M (seq S)`) |
+| `request/rebuild` | `replayRequests()` accepts the log, every `step/start` has a rebuilt request or is a failed step that never sent one (`notSent`), header and snapshot counts agree | the exception text from `replayRequests()`, or each step without a request (`turn N step M (seq S)`) |
 | `tool/results` | every `assistant/message.toolCalls[]` has a `tool/result` with the same `callId` | each unmatched call: `call <id> (<name>) in turn N at seq S` |
 | `turn/closed` | every `turn/start` has a `turn/end` | each open turn (`turn N (turn/start at seq S)`) and each orphan `turn/end` |
 | `events/readable` | each event is an object with a type, a non-empty `data` payload, and JSON-serializes | event index, `seq`, type and the parser/serializer error |
@@ -67,11 +68,13 @@ ReplayCheck   { id, ok, detail }
 
 `expect` is optional and asserts against the log, not against a live model: `{ turns: 2, tools: ['read'] }` means exactly two projected turns and that `read` was requested by some `assistant/message.toolCalls`.
 
-`degraded` is not an error list. It records what this report could not cover: a legacy log has no `turn/start` (turn closure unverifiable), and a log without `request/snapshot` events — either no `request/header` at all or headers written before snapshots existed — has nothing to rebuild, so `ok` stays `true` — there is nothing to verify rather than something wrong.
+`degraded` records what this report could not cover; today that is only an empty log. A log without request evidence is not degraded — `request/rebuild` fails, because a log that cannot be rebuilt is not a verified one.
+
+`notSent` lists steps that failed before a request existed: a step with `step/start`, no `request/header`/`request/snapshot`, and a `step/end` carrying `outcome: 'failed' | 'cancelled'`. They do not make `ok` false — the log is complete about what happened, nothing was sent — and `renderReplay()` prints them in a `not sent` block. A *completed* turn with a missing snapshot still fails `request/rebuild`, because that is lost evidence rather than an unsent step.
 
 ## Understand the implementation
 
-One linear scan (`scanPositions()`) collects the fact table every check shares: per-event turn/step marks for `step/start` / `request/header` / `request/snapshot`, `turn/start` marks with the open one still unclosed, orphan `turn/end` seqs, requested tool calls and the set of `tool/result` callIds. Turn numbering follows `turn/start`, or `user/message` when the log has no lifecycle events at all; events before the first turn marker are turn 0.
+One linear scan (`scanPositions()`) collects the fact table every check shares: per-event turn/step marks for `step/start` / `request/header` / `request/snapshot`, `turn/start` marks with the open one still unclosed, orphan `turn/end` seqs, requested tool calls, the set of `tool/result` callIds and explicit failed `step/end` outcomes. Turn numbering follows `turn/start`, or `user/message` when the log has no lifecycle events at all (that log still fails the closure check); events before the first turn marker are turn 0.
 
 Request rebuilding is delegated: `replayRequests()` walks the same log, keeps the last `request/header` per step, resolves hash-only snapshots against the previous one, checks the snapshot hash and header/step pairing, and returns one request per snapshot. A throw from it (tampered hash, orphan snapshot, missing header) becomes the `request/rebuild` failure text, so the report still prints instead of the command crashing. `replayRequestsOf()` then zips those results with the snapshot marks to attribute each request to its turn, because `ReplayedRequest` carries the step number but not the turn.
 

@@ -63,7 +63,7 @@ record.events()     // readonly RecordEvent[], frozen, in seq order
 
 `append()` 返回已提交的 `RecordEvent`，`seq` 从 0 开始连续分配，另外打一个 `time` epoch 毫秒时间戳。负载必须能无损往返 JSON：`bigint`、函数、symbol、值为 `undefined` 的字段、非有限数、环、稀疏数组空洞，以及非普通对象（`Date`、`Map`、类实例）都会以 `record event data is not lossless JSON at <path>: <reason>` 被拒绝，而被拒绝的负载什么也不会提交。
 
-除了三种消息事件，loop 还会写持久化生命周期事件：`turn/start { input, source? }`、`turn/end { steps, outcome }`、`step/start { index }`、`step/end { index, toolCalls }`、`request/header { step, provider, model, tools? }` 与 `assistant/attempt { step, outcome, error? }`。`request/header.tools` 按 schema 顺序列出这一步发给模型的工具名，这一步没有工具时省略该字段——所以没有它的旧日志形状不变。这些事件只进日志，不投影进模型历史，所以重放能重建 turn/step 边界，以及每一步的模型路由与工具面，而模型看到的内容不变。
+除了三种消息事件，loop 还会写持久化生命周期事件：`turn/start { input, source? }`、`turn/end { steps, outcome }`、`step/start { index, phase?, node? }`、`step/end { index, toolCalls }`、`request/header { step, provider, model, tools? }` 与 `assistant/attempt { step, outcome, error? }`。`request/header.tools` 按 schema 顺序列出这一步发给模型的工具名，这一步没有工具时省略该字段——所以没有它的旧日志形状不变。`step/start.phase` 对构成模式跑出的 step 记 `think`、`react` 或 `gate`，`step/start.node` 记骨架节点 id；两者都只是元数据，不改变模型看到的内容。这些事件只进日志，不投影进模型历史，所以重放能重建 turn/step 边界，以及每一步的模型路由与工具面，而模型看到的内容不变。
 
 ### 派生模型历史
 
@@ -84,14 +84,15 @@ const messages: readonly Message[] = record.deriveMessages()
 | `assistant/message`（可选 `usage { inputTokens, outputTokens }` 与 `blocks`） | `{ role: 'assistant', content }`，event 带 `toolCalls` 与 `blocks` 时一并带上 |
 | `tool/result`（可选 `blocks`） | `{ role: 'tool', callId, content }`，event 带 `isError` 时补 `isError: true`，带 `blocks` 时一并带上 |
 
-`user/message` 事件可以在 `content` 旁边带 `blocks`：事件的 `content` 是拼平的文本（标题、检索与旧读取方用它），`blocks` 保留有序的块，让图片与文件能在派生后留下。每块是 `{ type: 'text', text }`、`{ type: 'image', attachment }` 或 `{ type: 'file', attachment }`，`attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef` / `FileAttachmentRef`；日志只存引用，不存 base64 或文件字节。写入时内联图片仍可作为兼容输入，但必须走异步的 `appendUserMessage()`：它先调用 `ctx.attachments.put()`，再提交得到的引用。文件没有内联形状：`appendUserMessage()` 只接受 `ctx.attachments.putFile()` 产出的完整引用，半截引用会被拒绝而不是写进日志。
+`user/message` 事件可以在 `content` 旁边带 `blocks`：事件的 `content` 是拼平的文本（标题、检索与旧读取方用它），`blocks` 保留有序的块，让图片与文件能在派生后留下。每块是 `{ type: 'text', text }`、`{ type: 'image', attachment }` 或 `{ type: 'file', attachment }`，`attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef` / `FileAttachmentRef`；日志只存引用，不存 base64 或文件字节。图片没有内联写入路径：先用 `ctx.attachments.put()` 存好字节，再把得到的引用交给 `appendUserMessage()`。文件同样只接受 `ctx.attachments.putFile()` 产出的完整引用，半截引用会被拒绝。
 
 ```text
+const imageRef = await ctx.attachments.put({ mediaType: 'image/png', data: 'iVBORw0KGgo=' })
 await record.appendUserMessage({
   content: '这张图里是什么？',
   blocks: [
     { type: 'text', text: '这张图里是什么？' },
-    { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+    { type: 'image', attachment: imageRef },
     { type: 'file', attachment: notesRef }, // 来自 ctx.attachments.putFile()
   ],
 })
@@ -100,7 +101,7 @@ await record.appendUserMessage({
 // deriveMessages(): [{ role: 'user', content: '这张图里是什么？', blocks: [...] }]
 ```
 
-把内联图片交给同步 `append()` 会抛错并点名 `appendUserMessage()`；没有挂附件服务时，内联图片以 `no attachment service is mounted` 拒绝。`tool/result` 与 `assistant/message` 也接受 `blocks`（例如工具返回的图片引用），在这两类事件上写内联图片块同样会被拒绝——工具必须先用 `ctx.attachments.put()` 存好图片。只带引用、没有内联字节的块在写入时不需要服务，因此派生历史可以原样写回。本切片之前恢复的旧日志仍可能带内联块；派生会原样透传供读取，而所有新写入都走引用路径。纯文本会话只有 `content`，派生结果与以前完全一样。
+把内联图片交给同步 `append()` 会抛错并点名 `appendUserMessage()`；交给 `appendUserMessage()` 会以 `inline base64 is no longer accepted` 拒绝（先存引用）。`tool/result` 与 `assistant/message` 也只接受只带引用的 `blocks`（例如工具返回的图片引用），写内联图片块同样被拒绝。只带引用的块在写入时不需要服务，因此派生历史可以原样写回。内联图片块已不属于事件形状。
 
 ### 覆盖 projection
 
@@ -288,7 +289,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 - **新增 event 类型必须走 `/types` 子路径。** `RecordEventMap` 声明在 `src/types.ts`，该文件导出为 `@new-harness/record/types`；对包根做声明合并到不了这里，因为包根只是再导出这个接口。
 - **错误不带 code。** 调用方必须匹配消息文本，文本是稳定的但不可机器识别。
 - **`time` 是挂钟时间。** 同一毫秒提交的两条 event 共享时间戳；`seq` 是唯一的顺序依据。
-- **图片块是附件引用。** 事件里不存图片字节；独立 record 没有附件服务，内联图片会被拒绝而不是悄悄留下；要读回字节需要写入时使用的同一个 `ctx.attachments` provider。
+- **图片块是附件引用。** 事件里不存图片字节；内联 base64 完全不被接受（先用 `ctx.attachments.put()` 存字节），要读回字节需要附件 provider。
 - **只写引用块。** `user/message`、`assistant/message` 与 `tool/result` 都可以带 `blocks`，但三者上的内联图片都会被拒绝；图片必须先进附件 provider。loop 自己写的 assistant 回复仍是文本（流里没有图片事件），工具返回的图片引用会原样透传。
 - **文件块只是引用。** 文件没有内联字节形状，record 里也没有归一上传路径：`appendUserMessage()` 只校验引用形状并拒绝半截引用，存字节仍是调用方的事（`ctx.attachments.putFile()`）。派生历史保留文件块，不碰存储。
 - **没有容量上限。** 日志长度、record 数量、store 占用的内存都没有边界。

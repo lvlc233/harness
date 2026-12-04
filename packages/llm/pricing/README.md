@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm-pricing` turns recorded token usage into money, without shipping a single vendor price and without touching the network. `loadPricing(home)` reads `<home>/pricing.json`; `costOf(usage, price)` prices one usage record as an input/output/cache-read/cache-write breakdown with six-decimal totals; `summarizeCost(samples, pricing)` groups those samples per model and counts every model the table has no price for. `samplesFromEvents(events)` walks a record's committed events and attributes each `assistant/message` that carries `usage` to the model named by the latest preceding `request/header`, so a caller can go from a session log to a bill in two calls. A missing or broken price table is an empty table: every model is unknown, `costOf` returns `undefined`, and the summary reports `unknownCalls` rather than inventing a number.
+`@new-harness/llm-pricing` turns recorded token usage into money, without shipping a single vendor price and without touching the network. `loadPricing(home)` reads `<home>/pricing.json`; `costOf(usage, price)` prices one usage record as an input/output/cache-read/cache-write breakdown with six-decimal totals; `summarizeCost(samples, pricing)` groups those samples per model and counts every model the table has no price for. `samplesFromEvents(events)` walks a record's committed events and attributes each `assistant/message` or `assistant/attempt` that carries `usage` to the model named by the latest preceding `request/header`, so a caller can go from a session log to a bill in two calls. A missing or broken price table is an empty table: every model is unknown, `costOf` returns `undefined`, and the summary reports `unknownCalls` rather than inventing a number.
 
 ## Table of Contents
 
@@ -74,14 +74,14 @@ The file it reads is plain JSON. Prices are per million tokens, and the numbers 
 
 `costOf(usage, price)` is pure arithmetic. Token counts are first clamped to non-negative finite numbers. Cache fields are interpreted as **subsets of `inputTokens`** (the assumption is stated again under Known Limitations): cache-read and cache-write tokens are taken out of `inputTokens` — `inputTokens - cacheReadTokens - cacheWriteTokens` is priced at `inputPerMTok`, the cached parts at their cache rates, with a missing cache rate falling back to the input rate. Cache counts larger than the input total are clamped into it, in read-then-write order. Output is priced straight at `outputPerMTok`. Each of the four components is rounded to six decimals, and `total` is those rounded components summed and rounded again, so the printed parts always add up to the printed total. No price means no number: `costOf` returns `undefined` and never substitutes a default.
 
-`samplesFromEvents(events)` walks events in `seq` order and keeps the model id from each `request/header`. Every later `assistant/message` with a `usage` field becomes a `{ model, usage }` sample. A usage-bearing `assistant/message` with no preceding header is skipped: without a model id there is nothing to look up. Ranges hidden by `surface: 'replace'` are still counted, because those tokens were already billed.
+`samplesFromEvents(events)` walks events in `seq` order and keeps the model id from each `request/header`. Every later `assistant/message` or `assistant/attempt` with a `usage` field becomes a `{ model, usage }` sample: a failed or cancelled stream can still have consumed tokens, so it is priced like any other call. A usage-bearing event with no preceding header is skipped: without a model id there is nothing to look up. An attempt without `usage` produces no sample rather than a zero-token call, so it never lands in `unknownCalls`. Ranges hidden by `surface: 'replace'` are still counted, because those tokens were already billed.
 
 `summarizeCost(samples, pricing)` groups samples by model id, sums token counts (using the same clamp as `costOf`) and the four per-call components, then sorts models and unknown models by id for stable output. Models with a price land in `models`; models without one go to `unknownModels` with a call count, and `total` covers only the priced models. `currency` is copied from the table; the math never converts currencies.
 
 ## Further Exploration
 
-- [`@new-harness/record`](../../core/record/README.md) — the event log whose `assistant/message.usage` and `request/header.model` feed `samplesFromEvents()`.
-- [`@new-harness/loop`](../../agent/loop/README.md) — the loop that writes those two events, one `assistant/message` per step.
+- [`@new-harness/record`](../../core/record/README.md) — the event log whose `assistant/message.usage`, `assistant/attempt.usage` and `request/header.model` feed `samplesFromEvents()`.
+- [`@new-harness/loop`](../../agent/loop/README.md) — the loop that writes those events, one `assistant/message` or `assistant/attempt` per model stream.
 - [`@new-harness/home-paths`](../../util/home-paths/README.md) — resolves the `<home>` passed to `loadPricing()`.
 - [`@new-harness/llm`](../../core/llm/README.md) — `LlmUsage`, the shape usage takes before it reaches the record.
 
@@ -106,7 +106,7 @@ None on requests. Cache fields only change how already-recorded input tokens are
 - **No prices ship with the package.** An empty or missing file makes every model unknown; cost is reported as `undefined`/`unknownCalls`, never estimated.
 - **The model id is the only key.** Two providers serving the same model id share one price entry; there is no provider-scoped override.
 - **Six decimals per component.** Totals are sums of already-rounded components, so they can differ from rounding a full-precision sum by up to one unit in the sixth decimal per component.
-- **Usage with no header is dropped.** If an `assistant/message` carries usage but no `request/header` precedes it, `samplesFromEvents()` cannot attribute it and skips it.
+- **Usage with no header is dropped.** If an `assistant/message` or `assistant/attempt` carries usage but no `request/header` precedes it, `samplesFromEvents()` cannot attribute it and skips it.
 - **No caching or watching.** `loadPricing()` rereads the file on every call; the caller decides when to reload.
 - **A bad optional cache price drops the entry.** The package does not keep the base prices and silently ignore the broken cache rate.
 

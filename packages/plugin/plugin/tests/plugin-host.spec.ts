@@ -71,3 +71,36 @@ export function apply(ctx, api) {
   await host.dispose()
   await ctx.fiber.dispose()
 })
+
+test('3) 插件在独立作用域里执行，disable 撤回监听与 effect', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'harness-plugin-fiber-'))
+  await mkdir(join(home, 'plugins'), { recursive: true })
+  // 插件不返回 disposer：撤回必须由它自己那个 fiber 完成。
+  await writeFile(join(home, 'plugins', 'listener.mjs'), `
+const probe = globalThis.__pluginFiberProbe ??= { pings: 0, setup: 0, cleanup: 0 }
+export function apply(ctx) {
+  ctx.on('probe/ping', () => { probe.pings += 1 })
+  ctx.effect(() => {
+    probe.setup += 1
+    return () => { probe.cleanup += 1 }
+  })
+}
+`, 'utf8')
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  const host = new PluginHost(ctx, { home })
+  await host.load()
+  const probe = (globalThis as { __pluginFiberProbe?: { pings: number; setup: number; cleanup: number } }).__pluginFiberProbe
+  assert.deepEqual(probe, { pings: 0, setup: 1, cleanup: 0 })
+  const emit = (ctx as unknown as { emit(name: string): void }).emit.bind(ctx)
+  emit('probe/ping')
+  assert.equal(probe!.pings, 1)
+
+  await host.disable('listener')
+  assert.equal(probe!.cleanup, 1)
+  emit('probe/ping')
+  assert.equal(probe!.pings, 1)
+
+  await host.dispose()
+  await ctx.fiber.dispose()
+})

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-insights` holds `InsightsView`: token usage, model mix and cost overview. It exports a lazy `InsightsView` and the `insights` stage row.
+`@new-harness/client-ui-insights` holds `InsightsView`: the active session's real token usage and cost, split by model and by composition-mode node. It exports a lazy `InsightsView` and the `insights` stage row.
 
 ## Table of Contents
 
@@ -33,7 +33,7 @@ import { InsightsView, manifest } from '@new-harness/client-ui-insights'
 
 ## Understand the implementation
 
-The view is a lazy row like the other stage views; it reads usage days from the store and renders summary cards. Sorting and formatting come from `@new-harness/client-ui-core/format`.
+The view is a lazy row like the other stage views; it calls `readUsage()` (`GET /api/usage`) whenever the active session changes, then renders totals plus per-model and per-node tables. No price table means no amount: the view shows tokens and an `unknownCalls` chip instead of guessing. Formatting comes from `@new-harness/client-ui-core/format`.
 
 ## Further Exploration
 

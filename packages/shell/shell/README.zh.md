@@ -65,7 +65,7 @@ class FakeShell extends ShellService {
 - **不控制环境。** Provider 继承或自选环境变量。
 - **没有 shell 抽象。** 命令是 provider 解释的字符串。
 - **审批不在这里。** Provider 不能执行策略；consumer 必须做。
-- **没有沙箱语义。** 沙箱 provider 会实现这个接口，但目前还没有。
+- **沙箱是另一个 seam。** `ctx.shell` 本身没有沙箱能力；provider 在 spawn 前要问 `prepare`（`shell-local` 没有 sandbox 就拒绝执行），sandbox provider 单独挂载。
 
 ## Dev Note
 

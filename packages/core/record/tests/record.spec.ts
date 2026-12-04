@@ -112,13 +112,13 @@ test('user content blocks survive derivation, plain text keeps the old shape', a
     /appendUserMessage\(\)/,
     '同步 append 不能把 base64 写进日志',
   )
-  // 没有附件服务时仍然拒绝内联图片，而不是悄悄落盘。
+  // appendUserMessage 也不再接受内联字节：图片必须先存成引用。
   await assert.rejects(
     () => record.appendUserMessage({
       content: '看图',
       blocks: [{ type: 'text', text: '看图' }, inline],
-    }),
-    /no attachment service is mounted/,
+    } as never),
+    /inline base64 is no longer accepted/,
   )
 
   assert.deepEqual(record.deriveMessages(), [{ role: 'user', content: '看图' }])
@@ -126,29 +126,28 @@ test('user content blocks survive derivation, plain text keeps the old shape', a
   assert.ok(Object.isFrozen(record.events()[0]?.data))
 })
 
-test('appendUserMessage 把内联图片归一成引用，派生与回放保留引用', async () => {
+test('appendUserMessage 只接受图片引用，内联 base64 被拒绝', async () => {
   const ctx = await boot()
-  const attachments = new StubAttachments(ctx)
   const record = ctx.records.create(rid('r4c'))
+  const ref: ImageAttachmentRef = {
+    id: 'a'.repeat(64),
+    mediaType: 'image/png',
+    size: 3,
+    sha256: 'a'.repeat(64),
+    name: 'cat.png',
+  }
   const event = await record.appendUserMessage({
     content: '看图',
     blocks: [
       { type: 'text', text: '看图' },
-      { type: 'image', mediaType: 'image/png', data: 'AAAA', name: 'cat.png' },
+      { type: 'image', attachment: ref },
     ],
   })
 
-  const blocks = (event.data as { blocks: readonly { type: string; attachment?: ImageAttachmentRef }[] }).blocks
-  assert.equal(blocks[1]?.type, 'image')
-  const ref = blocks[1]?.attachment
-  assert.ok(ref)
-  assert.equal(ref.mediaType, 'image/png')
-  assert.equal(ref.size, 3)
-  assert.equal(ref.name, 'cat.png')
-  assert.equal(attachments.refs.length, 1)
-  assert.equal(ref.id, ref.sha256)
-  assert.equal('data' in (blocks[1] as object), false, '日志里不保留 base64')
-
+  assert.deepEqual(event.data.blocks, [
+    { type: 'text', text: '看图' },
+    { type: 'image', attachment: ref },
+  ])
   assert.deepEqual(record.deriveMessages(), [{
     role: 'user',
     content: '看图',
@@ -159,11 +158,6 @@ test('appendUserMessage 把内联图片归一成引用，派生与回放保留�
   await record.appendUserMessage({ content: '再看', blocks: [{ type: 'image', attachment: ref }] })
   const replayed = record.events().at(-1)?.data as { blocks: readonly { attachment: ImageAttachmentRef }[] }
   assert.deepEqual(replayed.blocks[0]?.attachment, ref)
-
-  // 纯文本写入不碰附件服务。
-  const before = attachments.refs.length
-  await record.appendUserMessage({ content: '纯文本' })
-  assert.equal(attachments.refs.length, before)
 })
 
 test('appendUserMessage 接受文件引用：归一成引用块，派生与回放保留；半截引用被拒绝', async () => {

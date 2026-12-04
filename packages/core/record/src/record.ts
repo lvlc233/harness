@@ -8,7 +8,7 @@
 
 import type { HiddenRange } from './types.ts'
 import type { RecordStore } from './index.ts'
-import type { FileAttachmentRef } from '@new-harness/attachment'
+import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
 import type {
   AppendOptions,
   Message,
@@ -282,11 +282,10 @@ export class Record {
   }
 
   /**
-   * 写入一条用户消息，把内联图片先落到附件服务再存引用。
+   * 写入一条用户消息；图片与文件块都必须已经是存储引用。
    *
-   * 纯文本或不带块的调用不会碰 `ctx.attachments`；只有出现内联图片时才要求
-   * 服务存在，缺失时明确报错。已经带引用的图片块原样保留，因此从日志派生的
-   * 消息可以再次写回。
+   * 本层不读也不写 `ctx.attachments`：字节在调用前由附件 provider 存好。已经
+   * 带引用的块原样保留，因此从日志派生的消息可以再次写回。
    * @param input - 扁平文本与可选内容块。
    * @param options - 可选的派生历史表面替换。
    * @returns 已提交的 `user/message` event。
@@ -295,7 +294,7 @@ export class Record {
     input: UserMessageInput,
     options: AppendOptions = {},
   ): Promise<RecordEvent<'user/message'>> {
-    const blocks = await this.normalizeBlocks(input.blocks)
+    const blocks = this.normalizeBlocks(input.blocks)
     return this.append('user/message', {
       content: input.content,
       ...(blocks === undefined ? {} : { blocks }),
@@ -303,17 +302,16 @@ export class Record {
   }
 
   /**
-   * 把用户消息块里的内联图片归一成附件引用，并校验文件引用。
+   * 校验用户消息块：文本原样保留，图片与文件都必须已经是存储引用。
    *
-   * 图片的内联 base64 会被 `ctx.attachments.put()` 换成引用；文件必须已经是
-   * `ctx.attachments.putFile()` 给出的完整引用（本层不接收文件字节）。没有给
-   * 块时返回 undefined，派生消息因此保持只带 `content`。
+   * 本层不再接受内联图片字节，也不落盘：调用方要先用 `ctx.attachments.put()`
+   * 存成引用再写日志。没有给块时返回 undefined，派生消息因此保持只带 `content`。
    * @param blocks - 调用方给的内容块。
    * @returns 只含文本、图片引用与文件引用的块；没有给块时为 undefined。
    */
-  private async normalizeBlocks(
+  private normalizeBlocks(
     blocks: readonly UserMessageBlockInput[] | undefined,
-  ): Promise<readonly MessageBlock[] | undefined> {
+  ): readonly MessageBlock[] | undefined {
     if (blocks === undefined) return undefined
     const normalized: MessageBlock[] = []
     for (const block of blocks) {
@@ -325,26 +323,14 @@ export class Record {
         normalized.push({ type: 'file', attachment: normalizeFileRef(block.attachment) })
         continue
       }
-      if ('attachment' in block) {
-        normalized.push({ type: 'image', attachment: block.attachment })
-        continue
-      }
-      const attachments = this.store.attachments()
-      if (attachments === undefined) {
+      const attachment = (block as unknown as { attachment?: unknown }).attachment
+      if (attachment === undefined) {
         throw new Error(
-          'user message contains an inline image but no attachment service is mounted (ctx.attachments); '
-            + 'mount an attachment provider or pass an attachment reference',
+          'user message image blocks must carry an attachment reference; inline base64 is no longer accepted — '
+            + 'store the image first (ctx.attachments.put()) and pass the reference',
         )
       }
-      const name = 'name' in block ? block.name : undefined
-      normalized.push({
-        type: 'image',
-        attachment: await attachments.put({
-          mediaType: block.mediaType,
-          data: block.data,
-          ...(name === undefined ? {} : { name }),
-        }),
-      })
+      normalized.push({ type: 'image', attachment: attachment as ImageAttachmentRef })
     }
     return normalized
   }

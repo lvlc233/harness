@@ -37,8 +37,10 @@ function insideRoot(root: string, path: string): string {
 
 /** 本地文件系统 provider。 */
 export class LocalFsProvider extends FsService {
-  private readonly root: string
+  private readonly rootPath: string
   private readonly readOnly: boolean
+  /** 工作区根；让 consumer 能用同一套根语义约束模型给的路径。 */
+  readonly root = (): string => this.rootPath
 
   /**
    * @param ctx - 拥有该 service 的 context。
@@ -46,7 +48,7 @@ export class LocalFsProvider extends FsService {
    */
   constructor(ctx: Context, options: LocalFsOptions) {
     super(ctx)
-    this.root = resolve(options.root)
+    this.rootPath = resolve(options.root)
     this.readOnly = options.readOnly === true
   }
 
@@ -57,7 +59,7 @@ export class LocalFsProvider extends FsService {
    * @returns 内容。
    */
   async read(path: string, maxBytes: number): Promise<Uint8Array> {
-    const target = insideRoot(this.root, path)
+    const target = insideRoot(this.rootPath, path)
     const info = await stat(target)
     if (!info.isFile()) throw new Error(`"${path}" is not a file`)
     if (info.size > maxBytes) throw new Error(`"${path}" is ${info.size} bytes; limit is ${maxBytes}`)
@@ -71,7 +73,7 @@ export class LocalFsProvider extends FsService {
    */
   async write(path: string, data: Uint8Array): Promise<void> {
     if (this.readOnly) throw new Error('filesystem is read-only')
-    const target = insideRoot(this.root, path)
+    const target = insideRoot(this.rootPath, path)
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, data)
   }
@@ -82,7 +84,7 @@ export class LocalFsProvider extends FsService {
    * @returns 排序后的目录项。
    */
   async list(path: string): Promise<readonly FsEntry[]> {
-    const target = insideRoot(this.root, path)
+    const target = insideRoot(this.rootPath, path)
     const entries = await readdir(target, { withFileTypes: true })
     return Object.freeze(entries
       .map((entry) => ({ name: entry.name, directory: entry.isDirectory(), ...(entry.isSymbolicLink() ? { symlink: true } : {}) }))
@@ -95,7 +97,7 @@ export class LocalFsProvider extends FsService {
    * @returns 文件状态。
    */
   async stat(path: string): Promise<FsStat> {
-    const target = insideRoot(this.root, path)
+    const target = insideRoot(this.rootPath, path)
     const info = await stat(target)
     return { isFile: info.isFile(), isDirectory: info.isDirectory(), size: info.size, mtimeMs: info.mtimeMs }
   }

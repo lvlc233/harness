@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tool-subagent` registers the model-facing `delegate` tool. A tool call carries `{ prompt, label?, provider? }`; the tool resolves the calling agent from `ToolExecutionContext.caller`, starts one subagent activation, waits for its result, and disposes the activation before returning the child's final text. It is one-shot by design: the model gets an answer, not a live handle.
+`@new-harness/tool-subagent` registers the model-facing subagent tools: `delegate` (one-shot) plus `subagent_start` / `subagent_send` / `subagent_stop` for multi-turn children. `delegate` carries `{ prompt, label?, provider? }`; it resolves the calling agent from `ToolExecutionContext.agent`, starts one activation, waits for the result, and disposes the activation before returning the child's final text. The control tools keep the activation alive and hand the model a `childId` instead of a handle.
 
 ## Table of Contents
 
@@ -55,6 +55,8 @@ await ctx.use(SubagentDelegateTool)
 
 The loop passes the calling agent automatically; a direct `ctx.tools.execute()` call must pass `{ agent: <Agent> }`.
 
+The multi-turn path is explicit: `subagent_start { prompt, label?, preset?, model? }` returns `childId=<id>` plus the first reply; `subagent_send { childId, content }` adds a turn and waits; `subagent_stop { childId }` disposes the activation. Only `delegate` is one-shot.
+
 ## Understand the implementation
 
 ### Caller resolution
@@ -79,7 +81,7 @@ Invalid input, missing caller, dead caller, provider errors, and child failures 
 
 ### What the model sees
 
-A `delegate` tool with `prompt` and optional `label` / `provider`. The result is the child's final text. The model does not see the child's record, tools, or intermediate steps.
+A one-shot `delegate` tool with `prompt` and optional `label` / `provider`; its result is the child's final text. The control tools (`subagent_start` / `subagent_send` / `subagent_stop`) expose a `childId` so the model can continue or stop the child. The model does not see the child's record, tools, or intermediate steps.
 
 ### Token effect
 
@@ -91,12 +93,12 @@ None; the parent's cached prefix is unchanged until the tool result is appended.
 
 ## Known Limitations and Deferred Work
 
-- **One-shot only.** The activation is disposed before returning, so the model cannot send follow-ups to the same child.
-- **Blocks until done.** A long child turn holds the tool call open; there is no background activation mode.
+- **`delegate` is one-shot; continuations use the control tools.** `delegate` disposes its activation before returning. `subagent_start` keeps the activation alive and returns `childId`; `subagent_send` / `subagent_stop` operate on that id. Live child ids are per tool instance, so a restart or unmount forgets them.
+- **Blocking results.** `delegate`, `subagent_start`, and `subagent_send` all wait for the child's reply; there is no background activation mode.
 - **Text result only.** `outputSchema` and structured results are not exposed.
 - **Provider defaults to the first registered.** There is no per-agent provider preference.
-- **No cancellation tool.** The model can stop its own tool call, but cannot interrupt another activation.
+- **Stop is explicit.** `subagent_stop` disposes one activation by id; a parent that forgets it leaves the child until the runtime disposes it.
 
 ## Dev Note
 
-This package exists to keep the model-facing adapter separate from the subagent runtime. The runtime owns the tree and disposal; the tool owns schema, caller resolution, and one-shot semantics. If continuation becomes a product requirement, it should be added as control tools (send/wait/interrupt) rather than by making this tool return a handle.
+This package exists to keep the model-facing adapter separate from the subagent runtime. The runtime owns the tree and disposal; the tools own schema, caller resolution, and the one-shot `delegate` contract. Multi-turn control is exposed through the `subagent_start` / `subagent_send` / `subagent_stop` tools rather than by making `delegate` return a handle.

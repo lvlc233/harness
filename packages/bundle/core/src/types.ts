@@ -167,7 +167,12 @@ export interface HarnessOptions {
   readonly ask?: AskUser
   /** 可选的 web 搜索后端；没有时不注册 web_search。 */
   readonly search?: WebSearch
-  /** shell 命令的审批函数；缺省直接放行。 */
+  /**
+   * shell 命令的审批函数；缺省时按拒绝处理（未配置不等于允许）。
+   *
+   * preset 写了 `approval` 时，这个函数只用于 `ask` 分支；`allow`/`deny` 规则
+   * 仍由 preset 决定。受信自动化要放行命令必须显式传入。
+   */
   readonly approve?: ShellApprover
   /** 测试或自定义后端用：替换 provider 工厂。 */
   readonly llmFactory?: ProviderFactory

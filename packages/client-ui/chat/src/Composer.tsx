@@ -57,8 +57,6 @@ const permissionOptions: Array<{
 // 无会话（hero 首屏）时还没有 session 承载运行配置；store 用 draft* 记住这些
 // 选择，并在首条消息创建会话时写进服务端运行，所以这里按草稿值展示且可编辑。
 const slashCommands = [
-  { command: '/plan', label: '计划模式', desc: '先拆解目标，产出可审阅的执行计划' },
-  { command: '/compact', label: '压缩上下文', desc: '保留结论，压缩较早的对话与工具输出' },
   { command: '/review', label: '审查变更', desc: '按风险等级检查当前 diff 与缺失的测试' },
   { command: '/test', label: '运行测试', desc: '执行相关测试并附上失败用例' },
   { command: '/init', label: '初始化项目', desc: '生成 AGENTS.md 与项目级规则' },
@@ -94,7 +92,6 @@ export function Composer({
   const draft = useUIStore((state) => state.composerDraft)
   const attachments = useUIStore((state) => state.composerAttachments)
   const mentions = useUIStore((state) => state.composerMentions)
-  const planMode = useUIStore((state) => state.planMode)
   const draftModel = useUIStore((state) => state.draftModel)
   const draftEffort = useUIStore((state) => state.draftEffort)
   const draftPermission = useUIStore((state) => state.draftPermission)
@@ -103,15 +100,11 @@ export function Composer({
   const removeAttachment = useUIStore((state) => state.removeAttachment)
   const addMention = useUIStore((state) => state.addMention)
   const removeMention = useUIStore((state) => state.removeMention)
-  const setPlanMode = useUIStore((state) => state.setPlanMode)
   const setModel = useUIStore((state) => state.setModel)
   const setEffort = useUIStore((state) => state.setEffort)
-  const setPermission = useUIStore((state) => state.setPermission)
   const sendMessage = useUIStore((state) => state.sendMessage)
   const stopRun = useUIStore((state) => state.stopRun)
-  const compactContext = useUIStore((state) => state.compactContext)
   const pushToast = useUIStore((state) => state.pushToast)
-  const permissionUpdates = useUIStore((state) => state.service.permissionUpdates === true)
 
   const session = sessions.find((entry) => entry.id === activeSessionId)
   // 没有 activeSession 时是 hero 首屏：输入框仍然可用，store 会在首条消息时建会话。
@@ -223,11 +216,8 @@ export function Composer({
   const permission: PermissionMode = session?.permission ?? draftPermission
   const running = session?.status === 'running'
   const waiting = session?.status === 'waiting'
-  // 与 store.setPermission 同一判据：有活跃运行且服务端支持 PATCH 时才即时生效；
-  // 否则服务端在创建运行时就固定了权限，切换只影响下一次运行。
+  // 有活跃运行（进行中或等待）时切换权限只影响下一次运行：服务端在创建运行时固定权限。
   const liveRun = Boolean(session?.runId) && (running || waiting)
-  const livePermission = liveRun && permissionUpdates
-  const fixedPermission = liveRun && !permissionUpdates
   const pendingQuestion = session?.messages.some(
     (item) => item.kind === 'question' && item.question.status === 'pending',
   ) ?? false
@@ -244,9 +234,7 @@ export function Composer({
     ? pendingQuestion
       ? '回答 Harness 的问题…'
       : '等待批准或选择后继续…'
-    : planMode
-      ? '描述目标，Harness 会先给出计划…'
-      : '给 Harness 下达任务…'
+    : '给 Harness 下达任务…'
   // 不再用 textarea 原生 placeholder：有输入法时浏览器会把插入点画到 placeholder
   // 文本之后。改成覆盖层自己画，空草稿且非 IME 组合时才显示。
   const showPlaceholder = draft.length === 0 && !composing
@@ -407,14 +395,6 @@ export function Composer({
   }
 
   const insertSlash = (command: string) => {
-    if (command === '/compact') {
-      compactContext()
-      setDraft('')
-      setMenu(null)
-      focusInput('start')
-      return
-    }
-    if (command === '/plan') setPlanMode(true)
     setDraft(`${command} `)
     setMenu(null)
     focusInput('end')
@@ -448,9 +428,8 @@ export function Composer({
   }
 
   const choosePermission = (next: PermissionMode) => {
-    // 写 session/草稿、运行中 PATCH 与 toast 都由 store 负责：支持动态权限且有
-    // 活跃运行时 store 会发「本次运行立即生效」，其它情况不发 toast、按下次运行处理。
-    setPermission(next)
+    // 权限模式当前不随 /api/chat 发送；控件已删除，保留函数只为兼容旧调用。
+    void next
     setMenu(null)
   }
 
@@ -485,7 +464,7 @@ export function Composer({
         )}
 
         <div
-          className={cn('composer', planMode && 'plan-mode', dragging && 'dragging')}
+          className={cn('composer', dragging && 'dragging')}
           onDragOver={(event) => {
             event.preventDefault()
             setDragging(true)
@@ -702,27 +681,16 @@ export function Composer({
                 </Menu>
               </div>
 
-              <button
-                type="button"
-                className="composer-toggle"
-                data-active={planMode}
-                disabled={waiting}
-                onClick={() => setPlanMode(!planMode)}
-                title="计划模式：先产出计划，批准后再执行"
-              >
-                <ListTree size={14} />
-                计划
-                {planMode && <Check size={10} />}
-              </button>
-            </div>
+              </div>
 
             <div className="composer-run">
-              {/* 模型 / 强度 / 权限属于发送配置，和右侧发送动作之间留一条细线分隔。
-                  无会话时它们还没有承载对象，按服务端首条运行的默认值只读展示。 */}
+              {/* 模型 / 强度 / 权限当前不随 /api/chat 发送，先整块隐藏；等请求契约
+                  支持这些字段后再恢复。隐藏而非只读，避免看起来能改。 */}
               <div
                 className="composer-config"
+                aria-hidden="true"
                 style={{
-                  display: 'flex',
+                  display: 'none',
                   alignItems: 'center',
                   gap: 1,
                   paddingRight: 5,
@@ -826,13 +794,7 @@ export function Composer({
                     type="button"
                     className={cn('composer-pill', permission === 'full' && 'danger')}
                     disabled={waiting}
-                    title={
-                      livePermission
-                        ? '切换后立即对本次运行生效'
-                        : fixedPermission
-                          ? '本次运行的权限已固定，切换在下次运行生效'
-                          : '权限模式'
-                    }
+                    title="权限模式"
                     onClick={() => setMenu(menu === 'permission' ? null : 'permission')}
                   >
                     {permission === 'ask' ? (
@@ -882,28 +844,6 @@ export function Composer({
                         </button>
                       )
                     })}
-                    {livePermission && (
-                      <div
-                        className="menu-foot"
-                        data-tone="success"
-                        role="note"
-                        style={{ ...permissionNoteStyle, color: 'var(--success)' }}
-                      >
-                        <ShieldCheck size={11} style={{ flex: 'none', marginTop: 1 }} />
-                        <span>切换后立即对本次运行生效。</span>
-                      </div>
-                    )}
-                    {fixedPermission && (
-                      <div
-                        className="menu-foot"
-                        data-tone="warning"
-                        role="note"
-                        style={{ ...permissionNoteStyle, color: 'var(--warning)' }}
-                      >
-                        <Shield size={11} style={{ flex: 'none', marginTop: 1 }} />
-                        <span>服务端当前在运行创建后就固定权限，本次切换在下次运行生效。</span>
-                      </div>
-                    )}
                     {hero && (
                       <div
                         className="menu-foot"
@@ -938,7 +878,7 @@ export function Composer({
 
               <button
                 type="button"
-                className={cn('send-btn', running ? 'stop' : planMode && 'plan')}
+                className={cn('send-btn', running && 'stop')}
                 onClick={submit}
                 disabled={!running && disabled}
                 aria-label={running ? '停止运行' : '发送消息'}

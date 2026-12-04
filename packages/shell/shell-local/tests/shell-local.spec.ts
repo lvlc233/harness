@@ -25,6 +25,7 @@ async function boot() {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-local-'))
   const ctx = new Context()
   new LocalSubprocessProvider(ctx)
+  new LocalSandboxProvider(ctx, { root: cwd })
   const provider = new LocalShellProvider(ctx, { cwd, timeoutMs: 5000 })
   return { ctx, cwd, provider }
 }
@@ -120,9 +121,22 @@ class FakeSubprocess extends SubprocessService {
 test('8) shell 可以跑在假的 subprocess provider 上', async () => {
   const ctx = new Context()
   new FakeSubprocess(ctx)
+  new LocalSandboxProvider(ctx, { root: process.cwd() })
   const provider = new LocalShellProvider(ctx, { cwd: process.cwd() })
   const result = await provider.run({ command: 'anything' })
   assert.equal(result.exitCode, 0)
   assert.match(result.output, /FAKE/)
+  await ctx.fiber.dispose()
+})
+
+test('9) 没有 sandbox provider 时不执行命令', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-nosandbox-'))
+  const ctx = new Context()
+  new LocalSubprocessProvider(ctx)
+  const provider = new LocalShellProvider(ctx, { cwd })
+  const result = await provider.run({ command: 'node -e "console.log(1)"' })
+  assert.equal(result.exitCode, 126)
+  assert.match(result.output, /no sandbox provider mounted/)
+  assert.doesNotMatch(result.output, /^1$/m)
   await ctx.fiber.dispose()
 })

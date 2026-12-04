@@ -179,26 +179,28 @@ test('4) 重复 seq：点名重复的两条事件与类型', () => {
   assert.equal(report.ok, false)
 })
 
-test('5) 旧会话没有生命周期与请求事件：不抛异常，给出可读降级', () => {
+test('5) 没有请求证据的日志：判失败，不伪装成可回放', () => {
   const report = buildReplay([
     event(0, 'user/message', { content: 'hi' }),
     event(1, 'assistant/message', { content: 'hello' }),
   ])
-  assert.equal(report.ok, true)
+  assert.equal(report.ok, false)
   assert.equal(report.turns.length, 1)
   assert.deepEqual(report.requests, [])
-  assert.match(report.degraded.join('\n'), /no turn\/start events \(legacy session\)/)
-  assert.match(report.degraded.join('\n'), /no request\/header events \(legacy session\); 0 step\(s\) recorded/)
+  assert.deepEqual(report.degraded, [])
   const rebuilt = report.checks.find((entry) => entry.id === 'request/rebuild')!
-  assert.equal(rebuilt.ok, true)
-  assert.match(rebuilt.detail, /legacy session/)
+  assert.equal(rebuilt.ok, false)
+  assert.match(rebuilt.detail, /no request\/header or request\/snapshot events/)
+  const closed = report.checks.find((entry) => entry.id === 'turn/closed')!
+  assert.equal(closed.ok, false)
+  assert.match(closed.detail, /no turn\/start events/)
 
   const empty = buildReplay([])
-  assert.equal(empty.ok, true)
+  assert.equal(empty.ok, false)
   assert.deepEqual(empty.degraded, ['the log is empty; nothing to replay'])
   assert.deepEqual(empty.turns, [])
 
-  // 有 request/header 但没有 request/snapshot（快照写入之前的会话）：同样是「旧」不是「坏」。
+  // 有 request/header 但没有 request/snapshot（快照写入之前的会话）：同样不可回放。
   const preSnapshot = buildReplay([
     event(0, 'turn/start', { input: 'hi' }),
     event(1, 'user/message', { content: 'hi' }),
@@ -207,12 +209,49 @@ test('5) 旧会话没有生命周期与请求事件：不抛异常，给出可�
     event(4, 'assistant/attempt', { step: 1, outcome: 'failed', error: 'deepseek api key is missing' }),
     event(5, 'turn/end', { steps: 1, outcome: 'failed' }),
   ])
-  assert.equal(preSnapshot.ok, true)
+  assert.equal(preSnapshot.ok, false)
   assert.deepEqual(preSnapshot.requests, [])
-  assert.match(preSnapshot.degraded.join('\n'), /1 request\/header event\(s\) but no request\/snapshot events/)
   const preCheck = preSnapshot.checks.find((entry) => entry.id === 'request/rebuild')!
-  assert.equal(preCheck.ok, true)
-  assert.match(preCheck.detail, /session predates request snapshots/)
+  assert.equal(preCheck.ok, false)
+  assert.match(preCheck.detail, /no request\/snapshot events/)
+})
+
+test('5b) 请求构造阶段失败的步：notSent 不污染 ok；completed 轮缺请求仍失败', () => {
+  const recorded = [
+    event(0, 'turn/start', { input: 'ok' }),
+    event(1, 'user/message', { content: 'ok' }),
+    event(2, 'step/start', { index: 1 }),
+    event(3, 'request/header', { step: 1, ...ROUTE }),
+    snapshotEvent(4, 1, snapshot()),
+    event(5, 'assistant/message', { content: 'done' }),
+    event(6, 'step/end', { index: 1, toolCalls: 0 }),
+    event(7, 'turn/end', { steps: 1, outcome: 'completed' }),
+    event(8, 'turn/start', { input: 'fail' }),
+    event(9, 'user/message', { content: 'fail' }),
+    event(10, 'step/start', { index: 1 }),
+    event(11, 'step/end', { index: 1, toolCalls: 0, outcome: 'failed', error: 'boom' }),
+    event(12, 'turn/end', { steps: 1, outcome: 'failed' }),
+  ]
+  const report = buildReplay(recorded)
+  assert.equal(report.ok, true)
+  assert.equal(report.requests.length, 1)
+  assert.deepEqual(report.notSent, [{
+    turn: 2,
+    step: 1,
+    outcome: 'failed',
+    error: 'boom',
+  }])
+  const check = report.checks.find((entry) => entry.id === 'request/rebuild')!
+  assert.equal(check.ok, true)
+  assert.match(check.detail, /1 step\(s\) not sent/)
+
+  // 没有 step/end 终态就不算「未发出请求」：缺请求证据由 request/rebuild 判失败。
+  const missingEnd = buildReplay(recorded.filter((item) => item.seq !== 11))
+  assert.equal(missingEnd.ok, false)
+  assert.deepEqual(missingEnd.notSent, [])
+  const missingCheck = missingEnd.checks.find((entry) => entry.id === 'request/rebuild')!
+  assert.equal(missingCheck.ok, false)
+  assert.match(missingCheck.detail, /without a rebuildable request/)
 })
 
 test('6) expect 不满足记失败，满足则多出一条 ok 的 check', () => {
@@ -287,8 +326,9 @@ test('9) renderReplay 的文本报告：摘要、每步请求、checks 与 degra
     event(0, 'user/message', { content: 'hi' }),
     event(1, 'assistant/message', { content: 'hello' }),
   ], { sessionId: 'old' }))
-  assert.match(legacy, /^replay old {2}mode=verify {2}ok=true/)
+  assert.match(legacy, /^replay old {2}mode=verify {2}ok=false/)
   assert.match(legacy, /turn 1 {2}input="hi"/)
-  assert.match(legacy, /degraded\n {2}- no turn\/start events/)
-  assert.match(legacy, /no request\/header events \(legacy session\)/)
+  assert.match(legacy, /FAIL {2}request\/rebuild/)
+  assert.match(legacy, /FAIL {2}turn\/closed/)
+  assert.match(legacy, /degraded\n {2}\(none\)/)
 })

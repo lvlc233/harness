@@ -1,5 +1,5 @@
 /**
- * 扩展视图：MCP 服务器、技能、钩子与自动化。
+ * 扩展视图：MCP 服务器、技能与钩子；自动化在 tasks 视图。
  *
  * @module @new-harness/client-ui-extensions
  */

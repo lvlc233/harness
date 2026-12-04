@@ -66,6 +66,17 @@ export interface ResolvedProfile {
   readonly bundles: readonly string[]
   /** 组装期行覆盖；缺省空数组。 */
   readonly compose: readonly ComposeOverride[]
+  /**
+   * 清单里 `rows[]` 的挂载补丁，由 `loadProfile()` 从用户行派生。
+   *
+   * 和 {@link compose} 同形、同一条覆盖链：`rows[]` 的 `config` / `disabled`
+   * 对已加载 bundle 里的同名行生效，`compose` 排在它后面（同 id 时 `compose`
+   * 胜）。`rows[]` 里 `route` / `retries` / `preset` 这类 bundle 没有的 id
+   * 只走选项通道，不进这里。缺省或空数组表示用户没写行覆盖。
+   *
+   * 字段可选：其它包（`eval`）和测试会直接写字面量，缺省按空数组处理。
+   */
+  readonly rowOverrides?: readonly ComposeOverride[]
   /** 基线行加上用户覆盖后的最终行。 */
   readonly rows: readonly ProfileRow[]
   /** 未知行、重复行等不影响解析的提示。 */

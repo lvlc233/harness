@@ -11,15 +11,13 @@ export type ThemeMode = 'dark' | 'light'
 export type AccentName = 'ember' | 'moss' | 'tide'
 export type Density = 'compact' | 'comfortable'
 export type ViewId = 'chat' | 'files' | 'tasks' | 'insights' | 'extensions'
-export type InspectorTab = 'activity' | 'files' | 'changes' | 'context'
+export type InspectorTab = 'activity' | 'files' | 'changes' | 'context' | 'subagents'
 export type SettingsTab =
   | 'general'
   | 'appearance'
   | 'models'
+  | 'modes'
   | 'permissions'
-  | 'mcp'
-  | 'skills'
-  | 'hooks'
   | 'shortcuts'
   | 'data'
 export type PermissionMode = 'ask' | 'auto' | 'full'
@@ -194,6 +192,8 @@ export interface ChatAssistantItem {
   citations?: Source[]
   /** 模型回复里带回的图片；实时与历史回放都还原成同一附件形状。 */
   attachments?: Attachment[]
+  /** 产生这条回复的构成模式节点；历史回放从 `step/start` 取，实时没有。 */
+  phase?: { readonly kind: string; readonly node?: string }
 }
 export interface ChatReasoningItem {
   kind: 'reasoning'
@@ -279,6 +279,10 @@ export interface Session {
   model: string
   effort: Effort
   permission: PermissionMode
+  /** 创建会话时使用的构成模式名；草稿会话没有。 */
+  mode?: string
+  /** 会话头里的骨架节点快照；省略表示默认 react。 */
+  skeleton?: readonly { readonly id?: string; readonly kind?: string }[]
   tokens: { input: number; output: number }
   contextUsed: number
   contextWindow: number
@@ -299,8 +303,6 @@ export interface ServiceState {
   status: 'connecting' | 'connected' | 'offline'
   model: string
   error?: string
-  /** The service accepts live permission updates during an active run. */
-  permissionUpdates?: boolean
 }
 
 export interface FileNode {
@@ -316,14 +318,6 @@ export interface FileNode {
   deleted?: boolean
 }
 
-export interface UsageDay {
-  day: string
-  input: number
-  output: number
-  cache: number
-  sessions: number
-}
-
 export interface ModelInfo {
   id: string
   name: string
@@ -335,42 +329,6 @@ export interface ModelInfo {
   isDefault?: boolean
   latency?: string
   note?: string
-}
-
-export interface McpServer {
-  id: string
-  name: string
-  transport: 'stdio' | 'http' | 'sse'
-  status: 'connected' | 'error' | 'disabled' | 'connecting'
-  tools: string[]
-  resources: number
-  prompts: number
-  version: string
-  description: string
-  lastError?: string
-  command?: string
-}
-
-export interface Skill {
-  id: string
-  name: string
-  description: string
-  command: string
-  enabled: boolean
-  source: string
-  updatedAt: string
-  category: string
-  uses: number
-}
-
-export interface Hook {
-  id: string
-  name: string
-  event: string
-  action: string
-  enabled: boolean
-  lastRun?: string
-  description: string
 }
 
 export interface Automation {

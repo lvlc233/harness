@@ -57,7 +57,7 @@ lazy 包装让视图留在自己的 chunk 里，宿主在主区域行外面套 S
 
 ## Known Limitations and Deferred Work
 
-- 假定仓库里已经有任务列表；它自己不发请求。
+- **只有演示数据。** 任务列表来自客户端 seed；这个视图不请求后端，行是只读的（标题标了 `DEMO`）。
 - 导出走下载工具写文本文件，不上传。
 
 ## Dev Note

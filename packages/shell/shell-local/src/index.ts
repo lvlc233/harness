@@ -1,8 +1,9 @@
 /**
  * 本地 shell provider：通过 `ctx.subprocess` 启动命令并聚合输出。
  *
- * 合并 stdout/stderr，超时与取消都会 kill；输出按字节上限截断。spawn 前可
- * 经过 `ctx.sandbox`；审批仍属于 consumer。
+ * 合并 stdout/stderr，超时与取消都会 kill；输出按字节上限截断。spawn 前必须
+ * 过 `ctx.sandbox`（per-agent scopedSandbox 优先）：没有 sandbox provider 时
+ * 返回 exit 126 而不是不检查就执行。审批仍属于 consumer。
  *
  * @module @new-harness/shell-local
  */
@@ -77,21 +78,29 @@ export class LocalShellProvider extends ShellService {
     const timeoutMs = Math.min(request.timeoutMs ?? this.timeoutMs, this.timeoutMs)
     const maxOutputBytes = Math.min(request.maxOutputBytes ?? this.maxOutputBytes, this.maxOutputBytes)
     const sandbox = request.agent?.scopedSandbox ?? this.sandbox ?? this.ctx.sandbox
+    // 没有可问的 sandbox 就不执行：未配置不等于「不需要检查」。
+    if (sandbox === undefined) {
+      return {
+        exitCode: 126,
+        signal: null,
+        output: 'sandbox unavailable: no sandbox provider mounted; command not run',
+        truncated: false,
+        timedOut: false,
+      }
+    }
     let command = request.command
     let execCwd = cwd
-    if (sandbox !== undefined) {
-      try {
-        const prepared = await sandbox.prepare({ command, cwd })
-        command = prepared.command
-        execCwd = prepared.cwd
-      } catch (error) {
-        return {
-          exitCode: 126,
-          signal: null,
-          output: sandboxDeniedMessage(error),
-          truncated: false,
-          timedOut: false,
-        }
+    try {
+      const prepared = await sandbox.prepare({ command, cwd })
+      command = prepared.command
+      execCwd = prepared.cwd
+    } catch (error) {
+      return {
+        exitCode: 126,
+        signal: null,
+        output: sandboxDeniedMessage(error),
+        truncated: false,
+        timedOut: false,
       }
     }
     return await new Promise<ShellResult>((resolvePromise) => {

@@ -63,7 +63,7 @@ record.events()     // readonly RecordEvent[], frozen, in seq order
 
 `append()` returns the committed `RecordEvent` and assigns `seq` densely from 0, plus one `time` epoch-millisecond timestamp. The payload must round-trip through JSON losslessly: `bigint`, functions, symbols, `undefined` values, non-finite numbers, cycles, sparse array holes, and non-plain objects (`Date`, `Map`, class instances) are rejected with `record event data is not lossless JSON at <path>: <reason>`, and a rejected payload commits nothing.
 
-Besides the three message events, the loop writes durable lifecycle events: `turn/start { input, source? }`, `turn/end { steps, outcome }`, `step/start { index }`, `step/end { index, toolCalls }`, `request/header { step, provider, model, tools? }`, and `assistant/attempt { step, outcome, error? }`. `request/header.tools` lists the tool names that step advertised to the model, in schema order, and is omitted when the step sent no tools — so a log without it keeps its old shape. These events are logged but not projected into model history, so replay can reconstruct turn/step boundaries and each step's model route and tool surface without changing what the model sees.
+Besides the three message events, the loop writes durable lifecycle events: `turn/start { input, source? }`, `turn/end { steps, outcome }`, `step/start { index, phase?, node? }`, `step/end { index, toolCalls }`, `request/header { step, provider, model, tools? }`, and `assistant/attempt { step, outcome, error? }`. `request/header.tools` lists the tool names that step advertised to the model, in schema order, and is omitted when the step sent no tools — so a log without it keeps its old shape. `step/start.phase` is `think`, `react` or `gate` for steps run by a composition mode, and `step/start.node` is the skeleton node id; both are metadata only and do not change what the model sees. These events are logged but not projected into model history, so replay can reconstruct turn/step boundaries and each step's model route and tool surface without changing what the model sees.
 
 ### Derive model history
 
@@ -84,14 +84,15 @@ Three event types have a built-in projection; every other type stays in the log 
 | `assistant/message` (with optional `usage { inputTokens, outputTokens }` and `blocks`) | `{ role: 'assistant', content }`, plus `toolCalls` and `blocks` when the event carries them |
 | `tool/result` (with optional `blocks`) | `{ role: 'tool', callId, content }`, plus `isError: true` and `blocks` when the event has them |
 
-A `user/message` event may carry `blocks` next to `content`: the event's `content` is the flattened text (what titles, search, and old readers use), and `blocks` keeps the ordered pieces so an image or a file survives derivation. Each block is `{ type: 'text', text }`, `{ type: 'image', attachment }`, or `{ type: 'file', attachment }`, where `attachment` is an `ImageAttachmentRef` / `FileAttachmentRef` from `@new-harness/attachment`; the log stores a reference, never base64 or file bytes. Inline images are accepted at write time but must go through the async `appendUserMessage()`, which calls `ctx.attachments.put()` first and commits the resulting reference. Files have no inline form: `appendUserMessage()` accepts only a complete reference produced by `ctx.attachments.putFile()` and rejects a half-filled one instead of committing it:
+A `user/message` event may carry `blocks` next to `content`: the event's `content` is the flattened text (what titles, search, and old readers use), and `blocks` keeps the ordered pieces so an image or a file survives derivation. Each block is `{ type: 'text', text }`, `{ type: 'image', attachment }`, or `{ type: 'file', attachment }`, where `attachment` is an `ImageAttachmentRef` / `FileAttachmentRef` from `@new-harness/attachment`; the log stores a reference, never base64 or file bytes. Images have no inline write path: store the bytes with `ctx.attachments.put()` first and pass the resulting reference to `appendUserMessage()`. Files likewise accept only a complete reference produced by `ctx.attachments.putFile()`, never a half-filled one:
 
 ```text
+const imageRef = await ctx.attachments.put({ mediaType: 'image/png', data: 'iVBORw0KGgo=' })
 await record.appendUserMessage({
   content: 'What is in this picture?',
   blocks: [
     { type: 'text', text: 'What is in this picture?' },
-    { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=' },
+    { type: 'image', attachment: imageRef },
     { type: 'file', attachment: notesRef }, // from ctx.attachments.putFile()
   ],
 })
@@ -100,7 +101,7 @@ await record.appendUserMessage({
 // deriveMessages(): [{ role: 'user', content: 'What is in this picture?', blocks: [...] }]
 ```
 
-Passing an inline image to the synchronous `append()` throws and names `appendUserMessage()`; with no attachment service mounted, an inline image is rejected with `no attachment service is mounted`. `tool/result` and `assistant/message` also accept `blocks` (for example the image references a tool returned), and an inline image block on either is rejected the same way — a tool must store its image through `ctx.attachments.put()` first. A reference-only block needs no service at write time, so derived history can be written back unchanged. Logs restored from before this slice may still contain inline blocks; derivation passes them through unchanged for reading, while every new write goes through the reference path. Plain-text sessions only ever have `content`, so their derived messages are exactly what they were before.
+Passing an inline image to the synchronous `append()` throws and names `appendUserMessage()`; passing one to `appendUserMessage()` is rejected with `inline base64 is no longer accepted` (store it first). `tool/result` and `assistant/message` also accept reference-only `blocks` (for example an image a tool returned) and reject an inline image the same way. A reference-only block needs no service at write time, so derived history can be written back unchanged. Inline image blocks are not part of the event shape anymore.
 
 ### Override a projection
 
@@ -288,7 +289,7 @@ These are current constraints of the contract, not a task backlog.
 - **New event types must be declared through the `/types` subpath.** `RecordEventMap` is declared in `src/types.ts`, which is exported as `@new-harness/record/types`; a declaration merge against the package root does not reach it, because the root only re-exports the interface.
 - **Errors carry no code.** Callers must match message text, which is stable but not machine-readable.
 - **`time` is wall-clock.** Two events committed in the same millisecond share a timestamp; `seq` is the only ordering authority.
-- **Image blocks are attachment references.** The event stores no image bytes; a standalone record has no attachment service, so an inline image is refused rather than silently kept, and reading the bytes back needs the same `ctx.attachments` provider that wrote them.
+- **Image blocks are attachment references.** The event stores no image bytes; inline base64 is not accepted at all (store the bytes through `ctx.attachments.put()` first), and reading them back needs an attachment provider.
 - **File blocks are references only.** There is no inline byte form for files and no normalizing upload path inside the record: `appendUserMessage()` validates the reference shape and rejects half-filled ones; storing the bytes stays the caller's job (`ctx.attachments.putFile()`). Derivation keeps the file block without touching storage.
 - **Only reference blocks are written.** `user/message`, `assistant/message`, and `tool/result` may all carry `blocks`, but an inline image on any of them is refused; images must be stored through an attachment provider first. The loop itself writes text-only assistant replies (the stream has no image events) and passes through the image references a tool returned.
 - **No size limit.** Nothing bounds the log length, the number of records, or the memory a store holds.

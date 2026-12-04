@@ -78,6 +78,8 @@ await harness.dispose()
 
 更底层的入口：
 
+`resolveHarnessOptions()` 是优先级合并的唯一位置，五个入口都调它：profile `rows` → `settings.json` → 显式输入。`settings` 是可选层——`chat`/`run`/`tui` 会传，Web 与 SDK/headless 不读 `settings.json`。`assembleHarnessOptions(options)` 对已经是 `HarnessOptions` 形状的输入（Web host options，或 `createHarness({ profile })` 本身）再合成一遍——`createHarness({ profile })` 因此会按 profile 的 `rows` 补能力开关，入口解析好的选项再传一次也幂等。
+
 ```text
 import { Context } from 'cordis'
 import { composeHarness } from '@new-harness/base'
@@ -130,7 +132,7 @@ system section、环境块、指令、对话历史与工具 schema 每一步都�
 - **compose 不能新增行。** `compose` 只能改 bundle 已导出的行；新行要由导出它的 bundle 提供。
 - **会话之后的行依赖入口。** `title`/`feedback`/`schedule`/`goal` 由 `createHarness()` 挂；只调 `composeHarness()` 不会挂它们。
 - **不能重配置。** `createHarness()` 每进程/会话跑一次；`llm.json`、skills、MCP 服务器与插件都没有热重载。
-- **sandbox 是策略或写限制。** `sandbox-local` 是命令禁用表；`windows-low` 限制写但不限读与网络。文件工具守住工作目录边界；shell 执行审批钩子放行的命令。
+- **sandbox 是策略或写限制。** `sandbox-local` 是命令禁用表；`windows-low` 限制写但不限读与网络。文件工具守住工作目录边界；shell 只有在审批钩子放行且 `sandbox.prepare()` 接受 cwd/命令之后才执行。
 - **内置 provider 集合固定。** DeepSeek、Anthropic 与一个 OpenAI 兼容 provider；换厂商要 `llmFactory` 或新适配器。
 - **provider 配置坏了也不阻断启动。** 所有诊断都是 `llmWarnings` 上的 warning；校验失败的 provider 保持 `configured: false` 直到下次 configure 成功。
 

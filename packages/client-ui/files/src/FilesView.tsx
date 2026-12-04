@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Check, ChevronRight, Copy, FileCode2, FileText, Folder, FolderOpen, Search, Terminal, X } from 'lucide-react'
+import { Check, ChevronRight, Copy, FileCode2, FileText, Folder, FolderOpen, Search, X } from 'lucide-react'
 import hljs from '@new-harness/client-ui-core/highlight'
 import { fileLanguage, formatTokens, languageLabel } from '@new-harness/client-ui-core/format'
 import { readHarnessDirectory, readHarnessFile, type HarnessWorkspace } from '@new-harness/client-ui-core/harness-runtime'
@@ -32,7 +32,6 @@ function ProjectFiles({ workspace, projectId, embedded }: { workspace: HarnessWo
   const openFile = useUIStore((state) => state.openFile)
   const closeFile = useUIStore((state) => state.closeFile)
   const setActiveFile = useUIStore((state) => state.setActiveFile)
-  const setTerminalOpen = useUIStore((state) => state.setTerminalOpen)
   const [query, setQuery] = useState('')
   const [mobilePane, setMobilePane] = useState<'tree' | 'editor'>(activeFile ? 'editor' : 'tree')
   const showEmbeddedPreview = embedded && mobilePane === 'editor' && !!activeFile
@@ -119,9 +118,7 @@ function ProjectFiles({ workspace, projectId, embedded }: { workspace: HarnessWo
           <span className="view-path mono">{workspace.path}</span>
         </div>
         <div className="view-actions">
-          <button type="button" className="btn btn-sm" onClick={() => setTerminalOpen(true)}>
-            <Terminal size={12} /> 终端
-          </button>
+          <span className="chip mono">只读</span>
         </div>
       </header>
       <div className="files-layout" data-mobile-pane={activeFile ? mobilePane : 'tree'}>

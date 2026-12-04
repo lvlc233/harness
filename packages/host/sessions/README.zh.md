@@ -64,7 +64,7 @@ await host.dispose()
 ## Known Limitations and Deferred Work
 
 - **只有一个 active id。** 可以同时打开多个 harness，但单 active API 只使用一个。
-- **切换不取消轮次。** 进行中的工作必须由调用方拒绝；API 还需要按会话路由。
+- **切换不取消轮次。** 进行中的工作必须由调用方拒绝；API 的 `x-session-id` 头只选择 harness，不取消它的运行。
 - **没有会话元数据。** 列表属于持久化/API。
 - **不缓存。** 重新打开会新建 harness。
 - **失败不恢复。** create 失败后宿主为空。

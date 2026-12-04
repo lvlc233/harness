@@ -68,7 +68,7 @@ dispose()
 
 ## Known Limitations and Deferred Work
 
-- **只支持 tools。** 没有 resources、prompts、sampling，也没有初始化之外的通知。
+- **只有 tools 与 resources。** 每个服务器的 resources 会变成两个额外工具（`<name>__list_resources`、`<name>__read_resource`）；prompts、sampling 与初始化之外的通知没有实现。
 - **不重连。** 服务器崩溃后它的工具会一直失败，直到重启 harness。
 - **只支持按行分帧。** 不实现 Content-Length 分帧；依赖它的服务器无法工作。
 - **没有按服务器的超时或并发限制。** 只有一个全局 30 秒请求超时。

@@ -15,7 +15,7 @@
 
 import { resolve } from 'node:path'
 import { stderr, stdin, stdout } from 'node:process'
-import { createHarness, DEFAULT_ROUTE } from '@new-harness/base'
+import { createHarness, DEFAULT_ROUTE, resolveHarnessOptions } from '@new-harness/base'
 import type { Harness, HarnessOptions } from '@new-harness/base'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import { getPreset } from '@new-harness/preset'
@@ -23,9 +23,8 @@ import {
   DEFAULT_PROFILE_NAME,
   loadProfile,
   profileDataHome,
-  rowsToOptions,
 } from '@new-harness/profile'
-import type { ProfileRoute, ResolvedProfile } from '@new-harness/profile'
+import type { ResolvedProfile } from '@new-harness/profile'
 import { loadSettings } from '@new-harness/settings'
 import type { Settings } from '@new-harness/settings'
 import { initialState, reduce } from './app.ts'
@@ -158,45 +157,11 @@ export function nonTtyMessage(probe: TtyProbe): string | undefined {
 }
 
 /**
- * 解析最终路由：显式 settings 优先，其次 profile route，最后 createHarness 缺省。
- *
- * 与 `apps/cli/src/harness-options.ts` 同一套优先级：settings 的 provider/model
- * 相当于显式 flag；显式 preset 在场时 profile route 让位，由 preset 决定模型；
- * 等于缺省的 profile route 不传下去，避免挡住 preset 自带的模型。
- * @param provider - settings 里的 provider。
- * @param model - settings 里的模型。
- * @param preset - 最终 preset 名。
- * @param profileRoute - profile 的 route 行。
- * @returns 要传给 createHarness 的 route；交给缺省时为 undefined。
- */
-function resolveRoute(
-  provider: string | undefined,
-  model: string | undefined,
-  preset: string | undefined,
-  profileRoute: ProfileRoute | undefined,
-): HarnessOptions['route'] {
-  if (provider !== undefined || model !== undefined) {
-    return {
-      provider: provider ?? profileRoute?.provider ?? DEFAULT_ROUTE.provider,
-      model: model ?? profileRoute?.model ?? DEFAULT_ROUTE.model,
-    }
-  }
-  if (preset !== undefined || profileRoute === undefined) return undefined
-  if (
-    profileRoute.provider === DEFAULT_ROUTE.provider
-    && profileRoute.model === DEFAULT_ROUTE.model
-  ) {
-    return undefined
-  }
-  return { provider: profileRoute.provider, model: profileRoute.model }
-}
-
-/**
  * 合成 `createHarness` 的选项。
  *
- * 优先级：显式 flag（只有 `--cwd`）> `<home>/settings.json` > profile 行 >
- * createHarness 缺省。profile 行映射成能力选项，route/generation 单独算，避免
- * 展开时把 preset 的选择盖掉。
+ * 三层合并交给 `@new-harness/base` 的 `resolveHarnessOptions()`：profile 行、
+ * `<home>/settings.json`、显式 flag（TUI 只有 `--cwd`）。TUI 属于 CLI 系入口，
+ * 因此读 settings.json；Web 与 SDK/headless 不读。
  * @param args - 命令行选项。
  * @param home - profile 数据根。
  * @param settings - `<home>/settings.json`。
@@ -209,22 +174,16 @@ export function harnessOptions(
   settings: Settings,
   resolved: ResolvedProfile,
 ): HarnessOptions {
-  const capabilities = rowsToOptions(resolved.rows)
-  const { route: profileRoute, generation, ...profileCapabilities } = capabilities
-  const preset = settings.preset ?? capabilities.preset
-  const route = resolveRoute(settings.provider, settings.model, preset, profileRoute)
-  const cwd = args.cwd ?? settings.cwd
-  return {
+  return resolveHarnessOptions({
     profile: resolved,
-    ...profileCapabilities,
-    ...(route === undefined ? {} : { route }),
-    ...(generation === undefined ? {} : { generation }),
-    ...(cwd === undefined ? {} : { cwd }),
-    home,
-    ...(preset === undefined ? {} : { preset }),
-    ...(args.session === undefined ? {} : { sessionId: args.session }),
-    ...(args.resume ? { resume: true } : {}),
-  }
+    settings,
+    explicit: {
+      ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
+      ...(args.session === undefined ? {} : { sessionId: args.session }),
+      ...(args.resume ? { resume: true } : {}),
+      home,
+    },
+  })
 }
 
 /**

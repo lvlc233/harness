@@ -70,7 +70,7 @@ None.
 
 - **Summary only.** No request headers, model route, usage, or per-step detail.
 - **The event slice is filtered.** `request/snapshot` is dropped on purpose; a consumer that needs the loop's request snapshots must read the record directly (`replayRequests()` in `@new-harness/loop`).
-- **No retry/attempt events.** Failed attempts are not yet modeled.
+- **Attempts are counted, not detailed.** `assistant/attempt` events bump the turn's `attempts` counter; the slice does not expose per-attempt codes or group retries.
 - **Legacy sessions lose lifecycle fields.** Steps/outcome are unavailable.
 - **Linear scan.** Every call re-reads every event.
 - **No caching.** Hosts may memoize by last seq.

@@ -33,8 +33,9 @@ import { renderEvalReport, runFixtures } from '@new-harness/eval'
 import { runStdioRpc } from '@new-harness/sdk-rpc'
 import { createTavilySearch } from '@new-harness/search-tavily'
 import { createSearxngSearch } from '@new-harness/search-searxng'
-import { loadPresets } from '@new-harness/preset'
-import { DEFAULT_PROFILE_NAME, dumpConfig, dumpConfigSchema, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, removeBundle, resolveComposeRows, rowsToOptions, syncProfile, watchProfile } from '@new-harness/profile'
+import { loadPresets, getPreset, readPresetFile } from '@new-harness/preset'
+import type { Preset } from '@new-harness/preset'
+import { DEFAULT_PROFILE_NAME, dumpConfig, dumpConfigSchema, dumpProfile, installBundle, listProfileBundles, loadBundles, loadProfile, profileDataHome, profileOverrides, removeBundle, resolveComposeRows, syncProfile, watchProfile } from '@new-harness/profile'
 import type { ResolvedProfile } from '@new-harness/profile'
 import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
@@ -123,6 +124,35 @@ function discoveryErrorOf(error: unknown): { code: string; message: string } {
 }
 
 /**
+ * 渲染一份模式的骨架摘要；`modes validate` / `--json` 之外的作者面都用它。
+ * @param mode - 已解析的模式。
+ * @returns 多行文本，不含结尾换行。
+ */
+function renderMode(mode: Preset): string {
+  const lines: string[] = [
+    `mode ${mode.name}${mode.builtin === true ? ' (builtin)' : ''}`,
+  ]
+  if (mode.description !== undefined) lines.push(`  ${mode.description}`)
+  const skeleton = mode.skeleton ?? [{ id: 'step1', kind: 'react' as const }]
+  lines.push(`  skeleton: ${skeleton.length} node(s)`)
+  for (const node of skeleton) {
+    const parts = [`  - ${node.id}  ${node.kind}`]
+    if (node.kind === 'think' || node.kind === 'gate') parts.push(oneLine(node.prompt, 96))
+    if (node.kind === 'gate') {
+      parts.push(`routes=${Object.entries(node.routes).map(([decision, target]) => `${decision}->${target}`).join(',')}`)
+    }
+    if (node.kind !== 'stop') {
+      if (node.model !== undefined) parts.push(`model=${node.model}`)
+      if (node.tools !== undefined) parts.push(`tools=${JSON.stringify(node.tools)}`)
+      if (node.maxSteps !== undefined) parts.push(`maxSteps=${node.maxSteps}`)
+      if (node.next !== undefined) parts.push(`next=${node.next}`)
+    }
+    lines.push(parts.join('  '))
+  }
+  return lines.join('\n')
+}
+
+/**
  * 把 profile 解析期的 warning 写到 stderr，保持 stdout 可机读。
  * @param warnings - profile warning。
  */
@@ -203,7 +233,6 @@ function createEntryHosts(): EntryHosts {
         throw new Error('headless entry needs a prompt, e.g. dsh <profile> "explain the build"')
       }
       const result = await runHeadless(prompt, {
-        ...rowsToOptions(ctx.profile.rows),
         home: ctx.dataHome,
         cwd: ctx.cwd,
         profile: ctx.profile,
@@ -215,7 +244,6 @@ function createEntryHosts(): EntryHosts {
       if (stdin.isTTY !== true) return
       const { createClient } = await import('@new-harness/sdk')
       const client = await createClient({
-        ...rowsToOptions(ctx.profile.rows),
         home: ctx.dataHome,
         cwd: ctx.cwd,
         profile: ctx.profile,
@@ -311,7 +339,7 @@ async function main(): Promise<void> {
     const bundles = profile.dir === undefined
       ? await loadBundles(profile.bundles)
       : await loadBundles(profile.bundles, { baseDir: profile.dir })
-    const compose = resolveComposeRows(bundles, profile.compose)
+    const compose = resolveComposeRows(bundles, profileOverrides(bundles, profile))
     writeProfileWarnings(compose.warnings)
     if (parsed.dumpConfig) {
       stdout.write(dumpConfig(profile, compose) + '\n')
@@ -390,18 +418,63 @@ async function main(): Promise<void> {
     return
   }
   if (parsed.command === 'modes') {
+    if (parsed.action === 'show') {
+      const name = parsed.name!
+      if (parsed.json) {
+        const mode = await getPreset(dataHome, name)
+        stdout.write(JSON.stringify({
+          name: mode.name,
+          description: mode.description,
+          builtin: mode.builtin === true,
+          skeleton: mode.skeleton ?? null,
+        }, null, 2) + '\n')
+      } else {
+        stdout.write(await readPresetFile(dataHome, name))
+      }
+      return
+    }
+    if (parsed.action === 'validate') {
+      try {
+        const mode = await getPreset(dataHome, parsed.name!)
+        stdout.write(parsed.json
+          ? JSON.stringify({ ok: true, name: mode.name, skeleton: mode.skeleton ?? null }, null, 2) + '\n'
+          : renderMode(mode) + '\n')
+      } catch (error) {
+        stdout.write(parsed.json
+          ? JSON.stringify({ ok: false, name: parsed.name, error: describe(error) }, null, 2) + '\n'
+          : `invalid: ${describe(error)}\n`)
+        process.exitCode = 1
+      }
+      return
+    }
+    if (parsed.action === 'use') {
+      const mode = await getPreset(dataHome, parsed.name!)
+      const next = await saveSettings(dataHome, { preset: mode.name })
+      stdout.write(`default mode: ${mode.name}\n${JSON.stringify(next, null, 2)}\n`)
+      return
+    }
     const modes = await loadPresets(dataHome)
+    if (parsed.json) {
+      stdout.write(JSON.stringify(modes.map((mode) => ({
+        name: mode.name,
+        description: mode.description,
+        builtin: mode.builtin === true,
+        skeleton: mode.skeleton ?? null,
+      })), null, 2) + '\n')
+      return
+    }
     if (modes.length === 0) {
       stdout.write(`no modes in ${dataHome}/presets\n`)
     } else {
       for (const mode of modes) {
-        const bits = [mode.name]
+        const bits = [mode.builtin === true ? `${mode.name} (builtin)` : mode.name]
         if (mode.description !== undefined) bits.push(mode.description)
         if (mode.provider !== undefined || mode.model !== undefined) {
           bits.push(`model=${mode.provider ?? '*'}/${mode.model ?? '*'}`)
         }
         if (mode.readOnly === true) bits.push('readOnly')
         if (mode.maxSteps !== undefined) bits.push(`steps=${mode.maxSteps}`)
+        if (mode.skeleton !== undefined) bits.push(`nodes=${mode.skeleton.length}`)
         if (mode.tools !== undefined) {
           const allow = mode.tools.allow === undefined ? [] : mode.tools.allow
           const deny = mode.tools.deny === undefined ? [] : mode.tools.deny
@@ -647,13 +720,8 @@ async function main(): Promise<void> {
     // 再按它的行把能力选项带进组装，诊断到的 provider 目录才和真正聊天时一致。
     const resolvedProfile = await loadProfile(baseHome, profileName)
     writeProfileWarnings(resolvedProfile.warnings)
-    const { route: profileRoute, ...capabilities } = rowsToOptions(resolvedProfile.rows)
-    const harness = await createHarness({
-      ...capabilities,
-      ...(profileRoute === undefined ? {} : { route: profileRoute }),
-      profile: resolvedProfile,
-      home: dataHome,
-    })
+    // 组装与聊天走同一条路：createHarness 自己按 profile 行补能力开关与 route。
+    const harness = await createHarness({ profile: resolvedProfile, home: dataHome })
     try {
       const listed = harness.ctx.llm.listProviders()
       const providers: ProviderReport[] = []

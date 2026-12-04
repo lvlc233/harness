@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/client-ui-terminal` 放 `TerminalPanel`：底部打印终端行的面板。它导出 lazy 的 `TerminalPanel` 与 `terminal` 浮层行。
+`@new-harness/client-ui-terminal` 放 `TerminalPanel`：底部浮层。当前版本渲染“终端未接入”的空态——没有 shell 通道——并导出 lazy 的 `TerminalPanel` 与 `terminal` 浮层行。
 
 ## Table of Contents
 
@@ -57,7 +57,7 @@ import { TerminalPanel, manifest } from '@new-harness/client-ui-terminal'
 
 ## Known Limitations and Deferred Work
 
-- 面板自己不执行命令，只渲染仓库里已有的行。
+- **没有 shell 通道。** 面板不执行命令，也没有 store 连接；它渲染“终端未接入”的空态。
 - 键盘开关是宿主逻辑，行被禁用后仍然生效。
 
 ## Dev Note

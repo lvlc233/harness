@@ -6,17 +6,13 @@ import type {
   ContextSegment,
   FileChange,
   FileNode,
-  Hook,
   Job,
-  McpServer,
   ModelInfo,
   Notification,
   Project,
   Session,
-  Skill,
   SubAgentRun,
   TerminalLine,
-  UsageDay,
 } from './types'
 
 const now = Date.now()
@@ -333,7 +329,7 @@ const s2Messages: ChatItem[] = [
       toolKind: 'bash',
       reason: '命令会执行项目脚本并写入测试缓存，需要你的批准。',
       detail: '工作目录 G:\\work\\harness',
-      command: 'npm test -- tests/stream.test.ts',
+      command: 'npm run test -- tests/stream.test.ts',
       risk: 'low',
       status: 'pending',
     },
@@ -566,7 +562,7 @@ export const sessionSeed: Session[] = [
     contextUsed: 24600,
     contextWindow: 200000,
     checkpoint: 'checkpoint-14-21',
-    lastEvent: '等待批准 · npm test',
+    lastEvent: '等待批准 · npm run test',
   },
   {
     id: 's3',
@@ -917,204 +913,6 @@ export const automationSeed: Automation[] = [
   },
 ]
 
-export const mcpSeed: McpServer[] = [
-  {
-    id: 'mcp-fs',
-    name: 'filesystem',
-    transport: 'stdio',
-    status: 'connected',
-    tools: ['read_file', 'write_file', 'list_directory', 'search_files', 'move_file', 'get_file_info'],
-    resources: 3,
-    prompts: 2,
-    version: '0.6.2',
-    description: '工作区文件读取与受控写入',
-    command: 'npx -y @modelcontextprotocol/server-filesystem G:\\work\\harness',
-  },
-  {
-    id: 'mcp-gh',
-    name: 'github',
-    transport: 'http',
-    status: 'connected',
-    tools: [
-      'search_repositories',
-      'get_issue',
-      'list_pull_requests',
-      'get_pull_request_diff',
-      'create_issue',
-      'create_pull_request',
-      'list_commits',
-      'get_file_contents',
-      'search_code',
-      'list_branches',
-      'get_workflow_run',
-      'list_releases',
-      'get_user',
-      'create_review',
-    ],
-    resources: 0,
-    prompts: 4,
-    version: '1.4.0',
-    description: '仓库、Issue、PR 与 Actions',
-    command: 'https://mcp.github.com/mcp',
-  },
-  {
-    id: 'mcp-pw',
-    name: 'playwright',
-    transport: 'stdio',
-    status: 'error',
-    tools: ['browser_navigate', 'browser_click', 'browser_snapshot', 'browser_take_screenshot', 'browser_evaluate'],
-    resources: 0,
-    prompts: 0,
-    version: '0.3.1',
-    description: '浏览器自动化与截图',
-    lastError: "browserType.launch: Executable doesn't exist at C:\\ms-playwright\\chromium-1208",
-    command: 'npx -y @playwright/mcp',
-  },
-  {
-    id: 'mcp-pg',
-    name: 'postgres',
-    transport: 'stdio',
-    status: 'disabled',
-    tools: ['query', 'list_tables', 'describe_table', 'list_schemas', 'explain'],
-    resources: 5,
-    prompts: 1,
-    version: '0.2.0',
-    description: '只读数据库查询',
-    command: 'npx -y @modelcontextprotocol/server-postgres',
-  },
-  {
-    id: 'mcp-linear',
-    name: 'linear',
-    transport: 'sse',
-    status: 'connected',
-    tools: ['list_issues', 'get_issue', 'create_issue', 'update_issue', 'list_projects', 'list_teams', 'search', 'add_comment'],
-    resources: 2,
-    prompts: 3,
-    version: '1.1.2',
-    description: 'Issue 与项目追踪',
-    command: 'https://mcp.linear.app/sse',
-  },
-]
-
-export const skillSeed: Skill[] = [
-  {
-    id: 'sk1',
-    name: 'ui-ux-pro-max',
-    description: '界面设计、信息架构、动效与无障碍审查。',
-    command: '/ui-designer',
-    enabled: true,
-    source: '~/.dsh/skills/ui-ux-pro-max',
-    updatedAt: '今天',
-    category: '设计',
-    uses: 68,
-  },
-  {
-    id: 'sk2',
-    name: 'frontend-design',
-    description: '从需求直接产出可运行的前端页面与组件。',
-    command: '/frontend',
-    enabled: true,
-    source: '~/.dsh/skills/frontend-design',
-    updatedAt: '昨天',
-    category: '实现',
-    uses: 42,
-  },
-  {
-    id: 'sk3',
-    name: 'writing-plans',
-    description: '把模糊任务拆成可验证的执行计划。',
-    command: '/plan',
-    enabled: true,
-    source: '~/.dsh/skills/writing-plans',
-    updatedAt: '3 天前',
-    category: '协作',
-    uses: 35,
-  },
-  {
-    id: 'sk4',
-    name: 'verify-change',
-    description: '运行类型检查、测试与构建，给出证据链。',
-    command: '/verify',
-    enabled: true,
-    source: '~/.dsh/skills/verify-change',
-    updatedAt: '5 天前',
-    category: '质量',
-    uses: 57,
-  },
-  {
-    id: 'sk5',
-    name: 'review-diff',
-    description: '按风险等级审查 diff，指出缺失的测试与边界。',
-    command: '/review',
-    enabled: true,
-    source: '~/.dsh/skills/review-diff',
-    updatedAt: '1 周前',
-    category: '质量',
-    uses: 29,
-  },
-  {
-    id: 'sk6',
-    name: 'web-research',
-    description: '多来源检索、引用与证据分级。',
-    command: '/research',
-    enabled: false,
-    source: '~/.dsh/skills/web-research',
-    updatedAt: '2 周前',
-    category: '研究',
-    uses: 16,
-  },
-  {
-    id: 'sk7',
-    name: 'mcp-builder',
-    description: '生成并验证 MCP 服务器的工具定义。',
-    command: '/mcp',
-    enabled: false,
-    source: '~/.dsh/skills/mcp-builder',
-    updatedAt: '3 周前',
-    category: '集成',
-    uses: 8,
-  },
-]
-
-export const hookSeed: Hook[] = [
-  {
-    id: 'hk1',
-    name: '编辑后格式化',
-    event: 'PostToolUse · edit',
-    action: 'prettier --write $FILE',
-    enabled: true,
-    lastRun: '4 分钟前',
-    description: '每次编辑后按项目配置格式化，失败不阻断。',
-  },
-  {
-    id: 'hk2',
-    name: '提交前检查',
-    event: 'PreToolUse · bash',
-    action: '匹配 git commit → npm run check',
-    enabled: true,
-    lastRun: '昨天',
-    description: '提交前先跑类型检查，失败则阻止命令。',
-  },
-  {
-    id: 'hk3',
-    name: '危险命令拦截',
-    event: 'PreToolUse · bash',
-    action: '匹配 rm -rf / format / del /s',
-    enabled: true,
-    lastRun: '3 天前',
-    description: '命中模式时强制人工审批，不能使用始终允许。',
-  },
-  {
-    id: 'hk4',
-    name: '会话结束导出',
-    event: 'Stop',
-    action: '写入 .harness/digest/{date}.md',
-    enabled: false,
-    lastRun: '已暂停',
-    description: '运行结束后把变更、用量与未决问题写入日报。',
-  },
-]
-
 export const modelSeed: ModelInfo[] = [
   {
     id: 'deepseek-v4.1-flash',
@@ -1172,39 +970,6 @@ export const modelSeed: ModelInfo[] = [
     latency: '—',
     note: '本机模型未启动',
   },
-]
-
-export const usageSeed: UsageDay[] = [
-  { day: '10-15', input: 118000, output: 32000, cache: 46000, sessions: 7 },
-  { day: '10-16', input: 96000, output: 27000, cache: 38000, sessions: 5 },
-  { day: '10-17', input: 142000, output: 39000, cache: 58000, sessions: 8 },
-  { day: '10-18', input: 86000, output: 24000, cache: 33000, sessions: 4 },
-  { day: '10-19', input: 154000, output: 44000, cache: 64000, sessions: 9 },
-  { day: '10-20', input: 128000, output: 36000, cache: 52000, sessions: 7 },
-  { day: '10-21', input: 72000, output: 21000, cache: 28000, sessions: 4 },
-  { day: '10-22', input: 166000, output: 46000, cache: 70000, sessions: 10 },
-  { day: '10-23', input: 108000, output: 30000, cache: 44000, sessions: 6 },
-  { day: '10-24', input: 92000, output: 26000, cache: 36000, sessions: 5 },
-  { day: '10-25', input: 148000, output: 41000, cache: 61000, sessions: 8 },
-  { day: '10-26', input: 134000, output: 37000, cache: 55000, sessions: 7 },
-  { day: '10-27', input: 78000, output: 23000, cache: 31000, sessions: 4 },
-  { day: '10-28', input: 172000, output: 48000, cache: 73000, sessions: 10 },
-  { day: '10-29', input: 120000, output: 33000, cache: 49000, sessions: 6 },
-  { day: '10-30', input: 158000, output: 43000, cache: 66000, sessions: 9 },
-  { day: '10-31', input: 88000, output: 24000, cache: 32000, sessions: 6 },
-  { day: '11-01', input: 62000, output: 18000, cache: 28000, sessions: 4 },
-  { day: '11-02', input: 124000, output: 36000, cache: 52000, sessions: 8 },
-  { day: '11-03', input: 156000, output: 44000, cache: 61000, sessions: 9 },
-  { day: '11-04', input: 92000, output: 27000, cache: 37000, sessions: 5 },
-  { day: '11-05', input: 74000, output: 21000, cache: 26000, sessions: 4 },
-  { day: '11-06', input: 138000, output: 39000, cache: 58000, sessions: 7 },
-  { day: '11-07', input: 168000, output: 48000, cache: 72000, sessions: 10 },
-  { day: '11-08', input: 112000, output: 33000, cache: 48000, sessions: 6 },
-  { day: '11-09', input: 96000, output: 28000, cache: 39000, sessions: 5 },
-  { day: '11-10', input: 182000, output: 52000, cache: 84000, sessions: 11 },
-  { day: '11-11', input: 208000, output: 61000, cache: 98000, sessions: 12 },
-  { day: '11-12', input: 146000, output: 42000, cache: 66000, sessions: 8 },
-  { day: '11-13', input: 174000, output: 50000, cache: 79000, sessions: 9 },
 ]
 
 export const notificationSeed: Notification[] = [
@@ -1402,7 +1167,7 @@ const protocolContent = `# 运行协议（草案）
 \`\`\`json
 { "seq": 41, "type": "tool.start", "tool": "edit", "path": "src/App.tsx" }
 { "seq": 42, "type": "tool.result", "tool": "edit", "ok": true }
-{ "seq": 43, "type": "approval.request", "command": "npm test", "risk": "low" }
+{ "seq": 43, "type": "approval.request", "command": "npm run test", "risk": "low" }
 \`\`\`
 
 审批请求必须带 \`id\`、\`risk\` 与可读的 \`reason\`。客户端拒绝时发送
@@ -1454,7 +1219,7 @@ const permissionsContent = `mcp:
 bash:
   allow:
     - npm run check
-    - npm test
+    - npm run test
     - git status
   ask:
     - "*"

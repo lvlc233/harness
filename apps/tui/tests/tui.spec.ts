@@ -71,12 +71,17 @@ function declareApprovalTool(harness: Harness, cwd: string): void {
   const scoped = (harness.agent.agent as {
     scopedTools?: { declare(definition: ToolDefinition): () => void }
   }).scopedTools
+  // 每次调用给一个不同的命令：同一批两个工具并行请求审批时，界面上的
+  // `approve? fixture-command-N` 才能区分「第一个审批」与「第二个审批」。
+  let calls = 0
   const definition: ToolDefinition = {
     name: 'needs_approval',
     description: 'Fixture tool: ask the approval service and return its decision; performs no real action.',
     parameters: { type: 'object', additionalProperties: false },
     execute: async () => {
-      const allowed = await harness.ctx.approval.decide({ kind: 'command', command: 'fixture-command', cwd })
+      calls += 1
+      const command = `fixture-command-${calls}`
+      const allowed = await harness.ctx.approval.decide({ kind: 'command', command, cwd })
       return allowed ? { content: 'approved' } : { content: 'denied', isError: true }
     },
   }
@@ -100,14 +105,21 @@ function delay(ms: number): Promise<void> {
  * @param predicate - 条件。
  * @param label - 超时信息里的等待目标。
  * @param timeoutMs - 最长等待毫秒数。
+ * @param diagnose - 超时时附加的现场信息（只用于诊断，不影响时限）。
  */
-async function waitFor(predicate: () => boolean, label: string, timeoutMs = 5000): Promise<void> {
+async function waitFor(
+  predicate: () => boolean,
+  label: string,
+  timeoutMs = 5000,
+  diagnose?: () => string,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (predicate()) return
     await delay(5)
   }
-  throw new Error(`timed out waiting for ${label}`)
+  const detail = diagnose === undefined ? '' : `\n${diagnose()}`
+  throw new Error(`timed out waiting for ${label}${detail}`)
 }
 
 /** 一个可清理的 TUI 测试夹具。 */
@@ -165,13 +177,25 @@ async function startTui(options: {
     },
   })
   const stop = async (): Promise<number> => {
-    // 忙的时候第一次 Ctrl-C 只取消轮次，需要再按一次才退出。
-    for (let attempt = 0; attempt < 6; attempt += 1) {
+    // Ctrl-C 语义不变：忙时按一次只取消轮次，之后每一次都是退出请求。全量并发时
+    // 进程调度会让“取消 → idle → 退出”这条链变慢，1.5s（6×250ms）会把成
+    // 功退出误判成不退出；这里把总窗口换成 10s，并在窗口内每 250ms 重按一次
+    // Ctrl-C（忙时各次都是取消，idle 后的第一次就退出）。断言仍是“必须退出”：
+    // 10s 内没退出就抛错，并带上实际已等毫秒数与最后一帧。
+    const startedAt = Date.now()
+    const deadline = startedAt + 10_000
+    while (Date.now() < deadline) {
       terminal.press({ name: 'ctrl-c' })
-      const settled = await Promise.race([running, delay(250).then(() => undefined)])
+      const remaining = Math.max(0, deadline - Date.now())
+      const settled = await Promise.race([
+        running,
+        delay(Math.min(250, remaining)).then(() => undefined),
+      ])
       if (settled !== undefined) return settled
     }
-    throw new Error('TUI did not exit after repeated Ctrl-C')
+    throw new Error(
+      `TUI did not exit within 10000ms of repeated Ctrl-C (waited ${Date.now() - startedAt}ms); last frame:\n${terminal.lastFrame()}`,
+    )
   }
   return {
     terminal,
@@ -281,7 +305,8 @@ test('集成：--yes 不显示审批行，直接放行', async () => {
   assert.equal(tui.disposeCount(), 1)
 })
 
-test('集成：同一批两个工具并行请求审批时按顺序排队应答', async () => {  const tui = await startTui({
+test('集成：同一批两个工具并行请求审批时按顺序排队应答', async () => {
+  const tui = await startTui({
     withTool: true,
     replies: [
       {
@@ -296,18 +321,33 @@ test('集成：同一批两个工具并行请求审批时按顺序排队应答',
   try {
     await waitFor(() => tui.terminal.text().includes('no messages yet'), 'the first frame')
     tui.terminal.type('go\r')
-    await waitFor(() => tui.terminal.text().includes('approve? fixture-command'), 'the first approval')
-
-    tui.terminal.type('y')
-    // 第一个应答后，排队的第二个请求接手审批行。
     await waitFor(
-      () => tui.terminal.lastFrame().includes('approve? fixture-command'),
-      'the second approval',
+      () => tui.terminal.lastFrame().includes('approve? fixture-command-1'),
+      'the first approval',
+      5000,
+      () => `lastFrame:\n${tui.terminal.lastFrame()}`,
     )
+
+    const framesBeforeAnswer = tui.terminal.written.length
+    tui.terminal.type('y')
+    // 第一个应答后，排队的第二个请求接手审批行。只认“这次应答之后新写出的帧”
+    // 里的 fixture-command-2：两次提示文本不能靠同一个子串区分，否则旧帧会让
+    // 等待提前通过、第二个 y 被当成普通输入。
+    await waitFor(
+      () => tui.terminal.written.length > framesBeforeAnswer
+        && tui.terminal.lastFrame().includes('approve? fixture-command-2'),
+      'the second approval',
+      5000,
+      () => `lastFrame:\n${tui.terminal.lastFrame()}\nframes=${tui.terminal.written.length}`,
+    )
+    // 第一个审批行必须已经被第二个请求替换掉。
+    assert.doesNotMatch(tui.terminal.lastFrame(), /approve\? fixture-command-1/)
     tui.terminal.type('y')
     await waitFor(
       () => tui.terminal.lastFrame().includes('both-approved') && tui.terminal.lastFrame().includes('ready'),
       'the final frame',
+      5000,
+      () => `lastFrame:\n${tui.terminal.lastFrame()}`,
     )
     assert.match(tui.terminal.text(), /\[tool\] needs_approval  ok/)
     assert.match(tui.terminal.text(), /approved/)

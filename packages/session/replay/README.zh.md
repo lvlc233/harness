@@ -46,9 +46,10 @@ npm run chat -- replay <id> --json         # 完整报告的 JSON；任一 check
 
 ```text
 ReplayReport { sessionId?, mode: 'verify', ok, turns: TurnSummary[],
-               requests: ReplayRequest[], checks: ReplayCheck[],
-               errors: string[], degraded: string[] }
+               requests: ReplayRequest[], notSent: NotSentStep[],
+               checks: ReplayCheck[], errors: string[], degraded: string[] }
 ReplayRequest { turn, step, model?, messageCount, toolCount, tools: string[], hasHeader }
+NotSentStep   { turn, step, outcome: 'failed' | 'cancelled', error?, source: 'recorded' | 'legacy' }
 ReplayCheck   { id, ok, detail }
 ```
 
@@ -57,7 +58,7 @@ ReplayCheck   { id, ok, detail }
 | id | 通过条件 | 失败时 detail 点名 |
 |---|---|---|
 | `seq/monotonic` | 每条事件都有数字 `seq`、严格递增、没有重复 | 重复/倒退的 seq，两条事件的下标与类型 |
-| `request/rebuild` | `replayRequests()` 接受日志，每个 `step/start` 都有请求，header 与 snapshot 数量一致 | `replayRequests()` 的异常文本，或缺请求的每一步（`turn N step M (seq S)`） |
+| `request/rebuild` | `replayRequests()` 接受日志，每个 `step/start` 都有重建请求，或属于从未发出请求的失败步（`notSent`），header 与 snapshot 数量一致 | `replayRequests()` 的异常文本，或缺请求的每一步（`turn N step M (seq S)`） |
 | `tool/results` | 每个 `assistant/message.toolCalls[]` 都有同 `callId` 的 `tool/result` | 每个没配上的调用：`call <id> (<name>) in turn N at seq S` |
 | `turn/closed` | 每个 `turn/start` 都有 `turn/end` | 每个未闭合轮（`turn N (turn/start at seq S)`）与每个孤立 `turn/end` |
 | `events/readable` | 每条事件是对象、有类型、`data` 非空、可 JSON 序列化 | 事件下标、`seq`、类型与解析/序列化错误 |
@@ -67,11 +68,13 @@ ReplayCheck   { id, ok, detail }
 
 `expect` 是可选的，断言的是日志而不是活着的模型：`{ turns: 2, tools: ['read'] }` 表示恰好投影出两轮，且 `read` 被某条 `assistant/message.toolCalls` 请求过。
 
-`degraded` 不是错误列表。它记录这份报告覆盖不到什么：旧日志没有 `turn/start`（轮次闭合无从校验）；没有 `request/snapshot` 事件的日志——要么完全没有 `request/header`，要么 header 写在快照机制之前——没有可重建的东西，所以 `ok` 仍是 `true`——没有可校验的东西，而不是有东西错了。
+`degraded` 记录这份报告覆盖不到什么；今天只有「空日志」一种。没有请求证据的日志不算降级——`request/rebuild` 直接失败，因为重建不了的日志不是被验证过的日志。
+
+`notSent` 列出「请求还没构造出来就失败」的步：有 `step/start`，但没有 `request/header`/`request/snapshot`，且 `step/end` 带 `outcome: 'failed' | 'cancelled'`。它们不让 `ok` 变 false——日志如实记录了「什么都没发出去」；`renderReplay()` 会把它们打在 `not sent` 块里。completed 轮缺 snapshot 仍判 `request/rebuild` 失败，因为那是丢了证据，不是没发出。
 
 ## Understand the implementation
 
-一次线性扫描（`scanPositions()`）收集所有 check 共用的事实表：`step/start` / `request/header` / `request/snapshot` 各自的事件位置、仍未闭合的 `turn/start`、孤立 `turn/end` 的 seq、被请求的工具调用与 `tool/result` 的 callId 集合。轮次编号跟 `turn/start` 走，日志完全没有生命周期事件时跟 `user/message` 走；第一条轮起点之前的事件记为 turn 0。
+一次线性扫描（`scanPositions()`）收集所有 check 共用的事实表：`step/start` / `request/header` / `request/snapshot` 各自的事件位置、仍未闭合的 `turn/start`、孤立 `turn/end` 的 seq、被请求的工具调用、`tool/result` 的 callId 集合与显式失败的 `step/end` 终态。轮次编号跟 `turn/start` 走，日志完全没有生命周期事件时跟 `user/message` 走（这类日志仍然过不了闭合检查）；第一条轮起点之前的事件记为 turn 0。
 
 请求重建本身是委托的：`replayRequests()` 扫同一份日志，按步保留最后一个 `request/header`，把只写 hash 的快照对上前一条快照，核对快照 hash 与 header/step 配对，按每个快照返回一个请求。它抛错（hash 被改、孤立快照、缺 header）就变成 `request/rebuild` 的失败文本，命令照样打印报告而不崩。`replayRequestsOf()` 再把重建结果与快照位置表对齐，给每个请求标上它属于哪一轮——`ReplayedRequest` 带步号，但不带轮次。
 
