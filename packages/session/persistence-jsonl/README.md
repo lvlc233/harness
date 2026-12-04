@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-persistence-jsonl` provides `ctx.sessionPersistence`. It writes every committed record event to `<home>/sessions/<sessionId>.jsonl`, restores a record from that file with `ctx.records.restore()`, finds the latest session, and flushes pending writes. Session metadata (title, createdAt, preset/provider/model) is stored in the header next to the format version, record id, record meta, and hidden ranges. Every following line is one event. A partially written final line is ignored on restore. `readSessionEvents(home, id)` reads events without opening a session; `forkSession(home, id, { at? })` copies a prefix into a new session, defaulting to the last `turn/end` boundary.
+`@new-harness/session-persistence-jsonl` provides `ctx.sessionPersistence`. It writes every committed record event to `<home>/sessions/<sessionId>.jsonl`, restores a record from that file with `ctx.records.restore()`, finds the latest session, and flushes pending writes. Session metadata (title, createdAt, preset/provider/model/reasoningEffort) is stored in the header next to the format version, record id, record meta, and hidden ranges. Every following line is one event. A partially written final line is ignored on restore. `readSessionEvents(home, id)` reads events without opening a session; `forkSession(home, id, { at? })` copies a prefix into a new session (model selection included), defaulting to the last `turn/end` boundary.
 
 ## Table of Contents
 
@@ -46,7 +46,7 @@ restored.record.deriveMessages()
 
 `open(id?)` restores when the file exists, otherwise creates the file and record. `latest()` returns the most recently modified session id. `list()` returns ids newest first. `flush()` waits for all pending appends.
 
-The package also exports `listSessions(home)`: it reads session files without creating a context and returns `{ id, updatedAt, title?, preview? }`, where `preview` is the first user message flattened to one line. `setTitle(id, title)` writes a sidecar `<id>.meta.json`; `listSessions` prefers the explicit title. The CLI `sessions` command uses both.
+The package also exports `listSessions(home)`: it reads session files without creating a context and returns `{ id, updatedAt, title?, preview?, provider?, model?, reasoningEffort?, preset?, skeleton?, parent? }`, where `preview` is the first user message flattened to one line and provider/model/reasoningEffort are the session's current model selection (so a client list can show the model without opening the session body). `setTitle(id, title)` writes a sidecar `<id>.meta.json`; `listSessions` prefers the explicit title. The CLI `sessions` command uses both.
 
 ## Understand the implementation
 

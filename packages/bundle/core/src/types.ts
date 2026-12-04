@@ -11,6 +11,7 @@
 
 import type { AgentHandle } from '@new-harness/agent'
 import type { LlmCallControls, LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
+import type { ModelSelection } from '@new-harness/loop'
 import type { ToolGuard } from '@new-harness/tools'
 import type { AskUser } from '@new-harness/tool-ask-user'
 import type { ShellApprover } from '@new-harness/tool-shell'
@@ -20,6 +21,9 @@ import type { Preset } from '@new-harness/preset'
 import type { ResolvedProfile } from '@new-harness/profile'
 import type { OpenedSession } from '@new-harness/session-persistence'
 import type { Telemetry } from '@new-harness/telemetry'
+
+// 组装层（bundle/base、host-api、客户端）都用同一个选择形状，不另造一份。
+export type { ModelSelection }
 
 /** 历史压缩函数；同步裁剪与模型摘要两种实现都满足它。 */
 export type HistoryCompactor = (
@@ -35,6 +39,14 @@ export type HistoryCompactor = (
 export interface ComposeState {
   /** 当前模型路由；`session` 行解析后覆盖，默认 `DEFAULT_ROUTE`。 */
   route: ModelRoute
+  /**
+   * 会话头恢复出来的模型选择（provider / 模型 / 推理力度）。
+   *
+   * 只在恢复一个已有会话、且入口/配置面没有显式解析出 route 时由 `session` 行
+   * 填写；`createHarness` 用它建初始 `selection` 对象，供运行时切换原地更新。
+   * 没有恢复出选择时为 undefined。
+   */
+  sessionModel?: ModelSelection
   /** 会话恢复或显式选项解析出的 preset；没有时为 undefined。 */
   preset?: Preset
   /** 要打开或恢复的会话 id；`resume` 且没有显式 id 时由 `session` 行填充。 */

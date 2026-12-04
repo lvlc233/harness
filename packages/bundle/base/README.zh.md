@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/base` 是所有入口共享的入口。`createHarness(options)` 先按 profile 选出的 bundle（`options.profile.bundles`，缺省就是同样这三组有序 bundle——`@new-harness/bundle-core` 管服务与会话/provider 解析、`@new-harness/bundle-tools` 管文件/搜索/git/shell/mcp/lsp/web/skill 工具与 sandbox、`@new-harness/bundle-host` 管环境、subagent、遥测、system prompt、插件、压缩）加载行，应用 profile 的 `compose` 覆盖，再打开或恢复 JSONL 会话，创建一个绑定该 record 与模型路由的 agent，并挂上会话之后的行（标题、feedback、schedule、goal）。返回 context、agent handle、record、session id、home、provider 配置诊断 `llmWarnings`、compose 诊断 `composeWarnings`、遥测、插件结果与 `dispose()`。`composeHarness(ctx, options)` 是同一套组装但不打开会话、不建 agent；`DEFAULT_ROUTE` 从 core bundle 再导出。
+`@new-harness/base` 是所有入口共享的入口。`createHarness(options)` 先按 profile 选出的 bundle（`options.profile.bundles`，缺省就是同样这三组有序 bundle——`@new-harness/bundle-core` 管服务与会话/provider 解析、`@new-harness/bundle-tools` 管文件/搜索/git/shell/mcp/lsp/web/skill 工具与 sandbox、`@new-harness/bundle-host` 管环境、subagent、遥测、system prompt、插件、压缩）加载行，应用 profile 的 `compose` 覆盖，再打开或恢复 JSONL 会话，创建一个绑定该 record 与模型路由的 agent，并挂上会话之后的行（标题、feedback、schedule、goal）。返回 context、agent handle、record、session id、home、provider 配置诊断 `llmWarnings`、compose 诊断 `composeWarnings`、遥测、插件结果与 `dispose()`。返回的 harness 还带 `modelSelection` 快照与 `selectModel()`：切换写进会话头，并从下一次模型请求生效。`composeHarness(ctx, options)` 是同一套组装但不打开会话、不建 agent；`DEFAULT_ROUTE` 从 core bundle 再导出。
 
 ## Table of Contents
 
@@ -34,6 +34,10 @@ await harness.agent.whenIdle()
 console.log(harness.record.deriveMessages().at(-1))
 console.log(harness.llmWarnings) // <home>/llm.json 缺失或完全合法时为 []
 console.log(harness.composeWarnings) // 除非某条 compose 覆盖被忽略，否则为 []
+
+console.log(harness.modelSelection) // { provider, model, reasoningEffort? } 的当前快照
+await harness.selectModel({ provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'low' })
+harness.agent.send({ content: 'use the new model' }) // 下一次请求开始用新选择
 
 await harness.dispose()
 ```
@@ -97,6 +101,8 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 
 组装完成后，`createHarness()` 打开会话（`sessionId`、`resume` 时最近一个、否则新 id），新建会话时写入 provider/model/preset 元数据，按 preset 的工具策略建 agent 并把压缩函数作为 loop driver 的 `compact`，adopt agent scope，最后用带 opened 与 agent handle 的输入应用组装出的 `sessionRows`（标题、feedback、schedule、goal——bundle 与覆盖之后剩下哪些就挂哪些）。
 
+恢复已有会话时，会话头里的 provider/model 是可恢复的模型选择：core 的 `session` 行把它解析成路由（入口显式 `route` 在场时以入口为准），`createHarness()` 再把 `{ provider, model, reasoningEffort? }` 这个**可变对象**作为 `selection` 放进 loop 绑定。loop 每次构造请求前重读它，所以 `selectModel()` 原地更新即可让下一次请求换模型；它先写会话头，写失败时不改内存里的选择。正在流式执行的请求已经用启动时的选择构造好请求，不受切换影响；节点级 `provider`/`model` 仍然优先。
+
 `dispose()` 先销毁 agent，再 `ctx.fiber.dispose()`。行清理、服务拆除与 JSONL 持久化 flush 都走这条级联，按挂载逆序执行；promise resolve 时会话文件已经完整。
 
 ## Further Exploration
@@ -135,6 +141,7 @@ system section、环境块、指令、对话历史与工具 schema 每一步都�
 - **sandbox 是策略或写限制。** `sandbox-local` 是命令禁用表；`windows-low` 限制写但不限读与网络。文件工具守住工作目录边界；shell 只有在审批钩子放行且 `sandbox.prepare()` 接受 cwd/命令之后才执行。
 - **内置 provider 集合固定。** DeepSeek、Anthropic 与一个 OpenAI 兼容 provider；换厂商要 `llmFactory` 或新适配器。
 - **provider 配置坏了也不阻断启动。** 所有诊断都是 `llmWarnings` 上的 warning；校验失败的 provider 保持 `configured: false` 直到下次 configure 成功。
+- **切换只写会话头，不追加事件。** `selectModel()` 更新会话头的 provider/model/reasoningEffort 并原地改内存选择；切换之前的 `request/header` 保留旧路由，所以日志仍能说明每一步实际用的模型。它不校验 provider 是否已配置或模型是否在目录里——那在调用时由 `ctx.llm` 报错。入口/配置面显式给出 `route` 时，恢复的会话以显式 route 为准，不沿用旧的会话选择。
 
 ## Dev Note
 

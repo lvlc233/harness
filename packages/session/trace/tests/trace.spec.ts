@@ -1,6 +1,7 @@
 /**
  * trace 投影的契约测试：正常多步轮、失败尝试、未闭合 span、老会话退化、
- * callId 配对与顺序兜底、时间推算、读取真实会话文件，以及 CLI 用的文本树。
+ * callId 配对与顺序兜底、时间推算、读取真实会话文件、CLI 用的文本树，以及
+ * 构成节点的 `phase`/`node` 投影（含老日志不伪造）。
  */
 
 import { test } from 'node:test'
@@ -364,4 +365,68 @@ test('11) 空日志与轮外残留：不造树、不抛错', () => {
   assert.equal(turns.length, 1)
   assert.equal(turns[0]?.startSeq, 1)
   assert.equal(turns[0]?.steps.length, 1)
+})
+
+test('12) step/start 的 phase/node 进入 StepTrace，CLI 文本树一并显示', () => {
+  const events = [
+    event(0, 'turn/start', { input: 'plan and execute' }, 0),
+    event(1, 'user/message', { content: 'plan and execute' }, 10),
+    event(2, 'step/start', { index: 1, phase: 'think', node: 'plan' }, 20),
+    event(3, 'request/header', { step: 1, provider: 'p', model: 'm' }, 30),
+    event(4, 'assistant/message', { content: '1. read it', usage: { inputTokens: 4, outputTokens: 2 } }, 60),
+    event(5, 'step/end', { index: 1, toolCalls: 0 }, 65),
+    event(6, 'step/start', { index: 2, phase: 'react', node: 'execute' }, 70),
+    event(7, 'request/header', { step: 2, provider: 'p', model: 'm' }, 75),
+    event(8, 'assistant/message', { content: 'done', usage: { inputTokens: 6, outputTokens: 3 } }, 120),
+    event(9, 'step/end', { index: 2, toolCalls: 0 }, 125),
+    event(10, 'turn/end', { steps: 2, outcome: 'completed' }, 130),
+  ]
+  const turn = buildTrace(events)[0]!
+  assert.deepEqual(
+    turn.steps.map((step) => `${step.node}(${step.phase})`),
+    ['plan(think)', 'execute(react)'],
+  )
+  // 节点信息是 step 自己的字段，不在 attributes 里重复。
+  assert.equal(turn.steps[0]?.attributes.node, undefined)
+  assert.equal(turn.steps[0]?.attributes.phase, undefined)
+  assert.deepEqual(renderTrace(buildTrace(events)).split('\n'), [
+    'turn 1  ok  130ms  steps=2 tools=0 models=2',
+    '  step 1  ok  45ms  tools=0  node=plan  phase=think',
+    '    p/m  ok  30ms  tokens=4/2',
+    '  step 2  ok  55ms  tools=0  node=execute  phase=react',
+    '    p/m  ok  45ms  tokens=6/3',
+  ])
+})
+
+test('13) 老日志与隐式步没有节点事实：省略 phase/node，不伪造默认节点', () => {
+  // 老格式：step/start 只有 index。
+  const legacyLifecycle = buildTrace([
+    event(0, 'turn/start', { input: 'old' }, 0),
+    event(1, 'step/start', { index: 1 }, 10),
+    event(2, 'assistant/message', { content: 'done' }, 20),
+    event(3, 'step/end', { index: 1, toolCalls: 0 }, 25),
+    event(4, 'turn/end', { steps: 1, outcome: 'completed' }, 30),
+  ])
+  const oldStep = legacyLifecycle[0]?.steps[0]
+  assert.equal(oldStep?.node, undefined)
+  assert.equal(oldStep?.phase, undefined)
+
+  // 有 request/header 却没有 step/start：补的隐式步也没有节点事实。
+  const implicit = buildTrace([
+    event(0, 'turn/start', { input: 'implicit' }, 0),
+    event(1, 'request/header', { step: 1, provider: 'p', model: 'm' }, 10),
+    event(2, 'assistant/message', { content: 'done' }, 30),
+    event(3, 'turn/end', { steps: 1, outcome: 'completed' }, 40),
+  ])
+  assert.equal(implicit[0]?.steps[0]?.attributes.implicit, true)
+  assert.equal(implicit[0]?.steps[0]?.node, undefined)
+
+  // 完全没有生命周期事件的老会话：合成步同样没有节点信息。
+  const legacy = buildTrace([
+    event(0, 'user/message', { content: 'hi' }, 0),
+    event(1, 'assistant/message', { content: 'hello' }, 20),
+  ])
+  assert.equal(legacy[0]?.steps[0]?.attributes.synthetic, true)
+  assert.equal(legacy[0]?.steps[0]?.node, undefined)
+  assert.equal(legacy[0]?.steps[0]?.phase, undefined)
 })

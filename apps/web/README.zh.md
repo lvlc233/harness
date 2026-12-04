@@ -43,14 +43,15 @@ npm run web -- --profile coder
   - `approval { id, command, cwd }`——一条 shell 命令等待决定，用 `POST /api/approval { id, allow }` 回答；
   - `error { message }`——本轮失败；
   - `done { sessionId }`；
-- `GET /api/session`、`POST /api/session`——当前会话，以及新建或切换；
+- `GET /api/session`、`POST /api/session`——当前会话、它的模型选择（`selection`），以及新建或切换；
+- `POST /api/session/model`，body `{ provider, model, reasoningEffort? }`——切换当前（或 `x-session-id` 指定的）会话的模型选择，写进会话头并从下一次模型请求生效；运行中允许切换，正在流式执行的请求保持原样；
 - `GET /api/profile`——profile 快照 `{ name, dir, bundles, rows, sessionRows, warnings }`：`bundles` 保持声明顺序，`rows`/`sessionRows` 是打过 bundle `compose`、按挂载顺序排列的行 id，`warnings` 合并 profile 解析与 compose 警告，也包含热重载失败记录。与 `/api/*` 同样需要鉴权；非 GET 返回 `405`；
 - `GET /api/sessions`、`GET /api/turns`——已保存会话与某个会话的轮次摘要；
 - `GET /api/modes`、`GET|DELETE /api/modes/:name`、`POST /api/modes`、`POST /api/modes/validate`——列出（带 `builtin`/`nodes`）、读取、删除、保存、校验模式；
 - `GET /api/subagents`、`POST /api/subagents/stop`、`GET|POST /api/subagents/mode`——活跃子 agent、停止、默认子模式；
 - `GET /api/plugins`、`POST /api/plugins/reload|disable|enable`——插件列表与生命周期；
-- `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；
-- `GET /api/models`——`{ schemaVersion, default, primaryRoutes, providers, llmWarnings }`。`providers` 由 active 会话的 `ctx.llm.listProviders()` 投影：`[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`；`llmWarnings` 是 active 会话的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时为空数组），客户端据此列出已挂载 provider、配置状态与模型元数据；`default`/`primaryRoutes` 仍是宿主路由；
+- `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；`status.model`/`status.provider` 报告当前会话的模型选择（切换过之后不再是配置面默认值）；
+- `GET /api/models`——`{ schemaVersion, default, primaryRoutes, selection, providers, llmWarnings }`。`selection` 是 active 会话当前的模型选择；`providers` 由 active 会话的 `ctx.llm.listProviders()` 投影：`[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`；`llmWarnings` 是 active 会话的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时为空数组），客户端据此列出已挂载 provider、配置状态与模型元数据；`default`/`primaryRoutes` 仍是宿主路由；
 - `GET /api/usage`——active 会话的用量：总量、按模型（token + `<home>/pricing.json` 成本）与按构成节点（`step/start.node` + `assistant/message.usage`）；没有价格的模型计进 `unknownCalls`，不猜金额；
 - `GET /api/tree?path=<dir>`、`GET /api/file?path=<file>`——相对 `--cwd` 的一层目录和文本文件。路径经 `realpath` 解析，越出 `--cwd` 时返回 `400`；文件必须是普通文件且不超过 1 MiB，目录列表超过 2000 条时截断并置 `truncated: true`；
 - `POST /api/attachments`，body `{ mediaType, data, name? }`——按内容寻址保存图片并返回 `{ ref }`；错误按 `400`/`413`/`415` 区分（base64/形状非法、过大、类型不支持）；
@@ -77,6 +78,7 @@ npm run web -- --profile coder
 ## Known Limitations
 
 - 单用户、一个 active 会话；已打开的会话留在 `SessionHost` 里，切换不重建 harness。profile 变化只重建 active 会话（session id 不变），其余缓存 harness 一起释放。loopback 绑定下 Bearer token 可选，其它绑定必须配 token；没有账号体系，也不做 TLS。
+- 模型切换是会话级的：`POST /api/session/model` 写会话头并在下一次请求生效，客户端刷新后用 `/api/sessions` 里的 `provider`/`model`/`reasoningEffort` 显示；provider 未配置、模型不在目录里时切换仍会成功，错误在调用时由 `ctx.llm` 报出。
 - shell 审批是页面里逐次 Allow/Deny；`--yes` 自动放行。`ask_user` 没有对话框，因为宿主没有传 `ask`。
 - 搜索：启动时 `TAVILY_API_KEY` 或 `SEARXNG_URL` 取第一个命中的提供 `web_search`；都没有就不注册该工具。
 - 客户端由 `apps/client/dist` 提供；产物缺失时启动直接报错，没有回落页。流断开不会自动重连。

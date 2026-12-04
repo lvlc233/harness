@@ -26,7 +26,7 @@ import type { CallId, Record as RecordLog, RecordId } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
 import type { FinishReason, LlmCallControls, LlmFailureCode, LlmUsage } from '@new-harness/llm'
 import { buildRequest, requestHeader, requestSnapshotEvent } from './request.ts'
-import type { LoopBinding, LoopNode } from './types.ts'
+import type { LoopBinding, LoopNode, ModelSelection } from './types.ts'
 
 export * from './types.ts'
 export * from './request.ts'
@@ -92,6 +92,34 @@ function failureTextOf(error: unknown): string {
 /** 非空字符串（去掉首尾空白后仍非空）。 */
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== ''
+}
+
+/**
+ * 读取绑定里的会话级模型选择。
+ *
+ * 返回的是**原对象引用**，不是副本：组装层原地更新同一个对象，loop 每一步重读
+ * 才能让切换从下一次请求生效。形状不对时报错，错误在下一轮以 `agent/error`
+ * 出现，而不是静默退回固定 `route`。
+ * @param value - 绑定里的 `selection`。
+ * @returns 模型选择；未给时为 undefined。
+ */
+function readSelection(value: unknown): ModelSelection | undefined {
+  if (value === undefined) return undefined
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('agent loop binding.selection must be an object with { provider, model }')
+  }
+  const { provider, model, reasoningEffort } = value as {
+    provider?: unknown
+    model?: unknown
+    reasoningEffort?: unknown
+  }
+  if (!isNonEmptyString(provider) || !isNonEmptyString(model)) {
+    throw new Error('agent loop binding.selection must contain non-empty provider and model strings')
+  }
+  if (reasoningEffort !== undefined && !isNonEmptyString(reasoningEffort)) {
+    throw new Error('agent loop binding.selection.reasoningEffort must be a non-empty string')
+  }
+  return value as ModelSelection
 }
 
 /**
@@ -283,7 +311,7 @@ function readBinding(payload: unknown): LoopBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget, imageTokenBudget, skeleton } = payload as {
+  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget, imageTokenBudget, skeleton, selection } = payload as {
     record?: unknown
     route?: unknown
     maxSteps?: unknown
@@ -296,6 +324,7 @@ function readBinding(payload: unknown): LoopBinding {
     imageBytesBudget?: unknown
     imageTokenBudget?: unknown
     skeleton?: unknown
+    selection?: unknown
   }
   if (typeof record !== 'string' || record.trim() === '') {
     throw new Error('agent loop binding.record must be a non-empty record id')
@@ -347,9 +376,11 @@ function readBinding(payload: unknown): LoopBinding {
   }
   const parsedControls = readControls(controls)
   const parsedSkeleton = readSkeleton(skeleton)
+  const parsedSelection = readSelection(selection)
   return {
     record: record as RecordId,
     route: { provider, model },
+    ...(parsedSelection === undefined ? {} : { selection: parsedSelection }),
     ...(parsedControls === undefined ? {} : { controls: parsedControls }),
     ...(parsedSkeleton === undefined ? {} : { skeleton: parsedSkeleton }),
     ...(maxSteps === undefined ? {} : { maxSteps: maxSteps as number }),
@@ -538,6 +569,8 @@ class LoopDriver implements AgentDriver {
    * `replayRequests()` 就能把每一步的请求重建出来。
    * 会话恢复时 binding 来自当前配置面，因此以当前配置为准重新解析，而不是
    * 沿用旧 header（对应 DSH 的 waterfall 替换语义：新快照替换旧 header）。
+   * 绑定带 `selection` 时每一步开始前重读它：会话级切换从下一次请求生效，
+   * 节点级 `provider`/`model` 仍然优先；已经发出的请求保持它启动时的选择。
    * @param agent - 只读的 agent 视图，作为上下文身份。
    * @param host - 取注入内容与上报状态。
    * @param record - 绑定的 record。
@@ -599,10 +632,18 @@ class LoopDriver implements AgentDriver {
         : node.kind === 'gate'
           ? `${node.prompt}\nReply with exactly one of: ${Object.keys(node.routes).join(', ')}.`
           : undefined
+      // 会话级选择在每次请求前重读：切换从下一次请求生效；正在流式执行的那一步
+      // 已经用启动时的选择构造好请求，不受影响。节点级 provider/model 仍优先。
+      const selection = binding.selection
       const route = {
-        provider: node.provider ?? binding.route.provider,
-        model: node.model ?? binding.route.model,
+        provider: node.provider ?? selection?.provider ?? binding.route.provider,
+        model: node.model ?? selection?.model ?? binding.route.model,
       }
+      // 会话级推理力度只覆盖这一层；maxTokens/temperature/stop 仍走绑定与
+      // provider 默认值的原有合并。
+      const controls = selection?.reasoningEffort === undefined
+        ? binding.controls
+        : { ...binding.controls, reasoningEffort: selection.reasoningEffort }
       const baseFilter = binding.toolFilter
       const toolFilter: LoopBinding['toolFilter'] = node.kind === 'react'
         ? (tool) => (baseFilter === undefined || baseFilter(tool)) && nodeToolsMatch(node.tools, tool.name)
@@ -612,6 +653,7 @@ class LoopDriver implements AgentDriver {
       const stepBinding: LoopBinding = {
         ...binding,
         route,
+        ...(controls === undefined ? {} : { controls }),
         ...(toolFilter === undefined ? {} : { toolFilter }),
         ...(nodePrompt === undefined
           ? {}

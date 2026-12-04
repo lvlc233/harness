@@ -43,14 +43,15 @@ A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile
   - `approval { id, command, cwd }` — a shell command needs a decision; answer with `POST /api/approval { id, allow }`;
   - `error { message }` — turn failure;
   - `done { sessionId }`;
-- `GET /api/session`, `POST /api/session` — current session, and create or switch;
+- `GET /api/session`, `POST /api/session` — the current session, its model selection (`selection`), and create or switch;
+- `POST /api/session/model` with `{ provider, model, reasoningEffort? }` — switch the model selection of the current session (or the one named by `x-session-id`); it is written into the session header and applies from the next model request. Switching during a run is allowed and the streaming request keeps its own selection;
 - `GET /api/profile` — the profile snapshot `{ name, dir, bundles, rows, sessionRows, warnings }`: `bundles` keep declaration order, `rows`/`sessionRows` are the composed row ids in mount order (profile + bundle `compose` applied), and `warnings` merges profile-resolution and compose warnings, including a failed hot reload. Requires the same authorization as `/api/*`; non-GET is `405`;
 - `GET /api/sessions`, `GET /api/turns` — saved sessions and a session's turn summaries;
 - `GET /api/modes`, `GET|DELETE /api/modes/:name`, `POST /api/modes`, `POST /api/modes/validate` — list (with `builtin`/`nodes`), read, delete, save, validate a mode;
 - `GET /api/subagents`, `POST /api/subagents/stop`, `GET|POST /api/subagents/mode` — active child agents, stop, default child mode;
 - `GET /api/plugins`, `POST /api/plugins/reload|disable|enable` — plugin list and lifecycle;
-- `GET /api/status`, `GET /api/history` — host status and projected turns;
-- `GET /api/models` — `{ schemaVersion, default, primaryRoutes, providers, llmWarnings }`. `providers` is projected from the active session's `ctx.llm.listProviders()`: `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`, and `llmWarnings` is the active session's `llm.json` diagnostics (`Harness.llmWarnings`, `[]` when clean), so a client can list mounted providers, their config status, and model metadata; `default`/`primaryRoutes` still report the host route;
+- `GET /api/status`, `GET /api/history` — host status and projected turns; `status.model`/`status.provider` report the current session's model selection (no longer the configured default once a switch happened);
+- `GET /api/models` — `{ schemaVersion, default, primaryRoutes, selection, providers, llmWarnings }`. `selection` is the active session's current model selection; `providers` is projected from the active session's `ctx.llm.listProviders()`: `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`, and `llmWarnings` is the active session's `llm.json` diagnostics (`Harness.llmWarnings`, `[]` when clean), so a client can list mounted providers, their config status, and model metadata; `default`/`primaryRoutes` still report the host route;
 - `GET /api/usage` — the active session's usage: totals, per-model rows (tokens plus cost from `<home>/pricing.json`), and per-composition-node rows (`step/start.node` + `assistant/message.usage`); models without a price are counted in `unknownCalls` instead of being priced by guesswork;
 - `GET /api/tree?path=<dir>`, `GET /api/file?path=<file>` — one directory level and one text file, both relative to `--cwd`. Paths are resolved with `realpath` and rejected when they leave `--cwd` (`400`); files must be regular files of at most 1 MiB, and a directory listing is cut at 2000 entries with `truncated: true`;
 - `POST /api/attachments` with `{ mediaType, data, name? }` — store an image by content and return `{ ref }`; errors map to `400`/`413`/`415` (invalid base64/shape, oversized, unsupported type);
@@ -77,6 +78,7 @@ One message is processed at a time; a second concurrent POST gets `409`.
 ## Known Limitations
 
 - Single user, one active session; opened sessions stay cached in `SessionHost`, so switching does not rebuild the harness. A profile change rebuilds only the active session (same session id) and disposes the other cached harnesses. Bearer token optional on a loopback bind, required on any other bind; no accounts, no TLS.
+- Model switching is session-level: `POST /api/session/model` writes the session header and applies from the next request; after a refresh the client shows it from `provider`/`model`/`reasoningEffort` in `/api/sessions`. A switch to an unconfigured provider or a model outside the catalog still succeeds; the error surfaces from `ctx.llm` at call time.
 - Shell approval is a per-request Allow/Deny in the page; `--yes` auto-allows. `ask_user` has no dialog because the host passes no `ask` handler.
 - Search: at startup `TAVILY_API_KEY` or `SEARXNG_URL` (first match) provides `web_search`; with neither, the tool is not registered.
 - The client is served from `apps/client/dist`; a missing build fails startup (no fallback page). A dropped stream does not reconnect.

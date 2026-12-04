@@ -385,6 +385,16 @@ export async function runTui(options: TuiRunOptions): Promise<number> {
     })
     target.ctx.on('record/append', (record, event) => {
       if (record.id !== target.record.id) return
+      if (event.type === 'step/start') {
+        const data = event.data as { index?: unknown; phase?: unknown; node?: unknown }
+        update({
+          type: 'step-start',
+          ...(typeof data.index === 'number' ? { index: data.index } : {}),
+          ...(typeof data.phase === 'string' ? { phase: data.phase } : {}),
+          ...(typeof data.node === 'string' ? { node: data.node } : {}),
+        })
+        return
+      }
       if (event.type === 'assistant/message') {
         const data = event.data as {
           content?: unknown

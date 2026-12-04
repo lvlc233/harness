@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-chat` holds the default conversation stage: the session list, message stream, composer, and the tool, approval, question, plan and artifact cards. It exports `ChatView` (eagerly imported, as before) plus the `chat` stage row.
+`@new-harness/client-ui-chat` holds the default conversation stage: the session list, message stream, composer, and the tool, approval, question, plan and artifact cards. It exports `ChatView` (eagerly imported, as before) plus the `chat` stage row. The model and reasoning-effort controls next to the composer are enabled: a choice becomes the session-level model selection (`POST /api/session/model`) and applies from the next model request; the permission control is still unbacked and stays hidden.
 
 ## Table of Contents
 
@@ -60,6 +60,7 @@ None.
 
 - The view assumes the zustand store is already connected to a session; the host owns connection and workbench logic.
 - Demo data comes from `@new-harness/client-ui-core/seed` when no backend is available; that is a UI fallback, not a fake backend.
+- The model/effort controls only switch the session-level selection; permissions are still unbacked and the button stays hidden. Effort is fixed to three levels (low/medium/high) and is not narrowed by a model's `reasoningEfforts` metadata.
 
 ## Dev Note
 

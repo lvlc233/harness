@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/client-ui-chat` 放默认的对话主区域：会话栏、消息流、输入框，以及工具、审批、提问、计划、产物卡片。它导出 `ChatView`（和以前一样静态引入）与 `chat` 主区域行。
+`@new-harness/client-ui-chat` 放默认的对话主区域：会话栏、消息流、输入框，以及工具、审批、提问、计划、产物卡片。它导出 `ChatView`（和以前一样静态引入）与 `chat` 主区域行。输入框旁的模型与推理强度控件是启用的：选择会写成会话级模型选择（`POST /api/session/model`），从下一次模型请求生效；权限控件仍未接后端，保持隐藏。
 
 ## Table of Contents
 
@@ -36,6 +36,8 @@ import { ChatView, manifest } from '@new-harness/client-ui-chat'
 
 宿主把 `manifest` 收进 `DEFAULT_ROWS`，因此对话视图靠 `stage` slot 里的 `chat` 行选中。`showDemoFeatures` 通过 `UiSlot` 的 `rowProps` 传入；组件会忽略自己没声明的属性，所以同一组属性可以交给每个主区域行。
 
+`Composer` 的模型与强度两个按钮读 store 的 `session.model` / `session.effort`（hero 首屏读 `draftModel` / `draftEffort`），点击分别调用 `setModel()` / `setEffort()`：有 active 会话时先本地更新再 `POST /api/session/model`，失败回滚并提示；hero 首屏只记住草稿，首条消息建会话后由 store 把草稿写成会话选择。菜单底部说明「切换后从下一次请求生效」。权限按钮所在容器仍是 `display: none`，因为它没有后端契约。
+
 ## Further Exploration
 
 - [`apps/client` 行解析](../../../apps/client/src/ui/rows.ts)——默认行如何解析与覆盖。
@@ -60,6 +62,7 @@ import { ChatView, manifest } from '@new-harness/client-ui-chat'
 
 - 视图假定 zustand 仓库已经连上会话；连接与工作台逻辑归宿主。
 - 没有后端时演示数据来自 `@new-harness/client-ui-core/seed`，那是 UI 兜底，不是假后端。
+- 模型/强度控件只切会话级选择；权限模式仍未接入后端，按钮保持隐藏。推理强度固定三档（低/中/高），不按模型 `reasoningEfforts` 元数据收窄。
 
 ## Dev Note
 

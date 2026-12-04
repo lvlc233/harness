@@ -50,7 +50,7 @@ Rows, in mount order:
 | `agent-relation` | `AgentRelationRegistry` |
 | `session-persistence` | `SessionPersistence` reading and writing `<home>/sessions/` |
 | `attachments` | `LocalAttachmentService` storing images under `<home>/attachments/<sha256>.<ext>` |
-| `session` | resolves `requestedSession` (`sessionId`, else the latest session for `resume`), the preset (`options.preset` or the session's stored preset), and the route (`options.route`, else the preset's, else `DEFAULT_ROUTE`) into `state` |
+| `session` | resolves `requestedSession` (`sessionId`, else the latest session for `resume`), the preset (`options.preset` or the session's stored preset), and the route (`options.route`, else the provider/model restored from the session header, else the preset's, else `DEFAULT_ROUTE`) into `state`; a restored selection is also written to `state.sessionModel` |
 | `approval` | `PolicyApprovalProvider` from the preset's `approval` rules or the `approve` callback |
 | `tool-policy` | `guard` on the tool registry, plus the read-only policy when the preset asks for it |
 | `agent` | `AgentRegistry` (`ctx.agents`) |
@@ -64,6 +64,8 @@ The order is the dependency order, and it also reproduces the mount order of the
 `BaseComposeInput` carries the entrance options plus the resolved `cwd`/`home`; `ComposeState` is the bag rows write while they mount. Only two fields are resolved by rows rather than the entrance: `route`/`preset`/`requestedSession` (the `session` row) and `llmWarnings` (the `llm-providers` row). Everything after the `session` row reads `state.preset`, so a different order would silently change approval and tool policy.
 
 `session` does not open the session: it leaves the id in `state.requestedSession`. Opening, creating the agent, and mounting the post-session rows are the entrance's (`@new-harness/base`) job, which keeps `composeHarness()` free of a record dependency and lets the Web host decide when a session starts.
+
+`state.sessionModel` is an extra field the `session` row fills: when an existing session is restored and the entry/configuration surface has no explicit `route`, the header's provider/model/reasoningEffort is a more specific layer than profile/preset, and `@new-harness/base` uses it to build the mutable `selection` on the loop binding (the runtime switch entry point). An explicit `route` leaves it empty — this run's explicit intent wins and the saved selection does not participate.
 
 The provider helpers are moved verbatim from `@new-harness/base`. `llm.json` is read once per compose, never blocks startup, and every diagnostic is a warning: a missing file is `({}, [])`, a syntax error is one warning, and a structurally valid file with bad fields keeps the good parts and warns per bad path. A provider entry may also carry generation defaults (`reasoningEffort`, `maxTokens`, `temperature`); a bad value drops only that field with a warning, and `prepareCall()` layers the surviving defaults under explicit call controls. A rejected provider configuration is recorded as a warning and the provider stays `configured: false` while the rest keep working.
 

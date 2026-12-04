@@ -58,6 +58,25 @@ export type LoopNode =
   }
 
 /**
+ * 会话级模型选择：provider、模型与会话级推理力度覆盖。
+ *
+ * 组装层持有同一个对象并原地更新；loop 在**每次请求**构造前读取它，因此切换
+ * 从下一次请求生效，已经构造好、正在流式执行的请求保持启动时的选择。字段是
+ * 可写的：这就是运行时切换的入口，只由组装层（`Harness.selectModel()`）改。
+ */
+export interface ModelSelection {
+  /** provider 身份。 */
+  provider: string
+  /** provider 理解的模型名。 */
+  model: string
+  /**
+   * 会话级推理力度覆盖；省略时回落到绑定的 `controls.reasoningEffort` 与
+   * provider 配置默认值。
+   */
+  reasoningEffort?: string
+}
+
+/**
  * loop driver 的创建负载：告诉这个 agent 往哪条 record 写、走哪个模型路由、
  * 用哪组显式生成参数。
  *
@@ -68,8 +87,14 @@ export type LoopNode =
 export interface LoopBinding {
   /** 本 agent 写入的 record。 */
   readonly record: RecordId
-  /** 模型路由。 */
+  /** 模型路由；`selection` 在场时只在它缺席或节点没覆盖时兜底。 */
   readonly route: ModelRoute
+  /**
+   * 会话级模型选择；提供时每次请求前读取，切换后下一次请求生效。
+   *
+   * 节点自己的 `provider`/`model` 仍优先于这里的值。省略时固定用 `route`。
+   */
+  readonly selection?: ModelSelection
   /**
    * 显式生成参数；每步交给 `ctx.llm.prepareCall(route, controls)` 合并。
    *

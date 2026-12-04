@@ -138,13 +138,15 @@ interface TuiFixture {
 
 /**
  * 起一个真实组装的界面实例。
- * @param options - 脚本化回复、是否声明审批工具、是否 `--yes`。
+ * @param options - 脚本化回复、是否声明审批工具、是否 `--yes`、可选 preset 与展示用模式名。
  * @returns 测试夹具。
  */
 async function startTui(options: {
   readonly replies: readonly ScriptedReply[]
   readonly withTool?: boolean
   readonly yes?: boolean
+  readonly preset?: string
+  readonly mode?: string
 }): Promise<TuiFixture> {
   const home = await mkdtemp(join(tmpdir(), 'harness-tui-home-'))
   const cwd = await mkdtemp(join(tmpdir(), 'harness-tui-cwd-'))
@@ -155,7 +157,7 @@ async function startTui(options: {
     cwd,
     provider: 'deepseek',
     model: 'deepseek-chat',
-    mode: 'default',
+    mode: options.mode ?? 'default',
     yes: options.yes === true,
     color: false,
     createHarness: async (approve) => {
@@ -163,6 +165,7 @@ async function startTui(options: {
         profile: TEST_PROFILE,
         home,
         cwd,
+        ...(options.preset === undefined ? {} : { preset: options.preset }),
         llmFactory: scriptedProvider(options.replies),
         approve,
       })
@@ -351,6 +354,46 @@ test('集成：同一批两个工具并行请求审批时按顺序排队应答',
     )
     assert.match(tui.terminal.text(), /\[tool\] needs_approval  ok/)
     assert.match(tui.terminal.text(), /approved/)
+
+    const code = await tui.stop()
+    assert.equal(code, 0)
+  } finally {
+    await tui.cleanup()
+  }
+  assert.equal(tui.terminal.exitCalls, 1)
+  assert.equal(tui.disposeCount(), 1)
+})
+
+test('集成：plan-execute 的节点进度实时更新，结束后保留最终计数', async () => {
+  const tui = await startTui({
+    preset: 'plan-execute',
+    mode: 'plan-execute',
+    replies: [
+      { chunks: ['1. read the note'] },
+      { chunks: ['The note says hello.'] },
+      { chunks: ['Done: read the note.'] },
+    ],
+  })
+  try {
+    await waitFor(() => tui.terminal.text().includes('no messages yet'), 'the first frame')
+    // 还没跑过：不显示节点/步号，只有静态身份。
+    assert.doesNotMatch(tui.terminal.lastFrame(), /step \d/)
+
+    tui.terminal.type('hi\r')
+    // 运行很快时中间帧会被下一帧覆盖，所以实时推进看已写出的帧序列，最终计数看末帧。
+    await waitFor(
+      () => tui.terminal.lastFrame().includes('assistant: Done: read the note.')
+        && tui.terminal.lastFrame().includes('ready'),
+      'the settled final frame',
+      5000,
+      () => `lastFrame:\n${tui.terminal.lastFrame()}`,
+    )
+    const frames = tui.terminal.text()
+    // 每个构成节点都真的驱动过一帧：think 计划、react 执行、think 总结。
+    assert.match(frames, /plan-execute · plan\(think\) · step 1/)
+    assert.match(frames, /plan-execute · execute\(react\) · step 2/)
+    // 结束后末帧保留最后一次 step 的节点与计数。
+    assert.match(tui.terminal.lastFrame(), /ready {2}· {2}plan-execute · summarize\(think\) · step 3/)
 
     const code = await tui.stop()
     assert.equal(code, 0)

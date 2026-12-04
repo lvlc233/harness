@@ -86,7 +86,7 @@ The tool schemas of every row that is enabled. Disabling a row removes its schem
 
 ### Token effect
 
-Each mounted tool contributes its name, description, and JSON schema to the request. `skills` and `mcp` add their discovered entries to their own tool results, not to the system prompt.
+Each mounted tool contributes its name, description, and JSON schema to the request. `skills` adds its discovered entries to its own tool results; `mcp` adds a `MCP resource servers` system-prompt section when at least one server is configured.
 
 ### KV Cache effect
 

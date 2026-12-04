@@ -10,7 +10,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { IMAGE_MEDIA_TYPES } from '@new-harness/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef, ImageMediaType } from '@new-harness/attachment'
-import type { Harness } from '@new-harness/base'
+import type { Harness, ModelSelection } from '@new-harness/base'
 import { projectTurns } from '@new-harness/session-projection'
 import type { TurnSummary } from '@new-harness/session-projection'
 import type { ApprovalBroker } from './approval.ts'
@@ -90,6 +90,13 @@ export interface ModelsPayload {
   readonly default: { readonly model: string; readonly provider: string }
   /** 可选的主路由列表。 */
   readonly primaryRoutes: readonly { readonly name: string; readonly model: string; readonly provider: string }[]
+  /**
+   * 当前会话的模型选择；宿主不提供时省略。
+   *
+   * 与 `default` 不同：`default` 是配置面的默认路由，这里是会话实际在用的
+   * provider / 模型 / 推理力度（切换过之后与默认不同）。
+   */
+  readonly selection?: ModelSelection
   /** 已挂载的 provider 与模型目录；宿主不提供时省略。 */
   readonly providers?: readonly ModelsProviderInfo[]
   /**
@@ -360,8 +367,20 @@ export interface HarnessApiOptions {
   readonly requireLoopbackHost?: boolean
   /** JSON 请求体上限；默认 1 MiB。 */
   readonly maxBodyBytes?: number
-  /** 列出已保存会话；提供时启用 `GET /api/sessions`。 */
-  readonly listSessions?: () => Promise<readonly { id: string; title?: string; updatedAt: number }[]>
+  /**
+   * 列出已保存会话；提供时启用 `GET /api/sessions`。
+   *
+   * `provider` / `model` / `reasoningEffort` 是会话当前的模型选择，客户端用它
+   * 直接显示模型控件而不用打开会话正文；后端没有这些字段时省略。
+   */
+  readonly listSessions?: () => Promise<readonly {
+    id: string
+    title?: string
+    updatedAt: number
+    provider?: string
+    model?: string
+    reasoningEffort?: string
+  }[]>
   /** 列出 agent 模式；提供时启用 `GET /api/modes`。 */
   readonly listModes?: () => Promise<readonly { name: string; description?: string; builtin?: boolean; nodes?: number }[]>
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
@@ -813,7 +832,56 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 404, { error: 'session not open' })
             return
           }
-          json(response, 200, { sessionId: harness.sessionId, home: harness.home })
+          json(response, 200, {
+            sessionId: harness.sessionId,
+            home: harness.home,
+            selection: harness.modelSelection,
+          })
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/session/model') {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          let next: ModelSelection
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as {
+              provider?: unknown
+              model?: unknown
+              reasoningEffort?: unknown
+            }
+            if (typeof parsed.provider !== 'string' || parsed.provider.trim() === '') {
+              json(response, 400, { error: 'provider must be a non-empty string' })
+              return
+            }
+            if (typeof parsed.model !== 'string' || parsed.model.trim() === '') {
+              json(response, 400, { error: 'model must be a non-empty string' })
+              return
+            }
+            if (
+              parsed.reasoningEffort !== undefined
+              && (typeof parsed.reasoningEffort !== 'string' || parsed.reasoningEffort.trim() === '')
+            ) {
+              json(response, 400, { error: 'reasoningEffort must be a non-empty string or omitted' })
+              return
+            }
+            next = {
+              provider: parsed.provider,
+              model: parsed.model,
+              ...(parsed.reasoningEffort === undefined ? {} : { reasoningEffort: parsed.reasoningEffort }),
+            }
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          // 运行中允许切换：语义是下一次请求生效，正在执行的请求不受影响。
+          try {
+            json(response, 200, { selection: await harness.selectModel(next) })
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/turns') {

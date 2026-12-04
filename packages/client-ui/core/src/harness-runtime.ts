@@ -200,6 +200,16 @@ export type ModelCatalog = {
   primaryRoutes: { name: string; model: string; provider: string }[]
   /** 已挂载的 provider 目录；宿主不提供时省略。 */
   providers?: ModelProvider[]
+  /** 当前会话的模型选择；宿主不提供时省略。 */
+  selection?: SessionModelSelection
+}
+
+/** 会话当前的模型选择；与 host-api 的 `ModelSelection` 对齐。 */
+export type SessionModelSelection = {
+  provider: string
+  model: string
+  /** 会话级推理力度；只在用户显式选择后出现。 */
+  reasoningEffort?: string
 }
 
 export async function listHarnessModels(signal?: AbortSignal): Promise<ModelCatalog> {
@@ -208,6 +218,33 @@ export async function listHarnessModels(signal?: AbortSignal): Promise<ModelCata
     defaultModel = catalog.default.model
   }
   return catalog
+}
+
+/**
+ * 切换既有会话的模型选择：`POST /api/session/model`。
+ *
+ * 后端先写会话头再改内存里的选择，所以成功返回表示切换已生效；从下一次模型
+ * 请求开始使用新选择，正在流式执行的请求保持启动时的选择。会话还没打开时先
+ * 用 `/api/session` 打开它。
+ * @param sessionId - 目标会话 id。
+ * @param selection - provider、模型与可选的推理力度。
+ * @returns 生效后的选择。
+ */
+export async function selectHarnessModel(
+  sessionId: string,
+  selection: SessionModelSelection,
+): Promise<SessionModelSelection> {
+  await ensureSession(sessionId)
+  const body = await request<{ selection?: SessionModelSelection }>('/session/model', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-session-id': sessionId },
+    body: JSON.stringify(selection),
+  })
+  const applied = body.selection
+  if (applied === undefined || typeof applied.provider !== 'string' || typeof applied.model !== 'string') {
+    throw new Error('本地 Harness 服务没有返回模型选择。')
+  }
+  return applied
 }
 
 /**
@@ -344,6 +381,8 @@ export type SessionSummary = {
   mode?: string
   /** 会话头里冻结的骨架节点；省略表示默认 react。 */
   skeleton?: readonly { readonly id?: string; readonly kind?: string }[]
+  /** 会话当前的模型选择；`/api/sessions` 不报告时省略。 */
+  selection?: SessionModelSelection
 }
 
 export type SessionDetail = SessionSummary & { runIds: string[] }
@@ -355,6 +394,9 @@ type RawSession = {
   updatedAt?: unknown
   preset?: unknown
   skeleton?: unknown
+  provider?: unknown
+  model?: unknown
+  reasoningEffort?: unknown
 }
 
 /**
@@ -383,6 +425,25 @@ function modeFieldsOf(raw: RawSession): { mode?: string; skeleton?: readonly { i
   }
 }
 
+/**
+ * 从 `/api/sessions` 的原始条目里取出会话头记录的模型选择。
+ * @param raw - 原始条目。
+ * @returns 三字段齐全（provider/model）时的选择；不合法时省略。
+ */
+function selectionFieldsOf(raw: RawSession): { selection?: SessionModelSelection } {
+  if (typeof raw.provider !== 'string' || raw.provider === '') return {}
+  if (typeof raw.model !== 'string' || raw.model === '') return {}
+  return {
+    selection: {
+      provider: raw.provider,
+      model: raw.model,
+      ...(typeof raw.reasoningEffort === 'string' && raw.reasoningEffort !== ''
+        ? { reasoningEffort: raw.reasoningEffort }
+        : {}),
+    },
+  }
+}
+
 export async function listHarnessSessions(
   workspaceId: string,
   options: { includeArchived?: boolean; signal?: AbortSignal } = {},
@@ -408,6 +469,7 @@ export async function listHarnessSessions(
       pinned: false,
       runCount: 0,
       ...modeFieldsOf(session),
+      ...selectionFieldsOf(session),
       // `/api/sessions` 不报告运行状态。这里的 active 不能拿“当前会话”顶替：
       // store 把它当作“正在运行”，标错会禁掉该会话的发送。
       active: false,

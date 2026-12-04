@@ -48,6 +48,7 @@ import {
   resolveRunApproval,
   respondToHarnessRequest,
   retryRun as requestRetryRun,
+  selectHarnessModel,
   startRun,
   streamRunUpdates,
   updateHarnessSession,
@@ -375,6 +376,15 @@ export function modelsFromCatalog(
   return models
 }
 
+/**
+ * 把会话头里记录的推理力度收窄成 UI 的三档。
+ * @param value - 会话头里的 `reasoningEffort`。
+ * @returns 认识的档位；不认识时 undefined（交给调用方回落）。
+ */
+function effortOf(value: string | undefined): Effort | undefined {
+  return value === 'low' || value === 'medium' || value === 'high' ? value : undefined
+}
+
 export const useUIStore = create<UIState>()((set, get) => {
   const patchSession = (sessionId: string, patch: Partial<Session>) => {
     set((state) => ({
@@ -444,7 +454,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         title: session.title && session.title !== '新会话' ? session.title : chain.title,
         messages: chain.messages,
         status: chain.status,
-        model: chain.model,
         tokens: chain.tokens,
         contextUsed: chain.contextUsed,
         contextWindow: chain.contextWindow,
@@ -452,7 +461,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         updatedAt: Math.max(session.updatedAt, chain.updatedAt),
         lastEvent: chain.lastEvent,
         permission: chain.permission,
-        effort: chain.effort,
         runChain: chain.runChain,
         runId: chain.latestRunId,
         runStartedAt: chain.status === 'running' ? (session.runStartedAt ?? Date.now()) : undefined,
@@ -806,8 +814,10 @@ export const useUIStore = create<UIState>()((set, get) => {
               status: chain?.status ?? (summary.active ? 'running' : 'idle'),
               messages: chain?.messages ?? [],
               changes: [],
-              model: chain?.model ?? fallbackModel?.id ?? '',
-              effort: chain?.effort ?? 'high',
+              // 会话头记录的模型选择优先：刷新后显示的是切换过的模型，而不是
+              // 上一次运行留下的历史 header。
+              model: summary.selection?.model ?? chain?.model ?? fallbackModel?.id ?? '',
+              effort: effortOf(summary.selection?.reasoningEffort) ?? chain?.effort ?? 'high',
               permission: chain?.permission ?? 'ask',
               ...(summary.mode === undefined ? {} : { mode: summary.mode }),
               ...(summary.skeleton === undefined ? {} : { skeleton: summary.skeleton }),
@@ -1175,6 +1185,23 @@ export const useUIStore = create<UIState>()((set, get) => {
               undefined,
               state.draftMode === '' ? undefined : state.draftMode,
             )
+            // Hero 首条消息：服务端刚建的会话用的是配置面默认模型，草稿里的
+            // 模型/强度在这里写成会话选择，再从这一轮起生效。
+            const draftEntry = state.models.find((entry) => entry.id === draftModel)
+            if (draftEntry !== undefined && draftEntry.provider !== '') {
+              try {
+                await selectHarnessModel(detail.id, {
+                  provider: draftEntry.provider,
+                  model: draftModel,
+                  reasoningEffort: draftEffort,
+                })
+              } catch (error) {
+                notify(
+                  `模型选择没有生效：${error instanceof Error ? error.message : String(error)}`,
+                  'error',
+                )
+              }
+            }
             const created: Session = {
               id: detail.id,
               projectId: project.id,
@@ -1511,9 +1538,23 @@ export const useUIStore = create<UIState>()((set, get) => {
         return
       }
       const model = get().models.find((entry) => entry.id === modelId)
+      if (model === undefined || model.provider === '') {
+        notify(`模型目录里没有 ${modelId} 的 provider，没有切换。`, 'warning')
+        return
+      }
+      const previous = { model: session.model, contextWindow: session.contextWindow }
       patchSession(activeSessionId, {
         model: modelId,
-        contextWindow: model?.context ?? session.contextWindow,
+        contextWindow: model.context ?? session.contextWindow,
+      })
+      // 后端从下一次模型请求生效；失败时回滚本地显示并报出真实原因。
+      void selectHarnessModel(session.id, {
+        provider: model.provider,
+        model: modelId,
+        reasoningEffort: session.effort,
+      }).catch((error: unknown) => {
+        patchSession(activeSessionId, previous)
+        notify(`切换模型失败：${error instanceof Error ? error.message : String(error)}`, 'error')
       })
     },
     setEffort: (effort) => {
@@ -1522,7 +1563,21 @@ export const useUIStore = create<UIState>()((set, get) => {
         set({ draftEffort: effort })
         return
       }
+      const model = get().models.find((entry) => entry.id === session.model)
+      if (model === undefined || model.provider === '') {
+        notify('当前模型不在目录里，推理强度没有切换。', 'warning')
+        return
+      }
+      const previous = session.effort
       patchSession(session.id, { effort })
+      void selectHarnessModel(session.id, {
+        provider: model.provider,
+        model: session.model,
+        reasoningEffort: effort,
+      }).catch((error: unknown) => {
+        patchSession(session.id, { effort: previous })
+        notify(`切换推理强度失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+      })
     },
     setDraftMode: (mode) => {
       set({ draftMode: mode })

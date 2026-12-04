@@ -86,7 +86,7 @@ provider 排在读它的工具前面：`tool-fs` 要 `ctx.fs`，`tool-shell` 要
 
 ### Token effect
 
-每个挂载的工具把自己的名字、描述与 JSON schema 带进请求。`skills` 与 `mcp` 只把发现结果放进各自的工具结果，不进 system prompt。
+每个挂载的工具把自己的名字、描述与 JSON schema 带进请求。`skills` 只把发现结果放进自己的工具结果；`mcp` 在至少配置一个服务器时注册一段 `MCP resource servers` 系统提示词。
 
 ### KV Cache effect
 

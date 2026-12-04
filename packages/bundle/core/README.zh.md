@@ -50,7 +50,7 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 | `agent-relation` | `AgentRelationRegistry` |
 | `session-persistence` | 读写 `<home>/sessions/` 的 `SessionPersistence` |
 | `attachments` | 把图片写到 `<home>/attachments/<sha256>.<ext>` 的 `LocalAttachmentService` |
-| `session` | 把 `requestedSession`（`sessionId`，`resume` 时取最近会话）、preset（`options.preset` 或会话存下的 preset）与路由（`options.route`、否则 preset 的、否则 `DEFAULT_ROUTE`）解析进 `state` |
+| `session` | 把 `requestedSession`（`sessionId`，`resume` 时取最近会话）、preset（`options.preset` 或会话存下的 preset）与路由（`options.route`、否则会话头恢复的 provider/model、否则 preset 的、否则 `DEFAULT_ROUTE`）解析进 `state`；恢复出的选择同时写进 `state.sessionModel` |
 | `approval` | 按 preset 的 `approval` 规则或 `approve` 回调装 `PolicyApprovalProvider` |
 | `tool-policy` | 工具注册表上的 `guard`，preset 要求时再加只读策略 |
 | `agent` | `AgentRegistry`（`ctx.agents`） |
@@ -64,6 +64,8 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 `BaseComposeInput` 装入口选项与解析后的 `cwd`/`home`；`ComposeState` 是行在挂载时边填的状态袋。只有两组字段由行解析而不是入口给出：`route`/`preset`/`requestedSession`（`session` 行）与 `llmWarnings`（`llm-providers` 行）。`session` 之后的行都读 `state.preset`，换个顺序会静默改变审批与工具策略。
 
 `session` 不打开会话：它把会话 id 留在 `state.requestedSession`。打开、建 agent、挂“会话之后”的行都是入口（`@new-harness/base`）的事，这样 `composeHarness()` 不依赖 record，Web host 也能自己决定会话何时开始。
+
+`state.sessionModel` 是 `session` 行额外填的字段：恢复一个已有会话、且入口/配置面没有显式 `route` 时，会话头里的 provider/model/reasoningEffort 是比 profile/preset 更具体的一层，`@new-harness/base` 用它建 loop 绑定的可变 `selection`（运行时切换的入口）。显式 `route` 在场时这里留空——本次运行的显式意图优先，旧选择不参与。
 
 provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件是 `({}, [])`，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目也可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
 

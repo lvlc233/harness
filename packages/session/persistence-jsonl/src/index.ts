@@ -247,6 +247,7 @@ export async function forkSession(
       ...(meta.preset === undefined ? {} : { preset: meta.preset }),
       ...(meta.provider === undefined ? {} : { provider: meta.provider }),
       ...(meta.model === undefined ? {} : { model: meta.model }),
+      ...(meta.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
     },
   }
   await mkdir(join(home, 'sessions'), { recursive: true })
@@ -264,6 +265,17 @@ export interface SessionSummary {
   readonly title?: string
   /** 创建会话时的 agent 模式。 */
   readonly preset?: string
+  /**
+   * 会话当前的模型选择：provider / 模型 / 可选的推理力度。
+   *
+   * 与 `readSessionMeta()` 读到的会话头一致；切换模型选择后这里跟着变，客户端
+   * 列表因此不用打开会话正文就能显示当前模型。
+   */
+  readonly provider?: string
+  /** 会话当前的模型。 */
+  readonly model?: string
+  /** 会话级推理力度；只在用户显式选择后出现。 */
+  readonly reasoningEffort?: string
   /** 创建会话时冻结的骨架快照；省略表示默认 react。 */
   readonly skeleton?: readonly SessionSkeletonNode[]
   /** 父会话 id；subagent 子会话使用。 */
@@ -323,6 +335,9 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
       updatedAt: info.mtimeMs,
       ...(meta.title === undefined ? {} : { title: meta.title }),
       ...(meta.preset === undefined ? {} : { preset: meta.preset }),
+      ...(meta.provider === undefined ? {} : { provider: meta.provider }),
+      ...(meta.model === undefined ? {} : { model: meta.model }),
+      ...(meta.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
       ...(meta.skeleton === undefined ? {} : { skeleton: meta.skeleton }),
       ...(meta.parent === undefined ? {} : { parent: meta.parent }),
       ...(preview === undefined ? {} : { preview }),

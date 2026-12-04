@@ -1,5 +1,5 @@
 /**
- * 渲染契约：帧尺寸、header/footer、折行、工具卡截断、审批行与滚动窗口。
+ * 渲染契约：帧尺寸、header/footer、折行、工具卡截断、审批行、滚动窗口与节点进度。
  */
 
 import { test } from 'node:test'
@@ -11,16 +11,17 @@ import { renderFrame, TOOL_RESULT_LINES } from '../src/render.ts'
 /**
  * 造一个带若干条目的状态。
  * @param entries - 要依次应用的动作。
+ * @param mode - agent 模式名，默认 `default`。
  * @returns 80×24 的初始状态应用动作后的结果。
  */
-function stateWith(entries: Parameters<typeof reduce>[1][]): TuiState {
+function stateWith(entries: Parameters<typeof reduce>[1][], mode = 'default'): TuiState {
   let state = initialState({
     sessionId: 'sess-1',
     home: '/tmp/harness-home',
     cwd: '/tmp/project',
     provider: 'deepseek',
     model: 'deepseek-chat',
-    mode: 'default',
+    mode,
     cols: 80,
     rows: 24,
   })
@@ -134,6 +135,43 @@ test('流式 assistant 带光标块，落盘后消失', () => {
   assert.match(renderFrame(state, { cols: 80, rows: 14, color: false }), /▍/)
   state = reduce(state, { type: 'message', text: 'partial' }).state
   assert.doesNotMatch(renderFrame(state, { cols: 80, rows: 14, color: false }), /▍/)
+})
+
+test('footer 显示模式 · 节点(phase) · step N，没有节点信息时不显示假占位', () => {
+  // 还没跑过：footer 没有 progress 段，也没有 step 字样。
+  const idle = stateWith([], 'plan-execute')
+  const idleFrame = renderFrame(idle, { cols: 120, rows: 14, color: false })
+  assert.doesNotMatch(idleFrame, /step \d/)
+  assert.match(idleFrame, /mode plan-execute/)
+
+  const running = stateWith([
+    { type: 'step-start', index: 1, phase: 'think', node: 'plan' },
+    { type: 'step-start', index: 2, phase: 'react', node: 'execute' },
+  ], 'plan-execute')
+  const runningFrame = renderFrame(running, { cols: 120, rows: 14, color: false })
+  assert.match(runningFrame, /plan-execute · execute\(react\) · step 2/)
+
+  // 有步号但没有节点事实：只显示模式与步号，不补括号或占位节点。
+  const noNode = stateWith([
+    { type: 'step-start', index: 1, phase: 'think', node: 'plan' },
+    { type: 'step-start', index: 2 },
+  ], 'plan-execute')
+  const noNodeFrame = renderFrame(noNode, { cols: 120, rows: 14, color: false })
+  assert.match(noNodeFrame, /plan-execute · step 2/)
+  assert.doesNotMatch(noNodeFrame, /plan-execute · plan/)
+  assert.doesNotMatch(noNodeFrame, /\(undefined\)|\(null\)|\(\?\)/)
+})
+
+test('带节点进度的窄终端：帧仍是 cols×rows，进度先于按键提示保留', () => {
+  const state = stateWith([
+    { type: 'step-start', index: 3, phase: 'react', node: 'execute' },
+  ], 'plan-execute')
+  const size = { cols: 20, rows: 8, color: false }
+  const rows = rowsOf(renderFrame(state, size))
+  assert.equal(rows.length, size.rows)
+  for (const row of rows) assert.equal(row.length, size.cols)
+  // 窄到放不下提示时，进度段仍然留下可辨认的前缀，布局不被撑破。
+  assert.match(renderFrame(state, { cols: 20, rows: 8, color: false }), /ready {2}· {2}plan/)
 })
 
 test('color 打开时带 ANSI，关掉时没有转义字符', () => {

@@ -37,7 +37,8 @@ createServer((request, response) => { void api.handle(request, response) }).list
 
 路由：
 
-- `GET /api/session` → `{ sessionId, home }`；
+- `GET /api/session` → `{ sessionId, home, selection }`；`selection` 是该会话当前的 `{ provider, model, reasoningEffort? }`；
+- `POST /api/session/model`，body `{ provider, model, reasoningEffort? }` → `{ selection }`：切换既有会话的模型选择。缺 `provider`/`model`、或 `reasoningEffort` 为空串时 `400`；会话没打开时 `404`；写会话头失败时 `500`。运行中允许切换：切换从下一次模型请求生效，正在流式执行的请求保持启动时的选择；
 - `GET /api/turns` → `{ turns }`，来自 session projection；
 - `GET /api/health` → `{ ok: true }`；
 - `POST /api/attachments`，body `{ mediaType, data, name?, kind? }` → `{ ref }`；body 里的 `data` 是 base64。`kind: 'file'`（或省略 `kind` 且 `mediaType` 非图片类型）走 `ctx.attachments.putFile()`，存成带必需 `name` 的文件引用；其余按图片走 `put()`。附件错误按 `400`（形状/base64 非法）、`413`（过大）、`415`（类型不支持）、`507`（存储配额超限）映射；
@@ -45,7 +46,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `POST /api/chat`，body `{ message }` 或 `{ blocks }` → `text/event-stream`，事件 `delta`、`assistant-blocks`、`tool`、`tool-result`、`approval`、`error`、`done`；blocks 为 `{ type: 'text', text }` / `{ type: 'image', attachment }` / `{ type: 'file', attachment }`，存在时优先于 `message`，最多 32 条，且至少要有非空文本或一份附件。`assistant-blocks` 携带 `assistant/message` 的 `blocks`（助手回复图片只给引用），并在该消息的 `tool` 事件之前发出，客户端据此把图片挂到当前助手气泡；老客户端忽略它；
 - `POST /api/approval`，body `{ id, allow }` → `{ resolved }`（提供 broker 时）。body 按 JSON 解析（格式错 → `400`）；挂起项绑定了会话时，请求必须用 `x-session-id`（或 `?sessionId=`）带上同一会话。id 是随机 UUID，不是自增序号。跨站写在进入这个处理器之前已被拒绝（见 host README 的威胁模型）；这里不再检查 content-type，因为 Origin 层已经覆盖浏览器的表单提交；
 - `GET /api/status` → 宿主状态载荷（提供 `status` 时）；
-- `GET /api/models` → 宿主模型目录（提供 `models` 时）：`{ schemaVersion, default, primaryRoutes, providers?, llmWarnings? }`，其中 `providers` 为 `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`，`llmWarnings` 为该 profile 的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时是空数组）；宿主把自己的 LLM 注册表与配置诊断投影成这两个形状，没有对应信息时省略 `providers`/`llmWarnings`；
+- `GET /api/models` → 宿主模型目录（提供 `models` 时）：`{ schemaVersion, default, primaryRoutes, selection?, providers?, llmWarnings? }`，其中 `selection` 是当前会话的模型选择（与 `default` 不同：`default` 是配置面的默认路由），`providers` 为 `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`，`llmWarnings` 为该 profile 的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时是空数组）；宿主把自己的 LLM 注册表与配置诊断投影成这两个形状，没有对应信息时省略 `providers`/`llmWarnings`；
 - `GET /api/usage` → `{ schemaVersion, sessionId, calls, inputTokens, outputTokens, currency?, total?, models, byNode, unknownCalls }`（提供 `usage` 时）。`byNode` 把每次模型调用的 usage 归到骨架节点（`step/start.node` + `assistant/message.usage`）；没有价格条目的模型不给 `total`，调用数计进 `unknownCalls`；
 - `GET /api/history` → `{ turns }`，取自宿主的 `history` 回调；
 - `GET /api/tree?path=<dir>` → 一层目录（`entries`、`truncated`，提供 `tree` 时）；
@@ -55,7 +56,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 
 ## Understand the implementation
 
-处理器先按 `requireLoopbackHost` 校验 Host（必须是 loopback 名字，否则 `403 host not allowed`），再对改变状态的方法做同源判定：`Origin` 或 `Sec-Fetch-Site` 指向别的来源时直接 403；两个头都没有（curl、SDK）放行——浏览器跨站写请求至少会带其中一个。然后调用 `authorize`，失败统一 401；再按方法与路径分发。宿主提供 `harnessFor` 时，请求可用 `x-session-id`（或 `?sessionId=`）指定已打开会话；未知 id 返回 404。同一会话并发 Chat 返回 409，订阅 `loop/delta`、`record/append`、`agent/error` 与审批 broker，发送提示词，等 idle，取消订阅，最后发 `done`。`createApprovalBroker()` 把挂起的 `approve` 回调变成 SSE `approval` 事件；客户端回应后 resolve，断开或轮次结束会拒绝剩余请求。客户端断开连接会取消当轮。附件按原始 body 读取，由宿主自己的 `attach.ts` 保存（`<cwd>/attachments/<name>`，这是旧的文件上传路径，与消息附件引用不同）。消息附件走会话的 `ctx.attachments`：`POST /api/attachments` 校验 JSON body 后交给 `put()` 或 `putFile()`；`GET /api/attachments/<sha256>` 在查询串给出非图片 `mediaType` 时走 `readFile()`，否则按四种允许的图片 mediaType 依次 `has()`，命中后 `read()` 再返回字节。轮次查询用 `@new-harness/session-projection` 投影当前 record。
+处理器先按 `requireLoopbackHost` 校验 Host（必须是 loopback 名字，否则 `403 host not allowed`），再对改变状态的方法做同源判定：`Origin` 或 `Sec-Fetch-Site` 指向别的来源时直接 403；两个头都没有（curl、SDK）放行——浏览器跨站写请求至少会带其中一个。然后调用 `authorize`，失败统一 401；再按方法与路径分发。宿主提供 `harnessFor` 时，请求可用 `x-session-id`（或 `?sessionId=`）指定已打开会话；未知 id 返回 404。模型切换直接调 `Harness.selectModel()`：body 形状先校验成 400，持久化或写头失败是 500；`busySessions` 不拦它，因为切换的语义本来就是「下一次请求生效」。同一会话并发 Chat 返回 409，订阅 `loop/delta`、`record/append`、`agent/error` 与审批 broker，发送提示词，等 idle，取消订阅，最后发 `done`。`createApprovalBroker()` 把挂起的 `approve` 回调变成 SSE `approval` 事件；客户端回应后 resolve，断开或轮次结束会拒绝剩余请求。客户端断开连接会取消当轮。附件按原始 body 读取，由宿主自己的 `attach.ts` 保存（`<cwd>/attachments/<name>`，这是旧的文件上传路径，与消息附件引用不同）。消息附件走会话的 `ctx.attachments`：`POST /api/attachments` 校验 JSON body 后交给 `put()` 或 `putFile()`；`GET /api/attachments/<sha256>` 在查询串给出非图片 `mediaType` 时走 `readFile()`，否则按四种允许的图片 mediaType 依次 `has()`，命中后 `read()` 再返回字节。轮次查询用 `@new-harness/session-projection` 投影当前 record。
 
 ## Further Exploration
 
@@ -79,8 +80,9 @@ createServer((request, response) => { void api.handle(request, response) }).list
 
 ## Known Limitations and Deferred Work
 
-- **一个 API 一个会话。** 没有会话切换或新建端点。
-- **同一时刻只处理一条 chat。** 没有队列；第二个请求得到 409。
+- **一个 API 一个会话。** 会话切换由宿主的 `switchSession` 回调（`POST /api/session`）负责；这里只按 `x-session-id` 找已打开的会话。
+- **模型切换不校验可用性。** `POST /api/session/model` 只校验形状；provider 未配置或模型不在目录里由下一次请求的 `ctx.llm` 报错，与「目录名仅供呈现」一致。
+- **同一时刻只处理一条 chat。** 没有队列；第二个请求得到 409。模型切换不受这条限制。
 - **没有 WebSocket 或可恢复流。** 断开即取消，没有恢复游标。
 - **鉴权是回调。** token 语义留在宿主。
 - **没有 CORS 或 TLS。** 部署问题不在这个包。

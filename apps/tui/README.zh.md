@@ -5,7 +5,8 @@
 ## Summary
 
 `new-harness tui` 是全屏终端入口：alternate screen、raw mode 按键、流式正文、
-每次工具调用一张卡片，以及输入行上方的 `y/N` 审批行。组装仍然是
+每次工具调用一张卡片，输入行上方的 `y/N` 审批行，以及状态行里的构成进度
+（模式、节点、step 计数）。组装仍然是
 `@new-harness/base` 的 `createHarness`，这个 app 只负责屏幕。为了不依赖真实
 终端就能测试，它拆成三层：
 
@@ -74,10 +75,19 @@ stdin 或 stdout 不是 TTY（CI、管道、重定向）时，进程打印
 
 所有输入——按键、流式增量、record 事件、尺寸变化——都变成 `TuiAction`。
 `reduce()` 返回新状态和可选的 effect（`send`、`cancel`、`exit`、`approval`），
-由 `main.ts` 执行。`renderFrame()` 再把状态变成一帧：header（session / provider+model
-/ mode）、分隔线、对话区、审批行、输入行、footer。每行补齐到 `cols`，整帧正好
-`rows` 行，所以整帧覆盖写就能擦掉上一帧；alternate screen 与光标定位留在
-`RealTerminal` 里。
+由 `main.ts` 执行。`record/append` 事件会被翻译：`step/start` 变成
+`{ type: 'step-start', index, phase, node }`，`assistant/message` 变成一条
+`message`，`tool/result` 更新对应卡片。`renderFrame()` 再把状态变成一帧：
+header（session / provider+model / mode）、分隔线、对话区、审批行、输入行、
+footer。每行补齐到 `cols`，整帧正好 `rows` 行，所以整帧覆盖写就能擦掉上一帧；
+alternate screen 与光标定位留在 `RealTerminal` 里。
+
+footer 的状态行带构成进度：`模式 · 节点(phase) · step N`，由最近一条
+`step/start` 的 `node`、`phase` 与它的 1-based `index` 拼成。事件一到就更新，
+一轮结束后保留最后的值，所以空闲界面仍能看出这轮停在哪。从没写过这些字段的会话
+不显示节点段；`step/start` 没带 `node` 时只显示 `模式 · step N`——界面不编节点。
+发送新消息会清掉上一轮进度，避免新一轮在首个 `step/start` 前短暂显示过期节点；
+步号是 loop 声明的每轮序号，下一轮从 1 重新开始。
 
 对话区条目按发生顺序放在同一个 `entries` 数组里：`user`、`assistant`（录制消息到达
 前是流式）、`tool`（每个 `callId` 一张卡，由 `tool/result` 更新，结果最多 6 行再加
@@ -91,7 +101,11 @@ stdin 或 stdout 不是 TTY（CI、管道、重定向）时，进程打印
   原样显示出来。
 - 不注册 `ask_user`：入口不传 `ask`，因此该工具不挂载，模型无法发起结构化提问。
 - 不渲染 markdown、没有语法高亮、图片与鼠标；ANSI 只有整行的加粗/变暗/颜色。
-- 宽度按码点数计算而不是显示单元，CJK 双宽字符会比终端边缘更早折行。
+- 宽度按码点数计算而不是显示单元，CJK 双宽字符会比终端边缘更早折行。窄终端下
+  footer 先保进度段、再保按键提示，所以被截断的是提示；帧本身仍然正好
+  `cols × rows`。
+- 进度依赖 `step/start`：只有写入 `phase`/`node` 的构建才会显示节点，`step N` 是
+  该事件里的每轮序号（下一轮从 1 重新开始，不是会话累计总数）。
 - 每次变化都整帧重绘，没有 diff 或节流。
 - 没有回滚缓冲区：退出后终端恢复，对话区内容消失（会话 JSONL 里仍有内容）。
 - `q` 只在输入行为空时退出；要以 `q` 开头的消息，先输入一个空格（发送时会被 trim）。
@@ -100,9 +114,11 @@ stdin 或 stdout 不是 TTY（CI、管道、重定向）时，进程打印
 
 ## Dev Note
 
-`tests/render.spec.ts` 覆盖布局、折行、工具卡截断与审批行；`tests/app.spec.ts` 覆盖
-输入编辑、发送、滚动、审批应答与错误；`tests/terminal.spec.ts` 覆盖按键解析、非 TTY
-下 `enter()` 的报错以及 `write()` 的 CRLF/CSI 处理；`tests/main.spec.ts` 覆盖选项
+`tests/render.spec.ts` 覆盖布局、折行、工具卡截断、审批行与 footer 的进度段
+（含无节点与窄终端）；`tests/app.spec.ts` 覆盖输入编辑、发送、滚动、审批应答、
+`step/start` 进度与错误；`tests/terminal.spec.ts` 覆盖按键解析、非 TTY 下
+`enter()` 的报错以及 `write()` 的 CRLF/CSI 处理；`tests/main.spec.ts` 覆盖选项
 解析、非 TTY 提示与 settings/profile 路由优先级；`tests/tui.spec.ts` 用脚本化 LLM
 provider 与 `FakeTerminal` 驱动真实组装，断言流式正文、工具卡、审批往返（含并发
-请求排队）、dispose 恰好一次与终端恢复一次。没有任何测试需要 TTY 或网络。
+请求排队）、一次 `plan-execute` 运行中节点/step 进度随真实 `step/start` 推进且
+结束后留在屏幕上、dispose 恰好一次与终端恢复一次。没有任何测试需要 TTY 或网络。

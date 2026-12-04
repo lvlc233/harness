@@ -1287,8 +1287,9 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       sessionId: sessionHost.active.sessionId,
       home: dataHome,
       cwd,
-      model: route.model,
-      provider: route.provider,
+      // 状态面报告会话当前选择（切换过之后与配置面默认路由不同）。
+      model: sessionHost.active.modelSelection.model,
+      provider: sessionHost.active.modelSelection.provider,
       accepting: true,
       closing: false,
       storageHealthy: true,
@@ -1313,6 +1314,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
         schemaVersion: 1,
         default: { model: route.model, provider: route.provider },
         primaryRoutes: [{ name: 'primary', model: route.model, provider: route.provider }],
+        selection: sessionHost.active.modelSelection,
         providers,
         llmWarnings: sessionHost.active.llmWarnings,
       }

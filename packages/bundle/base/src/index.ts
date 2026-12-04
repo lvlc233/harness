@@ -20,7 +20,7 @@
 import { Context } from 'cordis'
 import type { AgentHandle } from '@new-harness/agent'
 import { DEFAULT_ROUTE } from '@new-harness/bundle-core'
-import type { BaseComposeInput, HistoryCompactor, SessionComposeInput } from '@new-harness/bundle-core'
+import type { BaseComposeInput, HistoryCompactor, ModelSelection, SessionComposeInput } from '@new-harness/bundle-core'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import type { ModelRoute } from '@new-harness/llm'
 import type { PluginInfo } from '@new-harness/plugin'
@@ -44,6 +44,9 @@ export type {
 
 import type { HarnessOptions } from '@new-harness/bundle-core'
 
+// 组装层都是同一个 ModelSelection 形状；这里原样再导出，入口不用跨包 import。
+export type { ModelSelection }
+
 export type { HarnessOptions }
 
 /** 一个装好的 harness。 */
@@ -58,6 +61,22 @@ export interface Harness {
   readonly sessionId: string
   /** harness home。 */
   readonly home: string
+  /**
+   * 当前模型选择的快照。
+   *
+   * 每次读取都给一份新对象：它能反映运行时切换，但调用方改它不影响会话。
+   */
+  readonly modelSelection: ModelSelection
+  /**
+   * 切换本会话的 provider / 模型 / 推理力度。
+   *
+   * 先写会话头再改内存里的选择：写失败时选择保持原样并抛出。切换从**下一次
+   * 模型请求**生效；已经构造好、正在流式执行的请求保持启动时的选择。节点级
+   * provider/model 仍然优先于这里的选择。
+   * @param selection - 新的选择；`reasoningEffort` 省略表示清掉会话级覆盖。
+   * @returns 生效后的选择快照。
+   */
+  selectModel(selection: ModelSelection): Promise<ModelSelection>
   /**
    * provider 配置的加载与 apply 诊断。
    *
@@ -203,6 +222,34 @@ export async function composeHarness(
 }
 
 /**
+ * 校验一次模型选择，返回规范化副本。
+ *
+ * 校验放在组装层而不是 loop 里，是为了让 `selectModel()` 的调用方立刻拿到明确
+ * 错误，而不是等到下一次模型请求才以 `agent/error` 出现。
+ * @param next - 调用方给的选择。
+ * @returns 只含 provider / model / 可选 reasoningEffort 的副本。
+ */
+function normalizeSelection(next: ModelSelection): ModelSelection {
+  if (typeof next.provider !== 'string' || next.provider.trim() === '') {
+    throw new Error('model selection.provider must be a non-empty string')
+  }
+  if (typeof next.model !== 'string' || next.model.trim() === '') {
+    throw new Error('model selection.model must be a non-empty string')
+  }
+  if (
+    next.reasoningEffort !== undefined
+    && (typeof next.reasoningEffort !== 'string' || next.reasoningEffort.trim() === '')
+  ) {
+    throw new Error('model selection.reasoningEffort must be a non-empty string')
+  }
+  return {
+    provider: next.provider,
+    model: next.model,
+    ...(next.reasoningEffort === undefined ? {} : { reasoningEffort: next.reasoningEffort }),
+  }
+}
+
+/**
  * 组装并启动一个 harness。
  * @param options - 目录、模型、会话与 prompt 选项。
  * @returns 装好的 harness。
@@ -223,6 +270,22 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       ...(composed.preset?.skeleton === undefined ? {} : { skeleton: composed.preset.skeleton }),
     })
   }
+  // 会话级模型选择：恢复出来的选择优先带推理力度，但显式生成参数在场时以它为准。
+  const persisted = composed.input.state.sessionModel
+  const persistedEffort = persisted?.reasoningEffort
+  const selection: ModelSelection = {
+    provider: composed.route.provider,
+    model: composed.route.model,
+    ...(persistedEffort === undefined || composed.input.options.generation?.reasoningEffort !== undefined
+      ? {}
+      : { reasoningEffort: persistedEffort }),
+  }
+  /** 当前选择的快照；每次给新对象，调用方改它不影响会话。 */
+  const snapshotSelection = (): ModelSelection => ({
+    provider: selection.provider,
+    model: selection.model,
+    ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
+  })
   const harnessScope = ctx.scopes.root()
   const preset = composed.preset
   const agent = await ctx.agents.create({
@@ -246,6 +309,8 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     driver: {
       record: opened.record.id,
       route: composed.route,
+      // loop 每步重读这个对象；selectModel() 原地更新它。
+      selection,
       ...(composed.input.options.generation === undefined
         ? {}
         : { controls: composed.input.options.generation }),
@@ -266,6 +331,23 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     record: opened.record,
     sessionId: opened.sessionId,
     home: composed.home,
+    get modelSelection(): ModelSelection {
+      return snapshotSelection()
+    },
+    selectModel: async (next: ModelSelection): Promise<ModelSelection> => {
+      const normalized = normalizeSelection(next)
+      // 先落会话头：写失败时不改内存里的选择，调用方拿到的错误对应「没切换」。
+      await ctx.sessionPersistence.updateMeta(opened.sessionId, {
+        provider: normalized.provider,
+        model: normalized.model,
+        reasoningEffort: normalized.reasoningEffort,
+      })
+      selection.provider = normalized.provider
+      selection.model = normalized.model
+      if (normalized.reasoningEffort === undefined) delete selection.reasoningEffort
+      else selection.reasoningEffort = normalized.reasoningEffort
+      return snapshotSelection()
+    },
     llmWarnings: composed.llmWarnings,
     composeWarnings: composed.composeWarnings,
     ...(composed.telemetry === undefined ? {} : { telemetry: composed.telemetry }),

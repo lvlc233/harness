@@ -114,15 +114,33 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
         : await readSessionMeta(input.home, requestedSession)
       const presetName = input.options.preset ?? resumedMeta?.preset
       const preset = presetName === undefined ? undefined : await getPreset(input.home, presetName)
-      const route = input.options.route ?? (preset?.provider !== undefined || preset?.model !== undefined
+      // 会话头里记着上一次的模型选择：恢复时它是比 profile / preset 更具体的
+      // 一层；入口或配置面显式解析出 route 时仍以显式 route 为准（那是本次运行的
+      // 意图），此时不把旧选择带进 selection。
+      const resumedModel = resumedMeta?.provider !== undefined && resumedMeta.model !== undefined
         ? {
-          provider: preset.provider ?? DEFAULT_ROUTE.provider,
-          model: preset.model ?? DEFAULT_ROUTE.model,
+          provider: resumedMeta.provider,
+          model: resumedMeta.model,
+          ...(resumedMeta.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: resumedMeta.reasoningEffort }),
         }
-        : DEFAULT_ROUTE)
+        : undefined
+      const route = input.options.route
+        ?? (resumedModel === undefined
+          ? preset?.provider !== undefined || preset?.model !== undefined
+            ? {
+              provider: preset.provider ?? DEFAULT_ROUTE.provider,
+              model: preset.model ?? DEFAULT_ROUTE.model,
+            }
+            : DEFAULT_ROUTE
+          : { provider: resumedModel.provider, model: resumedModel.model })
       input.state.requestedSession = requestedSession
       input.state.preset = preset
       input.state.route = route
+      if (input.options.route === undefined && resumedModel !== undefined) {
+        input.state.sessionModel = resumedModel
+      }
     },
   },
   {

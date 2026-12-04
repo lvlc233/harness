@@ -14,11 +14,18 @@
  * @module @new-harness/session-trace
  */
 
-import type { RecordEvent } from '@new-harness/record'
+import type { RecordEvent, RecordEventMap } from '@new-harness/record'
 import { readSessionEvents } from '@new-harness/session-persistence-jsonl'
 
 /** 一个 span 的类别。 */
 export type SpanKind = 'turn' | 'step' | 'model' | 'tool'
+
+/**
+ * 构成模式里的节点类型：一次思考（`think`）、ReAct 工具循环（`react`）或决策门（`gate`）。
+ *
+ * 取值直接取自 record 的 `step/start.phase` 契约，避免两处各写一份联合类型。
+ */
+export type StepPhase = NonNullable<RecordEventMap['step/start']['phase']>
 
 /**
  * span 状态。
@@ -80,6 +87,15 @@ export interface StepTrace extends TraceSpan {
   readonly kind: 'step'
   /** 1-based 步号；老会话按合成顺序生成。 */
   readonly step: number
+  /**
+   * 这一步属于构成模式的哪种节点。
+   *
+   * 来自 `step/start.phase`；老日志、缺 `step/start` 的隐式步与合成步都没有这个事实，
+   * 因此省略而不是填一个默认值。
+   */
+  readonly phase?: StepPhase
+  /** 骨架节点 id，来自 `step/start.node`；缺失条件同 {@link StepTrace.phase}。 */
+  readonly node?: string
   /** 这一步的模型调用，按发生顺序。 */
   readonly models: readonly ModelSpan[]
   /** 这一步请求的工具调用，按发生顺序。 */
@@ -132,6 +148,8 @@ interface StepDraft {
   id: string
   step: number
   name: string
+  phase?: StepPhase
+  node?: string
   startSeq: number
   startAt: number
   endSeq?: number
@@ -155,6 +173,24 @@ interface TurnDraft {
   attributes: Record<string, string | number | boolean>
   outcome?: TurnOutcome
   steps: StepDraft[]
+}
+
+/**
+ * 从 `step/start` 的负载里取构成节点信息。
+ *
+ * 只认字符串事实：老日志没有这两个字段，缺了就省略，不补默认节点；非字符串的
+ * 负载（坏日志）同样当作没有。未知的 `phase` 文本原样保留，它是日志里的证据，
+ * 不该在读侧被悄悄丢掉。
+ * @param data - `step/start` 的负载。
+ * @returns 可写进 step 的 `phase`/`node`。
+ */
+function stepFactsOf(data: unknown): { readonly phase?: StepPhase; readonly node?: string } {
+  if (data === null || typeof data !== 'object') return {}
+  const { phase, node } = data as { phase?: unknown; node?: unknown }
+  return {
+    ...(typeof phase === 'string' && phase !== '' ? { phase: phase as StepPhase } : {}),
+    ...(typeof node === 'string' && node !== '' ? { node } : {}),
+  }
 }
 
 /**
@@ -316,6 +352,8 @@ function freezeStep(draft: StepDraft): StepTrace {
     id: draft.id,
     name: draft.name,
     step: draft.step,
+    ...(draft.phase === undefined ? {} : { phase: draft.phase }),
+    ...(draft.node === undefined ? {} : { node: draft.node }),
     startSeq: draft.startSeq,
     ...(draft.endSeq === undefined ? {} : { endSeq: draft.endSeq }),
     startAt: draft.startAt,
@@ -392,8 +430,9 @@ function findOpenTool(turn: TurnDraft | undefined, callId: string | undefined): 
 /**
  * 用生命周期事件投影。
  *
- * 规则：`turn/start` 开轮、`turn/end` 收轮；`step/start` 开步、`step/end`
- * 收步；`request/header` 开一次模型 span，`assistant/message` 或
+ * 规则：`turn/start` 开轮、`turn/end` 收轮；`step/start` 开步并记下它声明的
+ * `phase`/`node`（构成模式的节点类型与 id），`step/end` 收步；`request/header`
+ * 开一次模型 span，`assistant/message` 或
  * `assistant/attempt` 收它；工具 span 从带 `toolCalls` 的 assistant 消息开始，
  * 由配对的 `tool/result` 结束。重复的开轮/开步先给旧 span 收尾；到日志末尾仍
  * 开着的 span 以最后一条事件的时间收尾并标 `running`，`endSeq` 留空。
@@ -438,6 +477,7 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
    * @param rawIndex - 事件声明的 1-based 步号；无效时按顺序生成。
    * @param seq - 起点 seq。
    * @param at - 起点时间。
+   * @param facts - 构成节点信息；隐式步没有这些事实。
    * @param attributes - 额外属性。
    * @returns 新草稿。
    */
@@ -446,12 +486,15 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
     rawIndex: unknown,
     seq: number,
     at: number,
+    facts: { readonly phase?: StepPhase; readonly node?: string } = {},
     attributes: Record<string, string | number | boolean> = {},
   ): StepDraft => {
     const draft: StepDraft = {
       id: `${owner.id}/step-${owner.steps.length + 1}`,
       step: isFiniteNumber(rawIndex) ? rawIndex : owner.steps.length + 1,
       name: `step ${isFiniteNumber(rawIndex) ? rawIndex : owner.steps.length + 1}`,
+      ...(facts.phase === undefined ? {} : { phase: facts.phase }),
+      ...(facts.node === undefined ? {} : { node: facts.node }),
       startSeq: seq,
       startAt: at,
       endAt: at,
@@ -567,7 +610,7 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
    */
   const ensureStep = (seq: number, at: number): StepDraft | undefined => {
     if (turn === undefined) return undefined
-    if (step === undefined) step = openStep(turn, turn.steps.length + 1, seq, at, { implicit: true })
+    if (step === undefined) step = openStep(turn, turn.steps.length + 1, seq, at, {}, { implicit: true })
     return step
   }
 
@@ -606,7 +649,13 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
     if (event.type === 'step/start') {
       // 上一步没有 step/end：在它的最后一条事件处收尾。
       if (step !== undefined) closeStep(undefined, boundary(index).at, 'running', 'running')
-      step = openStep(turn, (event.data as { index?: unknown }).index, seq, at)
+      step = openStep(
+        turn,
+        (event.data as { index?: unknown }).index,
+        seq,
+        at,
+        stepFactsOf(event.data),
+      )
       continue
     }
 
@@ -1030,8 +1079,9 @@ function formatDuration(durationMs: number): string {
 /**
  * 把轮次树渲染成缩进文本树，供 CLI 直接打印。
  *
- * 每行是 `名字  状态  时长  事实`；模型 span 带 token 用量，工具 span 带
- * `callId`，turn 行带 `steps/tools/models` 计数。空数组返回空串。
+ * 每行是 `名字  状态  时长  事实`；step 行在日志带 `step/start.phase`/`node` 时
+ * 追加 `node=` 与 `phase=`（老日志没有就不写），模型 span 带 token 用量，工具
+ * span 带 `callId`，turn 行带 `steps/tools/models` 计数。空数组返回空串。
  * @param turns - {@link buildTrace} 的返回值。
  * @returns 多行文本，不含结尾换行。
  */
@@ -1043,7 +1093,11 @@ export function renderTrace(turns: readonly TurnTrace[]): string {
       + `  steps=${turn.steps.length} tools=${turn.toolCount} models=${turn.modelCalls}`,
     )
     for (const step of turn.steps) {
-      lines.push(`  ${step.name}  ${step.status}  ${formatDuration(step.durationMs)}  tools=${step.tools.length}`)
+      const node = step.node === undefined ? '' : `  node=${step.node}`
+      const phase = step.phase === undefined ? '' : `  phase=${step.phase}`
+      lines.push(
+        `  ${step.name}  ${step.status}  ${formatDuration(step.durationMs)}  tools=${step.tools.length}${node}${phase}`,
+      )
       for (const model of step.models) {
         const tokens = model.attributes.inputTokens !== undefined && model.attributes.outputTokens !== undefined
           ? `  tokens=${String(model.attributes.inputTokens)}/${String(model.attributes.outputTokens)}`

@@ -48,10 +48,17 @@ export interface SessionMeta {
   readonly preset?: string
   /** 创建会话时冻结的骨架快照；省略表示默认 react。 */
   readonly skeleton?: readonly SessionSkeletonNode[]
-  /** 创建会话时使用的 provider。 */
+  /** 会话当前使用的 provider；创建时写入，切换模型选择时更新。 */
   readonly provider?: string
-  /** 创建会话时使用的模型。 */
+  /** 会话当前使用的模型；创建时写入，切换模型选择时更新。 */
   readonly model?: string
+  /**
+   * 会话级推理力度；只在用户显式选择后写入，省略时走配置面默认值。
+   *
+   * 与 `provider` / `model` 一起构成恢复用的模型选择；节点级 provider/model
+   * 仍然优先于它。
+   */
+  readonly reasoningEffort?: string
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
 }

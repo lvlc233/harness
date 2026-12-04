@@ -684,13 +684,12 @@ export function Composer({
               </div>
 
             <div className="composer-run">
-              {/* 模型 / 强度 / 权限当前不随 /api/chat 发送，先整块隐藏；等请求契约
-                  支持这些字段后再恢复。隐藏而非只读，避免看起来能改。 */}
+              {/* 模型 / 强度接的是会话级选择（`POST /api/session/model`）：切换
+                  写进会话头，从下一次模型请求生效。权限模式仍未接入后端，单独
+                  隐藏，避免看起来能改。 */}
               <div
                 className="composer-config"
-                aria-hidden="true"
                 style={{
-                  display: 'none',
                   alignItems: 'center',
                   gap: 1,
                   paddingRight: 5,
@@ -703,7 +702,7 @@ export function Composer({
                     type="button"
                     className="composer-pill"
                     disabled={waiting}
-                    title={hero ? '首条消息会按这个模型创建运行' : '模型'}
+                    title={hero ? '首条消息会按这个模型创建会话' : '模型（下次请求生效）'}
                     onClick={() => setMenu(menu === 'model' ? null : 'model')}
                   >
                     <Cpu size={12} />
@@ -726,6 +725,9 @@ export function Composer({
                     className="model-menu"
                   >
                     <div className="menu-label">模型</div>
+                    {models.length === 0 && (
+                      <div className="menu-foot" role="note">暂无可用模型</div>
+                    )}
                     {models.map((entry) => (
                       <button
                         type="button"
@@ -751,6 +753,11 @@ export function Composer({
                         ) : null}
                       </button>
                     ))}
+                    {session && (
+                      <div className="menu-foot" role="note">
+                        切换后从下一次请求生效；正在执行的请求保持原样。
+                      </div>
+                    )}
                   </Menu>
                 </div>
 
@@ -759,7 +766,7 @@ export function Composer({
                     type="button"
                     className="composer-pill"
                     disabled={waiting}
-                    title={hero ? '首条消息会按这个推理强度创建运行' : '推理强度'}
+                    title={hero ? '首条消息会按这个推理强度创建会话' : '推理强度（下次请求生效）'}
                     onClick={() => setMenu(menu === 'effort' ? null : 'effort')}
                   >
                     <Zap size={11} />
@@ -786,10 +793,15 @@ export function Composer({
                         {effort === option.id && <Check size={13} className="menu-check" />}
                       </button>
                     ))}
+                    {session && (
+                      <div className="menu-foot" role="note">
+                        切换后从下一次请求生效；正在执行的请求保持原样。
+                      </div>
+                    )}
                   </Menu>
                 </div>
 
-                <div className="menu-anchor">
+                <div className="menu-anchor" aria-hidden="true" style={{ display: 'none' }}>
                   <button
                     type="button"
                     className={cn('composer-pill', permission === 'full' && 'danger')}

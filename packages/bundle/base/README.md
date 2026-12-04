@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/base` is the entry every surface shares. `createHarness(options)` loads the bundles the profile selects (`options.profile.bundles`, defaulting to the same three ordered bundles — `@new-harness/bundle-core` for services/session/provider resolution, `@new-harness/bundle-tools` for file/search/git/shell/mcp/lsp/web/skill tools and the sandbox, and `@new-harness/bundle-host` for environment, subagents, telemetry, system prompt, plugins, compaction), applies the profile's `compose` overrides to their rows, then opens or restores the JSONL session, creates one agent bound to that record and model route, and mounts the post-session rows (title, feedback, schedule, goal). It returns the context, agent handle, record, session id, home, provider diagnostics as `llmWarnings`, compose diagnostics as `composeWarnings`, telemetry, plugin results, and `dispose()`. `composeHarness(ctx, options)` is the same assembly without opening a session or creating the agent; `DEFAULT_ROUTE` is re-exported from the core bundle.
+`@new-harness/base` is the entry every surface shares. `createHarness(options)` loads the bundles the profile selects (`options.profile.bundles`, defaulting to the same three ordered bundles — `@new-harness/bundle-core` for services/session/provider resolution, `@new-harness/bundle-tools` for file/search/git/shell/mcp/lsp/web/skill tools and the sandbox, and `@new-harness/bundle-host` for environment, subagents, telemetry, system prompt, plugins, compaction), applies the profile's `compose` overrides to their rows, then opens or restores the JSONL session, creates one agent bound to that record and model route, and mounts the post-session rows (title, feedback, schedule, goal). It returns the context, agent handle, record, session id, home, provider diagnostics as `llmWarnings`, compose diagnostics as `composeWarnings`, telemetry, plugin results, and `dispose()`. The returned harness also carries a `modelSelection` snapshot and `selectModel()`: a switch is written into the session header and applies from the next model request. `composeHarness(ctx, options)` is the same assembly without opening a session or creating the agent; `DEFAULT_ROUTE` is re-exported from the core bundle.
 
 ## Table of Contents
 
@@ -34,6 +34,10 @@ await harness.agent.whenIdle()
 console.log(harness.record.deriveMessages().at(-1))
 console.log(harness.llmWarnings) // [] when <home>/llm.json is absent or fully valid
 console.log(harness.composeWarnings) // [] unless a compose override was ignored
+
+console.log(harness.modelSelection) // current { provider, model, reasoningEffort? } snapshot
+await harness.selectModel({ provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'low' })
+harness.agent.send({ content: 'use the new model' }) // the next request uses the switch
 
 await harness.dispose()
 ```
@@ -97,6 +101,8 @@ console.log(composed.sessionRows) // already patched by profile.compose
 
 After composing, `createHarness()` opens the session (`sessionId`, or the latest one for `resume`, or a new id), writes provider/model/preset metadata when the session is new, creates the agent with the preset's tool scoping and the compactor as the loop driver's `compact`, adopts the agent scope, and applies the composed `sessionRows` (title, feedback, schedule, goal — whatever the bundles and overrides left) with an input that carries the opened session and the agent handle.
 
+Restoring an existing session treats the header's provider/model as the restorable model selection: core's `session` row resolves it into the route (an explicit entry `route` still wins), and `createHarness()` passes `{ provider, model, reasoningEffort? }` as a **mutable** `selection` object into the loop binding. The loop re-reads it before building every request, so `selectModel()` only has to update it in place for the next request to use the new model. `selectModel()` writes the session header first and leaves the in-memory selection alone when that write fails. A request that is already streaming keeps the selection it started with; a node's own `provider`/`model` still wins.
+
 `dispose()` disposes the agent first, then `ctx.fiber.dispose()`. Row cleanups, service teardown, and the JSONL persistence flush all run through that cascade, in reverse mount order; the session file is complete when the promise resolves.
 
 ## Further Exploration
@@ -135,6 +141,7 @@ A stable system section and prefix allow provider-side prefix reuse; the environ
 - **Sandbox is policy or write confinement.** `sandbox-local` is a command denylist; `windows-low` confines writes but does not restrict reads or network. File tools enforce the working-directory boundary; shell runs a command only after the approval hook allows it and `sandbox.prepare()` accepts the cwd/command.
 - **The built-in provider set is fixed.** DeepSeek, Anthropic, and one OpenAI-compatible provider; another vendor needs `llmFactory` or a new adapter.
 - **A bad provider configuration never stops startup.** Every diagnostic is a warning on `llmWarnings`; a provider that fails validation stays `configured: false` until the next successful `configure()`.
+- **A switch writes only the session header, no new event.** `selectModel()` updates the header's provider/model/reasoningEffort and the in-memory selection; `request/header` events written before the switch keep the old route, so the log still shows which model each step actually used. It does not check that the provider is configured or the model is in a catalog — `ctx.llm` reports that at call time. When the entry/configuration surface supplies an explicit `route`, a restored session uses that route instead of the saved selection.
 
 ## Dev Note
 

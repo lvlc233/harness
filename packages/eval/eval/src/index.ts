@@ -7,9 +7,11 @@
  *
  * 断言按轮次给出「哪一轮 / 哪个断言 / 期望 vs 实际」：`expect.turns` 比执行出的
  * 轮数，`expect.tools` 比按顺序请求过的工具名，`expect.replies` 比每轮最终
- * assistant 文本。`fault` 在第 N 次模型调用注入 `throw` 或 `abort`，并强制要求
- * 它表现为 `agent/error` 且该轮以失败/取消收尾——注入没生效就是失败，不会被当成
- * 静默通过。
+ * assistant 文本。`expect.steps` 按轮分组比构成模式的节点序列（`step/start` 的
+ * `phase`/`node`），`expect.usage` 比按节点跨轮聚合的 token 用量
+ * （`assistant/message` 的 `usage`）；`case.json` 的 `preset` 决定这一轮回放跑哪个
+ * 模式。`fault` 在第 N 次模型调用注入 `throw` 或 `abort`，并强制要求它表现为
+ * `agent/error` 且该轮以失败/取消收尾——注入没生效就是失败，不会被当成静默通过。
  *
  * 没有 `expect` 也没有 `fault` 的 case（包括没有 `case.json`）只做结构校验，不启动
  * harness，因此完全无副作用。
@@ -49,6 +51,44 @@ export interface CaseExpectation {
    * 比期望多出或少掉轮次同样失败。
    */
   readonly replies?: readonly string[]
+  /**
+   * 按轮分组的 step 序列：第 i 项对应执行出的第 i 轮。
+   *
+   * 外层长度必须等于执行出的轮数；每轮内逐位比较 `phase`/`node`，轮内顺序、步数
+   * 不一致都算失败。分组必须保留，展平会掩盖「两轮各 [think, react]」与「[think,
+   * think] + [react, react]」这类轮内错序。每一项至少要写 `phase` 或 `node`。
+   */
+  readonly steps?: readonly (readonly CaseStepExpectation[])[]
+  /**
+   * 按节点聚合的 token 用量。
+   *
+   * 聚合键是执行出的 `node` id：该节点所有轮、所有 step 的 `assistant/message.usage`
+   * 之和（跨轮合计）。只断言列出的节点，但列出的节点必须真的跑过；同一节点不能重复列出。
+   */
+  readonly usage?: readonly CaseNodeUsageExpectation[]
+}
+
+/**
+ * 期望的 step 序列里的一项。
+ *
+ * `phase`/`node` 对应执行出的 `step/start.phase`/`node`；旧日志没有这两个事实时，
+ * 声明了对应字段的期望会失败，而不是被跳过。
+ */
+export interface CaseStepExpectation {
+  /** 期望的节点类型：`think`、`react` 或 `gate`。 */
+  readonly phase?: string
+  /** 期望的骨架节点 id。 */
+  readonly node?: string
+}
+
+/** 期望的按节点 token 用量。 */
+export interface CaseNodeUsageExpectation {
+  /** 骨架节点 id；必须与执行出的 `step/start.node` 完全相同。 */
+  readonly node: string
+  /** 期望的输入 token 合计；省略表示不断言输入。 */
+  readonly inputTokens?: number
+  /** 期望的输出 token 合计；省略表示不断言输出。 */
+  readonly outputTokens?: number
 }
 
 /**
@@ -74,10 +114,34 @@ export interface EvalCase {
   readonly sessionFile: string
   /** 录制里的 record 事件，按日志顺序。 */
   readonly events: readonly RecordEvent[]
+  /**
+   * `case.json` 的 `preset`：用哪个构成模式执行这一轮回放。
+   *
+   * 省略时按 harness 缺省（只有一段 `react` 节点）；给出时必须能解析到内置模式或
+   * `<home>/presets/<name>.md`。它决定执行出的 `step/start.phase`/`node` 序列。
+   */
+  readonly preset?: string
   /** `case.json` 的 `expect`；没有时省略。 */
   readonly expect?: CaseExpectation
   /** `case.json` 的 `fault`；没有时省略。 */
   readonly fault?: CaseFault
+}
+
+/**
+ * 执行出的一个 step：构成节点信息与这一步的 token 合计。
+ *
+ * `phase`/`node` 来自 `step/start`，日志没声明时省略（不补默认节点）；用量来自该
+ * step 里 `assistant/message.usage` 的合计（重试时多条相加）。
+ */
+export interface ProducedStep {
+  /** 节点类型；日志没声明时省略。 */
+  readonly phase?: string
+  /** 骨架节点 id；日志没声明时省略。 */
+  readonly node?: string
+  /** 这一步的输入 token 合计；没有 `usage` 时省略。 */
+  readonly inputTokens?: number
+  /** 这一步的输出 token 合计；没有 `usage` 时省略。 */
+  readonly outputTokens?: number
 }
 
 /** 一次用例实际跑出来的事实；失败诊断靠它区分「断言失败」和「没跑到」。 */
@@ -88,6 +152,8 @@ export interface CaseProduced {
   readonly replies: readonly (string | undefined)[]
   /** 新录制的 `assistant/message.toolCalls` 里的工具名，按请求顺序。 */
   readonly tools: readonly string[]
+  /** 按轮分组的 step：第 i 项对应第 i 轮；没有 step 的轮是空数组。 */
+  readonly steps: readonly (readonly ProducedStep[])[]
   /** 每轮 `turn/end` 的 outcome；未收尾的轮是 undefined。 */
   readonly outcomes: readonly (string | undefined)[]
   /** `agent/error` 的错误消息，按发生顺序。 */
@@ -233,6 +299,7 @@ export async function loadCase(dir: string): Promise<EvalCase> {
     dir,
     sessionFile,
     events,
+    ...(manifest.preset === undefined ? {} : { preset: manifest.preset }),
     ...(manifest.expect === undefined ? {} : { expect: manifest.expect }),
     ...(manifest.fault === undefined ? {} : { fault: manifest.fault }),
   })
@@ -279,6 +346,7 @@ export async function runCase(dir: string, options: RunCaseOptions = {}): Promis
       turns: structure.turns.length,
       replies: Object.freeze(structure.turns.map((turn) => turn.reply)),
       tools: Object.freeze([...plan.toolNames]),
+      steps: summarizeSteps(evalCase.events),
       outcomes: Object.freeze(structure.turns.map((turn) => turn.outcome)),
       errors: Object.freeze([]),
       toolResults: 0,
@@ -305,6 +373,7 @@ export async function runCase(dir: string, options: RunCaseOptions = {}): Promis
       profile: EVAL_PROFILE,
       home,
       cwd,
+      ...(evalCase.preset === undefined ? {} : { preset: evalCase.preset }),
       llmFactory: createScriptedProvider(plan, evalCase.fault, counters),
     })
     try {
@@ -386,7 +455,7 @@ export async function runFixtures(dir: string, options: RunCaseOptions = {}): Pr
  * 把一次夹具执行渲染成 CLI 文本。
  *
  * 首行是「目录 + 用例数 + 通过数 + 失败数」，之后每个用例一行 PASS/FAIL（带轮数、
- * 工具数与模型调用数），失败项缩进列出完整原因。
+ * step 数、工具数与模型调用数），失败项缩进列出完整原因。
  * @param report - {@link runFixtures} 的返回值。
  * @returns 多行文本，不含结尾换行。
  */
@@ -400,7 +469,8 @@ export function renderEvalReport(report: EvalReport): string {
     const produced = entry.produced
     const facts = produced === undefined
       ? ''
-      : `  turns=${produced.turns}  tools=${produced.tools.length}  calls=${produced.providerCalls}`
+      : `  turns=${produced.turns}  steps=${produced.steps.reduce((total, group) => total + group.length, 0)}`
+        + `  tools=${produced.tools.length}  calls=${produced.providerCalls}`
     lines.push(`${entry.ok ? 'PASS' : 'FAIL'}  ${entry.name}${facts}`)
     for (const failure of entry.failures) lines.push(`  - ${failure}`)
   }
@@ -457,10 +527,11 @@ function parseEventLog(text: string, file: string): readonly RecordEvent[] {
  * 文件不存在时返回空对象；存在但读不动、不是对象、字段类型不对、或出现未知字段
  * 都抛错——断言拼错不该静默通过。
  * @param file - `case.json` 路径。
- * @returns 校验过的 name/expect/fault。
+ * @returns 校验过的 name/preset/expect/fault。
  */
 async function readCaseManifest(file: string): Promise<{
   readonly name?: string
+  readonly preset?: string
   readonly expect?: CaseExpectation
   readonly fault?: CaseFault
 }> {
@@ -483,8 +554,8 @@ async function readCaseManifest(file: string): Promise<{
   }
   const manifest = parsed as Record<string, unknown>
   for (const key of Object.keys(manifest)) {
-    if (key !== 'name' && key !== 'expect' && key !== 'fault') {
-      throw new Error(`${file}: unknown field "${key}"; expected "name", "expect" or "fault"`)
+    if (key !== 'name' && key !== 'preset' && key !== 'expect' && key !== 'fault') {
+      throw new Error(`${file}: unknown field "${key}"; expected "name", "preset", "expect" or "fault"`)
     }
   }
   let name: string | undefined
@@ -494,8 +565,16 @@ async function readCaseManifest(file: string): Promise<{
     }
     name = manifest.name
   }
+  let preset: string | undefined
+  if (manifest.preset !== undefined) {
+    if (typeof manifest.preset !== 'string' || manifest.preset.trim() === '') {
+      throw new Error(`${file}: "preset" must be a non-empty string`)
+    }
+    preset = manifest.preset
+  }
   return {
     ...(name === undefined ? {} : { name }),
+    ...(preset === undefined ? {} : { preset }),
     ...(manifest.expect === undefined ? {} : { expect: readExpectation(manifest.expect, file) }),
     ...(manifest.fault === undefined ? {} : { fault: readFault(manifest.fault, file) }),
   }
@@ -513,8 +592,16 @@ function readExpectation(value: unknown, file: string): CaseExpectation {
   }
   const expect = value as Record<string, unknown>
   for (const key of Object.keys(expect)) {
-    if (key !== 'turns' && key !== 'tools' && key !== 'replies') {
-      throw new Error(`${file}: unknown expect field "${key}"; expected "turns", "tools" or "replies"`)
+    if (
+      key !== 'turns'
+      && key !== 'tools'
+      && key !== 'replies'
+      && key !== 'steps'
+      && key !== 'usage'
+    ) {
+      throw new Error(
+        `${file}: unknown expect field "${key}"; expected "turns", "tools", "replies", "steps" or "usage"`,
+      )
     }
   }
   let turns: number | undefined
@@ -526,11 +613,150 @@ function readExpectation(value: unknown, file: string): CaseExpectation {
   }
   const tools = readStringArray(expect.tools, `${file}: "expect.tools"`)
   const replies = readStringArray(expect.replies, `${file}: "expect.replies"`)
+  const steps = readStepExpectations(expect.steps, file)
+  const usage = readNodeUsageExpectations(expect.usage, file)
   return Object.freeze({
     ...(turns === undefined ? {} : { turns }),
     ...(tools === undefined ? {} : { tools }),
     ...(replies === undefined ? {} : { replies }),
+    ...(steps === undefined ? {} : { steps }),
+    ...(usage === undefined ? {} : { usage }),
   })
+}
+
+/**
+ * 校验 `expect.steps`：按轮分组的 step 期望（二维数组）。
+ *
+ * 外层第 i 项对应第 i 轮；每个内层项至少要写 `phase` 或 `node`（只写 `{}` 等于不
+ * 断言，不该出现在用例里），未知字段与空字符串都拒绝。
+ * @param value - `expect.steps` 的原始值。
+ * @param file - `case.json` 路径，只用于错误信息。
+ * @returns 校验过的按轮分组序列；字段缺省时为 undefined。
+ */
+function readStepExpectations(value: unknown, file: string): readonly (readonly CaseStepExpectation[])[] | undefined {
+  if (value === undefined) return undefined
+  const field = 'expect.steps'
+  if (!Array.isArray(value)) {
+    throw new Error(`${file}: "${field}" must be an array per turn (an array of arrays)`)
+  }
+  const turns: (readonly CaseStepExpectation[])[] = []
+  for (const [turnIndex, group] of value.entries()) {
+    const where = `${file}: "${field}[${turnIndex}]"`
+    if (!Array.isArray(group)) {
+      throw new Error(`${where} must be an array of step objects`)
+    }
+    const steps: CaseStepExpectation[] = []
+    for (const [index, entry] of group.entries()) {
+      steps.push(readStepExpectation(entry, file, `${field}[${turnIndex}][${index}]`))
+    }
+    turns.push(Object.freeze(steps))
+  }
+  return Object.freeze(turns)
+}
+
+/**
+ * 校验按轮分组的 step 序列里的一项。
+ * @param entry - 这一项的原始值。
+ * @param file - `case.json` 路径，只用于错误信息。
+ * @param field - 带轮次与步号下标的字段名，例如 `expect.steps[1][0]`。
+ * @returns 校验过的期望项。
+ */
+function readStepExpectation(entry: unknown, file: string, field: string): CaseStepExpectation {
+  const where = `${file}: "${field}"`
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw new Error(`${where} must be an object with "phase" and/or "node"`)
+  }
+  const step = entry as Record<string, unknown>
+  for (const key of Object.keys(step)) {
+    if (key !== 'phase' && key !== 'node') {
+      throw new Error(`${where} has unknown field "${key}"; expected "phase" or "node"`)
+    }
+  }
+  const phase = optionalNonEmptyString(step.phase, `${where}.phase`)
+  const node = optionalNonEmptyString(step.node, `${where}.node`)
+  if (phase === undefined && node === undefined) {
+    throw new Error(`${where} must set "phase" or "node"`)
+  }
+  return Object.freeze({
+    ...(phase === undefined ? {} : { phase }),
+    ...(node === undefined ? {} : { node }),
+  })
+}
+
+/**
+ * 校验 `expect.usage`：按节点 id 聚合的 token 断言。
+ *
+ * `node` 必填；`inputTokens`/`outputTokens` 至少写一个。同一节点只能出现一次，否则
+ * 两条互相矛盾的合计会有一条被静默忽略。
+ * @param value - `expect.usage` 的原始值。
+ * @param file - `case.json` 路径，只用于错误信息。
+ * @returns 校验过的列表；字段缺省时为 undefined。
+ */
+function readNodeUsageExpectations(value: unknown, file: string): readonly CaseNodeUsageExpectation[] | undefined {
+  if (value === undefined) return undefined
+  const field = 'expect.usage'
+  if (!Array.isArray(value)) {
+    throw new Error(`${file}: "${field}" must be an array of { node, inputTokens?, outputTokens? }`)
+  }
+  const entries: CaseNodeUsageExpectation[] = []
+  const seen = new Set<string>()
+  for (const [index, entry] of value.entries()) {
+    const where = `${file}: "${field}[${index}]"`
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`${where} must be an object with "node" and token fields`)
+    }
+    const usage = entry as Record<string, unknown>
+    for (const key of Object.keys(usage)) {
+      if (key !== 'node' && key !== 'inputTokens' && key !== 'outputTokens') {
+        throw new Error(`${where} has unknown field "${key}"; expected "node", "inputTokens" or "outputTokens"`)
+      }
+    }
+    if (typeof usage.node !== 'string' || usage.node === '') {
+      throw new Error(`${where}.node must be a non-empty string`)
+    }
+    const node = usage.node
+    if (seen.has(node)) throw new Error(`${file}: "${field}" has duplicate node "${node}"`)
+    seen.add(node)
+    const inputTokens = optionalTokenCount(usage.inputTokens, `${where}.inputTokens`)
+    const outputTokens = optionalTokenCount(usage.outputTokens, `${where}.outputTokens`)
+    if (inputTokens === undefined && outputTokens === undefined) {
+      throw new Error(`${where} must set "inputTokens" or "outputTokens"`)
+    }
+    entries.push(Object.freeze({
+      node,
+      ...(inputTokens === undefined ? {} : { inputTokens }),
+      ...(outputTokens === undefined ? {} : { outputTokens }),
+    }))
+  }
+  return Object.freeze(entries)
+}
+
+/**
+ * 校验一个可选的 token 计数：非负整数。
+ * @param value - 字段原始值。
+ * @param label - 错误信息里的字段名。
+ * @returns 校验过的数字；字段缺省时为 undefined。
+ */
+function optionalTokenCount(value: unknown, label: string): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new Error(`${label} must be a non-negative integer`)
+  }
+  return value
+}
+
+/**
+ * 校验一个可选的非空字符串。
+ * @param value - 字段原始值。
+ * @param label - 错误信息里的字段名。
+ * @returns 校验过的字符串；字段缺省时为 undefined。
+ */
+function optionalNonEmptyString(value: unknown, label: string): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || value === '') {
+    throw new Error(`${label} must be a non-empty string`)
+  }
+  return value
 }
 
 /**
@@ -788,11 +1014,68 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
+ * 把事件日志里的 step 按轮分组，并累计每步的 token 用量。
+ *
+ * 轮由 `turn/start` 划定，第 i 个 `turn/start` 对应输出的第 i 组；`step/start` 落到
+ * 当前组。`phase`/`node` 原样取自事件（字符串才算数，旧日志没有就省略）；用量来自
+ * 该 step 内 `assistant/message.usage` 的合计，重试时多条相加。轮外的 `step/start`
+ * 没有归属，直接丢掉。
+ * @param events - 事件，按日志顺序。
+ * @returns 冻结的按轮分组的 step 序列，外层长度等于 `turn/start` 条数。
+ */
+function summarizeSteps(events: readonly RecordEvent[]): readonly (readonly ProducedStep[])[] {
+  /** 投影中的可变 step；合计用量时用数字累加。 */
+  interface StepDraft {
+    phase?: string
+    node?: string
+    inputTokens?: number
+    outputTokens?: number
+  }
+  const turns: StepDraft[][] = []
+  let currentTurn: StepDraft[] | undefined
+  let current: StepDraft | undefined
+  for (const event of events) {
+    if (event.type === 'turn/start') {
+      currentTurn = []
+      turns.push(currentTurn)
+      current = undefined
+      continue
+    }
+    if (event.type === 'step/start') {
+      if (currentTurn === undefined) continue
+      const data = event.data as { phase?: unknown; node?: unknown }
+      current = {
+        ...(typeof data.phase === 'string' && data.phase !== '' ? { phase: data.phase } : {}),
+        ...(typeof data.node === 'string' && data.node !== '' ? { node: data.node } : {}),
+      }
+      currentTurn.push(current)
+      continue
+    }
+    if (event.type !== 'assistant/message' || current === undefined) continue
+    const usage = (event.data as { usage?: { inputTokens?: unknown; outputTokens?: unknown } }).usage
+    if (usage === undefined) continue
+    if (typeof usage.inputTokens === 'number' && Number.isFinite(usage.inputTokens)) {
+      current.inputTokens = (current.inputTokens ?? 0) + usage.inputTokens
+    }
+    if (typeof usage.outputTokens === 'number' && Number.isFinite(usage.outputTokens)) {
+      current.outputTokens = (current.outputTokens ?? 0) + usage.outputTokens
+    }
+  }
+  return Object.freeze(turns.map((group) => Object.freeze(group.map((draft) => Object.freeze({
+    ...(draft.phase === undefined ? {} : { phase: draft.phase }),
+    ...(draft.node === undefined ? {} : { node: draft.node }),
+    ...(draft.inputTokens === undefined ? {} : { inputTokens: draft.inputTokens }),
+    ...(draft.outputTokens === undefined ? {} : { outputTokens: draft.outputTokens }),
+  })))))
+}
+
+/**
  * 把新写下的事件压成可断言的事实。
  *
  * 轮次按 `turn/start` 计数；每轮最终 assistant 文本取该轮最后一条
  * `assistant/message`；工具名按 `assistant/message.toolCalls` 的请求顺序追加；
- * 轮次结果取 `turn/end.outcome`，未收尾的轮留 undefined。
+ * step 序列与逐步用量走 {@link summarizeSteps}（按轮分组）；轮次结果取
+ * `turn/end.outcome`，未收尾的轮留 undefined。
  * @param events - 执行期间新写下的 record 事件。
  * @param errors - `agent/error` 的消息。
  * @param counters - provider 与 executor 的计数。
@@ -835,6 +1118,7 @@ function summarizeProduced(
     turns,
     replies: Object.freeze(replies),
     tools: Object.freeze(tools),
+    steps: summarizeSteps(events),
     outcomes: Object.freeze(outcomes),
     errors: Object.freeze([...errors]),
     toolResults: counters.toolResults,
@@ -845,7 +1129,8 @@ function summarizeProduced(
 /**
  * 按 `expect` 断言执行结果。
  *
- * 每一项失败都带断言名与期望/实际；`replies` 按轮次给出行号（`turn N`）。
+ * 每一项失败都带断言名与期望/实际；`replies` 按轮次给出行号（`turn N`），
+ * `steps` 按 `turn N` 分组给出该轮的完整序列对照与逐位差异。
  * @param expect - 用例的期望。
  * @param produced - 实际事实。
  * @returns 失败项；全部满足时为空数组。
@@ -881,7 +1166,207 @@ function checkExpectation(expect: CaseExpectation, produced: CaseProduced): stri
       )
     }
   }
+  if (expect.steps !== undefined) failures.push(...checkSteps(expect.steps, produced.steps))
+  if (expect.usage !== undefined) failures.push(...checkNodeUsage(expect.usage, produced.steps))
   return failures
+}
+
+/**
+ * 断言执行出的 step（按轮分组）。
+ *
+ * 先比轮数，再逐轮比：第 i 项对应第 i 轮。外层轮数不同会点名缺失/多出的轮；每轮内
+ * 由 {@link checkTurnSteps} 比步数与声明过的 `phase`/`node`。
+ * @param expected - 用例声明的按轮 step 期望。
+ * @param actual - 执行出的按轮 step。
+ * @returns 失败项；完全一致时为空数组。
+ */
+function checkSteps(
+  expected: readonly (readonly CaseStepExpectation[])[],
+  actual: readonly (readonly ProducedStep[])[],
+): string[] {
+  const failures: string[] = []
+  if (expected.length !== actual.length) {
+    failures.push(
+      `expect.steps: expected ${expected.length} turn group(s), got ${actual.length}`,
+    )
+  }
+  for (let turnIndex = 0; turnIndex < Math.max(expected.length, actual.length); turnIndex += 1) {
+    const where = `expect.steps[turn ${turnIndex + 1}]`
+    const want = expected[turnIndex]
+    const got = actual[turnIndex]
+    if (want === undefined) {
+      failures.push(`${where}: expected no turn, got ${describeProducedSteps(got ?? [])}`)
+      continue
+    }
+    if (got === undefined) {
+      failures.push(`${where}: expected ${describeExpectedSteps(want)}, got (no turn)`)
+      continue
+    }
+    failures.push(...checkTurnSteps(want, got, where))
+  }
+  return failures
+}
+
+/**
+ * 断言一轮里的 step 序列。
+ *
+ * 步数或任何声明过的 `phase`/`node` 不相等都失败；失败时先给出该轮的完整序列对照，
+ * 再逐位点名差异，这样轮内错序、少步、多步一眼能看出来。
+ * @param expected - 这一轮声明的 step。
+ * @param actual - 这一轮执行出的 step。
+ * @param where - 失败项里的位置前缀，例如 `expect.steps[turn 2]`。
+ * @returns 失败项；该轮一致时为空数组。
+ */
+function checkTurnSteps(
+  expected: readonly CaseStepExpectation[],
+  actual: readonly ProducedStep[],
+  where: string,
+): string[] {
+  const failures: string[] = []
+  if (expected.length !== actual.length) {
+    failures.push(`${where}: expected ${expected.length} step(s), got ${actual.length}`)
+  }
+  const mismatched: number[] = []
+  for (let index = 0; index < Math.max(expected.length, actual.length); index += 1) {
+    const want = expected[index]
+    const got = actual[index]
+    if (want === undefined || got === undefined) {
+      mismatched.push(index)
+      continue
+    }
+    if (want.phase !== undefined && want.phase !== got.phase) mismatched.push(index)
+    else if (want.node !== undefined && want.node !== got.node) mismatched.push(index)
+  }
+  if (mismatched.length === 0) return failures
+  failures.push(`${where}: expected ${describeExpectedSteps(expected)}, got ${describeProducedSteps(actual)}`)
+  for (const index of mismatched) {
+    const want = expected[index]
+    const got = actual[index]
+    const at = `${where}[${index}]`
+    if (want === undefined) {
+      failures.push(`${at}: expected no step, got ${describeProducedStep(got)}`)
+      continue
+    }
+    if (got === undefined) {
+      failures.push(`${at}: expected ${describeExpectedStep(want)}, got (no step)`)
+      continue
+    }
+    if (want.phase !== undefined && want.phase !== got.phase) {
+      failures.push(`${at}.phase: expected ${quoteActual(want.phase)}, got ${describeFact(got.phase)}`)
+    }
+    if (want.node !== undefined && want.node !== got.node) {
+      failures.push(`${at}.node: expected ${quoteActual(want.node)}, got ${describeFact(got.node)}`)
+    }
+  }
+  return failures
+}
+
+/**
+ * 断言按节点聚合的 token 用量（跨轮合计）。
+ *
+ * 只比较列出的节点与列出的 token 字段；列出的节点必须真的执行过，否则点名「没有
+ * 这个节点」并列出执行过的节点 id。
+ * @param expected - 用例声明的按节点用量。
+ * @param actual - 执行出的按轮 step。
+ * @returns 失败项；全部满足时为空数组。
+ */
+function checkNodeUsage(
+  expected: readonly CaseNodeUsageExpectation[],
+  actual: readonly (readonly ProducedStep[])[],
+): string[] {
+  const totals = aggregateNodeUsage(actual)
+  const failures: string[] = []
+  for (const want of expected) {
+    const got = totals.get(want.node)
+    if (got === undefined) {
+      const known = [...totals.keys()]
+      failures.push(
+        `expect.usage[node ${quoteActual(want.node)}]: no executed step ran node ${quoteActual(want.node)}`
+        + ` (nodes: ${known.length === 0 ? '(none)' : known.join(', ')})`,
+      )
+      continue
+    }
+    if (want.inputTokens !== undefined && got.inputTokens !== want.inputTokens) {
+      failures.push(
+        `expect.usage[node ${quoteActual(want.node)}].inputTokens: expected ${want.inputTokens}, got ${describeFact(got.inputTokens)}`,
+      )
+    }
+    if (want.outputTokens !== undefined && got.outputTokens !== want.outputTokens) {
+      failures.push(
+        `expect.usage[node ${quoteActual(want.node)}].outputTokens: expected ${want.outputTokens}, got ${describeFact(got.outputTokens)}`,
+      )
+    }
+  }
+  return failures
+}
+
+/**
+ * 按节点 id 汇总所有轮、所有 step 的 token 用量。
+ * @param turns - 执行出的按轮 step。
+ * @returns 节点 id → 该节点的 step 数与 token 合计。
+ */
+function aggregateNodeUsage(turns: readonly (readonly ProducedStep[])[]): ReadonlyMap<string, {
+  readonly steps: number
+  readonly inputTokens?: number
+  readonly outputTokens?: number
+}> {
+  const totals = new Map<string, { steps: number; inputTokens?: number; outputTokens?: number }>()
+  for (const step of turns.flat()) {
+    if (step.node === undefined) continue
+    const entry = totals.get(step.node) ?? { steps: 0 }
+    entry.steps += 1
+    if (step.inputTokens !== undefined) entry.inputTokens = (entry.inputTokens ?? 0) + step.inputTokens
+    if (step.outputTokens !== undefined) entry.outputTokens = (entry.outputTokens ?? 0) + step.outputTokens
+    totals.set(step.node, entry)
+  }
+  return totals
+}
+
+/**
+ * 把期望里的一轮 step 压成可读序列。
+ * @param steps - 期望项。
+ * @returns 例如 `[plan(think) → execute(react)]`。
+ */
+function describeExpectedSteps(steps: readonly CaseStepExpectation[]): string {
+  return `[${steps.map(describeExpectedStep).join(' → ')}]`
+}
+
+/**
+ * 把执行出的一轮 step 压成可读序列。
+ * @param steps - 执行出的 step。
+ * @returns 例如 `[plan(think) → execute(react)]`。
+ */
+function describeProducedSteps(steps: readonly ProducedStep[]): string {
+  return `[${steps.map(describeProducedStep).join(' → ')}]`
+}
+
+/**
+ * 把期望里的一个 step 压成可读文本；未声明的字段用 `*` 表示「不比较」。
+ * @param step - 期望项。
+ * @returns 例如 `plan(think)` 或 `*(react)`。
+ */
+function describeExpectedStep(step: CaseStepExpectation): string {
+  return `${step.node ?? '*'}(${step.phase ?? '*'})`
+}
+
+/**
+ * 把执行出的一个 step 压成可读文本；缺的事实用 `-` 而不是编造。
+ * @param step - 执行出的 step；不存在时给出 `(missing)`。
+ * @returns 例如 `plan(think)` 或 `-(react)`。
+ */
+function describeProducedStep(step: ProducedStep | undefined): string {
+  if (step === undefined) return '(missing)'
+  return `${step.node ?? '-'}(${step.phase ?? '-'})`
+}
+
+/**
+ * 描述一个可能缺失的事实值。
+ * @param value - 字符串或数字。
+ * @returns 带引号/数字的文本；缺失时是 `(not recorded)`。
+ */
+function describeFact(value: string | number | undefined): string {
+  if (value === undefined) return '(not recorded)'
+  return typeof value === 'number' ? String(value) : JSON.stringify(value)
 }
 
 /**
