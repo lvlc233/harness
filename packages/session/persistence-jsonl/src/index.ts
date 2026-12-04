@@ -12,16 +12,19 @@
 import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { brandString } from '@new-harness/brand'
-import { Service } from 'cordis'
+import { SessionPersistenceService } from '@new-harness/session-persistence'
+import type { OpenedSession, SessionMeta } from '@new-harness/session-persistence'
 import type { Context } from 'cordis'
 import { sessionFile } from '@new-harness/home-paths'
 import type {
   HiddenRange,
-  Record,
   RecordEvent,
   RecordId,
   RecordMeta,
 } from '@new-harness/record'
+
+// 类型定义在 seam 包；这里再导出，保持既有 import 不必改动。
+export type { OpenedSession, SessionMeta }
 
 /**
  * 当前会话文件格式版本。
@@ -38,22 +41,6 @@ export interface SessionPersistenceOptions {
   readonly home: string
 }
 
-/** 会话元数据；v2 起写入 header，v1 仍读旁路文件。 */
-export interface SessionMeta {
-  /** 显示标题。 */
-  readonly title?: string
-  /** 创建时间（epoch 毫秒）。 */
-  readonly createdAt?: number
-  /** 创建会话时使用的 agent 模式名。 */
-  readonly preset?: string
-  /** 创建会话时使用的 provider。 */
-  readonly provider?: string
-  /** 创建会话时使用的模型。 */
-  readonly model?: string
-  /** 父会话 id；subagent 子会话使用。 */
-  readonly parent?: string
-}
-
 /** 文件第一行的 header。 */
 interface SessionHeader {
   readonly format: 'new-harness.session'
@@ -63,18 +50,6 @@ interface SessionHeader {
   readonly hidden: readonly HiddenRange[]
   /** 会话元数据；当前版本直接写在 header 里。 */
   readonly session?: SessionMeta
-}
-
-/** 打开或恢复出来的会话。 */
-export interface OpenedSession {
-  /** 会话 record。 */
-  readonly record: Record
-  /** 会话 id，同时也是 record id。 */
-  readonly sessionId: string
-  /** 文件绝对路径。 */
-  readonly file: string
-  /** 这次是新建还是恢复。 */
-  readonly created: boolean
 }
 
 /**
@@ -353,8 +328,8 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
   return Object.freeze(summaries.sort((left, right) => right.updatedAt - left.updatedAt))
 }
 
-/** 把一个 record 的日志持久化到 JSONL。 */
-export class SessionPersistence extends Service {
+/** 把一个 record 的日志持久化到 JSONL；实现 seam 的 `ctx.sessionPersistence`。 */
+export class SessionPersistence extends SessionPersistenceService {
   /** 依赖 record 注册表。 */
   static inject = ['records']
 
@@ -374,7 +349,7 @@ export class SessionPersistence extends Service {
    * @param options - home 路径。
    */
   constructor(ctx: Context, options: SessionPersistenceOptions) {
-    super(ctx, 'sessionPersistence')
+    super(ctx)
     this.home = options.home
     const files = this.files
     const chains = this.chains
@@ -406,9 +381,9 @@ export class SessionPersistence extends Service {
   /**
    * 打开一个会话；给定 id 且文件存在时恢复，否则新建。
    * @param sessionId - 可选的会话 id。
-   * @returns 打开的会话。
+   * @returns 打开的会话，带 JSONL 文件路径。
    */
-  async open(sessionId?: string): Promise<OpenedSession> {
+  async open(sessionId?: string): Promise<OpenedSession & { readonly file: string }> {
     const id = sessionId ?? newSessionId()
     const existing = this.ctx.records.get(brandString<RecordId>(id))
     if (existing !== undefined) {
@@ -541,10 +516,3 @@ export class SessionPersistence extends Service {
 }
 
 export default SessionPersistence
-
-declare module 'cordis' {
-  interface Context {
-    /** 会话持久化服务。 */
-    sessionPersistence: SessionPersistence
-  }
-}

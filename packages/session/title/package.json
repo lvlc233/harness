@@ -9,11 +9,13 @@
   },
   "peerDependencies": {
     "@new-harness/record": "*",
+    "@new-harness/session-persistence": "*",
     "@new-harness/session-persistence-jsonl": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
     "@new-harness/record": "*",
+    "@new-harness/session-persistence": "*",
     "@new-harness/session-persistence-jsonl": "*",
     "cordis": "^4.0.0-rc.13"
   }

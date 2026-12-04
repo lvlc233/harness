@@ -54,6 +54,7 @@ restored.record.deriveMessages()
 
 ## Further Exploration
 
+- [`@new-harness/session-persistence`](../persistence/README.md)——本包实现的 service definition。
 - [`@new-harness/record`](../../core/record/README.md)——事件日志、projection、deriveMessages、restore。
 - [`@new-harness/home-paths`](../../util/home-paths/README.md)——会话文件布局。
 

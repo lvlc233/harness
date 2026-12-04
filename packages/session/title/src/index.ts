@@ -9,7 +9,7 @@
 
 import type { Context } from 'cordis'
 import type { Record } from '@new-harness/record'
-import type SessionPersistence from '@new-harness/session-persistence-jsonl'
+import type { SessionPersistenceService } from '@new-harness/session-persistence'
 import { readSessionMeta } from '@new-harness/session-persistence-jsonl'
 
 /** 默认标题长度上限。 */
@@ -33,8 +33,8 @@ export interface AutoTitleOptions {
   readonly home: string
   /** 要观察的 record。 */
   readonly record: Record
-  /** 持久化服务。 */
-  readonly persistence: SessionPersistence
+  /** 持久化服务；按 seam 的接口接收，不依赖具体后端。 */
+  readonly persistence: SessionPersistenceService
   /** 标题长度上限。 */
   readonly maxLength?: number
   /**

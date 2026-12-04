@@ -1,0 +1,87 @@
+---
+description: "会话持久化 service definition（ctx.sessionPersistence）：打开或恢复 record、改写会话元数据、列出会话并 flush 待写入。"
+kind: "package-reference"
+---
+
+# @new-harness/session-persistence
+
+[English](README.md) | 中文
+
+## Summary
+
+`@new-harness/session-persistence` 声明 `ctx.sessionPersistence`。它是 seam，不是存储：抽象类 `SessionPersistenceService` 固定了消费方可以调用的六个方法——`open`、`setTitle`、`updateMeta`、`latest`、`list`、`flush`——由后端包实现。`OpenedSession` 带恢复出来的 `record`、它的 `sessionId` 以及这次打开是不是新建的；它故意没有文件路径，会话存在哪里是后端的事。
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+消费方从 seam 取类型，不从后端取：
+
+```text
+import type { OpenedSession, SessionMeta } from '@new-harness/session-persistence'
+
+const opened: OpenedSession = await ctx.sessionPersistence.open(sessionId)
+await ctx.sessionPersistence.updateMeta(opened.sessionId, { title: 'Named' })
+await ctx.sessionPersistence.flush()
+```
+
+后端继承抽象类并沿用同一个服务键：
+
+```text
+import { SessionPersistenceService } from '@new-harness/session-persistence'
+
+class MyStore extends SessionPersistenceService {
+  async open(sessionId?: string) { /* ... */ }
+  async setTitle(sessionId: string, title: string) { /* ... */ }
+  async updateMeta(sessionId: string, patch: Partial<SessionMeta>) { /* ... */ }
+  async latest() { /* ... */ }
+  async list() { /* ... */ }
+  async flush() { /* ... */ }
+}
+```
+
+## Understand the implementation
+
+基类构造函数用固定键 `'sessionPersistence'` 注册服务，所以每个 provider 都通过 `ctx.sessionPersistence` 被取到。这个类不持有状态，也不做 I/O；子类保留自己的字段与构造函数（路径、连接池、内存表）。`open()` 是唯一可能新建会话的方法：给了 `sessionId` 且该会话存在时必须恢复，没给 id 时新建。`flush()` 属于契约，因为会缓冲写入的后端需要一个调用方能等待的确定性落盘点——harness 在 dispose 时 flush。
+
+## Further Exploration
+
+- [`@new-harness/session-persistence-jsonl`](../persistence-jsonl/README.md)——实现这个 seam 的 JSONL 后端。
+- [`@new-harness/session-title`](../title/README.md)——从第一条 user 消息派生标题并调用 `setTitle`。
+- [`@new-harness/bundle-core`](../../bundle/core/README.md)——挂载服务并通过它读会话 id。
+
+## Model Experience
+
+### What the model sees
+
+模型看不到额外内容。恢复出来的事件通过 record 的 `deriveMessages()` 进入模型历史；标题只出现在 UI 面。
+
+### Token effect
+
+无；seam 不往 prompt 加内容。
+
+### KV Cache effect
+
+无。
+
+## Known Limitations and Deferred Work
+
+- **契约里没有文件位置。** 需要路径的调用方只能下转型到自己的后端类型；seam 把路径处理留在消费方之外。
+- **没有分页。** `list()` 返回全部会话 id；会话很多时排序成本由后端自己决定。
+- **没有 fork/export 辅助。** 复制会话前缀是后端函数（JSONL 包的 `forkSession`），不在 service 里。
+- **没有并发契约。** 两个写者同时打开同一会话时会发生什么，seam 不规定。
+- **没有迁移钩子。** 格式旧的后端必须显式报错，而不是通过这个接口做迁移。
+
+## Dev Note
+
+这个 seam 存在，是为了让 agent 层开会话时不 import JSONL 实现。把 `file` 挡在 `OpenedSession` 外面，才让这个分离是真的：契约一旦点名文件，所有消费方就开始依赖存储布局。

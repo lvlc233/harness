@@ -1,0 +1,87 @@
+---
+description: "Session persistence service definition (ctx.sessionPersistence): open or restore a record, update session metadata, list sessions, and flush pending writes."
+kind: "package-reference"
+---
+
+# @new-harness/session-persistence
+
+English | [中文](README.zh.md)
+
+## Summary
+
+`@new-harness/session-persistence` declares `ctx.sessionPersistence`. It is a seam, not a store: the abstract `SessionPersistenceService` fixes the six methods consumers may call — `open`, `setTitle`, `updateMeta`, `latest`, `list`, and `flush` — and a backend package implements it. `OpenedSession` carries the restored `record`, its `sessionId`, and whether this open created it; it deliberately has no file path, because where a session lives is the backend's business.
+
+## Table of Contents
+
+- [Use this package](#use-this-package)
+- [Understand the implementation](#understand-the-implementation)
+- [Further Exploration](#further-exploration)
+- [Model Experience](#model-experience)
+- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Dev Note](#dev-note)
+
+-----
+
+<a id="use-this-package"></a>
+## Use this package
+
+Consumers import types from the seam, never from a backend:
+
+```text
+import type { OpenedSession, SessionMeta } from '@new-harness/session-persistence'
+
+const opened: OpenedSession = await ctx.sessionPersistence.open(sessionId)
+await ctx.sessionPersistence.updateMeta(opened.sessionId, { title: 'Named' })
+await ctx.sessionPersistence.flush()
+```
+
+A backend extends the abstract class and keeps the service key:
+
+```text
+import { SessionPersistenceService } from '@new-harness/session-persistence'
+
+class MyStore extends SessionPersistenceService {
+  async open(sessionId?: string) { /* ... */ }
+  async setTitle(sessionId: string, title: string) { /* ... */ }
+  async updateMeta(sessionId: string, patch: Partial<SessionMeta>) { /* ... */ }
+  async latest() { /* ... */ }
+  async list() { /* ... */ }
+  async flush() { /* ... */ }
+}
+```
+
+## Understand the implementation
+
+The base class constructor registers the service under the fixed key `'sessionPersistence'`, so every provider answers `ctx.sessionPersistence`. The class holds no state and performs no I/O; subclasses keep their own fields and constructors (a path, a connection pool, an in-memory table). `open()` is the only method that may create a session; given a `sessionId` it must restore when that session exists, and when no id is given it creates one. `flush()` is part of the contract because backends that buffer writes need a deterministic point where callers can wait for durability — the harness flushes on dispose.
+
+## Further Exploration
+
+- [`@new-harness/session-persistence-jsonl`](../persistence-jsonl/README.md) — the JSONL backend that implements this seam.
+- [`@new-harness/session-title`](../title/README.md) — derives a title from the first user message and calls `setTitle`.
+- [`@new-harness/bundle-core`](../../bundle/core/README.md) — mounts the service and reads the session id through it.
+
+## Model Experience
+
+### What the model sees
+
+Nothing directly. Restored events reach the model through the record's `deriveMessages()`, and titles appear only in UI surfaces.
+
+### Token effect
+
+None; the seam adds no prompt content.
+
+### KV Cache effect
+
+None.
+
+## Known Limitations and Deferred Work
+
+- **No file location in the contract.** Callers that need a path must downcast to their backend's type; the seam keeps path handling out of consumers.
+- **No pagination.** `list()` returns every session id; a store with many sessions decides its own ordering cost.
+- **No fork/export helpers.** Copying a prefix of a session is a backend function (`forkSession` in the JSONL package), not part of the service.
+- **No concurrency contract.** The seam does not say what happens when two writers open the same session.
+- **No migration hook.** A backend with an old format must fail loudly rather than migrate through this interface.
+
+## Dev Note
+
+The seam exists so the agent layer can open a session without importing the JSONL implementation. Keeping `file` out of `OpenedSession` is what makes that separation real: the moment the contract names a file, every consumer starts depending on the storage layout.

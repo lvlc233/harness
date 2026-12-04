@@ -11,12 +11,14 @@
     "@new-harness/brand": "*",
     "@new-harness/home-paths": "*",
     "@new-harness/record": "*",
+    "@new-harness/session-persistence": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
     "@new-harness/brand": "*",
     "@new-harness/home-paths": "*",
     "@new-harness/record": "*",
+    "@new-harness/session-persistence": "*",
     "cordis": "^4.0.0-rc.13"
   }
 }

@@ -20,8 +20,7 @@ import { SandboxDeniedError } from '@new-harness/sandbox'
 import { WindowsLowSubprocessSpawner } from '@new-harness/subprocess-windows-low'
 import { resolve, sep, join } from 'node:path'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import '@new-harness/session-persistence-jsonl'
-import type { OpenedSession } from '@new-harness/session-persistence-jsonl'
+import type { OpenedSession } from '@new-harness/session-persistence'
 import type {
   SubagentProvider,
   SubagentProviderRequest,

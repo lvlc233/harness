@@ -54,6 +54,7 @@ The service subscribes to `record/append` and queues one append per file, so wri
 
 ## Further Exploration
 
+- [`@new-harness/session-persistence`](../persistence/README.md) — the service definition this package implements.
 - [`@new-harness/record`](../../core/record/README.md) — event log, projections, deriveMessages, restore.
 - [`@new-harness/home-paths`](../../util/home-paths/README.md) — session file layout.
 

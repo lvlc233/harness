@@ -18,7 +18,7 @@ import type { WebSearch } from '@new-harness/tool-web'
 import type { PluginInfo } from '@new-harness/plugin'
 import type { Preset } from '@new-harness/preset'
 import type { ResolvedProfile } from '@new-harness/profile'
-import type { OpenedSession } from '@new-harness/session-persistence-jsonl'
+import type { OpenedSession } from '@new-harness/session-persistence'
 import type { Telemetry } from '@new-harness/telemetry'
 
 /** 历史压缩函数；同步裁剪与模型摘要两种实现都满足它。 */
