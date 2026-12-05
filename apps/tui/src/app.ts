@@ -117,18 +117,8 @@ export interface TuiState {
   readonly provider: string
   /** 生效的模型名。 */
   readonly model: string
-  /** agent 模式（preset）名；没有时是 `default`。 */
-  readonly mode: string
   /** 当前（或最近一轮）已开始的 step 数；还没收到 `step/start` 时是 0。 */
   readonly step: number
-  /**
-   * 当前 step 的构成节点类型与节点 id，来自 `step/start`。
-   *
-   * 事件没带（老日志、旧 loop）时省略——界面据此不显示节点段，而不是编一个节点。
-   */
-  readonly phase?: string
-  /** 当前 step 的骨架节点 id；缺失条件同 {@link TuiState.phase}。 */
-  readonly node?: string
   /** 对话区条目，按发生顺序。 */
   readonly entries: readonly Entry[]
   /** 尚未发送的输入。 */
@@ -163,8 +153,6 @@ export interface TuiIdentity {
   readonly provider: string
   /** 生效的模型。 */
   readonly model: string
-  /** agent 模式名。 */
-  readonly mode: string
   /** 终端列数。 */
   readonly cols: number
   /** 终端行数。 */
@@ -221,10 +209,6 @@ export type TuiAction =
     readonly type: 'step-start'
     /** 事件声明的 1-based 步号；缺省或非法时在上一值上加一。 */
     readonly index?: number
-    /** 这一步的构成节点类型；事件没带时省略。 */
-    readonly phase?: string
-    /** 这一步的骨架节点 id；事件没带时省略。 */
-    readonly node?: string
   }
   | {
     /** 审批回调要求用户应答。 */
@@ -310,7 +294,6 @@ export function initialState(identity: TuiIdentity): TuiState {
     cwd: identity.cwd,
     provider: identity.provider,
     model: identity.model,
-    mode: identity.mode,
     step: 0,
     entries: [],
     input: '',
@@ -360,17 +343,16 @@ function closeStreaming(state: TuiState): TuiState {
 }
 
 /**
- * 清掉上一轮的节点进度（步号归零、节点事实丢弃）。
+ * 清掉上一轮的步数进度（步号归零）。
  *
- * 发送新消息时用：进度描述的是“当前这一轮跑到哪个节点”，留着上一轮的最终计数
- * 会让新一轮在 `step/start` 到达前显示过期的节点。已结束的一轮显示最终计数由
+ * 发送新消息时用：进度描述的是“当前这一轮跑到第几步”，留着上一轮的最终计数
+ * 会让新一轮在 `step/start` 到达前显示过期步号。已结束的一轮显示最终计数由
  * `done` 保证——只有新输入才清。
  * @param state - 当前状态。
- * @returns 去掉 `phase`/`node` 且 `step` 为 0 的新状态。
+ * @returns `step` 为 0 的新状态。
  */
 function withoutStepProgress(state: TuiState): TuiState {
-  const { phase: _phase, node: _node, ...rest } = state
-  return { ...rest, step: 0 }
+  return { ...state, step: 0 }
 }
 
 /**
@@ -587,16 +569,7 @@ export function reduce(state: TuiState, action: TuiAction): ReduceResult {
       const step = action.index !== undefined && Number.isInteger(action.index) && action.index > 0
         ? action.index
         : state.step + 1
-      // 先丢掉上一个节点的 phase/node：这一步没带就显示“没有节点信息”，不吃旧值。
-      const { phase: _phase, node: _node, ...rest } = state
-      return {
-        state: {
-          ...rest,
-          step,
-          ...(action.phase === undefined ? {} : { phase: action.phase }),
-          ...(action.node === undefined ? {} : { node: action.node }),
-        },
-      }
+      return { state: { ...state, step } }
     }
     case 'approval-request': {
       return { state: { ...state, approval: action.request, busy: true } }

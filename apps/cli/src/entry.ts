@@ -25,7 +25,6 @@ const VALUE_FLAGS: ReadonlySet<string> = new Set([
   '--port',
   '--token',
   '--model',
-  '--preset',
   '--title',
   '--profile',
   '--reasoning-effort',

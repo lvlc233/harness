@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/bundle-host` exports two ordered row lists. `rows` mounts host integration that does not need an open session: the environment hook (`Current time`, `Working directory`, platform), `SubagentRuntime` with the local provider, the `delegate` tool, the `team`/`workflow_steps` tools, local telemetry, the `harness` system-prompt section (preset, explicit `systemPrompt`, or the built-in default), the nearest `AGENTS.md` chain as a second section, the `<home>/plugins/*.mjs` host, and the history compactor for the agent driver. `sessionRows` mounts what only exists after the entrance opened a session and created the agent: the session title (explicit or auto-derived) and the `feedback`, `schedule_create`, and goal tools. `profileBundle` (`{ id: "@new-harness/bundle-host", rows, sessionRows }`) wraps both lists for `loadBundles()`.
+`@new-harness/bundle-host` exports two ordered row lists. `rows` mounts host integration that does not need an open session: the environment hook (`Current time`, `Working directory`, platform), `SubagentRuntime` with the local provider, the `delegate` tool, the `team`/`workflow_steps` tools, local telemetry, the `harness` system-prompt section (explicit `systemPrompt` or the built-in default), the nearest `AGENTS.md` chain as a second section, the `<home>/plugins/*.mjs` host, and the history compactor for the agent driver. `sessionRows` mounts what only exists after the entrance opened a session and created the agent: the session title (explicit or auto-derived) and the `feedback`, `schedule_create`, and goal tools. `profileBundle` (`{ id: "@new-harness/bundle-host", rows, sessionRows }`) wraps both lists for `loadBundles()`.
 
 ## Table of Contents
 
@@ -31,7 +31,7 @@ import { applyRows } from '@new-harness/profile'
 import { rows, sessionRows } from '@new-harness/bundle-host'
 
 const ctx = new Context()
-await applyRows(ctx, rows, input)        // BaseComposeInput; needs state.route/preset from the core session row
+await applyRows(ctx, rows, input)        // BaseComposeInput; needs state.route from the core session row
 // entrance: persistence.open(), ctx.agents.create()
 await applyRows(ctx, sessionRows, { ...input, opened, agent })
 ```
@@ -41,16 +41,16 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 | Row id | Mounts | Off switch |
 |---|---|---|
 | `environment` | time/timezone/cwd/platform hook on every assembly | `environment: false` or row `config: { "enabled": false }` |
-| `subagents` | `SubagentRuntime` plus the local provider (route, home, cwd, preset `maxSteps`) | `subagents: false` or row `config: { "enabled": false }` |
+| `subagents` | `SubagentRuntime` plus the local provider (route, home, cwd) | `subagents: false` or row `config: { "enabled": false }` |
 | `delegate` | the `delegate` tool | `subagents: false` |
 | `team` | `team` and `workflow_steps` tools (the script `workflow` comes from the tools bundle) | `subagents: false` or `team: false` or row `config: { "enabled": false }` |
 | `telemetry` | local telemetry at `<home>/telemetry.jsonl` | `telemetry` not `true`, or row `config: { "enabled": false }` |
-| `system-prompt` | the `harness` context section (preset content, `systemPrompt`, or the built-in default) | always on; text via row `config: { "text": "..." }` |
+| `system-prompt` | the `harness` context section (`systemPrompt` or the built-in default) | always on; text via row `config: { "text": "..." }` |
 | `project-instructions` | the nearest `AGENTS.md` chain as the `project-instructions` section | `instructions: false` or row `config: { "enabled": false }` |
 | `plugins` | `<home>/plugins/*.mjs` modules | `plugins: false` or row `config: { "enabled": false }` |
 | `compaction` | the `compact` function in `state.compact` (`basic` trim or `summary` model call) | always on; strategy/budget via `compaction`/`maxHistoryChars` or row `config: { "strategy", "maxHistoryChars" }` |
 
-The config-consuming rows declare a `configSchema`: the boolean rows take `{ "enabled"?: boolean }` (for `telemetry` the default is `false`), `system-prompt` takes `{ "text"?: string }`, and `compaction` takes `{ "strategy"?: "basic" | "summary", "maxHistoryChars"?: integer }`. The row config wins over the matching option, and fields it omits fall back to `input.options`, so a profile without a config behaves exactly as before. For `system-prompt` the precedence is preset content → row `config.text` → `options.systemPrompt` → the built-in default.
+The config-consuming rows declare a `configSchema`: the boolean rows take `{ "enabled"?: boolean }` (for `telemetry` the default is `false`), `system-prompt` takes `{ "text"?: string }`, and `compaction` takes `{ "strategy"?: "basic" | "summary", "maxHistoryChars"?: integer }`. The row config wins over the matching option, and fields it omits fall back to `input.options`, so a profile without a config behaves exactly as before. For `system-prompt` the precedence is row `config.text` → `options.systemPrompt` → the built-in default.
 
 `sessionRows`, in mount order:
 
@@ -74,7 +74,7 @@ Auto-title is best effort: it listens for the first `user/message` on the record
 ## Further Exploration
 
 - [`@new-harness/base`](../base/README.md) — applies `rows`, opens the session, creates the agent, then applies `sessionRows`.
-- [`@new-harness/bundle-core`](../core/README.md) — services, route/preset resolution, and providers.
+- [`@new-harness/bundle-core`](../core/README.md) — services, route resolution, and providers.
 - [`@new-harness/bundle-tools`](../tools/README.md) — capability rows.
 - [`@new-harness/subagent`](../../agent/subagent/README.md), [`@new-harness/tool-subagent`](../../agent/tool-subagent/README.md), [`@new-harness/tool-team`](../../agent/tool-team/README.md) — the delegation layer.
 - [`@new-harness/plugin`](../../plugin/plugin/README.md) — plugin discovery and lifecycle.
@@ -85,7 +85,7 @@ Auto-title is best effort: it listens for the first `user/message` on the record
 
 ### What the model sees
 
-The `harness` sentence(s), the environment block, the nearest `AGENTS.md` text, and the `delegate`/`team`/`workflow_steps`/`feedback`/`schedule_create`/goal tool schemas; the script `workflow` schema comes from the tools bundle. When a preset is active its content replaces the default `harness` section.
+The `harness` sentence(s), the environment block, the nearest `AGENTS.md` text, and the `delegate`/`team`/`workflow_steps`/`feedback`/`schedule_create`/goal tool schemas; the script `workflow` schema comes from the tools bundle.
 
 ### Token effect
 
@@ -99,7 +99,7 @@ The environment block changes with the current time, so the tail of the system p
 
 - **Two lists instead of one.** `sessionRows` exists because the row contract hands every row the same input, and those four rows need an opened session/agent. A single list would force assertions or lazy handles inside the rows.
 - **Rewrites the environment block every turn.** The time line prevents a fully stable system prompt; it is a hook by design (`@new-harness/environment-context` explains why).
-- **No prompt section removal.** Once `system-prompt` registers the `harness` section there is no option to drop it; disabling a preset falls back to the default text.
+- **No prompt section removal.** Once `system-prompt` registers the `harness` section there is no option to drop it.
 - **Title is best effort.** Auto-title only takes the first user message, never regenerates, and never blocks a turn.
 - **Plugins load after tools.** A plugin sees a fully mounted context; a plugin that assumed its tools register before the shell tool would need its own ordering.
 - **No hot reload.** `rows` run once per compose.

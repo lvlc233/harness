@@ -33,7 +33,6 @@ export function parseRun(rest: readonly string[]): RunArgs {
     let maxInputTokens: number | undefined
     let maxOutputTokens: number | undefined
     let temperature: number | undefined
-    let preset: string | undefined
     let cwd: string | undefined
     let home: string | undefined
     let title: string | undefined
@@ -100,7 +99,6 @@ export function parseRun(rest: readonly string[]): RunArgs {
           temperature = value
           break
         }
-        case '--preset': preset = next(); break
         case '--cwd': cwd = next(); break
         case '--home': home = next(); break
         case '--title': title = next(); break
@@ -136,7 +134,6 @@ export function parseRun(rest: readonly string[]): RunArgs {
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       ...(maxTokens === undefined ? {} : { maxTokens }),
       ...(temperature === undefined ? {} : { temperature }),
-      ...(preset === undefined ? {} : { preset }),
       ...(cwd === undefined ? {} : { cwd }),
       ...(home === undefined ? {} : { home }),
       ...(title === undefined ? {} : { title }),

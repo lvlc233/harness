@@ -18,7 +18,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_ROUTE, assembleHarnessOptions, createHarness } from '@new-harness/base'
-import { readDefaultChildPreset, writeDefaultChildPreset } from '@new-harness/subagent-local'
 import type { Harness, HarnessOptions } from '@new-harness/base'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
@@ -31,7 +30,6 @@ import { projectTurns } from '@new-harness/session-projection'
 import { searchSessions } from '@new-harness/session-query'
 import { forkSession, listSessions } from '@new-harness/session-persistence-jsonl'
 import { readTrace } from '@new-harness/session-trace'
-import { deletePreset, loadPresets, parsePresetText, readPresetFile, writePreset } from '@new-harness/preset'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import type { RecordEvent } from '@new-harness/record'
 
@@ -60,7 +58,7 @@ export interface WebHostOptions extends Omit<HarnessOptions, 'profile'> {
   /**
    * base harness home（`profiles/` 的容器），缺省按 `HARNESS_HOME` 或 `<cwd>/.harness`。
    *
-   * `default` profile 的运行时数据（sessions/settings/presets/插件）直接落在这里；
+   * `default` profile 的运行时数据（sessions/settings/插件）直接落在这里；
    * 其它 profile 落在 `<home>/profiles/<name>`，`profile.json` 也在同一目录。
    */
   readonly home?: string
@@ -872,28 +870,27 @@ function createUiPluginEvents(root: string): UiPluginEvents {
 /**
  * 一个会话实际使用的 harness 选项。
  *
- * Web 是薄入口：route / generation / preset / retries / sandbox / cwd 的合并交给
+ * Web 是薄入口：route / generation / retries / sandbox / cwd 的合并交给
  * `@new-harness/base` 的 `assembleHarnessOptions()`（内部就是
  * `resolveHarnessOptions()`），这里只决定显式层是什么——host options 加上本次
- * 会话的 preset 与 sessionId。Web 不读 `settings.json`：这一层缺席，与
+ * 会话的 sessionId。Web 不读 `settings.json`：这一层缺席，与
  * SDK/headless 一致。
  *
  * @param profile - 当前生效的 profile（热重载后是新解析结果）。
  * @param source - 宿主选项；显式字段压过 profile 行。
- * @param target - 本次要开的会话：preset 与 sessionId 覆盖宿主选项。
+ * @param target - 本次要开的会话：sessionId 覆盖宿主选项。
  * @param base - 已解析的 cwd 与数据根 home。
  * @returns 交给 createHarness 的选项。
  */
 export function webHarnessOptions(
   profile: ResolvedProfile,
   source: HarnessOptions,
-  target: { readonly preset?: string; readonly sessionId?: string },
+  target: { readonly sessionId?: string },
   base: { readonly cwd: string; readonly home: string },
 ): HarnessOptions {
   return assembleHarnessOptions({
     ...source,
     profile,
-    ...(target.preset === undefined ? {} : { preset: target.preset }),
     ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
     cwd: base.cwd,
     home: base.home,
@@ -1091,7 +1088,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
   }
   applyProfile(resolvedProfile)
   const build = async (
-    target: { sessionId?: string; preset?: string },
+    target: { sessionId?: string },
     source: HarnessOptions = baseOptions,
   ): Promise<Harness> => {
     let sessionId: string | undefined
@@ -1256,20 +1253,6 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       }
     },
     searchSessions: async (query, options) => await searchSessions(dataHome, query, options),
-    listModes: async () => (await loadPresets(dataHome)).map((preset) => ({
-      name: preset.name,
-      ...(preset.description === undefined ? {} : { description: preset.description }),
-      builtin: preset.builtin === true,
-      ...(preset.skeleton === undefined ? {} : { nodes: preset.skeleton.length }),
-    })),
-    validateMode: (name, content) => {
-      const preset = parsePresetText(name, content)
-      return {
-        name: preset.name,
-        ...(preset.description === undefined ? {} : { description: preset.description }),
-        skeleton: preset.skeleton ?? null,
-      }
-    },
     switchSession: async (target) => {
       const next = await sessionHost.switch(target)
       return { sessionId: next.sessionId }
@@ -1284,23 +1267,8 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       parentId: String(activation.parentId),
       name: activation.name,
       depth: activation.depth,
-      ...(activation.preset === undefined ? {} : { preset: activation.preset }),
     })),
     stopSubagent: (childId) => sessionHost.active.ctx.subagents.stop(childId),
-    childMode: async () => {
-      const defaultPreset = await readDefaultChildPreset(dataHome)
-      return defaultPreset === undefined ? {} : { defaultPreset }
-    },
-    setChildMode: (preset) => writeDefaultChildPreset(dataHome, preset),
-    readMode: async (name) => {
-      try {
-        return { name, content: await readPresetFile(dataHome, name) }
-      } catch {
-        return undefined
-      }
-    },
-    saveMode: async (name, content) => ({ name: (await writePreset(dataHome, name, content)).name }),
-    deleteMode: (name) => deletePreset(dataHome, name),
     reloadPlugin: async (name) => await sessionHost.active.ctx.pluginHost.reload(name),
     disablePlugin: async (name) => { await sessionHost.active.ctx.pluginHost.disable(name); return sessionHost.active.ctx.pluginHost.list().find((plugin) => plugin.name === name) },
     enablePlugin: async (name) => await sessionHost.active.ctx.pluginHost.enable(name),

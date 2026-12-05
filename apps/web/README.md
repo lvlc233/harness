@@ -11,7 +11,6 @@ A web host for the harness: the built client in `apps/client/dist`, the `@new-ha
 ```sh
 npm run web
 npm run web -- --port 4173 --cwd ./project --home ./.harness
-npm run web -- --preset coder --yes
 npm run web -- --profile coder
 ```
 
@@ -23,9 +22,9 @@ The default deployment is **loopback + no token**, and that is only safe because
 
 Binding a non-loopback address (`WebHostOptions.host`) turns the allowlist off, so the host requires an explicit token: with no `--token`/`HARNESS_WEB_TOKEN` it refuses to start (`refusing to bind <host> without a token`) instead of exposing an unauthenticated API. There is no TLS, so on a non-loopback bind the bearer token crosses the network in clear text — put a TLS-terminating proxy in front of it.
 
-`--home` is the *base* home (the `profiles/` container). `default` uses it directly; with `--profile <name>` the server resolves the data root to `<home>/profiles/<name>`, so sessions, `settings.json`, presets, modes, plugin data and `ui-plugins/` live next to that profile's `profile.json`. `WebHostOptions.home` keeps the base-home meaning; the server maps it with `profileDataHome()`.
+`--home` is the *base* home (the `profiles/` container). `default` uses it directly; with `--profile <name>` the server resolves the data root to `<home>/profiles/<name>`, so sessions, `settings.json`, plugin data and `ui-plugins/` live next to that profile's `profile.json`. `WebHostOptions.home` keeps the base-home meaning; the server maps it with `profileDataHome()`.
 
-Each session is built with the profile as its base, then the explicit `WebHostOptions` fields; a session `preset` wins over a non-default profile `route` row. `--dump-profile` loads once, prints, and exits before the socket is opened. The resolved profile is passed to `createHarness` as `profile`, so its `bundles` choose the bundle packages and its `compose` patches their rows; ignored compose entries are written to stderr as `profile: compose: ...` when a harness is built. `WebHostOptions.profile` stays the profile *name* — the server resolves it and passes the `ResolvedProfile` itself.
+Each session is built with the profile as its base, then the explicit `WebHostOptions` fields. `--dump-profile` loads once, prints, and exits before the socket is opened. The resolved profile is passed to `createHarness` as `profile`, so its `bundles` choose the bundle packages and its `compose` patches their rows; ignored compose entries are written to stderr as `profile: compose: ...` when a harness is built. `WebHostOptions.profile` stays the profile *name* — the server resolves it and passes the `ResolvedProfile` itself.
 
 A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile.json` exists at startup the server watches it with `watchProfile()` and, on a content change, re-reads the profile, rebuilds the active harness under the same session id, serves the new snapshot at `/api/profile`, and disposes the previous harness. A broken manifest or a failed rebuild keeps the old profile/harness, logs `profile: ...` to stderr, and appends the failure to `/api/profile`'s `warnings` — the process does not exit. The `default` profile without a file is never watched, so its behaviour is unchanged. Reload is a rebuild, not a patch: the JSONL conversation survives (same session id) but in-memory session state such as the todo list, mounted MCP/LSP clients and plugin runtime state starts over.
 
@@ -49,8 +48,7 @@ A running host hot-reloads its profile: when `<baseHome>/profiles/<name>/profile
 - `GET /api/profile` — the profile snapshot `{ name, dir, bundles, rows, sessionRows, warnings }`: `bundles` keep declaration order, `rows`/`sessionRows` are the composed row ids in mount order (profile + bundle `compose` applied), and `warnings` merges profile-resolution and compose warnings, including a failed hot reload. Requires the same authorization as `/api/*`; non-GET is `405`;
 - `GET /api/sessions`, `GET /api/sessions/search?q=&limit=`, `GET /api/trace?sessionId=`, `GET /api/turns` — saved sessions, cross-session full-text search (titles plus user/assistant/tool text, bounded results with `skippedLines`/`error` diagnostics), execution trace (turn→step→model/tool, unknown session is 404), and a session's turn summaries;
 - `GET /api/jobs`, `GET /api/jobs/<id>/output?offset=`, `POST /api/jobs/<id>/kill` — background jobs visible to this session (live plus history folded from the record), retained output read by offset (never consuming the model cursor), and stopping on the user's behalf. The owner fence is enforced by the job registry through `x-session-id`; historical jobs have no output ring, so the output route answers `unavailable`. The tasks page polls `/api/jobs` every 2 s because the host has no session-wide push channel;
-- `GET /api/modes`, `GET|DELETE /api/modes/:name`, `POST /api/modes`, `POST /api/modes/validate` — list (with `builtin`/`nodes`), read, delete, save, validate a mode;
-- `GET /api/subagents`, `POST /api/subagents/stop`, `GET|POST /api/subagents/mode` — active child agents, stop, default child mode;
+- `GET /api/subagents`, `POST /api/subagents/stop` — active child agents and stop;
 - `GET /api/plugins`, `POST /api/plugins/reload|disable|enable|install|remove` — plugin list (version/status/kind/dependencies/description) and lifecycle; `install` takes `{ path }` and installs a local plugin package, `remove` takes `{ name }` and deletes it; the page keeps its list plus enable/disable/reload actions, while install/remove are API-only for now;
 - `GET /api/status`, `GET /api/history` — host status and projected turns; `status.model`/`status.provider` report the current session's model selection (no longer the configured default once a switch happened), and `status.plan` reports planning;
 - `GET /api/models` — `{ schemaVersion, default, primaryRoutes, selection, providers, llmWarnings }`. `selection` is the active session's current model selection; `providers` is projected from the active session's `ctx.llm.listProviders()`: `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`, and `llmWarnings` is the active session's `llm.json` diagnostics (`Harness.llmWarnings`, `[]` when clean), so a client can list mounted providers, their config status, and model metadata; `default`/`primaryRoutes` still report the host route;
@@ -77,7 +75,6 @@ The workbench "Tasks" page is real data: it lists background jobs visible to the
 | `--home <dir>` | base harness home, default `.harness`; a non-default profile keeps its data in `<home>/profiles/<name>` |
 | `--cwd <dir>` | working directory for tools |
 | `--model <name>` | model, default `deepseek-chat` |
-| `--preset <name>` | system prompt preset |
 | `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default`; its sessions/settings/plugins are stored in the same directory |
 | `--dump-profile` | print the resolved profile as JSON and exit 0 |
 | `--title <text>` | session title |

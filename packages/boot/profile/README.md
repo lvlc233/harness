@@ -15,7 +15,7 @@ The manifest's optional `entry` decides what `dsh <profile>` starts: `chat` (def
 
 The package does not compose a harness and does not import `@new-harness/base`; it only produces option objects and row lists. Bundle packages are loaded by name at run time, so this package has no static dependency on them. It also owns the row-mounting contract: `RowMount<T>` is one row whose `mount(ctx, input, config)` installs its capability, and `applyRows(ctx, rows, input)` runs a list in order, passes `row.config` as the third argument, registers each returned cleanup on `ctx.effect`, and lets a later row with the same id replace an earlier one. A row may also declare `configSchema` — the JSON Schema for its own `config` — which `dumpConfigSchema()` reuses for the `compose[].config` branch of that row id.
 
-It also owns the base-home → data-root mapping: `profileDataHome(baseHome, name)` returns `baseHome` for `default` and `<baseHome>/profiles/<name>` for any other profile, so a named profile keeps its sessions, settings, presets and plugin data next to its `profile.json`.
+It also owns the base-home → data-root mapping: `profileDataHome(baseHome, name)` returns `baseHome` for `default` and `<baseHome>/profiles/<name>` for any other profile, so a named profile keeps its sessions, settings and plugin data next to its `profile.json`.
 
 ## Table of Contents
 
@@ -37,7 +37,7 @@ A profile is a directory under the harness home. `default` is implicit: with no 
 <home>/profiles/<name>/profile.json
 ```
 
-`profileDataHome(baseHome, name)` is the runtime data root of a profile. `default` returns `baseHome` itself, so `<home>/sessions`, `<home>/settings.json` and `<home>/presets/` keep their existing paths. Any other name returns `<baseHome>/profiles/<name>` — the profile directory is its own data root, so sessions, settings, presets and plugin data sit next to `profile.json`. The entrances (CLI/Web) use this mapping; `loadProfile()` itself only reads the manifest and reports that directory as `profile.dir` without creating it.
+`profileDataHome(baseHome, name)` is the runtime data root of a profile. `default` returns `baseHome` itself, so `<home>/sessions` and `<home>/settings.json` keep their existing paths. Any other name returns `<baseHome>/profiles/<name>` — the profile directory is its own data root, so sessions, settings and plugin data sit next to `profile.json`. The entrances (CLI/Web) use this mapping; `loadProfile()` itself only reads the manifest and reports that directory as `profile.dir` without creating it.
 
 ```json
 {
@@ -51,8 +51,7 @@ A profile is a directory under the harness home. `default` is implicit: with no 
   "rows": [
     { "id": "compaction", "config": { "strategy": "summary", "maxHistoryChars": 12000 } },
     { "id": "memory", "disabled": true },
-    { "id": "sandbox", "config": { "enabled": true, "kind": "windows-low", "deny": ["rm -rf"] } },
-    { "id": "preset", "config": { "name": "coder" } }
+    { "id": "sandbox", "config": { "enabled": true, "kind": "windows-low", "deny": ["rm -rf"] } }
   ]
 }
 ```
@@ -61,7 +60,7 @@ A profile is a directory under the harness home. `default` is implicit: with no 
 
 A `compose` entry's `config` is read, not just stored: the three bundles take it as `mount()`'s third argument and give it precedence over `HarnessOptions`, so `{ "id": "sandbox", "config": { "enabled": false } }` mounts no sandbox provider, `{ "id": "compaction", "config": { "strategy": "summary" } }` installs the summarizing compactor, and `{ "id": "memory", "config": { "enabled": false } }` drops the memory tools. Fields a config omits fall back to `input.options`, and a row without `config` behaves exactly as it did before row configs were consumed — a profile never has to repeat the option it is overriding. The rows that read config and their fields are listed in each bundle's README; rows whose option is a function or a credential (`ask`, `search`, `approve`, `guard`, `llmFactory`, API keys) and the core session/route rows deliberately stay option-only, because a JSON config cannot carry them.
 
-`entry` (above) picks the entrance: `dsh coder` starts whatever `entry` says instead of always opening the chat REPL. `chat` (the default) opens the terminal REPL; `web` starts the HTTP host; `headless` runs one prompt from the remaining positional arguments and exits; `sdk` opens the programmatic client's REPL; `acp` is reserved for a future ACP entrance and this build fails with `profile entry "acp" is not available in this build`. An unknown value is a load error that lists all five legal ones. The entrance-specific options (`--port`, `--token`, `--yes`, `--model`, `--preset`, `--title` for `web`; `--yes` for `headless`) stay on the command line and are passed through by the launcher, not stored in the profile.
+`entry` (above) picks the entrance: `dsh coder` starts whatever `entry` says instead of always opening the chat REPL. `chat` (the default) opens the terminal REPL; `web` starts the HTTP host; `headless` runs one prompt from the remaining positional arguments and exits; `sdk` opens the programmatic client's REPL; `acp` is reserved for a future ACP entrance and this build fails with `profile entry "acp" is not available in this build`. An unknown value is a load error that lists all five legal ones. The entrance-specific options (`--port`, `--token`, `--yes`, `--model`, `--title` for `web`; `--yes` for `headless`) stay on the command line and are passed through by the launcher, not stored in the profile.
 
 A capability row id and its config fields (a config replaces the base row as a whole; it is never deep-merged):
 
@@ -82,7 +81,6 @@ A capability row id and its config fields (a config replaces the base row as a w
 | `subagents` | `{ "enabled": boolean }` | `subagents` |
 | `team` | `{ "enabled": boolean }` | `team` |
 | `retries` | `{ "retries": integer }` | `retries` |
-| `preset` | `{ "name": string }` | `preset`; there is no base row, add one to pin a mode |
 
 CLI:
 
@@ -101,7 +99,7 @@ npm run chat -- sessions --profile coder
 
 `--dump-profile` reads only the manifest: `{ name, entry, dir, bundles, compose, rows, warnings }` with rows sorted by id. `--dump-config` loads the bundles too and prints `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }`, where `rows` are the post-`compose` rows in mount order (disabled rows already removed, `insert` already applied, each `{ id, config? }`) and `sessionRows` are ids only; this is the snapshot to check when a `compose` entry does not seem to do what you meant — the `config` it shows is the one the row will actually read. `--dump-config-schema` prints the draft 2020-12 schema for `profile.json`: `entry` is enumerated from `PROFILE_ENTRIES`; `rows[]` gets one `oneOf` branch per capability id with a pinned `id` and that capability's field-level config schema, plus a fallback branch for unknown ids (any object config); `compose[]` gets one branch per row id the loaded bundles export *before* `compose` patches them (so a row you disable is still a legal target), with its `configSchema` (or `{ "type": "object" }` when it declares none) and `insert` anchors enumerated from the same ids. Both of the latter exit 1 when a bundle cannot be loaded, and print warnings to stderr.
 
-`--home` names the base home; with `--profile coder` the CLI reads and writes that profile's sessions, settings, presets, commands and plugin data under `<home>/profiles/coder`, while `default` keeps using `<home>`.
+`--home` names the base home; with `--profile coder` the CLI reads and writes that profile's sessions, settings, commands and plugin data under `<home>/profiles/coder`, while `default` keeps using `<home>`.
 
 Installing bundle packages into a profile directory (npm is the default and the supported path; the package manager only runs when the flag selects it):
 
@@ -206,7 +204,7 @@ The package manager is chosen at call time: `'npm'` is the default and is spawne
 
 `resolveComposeRows(bundles, overrides)` flattens `rows` and `sessionRows` in bundle order first. A row id repeated across bundles keeps the first position and the last declaration (the same rule `applyRows()` and `resolveRows()` use). Then each override is applied in order: `disabled` deletes the row, `config` replaces the row's config wholesale (no deep merge), and `insert.before` / `insert.after` moves an existing row next to the anchor by id — it never copies a row and never adds one. Warnings, not errors, cover an unknown row id and a missing insert anchor; a row whose insert is missing its anchor stays where it was. Overrides are applied to whichever batch holds the id, so one profile can patch both `rows` and `sessionRows`.
 
-`resolveRows(base, user)` keeps base order, replaces a row wholesale when the id matches, deletes it on `"disabled": true`, and turns unknown ids into a warning instead of an error so a newer profile does not break an older host. Duplicate user ids warn and the last declaration wins. `rowsToOptions(rows)` skips disabled rows, ignores unknown ids, and maps each known row to the identically named option; a row config without its key contributes nothing, so a user can write `{ "id": "memory", "config": { "enabled": false } }` but also just `{ "id": "preset", "config": { "name": "coder" } }`.
+`resolveRows(base, user)` keeps base order, replaces a row wholesale when the id matches, deletes it on `"disabled": true`, and turns unknown ids into a warning instead of an error so a newer profile does not break an older host. Duplicate user ids warn and the last declaration wins. `rowsToOptions(rows)` skips disabled rows, ignores unknown ids, and maps each known row to the identically named option; a row config without its key contributes nothing, so a user can write `{ "id": "memory", "config": { "enabled": false } }`.
 
 `dumpProfile(profile)` emits `{ name, entry, bundles, compose, rows, warnings }` with rows sorted by id, object keys sorted recursively, and warnings sorted; `bundles` and `compose` keep their declaration order because they are assembly input. `entry` is always present, including the default `chat`. The same content always yields the same string. Entrances print it behind `--dump-profile` and exit 0.
 
@@ -216,7 +214,7 @@ The package manager is chosen at call time: `'npm'` is the default and is spawne
 
 `watchProfile(profileDir, onChange, { debounceMs?, pollMs? })` watches `<profileDir>/profile.json` and calls `onChange({ revision })` when the content changes. It covers three states: the file exists, the file does not exist yet (it waits for creation), and the directory itself does not exist yet (polling catches the eventual create). It holds a `fs.watch(directory)` for instant events and an `fs.watchFile(file)` poller as the fallback — Windows editors that replace the file (rename over it) and network drives can miss the former, and polling is the only thing that survives a deleted-and-recreated handle. Events are merged by `debounceMs` (default 200 ms) and `revision` is the sha1 of the file bytes, so saving without changing content does not call back. The baseline is read synchronously before the function returns, so anything written after the caller holds `stop` is a change; the initial read cannot race a write into silence. A read failure (file deleted, temporarily locked) still calls back with a revision derived from the error code and mtime — the caller decides what that means. `stop()` tears down the watcher, the poller and the pending timer, and is idempotent; both the `fs.watch` handle and the poll timer are unref'd so they never keep a process alive on their own.
 
-Entry precedence (implemented in `apps/cli` and `apps/web`, not here) is documented once in the root README's 配置优先级 section. The base `route` row is intentionally not passed through, because passing it would hide a preset's provider/model; an explicit `--preset` or a session preset therefore wins over a non-default profile `route` row. The optional generation fields on that same `route` row (`reasoningEffort`, `maxTokens`, `temperature`, `stop`) map to `ProfileOptions.generation`, which entrances pass on as `HarnessOptions.generation`; explicit CLI flags win over them field by field (`stop` has no flag and therefore only comes from the profile), and provider/`llm.json` defaults and model metadata sit below them inside `prepareCall()` (`stop` has no such lower layer). `ProfileService` (`ctx.profile`) exposes the resolved rows, the mapped options and `dump()`, but entrances may use the pure functions instead; it has no mount side effects.
+Entry precedence (implemented in `apps/cli` and `apps/web`, not here) is documented once in the root README's 配置优先级 section. The optional generation fields on that same `route` row (`reasoningEffort`, `maxTokens`, `temperature`, `stop`) map to `ProfileOptions.generation`, which entrances pass on as `HarnessOptions.generation`; explicit CLI flags win over them field by field (`stop` has no flag and therefore only comes from the profile), and provider/`llm.json` defaults and model metadata sit below them inside `prepareCall()` (`stop` has no such lower layer). `ProfileService` (`ctx.profile`) exposes the resolved rows, the mapped options and `dump()`, but entrances may use the pure functions instead; it has no mount side effects.
 
 `removeBundle({ home, profile, name, packageManager? })` uninstalls the package (only when `package.json` exists, so it never creates a profile directory just to remove something), drops the name from `bundles` when it was listed, and then cleans up the two leftovers `npm uninstall` does not: an empty `node_modules/@scope` directory and the package's `package-lock.json` records (the root `dependencies` key, a `node_modules/<name>` package key, and, for local `file:` dependencies, the `extraneous` record whose key is the source path). The lock is only rewritten when something matched, and a corrupt/unreadable lock is left alone.
 
@@ -225,7 +223,6 @@ Entry precedence (implemented in `apps/cli` and `apps/web`, not here) is documen
 ## Further Exploration
 
 - [`@new-harness/base`](../../bundle/base/README.md) — `createHarness` and the defaults `BASE_ROWS` mirrors.
-- [`@new-harness/preset`](../../preset/preset/README.md) — modes a `preset` row can point at.
 - [`@new-harness/settings`](../../settings/settings/README.md) — host defaults that sit above the profile.
 - [`@new-harness/home-paths`](../../util/home-paths/README.md) — where the home (and therefore `profiles/`) lives.
 - [`@new-harness/cli`](../../../apps/cli/README.md) and [`@new-harness/web`](../../../apps/web/README.md) — the two entrances that wire `--profile`.
@@ -242,19 +239,19 @@ Disabling `memory`, `session-tools`, `subagents`, `team`, `goal`, `schedule`, `f
 
 ### KV Cache effect
 
-Changing the `system-prompt` row or the `preset` row changes the system prefix, so the cache is cold on the next turn.
+Changing the `system-prompt` row changes the system prefix, so the cache is cold on the next turn.
 
 ## Known Limitations and Deferred Work
 
 - **Compose cannot add rows.** `compose` can delete, re-configure and reposition existing bundle rows, but it cannot introduce a row a bundle did not export; new rows need a bundle (or a plugin) that exports them.
-- **Not every row reads config.** The capability switch rows do (`sandbox`, `compaction`, the boolean rows, `plugins`, `environment`, `system-prompt`, …), but rows whose option is a function, a credential or an entrance-level value (`ask`, `search`, `approve`, `guard`, API keys, `session`, `route`, `preset`) stay option-only — a JSON profile cannot express them. A `compose` config on those rows is accepted and ignored.
+- **Not every row reads config.** The capability switch rows do (`sandbox`, `compaction`, the boolean rows, `plugins`, `environment`, `system-prompt`, …), but rows whose option is a function, a credential or an entrance-level value (`ask`, `search`, `approve`, `guard`, API keys, `session`, `route`) stay option-only — a JSON profile cannot express them. A `compose` config on those rows is accepted and ignored.
 - **Row config is advisory to the schema.** `configSchema` drives `--dump-config-schema` (editor completion/validation); the loader does not validate `compose[].config` against it, and the rows read fields with type checks and fall back to `input.options` when a field is missing or the wrong type. A typo in a compose config is therefore a silent fallback at mount time, not a load error.
 - **Repositioning can break dependencies.** Rows are ordered by dependency (`fs-provider` before `tool-fs`, `subagents` before `delegate`). `insert` is not dependency-aware: an override that moves a provider after its consumer fails at mount time. `disabled` is the one case with a documented cascade — `delegate` and `team` check the `subagents` row's state, so deleting `subagents` also removes those tools.
 - **Whole-row replacement.** A `config` (on a capability row or on a `compose` entry) replaces the row's config as a whole; there is no deep merge, so a compaction row that only sets `strategy` falls back to the `createHarness` default budget.
 - **No search path in the default load.** `loadBundles()` without `baseDir` resolves names with plain dynamic `import`, so a bundle must be a resolvable package name (`@new-harness/bundle-*` in the workspace). Installed bundles resolve from the profile directory because `composeHarness()` passes `profile.dir` as `baseDir`. There is no ordering weight — the array order is the mount order.
 - **Installation is npm-shaped.** `profile install` runs one `npm install` in the profile directory; it does not build a dependency graph, deduplicate against the workspace, or verify the bundle's exports (that happens on the next `loadBundles()`). `profile sync` likewise only replays the profile's `package.json`: a bundle named in `bundles` but never added as a dependency is reported as unresolvable, not installed, and sync does not re-run the `engines.newHarness` check. `--pm pnpm` is passed through untested and a corepack shim may try to download pnpm.
 - **engines is a warning, not a contract.** A missing `engines.newHarness` is compatible by design (the default workspace bundles do not declare it), so the check catches declared-unsupported bundles only; it does not pin a bundle to a host API version.
-- **Preset beats route.** The profile `route` row is dropped when an explicit `--preset`/session preset is in play, and a default-valued `route` row is never passed through. The profile cannot express "both my route and the preset's tools".
+- **Default-valued rows are skipped.** A `route` row equal to the built-in default is never passed through.
 - **Strict config.** Wrong types, unknown config keys, a bad `bundles` shape and a bad `compose` shape are errors; unknown ids inside `compose` are warnings. There is no schema version and no migration.
 - **No locking.** Two processes writing the same profile can lose an update.
 - **Load time is process start, except on Web.** CLI and a fresh process read the profile once; the Web host watches `<baseHome>/profiles/<name>/profile.json` with `watchProfile()` and, on change, reloads the profile and rebuilds the active harness under the same session id (it keeps the old harness when the reload or rebuild fails, logs to stderr, and reports the failure in `/api/profile`'s `warnings`). The CLI also watches a profile manifest that exists when the REPL starts and rebuilds the harness from the new rows between inputs under the same session id; a rebuild failure keeps the old harness. Already-running SDK sessions do not reload.

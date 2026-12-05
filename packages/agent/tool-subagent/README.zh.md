@@ -55,7 +55,7 @@ await ctx.use(SubagentDelegateTool)
 
 loop 执行工具批时会自动传入调用方 agent；直接调 `ctx.tools.execute()` 需要自己传 `{ agent: <Agent> }`。
 
-多轮路径是显式的：`subagent_start { prompt, label?, preset?, model? }` 返回 `childId=<id>` 与第一条回答；`subagent_send { childId, content }` 追加一轮并等待；`subagent_stop { childId }` 释放 activation。只有 `delegate` 是一次性的。
+多轮路径是显式的：`subagent_start { prompt, label?, model? }` 返回 `childId=<id>` 与第一条回答；`subagent_send { childId, content }` 追加一轮并等待；`subagent_stop { childId }` 释放 activation。只有 `delegate` 是一次性的。
 
 ## Understand the implementation
 

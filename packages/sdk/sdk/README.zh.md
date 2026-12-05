@@ -62,7 +62,7 @@ await client.close()
 
 ### KV Cache effect
 
-取决于 preset 与环境设置，与 SDK 无关。
+取决于选中的模型与环境设置，与 SDK 无关。
 
 ## Known Limitations and Deferred Work
 

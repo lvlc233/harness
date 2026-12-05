@@ -85,7 +85,7 @@ await ctx.subagents.disposeDescendants(parent.agent.id)
 
 ### 一次 activation 拥有什么
 
-每次 activation 记录父、子和深度，并在两张表里登记：按 activation id、按子 id。一个子 agent 同时只能有一次 live activation；同一个子再启动会以 `SUBAGENT_DUPLICATE_CHILD` 拒绝。父子边存在 `ctx.agentRelations` 里，元数据是 `{ activation, provider, preset? }`，节点持有摘除它的 disposer。深度是派生量：`ctx.agentRelations.depthOf(parent) + 1`，在 provider 启动前按 `maxDepth` 检查。
+每次 activation 记录父、子和深度，并在两张表里登记：按 activation id、按子 id。一个子 agent 同时只能有一次 live activation；同一个子再启动会以 `SUBAGENT_DUPLICATE_CHILD` 拒绝。父子边存在 `ctx.agentRelations` 里，元数据是 `{ activation, provider }`，节点持有摘除它的 disposer。深度是派生量：`ctx.agentRelations.depthOf(parent) + 1`，在 provider 启动前按 `maxDepth` 检查。
 
 ### 释放顺序
 

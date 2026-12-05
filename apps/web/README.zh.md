@@ -11,7 +11,6 @@ harness 的 Web host：服务 `apps/client/dist` 的构建产物、`@new-harness
 ```sh
 npm run web
 npm run web -- --port 4173 --cwd ./project --home ./.harness
-npm run web -- --preset coder --yes
 npm run web -- --profile coder
 ```
 
@@ -23,9 +22,9 @@ npm run web -- --profile coder
 
 绑定非 loopback 地址（`WebHostOptions.host`）会关掉 allowlist，因此必须显式配 token：没有 `--token`/`HARNESS_WEB_TOKEN` 时服务拒绝启动（`refusing to bind <host> without a token`），而不是暴露一个无鉴权的 API。这里没有 TLS：非 loopback 绑定时 Bearer token 会明文过网，需要在前置一层做 TLS 终止。
 
-`--home` 是 *base* home（`profiles/` 的容器）。`default` 直接用它；带 `--profile <name>` 时服务端把数据根解析成 `<home>/profiles/<name>`，会话、`settings.json`、presets、modes、插件数据与 `ui-plugins/` 都和该 profile 的 `profile.json` 放在一起。`WebHostOptions.home` 保持 base home 语义；服务端用 `profileDataHome()` 做映射。
+`--home` 是 *base* home（`profiles/` 的容器）。`default` 直接用它；带 `--profile <name>` 时服务端把数据根解析成 `<home>/profiles/<name>`，会话、`settings.json`、插件数据与 `ui-plugins/` 都和该 profile 的 `profile.json` 放在一起。`WebHostOptions.home` 保持 base home 语义；服务端用 `profileDataHome()` 做映射。
 
-每个会话以 profile 为底，再叠加显式的 `WebHostOptions` 字段；会话 `preset` 会压过非缺省的 profile `route` 行。`--dump-profile` 只加载一次、打印后退出，不会打开端口。解析后的 profile 会作为 `profile` 传给 `createHarness`，所以它的 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；被忽略的 compose 条目在组装 harness 时以 `profile: compose: ...` 写到 stderr。`WebHostOptions.profile` 仍然是 profile *名*——服务端解析它，再传 `ResolvedProfile` 本身。
+每个会话以 profile 为底，再叠加显式的 `WebHostOptions` 字段。`--dump-profile` 只加载一次、打印后退出，不会打开端口。解析后的 profile 会作为 `profile` 传给 `createHarness`，所以它的 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；被忽略的 compose 条目在组装 harness 时以 `profile: compose: ...` 写到 stderr。`WebHostOptions.profile` 仍然是 profile *名*——服务端解析它，再传 `ResolvedProfile` 本身。
 
 运行中的宿主会热重载 profile：启动时 `<baseHome>/profiles/<name>/profile.json` 存在的话，服务端用 `watchProfile()` 监听它，内容变化时重读 profile、以同一 session id 重建活跃 harness、让 `/api/profile` 返回新快照，并释放上一代 harness。清单坏掉或重建失败时保留旧 profile/harness，往 stderr 写 `profile: ...`，并把失败追加进 `/api/profile` 的 `warnings`——进程不退出。没有文件的 `default` 不监听，行为与之前完全一致。重载是重建而不是打补丁：JSONL 对话还在（session id 不变），但 todo 列表、已挂载的 MCP/LSP 客户端、插件运行态这类只活在内存里的会话状态会重来。
 
@@ -49,8 +48,7 @@ npm run web -- --profile coder
 - `GET /api/profile`——profile 快照 `{ name, dir, bundles, rows, sessionRows, warnings }`：`bundles` 保持声明顺序，`rows`/`sessionRows` 是打过 bundle `compose`、按挂载顺序排列的行 id，`warnings` 合并 profile 解析与 compose 警告，也包含热重载失败记录。与 `/api/*` 同样需要鉴权；非 GET 返回 `405`；
 - `GET /api/sessions`、`GET /api/sessions/search?q=&limit=`、`GET /api/trace?sessionId=`、`GET /api/turns`——已保存会话、跨会话全文搜索（标题与 user/assistant/tool 文本，结果有界并携带 `skippedLines`/`error` 诊断）、执行轨迹（turn→step→model/tool，未知会话 404）与某个会话的轮次摘要；
 - `GET /api/jobs`、`GET /api/jobs/<id>/output?offset=`、`POST /api/jobs/<id>/kill`——当前会话可见的后台任务列表（实时 + 记录折叠出的历史）、按偏移读保留输出（不消耗模型游标）、代用户停止。owner 校验由任务注册表按 `x-session-id` 执行；历史任务没有输出环，输出接口返回 `unavailable`。任务页轮询 `/api/jobs`（2 秒）观察状态，因为宿主没有会话级推送通道；
-- `GET /api/modes`、`GET|DELETE /api/modes/:name`、`POST /api/modes`、`POST /api/modes/validate`——列出（带 `builtin`/`nodes`）、读取、删除、保存、校验模式；
-- `GET /api/subagents`、`POST /api/subagents/stop`、`GET|POST /api/subagents/mode`——活跃子 agent、停止、默认子模式；
+- `GET /api/subagents`、`POST /api/subagents/stop`——活跃子 agent、停止；
 - `GET /api/plugins`、`POST /api/plugins/reload|disable|enable|install|remove`——插件列表（含版本/状态/kind/依赖/描述）与生命周期；`install` body `{ path }` 从本地目录安装插件包，`remove` body `{ name }` 删除；页面保留列表与启停/重载，安装/删除目前走 API；
 - `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；`status.model`/`status.provider` 报告当前会话的模型选择（切换过之后不再是配置面默认值），`status.plan` 报告计划；
 - `GET /api/models`——`{ schemaVersion, default, primaryRoutes, selection, providers, llmWarnings }`。`selection` 是 active 会话当前的模型选择；`providers` 由 active 会话的 `ctx.llm.listProviders()` 投影：`[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`；`llmWarnings` 是 active 会话的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时为空数组），客户端据此列出已挂载 provider、配置状态与模型元数据；`default`/`primaryRoutes` 仍是宿主路由；
@@ -77,7 +75,6 @@ npm run web -- --profile coder
 | `--home <dir>` | base harness home，默认 `.harness`；非默认 profile 的数据放在 `<home>/profiles/<name>` |
 | `--cwd <dir>` | 工具工作目录 |
 | `--model <name>` | 模型，默认 `deepseek-chat` |
-| `--preset <name>` | 系统提示词预设 |
 | `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default`；它的会话/设置/插件也写在同一目录 |
 | `--dump-profile` | 打印解析后的 profile JSON 并以 0 退出 |
 | `--title <text>` | 会话标题 |

@@ -114,8 +114,6 @@ export type PageEvent = { at?: number } & (
   }
   | { type: 'error'; message: string }
   | { type: 'done' }
-  /** 一个新 step 开始：历史回放从 `step/start` 转换而来。 */
-  | { type: 'phase'; phase: string; node?: string }
 )
 
 /**
@@ -172,8 +170,6 @@ export class LiveRunReducer {
   private errorCount = 0
   private hadError = false
   private readonly tools = new Map<string, ChatToolItem>()
-  /** 当前 step 的阶段；下一个 assistant 气泡创建时带上。 */
-  private pendingPhase: { kind: string; node?: string } | undefined
 
   constructor(options: LiveRunOptions) {
     const time = options.time ?? Date.now()
@@ -261,12 +257,6 @@ export class LiveRunReducer {
 
   private consume(event: PageEvent): void {
     const at = event.at ?? Date.now()
-    if (event.type === 'phase') {
-      // 阶段边界：结束上一条 assistant 气泡，让下一步的回复带自己的阶段标记。
-      this.closeAssistant()
-      this.pendingPhase = { kind: event.phase, ...(event.node === undefined ? {} : { node: event.node }) }
-      return
-    }
     if (event.type === 'text-delta') {
       if (!event.text) return
       if (this.run.status === 'waiting') this.run.status = 'running'
@@ -282,7 +272,6 @@ export class LiveRunReducer {
         text: event.text,
         streaming: this.active,
         model: this.run.model || undefined,
-        ...(this.pendingPhase === undefined ? {} : { phase: this.pendingPhase }),
       }
       this.assistant = item
       this.run.items.push(item)
@@ -302,7 +291,6 @@ export class LiveRunReducer {
           text: '',
           streaming: this.active,
           model: this.run.model || undefined,
-          ...(this.pendingPhase === undefined ? {} : { phase: this.pendingPhase }),
         }
         this.assistant = item
         this.run.items.push(item)
@@ -658,9 +646,8 @@ function phaseOfTurn(outcome: HistoryTurn['outcome']): RunView['status'] {
  * 把一轮的原始 record 事件翻译成页面事件，顺序与实时 SSE 一致：文本、这一条
  * assistant 请求的工具调用，然后是配对的 `tool/result`。
  *
- * 不映射的类型（`turn/*`、`user/message`、`request/header`）直接跳过：
- * 输入文本与状态由调用方从摘要取。`step/start` 转成 `phase` 事件，让历史回放里的
- * assistant 气泡带上构成模式节点；`assistant/attempt` 只在失败时给一条 error
+ * 不映射的类型（`turn/*`、`user/message`、`request/header`、`step/start`）直接跳过：
+ * 输入文本与状态由调用方从摘要取。`assistant/attempt` 只在失败时给一条 error
  * 通知——用户自己取消的尝试不是错误，状态已经由轮次结果表达。
  * @param turn - 历史轮次。
  * @returns 页面事件；老会话没有 events 时是空数组。
@@ -678,17 +665,6 @@ export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
     const emit = (page: PageEvent): void => {
       if (at !== undefined) page.at = at
       pages.push(page)
-    }
-    if (event.type === 'step/start') {
-      const phase = data?.phase
-      if (typeof phase === 'string' && phase !== '') {
-        emit({
-          type: 'phase',
-          phase,
-          ...(typeof data?.node === 'string' && data.node !== '' ? { node: data.node } : {}),
-        })
-      }
-      continue
     }
     if (event.type === 'assistant/message') {
       const content = typeof data?.content === 'string' ? data.content : ''

@@ -208,25 +208,19 @@ function inputLines(input: string, cols: number): Line[] {
 }
 
 /**
- * 渲染进度段：`模式 · 节点(phase) · step N`。
+ * 渲染进度段：`step N`。
  *
- * 没有 `step/start` 事实（还没跑过、或老日志没带步号）时整段为空，不显示假占位；
- * 有步号但没有节点信息时只显示模式与步号，不补括号里的节点类型。
+ * 没有 `step/start` 事实（还没跑过、或老日志没带步号）时整段为空，不显示假占位。
  * @param state - 当前状态。
  * @returns 进度文本；没有时是空串。
  */
 function progressText(state: TuiState): string {
   if (state.step === 0) return ''
-  const parts = [state.mode]
-  if (state.node !== undefined) {
-    parts.push(state.phase === undefined ? state.node : `${state.node}(${state.phase})`)
-  }
-  parts.push(`step ${state.step}`)
-  return parts.join(' · ')
+  return `step ${state.step}`
 }
 
 /**
- * 渲染 footer：运行状态 + 节点进度 + 按键提示 + 滚动位置。
+ * 渲染 footer：运行状态 + 步数进度 + 按键提示 + 滚动位置。
  * @param state - 当前状态。
  * @param cols - 目标列数。
  * @returns 一行。
@@ -249,7 +243,7 @@ function footerLine(state: TuiState, cols: number): Line {
  * 渲染整帧。
  *
  * 布局自上而下：header、分隔线、对话区、审批行、输入行、footer（运行状态、
- * 节点进度 `模式 · 节点(phase) · step N`、按键提示）。对话区按
+ * 步数进度、按键提示）。对话区按
  * `follow`/`scroll` 取窗口，短帧用空行补足，保证返回值正好 `rows` 行、每行
  * 正好 `cols` 个码点（含 ANSI 时可见宽度不变）。
  * @param state - 要渲染的状态。
@@ -263,7 +257,7 @@ export function renderFrame(state: TuiState, size: FrameSize): string {
 
   const header: Line = {
     text: clampLine(
-      `new-harness tui  session ${state.sessionId}  ${state.provider}/${state.model}  mode ${state.mode}`,
+      `new-harness tui  session ${state.sessionId}  ${state.provider}/${state.model}`,
       cols,
     ),
     tone: 'bold',

@@ -6,10 +6,9 @@ English | [中文](README.zh.md)
 
 `new-harness tui` is the full-screen terminal entry: alternate screen, raw-mode
 keys, streaming assistant text, one card per tool call, an inline `y/N`
-approval line, and live composition progress (mode, node, step count) in the
-status line. Composition is still `createHarness` from `@new-harness/base`;
-this app owns only the screen. It is split three ways so the behaviour can be
-tested without a terminal:
+approval line, and live step progress in the status line. Composition is still
+`createHarness` from `@new-harness/base`; this app owns only the screen. It is
+split three ways so the behaviour can be tested without a terminal:
 
 | file | owns | depends on |
 |---|---|---|
@@ -34,7 +33,7 @@ npm run tui -- --profile coder --yes
 Set `DEEPSEEK_API_KEY` before the first real turn. The session is written to
 `<home>/sessions/<id>.jsonl`, exactly like `npm run chat`. `--home` is the *base*
 home: the `default` profile uses it directly, any other profile keeps its
-sessions, settings, presets and plugin data in `<home>/profiles/<name>`.
+sessions, settings and plugin data in `<home>/profiles/<name>`.
 
 If stdin or stdout is not a TTY (CI, pipes, redirected output) the process prints
 `new-harness-tui: requires an interactive terminal …` and exits with code 2 —
@@ -74,31 +73,27 @@ the user asked to stop.
 | `--help`, `-h` | print usage and exit 0 |
 
 Precedence matches the CLI chat entry: explicit flag (`--cwd`) > `<home>/settings.json`
-> profile rows > `createHarness` defaults; an explicit preset yields the profile
-`route` row to the preset's own model.
+> profile rows > `createHarness` defaults.
 
 ## Understand
 
 Every input — a key, a streamed delta, a record event, a resize — becomes a
 `TuiAction`. `reduce()` returns the next state plus an optional effect (`send`,
 `cancel`, `exit`, `approval`), which `main.ts` performs. `record/append` events
-are translated: `step/start` becomes `{ type: 'step-start', index, phase, node }`,
+are translated: `step/start` becomes `{ type: 'step-start', index }`,
 `assistant/message` becomes a `message`, `tool/result` updates its card.
 `renderFrame()` then turns the state into a frame: header (session /
-provider+model / mode), separator, transcript, approval line, input line,
+provider+model), separator, transcript, approval line, input line,
 footer. Each line is padded to `cols` and the frame has exactly `rows` lines, so
 a full redraw overwrites the previous frame; alternate screen and cursor
 positioning stay in `RealTerminal`.
 
-The footer's status line carries the composition progress:
-`mode · node(phase) · step N`, built from the latest `step/start` (`node` and
-`phase`) and its 1-based `index`. It updates as soon as the event arrives and the
-last values stay after the turn ends, so an idle screen still shows where the
-turn stopped. A session that never wrote `step/start` fields gets no node
-segment, and a step event without `node` renders only `mode · step N` — the
-screen never invents a node. Sending a new message clears the previous turn's
-progress so the new turn does not briefly show a stale node; the step number is
-the per-turn index the loop declares, so it restarts at 1 on the next turn.
+The footer's status line carries the step progress: `step N`, built from the
+latest `step/start` and its 1-based `index`. It updates as soon as the event
+arrives and the last value stays after the turn ends, so an idle screen still
+shows where the turn stopped. Sending a new message clears the previous turn's
+progress; the step number is the per-turn index the loop declares, so it
+restarts at 1 on the next turn.
 
 Transcript entries keep their chronological order in one `entries` array:
 `user`, `assistant` (streaming until the recorded message arrives), `tool` (one
@@ -121,8 +116,7 @@ card per `callId`, updated by `tool/result`, results truncated to 6 lines plus
   terminal the footer keeps the progress segment before the key hints, so the
   hints are the first thing truncated; the frame itself keeps exactly
   `cols × rows`.
-- Progress needs `step/start`: the footer only shows a node when the running
-  build wrote `phase`/`node`, and the step `N` is the per-turn index from that
+- Progress needs `step/start`: the step `N` is the per-turn index from that
   event (it restarts at 1 on the next turn, not a session-wide total).
 - The whole frame is redrawn on every change; there is no diffing or throttling.
 - No history scrollback: quitting leaves the terminal restored to the shell and
@@ -135,8 +129,7 @@ card per `callId`, updated by `tool/result`, results truncated to 6 lines plus
 ## Dev Note
 
 `tests/render.spec.ts` covers layout, wrapping, tool-card truncation, the
-approval line and the footer progress segment (including the no-node case and a
-narrow frame); `tests/app.spec.ts` covers input editing, send, scrolling,
+approval line and the footer progress segment (including a narrow frame); `tests/app.spec.ts` covers input editing, send, scrolling,
 approval answers, `step/start` progress and errors; `tests/terminal.spec.ts`
 covers key parsing, the non-TTY `enter()` error and the CRLF/CSI handling in
 `write()`; `tests/main.spec.ts` covers option parsing, the non-TTY message and

@@ -37,8 +37,6 @@ export interface SubagentProviderRequest {
   readonly route?: { readonly provider?: string; readonly model?: string }
   /** 父会话 id；用于子会话元数据。 */
   readonly parentSessionId?: string
-  /** 子 agent 使用的 preset 名。 */
-  readonly preset?: string
 }
 
 /** provider 准备好子执行之后交回本层的东西。 */
@@ -49,8 +47,6 @@ export interface SubagentProviderRun {
   readonly result: Promise<SubagentResult>
   /** 追加一轮并返回结果；多轮子 agent 使用。 */
   readonly send?: (content: string) => Promise<SubagentResult>
-  /** 实际使用的 preset；provider 应用默认值时填写。 */
-  readonly preset?: string
 }
 
 /** 子 agent 后端；创建子 agent 与解释结果都由它负责。 */
@@ -77,8 +73,6 @@ export interface SubagentActivation {
   readonly name: string
   /** 树深度；父为 0 时子为 1。 */
   readonly depth: number
-  /** 子 agent 使用的 preset；未指定时省略。 */
-  readonly preset?: string
   /** 本次执行的结果。 */
   readonly result: Promise<SubagentResult>
   /** 给这个子 agent 追加一条输入。 */
@@ -111,8 +105,6 @@ export interface StartActivationOptions {
   readonly route?: { readonly provider?: string; readonly model?: string }
   /** 父会话 id；用于子会话元数据。 */
   readonly parentSessionId?: string
-  /** 子 agent 使用的 preset 名。 */
-  readonly preset?: string
 }
 
 /** {@link SubagentError} 携带的稳定错误码。 */

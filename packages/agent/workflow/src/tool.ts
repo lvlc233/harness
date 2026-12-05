@@ -37,7 +37,6 @@ interface SubagentsLike {
     readonly provider?: string
     readonly route?: { readonly provider?: string; readonly model?: string }
     readonly parentSessionId?: string
-    readonly preset?: string
   }): Promise<SubagentActivationLike>
 }
 

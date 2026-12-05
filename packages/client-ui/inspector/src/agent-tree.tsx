@@ -1,5 +1,5 @@
 /**
- * Agent 树/DAG 视图：可展开/折叠的父子树，节点显示 name、preset、推导深度与截断的
+ * Agent 树/DAG 视图：可展开/折叠的父子树，节点显示 name、推导深度与截断的
  * childId，并列出结构异常（孤立/环/重复/深度不一致）。
  *
  * 组件只接收 `/api/subagents` 形状的扁平列表，内部用 `buildAgentTree()` 组装；
@@ -122,7 +122,6 @@ function TreeItem({ node, level, collapsed, toggle, selectedId, onSelect }: {
             {label}
           </button>
         )}
-        <span className="chip" style={{ height: 16, flex: 'none' }}>{node.agent.preset ?? '默认'}</span>
         <span className="mono" style={{ fontSize: 10.5, opacity: 0.7, flex: 'none' }}>depth {node.depth}</span>
         <span
           className="mono"

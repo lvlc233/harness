@@ -85,7 +85,7 @@ These are views onto this runtime's activations. For the bare graph — parent o
 
 ### What an activation owns
 
-Each activation records its parent, child, depth, and a disposable node in two maps: by activation id and by child id. A child may have only one live activation; starting a second one for the same child is rejected with `SUBAGENT_DUPLICATE_CHILD`. The parent-child edge lives in `ctx.agentRelations` with `{ activation, provider, preset? }` as metadata, and the node keeps the disposer that removes it. Depth is derived: `ctx.agentRelations.depthOf(parent) + 1`, compared against `maxDepth` before the provider starts.
+Each activation records its parent, child, depth, and a disposable node in two maps: by activation id and by child id. A child may have only one live activation; starting a second one for the same child is rejected with `SUBAGENT_DUPLICATE_CHILD`. The parent-child edge lives in `ctx.agentRelations` with `{ activation, provider }` as metadata, and the node keeps the disposer that removes it. Depth is derived: `ctx.agentRelations.depthOf(parent) + 1`, compared against `maxDepth` before the provider starts.
 
 ### Disposal order
 

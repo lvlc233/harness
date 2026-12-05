@@ -57,7 +57,6 @@ class DenyRm extends SandboxService {
 - [`@new-harness/sandbox-local`](../sandbox-local/README.md)——策略门、Linux bwrap、macOS Seatbelt、full-access 与 fail-closed provider。
 - [`@new-harness/sandbox-windows-low`](../windows-low/README.md)——Windows 低完整性/ACL runner。
 - [`@new-harness/shell-local`](../../shell/shell-local/README.md)——spawn 前调用 sandbox。
-- [`@new-harness/preset`](../../preset/preset/README.md)——preset 可以提供 `sandboxDeny`。
 
 ## Model Experience
 

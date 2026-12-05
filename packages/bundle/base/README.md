@@ -68,7 +68,6 @@ Options:
 - `systemPrompt` — replace the default system section;
 - `title` — optional display title written to session metadata;
 - `instructions` — read `AGENTS.md` from cwd and ancestors, default `true`;
-- `preset` — composition mode from `<home>/presets/<name>.md`; selects prompt, optional route, agent-scoped tool visibility, approval rules, read-only tools, max steps, and mode-level capability row overrides (`rows`, applied after profile overrides);
 - `sandbox` — `true` for the local policy gate, `'windows-low'` for Windows low-integrity shell/job commands, `false` to disable; MCP/LSP/plugins are not confined;
 - `environment` — inject time/timezone/cwd/platform, default `true`;
 - `skills` — load `<home>/skills`, default `true`;
@@ -104,15 +103,15 @@ import { composeHarness } from '@new-harness/base'
 const ctx = new Context()
 const composed = await composeHarness(ctx, { cwd, home })
 // rows are mounted; nothing is opened yet
-console.log(composed.route, composed.preset, composed.llmWarnings, composed.compact)
+console.log(composed.route, composed.llmWarnings, composed.compact)
 console.log(composed.sessionRows) // already patched by profile.compose
 ```
 
 ## Understand the implementation
 
-`composeHarness()` builds one shared input (`options`, resolved `cwd`/`home`, and a mutable `state` bag), then loads the bundle names — `options.profile.bundles` when it is non-empty, `DEFAULT_BUNDLE_NAMES` (`@new-harness/bundle-core`, `@new-harness/bundle-tools`, `@new-harness/bundle-host`) otherwise — with `loadBundles()`, flattens their `rows`/`sessionRows` in that order with `resolveComposeRows(bundles, options.profile.compose)`, and mounts the result with one `applyRows()` call. With no profile this is byte-for-byte the old `core.rows` → `tools.rows` → `host.rows` order, because no row id repeats across the three bundles. Within core, the `session` row resolves the requested session id, the preset, and the model route into `state` before approval and tool policy read them. Providers, prompt sections, plugins, and the compactor are mounted before the agent exists; that is why they are in the pre-session lists. A profile without the host bundle has no `compaction` row, so `compact` is simply absent and the loop runs without history compaction.
+`composeHarness()` builds one shared input (`options`, resolved `cwd`/`home`, and a mutable `state` bag), then loads the bundle names — `options.profile.bundles` when it is non-empty, `DEFAULT_BUNDLE_NAMES` (`@new-harness/bundle-core`, `@new-harness/bundle-tools`, `@new-harness/bundle-host`) otherwise — with `loadBundles()`, flattens their `rows`/`sessionRows` in that order with `resolveComposeRows(bundles, options.profile.compose)`, and mounts the result with one `applyRows()` call. With no profile this is byte-for-byte the old `core.rows` → `tools.rows` → `host.rows` order, because no row id repeats across the three bundles. Within core, the `session` row resolves the requested session id and the model route into `state` before approval and tool policy read them. Providers, prompt sections, plugins, and the compactor are mounted before the agent exists; that is why they are in the pre-session lists. A profile without the host bundle has no `compaction` row, so `compact` is simply absent and the loop runs without history compaction.
 
-After composing, `createHarness()` opens the session (`sessionId`, or the latest one for `resume`, or a new id), writes provider/model/preset metadata when the session is new, creates the agent with the preset's tool scoping and the compactor as the loop driver's `compact`, adopts the agent scope, and applies the composed `sessionRows` (title, feedback, schedule, goal — whatever the bundles and overrides left) with an input that carries the opened session and the agent handle.
+After composing, `createHarness()` opens the session (`sessionId`, or the latest one for `resume`, or a new id), writes provider/model metadata when the session is new, creates the agent with the compactor as the loop driver's `compact`, adopts the agent scope, and applies the composed `sessionRows` (title, feedback, schedule, goal — whatever the bundles and overrides left) with an input that carries the opened session and the agent handle.
 
 Restoring an existing session treats the header's provider/model as the restorable model selection: core's `session` row resolves it into the route (an explicit entry `route` still wins), and `createHarness()` passes `{ provider, model, reasoningEffort? }` as a **mutable** `selection` object into the loop binding. The loop re-reads it before building every request, so `selectModel()` only has to update it in place for the next request to use the new model. `selectModel()` writes the session header first and leaves the in-memory selection alone when that write fails. A request that is already streaming keeps the selection it started with; a node's own `provider`/`model` still wins.
 
@@ -128,11 +127,10 @@ The persistence backend's `flush()` doubles as the loop's checkpoint barrier: be
 
 ## Further Exploration
 
-- [`@new-harness/bundle-core`](../core/README.md) — services, session/preset resolution, providers, and `<home>/llm.json`.
+- [`@new-harness/bundle-core`](../core/README.md) — services, session resolution, providers, and `<home>/llm.json`.
 - [`@new-harness/bundle-tools`](../tools/README.md) — the capability rows.
 - [`@new-harness/bundle-host`](../host/README.md) — environment, subagents, prompts, plugins, compaction, post-session tools.
 - [`@new-harness/profile`](../../boot/profile/README.md) — `RowMount`, `applyRows`, `loadBundles`, `resolveComposeRows`.
-- [`@new-harness/preset`](../../preset/preset/README.md) — composition modes a preset selects.
 - [`@new-harness/loop`](../../agent/loop/README.md) — the driver that runs turns.
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md) — session files.
 - [`@new-harness/llm-deepseek`](../../llm/deepseek/README.md), [`@new-harness/llm-openai`](../../llm/openai/README.md), [`@new-harness/llm-anthropic`](../../llm/anthropic/README.md) — the provider descriptors mounted by the core bundle.

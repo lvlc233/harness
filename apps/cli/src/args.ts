@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseJobs, parseModes, parsePlugins, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTasks, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
+import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseJobs, parsePlugins, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTasks, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 import type { SessionBudget } from '@new-harness/base'
 
@@ -28,7 +28,6 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'trace',
   'replay',
   'fork',
-  'modes',
   'settings',
   'providers',
   'profile',
@@ -72,7 +71,6 @@ export interface ChatArgs {
   readonly cwd?: string
   readonly home?: string
   readonly title?: string
-  readonly preset?: string
   readonly readOnlyTools: boolean
   readonly telemetry: boolean
   readonly retries?: number
@@ -144,7 +142,6 @@ export interface RunArgs {
   readonly reasoningEffort?: string
   readonly maxTokens?: number
   readonly temperature?: number
-  readonly preset?: string
   readonly cwd?: string
   readonly home?: string
   readonly title?: string
@@ -158,19 +155,6 @@ export interface ForkArgs {
   readonly at?: number
   /** 新口径：复制该 seq 前缀（含切点），可落在开放轮次中间。 */
   readonly seq?: number
-  readonly home?: string
-  readonly profile?: string
-}
-
-/** 解析后的 modes 参数。 */
-export interface ModesArgs {
-  readonly command: 'modes'
-  /** 子动作：列表、查看原文、校验、设为默认。 */
-  readonly action: 'list' | 'show' | 'validate' | 'use'
-  /** show / validate / use 的目标模式名。 */
-  readonly name?: string
-  /** 以 JSON 输出解析结果。 */
-  readonly json: boolean
   readonly home?: string
   readonly profile?: string
 }
@@ -393,7 +377,6 @@ Commands:
   trace [--session <id>] [--json]  print the turn/step/model/tool span tree of a saved session
   replay [--session <id>] [--json]  rebuild every step's model request from a saved session and verify the log
   fork <id>           fork a saved session at a turn boundary (--seq: exact prefix)
-  modes [show|validate|use <name>] [--json]  list, inspect, validate, or select an agent mode (built-ins included)
   settings [set|unset <key> [value]]  show or change persistent defaults
   providers [--json] [--discover]  list llm providers and their <home>/llm.json diagnostics
   profile install <spec> | remove <name> | sync | list  manage bundle packages in a profile
@@ -418,12 +401,11 @@ Chat options:
   --cwd <dir>         working directory for tools
   --home <dir>        base harness home (default: .harness)
   --title <text>      display title for this session
-  --preset <name>     system prompt preset from <home>/presets/<name>.md
   --read-only-tools   block tools that modify files or run commands
   --telemetry         append local telemetry to <home>/telemetry.jsonl
   --retries <n>       retry a provider before its first stream event
   --sandbox <impl>    sandbox implementation: windows-low
-  --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/presets/plugins in that directory (default: default)
+  --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/plugins in that directory (default: default)
   --dump-profile      print the resolved profile as JSON and exit
   --dump-config       print the composed row config (profile + bundles) as JSON and exit
   --dump-config-schema  print the profile.json JSON Schema for the loaded bundles and exit
@@ -473,11 +455,6 @@ Replay options:
   --profile <name>    profile whose data root to read (default: default)
   --session <id>      replay this session (default: the most recently updated one)
   --json              print the replay report as JSON; exits 1 when any check fails
-
-Modes options:
-  --home <dir>        base harness home (default: .harness)
-  --profile <name>    profile whose presets to list (default: default)
-  --json              print the parsed mode (skeleton included) as JSON for show/validate
 
 Fork options:
   --home <dir>        base harness home (default: .harness)
@@ -532,13 +509,12 @@ Run options:
   --max-input-tokens <n>  optional session input-token limit (requires --max-total-tokens)
   --max-output-tokens <n> optional session output-token limit (requires --max-total-tokens)
   --temperature <n>   sampling temperature within [0,2]
-  --preset <name>     system prompt preset
   --session <id>      open or create the given session
   --resume            resume the latest session
   --json              print JSON instead of plain text
   --read-only-tools   block mutating tools
   --yes               allow shell commands without approval (default deny)
-  --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/presets/plugins in that directory (default: default)
+  --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/plugins in that directory (default: default)
   --dump-profile      print the resolved profile as JSON and exit
   --dump-config       print the composed row config (profile + bundles) as JSON and exit
   --dump-config-schema  print the profile.json JSON Schema for the loaded bundles and exit
@@ -551,7 +527,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | JobsArgs | TasksArgs | PluginsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | JobsArgs | TasksArgs | PluginsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -569,7 +545,6 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Jo
   if (command === 'attachments') return parseAttachments(rest)
   if (command === 'eval') return parseEval(rest)
   if (command === 'fork') return parseFork(rest)
-  if (command === 'modes') return parseModes(rest)
   if (command === 'turns') return parseTurns(rest)
   if (command === 'usage') return parseUsage(rest)
   if (command === 'trace') return parseTrace(rest)
@@ -579,5 +554,5 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Jo
   if (command === 'rpc') return parseRpc(rest)
   if (command === 'browser') return parseBrowser(rest)
   if (command === 'chat') return parseChat(rest)
-  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "modes", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", "eval", "rpc", "browser", or "profile"`)
+  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", "eval", "rpc", "browser", or "profile"`)
 }

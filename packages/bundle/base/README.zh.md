@@ -68,7 +68,6 @@ await harness.dispose()
 - `systemPrompt`——替换默认 system section；
 - `title`——可选的会话显示标题，写入会话元数据；
 - `instructions`——读取 cwd 及祖先的 `AGENTS.md`，默认 `true`；
-- `preset`——`<home>/presets/<name>.md` 的构成模式；选择 prompt、可选路由、工具可见性、审批规则、只读工具、最大步数与模式级能力行覆盖（`rows`，在 profile 覆盖之后应用）；
 - `sandbox`——`true` 用本地策略门，`'windows-low'` 用 Windows 低完整性 shell/job 命令，`false` 关闭；MCP/LSP/插件不受限；
 - `environment`——注入时间/时区/目录/平台，默认 `true`；
 - `skills`——加载 `<home>/skills`，默认 `true`；
@@ -104,15 +103,15 @@ import { composeHarness } from '@new-harness/base'
 const ctx = new Context()
 const composed = await composeHarness(ctx, { cwd, home })
 // 行已挂好，但还没打开会话
-console.log(composed.route, composed.preset, composed.llmWarnings, composed.compact)
+console.log(composed.route, composed.llmWarnings, composed.compact)
 console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 ```
 
 ## Understand the implementation
 
-`composeHarness()` 先建一份共享输入（`options`、解析后的 `cwd`/`home`、可变 `state` 袋），再确定 bundle 名——`options.profile.bundles` 非空时用它，否则用 `DEFAULT_BUNDLE_NAMES`（`@new-harness/bundle-core`、`@new-harness/bundle-tools`、`@new-harness/bundle-host`）——用 `loadBundles()` 加载，按这个顺序把 `rows`/`sessionRows` 用 `resolveComposeRows(bundles, options.profile.compose)` 展开并打补丁，最后一次 `applyRows()` 挂载。不传 profile 时这就是原来的 `core.rows` → `tools.rows` → `host.rows` 顺序，三组行之间没有重复 id，所以逐行等价。core 里的 `session` 行把要打开的会话 id、preset 与模型路由解析进 `state`，审批与工具策略才读得到它们。provider、prompt section、插件与压缩函数都在 agent 之前挂好，所以它们在“会话之前”的列表里。profile 若不含 host bundle 就没有 `compaction` 行，`compact` 直接缺席，loop 不做历史压缩。
+`composeHarness()` 先建一份共享输入（`options`、解析后的 `cwd`/`home`、可变 `state` 袋），再确定 bundle 名——`options.profile.bundles` 非空时用它，否则用 `DEFAULT_BUNDLE_NAMES`（`@new-harness/bundle-core`、`@new-harness/bundle-tools`、`@new-harness/bundle-host`）——用 `loadBundles()` 加载，按这个顺序把 `rows`/`sessionRows` 用 `resolveComposeRows(bundles, options.profile.compose)` 展开并打补丁，最后一次 `applyRows()` 挂载。不传 profile 时这就是原来的 `core.rows` → `tools.rows` → `host.rows` 顺序，三组行之间没有重复 id，所以逐行等价。core 里的 `session` 行把要打开的会话 id 与模型路由解析进 `state`，审批与工具策略才读得到它们。provider、prompt section、插件与压缩函数都在 agent 之前挂好，所以它们在“会话之前”的列表里。profile 若不含 host bundle 就没有 `compaction` 行，`compact` 直接缺席，loop 不做历史压缩。
 
-组装完成后，`createHarness()` 打开会话（`sessionId`、`resume` 时最近一个、否则新 id），新建会话时写入 provider/model/preset 元数据，按 preset 的工具策略建 agent 并把压缩函数作为 loop driver 的 `compact`，adopt agent scope，最后用带 opened 与 agent handle 的输入应用组装出的 `sessionRows`（标题、feedback、schedule、goal——bundle 与覆盖之后剩下哪些就挂哪些）。
+组装完成后，`createHarness()` 打开会话（`sessionId`、`resume` 时最近一个、否则新 id），新建会话时写入 provider/model 元数据，把压缩函数作为 loop driver 的 `compact`，adopt agent scope，最后用带 opened 与 agent handle 的输入应用组装出的 `sessionRows`（标题、feedback、schedule、goal——bundle 与覆盖之后剩下哪些就挂哪些）。
 
 恢复已有会话时，会话头里的 provider/model 是可恢复的模型选择：core 的 `session` 行把它解析成路由（入口显式 `route` 在场时以入口为准），`createHarness()` 再把 `{ provider, model, reasoningEffort? }` 这个**可变对象**作为 `selection` 放进 loop 绑定。loop 每次构造请求前重读它，所以 `selectModel()` 原地更新即可让下一次请求换模型；它先写会话头，写失败时不改内存里的选择。正在流式执行的请求已经用启动时的选择构造好请求，不受切换影响；节点级 `provider`/`model` 仍然优先。
 
@@ -126,11 +125,10 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 
 ## Further Exploration
 
-- [`@new-harness/bundle-core`](../core/README.md)——服务、会话/preset 解析、provider 与 `<home>/llm.json`。
+- [`@new-harness/bundle-core`](../core/README.md)——服务、会话解析、provider 与 `<home>/llm.json`。
 - [`@new-harness/bundle-tools`](../tools/README.md)——能力行。
 - [`@new-harness/bundle-host`](../host/README.md)——环境、subagent、prompt、插件、压缩、会话之后的工具。
 - [`@new-harness/profile`](../../boot/profile/README.md)——`RowMount`、`applyRows`、`loadBundles`、`resolveComposeRows`。
-- [`@new-harness/preset`](../../preset/preset/README.md)——preset 选择的构成模式。
 - [`@new-harness/loop`](../../agent/loop/README.md)——跑轮次的 driver。
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md)——会话文件。
 - [`@new-harness/llm-deepseek`](../../llm/deepseek/README.md)、[`@new-harness/llm-openai`](../../llm/openai/README.md)、[`@new-harness/llm-anthropic`](../../llm/anthropic/README.md)——core bundle 挂载的 provider 描述符。

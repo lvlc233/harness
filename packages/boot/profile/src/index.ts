@@ -71,9 +71,6 @@ export const BASE_ROWS: readonly ProfileRow[] = Object.freeze([
 
 /**
  * 能识别的行 id。
- *
- * 比 `BASE_ROWS` 多一个 `preset`：preset 没有缺省值，所以不在基线里，但用户
- * profile 可以加一行把它固定下来。
  */
 export const KNOWN_ROW_IDS: readonly string[] = Object.freeze([
   'system-prompt',
@@ -91,7 +88,6 @@ export const KNOWN_ROW_IDS: readonly string[] = Object.freeze([
   'subagents',
   'team',
   'retries',
-  'preset',
 ])
 
 /**
@@ -492,11 +488,6 @@ function rowOptions(row: ProfileRow, where: string): Partial<ProfileOptions> {
       assertKeys(config, ['retries'], where)
       const retries = readInteger(config, 'retries', where)
       return retries === undefined ? {} : { retries }
-    }
-    case 'preset': {
-      assertKeys(config, ['name'], where)
-      const name = readString(config, 'name', where)
-      return name === undefined ? {} : { preset: name }
     }
     default:
       // 未知 id 由 resolveRows 给出 warning；这里不重复报错。
@@ -917,7 +908,7 @@ function rowPatchesFromRows(rows: readonly ProfileRow[]): readonly ComposeOverri
  * 把 profile 的 `rows[]` 补丁与 `compose[]` 并成一条覆盖链。
  *
  * `rows[]` 的 `config` / `disabled` 只对已加载 bundle 里真实存在的行生效：先按
- * 两批行的 id 过滤，`bundle` 里没有的 id（`route` / `retries` / `preset`）留在
+ * 两批行的 id 过滤，`bundle` 里没有的 id（`route` / `retries`）留在
  * 选项通道，不产生“unknown row” warning。过滤后 `rows[]` 的补丁排在前面，
  * `compose[]` 排在后面——后应用的胜，与 {@link resolveComposeRows} 的既有语义一致。
  *
@@ -1264,11 +1255,6 @@ const CAPABILITY_CONFIG_SCHEMAS: Readonly<Record<string, Readonly<Record<string,
   retries: Object.freeze({
     type: 'object',
     properties: Object.freeze({ retries: Object.freeze({ type: 'integer', minimum: 0, default: 0 }) }),
-    additionalProperties: false,
-  }),
-  preset: Object.freeze({
-    type: 'object',
-    properties: Object.freeze({ name: Object.freeze({ type: 'string', minLength: 1 }) }),
     additionalProperties: false,
   }),
 })

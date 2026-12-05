@@ -132,7 +132,6 @@ export class SubagentRuntime extends Service {
       depth,
       ...(options.route === undefined ? {} : { route: options.route }),
       ...(options.parentSessionId === undefined ? {} : { parentSessionId: options.parentSessionId }),
-      ...(options.preset === undefined ? {} : { preset: options.preset }),
     })
     const childId = String(run.child.agent.id)
     if (this.byChild.has(childId)) {
@@ -144,7 +143,6 @@ export class SubagentRuntime extends Service {
     const id = brandString<ActivationId>(`activation-${this.counter}`)
     const child = run.child
     const state = this
-    const preset = run.preset ?? options.preset
     let disposed = false
     const activation: SubagentActivation = Object.freeze({
       id,
@@ -152,7 +150,6 @@ export class SubagentRuntime extends Service {
       childId: child.agent.id,
       name: options.label ?? childId,
       depth,
-      ...(preset === undefined ? {} : { preset }),
       result: run.result,
       send: (content: string): void => {
         if (disposed) fail('SUBAGENT_DISPOSED', `activation "${id}" is disposed`)
@@ -180,7 +177,6 @@ export class SubagentRuntime extends Service {
       release = this.ctx.agentRelations.link(parent.id, child.agent.id, {
         activation: String(id),
         provider: provider.name,
-        ...(preset === undefined ? {} : { preset }),
       })
     } catch (error) {
       // 建边失败时建立方仍要收尾：本次刚创建的子 agent 归本层清理。

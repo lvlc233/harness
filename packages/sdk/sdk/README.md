@@ -62,7 +62,7 @@ Identical to the CLI for the same session.
 
 ### KV Cache effect
 
-Depends on the chosen preset and environment settings, not on the SDK.
+Depends on the chosen model and environment settings, not on the SDK.
 
 ## Known Limitations and Deferred Work
 

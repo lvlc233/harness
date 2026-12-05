@@ -51,7 +51,6 @@ CLI：`/review src/a.ts`，`/commands` 列出全部。
 ## Further Exploration
 
 - [`@new-harness/cli`](../../../apps/cli/README.md)——斜杠命令处理。
-- [`@new-harness/preset`](../../preset/preset/README.md)——系统提示词预设，属于另一层。
 
 ## Model Experience
 

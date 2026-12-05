@@ -275,17 +275,6 @@ export function ChatSessions() {
                     ) : (
                       <>
                         <span className="session-title">{session.title}</span>
-                        {session.mode !== undefined && (
-                          <span
-                            className="chip mono"
-                            style={{ height: 15, padding: '0 4px', fontSize: 9.5 }}
-                            title={session.skeleton === undefined
-                              ? `构成模式 ${session.mode}（默认 react）`
-                              : `构成模式 ${session.mode}：${session.skeleton.map((node) => node.kind ?? '?').join(' → ')}`}
-                          >
-                            {session.mode}
-                          </span>
-                        )}
                         {session.pinned && <Pin size={10} className="session-pin" />}
                         <span className="session-time">{relativeTime(session.updatedAt)}</span>
                         <button

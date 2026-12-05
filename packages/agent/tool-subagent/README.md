@@ -55,7 +55,7 @@ await ctx.use(SubagentDelegateTool)
 
 The loop passes the calling agent automatically; a direct `ctx.tools.execute()` call must pass `{ agent: <Agent> }`.
 
-The multi-turn path is explicit: `subagent_start { prompt, label?, preset?, model? }` returns `childId=<id>` plus the first reply; `subagent_send { childId, content }` adds a turn and waits; `subagent_stop { childId }` disposes the activation. Only `delegate` is one-shot.
+The multi-turn path is explicit: `subagent_start { prompt, label?, model? }` returns `childId=<id>` plus the first reply; `subagent_send { childId, content }` adds a turn and waits; `subagent_stop { childId }` disposes the activation. Only `delegate` is one-shot.
 
 ## Understand the implementation
 

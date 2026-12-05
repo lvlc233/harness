@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/client-ui-insights` 放 `InsightsView`：当前会话的真实 token 用量与成本，按模型与构成模式节点拆分。它导出 lazy 的 `InsightsView` 与 `insights` 主区域行。
+`@new-harness/client-ui-insights` 放 `InsightsView`：当前会话的真实 token 用量与成本，按模型拆分。它导出 lazy 的 `InsightsView` 与 `insights` 主区域行。
 
 ## Table of Contents
 
@@ -33,7 +33,7 @@ import { InsightsView, manifest } from '@new-harness/client-ui-insights'
 
 ## Understand the implementation
 
-和其它主区域视图一样是 lazy 行；active 会话变化时调用 `readUsage()`（`GET /api/usage`），渲染总量、按模型与按节点两张表。没有价格表就不报金额：只显示 token 与 `unknownCalls` chip，不猜。格式化来自 `@new-harness/client-ui-core/format`。
+和其它主区域视图一样是 lazy 行；active 会话变化时调用 `readUsage()`（`GET /api/usage`），渲染总量与按模型表。没有价格表就不报金额：只显示 token 与 `unknownCalls` chip，不猜。格式化来自 `@new-harness/client-ui-core/format`。
 
 ## Further Exploration
 

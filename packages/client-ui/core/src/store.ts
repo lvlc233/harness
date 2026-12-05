@@ -132,8 +132,6 @@ interface UIState {
   draftModel: string
   draftEffort: Effort
   draftApprovalPolicy: ApprovalPolicy
-  /** 下一条消息要创建的会话用哪个构成模式；空串表示服务端默认。 */
-  draftMode: string
   /**
    * Hero 首屏的计划草稿：没有会话时 `/plan` 只能记住它，等首条消息建好
    * 会话后再写进会话头。
@@ -169,7 +167,7 @@ interface UIState {
   removeAttachment: (id: string) => void
   addMention: (mention: Mention) => void
   removeMention: (id: string) => void
-  createSession: (projectId?: string, mode?: string) => void
+  createSession: (projectId?: string) => void
   deleteSession: (sessionId: string) => void
   renameSession: (sessionId: string, title: string) => void
   togglePin: (sessionId: string) => void
@@ -196,7 +194,6 @@ interface UIState {
   readJobOutput: (id: string, offset?: number) => Promise<JobOutput>
   setModel: (modelId: string) => void
   setEffort: (effort: Effort) => void
-  setDraftMode: (mode: string) => void
   openFile: (path: string, navigate?: boolean) => void
   closeFile: (path: string) => void
   setActiveFile: (path: string, navigate?: boolean) => void
@@ -738,7 +735,6 @@ export const useUIStore = create<UIState>()((set, get) => {
       draftModel: fallbackModel?.id ?? '',
       draftEffort: 'high',
       draftApprovalPolicy: 'ask',
-      draftMode: '',
       draftPlan: false,
     })
   }
@@ -873,7 +869,6 @@ export const useUIStore = create<UIState>()((set, get) => {
     draftModel: '',
     draftEffort: 'high',
     draftApprovalPolicy: 'ask',
-    draftMode: '',
     draftPlan: false,
     service: { status: 'connecting', model: '' },
     workspaces: [],
@@ -968,8 +963,6 @@ export const useUIStore = create<UIState>()((set, get) => {
               effort: effortOf(summary.selection?.reasoningEffort) ?? chain?.effort ?? 'high',
               approvalPolicy: chain?.approvalPolicy ?? 'ask',
               planning: summary.plan === true,
-              ...(summary.mode === undefined ? {} : { mode: summary.mode }),
-              ...(summary.skeleton === undefined ? {} : { skeleton: summary.skeleton }),
               tokens: chain?.tokens ?? { input: 0, output: 0 },
               contextUsed: chain?.contextUsed ?? 0,
               contextWindow: CONTEXT_WINDOW,
@@ -1128,7 +1121,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         composerMentions: state.composerMentions.filter((entry) => entry.id !== id),
       })),
 
-    createSession: (projectId, mode) => {
+    createSession: (projectId) => {
       const state = get()
       const targetProject = projectId ?? state.activeProjectId
       const project = state.projects.find((entry) => entry.id === targetProject)
@@ -1143,7 +1136,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
       })
       resetDraftSettings()
-      if (mode !== undefined && mode !== '') set({ draftMode: mode })
     },
     deleteSession: (sessionId) => {
       if (!get().sessions.some((session) => session.id === sessionId)) return
@@ -1413,7 +1405,6 @@ export const useUIStore = create<UIState>()((set, get) => {
             const detail = await createHarnessSession(
               workspace.id,
               undefined,
-              state.draftMode === '' ? undefined : state.draftMode,
             )
             // Hero 首条消息：服务端刚建的会话用的是配置面默认模型，草稿里的
             // 模型/强度在这里写成会话选择，再从这一轮起生效。
@@ -1458,7 +1449,6 @@ export const useUIStore = create<UIState>()((set, get) => {
               effort: draftEffort,
               approvalPolicy: draftApprovalPolicy,
               planning: state.draftPlan,
-              ...(state.draftMode === '' ? {} : { mode: state.draftMode }),
               tokens: { input: 0, output: 0 },
               contextUsed: 0,
               contextWindow: CONTEXT_WINDOW,
@@ -1878,9 +1868,6 @@ export const useUIStore = create<UIState>()((set, get) => {
         patchSession(session.id, { effort: previous })
         notify(`切换推理强度失败：${error instanceof Error ? error.message : String(error)}`, 'error')
       })
-    },
-    setDraftMode: (mode) => {
-      set({ draftMode: mode })
     },
 
     openFile: (path, navigate = true) => {

@@ -18,7 +18,6 @@ import { stderr, stdin, stdout } from 'node:process'
 import { createHarness, DEFAULT_ROUTE, resolveHarnessOptions } from '@new-harness/base'
 import type { Harness, HarnessOptions } from '@new-harness/base'
 import { resolveHarnessHome } from '@new-harness/home-paths'
-import { getPreset } from '@new-harness/preset'
 import {
   DEFAULT_PROFILE_NAME,
   loadProfile,
@@ -189,29 +188,14 @@ export function harnessOptions(
 /**
  * 算出 header 要展示的 provider/model。
  *
- * 显式 route 优先；preset 自己声明了模型时以 preset 为准，否则是缺省路由。
- * 读不到 preset 文件时回落到缺省值——真正的错误由 `createHarness` 抛出。
+ * 显式 route 优先，否则是缺省路由。
  * @param route - 组装选项里的 route。
- * @param preset - preset 名。
- * @param home - profile 数据根。
  * @returns 展示用的 provider 与模型。
  */
 async function displayedRoute(
   route: HarnessOptions['route'],
-  preset: string | undefined,
-  home: string,
 ): Promise<{ readonly provider: string; readonly model: string }> {
-  if (route !== undefined) return route
-  if (preset === undefined) return DEFAULT_ROUTE
-  try {
-    const loaded = await getPreset(home, preset)
-    return {
-      provider: loaded.provider ?? DEFAULT_ROUTE.provider,
-      model: loaded.model ?? DEFAULT_ROUTE.model,
-    }
-  } catch {
-    return DEFAULT_ROUTE
-  }
+  return route ?? DEFAULT_ROUTE
 }
 
 /** 交给 `createHarness` 的审批函数；与 `HarnessOptions['approve']` 的结构一致。 */
@@ -237,8 +221,6 @@ export interface TuiRunOptions {
   readonly provider: string
   /** header 展示的模型。 */
   readonly model: string
-  /** header 展示的 agent 模式名。 */
-  readonly mode: string
   /** 为 true 时审批直接放行、不出提示行。 */
   readonly yes: boolean
   /** 是否输出 ANSI 样式；默认 true。 */
@@ -386,12 +368,10 @@ export async function runTui(options: TuiRunOptions): Promise<number> {
     target.ctx.on('record/append', (record, event) => {
       if (record.id !== target.record.id) return
       if (event.type === 'step/start') {
-        const data = event.data as { index?: unknown; phase?: unknown; node?: unknown }
+        const data = event.data as { index?: unknown }
         update({
           type: 'step-start',
           ...(typeof data.index === 'number' ? { index: data.index } : {}),
-          ...(typeof data.phase === 'string' ? { phase: data.phase } : {}),
-          ...(typeof data.node === 'string' ? { node: data.node } : {}),
         })
         return
       }
@@ -456,7 +436,6 @@ export async function runTui(options: TuiRunOptions): Promise<number> {
       cwd: options.cwd,
       provider: options.provider,
       model: options.model,
-      mode: options.mode,
       cols: terminal.size().cols,
       rows: terminal.size().rows,
     })
@@ -506,11 +485,7 @@ async function main(): Promise<void> {
   for (const warning of profile.warnings) stderr.write(`profile: ${warning}\n`)
   const settings = await loadSettings(dataHome)
   const options = harnessOptions(args, dataHome, settings, profile)
-  const route = await displayedRoute(
-    options.route,
-    options.preset,
-    dataHome,
-  )
+  const route = await displayedRoute(options.route)
   const terminal = new RealTerminal()
   const code = await runTui({
     terminal,
@@ -518,7 +493,6 @@ async function main(): Promise<void> {
     cwd: options.cwd ?? process.cwd(),
     provider: route.provider,
     model: route.model,
-    mode: options.preset ?? 'default',
     yes: args.yes,
     color: process.env.NO_COLOR === undefined,
   })

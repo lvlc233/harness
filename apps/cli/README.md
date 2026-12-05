@@ -10,7 +10,7 @@ English | [中文](README.zh.md)
 
 ```sh
 npm run chat
-npm run chat -- --resume        # resumes the latest session and its recorded mode
+npm run chat -- --resume        # resumes the latest session
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- --profile coder
@@ -36,11 +36,6 @@ npm run chat -- replay           # most recently updated session
 npm run chat -- replay <id> --json
 npm run chat -- eval run tests/fixtures
 npm run chat -- eval run tests/fixtures --json
-npm run chat -- modes
-npm run chat -- modes show think-gate
-npm run chat -- modes validate plan-execute
-npm run chat -- modes use think-gate
-npm run chat -- modes --json
 npm run chat -- fork <id> [--seq <seq>|--at <seq>]
 npm run chat -- plugins list --json
 npm run chat -- plugins install ./my-plugin
@@ -64,8 +59,6 @@ npm run chat -- browser shot https://example.com/ --out example.png
 
 Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the working directory and its ancestors are loaded into the system prompt. The agent can read/write files and asks before each shell command.
 
-`modes show` (text and `--json`) also lists mode-level capability row overrides (`rows`): `id`, `disabled`, `config`; `modes list --json` and `modes validate --json` carry `rows` too. Malformed rows fail when the mode is read/validated, while unknown row ids surface later through `composeWarnings`.
-
 ### Profile entries
 
 `new-harness <profile>` (here `npm run chat -- <profile>`) reads the profile before anything else and starts whatever its `entry` says; `chat` is the default. Known subcommands win over profile names, so `chat`, `run`, `sessions`, … can still only be selected with `--profile <name>`:
@@ -73,7 +66,7 @@ Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the wo
 | `entry` | What starts | Extra options passed through |
 |---|---|---|
 | `chat` (default) | the terminal REPL, exactly like `chat --profile <name>` | all chat flags |
-| `web` | `startWebHost()` from `@new-harness/web`; prints the URL and stays up until SIGINT/SIGTERM | `--port <n>`, `--token <secret>`, `--yes`, `--model`, `--preset`, `--title` |
+| `web` | `startWebHost()` from `@new-harness/web`; prints the URL and stays up until SIGINT/SIGTERM | `--port <n>`, `--token <secret>`, `--yes`, `--model`, `--title` |
 | `headless` | `runOnce()` from `@new-harness/headless` with the remaining positional arguments joined into one prompt; prints the final text | `--yes` |
 | `sdk` | `createClient()` from `@new-harness/sdk` and a one-line REPL that streams deltas and exits on `/exit`; a non-TTY stdin exits immediately | — |
 | `acp` | nothing: exits 1 with `profile entry "acp" is not available in this build` | — |
@@ -130,8 +123,7 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 | `--cwd <dir>` | working directory for file tools |
 | `--home <dir>` | base harness home, default `.harness` |
 | `--title <text>` | display title for the new or resumed session |
-| `--preset <name>` | agent mode from `<home>/presets/<name>.md` (prompt, model, tools, read-only) |
-| `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default`; a non-default profile keeps its sessions, settings, presets, commands and plugin data in `<home>/profiles/<name>` |
+| `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default`; a non-default profile keeps its sessions, settings, commands and plugin data in `<home>/profiles/<name>` |
 | `--dump-profile` | print the resolved profile `{ name, entry, dir, bundles, compose, rows, warnings }` as JSON and exit 0 (manifest only, no bundle loading) |
 | `--dump-config` | load the profile's bundles, print the composed row config `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }` as JSON and exit 0; `rows` keep mount order after `disabled`/`insert` |
 | `--dump-config-schema` | load the bundles, print the draft 2020-12 JSON Schema for `profile.json` (entry from `PROFILE_ENTRIES`; one `id`-pinned branch per capability row with its field-level config schema and one per loaded bundle row with that row's `configSchema`; unknown row/compose ids match no branch, so a typo is rejected instead of accepting any object) and exit 0 |
@@ -167,7 +159,7 @@ cost  4 USD
 
 `new-harness browser open <url> [--json]` opens an http(s) URL with the machine's headless Edge/Chrome and prints the page title, the final URL, and the visible text (cut at 8000 chars with a `[truncated]` marker); `--json` prints the `BrowserPage` record instead. `new-harness browser shot <url> [--out <file>] [--json]` saves a PNG and prints `screenshot saved to <path> (1280x800)`, defaulting to a file in the system temp directory; `--json` prints `{ path, width, height }`. The command mounts `ctx.browser` with `@new-harness/browser-local` only — no session, profile, or harness assembly. `BROWSER_PATH` selects the browser executable. When no Edge/Chrome is installed — or `BROWSER_PATH` points at a file that does not exist — the command writes `new-harness browser: <reason>` to stderr and exits 1 instead of waiting.
 
-Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `usage`, `trace`, `replay`, `fork`, `modes`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, presets, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
+Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `usage`, `trace`, `replay`, `fork`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
 
 `new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` prints the mounted provider catalog for that profile: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the profile's `llm.json` diagnostics (`Harness.llmWarnings`). The first line names the profile and its data root; `--json` prints `{ profile, providers, warnings }`. It assembles the harness with the profile's rows and calls no model; a rejected override or an unknown provider still exits 0.
 
@@ -175,7 +167,7 @@ Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turn
 
 `new-harness profile install <spec> | remove <name> | sync | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` manages the bundle packages installed inside `<home>/profiles/<name>/`, default profile `default`. `install` writes the profile's `package.json` when missing, runs `npm install --no-audit --no-fund --ignore-scripts <spec>` there, prints the installed name/version/`engines.newHarness`, and appends the package to the profile's `bundles`; a bundle whose declared `engines.newHarness` does not accept the host version fails the install, is uninstalled again, and exits 1 with the reason on stderr. `sync` reinstalls the profile's declared dependencies (no spec) and prints the bundles it can resolve from the profile directory; unresolvable names go to stderr as `profile:` warnings and do not fail the command (use it after `node_modules` is lost or the profile moved machines). `remove` uninstalls the package, drops the name from `bundles` (`bundle "x" is not in profile "y"` when it was not listed), deletes the empty `node_modules/@scope` directory and prunes the package's leftover `package-lock.json` records, so a local `file:` dependency does not leave an `extraneous` entry pointing at its source. `list` prints one bundle name per line. `--pm pnpm` (or the `--pnpm` shorthand) is passed through but untested here; npm is the default and the supported path.
 
-Configuration precedence, including the row-mount exception, is defined once in the root README's 配置优先级 section; a `--preset` wins over a non-default profile `route` row. The whole resolved profile is passed to `createHarness`, so its `bundles` select the bundle packages and its `compose` patches their rows; `compose` entries that cannot be applied (unknown row id, missing insert anchor) are printed to stderr as `profile: compose: ...` without stopping the session, and `--dump-profile` prints `bundles`/`compose` alongside the resolved rows. The three dump flags are independent read-only exits: `--dump-profile` reads only the manifest, while `--dump-config` and `--dump-config-schema` load the bundles first (a bundle that fails to load exits 1) so what they print is the rows that would really mount. `run` accepts the same flags without a prompt.
+Configuration precedence, including the row-mount exception, is defined once in the root README's 配置优先级 section. The whole resolved profile is passed to `createHarness`, so its `bundles` select the bundle packages and its `compose` patches their rows; `compose` entries that cannot be applied (unknown row id, missing insert anchor) are printed to stderr as `profile: compose: ...` without stopping the session, and `--dump-profile` prints `bundles`/`compose` alongside the resolved rows. The three dump flags are independent read-only exits: `--dump-profile` reads only the manifest, while `--dump-config` and `--dump-config-schema` load the bundles first (a bundle that fails to load exits 1) so what they print is the rows that would really mount. `run` accepts the same flags without a prompt.
 
 ## Known Limitations
 

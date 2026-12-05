@@ -12,33 +12,6 @@ import type { Context } from 'cordis'
 import type { Record as RecordLog } from '@new-harness/record'
 
 /**
- * 会话头里冻结的构成模式骨架节点。
- *
- * 只用于展示与审计；恢复会话仍按当前配置面解析模式，不拿这份快照重建。
- * 字段与模式文件的节点一致，全部可省，未知字段不参与读取。
- */
-export interface SessionSkeletonNode {
-  /** 节点 id。 */
-  readonly id: string
-  /** 节点类型。 */
-  readonly kind: string
-  /** 下一节点 id。 */
-  readonly next?: string
-  /** 节点级 provider。 */
-  readonly provider?: string
-  /** 节点级模型。 */
-  readonly model?: string
-  /** think/gate 的提示词。 */
-  readonly prompt?: string
-  /** gate 的路由表。 */
-  readonly routes?: Readonly<Record<string, string>>
-  /** 节点级工具 allow/deny。 */
-  readonly tools?: { readonly allow?: readonly string[]; readonly deny?: readonly string[] }
-  /** 节点级步数上限。 */
-  readonly maxSteps?: number
-}
-
-/**
  * 会话级 token 预算。
  *
  * 预算是**会话累计**语义：从会话开头的所有模型调用用量（`assistant/message` 与
@@ -98,10 +71,6 @@ export interface SessionMeta {
   readonly title?: string
   /** 创建时间（epoch 毫秒）。 */
   readonly createdAt?: number
-  /** 创建会话时使用的 agent 模式名。 */
-  readonly preset?: string
-  /** 创建会话时冻结的骨架快照；省略表示默认 react。 */
-  readonly skeleton?: readonly SessionSkeletonNode[]
   /** 会话当前使用的 provider；创建时写入，切换模型选择时更新。 */
   readonly provider?: string
   /** 会话当前使用的模型；创建时写入，切换模型选择时更新。 */
@@ -109,8 +78,7 @@ export interface SessionMeta {
   /**
    * 会话级推理力度；只在用户显式选择后写入，省略时走配置面默认值。
    *
-   * 与 `provider` / `model` 一起构成恢复用的模型选择；节点级 provider/model
-   * 仍然优先于它。
+   * 与 `provider` / `model` 一起构成恢复用的模型选择。
    */
   readonly reasoningEffort?: string
   /** 父会话 id；subagent 子会话使用。 */

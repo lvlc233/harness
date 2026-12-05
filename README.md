@@ -1,7 +1,5 @@
 # New Harness
 
-核心体验是 Agent 构成模式之间的切换：用户可以按任务选择，或自己定义 agent 的运行骨架（例如基础 ReAct，或先过思考门再决策），而不是只能在 ReAct 上叠提示词。
-
 
 - 构成：[docs/项目工程架构开发.md](docs/项目工程架构开发.md)
 - 哲学：[docs/Philosophy.md](docs/Philosophy.md)
@@ -41,17 +39,7 @@
 
 `--dump-profile` / `--dump-config` 打印的是第 3 层之后真正会挂载的行；各层自己的值分别用 `providers`、`settings`、`sessions` 等命令查看。
 
-### agent 构成模式
-
-一个 preset 文件定义一种**构成模式**：骨架 + 配置。
-
-- 骨架（front matter 的 `skeleton`）：节点序列。`think` 是一次不提供工具的模型调用，它自己的 prompt 追加到该步主 system 之后；`gate` 同样是一次调用，按输出匹配 `routes` 跳转；`react` 是工具循环；`stop` 显式结束。节点按数组顺序执行，可以用 `next` 向前跳；省略 `skeleton` 等价于只有一个 `react` 节点，行为与旧预设一致。节点可以覆盖 `provider`/`model`、用 `tools.allow`/`tools.deny` 收窄工具面、用 `maxSteps` 限制自己跑几步。每个节点的每次模型调用都记成一个 step，`step/start` 的 `phase` 与 `node` 标明节点类型与 id。跳转只能向前，死节点与环在加载期报错。
-- 内置模式：`react`、`think-gate`、`plan-execute`、`review-critic`。它们没有文件也总是可用；用户在 `<home>/presets/<name>.md` 写同名文件即覆盖。
-- 配置：system prompt、provider / model、工具 schema 可见面与执行守卫、只读工具、最大步数、命令审批规则、sandbox 命令拒绝。
-
-会话创建时把骨架快照写进会话头（`session.skeleton`），会话列表把它与模式名一起返回；恢复会话仍按当前模式文件解析，快照只用于展示与审计。
-
-入口：CLI `--preset`；`new-harness modes` 列出模式，`modes show/validate/use <name>` 查看、校验、设为默认。Web 在设置 → 构成模式里用结构化编辑器列出/新增/编辑节点与 gate routes、看图预览与校验、保存/删除/用构成模式新建会话（源码视图仍保留）；内置模式只读，可另存副本。会话元数据记录模式与骨架快照，`--resume` 自动恢复。
+### 计划
 
 计划是会话级开关（`SessionMeta.plan`）：激活时向系统提示词注入固定策略段，工具目录不变；`exit_plan` 必须经人评审，批准才退出，拒绝可带反馈，没有评审通道时失败关闭。CLI 支持 `/plan`、`/plan off`、`/plan <message>`，Web composer 识别同样的 `/plan` 前缀；HTTP 是 `POST /api/session/plan`，`/api/session`、`/api/sessions` 与 `/api/status` 都报告 `plan`。
 
@@ -120,7 +108,7 @@ Anthropic 适配器把 `reasoningEffort` 翻成 Messages API 的 `thinking.budge
 
 ### durable session
 
-record 里持久化 `turn/start`、`step/start`、`request/header`（provider/model、当步工具名与生效的 `reasoningEffort`/`maxTokens`/`temperature`/`stop`）、`request/snapshot`（record 派生不出来的请求输入：system、注入、压缩结果、工具声明、context；内容未变时只写 hash）、`assistant/attempt`、`tool/result`、`turn/end` 与 usage；JSONL 持久化、轮次投影、fork、resume 都从这些事件派生，`replayRequests()` 用 header + snapshot 逐步重建当时的请求；`/api/history` 的 UI 事件切片不返回 `request/snapshot`。历史回放把 `step/start` 的 `phase`/`node` 转成 assistant 气泡上的阶段标记，构成模式的每一步在对话里可见。会话头更新与插件 disabled 列表走跨进程文件锁 + 原子替换；`sessions search` 用 `@new-harness/session-query` 跨 JSONL 搜索标题与用户/助手/工具文本，坏行计数不吞。
+record 里持久化 `turn/start`、`step/start`、`request/header`（provider/model、当步工具名与生效的 `reasoningEffort`/`maxTokens`/`temperature`/`stop`）、`request/snapshot`（record 派生不出来的请求输入：system、注入、压缩结果、工具声明、context；内容未变时只写 hash）、`assistant/attempt`、`tool/result`、`turn/end` 与 usage；JSONL 持久化、轮次投影、fork、resume 都从这些事件派生，`replayRequests()` 用 header + snapshot 逐步重建当时的请求；`/api/history` 的 UI 事件切片不返回 `request/snapshot`。会话头更新与插件 disabled 列表走跨进程文件锁 + 原子替换；`sessions search` 用 `@new-harness/session-query` 跨 JSONL 搜索标题与用户/助手/工具文本，坏行计数不吞。
 
 会话持久化有检查点屏障：模型请求前、顶层工具正文执行前、下一步请求前都先 flush；flush 失败写 `checkpoint/failed` 并让该轮失败——不发模型请求、不执行工具、不开始下一步。恢复时，有 tool call 但没有对应 result 的中断调用会补一条 `TOOL_OUTCOME_UNKNOWN:` 的 `tool/result`（`isError`），不重放副作用、不自动重试。检查点保证“已经写进 record 的工作不丢”，不保证外部副作用恰好一次；未完成的 assistant 流仍是瞬态。
 
@@ -128,14 +116,14 @@ record 里持久化 `turn/start`、`step/start`、`request/header`（provider/mo
 
 `@new-harness/host-api` 拥有 `/api/*` 与 SSE，`@new-harness/host-sessions` 管理当前 harness；`apps/web` 组装、端口、静态服务。
 
-`apps/client` 是工作台前端（React + Vite）：`npm run build:client` 产出 `apps/client/dist`，`apps/web` 只服务这份产物；产物缺失时启动直接报错（先构建，或用 `HARNESS_DIST` 指向一个带 `index.html` 的目录）。会话、对话、文件、构成模式、插件、子代理、用量与任务都走当前 `/api`。`/api` 由宿主提供给前端与其它客户端：
+`apps/client` 是工作台前端（React + Vite）：`npm run build:client` 产出 `apps/client/dist`，`apps/web` 只服务这份产物；产物缺失时启动直接报错（先构建，或用 `HARNESS_DIST` 指向一个带 `index.html` 的目录）。会话、对话、文件、插件、子代理、用量与任务都走当前 `/api`。`/api` 由宿主提供给前端与其它客户端：
 
 - 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`GET /api/sessions/search?q=&limit=`（跨会话全文搜索）、`GET /api/trace?sessionId=`（执行轨迹 span 树）、`GET /api/history`、`GET /api/turns`
 - 对话：`POST /api/chat`（SSE：`delta` / `tool` / `tool-result` / `approval` / `error` / `done`）、`POST /api/approval`
-- 工作台：`GET /api/status`（有预算时带 `budget`/`usage`）、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型与构成阶段的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`、`GET/POST /api/tasks`、`POST /api/tasks/<id>/start|retry|cancel`
+- 工作台：`GET /api/status`（有预算时带 `budget`/`usage`）、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`、`GET/POST /api/tasks`、`POST /api/tasks/<id>/start|retry|cancel`
 - 其余：`/api/modes`、`/api/plugins`、`/api/subagents`
 
-新工作台仍保留的分支 / 重试 / 改名 / 删除 / 置顶没有后端路由，操作会明确报“当前后端未接入”（resume 没有入口）。旧内联页已删除，`apps/web` 只服务构建产物。本轮已删除压缩、检查点、还原/提交、终端执行、新建 Harness、添加工作区等假成功入口，也删掉了 MCP/技能/钩子演示页；构成模式、插件、子代理、用量、计划与任务都走真实后端。
+新工作台仍保留的分支 / 重试 / 改名 / 删除 / 置顶没有后端路由，操作会明确报“当前后端未接入”（resume 没有入口）。旧内联页已删除，`apps/web` 只服务构建产物。本轮已删除压缩、检查点、还原/提交、终端执行、新建 Harness、添加工作区等假成功入口，也删掉了 MCP/技能/钩子演示页；插件、子代理、用量、计划与任务都走真实后端。
 
 UI 按挂载点拆成 `@new-harness/client-ui-*` 包：`core`（store/类型/运行时）、`kit`（弹窗与基础件）、`shell`（骨架）、`chat`、`inspector`、`files`、`tasks`、`insights`、`extensions`、`settings`、`terminal`、`palette`。内容区不是静态 import，而是 **UI 行**：每个包导出 `manifest = { id, slot, component }`，`apps/client/src/ui` 负责装配：
 
@@ -190,12 +178,12 @@ export default function apply(api) {
 - 多用户/账号隔离
 - session 格式：只有一个当前版本（`SESSION_FORMAT_VERSION = 2`），读到其它版本直接报错、不做迁移；没有 v3、格式目录或 sqlite 后端
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
-- scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；构成模式可通过节点 `tools` 与 `rows` 覆盖工具面，但 agent scope 仍是 scoped 工具的归属
-- 前端工作台：聊天、会话、文件、构成模式（设置 → 构成模式：结构化编辑器/图预览/校验/保存/删除/用构成模式新建会话）、插件（扩展：列出/重载/禁用/启用；安装删除走 API）、子代理（右侧面板：Agent 树/停止/默认子代理构成模式）、轨迹（右侧面板：turn→step 的 phase/node/耗时/状态与工具 span）、用量（按模型与构成阶段的 token/成本）、预算（设置 → 预算：设置/清除/已用/剩余/超限提示）、计划（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（`/api/jobs`：真实列表/输出/停止，历史任务只保留生命周期事实）、运行中排队与 `/steer` 接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），审批策略控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
+- scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；agent scope 仍是 scoped 工具的归属
+- 前端工作台：聊天、会话、文件、插件（扩展：列出/重载/禁用/启用；安装删除走 API）、子代理（右侧面板：Agent 树/停止）、轨迹（右侧面板：turn→step 的耗时/状态与工具 span）、用量（按模型的 token/成本）、预算（设置 → 预算：设置/清除/已用/剩余/超限提示）、计划（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（`/api/jobs`：真实列表/输出/停止，历史任务只保留生命周期事实）、运行中排队与 `/steer` 接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），审批策略控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
 
 ### 多 agent
 
-subagent 运行时（`ctx.subagents` + delegation provider）、delegate/team/`workflow_steps`（旧步骤式）与 `workflow`（脚本编排）工具、子会话持久化与 parent 元数据已接；`workflow` 在审批后把脚本放进隔离 vm，提供 `agent()/parallel()/pipeline()/phase()/log()`，返回 JSON；vm 不是安全边界，审批与超时才是硬约束。新工作台右侧面板有子代理页（Agent 树、停止、默认子代理构成模式）。另有兄弟/广播消息通道：`ctx.agentMessages` 与 `agent_send`/`agent_broadcast`/`agent_inbox`，只允许父子或同父兄弟，消息写入 per-agent 持久 inbox 并镜像 `agent/message` 审计事件，不自动唤醒模型。轨迹页用 `GET /api/trace` 展示 turn→step 的 phase/node、耗时、状态与工具 span。
+subagent 运行时（`ctx.subagents` + delegation provider）、delegate/team/`workflow_steps`（旧步骤式）与 `workflow`（脚本编排）工具、子会话持久化与 parent 元数据已接；`workflow` 在审批后把脚本放进隔离 vm，提供 `agent()/parallel()/pipeline()/phase()/log()`，返回 JSON；vm 不是安全边界，审批与超时才是硬约束。新工作台右侧面板有子代理页（Agent 树、停止）。另有兄弟/广播消息通道：`ctx.agentMessages` 与 `agent_send`/`agent_broadcast`/`agent_inbox`，只允许父子或同父兄弟，消息写入 per-agent 持久 inbox 并镜像 `agent/message` 审计事件，不自动唤醒模型。轨迹页用 `GET /api/trace` 展示 turn→step 的耗时、状态与工具 span。
 
 ### 目录约定
 

@@ -13,7 +13,6 @@
   "dependencies": {
     "@new-harness/base": "*",
     "@new-harness/home-paths": "*",
-    "@new-harness/preset": "*",
     "@new-harness/profile": "*",
     "@new-harness/settings": "*"
   },

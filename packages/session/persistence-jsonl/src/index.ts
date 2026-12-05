@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { brandString } from '@new-harness/brand'
 import { SessionPersistenceService, repairDanglingToolCalls } from '@new-harness/session-persistence'
 import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
-import type { OpenedSession, SessionMeta, SessionSkeletonNode } from '@new-harness/session-persistence'
+import type { OpenedSession, SessionMeta } from '@new-harness/session-persistence'
 import type { Context } from 'cordis'
 import { sessionFile } from '@new-harness/home-paths'
 import type {
@@ -25,7 +25,7 @@ import type {
 } from '@new-harness/record'
 
 // 类型定义在 seam 包；这里再导出，保持既有 import 不必改动。
-export type { OpenedSession, SessionMeta, SessionSkeletonNode }
+export type { OpenedSession, SessionMeta }
 
 /**
  * 当前会话文件格式版本。
@@ -275,7 +275,6 @@ export async function forkSession(
     session: {
       createdAt: Date.now(),
       title: meta.title === undefined ? `Fork of ${sessionId}` : `${meta.title} (fork)`,
-      ...(meta.preset === undefined ? {} : { preset: meta.preset }),
       ...(meta.provider === undefined ? {} : { provider: meta.provider }),
       ...(meta.model === undefined ? {} : { model: meta.model }),
       ...(meta.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
@@ -297,8 +296,6 @@ export interface SessionSummary {
   readonly updatedAt: number
   /** 显式标题。 */
   readonly title?: string
-  /** 创建会话时的 agent 模式。 */
-  readonly preset?: string
   /**
    * 会话当前的模型选择：provider / 模型 / 可选的推理力度。
    *
@@ -310,8 +307,6 @@ export interface SessionSummary {
   readonly model?: string
   /** 会话级推理力度；只在用户显式选择后出现。 */
   readonly reasoningEffort?: string
-  /** 创建会话时冻结的骨架快照；省略表示默认 react。 */
-  readonly skeleton?: readonly SessionSkeletonNode[]
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
   /** 计划是否激活；没有进入过计划的会话是 `false`。 */
@@ -370,11 +365,9 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
       id,
       updatedAt: info.mtimeMs,
       ...(meta.title === undefined ? {} : { title: meta.title }),
-      ...(meta.preset === undefined ? {} : { preset: meta.preset }),
       ...(meta.provider === undefined ? {} : { provider: meta.provider }),
       ...(meta.model === undefined ? {} : { model: meta.model }),
       ...(meta.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
-      ...(meta.skeleton === undefined ? {} : { skeleton: meta.skeleton }),
       ...(meta.parent === undefined ? {} : { parent: meta.parent }),
       plan: meta.plan === true,
       ...(preview === undefined ? {} : { preview }),

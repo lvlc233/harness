@@ -11,8 +11,8 @@
  * `createHarness()` 接上。
  *
  * 这些行不产生工具，也不读宿主文件之外的东西：provider 配置读 `<home>/llm.json`
- * 并把诊断写进 `state.llmWarnings`，会话元数据读 `<home>/sessions/` 解析出
- * preset 与路由，图片附件落在 `<home>/attachments/`。`session` 行把要打开的会话
+ * 并把诊断写进 `state.llmWarnings`，会话元数据读 `<home>/sessions/` 解析出路由，
+ * 图片附件落在 `<home>/attachments/`。`session` 行把要打开的会话
  * id 留在 `state.requestedSession`，真正的 `open()` 由入口在组装完成后调用。
  *
  * @module @new-harness/bundle-core
@@ -26,13 +26,11 @@ import ContextRegistry from '@new-harness/context'
 import LlmRegistry from '@new-harness/llm'
 import type { ModelRoute } from '@new-harness/llm'
 import AgentLoop from '@new-harness/loop'
-import { getPreset } from '@new-harness/preset'
 import type { ProfileBundle, RowMount } from '@new-harness/profile'
 import RecordStore from '@new-harness/record'
 import { ScopeRegistry } from '@new-harness/scope'
 import { normalizeSessionBudget } from '@new-harness/session-persistence'
 import SessionPersistence, { readSessionMeta } from '@new-harness/session-persistence-jsonl'
-import { readOnlyToolsPolicy } from '@new-harness/tool-policy'
 import ToolRegistry from '@new-harness/tools'
 import { registerProviders } from './providers.ts'
 import type { ProviderMountOptions } from './providers.ts'
@@ -57,8 +55,7 @@ export const DEFAULT_ROUTE: ModelRoute = Object.freeze({
  * core 行：服务、注册表、持久化、会话解析与 provider。
  *
  * 挂载顺序就是依赖顺序；`session` 行读 `ctx.sessionPersistence`，所以
- * `session-persistence` 必须排在它前面。`approval` 与 `tool-policy` 读
- * `state.preset`，所以它们排在 `session` 之后。
+ * `session-persistence` 必须排在它前面。
  */
 export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   {
@@ -119,8 +116,6 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
       const resumedMeta = requestedSession === undefined
         ? undefined
         : await readSessionMeta(input.home, requestedSession)
-      const presetName = input.options.preset ?? resumedMeta?.preset
-      const preset = presetName === undefined ? undefined : await getPreset(input.home, presetName)
       // 会话头的 `plan` 只接受布尔值：坏值直接报错，不按 false 猜（会话头格式本来
       // 就是恢复的输入，猜错会让计划静默丢失）。
       if (resumedMeta !== undefined && resumedMeta.plan !== undefined && typeof resumedMeta.plan !== 'boolean') {
@@ -130,8 +125,8 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
       const resumedBudget = resumedMeta?.budget === undefined
         ? undefined
         : normalizeSessionBudget(resumedMeta.budget)
-      // 会话头里记着上一次的模型选择：恢复时它是比 profile / preset 更具体的
-      // 一层；入口或配置面显式解析出 route 时仍以显式 route 为准（那是本次运行的
+      // 会话头里记着上一次的模型选择：恢复时它是比 profile 更具体的一层；
+      // 入口或配置面显式解析出 route 时仍以显式 route 为准（那是本次运行的
       // 意图），此时不把旧选择带进 selection。
       const resumedModel = resumedMeta?.provider !== undefined && resumedMeta.model !== undefined
         ? {
@@ -144,15 +139,9 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
         : undefined
       const route = input.options.route
         ?? (resumedModel === undefined
-          ? preset?.provider !== undefined || preset?.model !== undefined
-            ? {
-              provider: preset.provider ?? DEFAULT_ROUTE.provider,
-              model: preset.model ?? DEFAULT_ROUTE.model,
-            }
-            : DEFAULT_ROUTE
+          ? DEFAULT_ROUTE
           : { provider: resumedModel.provider, model: resumedModel.model })
       input.state.requestedSession = requestedSession
-      input.state.preset = preset
       input.state.route = route
       // 计划是会话级状态：只有恢复出来的会话进入过计划时才为 true。
       input.state.planning = resumedMeta?.plan === true
@@ -166,19 +155,7 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   {
     id: 'approval',
     mount: (ctx, input) => {
-      const preset = input.state.preset
-      if (preset?.approval !== undefined) {
-        new PolicyApprovalProvider(ctx, {
-          ...(preset.approval.allow === undefined
-            ? {}
-            : { allow: preset.approval.allow.map((pattern) => new RegExp(pattern)) }),
-          ...(preset.approval.deny === undefined
-            ? {}
-            : { deny: preset.approval.deny.map((pattern) => new RegExp(pattern)) }),
-          fallback: 'ask',
-          ...(input.options.approve === undefined ? {} : { ask: input.options.approve }),
-        })
-      } else if (input.options.approve !== undefined) {
+      if (input.options.approve !== undefined) {
         new PolicyApprovalProvider(ctx, { fallback: 'ask', ask: input.options.approve })
       }
     },
@@ -187,7 +164,6 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     id: 'tool-policy',
     mount: (ctx, input) => {
       if (input.options.guard !== undefined) ctx.tools.use(input.options.guard)
-      if (input.state.preset?.readOnlyTools === true) ctx.tools.use(readOnlyToolsPolicy())
     },
   },
   {

@@ -13,15 +13,13 @@ import type { Harness } from '@new-harness/base'
 export interface SessionTarget {
   /** 目标会话 id；缺省表示新会话。 */
   readonly sessionId?: string
-  /** 新会话使用的 agent 模式（preset）。 */
-  readonly preset?: string
 }
 
 /** `SessionHost` 的选项。 */
 export interface SessionHostOptions {
   /**
    * 创建一个 harness。
-   * @param target - 会话 id 与可选模式。
+   * @param target - 会话 id。
    */
   create(target: SessionTarget): Promise<Harness>
   /** 可选的初始 harness；提供时直接作为 active。 */
@@ -79,7 +77,7 @@ export class SessionHost {
 
   /**
    * 切换到指定会话；已打开则直接复用，否则创建。
-   * @param target - 目标会话 id 或 `{ sessionId, preset }`；缺省新建。
+   * @param target - 目标会话 id；缺省新建。
    * @returns 新的 active harness。
    */
   async switch(target?: string | SessionTarget): Promise<Harness> {

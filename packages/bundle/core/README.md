@@ -1,5 +1,5 @@
 ---
-description: "Core composition rows for the harness: record/LLM/context/tools/scope/agent services, JSONL session persistence, session and preset resolution, approval policy, tool policy, and the built-in LLM providers with `<home>/llm.json` applied."
+description: "Core composition rows for the harness: record/LLM/context/tools/scope/agent services, JSONL session persistence, session resolution, approval policy, tool policy, and the built-in LLM providers with `<home>/llm.json` applied."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/bundle-core` exports `rows`, an ordered list of `RowMount<BaseComposeInput>` that mounts the services everything else depends on: `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `ScopeRegistry`, `AgentRelationRegistry`, `AgentRegistry`, `AgentLoop`, `SessionPersistence`, and `LocalAttachmentService` (`ctx.attachments`); it then resolves the session id, preset, and model route, installs approval and tool policy, and mounts the DeepSeek, Anthropic, and OpenAI-compatible providers from their descriptors with `<home>/llm.json` applied on top, including the optional `limits` and `fallback` resilience wrappers. `DEFAULT_ROUTE`, `registerProviders`, `loadProviderConfig`, and `applyProviderConfigs` live here too. `profileBundle` (`{ id: "@new-harness/bundle-core", rows }`) is the same list wrapped for `loadBundles()`, so a profile can name this package in its `bundles`. The package mounts no tools and registers no system-prompt sections; those are `@new-harness/bundle-tools` and `@new-harness/bundle-host`.
+`@new-harness/bundle-core` exports `rows`, an ordered list of `RowMount<BaseComposeInput>` that mounts the services everything else depends on: `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `ScopeRegistry`, `AgentRelationRegistry`, `AgentRegistry`, `AgentLoop`, `SessionPersistence`, and `LocalAttachmentService` (`ctx.attachments`); it then resolves the session id and model route, installs approval and tool policy, and mounts the DeepSeek, Anthropic, and OpenAI-compatible providers from their descriptors with `<home>/llm.json` applied on top, including the optional `limits` and `fallback` resilience wrappers. `DEFAULT_ROUTE`, `registerProviders`, `loadProviderConfig`, and `applyProviderConfigs` live here too. `profileBundle` (`{ id: "@new-harness/bundle-core", rows }`) is the same list wrapped for `loadBundles()`, so a profile can name this package in its `bundles`. The package mounts no tools and registers no system-prompt sections; those are `@new-harness/bundle-tools` and `@new-harness/bundle-host`.
 
 ## Table of Contents
 
@@ -34,7 +34,6 @@ const ctx = new Context()
 const input = { options: {}, cwd: process.cwd(), home: '/tmp/home', state: { route: DEFAULT_ROUTE, llmWarnings: [], plugins: [] } }
 await applyRows(ctx, rows, input)
 console.log(input.state.route)       // resolved route
-console.log(input.state.preset)      // resolved preset or undefined
 console.log(ctx.sessionPersistence)  // mounted service; open() is the entrance's job
 ```
 
@@ -50,9 +49,9 @@ Rows, in mount order:
 | `agent-relation` | `AgentRelationRegistry` |
 | `session-persistence` | `SessionPersistence` reading and writing `<home>/sessions/` |
 | `attachments` | `LocalAttachmentService` storing images under `<home>/attachments/<sha256>.<ext>` |
-| `session` | resolves `requestedSession` (`sessionId`, else the latest session for `resume`), the preset (`options.preset` or the session's stored preset), and the route (`options.route`, else the provider/model restored from the session header, else the preset's, else `DEFAULT_ROUTE`) into `state`; a restored selection is also written to `state.sessionModel` |
-| `approval` | `PolicyApprovalProvider` from the preset's `approval` rules or the `approve` callback |
-| `tool-policy` | `guard` on the tool registry, plus the read-only policy when the preset asks for it |
+| `session` | resolves `requestedSession` (`sessionId`, else the latest session for `resume`) and the route (`options.route`, else the provider/model restored from the session header, else `DEFAULT_ROUTE`) into `state`; a restored selection is also written to `state.sessionModel` |
+| `approval` | `PolicyApprovalProvider` from the `approve` callback |
+| `tool-policy` | `guard` on the tool registry |
 | `agent` | `AgentRegistry` (`ctx.agents`) |
 | `agent-loop` | `AgentLoop` |
 | `planning` | `PlanningService` (`ctx.planning`): registers/removes the plan policy section and declares `exit_plan`; `createHarness()` attaches it after the session opens |
@@ -60,13 +59,13 @@ Rows, in mount order:
 
 ## Understand the implementation
 
-The order is the dependency order, and it also reproduces the mount order of the old single-function `createHarness` in `@new-harness/base`: services first, then scope/relation, then session persistence, then session resolution, then the rows that read the resolved preset, then the agent services, then providers. Provider registration sits last in this bundle because the old code mounted providers after subagents; subagents now live in `@new-harness/bundle-host`, and provider mounting only writes factories into `ctx.llm`, so running it before the host rows changes nothing.
+The order is the dependency order, and it also reproduces the mount order of the old single-function `createHarness` in `@new-harness/base`: services first, then scope/relation, then session persistence, then session resolution, then the agent services, then providers. Provider registration sits last in this bundle because the old code mounted providers after subagents; subagents now live in `@new-harness/bundle-host`, and provider mounting only writes factories into `ctx.llm`, so running it before the host rows changes nothing.
 
-`BaseComposeInput` carries the entrance options plus the resolved `cwd`/`home`; `ComposeState` is the bag rows write while they mount. Only two fields are resolved by rows rather than the entrance: `route`/`preset`/`requestedSession` (the `session` row) and `llmWarnings` (the `llm-providers` row). Everything after the `session` row reads `state.preset`, so a different order would silently change approval and tool policy.
+`BaseComposeInput` carries the entrance options plus the resolved `cwd`/`home`; `ComposeState` is the bag rows write while they mount. Only two fields are resolved by rows rather than the entrance: `route`/`requestedSession` (the `session` row) and `llmWarnings` (the `llm-providers` row).
 
 `session` does not open the session: it leaves the id in `state.requestedSession`. Opening, creating the agent, and mounting the post-session rows are the entrance's (`@new-harness/base`) job, which keeps `composeHarness()` free of a record dependency and lets the Web host decide when a session starts.
 
-`state.sessionModel` is an extra field the `session` row fills: when an existing session is restored and the entry/configuration surface has no explicit `route`, the header's provider/model/reasoningEffort is a more specific layer than profile/preset, and `@new-harness/base` uses it to build the mutable `selection` on the loop binding (the runtime switch entry point). An explicit `route` leaves it empty — this run's explicit intent wins and the saved selection does not participate.
+`state.sessionModel` is an extra field the `session` row fills: when an existing session is restored and the entry/configuration surface has no explicit `route`, the header's provider/model/reasoningEffort is a more specific layer than profile, and `@new-harness/base` uses it to build the mutable `selection` on the loop binding (the runtime switch entry point). An explicit `route` leaves it empty — this run's explicit intent wins and the saved selection does not participate.
 
 ### Planning (the `planning` row)
 
@@ -118,7 +117,7 @@ None. The route selected here decides which model answers, but does not change t
 ## Known Limitations and Deferred Work
 
 - **Fixed row order.** `rows` is a frozen array; order is the contract. A caller that wants a different order composes its own list.
-- **The `session` row is resolution, not opening.** It is a row so the preset/route decision stays inside the bundle that already owns persistence, but it mounts nothing; opening happens in `@new-harness/base`.
+- **The `session` row is resolution, not opening.** It is a row so the route decision stays inside the bundle that already owns persistence, but it mounts nothing; opening happens in `@new-harness/base`.
 - **One state bag.** Rows share `ComposeState` by writing fields; reading a field before its writer produces `undefined` instead of a compile error.
 - **The built-in provider set is fixed.** DeepSeek, Anthropic, and one OpenAI-compatible provider; another vendor needs `llmFactory` or a new adapter, and `llm.json` can only configure ids that are already mounted.
 - **The catalog is not a whitelist.** A model id absent from descriptors and `llm.json` is still sent to the provider unchanged.

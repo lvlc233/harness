@@ -49,9 +49,9 @@ export function assertProfileName(name: string): void {
 /**
  * profile 的运行时数据根：default 沿用 base home，其它 profile 用自己的目录。
  *
- * `default` 保持历史路径，`<baseHome>/sessions`、`settings.json`、`presets/` 等
+ * `default` 保持历史路径，`<baseHome>/sessions`、`settings.json` 等
  * 位置不变。其它 profile 的数据根就是它的 profile 目录
- * （`<baseHome>/profiles/<name>`），会话、设置、presets 与插件数据都落在那里，
+ * （`<baseHome>/profiles/<name>`），会话、设置与插件数据都落在那里，
  * 和 `profile.json` 同目录。`baseHome` 是 `profiles/` 的容器，不随 profile 变。
  *
  * 这里只拼路径，不创建目录；目录由真正写数据的调用方按需创建。

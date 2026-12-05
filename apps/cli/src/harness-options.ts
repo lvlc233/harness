@@ -1,7 +1,7 @@
 /**
  * `chat` / `run` 的 flag → `createHarness` 选项。
  *
- * 优先级合并不在这里：route / generation / preset / retries / sandbox / cwd 由
+ * 优先级合并不在这里：route / generation / retries / sandbox / cwd 由
  * `@new-harness/base` 的 `resolveHarnessOptions()` 一处实现，本文件只把 CLI 的
  * flag 与 `<home>/settings.json` 交给它。`settings.json` 只对 CLI 系入口
  * （`chat` / `run` / `tui`）生效。
@@ -34,8 +34,6 @@ export interface HarnessFlagArgs {
   readonly maxTokens?: number
   /** 显式采样温度。 */
   readonly temperature?: number
-  /** 显式 preset。 */
-  readonly preset?: string
   /** 是否恢复最近会话。 */
   readonly resume: boolean
   /** 是否只读。 */

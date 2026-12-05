@@ -15,7 +15,7 @@ kind: "package-reference"
 
 这个包不组装 harness，也不 import `@new-harness/base`；它只产出选项对象与行清单。bundle 包按名字在运行期动态加载，所以它对 bundle 没有静态依赖。它还拥有行挂载契约：`RowMount<T>` 是一行，`mount(ctx, input, config)` 把自己的能力装进去；`applyRows(ctx, rows, input)` 按顺序跑一串行，把 `row.config` 作为第三个参数传进去，把返回的清理函数登记到 `ctx.effect`，同一 id 的后一行覆盖前一行。行还可以声明 `configSchema`——它自己 `config` 的 JSON Schema——`dumpConfigSchema()` 会把它用作该行 id 在 `compose[].config` 上的分支。
 
-它还拥有 base home → 数据根的映射：`profileDataHome(baseHome, name)` 对 `default` 返回 `baseHome`，对其它 profile 返回 `<baseHome>/profiles/<name>`，所以命名 profile 的会话、设置、presets 与插件数据都和它自己的 `profile.json` 放在一起。
+它还拥有 base home → 数据根的映射：`profileDataHome(baseHome, name)` 对 `default` 返回 `baseHome`，对其它 profile 返回 `<baseHome>/profiles/<name>`，所以命名 profile 的会话、设置与插件数据都和它自己的 `profile.json` 放在一起。
 
 ## Table of Contents
 
@@ -37,7 +37,7 @@ kind: "package-reference"
 <home>/profiles/<name>/profile.json
 ```
 
-`profileDataHome(baseHome, name)` 给出一个 profile 的运行时数据根。`default` 返回 `baseHome` 本身，所以 `<home>/sessions`、`<home>/settings.json`、`<home>/presets/` 都保持原路径。其它名字返回 `<baseHome>/profiles/<name>`——profile 目录就是它自己的数据根，会话、设置、presets 与插件数据都和 `profile.json` 放在一起。入口（CLI/Web）使用这套映射；`loadProfile()` 自己只读清单，并把这个目录作为 `profile.dir` 报出来，不创建它。
+`profileDataHome(baseHome, name)` 给出一个 profile 的运行时数据根。`default` 返回 `baseHome` 本身，所以 `<home>/sessions`、`<home>/settings.json` 都保持原路径。其它名字返回 `<baseHome>/profiles/<name>`——profile 目录就是它自己的数据根，会话、设置与插件数据都和 `profile.json` 放在一起。入口（CLI/Web）使用这套映射；`loadProfile()` 自己只读清单，并把这个目录作为 `profile.dir` 报出来，不创建它。
 
 ```json
 {
@@ -51,8 +51,7 @@ kind: "package-reference"
   "rows": [
     { "id": "compaction", "config": { "strategy": "summary", "maxHistoryChars": 12000 } },
     { "id": "memory", "disabled": true },
-    { "id": "sandbox", "config": { "enabled": true, "kind": "windows-low", "deny": ["rm -rf"] } },
-    { "id": "preset", "config": { "name": "coder" } }
+    { "id": "sandbox", "config": { "enabled": true, "kind": "windows-low", "deny": ["rm -rf"] } }
   ]
 }
 ```
@@ -61,7 +60,7 @@ kind: "package-reference"
 
 `compose` 条目的 `config` 是真的会被读的：三个 bundle 把它当作 `mount()` 的第三个参数，并让它压过 `HarnessOptions`，所以 `{ "id": "sandbox", "config": { "enabled": false } }` 不挂 sandbox provider，`{ "id": "compaction", "config": { "strategy": "summary" } }` 换成摘要压缩器，`{ "id": "memory", "config": { "enabled": false } }` 去掉 memory 工具。config 没写的字段回落到 `input.options`；不写 `config` 的行行为与“行配置还没被消费”时完全一致——profile 不需要把要覆盖的选项再抄一遍。哪些行读 config、有哪些字段，写在各 bundle 的 README 里；选项本身是函数或凭证的行（`ask`、`search`、`approve`、`guard`、`llmFactory`、API key）以及 core 的 session/route 行刻意只走选项，因为 JSON config 带不了它们。
 
-`entry`（上面的 `"chat"`）决定入口：`dsh coder` 不再总是开 chat REPL，而是按它启动。`chat`（缺省）开终端 REPL；`web` 起 HTTP 宿主；`headless` 把剩余位置参数当 prompt 跑一轮后退出；`sdk` 开程序化客户端的 REPL；`acp` 预留给将来的 ACP 入口，本构建报 `profile entry "acp" is not available in this build`。未知值在加载时报错并列出五个合法值。入口自己的选项（`web` 的 `--port`、`--token`、`--yes`、`--model`、`--preset`、`--title`；`headless` 的 `--yes`）留在命令行上由启动器透传，不写进 profile。
+`entry`（上面的 `"chat"`）决定入口：`dsh coder` 不再总是开 chat REPL，而是按它启动。`chat`（缺省）开终端 REPL；`web` 起 HTTP 宿主；`headless` 把剩余位置参数当 prompt 跑一轮后退出；`sdk` 开程序化客户端的 REPL；`acp` 预留给将来的 ACP 入口，本构建报 `profile entry "acp" is not available in this build`。未知值在加载时报错并列出五个合法值。入口自己的选项（`web` 的 `--port`、`--token`、`--yes`、`--model`、`--title`；`headless` 的 `--yes`）留在命令行上由启动器透传，不写进 profile。
 
 能力行 id 与配置字段（config 整行替换，不做深合并）：
 
@@ -82,7 +81,6 @@ kind: "package-reference"
 | `subagents` | `{ "enabled": boolean }` | `subagents` |
 | `team` | `{ "enabled": boolean }` | `team` |
 | `retries` | `{ "retries": 整数 }` | `retries` |
-| `preset` | `{ "name": string }` | `preset`；没有基线行，加一行才能固定模式 |
 
 CLI：
 
@@ -101,7 +99,7 @@ npm run chat -- sessions --profile coder
 
 `--dump-profile` 只读清单：`{ name, entry, dir, bundles, compose, rows, warnings }`，行按 id 排序。`--dump-config` 还会加载 bundle，输出 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }`：`rows` 是打过 `compose` 的行、按挂载顺序排列（disabled 已剔除、`insert` 已生效，每项 `{ id, config? }`），`sessionRows` 只有 id；当某条 `compose` 看起来没起作用时，这是用来核对的实际快照——它显示的 `config` 就是该行真正会读的那份。`--dump-config-schema` 输出 `profile.json` 的 draft 2020-12 schema：`entry` 枚举 `PROFILE_ENTRIES`；`rows[]` 每个能力 id 一个 `oneOf` 分支，`id` 用 `const` 钉住、`config` 是该能力的字段级 schema，另加一个“未知 id + 任意对象 config”的回落分支；`compose[]` 每个加载后 bundle 导出的行 id（取 `compose` 打补丁**之前**，所以你禁用的行仍然是合法目标）一个分支，`config` 用它自己的 `configSchema`（没声明时是 `{ "type": "object" }`），`insert` 锚点也枚举同一组 id。后两者在 bundle 加载失败时以 1 退出，warning 写 stderr。
 
-`--home` 是 base home；带 `--profile coder` 时 CLI 读写该 profile 的会话、设置、presets、commands 与插件数据，都在 `<home>/profiles/coder` 下；`default` 仍用 `<home>`。
+`--home` 是 base home；带 `--profile coder` 时 CLI 读写该 profile 的会话、设置、commands 与插件数据，都在 `<home>/profiles/coder` 下；`default` 仍用 `<home>`。
 
 往 profile 目录里装 bundle 包（npm 是缺省也是支持路径；只有显式选择 `--pm` 时才会跑别的包管理器）：
 
@@ -206,7 +204,7 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 
 `resolveComposeRows(bundles, overrides)` 先按 bundle 顺序展开 `rows` 与 `sessionRows`。跨 bundle 重复的 id 沿用首次出现的位置、采用最后一次声明（与 `applyRows()`、`resolveRows()` 同一规则）。再按顺序应用每条覆盖：`disabled` 删除该行，`config` 整行替换（不深合并），`insert.before` / `insert.after` 按 id 找到锚点、把已有行挪过去——不复制行，也不新增行。未知行 id 与缺失的 insert 锚点只记 warning，不抛错；锚点缺失的行保持原位。覆盖会落在持有该 id 的那一批上，所以一份 profile 能同时改 `rows` 与 `sessionRows`。
 
-`resolveRows(base, user)` 保持基线顺序：同 id 整行替换、`"disabled": true` 删除、未知 id 转成 warning 而不是错误，这样新 profile 不会让旧宿主启动失败。重复的用户 id 记 warning，最后一次声明生效。`rowsToOptions(rows)` 跳过 disabled 行、忽略未知 id，把每个已知行映射到同名字段；行 config 没写某个键就不贡献该字段，所以既能写 `{ "id": "memory", "config": { "enabled": false } }`，也能只写 `{ "id": "preset", "config": { "name": "coder" } }`。
+`resolveRows(base, user)` 保持基线顺序：同 id 整行替换、`"disabled": true` 删除、未知 id 转成 warning 而不是错误，这样新 profile 不会让旧宿主启动失败。重复的用户 id 记 warning，最后一次声明生效。`rowsToOptions(rows)` 跳过 disabled 行、忽略未知 id，把每个已知行映射到同名字段；行 config 没写某个键就不贡献该字段，所以可以写 `{ "id": "memory", "config": { "enabled": false } }`。
 
 `dumpProfile(profile)` 输出 `{ name, entry, bundles, compose, rows, warnings }`：行按 id 排序、对象键递归排序、warning 排序；`bundles` 与 `compose` 保持声明顺序，因为它们是装配输入。`entry` 始终在，包括缺省的 `chat`。入口在 `--dump-profile` 时打印它并以 0 退出。
 
@@ -216,7 +214,7 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 
 `watchProfile(profileDir, onChange, { debounceMs?, pollMs? })` 监听 `<profileDir>/profile.json`，内容变化时调用 `onChange({ revision })`。三种状态都要工作：文件已存在、文件还不存在（等它被创建）、目录都还不存在（轮询等目录出现）。它同时挂着 `fs.watch(目录)` 取即时事件与 `fs.watchFile(文件)` 轮询兜底——Windows 上编辑器用重命名替换文件、网络盘等情况下前者可能不触发，而文件句柄被删掉重建时只有轮询能活下来。事件先按 `debounceMs`（缺省 200ms）合并，`revision` 是文件字节的 sha1，所以“保存了但内容没动”不会回调。基线在函数返回前同步读一次，调用方拿到 `stop` 之后写入的任何内容都算变化，初始异步读取不会把第一次修改吞掉。读取失败（文件被删、临时被锁）也照样回调，`revision` 换成错误码 + mtime 的摘要，由调用方决定含义。`stop()` 拆掉 watcher、轮询与待触发定时器，可重复调用；`fs.watch` 句柄与轮询定时器都 unref，不会单独把进程拖住。
 
-入口优先级（在 `apps/cli` 与 `apps/web` 里实现，不在这里）只在根 README 的“配置优先级”一节维护。基线的 `route` 行刻意不传下去，因为传了会盖掉 preset 的 provider/model；所以显式 `--preset` 或会话 preset 会压过非缺省的 profile `route` 行。同一个 `route` 行上可选的生成参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`）映射到 `ProfileOptions.generation`，入口再作为 `HarnessOptions.generation` 传下去；显式 CLI flag 逐字段压过它（`stop` 没有 flag，只可能来自 profile），provider/`llm.json` 默认与模型元数据排在它下面、由 `prepareCall()` 合并（`stop` 没有这两层默认）。`ProfileService`（`ctx.profile`）暴露 resolved 行、映射后的 options 与 `dump()`，入口也可以直接用纯函数；它没有挂载副作用。
+入口优先级（在 `apps/cli` 与 `apps/web` 里实现，不在这里）只在根 README 的“配置优先级”一节维护。同一个 `route` 行上可选的生成参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`）映射到 `ProfileOptions.generation`，入口再作为 `HarnessOptions.generation` 传下去；显式 CLI flag 逐字段压过它（`stop` 没有 flag，只可能来自 profile），provider/`llm.json` 默认与模型元数据排在它下面、由 `prepareCall()` 合并（`stop` 没有这两层默认）。`ProfileService`（`ctx.profile`）暴露 resolved 行、映射后的 options 与 `dump()`，入口也可以直接用纯函数；它没有挂载副作用。
 
 `removeBundle({ home, profile, name, packageManager? })` 卸载包（只在 `package.json` 存在时动手，不会为了卸载去建 profile 目录）、从 `bundles` 里删掉列过的名字，然后清掉 `npm uninstall` 不会清的两处残留：空的 `node_modules/@scope` 目录，以及该包在 `package-lock.json` 里的记录（根 `dependencies` 键、`node_modules/<name>` 包键，以及本地 `file:` 依赖那条键为源路径的 `extraneous` 记录）。只有真的匹配到东西才重写 lock；坏掉或读不了的 lock 原样不动。
 
@@ -225,7 +223,6 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 ## Further Exploration
 
 - [`@new-harness/base`](../../bundle/base/README.md)——`createHarness`，`BASE_ROWS` 对照的缺省来源。
-- [`@new-harness/preset`](../../preset/preset/README.md)——`preset` 行能指向的模式。
 - [`@new-harness/settings`](../../settings/settings/README.md)——压在 profile 之上的宿主缺省。
 - [`@new-harness/home-paths`](../../util/home-paths/README.md)——home（也就是 `profiles/`）在哪里。
 - [`@new-harness/cli`](../../../apps/cli/README.md) 与 [`@new-harness/web`](../../../apps/web/README.md)——接 `--profile` 的两个入口。
@@ -242,19 +239,19 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 
 ### KV Cache effect
 
-改 `system-prompt` 行或 `preset` 行会改变 system 前缀，下一轮缓存是冷的。
+改 `system-prompt` 行会改变 system 前缀，下一轮缓存是冷的。
 
 ## Known Limitations and Deferred Work
 
 - **`compose` 不能新增行。** 它能删、能改配置、能重排 bundle 已经导出的行，但不能引入 bundle 没有的行；新行得由 bundle（或导出行的插件）提供。
-- **不是每个行都读 config。** 能力开关行会读（`sandbox`、`compaction`、各布尔行、`plugins`、`environment`、`system-prompt`……），但选项本身是函数、凭证或入口级取值的行（`ask`、`search`、`approve`、`guard`、API key、`session`、`route`、`preset`）只走选项——JSON profile 表达不了它们。给这些行写 `compose` config 会被接受并忽略。
+- **不是每个行都读 config。** 能力开关行会读（`sandbox`、`compaction`、各布尔行、`plugins`、`environment`、`system-prompt`……），但选项本身是函数、凭证或入口级取值的行（`ask`、`search`、`approve`、`guard`、API key、`session`、`route`）只走选项——JSON profile 表达不了它们。给这些行写 `compose` config 会被接受并忽略。
 - **行 config 的 schema 只是编辑器的。** `configSchema` 驱动 `--dump-config-schema`（补全/校验）；加载器不按它校验 `compose[].config`，行读字段时做类型检查、缺失或类型不对就回落 `input.options`。所以 compose config 里的拼写错误在挂载时表现为静默回落，而不是加载错误。
 - **重排可能破坏依赖。** 行是按依赖排序的（`fs-provider` 在 `tool-fs` 前、`subagents` 在 `delegate` 前）。`insert` 不做依赖检查：把 provider 挪到消费者后面会在挂载时失败。`disabled` 是唯一有文档化级联的情况——`delegate` 与 `team` 读 `subagents` 行的状态，删掉 `subagents` 也会带走这些工具。
 - **整行替换。** 能力行与 `compose` 里的 `config` 都是整行替换，没有深合并；只写 `strategy` 的 compaction 行会回落到 `createHarness` 的缺省预算。
 - **缺省加载没有搜索路径。** 不给 `baseDir` 时 `loadBundles()` 用普通动态 `import` 解析名字，所以 bundle 必须是可解析的包名（workspace 里的 `@new-harness/bundle-*`）。装进 profile 目录的 bundle 由 `composeHarness()` 传 `profile.dir` 作 `baseDir` 来解析。没有排序权重——数组顺序就是挂载顺序。
 - **安装流是 npm 形状的。** `profile install` 在 profile 目录里跑一次 `npm install`；它不建依赖图、不与 workspace 去重、也不验证 bundle 的导出（那是下一次 `loadBundles()` 的事）。`profile sync` 同样只重放 profile 的 `package.json`：只在 `bundles` 里出现、从没写成依赖的 bundle 会被报成解析不到而不是被装上，sync 也不重跑 `engines.newHarness` 检查。`--pm pnpm` 透传但没被测试覆盖，corepack shim 可能尝试下载 pnpm。
 - **engines 是声明，不是硬契约。** 不写 `engines.newHarness` 按设计视为兼容（缺省 workspace bundle 都没声明），所以这个检查只能挡住“声明了不支持”的 bundle，不能把 bundle 钉在某个宿主 API 版本上。
-- **preset 压过 route。** 显式 `--preset`/会话 preset 在场时 profile 的 `route` 行会被丢掉；取值等于缺省的 `route` 行也从不传下去。profile 表达不了“我的 route 加 preset 的工具”。
+- **取值等于缺省的行不传。** 取值等于内置缺省的 `route` 行从不传下去。
 - **严格 config。** 类型不对、未知 config 键、`bundles` 形状不对、`compose` 形状不对都报错；`compose` 里的未知 id 只 warning。没有 schema 版本，也没有迁移。
 - **没有锁。** 两个进程同时写同一个 profile 可能丢更新。
 - **加载时机是进程启动，Web 除外。** CLI 与新进程只读一次 profile；Web 宿主用 `watchProfile()` 监听 `<baseHome>/profiles/<name>/profile.json`，变化时重读 profile 并以同一 session id 重建活跃 harness（重读或重建失败时保留旧 harness、写 stderr，并把失败记进 `/api/profile` 的 `warnings`）。CLI 也监听启动时已存在的 profile 清单，并在两次输入之间按新行重建 harness（沿用同一 session id），重建失败保留旧 harness。已运行的 SDK 会话不会重载。

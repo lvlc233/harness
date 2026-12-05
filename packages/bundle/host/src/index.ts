@@ -35,7 +35,7 @@ import { attachTelemetry } from '@new-harness/telemetry'
 import { SubagentDelegateTool } from '@new-harness/tool-subagent'
 import { TeamTools } from '@new-harness/tool-team'
 
-/** 默认 system prompt；preset 与显式选项都缺席时使用。 */
+/** 默认 system prompt；显式选项缺席时使用。 */
 const DEFAULT_SYSTEM_PROMPT = [
   'You are a coding agent running inside new-harness.',
   'Use the provided tools to inspect and edit files.',
@@ -135,7 +135,7 @@ function rowBudget(
 /**
  * host 行：不依赖已打开会话的宿主集成。
  *
- * 这些行可以读 `state.route` / `state.preset`（core 的 `session` 行产出），
+ * 这些行可以读 `state.route`（core 的 `session` 行产出），
  * 但不能读 `opened` 或 `agent`——那是 {@link sessionRows} 的输入。
  *
  * 带 `configSchema` 的行会消费 `compose` 传进来的 `config`（第三个参数）：行
@@ -163,7 +163,6 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
         route: input.state.route,
         home: input.home,
         root: input.cwd,
-        ...(input.state.preset?.maxSteps === undefined ? {} : { maxSteps: input.state.preset.maxSteps }),
       }))
       input.state.subagents = true
     },
@@ -198,8 +197,7 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     id: 'system-prompt',
     configSchema: SYSTEM_PROMPT_CONFIG_SCHEMA,
     mount: (ctx, input, config) => {
-      const systemText = input.state.preset?.content
-        ?? rowText(config, input.options.systemPrompt)
+      const systemText = rowText(config, input.options.systemPrompt)
         ?? DEFAULT_SYSTEM_PROMPT
       ctx.context.registerSection({
         name: 'harness',

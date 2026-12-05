@@ -42,10 +42,9 @@ async function main(): Promise<void> {
     process.stdout.write(`new-harness-web [options]
 
   --port <n>       listen port (default 4173, 0 = random)
-  --home <dir>     base harness home (default .harness); a non-default profile keeps its sessions/settings/presets/plugins in <home>/profiles/<name>
+  --home <dir>     base harness home (default .harness); a non-default profile keeps its sessions/settings/plugins in <home>/profiles/<name>
   --cwd <dir>      working directory for tools
   --model <name>   model (default deepseek-chat)
-  --preset <name>  system prompt preset
   --profile <name> capability profile from <home>/profiles/<name>/profile.json (default: default)
   --dump-profile   print the resolved profile as JSON and exit
   --title <text>   session title
@@ -74,7 +73,6 @@ async function main(): Promise<void> {
     ...(valueOf(args, '--home') === undefined ? {} : { home: valueOf(args, '--home') }),
     ...(valueOf(args, '--cwd') === undefined ? {} : { cwd: valueOf(args, '--cwd') }),
     ...(valueOf(args, '--model') === undefined ? {} : { route: { provider: 'deepseek', model: valueOf(args, '--model')! } }),
-    ...(valueOf(args, '--preset') === undefined ? {} : { preset: valueOf(args, '--preset') }),
     ...(profileName === DEFAULT_PROFILE_NAME ? {} : { profile: profileName }),
     ...(valueOf(args, '--title') === undefined ? {} : { title: valueOf(args, '--title') }),
     ...(args.includes('--yes') ? { yes: true } : {}),

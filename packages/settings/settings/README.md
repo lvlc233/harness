@@ -1,5 +1,5 @@
 ---
-description: "Persistent host settings at <home>/settings.json: provider, model, preset, and cwd, with strict key validation."
+description: "Persistent host settings at <home>/settings.json: provider, model, and cwd, with strict key validation."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/settings` reads and writes `<home>/settings.json`. Only four string keys are allowed — `provider`, `model`, `preset`, `cwd` — and unknown keys, non-string values, or invalid JSON are errors rather than silently ignored data.
+`@new-harness/settings` reads and writes `<home>/settings.json`. Only three string keys are allowed — `provider`, `model`, `cwd` — and unknown keys, non-string values, or invalid JSON are errors rather than silently ignored data.
 
 ## Table of Contents
 
@@ -28,9 +28,8 @@ English | [中文](README.zh.md)
 ```text
 import { loadSettings, saveSettings, unsetSetting } from '@new-harness/settings'
 
-await saveSettings(home, { model: 'deepseek-chat', preset: 'coder' })
+await saveSettings(home, { model: 'deepseek-chat' })
 await loadSettings(home)
-await unsetSetting(home, 'preset')
 ```
 
 CLI:
@@ -38,16 +37,14 @@ CLI:
 ```sh
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
-npm run chat -- settings unset preset
 ```
 
 ## Understand the implementation
 
-`loadSettings` returns `{}` when the file is absent. Otherwise it parses and validates: the top level must be an object; every key must be one of `SETTING_KEYS`; every value must be a non-empty string. `saveSettings` merges a patch over the current file, validates the result, creates the home directory, and writes pretty JSON. `unsetSetting` removes one key and rewrites the file. Writes go through @new-harness/storage (temp+rename). The CLI reads these settings as defaults for `provider`, `model`, `preset`, and `cwd`; explicit flags still win.
+`loadSettings` returns `{}` when the file is absent. Otherwise it parses and validates: the top level must be an object; every key must be one of `SETTING_KEYS`; every value must be a non-empty string. `saveSettings` merges a patch over the current file, validates the result, creates the home directory, and writes pretty JSON. `unsetSetting` removes one key and rewrites the file. Writes go through @new-harness/storage (temp+rename). The CLI reads these settings as defaults for `provider`, `model`, and `cwd`; explicit flags still win.
 
 ## Further Exploration
 
-- [`@new-harness/preset`](../../preset/preset/README.md) — preset files referenced by the setting.
 - [`@new-harness/home-paths`](../../util/home-paths/README.md) — where the home lives.
 
 ## Model Experience
@@ -58,15 +55,15 @@ Nothing; settings affect which model and prompt the host selects.
 
 ### Token effect
 
-Indirect, through the chosen preset/model.
+Indirect, through the chosen model.
 
 ### KV Cache effect
 
-Changing `preset` changes the system prompt prefix.
+Changing `model` changes which model answers.
 
 ## Known Limitations and Deferred Work
 
-- **Four keys only.** No tool policy, approval rules, MCP list, or UI preferences.
+- **Three keys only.** No tool policy, approval rules, MCP list, or UI preferences.
 - **Strict parsing.** A typo fails the command instead of being ignored.
 - **No schema version.** Future formats will need migration.
 - **No locking.** Concurrent writers can lose an update.

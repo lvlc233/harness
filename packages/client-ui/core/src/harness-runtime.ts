@@ -775,10 +775,6 @@ export type SessionSummary = {
   runCount: number
   latestRunId?: string
   active: boolean
-  /** 创建会话时使用的构成模式名。 */
-  mode?: string
-  /** 会话头里冻结的骨架节点；省略表示默认 react。 */
-  skeleton?: readonly { readonly id?: string; readonly kind?: string }[]
   /** 会话当前的模型选择；`/api/sessions` 不报告时省略。 */
   selection?: SessionModelSelection
   /** 会话是否处于计划状态；`/api/sessions` 不报告时按 false 处理。 */
@@ -792,38 +788,10 @@ type RawSession = {
   title?: unknown
   preview?: unknown
   updatedAt?: unknown
-  preset?: unknown
-  skeleton?: unknown
   provider?: unknown
   model?: unknown
   reasoningEffort?: unknown
   plan?: unknown
-}
-
-/**
- * 从 `/api/sessions` 的原始条目里取出构成模式名与骨架快照。
- * @param raw - 原始条目。
- * @returns 构成模式名与骨架；不合法时省略对应字段。
- */
-function modeFieldsOf(raw: RawSession): { mode?: string; skeleton?: readonly { id?: string; kind?: string }[] } {
-  const mode = typeof raw.preset === 'string' && raw.preset !== '' ? raw.preset : undefined
-  let skeleton: readonly { id?: string; kind?: string }[] | undefined
-  if (Array.isArray(raw.skeleton)) {
-    const nodes: { id?: string; kind?: string }[] = []
-    for (const item of raw.skeleton) {
-      if (item === null || typeof item !== 'object') continue
-      const record = item as Record<string, unknown>
-      nodes.push({
-        ...(typeof record.id === 'string' ? { id: record.id } : {}),
-        ...(typeof record.kind === 'string' ? { kind: record.kind } : {}),
-      })
-    }
-    if (nodes.length > 0) skeleton = nodes
-  }
-  return {
-    ...(mode === undefined ? {} : { mode }),
-    ...(skeleton === undefined ? {} : { skeleton }),
-  }
 }
 
 /**
@@ -869,7 +837,6 @@ export async function listHarnessSessions(
       archived: false,
       pinned: false,
       runCount: 0,
-      ...modeFieldsOf(session),
       ...selectionFieldsOf(session),
       plan: session.plan === true,
       // `/api/sessions` 不报告运行状态。这里的 active 不能拿“当前会话”顶替：
@@ -881,19 +848,15 @@ export async function listHarnessSessions(
 }
 
 /**
- * 新建会话：`POST /api/session` 不带目标即创建；给了 `preset` 时按该构成模式
- * 建。返回的 id 优先取自响应体，缺省时读 `/api/status` 报告的当前会话。
+ * 新建会话：`POST /api/session` 不带目标即创建。返回的 id 优先取自响应体，
+ * 缺省时读 `/api/status` 报告的当前会话。
  * @param workspaceId - 工作区 id。
  * @param title - 会话标题。
- * @param preset - 构成模式名；省略时用服务端默认。
  * @returns 新会话详情。
  */
-export async function createHarnessSession(workspaceId: string, title?: string, preset?: string): Promise<SessionDetail> {
+export async function createHarnessSession(workspaceId: string, title?: string): Promise<SessionDetail> {
   const created = await request<{ sessionId?: string }>('/session', {
     method: 'POST',
-    ...(preset === undefined
-      ? {}
-      : { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ preset }) }),
   })
   let id = typeof created.sessionId === 'string' && created.sessionId !== '' ? created.sessionId : undefined
   if (id === undefined) {
@@ -915,110 +878,7 @@ export async function createHarnessSession(workspaceId: string, title?: string, 
     runCount: 0,
     active: false,
     runIds: [],
-    ...(preset === undefined ? {} : { mode: preset }),
   }
-}
-
-/** `GET /api/modes` 里的一条模式摘要。 */
-export interface ModeSummary {
-  /** 模式名。 */
-  readonly name: string
-  /** 一句话说明。 */
-  readonly description?: string
-  /** 是否来自仓库内置模式。 */
-  readonly builtin: boolean
-  /** 骨架节点数；没有骨架（默认 react）时省略。 */
-  readonly nodes?: number
-}
-
-/** 一份模式的原文。 */
-export interface ModeFile {
-  /** 模式名。 */
-  readonly name: string
-  /** 完整文件内容。 */
-  readonly content: string
-}
-
-/** `POST /api/modes/validate` 返回的解析摘要。 */
-export interface ModeValidation {
-  /** 模式名。 */
-  readonly name: string
-  /** 一句话说明。 */
-  readonly description?: string
-  /** 解析后的节点；省略骨架时为 null。 */
-  readonly skeleton: readonly unknown[] | null
-}
-
-/**
- * 列出模式；内置与文件模式一起返回。
- * @param signal - 取消信号。
- * @returns 模式摘要，保持服务端顺序。
- */
-export async function listModes(signal?: AbortSignal): Promise<ModeSummary[]> {
-  const body = await request<{ modes?: unknown }>('/modes', { signal })
-  const raw = Array.isArray(body.modes) ? body.modes : []
-  const modes: ModeSummary[] = []
-  for (const item of raw) {
-    if (item === null || typeof item !== 'object') continue
-    const record = item as Record<string, unknown>
-    if (typeof record.name !== 'string' || record.name === '') continue
-    modes.push({
-      name: record.name,
-      ...(typeof record.description === 'string' ? { description: record.description } : {}),
-      builtin: record.builtin === true,
-      ...(typeof record.nodes === 'number' && Number.isFinite(record.nodes) ? { nodes: record.nodes } : {}),
-    })
-  }
-  return modes
-}
-
-/**
- * 读取一份模式的原文。
- * @param name - 模式名。
- * @param signal - 取消信号。
- * @returns 模式原文。
- */
-export async function readMode(name: string, signal?: AbortSignal): Promise<ModeFile> {
-  return await request<ModeFile>(`/modes/${encodeURIComponent(name)}`, { signal })
-}
-
-/**
- * 校验一份模式文本；失败时抛错，消息来自服务端的字段级错误。
- * @param name - 模式名。
- * @param content - 完整文件内容。
- * @returns 解析摘要。
- */
-export async function validateMode(name: string, content: string): Promise<ModeValidation> {
-  const body = await request<{ mode?: ModeValidation }>('/modes/validate', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name, content }),
-  })
-  if (body.mode === undefined) throw new Error('模式校验没有返回摘要。')
-  return body.mode
-}
-
-/**
- * 保存一份模式；同名内置模式会被写入的文件覆盖。
- * @param name - 模式名。
- * @param content - 完整文件内容。
- */
-export async function saveMode(name: string, content: string): Promise<void> {
-  await request<unknown>('/modes', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name, content }),
-  })
-}
-
-/**
- * 删除一份模式的磁盘文件；内置模式没有文件时返回 false。
- * @param name - 模式名。
- * @returns 是否删除了文件。
- */
-export async function deleteMode(name: string): Promise<boolean> {
-  const body = await request<{ deleted?: boolean }>(`/modes/${encodeURIComponent(name)}`, { method: 'DELETE' })
-  return body.deleted === true
 }
 
 /** 一个活跃的 subagent。 */
@@ -1031,8 +891,6 @@ export interface SubagentSummary {
   readonly name: string
   /** 嵌套深度。 */
   readonly depth: number
-  /** 子 agent 使用的构成模式名。 */
-  readonly preset?: string
 }
 
 /** 读取活跃 subagent 列表。 */
@@ -1049,7 +907,6 @@ export async function listSubagents(signal?: AbortSignal): Promise<SubagentSumma
       parentId: typeof record.parentId === 'string' ? record.parentId : '',
       name: typeof record.name === 'string' && record.name !== '' ? record.name : record.childId,
       depth: typeof record.depth === 'number' && Number.isFinite(record.depth) ? record.depth : 0,
-      ...(typeof record.preset === 'string' && record.preset !== '' ? { preset: record.preset } : {}),
     })
   }
   return subagents
@@ -1067,26 +924,6 @@ export async function stopSubagent(childId: string): Promise<boolean> {
     body: JSON.stringify({ childId }),
   })
   return body.stopped === true
-}
-
-/** 读取子 agent 的默认构成模式名。 */
-export async function readChildMode(signal?: AbortSignal): Promise<{ defaultPreset?: string }> {
-  const body = await request<{ defaultPreset?: unknown }>('/subagents/mode', { signal })
-  return typeof body.defaultPreset === 'string' && body.defaultPreset !== ''
-    ? { defaultPreset: body.defaultPreset }
-    : {}
-}
-
-/**
- * 设置子 agent 的默认构成模式；传 undefined 表示清空。
- * @param preset - 构成模式名。
- */
-export async function writeChildMode(preset: string | undefined): Promise<void> {
-  await request<unknown>('/subagents/mode', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(preset === undefined ? {} : { preset }),
-  })
 }
 
 /** 一个已加载的插件。 */
@@ -1174,20 +1011,6 @@ export interface UsageModelRow {
   readonly total?: number
 }
 
-/** 一个构成模式节点在会话里的 token 用量。 */
-export interface UsageNodeRow {
-  /** 节点 id；无法归属时为 `(unattributed)`。 */
-  readonly node: string
-  /** 节点类型。 */
-  readonly phase?: string
-  /** 落在该节点的模型调用次数。 */
-  readonly calls: number
-  /** 累计输入 token。 */
-  readonly inputTokens: number
-  /** 累计输出 token。 */
-  readonly outputTokens: number
-}
-
 /** `GET /api/usage` 的会话用量。 */
 export interface UsagePayload {
   /** 载荷版本；当前为 1。 */
@@ -1206,8 +1029,6 @@ export interface UsagePayload {
   readonly total?: number
   /** 按模型的用量。 */
   readonly models: readonly UsageModelRow[]
-  /** 按构成节点的用量。 */
-  readonly byNode: readonly UsageNodeRow[]
   /** 查不到价格的调用数。 */
   readonly unknownCalls: number
 }
@@ -1317,10 +1138,6 @@ export interface HarnessTraceStep extends HarnessTraceSpan {
   readonly kind: 'step'
   /** 1-based 步号。 */
   readonly step: number
-  /** 构成模式节点类型；旧日志/缺 step/start 时省略，不填默认值。 */
-  readonly phase?: 'think' | 'react' | 'gate'
-  /** 骨架节点 id；旧日志/缺 step/start 时省略。 */
-  readonly node?: string
   /** 这一步的模型调用。 */
   readonly models: readonly HarnessTraceModel[]
   /** 这一步请求的工具。 */

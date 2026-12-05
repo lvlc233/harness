@@ -791,12 +791,8 @@ function decodePathSegment(raw: string): string | undefined {
    * 回 404，构建错误则抛出并回 500。省略 `sessionId` 时路由传当前会话 id。
    */
   readonly trace?: (sessionId: string) => Promise<unknown | undefined>
-  /** 列出 agent 模式；提供时启用 `GET /api/modes`。 */
-  readonly listModes?: () => Promise<readonly { name: string; description?: string; builtin?: boolean; nodes?: number }[]>
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
-  readonly switchSession?: (target: { sessionId?: string; preset?: string }) => Promise<{ sessionId: string }>
-  /** 校验一段模式文本；提供时启用 `POST /api/modes/validate`。返回任意可序列化摘要。 */
-  readonly validateMode?: (name: string, content: string) => unknown
+  readonly switchSession?: (target: { sessionId?: string }) => Promise<{ sessionId: string }>
   /** 审批经纪人；提供时启用 SSE approval 与 `POST /api/approval`。 */
   readonly approvalBroker?: ApprovalBroker
   /** 列出已加载插件；提供时启用 `GET /api/plugins`。 */
@@ -821,20 +817,10 @@ function decodePathSegment(raw: string): string | undefined {
   readonly disablePlugin?: (name: string) => Promise<unknown>
   /** 启用一个插件；提供时启用 `POST /api/plugins/enable`。 */
   readonly enablePlugin?: (name: string) => Promise<unknown>
-  /** 读取模式原文；提供时启用 `GET /api/modes/:name`。 */
-  readonly readMode?: (name: string) => Promise<{ name: string; content: string } | undefined>
-  /** 保存模式；提供时启用 `POST /api/modes`。 */
-  readonly saveMode?: (name: string, content: string) => Promise<unknown>
-  /** 删除模式；提供时启用 `DELETE /api/modes/:name`。 */
-  readonly deleteMode?: (name: string) => Promise<boolean>
   /** 列出活跃 subagent；提供时启用 `GET /api/subagents`。 */
-  readonly listSubagents?: () => readonly { childId: string; parentId: string; name: string; depth: number; preset?: string }[]
+  readonly listSubagents?: () => readonly { childId: string; parentId: string; name: string; depth: number }[]
   /** 停止 subagent；提供时启用 `POST /api/subagents/stop`。 */
   readonly stopSubagent?: (childId: string) => Promise<boolean>
-  /** 读取子 agent 默认 mode；提供时启用 `GET /api/subagents/mode`。 */
-  readonly childMode?: () => Promise<{ defaultPreset?: string }>
-  /** 写入子 agent 默认 mode；提供时启用 `POST /api/subagents/mode`。 */
-  readonly setChildMode?: (preset: string | undefined) => Promise<void>
   /** 当前状态；提供时启用 `GET /api/status`。 */
   readonly status?: () => StatusPayload
   /** 模型目录；提供时启用 `GET /api/models`。 */
@@ -1809,69 +1795,6 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           json(response, 200, { sessions: await options.listSessions() })
           return
         }
-        if (request.method === 'GET' && url.pathname === '/api/modes' && options.listModes !== undefined) {
-          json(response, 200, { modes: await options.listModes() })
-          return
-        }
-        if (request.method === 'GET' && url.pathname.startsWith('/api/modes/') && options.readMode !== undefined) {
-          const name = decodeURIComponent(url.pathname.slice('/api/modes/'.length))
-          const mode = await options.readMode(name)
-          if (mode === undefined) {
-            json(response, 404, { error: 'mode not found' })
-            return
-          }
-          json(response, 200, mode)
-          return
-        }
-        if (request.method === 'POST' && url.pathname === '/api/modes/validate' && options.validateMode !== undefined) {
-          try {
-            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { name?: unknown; content?: unknown }
-            if (typeof parsed.name !== 'string' || typeof parsed.content !== 'string') {
-              json(response, 400, { ok: false, error: 'name and content must be strings' })
-              return
-            }
-            json(response, 200, { ok: true, mode: options.validateMode(parsed.name, parsed.content) })
-          } catch (error) {
-            json(response, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
-          }
-          return
-        }
-        if (request.method === 'POST' && url.pathname === '/api/modes' && options.saveMode !== undefined) {
-          try {
-            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { name?: unknown; content?: unknown }
-            if (typeof parsed.name !== 'string' || typeof parsed.content !== 'string') {
-              json(response, 400, { error: 'name and content must be strings' })
-              return
-            }
-            json(response, 200, { mode: await options.saveMode(parsed.name, parsed.content) })
-          } catch (error) {
-            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
-          }
-          return
-        }
-        if (request.method === 'DELETE' && url.pathname.startsWith('/api/modes/') && options.deleteMode !== undefined) {
-          const name = decodeURIComponent(url.pathname.slice('/api/modes/'.length))
-          json(response, 200, { deleted: await options.deleteMode(name) })
-          return
-        }
-        if (request.method === 'GET' && url.pathname === '/api/subagents/mode' && options.childMode !== undefined) {
-          json(response, 200, await options.childMode())
-          return
-        }
-        if (request.method === 'POST' && url.pathname === '/api/subagents/mode' && options.setChildMode !== undefined) {
-          try {
-            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { preset?: unknown }
-            if (parsed.preset !== undefined && (typeof parsed.preset !== 'string' || parsed.preset.length === 0)) {
-              json(response, 400, { error: 'preset must be a non-empty string or omitted' })
-              return
-            }
-            await options.setChildMode(parsed.preset)
-            json(response, 200, { ok: true })
-          } catch (error) {
-            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
-          }
-          return
-        }
         if (request.method === 'GET' && url.pathname === '/api/subagents' && options.listSubagents !== undefined) {
           json(response, 200, { subagents: options.listSubagents() })
           return
@@ -1964,18 +1887,13 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             return
           }
           let sessionId: string | undefined
-          let preset: string | undefined
           let budget: SessionBudget | null | undefined
           try {
             const text = (await bodyOf(request, maxBodyBytes)).trim()
             if (text.length > 0) {
-              const parsed = JSON.parse(text) as { sessionId?: unknown; preset?: unknown; budget?: unknown }
+              const parsed = JSON.parse(text) as { sessionId?: unknown; budget?: unknown }
               if (parsed.sessionId !== undefined && typeof parsed.sessionId !== 'string') {
                 json(response, 400, { error: 'sessionId must be a string' })
-                return
-              }
-              if (parsed.preset !== undefined && typeof parsed.preset !== 'string') {
-                json(response, 400, { error: 'preset must be a string' })
                 return
               }
               if (parsed.budget !== undefined) {
@@ -1983,7 +1901,6 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
                 budget = parsed.budget === null ? null : normalizeSessionBudget(parsed.budget)
               }
               sessionId = parsed.sessionId as string | undefined
-              preset = parsed.preset as string | undefined
             }
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
@@ -1991,7 +1908,6 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           }
           const switched = await options.switchSession({
             ...(sessionId === undefined ? {} : { sessionId }),
-            ...(preset === undefined ? {} : { preset }),
           })
           if (budget === undefined) {
             json(response, 200, switched)

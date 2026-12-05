@@ -57,7 +57,6 @@ Access levels:
 - [`@new-harness/sandbox-local`](../sandbox-local/README.md) — policy gate, Linux bwrap, macOS Seatbelt, full-access and fail-closed providers.
 - [`@new-harness/sandbox-windows-low`](../windows-low/README.md) — the Windows low-integrity/ACL runner.
 - [`@new-harness/shell-local`](../../shell/shell-local/README.md) — calls the sandbox before spawning.
-- [`@new-harness/preset`](../../preset/preset/README.md) — presets may provide `sandboxDeny`.
 
 ## Model Experience
 

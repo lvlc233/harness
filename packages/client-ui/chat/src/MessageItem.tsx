@@ -303,15 +303,6 @@ function AssistantMessage({ item }: { item: MessageOf<'assistant'> }) {
         <div className="assistant-head">
           <span className="assistant-name">Harness</span>
           {model && <span className="assistant-model mono">{model.name}</span>}
-          {item.phase !== undefined && (
-            <span
-              className="chip mono"
-              style={{ height: 16, padding: '0 5px', fontSize: 9.5 }}
-              title={item.phase.node === undefined ? `阶段 ${item.phase.kind}` : `阶段 ${item.phase.kind} · 节点 ${item.phase.node}`}
-            >
-              {item.phase.node === undefined ? item.phase.kind : `${item.phase.kind}:${item.phase.node}`}
-            </span>
-          )}
           {item.streaming && <span className="streaming-dot" title="正在生成" />}
         </div>
         {images.length > 0 && (

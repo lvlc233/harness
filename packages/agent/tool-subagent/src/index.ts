@@ -19,7 +19,6 @@ interface DelegateInput {
   readonly label?: string
   readonly provider?: string
   readonly model?: string
-  readonly preset?: string
 }
 
 /**
@@ -34,13 +33,11 @@ function parseInput(input: unknown): DelegateInput | undefined {
   if (value.label !== undefined && typeof value.label !== 'string') return undefined
   if (value.provider !== undefined && typeof value.provider !== 'string') return undefined
   if (value.model !== undefined && typeof value.model !== 'string') return undefined
-  if (value.preset !== undefined && typeof value.preset !== 'string') return undefined
   return {
     prompt: value.prompt,
     ...(value.label === undefined ? {} : { label: value.label }),
     ...(value.provider === undefined ? {} : { provider: value.provider }),
     ...(value.model === undefined ? {} : { model: value.model }),
-    ...(value.preset === undefined ? {} : { preset: value.preset }),
   }
 }
 
@@ -80,7 +77,6 @@ export class SubagentDelegateTool extends Service {
           label: { type: 'string', description: 'Optional short label for this child.' },
           provider: { type: 'string', description: 'Optional subagent provider name.' },
           model: { type: 'string', description: 'Optional model override for the child.' },
-          preset: { type: 'string', description: 'Optional agent preset for the child.' },
         },
         required: ['prompt'],
         additionalProperties: false,
@@ -106,7 +102,6 @@ export class SubagentDelegateTool extends Service {
             ...(parsed.provider === undefined ? {} : { provider: parsed.provider }),
             ...(parsed.model === undefined ? {} : { route: { model: parsed.model } }),
             ...(parent.sessionId === undefined ? {} : { parentSessionId: parent.sessionId }),
-            ...(parsed.preset === undefined ? {} : { preset: parsed.preset }),
           })
         } catch (error) {
           return { content: `delegate failed: ${describe(error)}`, isError: true }
@@ -138,7 +133,6 @@ export class SubagentDelegateTool extends Service {
         properties: {
           prompt: { type: 'string' },
           label: { type: 'string' },
-          preset: { type: 'string' },
           model: { type: 'string' },
         },
         required: ['prompt'],
@@ -156,7 +150,6 @@ export class SubagentDelegateTool extends Service {
             prompt: parsed.prompt,
             ...(parsed.label === undefined ? {} : { label: parsed.label }),
             ...(parsed.model === undefined ? {} : { route: { model: parsed.model } }),
-            ...(parsed.preset === undefined ? {} : { preset: parsed.preset }),
             ...(parent.sessionId === undefined ? {} : { parentSessionId: parent.sessionId }),
           })
           const result = await activation.result

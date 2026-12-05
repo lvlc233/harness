@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/settings",
-  "description": "Persistent host settings at <home>/settings.json: provider, model, preset, cwd",
+  "description": "Persistent host settings at <home>/settings.json: provider, model, cwd",
   "version": "0.0.0",
   "private": true,
   "type": "module",

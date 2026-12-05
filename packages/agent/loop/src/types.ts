@@ -11,53 +11,6 @@ import type { LlmCallControls, LlmMessage, ModelRoute, ToolSchema } from '@new-h
 import type { RecordId } from '@new-harness/record'
 
 /**
- * 所有可执行节点共有的配置；`stop` 不接受这些字段。
- */
-export interface LoopNodeBase {
-  /** 节点 id，模式内唯一。 */
-  readonly id: string
-  /** 下一个节点 id；省略时走数组里的下一个。 */
-  readonly next?: string
-  /** 覆盖本轮默认 provider；省略时继承绑定路由。 */
-  readonly provider?: string
-  /** 覆盖本轮默认模型；省略时继承绑定路由。 */
-  readonly model?: string
-  /** 该节点的工具可见面；省略时沿用绑定的工具过滤。 */
-  readonly tools?: {
-    /** 只允许的工具名。 */
-    readonly allow?: readonly string[]
-    /** 拒绝的工具名；优先于 allow。 */
-    readonly deny?: readonly string[]
-  }
-  /** 该节点内最多跑几个 step；省略时只受本轮总预算约束。 */
-  readonly maxSteps?: number
-}
-
-/**
- * 构成模式骨架里的一个节点。
- *
- * `think`/`gate` 是一次不提供工具的模型调用（gate 还会按输出路由到后续节点），
- * `react` 是工具循环，`stop` 结束本轮。节点按数组顺序推进，跳转只能向前。
- */
-export type LoopNode =
-  | (LoopNodeBase & {
-    readonly kind: 'think'
-    readonly prompt: string
-  })
-  | (LoopNodeBase & {
-    readonly kind: 'react'
-  })
-  | (LoopNodeBase & {
-    readonly kind: 'gate'
-    readonly prompt: string
-    readonly routes: Readonly<Record<string, string>>
-  })
-  | {
-    readonly id: string
-    readonly kind: 'stop'
-  }
-
-/**
  * 会话 token 预算上限；形状与会话头里的 `SessionBudget` 一致。
  *
  * `maxTotalTokens` 必填；分项上限省略表示不单独限制。判断语义是会话累计：
@@ -121,12 +74,11 @@ export interface ModelSelection {
 export interface LoopBinding {
   /** 本 agent 写入的 record。 */
   readonly record: RecordId
-  /** 模型路由；`selection` 在场时只在它缺席或节点没覆盖时兜底。 */
+  /** 模型路由。 */
   readonly route: ModelRoute
   /**
    * 会话级模型选择；提供时每次请求前读取，切换后下一次请求生效。
-   *
-   * 节点自己的 `provider`/`model` 仍优先于这里的值。省略时固定用 `route`。
+   * 省略时固定用 `route`。
    */
   readonly selection?: ModelSelection
   /**
@@ -138,12 +90,6 @@ export interface LoopBinding {
   readonly controls?: LlmCallControls
   /** 一轮里允许的最大 step 数；缺省 8。 */
   readonly maxSteps?: number
-  /**
-   * 构成模式骨架：节点序列；缺省等价于 `[{ id: 'step1', kind: 'react' }]`。
-   *
-   * 每个节点的每次模型调用都算一个 step，共用 `maxSteps` 预算。
-   */
-  readonly skeleton?: readonly LoopNode[]
   /** 同一步内工具调用的并发上限；缺省由 tools 服务决定。 */
   readonly maxParallelToolCalls?: number
   /**
@@ -167,7 +113,7 @@ export interface LoopBinding {
   readonly budget?: LoopBudgetState
   /** 额外的父 scope key，从远到近；用于子 agent 继承父工具。 */
   readonly scopeParents?: readonly string[]
-  /** 追加到系统消息后的文本；子 agent 的 preset prompt。 */
+  /** 追加到系统消息后的文本；子 agent 的附加 prompt。 */
   readonly systemPrompt?: string
   /**
    * 每请求图片 token 预算；必须是正整数。

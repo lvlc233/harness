@@ -39,12 +39,9 @@ import {
 } from '@new-harness/client-ui-core/format'
 import type { ActivityEvent, Session } from '@new-harness/client-ui-core/types'
 import {
-  listModes,
   listSubagents,
-  readChildMode,
   readHarnessTrace,
   stopSubagent,
-  writeChildMode,
 } from '@new-harness/client-ui-core/harness-runtime'
 import type { HarnessTracePayload, HarnessTraceSpan, SubagentSummary } from '@new-harness/client-ui-core/harness-runtime'
 import { defaultSelection, detailOf, findSpan, flattenTrace, timingOf, traceViewState } from './trace.ts'
@@ -1161,7 +1158,7 @@ function ChangesTab({ session }: { session: Session }) {
 }
 
 /**
- * 子代理面板：列出当前活跃的子 agent、默认子代理构成模式，并可停止某个子 agent。
+ * 子代理面板：列出当前活跃的子 agent，并可停止某个子 agent。
  *
  * 子 agent 在运行中才出现；打开面板后每 3 秒刷新一次，离开即停。
  */
@@ -1169,18 +1166,15 @@ function SubagentsTab() {
   const pushToast = useUIStore((state) => state.pushToast)
   const [subagents, setSubagents] = useState<readonly SubagentSummary[]>([])
   const [selectedChild, setSelectedChild] = useState<string | undefined>(undefined)
-  const [modes, setModes] = useState<readonly string[]>([])
-  const [childMode, setChildMode] = useState('')
   const [error, setError] = useState<string | undefined>(undefined)
 
   useEffect(() => {
     let closed = false
     const load = async (): Promise<void> => {
       try {
-        const [list, child] = await Promise.all([listSubagents(), readChildMode()])
+        const list = await listSubagents()
         if (closed) return
         setSubagents(list)
-        setChildMode(child.defaultPreset ?? '')
         setError(undefined)
       } catch (err) {
         if (!closed) setError(err instanceof Error ? err.message : String(err))
@@ -1196,41 +1190,9 @@ function SubagentsTab() {
     }
   }, [])
 
-  useEffect(() => {
-    void listModes()
-      .then((next) => setModes(next.map((mode) => mode.name)))
-      .catch(() => {})
-  }, [])
-
-  const chooseChildMode = async (name: string): Promise<void> => {
-    setChildMode(name)
-    try {
-      await writeChildMode(name === '' ? undefined : name)
-      pushToast(name === '' ? '子代理默认构成模式已清空' : `子代理默认构成模式：${name}`, 'success')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
-  }
-
   return (
     <div className="inspector-scroll">
       <div className="inspector-section-head" style={{ marginTop: 0 }}>
-        <span className="eyebrow">DEFAULT CHILD PRESET</span>
-      </div>
-      <select
-        value={childMode}
-        onChange={(event) => {
-          void chooseChildMode(event.target.value)
-        }}
-        style={{ width: '100%', marginBottom: 4 }}
-      >
-        <option value="">服务端默认</option>
-        {modes.map((name) => (
-          <option key={name} value={name}>{name}</option>
-        ))}
-      </select>
-
-      <div className="inspector-section-head" style={{ marginTop: 18 }}>
         <span className="eyebrow">ACTIVE SUBAGENTS</span>
         <span className="chip mono">{subagents.length}</span>
       </div>

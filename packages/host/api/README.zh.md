@@ -38,7 +38,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 路由：
 
 - `GET /api/session` → `{ sessionId, home, selection, plan }`（会话有 token 预算时额外带 `budget` 与 `usage`）；`selection` 是该会话当前的 `{ provider, model, reasoningEffort? }`，`plan` 是计划是否激活；
-- `POST /api/session`，body `{ sessionId?, preset?, budget? }` → 在提供 `switchSession` 时切换或新建会话。`budget` 在切换前校验，给了就通过 `Harness.setBudget()` 应用到新会话（写进它的会话头）；响应是宿主的切换结果，带预算时额外带 `budget`/`usage`。坏预算 `400`；
+- `POST /api/session`，body `{ sessionId?, budget? }` → 在提供 `switchSession` 时切换或新建会话。`budget` 在切换前校验，给了就通过 `Harness.setBudget()` 应用到新会话（写进它的会话头）；响应是宿主的切换结果，带预算时额外带 `budget`/`usage`。坏预算 `400`；
 - `POST /api/session/budget`，body `{ budget: { maxTotalTokens, maxInputTokens?, maxOutputTokens? } | null }` → `{ sessionId, budget?, usage }`：设置或清除会话预算（`null` 清除）。缺 `budget`、未知字段、缺 `maxTotalTokens` 或非正整数 `400`；写会话头失败 `500`；
 - `POST /api/session/model`，body `{ provider, model, reasoningEffort? }` → `{ selection }`：切换既有会话的模型选择。缺 `provider`/`model`、或 `reasoningEffort` 为空串时 `400`；会话没打开时 `404`；写会话头失败时 `500`。运行中允许切换：切换从下一次模型请求生效，正在流式执行的请求保持启动时的选择；
 - `POST /api/session/plan`，body `{ active: boolean }` → `{ sessionId, plan }`：切换会话的计划。`active` 不是布尔值 `400`，会话没打开 `404`，写会话头失败 `500`。运行中允许切换：从下一次请求生效（系统提示词多/少一段计划策略；工具目录不变）；
@@ -63,7 +63,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `POST /api/approval`，body `{ id, allow }` → `{ resolved }`（提供 broker 时）。同一份挂起表同时服务命令审批与计划评审：命令提示带 `command`/`cwd`，计划评审提示带 `kind: 'plan'` 与计划原文，两种都用 `allow: true` 表示允许/批准。body 按 JSON 解析（格式错 → `400`）；挂起项绑定了会话时，请求必须用 `x-session-id`（或 `?sessionId=`）带上同一会话。id 是随机 UUID，不是自增序号。跨站写在进入这个处理器之前已被拒绝（见 host README 的威胁模型）；这里不再检查 content-type，因为 Origin 层已经覆盖浏览器的表单提交；
 - `GET /api/status` → 宿主状态载荷（提供 `status` 时）；`plan` 字段存在时表示当前会话的计划；当前会话有 token 预算时，响应额外带 `budget` 与 `usage`（`{ inputTokens, outputTokens, totalTokens }`）——没设预算的宿主保持旧形状；
 - `GET /api/models` → 宿主模型目录（提供 `models` 时）：`{ schemaVersion, default, primaryRoutes, selection?, providers?, llmWarnings? }`，其中 `selection` 是当前会话的模型选择（与 `default` 不同：`default` 是配置面的默认路由），`providers` 为 `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`，`llmWarnings` 为该 profile 的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时是空数组）；宿主把自己的 LLM 注册表与配置诊断投影成这两个形状，没有对应信息时省略 `providers`/`llmWarnings`；
-- `GET /api/usage` → `{ schemaVersion, sessionId, calls, inputTokens, outputTokens, currency?, total?, models, byNode, unknownCalls }`（提供 `usage` 时）。`byNode` 把每次模型调用的 usage 归到骨架节点（`step/start.node` + `assistant/message.usage`）；没有价格条目的模型不给 `total`，调用数计进 `unknownCalls`；
+- `GET /api/usage` → `{ schemaVersion, sessionId, calls, inputTokens, outputTokens, currency?, total?, models, byNode, unknownCalls }`（提供 `usage` 时）。没有价格条目的模型不给 `total`，调用数计进 `unknownCalls`；
 - `GET /api/history` → `{ turns }`，取自宿主的 `history` 回调；
 - `GET /api/tree?path=<dir>` → 一层目录（`entries`、`truncated`，提供 `tree` 时）；
 - `GET /api/file?path=<file>` → `{ text }`（提供 `file` 时）。

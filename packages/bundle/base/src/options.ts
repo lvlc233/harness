@@ -1,5 +1,5 @@
 /**
- * 入口选项的唯一合成点：route / generation / preset / retries / sandbox / cwd 的
+ * 入口选项的唯一合成点：route / generation / retries / sandbox / cwd 的
  * 优先级只在 `resolveHarnessOptions()` 里实现一次。
  *
  * 三个来源，从低到高：profile 的 `rows`（能力行）、`settings.json`、入口显式输入
@@ -7,8 +7,6 @@
  * 可选层：只有 CLI 系入口（`chat` / `run` / `tui`）会传，Web 与 SDK/headless 不读
  * `settings.json`，传 undefined 即跳过这一层。
  *
- * `preset` 是同一组字段内部的规则而不是新一层：preset 在场时 profile 的 `route`
- * 行让位（由 preset 决定模型），显式 route（provider/model）仍然压过 preset。
  * `llm.json` 的 provider 默认与模型元数据默认在 `ctx.llm.prepareCall()` 里合并，
  * 不在本模块展开。
  *
@@ -35,8 +33,6 @@ export interface HarnessSettingsLayer {
   readonly provider?: string
   /** 用户默认模型。 */
   readonly model?: string
-  /** 用户默认 preset。 */
-  readonly preset?: string
   /** 用户默认工作目录。 */
   readonly cwd?: string
 }
@@ -52,8 +48,6 @@ export interface HarnessExplicitLayer {
   readonly provider?: string
   /** 显式模型。 */
   readonly model?: string
-  /** 显式 preset。 */
-  readonly preset?: string
   /** 显式工作目录。 */
   readonly cwd?: string
   /** 显式推理力度。 */
@@ -102,20 +96,16 @@ export interface HarnessAssemblyInput {
  * 解析最终路由。
  *
  * 显式 provider/model 一定生效，缺的一侧回落到 profile 或 createHarness 缺省。
- * 没有显式值时，只有非缺省的 profile route 才传下去：传一个等于缺省的 route
- * 会让 createHarness 跳过 preset 自带的 provider/model。preset 在场时 profile
- * route 让位，由 preset 决定模型。
+ * 没有显式值时，只有非缺省的 profile route 才传下去。
  *
  * @param provider - 显式 provider。
  * @param model - 显式模型。
- * @param preset - 最终 preset 名。
  * @param profileRoute - profile 的 route 行。
  * @returns 要传给 createHarness 的 route；交给缺省时为 undefined。
  */
 function resolveRoute(
   provider: string | undefined,
   model: string | undefined,
-  preset: string | undefined,
   profileRoute: ProfileRoute | undefined,
 ): HarnessOptions['route'] {
   if (provider !== undefined || model !== undefined) {
@@ -124,7 +114,7 @@ function resolveRoute(
       model: model ?? profileRoute?.model ?? DEFAULT_ROUTE.model,
     }
   }
-  if (preset !== undefined || profileRoute === undefined) return undefined
+  if (profileRoute === undefined) return undefined
   if (
     profileRoute.provider === DEFAULT_ROUTE.provider
     && profileRoute.model === DEFAULT_ROUTE.model
@@ -183,7 +173,6 @@ function harnessExplicit(options: HarnessOptions): HarnessExplicitLayer {
   return {
     ...(options.route?.provider === undefined ? {} : { provider: options.route.provider }),
     ...(options.route?.model === undefined ? {} : { model: options.route.model }),
-    ...(options.preset === undefined ? {} : { preset: options.preset }),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     ...(generation?.reasoningEffort === undefined ? {} : { reasoningEffort: generation.reasoningEffort }),
     ...(generation?.maxTokens === undefined ? {} : { maxTokens: generation.maxTokens }),
@@ -214,16 +203,13 @@ export function resolveHarnessOptions(input: HarnessAssemblyInput = {}): Harness
   const {
     route: profileRoute,
     generation: profileGeneration,
-    preset: profilePreset,
     ...capabilityOptions
   } = capabilities
   const settings = input.settings
   const explicit = input.explicit ?? {}
-  const preset = explicit.preset ?? settings?.preset ?? profilePreset
   const route = resolveRoute(
     explicit.provider ?? settings?.provider,
     explicit.model ?? settings?.model,
-    preset,
     profileRoute,
   )
   const generation = resolveGeneration(explicit, profileGeneration)
@@ -235,7 +221,6 @@ export function resolveHarnessOptions(input: HarnessAssemblyInput = {}): Harness
     ...capabilityOptions,
     ...(route === undefined ? {} : { route }),
     ...(generation === undefined ? {} : { generation }),
-    ...(preset === undefined ? {} : { preset }),
     ...(cwd === undefined ? {} : { cwd }),
     ...(explicit.home === undefined ? {} : { home: explicit.home }),
     ...(retries === undefined ? {} : { retries }),
@@ -253,7 +238,6 @@ export function resolveHarnessOptions(input: HarnessAssemblyInput = {}): Harness
 const RESOLVED_KEYS: ReadonlySet<string> = new Set([
   'route',
   'generation',
-  'preset',
   'cwd',
   'retries',
   'sandbox',
@@ -268,7 +252,7 @@ const RESOLVED_KEYS: ReadonlySet<string> = new Set([
  * 的选项既可能是已经解析过的入口结果，也可能只有 `{ profile }`。前者幂等
  * （重算得到同一份值），后者补上 profile 行的能力开关与 route/generation。
  *
- * `route` / `generation` / `preset` / `cwd` / `retries` / `sandbox` / `home` 由
+ * `route` / `generation` / `cwd` / `retries` / `sandbox` / `home` 由
  * {@link resolveHarnessOptions} 负责（显式层 → profile 的逐字段回落），不在这里
  * 用原始值覆盖，否则 `generation` 只写一个字段时会把 profile 的其余字段盖掉。
  * 其余键（approve / ask / search / guard / llmFactory / 能力开关）原样保留。

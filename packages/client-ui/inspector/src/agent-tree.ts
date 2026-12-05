@@ -1,7 +1,7 @@
 /**
  * Agent 树/DAG 的纯逻辑：把 `/api/subagents` 的扁平列表按 parentId 组装成树。
  *
- * 输入形状是 `{ childId, parentId, name, depth, preset? }`。根是 parentId 不在列表
+ * 输入形状是 `{ childId, parentId, name, depth? }`。根是 parentId 不在列表
  * 里的节点（顶层子代理的父是主 agent，通常不在列表里）；兄弟按 name、childId 稳定
  * 排序。parentId 是权威：节点的实际深度由父链推导，声明的 depth 只用于根节点基准
  * 与异常报告——不一致时以 parentId 为准并记一条 issue，不静默改数据。
@@ -27,8 +27,6 @@ export interface AgentTreeInput {
   readonly name: string
   /** 服务端声明的嵌套深度；根通常为 1（父是主 agent）。 */
   readonly depth: number
-  /** 子 agent 使用的构成模式名。 */
-  readonly preset?: string
 }
 
 /** 结构异常的类型。 */

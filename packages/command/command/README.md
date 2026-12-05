@@ -51,7 +51,6 @@ CLI: `/review src/a.ts`, `/commands` lists them.
 ## Further Exploration
 
 - [`@new-harness/cli`](../../../apps/cli/README.md) — slash-command handling.
-- [`@new-harness/preset`](../../preset/preset/README.md) — system prompt presets, a different layer.
 
 ## Model Experience
 

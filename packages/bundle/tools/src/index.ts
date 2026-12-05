@@ -209,9 +209,7 @@ function mountOsSandbox(
 /**
  * tools 行：能力 provider 与工具插件。
  *
- * 所有行读 `input.cwd` / `input.home` / `input.options`；`sandbox` 行还读
- * `state.preset`（preset 的 `sandboxDeny` 是选项缺省的后备），所以入口必须先
- * 跑完 core 包的 `session` 行再挂这一批。
+ * 所有行读 `input.cwd` / `input.home` / `input.options`。
  *
  * 带 `configSchema` 的行会消费 `compose` 传进来的 `config`（第三个参数）：行
  * config 优先，没写的字段回落到 `input.options`，因此不传 profile 时行为与
@@ -351,7 +349,7 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     configSchema: BROWSER_CONFIG_SCHEMA,
     mount: (ctx, _input, config) => {
       if (!rowEnabled(config, true)) return
-      // provider 行可能被 preset/profile 单独禁用；没有 ctx.browser 时静默跳过，
+      // provider 行可能被 profile 单独禁用；没有 ctx.browser 时静默跳过，
       // 不声明 browser_* 工具，而不是让整个 harness 起不来。
       if (ctx.browser === undefined) return
       return mountBrowserTools(ctx, {
@@ -366,16 +364,16 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     mount: (ctx, input, config) => {
       const kind = config?.kind
       if (kind === 'os') {
-        // deny 对 OS provider 同语义：行 config 优先，没写时回落到选项，再回落到 preset。
-        const deny = sandboxDeny(config, input.options.sandboxDeny) ?? input.state.preset?.sandboxDeny
+        // deny 对 OS provider 同语义：行 config 优先，没写时回落到选项。
+        const deny = sandboxDeny(config, input.options.sandboxDeny)
         mountOsSandbox(ctx, input.cwd, sandboxAccessFromRow(config), deny)
         return
       }
       const access = sandboxAccess(config, input.options.sandbox)
       if (access === false) return
-      // deny 对两种实现同语义：行 config 优先，没写时回落到选项，再回落到 preset。
+      // deny 对两种实现同语义：行 config 优先，没写时回落到选项。
       // windows-low 只限制写、不限制命令，护栏不能只在 local 分支生效。
-      const deny = sandboxDeny(config, input.options.sandboxDeny) ?? input.state.preset?.sandboxDeny
+      const deny = sandboxDeny(config, input.options.sandboxDeny)
       if (access === 'windows-low') {
         new WindowsLowSandboxProvider(ctx, {
           root: input.cwd,

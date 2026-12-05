@@ -1,5 +1,5 @@
 /**
- * 宿主设置：`<home>/settings.json` 里保存默认 provider/model/preset/cwd。
+ * 宿主设置：`<home>/settings.json` 里保存默认 provider/model/cwd。
  *
  * 只认识少量键；未知键直接报错，避免拼写错误被静默忽略。加载失败（JSON
  * 损坏或类型不对）也报错，不做兜底猜测。
@@ -16,14 +16,12 @@ export interface Settings {
   readonly provider?: string
   /** 默认模型名。 */
   readonly model?: string
-  /** 默认 preset 名。 */
-  readonly preset?: string
   /** 默认工作目录。 */
   readonly cwd?: string
 }
 
 /** 允许的键。 */
-export const SETTING_KEYS = ['provider', 'model', 'preset', 'cwd'] as const
+export const SETTING_KEYS = ['provider', 'model', 'cwd'] as const
 
 const KEYS = SETTING_KEYS
 
@@ -48,7 +46,6 @@ function validate(raw: unknown): Settings {
   return Object.freeze({
     ...(value.provider === undefined ? {} : { provider: value.provider as string }),
     ...(value.model === undefined ? {} : { model: value.model as string }),
-    ...(value.preset === undefined ? {} : { preset: value.preset as string }),
     ...(value.cwd === undefined ? {} : { cwd: value.cwd as string }),
   })
 }

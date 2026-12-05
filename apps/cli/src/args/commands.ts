@@ -4,7 +4,7 @@
  * @module @new-harness/cli/args/commands
  */
 
-import type { AttachmentsArgs, BrowserArgs, EvalArgs, ExportArgs, ForkArgs, JobsArgs, ModesArgs, PluginsArgs, ProfileArgs, ProvidersArgs, ReplayArgs, RpcArgs, SearchArgs, SessionsArgs, SettingsArgs, TasksArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
+import type { AttachmentsArgs, BrowserArgs, EvalArgs, ExportArgs, ForkArgs, JobsArgs, PluginsArgs, ProfileArgs, ProvidersArgs, ReplayArgs, RpcArgs, SearchArgs, SessionsArgs, SettingsArgs, TasksArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
 
 /**
  * 解析 browser 参数：`browser open <url>` 或 `browser shot <url> [--out <file>]`。
@@ -323,45 +323,6 @@ export function parseFork(rest: readonly string[]): ForkArgs {
       ...(home === undefined ? {} : { home }),
       ...(profile === undefined ? {} : { profile }),
     }
-}
-
-export function parseModes(rest: readonly string[]): ModesArgs {
-  let home: string | undefined
-  let profile: string | undefined
-  let json = false
-  const positionals: string[] = []
-  for (let index = 0; index < rest.length; index += 1) {
-    const flag = rest[index]!
-    if (flag === '--home' || flag === '--profile') {
-      const next = rest[index + 1]
-      if (next === undefined) throw new Error(`option "${flag}" needs a value`)
-      if (flag === '--home') home = next
-      else profile = next
-      index += 1
-    } else if (flag === '--json') {
-      json = true
-    } else if (flag.startsWith('-')) {
-      throw new Error(`unknown option "${flag}" for modes`)
-    } else {
-      positionals.push(flag)
-    }
-  }
-  const action = positionals[0] ?? 'list'
-  if (action !== 'list' && action !== 'show' && action !== 'validate' && action !== 'use') {
-    throw new Error(`unknown modes action "${action}"; expected list, show, validate or use`)
-  }
-  const name = positionals[1]
-  if (action === 'list' && name !== undefined) throw new Error('modes list takes no mode name')
-  if (action !== 'list' && name === undefined) throw new Error(`modes ${action} needs a mode name`)
-  if (positionals.length > 2) throw new Error(`unexpected argument "${positionals[2]}"`)
-  return {
-    command: 'modes',
-    action,
-    json,
-    ...(name === undefined ? {} : { name }),
-    ...(home === undefined ? {} : { home }),
-    ...(profile === undefined ? {} : { profile }),
-  }
 }
 
 export function parseProviders(rest: readonly string[]): ProvidersArgs {

@@ -4,7 +4,7 @@
  *
  * 行的内容在 bundle 包里（`@new-harness/bundle-core` 等）；这里只保留入口职责：
  * 解析 `cwd` / `home`、按 profile 的 `bundles` 加载行、按 `compose` 打补丁、按
- * 顺序应用、打开或恢复会话、按 preset 建 agent、把结果包成 `Harness`。不传
+ * 顺序应用、打开或恢复会话、建 agent、把结果包成 `Harness`。不传
  * profile 时 bundle 顺序是 core → tools → host，与切片 1 的硬编码顺序一致。
  *
  * LLM 侧按描述符挂载 deepseek、anthropic 与 openai 兼容三个 provider，再读
@@ -25,12 +25,9 @@ import { resolveHarnessHome } from '@new-harness/home-paths'
 import type { ModelRoute } from '@new-harness/llm'
 import type { LoopBudgetState } from '@new-harness/loop'
 import type { PluginInfo } from '@new-harness/plugin'
-import { getPreset } from '@new-harness/preset'
-import type { Preset } from '@new-harness/preset'
-import { listSessions, readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { join } from 'node:path'
 import { DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, applyRows, loadBundles, profileOverrides, resolveComposeRows, sandboxAccessFromConfig } from '@new-harness/profile'
-import type { ComposeOverride, RowMount } from '@new-harness/profile'
+import type { RowMount } from '@new-harness/profile'
 import type { Record, RecordEvent } from '@new-harness/record'
 import { scopeOf } from '@new-harness/scope'
 import { normalizeSessionBudget } from '@new-harness/session-persistence'
@@ -227,8 +224,6 @@ export interface ComposedHarness {
   readonly home: string
   /** 解析出的模型路由。 */
   readonly route: ModelRoute
-  /** 解析出的 preset；没有时为 undefined。 */
-  readonly preset?: Preset
   /** 要打开或恢复的会话 id；没有时新建。 */
   readonly requestedSession?: string
   /** provider 配置诊断。 */
@@ -283,68 +278,11 @@ function effectiveOptions<R>(options: HarnessOptions, rows: readonly RowMount<R>
 }
 
 /**
- * 找本次组装要用的模式：显式 preset 优先；恢复会话时回落到会话头记录的
- * preset。这里只用于在挂行之前拿到 `rows` 覆盖，模式本身仍由 core 的 session
- * 行加载（两处读同一个文件，错误语义与返回的 `Preset` 一致）。
- * @param options - 已合成的入口选项。
- * @param home - harness home。
- * @returns 模式；没有指定/恢复不到时 undefined。
- */
-async function requestedPreset(options: HarnessOptions, home: string): Promise<Preset | undefined> {
-  let name = options.preset
-  if (name === undefined && (options.sessionId !== undefined || options.resume === true)) {
-    const sessionId = options.sessionId ?? (await listSessions(home))[0]?.id
-    if (sessionId !== undefined) {
-      try {
-        name = (await readSessionMeta(home, sessionId)).preset
-      } catch {
-        // 坏会话头由 core 的 session 行在挂载时明确报错；这里不替它猜。
-      }
-    }
-  }
-  return name === undefined ? undefined : await getPreset(home, name)
-}
-
-/**
- * 把模式的 `rows` 折成 compose 覆盖。profile 的覆盖先应用，这里返回的覆盖
- * 排在后面，因此模式最后覆盖。重复 id 记 warning，最后一次声明生效。
- * @param preset - 当前模式。
- * @returns 覆盖与组装期 warning。
- */
-function presetOverrides(preset: Preset | undefined): {
-  readonly overrides: readonly ComposeOverride[]
-  readonly enabled: ReadonlySet<string>
-  readonly warnings: readonly string[]
-} {
-  if (preset?.rows === undefined || preset.rows.length === 0) {
-    return { overrides: [], enabled: new Set(), warnings: [] }
-  }
-  const overrides: ComposeOverride[] = []
-  const warnings: string[] = []
-  const enabled = new Set<string>()
-  const seen = new Set<string>()
-  for (const row of preset.rows) {
-    if (seen.has(row.id)) {
-      warnings.push(`preset "${preset.name}": duplicate row "${row.id}"; last declaration wins`)
-    }
-    seen.add(row.id)
-    if (row.disabled === false) enabled.add(row.id)
-    else enabled.delete(row.id)
-    overrides.push({
-      id: row.id,
-      ...(row.disabled === true ? { disabled: true } : {}),
-      ...(row.config === undefined ? {} : { config: row.config }),
-    })
-  }
-  return { overrides, enabled, warnings }
-}
-
-/**
  * 按 profile 的 `bundles` / `compose` 把行挂进 context，不打开会话也不建 agent。
  *
  * bundle 名缺省或为空时用 {@link DEFAULT_BUNDLE_NAMES}（core → tools → host），
- * 顺序就是拆分前单函数的挂载顺序：core 的 `session` 行先解析出路由与 preset，
- * tools 行才读得到 `state.preset`，host 行最后挂系统提示、插件与压缩。
+ * 顺序就是拆分前单函数的挂载顺序：core 的 `session` 行先解析出路由，
+ * host 行最后挂系统提示、插件与压缩。
  *
  * profile 的覆盖链由 `profileOverrides()` 给出：`rows[]` 的 `config` / `disabled`
  * 先打，`compose` 后打（同 id 时 `compose` 胜），因此 `disabled` 能删掉任意
@@ -373,19 +311,9 @@ export async function composeHarness(
   const profileDir = resolvedOptions.profile?.dir
     ?? join(home, 'profiles', resolvedOptions.profile?.name ?? DEFAULT_PROFILE_NAME)
   const bundles = await loadBundles<BaseComposeInput, SessionComposeInput>(names, { baseDir: profileDir })
-  // profile 先、模式 rows 后：模式比 profile 更具体，最后覆盖。未知 row / 坏
-  // config 的诊断由 compose / 模式解析各自给出，不静默吞。
-  const presetForRows = await requestedPreset(resolvedOptions, home)
-  const presetRows = presetOverrides(presetForRows)
   const profileChain = profileOverrides(bundles, resolvedOptions.profile)
-    // 模式显式 `disabled: false` 是比 profile 更具体的启用意图：先摘掉 profile
-    // 里对同一行的 disabled，避免行在应用模式覆盖之前就被删除。
-    .filter((override) => !(override.disabled === true && presetRows.enabled.has(override.id)))
-  const composed = resolveComposeRows(bundles, [
-    ...profileChain,
-    ...presetRows.overrides,
-  ])
-  const composeWarnings = [...composed.warnings, ...presetRows.warnings]
+  const composed = resolveComposeRows(bundles, profileChain)
+  const composeWarnings = composed.warnings
   // 行 config 折回选项必须在 applyRows 之前：行按 config 优先挂，读选项的行
   // （subprocess）也要看到同一个值。
   const input = createComposeInput(effectiveOptions(resolvedOptions, composed.rows), cwd, home)
@@ -396,7 +324,6 @@ export async function composeHarness(
     cwd: input.cwd,
     home: input.home,
     route: input.state.route,
-    ...(input.state.preset === undefined ? {} : { preset: input.state.preset }),
     ...(input.state.requestedSession === undefined ? {} : { requestedSession: input.state.requestedSession }),
     llmWarnings: input.state.llmWarnings,
     composeWarnings,
@@ -451,8 +378,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     await persistence.updateMeta(opened.sessionId, {
       provider: composed.route.provider,
       model: composed.route.model,
-      ...(composed.preset?.name === undefined ? {} : { preset: composed.preset.name }),
-      ...(composed.preset?.skeleton === undefined ? {} : { skeleton: composed.preset.skeleton }),
     })
   }
   // 预算：显式选项优先并写回会话头；没有显式值时沿用恢复出来的预算。
@@ -490,24 +415,12 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
   })
   const harnessScope = ctx.scopes.root()
-  const preset = composed.preset
   const agent = await ctx.agents.create({
     parent: harnessScope,
     setup: (agentCtx, created) => {
       const scopeKey = scopeOf(agentCtx)?.key ?? String(created.id)
       const scoped = new ScopedTools(ctx.tools, scopeKey, [harnessScope.key])
       ;(created as typeof created & { scopedTools?: ScopedTools }).scopedTools = scoped
-      if (preset?.tools !== undefined) {
-        const fallback = preset.tools.fallback ?? 'deny'
-        if (fallback === 'allow') {
-          if (preset.tools.deny !== undefined) scoped.restrict({ deny: preset.tools.deny })
-        } else {
-          scoped.restrict({
-            allow: preset.tools.allow ?? [],
-            ...(preset.tools.deny === undefined ? {} : { deny: preset.tools.deny }),
-          })
-        }
-      }
     },
     driver: {
       record: opened.record.id,
@@ -518,8 +431,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
         ? {}
         : { controls: composed.input.options.generation }),
       ...(composed.compact === undefined ? {} : { compact: composed.compact }),
-      ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
-      ...(preset?.skeleton === undefined ? {} : { skeleton: preset.skeleton }),
       // loop 每步读这个对象：limits 可被 setBudget 更新，used 由 loop 累加。
       budget: budgetState,
     },

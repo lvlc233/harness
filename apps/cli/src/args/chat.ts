@@ -29,7 +29,6 @@ export function parseChat(rest: readonly string[]): ChatArgs {
   let cwd: string | undefined
   let home: string | undefined
   let title: string | undefined
-  let preset: string | undefined
   let readOnlyTools = false
   let telemetry = false
   let retries: number | undefined
@@ -103,9 +102,6 @@ export function parseChat(rest: readonly string[]): ChatArgs {
       case '--title':
         title = next()
         break
-      case '--preset':
-        preset = next()
-        break
       case '--read-only-tools':
         readOnlyTools = true
         break
@@ -165,7 +161,6 @@ export function parseChat(rest: readonly string[]): ChatArgs {
     ...(cwd === undefined ? {} : { cwd }),
     ...(home === undefined ? {} : { home }),
     ...(title === undefined ? {} : { title }),
-    ...(preset === undefined ? {} : { preset }),
     readOnlyTools,
     telemetry,
     ...(retries === undefined ? {} : { retries }),

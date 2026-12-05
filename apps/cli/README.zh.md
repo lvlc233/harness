@@ -10,7 +10,7 @@
 
 ```sh
 npm run chat
-npm run chat -- --resume        # 恢复最近会话及其记录的模式
+npm run chat -- --resume        # 恢复最近会话
 npm run chat -- --session my-session
 npm run chat -- --cwd ./project --home ./.harness
 npm run chat -- --profile coder
@@ -36,11 +36,6 @@ npm run chat -- replay           # 最近更新的会话
 npm run chat -- replay <id> --json
 npm run chat -- eval run tests/fixtures
 npm run chat -- eval run tests/fixtures --json
-npm run chat -- modes
-npm run chat -- modes show think-gate
-npm run chat -- modes validate plan-execute
-npm run chat -- modes use think-gate
-npm run chat -- modes --json
 npm run chat -- fork <id> [--seq <seq>|--at <seq>]
 npm run chat -- plugins list --json
 npm run chat -- plugins install ./my-plugin
@@ -64,8 +59,6 @@ npm run chat -- browser shot https://example.com/ --out example.png
 
 第一次真实对话前设置 `DEEPSEEK_API_KEY`。工作目录及其祖先的 `AGENTS.md` 会进入 system prompt。agent 可以读写文件，并在每次 shell 命令前询问。
 
-`modes show`（文本与 `--json`）除了骨架外还展示模式级能力行覆盖 `rows`：`id`、`disabled`、`config`；`modes list --json` 与 `modes validate --json` 同样带 `rows`。非法 rows 在读取/校验模式时报错，未知 row id 留给组装期的 `composeWarnings`。
-
 ### Profile 入口
 
 `new-harness <profile>`（本仓库里是 `npm run chat -- <profile>`）先读 profile，再按它的 `entry` 启动；`chat` 是缺省。已知子命令优先于 profile 名，所以 `chat`、`run`、`sessions` 这些名字仍只能用 `--profile <name>` 选择：
@@ -73,7 +66,7 @@ npm run chat -- browser shot https://example.com/ --out example.png
 | `entry` | 启动什么 | 透传的额外选项 |
 |---|---|---|
 | `chat`（缺省） | 终端 REPL，等同 `chat --profile <name>` | 全部 chat 选项 |
-| `web` | `@new-harness/web` 的 `startWebHost()`；打印 URL 并保持运行到 SIGINT/SIGTERM | `--port <n>`、`--token <secret>`、`--yes`、`--model`、`--preset`、`--title` |
+| `web` | `@new-harness/web` 的 `startWebHost()`；打印 URL 并保持运行到 SIGINT/SIGTERM | `--port <n>`、`--token <secret>`、`--yes`、`--model`、`--title` |
 | `headless` | `@new-harness/headless` 的 `runOnce()`，剩余位置参数拼成一条 prompt，打印最终文本 | `--yes` |
 | `sdk` | `@new-harness/sdk` 的 `createClient()` 加一行式 REPL：流式打印 delta，`/exit` 退出；stdin 不是 TTY 时直接退出 | — |
 | `acp` | 什么都不起：以退出码 1 报 `profile entry "acp" is not available in this build` | — |
@@ -130,8 +123,7 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 | `--cwd <dir>` | 文件工具的工作目录 |
 | `--home <dir>` | base harness home，默认 `.harness` |
 | `--title <text>` | 新建或恢复会话的显示标题 |
-| `--preset <name>` | 使用 `<home>/presets/<name>.md` 的 agent 模式（prompt、模型、工具、只读） |
-| `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default`；非默认 profile 的会话、设置、presets、commands 与插件数据都放在 `<home>/profiles/<name>` |
+| `--profile <name>` | 从 `<home>/profiles/<name>/profile.json` 选择能力 profile，默认 `default`；非默认 profile 的会话、设置、commands 与插件数据都放在 `<home>/profiles/<name>` |
 | `--dump-profile` | 打印解析后的 profile `{ name, entry, dir, bundles, compose, rows, warnings }` 并以 0 退出（只读清单，不加载 bundle） |
 | `--dump-config` | 加载 profile 的 bundle，打印组合后的行配置 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }` 并以 0 退出；`rows` 保持 `disabled`/`insert` 之后的挂载顺序 |
 | `--dump-config-schema` | 加载 bundle，打印 `profile.json` 的 draft 2020-12 JSON Schema（`entry` 来自 `PROFILE_ENTRIES`；每个能力行与每个已加载 bundle 行各一个 `id` 钉住的分支，`config` 用该行字段级 schema / `configSchema`；未知行/compose id 不匹配任何分支，拼错会被拒绝而不是接受任意对象）并以 0 退出 |
@@ -167,7 +159,7 @@ cost  4 USD
 
 `new-harness browser open <url> [--json]` 用本机 headless Edge/Chrome 打开一个 http(s) 地址，打印页面标题、最终地址与可见正文（正文在 8000 字符处截断并标 `[truncated]`）；`--json` 改打完整的 `BrowserPage` 记录。`new-harness browser shot <url> [--out <file>] [--json]` 存一张 PNG 并打印 `screenshot saved to <path> (1280x800)`，不给 `--out` 时落在系统临时目录；`--json` 打印 `{ path, width, height }`。这条命令只挂 `ctx.browser` 与 `@new-harness/browser-local`，不打开会话、不读 profile、不组 harness。`BROWSER_PATH` 用来指定浏览器可执行文件。机器上没有 Edge/Chrome、或 `BROWSER_PATH` 指向不存在的文件时，命令把 `new-harness browser: <原因>` 写到 stderr 并以退出码 1 结束，不会挂起等待。
 
-所有读写运行时数据的命令（`chat`、`run`、`sessions`、`search`、`export`、`turns`、`usage`、`trace`、`replay`、`fork`、`modes`、`settings`、`providers`）都接受 `--profile <name>`。`--home` 是 *base* home（`profiles/` 的容器）；`default` 直接用它，其它 profile 读写 `<home>/profiles/<name>`——会话、`settings.json`、presets、commands、`llm.json` 与插件数据都和该 profile 的 `profile.json` 放在一起。
+所有读写运行时数据的命令（`chat`、`run`、`sessions`、`search`、`export`、`turns`、`usage`、`trace`、`replay`、`fork`、`settings`、`providers`）都接受 `--profile <name>`。`--home` 是 *base* home（`profiles/` 的容器）；`default` 直接用它，其它 profile 读写 `<home>/profiles/<name>`——会话、`settings.json`、commands、`llm.json` 与插件数据都和该 profile 的 `profile.json` 放在一起。
 
 `new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` 打印该 profile 已挂载的 provider 目录：每个 provider 的 id、`configured`、baseURL 来源（设置键与描述缺省值）和模型 id 列表，随后是该 profile `llm.json` 的诊断（`Harness.llmWarnings`）。首行给出 profile 名与数据根；`--json` 输出 `{ profile, providers, warnings }`。它按 profile 的行组装 harness，不调用模型；配置被拒或 provider 未挂载时退出码仍为 0。
 
@@ -175,7 +167,7 @@ cost  4 USD
 
 `new-harness profile install <spec> | remove <name> | sync | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` 管理装进 `<home>/profiles/<name>/` 的 bundle 包，profile 缺省 `default`。`install` 在 profile 的 `package.json` 缺失时先写最小清单，在该目录跑 `npm install --no-audit --no-fund --ignore-scripts <spec>`，打印装上的包名/版本/`engines.newHarness`，并把包名追加进 profile 的 `bundles`；声明的 `engines.newHarness` 不接受宿主版本时，安装失败、把包卸掉、以退出码 1 结束并把原因写到 stderr。`sync` 按 profile 的 `package.json` 重装依赖（不带 spec），打印从 profile 目录解析到的 bundle；解析不到的以 `profile:` warning 写 stderr、不让命令失败（丢 `node_modules` 或 profile 换机器后用它）。`remove` 卸载包、从 `bundles` 删掉名字（原本不在清单里时打印 `bundle "x" is not in profile "y"`）、删掉变空的 `node_modules/@scope` 目录，并清掉该包在 `package-lock.json` 里的残留记录，所以本地 `file:` 依赖不会留一条指向源目录的 `extraneous`。`list` 每行打印一个 bundle 名。`--pm pnpm`（或简写 `--pnpm`）只透传、这里没测过；npm 是缺省也是支持路径。
 
-配置优先级（含行挂载的例外）只在根 README 的“配置优先级”一节维护；`--preset` 会压过非缺省的 profile `route` 行。整个解析后的 profile 会传给 `createHarness`，所以 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；应用不了的 `compose` 条目（未知行 id、缺失 insert 锚点）以 `profile: compose: ...` 写到 stderr，不阻断会话；`--dump-profile` 的输出同时带 `bundles`/`compose`。三个 dump flag 都是独立的只读退出：`--dump-profile` 只读清单，`--dump-config` 与 `--dump-config-schema` 先加载 bundle（加载失败退出码 1），所以打印的是真正会挂载的行。`run` 也接受这些 flag，且不需要 prompt。
+配置优先级（含行挂载的例外）只在根 README 的“配置优先级”一节维护。整个解析后的 profile 会传给 `createHarness`，所以 `bundles` 决定加载哪些 bundle 包、`compose` 给这些行打补丁；应用不了的 `compose` 条目（未知行 id、缺失 insert 锚点）以 `profile: compose: ...` 写到 stderr，不阻断会话；`--dump-profile` 的输出同时带 `bundles`/`compose`。三个 dump flag 都是独立的只读退出：`--dump-profile` 只读清单，`--dump-config` 与 `--dump-config-schema` 先加载 bundle（加载失败退出码 1），所以打印的是真正会挂载的行。`run` 也接受这些 flag，且不需要 prompt。
 
 ## Known Limitations
 

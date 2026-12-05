@@ -44,15 +44,12 @@ export function flattenTrace(turns: readonly HarnessTraceTurn[]): TraceRow[] {
 }
 
 /**
- * step 行的标签：有 phase/node 时带上，缺失时只显示步号，不填默认值。
+ * step 行的标签：显示步号，不填默认值。
  * @param step - step span。
  * @returns 标签。
  */
 export function stepLabel(step: HarnessTraceStep): string {
-  const facts: string[] = [`step ${step.step}`]
-  if (step.phase !== undefined) facts.push(step.phase)
-  if (step.node !== undefined) facts.push(step.node)
-  return facts.join(' · ')
+  return `step ${step.step}`
 }
 
 /** 时间显示。 */
@@ -105,8 +102,6 @@ export function detailOf(span: HarnessTraceSpan): TraceDetailRow[] {
   if (span.kind === 'step') {
     const step = span as HarnessTraceStep
     rows.push({ label: '步号', value: String(step.step) })
-    rows.push({ label: 'phase', value: step.phase ?? '未记录' })
-    rows.push({ label: 'node', value: step.node ?? '未记录' })
     rows.push({ label: '模型调用', value: String(step.models.length) })
     rows.push({ label: '工具调用', value: String(step.tools.length) })
   }

@@ -17,7 +17,6 @@ import type { AskUser } from '@new-harness/tool-ask-user'
 import type { ShellApprover } from '@new-harness/tool-shell'
 import type { WebSearch } from '@new-harness/tool-web'
 import type { PluginInfo } from '@new-harness/plugin'
-import type { Preset } from '@new-harness/preset'
 import type { ResolvedProfile } from '@new-harness/profile'
 import type { OpenedSession, SessionBudget } from '@new-harness/session-persistence'
 import type { Telemetry } from '@new-harness/telemetry'
@@ -68,8 +67,6 @@ export interface ComposeState {
    * 没有恢复出选择时为 undefined。
    */
   sessionModel?: ModelSelection
-  /** 会话恢复或显式选项解析出的 preset；没有时为 undefined。 */
-  preset?: Preset
   /**
    * 会话头恢复出来的计划状态；`session` 行写入。
    *
@@ -171,8 +168,6 @@ export interface HarnessOptions {
   readonly compaction?: 'basic' | 'summary'
   /** 历史压缩的字符预算；缺省 24_000。 */
   readonly maxHistoryChars?: number
-  /** 可选的 preset 名；提供时替换默认 system prompt。 */
-  readonly preset?: string
   /** 是否注入时间/目录/平台等环境信息；默认 true。 */
   readonly environment?: boolean
   /** 是否加载 `<home>/plugins/*.mjs`；默认 true。 */
@@ -215,9 +210,7 @@ export interface HarnessOptions {
   readonly search?: WebSearch
   /**
    * shell 命令的审批函数；缺省时按拒绝处理（未配置不等于允许）。
-   *
-   * preset 写了 `approval` 时，这个函数只用于 `ask` 分支；`allow`/`deny` 规则
-   * 仍由 preset 决定。受信自动化要放行命令必须显式传入。
+   * 受信自动化要放行命令必须显式传入。
    */
   readonly approve?: ShellApprover
   /**

@@ -71,7 +71,7 @@ export interface ResolvedProfile {
    *
    * 和 {@link compose} 同形、同一条覆盖链：`rows[]` 的 `config` / `disabled`
    * 对已加载 bundle 里的同名行生效，`compose` 排在它后面（同 id 时 `compose`
-   * 胜）。`rows[]` 里 `route` / `retries` / `preset` 这类 bundle 没有的 id
+   * 胜）。`rows[]` 里 `route` / `retries` 这类 bundle 没有的 id
    * 只走选项通道，不进这里。缺省或空数组表示用户没写行覆盖。
    *
    * 字段可选：其它包（`eval`）和测试会直接写字面量，缺省按空数组处理。
@@ -125,8 +125,6 @@ export interface ProfileOptions {
    * 只在这里出现。
    */
   readonly generation?: ProfileGeneration
-  /** 预设名；提供时替换默认 system prompt 与模型。 */
-  readonly preset?: string
   /** 覆盖默认 system prompt。 */
   readonly systemPrompt?: string
   /** 历史压缩方式；缺省 `basic`。 */
