@@ -47,6 +47,7 @@ await ctx.tools.execute([{ callId: 'c1', name: 'read_file', arguments: '{"path":
 | `tool-git` | `git_status`、`git_diff`、`git_log` | 总是开 |
 | `jobs` | `ctx.jobs` 任务注册表与 `job_start`/`job_list`/`job_output`/`job_kill` | 总是开 |
 | `workspace-snapshot` | `<home>/workspace-snapshots` 上的 `workspace_snapshot_create`/`list`/`diff`/`restore` | 总是开 |
+| `agent-messages` | `ctx.agentMessages` 与 `agent_send`/`agent_broadcast`/`agent_inbox` | 总是开 |
 | `todo` | `todo_write`、`todo_read` | 总是开 |
 | `ask-user` | `ask_user` | 没有 `ask` 回调 |
 | `skills` | `<home>/skills` 的 `skill_list`、`skill_load` | `skills: false` 或行 `config: { "enabled": false }` |

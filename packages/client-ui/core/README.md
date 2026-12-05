@@ -45,6 +45,8 @@ Plan mode has a client-side entry too: `setHarnessPlanMode(sessionId, active)` c
 
 Background jobs go through three `harness-runtime` functions: `listHarnessJobs()` (`GET /api/jobs`, returning live rows plus history folded from the record, with history rows marked `live: false`), `readHarnessJobOutput()` (`GET /api/jobs/<id>/output?offset=`, human observation that never consumes the model cursor) and `killHarnessJob()` (`POST /api/jobs/<id>/kill`). The store's `refreshJobs()` stores the result in `jobs` and tracks `jobsError` / `jobsLoaded`; `killJob()` and `readJobOutput()` only run on user action. Job state has no seed data and no local optimistic updates — the page shows exactly what the host returned.
 
+Session control goes through `queueHarnessMessage()` (`POST /api/session/queue`, returning `{ id, content, at }`), `listHarnessQueue()`, `removeHarnessQueued()`, `steerHarnessMessage()` (`POST /api/session/steer`; a 409 from the host when no turn is running surfaces as an error) and `forkHarnessSession()` (`POST /api/session/fork`, `atSeq` inclusive). While a session is running, the store's `sendMessage()` no longer refuses: plain text queues through the API and reports "queued", `/steer <text>` injects and reports success, and the composer is cleared after the call (queueing sends text only; attachments are cleared with a notice). The queue lives in host memory and the store keeps no mirror of it — a page reload re-reads `/api/session/queue`.
+
 ## Further Exploration
 
 - [`apps/client` rows](../../../apps/client/src/ui/rows.ts) — how default rows are resolved and overridden.
@@ -74,6 +76,7 @@ None.
 - The `/plan` prefix match is plain text matching (lowercase, start of line); anything other than `off` becomes the message body, and there is no slash-command argument parser or completion.
 - The plan review card only offers approve/reject; there is no "keep planning with feedback" input in v1 — the feedback field only exists on the CLI path.
 - The job list polls `/api/jobs` (the tasks page every 2 s); there is no push channel. `jobsLoaded` is only true after a successful fetch, and a failure keeps `jobsError` and shows it on the page.
+- Queueing and steering are API calls only: a queued turn has no SSE stream of its own, so the page sees it on the next history refresh; the queue lives in host memory and the store keeps no cache of it.
 
 ## Dev Note
 

@@ -298,6 +298,7 @@ export class Record {
     return this.append('user/message', {
       content: input.content,
       ...(blocks === undefined ? {} : { blocks }),
+      ...(input.source === undefined ? {} : { source: input.source }),
     }, options)
   }
 

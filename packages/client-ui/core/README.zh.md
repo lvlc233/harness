@@ -45,6 +45,8 @@ const view = useUIStore((state) => state.view)
 
 后台任务走 `harness-runtime` 的三个函数：`listHarnessJobs()`（`GET /api/jobs`，返回实时行与 record 折叠出的历史行，历史行 `live: false`）、`readHarnessJobOutput()`（`GET /api/jobs/<id>/output?offset=`，人类观察，不消耗模型游标）、`killHarnessJob()`（`POST /api/jobs/<id>/kill`）。store 的 `refreshJobs()` 把结果放进 `jobs` 并记录 `jobsError`/`jobsLoaded`；`killJob()` 与 `readJobOutput()` 只在用户操作时调用。任务状态没有种子数据，也没有本地乐观更新——页面如实显示宿主返回的内容。
 
+会话控制走 `queueHarnessMessage()`（`POST /api/session/queue`，返回 `{ id, content, at }`）、`listHarnessQueue()`、`removeHarnessQueued()`、`steerHarnessMessage()`（`POST /api/session/steer`，没有运行中的轮时宿主回 409、这里抛错）与 `forkHarnessSession()`（`POST /api/session/fork`，`atSeq` 含切点）。store 的 `sendMessage()` 在会话运行中不再拒绝：普通文本调用 queue 并提示「已排队」，`/steer <text>` 调用 steering 并提示已注入；提交成功后清空输入框（排队只发文本，附件会被清掉并提示）。队列是宿主进程内状态，store 不做本地排队镜像；页面刷新后重新从 `/api/session/queue` 读取。
+
 ## Further Exploration
 
 - [`apps/client` 行解析](../../../apps/client/src/ui/rows.ts)——默认行如何解析与覆盖。
@@ -74,6 +76,7 @@ const view = useUIStore((state) => state.view)
 - `/plan` 前缀识别是纯字符串匹配（小写、行首）；`/plan off` 之外的参数都当消息正文，不支持斜杠命令参数解析或补全。
 - 计划评审卡只支持批准/拒绝，没有「继续计划并附反馈」的输入框（v1）；拒绝即拒绝，反馈字段仅命令行入口提供。
 - 任务列表靠轮询 `/api/jobs`（任务页 2 秒一次），没有推送通道；只有成功拉取过才是 `jobsLoaded`，失败保留 `jobsError` 并显示在页面上。
+- 排队与 steering 只做 API 调用：运行中排队的一轮没有自己的 SSE 流，页面要等下一次刷新历史才看到它；队列存在宿主进程内，store 不缓存。
 
 ## Dev Note
 

@@ -429,6 +429,125 @@ export async function killHarnessJob(sessionId: string | undefined, id: string):
   return { outcome: body.outcome, job: parseHarnessJob(body.job) }
 }
 
+/** 一条排队消息；只在宿主进程内有效。 */
+export type HarnessQueuedMessage = {
+  /** 队列 id。 */
+  id: string
+  /** 原样文本。 */
+  content: string
+  /** 入队时间。 */
+  at: number
+}
+
+/**
+ * 校验宿主返回的一条排队消息。
+ * @param value - 原始值。
+ * @returns 收窄后的条目。
+ */
+function parseQueuedMessage(value: unknown): HarnessQueuedMessage {
+  if (value === null || typeof value !== 'object') throw new Error('排队条目必须是对象')
+  const row = value as Record<string, unknown>
+  if (typeof row.id !== 'string' || typeof row.content !== 'string' || typeof row.at !== 'number') {
+    throw new Error('排队条目缺少 id/content/at')
+  }
+  return { id: row.id, content: row.content, at: row.at }
+}
+
+/**
+ * 把一条消息排到当前轮之后：`POST /api/session/queue`。
+ *
+ * 队列只在宿主进程内，进程重启或会话关闭后消失；消息执行时才写进会话记录
+ * （source 为 `queue`）。
+ * @param sessionId - 目标会话；省略时用宿主当前会话。
+ * @param message - 非空文本。
+ * @returns 入队后的条目。
+ */
+export async function queueHarnessMessage(
+  sessionId: string | undefined,
+  message: string,
+): Promise<HarnessQueuedMessage> {
+  if (sessionId !== undefined) await ensureSession(sessionId)
+  const body = await request<{ queued?: unknown }>('/session/queue', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(sessionId === undefined ? {} : { 'x-session-id': sessionId }),
+    },
+    body: JSON.stringify({ message }),
+  })
+  return parseQueuedMessage(body.queued)
+}
+
+/**
+ * 列出宿主进程内尚未执行的排队消息：`GET /api/session/queue`。
+ * @param sessionId - 目标会话；省略时用宿主当前会话。
+ * @returns 按入队顺序的条目。
+ */
+export async function listHarnessQueue(sessionId?: string): Promise<HarnessQueuedMessage[]> {
+  if (sessionId !== undefined) await ensureSession(sessionId)
+  const body = await request<{ queue?: unknown }>('/session/queue', {
+    ...(sessionId === undefined ? {} : { headers: { 'x-session-id': sessionId } }),
+  })
+  if (!Array.isArray(body.queue)) throw new Error('本地 Harness 服务没有返回排队列表。')
+  return body.queue.map((entry) => parseQueuedMessage(entry))
+}
+
+/**
+ * 删除一条尚未执行的排队消息：`DELETE /api/session/queue/:id`。
+ * @param sessionId - 目标会话。
+ * @param id - 队列 id。
+ * @returns 是否删除成功。
+ */
+export async function removeHarnessQueued(sessionId: string, id: string): Promise<boolean> {
+  await ensureSession(sessionId)
+  const body = await request<{ removed?: unknown }>(
+    `/session/queue/${encodeURIComponent(id)}`,
+    { method: 'DELETE', headers: { 'x-session-id': sessionId } },
+  )
+  return body.removed === true
+}
+
+/**
+ * 把一条用户消息注入正在运行的当前轮：`POST /api/session/steer`。
+ *
+ * 不新开轮；没有运行中的轮时宿主返回 409，这里抛错由调用方提示改用 queue。
+ * @param sessionId - 目标会话；省略时用宿主当前会话。
+ * @param message - 非空文本。
+ */
+export async function steerHarnessMessage(sessionId: string | undefined, message: string): Promise<void> {
+  if (sessionId !== undefined) await ensureSession(sessionId)
+  await request('/session/steer', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...(sessionId === undefined ? {} : { 'x-session-id': sessionId }),
+    },
+    body: JSON.stringify({ message }),
+  })
+}
+
+/**
+ * 分叉一个会话：`POST /api/session/fork`。
+ *
+ * `atSeq` 含切点，允许落在开放轮次中间；省略时由宿主选择最近的轮次边界。
+ * @param sessionId - 源会话 id。
+ * @param atSeq - 可选的切点事件 seq。
+ * @returns 新会话 id 与来源。
+ */
+export async function forkHarnessSession(
+  sessionId: string,
+  atSeq?: number,
+): Promise<{ sessionId: string; forkedFrom: string }> {
+  await ensureSession(sessionId)
+  const body = await request<{ sessionId?: unknown; forkedFrom?: unknown }>('/session/fork', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-session-id': sessionId },
+    body: JSON.stringify({ sessionId, ...(atSeq === undefined ? {} : { atSeq }) }),
+  })
+  if (typeof body.sessionId !== 'string') throw new Error('本地 Harness 服务没有返回分叉会话 id。')
+  return { sessionId: body.sessionId, forkedFrom: typeof body.forkedFrom === 'string' ? body.forkedFrom : sessionId }
+}
+
 /**
  * 上传一张图片到 `POST /api/attachments`。
  *

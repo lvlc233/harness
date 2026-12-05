@@ -415,6 +415,7 @@ async function main(): Promise<void> {
   if (parsed.command === 'fork') {
     const forked = await forkSession(dataHome, parsed.sessionId, {
       ...(parsed.at === undefined ? {} : { at: parsed.at }),
+      ...(parsed.seq === undefined ? {} : { atSeq: parsed.seq }),
     })
     stdout.write(`forked ${parsed.sessionId} -> ${forked}\n`)
     return
@@ -983,6 +984,41 @@ async function main(): Promise<void> {
   }
 
   let harness = await createChatHarness(profile)
+
+  /**
+   * 等所有进行中的轮结束，包括排队 pump 启动的后续轮。
+   *
+   * `whenIdle()` 在每轮边界都会 resolve；排队 pump 用 setTimeout(0) 才发下一条，
+   * 所以每个边界后等一个短 tick，再确认 phase 与队列都空了才真正结束。
+   * @returns 全部轮结算后 resolve。
+   */
+  const settleTurns = async (): Promise<void> => {
+    for (;;) {
+      try {
+        await harness.agent.whenIdle()
+      } catch (error) {
+        stdout.write(`\n[turn failed] ${describe(error)}\n`)
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      if (harness.agent.agent.phase === 'idle' && harness.queuedMessages().length === 0) return
+    }
+  }
+
+  /**
+   * 启动一轮；不阻塞输入循环，这样运行中还能读 `/queue` 与 `/steer`。
+   * @param content - 用户消息。
+   */
+  const startTurn = (content: string): void => {
+    running = true
+    turnDelta = false
+    harness.agent.send({ content })
+    void settleTurns().finally(() => {
+      running = false
+      if (turnDelta) stdout.write('\n')
+      turnDelta = false
+    })
+  }
   reportHarness(harness)
   bindHarnessEvents(harness)
   // 只有真的存在 profile.json 才监听，与 Web 的存在性判断一致。事件只置标记，
@@ -1023,7 +1059,7 @@ async function main(): Promise<void> {
 
   while (!closing) {
     // profile 变化在两次输入之间应用：REPL 已经绑定 agent，轮次中途不换。
-    if (reloadPending) {
+    if (reloadPending && !running) {
       reloadPending = false
       const reloaded = await reloadProfileHarness({
         baseHome,
@@ -1052,9 +1088,70 @@ async function main(): Promise<void> {
       text = next.trim()
     }
     if (text.length === 0) continue
-    if (text === '/exit' || text === '/quit') break
+    if (text === '/exit' || text === '/quit') {
+      // 运行中退出先取消当前轮；排队消息随进程一起丢弃（队列只活在进程内）。
+      if (running) harness.agent.cancel({ kind: 'user' })
+      break
+    }
+    // 轮次进行中仍然读输入：`/queue` 追加到当前轮之后，`/steer` 注入当前轮下一步，
+    // 普通文本也按排队处理（与 Web composer 一致）；其它会新开轮的命令提示改用
+    // /queue 或 /steer。
+    if (running) {
+      if (text.startsWith('/steer ')) {
+        const content = text.slice('/steer '.length).trim()
+        if (content === '') stdout.write('usage: /steer <text>\n')
+        else {
+          try {
+            const injected = await harness.steerMessage(content)
+            stdout.write(injected
+              ? '[steered into the running turn]\n'
+              : '[steer] no running turn to inject into; use /queue for a new turn\n')
+          } catch (error) {
+            stdout.write(`[steer] ${describe(error)}\n`)
+          }
+        }
+        continue
+      }
+      if (text === '/queue') {
+        const queued = harness.queuedMessages()
+        stdout.write(queued.length === 0
+          ? '(queue empty)\n'
+          : queued.map((entry) => `${entry.id}  ${entry.content}\n`).join(''))
+        continue
+      }
+      if (text.startsWith('/queue ')) {
+        const content = text.slice('/queue '.length).trim()
+        if (content === '') {
+          stdout.write('usage: /queue <text>\n')
+          continue
+        }
+        try {
+          const entry = harness.queueMessage(content)
+          stdout.write(`[queued ${entry.id}]\n`)
+        } catch (error) {
+          stdout.write(`[queue] ${describe(error)}\n`)
+        }
+        continue
+      }
+      const immediate = text === '/help' || text === '/session' || text === '/commands'
+        || text === '/plan' || text === '/plan off'
+        || text === '/jobs' || text.startsWith('/job ')
+      if (!immediate) {
+        if (text.startsWith('/')) {
+          stdout.write('turn-starting commands are unavailable while a turn is running; use /queue <text> or /steer <text>\n')
+          continue
+        }
+        try {
+          const entry = harness.queueMessage(text)
+          stdout.write(`[queued ${entry.id}]\n`)
+        } catch (error) {
+          stdout.write(`[queue] ${describe(error)}\n`)
+        }
+        continue
+      }
+    }
     if (text === '/help') {
-      stdout.write('Commands: /exit, /help, /session, /jobs, /job <id>, /job kill <id>, /commands, /plan [off|<message>]; custom commands from <home>/commands\n')
+      stdout.write('Commands: /exit, /help, /session, /queue [text], /steer <text>, /jobs, /job <id>, /job kill <id>, /commands, /plan [off|<message>]; custom commands from <home>/commands\n')
       continue
     }
     if (text === '/commands') {
@@ -1064,6 +1161,42 @@ async function main(): Promise<void> {
     }
     if (text === '/session') {
       stdout.write(`${harness.sessionId}\n`)
+      continue
+    }
+    // `/queue` 与 `/steer` 都是会话控制：排队等当前轮结束再跑，steering 注入
+    // 当前轮的下一步；两者都不新开一个并行的轮。
+    if (text === '/queue') {
+      const queued = harness.queuedMessages()
+      stdout.write(queued.length === 0
+        ? '(queue empty)\n'
+        : queued.map((entry) => `${entry.id}  ${new Date(entry.at).toISOString().slice(11, 19)}  ${entry.content}\n`).join(''))
+      continue
+    }
+    if (text.startsWith('/queue ')) {
+      const content = text.slice('/queue '.length).trim()
+      if (content === '') {
+        stdout.write('usage: /queue <text>\n')
+        continue
+      }
+      // 当前没有轮在跑：没有可排的对象，直接作为普通消息发送。
+      stdout.write('[no running turn; sending now]\n')
+      startTurn(content)
+      continue
+    }
+    if (text.startsWith('/steer ')) {
+      const content = text.slice('/steer '.length).trim()
+      if (content === '') {
+        stdout.write('usage: /steer <text>\n')
+        continue
+      }
+      try {
+        const injected = await harness.steerMessage(content)
+        stdout.write(injected
+          ? '[steered into the running turn]\n'
+          : '[steer] no running turn to inject into; start a turn or use /queue\n')
+      } catch (error) {
+        stdout.write(`[steer] ${describe(error)}\n`)
+      }
       continue
     }
     // `/jobs` 列出本进程可见的任务；`/job <id>` 读模型游标后的新输出；
@@ -1137,20 +1270,12 @@ async function main(): Promise<void> {
       }
       text = expandCommand(command, match?.[2] ?? '')
     }
-    running = true
-    turnDelta = false
-    harness.agent.send({ content: text })
-    try {
-      await harness.agent.whenIdle()
-    } catch (error) {
-      stdout.write(`\n[turn failed] ${describe(error)}\n`)
-    } finally {
-      running = false
-      if (turnDelta) stdout.write('\n')
-      turnDelta = false
-    }
+    startTurn(text)
   }
 
+  // 退出前把进行中的轮与排队收尾：脚本一次写入消息后 stdin 就结束，不能把
+  // 正在跑的轮连同记录一起拆掉；`/exit` 在运行中会先取消，这里只是等结算。
+  if (running) await settleTurns()
   rl.close()
   stopProfileWatch?.()
   await harness.dispose()

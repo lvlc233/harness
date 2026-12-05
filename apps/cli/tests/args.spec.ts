@@ -86,3 +86,29 @@ test('3) browser open/shot 解析 URL、--json 与 --out', () => {
   assert.match('text' in help ? help.text : '', /BROWSER_PATH/)
   assert.ok(KNOWN_COMMANDS.has('browser'))
 })
+
+test('4) fork --seq 解析为 atSeq 切点；--at 与 --seq 互斥', () => {
+  assert.deepEqual(parseArgs(['fork', 'session-1']), {
+    command: 'fork',
+    sessionId: 'session-1',
+  })
+  assert.deepEqual(parseArgs(['fork', 'session-1', '--seq', '12']), {
+    command: 'fork',
+    sessionId: 'session-1',
+    seq: 12,
+  })
+  assert.deepEqual(parseArgs(['fork', '--seq', '0', 'session-1', '--home', '/tmp/h']), {
+    command: 'fork',
+    sessionId: 'session-1',
+    seq: 0,
+    home: '/tmp/h',
+  })
+  assert.deepEqual(parseArgs(['fork', 'session-1', '--at', '9']), {
+    command: 'fork',
+    sessionId: 'session-1',
+    at: 9,
+  })
+  assert.throws(() => parseArgs(['fork']), /fork needs a session id/)
+  assert.throws(() => parseArgs(['fork', 'session-1', '--seq', '-1']), /--seq must be a non-negative integer/)
+  assert.throws(() => parseArgs(['fork', 'session-1', '--at', '3', '--seq', '4']), /either --at or --seq/)
+})

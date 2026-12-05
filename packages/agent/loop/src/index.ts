@@ -17,6 +17,7 @@ import type {
   Agent,
   AgentDriver,
   AgentDriverHost,
+  AgentId,
   AgentOptions,
   CancelCause,
   InboxEntry,
@@ -421,7 +422,9 @@ function nodeToolsMatch(
 /** 单个 agent 的一轮驱动：串行地取输入、调模型、写 record。 */
 class LoopDriver implements AgentDriver {
   readonly #ctx: Context
+  readonly #drivers: Map<AgentId, LoopDriver>
   #payload: unknown
+  #agentId: AgentId | undefined
   #closed = false
   /** 当前尚未结算的模型调用；没有调用在进行时为 undefined。 */
   #inflight: AbortController | undefined
@@ -435,10 +438,12 @@ class LoopDriver implements AgentDriver {
   /**
    * @param ctx - 装配 loop 的 context，用来查找 record 与 llm。
    * @param payload - 每个 agent 各自的 driver 负载，按 `LoopBinding` 解释。
+   * @param drivers - service 级注册表，供 steering 按 agent id 找到本驱动。
    */
-  constructor(ctx: Context, payload: unknown) {
+  constructor(ctx: Context, payload: unknown, drivers: Map<AgentId, LoopDriver>) {
     this.#ctx = ctx
     this.#payload = payload
+    this.#drivers = drivers
   }
 
   /**
@@ -447,11 +452,33 @@ class LoopDriver implements AgentDriver {
    * @param host - 取输入、上报失败与空闲的唯一通道。
    */
   start(agent: Agent, host: AgentDriverHost): void {
+    this.#agentId = agent.id
+    this.#drivers.set(agent.id, this)
     // 循环自身意外抛出（不该发生）时也要落到 agent 的失败通道，而不是悬挂。
     void this.#run(agent, host).catch((error: unknown) => {
       host.fail(error)
       host.idle()
     })
+  }
+
+  /**
+   * 把一条用户消息注入当前轮的下一步请求。
+   *
+   * steering 不新开一轮：只把 `user/message` 追加到当前轮的 record 里，下一次
+   * step 组装历史时自然带上它。没有进行中的轮（含刚落完 `turn/end`）时返回
+   * false，调用方据此报错；不会让消息落进一个不会再被读取的日志位置。
+   * @param content - 非空文本。
+   * @param source - 来源标签；缺省 `steer`。
+   * @returns 是否已注入当前轮。
+   */
+  async steer(content: string, source = 'steer'): Promise<boolean> {
+    const record = this.#turnRecord
+    if (record === undefined || this.#turnClosed) return false
+    if (typeof content !== 'string' || content.trim() === '') {
+      throw new Error('steer message must be non-empty text')
+    }
+    await record.appendUserMessage({ content, source })
+    return true
   }
 
   /**
@@ -466,6 +493,9 @@ class LoopDriver implements AgentDriver {
   /** 退出循环并中止进行中的请求；`take()` 的 rejection 也会让循环自然结束。 */
   dispose(): void {
     this.#closed = true
+    if (this.#agentId !== undefined && this.#drivers.get(this.#agentId) === this) {
+      this.#drivers.delete(this.#agentId)
+    }
     this.#inflight?.abort()
   }
 
@@ -596,6 +626,7 @@ class LoopDriver implements AgentDriver {
     await record.appendUserMessage({
       content: entry.content,
       ...(entry.blocks === undefined ? {} : { blocks: entry.blocks }),
+      ...(entry.source === undefined ? {} : { source: entry.source }),
     })
     const skeleton = binding.skeleton ?? DEFAULT_SKELETON
     const maxSteps = binding.maxSteps ?? DEFAULT_MAX_STEPS
@@ -864,6 +895,9 @@ export class AgentLoop extends Service {
   // cordis 只允许插件访问自己声明依赖的 service；声明之后挂载顺序也由它保证。
   static inject = ['agents', 'records', 'llm', 'context', 'tools']
 
+  /** 每个 agent 的驱动实例；steering 按 agent id 找到当前轮。 */
+  private readonly drivers = new Map<AgentId, LoopDriver>()
+
   /**
    * 在本 context 上提供 `agentLoop` service，并注册 driver 工厂。
    * @param ctx - 拥有该 service 的 context；须先挂载 agent、record 与 llm。
@@ -872,10 +906,28 @@ export class AgentLoop extends Service {
     super(ctx, 'agentLoop')
     this.ctx.effect(() => {
       const unregister = this.ctx.agents.registerDriver(
-        (options: AgentOptions) => new LoopDriver(this.ctx, options.driver),
+        (options: AgentOptions) => new LoopDriver(this.ctx, options.driver, this.drivers),
       )
       return () => unregister()
     }, 'agentLoop.registerDriver()')
+  }
+
+  /**
+   * 把一条用户消息注入 agent 当前轮的下一步请求。
+   *
+   * 只对正在跑的轮有效：没有进行中的轮时返回 false（调用方报错），不会为它
+   * 新开一轮，也不会把消息写进一个不会再被读到的位置。消息以 `user/message`
+   * 落 record、来源标成 `steer`，下一次 step 的历史因此能看到它。
+   * @param agent - 目标 agent。
+   * @param content - 非空文本。
+   * @returns 是否已注入当前轮。
+   */
+  async steer(agent: Agent, content: string): Promise<boolean> {
+    const driver = this.drivers.get(agent.id)
+    if (driver === undefined) {
+      throw new Error(`agent "${agent.id}" is not driven by the loop; steering is unavailable`)
+    }
+    return await driver.steer(content)
   }
 }
 

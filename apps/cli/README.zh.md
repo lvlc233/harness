@@ -41,7 +41,7 @@ npm run chat -- modes show think-gate
 npm run chat -- modes validate plan-execute
 npm run chat -- modes use think-gate
 npm run chat -- modes --json
-npm run chat -- fork <id> [--at <seq>]
+npm run chat -- fork <id> [--seq <seq>|--at <seq>]
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
 npm run chat -- providers
@@ -84,6 +84,9 @@ REPL 内：
 
 - `/exit`——退出；
 - `/session`——打印当前会话 id；
+- `/queue <text>`——轮次运行中排到当前轮之后（轮结束按序执行，source 记 `queue`）；没有轮在跑时直接作为普通消息发送；
+- `/queue`——列出尚未执行的排队消息；
+- `/steer <text>`——运行中注入当前轮的下一次请求（不新开轮，source 记 `steer`）；没有运行中的轮时明确提示改用 `/queue`；
 - `/jobs`——列出本进程可见的后台任务（自己的 + 无主任务），带状态、输出字节数与 owner；
 - `/job <id>`——读该任务模型游标之后的新输出（会推进游标），并打印结算说明；
 - `/job kill <id>`——停止并等结算（原因 `cancelled by the user`）；
@@ -95,11 +98,15 @@ REPL 内：
 
 计划模式激活时模型可以调用 `exit_plan_mode` 提交计划：CLI 先打印计划原文，再问 `approve plan? [y/N]`。回答 `y` 退出计划模式并返回 `{"approved":true}`；回答其它内容会再问一行可选的反馈，计划模式保持、工具结果带反馈。拒绝或没有交互输入时 `exit_plan_mode` 失败关闭。`/plan`、`/plan off` 与评审提示本身都不进模型历史。
 
-REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底），所以管道/脚本一次写入多行（`/plan`、消息、`y`）也能按顺序被消费；这在写自动化脚本或端到端冒烟时用得到。
+REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底），所以管道/脚本一次写入多行（`/plan`、消息、`y`）也能按顺序被消费；这在写自动化脚本或端到端冒烟时用得到。轮次运行中依然会读输入：`/queue`、`/steer`、`/jobs`、`/job` 等立即处理，普通文本自动排队；只有会新开轮的命令（自定义命令、`/plan <message>`）会提示改用 `/queue`。
 
 ### 任务
 
 `new-harness jobs [--session <id>] [--json]` 从会话记录里折叠 `job/start` / `job/end`，列出历史任务（id、kind、状态、退出码、起止时间）；只有 start 没有 end 的任务状态是 `unknown`——不完整历史，不推断完成或失败。`jobs output <id>` / `jobs kill <id>` 需要**活着的宿主进程**：独立 CLI 进程没有任务注册表，命令会明确报错并提示改用 chat REPL 的 `/job` 或 Web 任务页。
+
+### 分叉
+
+`new-harness fork <id> --seq <seq>` 复制源会话到该 seq（含切点）的前缀，允许落在开放轮次中间；新会话的 header 带 `{ forkedFrom, inheritedEventCount }` 继承标记。省略 `--seq`（或继续用 `--at <seq>`，不含切点）时复制到最后一个 `turn/end`。分叉只写新文件，不打开、不激活子会话。
 
 ## Options
 

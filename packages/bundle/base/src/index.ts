@@ -32,6 +32,8 @@ import type { Record } from '@new-harness/record'
 import { scopeOf } from '@new-harness/scope'
 import type { Telemetry } from '@new-harness/telemetry'
 import { ScopedTools } from '@new-harness/tools'
+import { SessionInbox } from './inbox.ts'
+import type { QueuedMessage } from './inbox.ts'
 import { assembleHarnessOptions } from './options.ts'
 
 export { DEFAULT_ROUTE }
@@ -50,6 +52,8 @@ export type { ModelSelection }
 export type { PlanReviewDecision, PlanReviewRequest, PlanReviewer } from '@new-harness/bundle-core'
 
 export type { HarnessOptions }
+export { SessionInbox }
+export type { QueuedMessage, SessionInboxOptions } from './inbox.ts'
 
 /** 一个装好的 harness。 */
 export interface Harness {
@@ -97,6 +101,34 @@ export interface Harness {
    * @returns 生效后的状态。
    */
   setPlanMode(active: boolean): Promise<boolean>
+  /**
+   * 把一条消息排到当前轮之后（同一会话串行）。
+   *
+   * 队列只活在进程内：进程退出或本 harness 释放后消失，resume 不恢复；消息在
+   * 自己真正执行时才写进 record（`user/message`，source 为 `queue`）。返回的
+   * id 只用于排队期间列出/删除，执行后立即失效。
+   * @param content - 非空文本。
+   * @returns 入队后的投影。
+   */
+  queueMessage(content: string): QueuedMessage
+  /** 列出尚未执行的排队消息；in-flight 的那条不在列表里。 */
+  queuedMessages(): readonly QueuedMessage[]
+  /**
+   * 删除一条尚未执行的排队消息。
+   * @param id - 队列 id。
+   * @returns 是否删除成功；已经投递或不存在时 false。
+   */
+  removeQueuedMessage(id: string): boolean
+  /**
+   * 把一条用户消息注入**正在运行**的当前轮的下一步请求。
+   *
+   * 不新开轮：消息以 `user/message`（source `steer`）追加到当前轮的 record，
+   * 下一次 step 组装历史时看到它；已经构造好的那一步请求不受影响。没有进行中
+   * 的轮时返回 false，调用方据此报错。
+   * @param content - 非空文本。
+   * @returns 是否已注入当前轮。
+   */
+  steerMessage(content: string): Promise<boolean>
   /**
    * provider 配置的加载与 apply 诊断。
    *
@@ -347,6 +379,8 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   if (agentScope !== undefined) ctx.scopes.adopt(agentScope)
   ;(agent.agent as typeof agent.agent & { sessionId?: string }).sessionId = opened.sessionId
   await applyRows(ctx, composed.sessionRows, { ...composed.input, opened, agent })
+  // 排队是进程内状态：只挂在本次 harness 的内存里，随释放丢弃。
+  const inbox = new SessionInbox({ agent })
 
   let disposed = false
   return {
@@ -381,6 +415,19 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       }
       return await planModeService.set(active)
     },
+    queueMessage: (content: string): QueuedMessage => inbox.enqueue(content),
+    queuedMessages: (): readonly QueuedMessage[] => inbox.list(),
+    removeQueuedMessage: (id: string): boolean => inbox.remove(id),
+    steerMessage: async (content: string): Promise<boolean> => {
+      if (typeof content !== 'string' || content.trim() === '') {
+        throw new Error('steer message must be non-empty text')
+      }
+      const loop = ctx.get('agentLoop')
+      if (loop === undefined) {
+        throw new Error('steering is not available in this harness (the agent-loop row is not mounted)')
+      }
+      return await loop.steer(agent.agent, content)
+    },
     llmWarnings: composed.llmWarnings,
     composeWarnings: composed.composeWarnings,
     ...(composed.telemetry === undefined ? {} : { telemetry: composed.telemetry }),
@@ -388,6 +435,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     dispose: async (): Promise<void> => {
       if (disposed) return
       disposed = true
+      inbox.dispose()
       await agent.dispose()
       // 与拆分前一致：先落一次持久化，再让 fiber 级联卸载行与监听。
       await ctx.sessionPersistence.flush()

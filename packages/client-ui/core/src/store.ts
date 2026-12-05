@@ -40,6 +40,7 @@ import {
   listHarnessModels,
   listHarnessSessions,
   listHarnessWorkspaces,
+  queueHarnessMessage,
   readHarnessJobOutput,
   readHarnessServiceStatus,
   readHarnessSession,
@@ -50,6 +51,7 @@ import {
   selectHarnessModel,
   setHarnessPlanMode,
   startRun,
+  steerHarnessMessage,
   streamRunUpdates,
   updateHarnessSession,
   type ModelCatalog,
@@ -1206,7 +1208,49 @@ export const useUIStore = create<UIState>()((set, get) => {
       }
       if (session) {
         if (session.status === 'running') {
-          notify('当前运行还未结束，请先停止', 'warning')
+          // 运行中不再拒绝：普通文本排队到当前轮之后，`/steer <text>` 注入当前轮
+          // 下一步。两者都只发文本；附件不随排队/steering 发送。
+          const runningText = (text ?? state.composerDraft).trim()
+          if (runningText === '') return
+          const sessionId = session.id
+          if (runningText.startsWith('/steer ')) {
+            const content = runningText.slice('/steer '.length).trim()
+            if (content === '') {
+              notify('用法：/steer <text>', 'warning')
+              return
+            }
+            void (async () => {
+              try {
+                await steerHarnessMessage(sessionId, content)
+                notify('已注入当前轮，下一步请求会看到它', 'success')
+              } catch (error) {
+                notify(
+                  `steering 失败：${error instanceof Error ? error.message : String(error)}`,
+                  'error',
+                )
+              }
+            })()
+            set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
+            return
+          }
+          const content = runningText.startsWith('/queue ')
+            ? runningText.slice('/queue '.length).trim()
+            : runningText
+          if (content === '') {
+            notify('用法：/queue <text>', 'warning')
+            return
+          }
+          const hadAttachments = state.composerAttachments.length + state.composerMentions.length > 0
+          void (async () => {
+            try {
+              await queueHarnessMessage(sessionId, content)
+              notify('已排队，当前轮结束后按顺序执行', 'success')
+            } catch (error) {
+              notify(`排队失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+            }
+          })()
+          set({ composerDraft: '', composerAttachments: [], composerMentions: [] })
+          if (hadAttachments) notify('排队只发送文本，附件已从输入框清掉', 'info')
           return
         }
         if (session.status === 'waiting') {

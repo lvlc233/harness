@@ -197,15 +197,28 @@ export async function readSessionEvents(home: string, sessionId: string): Promis
 
 /** `forkSession()` 的选项。 */
 export interface ForkSessionOptions {
-  /** 复制到哪个 seq 之前（不含）；缺省复制到最后一个 turn/end。 */
+  /**
+   * 旧口径：复制到哪个 seq 之前（不含）；与 `atSeq` 互斥。
+   *
+   * 保留它是为了不让已有调用方改语义；新调用方应使用 `atSeq`。
+   */
   readonly at?: number
+  /**
+   * 复制到哪个 seq（**含**切点）；允许落在开放轮次中间。省略时复制到最后一个
+   * `turn/end`（只保留已结束的轮次，尾部事件不复制），与旧行为一致。
+   */
+  readonly atSeq?: number
 }
 
 /**
  * 从已有会话分叉出一个新会话。
+ *
+ * 前缀按 seq 原样复制；子会话 header 的继承标记 `forkedFrom` /
+ * `inheritedEventCount` 在写文件时就落好，不追加合成事件。切点事件本身包含在
+ * 前缀里；不存在的事件直接拒绝。
  * @param home - harness home。
  * @param sessionId - 源会话 id。
- * @param options - 可选的切点。
+ * @param options - 可选的切点（`atSeq` 含切点，`at` 不含）。
  * @returns 新会话 id。
  */
 export async function forkSession(
@@ -216,11 +229,19 @@ export async function forkSession(
   if (!/^[a-zA-Z0-9._-]+$/.test(sessionId) || sessionId.includes('..')) {
     throw new Error(`invalid session id "${sessionId}"`)
   }
+  if (options.at !== undefined && options.atSeq !== undefined) {
+    throw new Error('forkSession accepts either at or atSeq, not both')
+  }
   const source = await readSession(sessionFile(home, sessionId))
   let cutoff: number
-  if (options.at !== undefined) {
+  if (options.atSeq !== undefined) {
+    if (!Number.isInteger(options.atSeq) || options.atSeq < 0 || options.atSeq >= source.events.length) {
+      throw new RangeError(`atSeq must be between 0 and ${source.events.length - 1}`)
+    }
+    cutoff = options.atSeq + 1
+  } else if (options.at !== undefined) {
     if (!Number.isInteger(options.at) || options.at < 0 || options.at > source.events.length) {
-      throw new Error(`at must be between 0 and ${source.events.length}`)
+      throw new RangeError(`at must be between 0 and ${source.events.length}`)
     }
     cutoff = options.at
   } else {
@@ -235,12 +256,17 @@ export async function forkSession(
   const events = source.events.slice(0, cutoff)
   const id = newSessionId()
   const meta = await readSessionMeta(home, sessionId)
+  // 只保留完全落在前缀里的 hidden 区间；指向切点之后的替换不能带进子会话。
+  const hidden = source.header.hidden.filter((range) => range.at < cutoff && range.endSeq < cutoff)
   const header: SessionHeader = {
     format: 'new-harness.session',
     version: SESSION_FORMAT_VERSION,
     recordId: id,
-    meta: source.header.meta,
-    hidden: source.header.hidden,
+    meta: {
+      forkedFrom: source.header.recordId as RecordId,
+      inheritedEventCount: cutoff,
+    },
+    hidden,
     session: {
       createdAt: Date.now(),
       title: meta.title === undefined ? `Fork of ${sessionId}` : `${meta.title} (fork)`,

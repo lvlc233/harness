@@ -28,7 +28,7 @@ import type { FilePayload, TreePayload, UsageModelRow, UsagePayload } from '@new
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { projectTurns } from '@new-harness/session-projection'
-import { listSessions } from '@new-harness/session-persistence-jsonl'
+import { forkSession, listSessions } from '@new-harness/session-persistence-jsonl'
 import { deletePreset, loadPresets, parsePresetText, readPresetFile, writePreset } from '@new-harness/preset'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import type { RecordEvent } from '@new-harness/record'
@@ -1258,6 +1258,9 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       const next = await sessionHost.switch(target)
       return { sessionId: next.sessionId }
     },
+    forkSession: async (input) => await forkSession(dataHome, input.sessionId, {
+      ...(input.atSeq === undefined ? {} : { atSeq: input.atSeq }),
+    }),
     approvalBroker,
     harnessFor: (sessionId) => sessionHost.get(sessionId),
     listSubagents: () => sessionHost.active.ctx.subagents.list().map((activation) => ({

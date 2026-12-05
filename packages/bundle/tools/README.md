@@ -47,6 +47,7 @@ Rows, in mount order, with the option that switches each off (the switch rows al
 | `tool-git` | `git_status`, `git_diff`, `git_log` | always on |
 | `jobs` | the `ctx.jobs` registry plus `job_start`/`job_list`/`job_output`/`job_kill` | always on |
 | `workspace-snapshot` | `workspace_snapshot_create`/`list`/`diff`/`restore` over `<home>/workspace-snapshots` | always on |
+| `agent-messages` | `ctx.agentMessages` plus `agent_send`/`agent_broadcast`/`agent_inbox` | always on |
 | `todo` | `todo_write`, `todo_read` | always on |
 | `ask-user` | `ask_user` | no `ask` callback |
 | `skills` | `skill_list`, `skill_load` from `<home>/skills` | `skills: false` or row `config: { "enabled": false }` |

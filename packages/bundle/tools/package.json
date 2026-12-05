@@ -8,6 +8,7 @@
     ".": "./src/index.ts"
   },
   "peerDependencies": {
+    "@new-harness/agent-messages": "*",
     "@new-harness/browser": "*",
     "@new-harness/browser-local": "*",
     "@new-harness/bundle-core": "*",
@@ -36,6 +37,7 @@
     "@new-harness/workspace-snapshot": "*"
   },
   "devDependencies": {
+    "@new-harness/agent-messages": "*",
     "@new-harness/browser": "*",
     "@new-harness/browser-local": "*",
     "@new-harness/bundle-core": "*",

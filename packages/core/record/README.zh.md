@@ -88,6 +88,8 @@ const messages: readonly Message[] = record.deriveMessages()
 
 `user/message` 事件可以在 `content` 旁边带 `blocks`：事件的 `content` 是拼平的文本（标题、检索与旧读取方用它），`blocks` 保留有序的块，让图片与文件能在派生后留下。每块是 `{ type: 'text', text }`、`{ type: 'image', attachment }` 或 `{ type: 'file', attachment }`，`attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef` / `FileAttachmentRef`；日志只存引用，不存 base64 或文件字节。图片没有内联写入路径：先用 `ctx.attachments.put()` 存好字节，再把得到的引用交给 `appendUserMessage()`。文件同样只接受 `ctx.attachments.putFile()` 产出的完整引用，半截引用会被拒绝。
 
+`user/message` 还可以带 `source` 标签，记录这条提示词从哪里来：用户直接输入通常省略，排队执行是 `queue`，运行中注入当前轮是 `steer`。`source` 只供历史与审计读取；派生消息和模型请求不受它影响，旧日志没有该字段时形状不变。
+
 ```text
 const imageRef = await ctx.attachments.put({ mediaType: 'image/png', data: 'iVBORw0KGgo=' })
 await record.appendUserMessage({

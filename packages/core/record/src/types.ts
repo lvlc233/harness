@@ -76,6 +76,11 @@ export interface UserMessageInput {
   readonly content: string
   /** 完整内容块；图片与文件都只接受已存储的引用。 */
   readonly blocks?: readonly UserMessageBlockInput[]
+  /**
+   * 来源标签，原样写进事件；用户直接输入通常省略，排队执行写 `queue`，
+   * 运行中注入写 `steer`。它不改变派生消息的内容，只供历史与审计读取。
+   */
+  readonly source?: string
 }
 
 /** 从日志派生出来的一条模型可见消息。 */
@@ -169,8 +174,12 @@ export interface RecordEventMap {
     /** 失败说明，形状 `<CODE>: <message>` 或原始错误文本；成功步省略。 */
     error?: string
   }
-  /** 一条用户提示词；`content` 是扁平文本，`blocks` 承载带图片时的完整内容。 */
-  'user/message': { content: string; blocks?: readonly MessageBlock[] }
+  /**
+   * 一条用户提示词；`content` 是扁平文本，`blocks` 承载带图片时的完整内容。
+   *
+   * `source` 只记录来源（例如 `queue`、`steer`），派生消息与模型请求不受它影响。
+   */
+  'user/message': { content: string; blocks?: readonly MessageBlock[]; source?: string }
   /** 一条 assistant 回复；可携带它请求的工具调用与本次模型调用的 token 用量。 */
   'assistant/message': {
     content: string

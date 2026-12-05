@@ -48,6 +48,8 @@ restored.record.deriveMessages()
 
 本包还导出 `listSessions(home)`：不创建 context，直接读会话文件，返回 `{ id, updatedAt, title?, preview?, provider?, model?, reasoningEffort?, plan, preset?, skeleton?, parent? }`，`preview` 是第一条 user 消息压成的一行，`provider`/`model`/`reasoningEffort` 是会话当前的模型选择，`plan` 是计划模式状态（`false` 也明确给出）——客户端列表因此不用打开会话正文就能显示模型与计划模式。`setTitle(id, title)` 写旁路文件 `<id>.meta.json`；`listSessions` 优先使用显式标题。CLI 的 `sessions` 命令两者都用。
 
+`forkSession(home, id, options)` 复制一段事件前缀到新会话（返回新 id）。`options.atSeq` 是**含切点**的事件 seq，允许落在开放轮次中间，不存在的事件抛 `RangeError`；省略 `atSeq` 时沿用旧行为——复制到最后一个 `turn/end`（之后的尾部事件不复制）。旧口径 `options.at`（不含切点）仍保留，两者不能同时给。子会话 header 在写文件时就记好继承标记 `meta: { forkedFrom: 源 recordId, inheritedEventCount: 前缀长度 }`；不追加任何合成事件，`hidden` 只保留完全落在前缀里的区间。`forkSession` 不打开或激活子会话，也不改源文件。
+
 ## Understand the implementation
 
 服务订阅 `record/append`，按文件排队追加，写入不会交错。打开已有文件时解析 header 与事件，校验 `seq` 与 `type`，再调用 `ctx.records.restore()` 接管原事件、meta 与隐藏区间。打开一个已经活着的 record 时直接返回，不再读文件。

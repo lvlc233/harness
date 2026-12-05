@@ -207,7 +207,11 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 
 图片块是组装之后唯一的额外一步：record 的图片块带 `ImageAttachmentRef`，`buildRequest()` 在请求交给适配器之前，通过 `ctx.attachments.read()` 把 **user** 消息里的每个引用解析成内联 `{ mediaType, data }` 块。tool 结果与 assistant 回复保留引用：适配器把它们映射成确定性文本占位 `[image <id>]`，所以 base64 不会到达那些 wire 形状只有文本的角色。解析发生在压缩与组装之后，所以事件与 `request/snapshot.compacted` 都不会出现图片字节；消息里没有引用时这一步不碰 `ctx.attachments`，而没有挂附件服务却遇到引用时，这一步以点名 `ctx.attachments` 的错误收场，不会静默丢掉图片。引用是增量读取的，这一步的预算会让读取停下来：所有 user 图片块都经过 `resolveAttachmentImages()`，有尺寸的带上 `binding.imageTokenBudget`（缺省 `DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`），无尺寸的带上 `binding.imageBytesBudget`（缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`）；它保留放得下的最长前缀，把其余从最后一张开始换成 `[image omitted: …]` 文本块。token 一侧用 `estimateImageTokensFor(route.provider, ref)`（provider-aware 的本地启发式，不是 provider 账单），真正内联的图片估算和写进 `request/header.imageTokens`。省略与否按估算（或真正读到的字节）判定，而不是整份存储。
 
-一轮的 `user/message` 走 `record.appendUserMessage()`，不走同步 `append()`：异步写入才做内联图片到附件引用的归一，纯文本轮也走同一条路径。
+一轮的 `user/message` 走 `record.appendUserMessage()`，不走同步 `append()`：异步写入才做内联图片到附件引用的归一，纯文本轮也走同一条路径。`user/message` 带上来源标签（`queue` / `steer`）时也走这个入口，源标签只写进事件，不改变模型看到的内容。
+
+### Steering
+
+`ctx.agentLoop.steer(agent, text)` 只对**正在跑的轮**有效：driver 把一条 `user/message`（source `steer`）追加到当前轮的 record，下一次 step 组装历史时自然看到它；已经构造好、正在流式执行的那一步请求不受影响。它不新开一轮、不结束当前轮，也不改 agent 的 phase。没有进行中的轮（含刚写完 `turn/end`）时返回 `false`，调用方据此报错，避免把消息写进一个不会再被读取的日志位置。排队是另一条路径：`bundle-base` 的 `Harness.queueMessage()` 在轮结束后把消息投进 agent 的 inbox，由正常的一轮消费；steering 不经过 inbox。
 
 ### 流式输出
 

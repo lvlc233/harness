@@ -40,6 +40,9 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `GET /api/session` → `{ sessionId, home, selection, plan }`；`selection` 是该会话当前的 `{ provider, model, reasoningEffort? }`，`plan` 是计划模式是否激活；
 - `POST /api/session/model`，body `{ provider, model, reasoningEffort? }` → `{ selection }`：切换既有会话的模型选择。缺 `provider`/`model`、或 `reasoningEffort` 为空串时 `400`；会话没打开时 `404`；写会话头失败时 `500`。运行中允许切换：切换从下一次模型请求生效，正在流式执行的请求保持启动时的选择；
 - `POST /api/session/plan`，body `{ active: boolean }` → `{ sessionId, plan }`：切换会话的计划模式。`active` 不是布尔值 `400`，会话没打开 `404`，写会话头失败 `500`。运行中允许切换：从下一次请求生效（系统提示词多/少一段计划策略；工具目录不变）；
+- `GET /api/session/queue` → `{ sessionId, queue }`：列出本进程内尚未执行的排队消息；`POST /api/session/queue`，body `{ message }` → `{ queued: { id, content, at } }`：运行中或空闲时都可入队，当前轮结束后按序执行，空白消息 `400`。`DELETE /api/session/queue/<id>` → `{ removed, id }`：删除尚未执行的消息；已经投递或不存在时 `404`。排队只活在宿主进程内，没有 header / record 条目，重启后消失；
+- `POST /api/session/steer`，body `{ message }` → `{ injected: true, sessionId }`：把消息注入**正在运行**的当前轮下一步，不新开一轮；空白 `400`，没有进行中的轮时 `409`（错误提示改用 queue）；
+- `POST /api/session/fork`，body `{ sessionId, atSeq? }` → `{ sessionId, forkedFrom, atSeq? }`：复制源会话的事件前缀到新会话。`atSeq` 含切点，允许落在开放轮次中间；省略时复制到最近的轮次边界。`sessionId` / `atSeq` 非法 `400`，源会话不存在 `404`，宿主没提供 fork 能力 `501`；本路由只创建新会话，不切换过去；
 - `GET /api/jobs` → `{ schemaVersion, available, jobs }`：当前会话可见的后台任务（自己的 + 无主任务），按启动时间从新到旧。实时行来自 `ctx.jobs`（`live: true`，带输出字节数）；进程里没有的任务从会话 record 的 `job/start` / `job/end` 折叠出来（`live: false`）。只有 start 没有 end 的行状态是 `unknown`：不完整历史，不推断、不重放。`available: false` 表示 harness 没挂载任务注册表；
 - `GET /api/jobs/<id>/output?offset=` → 按绝对字节偏移读保留输出，**不消耗模型游标**：`{ id, status, live, output, from, nextOffset, lostBytes, outputBytes }`。历史任务没有输出环，返回 `unavailable: true` 与原因（输出只在内存里）；未知或不可见 id 返回 `404`，`offset` 不是非负整数返回 `400`；
 - `POST /api/jobs/<id>/kill` → `{ outcome: 'requested' | 'already-finished', job }`：代用户停止一个任务（原因 `cancelled by the user`）。未知或不可见 id 返回 `404`，只有历史记录、进程里已不在运行的任务返回 `409`；`already-finished` 表示任务早已结算。owner 校验由注册表按 `x-session-id` 强制，别人的任务同样按不存在处理；
@@ -86,7 +89,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 
 - **一个 API 一个会话。** 会话切换由宿主的 `switchSession` 回调（`POST /api/session`）负责；这里只按 `x-session-id` 找已打开的会话。
 - **模型切换不校验可用性。** `POST /api/session/model` 只校验形状；provider 未配置或模型不在目录里由下一次请求的 `ctx.llm` 报错，与「目录名仅供呈现」一致。
-- **同一时刻只处理一条 chat。** 没有队列；第二个请求得到 409。模型切换与计划模式切换不受这条限制。
+- **同一时刻只处理一条 chat。** 第二个 chat 请求得到 409，错误文本会指向 `POST /api/session/queue` 与 `POST /api/session/steer`；模型切换与计划模式切换不受这条限制。队列本身在 harness 内存里，web 宿主重启后丢失。
 - **计划评审复用审批通道。** broker 用 `askPlan()` 推一条 `kind: 'plan'` 的提示，客户端仍用 `POST /api/approval { id, allow }` 回应；没有 broker 时宿主不提供评审，`exit_plan_mode` 由 harness 层失败关闭。回应体里没有反馈字段（v1 的拒绝就是拒绝）。
 - **任务输出只在宿主进程里。** `/api/jobs` 能列出历史任务（从 record 折叠），但 `/output` 对历史行只返回 `unavailable`；进程重启后输出不可恢复。`known` 之外的历史状态保持 `unknown`，不猜完成/失败。
 - **没有 WebSocket 或可恢复流。** 断开即取消，没有恢复游标。

@@ -88,6 +88,8 @@ Three event types have a built-in projection; every other type stays in the log 
 
 A `user/message` event may carry `blocks` next to `content`: the event's `content` is the flattened text (what titles, search, and old readers use), and `blocks` keeps the ordered pieces so an image or a file survives derivation. Each block is `{ type: 'text', text }`, `{ type: 'image', attachment }`, or `{ type: 'file', attachment }`, where `attachment` is an `ImageAttachmentRef` / `FileAttachmentRef` from `@new-harness/attachment`; the log stores a reference, never base64 or file bytes. Images have no inline write path: store the bytes with `ctx.attachments.put()` first and pass the resulting reference to `appendUserMessage()`. Files likewise accept only a complete reference produced by `ctx.attachments.putFile()`, never a half-filled one:
 
+A `user/message` event may also carry a `source` label recording where the prompt came from: direct user input usually omits it, queue execution uses `queue`, and an injection into the running turn uses `steer`. `source` is for history and audit only; derived messages and model requests ignore it, and older logs without the field keep their shape.
+
 ```text
 const imageRef = await ctx.attachments.put({ mediaType: 'image/png', data: 'iVBORw0KGgo=' })
 await record.appendUserMessage({

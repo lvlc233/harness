@@ -41,7 +41,7 @@ npm run chat -- modes show think-gate
 npm run chat -- modes validate plan-execute
 npm run chat -- modes use think-gate
 npm run chat -- modes --json
-npm run chat -- fork <id> [--at <seq>]
+npm run chat -- fork <id> [--seq <seq>|--at <seq>]
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
 npm run chat -- providers
@@ -84,6 +84,9 @@ Inside the REPL:
 
 - `/exit` — quit;
 - `/session` — print the current session id;
+- `/queue <text>` — while a turn is running, queue it after the current turn (runs in order, source `queue`); with no turn running it is sent immediately;
+- `/queue` — list messages that have not started;
+- `/steer <text>` — inject into the running turn's next request (no new turn, source `steer`); with no running turn it says so and points at `/queue`;
 - `/jobs` — list background jobs visible in this process (its own plus unowned), with status, output bytes and owner;
 - `/job <id>` — read output added after the model cursor (advancing it) and print the settlement detail;
 - `/job kill <id>` — stop the job and await settlement (reason `cancelled by the user`);
@@ -95,11 +98,15 @@ Inside the REPL:
 
 While plan mode is active the model may call `exit_plan_mode` to submit a plan: the CLI prints the plan text, then asks `approve plan? [y/N]`. `y` leaves plan mode and returns `{"approved":true}`; any other answer triggers one more optional feedback line, plan mode stays, and the tool result carries the feedback. A rejection or missing interactive input makes `exit_plan_mode` fail closed. `/plan`, `/plan off` and the review prompts themselves never enter the model history.
 
-The REPL reads input through a line queue instead of nested `rl.question` calls, so a pipe or script that writes several lines at once (`/plan`, the message, `y`) has them consumed in order. That is what makes scripted end-to-end smoke runs possible.
+The REPL reads input through a line queue instead of nested `rl.question` calls, so a pipe or script that writes several lines at once (`/plan`, the message, `y`) has them consumed in order. That is what makes scripted end-to-end smoke runs possible. Input keeps being read while a turn runs: `/queue`, `/steer`, `/jobs`, `/job` and friends are handled immediately, plain text is queued automatically, and only commands that would start a turn (custom commands, `/plan <message>`) ask you to use `/queue` instead.
 
 ### Jobs
 
 `new-harness jobs [--session <id>] [--json]` folds `job/start` / `job/end` from the session record and lists historical jobs (id, kind, status, exit code, start/end times); a job with a start but no end is `unknown` — incomplete history, never inferred as completed or failed. `jobs output <id>` and `jobs kill <id>` need the **live host process**: a standalone CLI process has no job registry, so those commands state that explicitly and point to the chat REPL's `/job` commands or the Web tasks page.
+
+### Fork
+
+`new-harness fork <id> --seq <seq>` copies the source session up to and including that seq, so it may cut inside an open turn; the child header carries the `{ forkedFrom, inheritedEventCount }` inheritance marker. Omitting `--seq` (or using the legacy `--at <seq>`, exclusive) copies through the last `turn/end`. Forking only writes the child file; it neither opens nor activates the child.
 
 ## Options
 

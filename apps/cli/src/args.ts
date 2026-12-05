@@ -137,7 +137,10 @@ export interface RunArgs {
 export interface ForkArgs {
   readonly command: 'fork'
   readonly sessionId: string
+  /** 旧口径：复制到该 seq 之前（不含）。 */
   readonly at?: number
+  /** 新口径：复制该 seq 前缀（含切点），可落在开放轮次中间。 */
+  readonly seq?: number
   readonly home?: string
   readonly profile?: string
 }
@@ -343,7 +346,7 @@ Commands:
   usage [--session <id>] [--json]  report token usage and cost from a saved session
   trace [--session <id>] [--json]  print the turn/step/model/tool span tree of a saved session
   replay [--session <id>] [--json]  rebuild every step's model request from a saved session and verify the log
-  fork <id>           fork a saved session at a turn boundary
+  fork <id>           fork a saved session at a turn boundary (--seq: exact prefix)
   modes [show|validate|use <name>] [--json]  list, inspect, validate, or select an agent mode (built-ins included)
   settings [set|unset <key> [value]]  show or change persistent defaults
   providers [--json] [--discover]  list llm providers and their <home>/llm.json diagnostics
@@ -424,7 +427,8 @@ Modes options:
 Fork options:
   --home <dir>        base harness home (default: .harness)
   --profile <name>    profile whose data root to read (default: default)
-  --at <seq>          copy events before this seq (default: after last turn/end)
+  --seq <seq>         copy the event prefix through this seq, inclusive (may cut inside an open turn)
+  --at <seq>          legacy: copy events before this seq (default: after last turn/end)
 
 Settings options:
   --home <dir>        base harness home (default: .harness)

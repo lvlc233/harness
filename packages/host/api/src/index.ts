@@ -585,6 +585,21 @@ function decodeJobId(pathname: string, suffix: string): string | undefined {
   }
 }
 
+/**
+ * 从路径末段解出一个非空标识。
+ * @param raw - 已经切掉前缀的路径末段。
+ * @returns 解码后的标识；空段或含 `/` 时为 undefined。
+ */
+function decodePathSegment(raw: string): string | undefined {
+  if (raw === '' || raw.includes('/')) return undefined
+  try {
+    const value = decodeURIComponent(raw)
+    return value === '' ? undefined : value
+  } catch {
+    return undefined
+  }
+}
+
 /** `createHarnessApi()` 的选项。 */export interface HarnessApiOptions {
   /** 当前 harness，或返回当前 harness 的函数（多会话宿主）。 */
   readonly harness: Harness | (() => Harness)
@@ -665,6 +680,13 @@ function decodeJobId(pathname: string, suffix: string): string | undefined {
   readonly tree?: (path: string) => Promise<TreePayload>
   /** 读一个文本文件（path 相对 cwd）；提供时启用 `GET /api/file`。 */
   readonly file?: (path: string) => Promise<FilePayload>
+  /**
+   * 分叉会话；提供时启用 `POST /api/session/fork`。
+   *
+   * `atSeq` 是**含切点**的事件 seq，允许落在开放轮次中间；省略时由持久化实现
+   * 选择最近的轮次边界。
+   */
+  readonly forkSession?: (input: { readonly sessionId: string; readonly atSeq?: number }) => Promise<string>
 }
 
 /** 一个 API 处理器。 */
@@ -770,7 +792,10 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       return
     }
     if (busySessions.has(harness.sessionId)) {
-      json(response, 409, { error: 'agent is busy' })
+      // 忙碌时不再只回 409：调用方应改用 queue（下一条消息）或 steer（当前轮下一步）。
+      json(response, 409, {
+        error: 'agent is busy; queue the message with POST /api/session/queue or inject it into the running turn with POST /api/session/steer',
+      })
       return
     }
     let message: string
@@ -1152,6 +1177,132 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 200, { selection: await harness.selectModel(next) })
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/session/queue') {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          json(response, 200, { sessionId: harness.sessionId, queue: harness.queuedMessages() })
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/session/queue') {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(await bodyOf(request, maxBodyBytes))
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          if (!isRecord(parsed) || typeof parsed.message !== 'string' || parsed.message.trim() === '') {
+            json(response, 400, { error: 'message must be a non-empty string' })
+            return
+          }
+          try {
+            json(response, 200, { queued: harness.queueMessage(parsed.message) })
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'DELETE' && url.pathname.startsWith('/api/session/queue/')) {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          const id = decodePathSegment(url.pathname.slice('/api/session/queue/'.length))
+          if (id === undefined) {
+            json(response, 404, { error: 'queued message not found' })
+            return
+          }
+          if (!harness.removeQueuedMessage(id)) {
+            json(response, 404, { error: 'queued message not found or already started' })
+            return
+          }
+          json(response, 200, { removed: true, id })
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/session/steer') {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(await bodyOf(request, maxBodyBytes))
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          if (!isRecord(parsed) || typeof parsed.message !== 'string' || parsed.message.trim() === '') {
+            json(response, 400, { error: 'message must be a non-empty string' })
+            return
+          }
+          try {
+            const injected = await harness.steerMessage(parsed.message)
+            if (!injected) {
+              json(response, 409, { error: 'session has no running turn; steer only injects into the current turn, use the queue for a new turn' })
+              return
+            }
+            json(response, 200, { injected: true, sessionId: harness.sessionId })
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/session/fork') {
+          if (options.forkSession === undefined) {
+            json(response, 501, { error: 'forking is not available in this host' })
+            return
+          }
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(await bodyOf(request, maxBodyBytes))
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          if (!isRecord(parsed) || typeof parsed.sessionId !== 'string' || parsed.sessionId.trim() === '') {
+            json(response, 400, { error: 'sessionId must be a non-empty string' })
+            return
+          }
+          let atSeq: number | undefined
+          if (parsed.atSeq !== undefined) {
+            if (typeof parsed.atSeq !== 'number' || !Number.isInteger(parsed.atSeq) || parsed.atSeq < 0) {
+              json(response, 400, { error: 'atSeq must be a non-negative integer' })
+              return
+            }
+            atSeq = parsed.atSeq
+          }
+          try {
+            const forked = await options.forkSession({
+              sessionId: parsed.sessionId,
+              ...(atSeq === undefined ? {} : { atSeq }),
+            })
+            json(response, 200, {
+              sessionId: forked,
+              forkedFrom: parsed.sessionId,
+              ...(atSeq === undefined ? {} : { atSeq }),
+            })
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            if (error instanceof RangeError || /invalid session id|atSeq must be|accepts either/.test(message)) {
+              json(response, 400, { error: message })
+            } else if (/ENOENT|no such session|not found/i.test(message)) {
+              json(response, 404, { error: message })
+            } else {
+              json(response, 500, { error: message })
+            }
           }
           return
         }

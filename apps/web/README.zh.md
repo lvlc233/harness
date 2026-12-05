@@ -55,12 +55,15 @@ npm run web -- --profile coder
 - `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；`status.model`/`status.provider` 报告当前会话的模型选择（切换过之后不再是配置面默认值），`status.plan` 报告计划模式；
 - `GET /api/models`——`{ schemaVersion, default, primaryRoutes, selection, providers, llmWarnings }`。`selection` 是 active 会话当前的模型选择；`providers` 由 active 会话的 `ctx.llm.listProviders()` 投影：`[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`；`llmWarnings` 是 active 会话的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时为空数组），客户端据此列出已挂载 provider、配置状态与模型元数据；`default`/`primaryRoutes` 仍是宿主路由；
 - `GET /api/usage`——active 会话的用量：总量、按模型（token + `<home>/pricing.json` 成本）与按构成节点（`step/start.node` + `assistant/message.usage`）；没有价格的模型计进 `unknownCalls`，不猜金额；
+- `POST /api/session/queue`、`GET /api/session/queue`、`DELETE /api/session/queue/<id>`——运行中排队：入队、列出未执行消息、删除尚未执行的消息；当前轮结束后按序自动执行。队列只在宿主进程内，刷新页面后从 `/api/session/queue` 重新读，宿主重启即消失；
+- `POST /api/session/steer`，body `{ message }`——把消息注入正在运行的当前轮下一步，不新开一轮；没有运行中的轮时返回 `409`；
+- `POST /api/session/fork`，body `{ sessionId, atSeq? }`——按事件前缀分叉；`atSeq` 含切点、可落在开放轮次中间，省略时到最近的轮次边界；
 - `GET /api/tree?path=<dir>`、`GET /api/file?path=<file>`——相对 `--cwd` 的一层目录和文本文件。路径经 `realpath` 解析，越出 `--cwd` 时返回 `400`；文件必须是普通文件且不超过 1 MiB，目录列表超过 2000 条时截断并置 `truncated: true`；
 - `POST /api/attachments`，body `{ mediaType, data, name? }`——按内容寻址保存图片并返回 `{ ref }`；错误按 `400`/`413`/`415` 区分（base64/形状非法、过大、类型不支持）；
 - `GET /api/attachments/<sha256>`——返回存储的字节，`content-type` 取引用的 mediaType，`cache-control: immutable`；非法或缺失 id 返回 `404`；
 - `GET /api/health`。
 
-同一时刻只处理一条消息；并发 POST 返回 `409`。
+同一时刻只处理一条消息；并发 POST 返回 `409`。运行中的输入不会被丢弃：输入框普通文本走 `POST /api/session/queue` 排队到当前轮之后，`/steer <text>` 走 `POST /api/session/steer` 注入当前轮下一步；正在执行的轮数没有 SSE 推送，排队轮由客户端下一次刷新历史时补齐。
 
 工作台「任务」页是真实数据：列出当前会话可见的后台任务（状态、输出字节数、启动与耗时），运行中的任务可打开输出弹窗（读 `/api/jobs/<id>/output`，不消耗模型游标）并停止；历史任务只显示生命周期事实，输出一栏明确说不可用。空态、加载失败与历史缺结算（`unknown`）都是真实状态，不再有种子任务或演示自动化。
 
