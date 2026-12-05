@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-core` holds the plumbing every UI package shares: the zustand store (`useUIStore`), the wire types, formatting helpers, platform shortcut labels, highlight.js registration, workbench definitions, the session/run adapters, the Agent mode contract API and editor model, and the empty-state suggestion cards (`suggestions` in `./seed`). It renders nothing.
+`@new-harness/client-ui-core` holds the plumbing every UI package shares: the zustand store (`useUIStore`), the wire types, formatting helpers, platform shortcut labels, highlight.js registration, workbench definitions, the session/run adapters, the Agent mode contract API and editor model, and the empty-state suggestion cards (`suggestions` in `./suggestions`). It renders nothing.
 
 ## Table of Contents
 
@@ -33,11 +33,11 @@ import { modKey } from '@new-harness/client-ui-core/platform'
 const view = useUIStore((state) => state.view)
 ```
 
-Subpaths: `./store`, `./types`, `./format`, `./platform`, `./highlight`, `./workbench`, `./harness-session`, `./harness-runtime`, `./mode-draft`, `./attachments`, `./seed`; `.` re-exports all of them. `./seed` holds only the empty-state suggestion cards; it carries no sample projects, sessions, notifications or files.
+Subpaths: `./store`, `./types`, `./format`, `./platform`, `./highlight`, `./workbench`, `./harness-session`, `./harness-runtime`, `./mode-draft`, `./attachments`, `./suggestions`; `.` re-exports all of them. `./suggestions` holds only the empty-state suggestion cards; it carries no sample projects, sessions, notifications or files.
 
 ## Understand the implementation
 
-The store owns all client state and talks to the host through `harness-runtime` / `harness-session`, which are pure adapters over `fetch` and SSE data. Fact data always comes from the host, never from local seeds: projects from `/api/status`, the session list from `/api/sessions`, jobs from `/api/jobs`, and the file tree from `/api/tree`; notifications accrue only from real run events in this tab. `./seed` keeps empty-state suggestion copy only. Types mirror the HTTP wire format, so a server payload change must be mirrored here first. `attachments` holds the pure composer-blocks/history-blocks helpers; `harness-runtime` uploads image files to `POST /api/attachments` and turns content-addressed refs into cached blob URLs for `<img>` tags (Bearer headers cannot ride on an image request).
+The store owns all client state and talks to the host through `harness-runtime` / `harness-session`, which are pure adapters over `fetch` and SSE data. Fact data always comes from the host, never from local fallbacks: projects from `/api/status`, the session list from `/api/sessions`, jobs from `/api/jobs`, and the file tree from `/api/tree`; notifications accrue only from real run events in this tab. `./suggestions` keeps empty-state suggestion copy only. Types mirror the HTTP wire format, so a server payload change must be mirrored here first. `attachments` holds the pure composer-blocks/history-blocks helpers; `harness-runtime` uploads image files to `POST /api/attachments` and turns content-addressed refs into cached blob URLs for `<img>` tags (Bearer headers cannot ride on an image request).
 
 The session-level model selection also goes through `harness-runtime`: `selectHarnessModel(sessionId, { provider, model, reasoningEffort? })` first makes sure the session is open, then calls `POST /api/session/model`; the `selection` in `/api/models` and the `provider`/`model`/`reasoningEffort` on each `/api/sessions` row are the same selection. The store's `setModel()` / `setEffort()` patch locally first so the menu reacts immediately, then send the request; a failure rolls back and shows a toast. With no session yet (the hero page) they only remember a draft, and the store writes that draft as the session selection once the first message creates the session.
 
@@ -49,7 +49,7 @@ Plugins and durable tasks are projected here too. `listPlugins()` (`GET /api/plu
 
 Session token budget is read-only in this package: `/api/status` may carry `budget` (`{ maxInputTokens?, maxOutputTokens?, maxTotalTokens? }`) and `usage` (`{ inputTokens, outputTokens, totalTokens }`) when the host session has a budget, and `readHarnessServiceStatus()` exposes them as optional fields on the connected `ServiceStatus`. The package only mirrors the wire type; set/clear and enforcement (`POST /api/session/budget`, `budget exceeded`) stay host-side. Payloads without a budget keep the old shape, so an older host simply carries neither field.
 
-Background jobs go through three `harness-runtime` functions: `listHarnessJobs()` (`GET /api/jobs`, returning live rows plus history folded from the record, with history rows marked `live: false`), `readHarnessJobOutput()` (`GET /api/jobs/<id>/output?offset=`, human observation that never consumes the model cursor) and `killHarnessJob()` (`POST /api/jobs/<id>/kill`). The store's `refreshJobs()` stores the result in `jobs` and tracks `jobsError` / `jobsLoaded`; `killJob()` and `readJobOutput()` only run on user action. Job state has no seed data and no local optimistic updates — the page shows exactly what the host returned.
+Background jobs go through three `harness-runtime` functions: `listHarnessJobs()` (`GET /api/jobs`, returning live rows plus history folded from the record, with history rows marked `live: false`), `readHarnessJobOutput()` (`GET /api/jobs/<id>/output?offset=`, human observation that never consumes the model cursor) and `killHarnessJob()` (`POST /api/jobs/<id>/kill`). The store's `refreshJobs()` stores the result in `jobs` and tracks `jobsError` / `jobsLoaded`; `killJob()` and `readJobOutput()` only run on user action. Job state has no sample data and no local optimistic updates — the page shows exactly what the host returned.
 
 Execution traces go through `readHarnessTrace(sessionId?, signal?)` (`GET /api/trace?sessionId=`, defaulting to the current session): it returns `{ schemaVersion: 1, sessionId, trace }` with the same turn/step/model/tool shape as the server's `@new-harness/session-trace`, hand-copied on the client so no Node dependency enters the browser bundle. The Inspector's “trace” tab renders only this payload and never recomputes durations itself.
 
@@ -91,4 +91,4 @@ None.
 
 ## Dev Note
 
-This package keeps only state, wire types and pure helpers; the React components live in the UI packages that consume it. `./seed` now carries empty-state suggestion copy only; every other dataset is read from the host API, and there is no local sample data to fall back on. Keep new static copy minimal and clearly non-factual for the same reason. `./mode-draft` owns draft ↔ mode-file serialization and shape checks, with the draft built from the server `mode` contract; the settings editor must not grow a second parser or copy the server's cross-field validation into the client.
+This package keeps only state, wire types and pure helpers; the React components live in the UI packages that consume it. `./suggestions` now carries empty-state suggestion copy only; every other dataset is read from the host API, and there is no local sample data to fall back on. Keep new static copy minimal and clearly non-factual for the same reason. `./mode-draft` owns draft ↔ mode-file serialization and shape checks, with the draft built from the server `mode` contract; the settings editor must not grow a second parser or copy the server's cross-field validation into the client.

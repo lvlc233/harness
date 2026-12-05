@@ -17,12 +17,12 @@ scope.window ??= { addEventListener() {}, innerWidth: 1280, setTimeout, clearTim
 scope.localStorage ??= { getItem: () => null, setItem: () => {}, removeItem: () => {} }
 
 const { useUIStore } = await import('@new-harness/client-ui-core/store')
-const { suggestions } = await import('@new-harness/client-ui-core/seed')
+const { suggestions } = await import('@new-harness/client-ui-core/suggestions')
 
 test('fresh home 不包含种子项目 / 通知 / 文件树', () => {
   const state = useUIStore.getState()
 
-  // 项目列表在 connectHarness 拉到真实工作区前为空，不回落 seed。
+  // 项目列表在 connectHarness 拉到真实工作区前为空，不回落样例数据。
   assert.deepEqual(state.projects, [])
   assert.equal(state.activeProjectId, '')
 

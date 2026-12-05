@@ -29,12 +29,12 @@ kind: "package-reference"
 import { ChatView, manifest } from '@new-harness/client-ui-chat'
 
 // manifest = { id: 'chat', slot: 'stage', title: '对话', component: ChatView }
-// ChatView 接收 { showDemoFeatures?: boolean }，宿主按主区域行透传。
+// ChatView 不接收属性；宿主通过主区域行挂载。
 ```
 
 ## Understand the implementation
 
-宿主把 `manifest` 收进 `DEFAULT_ROWS`，因此对话视图靠 `stage` slot 里的 `chat` 行选中。`showDemoFeatures` 通过 `UiSlot` 的 `rowProps` 传入；组件会忽略自己没声明的属性，所以同一组属性可以交给每个主区域行。
+宿主把 `manifest` 收进 `DEFAULT_ROWS`，因此对话视图靠 `stage` slot 里的 `chat` 行选中。主区域行挂载时不传额外属性；组件会忽略自己没声明的属性，所以同一组属性可以交给每个主区域行。
 
 `Composer` 的模型与强度两个按钮读 store 的 `session.model` / `session.effort`（hero 首屏读 `draftModel` / `draftEffort`），点击分别调用 `setModel()` / `setEffort()`：有 active 会话时先本地更新再 `POST /api/session/model`，失败回滚并提示；hero 首屏只记住草稿，首条消息建会话后由 store 把草稿写成会话选择。菜单底部说明「切换后从下一次请求生效」。审批策略按钮所在容器仍是 `display: none`，因为它没有后端契约。
 
@@ -65,7 +65,7 @@ import { ChatView, manifest } from '@new-harness/client-ui-chat'
 ## Known Limitations and Deferred Work
 
 - 视图假定 zustand 仓库已经连上会话；连接与工作台逻辑归宿主。
-- 没有后端时演示数据来自 `@new-harness/client-ui-core/seed`，那是 UI 兜底，不是假后端。
+- 没有本地演示数据兜底。宿主没有会话或没有数据时显示真实空态；唯一的静态内容是空态建议卡文案。
 - 模型/强度控件只切会话级选择；审批策略仍未接入后端，按钮保持隐藏。推理强度固定三档（低/中/高），不按模型 `reasoningEfforts` 元数据收窄。
 - 计划评审卡只能批准或拒绝；「继续计划并附反馈」还没有输入框。`/plan` 的识别在 store 里做，`Composer` 只负责显示状态提示。
 

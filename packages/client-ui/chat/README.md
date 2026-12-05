@@ -29,12 +29,12 @@ English | [中文](README.zh.md)
 import { ChatView, manifest } from '@new-harness/client-ui-chat'
 
 // manifest = { id: 'chat', slot: 'stage', title: '对话', component: ChatView }
-// ChatView takes { showDemoFeatures?: boolean }; the host passes it per stage row.
+// ChatView takes no props; the host mounts it through the stage row.
 ```
 
 ## Understand the implementation
 
-The host collects `manifest` into `DEFAULT_ROWS`, so the chat view is chosen by row id `chat` in the `stage` slot. `showDemoFeatures` is passed through `UiSlot`'s `rowProps`; every component ignores properties it does not declare, so the same props can be handed to every stage row.
+The host collects `manifest` into `DEFAULT_ROWS`, so the chat view is chosen by row id `chat` in the `stage` slot. The stage row is mounted without extra props; every component ignores properties it does not declare, so the same props can be handed to every stage row.
 
 `Composer`'s model and effort buttons read the store's `session.model` / `session.effort` (with `draftModel` / `draftEffort` on the hero page) and call `setModel()` / `setEffort()`: with an active session they update locally and then call `POST /api/session/model`, rolling back and toasting on failure; on the hero page they only remember a draft that the store writes as the session selection once the first message creates the session. The menu footer says "applies from the next request". The approval-policy button container stays `display: none` because it has no backend contract.
 
@@ -65,7 +65,7 @@ None.
 ## Known Limitations and Deferred Work
 
 - The view assumes the zustand store is already connected to a session; the host owns connection and workbench logic.
-- Demo data comes from `@new-harness/client-ui-core/seed` when no backend is available; that is a UI fallback, not a fake backend.
+- There is no local demo-data fallback. When the host has no session or no data, the view shows a real empty state; the only static copy is the empty-state suggestion cards.
 - The model/effort controls only switch the session-level selection; the approval policy is still unbacked and the button stays hidden. Effort is fixed to three levels (low/medium/high) and is not narrowed by a model's `reasoningEfforts` metadata.
 - The plan review card can only approve or reject; a "keep planning with feedback" input does not exist yet. `/plan` recognition lives in the store; `Composer` only renders the status notice.
 

@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/client-ui-core` 放所有 UI 包共用的底座：zustand 状态仓库（`useUIStore`）、线上协议类型、格式化函数、平台快捷键文案、highlight.js 注册、工作台定义、会话/运行适配器、Agent 模式契约的接口与编辑模型，以及空态建议卡片（`./seed` 的 `suggestions`）。它不渲染任何界面。
+`@new-harness/client-ui-core` 放所有 UI 包共用的底座：zustand 状态仓库（`useUIStore`）、线上协议类型、格式化函数、平台快捷键文案、highlight.js 注册、工作台定义、会话/运行适配器、Agent 模式契约的接口与编辑模型，以及空态建议卡片（`./suggestions` 的 `suggestions`）。它不渲染任何界面。
 
 ## Table of Contents
 
@@ -33,11 +33,11 @@ import { modKey } from '@new-harness/client-ui-core/platform'
 const view = useUIStore((state) => state.view)
 ```
 
-子路径：`./store`、`./types`、`./format`、`./platform`、`./highlight`、`./workbench`、`./harness-session`、`./harness-runtime`、`./mode-draft`、`./attachments`、`./seed`；`.` 汇总导出它们。`./seed` 只有空态建议卡片，不含项目、会话、通知或文件的样例数据。
+子路径：`./store`、`./types`、`./format`、`./platform`、`./highlight`、`./workbench`、`./harness-session`、`./harness-runtime`、`./mode-draft`、`./attachments`、`./suggestions`；`.` 汇总导出它们。`./suggestions` 只有空态建议卡片，不含项目、会话、通知或文件的样例数据。
 
 ## Understand the implementation
 
-store 持有全部客户端状态，通过 `harness-runtime` / `harness-session` 与宿主通信，这两个模块是 `fetch` 与 SSE 数据上的纯适配器。事实数据一律来自宿主、不来自本地种子：项目来自 `/api/status`，会话列表来自 `/api/sessions`，任务来自 `/api/jobs`，文件树来自 `/api/tree`；通知只由本标签页的真实运行事件累积，`./seed` 只放空态建议文案。类型是照着线上协议手写的，服务端载荷变了要先改这里。`attachments` 放 composer 附件与历史 blocks 的纯函数；`harness-runtime` 负责把图片上传到 `POST /api/attachments`，并把内容寻址引用换成缓存的 blob URL 供 `<img>` 使用（图片请求带不上 Bearer 头）。
+store 持有全部客户端状态，通过 `harness-runtime` / `harness-session` 与宿主通信，这两个模块是 `fetch` 与 SSE 数据上的纯适配器。事实数据一律来自宿主、不来自本地兜底：项目来自 `/api/status`，会话列表来自 `/api/sessions`，任务来自 `/api/jobs`，文件树来自 `/api/tree`；通知只由本标签页的真实运行事件累积，`./suggestions` 只放空态建议文案。类型是照着线上协议手写的，服务端载荷变了要先改这里。`attachments` 放 composer 附件与历史 blocks 的纯函数；`harness-runtime` 负责把图片上传到 `POST /api/attachments`，并把内容寻址引用换成缓存的 blob URL 供 `<img>` 使用（图片请求带不上 Bearer 头）。
 
 会话级模型选择也走 `harness-runtime`：`selectHarnessModel(sessionId, { provider, model, reasoningEffort? })` 先确保会话已打开，再 `POST /api/session/model`；`/api/models` 的 `selection` 与 `/api/sessions` 每行的 `provider`/`model`/`reasoningEffort` 是同一份选择。store 的 `setModel()` / `setEffort()` 先本地更新让菜单立刻生效，再发请求，失败时回滚并弹错误提示；hero 首屏没有会话时只记草稿，首条消息建会话后由 store 把草稿写成会话选择。
 
@@ -49,7 +49,7 @@ Agent 模式也走同一层运行时适配：`listModes()` 打 `GET /api/modes`�
 
 会话 token 预算在这个包里是只读类型：会话有预算时 `/api/status` 可能带 `budget`（`{ maxInputTokens?, maxOutputTokens?, maxTotalTokens? }`）与 `usage`（`{ inputTokens, outputTokens, totalTokens }`），`readHarnessServiceStatus()` 把它们作为 connected `ServiceStatus` 的可选字段带出。本包只镜像 wire 类型；设置/清除与执行（`POST /api/session/budget`、`budget exceeded`）都在宿主侧。没有预算的载荷保持旧形状，旧宿主就是两个字段都没有。
 
-后台任务走 `harness-runtime` 的三个函数：`listHarnessJobs()`（`GET /api/jobs`，返回实时行与 record 折叠出的历史行，历史行 `live: false`）、`readHarnessJobOutput()`（`GET /api/jobs/<id>/output?offset=`，人类观察，不消耗模型游标）、`killHarnessJob()`（`POST /api/jobs/<id>/kill`）。store 的 `refreshJobs()` 把结果放进 `jobs` 并记录 `jobsError`/`jobsLoaded`；`killJob()` 与 `readJobOutput()` 只在用户操作时调用。任务状态没有种子数据，也没有本地乐观更新——页面如实显示宿主返回的内容。
+后台任务走 `harness-runtime` 的三个函数：`listHarnessJobs()`（`GET /api/jobs`，返回实时行与 record 折叠出的历史行，历史行 `live: false`）、`readHarnessJobOutput()`（`GET /api/jobs/<id>/output?offset=`，人类观察，不消耗模型游标）、`killHarnessJob()`（`POST /api/jobs/<id>/kill`）。store 的 `refreshJobs()` 把结果放进 `jobs` 并记录 `jobsError`/`jobsLoaded`；`killJob()` 与 `readJobOutput()` 只在用户操作时调用。任务状态没有样例数据，也没有本地乐观更新——页面如实显示宿主返回的内容。
 
 执行轨迹走 `readHarnessTrace(sessionId?, signal?)`（`GET /api/trace?sessionId=`，省略时读当前会话）：返回 `{ schemaVersion: 1, sessionId, trace }`，类型与服务端 `@new-harness/session-trace` 的 turn/step/model/tool 形状对齐，但由客户端手写复制，避免把 Node 依赖带进浏览器 bundle。Inspector 的「轨迹」页只用这份载荷渲染，不自己重算耗时。
 
@@ -91,4 +91,4 @@ Agent 模式也走同一层运行时适配：`listModes()` 打 `GET /api/modes`�
 
 ## Dev Note
 
-本包只保留状态、线上协议类型与纯函数，React 组件在消费它的各 UI 包里。`./seed` 现在只有空态建议文案，其余数据全部从宿主 API 读取，没有本地样例数据可兜底；新增静态文案同样保持克制、只做非事实内容。`./mode-draft` 负责草稿 ↔ 模式文件的序列化与形状检查，草稿从服务端 `mode` 本体来；设置页编辑器不得再长第二个解析器，也不得把服务端的跨字段校验抄到客户端。
+本包只保留状态、线上协议类型与纯函数，React 组件在消费它的各 UI 包里。`./suggestions` 现在只有空态建议文案，其余数据全部从宿主 API 读取，没有本地样例数据可兜底；新增静态文案同样保持克制、只做非事实内容。`./mode-draft` 负责草稿 ↔ 模式文件的序列化与形状检查，草稿从服务端 `mode` 本体来；设置页编辑器不得再长第二个解析器，也不得把服务端的跨字段校验抄到客户端。

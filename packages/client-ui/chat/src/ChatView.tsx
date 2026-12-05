@@ -21,7 +21,7 @@ function dayLabel(ts: number) {
   return `${prefix} · ${clockTime(ts)}`
 }
 
-export function ChatView({ showDemoFeatures = true }: { showDemoFeatures?: boolean }) {
+export function ChatView() {
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const projects = useUIStore((state) => state.projects)
@@ -141,11 +141,11 @@ export function ChatView({ showDemoFeatures = true }: { showDemoFeatures?: boole
               </div>
             ) : (
               // 没有选中会话（或会话还没有消息）时显示 hero：标题、建议卡、工作区选择与输入框。
-              <EmptyState project={project} hero={!session} showDemoFeatures={showDemoFeatures} />
+              <EmptyState project={project} hero={!session} />
             )}
           </div>
 
-          <Composer showJump={showJump} onJump={() => scrollToBottom('smooth')} showDemoFeatures={showDemoFeatures} />
+          <Composer showJump={showJump} onJump={() => scrollToBottom('smooth')} />
         </div>
       </div>
     </div>

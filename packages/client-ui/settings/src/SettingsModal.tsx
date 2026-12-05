@@ -743,7 +743,7 @@ function DataSection() {
             {serviceLabel}{service.model ? ` · ${service.model}` : ''}
           </span>
         </SettingRow>
-        <SettingRow title="本地偏好" description="主题、偏好与演示视图数据保存在浏览器 localStorage。">
+        <SettingRow title="本地偏好" description="主题、偏好与界面缓存保存在浏览器 localStorage。">
           <span className="mono" style={{ fontSize: 10, color: 'var(--text-3)' }}>已保存</span>
         </SettingRow>
       </section>

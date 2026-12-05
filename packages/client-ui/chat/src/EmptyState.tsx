@@ -1,5 +1,5 @@
 import { LayoutTemplate, Plug, ScrollText, ShieldCheck } from 'lucide-react'
-import { suggestions } from '@new-harness/client-ui-core/seed'
+import { suggestions } from '@new-harness/client-ui-core/suggestions'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { modKey } from '@new-harness/client-ui-core/platform'
 import type { Project } from '@new-harness/client-ui-core/types'
@@ -13,10 +13,9 @@ const icons = {
   plug: Plug,
 }
 
-export function EmptyState({ project, hero = false, showDemoFeatures = true }: {
+export function EmptyState({ project, hero = false }: {
   project: Project | undefined
   hero?: boolean
-  showDemoFeatures?: boolean
 }) {
   const setDraft = useUIStore((state) => state.setComposerDraft)
   const sessions = useUIStore((state) => state.sessions)
@@ -49,10 +48,8 @@ export function EmptyState({ project, hero = false, showDemoFeatures = true }: {
         {!hero && <span className="mono">{project?.path}</span>}
         {!hero && <span className="empty-dot" />}
         <span>{sessions.filter((session) => session.projectId === project?.id).length} 个会话</span>
-        {showDemoFeatures && <>
-          <span className="empty-dot" />
-          <span>{jobs.filter((job) => job.status === 'running').length} 个后台任务</span>
-        </>}
+        <span className="empty-dot" />
+        <span>{jobs.filter((job) => job.status === 'running').length} 个后台任务</span>
         <span className="empty-dot" />
         <span className="empty-local">本地 · 无云端同步</span>
       </div>
@@ -86,9 +83,9 @@ export function EmptyState({ project, hero = false, showDemoFeatures = true }: {
         <span>
           <span className="kbd">@</span> 引用文件
         </span>
-        {showDemoFeatures && <span>
+        <span>
           <span className="kbd">{modKey('K')}</span> 命令面板
-        </span>}
+        </span>
         <span>
           <span className="kbd">{modKey('N')}</span> 新会话
         </span>

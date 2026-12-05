@@ -222,7 +222,7 @@ interface UIState {
   setFileQuery: (query: string) => void
   pushToast: (text: string, tone?: Toast['tone']) => void
   dismissToast: (id: string) => void
-  resetDemo: () => void
+  clearLocalData: () => void
 }
 
 const notifiedRequests = new Set<string>()
@@ -2006,7 +2006,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       }, 3600)
     },
     dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),
-    resetDemo: () => {
+    clearLocalData: () => {
       try {
         Object.keys(localStorage)
           .filter((key) => key.startsWith('harness.'))
@@ -2026,7 +2026,7 @@ let saveTimer: number | undefined
 // Persist only browser-owned preferences. Projects and notifications are not
 // durable client facts: projects come from the host's `/api/status`, and
 // notifications only accrue from real run events in this tab, so keeping them
-// in localStorage would resurrect stale/seed-era data after a reload.
+// in localStorage would resurrect stale sample-era data after a reload.
 function persistWorkspace() {
   const state = useUIStore.getState()
   const snapshot: Persisted = {

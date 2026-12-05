@@ -16,7 +16,7 @@
     "./platform": "./src/platform.ts",
     "./highlight": "./src/highlight.ts",
     "./workbench": "./src/workbench.ts",
-    "./seed": "./src/seed.ts"
+    "./suggestions": "./src/suggestions.ts"
   },
   "dependencies": {
     "highlight.js": "^11.11.1",

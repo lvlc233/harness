@@ -80,11 +80,9 @@ const approvalNoteStyle = {
 
 export function Composer({
   showJump = false,
-  showDemoFeatures = true,
   onJump,
 }: {
   showJump?: boolean
-  showDemoFeatures?: boolean
   onJump?: () => void
 } = {}) {
   const sessions = useUIStore((state) => state.sessions)
@@ -231,9 +229,7 @@ export function Composer({
     (item) => item.kind === 'question' && item.question.status === 'pending',
   ) ?? false
   const disabled = (waiting && !pendingQuestion) || (!draft.trim() && attachments.length === 0)
-  const mentionFiles = showDemoFeatures
-    ? flattenFiles(files).filter((node) => node.type === 'file').slice(0, 20)
-    : []
+  const mentionFiles = flattenFiles(files).filter((node) => node.type === 'file').slice(0, 20)
 
   const browseWorkspaceFiles = () => {
     setMenu(null)
@@ -392,7 +388,7 @@ export function Composer({
       if (menu === 'mention') {
         const file = mentionFiles[menuIndex]
         if (file) quoteMention(file.path)
-        else if (!showDemoFeatures) browseWorkspaceFiles()
+        else browseWorkspaceFiles()
         return
       }
       if (menu) {
@@ -604,15 +600,6 @@ export function Composer({
                       {change.path.split('/').pop()}
                     </MenuItem>
                   ))}
-                  {showDemoFeatures && <>
-                    <div className="menu-sep" />
-                    <MenuItem icon={<FileImage size={14} />} onClick={() => {
-                      addAttachment({ id: `att-${Date.now()}`, name: 'screenshot.png', kind: 'image', size: '286 KB' })
-                      setMenu(null)
-                    }}>
-                      粘贴截图
-                    </MenuItem>
-                  </>}
                 </Menu>
               </div>
 
@@ -657,7 +644,7 @@ export function Composer({
                   <MenuItem icon={<FolderOpen size={14} />} onClick={browseWorkspaceFiles}>
                     浏览全部文件
                   </MenuItem>
-                  <div className="menu-foot">{showDemoFeatures ? '↑↓ 选择 · ↵ 打开 · esc 关闭' : '↵ 浏览文件 · esc 关闭'}</div>
+                  <div className="menu-foot">{mentionFiles.length === 0 ? '↵ 浏览文件 · esc 关闭' : '↑↓ 选择 · ↵ 打开 · esc 关闭'}</div>
                 </Menu>
               </div>
 
