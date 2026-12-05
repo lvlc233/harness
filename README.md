@@ -130,7 +130,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`（provider/mo
 
 `apps/client` 是工作台前端（React + Vite）：`npm run build:client` 产出 `apps/client/dist`，`apps/web` 只服务这份产物；产物缺失时启动直接报错（先构建，或用 `HARNESS_DIST` 指向一个带 `index.html` 的目录）。会话、对话、文件、模式、插件、子代理、用量与任务都走当前 `/api`。`/api` 由宿主提供给前端与其它客户端：
 
-- 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划模式）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`GET /api/sessions/search?q=&limit=`（跨会话全文搜索）、`GET /api/history`、`GET /api/turns`
+- 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划模式）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`GET /api/sessions/search?q=&limit=`（跨会话全文搜索）、`GET /api/trace?sessionId=`（执行轨迹 span 树）、`GET /api/history`、`GET /api/turns`
 - 对话：`POST /api/chat`（SSE：`delta` / `tool` / `tool-result` / `approval` / `error` / `done`）、`POST /api/approval`
 - 工作台：`GET /api/status`（有预算时带 `budget`/`usage`）、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型与构成阶段的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`、`GET/POST /api/tasks`、`POST /api/tasks/<id>/start|retry|cancel`
 - 其余：`/api/modes`、`/api/plugins`、`/api/subagents`
@@ -191,11 +191,11 @@ export default function apply(api) {
 - session 格式：只有一个当前版本（`SESSION_FORMAT_VERSION = 2`），读到其它版本直接报错、不做迁移；没有 v3、格式目录或 sqlite 后端
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
 - scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；模式还不能声明 scoped 工具
-- 前端工作台：聊天、会话、文件、模式（设置 → 模式：结构化编辑器/图预览/校验/保存/删除/用模式新建会话）、插件（扩展：列出/重载/禁用/启用；安装删除走 API）、子代理（右侧面板：活跃列表/停止/默认子模式）、用量（按模型与构成阶段的 token/成本）、预算（设置 → 预算：设置/清除/已用/剩余/超限提示）、计划模式（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（`/api/jobs`：真实列表/输出/停止，历史任务只保留生命周期事实）、运行中排队与 `/steer` 接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），权限控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
+- 前端工作台：聊天、会话、文件、模式（设置 → 模式：结构化编辑器/图预览/校验/保存/删除/用模式新建会话）、插件（扩展：列出/重载/禁用/启用；安装删除走 API）、子代理（右侧面板：Agent 树/停止/默认子模式）、轨迹（右侧面板：turn→step 的 phase/node/耗时/状态与工具 span）、用量（按模型与构成阶段的 token/成本）、预算（设置 → 预算：设置/清除/已用/剩余/超限提示）、计划模式（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（`/api/jobs`：真实列表/输出/停止，历史任务只保留生命周期事实）、运行中排队与 `/steer` 接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），权限控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
 
 ### 多 agent
 
-subagent 运行时（`ctx.subagents` + delegation provider）、delegate/team/workflow 工具、子会话持久化与 parent 元数据已接；新工作台右侧面板有子代理页（活跃列表、停止、默认子模式）。另有兄弟/广播消息通道：`ctx.agentMessages` 与 `agent_send`/`agent_broadcast`/`agent_inbox`，只允许父子或同父兄弟，消息写入 per-agent 持久 inbox 并镜像 `agent/message` 审计事件，不自动唤醒模型。界面还没有 agent 树/DAG 视图，是否要做见 `docs/待决策.md`。
+subagent 运行时（`ctx.subagents` + delegation provider）、delegate/team/workflow 工具、子会话持久化与 parent 元数据已接；新工作台右侧面板有子代理页（Agent 树、停止、默认子模式）。另有兄弟/广播消息通道：`ctx.agentMessages` 与 `agent_send`/`agent_broadcast`/`agent_inbox`，只允许父子或同父兄弟，消息写入 per-agent 持久 inbox 并镜像 `agent/message` 审计事件，不自动唤醒模型。轨迹页用 `GET /api/trace` 展示 turn→step 的 phase/node、耗时、状态与工具 span。
 
 ### 目录约定
 

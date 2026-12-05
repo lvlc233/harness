@@ -784,6 +784,13 @@ function decodePathSegment(raw: string): string | undefined {
    * 查询与 limit，搜索语义在 session-query 包里。
    */
   readonly searchSessions?: (query: string, options: { readonly limit?: number }) => Promise<unknown>
+  /**
+   * 读取会话执行轨迹；提供时启用 `GET /api/trace?sessionId=`。
+   *
+   * 返回 `{ schemaVersion, sessionId, trace }`；未知会话返回 `undefined` 让路由
+   * 回 404，构建错误则抛出并回 500。省略 `sessionId` 时路由传当前会话 id。
+   */
+  readonly trace?: (sessionId: string) => Promise<unknown | undefined>
   /** 列出 agent 模式；提供时启用 `GET /api/modes`。 */
   readonly listModes?: () => Promise<readonly { name: string; description?: string; builtin?: boolean; nodes?: number }[]>
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
@@ -1776,6 +1783,25 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             })
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/trace' && options.trace !== undefined) {
+          const requested = url.searchParams.get('sessionId')
+          if (requested !== null && requested.trim() === '') {
+            json(response, 400, { error: 'sessionId must be a non-empty string when present' })
+            return
+          }
+          const sessionId = requested ?? getHarness().sessionId
+          try {
+            const trace = await options.trace(sessionId)
+            if (trace === undefined) {
+              json(response, 404, { error: `session "${sessionId}" not found` })
+              return
+            }
+            json(response, 200, trace)
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
           }
           return
         }

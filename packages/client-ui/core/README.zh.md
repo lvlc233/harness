@@ -47,6 +47,8 @@ const view = useUIStore((state) => state.view)
 
 后台任务走 `harness-runtime` 的三个函数：`listHarnessJobs()`（`GET /api/jobs`，返回实时行与 record 折叠出的历史行，历史行 `live: false`）、`readHarnessJobOutput()`（`GET /api/jobs/<id>/output?offset=`，人类观察，不消耗模型游标）、`killHarnessJob()`（`POST /api/jobs/<id>/kill`）。store 的 `refreshJobs()` 把结果放进 `jobs` 并记录 `jobsError`/`jobsLoaded`；`killJob()` 与 `readJobOutput()` 只在用户操作时调用。任务状态没有种子数据，也没有本地乐观更新——页面如实显示宿主返回的内容。
 
+执行轨迹走 `readHarnessTrace(sessionId?, signal?)`（`GET /api/trace?sessionId=`，省略时读当前会话）：返回 `{ schemaVersion: 1, sessionId, trace }`，类型与服务端 `@new-harness/session-trace` 的 turn/step/model/tool 形状对齐，但由客户端手写复制，避免把 Node 依赖带进浏览器 bundle。Inspector 的「轨迹」页只用这份载荷渲染，不自己重算 phase/node 或耗时。
+
 会话控制走 `queueHarnessMessage()`（`POST /api/session/queue`，返回 `{ id, content, at }`）、`listHarnessQueue()`、`removeHarnessQueued()`、`steerHarnessMessage()`（`POST /api/session/steer`，没有运行中的轮时宿主回 409、这里抛错）与 `forkHarnessSession()`（`POST /api/session/fork`，`atSeq` 含切点）。store 的 `sendMessage()` 在会话运行中不再拒绝：普通文本调用 queue 并提示「已排队」，`/steer <text>` 调用 steering 并提示已注入；提交成功后清空输入框（排队只发文本，附件会被清掉并提示）。队列是宿主进程内状态，store 不做本地排队镜像；页面刷新后重新从 `/api/session/queue` 读取。
 
 ## Further Exploration

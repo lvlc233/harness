@@ -147,7 +147,7 @@ test('1) 列表、输出读取与 kill 走真实 shell 任务', async () => {
     assert.match(again.output, /two/)
 
     // kill 一个真正运行中的任务。
-    const doomed = await startJob(host.harness, 'node -e "setInterval(() => {}, 1000)"')
+    const doomed = await startJob(host.harness, 'node -e "setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 15000)"')
     const killed = await fetch(`${host.url}/api/jobs/${doomed}/kill`, {
       method: 'POST',
       headers: { 'x-session-id': host.harness.sessionId },
@@ -173,7 +173,7 @@ test('2) owner 隔离：A 的任务对 B 不可见、不可读、不可停', asy
   const a = await boot({}, undefined, { cwd, home })
   const b = await boot({}, undefined, { cwd, home })
   try {
-    const jobId = await startJob(a.harness, 'node -e "setInterval(() => {}, 1000)"')
+    const jobId = await startJob(a.harness, 'node -e "setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 15000)"')
     const apiOptions: Partial<HarnessApiOptions> = {
       harness: () => a.harness,
       harnessFor: (sessionId) => sessionId === a.harness.sessionId

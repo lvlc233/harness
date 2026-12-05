@@ -4,7 +4,7 @@ import {
   runsFromTurns,
   titleFromTurns,
 } from './harness-session'
-import type { HistoryTurn, PageEvent, RunView } from './harness-session'
+import type { PageEvent, RunView } from './harness-session'
 import { attachmentsFromBlocks, chatBlocksFromComposer } from './attachments'
 import type { Attachment, FileAttachmentRef, ImageAttachmentRef } from './types'
 
@@ -1266,6 +1266,102 @@ export async function readHarnessSession(id: string, signal?: AbortSignal): Prom
     active: false,
     runIds: views.map((view) => view.id),
   }
+}
+
+/**
+ * 服务端轨迹 span 的公共字段（`/api/trace` 的 `trace` 树）。
+ *
+ * 与 `@new-harness/session-trace` 的公开形状对齐；浏览器包不 import 服务端
+ * 实现，只复制类型，避免把 Node 依赖带进前端 bundle。
+ */
+export interface HarnessTraceSpan {
+  /** 树内稳定 id。 */
+  readonly id: string
+  /** 显示名。 */
+  readonly name: string
+  /** 类别。 */
+  readonly kind: 'turn' | 'step' | 'model' | 'tool'
+  /** 打开 span 的事件 seq。 */
+  readonly startSeq: number
+  /** 关闭 span 的事件 seq；未闭合时省略。 */
+  readonly endSeq?: number
+  /** 起点时间（epoch ms）。 */
+  readonly startAt: number
+  /** 结束时间；未闭合 span 取日志末尾。 */
+  readonly endAt: number
+  /** 已记录耗时；持续中的 span 仅有参考值，UI 不应据此伪造实时耗时。 */
+  readonly durationMs: number
+  /** 状态。 */
+  readonly status: 'running' | 'ok' | 'error' | 'cancelled'
+  /** 附加事实；键随类别不同。 */
+  readonly attributes: Readonly<Record<string, string | number | boolean>>
+}
+
+/** 模型调用 span。 */
+export interface HarnessTraceModel extends HarnessTraceSpan {
+  /** 类别。 */
+  readonly kind: 'model'
+}
+
+/** 工具调用 span。 */
+export interface HarnessTraceTool extends HarnessTraceSpan {
+  /** 类别。 */
+  readonly kind: 'tool'
+  /** 请求它的工具调用 id；日志缺 id 时省略。 */
+  readonly callId?: string
+}
+
+/** 一个 step。 */
+export interface HarnessTraceStep extends HarnessTraceSpan {
+  /** 类别。 */
+  readonly kind: 'step'
+  /** 1-based 步号。 */
+  readonly step: number
+  /** 构成模式节点类型；旧日志/缺 step/start 时省略，不填默认值。 */
+  readonly phase?: 'think' | 'react' | 'gate'
+  /** 骨架节点 id；旧日志/缺 step/start 时省略。 */
+  readonly node?: string
+  /** 这一步的模型调用。 */
+  readonly models: readonly HarnessTraceModel[]
+  /** 这一步请求的工具。 */
+  readonly tools: readonly HarnessTraceTool[]
+}
+
+/** 一轮。 */
+export interface HarnessTraceTurn extends HarnessTraceSpan {
+  /** 类别。 */
+  readonly kind: 'turn'
+  /** 1-based 轮次。 */
+  readonly turn: number
+  /** 轮次结局；未闭合时省略。 */
+  readonly outcome?: 'completed' | 'failed' | 'cancelled'
+  /** 这一轮的 step 树。 */
+  readonly steps: readonly HarnessTraceStep[]
+  /** 工具调用总数。 */
+  readonly toolCount: number
+  /** 模型调用总数。 */
+  readonly modelCalls: number
+}
+
+/** `GET /api/trace` 的响应。 */
+export interface HarnessTracePayload {
+  /** 载荷版本。 */
+  readonly schemaVersion: 1
+  /** 会话 id。 */
+  readonly sessionId: string
+  /** 轮次树；旧日志没有 step/start 时不伪造。 */
+  readonly trace: readonly HarnessTraceTurn[]
+}
+
+/**
+ * 读取一个已保存会话的执行轨迹。
+ * @param sessionId - 会话 id；省略时读服务端当前会话。
+ * @param signal - 取消信号。
+ * @returns 轨迹载荷。
+ */
+export async function readHarnessTrace(sessionId?: string, signal?: AbortSignal): Promise<HarnessTracePayload> {
+  const query = sessionId === undefined ? '' : `?sessionId=${encodeURIComponent(sessionId)}`
+  return await request<HarnessTracePayload>(`/trace${query}`, { signal })
 }
 
 /** 一次运行：页面事件流 + 归约后的 RunView。 */

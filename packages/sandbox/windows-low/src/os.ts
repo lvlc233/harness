@@ -143,15 +143,25 @@ export class WindowsOsSandboxProvider extends SandboxService {
   private async ensureReady(mode: 'read-only' | 'workspace-write'): Promise<void> {
     this.ready ??= (async () => {
       const run = promisify(execFile)
-      try {
-        await run(this.powershell, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], {
-          timeout: 10_000,
-          windowsHide: true,
-        })
-      } catch (error) {
+      // 进程创建在满载时可能瞬时失败；探测最多重试 3 次，仍失败则失败关闭。
+      let lastError: unknown
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          await run(this.powershell, ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], {
+            timeout: 10_000,
+            windowsHide: true,
+          })
+          lastError = undefined
+          break
+        } catch (error) {
+          lastError = error
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+      }
+      if (lastError !== undefined) {
         throw new SandboxUnavailableError(
           mode,
-          `Windows sandbox runner "${this.powershell}" cannot start (${error instanceof Error ? error.message : String(error)}); ensure PowerShell is available or switch the consumer to danger-full-access.`,
+          `Windows sandbox runner "${this.powershell}" cannot start (${lastError instanceof Error ? lastError.message : String(lastError)}); ensure PowerShell is available or switch the consumer to danger-full-access.`,
         )
       }
       if (this.runnerScript.length === 0) {

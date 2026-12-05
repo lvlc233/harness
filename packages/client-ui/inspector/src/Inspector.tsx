@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -20,6 +20,7 @@ import {
   Loader2,
   Minimize2,
   RotateCcw,
+  Route,
   ShieldCheck,
   Wrench,
   X,
@@ -41,13 +42,17 @@ import {
   listModes,
   listSubagents,
   readChildMode,
+  readHarnessTrace,
   stopSubagent,
   writeChildMode,
 } from '@new-harness/client-ui-core/harness-runtime'
-import type { SubagentSummary } from '@new-harness/client-ui-core/harness-runtime'
+import type { HarnessTracePayload, HarnessTraceSpan, SubagentSummary } from '@new-harness/client-ui-core/harness-runtime'
+import { defaultSelection, detailOf, findSpan, flattenTrace, timingOf, traceViewState } from './trace.ts'
+import { AgentTree } from './agent-tree.tsx'
 
 const tabDefs = [
-  { id: 'activity' as const, label: '轨迹', icon: Activity },
+  { id: 'activity' as const, label: '活动', icon: Activity },
+  { id: 'trace' as const, label: '轨迹', icon: Route },
   { id: 'files' as const, label: '文件', icon: Files },
   { id: 'changes' as const, label: '变更', icon: GitCompareArrows },
   { id: 'context' as const, label: '上下文', icon: Gauge },
@@ -103,6 +108,7 @@ export function Inspector() {
       </header>
       <div className="inspector-body">
         {tab === 'activity' && <ActivityTab session={session} />}
+        {tab === 'trace' && <TraceTab session={session} />}
         {tab === 'files' && <FilesTab session={session} />}
         {tab === 'changes' && <ChangesTab session={session} />}
         {tab === 'context' && <ContextTab session={session} />}
@@ -772,6 +778,164 @@ function TraceStepRow({
   )
 }
 
+/** 轨迹状态的中文标签。 */
+function traceStatusLabel(status: HarnessTraceSpan['status']): string {
+  if (status === 'ok') return '成功'
+  if (status === 'error') return '错误'
+  if (status === 'cancelled') return '已取消'
+  return '进行中'
+}
+
+/**
+ * 服务端执行轨迹：turn → step → model/tool，选中一行看服务端记录的事实。
+ * 进行中的 span 只显示开始时刻，不拿当前时间伪造耗时。
+ * @param props - 当前会话。
+ */
+function TraceTab({ session }: { session: Session }) {
+  const [payload, setPayload] = useState<HarnessTracePayload | undefined>()
+  const [error, setError] = useState<string | undefined>()
+  const [selectedId, setSelectedId] = useState<string | undefined>()
+  const [nonce, setNonce] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setError(undefined)
+    setPayload(undefined)
+    setSelectedId(undefined)
+    readHarnessTrace(session.id, controller.signal)
+      .then((next) => {
+        if (controller.signal.aborted) return
+        setPayload(next)
+        setSelectedId(defaultSelection(next.trace)?.id)
+      })
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return
+        setError(cause instanceof Error ? cause.message : String(cause))
+      })
+    return () => controller.abort()
+  }, [session.id, nonce])
+
+  const state = traceViewState(payload, error)
+  const rows = useMemo(() => (payload === undefined ? [] : flattenTrace(payload.trace)), [payload])
+  const selected = useMemo(
+    () => (payload === undefined ? undefined : findSpan(payload.trace, selectedId)),
+    [payload, selectedId],
+  )
+  const steps = useMemo(
+    () => (payload === undefined ? 0 : payload.trace.reduce((total, turn) => total + turn.steps.length, 0)),
+    [payload],
+  )
+
+  return (
+    <div className="inspector-scroll">
+      <div className="inspector-section-head" style={{ marginTop: 0 }}>
+        <span className="eyebrow">执行轨迹</span>
+        <span className="mono" style={{ fontSize: 9, color: 'var(--text-3)' }}>
+          {payload === undefined ? '—' : `${payload.trace.length} 轮 · ${steps} 步`}
+        </span>
+      </div>
+      {state === 'loading' && (
+        <div className="inspector-empty">
+          <Loader2 size={12} className="spin" /> 读取轨迹…
+        </div>
+      )}
+      {state === 'error' && (
+        <>
+          <div className="trace-error" role="alert">
+            {error}
+          </div>
+          <button
+            type="button"
+            className="icon-btn sm"
+            style={{ marginTop: 8 }}
+            onClick={() => setNonce((value) => value + 1)}
+            aria-label="重新读取轨迹"
+          >
+            <RotateCcw size={12} /> 重试
+          </button>
+        </>
+      )}
+      {state === 'empty' && (
+        <div className="inspector-empty">这个会话还没有可显示的轨迹。</div>
+      )}
+      {state === 'ready' && (
+        <div className="trace-list" role="tree" aria-label="执行轨迹">
+          {rows.map((row) => {
+            const timing = timingOf(row.span)
+            const errorText = typeof row.span.attributes.error === 'string' ? row.span.attributes.error : undefined
+            return (
+              <div key={row.span.id}>
+                <button
+                  type="button"
+                  className="trace-row"
+                  role="treeitem"
+                  aria-selected={selectedId === row.span.id}
+                  data-status={row.span.status}
+                  onClick={() => setSelectedId(row.span.id)}
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    paddingLeft: 4 + row.depth * 14,
+                    ...(selectedId === row.span.id ? { background: 'var(--bg-hover)' } : {}),
+                  }}
+                >
+                  <ChevronRight size={10} style={{ opacity: row.depth === 0 ? 1 : 0.45 }} />
+                  <span
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {row.label}
+                  </span>
+                  <span
+                    className={`trace-chip${row.span.status === 'error' ? ' danger' : row.span.status === 'running' ? ' info' : ''}`}
+                  >
+                    {traceStatusLabel(row.span.status)}
+                  </span>
+                  <span className="trace-step-time">{timing.label}</span>
+                </button>
+                {errorText !== undefined && (
+                  <div className="trace-error" style={{ marginLeft: 4 + row.depth * 14 }}>
+                    {errorText}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {selected !== undefined && (
+        <>
+          <div className="inspector-section-head">
+            <span className="eyebrow">选中详情</span>
+            <span className="mono" style={{ fontSize: 9, color: 'var(--text-3)' }}>{selected.kind}</span>
+          </div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '76px minmax(0, 1fr)',
+              gap: '3px 8px',
+              fontSize: 10.5,
+              lineHeight: 1.5,
+            }}
+          >
+            {detailOf(selected).map((detail) => (
+              <Fragment key={detail.label}>
+                <span style={{ color: 'var(--text-3)' }}>{detail.label}</span>
+                <span className="mono" style={{ overflowWrap: 'anywhere' }}>{detail.value}</span>
+              </Fragment>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 function ActivityTab({ session }: { session: Session }) {
   const activities = useUIStore((state) => state.activityBySession[session.id])
   const models = useUIStore((state) => state.models)
@@ -987,6 +1151,7 @@ const memoryEntries = [
 function SubagentsTab() {
   const pushToast = useUIStore((state) => state.pushToast)
   const [subagents, setSubagents] = useState<readonly SubagentSummary[]>([])
+  const [selectedChild, setSelectedChild] = useState<string | undefined>(undefined)
   const [modes, setModes] = useState<readonly string[]>([])
   const [childMode, setChildMode] = useState('')
   const [error, setError] = useState<string | undefined>(undefined)
@@ -1053,30 +1218,36 @@ function SubagentsTab() {
         <span className="chip mono">{subagents.length}</span>
       </div>
       {subagents.length === 0 && <div className="inspector-empty">当前没有活跃子代理。子代理在运行中出现。</div>}
-      {subagents.map((subagent) => (
-        <div
-          key={subagent.childId}
-          style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '1px solid var(--line)' }}
-        >
-          <span className="mono" style={{ fontSize: 11.5, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {subagent.name}
-          </span>
-          <span className="chip mono" style={{ height: 16 }}>{subagent.preset ?? '默认'}</span>
-          <span className="mono" style={{ fontSize: 10.5, opacity: 0.7 }}>depth {subagent.depth}</span>
-          <button
-            type="button"
-            className="btn sm"
-            onClick={() => {
-              void stopSubagent(subagent.childId).then(
-                () => pushToast('已请求停止子代理', 'info'),
-                (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
-              )
-            }}
-          >
-            停止
-          </button>
-        </div>
-      ))}
+      {subagents.length > 0 && (
+        <AgentTree
+          agents={subagents}
+          selectedId={selectedChild}
+          onSelect={setSelectedChild}
+        />
+      )}
+      {selectedChild !== undefined && (() => {
+        const selected = subagents.find((subagent) => subagent.childId === selectedChild)
+        if (selected === undefined) return null
+        return (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10 }}>
+            <span className="mono" style={{ fontSize: 11.5, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              已选：{selected.name}
+            </span>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => {
+                void stopSubagent(selected.childId).then(
+                  () => pushToast('已请求停止子代理', 'info'),
+                  (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
+                )
+              }}
+            >
+              停止
+            </button>
+          </div>
+        )
+      })()}
       {error !== undefined && <p style={{ color: 'var(--danger)', fontSize: 12, marginTop: 8 }}>{error}</p>}
     </div>
   )

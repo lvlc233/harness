@@ -43,7 +43,7 @@ await withFileLock('/home/u/.harness/plugins.json', { waitMs: 2_000 }, async () 
 
 ### 写入路径
 
-`writeFileAtomic` 先以 `open(temp, 'wx', mode)` 独占创建随机后缀的同目录临时文件：`wx` 让预先埋在可猜路径上的符号链接无法被跟随，同目录保证 rename 不跨文件系统。写入完成后 `rename(temp, path)`；POSIX 上替换目标位置的符号链接本身而不写穿它。Windows 的 `EACCES`/`EBUSY`/`EPERM` 按 10ms 起步、最多 5 次指数退避重试同一份完整临时文件；最终失败时在 `finally` 清理临时文件，目标保持原样。
+`writeFileAtomic` 先以 `open(temp, 'wx', mode)` 独占创建随机后缀的同目录临时文件：`wx` 让预先埋在可猜路径上的符号链接无法被跟随，同目录保证 rename 不跨文件系统。写入完成后 `rename(temp, path)`；POSIX 上替换目标位置的符号链接本身而不写穿它。Windows 的 `EACCES`/`EBUSY`/`EPERM` 按 10ms 起步、单次上限 100ms、最多 12 次指数退避重试同一份完整临时文件（总等待约 1 秒）；最终失败时在 `finally` 清理临时文件，目标保持原样。
 
 ### 锁路径
 

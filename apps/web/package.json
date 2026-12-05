@@ -19,6 +19,8 @@
     "@new-harness/host-sessions": "*",
     "@new-harness/session-persistence-jsonl": "*",
     "@new-harness/session-projection": "*",
+    "@new-harness/session-query": "*",
+    "@new-harness/session-trace": "*",
     "@new-harness/preset": "*",
     "@new-harness/profile": "*",
     "@new-harness/subagent-local": "*"

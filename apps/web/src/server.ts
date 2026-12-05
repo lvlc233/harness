@@ -30,6 +30,7 @@ import { SessionHost } from '@new-harness/host-sessions'
 import { projectTurns } from '@new-harness/session-projection'
 import { searchSessions } from '@new-harness/session-query'
 import { forkSession, listSessions } from '@new-harness/session-persistence-jsonl'
+import { readTrace } from '@new-harness/session-trace'
 import { deletePreset, loadPresets, parsePresetText, readPresetFile, writePreset } from '@new-harness/preset'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import type { RecordEvent } from '@new-harness/record'
@@ -1241,6 +1242,19 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     requireLoopbackHost: loopbackBind,
     authorize: authorized,
     listSessions: () => listSessions(dataHome),
+    trace: async (sessionId) => {
+      try {
+        return { schemaVersion: 1, sessionId, trace: await readTrace(dataHome, sessionId) }
+      } catch (error) {
+        // 未知会话由 routes 变成 404；当前会话还没落盘时按空轨迹显示空态。
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          return sessionId === sessionHost.active.sessionId
+            ? { schemaVersion: 1, sessionId, trace: [] }
+            : undefined
+        }
+        throw error
+      }
+    },
     searchSessions: async (query, options) => await searchSessions(dataHome, query, options),
     listModes: async () => (await loadPresets(dataHome)).map((preset) => ({
       name: preset.name,

@@ -47,7 +47,7 @@ npm run web -- --profile coder
 - `POST /api/session/model`，body `{ provider, model, reasoningEffort? }`——切换当前（或 `x-session-id` 指定的）会话的模型选择，写进会话头并从下一次模型请求生效；运行中允许切换，正在流式执行的请求保持原样；
 - `POST /api/session/plan`，body `{ active: boolean }`——切换会话的计划模式，返回 `{ sessionId, plan }`。激活时下一次请求的系统提示词多一段计划策略（工具目录不变），`exit_plan_mode` 提交计划后经审批弹层评审：批准退出计划模式，拒绝保持并返回反馈。计划评审复用 `approval` SSE 事件与 `POST /api/approval { id, allow }`（`allow: true` 表示批准）；
 - `GET /api/profile`——profile 快照 `{ name, dir, bundles, rows, sessionRows, warnings }`：`bundles` 保持声明顺序，`rows`/`sessionRows` 是打过 bundle `compose`、按挂载顺序排列的行 id，`warnings` 合并 profile 解析与 compose 警告，也包含热重载失败记录。与 `/api/*` 同样需要鉴权；非 GET 返回 `405`；
-- `GET /api/sessions`、`GET /api/sessions/search?q=&limit=`、`GET /api/turns`——已保存会话、跨会话全文搜索（标题与 user/assistant/tool 文本，结果有界并携带 `skippedLines`/`error` 诊断）与某个会话的轮次摘要；
+- `GET /api/sessions`、`GET /api/sessions/search?q=&limit=`、`GET /api/trace?sessionId=`、`GET /api/turns`——已保存会话、跨会话全文搜索（标题与 user/assistant/tool 文本，结果有界并携带 `skippedLines`/`error` 诊断）、执行轨迹（turn→step→model/tool，未知会话 404）与某个会话的轮次摘要；
 - `GET /api/jobs`、`GET /api/jobs/<id>/output?offset=`、`POST /api/jobs/<id>/kill`——当前会话可见的后台任务列表（实时 + 记录折叠出的历史）、按偏移读保留输出（不消耗模型游标）、代用户停止。owner 校验由任务注册表按 `x-session-id` 执行；历史任务没有输出环，输出接口返回 `unavailable`。任务页轮询 `/api/jobs`（2 秒）观察状态，因为宿主没有会话级推送通道；
 - `GET /api/modes`、`GET|DELETE /api/modes/:name`、`POST /api/modes`、`POST /api/modes/validate`——列出（带 `builtin`/`nodes`）、读取、删除、保存、校验模式；
 - `GET /api/subagents`、`POST /api/subagents/stop`、`GET|POST /api/subagents/mode`——活跃子 agent、停止、默认子模式；

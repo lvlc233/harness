@@ -43,7 +43,7 @@ await withFileLock('/home/u/.harness/plugins.json', { waitMs: 2_000 }, async () 
 
 ### Write path
 
-`writeFileAtomic` first creates a same-directory random-suffix temp file with `open(temp, 'wx', mode)`: `wx` prevents following a symlink pre-planted at a predictable temp path, and the sibling location keeps the rename on one filesystem. It writes the payload and calls `rename(temp, path)`; on POSIX this replaces a symlink at the destination itself instead of writing through it. Windows `EACCES`/`EBUSY`/`EPERM` rename interruptions are retried up to 5 times with exponential backoff starting at 10ms, reusing the same complete temp file; a final failure removes the temp file in `finally` and leaves the target untouched.
+`writeFileAtomic` first creates a same-directory random-suffix temp file with `open(temp, 'wx', mode)`: `wx` prevents following a symlink pre-planted at a predictable temp path, and the sibling location keeps the rename on one filesystem. It writes the payload and calls `rename(temp, path)`; on POSIX this replaces a symlink at the destination itself instead of writing through it. Windows `EACCES`/`EBUSY`/`EPERM` rename interruptions are retried up to 12 times with exponential backoff starting at 10ms and capped at 100ms per attempt (about 1s total), reusing the same complete temp file; a final failure removes the temp file in `finally` and leaves the target untouched.
 
 ### Lock path
 

@@ -226,12 +226,12 @@ test('a contender times out explicitly while a live holder keeps the lock', { ti
     const target = path.join(dir, 'state.json')
     const log = path.join(dir, 'order.log')
 
-    const holder = runNode(lockChildScript, { ID: 'H', HOLD: '1500', WAIT: '5000', TARGET: target, LOG: log })
+    const holder = runNode(lockChildScript, { ID: 'H', HOLD: '10000', WAIT: '5000', TARGET: target, LOG: log })
     await waitForLine(log, 'enter H')
-    const contender = await runNode(lockChildScript, { ID: 'T', HOLD: '10', WAIT: '200', TARGET: target, LOG: log })
+    const contender = await runNode(lockChildScript, { ID: 'T', HOLD: '10', WAIT: '500', TARGET: target, LOG: log })
 
     assert.equal(contender.code, 2)
-    assert.match(contender.stderr, /file lock timeout after 200ms: .*state\.json\.lock \(held by pid \d+\)/)
+    assert.match(contender.stderr, /file lock timeout after 500ms: .*state\.json\.lock \(held by pid \d+\)/)
     assert.doesNotMatch((await readFile(log, 'utf8')), /enter T/)
 
     const held = await holder

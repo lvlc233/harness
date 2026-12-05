@@ -38,10 +38,13 @@ const DEFAULT_WAIT_MS = 2_000
 const TRANSIENT_REPLACE_ERRORS = new Set(['EACCES', 'EBUSY', 'EPERM'])
 
 /** Windows 重试次数上限。 */
-const MAX_REPLACE_RETRIES = 5
+const MAX_REPLACE_RETRIES = 12
 
 /** 初始重试延迟（毫秒）。 */
 const INITIAL_RETRY_MS = 10
+
+/** 单次替换重试延迟上限（毫秒）；总等待有界，约 1 秒。 */
+const MAX_RETRY_MS = 100
 
 /** 锁重试的退避上限（毫秒）。 */
 const MAX_LOCK_DELAY_MS = 250
@@ -103,7 +106,7 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
       if (process.platform !== 'win32' || code === undefined || !TRANSIENT_REPLACE_ERRORS.has(code) || attempt >= MAX_REPLACE_RETRIES) {
         throw error
       }
-      await delay(INITIAL_RETRY_MS * 2 ** attempt)
+      await delay(Math.min(INITIAL_RETRY_MS * 2 ** attempt, MAX_RETRY_MS))
     }
   }
 }
@@ -133,6 +136,7 @@ export async function withFileLock<T>(
   }
   const deadline = Date.now() + waitMs
   let lockDelay = INITIAL_RETRY_MS
+  let lastHolderPid: number | undefined
   for (;;) {
     try {
       await acquire(lockPath)
@@ -145,13 +149,17 @@ export async function withFileLock<T>(
         || (code === 'ENOENT' && !lockExists)
       if (!contended) throw error
     }
+    // 记录最近一次成功读到的持有者：Windows 上超时瞬间的读取可能被共享冲突
+    // 挡住，错误信息仍应能点名持锁 PID。
+    const seen = await readHolder(lockPath)
+    if (seen !== undefined) lastHolderPid = seen
     // 已存在：只有确认持有者 PID 已退出才接管；否则按指数退避等待。
     if (await tryTakeover(lockPath)) {
       lockDelay = INITIAL_RETRY_MS
       continue
     }
     if (Date.now() >= deadline) {
-      const holder = await readHolder(lockPath)
+      const holder = await readHolder(lockPath) ?? lastHolderPid
       throw new Error(
         `file lock timeout after ${waitMs}ms: ${lockPath}${holder === undefined ? '' : ` (held by pid ${holder})`}`,
       )
