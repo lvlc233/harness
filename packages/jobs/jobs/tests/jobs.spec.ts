@@ -115,7 +115,7 @@ test('1) 启动任务、读输出（模型游标推进）与列表', async () =>
 
 test('2) kill 让任务结算为 killed 并写明原因', async () => {
   const { ctx, run } = await boot()
-  const started = await run('job_start', { command: 'node -e "setInterval(() => {}, 1000)"' })
+  const started = await run('job_start', { command: 'node -e "setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 15000)"' })
   const info = JSON.parse(started.content) as JobView
   const killed = JSON.parse((await run('job_kill', { id: info.id })).content) as JobView & { detail?: string }
   assert.equal(killed.status, 'killed')
@@ -285,7 +285,7 @@ test('7) 释放时取消运行中的任务并写结算事件', async () => {
   const agent = { id: 'agent-1', sessionId: owner } as never
   mountJobTools(ctx, { cwd, approve: () => true, timeoutMs: 5000, killTimeoutMs: 1000 })
   const execution = await ctx.tools.execute([
-    { callId: 'c1', name: 'job_start', arguments: JSON.stringify({ command: 'node -e "setInterval(() => {}, 1000)"' }) },
+    { callId: 'c1', name: 'job_start', arguments: JSON.stringify({ command: 'node -e "setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 15000)"' }) },
   ], { agent })
   const info = JSON.parse(execution.results[0]!.content) as JobView
   await ctx.fiber.dispose()

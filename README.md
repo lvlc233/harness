@@ -175,20 +175,20 @@ export default function apply(api) {
 
 ### 扩展
 
-`<home>/plugins/<name>/plugin.json`（清单：name/version/entry/dependencies/permissions.tools）或 legacy `<home>/plugins/*.mjs`；loader 按依赖拓扑加载，缺依赖/环/版本不符/权限声明与实际注册工具不一致都在加载期失败，`<home>/plugins.json` 记录 disabled。CLI `new-harness plugins list|install|remove|enable|disable|reload`；Web 扩展页列出/启停/重载，install/remove 目前是 API。另有 `mcp.json`（tools + resources）、`lsp.json`、skills、commands。
+`<home>/plugins/<name>/plugin.json`（工件：name/version/entry/dependencies/permissions.tools/services）是内容哈希插件包；安装/升级/降级/删除走 `plan → stage → verify → activate → commit` 事务与 `<home>/plugins/plugins.lock.json`，崩溃可恢复，live 目录不会半安装。loader 校验内容哈希与依赖拓扑，缺依赖/环/版本不符/权限声明与实际注册不一致都在加载期失败；`permissions.tools` 在 `ctx.tools.declare` 处、`permissions.services` 在 `ctx.provide` 处强制。裸 `<home>/plugins/*.mjs` 仅 dev，不进锁、不能安装/被依赖。CLI `new-harness plugins list|install|remove|enable|disable|reload`；Web 扩展页提供同样的列表/安装/删除/启停/重载。仍是宿主进程任意代码、非 OS 沙箱；registry 下载/构建脚本/签名未做。另有 `mcp.json`（tools + resources）、`lsp.json`、skills、commands。
 
 ### 仍未完成
 
 - Windows 低完整性写隔离覆盖 shell、jobs 与 subagent；读/网络隔离、AppContainer、MCP/LSP/插件隔离仍未做
 - 多用户/账号隔离
 - session 格式：只有一个当前版本（`SESSION_FORMAT_VERSION = 2`），读到其它版本直接报错、不做迁移；没有 v3、格式目录或 sqlite 后端
-- 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
+- 插件 registry/下载/构建脚本/签名/来源、HMR 未做；当前只有本地目录工件、事务、锁与注册点权限
 - scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；agent scope 仍是 scoped 工具的归属
-- 前端工作台：聊天、会话、文件、插件（扩展：列出/重载/禁用/启用；安装删除走 API）、子代理（右侧面板：Agent 树/停止）、轨迹（右侧面板：turn→step 的耗时/状态与工具 span）、用量（按模型的 token/成本）、预算（设置 → 预算：设置/清除/已用/剩余/超限提示）、计划（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（`/api/jobs`：真实列表/输出/停止，历史任务只保留生命周期事实）、运行中排队与 `/steer` 接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），审批策略控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
+- 前端工作台：聊天、会话、文件、插件（扩展：列表/安装/删除/启停/重载、权限声明）、子代理（右侧面板：Agent 树/停止）、轨迹（右侧面板：turn→step 的耗时/状态与工具 span）、用量（按模型的 token/成本）、预算（设置 → 预算：设置/清除/已用/剩余/超限提示）、计划（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（持久任务 `/api/tasks` 与后台进程 `/api/jobs` 分开）、运行中排队与 `/steer` 接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），审批策略控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
 
 ### 多 agent
 
-subagent 运行时（`ctx.subagents` + delegation provider）、delegate/team/`workflow_steps`（旧步骤式）与 `workflow`（脚本编排）工具、子会话持久化与 parent 元数据已接；`workflow` 在审批后把脚本放进隔离 vm，提供 `agent()/parallel()/pipeline()/phase()/log()`，返回 JSON；vm 不是安全边界，审批与超时才是硬约束。新工作台右侧面板有子代理页（Agent 树、停止）。另有兄弟/广播消息通道：`ctx.agentMessages` 与 `agent_send`/`agent_broadcast`/`agent_inbox`，只允许父子或同父兄弟，消息写入 per-agent 持久 inbox 并镜像 `agent/message` 审计事件，不自动唤醒模型。轨迹页用 `GET /api/trace` 展示 turn→step 的耗时、状态与工具 span。
+subagent 运行时（`ctx.subagents` + delegation provider）、delegate/team/`workflow_steps`（步骤式）与 `workflow`（脚本编排）工具、子会话持久化与 parent 元数据已接；`workflow` 在审批后把脚本放进独立子进程，宿主只通过受限 RPC 提供 `agent()/parallel()/pipeline()/phase()/log()`，并发 8 / 总量 32 / 单次 item 64 / 同步片 5s / 整体 120s 硬上限，超时或取消 SIGKILL 子进程并中断已启动 subagent。子进程不是 OS 沙箱：同用户、继承环境、文件/网络未隔离；审批与宿主上限才是控制。新工作台右侧面板有子代理页（Agent 树、停止）。另有兄弟/广播消息通道：`ctx.agentMessages` 与 `agent_send`/`agent_broadcast`/`agent_inbox`，只允许父子或同父兄弟，消息写入 per-agent 持久 inbox 并镜像 `agent/message` 审计事件，不自动唤醒模型。轨迹页用 `GET /api/trace` 展示 turn→step 的耗时、状态与工具 span。
 
 ### 目录约定
 

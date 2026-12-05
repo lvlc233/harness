@@ -1158,10 +1158,12 @@ export type PluginKind = 'package' | 'legacy'
 /** 插件运行时状态；`blocked` 表示依赖不满足而没有执行。 */
 export type PluginStatus = 'loaded' | 'failed' | 'disabled' | 'blocked'
 
-/** 清单声明的工具权限；只是安装期比对用的声明，不是安全边界。 */
+/** 清单声明的工具/服务权限；只是安装期比对用的声明，不是安全边界。 */
 export interface PluginPermissionDeclaration {
   /** 清单 `permissions.tools` 声明的工具名。 */
   readonly tools: readonly string[]
+  /** 清单 `permissions.services` 声明的服务名；旧行没有时省略。 */
+  readonly services?: readonly string[]
 }
 
 /** 一个已加载的插件（`GET /api/plugins` 的行）。可选字段表示后端没有报告，不补默认值。 */
@@ -1180,8 +1182,12 @@ export interface PluginRow {
   readonly description?: string
   /** 依赖声明（name → 版本范围）。 */
   readonly dependencies?: Readonly<Record<string, string>>
-  /** 清单的工具权限声明；后端未上报时省略。 */
+  /** 清单的工具/服务权限声明；后端未上报时省略。 */
   readonly permissions?: PluginPermissionDeclaration
+  /** 已安装工件的内容哈希；dev/legacy 省略。 */
+  readonly contentHash?: string
+  /** 来源：经事务安装进锁文件，或手工放置的 dev 副本/legacy 文件。 */
+  readonly source?: 'installed' | 'dev'
 }
 
 /**
@@ -1201,6 +1207,9 @@ function parsePluginRow(value: unknown): PluginRow {
   const tools = Array.isArray(permissions?.tools)
     ? permissions.tools.filter((tool): tool is string => typeof tool === 'string' && tool !== '')
     : undefined
+  const services = Array.isArray(permissions?.services)
+    ? permissions.services.filter((service): service is string => typeof service === 'string' && service !== '')
+    : undefined
   return {
     name: record.name,
     ...(typeof record.version === 'string' && record.version !== '' ? { version: record.version } : {}),
@@ -1213,7 +1222,11 @@ function parsePluginRow(value: unknown): PluginRow {
     ...(dependencies !== null && typeof dependencies === 'object' && !Array.isArray(dependencies)
       ? { dependencies: dependencies as Record<string, string> }
       : {}),
-    ...(tools === undefined ? {} : { permissions: { tools } }),
+    ...(tools === undefined
+      ? {}
+      : { permissions: { tools, ...(services === undefined ? {} : { services }) } }),
+    ...(typeof record.contentHash === 'string' && record.contentHash !== '' ? { contentHash: record.contentHash } : {}),
+    ...(record.source === 'installed' || record.source === 'dev' ? { source: record.source } : {}),
   }
 }
 

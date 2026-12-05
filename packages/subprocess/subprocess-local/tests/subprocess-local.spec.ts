@@ -28,7 +28,7 @@ test('2) 非零退出与 kill', async () => {
   const failed = provider.spawn({ command: 'node', args: ['-e', 'process.exit(3)'] })
   assert.equal((await failed.exited).code, 3)
 
-  const long = provider.spawn({ command: 'node', args: ['-e', 'setInterval(() => {}, 1000)'] })
+  const long = provider.spawn({ command: 'node', args: ['-e', 'setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 15000)'] })
   long.kill()
   const exit = await long.exited
   assert.notEqual(exit.code, 0)

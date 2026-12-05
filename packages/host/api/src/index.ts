@@ -99,6 +99,8 @@ export interface JobRow {
   readonly id: string
   /** 任务类型，例如 `shell`。 */
   readonly kind: string
+  /** 发起任务的工具；历史行缺该字段时省略。 */
+  readonly tool?: string
   /** 一行可读标签。 */
   readonly label: string
   /**
@@ -593,6 +595,8 @@ interface JobServiceView {
   readonly id: string
   /** 任务类型。 */
   readonly kind: string
+  /** 发起任务的工具。 */
+  readonly tool?: string
   /** 一行标签。 */
   readonly label: string
   /** 拥有会话；无主任务省略。 */
@@ -657,6 +661,7 @@ function jobRowOf(view: JobServiceView): JobRow {
   return {
     id: view.id,
     kind: view.kind,
+    ...(view.tool === undefined ? {} : { tool: view.tool }),
     label: view.label,
     status: view.status,
     ...(view.exitCode === undefined ? {} : { exitCode: view.exitCode }),
@@ -688,6 +693,7 @@ function historyJobRows(events: readonly { readonly type: string; readonly time:
       rows.set(data.id, {
         id: data.id,
         kind: data.kind,
+        ...(typeof data.tool === 'string' ? { tool: data.tool } : {}),
         label: data.label,
         status: 'unknown',
         startedAt: typeof data.startedAt === 'number' ? data.startedAt : event.time,
@@ -850,8 +856,15 @@ function decodePathSegment(raw: string): string | undefined {
     kind?: string
     description?: string
     dependencies?: Readonly<Record<string, string>>
-    /** 清单声明的工具权限；只是声明，不是安全边界。 */
-    permissions?: { readonly tools: readonly string[] }
+    /** 清单声明的工具/服务权限；只是声明，不是安全边界。 */
+    permissions?: {
+      readonly tools: readonly string[]
+      readonly services?: readonly string[]
+    }
+    /** 已安装工件的内容哈希；dev/legacy 省略。 */
+    contentHash?: string
+    /** 来源：经事务安装进锁文件，或手工放置的 dev 副本/legacy 文件。 */
+    source?: 'installed' | 'dev'
   }[]
   /** 从本地目录安装插件包；提供时启用 `POST /api/plugins/install`。 */
   readonly installPlugin?: (path: string) => Promise<unknown>

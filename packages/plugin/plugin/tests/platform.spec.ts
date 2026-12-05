@@ -307,7 +307,11 @@ test('5) 锁完整性：live 被改动或删除都在加载期明确失败', asy
 
 test('6) 运行时权限：未声明的工具/服务不能注册，异步注册同样被拒', async () => {
   const { home, ctx, host } = await boot()
-  const probe = globalThis as { __pluginAsyncDenied?: string; __pluginClosedDenied?: string }
+  const probe = globalThis as {
+    __pluginAsyncDenied?: string
+    __pluginClosedDenied?: string
+    __latePluginRegister?: () => void
+  }
   try {
     // 未声明工具：注册点直接失败，且同一次 apply 里已注册的工具被撤回。
     await writePackage(join(home, 'plugins', 'rogue-tool'), {
@@ -345,13 +349,7 @@ test('6) 运行时权限：未声明的工具/服务不能注册，异步注册�
       tools: ['late_plugin_tool'],
       body: `export function apply(ctx) {
   ctx.tools.declare({ name: 'late_plugin_tool', description: 'x', parameters: { type: 'object', properties: {} }, execute: () => ({ content: 'x' }) })
-  setTimeout(() => {
-    try {
-      ctx.tools.declare({ name: 'late_plugin_tool', description: 'x', parameters: { type: 'object', properties: {} }, execute: () => ({ content: 'x' }) })
-    } catch (error) {
-      globalThis.__pluginClosedDenied = error.message
-    }
-  }, 40)
+  globalThis.__latePluginRegister = () => ctx.tools.declare({ name: 'late_plugin_tool', description: 'x', parameters: { type: 'object', properties: {} }, execute: () => ({ content: 'x' }) })
 }`,
     })
 
@@ -388,12 +386,17 @@ test('6) 运行时权限：未声明的工具/服务不能注册，异步注册�
     const late = host.list().find((info) => info.name === 'late-plugin')
     assert.equal(late?.status, 'loaded')
     await host.unload('late-plugin')
-    await delay(80)
+    try {
+      probe.__latePluginRegister?.()
+    } catch (error) {
+      probe.__pluginClosedDenied = error instanceof Error ? error.message : String(error)
+    }
     assert.match(probe.__pluginClosedDenied ?? '', /scope is closed/)
     assert.equal(ctx.tools.schemas().some((schema) => schema.name === 'late_plugin_tool'), false)
   } finally {
     delete probe.__pluginAsyncDenied
     delete probe.__pluginClosedDenied
+    delete probe.__latePluginRegister
     await cleanup(ctx, home)
   }
 })

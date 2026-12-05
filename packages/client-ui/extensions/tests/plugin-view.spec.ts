@@ -49,6 +49,15 @@ test('权限声明：只有后端报了 tools 才算声明', () => {
   assert.deepEqual(permissionView(row({ kind: 'package', permissions: { tools: ['lookup'] } })), {
     kind: 'declared',
     tools: ['lookup'],
+    services: [],
+  })
+  assert.deepEqual(permissionView(row({
+    kind: 'package',
+    permissions: { tools: ['lookup'], services: ['cache'] },
+  })), {
+    kind: 'declared',
+    tools: ['lookup'],
+    services: ['cache'],
   })
   assert.deepEqual(permissionView(row({ kind: 'package' })), { kind: 'missing' })
   assert.deepEqual(permissionView(row({ kind: 'legacy' })), { kind: 'legacy' })
@@ -56,6 +65,7 @@ test('权限声明：只有后端报了 tools 才算声明', () => {
   assert.deepEqual(permissionView(row({ kind: 'package', permissions: { tools: [] } })), {
     kind: 'declared',
     tools: [],
+    services: [],
   })
 })
 

@@ -184,7 +184,11 @@ export function ExtensionsPanel(props: ExtensionsPanelProps) {
 
                   <div className="mcp-stats">
                     <span><Package size={10} /> {pluginKindLabel(plugin.kind)}</span>
+                    <span>{plugin.source === 'installed' ? '已安装（锁文件）' : plugin.source === 'dev' ? 'dev 副本（不进锁）' : '来源未知'}</span>
                     <span>依赖：{dependencyText(plugin)}</span>
+                    {plugin.contentHash !== undefined && (
+                      <span className="mono" title={plugin.contentHash}>hash {plugin.contentHash.slice(0, 10)}</span>
+                    )}
                   </div>
 
                   <PermissionLine plugin={plugin} />
@@ -287,6 +291,7 @@ function PermissionLine({ plugin }: { plugin: PluginViewRow }) {
         {view.tools.length === 0
           ? <span className="mcp-tool">无工具声明</span>
           : view.tools.map((tool) => <span className="mcp-tool" key={tool}>{tool}</span>)}
+        {view.services.map((service) => <span className="mcp-tool" key={service}>{service}（服务）</span>)}
       </span>
     </div>
   )

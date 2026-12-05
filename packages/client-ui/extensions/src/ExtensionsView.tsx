@@ -39,7 +39,14 @@ function toViewRow(plugin: CorePluginRow): PluginViewRow {
     ...(plugin.dependencies === undefined ? {} : { dependencies: plugin.dependencies }),
     ...(plugin.permissions === undefined
       ? {}
-      : { permissions: { tools: [...plugin.permissions.tools] } }),
+      : {
+        permissions: {
+          tools: [...plugin.permissions.tools],
+          ...(plugin.permissions.services === undefined ? {} : { services: [...plugin.permissions.services] }),
+        },
+      }),
+    ...(plugin.contentHash === undefined ? {} : { contentHash: plugin.contentHash }),
+    ...(plugin.source === undefined ? {} : { source: plugin.source }),
   }
 }
 
