@@ -65,8 +65,8 @@ Provider 注册为 `ctx.approval`；工具在没有显式 `approve` 时使用它
 - **没有优先级链。** 最后注册的 provider 生效；没有多 provider 瀑布。
 - **没有审计日志。** 决定不持久化。
 - **没有 provider 之外的异步 UI。**
-- **preset 只能配规则，不能换 provider。** 模式的 `approval.allow` / `deny` 交给已挂载的 provider，但模式不能替换 approval provider 本身。
+- **宿主策略只能配规则，不能换 provider。** `approval.allow` / `deny` 交给已挂载的 provider，但宿主策略不能替换 approval provider 本身。
 
 ## Dev Note
 
-审批是 seam，因为策略既不属于 shell 工具，也不属于 CLI。保持为服务，Web 对话框、preset 或测试 provider 都能回答同一个问题。
+审批是 seam，因为策略既不属于 shell 工具，也不属于 CLI。保持为服务，Web 对话框、宿主策略或测试 provider 都能回答同一个问题。

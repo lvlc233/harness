@@ -61,7 +61,7 @@ ToolSpan   { kind:'tool', …span fields…, callId? }
 | model | `step`, `provider`, `model`, `toolCount`, `contentLength`, `inputTokens`, `outputTokens`, `error` |
 | tool | `callId`, `arguments`, `isError`, `contentLength` |
 
-`phase` and `node` are typed step fields, not attributes: they are the step's identity within the active composition mode, so a consumer reads `step.node` instead of digging through a string map. Both are absent when the log has no such fact (legacy logs, implicit steps, synthetic legacy steps); they are never defaulted.
+`phase` and `node` are optional step metadata, not attributes: a consumer reads `step.node` instead of digging through a string map. Both are absent when the log has no such fact; they are never defaulted.
 
 ## Understand the implementation
 

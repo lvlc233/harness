@@ -61,7 +61,7 @@ ToolSpan   { kind:'tool', …span 公共字段…, callId? }
 | model | `step`、`provider`、`model`、`toolCount`、`contentLength`、`inputTokens`、`outputTokens`、`error` |
 | tool | `callId`、`arguments`、`isError`、`contentLength` |
 
-`phase` 与 `node` 是 step 的强类型字段而不是 attributes：它们表示这一步在当前构成模式里的身份，读取方直接取 `step.node`，不用在字符串表里翻。日志没有这份事实时（老日志、隐式步、老会话合成步）两个字段都省略，绝不填默认值。
+`phase` 与 `node` 是 step 的可选元数据而不是 attributes：读取方直接取 `step.node`，不用在字符串表里翻。日志没有这份事实时两个字段都省略，绝不填默认值。
 
 ## Understand the implementation
 

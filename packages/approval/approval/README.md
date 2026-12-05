@@ -65,8 +65,8 @@ None.
 - **No priority chain.** The last registered provider wins; there is no multi-provider waterfall.
 - **No audit log.** Decisions are not persisted.
 - **No async user UI beyond the provider.**
-- **Preset configures rules, not the provider.** A preset's `approval.allow` / `deny` feed the mounted provider, but a preset cannot replace the approval provider itself.
+- **Host policy configures rules, not the provider.** Approval rules feed the mounted provider, but a host policy cannot replace the approval provider itself.
 
 ## Dev Note
 
-Approval is a seam because policy belongs neither to the shell tool nor to the CLI. Keeping it a service lets a Web dialog, a preset, or a test provider answer the same question.
+Approval is a seam because policy belongs neither to the shell tool nor to the CLI. Keeping it a service lets a Web dialog, a host policy, or a test provider answer the same question.

@@ -76,7 +76,7 @@ None.
 
 - **Raw-string regex.** No shell parsing, quoting awareness, or argument normalization; `node -v` and `node   -v` are different.
 - **No path or cwd scope.** Rules match the whole command line only.
-- **No persistence.** Rules come from host code or a preset's `approval` block; there is no standalone approval config file.
+- **No persistence.** Rules come from host code or composition options; there is no standalone approval config file.
 - **No rule explanation.** A denial is a plain rejection; the model is not told which rule fired.
 - **Regex risk.** A poorly written pattern can match more than intended.
 

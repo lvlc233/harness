@@ -16,7 +16,7 @@
 
 ### 组装
 
-`@new-harness/base` 挂载服务、工具、会话、模式和宿主共享件。组装仍是代码（`createHarness(options)`），但装配与能力开关都可以从 profile 覆盖：`<home>/profiles/<name>/profile.json` 的 `bundles` 选择加载哪些 bundle 包（缺省 `@new-harness/bundle-core` → `bundle-tools` → `bundle-host`），`compose` 给这些行打补丁（`disabled: true` 删行、`config` 整行替换、`insert.before/after` 重排），`rows` 按能力 id 覆盖 `system-prompt`、`route`、`compaction`、`environment`、`plugins`、`memory`、`session-tools`、`sandbox`、`lsp`、`goal`、`schedule`、`feedback`、`subagents`、`team`、`retries`，`disabled: true` 删除一行；preset 的 front matter 也可写 `rows: [{id, config?, disabled?}]`，按模式覆盖能力行，应用顺序在 profile 之后（模式更具体，最后胜）；未知 id 只进 `composeWarnings`，不创建行。`default` 隐式、无文件。行 `config` 会被行真的读取：`compose` 写 `{ "id": "sandbox", "config": { "enabled": false } }` 就不挂 sandbox provider，写 `{ "id": "compaction", "config": { "strategy": "summary" } }` 就换成摘要压缩器；config 没写的字段回落到 `createHarness` 选项，不写 config 时行为不变。不传 profile 时组装出的行集合与顺序与切片 1 的硬编码完全一致。CLI 与 Web 用 `--profile <name>` 选择；CLI 的 `--dump-profile` 打印解析结果（含 bundles/compose），`--dump-config` 在加载 bundle 后打印真正会挂载的行（`disabled`/`insert` 已生效），`--dump-config-schema` 打印 `profile.json` 的 JSON Schema（每个能力行与已加载的 bundle 行一个 `id` 钉住的分支，`rows[].config` 与 `compose[].config` 都带该行字段级 schema）。Web 在存在 `<home>/profiles/<name>/profile.json` 时热重载：文件内容变化后以同一 session id 重建活跃 harness，`/api/profile` 暴露 profile 名、bundle 名与组合行 id；CLI 也监听该文件，并在两次输入之间按新行重建 harness（沿用同一 session id，失败保留旧 harness）。`profile install <spec>` 把 bundle 包装进 `<home>/profiles/<name>/`（缺省 npm）并写回 `bundles`；`profile sync` 在 `node_modules` 丢失或换机器后按 `package.json` 重装，并报告哪些 `bundles` 仍解析不到（warning，不失败）；`profile remove` 卸载后清掉空的 `node_modules/@scope` 目录与 lock 里该包的 extraneous 记录；bundle 用可选的 `engines.newHarness` 声明宿主兼容性，未声明视为兼容，不兼容时安装回滚、不落清单。profile 也决定运行时数据根：`default` 用 base home，其它 profile 的会话、`settings.json`、presets、commands 与插件数据都落在它自己的目录 `<home>/profiles/<name>`（`profileDataHome()`）。`createHarness(options)` 是唯一组装点：只传 `{ profile }` 时也会按 `rows` 补能力开关与 `route`/`generation`；`settings.json` 只由 CLI 系入口（`chat` / `run` / `tui`）读取，Web 与 SDK/headless 不读。
+`@new-harness/base` 挂载服务、工具、会话和宿主共享件。组装仍是代码（`createHarness(options)`），但装配与能力开关都可以从 profile 覆盖：`<home>/profiles/<name>/profile.json` 的 `bundles` 选择加载哪些 bundle 包（缺省 `@new-harness/bundle-core` → `bundle-tools` → `bundle-host`），`compose` 给这些行打补丁（`disabled: true` 删行、`config` 整行替换、`insert.before/after` 重排），`rows` 按能力 id 覆盖 `system-prompt`、`route`、`compaction`、`environment`、`plugins`、`memory`、`session-tools`、`sandbox`、`lsp`、`goal`、`schedule`、`feedback`、`subagents`、`team`、`retries`，`disabled: true` 删除一行；`default` 隐式、无文件。行 `config` 会被行真的读取：`compose` 写 `{ "id": "sandbox", "config": { "enabled": false } }` 就不挂 sandbox provider，写 `{ "id": "compaction", "config": { "strategy": "summary" } }` 就换成摘要压缩器；config 没写的字段回落到 `createHarness` 选项，不写 config 时行为不变。不传 profile 时组装出的行集合与顺序与切片 1 的硬编码完全一致。CLI 与 Web 用 `--profile <name>` 选择；CLI 的 `--dump-profile` 打印解析结果（含 bundles/compose），`--dump-config` 在加载 bundle 后打印真正会挂载的行（`disabled`/`insert` 已生效），`--dump-config-schema` 打印 `profile.json` 的 JSON Schema（每个能力行与已加载的 bundle 行一个 `id` 钉住的分支，`rows[].config` 与 `compose[].config` 都带该行字段级 schema）。Web 在存在 `<home>/profiles/<name>/profile.json` 时热重载：文件内容变化后以同一 session id 重建活跃 harness，`/api/profile` 暴露 profile 名、bundle 名与组合行 id；CLI 也监听该文件，并在两次输入之间按新行重建 harness（沿用同一 session id，失败保留旧 harness）。`profile install <spec>` 把 bundle 包装进 `<home>/profiles/<name>/`（缺省 npm）并写回 `bundles`；`profile sync` 在 `node_modules` 丢失或换机器后按 `package.json` 重装，并报告哪些 `bundles` 仍解析不到（warning，不失败）；`profile remove` 卸载后清掉空的 `node_modules/@scope` 目录与 lock 里该包的 extraneous 记录；bundle 用可选的 `engines.newHarness` 声明宿主兼容性，未声明视为兼容，不兼容时安装回滚、不落清单。profile 也决定运行时数据根：`default` 用 base home，其它 profile 的会话、`settings.json`、commands 与插件数据都落在它自己的目录 `<home>/profiles/<name>`（`profileDataHome()`）。`createHarness(options)` 是唯一组装点：只传 `{ profile }` 时也会按 `rows` 补能力开关与 `route`/`generation`；`settings.json` 只由 CLI 系入口（`chat` / `run` / `tui`）读取，Web 与 SDK/headless 不读。
 
 ### 配置优先级
 
@@ -27,21 +27,24 @@
 | 1 | 内置缺省 | `createHarness` 与各 bundle 行的默认值 | 同左 | 同左 |
 | 2 | bundle 行 | `bundles` 决定挂哪些行；行自身的默认行为 | 同左 | 同左 |
 | 3 | profile | `rows` 按 id 覆盖能力行；`compose` 的 `disabled` / `insert` / 整行 `config` 补丁 | 同左 | 同左 |
-| 4 | `settings.json` | 用户默认（provider / model / preset / cwd），覆盖 profile 行 | 不读 | 不读 |
-| 5 | 入口显式输入 | CLI flags（route、preset、sandbox、read-only-tools、approval、retries、生成参数） | host options（`--model`、`--preset`、`--cwd`、`--yes`） | 调用方的 `HarnessOptions` |
-| 6 | preset | 模式自带的 prompt / model / tools / readOnlyTools / `rows`（能力行覆盖，排在 profile 之后）；显式 `--preset` 压过 profile 的 `route` 行 | 会话 / 宿主 preset 同规则 | 同规则 |
-| 7 | `llm.json` | provider 的 baseURL / 密钥环境变量 / 模型元数据；不覆盖显式 route 与生成参数 | 同左 | 同左 |
-| 8 | 生成参数 | 显式 flag > profile `route` 行 > `llm.json` provider 默认 > 模型 `maxOutputTokens` 上限 | 同左 | 同左 |
+| 4 | `settings.json` | 用户默认（provider / model / cwd），覆盖 profile 行 | 不读 | 不读 |
+| 5 | 入口显式输入 | CLI flags（route、sandbox、read-only-tools、approval、retries、生成参数） | host options（`--model`、`--cwd`、`--yes`） | 调用方的 `HarnessOptions` |
+| 6 | `llm.json` | provider 的 baseURL / 密钥环境变量 / 模型元数据；不覆盖显式 route 与生成参数 | 同左 | 同左 |
+| 7 | 生成参数 | 显式 flag > profile `route` 行 > `llm.json` provider 默认 > 模型 `maxOutputTokens` 上限 | 同左 | 同左 |
 
-层 6–8 不是叠在层 5 之上的开关，而是同一组字段内部的规则：preset 决定 model 的前提是没有显式 route；`llm.json` 与生成参数的默认在 `ctx.llm.prepareCall()` 里合并。
+层 6–7 不是叠在层 5 之上的开关，而是同一组字段内部的规则：`llm.json` 与生成参数的默认在 `ctx.llm.prepareCall()` 里合并。
 
-例外：**挂载参数**（bundle 行上的 `rows[].config` / `compose[].config`）与入口显式输入冲突时，profile 的 config 胜，入口输入只补 config 没写的字段。原因是 bundle 行先读 mount 的 config、缺字段才回落 `HarnessOptions`——profile 是部署期权威，入口是运行时选择。不挂载的能力行（`route` / `retries` / `preset`）只走选项通道，入口显式输入仍然压过 profile。
+例外：**挂载参数**（bundle 行上的 `rows[].config` / `compose[].config`）与入口显式输入冲突时，profile 的 config 胜，入口输入只补 config 没写的字段。原因是 bundle 行先读 mount 的 config、缺字段才回落 `HarnessOptions`——profile 是部署期权威，入口是运行时选择。不挂载的能力行（`route` / `retries`）只走选项通道，入口显式输入仍然压过 profile。
 
 `--dump-profile` / `--dump-config` 打印的是第 3 层之后真正会挂载的行；各层自己的值分别用 `providers`、`settings`、`sessions` 等命令查看。
 
 ### 计划
 
 计划是会话级开关（`SessionMeta.plan`）：激活时向系统提示词注入固定策略段，工具目录不变；`exit_plan` 必须经人评审，批准才退出，拒绝可带反馈，没有评审通道时失败关闭。CLI 支持 `/plan`、`/plan off`、`/plan <message>`，Web composer 识别同样的 `/plan` 前缀；HTTP 是 `POST /api/session/plan`，`/api/session`、`/api/sessions` 与 `/api/status` 都报告 `plan`。
+
+### Agent 模式
+
+Agent 模式是 Agent 运行时的能力组织契约；能力类型、能力实现、绑定、组织方式、拓扑投影与数据的分层见 [docs/Philosophy.md](docs/Philosophy.md#agent-模式)。
 
 ### capability seam
 
@@ -121,7 +124,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`（provider/mo
 - 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`GET /api/sessions/search?q=&limit=`（跨会话全文搜索）、`GET /api/trace?sessionId=`（执行轨迹 span 树）、`GET /api/history`、`GET /api/turns`
 - 对话：`POST /api/chat`（SSE：`delta` / `tool` / `tool-result` / `approval` / `error` / `done`）、`POST /api/approval`
 - 工作台：`GET /api/status`（有预算时带 `budget`/`usage`）、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`、`GET/POST /api/tasks`、`POST /api/tasks/<id>/start|retry|cancel`
-- 其余：`/api/modes`、`/api/plugins`、`/api/subagents`
+- 其余：`/api/plugins`、`/api/subagents`
 
 新工作台仍保留的分支 / 重试 / 改名 / 删除 / 置顶没有后端路由，操作会明确报“当前后端未接入”（resume 没有入口）。旧内联页已删除，`apps/web` 只服务构建产物。本轮已删除压缩、检查点、还原/提交、终端执行、新建 Harness、添加工作区等假成功入口，也删掉了 MCP/技能/钩子演示页；插件、子代理、用量、计划与任务都走真实后端。
 
@@ -170,11 +173,11 @@ export default function apply(api) {
 
 ### 扩展
 
-`<home>/plugins/<name>/plugin.json`（清单：name/version/entry/dependencies/permissions.tools）或 legacy `<home>/plugins/*.mjs`；loader 按依赖拓扑加载，缺依赖/环/版本不符/权限声明与实际注册工具不一致都在加载期失败，`<home>/plugins.json` 记录 disabled。CLI `new-harness plugins list|install|remove|enable|disable|reload`；Web 扩展页列出/启停/重载，install/remove 目前是 API。另有 `mcp.json`（tools + resources）、`lsp.json`、skills、presets、commands。
+`<home>/plugins/<name>/plugin.json`（清单：name/version/entry/dependencies/permissions.tools）或 legacy `<home>/plugins/*.mjs`；loader 按依赖拓扑加载，缺依赖/环/版本不符/权限声明与实际注册工具不一致都在加载期失败，`<home>/plugins.json` 记录 disabled。CLI `new-harness plugins list|install|remove|enable|disable|reload`；Web 扩展页列出/启停/重载，install/remove 目前是 API。另有 `mcp.json`（tools + resources）、`lsp.json`、skills、commands。
 
 ### 仍未完成
 
-- Windows 低完整性写隔离覆盖 shell、jobs 与 subagent（subagent 按 preset 的 `sandbox: windows-low` 走低完整性子进程）；读/网络隔离、AppContainer、MCP/LSP/插件隔离仍未做
+- Windows 低完整性写隔离覆盖 shell、jobs 与 subagent；读/网络隔离、AppContainer、MCP/LSP/插件隔离仍未做
 - 多用户/账号隔离
 - session 格式：只有一个当前版本（`SESSION_FORMAT_VERSION = 2`），读到其它版本直接报错、不做迁移；没有 v3、格式目录或 sqlite 后端
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
@@ -210,7 +213,7 @@ npm run chat -- replay --session my-session
 npm run chat -- eval run packages/eval/eval/tests/fixtures
 ```
 
-会话写在 `--home` 指定目录的 `sessions/<id>.jsonl`；默认是当前目录下的 `.harness`。带 `--profile <name>` 时 `--home` 是 base home，非默认 profile 的会话、设置、presets、commands 与插件数据都落在 `<home>/profiles/<name>`。
+会话写在 `--home` 指定目录的 `sessions/<id>.jsonl`；默认是当前目录下的 `.harness`。带 `--profile <name>` 时 `--home` 是 base home，非默认 profile 的会话、设置、commands 与插件数据都落在 `<home>/profiles/<name>`。
 
 ## 运行 TUI
 
@@ -230,7 +233,7 @@ npm run web            # 先构建 apps/client，再启动 host
 npm run web:serve      # 跳过前端构建，直接用已有 dist 启动
 ```
 
-打开打印出的地址；`--port`、`--cwd`、`--home`、`--preset`、`--profile` 与 CLI 同名选项一致；带非默认 profile 时数据根同样是 `<home>/profiles/<name>`。默认只绑定 `127.0.0.1`，shell 命令默认拒绝，`--yes` 才允许。前端单独构建用 `npm run build:client`。
+打开打印出的地址；`--port`、`--cwd`、`--home`、`--profile` 与 CLI 同名选项一致；带非默认 profile 时数据根同样是 `<home>/profiles/<name>`。默认只绑定 `127.0.0.1`，shell 命令默认拒绝，`--yes` 才允许。前端单独构建用 `npm run build:client`。
 
 
 
