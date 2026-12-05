@@ -1167,6 +1167,8 @@ function SubagentsTab() {
   const [subagents, setSubagents] = useState<readonly SubagentSummary[]>([])
   const [selectedChild, setSelectedChild] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
+  const [loading, setLoading] = useState(true)
+  const [nonce, setNonce] = useState(0)
 
   useEffect(() => {
     let closed = false
@@ -1178,8 +1180,11 @@ function SubagentsTab() {
         setError(undefined)
       } catch (err) {
         if (!closed) setError(err instanceof Error ? err.message : String(err))
+      } finally {
+        if (!closed) setLoading(false)
       }
     }
+    setLoading(true)
     void load()
     const timer = setInterval(() => {
       void load()
@@ -1188,7 +1193,7 @@ function SubagentsTab() {
       closed = true
       clearInterval(timer)
     }
-  }, [])
+  }, [nonce])
 
   return (
     <div className="inspector-scroll">
@@ -1196,7 +1201,32 @@ function SubagentsTab() {
         <span className="eyebrow">ACTIVE SUBAGENTS</span>
         <span className="chip mono">{subagents.length}</span>
       </div>
-      {subagents.length === 0 && <div className="inspector-empty">当前没有活跃子代理。子代理在运行中出现。</div>}
+      {error !== undefined && (
+        <>
+          <div className="mcp-error" role="alert">
+            <AlertTriangle size={11} />
+            <span>子代理读取失败：{error}</span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn sm"
+            style={{ marginTop: 8 }}
+            onClick={() => {
+              setLoading(true)
+              setNonce((value) => value + 1)
+            }}
+            aria-label="重新读取子代理"
+          >
+            <RotateCcw size={12} /> 重试
+          </button>
+        </>
+      )}
+      {loading && error === undefined && subagents.length === 0 && (
+        <div className="inspector-empty">正在读取子代理…</div>
+      )}
+      {!loading && error === undefined && subagents.length === 0 && (
+        <div className="inspector-empty">当前没有活跃子代理。子代理在运行中出现。</div>
+      )}
       {subagents.length > 0 && (
         <AgentTree
           agents={subagents}
@@ -1227,7 +1257,6 @@ function SubagentsTab() {
           </div>
         )
       })()}
-      {error !== undefined && <p style={{ color: 'var(--danger)', fontSize: 12, marginTop: 8 }}>{error}</p>}
     </div>
   )
 }
@@ -1280,10 +1309,12 @@ function ContextTab({ session }: { session: Session }) {
           <span>
             <Brain size={12} /> 项目记忆
           </span>
-          <span className="mono">0 条注入</span>
+          <span className="mono">未接入</span>
         </div>
-        {/* 宿主目前没有项目记忆接口：只显示空态，不伪造条目，也没有假开关。 */}
-        <div className="inspector-empty">当前没有可注入的项目记忆。</div>
+        {/* 宿主目前没有项目记忆接口：不展示条目，也不伪造数量或开关。 */}
+        <div className="inspector-empty">
+          宿主没有提供记忆条目接口，这里不展示任何条目；记忆设置仍可打开。
+        </div>
       </div>
 
       <div className="context-actions">

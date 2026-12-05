@@ -91,6 +91,9 @@ export function Composer({
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const models = useUIStore((state) => state.models)
   const modes = useUIStore((state) => state.modes)
+  const modesLoaded = useUIStore((state) => state.modesLoaded)
+  const modesError = useUIStore((state) => state.modesError)
+  const refreshModes = useUIStore((state) => state.refreshModes)
   const files = useUIStore((state) => state.files)
   const draft = useUIStore((state) => state.composerDraft)
   const attachments = useUIStore((state) => state.composerAttachments)
@@ -717,6 +720,9 @@ export function Composer({
                         type="button"
                         className="composer-pill"
                         disabled={waiting}
+                        aria-label="选择新会话的模式"
+                        aria-haspopup="menu"
+                        aria-expanded={menu === 'mode'}
                         title="首条消息会按这个模式创建会话"
                         onClick={() => setMenu(menu === 'mode' ? null : 'mode')}
                       >
@@ -752,12 +758,32 @@ export function Composer({
                           </MenuItem>
                         ))}
                         {modes.length === 0 && (
-                          <div className="menu-foot" role="note">还没有读到模式列表。</div>
+                          <div className="menu-foot" role={modesError === undefined ? 'note' : 'alert'}>
+                            {!modesLoaded
+                              ? '正在读取模式列表…'
+                              : modesError !== undefined
+                                ? `模式列表读取失败：${modesError}`
+                                : '服务端没有返回模式列表；仍可用服务端默认模式。'}
+                          </div>
+                        )}
+                        {modesError !== undefined && (
+                          <button
+                            type="button"
+                            className="menu-item"
+                            onClick={() => void refreshModes()}
+                          >
+                            重新读取模式
+                          </button>
                         )}
                       </Menu>
                     </>
                   ) : session?.mode !== undefined ? (
-                    <span className="composer-pill" title={`会话模式 ${session.mode}`}>
+                    // 模式在创建会话时确定，运行中没有切换路由：这里只展示，不放开关。
+                    <span
+                      className="composer-pill"
+                      aria-label={`会话模式 ${session.mode}，在创建会话时确定，会话内不可切换`}
+                      title={`模式在创建会话时确定，会话内不可切换：${session.mode}`}
+                    >
                       <Workflow size={12} />
                       {session.mode}
                     </span>

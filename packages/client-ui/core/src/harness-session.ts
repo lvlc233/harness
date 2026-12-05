@@ -309,7 +309,6 @@ export class LiveRunReducer {
         status: 'running',
         startedAt: at,
         ...(event.arguments === undefined ? {} : { input: event.arguments }),
-        progress: event.name.startsWith('delegate_') ? 42 : undefined,
       }
       const item: ChatToolItem = {
         kind: 'tool',
@@ -333,7 +332,6 @@ export class LiveRunReducer {
         item.tool.status = event.isError ? 'error' : 'done'
         item.tool.output = event.content
         item.tool.endedAt = at
-        item.tool.progress = 100
         if (event.isError) item.tool.meta = '失败'
         // 工具返回的图片：卡片里渲染缩略图；没有附件时形状与以前一致。
         if (attachments !== undefined) item.tool.attachments = attachments
@@ -347,7 +345,6 @@ export class LiveRunReducer {
           startedAt: at,
           endedAt: at,
           output: event.content,
-          progress: 100,
           ...(attachments === undefined ? {} : { attachments }),
         }
         this.run.items.push({ kind: 'tool', id: `${this.run.id}:tool:${event.callId}`, ts: at, tool })

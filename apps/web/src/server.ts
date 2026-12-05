@@ -30,7 +30,7 @@ import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { projectTurns } from '@new-harness/session-projection'
 import { searchSessions } from '@new-harness/session-query'
-import { forkSession, listSessions } from '@new-harness/session-persistence-jsonl'
+import { forkSession, listSessions, readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import type { RecordEvent } from '@new-harness/record'
@@ -1252,7 +1252,14 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     harness: () => sessionHost.active,
     requireLoopbackHost: loopbackBind,
     authorize: authorized,
-    listSessions: () => listSessions(dataHome),
+    listSessions: async () => {
+      const rows = await listSessions(dataHome)
+      // 会话列表行来自 SessionSummary，它不带模式；模式在会话头里，逐条补上。
+      return await Promise.all(rows.map(async (row) => {
+        const meta = await readSessionMeta(dataHome, row.id).catch(() => undefined)
+        return { ...row, ...(meta?.mode === undefined ? {} : { mode: meta.mode }) }
+      }))
+    },
     listModes: async () => {
       const modes = await loadModes(dataHome)
       // 有同名文件就是磁盘定义（builtin=false）；否则是内置模式。
@@ -1316,6 +1323,8 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       ...(plugin.kind === undefined ? {} : { kind: plugin.kind }),
       ...(plugin.description === undefined ? {} : { description: plugin.description }),
       ...(plugin.dependencies === undefined ? {} : { dependencies: plugin.dependencies }),
+      // 清单的工具权限只是声明（安装契约），不是安全边界；没清单的 legacy 插件没有它。
+      ...(plugin.permissions === undefined ? {} : { permissions: plugin.permissions }),
     })),
     status: () => ({
       schemaVersion: 1,

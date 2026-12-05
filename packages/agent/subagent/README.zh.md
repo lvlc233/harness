@@ -1,4 +1,4 @@
----
+﻿---
 description: "`ctx.subagents` 背后的 `SubagentRuntime` 服务：一次 activation 就是一次子 agent 执行，包含 provider seam、activation 节点、深度限制与 child-first 释放；父子树本身在 `@new-harness/agent-relation`。"
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/subagent` 提供 `ctx.subagents`。**activation** 是一次子 agent 执行：provider 创建子 agent，运行时负责 activation 节点、投递、取消与 child-first 释放。`startActivation()` 返回 `SubagentActivation` 句柄——`childId`、`name`、`depth`、`result`、`send()`、`interrupt()`、`dispose()`——不是一条关系记录。父子树、任何 agent 的深度与祖先/后代查询由 `@new-harness/agent-relation`（`ctx.agentRelations`）持有：本包在启动时连一条边、在释放时收回，但树不属于本包。
+`@new-harness/subagent` 提供 `ctx.subagents`。**activation** 是一次子 agent 执行：provider 创建子 agent，运行时负责 activation 节点、投递、取消与 child-first 释放。`startActivation()` 返回 `SubagentActivation` 句柄——`childId`、`name`、`depth`、`result`、`send()`、`interrupt()`、`dispose()`——不是一条关系记录。请求在 `route` 之外还可以带 `mode`（Agent 模式 id）；本包只把它转交给 provider，不解释它——模式解析与执行约束在 provider 与 loop。父子树、任何 agent 的深度与祖先/后代查询由 `@new-harness/agent-relation`（`ctx.agentRelations`）持有：本包在启动时连一条边、在释放时收回，但树不属于本包。
 
 ## Table of Contents
 

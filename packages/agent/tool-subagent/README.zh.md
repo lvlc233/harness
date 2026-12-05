@@ -1,4 +1,4 @@
----
+﻿---
 description: "`ctx.subagentDelegate` 背后的 `delegate, subagent_start, subagent_send, and subagent_stop` 工具：从工具执行上下文解析调用方 agent，启动一次 subagent activation，返回子 agent 的最终回答。"
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/tool-subagent` 注册面向模型的 subagent 工具：`delegate`（一次性）以及用于多轮子 agent 的 `subagent_start` / `subagent_send` / `subagent_stop`。`delegate` 带 `{ prompt, label?, provider? }`；它从 `ToolExecutionContext.agent` 解析调用方 agent，启动一次 activation，等结果并在返回前释放 activation，把子 agent 的最终文本交给模型。控制工具保持 activation 存活，交给模型的是 `childId` 而不是句柄。
+`@new-harness/tool-subagent` 注册面向模型的 subagent 工具：`delegate`（一次性）以及用于多轮子 agent 的 `subagent_start` / `subagent_send` / `subagent_stop`。`delegate` 带 `{ prompt, label?, provider?, model?, mode? }`，其中 `mode` 是子 agent 的 Agent 模式 id（压过 provider 的 `defaultMode`）；它从 `ToolExecutionContext.agent` 解析调用方 agent，启动一次 activation，等结果并在返回前释放 activation，把子 agent 的最终文本交给模型。控制工具保持 activation 存活，交给模型的是 `childId` 而不是句柄。
 
 ## Table of Contents
 

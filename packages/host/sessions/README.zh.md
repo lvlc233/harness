@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/host-sessions` 持有宿主的当前 `Harness`。`SessionHost` 接受 `create(sessionId?)` 工厂与可选初始 harness；`switch()` 复用已打开的会话，否则新建；`dispose()` 释放全部已打开 harness。它没有 HTTP、UI 或组装逻辑。
+`@new-harness/host-sessions` 持有宿主的当前 `Harness`。`SessionHost` 接受 `create(target)` 工厂与可选初始 harness；`switch()` 复用已打开的会话，否则新建；`dispose()` 释放全部已打开 harness。目标可以带 `mode`（Agent 模式 id），由工厂在**创建**会话时应用。它没有 HTTP、UI 或组装逻辑。
 
 ## Table of Contents
 
@@ -39,7 +39,7 @@ await host.dispose()
 
 ## Understand the implementation
 
-`switch` 用 `opening` promise 串行化并发调用。目标会话已打开时只切换 active id；否则 await `create`、存入 map 并设为 active。create 失败时保留之前的 active。`get(id)` 返回已打开会话但不改变 active。没有打开时 `active` 抛错。宿主不自己列会话或恢复；`sessionId` 如何映射到存储由宿主的工厂决定。
+`switch` 用 `opening` promise 串行化并发调用。目标会话已打开时只切换 active id；否则 await `create`、存入 map 并设为 active。create 失败时保留之前的 active。目标的 `mode` 是创建时的选择，不是热切换：对已打开的会话请求一个不同的模式会抛错，因为核心没有运行时的 `setMode`。`get(id)` 返回已打开会话但不改变 active。没有打开时 `active` 抛错。宿主不自己列会话或恢复；`sessionId` 如何映射到存储由宿主的工厂决定。
 
 ## Further Exploration
 

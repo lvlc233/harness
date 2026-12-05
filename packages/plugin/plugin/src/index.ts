@@ -87,6 +87,12 @@ export interface PluginInfo {
   readonly description?: string
   /** 依赖声明（name → 范围）；legacy 插件省略。 */
   readonly dependencies?: Readonly<Record<string, string>>
+  /**
+   * 清单 `permissions.tools` 的声明；legacy 插件省略。
+   *
+   * 只用于展示声明与加载期“声明 vs 实际注册”的比对，不是安全边界。
+   */
+  readonly permissions?: { readonly tools: readonly string[] }
 }
 
 /**
@@ -221,6 +227,7 @@ async function applyEntry(
           version: manifest.version,
           description: manifest.description,
           dependencies: manifest.dependencies,
+          permissions: manifest.permissions,
         }),
       status: 'loaded',
       kind: manifest === undefined ? 'legacy' : 'package',
@@ -241,7 +248,14 @@ async function applyEntry(
         status: 'failed',
         error: error instanceof Error ? error.message : String(error),
         kind: manifest === undefined ? 'legacy' : 'package',
-        ...(manifest === undefined ? {} : { version: manifest.version, description: manifest.description, dependencies: manifest.dependencies }),
+        ...(manifest === undefined
+          ? {}
+          : {
+            version: manifest.version,
+            description: manifest.description,
+            dependencies: manifest.dependencies,
+            permissions: manifest.permissions,
+          }),
       },
       cleanups: [],
     }
@@ -433,6 +447,7 @@ export class PluginHost extends Service {
           version: manifest.version,
           description: manifest.description,
           dependencies: manifest.dependencies,
+          permissions: manifest.permissions,
         }),
         kind: 'package',
         ...(error !== undefined

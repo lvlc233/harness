@@ -850,6 +850,8 @@ function decodePathSegment(raw: string): string | undefined {
     kind?: string
     description?: string
     dependencies?: Readonly<Record<string, string>>
+    /** 清单声明的工具权限；只是声明，不是安全边界。 */
+    permissions?: { readonly tools: readonly string[] }
   }[]
   /** 从本地目录安装插件包；提供时启用 `POST /api/plugins/install`。 */
   readonly installPlugin?: (path: string) => Promise<unknown>

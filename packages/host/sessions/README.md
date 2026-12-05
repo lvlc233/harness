@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/host-sessions` owns the active `Harness` for a host. `SessionHost` accepts a `create(sessionId?)` factory and an optional initial harness; `switch()` reuses an already-open session or opens a new one; `dispose()` releases every open harness. It has no HTTP, UI, or composition logic.
+`@new-harness/host-sessions` owns the active `Harness` for a host. `SessionHost` accepts a `create(target)` factory and an optional initial harness; `switch()` reuses an already-open session or opens a new one; `dispose()` releases every open harness. A target may carry a `mode` (Agent mode id) that the factory applies when it creates the session. It has no HTTP, UI, or composition logic.
 
 ## Table of Contents
 
@@ -39,7 +39,7 @@ await host.dispose()
 
 ## Understand the implementation
 
-`switch` serializes concurrent calls through an `opening` promise. If the target session is already open it only changes the active id; otherwise it awaits `create`, stores the harness, and marks it active. A failed create keeps the previous active harness. `get(id)` returns an open harness without changing active. `active` throws when nothing is open. The host never lists or resumes sessions itself; the host-specific factory decides how `sessionId` maps to storage.
+`switch` serializes concurrent calls through an `opening` promise. If the target session is already open it only changes the active id; otherwise it awaits `create`, stores the harness, and marks it active. A failed create keeps the previous active harness. A target's `mode` is a creation choice, not a hot switch: asking an already-open session for a different mode than the one it was built with throws, because the core has no runtime `setMode`. `get(id)` returns an open harness without changing active. `active` throws when nothing is open. The host never lists or resumes sessions itself; the host-specific factory decides how `sessionId` maps to storage.
 
 ## Further Exploration
 

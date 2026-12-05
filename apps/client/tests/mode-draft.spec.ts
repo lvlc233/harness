@@ -1,5 +1,6 @@
 /**
- * 模式契约草稿的纯逻辑契约：文件解析/序列化往返、能力需求、组织方式与本地结构检查。
+ * 模式契约草稿的纯逻辑契约：服务端模式本体 → 草稿 → 归一化文本、能力需求、
+ * 组织方式，以及“本地只做形状检查、跨字段语义交给服务端”的分工。
  *
  * 模式是能力组织契约；草稿里没有节点、边、骨架或具体模型/工具名。
  */
@@ -11,41 +12,37 @@ import {
   analyzeModeDraft,
   blankModeDraft,
   draftFromContract,
-  parseModeDraft,
+  isModeDraftDirty,
+  modeContentOf,
   removePhase,
   serializeModeDraft,
   setCapabilityDemand,
+  setModeDescription,
   setModeId,
   setOrganizationKind,
   updatePhaseId,
   updatePhaseOrganization,
 } from '@new-harness/client-ui-core/mode-draft'
+import type { ModeContract } from '@new-harness/client-ui-core/types'
 
-/** 一份 plan-execute 形状的模式文件。 */
-const PLAN_EXECUTE = `---
-id: plan-execute
-description: "Sequence: one planning inference without tools, then a tool loop."
-capabilities:
-  model:
-    required: true
-  tools:
-    required: false
-organization:
-  kind: sequence
-  phases:
-    - id: plan
-      organization: single
-    - id: execute
-      organization: tool-loop
-policies:
-  planning: true
----
+/** 一份 plan-execute 形状的服务端模式本体。 */
+const PLAN_EXECUTE: ModeContract = {
+  id: 'plan-execute',
+  description: 'Sequence: one planning inference without tools, then a tool loop.',
+  prompt: 'Plan before executing. The first phase is a single reasoning step without tools.',
+  capabilities: { model: { required: true }, tools: { required: false } },
+  organization: {
+    kind: 'sequence',
+    phases: [
+      { id: 'plan', organization: { kind: 'single' } },
+      { id: 'execute', organization: { kind: 'tool-loop' } },
+    ],
+  },
+  policies: { planning: true },
+}
 
-Plan before executing. The first phase is a single reasoning step without tools.
-`
-
-test('1) 解析 → 序列化往返：能力、阶段、策略、正文都保留，且不出现节点/骨架字段', () => {
-  const draft = parseModeDraft(PLAN_EXECUTE)
+test('1) 服务端模式本体 → 草稿 → 归一化文本：能力、阶段、策略、正文都保留，且没有旧拓扑字段', () => {
+  const draft = draftFromContract(PLAN_EXECUTE)
   assert.equal(draft.id, 'plan-execute')
   assert.equal(draft.capabilities.model, 'required')
   assert.equal(draft.capabilities.tools, 'optional')
@@ -62,53 +59,43 @@ test('1) 解析 → 序列化往返：能力、阶段、策略、正文都保留
   assert.match(text, /^---\n/)
   assert.match(text, /organization:\n {2}kind: sequence/)
   assert.doesNotMatch(text, /skeleton|nodes|edges|prompt:/)
-  const again = parseModeDraft(text)
-  assert.deepEqual(again, draft)
-  assert.equal(serializeModeDraft(again), text)
+  // 同一个草稿每次序列化都一样，服务端保存后重新读取的基线才能用归一化文本比较。
+  assert.equal(modeContentOf(draft), text)
+  assert.equal(serializeModeDraft(draftFromContract(PLAN_EXECUTE)), text)
+  assert.equal(isModeDraftDirty(draft, text), false)
 })
 
-test('2) 未知字段与旧拓扑形状失败关闭', () => {
-  const header = (body: string): string => `---\nid: legacy\ncapabilities:\n  model:\n    required: true\norganization: single\n${body}---\n`
-  assert.throws(() => parseModeDraft(header('skeleton: []\n')), /skeleton/)
-  assert.throws(() => parseModeDraft(header('nodes:\n  - id: a\n')), /nodes/)
-  assert.throws(() => parseModeDraft(header('prompt: body\n')), /prompt 属于正文/)
-  assert.throws(
-    () => parseModeDraft('---\nid: bad\ncapabilities:\n  model: deepseek-chat\norganization: single\n---\n'),
-    /capabilities\.model/,
+test('2) 本地形状检查：只拦 id/description/phases 形状，跨字段语义留给服务端', () => {
+  // id 形状。
+  assert.equal(analyzeModeDraft(setModeId(blankModeDraft('custom'), 'Bad Id')).issues[0]?.field, 'id')
+  assert.equal(analyzeModeDraft(blankModeDraft('')).issues[0]?.message, 'id 必填')
+  // description 不能只有空白。
+  const blankDescription = setModeDescription(blankModeDraft('custom'), '   ')
+  assert.ok(analyzeModeDraft(blankDescription).issues.some((issue) => issue.field === 'description'))
+  // sequence 至少要有一个阶段、阶段 id 必填。
+  const noPhases = {
+    ...setOrganizationKind(blankModeDraft('seq'), 'sequence'),
+    organization: { kind: 'sequence' as const, phases: [] },
+  }
+  assert.ok(analyzeModeDraft(noPhases).issues.some((issue) => issue.field === 'organization.phases'))
+  const emptyPhase = updatePhaseId(setOrganizationKind(blankModeDraft('seq'), 'sequence'), 0, '')
+  assert.ok(
+    analyzeModeDraft(emptyPhase).issues.some((issue) => issue.field === 'organization.phases[0].id'),
   )
-  assert.throws(
-    () => parseModeDraft('---\nid: BadId\ncapabilities:\n  model:\n    required: true\norganization: single\n---\n'),
-    /kebab-case/,
-  )
-  assert.throws(
-    () => parseModeDraft('---\nid: seq\ncapabilities:\n  model:\n    required: true\norganization:\n  kind: sequence\n  phases: []\n---\n'),
-    /至少要有一个阶段/,
-  )
-})
 
-test('3) 本地结构检查：组织所需能力、单次推理不能必需工具、阶段 id 唯一', () => {
-  const toolLoop = blankModeDraft('custom')
-  const missingTools = analyzeModeDraft(setOrganizationKind(toolLoop, 'tool-loop'))
-  assert.equal(missingTools.ok, true, '切到工具循环时自动声明 tools 可选')
-
-  const broken = setCapabilityDemand(setOrganizationKind(toolLoop, 'tool-loop'), 'tools', 'absent')
-  assert.equal(analyzeModeDraft(broken).ok, false)
-  assert.match(analyzeModeDraft(broken).issues[0]?.message ?? '', /tools/)
-
+  // 跨字段语义不在客户端判：
+  // 工具循环没声明 tools、单次推理把 tools 声明为必需、阶段 id 重复，都交给 /api/modes/validate。
+  const missingTools = setCapabilityDemand(setOrganizationKind(blankModeDraft('loop'), 'tool-loop'), 'tools', 'absent')
+  assert.equal(analyzeModeDraft(missingTools).ok, true)
   const singleRequiresTools = setCapabilityDemand(blankModeDraft('single'), 'tools', 'required')
-  const issues = analyzeModeDraft(singleRequiresTools).issues
-  assert.ok(issues.some((issue) => issue.field === 'capabilities.tools'))
-
+  assert.equal(analyzeModeDraft(singleRequiresTools).ok, true)
   const missingModel = setCapabilityDemand(blankModeDraft('nomodel'), 'model', 'absent')
-  assert.ok(analyzeModeDraft(missingModel).issues.some((issue) => issue.field === 'capabilities.model'))
-
-  let sequence = setOrganizationKind(blankModeDraft('seq'), 'sequence')
-  sequence = updatePhaseId(sequence, 1, 'plan')
-  assert.ok(analyzeModeDraft(sequence).issues.some((issue) => issue.message.includes('重复')))
-  assert.equal(analyzeModeDraft(setModeId(sequence, 'Bad Id')).issues[0]?.field, 'id')
+  assert.equal(analyzeModeDraft(missingModel).ok, true)
+  const duplicatePhases = updatePhaseId(setOrganizationKind(blankModeDraft('dup'), 'sequence'), 1, 'plan')
+  assert.equal(analyzeModeDraft(duplicatePhases).ok, true)
 })
 
-test('4) 阶段增删与组织方式切换', () => {
+test('3) 阶段增删与组织方式切换', () => {
   let draft = setOrganizationKind(blankModeDraft('seq'), 'sequence')
   assert.deepEqual(draft.organization.phases.map((phase) => phase.id), ['plan', 'execute'])
   draft = addPhase(draft)
@@ -123,7 +110,7 @@ test('4) 阶段增删与组织方式切换', () => {
   assert.doesNotMatch(serializeModeDraft(single), /phases/)
 })
 
-test('5) draftFromContract 把 required/optional/absent 与 planning 映射回草稿', () => {
+test('4) draftFromContract 把 required/optional/absent 与 planning 映射回草稿', () => {
   const draft = draftFromContract({
     id: 'chat',
     description: 'chat',

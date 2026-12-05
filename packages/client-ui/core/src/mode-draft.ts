@@ -1,22 +1,22 @@
 /**
- * 模式契约的结构化编辑模型：把 `<home>/modes/<id>.md` 的 front matter 与正文
- * 拆成可编辑草稿，提供解析、序列化与本地结构检查。
+ * 模式契约的结构化编辑模型：把服务端返回的模式本体读成可编辑草稿，再把草稿
+ * 序列化成 `<home>/modes/<id>.md` 的文件全文。
  *
- * 这一层不碰 DOM、不调网络：设置面板把草稿序列化成完整文件，交给
- * `POST /api/modes/validate` 与 `POST /api/modes`。服务端校验才是权威；
- * {@link analyzeModeDraft} 只做同一组规则的前置检查，避免明显错误也发请求。
+ * 这一层不碰 DOM、不调网络：草稿只表达能力需求、组织方式、策略与正文，保存
+ * 时把全文交给 `POST /api/modes`，校验以服务端 `POST /api/modes/validate` 为准。
  *
- * 模式只回答三件事：需要哪些能力类型、这些能力按什么方式组织、默认受什么策略
- * 约束。草稿里没有节点、边、图或具体模型/工具名。
+ * 边界：本地只做输入形状检查（必填与格式）——id 是否填写/是否为 kebab-case、
+ * 说明是否只有空白、顺序组织是否至少有一个阶段、阶段 id 是否填写。能力与组织
+ * 方式之间的语义（例如工具循环必须声明 tools、单次推理不能把 tools 声明为必需、
+ * 阶段 id 是否重复）由服务端裁决，客户端不再镜像这些规则，也不解析模式文件。
  *
  * @module @new-harness/client-ui-core/mode-draft
  */
 
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
+import { stringify as stringifyYaml } from 'yaml'
 import { MODE_CAPABILITY_IDS } from './types.ts'
 import type {
   ModeCapabilityId,
-  ModeCapabilities,
   ModeContract,
   ModeIssue,
   ModeOrganization,
@@ -62,11 +62,11 @@ export interface ModeDraft {
   readonly planning: boolean
 }
 
-/** 本地结构检查的结果。 */
+/** 本地形状检查的结果。 */
 export interface ModeAnalysis {
   /** 全部问题，按字段顺序。 */
   readonly issues: readonly ModeIssue[]
-  /** 没有 error 级问题时为 true，可以发给服务端校验。 */
+  /** 没有问题时为 true，可以发给服务端校验。 */
   readonly ok: boolean
 }
 
@@ -75,18 +75,6 @@ const MODE_ID_PATTERN = /^[a-z][a-z0-9-]*$/
 
 /** front matter 分隔线。 */
 const DELIMITER = '---'
-
-/** 已知内置模式 id；服务端没报告 `builtin` 时据此判断只读。 */
-export const BUILTIN_MODE_IDS: readonly string[] = Object.freeze(['chat', 'plan-execute', 'react'])
-
-/**
- * 判断一个 id 是否属于内置模式。
- * @param id - 模式 id。
- * @returns 是内置 id 时为 true。
- */
-export function isBuiltinModeId(id: string): boolean {
-  return BUILTIN_MODE_IDS.includes(id)
-}
 
 /**
  * 造一份新的模式草稿：单次推理、模型必需，其余能力未声明。
@@ -110,6 +98,8 @@ export function blankModeDraft(id = ''): ModeDraft {
 
 /**
  * 把服务端返回的模式本体读成草稿。
+ *
+ * 服务端返回的 `mode` 已经是解析并规范过的契约，客户端不再解析文件全文。
  * @param mode - 模式本体。
  * @returns 草稿。
  */
@@ -183,185 +173,13 @@ export function serializeModeDraft(draft: ModeDraft): string {
 }
 
 /**
- * 判断值是否为非数组的普通对象。
- * @param value - 待判断的值。
- * @returns 是普通对象时为 true。
- */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/**
- * 解析错误；与普通 Error 同形，仅为可读性单独命名。
- * @param message - 具体问题。
- * @returns 永不返回。
- */
-function fail(message: string): never {
-  throw new Error(message)
-}
-
-/**
- * 断言对象只含允许的键。
- * @param value - 对象。
- * @param allowed - 允许的键。
- * @param at - 字段路径。
- */
-function assertKeys(value: Record<string, unknown>, allowed: readonly string[], at: string): void {
-  for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) fail(`${at}${key} 是未知字段`)
-  }
-}
-
-/**
- * 读一个简单组织方式判别值。
- * @param value - 字符串或 `{ kind }`。
- * @param at - 字段路径。
- * @returns 判别值。
- */
-function readSimpleKind(value: unknown, at: string): SimpleModeOrganizationKind {
-  const kind = typeof value === 'string'
-    ? value
-    : isRecord(value) ? value.kind : undefined
-  if (kind !== 'single' && kind !== 'tool-loop') {
-    fail(`${at} 必须是 single 或 tool-loop`)
-  }
-  return kind
-}
-
-/**
- * 读能力表。
- * @param value - front matter 里的 capabilities。
- * @returns 八种能力各自的需求。
- */
-function readCapabilities(value: unknown): Record<ModeCapabilityId, ModeCapabilityDemand> {
-  if (!isRecord(value)) fail('capabilities 必须是按能力类型分组对象')
-  const capabilities = Object.fromEntries(
-    MODE_CAPABILITY_IDS.map((capability) => [capability, 'absent']),
-  ) as Record<ModeCapabilityId, ModeCapabilityDemand>
-  for (const [key, raw] of Object.entries(value)) {
-    if (!(MODE_CAPABILITY_IDS as readonly string[]).includes(key)) {
-      fail(`capabilities.${key} 是未知能力类型`)
-    }
-    if (!isRecord(raw)) fail(`capabilities.${key} 必须是 { required: boolean }`)
-    assertKeys(raw, ['required'], `capabilities.${key}.`)
-    if (typeof raw.required !== 'boolean') fail(`capabilities.${key}.required 必须是布尔值`)
-    capabilities[key as ModeCapabilityId] = raw.required ? 'required' : 'optional'
-  }
-  return capabilities
-}
-
-/**
- * 读组织方式。
- * @param value - front matter 里的 organization。
- * @returns 组织方式草稿。
- */
-function readOrganization(value: unknown): ModeOrganizationDraft {
-  if (value === undefined) fail('organization 是必填字段')
-  if (typeof value === 'string') {
-    return { kind: readSimpleKind(value, 'organization'), phases: [] }
-  }
-  if (!isRecord(value)) fail('organization 必须是 single、tool-loop 或 { kind: sequence, phases }')
-  if (value.kind !== 'sequence') {
-    assertKeys(value, ['kind'], 'organization.')
-    return { kind: readSimpleKind(value, 'organization'), phases: [] }
-  }
-  assertKeys(value, ['kind', 'phases'], 'organization.')
-  if (!Array.isArray(value.phases) || value.phases.length === 0) {
-    fail('organization.phases 至少要有一个阶段')
-  }
-  const seen = new Set<string>()
-  const phases = value.phases.map((raw, index) => {
-    const at = `organization.phases[${index}]`
-    if (!isRecord(raw)) fail(`${at} 必须是 { id, organization }`)
-    assertKeys(raw, ['id', 'organization'], `${at}.`)
-    if (typeof raw.id !== 'string' || raw.id.trim() === '') fail(`${at}.id 必须是非空字符串`)
-    if (seen.has(raw.id)) fail(`${at}.id "${raw.id}" 重复`)
-    seen.add(raw.id)
-    if (raw.organization === undefined) fail(`${at}.organization 是必填字段`)
-    return { id: raw.id, organization: readSimpleKind(raw.organization, `${at}.organization`) }
-  })
-  return { kind: 'sequence', phases }
-}
-
-/**
- * 读默认策略。
- * @param value - front matter 里的 policies。
- * @returns 是否默认进入计划。
- */
-function readPlanning(value: unknown): boolean {
-  if (value === undefined) return false
-  if (!isRecord(value)) fail('policies 必须是对象')
-  assertKeys(value, ['planning'], 'policies.')
-  if (value.planning !== undefined && typeof value.planning !== 'boolean') {
-    fail('policies.planning 必须是布尔值')
-  }
-  return value.planning === true
-}
-
-/**
- * 把模式文件全文解析成草稿；未知字段与坏形状直接抛错。
- * @param text - 文件全文。
- * @returns 草稿。
- */
-export function parseModeDraft(text: string): ModeDraft {
-  const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
-  const lines = normalized.split('\n')
-  if (lines[0]?.trim() !== DELIMITER) fail(`模式文件必须以 ${DELIMITER} 的 front matter 开头`)
-  const end = lines.findIndex((line, index) => index > 0 && line.trim() === DELIMITER)
-  if (end < 0) fail(`front matter 没有用 ${DELIMITER} 闭合`)
-  const header = lines.slice(1, end).join('\n')
-  const body = lines.slice(end + 1).join('\n').trim()
-
-  let parsed: unknown
-  try {
-    parsed = parseYaml(header)
-  } catch (error) {
-    fail(`front matter YAML 不合法：${error instanceof Error ? error.message : String(error)}`)
-  }
-  if (!isRecord(parsed)) fail('front matter 必须是 YAML mapping')
-  if ('prompt' in parsed) fail('prompt 属于正文，不能写在 front matter 里')
-  assertKeys(parsed, ['id', 'description', 'capabilities', 'organization', 'policies'], '')
-  if (typeof parsed.id !== 'string' || parsed.id.trim() === '') fail('id 必须是非空字符串')
-  if (!MODE_ID_PATTERN.test(parsed.id)) fail(`id "${parsed.id}" 必须是小写 kebab-case`)
-  if (parsed.description !== undefined) {
-    if (typeof parsed.description !== 'string' || parsed.description.trim() === '') {
-      fail('description 必须是非空字符串')
-    }
-  }
-  return {
-    id: parsed.id,
-    description: typeof parsed.description === 'string' ? parsed.description : '',
-    prompt: body,
-    capabilities: readCapabilities(parsed.capabilities),
-    organization: readOrganization(parsed.organization),
-    planning: readPlanning(parsed.policies),
-  }
-}
-
-/**
- * 列出组织方式直接要求声明的能力类型。
- * @param organization - 组织方式草稿。
- * @returns 能力类型（去重）。
- */
-export function requiredCapabilitiesOf(organization: ModeOrganizationDraft): readonly ModeCapabilityId[] {
-  const required: ModeCapabilityId[] = ['model']
-  const add = (kind: SimpleModeOrganizationKind): void => {
-    if (kind === 'tool-loop' && !required.includes('tools')) required.push('tools')
-  }
-  if (organization.kind === 'sequence') {
-    for (const phase of organization.phases) add(phase.organization)
-  } else {
-    add(organization.kind)
-  }
-  return required
-}
-
-/**
- * 本地结构检查：镜像服务端的形状、能力表与组织方式规则。
+ * 本地输入形状检查：只拦必填与格式错误，不复制服务端的跨字段语义。
  *
- * 这里只拦明显错误；能力是否真的可用、id 是否与文件名一致等由服务端决定。
+ * 能力与组织方式的矛盾（工具循环未声明 tools、单次推理把 tools 声明为必需）、
+ * 阶段 id 重复、id 与文件名不一致等，都交给 `POST /api/modes/validate` 等服务端
+ * 校验；这里的结果只用于提示输入不完整，不能当作“模式合法”的结论。
  * @param draft - 草稿。
- * @returns 问题列表与是否可提交。
+ * @returns 问题列表与是否可提交给服务端校验。
  */
 export function analyzeModeDraft(draft: ModeDraft): ModeAnalysis {
   const issues: ModeIssue[] = []
@@ -380,26 +198,9 @@ export function analyzeModeDraft(draft: ModeDraft): ModeAnalysis {
     if (draft.organization.phases.length === 0) {
       report('organization.phases', '顺序组织至少要有一个阶段')
     }
-    const seen = new Set<string>()
     draft.organization.phases.forEach((phase, index) => {
-      const at = `organization.phases[${index}]`
-      if (phase.id.trim() === '') report(`${at}.id`, '阶段 id 必填')
-      else if (seen.has(phase.id)) report(`${at}.id`, `阶段 id "${phase.id}" 重复`)
-      seen.add(phase.id)
+      if (phase.id.trim() === '') report(`organization.phases[${index}].id`, '阶段 id 必填')
     })
-  }
-
-  for (const capability of requiredCapabilitiesOf(draft.organization)) {
-    if (draft.capabilities[capability] === 'absent') {
-      report(`capabilities.${capability}`, `组织方式要求声明 ${capability} 能力`)
-    }
-  }
-
-  const hasSingle = draft.organization.kind === 'single' ||
-    (draft.organization.kind === 'sequence' &&
-      draft.organization.phases.some((phase) => phase.organization === 'single'))
-  if (hasSingle && draft.capabilities.tools === 'required') {
-    report('capabilities.tools', '包含单次推理的组织不能把 tools 声明为必需')
   }
 
   return { issues, ok: issues.length === 0 }
@@ -595,25 +396,15 @@ export function modeContentOf(draft: ModeDraft): string {
 }
 
 /**
- * 判断草稿相对服务端原文是否有未保存改动。
+ * 判断草稿相对 baseline 是否有未保存改动。
+ *
+ * baseline 用 `serializeModeDraft(draftFromContract(detail))` 归一化后的文本，
+ * 不用服务端文件原文：客户端不再解析模式文件，原文的注释/排版差异不应显示成
+ * “有未保存改动”。
  * @param draft - 草稿。
- * @param baseline - 最近一次读取/保存的内容。
+ * @param baseline - 归一化后的内容。
  * @returns 有改动时为 true。
  */
 export function isModeDraftDirty(draft: ModeDraft, baseline: string): boolean {
   return serializeModeDraft(draft) !== baseline
-}
-
-/**
- * 把能力表转成草稿用的空表以外形状，供测试与预览。
- * @param draft - 草稿。
- * @returns wire 能力表。
- */
-export function capabilitiesOf(draft: ModeDraft): ModeCapabilities {
-  const capabilities: ModeCapabilities = {}
-  for (const id of MODE_CAPABILITY_IDS) {
-    const demand = draft.capabilities[id]
-    if (demand !== 'absent') capabilities[id] = { required: demand === 'required' }
-  }
-  return capabilities
 }

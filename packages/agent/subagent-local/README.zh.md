@@ -1,4 +1,4 @@
----
+﻿---
 description: "本地 subagent provider：为一次委派创建独立 record、父 scope 与 loop 绑定的子 agent。"
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/subagent-local` 实现 `SubagentProvider`：创建一个子 agent，给它独立 record、以父 agent scope 为父域，并沿用同一模型 route。子 agent 有自己的 scopedTools 视图，父 key 继承父工具；结果取最后一条 assistant 文本。存在 `sessionPersistence` 时，子会话写入 JSONL，标题为 `subagent <label>`；flush 后从内存移除 record，文件保留。
+`@new-harness/subagent-local` 实现 `SubagentProvider`：创建一个子 agent，给它独立 record、以父 agent scope 为父域，并沿用同一模型 route，同时按模式 id 解析出 **Agent 模式**（请求的 `mode` 或 provider 的 `defaultMode`，经 `@new-harness/mode` 按 home 解析；没有 id 时用内置 `react`），把模式及其 `prompt` 交给 loop 绑定；未知 id 让这次委派失败而不是回落。子 agent 有自己的 scopedTools 视图，父 key 继承父工具；结果取最后一条 assistant 文本。存在 `sessionPersistence` 时，子会话写入 JSONL，标题为 `subagent <label>`，并写入解析出的模式 id；flush 后从内存移除 record，文件保留。
 
 ## Table of Contents
 

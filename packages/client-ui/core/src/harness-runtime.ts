@@ -6,7 +6,7 @@ import {
 } from './harness-session'
 import type { PageEvent, RunView } from './harness-session'
 import { attachmentsFromBlocks, chatBlocksFromComposer } from './attachments'
-import { draftFromContract, isBuiltinModeId, serializeModeDraft } from './mode-draft'
+import { MODE_CAPABILITY_IDS } from './types'
 import type { Attachment, FileAttachmentRef, ImageAttachmentRef } from './types'
 import type {
   ModeCapabilities,
@@ -389,7 +389,10 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
 }
 
 /**
- * 读服务端返回的能力表；未知能力类型与坏形状直接跳过，由服务端校验兜底。
+ * 读服务端返回的能力表；只认识八种能力类型，坏形状直接跳过。
+ *
+ * 跳过而不是报错：能力表由服务端定义并校验，客户端只是展示；不认识的键不能
+ * 被当成一种新模式能力，也不能让整条响应失败。
  * @param value - 原始能力表。
  * @returns 能力表。
  */
@@ -398,9 +401,10 @@ function capabilitiesOf(value: unknown): ModeCapabilities {
   if (record === undefined) return {}
   const capabilities: ModeCapabilities = {}
   for (const [key, raw] of Object.entries(record)) {
+    const capability = MODE_CAPABILITY_IDS.find((id) => id === key)
     const requirement = recordOf(raw)
-    if (requirement === undefined || typeof requirement.required !== 'boolean') continue
-    capabilities[key as keyof ModeCapabilities] = { required: requirement.required }
+    if (capability === undefined || requirement === undefined || typeof requirement.required !== 'boolean') continue
+    capabilities[capability] = { required: requirement.required }
   }
   return capabilities
 }
@@ -462,22 +466,29 @@ function modeContractOf(value: unknown): ModeContract {
  * 列出模式：`GET /api/modes`。
  *
  * 列表行只有 id、说明与是否内置；要编辑的能力/组织/正文走 {@link readMode}。
+ * 后端必须报告 `builtin`：客户端不再用硬编码的内置 id 猜，否则同名文件覆盖的
+ * 内置模式会被错标成只读。
  * @param signal - 取消信号。
  * @returns 模式摘要，保持服务端顺序。
  */
 export async function listModes(signal?: AbortSignal): Promise<ModeSummary[]> {
   const body = await request<{ modes?: unknown }>('/modes', { signal })
-  const raw = Array.isArray(body.modes) ? body.modes : []
+  if (!Array.isArray(body.modes)) throw new Error('本地 Harness 服务没有返回模式列表。')
   const modes: ModeSummary[] = []
-  for (const item of raw) {
+  for (const item of body.modes) {
     const record = recordOf(item)
-    if (record === undefined || typeof record.id !== 'string' || record.id === '') continue
+    if (record === undefined || typeof record.id !== 'string' || record.id === '') {
+      throw new Error('本地 Harness 服务返回的模式行缺少 id。')
+    }
+    if (typeof record.builtin !== 'boolean') {
+      throw new Error(`模式 ${record.id} 缺少 builtin 标记。`)
+    }
     modes.push({
       id: record.id,
       ...(typeof record.description === 'string' && record.description !== ''
         ? { description: record.description }
         : {}),
-      builtin: typeof record.builtin === 'boolean' ? record.builtin : isBuiltinModeId(record.id),
+      builtin: record.builtin,
     })
   }
   return modes
@@ -486,8 +497,8 @@ export async function listModes(signal?: AbortSignal): Promise<ModeSummary[]> {
 /**
  * 读取一个模式的完整详情：`GET /api/modes/:id`。
  *
- * 服务端返回 `{ mode, builtin, content }`；内容缺失时按本体序列化一份等价文本，
- * 编辑与另存都使用这份完整文件。
+ * 服务端返回 `{ mode, builtin, content }`。客户端不解析文件全文，也不在缺字段
+ * 时自造：`mode` 是建草稿的唯一来源，`content` 只做“有没有未保存改动”的基线。
  * @param id - 模式 id。
  * @param signal - 取消信号。
  * @returns 模式详情。
@@ -498,14 +509,13 @@ export async function readMode(id: string, signal?: AbortSignal): Promise<ModeDe
     { signal },
   )
   const contract = modeContractOf(body.mode)
-  const content = typeof body.content === 'string' && body.content.trim() !== ''
-    ? body.content
-    : serializeModeDraft(draftFromContract(contract))
-  return {
-    ...contract,
-    builtin: typeof body.builtin === 'boolean' ? body.builtin : isBuiltinModeId(contract.id),
-    content,
+  if (typeof body.content !== 'string' || body.content.trim() === '') {
+    throw new Error(`本地 Harness 服务没有返回模式 ${contract.id} 的文件正文。`)
   }
+  if (typeof body.builtin !== 'boolean') {
+    throw new Error(`本地 Harness 服务没有返回模式 ${contract.id} 的 builtin。`)
+  }
+  return { ...contract, builtin: body.builtin, content: body.content }
 }
 
 /**
@@ -967,12 +977,11 @@ export type SessionSummary = {
   id: string
   workspaceId: string
   title: string
-  createdAt: number
+  /** 创建时间；`/api/sessions` 不报告时省略，不能拿 `updatedAt` 顶替。 */
+  createdAt?: number
   updatedAt: number
   archived: boolean
-  archivedAt?: number
   pinned: boolean
-  runCount: number
   latestRunId?: string
   active: boolean
   /** 会话当前的模型选择；`/api/sessions` 不报告时省略。 */
@@ -1021,13 +1030,15 @@ export async function listHarnessSessions(
   options: { includeArchived?: boolean; signal?: AbortSignal } = {},
 ): Promise<SessionSummary[]> {
   const body = await request<{ sessions?: RawSession[] }>('/sessions', { signal: options.signal })
-  const sessions = Array.isArray(body.sessions) ? body.sessions : []
+  if (!Array.isArray(body.sessions)) throw new Error('本地 Harness 服务没有返回会话列表。')
   const summaries: SessionSummary[] = []
-  for (const session of sessions) {
-    if (typeof session.id !== 'string' || session.id === '') continue
-    const updatedAt = typeof session.updatedAt === 'number' && Number.isFinite(session.updatedAt)
-      ? session.updatedAt
-      : Date.now()
+  for (const session of body.sessions) {
+    if (typeof session.id !== 'string' || session.id === '') {
+      throw new Error('本地 Harness 服务返回的会话行缺少 id。')
+    }
+    if (typeof session.updatedAt !== 'number' || !Number.isFinite(session.updatedAt)) {
+      throw new Error(`会话 ${session.id} 缺少 updatedAt。`)
+    }
     const title = typeof session.title === 'string' && session.title !== ''
       ? session.title
       : typeof session.preview === 'string' && session.preview !== '' ? session.preview : '新会话'
@@ -1035,11 +1046,9 @@ export async function listHarnessSessions(
       id: session.id,
       workspaceId,
       title,
-      createdAt: updatedAt,
-      updatedAt,
+      updatedAt: session.updatedAt,
       archived: false,
       pinned: false,
-      runCount: 0,
       ...selectionFieldsOf(session),
       ...(typeof session.mode === 'string' && session.mode !== '' ? { mode: session.mode } : {}),
       plan: session.plan === true,
@@ -1086,11 +1095,11 @@ export async function createHarnessSession(
     id,
     workspaceId,
     title: title?.trim() ? title.trim() : '新会话',
+    // 会话刚在这里创建，`now` 是客户端观察到的创建时刻，不是从服务端字段猜的。
     createdAt: now,
     updatedAt: now,
     archived: false,
     pinned: false,
-    runCount: 0,
     active: false,
     runIds: [],
     ...(mode === undefined || mode === '' ? {} : { mode }),
@@ -1112,12 +1121,13 @@ export interface SubagentSummary {
 /** 读取活跃 subagent 列表。 */
 export async function listSubagents(signal?: AbortSignal): Promise<SubagentSummary[]> {
   const body = await request<{ subagents?: unknown }>('/subagents', { signal })
-  const raw = Array.isArray(body.subagents) ? body.subagents : []
+  if (!Array.isArray(body.subagents)) throw new Error('本地 Harness 服务没有返回 subagent 列表。')
   const subagents: SubagentSummary[] = []
-  for (const item of raw) {
-    if (item === null || typeof item !== 'object') continue
-    const record = item as Record<string, unknown>
-    if (typeof record.childId !== 'string' || record.childId === '') continue
+  for (const item of body.subagents) {
+    const record = recordOf(item)
+    if (record === undefined || typeof record.childId !== 'string' || record.childId === '') {
+      throw new Error('本地 Harness 服务返回的 subagent 行缺少 childId。')
+    }
     subagents.push({
       childId: record.childId,
       parentId: typeof record.parentId === 'string' ? record.parentId : '',
@@ -1142,75 +1152,306 @@ export async function stopSubagent(childId: string): Promise<boolean> {
   return body.stopped === true
 }
 
-/** 一个已加载的插件。 */
-export interface PluginSummary {
+/** 插件来源：带 `plugin.json` 的包目录，或旧的裸 `.mjs` 文件。 */
+export type PluginKind = 'package' | 'legacy'
+
+/** 插件运行时状态；`blocked` 表示依赖不满足而没有执行。 */
+export type PluginStatus = 'loaded' | 'failed' | 'disabled' | 'blocked'
+
+/** 清单声明的工具权限；只是安装期比对用的声明，不是安全边界。 */
+export interface PluginPermissionDeclaration {
+  /** 清单 `permissions.tools` 声明的工具名。 */
+  readonly tools: readonly string[]
+}
+
+/** 一个已加载的插件（`GET /api/plugins` 的行）。可选字段表示后端没有报告，不补默认值。 */
+export interface PluginRow {
   /** 插件名。 */
   readonly name: string
   /** 版本。 */
   readonly version?: string
   /** 运行时状态。 */
-  readonly status?: string
-  /** 加载错误。 */
+  readonly status?: PluginStatus
+  /** 加载/依赖/权限失败的原因。 */
   readonly error?: string
   /** 来源：带清单的包或旧裸文件。 */
-  readonly kind?: string
+  readonly kind?: PluginKind
   /** 清单描述。 */
   readonly description?: string
-  /** 依赖声明。 */
+  /** 依赖声明（name → 版本范围）。 */
   readonly dependencies?: Readonly<Record<string, string>>
-}
-
-/** 读取已加载插件列表。 */
-export async function listPlugins(signal?: AbortSignal): Promise<PluginSummary[]> {
-  const body = await request<{ plugins?: unknown }>('/plugins', { signal })
-  const raw = Array.isArray(body.plugins) ? body.plugins : []
-  const plugins: PluginSummary[] = []
-  for (const item of raw) {
-    if (item === null || typeof item !== 'object') continue
-    const record = item as Record<string, unknown>
-    if (typeof record.name !== 'string' || record.name === '') continue
-    const dependencies = record.dependencies
-    plugins.push({
-      name: record.name,
-      ...(typeof record.version === 'string' ? { version: record.version } : {}),
-      ...(typeof record.status === 'string' ? { status: record.status } : {}),
-      ...(typeof record.error === 'string' ? { error: record.error } : {}),
-      ...(typeof record.kind === 'string' ? { kind: record.kind } : {}),
-      ...(typeof record.description === 'string' ? { description: record.description } : {}),
-      ...(dependencies !== null && typeof dependencies === 'object' && !Array.isArray(dependencies)
-        ? { dependencies: dependencies as Record<string, string> }
-        : {}),
-    })
-  }
-  return plugins
+  /** 清单的工具权限声明；后端未上报时省略。 */
+  readonly permissions?: PluginPermissionDeclaration
 }
 
 /**
- * 重载、禁用或启用一个插件。
- * @param action - 动作。
- * @param name - 插件名。
+ * 读一行插件；`name` 非空才算有效行，其余字段类型不符就省略该字段。
+ *
+ * 省略而不是编默认值：状态未知时插件页自己显示“状态未知”，不能顺手写成已加载。
+ * @param value - 原始行。
+ * @returns 插件行；不是对象或缺 name 时抛错。
  */
-async function pluginAction(action: 'reload' | 'disable' | 'enable', name: string): Promise<void> {
+function parsePluginRow(value: unknown): PluginRow {
+  const record = recordOf(value)
+  if (record === undefined || typeof record.name !== 'string' || record.name === '') {
+    throw new Error('本地 Harness 服务返回的插件行缺少 name。')
+  }
+  const dependencies = record.dependencies
+  const permissions = recordOf(record.permissions)
+  const tools = Array.isArray(permissions?.tools)
+    ? permissions.tools.filter((tool): tool is string => typeof tool === 'string' && tool !== '')
+    : undefined
+  return {
+    name: record.name,
+    ...(typeof record.version === 'string' && record.version !== '' ? { version: record.version } : {}),
+    ...(record.status === 'loaded' || record.status === 'failed' || record.status === 'disabled' || record.status === 'blocked'
+      ? { status: record.status }
+      : {}),
+    ...(typeof record.error === 'string' && record.error !== '' ? { error: record.error } : {}),
+    ...(record.kind === 'package' || record.kind === 'legacy' ? { kind: record.kind } : {}),
+    ...(typeof record.description === 'string' && record.description !== '' ? { description: record.description } : {}),
+    ...(dependencies !== null && typeof dependencies === 'object' && !Array.isArray(dependencies)
+      ? { dependencies: dependencies as Record<string, string> }
+      : {}),
+    ...(tools === undefined ? {} : { permissions: { tools } }),
+  }
+}
+
+/**
+ * 读取已加载插件列表：`GET /api/plugins`。
+ * @param signal - 取消信号。
+ * @returns 插件行，保持服务端顺序。
+ */
+export async function listPlugins(signal?: AbortSignal): Promise<readonly PluginRow[]> {
+  const body = await request<{ plugins?: unknown }>('/plugins', { signal })
+  if (!Array.isArray(body.plugins)) throw new Error('本地 Harness 服务没有返回插件列表。')
+  return body.plugins.map(parsePluginRow)
+}
+
+/**
+ * 发一个插件动作；非 2xx 由 {@link request} 抛出，并保留服务端错误文本。
+ * @param action - 动作名。
+ * @param body - 请求体。
+ */
+async function pluginAction(action: 'reload' | 'disable' | 'enable' | 'install' | 'remove', body: Record<string, string>): Promise<void> {
   await request<unknown>(`/plugins/${action}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify(body),
   })
 }
 
-/** 重载一个插件。 */
+/**
+ * 从本地目录安装插件包：`POST /api/plugins/install`。
+ * @param path - 本地插件目录。
+ */
+export async function installPlugin(path: string): Promise<void> {
+  const trimmed = path.trim()
+  if (trimmed === '') throw new Error('安装插件需要本地目录路径。')
+  await pluginAction('install', { path: trimmed })
+}
+
+/**
+ * 删除一个已安装的插件包：`POST /api/plugins/remove`。
+ * @param name - 插件名。
+ */
+export async function removePlugin(name: string): Promise<void> {
+  await pluginAction('remove', { name })
+}
+
+/**
+ * 重载一个插件：`POST /api/plugins/reload`。
+ * @param name - 插件名。
+ */
 export async function reloadPlugin(name: string): Promise<void> {
-  await pluginAction('reload', name)
+  await pluginAction('reload', { name })
 }
 
-/** 禁用一个插件。 */
-export async function disablePlugin(name: string): Promise<void> {
-  await pluginAction('disable', name)
+/**
+ * 启用或禁用一个插件：`POST /api/plugins/enable|disable`。
+ * @param name - 插件名。
+ * @param enabled - true 启用，false 禁用。
+ */
+export async function setPluginEnabled(name: string, enabled: boolean): Promise<void> {
+  await pluginAction(enabled ? 'enable' : 'disable', { name })
 }
 
-/** 启用一个插件。 */
-export async function enablePlugin(name: string): Promise<void> {
-  await pluginAction('enable', name)
+/** `GET /api/tasks` 里的一次 attempt。 */
+export interface TaskAttemptRow {
+  /** 1-based attempt 序号。 */
+  readonly attempt: number
+  /** 这次 attempt 的状态。 */
+  readonly status: string
+  /** 交给 jobs 的 job id。 */
+  readonly jobId?: string
+  /** 启动时间（epoch 毫秒）。 */
+  readonly startedAt?: number
+  /** 结束时间（epoch 毫秒）。 */
+  readonly endedAt?: number
+  /** 失败/中断原因。 */
+  readonly error?: string
+  /** 结果摘要。 */
+  readonly result?: string
+}
+
+/** `GET /api/tasks` 里的一行持久任务。 */
+export interface TaskRow {
+  /** 任务 id。 */
+  readonly id: string
+  /** 任务类型（v1 只有 `shell`）。 */
+  readonly kind: string
+  /** 一行标题。 */
+  readonly title: string
+  /** 执行指令。 */
+  readonly instruction: string
+  /** pending / running / completed / failed / interrupted / cancelled。 */
+  readonly status: 'pending' | 'running' | 'completed' | 'failed' | 'interrupted' | 'cancelled'
+  /** 已开始的 attempt 数。 */
+  readonly attempts: number
+  /** 每次 attempt 的记录。 */
+  readonly history: readonly TaskAttemptRow[]
+  /** 创建它的会话；无主时省略。 */
+  readonly owner?: string
+  /** 创建时间（epoch 毫秒）。 */
+  readonly createdAt: number
+  /** 最近状态变化时间（epoch 毫秒）。 */
+  readonly updatedAt: number
+  /** 当前或最近 job id。 */
+  readonly jobId?: string
+  /** 失败/中断原因。 */
+  readonly error?: string
+  /** 结果摘要。 */
+  readonly result?: string
+}
+
+/** `GET /api/tasks` 的载荷；`available=false` 表示 harness 没挂任务库。 */
+export interface TasksPayload {
+  /** 载荷版本；当前为 1。 */
+  readonly schemaVersion: 1
+  /** 本 harness 是否挂载了持久任务库。 */
+  readonly available: boolean
+  /** 当前会话可见的任务，按更新时间从新到旧。 */
+  readonly tasks: readonly TaskRow[]
+}
+
+/** 任务状态；后端报告未知值时按行报错，不猜成某个状态。 */
+const TASK_STATUSES: readonly TaskRow['status'][] = [
+  'pending',
+  'running',
+  'completed',
+  'failed',
+  'interrupted',
+  'cancelled',
+]
+
+/**
+ * 读一次 attempt；缺必填字段时抛错。
+ * @param value - 原始值。
+ * @returns attempt 行。
+ */
+function parseTaskAttempt(value: unknown): TaskAttemptRow {
+  const record = recordOf(value)
+  if (record === undefined || typeof record.attempt !== 'number' || typeof record.status !== 'string') {
+    throw new Error('本地 Harness 服务返回的任务 attempt 缺少 attempt/status。')
+  }
+  return {
+    attempt: record.attempt,
+    status: record.status,
+    ...(typeof record.jobId === 'string' ? { jobId: record.jobId } : {}),
+    ...(typeof record.startedAt === 'number' ? { startedAt: record.startedAt } : {}),
+    ...(typeof record.endedAt === 'number' ? { endedAt: record.endedAt } : {}),
+    ...(typeof record.error === 'string' ? { error: record.error } : {}),
+    ...(typeof record.result === 'string' ? { result: record.result } : {}),
+  }
+}
+
+/**
+ * 读一行任务；形状不对直接抛错，不静默丢弃。
+ * @param value - 原始值。
+ * @returns 任务行。
+ */
+function parseTaskRow(value: unknown): TaskRow {
+  const record = recordOf(value)
+  if (record === undefined || typeof record.id !== 'string' || record.id === '') {
+    throw new Error('本地 Harness 服务返回的任务行缺少 id。')
+  }
+  if (
+    typeof record.kind !== 'string'
+    || typeof record.title !== 'string'
+    || typeof record.instruction !== 'string'
+    || typeof record.status !== 'string'
+    || !TASK_STATUSES.includes(record.status as TaskRow['status'])
+    || typeof record.attempts !== 'number'
+    || !Array.isArray(record.history)
+    || typeof record.createdAt !== 'number'
+    || typeof record.updatedAt !== 'number'
+  ) {
+    throw new Error(`任务 ${record.id} 的形状不完整。`)
+  }
+  return {
+    id: record.id,
+    kind: record.kind,
+    title: record.title,
+    instruction: record.instruction,
+    status: record.status as TaskRow['status'],
+    attempts: record.attempts,
+    history: record.history.map(parseTaskAttempt),
+    ...(typeof record.owner === 'string' ? { owner: record.owner } : {}),
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    ...(typeof record.jobId === 'string' ? { jobId: record.jobId } : {}),
+    ...(typeof record.error === 'string' ? { error: record.error } : {}),
+    ...(typeof record.result === 'string' ? { result: record.result } : {}),
+  }
+}
+
+/**
+ * 列出当前会话可见的持久任务：`GET /api/tasks`。
+ * @param signal - 取消信号。
+ * @returns 任务载荷；`available=false` 由 UI 显示“本 harness 没挂任务库”。
+ */
+export async function listTasks(signal?: AbortSignal): Promise<TasksPayload> {
+  const body = await request<{ schemaVersion?: unknown; available?: unknown; tasks?: unknown }>(
+    '/tasks',
+    { signal },
+  )
+  if (body.schemaVersion !== 1 || typeof body.available !== 'boolean' || !Array.isArray(body.tasks)) {
+    throw new Error('本地 Harness 服务没有返回任务列表。')
+  }
+  return {
+    schemaVersion: 1,
+    available: body.available,
+    tasks: body.tasks.map(parseTaskRow),
+  }
+}
+
+/**
+ * 对一行任务发动作：`POST /api/tasks/<id>/<start|retry|cancel>`。
+ * 404/409 由 {@link request} 原样抛出，调用方展示服务端消息。
+ * @param action - 动作。
+ * @param id - 任务 id。
+ * @returns 动作后的任务行。
+ */
+async function taskAction(action: 'start' | 'retry' | 'cancel', id: string): Promise<TaskRow> {
+  const body = await request<{ task?: unknown }>(`/tasks/${encodeURIComponent(id)}/${action}`, {
+    method: 'POST',
+  })
+  return parseTaskRow(body.task)
+}
+
+/** 启动一个 pending/failed 任务：`POST /api/tasks/<id>/start`。 */
+export async function startTask(id: string): Promise<TaskRow> {
+  return await taskAction('start', id)
+}
+
+/** 重试一个已结束的任务：`POST /api/tasks/<id>/retry`。 */
+export async function retryTask(id: string): Promise<TaskRow> {
+  return await taskAction('retry', id)
+}
+
+/** 取消一个 pending/running 任务：`POST /api/tasks/<id>/cancel`。 */
+export async function cancelTask(id: string): Promise<TaskRow> {
+  return await taskAction('cancel', id)
 }
 
 /** 一个模型在会话里的用量与成本。 */
@@ -1255,7 +1496,19 @@ export interface UsagePayload {
  * @returns 用量载荷。
  */
 export async function readUsage(signal?: AbortSignal): Promise<UsagePayload> {
-  return await request<UsagePayload>('/usage', { signal })
+  const body = await request<Record<string, unknown>>('/usage', { signal })
+  if (
+    body.schemaVersion !== 1
+    || typeof body.sessionId !== 'string'
+    || typeof body.calls !== 'number'
+    || typeof body.inputTokens !== 'number'
+    || typeof body.outputTokens !== 'number'
+    || typeof body.unknownCalls !== 'number'
+    || !Array.isArray(body.models)
+  ) {
+    throw new Error('本地 Harness 服务没有返回用量数据。')
+  }
+  return body as unknown as UsagePayload
 }
 
 /**
@@ -1275,7 +1528,11 @@ export async function readHarnessSession(id: string, signal?: AbortSignal): Prom
       : id
   }
   const body = await request<{ turns?: unknown }>('/history', { signal })
-  const turns = Array.isArray(body.turns) ? body.turns.filter(isHistoryTurn) : []
+  if (!Array.isArray(body.turns)) throw new Error('本地 Harness 服务没有返回轮次历史。')
+  const turns = body.turns.map((turn) => {
+    if (!isHistoryTurn(turn)) throw new Error('本地 Harness 服务返回的轮次形状不完整。')
+    return turn
+  })
   const views = runsFromTurns(id, turns, { model: defaultModel })
 
   for (const view of views) {
@@ -1289,16 +1546,19 @@ export async function readHarnessSession(id: string, signal?: AbortSignal): Prom
     })
   }
 
+  const last = views[views.length - 1]
+  const first = views[0]
   return {
     id,
     workspaceId: 'local',
     title: titleFromTurns(turns),
-    createdAt: views[0]?.createdAt ?? Date.now(),
-    updatedAt: views[views.length - 1]?.updatedAt ?? Date.now(),
+    // 创建时间取第一轮历史事件的时间；没有历史时省略，不拿当前时间伪装。
+    ...(first === undefined ? {} : { createdAt: first.createdAt }),
+    // 没有任何轮次时没有可报告的更新时间，0 表示未知。
+    updatedAt: last?.updatedAt ?? 0,
     archived: false,
     pinned: false,
-    runCount: views.length,
-    ...(views.length > 0 ? { latestRunId: views[views.length - 1].id } : {}),
+    ...(last === undefined ? {} : { latestRunId: last.id }),
     // 历史会话在读的时候没有在跑的运行；store 只把 active 当作“运行中”。
     active: false,
     runIds: views.map((view) => view.id),

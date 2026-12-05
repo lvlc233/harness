@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { createPortal } from 'react-dom'
 import {
   ChevronDown,
-  Cpu,
   Download,
   FolderPlus,
   GitFork,
@@ -15,6 +14,7 @@ import {
   Plus,
   Search,
   Trash2,
+  Workflow,
 } from 'lucide-react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { relativeTime } from '@new-harness/client-ui-core/format'
@@ -54,6 +54,11 @@ export function ChatSessions() {
   const setActiveSession = useUIStore((state) => state.setActiveSession)
   const createSession = useUIStore((state) => state.createSession)
   const modes = useUIStore((state) => state.modes)
+  const modesLoaded = useUIStore((state) => state.modesLoaded)
+  const modesError = useUIStore((state) => state.modesError)
+  const refreshModes = useUIStore((state) => state.refreshModes)
+  const sessionsLoaded = useUIStore((state) => state.sessionsLoaded)
+  const sessionsError = useUIStore((state) => state.sessionsError)
   const deleteSession = useUIStore((state) => state.deleteSession)
   const renameSession = useUIStore((state) => state.renameSession)
   const togglePin = useUIStore((state) => state.togglePin)
@@ -190,6 +195,8 @@ export function ChatSessions() {
               type="button"
               className="icon-btn"
               aria-label="按模式新建会话"
+              aria-haspopup="menu"
+              aria-expanded={newMenuOpen}
               title="按模式新建会话"
               onClick={() => setNewMenuOpen((open) => !open)}
             >
@@ -209,7 +216,7 @@ export function ChatSessions() {
               {modes.map((mode) => (
                 <MenuItem
                   key={mode.id}
-                  icon={<Cpu size={14} />}
+                  icon={<Workflow size={14} />}
                   hint={mode.builtin ? '内置' : undefined}
                   onClick={() => {
                     createSession(undefined, mode.id)
@@ -220,7 +227,18 @@ export function ChatSessions() {
                 </MenuItem>
               ))}
               {modes.length === 0 && (
-                <div className="menu-foot" role="note">还没有读到模式列表；先发消息会用服务端默认模式。</div>
+                <div className="menu-foot" role={modesError === undefined ? 'note' : 'alert'}>
+                  {!modesLoaded
+                    ? '正在读取模式列表…'
+                    : modesError !== undefined
+                      ? `模式列表读取失败：${modesError}`
+                      : '服务端没有返回模式列表；仍可用服务端默认模式发第一条消息。'}
+                </div>
+              )}
+              {modesError !== undefined && (
+                <button type="button" className="menu-item" onClick={() => void refreshModes()}>
+                  重新读取模式
+                </button>
               )}
             </Menu>
           </div>
@@ -258,7 +276,16 @@ export function ChatSessions() {
         </label>
 
         <div className="session-scroll">
-          {groups.length === 0 && (
+          {/* 加载、失败与真空态分开：请求失败不能被当成“还没有会话”。 */}
+          {sessionsError !== undefined && (
+            <div className="session-empty" role="alert" style={{ color: 'var(--danger)' }}>
+              会话列表读取失败：{sessionsError}
+            </div>
+          )}
+          {!sessionsLoaded && sessionsError === undefined && (
+            <div className="session-empty" role="status">正在读取会话…</div>
+          )}
+          {sessionsLoaded && sessionsError === undefined && groups.length === 0 && (
             <div className="session-empty">
               {query ? '没有匹配的会话' : '还没有会话。发送第一条消息就会创建。'}
             </div>
@@ -323,7 +350,7 @@ export function ChatSessions() {
                           <span
                             className="chip mono"
                             style={{ height: 15, padding: '0 4px', fontSize: 9.5 }}
-                            title={`模式 ${session.mode}`}
+                            title={`模式 ${session.mode}（创建会话时确定）`}
                           >
                             {session.mode}
                           </span>

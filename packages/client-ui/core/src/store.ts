@@ -98,9 +98,21 @@ interface UIState {
   toasts: Toast[]
   projects: Project[]
   sessions: Session[]
+  /** 至少完成过一次会话列表拉取（成功或失败）；失败原因看 `sessionsError`。 */
+  sessionsLoaded: boolean
+  /** 最近一次会话列表拉取失败的原因；成功后清空。 */
+  sessionsError?: string
   models: ModelInfo[]
+  /** 至少完成过一次模型目录拉取（成功或失败）；失败原因看 `modelsError`。 */
+  modelsLoaded: boolean
+  /** 最近一次模型目录读取失败的原因；成功后清空。 */
+  modelsError?: string
   /** 模式列表（`GET /api/modes`）；新建会话与聊天页的模式选择器用它。 */
   modes: ModeSummary[]
+  /** 至少完成过一次模式列表拉取（成功或失败）；失败原因看 `modesError`。 */
+  modesLoaded: boolean
+  /** 最近一次模式列表读取失败的原因；成功后清空。 */
+  modesError?: string
   /**
    * 任务页的数据：后台任务的实时投影（当前会话自己的 + 无主任务）。
    *
@@ -110,7 +122,7 @@ interface UIState {
   jobs: Job[]
   /** 最近一次任务刷新失败的原因；成功后清空。 */
   jobsError?: string
-  /** 至少成功拉取过一次任务列表。 */
+  /** 至少完成过一次任务列表拉取（成功或失败）；失败原因看 `jobsError`。 */
   jobsLoaded: boolean
   notifications: Notification[]
   activityBySession: Record<string, ActivityEvent[]>
@@ -121,7 +133,7 @@ interface UIState {
    * 记录最近一次读取失败的原因。完整目录仍由 FilesView 逐层读。
    */
   files: FileNode[]
-  /** 至少成功拉取过一次工作区目录。 */
+  /** 至少完成过一次工作区目录拉取（成功或失败）；失败原因看 `filesError`。 */
   filesLoaded: boolean
   /** 最近一次工作区目录读取失败的原因；成功后清空。 */
   filesError?: string
@@ -263,7 +275,8 @@ function sessionToMarkdown(session: Session, project: Project | undefined): stri
   const lines: string[] = []
   lines.push(`# ${session.title}`)
   lines.push('')
-  lines.push(`> ${project?.name ?? 'workspace'} · ${session.model}${session.mode === undefined ? '' : ` · 模式 ${session.mode}`} · ${new Date(session.createdAt).toLocaleString('zh-CN')}`)
+  const created = session.createdAt === undefined ? '创建时间未知' : new Date(session.createdAt).toLocaleString('zh-CN')
+  lines.push(`> ${project?.name ?? 'workspace'} · ${session.model}${session.mode === undefined ? '' : ` · 模式 ${session.mode}`} · ${created}`)
   lines.push('')
   for (const item of session.messages) {
     if (item.kind === 'user') {
@@ -330,6 +343,14 @@ function mergeActivities(events: ActivityEvent[], extra: ActivityEvent[]) {
 
 const projectPalette = ['#E8A46B', '#8FB2E8', '#9FC49A', '#B8A2E8', '#E0AF68']
 
+/**
+ * 把宿主报告的工作区投影成工作台里的项目。
+ *
+ * 只补 UI 自己的配色；分支、说明这类服务端没有提供的字段不编默认值，保持省略。
+ * @param workspace - 宿主工作区。
+ * @param projects - 已有项目（按 id/path 复用）。
+ * @returns 项目。
+ */
 function projectForWorkspace(workspace: Workspace, projects: Project[]): Project {
   const normalized = normalizePath(workspace.path)
   return (
@@ -337,10 +358,7 @@ function projectForWorkspace(workspace: Workspace, projects: Project[]): Project
       id: workspace.id,
       name: workspace.id,
       path: workspace.path,
-      branch: 'main',
       color: projectPalette[projects.length % projectPalette.length],
-      description: '本地 Harness 工作区',
-      addedAt: Date.now(),
     }
   )
 }
@@ -600,7 +618,12 @@ export const useUIStore = create<UIState>()((set, get) => {
         session: next,
         activities: mergeActivities(activityFromItems(session.id, chain.messages), chain.activities),
       }
-    } catch {
+    } catch (error) {
+      // 读不到运行链时不能把空对话当成“没有历史”：把服务端原因显示出来。
+      notify(
+        `会话历史读取失败：${error instanceof Error ? error.message : String(error)}`,
+        'error',
+      )
       return null
     }
   }
@@ -655,7 +678,7 @@ export const useUIStore = create<UIState>()((set, get) => {
   ) => {
     const controller = new AbortController()
     // 运行时已经按页面事件归约好 RunView；这里只把它贴到会话状态上。
-    const flush = (view: RunView) => {
+    const applyView = (view: RunView) => {
       const items = [...baseMessages, ...view.items]
       const waiting = items.some(
         (item) =>
@@ -698,10 +721,34 @@ export const useUIStore = create<UIState>()((set, get) => {
         }
       }
     }
+    // SSE 的每个增量事件都会产生一次新快照；这里按帧合并，只把最新一份写进 store。
+    // 工具卡/审批/正文最终态由结束前的同步 flush 保证，不会因为合并而丢失。
+    let pendingView: RunView | undefined
+    let flushTimer: ReturnType<typeof setTimeout> | undefined
+    const flushPending = (): void => {
+      if (flushTimer !== undefined) {
+        clearTimeout(flushTimer)
+        flushTimer = undefined
+      }
+      const view = pendingView
+      pendingView = undefined
+      if (view !== undefined) applyView(view)
+    }
+    const schedule = (view: RunView): void => {
+      pendingView = view
+      if (flushTimer !== undefined) return
+      flushTimer = setTimeout(() => {
+        flushTimer = undefined
+        const latest = pendingView
+        pendingView = undefined
+        if (latest !== undefined) applyView(latest)
+      }, 50)
+    }
     try {
-      await streamRunUpdates(runId, 0, controller.signal, flush)
+      await streamRunUpdates(runId, 0, controller.signal, schedule)
     } catch (error) {
       if (!controller.signal.aborted) {
+        flushPending()
         updateSession(sessionId, (session) => ({
           ...session,
           status: 'error',
@@ -720,6 +767,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         }))
       }
     } finally {
+      flushPending()
       await finalizeRun(sessionId, runId)
     }
   }
@@ -859,8 +907,11 @@ export const useUIStore = create<UIState>()((set, get) => {
     // 项目来自宿主：`connectHarness` 拉 `/api/status` 的 cwd 后填充，之前为空。
     projects: [],
     sessions: [],
+    sessionsLoaded: false,
     models: [],
+    modelsLoaded: false,
     modes: [],
+    modesLoaded: false,
     // 任务只来自 `/api/jobs`；初始为空，任务页自己拉取。
     jobs: [],
     jobsLoaded: false,
@@ -907,24 +958,33 @@ export const useUIStore = create<UIState>()((set, get) => {
 
       try {
         const catalog = await listHarnessModels()
-        set({ models: modelsFromCatalog(catalog) })
-      } catch {
-        // Keep going; models stay empty until a later retry.
+        set({ models: modelsFromCatalog(catalog), modelsLoaded: true, modelsError: undefined })
+      } catch (error) {
+        // 模型目录读不到时保留空列表并记录原因；后续可重试，不用空目录冒充“没有模型”。
+        set({
+          modelsLoaded: true,
+          modelsError: error instanceof Error ? error.message : String(error),
+        })
       }
 
       try {
-        set({ modes: await listModes() })
-      } catch {
-        // 模式列表读不到时保留空列表；新建会话仍可用服务端默认模式。
+        set({ modes: await listModes(), modesLoaded: true, modesError: undefined })
+      } catch (error) {
+        // 模式列表读不到时保留空列表并记录服务端消息；新建会话仍可用服务端默认模式。
+        set({
+          modesLoaded: true,
+          modesError: error instanceof Error ? error.message : String(error),
+        })
       }
 
       let workspaces: Workspace[] = []
+      let workspacesError: string | undefined
       try {
         workspaces = await listHarnessWorkspaces(new AbortController().signal)
-      } catch {
+      } catch (error) {
         workspaces = []
+        workspacesError = error instanceof Error ? error.message : String(error)
       }
-      if (!Array.isArray(workspaces)) workspaces = []
       set((state) => {
         let projects = state.projects
         for (const workspace of workspaces) {
@@ -942,6 +1002,8 @@ export const useUIStore = create<UIState>()((set, get) => {
       void get().refreshFiles()
 
       const loaded: Array<{ session: Session; activities: ActivityEvent[] }> = []
+      const failures: string[] = []
+      if (workspacesError !== undefined) failures.push(`无法读取工作区：${workspacesError}`)
       for (const workspace of workspaces) {
         const project = get().projects.find((entry) => entry.id === workspace.id) ??
           get().projects.find((entry) => normalizePath(entry.path) === normalizePath(workspace.path))
@@ -949,7 +1011,8 @@ export const useUIStore = create<UIState>()((set, get) => {
         let summaries: SessionSummary[] = []
         try {
           summaries = await listHarnessSessions(workspace.id)
-        } catch {
+        } catch (error) {
+          failures.push(error instanceof Error ? error.message : String(error))
           continue
         }
         const workspaceSessions = await Promise.all(
@@ -960,8 +1023,9 @@ export const useUIStore = create<UIState>()((set, get) => {
               const detail = await readHarnessSession(summary.id)
               runIds = detail.runIds
               records = await Promise.all(runIds.map((runId) => readRun(runId)))
-            } catch {
-              // Keep the summary; opening the session retries loading its chain.
+            } catch (error) {
+              // 摘要仍然可用；记住失败原因，界面能显示“历史没有读到”，打开会话会重试。
+              failures.push(`${summary.id}：${error instanceof Error ? error.message : String(error)}`)
             }
             const chain = records.length > 0 ? sessionFromChain(records) : null
             const fallbackModel = get().models.find((entry) => entry.isDefault) ?? get().models[0]
@@ -969,7 +1033,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               id: summary.id,
               projectId: project.id,
               title: summary.title || chain?.title || '新会话',
-              createdAt: summary.createdAt,
+              ...(summary.createdAt === undefined ? {} : { createdAt: summary.createdAt }),
               updatedAt: summary.updatedAt,
               pinned: summary.pinned,
               archived: summary.archived,
@@ -1021,6 +1085,8 @@ export const useUIStore = create<UIState>()((set, get) => {
         : ''
       set({
         sessions: merged,
+        sessionsLoaded: true,
+        sessionsError: failures.length === 0 ? undefined : failures.join('；'),
         activeSessionId,
         activeProjectId:
           merged.find((session) => session.id === activeSessionId)?.projectId ?? get().activeProjectId,
@@ -1896,9 +1962,11 @@ export const useUIStore = create<UIState>()((set, get) => {
     setDraftMode: (mode) => set({ draftMode: mode }),
     refreshModes: async () => {
       try {
-        set({ modes: await listModes() })
+        set({ modes: await listModes(), modesLoaded: true, modesError: undefined })
       } catch (error) {
-        notify(`模式列表读取失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+        const message = error instanceof Error ? error.message : String(error)
+        set({ modesLoaded: true, modesError: message })
+        notify(`模式列表读取失败：${message}`, 'error')
       }
     },
 

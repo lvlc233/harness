@@ -1,5 +1,5 @@
 /**
- * 任务队列视图：任务分组、状态与导出。
+ * 任务视图：持久任务（tasks）与后台进程（jobs）两种对象分开展示。
  *
  * @module @new-harness/client-ui-tasks
  */

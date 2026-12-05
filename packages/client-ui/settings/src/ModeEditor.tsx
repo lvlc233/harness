@@ -4,7 +4,7 @@
  * 纯展示组件：草稿与问题由父组件持有，所有编辑通过 `onChange` 交回；校验与保存
  * 由设置面板统一走本地面板状态机与 `/api/modes/validate`、`/api/modes`。
  *
- * 没有节点、边、骨架或图：组织方式只是能力推进的语义，具体模型与工具属于绑定层。
+ * 只编辑能力推进的语义：具体模型与工具属于绑定层，执行结构不在这里描述。
  *
  * @module @new-harness/client-ui-settings/mode-editor
  */
@@ -40,6 +40,8 @@ export interface ModeEditorProps {
   readonly disabled?: boolean
   /** 是否允许改 id；已存在的模式 id 与文件名绑定，不能改。 */
   readonly idEditable?: boolean
+  /** 新建/副本的 id 是否与现有模式重复；重复时提示会覆盖同名文件。 */
+  readonly idDuplicate?: boolean
   /** 草稿变更。 */
   readonly onChange: (draft: ModeDraft) => void
 }
@@ -118,7 +120,7 @@ function IssueList({ issues }: { readonly issues: readonly ModeIssue[] }): React
  * @param props - 草稿、问题、只读与变更回调。
  * @returns 编辑器。
  */
-export function ModeEditor({ draft, issues, disabled = false, idEditable = false, onChange }: ModeEditorProps): ReactElement {
+export function ModeEditor({ draft, issues, disabled = false, idEditable = false, idDuplicate = false, onChange }: ModeEditorProps): ReactElement {
   const organization = draft.organization
   return (
     <div style={{ display: 'grid', gap: 14, minWidth: 0 }}>
@@ -129,10 +131,16 @@ export function ModeEditor({ draft, issues, disabled = false, idEditable = false
             aria-label="模式 id"
             value={draft.id}
             disabled={disabled || !idEditable}
+            aria-invalid={idDuplicate || undefined}
             onChange={(event) => onChange(setModeId(draft, event.target.value.trim()))}
             style={INPUT_STYLE}
           />
           {!idEditable && <p style={HINT_STYLE}>已存在的模式 id 与文件名绑定；改名请另存副本。</p>}
+          {idEditable && idDuplicate && (
+            <p style={{ ...HINT_STYLE, color: 'var(--warning)' }}>
+              这个 id 已有同名模式；保存会覆盖它的文件，内置模式会被覆盖成自定义模式。
+            </p>
+          )}
         </label>
         <label style={LABEL_STYLE}>
           说明

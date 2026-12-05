@@ -1,8 +1,9 @@
 /**
  * 设置 → 模式：列表 + 契约编辑器 + 校验/保存/删除/另存副本。
  *
- * 校验顺序是本地结构检查 → `POST /api/modes/validate`；服务端通过后才
- * `POST /api/modes`。内置模式只读，只能另存副本；面板不编辑节点、边或图。
+ * 校验顺序是本地形状检查 → `POST /api/modes/validate`；服务端通过后才
+ * `POST /api/modes`。内置模式只读，只能另存副本；面板只编辑能力需求、组织方式、
+ * 策略与提示词，不描述执行结构。
  *
  * @module @new-harness/client-ui-settings/modes-panel
  */
@@ -13,7 +14,6 @@ import {
   analyzeModeDraft,
   blankModeDraft,
   draftFromContract,
-  parseModeDraft,
   serializeModeDraft,
 } from '@new-harness/client-ui-core/mode-draft'
 import {
@@ -41,23 +41,17 @@ export function ModesPanel() {
   const pushToast = useUIStore((entry) => entry.pushToast)
 
   /**
-   * 打开一个模式：读详情并把文件原文解析成草稿。
+   * 打开一个模式：读详情，用服务端返回的模式本体建草稿。
+   *
+   * `detail.content` 只作为“是否有未保存改动”的基线；解析文件文本的协议归服务端，
+   * 客户端不复制一份。
    * @param id - 模式 id。
    */
   const open = async (id: string): Promise<void> => {
     dispatch({ type: 'selected', id })
     try {
       const detail = await readMode(id)
-      let draft
-      try {
-        draft = parseModeDraft(detail.content)
-      } catch (error) {
-        // 服务端能读但前端解析不了，说明两边协议不一致：报出来，不静默兜底。
-        throw new Error(
-          `模式 ${id} 的文件无法解析：${error instanceof Error ? error.message : String(error)}`,
-        )
-      }
-      dispatch({ type: 'loaded', detail, draft })
+      dispatch({ type: 'loaded', detail, draft: draftFromContract(detail) })
     } catch (error) {
       dispatch({ type: 'failed', error: error instanceof Error ? error.message : String(error) })
     }
@@ -65,14 +59,18 @@ export function ModesPanel() {
 
   /**
    * 读取列表并打开一个模式。
-   * @param pick - 优先打开的 id；省略时保持当前选择或列表第一项。
+   * @param pick - 优先打开的 id；省略时保持当前选择，当前选择已不存在则打开列表第一项。
    */
   const reload = async (pick?: string): Promise<void> => {
     try {
       const list = await listModes()
       dispatch({ type: 'listed', list })
-      const id = pick ?? state.selectedId ?? list[0]?.id
-      if (id !== undefined && list.some((entry) => entry.id === id)) await open(id)
+      // 删除或换设备后旧选择可能已不在列表里：此时回到第一项，而不是停在空白面板。
+      const preferred = pick ?? state.selectedId
+      const id = preferred !== undefined && list.some((entry) => entry.id === preferred)
+        ? preferred
+        : list[0]?.id
+      if (id !== undefined) await open(id)
     } catch (error) {
       dispatch({ type: 'failed', error: error instanceof Error ? error.message : String(error) })
     }
@@ -85,22 +83,23 @@ export function ModesPanel() {
   }, [])
 
   /**
-   * 用当前草稿走本地检查；通过后返回全文，否则展示本地问题并返回 null。
-   * @returns 可提交的模式文件全文；本地检查失败时为 null。
+   * 用当前草稿走本地形状检查；通过后返回全文，否则展示本地问题并返回 null。
+   * 跨字段语义不在这里判：交给 `/api/modes/validate`。
+   * @returns 可提交的模式文件全文；本地形状检查失败时为 null。
    */
   const contentForSubmit = (): string | null => {
     if (state.draft === undefined) return null
     const local = analyzeModeDraft(state.draft)
     if (!local.ok) {
       dispatch({ type: 'checked', issues: local.issues })
-      pushToast('本地结构检查未通过，先修正字段错误。', 'warning')
+      pushToast('本地形状检查未通过，先修正字段格式。', 'warning')
       return null
     }
     return serializeModeDraft(state.draft)
   }
 
   /**
-   * 本地检查后交给服务端校验。
+   * 本地形状检查后交给服务端校验。
    * @param announce - 通过时是否提示。
    * @returns 服务端是否通过。
    */
@@ -119,13 +118,17 @@ export function ModesPanel() {
   }
 
   /**
-   * 保存：本地检查 → 服务端校验 → 写入。
+   * 保存：本地形状检查 → 服务端校验 → 写入。
+   *
+   * 保存请求进行中保持 busy，避免重复提交；写入成功后重新读取是刷新基线用的，
+   * 它失败不能倒过来说“保存失败”。
    */
   const save = async (): Promise<void> => {
     if (state.draft === undefined || state.builtin) return
     const content = contentForSubmit()
     if (content === null) return
-    const id = state.draft.id
+    const draft = state.draft
+    const id = draft.id
     dispatch({ type: 'busy', busy: true })
     const validation = await validateMode(id, content)
     dispatch({ type: 'validated', validation })
@@ -133,21 +136,32 @@ export function ModesPanel() {
       pushToast('服务端校验未通过，没有保存。', 'error')
       return
     }
+    dispatch({ type: 'busy', busy: true })
     try {
       await saveMode(id, content)
-      const detail = await readMode(id)
-      let draft
-      try {
-        draft = parseModeDraft(detail.content)
-      } catch {
-        draft = draftFromContract(detail)
-      }
-      dispatch({ type: 'saved', detail, draft })
-      void useUIStore.getState().refreshModes()
-      pushToast('模式已保存', 'success')
     } catch (error) {
       dispatch({ type: 'failed', error: error instanceof Error ? error.message : String(error) })
       pushToast('模式保存失败', 'error')
+      return
+    }
+    void useUIStore.getState().refreshModes()
+    try {
+      const detail = await readMode(id)
+      dispatch({ type: 'saved', detail, draft: draftFromContract(detail) })
+      pushToast('模式已保存', 'success')
+    } catch (error) {
+      // 文件已经落盘：用“已保存但重读失败”呈现，面板保持可继续编辑，
+      // 下一次重新打开会以服务端内容为准。
+      dispatch({
+        type: 'saved-unread',
+        id,
+        ...(draft.description.trim() === '' ? {} : { description: draft.description }),
+        draft,
+      })
+      pushToast(
+        `模式已保存，但重新读取失败：${error instanceof Error ? error.message : String(error)}`,
+        'warning',
+      )
     }
   }
 
@@ -193,16 +207,20 @@ export function ModesPanel() {
   const selected = state.list.find((entry) => entry.id === state.selectedId)
   const dirty = modeDraftDirty(state)
   const saveBlocked = !canSaveModeDraft(state)
+  // 新建/副本的 id 撞上现有模式：会话文件允许同名覆盖，但保存前必须让人看见。
+  const duplicateId = state.creating && state.draft !== undefined
+    && state.draft.id.trim() !== ''
+    && state.list.some((entry) => entry.id === state.draft?.id)
 
   return (
-    <div className="settings-stack">
+    <div className="settings-stack" aria-busy={state.busy}>
       <section className="settings-card">
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10 }}>
           <div>
             <h3>模式</h3>
             <p className="form-hint" style={{ margin: '3px 0 0' }}>
               模式是能力组织契约：只声明需要哪些能力类型、按什么方式组织、默认受什么策略约束；
-              不指定模型、工具或节点。内置模式只读，可另存副本。
+              不指定具体模型或工具。内置模式只读，可另存副本。
             </p>
           </div>
           <button type="button" className="btn btn-sm" disabled={state.busy} onClick={create}>
@@ -216,7 +234,11 @@ export function ModesPanel() {
             aria-label="模式列表"
             style={{ display: 'grid', gap: 4, alignContent: 'start', maxHeight: 520, overflowY: 'auto' }}
           >
-            {state.list.length === 0 && <p className="form-hint">还没有读到模式列表。</p>}
+            {state.list.length === 0 && (
+              <p className="form-hint" role="status">
+                {state.error === undefined ? '服务端没有返回任何模式。' : '模式列表读取失败。'}
+              </p>
+            )}
             {state.list.map((entry) => (
               <button
                 type="button"
@@ -224,6 +246,7 @@ export function ModesPanel() {
                 className="menu-item"
                 data-active={entry.id === state.selectedId}
                 aria-label={`打开模式 ${entry.id}`}
+                aria-current={entry.id === state.selectedId ? 'true' : undefined}
                 disabled={state.busy}
                 onClick={() => void open(entry.id)}
                 style={{
@@ -259,7 +282,7 @@ export function ModesPanel() {
             )}
 
             {state.draft === undefined ? (
-              <div className="form-hint">
+              <div className="form-hint" role="status">
                 {state.busy ? '正在读取模式…' : '从左侧选择一个模式，或新建一个。'}
               </div>
             ) : (
@@ -269,6 +292,7 @@ export function ModesPanel() {
                   {state.builtin && <span className="chip" data-tone="accent">内置只读</span>}
                   {state.creating && <span className="chip">新副本</span>}
                   {dirty && <span className="chip" data-tone="warning">有未保存改动</span>}
+                  {state.busy && <span className="form-hint" role="status">正在处理…</span>}
                   <span style={{ flex: 1 }} />
                   <button
                     type="button"
@@ -305,18 +329,26 @@ export function ModesPanel() {
                   </button>
                 </div>
 
+                {duplicateId && (
+                  <p className="form-hint" role="status" style={{ color: 'var(--warning)', margin: 0 }}>
+                    id 与现有模式「{state.draft.id}」重复：保存会覆盖该模式的文件；
+                    覆盖内置模式后它会变成自定义模式。请先确认这是你要的结果。
+                  </p>
+                )}
+
                 <ModeEditor
                   draft={state.draft}
                   issues={state.issues}
                   disabled={state.busy || state.builtin}
                   idEditable={state.creating || state.selectedId === undefined}
+                  idDuplicate={duplicateId}
                   onChange={(draft) => dispatch({ type: 'edited', draft })}
                 />
               </>
             )}
 
             {selected !== undefined && state.draft === undefined && state.busy && (
-              <p className="form-hint">正在读取 {selected.id}…</p>
+              <p className="form-hint" role="status">正在读取 {selected.id}…</p>
             )}
           </div>
         </div>

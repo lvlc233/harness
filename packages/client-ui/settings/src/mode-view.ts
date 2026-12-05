@@ -27,7 +27,12 @@ export interface ModePanelState {
   readonly draft?: ModeDraft
   /** 当前模式是否内置；内置只读，只能另存副本。 */
   readonly builtin: boolean
-  /** 最近一次读取/保存的服务端文件原文，用来判断是否有未保存改动。 */
+  /**
+   * 未保存改动的基线：服务端模式本体归一化后的文本。
+   *
+   * 不能直接用 `detail.content`：服务端文件排版（如简单组织方式写成字符串）与
+   * 客户端序列化不必逐字相同，拿原文比会立刻显示假 dirty。
+   */
   readonly baseline: string
   /** 草稿没有对应的磁盘文件（新建或副本）。 */
   readonly creating: boolean
@@ -39,14 +44,14 @@ export interface ModePanelState {
   readonly busy: boolean
 }
 
-/** 初始状态。 */
+/** 初始状态；面板挂载即开始读列表，所以初始就是忙碌态。 */
 export const INITIAL_MODE_PANEL_STATE: ModePanelState = Object.freeze({
   list: [],
   builtin: false,
   baseline: '',
   creating: false,
   issues: [],
-  busy: false,
+  busy: true,
 })
 
 /** 面板动作。 */
@@ -60,6 +65,12 @@ export type ModePanelAction =
   | { type: 'checked'; issues: readonly ModeIssue[] }
   | { type: 'validated'; validation: ModeValidation }
   | { type: 'saved'; detail: ModeDetail; draft: ModeDraft }
+  | {
+    type: 'saved-unread'
+    id: string
+    description?: string
+    draft: ModeDraft
+  }
   | { type: 'deleted'; id: string }
   | { type: 'failed'; error: string }
   | { type: 'busy'; busy: boolean }
@@ -91,6 +102,17 @@ function mergeSummary(list: readonly ModeSummary[], detail: ModeDetail): readonl
 }
 
 /**
+ * 用 id 与说明拼一条列表摘要。
+ * @param id - 模式 id。
+ * @param description - 说明；空白时不写。
+ * @returns 摘要。
+ */
+function summaryOf(id: string, description?: string): ModeSummary {
+  const clean = description?.trim() ?? ''
+  return { id, ...(clean === '' ? {} : { description: clean }), builtin: false }
+}
+
+/**
  * 模式面板 reducer。
  * @param state - 当前状态。
  * @param action - 动作。
@@ -118,7 +140,7 @@ export function modePanelReducer(state: ModePanelState, action: ModePanelAction)
         selectedId: action.detail.id,
         draft: action.draft,
         builtin: action.detail.builtin,
-        baseline: action.detail.content,
+        baseline: serializeModeDraft(action.draft),
         creating: false,
         issues: localIssues(action.draft),
         error: undefined,
@@ -168,7 +190,25 @@ export function modePanelReducer(state: ModePanelState, action: ModePanelAction)
         selectedId: action.detail.id,
         draft: action.draft,
         builtin: action.detail.builtin,
-        baseline: action.detail.content,
+        baseline: serializeModeDraft(action.draft),
+        creating: false,
+        issues: localIssues(action.draft),
+        error: undefined,
+        busy: false,
+      }
+    case 'saved-unread':
+      // 保存请求已成功、但重新读取失败：文件已经落盘，不能用 failed 冒充失败。
+      // 基线取提交草稿的归一化文本；重新打开会以服务端内容为准。
+      return {
+        ...state,
+        list: state.list.some((entry) => entry.id === action.id)
+          ? state.list.map((entry) => entry.id === action.id
+            ? summaryOf(action.id, action.description)
+            : entry)
+          : [...state.list, summaryOf(action.id, action.description)],
+        selectedId: action.id,
+        builtin: false,
+        baseline: serializeModeDraft(action.draft),
         creating: false,
         issues: localIssues(action.draft),
         error: undefined,
@@ -189,7 +229,7 @@ export function modePanelReducer(state: ModePanelState, action: ModePanelAction)
 }
 
 /**
- * 草稿是否相对服务端原文有未保存改动。
+ * 草稿是否相对基线有未保存改动。
  * @param state - 面板状态。
  * @returns 有改动时为 true。
  */

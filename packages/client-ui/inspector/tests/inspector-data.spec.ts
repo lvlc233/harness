@@ -205,7 +205,10 @@ test('上下文页签没有真实记忆后端时显示空态，不伪造条目�
       filesLoaded: true,
     })
     const text = document.body.textContent ?? ''
-    assert.match(text, /当前没有可注入的项目记忆。/)
+    // 记忆条目接口不存在时只说“没有提供”，不写“0 条注入”这种像数据的数量。
+    assert.match(text, /宿主没有提供记忆条目接口/)
+    assert.match(text, /未接入/)
+    assert.equal(text.includes('0 条注入'), false)
     assert.equal(text.includes('提交前必须运行 npm run check'), false)
     assert.equal(text.includes('会话记忆'), false)
     assert.equal(text.includes('用户偏好'), false)

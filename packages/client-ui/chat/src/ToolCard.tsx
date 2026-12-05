@@ -745,7 +745,7 @@ export function ToolCard({ tool, defaultOpen = false }: { tool: ToolRun; default
           {tool.status === 'running' ? (
             <span className="tool-state running">
               <Loader2 size={11} className="spin" />
-              {tool.kind === 'subagent' && tool.progress ? `${tool.progress}%` : '运行中'}
+              {tool.kind === 'subagent' && tool.progress !== undefined ? `${tool.progress}%` : '运行中'}
             </span>
           ) : tool.status === 'stopped' ? (
             <span className="tool-state stopped">
@@ -775,11 +775,16 @@ export function ToolCard({ tool, defaultOpen = false }: { tool: ToolRun; default
             <span className="subagent-name">
               <Bot size={12} /> {tool.agentName ?? tool.target}
             </span>
-            <span className="subagent-progress mono">{tool.progress ?? 100}%</span>
+            {/* 服务端没有报告进度时不画百分比与进度条，避免把未知显示成 100%。 */}
+            <span className="subagent-progress mono">
+              {tool.progress === undefined ? '进度未知' : `${tool.progress}%`}
+            </span>
           </div>
-          <div className="progress-track">
-            <i style={{ width: `${tool.progress ?? 100}%` }} />
-          </div>
+          {tool.progress !== undefined && (
+            <div className="progress-track">
+              <i style={{ width: `${tool.progress}%` }} />
+            </div>
+          )}
           {tool.detail && <p className="subagent-detail">{tool.detail}</p>}
         </div>
       )}

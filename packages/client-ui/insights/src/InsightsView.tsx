@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { BarChart3, Coins, RefreshCw } from 'lucide-react'
+import { BarChart3, Coins, Loader2, RefreshCw } from 'lucide-react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { compactNumber, formatTokens, money } from '@new-harness/client-ui-core/format'
 import { readUsage } from '@new-harness/client-ui-core/harness-runtime'
@@ -49,16 +49,23 @@ export function InsightsView() {
           </span>
         </div>
         <div className="view-actions">
-          <span className="chip mono">{usage?.calls ?? 0} 次模型调用</span>
+          <span className="chip mono">{usage === undefined ? '—' : `${usage.calls} 次模型调用`}</span>
           <button type="button" className="btn btn-sm" disabled={loading} onClick={() => void load()}>
-            <RefreshCw size={12} /> 刷新
+            {loading ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />} 刷新
           </button>
         </div>
       </header>
 
       <div className="view-scroll">
+        {loading && usage === undefined && error === undefined && (
+          <div className="ext-note">
+            <Loader2 size={13} className="spin" />
+            <span>正在读取用量…</span>
+          </div>
+        )}
+
         {error !== undefined && (
-          <div className="ext-note" style={{ borderColor: 'var(--danger)' }}>
+          <div className="ext-note" role="alert" style={{ borderColor: 'var(--danger)' }}>
             <BarChart3 size={13} />
             <span>用量读取失败：{error}</span>
           </div>

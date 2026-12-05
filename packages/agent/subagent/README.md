@@ -1,4 +1,4 @@
----
+﻿---
 description: "The `SubagentRuntime` service behind `ctx.subagents`: each activation is one child-agent execution with a provider seam, activation nodes, depth limits, and child-first disposal; the parent-child tree itself lives in `@new-harness/agent-relation`."
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/subagent` provides `ctx.subagents`. An **activation** is one child-agent execution: a provider creates the child agent, and the runtime owns the activation nodes, delivery, cancellation, and child-first disposal. `startActivation()` returns a `SubagentActivation` handle — `childId`, `name`, `depth`, `result`, `send()`, `interrupt()`, `dispose()` — not a relation record. The parent-child tree, the depth of any agent, and ancestor/descendant queries are held by `@new-harness/agent-relation` (`ctx.agentRelations`): this package links an edge on start and releases it on disposal, but it does not own the tree.
+`@new-harness/subagent` provides `ctx.subagents`. An **activation** is one child-agent execution: a provider creates the child agent, and the runtime owns the activation nodes, delivery, cancellation, and child-first disposal. `startActivation()` returns a `SubagentActivation` handle — `childId`, `name`, `depth`, `result`, `send()`, `interrupt()`, `dispose()` — not a relation record. The request carries an optional `mode` (an Agent mode id) next to `route`; the runtime forwards it to the provider without interpreting it, because resolving and enforcing a mode belongs to the provider and the loop. The parent-child tree, the depth of any agent, and ancestor/descendant queries are held by `@new-harness/agent-relation` (`ctx.agentRelations`): this package links an edge on start and releases it on disposal, but it does not own the tree.
 
 ## Table of Contents
 
@@ -61,6 +61,7 @@ const activation = await ctx.subagents.startActivation({
   parent: parent.agent,
   prompt: 'research this',
   label: 'researcher',
+  mode: 'chat', // agent mode id; the provider resolves it, or applies its defaultMode
   maxDepth: 2,
 })
 

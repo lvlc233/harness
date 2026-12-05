@@ -44,9 +44,11 @@ export function StatusBar({ showDefaultViews }: { showDefaultViews: boolean }) {
         <b>harness</b>
         <span>0.1.0</span>
       </span>
-      <span className="status-seg status-hide-sm status-hide-md">
-        <span className="mono">{project?.branch}</span>
-      </span>
+      {project?.branch ? (
+        <span className="status-seg status-hide-sm status-hide-md">
+          <span className="mono">{project.branch}</span>
+        </span>
+      ) : null}
       <button
         type="button"
         className="status-seg status-hide-sm status-hide-md"

@@ -27,8 +27,7 @@ test('1) 子命令遮蔽同名 profile 时提示 --profile 入口，其余情况
   }
 })
 
-test('2) attachments gc 解析 home 与 profile；缺动作、未知动作与未知选项报错', () => {
-  assert.deepEqual(parseArgs(['attachments', 'gc']), {
+test('2) attachments gc 解析 home 与 profile；缺动作、未知动作与未知选项报错', () => {  assert.deepEqual(parseArgs(['attachments', 'gc']), {
     command: 'attachments',
     action: 'gc',
   })
@@ -152,4 +151,44 @@ test('6) sessions search 解析：查询、--json、--limit 与缺查询', () =>
   })
   assert.throws(() => parseArgs(['sessions', 'search']), /sessions search needs a query/)
   assert.throws(() => parseArgs(['sessions', 'search', 'x', '--limit', '0']), /--limit must be a positive integer/)
+})
+
+test('7) modes 子命令与 chat/run 的 --mode', () => {
+  // list 是缺省动作；--json 与目录选项照常解析。
+  assert.deepEqual(parseArgs(['modes']), { command: 'modes', action: 'list', json: false })
+  assert.deepEqual(parseArgs(['modes', 'list', '--json', '--home', '/tmp/home']), {
+    command: 'modes',
+    action: 'list',
+    json: true,
+    home: '/tmp/home',
+  })
+
+  assert.deepEqual(parseArgs(['modes', 'show', 'react']), { command: 'modes', action: 'show', id: 'react', json: false })
+  assert.deepEqual(parseArgs(['modes', 'validate', 'react', '--file', '-']), {
+    command: 'modes',
+    action: 'validate',
+    id: 'react',
+    file: '-',
+    json: false,
+  })
+  assert.deepEqual(parseArgs(['modes', 'use', 'chat', '--profile', 'work']), {
+    command: 'modes',
+    action: 'use',
+    id: 'chat',
+    json: false,
+    profile: 'work',
+  })
+
+  // 没有 id、选项放错动作、未知选项都要报错。
+  assert.throws(() => parseArgs(['modes', 'show']), /modes show needs a mode id/)
+  assert.throws(() => parseArgs(['modes', 'use', 'chat', '--file', 'x.md']), /only applies to modes validate/)
+  assert.throws(() => parseArgs(['modes', 'list', '--bogus']), /unknown option "--bogus" for modes/)
+
+  // chat / run 的 --mode 进入选项；空值直接拒绝。
+  const chatArgs = parseArgs(['chat', '--mode', 'plan-execute']) as Extract<ReturnType<typeof parseArgs>, { command: 'chat' }>
+  assert.equal(chatArgs.mode, 'plan-execute')
+  const runArgs = parseArgs(['run', '--mode', 'chat', 'prompt']) as Extract<ReturnType<typeof parseArgs>, { command: 'run' }>
+  assert.equal(runArgs.mode, 'chat')
+  assert.throws(() => parseArgs(['chat', '--mode']), /needs a value/)
+  assert.throws(() => parseArgs(['run', '--mode', ' ', 'prompt']), /--mode must be a non-empty string/)
 })

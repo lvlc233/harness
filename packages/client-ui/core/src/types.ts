@@ -40,14 +40,23 @@ export type ToolKind =
   | 'plan'
 export type ToolStatus = 'running' | 'done' | 'error' | 'waiting' | 'stopped'
 
+/**
+ * 工作台里的一个工作区投影。
+ *
+ * 只包含 UI 渲染需要的信息：`id`/`name`/`path` 来自宿主 `/api/status` 的 cwd，
+ * `color` 是本地配色。仓库分支、描述这类宿主没有提供的字段一律省略，不编默认值。
+ */
 export interface Project {
   id: string
   name: string
   path: string
-  branch: string
+  /** 宿主没有报告分支时为 undefined；界面不得显示猜出来的分支名。 */
+  branch?: string
   color: string
-  description: string
-  addedAt: number
+  /** 工作区说明；宿主没有提供时为 undefined。 */
+  description?: string
+  /** 本项目在本地工作台里第一次出现的时间；不是服务端字段。 */
+  addedAt?: number
 }
 
 /** 一张已上传图片的引用；与后端 attachment seam 的 `ImageAttachmentRef` 同形。 */
@@ -269,7 +278,8 @@ export interface Session {
   id: string
   projectId: string
   title: string
-  createdAt: number
+  /** 创建时间；宿主没有报告时省略，不拿更新时间冒充。 */
+  createdAt?: number
   updatedAt: number
   pinned: boolean
   status: SessionStatus

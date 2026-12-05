@@ -57,13 +57,12 @@ function intercept(handler: (request: Captured) => { status?: number; body: unkn
   return { calls, restore: () => { globalThis.fetch = original } }
 }
 
-test('1) GET /api/modes 解析 id/说明/builtin，缺 builtin 时按已知内置 id 判断', async () => {
+test('1) GET /api/modes 解析 id/说明/builtin；服务端漏 builtin 直接报错', async () => {
   const { calls, restore } = intercept(() => ({
     body: {
       modes: [
         { id: 'chat', description: 'chat 模式', builtin: true },
-        { id: 'react', description: 'react 模式' },
-        { id: 'broken' },
+        { id: 'review', description: '自定义', builtin: false },
       ],
     },
   }))
@@ -72,15 +71,21 @@ test('1) GET /api/modes 解析 id/说明/builtin，缺 builtin 时按已知内�
     assert.equal(calls[0]?.url, '/api/modes')
     assert.deepEqual(modes, [
       { id: 'chat', description: 'chat 模式', builtin: true },
-      { id: 'react', description: 'react 模式', builtin: true },
-      { id: 'broken', builtin: false },
+      { id: 'review', description: '自定义', builtin: false },
     ])
   } finally {
     restore()
   }
+
+  const missingBuiltin = intercept(() => ({ body: { modes: [{ id: 'broken' }] } }))
+  try {
+    await assert.rejects(() => runtime.listModes(), /缺少 builtin/)
+  } finally {
+    missingBuiltin.restore()
+  }
 })
 
-test('2) GET /api/modes/:id 读详情：mode/builtin/content 一起返回，路径编码 id', async () => {
+test('2) GET /api/modes/:id 读详情：mode/builtin/content 一起返回，路径编码 id；缺字段报错', async () => {
   const { calls, restore } = intercept(() => ({
     body: {
       builtin: false,
@@ -104,6 +109,21 @@ test('2) GET /api/modes/:id 读详情：mode/builtin/content 一起返回，路�
     assert.deepEqual(detail.organization, { kind: 'single' })
   } finally {
     restore()
+  }
+
+  const missingContent = intercept(() => ({
+    body: {
+      mode: {
+        id: 'review',
+        capabilities: { model: { required: true } },
+        organization: { kind: 'single' },
+      },
+    },
+  }))
+  try {
+    await assert.rejects(() => runtime.readMode('review'), /文件正文/)
+  } finally {
+    missingContent.restore()
   }
 })
 
