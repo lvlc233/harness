@@ -1,4 +1,4 @@
-# @new-harness/cli
+﻿# @new-harness/cli
 
 English | [中文](README.zh.md)
 
@@ -66,7 +66,7 @@ Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the wo
 | `entry` | What starts | Extra options passed through |
 |---|---|---|
 | `chat` (default) | the terminal REPL, exactly like `chat --profile <name>` | all chat flags |
-| `web` | `startWebHost()` from `@new-harness/web`; prints the URL and stays up until SIGINT/SIGTERM | `--port <n>`, `--token <secret>`, `--yes`, `--model`, `--title` |
+| `web` | `startWebHost()` from `@new-harness/web`; prints the URL and stays up until SIGINT/SIGTERM | `--port <n>`, `--token <secret>`, `--yes`, `--model`, `--mode`, `--title` |
 | `headless` | `runOnce()` from `@new-harness/headless` with the remaining positional arguments joined into one prompt; prints the final text | `--yes` |
 | `sdk` | `createClient()` from `@new-harness/sdk` and a one-line REPL that streams deltas and exits on `/exit`; a non-TTY stdin exits immediately | — |
 | `acp` | nothing: exits 1 with `profile entry "acp" is not available in this build` | — |
@@ -120,6 +120,7 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 | `--session <id>` | open or create that session |
 | `--provider <name>` | model provider, default `deepseek` |
 | `--model <name>` | model name, default `deepseek-chat` |
+| `--mode <id>` | Agent mode id for new sessions: built-in `chat` / `react` / `plan-execute`, or a file at `<home>/modes/<id>.md`. Without it the `modes use` default applies, then the built-in `react` |
 | `--cwd <dir>` | working directory for file tools |
 | `--home <dir>` | base harness home, default `.harness` |
 | `--title <text>` | display title for the new or resumed session |
@@ -134,9 +135,13 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 | `--allow <regex>` | auto-allow matching shell commands (repeatable) |
 | `--deny <regex>` | deny matching shell commands (repeatable, wins over allow) |
 
-`new-harness sessions [--home <dir>]` lists saved sessions with their first user message.
+`new-harness sessions [--home <dir>]` lists saved sessions with their first user message and the Agent mode id read from the session header (`[react]`); a session header without a mode shows none.
 
 `new-harness sessions search <query> [--json] [--limit <n>] [--regex]` searches titles and user/assistant/tool text across saved sessions and returns bounded `matches` (`seq`/`type`/`snippet`) per session; malformed lines are reported as `skippedLines`, unreadable files appear as `error` results. `new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` is the same search in text form.
+
+### Modes
+
+`new-harness modes [list] [--json]` lists the built-in modes plus `<home>/modes/*.md`, one line per mode (`id (builtin)  organization  description`); `--json` prints `{ modes: [{ id, description?, builtin }] }`. `modes show <id> [--json]` prints the mode file text (the normalized text for a builtin mode with no file); `--json` prints `{ mode, builtin, content }` where `mode` is `{ id, description?, prompt?, capabilities, organization, policies? }` — a mode never carries a model, tool name or topology. `modes validate <id> [--file <path>|-] [--json]` validates the stored mode, or a candidate file (`-` reads stdin) without writing anything; a bad mode prints `invalid: <reason>` and exits 1. `modes use <id>` validates the mode and records it as the default for **new sessions** of this profile (a one-line `<home>/mode` file read by `chat` / `run` / `tui` and the web entry); `--mode` on an entrance wins for that run, and an already-open session keeps its mode because the core has no runtime `setMode`.
 
 `new-harness usage [<id>|--session <id>] [--json]` reports the token usage recorded in a saved session: call count, input/output totals, and — when the profile's `<home>/pricing.json` prices those models — per-model cost and a total in the table's currency. Without a price the command still exits 0 and reports tokens plus `unknownCalls` instead of inventing money. Output:
 
@@ -153,13 +158,13 @@ cost  4 USD
 
 `new-harness replay [<id>|--session <id>] [--json]` rebuilds every step's model request from the saved log and verifies it, printing the per-turn/per-step request summary plus the checks (`seq/monotonic`, `request/rebuild`, `tool/results`, `turn/closed`, `events/readable`) and any degraded notes; a failing check names the event `seq` and type behind it and the command exits 1. `--json` prints the whole `ReplayReport`. A log without request evidence fails `request/rebuild` (and exits 1); `degraded` only notes an empty log.
 
-`new-harness eval run <dir> [--json]` replays each case directory under `<dir>` (a directory of its own counts as one case) against a minimal core-only harness: `<case>/session.jsonl` is the recording, `<case>/case.json` is optional `{ name, expect: { turns, tools, replies }, fault: { call, kind } }`. The runner first verifies the recording, then feeds the recorded inputs with a scripted provider and replayed tool results — no real tool runs, no network, no user session is opened. It prints `PASS`/`FAIL` per case with turn/tool/call counts and, for failures, the assertion with expected vs actual; a failing case exits 1. `--json` prints `{ dir, ok, cases }` where each case carries `failures` and the produced turns/replies/tools/outcomes/errors. A `fault` case passes only when the injected model call actually surfaces as `agent/error` and its turn ends failed (`throw`) or cancelled (`abort`); an injection that never fires fails the case.
+`new-harness eval run <dir> [--json]` replays each case directory under `<dir>` (a directory of its own counts as one case) against a minimal core-only harness: `<case>/session.jsonl` is the recording, `<case>/case.json` is optional `{ name, mode, expect: { turns, tools, replies }, fault: { call, kind } }` where `mode` is an Agent mode id. The runner first verifies the recording, then feeds the recorded inputs with a scripted provider and replayed tool results — no real tool runs, no network, no user session is opened. It prints `PASS`/`FAIL` per case with turn/tool/call counts and, for failures, the assertion with expected vs actual; a failing case exits 1. `--json` prints `{ dir, ok, cases }` where each case carries `failures` and the produced turns/replies/tools/outcomes/errors. A `fault` case passes only when the injected model call actually surfaces as `agent/error` and its turn ends failed (`throw`) or cancelled (`abort`); an injection that never fires fails the case.
 
 `new-harness rpc [--home <dir>] [--cwd <dir>] [--profile <name>] [--session <id>] [--resume] [--yes]` starts a JSON-RPC 2.0 server on stdin/stdout instead of a REPL: one JSON message per line, protocol JSON only on stdout and diagnostics on stderr. It writes one `ready` notification first, then answers `run` (with `event` notifications for deltas, tool calls, tool results and errors), `cancel`, and `shutdown`; `shutdown` and stdin EOF both release the harness. The session defaults to a new one (`--session`/`--resume` change that), and shell approval is denied unless `--yes` is passed. The protocol table, error codes and limits are documented in [`@new-harness/sdk-rpc`](../../packages/sdk/rpc/README.md).
 
 `new-harness browser open <url> [--json]` opens an http(s) URL with the machine's headless Edge/Chrome and prints the page title, the final URL, and the visible text (cut at 8000 chars with a `[truncated]` marker); `--json` prints the `BrowserPage` record instead. `new-harness browser shot <url> [--out <file>] [--json]` saves a PNG and prints `screenshot saved to <path> (1280x800)`, defaulting to a file in the system temp directory; `--json` prints `{ path, width, height }`. The command mounts `ctx.browser` with `@new-harness/browser-local` only — no session, profile, or harness assembly. `BROWSER_PATH` selects the browser executable. When no Edge/Chrome is installed — or `BROWSER_PATH` points at a file that does not exist — the command writes `new-harness browser: <reason>` to stderr and exits 1 instead of waiting.
 
-Every runtime-data command (`chat`, `run`, `sessions`, `search`, `export`, `turns`, `usage`, `trace`, `replay`, `fork`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
+Every runtime-data command (`chat`, `run`, `sessions`, `modes`, `search`, `export`, `turns`, `usage`, `trace`, `replay`, `fork`, `settings`, `providers`) also accepts `--profile <name>`. `--home` is the *base* home (the `profiles/` container); `default` keeps using it directly, while any other profile reads and writes under `<home>/profiles/<name>` — its sessions, `settings.json`, commands, `llm.json` and plugin data all sit next to that profile's `profile.json`.
 
 `new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` prints the mounted provider catalog for that profile: for each provider its id, `configured` state, base URL source (the settings key and the descriptor default), and model ids, followed by the profile's `llm.json` diagnostics (`Harness.llmWarnings`). The first line names the profile and its data root; `--json` prints `{ profile, providers, warnings }`. It assembles the harness with the profile's rows and calls no model; a rejected override or an unknown provider still exits 0.
 

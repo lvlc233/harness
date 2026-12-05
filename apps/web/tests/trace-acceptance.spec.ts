@@ -138,7 +138,7 @@ function scriptedThinkGate(slow?: Promise<void>, onSlowStart?: () => void): () =
 
 const previousDist = process.env.HARNESS_DIST
 
-test('think-gate 运行产生 turn → step → model/tool 树，phase/node 与 record 的 step/start 一致', async () => {
+test('plan-execute 运行产生 turn → step → model/tool 树，step 只带步号不带 phase/node', async () => {
   const fixture = await createFixture()
   process.env.HARNESS_DIST = fixture.dist
   let host: Awaited<ReturnType<typeof startWebHost>> | undefined
@@ -147,7 +147,7 @@ test('think-gate 运行产生 turn → step → model/tool 树，phase/node 与 
       port: 0,
       home: fixture.home,
       cwd: fixture.cwd,
-      preset: 'think-gate',
+      mode: 'plan-execute',
       route: { provider: 'scripted', model: 'model-1' },
       llmFactory: scriptedThinkGate(),
     })
@@ -189,14 +189,12 @@ test('think-gate 运行产生 turn → step → model/tool 树，phase/node 与 
     assert.equal(turn.toolCount, 1)
 
     assert.equal(turn.steps.length, 3)
-    assert.deepEqual(
-      turn.steps.map((step) => [step.step, step.phase, step.node]),
-      [
-        [1, 'gate', 'gate'],
-        [2, 'react', 'work'],
-        [3, 'react', 'work'],
-      ],
-    )
+    assert.deepEqual(turn.steps.map((step) => step.step), [1, 2, 3])
+    // 模式不再产生节点/阶段事实：step 上只有步号。
+    for (const step of turn.steps) {
+      assert.equal('phase' in step, false)
+      assert.equal('node' in step, false)
+    }
 
     for (const step of turn.steps) {
       assert.equal(step.kind, 'step')
@@ -236,16 +234,16 @@ test('think-gate 运行产生 turn → step → model/tool 树，phase/node 与 
     assert.ok(tool.durationMs >= 0)
     assert.equal(tool.durationMs, Math.max(0, (tool.endAt as number) - tool.startAt))
 
-    // phase/node 不是投影猜出来的，而是 record 的 step/start 事实。
+    // step 数与 record 的 step/start 事实一致；不再有 phase/node 字段。
     const events = await readRecordEvents(fixture.home, sessionId)
     const stepStarts = events.filter((event) => event.type === 'step/start')
     assert.equal(stepStarts.length, turn.steps.length)
     assert.equal(events.filter((event) => event.type === 'turn/start').length, 1)
     assert.equal(events.filter((event) => event.type === 'turn/end').length, 1)
-    turn.steps.forEach((step, index) => {
-      assert.equal(step.phase, stepStarts[index].data.phase)
-      assert.equal(step.node, stepStarts[index].data.node)
-    })
+    for (const event of stepStarts) {
+      assert.equal('phase' in (event.data as Record<string, unknown>), false)
+      assert.equal('node' in (event.data as Record<string, unknown>), false)
+    }
 
     // 省略 sessionId 时按 README 取当前会话。
     const implicit = await getJson(`${host.url}/api/trace`)
@@ -382,7 +380,7 @@ test('进行中的 turn/step/model span 状态为 running 且没有结束 seq', 
       port: 0,
       home: fixture.home,
       cwd: fixture.cwd,
-      preset: 'think-gate',
+      mode: 'plan-execute',
       route: { provider: 'scripted', model: 'model-1' },
       llmFactory: scriptedThinkGate(gate, reachedSlowPoint),
     })
@@ -415,8 +413,6 @@ test('进行中的 turn/step/model span 状态为 running 且没有结束 seq', 
     const runningStep = turn.steps[1]
     assert.equal(runningStep.status, 'running')
     assert.equal(runningStep.endSeq, undefined)
-    assert.equal(runningStep.phase, 'react')
-    assert.equal(runningStep.node, 'work')
     assert.equal(runningStep.models.length, 1)
     const runningModel = runningStep.models[0]
     assert.equal(runningModel.status, 'running')
@@ -503,8 +499,6 @@ function sampleTurns(): TraceTurn[] {
         id: 'turn-1/step-1',
         name: 'step 1',
         step: 1,
-        phase: 'gate',
-        node: 'gate',
         startSeq: 2,
         endSeq: 5,
         startAt: 1100,
@@ -534,7 +528,7 @@ test('traceViewState/flattenTrace/defaultSelection 对 trace 给出明确的视�
     rows.map((row) => ({ kind: row.span.kind, depth: row.depth, label: row.label })),
     [
       { kind: 'turn', depth: 0, label: 'turn 1' },
-      { kind: 'step', depth: 1, label: 'step 1 · gate · gate' },
+      { kind: 'step', depth: 1, label: 'step 1' },
       { kind: 'model', depth: 2, label: 'provider/model' },
       { kind: 'tool', depth: 2, label: 'read_file' },
     ],

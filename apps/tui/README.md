@@ -1,4 +1,4 @@
-# @new-harness/tui
+﻿# @new-harness/tui
 
 English | [中文](README.zh.md)
 
@@ -68,6 +68,7 @@ the user asked to stop.
 | `--cwd <dir>` | working directory for tools |
 | `--profile <name>` | capability profile from `<home>/profiles/<name>/profile.json`, default `default` |
 | `--session <id>` | open or create that session |
+| `--mode <id>` | Agent mode id for a new session: built-in `chat` / `react` / `plan-execute` or `<home>/modes/<id>.md`; without it the `modes use` default applies, then the built-in `react` |
 | `--resume` | resume the most recently updated session |
 | `--yes` | auto-allow shell approvals (no prompt) |
 | `--help`, `-h` | print usage and exit 0 |
@@ -83,12 +84,12 @@ Every input — a key, a streamed delta, a record event, a resize — becomes a
 are translated: `step/start` becomes `{ type: 'step-start', index }`,
 `assistant/message` becomes a `message`, `tool/result` updates its card.
 `renderFrame()` then turns the state into a frame: header (session /
-provider+model), separator, transcript, approval line, input line,
+provider+model / mode id), separator, transcript, approval line, input line,
 footer. Each line is padded to `cols` and the frame has exactly `rows` lines, so
 a full redraw overwrites the previous frame; alternate screen and cursor
 positioning stay in `RealTerminal`.
 
-The footer's status line carries the step progress: `step N`, built from the
+The header carries the session's Agent mode id (`mode react`), read from the harness; the footer's status line carries the step progress: `step N`, built from the
 latest `step/start` and its 1-based `index`. It updates as soon as the event
 arrives and the last value stays after the turn ends, so an idle screen still
 shows where the turn stopped. Sending a new message clears the previous turn's
@@ -136,6 +137,7 @@ covers key parsing, the non-TTY `enter()` error and the CRLF/CSI handling in
 the settings/profile route precedence; `tests/tui.spec.ts` drives the real
 assembly with a scripted LLM provider and `FakeTerminal`, asserting streamed
 text, a tool card, the approval round trip (including queued parallel requests),
-a `plan-execute` run whose node/step progress updates per real `step/start` and
-stays on screen after the turn, exactly one dispose and one terminal restore. No
+a `plan-execute` run whose step progress updates per real `step/start` and
+stays on screen after the turn, and a header carrying the mode id with no
+node/phase vocabulary anywhere in the frame, exactly one dispose and one terminal restore. No
 test needs a TTY or the network.

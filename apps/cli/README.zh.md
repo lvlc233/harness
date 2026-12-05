@@ -1,4 +1,4 @@
-# @new-harness/cli
+﻿# @new-harness/cli
 
 [English](README.md) | 中文
 
@@ -66,7 +66,7 @@ npm run chat -- browser shot https://example.com/ --out example.png
 | `entry` | 启动什么 | 透传的额外选项 |
 |---|---|---|
 | `chat`（缺省） | 终端 REPL，等同 `chat --profile <name>` | 全部 chat 选项 |
-| `web` | `@new-harness/web` 的 `startWebHost()`；打印 URL 并保持运行到 SIGINT/SIGTERM | `--port <n>`、`--token <secret>`、`--yes`、`--model`、`--title` |
+| `web` | `@new-harness/web` 的 `startWebHost()`；打印 URL 并保持运行到 SIGINT/SIGTERM | `--port <n>`、`--token <secret>`、`--yes`、`--model`、`--mode`、`--title` |
 | `headless` | `@new-harness/headless` 的 `runOnce()`，剩余位置参数拼成一条 prompt，打印最终文本 | `--yes` |
 | `sdk` | `@new-harness/sdk` 的 `createClient()` 加一行式 REPL：流式打印 delta，`/exit` 退出；stdin 不是 TTY 时直接退出 | — |
 | `acp` | 什么都不起：以退出码 1 报 `profile entry "acp" is not available in this build` | — |
@@ -120,6 +120,7 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 | `--session <id>` | 打开或创建该会话 |
 | `--provider <name>` | 模型 provider，默认 `deepseek` |
 | `--model <name>` | 模型名，默认 `deepseek-chat` |
+| `--mode <id>` | 新会话的 Agent 模式 id：内置 `chat` / `react` / `plan-execute`，或 `<home>/modes/<id>.md`；省略时先用 `modes use` 记下的缺省，最后回落到内置 `react` |
 | `--cwd <dir>` | 文件工具的工作目录 |
 | `--home <dir>` | base harness home，默认 `.harness` |
 | `--title <text>` | 新建或恢复会话的显示标题 |
@@ -134,9 +135,13 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 | `--allow <regex>` | 命中则自动允许 shell 命令（可重复） |
 | `--deny <regex>` | 命中则拒绝 shell 命令（可重复，优先于 allow） |
 
-`new-harness sessions [--home <dir>]` 列出会话及第一条用户消息。
+`new-harness sessions [--home <dir>]` 列出会话、第一条用户消息与会话头里的 Agent 模式 id（`[react]`）；没有模式字段的会话不显示。
 
 `new-harness sessions search <query> [--json] [--limit <n>] [--regex]` 跨会话搜索标题与 user/assistant/tool 文本，返回每个会话的有界 `matches`（`seq`/`type`/`snippet`）；坏行以 `skippedLines` 报告，读不了的文件以 `error` 结果出现。`new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` 是同样的搜索（文本输出）。
+
+### 模式
+
+`new-harness modes [list] [--json]` 列出内置模式与 `<home>/modes/*.md`，一行一个（`id (builtin)  组织方式  描述`）；`--json` 输出 `{ modes: [{ id, description?, builtin }] }`。`modes show <id> [--json]` 打印模式文件原文（内置模式没有文件时是规范化文本）；`--json` 输出 `{ mode, builtin, content }`，其中 `mode` 是 `{ id, description?, prompt?, capabilities, organization, policies? }`——模式不带模型、工具名或拓扑。`modes validate <id> [--file <path>|-] [--json]` 校验已存模式或候选文件（`-` 读标准输入），不写任何东西；不合法时打印 `invalid: <原因>` 并以退出码 1 结束。`modes use <id>` 校验后把它记为本 profile **新会话**的缺省模式（一行 `<home>/mode` 文件，`chat` / `run` / `tui` 与 web 入口都会读）；入口上的 `--mode` 仍然压过它，已打开的会话保持自己的模式，因为核心没有运行时 `setMode`。
 
 `new-harness usage [<id>|--session <id>] [--json]` 统计已保存会话里记录的 token 用量：调用次数、输入/输出总量，以及 profile 的 `<home>/pricing.json` 给这些模型定过价时的分模型成本与总额（币种取价格表声明）。没有价格时命令照样以 0 退出，只报 token 与 `unknownCalls`，不编造金额。输出：
 
@@ -153,7 +158,7 @@ cost  4 USD
 
 `new-harness replay [<id>|--session <id>] [--json]` 从已保存日志重建每步的模型请求并校验：打印每轮/每步请求摘要与 checks（`seq/monotonic`、`request/rebuild`、`tool/results`、`turn/closed`、`events/readable`），以及降级说明；失败的 check 会点名它依据的事件 `seq` 与类型，命令以退出码 1 结束。`--json` 输出完整 `ReplayReport`。没有请求证据的日志判 `request/rebuild` 失败（退出码 1）；`degraded` 只在空日志时出现。
 
-`new-harness eval run <dir> [--json]` 把 `<dir>` 下的用例目录（目录本身也算一个用例）在只装 core 行的最小 harness 上重跑：`<case>/session.jsonl` 是录制，`<case>/case.json` 可选，形如 `{ name, expect: { turns, tools, replies }, fault: { call, kind } }`。运行器先校验录制，再用脚本化 provider 与回放的工具结果逐轮喂录制里的输入——不跑真实工具、不访问网络、不打开用户会话。每个用例打印 `PASS`/`FAIL` 与轮数/工具数/调用数，失败时给出断言与期望 vs 实际；有失败即以退出码 1 结束。`--json` 输出 `{ dir, ok, cases }`，每个用例带 `failures` 与实际产出的 turns/replies/tools/outcomes/errors。`fault` 用例只有在注入的那次模型调用真的以 `agent/error` 暴露、且该轮以 `failed`（`throw`）或 `cancelled`（`abort`）收尾时才算通过；注入从未发生判失败。
+`new-harness eval run <dir> [--json]` 把 `<dir>` 下的用例目录（目录本身也算一个用例）在只装 core 行的最小 harness 上重跑：`<case>/session.jsonl` 是录制，`<case>/case.json` 可选，形如 `{ name, mode, expect: { turns, tools, replies }, fault: { call, kind } }`，其中 `mode` 是 Agent 模式 id。运行器先校验录制，再用脚本化 provider 与回放的工具结果逐轮喂录制里的输入——不跑真实工具、不访问网络、不打开用户会话。每个用例打印 `PASS`/`FAIL` 与轮数/工具数/调用数，失败时给出断言与期望 vs 实际；有失败即以退出码 1 结束。`--json` 输出 `{ dir, ok, cases }`，每个用例带 `failures` 与实际产出的 turns/replies/tools/outcomes/errors。`fault` 用例只有在注入的那次模型调用真的以 `agent/error` 暴露、且该轮以 `failed`（`throw`）或 `cancelled`（`abort`）收尾时才算通过；注入从未发生判失败。
 
 `new-harness rpc [--home <dir>] [--cwd <dir>] [--profile <name>] [--session <id>] [--resume] [--yes]` 不启动 REPL，而是在 stdin/stdout 上起一个 JSON-RPC 2.0 server：每行一条 JSON 消息，stdout 只写协议，诊断走 stderr。它先发一条 `ready` 通知，然后应答 `run`（用 `event` 通知报正文增量、工具调用、工具结果与错误）、`cancel` 与 `shutdown`；`shutdown` 与 stdin EOF 都会释放 harness。会话缺省新建（`--session`/`--resume` 可改），不传 `--yes` 时 shell 审批一律拒绝。协议表、错误码与限制见 [`@new-harness/sdk-rpc`](../../packages/sdk/rpc/README.zh.md)。
 

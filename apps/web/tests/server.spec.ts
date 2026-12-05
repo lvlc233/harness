@@ -287,8 +287,20 @@ test('5) 列出会话并切换当前会话', async () => {
 test('6) 按模式新建会话', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'pong.md'), 'Always answer PONG.\n', 'utf8')
+  await mkdir(join(home, 'modes'), { recursive: true })
+  await writeFile(join(home, 'modes', 'pong.md'), [
+    '---',
+    'id: pong',
+    'description: always answer PONG',
+    'capabilities:',
+    '  model:',
+    '    required: true',
+    'organization: single',
+    '---',
+    '',
+    'Always answer PONG.',
+    '',
+  ].join('\n'), 'utf8')
   const requests: ChatRequest[] = []
   const capture: ProviderFactory = () => ({
     async *stream(request) {
@@ -299,14 +311,18 @@ test('6) 按模式新建会话', async () => {
   })
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: capture })
   try {
-    const modes = await (await fetch(`${host.url}/api/modes`)).json() as { modes: Array<{ name: string }> }
-    assert.ok(modes.modes.some((mode) => mode.name === 'pong'))
+    const modes = await (await fetch(`${host.url}/api/modes`)).json() as {
+      modes: Array<{ id: string; builtin: boolean }>
+    }
+    assert.ok(modes.modes.some((mode) => mode.id === 'pong' && mode.builtin === false))
     const switched = await fetch(`${host.url}/api/session`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ preset: 'pong' }),
+      body: JSON.stringify({ mode: 'pong' }),
     })
     assert.equal(switched.status, 200)
+    const session = await (await fetch(`${host.url}/api/session`)).json() as { mode: string }
+    assert.equal(session.mode, 'pong')
     const chat = await fetch(`${host.url}/api/chat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -407,6 +423,19 @@ test('9) 插件重载与状态', async () => {
 test('10) 模式编辑 API 与新建会话', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const editor = [
+    '---',
+    'id: editor',
+    'description: reply as an editor',
+    'capabilities:',
+    '  model:',
+    '    required: true',
+    'organization: single',
+    '---',
+    '',
+    'You are EDITOR.',
+    '',
+  ].join('\n')
   const requests: ChatRequest[] = []
   const capture: ProviderFactory = () => ({
     async *stream(request) {
@@ -420,15 +449,23 @@ test('10) 模式编辑 API 与新建会话', async () => {
     const saved = await fetch(`${host.url}/api/modes`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'editor', content: 'You are EDITOR.\n' }),
+      body: JSON.stringify({ id: 'editor', content: editor }),
     })
     assert.equal(saved.status, 200)
-    const read = await (await fetch(`${host.url}/api/modes/editor`)).json() as { content: string }
+    const validated = await (await fetch(`${host.url}/api/modes/validate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'editor', content: editor }),
+    })).json() as { ok: boolean; mode: { id: string } }
+    assert.equal(validated.ok, true)
+    assert.equal(validated.mode.id, 'editor')
+    const read = await (await fetch(`${host.url}/api/modes/editor`)).json() as { content: string; builtin: boolean }
     assert.match(read.content, /EDITOR/)
+    assert.equal(read.builtin, false)
     const switched = await fetch(`${host.url}/api/session`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ preset: 'editor' }),
+      body: JSON.stringify({ mode: 'editor' }),
     })
     assert.equal(switched.status, 200)
     const chat = await fetch(`${host.url}/api/chat`, {
@@ -441,8 +478,8 @@ test('10) 模式编辑 API 与新建会话', async () => {
     assert.match(textOf(requests[0]?.messages[0]?.content), /EDITOR/)
     const deleted = await fetch(`${host.url}/api/modes/editor`, { method: 'DELETE' })
     assert.equal(deleted.status, 200)
-    const listed = await (await fetch(`${host.url}/api/modes`)).json() as { modes: Array<{ name: string }> }
-    assert.equal(listed.modes.some((mode) => mode.name === 'editor'), false)
+    const listed = await (await fetch(`${host.url}/api/modes`)).json() as { modes: Array<{ id: string }> }
+    assert.equal(listed.modes.some((mode) => mode.id === 'editor'), false)
   } finally {
     await host.close()
   }

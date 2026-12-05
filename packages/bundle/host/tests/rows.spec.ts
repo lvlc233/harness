@@ -99,24 +99,6 @@ function input(cwd: string, home: string, options: HarnessOptions = {}): BaseCom
 }
 
 /**
- * 造一份带 preset 的输入；preset 只填被测行会读的 `content`。
- * @param cwd - 工作目录。
- * @param home - harness home。
- * @param content - preset 正文。
- * @param options - 入口选项。
- * @returns 行共享的输入。
- */
-function presetInput(
-  cwd: string,
-  home: string,
-  content: string,
-  options: HarnessOptions = {},
-): BaseComposeInput {
-  const base = input(cwd, home, options)
-  return { ...base, state: { ...base.state, preset: { name: 'test', content } as never } }
-}
-
-/**
  * 造一份会后会话输入；`opened`/`agent` 只用来满足类型，被测的禁用行不读它们。
  * @param base - 组装输入。
  * @returns 会话行输入。
@@ -217,7 +199,7 @@ test('2) environment 行：默认挂 hook，config.enabled=false 不挂', async 
   }
 })
 
-test('3) system-prompt 行：默认文案、config.text 覆盖与 preset 优先', async () => {
+test('3) system-prompt 行：默认文案、config.text 覆盖与选项回落', async () => {
   const cwd = await tempDir()
   const home = await tempDir()
   try {
@@ -230,11 +212,9 @@ test('3) system-prompt 行：默认文案、config.text 覆盖与 preset 优先'
     await row('system-prompt').mount(configured.ctx, input(cwd, home), { text: 'CUSTOM PROMPT' })
     assert.equal(configured.sections[0]?.text, 'CUSTOM PROMPT')
 
-    const preset = stubContext()
-    await row('system-prompt').mount(preset.ctx, presetInput(cwd, home, 'PRESET PROMPT', { systemPrompt: 'OPTION' }), {
-      text: 'CONFIG',
-    })
-    assert.equal(preset.sections[0]?.text, 'PRESET PROMPT')
+    const fallback = stubContext()
+    await row('system-prompt').mount(fallback.ctx, input(cwd, home, { systemPrompt: 'OPTION PROMPT' }))
+    assert.equal(fallback.sections[0]?.text, 'OPTION PROMPT')
   } finally {
     await rm(cwd, { recursive: true, force: true })
     await rm(home, { recursive: true, force: true })

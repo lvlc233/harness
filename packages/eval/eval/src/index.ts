@@ -63,7 +63,7 @@ export interface CaseFault {
   readonly kind: 'throw' | 'abort'
 }
 
-/** 一个已加载的夹具：目录、录制事件与可选的断言/故障。 */
+/** 一个已加载的夹具：目录、录制事件与可选的模式/断言/故障。 */
 export interface EvalCase {
   /** 用例名；`case.json.name` 优先，缺省用目录名。 */
   readonly name: string
@@ -73,6 +73,13 @@ export interface EvalCase {
   readonly sessionFile: string
   /** 录制里的 record 事件，按日志顺序。 */
   readonly events: readonly RecordEvent[]
+  /**
+   * 用例要跑的 Agent 模式 id；没有 `case.json.mode` 时省略。
+   *
+   * 省略时交给装配层的缺省（`react`）；模式文件按临时 home 解析，夹具需要
+   * 自定义模式时把 `<home>/modes/<id>.md` 一起准备好。
+   */
+  readonly mode?: string
   /** `case.json` 的 `expect`；没有时省略。 */
   readonly expect?: CaseExpectation
   /** `case.json` 的 `fault`；没有时省略。 */
@@ -232,6 +239,7 @@ export async function loadCase(dir: string): Promise<EvalCase> {
     dir,
     sessionFile,
     events,
+    ...(manifest.mode === undefined ? {} : { mode: manifest.mode }),
     ...(manifest.expect === undefined ? {} : { expect: manifest.expect }),
     ...(manifest.fault === undefined ? {} : { fault: manifest.fault }),
   })
@@ -304,6 +312,7 @@ export async function runCase(dir: string, options: RunCaseOptions = {}): Promis
       profile: EVAL_PROFILE,
       home,
       cwd,
+      ...(evalCase.mode === undefined ? {} : { mode: evalCase.mode }),
       llmFactory: createScriptedProvider(plan, evalCase.fault, counters),
     })
     try {
@@ -461,6 +470,7 @@ function parseEventLog(text: string, file: string): readonly RecordEvent[] {
  */
 async function readCaseManifest(file: string): Promise<{
   readonly name?: string
+  readonly mode?: string
   readonly expect?: CaseExpectation
   readonly fault?: CaseFault
 }> {
@@ -483,8 +493,8 @@ async function readCaseManifest(file: string): Promise<{
   }
   const manifest = parsed as Record<string, unknown>
   for (const key of Object.keys(manifest)) {
-    if (key !== 'name' && key !== 'expect' && key !== 'fault') {
-      throw new Error(`${file}: unknown field "${key}"; expected "name", "expect" or "fault"`)
+    if (key !== 'name' && key !== 'mode' && key !== 'expect' && key !== 'fault') {
+      throw new Error(`${file}: unknown field "${key}"; expected "name", "mode", "expect" or "fault"`)
     }
   }
   let name: string | undefined
@@ -494,8 +504,16 @@ async function readCaseManifest(file: string): Promise<{
     }
     name = manifest.name
   }
+  let mode: string | undefined
+  if (manifest.mode !== undefined) {
+    if (typeof manifest.mode !== 'string' || manifest.mode.trim() === '') {
+      throw new Error(`${file}: "mode" must be a non-empty string (an agent mode id)`)
+    }
+    mode = manifest.mode
+  }
   return {
     ...(name === undefined ? {} : { name }),
+    ...(mode === undefined ? {} : { mode }),
     ...(manifest.expect === undefined ? {} : { expect: readExpectation(manifest.expect, file) }),
     ...(manifest.fault === undefined ? {} : { fault: readFault(manifest.fault, file) }),
   }

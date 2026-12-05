@@ -49,7 +49,7 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 | `agent-relation` | `AgentRelationRegistry` |
 | `session-persistence` | 读写 `<home>/sessions/` 的 `SessionPersistence` |
 | `attachments` | 把图片写到 `<home>/attachments/<sha256>.<ext>` 的 `LocalAttachmentService` |
-| `session` | 把 `requestedSession`（`sessionId`，`resume` 时取最近会话）与路由（`options.route`、否则会话头恢复的 provider/model、否则 `DEFAULT_ROUTE`）解析进 `state`；恢复出的选择同时写进 `state.sessionModel` |
+| `session` | 把 `requestedSession`（`sessionId`，`resume` 时取最近会话）、路由（`options.route`、否则会话头恢复的 provider/model、否则 `DEFAULT_ROUTE`）与 Agent 模式（`options.mode`、否则会话头的 `mode`、否则 `react`；按 `<home>/modes/<id>.md` 覆盖内置）解析进 `state`；恢复出的选择同时写进 `state.sessionModel` |
 | `approval` | 按 `approve` 回调装 `PolicyApprovalProvider` |
 | `tool-policy` | 工具注册表上的 `guard` |
 | `agent` | `AgentRegistry`（`ctx.agents`） |
@@ -61,7 +61,7 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 
 顺序就是依赖顺序，也复现了拆分前 `@new-harness/base` 单函数 `createHarness` 的挂载顺序：先服务，再 scope/relation，再会话持久化，再会话解析，再 agent 服务，最后 provider。provider 在这个 bundle 里排最后，是因为拆分前它挂在 subagents 之后；subagents 现在归 `@new-harness/bundle-host`，而 provider 只往 `ctx.llm` 里放工厂，先于 host 行挂载不改变任何行为。
 
-`BaseComposeInput` 装入口选项与解析后的 `cwd`/`home`；`ComposeState` 是行在挂载时边填的状态袋。只有两组字段由行解析而不是入口给出：`route`/`requestedSession`（`session` 行）与 `llmWarnings`（`llm-providers` 行）。
+`BaseComposeInput` 装入口选项与解析后的 `cwd`/`home`；`ComposeState` 是行在挂载时边填的状态袋。只有三组字段由行解析而不是入口给出：`route`/`requestedSession`/`mode`（`session` 行）与 `llmWarnings`（`llm-providers` 行）。
 
 `session` 不打开会话：它把会话 id 留在 `state.requestedSession`。打开、建 agent、挂“会话之后”的行都是入口（`@new-harness/base`）的事，这样 `composeHarness()` 不依赖 record，Web host 也能自己决定会话何时开始。
 

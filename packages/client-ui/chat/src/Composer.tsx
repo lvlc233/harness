@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Slash,
   Square,
+  Workflow,
   X,
   Zap,
 } from 'lucide-react'
@@ -29,7 +30,7 @@ import type { ApprovalPolicy, Effort, Mention } from '@new-harness/client-ui-cor
 import { Menu, MenuItem } from '@new-harness/client-ui-kit/Logo'
 import { AttachmentThumb } from './AttachmentImage'
 
-type MenuName = 'attach' | 'mention' | 'slash' | 'model' | 'effort' | 'approval' | null
+type MenuName = 'attach' | 'mention' | 'slash' | 'model' | 'effort' | 'approval' | 'mode' | null
 
 const effortOptions: Array<{ id: Effort; label: string; desc: string }> = [
   { id: 'low', label: '低', desc: '快速回复，少思考' },
@@ -89,6 +90,7 @@ export function Composer({
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const models = useUIStore((state) => state.models)
+  const modes = useUIStore((state) => state.modes)
   const files = useUIStore((state) => state.files)
   const draft = useUIStore((state) => state.composerDraft)
   const attachments = useUIStore((state) => state.composerAttachments)
@@ -96,6 +98,7 @@ export function Composer({
   const draftModel = useUIStore((state) => state.draftModel)
   const draftEffort = useUIStore((state) => state.draftEffort)
   const draftApprovalPolicy = useUIStore((state) => state.draftApprovalPolicy)
+  const draftMode = useUIStore((state) => state.draftMode)
   const draftPlan = useUIStore((state) => state.draftPlan)
   const setDraft = useUIStore((state) => state.setComposerDraft)
   const addAttachment = useUIStore((state) => state.addAttachment)
@@ -104,6 +107,7 @@ export function Composer({
   const removeMention = useUIStore((state) => state.removeMention)
   const setModel = useUIStore((state) => state.setModel)
   const setEffort = useUIStore((state) => state.setEffort)
+  const setDraftMode = useUIStore((state) => state.setDraftMode)
   const sendMessage = useUIStore((state) => state.sendMessage)
   const stopRun = useUIStore((state) => state.stopRun)
   const pushToast = useUIStore((state) => state.pushToast)
@@ -705,6 +709,62 @@ export function Composer({
                   borderRight: '1px solid var(--line-soft)',
                 }}
               >
+                {(hero || session?.mode !== undefined) && (
+                <div className="menu-anchor">
+                  {hero ? (
+                    <>
+                      <button
+                        type="button"
+                        className="composer-pill"
+                        disabled={waiting}
+                        title="首条消息会按这个模式创建会话"
+                        onClick={() => setMenu(menu === 'mode' ? null : 'mode')}
+                      >
+                        <Workflow size={12} />
+                        {draftMode === '' ? <span>默认模式</span> : <span>{draftMode}</span>}
+                        <ChevronDown size={10} />
+                      </button>
+                      <Menu open={menu === 'mode'} onClose={() => setMenu(null)} align="right" up width={280}>
+                        <div className="menu-label">模式</div>
+                        <MenuItem
+                          icon={<Workflow size={14} />}
+                          hint="服务端默认"
+                          active={draftMode === ''}
+                          onClick={() => {
+                            setDraftMode('')
+                            setMenu(null)
+                          }}
+                        >
+                          默认模式
+                        </MenuItem>
+                        {modes.map((entry) => (
+                          <MenuItem
+                            key={entry.id}
+                            icon={<Workflow size={14} />}
+                            hint={entry.builtin ? '内置' : undefined}
+                            active={draftMode === entry.id}
+                            onClick={() => {
+                              setDraftMode(entry.id)
+                              setMenu(null)
+                            }}
+                          >
+                            {entry.id}
+                          </MenuItem>
+                        ))}
+                        {modes.length === 0 && (
+                          <div className="menu-foot" role="note">还没有读到模式列表。</div>
+                        )}
+                      </Menu>
+                    </>
+                  ) : session?.mode !== undefined ? (
+                    <span className="composer-pill" title={`会话模式 ${session.mode}`}>
+                      <Workflow size={12} />
+                      {session.mode}
+                    </span>
+                  ) : null}
+                </div>
+                )}
+
                 <div className="menu-anchor">
                   <button
                     type="button"

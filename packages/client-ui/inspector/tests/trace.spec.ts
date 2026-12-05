@@ -1,5 +1,5 @@
 /**
- * 轨迹 tab 的纯逻辑契约：树压平、phase/node 缺失不伪造、进行中不显示耗时、
+ * 轨迹 tab 的纯逻辑契约：树压平、不伪造阶段/节点、进行中不显示耗时、
  * 选中详情、空/失败/加载状态与按 id 查找。
  */
 
@@ -85,12 +85,12 @@ function turn(id: string, extra: Partial<HarnessTraceTurn> = {}): HarnessTraceTu
   } as HarnessTraceTurn
 }
 
-test('1) 压平顺序是 turn→step→model/tool，phase/node 缺失不填默认值', () => {
+test('1) 压平顺序是 turn→step→model/tool，step 标签不带阶段/节点', () => {
   const tree = [
     turn('turn-1', {
       steps: [
         step('step-1', { step: 1, models: [model('model-1')], tools: [tool('tool-1')] }),
-        step('step-2', { step: 2, phase: 'react', node: 'act' }),
+        step('step-2', { step: 2 }),
       ],
     }),
   ]
@@ -103,7 +103,7 @@ test('1) 压平顺序是 turn→step→model/tool，phase/node 缺失不填默�
     ['step-2', 1],
   ])
   assert.equal(rows[1]?.label, 'step 1')
-  assert.equal(rows[4]?.label, 'step 2 · react · act')
+  assert.equal(rows[4]?.label, 'step 2')
 })
 
 test('2) 进行中只显示开始时刻，不把 elapsed 当耗时；已结束显示记录耗时', () => {
@@ -117,17 +117,14 @@ test('2) 进行中只显示开始时刻，不把 elapsed 当耗时；已结束�
   assert.equal(missing.kind, 'missing')
 })
 
-test('3) 选中详情：step 的 phase/node/模型/工具，model 错误属性可见', () => {
+test('3) 选中详情：step 的步号/模型/工具，model 与 tool 的错误属性可见', () => {
   const stepSpan = step('step-2', {
     step: 2,
-    phase: 'think',
-    node: 'plan',
     models: [model('model-1', { status: 'error', attributes: { error: 'boom' } })],
     tools: [tool('tool-1', { callId: 'c1' })],
   })
   const stepRows = detailOf(stepSpan)
-  assert.equal(stepRows.find((row) => row.label === 'phase')?.value, 'think')
-  assert.equal(stepRows.find((row) => row.label === 'node')?.value, 'plan')
+  assert.equal(stepRows.find((row) => row.label === '步号')?.value, '2')
   assert.equal(stepRows.find((row) => row.label === '工具调用')?.value, '1')
   const modelRows = detailOf(model('model-1', { status: 'error', attributes: { error: 'boom' } }))
   assert.equal(modelRows.find((row) => row.label === 'error')?.value, 'boom')

@@ -257,7 +257,8 @@ export function renderFrame(state: TuiState, size: FrameSize): string {
 
   const header: Line = {
     text: clampLine(
-      `new-harness tui  session ${state.sessionId}  ${state.provider}/${state.model}`,
+      `new-harness tui  session ${state.sessionId}  ${state.provider}/${state.model}`
+        + `${state.mode === undefined ? '' : `  mode ${state.mode}`}`,
       cols,
     ),
     tone: 'bold',

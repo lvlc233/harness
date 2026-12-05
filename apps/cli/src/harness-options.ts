@@ -28,6 +28,8 @@ export interface HarnessFlagArgs {
   readonly provider?: string
   /** 显式模型。 */
   readonly model?: string
+  /** Agent 模式 id；省略时由 core 按会话头恢复，再缺省 `react`。 */
+  readonly mode?: string
   /** 显式推理力度。 */
   readonly reasoningEffort?: string
   /** 显式输出 token 上限。 */

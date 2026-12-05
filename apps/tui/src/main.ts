@@ -13,6 +13,7 @@
  * @module @new-harness/tui/main
  */
 
+import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { stderr, stdin, stdout } from 'node:process'
 import { createHarness, DEFAULT_ROUTE, resolveHarnessOptions } from '@new-harness/base'
@@ -51,6 +52,10 @@ export interface TuiArgs {
   readonly profile?: string
   /** 要打开或创建的会话 id。 */
   readonly session?: string
+  /**
+   * Agent 模式 id；省略时读 `<home>/mode`（`modes use` 记下的缺省），再缺省 `react`。
+   */
+  readonly mode?: string
   /** 是否恢复最近一条会话。 */
   readonly resume: boolean
   /** 是否免审批放行 shell 命令。 */
@@ -66,6 +71,7 @@ const USAGE = `new-harness-tui [options]
   --cwd <dir>       working directory for tools
   --profile <name>  capability profile from <home>/profiles/<name>/profile.json
   --session <id>    open or create that session
+  --mode <id>       agent mode id (builtin or <home>/modes/<id>.md; default react)
   --resume          resume the most recently updated session
   --yes             allow shell commands without asking
   --help, -h        print this help
@@ -98,6 +104,7 @@ export function parseArgs(argv: readonly string[]): TuiArgs {
   let cwd: string | undefined
   let profile: string | undefined
   let session: string | undefined
+  let mode: string | undefined
   let resume = false
   let yes = false
   let help = false
@@ -115,6 +122,11 @@ export function parseArgs(argv: readonly string[]): TuiArgs {
     } else if (arg === '--session') {
       session = valueAt(argv, index)
       index += 1
+    } else if (arg === '--mode') {
+      const value = valueAt(argv, index)
+      if (value.trim() === '') throw new Error('--mode must be a non-empty string')
+      mode = value.trim()
+      index += 1
     } else if (arg === '--resume') {
       resume = true
     } else if (arg === '--yes') {
@@ -130,6 +142,7 @@ export function parseArgs(argv: readonly string[]): TuiArgs {
     ...(cwd === undefined ? {} : { cwd }),
     ...(profile === undefined ? {} : { profile }),
     ...(session === undefined ? {} : { session }),
+    ...(mode === undefined ? {} : { mode }),
     resume,
     yes,
     help,
@@ -179,10 +192,25 @@ export function harnessOptions(
     explicit: {
       ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
       ...(args.session === undefined ? {} : { sessionId: args.session }),
+      ...(args.mode === undefined ? {} : { mode: args.mode }),
       ...(args.resume ? { resume: true } : {}),
       home,
     },
   })
+}
+
+/**
+ * 读 CLI 系入口的缺省模式 id（`<home>/mode`，由 `modes use` 写入）。
+ *
+ * 与 `apps/cli` 共用同一个文件格式：一行 id。文件不存在或为空时返回 undefined，
+ * 交给 core 的缺省（内置 `react`）。
+ * @param home - profile 数据根。
+ * @returns 模式 id，或 undefined。
+ */
+async function readDefaultMode(home: string): Promise<string | undefined> {
+  const text = await readFile(resolve(home, 'mode'), 'utf8').catch(() => undefined)
+  const id = text?.trim()
+  return id === undefined || id === '' ? undefined : id
 }
 
 /**
@@ -221,6 +249,12 @@ export interface TuiRunOptions {
   readonly provider: string
   /** header 展示的模型。 */
   readonly model: string
+  /**
+   * header 展示的模式 id；省略时用 harness 实际解析出的模式（`harness.mode.id`）。
+   *
+   * 它只影响展示：模式的解析与选择发生在 `createHarness`（`--mode`/缺省模式）。
+   */
+  readonly mode?: string
   /** 为 true 时审批直接放行、不出提示行。 */
   readonly yes: boolean
   /** 是否输出 ANSI 样式；默认 true。 */
@@ -436,6 +470,7 @@ export async function runTui(options: TuiRunOptions): Promise<number> {
       cwd: options.cwd,
       provider: options.provider,
       model: options.model,
+      mode: options.mode ?? created.mode.id,
       cols: terminal.size().cols,
       rows: terminal.size().rows,
     })
@@ -484,7 +519,13 @@ async function main(): Promise<void> {
   const profile = await loadProfile(baseHome, profileName)
   for (const warning of profile.warnings) stderr.write(`profile: ${warning}\n`)
   const settings = await loadSettings(dataHome)
-  const options = harnessOptions(args, dataHome, settings, profile)
+  const defaultMode = args.mode ?? await readDefaultMode(dataHome)
+  const options = harnessOptions(
+    defaultMode === undefined ? args : { ...args, mode: defaultMode },
+    dataHome,
+    settings,
+    profile,
+  )
   const route = await displayedRoute(options.route)
   const terminal = new RealTerminal()
   const code = await runTui({

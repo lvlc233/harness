@@ -12,6 +12,9 @@ export const SettingsModal = lazy(() => import('./SettingsModal').then((module) 
 export { BudgetPanel } from './BudgetPanel.tsx'
 export type { BudgetPanelProps } from './BudgetPanel.tsx'
 export * from './budget-view.ts'
+export { ModeEditor } from './ModeEditor.tsx'
+export type { ModeEditorProps } from './ModeEditor.tsx'
+export * from './mode-view.ts'
 
 /** 全局浮层的 settings 行。 */
 export const manifest = { id: 'settings', slot: 'overlay', title: '设置', component: SettingsModal } as const

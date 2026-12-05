@@ -13,6 +13,13 @@ import type { Harness } from '@new-harness/base'
 export interface SessionTarget {
   /** 目标会话 id；缺省表示新会话。 */
   readonly sessionId?: string
+  /**
+   * 要选的 Agent 模式 id。
+   *
+   * 只在**创建**会话时生效：核心没有运行时的 setMode，已打开的会话带着自己的
+   * 模式，这里不假装能换。给已打开的会话传一个不同的模式会抛错。
+   */
+  readonly mode?: string
 }
 
 /** `SessionHost` 的选项。 */
@@ -87,6 +94,13 @@ export class SessionHost {
       if (normalized.sessionId !== undefined) {
         const existing = this.sessions.get(normalized.sessionId)
         if (existing !== undefined) {
+          // 模式不可热切换：同一个会话要换模式只能换一个新会话。
+          if (normalized.mode !== undefined && normalized.mode !== existing.mode.id) {
+            throw new Error(
+              `session "${normalized.sessionId}" is already open with mode "${existing.mode.id}"; `
+              + `mode "${normalized.mode}" needs a new session`,
+            )
+          }
           this.activeId = normalized.sessionId
           return existing
         }

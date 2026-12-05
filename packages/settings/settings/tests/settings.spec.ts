@@ -17,14 +17,14 @@ test('1) 没有文件时返回空设置', async () => {
 test('2) 写入、合并与删除', async () => {
   const home = await mkdtemp(join(tmpdir(), 'harness-settings-'))
   await saveSettings(home, { provider: 'deepseek', model: 'deepseek-chat' })
-  await saveSettings(home, { preset: 'coder' })
+  await saveSettings(home, { cwd: '/tmp/work' })
   assert.deepEqual(await loadSettings(home), {
     provider: 'deepseek',
     model: 'deepseek-chat',
-    preset: 'coder',
+    cwd: '/tmp/work',
   })
   const afterUnset = await unsetSetting(home, 'model')
-  assert.deepEqual(afterUnset, { provider: 'deepseek', preset: 'coder' })
+  assert.deepEqual(afterUnset, { provider: 'deepseek', cwd: '/tmp/work' })
 })
 
 test('3) 未知键与损坏 JSON 报错', async () => {

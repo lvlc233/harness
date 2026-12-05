@@ -107,13 +107,12 @@ test('3) 用户行整行替换、disabled 删除、未知 id 只 warning', async
   assert.ok(profile.warnings.some((warning) => warning.includes('unknown row "no-such-row"')))
 })
 
-test('4) rowsToOptions 映射 sandbox、team/subagents、system-prompt、preset 与 retries', () => {
+test('4) rowsToOptions 映射 sandbox、team/subagents、system-prompt 与 retries', () => {
   const rows: readonly ProfileRow[] = [
     { id: 'sandbox', config: { enabled: false } },
     { id: 'team', config: { enabled: false } },
     { id: 'subagents', config: { enabled: false } },
     { id: 'system-prompt', config: { text: 'You are PROFILE.' } },
-    { id: 'preset', config: { name: 'coder' } },
     { id: 'retries', config: { retries: 2 } },
   ]
   assert.deepEqual(rowsToOptions(rows), {
@@ -121,7 +120,6 @@ test('4) rowsToOptions 映射 sandbox、team/subagents、system-prompt、preset 
     team: false,
     subagents: false,
     systemPrompt: 'You are PROFILE.',
-    preset: 'coder',
     retries: 2,
   })
 

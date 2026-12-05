@@ -6,7 +6,17 @@ import {
 } from './harness-session'
 import type { PageEvent, RunView } from './harness-session'
 import { attachmentsFromBlocks, chatBlocksFromComposer } from './attachments'
+import { draftFromContract, isBuiltinModeId, serializeModeDraft } from './mode-draft'
 import type { Attachment, FileAttachmentRef, ImageAttachmentRef } from './types'
+import type {
+  ModeCapabilities,
+  ModeContract,
+  ModeDetail,
+  ModeOrganization,
+  ModeSequencePhase,
+  ModeSummary,
+  ModeValidation,
+} from './types'
 
 // 当前后端只提供一套 `/api`：会话承载多轮对话，运行（run）由客户端在内存里
 // 记录。SSE 直接翻译成页面事件，写入内存 RunView；store 与组件只读页面模型。
@@ -366,6 +376,196 @@ export async function setHarnessPlanning(sessionId: string, active: boolean): Pr
   }
   return body.plan
 }
+
+/**
+ * 把一个未知值读成普通对象。
+ * @param value - 待读值。
+ * @returns 普通对象；不是对象时为 undefined。
+ */
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+/**
+ * 读服务端返回的能力表；未知能力类型与坏形状直接跳过，由服务端校验兜底。
+ * @param value - 原始能力表。
+ * @returns 能力表。
+ */
+function capabilitiesOf(value: unknown): ModeCapabilities {
+  const record = recordOf(value)
+  if (record === undefined) return {}
+  const capabilities: ModeCapabilities = {}
+  for (const [key, raw] of Object.entries(record)) {
+    const requirement = recordOf(raw)
+    if (requirement === undefined || typeof requirement.required !== 'boolean') continue
+    capabilities[key as keyof ModeCapabilities] = { required: requirement.required }
+  }
+  return capabilities
+}
+
+/**
+ * 读服务端返回的组织方式。
+ * @param value - 原始组织方式。
+ * @returns 组织方式；形状不认识时为 undefined。
+ */
+function organizationOf(value: unknown): ModeOrganization | undefined {
+  if (typeof value === 'string') {
+    if (value === 'single' || value === 'tool-loop') return { kind: value }
+    return undefined
+  }
+  const record = recordOf(value)
+  if (record === undefined) return undefined
+  if (record.kind !== 'sequence') {
+    return record.kind === 'single' || record.kind === 'tool-loop' ? { kind: record.kind } : undefined
+  }
+  if (!Array.isArray(record.phases) || record.phases.length === 0) return undefined
+  const phases: ModeSequencePhase[] = []
+  for (const raw of record.phases) {
+    const phase = recordOf(raw)
+    if (phase === undefined || typeof phase.id !== 'string' || phase.id === '') return undefined
+    const organization = recordOf(phase.organization)
+    const kind = typeof phase.organization === 'string' ? phase.organization : organization?.kind
+    if (kind !== 'single' && kind !== 'tool-loop') return undefined
+    phases.push({ id: phase.id, organization: { kind } })
+  }
+  return { kind: 'sequence', phases }
+}
+
+/**
+ * 读一个模式本体（`GET /api/modes/:id` 的 `mode`、校验与保存的返回）。
+ * @param value - 原始值。
+ * @returns 模式本体；缺少必填字段时抛错。
+ */
+function modeContractOf(value: unknown): ModeContract {
+  const record = recordOf(value)
+  if (record === undefined || typeof record.id !== 'string' || record.id === '') {
+    throw new Error('本地 Harness 服务返回的模式缺少 id。')
+  }
+  const organization = organizationOf(record.organization)
+  if (organization === undefined) {
+    throw new Error(`模式 ${record.id} 的 organization 形状无法识别。`)
+  }
+  const policies = recordOf(record.policies)
+  return {
+    id: record.id,
+    ...(typeof record.description === 'string' ? { description: record.description } : {}),
+    ...(typeof record.prompt === 'string' ? { prompt: record.prompt } : {}),
+    capabilities: capabilitiesOf(record.capabilities),
+    organization,
+    ...(typeof policies?.planning === 'boolean' ? { policies: { planning: policies.planning } } : {}),
+  }
+}
+
+/**
+ * 列出模式：`GET /api/modes`。
+ *
+ * 列表行只有 id、说明与是否内置；要编辑的能力/组织/正文走 {@link readMode}。
+ * @param signal - 取消信号。
+ * @returns 模式摘要，保持服务端顺序。
+ */
+export async function listModes(signal?: AbortSignal): Promise<ModeSummary[]> {
+  const body = await request<{ modes?: unknown }>('/modes', { signal })
+  const raw = Array.isArray(body.modes) ? body.modes : []
+  const modes: ModeSummary[] = []
+  for (const item of raw) {
+    const record = recordOf(item)
+    if (record === undefined || typeof record.id !== 'string' || record.id === '') continue
+    modes.push({
+      id: record.id,
+      ...(typeof record.description === 'string' && record.description !== ''
+        ? { description: record.description }
+        : {}),
+      builtin: typeof record.builtin === 'boolean' ? record.builtin : isBuiltinModeId(record.id),
+    })
+  }
+  return modes
+}
+
+/**
+ * 读取一个模式的完整详情：`GET /api/modes/:id`。
+ *
+ * 服务端返回 `{ mode, builtin, content }`；内容缺失时按本体序列化一份等价文本，
+ * 编辑与另存都使用这份完整文件。
+ * @param id - 模式 id。
+ * @param signal - 取消信号。
+ * @returns 模式详情。
+ */
+export async function readMode(id: string, signal?: AbortSignal): Promise<ModeDetail> {
+  const body = await request<{ mode?: unknown; builtin?: unknown; content?: unknown }>(
+    `/modes/${encodeURIComponent(id)}`,
+    { signal },
+  )
+  const contract = modeContractOf(body.mode)
+  const content = typeof body.content === 'string' && body.content.trim() !== ''
+    ? body.content
+    : serializeModeDraft(draftFromContract(contract))
+  return {
+    ...contract,
+    builtin: typeof body.builtin === 'boolean' ? body.builtin : isBuiltinModeId(contract.id),
+    content,
+  }
+}
+
+/**
+ * 校验一份模式文件文本：`POST /api/modes/validate { id, content }`。
+ *
+ * 服务端是权威；HTTP 400 的 `{ ok: false, error }` 会转成一条没有字段路径的问题。
+ * @param id - 模式 id。
+ * @param content - 完整文件内容。
+ * @returns 校验结论。
+ */
+export async function validateMode(id: string, content: string): Promise<ModeValidation> {
+  try {
+    const body = await request<{ ok?: unknown; mode?: unknown; error?: unknown }>('/modes/validate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id, content }),
+    })
+    if (body.ok === false) {
+      return {
+        ok: false,
+        issues: [{
+          field: '',
+          message: typeof body.error === 'string' && body.error !== '' ? body.error : '模式校验未通过。',
+        }],
+      }
+    }
+    return { ok: true, mode: modeContractOf(body.mode), issues: [] }
+  } catch (error) {
+    return {
+      ok: false,
+      issues: [{ field: '', message: error instanceof Error ? error.message : String(error) }],
+    }
+  }
+}
+
+/**
+ * 保存一份模式：`POST /api/modes { id, content }`。
+ * @param id - 模式 id，必须与内容 front matter 的 id 一致。
+ * @param content - 完整文件内容。
+ */
+export async function saveMode(id: string, content: string): Promise<void> {
+  await request<unknown>('/modes', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id, content }),
+  })
+}
+
+/**
+ * 删除一份模式的磁盘文件：`DELETE /api/modes/:id`。
+ * @param id - 模式 id。
+ * @returns 是否删除了文件；内置模式没有文件时是 false。
+ */
+export async function deleteMode(id: string): Promise<boolean> {
+  const body = await request<{ deleted?: boolean }>(`/modes/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+  return body.deleted === true
+}
+
 
 /** `GET /api/jobs` 的一行任务；与宿主 `JobRow` 的形状一致。 */
 export type HarnessJob = {
@@ -777,6 +977,8 @@ export type SessionSummary = {
   active: boolean
   /** 会话当前的模型选择；`/api/sessions` 不报告时省略。 */
   selection?: SessionModelSelection
+  /** 会话创建/恢复时选择的模式 id；`/api/sessions` 不报告时省略。 */
+  mode?: string
   /** 会话是否处于计划状态；`/api/sessions` 不报告时按 false 处理。 */
   plan?: boolean
 }
@@ -792,6 +994,7 @@ type RawSession = {
   model?: unknown
   reasoningEffort?: unknown
   plan?: unknown
+  mode?: unknown
 }
 
 /**
@@ -838,6 +1041,7 @@ export async function listHarnessSessions(
       pinned: false,
       runCount: 0,
       ...selectionFieldsOf(session),
+      ...(typeof session.mode === 'string' && session.mode !== '' ? { mode: session.mode } : {}),
       plan: session.plan === true,
       // `/api/sessions` 不报告运行状态。这里的 active 不能拿“当前会话”顶替：
       // store 把它当作“正在运行”，标错会禁掉该会话的发送。
@@ -848,15 +1052,26 @@ export async function listHarnessSessions(
 }
 
 /**
- * 新建会话：`POST /api/session` 不带目标即创建。返回的 id 优先取自响应体，
- * 缺省时读 `/api/status` 报告的当前会话。
+ * 新建会话：`POST /api/session` 不带目标即创建；给了 `mode` 时按该模式建。
+ * 返回的 id 优先取自响应体，缺省时读 `/api/status` 报告的当前会话。
  * @param workspaceId - 工作区 id。
  * @param title - 会话标题。
+ * @param mode - 模式 id；省略时用服务端默认。
  * @returns 新会话详情。
  */
-export async function createHarnessSession(workspaceId: string, title?: string): Promise<SessionDetail> {
+export async function createHarnessSession(
+  workspaceId: string,
+  title?: string,
+  mode?: string,
+): Promise<SessionDetail> {
   const created = await request<{ sessionId?: string }>('/session', {
     method: 'POST',
+    ...(mode === undefined || mode === ''
+      ? {}
+      : {
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      }),
   })
   let id = typeof created.sessionId === 'string' && created.sessionId !== '' ? created.sessionId : undefined
   if (id === undefined) {
@@ -878,6 +1093,7 @@ export async function createHarnessSession(workspaceId: string, title?: string):
     runCount: 0,
     active: false,
     runIds: [],
+    ...(mode === undefined || mode === '' ? {} : { mode }),
   }
 }
 

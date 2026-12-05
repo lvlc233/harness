@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHarness } from '../src/index.ts'
@@ -176,28 +176,6 @@ test('9) <home>/skills 下的技能可被 skill_load 加载', async () => {
   assert.match(loaded.results[0]?.content ?? '', /Demo body/)
   await harness.dispose()
 })
-test('10) preset 替换默认 system prompt，缺失时报错', async () => {
-  const { cwd, home } = await dirs()
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'coder.md'), 'PRESET: answer PONG.', 'utf8')
-  const requests: ChatRequest[] = []
-  const factory: ProviderFactory = () => ({
-    async *stream(request) {
-      requests.push(request)
-      yield { type: 'text-delta', text: 'ok' }
-      yield { type: 'done', finishReason: 'stop' }
-    },
-  })
-  const harness = await createHarness({ cwd, home, preset: 'coder', llmFactory: factory })
-  harness.agent.send({ content: 'hi' })
-  await harness.agent.whenIdle()
-  const system = requests[0]?.messages[0]
-  assert.match(textOf(system?.content), /PRESET: answer PONG/)
-  assert.doesNotMatch(textOf(system?.content), /You are a coding agent/)
-  await harness.dispose()
-
-  await assert.rejects(() => createHarness({ cwd, home, preset: 'missing', llmFactory: factory }), /not found/)
-})
 test('11) guard 在只读工具拦截 write_file，read_file 仍可用', async () => {
   const { cwd, home } = await dirs()
   await writeFile(join(cwd, 'a.txt'), 'original', 'utf8')
@@ -248,69 +226,6 @@ test('13) 没有显式标题时用首条消息自动命名', async () => {
   const sessions = await listSessions(home)
   assert.equal(sessions[0]?.title, 'Explain the build pipeline')
 })
-test('14) preset 作为 agent 模式：限制工具、只读并覆盖模型', async () => {
-  const { cwd, home } = await dirs()
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'locked.md'), `---
-model: mode-model
-readOnlyTools: true
-maxSteps: 2
-tools:
-  allow: [read_file]
----
-You are a locked mode.
-`, 'utf8')
-  await writeFile(join(cwd, 'a.txt'), 'original', 'utf8')
-  const requests: ChatRequest[] = []
-  const factory: ProviderFactory = () => ({
-    async *stream(request) {
-      requests.push(request)
-      yield { type: 'text-delta', text: 'ok' }
-      yield { type: 'done', finishReason: 'stop' }
-    },
-  })
-  const harness = await createHarness({ cwd, home, preset: 'locked', llmFactory: factory })
-
-  const blocked = await harness.ctx.tools.execute([
-    { callId: 'c1', name: 'write_file', arguments: JSON.stringify({ path: 'a.txt', content: 'changed' }) },
-  ])
-  assert.equal(blocked.results[0]?.isError, true)
-  const allowed = await harness.ctx.tools.execute([
-    { callId: 'c2', name: 'read_file', arguments: JSON.stringify({ path: 'a.txt' }) },
-  ])
-  assert.equal(allowed.results[0]?.content, 'original')
-
-  harness.agent.send({ content: 'hi' })
-  await harness.agent.whenIdle()
-  assert.equal(requests[0]?.route.model, 'mode-model')
-  assert.deepEqual(requests[0]?.tools?.map((tool) => tool.name), ['read_file'])
-  await harness.dispose()
-  const sessions = await listSessions(home)
-  assert.equal(sessions.find((session) => session.id === harness.sessionId)?.preset, 'locked')
-})
-test('15) preset 的 approval 规则优先于宿主 approve 回调', async () => {
-  const { cwd, home } = await dirs()
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'guarded.md'), `---
-approval:
-  deny: ["^echo "]
----
-You are guarded.
-`, 'utf8')
-  const harness = await createHarness({
-    cwd,
-    home,
-    preset: 'guarded',
-    approve: async () => true,
-    llmFactory: say('ok'),
-  })
-  const result = await harness.ctx.tools.execute([
-    { callId: 'c1', name: 'run_command', arguments: JSON.stringify({ command: 'echo SHOULD_NOT_RUN' }) },
-  ])
-  assert.equal(result.results[0]?.isError, true)
-  assert.match(result.results[0]?.content ?? '', /command rejected/)
-  await harness.dispose()
-})
 test('16) retries 在首个事件前重试 provider', async () => {
   const { cwd, home } = await dirs()
   let calls = 0
@@ -328,34 +243,6 @@ test('16) retries 在首个事件前重试 provider', async () => {
   assert.equal(calls, 2)
   assert.match(harness.record.deriveMessages().at(-1)?.content ?? '', /recovered/)
   await harness.dispose()
-})
-test('17) resume 自动恢复会话创建时的模式', async () => {
-  const { cwd, home } = await dirs()
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'locked.md'), `---
-readOnlyTools: true
-tools:
-  allow: [read_file]
----
-You are a locked mode.
-`, 'utf8')
-  const first = await createHarness({ cwd, home, preset: 'locked', llmFactory: say('ok') })
-  await first.dispose()
-
-  const requests: ChatRequest[] = []
-  const capture: ProviderFactory = () => ({
-    async *stream(request) {
-      requests.push(request)
-      yield { type: 'text-delta', text: 'resumed' }
-      yield { type: 'done', finishReason: 'stop' }
-    },
-  })
-  const second = await createHarness({ cwd, home, resume: true, llmFactory: capture })
-  second.agent.send({ content: 'hi' })
-  await second.agent.whenIdle()
-  assert.match(textOf(requests[0]?.messages[0]?.content), /locked mode/)
-  assert.deepEqual(requests[0]?.tools?.map((tool) => tool.name), ['read_file'])
-  await second.dispose()
 })
 test('18) agent.ctx.scopedTools 自动带 agent scope', async () => {
   const { cwd, home } = await dirs()
@@ -522,40 +409,6 @@ test('28) 子会话记录父会话 id', async () => {
   assert.equal(child?.parent, harness.sessionId)
   await harness.dispose()
 })
-test('29) delegate preset 影响子 agent 的 prompt、模型与工具', async () => {
-  const { cwd, home } = await dirs()
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'child.md'), `---
-model: child-preset-model
-readOnlyTools: true
-tools:
-  deny: [run_command]
-  fallback: allow
----
-You are CHILD PRESET.
-`, 'utf8')
-  const requests: ChatRequest[] = []
-  const models: string[] = []
-  const factory: ProviderFactory = (route) => ({
-    async *stream(request) {
-      models.push(route.model)
-      requests.push(request)
-      yield { type: 'text-delta', text: 'ok' }
-      yield { type: 'done', finishReason: 'stop' }
-    },
-  })
-  const harness = await createHarness({ cwd, home, llmFactory: factory })
-  const execution = await harness.ctx.tools.execute(
-    [{ callId: 'c1', name: 'delegate', arguments: JSON.stringify({ prompt: 'x', preset: 'child' }) }],
-    { agent: harness.agent.agent },
-  )
-  assert.equal(execution.results[0]?.isError, false)
-  assert.match(textOf(requests[0]?.messages[0]?.content), /CHILD PRESET/)
-  assert.ok(models.includes('child-preset-model'))
-  assert.ok(!requests[0]?.tools?.some((tool) => tool.name === 'run_command'))
-  assert.ok(requests[0]?.tools?.some((tool) => tool.name === 'read_file'))
-  await harness.dispose()
-})
 test('30) subagent_start/send/stop 支持多轮子 agent', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('turn') })
@@ -579,39 +432,6 @@ test('30) subagent_start/send/stop 支持多轮子 agent', async () => {
   assert.equal(harness.ctx.agents.list().length, 1)
   await harness.dispose()
 })
-test('31) 子 agent 使用 preset 审批规则', async () => {
-  const { cwd, home } = await dirs()
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'guarded.md'), `---
-approval:
-  allow: ["^echo ok"]
-  deny: ["^blocked"]
----
-Guarded child.
-`, 'utf8')
-  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
-  const start = await harness.ctx.tools.execute(
-    [{ callId: 'c1', name: 'subagent_start', arguments: JSON.stringify({ prompt: 'x', preset: 'guarded' }) }],
-    { agent: harness.agent.agent },
-  )
-  const childId = /childId=(\S+)/.exec(start.results[0]?.content ?? '')?.[1]
-  const child = harness.ctx.agents.list().find((agent) => String(agent.id) === childId)
-  assert.equal(harness.ctx.subagents.list()[0]?.preset, 'guarded')
-  assert.ok(child?.scopedApproval)
-  assert.equal(await child!.scopedApproval!.decide({ kind: 'command', command: 'echo ok', cwd: '' }), true)
-  assert.equal(await child!.scopedApproval!.decide({ kind: 'command', command: 'blocked', cwd: '' }), false)
-  const rejected = await harness.ctx.tools.execute(
-    [{ callId: 'r1', name: 'run_command', arguments: JSON.stringify({ command: 'blocked' }) }],
-    { agent: child },
-  )
-  assert.equal(rejected.results[0]?.isError, true)
-  assert.match(rejected.results[0]?.content ?? '', /command rejected/)
-  await harness.ctx.tools.execute(
-    [{ callId: 'c2', name: 'subagent_stop', arguments: JSON.stringify({ childId }) }],
-    { agent: harness.agent.agent },
-  )
-  await harness.dispose()
-})
 test('32) subagents.list/stop 控制活跃子 agent', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
@@ -623,58 +443,6 @@ test('32) subagents.list/stop 控制活跃子 agent', async () => {
   assert.equal(harness.ctx.subagents.list().length, 1)
   assert.equal(await harness.ctx.subagents.stop(childId!), true)
   assert.equal(harness.ctx.subagents.list().length, 0)
-  await harness.dispose()
-})
-test('33) 子 agent 使用 preset sandboxDeny', async () => {
-  const { cwd, home } = await dirs()
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'sandboxed.md'), `---
-sandboxDeny: ["blocked"]
----
-Sandboxed child.
-`, 'utf8')
-  // 审批先放行，才能测到 sandboxDeny 这一层：默认拒绝审批后，未配置审批的命令
-  // 在进入 sandbox 之前就被拒了。
-  const harness = await createHarness({ cwd, home, llmFactory: say('ok'), approve: async () => true })
-  const start = await harness.ctx.tools.execute(
-    [{ callId: 'c1', name: 'subagent_start', arguments: JSON.stringify({ prompt: 'x', preset: 'sandboxed' }) }],
-    { agent: harness.agent.agent },
-  )
-  const childId = /childId=(\S+)/.exec(start.results[0]?.content ?? '')?.[1]
-  const child = harness.ctx.agents.list().find((agent) => String(agent.id) === childId)
-  const result = await harness.ctx.tools.execute(
-    [{ callId: 'c2', name: 'run_command', arguments: JSON.stringify({ command: 'blocked' }) }],
-    { agent: child },
-  )
-  assert.equal(result.results[0]?.isError, true)
-  assert.match(result.results[0]?.content ?? '', /sandbox denied/)
-  await harness.ctx.subagents.stop(childId!)
-  await harness.dispose()
-})
-test('34) delegate 未指定 preset 时使用默认子 mode', async () => {
-  const { cwd, home } = await dirs()
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'child.md'), `---
-description: child
----
-DEFAULT CHILD MODE.
-`, 'utf8')
-  await writeFile(join(home, 'subagent.json'), JSON.stringify({ defaultPreset: 'child' }), 'utf8')
-  const requests: ChatRequest[] = []
-  const factory: ProviderFactory = () => ({
-    async *stream(request) {
-      requests.push(request)
-      yield { type: 'text-delta', text: 'ok' }
-      yield { type: 'done', finishReason: 'stop' }
-    },
-  })
-  const harness = await createHarness({ cwd, home, llmFactory: factory })
-  const execution = await harness.ctx.tools.execute(
-    [{ callId: 'c1', name: 'delegate', arguments: JSON.stringify({ prompt: 'x' }) }],
-    { agent: harness.agent.agent },
-  )
-  assert.equal(execution.results[0]?.isError, false)
-  assert.match(textOf(requests[0]?.messages[0]?.content), /DEFAULT CHILD MODE/)
   await harness.dispose()
 })
 test('35) workflow_steps dependsOn 把依赖结果带进下一步', async () => {
@@ -771,67 +539,6 @@ test('38) team 拒绝依赖环', async () => {
   assert.match(execution.results[0]?.content ?? '', /cycle/)
   await harness.dispose()
 })
-test('39) 子 agent 可使用 windows-low OS sandbox', { skip: process.platform !== 'win32' }, async () => {
-  const { cwd, home } = await dirs()
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'os.md'), `---
-sandbox: windows-low
----
-OS child.
-`, 'utf8')
-  // 这条测的是低完整性 subprocess 能跑通，不是「无审批也能跑」；审批必须显式给。
-  const harness = await createHarness({ cwd, home, llmFactory: say('ok'), approve: async () => true })
-  const start = await harness.ctx.tools.execute(
-    [{ callId: 'c1', name: 'subagent_start', arguments: JSON.stringify({ prompt: 'x', preset: 'os' }) }],
-    { agent: harness.agent.agent },
-  )
-  const childId = /childId=(\S+)/.exec(start.results[0]?.content ?? '')?.[1]
-  const child = harness.ctx.agents.list().find((agent) => String(agent.id) === childId)
-  const result = await harness.ctx.tools.execute(
-    [{ callId: 'c2', name: 'run_command', arguments: JSON.stringify({ command: 'echo low-ok' }) }],
-    { agent: child },
-  )
-  assert.equal(result.results[0]?.isError, false)
-  assert.match(result.results[0]?.content ?? '', /low-ok/)
-  await harness.ctx.subagents.stop(childId!)
-  await harness.dispose()
-})
-test('40) preset sandboxDeny 对 run_command 与 job_start 同向', async () => {
-  const { cwd, home } = await dirs()
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'sandboxed-shell.md'), `---
-sandboxDeny: ["blocked"]
----
-Sandboxed shell/jobs.
-`, 'utf8')
-  const harness = await createHarness({
-    cwd,
-    home,
-    preset: 'sandboxed-shell',
-    approve: async () => true,
-    llmFactory: say('ok'),
-  })
-  try {
-    const shell = await harness.ctx.tools.execute([
-      { callId: 'c1', name: 'run_command', arguments: JSON.stringify({ command: 'echo blocked' }) },
-    ])
-    assert.equal(shell.results[0]?.isError, true)
-    assert.match(shell.results[0]?.content ?? '', /sandbox denied/)
-    // 修复前 job_start 不经过 sandbox：同一条被拒命令会在后台跑起来。
-    const job = await harness.ctx.tools.execute([
-      { callId: 'c2', name: 'job_start', arguments: JSON.stringify({ command: 'echo blocked' }) },
-    ])
-    assert.equal(job.results[0]?.isError, true)
-    assert.match(job.results[0]?.content ?? '', /sandbox denied/)
-    // 同一条门也放行合法命令，证明不是一律拒绝。
-    const allowed = await harness.ctx.tools.execute([
-      { callId: 'c3', name: 'job_start', arguments: JSON.stringify({ command: 'echo fine' }) },
-    ])
-    assert.equal(allowed.results[0]?.isError, false)
-  } finally {
-    await harness.dispose()
-  }
-})
 test('37) workflow 工具：审批后脚本用真实 subagent 返回值', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({
@@ -888,38 +595,34 @@ test('38) workflow 工具：审批拒绝时零执行', async () => {
     await harness.dispose()
   }
 })
-test('41) preset 只禁用 browser provider 时 harness 仍能启动，tool-browser 自动跳过', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'harness-preset-browser-'))
-  try {
-    await mkdir(join(home, 'presets'), { recursive: true })
-    await writeFile(join(home, 'presets', 'files-only.md'), `---
-description: files only
-rows:
-  - id: browser
-    config:
-      enabled: false
----
-You are the files-only mode.
-`, 'utf8')
-    const harness = await createHarness({ cwd: home, home, preset: 'files-only' })
-    try {
-      const names = harness.ctx.tools.schemas().map((schema) => schema.name)
-      assert.equal(names.includes('browser_open'), false)
-      assert.equal(names.includes('browser_screenshot'), false)
-    } finally {
-      await harness.dispose()
-    }
 
-    // 默认 provider 在场时两个工具仍在。
-    const full = await createHarness({ cwd: home, home })
-    try {
-      const names = full.ctx.tools.schemas().map((schema) => schema.name)
-      assert.equal(names.includes('browser_open'), true)
-      assert.equal(names.includes('browser_screenshot'), true)
-    } finally {
-      await full.dispose()
-    }
+test('39) sandboxDeny 对 run_command 与 job_start 同向', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({
+    cwd,
+    home,
+    sandboxDeny: ['blocked'],
+    approve: async () => true,
+    llmFactory: say('ok'),
+  })
+  try {
+    const shell = await harness.ctx.tools.execute([
+      { callId: 'c1', name: 'run_command', arguments: JSON.stringify({ command: 'echo blocked' }) },
+    ])
+    assert.equal(shell.results[0]?.isError, true)
+    assert.match(shell.results[0]?.content ?? '', /sandbox denied/)
+    // 修复前 job_start 不经过 sandbox：同一条被拒命令会在后台跑起来。
+    const job = await harness.ctx.tools.execute([
+      { callId: 'c2', name: 'job_start', arguments: JSON.stringify({ command: 'echo blocked' }) },
+    ])
+    assert.equal(job.results[0]?.isError, true)
+    assert.match(job.results[0]?.content ?? '', /sandbox denied/)
+    // 同一条门也放行合法命令，证明不是一律拒绝。
+    const allowed = await harness.ctx.tools.execute([
+      { callId: 'c3', name: 'job_start', arguments: JSON.stringify({ command: 'echo fine' }) },
+    ])
+    assert.equal(allowed.results[0]?.isError, false)
   } finally {
-    await rm(home, { recursive: true, force: true })
+    await harness.dispose()
   }
 })

@@ -26,6 +26,7 @@ import ContextRegistry from '@new-harness/context'
 import LlmRegistry from '@new-harness/llm'
 import type { ModelRoute } from '@new-harness/llm'
 import AgentLoop from '@new-harness/loop'
+import { DEFAULT_MODE_ID, loadMode } from '@new-harness/mode'
 import type { ProfileBundle, RowMount } from '@new-harness/profile'
 import RecordStore from '@new-harness/record'
 import { ScopeRegistry } from '@new-harness/scope'
@@ -137,14 +138,24 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
             : { reasoningEffort: resumedMeta.reasoningEffort }),
         }
         : undefined
+      // 会话头里的模式同样按恢复输入校验：坏形状直接报错，不静默回落到缺省。
+      if (resumedMeta?.mode !== undefined && (typeof resumedMeta.mode !== 'string' || resumedMeta.mode.trim() === '')) {
+        throw new Error(`session "${requestedSession}" header field "mode" must be a non-empty string`)
+      }
+      // 模式来源：入口显式 > 会话头恢复 > 缺省 react。按 home 解析：同名文件
+      // 覆盖内置模式，未知模式或坏文件在这里失败，不带着缺口启动。
+      const modeId = input.options.mode ?? resumedMeta?.mode ?? DEFAULT_MODE_ID
+      const mode = await loadMode(input.home, modeId)
       const route = input.options.route
         ?? (resumedModel === undefined
           ? DEFAULT_ROUTE
           : { provider: resumedModel.provider, model: resumedModel.model })
       input.state.requestedSession = requestedSession
       input.state.route = route
-      // 计划是会话级状态：只有恢复出来的会话进入过计划时才为 true。
-      input.state.planning = resumedMeta?.plan === true
+      input.state.mode = mode
+      // 计划是会话级状态：只有会话头明确写过 true/false 时才恢复；没有字段
+      // 表示从未切换过，由模式的 policies.planning 决定初始值（见 base）。
+      if (resumedMeta?.plan !== undefined) input.state.planning = resumedMeta.plan === true
       // 预算也是会话级状态；入口显式预算由 createHarness 覆盖并写回会话头。
       if (resumedBudget !== undefined) input.state.budget = resumedBudget
       if (input.options.route === undefined && resumedModel !== undefined) {

@@ -22,6 +22,7 @@
     "@new-harness/session-query": "*",
     "@new-harness/session-trace": "*",
     "@new-harness/profile": "*",
+    "@new-harness/mode": "*",
     "@new-harness/subagent-local": "*"
   },
   "devDependencies": {

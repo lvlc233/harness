@@ -137,7 +137,7 @@ test('流式 assistant 带光标块，落盘后消失', () => {
   assert.doesNotMatch(renderFrame(state, { cols: 80, rows: 14, color: false }), /▍/)
 })
 
-test('footer 显示模式 · 节点(phase) · step N，没有节点信息时不显示假占位', () => {
+test('header 显示 mode id；footer 只显示 step N，不显示节点或阶段', () => {
   // 还没跑过：footer 没有 progress 段，也没有 step 字样。
   const idle = stateWith([], 'plan-execute')
   const idleFrame = renderFrame(idle, { cols: 120, rows: 14, color: false })
@@ -145,33 +145,26 @@ test('footer 显示模式 · 节点(phase) · step N，没有节点信息时不�
   assert.match(idleFrame, /mode plan-execute/)
 
   const running = stateWith([
-    { type: 'step-start', index: 1, phase: 'think', node: 'plan' },
-    { type: 'step-start', index: 2, phase: 'react', node: 'execute' },
-  ], 'plan-execute')
-  const runningFrame = renderFrame(running, { cols: 120, rows: 14, color: false })
-  assert.match(runningFrame, /plan-execute · execute\(react\) · step 2/)
-
-  // 有步号但没有节点事实：只显示模式与步号，不补括号或占位节点。
-  const noNode = stateWith([
-    { type: 'step-start', index: 1, phase: 'think', node: 'plan' },
+    { type: 'step-start', index: 1 },
     { type: 'step-start', index: 2 },
   ], 'plan-execute')
-  const noNodeFrame = renderFrame(noNode, { cols: 120, rows: 14, color: false })
-  assert.match(noNodeFrame, /plan-execute · step 2/)
-  assert.doesNotMatch(noNodeFrame, /plan-execute · plan/)
-  assert.doesNotMatch(noNodeFrame, /\(undefined\)|\(null\)|\(\?\)/)
+  const runningFrame = renderFrame(running, { cols: 120, rows: 14, color: false })
+  assert.match(runningFrame, /ready {2}· {2}step 2/)
+  // 节点/阶段不再存在：footer 不出现 `plan(think)` 一类的旧词。
+  assert.doesNotMatch(runningFrame, /\w+\(\w+\)/)
+  assert.doesNotMatch(runningFrame, /node|phase/)
 })
 
-test('带节点进度的窄终端：帧仍是 cols×rows，进度先于按键提示保留', () => {
+test('带 step 进度的窄终端：帧仍是 cols×rows，进度先于按键提示保留', () => {
   const state = stateWith([
-    { type: 'step-start', index: 3, phase: 'react', node: 'execute' },
+    { type: 'step-start', index: 3 },
   ], 'plan-execute')
   const size = { cols: 20, rows: 8, color: false }
   const rows = rowsOf(renderFrame(state, size))
   assert.equal(rows.length, size.rows)
   for (const row of rows) assert.equal(row.length, size.cols)
   // 窄到放不下提示时，进度段仍然留下可辨认的前缀，布局不被撑破。
-  assert.match(renderFrame(state, { cols: 20, rows: 8, color: false }), /ready {2}· {2}plan/)
+  assert.match(renderFrame(state, { cols: 20, rows: 8, color: false }), /ready {2}· {2}step/)
 })
 
 test('color 打开时带 ANSI，关掉时没有转义字符', () => {

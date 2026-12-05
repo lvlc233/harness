@@ -58,6 +58,13 @@ export interface BuildRequestInput {
   readonly scopeKeys: readonly string[]
   /** 当步的取消信号；同时交给 `prepareCall()`，能力查询也能被取消。 */
   readonly signal: AbortSignal
+  /**
+   * 当步是否声明工具面；缺省 true。
+   *
+   * `single` 组织传 false：请求里不声明任何工具 schema。context 组装若仍然从
+   * 来源贡献工具，组装本身以失败关闭——模式承诺的工具面不能被旁路改掉。
+   */
+  readonly allowTools?: boolean
 }
 
 /**
@@ -703,13 +710,22 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
   // 返回），所以这里是 O(1) 判等。只有真改写了才把输出存进快照；否则回放每步
   // 从 record 重新派生，默认配置下同一轮不会把整段历史复制进日志。
   const compactionChanged = compacted !== undefined && compacted !== derived
+  const allowTools = input.allowTools !== false
   const assembly = input.ctx.context.assemble({
     agentId: input.agentId,
     recordId: input.record.id,
     messages: compacted ?? derived,
     injected: input.injected,
-    tools: input.ctx.tools.schemas(input.binding.toolFilter, input.scopeKeys),
+    tools: allowTools ? input.ctx.tools.schemas(input.binding.toolFilter, input.scopeKeys) : [],
   })
+  // 单次推理承诺没有工具面：context 的来源（而不是本步的输入）若仍贡献 schema，
+  // 说明这份组装会让模型看到工具，失败关闭好过悄悄丢掉。
+  if (!allowTools && assembly.tools.length > 0) {
+    throw new Error(
+      `agent mode "${input.binding.mode?.id ?? 'unknown'}" organization single must not expose tools, `
+        + `but context assembly produced ${assembly.tools.length} tool schema(s)`,
+    )
+  }
   // 生成参数每步重算：显式 controls 先于 provider 配置默认值，再落到模型上限；
   // 模型声明的 maxOutputTokens 会在这里物化成 maxTokens。`stop` 只有显式
   // controls 一层。

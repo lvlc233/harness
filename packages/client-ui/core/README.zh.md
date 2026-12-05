@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/client-ui-core` 放所有 UI 包共用的底座：zustand 状态仓库（`useUIStore`）、线上协议类型、格式化函数、平台快捷键文案、highlight.js 注册、工作台定义、会话/运行适配器与空态建议卡片（`./seed` 的 `suggestions`）。它不渲染任何界面。
+`@new-harness/client-ui-core` 放所有 UI 包共用的底座：zustand 状态仓库（`useUIStore`）、线上协议类型、格式化函数、平台快捷键文案、highlight.js 注册、工作台定义、会话/运行适配器、Agent 模式契约的接口与编辑模型，以及空态建议卡片（`./seed` 的 `suggestions`）。它不渲染任何界面。
 
 ## Table of Contents
 
@@ -33,7 +33,7 @@ import { modKey } from '@new-harness/client-ui-core/platform'
 const view = useUIStore((state) => state.view)
 ```
 
-子路径：`./store`、`./types`、`./format`、`./platform`、`./highlight`、`./workbench`、`./harness-session`、`./harness-runtime`、`./attachments`、`./seed`；`.` 汇总导出它们。`./seed` 只有空态建议卡片，不含项目、会话、通知或文件的样例数据。
+子路径：`./store`、`./types`、`./format`、`./platform`、`./highlight`、`./workbench`、`./harness-session`、`./harness-runtime`、`./mode-draft`、`./attachments`、`./seed`；`.` 汇总导出它们。`./seed` 只有空态建议卡片，不含项目、会话、通知或文件的样例数据。
 
 ## Understand the implementation
 
@@ -42,6 +42,8 @@ store 持有全部客户端状态，通过 `harness-runtime` / `harness-session`
 会话级模型选择也走 `harness-runtime`：`selectHarnessModel(sessionId, { provider, model, reasoningEffort? })` 先确保会话已打开，再 `POST /api/session/model`；`/api/models` 的 `selection` 与 `/api/sessions` 每行的 `provider`/`model`/`reasoningEffort` 是同一份选择。store 的 `setModel()` / `setEffort()` 先本地更新让菜单立刻生效，再发请求，失败时回滚并弹错误提示；hero 首屏没有会话时只记草稿，首条消息建会话后由 store 把草稿写成会话选择。
 
 计划同样有客户端一侧的入口：`setHarnessPlanning(sessionId, active)` 走 `POST /api/session/plan`，`/api/sessions` 的 `plan` 被读成会话的 `planning`。store 的 `sendMessage()` 在把内容交给运行之前先识别 `/plan` 前缀（`planCommandOf()`）：`/plan` 与 `/plan off` 只切换状态、不产生消息，`/plan <message>` 先切状态再发剩余正文；hero 首屏只记 `draftPlan`，建会话时写进会话头。计划评审与命令审批共用同一个 SSE `approval` 事件，事件带 `plan` 时归约成计划卡（`toolKind === 'plan'`）。
+
+Agent 模式也走同一层运行时适配：`listModes()` 打 `GET /api/modes`（`{ modes: [{ id, description?, builtin }] }`），`readMode(id)` 打 `GET /api/modes/:id`（`{ mode, builtin, content }`，`content` 是文件原文），`validateMode(id, content)` 向 `/api/modes/validate` 发 `{ id, content }`，`saveMode(id, content)` 向 `/api/modes` 发同一个 body，`deleteMode(id)` 打 `DELETE /api/modes/:id`。`ModeSummary` / `ModeDetail` / `ModeValidation` 照这份 wire 形状手写；会话的 `mode` id 从 `/api/sessions` 读回，`createHarnessSession(workspaceId, title, mode)` 用 `{ mode }` 建会话。`./mode-draft` 把文件原文读成可编辑草稿（八种能力需求、`single` / `tool-loop` / `sequence` 阶段、`planning`、prompt），再序列化回去，本地只做结构性检查，之后交给服务端校验——服务端才是权威。store 保存模式列表供新建会话选择器用（`modes`、`refreshModes()`），hero 首屏记 `draftMode`；这条契约里没有节点、边或拓扑图。
 
 会话 token 预算在这个包里是只读类型：会话有预算时 `/api/status` 可能带 `budget`（`{ maxInputTokens?, maxOutputTokens?, maxTotalTokens? }`）与 `usage`（`{ inputTokens, outputTokens, totalTokens }`），`readHarnessServiceStatus()` 把它们作为 connected `ServiceStatus` 的可选字段带出。本包只镜像 wire 类型；设置/清除与执行（`POST /api/session/budget`、`budget exceeded`）都在宿主侧。没有预算的载荷保持旧形状，旧宿主就是两个字段都没有。
 
@@ -81,7 +83,8 @@ store 持有全部客户端状态，通过 `harness-runtime` / `harness-session`
 - 计划评审卡只支持批准/拒绝，没有「继续计划并附反馈」的输入框（v1）；拒绝即拒绝，反馈字段仅命令行入口提供。
 - 任务列表靠轮询 `/api/jobs`（任务页 2 秒一次），没有推送通道；只有成功拉取过才是 `jobsLoaded`，失败保留 `jobsError` 并显示在页面上。
 - 排队与 steering 只做 API 调用：运行中排队的一轮没有自己的 SSE 流，页面要等下一次刷新历史才看到它；队列存在宿主进程内，store 不缓存。
+- 模式契约没有拓扑编辑器，也不存节点/边结构；`organization` 只是执行语义。`./mode-draft` 理解文件协议但刻意不 import `@new-harness/mode`，校验规则是手写镜像的，最终以服务端校验为准。
 
 ## Dev Note
 
-本包只保留状态、线上协议类型与纯函数，React 组件在消费它的各 UI 包里。`./seed` 现在只有空态建议文案，其余数据全部从宿主 API 读取，没有本地样例数据可兜底；新增静态文案同样保持克制、只做非事实内容。
+本包只保留状态、线上协议类型与纯函数，React 组件在消费它的各 UI 包里。`./seed` 现在只有空态建议文案，其余数据全部从宿主 API 读取，没有本地样例数据可兜底；新增静态文案同样保持克制、只做非事实内容。`./mode-draft` 是唯一懂模式文件格式的地方，设置页编辑器不得再长第二个解析器。

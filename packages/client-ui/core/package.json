@@ -10,6 +10,7 @@
     "./types": "./src/types.ts",
     "./harness-runtime": "./src/harness-runtime.ts",
     "./harness-session": "./src/harness-session.ts",
+    "./mode-draft": "./src/mode-draft.ts",
     "./attachments": "./src/attachments.ts",
     "./format": "./src/format.ts",
     "./platform": "./src/platform.ts",
@@ -19,6 +20,7 @@
   },
   "dependencies": {
     "highlight.js": "^11.11.1",
+    "yaml": "^2.9.1",
     "zustand": "^5.0.2"
   }
 }

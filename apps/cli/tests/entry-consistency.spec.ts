@@ -1,6 +1,6 @@
 /**
  * 跨入口一致性：同一 profile + 同一显式输入，`chat` / `tui` / `web` / `sdk` /
- * `headless` 得到同一份 route / generation / preset / retries / sandbox / cwd。
+ * `headless` 得到同一份 route / generation / mode / retries / sandbox / cwd。
  *
  * 五个入口都是薄壳：`chat` / `tui` 读 `settings.json` 并把 flag 交给
  * `resolveHarnessOptions()`；`web` 把 host options 交给同一个函数；`sdk` /
@@ -60,7 +60,7 @@ function priorityOf(options: HarnessOptions): Record<string, unknown> {
   return {
     route: options.route,
     generation: options.generation,
-    preset: options.preset,
+    mode: options.mode,
     retries: options.retries,
     sandbox: options.sandbox,
     cwd: options.cwd,
@@ -87,7 +87,7 @@ test('1) 无 settings、无显式输入：五个入口的优先级结果一致',
 
 test('2) settings.json 只对 CLI 系入口生效：chat/tui 移动，web/sdk/headless 不动', () => {
   const profile = demoProfile()
-  const settings = { provider: 'openai', model: 'gpt-y', preset: 'review', cwd: '/settings/cwd' }
+  const settings = { provider: 'openai', model: 'gpt-y', cwd: '/settings/cwd' }
   const chat = harnessOptionsFromProfile(parseChat([]), HOME, settings, profile)
   const tui = tuiHarnessOptions(parseTuiArgs([]), HOME, settings, profile)
   const web = webHarnessOptions(profile, {}, {}, { cwd: CWD, home: HOME })
@@ -96,13 +96,13 @@ test('2) settings.json 只对 CLI 系入口生效：chat/tui 移动，web/sdk/he
 
   assert.deepEqual(priorityOf(tui), priorityOf(chat))
   assert.deepEqual(chat.route, { provider: 'openai', model: 'gpt-y' })
-  assert.equal(chat.preset, 'review')
+  assert.equal(chat.mode, undefined)
   assert.equal(chat.cwd, '/settings/cwd')
 
   assert.deepEqual(priorityOf(web), priorityOf(sdk))
   assert.deepEqual(priorityOf(headless), priorityOf(sdk))
   assert.deepEqual(web.route, { provider: 'anthropic', model: 'claude-x' })
-  assert.equal(web.preset, undefined)
+  assert.equal(web.mode, undefined)
   assert.equal(web.cwd, CWD)
 })
 
@@ -159,7 +159,7 @@ test('4) 审批不进入选项合成：五个入口都不自带 approve，缺省
 test('5) 三个入口函数就是 resolveHarnessOptions 的薄壳（逐字比较结果）', () => {
   const profile = demoProfile()
   const settings = { provider: 'openai', model: 'gpt-y' }
-  const flags = parseChat(['--preset', 'review', '--cwd', CWD])
+  const flags = parseChat(['--mode', 'chat', '--cwd', CWD])
   const chat = harnessOptionsFromProfile(flags, HOME, settings, profile)
   assert.deepEqual(
     chat,

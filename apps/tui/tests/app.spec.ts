@@ -230,25 +230,19 @@ test('错误与 done：error 收口流式，done 解除 busy', () => {
   assert.equal(state.approval, undefined)
 })
 
-test('节点进度：step/start 更新节点与步号，done 保留，发送新消息清空', () => {
+test('step 进度：step/start 更新步号，done 保留，发送新消息清空', () => {
   let state = base()
   assert.equal(state.step, 0)
-  assert.equal(state.node, undefined)
 
-  state = reduce(state, { type: 'step-start', index: 1, phase: 'think', node: 'plan' }).state
+  state = reduce(state, { type: 'step-start', index: 1 }).state
   assert.equal(state.step, 1)
-  assert.equal(state.phase, 'think')
-  assert.equal(state.node, 'plan')
 
-  state = reduce(state, { type: 'step-start', index: 2, phase: 'react', node: 'execute' }).state
+  state = reduce(state, { type: 'step-start', index: 2 }).state
   assert.equal(state.step, 2)
-  assert.equal(state.node, 'execute')
 
-  // 新 step 没带节点事实：旧节点被清掉，不把过期节点显示成当前节点。
+  // 坏日志没有 index：按已收到的 step/start 数递增。
   state = reduce(state, { type: 'step-start', index: 3 }).state
   assert.equal(state.step, 3)
-  assert.equal(state.phase, undefined)
-  assert.equal(state.node, undefined)
 
   // 一轮结束保留最终计数。
   const done = reduce({ ...state, busy: true }, { type: 'done' }).state
@@ -256,15 +250,12 @@ test('节点进度：step/start 更新节点与步号，done 保留，发送新�
   assert.equal(done.step, 3)
 
   // 坏日志没有 index：按已收到的 step/start 数递增。
-  state = reduce(done, { type: 'step-start', phase: 'react', node: 'work' }).state
+  state = reduce(done, { type: 'step-start' }).state
   assert.equal(state.step, 4)
-  assert.equal(state.node, 'work')
 
-  // 发送新消息清空上一轮进度，避免新一轮在第一个 step/start 前显示旧节点。
+  // 发送新消息清空上一轮进度，避免新一轮在第一个 step/start 前显示旧步号。
   const sent = reduce(typeText(state, 'again'), key('enter')).state
   assert.equal(sent.step, 0)
-  assert.equal(sent.phase, undefined)
-  assert.equal(sent.node, undefined)
   assert.equal(sent.busy, true)
 })
 

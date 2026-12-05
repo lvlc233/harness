@@ -11,6 +11,7 @@ import type {
   JobOutput,
   Mention,
   ModelInfo,
+  ModeSummary,
   Notification,
   ApprovalPolicy,
   Project,
@@ -35,6 +36,7 @@ import {
   listHarnessModels,
   listHarnessSessions,
   listHarnessWorkspaces,
+  listModes,
   queueHarnessMessage,
   readHarnessDirectory,
   readHarnessJobOutput,
@@ -97,6 +99,8 @@ interface UIState {
   projects: Project[]
   sessions: Session[]
   models: ModelInfo[]
+  /** 模式列表（`GET /api/modes`）；新建会话与聊天页的模式选择器用它。 */
+  modes: ModeSummary[]
   /**
    * 任务页的数据：后台任务的实时投影（当前会话自己的 + 无主任务）。
    *
@@ -132,6 +136,8 @@ interface UIState {
   draftModel: string
   draftEffort: Effort
   draftApprovalPolicy: ApprovalPolicy
+  /** 首条消息建会话时用的模式 id；空串表示服务端默认。 */
+  draftMode: string
   /**
    * Hero 首屏的计划草稿：没有会话时 `/plan` 只能记住它，等首条消息建好
    * 会话后再写进会话头。
@@ -167,7 +173,7 @@ interface UIState {
   removeAttachment: (id: string) => void
   addMention: (mention: Mention) => void
   removeMention: (id: string) => void
-  createSession: (projectId?: string) => void
+  createSession: (projectId?: string, mode?: string) => void
   deleteSession: (sessionId: string) => void
   renameSession: (sessionId: string, title: string) => void
   togglePin: (sessionId: string) => void
@@ -194,6 +200,10 @@ interface UIState {
   readJobOutput: (id: string, offset?: number) => Promise<JobOutput>
   setModel: (modelId: string) => void
   setEffort: (effort: Effort) => void
+  /** 选首条消息建会话时用的模式；空串表示服务端默认。 */
+  setDraftMode: (mode: string) => void
+  /** 重新读取模式列表（`GET /api/modes`）；失败时保留旧列表。 */
+  refreshModes: () => Promise<void>
   openFile: (path: string, navigate?: boolean) => void
   closeFile: (path: string) => void
   setActiveFile: (path: string, navigate?: boolean) => void
@@ -253,7 +263,7 @@ function sessionToMarkdown(session: Session, project: Project | undefined): stri
   const lines: string[] = []
   lines.push(`# ${session.title}`)
   lines.push('')
-  lines.push(`> ${project?.name ?? 'workspace'} · ${session.model} · ${new Date(session.createdAt).toLocaleString('zh-CN')}`)
+  lines.push(`> ${project?.name ?? 'workspace'} · ${session.model}${session.mode === undefined ? '' : ` · 模式 ${session.mode}`} · ${new Date(session.createdAt).toLocaleString('zh-CN')}`)
   lines.push('')
   for (const item of session.messages) {
     if (item.kind === 'user') {
@@ -735,6 +745,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       draftModel: fallbackModel?.id ?? '',
       draftEffort: 'high',
       draftApprovalPolicy: 'ask',
+      draftMode: '',
       draftPlan: false,
     })
   }
@@ -849,6 +860,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     projects: [],
     sessions: [],
     models: [],
+    modes: [],
     // 任务只来自 `/api/jobs`；初始为空，任务页自己拉取。
     jobs: [],
     jobsLoaded: false,
@@ -869,6 +881,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     draftModel: '',
     draftEffort: 'high',
     draftApprovalPolicy: 'ask',
+    draftMode: '',
     draftPlan: false,
     service: { status: 'connecting', model: '' },
     workspaces: [],
@@ -897,6 +910,12 @@ export const useUIStore = create<UIState>()((set, get) => {
         set({ models: modelsFromCatalog(catalog) })
       } catch {
         // Keep going; models stay empty until a later retry.
+      }
+
+      try {
+        set({ modes: await listModes() })
+      } catch {
+        // 模式列表读不到时保留空列表；新建会话仍可用服务端默认模式。
       }
 
       let workspaces: Workspace[] = []
@@ -963,6 +982,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               effort: effortOf(summary.selection?.reasoningEffort) ?? chain?.effort ?? 'high',
               approvalPolicy: chain?.approvalPolicy ?? 'ask',
               planning: summary.plan === true,
+              ...(summary.mode === undefined ? {} : { mode: summary.mode }),
               tokens: chain?.tokens ?? { input: 0, output: 0 },
               contextUsed: chain?.contextUsed ?? 0,
               contextWindow: CONTEXT_WINDOW,
@@ -1121,7 +1141,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         composerMentions: state.composerMentions.filter((entry) => entry.id !== id),
       })),
 
-    createSession: (projectId) => {
+    createSession: (projectId, mode) => {
       const state = get()
       const targetProject = projectId ?? state.activeProjectId
       const project = state.projects.find((entry) => entry.id === targetProject)
@@ -1136,6 +1156,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
       })
       resetDraftSettings()
+      if (mode !== undefined && mode !== '') set({ draftMode: mode })
     },
     deleteSession: (sessionId) => {
       if (!get().sessions.some((session) => session.id === sessionId)) return
@@ -1397,6 +1418,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         const draftModel = state.draftModel || defaultModel?.id || ''
         const draftEffort = state.draftEffort
         const draftApprovalPolicy = state.draftApprovalPolicy
+        const draftMode = state.draftMode
         const approvalPolicy: 'ask' | 'workspace' | 'full' =
           draftApprovalPolicy === 'full' ? 'full' : draftApprovalPolicy === 'auto' ? 'workspace' : 'ask'
         void (async () => {
@@ -1405,6 +1427,7 @@ export const useUIStore = create<UIState>()((set, get) => {
             const detail = await createHarnessSession(
               workspace.id,
               undefined,
+              draftMode === '' ? undefined : draftMode,
             )
             // Hero 首条消息：服务端刚建的会话用的是配置面默认模型，草稿里的
             // 模型/强度在这里写成会话选择，再从这一轮起生效。
@@ -1449,6 +1472,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               effort: draftEffort,
               approvalPolicy: draftApprovalPolicy,
               planning: state.draftPlan,
+              ...(draftMode === '' ? {} : { mode: draftMode }),
               tokens: { input: 0, output: 0 },
               contextUsed: 0,
               contextWindow: CONTEXT_WINDOW,
@@ -1868,6 +1892,14 @@ export const useUIStore = create<UIState>()((set, get) => {
         patchSession(session.id, { effort: previous })
         notify(`切换推理强度失败：${error instanceof Error ? error.message : String(error)}`, 'error')
       })
+    },
+    setDraftMode: (mode) => set({ draftMode: mode }),
+    refreshModes: async () => {
+      try {
+        set({ modes: await listModes() })
+      } catch (error) {
+        notify(`模式列表读取失败：${error instanceof Error ? error.message : String(error)}`, 'error')
+      }
     },
 
     openFile: (path, navigate = true) => {

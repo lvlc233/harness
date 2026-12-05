@@ -115,10 +115,9 @@ const AGENTS: readonly AgentTreeInput[] = [
     parentId: 'main',
     name: 'Root',
     depth: 1,
-    preset: 'plan-execute',
   },
   { childId: 'child-beta', parentId: 'agent-8f3a9c1d2e4b5a6c7d8e9f0a1b2c3d4e', name: 'Beta', depth: 2 },
-  { childId: 'child-alpha', parentId: 'agent-8f3a9c1d2e4b5a6c7d8e9f0a1b2c3d4e', name: 'Alpha', depth: 2, preset: 'react' },
+  { childId: 'child-alpha', parentId: 'agent-8f3a9c1d2e4b5a6c7d8e9f0a1b2c3d4e', name: 'Alpha', depth: 2 },
 ]
 
 /**
@@ -140,7 +139,7 @@ function button(label: string): HTMLButtonElement {
   return element as HTMLButtonElement
 }
 
-test('1) 层级、depth、preset 与 childId 截断都渲染出来', async () => {
+test('1) 层级、depth 与 childId 截断都渲染出来', async () => {
   const tree = await mountTree()
   try {
     await tree.render(AGENTS)
@@ -151,8 +150,6 @@ test('1) 层级、depth、preset 与 childId 截断都渲染出来', async () =>
     assert.match(text, /Root/)
     assert.match(text, /Alpha/)
     assert.match(text, /Beta/)
-    assert.match(text, /plan-execute/)
-    assert.match(text, /react/)
     assert.match(text, /depth 1/)
     assert.match(text, /depth 2/)
     // childId 前 10 位 + 省略号；title 保留完整值。

@@ -1,14 +1,16 @@
 /**
- * 本地 subagent provider 的契约测试：默认 preset 读写、子 agent 与父作用域、
- * 子会话持久化、record 清理、多轮 send，以及 preset 的工具限制。
+ * 本地 subagent provider 的契约测试：模式解析与传给子 agent 的绑定、子 agent 与
+ * 父作用域、子会话持久化、record 清理与多轮 send。
  *
  * 子 agent 的 driver 是测试桩：把每条投递写成 user/assistant 消息，不调用模型；
- * 持久化测试用临时 home，结束时删除。
+ * 持久化测试用临时 home，结束时删除。模式由 provider 按 home 解析（内置或
+ * `<home>/modes/<id>.md`），本文件只断言“解析出的 id 进了子 agent 绑定”，
+ * 不重复 loop 的模式执行细节。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
@@ -20,20 +22,18 @@ import type { Agent, AgentDriver, AgentDriverHost, AgentHandle, AgentOptions } f
 import type { InboxEntry } from '@new-harness/agent'
 import ToolRegistry from '@new-harness/tools'
 import { scopeOf } from '@new-harness/scope'
-import { writePreset } from '@new-harness/preset'
 import SessionPersistence, {
   listSessions,
   readSessionEvents,
+  readSessionMeta,
 } from '@new-harness/session-persistence-jsonl'
-import {
-  LocalSubagentProvider,
-  readDefaultChildPreset,
-  writeDefaultChildPreset,
-} from '../src/index.ts'
+import { LocalSubagentProvider } from '../src/index.ts'
 
-/** subagent-local 交给 driver 工厂的负载；测试只关心绑定的 record。 */
+/** subagent-local 交给 driver 工厂的负载；测试关心 record、模式与系统提示词。 */
 interface LocalDriverPayload {
   readonly record?: string
+  readonly mode?: { readonly id?: string }
+  readonly systemPrompt?: string
 }
 
 /**
@@ -87,23 +87,30 @@ interface Booted {
   readonly home: string
   /** 被测的本地 provider。 */
   readonly provider: LocalSubagentProvider
+  /** 每个子 agent 的 driver 负载，按创建顺序。 */
+  readonly payloads: LocalDriverPayload[]
   /** 只在持久化用例里挂载。 */
   readonly persistence: SessionPersistence | undefined
 }
 
 /**
  * 启动一个最小应用：records + agents + tools，provider 使用临时 home。
- * @param options - `persist` 为 true 时挂载 JSONL 持久化。
- * @returns context、home、provider 与可选 persistence。
+ * @param options - `persist` 为 true 时挂载 JSONL 持久化；`defaultMode` 传给 provider。
+ * @returns context、home、provider、driver 负载与可选 persistence。
  */
-async function boot(options: { readonly persist?: boolean } = {}): Promise<Booted> {
+async function boot(options: {
+  readonly persist?: boolean
+  readonly defaultMode?: string
+} = {}): Promise<Booted> {
   const home = await mkdtemp(join(tmpdir(), 'harness-subagent-local-'))
   const ctx = new Context()
   await ctx.use(RecordStore)
   await ctx.use(AgentRegistry)
   await ctx.use(ToolRegistry)
+  const payloads: LocalDriverPayload[] = []
   ctx.agents.registerDriver((agentOptions: AgentOptions) => {
     const payload = agentOptions.driver as LocalDriverPayload | undefined
+    if (payload !== undefined) payloads.push(payload)
     return new ReplyDriver(ctx, payload?.record)
   })
   const persistence = options.persist === true
@@ -113,8 +120,9 @@ async function boot(options: { readonly persist?: boolean } = {}): Promise<Boote
     route: { provider: 'stub', model: 'stub-1' },
     home,
     root: home,
+    ...(options.defaultMode === undefined ? {} : { defaultMode: options.defaultMode }),
   })
-  return { ctx, home, provider, persistence }
+  return { ctx, home, provider, payloads, persistence }
 }
 
 /**
@@ -131,40 +139,66 @@ function cleanup(app: Booted, ...handles: AgentHandle[]): () => Promise<void> {
   }
 }
 
-test('1) 默认子 preset 写入后读回；写不存在的 preset 会报错', async (t) => {
-  const app = await boot()
-  t.after(cleanup(app))
+/** 写一个自定义模式文件。 */
+async function writeModeFile(home: string, id: string, prompt: string): Promise<void> {
+  await mkdir(join(home, 'modes'), { recursive: true })
+  await writeFile(join(home, 'modes', `${id}.md`), [
+    '---',
+    `id: ${id}`,
+    `description: ${id} mode`,
+    'capabilities:',
+    '  model:',
+    '    required: true',
+    'organization: single',
+    '---',
+    '',
+    prompt,
+    '',
+  ].join('\n'), 'utf8')
+}
 
-  await writePreset(app.home, 'reader', '# reader\n')
-  await writeDefaultChildPreset(app.home, 'reader')
-  assert.equal(await readDefaultChildPreset(app.home), 'reader')
-
-  await writeDefaultChildPreset(app.home, undefined)
-  assert.equal(await readDefaultChildPreset(app.home), undefined)
-
-  await assert.rejects(writeDefaultChildPreset(app.home, 'missing'), /not found/)
-})
-
-test('2) start 不传 preset 时用 subagent.json 的默认值，传入时以传入为准', async (t) => {
+test('1) 没有请求模式时用内置 react，并把 mode 与 prompt 交给子 agent 绑定', async (t) => {
   const app = await boot()
   const parent = await app.ctx.agents.create({})
   t.after(cleanup(app, parent))
 
-  await writePreset(app.home, 'reader', '# reader\n')
-  await writePreset(app.home, 'writer', '# writer\n')
-  await writeDefaultChildPreset(app.home, 'reader')
+  const run = await app.provider.start({ parent: parent.agent, prompt: 'hi', depth: 1 })
+  assert.equal((await run.result).content, 'reply:hi')
+  assert.equal(app.payloads.at(-1)?.mode?.id, 'react')
+  assert.match(app.payloads.at(-1)?.systemPrompt ?? '', /Work step by step/)
+  await run.child.dispose()
+})
+
+test('2) provider.defaultMode 决定子模式；start 的 mode 覆盖缺省', async (t) => {
+  const app = await boot({ defaultMode: 'chat' })
+  const parent = await app.ctx.agents.create({})
+  t.after(cleanup(app, parent))
 
   const fallback = await app.provider.start({ parent: parent.agent, prompt: 'hi', depth: 1 })
-  assert.equal(fallback.preset, 'reader')
-  assert.equal((await fallback.result).content, 'reply:hi')
+  await fallback.result
+  assert.equal(app.payloads.at(-1)?.mode?.id, 'chat')
   await fallback.child.dispose()
 
-  const explicit = await app.provider.start({ parent: parent.agent, prompt: 'hi', depth: 1, preset: 'writer' })
-  assert.equal(explicit.preset, 'writer')
+  await writeModeFile(app.home, 'review', 'Review the diff.')
+  const explicit = await app.provider.start({ parent: parent.agent, prompt: 'hi', depth: 1, mode: 'review' })
+  await explicit.result
+  assert.equal(app.payloads.at(-1)?.mode?.id, 'review')
+  assert.match(app.payloads.at(-1)?.systemPrompt ?? '', /Review the diff\./)
   await explicit.child.dispose()
 })
 
-test('3) start 创建的子 agent 有独立 record，销毁后 record 从 ctx.records 移除', async (t) => {
+test('3) 未知模式让这次 start 失败关闭，不静默回落到 react', async (t) => {
+  const app = await boot({ defaultMode: 'missing-mode' })
+  const parent = await app.ctx.agents.create({})
+  t.after(cleanup(app, parent))
+
+  await assert.rejects(
+    () => app.provider.start({ parent: parent.agent, prompt: 'hi', depth: 1 }),
+    /unknown agent mode "missing-mode"/,
+  )
+})
+
+test('4) start 创建的子 agent 有独立 record，销毁后 record 从 ctx.records 移除', async (t) => {
   const app = await boot()
   const parent = await app.ctx.agents.create({})
   t.after(cleanup(app, parent))
@@ -182,7 +216,7 @@ test('3) start 创建的子 agent 有独立 record，销毁后 record 从 ctx.re
   assert.deepEqual(app.ctx.records.list(), [])
 })
 
-test('4) 多轮 send 追加输入并返回新的结果，内容取 record 最后一条 assistant', async (t) => {
+test('5) 多轮 send 追加输入并返回新的结果，内容取 record 最后一条 assistant', async (t) => {
   const app = await boot()
   const parent = await app.ctx.agents.create({})
   t.after(cleanup(app, parent))
@@ -202,13 +236,12 @@ test('4) 多轮 send 追加输入并返回新的结果，内容取 record 最后
   await run.child.dispose()
 })
 
-test('5) 子会话 meta 记录 parent 父会话 id 与 preset 名', async (t) => {
+test('6) 子会话 meta 记录 parent 父会话 id 与 mode id', async (t) => {
   const app = await boot({ persist: true })
   const parent = await app.ctx.agents.create({})
   t.after(cleanup(app, parent))
   const persistence = app.persistence
   assert.ok(persistence !== undefined)
-  await writePreset(app.home, 'reader', '# reader\n')
   const parentSession = await persistence.open()
 
   const run = await app.provider.start({
@@ -216,7 +249,7 @@ test('5) 子会话 meta 记录 parent 父会话 id 与 preset 名', async (t) =>
     prompt: 'kid',
     depth: 1,
     parentSessionId: parentSession.sessionId,
-    preset: 'reader',
+    mode: 'chat',
   })
   await run.result
   await persistence.flush()
@@ -225,12 +258,13 @@ test('5) 子会话 meta 记录 parent 父会话 id 与 preset 名', async (t) =>
   const child = sessions.find((session) => session.title?.startsWith('subagent '))
   assert.ok(child !== undefined, '子会话应出现在会话列表里')
   assert.equal(child.parent, parentSession.sessionId)
-  assert.equal(child.preset, 'reader')
+  const meta = await readSessionMeta(app.home, child.id)
+  assert.equal(meta.mode, 'chat')
   await run.child.dispose()
   await persistence.flush()
 })
 
-test('6) 子会话 JSONL 收录子 agent 的消息事件', async (t) => {
+test('7) 子会话 JSONL 收录子 agent 的消息事件', async (t) => {
   const app = await boot({ persist: true })
   const parent = await app.ctx.agents.create({})
   t.after(cleanup(app, parent))
@@ -250,7 +284,7 @@ test('6) 子会话 JSONL 收录子 agent 的消息事件', async (t) => {
   await persistence.flush()
 })
 
-test('7) 子 agent 的 scope 父链指向父 agent 的 scope', async (t) => {
+test('8) 子 agent 的 scope 父链指向父 agent 的 scope', async (t) => {
   const app = await boot()
   const parent = await app.ctx.agents.create({})
   t.after(cleanup(app, parent))
@@ -259,70 +293,5 @@ test('7) 子 agent 的 scope 父链指向父 agent 的 scope', async (t) => {
   await run.result
   // 比较 key 而不是 Scope 实例：断言失败时基本信息可读，不会去 inspect cordis context。
   assert.equal(scopeOf(run.child.agent.ctx)?.parent?.key, scopeOf(parent.agent.ctx)?.key)
-  await run.child.dispose()
-})
-
-test('8) preset tools.allow 限制子 agent 的 scopedTools：未允许的工具不可见也不可执行', async (t) => {
-  const app = await boot()
-  const parent = await app.ctx.agents.create({})
-  t.after(cleanup(app, parent))
-  app.ctx.tools.declare({
-    name: 'read-tool',
-    description: 'read',
-    parameters: { type: 'object' },
-    execute: () => ({ content: 'read' }),
-  })
-  app.ctx.tools.declare({
-    name: 'write-tool',
-    description: 'write',
-    parameters: { type: 'object' },
-    execute: () => ({ content: 'write' }),
-  })
-  await writePreset(app.home, 'limited', '---\ntools:\n  allow: [read-tool]\n---\nlimited child\n')
-
-  const run = await app.provider.start({ parent: parent.agent, prompt: 'hi', depth: 1, preset: 'limited' })
-  await run.result
-  const scoped = run.child.agent.scopedTools
-  assert.ok(scoped !== undefined)
-  assert.deepEqual(scoped.schemas().map((schema) => schema.name), ['read-tool'])
-
-  const execution = await scoped.execute([
-    { callId: 'c1', name: 'read-tool', arguments: '{}' },
-    { callId: 'c2', name: 'write-tool', arguments: '{}' },
-  ])
-  assert.equal(execution.results[0]?.isError, false)
-  assert.equal(execution.results[0]?.content, 'read')
-  assert.equal(execution.results[1]?.isError, true)
-  assert.match(execution.results[1]?.content ?? '', /not available in this scope/)
-  await run.child.dispose()
-})
-
-test('9) preset readOnlyTools 只放行只读工具', async (t) => {
-  const app = await boot()
-  const parent = await app.ctx.agents.create({})
-  t.after(cleanup(app, parent))
-  app.ctx.tools.declare({
-    name: 'read_file',
-    description: 'read',
-    parameters: { type: 'object' },
-    execute: () => ({ content: 'read' }),
-  })
-  app.ctx.tools.declare({
-    name: 'write_file',
-    description: 'write',
-    parameters: { type: 'object' },
-    execute: () => ({ content: 'write' }),
-  })
-  await writePreset(app.home, 'locked', '---\nreadOnlyTools: true\n---\nread only child\n')
-
-  const run = await app.provider.start({ parent: parent.agent, prompt: 'hi', depth: 1, preset: 'locked' })
-  await run.result
-  const scoped = run.child.agent.scopedTools
-  assert.ok(scoped !== undefined)
-  assert.deepEqual(scoped.schemas().map((schema) => schema.name), ['read_file'])
-
-  const execution = await scoped.execute([{ callId: 'c1', name: 'write_file', arguments: '{}' }])
-  assert.equal(execution.results[0]?.isError, true)
-  assert.match(execution.results[0]?.content ?? '', /not available in this scope/)
   await run.child.dispose()
 })

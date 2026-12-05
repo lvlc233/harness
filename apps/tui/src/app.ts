@@ -117,6 +117,8 @@ export interface TuiState {
   readonly provider: string
   /** 生效的模型名。 */
   readonly model: string
+  /** 会话的 Agent 模式 id；harness 没给出时省略（不显示假占位）。 */
+  readonly mode?: string
   /** 当前（或最近一轮）已开始的 step 数；还没收到 `step/start` 时是 0。 */
   readonly step: number
   /** 对话区条目，按发生顺序。 */
@@ -153,6 +155,8 @@ export interface TuiIdentity {
   readonly provider: string
   /** 生效的模型。 */
   readonly model: string
+  /** 会话的 Agent 模式 id；缺省时不显示模式段。 */
+  readonly mode?: string
   /** 终端列数。 */
   readonly cols: number
   /** 终端行数。 */
@@ -294,6 +298,7 @@ export function initialState(identity: TuiIdentity): TuiState {
     cwd: identity.cwd,
     provider: identity.provider,
     model: identity.model,
+    ...(identity.mode === undefined ? {} : { mode: identity.mode }),
     step: 0,
     entries: [],
     input: '',

@@ -1,6 +1,6 @@
 /**
  * 组装选项唯一合成点的契约测试：`resolveHarnessOptions()` 的三层顺序、
- * preset 与 route 的边界、以及 `assembleHarnessOptions()` 对 `{ profile }` 的补齐。
+ * mode 与 route 的边界、以及 `assembleHarnessOptions()` 对 `{ profile }` 的补齐。
  *
  * 这里只测纯函数，不建 harness：入口一致性在
  * `apps/cli/tests/entry-consistency.spec.ts`。
@@ -47,13 +47,12 @@ test('2) profile 行是底层：route / generation / retries / sandbox 都从 ro
   assert.equal(options.profile?.name, 'demo')
 })
 
-test('3) settings 压过 profile：provider / model / preset / cwd', () => {
+test('3) settings 压过 profile：provider / model / cwd', () => {
   const options = resolveHarnessOptions({
     profile: demoProfile(),
-    settings: { provider: 'openai', model: 'gpt-y', preset: 'review', cwd: '/settings/cwd' },
+    settings: { provider: 'openai', model: 'gpt-y', cwd: '/settings/cwd' },
   })
   assert.deepEqual(options.route, { provider: 'openai', model: 'gpt-y' })
-  assert.equal(options.preset, 'review')
   assert.equal(options.cwd, '/settings/cwd')
 })
 
@@ -79,16 +78,10 @@ test('4) 显式输入压过 settings 与 profile：route / generation 逐字段 
   assert.equal(options.cwd, '/flag/cwd')
 })
 
-test('5) preset 让 profile 的 route 行让位，显式 provider/model 仍压过 preset', () => {
-  const suppressed = resolveHarnessOptions({ profile: demoProfile(), explicit: { preset: 'review' } })
-  assert.equal(suppressed.route, undefined)
-  assert.equal(suppressed.preset, 'review')
-
-  const explicitRoute = resolveHarnessOptions({
-    profile: demoProfile(),
-    explicit: { preset: 'review', provider: 'deepseek', model: 'deepseek-chat' },
-  })
-  assert.deepEqual(explicitRoute.route, { provider: 'deepseek', model: 'deepseek-chat' })
+test('5) 显式 mode 进入合成结果，不改变 route 的逐层回落', () => {
+  const options = resolveHarnessOptions({ profile: demoProfile(), explicit: { mode: 'chat' } })
+  assert.equal(options.mode, 'chat')
+  assert.deepEqual(options.route, { provider: 'anthropic', model: 'claude-x' })
 })
 
 test('6) 没有 settings 与 settings 为空对象等价（Web / SDK / headless 的语义）', () => {

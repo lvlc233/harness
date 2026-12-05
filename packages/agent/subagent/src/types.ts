@@ -35,6 +35,13 @@ export interface SubagentProviderRequest {
   readonly depth: number
   /** 子 agent 的模型覆盖。 */
   readonly route?: { readonly provider?: string; readonly model?: string }
+  /**
+   * 子 agent 的 Agent 模式 id；省略时用 provider 的 `defaultMode`。
+   *
+   * 模式是能力组织契约，provider 按 home 解析它（`<home>/modes/<id>.md` 覆盖
+   * 内置）；这里只传 id，不传模式对象。
+   */
+  readonly mode?: string
   /** 父会话 id；用于子会话元数据。 */
   readonly parentSessionId?: string
 }
@@ -103,6 +110,8 @@ export interface StartActivationOptions {
   readonly provider?: string
   /** 子 agent 的模型覆盖。 */
   readonly route?: { readonly provider?: string; readonly model?: string }
+  /** 子 agent 的 Agent 模式 id；省略时用 provider 的 `defaultMode`。 */
+  readonly mode?: string
   /** 父会话 id；用于子会话元数据。 */
   readonly parentSessionId?: string
 }

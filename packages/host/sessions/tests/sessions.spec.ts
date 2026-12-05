@@ -12,11 +12,13 @@ import type { SessionTarget } from '../src/index.ts'
  * 造一个最小 harness 记录。
  * @param sessionId - 会话 id。
  * @param disposed - 释放记录。
+ * @param modeId - 会话的 Agent 模式 id；缺省 `react`。
  * @returns 伪装成 Harness 的对象。
  */
-function fake(sessionId: string, disposed: string[]): Harness {
+function fake(sessionId: string, disposed: string[], modeId = 'react'): Harness {
   return {
     sessionId,
+    mode: { id: modeId },
     async dispose() {
       disposed.push(sessionId)
     },
@@ -66,16 +68,21 @@ test('2) 初始 harness 不需要 create，新会话获得生成 id', async () =
   assert.deepEqual(disposed, ['initial', 'generated'])
 })
 
-test('3) 切换目标可以携带 preset', async () => {
+test('3) 切换目标可以携带 mode，已打开的会话不允许换模式', async () => {
   const disposed: string[] = []
   const targets: SessionTarget[] = []
   const host = new SessionHost({
     async create(target) {
       targets.push(target)
-      return fake(target.sessionId ?? 'new', disposed)
+      return fake(target.sessionId ?? 'new', disposed, target.mode ?? 'react')
     },
   })
-  await host.switch({ preset: 'reader' })
-  assert.deepEqual(targets[0], { preset: 'reader' })
+  await host.switch({ mode: 'chat' })
+  assert.deepEqual(targets[0], { mode: 'chat' })
+  // 已打开的会话带着自己的模式：请求另一个模式必须失败关闭，不假装切换。
+  await assert.rejects(() => host.switch({ sessionId: 'new', mode: 'react' }), /already open with mode "chat"/)
+  // 同一个模式再切回来是纯切换。
+  const again = await host.switch({ sessionId: 'new', mode: 'chat' })
+  assert.equal(again.mode.id, 'chat')
   await host.dispose()
 })

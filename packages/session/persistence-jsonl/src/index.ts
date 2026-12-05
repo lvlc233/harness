@@ -278,6 +278,7 @@ export async function forkSession(
       ...(meta.provider === undefined ? {} : { provider: meta.provider }),
       ...(meta.model === undefined ? {} : { model: meta.model }),
       ...(meta.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
+      ...(meta.mode === undefined ? {} : { mode: meta.mode }),
       ...(meta.plan === undefined ? {} : { plan: meta.plan }),
       // 预算随会话状态一起继承：fork 的前缀用量也算进新会话的累计。
       ...(meta.budget === undefined ? {} : { budget: meta.budget }),

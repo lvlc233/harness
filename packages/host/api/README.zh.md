@@ -1,4 +1,4 @@
----
+﻿---
 description: "运行中 harness 的 HTTP API：chat SSE、附件、会话与轮次查询；不拥有页面、端口或组装。"
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/host-api` 把 `Harness` 变成 `/api/*` 的请求处理器。它拥有 chat SSE、附件上传、会话/轮次查询、鉴权检查与单轮并发；不拥有端口、页面或 harness 的组装方式。Web host、桌面外壳或测试服务器可以复用同一套 API。
+`@new-harness/host-api` 把 `Harness` 变成 `/api/*` 的请求处理器。它拥有 chat SSE、附件上传、会话/轮次查询、Agent 模式的列出与编辑、鉴权检查与单轮并发；不拥有端口、页面或 harness 的组装方式。Web host、桌面外壳或测试服务器可以复用同一套 API。
 
 ## Table of Contents
 
@@ -37,8 +37,12 @@ createServer((request, response) => { void api.handle(request, response) }).list
 
 路由：
 
-- `GET /api/session` → `{ sessionId, home, selection, plan }`（会话有 token 预算时额外带 `budget` 与 `usage`）；`selection` 是该会话当前的 `{ provider, model, reasoningEffort? }`，`plan` 是计划是否激活；
-- `POST /api/session`，body `{ sessionId?, budget? }` → 在提供 `switchSession` 时切换或新建会话。`budget` 在切换前校验，给了就通过 `Harness.setBudget()` 应用到新会话（写进它的会话头）；响应是宿主的切换结果，带预算时额外带 `budget`/`usage`。坏预算 `400`；
+- `GET /api/session` → `{ sessionId, home, selection, plan, mode }`（会话有 token 预算时额外带 `budget` 与 `usage`）；`selection` 是该会话当前的 `{ provider, model, reasoningEffort? }`，`plan` 是计划是否激活，`mode` 是会话的 Agent 模式 id；
+- `POST /api/session`，body `{ sessionId?, mode?, budget? }` → 在提供 `switchSession` 时切换或新建会话。`mode` 是 Agent 模式 id，只在**创建**会话时生效：已打开的会话带着自己的模式，请求另一个模式返回 `400`（核心没有运行时的 `setMode`）；空串 `mode` 也是 `400`。`budget` 在切换前校验，给了就通过 `Harness.setBudget()` 应用到新会话（写进它的会话头）；响应是宿主的切换结果，带预算时额外带 `budget`/`usage`；
+- `GET /api/modes` → `{ modes: [{ id, description?, builtin }] }`（提供 `listModes` 时）。列表行只给 id、描述与「是否被同名文件覆盖」，能力/组织/策略在详情路由里；
+- `GET /api/modes/<id>` → `{ mode, builtin, content }`（提供 `readMode` 时）：`mode` 是模式本体（`id`、可选 `description`/`prompt`、`capabilities`、`organization`、可选 `policies`；不含模型、工具名或拓扑），`builtin` 表示是否有同名文件覆盖内置模式，`content` 是文件原文（内置模式没有文件时是规范化文本）。未知 id `404`，文件坏掉 `500`；
+- `POST /api/modes/validate`，body `{ id, content }` → `{ ok: true, mode }`（提供 `validateMode` 时）；文本不合法或 id 不一致 `400 { ok: false, error }`（校验在宿主，这里只做路由）；
+- `POST /api/modes`，body `{ id, content }` → `{ mode }`（提供 `saveMode` 时）；`DELETE /api/modes/<id>` → `{ deleted }`（提供 `deleteMode` 时）：没有文件的内置模式删不掉并回 `false`；覆盖内置的文件删掉后回落到内置版本；
 - `POST /api/session/budget`，body `{ budget: { maxTotalTokens, maxInputTokens?, maxOutputTokens? } | null }` → `{ sessionId, budget?, usage }`：设置或清除会话预算（`null` 清除）。缺 `budget`、未知字段、缺 `maxTotalTokens` 或非正整数 `400`；写会话头失败 `500`；
 - `POST /api/session/model`，body `{ provider, model, reasoningEffort? }` → `{ selection }`：切换既有会话的模型选择。缺 `provider`/`model`、或 `reasoningEffort` 为空串时 `400`；会话没打开时 `404`；写会话头失败时 `500`。运行中允许切换：切换从下一次模型请求生效，正在流式执行的请求保持启动时的选择；
 - `POST /api/session/plan`，body `{ active: boolean }` → `{ sessionId, plan }`：切换会话的计划。`active` 不是布尔值 `400`，会话没打开 `404`，写会话头失败 `500`。运行中允许切换：从下一次请求生效（系统提示词多/少一段计划策略；工具目录不变）；
@@ -51,7 +55,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `GET /api/tasks` → `{ schemaVersion, available, tasks }`：调用会话可见的持久任务（自己的加无主），更新时间从新到旧；本 harness 没挂任务库时 `available: false`；
 - `POST /api/tasks`，body `{ title, instruction, kind? }` → `{ task }`（`pending`）；字段缺失/类型不对 `400`，没挂 `@new-harness/tasks` 的 harness `501`；
 - `POST /api/tasks/<id>/start|retry|cancel` → 转换后的 `{ task }`。`start` 只接受 pending，`retry` 只接受 failed/interrupted/cancelled，`cancel` 只接受 pending/running；非法转换 `409`，未知或不可见 id `404`。这些 HTTP 路由是用户显式操作，不询问审批；模型工具 `task_start` / `task_retry` 才会走 `ctx.approval`；
-- `GET /api/sessions` → `{ sessions }`（提供 `listSessions` 时）；`GET /api/sessions/search?q=<text>&limit=<n>` → `{ query, limit?, results }`（提供 `searchSessions` 时）：`q` 必填且非空，`limit` 必须是正整数；搜索语义与坏行报告由 `@new-harness/session-query` 定义，非法参数 `400`；
+- `GET /api/sessions` → `{ sessions }`（提供 `listSessions` 时，行内可带 `mode`：会话的 Agent 模式 id）；`GET /api/sessions/search?q=<text>&limit=<n>` → `{ query, limit?, results }`（提供 `searchSessions` 时）：`q` 必填且非空，`limit` 必须是正整数；搜索语义与坏行报告由 `@new-harness/session-query` 定义，非法参数 `400`；
 - `GET /api/trace?sessionId=<id>` → `{ schemaVersion: 1, sessionId, trace }`（提供 `trace` 时）：省略 `sessionId` 用当前会话；未知会话 `404`，构建失败 `500` 且带 `error`，显式空 `sessionId` 是 `400`；trace 的 turn/step/model/tool 形状由 `@new-harness/session-trace` 定义；
 - `GET /api/plugins` → `{ plugins }`（提供 `listPlugins` 时）：每行 `name`、`version?`、`status?`（loaded/failed/disabled/blocked）、`error?`、`kind?`（package/legacy）、`description?`、`dependencies?`；
 - `POST /api/plugins/reload|enable|disable`，body `{ name }` → 对应插件状态/动作（提供回调时）；`POST /api/plugins/install`，body `{ path }` → `{ plugin }`：从本地目录安装插件包（提供 `installPlugin` 时）；`POST /api/plugins/remove`，body `{ name }` → `{ removed }`（提供 `removePlugin` 时）。body 非法 `400`，插件层的依赖/清单错误会作为 `400` 的 `error` 返回；
@@ -63,7 +67,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `POST /api/approval`，body `{ id, allow }` → `{ resolved }`（提供 broker 时）。同一份挂起表同时服务命令审批与计划评审：命令提示带 `command`/`cwd`，计划评审提示带 `kind: 'plan'` 与计划原文，两种都用 `allow: true` 表示允许/批准。body 按 JSON 解析（格式错 → `400`）；挂起项绑定了会话时，请求必须用 `x-session-id`（或 `?sessionId=`）带上同一会话。id 是随机 UUID，不是自增序号。跨站写在进入这个处理器之前已被拒绝（见 host README 的威胁模型）；这里不再检查 content-type，因为 Origin 层已经覆盖浏览器的表单提交；
 - `GET /api/status` → 宿主状态载荷（提供 `status` 时）；`plan` 字段存在时表示当前会话的计划；当前会话有 token 预算时，响应额外带 `budget` 与 `usage`（`{ inputTokens, outputTokens, totalTokens }`）——没设预算的宿主保持旧形状；
 - `GET /api/models` → 宿主模型目录（提供 `models` 时）：`{ schemaVersion, default, primaryRoutes, selection?, providers?, llmWarnings? }`，其中 `selection` 是当前会话的模型选择（与 `default` 不同：`default` 是配置面的默认路由），`providers` 为 `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`，`llmWarnings` 为该 profile 的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时是空数组）；宿主把自己的 LLM 注册表与配置诊断投影成这两个形状，没有对应信息时省略 `providers`/`llmWarnings`；
-- `GET /api/usage` → `{ schemaVersion, sessionId, calls, inputTokens, outputTokens, currency?, total?, models, byNode, unknownCalls }`（提供 `usage` 时）。没有价格条目的模型不给 `total`，调用数计进 `unknownCalls`；
+- `GET /api/usage` → `{ schemaVersion, sessionId, calls, inputTokens, outputTokens, currency?, total?, models, unknownCalls }`（提供 `usage` 时）。没有价格条目的模型不给 `total`，调用数计进 `unknownCalls`；用量只按模型汇总——旧的按构成节点行随 preset 设计一起删除；
 - `GET /api/history` → `{ turns }`，取自宿主的 `history` 回调；
 - `GET /api/tree?path=<dir>` → 一层目录（`entries`、`truncated`，提供 `tree` 时）；
 - `GET /api/file?path=<file>` → `{ text }`（提供 `file` 时）。

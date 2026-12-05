@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
+  Workflow,
   X,
   Zap,
 } from 'lucide-react'
@@ -26,6 +27,7 @@ import { useUIStore } from '@new-harness/client-ui-core/store'
 import type { SettingsTab } from '@new-harness/client-ui-core/types'
 import { readSessionBudget, writeSessionBudget } from '@new-harness/client-ui-core/harness-runtime'
 import { BudgetPanel } from './BudgetPanel.tsx'
+import { ModesPanel } from './ModesPanel.tsx'
 import { INITIAL_BUDGET_STATE, budgetReducer } from './budget-view.ts'
 import type { SessionBudgetStatus } from '@new-harness/client-ui-core/harness-runtime'
 import { compactNumber, downloadText, formatTokens, statusLabel } from '@new-harness/client-ui-core/format'
@@ -37,6 +39,7 @@ const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Settings2; titl
   { id: 'general', label: '常规', icon: Settings2, title: '常规', description: '语言、默认工作区与启动行为。' },
   { id: 'appearance', label: '外观', icon: Palette, title: '外观', description: '主题、强调色、信息密度与动效。' },
   { id: 'models', label: '模型', icon: Cpu, title: '模型', description: '本地服务提供的模型目录，只读展示。' },
+  { id: 'modes', label: '模式', icon: Workflow, title: '模式', description: '能力组织契约：能力类型、组织方式、默认策略与提示词。内置模式只读。' },
   { id: 'budget', label: '预算', icon: Gauge, title: '会话预算', description: '当前会话的 token 预算与累计用量；只影响活动会话。' },
   { id: 'permissions', label: '权限与沙箱', icon: Shield, title: '权限与沙箱', description: '决定 Harness 可以执行什么，以及何时需要你的批准。' },
   { id: 'shortcuts', label: '快捷键', icon: Keyboard, title: '键盘快捷键', description: '不用离开键盘就能完成的操作。' },
@@ -179,6 +182,7 @@ export function SettingsModal() {
             {tab === 'general' && <GeneralSection />}
             {tab === 'appearance' && <AppearanceSection />}
             {tab === 'models' && <ModelsSection />}
+            {tab === 'modes' && <ModesPanel />}
             {tab === 'budget' && <BudgetSection />}
             {tab === 'permissions' && <PermissionsSection />}
             {tab === 'shortcuts' && <ShortcutsSection />}

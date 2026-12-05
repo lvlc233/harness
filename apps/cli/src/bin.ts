@@ -42,6 +42,7 @@ import { SETTING_KEYS, loadSettings, saveSettings, unsetSetting } from '@new-har
 import { expandCommand, findCommand, loadCommands } from '@new-harness/command'
 import type { Settings } from '@new-harness/settings'
 import { harnessOptionsFromProfile } from './harness-options.ts'
+import { readDefaultMode, runModes } from './modes.ts'
 import { KNOWN_COMMANDS, parseArgs, shadowedProfileWarning } from './args.ts'
 import { foldJobHistory, liveJobsOf, renderJobHistory, renderLiveJobs } from './jobs.ts'
 import { pluginHostOf, renderPlugins } from './plugins.ts'
@@ -198,6 +199,8 @@ function createEntryHosts(): EntryHosts {
       const token = entryArg(ctx.args, '--token')
       const model = entryArg(ctx.args, '--model')
       const title = entryArg(ctx.args, '--title')
+      // `--mode` 优先，其次 `modes use` 记下的缺省；都只是新会话的创建选择。
+      const mode = entryArg(ctx.args, '--mode') ?? await readDefaultMode(ctx.dataHome)
       const host = await startWebHost({
         home: ctx.baseHome,
         cwd: ctx.cwd,
@@ -205,6 +208,7 @@ function createEntryHosts(): EntryHosts {
         ...(port === undefined ? {} : { port }),
         ...(token === undefined ? {} : { token }),
         ...(model === undefined ? {} : { route: { provider: 'deepseek', model } }),
+        ...(mode === undefined ? {} : { mode }),
         ...(title === undefined ? {} : { title }),
         ...(ctx.args.includes('--yes') ? { yes: true } : {}),
         ...(process.env.TAVILY_API_KEY !== undefined
@@ -233,10 +237,12 @@ function createEntryHosts(): EntryHosts {
       if (prompt === '') {
         throw new Error('headless entry needs a prompt, e.g. dsh <profile> "explain the build"')
       }
+      const mode = entryArg(ctx.args, '--mode') ?? await readDefaultMode(ctx.dataHome)
       const result = await runHeadless(prompt, {
         home: ctx.dataHome,
         cwd: ctx.cwd,
         profile: ctx.profile,
+        ...(mode === undefined ? {} : { mode }),
       })
       if (result.text.length > 0) stdout.write(result.text + '\n')
     },
@@ -354,6 +360,11 @@ async function main(): Promise<void> {
       ...(bundle.sessionRows ?? []),
     ])
     stdout.write(dumpConfigSchema(schemaRows) + '\n')
+    return
+  }
+  if (parsed.command === 'modes') {
+    // `modes` 只读模式文件与内置模式；`use` 只写缺省模式文件，不打开会话。
+    process.exitCode = await runModes(parsed, dataHome, (text) => stdout.write(text))
     return
   }
   if (parsed.command === 'profile') {
@@ -628,7 +639,10 @@ async function main(): Promise<void> {
     for (const session of sessions) {
       const time = new Date(session.updatedAt).toISOString().replace('T', ' ').slice(0, 19)
       const parent = session.parent === undefined ? '' : `  parent=${session.parent}`
-      stdout.write(`${time}  ${session.id}  ${session.title ?? session.preview ?? '(no preview)'}${parent}\n`)
+      // 模式 id 从会话头读：会话列表行本身不带模式（fork/resume 都以头部为准）。
+      const meta = await readSessionMeta(dataHome, session.id).catch(() => undefined)
+      const mode = meta?.mode === undefined ? '' : `  [${meta.mode}]`
+      stdout.write(`${time}  ${session.id}  ${session.title ?? session.preview ?? '(no preview)'}${mode}${parent}\n`)
     }
     return
   }
@@ -886,7 +900,13 @@ async function main(): Promise<void> {
     }
     return
   }
-  const baseOptions = harnessOptionsFromProfile(parsed, dataHome, settings, profile)
+  // `modes use` 记下的缺省模式：显式 `--mode` 永远优先，其次是这个文件，最后是
+  // core 的缺省（内置 react）。缺省模式只影响新会话的创建选择。
+  const defaultMode = parsed.mode ?? await readDefaultMode(dataHome)
+  /** 把缺省模式补进 chat/run 的 flag 集合；显式 flag 已经赢过它。 */
+  const withDefaultMode = <T extends { readonly mode?: string }>(value: T): T =>
+    defaultMode === undefined || value.mode !== undefined ? value : { ...value, mode: defaultMode }
+  const baseOptions = harnessOptionsFromProfile(withDefaultMode(parsed), dataHome, settings, profile)
   if (parsed.command === 'run') {
     const result = await runOnce(parsed.prompt, {
       ...baseOptions,
@@ -955,7 +975,7 @@ async function main(): Promise<void> {
    */
   const createChatHarness = async (resolved: ResolvedProfile, sessionId?: string): Promise<Harness> =>
     await createHarness({
-      ...harnessOptionsFromProfile(chatArgs, dataHome, settings, resolved),
+      ...harnessOptionsFromProfile(withDefaultMode(chatArgs), dataHome, settings, resolved),
       ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
       ...(sessionId === undefined ? {} : { sessionId }),
       ask: async (request) => {

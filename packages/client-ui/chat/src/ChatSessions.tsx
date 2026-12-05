@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { createPortal } from 'react-dom'
 import {
   ChevronDown,
+  Cpu,
   Download,
   FolderPlus,
   GitFork,
@@ -20,7 +21,7 @@ import { relativeTime } from '@new-harness/client-ui-core/format'
 import { modKey } from '@new-harness/client-ui-core/platform'
 import type { Session } from '@new-harness/client-ui-core/types'
 import { ConfirmDialog } from '@new-harness/client-ui-kit/ConfirmDialog'
-import { MenuItem } from '@new-harness/client-ui-kit/Logo'
+import { Menu, MenuItem } from '@new-harness/client-ui-kit/Logo'
 import { Modal } from '@new-harness/client-ui-kit/Modal'
 
 interface SessionMenuState {
@@ -52,6 +53,7 @@ export function ChatSessions() {
   const setOpen = useUIStore((state) => state.setSidebarOpen)
   const setActiveSession = useUIStore((state) => state.setActiveSession)
   const createSession = useUIStore((state) => state.createSession)
+  const modes = useUIStore((state) => state.modes)
   const deleteSession = useUIStore((state) => state.deleteSession)
   const renameSession = useUIStore((state) => state.renameSession)
   const togglePin = useUIStore((state) => state.togglePin)
@@ -60,6 +62,7 @@ export function ChatSessions() {
   const pushToast = useUIStore((state) => state.pushToast)
 
   const [query, setQuery] = useState('')
+  const [newMenuOpen, setNewMenuOpen] = useState(false)
   const [sessionMenu, setSessionMenu] = useState<SessionMenuState | null>(null)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -172,15 +175,56 @@ export function ChatSessions() {
           </button>
         </div>
 
-        <button type="button" className="session-new" onClick={() => createSession()}>
-          <span className="plus">
-            <Plus size={13} strokeWidth={2.2} />
-          </span>
-          新建会话
-          <span className="session-new-hint truncate" title={activeProject?.path}>
-            {activeProject?.name}
-          </span>
-        </button>
+        <div style={{ display: 'flex', gap: 4, alignItems: 'stretch' }}>
+          <button type="button" className="session-new" style={{ flex: 1 }} onClick={() => createSession()}>
+            <span className="plus">
+              <Plus size={13} strokeWidth={2.2} />
+            </span>
+            新建会话
+            <span className="session-new-hint truncate" title={activeProject?.path}>
+              {activeProject?.name}
+            </span>
+          </button>
+          <div className="menu-anchor">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="按模式新建会话"
+              title="按模式新建会话"
+              onClick={() => setNewMenuOpen((open) => !open)}
+            >
+              <ChevronDown size={13} />
+            </button>
+            <Menu open={newMenuOpen} onClose={() => setNewMenuOpen(false)} align="left" width={252}>
+              <div className="menu-label">按模式新建会话</div>
+              <MenuItem
+                icon={<Plus size={14} />}
+                onClick={() => {
+                  createSession()
+                  setNewMenuOpen(false)
+                }}
+              >
+                默认模式
+              </MenuItem>
+              {modes.map((mode) => (
+                <MenuItem
+                  key={mode.id}
+                  icon={<Cpu size={14} />}
+                  hint={mode.builtin ? '内置' : undefined}
+                  onClick={() => {
+                    createSession(undefined, mode.id)
+                    setNewMenuOpen(false)
+                  }}
+                >
+                  {mode.id}
+                </MenuItem>
+              ))}
+              {modes.length === 0 && (
+                <div className="menu-foot" role="note">还没有读到模式列表；先发消息会用服务端默认模式。</div>
+              )}
+            </Menu>
+          </div>
+        </div>
 
         <label className="session-search">
           <Search size={13} />
@@ -275,6 +319,15 @@ export function ChatSessions() {
                     ) : (
                       <>
                         <span className="session-title">{session.title}</span>
+                        {session.mode !== undefined && (
+                          <span
+                            className="chip mono"
+                            style={{ height: 15, padding: '0 4px', fontSize: 9.5 }}
+                            title={`模式 ${session.mode}`}
+                          >
+                            {session.mode}
+                          </span>
+                        )}
                         {session.pinned && <Pin size={10} className="session-pin" />}
                         <span className="session-time">{relativeTime(session.updatedAt)}</span>
                         <button

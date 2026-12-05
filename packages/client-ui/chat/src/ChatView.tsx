@@ -111,6 +111,9 @@ export function ChatView({ showDemoFeatures = true }: { showDemoFeatures?: boole
                   <span>{dayLabel(firstTs)}</span>
                   <i />
                   <span className="chat-date-project mono">工作区 · {project?.name}</span>
+                  {session.mode !== undefined && (
+                    <span className="chat-checkpoint mono">模式 · {session.mode}</span>
+                  )}
                   {session.checkpoint && <span className="chat-checkpoint mono">{session.checkpoint}</span>}
                 </div>
                 {session.messages.map((item) => (

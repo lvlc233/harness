@@ -58,6 +58,7 @@ await harness.dispose()
 - `profile`——`loadProfile(home, name)` 得到的 `ResolvedProfile`：`bundles` 选择加载哪些 bundle 包（空或缺省即 core → tools → host），`compose` 给它们的行打补丁（`disabled`、整行 `config`、`insert.before/after`）；被补的行在 `mount()` 里读它的 `config`（`compose` 的 config 压过对应选项，没写的字段回落到选项），应用不了的条目进 `composeWarnings`，不抛错；
 - `cwd`——文件工具的工作目录，默认 `process.cwd()`；
 - `home`——harness home，默认 `HARNESS_HOME` 或 `<cwd>/.harness`；provider 配置从这里读 `<home>/llm.json`；
+- `mode`——Agent 模式 id。`<home>/modes/<id>.md` 同名文件覆盖内置模式；内置有 `chat`（单次推理、无工具）、`react`（工具循环，缺省）与 `plan-execute`（单次计划阶段 → 工具循环执行阶段，默认计划）。模式只声明能力类型、组织方式与策略，从不出现 provider、模型名或工具名。未知 id 与坏文件在启动时失败；
 - `route`——`{ provider, model }`，默认 `deepseek/deepseek-chat`；
 - `generation`——显式 `{ reasoningEffort?, maxTokens?, temperature?, stop? }`，作为 loop 的 `controls` 传下去；`prepareCall()` 把它垫在 `llm.json` provider 默认与模型元数据之上。`stop` 没有默认层，只有调用方设了才传；
 - `apiKey`——传给 DeepSeek，默认读 `DEEPSEEK_API_KEY`；
@@ -109,13 +110,13 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 
 ## Understand the implementation
 
-`composeHarness()` 先建一份共享输入（`options`、解析后的 `cwd`/`home`、可变 `state` 袋），再确定 bundle 名——`options.profile.bundles` 非空时用它，否则用 `DEFAULT_BUNDLE_NAMES`（`@new-harness/bundle-core`、`@new-harness/bundle-tools`、`@new-harness/bundle-host`）——用 `loadBundles()` 加载，按这个顺序把 `rows`/`sessionRows` 用 `resolveComposeRows(bundles, options.profile.compose)` 展开并打补丁，最后一次 `applyRows()` 挂载。不传 profile 时这就是原来的 `core.rows` → `tools.rows` → `host.rows` 顺序，三组行之间没有重复 id，所以逐行等价。core 里的 `session` 行把要打开的会话 id 与模型路由解析进 `state`，审批与工具策略才读得到它们。provider、prompt section、插件与压缩函数都在 agent 之前挂好，所以它们在“会话之前”的列表里。profile 若不含 host bundle 就没有 `compaction` 行，`compact` 直接缺席，loop 不做历史压缩。
+`composeHarness()` 先建一份共享输入（`options`、解析后的 `cwd`/`home`、可变 `state` 袋），再确定 bundle 名——`options.profile.bundles` 非空时用它，否则用 `DEFAULT_BUNDLE_NAMES`（`@new-harness/bundle-core`、`@new-harness/bundle-tools`、`@new-harness/bundle-host`）——用 `loadBundles()` 加载，按这个顺序把 `rows`/`sessionRows` 用 `resolveComposeRows(bundles, options.profile.compose)` 展开并打补丁，最后一次 `applyRows()` 挂载。不传 profile 时这就是原来的 `core.rows` → `tools.rows` → `host.rows` 顺序，三组行之间没有重复 id，所以逐行等价。core 里的 `session` 行把要打开的会话 id、模型路由与 Agent 模式解析进 `state`，审批与工具策略才读得到它们。provider、prompt section、插件与压缩函数都在 agent 之前挂好，所以它们在“会话之前”的列表里。profile 若不含 host bundle 就没有 `compaction` 行，`compact` 直接缺席，loop 不做历史压缩。
 
-组装完成后，`createHarness()` 打开会话（`sessionId`、`resume` 时最近一个、否则新 id），新建会话时写入 provider/model 元数据，把压缩函数作为 loop driver 的 `compact`，adopt agent scope，最后用带 opened 与 agent handle 的输入应用组装出的 `sessionRows`（标题、feedback、schedule、goal——bundle 与覆盖之后剩下哪些就挂哪些）。
+组装完成后，`createHarness()` 先核对模式里那些组装层能看到、声明为 `required` 的能力确实挂着（`tools`、`attachments`、`approval`、`sandbox`；loop 每轮还会再查），再打开会话（`sessionId`、`resume` 时最近一个、否则新 id），新建会话时写入 provider/model/mode 元数据（入口显式指定的 `mode` 也会写回已有会话），创建 agent 时带上解析出的模式、把它的 `prompt` 作为 loop 绑定额外 system 文本、把压缩函数作为 `compact`，adopt agent scope，最后用带 opened 与 agent handle 的输入应用组装出的 `sessionRows`（标题、feedback、schedule、goal——bundle 与覆盖之后剩下哪些就挂哪些）。
 
-恢复已有会话时，会话头里的 provider/model 是可恢复的模型选择：core 的 `session` 行把它解析成路由（入口显式 `route` 在场时以入口为准），`createHarness()` 再把 `{ provider, model, reasoningEffort? }` 这个**可变对象**作为 `selection` 放进 loop 绑定。loop 每次构造请求前重读它，所以 `selectModel()` 原地更新即可让下一次请求换模型；它先写会话头，写失败时不改内存里的选择。正在流式执行的请求已经用启动时的选择构造好请求，不受切换影响；节点级 `provider`/`model` 仍然优先。
+恢复已有会话时，会话头里的 provider/model 是可恢复的模型选择、`mode` 是可恢复的模式：入口显式 `route` / `mode` 在场时以入口为准，否则用会话头里的值；两者都没有才回落到 `react`。`createHarness()` 再把 `{ provider, model, reasoningEffort? }` 这个**可变对象**作为 `selection` 放进 loop 绑定。loop 每次构造请求前重读它，所以 `selectModel()` 原地更新即可让下一次请求换模型；它先写会话头，写失败时不改内存里的选择。正在流式执行的请求已经用启动时的选择构造好请求，不受切换影响。
 
-计划走同一个「组装层持有状态、入口提供能力」的形状：core 的 `planning` 行创建 `ctx.planning`，`createHarness()` 在会话打开后调用 `attach(sessionId, 会话头恢复出的状态)`，把 `reviewPlan` 回调接进服务和 `exit_plan` 工具。`Harness.planning` / `setPlanning()` 是它的公开门面；切换先写会话头，再注册/撤销 `plan-policy` 段，所以下一次请求就按新状态组装。`profile` 删掉 `planning` 行时 `ctx.get('planning')` 缺席，getter 恒为 false、`setPlanning()` 明确报错。
+计划走同一个「组装层持有状态、入口提供能力」的形状：core 的 `planning` 行创建 `ctx.planning`，`createHarness()` 在会话打开后调用 `attach(sessionId, 会话头恢复出的状态 ?? mode.policies.planning)`，把 `reviewPlan` 回调接进服务和 `exit_plan` 工具。会话头里用户写过的值（`plan: true` / `plan: false`）优先；从未写过 `plan` 时由模式的 `policies.planning` 决定初始状态，所以 `plan-execute` 默认进入计划，`react` 与 `chat` 不会。`Harness.planning` / `setPlanning()` 是它的公开门面；切换先写会话头，再注册/撤销 `plan-policy` 段，所以下一次请求就按新状态组装。`profile` 删掉 `planning` 行时 `ctx.get('planning')` 缺席，getter 恒为 false、`setPlanning()` 明确报错。
 
 排队与 steering 是两条不同的路径。`Harness.queueMessage()` 把消息放进 `SessionInbox`（本进程内存里的 FIFO）：当前轮结束后按入队顺序投递，失败或取消不吞队，后面继续跑；失败的那一轮在历史里有自己的 `turn/end` outcome，宿主 stderr 还会补一条投递失败日志。`queuedMessages()` / `removeQueuedMessage()` 供入口列出与删除尚未执行的消息。队列没有 header、没有 record 条目，`dispose()` 时清空，resume 不恢复——消息真正执行时才以 `user/message`（source `queue`）进入记录。`Harness.steerMessage()` 委托 `ctx.agentLoop.steer()`：只注入正在运行的当前轮，没有进行中的轮时返回 false；它不新开轮，消息以 source `steer` 落进当前轮记录。
 
@@ -130,6 +131,7 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 - [`@new-harness/bundle-host`](../host/README.md)——环境、subagent、prompt、插件、压缩、会话之后的工具。
 - [`@new-harness/profile`](../../boot/profile/README.md)——`RowMount`、`applyRows`、`loadBundles`、`resolveComposeRows`。
 - [`@new-harness/loop`](../../agent/loop/README.md)——跑轮次的 driver。
+- [`@new-harness/mode`](../../agent/mode/README.md)——能力组织契约、内置模式与 `<home>/modes/<id>.md`。
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md)——会话文件。
 - [`@new-harness/llm-deepseek`](../../llm/deepseek/README.md)、[`@new-harness/llm-openai`](../../llm/openai/README.md)、[`@new-harness/llm-anthropic`](../../llm/anthropic/README.md)——core bundle 挂载的 provider 描述符。
 - [`@new-harness/compaction-summary`](../../compaction/summary/README.md)——基于模型的历史压缩。
@@ -138,7 +140,7 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 
 ### What the model sees
 
-一个 system section、环境块、最近一层 `AGENTS.md` 链、恢复的历史，以及所有启用行挂上的工具 schema。provider 配置永不进入 prompt：它只选端点、密钥变量名与目录元数据。
+一个 system section、环境块、最近一层 `AGENTS.md` 链、恢复的历史、模式 `prompt`（追加在组装出的 system 文本之后），以及组织方式允许的工具 schema（`single` 不声明任何工具）。provider 配置永不进入 prompt：它只选端点、密钥变量名与目录元数据。
 
 ### Token effect
 
@@ -162,9 +164,10 @@ system section、环境块、指令、对话历史与工具 schema 每一步都�
 - **计划是会话级软约束。** `setPlanning()` 只写会话头的 `plan` 并注册/撤销提示词段，不改变工具目录；`exit_plan` 必须经 `reviewPlan` 通道退出，没有通道就失败关闭。`planning` 行被 profile 删掉时 `setPlanning()` 明确报错而不是静默成功。
 - **预算是用量门，不是请求大小限制器。** 它只统计 provider 报的 `usage`，所以不报 usage 的 provider 无法被约束；它从不截断历史或估算提示词 token。累计恰好等于上限仍放行，只有严格超过才失败。它不考虑成本/货币；`budgetUsage` 从恢复出的前缀开始累计，因此 fork 会继承前缀用量。
 - **`setBudget()` 只写会话头。** 正在跑的 step 保留已经构造好的请求；新上限从下一次检查生效，已经超预算的会话在下一 step 就被拒绝。`budgetUsage` 每次读取都是新快照，计数值本身活在 loop 绑定里。
+- **模式能力检查在组装层只能尽力。** `createHarness()` 只核对有运行时 service、声明为 `required` 的能力（`tools`、`attachments`、`approval`、`sandbox`）；`memory`、`skills`、`mcp` 只有声明，由宿主行决定可用性。未知模式 id 与坏模式文件都是错误，不会静默回落。
 
 ## Dev Note
 
 这个包现在刻意很薄：它拥有 `HarnessOptions`、`Harness`、bundle 选择、compose 应用、开会话、建 agent 与 dispose。以前内联挂载的东西都在三个 bundle 里；`providers.ts` 与 `llm-config.ts` 已搬进 `@new-harness/bundle-core`。
 
-`tests/base.spec.ts` 端到端覆盖组装行为（39 条契约测试，profile 这一片没改它们——它们就是默认等价性的检查）。`tests/profile-compose.spec.ts` 补 profile 路径：只装 core 也必须能跑完一轮、`compose` 关掉 `web`/`subagents`、以及 `insert.before` 把 `todo` 与 `tool-fs` 的工具 schema 顺序翻过来。`tests/row-config.spec.ts` 端到端覆盖 config 缝：`compose` 给 `sandbox`/`compaction`/`memory`/`goal` 的 config 改变挂载结果、缺字段回落到 `HarnessOptions`、完全不写行 config 时工具集合与默认一致。`tests/llm-config.spec.ts` 用临时目录与假 descriptor 覆盖 `<home>/llm.json` 的解析、warning 路径与 apply 语义，不需要 key 也不联网。`npx tsx scripts/llm-providers.ts --json` 从种子临时 home 打印 provider 目录、合并后的模型与 warning；`--home <dir>` 可以看真实的 home。
+`tests/base.spec.ts` 端到端覆盖组装行为（默认等价性的检查）。`tests/mode.spec.ts` 覆盖模式路径：缺省 `react`、`chat` 无工具面、同名模式文件覆盖内置、`mode` 写进会话头并在 resume 时恢复、`plan-execute` 的计划默认，以及未知模式、坏文件与能力缺失的失败关闭。`tests/profile-compose.spec.ts` 补 profile 路径：只装 core 也必须能跑完一轮、`compose` 关掉 `web`/`subagents`、以及 `insert.before` 把 `todo` 与 `tool-fs` 的工具 schema 顺序翻过来。`tests/row-config.spec.ts` 端到端覆盖 config 缝：`compose` 给 `sandbox`/`compaction`/`memory`/`goal` 的 config 改变挂载结果、缺字段回落到 `HarnessOptions`、完全不写行 config 时工具集合与默认一致。`tests/llm-config.spec.ts` 用临时目录与假 descriptor 覆盖 `<home>/llm.json` 的解析、warning 路径与 apply 语义，不需要 key 也不联网。`npx tsx scripts/llm-providers.ts --json` 从种子临时 home 打印 provider 目录、合并后的模型与 warning；`--home <dir>` 可以看真实的 home。

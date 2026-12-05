@@ -1,4 +1,4 @@
-import { test } from 'node:test'
+﻿import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -56,70 +56,6 @@ async function readRequestHeaders(home: string, sessionId: string): Promise<Requ
   const events = lines.slice(1).map((line) => JSON.parse(line) as { type: string; data: RequestHeader })
   return events.filter((event) => event.type === 'request/header').map((event) => event.data)
 }
-
-test('web: a preset node keeps its pinned provider/model over the session selection', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'dsh-web-pin-'))
-  const home = join(root, 'home')
-  const cwd = join(root, 'cwd')
-  const previousDist = process.env.HARNESS_DIST
-  let host: WebHost | undefined
-  try {
-    await mkdir(join(home, 'presets'), { recursive: true })
-    await mkdir(cwd, { recursive: true })
-    await writeFile(join(home, 'presets', 'pin.md'), [
-      '---',
-      'skeleton:',
-      '  - id: pinned',
-      '    react: {}',
-      '    provider: alpha',
-      '    model: pinned-model',
-      '---',
-      'Pinned mode.',
-      '',
-    ].join('\n'))
-    process.env.HARNESS_DIST = await makeDist(root)
-
-    const requests: ChatRequest[] = []
-    const llmFactory: ProviderFactory = () => ({
-      async *stream(request: ChatRequest): AsyncGenerator<StreamEvent> {
-        requests.push(request)
-        yield { type: 'text-delta', text: 'pinned reply' }
-        yield { type: 'done', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1 } }
-      },
-    })
-
-    host = await startWebHost({ cwd, home, port: 0, route: { provider: 'alpha', model: 'base-model' }, llmFactory })
-    const created = await postJson<{ sessionId: string }>(host, '/api/session', { preset: 'pin' })
-    assert.ok(created.sessionId.length > 0)
-
-    const switched = await postJson<{ selection: { provider: string; model: string } }>(host, '/api/session/model', {
-      provider: 'beta',
-      model: 'beta-model',
-    })
-    assert.deepEqual(switched.selection, { provider: 'beta', model: 'beta-model' })
-
-    const chat = await postChat(host, 'hello pinned node')
-    assert.equal(chat.status, 200)
-    await chat.text()
-
-    assert.equal(requests.length, 1)
-    assert.deepEqual(requests[0].route, { provider: 'alpha', model: 'pinned-model' })
-
-    const models = await getJson<{ selection: { provider: string; model: string } }>(host, '/api/models')
-    assert.deepEqual(models.selection, { provider: 'beta', model: 'beta-model' })
-
-    await host.close()
-    host = undefined
-    const headers = await readRequestHeaders(home, created.sessionId)
-    assert.equal(headers.length, 1)
-    assert.equal(headers[0].provider, 'alpha')
-    assert.equal(headers[0].model, 'pinned-model')
-  } finally {
-    if (host) await host.close()
-    restoreDist(previousDist)
-    await rm(root, { recursive: true, force: true })
-  }
-})
 
 test('web: switching during an in-flight stream affects the next request only', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-web-inflight-'))

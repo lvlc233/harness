@@ -24,6 +24,7 @@ import type { BaseComposeInput, HistoryCompactor, ModelSelection, SessionCompose
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import type { ModelRoute } from '@new-harness/llm'
 import type { LoopBudgetState } from '@new-harness/loop'
+import type { AgentMode, CapabilityId } from '@new-harness/mode'
 import type { PluginInfo } from '@new-harness/plugin'
 import { join } from 'node:path'
 import { DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, applyRows, loadBundles, profileOverrides, resolveComposeRows, sandboxAccessFromConfig } from '@new-harness/profile'
@@ -50,6 +51,8 @@ import type { HarnessOptions } from '@new-harness/bundle-core'
 
 // 组装层都是同一个 ModelSelection 形状；这里原样再导出，入口不用跨包 import。
 export type { ModelSelection }
+// Agent 模式是能力组织契约；入口只需要 id 与只读快照。
+export type { AgentMode } from '@new-harness/mode'
 // 预算与会话用量是入口/宿主共用的形状，同样从这里再导出。
 export type { SessionBudget } from '@new-harness/session-persistence'
 export { normalizeSessionBudget } from '@new-harness/session-persistence'
@@ -113,6 +116,12 @@ export interface Harness {
    * 每次读取都给一份新对象：它能反映运行时切换，但调用方改它不影响会话。
    */
   readonly modelSelection: ModelSelection
+  /**
+   * 本次运行使用的 Agent 模式。
+   *
+   * 模式决定能力类型、组织方式与默认策略；它不包含 provider / 模型 / 工具名。
+   */
+  readonly mode: AgentMode
   /**
    * 切换本会话的 provider / 模型 / 推理力度。
    *
@@ -334,6 +343,29 @@ export async function composeHarness(
 }
 
 /**
+ * 校验模式声明为必需、且能在组装层观察到的能力确实由 harness 提供。
+ *
+ * 只检查有运行时 service 的能力类型（工具、附件、审批、沙箱）；记忆、技能与
+ * MCP 由对应的行/选项负责，loop 另有组织方式级的能力检查。缺能力时失败关闭，
+ * 不让模式带着缺口启动。
+ * @param ctx - 已挂载 bundle 行的 context。
+ * @param mode - 已解析的模式。
+ */
+function assertCapabilityProviders(ctx: Context, mode: AgentMode): void {
+  const required = (capability: CapabilityId): boolean => mode.capabilities[capability]?.required === true
+  const missing: string[] = []
+  if (required('tools') && ctx.get('tools') === undefined) missing.push('tools')
+  if (required('attachments') && ctx.get('attachments') === undefined) missing.push('attachments')
+  if (required('approval') && ctx.get('approval') === undefined) missing.push('approval')
+  if (required('sandbox') && ctx.get('sandbox') === undefined) missing.push('sandbox')
+  if (missing.length > 0) {
+    throw new Error(
+      `agent mode "${mode.id}" requires capabilities this harness does not provide: ${missing.join(', ')}`,
+    )
+  }
+}
+
+/**
  * 校验一次模型选择，返回规范化副本。
  *
  * 校验放在组装层而不是 loop 里，是为了让 `selectModel()` 的调用方立刻拿到明确
@@ -372,13 +404,24 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   const resolvedOptions = assembleHarnessOptions(options)
   const ctx = new Context()
   const composed = await composeHarness(ctx, resolvedOptions)
+  // 模式由 core 的 `session` 行按 home 解析（内置 + `<home>/modes/*.md`）。
+  // 没有 `session` 行就没有模式可执行：失败关闭，不猜缺省。
+  const mode = composed.input.state.mode
+  if (mode === undefined) {
+    throw new Error('agent mode was not resolved; mount the core "session" row before createHarness()')
+  }
+  assertCapabilityProviders(ctx, mode)
   const persistence = ctx.sessionPersistence
   const opened = await persistence.open(composed.requestedSession)
   if (opened.created) {
     await persistence.updateMeta(opened.sessionId, {
       provider: composed.route.provider,
       model: composed.route.model,
+      mode: mode.id,
     })
+  } else if (resolvedOptions.mode !== undefined) {
+    // 入口显式选了模式：把它写回会话头，下一次 resume 才能沿用本次选择。
+    await persistence.updateMeta(opened.sessionId, { mode: mode.id })
   }
   // 预算：显式选项优先并写回会话头；没有显式值时沿用恢复出来的预算。
   const explicitBudget = composed.input.options.budget === undefined
@@ -397,7 +440,11 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   // 计划服务由 core 的 planning 行提供；profile 用 compose 删掉那行时缺席，
   // 此时 Harness 仍可使用，只是没有计划（getter false、setPlanning 报错）。
   const planningService = ctx.get('planning')
-  planningService?.attach(opened.sessionId, composed.input.state.planning === true)
+  // 计划是策略，不是模式：会话头明确写过 true/false 时以它为准（resume 保留
+  // 用户选择）；从未写过时由模式的 policies.planning 决定初始值。
+  const initialPlanning = composed.input.state.planning
+    ?? mode.policies?.planning === true
+  planningService?.attach(opened.sessionId, initialPlanning)
   // 会话级模型选择：恢复出来的选择优先带推理力度，但显式生成参数在场时以它为准。
   const persisted = composed.input.state.sessionModel
   const persistedEffort = persisted?.reasoningEffort
@@ -424,9 +471,11 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     },
     driver: {
       record: opened.record.id,
+      mode,
       route: composed.route,
       // loop 每步重读这个对象；selectModel() 原地更新它。
       selection,
+      ...(mode.prompt === undefined ? {} : { systemPrompt: mode.prompt }),
       ...(composed.input.options.generation === undefined
         ? {}
         : { controls: composed.input.options.generation }),
@@ -449,6 +498,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     record: opened.record,
     sessionId: opened.sessionId,
     home: composed.home,
+    mode,
     get modelSelection(): ModelSelection {
       return snapshotSelection()
     },

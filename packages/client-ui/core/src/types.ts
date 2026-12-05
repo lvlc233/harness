@@ -16,6 +16,7 @@ export type SettingsTab =
   | 'general'
   | 'appearance'
   | 'models'
+  | 'modes'
   | 'budget'
   | 'permissions'
   | 'shortcuts'
@@ -293,12 +294,115 @@ export interface Session {
   runStartedAt?: number
   unread?: boolean
   autoApproved?: string[]
+  /** 会话创建时使用的模式 id；服务端没报告时省略。 */
+  mode?: string
   /** Latest Harness run bound to this session; absent for a draft session. */
   runId?: string
   /** Run ids from the session's first run to runId; events live in each run. */
   runChain?: string[]
   /** Soft-deleted on the service; only present when archived sessions are loaded. */
   archived?: boolean
+}
+
+/**
+ * 模式能力类型：抽象契约，不是模型或工具实例。
+ *
+ * 顺序就是设置页能力行的展示顺序。
+ */
+export const MODE_CAPABILITY_IDS = [
+  'model',
+  'tools',
+  'approval',
+  'sandbox',
+  'memory',
+  'skills',
+  'mcp',
+  'attachments',
+] as const
+
+/** 模式能力类型 id。 */
+export type ModeCapabilityId = (typeof MODE_CAPABILITY_IDS)[number]
+
+/** 一项能力需求；键存在表示模式声明该能力，`required` 表示运行时必须提供。 */
+export interface ModeCapabilityRequirement {
+  required: boolean
+}
+
+/** 模式声明的能力需求表；没列出的能力视为不需要。 */
+export type ModeCapabilities = Partial<Record<ModeCapabilityId, ModeCapabilityRequirement>>
+
+/** 只组合单次推理与工具循环的组织方式判别值。 */
+export type SimpleModeOrganizationKind = 'single' | 'tool-loop'
+
+/** 顺序组织里的一个阶段。 */
+export interface ModeSequencePhase {
+  /** 阶段 id；同一模式内唯一。 */
+  id: string
+  /** 阶段自己的组织方式。 */
+  organization: { kind: SimpleModeOrganizationKind }
+}
+
+/** 模式的组织方式：能力推进的语义，不含实现。 */
+export type ModeOrganization =
+  | { kind: SimpleModeOrganizationKind }
+  | { kind: 'sequence'; phases: readonly ModeSequencePhase[] }
+
+/** 模式默认策略；策略不是组织方式。 */
+export interface ModePolicies {
+  /** 新会话默认是否进入计划。 */
+  planning?: boolean
+}
+
+/** 模式文件的本体：能力组织契约，不含文件来源信息。 */
+export interface ModeContract {
+  /** 模式 id，也是 `<home>/modes/<id>.md` 的文件名。 */
+  id: string
+  /** 一句话说明。 */
+  description?: string
+  /** 追加到系统提示词的正文。 */
+  prompt?: string
+  /** 声明的能力需求；没列出的能力视为不需要。 */
+  capabilities: ModeCapabilities
+  /** 能力按什么方式组织。 */
+  organization: ModeOrganization
+  /** 默认策略。 */
+  policies?: ModePolicies
+}
+
+/** `GET /api/modes` 里的一条模式摘要；列表行只带 id、说明与是否内置。 */
+export interface ModeSummary {
+  /** 模式 id。 */
+  id: string
+  /** 一句话说明。 */
+  description?: string
+  /** 是否仓库内置；内置模式只读。 */
+  builtin: boolean
+}
+
+/** `GET /api/modes/:id` 的模式详情，多出文件原文。 */
+export interface ModeDetail extends ModeContract {
+  /** 是否仓库内置；同名文件覆盖内置时为 false。 */
+  builtin: boolean
+  /** 服务端返回的文件原文；校验与另存都以它为准。 */
+  content: string
+}
+
+/** 一条字段级校验问题；`field` 是点分字段路径。 */
+export interface ModeIssue {
+  /** 字段路径，例如 `organization.phases[0]`；服务端只给整段错误时为空串。 */
+  field: string
+  /** 人类可读说明。 */
+  message: string
+}
+
+/** `POST /api/modes/validate` 的校验结论；服务端为权威。 */
+export interface ModeValidation {
+  /** 是否通过。 */
+  ok: boolean
+  /** 通过时服务端解析出的模式；失败时省略。 */
+  mode?: ModeContract
+  /** 字段级问题；失败时至少一条。 */
+  issues: readonly ModeIssue[]
 }
 
 export interface ServiceState {

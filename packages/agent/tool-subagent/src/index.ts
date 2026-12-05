@@ -19,6 +19,8 @@ interface DelegateInput {
   readonly label?: string
   readonly provider?: string
   readonly model?: string
+  /** 子 agent 的 Agent 模式 id；省略时用 provider 的 defaultMode。 */
+  readonly mode?: string
 }
 
 /**
@@ -33,11 +35,13 @@ function parseInput(input: unknown): DelegateInput | undefined {
   if (value.label !== undefined && typeof value.label !== 'string') return undefined
   if (value.provider !== undefined && typeof value.provider !== 'string') return undefined
   if (value.model !== undefined && typeof value.model !== 'string') return undefined
+  if (value.mode !== undefined && (typeof value.mode !== 'string' || value.mode.length === 0)) return undefined
   return {
     prompt: value.prompt,
     ...(value.label === undefined ? {} : { label: value.label }),
     ...(value.provider === undefined ? {} : { provider: value.provider }),
     ...(value.model === undefined ? {} : { model: value.model }),
+    ...(value.mode === undefined ? {} : { mode: value.mode }),
   }
 }
 
@@ -77,6 +81,7 @@ export class SubagentDelegateTool extends Service {
           label: { type: 'string', description: 'Optional short label for this child.' },
           provider: { type: 'string', description: 'Optional subagent provider name.' },
           model: { type: 'string', description: 'Optional model override for the child.' },
+          mode: { type: 'string', description: 'Optional agent mode id for the child (builtin or <home>/modes/<id>.md).' },
         },
         required: ['prompt'],
         additionalProperties: false,
@@ -101,6 +106,7 @@ export class SubagentDelegateTool extends Service {
             ...(parsed.label === undefined ? {} : { label: parsed.label }),
             ...(parsed.provider === undefined ? {} : { provider: parsed.provider }),
             ...(parsed.model === undefined ? {} : { route: { model: parsed.model } }),
+            ...(parsed.mode === undefined ? {} : { mode: parsed.mode }),
             ...(parent.sessionId === undefined ? {} : { parentSessionId: parent.sessionId }),
           })
         } catch (error) {
@@ -134,6 +140,7 @@ export class SubagentDelegateTool extends Service {
           prompt: { type: 'string' },
           label: { type: 'string' },
           model: { type: 'string' },
+          mode: { type: 'string', description: 'Optional agent mode id for the child.' },
         },
         required: ['prompt'],
         additionalProperties: false,
@@ -150,6 +157,7 @@ export class SubagentDelegateTool extends Service {
             prompt: parsed.prompt,
             ...(parsed.label === undefined ? {} : { label: parsed.label }),
             ...(parsed.model === undefined ? {} : { route: { model: parsed.model } }),
+            ...(parsed.mode === undefined ? {} : { mode: parsed.mode }),
             ...(parent.sessionId === undefined ? {} : { parentSessionId: parent.sessionId }),
           })
           const result = await activation.result

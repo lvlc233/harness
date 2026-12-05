@@ -81,12 +81,11 @@ test('harnessOptions：flag > settings > profile route > 缺省', () => {
     { provider: 'deepseek', model: 'deepseek-reasoner' },
   )
 
-  // 显式 preset 让 profile route 让位，由 preset 决定模型。
-  const presetSettings: Settings = { preset: 'fast' }
-  assert.equal(
-    harnessOptions(parseArgs([]), '/tmp/home', presetSettings, profile).route,
-    undefined,
-  )
+  // 显式 --mode 进入选项，不改变 route 的逐层回落。
+  const withMode = harnessOptions(parseArgs(['--mode', 'chat']), '/tmp/home', {}, profile)
+  assert.equal(withMode.mode, 'chat')
+  assert.deepEqual(withMode.route, { provider: 'local', model: 'local-model' })
+  assert.equal(harnessOptions(parseArgs([]), '/tmp/home', {}, profile).mode, undefined)
 
   // cwd flag 覆盖 settings.cwd。
   const cwdSettings: Settings = { cwd: '/from/settings' }

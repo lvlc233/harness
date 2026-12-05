@@ -8,6 +8,7 @@
  */
 
 import type { LlmCallControls, LlmMessage, ModelRoute, ToolSchema } from '@new-harness/llm'
+import type { AgentMode } from '@new-harness/mode'
 import type { RecordId } from '@new-harness/record'
 
 /**
@@ -67,13 +68,21 @@ export interface ModelSelection {
  * loop driver 的创建负载：告诉这个 agent 往哪条 record 写、走哪个模型路由、
  * 用哪组显式生成参数。
  *
- * 创建方式：`ctx.agents.create({ driver: { record, route, controls? } })`。
+ * 创建方式：`ctx.agents.create({ driver: { record, route, mode } })`。
  * 绑定每轮解析一次；缺字段或 record 未注册时，该轮以 `agent/error` 失败，
  * 驱动循环继续存活，后续输入仍会重新解析。
  */
 export interface LoopBinding {
   /** 本 agent 写入的 record。 */
   readonly record: RecordId
+  /**
+   * 运行这个 agent 的 Agent 模式：能力组织契约。
+   *
+   * 省略时按内置 `react` 运行；装配层（`@new-harness/base`）总是显式传解析出的
+   * 模式。loop 按 `organization` 执行 single / tool-loop / sequence，组织方式
+   * 要求的能力没有声明时失败关闭。
+   */
+  readonly mode?: AgentMode
   /** 模型路由。 */
   readonly route: ModelRoute
   /**

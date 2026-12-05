@@ -1,15 +1,18 @@
 /**
  * loop service（`ctx.agentLoop`）：向 `ctx.agents` 注册一个 driver 工厂，
- * 每个 agent 的一轮输入按 ReAct step 循环推进：组装材料、调模型、执行工具，
- * 直到模型不再请求工具；全过程写进绑定好的 record。
+ * 每个 agent 的一轮输入按绑定模式的组织方式推进：single 单次推理、tool-loop
+ * 工具循环，或 sequence 按阶段组合两者；全过程写进绑定好的 record。
  *
- * 这一层只做一条主路径：不定义子 agent、不做重试/压缩/审批；要换组织方式
- * 就换一个 driver 工厂，agent / record / llm / context / tools 都不需要改。
+ * 这一层只做组织方式本身：不定义子 agent、不做重试/压缩/审批；要换组织方式
+ * 就换模式，agent / record / llm / context / tools 都不需要改。能力类型、能力
+ * 实现与绑定分层见 `@new-harness/mode`。
  *
  * @module @new-harness/loop
  */
 
 import { brandString } from '@new-harness/brand'
+import { CAPABILITY_IDS, REACT_MODE, assertOrganizationCapabilities, normalizeMode } from '@new-harness/mode'
+import type { AgentMode } from '@new-harness/mode'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import { scopeOf } from '@new-harness/scope'
@@ -35,6 +38,9 @@ export * from './request.ts'
 
 /** 一轮里允许的最大 step 数；防止工具调用死循环。 */
 const DEFAULT_MAX_STEPS = 8
+
+/** 校验过的绑定：模式已解析，`mode` 不再是可选项。 */
+type ResolvedBinding = LoopBinding & { readonly mode: AgentMode }
 
 /**
  * 从 agent 的 scope 链与绑定额外父 key 生成工具 scope keys。
@@ -266,6 +272,64 @@ function addBudgetUsage(state: LoopBudgetState | undefined, usage: { inputTokens
 }
 
 /**
+ * 校验并读出绑定里的模式。
+ *
+ * 省略 `mode` 时按内置 `react` 运行：装配层总是显式传解析出的模式，缺省只服务
+ * 直接创建 agent 的调用方（例如子 agent）。给了模式就重新规范化并做组织方式
+ * 的能力检查，因此程序化构造的绑定同样失败关闭。
+ * @param value - 绑定里的 `mode` 原始值。
+ * @returns 规范化后的模式。
+ */
+function readMode(value: unknown): AgentMode {
+  if (value === undefined) return REACT_MODE
+  const mode = normalizeMode(value, { source: 'agent loop binding.mode' })
+  assertOrganizationCapabilities(mode)
+  return mode
+}
+
+/**
+ * 检查模式声明为必需的能力在运行时确实可用。
+ *
+ * 只检查 loop 能观察到的能力类型（模型、工具、附件、审批、沙箱）；记忆、技能与
+ * MCP 没有运行时 service，声明由装配层核对。缺能力时失败关闭，不让模式带着
+ * 缺口跑。
+ * @param ctx - 装配 loop 的 context。
+ * @param mode - 已规范化的模式。
+ */
+function assertRuntimeCapabilities(ctx: Context, mode: AgentMode): void {
+  for (const capability of CAPABILITY_IDS) {
+    const requirement = mode.capabilities[capability]
+    if (requirement?.required !== true) continue
+    let available: boolean
+    switch (capability) {
+      case 'model':
+        available = ctx.get('llm') !== undefined
+        break
+      case 'tools':
+        available = ctx.get('tools') !== undefined
+        break
+      case 'attachments':
+        available = ctx.get('attachments') !== undefined
+        break
+      case 'approval':
+        available = ctx.get('approval') !== undefined
+        break
+      case 'sandbox':
+        available = ctx.get('sandbox') !== undefined
+        break
+      default:
+        // memory / skills / mcp 没有可查询的运行时 service；装配层按行/选项核对。
+        continue
+    }
+    if (!available) {
+      throw new Error(
+        `agent mode "${mode.id}" requires the "${capability}" capability, but this harness does not provide it`,
+      )
+    }
+  }
+}
+
+/**
  * 校验并读出一个 agent 的绑定。
  *
  * 负载由调用方原样给到 agent，因此这里要挡的不只是「字段错」，还有
@@ -273,11 +337,11 @@ function addBudgetUsage(state: LoopBudgetState | undefined, usage: { inputTokens
  * @param payload - `ctx.agents.create()` 收到的 driver 负载。
  * @returns 校验通过的绑定。
  */
-function readBinding(payload: unknown): LoopBinding {
+function readBinding(payload: unknown): ResolvedBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget, imageTokenBudget, selection, budget } = payload as {
+  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget, imageTokenBudget, selection, budget, mode } = payload as {
     record?: unknown
     route?: unknown
     maxSteps?: unknown
@@ -291,6 +355,7 @@ function readBinding(payload: unknown): LoopBinding {
     imageTokenBudget?: unknown
     selection?: unknown
     budget?: unknown
+    mode?: unknown
   }
   if (typeof record !== 'string' || record.trim() === '') {
     throw new Error('agent loop binding.record must be a non-empty record id')
@@ -346,6 +411,7 @@ function readBinding(payload: unknown): LoopBinding {
   return {
     record: record as RecordId,
     route: { provider, model },
+    mode: readMode(mode),
     ...(parsedSelection === undefined ? {} : { selection: parsedSelection }),
     ...(parsedControls === undefined ? {} : { controls: parsedControls }),
     ...(parsedBudget === undefined ? {} : { budget: parsedBudget }),
@@ -387,7 +453,7 @@ class CheckpointFailure extends Error {
   }
 }
 
-/** 单个 agent 的一轮驱动：串行地取输入、调模型、写 record。 */
+/** 单个 agent 的一轮驱动：串行地取输入、按模式推进、写 record。 */
 class LoopDriver implements AgentDriver {
   readonly #ctx: Context
   readonly #drivers: Map<AgentId, LoopDriver>
@@ -480,6 +546,7 @@ class LoopDriver implements AgentDriver {
       if (this.#closed) return
       try {
         const binding = readBinding(this.#payload)
+        assertRuntimeCapabilities(this.#ctx, binding.mode)
         const record = this.#resolveRecord(binding.record)
         await this.#turn(agent, host, record, binding, entry)
         host.idle()
@@ -537,34 +604,23 @@ class LoopDriver implements AgentDriver {
   }
 
   /**
-   * 执行一轮：写用户消息，然后按 ReAct step 循环推进，直到模型不再请求工具。
+   * 执行一轮：写用户消息，然后按模式的组织方式推进，直到这一轮结束。
    *
-   * 每一步：`buildRequest()` 一步交出请求（派生历史 → 压缩 → context 组装 →
-   * `prepareCall()` 合并生成参数 → 拼 system）→ 从请求压出 `request/header` →
-   * 从同一份请求压出 `request/snapshot`（内容未变时只写 hash）→
-   * 调模型 → 没有 tool calls 就收尾；有则把 assistant 的 tool calls 写进 record、
-   * 执行工具、把结果写回去，再进入下一步。所有 step 共用 `maxSteps` 预算。
-   *
-   * `request/header` 每步都写（现有行为），记录的是 `prepareCall()` 的准备值
-   * （适配器可能在 wire 上补 provider 缺省值或丢不兼容参数）；
-   * `request/snapshot` 与它同位置、只记 record 派生不出来的输入（system、注入、
-   * 压缩器**改写后**的历史、工具声明、context、图片保留张数），重放时用
-   * `replayRequests()` 就能把每一步的请求重建出来。
-   * 会话恢复时 binding 来自当前配置面，因此以当前配置为准重新解析，而不是
-   * 沿用旧 header（对应 DSH 的 waterfall 替换语义：新快照替换旧 header）。
-   * 绑定带 `selection` 时每一步开始前重读它：会话级切换从下一次请求生效，
-   * 已经发出的请求保持它启动时的选择。
+   * 组织方式只有三种：`single` 恰好一次推理、不声明工具面；`tool-loop` 反复
+   * 推理/执行工具直到模型不再请求工具；`sequence` 按阶段顺序组合前两者。所有
+   * 阶段共用同一个 `maxSteps` 预算与同一份 record，steering 注入的下一 step
+   * 请求同样对所有组织方式生效。
    * @param agent - 只读的 agent 视图，作为上下文身份。
    * @param host - 取注入内容与上报状态。
    * @param record - 绑定的 record。
-   * @param binding - 模型路由、显式生成参数与步数/并发策略。
+   * @param binding - 模型路由、显式生成参数、模式与步数/并发策略。
    * @param entry - 本轮的用户输入。
    */
   async #turn(
     agent: Agent,
     host: AgentDriverHost,
     record: RecordLog,
-    binding: LoopBinding,
+    binding: ResolvedBinding,
     entry: InboxEntry,
   ): Promise<void> {
     this.#turnSteps = 0
@@ -586,222 +642,291 @@ class LoopDriver implements AgentDriver {
       ...(entry.source === undefined ? {} : { source: entry.source }),
     })
     const maxSteps = binding.maxSteps ?? DEFAULT_MAX_STEPS
-    while (true) {
+    /** 领一个 step 号；超出预算时把这一轮按失败收尾并抛错。 */
+    const nextStep = (): number => {
       if (this.#turnSteps >= maxSteps) {
         this.#finishTurn(record, 'failed')
         throw new Error(`agent loop exceeded maxSteps (${maxSteps}) without finishing the turn`)
       }
       this.#turnSteps += 1
-      record.append('step/start', { index: this.#turnSteps })
-      // 会话级选择在每次请求前重读：切换从下一次请求生效；正在流式执行的那一步
-      // 已经用启动时的选择构造好请求，不受影响。
-      const selection = binding.selection
-      const route = {
-        provider: selection?.provider ?? binding.route.provider,
-        model: selection?.model ?? binding.route.model,
+      return this.#turnSteps
+    }
+    /** 单次推理：一次请求，不声明工具面，模型请求工具即失败关闭。 */
+    const runSingle = async (): Promise<void> => {
+      await this.#step(agent, host, record, binding, nextStep(), false)
+    }
+    /** 工具循环：模型不再请求工具时结束本阶段。 */
+    const runToolLoop = async (): Promise<void> => {
+      for (;;) {
+        const done = await this.#step(agent, host, record, binding, nextStep(), true)
+        if (done) return
       }
-      // 会话级推理力度只覆盖这一层；maxTokens/temperature/stop 仍走绑定与
-      // provider 默认值的原有合并。
-      const controls = selection?.reasoningEffort === undefined
-        ? binding.controls
-        : { ...binding.controls, reasoningEffort: selection.reasoningEffort }
-      const stepBinding: LoopBinding = {
-        ...binding,
-        route,
-        ...(controls === undefined ? {} : { controls }),
+    }
+    const organization = binding.mode.organization
+    if (organization.kind === 'single') {
+      await runSingle()
+    } else if (organization.kind === 'tool-loop') {
+      await runToolLoop()
+    } else {
+      for (const phase of organization.phases) {
+        if (phase.organization.kind === 'single') await runSingle()
+        else await runToolLoop()
       }
-      const injected = host.takeInjected().map((injection) => injection.content)
-      // 信号在建请求前就挂上：`prepareCall()` 的能力查询与随后的模型流共用它。
-      const controller = new AbortController()
-      this.#inflight = controller
-      // 本步是否已经写出请求日志；请求构造阶段失败时没有，回放据此把该步记成
-      // 「未发出请求」，而不是缺了请求证据的坏日志。
-      let requestRecorded = false
+    }
+    this.#finishTurn(record, 'completed')
+  }
+
+  /**
+   * 执行一个 step：组装材料、调模型、执行工具（若允许），把全部过程写进 record。
+   *
+   * 每一步：`buildRequest()` 一步交出请求（派生历史 → 压缩 → context 组装 →
+   * `prepareCall()` 合并生成参数 → 拼 system）→ 从请求压出 `request/header` →
+   * 从同一份请求压出 `request/snapshot`（内容未变时只写 hash）→
+   * 调模型 → 没有 tool calls 就收尾；有则把 assistant 的 tool calls 写进 record、
+   * 执行工具、把结果写回去，再进入下一步。
+   *
+   * `single` 组织用 `allowTools === false` 调到本方法：请求里不声明工具面，模型
+   * 仍然请求工具时这一轮失败关闭（不执行、也不写无法配对的历史）。
+   *
+   * @param agent - 只读的 agent 视图，作为上下文身份。
+   * @param host - 取注入内容与上报状态。
+   * @param record - 绑定的 record。
+   * @param binding - 模型路由、模式与显式生成参数。
+   * @param step - 本步在当轮里的序号，从 1 开始。
+   * @param allowTools - 本步是否声明并执行工具。
+   * @returns true 表示模型没有请求工具，本阶段结束。
+   */
+  async #step(
+    agent: Agent,
+    host: AgentDriverHost,
+    record: RecordLog,
+    binding: ResolvedBinding,
+    step: number,
+    allowTools: boolean,
+  ): Promise<boolean> {
+    record.append('step/start', { index: step })
+    // 会话级选择在每次请求前重读：切换从下一次请求生效；正在流式执行的那一步
+    // 已经用启动时的选择构造好请求，不受影响。
+    const selection = binding.selection
+    const route = {
+      provider: selection?.provider ?? binding.route.provider,
+      model: selection?.model ?? binding.route.model,
+    }
+    // 会话级推理力度只覆盖这一层；maxTokens/temperature/stop 仍走绑定与
+    // provider 默认值的原有合并。
+    const controls = selection?.reasoningEffort === undefined
+      ? binding.controls
+      : { ...binding.controls, reasoningEffort: selection.reasoningEffort }
+    const stepBinding: ResolvedBinding = {
+      ...binding,
+      route,
+      ...(controls === undefined ? {} : { controls }),
+    }
+    const injected = host.takeInjected().map((injection) => injection.content)
+    // 信号在建请求前就挂上：`prepareCall()` 的能力查询与随后的模型流共用它。
+    const controller = new AbortController()
+    this.#inflight = controller
+    // 本步是否已经写出请求日志；请求构造阶段失败时没有，回放据此把该步记成
+    // 「未发出请求」，而不是缺了请求证据的坏日志。
+    let requestRecorded = false
+    try {
+      // 预算门（步骤入口）：resume 后已经超限、或上一步已用满时，这里直接失败，
+      // 不构造请求、不调模型、不执行工具；step/end 失败终态由下面的 catch 补。
+      const budgetAtStepStart = binding.budget === undefined ? undefined : budgetFailure(binding.budget)
+      if (budgetAtStepStart !== undefined) throw new Error(budgetAtStepStart)
+      // 屏障 3：下一步请求开始前，先把上一步的响应/结果与当前 step 记录落盘。
+      await this.checkpoint(record, 'step')
+      const built = await buildRequest({
+        ctx: this.#ctx,
+        agentId: agent.id,
+        record,
+        binding: stepBinding,
+        injected,
+        scopeKeys: scopeKeysOf(agent, binding),
+        signal: controller.signal,
+        allowTools,
+      })
+      const { request } = built
+      // header 与快照从同一份请求压出来：header 记 prepareCall() 的准备值，
+      // 快照记非派生输入；快照 hash 与上一条相同则只写 hash。
+      record.append('request/header', requestHeader(request, step, built.imageTokens, built.imageBudget))
+      record.append('request/snapshot', requestSnapshotEvent(record, built, step))
+      requestRecorded = true
+      // 屏障 1：请求日志已写；必须在模型适配器构造/开始流之前落盘。
+      await this.checkpoint(record, 'request')
+      const parts: string[] = []
+      const requested: Array<{ callId: string; name: string; arguments: string }> = []
+      // provider 在回复流里带回的图片：先存成附件引用，随 assistant/message 的
+      // blocks 写进日志；字节不进 record。
+      const images: ImageAttachmentRef[] = []
+      let finishReason: FinishReason | undefined
+      let usage: LlmUsage | undefined
+      // 终止事件已经写过 assistant/attempt 时置位，避免再记第二条。
+      let attemptRecorded = false
       try {
-        // 预算门（步骤入口）：resume 后已经超限、或上一步已用满时，这里直接失败，
-        // 不构造请求、不调模型、不执行工具；step/end 失败终态由下面的 catch 补。
-        const budgetAtStepStart = binding.budget === undefined ? undefined : budgetFailure(binding.budget)
-        if (budgetAtStepStart !== undefined) throw new Error(budgetAtStepStart)
-        // 屏障 3：下一步请求开始前，先把上一步的响应/结果与当前 step 记录落盘。
-        await this.checkpoint(record, 'step')
-        const built = await buildRequest({
-          ctx: this.#ctx,
-          agentId: agent.id,
-          record,
-          binding: stepBinding,
-          injected,
-          scopeKeys: scopeKeysOf(agent, binding),
-          signal: controller.signal,
-        })
-        const { request } = built
-        // header 与快照从同一份请求压出来：header 记 prepareCall() 的准备值，
-        // 快照记非派生输入；快照 hash 与上一条相同则只写 hash。
-        record.append('request/header', requestHeader(request, this.#turnSteps, built.imageTokens, built.imageBudget))
-        record.append('request/snapshot', requestSnapshotEvent(record, built, this.#turnSteps))
-        requestRecorded = true
-        // 屏障 1：请求日志已写；必须在模型适配器构造/开始流之前落盘。
-        await this.checkpoint(record, 'request')
-        const parts: string[] = []
-        const requested: Array<{ callId: string; name: string; arguments: string }> = []
-        // provider 在回复流里带回的图片：先存成附件引用，随 assistant/message 的
-        // blocks 写进日志；字节不进 record。
-        const images: ImageAttachmentRef[] = []
-        let finishReason: FinishReason | undefined
-        let usage: LlmUsage | undefined
-        // 终止事件已经写过 assistant/attempt 时置位，避免再记第二条。
-        let attemptRecorded = false
-        try {
-          for await (const event of this.#ctx.llm.stream(request, { signal: controller.signal })) {
-            if (event.type === 'text-delta') {
-              parts.push(event.text)
-              this.#ctx.emit('loop/delta', agent, event.text)
-            } else if (event.type === 'tool-call') {
-              requested.push({ callId: event.callId, name: event.name, arguments: event.arguments })
-            } else if (event.type === 'image') {
-              const attachments = this.#ctx.get('attachments')
-              if (attachments === undefined) {
-                throw new Error(
-                  'assistant message contains an image but no attachment service is mounted (ctx.attachments); '
-                    + 'mount an attachment provider such as @new-harness/attachment-local',
-                )
-              }
-              images.push(await attachments.put({ mediaType: event.mediaType, data: event.data }))
-            } else if (event.type === 'done') {
-              finishReason = event.finishReason
-              usage = event.usage
-            } else {
-              // 终止事件是 error 或 aborted：先把它记进 record，再用带 failure
-              // 的 LlmError 交给外层收尾。终止事件带的 usage 一并落盘——失败
-              // 不代表没花 token，pricing 要靠它计入这次调用；预算也照样累加。
-              const outcome = event.type === 'aborted' ? 'cancelled' : 'failed'
-              addBudgetUsage(binding.budget, event.usage)
-              record.append('assistant/attempt', {
-                step: this.#turnSteps,
-                outcome,
-                error: `${event.code}: ${event.message}`,
-                ...(event.usage === undefined ? {} : { usage: event.usage }),
-              })
-              attemptRecorded = true
-              throw new LlmError(
-                'LLM_PROVIDER_FAILED',
-                `llm provider "${binding.route.provider}" ended with ${event.type}: ${event.message}`,
-                { code: event.code, message: event.message },
+        for await (const event of this.#ctx.llm.stream(request, { signal: controller.signal })) {
+          if (event.type === 'text-delta') {
+            parts.push(event.text)
+            this.#ctx.emit('loop/delta', agent, event.text)
+          } else if (event.type === 'tool-call') {
+            requested.push({ callId: event.callId, name: event.name, arguments: event.arguments })
+          } else if (event.type === 'image') {
+            const attachments = this.#ctx.get('attachments')
+            if (attachments === undefined) {
+              throw new Error(
+                'assistant message contains an image but no attachment service is mounted (ctx.attachments); '
+                  + 'mount an attachment provider such as @new-harness/attachment-local',
               )
             }
-          }
-        } catch (error) {
-          if (!attemptRecorded) {
+            images.push(await attachments.put({ mediaType: event.mediaType, data: event.data }))
+          } else if (event.type === 'done') {
+            finishReason = event.finishReason
+            usage = event.usage
+          } else {
+            // 终止事件是 error 或 aborted：先把它记进 record，再用带 failure
+            // 的 LlmError 交给外层收尾。终止事件带的 usage 一并落盘——失败
+            // 不代表没花 token，pricing 要靠它计入这次调用；预算也照样累加。
+            const outcome = event.type === 'aborted' ? 'cancelled' : 'failed'
+            addBudgetUsage(binding.budget, event.usage)
             record.append('assistant/attempt', {
-              step: this.#turnSteps,
-              outcome: isAbort(error) ? 'cancelled' : 'failed',
-              error: failureTextOf(error),
+              step,
+              outcome,
+              error: `${event.code}: ${event.message}`,
+              ...(event.usage === undefined ? {} : { usage: event.usage }),
             })
-          }
-          throw error
-        }
-        // 注册表保证流以终止事件结束，因此走到这里一定有 done；保留兜底只为类型收窄。
-        if (finishReason === undefined) throw new Error('llm stream ended without a done event')
-        // 预算：先累加这次调用的 usage（没有 usage 就不猜），再判断是否超限。
-        // 超限时把这次调用记成失败的 assistant/attempt（usage 照样落盘），并让本轮
-        // 以预算错误失败：不写 assistant/message、不执行工具、不发下一步请求。
-        if (binding.budget !== undefined) {
-          addBudgetUsage(binding.budget, usage)
-          const exceeded = budgetFailure(binding.budget)
-          if (exceeded !== undefined) {
-            record.append('assistant/attempt', {
-              step: this.#turnSteps,
-              outcome: 'failed',
-              error: exceeded,
-              ...(usage === undefined ? {} : { usage }),
-            })
-            throw new Error(exceeded)
+            attemptRecorded = true
+            throw new LlmError(
+              'LLM_PROVIDER_FAILED',
+              `llm provider "${binding.route.provider}" ended with ${event.type}: ${event.message}`,
+              { code: event.code, message: event.message },
+            )
           }
         }
-        const reply = {
-          text: parts.join(''),
-          toolCalls: requested,
-          finishReason,
-          ...(usage === undefined ? {} : { usage }),
-        }
-        // assistant 的 blocks 与 tool/result 同形：文本块（有正文时）+ 图片引用。
-        // 后续请求里适配器把 assistant 图片块映射成 `[image <id>]` 占位。
-        const assistantBlocks = images.length === 0
-          ? undefined
-          : [
-            ...(reply.text === '' ? [] : [{ type: 'text' as const, text: reply.text }]),
-            ...images.map((attachment) => ({ type: 'image' as const, attachment })),
-          ]
-        if (reply.toolCalls.length === 0) {
-          record.append('assistant/message', {
-            content: reply.text,
-            ...(usage === undefined ? {} : { usage }),
-            ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
-          })
-          record.append('step/end', { index: this.#turnSteps, toolCalls: 0 })
-          break
-        }
-        const toolCalls = reply.toolCalls.map((call) => ({
-          callId: brandString<CallId>(call.callId),
-          name: call.name,
-          arguments: call.arguments,
-        }))
-        record.append('assistant/message', {
-          content: reply.text,
-          toolCalls,
-          ...(usage === undefined ? {} : { usage }),
-          ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
-        })
-        // 屏障 2：带 tool calls 的 assistant 已记录；必须在任何顶层工具正文运行
-        // 之前把调用落盘。flush 失败时不执行工具，本轮按检查点失败收场。
-        await this.checkpoint(record, 'tool')
-        const execution = await this.#ctx.tools.execute(reply.toolCalls, {
-          signal: controller.signal,
-          maxParallelToolCalls: binding.maxParallelToolCalls,
-          scopes: scopeKeysOf(agent, binding),
-          agent,
-        }).catch((error: unknown) => {
-          // 工具批执行失败（取消/内部异常）时，record 里已经有一条带 tool calls
-          // 的 assistant；必须为每个调用补一条 isError 结果，否则下一轮请求会
-          // 拿到「assistant 要调工具、后面却没有结果」的非法历史。
-          const detail = error instanceof Error ? error.message : String(error)
-          for (const call of reply.toolCalls) {
-            record.append('tool/result', {
-              callId: brandString<CallId>(call.callId),
-              content: `tool execution failed: ${detail}`,
-              isError: true,
-            })
-          }
-          throw error
-        })
-        for (const result of execution.results) {
-          // 工具可以返回图片：blocks 里只有已存在的引用，原样写进日志。
-          record.append('tool/result', {
-            callId: brandString<CallId>(result.callId),
-            content: result.content,
-            ...(result.isError ? { isError: true } : {}),
-            ...(result.blocks === undefined ? {} : { blocks: result.blocks }),
-          })
-        }
-        record.append('step/end', { index: this.#turnSteps, toolCalls: reply.toolCalls.length })
       } catch (error) {
-        // 请求构造阶段的失败没有模型尝试：补一条失败终态再上抛；已经写出
-        // header/snapshot 的失败由 assistant/attempt 记录，不在这里重复。
-        // 检查点失败是例外：request/header 可能已写，但没有模型尝试，也要补
-        // step/end（屏障 2 时 assistant/message 已写，同样需要失败终态）。
-        if (!requestRecorded || error instanceof CheckpointFailure) {
-          record.append('step/end', {
-            index: this.#turnSteps,
-            toolCalls: 0,
+        if (!attemptRecorded) {
+          record.append('assistant/attempt', {
+            step,
             outcome: isAbort(error) ? 'cancelled' : 'failed',
             error: failureTextOf(error),
           })
         }
         throw error
-      } finally {
-        if (this.#inflight === controller) this.#inflight = undefined
       }
+      // 注册表保证流以终止事件结束，因此走到这里一定有 done；保留兜底只为类型收窄。
+      if (finishReason === undefined) throw new Error('llm stream ended without a done event')
+      // 预算：先累加这次调用的 usage（没有 usage 就不猜），再判断是否超限。
+      // 超限时把这次调用记成失败的 assistant/attempt（usage 照样落盘），并让本轮
+      // 以预算错误失败：不写 assistant/message、不执行工具、不发下一步请求。
+      if (binding.budget !== undefined) {
+        addBudgetUsage(binding.budget, usage)
+        const exceeded = budgetFailure(binding.budget)
+        if (exceeded !== undefined) {
+          record.append('assistant/attempt', {
+            step,
+            outcome: 'failed',
+            error: exceeded,
+            ...(usage === undefined ? {} : { usage }),
+          })
+          throw new Error(exceeded)
+        }
+      }
+      const reply = {
+        text: parts.join(''),
+        toolCalls: requested,
+        finishReason,
+        ...(usage === undefined ? {} : { usage }),
+      }
+      // assistant 的 blocks 与 tool/result 同形：文本块（有正文时）+ 图片引用。
+      // 后续请求里适配器把 assistant 图片块映射成 `[image <id>]` 占位。
+      const assistantBlocks = images.length === 0
+        ? undefined
+        : [
+          ...(reply.text === '' ? [] : [{ type: 'text' as const, text: reply.text }]),
+          ...images.map((attachment) => ({ type: 'image' as const, attachment })),
+        ]
+      if (reply.toolCalls.length === 0) {
+        record.append('assistant/message', {
+          content: reply.text,
+          ...(usage === undefined ? {} : { usage }),
+          ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
+        })
+        record.append('step/end', { index: step, toolCalls: 0 })
+        return true
+      }
+      // 单次推理不声明工具面：模型仍然请求工具时失败关闭，不执行工具，也不写
+      // 一条没有配对结果的 assistant/message（否则下一轮历史非法）。
+      if (!allowTools) {
+        const error = `agent mode "${binding.mode.id}" organization single does not allow tool calls`
+        record.append('assistant/attempt', {
+          step,
+          outcome: 'failed',
+          error,
+          ...(usage === undefined ? {} : { usage }),
+        })
+        record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error })
+        throw new Error(error)
+      }
+      const toolCalls = reply.toolCalls.map((call) => ({
+        callId: brandString<CallId>(call.callId),
+        name: call.name,
+        arguments: call.arguments,
+      }))
+      record.append('assistant/message', {
+        content: reply.text,
+        toolCalls,
+        ...(usage === undefined ? {} : { usage }),
+        ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
+      })
+      // 屏障 2：带 tool calls 的 assistant 已记录；必须在任何顶层工具正文运行
+      // 之前把调用落盘。flush 失败时不执行工具，本轮按检查点失败收场。
+      await this.checkpoint(record, 'tool')
+      const execution = await this.#ctx.tools.execute(reply.toolCalls, {
+        signal: controller.signal,
+        maxParallelToolCalls: binding.maxParallelToolCalls,
+        scopes: scopeKeysOf(agent, binding),
+        agent,
+      }).catch((error: unknown) => {
+        // 工具批执行失败（取消/内部异常）时，record 里已经有一条带 tool calls
+        // 的 assistant；必须为每个调用补一条 isError 结果，否则下一轮请求会
+        // 拿到「assistant 要调工具、后面却没有结果」的非法历史。
+        const detail = error instanceof Error ? error.message : String(error)
+        for (const call of reply.toolCalls) {
+          record.append('tool/result', {
+            callId: brandString<CallId>(call.callId),
+            content: `tool execution failed: ${detail}`,
+            isError: true,
+          })
+        }
+        throw error
+      })
+      for (const result of execution.results) {
+        // 工具可以返回图片：blocks 里只有已存在的引用，原样写进日志。
+        record.append('tool/result', {
+          callId: brandString<CallId>(result.callId),
+          content: result.content,
+          ...(result.isError ? { isError: true } : {}),
+          ...(result.blocks === undefined ? {} : { blocks: result.blocks }),
+        })
+      }
+      record.append('step/end', { index: step, toolCalls: reply.toolCalls.length })
+      return false
+    } catch (error) {
+      // 请求构造阶段的失败没有模型尝试：补一条失败终态再上抛；已经写出
+      // header/snapshot 的失败由 assistant/attempt 记录，不在这里重复。
+      // 检查点失败是例外：request/header 可能已写，但没有模型尝试，也要补
+      // step/end（屏障 2 时 assistant/message 已写，同样需要失败终态）。
+      if (!requestRecorded || error instanceof CheckpointFailure) {
+        record.append('step/end', {
+          index: step,
+          toolCalls: 0,
+          outcome: isAbort(error) ? 'cancelled' : 'failed',
+          error: failureTextOf(error),
+        })
+      }
+      throw error
+    } finally {
+      if (this.#inflight === controller) this.#inflight = undefined
     }
-    this.#finishTurn(record, 'completed')
   }
 }
 

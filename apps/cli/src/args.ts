@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseJobs, parsePlugins, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTasks, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
+import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseJobs, parseModes, parsePlugins, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTasks, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 import type { SessionBudget } from '@new-harness/base'
 
@@ -19,6 +19,7 @@ import type { SessionBudget } from '@new-harness/base'
 export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'chat',
   'sessions',
+  'modes',
   'jobs',
   'plugins',
   'tasks',
@@ -65,6 +66,8 @@ export interface ChatArgs {
   readonly sessionId?: string
   readonly provider?: string
   readonly model?: string
+  /** Agent 模式 id；省略时用缺省模式（`modes use` 记下的，或内置 react）。 */
+  readonly mode?: string
   readonly reasoningEffort?: string
   readonly maxTokens?: number
   readonly temperature?: number
@@ -83,9 +86,23 @@ export interface ChatArgs {
   readonly dumpConfigSchema: boolean
 }
 
+/** 解析后的 modes 参数。 */
+export interface ModesArgs {
+  readonly command: 'modes'
+  /** `list` 列出全部模式；`show` 读原文；`validate` 校验；`use` 记缺省模式。 */
+  readonly action: 'list' | 'show' | 'validate' | 'use'
+  /** 目标模式 id；`list` 不需要。 */
+  readonly id?: string
+  /** `validate` 要校验的候选文件；`-` 表示标准输入。省略时校验已存在的模式。 */
+  readonly file?: string
+  /** 打印结构化 JSON。 */
+  readonly json: boolean
+  readonly home?: string
+  readonly profile?: string
+}
+
 /** 解析后的 sessions 参数。 */
-export interface SessionsArgs {
-  readonly command: 'sessions'
+export interface SessionsArgs {  readonly command: 'sessions'
   /** `list` 列出会话；`search` 全文搜索。 */
   readonly action: 'list' | 'search'
   /** search 的查询文本。 */
@@ -139,6 +156,8 @@ export interface RunArgs {
   readonly sessionId?: string
   readonly provider?: string
   readonly model?: string
+  /** Agent 模式 id；省略时用缺省模式（`modes use` 记下的，或内置 react）。 */
+  readonly mode?: string
   readonly reasoningEffort?: string
   readonly maxTokens?: number
   readonly temperature?: number
@@ -364,6 +383,10 @@ Commands:
   chat                start a chat session
   sessions            list saved sessions
   sessions search <query> [--json] [--limit <n>]  search saved session titles and text
+  modes               list agent modes (builtin + <home>/modes/*.md)
+  modes show <id> [--json]  print a mode file, or the builtin mode when no file exists
+  modes validate <id> [--file <path>|-] [--json]  validate an existing mode or a candidate file
+  modes use <id>      make <id> the default mode for new sessions of this profile
   jobs [list] [--session <id>] [--json]  list background jobs recorded in a session log
   jobs output <id> [--offset <n>]  read retained output (live chat session only)
   jobs kill <id>      stop a job (live chat session only)
@@ -390,6 +413,7 @@ Commands:
 Chat options:
   --resume [id]       resume the latest session, or the given one
   --session <id>      open or create the given session
+  --mode <id>         agent mode id (builtin chat/react/plan-execute or <home>/modes/<id>.md)
   --provider <name>   model provider (default: deepseek)
   --model <name>      model name (default: deepseek-chat)
   --reasoning-effort <id>  reasoning effort for this run (overrides profile and llm.json defaults)
@@ -503,6 +527,7 @@ Run options:
   --cwd <dir>         working directory for tools
   --provider <name>   model provider
   --model <name>      model name
+  --mode <id>         agent mode id for this run
   --reasoning-effort <id>  reasoning effort for this run
   --max-tokens <n>    output token cap for this run
   --max-total-tokens <n>  session token budget (input+output); exceeding it fails the turn
@@ -527,7 +552,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | JobsArgs | TasksArgs | PluginsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | ModesArgs | JobsArgs | TasksArgs | PluginsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -535,6 +560,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Jo
   // 没有子命令、直接以 flag 开头时按 chat 解析：`--profile x --dump-profile` 走这里。
   if (command !== undefined && command.startsWith('-')) return parseChat(argv)
   if (command === 'sessions') return parseSessions(rest)
+  if (command === 'modes') return parseModes(rest)
   if (command === 'jobs') return parseJobs(rest)
   if (command === 'plugins') return parsePlugins(rest)
   if (command === 'tasks') return parseTasks(rest)
@@ -554,5 +580,5 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Jo
   if (command === 'rpc') return parseRpc(rest)
   if (command === 'browser') return parseBrowser(rest)
   if (command === 'chat') return parseChat(rest)
-  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "search", "export", "run", "fork", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", "eval", "rpc", "browser", or "profile"`)
+  throw new Error(`unknown command "${command ?? ''}"; expected "chat", "sessions", "modes", "search", "export", "run", "fork", "turns", "usage", "trace", "replay", "settings", "providers", "attachments", "eval", "rpc", "browser", or "profile"`)
 }

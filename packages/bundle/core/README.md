@@ -49,7 +49,7 @@ Rows, in mount order:
 | `agent-relation` | `AgentRelationRegistry` |
 | `session-persistence` | `SessionPersistence` reading and writing `<home>/sessions/` |
 | `attachments` | `LocalAttachmentService` storing images under `<home>/attachments/<sha256>.<ext>` |
-| `session` | resolves `requestedSession` (`sessionId`, else the latest session for `resume`) and the route (`options.route`, else the provider/model restored from the session header, else `DEFAULT_ROUTE`) into `state`; a restored selection is also written to `state.sessionModel` |
+| `session` | resolves `requestedSession` (`sessionId`, else the latest session for `resume`), the route (`options.route`, else the provider/model restored from the session header, else `DEFAULT_ROUTE`) and the Agent mode (`options.mode`, else the header's `mode`, else `react`, loaded from `<home>/modes/<id>.md` over the built-ins) into `state`; a restored selection is also written to `state.sessionModel` |
 | `approval` | `PolicyApprovalProvider` from the `approve` callback |
 | `tool-policy` | `guard` on the tool registry |
 | `agent` | `AgentRegistry` (`ctx.agents`) |
@@ -61,7 +61,7 @@ Rows, in mount order:
 
 The order is the dependency order, and it also reproduces the mount order of the old single-function `createHarness` in `@new-harness/base`: services first, then scope/relation, then session persistence, then session resolution, then the agent services, then providers. Provider registration sits last in this bundle because the old code mounted providers after subagents; subagents now live in `@new-harness/bundle-host`, and provider mounting only writes factories into `ctx.llm`, so running it before the host rows changes nothing.
 
-`BaseComposeInput` carries the entrance options plus the resolved `cwd`/`home`; `ComposeState` is the bag rows write while they mount. Only two fields are resolved by rows rather than the entrance: `route`/`requestedSession` (the `session` row) and `llmWarnings` (the `llm-providers` row).
+`BaseComposeInput` carries the entrance options plus the resolved `cwd`/`home`; `ComposeState` is the bag rows write while they mount. Only three fields are resolved by rows rather than the entrance: `route`/`requestedSession`/`mode` (the `session` row) and `llmWarnings` (the `llm-providers` row).
 
 `session` does not open the session: it leaves the id in `state.requestedSession`. Opening, creating the agent, and mounting the post-session rows are the entrance's (`@new-harness/base`) job, which keeps `composeHarness()` free of a record dependency and lets the Web host decide when a session starts.
 

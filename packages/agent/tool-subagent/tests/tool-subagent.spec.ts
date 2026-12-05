@@ -126,3 +126,43 @@ test('4) 子执行失败时返回 isError', async () => {
   assert.match(execution.results[0]?.content ?? '', /subagent failed/)
   await parent.dispose()
 })
+
+test('5) delegate 的 mode 参数透传给 subagent 层；非字符串被拒绝', async () => {
+  const ctx = await boot()
+  const seen: Array<string | undefined> = []
+  ctx.subagents.registerProvider({
+    name: 'capture',
+    async start(request) {
+      seen.push(request.mode)
+      const child = await ctx.agents.create({})
+      child.send({ content: request.prompt, source: 'parent' })
+      return {
+        child,
+        result: child.whenIdle().then(() => ({ childId: child.agent.id, content: `done:${request.prompt}` })),
+      }
+    },
+  })
+  const parent = await ctx.agents.create({})
+  const passed = await ctx.tools.execute(
+    [{
+      callId: 'call-1',
+      name: 'delegate',
+      arguments: JSON.stringify({ prompt: 'hi', provider: 'capture', mode: 'chat' }),
+    }],
+    { agent: parent.agent },
+  )
+  assert.equal(passed.results[0]?.isError, false)
+  assert.deepEqual(seen, ['chat'])
+
+  const rejected = await ctx.tools.execute(
+    [{
+      callId: 'call-2',
+      name: 'delegate',
+      arguments: JSON.stringify({ prompt: 'hi', provider: 'capture', mode: 5 }),
+    }],
+    { agent: parent.agent },
+  )
+  assert.equal(rejected.results[0]?.isError, true)
+  assert.match(rejected.results[0]?.content ?? '', /non-empty string prompt/)
+  await parent.dispose()
+})

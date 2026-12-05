@@ -1,0 +1,13 @@
+{
+  "name": "@new-harness/mode",
+  "description": "Agent mode contract: capability types, organization and policies, parsed from <home>/modes/<id>.md",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  }
+}

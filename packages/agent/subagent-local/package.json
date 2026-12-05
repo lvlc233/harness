@@ -10,6 +10,7 @@
   "peerDependencies": {
     "@new-harness/agent": "*",
     "@new-harness/llm": "*",
+    "@new-harness/mode": "*",
     "@new-harness/record": "*",
     "@new-harness/scope": "*",
     "@new-harness/subagent": "*",
@@ -26,6 +27,7 @@
   "devDependencies": {
     "@new-harness/agent": "*",
     "@new-harness/llm": "*",
+    "@new-harness/mode": "*",
     "@new-harness/record": "*",
     "@new-harness/scope": "*",
     "@new-harness/subagent": "*",

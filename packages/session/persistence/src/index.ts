@@ -81,6 +81,13 @@ export interface SessionMeta {
    * 与 `provider` / `model` 一起构成恢复用的模型选择。
    */
   readonly reasoningEffort?: string
+  /**
+   * 会话创建/切换时使用的 Agent 模式 id。
+   *
+   * 恢复会话时它是比入口默认更具体的一层：入口显式给出 `mode` 时以入口为准，
+   * 没有显式模式时沿用这里的值；两者都没有才回落到缺省模式。
+   */
+  readonly mode?: string
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
   /**

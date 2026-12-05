@@ -45,6 +45,7 @@ export function InsightsView() {
           <h1>用量 <span className="chip mono">当前会话</span></h1>
           <span className="view-path">
             {session?.title ?? '未选择会话'}
+            {session?.mode === undefined ? '' : ` · 模式 ${session.mode}`}
           </span>
         </div>
         <div className="view-actions">
@@ -110,6 +111,15 @@ export function InsightsView() {
                       <td style={cell}>{row.total === undefined ? '—' : `${money(row.total)} ${usage.currency ?? ''}`}</td>
                     </tr>
                   ))}
+                  <tr>
+                    <td style={{ ...cell, fontWeight: 600 }}>合计</td>
+                    <td style={{ ...cell, fontWeight: 600 }}>{usage.calls}</td>
+                    <td style={{ ...cell, fontWeight: 600 }}>{formatTokens(usage.inputTokens)}</td>
+                    <td style={{ ...cell, fontWeight: 600 }}>{formatTokens(usage.outputTokens)}</td>
+                    <td style={{ ...cell, fontWeight: 600 }}>
+                      {usage.total === undefined ? '—' : `${money(usage.total)} ${usage.currency ?? ''}`}
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </section>

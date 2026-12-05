@@ -45,6 +45,7 @@ async function main(): Promise<void> {
   --home <dir>     base harness home (default .harness); a non-default profile keeps its sessions/settings/plugins in <home>/profiles/<name>
   --cwd <dir>      working directory for tools
   --model <name>   model (default deepseek-chat)
+  --mode <id>      agent mode id (builtin or <home>/modes/<id>.md; default react)
   --profile <name> capability profile from <home>/profiles/<name>/profile.json (default: default)
   --dump-profile   print the resolved profile as JSON and exit
   --title <text>   session title
@@ -73,6 +74,7 @@ async function main(): Promise<void> {
     ...(valueOf(args, '--home') === undefined ? {} : { home: valueOf(args, '--home') }),
     ...(valueOf(args, '--cwd') === undefined ? {} : { cwd: valueOf(args, '--cwd') }),
     ...(valueOf(args, '--model') === undefined ? {} : { route: { provider: 'deepseek', model: valueOf(args, '--model')! } }),
+    ...(valueOf(args, '--mode') === undefined ? {} : { mode: valueOf(args, '--mode')! }),
     ...(profileName === DEFAULT_PROFILE_NAME ? {} : { profile: profileName }),
     ...(valueOf(args, '--title') === undefined ? {} : { title: valueOf(args, '--title') }),
     ...(args.includes('--yes') ? { yes: true } : {}),

@@ -131,6 +131,7 @@ export class SubagentRuntime extends Service {
       ...(options.label === undefined ? {} : { label: options.label }),
       depth,
       ...(options.route === undefined ? {} : { route: options.route }),
+      ...(options.mode === undefined ? {} : { mode: options.mode }),
       ...(options.parentSessionId === undefined ? {} : { parentSessionId: options.parentSessionId }),
     })
     const childId = String(run.child.agent.id)

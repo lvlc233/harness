@@ -12,13 +12,15 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { watch } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
-import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { lstat, readdir, readFile, realpath, stat, unlink } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_ROUTE, assembleHarnessOptions, createHarness } from '@new-harness/base'
 import type { Harness, HarnessOptions } from '@new-harness/base'
+import { assertOrganizationCapabilities, builtinMode, formatMode, loadModes, modeFile, parseModeText, writeMode } from '@new-harness/mode'
+import type { AgentMode } from '@new-harness/mode'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
 import type { ResolvedProfile } from '@new-harness/profile'
@@ -885,16 +887,67 @@ function createUiPluginEvents(root: string): UiPluginEvents {
 export function webHarnessOptions(
   profile: ResolvedProfile,
   source: HarnessOptions,
-  target: { readonly sessionId?: string },
+  target: { readonly sessionId?: string; readonly mode?: string },
   base: { readonly cwd: string; readonly home: string },
 ): HarnessOptions {
   return assembleHarnessOptions({
     ...source,
     profile,
     ...(target.sessionId === undefined ? {} : { sessionId: target.sessionId }),
+    // 模式只在创建/恢复时选：显式 mode 覆盖会话头里存的值，并写回会话头。
+    ...(target.mode === undefined ? {} : { mode: target.mode }),
     cwd: base.cwd,
     home: base.home,
   })
+}
+
+/**
+ * 读一个模式文件：文件优先，回落到内置模式。
+ *
+ * 与 `@new-harness/mode` 的 `loadMode()` 同一条规则，但这里还要给客户端文件原文：
+ * 未知 id 返回 undefined（路由回 404），文件不合法则抛出（500）。
+ * @param home - harness home。
+ * @param id - 模式 id。
+ * @returns 模式、是否内置与文件原文；未知 id 时为 undefined。
+ */
+async function readModeDetail(
+  home: string,
+  id: string,
+): Promise<{ mode: AgentMode; builtin: boolean; content: string } | undefined> {
+  const file = modeFile(home, id)
+  let text: string | undefined
+  try {
+    text = await readFile(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  if (text !== undefined) {
+    const mode = parseModeText(text, file)
+    if (mode.id !== id) {
+      throw new Error(`${file}: mode id "${mode.id}" must match the file name "${id}"`)
+    }
+    return { mode, builtin: false, content: text }
+  }
+  const builtin = builtinMode(id)
+  if (builtin === undefined) return undefined
+  return { mode: builtin, builtin: true, content: formatMode(builtin) }
+}
+
+/**
+ * 校验一段模式文本并确认 id 与请求一致。
+ *
+ * 能力表与组织方式的矛盾在这里就失败：坏模式不能先落盘再在启动时报错。
+ * @param id - 请求里的模式 id。
+ * @param content - 文件原文。
+ * @returns 已规范化的模式。
+ */
+function validateModeText(id: string, content: string): AgentMode {
+  const mode = parseModeText(content, `mode "${id}"`)
+  if (mode.id !== id) {
+    throw new Error(`mode id "${mode.id}" must match the requested id "${id}"`)
+  }
+  assertOrganizationCapabilities(mode)
+  return mode
 }
 
 /** `/api/profile` 的响应体：当前 profile 的组合结果。 */
@@ -949,10 +1002,9 @@ function describeError(error: unknown): string {
 }
 
 /**
- * 汇总一个会话的模型用量与构成节点用量。
+ * 汇总一个会话的模型用量与成本。
  *
- * 模型调用来自 `samplesFromEvents()`；节点归属由 `step/start` 的 `node` 与
- * `assistant/message.usage` 配对得到。价格表缺失时不猜金额，只给 token 与
+ * 模型调用来自 `samplesFromEvents()`；价格表缺失时不猜金额，只给 token 与
  * `unknownCalls`。
  * @param events - 会话 record 事件。
  * @param dataHome - profile 数据根，`pricing.json` 所在目录。
@@ -983,45 +1035,8 @@ function usageOf(events: readonly RecordEvent[], dataHome: string, sessionId: st
       ...(costByModel.has(model) ? { total: costByModel.get(model) } : {}),
     }))
 
-  // 节点归属：turn/start 清空当前节点，step/start 记住 node/phase，
-  // assistant/message 带 usage 时累加到当前节点。
-  let node = ''
-  let phase: string | undefined
-  const perNode = new Map<string, { node: string; phase?: string; calls: number; inputTokens: number; outputTokens: number }>()
-  for (const event of events) {
-    if (event.type === 'turn/start') {
-      node = ''
-      phase = undefined
-      continue
-    }
-    if (event.type === 'step/start') {
-      const data = event.data as { node?: unknown; phase?: unknown }
-      node = typeof data.node === 'string' ? data.node : ''
-      phase = typeof data.phase === 'string' ? data.phase : undefined
-      continue
-    }
-    if (event.type !== 'assistant/message') continue
-    const data = event.data as { usage?: { inputTokens?: unknown; outputTokens?: unknown } }
-    if (data.usage === undefined) continue
-    const input = typeof data.usage.inputTokens === 'number' ? data.usage.inputTokens : 0
-    const output = typeof data.usage.outputTokens === 'number' ? data.usage.outputTokens : 0
-    const key = node === '' ? '(unattributed)' : node
-    const row = perNode.get(key) ?? {
-      node: key,
-      ...(phase === undefined ? {} : { phase }),
-      calls: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-    }
-    row.calls += 1
-    row.inputTokens += input
-    row.outputTokens += output
-    perNode.set(key, row)
-  }
-  const byNode = [...perNode.values()].sort(
-    (left, right) => (right.inputTokens + right.outputTokens) - (left.inputTokens + left.outputTokens),
-  )
-
+  // 节点归属随旧模式设计一起删除：会话只按模型汇总用量，不再按 step 的
+  // node/phase 归属（record 的 step/start 也不再带这两个字段）。
   return {
     schemaVersion: 1,
     sessionId,
@@ -1030,7 +1045,6 @@ function usageOf(events: readonly RecordEvent[], dataHome: string, sessionId: st
     outputTokens,
     ...(summary.models.length === 0 ? {} : { currency: summary.currency, total: summary.total }),
     models,
-    byNode,
     unknownCalls: summary.unknownCalls,
   }
 }
@@ -1088,7 +1102,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
   }
   applyProfile(resolvedProfile)
   const build = async (
-    target: { sessionId?: string },
+    target: { sessionId?: string; mode?: string },
     source: HarnessOptions = baseOptions,
   ): Promise<Harness> => {
     let sessionId: string | undefined
@@ -1239,6 +1253,26 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     requireLoopbackHost: loopbackBind,
     authorize: authorized,
     listSessions: () => listSessions(dataHome),
+    listModes: async () => {
+      const modes = await loadModes(dataHome)
+      // 有同名文件就是磁盘定义（builtin=false）；否则是内置模式。
+      return await Promise.all(modes.map(async (mode) => ({
+        id: mode.id,
+        ...(mode.description === undefined ? {} : { description: mode.description }),
+        builtin: !(await stat(modeFile(dataHome, mode.id)).then((info) => info.isFile()).catch(() => false)),
+      })))
+    },
+    readMode: (id) => readModeDetail(dataHome, id),
+    validateMode: (id, content) => validateModeText(id, content),
+    saveMode: async (id, content) => {
+      const mode = validateModeText(id, content)
+      await writeMode(dataHome, mode)
+      return mode
+    },
+    deleteMode: async (id) => await unlink(modeFile(dataHome, id)).then(() => true).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
+    }),
     trace: async (sessionId) => {
       try {
         return { schemaVersion: 1, sessionId, trace: await readTrace(dataHome, sessionId) }

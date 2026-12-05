@@ -118,16 +118,20 @@ test('跨站 POST /api/modes 不落盘', async () => {
   const written: string[] = []
   const outDir = await mkdtemp(join(tmpdir(), 'harness-csrf-modes-'))
   const host = await boot({
-    saveMode: async (name: string, content: string) => {
-      await writeFile(join(outDir, `${name}.md`), content, 'utf8')
-      written.push(name)
-      return { name }
+    saveMode: async (id: string, content: string) => {
+      await writeFile(join(outDir, `${id}.md`), content, 'utf8')
+      written.push(id)
+      return {
+        id,
+        capabilities: { model: { required: true } },
+        organization: { kind: 'single' },
+      }
     },
   })
   try {
     const crossOrigin = await post(
       `${host.url}/api/modes`,
-      { name: 'csrf-probe', content: 'name: csrf-probe\n' },
+      { id: 'csrf-probe', content: 'id: csrf-probe\n' },
       { origin: 'http://evil.example' },
     )
     assert.equal(crossOrigin.status, 403)
@@ -137,7 +141,7 @@ test('跨站 POST /api/modes 不落盘', async () => {
     // 同源写请求仍然工作，证明 403 不是把路由整个关掉。
     const sameOrigin = await post(
       `${host.url}/api/modes`,
-      { name: 'csrf-probe', content: 'name: csrf-probe\n' },
+      { id: 'csrf-probe', content: 'id: csrf-probe\n' },
       { origin: host.url },
     )
     assert.equal(sameOrigin.status, 200)

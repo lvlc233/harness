@@ -10,6 +10,7 @@
 import { brandString } from '@new-harness/brand'
 import type { Context } from 'cordis'
 import type { ModelRoute } from '@new-harness/llm'
+import { DEFAULT_MODE_ID, loadMode } from '@new-harness/mode'
 import type { RecordId } from '@new-harness/record'
 import { ScopedTools } from '@new-harness/tools'
 import { scopeOf } from '@new-harness/scope'
@@ -28,6 +29,13 @@ export interface LocalSubagentOptions {
   readonly home: string
   /** 工作目录根；per-agent sandbox 使用。 */
   readonly root: string
+  /**
+   * 子 agent 缺省的 Agent 模式 id。
+   *
+   * 委派请求自己给了 `mode` 时以请求为准；两者都没有时按内置 `react` 运行。
+   * 模式按 home 解析（`<home>/modes/<id>.md` 覆盖内置），未知 id 让这次委派失败。
+   */
+  readonly defaultMode?: string
   /** 是否把子会话写入 JSONL；默认 true。 */
   readonly persist?: boolean
 }
@@ -54,6 +62,10 @@ export class LocalSubagentProvider implements SubagentProvider {
    * @returns 子 agent 句柄与结果。
    */
   async start(request: SubagentProviderRequest): Promise<SubagentProviderRun> {
+    // 模式按 home 解析：请求显式给了 id 就用它，否则用 provider 的缺省；都没有
+    // 时与装配层同一缺省（内置 react）。解析失败直接让这次委派失败。
+    const modeId = request.mode ?? this.options.defaultMode ?? DEFAULT_MODE_ID
+    const mode = await loadMode(this.options.home, modeId)
     const parentScope = scopeOf(request.parent.ctx)
     const parentKeys: string[] = []
     let cursor = parentScope
@@ -73,6 +85,7 @@ export class LocalSubagentProvider implements SubagentProvider {
       opened = await persistence.open()
       await persistence.updateMeta(opened.sessionId, {
         title: `subagent ${request.label ?? request.prompt.slice(0, 40)}`,
+        mode: mode.id,
         ...(request.parentSessionId === undefined ? {} : { parent: request.parentSessionId }),
       })
     }
@@ -86,10 +99,13 @@ export class LocalSubagentProvider implements SubagentProvider {
       },
       driver: {
         record: record.id,
+        // 子 agent 跑在解析出的模式上；模式自己不会选择模型，route 仍然在这里给。
+        mode,
         route: {
           provider: request.route?.provider ?? this.options.route.provider,
           model: request.route?.model ?? this.options.route.model,
         },
+        ...(mode.prompt === undefined ? {} : { systemPrompt: mode.prompt }),
         scopeParents: parentKeys,
       },
     })

@@ -10,7 +10,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { IMAGE_MEDIA_TYPES } from '@new-harness/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef, ImageMediaType } from '@new-harness/attachment'
-import type { BudgetUsage, Harness, ModelSelection } from '@new-harness/base'
+import type { AgentMode, BudgetUsage, Harness, ModelSelection } from '@new-harness/base'
 import { normalizeSessionBudget } from '@new-harness/base'
 import type { SessionBudget } from '@new-harness/base'
 import { projectTurns } from '@new-harness/session-projection'
@@ -47,6 +47,36 @@ export interface StatusPayload {
   readonly budget?: SessionBudget
   /** 当前会话累计已用 token；没有设置预算时省略（避免给旧宿主加字段）。 */
   readonly usage?: BudgetUsage
+}
+
+/**
+ * `GET /api/modes` 里的一行。
+ *
+ * 只给 id、描述与是否内置：列表不需要把每个模式的能力表与组织方式都发一遍，
+ * 详情由 `GET /api/modes/:id` 给出。
+ */
+export interface ModeSummary {
+  /** 模式 id（小写 kebab-case）。 */
+  readonly id: string
+  /** 人类可读的一句话说明；模式没写时省略。 */
+  readonly description?: string
+  /**
+   * 是否是内置模式。
+   *
+   * 同名文件覆盖内置模式时这里是 false：磁盘上的那份才是生效的定义，
+   * `DELETE` 能删掉它，删掉后回落到内置版本。
+   */
+  readonly builtin: boolean
+}
+
+/** `GET /api/modes/:id` 的响应体。 */
+export interface ModeDetailPayload {
+  /** 模式本体：id / 描述 / 能力 / 组织 / 策略 / prompt；不含模型、工具名或拓扑。 */
+  readonly mode: AgentMode
+  /** 是否是内置模式（文件覆盖时为 false）。 */
+  readonly builtin: boolean
+  /** 模式文件原文；内置模式没有文件时是规范化后的文本。 */
+  readonly content: string
 }
 
 /**
@@ -535,20 +565,6 @@ export interface UsageModelRow {
   readonly total?: number
 }
 
-/** 一个构成模式节点在会话里的 token 用量。 */
-export interface UsageNodeRow {
-  /** 节点 id；无法归属时为 `(unattributed)`。 */
-  readonly node: string
-  /** 节点类型；日志没有 phase 时省略。 */
-  readonly phase?: string
-  /** 落在该节点的模型调用次数。 */
-  readonly calls: number
-  /** 累计输入 token。 */
-  readonly inputTokens: number
-  /** 累计输出 token。 */
-  readonly outputTokens: number
-}
-
 /** `GET /api/usage` 的会话用量。 */
 export interface UsagePayload {
   /** 载荷版本；当前为 1。 */
@@ -567,8 +583,6 @@ export interface UsagePayload {
   readonly total?: number
   /** 按模型的用量，按模型 id 升序。 */
   readonly models: readonly UsageModelRow[]
-  /** 按构成模式节点的用量，按 token 总量降序。 */
-  readonly byNode: readonly UsageNodeRow[]
   /** 查不到价格的调用数。 */
   readonly unknownCalls: number
 }
@@ -776,6 +790,8 @@ function decodePathSegment(raw: string): string | undefined {
     model?: string
     reasoningEffort?: string
     plan?: boolean
+    /** 会话的 Agent 模式 id。 */
+    mode?: string
   }[]>
   /**
    * 会话全文搜索；提供时启用 `GET /api/sessions/search?q=&limit=`。
@@ -792,7 +808,37 @@ function decodePathSegment(raw: string): string | undefined {
    */
   readonly trace?: (sessionId: string) => Promise<unknown | undefined>
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
-  readonly switchSession?: (target: { sessionId?: string }) => Promise<{ sessionId: string }>
+  readonly switchSession?: (target: { sessionId?: string; mode?: string }) => Promise<{ sessionId: string }>
+  /**
+   * 列出 Agent 模式；提供时启用 `GET /api/modes`。
+   *
+   * 列表只有 id / 描述 / 是否内置；能力、组织与策略走 `readMode`。
+   */
+  readonly listModes?: () => Promise<readonly ModeSummary[]>
+  /**
+   * 读一个模式；提供时启用 `GET /api/modes/:id`。
+   *
+   * 未知 id 返回 `undefined` 让路由回 404；文件坏了就抛出（500），不静默当成不存在。
+   */
+  readonly readMode?: (id: string) => Promise<ModeDetailPayload | undefined>
+  /**
+   * 校验一段模式文本；提供时启用 `POST /api/modes/validate`。
+   *
+   * 通过时返回规范化后的模式；不合法时抛错，路由回 400 并带上原因。
+   */
+  readonly validateMode?: (id: string, content: string) => AgentMode
+  /**
+   * 保存一个模式；提供时启用 `POST /api/modes`。
+   *
+   * 写入前必须校验；返回落盘后读回的模式。
+   */
+  readonly saveMode?: (id: string, content: string) => Promise<AgentMode>
+  /**
+   * 删除一个模式文件；提供时启用 `DELETE /api/modes/:id`。
+   *
+   * 只删文件：内置模式没有文件时返回 false，同名文件覆盖的内置模式删掉后回落到内置。
+   */
+  readonly deleteMode?: (id: string) => Promise<boolean>
   /** 审批经纪人；提供时启用 SSE approval 与 `POST /api/approval`。 */
   readonly approvalBroker?: ApprovalBroker
   /** 列出已加载插件；提供时启用 `GET /api/plugins`。 */
@@ -1263,6 +1309,8 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             home: harness.home,
             selection: harness.modelSelection,
             plan: harness.planning,
+            // 会话的 Agent 模式 id：模式本身不是可变状态，客户端只拿 id 展示与选择。
+            mode: harness.mode.id,
             ...budgetFields(harness),
           })
           return
@@ -1795,6 +1843,77 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           json(response, 200, { sessions: await options.listSessions() })
           return
         }
+        if (request.method === 'GET' && url.pathname === '/api/modes' && options.listModes !== undefined) {
+          json(response, 200, { modes: await options.listModes() })
+          return
+        }
+        if (request.method === 'GET' && url.pathname.startsWith('/api/modes/') && options.readMode !== undefined) {
+          const id = decodePathSegment(url.pathname.slice('/api/modes/'.length))
+          if (id === undefined) {
+            json(response, 400, { error: 'mode id must be a single path segment' })
+            return
+          }
+          // 正文由宿主实现；未知 id 是 404，文件坏了是 500（不静默当成不存在）。
+          const detail = await options.readMode(id)
+          if (detail === undefined) {
+            json(response, 404, { error: `mode "${id}" not found` })
+            return
+          }
+          json(response, 200, detail)
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/modes/validate' && options.validateMode !== undefined) {
+          let id: string
+          let content: string
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { id?: unknown; content?: unknown }
+            if (typeof parsed.id !== 'string' || parsed.id.trim() === '') {
+              json(response, 400, { ok: false, error: 'id must be a non-empty string' })
+              return
+            }
+            if (typeof parsed.content !== 'string') {
+              json(response, 400, { ok: false, error: 'content must be a string' })
+              return
+            }
+            id = parsed.id
+            content = parsed.content
+          } catch (error) {
+            json(response, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          try {
+            json(response, 200, { ok: true, mode: options.validateMode(id, content) })
+          } catch (error) {
+            json(response, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/modes' && options.saveMode !== undefined) {
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { id?: unknown; content?: unknown }
+            if (typeof parsed.id !== 'string' || parsed.id.trim() === '') {
+              json(response, 400, { error: 'id must be a non-empty string' })
+              return
+            }
+            if (typeof parsed.content !== 'string') {
+              json(response, 400, { error: 'content must be a string' })
+              return
+            }
+            json(response, 200, { mode: await options.saveMode(parsed.id, parsed.content) })
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'DELETE' && url.pathname.startsWith('/api/modes/') && options.deleteMode !== undefined) {
+          const id = decodePathSegment(url.pathname.slice('/api/modes/'.length))
+          if (id === undefined) {
+            json(response, 400, { error: 'mode id must be a single path segment' })
+            return
+          }
+          json(response, 200, { deleted: await options.deleteMode(id) })
+          return
+        }
         if (request.method === 'GET' && url.pathname === '/api/subagents' && options.listSubagents !== undefined) {
           json(response, 200, { subagents: options.listSubagents() })
           return
@@ -1887,13 +2006,19 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             return
           }
           let sessionId: string | undefined
+          let mode: string | undefined
           let budget: SessionBudget | null | undefined
           try {
             const text = (await bodyOf(request, maxBodyBytes)).trim()
             if (text.length > 0) {
-              const parsed = JSON.parse(text) as { sessionId?: unknown; budget?: unknown }
+              const parsed = JSON.parse(text) as { sessionId?: unknown; mode?: unknown; budget?: unknown }
               if (parsed.sessionId !== undefined && typeof parsed.sessionId !== 'string') {
                 json(response, 400, { error: 'sessionId must be a string' })
+                return
+              }
+              // 模式只在创建/恢复时选择：核心没有运行时 setMode，打开后再改会失败关闭。
+              if (parsed.mode !== undefined && (typeof parsed.mode !== 'string' || parsed.mode.trim() === '')) {
+                json(response, 400, { error: 'mode must be a non-empty string' })
                 return
               }
               if (parsed.budget !== undefined) {
@@ -1901,14 +2026,22 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
                 budget = parsed.budget === null ? null : normalizeSessionBudget(parsed.budget)
               }
               sessionId = parsed.sessionId as string | undefined
+              mode = parsed.mode as string | undefined
             }
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
             return
           }
-          const switched = await options.switchSession({
-            ...(sessionId === undefined ? {} : { sessionId }),
-          })
+          let switched: { sessionId: string }
+          try {
+            switched = await options.switchSession({
+              ...(sessionId === undefined ? {} : { sessionId }),
+              ...(mode === undefined ? {} : { mode }),
+            })
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
           if (budget === undefined) {
             json(response, 200, switched)
             return

@@ -1,4 +1,4 @@
-# @new-harness/tui
+﻿# @new-harness/tui
 
 [English](README.md) | 中文
 
@@ -64,6 +64,7 @@ stdin 或 stdout 不是 TTY（CI、管道、重定向）时，进程打印
 | `--cwd <dir>` | 工具的工作目录 |
 | `--profile <name>` | 能力 profile，来自 `<home>/profiles/<name>/profile.json`，默认 `default` |
 | `--session <id>` | 打开或创建该会话 |
+| `--mode <id>` | 新会话的 Agent 模式 id：内置 `chat` / `react` / `plan-execute` 或 `<home>/modes/<id>.md`；省略时先用 `modes use` 记下的缺省，最后回落到内置 `react` |
 | `--resume` | 恢复最近更新的会话 |
 | `--yes` | 自动放行 shell 审批（不提示） |
 | `--help`, `-h` | 打印用法并退出 0 |
@@ -78,11 +79,11 @@ stdin 或 stdout 不是 TTY（CI、管道、重定向）时，进程打印
 由 `main.ts` 执行。`record/append` 事件会被翻译：`step/start` 变成
 `{ type: 'step-start', index }`，`assistant/message` 变成一条
 `message`，`tool/result` 更新对应卡片。`renderFrame()` 再把状态变成一帧：
-header（session / provider+model）、分隔线、对话区、审批行、输入行、
+header（session / provider+model / mode id）、分隔线、对话区、审批行、输入行、
 footer。每行补齐到 `cols`，整帧正好 `rows` 行，所以整帧覆盖写就能擦掉上一帧；
 alternate screen 与光标定位留在 `RealTerminal` 里。
 
-footer 的状态行带步数进度：`step N`，由最近一条 `step/start` 的 1-based `index`
+header 显示会话的 Agent 模式 id（`mode react`，取自 harness）；footer 的状态行带步数进度：`step N`，由最近一条 `step/start` 的 1-based `index`
 拼成。事件一到就更新，一轮结束后保留最后的值，所以空闲界面仍能看出这轮停在哪。
 发送新消息会清掉上一轮进度；步号是 loop 声明的每轮序号，下一轮从 1 重新开始。
 

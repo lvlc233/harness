@@ -12,6 +12,7 @@
 import type { AgentHandle } from '@new-harness/agent'
 import type { LlmCallControls, LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
 import type { ModelSelection } from '@new-harness/loop'
+import type { AgentMode } from '@new-harness/mode'
 import type { ToolGuard } from '@new-harness/tools'
 import type { AskUser } from '@new-harness/tool-ask-user'
 import type { ShellApprover } from '@new-harness/tool-shell'
@@ -60,6 +61,14 @@ export interface ComposeState {
   /** 当前模型路由；`session` 行解析后覆盖，默认 `DEFAULT_ROUTE`。 */
   route: ModelRoute
   /**
+   * 本次运行使用的 Agent 模式；`session` 行解析后写入。
+   *
+   * 来源优先级：入口显式 `mode` → 恢复会话头里持久化的 `mode` → 缺省 `react`。
+   * 模式按 home 解析（`<home>/modes/<id>.md` 覆盖内置），未解析出来时
+   * `createHarness()` 失败关闭。
+   */
+  mode?: AgentMode
+  /**
    * 会话头恢复出来的模型选择（provider / 模型 / 推理力度）。
    *
    * 只在恢复一个已有会话、且入口/配置面没有显式解析出 route 时由 `session` 行
@@ -70,7 +79,8 @@ export interface ComposeState {
   /**
    * 会话头恢复出来的计划状态；`session` 行写入。
    *
-   * 只有 `resume` 到一个进入过计划的会话时才为 true。
+   * 只在会话头带 `plan` 字段时出现（true 表示进入过计划，false 表示主动退出
+   * 过）。缺省表示从未切换过，由模式的 `policies.planning` 决定初始状态。
    */
   planning?: boolean
   /**
@@ -134,6 +144,13 @@ export interface HarnessOptions {
    * 时，`bundles` 决定包与会话后行，`compose` 决定行的删除、配置替换与重排。
    */
   readonly profile?: ResolvedProfile
+  /**
+   * Agent 模式 id；缺省按会话头恢复，再缺省 `react`。
+   *
+   * 模式从 `<home>/modes/<id>.md` 解析（同名文件覆盖内置模式），声明能力类型、
+   * 组织方式与默认策略；具体 provider / 模型 / 工具名不写进模式。
+   */
+  readonly mode?: string
   /** 工作目录；文件工具限制在这里。缺省为进程 cwd。 */
   readonly cwd?: string
   /** harness home；缺省按 HARNESS_HOME 或 `<cwd>/.harness`。 */

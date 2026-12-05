@@ -48,6 +48,12 @@ export interface HarnessExplicitLayer {
   readonly provider?: string
   /** 显式模型。 */
   readonly model?: string
+  /**
+   * 显式 Agent 模式 id；没有配置面其它层，只来自入口显式输入。
+   *
+   * 恢复会话时它是比会话头更具体的一层：没有显式值时沿用会话头持久化的模式。
+   */
+  readonly mode?: string
   /** 显式工作目录。 */
   readonly cwd?: string
   /** 显式推理力度。 */
@@ -173,6 +179,7 @@ function harnessExplicit(options: HarnessOptions): HarnessExplicitLayer {
   return {
     ...(options.route?.provider === undefined ? {} : { provider: options.route.provider }),
     ...(options.route?.model === undefined ? {} : { model: options.route.model }),
+    ...(options.mode === undefined ? {} : { mode: options.mode }),
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     ...(generation?.reasoningEffort === undefined ? {} : { reasoningEffort: generation.reasoningEffort }),
     ...(generation?.maxTokens === undefined ? {} : { maxTokens: generation.maxTokens }),
@@ -220,6 +227,7 @@ export function resolveHarnessOptions(input: HarnessAssemblyInput = {}): Harness
     ...(input.profile === undefined ? {} : { profile: input.profile }),
     ...capabilityOptions,
     ...(route === undefined ? {} : { route }),
+    ...(explicit.mode === undefined ? {} : { mode: explicit.mode }),
     ...(generation === undefined ? {} : { generation }),
     ...(cwd === undefined ? {} : { cwd }),
     ...(explicit.home === undefined ? {} : { home: explicit.home }),
@@ -238,6 +246,7 @@ export function resolveHarnessOptions(input: HarnessAssemblyInput = {}): Harness
 const RESOLVED_KEYS: ReadonlySet<string> = new Set([
   'route',
   'generation',
+  'mode',
   'cwd',
   'retries',
   'sandbox',

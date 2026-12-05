@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 会话级模型选择的契约测试：真实 web host + 脚本 provider。
  *
  * 覆盖：`POST /api/session/model` 的校验与生效、切换从下一次请求开始、正在流式
@@ -10,7 +10,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ModelRoute, ProviderFactory } from '@new-harness/llm'
@@ -408,57 +408,7 @@ test('3) 重开 host 后恢复切换过的模型与推理力度', async () => {
   }
 })
 
-test('4) 节点级 provider/model 仍优先于会话级选择', async () => {
-  const { cwd, home } = await makeDirs()
-  await mkdir(join(home, 'presets'), { recursive: true })
-  await writeFile(join(home, 'presets', 'node-model.md'), [
-    '---',
-    'skeleton:',
-    '  - id: plan',
-    '    think: 先想一步。',
-    '    provider: deepseek',
-    '    model: node-model',
-    '  - id: work',
-    '    react: {}',
-    '---',
-    '节点模型优先。',
-    '',
-  ].join('\n'), 'utf8')
-
-  const provider = recordingProvider()
-  const host = await startWebHost({ port: 0, cwd, home, llmFactory: provider.factory })
-  try {
-    const created = await fetch(`${host.url}/api/session`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ preset: 'node-model' }),
-    })
-    assert.equal(created.status, 200)
-    const { sessionId } = await created.json() as { sessionId: string }
-
-    const switched = await selectModel(host.url, sessionId, {
-      provider: 'deepseek',
-      model: 'session-model',
-      reasoningEffort: 'low',
-    })
-    assert.equal(switched.status, 200)
-
-    await chat(host.url, sessionId, '走两步')
-    // think 节点用节点自己的模型，react 节点回到会话选择。
-    assert.deepEqual(provider.calls, [
-      { provider: 'deepseek', model: 'node-model' },
-      { provider: 'deepseek', model: 'session-model' },
-    ])
-    assert.deepEqual(await requestHeaders(host.url), [
-      { provider: 'deepseek', model: 'node-model', reasoningEffort: 'low' },
-      { provider: 'deepseek', model: 'session-model', reasoningEffort: 'low' },
-    ])
-  } finally {
-    await host.close()
-  }
-})
-
-test('5) 非法切换被拒绝：缺字段 400、未知会话 404、选择保持不变', async () => {
+test('4) 非法切换被拒绝：缺字段 400、未知会话 404、选择保持不变', async () => {
   const { cwd, home } = await makeDirs()
   const provider = recordingProvider()
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: provider.factory })

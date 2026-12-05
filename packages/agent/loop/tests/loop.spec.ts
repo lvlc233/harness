@@ -603,7 +603,7 @@ test('19) turn/step 生命周期写入 record，步骤与结果可从日志重�
     'turn/end',
   ])
   assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'completed' })
-  assert.deepEqual(events[2]?.data, { index: 1, phase: 'react', node: 'step1' })
+  assert.deepEqual(events[2]?.data, { index: 1 })
   assert.deepEqual(events[6]?.data, { index: 1, toolCalls: 0 })
   await handle.dispose()
 })

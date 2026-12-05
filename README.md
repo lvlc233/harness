@@ -46,6 +46,8 @@
 
 Agent 模式是 Agent 运行时的能力组织契约；能力类型、能力实现、绑定、组织方式、拓扑投影与数据的分层见 [docs/Philosophy.md](docs/Philosophy.md#agent-模式)。
 
+模式由 `@new-harness/mode` 定义与读取：内置 `chat`（单次推理、无工具）、`react`（工具循环，缺省）与 `plan-execute`（单次计划 → 工具循环执行），`<home>/modes/<id>.md` 同名文件覆盖内置。`HarnessOptions.mode` 按 id 选择（缺省 `react`），`SessionMeta.mode` 持久化并在 resume 时恢复；`mode.prompt` 进入 system prompt。模式只声明能力类型、组织方式（`single` / `tool-loop` / `sequence`）与默认策略，不出现 provider、模型名或工具名；loop 按组织方式执行，能力缺失失败关闭，`single` 不声明工具面、也不允许工具调用。
+
 ### capability seam
 
 每个 seam 都是 definition + provider + consumer，换 provider 不改工具：

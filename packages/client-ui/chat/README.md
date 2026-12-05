@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-chat` holds the default conversation stage: the session list, message stream, composer, and the tool, approval, question, plan and artifact cards. It exports `ChatView` (eagerly imported, as before) plus the `chat` stage row. The model and reasoning-effort controls next to the composer are enabled: a choice becomes the session-level model selection (`POST /api/session/model`) and applies from the next model request; the approval-policy control is still unbacked and stays hidden. The composer also recognises a `/plan` prefix: `/plan` and `/plan off` switch planning without sending anything to the model, and `/plan <message>` switches first and then sends the message.
+`@new-harness/client-ui-chat` holds the default conversation stage: the session list, message stream, composer, and the tool, approval, question, plan and artifact cards. It exports `ChatView` (eagerly imported, as before) plus the `chat` stage row. The model and reasoning-effort controls next to the composer are enabled: a choice becomes the session-level model selection (`POST /api/session/model`) and applies from the next model request; the approval-policy control is still unbacked and stays hidden. The composer also recognises a `/plan` prefix: `/plan` and `/plan off` switch planning without sending anything to the model, and `/plan <message>` switches first and then sends the message. Agent modes are visible as a session id chip in the session list and the chat header; the new-session button opens a mode menu and the hero composer can pick a mode for the first message — nodes and phases are never shown because a mode has no topology.
 
 ## Table of Contents
 
@@ -39,6 +39,8 @@ The host collects `manifest` into `DEFAULT_ROWS`, so the chat view is chosen by 
 `Composer`'s model and effort buttons read the store's `session.model` / `session.effort` (with `draftModel` / `draftEffort` on the hero page) and call `setModel()` / `setEffort()`: with an active session they update locally and then call `POST /api/session/model`, rolling back and toasting on failure; on the hero page they only remember a draft that the store writes as the session selection once the first message creates the session. The menu footer says "applies from the next request". The approval-policy button container stays `display: none` because it has no backend contract.
 
 Planning is a "command plus notice" at the composer layer: the store's `sendMessage()` recognises the `/plan` prefix before anything is sent, so `Composer` never hands the command to the model; while planning is active (the session's `planning` or the hero's `draftPlan`) a notice strip (`.composer-alert[data-plan]`) sits above the composer and explains how `/plan off` leaves it. `exit_plan` reviews reuse `ApprovalCard`: with `approval.toolKind === 'plan'` the card uses plan-review copy, the plan text occupies the former command area, and the buttons read "reject execution / approve and execute".
+
+Mode selection stays at creation time: `ChatSessions`' new-session caret lists `store.modes` and calls `createSession(undefined, id)`, while the hero composer's mode pill edits `draftMode`; the store sends `{ mode }` on `POST /api/session` with the first message and stores the returned id on the session. An existing session's mode is display-only (`session.mode`), because the host has no runtime set-mode route; `ChatView` and the session row show the id, not nodes or phases.
 
 ## Further Exploration
 

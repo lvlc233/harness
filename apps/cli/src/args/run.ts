@@ -27,6 +27,7 @@ export function parseRun(rest: readonly string[]): RunArgs {
     let sessionId: string | undefined
     let provider: string | undefined
     let model: string | undefined
+    let mode: string | undefined
     let reasoningEffort: string | undefined
     let maxTokens: number | undefined
     let maxTotalTokens: number | undefined
@@ -70,6 +71,12 @@ export function parseRun(rest: readonly string[]): RunArgs {
         case '--dump-config-schema': dumpConfigSchema = true; break
         case '--provider': provider = next(); break
         case '--model': model = next(); break
+        case '--mode': {
+          const value = next()
+          if (value.trim() === '') throw new Error('--mode must be a non-empty string')
+          mode = value.trim()
+          break
+        }
         case '--reasoning-effort': {
           const value = next()
           if (value.trim() === '') throw new Error('--reasoning-effort must be a non-empty string')
@@ -131,6 +138,7 @@ export function parseRun(rest: readonly string[]): RunArgs {
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(provider === undefined ? {} : { provider }),
       ...(model === undefined ? {} : { model }),
+      ...(mode === undefined ? {} : { mode }),
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       ...(maxTokens === undefined ? {} : { maxTokens }),
       ...(temperature === undefined ? {} : { temperature }),
