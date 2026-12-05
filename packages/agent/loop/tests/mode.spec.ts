@@ -99,16 +99,16 @@ async function boot(scripts: readonly Script[]): Promise<Booted> {
 }
 
 /**
- * 造一个绑定；模式可选，缺省走 loop 的内置 react。
+ * 造一个绑定。
  * @param app - 已启动的应用。
  * @param mode - 模式。
  * @returns loop 绑定。
  */
-function binding(app: Booted, mode?: AgentMode): LoopBinding {
+function binding(app: Booted, mode: AgentMode): LoopBinding {
   return {
     record: app.recordId,
     route: { provider: ROUTE.provider, model: ROUTE.model },
-    ...(mode === undefined ? {} : { mode }),
+    mode,
   }
 }
 

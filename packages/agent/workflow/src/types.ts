@@ -63,16 +63,28 @@ export interface WorkflowHooks {
   ): Promise<string>
 }
 
-/** 引擎选项。 */
+/** 引擎选项；上限都按“超过就失败”理解，不是建议值。 */
 export interface WorkflowEngineOptions {
-  /** 整个脚本的超时毫秒；默认 120000。 */
+  /** 整个脚本的超时毫秒（从 fork 起算）；默认 120000。超时会 kill 子进程。 */
   readonly timeoutMs?: number
   /** 脚本长度上限（字符）；默认 20000。 */
   readonly maxScriptLength?: number
+  /** 同时运行的 subagent 数上限；默认 8。排队请求不并发启动。 */
+  readonly maxConcurrentAgents?: number
+  /** 单次运行的 subagent 总数上限（含排队中的请求）；默认 32。 */
+  readonly maxTotalAgents?: number
+  /** 单次 `parallel()` / `pipeline()` 的 item 数上限；默认 64。 */
+  readonly maxParallelItems?: number
+  /** 同步初始片超时毫秒；默认 5000。脚本在第一个 `await` 之前超过它会失败。 */
+  readonly syncSliceTimeoutMs?: number
+  /** 外部取消信号；触发时 kill 子进程并中断已启动的 subagent。 */
+  readonly signal?: AbortSignal
+  /** 子进程启动后的诊断回调；参数是 pid，仅用于观测，不参与运行控制。 */
+  readonly onRuntimeStart?: (pid: number) => void
 }
 
-/** 失败类型。 */
-export type WorkflowFailureKind = 'script' | 'timeout' | 'invalid-script' | 'invalid-result'
+/** 失败类型；`crash` 表示子进程崩溃/通道断开，`cancelled` 表示调用方取消。 */
+export type WorkflowFailureKind = 'script' | 'timeout' | 'invalid-script' | 'invalid-result' | 'crash' | 'cancelled'
 
 /** 引擎结果：成功带 JSON 值，失败带可读错误；两者都保留进度与 subagent 记录。 */
 export type WorkflowOutcome =

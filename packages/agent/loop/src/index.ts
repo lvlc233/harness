@@ -11,7 +11,7 @@
  */
 
 import { brandString } from '@new-harness/brand'
-import { CAPABILITY_IDS, REACT_MODE, assertOrganizationCapabilities, normalizeMode } from '@new-harness/mode'
+import { CAPABILITY_IDS, assertOrganizationCapabilities, normalizeMode } from '@new-harness/mode'
 import type { AgentMode } from '@new-harness/mode'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
@@ -274,14 +274,16 @@ function addBudgetUsage(state: LoopBudgetState | undefined, usage: { inputTokens
 /**
  * 校验并读出绑定里的模式。
  *
- * 省略 `mode` 时按内置 `react` 运行：装配层总是显式传解析出的模式，缺省只服务
- * 直接创建 agent 的调用方（例如子 agent）。给了模式就重新规范化并做组织方式
- * 的能力检查，因此程序化构造的绑定同样失败关闭。
+ * 模式是绑定的必填字段：缺了直接失败，不替调用方选内置模式。装配层
+ * （`@new-harness/base`）与子 agent provider 都显式传解析出的模式；这里重新
+ * 规范化并做组织方式的能力检查，因此程序化构造的绑定同样失败关闭。
  * @param value - 绑定里的 `mode` 原始值。
  * @returns 规范化后的模式。
  */
 function readMode(value: unknown): AgentMode {
-  if (value === undefined) return REACT_MODE
+  if (value === undefined) {
+    throw new Error('agent loop binding.mode is required; resolve a mode and pass it to the driver')
+  }
   const mode = normalizeMode(value, { source: 'agent loop binding.mode' })
   assertOrganizationCapabilities(mode)
   return mode
@@ -292,11 +294,12 @@ function readMode(value: unknown): AgentMode {
  *
  * 只检查 loop 能观察到的能力类型（模型、工具、附件、审批、沙箱）；记忆、技能与
  * MCP 没有运行时 service，声明由装配层核对。缺能力时失败关闭，不让模式带着
- * 缺口跑。
+ * 缺口跑。装配层在启动时也调用这一个实现做同样的检查，运行中的状态变化由
+ * loop 每轮再查。
  * @param ctx - 装配 loop 的 context。
  * @param mode - 已规范化的模式。
  */
-function assertRuntimeCapabilities(ctx: Context, mode: AgentMode): void {
+export function assertModeCapabilities(ctx: Context, mode: AgentMode): void {
   for (const capability of CAPABILITY_IDS) {
     const requirement = mode.capabilities[capability]
     if (requirement?.required !== true) continue
@@ -546,7 +549,7 @@ class LoopDriver implements AgentDriver {
       if (this.#closed) return
       try {
         const binding = readBinding(this.#payload)
-        assertRuntimeCapabilities(this.#ctx, binding.mode)
+        assertModeCapabilities(this.#ctx, binding.mode)
         const record = this.#resolveRecord(binding.record)
         await this.#turn(agent, host, record, binding, entry)
         host.idle()

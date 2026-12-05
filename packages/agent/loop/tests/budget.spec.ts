@@ -21,6 +21,7 @@ import type { ChatRequest, StreamEvent } from '@new-harness/llm'
 import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
 import type { ToolDefinition } from '@new-harness/tools'
+import { REACT_MODE } from '@new-harness/mode'
 import AgentLoop from '../src/index.ts'
 import type { LoopBinding, LoopBudgetState } from '../src/index.ts'
 
@@ -94,6 +95,7 @@ function binding(record: RecordId, budget?: LoopBudgetState): LoopBinding {
   return {
     record,
     route: { provider: ROUTE.provider, model: ROUTE.model },
+    mode: REACT_MODE,
     ...(budget === undefined ? {} : { budget }),
   }
 }

@@ -25,6 +25,7 @@ import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
 import { AgentLoop, replayRequests } from '@new-harness/loop'
 import type { LoopBinding } from '@new-harness/loop'
+import { REACT_MODE } from '@new-harness/mode'
 import { AttachmentService } from '@new-harness/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef, StoredImage } from '@new-harness/attachment'
 import SessionPersistence, { readSessionEvents } from '@new-harness/session-persistence-jsonl'
@@ -251,6 +252,7 @@ test('replay 性质：30 条随机会话的请求可深等重建，失败步只�
       const binding: LoopBinding = {
         record: app.recordId,
         route: { provider: ROUTE.provider, model: ROUTE.model },
+        mode: REACT_MODE,
         ...(scenario.compact
           ? {
             compact: (messages: readonly LlmMessage[]) => messages.map((message, index) =>

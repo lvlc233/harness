@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { brandString } from '@new-harness/brand'
 import { SessionPersistenceService, repairDanglingToolCalls } from '@new-harness/session-persistence'
 import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
-import type { OpenedSession, SessionMeta } from '@new-harness/session-persistence'
+import type { OpenedSession, OpenSessionOptions, SessionMeta } from '@new-harness/session-persistence'
 import type { Context } from 'cordis'
 import { sessionFile } from '@new-harness/home-paths'
 import type {
@@ -193,24 +193,15 @@ export async function writeSessionMeta(home: string, sessionId: string, meta: Se
  * @returns 事件数组。
  */
 export async function readSessionEvents(home: string, sessionId: string): Promise<readonly RecordEvent[]> {
-  if (!/^[a-zA-Z0-9._-]+$/.test(sessionId) || sessionId.includes('..')) {
-    throw new Error(`invalid session id "${sessionId}"`)
-  }
-  const { events } = await readSession(sessionFile(home, sessionId))
+  const { events } = await readSession(sessionFile(home, assertSessionId(sessionId)))
   return Object.freeze(events)
 }
 
 /** `forkSession()` 的选项。 */
 export interface ForkSessionOptions {
   /**
-   * 旧口径：复制到哪个 seq 之前（不含）；与 `atSeq` 互斥。
-   *
-   * 保留它是为了不让已有调用方改语义；新调用方应使用 `atSeq`。
-   */
-  readonly at?: number
-  /**
    * 复制到哪个 seq（**含**切点）；允许落在开放轮次中间。省略时复制到最后一个
-   * `turn/end`（只保留已结束的轮次，尾部事件不复制），与旧行为一致。
+   * `turn/end`（只保留已结束的轮次，尾部事件不复制）。
    */
   readonly atSeq?: number
 }
@@ -223,7 +214,7 @@ export interface ForkSessionOptions {
  * 前缀里；不存在的事件直接拒绝。
  * @param home - harness home。
  * @param sessionId - 源会话 id。
- * @param options - 可选的切点（`atSeq` 含切点，`at` 不含）。
+ * @param options - 可选的切点（`atSeq` 含切点）。
  * @returns 新会话 id。
  */
 export async function forkSession(
@@ -231,24 +222,13 @@ export async function forkSession(
   sessionId: string,
   options: ForkSessionOptions = {},
 ): Promise<string> {
-  if (!/^[a-zA-Z0-9._-]+$/.test(sessionId) || sessionId.includes('..')) {
-    throw new Error(`invalid session id "${sessionId}"`)
-  }
-  if (options.at !== undefined && options.atSeq !== undefined) {
-    throw new Error('forkSession accepts either at or atSeq, not both')
-  }
-  const source = await readSession(sessionFile(home, sessionId))
+  const source = await readSession(sessionFile(home, assertSessionId(sessionId)))
   let cutoff: number
   if (options.atSeq !== undefined) {
     if (!Number.isInteger(options.atSeq) || options.atSeq < 0 || options.atSeq >= source.events.length) {
       throw new RangeError(`atSeq must be between 0 and ${source.events.length - 1}`)
     }
     cutoff = options.atSeq + 1
-  } else if (options.at !== undefined) {
-    if (!Number.isInteger(options.at) || options.at < 0 || options.at > source.events.length) {
-      throw new RangeError(`at must be between 0 and ${source.events.length}`)
-    }
-    cutoff = options.at
   } else {
     cutoff = source.events.length
     for (let index = source.events.length - 1; index >= 0; index -= 1) {
@@ -260,7 +240,9 @@ export async function forkSession(
   }
   const events = source.events.slice(0, cutoff)
   const id = newSessionId()
-  const meta = await readSessionMeta(home, sessionId)
+  // 会话状态就在刚读出的 header 里，不再二次读文件：源文件在两次读之间消失
+  // 不能让 fork 丢掉 mode/plan/budget 后仍然成功。
+  const meta: SessionMeta = source.header.session ?? {}
   // 只保留完全落在前缀里的 hidden 区间；指向切点之后的替换不能带进子会话。
   const hidden = source.header.hidden.filter((range) => range.at < cutoff && range.endSeq < cutoff)
   const header: SessionHeader = {
@@ -310,10 +292,17 @@ export interface SessionSummary {
   readonly reasoningEffort?: string
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
-  /** 计划是否激活；没有进入过计划的会话是 `false`。 */
-  readonly plan: boolean
+  /** 计划是否激活；没有进入过计划或读不出会话头时省略。 */
+  readonly plan?: boolean
   /** 第一条 user 消息的单行预览；没有或读不出时省略。 */
   readonly preview?: string
+  /**
+   * 读取或校验失败的原因。
+   *
+   * 文件仍在列表里（它是磁盘上的一个会话），但读不出 header 时不能拿默认值
+   * 冒充正常会话：这一行的 `error` 说明为什么没有标题、模型与计划状态。
+   */
+  readonly error?: string
 }
 
 /**
@@ -330,8 +319,9 @@ function previewOf(text: string, max = 80): string {
 /**
  * 列出某个 home 下的会话，按修改时间从新到旧。
  *
- * 只读文件，不创建 context、不恢复 record；损坏的文件仍会出现在列表里，
- * 只是没有 preview。
+ * 只读文件，不创建 context、不恢复 record。读不出的会话（坏 JSONL、非当前
+ * 格式版本）仍然列出来——它是磁盘上的一个文件——但带 `error`，且不填从会话头
+ * 推导的标题、模型与计划字段；不把读失败当成一个正常的空会话。
  * @param home - harness home。
  * @returns 会话摘要数组。
  */
@@ -350,27 +340,29 @@ export async function listSessions(home: string): Promise<readonly SessionSummar
     const id = name.slice(0, -'.jsonl'.length)
     const file = join(dir, name)
     const info = await stat(file)
+    let meta: SessionMeta | undefined
     let preview: string | undefined
+    let error: string | undefined
     try {
-      const { events } = await readSession(file)
-      const first = events.find((event) => event.type === 'user/message')
+      const loaded = await readSession(file)
+      meta = loaded.header.session ?? {}
+      const first = loaded.events.find((event) => event.type === 'user/message')
       if (first !== undefined) {
         const content = (first.data as { content?: unknown }).content
         if (typeof content === 'string' && content.trim().length > 0) preview = previewOf(content)
       }
-    } catch {
-      // 损坏的会话仍列出，只是没有预览。
+    } catch (readError) {
+      error = readError instanceof Error ? readError.message : String(readError)
     }
-    const meta = await readSessionMeta(home, id).catch((): SessionMeta => ({}))
     summaries.push({
       id,
       updatedAt: info.mtimeMs,
-      ...(meta.title === undefined ? {} : { title: meta.title }),
-      ...(meta.provider === undefined ? {} : { provider: meta.provider }),
-      ...(meta.model === undefined ? {} : { model: meta.model }),
-      ...(meta.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
-      ...(meta.parent === undefined ? {} : { parent: meta.parent }),
-      plan: meta.plan === true,
+      ...(meta?.title === undefined ? {} : { title: meta.title }),
+      ...(meta?.provider === undefined ? {} : { provider: meta.provider }),
+      ...(meta?.model === undefined ? {} : { model: meta.model }),
+      ...(meta?.reasoningEffort === undefined ? {} : { reasoningEffort: meta.reasoningEffort }),
+      ...(meta?.parent === undefined ? {} : { parent: meta.parent }),
+      ...(error === undefined ? { plan: meta?.plan === true } : { error }),
       ...(preview === undefined ? {} : { preview }),
     })
   }
@@ -391,6 +383,14 @@ export class SessionPersistence extends SessionPersistenceService {
   /** 每个文件一条写入链，保证追加不交错。 */
   private readonly chains = new Map<string, Promise<void>>()
 
+  /**
+   * 第一次写入失败。
+   *
+   * 事件已经交给 `record.append()`、调用方不可能收到同步错误，所以失败在这里
+   * 留底，由下一个 `flush()`（loop 的检查点屏障）抛出；不静默吞掉、也不重试。
+   */
+  private writeFailure: Error | undefined
+
   private disposed = false
 
   /**
@@ -407,13 +407,22 @@ export class SessionPersistence extends SessionPersistenceService {
     }
     const writeLine = (file: string, line: string): Promise<void> => {
       const previous = chains.get(file) ?? Promise.resolve()
-      const next = previous
-        .then(async () => {
-          await ensureDir()
+      const next = previous.then(async () => {
+        await ensureDir()
+        // header 改写拿的是同一把跨进程锁：不取锁的 append 会被 header 的
+        // 「读-合并-整文件替换」盖掉，跨进程时丢事件。
+        await withFileLock(file, { waitMs: 5_000 }, async () => {
           await appendFile(file, line + '\n', 'utf8')
         })
-      chains.set(file, next)
-      return next
+      })
+      // 失败不留在写入链上：链继续推进后续写入，失败由 flush（也就是 loop 的
+      // 检查点屏障）统一暴露；否则一次失败会让该文件后续 append 永不执行，
+      // 并在没人 flush 时变成未处理的 rejection。
+      const settled = next.catch((error: unknown) => {
+        this.writeFailure ??= error instanceof Error ? error : new Error(String(error))
+      })
+      chains.set(file, settled)
+      return settled
     }
     this.ctx.on('record/append', (record, event) => {
       if (this.disposed) return
@@ -429,15 +438,18 @@ export class SessionPersistence extends SessionPersistenceService {
 
   /**
    * 打开一个会话；给定 id 且文件存在时恢复，否则新建。
+   *
+   * `options.mustExist` 是 resume 指定具体 id 时的守卫：文件不存在就报错，
+   * 不新建一个同 id 的空会话。
    * @param sessionId - 可选的会话 id。
-   * @returns 打开的会话，带 JSONL 文件路径。
+   * @param options - 打开选项。
+   * @returns 打开的会话。
    */
-  async open(sessionId?: string): Promise<OpenedSession & { readonly file: string }> {
-    const id = sessionId ?? newSessionId()
+  async open(sessionId?: string, options: OpenSessionOptions = {}): Promise<OpenedSession> {
+    const id = sessionId === undefined ? newSessionId() : assertSessionId(sessionId)
     const existing = this.ctx.records.get(brandString<RecordId>(id))
     if (existing !== undefined) {
-      const file = this.files.get(id) ?? sessionFile(this.home, id)
-      return { record: existing, sessionId: id, file, created: false }
+      return { record: existing, sessionId: id, created: false }
     }
     const file = sessionFile(this.home, id)
     let header: SessionHeader | undefined
@@ -453,6 +465,9 @@ export class SessionPersistence extends SessionPersistenceService {
       }
     }
     if (header === undefined) {
+      if (options.mustExist === true) {
+        throw new Error(`session "${id}" does not exist; resume requires an existing session`)
+      }
       created = true
       header = {
         format: 'new-harness.session',
@@ -463,7 +478,12 @@ export class SessionPersistence extends SessionPersistenceService {
         session: { createdAt: Date.now() },
       }
       await mkdir(join(this.home, 'sessions'), { recursive: true })
-      await writeFileAtomic(file, JSON.stringify(header) + '\n', { permissions: 0o644 })
+      await writeFileAtomic(file, serializeSession(header, []), { permissions: 0o644 })
+    }
+    // header 里的 recordId 是文件自述的身份；复制/改名后的文件不能按新文件名
+    // 静默恢复成另一条 record。
+    if (header.recordId !== id) {
+      throw new Error(`session file "${file}" declares record id "${header.recordId}", expected "${id}"`)
     }
     const record = this.ctx.records.restore(
       brandString<RecordId>(id),
@@ -476,7 +496,7 @@ export class SessionPersistence extends SessionPersistenceService {
     // 恢复会重复修复；flush 失败则 open 失败，不把一个只修在内存里的会话交出去。
     const repaired = repairDanglingToolCalls(record)
     if (repaired.length > 0) await this.flush()
-    return { record, sessionId: id, file, created }
+    return { record, sessionId: id, created }
   }
 
   /**
@@ -561,10 +581,14 @@ export class SessionPersistence extends SessionPersistenceService {
 
   /**
    * 等待所有写入落盘。
+   *
+   * 任何一次 append 失败都会在这里抛出（第一次失败的原因）；事件已经交给
+   * `record.append()`，调用方只能通过这个检查点屏障得知写入没有成功。
    * @returns 全部写入链完成时 resolve。
    */
   async flush(): Promise<void> {
     await Promise.all([...this.chains.values()])
+    if (this.writeFailure !== undefined) throw this.writeFailure
   }
 }
 

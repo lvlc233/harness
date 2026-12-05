@@ -22,6 +22,7 @@ import LlmRegistry from '@new-harness/llm'
 import type { ChatRequest, LlmMessage, StreamEvent } from '@new-harness/llm'
 import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
+import { REACT_MODE } from '@new-harness/mode'
 import AgentLoop from '../src/index.ts'
 import type { LoopBinding } from '../src/index.ts'
 import {
@@ -54,7 +55,11 @@ function say(text: string): Step[] {
 
 /** 绑定形状的唯一构造点，避免每个用例重复写字面量。 */
 function binding(record: RecordId): LoopBinding {
-  return { record, route: { provider: ROUTE.provider, model: ROUTE.model } }
+  return {
+    record,
+    route: { provider: ROUTE.provider, model: ROUTE.model },
+    mode: REACT_MODE,
+  }
 }
 
 /** 脚本化 provider 的观察面。 */

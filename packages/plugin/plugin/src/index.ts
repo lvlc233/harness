@@ -13,7 +13,7 @@
  * @module @new-harness/plugin
  */
 
-import { cp, readFile, readdir, mkdir, rm, stat } from 'node:fs/promises'
+import { cp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
@@ -22,10 +22,24 @@ import type { Context, Fiber } from 'cordis'
 import type { ToolDefinition } from '@new-harness/tools'
 import type { Agent } from '@new-harness/agent'
 import { scopeOf } from '@new-harness/scope'
+import { computeContentHash } from './artifact.ts'
+import type { PluginArtifact } from './artifact.ts'
 import { readPackageManifest, satisfiesRange } from './manifest.ts'
-import type { PluginManifest } from './manifest.ts'
+import type { PluginManifest, PluginPermissions } from './manifest.ts'
+import { mutateDisabledList, pluginPaths, readDisabledList, readPluginLockFile } from './lockfile.ts'
+import type { LockedPlugin, PluginLockFile } from './lockfile.ts'
+import {
+  executeInstall,
+  executeRemove,
+  planInstall as planInstallTransaction,
+  recoverPluginTransactions,
+} from './transaction.ts'
+import type { InstallOptions, InstallPlan, RecoveryOutcome } from './transaction.ts'
 
 export * from './manifest.ts'
+export * from './artifact.ts'
+export * from './lockfile.ts'
+export * from './transaction.ts'
 
 /**
  * 插件作用域里改由 scope fiber 承载的 ctx 成员。
@@ -69,6 +83,9 @@ export type PluginStatus = 'loaded' | 'failed' | 'disabled' | 'blocked'
 /** 插件来源：带清单的包目录，或旧的裸文件。 */
 export type PluginKind = 'package' | 'legacy'
 
+/** 插件工件的管理来源：经事务安装并记入锁文件，或直接放在 live 目录的 dev 副本。 */
+export type PluginSource = 'installed' | 'dev'
+
 /** 一个插件的加载结果。 */
 export interface PluginInfo {
   /** 插件名。 */
@@ -79,7 +96,7 @@ export interface PluginInfo {
   readonly version?: string
   /** 当前状态。 */
   readonly status?: PluginStatus
-  /** 加载、依赖或权限失败时的错误信息。 */
+  /** 加载、依赖、权限或完整性失败时的错误信息。 */
   readonly error?: string
   /** 来源。 */
   readonly kind?: PluginKind
@@ -88,11 +105,15 @@ export interface PluginInfo {
   /** 依赖声明（name → 范围）；legacy 插件省略。 */
   readonly dependencies?: Readonly<Record<string, string>>
   /**
-   * 清单 `permissions.tools` 的声明；legacy 插件省略。
+   * 清单 `permissions` 的声明；legacy 插件省略。
    *
    * 只用于展示声明与加载期“声明 vs 实际注册”的比对，不是安全边界。
    */
-  readonly permissions?: { readonly tools: readonly string[] }
+  readonly permissions?: PluginPermissions
+  /** 已安装工件的内锁文件内容哈希；dev 副本与 legacy 插件省略。 */
+  readonly contentHash?: string
+  /** `installed` 表示经安装事务进锁文件，`dev` 表示手工放置的目录或 legacy 文件。 */
+  readonly source?: PluginSource
 }
 
 /**
@@ -103,16 +124,26 @@ export interface PluginInfo {
  * 直接给插件：那样 `ctx.on`/`ctx.effect` 会挂在宿主上，disable 撤回不掉。
  * 所以服务读取委托给宿主 ctx，注册类成员绑到 scope fiber。
  *
- * `tools` 也被包一层：插件的每次 `ctx.tools.declare()` 会记录工具名，加载后
- * 用它和清单的 `permissions.tools` 精确比对。
+ * 注册面按清单收紧：`ctx.tools.declare()` 与 `ctx.provide()` 在注册点校验
+ * `permissions.tools` / `permissions.services`，未声明直接抛错；作用域关闭后
+ * 任何迟到（异步）的注册同样被拒绝。工具仍在 apply 返回后与声明精确比对，
+ * 服务只约束“不能多注册”。
  * @param ctx - 宿主 context。
  * @param name - 插件名，用作 fiber 标签。
- * @returns 作用域 fiber、插件用的 ctx 与已注册工具名集合。
+ * @param permissions - 清单权限声明；legacy 传入 undefined 表示不约束。
+ * @returns 作用域 fiber、插件用的 ctx、已注册工具与关闭函数。
  */
 async function createPluginScope(
   ctx: Context,
   name: string,
-): Promise<{ fiber: Fiber; ctx: Context; registeredTools: Set<string>; toolRemovers: Array<() => void> }> {
+  permissions: PluginPermissions | undefined,
+): Promise<{
+  fiber: Fiber
+  ctx: Context
+  registeredTools: Set<string>
+  toolRemovers: Array<() => void>
+  close: () => void
+}> {
   const fiber = ctx.use({ name: `plugin:${name}`, apply() {} })
   await fiber
   const scope = fiber.ctx
@@ -123,6 +154,22 @@ async function createPluginScope(
       get: () => Reflect.get(scope, member, scope),
     })
   }
+  const declaredTools = permissions === undefined ? undefined : new Set(permissions.tools)
+  const declaredServices = permissions === undefined ? undefined : new Set(permissions.services)
+  let closed = false
+  const assertOpen = (): void => {
+    if (closed) throw new Error(`plugin "${name}" scope is closed; registration is no longer allowed`)
+  }
+  const assertToolDeclared = (tool: string): void => {
+    if (declaredTools !== undefined && !declaredTools.has(tool)) {
+      throw new Error(`plugin "${name}" tool permissions mismatch (registered but not declared: ${tool})`)
+    }
+  }
+  const assertServiceDeclared = (service: string): void => {
+    if (declaredServices !== undefined && !declaredServices.has(service)) {
+      throw new Error(`plugin "${name}" service permissions mismatch (provided but not declared: ${service})`)
+    }
+  }
   const registeredTools = new Set<string>()
   const toolRemovers: Array<() => void> = []
   const tools = ctx.tools
@@ -131,6 +178,8 @@ async function createPluginScope(
       const value = Reflect.get(target, property, target)
       if (property === 'declare' && typeof value === 'function') {
         return (definition: ToolDefinition, options?: Parameters<typeof tools.declare>[1]) => {
+          assertOpen()
+          assertToolDeclared(definition.name)
           const remove = target.declare(definition, options)
           registeredTools.add(definition.name)
           toolRemovers.push(remove)
@@ -141,7 +190,40 @@ async function createPluginScope(
     },
   })
   Object.defineProperty(pluginCtx, 'tools', { configurable: true, get: () => trackedTools })
-  return { fiber, ctx: pluginCtx, registeredTools, toolRemovers }
+  // `provide` / `accessor` / `mixin` 是服务的注册入口，覆盖作用域 getter 以拦住
+  // 未声明的服务名；`ctx.use()` 里子组件注册的服务在 apply 返回后统一巡检。
+  Object.defineProperty(pluginCtx, 'provide', {
+    configurable: true,
+    get: () => (service: string, value?: unknown) => {
+      assertOpen()
+      assertServiceDeclared(service)
+      return scope.provide(service, value)
+    },
+  })
+  Object.defineProperty(pluginCtx, 'accessor', {
+    configurable: true,
+    get: () => (service: string, options: Parameters<Context['accessor']>[1]) => {
+      assertOpen()
+      assertServiceDeclared(service)
+      scope.accessor(service, options)
+    },
+  })
+  Object.defineProperty(pluginCtx, 'mixin', {
+    configurable: true,
+    get: () => (source: unknown, mixins: readonly string[] | Readonly<Record<string, string>>) => {
+      assertOpen()
+      const names = Array.isArray(mixins) ? mixins : Object.values(mixins)
+      for (const service of names) assertServiceDeclared(service)
+      scope.mixin(source as object, mixins as string[] | Record<string, string>)
+    },
+  })
+  return {
+    fiber,
+    ctx: pluginCtx,
+    registeredTools,
+    toolRemovers,
+    close: () => { closed = true },
+  }
 }
 
 /** 插件文件扩展名（legacy 裸文件）。 */
@@ -187,9 +269,16 @@ async function applyEntry(
   name: string,
   path: string,
   manifest: PluginManifest | undefined,
-): Promise<{ info: PluginInfo; fiber?: Fiber; dispose?: PluginDisposer; cleanups: Array<() => void> }> {
+): Promise<{
+  info: PluginInfo
+  fiber?: Fiber
+  dispose?: PluginDisposer
+  cleanups: Array<() => void>
+  close?: () => void
+}> {
   let cleanups: Array<() => void> = []
   let fiber: Fiber | undefined
+  let close: (() => void) | undefined
   try {
     const module = await import(pathToFileURL(path).href + `?v=${Date.now()}`) as {
       apply?: unknown
@@ -203,8 +292,9 @@ async function applyEntry(
     if (apply === undefined) throw new Error('plugin does not export apply()')
     // 每个插件一个作用域 fiber：插件的 ctx.on/ctx.effect/ctx.provide 都挂在它下面，
     // 禁用或重载销毁 fiber 时一起撤回。插件自己 spawn 的进程撤销不了。
-    const scope = await createPluginScope(ctx, name)
+    const scope = await createPluginScope(ctx, name, manifest?.permissions)
     fiber = scope.fiber
+    close = scope.close
     const pluginCtx = scope.ctx
     // 直接 ctx.tools.declare 与 api.declareTool 都经过被拦截的 tools：工具
     // disposer 记在同一个数组里，禁用/重载/权限失败时都能撤回。
@@ -217,7 +307,10 @@ async function applyEntry(
       },
     }
     const result = await (apply as PluginApply)(pluginCtx, api)
-    if (manifest !== undefined) assertToolPermissions(name, manifest, scope.registeredTools)
+    if (manifest !== undefined) {
+      assertToolPermissions(name, manifest, scope.registeredTools)
+      assertServicePermissions(name, manifest, scope.fiber)
+    }
     const info: PluginInfo = {
       name,
       path,
@@ -237,8 +330,10 @@ async function applyEntry(
       fiber,
       ...(typeof result === 'function' ? { dispose: result } : {}),
       cleanups,
+      ...(close === undefined ? {} : { close }),
     }
   } catch (error) {
+    close?.()
     for (const cleanup of cleanups) cleanup()
     await fiber?.dispose().catch(() => {})
     return {
@@ -280,6 +375,29 @@ function assertToolPermissions(name: string, manifest: PluginManifest, registere
 }
 
 /**
+ * 巡检作用域 fiber（含 `ctx.use()` 子组件）注册的服务，未声明的服务让加载失败。
+ *
+ * 直接调用 `ctx.provide()` 的路径已经在注册点拦住；这里兜住通过子组件注册的
+ * 服务，保证“未声明服务不能注册”在 apply 返回时成立。
+ * @param name - 插件名。
+ * @param manifest - 清单。
+ * @param fiber - 插件的根作用域 fiber。
+ */
+function assertServicePermissions(name: string, manifest: PluginManifest, fiber: Fiber): void {
+  const declared = new Set(manifest.permissions.services)
+  const provided = new Set<string>()
+  const visit = (current: Fiber): void => {
+    for (const impl of current.provisions) provided.add(impl.name)
+    for (const child of current.runtime?.fibers ?? []) visit(child)
+  }
+  visit(fiber)
+  const extra = [...provided].filter((service) => !declared.has(service)).sort()
+  if (extra.length > 0) {
+    throw new Error(`plugin "${name}" service permissions mismatch (provided but not declared: ${extra.join(', ')})`)
+  }
+}
+
+/**
  * 判断依赖类错误是否应显示为 `blocked`（而不是配置/执行失败）。
  * @param error - 错误文本。
  * @returns 属于依赖阻塞时为 true。
@@ -298,6 +416,8 @@ interface LoadedPlugin {
   cleanups?: Array<() => void>
   /** 插件自己的作用域 fiber；禁用/重载时随它撤回监听与 effect。 */
   fiber?: Fiber
+  /** 关闭注册面；关闭后迟到的异步注册会被拒绝。 */
+  close?: () => void
 }
 
 /** 发现阶段的一个候选。 */
@@ -327,6 +447,8 @@ export class PluginHost extends Service {
   private readonly pluginsDir: string
   private readonly loaded = new Map<string, LoadedPlugin>()
   private manifests = new Map<string, PluginManifest>()
+  /** 最近一次 load 读到的锁文件条目；安装/启用时用它校验工件身份。 */
+  private locked = new Map<string, LockedPlugin>()
   private disabled = new Set<string>()
   private disposed = false
 
@@ -348,7 +470,9 @@ export class PluginHost extends Service {
   async load(): Promise<readonly PluginInfo[]> {
     if (this.disposed) return Object.freeze([])
     await this.unloadAll()
-    this.disabled = await this.readDisabled()
+    await this.recover()
+    this.disabled = new Set(await readDisabledList(this.home))
+    this.locked = new Map(Object.entries((await readPluginLockFile(this.home)).plugins))
     const discovered = await this.discover()
     const packageEntries = discovered.filter((entry) => entry.kind === 'package')
     const legacyEntries = discovered.filter((entry) => entry.kind === 'legacy')
@@ -362,6 +486,23 @@ export class PluginHost extends Service {
     const errors = new Map<string, string>()
     for (const entry of packageEntries) {
       if (entry.error !== undefined) errors.set(entry.name, entry.error)
+    }
+    // 已安装工件必须和锁文件对得上：live 内容变了就拒绝执行，不把被改过的代码
+    // 当成锁文件里那个版本。
+    for (const entry of packageEntries) {
+      const record = this.locked.get(entry.name)
+      if (record === undefined || entry.manifest === undefined) continue
+      try {
+        const liveHash = await computeContentHash(entry.path)
+        if (liveHash !== record.contentHash) {
+          errors.set(
+            entry.name,
+            `plugin "${entry.name}" content hash mismatch: plugins.lock.json records ${record.contentHash} but live artifact is ${liveHash}`,
+          )
+        }
+      } catch (error) {
+        errors.set(entry.name, `plugin "${entry.name}" could not be verified: ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
     // 依赖缺失/不满足/被禁用：先把直接失败记下来，再把错误传给依赖方。
     const dependenciesOf = (name: string): Readonly<Record<string, string>> => this.manifests.get(name)?.dependencies ?? {}
@@ -438,6 +579,7 @@ export class PluginHost extends Service {
       const entry = byName.get(name)!
       const manifest = this.manifests.get(name)
       const error = errors.get(name)
+      const record = this.locked.get(name)
       // 对外暴露入口文件路径；启用时直接 import 它，不再拼目录。
       const entryPath = manifest === undefined ? entry.path : join(entry.path, manifest.entry)
       const info: PluginInfo = {
@@ -450,6 +592,9 @@ export class PluginHost extends Service {
           permissions: manifest.permissions,
         }),
         kind: 'package',
+        ...(record === undefined
+          ? { source: 'dev' as PluginSource }
+          : { contentHash: record.contentHash, source: 'installed' as PluginSource }),
         ...(error !== undefined
           ? { status: (isBlockedError(error) ? 'blocked' : 'failed') as PluginStatus, error }
           : this.disabled.has(name)
@@ -468,15 +613,17 @@ export class PluginHost extends Service {
       }
       const applied = await applyEntry(this.ctx, { home: this.home }, name, join(entry.path, manifest.entry), manifest)
       this.loaded.set(name, {
-        info: applied.info,
+        info: { ...applied.info, source: info.source, ...(info.contentHash === undefined ? {} : { contentHash: info.contentHash }) },
         ...(applied.dispose === undefined ? {} : { dispose: applied.dispose }),
         cleanups: applied.cleanups,
         ...(applied.fiber === undefined ? {} : { fiber: applied.fiber }),
+        ...(applied.close === undefined ? {} : { close: applied.close }),
       })
     }
     // 清单损坏的包没有进入拓扑（没有 manifest），也要以 failed 状态出现在列表里。
     for (const entry of packageEntries) {
       if (this.loaded.has(entry.name)) continue
+      const record = this.locked.get(entry.name)
       this.loaded.set(entry.name, {
         info: {
           name: entry.name,
@@ -484,6 +631,26 @@ export class PluginHost extends Service {
           kind: 'package',
           status: 'failed',
           error: entry.error ?? errors.get(entry.name) ?? 'invalid manifest',
+          ...(record === undefined
+            ? { source: 'dev' as PluginSource }
+            : { version: record.version, contentHash: record.contentHash, dependencies: record.dependencies, source: 'installed' as PluginSource }),
+        },
+      })
+    }
+    // 锁文件里有、live 目录里没有的工件是明确的失败行，不静默丢掉。
+    for (const [name, record] of [...this.locked.entries()].sort(([left], [right]) => left.localeCompare(right))) {
+      if (byName.has(name)) continue
+      this.loaded.set(name, {
+        info: {
+          name,
+          path: join(this.pluginsDir, name),
+          kind: 'package',
+          status: 'failed',
+          error: `plugin "${name}" is recorded in plugins.lock.json but missing from "${this.pluginsDir}"`,
+          version: record.version,
+          dependencies: record.dependencies,
+          contentHash: record.contentHash,
+          source: 'installed',
         },
       })
     }
@@ -506,10 +673,11 @@ export class PluginHost extends Service {
       }
       const applied = await applyEntry(this.ctx, { home: this.home }, entry.name, entry.path, undefined)
       this.loaded.set(entry.name, {
-        info: applied.info,
+        info: { ...applied.info, source: 'dev' },
         ...(applied.dispose === undefined ? {} : { dispose: applied.dispose }),
         cleanups: applied.cleanups,
         ...(applied.fiber === undefined ? {} : { fiber: applied.fiber }),
+        ...(applied.close === undefined ? {} : { close: applied.close }),
       })
     }
     return this.list()

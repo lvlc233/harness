@@ -184,11 +184,14 @@ test('5) 脚本错误：isError，errorKind=script，已完成结果保留', asy
 
 test('6) 超时：isError、errorKind=timeout，并中断/释放已启动的 subagent', async () => {
   const fake = fakeSubagents(undefined, true)
-  const host = await boot({ subagents: fake.service, approve: () => true, timeoutMs: 200 })
+  // 子进程启动本身要几百毫秒，超时值必须大于启动时间才能覆盖“agent 已启动后被 kill”。
+  const host = await boot({ subagents: fake.service, approve: () => true, timeoutMs: 2_000 })
+  const started = Date.now()
   const result = await host.run("await agent('slow')")
   assert.equal(result.isError, true)
   assert.equal(result.payload.errorKind, 'timeout')
-  assert.match(String(result.payload.error), /timed out after 200ms/)
+  assert.match(String(result.payload.error), /timed out after 2000ms/)
+  assert.ok(Date.now() - started < 10_000, 'the timeout did not return promptly')
   // 超时信号交给工具层：interrupt 与 dispose 都会被调用。
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(fake.interrupts(), 1)

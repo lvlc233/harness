@@ -4,8 +4,9 @@
  *
  * 清单是插件包的**安装契约**：`name` 与目录名一致，`entry` 必须在包目录内，
  * `permissions.tools` 声明插件会注册的工具名（加载时与实际注册比对），
- * `dependencies` 是其它插件包的 name + 版本范围。版本范围只实现常用子集，
- * 不假装是完整 semver；不认识的写法在加载/安装期直接报错。
+ * `permissions.services` 声明允许注册的服务名，`dependencies` 是其它插件包的
+ * name + 版本范围。版本范围只实现常用子集，不假装是完整 semver；不认识的写法
+ * 在加载/安装期直接报错。
  *
  * @module @new-harness/plugin/manifest
  */
@@ -20,6 +21,12 @@ export interface PluginPermissions {
    * 一个都让加载失败。空数组表示该插件不注册工具。
    */
   readonly tools: readonly string[]
+  /**
+   * 插件声明会注册的服务名。声明的服务可以注册，未声明的服务在注册点直接
+   * 报错；与 `tools` 不同，声明了但没注册不算失败（服务可能按需提供）。
+   * 缺省为空数组，表示插件不注册任何服务。
+   */
+  readonly services: readonly string[]
 }
 
 /** 一个插件包的清单。 */
@@ -215,27 +222,44 @@ export function validateManifest(raw: unknown, directoryName: string): PluginMan
   if (permissions === null || typeof permissions !== 'object' || Array.isArray(permissions)) {
     throw new Error('plugin.json: "permissions" must be an object with a "tools" array')
   }
-  const permissionKeys = new Set(['tools'])
+  const permissionKeys = new Set(['tools', 'services'])
   for (const key of Object.keys(permissions)) {
     if (!permissionKeys.has(key)) {
       throw new Error(`plugin.json: unknown field "permissions.${key}"`)
     }
   }
-  const tools = (permissions as Record<string, unknown>).tools
-  if (!Array.isArray(tools) || tools.some((tool) => typeof tool !== 'string' || tool.trim() === '')) {
-    throw new Error('plugin.json: "permissions.tools" must be an array of non-empty strings')
-  }
-  if (new Set(tools as string[]).size !== tools.length) {
-    throw new Error('plugin.json: "permissions.tools" must not contain duplicates')
-  }
+  const tools = readPermissionList(permissions, 'tools', true)
+  const services = readPermissionList(permissions, 'services', false)
   return Object.freeze({
     name,
     version,
     entry,
     ...(description === undefined ? {} : { description }),
     dependencies: Object.freeze(dependencies),
-    permissions: Object.freeze({ tools: Object.freeze([...tools as string[]]) }),
+    permissions: Object.freeze({
+      tools: Object.freeze(tools),
+      services: Object.freeze(services),
+    }),
   })
+}
+
+/**
+ * 读一个权限名列表（`permissions.tools` / `permissions.services`）。
+ * @param permissions - 已确认是对象的 permissions 字段。
+ * @param key - 列表字段名。
+ * @param required - 缺省时是否报错；`services` 缺省按空列表处理。
+ * @returns 校验后的名字列表副本。
+ */
+function readPermissionList(permissions: object, key: 'tools' | 'services', required: boolean): string[] {
+  const value = (permissions as Record<string, unknown>)[key]
+  if (value === undefined && !required) return []
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || entry.trim() === '')) {
+    throw new Error(`plugin.json: "permissions.${key}" must be an array of non-empty strings`)
+  }
+  if (new Set(value as string[]).size !== value.length) {
+    throw new Error(`plugin.json: "permissions.${key}" must not contain duplicates`)
+  }
+  return [...value as string[]]
 }
 
 /**

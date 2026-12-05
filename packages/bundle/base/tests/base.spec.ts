@@ -89,6 +89,14 @@ test('3) 指定不存在的 sessionId 时新建该会话', async () => {
   await harness.dispose()
 })
 
+test('3b) resume 指定不存在的 sessionId 时报错，不新建空会话', async () => {
+  const { cwd, home } = await dirs()
+  await assert.rejects(
+    () => createHarness({ cwd, home, resume: true, sessionId: 'missing', llmFactory: say('no') }),
+    /session "missing" does not exist; resume requires an existing session/,
+  )
+})
+
 test('4) loop 在轮次中发出文本增量', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('hello') })

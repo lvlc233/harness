@@ -44,10 +44,18 @@ interface SubagentsLike {
 export interface WorkflowToolOptions {
   /** 工具工作目录；审批请求会带上。 */
   readonly cwd: string
-  /** 整体超时毫秒；默认 120000。 */
+  /** 整体超时毫秒；默认 120000。超时会 kill 子进程并中断已启动的 subagent。 */
   readonly timeoutMs?: number
   /** 脚本长度上限；默认 20000。 */
   readonly maxScriptLength?: number
+  /** 同时运行的 subagent 数上限；默认 8。 */
+  readonly maxConcurrentAgents?: number
+  /** 单次运行的 subagent 总数上限；默认 32。 */
+  readonly maxTotalAgents?: number
+  /** 单次 `parallel()` / `pipeline()` 的 item 数上限；默认 64。 */
+  readonly maxParallelItems?: number
+  /** 同步初始片超时毫秒；默认 5000。 */
+  readonly syncSliceTimeoutMs?: number
   /** 显式审批函数；优先于 `ctx.approval`。 */
   readonly approve?: (request: { readonly command: string; readonly cwd: string }) => boolean | Promise<boolean>
   /** 显式审批服务；缺省用 `ctx.approval`。 */
@@ -182,12 +190,16 @@ export function mountWorkflowTool(ctx: Context, options: WorkflowToolOptions): (
           } finally {
             signal.removeEventListener('abort', onAbort)
             await activation.dispose()
-            if (aborted) throw new Error('workflow timed out while the subagent was running')
+            if (aborted) throw new Error('workflow run ended while the subagent was running')
           }
         },
       }, {
         ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
         ...(options.maxScriptLength === undefined ? {} : { maxScriptLength: options.maxScriptLength }),
+        ...(options.maxConcurrentAgents === undefined ? {} : { maxConcurrentAgents: options.maxConcurrentAgents }),
+        ...(options.maxTotalAgents === undefined ? {} : { maxTotalAgents: options.maxTotalAgents }),
+        ...(options.maxParallelItems === undefined ? {} : { maxParallelItems: options.maxParallelItems }),
+        ...(options.syncSliceTimeoutMs === undefined ? {} : { syncSliceTimeoutMs: options.syncSliceTimeoutMs }),
       })
       return toolResultOf(outcome)
     },

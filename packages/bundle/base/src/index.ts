@@ -23,8 +23,9 @@ import { DEFAULT_ROUTE } from '@new-harness/bundle-core'
 import type { BaseComposeInput, HistoryCompactor, ModelSelection, SessionComposeInput } from '@new-harness/bundle-core'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import type { ModelRoute } from '@new-harness/llm'
+import { assertModeCapabilities } from '@new-harness/loop'
 import type { LoopBudgetState } from '@new-harness/loop'
-import type { AgentMode, CapabilityId } from '@new-harness/mode'
+import type { AgentMode } from '@new-harness/mode'
 import type { PluginInfo } from '@new-harness/plugin'
 import { join } from 'node:path'
 import { DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, applyRows, loadBundles, profileOverrides, resolveComposeRows, sandboxAccessFromConfig } from '@new-harness/profile'
@@ -126,8 +127,8 @@ export interface Harness {
    * 切换本会话的 provider / 模型 / 推理力度。
    *
    * 先写会话头再改内存里的选择：写失败时选择保持原样并抛出。切换从**下一次
-   * 模型请求**生效；已经构造好、正在流式执行的请求保持启动时的选择。节点级
-   * provider/model 仍然优先于这里的选择。
+   * 模型请求**生效；已经构造好、正在流式执行的请求保持启动时的选择。loop 每步
+   * 先读这份会话选择，没有 `selection` 的绑定才回落到绑定自己的 `route`。
    * @param selection - 新的选择；`reasoningEffort` 省略表示清掉会话级覆盖。
    * @returns 生效后的选择快照。
    */
@@ -343,29 +344,6 @@ export async function composeHarness(
 }
 
 /**
- * 校验模式声明为必需、且能在组装层观察到的能力确实由 harness 提供。
- *
- * 只检查有运行时 service 的能力类型（工具、附件、审批、沙箱）；记忆、技能与
- * MCP 由对应的行/选项负责，loop 另有组织方式级的能力检查。缺能力时失败关闭，
- * 不让模式带着缺口启动。
- * @param ctx - 已挂载 bundle 行的 context。
- * @param mode - 已解析的模式。
- */
-function assertCapabilityProviders(ctx: Context, mode: AgentMode): void {
-  const required = (capability: CapabilityId): boolean => mode.capabilities[capability]?.required === true
-  const missing: string[] = []
-  if (required('tools') && ctx.get('tools') === undefined) missing.push('tools')
-  if (required('attachments') && ctx.get('attachments') === undefined) missing.push('attachments')
-  if (required('approval') && ctx.get('approval') === undefined) missing.push('approval')
-  if (required('sandbox') && ctx.get('sandbox') === undefined) missing.push('sandbox')
-  if (missing.length > 0) {
-    throw new Error(
-      `agent mode "${mode.id}" requires capabilities this harness does not provide: ${missing.join(', ')}`,
-    )
-  }
-}
-
-/**
  * 校验一次模型选择，返回规范化副本。
  *
  * 校验放在组装层而不是 loop 里，是为了让 `selectModel()` 的调用方立刻拿到明确
@@ -410,9 +388,16 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   if (mode === undefined) {
     throw new Error('agent mode was not resolved; mount the core "session" row before createHarness()')
   }
-  assertCapabilityProviders(ctx, mode)
+  // 能力检查只有 loop 一处实现：启动时先跑一遍失败关闭（不让 harness 带着
+  // 缺口启动），运行中每次组装也由 loop 再查一遍服务是否还在。
+  assertModeCapabilities(ctx, mode)
   const persistence = ctx.sessionPersistence
-  const opened = await persistence.open(composed.requestedSession)
+  // resume 指定了具体 id 时它必须已经存在：找不到就报错，不新建同名空会话。
+  const opened = await persistence.open(composed.requestedSession, {
+    ...(resolvedOptions.resume === true && resolvedOptions.sessionId !== undefined
+      ? { mustExist: true }
+      : {}),
+  })
   if (opened.created) {
     await persistence.updateMeta(opened.sessionId, {
       provider: composed.route.provider,

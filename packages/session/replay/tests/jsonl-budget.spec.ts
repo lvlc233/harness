@@ -21,6 +21,7 @@ import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
 import { AgentLoop } from '@new-harness/loop'
 import type { LoopBinding } from '@new-harness/loop'
+import { REACT_MODE } from '@new-harness/mode'
 import SessionPersistence from '@new-harness/session-persistence-jsonl'
 
 /** 测试里唯一的 provider 身份。 */
@@ -122,6 +123,7 @@ test('10 步工具轮：request/snapshot 总字节 <= 4096', async () => {
     const binding: LoopBinding = {
       record: app.recordId,
       route: { provider: ROUTE.provider, model: ROUTE.model },
+      mode: REACT_MODE,
       maxSteps: 10,
       // 默认配置的压缩器在预算内原样返回入参；用同一契约模拟。
       compact: (messages: readonly LlmMessage[]) => messages,

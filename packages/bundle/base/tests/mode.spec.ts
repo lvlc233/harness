@@ -165,6 +165,6 @@ guarded
 `)
   await assert.rejects(
     () => createHarness({ cwd, home, mode: 'guarded', llmFactory: capture().factory }),
-    /requires capabilities this harness does not provide: approval/,
+    /requires the "approval" capability, but this harness does not provide it/,
   )
 })

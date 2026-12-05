@@ -116,6 +116,17 @@ export interface OpenedSession {
   readonly created: boolean
 }
 
+/** `open()` 的选项。 */
+export interface OpenSessionOptions {
+  /**
+   * 会话文件必须已经存在。
+   *
+   * 恢复（resume）指定了一个具体 id 时用：找不到文件就报错，而不是悄悄新建
+   * 一个同 id 的空会话。命名新会话（不给 resume）不要打开它。
+   */
+  readonly mustExist?: boolean
+}
+
 // 悬空工具调用的修复实现在 record 包：loop 与持久化后端共用同一份语义。
 export { repairDanglingToolCalls } from '@new-harness/record'
 export type { RepairedToolCall } from '@new-harness/record'
@@ -134,9 +145,10 @@ export abstract class SessionPersistenceService extends Service {
   /**
    * 打开一个会话；给定 id 且已有会话时恢复，否则新建。
    * @param sessionId - 可选的会话 id。
+   * @param options - 打开选项；`mustExist` 用于 resume 指定 id 的场景。
    * @returns 打开的会话。
    */
-  abstract open(sessionId?: string): Promise<OpenedSession>
+  abstract open(sessionId?: string, options?: OpenSessionOptions): Promise<OpenedSession>
 
   /**
    * 设置会话显示标题。

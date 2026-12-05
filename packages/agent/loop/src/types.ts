@@ -78,11 +78,12 @@ export interface LoopBinding {
   /**
    * 运行这个 agent 的 Agent 模式：能力组织契约。
    *
-   * 省略时按内置 `react` 运行；装配层（`@new-harness/base`）总是显式传解析出的
-   * 模式。loop 按 `organization` 执行 single / tool-loop / sequence，组织方式
-   * 要求的能力没有声明时失败关闭。
+   * 必填：模式由调用方按 home 解析后显式传入（装配层 `@new-harness/base`、
+   * 子 agent provider）；loop 不为缺失的模式选缺省，缺了就是这一轮失败。
+   * loop 按 `organization` 执行 single / tool-loop / sequence，组织方式要求的
+   * 能力没有声明时失败关闭。
    */
-  readonly mode?: AgentMode
+  readonly mode: AgentMode
   /** 模型路由。 */
   readonly route: ModelRoute
   /**

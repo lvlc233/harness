@@ -128,14 +128,6 @@ export interface RecordEventMap {
   /** 一步开始；`index` 从 1 开始。 */
   'step/start': {
     index: number
-    /**
-     * 这一步属于构成模式的哪种节点；未声明骨架的旧日志省略。
-     *
-     * 只是记录元数据，不参与请求重建：回放仍按 header + snapshot 走。
-     */
-    phase?: 'think' | 'react' | 'gate'
-    /** 骨架节点 id；未声明骨架的旧日志省略。 */
-    node?: string
   }
   /** 一步的请求头：这一步用哪条模型路由、模型当步能看到哪些工具。 */
   'request/header': {
