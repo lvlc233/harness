@@ -133,6 +133,19 @@ test('4) rowsToOptions 映射 sandbox、team/subagents、system-prompt、preset 
 
   const local = rowsToOptions([{ id: 'sandbox', config: { enabled: true, kind: 'local' } }])
   assert.equal(local.sandbox, true)
+
+  // kind os：OS 级 provider 由行 config 传给 bundle；本地 subprocess 后端保持默认，
+  // 避免把 windows-low 的受限 subprocess 套在自带 runner 的 OS provider 外面。
+  const os = rowsToOptions([{ id: 'sandbox', config: { enabled: true, kind: 'os', mode: 'read-only' } }])
+  assert.equal(os.sandbox, true)
+  assert.throws(
+    () => rowsToOptions([{ id: 'sandbox', config: { kind: 'os', mode: 'sometimes' } }]),
+    /config\.mode must be/,
+  )
+  assert.throws(
+    () => rowsToOptions([{ id: 'sandbox', config: { kind: 'container' } }]),
+    /config\.kind must be/,
+  )
 })
 
 test('5) dumpProfile 稳定：行顺序与对象键顺序不影响输出', async () => {

@@ -19,7 +19,7 @@ import type { WebSearch } from '@new-harness/tool-web'
 import type { PluginInfo } from '@new-harness/plugin'
 import type { Preset } from '@new-harness/preset'
 import type { ResolvedProfile } from '@new-harness/profile'
-import type { OpenedSession } from '@new-harness/session-persistence'
+import type { OpenedSession, SessionBudget } from '@new-harness/session-persistence'
 import type { Telemetry } from '@new-harness/telemetry'
 
 // 组装层（bundle/base、host-api、客户端）都用同一个选择形状，不另造一份。
@@ -76,6 +76,13 @@ export interface ComposeState {
    * 只有 `resume` 到一个进入过计划模式的会话时才为 true。
    */
   planMode?: boolean
+  /**
+   * 会话头恢复出来的 token 预算；`session` 行写入。
+   *
+   * 只在恢复一个设置过预算的会话时出现；入口显式预算由 `createHarness` 覆盖并
+   * 写回会话头。
+   */
+  budget?: SessionBudget
   /** 要打开或恢复的会话 id；`resume` 且没有显式 id 时由 `session` 行填充。 */
   requestedSession?: string
   /** provider 配置加载与 apply 的诊断；`llm-providers` 行写入。 */
@@ -223,5 +230,13 @@ export interface HarnessOptions {
   readonly reviewPlan?: PlanReviewer
   /** 测试或自定义后端用：替换 provider 工厂。 */
   readonly llmFactory?: ProviderFactory
+  /**
+   * 会话级 token 预算；省略表示不设预算（行为与旧版一致）。
+   *
+   * 预算是**会话累计**语义：恢复时按会话 record 里已记录的 usage 重建已用量，
+   * 所以重启后仍然生效。显式给出的预算会写回会话头；没有显式给出时沿用会话头
+   * 里已有的预算。设置后可在运行期经 `Harness.setBudget()` / HTTP 更新。
+   */
+  readonly budget?: SessionBudget
 }
 

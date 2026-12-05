@@ -1,5 +1,5 @@
 ---
-description: "Sandbox service definition (ctx.sandbox): prepare, rewrite, or deny a command before spawning; a policy seam, not OS isolation."
+description: "The sandbox service seam (ctx.sandbox): per-call modes, enforcement strength, fail-closed errors, and the prepare interface that allows, wraps, or denies a command before spawning."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/sandbox` declares `ctx.sandbox`. Its single `prepare(request)` method lets a provider allow a command, rewrite its command or cwd, or throw `SandboxDeniedError`. It runs before a shell provider spawns. This is a policy seam: an implementation may add OS confinement later, but this package does not provide it.
+`@new-harness/sandbox` declares `ctx.sandbox`. A provider receives one call's command, cwd and optional mode (`read-only` / `workspace-write` / `danger-full-access`) before spawn and returns the command and cwd that will actually run, together with the **enforcement strength** for that call (`full` or `partial`). It can be a pure policy gate (`sandbox-local`) or return a wrapped OS-runner command (the Windows restricted-token runner, Linux `bwrap`, macOS `sandbox-exec`). When the requested mode cannot be enforced it must throw `SandboxUnavailableError`: callers must fail closed and never run unconfined.
 
 ## Table of Contents
 
@@ -26,35 +26,48 @@ English | [中文](README.zh.md)
 ## Use this package
 
 ```text
-import { SandboxDeniedError, SandboxService } from '@new-harness/sandbox'
+import { SandboxDeniedError, SandboxService, SandboxUnavailableError } from '@new-harness/sandbox'
 
 class DenyRm extends SandboxService {
   async prepare(request) {
     if (request.command.includes('rm ')) throw new SandboxDeniedError('rm is not allowed')
-    return { command: request.command, cwd: request.cwd }
+    return { command: request.command, cwd: request.cwd, mode: request.mode ?? 'workspace-write', enforcement: 'partial' }
   }
 }
 ```
 
+Modes:
+
+| Mode | Effect |
+|---|---|
+| `read-only` | deny writes (except required sinks) |
+| `workspace-write` | only the workspace root and provider-defined temp area are writable |
+| `danger-full-access` | no isolation; spawn directly |
+
+`SandboxPrepared.mode` / `enforcement` are optional so older providers keep working; OS providers should report them honestly. `enforcement: 'partial'` means the mode's promised file operations are only partially governed (the Windows ACL / low-integrity tier), and consumers that need an absolute boundary may reject it.
+
 ## Understand the implementation
 
-`prepare` receives the command string and resolved cwd and returns the command/cwd the shell should actually run. A denial throws; the shell provider converts it to a result with exit code 126 and `sandbox denied: ...`, so the tool pipeline still reports an error to the model. The service holds no state and performs no I/O.
+`prepare` receives `{ command, cwd, mode? }` and returns `{ command, cwd, mode?, enforcement? }`. A policy rejection throws `SandboxDeniedError`; a capability failure throws `SandboxUnavailableError`, which carries `code: 'SANDBOX_UNAVAILABLE'` and the requested mode, and names the missing runner in its message. The shell/jobs consumers turn both into a tool result that did **not** spawn: the former is `sandbox denied: ...`, the latter is the `SANDBOX_UNAVAILABLE` text.
+
+`command` may already be a wrapped shell command: `powershell -File sandbox-run.ps1 ...` on Windows, `bwrap ... -- /bin/sh -c '<cmd>'` on Linux, `sandbox-exec -p '<profile>' /bin/sh -c '<cmd>'` on macOS. Consumers keep spawning with `shell: true` and do not need to know a runner exists.
 
 ## Further Exploration
 
-- [`@new-harness/sandbox-local`](../sandbox-local/README.md) — root confinement plus substring deny.
+- [`@new-harness/sandbox-local`](../sandbox-local/README.md) — policy gate, Linux bwrap, macOS Seatbelt, full-access and fail-closed providers.
+- [`@new-harness/sandbox-windows-low`](../windows-low/README.md) — the Windows low-integrity/ACL runner.
 - [`@new-harness/shell-local`](../../shell/shell-local/README.md) — calls the sandbox before spawning.
-- [`@new-harness/preset`](../../preset/preset/README.md) — a mode can supply `sandboxDeny`.
+- [`@new-harness/preset`](../../preset/preset/README.md) — modes may provide `sandboxDeny`.
 
 ## Model Experience
 
 ### What the model sees
 
-A normal tool result with `sandbox denied: ...` when a command is rejected. On an allowed command it sees nothing.
+A policy rejection surfaces as the ordinary `sandbox denied: ...` tool result; a missing runner surfaces as `sandbox mode "<mode>" is requested but no sandbox backend is usable on this host; refusing to run the command unconfined. ...`. Successful calls add nothing; an entrance that needs an audit trail reads `SandboxPrepared`.
 
 ### Token effect
 
-None.
+Only error text enters history; successful calls add no tokens.
 
 ### KV Cache effect
 
@@ -62,12 +75,12 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- **Not isolation.** A policy provider cannot stop `cd ..`, absolute paths, or child processes on its own.
-- **No filesystem enforcement.** The `ctx.fs` provider is separate.
-- **No resource limits.** CPU, memory, and network are out of scope.
-- **No capability negotiation.** Providers cannot declare which checks they perform.
-- **No container or AppContainer backend.** The seam is a policy gate; `windows-low` adds CLI integrity labeling, but AppContainer/container isolation remains future work.
+- **File access only.** Network, process, syscall, device and credential limits are not part of the seam vocabulary.
+- **Enforcement is self-reported.** A provider saying `full` is displayed as `full`; there is no cross-provider independent verification, so each OS runner's known gaps belong in its own README.
+- **Modes cannot escalate across a call.** When the deployment default is narrower, a call asking for a wider mode must be rejected by the provider; escalation belongs to an explicit approval flow that deploys a new backend, never to a silent widening here.
+- **One execution shape per call.** Consumers still spawn with `shell: true`; precise argv control is out of scope for v1.
+- **No automatic fallback.** A missing runner is fail-closed; there is no riskier fallback.
 
 ## Dev Note
 
-The seam exists so a real sandbox can be added without touching the shell tool. Calling it a policy gate keeps the current claim honest.
+The seam grew from "policy gate before spawn" into "per-call execution plan": a provider may wrap the command in a runner or only inspect it. `enforcement` exists so that a partial mechanism such as the Windows ACL tier is not described as full isolation — READMEs and tool results must stay truthful.

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-persistence-jsonl` provides `ctx.sessionPersistence`. It writes every committed record event to `<home>/sessions/<sessionId>.jsonl`, restores a record from that file with `ctx.records.restore()`, finds the latest session, and flushes pending writes. Session metadata (title, createdAt, preset/provider/model/reasoningEffort, the plan-mode flag `plan`) is stored in the header next to the format version, record id, record meta, and hidden ranges. Every following line is one event. A partially written final line is ignored on restore. `readSessionEvents(home, id)` reads events without opening a session; `forkSession(home, id, { at? })` copies a prefix into a new session (model selection and plan mode included), defaulting to the last `turn/end` boundary.
+`@new-harness/session-persistence-jsonl` provides `ctx.sessionPersistence`. It writes every committed record event to `<home>/sessions/<sessionId>.jsonl`, restores a record from that file with `ctx.records.restore()`, finds the latest session, and flushes pending writes. Session metadata (title, createdAt, preset/provider/model/reasoningEffort, the plan-mode flag `plan`, and the optional token budget `budget`) is stored in the header next to the format version, record id, record meta, and hidden ranges. Every following line is one event. A partially written final line is ignored on restore. `readSessionEvents(home, id)` reads events without opening a session; `forkSession(home, id, { at? })` copies a prefix into a new session (model selection, plan mode and the token budget included), defaulting to the last `turn/end` boundary.
 
 ## Table of Contents
 

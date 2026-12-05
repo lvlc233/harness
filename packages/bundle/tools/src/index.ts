@@ -15,6 +15,7 @@
  */
 
 import { join } from 'node:path'
+import type { Context } from 'cordis'
 import type { BaseComposeInput } from '@new-harness/bundle-core'
 import { LocalFsProvider } from '@new-harness/fs-local'
 import { FsObservationPolicy } from '@new-harness/fs-observation'
@@ -27,8 +28,14 @@ import { mountMcpTools } from '@new-harness/mcp'
 import { mountMemoryTools } from '@new-harness/memory'
 import { sandboxDenyFromConfig, sandboxModeFromConfig } from '@new-harness/profile'
 import type { ProfileBundle, RowMount } from '@new-harness/profile'
-import { LocalSandboxProvider } from '@new-harness/sandbox-local'
-import { WindowsLowSandboxProvider } from '@new-harness/sandbox-windows-low'
+import {
+  FullAccessSandboxProvider,
+  LinuxBwrapSandboxProvider,
+  LocalSandboxProvider,
+  MacosSeatbeltSandboxProvider,
+  UnavailableSandboxProvider,
+} from '@new-harness/sandbox-local'
+import { WindowsLowSandboxProvider, WindowsOsSandboxProvider } from '@new-harness/sandbox-windows-low'
 import { LocalShellProvider } from '@new-harness/shell-local'
 import { loadSkills, mountSkillTools } from '@new-harness/skill'
 import { LocalSubprocessProvider } from '@new-harness/subprocess-local'
@@ -56,7 +63,12 @@ const SANDBOX_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
   type: 'object',
   properties: Object.freeze({
     enabled: Object.freeze({ type: 'boolean', default: true }),
-    kind: Object.freeze({ enum: Object.freeze(['local', 'windows-low']), default: 'local' }),
+    kind: Object.freeze({ enum: Object.freeze(['local', 'windows-low', 'os']), default: 'local' }),
+    mode: Object.freeze({
+      enum: Object.freeze(['read-only', 'workspace-write', 'danger-full-access']),
+      default: 'workspace-write',
+      description: 'OS sandbox execution mode; only used when kind is "os".',
+    }),
     deny: Object.freeze({
       type: 'array',
       items: Object.freeze({ type: 'string', minLength: 1 }),
@@ -136,6 +148,60 @@ function sandboxDeny(
   fallback: readonly string[] | undefined,
 ): readonly string[] | undefined {
   return sandboxDenyFromConfig(config, fallback)
+}
+
+/**
+ * 读 `sandbox` 行 config 里的 OS 执行模式。
+ *
+ * 缺省 `workspace-write`；只认三个合法值，拼错由 profile 的 schema 校验报错，
+ * 直接 compose 写坏时按缺省处理而不是静默放宽。
+ * @param config - 行配置。
+ * @returns 生效执行模式。
+ */
+function sandboxExecutionMode(
+  config: Readonly<Record<string, unknown>> | undefined,
+): 'read-only' | 'workspace-write' | 'danger-full-access' {
+  const mode = config?.mode
+  return mode === 'read-only' || mode === 'danger-full-access' || mode === 'workspace-write'
+    ? mode
+    : 'workspace-write'
+}
+
+/**
+ * 挂载平台对应的 OS 级 sandbox provider。
+ *
+ * `danger-full-access` 显式挂 full-access provider；平台没有 OS 实现时挂一个
+ * 总是 `SANDBOX_UNAVAILABLE` 的 provider，而不是让 shell 裸跑。
+ * @param ctx - 目标 context。
+ * @param input - 根目录与拒绝子串。
+ * @param mode - 生效执行模式。
+ */
+function mountOsSandbox(
+  ctx: Context,
+  root: string,
+  mode: 'read-only' | 'workspace-write' | 'danger-full-access',
+  deny: readonly string[] | undefined,
+): void {
+  if (mode === 'danger-full-access') {
+    new FullAccessSandboxProvider(ctx, { root, ...(deny === undefined ? {} : { deny }) })
+    return
+  }
+  if (process.platform === 'win32') {
+    new WindowsOsSandboxProvider(ctx, { root, mode, ...(deny === undefined ? {} : { deny }) })
+    return
+  }
+  if (process.platform === 'linux') {
+    new LinuxBwrapSandboxProvider(ctx, { root, mode, ...(deny === undefined ? {} : { deny }) })
+    return
+  }
+  if (process.platform === 'darwin') {
+    new MacosSeatbeltSandboxProvider(ctx, { root, mode, ...(deny === undefined ? {} : { deny }) })
+    return
+  }
+  new UnavailableSandboxProvider(
+    ctx,
+    `OS-level sandbox is not implemented on "${process.platform}"; use Linux (bubblewrap), macOS (sandbox-exec) or Windows (ACL runner), or select danger-full-access explicitly.`,
+  )
 }
 
 /**
@@ -285,6 +351,13 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     id: 'sandbox',
     configSchema: SANDBOX_CONFIG_SCHEMA,
     mount: (ctx, input, config) => {
+      const kind = config?.kind
+      if (kind === 'os') {
+        // deny 对 OS provider 同语义：行 config 优先，没写时回落到选项，再回落到 preset。
+        const deny = sandboxDeny(config, input.options.sandboxDeny) ?? input.state.preset?.sandboxDeny
+        mountOsSandbox(ctx, input.cwd, sandboxExecutionMode(config), deny)
+        return
+      }
       const mode = sandboxMode(config, input.options.sandbox)
       if (mode === false) return
       // deny 对两种实现同语义：行 config 优先，没写时回落到选项，再回落到 preset。

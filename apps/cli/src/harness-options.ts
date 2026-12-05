@@ -10,7 +10,7 @@
  */
 
 import { resolveHarnessOptions } from '@new-harness/base'
-import type { HarnessOptions } from '@new-harness/base'
+import type { HarnessOptions, SessionBudget } from '@new-harness/base'
 import type { ResolvedProfile } from '@new-harness/profile'
 import type { Settings } from '@new-harness/settings'
 
@@ -46,6 +46,12 @@ export interface HarnessFlagArgs {
   readonly retries?: number
   /** sandbox 实现。 */
   readonly sandbox?: 'windows-low'
+  /**
+   * 会话级 token 预算；只来自 flag，不参与 profile/settings 的优先级合成。
+   *
+   * 显式给出时写回会话头；恢复时由会话头提供。
+   */
+  readonly budget?: SessionBudget
 }
 
 /**
@@ -66,9 +72,11 @@ export function harnessOptionsFromProfile(
   settings: Settings,
   resolved: ResolvedProfile,
 ): HarnessOptions {
-  return resolveHarnessOptions({
+  const options = resolveHarnessOptions({
     profile: resolved,
     settings,
     explicit: { ...flags, home },
   })
+  // 预算没有 profile/settings 层：显式 flag 直接带上，由 createHarness 写回会话头。
+  return flags.budget === undefined ? options : { ...options, budget: flags.budget }
 }

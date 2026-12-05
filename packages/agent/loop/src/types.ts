@@ -58,6 +58,40 @@ export type LoopNode =
   }
 
 /**
+ * 会话 token 预算上限；形状与会话头里的 `SessionBudget` 一致。
+ *
+ * `maxTotalTokens` 必填；分项上限省略表示不单独限制。判断语义是会话累计：
+ * 从会话开头所有已记录 usage 累加（包括失败尝试带的 usage）。
+ */
+export interface LoopBudgetLimits {
+  /** 输入 token 上限。 */
+  readonly maxInputTokens?: number
+  /** 输出 token 上限。 */
+  readonly maxOutputTokens?: number
+  /** 输入+输出合计上限。 */
+  readonly maxTotalTokens: number
+}
+
+/**
+ * loop 运行期的预算状态：上限 + 已用累计。
+ *
+ * 组装层创建并持有同一个对象，循环每轮重读；loop 在每次模型调用拿到 usage 后
+ * 原地累加 `used`。`used` 由组装层在 resume 时按 record 里已记录的 usage 重建，
+ * 所以重启后累计不会丢。
+ */
+export interface LoopBudgetState {
+  /** 生效的上限；未设置预算时省略。 */
+  limits?: LoopBudgetLimits
+  /** 会话累计用量，由 loop 原地更新。 */
+  readonly used: {
+    /** 累计输入 token。 */
+    inputTokens: number
+    /** 累计输出 token。 */
+    outputTokens: number
+  }
+}
+
+/**
  * 会话级模型选择：provider、模型与会话级推理力度覆盖。
  *
  * 组装层持有同一个对象并原地更新；loop 在**每次请求**构造前读取它，因此切换
@@ -123,6 +157,14 @@ export interface LoopBinding {
   readonly compact?: (messages: readonly LlmMessage[]) => readonly LlmMessage[] | Promise<readonly LlmMessage[]>
   /** 本次组装可见工具 schema 的过滤器；缺省可见全部。 */
   readonly toolFilter?: (tool: ToolSchema) => boolean
+  /**
+   * 会话级 token 预算状态；省略表示不设预算（行为与旧版一致）。
+   *
+   * 组装层持有该对象：`limits` 可被运行时更新（下一条检查生效），`used` 由 loop
+   * 累加。loop 在每步请求前检查一次，并在每次模型调用拿到 usage 后累加再检查；
+   * 超限时当前轮以 `budget exceeded: …` 失败，不再发下一步请求或执行工具。
+   */
+  readonly budget?: LoopBudgetState
   /** 额外的父 scope key，从远到近；用于子 agent 继承父工具。 */
   readonly scopeParents?: readonly string[]
   /** 追加到系统消息后的文本；子 agent 的 preset prompt。 */

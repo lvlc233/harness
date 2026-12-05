@@ -229,3 +229,50 @@ test('7) windows-low 模式的 deny 接线：行 config 与 preset 兜底都生�
   }
 })
 
+test('8) sandbox 行 kind os：danger 挂 full-access，Windows 上 read-only 挂 OS runner', async () => {
+  const cwd = await tempDir()
+  const home = await tempDir()
+  try {
+    const fullCtx = new Context()
+    try {
+      await row('sandbox').mount(fullCtx, input(cwd, home), { kind: 'os', mode: 'danger-full-access' })
+      const prepared = await fullCtx.get('sandbox')!.prepare({ command: 'echo ok', cwd })
+      assert.equal(prepared.command, 'echo ok')
+      assert.equal(prepared.mode, 'danger-full-access')
+      assert.equal(prepared.enforcement, 'full')
+    } finally {
+      await fullCtx.fiber.dispose()
+    }
+
+    if (process.platform === 'win32') {
+      const readOnlyCtx = new Context()
+      try {
+        await row('sandbox').mount(readOnlyCtx, input(cwd, home), { kind: 'os', mode: 'read-only' })
+        const prepared = await readOnlyCtx.get('sandbox')!.prepare({ command: 'echo ok', cwd })
+        assert.equal(prepared.mode, 'read-only')
+        assert.equal(prepared.enforcement, 'partial')
+        assert.match(prepared.command, /sandbox-run\.ps1/)
+      } finally {
+        await readOnlyCtx.fiber.dispose()
+      }
+    } else if (process.platform === 'linux' || process.platform === 'darwin') {
+      // 找不到 runner 时 prepare 必须失败关闭，而不是返回未限制命令。
+      const osCtx = new Context()
+      try {
+        await row('sandbox').mount(osCtx, input(cwd, home), { kind: 'os', mode: 'read-only' })
+        const sandbox = osCtx.get('sandbox')!
+        const prepared = await sandbox.prepare({ command: 'echo ok', cwd })
+        assert.equal(prepared.mode, 'read-only')
+        assert.equal(prepared.enforcement, 'full')
+      } catch (error) {
+        assert.match(String(error), /SANDBOX_UNAVAILABLE|no sandbox backend/)
+      } finally {
+        await osCtx.fiber.dispose()
+      }
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true })
+  }
+})
+

@@ -74,7 +74,7 @@ kind: "package-reference"
 | `plugins` | `{ "enabled": boolean }` | `plugins` |
 | `memory` | `{ "enabled": boolean }` | `memory` |
 | `session-tools` | `{ "enabled": boolean }` | `sessionTools` |
-| `sandbox` | `{ "enabled": boolean, "kind": "local" \| "windows-low", "deny": string[] }` | `sandbox`、`sandboxDeny` |
+| `sandbox` | `{ "enabled": boolean, "kind": "local" \| "windows-low" \| "os", "mode": "read-only" \| "workspace-write" \| "danger-full-access", "deny": string[] }` | `sandbox`、`sandboxDeny` |
 | `lsp` | `{ "enabled": boolean }` | `lsp` |
 | `goal` | `{ "enabled": boolean }` | `goal` |
 | `schedule` | `{ "enabled": boolean }` | `schedule` |

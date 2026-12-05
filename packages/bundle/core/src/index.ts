@@ -30,6 +30,7 @@ import { getPreset } from '@new-harness/preset'
 import type { ProfileBundle, RowMount } from '@new-harness/profile'
 import RecordStore from '@new-harness/record'
 import { ScopeRegistry } from '@new-harness/scope'
+import { normalizeSessionBudget } from '@new-harness/session-persistence'
 import SessionPersistence, { readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { readOnlyToolPolicy } from '@new-harness/tool-policy'
 import ToolRegistry from '@new-harness/tools'
@@ -125,6 +126,10 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
       if (resumedMeta !== undefined && resumedMeta.plan !== undefined && typeof resumedMeta.plan !== 'boolean') {
         throw new Error(`session "${requestedSession}" header field "plan" must be a boolean`)
       }
+      // 会话头里的预算同样按恢复输入校验：坏形状直接报错，不静默当成没预算。
+      const resumedBudget = resumedMeta?.budget === undefined
+        ? undefined
+        : normalizeSessionBudget(resumedMeta.budget)
       // 会话头里记着上一次的模型选择：恢复时它是比 profile / preset 更具体的
       // 一层；入口或配置面显式解析出 route 时仍以显式 route 为准（那是本次运行的
       // 意图），此时不把旧选择带进 selection。
@@ -151,6 +156,8 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
       input.state.route = route
       // 计划模式是会话级状态：只有恢复出来的会话进入过计划模式时才为 true。
       input.state.planMode = resumedMeta?.plan === true
+      // 预算也是会话级状态；入口显式预算由 createHarness 覆盖并写回会话头。
+      if (resumedBudget !== undefined) input.state.budget = resumedBudget
       if (input.options.route === undefined && resumedModel !== undefined) {
         input.state.sessionModel = resumedModel
       }

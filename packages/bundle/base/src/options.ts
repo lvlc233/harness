@@ -20,6 +20,7 @@ import type { HarnessOptions } from '@new-harness/bundle-core'
 import type { LlmCallControls } from '@new-harness/llm'
 import { rowsToOptions } from '@new-harness/profile'
 import type { ProfileGeneration, ProfileOptions, ProfileRoute, ResolvedProfile } from '@new-harness/profile'
+import type { SessionBudget } from '@new-harness/session-persistence'
 import { readOnlyToolPolicy } from '@new-harness/tool-policy'
 
 /**
@@ -79,6 +80,12 @@ export interface HarnessExplicitLayer {
   readonly resume?: boolean
   /** harness home。 */
   readonly home?: string
+  /**
+   * 会话级 token 预算；没有配置面其它层，只来自入口显式输入。
+   *
+   * 不是优先级合成的字段：设置后随会话头持久化，恢复时由会话头提供。
+   */
+  readonly budget?: SessionBudget
 }
 
 /** {@link resolveHarnessOptions} 的输入。 */
@@ -189,6 +196,7 @@ function harnessExplicit(options: HarnessOptions): HarnessExplicitLayer {
     ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
     ...(options.resume === true ? { resume: true } : {}),
     ...(options.home === undefined ? {} : { home: options.home }),
+    ...(options.budget === undefined ? {} : { budget: options.budget }),
   }
 }
 
@@ -236,6 +244,7 @@ export function resolveHarnessOptions(input: HarnessAssemblyInput = {}): Harness
     ...(explicit.title === undefined ? {} : { title: explicit.title }),
     ...(explicit.sessionId === undefined ? {} : { sessionId: explicit.sessionId }),
     ...(explicit.resume === true ? { resume: true } : {}),
+    ...(explicit.budget === undefined ? {} : { budget: explicit.budget }),
     ...(explicit.readOnly === true ? { guard: readOnlyToolPolicy() } : {}),
   }
 }
@@ -249,6 +258,7 @@ const RESOLVED_KEYS: ReadonlySet<string> = new Set([
   'retries',
   'sandbox',
   'home',
+  'budget',
 ])
 
 /**

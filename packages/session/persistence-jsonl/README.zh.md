@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-persistence-jsonl` 提供 `ctx.sessionPersistence`。它把每个已提交的 record event 写到 `<home>/sessions/<sessionId>.jsonl`，用 `ctx.records.restore()` 从文件恢复 record，查找最近会话，并 flush 待写入。第一行是 header；会话元数据（标题、createdAt、preset/provider/model/reasoningEffort、计划模式 `plan`）也写在 header。之后一行一个 event。恢复时忽略文件末尾写了一半的行。`readSessionEvents(home, id)` 只读事件而不打开会话；`forkSession(home, id, { at? })` 把前缀复制成新会话（连模型选择与计划模式一起复制），默认切在最后一个 `turn/end`。
+`@new-harness/session-persistence-jsonl` 提供 `ctx.sessionPersistence`。它把每个已提交的 record event 写到 `<home>/sessions/<sessionId>.jsonl`，用 `ctx.records.restore()` 从文件恢复 record，查找最近会话，并 flush 待写入。第一行是 header；会话元数据（标题、createdAt、preset/provider/model/reasoningEffort、计划模式 `plan`、可选的 token 预算 `budget`）也写在 header。之后一行一个 event。恢复时忽略文件末尾写了一半的行。`readSessionEvents(home, id)` 只读事件而不打开会话；`forkSession(home, id, { at? })` 把前缀复制成新会话（连模型选择、计划模式与 token 预算一起复制），默认切在最后一个 `turn/end`。
 
 ## Table of Contents
 

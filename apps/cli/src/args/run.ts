@@ -5,6 +5,7 @@
  */
 
 import type { RunArgs } from '../args.ts'
+import { readTokenBudget, readTokenFlag } from './budget.ts'
 
 /**
  * 解析 run 参数。
@@ -28,6 +29,9 @@ export function parseRun(rest: readonly string[]): RunArgs {
     let model: string | undefined
     let reasoningEffort: string | undefined
     let maxTokens: number | undefined
+    let maxTotalTokens: number | undefined
+    let maxInputTokens: number | undefined
+    let maxOutputTokens: number | undefined
     let temperature: number | undefined
     let preset: string | undefined
     let cwd: string | undefined
@@ -79,6 +83,15 @@ export function parseRun(rest: readonly string[]): RunArgs {
           maxTokens = value
           break
         }
+        case '--max-total-tokens':
+          maxTotalTokens = readTokenFlag(next(), '--max-total-tokens')
+          break
+        case '--max-input-tokens':
+          maxInputTokens = readTokenFlag(next(), '--max-input-tokens')
+          break
+        case '--max-output-tokens':
+          maxOutputTokens = readTokenFlag(next(), '--max-output-tokens')
+          break
         case '--temperature': {
           const value = Number(next())
           if (!Number.isFinite(value) || value < 0 || value > 2) {
@@ -101,6 +114,7 @@ export function parseRun(rest: readonly string[]): RunArgs {
     if (prompt === undefined && !dumpProfile && !dumpConfig && !dumpConfigSchema) {
       throw new Error('run needs a prompt')
     }
+    const budget = readTokenBudget(maxTotalTokens, maxInputTokens, maxOutputTokens)
     return {
       command: 'run',
       prompt: prompt ?? '',
@@ -112,6 +126,7 @@ export function parseRun(rest: readonly string[]): RunArgs {
       ...(retries === undefined ? {} : { retries }),
       ...(sandbox === undefined ? {} : { sandbox }),
       ...(profile === undefined ? {} : { profile }),
+      ...(budget === undefined ? {} : { budget }),
       dumpProfile,
       dumpConfig,
       dumpConfigSchema,

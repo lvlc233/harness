@@ -88,6 +88,8 @@ provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组
 
 `HarnessOptions.generation` 装入口解析出的显式生成参数（CLI flag 覆盖 profile route 行）；`@new-harness/base` 把它作为 `controls` 放进 loop 绑定，loop 每步把它与这里的 provider 默认值合并。
 
+`HarnessOptions.budget` 装可选的会话 token 预算。core 没有预算行：`session` 行用 `normalizeSessionBudget()` 校验恢复出的会话头预算并放进 `state.budget`；`@new-harness/base` 按「显式选项压过会话头」决定生效值、把显式预算写回 `updateMeta()`，再把可变的 limits/used 状态传给 loop。会话头里的坏预算会让恢复直接报错，而不是静默丢掉限制。
+
 `llm.json` 还可以带 `limits`（`{ concurrency?, requestsPerMinute? }`）与 `fallback`（`[{ provider, to, model? }]`），两者都由这里的 `@new-harness/llm-resilience` 应用。`limits` 是全局的：三个内置 provider 共享一份 FIFO 配额，所以 `concurrency: 1` 会串行化跨 provider 的调用，`requestsPerMinute` 满窗时按 60 秒滑动窗口排队、不拒绝。`fallback` 只在主 provider 首事件前失败时切到 `to`；`to` 必须已挂载且与 `provider` 不同，否则整条忽略并留 warning。包装从外到内是「限流 → fallback → 重试 → provider」：一次逻辑调用占一个配额，重试在单次尝试内部进行，重试耗尽后才切换。两个键都可选，不写就不包装。已应用与已忽略的条目都作为 `llmWarnings` 行上报（`llm.json: limits applied (...)`、`llm.json: fallback[0] applied: "deepseek" → "openai"`、`llm.json: fallback[0].to "ghost" is not mounted and was ignored`），因此 `providers [--json]` 不加新字段也能看到它们。
 
 ## Further Exploration
@@ -116,6 +118,7 @@ provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组
 ## Known Limitations and Deferred Work
 
 - **行顺序固定。** `rows` 是冻结数组，顺序就是契约；想换顺序的调用方自己组列表。
+- **预算是会话头状态，不是一行。** 它靠会话头在 resume/fork 后保留，但没有服务拥有它：`createHarness()` 按 record 重建已用量；profile 也不能换一个预算实现。
 - **`session` 行是解析不是打开。** 它做成行，是为了让 preset/路由决策留在已经拥有持久化的 bundle 里，但它不挂任何东西；打开发生在 `@new-harness/base`。
 - **一个状态袋。** 行通过写 `ComposeState` 共享结果；在写它的行之前读，只会得到 `undefined` 而不是编译错误。
 - **内置 provider 集合固定。** DeepSeek、Anthropic 与一个 OpenAI 兼容 provider；换厂商要 `llmFactory` 或新适配器，`llm.json` 只能配置已挂载的 id。

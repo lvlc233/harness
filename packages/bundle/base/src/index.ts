@@ -23,13 +23,16 @@ import { DEFAULT_ROUTE } from '@new-harness/bundle-core'
 import type { BaseComposeInput, HistoryCompactor, ModelSelection, SessionComposeInput } from '@new-harness/bundle-core'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import type { ModelRoute } from '@new-harness/llm'
+import type { LoopBudgetState } from '@new-harness/loop'
 import type { PluginInfo } from '@new-harness/plugin'
 import type { Preset } from '@new-harness/preset'
 import { join } from 'node:path'
 import { DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, applyRows, loadBundles, profileOverrides, resolveComposeRows, sandboxModeFromConfig } from '@new-harness/profile'
 import type { RowMount } from '@new-harness/profile'
-import type { Record } from '@new-harness/record'
+import type { Record, RecordEvent } from '@new-harness/record'
 import { scopeOf } from '@new-harness/scope'
+import { normalizeSessionBudget } from '@new-harness/session-persistence'
+import type { SessionBudget } from '@new-harness/session-persistence'
 import type { Telemetry } from '@new-harness/telemetry'
 import { ScopedTools } from '@new-harness/tools'
 import { SessionInbox } from './inbox.ts'
@@ -48,12 +51,50 @@ import type { HarnessOptions } from '@new-harness/bundle-core'
 
 // 组装层都是同一个 ModelSelection 形状；这里原样再导出，入口不用跨包 import。
 export type { ModelSelection }
+// 预算与会话用量是入口/宿主共用的形状，同样从这里再导出。
+export type { SessionBudget } from '@new-harness/session-persistence'
+export { normalizeSessionBudget } from '@new-harness/session-persistence'
 // 计划评审通道的类型也由入口直接使用（CLI 终端提问、Web 审批弹层）。
 export type { PlanReviewDecision, PlanReviewRequest, PlanReviewer } from '@new-harness/bundle-core'
 
 export type { HarnessOptions }
 export { SessionInbox }
 export type { QueuedMessage, SessionInboxOptions } from './inbox.ts'
+
+/** 会话累计的 token 用量快照。 */
+export interface BudgetUsage {
+  /** 累计输入 token。 */
+  readonly inputTokens: number
+  /** 累计输出 token。 */
+  readonly outputTokens: number
+  /** 输入+输出合计。 */
+  readonly totalTokens: number
+}
+
+/**
+ * 从 record 事件里累计已记录的 token 用量。
+ *
+ * 只认 `assistant/message` 与 `assistant/attempt` 的 `usage`；失败尝试也花了 token，
+ * 所以计入。没有 usage 的事件跳过——不猜、不补零以外的值。
+ * @param events - record 事件，按顺序。
+ * @returns 输入/输出累计。
+ */
+function recordedUsage(events: readonly RecordEvent[]): { readonly inputTokens: number; readonly outputTokens: number } {
+  let inputTokens = 0
+  let outputTokens = 0
+  for (const event of events) {
+    if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') continue
+    const usage = (event.data as { usage?: { inputTokens?: unknown; outputTokens?: unknown } }).usage
+    if (usage === undefined) continue
+    if (typeof usage.inputTokens === 'number' && Number.isFinite(usage.inputTokens)) {
+      inputTokens += usage.inputTokens
+    }
+    if (typeof usage.outputTokens === 'number' && Number.isFinite(usage.outputTokens)) {
+      outputTokens += usage.outputTokens
+    }
+  }
+  return { inputTokens, outputTokens }
+}
 
 /** 一个装好的 harness。 */
 export interface Harness {
@@ -101,6 +142,27 @@ export interface Harness {
    * @returns 生效后的状态。
    */
   setPlanMode(active: boolean): Promise<boolean>
+  /**
+   * 生效的会话 token 预算；没有设置时省略。
+   *
+   * 预算是会话累计语义：已用量来自 record 里已记录的 usage，恢复会话后仍然算数。
+   */
+  readonly budget?: SessionBudget
+  /**
+   * 会话累计已用 token（输入+输出）。
+   *
+   * 每次读取给一份新对象；没有预算设置时也会随着模型调用累加，便于状态面展示。
+   */
+  readonly budgetUsage: BudgetUsage
+  /**
+   * 设置或清除会话预算。
+   *
+   * 先写会话头再改内存状态：写失败时预算保持原样并抛出。设置从**下一次预算检查**
+   * 生效；已经超限的会话在下一次请求前就会被拒绝。传 `undefined` 清除预算。
+   * @param budget - 新预算；`undefined` 表示清除。
+   * @returns 生效后的预算（清除后为 undefined）。
+   */
+  setBudget(budget: SessionBudget | undefined): Promise<SessionBudget | undefined>
   /**
    * 把一条消息排到当前轮之后（同一会话串行）。
    *
@@ -322,6 +384,20 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       ...(composed.preset?.skeleton === undefined ? {} : { skeleton: composed.preset.skeleton }),
     })
   }
+  // 预算：显式选项优先并写回会话头；没有显式值时沿用恢复出来的预算。
+  const explicitBudget = composed.input.options.budget === undefined
+    ? undefined
+    : normalizeSessionBudget(composed.input.options.budget)
+  const budget: SessionBudget | undefined = explicitBudget ?? composed.input.state.budget
+  if (explicitBudget !== undefined) {
+    await persistence.updateMeta(opened.sessionId, { budget: explicitBudget })
+  }
+  // 已用量从 record 重建：恢复/重启后累计仍然算数；失败尝试的 usage 也计入。
+  const recorded = recordedUsage(opened.record.events())
+  const budgetState: LoopBudgetState = {
+    ...(budget === undefined ? {} : { limits: budget }),
+    used: { inputTokens: recorded.inputTokens, outputTokens: recorded.outputTokens },
+  }
   // 计划模式服务由 core 的 plan-mode 行提供；profile 用 compose 删掉那行时缺席，
   // 此时 Harness 仍可使用，只是没有计划模式（getter false、setPlanMode 报错）。
   const planModeService = ctx.get('planMode')
@@ -373,6 +449,8 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       ...(composed.compact === undefined ? {} : { compact: composed.compact }),
       ...(preset?.maxSteps === undefined ? {} : { maxSteps: preset.maxSteps }),
       ...(preset?.skeleton === undefined ? {} : { skeleton: preset.skeleton }),
+      // loop 每步读这个对象：limits 可被 setBudget 更新，used 由 loop 累加。
+      budget: budgetState,
     },
   })
   const agentScope = scopeOf(agent.agent.ctx)
@@ -414,6 +492,22 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
         throw new Error('plan mode is not available in this harness (the plan-mode row is not mounted)')
       }
       return await planModeService.set(active)
+    },
+    get budget(): SessionBudget | undefined {
+      return budgetState.limits
+    },
+    get budgetUsage(): BudgetUsage {
+      const inputTokens = budgetState.used.inputTokens
+      const outputTokens = budgetState.used.outputTokens
+      return Object.freeze({ inputTokens, outputTokens, totalTokens: inputTokens + outputTokens })
+    },
+    setBudget: async (next: SessionBudget | undefined): Promise<SessionBudget | undefined> => {
+      const normalized = next === undefined ? undefined : normalizeSessionBudget(next)
+      // 先落会话头：写失败时不改内存里的预算，调用方拿到的错误对应「没设置」。
+      await ctx.sessionPersistence.updateMeta(opened.sessionId, { budget: normalized })
+      if (normalized === undefined) delete budgetState.limits
+      else budgetState.limits = normalized
+      return normalized
     },
     queueMessage: (content: string): QueuedMessage => inbox.enqueue(content),
     queuedMessages: (): readonly QueuedMessage[] => inbox.list(),

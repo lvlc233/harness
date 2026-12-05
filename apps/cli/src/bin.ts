@@ -23,7 +23,7 @@ import type { ApprovalPolicy } from '@new-harness/approval-policy'
 import { LocalAttachmentService } from '@new-harness/attachment-local'
 import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
-import { forkSession, listSessions, readSessionEvents, sessionMetaFile } from '@new-harness/session-persistence-jsonl'
+import { forkSession, listSessions, readSessionEvents, readSessionMeta, sessionMetaFile } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
 import { exportSession } from '@new-harness/session-export'
 import { projectTurns } from '@new-harness/session-projection'
@@ -529,12 +529,18 @@ async function main(): Promise<void> {
       inputTokens += sample.usage.inputTokens
       outputTokens += sample.usage.outputTokens
     }
+    const meta = await readSessionMeta(dataHome, sessionId)
+    const budget = meta.budget
+    const usedTotal = inputTokens + outputTokens
+    const remaining = budget === undefined ? undefined : Math.max(0, budget.maxTotalTokens - usedTotal)
     if (parsed.json) {
       stdout.write(JSON.stringify({
         session: sessionId,
         calls: samples.length,
         inputTokens,
         outputTokens,
+        usage: { inputTokens, outputTokens, totalTokens: usedTotal },
+        ...(budget === undefined ? {} : { budget, remaining }),
         currency: summary.currency,
         models: summary.models,
         total: summary.total,
@@ -544,6 +550,16 @@ async function main(): Promise<void> {
       return
     }
     stdout.write(`usage  ${sessionId}  calls=${samples.length}  input=${inputTokens}  output=${outputTokens}\n`)
+    if (budget === undefined) {
+      stdout.write('budget  none\n')
+    } else {
+      const sides = [
+        `total=${budget.maxTotalTokens}`,
+        ...(budget.maxInputTokens === undefined ? [] : [`input=${budget.maxInputTokens}`]),
+        ...(budget.maxOutputTokens === undefined ? [] : [`output=${budget.maxOutputTokens}`]),
+      ]
+      stdout.write(`budget  ${sides.join(' ')}  used-input=${inputTokens}  used-output=${outputTokens}  used-total=${usedTotal}  remaining=${remaining}\n`)
+    }
     if (samples.length === 0) {
       stdout.write('no usage recorded in this session\n')
       return

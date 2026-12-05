@@ -5,6 +5,7 @@
  */
 
 import type { ChatArgs } from '../args.ts'
+import { readTokenBudget, readTokenFlag } from './budget.ts'
 
 /**
  * 解析 chat 参数。
@@ -21,6 +22,9 @@ export function parseChat(rest: readonly string[]): ChatArgs {
   let model: string | undefined
   let reasoningEffort: string | undefined
   let maxTokens: number | undefined
+  let maxTotalTokens: number | undefined
+  let maxInputTokens: number | undefined
+  let maxOutputTokens: number | undefined
   let temperature: number | undefined
   let cwd: string | undefined
   let home: string | undefined
@@ -81,6 +85,15 @@ export function parseChat(rest: readonly string[]): ChatArgs {
         temperature = value
         break
       }
+      case '--max-total-tokens':
+        maxTotalTokens = readTokenFlag(next(), '--max-total-tokens')
+        break
+      case '--max-input-tokens':
+        maxInputTokens = readTokenFlag(next(), '--max-input-tokens')
+        break
+      case '--max-output-tokens':
+        maxOutputTokens = readTokenFlag(next(), '--max-output-tokens')
+        break
       case '--cwd':
         cwd = next()
         break
@@ -136,6 +149,7 @@ export function parseChat(rest: readonly string[]): ChatArgs {
         throw new Error(`unknown option "${flag}"`)
     }
   }
+  const budget = readTokenBudget(maxTotalTokens, maxInputTokens, maxOutputTokens)
   return {
     command: 'chat',
     resume,
@@ -157,6 +171,7 @@ export function parseChat(rest: readonly string[]): ChatArgs {
     ...(retries === undefined ? {} : { retries }),
     ...(sandbox === undefined ? {} : { sandbox }),
     ...(profile === undefined ? {} : { profile }),
+    ...(budget === undefined ? {} : { budget }),
     dumpProfile,
     dumpConfig,
     dumpConfigSchema,

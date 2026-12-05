@@ -58,11 +58,11 @@ await ctx.tools.execute([{ callId: 'c1', name: 'read_file', arguments: '{"path":
 | `web` | `fetch_url`，给了后端再加 `web_search` | 没有 `search` 只去掉 `web_search` |
 | `browser` | `BrowserService` + `LocalBrowserProvider`（headless Edge/Chrome） | 行 `config: { "enabled": false }` |
 | `tool-browser` | `browser_open`、`browser_screenshot` | 行 `config: { "enabled": false }` |
-| `sandbox` | `LocalSandboxProvider`，或 Windows 低完整性 sandbox | `sandbox: false` 或行 `config: { "enabled": false }` |
+| `sandbox` | 策略门（`LocalSandboxProvider`）、Windows 低完整性，或按平台选 OS provider | `sandbox: false` 或行 `config: { "enabled": false }` |
 | `shell-provider` | `LocalShellProvider` | 总是开 |
 | `tool-shell` | `run_command` | 总是开 |
 
-读 config 的行都声明了 `configSchema`：`skills`、`mcp`、`lsp`、`session-tools`、`memory` 收 `{ "enabled"?: boolean }`，`sandbox` 收 `{ "enabled"?: boolean, "kind"?: "local" | "windows-low", "deny"?: string[] }`，`browser`/`tool-browser` 收 `{ "enabled"?: boolean, "executablePath"?: string, "timeoutMs"?: number, "waitMs"?: number, "width"?: number, "height"?: number, "maxChars"?: number }`。行 config 压过对应选项，没写的字段回落到 `input.options`（`sandbox` 的 `config.deny` 依次回落到 `options.sandboxDeny` 与 preset 的 `sandboxDeny`），所以不写 config 的 profile 行为与之前完全一致。没有 `configSchema` 的行忽略第三个参数。
+读 config 的行都声明了 `configSchema`：`skills`、`mcp`、`lsp`、`session-tools`、`memory` 收 `{ "enabled"?: boolean }`，`sandbox` 收 `{ "enabled"?: boolean, "kind"?: "local" | "windows-low" | "os", "mode"?: "read-only" | "workspace-write" | "danger-full-access", "deny"?: string[] }`，`browser`/`tool-browser` 收 `{ "enabled"?: boolean, "executablePath"?: string, "timeoutMs"?: number, "waitMs"?: number, "width"?: number, "height"?: number, "maxChars"?: number }`。行 config 压过对应选项，没写的字段回落到 `input.options`（`sandbox` 的 `config.deny` 依次回落到 `options.sandboxDeny` 与 preset 的 `sandboxDeny`），所以不写 config 的 profile 行为与之前完全一致。没有 `configSchema` 的行忽略第三个参数。
 
 ## Understand the implementation
 
@@ -70,7 +70,7 @@ provider 排在读它的工具前面：`tool-fs` 要 `ctx.fs`，`tool-shell` 要
 
 被关闭的行返回 `undefined` 而不是空 disposer：行契约只在真有东西要清时注册清理。启用的行直接返回挂载函数本来就有的 disposer，所以 `ctx.fiber.dispose()` 会按挂载逆序拆掉工具、定时器与 MCP/LSP 客户端。`ask-user` 与 `web` 以入口提供的回调（`ask`、`search`）为条件；没有回调时工具直接不存在，不会留一个空壳。
 
-`sandbox` 把 `state.preset?.sandboxDeny` 当成 `options.sandboxDeny` 的后备，所以这个 bundle 必须排在 core 的 `session` 行之后。`sandbox: 'windows-low'` 把限制与命令执行都换成低完整性后端。生效模式只从 sandbox 行的 config（`enabled`/`kind`）解析一次，没写时回落 `options.sandbox`；组装期会把这个值折回选项，所以 `subprocess` 不可能挂出与真正生效策略不一致的后端：关掉 sandbox 行就既不挂策略、也留本地 subprocess。`config.deny` → `options.sandboxDeny` → preset `sandboxDeny` 这条链对两种后端都生效，windows-low 也一样。
+`sandbox` 把 `state.preset?.sandboxDeny` 当成 `options.sandboxDeny` 的后备，所以这个 bundle 必须排在 core 的 `session` 行之后。`sandbox: 'windows-low'` 把限制与命令执行都换成低完整性后端。`kind: "os"` 时按平台挂 OS provider：Windows 是 `WindowsOsSandboxProvider`（workspace-write/read-only，`partial`），Linux 是 `LinuxBwrapSandboxProvider`（read-only/workspace-write，`full`），macOS 是 `MacosSeatbeltSandboxProvider`（`full`），`mode: "danger-full-access"` 挂 `FullAccessSandboxProvider`，没有实现的平台挂总是 `SANDBOX_UNAVAILABLE` 的 provider——都不会让 shell 裸跑。`kind: "os"` 用本地 subprocess 后端（runner 自己负责限制），因此不要同时把 `sandbox` 选项设成 `'windows-low'`。生效模式只从 sandbox 行的 config（`enabled`/`kind`/`mode`）解析一次，没写时回落 `options.sandbox`；组装期会把这个值折回选项，所以 `subprocess` 不可能挂出与真正生效策略不一致的后端：关掉 sandbox 行就既不挂策略、也留本地 subprocess。`config.deny` → `options.sandboxDeny` → preset `sandboxDeny` 这条链对所有后端都生效，windows-low 与 OS provider 也一样。
 
 ## Further Exploration
 

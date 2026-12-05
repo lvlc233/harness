@@ -103,6 +103,14 @@ const handle = await ctx.agents.create({
 
 文件块单独处理，从不进图片预算。请求离开 `buildRequest()` 之前，每个 **user** 的 `{ type: 'file', attachment }` 块都会被改写成文本块 `[file <name>]`（没有名字时退 `[file <id>]`）；loop 根本不读文件字节。tool/assistant 的文件块留给适配器施加同一占位，因此一份文件在提示词里只占这一行标签。
 
+### 会话 token 预算
+
+`LoopBinding.budget` 是可选的、由调用方持有的状态对象：`{ limits?: { maxInputTokens?, maxOutputTokens?, maxTotalTokens }, used: { inputTokens, outputTokens } }`。loop 不创建也不持久化它；组装层持有它、在 resume 时按 record 重建 `used`，并可在运行时改 `limits`（两步之间的 `setBudget()` 从下一次检查生效）。
+
+检查发生在两处。每一步入口（写完 `step/start`、构造请求之前）比较 `used` 与 `limits`；任一上限已超就带着 `budget exceeded: …` 失败，不构造请求、不调模型。模型流成功结束后，loop 累加这次调用的 `usage` 再检查；超限时把这次调用记成失败的 `assistant/attempt`（带 `usage` 与预算错误），本轮失败——不写 `assistant/message`、不执行工具、不再发下一步请求。带 `usage` 的失败流（provider error/aborted）也计入 `used`，但该轮的失败原因仍是原始 provider 错误。
+
+语义：预算是**会话累计**（所有已记录的 `assistant/message` 与 `assistant/attempt` usage，含失败尝试），比较是严格的——累计恰好等于上限放行，只有 `>` 才失败。缺失 `usage` 从不猜：那次调用不计入，因此从不报 usage 的 provider 无法被预算约束。`maxInputTokens`/`maxOutputTokens` 是可选的单侧门；`maxTotalTokens` 必填。错误点名每个超限分量，例如 `budget exceeded: total 1200/1000` 或 `budget exceeded: input 800/700, total 1200/1000`。resume 会在第一次请求前重新检查重建的累计，所以已经超预算的会话会直接拒绝运行。
+
 ### 可重放的 turn/step 边界
 
 每一轮都会在消息事件前后往绑定 record 里写生命周期事件：
@@ -245,7 +253,7 @@ catch:
 
 ### 绑定校验
 
-`readBinding()` 只接受 `{ record, route, selection?, maxSteps?, maxParallelToolCalls?, imageBytesBudget?, imageTokenBudget? }`：record id 非空、route 对象的 `provider` 与 `model` 非空、`selection` 存在时同样必须带非空 provider/model（`reasoningEffort` 给了就必须非空）、两个可选上限与两套图片预算为正整数。校验在每轮的 `try` 里运行，所以下面每条错误都会变成 `agent/error` 并让 agent 回到 `idle`，loop 本身继续取输入。
+`readBinding()` 只接受 `{ record, route, selection?, maxSteps?, maxParallelToolCalls?, imageBytesBudget?, imageTokenBudget?, budget? }`：record id 非空、route 对象的 `provider` 与 `model` 非空、`selection` 存在时同样必须带非空 provider/model（`reasoningEffort` 给了就必须非空）、两个可选上限与两套图片预算为正整数、`budget` 的 limits 为正整数且 `used` 为非负数字。校验在每轮的 `try` 里运行，所以下面每条错误都会变成 `agent/error` 并让 agent 回到 `idle`，loop 本身继续取输入。
 
 - `agent loop driver payload must be an object with { record, route }`
 - `agent loop binding.record must be a non-empty record id`
@@ -287,7 +295,7 @@ catch:
 |---|---|
 | [`src/index.ts`](src/index.ts) | `AgentLoop` 服务与 driver 注册；`LoopDriver` 的绑定校验、轮/step 循环、终止事件处理、工具执行与错误补偿 |
 | [`src/request.ts`](src/request.ts) | `buildRequest()`——唯一的请求构造点（历史转换、压缩、context 组装、`prepareCall()`、system 消息、带每请求预算的 user 附件解析）——以及 `requestHeader()`、`requestSnapshotHash()`、`requestSnapshotEvent()`、`replayRequests()`；`BuildRequestInput`、`BuiltRequest`、`RequestHeader`、`RequestSnapshot`、`RequestSnapshotEvent`、`ReplayedRequest`、`DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`、`DEFAULT_IMAGE_REQUEST_BYTES_BUDGET` |
-| [`src/types.ts`](src/types.ts) | `LoopBinding`：`record`、`route`、可选的 `selection`（组装层原地更新的会话级 `ModelSelection`）、`maxSteps`、`maxParallelToolCalls`、`imageTokenBudget` 与 `imageBytesBudget` |
+| [`src/types.ts`](src/types.ts) | `LoopBinding`：`record`、`route`、可选的 `selection`（组装层原地更新的会话级 `ModelSelection`）、`maxSteps`、`maxParallelToolCalls`、`imageTokenBudget`、`imageBytesBudget` 与调用方持有的 `budget` 状态（`LoopBudgetState`） |
 | [`tests/loop.spec.ts`](tests/loop.spec.ts) | 三十六条行为契约：轮与历史、绑定失败、provider 失败与稳定码、取消、拆除、ReAct 工具轮、`maxSteps`、注入、schema、每步工具面、请求形状，以及请求快照与它的重建 |
 
 </details>
@@ -318,7 +326,7 @@ catch:
 
 ### Token 影响
 
-文本不统计、不截断、不摘要。每个工具 step 至少让历史增长两条事件，且每一步都整份重发，所以 token 开销随 step 数与 record 长度增长。`maxSteps` 限制的是 step 数，不是任何一次请求的大小。图片是唯一被度量的输入：有尺寸的图片按 provider 口径（`estimateImageTokensFor`）与 `imageTokenBudget` 比较，无尺寸的按字节与 `imageBytesBudget` 比较，哪套超了就去掉最后几张（见[图片与每请求预算](#图片与每请求预算)）。
+文本不统计、不截断、不摘要。每个工具 step 至少让历史增长两条事件，且每一步都整份重发，所以 token 开销随 step 数与 record 长度增长。`maxSteps` 限制的是 step 数，不是任何一次请求的大小。图片是唯一被度量的输入：有尺寸的图片按 provider 口径（`estimateImageTokensFor`）与 `imageTokenBudget` 比较，无尺寸的按字节与 `imageBytesBudget` 比较，哪套超了就去掉最后几张（见[图片与每请求预算](#图片与每请求预算)）。会话 `budget` 不塑形请求：它只累计 provider 报的 `usage`，一旦越过上限就让当前轮失败。
 
 ### KV Cache 影响
 
@@ -331,7 +339,8 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 
 - **一次一轮，一个 driver。** 每个 agent 串行处理自己的 FIFO；没有跨轮并行、没有子 agent、没有扇出、没有递归。
 - **不重试、不退避、不回退 provider。** 模型调用失败就这一轮失败；用户消息留在 record 里，重试等于再发一次并累积重复。失败码保留在 `assistant/attempt` 与 `LlmError.failure` 里，但 loop 从不重试。
-- **没有 token 记账或窗口化。** 每步都发送从 record 派生的完整历史；唯一的界是调用方给的 `LoopBinding.compact`（`@new-harness/compaction-*`），它在组装前运行。loop 不选预算、不自己摘要、也不统计 token。
+- **没有请求大小的记账或窗口化。** 每步都发送从 record 派生的完整历史；唯一的界是调用方给的 `LoopBinding.compact`（`@new-harness/compaction-*`），它在组装前运行。`LoopBinding.budget` 是会话用量门，不是请求大小预算：loop 不选预算、不自己摘要、也不估算提示词 token。
+- **预算状态由调用方持有。** loop 改写 `used`、读取 `limits`，但不持久化它们；resume 的正确性依赖组装层按 record 重建 `used`。不报 `usage` 的 provider 对这道门不可见，`used` 只统计 record 里已有的事实（含失败尝试）。
 - **增量是唯一的流式出口。** 文本增量以 `loop/delta` 发出；工具调用、usage 与终止事件只在 record 和最终的 step 结果里可见。
 - **失败文本是 `<CODE>: <message>`。** `assistant/attempt.error` 是为重放准备的扁平字符串，不是结构化对象；结构化码在抛出的 `LlmError.failure` 里。
 - **`maxSteps` 以错误结束这一轮。** 一直请求工具的模型会撞上 `agent loop exceeded maxSteps (N) without finishing the turn`；已经写下的部分历史会保留。

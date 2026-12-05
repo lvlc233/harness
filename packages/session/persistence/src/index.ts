@@ -38,6 +38,60 @@ export interface SessionSkeletonNode {
   readonly maxSteps?: number
 }
 
+/**
+ * 会话级 token 预算。
+ *
+ * 预算是**会话累计**语义：从会话开头的所有模型调用用量（`assistant/message` 与
+ * `assistant/attempt` 里的 `usage`）累加，超过任一上限即让当前轮失败。只给
+ * `maxTotalTokens` 时按输入+输出合计判断；给了分项上限就逐项判断，任一项超限都
+ * 算超预算。
+ */
+export interface SessionBudget {
+  /** 输入 token 上限；省略表示不单独限制输入。 */
+  readonly maxInputTokens?: number
+  /** 输出 token 上限；省略表示不单独限制输出。 */
+  readonly maxOutputTokens?: number
+  /** 输入+输出合计上限；必填，且大于 0。 */
+  readonly maxTotalTokens: number
+}
+
+/**
+ * 校验并冻结一份预算。
+ *
+ * 只认三个字段；`maxTotalTokens` 必填且为正整数，分项上限可省略但必须是正整数。
+ * 未知字段直接拒绝——预算拼错不能被静默忽略。
+ * @param value - 会话头或调用方给的原始值。
+ * @returns 冻结的预算。
+ */
+export function normalizeSessionBudget(value: unknown): SessionBudget {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('budget must be an object with maxTotalTokens')
+  }
+  const record = value as Record<string, unknown>
+  for (const key of Object.keys(record)) {
+    if (key !== 'maxInputTokens' && key !== 'maxOutputTokens' && key !== 'maxTotalTokens') {
+      throw new Error(`budget has unknown field "${key}"; expected maxInputTokens, maxOutputTokens or maxTotalTokens`)
+    }
+  }
+  const readLimit = (key: string): number | undefined => {
+    const raw = record[key]
+    if (raw === undefined) return undefined
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
+      throw new Error(`budget.${key} must be a positive integer`)
+    }
+    return raw
+  }
+  const maxInputTokens = readLimit('maxInputTokens')
+  const maxOutputTokens = readLimit('maxOutputTokens')
+  const maxTotalTokens = readLimit('maxTotalTokens')
+  if (maxTotalTokens === undefined) throw new Error('budget.maxTotalTokens is required')
+  return Object.freeze({
+    ...(maxInputTokens === undefined ? {} : { maxInputTokens }),
+    ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+    maxTotalTokens,
+  })
+}
+
 /** 会话元数据；随会话头一起持久化。 */
 export interface SessionMeta {
   /** 显示标题。 */
@@ -68,6 +122,13 @@ export interface SessionMeta {
    * 会话进入过计划模式后出现；`false` 表示主动退出过。
    */
   readonly plan?: boolean
+  /**
+   * 会话级 token 预算。
+   *
+   * 只在用户/宿主显式设置后出现；恢复与 fork 都带着它。判断语义见
+   * {@link SessionBudget}（会话累计）。省略表示不设预算、行为与旧版一致。
+   */
+  readonly budget?: SessionBudget
 }
 
 /** 打开或恢复出来的会话。 */

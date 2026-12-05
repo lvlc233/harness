@@ -10,7 +10,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { IMAGE_MEDIA_TYPES } from '@new-harness/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef, ImageMediaType } from '@new-harness/attachment'
-import type { Harness, ModelSelection } from '@new-harness/base'
+import type { BudgetUsage, Harness, ModelSelection } from '@new-harness/base'
+import { normalizeSessionBudget } from '@new-harness/base'
+import type { SessionBudget } from '@new-harness/base'
 import { projectTurns } from '@new-harness/session-projection'
 import type { TurnSummary } from '@new-harness/session-projection'
 import type { ApprovalBroker } from './approval.ts'
@@ -41,6 +43,24 @@ export interface StatusPayload {
   readonly storageHealthy: boolean
   /** 当前会话是否处于计划模式；宿主不报告时省略。 */
   readonly plan?: boolean
+  /** 当前会话的 token 预算；没有设置预算时省略。 */
+  readonly budget?: SessionBudget
+  /** 当前会话累计已用 token；没有设置预算时省略（避免给旧宿主加字段）。 */
+  readonly usage?: BudgetUsage
+}
+
+/**
+ * 把会话的预算与累计用量投影成状态字段。
+ *
+ * 只在真的设置了预算时给字段：未设预算的会话状态载荷保持旧形状，客户端不需要
+ * 兼容新字段就能继续工作。
+ * @param harness - 当前 harness。
+ * @returns 要展开进状态/会话载荷的字段。
+ */
+function budgetFields(harness: Harness): { budget?: SessionBudget; usage?: BudgetUsage } {
+  const budget = harness.budget
+  if (budget === undefined) return {}
+  return { budget, usage: harness.budgetUsage }
 }
 
 /** `GET /api/jobs` 里的一行任务。 */
@@ -1105,6 +1125,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             home: harness.home,
             selection: harness.modelSelection,
             plan: harness.planMode,
+            ...budgetFields(harness),
           })
           return
         }
@@ -1175,6 +1196,42 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           // 运行中允许切换：语义是下一次请求生效，正在执行的请求不受影响。
           try {
             json(response, 200, { selection: await harness.selectModel(next) })
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/session/budget') {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          let next: SessionBudget | undefined
+          try {
+            const text = (await bodyOf(request, maxBodyBytes)).trim()
+            if (text === '') {
+              json(response, 400, { error: 'body must be { "budget": { ... } } or { "budget": null }' })
+              return
+            }
+            const parsed = JSON.parse(text) as { budget?: unknown }
+            if (parsed.budget === undefined) {
+              json(response, 400, { error: 'budget is required (an object to set, or null to clear)' })
+              return
+            }
+            // null 表示清除预算；对象必须先过形状校验，避免先切换状态再报错。
+            next = parsed.budget === null ? undefined : normalizeSessionBudget(parsed.budget)
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          try {
+            const budget = await harness.setBudget(next)
+            json(response, 200, {
+              sessionId: harness.sessionId,
+              ...(budget === undefined ? {} : { budget }),
+              usage: harness.budgetUsage,
+            })
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
           }
@@ -1419,7 +1476,9 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/status' && options.status !== undefined) {
-          json(response, 200, options.status())
+          // 宿主给的载荷之外补当前会话的预算与已用量；没设预算时不加字段（旧形状）。
+          const harness = harnessForRequest(request, url) ?? getHarness()
+          json(response, 200, { ...options.status(), ...budgetFields(harness) })
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/models' && options.models !== undefined) {
@@ -1584,10 +1643,11 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           }
           let sessionId: string | undefined
           let preset: string | undefined
+          let budget: SessionBudget | null | undefined
           try {
             const text = (await bodyOf(request, maxBodyBytes)).trim()
             if (text.length > 0) {
-              const parsed = JSON.parse(text) as { sessionId?: unknown; preset?: unknown }
+              const parsed = JSON.parse(text) as { sessionId?: unknown; preset?: unknown; budget?: unknown }
               if (parsed.sessionId !== undefined && typeof parsed.sessionId !== 'string') {
                 json(response, 400, { error: 'sessionId must be a string' })
                 return
@@ -1596,6 +1656,10 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
                 json(response, 400, { error: 'preset must be a string' })
                 return
               }
+              if (parsed.budget !== undefined) {
+                // 切换前先校验预算：坏预算不能先把会话切走再报错。
+                budget = parsed.budget === null ? null : normalizeSessionBudget(parsed.budget)
+              }
               sessionId = parsed.sessionId as string | undefined
               preset = parsed.preset as string | undefined
             }
@@ -1603,10 +1667,25 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
             return
           }
-          json(response, 200, await options.switchSession({
+          const switched = await options.switchSession({
             ...(sessionId === undefined ? {} : { sessionId }),
             ...(preset === undefined ? {} : { preset }),
-          }))
+          })
+          if (budget === undefined) {
+            json(response, 200, switched)
+            return
+          }
+          // 创建/切换时可以顺带设置预算：落在新会话头上，之后 resume 仍生效。
+          try {
+            const applied = await getHarness().setBudget(budget === null ? undefined : budget)
+            json(response, 200, {
+              ...switched,
+              ...(applied === undefined ? {} : { budget: applied }),
+              usage: getHarness().budgetUsage,
+            })
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/health') {

@@ -1,9 +1,11 @@
 /**
- * 沙箱 seam：`ctx.sandbox` 的 service definition。
+ * 沙箱子系统 seam：`ctx.sandbox` 的 service definition 与平台无关的词汇。
  *
- * 这是 spawn 前的准备阶段：provider 可以放行、改写命令/目录，或抛
- * `SandboxDeniedError` 拒绝。它本身不做 OS 隔离；真正的 ACL/容器 provider
- * 以后实现同一接口，shell provider 不需要改。
+ * 一个 provider 在 spawn 前为一次调用准备执行方式：它可以选择只做策略检查
+ * （`sandbox-local`）、返回一段包好的命令（bwrap / sandbox-exec / Windows
+ * restricted-token runner），或者直接拒绝。`SandboxPrepared` 报告这次调用的
+ * 生效模式与强制执行强度；无法强制执行所请求模式时必须抛
+ * `SandboxUnavailableError`，绝不静默无限制运行。
  *
  * @module @new-harness/sandbox
  */
@@ -11,24 +13,64 @@
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 
+/**
+ * 一次调用的文件访问模式。
+ *
+ * - `read-only`：拒绝写入（必要的 sink 除外）；
+ * - `workspace-write`：只允许写工作区根与 provider 定义的临时区；
+ * - `danger-full-access`：不做隔离，直接 spawn。
+ */
+export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
+
+/**
+ * provider 对请求模式的实际管辖程度。
+ *
+ * `full` 表示 mode 承诺的每个文件操作都由 OS 机制管辖；`partial` 表示活动
+ * backend 或较旧内核只管辖子集（Windows ACL / 低完整性档就是 partial）。
+ * 消费方需要绝对边界时可以拒绝 partial。
+ */
+export type SandboxEnforcement = 'full' | 'partial'
+
 /** 交给 sandbox 的命令请求。 */
 export interface SandboxRequest {
   /** 命令原文。 */
   readonly command: string
   /** 解析后的执行目录。 */
   readonly cwd: string
+  /**
+   * 本次调用请求的模式；省略时使用 provider 的部署默认值。
+   *
+   * 请求比部署默认更宽的模式时，provider 必须拒绝（不能靠一次调用静默提权）；
+   * 更窄的模式可以由 provider 选择支持或拒绝。
+   */
+  readonly mode?: SandboxMode
 }
 
-/** sandbox 放行后的命令。 */
+/**
+ * 一次调用的执行计划。
+ *
+ * `command` 是默认要 spawn 的命令字符串（消费方可以继续用 `shell: true`）；
+ * 平台 runner 需要 argv 前缀时两者都可以用：
+ * - Windows 低完整性：`command` 已是 `powershell -File sandbox-run.ps1 ...`；
+ * - Linux/macOS：`command` 已是 shell 安全的 `bwrap ... -- /bin/sh -c '<cmd>'`
+ *   或 `sandbox-exec -p '<profile>' /bin/sh -c '<cmd>'`。
+ */
 export interface SandboxPrepared {
-  /** 最终执行的命令。 */
+  /** 最终执行的命令（可能已被 provider 包好）。 */
   readonly command: string
   /** 最终执行目录。 */
   readonly cwd: string
+  /** 本次调用生效的模式；旧 provider 可以省略。 */
+  readonly mode?: SandboxMode
+  /** 本次调用的强制执行强度；旧 provider 可以省略。 */
+  readonly enforcement?: SandboxEnforcement
 }
 
-/** 命令被 sandbox 拒绝。 */
+/** 命令被 sandbox 策略拒绝。 */
 export class SandboxDeniedError extends Error {
+  /** 机器可读的错误码。 */
+  readonly code = 'SANDBOX_DENIED'
+
   /**
    * @param message - 拒绝原因，会进入工具结果。
    */
@@ -39,7 +81,33 @@ export class SandboxDeniedError extends Error {
 }
 
 /**
+ * 请求的模式在这台机器上无法强制执行。
+ *
+ * 抛出它意味着**没有 spawn**：调用方必须把消息交给模型/用户，绝不能退回到
+ * 无限制运行。
+ */
+export class SandboxUnavailableError extends Error {
+  /** 与 DSH 对齐的稳定错误码。 */
+  readonly code = 'SANDBOX_UNAVAILABLE'
+  /** 无法强制执行的模式。 */
+  readonly mode: SandboxMode
+
+  /**
+   * @param mode - 请求但无法执行的模式。
+   * @param detail - 缺什么 runner/能力，以及可选的处理建议。
+   */
+  constructor(mode: SandboxMode, detail: string) {
+    super(`sandbox mode "${mode}" is requested but no sandbox backend is usable on this host; refusing to run the command unconfined. ${detail}`)
+    this.name = 'SandboxUnavailableError'
+    this.mode = mode
+  }
+}
+
+/**
  * sandbox provider 的接口。
+ *
+ * 一个 context 只有一个 provider；模式随调用传入，部署默认值由 provider 的
+ * 选项决定。
  */
 export abstract class SandboxService extends Service {
   /**
@@ -51,8 +119,8 @@ export abstract class SandboxService extends Service {
 
   /**
    * 准备一条命令。
-   * @param request - 命令与目录。
-   * @returns 放行后的命令与目录。
+   * @param request - 命令、目录与可选模式。
+   * @returns 放行后的命令、目录、模式与强制执行强度。
    */
   abstract prepare(request: SandboxRequest): Promise<SandboxPrepared>
 }

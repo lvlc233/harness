@@ -83,6 +83,20 @@ export type Workspace = { id: string; path: string }
 /** `apps/client` 组件沿用的旧名字；`Workspace` 是同一个页面模型。 */
 export type HarnessWorkspace = Workspace
 
+/** 会话 token 预算（服务端 `/api/status` 的形状；未设置预算时省略）。 */
+export type SessionBudgetStatus = {
+  maxInputTokens?: number
+  maxOutputTokens?: number
+  maxTotalTokens?: number
+}
+
+/** 会话累计 token 用量；未设置预算时 `/api/status` 不报告。 */
+export type SessionUsageStatus = {
+  inputTokens?: number
+  outputTokens?: number
+  totalTokens?: number
+}
+
 type StatusPayload = {
   schemaVersion?: number
   sessionId?: string
@@ -93,6 +107,8 @@ type StatusPayload = {
   accepting?: boolean
   closing?: boolean
   storageHealthy?: boolean
+  budget?: SessionBudgetStatus
+  usage?: SessionUsageStatus
 }
 
 export type ServiceStatus =
@@ -103,6 +119,10 @@ export type ServiceStatus =
       accepting: boolean
       closing: boolean
       storageHealthy: boolean
+      /** 当前会话预算；宿主没有设置预算时省略。 */
+      budget?: SessionBudgetStatus
+      /** 当前会话累计用量；宿主没有设置预算时省略。 */
+      usage?: SessionUsageStatus
     }
   | { kind: 'unauthorized' | 'disconnected' | 'invalid' }
 
@@ -136,7 +156,35 @@ export async function readHarnessServiceStatus(signal: AbortSignal): Promise<Ser
     accepting: body.accepting,
     closing: body.closing,
     storageHealthy: body.storageHealthy,
+    ...(isStatusBudget(body.budget) ? { budget: body.budget } : {}),
+    ...(isStatusUsage(body.usage) ? { usage: body.usage } : {}),
   }
+}
+
+/**
+ * 判断服务端返回的预算形状是否可展示。
+ * @param value - `/api/status` 的 budget 字段。
+ * @returns 至少有一个合法数字字段时为 true。
+ */
+function isStatusBudget(value: unknown): value is SessionBudgetStatus {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return typeof record.maxTotalTokens === 'number'
+    && (record.maxInputTokens === undefined || typeof record.maxInputTokens === 'number')
+    && (record.maxOutputTokens === undefined || typeof record.maxOutputTokens === 'number')
+}
+
+/**
+ * 判断服务端返回的累计用量形状是否可展示。
+ * @param value - `/api/status` 的 usage 字段。
+ * @returns 三个 token 数字都存在时为 true。
+ */
+function isStatusUsage(value: unknown): value is SessionUsageStatus {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as Record<string, unknown>
+  return typeof record.inputTokens === 'number'
+    && typeof record.outputTokens === 'number'
+    && typeof record.totalTokens === 'number'
 }
 
 export async function bindHarnessWorkspace(id: string, path: string): Promise<Workspace> {

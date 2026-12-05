@@ -16,8 +16,10 @@
 import { execFileSync } from 'node:child_process'
 import { isAbsolute, relative, resolve } from 'node:path'
 import type { Context } from 'cordis'
-import { SandboxDeniedError, SandboxService } from '@new-harness/sandbox'
+import { SandboxDeniedError, SandboxService, SandboxUnavailableError } from '@new-harness/sandbox'
 import type { SandboxPrepared, SandboxRequest } from '@new-harness/sandbox'
+
+export * from './os.ts'
 
 /** `WindowsLowSandboxProvider` 的选项。 */
 export interface WindowsLowSandboxOptions {
@@ -58,6 +60,19 @@ export class WindowsLowSandboxProvider extends SandboxService {
    * @returns 原命令与规范化 cwd。
    */
   async prepare(request: SandboxRequest): Promise<SandboxPrepared> {
+    const mode = request.mode ?? 'workspace-write'
+    if (mode === 'danger-full-access') {
+      throw new SandboxUnavailableError(
+        mode,
+        'the legacy windows-low backend labels the workspace and runs every command with a low-integrity token; it cannot provide danger-full-access.',
+      )
+    }
+    if (mode === 'read-only') {
+      throw new SandboxUnavailableError(
+        mode,
+        'the legacy windows-low backend labels the workspace low-integrity at mount time, so it cannot enforce read-only; use the OS provider with mode "read-only" instead.',
+      )
+    }
     const cwd = resolve(request.cwd)
     const rel = relative(this.root, cwd)
     if (rel.startsWith('..') || isAbsolute(rel)) {
@@ -68,6 +83,6 @@ export class WindowsLowSandboxProvider extends SandboxService {
         throw new SandboxDeniedError(`command denied by sandbox: contains "${pattern}"`)
       }
     }
-    return { command: request.command, cwd }
+    return { command: request.command, cwd, mode: 'workspace-write', enforcement: 'partial' }
   }
 }

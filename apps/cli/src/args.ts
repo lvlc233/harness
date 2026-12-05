@@ -9,6 +9,7 @@
 import { parseChat } from './args/chat.ts'
 import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseJobs, parseModes, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
+import type { SessionBudget } from '@new-harness/base'
 
 /**
  * 现有子命令；首参命中它们时按子命令解析，不会被当成 profile 名。
@@ -74,6 +75,8 @@ export interface ChatArgs {
   readonly telemetry: boolean
   readonly retries?: number
   readonly sandbox?: "windows-low"
+  /** 会话级 token 预算；由 `--max-*-tokens` 合成。 */
+  readonly budget?: SessionBudget
   readonly profile?: string
   readonly dumpProfile: boolean
   readonly dumpConfig: boolean
@@ -117,6 +120,8 @@ export interface RunArgs {
   readonly telemetry: boolean
   readonly retries?: number
   readonly sandbox?: "windows-low"
+  /** 会话级 token 预算；由 `--max-*-tokens` 合成。 */
+  readonly budget?: SessionBudget
   readonly profile?: string
   readonly dumpProfile: boolean
   readonly dumpConfig: boolean
@@ -365,6 +370,9 @@ Chat options:
   --model <name>      model name (default: deepseek-chat)
   --reasoning-effort <id>  reasoning effort for this run (overrides profile and llm.json defaults)
   --max-tokens <n>    output token cap for this run (overrides profile and llm.json defaults)
+  --max-total-tokens <n>  session token budget (input+output) across the whole session; exceeding it fails the turn
+  --max-input-tokens <n>  optional session input-token limit (requires --max-total-tokens)
+  --max-output-tokens <n> optional session output-token limit (requires --max-total-tokens)
   --temperature <n>   sampling temperature within [0,2] (overrides profile and llm.json defaults)
   --cwd <dir>         working directory for tools
   --home <dir>        base harness home (default: .harness)
@@ -473,6 +481,9 @@ Run options:
   --model <name>      model name
   --reasoning-effort <id>  reasoning effort for this run
   --max-tokens <n>    output token cap for this run
+  --max-total-tokens <n>  session token budget (input+output); exceeding it fails the turn
+  --max-input-tokens <n>  optional session input-token limit (requires --max-total-tokens)
+  --max-output-tokens <n> optional session output-token limit (requires --max-total-tokens)
   --temperature <n>   sampling temperature within [0,2]
   --preset <name>     system prompt preset
   --session <id>      open or create the given session

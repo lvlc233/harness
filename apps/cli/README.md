@@ -112,6 +112,8 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 
 | Option | Meaning |
 |---|---|
+| `--max-total-tokens <n>` | session token budget (input+output) across the whole session; crossing it fails the turn with `budget exceeded: …`. Persisted in the session header, so resume keeps it |
+| `--max-input-tokens <n>` / `--max-output-tokens <n>` | optional per-side session limits; both require `--max-total-tokens` |
 | `--resume [id]` | resume the latest session, or the given one |
 | `--session <id>` | open or create that session |
 | `--provider <name>` | model provider, default `deepseek` |
@@ -139,11 +141,12 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 
 ```text
 usage  session-mx7497ut-di727a  calls=2  input=3000000  output=500000
+budget  total=5000000  used-input=3000000  used-output=500000  used-total=3500000  remaining=1500000
   stub-1  calls=2  input=3000000  output=500000  cost=4
 cost  4 USD
 ```
 
-`--json` prints `{ session, calls, inputTokens, outputTokens, currency, models, total, unknownModels, unknownCalls }`. Sessions whose model calls carry no usage report `no usage recorded in this session`.
+`--json` prints `{ session, calls, inputTokens, outputTokens, usage, budget?, remaining?, currency, models, total, unknownModels, unknownCalls }`; `budget`/`remaining` appear only when the session header has a budget. The text output always adds a `budget` line: `budget  none` without one, or `budget  total=1000 … used-input=… used-output=… used-total=… remaining=…`. Sessions whose model calls carry no usage report `no usage recorded in this session`.
 
 `new-harness trace [<id>|--session <id>] [--json]` prints the turn → step → model/tool span tree of a saved session with each span's duration and status (`ok`, `error`, `cancelled`, `running`); without an id it reads the most recently updated session, and `--json` prints the same tree as structured `TurnTrace[]`.
 

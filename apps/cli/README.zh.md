@@ -112,6 +112,8 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 
 | 选项 | 含义 |
 |---|---|
+| `--max-total-tokens <n>` | 会话级 token 预算（输入+输出，整个会话累计）；越过就带 `budget exceeded: …` 让该轮失败。写进会话头，resume 保留 |
+| `--max-input-tokens <n>` / `--max-output-tokens <n>` | 可选的单侧会话上限；都必须配合 `--max-total-tokens` |
 | `--resume [id]` | 恢复最近会话，或指定会话 |
 | `--session <id>` | 打开或创建该会话 |
 | `--provider <name>` | 模型 provider，默认 `deepseek` |
@@ -139,6 +141,7 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 
 ```text
 usage  session-mx7497ut-di727a  calls=2  input=3000000  output=500000
+budget  total=5000000  used-input=3000000  used-output=500000  used-total=3500000  remaining=1500000
   stub-1  calls=2  input=3000000  output=500000  cost=4
 cost  4 USD
 ```

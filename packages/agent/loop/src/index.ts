@@ -27,7 +27,7 @@ import type { CallId, Record as RecordLog, RecordId } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
 import type { FinishReason, LlmCallControls, LlmFailureCode, LlmUsage } from '@new-harness/llm'
 import { buildRequest, requestHeader, requestSnapshotEvent } from './request.ts'
-import type { LoopBinding, LoopNode, ModelSelection } from './types.ts'
+import type { LoopBinding, LoopBudgetState, LoopNode, ModelSelection } from './types.ts'
 
 export * from './types.ts'
 export * from './request.ts'
@@ -301,6 +301,99 @@ function readSkeleton(value: unknown): readonly LoopNode[] | undefined {
 }
 
 /**
+ * 校验 loop 运行期的预算状态。
+ *
+ * 对象由组装层持有并原地更新：这里只校验形状并**原样返回同一个引用**，让 limits
+ * 的运行时更新与 used 的累加在后续轮次里可见。
+ * @param value - `binding.budget`。
+ * @returns 校验后的预算状态；未提供时为 undefined。
+ */
+function readBudget(value: unknown): LoopBudgetState | undefined {
+  if (value === undefined) return undefined
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('agent loop binding.budget must be an object with limits and used')
+  }
+  const record = value as {
+    limits?: unknown
+    used?: unknown
+  }
+  if (record.limits !== undefined) {
+    const raw = record.limits
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('agent loop binding.budget.limits must be an object')
+    }
+    const readLimit = (key: string, required: boolean): number | undefined => {
+      const limit = (raw as Record<string, unknown>)[key]
+      if (limit === undefined) {
+        if (required) throw new Error(`agent loop binding.budget.limits.${key} is required`)
+        return undefined
+      }
+      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit <= 0) {
+        throw new Error(`agent loop binding.budget.limits.${key} must be a positive integer`)
+      }
+      return limit
+    }
+    readLimit('maxInputTokens', false)
+    readLimit('maxOutputTokens', false)
+    readLimit('maxTotalTokens', true)
+  }
+  const used = record.used
+  if (used === null || typeof used !== 'object' || Array.isArray(used)) {
+    throw new Error('agent loop binding.budget.used must be { inputTokens, outputTokens }')
+  }
+  const counters = used as { inputTokens?: unknown; outputTokens?: unknown }
+  if (
+    typeof counters.inputTokens !== 'number'
+    || !Number.isFinite(counters.inputTokens)
+    || counters.inputTokens < 0
+    || typeof counters.outputTokens !== 'number'
+    || !Number.isFinite(counters.outputTokens)
+    || counters.outputTokens < 0
+  ) {
+    throw new Error('agent loop binding.budget.used.inputTokens/outputTokens must be non-negative numbers')
+  }
+  // 原样返回同一个对象：limits 的运行时更新与 used 的累加必须在后续轮次可见。
+  return value as LoopBudgetState
+}
+
+/**
+ * 检查预算是否已经超限。
+ *
+ * 严格大于才算超限：累计恰好等于上限仍然放行（边界语义写进 README）。返回的文本
+ * 形如 `budget exceeded: total 1200/1000`；多个分项同时超限时按 input/output/total
+ * 顺序用 `, ` 连接。
+ * @param state - 预算状态。
+ * @returns 可读的超限说明；未设上限或未超限时为 undefined。
+ */
+function budgetFailure(state: LoopBudgetState): string | undefined {
+  const limits = state.limits
+  if (limits === undefined) return undefined
+  const usedTotal = state.used.inputTokens + state.used.outputTokens
+  const exceeded: string[] = []
+  if (limits.maxInputTokens !== undefined && state.used.inputTokens > limits.maxInputTokens) {
+    exceeded.push(`input ${state.used.inputTokens}/${limits.maxInputTokens}`)
+  }
+  if (limits.maxOutputTokens !== undefined && state.used.outputTokens > limits.maxOutputTokens) {
+    exceeded.push(`output ${state.used.outputTokens}/${limits.maxOutputTokens}`)
+  }
+  if (usedTotal > limits.maxTotalTokens) {
+    exceeded.push(`total ${usedTotal}/${limits.maxTotalTokens}`)
+  }
+  return exceeded.length === 0 ? undefined : `budget exceeded: ${exceeded.join(', ')}`
+}
+
+/**
+ * 把一次模型调用的 usage 累加进预算状态；没有 usage 时什么都不做（不猜）。
+ * @param state - 预算状态。
+ * @param usage - provider 返回的用量；可能缺失。
+ */
+function addBudgetUsage(state: LoopBudgetState | undefined, usage: { inputTokens: number; outputTokens: number } | undefined): void {
+  if (state === undefined || usage === undefined) return
+  state.used.inputTokens += usage.inputTokens
+  state.used.outputTokens += usage.outputTokens
+}
+
+/**
  * 校验并读出一个 agent 的绑定。
  *
  * 负载由调用方原样给到 agent，因此这里要挡的不只是「字段错」，还有
@@ -312,7 +405,7 @@ function readBinding(payload: unknown): LoopBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget, imageTokenBudget, skeleton, selection } = payload as {
+  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget, imageTokenBudget, skeleton, selection, budget } = payload as {
     record?: unknown
     route?: unknown
     maxSteps?: unknown
@@ -326,6 +419,7 @@ function readBinding(payload: unknown): LoopBinding {
     imageTokenBudget?: unknown
     skeleton?: unknown
     selection?: unknown
+    budget?: unknown
   }
   if (typeof record !== 'string' || record.trim() === '') {
     throw new Error('agent loop binding.record must be a non-empty record id')
@@ -378,12 +472,14 @@ function readBinding(payload: unknown): LoopBinding {
   const parsedControls = readControls(controls)
   const parsedSkeleton = readSkeleton(skeleton)
   const parsedSelection = readSelection(selection)
+  const parsedBudget = readBudget(budget)
   return {
     record: record as RecordId,
     route: { provider, model },
     ...(parsedSelection === undefined ? {} : { selection: parsedSelection }),
     ...(parsedControls === undefined ? {} : { controls: parsedControls }),
     ...(parsedSkeleton === undefined ? {} : { skeleton: parsedSkeleton }),
+    ...(parsedBudget === undefined ? {} : { budget: parsedBudget }),
     ...(maxSteps === undefined ? {} : { maxSteps: maxSteps as number }),
     ...(maxParallelToolCalls === undefined
       ? {}
@@ -702,6 +798,10 @@ class LoopDriver implements AgentDriver {
       // 「未发出请求」，而不是缺了请求证据的坏日志。
       let requestRecorded = false
       try {
+        // 预算门（步骤入口）：resume 后已经超限、或上一步已用满时，这里直接失败，
+        // 不构造请求、不调模型、不执行工具；step/end 失败终态由下面的 catch 补。
+        const budgetAtStepStart = binding.budget === undefined ? undefined : budgetFailure(binding.budget)
+        if (budgetAtStepStart !== undefined) throw new Error(budgetAtStepStart)
         const built = await buildRequest({
           ctx: this.#ctx,
           agentId: agent.id,
@@ -748,8 +848,9 @@ class LoopDriver implements AgentDriver {
             } else {
               // 终止事件是 error 或 aborted：先把它记进 record，再用带 failure
               // 的 LlmError 交给外层收尾。终止事件带的 usage 一并落盘——失败
-              // 不代表没花 token，pricing 要靠它计入这次调用。
+              // 不代表没花 token，pricing 要靠它计入这次调用；预算也照样累加。
               const outcome = event.type === 'aborted' ? 'cancelled' : 'failed'
+              addBudgetUsage(binding.budget, event.usage)
               record.append('assistant/attempt', {
                 step: this.#turnSteps,
                 outcome,
@@ -776,6 +877,22 @@ class LoopDriver implements AgentDriver {
         }
         // 注册表保证流以终止事件结束，因此走到这里一定有 done；保留兜底只为类型收窄。
         if (finishReason === undefined) throw new Error('llm stream ended without a done event')
+        // 预算：先累加这次调用的 usage（没有 usage 就不猜），再判断是否超限。
+        // 超限时把这次调用记成失败的 assistant/attempt（usage 照样落盘），并让本轮
+        // 以预算错误失败：不写 assistant/message、不执行工具、不发下一步请求。
+        if (binding.budget !== undefined) {
+          addBudgetUsage(binding.budget, usage)
+          const exceeded = budgetFailure(binding.budget)
+          if (exceeded !== undefined) {
+            record.append('assistant/attempt', {
+              step: this.#turnSteps,
+              outcome: 'failed',
+              error: exceeded,
+              ...(usage === undefined ? {} : { usage }),
+            })
+            throw new Error(exceeded)
+          }
+        }
         const reply = {
           text: parts.join(''),
           toolCalls: requested,

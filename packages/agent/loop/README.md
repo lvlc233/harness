@@ -103,6 +103,14 @@ For user images it walks one reference at a time in message order and stops at t
 
 File blocks are handled separately and never touch the image budgets. Before the request leaves `buildRequest()`, every **user** `{ type: 'file', attachment }` block is rewritten to a text block `[file <name>]` (falling back to `[file <id>]`); the loop does not read the file bytes at all. Tool/assistant file blocks are left for the adapter, which applies the same placeholder, so a file costs exactly its short label and nothing else in the prompt.
 
+### Session token budget
+
+`LoopBinding.budget` is an optional, caller-owned state object: `{ limits?: { maxInputTokens?, maxOutputTokens?, maxTotalTokens }, used: { inputTokens, outputTokens } }`. The loop never creates or persists it; the assembler owns it, rebuilds `used` from the record on resume, and may change `limits` at runtime (a `setBudget()` between steps applies to the next check).
+
+Enforcement happens at two points. At the start of every step (after `step/start`, before the request is built) the loop compares `used` with `limits`; if any limit is already exceeded the step fails with `budget exceeded: …` without building a request or calling a model. After a successful stream the loop adds that call's `usage` and checks again; an over-budget call is recorded as a failed `assistant/attempt` carrying the `usage` and the budget error, and the turn fails — no `assistant/message`, no tool execution, no further step request. A failed stream that carries `usage` (provider error/aborted) is also added to `used`, but the original provider error remains the turn's failure.
+
+Semantics: the budget is **session-cumulative** (all recorded `assistant/message` and `assistant/attempt` usage, including failed attempts), and the comparison is strict — a total exactly equal to a limit is allowed, only `>` fails. Missing `usage` is never guessed: that call contributes nothing, so a provider that never reports usage cannot be budgeted. `maxInputTokens`/`maxOutputTokens` are optional per-side gates; `maxTotalTokens` is required. The error names every exceeded component, for example `budget exceeded: total 1200/1000` or `budget exceeded: input 800/700, total 1200/1000`. Resume re-checks the rebuilt usage before the first request, so a session that is already over budget refuses to run.
+
 ### Durable turn and step boundaries
 
 Every turn writes lifecycle events into the bound record around the message events:
@@ -245,7 +253,7 @@ A tool's own failure does not take that path: `execute()` already converts it in
 
 ### Binding validation
 
-`readBinding()` accepts only `{ record, route, selection?, maxSteps?, maxParallelToolCalls?, imageBytesBudget?, imageTokenBudget? }` with a non-empty record id, a route object with non-empty `provider` and `model`, a `selection` that also carries non-empty provider/model (and a non-empty `reasoningEffort` when present), positive integers for the two optional limits and both image budgets. It runs inside the per-turn `try`, so every failure message below becomes an `agent/error` and the agent returns to `idle`; the loop itself keeps taking input.
+`readBinding()` accepts only `{ record, route, selection?, maxSteps?, maxParallelToolCalls?, imageBytesBudget?, imageTokenBudget?, budget? }` with a non-empty record id, a route object with non-empty `provider` and `model`, a `selection` that also carries non-empty provider/model (and a non-empty `reasoningEffort` when present), positive integers for the two optional limits and both image budgets, and a `budget` state whose limits are positive integers and whose `used` counters are non-negative numbers. It runs inside the per-turn `try`, so every failure message below becomes an `agent/error` and the agent returns to `idle`; the loop itself keeps taking input.
 
 - `agent loop driver payload must be an object with { record, route }`
 - `agent loop binding.record must be a non-empty record id`
@@ -256,6 +264,8 @@ A tool's own failure does not take that path: `execute()` already converts it in
 - `agent loop binding.selection.reasoningEffort must be a non-empty string`
 - `agent loop binding.maxSteps must be a positive integer`
 - `agent loop binding.maxParallelToolCalls must be a positive integer`
+- `agent loop binding.budget.limits.maxTotalTokens is required`
+- `agent loop binding.budget.used.inputTokens/outputTokens must be non-negative numbers`
 - `agent loop binding.imageBytesBudget must be a positive integer`
 - `agent loop binding.imageTokenBudget must be a positive integer`
 - `agent loop record "<id>" is not registered in ctx.records`
@@ -287,7 +297,7 @@ A tool that returns images writes `tool/result.blocks` next to `content` (the sa
 |---|---|
 | [`src/index.ts`](src/index.ts) | `AgentLoop` service and driver registration; `LoopDriver` with binding validation, the turn/step loop, terminal-event handling, tool execution, and error compensation |
 | [`src/request.ts`](src/request.ts) | `buildRequest()` — the single request construction point (history translation, compaction, context assembly, `prepareCall()`, system message, user-attachment resolution with the per-request image budgets) — plus `requestHeader()`, `requestSnapshotHash()`, `requestSnapshotEvent()` and `replayRequests()`; `BuildRequestInput`, `BuiltRequest`, `RequestHeader`, `RequestSnapshot`, `RequestSnapshotEvent`, `ReplayedRequest`, `DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`, `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET` |
-| [`src/types.ts`](src/types.ts) | `LoopBinding`: `record`, `route`, optional `selection` (the session-level `ModelSelection` the assembly layer updates in place), `maxSteps`, `maxParallelToolCalls`, `imageTokenBudget` and `imageBytesBudget` |
+| [`src/types.ts`](src/types.ts) | `LoopBinding`: `record`, `route`, optional `selection` (the session-level `ModelSelection` the assembly layer updates in place), `maxSteps`, `maxParallelToolCalls`, `imageTokenBudget`, `imageBytesBudget`, and the caller-owned `budget` state (`LoopBudgetState`) |
 | [`tests/loop.spec.ts`](tests/loop.spec.ts) | the thirty-six behavior contracts: rounds and history, binding failures, provider failures and stable codes, cancel, dispose, ReAct tool turns, `maxSteps`, injection, schemas, the per-step tool face, the request shape, and request snapshots with their rebuild |
 
 </details>
@@ -318,7 +328,7 @@ One request per step: a leading system message built from the context sections (
 
 ### Token effect
 
-Nothing textual is counted, truncated, or summarized. History grows by at least two events per tool step and is re-sent in full at every step, so token cost grows with the number of steps and with the record's length. `maxSteps` bounds the step count, not the size of any request. Images are the one measured input: dimensioned images are estimated per provider (`estimateImageTokensFor`) against `imageTokenBudget`, unsized images against `imageBytesBudget`, and either budget drops the newest images (see [Images and the per-request budget](#images-and-the-per-request-budget)).
+Nothing textual is counted, truncated, or summarized. History grows by at least two events per tool step and is re-sent in full at every step, so token cost grows with the number of steps and with the record's length. `maxSteps` bounds the step count, not the size of any request. Images are the one measured input: dimensioned images are estimated per provider (`estimateImageTokensFor`) against `imageTokenBudget`, unsized images against `imageBytesBudget`, and either budget drops the newest images (see [Images and the per-request budget](#images-and-the-per-request-budget)). The session `budget` does not shape requests: it only accumulates the `usage` the provider reports and stops the turn once a limit is crossed.
 
 ### KV Cache effect
 
@@ -331,7 +341,8 @@ These are current constraints of the contract, not a task backlog.
 
 - **One turn at a time, one driver.** Each agent processes its FIFO serially; there is no parallelism across turns, no sub-agents, no fan-out, and no recursion.
 - **No retry, backoff, or provider fallback.** A failed model call fails the turn; the user message stays in the record, so retrying means sending it again and accumulating duplicates. The failure code is preserved in `assistant/attempt` and in `LlmError.failure`, but the loop never retries.
-- **No token accounting or windowing.** Every step sends the full derived history; the only bound is the caller-supplied `LoopBinding.compact` (`@new-harness/compaction-*`), which runs before assembly. The loop does not choose a budget, summarize on its own, or count tokens.
+- **No request-size accounting or windowing.** Every step sends the full derived history; the only bound is the caller-supplied `LoopBinding.compact` (`@new-harness/compaction-*`), which runs before assembly. `LoopBinding.budget` is a session-usage gate, not a request-size budget: the loop does not choose a budget, summarize on its own, or estimate prompt tokens.
+- **Budget state is caller-owned.** The loop mutates `used` and reads `limits`, but does not persist them; resume correctness depends on the assembler rebuilding `used` from the record. A provider that reports no `usage` is invisible to the gate, and `used` only counts what the record holds (failed attempts included).
 - **Deltas are the only streaming surface.** Text deltas are emitted as `loop/delta`; tool calls, usage, and the terminal event are only visible in the record and in the final step result.
 - **Failure text is `<CODE>: <message>`.** `assistant/attempt.error` is a flat string for replay, not a structured object; the structured code lives in the thrown `LlmError.failure`.
 - **`maxSteps` ends the turn with an error.** A model that keeps requesting tools hits `agent loop exceeded maxSteps (N) without finishing the turn`; the partial history stays.

@@ -43,6 +43,8 @@ const view = useUIStore((state) => state.view)
 
 计划模式同样有客户端一侧的入口：`setHarnessPlanMode(sessionId, active)` 走 `POST /api/session/plan`，`/api/sessions` 的 `plan` 被读成会话的 `planMode`。store 的 `sendMessage()` 在把内容交给运行之前先识别 `/plan` 前缀（`planCommandOf()`）：`/plan` 与 `/plan off` 只切换状态、不产生消息，`/plan <message>` 先切状态再发剩余正文；hero 首屏只记 `draftPlan`，建会话时写进会话头。计划评审与命令审批共用同一个 SSE `approval` 事件，事件带 `plan` 时归约成计划卡（`toolKind === 'plan'`）。
 
+会话 token 预算在这个包里是只读类型：会话有预算时 `/api/status` 可能带 `budget`（`{ maxInputTokens?, maxOutputTokens?, maxTotalTokens? }`）与 `usage`（`{ inputTokens, outputTokens, totalTokens }`），`readHarnessServiceStatus()` 把它们作为 connected `ServiceStatus` 的可选字段带出。本包只镜像 wire 类型；设置/清除与执行（`POST /api/session/budget`、`budget exceeded`）都在宿主侧。没有预算的载荷保持旧形状，旧宿主就是两个字段都没有。
+
 后台任务走 `harness-runtime` 的三个函数：`listHarnessJobs()`（`GET /api/jobs`，返回实时行与 record 折叠出的历史行，历史行 `live: false`）、`readHarnessJobOutput()`（`GET /api/jobs/<id>/output?offset=`，人类观察，不消耗模型游标）、`killHarnessJob()`（`POST /api/jobs/<id>/kill`）。store 的 `refreshJobs()` 把结果放进 `jobs` 并记录 `jobsError`/`jobsLoaded`；`killJob()` 与 `readJobOutput()` 只在用户操作时调用。任务状态没有种子数据，也没有本地乐观更新——页面如实显示宿主返回的内容。
 
 会话控制走 `queueHarnessMessage()`（`POST /api/session/queue`，返回 `{ id, content, at }`）、`listHarnessQueue()`、`removeHarnessQueued()`、`steerHarnessMessage()`（`POST /api/session/steer`，没有运行中的轮时宿主回 409、这里抛错）与 `forkHarnessSession()`（`POST /api/session/fork`，`atSeq` 含切点）。store 的 `sendMessage()` 在会话运行中不再拒绝：普通文本调用 queue 并提示「已排队」，`/steer <text>` 调用 steering 并提示已注入；提交成功后清空输入框（排队只发文本，附件会被清掉并提示）。队列是宿主进程内状态，store 不做本地排队镜像；页面刷新后重新从 `/api/session/queue` 读取。

@@ -12,6 +12,10 @@ import type { Context } from 'cordis'
 import { SandboxDeniedError, SandboxService } from '@new-harness/sandbox'
 import type { SandboxPrepared, SandboxRequest } from '@new-harness/sandbox'
 
+export * from './full-access.ts'
+export * from './linux.ts'
+export * from './macos.ts'
+
 /** `LocalSandboxProvider` 的选项。 */
 export interface LocalSandboxOptions {
   /** 允许的执行根目录。 */

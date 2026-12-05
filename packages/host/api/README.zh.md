@@ -37,7 +37,9 @@ createServer((request, response) => { void api.handle(request, response) }).list
 
 路由：
 
-- `GET /api/session` → `{ sessionId, home, selection, plan }`；`selection` 是该会话当前的 `{ provider, model, reasoningEffort? }`，`plan` 是计划模式是否激活；
+- `GET /api/session` → `{ sessionId, home, selection, plan }`（会话有 token 预算时额外带 `budget` 与 `usage`）；`selection` 是该会话当前的 `{ provider, model, reasoningEffort? }`，`plan` 是计划模式是否激活；
+- `POST /api/session`，body `{ sessionId?, preset?, budget? }` → 在提供 `switchSession` 时切换或新建会话。`budget` 在切换前校验，给了就通过 `Harness.setBudget()` 应用到新会话（写进它的会话头）；响应是宿主的切换结果，带预算时额外带 `budget`/`usage`。坏预算 `400`；
+- `POST /api/session/budget`，body `{ budget: { maxTotalTokens, maxInputTokens?, maxOutputTokens? } | null }` → `{ sessionId, budget?, usage }`：设置或清除会话预算（`null` 清除）。缺 `budget`、未知字段、缺 `maxTotalTokens` 或非正整数 `400`；写会话头失败 `500`；
 - `POST /api/session/model`，body `{ provider, model, reasoningEffort? }` → `{ selection }`：切换既有会话的模型选择。缺 `provider`/`model`、或 `reasoningEffort` 为空串时 `400`；会话没打开时 `404`；写会话头失败时 `500`。运行中允许切换：切换从下一次模型请求生效，正在流式执行的请求保持启动时的选择；
 - `POST /api/session/plan`，body `{ active: boolean }` → `{ sessionId, plan }`：切换会话的计划模式。`active` 不是布尔值 `400`，会话没打开 `404`，写会话头失败 `500`。运行中允许切换：从下一次请求生效（系统提示词多/少一段计划策略；工具目录不变）；
 - `GET /api/session/queue` → `{ sessionId, queue }`：列出本进程内尚未执行的排队消息；`POST /api/session/queue`，body `{ message }` → `{ queued: { id, content, at } }`：运行中或空闲时都可入队，当前轮结束后按序执行，空白消息 `400`。`DELETE /api/session/queue/<id>` → `{ removed, id }`：删除尚未执行的消息；已经投递或不存在时 `404`。排队只活在宿主进程内，没有 header / record 条目，重启后消失；
@@ -52,7 +54,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `GET /api/attachments/<sha256>` → 返回存储的字节，`content-type` 取引用的 mediaType，`cache-control: immutable`。带 `?mediaType=<type>&name=<file>` 且类型非图片时走 `readFile()` 读文件；图片类型或没有 `mediaType` 时按四种允许的图片 mediaType 依次 `has()`，命中后 `read()`。非法或缺失 id 返回 `404`；没有挂载附件 provider 时两条附件路由都返回 `404`；
 - `POST /api/chat`，body `{ message }` 或 `{ blocks }` → `text/event-stream`，事件 `delta`、`assistant-blocks`、`tool`、`tool-result`、`approval`、`error`、`done`；blocks 为 `{ type: 'text', text }` / `{ type: 'image', attachment }` / `{ type: 'file', attachment }`，存在时优先于 `message`，最多 32 条，且至少要有非空文本或一份附件。`assistant-blocks` 携带 `assistant/message` 的 `blocks`（助手回复图片只给引用），并在该消息的 `tool` 事件之前发出，客户端据此把图片挂到当前助手气泡；老客户端忽略它；
 - `POST /api/approval`，body `{ id, allow }` → `{ resolved }`（提供 broker 时）。同一份挂起表同时服务命令审批与计划评审：命令提示带 `command`/`cwd`，计划评审提示带 `kind: 'plan'` 与计划原文，两种都用 `allow: true` 表示允许/批准。body 按 JSON 解析（格式错 → `400`）；挂起项绑定了会话时，请求必须用 `x-session-id`（或 `?sessionId=`）带上同一会话。id 是随机 UUID，不是自增序号。跨站写在进入这个处理器之前已被拒绝（见 host README 的威胁模型）；这里不再检查 content-type，因为 Origin 层已经覆盖浏览器的表单提交；
-- `GET /api/status` → 宿主状态载荷（提供 `status` 时）；`plan` 字段存在时表示当前会话的计划模式；
+- `GET /api/status` → 宿主状态载荷（提供 `status` 时）；`plan` 字段存在时表示当前会话的计划模式；当前会话有 token 预算时，响应额外带 `budget` 与 `usage`（`{ inputTokens, outputTokens, totalTokens }`）——没设预算的宿主保持旧形状；
 - `GET /api/models` → 宿主模型目录（提供 `models` 时）：`{ schemaVersion, default, primaryRoutes, selection?, providers?, llmWarnings? }`，其中 `selection` 是当前会话的模型选择（与 `default` 不同：`default` 是配置面的默认路由），`providers` 为 `[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`，`llmWarnings` 为该 profile 的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时是空数组）；宿主把自己的 LLM 注册表与配置诊断投影成这两个形状，没有对应信息时省略 `providers`/`llmWarnings`；
 - `GET /api/usage` → `{ schemaVersion, sessionId, calls, inputTokens, outputTokens, currency?, total?, models, byNode, unknownCalls }`（提供 `usage` 时）。`byNode` 把每次模型调用的 usage 归到骨架节点（`step/start.node` + `assistant/message.usage`）；没有价格条目的模型不给 `total`，调用数计进 `unknownCalls`；
 - `GET /api/history` → `{ turns }`，取自宿主的 `history` 回调；
@@ -93,6 +95,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - **计划评审复用审批通道。** broker 用 `askPlan()` 推一条 `kind: 'plan'` 的提示，客户端仍用 `POST /api/approval { id, allow }` 回应；没有 broker 时宿主不提供评审，`exit_plan_mode` 由 harness 层失败关闭。回应体里没有反馈字段（v1 的拒绝就是拒绝）。
 - **任务输出只在宿主进程里。** `/api/jobs` 能列出历史任务（从 record 折叠），但 `/output` 对历史行只返回 `unavailable`；进程重启后输出不可恢复。`known` 之外的历史状态保持 `unknown`，不猜完成/失败。
 - **没有 WebSocket 或可恢复流。** 断开即取消，没有恢复游标。
+- **预算执行在 harness，不在 API。** 这些路由只校验、持久化与暴露预算；累加 usage 与让轮次失败的是 loop。已经超预算的会话，下一次 chat 得到 SSE 错误；API 从不截断或改写历史。`usage` 由 harness 按 record 现算，所以不报 usage 的 provider 无法被预算约束。
 - **鉴权是回调。** token 语义留在宿主。
 - **没有 CORS 或 TLS。** 部署问题不在这个包。
 - **models 载荷是结构类型。** `ModelsPayload.providers` 镜像 LLM 注册表 `LlmProviderInfo` 的子集，`ModelsPayload.llmWarnings` 镜像 `Harness.llmWarnings`，都不 import llm 包；投影由宿主负责，`default`/`primaryRoutes` 与宿主自己的路由保持一致。

@@ -43,6 +43,11 @@ console.log(harness.planMode) // 计划模式是否激活（会话级状态，re
 await harness.setPlanMode(true) // 下一次请求的系统提示词多一段计划策略；工具目录不变
 await harness.setPlanMode(false)
 
+console.log(harness.budget) // undefined 或 { maxInputTokens?, maxOutputTokens?, maxTotalTokens }
+console.log(harness.budgetUsage) // { inputTokens, outputTokens, totalTokens }，来自已记录 usage
+await harness.setBudget({ maxTotalTokens: 100_000 }) // 写回会话头；下一次预算检查生效
+await harness.setBudget(undefined) // 清除预算
+
 await harness.dispose()
 ```
 
@@ -73,6 +78,7 @@ await harness.dispose()
 - `sessionTools`——注册 `session_search`/`session_list`，默认 `true`；
 - `guard`——安装在注册表上的 `ToolGuard`（只读模式、allow/deny）；
 - `maxHistoryChars`——历史压缩预算，默认 `24_000`；
+- `budget`——会话 token 预算 `{ maxInputTokens?, maxOutputTokens?, maxTotalTokens }`（`maxTotalTokens` 必填）。会话累计语义：所有已记录的 `assistant/message` / `assistant/attempt` usage 都计入，resume 时按 record 重建累计，只有严格大于上限才失败。显式传入会写回会话头；省略则沿用会话头里的旧预算。越过上限的轮以 `budget exceeded: <分量> <used>/<limit>` 失败，不再发请求或执行工具；
 - `compaction`——`basic`（默认）或 `summary`（一次模型调用摘要旧前缀）；
 - `telemetry`——把本地遥测追加到 `<home>/telemetry.jsonl`，默认 `false`；
 - `subagents`——挂 `delegate` 与 subagent 运行时，默认 `true`；
@@ -154,6 +160,8 @@ system section、环境块、指令、对话历史与工具 schema 每一步都�
 - **provider 配置坏了也不阻断启动。** 所有诊断都是 `llmWarnings` 上的 warning；校验失败的 provider 保持 `configured: false` 直到下次 configure 成功。
 - **切换只写会话头，不追加事件。** `selectModel()` 更新会话头的 provider/model/reasoningEffort 并原地改内存选择；切换之前的 `request/header` 保留旧路由，所以日志仍能说明每一步实际用的模型。它不校验 provider 是否已配置或模型是否在目录里——那在调用时由 `ctx.llm` 报错。入口/配置面显式给出 `route` 时，恢复的会话以显式 route 为准，不沿用旧的会话选择。
 - **计划模式是会话级软约束。** `setPlanMode()` 只写会话头的 `plan` 并注册/撤销提示词段，不改变工具目录；`exit_plan_mode` 必须经 `reviewPlan` 通道退出，没有通道就失败关闭。`plan-mode` 行被 profile 删掉时 `setPlanMode()` 明确报错而不是静默成功。
+- **预算是用量门，不是请求大小限制器。** 它只统计 provider 报的 `usage`，所以不报 usage 的 provider 无法被约束；它从不截断历史或估算提示词 token。累计恰好等于上限仍放行，只有严格超过才失败。它不考虑成本/货币；`budgetUsage` 从恢复出的前缀开始累计，因此 fork 会继承前缀用量。
+- **`setBudget()` 只写会话头。** 正在跑的 step 保留已经构造好的请求；新上限从下一次检查生效，已经超预算的会话在下一 step 就被拒绝。`budgetUsage` 每次读取都是新快照，计数值本身活在 loop 绑定里。
 
 ## Dev Note
 

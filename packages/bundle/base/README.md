@@ -43,6 +43,11 @@ console.log(harness.planMode) // whether plan mode is active (session-level, kep
 await harness.setPlanMode(true) // the next request's system prompt gains a plan policy section; the tool catalog is unchanged
 await harness.setPlanMode(false)
 
+console.log(harness.budget) // undefined or { maxInputTokens?, maxOutputTokens?, maxTotalTokens }
+console.log(harness.budgetUsage) // { inputTokens, outputTokens, totalTokens } accumulated from recorded usage
+await harness.setBudget({ maxTotalTokens: 100_000 }) // persists to the session header; the next budget check uses it
+await harness.setBudget(undefined) // clears it
+
 await harness.dispose()
 ```
 
@@ -73,6 +78,7 @@ Options:
 - `sessionTools` — register `session_search`/`session_list`, default `true`;
 - `guard` — a `ToolGuard` installed on the registry (read-only mode, allow/deny);
 - `maxHistoryChars` — compaction budget for history, default `24_000`;
+- `budget` — session token budget `{ maxInputTokens?, maxOutputTokens?, maxTotalTokens }` (`maxTotalTokens` required). It is session-cumulative: usage from every recorded `assistant/message` / `assistant/attempt` counts, the running total is rebuilt from the record on resume, and a limit is exceeded only when the used amount is strictly greater. Explicitly passing it writes the session header; omitting it keeps the header's existing budget. A turn that crosses a limit fails with `budget exceeded: <component> <used>/<limit>` before any further request or tool call;
 - `compaction` — `basic` (default) or `summary` (one model call to summarize the old prefix);
 - `telemetry` — append local telemetry to `<home>/telemetry.jsonl`, default `false`;
 - `subagents` — mount `delegate` and the subagent runtime, default `true`;
@@ -111,6 +117,8 @@ After composing, `createHarness()` opens the session (`sessionId`, or the latest
 Restoring an existing session treats the header's provider/model as the restorable model selection: core's `session` row resolves it into the route (an explicit entry `route` still wins), and `createHarness()` passes `{ provider, model, reasoningEffort? }` as a **mutable** `selection` object into the loop binding. The loop re-reads it before building every request, so `selectModel()` only has to update it in place for the next request to use the new model. `selectModel()` writes the session header first and leaves the in-memory selection alone when that write fails. A request that is already streaming keeps the selection it started with; a node's own `provider`/`model` still wins.
 
 Plan mode follows the same shape of "assembly holds state, the entrance provides the capability": core's `plan-mode` row creates `ctx.planMode`, and `createHarness()` calls `attach(sessionId, state restored from the header)` after opening the session, wiring the `reviewPlan` callback into the service and the `exit_plan_mode` tool. `Harness.planMode` / `setPlanMode()` are the public facade; a switch writes the session header first and then registers/removes the `plan-policy` section, so the next request assembles with the new state. When a profile drops the `plan-mode` row, `ctx.get('planMode')` is absent: the getter is always false and `setPlanMode()` fails with a clear error.
+
+Session token budget uses the same owned-by-assembly pattern. `createHarness()` resolves the explicit `budget` option or the header's stored one, rebuilds the used counters by summing the record's `assistant/message` and `assistant/attempt` usage (failed attempts included), and passes that single mutable `{ limits?, used }` object into the loop binding as `budget`. The loop only increments `used` and reads `limits`; it does not persist anything. `Harness.setBudget()` validates, writes the session header first (a failed write leaves the in-memory budget unchanged and throws), then swaps `limits` on the same object, so the next step's check uses it. `Harness.budgetUsage` is a snapshot computed on read. An explicit option wins over and is written back over the header's budget; passing no option keeps the stored budget, and only `setBudget(undefined)` clears it. A provider that reports no `usage` contributes nothing — the projection never invents numbers.
 
 Queueing and steering are two different paths. `Harness.queueMessage()` puts a message into the in-process `SessionInbox` FIFO: after the current turn ends it is sent in enqueue order, and a failure or cancellation never swallows the rest of the queue — the failed turn keeps its own `turn/end` outcome in history, and the host writes one delivery-failure line to stderr; `queuedMessages()` / `removeQueuedMessage()` let an entrance list and delete messages that have not started yet. The queue has no header and no record entry, is cleared on `dispose()`, and is not restored by resume — a message enters the record as `user/message` (source `queue`) only when it actually runs. `Harness.steerMessage()` delegates to `ctx.agentLoop.steer()`: it injects only into a running turn and returns false when none is in progress; it never opens a turn, and the message lands in the current turn's record with source `steer`.
 
@@ -154,6 +162,8 @@ A stable system section and prefix allow provider-side prefix reuse; the environ
 - **A bad provider configuration never stops startup.** Every diagnostic is a warning on `llmWarnings`; a provider that fails validation stays `configured: false` until the next successful `configure()`.
 - **A switch writes only the session header, no new event.** `selectModel()` updates the header's provider/model/reasoningEffort and the in-memory selection; `request/header` events written before the switch keep the old route, so the log still shows which model each step actually used. It does not check that the provider is configured or the model is in a catalog — `ctx.llm` reports that at call time. When the entry/configuration surface supplies an explicit `route`, a restored session uses that route instead of the saved selection.
 - **Plan mode is a session-level soft constraint.** `setPlanMode()` only writes the header's `plan` and registers/removes the prompt section; it never changes the tool catalog. `exit_plan_mode` leaves plan mode only through the `reviewPlan` channel and fails closed without one. When a profile drops the `plan-mode` row, `setPlanMode()` reports an error instead of silently succeeding.
+- **The budget is a usage gate, not a request-size limiter.** It counts the `usage` a provider reports, so a provider that omits usage cannot be budgeted; it never truncates history or estimates prompt tokens. A limit exactly equal to the used amount still runs — only strictly exceeding it fails. Cost/currency is not considered, and `budgetUsage` starts from the resumed prefix, so a fork inherits its prefix's usage.
+- **`setBudget()` writes only the header.** Running steps keep their already-built request; the new limits apply from the next check, and an already-over-budget session fails on its next step. Reads of `budgetUsage` are fresh snapshots; the counters themselves live in the loop binding.
 
 ## Dev Note
 

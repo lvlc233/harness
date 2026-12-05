@@ -315,6 +315,24 @@ function readStringArray(
 }
 
 /**
+ * 读 sandbox 行的 OS 执行模式；只接受三个合法值。
+ * @param config - 行配置。
+ * @param where - 报错定位前缀。
+ * @returns 模式；没写时 undefined。
+ */
+function readSandboxMode(
+  config: Readonly<Record<string, unknown>>,
+  where: string,
+): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
+  const value = config.mode
+  if (value === undefined) return undefined
+  if (value !== 'read-only' && value !== 'workspace-write' && value !== 'danger-full-access') {
+    throw new Error(`${where}: config.mode must be "read-only", "workspace-write" or "danger-full-access", got ${describeValue(value)}`)
+  }
+  return value
+}
+
+/**
  * 从行 config 读 sandbox 的生效模式。
  *
  * 这是 `sandbox` 行语义的唯一实现：`rows[]` 映射成选项、bundle 的 `sandbox`
@@ -455,13 +473,14 @@ function rowOptions(row: ProfileRow, where: string): Partial<ProfileOptions> {
       }
     }
     case 'sandbox': {
-      assertKeys(config, ['enabled', 'kind', 'deny'], where)
+      assertKeys(config, ['enabled', 'kind', 'mode', 'deny'], where)
       // 先校验形状（错误带文件与行号），语义映射只有 sandboxModeFromConfig 一份。
       readBoolean(config, 'enabled', where)
       const kind = readString(config, 'kind', where)
-      if (kind !== undefined && kind !== 'local' && kind !== 'windows-low') {
-        throw new Error(`${where}: config.kind must be "local" or "windows-low", got ${describeValue(kind)}`)
+      if (kind !== undefined && kind !== 'local' && kind !== 'windows-low' && kind !== 'os') {
+        throw new Error(`${where}: config.kind must be "local", "windows-low" or "os", got ${describeValue(kind)}`)
       }
+      readSandboxMode(config, where)
       const deny = readStringArray(config, 'deny', where)
       const sandbox = sandboxModeFromConfig(config, undefined)
       return {
@@ -1224,7 +1243,11 @@ const CAPABILITY_CONFIG_SCHEMAS: Readonly<Record<string, Readonly<Record<string,
     type: 'object',
     properties: Object.freeze({
       enabled: Object.freeze({ type: 'boolean', default: true }),
-      kind: Object.freeze({ enum: Object.freeze(['local', 'windows-low']), default: 'local' }),
+      kind: Object.freeze({ enum: Object.freeze(['local', 'windows-low', 'os']), default: 'local' }),
+      mode: Object.freeze({
+        enum: Object.freeze(['read-only', 'workspace-write', 'danger-full-access']),
+        default: 'workspace-write',
+      }),
       deny: Object.freeze({
         type: 'array',
         items: Object.freeze({ type: 'string', minLength: 1 }),

@@ -71,7 +71,7 @@
 
 浏览器 seam 的本地 provider 用本机 Edge/Chrome 的 headless 模式打开页面，只读：`browser_open` 取标题/正文、`browser_screenshot` 存 PNG，不支持点击/输入；找不到浏览器时工具返回明确错误。
 
-注意：`sandbox-local` 是 spawn 前的策略门（root + deny 子串），**不是 OS 隔离**。图片附件按内容寻址落在 `<home>/attachments/<sha256>.<ext>`；record 与日志只存引用，loop 组请求时才通过 `ctx.attachments` 解析成内联字节交给适配器。写入时从 PNG/JPEG/WebP/GIF 头解析像素宽高，引用带可选的 `width`/`height`；估算按 `ceil(width/512) × ceil(height/512) × 85` token（附件包的 `estimateImageTokens()`）。每个请求的图片预算 token 优先：有尺寸的图片按估算 token 累计（`LoopBinding.imageTokenBudget`，缺省 4096），没有尺寸的图片（旧日志或头部解析失败）回落到字节预算（`LoopBinding.imageBytesBudget`，缺省 8 MiB，按解码后字节计）。超出时从最后一张开始换成占位文本 `[image omitted: <name 或 id>, ~<tokens> tokens, budget <budget> tokens]`（无尺寸图仍是 `[… <size> bytes, budget <budget>]`），增量读取在第一次超额后停下；占位只出现在发出去的请求里，record 与 `request/snapshot` 仍只有引用。user 消息的图片内联；`tool/result` 与 `assistant/message` 里的图片在 wire 上映射成确定性文本占位 `[image <id>]`。
+注意：`sandbox-local` 仍是默认的 spawn 前策略门（root + deny 子串），不是 OS 隔离。profile 的 `sandbox` 行可设 `{ "kind": "os", "mode": "read-only" | "workspace-write" | "danger-full-access" }` 启用 OS 文件访问限制：Linux 用 bubblewrap、macOS 用 `sandbox-exec`、Windows 用低完整性 ACL + 受限令牌。runner 不可用或无法保证请求模式时失败关闭，绝不无限制运行；Windows 的 enforcement 是 `partial`（只限写，读/网络/进程不隔离），Linux/macOS 的文件写限制报告 `full`。图片附件按内容寻址落在 `<home>/attachments/<sha256>.<ext>`；record 与日志只存引用，loop 组请求时才通过 `ctx.attachments` 解析成内联字节交给适配器。写入时从 PNG/JPEG/WebP/GIF 头解析像素宽高，引用带可选的 `width`/`height`；估算按 `ceil(width/512) × ceil(height/512) × 85` token（附件包的 `estimateImageTokens()`）。每个请求的图片预算 token 优先：有尺寸的图片按估算 token 累计（`LoopBinding.imageTokenBudget`，缺省 4096），没有尺寸的图片（旧日志或头部解析失败）回落到字节预算（`LoopBinding.imageBytesBudget`，缺省 8 MiB，按解码后字节计）。超出时从最后一张开始换成占位文本 `[image omitted: <name 或 id>, ~<tokens> tokens, budget <budget> tokens]`（无尺寸图仍是 `[… <size> bytes, budget <budget>]`），增量读取在第一次超额后停下；占位只出现在发出去的请求里，record 与 `request/snapshot` 仍只有引用。user 消息的图片内联；`tool/result` 与 `assistant/message` 里的图片在 wire 上映射成确定性文本占位 `[image <id>]`。
 
 ### provider 配置
 
@@ -128,9 +128,9 @@ record 里持久化 `turn/start`、`step/start`、`request/header`（provider/mo
 
 `apps/client` 是工作台前端（React + Vite）：`npm run build:client` 产出 `apps/client/dist`，`apps/web` 只服务这份产物；产物缺失时启动直接报错（先构建，或用 `HARNESS_DIST` 指向一个带 `index.html` 的目录）。会话、对话、文件、模式、插件、子代理、用量与任务都走当前 `/api`。`/api` 由宿主提供给前端与其它客户端：
 
-- 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划模式）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`GET /api/sessions`、`GET /api/history`、`GET /api/turns`
+- 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划模式）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`GET /api/history`、`GET /api/turns`
 - 对话：`POST /api/chat`（SSE：`delta` / `tool` / `tool-result` / `approval` / `error` / `done`）、`POST /api/approval`
-- 工作台：`GET /api/status`、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型与构成阶段的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`
+- 工作台：`GET /api/status`（有预算时带 `budget`/`usage`）、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型与构成阶段的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`
 - 其余：`/api/modes`、`/api/plugins`、`/api/subagents`
 
 新工作台仍保留的分支 / 重试 / 改名 / 删除 / 置顶没有后端路由，操作会明确报“当前后端未接入”（resume 没有入口）。旧内联页已删除，`apps/web` 只服务构建产物。本轮已删除压缩、检查点、还原/提交、终端执行、新建 Harness、添加工作区等假成功入口，也删掉了 MCP/技能/钩子演示页；模式、插件、子代理、用量、计划模式与任务都走真实后端。
