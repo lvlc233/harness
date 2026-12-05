@@ -33,7 +33,7 @@ import { InsightsView, manifest } from '@new-harness/client-ui-insights'
 
 ## Understand the implementation
 
-The view is a lazy row like the other stage views; it calls `readUsage()` (`GET /api/usage`) whenever the active session changes, then renders totals plus a per-model table with a 合计 row. No price table means no amount: the view shows tokens and an `unknownCalls` chip instead of guessing. Formatting comes from `@new-harness/client-ui-core/format`.
+The view is a lazy row like the other stage views; it calls `readUsage()` (`GET /api/usage`) whenever the active session changes and on refresh, and shows a real loading state until the payload arrives, an inline error if the request fails, and an empty state when the session has no model calls with usage. When data exists it renders totals plus a per-model table with a 合计 row. No price table means no amount: the view shows tokens and an `unknownCalls` chip instead of guessing. Formatting comes from `@new-harness/client-ui-core/format`.
 
 ## Further Exploration
 
@@ -57,7 +57,7 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- Data comes from the store, not its own request; an empty store renders the zero state.
+- Data comes from `GET /api/usage` for the active session only; there is no cross-session aggregate.
 - Charts are HTML bars, not a chart library.
 
 ## Dev Note

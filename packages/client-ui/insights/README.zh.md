@@ -33,7 +33,7 @@ import { InsightsView, manifest } from '@new-harness/client-ui-insights'
 
 ## Understand the implementation
 
-和其它主区域视图一样是 lazy 行；active 会话变化时调用 `readUsage()`（`GET /api/usage`），渲染总量与按模型表（带合计行）。没有价格表就不报金额：只显示 token 与 `unknownCalls` chip，不猜。格式化来自 `@new-harness/client-ui-core/format`。
+和其它主区域视图一样是 lazy 行；active 会话变化或点刷新时调用 `readUsage()`（`GET /api/usage`），载荷到达前显示真实 loading，请求失败就地显示错误，会话没有带 usage 的模型调用时显示空态。有数据时渲染总量与按模型表（带合计行）。没有价格表就不报金额：只显示 token 与 `unknownCalls` chip，不猜。格式化来自 `@new-harness/client-ui-core/format`。
 
 ## Further Exploration
 
@@ -57,7 +57,7 @@ import { InsightsView, manifest } from '@new-harness/client-ui-insights'
 
 ## Known Limitations and Deferred Work
 
-- 数据来自仓库而不是自己发请求；仓库为空时渲染零状态。
+- 数据只来自 active 会话的 `GET /api/usage`，没有跨会话聚合。
 - 图表是 HTML 条块，不是图表库。
 
 ## Dev Note

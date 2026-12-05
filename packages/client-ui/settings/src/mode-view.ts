@@ -152,7 +152,8 @@ export function modePanelReducer(state: ModePanelState, action: ModePanelAction)
         selectedId: undefined,
         draft: action.draft,
         builtin: false,
-        baseline: '',
+        // 新草稿还没有落盘：基线取刚创建时的归一化文本，第一次编辑才显示未保存改动。
+        baseline: serializeModeDraft(action.draft),
         creating: true,
         issues: localIssues(action.draft),
         error: undefined,
@@ -164,7 +165,7 @@ export function modePanelReducer(state: ModePanelState, action: ModePanelAction)
         selectedId: undefined,
         draft: action.draft,
         builtin: false,
-        baseline: '',
+        baseline: serializeModeDraft(action.draft),
         creating: true,
         issues: localIssues(action.draft),
         error: undefined,

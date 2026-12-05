@@ -124,6 +124,7 @@ test('4) saved：新 id 插进列表，基线归一化，不再是 creating', ()
   const created = modePanelReducer(INITIAL_MODE_PANEL_STATE, { type: 'new', draft })
   assert.equal(created.creating, true)
   assert.equal(created.selectedId, undefined)
+  assert.equal(modeDraftDirty(created), false, '新草稿刚创建时不算已有未保存改动')
 
   const saved = modePanelReducer(created, {
     type: 'saved',
@@ -179,4 +180,5 @@ test('7) copy 与 new 都进入可编辑的 creating 状态', () => {
   assert.equal(copied.selectedId, undefined)
   assert.equal(copied.builtin, false)
   assert.equal(copied.draft?.id, 'chat-copy')
+  assert.equal(modeDraftDirty(copied), false)
 })

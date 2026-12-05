@@ -167,7 +167,7 @@ export function ExtensionsPanel(props: ExtensionsPanelProps) {
 
           <div className="mcp-grid">
             {plugins.map((plugin) => {
-              const busy = busyKey !== undefined && busyKey !== 'install'
+              const busy = busyKey !== undefined
               const enabled = plugin.status !== 'disabled'
               return (
                 <div className="mcp-card" key={plugin.name} data-status={pluginCardStatus(plugin.status)}>

@@ -121,7 +121,7 @@ export function TasksPanel(props: TasksPanelProps) {
   const completedJobs = jobs.filter((job) => job.status === 'completed').length
   const failedJobs = jobs.filter((job) => job.status === 'failed' || job.status === 'killed').length
   const outputBytes = jobs.reduce((total, job) => total + (job.outputBytes ?? 0), 0)
-  const tasksBusy = busyKey !== undefined && busyKey !== 'refresh'
+  const tasksBusy = busyKey !== undefined
 
   return (
     <div className="view-shell">
@@ -144,7 +144,7 @@ export function TasksPanel(props: TasksPanelProps) {
             className="icon-btn"
             title="导出后台进程 CSV"
             aria-label="导出后台进程 CSV"
-            disabled={jobs.length === 0}
+            disabled={tab !== 'jobs' || jobs.length === 0}
             onClick={() => {
               const cell = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`
               const rows = [
