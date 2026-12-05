@@ -85,6 +85,16 @@ export interface TraceDetailRow {
 }
 
 /**
+ * 旧构成模式留在日志里的字段名。
+ *
+ * 当前 trace 契约只认 turn/step/model/tool 的 seq、时间、状态、耗时与模型/工具
+ * 事实；`step/start.phase`/`node` 与合成标记 `synthetic`/`implicit` 不属于当前
+ * 契约。前端不读、不展示它们，也不据此合成 step——缺 `step/start` 的旧日志由
+ * 服务端显式报错，前端走错误态。
+ */
+const LEGACY_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set(['phase', 'node', 'synthetic', 'implicit'])
+
+/**
  * 选中 span 的详情字段；只展示服务端日志里存在的事实。
  * @param span - 选中的 span。
  * @returns 详情行。
@@ -116,6 +126,8 @@ export function detailOf(span: HarnessTraceSpan): TraceDetailRow[] {
     rows.push({ label: 'callId', value: (span as HarnessTraceTool).callId! })
   }
   for (const [key, value] of Object.entries(span.attributes)) {
+    // 旧 phase/node 与合成标记不是当前事实，跳过而不是显示成“属性”。
+    if (LEGACY_ATTRIBUTE_KEYS.has(key)) continue
     rows.push({ label: key, value: String(value) })
   }
   return rows

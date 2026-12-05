@@ -276,7 +276,6 @@ export async function runWorkflowScript(
      */
     const settleSuccess = (valueJson: string): void => {
       if (settled) return
-      settled = true
       let result: unknown
       try {
         result = JSON.parse(valueJson)
@@ -284,6 +283,7 @@ export async function runWorkflowScript(
         settleFailure('workflow runtime returned an invalid result payload', 'crash')
         return
       }
+      settled = true
       // 脚本可能 return 之后仍有未完成的 agent；成功也要中断它们，不能留下后台工作。
       markPending('workflow run ended before the agent finished')
       terminate()
@@ -371,7 +371,7 @@ export async function runWorkflowScript(
         if (accepted >= caps.maxTotalAgents) {
           respond(message.id, {
             ok: false,
-            error: `workflow agent limit exceeded: at most ${caps.maxTotalAgents} agents may start per run`,
+            error: `workflow agent limit exceeded: at most ${caps.maxTotalAgents} agents per workflow run`,
           })
           return
         }
@@ -467,7 +467,11 @@ export async function runWorkflowScript(
       settleFailure(`workflow timed out after ${caps.timeoutMs}ms`, 'timeout')
     }, caps.timeoutMs)
 
-    if (options.signal !== undefined) options.signal.addEventListener('abort', onExternalAbort, { once: true })
+    if (options.signal !== undefined) {
+      options.signal.addEventListener('abort', onExternalAbort, { once: true })
+      // 信号可能在 fork 与挂监听之间已经触发；AbortSignal 不会补发，这里补一次。
+      if (options.signal.aborted) onExternalAbort()
+    }
     if (runtime.pid !== undefined) options.onRuntimeStart?.(runtime.pid)
 
     try {

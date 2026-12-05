@@ -64,6 +64,18 @@ function newSessionId(): string {
 }
 
 /**
+ * 校验会话 id；非法 id 直接拒绝。
+ * @param sessionId - 调用方给的会话 id。
+ * @returns 原样返回合法 id。
+ */
+function assertSessionId(sessionId: string): string {
+  if (!/^[a-zA-Z0-9._-]+$/.test(sessionId) || sessionId.includes('..')) {
+    throw new Error(`invalid session id "${sessionId}"`)
+  }
+  return sessionId
+}
+
+/**
  * 校验 header 的格式与版本；不匹配立即失败，不做迁移。
  * @param file - JSONL 文件，只用于错误信息。
  * @param header - 解析出来的 header。
@@ -135,18 +147,6 @@ function serializeSession(header: SessionHeader, events: readonly RecordEvent[])
 }
 
 /**
- * 旧版（v1）旁路元数据文件路径。
- *
- * 当前版本不读也不写这个文件；保留路径只给 CLI 删会话时顺手清理旧文件。
- * @param home - harness home。
- * @param sessionId - 会话 id。
- * @returns 文件绝对路径。
- */
-export function sessionMetaFile(home: string, sessionId: string): string {
-  return join(home, 'sessions', `${sessionId}.meta.json`)
-}
-
-/**
  * 读取会话元数据；文件不存在时返回空对象。版本不符会直接报错。
  * @param home - harness home。
  * @param sessionId - 会话 id。
@@ -154,7 +154,7 @@ export function sessionMetaFile(home: string, sessionId: string): string {
  */
 export async function readSessionMeta(home: string, sessionId: string): Promise<SessionMeta> {
   try {
-    const header = await readHeader(sessionFile(home, sessionId))
+    const header = await readHeader(sessionFile(home, assertSessionId(sessionId)))
     return header.session ?? {}
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
@@ -169,7 +169,7 @@ export async function readSessionMeta(home: string, sessionId: string): Promise<
  * @param meta - 要写入的元数据。
  */
 export async function writeSessionMeta(home: string, sessionId: string, meta: SessionMeta): Promise<void> {
-  const file = sessionFile(home, sessionId)
+  const file = sessionFile(home, assertSessionId(sessionId))
   // 读-合并-写整条文件：锁住会话文件，避免两个进程各自读到旧 header 后互相覆盖；
   // 写用原子替换，崩溃/读方不会看到半截 JSONL。
   await withFileLock(file, { waitMs: 2_000 }, async () => {

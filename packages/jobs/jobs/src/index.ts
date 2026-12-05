@@ -35,6 +35,8 @@ export interface JobView {
   readonly label: string
   /** 拥有任务的会话 id；省略表示无主（对任何调用方开放）。 */
   readonly owner?: string
+  /** 发起这次 attempt 的入口（`job_start` / `task_start` / `task_retry` 等）；省略时无入口信息。 */
+  readonly tool?: string
   /** 当前状态。 */
   readonly status: JobStatus
   /** 进程退出码；没有进程或尚未结算时省略。 */
@@ -650,6 +652,7 @@ export class JobsService extends Service {
       kind: job.kind,
       label: job.label,
       ...(job.owner === undefined ? {} : { owner: job.owner }),
+      ...(job.tool === undefined ? {} : { tool: job.tool }),
       status: job.status,
       ...(job.exitCode === undefined ? {} : { exitCode: job.exitCode }),
       startedAt: job.startedAt,

@@ -246,7 +246,7 @@ test('GET /api/modes lists built-ins and GET /api/modes/:id exposes the mode con
         ['execute', 'tool-loop'],
       ],
     )
-    assert.equal(plan.body.mode.policies.planning, true)
+    assert.equal(plan.body.mode.policies, undefined, 'planning is a session policy, not a builtin mode default')
 
     const missing = await api(host.base, '/api/modes/no-such-mode')
     assert.equal(missing.status, 404)

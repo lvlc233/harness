@@ -786,6 +786,10 @@ function traceStatusLabel(status: HarnessTraceSpan['status']): string {
 /**
  * 服务端执行轨迹：turn → step → model/tool，选中一行看服务端记录的事实。
  * 进行中的 span 只显示开始时刻，不拿当前时间伪造耗时。
+ *
+ * 旧构成模式的 `phase`/`node` 与合成标记 `synthetic`/`implicit` 不由前端读取
+ * 或展示；缺 `step/start` 的旧日志由服务端显式报错，这里只渲染错误态，不做
+ * 前端合成或兜底。
  * @param props - 当前会话。
  */
 function TraceTab({ session }: { session: Session }) {

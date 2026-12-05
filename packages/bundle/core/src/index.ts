@@ -128,7 +128,14 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
         : normalizeSessionBudget(resumedMeta.budget)
       // 会话头里记着上一次的模型选择：恢复时它是比 profile 更具体的一层；
       // 入口或配置面显式解析出 route 时仍以显式 route 为准（那是本次运行的
-      // 意图），此时不把旧选择带进 selection。
+      // 意图），此时不把旧选择带进 selection。字段按恢复输入校验：坏值直接
+      // 报错，不让一个非字符串 provider 走到调用期才炸。
+      for (const field of ['provider', 'model', 'reasoningEffort'] as const) {
+        const value = resumedMeta?.[field]
+        if (value !== undefined && (typeof value !== 'string' || value.trim() === '')) {
+          throw new Error(`session "${requestedSession}" header field "${field}" must be a non-empty string`)
+        }
+      }
       const resumedModel = resumedMeta?.provider !== undefined && resumedMeta.model !== undefined
         ? {
           provider: resumedMeta.provider,
@@ -142,8 +149,19 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
       if (resumedMeta?.mode !== undefined && (typeof resumedMeta.mode !== 'string' || resumedMeta.mode.trim() === '')) {
         throw new Error(`session "${requestedSession}" header field "mode" must be a non-empty string`)
       }
-      // 模式来源：入口显式 > 会话头恢复 > 缺省 react。按 home 解析：同名文件
-      // 覆盖内置模式，未知模式或坏文件在这里失败，不带着缺口启动。
+      // 模式来源：入口显式 > 会话头恢复 > 新建会话缺省 react。当前格式建会话时
+      // 必写 mode，所以恢复一个已存在的会话却没有 mode 只能是坏头/旧格式，直接
+      // 报错，不把 react 冒充成它的模式。
+      if (
+        input.options.resume === true
+        && input.options.mode === undefined
+        && requestedSession !== undefined
+        && resumedMeta?.mode === undefined
+      ) {
+        throw new Error(
+          `session "${requestedSession}" header has no mode; cannot resume a session without a recorded mode`,
+        )
+      }
       const modeId = input.options.mode ?? resumedMeta?.mode ?? DEFAULT_MODE_ID
       const mode = await loadMode(input.home, modeId)
       const route = input.options.route

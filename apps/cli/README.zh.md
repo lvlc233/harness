@@ -1,4 +1,4 @@
-﻿# @new-harness/cli
+# @new-harness/cli
 
 [English](README.md) | 中文
 
@@ -36,7 +36,7 @@ npm run chat -- replay           # 最近更新的会话
 npm run chat -- replay <id> --json
 npm run chat -- eval run tests/fixtures
 npm run chat -- eval run tests/fixtures --json
-npm run chat -- fork <id> [--seq <seq>|--at <seq>]
+npm run chat -- fork <id> [--seq <seq>]
 npm run chat -- plugins list --json
 npm run chat -- plugins install ./my-plugin
 npm run chat -- settings
@@ -104,7 +104,7 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 
 ### 分叉
 
-`new-harness fork <id> --seq <seq>` 复制源会话到该 seq（含切点）的前缀，允许落在开放轮次中间；新会话的 header 带 `{ forkedFrom, inheritedEventCount }` 继承标记。省略 `--seq`（或继续用 `--at <seq>`，不含切点）时复制到最后一个 `turn/end`。分叉只写新文件，不打开、不激活子会话。
+`new-harness fork <id> --seq <seq>` 复制源会话到该 seq（含切点）的前缀，允许落在开放轮次中间；新会话的 header 带 `{ forkedFrom, inheritedEventCount }` 继承标记。省略 `--seq` 时复制到最后一个 `turn/end`。分叉只写新文件，不打开、不激活子会话。
 
 ### 插件
 

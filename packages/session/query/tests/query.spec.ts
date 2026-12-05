@@ -1,14 +1,14 @@
 /**
- * 会话搜索的契约测试：消息/标题/工具结果、大小写、正则、上限、snippet 截断
- * 与坏行报告。
+ * 会话搜索的契约测试：消息/标题/工具结果、大小写、正则、上限、snippet 截断、
+ * 坏行报告，以及按 home 的内存索引（复用、mtime/size 失效、坏文件、结果一致）。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { searchSessions } from '../src/index.ts'
+import { clearSessionIndex, searchSessions, sessionIndexStats } from '../src/index.ts'
 
 /**
  * 建一个 home 并写入两个会话。
@@ -115,4 +115,113 @@ test('6) 坏 JSONL 行跳过并在结果里报告，不影响其它命中', asyn
   assert.equal(results[0]?.sessionId, 'bad')
   assert.equal(results[0]?.matches.length, 2)
   assert.equal(results[0]?.skippedLines, 1)
+})
+
+/**
+ * 把结果压成可比较的形状（命中对象是冻结的，直接 deepEqual 也行，这里只去掉
+ * updatedAt，避免 mtime 抖动影响断言）。
+ * @param results - 搜索结果。
+ * @returns 可比较的结果。
+ */
+function withoutUpdatedAt(results: Awaited<ReturnType<typeof searchSessions>>): unknown {
+  return results.map((result) => ({
+    sessionId: result.sessionId,
+    ...(result.title === undefined ? {} : { title: result.title }),
+    matches: result.matches,
+    ...(result.skippedLines === undefined ? {} : { skippedLines: result.skippedLines }),
+    ...(result.error === undefined ? {} : { error: result.error }),
+  }))
+}
+
+test('7) 索引复用：第二次搜索不重新解析文件，结果与首次构建一致', async () => {
+  const home = await corpus()
+  clearSessionIndex(home)
+  const first = await searchSessions(home, 'needle')
+  const built = sessionIndexStats(home)
+  assert.equal(built.sessions, 2, '两个会话都进了索引')
+  assert.equal(built.parses, 2, '首次查询解析两个文件')
+  assert.equal(built.reuses, 0)
+
+  const second = await searchSessions(home, 'needle')
+  const reused = sessionIndexStats(home)
+  assert.equal(reused.parses, 2, '文件没变就不该再解析')
+  assert.equal(reused.reuses, 2, '两个会话都命中了缓存')
+  assert.deepEqual(withoutUpdatedAt(second), withoutUpdatedAt(first))
+
+  // 无索引的首次构建与缓存命中在多组查询参数下结果一致。
+  for (const options of [{ limit: 1 }, { perSession: 1, regex: true }, { snippetLength: 40 }]) {
+    const cachedRun = await searchSessions(home, 'needle', options)
+    clearSessionIndex(home)
+    const freshRun = await searchSessions(home, 'needle', options)
+    assert.deepEqual(withoutUpdatedAt(cachedRun), withoutUpdatedAt(freshRun), JSON.stringify(options))
+  }
+})
+
+test('8) 失效：追加内容只重新解析被改的那个文件', async () => {
+  const home = await corpus()
+  clearSessionIndex(home)
+  await searchSessions(home, 'needle')
+  assert.equal(sessionIndexStats(home).parses, 2)
+
+  await appendFile(
+    join(home, 'sessions', 'a.jsonl'),
+    `${JSON.stringify({ seq: 2, type: 'tool/result', data: { content: 'fresh needle from tool' } })}\n`,
+    'utf8',
+  )
+  const after = await searchSessions(home, 'fresh')
+  const stats = sessionIndexStats(home)
+  assert.equal(stats.parses, 3, '只有 a.jsonl 被重新解析')
+  assert.equal(stats.reuses, 1, '没变的 b.jsonl 复用缓存')
+  assert.deepEqual(after.map((result) => result.sessionId), ['a'])
+  assert.match(after[0]!.matches[0]!.snippet, /fresh needle/)
+})
+
+test('9) 旧 `<id>.meta.json` 旁路标题不再参与搜索：只认会话 header', async () => {
+  const home = await corpus()
+  clearSessionIndex(home)
+  const before = await searchSessions(home, 'renamed')
+  assert.deepEqual(before, [])
+  await writeFile(join(home, 'sessions', 'a.meta.json'), JSON.stringify({ title: 'Renamed needle' }), 'utf8')
+  const after = await searchSessions(home, 'renamed')
+  assert.deepEqual(after, [], '旧旁路标题不读、也不回退')
+  assert.equal(sessionIndexStats(home).parses, 2, '旁路文件不参与失效键')
+  // header 标题仍然生效。
+  const alpha = (await searchSessions(home, 'alpha')).find((result) => result.sessionId === 'a')
+  assert.equal(alpha?.title, 'Alpha')
+})
+
+test('10) 坏文件仍报告 error，且不拖垮其它会话', async () => {
+  const home = await corpus()
+  clearSessionIndex(home)
+  // 用目录冒充 `broken.jsonl`：stat 成功、readFile 失败（EISDIR/EPERM）。
+  await mkdir(join(home, 'sessions', 'broken.jsonl'))
+  const results = await searchSessions(home, 'needle')
+  const broken = results.find((result) => result.sessionId === 'broken')
+  assert.ok(broken, '读不了的会话必须出现，不能静默消失')
+  assert.match(broken.error ?? '', /cannot read session file/)
+  assert.deepEqual(broken.matches, [])
+  assert.ok(results.some((result) => result.sessionId === 'a' && result.matches.length > 0))
+  // 再次搜索复用坏文件记录，不重复读。
+  const statsBefore = sessionIndexStats(home)
+  await searchSessions(home, 'needle')
+  assert.equal(sessionIndexStats(home).parses, statsBefore.parses)
+})
+
+test('11) 删除的会话从索引里移除', async () => {
+  const home = await corpus()
+  await writeFile(join(home, 'sessions', 'c.jsonl'), `${JSON.stringify({
+    format: 'new-harness.session',
+    version: 2,
+    recordId: 'c',
+    meta: {},
+    hidden: [],
+    session: { title: 'Gamma' },
+  })}\n${JSON.stringify({ seq: 0, type: 'user/message', data: { content: 'needle in c' } })}\n`, 'utf8')
+  clearSessionIndex(home)
+  await searchSessions(home, 'needle')
+  assert.equal(sessionIndexStats(home).sessions, 3)
+  await unlink(join(home, 'sessions', 'c.jsonl'))
+  const after = await searchSessions(home, 'needle')
+  assert.equal(sessionIndexStats(home).sessions, 2)
+  assert.equal(after.some((result) => result.sessionId === 'c'), false)
 })

@@ -1,7 +1,7 @@
 /**
- * trace 投影的契约测试：正常多步轮、失败尝试、未闭合 span、老会话退化、
- * callId 配对与顺序兜底、时间推算、读取真实会话文件、CLI 用的文本树，以及
- * 构成节点的 `phase`/`node` 投影（含老日志不伪造）。
+ * trace 投影的契约测试：正常多步轮、失败尝试、未闭合 span、callId 配对、
+ * 时间推算、读取真实会话文件、CLI 用的文本树，以及旧格式日志与缺生命周期
+ * 事实的显式报错。
  */
 
 import { test } from 'node:test'
@@ -186,16 +186,16 @@ test('4) 取消的尝试：span 与树都标 cancelled', () => {
   const events = [
     event(0, 'turn/start', { input: 'stop' }, 0),
     event(1, 'step/start', { index: 1 }, 10),
-    event(2, 'assistant/attempt', { step: 1, outcome: 'cancelled', error: 'ABORTED: stop' }, 60),
-    event(3, 'turn/end', { steps: 1, outcome: 'cancelled' }, 70),
+    event(2, 'request/header', { step: 1, provider: 'p', model: 'm' }, 20),
+    event(3, 'assistant/attempt', { step: 1, outcome: 'cancelled', error: 'ABORTED: stop' }, 60),
+    event(4, 'turn/end', { steps: 1, outcome: 'cancelled' }, 70),
   ]
   const turn = buildTrace(events)[0]!
   assert.equal(turn.status, 'cancelled')
   assert.equal(turn.outcome, 'cancelled')
   assert.equal(turn.steps[0]?.status, 'cancelled')
   assert.equal(turn.steps[0]?.models[0]?.status, 'cancelled')
-  // 没有 request/header 时模型 span 从步起点起算。
-  assert.equal(turn.steps[0]?.models[0]?.startSeq, 1)
+  assert.equal(turn.steps[0]?.models[0]?.startSeq, 2)
 })
 
 test('5) 未闭合 turn：收尾到日志末尾，标 running，endSeq 留空', () => {
@@ -223,71 +223,29 @@ test('5) 未闭合 turn：收尾到日志末尾，标 running，endSeq 留空', 
   assert.equal(step.models[0]?.endAt, 120)
 })
 
-test('6) 老会话退化：按 user 消息分轮，每条回复合成一步', () => {
+test('6) 没有 turn/start 的旧日志：显式报错，不合成退化时间线', () => {
+  assert.throws(
+    () => buildTrace([
+      event(0, 'user/message', { content: 'one' }, 0),
+      event(1, 'assistant/message', { content: 'a1' }, 100),
+    ]),
+    /requires turn\/start events/,
+  )
+})
+
+test('7) tool/result 缺 callId：显式报错，不按出现顺序猜配对', () => {
   const events = [
-    event(0, 'user/message', { content: 'one' }, 0),
-    event(1, 'assistant/message', {
+    event(0, 'turn/start', { input: 'x' }, 0),
+    event(1, 'step/start', { index: 1 }, 10),
+    event(2, 'request/header', { step: 1, provider: 'p', model: 'm' }, 20),
+    event(3, 'assistant/message', {
       content: '',
       toolCalls: [{ callId: 'c1', name: 'read', arguments: '{}' }],
     }, 100),
-    event(2, 'tool/result', { callId: 'c1', content: 'x' }, 130),
-    event(3, 'assistant/message', { content: 'a1' }, 200),
-    event(4, 'user/message', { content: 'two' }, 300),
-    event(5, 'assistant/message', { content: 'a2' }, 400),
+    event(4, 'tool/result', { content: 'no callId here' }, 120),
   ]
-  const turns = buildTrace(events)
-  assert.equal(turns.length, 2)
-  const [first, second] = turns
-  assert.equal(first?.turn, 1)
-  assert.equal(first?.startSeq, 0)
-  assert.equal(first?.startAt, 0)
-  assert.equal(first?.endAt, 200)
-  assert.equal(first?.endSeq, undefined)
-  assert.equal(first?.status, 'ok')
-  assert.equal(first?.steps.length, 2)
-  assert.equal(first?.toolCount, 1)
-  assert.equal(first?.modelCalls, 2)
-  assert.equal(first?.steps[0]?.attributes.synthetic, true)
-
-  const step = first?.steps[0]!
-  assert.equal(step.startSeq, 0)
-  assert.equal(step.startAt, 0)
-  assert.equal(step.endSeq, 1)
-  assert.equal(step.status, 'ok')
-  // 合成 step 的终点扩到工具结果之后，父 span 不短于子 span。
-  assert.equal(step.durationMs, 130)
-  const tool = step.tools[0]!
-  assert.equal(tool.callId, 'c1')
-  assert.equal(tool.startSeq, 1)
-  assert.equal(tool.endSeq, 2)
-  assert.equal(tool.durationMs, 30)
-  assert.equal(tool.status, 'ok')
-  assert.equal(first?.steps[1]?.endSeq, 3)
-  assert.equal(second?.startSeq, 4)
-  assert.equal(second?.startAt, 300)
-  assert.equal(second?.endAt, 400)
-  assert.equal(second?.status, 'ok')
-  assert.equal(second?.steps.length, 1)
+  assert.throws(() => buildTrace(events), /tool\/result at seq 4 has no callId/)
 })
-
-test('7) 老会话缺 callId：按出现顺序兜底配对', () => {
-  const events = [
-    event(0, 'user/message', { content: 'legacy' }, 0),
-    event(1, 'assistant/message', {
-      content: '',
-      toolCalls: [{ callId: 'c1', name: 'read', arguments: '{}' }],
-    }, 100),
-    event(2, 'tool/result', { content: 'no callId here' }, 120),
-  ]
-  const turn = buildTrace(events)[0]!
-  const tool = turn.steps[0]?.tools[0]
-  assert.equal(tool?.callId, 'c1')
-  assert.equal(tool?.endSeq, 2)
-  assert.equal(tool?.status, 'ok')
-  // 回复请求过工具且没有后续回复：这一轮没有收尾。
-  assert.equal(turn.status, 'running')
-})
-
 test('8) 乱序事件数组：seq 完整时先按 seq 排序再配对', () => {
   const shuffled = [
     event(10, 'step/end', { index: 1, toolCalls: 1 }, 165),
@@ -299,6 +257,7 @@ test('8) 乱序事件数组：seq 完整时先按 seq 排序再配对', () => {
     }, 130),
     event(11, 'turn/end', { steps: 1, outcome: 'completed' }, 380),
     event(2, 'step/start', { index: 1 }, 20),
+    event(3, 'request/header', { step: 1, provider: 'p', model: 'm' }, 30),
   ]
   const turn = buildTrace(shuffled)[0]!
   assert.equal(turn.startSeq, 0)
@@ -313,11 +272,12 @@ test('9) 事件缺 time：用前后相邻事件推算，时长不为 NaN', () =>
   const events = [
     timeless(0, 'turn/start', { input: 'no clock' }),
     event(1, 'step/start', { index: 1 }, 1000),
-    timeless(2, 'assistant/message', { content: 'done' }),
-    event(3, 'turn/end', { steps: 1, outcome: 'completed' }, 2000),
+    timeless(2, 'request/header', { step: 1, provider: 'p', model: 'm' }),
+    timeless(3, 'assistant/message', { content: 'done' }),
+    event(4, 'turn/end', { steps: 1, outcome: 'completed' }, 2000),
   ]
   const turn = buildTrace(events)[0]!
-  // 0 号事件没有时间，用后面第一条已知时间（1000）；2 号用前一条（1000）。
+  // 0 号事件没有时间，用后面第一条已知时间（1000）；2/3 号用前一条（1000）。
   assert.equal(turn.startAt, 1000)
   assert.equal(turn.durationMs, 1000)
   assert.equal(turn.steps[0]?.startAt, 1000)
@@ -354,20 +314,24 @@ test('10) readTrace 从会话文件读出同一棵树，CLI 文本树按层缩�
   ])
 })
 
-test('11) 空日志与轮外残留：不造树、不抛错', () => {
+test('11) 空日志不造树；树相关事件出现在轮外时报错', () => {
   assert.deepEqual(buildTrace([]), [])
-  // 没有 turn/start 时按老会话处理，第一条 user/message 之前的孤立回复被丢掉。
-  const turns = buildTrace([
-    event(0, 'assistant/message', { content: 'orphan' }, 0),
-    event(1, 'user/message', { content: 'hi' }, 10),
-    event(2, 'assistant/message', { content: 'hello' }, 20),
-  ])
-  assert.equal(turns.length, 1)
-  assert.equal(turns[0]?.startSeq, 1)
-  assert.equal(turns[0]?.steps.length, 1)
+  assert.throws(
+    () => buildTrace([event(0, 'assistant/message', { content: 'orphan' }, 0)]),
+    /requires turn\/start events/,
+  )
+  assert.throws(
+    () => buildTrace([
+      event(0, 'turn/start', { input: 't' }, 0),
+      event(1, 'step/start', { index: 1 }, 10),
+      event(2, 'turn/end', { steps: 1, outcome: 'completed' }, 20),
+      event(3, 'step/start', { index: 2 }, 30),
+    ]),
+    /step\/start at seq 3 is outside any turn\/start/,
+  )
 })
 
-test('12) step/start 的 phase/node 进入 StepTrace，CLI 文本树一并显示', () => {
+test('12) step/start 遗留的 phase/node 字段被忽略，不进入 StepTrace 也不打印', () => {
   const events = [
     event(0, 'turn/start', { input: 'plan and execute' }, 0),
     event(1, 'user/message', { content: 'plan and execute' }, 10),
@@ -382,51 +346,36 @@ test('12) step/start 的 phase/node 进入 StepTrace，CLI 文本树一并显示
     event(10, 'turn/end', { steps: 2, outcome: 'completed' }, 130),
   ]
   const turn = buildTrace(events)[0]!
-  assert.deepEqual(
-    turn.steps.map((step) => `${step.node}(${step.phase})`),
-    ['plan(think)', 'execute(react)'],
-  )
-  // 节点信息是 step 自己的字段，不在 attributes 里重复。
-  assert.equal(turn.steps[0]?.attributes.node, undefined)
+  assert.equal('phase' in turn.steps[0]!, false)
+  assert.equal('node' in turn.steps[0]!, false)
   assert.equal(turn.steps[0]?.attributes.phase, undefined)
+  assert.equal(turn.steps[0]?.attributes.node, undefined)
   assert.deepEqual(renderTrace(buildTrace(events)).split('\n'), [
     'turn 1  ok  130ms  steps=2 tools=0 models=2',
-    '  step 1  ok  45ms  tools=0  node=plan  phase=think',
+    '  step 1  ok  45ms  tools=0',
     '    p/m  ok  30ms  tokens=4/2',
-    '  step 2  ok  55ms  tools=0  node=execute  phase=react',
+    '  step 2  ok  55ms  tools=0',
     '    p/m  ok  45ms  tokens=6/3',
   ])
 })
 
-test('13) 老日志与隐式步没有节点事实：省略 phase/node，不伪造默认节点', () => {
-  // 老格式：step/start 只有 index。
-  const legacyLifecycle = buildTrace([
-    event(0, 'turn/start', { input: 'old' }, 0),
-    event(1, 'step/start', { index: 1 }, 10),
-    event(2, 'assistant/message', { content: 'done' }, 20),
-    event(3, 'step/end', { index: 1, toolCalls: 0 }, 25),
-    event(4, 'turn/end', { steps: 1, outcome: 'completed' }, 30),
-  ])
-  const oldStep = legacyLifecycle[0]?.steps[0]
-  assert.equal(oldStep?.node, undefined)
-  assert.equal(oldStep?.phase, undefined)
-
-  // 有 request/header 却没有 step/start：补的隐式步也没有节点事实。
-  const implicit = buildTrace([
-    event(0, 'turn/start', { input: 'implicit' }, 0),
-    event(1, 'request/header', { step: 1, provider: 'p', model: 'm' }, 10),
-    event(2, 'assistant/message', { content: 'done' }, 30),
-    event(3, 'turn/end', { steps: 1, outcome: 'completed' }, 40),
-  ])
-  assert.equal(implicit[0]?.steps[0]?.attributes.implicit, true)
-  assert.equal(implicit[0]?.steps[0]?.node, undefined)
-
-  // 完全没有生命周期事件的老会话：合成步同样没有节点信息。
-  const legacy = buildTrace([
-    event(0, 'user/message', { content: 'hi' }, 0),
-    event(1, 'assistant/message', { content: 'hello' }, 20),
-  ])
-  assert.equal(legacy[0]?.steps[0]?.attributes.synthetic, true)
-  assert.equal(legacy[0]?.steps[0]?.node, undefined)
-  assert.equal(legacy[0]?.steps[0]?.phase, undefined)
+test('13) 缺 step/start 或 request/header：显式报错，不补隐式步、不猜模型 span', () => {
+  assert.throws(
+    () => buildTrace([
+      event(0, 'turn/start', { input: 'implicit' }, 0),
+      event(1, 'request/header', { step: 1, provider: 'p', model: 'm' }, 10),
+      event(2, 'turn/end', { steps: 1, outcome: 'completed' }, 20),
+    ]),
+    /request\/header at seq 1 has no open step\/start/,
+  )
+  assert.throws(
+    () => buildTrace([
+      event(0, 'turn/start', { input: 'no header' }, 0),
+      event(1, 'step/start', { index: 1 }, 10),
+      event(2, 'assistant/message', { content: 'done' }, 20),
+      event(3, 'step/end', { index: 1, toolCalls: 0 }, 25),
+      event(4, 'turn/end', { steps: 1, outcome: 'completed' }, 30),
+    ]),
+    /assistant\/message at seq 2 has no preceding request\/header/,
+  )
 })

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-query` exports `searchSessions(home, query, options)`. It reads `sessions/*.jsonl` and title sidecars directly, matches explicit titles and user/assistant/tool result text, and returns `{ sessionId, title?, matches: [{ seq, type, snippet }], updatedAt?, skippedLines?, error? }`. It creates no context or record and keeps no index.
+`@new-harness/session-query` exports `searchSessions(home, query, options)`. It parses `sessions/*.jsonl` into a per-home, in-memory, lazily built index, matches the session header title and user/assistant/tool result text, and returns `{ sessionId, title?, matches: [{ seq, type, snippet }], updatedAt?, skippedLines?, error? }`. The index is invalidated per file by `mtime + size`, so a repeated query only stats files and re-parses the ones that changed. It creates no context or record, and the index is never written to disk.
 
 ## Table of Contents
 
@@ -34,11 +34,15 @@ const results = await searchSessions(home, 'needle', { limit: 50 })
 
 Options: `limit` (total matches across sessions, default 50), `perSession` (per-session cap, default 5), `snippetLength` (default 160, clamped to 40–1000), `regex` (literal by default; regex is case-insensitive). Empty queries, invalid `limit` values and invalid regexes throw.
 
+Two diagnostics helpers expose the index: `sessionIndexStats(home)` returns `{ home, sessions, parses, reuses }` (how many files were parsed vs. served from cache), and `clearSessionIndex(home?)` drops one home's index or all of them.
+
 ## Understand the implementation
 
-Sessions are scanned newest-mtime first and scanning stops once `limit` is reached. Titles come from the `<id>.meta.json` sidecar first, then fall back to the session header's `session.title`; a title hit is `{ seq: -1, type: 'title' }`, and event hits are in seq order. The snippet flattens the source to one line, crops around the hit position, and is length-bounded.
+The index is built lazily, one file at a time, in the same newest-mtime-first order the query needs. A query does one `readdir` plus one `stat` per `sessions/*.jsonl` (needed for ordering and for invalidation), then matches against the cached text entries. Only files whose `mtime`/`size` pair changed are re-read and re-parsed; the rest reuse the cache. Sessions that disappeared from the directory are dropped from the index, and a query stops building beyond the point where `limit` is reached — so a `limit`-bounded query never parses unvisited files.
 
-Malformed JSONL lines never abort the search: they are skipped and counted in that session's `skippedLines`. If the whole file cannot be read, the session still appears as `{ matches: [], error }` instead of silently disappearing. Matching is case-insensitive literal substring matching; `regex: true` compiles the query with `i`.
+Titles come from the session header's `session.title` only. The legacy `<id>.meta.json` title sidecar is not read and there is no fallback to it.
+
+Malformed JSONL lines never abort the search: they are skipped and counted in that session's `skippedLines`. If the whole file cannot be read, the session still appears as `{ matches: [], error }` instead of silently disappearing, and that error record is cached under the same `mtime`/`size` key (a changed file gets retried). Matching is case-insensitive literal substring matching; `regex: true` compiles the query with `i`.
 
 ## Further Exploration
 
@@ -62,7 +66,9 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- **No index.** Every query scans all session files; a large home is slow.
+- **The index lives in memory and is not persisted.** Every process rebuilds it after a restart; nothing is shared between processes.
+- **No size bound.** Every parsed session keeps its matched text in memory; a large home grows the heap until the process exits (`clearSessionIndex()` is the escape hatch).
+- **`mtime + size` can miss same-size rewrites within the filesystem's timestamp granularity.** Call `clearSessionIndex(home)` to force a rebuild when that matters.
 - **No relevance ranking.** Results follow session time and seq, not relevance.
 - **Text fields only.** IDs, timestamps, metadata and image/attachment references are not searched.
 - **Approximate snippets.** Complex regexes can shift the window; snippets are single-line and hard-capped.

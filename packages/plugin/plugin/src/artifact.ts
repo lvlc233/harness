@@ -136,12 +136,3 @@ export async function readArtifact(sourceDir: string): Promise<PluginArtifact> {
     ...(manifest.description === undefined ? {} : { description: manifest.description }),
   })
 }
-
-/**
- * 把一个工件身份渲染成 `name@version#hash` 形式，只用于错误信息与展示。
- * @param artifact - 工件身份。
- * @returns 单行身份文本。
- */
-export function formatArtifact(artifact: PluginArtifact): string {
-  return `${artifact.name}@${artifact.version}#${artifact.contentHash}`
-}

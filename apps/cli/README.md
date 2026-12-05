@@ -1,4 +1,4 @@
-﻿# @new-harness/cli
+# @new-harness/cli
 
 English | [中文](README.zh.md)
 
@@ -36,7 +36,7 @@ npm run chat -- replay           # most recently updated session
 npm run chat -- replay <id> --json
 npm run chat -- eval run tests/fixtures
 npm run chat -- eval run tests/fixtures --json
-npm run chat -- fork <id> [--seq <seq>|--at <seq>]
+npm run chat -- fork <id> [--seq <seq>]
 npm run chat -- plugins list --json
 npm run chat -- plugins install ./my-plugin
 npm run chat -- settings
@@ -104,7 +104,7 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 
 ### Fork
 
-`new-harness fork <id> --seq <seq>` copies the source session up to and including that seq, so it may cut inside an open turn; the child header carries the `{ forkedFrom, inheritedEventCount }` inheritance marker. Omitting `--seq` (or using the legacy `--at <seq>`, exclusive) copies through the last `turn/end`. Forking only writes the child file; it neither opens nor activates the child.
+`new-harness fork <id> --seq <seq>` copies the source session up to and including that seq, so it may cut inside an open turn; the child header carries the `{ forkedFrom, inheritedEventCount }` inheritance marker. Omitting `--seq` copies through the last `turn/end`. Forking only writes the child file; it neither opens nor activates the child.
 
 ### Plugins
 

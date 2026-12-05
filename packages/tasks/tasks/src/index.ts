@@ -1,21 +1,25 @@
 /**
- * 可跨重启的任务库：把 tâche 的生命周期记进 `<home>/tasks/tasks.jsonl`，执行交给
- * 现有 `ctx.jobs`（本包不改 jobs 内部），job 结算回写状态；重启时把仍为 running 的
- * 任务标成 interrupted 并写明原因，绝不自动重跑；`task_retry` 才会显式开始下一次
- * attempt 并保留旧记录。
+ * 可跨重启的任务库：把持久任务的生命周期记进 `<home>/tasks/tasks.jsonl`，执行交给
+ * 现有 `ctx.jobs`（本包不改 jobs 内部），job 结算回写状态。持久 task 是产品对象，
+ * job 只是它的一次 attempt：`attempts` 与 `history` 按 attempt 递增，旧 attempt 永远
+ * 保留；重启时把仍为 running 的任务标成 interrupted 并写明原因，绝不自动重跑；
+ * `task_retry` 才会显式开始下一次 attempt。
  *
  * 设计取舍：
  * - 一个 home 一个进程内共享的 Store：Web 宿主同时打开多个会话 harness 时不会把
  *   别人正在跑的任务误判为中断；新进程拿到同一个 home 时才做「重启中断」。
  * - journal 是 append-only 的完整快照行（`type` + `task`），最后一条生效；坏行带
  *   文件与行号报错，不跳过。
+ * - 每次写转换都先拿 `<journal>.lock` 跨进程锁，再合并磁盘上的最新快照，最后追加
+ *   一行；两个进程不会各自拿旧内存覆盖对方的转换。`<home>/tasks/owners/<pid>.json`
+ *   标记活着的进程，只有确认没有同 home 的活进程时才做重启中断判定。
  * - 执行只支持 `kind: 'shell'`（v1）：job 的生产方调 `ctx.shell.run()`，所以沙箱
  *   仍由 shell provider 把关；start 是显式授权，不像 `job_start` 那样逐条问审批。
  *
  * @module @new-harness/tasks
  */
 
-import { appendFile, mkdir, readFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, readdir, stat, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { Service } from 'cordis'
@@ -24,6 +28,7 @@ import type { Agent } from '@new-harness/agent'
 import type { JobHandle, JobRunResult, JobSpec, JobView } from '@new-harness/jobs'
 import type { ShellResult, ShellService } from '@new-harness/shell'
 import type { ToolDefinition, ToolResult } from '@new-harness/tools'
+import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
 
 /** 任务状态；`cancelled` 是 cancel 的终态，其余五个是任务描述里的集合。 */
 export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed' | 'interrupted' | 'cancelled'
@@ -186,6 +191,18 @@ const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 /** 结果摘要上限（字符）。 */
 const RESULT_SUMMARY_CHARS = 500
 
+/** 进程重启后中断任务的原因。 */
+const RESTART_REASON = 'process restarted before the job finished; not retried'
+
+/** harness 释放时中断任务的原因。 */
+const DISPOSE_REASON = 'harness disposed before the task finished; not retried'
+
+/** journal 跨进程锁的等待上限；写事务都很短，超过就是异常。 */
+const JOURNAL_LOCK_WAIT_MS = 5_000
+
+/** 存活标记目录（相对 `<home>/tasks`）。 */
+const OWNERS_DIRECTORY = 'owners'
+
 /** 一个 home 一个进程内共享的 Store。 */
 const stores = new Map<string, TaskStore>()
 
@@ -205,6 +222,28 @@ function messageOf(error: unknown): string {
  */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * 判断一个 PID 是否仍然活着；EPERM 表示存在但不可探测，按活着处理。
+ * @param pid - 进程 id。
+ * @returns 活着时为 true。
+ */
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+/**
+ * 本进程的启动时刻（epoch 毫秒），写进存活标记。
+ * @returns 启动时刻。
+ */
+function processStartedAt(): number {
+  return Date.now() - process.uptime() * 1_000
 }
 
 /**
@@ -342,12 +381,18 @@ function summarizeOutput(output: string): string | undefined {
 class TaskStore {
   readonly home: string
   readonly file: string
+  /** `<home>/tasks`。 */
+  readonly directory: string
+  /** `<home>/tasks/owners`：活进程标记目录。 */
+  readonly ownersDirectory: string
   readonly tasks = new Map<string, TaskRecord>()
   readonly key: string
   readonly #ready: Promise<void>
   #references = 0
-  /** journal 写入链：同一文件的 append 不交错。 */
+  /** 写事务串行链：同一进程内先排队，再拿跨进程锁。 */
   #chain: Promise<void> = Promise.resolve()
+  /** 是否已经做过「已死进程」中断判定；看到活进程会重置，等它死后再判一次。 */
+  #swept = false
   /** finish 的串行化：同一任务同时只写一次终态。 */
   readonly #finishes = new Map<string, Promise<TaskRecord>>()
   /** 正在运行的 task → 启动它的 jobs 与归属 service。 */
@@ -366,6 +411,8 @@ class TaskStore {
     this.key = resolve(home)
     this.home = this.key
     this.file = taskJournalPath(this.key)
+    this.directory = join(this.home, 'tasks')
+    this.ownersDirectory = join(this.directory, OWNERS_DIRECTORY)
     this.#ready = this.load()
     // 读取失败要在 mount 的 await 处抛出；这里先挂一个 catch，避免同一 rejection
     // 在 await 之前触发未处理拒绝告警。
@@ -382,65 +429,146 @@ class TaskStore {
     this.#references += 1
   }
 
-  /**
-   * 释放一个引用；归零时从进程内注册表移除。
-   * @param home - store 的 home。
-   */
-  release(): void {
+  /** 释放一个引用；归零时从进程内注册表移除并撤掉本进程的存活标记。 */
+  async release(): Promise<void> {
     this.#references -= 1
     if (this.#references > 0) return
     if (stores.get(this.key) === this) stores.delete(this.key)
+    await unlink(join(this.ownersDirectory, `${process.pid}.json`)).catch(() => {})
   }
 
-  /** 读 journal，并把上一次进程留下的 running 任务标成 interrupted。 */
+  /** 读 journal，并在没有同 home 活进程时把上一次留下的 running 标成 interrupted。 */
   async load(): Promise<void> {
+    const info = await stat(this.file).catch(() => undefined)
+    if (info === undefined) return
+    await this.#locked(async () => {
+      await this.#refreshLocked()
+    })
+  }
+
+  /**
+   * 拿 journal 跨进程锁后运行一段快操作；同一进程内的写事务先按 `#chain` 排队，
+   * 免得自相争抢锁文件。
+   * @param body - 持锁期间执行的操作。
+   * @returns 操作结果。
+   */
+  async #locked<T>(body: () => Promise<T>): Promise<T> {
+    const run = this.#chain.then(async () => {
+      await mkdir(this.directory, { recursive: true })
+      return await withFileLock(this.file, { waitMs: JOURNAL_LOCK_WAIT_MS }, body)
+    })
+    this.#chain = run.then(() => undefined, () => undefined)
+    return await run
+  }
+
+  /**
+   * 一次写事务：持锁 → 合并磁盘最新快照 → 跑调用方的转换。
+   * @param body - 在最新状态上执行的转换。
+   * @returns 转换结果。
+   */
+  async #transaction<T>(body: () => Promise<T>): Promise<T> {
+    return await this.#locked(async () => {
+      await this.#refreshLocked()
+      return await body()
+    })
+  }
+
+  /** 合并磁盘快照，并在「当前没有同 home 活进程」时补一次重启中断判定。 */
+  async #refreshLocked(): Promise<void> {
+    await this.#mergeFromDisk()
+    const peers = await this.#livePeer()
+    if (peers.live) {
+      // 同 home 还有活进程：它可能正跑着任务，这一轮不做重启中断判定。
+      this.#swept = false
+      return
+    }
+    // 清掉过死进程的标记说明「上次查看之后有进程消失」：即使本进程已经扫过，
+    // 也要再扫一次，别让那个进程留下的 running 永远停在 running。
+    if (this.#swept && peers.removed === 0) return
+    await this.#interruptRunning(RESTART_REASON)
+    this.#swept = true
+  }
+
+  /** 用磁盘上的最后快照覆盖内存状态（journal 是唯一持久事实）。 */
+  async #mergeFromDisk(): Promise<void> {
     const snapshot = await readTaskJournal(this.home)
     for (const task of snapshot.tasks) this.tasks.set(task.id, task)
+  }
+
+  /**
+   * 扫存活标记目录：别的活进程存在时 `live` 为 true，并清掉死进程留下的标记
+   * （`removed` 是清掉的个数，用来判断「上次查看之后有进程消失」）。
+   * @returns 活 peer 是否存在、清掉了几个死标记。
+   */
+  async #livePeer(): Promise<{ readonly live: boolean; readonly removed: number }> {
+    let names: string[]
+    try {
+      names = await readdir(this.ownersDirectory)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { live: false, removed: 0 }
+      throw error
+    }
+    let live = false
+    let removed = 0
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue
+      const path = join(this.ownersDirectory, name)
+      const pid = Number(name.slice(0, -'.json'.length))
+      if (!Number.isSafeInteger(pid) || pid <= 0) {
+        if (await unlink(path).then(() => true, () => false)) removed += 1
+        continue
+      }
+      if (pid === process.pid) continue
+      if (pidAlive(pid)) {
+        live = true
+        continue
+      }
+      if (await unlink(path).then(() => true, () => false)) removed += 1
+    }
+    return { live, removed }
+  }
+
+  /** 写下本进程的存活标记；起 attempt 之前调用，让别的进程别把 running 当残留。 */
+  async #markAlive(): Promise<void> {
+    await mkdir(this.ownersDirectory, { recursive: true })
+    await writeFileAtomic(
+      join(this.ownersDirectory, `${process.pid}.json`),
+      JSON.stringify({ pid: process.pid, startedAt: processStartedAt() }),
+      { permissions: 0o600 },
+    )
+  }
+
+  /**
+   * 把没有本地 runner 的 running 任务标成 interrupted，并逐行追加进 journal；
+   * 调用方必须已经持有 journal 锁。
+   * @param reason - 中断原因。
+   */
+  async #interruptRunning(reason: string): Promise<void> {
     for (const task of [...this.tasks.values()]) {
-      if (task.status !== 'running') continue
+      if (task.status !== 'running' || this.#runners.has(task.id)) continue
       const now = Date.now()
-      const error = 'process restarted before the job finished; not retried'
-      const history = task.history.map((attempt) => attempt.status === 'running'
-        ? Object.freeze({ ...attempt, status: 'interrupted' as const, endedAt: now, error })
-        : attempt)
       const next: TaskRecord = Object.freeze({
         ...task,
         status: 'interrupted',
-        history: Object.freeze(history),
+        history: Object.freeze(task.history.map((attempt) => attempt.status === 'running'
+          ? Object.freeze({ ...attempt, status: 'interrupted' as const, endedAt: now, error: reason })
+          : attempt)),
         updatedAt: now,
-        error,
+        error: reason,
       })
+      await this.#appendLine('task/interrupted', next)
       this.tasks.set(next.id, next)
-      await this.append('task/interrupted', next)
     }
   }
 
   /**
-   * 追加一行 journal。
+   * 追一行 journal；调用方必须已经持有 journal 锁。
    * @param type - 事件类型。
    * @param task - 当前完整快照。
    */
-  async append(type: TaskEventType, task: TaskRecord): Promise<void> {
+  async #appendLine(type: TaskEventType, task: TaskRecord): Promise<void> {
     const entry: TaskJournalEntry = Object.freeze({ type, at: task.updatedAt, task })
-    const line = `${JSON.stringify(entry)}\n`
-    const next = this.#chain.then(async () => {
-      await mkdir(join(this.home, 'tasks'), { recursive: true })
-      await appendFile(this.file, line, 'utf8')
-    })
-    this.#chain = next.catch(() => {})
-    await next
-  }
-
-  /**
-   * 提交一个状态并落 journal。
-   * @param type - 事件类型。
-   * @param task - 新快照。
-   * @returns 提交后的任务。
-   */
-  async commit(type: TaskEventType, task: TaskRecord): Promise<TaskRecord> {
-    await this.append(type, task)
-    this.tasks.set(task.id, task)
-    return task
+    await appendFile(this.file, `${JSON.stringify(entry)}\n`, 'utf8')
   }
 
   /**
@@ -462,6 +590,18 @@ class TaskStore {
   get(id: string, owner: string | undefined): TaskRecord | undefined {
     const task = this.tasks.get(id)
     return task !== undefined && this.visible(task, owner) ? task : undefined
+  }
+
+  /**
+   * 取一个可见任务，不可见就报错；不可见与不存在用同一条消息，不泄漏别人的 id。
+   * @param id - 任务 id。
+   * @param owner - 调用方会话 id。
+   * @returns 任务。
+   */
+  #require(id: string, owner: string | undefined): TaskRecord {
+    const task = this.get(id, owner)
+    if (task === undefined) throw new Error(`unknown or not visible task "${id}"`)
+    return task
   }
 
   /**
@@ -505,11 +645,33 @@ class TaskStore {
       createdAt: now,
       updatedAt: now,
     })
-    return await this.commit('task/created', task)
+    return await this.#transaction(async () => {
+      await this.#appendLine('task/created', task)
+      this.tasks.set(task.id, task)
+      return task
+    })
+  }
+
+  /**
+   * 校验一次 start/retry 的起始状态。
+   * @param task - 当前任务快照。
+   * @param operation - `start` 或 `retry`。
+   */
+  #assertStartable(task: TaskRecord, operation: 'start' | 'retry'): void {
+    if (operation === 'start' && task.status !== 'pending') {
+      throw new Error(`task "${task.id}" is ${task.status}; only pending tasks can start`)
+    }
+    if (operation === 'retry' && task.status !== 'failed' && task.status !== 'interrupted' && task.status !== 'cancelled') {
+      throw new Error(`task "${task.id}" is ${task.status}; retry needs a failed, interrupted or cancelled task`)
+    }
   }
 
   /**
    * 启动一次 attempt：pending → running，或 retry 从失败/中断/取消再开始。
+   *
+   * 状态校验在 journal 锁内基于磁盘最新快照完成；job 注册在锁外（生产方是异步的），
+   * 注册成功后再次持锁写入，若期间状态被别的进程或请求改掉就停掉刚注册的 job，
+   * 不留下没有 attempt 记录的裸 job。
    * @param id - 任务 id。
    * @param owner - 调用方会话 id。
    * @param deps - jobs/shell/agent。
@@ -522,28 +684,25 @@ class TaskStore {
     deps: StartDeps & { readonly ownerService: TaskService },
     operation: 'start' | 'retry',
   ): Promise<TaskRecord> {
-    const task = this.get(id, owner)
-    if (task === undefined) throw new Error(`unknown or not visible task "${id}"`)
-    if (task.owner !== undefined && task.owner !== owner) throw new Error(`task "${id}" belongs to another session`)
-    if (operation === 'start' && task.status !== 'pending') {
-      throw new Error(`task "${id}" is ${task.status}; only pending tasks can start`)
-    }
-    if (operation === 'retry' && task.status !== 'failed' && task.status !== 'interrupted' && task.status !== 'cancelled') {
-      throw new Error(`task "${id}" is ${task.status}; retry needs a failed, interrupted or cancelled task`)
-    }
+    const expected = await this.#transaction(async () => {
+      const task = this.#require(id, owner)
+      this.#assertStartable(task, operation)
+      // 先宣告本进程活着：这一行 running 不是崩溃残留。
+      await this.#markAlive()
+      return task
+    })
     const jobs = deps.jobs
     if (jobs === undefined) throw new Error('task execution requires the jobs service (mount @new-harness/jobs first)')
     // 工具路径先审批：拒绝时任务保持 pending，不创建 job、不执行命令。
     // API 的 HTTP start 是用户显式操作，不传 approve，所以不走这里。
-    if (deps.approve !== undefined) await deps.approve(task.instruction)
-    const attempt = task.attempts + 1
+    if (deps.approve !== undefined) await deps.approve(expected.instruction)
     const startedAt = Date.now()
     let job: JobView
     try {
       job = await jobs.start({
         kind: 'shell',
-        label: task.title.slice(0, 120),
-        ...(task.owner === undefined ? {} : { owner: task.owner }),
+        label: expected.title.slice(0, 120),
+        ...(expected.owner === undefined ? {} : { owner: expected.owner }),
         tool: operation === 'start' ? 'task_start' : 'task_retry',
         run: async (handle: JobHandleLike): Promise<JobRunResult> => {
           const shell = deps.shell
@@ -553,7 +712,7 @@ class TaskStore {
             controller.abort()
           })
           const result: ShellResult = await shell.run({
-            command: task.instruction,
+            command: expected.instruction,
             cwd: deps.cwd,
             signal: controller.signal,
             ...(deps.agent === undefined ? {} : { agent: deps.agent }),
@@ -573,32 +732,49 @@ class TaskStore {
       // 注册都失败：状态不动，错误原样上抛（不留下半启动的 attempt）。
       throw new Error(`task "${id}" failed to start: ${messageOf(error)}`)
     }
-    const runningAttempt: TaskAttempt = Object.freeze({
-      attempt,
-      status: 'running',
-      jobId: job.id,
-      startedAt,
-    })
-    const next: TaskRecord = Object.freeze({
-      ...task,
-      status: 'running',
-      attempts: attempt,
-      history: Object.freeze([...task.history, runningAttempt]),
-      jobId: job.id,
-      updatedAt: startedAt,
-      error: undefined,
-      result: undefined,
-    })
-    await this.commit(operation === 'start' ? 'task/started' : 'task/retried', next)
-    this.#runners.set(task.id, { jobs, service: deps.ownerService })
-    this.#jobTasks.set(job.id, task.id)
-    this.#cancelled.delete(task.id)
+    try {
+      await this.#transaction(async () => {
+        const fresh = this.#require(id, owner)
+        if (fresh.status !== expected.status || fresh.attempts !== expected.attempts) {
+          throw new Error(
+            `task "${id}" changed to ${fresh.status} before the attempt was recorded; the job was started and is being stopped`,
+          )
+        }
+        const attempt = fresh.attempts + 1
+        const runningAttempt: TaskAttempt = Object.freeze({
+          attempt,
+          status: 'running',
+          jobId: job.id,
+          startedAt,
+        })
+        const next: TaskRecord = Object.freeze({
+          ...fresh,
+          status: 'running',
+          attempts: attempt,
+          history: Object.freeze([...fresh.history, runningAttempt]),
+          jobId: job.id,
+          updatedAt: startedAt,
+          error: undefined,
+          result: undefined,
+        })
+        await this.#appendLine(operation === 'start' ? 'task/started' : 'task/retried', next)
+        this.tasks.set(id, next)
+        this.#runners.set(id, { jobs, service: deps.ownerService })
+        this.#jobTasks.set(job.id, id)
+        this.#cancelled.delete(id)
+      })
+    } catch (error) {
+      // 状态没能落盘：停掉刚起的 job，任务保持原状态。
+      await jobs.kill(job.id, expected.owner ?? owner, 'task attempt was not recorded').catch(() => {})
+      this.#earlySettled.delete(job.id)
+      throw error
+    }
     const early = this.#earlySettled.get(job.id)
     if (early !== undefined) {
       this.#earlySettled.delete(job.id)
-      this.#applySettled(task.id, early)
+      this.#applySettled(id, early)
     }
-    return this.tasks.get(task.id)!
+    return this.tasks.get(id)!
   }
 
   /**
@@ -608,17 +784,23 @@ class TaskStore {
    * @returns 取消后的任务。
    */
   async cancel(id: string, owner: string | undefined): Promise<TaskRecord> {
-    const task = this.get(id, owner)
-    if (task === undefined) throw new Error(`unknown or not visible task "${id}"`)
-    if (task.owner !== undefined && task.owner !== owner) throw new Error(`task "${id}" belongs to another session`)
+    const task = await this.#transaction(async () => this.#require(id, owner))
     if (task.status === 'pending') {
-      const next: TaskRecord = Object.freeze({
-        ...task,
-        status: 'cancelled',
-        updatedAt: Date.now(),
-        error: 'cancelled before it started',
+      return await this.#transaction(async () => {
+        const current = this.#require(id, owner)
+        if (current.status !== 'pending') {
+          throw new Error(`task "${id}" is ${current.status}; only pending or running tasks can cancel`)
+        }
+        const next: TaskRecord = Object.freeze({
+          ...current,
+          status: 'cancelled',
+          updatedAt: Date.now(),
+          error: 'cancelled before it started',
+        })
+        await this.#appendLine('task/cancelled', next)
+        this.tasks.set(id, next)
+        return next
       })
-      return await this.commit('task/cancelled', next)
     }
     if (task.status !== 'running') {
       throw new Error(`task "${id}" is ${task.status}; only pending or running tasks can cancel`)
@@ -626,17 +808,18 @@ class TaskStore {
     const runner = this.#runners.get(id)
     const jobId = task.jobId
     if (runner === undefined || jobId === undefined) {
-      const next: TaskRecord = Object.freeze({
-        ...task,
-        status: 'interrupted',
-        updatedAt: Date.now(),
-        error: 'owning harness is gone; not retried',
-        history: this.finishHistory(task, 'interrupted', 'owning harness is gone; not retried'),
-      })
-      return await this.commit('task/interrupted', next)
+      // 只有另一个进程在跑这个 attempt 时才会到这里；本进程停不了它的 job。
+      throw new Error(
+        `task "${id}" is running in another process; cancel it from the process that owns the attempt`,
+      )
     }
     this.#cancelled.add(id)
-    await runner.jobs.kill(jobId, task.owner ?? owner, 'cancelled by the user')
+    try {
+      await runner.jobs.kill(jobId, task.owner ?? owner, 'cancelled by the user')
+    } catch (error) {
+      this.#cancelled.delete(id)
+      throw error
+    }
     const settled = this.tasks.get(id)!
     if (settled.status === 'running') {
       // 结算事件没到达（例如另一个 harness 的监听已释放）：直接落 cancelled。
@@ -672,13 +855,23 @@ class TaskStore {
     }
     const cancelled = this.#cancelled.delete(taskId)
     const result = this.#resultOf(taskId, job)
-    this.#runners.delete(taskId)
-    if (task.status !== 'running') return
+    if (task.status !== 'running') {
+      this.#runners.delete(taskId)
+      return
+    }
     // journal 写失败不能让进程崩：状态保留在内存，失败写 stderr 供排查。
+    // runner 等 finish 落盘后再删：中断判定会跳过还有本地 runner 的任务，避免
+    // 「结算已经发生、终态还没写」的窗口被当成崩溃残留。
     const settle = (status: 'completed' | 'failed' | 'interrupted' | 'cancelled', error?: string): void => {
-      void this.finish(taskId, status, error, result).catch((failure: unknown) => {
-        process.stderr.write(`tasks: failed to persist settlement for "${taskId}": ${failure instanceof Error ? failure.message : String(failure)}\n`)
-      })
+      void this.finish(taskId, status, error, result).then(
+        () => {
+          this.#runners.delete(taskId)
+        },
+        (failure: unknown) => {
+          this.#runners.delete(taskId)
+          process.stderr.write(`tasks: failed to persist settlement for "${taskId}": ${failure instanceof Error ? failure.message : String(failure)}\n`)
+        },
+      )
     }
     if (job.status === 'completed' && !cancelled) {
       settle('completed')
@@ -720,39 +913,31 @@ class TaskStore {
   async finish(id: string, status: 'completed' | 'failed' | 'interrupted' | 'cancelled', error?: string, result?: string): Promise<TaskRecord> {
     const pending = this.#finishes.get(id)
     if (pending !== undefined) return await pending
-    const task = this.tasks.get(id)
-    if (task === undefined) throw new Error(`unknown task "${id}"`)
-    if (task.status !== 'running') return task
-    const promise = this.#finishRecord(task, status, error, result)
+    const promise = this.#transaction(async () => {
+      const task = this.tasks.get(id)
+      if (task === undefined) throw new Error(`unknown task "${id}"`)
+      if (task.status !== 'running') return task
+      const next: TaskRecord = Object.freeze({
+        ...task,
+        status,
+        updatedAt: Date.now(),
+        ...(error === undefined ? {} : { error }),
+        ...(result === undefined ? {} : { result }),
+        history: this.finishHistory(task, status, error, result),
+      })
+      const type: TaskEventType = status === 'completed' || status === 'failed'
+        ? 'task/finished'
+        : status === 'cancelled' ? 'task/cancelled' : 'task/interrupted'
+      await this.#appendLine(type, next)
+      this.tasks.set(id, next)
+      return next
+    })
     this.#finishes.set(id, promise)
     try {
       return await promise
     } finally {
       this.#finishes.delete(id)
     }
-  }
-
-  /**
-   * `finish()` 的实际写入；同一任务同一时刻只有一条在写。
-   * @param task - 启动中的任务快照。
-   * @param status - 终态。
-   * @param error - 原因。
-   * @param result - 结果摘要。
-   * @returns 终态任务。
-   */
-  async #finishRecord(task: TaskRecord, status: 'completed' | 'failed' | 'interrupted' | 'cancelled', error?: string, result?: string): Promise<TaskRecord> {
-    const next: TaskRecord = Object.freeze({
-      ...task,
-      status,
-      updatedAt: Date.now(),
-      ...(error === undefined ? {} : { error }),
-      ...(result === undefined ? {} : { result }),
-      history: this.finishHistory(task, status, error, result),
-    })
-    const type: TaskEventType = status === 'completed' || status === 'failed'
-      ? 'task/finished'
-      : status === 'cancelled' ? 'task/cancelled' : 'task/interrupted'
-    return await this.commit(type, next)
   }
 
   /**
@@ -789,11 +974,13 @@ class TaskStore {
   async detach(service: TaskService): Promise<void> {
     const owned = [...this.#runners.entries()].filter(([, runner]) => runner.service === service)
     for (const [taskId] of owned) {
-      this.#runners.delete(taskId)
       const task = this.tasks.get(taskId)
-      if (task === undefined || task.status !== 'running') continue
-      await this.finish(taskId, 'interrupted', 'harness disposed before the task finished; not retried')
-      if (task.jobId !== undefined) this.#jobTasks.delete(task.jobId)
+      // runner 留到 finish 写完再删：中断判定会跳过还有本地 runner 的任务。
+      if (task !== undefined && task.status === 'running') {
+        await this.finish(taskId, 'interrupted', DISPOSE_REASON)
+      }
+      this.#runners.delete(taskId)
+      if (task?.jobId !== undefined) this.#jobTasks.delete(task.jobId)
     }
   }
 }
@@ -819,8 +1006,8 @@ function acquireStore(home: string): TaskStore {
 /**
  * 可跨重启的任务库服务：`ctx.tasks`。
  *
- * 所有状态在 journal 与进程内共享 store；方法里的 owner 由调用上下文给出，服务不
- * 信任模型伪造。
+ * 持久 task 是产品对象，job 是它的一次 attempt；所有状态在 journal 与进程内共享
+ * store 里，方法里的 owner 由调用上下文给出，服务不信任模型伪造。
  */
 export class TaskService extends Service {
   private readonly store: TaskStore
@@ -847,7 +1034,7 @@ export class TaskService extends Service {
       this.disposed = true
       this.offSettled()
       await this.store.detach(this)
-      this.store.release()
+      await this.store.release()
     }, 'tasks.dispose()')
   }
 
@@ -946,6 +1133,7 @@ export class TaskService extends Service {
    * 组装启动依赖。
    * @param owner - 调用方会话 id，仅用于 runner 归属。
    * @param agent - 可选调用方 agent。
+   * @param approve - 可选审批函数。
    * @returns jobs/shell/cwd/agent。
    */
   private deps(

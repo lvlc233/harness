@@ -13,21 +13,19 @@
  * @module @new-harness/plugin
  */
 
-import { cp, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
 import { Service } from 'cordis'
 import type { Context, Fiber } from 'cordis'
 import type { ToolDefinition } from '@new-harness/tools'
 import type { Agent } from '@new-harness/agent'
 import { scopeOf } from '@new-harness/scope'
 import { computeContentHash } from './artifact.ts'
-import type { PluginArtifact } from './artifact.ts'
 import { readPackageManifest, satisfiesRange } from './manifest.ts'
 import type { PluginManifest, PluginPermissions } from './manifest.ts'
-import { mutateDisabledList, pluginPaths, readDisabledList, readPluginLockFile } from './lockfile.ts'
-import type { LockedPlugin, PluginLockFile } from './lockfile.ts'
+import { mutateDisabledList, readDisabledList, readPluginLockFile } from './lockfile.ts'
+import type { LockedPlugin } from './lockfile.ts'
 import {
   executeInstall,
   executeRemove,
@@ -161,9 +159,14 @@ async function createPluginScope(
     if (closed) throw new Error(`plugin "${name}" scope is closed; registration is no longer allowed`)
   }
   const assertToolDeclared = (tool: string): void => {
-    if (declaredTools !== undefined && !declaredTools.has(tool)) {
-      throw new Error(`plugin "${name}" tool permissions mismatch (registered but not declared: ${tool})`)
-    }
+    if (declaredTools === undefined || declaredTools.has(tool)) return
+    // 注册点就失败；错误文本同时带上“声明了但还没注册”的工具，方便一次看清
+    // 声明与实现的全部偏差。抛错前已注册的声明内工具由 catch 统一撤回。
+    const missing = [...declaredTools].filter((name) => name !== tool && !registeredTools.has(name)).sort()
+    const parts: string[] = []
+    if (missing.length > 0) parts.push(`declared but not registered: ${missing.join(', ')}`)
+    parts.push(`registered but not declared: ${tool}`)
+    throw new Error(`plugin "${name}" tool permissions mismatch (${parts.join('; ')})`)
   }
   const assertServiceDeclared = (service: string): void => {
     if (declaredServices !== undefined && !declaredServices.has(service)) {
@@ -212,9 +215,11 @@ async function createPluginScope(
     configurable: true,
     get: () => (source: unknown, mixins: readonly string[] | Readonly<Record<string, string>>) => {
       assertOpen()
-      const names = Array.isArray(mixins) ? mixins : Object.values(mixins)
-      for (const service of names) assertServiceDeclared(service)
-      scope.mixin(source as object, mixins as string[] | Record<string, string>)
+      const normalized: Record<string, string> = Array.isArray(mixins)
+        ? Object.fromEntries(mixins.map((service) => [service, service]))
+        : { ...mixins }
+      for (const service of Object.values(normalized)) assertServiceDeclared(service)
+      scope.mixin(source as object, normalized)
     },
   })
   return {
@@ -375,23 +380,21 @@ function assertToolPermissions(name: string, manifest: PluginManifest, registere
 }
 
 /**
- * 巡检作用域 fiber（含 `ctx.use()` 子组件）注册的服务，未声明的服务让加载失败。
+ * 巡检插件作用域 fiber 自己注册的服务，未声明的服务让加载失败。
  *
- * 直接调用 `ctx.provide()` 的路径已经在注册点拦住；这里兜住通过子组件注册的
- * 服务，保证“未声明服务不能注册”在 apply 返回时成立。
+ * 直接调用 `ctx.provide()` 的路径已经在注册点拦住；这里在 apply 返回时再核对
+ * 一遍，兜住绕过包装（例如 `ctx.mixin` 间接声明属性）的服务。`ctx.use()` 加载
+ * 的子组件是独立组件，它注册的服务归它自己的声明约束。
  * @param name - 插件名。
  * @param manifest - 清单。
- * @param fiber - 插件的根作用域 fiber。
+ * @param fiber - 插件的作用域 fiber。
  */
 function assertServicePermissions(name: string, manifest: PluginManifest, fiber: Fiber): void {
   const declared = new Set(manifest.permissions.services)
-  const provided = new Set<string>()
-  const visit = (current: Fiber): void => {
-    for (const impl of current.provisions) provided.add(impl.name)
-    for (const child of current.runtime?.fibers ?? []) visit(child)
-  }
-  visit(fiber)
-  const extra = [...provided].filter((service) => !declared.has(service)).sort()
+  const extra = [...fiber.provisions]
+    .map((impl) => impl.name)
+    .filter((service) => !declared.has(service))
+    .sort()
   if (extra.length > 0) {
     throw new Error(`plugin "${name}" service permissions mismatch (provided but not declared: ${extra.join(', ')})`)
   }
@@ -655,7 +658,7 @@ export class PluginHost extends Service {
       })
     }
     for (const entry of legacyEntries.sort((left, right) => left.name.localeCompare(right.name))) {
-      if (packageEntries.some((candidate) => candidate.name === entry.name)) {
+      if (packageEntries.some((candidate) => candidate.name === entry.name) || this.locked.has(entry.name)) {
         this.loaded.set(entry.name, {
           info: {
             name: entry.name,
@@ -711,6 +714,8 @@ export class PluginHost extends Service {
   async unload(name: string): Promise<void> {
     const entry = this.loaded.get(name)
     if (entry === undefined) return
+    // 先关闭注册面：卸载期间或之后迟到的异步注册会被拒绝，而不是挂回宿主。
+    entry.close?.()
     try {
       await entry.dispose?.()
     } finally {
@@ -742,7 +747,7 @@ export class PluginHost extends Service {
       throw new Error(`cannot disable plugin "${name}": enabled plugins depend on it: ${dependents.join(', ')}`)
     }
     await this.unload(name)
-    this.disabled = await this.mutateDisabled((disabled) => disabled.add(name))
+    this.disabled = new Set(await mutateDisabledList(this.home, (disabled) => { disabled.add(name) }))
     this.loaded.set(name, {
       info: {
         ...entry.info,
@@ -762,7 +767,7 @@ export class PluginHost extends Service {
     if (entry === undefined) throw new Error(`plugin "${name}" is not known`)
     // 已经加载：enable 是幂等的，不能重复 apply（否则同一工具会被声明两次）。
     if (entry.info.status === 'loaded') return entry.info
-    const disabled = await this.readDisabled()
+    const disabled = new Set(await readDisabledList(this.home))
     const manifest = this.manifests.get(name)
     if (manifest !== undefined) {
       for (const [dependency, range] of Object.entries(manifest.dependencies)) {
@@ -778,35 +783,73 @@ export class PluginHost extends Service {
         }
       }
     }
-    this.disabled = await this.mutateDisabled((set) => set.delete(name))
+    const record = this.locked.get(name)
+    if (record !== undefined) await this.verifyInstalled(name, record)
+    this.disabled = new Set(await mutateDisabledList(this.home, (set) => { set.delete(name) }))
     const applied = await applyEntry(this.ctx, { home: this.home }, name, entry.info.path, manifest)
+    const info: PluginInfo = {
+      ...applied.info,
+      source: record === undefined ? 'dev' : 'installed',
+      ...(record === undefined ? {} : { contentHash: record.contentHash }),
+    }
     this.loaded.set(name, {
-      info: applied.info,
+      info,
       ...(applied.dispose === undefined ? {} : { dispose: applied.dispose }),
       cleanups: applied.cleanups,
       ...(applied.fiber === undefined ? {} : { fiber: applied.fiber }),
+      ...(applied.close === undefined ? {} : { close: applied.close }),
     })
-    return applied.info
+    return info
   }
 
   /**
-   * 从一个本地目录安装插件包到 `<home>/plugins/<name>`；安装后按依赖顺序重建。
-   * @param sourceDir - 含 plugin.json 的源目录。
+   * 计算一次安装计划，不修改 home；Web/CLI 可以先用它展示动作与工件身份。
+   * @param sourceDir - 含 `plugin.json` 的源目录。
+   * @param options - `replace` 允许覆盖已安装版本。
+   * @returns 安装计划。
+   */
+  async planInstall(sourceDir: string, options: InstallOptions = {}): Promise<InstallPlan> {
+    return await planInstallTransaction(this.home, sourceDir, options)
+  }
+
+  /**
+   * 从一个本地目录安装插件工件到 `<home>/plugins/<name>`。
+   *
+   * 源目录先进暂存区校验，再原子换进 live；已有版本默认拒绝，`replace` 时走
+   * 升级/降级/替换。安装后按依赖顺序重建。
+   * @param sourceDir - 含 `plugin.json` 的源目录。
+   * @param options - `replace` 允许覆盖已安装版本。
    * @returns 安装后的插件状态。
    */
-  async install(sourceDir: string): Promise<PluginInfo> {
-    const manifest = await this.readSourceManifest(sourceDir)
-    const destination = join(this.pluginsDir, manifest.name)
-    if (await pathExists(destination)) {
-      throw new Error(`plugin "${manifest.name}" is already installed at "${destination}"`)
+  async install(sourceDir: string, options: InstallOptions = {}): Promise<PluginInfo> {
+    const plan = await planInstallTransaction(this.home, sourceDir, options)
+    const name = plan.artifact.name
+    if (plan.action === 'noop') {
+      await executeInstall(this.home, plan)
+      const existing = this.loaded.get(name)
+      if (existing !== undefined) return existing.info
+      const infos = await this.load()
+      return infoOf(infos, name)
     }
-    await mkdir(this.pluginsDir, { recursive: true })
-    await cp(sourceDir, destination, { recursive: true })
-    this.disabled = await this.mutateDisabled((disabled) => disabled.delete(manifest.name))
-    const infos = await this.load()
-    const info = infos.find((entry) => entry.name === manifest.name)
-    if (info === undefined) throw new Error(`installed plugin "${manifest.name}" was not discovered`)
-    return info
+    // 先卸载旧实例，避免替换 live 目录时被已加载模块占用（尤其 Windows）。
+    if (plan.hadLive) await this.unload(name)
+    try {
+      await executeInstall(this.home, plan)
+    } catch (error) {
+      // 事务已回滚到安装前状态；重建内存表，让旧实例继续按旧工件运行。
+      await this.load()
+      throw error
+    }
+    return infoOf(await this.load(), name)
+  }
+
+  /**
+   * 升级/降级/同版本替换一个已安装插件；与安装共用同一事务。
+   * @param sourceDir - 含 `plugin.json` 的源目录。
+   * @returns 安装后的插件状态。
+   */
+  async upgrade(sourceDir: string): Promise<PluginInfo> {
+    return await this.install(sourceDir, { replace: true })
   }
 
   /**
@@ -815,18 +858,28 @@ export class PluginHost extends Service {
    * @returns 是否删除了包。
    */
   async remove(name: string): Promise<boolean> {
-    const manifest = this.manifests.get(name)
-    const entry = this.loaded.get(name)
-    if (manifest === undefined && entry?.info.kind !== 'package') return false
-    await this.unload(name)
-    const destination = join(this.pluginsDir, name)
-    if (!(await pathExists(destination))) return false
-    await rm(destination, { recursive: true, force: true })
-    this.disabled = await this.mutateDisabled((disabled) => disabled.delete(name))
-    this.manifests.delete(name)
-    this.loaded.delete(name)
+    if (this.loaded.has(name)) await this.unload(name)
+    let removed: boolean
+    try {
+      removed = await executeRemove(this.home, name)
+    } catch (error) {
+      await this.load()
+      throw error
+    }
+    if (!removed) {
+      await this.load()
+      return false
+    }
     await this.load()
     return true
+  }
+
+  /**
+   * 收敛未完成的安装/卸载事务；`load()` 会自动调用，也允许宿主显式触发。
+   * @returns 每个被收敛的事务。
+   */
+  async recover(): Promise<readonly RecoveryOutcome[]> {
+    return Object.freeze(await recoverPluginTransactions(this.home))
   }
 
   /** 卸载全部插件。 */
@@ -838,20 +891,21 @@ export class PluginHost extends Service {
   }
 
   /**
-   * 读源目录清单；目录名与清单 name 可以不同，安装后以清单 name 为准。
-   * @param sourceDir - 源目录。
-   * @returns 校验后的清单。
+   * 复核一个已安装工件与锁文件一致；不一致时拒绝启用/替换。
+   * @param name - 插件名。
+   * @param record - 锁文件条目。
    */
-  private async readSourceManifest(sourceDir: string): Promise<PluginManifest> {
-    let raw: unknown
-    try {
-      raw = JSON.parse((await readFile(join(sourceDir, 'plugin.json'), 'utf8')).replace(/^\uFEFF/, ''))
-    } catch (error) {
-      throw new Error(`cannot install plugin from "${sourceDir}": ${error instanceof Error ? error.message : String(error)}`)
+  private async verifyInstalled(name: string, record: LockedPlugin): Promise<void> {
+    const directory = join(this.pluginsDir, name)
+    if (!(await pathExists(directory))) {
+      throw new Error(`plugin "${name}" is recorded in plugins.lock.json but missing from "${this.pluginsDir}"`)
     }
-    const name = (raw as { name?: unknown } | null)?.name
-    if (typeof name !== 'string') throw new Error('plugin.json: "name" must be a non-empty string')
-    return await readPackageManifest(sourceDir, name)
+    const liveHash = await computeContentHash(directory)
+    if (liveHash !== record.contentHash) {
+      throw new Error(
+        `plugin "${name}" content hash mismatch: plugins.lock.json records ${record.contentHash} but live artifact is ${liveHash}`,
+      )
+    }
   }
 
   /** 卸载全部运行实例。 */
@@ -898,33 +952,18 @@ export class PluginHost extends Service {
     }
     return discovered
   }
+}
 
-  /** 读取禁用列表。 */
-  private async readDisabled(): Promise<Set<string>> {
-    try {
-      const parsed = JSON.parse(await readFile(join(this.home, 'plugins.json'), 'utf8')) as { disabled?: unknown }
-      return new Set(Array.isArray(parsed.disabled) ? parsed.disabled.filter((name): name is string => typeof name === 'string') : [])
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Set()
-      throw error
-    }
-  }
-
-  /**
-   * 在跨进程锁内读-改-写 `plugins.json` 的禁用列表。
-   * @param mutate - 修改集合的回调。
-   * @returns 写入后的禁用集合。
-   */
-  private async mutateDisabled(mutate: (disabled: Set<string>) => void): Promise<Set<string>> {
-    await mkdir(this.home, { recursive: true })
-    const file = join(this.home, 'plugins.json')
-    return await withFileLock(file, { waitMs: 2_000 }, async () => {
-      const disabled = await this.readDisabled()
-      mutate(disabled)
-      await writeFileAtomic(file, JSON.stringify({ disabled: [...disabled].sort() }) + '\n', { permissions: 0o644 })
-      return disabled
-    })
-  }
+/**
+ * 从加载结果里按名字取一行；取不到时明确失败。
+ * @param infos - 插件状态列表。
+ * @param name - 插件名。
+ * @returns 对应的状态。
+ */
+function infoOf(infos: readonly PluginInfo[], name: string): PluginInfo {
+  const info = infos.find((entry) => entry.name === name)
+  if (info === undefined) throw new Error(`plugin "${name}" was not discovered after loading`)
+  return info
 }
 
 /**

@@ -1,5 +1,5 @@
 ---
-description: "从会话 record 事件投影每轮摘要；老会话没有 turn/step 事件时按 user 消息回退。"
+description: "从会话 record 的生命周期事件投影每轮摘要；没有 turn/start 的日志直接报错，不按消息分轮。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-projection` 把 record 事件日志变成每轮摘要：起止 seq、输入、步数、结果、工具调用数、失败的模型尝试数、存在 usage 时的输入/输出 token 总数，以及最后一条 assistant 回复。它消费持久化的 `turn/*`、`step/*` 事件；只有消息的老会话退回按 `user/message` 分轮。每轮摘要还带一份事件切片供 UI 回放，其中已过滤掉只服务审计的 `request/snapshot`——record 里保留，切片里没有。
+`@new-harness/session-projection` 把 record 事件日志变成每轮摘要：起止 seq、输入、步数、结果、工具调用数、失败的模型尝试数、存在 usage 时的输入/输出 token 总数，以及最后一条 assistant 回复。它消费持久化的 `turn/*`、`step/*` 事件；没有 `turn/start` 的日志以点名错误拒绝，不按 user 消息分组。每轮摘要还带一份事件切片供 UI 回放，其中已过滤掉只服务审计的 `request/snapshot`——record 里保留，切片里没有。切片保留 `request/header`、工具结果、attempt 与 usage 事实，所以消费方能回放工具卡与错误，而看不到只用于重建请求的快照。
 
 ## Table of Contents
 
@@ -44,7 +44,7 @@ npm run chat -- turns <id>
 
 ## Understand the implementation
 
-只要存在 `turn/start`，投影就沿生命周期事件走：`turn/start` 打开摘要，`step/start` 记录最大 index，`step/end` 累加工具调用，`assistant/attempt` 统计失败的模型尝试，`assistant/message` 记录回复并累加 usage，`turn/end` 用 outcome 与 steps 关闭。未闭合的轮会返回 `steps`，但没有 `outcome`/`endSeq`。没有任何 `turn/start` 时，按 `user/message` 分组，并附上随后的 assistant 文本，生命周期字段留空。两条切片路径都走同一个 `uiEvents()` 过滤器，所以生命周期路径与老会话路径暴露的事件面一致。
+投影沿生命周期事件走：`turn/start` 打开摘要，`step/start` 记录最大 index，`step/end` 累加工具调用，`assistant/attempt` 统计失败的模型尝试，`assistant/message` 记录回复并累加 usage，`turn/end` 用 outcome 与 steps 关闭。未闭合的轮会返回 `steps`，但没有 `outcome`/`endSeq`。生命周期事件缺字段或字段不是数字时报出带 seq 的错误，所以坏日志直接失败，不会得到 `NaN`。第一条 `turn/start` 之前的事件不属于任何轮，也不进任何切片。
 
 ## Further Exploration
 

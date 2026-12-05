@@ -34,6 +34,133 @@ interface InlineImageCarrier {
 }
 
 /**
+ * 拒绝一个不是当前格式的附件引用。
+ *
+ * 日志只存引用（id / mediaType / size / sha256 与展示字段），不存字节或路径；
+ * 旧的内联 base64 形状在这里直接报错，不做转换。
+ * @param ref - 块上的 `attachment`。
+ * @param kind - 块类型，只用于错误信息。
+ * @param where - 事件类型，只用于错误信息。
+ */
+function assertAttachmentRef(ref: unknown, kind: string, where: string): void {
+  if (ref === null || typeof ref !== 'object' || Array.isArray(ref)) {
+    throw new Error(`${where} ${kind} block needs an attachment reference object`)
+  }
+  const value = ref as { [key: string]: unknown }
+  if (value.data !== undefined) {
+    throw new Error(`${where} ${kind} block carries inline data; the log only stores attachment references`)
+  }
+  const strings = ['id', 'mediaType', 'sha256']
+  for (const key of strings) {
+    if (typeof value[key] !== 'string' || (value[key] as string).trim() === '') {
+      throw new Error(`${where} ${kind} attachment.${key} must be a non-empty string`)
+    }
+  }
+  if (!/^[0-9a-f]{64}$/.test(value.sha256 as string)) {
+    throw new Error(`${where} ${kind} attachment.sha256 must be a 64-character hex digest`)
+  }
+  if (typeof value.size !== 'number' || !Number.isInteger(value.size) || value.size < 0) {
+    throw new Error(`${where} ${kind} attachment.size must be a non-negative integer`)
+  }
+  for (const key of ['width', 'height']) {
+    if (value[key] !== undefined && (typeof value[key] !== 'number' || !Number.isInteger(value[key]) || (value[key] as number) <= 0)) {
+      throw new Error(`${where} ${kind} attachment.${key} must be a positive integer when present`)
+    }
+  }
+  if (kind === 'file' && (typeof value.name !== 'string' || value.name === '')) {
+    throw new Error(`${where} file attachment.name must be a non-empty string`)
+  }
+  if (value.name !== undefined && typeof value.name !== 'string') {
+    throw new Error(`${where} ${kind} attachment.name must be a string when present`)
+  }
+}
+
+/**
+ * 校验消息事件的内容块；只接受文本块与引用块。
+ * @param blocks - 事件负载里的 `blocks`。
+ * @param where - 事件类型，只用于错误信息。
+ */
+function assertMessageBlocks(blocks: unknown, where: string): void {
+  if (blocks === undefined) return
+  if (!Array.isArray(blocks)) throw new Error(`${where} blocks must be an array`)
+  for (const block of blocks) {
+    if (block === null || typeof block !== 'object') {
+      throw new Error(`${where} blocks must contain objects`)
+    }
+    const value = block as { [key: string]: unknown }
+    if (value.type === 'text') {
+      if (typeof value.text !== 'string') throw new Error(`${where} text block needs a string text`)
+      continue
+    }
+    if (value.type !== 'image' && value.type !== 'file') {
+      throw new Error(`${where} block type must be "text", "image" or "file"`)
+    }
+    if (value.data !== undefined) {
+      throw new Error(`${where} ${value.type} block carries inline data; the log only stores attachment references`)
+    }
+    assertAttachmentRef(value.attachment, value.type, where)
+  }
+}
+
+/**
+ * 校验一条消息事件的负载形状（当前格式的唯一形状）。
+ *
+ * 持久化恢复与写入共用这一份：缺字段、字段类型不对、或旧的内联块都直接报错，
+ * 不补默认值、不猜内容。
+ * @param type - 事件类型。
+ * @param data - 事件负载。
+ */
+export function assertMessageEventData(type: string, data: unknown): void {
+  if (type !== 'user/message' && type !== 'assistant/message' && type !== 'tool/result') return
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error(`${type} event data must be an object`)
+  }
+  const value = data as { [key: string]: unknown }
+  if (typeof value.content !== 'string') throw new Error(`${type} event needs a string content`)
+  assertMessageBlocks(value.blocks, type)
+  if (type === 'user/message') {
+    if (value.source !== undefined && typeof value.source !== 'string') {
+      throw new Error('user/message event source must be a string when present')
+    }
+    return
+  }
+  if (type === 'tool/result') {
+    if (typeof value.callId !== 'string' || value.callId === '') {
+      throw new Error('tool/result event needs a non-empty callId')
+    }
+    if (value.isError !== undefined && typeof value.isError !== 'boolean') {
+      throw new Error('tool/result event isError must be a boolean when present')
+    }
+    return
+  }
+  if (value.toolCalls === undefined) return
+  if (!Array.isArray(value.toolCalls)) throw new Error('assistant/message toolCalls must be an array')
+  for (const call of value.toolCalls) {
+    if (call === null || typeof call !== 'object') {
+      throw new Error('assistant/message toolCalls entries must be objects')
+    }
+    const entry = call as { [key: string]: unknown }
+    if (typeof entry.callId !== 'string' || entry.callId === '') {
+      throw new Error('assistant/message toolCalls entry needs a non-empty callId')
+    }
+    if (typeof entry.name !== 'string' || entry.name === '') {
+      throw new Error('assistant/message toolCalls entry needs a non-empty name')
+    }
+    if (typeof entry.arguments !== 'string') {
+      throw new Error('assistant/message toolCalls entry needs a string arguments')
+    }
+  }
+}
+
+/**
+ * 校验一份从磁盘恢复的事件日志里所有消息事件的负载。
+ * @param events - 已按 seq 排好序的事件。
+ */
+export function assertRestoredEventData(events: readonly RecordEvent[]): void {
+  for (const event of events) assertMessageEventData(event.type, event.data)
+}
+
+/**
  * 判断一段用户消息块里是否还有未归一的内联图片。
  * @param blocks - 调用方交给同步 `append()` 的内容块。
  * @returns 存在 `{ type: 'image', data }` 块时为 true。
@@ -143,7 +270,7 @@ function builtinMessage(event: RecordEvent): Message | undefined {
       const data = event.data as { content: string; blocks?: readonly MessageBlock[] }
       return {
         role: 'user',
-        content: String(data.content),
+        content: data.content,
         ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
       }
     }
@@ -155,7 +282,7 @@ function builtinMessage(event: RecordEvent): Message | undefined {
       }
       return {
         role: 'assistant',
-        content: String(data.content),
+        content: data.content,
         ...(data.toolCalls === undefined ? {} : { toolCalls: data.toolCalls }),
         ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
       }
@@ -170,7 +297,7 @@ function builtinMessage(event: RecordEvent): Message | undefined {
       return {
         role: 'tool',
         callId: data.callId,
-        content: String(data.content),
+        content: data.content,
         ...(data.isError === true ? { isError: true } : {}),
         ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
       }
@@ -257,6 +384,7 @@ export class Record {
           + 'the log only stores attachment references',
       )
     }
+    assertMessageEventData(type, data)
     if (options.surface === 'replace') {
       const { startSeq, endSeq } = options
       if (startSeq === undefined || endSeq === undefined) {

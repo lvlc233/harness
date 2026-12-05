@@ -63,7 +63,7 @@ record.events()     // readonly RecordEvent[], frozen, in seq order
 
 `append()` 返回已提交的 `RecordEvent`，`seq` 从 0 开始连续分配，另外打一个 `time` epoch 毫秒时间戳。负载必须能无损往返 JSON：`bigint`、函数、symbol、值为 `undefined` 的字段、非有限数、环、稀疏数组空洞，以及非普通对象（`Date`、`Map`、类实例）都会以 `record event data is not lossless JSON at <path>: <reason>` 被拒绝，而被拒绝的负载什么也不会提交。
 
-除了三种消息事件，loop 还会写持久化生命周期事件：`turn/start { input, source? }`、`turn/end { steps, outcome }`、`step/start { index, phase?, node? }`、`step/end { index, toolCalls }`、`request/header { step, provider, model, tools? }` 与 `assistant/attempt { step, outcome, error? }`。`request/header.tools` 按 schema 顺序列出这一步发给模型的工具名，这一步没有工具时省略该字段——所以没有它的旧日志形状不变。`step/start.phase` 与 `step/start.node` 是历史日志可能带的可选元数据；当前 loop 不再写入。这些事件只进日志，不投影进模型历史，所以重放能重建 turn/step 边界，以及每一步的模型路由与工具面，而模型看到的内容不变。
+除了三种消息事件，loop 还会写持久化生命周期事件：`turn/start { input, source? }`、`turn/end { steps, outcome }`、`step/start { index }`、`step/end { index, toolCalls }`、`request/header { step, provider, model, tools? }` 与 `assistant/attempt { step, outcome, error? }`。`request/header.tools` 按 schema 顺序列出这一步发给模型的工具名，这一步没有工具时省略该字段。生命周期事件只记步号，不再带构成模式的 `phase` / `node`；旧日志里多出来的这些字段不被读取。这些事件只进日志，不投影进模型历史，所以重放能重建 turn/step 边界，以及每一步的模型路由与工具面，而模型看到的内容不变。
 
 任务注册表还写两条后台任务生命周期事件：`job/start { id, kind, label, startedAt, tool? }` 与 `job/end { id, status, exitCode?, endedAt, detail? }`；`status` 是 `completed`、`killed` 或 `failed`。同一 id 只有 start、没有 end 表示结算没有被记录（进程在任务结束前退出）：读日志的一方必须把它保留为**不完整历史**，不能推断完成或失败，也不能重放。逐条输出不进 record——输出环只在宿主进程内存里。
 

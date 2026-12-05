@@ -47,7 +47,8 @@ test('1) 内置模式：chat 单次推理、react 工具循环、plan-execute �
       : [],
     [['plan', 'single'], ['execute', 'tool-loop']],
   )
-  assert.equal(PLAN_EXECUTE_MODE.policies?.planning, true)
+  // 计划是独立会话策略，不是模式的默认策略：plan-execute 只由 sequence 表达。
+  assert.equal(PLAN_EXECUTE_MODE.policies, undefined)
   assert.equal(REACT_MODE.policies, undefined)
   // 三种内置模式都能通过组织方式检查。
   for (const mode of [CHAT_MODE, REACT_MODE, PLAN_EXECUTE_MODE]) assertOrganizationCapabilities(mode)

@@ -75,7 +75,7 @@ test('3) 清单校验：合法、目录名一致、坏入口与坏权限', () =>
   )
 })
 
-test('4) 未知顶层字段与 permissions 内未知字段都拒绝', () => {
+test('4) 未知顶层字段拒绝；services 合法但坏形状仍拒绝', () => {
   assert.throws(
     () => validateManifest({
       name: 'alpha',
@@ -86,13 +86,29 @@ test('4) 未知顶层字段与 permissions 内未知字段都拒绝', () => {
     }, 'alpha'),
     /unknown field "unexpectedKey"/,
   )
+  const withServices = validateManifest({
+    name: 'alpha',
+    version: '1.0.0',
+    entry: 'index.mjs',
+    permissions: { tools: [], services: ['alpha_service'] },
+  }, 'alpha')
+  assert.deepEqual(withServices.permissions.services, ['alpha_service'])
   assert.throws(
     () => validateManifest({
       name: 'alpha',
       version: '1.0.0',
       entry: 'index.mjs',
-      permissions: { tools: [], services: ['x'] },
+      permissions: { tools: [], services: ['x', 'x'] },
     }, 'alpha'),
-    /unknown field "permissions\.services"/,
+    /permissions\.services.*duplicates/,
+  )
+  assert.throws(
+    () => validateManifest({
+      name: 'alpha',
+      version: '1.0.0',
+      entry: 'index.mjs',
+      permissions: { tools: [], service: ['x'] },
+    }, 'alpha'),
+    /unknown field "permissions\.service"/,
   )
 })

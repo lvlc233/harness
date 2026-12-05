@@ -1,8 +1,8 @@
 /**
  * 会话投影：从 record 事件派生每轮的摘要，供 CLI/UI 读，而不需要重放模型历史。
  *
- * 优先使用 `turn/start` / `turn/end` / `step/*`；老会话没有这些事件时，退回
- * 按 `user/message` 分组成轮，摘要里不给出步数与结果。每轮同时带一份原始
+ * 只认当前格式的 `turn/start` / `turn/end` / `step/*` 生命周期事件；没有这些
+ * 事件的日志直接报错，不按消息分组猜一条退化时间线。每轮同时带一份原始
  * 事件切片，UI 用它重放工具卡、错误与 usage，而不是只看摘要文本。只服务审计
  * 与请求重建的事件（`request/snapshot`）留在 record 里、不进这份切片。
  *
@@ -61,13 +61,27 @@ function uiEvents(events: readonly RecordEvent[]): readonly RecordEvent[] {
 }
 
 /**
+ * 判断一个值是不是有限数字。
+ * @param value - 待判断的值。
+ * @returns 是有限数字时为 true。
+ */
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/**
  * 投影全部轮次。
+ *
+ * 当前格式只有一个入口：日志必须带 `turn/start`；缺了它就没有轮次边界，
+ * 直接报错而不是按消息猜分轮。
  * @param events - 按 seq 排序的 record 事件。
  * @returns 轮次摘要。
  */
 export function projectTurns(events: readonly RecordEvent[]): readonly TurnSummary[] {
-  const hasLifecycle = events.some((event) => event.type === 'turn/start')
-  return hasLifecycle ? projectLifecycle(events) : projectLegacy(events)
+  if (!events.some((event) => event.type === 'turn/start')) {
+    throw new Error('session projection requires turn/start events; this log has no lifecycle events')
+  }
+  return projectLifecycle(events)
 }
 
 /**
@@ -126,7 +140,10 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
       close(index - 1)
       count += 1
       from = index
-      const data = event.data as { input: string }
+      const data = event.data as { input?: unknown }
+      if (typeof data.input !== 'string') {
+        throw new Error(`session projection: turn/start at seq ${event.seq} has no input`)
+      }
       current = {
         turn: count,
         startSeq: event.seq,
@@ -141,23 +158,47 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
       continue
     }
     if (current === undefined) continue
-    if (event.type === 'step/start') current.steps = Math.max(current.steps, (event.data as { index: number }).index)
-    else if (event.type === 'step/end') current.toolCalls += (event.data as { toolCalls: number }).toolCalls
-    else if (event.type === 'assistant/attempt') current.attempts += 1
+    if (event.type === 'step/start') {
+      const data = event.data as { index?: unknown }
+      if (!isFiniteNumber(data.index)) {
+        throw new Error(`session projection: step/start at seq ${event.seq} has no numeric index`)
+      }
+      current.steps = Math.max(current.steps, data.index)
+    } else if (event.type === 'step/end') {
+      const data = event.data as { toolCalls?: unknown }
+      if (!isFiniteNumber(data.toolCalls)) {
+        throw new Error(`session projection: step/end at seq ${event.seq} has no numeric toolCalls`)
+      }
+      current.toolCalls += data.toolCalls
+    } else if (event.type === 'assistant/attempt') current.attempts += 1
     else if (event.type === 'assistant/message') {
       const data = event.data as {
-        content: string
-        usage?: { inputTokens?: number; outputTokens?: number }
+        content?: unknown
+        usage?: { inputTokens?: unknown; outputTokens?: unknown }
+      }
+      if (typeof data.content !== 'string') {
+        throw new Error(`session projection: assistant/message at seq ${event.seq} has no content`)
       }
       current.reply = data.content
       if (data.usage !== undefined) {
+        const inputTokens = data.usage.inputTokens ?? 0
+        const outputTokens = data.usage.outputTokens ?? 0
+        if (!isFiniteNumber(inputTokens) || !isFiniteNumber(outputTokens)) {
+          throw new Error(`session projection: assistant/message at seq ${event.seq} has non-numeric usage`)
+        }
         current.usageSeen = true
-        current.inputTokens += data.usage.inputTokens ?? 0
-        current.outputTokens += data.usage.outputTokens ?? 0
+        current.inputTokens += inputTokens
+        current.outputTokens += outputTokens
       }
     }
     else if (event.type === 'turn/end') {
-      const data = event.data as { steps: number; outcome: TurnSummary['outcome'] }
+      const data = event.data as { steps?: unknown; outcome?: unknown }
+      if (!isFiniteNumber(data.steps)) {
+        throw new Error(`session projection: turn/end at seq ${event.seq} has no numeric steps`)
+      }
+      if (data.outcome !== 'completed' && data.outcome !== 'failed' && data.outcome !== 'cancelled') {
+        throw new Error(`session projection: turn/end at seq ${event.seq} has an invalid outcome`)
+      }
       current.outcome = data.outcome
       current.endSeq = event.seq
       current.steps = Math.max(current.steps, data.steps)
@@ -166,43 +207,4 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
   }
   close(events.length - 1)
   return Object.freeze(turns)
-}
-
-/**
- * 老会话没有 turn 事件：按 user/message 分轮，事件切到下一条 user/message 之前。
- * @param events - record 事件。
- * @returns 轮次摘要。
- */
-function projectLegacy(events: readonly RecordEvent[]): readonly TurnSummary[] {
-  const drafts: Array<{
-    turn: number
-    startSeq: number
-    input: string
-    reply?: string
-    from: number
-    to: number
-  }> = []
-  for (let index = 0; index < events.length; index += 1) {
-    const event = events[index]!
-    if (event.type === 'user/message') {
-      // 上一条 user/message 之后的事件属于上一轮；第一条之前的日志没有归属，丢掉。
-      if (drafts.length > 0) drafts.at(-1)!.to = index - 1
-      drafts.push({
-        turn: drafts.length + 1,
-        startSeq: event.seq,
-        input: (event.data as { content: string }).content,
-        from: index,
-        to: events.length - 1,
-      })
-    } else if (event.type === 'assistant/message' && drafts.length > 0) {
-      drafts.at(-1)!.reply = (event.data as { content: string }).content
-    }
-  }
-  return Object.freeze(drafts.map((draft) => Object.freeze({
-    turn: draft.turn,
-    startSeq: draft.startSeq,
-    input: draft.input,
-    ...(draft.reply === undefined ? {} : { reply: draft.reply }),
-    events: Object.freeze(uiEvents(events.slice(draft.from, draft.to + 1))),
-  })))
 }

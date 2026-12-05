@@ -156,3 +156,24 @@ test('5) 按 id 可在任意层级查找 span', () => {
   assert.equal(findSpan(tree, 'missing'), undefined)
   assert.equal(findSpan(tree, undefined), undefined)
 })
+
+test('6) 旧 phase/node 与 synthetic/implicit 属性不进入详情，也不影响 step 标签', () => {
+  // 旧日志可能带着这些字段；前端契约是不读、不展示，也不据此合成 step。
+  const legacyStep = {
+    ...step('step-1', { step: 1 }),
+    phase: 'think',
+    node: 'node-1',
+    attributes: { step: 1, phase: 'think', node: 'node-1', synthetic: true, implicit: true },
+  } as unknown as HarnessTraceStep
+  const rows = flattenTrace([turn('turn-1', { steps: [legacyStep] })])
+  assert.deepEqual(rows.map((row) => row.label), ['turn-1', 'step 1'])
+
+  const labels = detailOf(legacyStep).map((row) => row.label)
+  for (const legacy of ['phase', 'node', 'synthetic', 'implicit']) {
+    assert.equal(labels.includes(legacy), false, `详情不应展示旧字段 ${legacy}`)
+  }
+  // 当前事实仍然在：类别/状态/seq/步号/模型与工具计数。
+  for (const label of ['类别', '状态', 'seq', '步号', '模型调用', '工具调用']) {
+    assert.equal(labels.includes(label), true, `详情缺少当前字段 ${label}`)
+  }
+})

@@ -35,7 +35,7 @@ export const REACT_MODE: AgentMode = Object.freeze({
   organization: Object.freeze({ kind: 'tool-loop' }),
 })
 
-/** 计划后执行：先单次推理产出计划，再进入工具循环执行；默认进入计划策略。 */
+/** 计划后执行：先单次推理产出计划，再进入工具循环执行；计划只是阶段，不是会话策略。 */
 export const PLAN_EXECUTE_MODE: AgentMode = Object.freeze({
   id: 'plan-execute',
   description: 'Sequence: one planning inference without tools, then a tool loop that executes the plan.',
@@ -51,7 +51,6 @@ export const PLAN_EXECUTE_MODE: AgentMode = Object.freeze({
       Object.freeze({ id: 'execute', organization: Object.freeze({ kind: 'tool-loop' }) }),
     ]),
   }),
-  policies: Object.freeze({ planning: true }),
 })
 
 /** 全部内置模式，按 id 排序。 */

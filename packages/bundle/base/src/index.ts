@@ -344,6 +344,20 @@ export async function composeHarness(
 }
 
 /**
+ * 模式是否有能调用工具的阶段。
+ *
+ * 计划策略要求模型能调 `exit_plan`，所以只有 `tool-loop` 组织、或至少一个
+ * 阶段是 `tool-loop` 的 `sequence` 才能开计划；纯 `single` 组织没有工具面。
+ * @param mode - 已解析的模式。
+ * @returns 存在工具循环阶段时为 true。
+ */
+function allowsToolLoop(mode: AgentMode): boolean {
+  if (mode.organization.kind === 'tool-loop') return true
+  if (mode.organization.kind === 'single') return false
+  return mode.organization.phases.some((phase) => phase.organization.kind === 'tool-loop')
+}
+
+/**
  * 校验一次模型选择，返回规范化副本。
  *
  * 校验放在组装层而不是 loop 里，是为了让 `selectModel()` 的调用方立刻拿到明确
@@ -425,10 +439,17 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
   // 计划服务由 core 的 planning 行提供；profile 用 compose 删掉那行时缺席，
   // 此时 Harness 仍可使用，只是没有计划（getter false、setPlanning 报错）。
   const planningService = ctx.get('planning')
-  // 计划是策略，不是模式：会话头明确写过 true/false 时以它为准（resume 保留
-  // 用户选择）；从未写过时由模式的 policies.planning 决定初始值。
+  // 计划是独立会话策略，不是模式：会话头明确写过 true/false 时以它为准（resume
+  // 保留用户选择）；从未写过时由模式的 policies.planning 决定初始值。策略要求
+  // 模型能调 exit_plan，所以没有任何 tool-loop 阶段的模式（chat 这种 single）
+  // 不能带 planning 启动。
   const initialPlanning = composed.input.state.planning
     ?? mode.policies?.planning === true
+  if (initialPlanning && !allowsToolLoop(mode)) {
+    throw new Error(
+      `planning is active but agent mode "${mode.id}" has no tool-loop phase; exit_plan cannot be called in a single-only organization`,
+    )
+  }
   planningService?.attach(opened.sessionId, initialPlanning)
   // 会话级模型选择：恢复出来的选择优先带推理力度，但显式生成参数在场时以它为准。
   const persisted = composed.input.state.sessionModel
@@ -507,6 +528,13 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     setPlanning: async (active: boolean): Promise<boolean> => {
       if (planningService === undefined) {
         throw new Error('planning is not available in this harness (the planning row is not mounted)')
+      }
+      // 计划策略要求模型能调 exit_plan；single-only 模式没有工具面，开了也执行
+      // 不了，直接拒绝而不是让下一次请求带着一条无法执行的策略。
+      if (active && !allowsToolLoop(mode)) {
+        throw new Error(
+          `planning requires a tool-loop phase; agent mode "${mode.id}" has none (exit_plan cannot be called)`,
+        )
       }
       return await planningService.set(active)
     },

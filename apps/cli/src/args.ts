@@ -170,9 +170,7 @@ export interface RunArgs {
 export interface ForkArgs {
   readonly command: 'fork'
   readonly sessionId: string
-  /** 旧口径：复制到该 seq 之前（不含）。 */
-  readonly at?: number
-  /** 新口径：复制该 seq 前缀（含切点），可落在开放轮次中间。 */
+  /** 复制该 seq 前缀（含切点），可落在开放轮次中间。 */
   readonly seq?: number
   readonly home?: string
   readonly profile?: string
@@ -484,7 +482,6 @@ Fork options:
   --home <dir>        base harness home (default: .harness)
   --profile <name>    profile whose data root to read (default: default)
   --seq <seq>         copy the event prefix through this seq, inclusive (may cut inside an open turn)
-  --at <seq>          legacy: copy events before this seq (default: after last turn/end)
 
 Settings options:
   --home <dir>        base harness home (default: .harness)

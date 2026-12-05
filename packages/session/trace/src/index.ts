@@ -9,23 +9,17 @@
  * 的老会话退化成按 `user/message` 分轮、每条模型回复合成一个 step。
  *
  * 这里只读事件、不碰 record 服务；输入是 `readSessionEvents()` 的返回值或任何
- * 同形状的数组。
+ * 同形状的数组。模式组织方式（single / tool-loop / sequence）不在这里投影：
+ * trace 只认 turn/step/model/tool，没有节点、边或 phase 归属。
  *
  * @module @new-harness/session-trace
  */
 
-import type { RecordEvent, RecordEventMap } from '@new-harness/record'
+import type { RecordEvent } from '@new-harness/record'
 import { readSessionEvents } from '@new-harness/session-persistence-jsonl'
 
 /** 一个 span 的类别。 */
 export type SpanKind = 'turn' | 'step' | 'model' | 'tool'
-
-/**
- * 构成模式里的节点类型：一次思考（`think`）、ReAct 工具循环（`react`）或决策门（`gate`）。
- *
- * 取值直接取自 record 的 `step/start.phase` 契约，避免两处各写一份联合类型。
- */
-export type StepPhase = NonNullable<RecordEventMap['step/start']['phase']>
 
 /**
  * span 状态。
@@ -87,15 +81,6 @@ export interface StepTrace extends TraceSpan {
   readonly kind: 'step'
   /** 1-based 步号；老会话按合成顺序生成。 */
   readonly step: number
-  /**
-   * 这一步属于构成模式的哪种节点。
-   *
-   * 来自 `step/start.phase`；老日志、缺 `step/start` 的隐式步与合成步都没有这个事实，
-   * 因此省略而不是填一个默认值。
-   */
-  readonly phase?: StepPhase
-  /** 骨架节点 id，来自 `step/start.node`；缺失条件同 {@link StepTrace.phase}。 */
-  readonly node?: string
   /** 这一步的模型调用，按发生顺序。 */
   readonly models: readonly ModelSpan[]
   /** 这一步请求的工具调用，按发生顺序。 */
@@ -148,8 +133,6 @@ interface StepDraft {
   id: string
   step: number
   name: string
-  phase?: StepPhase
-  node?: string
   startSeq: number
   startAt: number
   endSeq?: number
@@ -173,24 +156,6 @@ interface TurnDraft {
   attributes: Record<string, string | number | boolean>
   outcome?: TurnOutcome
   steps: StepDraft[]
-}
-
-/**
- * 从 `step/start` 的负载里取构成节点信息。
- *
- * 只认字符串事实：老日志没有这两个字段，缺了就省略，不补默认节点；非字符串的
- * 负载（坏日志）同样当作没有。未知的 `phase` 文本原样保留，它是日志里的证据，
- * 不该在读侧被悄悄丢掉。
- * @param data - `step/start` 的负载。
- * @returns 可写进 step 的 `phase`/`node`。
- */
-function stepFactsOf(data: unknown): { readonly phase?: StepPhase; readonly node?: string } {
-  if (data === null || typeof data !== 'object') return {}
-  const { phase, node } = data as { phase?: unknown; node?: unknown }
-  return {
-    ...(typeof phase === 'string' && phase !== '' ? { phase: phase as StepPhase } : {}),
-    ...(typeof node === 'string' && node !== '' ? { node } : {}),
-  }
 }
 
 /**
@@ -352,8 +317,6 @@ function freezeStep(draft: StepDraft): StepTrace {
     id: draft.id,
     name: draft.name,
     step: draft.step,
-    ...(draft.phase === undefined ? {} : { phase: draft.phase }),
-    ...(draft.node === undefined ? {} : { node: draft.node }),
     startSeq: draft.startSeq,
     ...(draft.endSeq === undefined ? {} : { endSeq: draft.endSeq }),
     startAt: draft.startAt,
@@ -412,27 +375,26 @@ function statusOfOutcome(outcome: TurnOutcome): SpanStatus {
 }
 
 /**
- * 在一轮里找还没收到结果的工具 span，按 callId 匹配；没有 callId 时取最早的。
+ * 在一轮里找还没收到结果的工具 span，按 callId 匹配。
  *
  * 以 `endSeq === undefined` 作为“没有结果”的标记，所以被父 span 提前收尾的
  * 调用仍能在结果晚到时补上真正的结束事件。
  * @param turn - 当前轮；没有轮时为 undefined。
- * @param callId - 结果事件带的调用 id，可缺省。
+ * @param callId - 结果事件带的调用 id。
  * @returns 命中的工具草稿；没有可配对项时为 undefined。
  */
-function findOpenTool(turn: TurnDraft | undefined, callId: string | undefined): ToolDraft | undefined {
+function findOpenTool(turn: TurnDraft | undefined, callId: string): ToolDraft | undefined {
   if (turn === undefined) return undefined
-  const open = turn.steps.flatMap((step) => step.tools).filter((tool) => tool.endSeq === undefined)
-  if (callId !== undefined) return open.find((tool) => tool.callId === callId)
-  return open[0]
+  return turn.steps
+    .flatMap((step) => step.tools)
+    .find((tool) => tool.endSeq === undefined && tool.callId === callId)
 }
 
 /**
  * 用生命周期事件投影。
  *
- * 规则：`turn/start` 开轮、`turn/end` 收轮；`step/start` 开步并记下它声明的
- * `phase`/`node`（构成模式的节点类型与 id），`step/end` 收步；`request/header`
- * 开一次模型 span，`assistant/message` 或
+ * 规则：`turn/start` 开轮、`turn/end` 收轮；`step/start` 开步与 `step/end` 收步；
+ * `request/header` 开一次模型 span，`assistant/message` 或
  * `assistant/attempt` 收它；工具 span 从带 `toolCalls` 的 assistant 消息开始，
  * 由配对的 `tool/result` 结束。重复的开轮/开步先给旧 span 收尾；到日志末尾仍
  * 开着的 span 以最后一条事件的时间收尾并标 `running`，`endSeq` 留空。
@@ -474,32 +436,28 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
   /**
    * 开一个 step 草稿。
    * @param owner - 所属轮次。
-   * @param rawIndex - 事件声明的 1-based 步号；无效时按顺序生成。
+   * @param rawIndex - 事件声明的 1-based 步号。
    * @param seq - 起点 seq。
    * @param at - 起点时间。
-   * @param facts - 构成节点信息；隐式步没有这些事实。
    * @param attributes - 额外属性。
    * @returns 新草稿。
    */
   const openStep = (
     owner: TurnDraft,
-    rawIndex: unknown,
+    rawIndex: number,
     seq: number,
     at: number,
-    facts: { readonly phase?: StepPhase; readonly node?: string } = {},
     attributes: Record<string, string | number | boolean> = {},
   ): StepDraft => {
     const draft: StepDraft = {
       id: `${owner.id}/step-${owner.steps.length + 1}`,
-      step: isFiniteNumber(rawIndex) ? rawIndex : owner.steps.length + 1,
-      name: `step ${isFiniteNumber(rawIndex) ? rawIndex : owner.steps.length + 1}`,
-      ...(facts.phase === undefined ? {} : { phase: facts.phase }),
-      ...(facts.node === undefined ? {} : { node: facts.node }),
+      step: rawIndex,
+      name: `step ${rawIndex}`,
       startSeq: seq,
       startAt: at,
       endAt: at,
       status: 'running',
-      attributes: { step: isFiniteNumber(rawIndex) ? rawIndex : owner.steps.length + 1, ...attributes },
+      attributes: { step: rawIndex, ...attributes },
       models: [],
       tools: [],
     }
@@ -603,14 +561,18 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
   }
 
   /**
-   * 拿到当前 step；事件落在轮内但缺 `step/start` 时补一个隐式 step。
-   * @param seq - 事件 seq。
-   * @param at - 事件时间。
-   * @returns 当前 step；不在轮内时为 undefined。
+   * 要求当前有一个打开的 step。
+   *
+   * 当前格式每一步都先写 `step/start`；缺了它就是日志不完整，直接报错，不合成
+   * 隐式步、也不把这一步的事实挂到别处。
+   * @param seq - 触发事件的 seq。
+   * @param type - 触发事件类型。
+   * @returns 当前 step。
    */
-  const ensureStep = (seq: number, at: number): StepDraft | undefined => {
-    if (turn === undefined) return undefined
-    if (step === undefined) step = openStep(turn, turn.steps.length + 1, seq, at, {}, { implicit: true })
+  const requireStep = (seq: number, type: string): StepDraft => {
+    if (step === undefined) {
+      throw new Error(`session trace: ${type} at seq ${seq} has no open step/start`)
+    }
     return step
   }
 
@@ -643,24 +605,32 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
       turns.push(turn)
       continue
     }
-    // 轮外的事件不参与树的形状（例如日志开头没有 turn/start 的残留）。
-    if (turn === undefined) continue
+    if (turn === undefined) {
+      // 轮外只忽略不参与树的审计/后台事件；树相关事件出现在轮外说明日志顺序
+      // 已经不完整，直接报错。
+      if (
+        event.type === 'step/start' || event.type === 'request/header'
+        || event.type === 'assistant/message' || event.type === 'assistant/attempt'
+        || event.type === 'tool/result' || event.type === 'step/end' || event.type === 'turn/end'
+      ) {
+        throw new Error(`session trace: ${event.type} at seq ${seq} is outside any turn/start..turn/end`)
+      }
+      continue
+    }
 
     if (event.type === 'step/start') {
       // 上一步没有 step/end：在它的最后一条事件处收尾。
       if (step !== undefined) closeStep(undefined, boundary(index).at, 'running', 'running')
-      step = openStep(
-        turn,
-        (event.data as { index?: unknown }).index,
-        seq,
-        at,
-        stepFactsOf(event.data),
-      )
+      const rawIndex = (event.data as { index?: unknown }).index
+      if (!isFiniteNumber(rawIndex) || rawIndex <= 0) {
+        throw new Error(`session trace: step/start at seq ${seq} has no valid step index`)
+      }
+      step = openStep(turn, rawIndex, seq, at)
       continue
     }
 
     if (event.type === 'request/header') {
-      const owner = ensureStep(seq, at)
+      const owner = requireStep(seq, event.type)
       if (owner === undefined) continue
       const data = event.data as {
         step?: unknown
@@ -683,14 +653,15 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
     }
 
     if (event.type === 'assistant/message') {
-      const owner = ensureStep(seq, at)
-      if (owner === undefined) continue
+      const owner = requireStep(seq, event.type)
       const data = event.data as {
         content?: unknown
         toolCalls?: readonly { callId?: unknown; name?: unknown; arguments?: unknown }[]
         usage?: { inputTokens?: unknown; outputTokens?: unknown }
       }
-      if (model === undefined) openModel(owner, owner.startSeq, owner.startAt, 'model', {})
+      if (model === undefined) {
+        throw new Error(`session trace: assistant/message at seq ${seq} has no preceding request/header`)
+      }
       closeModel(seq, at, 'ok', {
         ...(typeof data.content === 'string' ? { contentLength: data.content.length } : {}),
         ...(isFiniteNumber(data.usage?.inputTokens) ? { inputTokens: data.usage.inputTokens } : {}),
@@ -699,16 +670,20 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
       for (const call of Array.isArray(data.toolCalls) ? data.toolCalls : []) {
         toolSequence += 1
         const callId = typeof call.callId === 'string' ? call.callId : undefined
+        const name = typeof call.name === 'string' ? call.name : undefined
+        if (callId === undefined || name === undefined) {
+          throw new Error(`session trace: assistant/message at seq ${seq} has a tool call without callId or name`)
+        }
         owner.tools.push({
-          id: `${owner.id}/tool-${callId ?? toolSequence}`,
-          name: typeof call.name === 'string' ? call.name : 'tool',
-          ...(callId === undefined ? {} : { callId }),
+          id: `${owner.id}/tool-${callId}`,
+          name,
+          callId,
           startSeq: seq,
           startAt: at,
           endAt: at,
           status: 'running',
           attributes: {
-            ...(callId === undefined ? {} : { callId }),
+            callId,
             ...(typeof call.arguments === 'string' ? { arguments: call.arguments } : {}),
           },
         })
@@ -717,10 +692,11 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
     }
 
     if (event.type === 'assistant/attempt') {
-      const owner = ensureStep(seq, at)
-      if (owner === undefined) continue
+      requireStep(seq, event.type)
       const data = event.data as { outcome?: unknown; error?: unknown }
-      if (model === undefined) openModel(owner, owner.startSeq, owner.startAt, 'model', {})
+      if (model === undefined) {
+        throw new Error(`session trace: assistant/attempt at seq ${seq} has no preceding request/header`)
+      }
       closeModel(seq, at, data.outcome === 'cancelled' ? 'cancelled' : 'error', {
         ...(typeof data.error === 'string' ? { error: data.error } : {}),
       })
@@ -730,6 +706,9 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
     if (event.type === 'tool/result') {
       const data = event.data as { callId?: unknown; content?: unknown; isError?: unknown }
       const callId = typeof data.callId === 'string' ? data.callId : undefined
+      if (callId === undefined) {
+        throw new Error(`session trace: tool/result at seq ${seq} has no callId`)
+      }
       const target = findOpenTool(turn, callId)
       const status: SpanStatus = data.isError === true ? 'error' : 'ok'
       if (target !== undefined) {
@@ -743,20 +722,19 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
         continue
       }
       // 没有对应请求的结果：单独成一个 span，不丢日志里的证据。
-      const owner = ensureStep(seq, at)
-      if (owner === undefined) continue
+      const owner = requireStep(seq, event.type)
       toolSequence += 1
       owner.tools.push({
         id: `${owner.id}/tool-result-${toolSequence}`,
         name: 'tool',
-        ...(callId === undefined ? {} : { callId }),
+        callId,
         startSeq: seq,
         startAt: at,
         endSeq: seq,
         endAt: at,
         status,
         attributes: {
-          ...(callId === undefined ? {} : { callId }),
+          callId,
           ...(data.isError === true ? { isError: true } : {}),
           ...(typeof data.content === 'string' ? { contentLength: data.content.length } : {}),
         },
@@ -765,7 +743,9 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
     }
 
     if (event.type === 'step/end') {
-      if (step === undefined) continue
+      if (step === undefined) {
+        throw new Error(`session trace: step/end at seq ${seq} has no open step/start`)
+      }
       // step/end 是这一步的明确收尾；没等到结果的调用仍算没有结束事件。
       closeStep(seq, at, 'ok', 'running')
       continue
@@ -787,273 +767,22 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
 }
 
 /**
- * 老会话没有生命周期事件：按 `user/message` 分轮，每条 assistant 回复合成一步。
- *
- * 合成 step 的起点取它之前最后一条事件（回复自身的到达时间当终点）；工具
- * 调用从带 `toolCalls` 的回复开始、到结果结束。轮次没有 `turn/end`，所以
- * `endSeq` 留空，状态按日志形状推断：最后一条 assistant 没有请求工具即视为
- * 正常结束，否则视为没有收尾。
- * @param events - 已排序事件。
- * @param times - 与事件等长的时间。
- * @returns 轮次树。
- */
-function projectLegacy(events: readonly RecordEvent[], times: readonly number[]): readonly TurnTrace[] {
-  const turns: TurnDraft[] = []
-  let turn: TurnDraft | undefined
-  /** 最后一条 assistant 是否还在等工具结果。 */
-  let pendingCalls = false
-  /** 本轮是否见过 assistant 回复。 */
-  let replies = 0
-  /** 本轮最后一次失败/取消的尝试。 */
-  let failure: SpanStatus | undefined
-  let toolSequence = 0
-
-  /**
-   * 取某个下标的事件时间。
-   * @param index - 数组下标。
-   * @returns 时间。
-   */
-  const timeAt = (index: number): number => times[index] ?? 0
-
-  /**
-   * 取某个下标的事件 seq。
-   * @param index - 数组下标。
-   * @returns 序号。
-   */
-  const seqAt = (index: number): number => seqOf(events[index]!, index)
-
-  /**
-   * 收尾当前轮：未拿到结果的工具 span 与末尾 step 一起标 running。
-   *
-   * 老会话没有 `turn/end`，所以这里不写 `endSeq`；轮次状态按日志形状推断。
-   * @param at - 收尾时间。
-   */
-  const closeLegacyTurn = (at: number): void => {
-    if (turn === undefined) return
-    let openTools = false
-    for (const step of turn.steps) {
-      for (const tool of step.tools) {
-        if (tool.endSeq !== undefined) continue
-        openTools = true
-        tool.endAt = at
-        tool.status = 'running'
-      }
-    }
-    const lastStep = turn.steps.at(-1)
-    if (lastStep !== undefined) {
-      lastStep.endAt = Math.max(lastStep.endAt, at)
-      if (lastStep.tools.some((tool) => tool.endSeq === undefined)) lastStep.status = 'running'
-    }
-    turn.endAt = at
-    if (failure !== undefined) turn.status = failure
-    else turn.status = replies > 0 && !pendingCalls && !openTools ? 'ok' : 'running'
-    turn = undefined
-    pendingCalls = false
-    replies = 0
-    failure = undefined
-  }
-
-  /**
-   * 在当前轮里新加一个合成 step；老会话的每条 assistant 回复各占一步。
-   * @param owner - 所属轮次。
-   * @param seq - 起点 seq。
-   * @param at - 起点时间。
-   * @returns 新草稿。
-   */
-  const addLegacyStep = (owner: TurnDraft, seq: number, at: number): StepDraft => {
-    const index = owner.steps.length + 1
-    const draft: StepDraft = {
-      id: `${owner.id}/step-${index}`,
-      step: index,
-      name: `step ${index}`,
-      startSeq: seq,
-      startAt: at,
-      endAt: at,
-      status: 'running',
-      attributes: { step: index, synthetic: true },
-      models: [],
-      tools: [],
-    }
-    owner.steps.push(draft)
-    return draft
-  }
-
-  /**
-   * 拿到当前轮里可挂工具 span 的 step；没有就补一个合成 step。
-   * @param owner - 所属轮次。
-   * @param seq - 起点 seq。
-   * @param at - 起点时间。
-   * @returns step。
-   */
-  const ensureLegacyStep = (owner: TurnDraft, seq: number, at: number): StepDraft =>
-    owner.steps.at(-1) ?? addLegacyStep(owner, seq, at)
-
-  for (let index = 0; index < events.length; index += 1) {
-    const event = events[index]!
-    const seq = seqAt(index)
-    const at = timeAt(index)
-
-    if (event.type === 'user/message') {
-      if (turn !== undefined) closeLegacyTurn(index > 0 ? timeAt(index - 1) : at)
-      const turnNumber = turns.length + 1
-      const data = event.data as { content?: unknown }
-      turn = {
-        id: `turn-${turnNumber}`,
-        turn: turnNumber,
-        name: `turn ${turnNumber}`,
-        startSeq: seq,
-        startAt: at,
-        endAt: at,
-        status: 'running',
-        attributes: {
-          ...(typeof data.content === 'string' ? { input: oneLine(data.content) } : {}),
-        },
-        steps: [],
-      }
-      turns.push(turn)
-      pendingCalls = false
-      replies = 0
-      failure = undefined
-      continue
-    }
-    // 第一条用户消息之前的事件没有归属，丢掉。
-    if (turn === undefined) continue
-
-    if (event.type === 'assistant/message') {
-      const data = event.data as {
-        content?: unknown
-        toolCalls?: readonly { callId?: unknown; name?: unknown; arguments?: unknown }[]
-        usage?: { inputTokens?: unknown; outputTokens?: unknown }
-      }
-      const startSeq = index > 0 ? seqAt(index - 1) : seq
-      const startAt = index > 0 ? timeAt(index - 1) : at
-      const owner = addLegacyStep(turn, startSeq, startAt)
-      // 老会话没有 step/start：回复本身就当作这一步的结束。
-      owner.endSeq = seq
-      owner.endAt = at
-      owner.status = 'ok'
-      const modelDraft: ModelDraft = {
-        id: `${owner.id}/model-1`,
-        name: 'model',
-        startSeq: owner.startSeq,
-        startAt: owner.startAt,
-        endSeq: seq,
-        endAt: at,
-        status: 'ok',
-        attributes: {
-          step: owner.step,
-          ...(typeof data.content === 'string' ? { contentLength: data.content.length } : {}),
-          ...(isFiniteNumber(data.usage?.inputTokens) ? { inputTokens: data.usage.inputTokens } : {}),
-          ...(isFiniteNumber(data.usage?.outputTokens) ? { outputTokens: data.usage.outputTokens } : {}),
-        },
-      }
-      owner.models.push(modelDraft)
-      const calls = Array.isArray(data.toolCalls) ? data.toolCalls : []
-      for (const call of calls) {
-        toolSequence += 1
-        const callId = typeof call.callId === 'string' ? call.callId : undefined
-        owner.tools.push({
-          id: `${owner.id}/tool-${callId ?? toolSequence}`,
-          name: typeof call.name === 'string' ? call.name : 'tool',
-          ...(callId === undefined ? {} : { callId }),
-          startSeq: seq,
-          startAt: at,
-          endAt: at,
-          status: 'running',
-          attributes: {
-            ...(callId === undefined ? {} : { callId }),
-            ...(typeof call.arguments === 'string' ? { arguments: call.arguments } : {}),
-          },
-        })
-      }
-      replies += 1
-      pendingCalls = calls.length > 0
-      failure = undefined
-      continue
-    }
-
-    if (event.type === 'assistant/attempt') {
-      const data = event.data as { outcome?: unknown; error?: unknown }
-      const startSeq = index > 0 ? seqAt(index - 1) : seq
-      const startAt = index > 0 ? timeAt(index - 1) : at
-      const status: SpanStatus = data.outcome === 'cancelled' ? 'cancelled' : 'error'
-      const owner = addLegacyStep(turn, startSeq, startAt)
-      owner.endSeq = seq
-      owner.endAt = at
-      owner.status = status
-      owner.models.push({
-        id: `${owner.id}/model-1`,
-        name: 'model',
-        startSeq,
-        startAt,
-        endSeq: seq,
-        endAt: at,
-        status,
-        attributes: {
-          step: owner.step,
-          ...(typeof data.error === 'string' ? { error: data.error } : {}),
-        },
-      })
-      failure = status
-      pendingCalls = false
-      continue
-    }
-
-    if (event.type === 'tool/result') {
-      const data = event.data as { callId?: unknown; content?: unknown; isError?: unknown }
-      const callId = typeof data.callId === 'string' ? data.callId : undefined
-      const target = findOpenTool(turn, callId)
-      const status: SpanStatus = data.isError === true ? 'error' : 'ok'
-      if (target !== undefined) {
-        target.endSeq = seq
-        target.endAt = at
-        target.status = status
-        Object.assign(target.attributes, {
-          ...(data.isError === true ? { isError: true } : {}),
-          ...(typeof data.content === 'string' ? { contentLength: data.content.length } : {}),
-        })
-        continue
-      }
-      const owner = ensureLegacyStep(turn, seq, at)
-      if (owner === undefined) continue
-      toolSequence += 1
-      owner.tools.push({
-        id: `${owner.id}/tool-result-${toolSequence}`,
-        name: 'tool',
-        ...(callId === undefined ? {} : { callId }),
-        startSeq: seq,
-        startAt: at,
-        endSeq: seq,
-        endAt: at,
-        status,
-        attributes: {
-          ...(callId === undefined ? {} : { callId }),
-          ...(data.isError === true ? { isError: true } : {}),
-          ...(typeof data.content === 'string' ? { contentLength: data.content.length } : {}),
-        },
-      })
-    }
-  }
-
-  if (turn !== undefined) closeLegacyTurn(timeAt(events.length - 1))
-
-  return Object.freeze(turns.map(freezeTurn))
-}
-
-/**
  * 从 record 事件投影 span 树。
  *
  * 纯函数：输入数组不被修改，输出全部冻结；同一份日志重复调用得到相等结果。
- * 有 `turn/start` 时走生命周期投影，否则走老会话退化投影。
+ * 只接受当前格式：日志里没有 `turn/start` 就没有轮次边界，直接报错而不是
+ * 拿消息猜一个退化时间线。
  * @param events - record 事件；允许乱序，seq 完整时先按 seq 排序。
  * @returns 轮次树，按事件顺序。
  */
 export function buildTrace(events: readonly RecordEvent[]): readonly TurnTrace[] {
   const ordered = orderEvents(events)
   if (ordered.length === 0) return Object.freeze([])
+  if (!ordered.some((event) => event.type === 'turn/start')) {
+    throw new Error('session trace requires turn/start events; this log has no lifecycle events')
+  }
   const times = resolveTimes(ordered)
-  const hasLifecycle = ordered.some((event) => event.type === 'turn/start')
-  return hasLifecycle ? projectLifecycle(ordered, times) : projectLegacy(ordered, times)
+  return projectLifecycle(ordered, times)
 }
 
 /**
@@ -1079,9 +808,8 @@ function formatDuration(durationMs: number): string {
 /**
  * 把轮次树渲染成缩进文本树，供 CLI 直接打印。
  *
- * 每行是 `名字  状态  时长  事实`；step 行在日志带 `step/start.phase`/`node` 时
- * 追加 `node=` 与 `phase=`（老日志没有就不写），模型 span 带 token 用量，工具
- * span 带 `callId`，turn 行带 `steps/tools/models` 计数。空数组返回空串。
+ * 每行是 `名字  状态  时长  事实`；模型 span 带 token 用量，工具 span 带
+ * `callId`，turn 行带 `steps/tools/models` 计数。空数组返回空串。
  * @param turns - {@link buildTrace} 的返回值。
  * @returns 多行文本，不含结尾换行。
  */
@@ -1093,10 +821,8 @@ export function renderTrace(turns: readonly TurnTrace[]): string {
       + `  steps=${turn.steps.length} tools=${turn.toolCount} models=${turn.modelCalls}`,
     )
     for (const step of turn.steps) {
-      const node = step.node === undefined ? '' : `  node=${step.node}`
-      const phase = step.phase === undefined ? '' : `  phase=${step.phase}`
       lines.push(
-        `  ${step.name}  ${step.status}  ${formatDuration(step.durationMs)}  tools=${step.tools.length}${node}${phase}`,
+        `  ${step.name}  ${step.status}  ${formatDuration(step.durationMs)}  tools=${step.tools.length}`,
       )
       for (const model of step.models) {
         const tokens = model.attributes.inputTokens !== undefined && model.attributes.outputTokens !== undefined

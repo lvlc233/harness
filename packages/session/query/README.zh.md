@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-query` 导出 `searchSessions(home, query, options)`。它直接读 `sessions/*.jsonl` 与标题旁路文件，匹配显式标题和 user/assistant/tool 结果文本，返回 `{ sessionId, title?, matches: [{ seq, type, snippet }], updatedAt?, skippedLines?, error? }`。不创建 context/record，也不维护索引。
+`@new-harness/session-query` 导出 `searchSessions(home, query, options)`。它把 `sessions/*.jsonl` 解析成按 home 懒加载的内存索引，匹配会话 header 的标题与 user/assistant/tool 结果文本，返回 `{ sessionId, title?, matches: [{ seq, type, snippet }], updatedAt?, skippedLines?, error? }`。索引按单个文件的 `mtime + size` 失效：重复查询只 `stat` 文件，只有变化的文件才重新解析。不创建 context/record，索引也从不落盘。
 
 ## Table of Contents
 
@@ -34,11 +34,15 @@ const results = await searchSessions(home, 'needle', { limit: 50 })
 
 选项：`limit`（跨会话总命中上限，默认 50）、`perSession`（单会话上限，默认 5）、`snippetLength`（默认 160，限制在 40–1000）、`regex`（默认字面量；正则大小写不敏感）。空查询、非法 `limit` 与非法正则直接抛错。
 
+两个诊断入口暴露索引：`sessionIndexStats(home)` 返回 `{ home, sessions, parses, reuses }`（解析过多少文件、命中缓存多少次），`clearSessionIndex(home?)` 丢掉一个 home 或全部的索引。
+
 ## Understand the implementation
 
-会话按文件 mtime 从新到旧排序，达到 `limit` 后停止扫描。标题优先读 `<id>.meta.json` 的显式标题，再回落会话 header 的 `session.title`；标题命中是 `{ seq: -1, type: 'title' }`，事件命中按 seq 升序。snippet 把原文压成单行并围绕命中位置截断，长度有界。
+索引按查询需要的顺序（文件 mtime 从新到旧）懒加载、一次一个文件。一次查询做一次 `readdir` 加每个 `sessions/*.jsonl` 一次 `stat`（排序和失效判定都需要），然后对着缓存的文本条目做匹配；只有 `mtime`/`size` 变了的文件才重新读、重新解析，其余复用缓存。目录里消失的会话会从索引移除；命中总数达到 `limit` 后停止，因此有界查询不会为后面的文件建索引。
 
-坏 JSONL 行不会中断搜索：跳过并给该会话结果加 `skippedLines`。整个文件读不了时返回该会话的一条 `{ matches: [], error }` 结果，而不是静默消失。匹配是大小写不敏感的字面子串；`regex: true` 时以 `i` 编译查询。
+标题只认会话 header 的 `session.title`；旧 `<id>.meta.json` 旁路标题不读，也没有任何回退。
+
+坏 JSONL 行不会中断搜索：跳过并给该会话结果加 `skippedLines`。整个文件读不了时返回该会话的一条 `{ matches: [], error }` 结果，而不是静默消失；这条错误记录也按同一个 `mtime`/`size` 键缓存（文件一变就重试）。匹配是大小写不敏感的字面子串；`regex: true` 时以 `i` 编译查询。
 
 ## Further Exploration
 
@@ -62,7 +66,9 @@ const results = await searchSessions(home, 'needle', { limit: 50 })
 
 ## Known Limitations and Deferred Work
 
-- **没有索引。** 每次查询都扫描所有会话文件；大 home 会慢。
+- **索引只在内存里，不落盘。** 每个进程重启后都要重建；进程之间也不共享。
+- **没有容量上限。** 每个解析过的会话都把可搜索文本留在内存里；大 home 会一直涨到进程退出（用 `clearSessionIndex()` 清掉）。
+- **`mtime + size` 可能漏判同一时间粒度内的等长重写。** 需要时调 `clearSessionIndex(home)` 强制重建。
 - **没有相关度排序。** 结果按会话时间与 seq，不按相关性。
 - **只搜文本字段。** ID、时间、元数据、图片/附件引用不搜索。
 - **摘要近似。** 复杂正则可能让窗口位置偏移；snippet 是单行且有硬上限。

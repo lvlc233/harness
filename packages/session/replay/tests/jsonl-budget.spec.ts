@@ -169,6 +169,7 @@ test('20 轮长会话：snapshot 占 JSONL 总字节 < 30%', async () => {
     const binding: LoopBinding = {
       record: app.recordId,
       route: { provider: ROUTE.provider, model: ROUTE.model },
+      mode: REACT_MODE,
       compact: (messages: readonly LlmMessage[]) => messages,
     }
     const handle = await app.ctx.agents.create({ driver: binding })

@@ -337,20 +337,16 @@ export function parseSettings(rest: readonly string[]): SettingsArgs {
 export function parseFork(rest: readonly string[]): ForkArgs {
     let home: string | undefined
     let profile: string | undefined
-    let at: number | undefined
     let seq: number | undefined
     let sessionId: string | undefined
     for (let index = 0; index < rest.length; index += 1) {
       const flag = rest[index]!
-      if (flag === '--home' || flag === '--at' || flag === '--seq' || flag === '--profile') {
+      if (flag === '--home' || flag === '--seq' || flag === '--profile') {
         const value = rest[index + 1]
         if (value === undefined) throw new Error(`option "${flag}" needs a value`)
         if (flag === '--home') home = value
         else if (flag === '--profile') profile = value
-        else if (flag === '--at') {
-          at = Number(value)
-          if (!Number.isInteger(at) || at < 0) throw new Error('--at must be a non-negative integer')
-        } else {
+        else {
           seq = Number(value)
           if (!Number.isInteger(seq) || seq < 0) throw new Error('--seq must be a non-negative integer')
         }
@@ -364,11 +360,9 @@ export function parseFork(rest: readonly string[]): ForkArgs {
       }
     }
     if (sessionId === undefined) throw new Error('fork needs a session id')
-    if (at !== undefined && seq !== undefined) throw new Error('fork accepts either --at or --seq, not both')
     return {
       command: 'fork',
       sessionId,
-      ...(at === undefined ? {} : { at }),
       ...(seq === undefined ? {} : { seq }),
       ...(home === undefined ? {} : { home }),
       ...(profile === undefined ? {} : { profile }),

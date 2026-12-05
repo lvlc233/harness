@@ -10,7 +10,7 @@ import { brandString } from '@new-harness/brand'
 import type { AttachmentService } from '@new-harness/attachment'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
-import { Record } from './record.ts'
+import { Record, assertRestoredEventData } from './record.ts'
 import type {
   HiddenRange,
   MessageProjection,
@@ -21,7 +21,7 @@ import type {
 } from './types.ts'
 
 export * from './types.ts'
-export { Record, repairDanglingToolCalls } from './record.ts'
+export { Record, assertMessageEventData, assertRestoredEventData, repairDanglingToolCalls } from './record.ts'
 
 /** 活跃 record 的注册表，以及所有 record 共享的 projection。 */
 export class RecordStore extends Service {
@@ -113,8 +113,10 @@ export class RecordStore extends Service {
    * 以已有事件在指定 id 下恢复一条 record；持久化恢复使用。
    *
    * 与 {@link spawn} 不同，id 由调用方给定，事件按原 seq 接管，不重新追加。
+   * 消息事件的内容形状在这里校验：旧的内联块、缺 content 或缺 callId 的日志
+   * 直接报错，不进入派生历史。
    * @param id - 要恢复的 record id。
-   * @param events - 已校验的事件，按 seq 顺序。
+   * @param events - 待接管的事件，按 seq 顺序。
    * @param meta - 恢复出的 record 元信息。
    * @param hidden - 已隐藏的区间。
    * @returns 恢复出的 record。
@@ -128,6 +130,7 @@ export class RecordStore extends Service {
     if (this.records.has(id)) {
       throw new Error(`record "${id}" already exists`)
     }
+    assertRestoredEventData(events)
     const record = new Record(this, id, events, meta, hidden)
     this.records.set(id, record)
     return record

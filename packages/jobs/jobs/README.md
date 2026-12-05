@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/jobs` provides `ctx.jobs` plus four model-facing tools: `job_start`, `job_list`, `job_output` and `job_kill`. Every job gets a stable id (`<kind>-<16 lowercase hex>`), a kind, a label, an owning session, a status (`running` / `stopping` / `completed` / `killed` / `failed`), an exit code, start/end times, and a bounded output ring. Reads take two paths: the model-side `read()` advances that job's cursor and hands the model only new content, while human observation `readAt()` reads the same ring by absolute byte offset and never moves the cursor. Registration and settlement are written synchronously to the owning session's record as `job/start` / `job/end`, so after a resume the history is still listable but **never replayed** — the output ring lives only in the process. Jobs are isolated by owner: another session can neither read nor stop them, while jobs started without an owner are open to any caller.
+`@new-harness/jobs` provides `ctx.jobs` plus four model-facing tools: `job_start`, `job_list`, `job_output` and `job_kill`. Every job gets a stable id (`<kind>-<16 lowercase hex>`), a kind, a label, an owning session, the tool that started it, a status (`running` / `stopping` / `completed` / `killed` / `failed`), an exit code, start/end times, and a bounded output ring. When the job is one attempt of a durable task (`task_start` / `task_retry`), the projection's `tool` names that entry and `/api/jobs` is the attempt-level view; the task record owns the product-level state. Reads take two paths: the model-side `read()` advances that job's cursor and hands the model only new content, while human observation `readAt()` reads the same ring by absolute byte offset and never moves the cursor. Registration and settlement are written synchronously to the owning session's record as `job/start` / `job/end`, so after a resume the history is still listable but **never replayed** — the output ring lives only in the process. Jobs are isolated by owner: another session can neither read nor stop them, while jobs started without an owner are open to any caller.
 
 ## Table of Contents
 
@@ -39,7 +39,7 @@ mountJobTools(ctx, {
 
 Tools:
 
-- `job_start { command }` → a job projection as JSON (id, kind, label, owner, status, times, byte counts);
+- `job_start { command }` → a job projection as JSON (id, kind, label, owner, tool, status, times, byte counts);
 - `job_list {}` → jobs visible to this session (its own plus unowned ones);
 - `job_output { id, offset?, tail? }` → without `offset`, read from the model cursor to the end and advance it; with `offset`, re-read by absolute byte offset without consuming the cursor; `tail` only trims the returned text;
 - `job_kill { id }` → cancel and await settlement, returning `{ id, status, detail? }`.

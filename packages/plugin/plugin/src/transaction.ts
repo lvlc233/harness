@@ -137,7 +137,8 @@ async function hasManifest(directory: string): Promise<boolean> {
   try {
     return (await stat(join(directory, 'plugin.json'))).isFile()
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false
     throw error
   }
 }
@@ -338,7 +339,8 @@ async function cleanupTransient(home: string): Promise<void> {
 async function rollbackLocked(home: string, journal?: TransactionJournal): Promise<void> {
   const current = journal ?? await readJournal(home)
   if (current === undefined) return
-  const { destination, stageDir, backupDir, journalFile } = current
+  const { destination, stageDir, backupDir } = current
+  const { journalFile } = pluginPaths(home)
   if (current.action === 'install') {
     if (await pathExists(destination)) {
       // 与事务前 live 哈希一致的是旧目录，必须保留；其它内容都是本事务放进去的。
@@ -367,10 +369,14 @@ async function rollbackLocked(home: string, journal?: TransactionJournal): Promi
     if (stageDir !== '') await rm(stageDir, { recursive: true, force: true })
   }
   const lock = await readPluginLockFile(home)
+  const currentEntry = lock.plugins[current.name]
   const plugins: Record<string, LockedPlugin> = { ...lock.plugins }
   if (current.previous === undefined) delete plugins[current.name]
   else plugins[current.name] = current.previous
-  await writePluginLockFile(home, lockOf(plugins))
+  // 只在锁真的被改过时才重写：dev 目录安装失败不该凭空生成锁文件。
+  if (current.previous === undefined ? currentEntry !== undefined : !sameEntry(currentEntry, current.previous)) {
+    await writePluginLockFile(home, lockOf(plugins))
+  }
   await writeDisabledList(home, current.disabledBefore)
   await rm(journalFile, { force: true })
   await cleanupTransient(home)
@@ -386,10 +392,12 @@ async function finalizeLocked(home: string, journal: TransactionJournal): Promis
   if (journal.action === 'remove') {
     await rm(journal.destination, { recursive: true, force: true })
     await rm(journal.backupDir, { recursive: true, force: true })
-    const lock = await readPluginLockFile(home)
-    const plugins: Record<string, LockedPlugin> = { ...lock.plugins }
-    delete plugins[journal.name]
-    await writePluginLockFile(home, lockOf(plugins))
+    if (journal.previous !== undefined) {
+      const lock = await readPluginLockFile(home)
+      const plugins: Record<string, LockedPlugin> = { ...lock.plugins }
+      delete plugins[journal.name]
+      await writePluginLockFile(home, lockOf(plugins))
+    }
   } else {
     if (!(await pathExists(journal.destination))) {
       if (journal.stageDir !== '' && await pathExists(journal.stageDir)) {
@@ -423,9 +431,11 @@ async function recoverLocked(home: string): Promise<RecoveryOutcome[]> {
   if (journal !== undefined) {
     const lock = await readPluginLockFile(home)
     const currentEntry = lock.plugins[journal.name]
-    // 提交点是锁文件：install 看新哈希是否已入锁，remove 看旧条目是否已删。
+    // 提交点是锁文件：install 看新哈希是否已入锁；remove 只有在旧条目进了锁
+    // 文件时才用“锁里已无该条目”判定，dev 目录的卸载没有锁条目可等，以
+    // committed 阶段作为提交点。
     const committed = journal.action === 'remove'
-      ? currentEntry === undefined
+      ? (journal.previous === undefined ? journal.phase === 'committed' : currentEntry === undefined)
       : journal.newEntry !== undefined && currentEntry?.contentHash === journal.newEntry.contentHash
     if (committed) await finalizeLocked(home, journal)
     else await rollbackLocked(home, journal)
@@ -655,9 +665,11 @@ export async function executeRemove(
         await rename(destination, journal.backupDir)
       }
       await reachPhase(home, journal, 'backed-up', options)
-      const plugins: Record<string, LockedPlugin> = { ...lock.plugins }
-      delete plugins[name]
-      await writePluginLockFile(home, lockOf(plugins))
+      if (previous !== undefined) {
+        const plugins: Record<string, LockedPlugin> = { ...lock.plugins }
+        delete plugins[name]
+        await writePluginLockFile(home, lockOf(plugins))
+      }
       await reachPhase(home, journal, 'committed', options)
       await mutateDisabledList(home, (disabled) => { disabled.delete(name) })
       await rm(journal.backupDir, { recursive: true, force: true })

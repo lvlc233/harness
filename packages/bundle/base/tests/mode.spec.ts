@@ -139,14 +139,23 @@ bad
   )
 })
 
-test('5) plan-execute 默认开启 planning 策略', async () => {
+test('5) plan-execute 不默认开启 planning；single-only 模式不能开计划', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, mode: 'plan-execute', llmFactory: capture().factory })
   try {
     assert.equal(harness.mode.id, 'plan-execute')
-    assert.equal(harness.planning, true)
+    assert.equal(harness.planning, false)
   } finally {
     await harness.dispose()
+  }
+  const chat = await createHarness({ cwd, home, mode: 'chat', llmFactory: capture().factory })
+  try {
+    await assert.rejects(
+      () => chat.setPlanning(true),
+      /planning requires a tool-loop phase/,
+    )
+  } finally {
+    await chat.dispose()
   }
 })
 

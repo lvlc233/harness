@@ -85,7 +85,7 @@ test('built-in modes expose the documented capability types, organization and po
       ],
     })
     assert.equal(plan.capabilities.model?.required, true)
-    assert.equal(plan.policies?.planning, true)
+    assert.equal(plan.policies, undefined, 'planning is a session policy, not a builtin mode default')
     assert.ok(plan.prompt && plan.prompt.length > 0)
 
     const ids = (await loadModes(ws.home)).map((mode) => mode.id)
@@ -379,7 +379,7 @@ test('plan-execute is a sequence: one tool-less plan step, then the execute tool
         return { content: `echo:${input.text}` }
       },
     })
-    assert.equal(harness.planning, true, 'plan-execute seeds the planning policy')
+    assert.equal(harness.planning, false, 'plan-execute does not seed the planning session policy')
 
     harness.agent.send({ content: 'plan then execute' })
     await harness.agent.whenIdle()

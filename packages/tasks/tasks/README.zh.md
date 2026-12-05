@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/tasks` 提供 `ctx.tasks`：一个持久任务库，存在 `<home>/tasks/tasks.jsonl`。一条任务有 id、kind（v1 只有 `shell`）、一行标题、要执行的指令、状态（`pending` / `running` / `completed` / `failed` / `interrupted` / `cancelled`）、`attempts` 计数、完整的 attempt 历史、owner 会话、时间戳，以及最后的 error / result 摘要。创建写入 `pending`；`task_start` 经现有 `ctx.jobs` 执行并记下 job id；job 结算回写 `completed` / `failed`；进程重启把仍为 `running` 的任务标成 `interrupted` 并写明原因，**绝不自动重跑**；只有 `task_retry` 才开新 attempt（`attempts + 1`），旧记录保留。同一个库经五个模型工具、`/api/tasks` HTTP 路由与只读的 CLI `tasks` 命令可达。**工具路径**在 start/retry 之前会走 `ctx.approval`（与 `job_start` 同语义：没有 provider 就是拒绝）；HTTP 的 `start`/`retry` 是用户显式操作，不再重复询问。
+`@new-harness/tasks` 提供 `ctx.tasks`：一个持久任务库，存在 `<home>/tasks/tasks.jsonl`。一条任务有 id、kind（v1 只有 `shell`）、一行标题、要执行的指令、状态（`pending` / `running` / `completed` / `failed` / `interrupted` / `cancelled`）、`attempts` 计数、完整的 attempt 历史、owner 会话、时间戳，以及最后的 error / result 摘要。持久 task 是产品对象，job 只是它的一次 attempt，`/api/jobs` 是同一条执行在 attempt 级的视图。创建写入 `pending`；`task_start` 经现有 `ctx.jobs` 执行并记下 job id；job 结算回写 `completed` / `failed`；进程重启把仍为 `running` 的任务标成 `interrupted` 并写明原因，**绝不自动重跑**；只有 `task_retry` 才开新 attempt（`attempts + 1`），旧记录保留。同一个库经五个模型工具、`/api/tasks` HTTP 路由与只读的 CLI `tasks` 命令可达。**工具路径**在 start/retry 之前会走 `ctx.approval`（与 `job_start` 同语义：没有 provider 就是拒绝）；HTTP 的 `start`/`retry` 是用户显式操作，不再重复询问。
 
 ## Table of Contents
 
@@ -68,13 +68,15 @@ CLI：`new-harness tasks [<id>] [--session <id>] [--json] [--home] [--profile]` 
 
 ## Understand the implementation
 
-journal 是 append-only 的：每行 `{ type, at, task }`，`task` 是这次转换之后的**完整**快照。`type` 是 `task/created`、`task/started`、`task/retried`、`task/finished`、`task/interrupted`、`task/cancelled` 之一。读取时重放文件、同 id 保留最后一条快照，所以状态永远是最新的持久事实；坏行带文件与行号抛出，不跳过；journal 写失败会让操作失败，而不是只留内存状态。
+journal 是 append-only 的：每行 `{ type, at, task }`，`task` 是这次转换之后的**完整**快照。`type` 是 `task/created`、`task/started`、`task/retried`、`task/finished`、`task/interrupted`、`task/cancelled` 之一。读取时重放文件、同 id 保留最后一条快照，所以状态永远是最新的持久事实；坏行带文件与行号抛出，不跳过；journal 写失败会让操作失败，而不是只留内存状态。只有当前这一个格式版本：读不了或坏掉的 journal 直接失败，没有旧格式迁移或重新解释。
 
-重启安全在加载时完成。一个进程里某个 home 的第一个 `TaskService` 读 journal，把所有 `running` 任务改写成 `interrupted`，原因 `process restarted before the job finished; not retried`（running 的 attempt 补 `endedAt`），并把这次转换追加进 journal，让下一个进程看到同一事实；这一趟不提交任何 job。同一进程内共享同一 home 的所有 harness 复用一个 store（模块级 map + 引用计数），所以 Web 宿主同时打开多个会话 harness 时不会把别的会话正在跑的任务误判为中断；该 home 最后一个 harness 释放时 store 才移除。
+每次写转换都先拿 journal 的跨进程锁（`tasks.jsonl.lock`），把磁盘上的最新快照合并进内存，再追加自己这一行。所以两个进程不会拿旧内存覆盖对方的转换，也不会基于陈旧快照做决定。活着的进程在 `<home>/tasks/owners/<pid>.json` 里登记；只有同 home 没有别的活进程时才做重启中断判定，因此第二个进程（例如 Web 宿主 + CLI）不会把第一个进程正在跑的 attempt 标成 `interrupted`。中断判定还会跳过仍有本地 runner 的任务，正在落盘的结算不会被当成崩溃残留。
 
-`start` 与 `retry` 共用一条路径：校验状态与 owner，调 `jobs.start({ kind: 'shell', label, owner, tool, run })`，追加带 attempt 记录与 job id 的 `running` 快照，再把 job id 映射到任务。生产方把 instruction 交给 `ctx.shell.run({ command, cwd, signal, agent })`，所以沙箱照常生效（没有 shell provider 的 profile 会以 failed 结算）；job 输出进入它的输出环，最后 500 字符成为任务的结果摘要。结算经 `jobs/settled` 事件到达：`completed` 变 `completed`，`failed` 变 `failed`，`killed` 在「这次就是被取消的任务」时变 `cancelled`，否则变 `interrupted`。如果 job 在映射建立前就结算，会先停在一张 early-settlement 小表里，等映射一建立立刻应用——非常快的命令不会把任务卡在 `running`。同一任务的终态写入是串行的，已经到终态的结算会被忽略。
+重启安全在加载时完成。一个进程里某个 home 的第一个 `TaskService` 读 journal；在没有活 peer 时，把所有 `running` 任务改写成 `interrupted`，原因 `process restarted before the job finished; not retried`（running 的 attempt 补 `endedAt`），并把这次转换追加进 journal，让下一个进程看到同一事实；这一趟不提交任何 job。同一进程内共享同一 home 的所有 harness 复用一个 store（模块级 map + 引用计数），所以 Web 宿主同时打开多个会话 harness 时不会把别的会话正在跑的任务误判为中断；该 home 最后一个 harness 释放时 store 才移除，同时撤掉本进程的存活标记。
 
-`cancel` 分两种状态：`pending` 任务直接变 `cancelled`，从不创建 job；`running` 任务走 `jobs.kill()`，让生产方 abort 它的 `AbortSignal` 并等结算。如果 runner 已经不在了（启动它的 harness 被释放），任务标成 `interrupted`，而不是假装还能停。一个 harness 释放时，它仍拥有的 job 对应的任务会在 jobs 行拆掉进程之前标成 `interrupted`（`harness disposed before the task finished; not retried`），journal 不会声称工作在该进程消失后还在继续。
+`start` 与 `retry` 共用一条路径：在 journal 锁内校验状态与 owner，工具路径审批之后再调 `jobs.start({ kind: 'shell', label, owner, tool, run })`，然后再次持锁，重新确认任务没有被别处改过，才追加带 attempt 记录与 job id 的 `running` 快照。记录只在拿到 job id 之后写，所以 job 不会比 journal 活得更久：第二次校验失败或写入抛错时，刚起的 job 会被停掉，任务保持原状态。生产方把 instruction 交给 `ctx.shell.run({ command, cwd, signal, agent })`，所以沙箱照常生效（没有 shell provider 的 profile 会以 failed 结算）；job 输出进入它的输出环，最后 500 字符成为任务的结果摘要。结算经 `jobs/settled` 事件到达：`completed` 变 `completed`，`failed` 变 `failed`，`killed` 在「这次就是被取消的任务」时变 `cancelled`，否则变 `interrupted`。如果 job 在映射建立前就结算，会先停在一张 early-settlement 小表里，等映射一建立立刻应用——非常快的命令不会把任务卡在 `running`。同一任务的终态写入是串行的，已经到终态的结算会被忽略。
+
+`cancel` 分两种状态：`pending` 任务直接变 `cancelled`，从不创建 job；`running` 任务走 `jobs.kill()`，让生产方 abort 它的 `AbortSignal` 并等结算。如果这个 attempt 属于另一个进程，本进程没有它的 runner，`cancel` 会明确报错，而不是假装能停、也不是把它错标成 `interrupted`。一个 harness 释放时，它仍拥有的 job 对应的任务会在 jobs 行拆掉进程之前标成 `interrupted`（`harness disposed before the task finished; not retried`），journal 不会声称工作在该进程消失后还在继续。
 
 ## Further Exploration
 
@@ -100,8 +102,10 @@ journal 是 append-only 的：每行 `{ type, at, task }`，`task` 是这次转�
 
 - **v1 只有 `shell` 任务。** `kind` 会校验，但没有其它执行器；调度、依赖、优先级与分发器都不在范围内。
 - **工具启动需要审批 provider。** `task_start` / `task_retry` 在创建 job 之前调 `ctx.approval.decide({ kind: 'command', command: instruction, cwd, tool })`；没有 provider 时失败关闭（`no approval provider mounted; task stays pending`），拒绝时任务保持 `pending`、不创建 job、无副作用。HTTP 的 `start`/`retry` 是用户显式操作，不重复询问，所以把 API 暴露给不可信调用方的部署仍需自己的鉴权。执行走 `ctx.shell`，沙箱始终生效。
-- **跨 harness 取消是尽力而为。** 共享 store 能看到任务，但 `jobs.kill` 只在拥有 job 的 harness 还活着时有效；它释放之后任务已经标成 interrupted。
-- **重启检测假设同一 home 同一时刻只有一个进程。** 两个进程并发写同一 journal 是未定义行为（没有文件锁）；journal 是 append-only，但双方在重新加载前看不到对方的内存转换。
+- **跨 harness 取消限同一进程。** 共享 store 能看到任务与同进程任一 harness 的 runner，但 `jobs.kill` 只在那个 harness 活着时有效。属于另一个**进程**的 attempt 在本进程取消不了：`cancel` 明确报 `running in another process`，不改记录。
+- **重启检测按「每个活进程一个存活标记」。** 同 home 没有别的活进程时，`running` 快照被当成崩溃残留改写成 `interrupted`。不检测 PID 复用：残留标记里的 PID 恰好属于一个无关的活进程时，这一趟会推迟。
+- **读不合并 journal。** `list` / `get` 直接答进程内的 store；别的进程在同一 home 上做的转换，要等这个 store 下一次写才可见。CLI 的 `tasks` 命令与 `readTaskJournal()` 直接读文件，永远是最新的。
+- **每次写都重读 journal。** 合并最新快照的耗时与 journal 大小成正比；journal 很小（每次转换一行），但从不变紧凑。
 - **结果只保留 500 字符尾部。** job 输出环里还有更多，job 存在时可通过 `/api/jobs/:id/output` 读全文；任务记录只留摘要。
 - **CLI 命令不能改状态。** start/retry/cancel 需要活体 jobs 注册表；只读命令是刻意设计。
 - **释放 harness 会中断 running 任务。** 正常关闭不会让任务在后台继续存活（进程要没了）；这里如实记录，而不是假装完成。

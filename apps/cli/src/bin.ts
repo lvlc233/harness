@@ -24,7 +24,7 @@ import type { ApprovalPolicy } from '@new-harness/approval-policy'
 import { LocalAttachmentService } from '@new-harness/attachment-local'
 import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
-import { forkSession, listSessions, readSessionEvents, readSessionMeta, sessionMetaFile } from '@new-harness/session-persistence-jsonl'
+import { forkSession, listSessions, readSessionEvents, readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
 import type { SessionSearchResult } from '@new-harness/session-query'
 import { readTaskJournal } from '@new-harness/tasks'
@@ -424,7 +424,6 @@ async function main(): Promise<void> {
   }
   if (parsed.command === 'fork') {
     const forked = await forkSession(dataHome, parsed.sessionId, {
-      ...(parsed.at === undefined ? {} : { at: parsed.at }),
       ...(parsed.seq === undefined ? {} : { atSeq: parsed.seq }),
     })
     stdout.write(`forked ${parsed.sessionId} -> ${forked}\n`)
@@ -862,7 +861,6 @@ async function main(): Promise<void> {
       await harness.dispose()
       // providers 是只读诊断：createHarness 新建的空会话不能留在会话列表里。
       await rm(sessionFile(dataHome, sessionId), { force: true }).catch(() => {})
-      await rm(sessionMetaFile(dataHome, sessionId), { force: true }).catch(() => {})
     }
     return
   }

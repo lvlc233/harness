@@ -49,14 +49,6 @@ export interface ReplayRequest {
   readonly toolCount: number
   /** 工具名，按 schema 顺序。 */
   readonly tools: readonly string[]
-  /**
-   * 这一步在日志里有没有配对的 `request/header`。
-   *
-   * `replayRequests()` 只返回 header 与 snapshot 都齐的步，所以今天恒为 true；
-   * 缺 header 的步不会出现在 `requests` 里，而是由 `request/rebuild` 的
-   * `detail` 点名。
-   */
-  readonly hasHeader: boolean
 }
 
 /** 一条校验项。 */
@@ -163,14 +155,16 @@ interface Positions {
   readonly toolResultIds: ReadonlySet<string>
   /** 带失败终态的 `step/end`，键是 `turn/step`。 */
   readonly failedSteps: ReadonlyMap<string, NotSentStep>
+  /** 依赖字段缺失/类型不对的事件；`events/readable` 统一报出。 */
+  readonly badFields: readonly string[]
 }
 
 /** 一条被请求的工具调用。 */
 interface ToolCallMark {
   /** 请求它的 callId；日志缺 id 时省略。 */
   readonly callId?: string
-  /** 工具名。 */
-  readonly name: string
+  /** 工具名；日志缺 name 时省略，由 `events/readable` 点名。 */
+  readonly name?: string
   /** 请求它的 `assistant/message` 的 seq。 */
   readonly seq: number
   /** 它属于哪一轮。 */
@@ -186,7 +180,10 @@ interface ReplayedLog {
 }
 
 /**
- * 取事件的 seq；缺失或非有限数时退回数组下标，保证报告里不会出现 `NaN`。
+ * 取事件的 seq；这里只给报告定位用。
+ *
+ * seq 是否合法由 `checkSeqOrder()` 判定：缺 seq 的日志会在那里判失败，不会
+ * 因为下标兜底而「通过」。
  * @param event - 一条事件。
  * @param index - 它在日志里的下标。
  * @returns 可打印的 seq。
@@ -287,24 +284,24 @@ function scanPositions(events: readonly RecordEvent[]): Positions {
   const toolCalls: ToolCallMark[] = []
   const toolResultIds = new Set<string>()
   const failedSteps = new Map<string, NotSentStep>()
+  const badFields: string[] = []
   let turn = 0
-  let step = 0
   let open: EventMark | undefined
 
   /**
-   * 取某个别名字段里的步号；非有限数时按当前步号兜底。
+   * 取事件声明的步号；缺字段或非有限数时返回 undefined，由 `events/readable`
+   * 点名，不在扫描里猜一个步号。
    * @param value - 事件声明的步号。
    * @returns 可用的步号。
    */
-  const stepOf = (value: unknown): number =>
-    typeof value === 'number' && Number.isFinite(value) ? value : Math.max(step, 1)
+  const stepOf = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) ? value : undefined
 
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index]!
     const seq = seqAt(event, index)
     if (event.type === 'turn/start') {
       turn += 1
-      step = 0
       if (open !== undefined) openTurns.push(open)
       const mark: EventMark = { seq, turn, step: 0 }
       open = mark
@@ -317,29 +314,44 @@ function scanPositions(events: readonly RecordEvent[]): Positions {
       continue
     }
     if (event.type === 'user/message') {
-      if (!lifecycle) {
-        turn += 1
-        step = 0
-      }
+      if (!lifecycle) turn += 1
       continue
     }
     if (event.type === 'step/start') {
-      step = stepOf((event.data as { index?: unknown }).index)
-      steps.push({ seq, turn, step })
+      const index2 = stepOf((event.data as { index?: unknown }).index)
+      if (index2 === undefined) {
+        badFields.push(`step/start at seq ${seq} has no numeric index`)
+        continue
+      }
+      steps.push({ seq, turn, step: index2 })
       continue
     }
     if (event.type === 'request/header') {
-      headers.push({ seq, turn, step: stepOf((event.data as { step?: unknown }).step) })
+      const declared = stepOf((event.data as { step?: unknown }).step)
+      if (declared === undefined) {
+        badFields.push(`request/header at seq ${seq} has no numeric step`)
+        continue
+      }
+      headers.push({ seq, turn, step: declared })
       continue
     }
     if (event.type === 'request/snapshot') {
-      snapshots.push({ seq, turn, step: stepOf((event.data as { step?: unknown }).step) })
+      const declared = stepOf((event.data as { step?: unknown }).step)
+      if (declared === undefined) {
+        badFields.push(`request/snapshot at seq ${seq} has no numeric step`)
+        continue
+      }
+      snapshots.push({ seq, turn, step: declared })
       continue
     }
     if (event.type === 'step/end') {
       const data = event.data as { index?: unknown; outcome?: unknown; error?: unknown }
       if (data.outcome === 'failed' || data.outcome === 'cancelled') {
         const stepIndex = stepOf(data.index)
+        if (stepIndex === undefined) {
+          badFields.push(`step/end at seq ${seq} has no numeric index`)
+          continue
+        }
         failedSteps.set(`${turn}/${stepIndex}`, {
           turn,
           step: stepIndex,
@@ -359,9 +371,11 @@ function scanPositions(events: readonly RecordEvent[]): Positions {
       if (!Array.isArray(calls)) continue
       for (const call of calls) {
         const callId = call.callId
+        const name = typeof call.name === 'string' ? call.name : undefined
+        if (name === undefined) badFields.push(`assistant/message at seq ${seq} has a tool call without a name`)
         toolCalls.push({
           ...(typeof callId === 'string' ? { callId } : {}),
-          name: typeof call.name === 'string' ? call.name : 'tool',
+          ...(name === undefined ? {} : { name }),
           seq,
           turn,
         })
@@ -380,6 +394,7 @@ function scanPositions(events: readonly RecordEvent[]): Positions {
     toolCalls,
     toolResultIds,
     failedSteps,
+    badFields,
   }
 }
 
@@ -396,7 +411,11 @@ function checkSeqOrder(events: readonly RecordEvent[]): ReplayCheck {
   let previous: number | undefined
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index]!
-    const seq = seqAt(event, index)
+    if (typeof event.seq !== 'number' || !Number.isFinite(event.seq)) {
+      problems.push(`event #${index} (type "${event.type}") has no numeric seq`)
+      continue
+    }
+    const seq = event.seq
     const first = seen.get(seq)
     if (first !== undefined) {
       const earlier = events[first]!
@@ -511,7 +530,6 @@ function checkRequests(
  * @returns 请求摘要，顺序与日志一致。
  */
 function replayRequestsOf(positions: Positions, rebuilt: readonly ReplayedRequest[]): readonly ReplayRequest[] {
-  const headerKeys = new Set(positions.headers.map((header) => `${header.turn}/${header.step}`))
   const requests: ReplayRequest[] = []
   for (let index = 0; index < rebuilt.length; index += 1) {
     const entry = rebuilt[index]!
@@ -524,7 +542,6 @@ function replayRequestsOf(positions: Positions, rebuilt: readonly ReplayedReques
       messageCount: entry.request.messages.length,
       toolCount: tools.length,
       tools: Object.freeze(tools),
-      hasHeader: headerKeys.has(`${turn}/${entry.step}`),
     }))
   }
   return Object.freeze(requests)
@@ -547,7 +564,7 @@ function checkToolResults(positions: Positions): ReplayCheck {
   )
   if (missing.length > 0) {
     const described = missing.map((call) =>
-      `${call.callId === undefined ? '(no callId)' : `call ${call.callId}`} (${call.name}) in turn ${call.turn} at seq ${call.seq}`)
+      `${call.callId === undefined ? '(no callId)' : `call ${call.callId}`} (${call.name ?? '(no name)'}) in turn ${call.turn} at seq ${call.seq}`)
     return {
       id,
       ok: false,
@@ -616,13 +633,15 @@ function checkTurnClosure(positions: Positions, allowOpenTail: boolean): ReplayC
  * 校验 5：事件在 JSON 层可读——是对象、有类型、payload 非空、可序列化。
  *
  * 日志文件按行解析成对象后才会走到这里，所以这一项查的是「读进来的东西能不
- * 能当事件用」；空 payload 与循环引用都会点名到事件下标、seq 与类型。
+ * 能当事件用」；空 payload、循环引用，以及配对依赖的字段（step/index/toolCalls/
+ * 工具名）缺失都会点名到事件下标、seq 与类型。
  * @param events - 事件日志。
+ * @param badFields - 扫描阶段发现的缺字段/类型错误的点名文本。
  * @returns 校验项。
  */
-function checkEventsReadable(events: readonly RecordEvent[]): ReplayCheck {
+function checkEventsReadable(events: readonly RecordEvent[], badFields: readonly string[]): ReplayCheck {
   const id = 'events/readable'
-  const problems: string[] = []
+  const problems: string[] = [...badFields]
   for (let index = 0; index < events.length; index += 1) {
     const raw = events[index] as unknown
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -678,7 +697,7 @@ function checkExpect(
   if (expect.turns !== undefined && expect.turns !== turns.length) {
     problems.push(`expected ${expect.turns} turn(s), found ${turns.length}`)
   }
-  const requested = new Set(positions.toolCalls.map((call) => call.name))
+  const requested = new Set(positions.toolCalls.map((call) => call.name).filter((name): name is string => name !== undefined))
   if (expect.tools !== undefined) {
     const missing = expect.tools.filter((name) => !requested.has(name))
     if (missing.length > 0) {
@@ -706,7 +725,18 @@ function checkExpect(
  */
 export function buildReplay(events: readonly RecordEvent[], options: ReplayOptions = {}): ReplayReport {
   const positions = scanPositions(events)
-  const turns = projectTurns(events)
+  const problems: ReplayCheck[] = []
+  let turns: readonly TurnSummary[] = []
+  try {
+    turns = projectTurns(events)
+  } catch (error) {
+    // 轮次投影要求当前格式的生命周期事件；旧日志直接记一条失败，不吞成空摘要。
+    problems.push({
+      id: 'turns/projection',
+      ok: false,
+      detail: messageOf(error),
+    })
+  }
   const notSent = notSentSteps(positions)
   let replayed: ReplayedLog
   try {
@@ -715,11 +745,12 @@ export function buildReplay(events: readonly RecordEvent[], options: ReplayOptio
     replayed = { error: messageOf(error) }
   }
   const checks: ReplayCheck[] = [
+    ...problems,
     checkSeqOrder(events),
     checkRequests(positions, replayed, notSent),
     checkToolResults(positions),
     checkTurnClosure(positions, options.allowOpenTail === true),
-    checkEventsReadable(events),
+    checkEventsReadable(events, positions.badFields),
     ...(options.expect === undefined ? [] : [checkExpect(positions, turns, options.expect)]),
   ]
   const degraded: string[] = []
@@ -812,5 +843,5 @@ export function renderReplay(report: ReplayReport): string {
 function renderRequest(request: ReplayRequest): string {
   const tools = request.tools.length === 0 ? '' : ` [${request.tools.join(', ')}]`
   return `  step ${request.step}  model=${request.model ?? '?'}  messages=${request.messageCount}`
-    + `  tools=${request.toolCount}${tools}  header=${request.hasHeader ? 'yes' : 'no'}`
+    + `  tools=${request.toolCount}${tools}`
 }

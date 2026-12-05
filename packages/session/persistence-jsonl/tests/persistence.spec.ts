@@ -139,13 +139,13 @@ test('7) fork 复制到轮次边界并写新标题', async () => {
   await persistence.setTitle('source', 'Source')
   await persistence.flush()
 
-  const forked = await forkSession(home, 'source', { at: 4 })
+  const forked = await forkSession(home, 'source', { atSeq: 3 })
   const events = await readSessionEvents(home, forked)
   assert.equal(events.length, 4)
   assert.equal(events[3]?.type, 'turn/end')
   const listed = await listSessions(home)
   assert.equal(listed.find((session) => session.id === forked)?.title, 'Source (fork)')
-  await assert.rejects(() => forkSession(home, 'source', { at: 99 }), /at must be between/)
+  await assert.rejects(() => forkSession(home, 'source', { atSeq: 99 }), /atSeq must be between/)
   await ctx.fiber.dispose()
 })
 test('8) 非当前格式版本直接失败，不迁移也不读写旁路元数据', async () => {

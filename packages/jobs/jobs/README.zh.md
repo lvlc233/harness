@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/jobs` 提供 `ctx.jobs` 与四个模型工具：`job_start`、`job_list`、`job_output`、`job_kill`。每个任务有稳定 id（`<kind>-<16 位小写十六进制>`）、kind、label、owner 会话、状态（`running` / `stopping` / `completed` / `killed` / `failed`）、退出码、起止时间与一个有界的输出环。读取分成两条路径：模型侧 `read()` 推进该任务的游标、只把新内容交给模型；人类观察 `readAt()` 按绝对字节偏移读同一份环，从不移动游标。注册与结算同步写 owner 会话的 `job/start` / `job/end` 事件，所以 resume 之后仍能列出历史任务，但**不会重放执行**——输出环只活在进程里。任务按 owner 隔离：别的会话读不到、也停不了；`owner` 省略的任务对任何调用方开放。
+`@new-harness/jobs` 提供 `ctx.jobs` 与四个模型工具：`job_start`、`job_list`、`job_output`、`job_kill`。每个任务有稳定 id（`<kind>-<16 位小写十六进制>`）、kind、label、owner 会话、发起它的工具、状态（`running` / `stopping` / `completed` / `killed` / `failed`）、退出码、起止时间与一个有界的输出环。当这个 job 是某个持久 task 的一次 attempt（`task_start` / `task_retry`）时，投影里的 `tool` 会写明入口，`/api/jobs` 就是 attempt 级视图；产品级状态在 task 记录上。读取分成两条路径：模型侧 `read()` 推进该任务的游标、只把新内容交给模型；人类观察 `readAt()` 按绝对字节偏移读同一份环，从不移动游标。注册与结算同步写 owner 会话的 `job/start` / `job/end` 事件，所以 resume 之后仍能列出历史任务，但**不会重放执行**——输出环只活在进程里。任务按 owner 隔离：别的会话读不到、也停不了；`owner` 省略的任务对任何调用方开放。
 
 ## Table of Contents
 
@@ -39,7 +39,7 @@ mountJobTools(ctx, {
 
 工具：
 
-- `job_start { command }` → 任务投影 JSON（id、kind、label、owner、status、时间、输出字节数）；
+- `job_start { command }` → 任务投影 JSON（id、kind、label、owner、tool、status、时间、输出字节数）；
 - `job_list {}` → 当前会话可见的任务（自己的 + 无主任务）；
 - `job_output { id, offset?, tail? }` → 不带 `offset` 时从模型游标读到末尾并推进游标；带 `offset` 时按绝对字节偏移重读、不消耗游标；`tail` 只裁剪返回文本；
 - `job_kill { id }` → 取消并等结算，返回 `{ id, status, detail? }`。
