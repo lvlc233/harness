@@ -1,5 +1,5 @@
 ---
-description: "能力行：文件与观察 provider、subprocess、文件/搜索/git/jobs/todo/ask/skills/MCP/LSP/session/memory/web 工具、sandbox 策略、本地 shell 与 shell 工具。"
+description: "能力行：文件与观察 provider、subprocess、文件/搜索/git/jobs/tasks/todo/ask/skills/MCP/LSP/session/memory/web 工具、sandbox 策略、本地 shell 与 shell 工具。"
 kind: "package-reference"
 ---
 
@@ -46,6 +46,7 @@ await ctx.tools.execute([{ callId: 'c1', name: 'read_file', arguments: '{"path":
 | `tool-search` | `find_files`、`search_text` | 总是开 |
 | `tool-git` | `git_status`、`git_diff`、`git_log` | 总是开 |
 | `jobs` | `ctx.jobs` 任务注册表与 `job_start`/`job_list`/`job_output`/`job_kill` | 总是开 |
+| `tasks` | `<home>/tasks` 下的 `ctx.tasks` 持久任务 journal 与 `task_create`/`task_list`/`task_start`/`task_retry`/`task_cancel`；经 `ctx.jobs` 执行 | 总是开 |
 | `workspace-snapshot` | `<home>/workspace-snapshots` 上的 `workspace_snapshot_create`/`list`/`diff`/`restore` | 总是开 |
 | `agent-messages` | `ctx.agentMessages` 与 `agent_send`/`agent_broadcast`/`agent_inbox` | 总是开 |
 | `todo` | `todo_write`、`todo_read` | 总是开 |

@@ -4,7 +4,7 @@
  * @module @new-harness/cli/args/commands
  */
 
-import type { AttachmentsArgs, BrowserArgs, EvalArgs, ExportArgs, ForkArgs, JobsArgs, ModesArgs, ProfileArgs, ProvidersArgs, ReplayArgs, RpcArgs, SearchArgs, SessionsArgs, SettingsArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
+import type { AttachmentsArgs, BrowserArgs, EvalArgs, ExportArgs, ForkArgs, JobsArgs, ModesArgs, ProfileArgs, ProvidersArgs, ReplayArgs, RpcArgs, SearchArgs, SessionsArgs, SettingsArgs, TasksArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
 
 /**
  * 解析 browser 参数：`browser open <url>` 或 `browser shot <url> [--out <file>]`。
@@ -655,6 +655,46 @@ export function parseJobs(rest: readonly string[]): JobsArgs {
     ...(offset === undefined ? {} : { offset }),
     json,
     ...(sessionId === undefined ? {} : { sessionId }),
+    ...(home === undefined ? {} : { home }),
+    ...(profile === undefined ? {} : { profile }),
+  }
+}
+
+/**
+ * 解析 tasks 参数：`tasks [<id>] [--session <id>] [--json]`。
+ * @param rest - 子命令之后的参数。
+ * @returns tasks 参数。
+ */
+export function parseTasks(rest: readonly string[]): TasksArgs {
+  let home: string | undefined
+  let profile: string | undefined
+  let sessionId: string | undefined
+  let json = false
+  let id: string | undefined
+  for (let index = 0; index < rest.length; index += 1) {
+    const flag = rest[index]!
+    if (flag === '--home' || flag === '--profile' || flag === '--session') {
+      const next = rest[index + 1]
+      if (next === undefined) throw new Error(`option "${flag}" needs a value`)
+      if (flag === '--home') home = next
+      else if (flag === '--profile') profile = next
+      else sessionId = next
+      index += 1
+    } else if (flag === '--json') {
+      json = true
+    } else if (flag.startsWith('--')) {
+      throw new Error(`unknown option "${flag}" for tasks`)
+    } else if (id === undefined) {
+      id = flag
+    } else {
+      throw new Error(`unexpected argument "${flag}"`)
+    }
+  }
+  return {
+    command: 'tasks',
+    ...(id === undefined ? {} : { id }),
+    ...(sessionId === undefined ? {} : { sessionId }),
+    json,
     ...(home === undefined ? {} : { home }),
     ...(profile === undefined ? {} : { profile }),
   }

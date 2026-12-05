@@ -1802,3 +1802,132 @@ test('44) error/aborted 终止事件带的 usage 落进 assistant/attempt', asyn
   assert.deepEqual(attempts[1]?.usage, { inputTokens: 5, outputTokens: 1 })
   await handle.dispose()
 })
+/**
+ * 检查点失败注入：每个屏障都必须在模型请求/工具正文/下一步之前失败关闭。
+ * 没有持久化服务时 loop 不 flush；这里用 `ctx.provide` 挂一个可失败的 fake。
+ * @param app - 已启动应用。
+ * @param failingAt - 第几次 flush 失败（1 起）。
+ * @returns 调用次数观察面。
+ */
+function fakePersistence(app: Booted, failingAt: Set<number>): { calls: number } {
+  const state = { calls: 0 }
+  app.ctx.provide('sessionPersistence', {
+    async flush(): Promise<void> {
+      state.calls += 1
+      if (failingAt.has(state.calls)) throw new Error('disk full')
+    },
+  })
+  return state
+}
+
+/** 一轮「模型要调用一次工具、下一轮再回复」的脚本。 */
+function toolRound(name = 'read', callId = 'call-1'): Step[] {
+  return [
+    { type: 'tool-call', callId, name, arguments: '{}' },
+    { type: 'done', finishReason: 'tool-calls' },
+  ]
+}
+
+test('43) 检查点：模型请求前 flush 失败 → 不发请求、本轮失败、记录失败屏障', async () => {
+  const app = await boot()
+  let toolRuns = 0
+  app.ctx.tools.declare({
+    name: 'read',
+    description: 'read',
+    parameters: { type: 'object' },
+    execute() {
+      toolRuns += 1
+      return { content: 'ok' }
+    },
+  })
+  const llm = installLlm(app.ctx, [toolRound()])
+  fakePersistence(app, new Set([1]))
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+  handle.send({ content: '开始' })
+  await handle.whenIdle().catch(() => {})
+  const record = app.ctx.records.get(app.recordId)!
+  const events = record.events()
+  const checkpoint = events.find((event) => event.type === 'checkpoint/failed')
+  assert.equal((checkpoint?.data as { barrier: string }).barrier, 'step')
+  assert.equal(events.some((event) => event.type === 'request/header'), false)
+  assert.equal(llm.requests.length, 0)
+  assert.equal(toolRuns, 0)
+  assert.equal((events.find((event) => event.type === 'turn/end')?.data as { outcome: string }).outcome, 'failed')
+  assert.match(app.errors.join('\n'), /checkpoint flush failed before step/)
+  await handle.dispose()
+})
+
+test('44) 检查点：请求构造后落盘失败 → 有 request/header 但模型未调用', async () => {
+  const app = await boot()
+  const llm = installLlm(app.ctx, [say('不该出现')])
+  fakePersistence(app, new Set([2]))
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+  handle.send({ content: '开始' })
+  await handle.whenIdle().catch(() => {})
+  const record = app.ctx.records.get(app.recordId)!
+  const events = record.events()
+  assert.equal(events.some((event) => event.type === 'request/header'), true)
+  assert.equal(events.some((event) => event.type === 'request/snapshot'), true)
+  assert.equal(llm.requests.length, 0)
+  const checkpoint = events.find((event) => event.type === 'checkpoint/failed')
+  assert.equal((checkpoint?.data as { barrier: string }).barrier, 'request')
+  const stepEnd = events.find((event) => event.type === 'step/end')
+  assert.equal((stepEnd?.data as { outcome: string }).outcome, 'failed')
+  assert.equal(events.some((event) => event.type === 'assistant/message'), false)
+  await handle.dispose()
+})
+
+test('45) 检查点：工具正文前落盘失败 → 调用已记录但工具未执行', async () => {
+  const app = await boot()
+  let toolRuns = 0
+  app.ctx.tools.declare({
+    name: 'read',
+    description: 'read',
+    parameters: { type: 'object' },
+    execute() {
+      toolRuns += 1
+      return { content: 'ok' }
+    },
+  })
+  const llm = installLlm(app.ctx, [toolRound(), say('继续')])
+  fakePersistence(app, new Set([3]))
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+  handle.send({ content: '开始' })
+  await handle.whenIdle().catch(() => {})
+  const record = app.ctx.records.get(app.recordId)!
+  const events = record.events()
+  assert.equal(llm.requests.length, 1)
+  assert.equal(toolRuns, 0)
+  assert.equal(events.some((event) => event.type === 'tool/result'), false)
+  const checkpoint = events.find((event) => event.type === 'checkpoint/failed')
+  assert.equal((checkpoint?.data as { barrier: string }).barrier, 'tool')
+  const assistant = events.find((event) => event.type === 'assistant/message')
+  assert.equal(((assistant?.data as { toolCalls?: unknown[] }).toolCalls ?? []).length, 1)
+
+  // 同进程继续：下一轮开始前补 unknown 结果，派生历史有配对的 tool 消息。
+  handle.send({ content: '继续' })
+  await handle.whenIdle()
+  const unknown = record.events().find((event) => event.type === 'tool/result')
+  assert.match((unknown?.data as { content: string }).content, /^TOOL_OUTCOME_UNKNOWN:/)
+  assert.equal((unknown?.data as { isError?: boolean }).isError, true)
+  assert.equal(llm.requests.length, 2)
+  assert.equal(llm.requests[1]!.messages.some((message) => message.role === 'tool'), true)
+  await handle.dispose()
+})
+
+test('46) 正常路径：检查点不写额外事件，单轮行为不变', async () => {
+  const app = await boot()
+  const llm = installLlm(app.ctx, [say('你好')])
+  const persistence = fakePersistence(app, new Set())
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+  handle.send({ content: '你好' })
+  await handle.whenIdle()
+  assert.equal(llm.requests.length, 1)
+  assert.deepEqual(app.errors, [])
+  assert.deepEqual(turnLog(app), ['user/message:你好', 'assistant/message:你好'])
+  assert.equal(persistence.calls, 2) // step + request；没有工具屏障
+  const events = app.ctx.records.get(app.recordId)!.events()
+  assert.equal(events.some((event) => event.type === 'checkpoint/failed'), false)
+  assert.equal(events.some((event) => event.type === 'tool/result'), false)
+  await handle.dispose()
+})

@@ -25,6 +25,7 @@ import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { forkSession, listSessions, readSessionEvents, readSessionMeta, sessionMetaFile } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
+import { readTaskJournal } from '@new-harness/tasks'
 import { exportSession } from '@new-harness/session-export'
 import { projectTurns } from '@new-harness/session-projection'
 import { readTrace, renderTrace } from '@new-harness/session-trace'
@@ -730,6 +731,64 @@ async function main(): Promise<void> {
     return
   }
 
+  if (parsed.command === 'tasks') {
+    // 只读检查：独立进程没有活体 jobs 注册表，start/retry/cancel 只走工具/API。
+    const snapshot = await readTaskJournal(dataHome)
+    const visible = parsed.sessionId === undefined
+      ? [...snapshot.tasks]
+      : snapshot.tasks.filter((task) => task.owner === parsed.sessionId || task.owner === undefined)
+    visible.sort((left, right) => right.updatedAt - left.updatedAt)
+    if (parsed.id !== undefined) {
+      const task = visible.find((entry) => entry.id === parsed.id)
+      if (task === undefined) {
+        stdout.write(`no task "${parsed.id}" in ${snapshot.file}\n`)
+        process.exitCode = 1
+        return
+      }
+      if (parsed.json) {
+        stdout.write(JSON.stringify(task, null, 2) + '\n')
+        return
+      }
+      stdout.write(`task ${task.id}\n`)
+      stdout.write(`  status       ${task.status}\n`)
+      stdout.write(`  kind         ${task.kind}\n`)
+      stdout.write(`  attempts     ${task.attempts}\n`)
+      if (task.owner !== undefined) stdout.write(`  owner        ${task.owner}\n`)
+      stdout.write(`  created      ${new Date(task.createdAt).toISOString()}\n`)
+      stdout.write(`  updated      ${new Date(task.updatedAt).toISOString()}\n`)
+      stdout.write(`  title        ${task.title}\n`)
+      stdout.write(`  instruction  ${task.instruction}\n`)
+      if (task.jobId !== undefined) stdout.write(`  job          ${task.jobId}\n`)
+      if (task.result !== undefined) stdout.write(`  result       ${task.result}\n`)
+      if (task.error !== undefined) stdout.write(`  error        ${task.error}\n`)
+      if (task.history.length > 0) {
+        stdout.write('  attempts:\n')
+        for (const attempt of task.history) {
+          const span = [
+            `started=${attempt.startedAt === undefined ? '-' : new Date(attempt.startedAt).toISOString()}`,
+            `ended=${attempt.endedAt === undefined ? '-' : new Date(attempt.endedAt).toISOString()}`,
+          ].join('  ')
+          stdout.write(`    #${attempt.attempt}  ${attempt.status}  job=${attempt.jobId ?? '-'}  ${span}\n`)
+          if (attempt.result !== undefined) stdout.write(`        result: ${attempt.result}\n`)
+          if (attempt.error !== undefined) stdout.write(`        error: ${attempt.error}\n`)
+        }
+      }
+      return
+    }
+    if (parsed.json) {
+      stdout.write(JSON.stringify(visible, null, 2) + '\n')
+      return
+    }
+    if (visible.length === 0) {
+      stdout.write(`no tasks in ${snapshot.file}\n`)
+      return
+    }
+    stdout.write(`tasks  ${snapshot.file}  count=${visible.length}\n`)
+    for (const task of visible) {
+      stdout.write(`${task.id}  ${task.status}  kind=${task.kind}  attempts=${task.attempts}  updated=${new Date(task.updatedAt).toISOString()}  ${task.title}\n`)
+    }
+    return
+  }
   if (parsed.command === 'settings') {
     if (parsed.action === 'show') {
       stdout.write(JSON.stringify(await loadSettings(dataHome), null, 2) + '\n')

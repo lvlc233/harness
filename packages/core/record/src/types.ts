@@ -202,6 +202,18 @@ export interface RecordEventMap {
     blocks?: readonly MessageBlock[]
   }
   /**
+   * 一次检查点刷新失败。
+   *
+   * 写入方已经决定失败关闭：该轮在对应屏障前失败，模型请求/工具正文都没有
+   * 执行。事件本身用于恢复现场与测试断言；它不投影进模型历史。
+   */
+  'checkpoint/failed': {
+    /** 失败发生在哪个屏障：`step` / `request` / `tool`。 */
+    barrier: 'step' | 'request' | 'tool'
+    /** 持久化层报告的失败文本。 */
+    error: string
+  }
+  /**
    * 一个后台任务的注册；由任务注册表在启动提交时同步追加。
    *
    * 同一 id 的 `job/end` 缺失表示结算没有被记录（进程在任务结束前退出/崩溃）：
@@ -255,6 +267,14 @@ export interface RecordEvent<T extends RecordEventType = RecordEventType> {
 
 /** 把一个 event 映射到它的模型消息；返回 `undefined` 则不进历史。 */
 export type MessageProjection = (event: RecordEvent) => Message | undefined
+
+/** 一次悬空工具调用的修复记录。 */
+export interface RepairedToolCall {
+  /** 中断的调用 id。 */
+  readonly callId: string
+  /** 调用的工具名。 */
+  readonly toolName: string
+}
 
 /** 追加时对派生模型历史的表面可见性控制。 */
 export interface AppendOptions {

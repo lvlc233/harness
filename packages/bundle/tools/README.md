@@ -1,5 +1,5 @@
 ---
-description: "Capability composition rows: filesystem/observation providers, subprocess, file/search/git/jobs/todo/ask/skills/MCP/LSP/session/memory/web tools, sandbox policy, local shell, and the shell tool."
+description: "Capability composition rows: filesystem/observation providers, subprocess, file/search/git/jobs/tasks/todo/ask/skills/MCP/LSP/session/memory/web tools, sandbox policy, local shell, and the shell tool."
 kind: "package-reference"
 ---
 
@@ -46,6 +46,7 @@ Rows, in mount order, with the option that switches each off (the switch rows al
 | `tool-search` | `find_files`, `search_text` | always on |
 | `tool-git` | `git_status`, `git_diff`, `git_log` | always on |
 | `jobs` | the `ctx.jobs` registry plus `job_start`/`job_list`/`job_output`/`job_kill` | always on |
+| `tasks` | `ctx.tasks` durable task journal under `<home>/tasks` plus `task_create`/`task_list`/`task_start`/`task_retry`/`task_cancel`; executes through `ctx.jobs` | always on |
 | `workspace-snapshot` | `workspace_snapshot_create`/`list`/`diff`/`restore` over `<home>/workspace-snapshots` | always on |
 | `agent-messages` | `ctx.agentMessages` plus `agent_send`/`agent_broadcast`/`agent_inbox` | always on |
 | `todo` | `todo_write`, `todo_read` | always on |

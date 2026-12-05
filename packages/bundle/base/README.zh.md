@@ -122,6 +122,8 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 
 `dispose()` 先销毁 agent，再 `ctx.fiber.dispose()`。行清理、服务拆除与 JSONL 持久化 flush 都走这条级联，按挂载逆序执行；promise resolve 时会话文件已经完整。排队在销毁 agent 之前清空，队列里的消息不会在 shutdown 时被补发。
 
+持久化后端的 `flush()` 同时是 loop 的检查点屏障：模型请求前、顶层工具正文前、下一步前都会等它落盘，失败即失败关闭；恢复时后端会补悬空工具调用的未知结果。这些行为由 loop 与 persistence 包实现，`createHarness()` 只负责把两者挂在一起。
+
 ## Further Exploration
 
 - [`@new-harness/bundle-core`](../core/README.md)——服务、会话/preset 解析、provider 与 `<home>/llm.json`。

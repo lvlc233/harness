@@ -54,6 +54,10 @@ The package also exports `listSessions(home)`: it reads session files without cr
 
 The service subscribes to `record/append` and queues one append per file, so writes never interleave. Opening an existing file parses the header and events, validates `seq` and `type`, and calls `ctx.records.restore()` with the original events, meta, and hidden ranges. Opening an already-live record returns it without reading the file again.
 
+Right after restoring, `open()` calls `repairDanglingToolCalls(record)`: a recorded tool call with no result gets a `TOOL_OUTCOME_UNKNOWN:` `tool/result` (`isError: true`), and the repair is flushed into the file before `open()` returns. If that flush fails, `open()` fails instead of handing out a session that was only repaired in memory. A normal session appends nothing. The checkpoints themselves are driven by the loop; this backend only supplies `flush()` as the durability barrier, and its append queue plus flush guarantee committed events are on disk when flush resolves.
+
+This backend guarantees "committed work is not lost", not "external side effects happen exactly once"; an unfinished assistant stream may never have become an event, and an interrupted tool call recovers as the unknown result above — no replay, no automatic retry.
+
 ## Further Exploration
 
 - [`@new-harness/session-persistence`](../persistence/README.md) — the service definition this package implements.

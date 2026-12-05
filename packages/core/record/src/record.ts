@@ -22,6 +22,7 @@ import type {
   RecordSeq,
   AssistantToolCall,
   CallId,
+  RepairedToolCall,
   UserMessageBlockInput,
   UserMessageInput,
 } from './types.ts'
@@ -391,4 +392,48 @@ export class Record {
   private isHidden(seq: RecordSeq): boolean {
     return this.hidden.some((range) => seq >= range.startSeq && seq <= range.endSeq)
   }
+}
+
+/**
+ * 给恢复出来的 record 补上悬空工具调用的未知结果。
+ *
+ * 记录里出现 `assistant/message.toolCalls`、却没有对应 `tool/result` 的调用，
+ * 说明进程在工具执行期间中断：外部副作用是否发生无法证明。这里追加一条
+ * `tool/result`（`isError: true`，内容以 `TOOL_OUTCOME_UNKNOWN:` 开头）平衡
+ * transcript，让派生历史不把调用当成功，也不自动重试。已有结果的调用不动；
+ * 重复调用是幂等的（修复后的结果会被下一次扫描看到）。
+ * @param record - 要修复的 record。
+ * @returns 本次追加的修复记录；没有悬空调用时为空数组。
+ */
+export function repairDanglingToolCalls(record: Record): readonly RepairedToolCall[] {
+  const events = record.events()
+  const withResults = new Set<string>()
+  for (const event of events) {
+    if (event.type !== 'tool/result') continue
+    const callId = (event.data as { callId?: unknown }).callId
+    if (typeof callId === 'string') withResults.add(callId)
+  }
+  const dangling = new Map<string, string>()
+  for (const event of events) {
+    if (event.type !== 'assistant/message') continue
+    const toolCalls = (event.data as { toolCalls?: readonly { callId?: unknown; name?: unknown }[] }).toolCalls ?? []
+    for (const call of toolCalls) {
+      if (typeof call.callId !== 'string' || typeof call.name !== 'string') continue
+      if (!withResults.has(call.callId)) dangling.set(call.callId, call.name)
+    }
+  }
+  const repaired: RepairedToolCall[] = []
+  for (const [callId, toolName] of dangling) {
+    if (withResults.has(callId)) continue
+    withResults.add(callId)
+    record.append('tool/result', {
+      callId: callId as CallId,
+      isError: true,
+      content: `TOOL_OUTCOME_UNKNOWN: the tool call "${toolName}" was recorded but no result was persisted `
+        + '(the process may have crashed or been interrupted). Do not treat it as success, do not retry automatically, '
+        + 'and verify the side effects before retrying.',
+    })
+    repaired.push({ callId, toolName })
+  }
+  return repaired
 }

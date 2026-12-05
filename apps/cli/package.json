@@ -27,6 +27,7 @@
     "@new-harness/session-export": "*",
     "@new-harness/session-persistence-jsonl": "*",
     "@new-harness/session-query": "*",
+    "@new-harness/tasks": "*",
     "@new-harness/session-replay": "*",
     "@new-harness/session-trace": "*",
     "@new-harness/settings": "*",

@@ -67,6 +67,8 @@ record.events()     // readonly RecordEvent[], frozen, in seq order
 
 任务注册表还写两条后台任务生命周期事件：`job/start { id, kind, label, startedAt, tool? }` 与 `job/end { id, status, exitCode?, endedAt, detail? }`；`status` 是 `completed`、`killed` 或 `failed`。同一 id 只有 start、没有 end 表示结算没有被记录（进程在任务结束前退出）：读日志的一方必须把它保留为**不完整历史**，不能推断完成或失败，也不能重放。逐条输出不进 record——输出环只在宿主进程内存里。
 
+检查点失败会写一条 `checkpoint/failed { barrier, error }`（`barrier` 是 `step` / `request` / `tool`）；它只用于恢复现场与断言，不投影进模型历史。恢复时对悬空工具调用补的 `tool/result` 是普通结果事件（`isError: true`，内容以 `TOOL_OUTCOME_UNKNOWN:` 开头），因此派生历史、replay 与 UI 都按普通工具结果处理，不会重试调用。
+
 ### 派生模型历史
 
 ```text

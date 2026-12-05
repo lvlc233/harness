@@ -80,6 +80,8 @@ ReplayCheck   { id, ok, detail }
 
 其余 check 是独立的遍历或推导：`seq` 顺序看原始数组，工具配对拿扫描到的调用对 `tool/result` 的 callId 集合，轮次闭合看未闭合标记，可读性靠重新序列化每条原始事件（`JSON.stringify` 会暴露循环引用；空 payload 也点名，因为没有任何字段的 `data` 载不动一条事件的含义）。
 
+恢复时补的 `TOOL_OUTCOME_UNKNOWN:` 结果就是普通的 `tool/result`：它参与工具配对，replay 只重建请求、不执行工具，所以不会重放副作用或重试调用。
+
 只有 `checkExpect()` 看日志形状之外的东西：`expect.turns` 与 `projectTurns()` 的轮数比较，`expect.tools` 与经 `assistant/message.toolCalls` 请求过的名字比较（只在 `request/header.tools` 里声明、从未被请求的工具不算满足）。
 
 ## Further Exploration

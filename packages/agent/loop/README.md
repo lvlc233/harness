@@ -221,6 +221,18 @@ The turn writes `user/message` through `record.appendUserMessage()`, not the syn
 
 `ctx.agentLoop.steer(agent, text)` only works for a **running** turn: the driver appends a `user/message` (source `steer`) to that turn's record, so the next step's history sees it, while the request already built and streaming is unaffected. It never opens a turn, never closes the running one, and never changes the agent phase. With no turn in progress (including right after `turn/end`) it returns `false`, and the caller reports that instead of writing the message into a log position nobody will read. Queueing is a different path: `Harness.queueMessage()` from `bundle-base` sends the message into the agent inbox after the turn ends and is consumed by an ordinary turn; steering never goes through the inbox.
 
+### Checkpoints
+
+When `ctx.sessionPersistence` is mounted, the loop calls `flush()` before three barriers:
+
+1. **Before the model request**: after `request/header` / `request/snapshot` are written and before `ctx.llm.stream` is constructed/started;
+2. **Before top-level tool bodies**: after the `assistant/message` carrying `toolCalls` is written and before `ctx.tools.execute()` (nested tools reuse the outer checkpoint);
+3. **Before the next step**: each step flushes the previous response/results before building the next request.
+
+A failed flush fails closed: the loop writes `checkpoint/failed { barrier, error }`, the turn fails, and **no** model request is sent, **no** tool body runs, and **no** next step starts. Without a persistence service the checkpoint is a no-op.
+
+A checkpoint guarantees "work already written to the record is not lost", not "external side effects happen exactly once": if a tool ran but its result had not been persisted when the process crashed, recovery sees a call without a result. Before a new turn (and in the persistence backend's `open()`) `repairDanglingToolCalls()` appends a `tool/result` whose content starts with `TOOL_OUTCOME_UNKNOWN:` and sets `isError: true`: derived history never treats the call as success, replay never re-runs the side effect, and nothing retries automatically; calls that already have results are untouched. An unfinished assistant stream is transient and outside the checkpoint.
+
 ### Streaming
 
 Each step consumes `ctx.llm.stream` instead of waiting for a whole reply. `text-delta` events are re-emitted as `loop/delta(agent, text)` for incremental UIs, and the same events are aggregated into one `assistant/message` record entry. `tool-call` events and the `done` terminal event are collected the same way; an `error` or `aborted` terminal event writes one `assistant/attempt` line with its code and fails the step. An `image` event from the stream is stored through `ctx.attachments.put()` and the resulting reference is written into that `assistant/message.blocks` next to the text block (with no attachment service the step fails explicitly instead of dropping the picture); those references are what the next request hands to the adapter as `[image <id>]` placeholders. The registry guarantees the stream ends in a terminal event, so the step never waits for an ending that will not come. Record and persistence formats do not change.

@@ -221,6 +221,18 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 
 `ctx.agentLoop.steer(agent, text)` 只对**正在跑的轮**有效：driver 把一条 `user/message`（source `steer`）追加到当前轮的 record，下一次 step 组装历史时自然看到它；已经构造好、正在流式执行的那一步请求不受影响。它不新开一轮、不结束当前轮，也不改 agent 的 phase。没有进行中的轮（含刚写完 `turn/end`）时返回 `false`，调用方据此报错，避免把消息写进一个不会再被读取的日志位置。排队是另一条路径：`bundle-base` 的 `Harness.queueMessage()` 在轮结束后把消息投进 agent 的 inbox，由正常的一轮消费；steering 不经过 inbox。
 
+### 检查点（checkpoint）
+
+挂了 `ctx.sessionPersistence` 时，loop 在三个屏障先 `flush()` 再继续：
+
+1. **模型请求前**：`request/header` / `request/snapshot` 写完后、`ctx.llm.stream` 构造/开始前；
+2. **顶层工具正文前**：带 `toolCalls` 的 `assistant/message` 写完后、`ctx.tools.execute()` 前（嵌套工具复用外层检查点）；
+3. **下一步前**：每个 step 构造下一个请求之前，先把上一步的响应与结果落盘。
+
+flush 失败是失败关闭：写一条 `checkpoint/failed { barrier, error }`，本轮以失败收场，**不**发模型请求、**不**执行工具、**不**开始下一步。没有挂持久化服务时检查点是 no-op。
+
+检查点保证的是「已经写进 record 的工作不会丢」，不是「外部副作用恰好一次」：工具已经执行、但结果还没落盘时崩溃，恢复会看到一条有 call 无 result 的记录。开始新一轮前（以及持久化后端 `open()` 时）`repairDanglingToolCalls()` 会追加一条 `TOOL_OUTCOME_UNKNOWN:` 的 `tool/result`（`isError: true`）：派生历史不把调用当成功、replay 不重放副作用、也不会自动重试；已有结果的调用不动。未完成的 assistant 流是瞬态，不在检查点范围内。
+
 ### 流式输出
 
 每一步消费 `ctx.llm.stream`，不再等完整回复。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。`tool-call` 与 `done` 终止事件同样从流里收集；`error` 或 `aborted` 终止事件写一条带码的 `assistant/attempt` 并让该 step 失败。流里的 `image` 事件经 `ctx.attachments.put()` 存成引用，引用写进该 `assistant/message.blocks`（与文本块并列）；没有挂附件服务时这一步显式失败，而不是把图片丢掉。这些引用就是下一请求交给适配器、由适配器映射成 `[image <id>]` 占位的东西。注册表保证流一定以终止事件结束，所以这一步不会等一个永远不来的结尾。record 与持久化格式不变。

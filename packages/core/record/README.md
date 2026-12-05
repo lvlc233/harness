@@ -67,6 +67,8 @@ Besides the three message events, the loop writes durable lifecycle events: `tur
 
 The job registry writes two background-task lifecycle events: `job/start { id, kind, label, startedAt, tool? }` and `job/end { id, status, exitCode?, endedAt, detail? }`, where `status` is `completed`, `killed` or `failed`. A start without a matching end means the settlement was never recorded (the process exited before the job finished): readers must keep that interval as **incomplete history**, not infer completion or failure and never replay it. Per-chunk output never enters the record — the output ring lives only in the host process.
 
+A failed checkpoint writes `checkpoint/failed { barrier, error }` (`barrier` is `step` / `request` / `tool`); it exists for recovery context and assertions only and is not projected into model history. A `tool/result` appended while repairing a dangling tool call on recovery is an ordinary result event (`isError: true`, content starting with `TOOL_OUTCOME_UNKNOWN:`), so derived history, replay and the UI treat it as a normal tool result and never retry the call.
+
 ### Derive model history
 
 ```text

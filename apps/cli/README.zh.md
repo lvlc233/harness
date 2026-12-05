@@ -103,6 +103,7 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 ### 任务
 
 `new-harness jobs [--session <id>] [--json]` 从会话记录里折叠 `job/start` / `job/end`，列出历史任务（id、kind、状态、退出码、起止时间）；只有 start 没有 end 的任务状态是 `unknown`——不完整历史，不推断完成或失败。`jobs output <id>` / `jobs kill <id>` 需要**活着的宿主进程**：独立 CLI 进程没有任务注册表，命令会明确报错并提示改用 chat REPL 的 `/job` 或 Web 任务页。
+`new-harness tasks [<id>] [--session <id>] [--json]` 直接读 `<home>/tasks/tasks.jsonl`，打印持久任务列表（id、状态、kind、attempts、更新时间、标题）；给 id 时打印单个任务的完整历史（instruction、error、result、每次 attempt 的 job 与起止时间）；`--json` 输出数组或单个任务。它是只读的：独立进程没有活体 job 注册表，`task_start` / `task_retry` / `task_cancel` 留在模型工具与 `POST /api/tasks`。
 
 ### 分叉
 

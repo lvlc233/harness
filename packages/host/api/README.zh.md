@@ -48,6 +48,9 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `GET /api/jobs` → `{ schemaVersion, available, jobs }`：当前会话可见的后台任务（自己的 + 无主任务），按启动时间从新到旧。实时行来自 `ctx.jobs`（`live: true`，带输出字节数）；进程里没有的任务从会话 record 的 `job/start` / `job/end` 折叠出来（`live: false`）。只有 start 没有 end 的行状态是 `unknown`：不完整历史，不推断、不重放。`available: false` 表示 harness 没挂载任务注册表；
 - `GET /api/jobs/<id>/output?offset=` → 按绝对字节偏移读保留输出，**不消耗模型游标**：`{ id, status, live, output, from, nextOffset, lostBytes, outputBytes }`。历史任务没有输出环，返回 `unavailable: true` 与原因（输出只在内存里）；未知或不可见 id 返回 `404`，`offset` 不是非负整数返回 `400`；
 - `POST /api/jobs/<id>/kill` → `{ outcome: 'requested' | 'already-finished', job }`：代用户停止一个任务（原因 `cancelled by the user`）。未知或不可见 id 返回 `404`，只有历史记录、进程里已不在运行的任务返回 `409`；`already-finished` 表示任务早已结算。owner 校验由注册表按 `x-session-id` 强制，别人的任务同样按不存在处理；
+- `GET /api/tasks` → `{ schemaVersion, available, tasks }`：调用会话可见的持久任务（自己的加无主），更新时间从新到旧；本 harness 没挂任务库时 `available: false`；
+- `POST /api/tasks`，body `{ title, instruction, kind? }` → `{ task }`（`pending`）；字段缺失/类型不对 `400`，没挂 `@new-harness/tasks` 的 harness `501`；
+- `POST /api/tasks/<id>/start|retry|cancel` → 转换后的 `{ task }`。`start` 只接受 pending，`retry` 只接受 failed/interrupted/cancelled，`cancel` 只接受 pending/running；非法转换 `409`，未知或不可见 id `404`。这些 HTTP 路由是用户显式操作，不询问审批；模型工具 `task_start` / `task_retry` 才会走 `ctx.approval`；
 - `GET /api/turns` → `{ turns }`，来自 session projection；
 - `GET /api/health` → `{ ok: true }`；
 - `POST /api/attachments`，body `{ mediaType, data, name?, kind? }` → `{ ref }`；body 里的 `data` 是 base64。`kind: 'file'`（或省略 `kind` 且 `mediaType` 非图片类型）走 `ctx.attachments.putFile()`，存成带必需 `name` 的文件引用；其余按图片走 `put()`。附件错误按 `400`（形状/base64 非法）、`413`（过大）、`415`（类型不支持）、`507`（存储配额超限）映射；

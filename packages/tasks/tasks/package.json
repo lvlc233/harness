@@ -1,0 +1,27 @@
+{
+  "name": "@new-harness/tasks",
+  "description": "Durable task library across restarts: pending/running/completed/failed/interrupted records, attempt history, execution through ctx.jobs, API and tools",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/agent": "*",
+    "@new-harness/jobs": "*",
+    "@new-harness/shell": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/agent": "*",
+    "@new-harness/jobs": "*",
+    "@new-harness/sandbox-local": "*",
+    "@new-harness/shell": "*",
+    "@new-harness/shell-local": "*",
+    "@new-harness/subprocess-local": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

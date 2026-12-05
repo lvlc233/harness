@@ -139,6 +139,132 @@ export interface JobKillPayload {
 }
 
 /**
+ * `GET /api/tasks` 里的一次 attempt。
+ *
+ * 与 `@new-harness/tasks` 的 `TaskAttempt` 同形；host-api 只做结构投影，不依赖
+ * 该包（服务可能没有挂载）。
+ */
+export interface TaskAttemptRow {
+  /** 1-based attempt 序号。 */
+  readonly attempt: number
+  /** 这次 attempt 的状态。 */
+  readonly status: string
+  /** 交给 jobs 的 job id。 */
+  readonly jobId?: string
+  /** 启动时间（epoch 毫秒）。 */
+  readonly startedAt?: number
+  /** 结束时间（epoch 毫秒）。 */
+  readonly endedAt?: number
+  /** 失败/中断原因。 */
+  readonly error?: string
+  /** 结果摘要。 */
+  readonly result?: string
+}
+
+/** `GET /api/tasks` 里的一行持久任务。 */
+export interface TaskRow {
+  /** 任务 id。 */
+  readonly id: string
+  /** 任务类型（v1 只有 `shell`）。 */
+  readonly kind: string
+  /** 一行标题。 */
+  readonly title: string
+  /** 执行指令。 */
+  readonly instruction: string
+  /** pending / running / completed / failed / interrupted / cancelled。 */
+  readonly status: string
+  /** 已开始的 attempt 数。 */
+  readonly attempts: number
+  /** 每次 attempt 的记录。 */
+  readonly history: readonly TaskAttemptRow[]
+  /** 创建它的会话；无主时省略。 */
+  readonly owner?: string
+  /** 创建时间。 */
+  readonly createdAt: number
+  /** 最近状态变化时间。 */
+  readonly updatedAt: number
+  /** 当前或最近 job id。 */
+  readonly jobId?: string
+  /** 失败/中断原因。 */
+  readonly error?: string
+  /** 结果摘要。 */
+  readonly result?: string
+}
+
+/** `GET /api/tasks` 的载荷。 */
+export interface TasksPayload {
+  /** 载荷版本；当前为 1。 */
+  readonly schemaVersion: 1
+  /** 本 harness 是否挂载了持久任务库。 */
+  readonly available: boolean
+  /** 当前会话可见的任务，按更新时间从新到旧。 */
+  readonly tasks: readonly TaskRow[]
+}
+
+/** 任务服务的最小结构形状；`@new-harness/tasks` 是可选挂载。 */
+interface TaskServiceLike {
+  list(owner?: string): Promise<readonly TaskRow[]>
+  get(id: string, owner?: string): Promise<TaskRow | undefined>
+  create(input: {
+    readonly title: string
+    readonly instruction: string
+    readonly kind?: string
+    readonly owner?: string
+  }): Promise<TaskRow>
+  start(id: string, owner?: string): Promise<TaskRow>
+  retry(id: string, owner?: string): Promise<TaskRow>
+  cancel(id: string, owner?: string): Promise<TaskRow>
+}
+
+/**
+ * 把一个任务投影成 HTTP 行；字段一一对应，保持 history 的只读拷贝。
+ * @param task - 服务返回的任务。
+ * @returns HTTP 行。
+ */
+function taskRowOf(task: TaskRow): TaskRow {
+  return {
+    id: task.id,
+    kind: task.kind,
+    title: task.title,
+    instruction: task.instruction,
+    status: task.status,
+    attempts: task.attempts,
+    history: task.history.map((attempt) => ({
+      attempt: attempt.attempt,
+      status: attempt.status,
+      ...(attempt.jobId === undefined ? {} : { jobId: attempt.jobId }),
+      ...(attempt.startedAt === undefined ? {} : { startedAt: attempt.startedAt }),
+      ...(attempt.endedAt === undefined ? {} : { endedAt: attempt.endedAt }),
+      ...(attempt.error === undefined ? {} : { error: attempt.error }),
+      ...(attempt.result === undefined ? {} : { result: attempt.result }),
+    })),
+    ...(task.owner === undefined ? {} : { owner: task.owner }),
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+    ...(task.jobId === undefined ? {} : { jobId: task.jobId }),
+    ...(task.error === undefined ? {} : { error: task.error }),
+    ...(task.result === undefined ? {} : { result: task.result }),
+  }
+}
+
+/**
+ * 从 `/api/tasks/<id>/<suffix>` 里解出任务 id。
+ * @param pathname - 请求路径。
+ * @param suffix - 末尾动作段，例如 `/start`。
+ * @returns 任务 id；路径形状不对时为 undefined。
+ */
+function decodeTaskId(pathname: string, suffix: string): string | undefined {
+  const raw = pathname.slice('/api/tasks/'.length, pathname.length - suffix.length)
+  if (raw === '' || raw.includes('/')) return undefined
+  try {
+    const id = decodeURIComponent(raw)
+    return id === '' ? undefined : id
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * `GET /api/models` 里一个模型的能力元数据。
  *
  * 字段与 LLM 包的模型目录对齐；声明方没给的字段不出现在 JSON 里，这里也不补默认值。
@@ -1463,6 +1589,105 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             json(response, 200, { outcome: 'requested', job: jobRowOf(killed) } satisfies JobKillPayload)
           } catch (error) {
             json(response, 404, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/tasks') {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          const service = harness.ctx.get('tasks') as TaskServiceLike | undefined
+          const owner = requestedSession(request, url) ?? harness.sessionId
+          const tasks = service === undefined ? [] : await service.list(owner)
+          json(response, 200, {
+            schemaVersion: 1,
+            available: service !== undefined,
+            tasks: tasks.map(taskRowOf),
+          } satisfies TasksPayload)
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/tasks') {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          const service = harness.ctx.get('tasks') as TaskServiceLike | undefined
+          if (service === undefined) {
+            json(response, 501, { error: 'tasks are not available in this harness' })
+            return
+          }
+          let title: string
+          let instruction: string
+          let kind: string | undefined
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as {
+              title?: unknown
+              instruction?: unknown
+              kind?: unknown
+            }
+            if (typeof parsed.title !== 'string' || typeof parsed.instruction !== 'string') {
+              json(response, 400, { error: 'title and instruction must be strings' })
+              return
+            }
+            if (parsed.kind !== undefined && typeof parsed.kind !== 'string') {
+              json(response, 400, { error: 'kind must be a string' })
+              return
+            }
+            title = parsed.title
+            instruction = parsed.instruction
+            kind = parsed.kind as string | undefined
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          try {
+            const task = await service.create({
+              title,
+              instruction,
+              ...(kind === undefined ? {} : { kind }),
+              owner: requestedSession(request, url) ?? harness.sessionId,
+            })
+            json(response, 200, { task: taskRowOf(task) })
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (
+          request.method === 'POST'
+          && url.pathname.startsWith('/api/tasks/')
+          && (url.pathname.endsWith('/start') || url.pathname.endsWith('/retry') || url.pathname.endsWith('/cancel'))
+        ) {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          const service = harness.ctx.get('tasks') as TaskServiceLike | undefined
+          if (service === undefined) {
+            json(response, 501, { error: 'tasks are not available in this harness' })
+            return
+          }
+          const action = url.pathname.endsWith('/start')
+            ? 'start'
+            : url.pathname.endsWith('/retry') ? 'retry' : 'cancel'
+          const id = decodeTaskId(url.pathname, `/${action}`)
+          if (id === undefined) {
+            json(response, 404, { error: 'task not found' })
+            return
+          }
+          const owner = requestedSession(request, url) ?? harness.sessionId
+          try {
+            const task = action === 'cancel'
+              ? await service.cancel(id, owner)
+              : await service[action](id, owner)
+            json(response, 200, { task: taskRowOf(task) })
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            json(response, /unknown (or not visible )?task/.test(message) ? 404 : 409, { error: message })
           }
           return
         }

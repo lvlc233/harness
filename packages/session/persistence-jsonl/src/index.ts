@@ -12,7 +12,7 @@
 import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { brandString } from '@new-harness/brand'
-import { SessionPersistenceService } from '@new-harness/session-persistence'
+import { SessionPersistenceService, repairDanglingToolCalls } from '@new-harness/session-persistence'
 import type { OpenedSession, SessionMeta, SessionSkeletonNode } from '@new-harness/session-persistence'
 import type { Context } from 'cordis'
 import { sessionFile } from '@new-harness/home-paths'
@@ -473,6 +473,10 @@ export class SessionPersistence extends SessionPersistenceService {
       header.hidden,
     )
     this.files.set(id, file)
+    // 恢复时先补悬空工具调用的未知结果，再 flush：修复本身必须落盘，否则下次
+    // 恢复会重复修复；flush 失败则 open 失败，不把一个只修在内存里的会话交出去。
+    const repaired = repairDanglingToolCalls(record)
+    if (repaired.length > 0) await this.flush()
     return { record, sessionId: id, file, created }
   }
 

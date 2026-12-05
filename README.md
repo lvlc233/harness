@@ -122,6 +122,8 @@ Anthropic 适配器把 `reasoningEffort` 翻成 Messages API 的 `thinking.budge
 
 record 里持久化 `turn/start`、`step/start`、`request/header`（provider/model、当步工具名与生效的 `reasoningEffort`/`maxTokens`/`temperature`/`stop`）、`request/snapshot`（record 派生不出来的请求输入：system、注入、压缩结果、工具声明、context；内容未变时只写 hash）、`assistant/attempt`、`tool/result`、`turn/end` 与 usage；JSONL 持久化、轮次投影、fork、resume 都从这些事件派生，`replayRequests()` 用 header + snapshot 逐步重建当时的请求；`/api/history` 的 UI 事件切片不返回 `request/snapshot`。历史回放把 `step/start` 的 `phase`/`node` 转成 assistant 气泡上的阶段标记，构成模式的每一步在对话里可见。
 
+会话持久化有检查点屏障：模型请求前、顶层工具正文执行前、下一步请求前都先 flush；flush 失败写 `checkpoint/failed` 并让该轮失败——不发模型请求、不执行工具、不开始下一步。恢复时，有 tool call 但没有对应 result 的中断调用会补一条 `TOOL_OUTCOME_UNKNOWN:` 的 `tool/result`（`isError`），不重放副作用、不自动重试。检查点保证“已经写进 record 的工作不丢”，不保证外部副作用恰好一次；未完成的 assistant 流仍是瞬态。
+
 ### host / client
 
 `@new-harness/host-api` 拥有 `/api/*` 与 SSE，`@new-harness/host-sessions` 管理当前 harness；`apps/web` 组装、端口、静态服务。
@@ -130,7 +132,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`（provider/mo
 
 - 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划模式）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`GET /api/history`、`GET /api/turns`
 - 对话：`POST /api/chat`（SSE：`delta` / `tool` / `tool-result` / `approval` / `error` / `done`）、`POST /api/approval`
-- 工作台：`GET /api/status`（有预算时带 `budget`/`usage`）、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型与构成阶段的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`
+- 工作台：`GET /api/status`（有预算时带 `budget`/`usage`）、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型与构成阶段的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`、`GET/POST /api/tasks`、`POST /api/tasks/<id>/start|retry|cancel`
 - 其余：`/api/modes`、`/api/plugins`、`/api/subagents`
 
 新工作台仍保留的分支 / 重试 / 改名 / 删除 / 置顶没有后端路由，操作会明确报“当前后端未接入”（resume 没有入口）。旧内联页已删除，`apps/web` 只服务构建产物。本轮已删除压缩、检查点、还原/提交、终端执行、新建 Harness、添加工作区等假成功入口，也删掉了 MCP/技能/钩子演示页；模式、插件、子代理、用量、计划模式与任务都走真实后端。

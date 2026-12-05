@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-persistence` declares `ctx.sessionPersistence`. It is a seam, not a store: the abstract `SessionPersistenceService` fixes the six methods consumers may call — `open`, `setTitle`, `updateMeta`, `latest`, `list`, and `flush` — and a backend package implements it. `OpenedSession` carries the restored `record`, its `sessionId`, and whether this open created it; it deliberately has no file path, because where a session lives is the backend's business.
+`@new-harness/session-persistence` declares `ctx.sessionPersistence`. It is a seam, not a store: the abstract `SessionPersistenceService` fixes the six methods consumers may call — `open`, `setTitle`, `updateMeta`, `latest`, `list`, and `flush` — and a backend package implements it. `OpenedSession` carries the restored `record`, its `sessionId`, and whether this open created it; it deliberately has no file path, because where a session lives is the backend's business. `flush()` is also the durability barrier for the loop's checkpoint policy: before a model request, before top-level tool bodies, and before the next step the loop waits for it. The seam also exports `repairDanglingToolCalls(record)`: on recovery it turns a recorded tool call with no `tool/result` into an explicit `TOOL_OUTCOME_UNKNOWN:` result (`isError: true`), never retrying and never treating it as success.
 
 ## Table of Contents
 
@@ -59,6 +59,12 @@ class MyStore extends SessionPersistenceService {
 The base class constructor registers the service under the fixed key `'sessionPersistence'`, so every provider answers `ctx.sessionPersistence`. The class holds no state and performs no I/O; subclasses keep their own fields and constructors (a path, a connection pool, an in-memory table). `open()` is the only method that may create a session; given a `sessionId` it must restore when that session exists, and when no id is given it creates one. `flush()` is part of the contract because backends that buffer writes need a deterministic point where callers can wait for durability — the harness flushes on dispose.
 
 The `provider` / `model` / `reasoningEffort` fields on `SessionMeta` are the **session's current model selection**: provider and model are written at creation, and a runtime switch has the assembly layer overwrite all three through `updateMeta()` (omitting `reasoningEffort` clears the session-level override). Restoring a session reads them back as the selection; `title`, `createdAt`, `preset`, `skeleton` and `parent` are the other metadata persisted with the header. `plan` is the session-level plan-mode state (written back by `Harness.setPlanMode()`), kept across resume and fork; `false` means it was explicitly left. `budget` is the optional session token budget (`{ maxInputTokens?, maxOutputTokens?, maxTotalTokens }`): the seam ships `normalizeSessionBudget()` so every consumer validates the same shape (unknown fields, missing `maxTotalTokens`, non-positive integers are rejected), and the assembly layer persists it through `updateMeta()` on create/update. Clearing is passing `budget: undefined`; a backend may serialize the merged metadata however it likes, and a backend that omits the field means "no budget".
+
+### Recovery repair
+
+`repairDanglingToolCalls(record)` scans a record: an `assistant/message.toolCalls` entry with no answering `tool/result` gets a new `tool/result` with the same `callId`, `isError: true`, and content starting with `TOOL_OUTCOME_UNKNOWN:` that says not to retry automatically and to verify side effects first. Calls that already have results are untouched, and repeated scans are idempotent. A backend should call it after `open()` restores the record and flush the repair to disk (the JSONL backend does); the loop also calls it before a new turn so an in-process failure is repaired too.
+
+This is a **record completeness** repair, not exactly-once side effects: the checkpoint only guarantees that work written to the record is not lost; whether a tool really ran, or whether its external effect happened, cannot be proven from the record. That is why an unknown result is neither replayed nor retried.
 
 ## Further Exploration
 

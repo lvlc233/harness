@@ -54,6 +54,10 @@ restored.record.deriveMessages()
 
 服务订阅 `record/append`，按文件排队追加，写入不会交错。打开已有文件时解析 header 与事件，校验 `seq` 与 `type`，再调用 `ctx.records.restore()` 接管原事件、meta 与隐藏区间。打开一个已经活着的 record 时直接返回，不再读文件。
 
+恢复后立即调用 `repairDanglingToolCalls(record)`：有工具调用但没有结果的记录会补一条 `TOOL_OUTCOME_UNKNOWN:` 的 `tool/result`（`isError: true`），并在 `open()` 返回前 flush，把修复写进文件；flush 失败则 `open()` 失败，不把只修在内存里的会话交出去。正常会话不会追加任何事件。检查点本身由 loop 驱动：本后端只提供 `flush()` 这个落盘屏障，`record/append` 的队列与 flush 保证已提交的事件在返回前写完。
+
+这个后端保证「已提交的工作不丢」，不保证外部副作用恰好一次；未完成的 assistant 流可能根本没有形成事件，而中断的工具调用按上面的 unknown 结果恢复，不重放、不自动重试。
+
 ## Further Exploration
 
 - [`@new-harness/session-persistence`](../persistence/README.md)——本包实现的 service definition。

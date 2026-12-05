@@ -21,6 +21,7 @@ import { LocalFsProvider } from '@new-harness/fs-local'
 import { FsObservationPolicy } from '@new-harness/fs-observation'
 import { mountGitTools } from '@new-harness/tool-git'
 import { mountJobTools } from '@new-harness/jobs'
+import { mountTaskTools } from '@new-harness/tasks'
 import { mountAgentMessages } from '@new-harness/agent-messages'
 import { mountWorkspaceSnapshotTools } from '@new-harness/workspace-snapshot'
 import { mountLspTools } from '@new-harness/lsp'
@@ -253,6 +254,10 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   {
     id: 'jobs',
     mount: (ctx, input) => mountJobTools(ctx, { cwd: input.cwd }),
+  },
+  {
+    id: 'tasks',
+    mount: async (ctx, input) => await mountTaskTools(ctx, { home: input.home, cwd: input.cwd }),
   },
   {
     id: 'workspace-snapshot',

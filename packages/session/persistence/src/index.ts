@@ -141,6 +141,10 @@ export interface OpenedSession {
   readonly created: boolean
 }
 
+// 悬空工具调用的修复实现在 record 包：loop 与持久化后端共用同一份语义。
+export { repairDanglingToolCalls } from '@new-harness/record'
+export type { RepairedToolCall } from '@new-harness/record'
+
 /**
  * 会话持久化 provider 的接口。
  */

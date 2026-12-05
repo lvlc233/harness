@@ -21,7 +21,7 @@ import type {
 } from './types.ts'
 
 export * from './types.ts'
-export { Record } from './record.ts'
+export { Record, repairDanglingToolCalls } from './record.ts'
 
 /** 活跃 record 的注册表，以及所有 record 共享的 projection。 */
 export class RecordStore extends Service {

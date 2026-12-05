@@ -124,6 +124,8 @@ Queueing and steering are two different paths. `Harness.queueMessage()` puts a m
 
 `dispose()` disposes the agent first, then `ctx.fiber.dispose()`. Row cleanups, service teardown, and the JSONL persistence flush all run through that cascade, in reverse mount order; the session file is complete when the promise resolves. The queue is cleared before the agent is disposed, so queued messages are never flushed during shutdown.
 
+The persistence backend's `flush()` doubles as the loop's checkpoint barrier: before a model request, before top-level tool bodies, and before the next step the loop waits for durability and fails closed if it fails; on resume the backend repairs dangling tool calls with an explicit unknown result. Those behaviors live in the loop and persistence packages — `createHarness()` only mounts both.
+
 ## Further Exploration
 
 - [`@new-harness/bundle-core`](../core/README.md) — services, session/preset resolution, providers, and `<home>/llm.json`.

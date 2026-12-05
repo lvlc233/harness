@@ -166,7 +166,8 @@ test('1) 运行中排队两条，删除一条，剩余按序执行且 source=que
 
     const turns = await waitFor(async () => {
       const current = turnsOf(host.harness)
-      return current.length === 2 ? current : undefined
+      // 排队的一轮要等它真正结算：只等 turns.length 会在 turn/end 落盘前返回。
+      return current.length === 2 && current[1]?.outcome !== undefined ? current : undefined
     }, 8_000, '排队的一轮')
     assert.deepEqual(turns.map((turn) => turn.input), ['one', 'A'])
     const queuedTurn = turns[1]!

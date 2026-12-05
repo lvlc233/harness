@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-persistence` 声明 `ctx.sessionPersistence`。它是 seam，不是存储：抽象类 `SessionPersistenceService` 固定了消费方可以调用的六个方法——`open`、`setTitle`、`updateMeta`、`latest`、`list`、`flush`——由后端包实现。`OpenedSession` 带恢复出来的 `record`、它的 `sessionId` 以及这次打开是不是新建的；它故意没有文件路径，会话存在哪里是后端的事。
+`@new-harness/session-persistence` 声明 `ctx.sessionPersistence`。它是 seam，不是存储：抽象类 `SessionPersistenceService` 固定了消费方可以调用的六个方法——`open`、`setTitle`、`updateMeta`、`latest`、`list`、`flush`——由后端包实现。`OpenedSession` 带恢复出来的 `record`、它的 `sessionId` 以及这次打开是不是新建的；它故意没有文件路径，会话存在哪里是后端的事。`flush()` 同时是 loop 检查点策略的落盘屏障：模型请求前、顶层工具正文前、下一步前都会等待它。seam 还导出 `repairDanglingToolCalls(record)`：恢复时把「有 tool call、没有 tool/result」的调用补成明确的 `TOOL_OUTCOME_UNKNOWN:` 结果（`isError: true`），不重试、不当作成功。
 
 ## Table of Contents
 
@@ -59,6 +59,12 @@ class MyStore extends SessionPersistenceService {
 基类构造函数用固定键 `'sessionPersistence'` 注册服务，所以每个 provider 都通过 `ctx.sessionPersistence` 被取到。这个类不持有状态，也不做 I/O；子类保留自己的字段与构造函数（路径、连接池、内存表）。`open()` 是唯一可能新建会话的方法：给了 `sessionId` 且该会话存在时必须恢复，没给 id 时新建。`flush()` 属于契约，因为会缓冲写入的后端需要一个调用方能等待的确定性落盘点——harness 在 dispose 时 flush。
 
 `SessionMeta` 里的 `provider` / `model` / `reasoningEffort` 是**会话当前的模型选择**：创建时写入 provider 与 model，运行时切换由组装层通过 `updateMeta()` 覆写这三个字段（省略 `reasoningEffort` 表示清掉会话级覆盖）。恢复会话时读取它们就是恢复选择；`title`、`createdAt`、`preset`、`skeleton`、`parent` 是随 header 一起持久化的其余元数据。`plan` 是会话级计划模式状态（`Harness.setPlanMode()` 写回），恢复与 fork 都带着它；`false` 表示主动退出过。`budget` 是可选的会话 token 预算（`{ maxInputTokens?, maxOutputTokens?, maxTotalTokens }`）：seam 提供 `normalizeSessionBudget()`，让所有消费方按同一形状校验（未知字段、缺 `maxTotalTokens`、非正整数一律拒绝），组装层在创建/更新时经 `updateMeta()` 持久化。清除就是传 `budget: undefined`；后端怎么序列化合并后的元数据由它决定，字段缺省表示「没有预算」。
+
+### 恢复修复
+
+`repairDanglingToolCalls(record)` 扫描 record：一条 `assistant/message.toolCalls` 如果没有任何 `tool/result` 应答，就追加一条 `tool/result`，`callId` 不变、`isError: true`、内容以 `TOOL_OUTCOME_UNKNOWN:` 开头并说明不要自动重试/先验证副作用。已有结果的调用不受影响；重复扫描是幂等的。后端应该在 `open()` 恢复出 record 后调用它并把修复 flush 落盘（JSONL 后端就是这么做的）；loop 在新一轮开始前也会调用一次，覆盖同进程失败后继续的情况。
+
+这是**记录的完整性**修复，不是副作用的恰好一次：检查点只保证已写进 record 的工作不丢；工具是否真的执行过、外部副作用是否发生，记录本身无法证明，所以未知结果既不重放也不重试。
 
 ## Further Exploration
 

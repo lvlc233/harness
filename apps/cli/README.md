@@ -103,6 +103,7 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 ### Jobs
 
 `new-harness jobs [--session <id>] [--json]` folds `job/start` / `job/end` from the session record and lists historical jobs (id, kind, status, exit code, start/end times); a job with a start but no end is `unknown` — incomplete history, never inferred as completed or failed. `jobs output <id>` and `jobs kill <id>` need the **live host process**: a standalone CLI process has no job registry, so those commands state that explicitly and point to the chat REPL's `/job` commands or the Web tasks page.
+`new-harness tasks [<id>] [--session <id>] [--json]` reads `<home>/tasks/tasks.jsonl` directly and prints the durable task list (id, status, kind, attempts, updated, title), one task's full history when given an id (instruction, error, result, per-attempt job/times), or JSON. It is read-only: a standalone process has no live job registry, so `task_start` / `task_retry` / `task_cancel` stay on the model tools and `POST /api/tasks`.
 
 ### Fork
 

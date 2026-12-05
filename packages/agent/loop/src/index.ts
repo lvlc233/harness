@@ -24,6 +24,7 @@ import type {
 } from '@new-harness/agent'
 import type { ImageAttachmentRef } from '@new-harness/attachment'
 import type { CallId, Record as RecordLog, RecordId } from '@new-harness/record'
+import { repairDanglingToolCalls } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
 import type { FinishReason, LlmCallControls, LlmFailureCode, LlmUsage } from '@new-harness/llm'
 import { buildRequest, requestHeader, requestSnapshotEvent } from './request.ts'
@@ -515,6 +516,27 @@ function nodeToolsMatch(
   return true
 }
 
+/**
+ * 检查点刷新失败。
+ *
+ * 单独的类型让轮次收尾能区分「检查点拒绝」与普通模型/工具失败：前者即使已经
+ * 写了 request/header 也还没有模型尝试，需要补一条失败的 step/end。
+ */
+class CheckpointFailure extends Error {
+  /** 失败发生在哪个屏障。 */
+  readonly barrier: 'step' | 'request' | 'tool'
+
+  /**
+   * @param barrier - 失败屏障。
+   * @param message - 错误文本。
+   */
+  constructor(barrier: 'step' | 'request' | 'tool', message: string) {
+    super(message)
+    this.name = 'CheckpointFailure'
+    this.barrier = barrier
+  }
+}
+
 /** 单个 agent 的一轮驱动：串行地取输入、调模型、写 record。 */
 class LoopDriver implements AgentDriver {
   readonly #ctx: Context
@@ -622,6 +644,27 @@ class LoopDriver implements AgentDriver {
     }
   }
 
+  /**
+   * 一个检查点屏障：等已写入的 record 事件落盘。
+   *
+   * 没有挂持久化服务时是 no-op（无持久化就没有可丢的工作）。flush 失败时：
+   * 先写一条 `checkpoint/failed` 供恢复现场与测试断言，再抛
+   * {@link CheckpointFailure}；调用方因此不会构造请求、不会执行工具。
+   * @param record - 当前轮的 record。
+   * @param barrier - 屏障位置。
+   */
+  private async checkpoint(record: RecordLog, barrier: 'step' | 'request' | 'tool'): Promise<void> {
+    const persistence = this.#ctx.get('sessionPersistence') as { flush(): Promise<void> } | undefined
+    if (persistence === undefined) return
+    try {
+      await persistence.flush()
+    } catch (error) {
+      const detail = failureTextOf(error)
+      record.append('checkpoint/failed', { barrier, error: detail })
+      throw new CheckpointFailure(barrier, `checkpoint flush failed before ${barrier}: ${detail}`)
+    }
+  }
+
   /** 按 id 找到绑定的 record；不存在时抛错。 */
   #resolveRecord(id: RecordId): RecordLog {
     const record = this.#ctx.records.get(id)
@@ -713,6 +756,10 @@ class LoopDriver implements AgentDriver {
     this.#turnSteps = 0
     this.#turnClosed = false
     this.#turnRecord = record
+    // 上一轮若在工具检查点后中断，record 里会留下悬空调用；开始新轮前先补明确
+    // 的 unknown 结果，保证派生历史始终有配对的 tool 消息。恢复路径（open）
+    // 也会做同一件事，这里覆盖「同进程失败后继续」的情况。
+    repairDanglingToolCalls(record)
     record.append('turn/start', {
       input: entry.content,
       ...(entry.source === undefined ? {} : { source: entry.source }),
@@ -802,6 +849,8 @@ class LoopDriver implements AgentDriver {
         // 不构造请求、不调模型、不执行工具；step/end 失败终态由下面的 catch 补。
         const budgetAtStepStart = binding.budget === undefined ? undefined : budgetFailure(binding.budget)
         if (budgetAtStepStart !== undefined) throw new Error(budgetAtStepStart)
+        // 屏障 3：下一步请求开始前，先把上一步的响应/结果与当前 step 记录落盘。
+        await this.checkpoint(record, 'step')
         const built = await buildRequest({
           ctx: this.#ctx,
           agentId: agent.id,
@@ -817,6 +866,8 @@ class LoopDriver implements AgentDriver {
         record.append('request/header', requestHeader(request, this.#turnSteps, built.imageTokens, built.imageBudget))
         record.append('request/snapshot', requestSnapshotEvent(record, built, this.#turnSteps))
         requestRecorded = true
+        // 屏障 1：请求日志已写；必须在模型适配器构造/开始流之前落盘。
+        await this.checkpoint(record, 'request')
         const parts: string[] = []
         const requested: Array<{ callId: string; name: string; arguments: string }> = []
         // provider 在回复流里带回的图片：先存成附件引用，随 assistant/message 的
@@ -952,6 +1003,9 @@ class LoopDriver implements AgentDriver {
           ...(usage === undefined ? {} : { usage }),
           ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
         })
+        // 屏障 2：带 tool calls 的 assistant 已记录；必须在任何顶层工具正文运行
+        // 之前把调用落盘。flush 失败时不执行工具，本轮按检查点失败收场。
+        await this.checkpoint(record, 'tool')
         const execution = await this.#ctx.tools.execute(reply.toolCalls, {
           signal: controller.signal,
           maxParallelToolCalls: binding.maxParallelToolCalls,
@@ -984,7 +1038,9 @@ class LoopDriver implements AgentDriver {
       } catch (error) {
         // 请求构造阶段的失败没有模型尝试：补一条失败终态再上抛；已经写出
         // header/snapshot 的失败由 assistant/attempt 记录，不在这里重复。
-        if (!requestRecorded) {
+        // 检查点失败是例外：request/header 可能已写，但没有模型尝试，也要补
+        // step/end（屏障 2 时 assistant/message 已写，同样需要失败终态）。
+        if (!requestRecorded || error instanceof CheckpointFailure) {
           record.append('step/end', {
             index: this.#turnSteps,
             toolCalls: 0,

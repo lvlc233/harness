@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseJobs, parseModes, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
+import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseJobs, parseModes, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTrace, parseTasks, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 import type { SessionBudget } from '@new-harness/base'
 
@@ -20,6 +20,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'chat',
   'sessions',
   'jobs',
+  'tasks',
   'search',
   'export',
   'turns',
@@ -188,6 +189,18 @@ export interface JobsArgs {
   readonly profile?: string
 }
 
+/** 解析后的 tasks 参数。 */
+export interface TasksArgs {
+  readonly command: 'tasks'
+  /** 只看某个任务；省略时列出全部。 */
+  readonly id?: string
+  /** 只列某个会话 owner 的任务。 */
+  readonly sessionId?: string
+  readonly json: boolean
+  readonly home?: string
+  readonly profile?: string
+}
+
 /** 解析后的 usage 参数。 */
 export interface UsageArgs {
   readonly command: 'usage'
@@ -345,6 +358,7 @@ Commands:
   jobs [list] [--session <id>] [--json]  list background jobs recorded in a session log
   jobs output <id> [--offset <n>]  read retained output (live chat session only)
   jobs kill <id>      stop a job (live chat session only)
+  tasks [<id>] [--session <id>] [--json]  list durable tasks or one task's history from <home>/tasks
   search <query>      search saved sessions
   export <id>         export a saved session as Markdown
   turns <id>          list turn summaries from a saved session
@@ -408,6 +422,12 @@ Export options:
 Turns options:
   --home <dir>        base harness home (default: .harness)
   --profile <name>    profile whose data root to read (default: default)
+
+Tasks options:
+  --home <dir>        base harness home (default: .harness)
+  --profile <name>    profile whose data root holds tasks (default: default)
+  --session <id>      only tasks owned by this session
+  --json              print the task array (or one task) as JSON
 
 Usage options:
   --home <dir>        base harness home (default: .harness)
@@ -504,7 +524,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | JobsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | JobsArgs | TasksArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -513,6 +533,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Jo
   if (command !== undefined && command.startsWith('-')) return parseChat(argv)
   if (command === 'sessions') return parseSessions(rest)
   if (command === 'jobs') return parseJobs(rest)
+  if (command === 'tasks') return parseTasks(rest)
   if (command === 'search') return parseSearch(rest)
   if (command === 'settings') return parseSettings(rest)
   if (command === 'providers') return parseProviders(rest)

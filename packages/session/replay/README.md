@@ -80,6 +80,8 @@ Request rebuilding is delegated: `replayRequests()` walks the same log, keeps th
 
 The other checks are independent walks or derivations: `seq` order from the raw array, tool pairing from the scan's call marks against the result-callId set, turn closure from the open-turn marks, readability by re-serializing each raw event (`JSON.stringify` catches circular references; empty payloads are called out because a `data` with no fields cannot carry an event's meaning).
 
+A `TOOL_OUTCOME_UNKNOWN:` result appended by recovery repair is an ordinary `tool/result`: it participates in tool pairing, and replay only rebuilds requests without executing tools, so it never replays a side effect or retries the call.
+
 Only `checkExpect()` looks past the log's shape: it compares `expect.turns` with `projectTurns()`'s count and `expect.tools` with the names requested through `assistant/message.toolCalls` (a tool merely declared in `request/header.tools` does not satisfy it).
 
 ## Further Exploration
