@@ -120,7 +120,6 @@ test('1) 正常两轮：每步请求都重建出来，报告 ok 且 check 顺序
       messageCount: 2,
       toolCount: 1,
       tools: ['read'],
-      hasHeader: true,
     },
     {
       turn: 1,
@@ -129,7 +128,6 @@ test('1) 正常两轮：每步请求都重建出来，报告 ok 且 check 顺序
       messageCount: 4,
       toolCount: 1,
       tools: ['read'],
-      hasHeader: true,
     },
     {
       turn: 2,
@@ -138,7 +136,6 @@ test('1) 正常两轮：每步请求都重建出来，报告 ok 且 check 顺序
       messageCount: 6,
       toolCount: 0,
       tools: [],
-      hasHeader: true,
     },
   ])
 })
@@ -185,7 +182,11 @@ test('5) 没有请求证据的日志：判失败，不伪装成可回放', () =>
     event(1, 'assistant/message', { content: 'hello' }),
   ])
   assert.equal(report.ok, false)
-  assert.equal(report.turns.length, 1)
+  // 旧日志没有生命周期事件：轮次投影显式失败，不按消息猜轮。
+  assert.equal(report.turns.length, 0)
+  const projection = report.checks.find((entry) => entry.id === 'turns/projection')!
+  assert.equal(projection.ok, false)
+  assert.match(projection.detail, /requires turn\/start events/)
   assert.deepEqual(report.requests, [])
   assert.deepEqual(report.degraded, [])
   const rebuilt = report.checks.find((entry) => entry.id === 'request/rebuild')!
@@ -308,10 +309,10 @@ test('9) renderReplay 的文本报告：摘要、每步请求、checks 与 degra
   assert.deepEqual(renderReplay(report).split('\n'), [
     'replay demo  verification=verify  ok=true  turns=2  requests=3  checks=5',
     'turn 1  input="do it"  steps=2  outcome=completed',
-    '  step 1  model=deepseek-chat  messages=2  tools=1 [read]  header=yes',
-    '  step 2  model=deepseek-chat  messages=4  tools=1 [read]  header=yes',
+    '  step 1  model=deepseek-chat  messages=2  tools=1 [read]',
+    '  step 2  model=deepseek-chat  messages=4  tools=1 [read]',
     'turn 2  input="again"  steps=1  outcome=completed',
-    '  step 1  model=deepseek-chat  messages=6  tools=0  header=yes',
+    '  step 1  model=deepseek-chat  messages=6  tools=0',
     'checks',
     '  ok    seq/monotonic   22 event(s), seq 0..21 strictly increasing',
     '  ok    request/rebuild 3 request(s) rebuilt from 3 request/header event(s)',
@@ -327,7 +328,7 @@ test('9) renderReplay 的文本报告：摘要、每步请求、checks 与 degra
     event(1, 'assistant/message', { content: 'hello' }),
   ], { sessionId: 'old' }))
   assert.match(legacy, /^replay old {2}verification=verify {2}ok=false/)
-  assert.match(legacy, /turn 1 {2}input="hi"/)
+  assert.match(legacy, /FAIL {2}turns\/projection/)
   assert.match(legacy, /FAIL {2}request\/rebuild/)
   assert.match(legacy, /FAIL {2}turn\/closed/)
   assert.match(legacy, /degraded\n {2}\(none\)/)

@@ -98,7 +98,7 @@ interface IndexedEntry {
 
 /** 索引里一个会话文件的解析结果。 */
 interface IndexedSession {
-  /** 失效键：jsonl 与标题旁路文件的 mtime/size 组合。 */
+  /** 失效键：会话文件的 `mtime:size`。 */
   readonly key: string
   /** 会话标题；没有时为 undefined。 */
   readonly title?: string

@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/plugin",
-  "description": "Load local plugins from <home>/plugins/*.mjs; each exports apply(ctx) and can register services or tools",
+  "description": "Local plugin platform: content-hashed artifacts, transactional install/upgrade/remove, reproducible lockfile and registration-point tool/service permission checks",
   "version": "0.0.0",
   "private": true,
   "type": "module",

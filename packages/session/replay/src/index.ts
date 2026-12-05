@@ -4,8 +4,8 @@
  *
  * 这一片只读日志、不发模型请求：`replayRequests()` 按 `request/header` +
  * `request/snapshot` 把每步请求拼回来，这里把它落到「轮 → 步」的报告上，再补
- * 五类校验：seq 严格递增、header/snapshot/step 三方配对、`toolCalls` 都有
- * `tool/result`、`turn/start` 都被 `turn/end` 收尾、事件在 JSON 层可读。
+ * 轮次投影、seq 严格递增、header/snapshot/step 三方配对、`toolCalls` 都有
+ * `tool/result`、`turn/start` 都被 `turn/end` 收尾与事件在 JSON 层可读这些校验。
  * 每条 check 的 `detail` 都带 seq 与事件类型，失败时能直接定位到日志里的一行。
  *
  * 没有 `request/header` / `request/snapshot` 的日志不是「旧但正常」：缺请求

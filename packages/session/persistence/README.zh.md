@@ -56,9 +56,9 @@ class MyStore extends SessionPersistenceService {
 
 ## Understand the implementation
 
-基类构造函数用固定键 `'sessionPersistence'` 注册服务，所以每个 provider 都通过 `ctx.sessionPersistence` 被取到。这个类不持有状态，也不做 I/O；子类保留自己的字段与构造函数（路径、连接池、内存表）。`open()` 是唯一可能新建会话的方法：给了 `sessionId` 且该会话存在时必须恢复，没给 id 时新建。`flush()` 属于契约，因为会缓冲写入的后端需要一个调用方能等待的确定性落盘点——harness 在 dispose 时 flush。
+基类构造函数用固定键 `'sessionPersistence'` 注册服务，所以每个 provider 都通过 `ctx.sessionPersistence` 被取到。这个类不持有状态，也不做 I/O；子类保留自己的字段与构造函数（路径、连接池、内存表）。`open()` 是唯一可能新建会话的方法：没给 id 时新建；给了 id 时恢复已存在的会话；`options.mustExist: true` 让「id 不存在」直接报错，而不是悄悄新建（resume 路径用它）。`flush()` 属于契约，因为会缓冲写入的后端需要一个调用方能等待的确定性落盘点——harness 在 dispose 时 flush；写入失败必须由 `flush()` 重抛，不能吞掉。
 
-`SessionMeta` 里的 `provider` / `model` / `reasoningEffort` 是**会话当前的模型选择**：创建时写入 provider 与 model，运行时切换由组装层通过 `updateMeta()` 覆写这三个字段（省略 `reasoningEffort` 表示清掉会话级覆盖）。恢复会话时读取它们就是恢复选择；`title`、`createdAt`、`parent` 是随 header 一起持久化的其余元数据。`mode` 是会话运行的 Agent 模式 id（创建时写入；入口显式换了模式也会写回，恢复时作为高于入口缺省的一层）；`plan` 是会话级计划状态（`Harness.setPlanning()` 写回），恢复与 fork 都带着它；`false` 表示主动退出过。`budget` 是可选的会话 token 预算（`{ maxInputTokens?, maxOutputTokens?, maxTotalTokens }`）：seam 提供 `normalizeSessionBudget()`，让所有消费方按同一形状校验（未知字段、缺 `maxTotalTokens`、非正整数一律拒绝），组装层在创建/更新时经 `updateMeta()` 持久化。清除就是传 `budget: undefined`；后端怎么序列化合并后的元数据由它决定，字段缺省表示「没有预算」。
+`SessionMeta` 里的 `provider` / `model` / `reasoningEffort` 是**会话当前的模型选择**：创建时写入 provider 与 model，运行时切换由组装层通过 `updateMeta()` 覆写这三个字段（省略 `reasoningEffort` 表示清掉会话级覆盖）。恢复会话时读取它们就是恢复选择；`title`、`createdAt`、`parent` 是随 header 一起持久化的其余元数据。`mode` 是会话运行的 Agent 模式 id（创建时写入；入口显式换了模式也会写回，恢复时作为高于入口缺省的一层）；当前格式的会话恢复时一定有它，缺 mode 直接报错，不回落到 `react`。`plan` 是会话级计划状态（`Harness.setPlanning()` 写回），恢复与 fork 都带着它；`false` 表示计划未激活（从未进入或主动退出）。`budget` 是可选的会话 token 预算（`{ maxInputTokens?, maxOutputTokens?, maxTotalTokens }`）：seam 提供 `normalizeSessionBudget()`，让所有消费方按同一形状校验（未知字段、缺 `maxTotalTokens`、非正整数一律拒绝），组装层在创建/更新时经 `updateMeta()` 持久化。清除就是传 `budget: undefined`；后端怎么序列化合并后的元数据由它决定，字段缺省表示「没有预算」。
 
 ### 恢复修复
 

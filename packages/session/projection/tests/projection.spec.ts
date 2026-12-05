@@ -62,18 +62,14 @@ test('2) 失败轮与未闭合轮', () => {
   assert.equal(turns[1]?.steps, 0)
 })
 
-test('3) 老会话按 user 消息分轮', () => {
-  const events = [
-    event(0, 'user/message', { content: 'one' }),
-    event(1, 'assistant/message', { content: 'a1' }),
-    event(2, 'user/message', { content: 'two' }),
-    event(3, 'assistant/message', { content: 'a2' }),
-  ]
-  const turns = projectTurns(events)
-  assert.deepEqual(turns, [
-    { turn: 1, startSeq: 0, input: 'one', reply: 'a1', events: events.slice(0, 2) },
-    { turn: 2, startSeq: 2, input: 'two', reply: 'a2', events: events.slice(2, 4) },
-  ])
+test('3) 没有 turn/start 的旧日志：显式报错，不按 user 消息分轮', () => {
+  assert.throws(
+    () => projectTurns([
+      event(0, 'user/message', { content: 'one' }),
+      event(1, 'assistant/message', { content: 'a1' }),
+    ]),
+    /requires turn\/start events/,
+  )
 })
 
 test('4) 失败的模型尝试计入 attempts', () => {
@@ -144,24 +140,14 @@ test('6) 每轮事件切片按 turn 边界，含工具调用与结果', () => {
   assert.equal(Object.isFrozen(slice), true)
 })
 
-test('7) 老会话的事件切片按 user 消息分轮', () => {
-  const events = [
-    event(0, 'assistant/message', { content: '早期没有归属的回复' }),
-    event(1, 'user/message', { content: 'one' }),
-    event(2, 'assistant/message', {
-      content: 'a1',
-      toolCalls: [{ callId: 'c1', name: 'list', arguments: '{}' }],
-    }),
-    event(3, 'tool/result', { callId: 'c1', content: '[]' }),
-    event(4, 'user/message', { content: 'two' }),
-    event(5, 'assistant/message', { content: 'a2' }),
-  ]
-  const turns = projectTurns(events)
-  assert.equal(turns.length, 2)
-  assert.deepEqual(turns[0]?.events.map((item) => item.seq), [1, 2, 3])
-  assert.deepEqual(turns[1]?.events.map((item) => item.seq), [4, 5])
-  assert.equal(turns[0]?.reply, 'a1')
-  assert.equal(turns[1]?.reply, 'a2')
+test('7) 旧日志没有生命周期事件：报错而不是按 user 消息切轮', () => {
+  assert.throws(
+    () => projectTurns([
+      event(0, 'assistant/message', { content: '早期没有归属的回复' }),
+      event(1, 'user/message', { content: 'one' }),
+    ]),
+    /requires turn\/start events/,
+  )
 })
 
 test('8) request/snapshot 只服务审计：record 里有，UI 事件切片里没有', () => {
@@ -183,14 +169,13 @@ test('8) request/snapshot 只服务审计：record 里有，UI 事件切片里�
   assert.deepEqual(turns[0]?.events.map((item) => item.seq), [0, 1, 2, 3, 5, 6, 7])
   assert.equal(turns[0]?.events.some((item) => item.type === 'request/snapshot'), false)
 
-  // 老会话的切片走另一条路径，同样跳过快照。
-  const legacy = [
-    event(0, 'user/message', { content: 'one' }),
-    event(1, 'request/snapshot', snapshot),
-    event(2, 'assistant/message', { content: 'a1' }),
-  ]
-  assert.deepEqual(
-    projectTurns(legacy)[0]?.events.map((item) => item.seq),
-    [0, 2],
+  // 没有生命周期事件的旧日志直接报错，不再走另一条切片路径。
+  assert.throws(
+    () => projectTurns([
+      event(0, 'user/message', { content: 'one' }),
+      event(1, 'request/snapshot', snapshot),
+      event(2, 'assistant/message', { content: 'a1' }),
+    ]),
+    /requires turn\/start events/,
   )
 })

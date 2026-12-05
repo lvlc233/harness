@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/workflow",
-  "description": "Workflow script orchestration: run model-authored JavaScript that fans out subagents through agent()/parallel()/pipeline()/phase()/log() in an isolated vm context",
+  "description": "Workflow script orchestration: a child-process runtime with restricted agent()/parallel()/pipeline()/phase()/log() RPC, hard concurrency/total/item/time limits and script approval",
   "version": "0.0.0",
   "private": true,
   "type": "module",

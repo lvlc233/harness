@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-replay` 只回答一个问题：一个已保存会话的每步模型请求能不能从日志重建出来，不能的话为什么。它把 record 事件交给 `replayRequests()`（来自 `@new-harness/loop`）——后者按 `request/header` + `request/snapshot` 把每步拼回一个请求——再在其上叠五类一致性校验：`seq` 严格递增、header/snapshot/step 三方配对、`toolCalls` ↔ `tool/result` 按 `callId` 配对、轮次闭合、JSON 层可读。每条失败 check 的 `detail` 都点名出问题事件的 `seq` 与类型，所以 `ok=false` 从来不是最终答案。这一片只重建与校验，不重发任何模型请求（`verification: 'verify'`）。写入时还没有请求事件的旧会话会退化成一段可读说明，而不是抛异常。
+`@new-harness/session-replay` 只回答一个问题：一个已保存会话的每步模型请求能不能从日志重建出来，不能的话为什么。它把 record 事件交给 `replayRequests()`（来自 `@new-harness/loop`）——后者按 `request/header` + `request/snapshot` 把每步拼回一个请求——再叠上这些一致性校验：轮次投影、`seq` 严格递增、header/snapshot/step 三方配对、`toolCalls` ↔ `tool/result` 按 `callId` 配对、轮次闭合、JSON 层可读。每条失败 check 的 `detail` 都点名出问题事件的 `seq` 与类型，所以 `ok=false` 从来不是最终答案。这一片只重建与校验，不重发任何模型请求（`verification: 'verify'`）。没有生命周期事件的日志记一条失败的 `turns/projection`，不会被猜成一条时间线。
 
 ## Table of Contents
 
@@ -48,7 +48,7 @@ npm run chat -- replay <id> --json         # 完整报告的 JSON；任一 check
 ReplayReport { sessionId?, verification: 'verify', ok, turns: TurnSummary[],
                requests: ReplayRequest[], notSent: NotSentStep[],
                checks: ReplayCheck[], errors: string[], degraded: string[] }
-ReplayRequest { turn, step, model?, messageCount, toolCount, tools: string[], hasHeader }
+ReplayRequest { turn, step, model?, messageCount, toolCount, tools: string[] }
 NotSentStep   { turn, step, outcome: 'failed' | 'cancelled', error? }
 ReplayCheck   { id, ok, detail }
 ```
@@ -57,11 +57,12 @@ ReplayCheck   { id, ok, detail }
 
 | id | 通过条件 | 失败时 detail 点名 |
 |---|---|---|
-| `seq/monotonic` | 每条事件都有数字 `seq`、严格递增、没有重复 | 重复/倒退的 seq，两条事件的下标与类型 |
-| `request/rebuild` | `replayRequests()` 接受日志，每个 `step/start` 都有重建请求，或属于从未发出请求的失败步（`notSent`），header 与 snapshot 数量一致 | `replayRequests()` 的异常文本，或缺请求的每一步（`turn N step M (seq S)`） |
+| `turns/projection` | 日志有 `turn/start`，每轮摘要能投影出来 | 投影错误（没有生命周期事件的日志在这里失败） |
+| `seq/monotonic` | 每条事件都有数字 `seq`、严格递增、没有重复 | 缺数字 seq 的事件、重复/倒退的 seq，两条事件的下标与类型 |
+| `request/rebuild` | `replayRequests()` 接受日志，每个 `step/start` 都有重建请求，或属于从未发出请求的失败步（`notSent`），且重建请求数与 `request/header` 事件数一致 | `replayRequests()` 的异常文本，或缺请求的每一步（`turn N step M (seq S)`） |
 | `tool/results` | 每个 `assistant/message.toolCalls[]` 都有同 `callId` 的 `tool/result` | 每个没配上的调用：`call <id> (<name>) in turn N at seq S` |
 | `turn/closed` | 每个 `turn/start` 都有 `turn/end` | 每个未闭合轮（`turn N (turn/start at seq S)`）与每个孤立 `turn/end` |
-| `events/readable` | 每条事件是对象、有类型、`data` 非空、可 JSON 序列化 | 事件下标、`seq`、类型与解析/序列化错误 |
+| `events/readable` | 每条事件是对象、有类型、`data` 非空、可 JSON 序列化，并带该类型需要的数字/字符串字段（`step`、`index`、`toolCalls`、工具名） | 事件下标、`seq`、类型与解析/序列化或缺字段错误 |
 | `expect/match` | 每条 `expect` 断言成立 | 轮数不符或从未被请求的工具 |
 
 `allowOpenTail: true` 把最后一类失败变成通过的 check，detail 以 `warning:` 开头：崩溃的轮会在日志末尾留下开着的尾巴，读它不该要求先改日志。
@@ -74,7 +75,7 @@ ReplayCheck   { id, ok, detail }
 
 ## Understand the implementation
 
-一次线性扫描（`scanPositions()`）收集所有 check 共用的事实表：`step/start` / `request/header` / `request/snapshot` 各自的事件位置、仍未闭合的 `turn/start`、孤立 `turn/end` 的 seq、被请求的工具调用、`tool/result` 的 callId 集合与显式失败的 `step/end` 终态。轮次编号跟 `turn/start` 走，日志完全没有生命周期事件时跟 `user/message` 走（这类日志仍然过不了闭合检查）；第一条轮起点之前的事件记为 turn 0。
+一次线性扫描（`scanPositions()`）收集所有 check 共用的事实表：`step/start` / `request/header` / `request/snapshot` 各自的事件位置、仍未闭合的 `turn/start`、孤立 `turn/end` 的 seq、被请求的工具调用、`tool/result` 的 callId 集合与显式失败的 `step/end` 终态。轮次编号只跟 `turn/start` 走；第一条轮起点之前的事件记为 turn 0，缺 step/index/工具名的字段记进 `badFields`，不填猜测值。
 
 请求重建本身是委托的：`replayRequests()` 扫同一份日志，按步保留最后一个 `request/header`，把只写 hash 的快照对上前一条快照，核对快照 hash 与 header/step 配对，按每个快照返回一个请求。它抛错（hash 被改、孤立快照、缺 header）就变成 `request/rebuild` 的失败文本，命令照样打印报告而不崩。`replayRequestsOf()` 再把重建结果与快照位置表对齐，给每个请求标上它属于哪一轮——`ReplayedRequest` 带步号，但不带轮次。
 
@@ -109,8 +110,8 @@ ReplayCheck   { id, ok, detail }
 ## Known Limitations and Deferred Work
 
 - **只做校验。** 报告的 `verification` 恒为 `verify`；不重发请求、不比对回复。真实重放是下一片。
-- **`hasHeader` 今天恒为 true。** 缺 header 的步没有可重建的请求，因此不会成为 `ReplayRequest`；`request/rebuild` 会点名它。
-- **工具配对严格按 `callId`。** 没有 `callId` 的 `tool/result` 无法证明它应答哪次调用，因此不算满足（`session-trace` 则按请求顺序兜底）。
+- **只认当前日志格式。** 没有 `turn/start` 的日志在 `turns/projection` 失败；没有按消息分组的回退。
+- **工具配对严格按 `callId`。** 没有 `callId` 的 `tool/result` 无法证明它应答哪次调用，因此不算满足。
 - **自注册的 record 投影不可见。** `replayRequests()` 用 record 的内置投影派生历史，所以历史来自自定义投影的会话无法逐字节重建。
 - **空 payload 记失败。** `data` 没有任何字段的事件被报成不可读，而不是假定它有含义。
 - **没有重试树，也不跨轮带上下文。** 每步请求独立重建；多次失败尝试不会分组。

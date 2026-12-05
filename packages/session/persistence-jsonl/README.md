@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-persistence-jsonl` provides `ctx.sessionPersistence`. It writes every committed record event to `<home>/sessions/<sessionId>.jsonl`, restores a record from that file with `ctx.records.restore()`, finds the latest session, and flushes pending writes. Session metadata (title, createdAt, provider/model/reasoningEffort, the planning flag `plan`, and the optional token budget `budget`) is stored in the header next to the format version, record id, record meta, and hidden ranges. Every following line is one event. A partially written final line is ignored on restore. `readSessionEvents(home, id)` reads events without opening a session; `forkSession(home, id, { at? })` copies a prefix into a new session (model selection, planning and the token budget included), defaulting to the last `turn/end` boundary.
+`@new-harness/session-persistence-jsonl` provides `ctx.sessionPersistence`. It writes every committed record event to `<home>/sessions/<sessionId>.jsonl`, restores a record from that file with `ctx.records.restore()`, finds the latest session, and flushes pending writes. Session metadata (title, createdAt, provider/model/reasoningEffort, the Agent mode id `mode`, the parent id `parent`, the planning flag `plan`, and the optional token budget `budget`) is stored in the header next to the format version, record id, record meta, and hidden ranges. Every following line is one event. A partially written final line is ignored on restore. `readSessionEvents(home, id)` reads events without opening a session; `forkSession(home, id, { atSeq? })` copies a prefix into a new session (model selection, mode, planning and the token budget included), defaulting to the last `turn/end` boundary.
 
 ## Table of Contents
 
@@ -44,15 +44,15 @@ const restored = await persistence.open(sessionId)
 restored.record.deriveMessages()
 ```
 
-`open(id?)` restores when the file exists, otherwise creates the file and record. `latest()` returns the most recently modified session id. `list()` returns ids newest first. `flush()` waits for all pending appends.
+`open(id?, options?)` restores when the file exists, otherwise creates the file and record; `options.mustExist` makes a missing file an error (the resume path uses it so a typo cannot silently create an empty session). `latest()` returns the most recently modified session id. `list()` returns ids newest first. `flush()` waits for all pending appends and rethrows the first append failure.
 
-The package also exports `listSessions(home)`: it reads session files without creating a context and returns `{ id, updatedAt, title?, preview?, provider?, model?, reasoningEffort?, plan, parent? }`, where `preview` is the first user message flattened to one line, provider/model/reasoningEffort are the session's current model selection, and `plan` is the planning flag (explicitly `false` too) — so a client list can show the model and planning without opening the session body. `setTitle(id, title)` writes a sidecar `<id>.meta.json`; `listSessions` prefers the explicit title. The CLI `sessions` command uses both.
+The package also exports `listSessions(home)`: it reads session files without creating a context and returns `{ id, updatedAt, title?, preview?, provider?, model?, reasoningEffort?, plan?, parent?, error? }`, where `preview` is the first user message flattened to one line, provider/model/reasoningEffort are the session's current model selection, and `plan` is the planning flag when the header could be read. A file that cannot be read (corrupt JSONL, non-current format version) still appears in the list but carries `error` and none of the header-derived fields — it is never shown as a normal empty session. `setTitle(id, title)` merges the title into the header. The CLI `sessions` command uses this list.
 
-`forkSession(home, id, options)` copies an event prefix into a new session and returns its id. `options.atSeq` is an **inclusive** event seq and may point inside an open turn; a nonexistent event throws `RangeError`. Without `atSeq` it keeps the old behavior — copy through the last `turn/end` (trailing events are not copied). The legacy `options.at` (exclusive) still exists, and the two cannot be combined. The child header records the inheritance marker at write time as `meta: { forkedFrom: source recordId, inheritedEventCount: prefix length }`; no synthetic events are appended, and `hidden` keeps only ranges fully inside the prefix. `forkSession` neither opens nor activates the child, and never modifies the source file.
+`forkSession(home, id, options)` copies an event prefix into a new session and returns its id. `options.atSeq` is an **inclusive** event seq and may point inside an open turn; a nonexistent event throws `RangeError`. Without `atSeq` it copies through the last `turn/end` (trailing events are not copied). The child header records the inheritance marker at write time as `meta: { forkedFrom: source recordId, inheritedEventCount: prefix length }`; no synthetic events are appended, and `hidden` keeps only ranges fully inside the prefix. `forkSession` neither opens nor activates the child, and never modifies the source file.
 
 ## Understand the implementation
 
-The service subscribes to `record/append` and queues one append per file, so writes never interleave. Opening an existing file parses the header and events, validates `seq` and `type`, and calls `ctx.records.restore()` with the original events, meta, and hidden ranges. Opening an already-live record returns it without reading the file again.
+The service subscribes to `record/append` and queues one append per file, so writes never interleave. Opening an existing file parses the header and events, validates `seq`, `type` and the message-event payload shapes (via `ctx.records.restore()`), and restores the record with the original events, meta, and hidden ranges. Opening an already-live record returns it without reading the file again. A header whose `recordId` differs from the file name is rejected instead of being restored under the wrong id.
 
 Right after restoring, `open()` calls `repairDanglingToolCalls(record)`: a recorded tool call with no result gets a `TOOL_OUTCOME_UNKNOWN:` `tool/result` (`isError: true`), and the repair is flushed into the file before `open()` returns. If that flush fails, `open()` fails instead of handing out a session that was only repaired in memory. A normal session appends nothing. The checkpoints themselves are driven by the loop; this backend only supplies `flush()` as the durability barrier, and its append queue plus flush guarantee committed events are on disk when flush resolves.
 
@@ -60,7 +60,7 @@ This backend guarantees "committed work is not lost", not "external side effects
 
 ### Atomic writes and locks
 
-Session-header updates (`updateMeta` / `setTitle`) are a read-merge-write of the whole JSONL: they take a cross-process write lock on `<home>/sessions/<id>.jsonl.lock`, read the current header under that lock, merge the patch, and replace the file with `writeFileAtomic()` (same-directory temp file + rename). Two processes therefore cannot overwrite each other from a stale header, and readers never see half a JSONL file; a failed write keeps the original and cleans up the temp file. Session event appends remain ordered appends under the single-writer assumption and do **not** take this lock — concurrent appends to one session from multiple processes are outside this backend's guarantee. New session files and forked session files are written atomically too. See [`@new-harness/atomic-write`](../../util/atomic-write/README.md) for the primitives.
+Session-header updates (`updateMeta` / `setTitle`) are a read-merge-write of the whole JSONL: they take a cross-process write lock on `<home>/sessions/<id>.jsonl.lock`, read the current header under that lock, merge the patch, and replace the file with `writeFileAtomic()` (same-directory temp file + rename). Event appends take the same lock before `appendFile()`, so a header rewrite cannot replace the file while another process is appending and lose that event; the in-process queue also keeps appends ordered. Two processes therefore cannot overwrite each other from a stale header, and readers never see half a JSONL file; a failed write keeps the original and cleans up the temp file. New session files and forked session files are written atomically too. An append failure is not lost: `flush()` rethrows the first failure so the loop's checkpoint barrier fails the turn. See [`@new-harness/atomic-write`](../../util/atomic-write/README.md) for the primitives.
 
 ## Further Exploration
 
@@ -85,10 +85,10 @@ None.
 ## Known Limitations and Deferred Work
 
 - **One record per file.** No compaction, indexing, or multi-record bundles.
-- **No atomic rename.** A crash can leave a partial final line; it is ignored, not repaired.
+- **A crash can leave a partial final line.** The next read ignores that line; committed lines are intact.
 - **Hidden ranges are stored in the header.** Replacing surfaces after restore is not replayed as an event.
-- **One format version, no migration.** `SESSION_FORMAT_VERSION` is `2`; a file with any other version is rejected with `session format version N; this build reads version 2 and does not migrate`. There is no sidecar metadata path for new writes, and `sessionMetaFile()` remains only so the CLI can clean up old v1 files. The version is bumped only when a real format change ships with data worth preserving; at that point migration is added with the bump.
-- **No file locking.** Concurrent writers to one session are undefined.
+- **One format version, no migration.** `SESSION_FORMAT_VERSION` is `2`; a file with any other version is rejected with `session format version N; this build reads version 2 and does not migrate`. There is no sidecar metadata path: titles and every other meta field live in the header. The version is bumped only when a real format change ships with data worth preserving; at that point migration is added with the bump.
+- **Concurrent writers share one lock.** Header rewrites and event appends serialize on `<id>.jsonl.lock`; a lock timeout fails the write rather than proceeding unlocked.
 
 ## Dev Note
 

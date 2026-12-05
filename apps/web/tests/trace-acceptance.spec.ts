@@ -300,7 +300,7 @@ test('缺 sessionId 走当前会话；空 sessionId 400；未知会话 404', asy
   }
 })
 
-test('没有 step/start 的旧日志不伪造 phase/node', async () => {
+test('旧日志没有完整生命周期事件时报错，不合成 implicit/synthetic 步', async () => {
   const fixture = await createFixture()
   process.env.HARNESS_DIST = fixture.dist
   const writeLegacy = async (id: string, events: Array<{ type: string; data: Record<string, unknown> }>) => {
@@ -341,23 +341,12 @@ test('没有 step/start 的旧日志不伪造 phase/node', async () => {
     host = await startWebHost({ port: 0, home: fixture.home, cwd: fixture.cwd, llmFactory: scriptedThinkGate() })
 
     const implicit = await getJson(`${host.url}/api/trace?sessionId=legacy-implicit`)
-    assert.equal(implicit.status, 200)
-    assert.equal(implicit.body.trace.length, 1)
-    const implicitStep = implicit.body.trace[0].steps[0]
-    assert.equal(implicitStep.status, 'ok')
-    assert.equal('phase' in implicitStep, false)
-    assert.equal('node' in implicitStep, false)
-    assert.equal(implicitStep.attributes.implicit, true)
+    assert.equal(implicit.status, 500)
+    assert.match(implicit.body.error ?? '', /no open step\/start/)
 
     const synthetic = await getJson(`${host.url}/api/trace?sessionId=legacy-synthetic`)
-    assert.equal(synthetic.status, 200)
-    assert.equal(synthetic.body.trace.length, 1)
-    const syntheticStep = synthetic.body.trace[0].steps[0]
-    assert.equal(syntheticStep.status, 'ok')
-    assert.equal('phase' in syntheticStep, false)
-    assert.equal('node' in syntheticStep, false)
-    assert.equal(syntheticStep.attributes.synthetic, true)
-    assert.equal(syntheticStep.models[0].name, 'model')
+    assert.equal(synthetic.status, 500)
+    assert.match(synthetic.body.error ?? '', /requires turn\/start events/)
   } finally {
     await host?.close()
     if (previousDist === undefined) delete process.env.HARNESS_DIST
