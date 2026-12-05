@@ -1,4 +1,4 @@
----
+﻿---
 description: "The model-facing `delegate, subagent_start, subagent_send, and subagent_stop` tool behind `ctx.subagentDelegate`: resolves the calling agent from tool execution context, starts one subagent activation, and returns the child's final answer."
 kind: "package-reference"
 ---
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tool-subagent` registers the model-facing subagent tools: `delegate` (one-shot) plus `subagent_start` / `subagent_send` / `subagent_stop` for multi-turn children. `delegate` carries `{ prompt, label?, provider? }`; it resolves the calling agent from `ToolExecutionContext.agent`, starts one activation, waits for the result, and disposes the activation before returning the child's final text. The control tools keep the activation alive and hand the model a `childId` instead of a handle.
+`@new-harness/tool-subagent` registers the model-facing subagent tools: `delegate` (one-shot) plus `subagent_start` / `subagent_send` / `subagent_stop` for multi-turn children. `delegate` carries `{ prompt, label?, provider?, model?, mode? }` where `mode` is an Agent mode id for the child (it wins over the provider's `defaultMode`); it resolves the calling agent from `ToolExecutionContext.agent`, starts one activation, waits for the result, and disposes the activation before returning the child's final text. The control tools keep the activation alive and hand the model a `childId` instead of a handle.
 
 ## Table of Contents
 
@@ -55,7 +55,7 @@ await ctx.use(SubagentDelegateTool)
 
 The loop passes the calling agent automatically; a direct `ctx.tools.execute()` call must pass `{ agent: <Agent> }`.
 
-The multi-turn path is explicit: `subagent_start { prompt, label?, model? }` returns `childId=<id>` plus the first reply; `subagent_send { childId, content }` adds a turn and waits; `subagent_stop { childId }` disposes the activation. Only `delegate` is one-shot.
+The multi-turn path is explicit: `subagent_start { prompt, label?, model?, mode? }` returns `childId=<id>` plus the first reply; `subagent_send { childId, content }` adds a turn and waits; `subagent_stop { childId }` disposes the activation. Only `delegate` is one-shot.
 
 ## Understand the implementation
 
@@ -81,7 +81,7 @@ Invalid input, missing caller, dead caller, provider errors, and child failures 
 
 ### What the model sees
 
-A one-shot `delegate` tool with `prompt` and optional `label` / `provider`; its result is the child's final text. The control tools (`subagent_start` / `subagent_send` / `subagent_stop`) expose a `childId` so the model can continue or stop the child. The model does not see the child's record, tools, or intermediate steps.
+A one-shot `delegate` tool with `prompt` and optional `label` / `provider` / `model` / `mode`; its result is the child's final text. The control tools (`subagent_start` / `subagent_send` / `subagent_stop`) expose a `childId` so the model can continue or stop the child. The model does not see the child's record, tools, or intermediate steps.
 
 ### Token effect
 

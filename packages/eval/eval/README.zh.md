@@ -52,17 +52,18 @@ tests/fixtures/<case>/
 
 ```json
 {
-  "name": "mode-plan-execute",
+  "name": "two-turns-with-tool",
+  "mode": "react",
   "expect": {
-    "turns": 1,
+    "turns": 2,
     "tools": ["read_note"],
-    "replies": ["Done: read the note."]
+    "replies": ["The note says: hello", "Title: demo"]
   },
   "fault": { "call": 2, "kind": "throw" }
 }
 ```
 
-每个字段都可省略。`expect.turns` 是执行出的轮数；`expect.tools` 逐位比较回放模型按顺序请求过的工具名（顺序不同、多了或少了都失败）；`expect.replies` 精确比较每轮最后一条 `assistant/message` 的 `content`（不裁剪空白），每个执行出的轮次都要有一条。`fault.call` 是 1-based 的模型调用序号，与录制里 `assistant/message` 的出现顺序对齐；`fault.kind` 取 `"throw"`（provider 抛错，该轮必须以 `failed` 收尾）或 `"abort"`（流以 `aborted` 结束，该轮必须以 `cancelled` 收尾）。`case.json` 里未知或拼错的字段会被拒绝，而不是忽略。
+每个字段都可省略。`mode` 是 Agent 模式 id，按用例的临时 `home` 解析（`<home>/modes/<id>.md` 覆盖内置；内置 `chat` / `react` / `plan-execute` 不需要文件）；省略时用装配缺省（`react`），未知 id 直接判失败而不是回落。`expect.turns` 是执行出的轮数；`expect.tools` 逐位比较回放模型按顺序请求过的工具名（顺序不同、多了或少了都失败）；`expect.replies` 精确比较每轮最后一条 `assistant/message` 的 `content`（不裁剪空白），每个执行出的轮次都要有一条。`fault.call` 是 1-based 的模型调用序号，与录制里 `assistant/message` 的出现顺序对齐；`fault.kind` 取 `"throw"`（provider 抛错，该轮必须以 `failed` 收尾）或 `"abort"`（流以 `aborted` 结束，该轮必须以 `cancelled` 收尾）。`case.json` 里未知或拼错的字段会被拒绝，而不是忽略——旧的 `preset` 键现在就是未知字段。
 
 形状：
 

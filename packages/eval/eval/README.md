@@ -52,17 +52,18 @@ tests/fixtures/<case>/
 
 ```json
 {
-  "name": "mode-plan-execute",
+  "name": "two-turns-with-tool",
+  "mode": "react",
   "expect": {
-    "turns": 1,
+    "turns": 2,
     "tools": ["read_note"],
-    "replies": ["Done: read the note."]
+    "replies": ["The note says: hello", "Title: demo"]
   },
   "fault": { "call": 2, "kind": "throw" }
 }
 ```
 
-Every field is optional. `expect.turns` is the number of executed turns; `expect.tools` compares the ordered tool names the replayed model requested (order, extra and missing names all fail); `expect.replies` compares each turn's last `assistant/message` content exactly, without trimming, and needs one entry per executed turn. `fault.call` is 1-based over model calls, matching the `assistant/message` order in the recording; `fault.kind` is `"throw"` (provider throws; the turn must end `failed`) or `"abort"` (the stream ends `aborted`; the turn must end `cancelled`). Unknown or misspelled `case.json` fields are rejected instead of ignored.
+Every field is optional. `mode` is an Agent mode id resolved against the case's temporary `home` (`<home>/modes/<id>.md` overrides a builtin; builtin `chat` / `react` / `plan-execute` need no file); omitting it leaves the assembly default (`react`), and an unknown id fails the case instead of falling back. `expect.turns` is the number of executed turns; `expect.tools` compares the ordered tool names the replayed model requested (order, extra and missing names all fail); `expect.replies` compares each turn's last `assistant/message` content exactly, without trimming, and needs one entry per executed turn. `fault.call` is 1-based over model calls, matching the `assistant/message` order in the recording; `fault.kind` is `"throw"` (provider throws; the turn must end `failed`) or `"abort"` (the stream ends `aborted`; the turn must end `cancelled`). Unknown or misspelled `case.json` fields are rejected instead of ignored — the old `preset` key is simply unknown now.
 
 Shape:
 
@@ -84,7 +85,7 @@ Verify: `buildReplay()` runs on the recorded events. Every failing check except 
 
 Plan: `planRecording()` extracts the user inputs (`turn/start.input`), one reply per model call (`assistant/message.content` + `toolCalls`, with `usage`), the ordered tool calls, and a `callId → tool/result` map.
 
-Execute: the case gets a temporary `home` and `cwd` (both removed afterwards; `RunCaseOptions.home`/`.cwd` pin them for tests that assert side effects). A minimal `ResolvedProfile` loads only `@new-harness/bundle-core`, so the tool surface starts empty. The scripted provider counts calls in a closure outside the factory, because the registry builds a fresh provider for every call: call N either injects the declared fault or yields `text-delta` + `tool-call` + `done` for recorded reply N; running out of replies throws rather than inventing an answer. Each tool name in the fixture is declared on the agent's scoped tool view, and its executor does no work: it matches the recorded call by name and parsed arguments (stable-JSON comparison, falling back to the first unconsumed call of that name), returns the recorded `content`/`isError`, and returns an `isError` result when nothing was recorded.
+Execute: the case gets a temporary `home` and `cwd` (both removed afterwards; `RunCaseOptions.home`/`.cwd` pin them for tests that assert side effects). A minimal `ResolvedProfile` loads only `@new-harness/bundle-core`, so the tool surface starts empty; the harness runs the case's `mode` when one is given. The scripted provider counts calls in a closure outside the factory, because the registry builds a fresh provider for every call: call N either injects the declared fault or yields `text-delta` + `tool-call` + `done` for recorded reply N; running out of replies throws rather than inventing an answer. Each tool name in the fixture is declared on the agent's scoped tool view, and its executor does no work: it matches the recorded call by name and parsed arguments (stable-JSON comparison, falling back to the first unconsumed call of that name), returns the recorded `content`/`isError`, and returns an `isError` result when nothing was recorded.
 
 Assert: `record/append` (filtered to this session's record) and `agent/error` are captured while the recorded inputs are sent one turn at a time. A rejected `whenIdle()` stops the run — later inputs are not fed, so post-fault inputs cannot be counted as successes. `summarizeProduced()` derives the executed turns, each turn's final assistant text, the ordered tool names and the `turn/end` outcomes. `expect` is checked against those facts; without a declared `fault`, any `agent/error` fails the case. With a `fault`, all three pieces of evidence are required: the declared call happened, an `agent/error` was emitted, and the last turn ended in the kind's expected outcome. `runFixtures()` sorts case subdirectories by name (or runs the directory itself when it is a single case) and skips subdirectories that have neither case file.
 
