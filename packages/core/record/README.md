@@ -107,7 +107,7 @@ await record.appendUserMessage({
 // deriveMessages(): [{ role: 'user', content: 'What is in this picture?', blocks: [...] }]
 ```
 
-Passing an inline image to the synchronous `append()` throws and names `appendUserMessage()`; passing one to `appendUserMessage()` is rejected with `inline base64 is no longer accepted` (store it first). `tool/result` and `assistant/message` also accept reference-only `blocks` (for example an image a tool returned) and reject an inline image the same way. A reference-only block needs no service at write time, so derived history can be written back unchanged. Inline image blocks are not part of the event shape and this package never writes a new one; a log written by an older build that already holds inline blocks still derives them unchanged, because projection passes `blocks` through as-is.
+Passing an inline image to the synchronous `append()` throws and names `appendUserMessage()`; passing one to `appendUserMessage()` is rejected with `inline base64 is no longer accepted` (store it first). `tool/result` and `assistant/message` also accept reference-only `blocks` (for example an image a tool returned) and reject an inline image, a missing `content` or a missing `callId` the same way. Every message-event payload is validated against the current shape both on append and on `restore()`: a reference-only block needs no service at write time, so derived history can be written back unchanged, while a log that still holds an inline block is rejected instead of being derived.
 
 ### Override a projection
 
@@ -248,7 +248,7 @@ The `<reason>` after the JSON path is one of `non-finite number`, `unsupported b
 | [`src/index.ts`](src/index.ts) | `RecordStore` service: `create`, `get`, `list`, `remove`, the projection table, `spawn` for forks, the optional `attachments()` accessor, `publishAppend`, the `ctx.records` augmentation, default export |
 | [`src/record.ts`](src/record.ts) | `Record`: append validation (inline-image refusal), `appendUserMessage()` normalization, derived history, `fork`, and the `record/append` event declaration |
 | [`src/types.ts`](src/types.ts) | `RecordId`, `RecordSeq`, `CallId`, `AssistantToolCall`, `MessageImageBlock`, `MessageFileBlock`, `MessageBlock`, `UserMessageImageInput`, `UserMessageFileInput`, `UserMessageBlockInput`, `UserMessageInput`, `Message`, `RecordEventMap`, `RecordEventType`, `RecordEvent`, `MessageProjection`, `AppendOptions`, `RecordMeta` |
-| [`tests/record.spec.ts`](tests/record.spec.ts) | The twenty-four behavior contracts: commit, rejection, detachment, derivation (including attachment-backed user content blocks), overrides, replacement ranges, forks, registry, events, and the lifecycle header |
+| [`tests/record.spec.ts`](tests/record.spec.ts) | The behavior contracts: commit, rejection, detachment, derivation (including attachment-backed user content blocks), overrides, replacement ranges, forks, registry, events, and the lifecycle header |
 
 </details>
 
@@ -261,7 +261,7 @@ The package-level contract is enough for most consumers; read these when you nee
 
 - [`src/record.ts`](src/record.ts) — the lossless-JSON snapshot validator, the three built-in projections, and fork, in one file.
 - [`src/types.ts`](src/types.ts) — the vocabulary, including the extensible `RecordEventMap` and the `AppendOptions` surface control.
-- [`tests/record.spec.ts`](tests/record.spec.ts) — twenty-four contracts; its `test/note` augmentation is the worked example of adding an event type.
+- [`tests/record.spec.ts`](tests/record.spec.ts) — the behavior contracts; its `test/note` augmentation is the worked example of adding an event type.
 - [`../../agent/loop/src/index.ts`](../../agent/loop/src/index.ts) — the caller that maps derived messages onto `@new-harness/llm`'s message shape.
 
 -----
@@ -273,7 +273,7 @@ This package sits directly upstream of a model request but never builds one. `de
 
 ### What the model sees
 
-Potentially the derived array, and only through a caller. A derived `Message` carries `role` and `content`; a user message can also carry `blocks` (text plus stored image references; an older log's inline blocks pass through unchanged), an assistant message can carry `toolCalls` (`callId`, `name`, `arguments`), and a tool message carries `callId` plus an optional `isError`. The record adds no system prompt, no framing, no numbering, and no separator between messages: the derived array is exactly the projected events in `seq` order. Events hidden by `surface: 'replace'` are precisely the events a model cannot see.
+Potentially the derived array, and only through a caller. A derived `Message` carries `role` and `content`; a user message can also carry `blocks` (text plus stored image references), an assistant message can carry `toolCalls` (`callId`, `name`, `arguments`), and a tool message carries `callId` plus an optional `isError`. The record adds no system prompt, no framing, no numbering, and no separator between messages: the derived array is exactly the projected events in `seq` order. Events hidden by `surface: 'replace'` are precisely the events a model cannot see.
 
 ### Token effect
 
@@ -307,7 +307,7 @@ These are current constraints of the contract, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate; `RecordStore`, `Record`, and every exported type carry JSDoc.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's twenty-four cover commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, events, and the lifecycle header.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's contracts cover commit, rejection, detachment, derivation, overrides, replacement ranges, forks, registry, events, and the lifecycle header.
 - `package.json` exports `.` → `src/index.ts` and `./types` → `src/types.ts`; the root re-exports all types and the `Record` class, while the subpath is the declaration-merging target for `RecordEventMap`. `cordis`, `@new-harness/brand`, and `@new-harness/attachment` are peer dependencies.
 - The record is the repository's source of truth for model history: `@new-harness/llm` accepts an already-built `LlmMessage[]`, and the loop maps `deriveMessages()` output onto it. This package never imports the LLM package.
 

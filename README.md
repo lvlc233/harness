@@ -40,7 +40,7 @@
 
 ### 计划
 
-计划是会话级开关（`SessionMeta.plan`）：激活时向系统提示词注入固定策略段，工具目录不变；`exit_plan` 必须经人评审，批准才退出，拒绝可带反馈，没有评审通道时失败关闭。CLI 支持 `/plan`、`/plan off`、`/plan <message>`，Web composer 识别同样的 `/plan` 前缀；HTTP 是 `POST /api/session/plan`，`/api/session`、`/api/sessions` 与 `/api/status` 都报告 `plan`。
+计划是会话级开关（`SessionMeta.plan`）：激活时向系统提示词注入固定策略段，工具目录不变；`exit_plan` 必须经人评审，批准才退出，拒绝可带反馈，没有评审通道时失败关闭。策略要求模型能调 `exit_plan`，所以只有含 `tool-loop` 阶段的模式能开启计划，纯 `single` 模式（例如 `chat`）会被明确拒绝。CLI 支持 `/plan`、`/plan off`、`/plan <message>`，Web composer 识别同样的 `/plan` 前缀；HTTP 是 `POST /api/session/plan`，`/api/session`、`/api/sessions` 与 `/api/status` 都报告 `plan`。
 
 ### Agent 模式
 

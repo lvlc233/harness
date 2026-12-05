@@ -412,6 +412,13 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       ? { mustExist: true }
       : {}),
   })
+  // 恢复一个已存在的会话却只能落到缺省模式：当前格式建会话时必写 mode，这只
+  // 可能是坏头/旧格式。直接报错，不把 react 冒充成它的模式。
+  if (!opened.created && composed.input.state.modeSource === 'default') {
+    throw new Error(
+      `session "${opened.sessionId}" header has no mode; cannot resume a session without a recorded mode`,
+    )
+  }
   if (opened.created) {
     await persistence.updateMeta(opened.sessionId, {
       provider: composed.route.provider,

@@ -49,7 +49,7 @@ Rows, in mount order:
 | `agent-relation` | `AgentRelationRegistry` |
 | `session-persistence` | `SessionPersistence` reading and writing `<home>/sessions/` |
 | `attachments` | `LocalAttachmentService` storing images under `<home>/attachments/<sha256>.<ext>` |
-| `session` | resolves `requestedSession` (`sessionId`, else the latest session for `resume`), the route (`options.route`, else the provider/model restored from the session header, else `DEFAULT_ROUTE`) and the Agent mode (`options.mode`, else the header's `mode`, else `react`, loaded from `<home>/modes/<id>.md` over the built-ins) into `state`; a restored selection is also written to `state.sessionModel` |
+| `session` | resolves `requestedSession` (`sessionId`, else the latest session for `resume`), the route (`options.route`, else the provider/model restored from the session header, else `DEFAULT_ROUTE`) and the Agent mode (`options.mode`, else the header's `mode`, else `react` for a new session only; loaded from `<home>/modes/<id>.md` over the built-ins) into `state`; a restored selection is written to `state.sessionModel` only when the entrance supplied no explicit `route` |
 | `approval` | `PolicyApprovalProvider` from the `approve` callback |
 | `tool-policy` | `guard` on the tool registry |
 | `agent` | `AgentRegistry` (`ctx.agents`) |

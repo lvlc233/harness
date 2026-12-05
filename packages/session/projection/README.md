@@ -44,7 +44,7 @@ The `events` slice is the UI replay surface: it keeps the message events, header
 
 ## Understand the implementation
 
-The projection walks lifecycle events: `turn/start` opens a summary, `step/start` tracks the highest index, `step/end` adds tool calls, `assistant/attempt` counts failed model tries, `assistant/message` records the reply and adds its usage, and `turn/end` closes with outcome and steps. An unclosed turn is returned with `steps` set but no `outcome`/`endSeq`. A lifecycle event with a missing or non-numeric field is an error naming its seq, so a corrupt log fails loudly instead of yielding `NaN`. Events before the first `turn/start` belong to no turn and are not part of any slice.
+The projection walks lifecycle events: `turn/start` opens a summary, `step/start` tracks the highest index, `step/end` adds tool calls, `assistant/attempt` counts failed model tries, `assistant/message` records the reply and adds its usage, and `turn/end` closes with outcome and steps. An unclosed turn is returned with `steps` set but no `outcome`/`endSeq`. An empty log returns `[]`; a non-empty log without `turn/start` is an error. A lifecycle event with a missing or non-numeric field is an error naming its seq, so a corrupt log fails loudly instead of yielding `NaN`. Events before the first `turn/start` belong to no turn and are not part of any slice.
 
 ## Further Exploration
 

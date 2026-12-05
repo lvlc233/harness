@@ -49,7 +49,7 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 | `agent-relation` | `AgentRelationRegistry` |
 | `session-persistence` | 读写 `<home>/sessions/` 的 `SessionPersistence` |
 | `attachments` | 把图片写到 `<home>/attachments/<sha256>.<ext>` 的 `LocalAttachmentService` |
-| `session` | 把 `requestedSession`（`sessionId`，`resume` 时取最近会话）、路由（`options.route`、否则会话头恢复的 provider/model、否则 `DEFAULT_ROUTE`）与 Agent 模式（`options.mode`、否则会话头的 `mode`、否则 `react`；按 `<home>/modes/<id>.md` 覆盖内置）解析进 `state`；恢复出的选择同时写进 `state.sessionModel` |
+| `session` | 把 `requestedSession`（`sessionId`，`resume` 时取最近会话）、路由（`options.route`、否则会话头恢复的 provider/model、否则 `DEFAULT_ROUTE`）与 Agent 模式（`options.mode`、否则会话头的 `mode`、只有新会话才用 `react`；按 `<home>/modes/<id>.md` 覆盖内置）解析进 `state`；恢复出的选择只在入口没有显式 `route` 时写进 `state.sessionModel` |
 | `approval` | 按 `approve` 回调装 `PolicyApprovalProvider` |
 | `tool-policy` | 工具注册表上的 `guard` |
 | `agent` | `AgentRegistry`（`ctx.agents`） |

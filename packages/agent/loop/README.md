@@ -60,7 +60,7 @@ const handle = await ctx.agents.create({
   driver: {
     record: record.id,
     route: { provider: 'my-provider', model: 'my-model' },
-    mode: await loadMode(home, 'react'), // optional; defaults to the built-in react
+    mode: await loadMode(home, 'react'), // required: resolve it explicitly
     controls: { reasoningEffort: 'high', maxTokens: 8192, temperature: 0.2, stop: ['END'] }, // optional
     maxSteps: 8,             // optional; default 8
     maxParallelToolCalls: 4, // optional; default is the tools service default (10)
@@ -70,7 +70,7 @@ const handle = await ctx.agents.create({
 })
 ```
 
-`mode` is a `@new-harness/mode` contract, not a preset or a skeleton: it declares capability types, one organization and default policies, and never names a provider, model or tool. The assembly layer (`@new-harness/base`) always passes the resolved mode; a binding without `mode` runs the built-in `react`. The loop validates the mode and runs `assertOrganizationCapabilities()` on every turn, so a `tool-loop` mode that does not declare the `tools` capability — or a `single` mode that marks `tools` as required — fails with `agent/error` before any model call. Capabilities declared `required: true` are also checked against the mounted services (`model`, `tools`, `attachments`, `approval`, `sandbox`); a missing one fails the turn instead of running with a gap. `sequence` phases share the same `maxSteps` budget and the same record.
+`mode` is a required `@new-harness/mode` contract, not a preset or a skeleton: it declares capability types, one organization and default policies, and never names a provider, model or tool. The caller resolves it per home and passes it explicitly (the assembly layer `@new-harness/base`, subagent providers); a binding without `mode` fails that turn with `agent/error` — the loop does not pick a default mode. The loop validates the mode and runs `assertOrganizationCapabilities()` on every turn, so a `tool-loop` mode that does not declare the `tools` capability — or a `single` mode that marks `tools` as required — fails before any model call. Capabilities declared `required: true` are also checked against the mounted services (`model`, `tools`, `attachments`, `approval`, `sandbox`); a missing one fails the turn instead of running with a gap. `sequence` phases share the same `maxSteps` budget and the same record.
 
 Register the provider before creating agents (`ctx.llm.register('my-provider', makeProvider)`), or mount a provider package. The binding is read and validated at the start of every turn, not at `create()` time, so a missing record or a malformed route fails that turn with `agent/error` while the driver keeps waiting for the next input. `controls` carries only the explicit generation values from the configuration surface; every step awaits `ctx.llm.prepareCall(route, controls)`, which layers the provider configuration defaults and the model's `maxOutputTokens` underneath. `stop` is the exception: it has no provider or model default layer, so it appears exactly when the caller put it in `controls` (the loop validates it as a non-empty array of non-empty strings). Values the caller did not set stay absent from `controls`.
 

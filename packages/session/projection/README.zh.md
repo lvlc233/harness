@@ -44,7 +44,7 @@ npm run chat -- turns <id>
 
 ## Understand the implementation
 
-投影沿生命周期事件走：`turn/start` 打开摘要，`step/start` 记录最大 index，`step/end` 累加工具调用，`assistant/attempt` 统计失败的模型尝试，`assistant/message` 记录回复并累加 usage，`turn/end` 用 outcome 与 steps 关闭。未闭合的轮会返回 `steps`，但没有 `outcome`/`endSeq`。生命周期事件缺字段或字段不是数字时报出带 seq 的错误，所以坏日志直接失败，不会得到 `NaN`。第一条 `turn/start` 之前的事件不属于任何轮，也不进任何切片。
+投影沿生命周期事件走：`turn/start` 打开摘要，`step/start` 记录最大 index，`step/end` 累加工具调用，`assistant/attempt` 统计失败的模型尝试，`assistant/message` 记录回复并累加 usage，`turn/end` 用 outcome 与 steps 关闭。未闭合的轮会返回 `steps`，但没有 `outcome`/`endSeq`。空日志返回 `[]`；有事件却没有 `turn/start` 才是错误。生命周期事件缺字段或字段不是数字时报出带 seq 的错误，所以坏日志直接失败，不会得到 `NaN`。第一条 `turn/start` 之前的事件不属于任何轮，也不进任何切片。
 
 ## Further Exploration
 

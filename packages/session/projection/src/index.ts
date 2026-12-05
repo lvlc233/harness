@@ -78,6 +78,8 @@ function isFiniteNumber(value: unknown): value is number {
  * @returns 轮次摘要。
  */
 export function projectTurns(events: readonly RecordEvent[]): readonly TurnSummary[] {
+  // 空日志没有轮，返回空数组；有事件却没有 turn/start 才是格式错误。
+  if (events.length === 0) return Object.freeze([])
   if (!events.some((event) => event.type === 'turn/start')) {
     throw new Error('session projection requires turn/start events; this log has no lifecycle events')
   }

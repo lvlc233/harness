@@ -1,12 +1,12 @@
 /**
  * trace 投影：把 record 事件日志变成一棵 span 树（turn → step → model/tool）。
  *
- * 日志只保证事件被追加，不保证生命周期完整：崩溃、取消、限步失败与老会话
- * 都会留下没有闭合事件的东西。所以这里不假设配对齐全——turn/step 按生命周期
- * 事件开合，未闭合的在父 span 关闭处或日志末尾收尾；工具调用取自
+ * 日志只保证事件被追加，不保证生命周期完整：崩溃、取消与限步失败都会留下
+ * 没有闭合事件的东西。所以这里不假设配对齐全——turn/step 按生命周期事件开合，
+ * 未闭合的在父 span 关闭处或日志末尾收尾；工具调用取自
  * `assistant/message.toolCalls`（record 没有独立的 tool/call 事件），按 `callId`
- * 与 `tool/result` 配对，结果缺 `callId` 时按出现顺序兜底。没有 `turn/start`
- * 的老会话退化成按 `user/message` 分轮、每条模型回复合成一个 step。
+ * 与 `tool/result` 配对。当前格式要求 `turn/start` 与每一步的 `step/start`；
+ * 缺这些事件、或树相关事件落在轮外，都直接报错，不合成退化时间线。
  *
  * 这里只读事件、不碰 record 服务；输入是 `readSessionEvents()` 的返回值或任何
  * 同形状的数组。模式组织方式（single / tool-loop / sequence）不在这里投影：
@@ -79,7 +79,7 @@ export interface ToolSpan extends TraceSpan {
 export interface StepTrace extends TraceSpan {
   /** 类别。 */
   readonly kind: 'step'
-  /** 1-based 步号；老会话按合成顺序生成。 */
+  /** 1-based 步号；取自 `step/start.index`。 */
   readonly step: number
   /** 这一步的模型调用，按发生顺序。 */
   readonly models: readonly ModelSpan[]
@@ -93,7 +93,7 @@ export interface TurnTrace extends TraceSpan {
   readonly kind: 'turn'
   /** 1-based 轮次。 */
   readonly turn: number
-  /** `turn/end` 记录的结果；未闭合或老会话时省略。 */
+  /** `turn/end` 记录的结果；未闭合时省略。 */
   readonly outcome?: TurnOutcome
   /** 这一轮的 step 树。 */
   readonly steps: readonly StepTrace[]
@@ -299,8 +299,8 @@ function freezeTool(draft: ToolDraft): ToolSpan {
 /**
  * 冻结 step 及其模型与工具子 span。
  *
- * step 的 `endAt` 会扩到子 span 的最大终点：老会话里工具结果晚于合成的
- * step 结束时间，父 span 的时长不该短于自己的子 span。
+ * step 的 `endAt` 会扩到子 span 的最大终点：工具结果可能晚于收步事件，
+ * 父 span 的时长不该短于自己的子 span。
  * @param draft - 可写草稿。
  * @returns 公开的 step。
  */

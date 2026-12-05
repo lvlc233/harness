@@ -65,9 +65,13 @@ export interface ComposeState {
    *
    * 来源优先级：入口显式 `mode` → 恢复会话头里持久化的 `mode` → 缺省 `react`。
    * 模式按 home 解析（`<home>/modes/<id>.md` 覆盖内置），未解析出来时
-   * `createHarness()` 失败关闭。
+   * `createHarness()` 失败关闭。`modeSource` 说明用的是哪一层：恢复一个已存在
+   * 的会话却落到 `default` 时，`createHarness()` 直接报错，不把缺 mode 的旧头
+   * 当成 react。
    */
   mode?: AgentMode
+  /** 模式来自哪一层：入口显式、会话头恢复，还是新建会话的缺省。 */
+  modeSource?: 'entry' | 'header' | 'default'
   /**
    * 会话头恢复出来的模型选择（provider / 模型 / 推理力度）。
    *

@@ -217,7 +217,11 @@ test('3) record 未注册：agent/error、回 idle，循环不退出', async () 
   const app = await boot()
   const llm = installLlm(app.ctx, [])
   const handle = await app.ctx.agents.create({
-    driver: { record: brandString<RecordId>('missing'), route: { provider: 'stub', model: 'stub-1' } },
+    driver: {
+      record: brandString<RecordId>('missing'),
+      route: { provider: 'stub', model: 'stub-1' },
+      mode: REACT_MODE,
+    },
   })
 
   handle.send({ content: '一' })

@@ -149,21 +149,14 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
       if (resumedMeta?.mode !== undefined && (typeof resumedMeta.mode !== 'string' || resumedMeta.mode.trim() === '')) {
         throw new Error(`session "${requestedSession}" header field "mode" must be a non-empty string`)
       }
-      // 模式来源：入口显式 > 会话头恢复 > 新建会话缺省 react。当前格式建会话时
-      // 必写 mode，所以恢复一个已存在的会话却没有 mode 只能是坏头/旧格式，直接
-      // 报错，不把 react 冒充成它的模式。
-      if (
-        input.options.resume === true
-        && input.options.mode === undefined
-        && requestedSession !== undefined
-        && resumedMeta?.mode === undefined
-      ) {
-        throw new Error(
-          `session "${requestedSession}" header has no mode; cannot resume a session without a recorded mode`,
-        )
-      }
+      // 模式来源：入口显式 > 会话头恢复 > 新建会话缺省 react。来源记进 state，
+      // 由 base 在打开会话后判断：恢复已有会话却只能落到缺省，说明会话头缺
+      // mode（当前格式建会话时必写），那里直接报错，不把 react 冒充成它的模式。
       const modeId = input.options.mode ?? resumedMeta?.mode ?? DEFAULT_MODE_ID
       const mode = await loadMode(input.home, modeId)
+      input.state.modeSource = input.options.mode !== undefined
+        ? 'entry'
+        : resumedMeta?.mode !== undefined ? 'header' : 'default'
       const route = input.options.route
         ?? (resumedModel === undefined
           ? DEFAULT_ROUTE

@@ -101,8 +101,6 @@ organization:
       organization: single
     - id: execute
       organization: tool-loop
-policies:
-  planning: true
 ---
 
 Plan before executing. The first phase is a single reasoning step without tools.
@@ -115,7 +113,7 @@ Rules enforced by `parseMode()` / `normalizeMode()`:
 - `id` is lower-case kebab-case and must match the file name;
 - capability keys are the eight types above; each value is `{ required: boolean }` — a concrete model or tool name is an unknown capability or unknown field and fails;
 - `organization` is a string (`single` / `tool-loop`) or `{ kind: 'sequence', phases: [...] }`; a sequence phase is a string or `{ kind }` and only composes `single` / `tool-loop`;
-- `policies` currently accepts `planning: boolean` only.
+- `policies` currently accepts `planning: boolean` only; it is a session policy, not a built-in mode default, and the assembly layer rejects it on a mode with no `tool-loop` phase because `exit_plan` would be uncallable.
 
 ### Built-in modes
 
@@ -123,7 +121,7 @@ Rules enforced by `parseMode()` / `normalizeMode()`:
 |---|---|---|---|
 | `chat` | `model` required | `single` | — |
 | `react` (default) | `model` required, `tools` declared (optional) | `tool-loop` | — |
-| `plan-execute` | `model` required, `tools` declared (optional) | `sequence`: `plan` → `execute` | `planning: true` |
+| `plan-execute` | `model` required, `tools` declared (optional) | `sequence`: `plan` → `execute` | — |
 
 ## Further Exploration
 

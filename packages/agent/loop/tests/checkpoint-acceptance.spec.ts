@@ -76,6 +76,8 @@ async function writeSessionFile(
       createdAt: Date.now(),
       provider: 'deepseek',
       model: 'deepseek-chat',
+      // 当前格式建会话时必写 mode；恢复一个缺 mode 的会话会直接报错。
+      mode: 'react',
       title: 'checkpoint acceptance fixture',
     },
   }

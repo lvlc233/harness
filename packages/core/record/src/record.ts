@@ -384,7 +384,6 @@ export class Record {
           + 'the log only stores attachment references',
       )
     }
-    assertMessageEventData(type, data)
     if (options.surface === 'replace') {
       const { startSeq, endSeq } = options
       if (startSeq === undefined || endSeq === undefined) {
@@ -399,11 +398,15 @@ export class Record {
       // `at` 记下产生隐藏的替换 event 的 seq，fork 只继承 boundary 以内的区间。
       this.hidden.push({ startSeq, endSeq, at: this.log.length })
     }
+    // JSON 无损校验先做：它决定负载能不能进日志；消息事件的形状校验只接受
+    // 当前格式，放在深拷贝之后，错误信息才指向真正的原因。
+    const payload = snapshot(data, 'data', new Set()) as RecordEventMap[T]
+    assertMessageEventData(type, payload)
     const event = Object.freeze({
       seq: this.log.length,
       time: Date.now(),
       type,
-      data: snapshot(data, 'data', new Set()) as RecordEventMap[T],
+      data: payload,
     }) as RecordEvent<T>
     this.log.push(event)
     this.store.publishAppend(this, event)

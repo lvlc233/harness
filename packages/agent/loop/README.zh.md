@@ -60,7 +60,7 @@ const handle = await ctx.agents.create({
   driver: {
     record: record.id,
     route: { provider: 'my-provider', model: 'my-model' },
-    mode: await loadMode(home, 'react'), // 可选；缺省用内置 react
+    mode: await loadMode(home, 'react'), // 必填：由调用方显式解析
     controls: { reasoningEffort: 'high', maxTokens: 8192, temperature: 0.2, stop: ['END'] }, // 可选
     maxSteps: 8,             // optional; default 8
     maxParallelToolCalls: 4, // optional; default is the tools service default (10)
@@ -70,7 +70,7 @@ const handle = await ctx.agents.create({
 })
 ```
 
-`mode` 是 `@new-harness/mode` 的契约，不是 preset 或 skeleton：它声明能力类型、一种组织方式与默认策略，从不出现 provider、模型名或工具名。组装层（`@new-harness/base`）总是传解析出的模式；绑定不带 `mode` 时按内置 `react` 跑。loop 每轮校验模式并调用 `assertOrganizationCapabilities()`：`tool-loop` 模式没声明 `tools` 能力、或 `single` 模式把 `tools` 声明为必需，都会在任何模型调用之前以 `agent/error` 失败。声明为 `required: true` 的能力还会对照已挂载的 service 检查（`model`、`tools`、`attachments`、`approval`、`sandbox`）；缺一个就失败关闭，而不是带着缺口跑。`sequence` 的各个阶段共用同一份 `maxSteps` 预算与同一条 record。
+`mode` 是必填的 `@new-harness/mode` 契约，不是 preset 或 skeleton：它声明能力类型、一种组织方式与默认策略，从不出现 provider、模型名或工具名。调用方按 home 解析后显式传入（组装层 `@new-harness/base`、子 agent provider）；绑定不带 `mode` 时当轮以 `agent/error` 失败——loop 不替调用方选缺省模式。loop 每轮校验模式并调用 `assertOrganizationCapabilities()`：`tool-loop` 模式没声明 `tools` 能力、或 `single` 模式把 `tools` 声明为必需，都会在任何模型调用之前失败。声明为 `required: true` 的能力还会对照已挂载的 service 检查（`model`、`tools`、`attachments`、`approval`、`sandbox`）；缺一个就失败关闭，而不是带着缺口跑。`sequence` 的各个阶段共用同一份 `maxSteps` 预算与同一条 record。
 
 创建 agent 之前先注册 provider（`ctx.llm.register('my-provider', makeProvider)`），或者挂载某个 provider 包。绑定在每一轮开始时读取并校验，而不是在 `create()` 时，所以 record 缺失或 route 畸形只让当轮以 `agent/error` 失败，driver 继续等下一条输入。`controls` 只放配置面显式给出的生成参数；每一步会 await `ctx.llm.prepareCall(route, controls)`，由后者在下面补上 provider 配置默认值与模型 `maxOutputTokens`。`stop` 是例外：它没有 provider / 模型默认层，只有调用方写进 `controls` 时才出现（loop 会把它校验为非空字符串数组）。调用方没设的字段不出现在 `controls` 里。
 

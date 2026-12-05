@@ -101,8 +101,6 @@ organization:
       organization: single
     - id: execute
       organization: tool-loop
-policies:
-  planning: true
 ---
 
 Plan before executing. The first phase is a single reasoning step without tools.
@@ -115,7 +113,7 @@ Plan before executing. The first phase is a single reasoning step without tools.
 - `id` 是小写 kebab-case，且必须与文件名一致；
 - 能力键只能是上述八种类型，值是 `{ required: boolean }`——具体模型名或工具名会被当成未知能力/未知字段而失败；
 - `organization` 是字符串（`single` / `tool-loop`）或 `{ kind: 'sequence', phases: [...] }`；sequence 阶段本身是字符串或 `{ kind }`，只能组合 `single` / `tool-loop`；
-- `policies` 目前只接受 `planning: boolean`。
+- `policies` 目前只接受 `planning: boolean`；它是会话策略而不是内置模式的默认值，组装层会拒绝在没有任何 `tool-loop` 阶段的模式上开启它，因为 `exit_plan` 根本调不到。
 
 ### 内置模式
 
@@ -123,7 +121,7 @@ Plan before executing. The first phase is a single reasoning step without tools.
 |---|---|---|---|
 | `chat` | `model` 必需 | `single` | — |
 | `react`（缺省） | `model` 必需，`tools` 声明（可选） | `tool-loop` | — |
-| `plan-execute` | `model` 必需，`tools` 声明（可选） | `sequence`：`plan` → `execute` | `planning: true` |
+| `plan-execute` | `model` 必需，`tools` 声明（可选） | `sequence`：`plan` → `execute` | — |
 
 ## 进一步探索
 

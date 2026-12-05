@@ -112,7 +112,7 @@ test('5) listSessions 按时间倒序并带首条用户消息预览', async () =
   assert.equal(sessions[1]?.preview, 'older question')
   await ctx.fiber.dispose()
 })
-test('6) setTitle 写入旁路元数据，列表优先使用标题', async () => {
+test('6) setTitle 写进会话 header，列表使用该标题', async () => {
   const { ctx, persistence, home } = await boot()
   const opened = await persistence.open('titled')
   opened.record.append('user/message', { content: 'question' })
@@ -148,7 +148,7 @@ test('7) fork 复制到轮次边界并写新标题', async () => {
   await assert.rejects(() => forkSession(home, 'source', { atSeq: 99 }), /atSeq must be between/)
   await ctx.fiber.dispose()
 })
-test('8) 非当前格式版本直接失败，不迁移也不读写旁路元数据', async () => {
+test('8) 非当前格式版本直接失败，不迁移也不读旧旁路文件', async () => {
   const home = await mkdtemp(join(tmpdir(), 'harness-version-'))
   await mkdir(join(home, 'sessions'), { recursive: true })
   const header = { format: 'new-harness.session', version: 1, recordId: 'legacy', meta: {}, hidden: [] }
@@ -161,7 +161,7 @@ test('8) 非当前格式版本直接失败，不迁移也不读写旁路元数�
   const { ctx, persistence } = await boot(home)
   await assert.rejects(() => persistence.open('legacy'), /session format version 1/)
   await assert.rejects(() => readSessionMeta(home, 'legacy'), /session format version 1/)
-  // 文件没有被改写，旁路文件也没有被读走或删除。
+  // 文件没有被改写，旧旁路文件也没有被读取或删除。
   const firstLine = JSON.parse((await readFile(join(home, 'sessions', 'legacy.jsonl'), 'utf8')).split('\n')[0]!)
   assert.equal(firstLine.version, 1)
   assert.equal(await readFile(metaFile, 'utf8'), metaText)
@@ -169,7 +169,7 @@ test('8) 非当前格式版本直接失败，不迁移也不读写旁路元数�
   await ctx.fiber.dispose()
 })
 
-test('8) 两个真实子进程并发更新 header 的不同字段都保留（跨进程锁）', async () => {
+test('9) 两个真实子进程并发更新 header 的不同字段都保留（跨进程锁）', async () => {
   const { ctx, persistence, home } = await boot()
   const sessionId = (await persistence.open('concurrent')).sessionId
   const here = dirname(fileURLToPath(import.meta.url))

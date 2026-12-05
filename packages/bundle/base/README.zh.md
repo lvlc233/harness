@@ -58,13 +58,13 @@ await harness.dispose()
 - `profile`——`loadProfile(home, name)` 得到的 `ResolvedProfile`：`bundles` 选择加载哪些 bundle 包（空或缺省即 core → tools → host），`compose` 给它们的行打补丁（`disabled`、整行 `config`、`insert.before/after`）；被补的行在 `mount()` 里读它的 `config`（`compose` 的 config 压过对应选项，没写的字段回落到选项），应用不了的条目进 `composeWarnings`，不抛错；
 - `cwd`——文件工具的工作目录，默认 `process.cwd()`；
 - `home`——harness home，默认 `HARNESS_HOME` 或 `<cwd>/.harness`；provider 配置从这里读 `<home>/llm.json`；
-- `mode`——Agent 模式 id。`<home>/modes/<id>.md` 同名文件覆盖内置模式；内置有 `chat`（单次推理、无工具）、`react`（工具循环，缺省）与 `plan-execute`（单次计划阶段 → 工具循环执行阶段，默认计划）。模式只声明能力类型、组织方式与策略，从不出现 provider、模型名或工具名。未知 id 与坏文件在启动时失败；
+- `mode`——Agent 模式 id。`<home>/modes/<id>.md` 同名文件覆盖内置模式；内置有 `chat`（单次推理、无工具）、`react`（工具循环，缺省）与 `plan-execute`（单次计划阶段 → 工具循环执行阶段）。模式只声明能力类型、组织方式与策略，从不出现 provider、模型名或工具名。未知 id 与所选模式的坏文件在启动时失败；
 - `route`——`{ provider, model }`，默认 `deepseek/deepseek-chat`；
 - `generation`——显式 `{ reasoningEffort?, maxTokens?, temperature?, stop? }`，作为 loop 的 `controls` 传下去；`prepareCall()` 把它垫在 `llm.json` provider 默认与模型元数据之上。`stop` 没有默认层，只有调用方设了才传；
 - `apiKey`——传给 DeepSeek，默认读 `DEEPSEEK_API_KEY`；
 - `openaiApiKey`、`openaiBaseUrl`、`anthropicApiKey`——内置 provider 的显式密钥与端点；优先于环境变量和 `llm.json`；
 - `retries`——首个流事件前的重试次数，默认 `0`；
-- `sessionId`——打开该会话（文件存在则恢复）；
+- `sessionId`——打开该会话（不存在时新建，除非同时设了 `resume`）；
 - `resume`——没有 `sessionId` 时恢复最近会话；
 - `systemPrompt`——替换默认 system section；
 - `title`——可选的会话显示标题，写入会话元数据；
@@ -112,11 +112,11 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 
 `composeHarness()` 先建一份共享输入（`options`、解析后的 `cwd`/`home`、可变 `state` 袋），再确定 bundle 名——`options.profile.bundles` 非空时用它，否则用 `DEFAULT_BUNDLE_NAMES`（`@new-harness/bundle-core`、`@new-harness/bundle-tools`、`@new-harness/bundle-host`）——用 `loadBundles()` 加载，按这个顺序把 `rows`/`sessionRows` 用 `resolveComposeRows(bundles, options.profile.compose)` 展开并打补丁，最后一次 `applyRows()` 挂载。不传 profile 时这就是原来的 `core.rows` → `tools.rows` → `host.rows` 顺序，三组行之间没有重复 id，所以逐行等价。core 里的 `session` 行把要打开的会话 id、模型路由与 Agent 模式解析进 `state`，审批与工具策略才读得到它们。provider、prompt section、插件与压缩函数都在 agent 之前挂好，所以它们在“会话之前”的列表里。profile 若不含 host bundle 就没有 `compaction` 行，`compact` 直接缺席，loop 不做历史压缩。
 
-组装完成后，`createHarness()` 先核对模式里那些组装层能看到、声明为 `required` 的能力确实挂着（`tools`、`attachments`、`approval`、`sandbox`；loop 每轮还会再查），再打开会话（`sessionId`、`resume` 时最近一个、否则新 id），新建会话时写入 provider/model/mode 元数据（入口显式指定的 `mode` 也会写回已有会话），创建 agent 时带上解析出的模式、把它的 `prompt` 作为 loop 绑定额外 system 文本、把压缩函数作为 `compact`，adopt agent scope，最后用带 opened 与 agent handle 的输入应用组装出的 `sessionRows`（标题、feedback、schedule、goal——bundle 与覆盖之后剩下哪些就挂哪些）。
+组装完成后，`createHarness()` 先跑 loop 自己的 `assertModeCapabilities()`，让声明为 `required`、且有运行时 service 的能力（`model`、`tools`、`attachments`、`approval`、`sandbox`）在启动时失败关闭；再打开会话（`sessionId`、`resume` 时最近一个、否则新 id；`resume` 加显式 `sessionId` 时文件必须已存在），恢复出的会话头缺 `mode` 直接报错，新建会话时写入 provider/model/mode 元数据（入口显式指定的 `mode` 也会写回已有会话），创建 agent 时带上解析出的模式、把它的 `prompt` 作为 loop 绑定额外 system 文本、把压缩函数作为 `compact`，adopt agent scope，最后用带 opened 与 agent handle 的输入应用组装出的 `sessionRows`（标题、feedback、schedule、goal——bundle 与覆盖之后剩下哪些就挂哪些）。
 
-恢复已有会话时，会话头里的 provider/model 是可恢复的模型选择、`mode` 是可恢复的模式：入口显式 `route` / `mode` 在场时以入口为准，否则用会话头里的值；两者都没有才回落到 `react`。`createHarness()` 再把 `{ provider, model, reasoningEffort? }` 这个**可变对象**作为 `selection` 放进 loop 绑定。loop 每次构造请求前重读它，所以 `selectModel()` 原地更新即可让下一次请求换模型；它先写会话头，写失败时不改内存里的选择。正在流式执行的请求已经用启动时的选择构造好请求，不受切换影响。
+恢复已有会话时，会话头里的 provider/model 是可恢复的模型选择、`mode` 是可恢复的模式：入口显式 `route` / `mode` 在场时以入口为准，否则用会话头里的值。当前格式的会话一定带 `mode`；缺了直接启动失败，不回落到 `react`。`createHarness()` 再把 `{ provider, model, reasoningEffort? }` 这个**可变对象**作为 `selection` 放进 loop 绑定。loop 每次构造请求前重读它，所以 `selectModel()` 原地更新即可让下一次请求换模型；它先写会话头，写失败时不改内存里的选择。正在流式执行的请求已经用启动时的选择构造好请求，不受切换影响。
 
-计划走同一个「组装层持有状态、入口提供能力」的形状：core 的 `planning` 行创建 `ctx.planning`，`createHarness()` 在会话打开后调用 `attach(sessionId, 会话头恢复出的状态 ?? mode.policies.planning)`，把 `reviewPlan` 回调接进服务和 `exit_plan` 工具。会话头里用户写过的值（`plan: true` / `plan: false`）优先；从未写过 `plan` 时由模式的 `policies.planning` 决定初始状态，所以 `plan-execute` 默认进入计划，`react` 与 `chat` 不会。`Harness.planning` / `setPlanning()` 是它的公开门面；切换先写会话头，再注册/撤销 `plan-policy` 段，所以下一次请求就按新状态组装。`profile` 删掉 `planning` 行时 `ctx.get('planning')` 缺席，getter 恒为 false、`setPlanning()` 明确报错。
+计划走同一个「组装层持有状态、入口提供能力」的形状：core 的 `planning` 行创建 `ctx.planning`，`createHarness()` 在会话打开后调用 `attach(sessionId, 会话头恢复出的状态 ?? (mode.policies.planning === true))`，把 `reviewPlan` 回调接进服务和 `exit_plan` 工具。会话头里用户写过的值（`plan: true` / `plan: false`）优先；从未写过 `plan` 时由模式的 `policies.planning` 决定初始状态。当前没有内置模式默认种计划：`plan-execute` 用 sequence 表达计划，不靠会话策略。计划策略要求模型能调 `exit_plan`，所以没有任何 `tool-loop` 阶段的模式（例如 `chat`）上 `setPlanning(true)`、或从会话头恢复出 `plan: true`，都明确失败。`Harness.planning` / `setPlanning()` 是它的公开门面；切换先写会话头，再注册/撤销 `plan-policy` 段，所以下一次请求就按新状态组装。`profile` 删掉 `planning` 行时 `ctx.get('planning')` 缺席，getter 恒为 false、`setPlanning()` 明确报错。
 
 排队与 steering 是两条不同的路径。`Harness.queueMessage()` 把消息放进 `SessionInbox`（本进程内存里的 FIFO）：当前轮结束后按入队顺序投递，失败或取消不吞队，后面继续跑；失败的那一轮在历史里有自己的 `turn/end` outcome，宿主 stderr 还会补一条投递失败日志。`queuedMessages()` / `removeQueuedMessage()` 供入口列出与删除尚未执行的消息。队列没有 header、没有 record 条目，`dispose()` 时清空，resume 不恢复——消息真正执行时才以 `user/message`（source `queue`）进入记录。`Harness.steerMessage()` 委托 `ctx.agentLoop.steer()`：只注入正在运行的当前轮，没有进行中的轮时返回 false；它不新开轮，消息以 source `steer` 落进当前轮记录。
 
@@ -161,10 +161,10 @@ system section、环境块、指令、对话历史与工具 schema 每一步都�
 - **内置 provider 集合固定。** DeepSeek、Anthropic 与一个 OpenAI 兼容 provider；换厂商要 `llmFactory` 或新适配器。
 - **provider 配置坏了也不阻断启动。** 所有诊断都是 `llmWarnings` 上的 warning；校验失败的 provider 保持 `configured: false` 直到下次 configure 成功。
 - **切换只写会话头，不追加事件。** `selectModel()` 更新会话头的 provider/model/reasoningEffort 并原地改内存选择；切换之前的 `request/header` 保留旧路由，所以日志仍能说明每一步实际用的模型。它不校验 provider 是否已配置或模型是否在目录里——那在调用时由 `ctx.llm` 报错。入口/配置面显式给出 `route` 时，恢复的会话以显式 route 为准，不沿用旧的会话选择。
-- **计划是会话级软约束。** `setPlanning()` 只写会话头的 `plan` 并注册/撤销提示词段，不改变工具目录；`exit_plan` 必须经 `reviewPlan` 通道退出，没有通道就失败关闭。`planning` 行被 profile 删掉时 `setPlanning()` 明确报错而不是静默成功。
+- **计划需要 `tool-loop` 阶段。** 策略要求模型调 `exit_plan`，所以在只有 `single` 的模式上 `setPlanning(true)`（或从会话头恢复出 `plan: true`）直接失败，而不是发出一条执行不了的策略。`setPlanning()` 只写会话头的 `plan` 并注册/撤销提示词段，不改变工具目录；`planning` 行被 profile 删掉时明确报错而不是静默成功。
+- **模式能力检查只有一份实现。** `@new-harness/loop` 的 `assertModeCapabilities()` 在启动与每轮各查一次有运行时 service 的 `required` 能力（`model`、`tools`、`attachments`、`approval`、`sandbox`）；`memory`、`skills`、`mcp` 只有声明，由宿主行决定可用性。未知模式 id 与坏模式文件都是错误，不会静默回落。
 - **预算是用量门，不是请求大小限制器。** 它只统计 provider 报的 `usage`，所以不报 usage 的 provider 无法被约束；它从不截断历史或估算提示词 token。累计恰好等于上限仍放行，只有严格超过才失败。它不考虑成本/货币；`budgetUsage` 从恢复出的前缀开始累计，因此 fork 会继承前缀用量。
 - **`setBudget()` 只写会话头。** 正在跑的 step 保留已经构造好的请求；新上限从下一次检查生效，已经超预算的会话在下一 step 就被拒绝。`budgetUsage` 每次读取都是新快照，计数值本身活在 loop 绑定里。
-- **模式能力检查在组装层只能尽力。** `createHarness()` 只核对有运行时 service、声明为 `required` 的能力（`tools`、`attachments`、`approval`、`sandbox`）；`memory`、`skills`、`mcp` 只有声明，由宿主行决定可用性。未知模式 id 与坏模式文件都是错误，不会静默回落。
 
 ## Dev Note
 
