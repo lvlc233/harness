@@ -25,6 +25,9 @@ import {
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import type { SettingsTab } from '@new-harness/client-ui-core/types'
 import { deleteMode, listModes, readMode, saveMode, validateMode } from '@new-harness/client-ui-core/harness-runtime'
+import { analyzeModeDraft, createModeDraft, parseModeDraft, serializeModeDraft } from '@new-harness/client-ui-core/mode-editor'
+import type { ModeAnalysis, ModeDraft } from '@new-harness/client-ui-core/mode-editor'
+import { ModeEditor } from './ModeEditor.tsx'
 import type { ModeSummary, ModeValidation } from '@new-harness/client-ui-core/harness-runtime'
 import { compactNumber, downloadText, formatTokens, statusLabel } from '@new-harness/client-ui-core/format'
 import { altLabel, modKey } from '@new-harness/client-ui-core/platform'
@@ -441,32 +444,10 @@ function ModelsSection() {
   )
 }
 
-function PlusIcon() {
-  return <span style={{ fontSize: 13, lineHeight: 1 }}>＋</span>
-}
-
-/** 新建模式的起手模板：gate 路由 + react + stop。 */
-const MODE_TEMPLATE = `---
-description: 我的构成模式
-skeleton:
-  - id: gate
-    gate:
-      prompt: Decide whether this task needs tools.
-      routes:
-        act: work
-        answer: done
-  - id: work
-    react: {}
-  - id: done
-    stop: {}
----
-You solve the task. Follow the gate's conclusion.
-`
-
 /**
- * 构成模式作者面：列出模式、读原文、校验、保存、删除，并用某个模式新建会话。
- *
- * 内置模式没有文件，保存会写一个同名文件覆盖它；删除内置模式没有文件可删。
+ * 构成模式作者面：结构化节点编辑器（节点增删/排序/kind/routes/next/工具面）+
+ * 图预览 + 源码视图。默认结构化，两种视图共用同一份序列化文本；校验与保存仍走
+ * `/api/modes/validate` 与 `/api/modes`。内置模式只读，只能另存副本。
  */
 function ModesSection() {
   const pushToast = useUIStore((state) => state.pushToast)
@@ -479,17 +460,48 @@ function ModesSection() {
   const [error, setError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [newName, setNewName] = useState('')
+  const [view, setView] = useState<'structured' | 'source'>('structured')
+  const [draft, setDraft] = useState<ModeDraft | null>(null)
+  const [analysis, setAnalysis] = useState<ModeAnalysis | null>(null)
+  const [parseError, setParseError] = useState<string | undefined>(undefined)
+  const [copyName, setCopyName] = useState('')
+
+  /**
+   * 重新解析源码并切到结构化视图；失败时保留源码视图并显示错误。
+   * @param name - 模式名。
+   * @param text - 完整文件内容。
+   */
+  const resetDraft = (name: string, text: string): void => {
+    try {
+      const parsed = parseModeDraft(name, text)
+      setDraft(parsed)
+      setAnalysis(analyzeModeDraft(parsed))
+      setParseError(undefined)
+      setView('structured')
+    } catch (err) {
+      setDraft(null)
+      setAnalysis(null)
+      setParseError(err instanceof Error ? err.message : String(err))
+      setView('source')
+    }
+  }
 
   const open = async (name: string): Promise<void> => {
     setSelected(name)
     setValidation(null)
     setError(undefined)
+    setCopyName(`${name}-copy`)
     try {
       const file = await readMode(name)
       setContent(file.content)
+      resetDraft(name, file.content)
     } catch (err) {
       setContent('')
+      setDraft(null)
+      setAnalysis(null)
       setError(err instanceof Error ? err.message : String(err))
+      setParseError(undefined)
+      setView('source')
     }
   }
 
@@ -521,6 +533,7 @@ function ModesSection() {
   }
 
   const current = modes.find((mode) => mode.name === selected)
+  const builtin = current?.builtin === true
   const textStyle = {
     width: '100%',
     minHeight: 220,
@@ -535,12 +548,89 @@ function ModesSection() {
     resize: 'vertical',
   } as const
 
+  /**
+   * 应用结构化草稿：同步图分析、源码文本与校验状态。
+   * @param next - 新草稿。
+   */
+  const applyDraft = (next: ModeDraft): void => {
+    setDraft(next)
+    setAnalysis(analyzeModeDraft(next))
+    setContent(serializeModeDraft(next))
+    setValidation(null)
+    setError(undefined)
+    setParseError(undefined)
+  }
+
+  /**
+   * 结构化 ↔ 源码切换；源码解析失败时不切走。
+   * @param target - 目标视图。
+   */
+  const switchView = (target: 'structured' | 'source'): void => {
+    if (target === view) return
+    if (target === 'source') {
+      if (draft !== null) setContent(serializeModeDraft(draft))
+      setView('source')
+      return
+    }
+    if (selected === undefined) return
+    try {
+      const parsed = parseModeDraft(selected, content)
+      setDraft(parsed)
+      setAnalysis(analyzeModeDraft(parsed))
+      setParseError(undefined)
+      setView('structured')
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setParseError(message)
+      setError(message)
+    }
+  }
+
+  /**
+   * 取当前视图对应的完整文本；结构化视图先做本地分析，有 error 时不返回。
+   * @returns 可校验/保存的文本；本地校验失败时为 null。
+   */
+  const textForSave = (): string | null => {
+    if (view === 'structured') {
+      if (draft === null) {
+        setError('当前源码无法结构化解析，先切到源码修正。')
+        return null
+      }
+      const local = analyzeModeDraft(draft)
+      setAnalysis(local)
+      if (!local.ok) {
+        setError('有字段错误，先修正再保存。')
+        return null
+      }
+      const text = serializeModeDraft(draft)
+      setContent(text)
+      return text
+    }
+    return content
+  }
+
+  /**
+   * 校验并保存；`name` 与选中模式不同时是另存副本。
+   * @param name - 目标模式名。
+   */
+  const save = async (name: string | undefined): Promise<void> => {
+    if (name === undefined || name.trim() === '') return
+    const target = name.trim()
+    const text = textForSave()
+    if (text === null) return
+    const next = await validateMode(target, text)
+    setValidation(next)
+    await saveMode(target, text)
+    pushToast(target === selected ? '模式已保存' : `已另存为 ${target}`, 'success')
+    await load(target)
+  }
+
   return (
     <div className="settings-stack">
       <section className="settings-card">
         <h3>构成模式</h3>
         <p className="form-hint">
-          模式是 Agent 的运行骨架：节点（think / gate / react / stop）按顺序执行，gate 按输出路由。内置模式可以被同名文件覆盖。
+          模式是 Agent 的运行骨架：节点（think / gate / react / stop）按顺序执行，gate 按输出路由。默认用结构化编辑器编辑节点与跳转，可切到源码核对；保存前统一序列化。
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
           {modes.map((mode) => (
@@ -566,26 +656,63 @@ function ModesSection() {
         <section className="settings-card">
           <h3>
             {selected}
-            {current?.builtin === true ? '（内置）' : ''}
+            {builtin ? '（内置，只读）' : ''}
           </h3>
-          <textarea
-            aria-label="模式原文"
-            value={content}
-            spellCheck={false}
-            onChange={(event) => {
-              setContent(event.target.value)
-              setValidation(null)
-            }}
-            style={textStyle}
-          />
+          <div role="group" aria-label="模式视图" style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-pressed={view === 'structured'}
+              data-tone={view === 'structured' ? 'accent' : undefined}
+              onClick={() => switchView('structured')}
+            >
+              结构化
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-pressed={view === 'source'}
+              data-tone={view === 'source' ? 'accent' : undefined}
+              onClick={() => switchView('source')}
+            >
+              源码
+            </button>
+          </div>
+
+          {view === 'structured' ? (
+            draft !== null && analysis !== null ? (
+              <ModeEditor draft={draft} analysis={analysis} disabled={builtin || busy} onChange={applyDraft} />
+            ) : (
+              <p className="form-hint">这段源码无法结构化解析，切到源码修正后会自动重新解析。</p>
+            )
+          ) : (
+            <textarea
+              aria-label="模式源码"
+              value={content}
+              spellCheck={false}
+              readOnly={builtin}
+              onChange={(event) => {
+                setContent(event.target.value)
+                setValidation(null)
+                setError(undefined)
+              }}
+              style={textStyle}
+            />
+          )}
+          {parseError !== undefined && view === 'source' && (
+            <p style={{ color: 'var(--danger)', fontSize: 12, marginTop: 8 }}>{parseError}</p>
+          )}
+
           <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn"
-              disabled={busy}
+              disabled={busy || builtin}
               onClick={() => {
                 void run(async () => {
-                  const next = await validateMode(selected, content)
+                  const text = textForSave()
+                  if (text === null || selected === undefined) return
+                  const next = await validateMode(selected, text)
                   setValidation(next)
                   pushToast('模式校验通过', 'success')
                 })
@@ -596,12 +723,10 @@ function ModesSection() {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy}
+              disabled={busy || builtin}
               onClick={() => {
                 void run(async () => {
-                  await saveMode(selected, content)
-                  pushToast('模式已保存', 'success')
-                  await load(selected)
+                  await save(selected)
                 })
               }}
             >
@@ -610,9 +735,10 @@ function ModesSection() {
             <button
               type="button"
               className="btn"
-              disabled={busy || current?.builtin === true}
+              disabled={busy || builtin}
               onClick={() => {
                 void run(async () => {
+                  if (selected === undefined) return
                   const deleted = await deleteMode(selected)
                   pushToast(deleted ? '模式已删除' : '内置模式没有文件可删', 'info')
                   setValidation(null)
@@ -627,6 +753,7 @@ function ModesSection() {
               className="btn"
               disabled={busy}
               onClick={() => {
+                if (selected === undefined) return
                 createSession(undefined, selected)
                 setSettingsOpen(false)
                 pushToast(`新会话将使用模式 ${selected}`, 'success')
@@ -635,13 +762,38 @@ function ModesSection() {
               用此模式新建会话
             </button>
           </div>
+
+          {builtin && (
+            <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="form-hint">内置模式只读；改动请另存为副本：</span>
+              <input
+                aria-label="副本模式名"
+                value={copyName}
+                onChange={(event) => setCopyName(event.target.value)}
+                style={{ flex: '1 1 160px', minWidth: 0 }}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || copyName.trim() === ''}
+                onClick={() => {
+                  void run(async () => {
+                    await save(copyName.trim())
+                  })
+                }}
+              >
+                另存为副本
+              </button>
+            </div>
+          )}
+
           {validation !== null && (
             <pre style={{ marginTop: 10, fontSize: 11.5, lineHeight: 1.55, whiteSpace: 'pre-wrap', maxHeight: 220, overflow: 'auto', border: '1px solid var(--line)', borderRadius: 8, padding: 10 }}>
               {validation.skeleton === null ? 'skeleton: 默认 react' : JSON.stringify(validation.skeleton, null, 2)}
             </pre>
           )}
           {error !== undefined && (
-            <p style={{ color: 'var(--danger)', fontSize: 12, marginTop: 8 }}>{error}</p>
+            <p role="alert" style={{ color: 'var(--danger)', fontSize: 12, marginTop: 8 }}>{error}</p>
           )}
         </section>
       )}
@@ -661,11 +813,17 @@ function ModesSection() {
             disabled={newName.trim() === ''}
             onClick={() => {
               const name = newName.trim()
+              const created = createModeDraft(name)
               setNewName('')
               setSelected(name)
-              setContent(MODE_TEMPLATE)
+              setContent(serializeModeDraft(created))
+              setDraft(created)
+              setAnalysis(analyzeModeDraft(created))
+              setView('structured')
               setValidation(null)
               setError(undefined)
+              setParseError(undefined)
+              setCopyName(`${name}-copy`)
               pushToast('填好后点保存', 'info')
             }}
           >
@@ -676,7 +834,6 @@ function ModesSection() {
     </div>
   )
 }
-
 function PermissionsSection() {
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)

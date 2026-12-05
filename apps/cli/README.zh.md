@@ -42,6 +42,8 @@ npm run chat -- modes validate plan-execute
 npm run chat -- modes use think-gate
 npm run chat -- modes --json
 npm run chat -- fork <id> [--seq <seq>|--at <seq>]
+npm run chat -- plugins list --json
+npm run chat -- plugins install ./my-plugin
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
 npm run chat -- providers
@@ -108,6 +110,10 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 ### 分叉
 
 `new-harness fork <id> --seq <seq>` 复制源会话到该 seq（含切点）的前缀，允许落在开放轮次中间；新会话的 header 带 `{ forkedFrom, inheritedEventCount }` 继承标记。省略 `--seq`（或继续用 `--at <seq>`，不含切点）时复制到最后一个 `turn/end`。分叉只写新文件，不打开、不激活子会话。
+
+### 插件
+
+`new-harness plugins <list|install|remove|enable|disable|reload> [target] [--json]` 管理 `<home>/plugins/` 下的本地插件包（`plugin.json` 清单、依赖与工具权限）。命令只组装行、不打开会话：`install` 把本地目录复制到 `<home>/plugins/<name>` 并默认启用；`remove` 删除包目录（依赖方随后变 blocked）；`enable`/`disable` 写 `plugins.json.disabled`；`reload` 按依赖顺序重建全部插件。清单/依赖/权限错误会在列表里以 `failed`/`blocked` + 错误文本出现，命令本身只打印状态；`--json` 输出机器可读形状。旧版裸 `.mjs` 仍会加载，但不能被 install/remove。
 
 ## Options
 
@@ -189,3 +195,4 @@ cost  4 USD
 - 计划模式需要交互评审：`run` 一次性入口与非 TTY 的 `rpc` 没有评审通道，模型调到 `exit_plan_mode` 会失败关闭（计划模式保持）；`chat` 的评审走终端提问。
 - `/plan` 与 `/plan off` 不接受附件（CLI 本身没有附件输入）；`/plan <message>` 只发送文本。
 - 任务只在 chat 进程里可控：`/jobs`、`/job`、`/job kill` 只在 chat REPL 有效；`new-harness jobs` 读历史，`jobs output|kill` 在独立进程里如实报错。进程退出时仍在运行的任务会被取消，但 teardown 的 `job/end` 可能来不及落盘（历史保持 `unknown`）。
+- `plugins` 命令会真实组装并执行已启用插件（与 Web 插件页一致），因此坏插件/插件副作用会在命令里发生；`reload` 重建全部插件而不是单个热替换；`install` 只复制本地目录，没有注册表或版本下载。

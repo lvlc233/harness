@@ -42,6 +42,8 @@ npm run chat -- modes validate plan-execute
 npm run chat -- modes use think-gate
 npm run chat -- modes --json
 npm run chat -- fork <id> [--seq <seq>|--at <seq>]
+npm run chat -- plugins list --json
+npm run chat -- plugins install ./my-plugin
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
 npm run chat -- providers
@@ -108,6 +110,10 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 ### Fork
 
 `new-harness fork <id> --seq <seq>` copies the source session up to and including that seq, so it may cut inside an open turn; the child header carries the `{ forkedFrom, inheritedEventCount }` inheritance marker. Omitting `--seq` (or using the legacy `--at <seq>`, exclusive) copies through the last `turn/end`. Forking only writes the child file; it neither opens nor activates the child.
+
+### Plugins
+
+`new-harness plugins <list|install|remove|enable|disable|reload> [target] [--json]` manages local plugin packages under `<home>/plugins/` (`plugin.json` manifests, dependencies and tool permissions). The command only mounts rows and never opens a session: `install` copies a local directory to `<home>/plugins/<name>` and enables it by default; `remove` deletes the package directory (dependents become blocked afterwards); `enable`/`disable` update `plugins.json.disabled`; `reload` rebuilds every plugin in dependency order. Manifest/dependency/permission errors show up in the list as `failed`/`blocked` plus an error string, while the command itself just prints status; `--json` emits a machine-readable shape. Legacy bare `.mjs` files still load but cannot be installed or removed.
 
 ## Options
 
@@ -189,3 +195,4 @@ Configuration precedence, including the row-mount exception, is defined once in 
 - Plan mode needs interactive review: the one-shot `run` entrance and non-TTY `rpc` have no review channel, so `exit_plan_mode` fails closed there (plan mode stays). The `chat` review uses a terminal prompt.
 - `/plan` and `/plan off` accept no attachments (the CLI has no attachment input); `/plan <message>` sends text only.
 - Jobs are controllable only inside the chat process: `/jobs`, `/job` and `/job kill` exist only in the chat REPL; `new-harness jobs` reads history, while `jobs output|kill` report honestly that a standalone process has no registry. Jobs still running when the process exits are cancelled, but the teardown `job/end` may miss the disk (history stays `unknown`).
+- `plugins` really assembles and executes enabled plugins (just like the Web plugin page), so broken plugins and plugin side effects happen inside the command; `reload` rebuilds every plugin instead of a single hot swap; `install` only copies a local directory and downloads nothing.

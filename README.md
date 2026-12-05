@@ -51,7 +51,7 @@
 
 会话创建时把骨架快照写进会话头（`session.skeleton`），会话列表把它与模式名一起返回；恢复会话仍按当前模式文件解析，快照只用于展示与审计。
 
-入口：CLI `--preset`；`new-harness modes` 列出模式，`modes show/validate/use <name>` 查看、校验、设为默认。Web 在设置 → 模式里列出、校验、编辑、删除模式，并可用某个模式新建会话（`/api/modes`、`/api/modes/validate`）。会话元数据记录模式与骨架快照，`--resume` 自动恢复。
+入口：CLI `--preset`；`new-harness modes` 列出模式，`modes show/validate/use <name>` 查看、校验、设为默认。Web 在设置 → 模式里用结构化编辑器列出/新增/编辑节点与 gate routes、看图预览与校验、保存/删除/用模式新建会话（源码视图仍保留）；内置模式只读，可另存副本。会话元数据记录模式与骨架快照，`--resume` 自动恢复。
 
 计划模式是会话级开关（`SessionMeta.plan`）：激活时向系统提示词注入固定策略段，工具目录不变；`exit_plan_mode` 必须经人评审，批准才退出，拒绝可带反馈，没有评审通道时失败关闭。CLI 支持 `/plan`、`/plan off`、`/plan <message>`，Web composer 识别同样的 `/plan` 前缀；HTTP 是 `POST /api/session/plan`，`/api/session`、`/api/sessions` 与 `/api/status` 都报告 `plan`。
 
@@ -182,7 +182,7 @@ export default function apply(api) {
 
 ### 扩展
 
-`<home>/plugins/*.mjs`、`mcp.json`（tools + resources）、`lsp.json`、skills、presets、commands。Web 的扩展 → 插件页列出已加载插件，并支持重载、禁用、启用。
+`<home>/plugins/<name>/plugin.json`（清单：name/version/entry/dependencies/permissions.tools）或 legacy `<home>/plugins/*.mjs`；loader 按依赖拓扑加载，缺依赖/环/版本不符/权限声明与实际注册工具不一致都在加载期失败，`<home>/plugins.json` 记录 disabled。CLI `new-harness plugins list|install|remove|enable|disable|reload`；Web 扩展页列出/启停/重载，install/remove 目前是 API。另有 `mcp.json`（tools + resources）、`lsp.json`、skills、presets、commands。
 
 ### 仍未完成
 
@@ -191,7 +191,7 @@ export default function apply(api) {
 - session 格式：只有一个当前版本（`SESSION_FORMAT_VERSION = 2`），读到其它版本直接报错、不做迁移；没有 v3、格式目录或 sqlite 后端
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
 - scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；模式还不能声明 scoped 工具
-- 前端工作台：聊天、会话、文件、模式（设置 → 模式：列出/校验/编辑/删除/用模式新建会话）、插件（扩展：列出/重载/禁用/启用）、子代理（右侧面板：活跃列表/停止/默认子模式）、用量（按模型与构成阶段的 token/成本）、计划模式（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（`/api/jobs`：真实列表/输出/停止，历史任务只保留生命周期事实）、运行中排队与 `/steer` 接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），权限控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
+- 前端工作台：聊天、会话、文件、模式（设置 → 模式：结构化编辑器/图预览/校验/保存/删除/用模式新建会话）、插件（扩展：列出/重载/禁用/启用；安装删除走 API）、子代理（右侧面板：活跃列表/停止/默认子模式）、用量（按模型与构成阶段的 token/成本）、计划模式（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（`/api/jobs`：真实列表/输出/停止，历史任务只保留生命周期事实）、运行中排队与 `/steer` 接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），权限控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
 
 ### 多 agent
 

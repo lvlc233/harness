@@ -1050,6 +1050,12 @@ export interface PluginSummary {
   readonly status?: string
   /** 加载错误。 */
   readonly error?: string
+  /** 来源：带清单的包或旧裸文件。 */
+  readonly kind?: string
+  /** 清单描述。 */
+  readonly description?: string
+  /** 依赖声明。 */
+  readonly dependencies?: Readonly<Record<string, string>>
 }
 
 /** 读取已加载插件列表。 */
@@ -1061,11 +1067,17 @@ export async function listPlugins(signal?: AbortSignal): Promise<PluginSummary[]
     if (item === null || typeof item !== 'object') continue
     const record = item as Record<string, unknown>
     if (typeof record.name !== 'string' || record.name === '') continue
+    const dependencies = record.dependencies
     plugins.push({
       name: record.name,
       ...(typeof record.version === 'string' ? { version: record.version } : {}),
       ...(typeof record.status === 'string' ? { status: record.status } : {}),
       ...(typeof record.error === 'string' ? { error: record.error } : {}),
+      ...(typeof record.kind === 'string' ? { kind: record.kind } : {}),
+      ...(typeof record.description === 'string' ? { description: record.description } : {}),
+      ...(dependencies !== null && typeof dependencies === 'object' && !Array.isArray(dependencies)
+        ? { dependencies: dependencies as Record<string, string> }
+        : {}),
     })
   }
   return plugins

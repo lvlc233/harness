@@ -51,6 +51,8 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - `GET /api/tasks` → `{ schemaVersion, available, tasks }`：调用会话可见的持久任务（自己的加无主），更新时间从新到旧；本 harness 没挂任务库时 `available: false`；
 - `POST /api/tasks`，body `{ title, instruction, kind? }` → `{ task }`（`pending`）；字段缺失/类型不对 `400`，没挂 `@new-harness/tasks` 的 harness `501`；
 - `POST /api/tasks/<id>/start|retry|cancel` → 转换后的 `{ task }`。`start` 只接受 pending，`retry` 只接受 failed/interrupted/cancelled，`cancel` 只接受 pending/running；非法转换 `409`，未知或不可见 id `404`。这些 HTTP 路由是用户显式操作，不询问审批；模型工具 `task_start` / `task_retry` 才会走 `ctx.approval`；
+- `GET /api/plugins` → `{ plugins }`（提供 `listPlugins` 时）：每行 `name`、`version?`、`status?`（loaded/failed/disabled/blocked）、`error?`、`kind?`（package/legacy）、`description?`、`dependencies?`；
+- `POST /api/plugins/reload|enable|disable`，body `{ name }` → 对应插件状态/动作（提供回调时）；`POST /api/plugins/install`，body `{ path }` → `{ plugin }`：从本地目录安装插件包（提供 `installPlugin` 时）；`POST /api/plugins/remove`，body `{ name }` → `{ removed }`（提供 `removePlugin` 时）。body 非法 `400`，插件层的依赖/清单错误会作为 `400` 的 `error` 返回；
 - `GET /api/turns` → `{ turns }`，来自 session projection；
 - `GET /api/health` → `{ ok: true }`；
 - `POST /api/attachments`，body `{ mediaType, data, name?, kind? }` → `{ ref }`；body 里的 `data` 是 base64。`kind: 'file'`（或省略 `kind` 且 `mediaType` 非图片类型）走 `ctx.attachments.putFile()`，存成带必需 `name` 的文件引用；其余按图片走 `put()`。附件错误按 `400`（形状/base64 非法）、`413`（过大）、`415`（类型不支持）、`507`（存储配额超限）映射；

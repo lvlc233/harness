@@ -51,7 +51,7 @@ npm run web -- --profile coder
 - `GET /api/jobs`、`GET /api/jobs/<id>/output?offset=`、`POST /api/jobs/<id>/kill`——当前会话可见的后台任务列表（实时 + 记录折叠出的历史）、按偏移读保留输出（不消耗模型游标）、代用户停止。owner 校验由任务注册表按 `x-session-id` 执行；历史任务没有输出环，输出接口返回 `unavailable`。任务页轮询 `/api/jobs`（2 秒）观察状态，因为宿主没有会话级推送通道；
 - `GET /api/modes`、`GET|DELETE /api/modes/:name`、`POST /api/modes`、`POST /api/modes/validate`——列出（带 `builtin`/`nodes`）、读取、删除、保存、校验模式；
 - `GET /api/subagents`、`POST /api/subagents/stop`、`GET|POST /api/subagents/mode`——活跃子 agent、停止、默认子模式；
-- `GET /api/plugins`、`POST /api/plugins/reload|disable|enable`——插件列表与生命周期；
+- `GET /api/plugins`、`POST /api/plugins/reload|disable|enable|install|remove`——插件列表（含版本/状态/kind/依赖/描述）与生命周期；`install` body `{ path }` 从本地目录安装插件包，`remove` body `{ name }` 删除；页面保留列表与启停/重载，安装/删除目前走 API；
 - `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；`status.model`/`status.provider` 报告当前会话的模型选择（切换过之后不再是配置面默认值），`status.plan` 报告计划模式；
 - `GET /api/models`——`{ schemaVersion, default, primaryRoutes, selection, providers, llmWarnings }`。`selection` 是 active 会话当前的模型选择；`providers` 由 active 会话的 `ctx.llm.listProviders()` 投影：`[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }] }]`；`llmWarnings` 是 active 会话的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时为空数组），客户端据此列出已挂载 provider、配置状态与模型元数据；`default`/`primaryRoutes` 仍是宿主路由；
 - `GET /api/usage`——active 会话的用量：总量、按模型（token + `<home>/pricing.json` 成本）与按构成节点（`step/start.node` + `assistant/message.usage`）；没有价格的模型计进 `unknownCalls`，不猜金额；

@@ -112,3 +112,23 @@ test('4) fork --seq 解析为 atSeq 切点；--at 与 --seq 互斥', () => {
   assert.throws(() => parseArgs(['fork', 'session-1', '--seq', '-1']), /--seq must be a non-negative integer/)
   assert.throws(() => parseArgs(['fork', 'session-1', '--at', '3', '--seq', '4']), /either --at or --seq/)
 })
+
+test('5) plugins 命令解析：动作、目标与 --json', () => {
+  assert.deepEqual(parseArgs(['plugins']), { command: 'plugins', action: 'list', json: false })
+  assert.deepEqual(parseArgs(['plugins', 'list', '--json']), { command: 'plugins', action: 'list', json: true })
+  assert.deepEqual(parseArgs(['plugins', 'install', 'C:/tmp/alpha']), {
+    command: 'plugins',
+    action: 'install',
+    target: 'C:/tmp/alpha',
+    json: false,
+  })
+  assert.deepEqual(parseArgs(['plugins', 'remove', 'alpha', '--home', '/tmp/home']), {
+    command: 'plugins',
+    action: 'remove',
+    target: 'alpha',
+    json: false,
+    home: '/tmp/home',
+  })
+  assert.throws(() => parseArgs(['plugins', 'install']), /plugins install needs a target/)
+  assert.throws(() => parseArgs(['plugins', 'list', '--nope']), /unknown option "--nope" for plugins/)
+})

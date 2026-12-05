@@ -203,7 +203,7 @@ test('3) 重启：running 变 interrupted，不自动执行；retry 才是显式
     assert.equal((await post(`${second.url}/api/tasks/${id}/cancel`)).status, 200)
   } finally {
     await second.close()
-    await rm(cwd, { recursive: true, force: true })
-    await rm(home, { recursive: true, force: true })
+    await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 })

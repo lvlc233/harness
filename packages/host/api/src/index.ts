@@ -786,7 +786,19 @@ function decodePathSegment(raw: string): string | undefined {
   /** 审批经纪人；提供时启用 SSE approval 与 `POST /api/approval`。 */
   readonly approvalBroker?: ApprovalBroker
   /** 列出已加载插件；提供时启用 `GET /api/plugins`。 */
-  readonly listPlugins?: () => readonly { name: string; version?: string; status?: string; error?: string }[]
+  readonly listPlugins?: () => readonly {
+    name: string
+    version?: string
+    status?: string
+    error?: string
+    kind?: string
+    description?: string
+    dependencies?: Readonly<Record<string, string>>
+  }[]
+  /** 从本地目录安装插件包；提供时启用 `POST /api/plugins/install`。 */
+  readonly installPlugin?: (path: string) => Promise<unknown>
+  /** 删除一个已安装的插件包；提供时启用 `POST /api/plugins/remove`。 */
+  readonly removePlugin?: (name: string) => Promise<unknown>
   /** 按会话 id 取已打开的 harness；提供时启用 `x-session-id` 路由。 */
   readonly harnessFor?: (sessionId: string) => Harness | undefined
   /** 重载一个插件；提供时启用 `POST /api/plugins/reload`。 */
@@ -1856,6 +1868,32 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
               return
             }
             json(response, 200, { plugin: await options.enablePlugin(parsed.name) })
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/plugins/install' && options.installPlugin !== undefined) {
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { path?: unknown }
+            if (typeof parsed.path !== 'string' || parsed.path.trim() === '') {
+              json(response, 400, { error: 'path must be a non-empty string' })
+              return
+            }
+            json(response, 200, { plugin: await options.installPlugin(parsed.path) })
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/plugins/remove' && options.removePlugin !== undefined) {
+          try {
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { name?: unknown }
+            if (typeof parsed.name !== 'string' || parsed.name.trim() === '') {
+              json(response, 400, { error: 'name must be a non-empty string' })
+              return
+            }
+            json(response, 200, { removed: await options.removePlugin(parsed.name) })
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
           }

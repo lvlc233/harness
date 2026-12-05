@@ -1288,11 +1288,16 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     reloadPlugin: async (name) => await sessionHost.active.ctx.pluginHost.reload(name),
     disablePlugin: async (name) => { await sessionHost.active.ctx.pluginHost.disable(name); return sessionHost.active.ctx.pluginHost.list().find((plugin) => plugin.name === name) },
     enablePlugin: async (name) => await sessionHost.active.ctx.pluginHost.enable(name),
+    installPlugin: async (path) => await sessionHost.active.ctx.pluginHost.install(path),
+    removePlugin: async (name) => await sessionHost.active.ctx.pluginHost.remove(name),
     listPlugins: () => sessionHost.active.ctx.pluginHost.list().map((plugin) => ({
       name: plugin.name,
       ...(plugin.version === undefined ? {} : { version: plugin.version }),
       ...(plugin.status === undefined ? {} : { status: plugin.status }),
       ...(plugin.error === undefined ? {} : { error: plugin.error }),
+      ...(plugin.kind === undefined ? {} : { kind: plugin.kind }),
+      ...(plugin.description === undefined ? {} : { description: plugin.description }),
+      ...(plugin.dependencies === undefined ? {} : { dependencies: plugin.dependencies }),
     })),
     status: () => ({
       schemaVersion: 1,

@@ -4,7 +4,7 @@
  * @module @new-harness/cli/args/commands
  */
 
-import type { AttachmentsArgs, BrowserArgs, EvalArgs, ExportArgs, ForkArgs, JobsArgs, ModesArgs, ProfileArgs, ProvidersArgs, ReplayArgs, RpcArgs, SearchArgs, SessionsArgs, SettingsArgs, TasksArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
+import type { AttachmentsArgs, BrowserArgs, EvalArgs, ExportArgs, ForkArgs, JobsArgs, ModesArgs, PluginsArgs, ProfileArgs, ProvidersArgs, ReplayArgs, RpcArgs, SearchArgs, SessionsArgs, SettingsArgs, TasksArgs, TraceArgs, TurnsArgs, UsageArgs } from '../args.ts'
 
 /**
  * 解析 browser 参数：`browser open <url>` 或 `browser shot <url> [--out <file>]`。
@@ -694,6 +694,49 @@ export function parseTasks(rest: readonly string[]): TasksArgs {
     command: 'tasks',
     ...(id === undefined ? {} : { id }),
     ...(sessionId === undefined ? {} : { sessionId }),
+    json,
+    ...(home === undefined ? {} : { home }),
+    ...(profile === undefined ? {} : { profile }),
+  }
+}
+
+/**
+ * 解析 plugins 参数：`plugins [list|install|remove|enable|disable|reload] [target] [--json]`。
+ * @param rest - 子命令之后的参数。
+ * @returns plugins 参数。
+ */
+export function parsePlugins(rest: readonly string[]): PluginsArgs {
+  const actions = ['list', 'install', 'remove', 'enable', 'disable', 'reload'] as const
+  let action: PluginsArgs['action'] = 'list'
+  let target: string | undefined
+  let json = false
+  let home: string | undefined
+  let profile: string | undefined
+  for (let index = 0; index < rest.length; index += 1) {
+    const flag = rest[index]!
+    if (flag === '--json') {
+      json = true
+    } else if (flag === '--home' || flag === '--profile') {
+      const next = rest[index + 1]
+      if (next === undefined) throw new Error(`option "${flag}" needs a value`)
+      if (flag === '--home') home = next
+      else profile = next
+      index += 1
+    } else if (flag.startsWith('--')) {
+      throw new Error(`unknown option "${flag}" for plugins`)
+    } else if (actions.includes(flag as PluginsArgs['action'])) {
+      action = flag as PluginsArgs['action']
+    } else if (target === undefined) {
+      target = flag
+    } else {
+      throw new Error(`unexpected argument "${flag}" for plugins`)
+    }
+  }
+  if (action !== 'list' && target === undefined) throw new Error(`plugins ${action} needs a target`)
+  return {
+    command: 'plugins',
+    action,
+    ...(target === undefined ? {} : { target }),
     json,
     ...(home === undefined ? {} : { home }),
     ...(profile === undefined ? {} : { profile }),

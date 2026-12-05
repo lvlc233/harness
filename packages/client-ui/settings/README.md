@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-settings` holds `SettingsModal`: general, appearance, model catalog, composition modes, permissions, shortcuts and data tabs in a portal dialog. It exports a lazy `SettingsModal` and the `settings` overlay row.
+`@new-harness/client-ui-settings` holds `SettingsModal`: general, appearance, model catalog, composition modes, permissions, shortcuts and data tabs in a portal dialog. The modes tab is a structured editor: node cards (think/react/gate/stop, routes, next, provider/model, tools, maxSteps) with an SVG graph preview, plus a source view that shares one serialized text. It exports a lazy `SettingsModal`, the `settings` overlay row, and a `ModeEditor` component.
 
 ## Table of Contents
 
@@ -31,9 +31,24 @@ import { SettingsModal, manifest } from '@new-harness/client-ui-settings'
 // manifest = { id: 'settings', slot: 'overlay', title: '设置', component: SettingsModal }
 ```
 
+The modes pane uses the exported `ModeEditor` (also reachable as `@new-harness/client-ui-settings/mode-editor`) with a draft and analysis from `@new-harness/client-ui-core/mode-editor`:
+
+```text
+import { ModeEditor } from '@new-harness/client-ui-settings'
+import { analyzeModeDraft, parseModeDraft, serializeModeDraft } from '@new-harness/client-ui-core/mode-editor'
+
+const draft = parseModeDraft('my-mode', file.content)
+const analysis = analyzeModeDraft(draft)
+// <ModeEditor draft={draft} analysis={analysis} onChange={(next) => save(serializeModeDraft(next))} />
+```
+
 ## Understand the implementation
 
 The host keeps the open condition (`settingsOpen`); the row only picks what renders when it is true. The modal portals into `document.body`, so its DOM position does not depend on where the row sits.
+
+The modes tab keeps three representations consistent: the editable `ModeDraft`, the serialized file text sent to `/api/modes/validate` and `/api/modes`, and the graph derived from the same draft. Parsing and serialization live in `@new-harness/client-ui-core/mode-editor` (a pure module over the YAML front matter; the file format is the preset format), and the reducer helpers there implement add/remove/move/kind-switch/routes/tools. `ModeEditor` renders the controls and graph; `ModesSection` owns the async lifecycle (open, validate, save, delete, save-copy), toggles structured/source, and falls back to the source view when a file cannot be structurally parsed. Saving is always two calls: validate first, save only on success; a local analysis pass blocks obvious errors (duplicate ids, unknown targets, backward jumps, unreachable nodes) before the request and the server stays authoritative. Built-in modes are read-only and can only be saved under a new name.
+
+The graph is a plain SVG: nodes are laid out in array order, `next`/fallthrough edges are solid, `routes` edges are dashed and labelled with the decision, and edges with unknown targets or backward jumps are red; unreachable nodes get a dashed border. A text summary under the graph restates the order, edge count, unreachable nodes and bad-edge count for screen readers.
 
 ## Further Exploration
 
@@ -57,7 +72,8 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- Overlay only: rendering it without the host condition would open it permanently.
+- The client-side analysis mirrors the preset rules but is not authoritative: the server parser still runs on validate/save and its message is shown. Newer server rules would require a matching client update.
+- Modes are edited one file at a time; there is no undo, drag-and-drop reorder, or multi-file diff. Reordering uses the up/down buttons. A file whose skeleton is structurally invalid falls back to the source view (the structured model cannot represent it).
 - Reads and writes settings through the store; no server-side settings route yet.
 
 ## Dev Note

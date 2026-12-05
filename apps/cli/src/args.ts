@@ -7,7 +7,7 @@
  */
 
 import { parseChat } from './args/chat.ts'
-import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseJobs, parseModes, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTrace, parseTasks, parseTurns, parseUsage } from './args/commands.ts'
+import { parseAttachments, parseBrowser, parseEval, parseExport, parseFork, parseJobs, parseModes, parsePlugins, parseProfile, parseProviders, parseReplay, parseRpc, parseSearch, parseSessions, parseSettings, parseTasks, parseTrace, parseTurns, parseUsage } from './args/commands.ts'
 import { parseRun } from './args/run.ts'
 import type { SessionBudget } from '@new-harness/base'
 
@@ -20,6 +20,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
   'chat',
   'sessions',
   'jobs',
+  'plugins',
   'tasks',
   'search',
   'export',
@@ -185,6 +186,19 @@ export interface JobsArgs {
   readonly json: boolean
   /** 要读的会话；缺省取最近一条会话。 */
   readonly sessionId?: string
+  readonly home?: string
+  readonly profile?: string
+}
+
+/** 解析后的 plugins 参数。 */
+export interface PluginsArgs {
+  readonly command: 'plugins'
+  /** 动作：list / install / remove / enable / disable / reload。 */
+  readonly action: 'list' | 'install' | 'remove' | 'enable' | 'disable' | 'reload'
+  /** install 的本地目录；其它动作的插件名。 */
+  readonly target?: string
+  /** 打印结构化 JSON。 */
+  readonly json: boolean
   readonly home?: string
   readonly profile?: string
 }
@@ -358,6 +372,8 @@ Commands:
   jobs [list] [--session <id>] [--json]  list background jobs recorded in a session log
   jobs output <id> [--offset <n>]  read retained output (live chat session only)
   jobs kill <id>      stop a job (live chat session only)
+  plugins [list|install|remove|enable|disable|reload] [target] [--json]
+                      manage local plugin packages in <home>/plugins
   tasks [<id>] [--session <id>] [--json]  list durable tasks or one task's history from <home>/tasks
   search <query>      search saved sessions
   export <id>         export a saved session as Markdown
@@ -524,7 +540,7 @@ Run options:
  * @param argv - 不含 node 与脚本名的参数。
  * @returns 子命令参数或帮助文本。
  */
-export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | JobsArgs | TasksArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
+export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | JobsArgs | TasksArgs | PluginsArgs | SearchArgs | ExportArgs | TurnsArgs | UsageArgs | TraceArgs | ReplayArgs | ForkArgs | ModesArgs | SettingsArgs | ProvidersArgs | ProfileArgs | RunArgs | AttachmentsArgs | EvalArgs | RpcArgs | BrowserArgs | HelpResult {
   if (argv.includes('-h') || argv.includes('--help') || argv.length === 0) {
     return { help: true, text: HELP }
   }
@@ -533,6 +549,7 @@ export function parseArgs(argv: readonly string[]): ChatArgs | SessionsArgs | Jo
   if (command !== undefined && command.startsWith('-')) return parseChat(argv)
   if (command === 'sessions') return parseSessions(rest)
   if (command === 'jobs') return parseJobs(rest)
+  if (command === 'plugins') return parsePlugins(rest)
   if (command === 'tasks') return parseTasks(rest)
   if (command === 'search') return parseSearch(rest)
   if (command === 'settings') return parseSettings(rest)

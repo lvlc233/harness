@@ -14,6 +14,7 @@ import { stdin, stdout } from 'node:process'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import { createHarness } from '@new-harness/base'
+import { composeHarness } from '@new-harness/base'
 import type { Harness } from '@new-harness/base'
 import { BrowserService } from '@new-harness/browser'
 import { LocalBrowserProvider } from '@new-harness/browser-local'
@@ -44,6 +45,8 @@ import type { Settings } from '@new-harness/settings'
 import { harnessOptionsFromProfile } from './harness-options.ts'
 import { KNOWN_COMMANDS, parseArgs, shadowedProfileWarning } from './args.ts'
 import { foldJobHistory, liveJobsOf, renderJobHistory, renderLiveJobs } from './jobs.ts'
+import { pluginHostOf, renderPlugins } from './plugins.ts'
+import type { PluginInfoLike } from './plugins.ts'
 import { reloadProfileHarness } from './profile-reload.ts'
 import { parsePlanCommand } from './plan.ts'
 import { entryArg, entryBaseHome, entryPositional, launchProfile } from './entry.ts'
@@ -727,6 +730,51 @@ async function main(): Promise<void> {
         'jobs output/kill need the live process that owns the job; run them in chat (/job <id>, /job kill <id>) or use the Web tasks page\n',
       )
       process.exitCode = 1
+    }
+    return
+  }
+
+  if (parsed.command === 'plugins') {
+    const resolved = await loadProfile(baseHome, profileName)
+    const ctx = new Context()
+    try {
+      // 只组装行、不打开会话：插件管理不需要会话，也不应留下空会话。
+      await composeHarness(ctx, { profile: resolved, home: dataHome, cwd: process.cwd() })
+      const host = pluginHostOf(ctx)
+      if (host === undefined) {
+        throw new Error('pluginHost is not mounted (the plugins row is disabled or missing)')
+      }
+      const printPlugin = (info: PluginInfoLike): void => {
+        if (parsed.json) stdout.write(JSON.stringify(info, null, 2) + '\n')
+        else stdout.write(renderPlugins([info]))
+      }
+      if (parsed.action === 'list') {
+        const plugins = host.list()
+        if (parsed.json) stdout.write(JSON.stringify({ plugins }, null, 2) + '\n')
+        else stdout.write(renderPlugins(plugins))
+      } else if (parsed.target === undefined) {
+        throw new Error(`plugins ${parsed.action} needs a target`)
+      } else if (parsed.action === 'install') {
+        printPlugin(await host.install(parsed.target))
+      } else if (parsed.action === 'remove') {
+        const removed = await host.remove(parsed.target)
+        if (parsed.json) stdout.write(JSON.stringify({ name: parsed.target, removed }, null, 2) + '\n')
+        else stdout.write(removed ? `removed ${parsed.target}\n` : `plugin "${parsed.target}" is not an installed package\n`)
+        if (!removed) process.exitCode = 1
+      } else if (parsed.action === 'enable') {
+        printPlugin(await host.enable(parsed.target))
+      } else if (parsed.action === 'disable') {
+        await host.disable(parsed.target)
+        if (parsed.json) stdout.write(JSON.stringify({ name: parsed.target, status: 'disabled' }, null, 2) + '\n')
+        else stdout.write(`disabled ${parsed.target}\n`)
+      } else {
+        printPlugin(await host.reload(parsed.target))
+      }
+    } catch (error) {
+      stdout.write(`plugins: ${describe(error)}\n`)
+      process.exitCode = 1
+    } finally {
+      await ctx.fiber.dispose()
     }
     return
   }
