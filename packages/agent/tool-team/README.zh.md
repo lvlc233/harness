@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/tool-team` 在 `ctx.tools` 上声明两个工具：`team` 并行启动多个子 agent 并返回结果，`workflow` 依次启动。两者都用调用方 agent 作为 parent 调 `ctx.subagents.startActivation`，并在 `finally` 释放所有 activation。
+`@new-harness/tool-team` 在 `ctx.tools` 上声明两个工具：`team` 并行启动多个子 agent 并返回结果，`workflow_steps` 依次启动。步骤式工具从 `workflow` 改名为 `workflow_steps`，把名字让给 `@new-harness/workflow` 的 DSH 风格脚本编排；步骤语义不变。两者都用调用方 agent 作为 parent 调 `ctx.subagents.startActivation`，并在 `finally` 释放所有 activation。
 
 ## Table of Contents
 
@@ -28,14 +28,14 @@ kind: "package-reference"
 ```text
 import { TeamTools } from '@new-harness/tool-team'
 
-new TeamTools(ctx) // declares team and workflow
+new TeamTools(ctx) // declares team and workflow_steps
 ```
 
 `base` 在启用 subagents 且 `team` 不为 `false` 时挂载。
 
 ## Understand the implementation
 
-`team` 解析 `{ tasks: [{ id?, prompt, label?, model?, dependsOn? }] }`，按就绪波次执行：依赖已落定的任务同波一起启动，用 `Promise.all` 等这一波，依赖方拿到 `Dependency results:` 与 `[id] content`。结果按输入顺序格式化为 `[n] result`。`workflow` 接受 `{ steps: (string | { id?, prompt, dependsOn? })[], carry?, maxDepth? }`，按依赖顺序一次执行一步，下一步前释放当前；`carry` 为 true 时把上一步结果拼进下一步。两者都接受 `maxDepth` 并传给每次 activation，且都要求 `context.agent`；缺调用方是工具错误。
+`team` 解析 `{ tasks: [{ id?, prompt, label?, model?, dependsOn? }] }`，按就绪波次执行：依赖已落定的任务同波一起启动，用 `Promise.all` 等这一波，依赖方拿到 `Dependency results:` 与 `[id] content`。结果按输入顺序格式化为 `[n] result`。`workflow_steps`（改名后的旧步骤式 workflow；新的脚本编排工具是 `workflow`）接受 `{ steps: (string | { id?, prompt, dependsOn? })[], carry?, maxDepth? }`，按依赖顺序一次执行一步，下一步前释放当前；`carry` 为 true 时把上一步结果拼进下一步。两者都接受 `maxDepth` 并传给每次 activation，且都要求 `context.agent`；缺调用方是工具错误。
 
 ## Further Exploration
 
@@ -47,7 +47,7 @@ new TeamTools(ctx) // declares team and workflow
 
 ### What the model sees
 
-`team` 的并发结果或 `workflow` 的步骤结果，按编号一行行返回。子 agent 看到与父相同的全局/scoped 工具。
+`team` 的并发结果或 `workflow_steps` 的步骤结果，按编号一行行返回。子 agent 看到与父相同的全局/scoped 工具。
 
 ### Token effect
 

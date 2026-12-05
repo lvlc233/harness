@@ -1,5 +1,5 @@
 /**
- * team / workflow 工具的契约测试：波次、依赖注入、结果顺序、参数校验，
+ * team / workflow_steps 工具的契约测试：波次、依赖注入、结果顺序、参数校验，
  * 以及工具返回后释放全部 activation。
  *
  * 子 agent 由真实 AgentRegistry 创建，结果由测试里的 stub provider 手动结算；
@@ -167,7 +167,7 @@ function within<T>(promise: Promise<T>, label: string, ms = 2000): Promise<T> {
 }
 
 /**
- * 挂载 team/workflow 并用真实的子 agent 运行时支撑它们。
+ * 挂载 team/workflow_steps 并用真实的子 agent 运行时支撑它们。
  * @returns context、stub provider 与 activation 计数。
  */
 async function boot(): Promise<Booted> {
@@ -329,7 +329,7 @@ test('5) team：没有调用方 agent 时返回 isError 并指出 calling agent'
   assert.match(result.content, /calling agent/)
 })
 
-test('6) workflow：字符串步骤按顺序执行，输出编号与步骤一致', async (t) => {
+test('6) workflow_steps：字符串步骤按顺序执行，输出编号与步骤一致', async (t) => {
   const { ctx, provider } = await boot()
   const parent = await ctx.agents.create({})
   t.after(async () => {
@@ -339,14 +339,14 @@ test('6) workflow：字符串步骤按顺序执行，输出编号与步骤一致
   // 只回第一行：注入的依赖/上一步文本由工具拼进 prompt，不应进入结果正文。
   provider.instant = (prompt) => `out:${prompt.split('\n')[0]}`
 
-  const result = await call(ctx, 'workflow', { steps: ['one', 'two', 'three'] }, parent.agent)
+  const result = await call(ctx, 'workflow_steps', { steps: ['one', 'two', 'three'] }, parent.agent)
   assert.equal(result.isError, false)
   assert.deepEqual(provider.prompts, ['one', 'two', 'three'])
   assert.equal(result.content, '[1] out:one\n[2] out:two\n[3] out:three')
   assert.deepEqual(ctx.subagents.childrenOf(parent.agent.id), [])
 })
 
-test('7) workflow：carry 为 true 时下一步 prompt 带上一步结果', async (t) => {
+test('7) workflow_steps：carry 为 true 时下一步 prompt 带上一步结果', async (t) => {
   const { ctx, provider } = await boot()
   const parent = await ctx.agents.create({})
   t.after(async () => {
@@ -356,7 +356,7 @@ test('7) workflow：carry 为 true 时下一步 prompt 带上一步结果', asyn
   // 只回第一行：注入的依赖/上一步文本由工具拼进 prompt，不应进入结果正文。
   provider.instant = (prompt) => `out:${prompt.split('\n')[0]}`
 
-  const result = await call(ctx, 'workflow', { steps: ['one', 'two'], carry: true }, parent.agent)
+  const result = await call(ctx, 'workflow_steps', { steps: ['one', 'two'], carry: true }, parent.agent)
   assert.equal(result.isError, false)
   assert.equal(provider.prompts[0], 'one')
   assert.match(provider.prompts[1] ?? '', /Previous result:/)
@@ -364,7 +364,7 @@ test('7) workflow：carry 为 true 时下一步 prompt 带上一步结果', asyn
   assert.equal(result.content, '[1] out:one\n[2] out:two')
 })
 
-test('8) workflow：步骤对象按 dependsOn 注入依赖结果', async (t) => {
+test('8) workflow_steps：步骤对象按 dependsOn 注入依赖结果', async (t) => {
   const { ctx, provider } = await boot()
   const parent = await ctx.agents.create({})
   t.after(async () => {
@@ -374,7 +374,7 @@ test('8) workflow：步骤对象按 dependsOn 注入依赖结果', async (t) => 
   // 只回第一行：注入的依赖/上一步文本由工具拼进 prompt，不应进入结果正文。
   provider.instant = (prompt) => `out:${prompt.split('\n')[0]}`
 
-  const result = await call(ctx, 'workflow', {
+  const result = await call(ctx, 'workflow_steps', {
     steps: [
       { id: 'a', prompt: 'alpha' },
       { id: 'b', prompt: 'beta', dependsOn: ['a'] },
@@ -385,7 +385,7 @@ test('8) workflow：步骤对象按 dependsOn 注入依赖结果', async (t) => 
   assert.equal(result.content, '[1] out:alpha\n[2] out:beta')
 })
 
-test('9) workflow：环形依赖返回 dependency cycle 且不启动任何子执行', async (t) => {
+test('9) workflow_steps：环形依赖返回 dependency cycle 且不启动任何子执行', async (t) => {
   const { ctx, provider } = await boot()
   const parent = await ctx.agents.create({})
   t.after(async () => {
@@ -395,7 +395,7 @@ test('9) workflow：环形依赖返回 dependency cycle 且不启动任何子执
   // 只回第一行：注入的依赖/上一步文本由工具拼进 prompt，不应进入结果正文。
   provider.instant = (prompt) => `out:${prompt.split('\n')[0]}`
 
-  const result = await call(ctx, 'workflow', {
+  const result = await call(ctx, 'workflow_steps', {
     steps: [
       { id: 'a', prompt: 'a', dependsOn: ['b'] },
       { id: 'b', prompt: 'b', dependsOn: ['a'] },
@@ -420,7 +420,7 @@ test('10) 工具返回后释放全部 activation', async (t) => {
   assert.deepEqual(ctx.subagents.childrenOf(parent.agent.id), [])
   assert.deepEqual(ctx.subagents.list(), [])
 
-  await call(ctx, 'workflow', { steps: ['one', 'two'] }, parent.agent)
+  await call(ctx, 'workflow_steps', { steps: ['one', 'two'] }, parent.agent)
   assert.deepEqual(ctx.subagents.childrenOf(parent.agent.id), [])
   assert.deepEqual(ctx.subagents.list(), [])
 })

@@ -1,5 +1,5 @@
 ---
-description: "Capability composition rows: filesystem/observation providers, subprocess, file/search/git/jobs/tasks/todo/ask/skills/MCP/LSP/session/memory/web tools, sandbox policy, local shell, and the shell tool."
+description: "Capability composition rows: filesystem/observation providers, subprocess, file/search/git/jobs/tasks/workflow/todo/ask/skills/MCP/LSP/session/memory/web tools, sandbox policy, local shell, and the shell tool."
 kind: "package-reference"
 ---
 
@@ -47,6 +47,7 @@ Rows, in mount order, with the option that switches each off (the switch rows al
 | `tool-git` | `git_status`, `git_diff`, `git_log` | always on |
 | `jobs` | the `ctx.jobs` registry plus `job_start`/`job_list`/`job_output`/`job_kill` | always on |
 | `tasks` | `ctx.tasks` durable task journal under `<home>/tasks` plus `task_create`/`task_list`/`task_start`/`task_retry`/`task_cancel`; executes through `ctx.jobs` | always on |
+| `workflow` | the `workflow { script }` tool: approval-gated, vm-isolated script orchestration over `agent`/`parallel`/`pipeline`/`phase`/`log` | always on; needs `ctx.approval` and `ctx.subagents` at call time |
 | `workspace-snapshot` | `workspace_snapshot_create`/`list`/`diff`/`restore` over `<home>/workspace-snapshots` | always on |
 | `agent-messages` | `ctx.agentMessages` plus `agent_send`/`agent_broadcast`/`agent_inbox` | always on |
 | `todo` | `todo_write`, `todo_read` | always on |
@@ -57,13 +58,13 @@ Rows, in mount order, with the option that switches each off (the switch rows al
 | `session-tools` | `session_search`, `session_list` | `sessionTools: false` or row `config: { "enabled": false }` |
 | `memory` | `memory_add`, `memory_search`, `memory_list` | `memory: false` or row `config: { "enabled": false }` |
 | `web` | `fetch_url`, plus `web_search` when a backend is supplied | no `search` backend removes `web_search` only |
-| `browser` | `BrowserService` + `LocalBrowserProvider` (headless Edge/Chrome) | row `config: { "enabled": false }` |
-| `tool-browser` | `browser_open`, `browser_screenshot` | row `config: { "enabled": false }` |
+| `browser` | `BrowserService` + `LocalBrowserProvider` (headless Edge/Chrome), the provider other rows depend on | row `config: { "enabled": false }` |
+| `tool-browser` | `browser_open`, `browser_screenshot`; depends on the `browser` provider | row `config: { "enabled": false }`; when `ctx.browser` is absent the row skips silently and declares no tools |
 | `sandbox` | a policy gate (`LocalSandboxProvider`), the Windows low-integrity sandbox, or a platform OS provider | `sandbox: false` or row `config: { "enabled": false }` |
 | `shell-provider` | `LocalShellProvider` | always on |
 | `tool-shell` | `run_command` | always on |
 
-The rows that read config declare a `configSchema`: `skills`, `mcp`, `lsp`, `session-tools` and `memory` take `{ "enabled"?: boolean }`, `sandbox` takes `{ "enabled"?: boolean, "kind"?: "local" | "windows-low" | "os", "mode"?: "read-only" | "workspace-write" | "danger-full-access", "deny"?: string[] }`, and `browser`/`tool-browser` take `{ "enabled"?: boolean, "executablePath"?: string, "timeoutMs"?: number, "waitMs"?: number, "width"?: number, "height"?: number, "maxChars"?: number }`. The row config wins over the matching option and fields it omits fall back to `input.options` (for `sandbox`, `config.deny` falls back to `options.sandboxDeny` and then to the preset's `sandboxDeny`), so a profile that writes no config behaves exactly as before. Rows without a `configSchema` ignore the config argument.
+`browser` is a provider row and `tool-browser` is a consumer row: disabling the provider (profile compose or a preset `rows` override) while leaving `tool-browser` enabled does not fail the harness — the tool row finds no `ctx.browser` and skips mounting, so `browser_open`/`browser_screenshot` are simply absent from the tool surface. Re-enable the `browser` provider to get them back.\n\nThe rows that read config declare a `configSchema`: `skills`, `mcp`, `lsp`, `session-tools` and `memory` take `{ "enabled"?: boolean }`, `sandbox` takes `{ "enabled"?: boolean, "kind"?: "local" | "windows-low" | "os", "mode"?: "read-only" | "workspace-write" | "danger-full-access", "deny"?: string[] }`, and `browser`/`tool-browser` take `{ "enabled"?: boolean, "executablePath"?: string, "timeoutMs"?: number, "waitMs"?: number, "width"?: number, "height"?: number, "maxChars"?: number }`. The row config wins over the matching option and fields it omits fall back to `input.options` (for `sandbox`, `config.deny` falls back to `options.sandboxDeny` and then to the preset's `sandboxDeny`), so a profile that writes no config behaves exactly as before. Rows without a `configSchema` ignore the config argument.
 
 ## Understand the implementation
 

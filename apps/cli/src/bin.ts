@@ -183,6 +183,15 @@ function renderMode(mode: Preset): string {
     }
     lines.push(parts.join('  '))
   }
+  if (mode.rows !== undefined && mode.rows.length > 0) {
+    lines.push(`  rows: ${mode.rows.length} override(s)`)
+    for (const row of mode.rows) {
+      const parts = [`  - ${row.id}`]
+      if (row.disabled === true) parts.push('disabled')
+      if (row.config !== undefined) parts.push(`config=${oneLine(JSON.stringify(row.config), 96)}`)
+      lines.push(parts.join('  '))
+    }
+  }
   return lines.join('\n')
 }
 
@@ -462,6 +471,7 @@ async function main(): Promise<void> {
           description: mode.description,
           builtin: mode.builtin === true,
           skeleton: mode.skeleton ?? null,
+          rows: mode.rows ?? null,
         }, null, 2) + '\n')
       } else {
         stdout.write(await readPresetFile(dataHome, name))
@@ -472,7 +482,7 @@ async function main(): Promise<void> {
       try {
         const mode = await getPreset(dataHome, parsed.name!)
         stdout.write(parsed.json
-          ? JSON.stringify({ ok: true, name: mode.name, skeleton: mode.skeleton ?? null }, null, 2) + '\n'
+          ? JSON.stringify({ ok: true, name: mode.name, skeleton: mode.skeleton ?? null, rows: mode.rows ?? null }, null, 2) + '\n'
           : renderMode(mode) + '\n')
       } catch (error) {
         stdout.write(parsed.json
@@ -495,6 +505,7 @@ async function main(): Promise<void> {
         description: mode.description,
         builtin: mode.builtin === true,
         skeleton: mode.skeleton ?? null,
+        rows: mode.rows ?? null,
       })), null, 2) + '\n')
       return
     }

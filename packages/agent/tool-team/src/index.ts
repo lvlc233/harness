@@ -1,5 +1,5 @@
 /**
- * team / workflow 工具：把多次 subagent activation 组合成并行或串行执行。
+ * team / workflow_steps 工具：把多次 subagent activation 组合成并行或串行执行。
  *
  * 工具只负责编排；每个子 agent 的创建、继承与释放仍由 `ctx.subagents` 与
  * provider 负责。调用方 agent 从工具执行上下文取得。
@@ -144,7 +144,7 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** `team` 与 `workflow` 两个工具。 */
+/** `team` 与 `workflow_steps` 两个工具。 */
 export class TeamTools extends Service {
   /** 依赖 subagent 运行时与工具注册表。 */
   static inject = ['subagents', 'tools']
@@ -237,8 +237,8 @@ export class TeamTools extends Service {
       },
     })
     ctx.tools.declare({
-      name: 'workflow',
-      description: 'Run delegated steps sequentially and return their results.',
+      name: 'workflow_steps',
+      description: 'Run delegated steps sequentially and return their results (legacy step workflow; the DSH-style script workflow is the separate workflow tool).',
       parameters: {
         type: 'object',
         properties: {
@@ -267,9 +267,9 @@ export class TeamTools extends Service {
       },
       execute: async (input, context): Promise<ToolResult> => {
         const workflow = parseWorkflow(input)
-        if (workflow === undefined) return { content: 'workflow needs valid steps with known dependencies', isError: true }
+        if (workflow === undefined) return { content: 'workflow_steps needs valid steps with known dependencies', isError: true }
         const parent = context.agent
-        if (parent === undefined) return { content: 'workflow has no calling agent', isError: true }
+        if (parent === undefined) return { content: 'workflow_steps has no calling agent', isError: true }
         const done = new Set<string>()
         const order: WorkflowStep[] = []
         while (order.length < workflow.steps.length) {
@@ -277,7 +277,7 @@ export class TeamTools extends Service {
             if (done.has(step.id ?? step.prompt)) return false
             return step.dependsOn.every((id) => done.has(id))
           })
-          if (next === undefined) return { content: 'workflow has a dependency cycle', isError: true }
+          if (next === undefined) return { content: 'workflow_steps has a dependency cycle', isError: true }
           done.add(next.id ?? next.prompt)
           order.push(next)
         }

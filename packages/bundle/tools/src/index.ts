@@ -22,6 +22,7 @@ import { FsObservationPolicy } from '@new-harness/fs-observation'
 import { mountGitTools } from '@new-harness/tool-git'
 import { mountJobTools } from '@new-harness/jobs'
 import { mountTaskTools } from '@new-harness/tasks'
+import { mountWorkflowTool } from '@new-harness/workflow'
 import { mountAgentMessages } from '@new-harness/agent-messages'
 import { mountWorkspaceSnapshotTools } from '@new-harness/workspace-snapshot'
 import { mountLspTools } from '@new-harness/lsp'
@@ -260,6 +261,10 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     mount: async (ctx, input) => await mountTaskTools(ctx, { home: input.home, cwd: input.cwd }),
   },
   {
+    id: 'workflow',
+    mount: (ctx, input) => mountWorkflowTool(ctx, { cwd: input.cwd }),
+  },
+  {
     id: 'workspace-snapshot',
     mount: (ctx, input) => mountWorkspaceSnapshotTools(ctx, {
       home: input.home,
@@ -346,6 +351,9 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     configSchema: BROWSER_CONFIG_SCHEMA,
     mount: (ctx, _input, config) => {
       if (!rowEnabled(config, true)) return
+      // provider 行可能被 preset/profile 单独禁用；没有 ctx.browser 时静默跳过，
+      // 不声明 browser_* 工具，而不是让整个 harness 起不来。
+      if (ctx.browser === undefined) return
       return mountBrowserTools(ctx, {
         ...(numberField(config, 'maxChars') === undefined ? {} : { maxChars: numberField(config, 'maxChars') }),
         ...(numberField(config, 'timeoutMs') === undefined ? {} : { timeoutMs: numberField(config, 'timeoutMs') }),

@@ -1,0 +1,22 @@
+{
+  "name": "@new-harness/workflow",
+  "description": "Workflow script orchestration: run model-authored JavaScript that fans out subagents through agent()/parallel()/pipeline()/phase()/log() in an isolated vm context",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/agent": "*",
+    "@new-harness/approval": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/agent": "*",
+    "@new-harness/approval": "*",
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

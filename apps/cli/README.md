@@ -64,6 +64,8 @@ npm run chat -- browser shot https://example.com/ --out example.png
 
 Set `DEEPSEEK_API_KEY` before the first real turn. `AGENTS.md` files from the working directory and its ancestors are loaded into the system prompt. The agent can read/write files and asks before each shell command.
 
+`modes show` (text and `--json`) also lists mode-level capability row overrides (`rows`): `id`, `disabled`, `config`; `modes list --json` and `modes validate --json` carry `rows` too. Malformed rows fail when the mode is read/validated, while unknown row ids surface later through `composeWarnings`.
+
 ### Profile entries
 
 `new-harness <profile>` (here `npm run chat -- <profile>`) reads the profile before anything else and starts whatever its `entry` says; `chat` is the default. Known subcommands win over profile names, so `chat`, `run`, `sessions`, … can still only be selected with `--profile <name>`:

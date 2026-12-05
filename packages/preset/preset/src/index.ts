@@ -30,6 +30,22 @@ export interface PresetApproval {
 }
 
 /**
+ * 模式级能力行覆盖。
+ *
+ * 只覆盖已加载 bundle 里真实存在的行：`disabled` 删除、`config` 整行替换；
+ * 未知 id 由 compose 记 warning。顺序上 profile 的 `rows`/`compose` 先应用，
+ * 这里的覆盖后应用（模式更具体，最后胜）。
+ */
+export interface PresetRow {
+  /** 目标能力行 id。 */
+  readonly id: string
+  /** 整行替换的配置；不深合并。 */
+  readonly config?: Readonly<Record<string, unknown>>
+  /** 为真时删除该行。 */
+  readonly disabled?: boolean
+}
+
+/**
  * 所有可执行节点共有的配置；`stop` 不接受这些字段。
  */
 export interface PresetNodeBase {
@@ -101,6 +117,12 @@ export interface Preset {
   readonly readOnly?: boolean
   /** 单轮最大步数。 */
   readonly maxSteps?: number
+  /**
+   * 模式级能力行覆盖。
+   *
+   * 在 profile 的 `rows`/`compose` 之后应用；用于让一个模式禁用/改写某些能力行。
+   */
+  readonly rows?: readonly PresetRow[]
   /**
    * 构成模式骨架：节点的有序序列。
    *
@@ -356,6 +378,48 @@ function stringList(value: unknown, field: string): readonly string[] {
 }
 
 /**
+ * 解析模式级能力行覆盖。
+ * @param name - 预设名，用于错误消息。
+ * @param value - front matter 里的 `rows`。
+ * @returns 冻结的行覆盖；空数组保持空数组。
+ */
+function readRows(name: string, value: unknown): readonly PresetRow[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`preset "${name}" field "rows" must be an array of row overrides`)
+  }
+  const rows: PresetRow[] = []
+  for (const [index, item] of value.entries()) {
+    const where = `rows[${index}]`
+    if (!isRecord(item)) {
+      throw new Error(`preset "${name}" field "${where}" must be a mapping with "id"`)
+    }
+    const unknown = Object.keys(item).filter((key) => key !== 'id' && key !== 'config' && key !== 'disabled')
+    if (unknown.length > 0) {
+      throw new Error(`preset "${name}" field "${where}" has unknown field "${unknown[0]}"`)
+    }
+    const id = item.id
+    if (typeof id !== 'string' || id.trim() === '') {
+      throw new Error(`preset "${name}" field "${where}.id" must be a non-empty string`)
+    }
+    if (item.disabled !== undefined && typeof item.disabled !== 'boolean') {
+      throw new Error(`preset "${name}" field "${where}.disabled" must be a boolean`)
+    }
+    if (item.config !== undefined && !isRecord(item.config)) {
+      throw new Error(`preset "${name}" field "${where}.config" must be a mapping`)
+    }
+    if (item.disabled === undefined && item.config === undefined) {
+      throw new Error(`preset "${name}" field "${where}" must set "disabled" or "config"`)
+    }
+    rows.push(Object.freeze({
+      id,
+      ...(item.config === undefined ? {} : { config: Object.freeze({ ...item.config }) }),
+      ...(item.disabled === undefined ? {} : { disabled: item.disabled }),
+    }))
+  }
+  return Object.freeze(rows)
+}
+
+/**
  * 解析一份预设文件。
  * @param name - 预设名。
  * @param path - 文件路径。
@@ -363,7 +427,7 @@ function stringList(value: unknown, field: string): readonly string[] {
  * @returns 预设。
  */
 function parsePreset(name: string, path: string, raw: string): Preset {
-  const normalized = raw.replace(/\r\n/g, '\n')
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/^\uFEFF/, '')
   let meta: Record<string, unknown> = {}
   let body = normalized
   if (normalized.startsWith('---\n')) {
@@ -445,6 +509,7 @@ function parsePreset(name: string, path: string, raw: string): Preset {
     })
   }
   const skeleton = meta.skeleton === undefined ? undefined : readSkeleton(name, meta.skeleton)
+  const rows = meta.rows === undefined ? undefined : readRows(name, meta.rows)
 
   return {
     name,
@@ -457,6 +522,7 @@ function parsePreset(name: string, path: string, raw: string): Preset {
     ...(meta.readOnly === undefined ? {} : { readOnly: meta.readOnly as boolean }),
     ...(meta.maxSteps === undefined ? {} : { maxSteps: meta.maxSteps as number }),
     ...(skeleton === undefined ? {} : { skeleton }),
+    ...(rows === undefined ? {} : { rows }),
     ...(meta.sandboxDeny === undefined ? {} : { sandboxDeny: stringList(meta.sandboxDeny, 'sandboxDeny') }),
     ...(meta.sandbox === undefined ? {} : { sandbox: meta.sandbox as 'windows-low' }),
     ...(approval === undefined ? {} : { approval }),

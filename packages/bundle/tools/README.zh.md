@@ -1,5 +1,5 @@
 ---
-description: "能力行：文件与观察 provider、subprocess、文件/搜索/git/jobs/tasks/todo/ask/skills/MCP/LSP/session/memory/web 工具、sandbox 策略、本地 shell 与 shell 工具。"
+description: "能力行：文件与观察 provider、subprocess、文件/搜索/git/jobs/tasks/workflow/todo/ask/skills/MCP/LSP/session/memory/web 工具、sandbox 策略、本地 shell 与 shell 工具。"
 kind: "package-reference"
 ---
 
@@ -47,6 +47,7 @@ await ctx.tools.execute([{ callId: 'c1', name: 'read_file', arguments: '{"path":
 | `tool-git` | `git_status`、`git_diff`、`git_log` | 总是开 |
 | `jobs` | `ctx.jobs` 任务注册表与 `job_start`/`job_list`/`job_output`/`job_kill` | 总是开 |
 | `tasks` | `<home>/tasks` 下的 `ctx.tasks` 持久任务 journal 与 `task_create`/`task_list`/`task_start`/`task_retry`/`task_cancel`；经 `ctx.jobs` 执行 | 总是开 |
+| `workflow` | `workflow { script }` 工具：审批后执行 vm 隔离的编排脚本（`agent`/`parallel`/`pipeline`/`phase`/`log`） | 总是开；调用时需要 `ctx.approval` 与 `ctx.subagents` |
 | `workspace-snapshot` | `<home>/workspace-snapshots` 上的 `workspace_snapshot_create`/`list`/`diff`/`restore` | 总是开 |
 | `agent-messages` | `ctx.agentMessages` 与 `agent_send`/`agent_broadcast`/`agent_inbox` | 总是开 |
 | `todo` | `todo_write`、`todo_read` | 总是开 |
@@ -57,13 +58,13 @@ await ctx.tools.execute([{ callId: 'c1', name: 'read_file', arguments: '{"path":
 | `session-tools` | `session_search`、`session_list` | `sessionTools: false` 或行 `config: { "enabled": false }` |
 | `memory` | `memory_add`、`memory_search`、`memory_list` | `memory: false` 或行 `config: { "enabled": false }` |
 | `web` | `fetch_url`，给了后端再加 `web_search` | 没有 `search` 只去掉 `web_search` |
-| `browser` | `BrowserService` + `LocalBrowserProvider`（headless Edge/Chrome） | 行 `config: { "enabled": false }` |
-| `tool-browser` | `browser_open`、`browser_screenshot` | 行 `config: { "enabled": false }` |
+| `browser` | `BrowserService` + `LocalBrowserProvider`（headless Edge/Chrome），其它行依赖的 provider | 行 `config: { "enabled": false }` |
+| `tool-browser` | `browser_open`、`browser_screenshot`；依赖 `browser` provider | 行 `config: { "enabled": false }`；没有 `ctx.browser` 时静默跳过，不声明工具 |
 | `sandbox` | 策略门（`LocalSandboxProvider`）、Windows 低完整性，或按平台选 OS provider | `sandbox: false` 或行 `config: { "enabled": false }` |
 | `shell-provider` | `LocalShellProvider` | 总是开 |
 | `tool-shell` | `run_command` | 总是开 |
 
-读 config 的行都声明了 `configSchema`：`skills`、`mcp`、`lsp`、`session-tools`、`memory` 收 `{ "enabled"?: boolean }`，`sandbox` 收 `{ "enabled"?: boolean, "kind"?: "local" | "windows-low" | "os", "mode"?: "read-only" | "workspace-write" | "danger-full-access", "deny"?: string[] }`，`browser`/`tool-browser` 收 `{ "enabled"?: boolean, "executablePath"?: string, "timeoutMs"?: number, "waitMs"?: number, "width"?: number, "height"?: number, "maxChars"?: number }`。行 config 压过对应选项，没写的字段回落到 `input.options`（`sandbox` 的 `config.deny` 依次回落到 `options.sandboxDeny` 与 preset 的 `sandboxDeny`），所以不写 config 的 profile 行为与之前完全一致。没有 `configSchema` 的行忽略第三个参数。
+`browser` 是 provider 行，`tool-browser` 是消费行：只禁用 provider（profile compose 或 preset `rows` 覆盖）而保留 `tool-browser` 时，harness 不会启动失败——工具行找不到 `ctx.browser` 就跳过挂载，工具面里没有 `browser_open`/`browser_screenshot`；重新启用 `browser` provider 即可恢复。\n\n读 config 的行都声明了 `configSchema`：`skills`、`mcp`、`lsp`、`session-tools`、`memory` 收 `{ "enabled"?: boolean }`，`sandbox` 收 `{ "enabled"?: boolean, "kind"?: "local" | "windows-low" | "os", "mode"?: "read-only" | "workspace-write" | "danger-full-access", "deny"?: string[] }`，`browser`/`tool-browser` 收 `{ "enabled"?: boolean, "executablePath"?: string, "timeoutMs"?: number, "waitMs"?: number, "width"?: number, "height"?: number, "maxChars"?: number }`。行 config 压过对应选项，没写的字段回落到 `input.options`（`sandbox` 的 `config.deny` 依次回落到 `options.sandboxDeny` 与 preset 的 `sandboxDeny`），所以不写 config 的 profile 行为与之前完全一致。没有 `configSchema` 的行忽略第三个参数。
 
 ## Understand the implementation
 

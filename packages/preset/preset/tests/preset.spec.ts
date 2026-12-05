@@ -98,6 +98,38 @@ test('6) front matter 非法字段报错', async () => {
   await writeFile(join(dir, 'presets', 'bad.md'), '---\ntools:\n  allow: nope\n---\nbody\n', 'utf8')
   await assert.rejects(() => getPreset(dir, 'bad'), /tools.allow/)
 })
+
+test('7) rows 行覆盖：合法形状、重复 id 保留、坏 config/字段/空 id 报错', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'harness-preset-rows-'))
+  await mkdir(join(dir, 'presets'))
+  await writeFile(join(dir, 'presets', 'limited.md'), `---
+rows:
+  - id: web
+    disabled: true
+  - id: browser
+    config:
+      enabled: false
+  - id: web
+    disabled: true
+---
+limited body
+`, 'utf8')
+  const preset = await getPreset(dir, 'limited')
+  assert.deepEqual(preset.rows, [
+    { id: 'web', disabled: true },
+    { id: 'browser', config: { enabled: false } },
+    { id: 'web', disabled: true },
+  ])
+
+  await writeFile(join(dir, 'presets', 'bad-rows.md'), '---\nrows:\n  - id: web\n    config: nope\n---\nbody\n', 'utf8')
+  await assert.rejects(() => getPreset(dir, 'bad-rows'), /rows\[0\]\.config.*mapping/)
+  await writeFile(join(dir, 'presets', 'bad-rows.md'), '---\nrows:\n  - id: ""\n    disabled: true\n---\nbody\n', 'utf8')
+  await assert.rejects(() => getPreset(dir, 'bad-rows'), /rows\[0\]\.id/)
+  await writeFile(join(dir, 'presets', 'bad-rows.md'), '---\nrows:\n  - id: web\n    unexpected: true\n---\nbody\n', 'utf8')
+  await assert.rejects(() => getPreset(dir, 'bad-rows'), /unknown field "unexpected"/)
+  await writeFile(join(dir, 'presets', 'bad-rows.md'), '---\nrows:\n  - id: web\n---\nbody\n', 'utf8')
+  await assert.rejects(() => getPreset(dir, 'bad-rows'), /must set "disabled" or "config"/)
+})
 test('6) 写入、读取原文与删除预设', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'harness-preset-write-'))
   const content = '---\ndescription: Editor mode\nreadOnly: true\n---\nYou are an editor.\n'

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tool-team` declares two tools on `ctx.tools`: `team` starts several child agents in parallel and returns their results, and `workflow` starts them one after another. Both use `ctx.subagents.startActivation` with the calling agent as parent and dispose every activation in `finally`.
+`@new-harness/tool-team` declares two tools on `ctx.tools`: `team` starts several child agents in parallel and returns their results, and `workflow_steps` starts them one after another. The step tool was renamed from `workflow` to free that name for the DSH-style script workflow in `@new-harness/workflow`; the step semantics are unchanged. Both use `ctx.subagents.startActivation` with the calling agent as parent and dispose every activation in `finally`.
 
 ## Table of Contents
 
@@ -28,14 +28,14 @@ English | [中文](README.zh.md)
 ```text
 import { TeamTools } from '@new-harness/tool-team'
 
-new TeamTools(ctx) // declares team and workflow
+new TeamTools(ctx) // declares team and workflow_steps
 ```
 
 `base` mounts it when `subagents` is enabled and `team` is not `false`.
 
 ## Understand the implementation
 
-`team` parses `{ tasks: [{ id?, prompt, label?, model?, dependsOn? }] }` and runs it in waves: every task whose dependencies are settled starts together, the wave is awaited with `Promise.all`, and dependents receive a `Dependency results:` block with `[id] content`. Output is `[n] result` in input order. `workflow` accepts `{ steps: (string | { id?, prompt, dependsOn? })[], carry?, maxDepth? }`, runs steps in dependency order one activation at a time, disposes each before the next, and appends the previous result when `carry` is true. Both accept `maxDepth`, forward it to each activation, and require `context.agent`; a missing caller is a tool error.
+`team` parses `{ tasks: [{ id?, prompt, label?, model?, dependsOn? }] }` and runs it in waves: every task whose dependencies are settled starts together, the wave is awaited with `Promise.all`, and dependents receive a `Dependency results:` block with `[id] content`. Output is `[n] result` in input order. `workflow_steps` (the renamed legacy step workflow; the new script orchestrator is `workflow`) accepts `{ steps: (string | { id?, prompt, dependsOn? })[], carry?, maxDepth? }`, runs steps in dependency order one activation at a time, disposes each before the next, and appends the previous result when `carry` is true. Both accept `maxDepth`, forward it to each activation, and require `context.agent`; a missing caller is a tool error.
 
 ## Further Exploration
 
@@ -47,7 +47,7 @@ new TeamTools(ctx) // declares team and workflow
 
 ### What the model sees
 
-`team` fan-out results or `workflow` step results as numbered lines. Child agents see the same global/scoped tools as the parent.
+`team` fan-out results or `workflow_steps` step results as numbered lines. Child agents see the same global/scoped tools as the parent.
 
 ### Token effect
 
@@ -59,7 +59,7 @@ None; each child has its own record and request.
 
 ## Known Limitations and Deferred Work
 
-- **Waves, not full-DAG parallelism.** `team` runs every ready task of a wave concurrently, but a task still waits for its whole wave; `workflow` stays one step at a time.
+- **Waves, not full-DAG parallelism.** `team` runs every ready task of a wave concurrently, but a task still waits for its whole wave; `workflow_steps` stays one step at a time.
 - **Depth cap is caller-controlled.** Both tools accept `maxDepth` and forward it to every activation; there is no extra cap inside the tools.
 - **No streaming.** The tool waits for all results.
 - **No cancellation of siblings on one failure.** `finally` disposes all started activations after the batch settles.

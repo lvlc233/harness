@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHarness } from '../src/index.ts'
@@ -457,11 +457,11 @@ test('23) team 并行启动两个子 agent', async () => {
   await harness.dispose()
 })
 
-test('24) workflow 串行执行步骤', async () => {
+test('24) workflow_steps 串行执行步骤', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('step-ok') })
   const execution = await harness.ctx.tools.execute(
-    [{ callId: 'c1', name: 'workflow', arguments: JSON.stringify({ steps: ['one', 'two'] }) }],
+    [{ callId: 'c1', name: 'workflow_steps', arguments: JSON.stringify({ steps: ['one', 'two'] }) }],
     { agent: harness.agent.agent },
   )
   assert.equal(execution.results[0]?.isError, false)
@@ -492,7 +492,7 @@ test('26) team 的 maxDepth 限制生效', async () => {
   await harness.dispose()
 })
 
-test('27) workflow carry 把上一步结果带进下一步', async () => {
+test('27) workflow_steps carry 把上一步结果带进下一步', async () => {
   const { cwd, home } = await dirs()
   const echo: ProviderFactory = () => ({
     async *stream(request) {
@@ -503,7 +503,7 @@ test('27) workflow carry 把上一步结果带进下一步', async () => {
   })
   const harness = await createHarness({ cwd, home, llmFactory: echo })
   const execution = await harness.ctx.tools.execute(
-    [{ callId: 'c1', name: 'workflow', arguments: JSON.stringify({ steps: ['one', 'two'], carry: true }) }],
+    [{ callId: 'c1', name: 'workflow_steps', arguments: JSON.stringify({ steps: ['one', 'two'], carry: true }) }],
     { agent: harness.agent.agent },
   )
   assert.equal(execution.results[0]?.isError, false)
@@ -677,7 +677,7 @@ DEFAULT CHILD MODE.
   assert.match(textOf(requests[0]?.messages[0]?.content), /DEFAULT CHILD MODE/)
   await harness.dispose()
 })
-test('35) workflow dependsOn 把依赖结果带进下一步', async () => {
+test('35) workflow_steps dependsOn 把依赖结果带进下一步', async () => {
   const { cwd, home } = await dirs()
   const echo: ProviderFactory = () => ({
     async *stream(request) {
@@ -689,7 +689,7 @@ test('35) workflow dependsOn 把依赖结果带进下一步', async () => {
   const execution = await harness.ctx.tools.execute(
     [{
       callId: 'c1',
-      name: 'workflow',
+      name: 'workflow_steps',
       arguments: JSON.stringify({
         steps: [
           { id: 'a', prompt: 'one' },
@@ -704,13 +704,13 @@ test('35) workflow dependsOn 把依赖结果带进下一步', async () => {
   await harness.dispose()
 })
 
-test('36) workflow 拒绝依赖环', async () => {
+test('36) workflow_steps 拒绝依赖环', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
   const execution = await harness.ctx.tools.execute(
     [{
       callId: 'c1',
-      name: 'workflow',
+      name: 'workflow_steps',
       arguments: JSON.stringify({
         steps: [
           { id: 'a', prompt: 'one', dependsOn: ['b'] },
@@ -830,5 +830,96 @@ Sandboxed shell/jobs.
     assert.equal(allowed.results[0]?.isError, false)
   } finally {
     await harness.dispose()
+  }
+})
+test('37) workflow 工具：审批后脚本用真实 subagent 返回值', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({
+    cwd,
+    home,
+    approve: async () => true,
+    llmFactory: say('child-ok'),
+  })
+  try {
+    const execution = await harness.ctx.tools.execute(
+      [{
+        callId: 'c1',
+        name: 'workflow',
+        arguments: JSON.stringify({ script: "phase('run'); return await agent('do it', { label: 'kid' })" }),
+      }],
+      { agent: harness.agent.agent },
+    )
+    const result = execution.results[0]!
+    assert.equal(result.isError, false)
+    const payload = JSON.parse(result.content) as {
+      ok: boolean
+      result: string
+      agentsStarted: number
+      phases: Array<{ name: string }>
+      agents: Array<{ label?: string; result?: string }>
+    }
+    assert.equal(payload.ok, true)
+    assert.equal(payload.result, 'child-ok')
+    assert.equal(payload.agentsStarted, 1)
+    assert.deepEqual(payload.phases.map((phase) => phase.name), ['run'])
+    assert.equal(payload.agents[0]?.label, 'kid')
+    assert.equal(payload.agents[0]?.result, 'child-ok')
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('38) workflow 工具：审批拒绝时零执行', async () => {
+  const { cwd, home } = await dirs()
+  const harness = await createHarness({
+    cwd,
+    home,
+    approve: async () => false,
+    llmFactory: say('should-not-run'),
+  })
+  try {
+    const execution = await harness.ctx.tools.execute(
+      [{ callId: 'c1', name: 'workflow', arguments: JSON.stringify({ script: 'return 1' }) }],
+      { agent: harness.agent.agent },
+    )
+    assert.equal(execution.results[0]?.isError, true)
+    assert.match(execution.results[0]?.content ?? '', /rejected/)
+  } finally {
+    await harness.dispose()
+  }
+})
+test('41) preset 只禁用 browser provider 时 harness 仍能启动，tool-browser 自动跳过', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'harness-preset-browser-'))
+  try {
+    await mkdir(join(home, 'presets'), { recursive: true })
+    await writeFile(join(home, 'presets', 'files-only.md'), `---
+description: files only
+rows:
+  - id: browser
+    config:
+      enabled: false
+---
+You are the files-only mode.
+`, 'utf8')
+    const harness = await createHarness({ cwd: home, home, preset: 'files-only' })
+    try {
+      const names = harness.ctx.tools.schemas().map((schema) => schema.name)
+      assert.equal(names.includes('browser_open'), false)
+      assert.equal(names.includes('browser_screenshot'), false)
+    } finally {
+      await harness.dispose()
+    }
+
+    // 默认 provider 在场时两个工具仍在。
+    const full = await createHarness({ cwd: home, home })
+    try {
+      const names = full.ctx.tools.schemas().map((schema) => schema.name)
+      assert.equal(names.includes('browser_open'), true)
+      assert.equal(names.includes('browser_screenshot'), true)
+    } finally {
+      await full.dispose()
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true })
   }
 })

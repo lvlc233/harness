@@ -25,10 +25,12 @@ import { resolveHarnessHome } from '@new-harness/home-paths'
 import type { ModelRoute } from '@new-harness/llm'
 import type { LoopBudgetState } from '@new-harness/loop'
 import type { PluginInfo } from '@new-harness/plugin'
+import { getPreset } from '@new-harness/preset'
 import type { Preset } from '@new-harness/preset'
+import { listSessions, readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { join } from 'node:path'
 import { DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, applyRows, loadBundles, profileOverrides, resolveComposeRows, sandboxModeFromConfig } from '@new-harness/profile'
-import type { RowMount } from '@new-harness/profile'
+import type { ComposeOverride, RowMount } from '@new-harness/profile'
 import type { Record, RecordEvent } from '@new-harness/record'
 import { scopeOf } from '@new-harness/scope'
 import { normalizeSessionBudget } from '@new-harness/session-persistence'
@@ -281,6 +283,63 @@ function effectiveOptions<R>(options: HarnessOptions, rows: readonly RowMount<R>
 }
 
 /**
+ * 找本次组装要用的模式：显式 preset 优先；恢复会话时回落到会话头记录的
+ * preset。这里只用于在挂行之前拿到 `rows` 覆盖，模式本身仍由 core 的 session
+ * 行加载（两处读同一个文件，错误语义与返回的 `Preset` 一致）。
+ * @param options - 已合成的入口选项。
+ * @param home - harness home。
+ * @returns 模式；没有指定/恢复不到时 undefined。
+ */
+async function requestedPreset(options: HarnessOptions, home: string): Promise<Preset | undefined> {
+  let name = options.preset
+  if (name === undefined && (options.sessionId !== undefined || options.resume === true)) {
+    const sessionId = options.sessionId ?? (await listSessions(home))[0]?.id
+    if (sessionId !== undefined) {
+      try {
+        name = (await readSessionMeta(home, sessionId)).preset
+      } catch {
+        // 坏会话头由 core 的 session 行在挂载时明确报错；这里不替它猜。
+      }
+    }
+  }
+  return name === undefined ? undefined : await getPreset(home, name)
+}
+
+/**
+ * 把模式的 `rows` 折成 compose 覆盖。profile 的覆盖先应用，这里返回的覆盖
+ * 排在后面，因此模式最后覆盖。重复 id 记 warning，最后一次声明生效。
+ * @param preset - 当前模式。
+ * @returns 覆盖与组装期 warning。
+ */
+function presetOverrides(preset: Preset | undefined): {
+  readonly overrides: readonly ComposeOverride[]
+  readonly enabled: ReadonlySet<string>
+  readonly warnings: readonly string[]
+} {
+  if (preset?.rows === undefined || preset.rows.length === 0) {
+    return { overrides: [], enabled: new Set(), warnings: [] }
+  }
+  const overrides: ComposeOverride[] = []
+  const warnings: string[] = []
+  const enabled = new Set<string>()
+  const seen = new Set<string>()
+  for (const row of preset.rows) {
+    if (seen.has(row.id)) {
+      warnings.push(`preset "${preset.name}": duplicate row "${row.id}"; last declaration wins`)
+    }
+    seen.add(row.id)
+    if (row.disabled === false) enabled.add(row.id)
+    else enabled.delete(row.id)
+    overrides.push({
+      id: row.id,
+      ...(row.disabled === true ? { disabled: true } : {}),
+      ...(row.config === undefined ? {} : { config: row.config }),
+    })
+  }
+  return { overrides, enabled, warnings }
+}
+
+/**
  * 按 profile 的 `bundles` / `compose` 把行挂进 context，不打开会话也不建 agent。
  *
  * bundle 名缺省或为空时用 {@link DEFAULT_BUNDLE_NAMES}（core → tools → host），
@@ -314,7 +373,19 @@ export async function composeHarness(
   const profileDir = resolvedOptions.profile?.dir
     ?? join(home, 'profiles', resolvedOptions.profile?.name ?? DEFAULT_PROFILE_NAME)
   const bundles = await loadBundles<BaseComposeInput, SessionComposeInput>(names, { baseDir: profileDir })
-  const composed = resolveComposeRows(bundles, profileOverrides(bundles, resolvedOptions.profile))
+  // profile 先、模式 rows 后：模式比 profile 更具体，最后覆盖。未知 row / 坏
+  // config 的诊断由 compose / 模式解析各自给出，不静默吞。
+  const presetForRows = await requestedPreset(resolvedOptions, home)
+  const presetRows = presetOverrides(presetForRows)
+  const profileChain = profileOverrides(bundles, resolvedOptions.profile)
+    // 模式显式 `disabled: false` 是比 profile 更具体的启用意图：先摘掉 profile
+    // 里对同一行的 disabled，避免行在应用模式覆盖之前就被删除。
+    .filter((override) => !(override.disabled === true && presetRows.enabled.has(override.id)))
+  const composed = resolveComposeRows(bundles, [
+    ...profileChain,
+    ...presetRows.overrides,
+  ])
+  const composeWarnings = [...composed.warnings, ...presetRows.warnings]
   // 行 config 折回选项必须在 applyRows 之前：行按 config 优先挂，读选项的行
   // （subprocess）也要看到同一个值。
   const input = createComposeInput(effectiveOptions(resolvedOptions, composed.rows), cwd, home)
@@ -328,7 +399,7 @@ export async function composeHarness(
     ...(input.state.preset === undefined ? {} : { preset: input.state.preset }),
     ...(input.state.requestedSession === undefined ? {} : { requestedSession: input.state.requestedSession }),
     llmWarnings: input.state.llmWarnings,
-    composeWarnings: composed.warnings,
+    composeWarnings,
     ...(input.state.telemetry === undefined ? {} : { telemetry: input.state.telemetry }),
     plugins: input.state.plugins,
     ...(input.state.compact === undefined ? {} : { compact: input.state.compact }),

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/bundle-host` exports two ordered row lists. `rows` mounts host integration that does not need an open session: the environment hook (`Current time`, `Working directory`, platform), `SubagentRuntime` with the local provider, the `delegate` tool, the `team`/`workflow` tools, local telemetry, the `harness` system-prompt section (preset, explicit `systemPrompt`, or the built-in default), the nearest `AGENTS.md` chain as a second section, the `<home>/plugins/*.mjs` host, and the history compactor for the agent driver. `sessionRows` mounts what only exists after the entrance opened a session and created the agent: the session title (explicit or auto-derived) and the `feedback`, `schedule_create`, and goal tools. `profileBundle` (`{ id: "@new-harness/bundle-host", rows, sessionRows }`) wraps both lists for `loadBundles()`.
+`@new-harness/bundle-host` exports two ordered row lists. `rows` mounts host integration that does not need an open session: the environment hook (`Current time`, `Working directory`, platform), `SubagentRuntime` with the local provider, the `delegate` tool, the `team`/`workflow_steps` tools, local telemetry, the `harness` system-prompt section (preset, explicit `systemPrompt`, or the built-in default), the nearest `AGENTS.md` chain as a second section, the `<home>/plugins/*.mjs` host, and the history compactor for the agent driver. `sessionRows` mounts what only exists after the entrance opened a session and created the agent: the session title (explicit or auto-derived) and the `feedback`, `schedule_create`, and goal tools. `profileBundle` (`{ id: "@new-harness/bundle-host", rows, sessionRows }`) wraps both lists for `loadBundles()`.
 
 ## Table of Contents
 
@@ -43,7 +43,7 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 | `environment` | time/timezone/cwd/platform hook on every assembly | `environment: false` or row `config: { "enabled": false }` |
 | `subagents` | `SubagentRuntime` plus the local provider (route, home, cwd, preset `maxSteps`) | `subagents: false` or row `config: { "enabled": false }` |
 | `delegate` | the `delegate` tool | `subagents: false` |
-| `team` | `team` and `workflow` tools | `subagents: false` or `team: false` or row `config: { "enabled": false }` |
+| `team` | `team` and `workflow_steps` tools (the script `workflow` comes from the tools bundle) | `subagents: false` or `team: false` or row `config: { "enabled": false }` |
 | `telemetry` | local telemetry at `<home>/telemetry.jsonl` | `telemetry` not `true`, or row `config: { "enabled": false }` |
 | `system-prompt` | the `harness` context section (preset content, `systemPrompt`, or the built-in default) | always on; text via row `config: { "text": "..." }` |
 | `project-instructions` | the nearest `AGENTS.md` chain as the `project-instructions` section | `instructions: false` or row `config: { "enabled": false }` |
@@ -85,11 +85,11 @@ Auto-title is best effort: it listens for the first `user/message` on the record
 
 ### What the model sees
 
-The `harness` sentence(s), the environment block, the nearest `AGENTS.md` text, and the `delegate`/`team`/`workflow`/`feedback`/`schedule_create`/goal tool schemas. When a preset is active its content replaces the default `harness` section.
+The `harness` sentence(s), the environment block, the nearest `AGENTS.md` text, and the `delegate`/`team`/`workflow_steps`/`feedback`/`schedule_create`/goal tool schemas; the script `workflow` schema comes from the tools bundle. When a preset is active its content replaces the default `harness` section.
 
 ### Token effect
 
-Every assembly appends the environment block, so the time line changes per request. `AGENTS.md` adds its full text to the system prompt; disabling `instructions` removes it. `delegate`/`team`/`workflow` add tool schemas only when subagents are enabled.
+Every assembly appends the environment block, so the time line changes per request. `AGENTS.md` adds its full text to the system prompt; disabling `instructions` removes it. `delegate`/`team`/`workflow_steps` add tool schemas only when subagents are enabled; the script `workflow` schema comes from the tools bundle.
 
 ### KV Cache effect
 

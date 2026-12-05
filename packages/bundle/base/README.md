@@ -1,45 +1,45 @@
----
+   
 description: "Base harness entry: load the bundles a profile selects, apply its compose patch to their rows, open or restore a JSONL session, create one conversational agent, and return the context, agent, record, session id, home, provider and compose diagnostics, telemetry, plugins, and dispose()."
-kind: "package-reference"
----
+kind: "package reference"
+   
 
-# @new-harness/base
+# @new harness/base
 
 English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/base` is the entry every surface shares. `createHarness(options)` loads the bundles the profile selects (`options.profile.bundles`, defaulting to the same three ordered bundles — `@new-harness/bundle-core` for services/session/provider resolution, `@new-harness/bundle-tools` for file/search/git/shell/mcp/lsp/web/skill tools and the sandbox, and `@new-harness/bundle-host` for environment, subagents, telemetry, system prompt, plugins, compaction), applies the profile's `compose` overrides to their rows, then opens or restores the JSONL session, creates one agent bound to that record and model route, and mounts the post-session rows (title, feedback, schedule, goal). It returns the context, agent handle, record, session id, home, provider diagnostics as `llmWarnings`, compose diagnostics as `composeWarnings`, telemetry, plugin results, and `dispose()`. The returned harness also carries a `modelSelection` snapshot and `selectModel()`: a switch is written into the session header and applies from the next model request. `composeHarness(ctx, options)` is the same assembly without opening a session or creating the agent; `DEFAULT_ROUTE` is re-exported from the core bundle.
+`@new harness/base` is the entry every surface shares. `createHarness(options)` loads the bundles the profile selects (`options.profile.bundles`, defaulting to the same three ordered bundles — `@new harness/bundle core` for services/session/provider resolution, `@new harness/bundle tools` for file/search/git/shell/mcp/lsp/web/skill tools and the sandbox, and `@new harness/bundle host` for environment, subagents, telemetry, system prompt, plugins, compaction), applies the profile's `compose` overrides to their rows, then opens or restores the JSONL session, creates one agent bound to that record and model route, and mounts the post session rows (title, feedback, schedule, goal). It returns the context, agent handle, record, session id, home, provider diagnostics as `llmWarnings`, compose diagnostics as `composeWarnings`, telemetry, plugin results, and `dispose()`. The returned harness also carries a `modelSelection` snapshot and `selectModel()`: a switch is written into the session header and applies from the next model request. `composeHarness(ctx, options)` is the same assembly without opening a session or creating the agent; `DEFAULT_ROUTE` is re exported from the core bundle.
 
 ## Table of Contents
 
-- [Use this package](#use-this-package)
-- [Understand the implementation](#understand-the-implementation)
-- [Further Exploration](#further-exploration)
-- [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
-- [Dev Note](#dev-note)
+  [Use this package](#use this package)
+  [Understand the implementation](#understand the implementation)
+  [Further Exploration](#further exploration)
+  [Model Experience](#model experience)
+  [Known Limitations and Deferred Work](#known limitations and deferred work)
+  [Dev Note](#dev note)
 
------
+     
 
-<a id="use-this-package"></a>
+<a id="use this package"></a>
 ## Use this package
 
 ```text
-import { createHarness } from '@new-harness/base'
+import { createHarness } from '@new harness/base'
 
 const harness = await createHarness({ resume: true })
 harness.agent.send({ content: 'hello' })
 await harness.agent.whenIdle()
-console.log(harness.record.deriveMessages().at(-1))
+console.log(harness.record.deriveMessages().at( 1))
 console.log(harness.llmWarnings) // [] when <home>/llm.json is absent or fully valid
 console.log(harness.composeWarnings) // [] unless a compose override was ignored
 
 console.log(harness.modelSelection) // current { provider, model, reasoningEffort? } snapshot
-await harness.selectModel({ provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'low' })
+await harness.selectModel({ provider: 'deepseek', model: 'deepseek reasoner', reasoningEffort: 'low' })
 harness.agent.send({ content: 'use the new model' }) // the next request uses the switch
 
-console.log(harness.planMode) // whether plan mode is active (session-level, kept by resume/fork)
+console.log(harness.planMode) // whether plan mode is active (session level, kept by resume/fork)
 await harness.setPlanMode(true) // the next request's system prompt gains a plan policy section; the tool catalog is unchanged
 await harness.setPlanMode(false)
 
@@ -55,51 +55,51 @@ Leaving plan mode requires human review: `Harness` never prompts by itself; entr
 
 Options:
 
-- `profile` — a `ResolvedProfile` from `loadProfile(home, name)`: `bundles` picks the bundle packages (empty or absent means core → tools → host), `compose` patches their rows (`disabled`, whole-`config`, `insert.before/after`); a patched row reads its `config` in `mount()` (a `compose` config wins over the matching option and unspecified fields fall back to it), and entries that cannot be applied become `composeWarnings` instead of errors;
-- `cwd` — working directory for the file tools, default `process.cwd()`;
-- `home` — harness home, default `HARNESS_HOME` or `<cwd>/.harness`; provider configuration is read from `<home>/llm.json`;
-- `route` — `{ provider, model }`, default `deepseek/deepseek-chat`;
-- `generation` — explicit `{ reasoningEffort?, maxTokens?, temperature?, stop? }` handed to the loop as its `controls`; `prepareCall()` layers it over `llm.json` provider defaults and model metadata. `stop` has no default layer and only travels when the caller set it;
-- `apiKey` — passed to DeepSeek, default `DEEPSEEK_API_KEY`;
-- `openaiApiKey`, `openaiBaseUrl`, `anthropicApiKey` — explicit credentials and endpoint for the built-in providers; they win over environment variables and `llm.json`;
-- `retries` — retries before the first stream event, default `0`;
-- `sessionId` — open that session (restore if the file exists);
-- `resume` — without `sessionId`, restore the latest session;
-- `systemPrompt` — replace the default system section;
-- `title` — optional display title written to session metadata;
-- `instructions` — read `AGENTS.md` from cwd and ancestors, default `true`;
-- `preset` — agent mode from `<home>/presets/<name>.md`; selects prompt, optional route, agent-scoped tool visibility, approval rules, read-only, and max steps;
-- `sandbox` — `true` for the local policy gate, `'windows-low'` for Windows low-integrity shell/job commands, `false` to disable; MCP/LSP/plugins are not confined;
-- `environment` — inject time/timezone/cwd/platform, default `true`;
-- `skills` — load `<home>/skills`, default `true`;
-- `mcp` — start `<home>/mcp.json` servers, default `true`;
-- `lsp` — start `<home>/lsp.json` language servers, default `true`;
-- `memory` — register memory tools, default `true`;
-- `sessionTools` — register `session_search`/`session_list`, default `true`;
-- `guard` — a `ToolGuard` installed on the registry (read-only mode, allow/deny);
-- `maxHistoryChars` — compaction budget for history, default `24_000`;
-- `budget` — session token budget `{ maxInputTokens?, maxOutputTokens?, maxTotalTokens }` (`maxTotalTokens` required). It is session-cumulative: usage from every recorded `assistant/message` / `assistant/attempt` counts, the running total is rebuilt from the record on resume, and a limit is exceeded only when the used amount is strictly greater. Explicitly passing it writes the session header; omitting it keeps the header's existing budget. A turn that crosses a limit fails with `budget exceeded: <component> <used>/<limit>` before any further request or tool call;
-- `compaction` — `basic` (default) or `summary` (one model call to summarize the old prefix);
-- `telemetry` — append local telemetry to `<home>/telemetry.jsonl`, default `false`;
-- `subagents` — mount `delegate` and the subagent runtime, default `true`;
-- `team` — mount the `team`/`workflow` tools, default `true`;
-- `schedule` — mount `schedule_create`, default `true`;
-- `feedback` — mount `feedback`, default `true`;
-- `goal` — mount the goal tools, default `true`;
-- `plugins` — load `<home>/plugins/*.mjs`, default `true`;
-- `search` — optional web search backend; without it `web_search` is not registered;
-- `ask` — optional human-question implementation; without it `ask_user` is not registered;
-- `approve` — approval callback; registered as a `ctx.approval` provider consumed by shell and jobs;
-- `reviewPlan` — the plan review channel `(request: { plan }) => Promise<{ approved, feedback? }>`; `exit_plan_mode` leaves plan mode only through it. Omitted means the tool fails closed. The Web entrance wires it to the approval overlay, the CLI to a terminal prompt;
-- `llmFactory` — replace the provider factory entirely: only `route.provider` is registered, no built-in provider is mounted, and a matching `llm.json` entry still applies (tests, other backends).
+  `profile` — a `ResolvedProfile` from `loadProfile(home, name)`: `bundles` picks the bundle packages (empty or absent means core → tools → host), `compose` patches their rows (`disabled`, whole `config`, `insert.before/after`); a patched row reads its `config` in `mount()` (a `compose` config wins over the matching option and unspecified fields fall back to it), and entries that cannot be applied become `composeWarnings` instead of errors;
+  `cwd` — working directory for the file tools, default `process.cwd()`;
+  `home` — harness home, default `HARNESS_HOME` or `<cwd>/.harness`; provider configuration is read from `<home>/llm.json`;
+  `route` — `{ provider, model }`, default `deepseek/deepseek chat`;
+  `generation` — explicit `{ reasoningEffort?, maxTokens?, temperature?, stop? }` handed to the loop as its `controls`; `prepareCall()` layers it over `llm.json` provider defaults and model metadata. `stop` has no default layer and only travels when the caller set it;
+  `apiKey` — passed to DeepSeek, default `DEEPSEEK_API_KEY`;
+  `openaiApiKey`, `openaiBaseUrl`, `anthropicApiKey` — explicit credentials and endpoint for the built in providers; they win over environment variables and `llm.json`;
+  `retries` — retries before the first stream event, default `0`;
+  `sessionId` — open that session (restore if the file exists);
+  `resume` — without `sessionId`, restore the latest session;
+  `systemPrompt` — replace the default system section;
+  `title` — optional display title written to session metadata;
+  `instructions` — read `AGENTS.md` from cwd and ancestors, default `true`;
+  `preset` — agent mode from `<home>/presets/<name>.md`; selects prompt, optional route, agent scoped tool visibility, approval rules, read only, max steps, and mode-level capability row overrides (`rows`, applied after profile overrides);
+  `sandbox` — `true` for the local policy gate, `'windows low'` for Windows low integrity shell/job commands, `false` to disable; MCP/LSP/plugins are not confined;
+  `environment` — inject time/timezone/cwd/platform, default `true`;
+  `skills` — load `<home>/skills`, default `true`;
+  `mcp` — start `<home>/mcp.json` servers, default `true`;
+  `lsp` — start `<home>/lsp.json` language servers, default `true`;
+  `memory` — register memory tools, default `true`;
+  `sessionTools` — register `session_search`/`session_list`, default `true`;
+  `guard` — a `ToolGuard` installed on the registry (read only mode, allow/deny);
+  `maxHistoryChars` — compaction budget for history, default `24_000`;
+  `budget` — session token budget `{ maxInputTokens?, maxOutputTokens?, maxTotalTokens }` (`maxTotalTokens` required). It is session cumulative: usage from every recorded `assistant/message` / `assistant/attempt` counts, the running total is rebuilt from the record on resume, and a limit is exceeded only when the used amount is strictly greater. Explicitly passing it writes the session header; omitting it keeps the header's existing budget. A turn that crosses a limit fails with `budget exceeded: <component> <used>/<limit>` before any further request or tool call;
+  `compaction` — `basic` (default) or `summary` (one model call to summarize the old prefix);
+  `telemetry` — append local telemetry to `<home>/telemetry.jsonl`, default `false`;
+  `subagents` — mount `delegate` and the subagent runtime, default `true`;
+  `team` — mount the `team`/`workflow_steps` tools, default `true`; the script `workflow` tool is mounted by the tools bundle;
+  `schedule` — mount `schedule_create`, default `true`;
+  `feedback` — mount `feedback`, default `true`;
+  `goal` — mount the goal tools, default `true`;
+  `plugins` — load `<home>/plugins/*.mjs`, default `true`;
+  `search` — optional web search backend; without it `web_search` is not registered;
+  `ask` — optional human question implementation; without it `ask_user` is not registered;
+  `approve` — approval callback; registered as a `ctx.approval` provider consumed by shell and jobs;
+  `reviewPlan` — the plan review channel `(request: { plan }) => Promise<{ approved, feedback? }>`; `exit_plan_mode` leaves plan mode only through it. Omitted means the tool fails closed. The Web entrance wires it to the approval overlay, the CLI to a terminal prompt;
+  `llmFactory` — replace the provider factory entirely: only `route.provider` is registered, no built in provider is mounted, and a matching `llm.json` entry still applies (tests, other backends).
 
-Lower-level entry points:
+Lower level entry points:
 
-`resolveHarnessOptions()` is the single place that merges the precedence layers, and every entrance calls it: profile `rows` → `settings.json` → explicit input. `settings` is an optional layer — `chat`/`run`/`tui` pass it, Web and SDK/headless do not read `settings.json`. `assembleHarnessOptions(options)` re-runs the merge for an already-shaped `HarnessOptions` (Web host options, or `createHarness({ profile })` itself); that is what makes `createHarness({ profile })` honor the profile's `rows`, and why passing an entrance-resolved options object again is idempotent.
+`resolveHarnessOptions()` is the single place that merges the precedence layers, and every entrance calls it: profile `rows` → `settings.json` → explicit input. `settings` is an optional layer — `chat`/`run`/`tui` pass it, Web and SDK/headless do not read `settings.json`. `assembleHarnessOptions(options)` re runs the merge for an already shaped `HarnessOptions` (Web host options, or `createHarness({ profile })` itself); that is what makes `createHarness({ profile })` honor the profile's `rows`, and why passing an entrance resolved options object again is idempotent.
 
 ```text
 import { Context } from 'cordis'
-import { composeHarness } from '@new-harness/base'
+import { composeHarness } from '@new harness/base'
 
 const ctx = new Context()
 const composed = await composeHarness(ctx, { cwd, home })
@@ -110,33 +110,33 @@ console.log(composed.sessionRows) // already patched by profile.compose
 
 ## Understand the implementation
 
-`composeHarness()` builds one shared input (`options`, resolved `cwd`/`home`, and a mutable `state` bag), then loads the bundle names — `options.profile.bundles` when it is non-empty, `DEFAULT_BUNDLE_NAMES` (`@new-harness/bundle-core`, `@new-harness/bundle-tools`, `@new-harness/bundle-host`) otherwise — with `loadBundles()`, flattens their `rows`/`sessionRows` in that order with `resolveComposeRows(bundles, options.profile.compose)`, and mounts the result with one `applyRows()` call. With no profile this is byte-for-byte the old `core.rows` → `tools.rows` → `host.rows` order, because no row id repeats across the three bundles. Within core, the `session` row resolves the requested session id, the preset, and the model route into `state` before approval and tool policy read them. Providers, prompt sections, plugins, and the compactor are mounted before the agent exists; that is why they are in the pre-session lists. A profile without the host bundle has no `compaction` row, so `compact` is simply absent and the loop runs without history compaction.
+`composeHarness()` builds one shared input (`options`, resolved `cwd`/`home`, and a mutable `state` bag), then loads the bundle names — `options.profile.bundles` when it is non empty, `DEFAULT_BUNDLE_NAMES` (`@new harness/bundle core`, `@new harness/bundle tools`, `@new harness/bundle host`) otherwise — with `loadBundles()`, flattens their `rows`/`sessionRows` in that order with `resolveComposeRows(bundles, overrides)`, and mounts the result with one `applyRows()` call. The override chain is profile `rows`/`compose` first and the current mode's `rows` last: an explicit `preset` wins, resuming reads the preset name from the session header, and `getPreset()` loads `<home>/presets/<name>.md`; the mode's `disabled`/`config` entries are the last compose overrides, so the mode wins for the same row's config. Unknown mode row ids become compose `unknown row` warnings, duplicate ids add a preset warning, and malformed rows fail mode parsing. With no profile this is byte for byte the old `core.rows` → `tools.rows` → `host.rows` order, because no row id repeats across the three bundles. Within core, the `session` row resolves the requested session id, the preset, and the model route into `state` before approval and tool policy read them. Providers, prompt sections, plugins, and the compactor are mounted before the agent exists; that is why they are in the pre session lists. A profile without the host bundle has no `compaction` row, so `compact` is simply absent and the loop runs without history compaction.
 
 After composing, `createHarness()` opens the session (`sessionId`, or the latest one for `resume`, or a new id), writes provider/model/preset metadata when the session is new, creates the agent with the preset's tool scoping and the compactor as the loop driver's `compact`, adopts the agent scope, and applies the composed `sessionRows` (title, feedback, schedule, goal — whatever the bundles and overrides left) with an input that carries the opened session and the agent handle.
 
-Restoring an existing session treats the header's provider/model as the restorable model selection: core's `session` row resolves it into the route (an explicit entry `route` still wins), and `createHarness()` passes `{ provider, model, reasoningEffort? }` as a **mutable** `selection` object into the loop binding. The loop re-reads it before building every request, so `selectModel()` only has to update it in place for the next request to use the new model. `selectModel()` writes the session header first and leaves the in-memory selection alone when that write fails. A request that is already streaming keeps the selection it started with; a node's own `provider`/`model` still wins.
+Restoring an existing session treats the header's provider/model as the restorable model selection: core's `session` row resolves it into the route (an explicit entry `route` still wins), and `createHarness()` passes `{ provider, model, reasoningEffort? }` as a **mutable** `selection` object into the loop binding. The loop re reads it before building every request, so `selectModel()` only has to update it in place for the next request to use the new model. `selectModel()` writes the session header first and leaves the in memory selection alone when that write fails. A request that is already streaming keeps the selection it started with; a node's own `provider`/`model` still wins.
 
-Plan mode follows the same shape of "assembly holds state, the entrance provides the capability": core's `plan-mode` row creates `ctx.planMode`, and `createHarness()` calls `attach(sessionId, state restored from the header)` after opening the session, wiring the `reviewPlan` callback into the service and the `exit_plan_mode` tool. `Harness.planMode` / `setPlanMode()` are the public facade; a switch writes the session header first and then registers/removes the `plan-policy` section, so the next request assembles with the new state. When a profile drops the `plan-mode` row, `ctx.get('planMode')` is absent: the getter is always false and `setPlanMode()` fails with a clear error.
+Plan mode follows the same shape of "assembly holds state, the entrance provides the capability": core's `plan mode` row creates `ctx.planMode`, and `createHarness()` calls `attach(sessionId, state restored from the header)` after opening the session, wiring the `reviewPlan` callback into the service and the `exit_plan_mode` tool. `Harness.planMode` / `setPlanMode()` are the public facade; a switch writes the session header first and then registers/removes the `plan policy` section, so the next request assembles with the new state. When a profile drops the `plan mode` row, `ctx.get('planMode')` is absent: the getter is always false and `setPlanMode()` fails with a clear error.
 
-Session token budget uses the same owned-by-assembly pattern. `createHarness()` resolves the explicit `budget` option or the header's stored one, rebuilds the used counters by summing the record's `assistant/message` and `assistant/attempt` usage (failed attempts included), and passes that single mutable `{ limits?, used }` object into the loop binding as `budget`. The loop only increments `used` and reads `limits`; it does not persist anything. `Harness.setBudget()` validates, writes the session header first (a failed write leaves the in-memory budget unchanged and throws), then swaps `limits` on the same object, so the next step's check uses it. `Harness.budgetUsage` is a snapshot computed on read. An explicit option wins over and is written back over the header's budget; passing no option keeps the stored budget, and only `setBudget(undefined)` clears it. A provider that reports no `usage` contributes nothing — the projection never invents numbers.
+Session token budget uses the same owned by assembly pattern. `createHarness()` resolves the explicit `budget` option or the header's stored one, rebuilds the used counters by summing the record's `assistant/message` and `assistant/attempt` usage (failed attempts included), and passes that single mutable `{ limits?, used }` object into the loop binding as `budget`. The loop only increments `used` and reads `limits`; it does not persist anything. `Harness.setBudget()` validates, writes the session header first (a failed write leaves the in memory budget unchanged and throws), then swaps `limits` on the same object, so the next step's check uses it. `Harness.budgetUsage` is a snapshot computed on read. An explicit option wins over and is written back over the header's budget; passing no option keeps the stored budget, and only `setBudget(undefined)` clears it. A provider that reports no `usage` contributes nothing — the projection never invents numbers.
 
-Queueing and steering are two different paths. `Harness.queueMessage()` puts a message into the in-process `SessionInbox` FIFO: after the current turn ends it is sent in enqueue order, and a failure or cancellation never swallows the rest of the queue — the failed turn keeps its own `turn/end` outcome in history, and the host writes one delivery-failure line to stderr; `queuedMessages()` / `removeQueuedMessage()` let an entrance list and delete messages that have not started yet. The queue has no header and no record entry, is cleared on `dispose()`, and is not restored by resume — a message enters the record as `user/message` (source `queue`) only when it actually runs. `Harness.steerMessage()` delegates to `ctx.agentLoop.steer()`: it injects only into a running turn and returns false when none is in progress; it never opens a turn, and the message lands in the current turn's record with source `steer`.
+Queueing and steering are two different paths. `Harness.queueMessage()` puts a message into the in process `SessionInbox` FIFO: after the current turn ends it is sent in enqueue order, and a failure or cancellation never swallows the rest of the queue — the failed turn keeps its own `turn/end` outcome in history, and the host writes one delivery failure line to stderr; `queuedMessages()` / `removeQueuedMessage()` let an entrance list and delete messages that have not started yet. The queue has no header and no record entry, is cleared on `dispose()`, and is not restored by resume — a message enters the record as `user/message` (source `queue`) only when it actually runs. `Harness.steerMessage()` delegates to `ctx.agentLoop.steer()`: it injects only into a running turn and returns false when none is in progress; it never opens a turn, and the message lands in the current turn's record with source `steer`.
 
 `dispose()` disposes the agent first, then `ctx.fiber.dispose()`. Row cleanups, service teardown, and the JSONL persistence flush all run through that cascade, in reverse mount order; the session file is complete when the promise resolves. The queue is cleared before the agent is disposed, so queued messages are never flushed during shutdown.
 
-The persistence backend's `flush()` doubles as the loop's checkpoint barrier: before a model request, before top-level tool bodies, and before the next step the loop waits for durability and fails closed if it fails; on resume the backend repairs dangling tool calls with an explicit unknown result. Those behaviors live in the loop and persistence packages — `createHarness()` only mounts both.
+The persistence backend's `flush()` doubles as the loop's checkpoint barrier: before a model request, before top level tool bodies, and before the next step the loop waits for durability and fails closed if it fails; on resume the backend repairs dangling tool calls with an explicit unknown result. Those behaviors live in the loop and persistence packages — `createHarness()` only mounts both.
 
 ## Further Exploration
 
-- [`@new-harness/bundle-core`](../core/README.md) — services, session/preset resolution, providers, and `<home>/llm.json`.
-- [`@new-harness/bundle-tools`](../tools/README.md) — the capability rows.
-- [`@new-harness/bundle-host`](../host/README.md) — environment, subagents, prompts, plugins, compaction, post-session tools.
-- [`@new-harness/profile`](../../boot/profile/README.md) — `RowMount`, `applyRows`, `loadBundles`, `resolveComposeRows`.
-- [`@new-harness/preset`](../../preset/preset/README.md) — modes a preset selects.
-- [`@new-harness/loop`](../../agent/loop/README.md) — the driver that runs turns.
-- [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md) — session files.
-- [`@new-harness/llm-deepseek`](../../llm/deepseek/README.md), [`@new-harness/llm-openai`](../../llm/openai/README.md), [`@new-harness/llm-anthropic`](../../llm/anthropic/README.md) — the provider descriptors mounted by the core bundle.
-- [`@new-harness/compaction-summary`](../../compaction/summary/README.md) — model-based history compaction.
+  [`@new harness/bundle core`](../core/README.md) — services, session/preset resolution, providers, and `<home>/llm.json`.
+  [`@new harness/bundle tools`](../tools/README.md) — the capability rows.
+  [`@new harness/bundle host`](../host/README.md) — environment, subagents, prompts, plugins, compaction, post session tools.
+  [`@new harness/profile`](../../boot/profile/README.md) — `RowMount`, `applyRows`, `loadBundles`, `resolveComposeRows`.
+  [`@new harness/preset`](../../preset/preset/README.md) — modes a preset selects.
+  [`@new harness/loop`](../../agent/loop/README.md) — the driver that runs turns.
+  [`@new harness/session persistence jsonl`](../../session/persistence jsonl/README.md) — session files.
+  [`@new harness/llm deepseek`](../../llm/deepseek/README.md), [`@new harness/llm openai`](../../llm/openai/README.md), [`@new harness/llm anthropic`](../../llm/anthropic/README.md) — the provider descriptors mounted by the core bundle.
+  [`@new harness/compaction summary`](../../compaction/summary/README.md) — model based history compaction.
 
 ## Model Experience
 
@@ -150,25 +150,25 @@ The system section, environment block, instructions, conversation history, and t
 
 ### KV Cache effect
 
-A stable system section and prefix allow provider-side prefix reuse; the environment time line and new tool results append at the end.
+A stable system section and prefix allow provider side prefix reuse; the environment time line and new tool results append at the end.
 
 ## Known Limitations and Deferred Work
 
-- **One main agent per harness.** Subagents and teams can be started at runtime, but the context has exactly one primary agent handle.
-- **Bundle order is the profile's.** The default is core → tools → host; `profile.bundles` reorders or drops whole bundles, and `compose` can delete or reposition individual rows. A reorder that breaks a documented dependency (a provider moved behind its consumer) fails at mount time — only the `subagents` → `delegate`/`team` cascade is enforced in code.
-- **Compose cannot add rows.** `compose` patches rows a bundle exported; new rows need a bundle that exports them.
-- **Post-session rows need the entrance.** `title`/`feedback`/`schedule`/`goal` are mounted by `createHarness()`; calling `composeHarness()` alone leaves them out.
-- **No reconfiguration.** `createHarness()` runs once per process/session; there is no hot reload of `llm.json`, skills, MCP servers, or plugins.
-- **Sandbox is policy or write confinement.** `sandbox-local` is a command denylist; `windows-low` confines writes but does not restrict reads or network. File tools enforce the working-directory boundary; shell runs a command only after the approval hook allows it and `sandbox.prepare()` accepts the cwd/command.
-- **The built-in provider set is fixed.** DeepSeek, Anthropic, and one OpenAI-compatible provider; another vendor needs `llmFactory` or a new adapter.
-- **A bad provider configuration never stops startup.** Every diagnostic is a warning on `llmWarnings`; a provider that fails validation stays `configured: false` until the next successful `configure()`.
-- **A switch writes only the session header, no new event.** `selectModel()` updates the header's provider/model/reasoningEffort and the in-memory selection; `request/header` events written before the switch keep the old route, so the log still shows which model each step actually used. It does not check that the provider is configured or the model is in a catalog — `ctx.llm` reports that at call time. When the entry/configuration surface supplies an explicit `route`, a restored session uses that route instead of the saved selection.
-- **Plan mode is a session-level soft constraint.** `setPlanMode()` only writes the header's `plan` and registers/removes the prompt section; it never changes the tool catalog. `exit_plan_mode` leaves plan mode only through the `reviewPlan` channel and fails closed without one. When a profile drops the `plan-mode` row, `setPlanMode()` reports an error instead of silently succeeding.
-- **The budget is a usage gate, not a request-size limiter.** It counts the `usage` a provider reports, so a provider that omits usage cannot be budgeted; it never truncates history or estimates prompt tokens. A limit exactly equal to the used amount still runs — only strictly exceeding it fails. Cost/currency is not considered, and `budgetUsage` starts from the resumed prefix, so a fork inherits its prefix's usage.
-- **`setBudget()` writes only the header.** Running steps keep their already-built request; the new limits apply from the next check, and an already-over-budget session fails on its next step. Reads of `budgetUsage` are fresh snapshots; the counters themselves live in the loop binding.
+  **One main agent per harness.** Subagents and teams can be started at runtime, but the context has exactly one primary agent handle.
+  **Bundle order is the profile's.** The default is core → tools → host; `profile.bundles` reorders or drops whole bundles, and `compose` can delete or reposition individual rows. A reorder that breaks a documented dependency (a provider moved behind its consumer) fails at mount time — only the `subagents` → `delegate`/`team` cascade is enforced in code.
+  **Compose cannot add rows.** `compose` patches rows a bundle exported; new rows need a bundle that exports them.
+  **Post session rows need the entrance.** `title`/`feedback`/`schedule`/`goal` are mounted by `createHarness()`; calling `composeHarness()` alone leaves them out.
+  **No reconfiguration.** `createHarness()` runs once per process/session; there is no hot reload of `llm.json`, skills, MCP servers, or plugins.
+  **Sandbox is policy or write confinement.** `sandbox local` is a command denylist; `windows low` confines writes but does not restrict reads or network. File tools enforce the working directory boundary; shell runs a command only after the approval hook allows it and `sandbox.prepare()` accepts the cwd/command.
+  **The built in provider set is fixed.** DeepSeek, Anthropic, and one OpenAI compatible provider; another vendor needs `llmFactory` or a new adapter.
+  **A bad provider configuration never stops startup.** Every diagnostic is a warning on `llmWarnings`; a provider that fails validation stays `configured: false` until the next successful `configure()`.
+  **A switch writes only the session header, no new event.** `selectModel()` updates the header's provider/model/reasoningEffort and the in memory selection; `request/header` events written before the switch keep the old route, so the log still shows which model each step actually used. It does not check that the provider is configured or the model is in a catalog — `ctx.llm` reports that at call time. When the entry/configuration surface supplies an explicit `route`, a restored session uses that route instead of the saved selection.
+  **Plan mode is a session level soft constraint.** `setPlanMode()` only writes the header's `plan` and registers/removes the prompt section; it never changes the tool catalog. `exit_plan_mode` leaves plan mode only through the `reviewPlan` channel and fails closed without one. When a profile drops the `plan mode` row, `setPlanMode()` reports an error instead of silently succeeding.
+  **The budget is a usage gate, not a request size limiter.** It counts the `usage` a provider reports, so a provider that omits usage cannot be budgeted; it never truncates history or estimates prompt tokens. A limit exactly equal to the used amount still runs — only strictly exceeding it fails. Cost/currency is not considered, and `budgetUsage` starts from the resumed prefix, so a fork inherits its prefix's usage.
+  **`setBudget()` writes only the header.** Running steps keep their already built request; the new limits apply from the next check, and an already over budget session fails on its next step. Reads of `budgetUsage` are fresh snapshots; the counters themselves live in the loop binding.
 
 ## Dev Note
 
-This package is deliberately thin now: it owns `HarnessOptions`, `Harness`, bundle selection, compose application, session opening, agent creation, and dispose. Everything it used to mount inline lives in the three bundles; `providers.ts` and `llm-config.ts` moved into `@new-harness/bundle-core`.
+This package is deliberately thin now: it owns `HarnessOptions`, `Harness`, bundle selection, compose application, session opening, agent creation, and dispose. Everything it used to mount inline lives in the three bundles; `providers.ts` and `llm config.ts` moved into `@new harness/bundle core`.
 
-`tests/base.spec.ts` covers composition behavior end to end (39 contract tests, unchanged by the profile work — they are the default-equivalence check). `tests/profile-compose.spec.ts` adds the profile path: a core-only bundle set that must still complete a turn, `compose` disabling `web`/`subagents`, and an `insert.before` that flips the relative order of `todo` and `tool-fs` tool schemas. `tests/row-config.spec.ts` covers the config seam end to end: a `compose` config on `sandbox`/`compaction`/`memory`/`goal` changes what mounts, an omitted field falls back to `HarnessOptions`, and a profile with no row config produces the same tool set as the default. `tests/llm-config.spec.ts` covers `<home>/llm.json` parsing, warning paths, and apply semantics against temp directories and fake descriptors, so it needs no key and no network. `npx tsx scripts/llm-providers.ts --json` prints the provider catalog, merged models, and warnings from a seeded temp home; pass `--home <dir>` to inspect a real one.
+`tests/base.spec.ts` covers composition behavior end to end (39 contract tests, unchanged by the profile work — they are the default equivalence check). `tests/profile compose.spec.ts` adds the profile path: a core only bundle set that must still complete a turn, `compose` disabling `web`/`subagents`, and an `insert.before` that flips the relative order of `todo` and `tool fs` tool schemas. `tests/row config.spec.ts` covers the config seam end to end: a `compose` config on `sandbox`/`compaction`/`memory`/`goal` changes what mounts, an omitted field falls back to `HarnessOptions`, and a profile with no row config produces the same tool set as the default. `tests/llm config.spec.ts` covers `<home>/llm.json` parsing, warning paths, and apply semantics against temp directories and fake descriptors, so it needs no key and no network. `npx tsx scripts/llm providers.ts   json` prints the provider catalog, merged models, and warnings from a seeded temp home; pass `  home <dir>` to inspect a real one.

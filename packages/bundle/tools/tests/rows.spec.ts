@@ -12,6 +12,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
+import ToolRegistry from '@new-harness/tools'
 import { applyRows } from '@new-harness/profile'
 import { DEFAULT_ROUTE } from '@new-harness/bundle-core'
 import type { BaseComposeInput, HarnessOptions } from '@new-harness/bundle-core'
@@ -62,6 +63,7 @@ test('1) 行集合、顺序与 profileBundle 声明', () => {
     'tool-git',
     'jobs',
     'tasks',
+    'workflow',
     'workspace-snapshot',
     'agent-messages',
     'todo',
@@ -277,3 +279,31 @@ test('8) sandbox 行 kind os：danger 挂 full-access，Windows 上 read-only �
   }
 })
 
+
+test('10) tool-browser 在缺少 browser provider 时跳过，不抛错；有 provider 时声明工具', async () => {
+  const cwd = await tempDir()
+  const home = await tempDir()
+  try {
+    // provider 被单独禁用：工具行静默跳过，harness 仍可组装。
+    const withoutProvider = new Context()
+    await withoutProvider.use(ToolRegistry)
+    await row('tool-browser').mount(withoutProvider, input(cwd, home), undefined)
+    const skipped = withoutProvider.tools.schemas().map((schema) => schema.name)
+    assert.equal(skipped.includes('browser_open'), false)
+    assert.equal(skipped.includes('browser_screenshot'), false)
+    await withoutProvider.fiber.dispose()
+
+    // 正常顺序：先 provider 再工具行，两个工具都出现。
+    const withProvider = new Context()
+    await withProvider.use(ToolRegistry)
+    await row('browser').mount(withProvider, input(cwd, home), undefined)
+    await row('tool-browser').mount(withProvider, input(cwd, home), undefined)
+    const names = withProvider.tools.schemas().map((schema) => schema.name)
+    assert.equal(names.includes('browser_open'), true)
+    assert.equal(names.includes('browser_screenshot'), true)
+    await withProvider.fiber.dispose()
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true })
+  }
+})

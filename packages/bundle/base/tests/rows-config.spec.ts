@@ -159,6 +159,7 @@ test('5) 默认 profile 的挂载行集合与顺序是契约', async () => {
     'tool-git',
     'jobs',
     'tasks',
+    'workflow',
     'workspace-snapshot',
     'agent-messages',
     'todo',

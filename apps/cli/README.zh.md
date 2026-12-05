@@ -64,6 +64,8 @@ npm run chat -- browser shot https://example.com/ --out example.png
 
 第一次真实对话前设置 `DEEPSEEK_API_KEY`。工作目录及其祖先的 `AGENTS.md` 会进入 system prompt。agent 可以读写文件，并在每次 shell 命令前询问。
 
+`modes show`（文本与 `--json`）除了骨架外还展示模式级能力行覆盖 `rows`：`id`、`disabled`、`config`；`modes list --json` 与 `modes validate --json` 同样带 `rows`。非法 rows 在读取/校验模式时报错，未知 row id 留给组装期的 `composeWarnings`。
+
 ### Profile 入口
 
 `new-harness <profile>`（本仓库里是 `npm run chat -- <profile>`）先读 profile，再按它的 `entry` 启动；`chat` 是缺省。已知子命令优先于 profile 名，所以 `chat`、`run`、`sessions` 这些名字仍只能用 `--profile <name>` 选择：
