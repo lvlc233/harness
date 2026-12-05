@@ -67,7 +67,7 @@ Linux needs bubblewrap (`bwrap` on PATH); macOS uses the system `/usr/bin/sandbo
 
 ## Further Exploration
 
-- [`@new-harness/sandbox`](../sandbox/README.md) — the seam's modes and enforcement vocabulary.
+- [`@new-harness/sandbox`](../sandbox/README.md) — the seam's access levels and enforcement vocabulary.
 - [`@new-harness/sandbox-windows-low`](../windows-low/README.md) — the Windows OS runner.
 - [`@new-harness/bundle-tools`](../../bundle/tools/README.md) — how the `sandbox` row chooses a provider from platform/config.
 

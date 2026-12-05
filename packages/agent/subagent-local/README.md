@@ -62,7 +62,7 @@ None; the child has a separate record and request.
 ## Known Limitations and Deferred Work
 
 - **Parent link is caller-supplied.** The child session records `parent` only when the request carries `parentSessionId`; `delegate` passes the parent agent's `sessionId`.
-- **Preset support is partial.** delegate.preset applies prompt, model, tool allow/deny, maxSteps, readOnly, approval rules, sandboxDeny, and sandbox: windows-low (per-child low-integrity subprocess).
+- **Preset support is partial.** delegate.preset applies prompt, model, tool allow/deny, maxSteps, readOnlyTools, approval rules, sandboxDeny, and sandbox: windows-low (per-child low-integrity subprocess).
 - **Inherited tools only.** Child-specific tools are not registered; `scopedTools` resolves to the parent service.
 - **Multi-turn is explicit.** The provider returns `send`; continue with `activation.sendAndWait` or `subagent_send`, and `subagent_stop` releases the activation.
 - **No result streaming.** The parent waits for the final text.

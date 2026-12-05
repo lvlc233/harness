@@ -63,7 +63,7 @@ export interface ModeDraft {
   readonly prompt: string
   /** 节点顺序。 */
   readonly nodes: readonly ModeNodeDraft[]
-  /** front matter 里其余字段（provider、tools、readOnly、approval 等），原样保留。 */
+  /** front matter 里其余字段（provider、tools、readOnlyTools、approval 等），原样保留。 */
   readonly extra: Readonly<Record<string, unknown>>
 }
 
