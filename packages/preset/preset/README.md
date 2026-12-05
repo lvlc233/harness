@@ -31,7 +31,7 @@ English | [中文](README.zh.md)
 ---
 description: Read-only reviewer
 model: deepseek-chat
-readOnly: true
+readOnlyTools: true
 maxSteps: 4
 sandboxDeny: [" rm ]
 tools:
@@ -96,11 +96,11 @@ Four modes ship built in: `react`, `think-gate`, `plan-execute`, `review-critic`
 
 ## Understand the implementation
 
-Front matter is parsed with YAML and validated: `provider`/`model` are non-empty strings, `readOnly` is boolean, `maxSteps` is a positive integer, `tools` accepts `allow`/`deny` string arrays plus a `fallback` of `allow` or `deny` (default `deny`), `approval` accepts command regex `allow`/`deny` arrays, and `rows` is described above. `skeleton` is a non-empty array of nodes: each has an optional `id` (generated as `step1`, `step2`, … when omitted), one node key, and optional common fields — `next`, `provider`, `model`, `tools: { allow?, deny? }`, `maxSteps`. `think` takes a non-empty prompt string; `gate` takes `{ prompt, routes }` with non-empty string values; `react` and `stop` take no options. Load fails with the field path on an unknown node key, a duplicate id, a jump to an unknown or backward node, an unreachable node, or a non-array/empty array. Omitted `skeleton` is one `react` node, so prompt-only presets behave exactly as before. `rows` are applied by `composeHarness()` before rows mount: base first resolves profile overrides, then appends the mode's overrides and calls `resolveComposeRows()` once; resume/reload re-reads the preset named in the session header. The body after front matter is the system prompt and must be non-empty. `base` composes the mode by using its prompt, choosing its route when no explicit route is passed, installing `readOnlyToolPolicy()` and/or `createToolPolicy()`, filtering the tool schemas the model sees, installing preset approval rules ahead of the host callback, passing `maxSteps` and the skeleton's phases to the loop. A preset without front matter contributes only the prompt, preserving the old contract. The loop runs phases in order per turn; `think` steps advertise no tools and append their prompt to that step's system text.
+Front matter is parsed with YAML and validated: `provider`/`model` are non-empty strings, `readOnlyTools` is boolean, `maxSteps` is a positive integer, `tools` accepts `allow`/`deny` string arrays plus a `fallback` of `allow` or `deny` (default `deny`), `approval` accepts command regex `allow`/`deny` arrays, and `rows` is described above. `skeleton` is a non-empty array of nodes: each has an optional `id` (generated as `step1`, `step2`, … when omitted), one node key, and optional common fields — `next`, `provider`, `model`, `tools: { allow?, deny? }`, `maxSteps`. `think` takes a non-empty prompt string; `gate` takes `{ prompt, routes }` with non-empty string values; `react` and `stop` take no options. Load fails with the field path on an unknown node key, a duplicate id, a jump to an unknown or backward node, an unreachable node, or a non-array/empty array. Omitted `skeleton` is one `react` node, so prompt-only presets behave exactly as before. `rows` are applied by `composeHarness()` before rows mount: base first resolves profile overrides, then appends the mode's overrides and calls `resolveComposeRows()` once; resume/reload re-reads the preset named in the session header. The body after front matter is the system prompt and must be non-empty. `base` composes the mode by using its prompt, choosing its route when no explicit route is passed, installing `readOnlyToolsPolicy()` and/or `createToolPolicy()`, filtering the tool schemas the model sees, installing preset approval rules ahead of the host callback, passing `maxSteps` and the skeleton's phases to the loop. A preset without front matter contributes only the prompt, preserving the old contract. The loop runs phases in order per turn; `think` steps advertise no tools and append their prompt to that step's system text.
 
 ## Further Exploration
 
-- [`@new-harness/tool-policy`](../../policy/tools/README.md) — guards used by `readOnly` and `tools`.
+- [`@new-harness/tool-policy`](../../policy/tools/README.md) — guards used by `readOnlyTools` and `tools`.
 - [`@new-harness/base`](../../bundle/base/README.md) — applies the mode.
 - [`@new-harness/cli`](../../../apps/cli/README.md) — `--preset` selects a mode.
 

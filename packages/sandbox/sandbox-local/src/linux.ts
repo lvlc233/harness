@@ -13,14 +13,14 @@ import { promisify } from 'node:util'
 import { isAbsolute, relative, resolve } from 'node:path'
 import type { Context } from 'cordis'
 import { SandboxDeniedError, SandboxService, SandboxUnavailableError } from '@new-harness/sandbox'
-import type { SandboxMode, SandboxPrepared, SandboxRequest } from '@new-harness/sandbox'
+import type { SandboxAccess, SandboxPrepared, SandboxRequest } from '@new-harness/sandbox'
 
 /** `LinuxBwrapSandboxProvider` 的选项。 */
 export interface LinuxBwrapSandboxOptions {
   /** 允许写的工作区根（也是 cwd 的边界）。 */
   readonly root: string
-  /** 部署默认模式；默认 `workspace-write`。 */
-  readonly mode?: 'read-only' | 'workspace-write'
+  /** 部署默认访问级别；默认 `workspace-write`。 */
+  readonly access?: 'read-only' | 'workspace-write'
   /** 命中任一字串的命令被拒绝。 */
   readonly deny?: readonly string[]
   /** bwrap 可执行文件；默认 `bwrap`（测试可注入）。 */
@@ -57,7 +57,7 @@ export function shellJoin(argv: readonly string[]): string {
  * 生成 bwrap 的 argv（不含 runner 本身）。
  *
  * 纯函数，测试不依赖当前平台；参数顺序与 README 的说明一致。
- * @param mode - `read-only` 或 `workspace-write`。
+ * @param access - `read-only` 或 `workspace-write`。
  * @param root - 可写工作区根。
  * @param cwd - 容器内工作目录。
  * @param command - 交给容器内 shell 的命令文本。
@@ -65,7 +65,7 @@ export function shellJoin(argv: readonly string[]): string {
  * @returns bwrap 参数。
  */
 export function bwrapArguments(
-  mode: 'read-only' | 'workspace-write',
+  access: 'read-only' | 'workspace-write',
   root: string,
   cwd: string,
   command: string,
@@ -77,7 +77,7 @@ export function bwrapArguments(
     '--dev', '/dev',
     '--proc', '/proc',
   ]
-  if (mode === 'workspace-write') {
+  if (access === 'workspace-write') {
     args.push(
       '--tmpfs', '/tmp',
       '--bind', resolve(root), resolve(root),
@@ -91,7 +91,7 @@ export function bwrapArguments(
 /** Linux bubblewrap provider。 */
 export class LinuxBwrapSandboxProvider extends SandboxService {
   private readonly root: string
-  private readonly defaultMode: 'read-only' | 'workspace-write'
+  private readonly defaultAccess: 'read-only' | 'workspace-write'
   private readonly deny: readonly string[]
   private readonly runner: string
   private readonly shell: string
@@ -99,7 +99,7 @@ export class LinuxBwrapSandboxProvider extends SandboxService {
 
   /**
    * @param ctx - 拥有该 service 的 context。
-   * @param options - 根目录、默认模式、拒绝子串与 runner。
+   * @param options - 根目录、默认访问级别、拒绝子串与 runner。
    */
   constructor(ctx: Context, options: LinuxBwrapSandboxOptions) {
     super(ctx)
@@ -107,7 +107,7 @@ export class LinuxBwrapSandboxProvider extends SandboxService {
       throw new Error('linux bwrap sandbox provider requires Linux')
     }
     this.root = resolve(options.root)
-    this.defaultMode = options.mode ?? 'workspace-write'
+    this.defaultAccess = options.access ?? 'workspace-write'
     this.deny = options.deny ?? []
     this.runner = options.runner ?? DEFAULT_RUNNER
     this.shell = options.shell ?? DEFAULT_SHELL
@@ -115,20 +115,20 @@ export class LinuxBwrapSandboxProvider extends SandboxService {
 
   /**
    * 检查 cwd/deny、探测 runner，然后返回包好的 bwrap 命令。
-   * @param request - 命令、目录与可选模式。
-   * @returns 包好的命令、生效模式与 `full` 强制执行。
+   * @param request - 命令、目录与可选访问级别。
+   * @returns 包好的命令、生效访问级别与 `full` 强制执行。
    */
   async prepare(request: SandboxRequest): Promise<SandboxPrepared> {
-    const mode = request.mode ?? this.defaultMode
-    if (mode === 'danger-full-access') {
+    const access = request.access ?? this.defaultAccess
+    if (access === 'danger-full-access') {
       throw new SandboxUnavailableError(
-        mode,
+        access,
         'the Linux bwrap backend only enforces read-only and workspace-write; select danger-full-access only with the full-access provider.',
       )
     }
-    if (this.defaultMode === 'read-only' && mode === 'workspace-write') {
+    if (this.defaultAccess === 'read-only' && access === 'workspace-write') {
       throw new SandboxUnavailableError(
-        mode,
+        access,
         'the configured Linux sandbox defaults to read-only and cannot widen a single call; deploy a workspace-write backend instead.',
       )
     }
@@ -142,22 +142,22 @@ export class LinuxBwrapSandboxProvider extends SandboxService {
         throw new SandboxDeniedError(`command denied by sandbox: contains "${pattern}"`)
       }
     }
-    await this.ensureAvailable(mode)
-    const argv = [this.runner, ...bwrapArguments(mode, this.root, cwd, request.command, this.shell)]
-    return { command: shellJoin(argv), cwd, mode, enforcement: 'full' }
+    await this.ensureAvailable(access)
+    const argv = [this.runner, ...bwrapArguments(access, this.root, cwd, request.command, this.shell)]
+    return { command: shellJoin(argv), cwd, access, enforcement: 'full' }
   }
 
   /**
    * 探测 runner 是否可用；结果缓存，失败时抛 `SandboxUnavailableError`。
-   * @param mode - 失败信息里报告的模式。
+   * @param access - 失败信息里报告的访问级别。
    */
-  private async ensureAvailable(mode: SandboxMode): Promise<void> {
+  private async ensureAvailable(access: SandboxAccess): Promise<void> {
     this.available ??= (async () => {
       try {
         await promisify(execFile)(this.runner, ['--version'], { timeout: 5_000, windowsHide: true })
       } catch (error) {
         throw new SandboxUnavailableError(
-          mode,
+          access,
           `Linux runner "${this.runner}" is not usable (${error instanceof Error ? error.message : String(error)}); install bubblewrap (bwrap) or run a kernel with Landlock enforcement.`,
         )
       }

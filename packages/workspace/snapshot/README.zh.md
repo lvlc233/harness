@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/workspace-snapshot` 把工作区里的普通文件快照到 `<home>/workspace-snapshots/<id>/`：一个 `manifest.json`（相对路径、sha256、size、mode）加按内容寻址的 `blobs/`。它注册 `ctx.workspaceSnapshots`，并挂载四个工具：`workspace_snapshot_create`、`workspace_snapshot_list`、`workspace_snapshot_diff`、`workspace_snapshot_restore`。全部状态都在磁盘上，所以一个进程创建的快照重开进程后仍可读。restore 是破坏性动作，必须经 `ctx.approval`：没有审批通道或审批拒绝时一个字节都不写。快照不跟随符号链接、不存 git 历史、也绝不自动重放工具副作用——恢复是一次显式调用。
+`@new-harness/workspace-snapshot` 把工作区里的普通文件快照到 `<home>/workspace-snapshots/<id>/`：一个 `manifest.json`（相对路径、sha256、size、permissions）加按内容寻址的 `blobs/`。它注册 `ctx.workspaceSnapshots`，并挂载四个工具：`workspace_snapshot_create`、`workspace_snapshot_list`、`workspace_snapshot_diff`、`workspace_snapshot_restore`。全部状态都在磁盘上，所以一个进程创建的快照重开进程后仍可读。restore 是破坏性动作，必须经 `ctx.approval`：没有审批通道或审批拒绝时一个字节都不写。快照不跟随符号链接、不存 git 历史、也绝不自动重放工具副作用——恢复是一次显式调用。
 
 ## Table of Contents
 
@@ -72,11 +72,11 @@ dispose()
 
 **恢复。** 顺序固定：读 manifest → 校验快照记录的 `root` 与当前工作区一致（Windows 下大小写不敏感）→ 问审批 → diff → 冲突扫描 → 写文件 → 处理新增文件。审批以 command 形状的 `ApprovalRequest` 发出（`kind: 'command'`，`command: 'workspace-snapshot restore <id>'` 或 `… --delete-extra`，`cwd` 是工作区根，`tool: 'workspace_snapshot_restore'`），因为审批 seam 目前只有 command 这一种 kind；没有审批 provider 时 restore 失败关闭，审批拒绝时在第一次写之前中止。
 
-restore 会用临时文件 + rename 覆盖 manifest 里记录的**每一个**文件（内容与 mode 都保证；内容本来一致的文件也会被重写，所以 mtime 会变）。manifest 里的路径当前是目录时视为冲突：整个 restore 在写任何东西之前中止。文件写完后，`deleteExtra: true` 删除快照之后新增的文件；unlink 失败变成 `warning`，不计入 `deleted`。`deleteExtra: false`（默认）时这些文件列进 `kept` 并保持原样。目录不会被删除。结果列出 `changed`（被覆盖且内容不同）、`restored`（工作区缺失、被重建）、`unchanged`（数量）、`kept`、`deleted` 与非致命 `warnings`（例如平台拒绝 `chmod`）。
+restore 会用临时文件 + rename 覆盖 manifest 里记录的**每一个**文件（内容与 permissions 都保证；内容本来一致的文件也会被重写，所以 mtime 会变）。manifest 里的路径当前是目录时视为冲突：整个 restore 在写任何东西之前中止。文件写完后，`deleteExtra: true` 删除快照之后新增的文件；unlink 失败变成 `warning`，不计入 `deleted`。`deleteExtra: false`（默认）时这些文件列进 `kept` 并保持原样。目录不会被删除。结果列出 `changed`（被覆盖且内容不同）、`restored`（工作区缺失、被重建）、`unchanged`（数量）、`kept`、`deleted` 与非致命 `warnings`（例如平台拒绝 `chmod`）。
 
 **根身份与 id。** manifest 记录绝对工作区根；`diff`/`restore` 拒绝来自另一个根的快照，而不是把文件写进错误的树。模型给的快照 id 在碰存储之前校验（`[A-Za-z0-9][A-Za-z0-9._-]*`，不含 `..`），所以 `../` 逃不出存储目录。
 
-**为什么用 `node:fs` 而不是 `ctx.fs`。** 快照层需要 `lstat` 的 mode、原子 `rename`、`unlink`、递归遍历与 chmod，超出 fs seam 的 read/write/list/stat。v1 因此直接操作真实本地文件系统；provider 化的（远程或内存）工作区不在范围内。
+**为什么用 `node:fs` 而不是 `ctx.fs`。** 快照层需要 `lstat` 的权限位、原子 `rename`、`unlink`、递归遍历与 chmod，超出 fs seam 的 read/write/list/stat。v1 因此直接操作真实本地文件系统；provider 化的（远程或内存）工作区不在范围内。
 
 ## Further Exploration
 
@@ -102,14 +102,14 @@ list/diff/restore 的输出是每个快照或每条路径一行，规模由变�
 
 - **没有 git 历史。** 快照是普通文件拷贝；分支、提交、reflog 与 ignore 语义都不存在。
 - **只记录普通文件。** 符号链接两个方向都跳过（从不跟随、从不恢复），列在 `skipped`；空目录不记录也不重建；`deleteExtra` 只删文件，所以多余目录会留下。
-- **除路径/大小/mode 外没有元数据。** 硬链接、属主、时间戳、扩展属性与 ACL 都不存；restore 重写每个记录的文件并改变 mtime。
+- **除路径/大小/permissions 外没有元数据。** 硬链接、属主、时间戳、扩展属性与 ACL 都不存；restore 重写每个记录的文件并改变 mtime。
 - **blob 按快照存，跨快照不去重、没有 GC。** 相同内容只在单个快照内去重；每个快照保留自己的 blobs，删除快照是手动 `rm -rf` 它的目录。
 - **create/diff 全量重读。** 每次 create 与 diff 都读取并哈希所有覆盖文件；没有增量索引或 mtime 捷径，大工作区会慢。
 - **大小上限是策略，不是部分快照。** 超过 `maxFileBytes` 的文件被省略（有记录）；整轮超过 `maxTotalBytes` 直接失败并删掉半成品，而不是存一个子集。
 - **超过单文件上限后落出覆盖范围。** 创建时在上限内、之后长过 `maxFileBytes` 的文件会被当前遍历跳过，所以 diff 把它报成 deleted（restore 仍会按快照重写它）；快照之后新增且超限的文件不会报成 added。上限是快照的覆盖边界，不是变更探测器。
 - **restore 只动文件。** 它不停止正在运行的工具、也不监听工作区；restore 之后写入的东西不会回滚。v1 不发 record/job 事件。
 - **审批被建模成 command。** 审批 seam 只有 `kind: 'command'`，所以 restore 把动作写进 `command`、`tool` 设为 `workspace_snapshot_restore` 再发出去；专用的工作区动作 kind 属于 seam 改动。
-- **Windows 的 mode 只是近似。** 那里 `chmod` 只映射写位；记录的 `mode` 是尽力恢复，失败变成 warning 而不是让恢复半途中止。
+- **Windows 的 permissions 只是近似。** 那里 `chmod` 只映射写位；记录的 `permissions` 是尽力恢复，失败变成 warning 而不是让恢复半途中止。
 - **一个 context 只挂一次。** 挂两次会重复注册服务。
 - **自定义 home 位于工作区内时算工作区内容。** 只跳过快照存储目录自身；非默认 home 下的其它文件会被快照，除非其目录名在 `excludes` 里。
 

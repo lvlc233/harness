@@ -46,7 +46,7 @@ CLI：`/review src/a.ts`，`/commands` 列出全部。
 
 ## Understand the implementation
 
-`loadCommands` 读 `.md` 文件，按安全模式校验名字，解析可选 `---` front matter，跳过空正文，按名字排序。`expandCommand` 替换所有 `$ARGUMENTS`；没有占位符时把非空参数追加到空行之后。`findCommand` 是线性查找。
+`loadCommands` 读 `.md` 文件，按安全规则校验名字，解析可选 `---` front matter，跳过空正文，按名字排序。`expandCommand` 替换所有 `$ARGUMENTS`；没有占位符时把非空参数追加到空行之后。`findCommand` 是线性查找。
 
 ## Further Exploration
 

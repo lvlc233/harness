@@ -738,7 +738,7 @@ export class PluginHost extends Service {
     return await withFileLock(file, { waitMs: 2_000 }, async () => {
       const disabled = await this.readDisabled()
       mutate(disabled)
-      await writeFileAtomic(file, JSON.stringify({ disabled: [...disabled].sort() }) + '\n', { mode: 0o644 })
+      await writeFileAtomic(file, JSON.stringify({ disabled: [...disabled].sort() }) + '\n', { permissions: 0o644 })
       return disabled
     })
   }

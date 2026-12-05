@@ -15,7 +15,7 @@ export type PlanCommand =
 /**
  * 解析一行输入里的 `/plan` 命令。
  *
- * 规则：`/plan` 进入计划模式；`/plan off` 退出；`/plan <message>` 进入并发一条
+ * 规则：`/plan` 进入计划；`/plan off` 退出；`/plan <message>` 进入并发一条
  * 普通消息；其它输入（包括 `/planfoo`、以 `/` 开头的自定义命令）返回 undefined，
  * 交给后面的处理。大小写敏感，与内置命令风格一致。
  * @param line - 用户输入的一行。

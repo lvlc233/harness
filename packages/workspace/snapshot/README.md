@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/workspace-snapshot` snapshots the regular files of a workspace into `<home>/workspace-snapshots/<id>/`: a `manifest.json` (relative path, sha256, size, mode) plus content-addressed `blobs/`. It registers `ctx.workspaceSnapshots` and mounts four tools — `workspace_snapshot_create`, `workspace_snapshot_list`, `workspace_snapshot_diff`, `workspace_snapshot_restore`. Everything lives on disk, so a snapshot created by one process stays readable after a restart. Restore is destructive and always goes through `ctx.approval`: with no approval channel, or with a denial, nothing is written. Snapshots never follow symlinks, never store git history, and never replay tool side effects — restoring is an explicit call.
+`@new-harness/workspace-snapshot` snapshots the regular files of a workspace into `<home>/workspace-snapshots/<id>/`: a `manifest.json` (relative path, sha256, size, permissions) plus content-addressed `blobs/`. It registers `ctx.workspaceSnapshots` and mounts four tools — `workspace_snapshot_create`, `workspace_snapshot_list`, `workspace_snapshot_diff`, `workspace_snapshot_restore`. Everything lives on disk, so a snapshot created by one process stays readable after a restart. Restore is destructive and always goes through `ctx.approval`: with no approval channel, or with a denial, nothing is written. Snapshots never follow symlinks, never store git history, and never replay tool side effects — restoring is an explicit call.
 
 ## Table of Contents
 
@@ -72,11 +72,11 @@ Storage layout:
 
 **Restore.** The order is fixed: read manifest → verify the snapshot's recorded `root` matches the current workspace (Windows paths compare case-insensitively) → ask approval → diff → conflict scan → write files → handle extra files. Approval is requested as a command-like `ApprovalRequest` (`kind: 'command'`, `command: 'workspace-snapshot restore <id>'` or `… --delete-extra`, `cwd` is the workspace root, `tool: 'workspace_snapshot_restore'`) because the approval seam currently has only the `command` kind; without an approval provider the restore fails closed, and a denial aborts before the first write.
 
-Restore overwrites **every** file recorded in the manifest through a temp file + rename (content and mode are guaranteed; unchanged files are rewritten too, so mtimes move). A manifest path that is currently a directory is a conflict: the whole restore aborts before writing anything. After the file writes, `deleteExtra: true` removes the files that were added after the snapshot; a failed unlink becomes a `warning` and is left out of `deleted`. With `deleteExtra: false` (default) those files are listed in `kept` and left untouched. Directories are never removed. The result lists `changed` (overwritten, content differed), `restored` (missing in the workspace, recreated), `unchanged` (count), `kept`, `deleted` and non-fatal `warnings` (for example a platform that refuses `chmod`).
+Restore overwrites **every** file recorded in the manifest through a temp file + rename (content and permissions are guaranteed; unchanged files are rewritten too, so mtimes move). A manifest path that is currently a directory is a conflict: the whole restore aborts before writing anything. After the file writes, `deleteExtra: true` removes the files that were added after the snapshot; a failed unlink becomes a `warning` and is left out of `deleted`. With `deleteExtra: false` (default) those files are listed in `kept` and left untouched. Directories are never removed. The result lists `changed` (overwritten, content differed), `restored` (missing in the workspace, recreated), `unchanged` (count), `kept`, `deleted` and non-fatal `warnings` (for example a platform that refuses `chmod`).
 
 **Root identity and ids.** The manifest stores the absolute workspace root; `diff`/`restore` refuse a snapshot created for another root instead of writing files into the wrong tree. Snapshot ids supplied by the model are validated (`[A-Za-z0-9][A-Za-z0-9._-]*`, no `..`) before touching the store, so `../` cannot escape it.
 
-**Why `node:fs` instead of `ctx.fs`.** The snapshot layer needs `lstat` modes, atomic `rename`, `unlink`, recursive directory walking, and chmod — more than the fs seam's read/write/list/stat. v1 therefore operates on the real local filesystem; provider-backed (remote or in-memory) workspaces are out of scope.
+**Why `node:fs` instead of `ctx.fs`.** The snapshot layer needs `lstat` permission bits, atomic `rename`, `unlink`, recursive directory walking, and chmod — more than the fs seam's read/write/list/stat. v1 therefore operates on the real local filesystem; provider-backed (remote or in-memory) workspaces are out of scope.
 
 ## Further Exploration
 
@@ -102,14 +102,14 @@ None; nothing is sent to a model provider.
 
 - **No git history.** Snapshots are plain file copies; branches, commits, reflogs and ignored-file semantics do not exist here.
 - **Only regular files are recorded.** Symlinks are skipped in both directions (never followed, never restored) and listed in `skipped`; empty directories are not recorded or recreated; `deleteExtra` deletes files only, so extra directories remain.
-- **No metadata beyond path/size/mode.** Hardlinks, ownership, timestamps, extended attributes and ACLs are not stored; restore rewrites every recorded file and bumps mtimes.
+- **No metadata beyond path/size/permissions.** Hardlinks, ownership, timestamps, extended attributes and ACLs are not stored; restore rewrites every recorded file and bumps mtimes.
 - **Per-snapshot blobs, no dedup across snapshots and no GC.** Identical content is deduped only inside one snapshot; every snapshot keeps its own blobs, and removing snapshots is a manual `rm -rf` of their directories.
 - **Full re-read on create/diff.** Every covered file is read and hashed on each create and diff; there is no incremental index or mtime shortcut, so very large workspaces are slow.
 - **Size limits are policy, not partial snapshots.** A file over `maxFileBytes` is omitted (recorded); a run over `maxTotalBytes` fails and removes the partial snapshot rather than storing a subset.
 - **Growth past the per-file limit falls out of coverage.** A file that was under `maxFileBytes` at create time but has since grown past it is skipped by the current walk, so diff reports it as deleted (restore still rewrites it from the snapshot); a new file above the limit added after the snapshot is not reported as added. The limit is the snapshot's coverage boundary, not a change detector.
 - **Restore only touches files.** It does not stop running tools or watch the workspace; anything that writes after the restore is not rolled back. No record/job event is emitted in v1.
 - **Approval is modeled as a command.** The approval seam has only `kind: 'command'`, so restore sends a command-like request with the action in `command` and `tool: 'workspace_snapshot_restore'`; a dedicated workspace-action kind would be a seam change.
-- **Windows modes are approximate.** `chmod` only maps the write bit there; the recorded `mode` is restored best-effort and failures become warnings instead of aborting a partially applied restore.
+- **Windows permissions are approximate.** `chmod` only maps the write bit there; the recorded `permissions` are restored best-effort and failures become warnings instead of aborting a partially applied restore.
 - **One mount per context.** Mounting twice would register the service twice.
 - **A custom home inside the workspace is workspace content.** Only the snapshot store directory itself is skipped; other files under a non-default home are snapshotted unless their directory name is in `excludes`.
 

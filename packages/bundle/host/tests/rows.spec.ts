@@ -258,9 +258,9 @@ test('4) compaction 行：config 选摘要器并传字符预算', async () => {
     assert.equal(Array.isArray(compacted), true)
     assert.match((compacted as readonly { content: string }[])[0]!.content, /^\[Earlier conversation omitted:/)
 
-    // config.mode=summary 换成异步摘要器。
+    // config.strategy=summary 换成异步摘要器。
     const summarized = input(cwd, home)
-    await row('compaction').mount(stubContext({ llm: {} }).ctx, summarized, { mode: 'summary' })
+    await row('compaction').mount(stubContext({ llm: {} }).ctx, summarized, { strategy: 'summary' })
     const result = summarized.state.compact!([])
     assert.equal(typeof (result as { then?: unknown }).then, 'function')
     await (result as Promise<unknown>)

@@ -54,7 +54,7 @@ export * from './install.ts'
 export const BASE_ROWS: readonly ProfileRow[] = Object.freeze([
   Object.freeze({ id: 'system-prompt', config: Object.freeze({}) }),
   Object.freeze({ id: 'route', config: Object.freeze({ provider: 'deepseek', model: 'deepseek-chat' }) }),
-  Object.freeze({ id: 'compaction', config: Object.freeze({ mode: 'basic', maxHistoryChars: 24_000 }) }),
+  Object.freeze({ id: 'compaction', config: Object.freeze({ strategy: 'basic', maxHistoryChars: 24_000 }) }),
   Object.freeze({ id: 'environment', config: Object.freeze({ enabled: true }) }),
   Object.freeze({ id: 'plugins', config: Object.freeze({ enabled: true }) }),
   Object.freeze({ id: 'memory', config: Object.freeze({ enabled: true }) }),
@@ -315,25 +315,25 @@ function readStringArray(
 }
 
 /**
- * 读 sandbox 行的 OS 执行模式；只接受三个合法值。
+ * 读 sandbox 行的文件访问级别；只接受三个合法值。
  * @param config - 行配置。
  * @param where - 报错定位前缀。
- * @returns 模式；没写时 undefined。
+ * @returns 访问级别；没写时 undefined。
  */
-function readSandboxMode(
+function readSandboxAccess(
   config: Readonly<Record<string, unknown>>,
   where: string,
 ): 'read-only' | 'workspace-write' | 'danger-full-access' | undefined {
-  const value = config.mode
+  const value = config.access
   if (value === undefined) return undefined
   if (value !== 'read-only' && value !== 'workspace-write' && value !== 'danger-full-access') {
-    throw new Error(`${where}: config.mode must be "read-only", "workspace-write" or "danger-full-access", got ${describeValue(value)}`)
+    throw new Error(`${where}: config.access must be "read-only", "workspace-write" or "danger-full-access", got ${describeValue(value)}`)
   }
   return value
 }
 
 /**
- * 从行 config 读 sandbox 的生效模式。
+ * 从行 config 读 sandbox 的生效文件访问级别。
  *
  * 这是 `sandbox` 行语义的唯一实现：`rows[]` 映射成选项、bundle 的 `sandbox`
  * 行挂 provider、`subprocess` 行选后端都调它。行 config 优先（`enabled: false`
@@ -344,9 +344,9 @@ function readSandboxMode(
  *
  * @param config - 行配置；缺省或空对象表示没写。
  * @param fallback - 入口选项里的 sandbox 值。
- * @returns 生效模式；两边都没指定时为 undefined。
+ * @returns 生效访问级别；两边都没指定时为 undefined。
  */
-export function sandboxModeFromConfig(
+export function sandboxAccessFromConfig(
   config: Readonly<Record<string, unknown>> | undefined,
   fallback: boolean | 'windows-low' | undefined,
 ): boolean | 'windows-low' | undefined {
@@ -461,28 +461,28 @@ function rowOptions(row: ProfileRow, where: string): Partial<ProfileOptions> {
       }
     }
     case 'compaction': {
-      assertKeys(config, ['mode', 'maxHistoryChars'], where)
-      const mode = readString(config, 'mode', where)
-      if (mode !== undefined && mode !== 'basic' && mode !== 'summary') {
-        throw new Error(`${where}: config.mode must be "basic" or "summary", got ${describeValue(mode)}`)
+      assertKeys(config, ['strategy', 'maxHistoryChars'], where)
+      const strategy = readString(config, 'strategy', where)
+      if (strategy !== undefined && strategy !== 'basic' && strategy !== 'summary') {
+        throw new Error(`${where}: config.strategy must be "basic" or "summary", got ${describeValue(strategy)}`)
       }
       const maxHistoryChars = readInteger(config, 'maxHistoryChars', where)
       return {
-        ...(mode === undefined ? {} : { compaction: mode }),
+        ...(strategy === undefined ? {} : { compaction: strategy }),
         ...(maxHistoryChars === undefined ? {} : { maxHistoryChars }),
       }
     }
     case 'sandbox': {
-      assertKeys(config, ['enabled', 'kind', 'mode', 'deny'], where)
-      // 先校验形状（错误带文件与行号），语义映射只有 sandboxModeFromConfig 一份。
+      assertKeys(config, ['enabled', 'kind', 'access', 'deny'], where)
+      // 先校验形状（错误带文件与行号），语义映射只有 sandboxAccessFromConfig 一份。
       readBoolean(config, 'enabled', where)
       const kind = readString(config, 'kind', where)
       if (kind !== undefined && kind !== 'local' && kind !== 'windows-low' && kind !== 'os') {
         throw new Error(`${where}: config.kind must be "local", "windows-low" or "os", got ${describeValue(kind)}`)
       }
-      readSandboxMode(config, where)
+      readSandboxAccess(config, where)
       const deny = readStringArray(config, 'deny', where)
-      const sandbox = sandboxModeFromConfig(config, undefined)
+      const sandbox = sandboxAccessFromConfig(config, undefined)
       return {
         ...(sandbox === undefined ? {} : { sandbox }),
         ...(deny === undefined ? {} : { sandboxDeny: deny }),
@@ -1230,7 +1230,7 @@ const CAPABILITY_CONFIG_SCHEMAS: Readonly<Record<string, Readonly<Record<string,
   compaction: Object.freeze({
     type: 'object',
     properties: Object.freeze({
-      mode: Object.freeze({ enum: Object.freeze(['basic', 'summary']) }),
+      strategy: Object.freeze({ enum: Object.freeze(['basic', 'summary']) }),
       maxHistoryChars: Object.freeze({ type: 'integer', minimum: 0 }),
     }),
     additionalProperties: false,
@@ -1244,7 +1244,7 @@ const CAPABILITY_CONFIG_SCHEMAS: Readonly<Record<string, Readonly<Record<string,
     properties: Object.freeze({
       enabled: Object.freeze({ type: 'boolean', default: true }),
       kind: Object.freeze({ enum: Object.freeze(['local', 'windows-low', 'os']), default: 'local' }),
-      mode: Object.freeze({
+      access: Object.freeze({
         enum: Object.freeze(['read-only', 'workspace-write', 'danger-full-access']),
         default: 'workspace-write',
       }),

@@ -48,7 +48,7 @@ interface WalkState {
 
 /**
  * 把 glob 转成正则。
- * @param pattern - 支持 `*`、`**`、`?` 的模式。
+ * @param pattern - glob 通配，支持 `*`、`**`、`?`。
  * @returns 匹配相对路径的正则。
  */
 function globToRegExp(pattern: string): RegExp {

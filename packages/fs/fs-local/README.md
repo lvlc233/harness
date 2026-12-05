@@ -1,5 +1,5 @@
 ---
-description: "Local filesystem provider for ctx.fs: rooted at a directory, with an optional read-only mode."
+description: "Local filesystem provider for ctx.fs: rooted at a directory, with optional read-only behavior."
 kind: "package-reference"
 ---
 
@@ -34,7 +34,7 @@ new LocalFsProvider(ctx, { root: process.cwd() })
 
 ## Understand the implementation
 
-The constructor resolves the root. `read` stats first, requires a regular file within the byte limit; `write` throws immediately in read-only mode, otherwise creates parent directories and writes bytes; `list` reads and sorts entries; `stat` returns file/directory/size. A path outside the root throws `escapes the filesystem root`.
+The constructor resolves the root. `read` stats first, requires a regular file within the byte limit; `write` throws immediately when read-only, otherwise creates parent directories and writes bytes; `list` reads and sorts entries; `stat` returns file/directory/size. A path outside the root throws `escapes the filesystem root`.
 
 ## Further Exploration
 

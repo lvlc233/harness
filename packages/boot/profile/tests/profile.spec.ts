@@ -89,7 +89,7 @@ test('3) 用户行整行替换、disabled 删除、未知 id 只 warning', async
   const home = await tempHome()
   await writeProfile(home, 'coder', {
     rows: [
-      { id: 'compaction', config: { mode: 'summary' } },
+      { id: 'compaction', config: { strategy: 'summary' } },
       { id: 'memory', disabled: true },
       { id: 'no-such-row', config: { enabled: false } },
     ],
@@ -136,11 +136,11 @@ test('4) rowsToOptions 映射 sandbox、team/subagents、system-prompt、preset 
 
   // kind os：OS 级 provider 由行 config 传给 bundle；本地 subprocess 后端保持默认，
   // 避免把 windows-low 的受限 subprocess 套在自带 runner 的 OS provider 外面。
-  const os = rowsToOptions([{ id: 'sandbox', config: { enabled: true, kind: 'os', mode: 'read-only' } }])
+  const os = rowsToOptions([{ id: 'sandbox', config: { enabled: true, kind: 'os', access: 'read-only' } }])
   assert.equal(os.sandbox, true)
   assert.throws(
-    () => rowsToOptions([{ id: 'sandbox', config: { kind: 'os', mode: 'sometimes' } }]),
-    /config\.mode must be/,
+    () => rowsToOptions([{ id: 'sandbox', config: { kind: 'os', access: 'sometimes' } }]),
+    /config\.access must be/,
   )
   assert.throws(
     () => rowsToOptions([{ id: 'sandbox', config: { kind: 'container' } }]),

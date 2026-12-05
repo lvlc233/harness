@@ -38,7 +38,7 @@ export function createToolPolicy(options: ToolPolicyOptions = {}): ToolGuard {
   }
 }
 
-/** 只读模式下允许的工具；其余（包括未知工具）一律拒绝。 */
+/** 只读工具下允许的工具；其余（包括未知工具）一律拒绝。 */
 export const READ_ONLY_TOOLS: readonly string[] = Object.freeze([
   'read_file',
   'list_dir',
@@ -56,6 +56,6 @@ export const READ_ONLY_TOOLS: readonly string[] = Object.freeze([
  * 只读工具策略：只允许读取类与无副作用工具。
  * @returns 工具守卫。
  */
-export function readOnlyToolPolicy(): ToolGuard {
+export function readOnlyToolsPolicy(): ToolGuard {
   return createToolPolicy({ allow: READ_ONLY_TOOLS, fallback: 'deny' })
 }

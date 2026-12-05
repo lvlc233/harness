@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tool-policy` builds `ToolGuard` functions for `ctx.tools.use()`. `createToolPolicy({ allow, deny, fallback })` checks deny first, then allow, then the fallback (default `deny`). `readOnlyToolPolicy()` allows the read-only tool set and denies everything else, including unknown tools such as MCP tools.
+`@new-harness/tool-policy` builds `ToolGuard` functions for `ctx.tools.use()`. `createToolPolicy({ allow, deny, fallback })` checks deny first, then allow, then the fallback (default `deny`). `readOnlyToolsPolicy()` allows the read-only tool set and denies everything else, including unknown tools such as MCP tools.
 
 ## Table of Contents
 
@@ -26,16 +26,16 @@ English | [中文](README.zh.md)
 ## Use this package
 
 ```text
-import { readOnlyToolPolicy } from '@new-harness/tool-policy'
+import { readOnlyToolsPolicy } from '@new-harness/tool-policy'
 import { createHarness } from '@new-harness/base'
 
-const harness = await createHarness({ guard: readOnlyToolPolicy() })
+const harness = await createHarness({ guard: readOnlyToolsPolicy() })
 ```
 
 CLI:
 
 ```sh
-npm run chat -- --read-only
+npm run chat -- --read-only-tools
 ```
 
 ## Understand the implementation
@@ -65,7 +65,7 @@ The tool schema list is unchanged; only results differ.
 
 - **Name-based only.** No path, argument, or command inspection.
 - **Fixed read-only list.** New read-only tools must be added to `READ_ONLY_TOOLS`.
-- **MCP tools are denied in read-only mode.** They are unknown to the preset.
+- **MCP tools are denied by the read-only tool policy.** They are unknown to the preset.
 - **No per-turn policy.** The guard is fixed for the harness lifetime unless the host swaps it.
 - **Not a sandbox.** A permitted tool can still do whatever it is written to do.
 

@@ -41,7 +41,7 @@ export interface StatusPayload {
   readonly closing: boolean
   /** 会话存储是否健康。 */
   readonly storageHealthy: boolean
-  /** 当前会话是否处于计划模式；宿主不报告时省略。 */
+  /** 当前会话是否处于计划；宿主不报告时省略。 */
   readonly plan?: boolean
   /** 当前会话的 token 预算；没有设置预算时省略。 */
   readonly budget?: SessionBudget
@@ -1276,7 +1276,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             sessionId: harness.sessionId,
             home: harness.home,
             selection: harness.modelSelection,
-            plan: harness.planMode,
+            plan: harness.planning,
             ...budgetFields(harness),
           })
           return
@@ -1301,7 +1301,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           }
           // 运行中允许切换：语义是下一次请求生效，正在执行的请求不受影响。
           try {
-            const plan = await harness.setPlanMode(active)
+            const plan = await harness.setPlanning(active)
             json(response, 200, { sessionId: harness.sessionId, plan })
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })

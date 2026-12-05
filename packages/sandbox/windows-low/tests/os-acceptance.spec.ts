@@ -65,9 +65,9 @@ test('workspace-write allows a workspace write and denies an outside absolute wr
   const outside = join(tmpdir(), `os-acceptance-outside-${randomUUID()}.txt`)
   const ctx = new Context()
   try {
-    const provider = new WindowsOsSandboxProvider(ctx, { root, mode: 'workspace-write' })
+    const provider = new WindowsOsSandboxProvider(ctx, { root, access: 'workspace-write' })
     const insideCall = await provider.prepare({ command: 'echo hello>inside.txt', cwd: root })
-    assert.equal(insideCall.mode, 'workspace-write')
+    assert.equal(insideCall.access, 'workspace-write')
     assert.equal(insideCall.enforcement, 'partial')
     const insideRun = execute(insideCall.command, insideCall.cwd)
     assert.equal(insideRun.status, 0, insideRun.stderr)
@@ -92,10 +92,10 @@ test('read-only denies a workspace write but still reads an existing file', { sk
   const ctx = new Context()
   try {
     await writeFile(join(root, 'readme.txt'), 'readable-content', 'utf8')
-    const provider = new WindowsOsSandboxProvider(ctx, { root, mode: 'read-only' })
+    const provider = new WindowsOsSandboxProvider(ctx, { root, access: 'read-only' })
 
     const writeCall = await provider.prepare({ command: 'echo blocked>blocked.txt', cwd: root })
-    assert.equal(writeCall.mode, 'read-only')
+    assert.equal(writeCall.access, 'read-only')
     assert.equal(writeCall.enforcement, 'partial')
     const writeRun = execute(writeCall.command, writeCall.cwd)
     assert.notEqual(writeRun.status, 0)
@@ -119,7 +119,7 @@ test('a missing PowerShell fails closed before any command runs', { skip: !isWin
   try {
     const provider = new WindowsOsSandboxProvider(ctx, {
       root,
-      mode: 'workspace-write',
+      access: 'workspace-write',
       powershell: join(root, 'no-such-powershell.exe'),
     })
     const error = await expectUnavailable(
@@ -133,7 +133,7 @@ test('a missing PowerShell fails closed before any command runs', { skip: !isWin
     process.env.Path = ''
     const pathProvider = new WindowsOsSandboxProvider(pathCtx, {
       root,
-      mode: 'workspace-write',
+      access: 'workspace-write',
     })
     await expectUnavailable(
       pathProvider.prepare({ command: 'echo never>path-never.txt', cwd: root }),
@@ -148,35 +148,35 @@ test('a missing PowerShell fails closed before any command runs', { skip: !isWin
   }
 })
 
-test('reports partial enforcement and the requested mode', { skip: !isWindows }, async () => {
-  const workspaceRoot = await makeRoot('os-acceptance-mode-ws-')
-  const readOnlyRoot = await makeRoot('os-acceptance-mode-ro-')
+test('reports partial enforcement and the requested access', { skip: !isWindows }, async () => {
+  const workspaceRoot = await makeRoot('os-acceptance-access-ws-')
+  const readOnlyRoot = await makeRoot('os-acceptance-access-ro-')
   const workspaceCtx = new Context()
   const readOnlyCtx = new Context()
   try {
     const workspaceProvider = new WindowsOsSandboxProvider(workspaceCtx, {
       root: workspaceRoot,
-      mode: 'workspace-write',
+      access: 'workspace-write',
     })
     const workspaceCall = await workspaceProvider.prepare({
       command: 'echo ok',
       cwd: workspaceRoot,
-      mode: 'workspace-write',
+      access: 'workspace-write',
     })
     assert.equal(workspaceCall.enforcement, 'partial')
-    assert.equal(workspaceCall.mode, 'workspace-write')
+    assert.equal(workspaceCall.access, 'workspace-write')
 
     const readOnlyProvider = new WindowsOsSandboxProvider(readOnlyCtx, {
       root: readOnlyRoot,
-      mode: 'workspace-write',
+      access: 'workspace-write',
     })
     const readOnlyCall = await readOnlyProvider.prepare({
       command: 'echo ok',
       cwd: readOnlyRoot,
-      mode: 'read-only',
+      access: 'read-only',
     })
     assert.equal(readOnlyCall.enforcement, 'partial')
-    assert.equal(readOnlyCall.mode, 'read-only')
+    assert.equal(readOnlyCall.access, 'read-only')
   } finally {
     await workspaceCtx.fiber.dispose()
     await readOnlyCtx.fiber.dispose()
@@ -189,9 +189,9 @@ test('a read-only provider refuses a workspace-write request without running it'
   const root = await makeRoot('os-acceptance-escalate-')
   const ctx = new Context()
   try {
-    const provider = new WindowsOsSandboxProvider(ctx, { root, mode: 'read-only' })
+    const provider = new WindowsOsSandboxProvider(ctx, { root, access: 'read-only' })
     await expectUnavailable(
-      provider.prepare({ command: 'echo never>escalated.txt', cwd: root, mode: 'workspace-write' }),
+      provider.prepare({ command: 'echo never>escalated.txt', cwd: root, access: 'workspace-write' }),
     )
     assert.equal(existsSync(join(root, 'escalated.txt')), false)
   } finally {
@@ -259,7 +259,7 @@ test('linux bwrap confines real writes', { skip: linuxSkip }, async () => {
   const outside = join(homedir(), `bwrap-outside-${randomUUID()}.txt`)
   const ctx = new Context()
   try {
-    const provider = new LinuxBwrapSandboxProvider(ctx, { root, mode: 'workspace-write' })
+    const provider = new LinuxBwrapSandboxProvider(ctx, { root, access: 'workspace-write' })
     const insideCall = await provider.prepare({ command: 'echo hello > inside.txt', cwd: root })
     const insideRun = execute(insideCall.command, insideCall.cwd)
     assert.equal(insideRun.status, 0, insideRun.stderr)
@@ -284,7 +284,7 @@ test('macOS seatbelt confines real writes', { skip: process.platform !== 'darwin
   const outside = join(homedir(), `seatbelt-outside-${randomUUID()}.txt`)
   const ctx = new Context()
   try {
-    const provider = new MacosSeatbeltSandboxProvider(ctx, { root, mode: 'workspace-write' })
+    const provider = new MacosSeatbeltSandboxProvider(ctx, { root, access: 'workspace-write' })
     const insideCall = await provider.prepare({ command: 'echo hello > inside.txt', cwd: root })
     const insideRun = execute(insideCall.command, insideCall.cwd)
     assert.equal(insideRun.status, 0, insideRun.stderr)

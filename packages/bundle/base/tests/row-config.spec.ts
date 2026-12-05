@@ -82,7 +82,7 @@ test('2) compose 的 compaction config 让 state.compact 换成摘要器', async
     cwd,
     home,
     llmFactory: say('ok'),
-    profile: withProfile(profile, { compose: [{ id: 'compaction', config: { mode: 'summary' } }] }),
+    profile: withProfile(profile, { compose: [{ id: 'compaction', config: { strategy: 'summary' } }] }),
   })
   try {
     assert.equal(typeof summary.compact, 'function')

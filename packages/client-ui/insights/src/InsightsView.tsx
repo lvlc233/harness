@@ -45,7 +45,7 @@ export function InsightsView() {
           <h1>用量 <span className="chip mono">当前会话</span></h1>
           <span className="view-path">
             {session?.title ?? '未选择会话'}
-            {session?.mode === undefined ? '' : ` · 模式 ${session.mode}`}
+            {session?.mode === undefined ? '' : ` · 构成模式 ${session.mode}`}
           </span>
         </div>
         <div className="view-actions">

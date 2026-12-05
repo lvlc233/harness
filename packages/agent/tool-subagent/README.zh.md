@@ -94,7 +94,7 @@ loop 执行工具批时会自动传入调用方 agent；直接调 `ctx.tools.exe
 ## Known Limitations and Deferred Work
 
 - **`delegate` 是一次性的，续轮走控制工具。** `delegate` 返回前释放 activation。`subagent_start` 保持 activation 存活并返回 `childId`；`subagent_send` / `subagent_stop` 按这个 id 操作。存活的 child id 只在当前工具实例内有效，重启或卸载后丢失。
-- **结果阻塞。** `delegate`、`subagent_start`、`subagent_send` 都会等子 agent 的回答；没有后台 activation 模式。
+- **结果阻塞。** `delegate`、`subagent_start`、`subagent_send` 都会等子 agent 的回答；没有后台激活方式。
 - **只有文本结果。** `outputSchema` 与结构化结果没有暴露。
 - **provider 默认取第一个注册的。** 没有 per-agent 的 provider 偏好。
 - **停止是显式的。** `subagent_stop` 按 id 释放一个 activation；忘了调的父方会一直留着子 agent，直到运行时释放。

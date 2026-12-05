@@ -7,9 +7,9 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // 只依据 apps/cli/README.md 的公开行为：
-// - `/plan` / `/plan off` 只切换模式、不进模型历史，也不需要 API key；
-// - `/plan <message>` 先进入计划模式，再把 <message> 作为普通消息提交；
-// - 输出标记由任务契约给定：`[plan mode on]` / `[plan mode off]`。
+// - `/plan` / `/plan off` 只切换计划、不进模型历史，也不需要 API key；
+// - `/plan <message>` 先进入计划，再把 <message> 作为普通消息提交；
+// - 输出标记由任务契约给定：`[planning on]` / `[planning off]`。
 // 具体入口是 `apps/cli/src/bin.ts`，通过仓库自带的 tsx 运行，不读 src。
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -79,9 +79,9 @@ test('/plan and /plan off switch the marker without a model request', async () =
     const run = await runCli(dirs.home, dirs.cwd, ['/plan', '/plan off'])
     const output = `${run.stdout}\n${run.stderr}`
     assert.equal(run.code, 0, `CLI exited ${run.code}. stdout:\n${run.stdout}\nstderr:\n${run.stderr}`)
-    const on = indexOfOrFail(run.stdout, '[plan mode on]')
-    const off = indexOfOrFail(run.stdout, '[plan mode off]')
-    assert.ok(on < off, 'plan mode should be turned on before it is turned off')
+    const on = indexOfOrFail(run.stdout, '[planning on]')
+    const off = indexOfOrFail(run.stdout, '[planning off]')
+    assert.ok(on < off, 'planning should be turned on before it is turned off')
     assert.doesNotMatch(
       output,
       /MISSING_CREDENTIAL|API key|DEEPSEEK_API_KEY|ECONNREFUSED|fetch failed/i,
@@ -114,7 +114,7 @@ test('/plan <message> is stripped to the ordinary message instead of being sent 
   try {
     const run = await runCli(dirs.home, dirs.cwd, ['/plan write a plan'])
     assert.equal(run.code, 0, `CLI exited ${run.code}. stdout:\n${run.stdout}\nstderr:\n${run.stderr}`)
-    assert.doesNotMatch(run.stdout, /\[plan mode off\]/)
+    assert.doesNotMatch(run.stdout, /\[planning off\]/)
 
     const sessionsDir = join(dirs.home, 'sessions')
     const files = (await readdir(sessionsDir).catch(() => [] as string[])).filter((name) => name.endsWith('.jsonl'))

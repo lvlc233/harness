@@ -31,7 +31,9 @@ export interface AssistantToolCall {
 /**
  * 用户消息里的一张图片：只带已存储的附件引用。
  *
- * 日志从不写图片字节；内联 base64 在旧实现里有过读取兼容，现在已移除。
+ * 日志从不写图片字节，record 只接受附件引用。请求组装与附件存储的输入边界
+ * 仍接受内联 base64 作为兼容输入（`@new-harness/llm` 的图片块校验、attachment
+ * 的 `put()`／`putFile()`），但写进 record 的只能是引用。
  */
 export type MessageImageBlock = {
   /** 块类型判别字段。 */

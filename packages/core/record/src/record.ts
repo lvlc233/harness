@@ -78,7 +78,7 @@ declare module 'cordis' {
   interface Events {
     /**
      * 一个 event 被追加到某个 record。
-     * @mode emit
+     * @direction emit
      * @param record - event 所属的 record。
      * @param event - 已提交的 event。
      */

@@ -110,7 +110,7 @@ footer 的状态行带构成进度：`模式 · 节点(phase) · step N`，由�
 - 没有回滚缓冲区：退出后终端恢复，对话区内容消失（会话 JSONL 里仍有内容）。
 - `q` 只在输入行为空时退出；要以 `q` 开头的消息，先输入一个空格（发送时会被 trim）。
 - 没有接 web 搜索后端（不读 `TAVILY_API_KEY` / `SEARXNG_URL`），也没有
-  `--read-only` / `--sandbox` / `--telemetry`。
+  `--read-only-tools` / `--sandbox` / `--telemetry`。
 
 ## Dev Note
 

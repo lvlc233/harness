@@ -66,7 +66,7 @@ test('5) front matter 选择模型、工具与只读', async () => {
 description: Locked mode
 provider: deepseek
 model: mode-model
-readOnly: true
+readOnlyTools: true
 maxSteps: 3
 sandboxDeny: ["rm "]
 approval:
@@ -81,7 +81,7 @@ You are locked down.
   assert.equal(preset.description, 'Locked mode')
   assert.equal(preset.provider, 'deepseek')
   assert.equal(preset.model, 'mode-model')
-  assert.equal(preset.readOnly, true)
+  assert.equal(preset.readOnlyTools, true)
   assert.equal(preset.maxSteps, 3)
   assert.deepEqual(preset.approval, { deny: ['^git '] })
   assert.deepEqual(preset.tools, { allow: ['read_file'], deny: ['run_command'] })
@@ -91,8 +91,8 @@ You are locked down.
 test('6) front matter 非法字段报错', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'harness-preset-mode-'))
   await mkdir(join(dir, 'presets'))
-  await writeFile(join(dir, 'presets', 'bad.md'), '---\nreadOnly: "yes"\n---\nbody\n', 'utf8')
-  await assert.rejects(() => getPreset(dir, 'bad'), /readOnly.*boolean/)
+  await writeFile(join(dir, 'presets', 'bad.md'), '---\nreadOnlyTools: "yes"\n---\nbody\n', 'utf8')
+  await assert.rejects(() => getPreset(dir, 'bad'), /readOnlyTools.*boolean/)
   await writeFile(join(dir, 'presets', 'bad.md'), '---\nmaxSteps: 0\n---\nbody\n', 'utf8')
   await assert.rejects(() => getPreset(dir, 'bad'), /maxSteps.*positive/)
   await writeFile(join(dir, 'presets', 'bad.md'), '---\ntools:\n  allow: nope\n---\nbody\n', 'utf8')
@@ -132,7 +132,7 @@ limited body
 })
 test('6) 写入、读取原文与删除预设', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'harness-preset-write-'))
-  const content = '---\ndescription: Editor mode\nreadOnly: true\n---\nYou are an editor.\n'
+  const content = '---\ndescription: Editor mode\nreadOnlyTools: true\n---\nYou are an editor.\n'
   const written = await writePreset(dir, 'editor', content)
   assert.equal(written.name, 'editor')
   assert.equal(written.description, 'Editor mode')

@@ -10,7 +10,7 @@ import { forkSession, listSessions } from '@new-harness/session-persistence-json
 // 验收口径只来自 README 与任务契约：
 // - apps/web/README.md：/api/session/plan、approval SSE、system prompt 多一段 plan policy、工具目录不变
 // - packages/bundle/core/README.md：plan-policy 段（order 30）与 reviewPlan 失败关闭
-// - packages/bundle/base/README.md：reviewPlan 通道、Harness.planMode/setPlanMode
+// - packages/bundle/base/README.md：reviewPlan 通道、Harness.planning/setPlanning
 // - packages/session/persistence-jsonl/README.md：forkSession/listSessions（plan 字段）
 // 不读实现源码与既有 spec；策略段的具体措辞不写死，而是从「关闭态 system」与「激活态 system」
 // 的差集里取出含 plan 的那一行作为标记，再验证开启/关闭/拒绝/恢复时该标记的出现与消失。
@@ -23,8 +23,8 @@ type ScriptStep = { text?: string; toolCalls?: ToolCall[]; finishReason?: string
 type ScriptedHarness = {
   agent: { send: (input: { content: string }) => unknown; whenIdle: () => Promise<void> }
   record: { events: () => readonly unknown[] }
-  setPlanMode: (active: boolean) => Promise<void>
-  planMode: boolean
+  setPlanning: (active: boolean) => Promise<void>
+  planning: boolean
   dispose: () => Promise<void>
 }
 
@@ -61,7 +61,7 @@ function planToolArguments(request: unknown): string {
   const tools = Array.isArray(value?.tools) ? value.tools : []
   const tool = tools.find((entry) => {
     const item = entry as { name?: unknown; function?: { name?: unknown } }
-    return (item?.name ?? item?.function?.name) === 'exit_plan_mode'
+    return (item?.name ?? item?.function?.name) === 'exit_plan'
   }) as
     | { parameters?: unknown; inputSchema?: unknown; function?: { parameters?: unknown } }
     | undefined
@@ -129,7 +129,7 @@ function planMarker(active: string, inactive: string): string {
     .find((entry) => entry.length > 0 && /plan/i.test(entry))
   assert.ok(
     line,
-    `plan mode was switched on but the active system prompt added no plan line; added segment: ${JSON.stringify(added)}`,
+    `planning was switched on but the active system prompt added no plan line; added segment: ${JSON.stringify(added)}`,
   )
   return line
 }
@@ -331,7 +331,7 @@ function toolResultOf(events: SseEvent[]): { content: string; isError: boolean }
   return { content: String(data.content ?? ''), isError: Boolean(data.isError) }
 }
 
-async function planMode(base: string, sessionId: string): Promise<boolean> {
+async function planning(base: string, sessionId: string): Promise<boolean> {
   const response = await api(base, '/api/session', { sessionId })
   assert.equal(response.status, 200)
   const body = (await response.json()) as { plan?: unknown }
@@ -385,14 +385,14 @@ async function readSessionId(value: unknown): Promise<string | undefined> {
   return undefined
 }
 
-test('plan mode stream: policy section, unchanged catalog, approval, status and lists', async () => {
+test('planning stream: policy section, unchanged catalog, approval, status and lists', async () => {
   const caseDirs = await makeCase('dsh-web-plan-approve-')
   const captured: CapturedRequest[] = []
   const steps: ScriptStep[] = [
     { text: 'baseline answer' },
-    { toolCalls: [{ name: 'exit_plan_mode', arguments: planToolArguments }] },
+    { toolCalls: [{ name: 'exit_plan', arguments: planToolArguments }] },
     { text: 'approved and executed' },
-    { text: 'plain answer after plan mode' },
+    { text: 'plain answer after planning' },
   ]
   const llmFactory = scriptedProvider(steps, captured)
   let host: HostHandle | undefined
@@ -406,10 +406,10 @@ test('plan mode stream: policy section, unchanged catalog, approval, status and 
     assert.equal(captured.length, 1)
     const baseline = captured[0]!
     assert.ok(baseline.system.length > 0, 'baseline request carried no system prompt')
-    assert.ok(baseline.tools.includes('exit_plan_mode'), 'exit_plan_mode must be advertised while plan mode is off')
+    assert.ok(baseline.tools.includes('exit_plan'), 'exit_plan must be advertised while planning is off')
 
     assert.equal(await setPlan(base, sessionId, true), true)
-    assert.equal(await planMode(base, sessionId), true)
+    assert.equal(await planning(base, sessionId), true)
     assert.equal(await statusPlan(base), true)
     assert.equal(await listPlan(base, sessionId), true)
 
@@ -455,7 +455,7 @@ test('plan mode stream: policy section, unchanged catalog, approval, status and 
 
     const toolEvent = findEvent(events, 'tool')
     assert.ok(toolEvent, 'chat stream contained no tool event')
-    assert.equal((toolEvent.data as { name?: unknown }).name, 'exit_plan_mode')
+    assert.equal((toolEvent.data as { name?: unknown }).name, 'exit_plan')
 
     const result = toolResultOf(events)
     assert.equal(result.isError, false, 'approved plan review must not produce an error tool result')
@@ -466,11 +466,11 @@ test('plan mode stream: policy section, unchanged catalog, approval, status and 
     const afterApproval = captured[2]!
     const marker = planMarker(active.system, baseline.system)
     assert.ok(active.system.includes(marker), 'active request system prompt must contain the plan policy line')
-    assert.ok(active.tools.includes('exit_plan_mode'), 'tool catalog must keep exit_plan_mode while planning')
+    assert.ok(active.tools.includes('exit_plan'), 'tool catalog must keep exit_plan while planning')
     assert.ok(!afterApproval.system.includes(marker), 'the request after approval must drop the plan policy line')
-    assert.ok(afterApproval.tools.includes('exit_plan_mode'), 'tool catalog must keep exit_plan_mode after approval')
+    assert.ok(afterApproval.tools.includes('exit_plan'), 'tool catalog must keep exit_plan after approval')
 
-    assert.equal(await planMode(base, sessionId), false)
+    assert.equal(await planning(base, sessionId), false)
     assert.equal(await statusPlan(base), false)
     assert.equal(await listPlan(base, sessionId), false)
 
@@ -497,12 +497,12 @@ test('plan mode stream: policy section, unchanged catalog, approval, status and 
   }
 })
 
-test('plan mode stream: rejection keeps plan mode and the policy section', async () => {
+test('planning stream: rejection keeps planning and the policy section', async () => {
   const caseDirs = await makeCase('dsh-web-plan-reject-')
   const captured: CapturedRequest[] = []
   const steps: ScriptStep[] = [
     { text: 'baseline answer' },
-    { toolCalls: [{ name: 'exit_plan_mode', arguments: planToolArguments }] },
+    { toolCalls: [{ name: 'exit_plan', arguments: planToolArguments }] },
     { text: 'keep planning' },
     { text: 'still planning later' },
   ]
@@ -547,9 +547,9 @@ test('plan mode stream: rejection keeps plan mode and the policy section', async
     const marker = planMarker(active.system, baseline.system)
     assert.ok(active.system.includes(marker))
     assert.ok(afterRejection.system.includes(marker), 'after rejection the next request must keep the plan policy line')
-    assert.ok(afterRejection.tools.includes('exit_plan_mode'))
+    assert.ok(afterRejection.tools.includes('exit_plan'))
 
-    assert.equal(await planMode(base, sessionId), true)
+    assert.equal(await planning(base, sessionId), true)
     assert.equal(await statusPlan(base), true)
     assert.equal(await listPlan(base, sessionId), true)
 
@@ -562,7 +562,7 @@ test('plan mode stream: rejection keeps plan mode and the policy section', async
   }
 })
 
-test('plan mode stream: resume from the same home keeps plan and its policy section', async () => {
+test('planning stream: resume from the same home keeps plan and its policy section', async () => {
   const caseDirs = await makeCase('dsh-web-plan-resume-')
   const captured: CapturedRequest[] = []
   const steps: ScriptStep[] = [
@@ -593,7 +593,7 @@ test('plan mode stream: resume from the same home keeps plan and its policy sect
     const resumed = (await resume.json()) as { sessionId?: unknown }
     assert.equal(resumed.sessionId, sessionId)
 
-    assert.equal(await planMode(secondHost.base, sessionId), true, 'resume must keep plan mode true')
+    assert.equal(await planning(secondHost.base, sessionId), true, 'resume must keep planning true')
     assert.equal(await statusPlan(secondHost.base), true)
     assert.equal(await listPlan(secondHost.base, sessionId), true)
 
@@ -614,7 +614,7 @@ test('plan mode stream: resume from the same home keeps plan and its policy sect
   }
 })
 
-test('forkSession copies plan mode into the new session header', async () => {
+test('forkSession copies planning into the new session header', async () => {
   const caseDirs = await makeCase('dsh-web-plan-fork-')
   const captured: CapturedRequest[] = []
   const llmFactory = scriptedProvider([{ text: 'fork seed' }], captured)
@@ -624,8 +624,8 @@ test('forkSession copies plan mode into the new session header', async () => {
     harness = await create({ cwd: caseDirs.cwd, home: caseDirs.home, llmFactory })
     harness.agent.send({ content: 'seed the fork' })
     await harness.agent.whenIdle()
-    await harness.setPlanMode(true)
-    assert.equal(harness.planMode, true, 'setPlanMode(true) must activate plan mode')
+    await harness.setPlanning(true)
+    assert.equal(harness.planning, true, 'setPlanning(true) must activate planning')
     await harness.dispose()
     harness = undefined
 
@@ -646,7 +646,7 @@ test('forkSession copies plan mode into the new session header', async () => {
     assert.notEqual(forkId, original.id)
     const forked = after.find((entry) => entry.id === forkId)
     assert.ok(forked, 'the forked session is missing from listSessions')
-    assert.equal(forked.plan, true, 'forkSession must copy the plan-mode header field')
+    assert.equal(forked.plan, true, 'forkSession must copy the planning header field')
     assert.equal(after.find((entry) => entry.id === original.id)?.plan, true, 'the source session must stay unchanged')
   } finally {
     if (harness) await harness.dispose()
@@ -654,11 +654,11 @@ test('forkSession copies plan mode into the new session header', async () => {
   }
 })
 
-test('exit_plan_mode without a review channel fails closed and keeps plan mode', async () => {
+test('exit_plan without a review channel fails closed and keeps planning', async () => {
   const caseDirs = await makeCase('dsh-web-plan-no-review-')
   const captured: CapturedRequest[] = []
   const steps: ScriptStep[] = [
-    { toolCalls: [{ name: 'exit_plan_mode', arguments: planToolArguments }] },
+    { toolCalls: [{ name: 'exit_plan', arguments: planToolArguments }] },
     { text: 'after the failed exit' },
   ]
   const llmFactory = scriptedProvider(steps, captured)
@@ -667,23 +667,23 @@ test('exit_plan_mode without a review channel fails closed and keeps plan mode',
     const create = createHarness as unknown as (options: Record<string, unknown>) => Promise<ScriptedHarness>
     // 故意不传 reviewPlan：按 packages/bundle/base/README.md 应失败关闭。
     harness = await create({ cwd: caseDirs.cwd, home: caseDirs.home, llmFactory })
-    await harness.setPlanMode(true)
+    await harness.setPlanning(true)
     harness.agent.send({ content: 'present a plan' })
     await harness.agent.whenIdle()
 
     const events = harness.record.events() as Array<{ type?: string; data?: { content?: unknown; isError?: unknown } }>
     const results = events.filter((event) => event.type === 'tool/result')
-    assert.ok(results.length > 0, 'exit_plan_mode produced no tool/result event')
+    assert.ok(results.length > 0, 'exit_plan produced no tool/result event')
     const result = results[results.length - 1]!
-    assert.equal(result.data?.isError, true, 'exit_plan_mode without a review channel must be an error result')
+    assert.equal(result.data?.isError, true, 'exit_plan without a review channel must be an error result')
     const content = String(result.data?.content ?? '')
     assert.match(content, /no plan review channel/, `tool result must name the missing channel, got: ${content}`)
-    assert.equal(harness.planMode, true, 'a failed exit must leave plan mode active')
+    assert.equal(harness.planning, true, 'a failed exit must leave planning active')
 
     assert.ok(captured.length > 0)
     assert.ok(
-      captured[0]!.tools.includes('exit_plan_mode'),
-      'the tool must stay advertised in the active plan-mode catalog',
+      captured[0]!.tools.includes('exit_plan'),
+      'the tool must stay advertised in the active planning catalog',
     )
   } finally {
     if (harness) await harness.dispose()

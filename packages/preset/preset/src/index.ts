@@ -113,8 +113,8 @@ export interface Preset {
   readonly model?: string
   /** 工具 allow/deny。 */
   readonly tools?: PresetTools
-  /** 是否只读：只允许读取类与无副作用工具。 */
-  readonly readOnly?: boolean
+  /** 是否只读工具：只允许读取类与无副作用工具。 */
+  readonly readOnlyTools?: boolean
   /** 单轮最大步数。 */
   readonly maxSteps?: number
   /**
@@ -452,8 +452,8 @@ function parsePreset(name: string, path: string, raw: string): Preset {
   if (meta.model !== undefined && (typeof meta.model !== 'string' || meta.model.length === 0)) {
     throw new Error(`preset "${name}" field "model" must be a non-empty string`)
   }
-  if (meta.readOnly !== undefined && typeof meta.readOnly !== 'boolean') {
-    throw new Error(`preset "${name}" field "readOnly" must be a boolean`)
+  if (meta.readOnlyTools !== undefined && typeof meta.readOnlyTools !== 'boolean') {
+    throw new Error(`preset "${name}" field "readOnlyTools" must be a boolean`)
   }
   if (
     meta.maxSteps !== undefined
@@ -519,7 +519,7 @@ function parsePreset(name: string, path: string, raw: string): Preset {
     ...(meta.provider === undefined ? {} : { provider: meta.provider as string }),
     ...(meta.model === undefined ? {} : { model: meta.model as string }),
     ...(tools === undefined ? {} : { tools }),
-    ...(meta.readOnly === undefined ? {} : { readOnly: meta.readOnly as boolean }),
+    ...(meta.readOnlyTools === undefined ? {} : { readOnlyTools: meta.readOnlyTools as boolean }),
     ...(meta.maxSteps === undefined ? {} : { maxSteps: meta.maxSteps as number }),
     ...(skeleton === undefined ? {} : { skeleton }),
     ...(rows === undefined ? {} : { rows }),

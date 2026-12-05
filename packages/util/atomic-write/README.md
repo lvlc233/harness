@@ -28,22 +28,22 @@ English | [中文](README.zh.md)
 ```text
 import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
 
-await writeFileAtomic('/home/u/.harness/sessions/s.meta.json', text, { mode: 0o644 })
+await writeFileAtomic('/home/u/.harness/sessions/s.meta.json', text, { permissions: 0o644 })
 
 await withFileLock('/home/u/.harness/plugins.json', { waitMs: 2_000 }, async () => {
   const previous = await readCurrent()
-  await writeFileAtomic('/home/u/.harness/plugins.json', render(previous), { mode: 0o644 })
+  await writeFileAtomic('/home/u/.harness/plugins.json', render(previous), { permissions: 0o644 })
 })
 ```
 
-- `writeFileAtomic(path, data, { mode })`: `data` accepts a string or `Uint8Array` (including Buffer); `mode` is required (0–0o777) so the permission decision is visible at every call site; missing parent directories are created.
+- `writeFileAtomic(path, data, { permissions })`: `data` accepts a string or `Uint8Array` (including Buffer); `permissions` is required (0–0o777) so the permission decision is visible at every call site; missing parent directories are created.
 - `withFileLock(path, { waitMs? }, fn)`: the lock file is `<path>.lock` with `<pid>\n`; `waitMs` defaults to 2000; the parent directory must already exist (otherwise it fails before running `fn`); throwing inside `fn` still releases the lock the caller holds.
 
 ## Understand the implementation
 
 ### Write path
 
-`writeFileAtomic` first creates a same-directory random-suffix temp file with `open(temp, 'wx', mode)`: `wx` prevents following a symlink pre-planted at a predictable temp path, and the sibling location keeps the rename on one filesystem. It writes the payload and calls `rename(temp, path)`; on POSIX this replaces a symlink at the destination itself instead of writing through it. Windows `EACCES`/`EBUSY`/`EPERM` rename interruptions are retried up to 12 times with exponential backoff starting at 10ms and capped at 100ms per attempt (about 1s total), reusing the same complete temp file; a final failure removes the temp file in `finally` and leaves the target untouched.
+`writeFileAtomic` first creates a same-directory random-suffix temp file with `open(temp, 'wx', permissions)`: `wx` prevents following a symlink pre-planted at a predictable temp path, and the sibling location keeps the rename on one filesystem. It writes the payload and calls `rename(temp, path)`; on POSIX this replaces a symlink at the destination itself instead of writing through it. Windows `EACCES`/`EBUSY`/`EPERM` rename interruptions are retried up to 12 times with exponential backoff starting at 10ms and capped at 100ms per attempt (about 1s total), reusing the same complete temp file; a final failure removes the temp file in `finally` and leaves the target untouched.
 
 ### Lock path
 

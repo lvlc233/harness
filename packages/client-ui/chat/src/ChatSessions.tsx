@@ -280,8 +280,8 @@ export function ChatSessions() {
                             className="chip mono"
                             style={{ height: 15, padding: '0 4px', fontSize: 9.5 }}
                             title={session.skeleton === undefined
-                              ? `模式 ${session.mode}（默认 react）`
-                              : `模式 ${session.mode}：${session.skeleton.map((node) => node.kind ?? '?').join(' → ')}`}
+                              ? `构成模式 ${session.mode}（默认 react）`
+                              : `构成模式 ${session.mode}：${session.skeleton.map((node) => node.kind ?? '?').join(' → ')}`}
                           >
                             {session.mode}
                           </span>

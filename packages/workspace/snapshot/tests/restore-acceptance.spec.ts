@@ -30,7 +30,7 @@ type Manifest = {
   root: string
   excludes: string[]
   limits: { maxFileBytes: number; maxTotalBytes: number }
-  files: { path: string; sha256: string; size: number; mode: number }[]
+  files: { path: string; sha256: string; size: number; permissions: number }[]
   skipped: { path: string; reason: string }[]
   stats: { fileCount: number; totalBytes: number; skippedCount: number }
 }

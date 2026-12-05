@@ -16,7 +16,7 @@ export function parseRun(rest: readonly string[]): RunArgs {
     let json = false
     let resume = false
     let yes = false
-    let readOnly = false
+    let readOnlyTools = false
     let telemetry = false
     let retries: number | undefined
   let sandbox: "windows-low" | undefined
@@ -50,7 +50,7 @@ export function parseRun(rest: readonly string[]): RunArgs {
         case '--json': json = true; break
         case '--resume': resume = true; break
         case '--yes': yes = true; break
-        case '--read-only': readOnly = true; break
+        case '--read-only-tools': readOnlyTools = true; break
         case '--telemetry': telemetry = true; break
         case '--retries': {
           const value = Number(next())
@@ -121,7 +121,7 @@ export function parseRun(rest: readonly string[]): RunArgs {
       json,
       resume,
       yes,
-      readOnly,
+      readOnlyTools,
       telemetry,
       ...(retries === undefined ? {} : { retries }),
       ...(sandbox === undefined ? {} : { sandbox }),

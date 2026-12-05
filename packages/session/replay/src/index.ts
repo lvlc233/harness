@@ -1,5 +1,5 @@
 /**
- * 会话回放（校验模式）：从录制的 record 事件重建每一步的模型请求，并逐项报告
+ * 会话回放（校验方式）：从录制的 record 事件重建每一步的模型请求，并逐项报告
  * 它能不能被重建、为什么不能。
  *
  * 这一片只读日志、不发模型请求：`replayRequests()` 按 `request/header` +
@@ -10,7 +10,7 @@
  *
  * 没有 `request/header` / `request/snapshot` 的日志不是「旧但正常」：缺请求
  * 证据就是不可回放，`request/rebuild` 记失败、`ok` 为 false。真实重放（重新发
- * 请求、对比回复）不在这一片；报告里的 `mode` 固定是 `verify`。
+ * 请求、对比回复）不在这一片；报告里的 `verification` 固定是 `verify`。
  *
  * @module @new-harness/session-replay
  */
@@ -23,12 +23,12 @@ import { projectTurns } from '@new-harness/session-projection'
 import type { TurnSummary } from '@new-harness/session-projection'
 
 /**
- * 报告里的回放模式。
+ * 报告里的校验方式。
  *
  * 当前只有校验：重建每步请求并检查日志一致性，不重新发模型请求。真实重放会在
- * 后续切片里加进来，那时这个字段用来区分两种模式的报告。
+ * 后续切片里加进来，那时这个字段用来区分两种校验方式的报告。
  */
-export type ReplayMode = 'verify'
+export type ReplayVerification = 'verify'
 
 /**
  * 一步重建出来的请求摘要。
@@ -103,8 +103,8 @@ export interface NotSentStep {
 export interface ReplayReport {
   /** 会话 id；纯函数调用方没传时为 undefined。 */
   readonly sessionId?: string
-  /** 回放模式；当前固定为 `verify`（只重建 + 校验，不重发请求）。 */
-  readonly mode: ReplayMode
+  /** 校验方式；当前固定为 `verify`（只重建 + 校验，不重发请求）。 */
+  readonly verification: ReplayVerification
   /** 所有 check 是否都通过。 */
   readonly ok: boolean
   /** 按 `projectTurns()` 投影出的轮次摘要。 */
@@ -566,7 +566,7 @@ function checkToolResults(positions: Positions): ReplayCheck {
  *
  * 默认把未闭合轮记失败；`allowOpenTail` 打开时只记 warning（`ok` 仍为 true），
  * 因为崩溃或取消的会话本来就可能在日志末尾留下开着的轮。没有打开的轮可收的
- * `turn/end` 在任何模式下都是失败。
+ * `turn/end` 无论 `allowOpenTail` 如何都是失败。
  * @param positions - 位置事实。
  * @param allowOpenTail - 是否放行末尾未闭合的轮。
  * @returns 校验项。
@@ -727,7 +727,7 @@ export function buildReplay(events: readonly RecordEvent[], options: ReplayOptio
   const frozenChecks = Object.freeze(checks.map((check) => Object.freeze(check)))
   return Object.freeze({
     ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
-    mode: 'verify' as const,
+    verification: 'verify' as const,
     ok: frozenChecks.every((check) => check.ok),
     turns,
     requests: replayRequestsOf(positions, replayed.rebuilt ?? []),
@@ -760,7 +760,7 @@ export async function verifySession(home: string, sessionId: string): Promise<Re
 export function renderReplay(report: ReplayReport): string {
   const lines: string[] = []
   lines.push(
-    `replay ${report.sessionId ?? 'session'}  mode=${report.mode}  ok=${report.ok}`
+    `replay ${report.sessionId ?? 'session'}  verification=${report.verification}  ok=${report.ok}`
     + `  turns=${report.turns.length}  requests=${report.requests.length}  checks=${report.checks.length}`,
   )
   const byTurn = new Map<number, ReplayRequest[]>()

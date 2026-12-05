@@ -450,7 +450,7 @@ discoverModels(provider):
 - **只有 user 消息真正发送图片。** 适配器原生发送 user 的 `image` 块；在 `system`、`assistant` 与 `tool` 上换成 `imagePlaceholderText()`（`[image <id>]` / `[image <mediaType>]`），而不是发送 base64。图片从不被悄悄丢掉。
 - **压缩预算只算文本。** 共用压缩包按文本字符计量；图片字节不计入预算，也不会被截断。
 - **展示目录不是白名单。** 没出现在 `models` 里的模型仍原样转发给 provider；它在调用面受什么校验取决于适配器的 `resolveModel` 钩子，`resolveModel()` 对它返回 `undefined`。
-- **配置失败是 provider 级的。** 一次非法 `configure()` 就让整个 provider 不可用（`has()` 为 false，`stream()` 抛 `LLM_PROVIDER_CONFIG`）；没有按模型禁用，也没有降级模式。
+- **配置失败是 provider 级的。** 一次非法 `configure()` 就让整个 provider 不可用（`has()` 为 false，`stream()` 抛 `LLM_PROVIDER_CONFIG`）；没有按模型禁用，也没有降级路径。
 - **不存密钥、不读环境。** 描述与配置只带环境变量名、不带值，注册表自己也从不读环境变量。
 - **展示目录是静态的。** 只有 `mountProvider()`/`configure()` 能改它；`discoverModels()` 返回一份新列表，但不缓存、不并进目录，也不会以后再刷新。
 - **发现只是元数据。** 它本身不进 `prepareCall()`；想让发现的模型事实进入调用面，适配器得从 `resolveModel` 钩子里返回它们。

@@ -73,7 +73,7 @@ export interface ChatArgs {
   readonly home?: string
   readonly title?: string
   readonly preset?: string
-  readonly readOnly: boolean
+  readonly readOnlyTools: boolean
   readonly telemetry: boolean
   readonly retries?: number
   readonly sandbox?: "windows-low"
@@ -128,7 +128,7 @@ export interface RunArgs {
   readonly json: boolean
   readonly resume: boolean
   readonly yes: boolean
-  readonly readOnly: boolean
+  readonly readOnlyTools: boolean
   readonly telemetry: boolean
   readonly retries?: number
   readonly sandbox?: "windows-low"
@@ -419,10 +419,10 @@ Chat options:
   --home <dir>        base harness home (default: .harness)
   --title <text>      display title for this session
   --preset <name>     system prompt preset from <home>/presets/<name>.md
-  --read-only         block tools that modify files or run commands
+  --read-only-tools   block tools that modify files or run commands
   --telemetry         append local telemetry to <home>/telemetry.jsonl
   --retries <n>       retry a provider before its first stream event
-  --sandbox <mode>    sandbox implementation: windows-low
+  --sandbox <impl>    sandbox implementation: windows-low
   --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/presets/plugins in that directory (default: default)
   --dump-profile      print the resolved profile as JSON and exit
   --dump-config       print the composed row config (profile + bundles) as JSON and exit
@@ -536,7 +536,7 @@ Run options:
   --session <id>      open or create the given session
   --resume            resume the latest session
   --json              print JSON instead of plain text
-  --read-only         block mutating tools
+  --read-only-tools   block mutating tools
   --yes               allow shell commands without approval (default deny)
   --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/presets/plugins in that directory (default: default)
   --dump-profile      print the resolved profile as JSON and exit

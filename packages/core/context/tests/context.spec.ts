@@ -75,13 +75,13 @@ test('interpolation reads registered variables and tolerates inner spaces', asyn
 test('input variables override registered ones in the text and in the table', async () => {
   const registry = await boot()
   registry.registerVariable('user', 'Ada')
-  registry.registerVariable('mode', 'brief')
-  registry.registerSection({ name: 'intro', text: '{{user}}/{{mode}}' })
+  registry.registerVariable('tone', 'brief')
+  registry.registerSection({ name: 'intro', text: '{{user}}/{{tone}}' })
 
   const assembly = registry.assemble(input({ variables: { user: 'Bob' } }))
 
   assert.equal(assembly.sections[0]?.text, 'Bob/brief')
-  assert.deepEqual(assembly.variables, { user: 'Bob', mode: 'brief' })
+  assert.deepEqual(assembly.variables, { user: 'Bob', tone: 'brief' })
 })
 
 test('a missing variable names both the variable and the section', async () => {

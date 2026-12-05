@@ -1105,7 +1105,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
           ...(sessionId === undefined ? {} : { sessionId }),
         }))
     // 计划评审复用同一条审批通道：SSE `approval` 事件 + `POST /api/approval`。
-    // 没有浏览器连接时挂起直到超时，超时按拒绝处理（计划模式保持激活）。
+    // 没有浏览器连接时挂起直到超时，超时按拒绝处理（计划保持激活）。
     const reviewPlan = options.reviewPlan ?? (async (request: { plan: string }) => ({
       approved: await approvalBroker.askPlan({
         plan: request.plan,
@@ -1326,7 +1326,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       accepting: true,
       closing: false,
       storageHealthy: true,
-      plan: sessionHost.active.planMode,
+      plan: sessionHost.active.planning,
     }),
     models: () => {
       const providers = sessionHost.active.ctx.llm.listProviders().map((provider) => ({

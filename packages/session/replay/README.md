@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-replay` answers one question about a saved session: can its per-step model requests be rebuilt from the log, and if not, why not. It feeds the record events through `replayRequests()` (from `@new-harness/loop`), which reassembles each step from its `request/header` + `request/snapshot`, and layers five consistency checks on top: strict `seq` ordering, header/snapshot/step pairing, `toolCalls` ↔ `tool/result` pairing by `callId`, closed turns, and JSON-level readability. Every failing check's `detail` names the offending event `seq` and type, so `ok=false` alone is never the answer. This slice only rebuilds and verifies; it never re-sends a model request (`mode: 'verify'`). A session written before requests were logged degrades to a readable note instead of throwing.
+`@new-harness/session-replay` answers one question about a saved session: can its per-step model requests be rebuilt from the log, and if not, why not. It feeds the record events through `replayRequests()` (from `@new-harness/loop`), which reassembles each step from its `request/header` + `request/snapshot`, and layers five consistency checks on top: strict `seq` ordering, header/snapshot/step pairing, `toolCalls` ↔ `tool/result` pairing by `callId`, closed turns, and JSON-level readability. Every failing check's `detail` names the offending event `seq` and type, so `ok=false` alone is never the answer. This slice only rebuilds and verifies; it never re-sends a model request (`verification: 'verify'`). A session written before requests were logged degrades to a readable note instead of throwing.
 
 ## Table of Contents
 
@@ -45,11 +45,11 @@ npm run chat -- replay <id> --json         # full report as JSON; exit 1 when an
 Shape:
 
 ```text
-ReplayReport { sessionId?, mode: 'verify', ok, turns: TurnSummary[],
+ReplayReport { sessionId?, verification: 'verify', ok, turns: TurnSummary[],
                requests: ReplayRequest[], notSent: NotSentStep[],
                checks: ReplayCheck[], errors: string[], degraded: string[] }
 ReplayRequest { turn, step, model?, messageCount, toolCount, tools: string[], hasHeader }
-NotSentStep   { turn, step, outcome: 'failed' | 'cancelled', error?, source: 'recorded' | 'legacy' }
+NotSentStep   { turn, step, outcome: 'failed' | 'cancelled', error? }
 ReplayCheck   { id, ok, detail }
 ```
 
@@ -108,7 +108,7 @@ None.
 
 ## Known Limitations and Deferred Work
 
-- **Verify only.** The report's `mode` is always `verify`; no request is re-sent and no reply is compared. Real replay is the next slice.
+- **Verify only.** The report's `verification` is always `verify`; no request is re-sent and no reply is compared. Real replay is the next slice.
 - **`hasHeader` is currently always true.** A step whose header is missing has no rebuildable request, so it never becomes a `ReplayRequest`; `request/rebuild` names it instead.
 - **Tool pairing is strictly by `callId`.** A `tool/result` without a `callId` cannot prove which call it answers, so it does not satisfy the check (unlike `session-trace`, which falls back to request order).
 - **Self-registered record projections are invisible.** `replayRequests()` derives history with record's builtin projection, so a session whose history came from a custom projection will not rebuild byte-for-byte.

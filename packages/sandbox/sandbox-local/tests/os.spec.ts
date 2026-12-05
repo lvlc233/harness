@@ -63,10 +63,10 @@ test('3) server 的 cwd/deny 与 full-access / unavailable 语义', async () => 
   try {
     const prepared = await full.prepare({ command: 'echo ok', cwd: root })
     assert.equal(prepared.command, 'echo ok')
-    assert.equal(prepared.mode, 'danger-full-access')
+    assert.equal(prepared.access, 'danger-full-access')
     assert.equal(prepared.enforcement, 'full')
     await assert.rejects(
-      () => full.prepare({ command: 'echo ok', cwd: root, mode: 'read-only' }),
+      () => full.prepare({ command: 'echo ok', cwd: root, access: 'read-only' }),
       /no sandbox backend/,
     )
     await assert.rejects(
@@ -109,7 +109,7 @@ test('4) Linux provider：runner 缺失失败关闭，存在时生成可执行�
   const fake = new LinuxBwrapSandboxProvider(ctx, { root: '/tmp', runner: '/bin/true' })
   try {
     const prepared = await fake.prepare({ command: 'echo hi', cwd: '/tmp' })
-    assert.equal(prepared.mode, 'workspace-write')
+    assert.equal(prepared.access, 'workspace-write')
     assert.equal(prepared.enforcement, 'full')
     assert.match(prepared.command, /^'\/bin\/true' /)
     assert.match(prepared.command, /--bind/)

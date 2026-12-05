@@ -513,22 +513,22 @@ class TaskStore {
    * @param id - 任务 id。
    * @param owner - 调用方会话 id。
    * @param deps - jobs/shell/agent。
-   * @param mode - `start` 或 `retry`。
+   * @param operation - `start` 或 `retry`。
    * @returns 启动后的任务快照。
    */
   async start(
     id: string,
     owner: string | undefined,
     deps: StartDeps & { readonly ownerService: TaskService },
-    mode: 'start' | 'retry',
+    operation: 'start' | 'retry',
   ): Promise<TaskRecord> {
     const task = this.get(id, owner)
     if (task === undefined) throw new Error(`unknown or not visible task "${id}"`)
     if (task.owner !== undefined && task.owner !== owner) throw new Error(`task "${id}" belongs to another session`)
-    if (mode === 'start' && task.status !== 'pending') {
+    if (operation === 'start' && task.status !== 'pending') {
       throw new Error(`task "${id}" is ${task.status}; only pending tasks can start`)
     }
-    if (mode === 'retry' && task.status !== 'failed' && task.status !== 'interrupted' && task.status !== 'cancelled') {
+    if (operation === 'retry' && task.status !== 'failed' && task.status !== 'interrupted' && task.status !== 'cancelled') {
       throw new Error(`task "${id}" is ${task.status}; retry needs a failed, interrupted or cancelled task`)
     }
     const jobs = deps.jobs
@@ -544,7 +544,7 @@ class TaskStore {
         kind: 'shell',
         label: task.title.slice(0, 120),
         ...(task.owner === undefined ? {} : { owner: task.owner }),
-        tool: mode === 'start' ? 'task_start' : 'task_retry',
+        tool: operation === 'start' ? 'task_start' : 'task_retry',
         run: async (handle: JobHandleLike): Promise<JobRunResult> => {
           const shell = deps.shell
           if (shell === undefined) return { status: 'failed', detail: 'no shell provider mounted; command not run' }
@@ -589,7 +589,7 @@ class TaskStore {
       error: undefined,
       result: undefined,
     })
-    await this.commit(mode === 'start' ? 'task/started' : 'task/retried', next)
+    await this.commit(operation === 'start' ? 'task/started' : 'task/retried', next)
     this.#runners.set(task.id, { jobs, service: deps.ownerService })
     this.#jobTasks.set(job.id, task.id)
     this.#cancelled.delete(task.id)

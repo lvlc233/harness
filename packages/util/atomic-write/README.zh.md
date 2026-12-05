@@ -28,22 +28,22 @@ kind: "package-library"
 ```text
 import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
 
-await writeFileAtomic('/home/u/.harness/sessions/s.meta.json', text, { mode: 0o644 })
+await writeFileAtomic('/home/u/.harness/sessions/s.meta.json', text, { permissions: 0o644 })
 
 await withFileLock('/home/u/.harness/plugins.json', { waitMs: 2_000 }, async () => {
   const previous = await readCurrent()
-  await writeFileAtomic('/home/u/.harness/plugins.json', render(previous), { mode: 0o644 })
+  await writeFileAtomic('/home/u/.harness/plugins.json', render(previous), { permissions: 0o644 })
 })
 ```
 
-- `writeFileAtomic(path, data, { mode })`：`data` 接受字符串或 `Uint8Array`（含 Buffer）；`mode` 必填（0–0o777），让权限决策在每个调用点可见；父目录不存在时按需创建。
+- `writeFileAtomic(path, data, { permissions })`：`data` 接受字符串或 `Uint8Array`（含 Buffer）；`permissions` 必填（0–0o777），让权限决策在每个调用点可见；父目录不存在时按需创建。
 - `withFileLock(path, { waitMs? }, fn)`：锁文件是 `<path>.lock`（内容 `<pid>\n`）；`waitMs` 默认 2000；父目录必须已存在，否则在运行 `fn` 前报错；`fn` 抛错也会释放自己持有的锁。
 
 ## Understand the implementation
 
 ### 写入路径
 
-`writeFileAtomic` 先以 `open(temp, 'wx', mode)` 独占创建随机后缀的同目录临时文件：`wx` 让预先埋在可猜路径上的符号链接无法被跟随，同目录保证 rename 不跨文件系统。写入完成后 `rename(temp, path)`；POSIX 上替换目标位置的符号链接本身而不写穿它。Windows 的 `EACCES`/`EBUSY`/`EPERM` 按 10ms 起步、单次上限 100ms、最多 12 次指数退避重试同一份完整临时文件（总等待约 1 秒）；最终失败时在 `finally` 清理临时文件，目标保持原样。
+`writeFileAtomic` 先以 `open(temp, 'wx', permissions)` 独占创建随机后缀的同目录临时文件：`wx` 让预先埋在可猜路径上的符号链接无法被跟随，同目录保证 rename 不跨文件系统。写入完成后 `rename(temp, path)`；POSIX 上替换目标位置的符号链接本身而不写穿它。Windows 的 `EACCES`/`EBUSY`/`EPERM` 按 10ms 起步、单次上限 100ms、最多 12 次指数退避重试同一份完整临时文件（总等待约 1 秒）；最终失败时在 `finally` 清理临时文件，目标保持原样。
 
 ### 锁路径
 

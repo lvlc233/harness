@@ -25,11 +25,11 @@ import { useUIStore } from '@new-harness/client-ui-core/store'
 import { cn, compactNumber, flattenFiles } from '@new-harness/client-ui-core/format'
 import { formatAttachmentBytes } from '@new-harness/client-ui-core/attachments'
 import { uploadFileAttachment, uploadImageAttachment } from '@new-harness/client-ui-core/harness-runtime'
-import type { Effort, Mention, PermissionMode } from '@new-harness/client-ui-core/types'
+import type { ApprovalPolicy, Effort, Mention } from '@new-harness/client-ui-core/types'
 import { Menu, MenuItem } from '@new-harness/client-ui-kit/Logo'
 import { AttachmentThumb } from './AttachmentImage'
 
-type MenuName = 'attach' | 'mention' | 'slash' | 'model' | 'effort' | 'permission' | null
+type MenuName = 'attach' | 'mention' | 'slash' | 'model' | 'effort' | 'approval' | null
 
 const effortOptions: Array<{ id: Effort; label: string; desc: string }> = [
   { id: 'low', label: '低', desc: '快速回复，少思考' },
@@ -37,8 +37,8 @@ const effortOptions: Array<{ id: Effort; label: string; desc: string }> = [
   { id: 'high', label: '高', desc: '更多推理，适合复杂改动' },
 ]
 
-const permissionOptions: Array<{
-  id: PermissionMode
+const approvalPolicyOptions: Array<{
+  id: ApprovalPolicy
   label: string
   desc: string
   risk?: string
@@ -64,8 +64,8 @@ const slashCommands = [
   { command: '/export', label: '导出会话', desc: '把当前会话导出为 Markdown' },
 ]
 
-// 权限菜单底部的说明行共用一套排版，只按能力/运行状态换颜色和文案。
-const permissionNoteStyle = {
+// 审批策略菜单底部的说明行共用一套排版，只按能力/运行状态换颜色和文案。
+const approvalNoteStyle = {
   display: 'flex',
   gap: 6,
   alignItems: 'flex-start',
@@ -95,7 +95,7 @@ export function Composer({
   const mentions = useUIStore((state) => state.composerMentions)
   const draftModel = useUIStore((state) => state.draftModel)
   const draftEffort = useUIStore((state) => state.draftEffort)
-  const draftPermission = useUIStore((state) => state.draftPermission)
+  const draftApprovalPolicy = useUIStore((state) => state.draftApprovalPolicy)
   const draftPlan = useUIStore((state) => state.draftPlan)
   const setDraft = useUIStore((state) => state.setComposerDraft)
   const addAttachment = useUIStore((state) => state.addAttachment)
@@ -215,10 +215,10 @@ export function Composer({
       ?? models.find((entry) => entry.isDefault)
       ?? models[0])
   const effort: Effort = session?.effort ?? draftEffort
-  const permission: PermissionMode = session?.permission ?? draftPermission
+  const approvalPolicy: ApprovalPolicy = session?.approvalPolicy ?? draftApprovalPolicy
   const running = session?.status === 'running'
   const waiting = session?.status === 'waiting'
-  // 有活跃运行（进行中或等待）时切换权限只影响下一次运行：服务端在创建运行时固定权限。
+  // 有活跃运行（进行中或等待）时切换审批策略只影响下一次运行：服务端在创建运行时固定审批策略。
   const liveRun = Boolean(session?.runId) && (running || waiting)
   const pendingQuestion = session?.messages.some(
     (item) => item.kind === 'question' && item.question.status === 'pending',
@@ -429,8 +429,8 @@ export function Composer({
     focusInput('end')
   }
 
-  const choosePermission = (next: PermissionMode) => {
-    // 权限模式当前不随 /api/chat 发送；控件已删除，保留函数只为兼容旧调用。
+  const chooseApprovalPolicy = (next: ApprovalPolicy) => {
+    // 审批策略当前不随 /api/chat 发送；控件已删除，保留函数只为兼容旧调用。
     void next
     setMenu(null)
   }
@@ -449,10 +449,10 @@ export function Composer({
       />
 
       <div className="composer-wrap">
-        {(session?.planMode === true || (!session && draftPlan)) && (
+        {(session?.planning === true || (!session && draftPlan)) && (
           <div className="composer-alert" role="status" data-plan="true">
             <ListChecks size={13} />
-            <span>计划模式：先计划，经批准后再执行（输入 /plan off 关闭）</span>
+            <span>计划：先计划，经批准后再执行（输入 /plan off 关闭）</span>
           </div>
         )}
         {waiting && (
@@ -693,7 +693,7 @@ export function Composer({
 
             <div className="composer-run">
               {/* 模型 / 强度接的是会话级选择（`POST /api/session/model`）：切换
-                  写进会话头，从下一次模型请求生效。权限模式仍未接入后端，单独
+                  写进会话头，从下一次模型请求生效。审批策略仍未接入后端，单独
                   隐藏，避免看起来能改。 */}
               <div
                 className="composer-config"
@@ -812,40 +812,40 @@ export function Composer({
                 <div className="menu-anchor" aria-hidden="true" style={{ display: 'none' }}>
                   <button
                     type="button"
-                    className={cn('composer-pill', permission === 'full' && 'danger')}
+                    className={cn('composer-pill', approvalPolicy === 'full' && 'danger')}
                     disabled={waiting}
-                    title="权限模式"
-                    onClick={() => setMenu(menu === 'permission' ? null : 'permission')}
+                    title="审批策略"
+                    onClick={() => setMenu(menu === 'approval' ? null : 'approval')}
                   >
-                    {permission === 'ask' ? (
+                    {approvalPolicy === 'ask' ? (
                       <Shield size={12} />
-                    ) : permission === 'auto' ? (
+                    ) : approvalPolicy === 'auto' ? (
                       <ShieldCheck size={12} />
                     ) : (
                       <ShieldAlert size={12} />
                     )}
-                    {permissionOptions.find((option) => option.id === permission)?.label}
+                    {approvalPolicyOptions.find((option) => option.id === approvalPolicy)?.label}
                     <ChevronDown size={10} />
                   </button>
                   <Menu
-                    open={menu === 'permission'}
+                    open={menu === 'approval'}
                     onClose={() => setMenu(null)}
                     align="right"
                     up
                     width={284}
                     className="permission-menu"
                   >
-                    <div className="menu-label">权限模式</div>
-                    {permissionOptions.map((option) => {
+                    <div className="menu-label">审批策略</div>
+                    {approvalPolicyOptions.map((option) => {
                       const Icon = option.icon
-                      const current = permission === option.id
+                      const current = approvalPolicy === option.id
                       return (
                         <button
                           type="button"
                           className="menu-item setting-item"
                           key={option.id}
                           data-tone={option.risk ? 'danger' : undefined}
-                          onClick={() => choosePermission(option.id)}
+                          onClick={() => chooseApprovalPolicy(option.id)}
                         >
                           <Icon
                             size={14}
@@ -868,7 +868,7 @@ export function Composer({
                       <div
                         className="menu-foot"
                         role="note"
-                        style={{ ...permissionNoteStyle, color: 'var(--text-3)' }}
+                        style={{ ...approvalNoteStyle, color: 'var(--text-3)' }}
                       >
                         <ShieldCheck size={11} style={{ flex: 'none', marginTop: 1 }} />
                         <span>首条消息会按这里的选择创建运行。</span>
@@ -878,7 +878,7 @@ export function Composer({
                       <div
                         className="menu-foot"
                         role="note"
-                        style={{ ...permissionNoteStyle, color: 'var(--text-3)' }}
+                        style={{ ...approvalNoteStyle, color: 'var(--text-3)' }}
                       >
                         <ShieldCheck size={11} style={{ flex: 'none', marginTop: 1 }} />
                         <span>切换后对下次运行生效。</span>
@@ -887,7 +887,7 @@ export function Composer({
                     <div
                       className="menu-foot"
                       role="note"
-                      style={{ ...permissionNoteStyle, color: 'var(--text-3)' }}
+                      style={{ ...approvalNoteStyle, color: 'var(--text-3)' }}
                     >
                       <ShieldAlert size={11} style={{ flex: 'none', marginTop: 1, color: 'var(--warning)' }} />
                       <span>命令以当前系统用户权限运行，无 OS 沙箱隔离。</span>

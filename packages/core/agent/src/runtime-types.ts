@@ -65,7 +65,7 @@ declare module 'cordis' {
     /**
      * 一个 agent 已发布，其 driver 即将启动。
      * @param agent - 刚发布的 agent。
-     * @mode emit
+     * @direction emit
      */
     'agent/created'(agent: Agent): void
     /**
@@ -73,27 +73,27 @@ declare module 'cordis' {
      * @param agent - 状态改变的那个 agent。
      * @param previous - 离开的状态。
      * @param next - 刚进入的状态。
-     * @mode emit
+     * @direction emit
      */
     'agent/phase'(agent: Agent, previous: AgentPhase, next: AgentPhase): void
     /**
      * 一个条目被收进某个 agent 的投递队列。
      * @param agent - inbox 增长的那个 agent。
      * @param entry - 入队的条目。
-     * @mode emit
+     * @direction emit
      */
     'agent/inbox'(agent: Agent, entry: InboxEntry): void
     /**
      * agent 的一次活动失败。失败不改变可观察阶段，调用方之后仍是 idle。
      * @param agent - 失败的那个 agent。
      * @param error - 失败原因，原样转发。
-     * @mode emit
+     * @direction emit
      */
     'agent/error'(agent: Agent, error: unknown): void
     /**
      * 一个 agent 在其 driver 与 fiber 拆除后离开注册表。
      * @param agent - 那个被销毁的 agent。
-     * @mode emit
+     * @direction emit
      */
     'agent/disposed'(agent: Agent): void
   }

@@ -1,5 +1,6 @@
 import type {
   ActivityEvent,
+  ApprovalPolicy,
   ApprovalStatus,
   Attachment,
   ChatApprovalItem,
@@ -7,7 +8,6 @@ import type {
   ChatItem,
   ChatToolItem,
   Effort,
-  PermissionMode,
   SessionStatus,
   ToolKind,
   ToolRun,
@@ -80,8 +80,8 @@ export type RunView = {
   title?: string
   items: ChatItem[]
   activities: ActivityEvent[]
-  /** 页面侧的权限/推理档位；历史轮次没有这些信息，省略。 */
-  permission?: PermissionMode
+  /** 页面侧的审批策略/推理档位；历史轮次没有这些信息，省略。 */
+  approvalPolicy?: ApprovalPolicy
   effort?: Effort
   /** 该轮模型调用报告的 token；当前后端只在 history 里给出。 */
   usage?: { input: number; output: number }
@@ -542,7 +542,7 @@ export type ChainSession = {
   createdAt: number
   updatedAt: number
   lastEvent: string
-  permission: PermissionMode
+  approvalPolicy: ApprovalPolicy
   effort: Effort
   /** 不经工具卡片的模型活动（Inspector 轨迹用）。 */
   activities: ActivityEvent[]
@@ -588,7 +588,7 @@ export function sessionFromChain(chain: RunView[]): ChainSession | null {
     createdAt: ordered[0].createdAt,
     updatedAt: latest.updatedAt,
     lastEvent: statusLabel(latest.status),
-    permission: latest.permission ?? 'ask',
+    approvalPolicy: latest.approvalPolicy ?? 'ask',
     effort: latest.effort ?? 'high',
     activities,
   }

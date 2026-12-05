@@ -67,7 +67,7 @@ const SYSTEM_PROMPT_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.fr
 const COMPACTION_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
   type: 'object',
   properties: Object.freeze({
-    mode: Object.freeze({ enum: Object.freeze(['basic', 'summary']) }),
+    strategy: Object.freeze({ enum: Object.freeze(['basic', 'summary']) }),
     maxHistoryChars: Object.freeze({ type: 'integer', minimum: 0 }),
   }),
   additionalProperties: false,
@@ -104,17 +104,17 @@ function rowText(
 }
 
 /**
- * 读 `compaction` 行的模式：行 config 优先，没写时回落到入口选项。
- * @param config - 行配置里的 `mode`。
+ * 读 `compaction` 行的策略：行 config 优先，没写时回落到入口选项。
+ * @param config - 行配置里的 `strategy`。
  * @param fallback - 入口选项的 `compaction`。
  * @returns `'basic'` / `'summary'`；都没指定时为 undefined（驱动用缺省）。
  */
-function rowMode(
+function rowStrategy(
   config: Readonly<Record<string, unknown>> | undefined,
   fallback: 'basic' | 'summary' | undefined,
 ): 'basic' | 'summary' | undefined {
-  const mode = config?.mode
-  return mode === 'basic' || mode === 'summary' ? mode : fallback
+  const strategy = config?.strategy
+  return strategy === 'basic' || strategy === 'summary' ? strategy : fallback
 }
 
 /**
@@ -234,7 +234,7 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     configSchema: COMPACTION_CONFIG_SCHEMA,
     mount: (ctx, input, config) => {
       const maxHistoryChars = rowBudget(config, input.options.maxHistoryChars)
-      input.state.compact = rowMode(config, input.options.compaction) === 'summary'
+      input.state.compact = rowStrategy(config, input.options.compaction) === 'summary'
         ? createSummarizingCompactor({
           llm: ctx.llm,
           route: input.state.route,

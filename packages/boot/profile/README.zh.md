@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/profile` 是 profile 文件与 `createHarness` 之间的数据层，分三条线。能力线：`BASE_ROWS` 把当前 `createHarness` 的缺省按能力各写一行；`<home>/profiles/<name>/profile.json` 里的用户 profile 按 id 覆盖行、用 `"disabled": true` 删除行、未知 id 得到 warning；`rowsToOptions()` 把最终行映射成 `HarnessOptions` 的能力子集。装配线：`bundles` 选择要加载哪些 bundle 包（`loadBundles()`），`compose` 在挂载前用 `disabled` / 整行 `config` 替换 / `insert` 重排给这些行打补丁（`resolveComposeRows()`），最后 `applyRows()` 挂载，并把每行的 `config` 作为 `mount()` 的第三个参数传下去——三个 bundle 会读它，所以 `compose` 的 config 真的能关掉一行的能力或改它的模式，config 没写的字段回落到 `input.options`。安装线：`installBundle()` / `removeBundle()` / `syncProfile()` / `listProfileBundles()` 在 `<home>/profiles/<name>/` 里跑 npm，按 `engines.newHarness` 检查每个包与宿主的兼容性，不兼容就回滚，把包名维护在清单的 `bundles` 里，并在 `sync` 时按清单重装依赖（`node_modules` 丢失后恢复），解析不到的 bundle 只记 warning。`dumpProfile()` 为两条数据线输出同一份稳定 JSON，给 `--dump-profile` 用；`dumpConfig()` 输出真正会挂载的行（打过 `compose`、按挂载顺序），给 `--dump-config` 用；`dumpConfigSchema()` 输出 `profile.json` 的 draft 2020-12 JSON Schema，给 `--dump-config-schema` 用，每个能力行 / 已加载 bundle 行一个钉住 `id` 的分支，`rows[].config` 与 `compose[].config` 都用该行自己的 `configSchema`。`watchProfile()` 把 `profile.json` 的修改报成内容 sha1 revision，Web 宿主靠它做运行中热重载，CLI 用来在两次输入之间重建 harness。
+`@new-harness/profile` 是 profile 文件与 `createHarness` 之间的数据层，分三条线。能力线：`BASE_ROWS` 把当前 `createHarness` 的缺省按能力各写一行；`<home>/profiles/<name>/profile.json` 里的用户 profile 按 id 覆盖行、用 `"disabled": true` 删除行、未知 id 得到 warning；`rowsToOptions()` 把最终行映射成 `HarnessOptions` 的能力子集。装配线：`bundles` 选择要加载哪些 bundle 包（`loadBundles()`），`compose` 在挂载前用 `disabled` / 整行 `config` 替换 / `insert` 重排给这些行打补丁（`resolveComposeRows()`），最后 `applyRows()` 挂载，并把每行的 `config` 作为 `mount()` 的第三个参数传下去——三个 bundle 会读它，所以 `compose` 的 config 真的能关掉一行的能力或改它的行为，config 没写的字段回落到 `input.options`。安装线：`installBundle()` / `removeBundle()` / `syncProfile()` / `listProfileBundles()` 在 `<home>/profiles/<name>/` 里跑 npm，按 `engines.newHarness` 检查每个包与宿主的兼容性，不兼容就回滚，把包名维护在清单的 `bundles` 里，并在 `sync` 时按清单重装依赖（`node_modules` 丢失后恢复），解析不到的 bundle 只记 warning。`dumpProfile()` 为两条数据线输出同一份稳定 JSON，给 `--dump-profile` 用；`dumpConfig()` 输出真正会挂载的行（打过 `compose`、按挂载顺序），给 `--dump-config` 用；`dumpConfigSchema()` 输出 `profile.json` 的 draft 2020-12 JSON Schema，给 `--dump-config-schema` 用，每个能力行 / 已加载 bundle 行一个钉住 `id` 的分支，`rows[].config` 与 `compose[].config` 都用该行自己的 `configSchema`。`watchProfile()` 把 `profile.json` 的修改报成内容 sha1 revision，Web 宿主靠它做运行中热重载，CLI 用来在两次输入之间重建 harness。
 
 清单里可选的 `entry` 决定 `dsh <profile>` 启动什么：`chat`（缺省，终端 REPL）、`web`（HTTP 宿主）、`headless`（一条 prompt、一次回答、退出）、`sdk`（程序化客户端的 REPL）、`acp`（保留值，本构建报不可用）。这个包只负责保存与校验它（`profile.entry`，按 `PROFILE_ENTRIES` 检查）；真正分派在 CLI 启动器里。
 
@@ -49,7 +49,7 @@ kind: "package-reference"
     { "id": "todo", "insert": { "before": "tool-fs" } }
   ],
   "rows": [
-    { "id": "compaction", "config": { "mode": "summary", "maxHistoryChars": 12000 } },
+    { "id": "compaction", "config": { "strategy": "summary", "maxHistoryChars": 12000 } },
     { "id": "memory", "disabled": true },
     { "id": "sandbox", "config": { "enabled": true, "kind": "windows-low", "deny": ["rm -rf"] } },
     { "id": "preset", "config": { "name": "coder" } }
@@ -59,7 +59,7 @@ kind: "package-reference"
 
 上面的 `rows` 配能力、映射成 `HarnessOptions`；`compose` 给 bundle 真正挂载的行打补丁。两者的 id 属于不同词汇表：`compose` 用 bundle 行 id（`fs-provider`、`tool-fs`、`web`、`subagents`、`delegate`、`session-title`……），`rows` 用下表的能力 id。bundle 行 id 在各 bundle 的 README 里（[core](../../bundle/core/README.md)、[tools](../../bundle/tools/README.md)、[host](../../bundle/host/README.md)）。
 
-`compose` 条目的 `config` 是真的会被读的：三个 bundle 把它当作 `mount()` 的第三个参数，并让它压过 `HarnessOptions`，所以 `{ "id": "sandbox", "config": { "enabled": false } }` 不挂 sandbox provider，`{ "id": "compaction", "config": { "mode": "summary" } }` 换成摘要压缩器，`{ "id": "memory", "config": { "enabled": false } }` 去掉 memory 工具。config 没写的字段回落到 `input.options`；不写 `config` 的行行为与“行配置还没被消费”时完全一致——profile 不需要把要覆盖的选项再抄一遍。哪些行读 config、有哪些字段，写在各 bundle 的 README 里；选项本身是函数或凭证的行（`ask`、`search`、`approve`、`guard`、`llmFactory`、API key）以及 core 的 session/route 行刻意只走选项，因为 JSON config 带不了它们。
+`compose` 条目的 `config` 是真的会被读的：三个 bundle 把它当作 `mount()` 的第三个参数，并让它压过 `HarnessOptions`，所以 `{ "id": "sandbox", "config": { "enabled": false } }` 不挂 sandbox provider，`{ "id": "compaction", "config": { "strategy": "summary" } }` 换成摘要压缩器，`{ "id": "memory", "config": { "enabled": false } }` 去掉 memory 工具。config 没写的字段回落到 `input.options`；不写 `config` 的行行为与“行配置还没被消费”时完全一致——profile 不需要把要覆盖的选项再抄一遍。哪些行读 config、有哪些字段，写在各 bundle 的 README 里；选项本身是函数或凭证的行（`ask`、`search`、`approve`、`guard`、`llmFactory`、API key）以及 core 的 session/route 行刻意只走选项，因为 JSON config 带不了它们。
 
 `entry`（上面的 `"chat"`）决定入口：`dsh coder` 不再总是开 chat REPL，而是按它启动。`chat`（缺省）开终端 REPL；`web` 起 HTTP 宿主；`headless` 把剩余位置参数当 prompt 跑一轮后退出；`sdk` 开程序化客户端的 REPL；`acp` 预留给将来的 ACP 入口，本构建报 `profile entry "acp" is not available in this build`。未知值在加载时报错并列出五个合法值。入口自己的选项（`web` 的 `--port`、`--token`、`--yes`、`--model`、`--preset`、`--title`；`headless` 的 `--yes`）留在命令行上由启动器透传，不写进 profile。
 
@@ -69,12 +69,12 @@ kind: "package-reference"
 |---|---|---|
 | `system-prompt` | `{ "text": string }` | `systemPrompt`；基线行 config 为空，所以 `createHarness` 用自己的缺省 prompt |
 | `route` | `{ "provider": string, "model": string, "reasoningEffort"?: string, "maxTokens"?: 正整数, "temperature"?: [0,2] 内数字, "stop"?: 非空字符串数组 }` | `route`，可选生成字段进 `generation` |
-| `compaction` | `{ "mode": "basic" \| "summary", "maxHistoryChars": 整数 }` | `compaction`、`maxHistoryChars` |
+| `compaction` | `{ "strategy": "basic" \| "summary", "maxHistoryChars": 整数 }` | `compaction`、`maxHistoryChars` |
 | `environment` | `{ "enabled": boolean }` | `environment` |
 | `plugins` | `{ "enabled": boolean }` | `plugins` |
 | `memory` | `{ "enabled": boolean }` | `memory` |
 | `session-tools` | `{ "enabled": boolean }` | `sessionTools` |
-| `sandbox` | `{ "enabled": boolean, "kind": "local" \| "windows-low" \| "os", "mode": "read-only" \| "workspace-write" \| "danger-full-access", "deny": string[] }` | `sandbox`、`sandboxDeny` |
+| `sandbox` | `{ "enabled": boolean, "kind": "local" \| "windows-low" \| "os", "access": "read-only" \| "workspace-write" \| "danger-full-access", "deny": string[] }` | `sandbox`、`sandboxDeny` |
 | `lsp` | `{ "enabled": boolean }` | `lsp` |
 | `goal` | `{ "enabled": boolean }` | `goal` |
 | `schedule` | `{ "enabled": boolean }` | `schedule` |
@@ -250,7 +250,7 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 - **不是每个行都读 config。** 能力开关行会读（`sandbox`、`compaction`、各布尔行、`plugins`、`environment`、`system-prompt`……），但选项本身是函数、凭证或入口级取值的行（`ask`、`search`、`approve`、`guard`、API key、`session`、`route`、`preset`）只走选项——JSON profile 表达不了它们。给这些行写 `compose` config 会被接受并忽略。
 - **行 config 的 schema 只是编辑器的。** `configSchema` 驱动 `--dump-config-schema`（补全/校验）；加载器不按它校验 `compose[].config`，行读字段时做类型检查、缺失或类型不对就回落 `input.options`。所以 compose config 里的拼写错误在挂载时表现为静默回落，而不是加载错误。
 - **重排可能破坏依赖。** 行是按依赖排序的（`fs-provider` 在 `tool-fs` 前、`subagents` 在 `delegate` 前）。`insert` 不做依赖检查：把 provider 挪到消费者后面会在挂载时失败。`disabled` 是唯一有文档化级联的情况——`delegate` 与 `team` 读 `subagents` 行的状态，删掉 `subagents` 也会带走这些工具。
-- **整行替换。** 能力行与 `compose` 里的 `config` 都是整行替换，没有深合并；只写 `mode` 的 compaction 行会回落到 `createHarness` 的缺省预算。
+- **整行替换。** 能力行与 `compose` 里的 `config` 都是整行替换，没有深合并；只写 `strategy` 的 compaction 行会回落到 `createHarness` 的缺省预算。
 - **缺省加载没有搜索路径。** 不给 `baseDir` 时 `loadBundles()` 用普通动态 `import` 解析名字，所以 bundle 必须是可解析的包名（workspace 里的 `@new-harness/bundle-*`）。装进 profile 目录的 bundle 由 `composeHarness()` 传 `profile.dir` 作 `baseDir` 来解析。没有排序权重——数组顺序就是挂载顺序。
 - **安装流是 npm 形状的。** `profile install` 在 profile 目录里跑一次 `npm install`；它不建依赖图、不与 workspace 去重、也不验证 bundle 的导出（那是下一次 `loadBundles()` 的事）。`profile sync` 同样只重放 profile 的 `package.json`：只在 `bundles` 里出现、从没写成依赖的 bundle 会被报成解析不到而不是被装上，sync 也不重跑 `engines.newHarness` 检查。`--pm pnpm` 透传但没被测试覆盖，corepack shim 可能尝试下载 pnpm。
 - **engines 是声明，不是硬契约。** 不写 `engines.newHarness` 按设计视为兼容（缺省 workspace bundle 都没声明），所以这个检查只能挡住“声明了不支持”的 bundle，不能把 bundle 钉在某个宿主 API 版本上。

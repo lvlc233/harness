@@ -58,7 +58,7 @@ None.
 ## Known Limitations and Deferred Work
 
 - **No OS isolation.** The sandbox seam is a policy gate; commands can still read and write outside the default cwd once a sandbox provider allows them.
-- **A sandbox provider is required.** With none mounted the provider refuses to run (`exitCode 126`); there is no "unchecked" mode.
+- **A sandbox provider is required.** With none mounted the provider refuses to run (`exitCode 126`); there is no "unchecked" path.
 - **No environment isolation.** The child inherits the host env.
 - **No PTY or stdin.**
 - **No process-tree cleanup guarantee.** Killing the shell may leave grandchildren.

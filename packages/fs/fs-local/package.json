@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/fs-local",
-  "description": "Local filesystem provider for @new-harness/fs, rooted at a directory with optional read-only mode",
+  "description": "Local filesystem provider for @new-harness/fs, rooted at a directory with optional read-only behavior",
   "version": "0.0.0",
   "private": true,
   "type": "module",

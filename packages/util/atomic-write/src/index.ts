@@ -22,7 +22,7 @@ import { basename, dirname, join } from 'node:path'
 /** `writeFileAtomic()` 的选项。 */
 export interface AtomicWriteOptions {
   /** 新 inode 的权限位（例如 `0o600`）；必填，让权限决策在每个调用点可见。 */
-  readonly mode: number
+  readonly permissions: number
 }
 
 /** `withFileLock()` 的选项。 */
@@ -69,8 +69,8 @@ export async function writeFileAtomic(
   data: string | Uint8Array,
   options: AtomicWriteOptions,
 ): Promise<void> {
-  if (!Number.isInteger(options.mode) || options.mode < 0 || options.mode > 0o777) {
-    throw new Error('writeFileAtomic mode must be an integer between 0 and 0o777')
+  if (!Number.isInteger(options.permissions) || options.permissions < 0 || options.permissions > 0o777) {
+    throw new Error('writeFileAtomic permissions must be an integer between 0 and 0o777')
   }
   const directory = dirname(path)
   await mkdir(directory, { recursive: true })
@@ -78,7 +78,7 @@ export async function writeFileAtomic(
   let renamed = false
   try {
     // `wx` 是安全边界：若临时路径上已被预埋符号链接，打开会失败而不是跟随。
-    const handle = await open(temp, 'wx', options.mode)
+    const handle = await open(temp, 'wx', options.permissions)
     try {
       await handle.writeFile(data)
     } finally {

@@ -12,22 +12,17 @@ import type {
   Mention,
   ModelInfo,
   Notification,
-  PermissionMode,
+  ApprovalPolicy,
   Project,
   Session,
   SettingsTab,
-  ThemeMode,
+  Appearance,
   Toast,
   ViewId,
   FileNode,
   Preferences,
   ServiceState,
 } from './types'
-import {
-  fileTreeSeed,
-  notificationSeed,
-  projectSeed,
-} from './seed'
 import { downloadText, uid } from './format'
 import {
   bindHarnessWorkspace,
@@ -41,6 +36,7 @@ import {
   listHarnessSessions,
   listHarnessWorkspaces,
   queueHarnessMessage,
+  readHarnessDirectory,
   readHarnessJobOutput,
   readHarnessServiceStatus,
   readHarnessSession,
@@ -49,7 +45,7 @@ import {
   respondToHarnessRequest,
   retryRun as requestRetryRun,
   selectHarnessModel,
-  setHarnessPlanMode,
+  setHarnessPlanning,
   startRun,
   steerHarnessMessage,
   streamRunUpdates,
@@ -72,19 +68,16 @@ const STORAGE_KEY = 'harness.workspace.v1'
 
 interface Persisted {
   version: number
-  theme: ThemeMode
+  theme: Appearance
   accent: AccentName
   density: Density
   motion: boolean
-  projects: Project[]
-  notifications: Notification[]
-  activeProjectId: string
   activeSessionId: string
   preferences: Preferences
 }
 
 interface UIState {
-  theme: ThemeMode
+  theme: Appearance
   accent: AccentName
   density: Density
   motion: boolean
@@ -117,7 +110,17 @@ interface UIState {
   jobsLoaded: boolean
   notifications: Notification[]
   activityBySession: Record<string, ActivityEvent[]>
+  /**
+   * 工作区文件树快照：从宿主 `/api/tree` 递归读取并截断，只读。
+   *
+   * 没有兜底数据：`filesLoaded` 区分“还没拉取”与“读到了空目录”，`filesError`
+   * 记录最近一次读取失败的原因。完整目录仍由 FilesView 逐层读。
+   */
   files: FileNode[]
+  /** 至少成功拉取过一次工作区目录。 */
+  filesLoaded: boolean
+  /** 最近一次工作区目录读取失败的原因；成功后清空。 */
+  filesError?: string
   openFiles: string[]
   activeFile: string | null
   fileProjectId: string | null
@@ -125,14 +128,14 @@ interface UIState {
   composerDraft: string
   composerAttachments: Attachment[]
   composerMentions: Mention[]
-  /** Hero composer settings; a real session owns its own model/effort/permission. */
+  /** Hero composer settings; a real session owns its own model/effort/approval policy. */
   draftModel: string
   draftEffort: Effort
-  draftPermission: PermissionMode
+  draftApprovalPolicy: ApprovalPolicy
   /** 下一条消息要创建的会话用哪个构成模式；空串表示服务端默认。 */
   draftMode: string
   /**
-   * Hero 首屏的计划模式草稿：没有会话时 `/plan` 只能记住它，等首条消息建好
+   * Hero 首屏的计划草稿：没有会话时 `/plan` 只能记住它，等首条消息建好
    * 会话后再写进会话头。
    */
   draftPlan: boolean
@@ -140,7 +143,7 @@ interface UIState {
   workspaces: Workspace[]
 
   connectHarness: () => Promise<void>
-  setTheme: (theme: ThemeMode) => void
+  setTheme: (theme: Appearance) => void
   setAccent: (accent: AccentName) => void
   setDensity: (density: Density) => void
   toggleMotion: () => void
@@ -180,6 +183,13 @@ interface UIState {
   answerQuestion: (questionId: string, answers: string[]) => void
   /** 拉取当前会话可见的后台任务（`/api/jobs`）。 */
   refreshJobs: () => Promise<void>
+  /**
+   * 重新读取当前工作区的文件树快照（`/api/tree`，递归有界、只读）。
+   *
+   * 供 palette 文件组、Composer @ 提及与 Inspector 工作区根目录使用；没有
+   * 工作区或读取失败时只置空并记录 `filesError`，不回落任何种子文件。
+   */
+  refreshFiles: () => Promise<void>
   /** 停止一个运行中的任务；历史任务会被宿主拒绝。 */
   killJob: (id: string) => Promise<void>
   /** 读一个任务的保留输出（绝对偏移，不消耗模型游标）。 */
@@ -229,10 +239,9 @@ const savedPreferences: Preferences = { ...defaultPreferences, ...(saved?.prefer
 
 const initialActiveSession =
   savedPreferences.restoreSession && saved?.activeSessionId ? saved.activeSessionId : ''
-const initialActiveProject =
-  saved?.activeProjectId && (saved?.projects ?? projectSeed).some((project) => project.id === saved.activeProjectId)
-    ? saved.activeProjectId
-    : projectSeed[0].id
+// 项目列表只来自宿主的 `/api/status`：刷新后由 connectHarness 重新拉取并选中
+// 真实工作区，不把上一次浏览器的项目快照（历史上还混着种子项目）当初始状态。
+const initialActiveProject = ''
 
 function deriveTitle(text: string) {
   const cleaned = text
@@ -327,6 +336,57 @@ function projectForWorkspace(workspace: Workspace, projects: Project[]): Project
       addedAt: Date.now(),
     }
   )
+}
+
+/**
+ * store.files 的目录快照上限。
+ *
+ * 这棵树只服务快速导航（palette、@ 提及、Inspector 根目录），不是完整索引：
+ * 深度 4 覆盖 `packages/<pkg>/src/*` 与常见 `apps/<app>/src/*`，超过上限先
+ * 截断；完整目录仍由 FilesView 逐层读 `/api/tree`。数量上限同时限制请求数
+ * 与内存（本仓库在跳过生成目录后约 1.2k 节点）。
+ */
+const FILE_TREE_MAX_DEPTH = 4
+const FILE_TREE_MAX_NODES = 2000
+
+/** 不进入的目录：隐藏目录、依赖/构建产物与临时目录，避免把快照撑爆。 */
+const FILE_TREE_SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', 'vendor', 'tmp'])
+
+function skipFileTreeDirectory(name: string) {
+  return name.startsWith('.') || FILE_TREE_SKIPPED_DIRS.has(name)
+}
+
+/**
+ * 从宿主 `/api/tree` 读一棵有界、只读的文件树。
+ *
+ * 每个目录一次请求，按 `/api/tree` 的顺序深度优先；不跟随符号链接，避免读到
+ * 工作区之外。返回单根节点（`path` 为空串），子节点顺序与宿主一致。
+ * @param workspaceId - 宿主工作区 id。
+ * @param signal - 取消信号。
+ * @returns 真实目录树；空目录返回 `children: []`。
+ */
+async function readWorkspaceFileTree(workspaceId: string, signal: AbortSignal): Promise<FileNode[]> {
+  let count = 0
+  const walk = async (dir: string, depth: number): Promise<FileNode[]> => {
+    const listing = await readHarnessDirectory(workspaceId, dir, signal)
+    const children: FileNode[] = []
+    for (const entry of listing.entries) {
+      if (count >= FILE_TREE_MAX_NODES) break
+      count += 1
+      const node: FileNode = {
+        id: entry.path,
+        name: entry.name,
+        path: entry.path,
+        type: entry.directory ? 'dir' : 'file',
+      }
+      if (entry.directory && !entry.link && depth < FILE_TREE_MAX_DEPTH && !skipFileTreeDirectory(entry.name)) {
+        node.children = await walk(entry.path, depth + 1)
+      }
+      children.push(node)
+    }
+    return children
+  }
+  return [{ id: '', name: '工作区', path: '', type: 'dir', children: await walk('', 0) }]
 }
 
 /** provider 目录里展开出来的模型；`name` 已经算好，重复 id 先到先得。 */
@@ -475,25 +535,25 @@ export const useUIStore = create<UIState>()((set, get) => {
   }
 
   /**
-   * 应用一次计划模式切换：有会话时走后端 API，没有会话时只记草稿。
+   * 应用一次计划切换：有会话时走后端 API，没有会话时只记草稿。
    *
    * `/plan` 命令本身不发给模型；这里只负责把状态写进会话头（下一次请求生效）
    * 并更新本地显示。失败时抛错，由调用方提示。
    * @param session - 当前活跃会话；Hero 首屏为 undefined。
-   * @param active - 是否激活计划模式。
+   * @param active - 是否激活计划。
    */
-  const applyPlanMode = async (session: Session | undefined, active: boolean): Promise<void> => {
+  const applyPlanning = async (session: Session | undefined, active: boolean): Promise<void> => {
     if (session === undefined) {
       set({ draftPlan: active })
       notify(
-        active ? '计划模式将在会话创建后开启' : '计划模式将在会话创建后保持关闭',
+        active ? '计划将在会话创建后开启' : '计划将在会话创建后保持关闭',
         'info',
       )
       return
     }
-    const applied = await setHarnessPlanMode(session.id, active)
-    patchSession(session.id, { planMode: applied })
-    notify(applied ? '计划模式已开启：先计划，批准后执行' : '计划模式已关闭', 'info')
+    const applied = await setHarnessPlanning(session.id, active)
+    patchSession(session.id, { planning: applied })
+    notify(applied ? '计划已开启：先计划，批准后执行' : '计划已关闭', 'info')
   }
 
   const setActivity = (sessionId: string, events: ActivityEvent[]) => {
@@ -524,7 +584,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         createdAt: chain.createdAt,
         updatedAt: Math.max(session.updatedAt, chain.updatedAt),
         lastEvent: chain.lastEvent,
-        permission: chain.permission,
+        approvalPolicy: chain.approvalPolicy,
         runChain: chain.runChain,
         runId: chain.latestRunId,
         runStartedAt: chain.status === 'running' ? (session.runStartedAt ?? Date.now()) : undefined,
@@ -669,7 +729,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     return workspace
   }
 
-  // The hero page has no session to own model/effort/permission, so those
+  // The hero page has no session to own model/effort/approval policy, so those
   // choices live here until the first message creates one.
   const resetDraftSettings = () => {
     const models = get().models
@@ -677,7 +737,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     set({
       draftModel: fallbackModel?.id ?? '',
       draftEffort: 'high',
-      draftPermission: 'ask',
+      draftApprovalPolicy: 'ask',
       draftMode: '',
       draftPlan: false,
     })
@@ -694,7 +754,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       baseMessages: ChatItem[]
       baseTokens: Session['tokens']
       baseContextUsed: number
-      permission: 'ask' | 'workspace' | 'full'
+      approvalPolicy: 'ask' | 'workspace' | 'full'
       effort: Effort
       model?: string
       /** 随消息发送的附件；图片引用会组装成 chat blocks。 */
@@ -709,7 +769,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       // 当前后端以会话承载多轮：继续对话直接发 /api/chat，不再为每次追加
       // 单独创建/续跑一个服务端运行。runChain 仍记录本页面追加的本地运行。
       const created = await startRun(workspace, prompt, {
-        permission: settings.permission,
+        approvalPolicy: settings.approvalPolicy,
         reasoningEffort: settings.effort,
         sessionId: current.id,
         model: settings.model ?? (current.model || undefined),
@@ -766,6 +826,11 @@ export const useUIStore = create<UIState>()((set, get) => {
     if (state.activeSessionId === sessionId && !next) resetDraftSettings()
   }
 
+  // 每次 refreshFiles 递增：项目切换后，旧请求回来时只丢弃，不覆盖新工作区。
+  let filesRequest = 0
+  // 当前在飞的目录请求；下一次 refresh 先取消它，避免继续扫旧工作区。
+  let filesAbort: AbortController | undefined
+
   return {
     theme: saved?.theme ?? 'dark',
     accent: saved?.accent ?? 'ember',
@@ -784,15 +849,20 @@ export const useUIStore = create<UIState>()((set, get) => {
     settingsTab: 'general',
     notificationsOpen: false,
     toasts: [],
-    projects: saved?.projects ?? projectSeed,
+    // 项目来自宿主：`connectHarness` 拉 `/api/status` 的 cwd 后填充，之前为空。
+    projects: [],
     sessions: [],
     models: [],
     // 任务只来自 `/api/jobs`；初始为空，任务页自己拉取。
     jobs: [],
     jobsLoaded: false,
-    notifications: saved?.notifications ?? notificationSeed,
+    // 通知只来自真实运行事件（审批、提问、任务完成等）；没有后端通知源，
+    // 初始为空，通知浮层显示“没有通知”。
+    notifications: [],
     activityBySession: {},
-    files: fileTreeSeed,
+    // 文件树由 `refreshFiles` 从 `/api/tree` 读取；初始空数组 = 空态。
+    files: [],
+    filesLoaded: false,
     openFiles: [],
     activeFile: null,
     fileProjectId: null,
@@ -802,7 +872,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     composerMentions: [],
     draftModel: '',
     draftEffort: 'high',
-    draftPermission: 'ask',
+    draftApprovalPolicy: 'ask',
     draftMode: '',
     draftPlan: false,
     service: { status: 'connecting', model: '' },
@@ -847,8 +917,15 @@ export const useUIStore = create<UIState>()((set, get) => {
           const project = projectForWorkspace(workspace, projects)
           if (!projects.some((entry) => entry.id === project.id)) projects = [...projects, project]
         }
-        return { workspaces, projects }
+        // 首个真实工作区到达前 activeProjectId 是空串：这里补选，首屏输入框
+        // 才不会因为“没有可用工作区”发不出第一条消息。
+        const activeProjectId = projects.some((entry) => entry.id === state.activeProjectId)
+          ? state.activeProjectId
+          : (projects[0]?.id ?? '')
+        return { workspaces, projects, activeProjectId }
       })
+      // 真实工作区一到就补文件树快照；失败只记 filesError，界面显示空态。
+      void get().refreshFiles()
 
       const loaded: Array<{ session: Session; activities: ActivityEvent[] }> = []
       for (const workspace of workspaces) {
@@ -889,8 +966,8 @@ export const useUIStore = create<UIState>()((set, get) => {
               // 上一次运行留下的历史 header。
               model: summary.selection?.model ?? chain?.model ?? fallbackModel?.id ?? '',
               effort: effortOf(summary.selection?.reasoningEffort) ?? chain?.effort ?? 'high',
-              permission: chain?.permission ?? 'ask',
-              planMode: summary.plan === true,
+              approvalPolicy: chain?.approvalPolicy ?? 'ask',
+              planning: summary.plan === true,
               ...(summary.mode === undefined ? {} : { mode: summary.mode }),
               ...(summary.skeleton === undefined ? {} : { skeleton: summary.skeleton }),
               tokens: chain?.tokens ?? { input: 0, output: 0 },
@@ -963,7 +1040,13 @@ export const useUIStore = create<UIState>()((set, get) => {
         sidebarOpen: window.innerWidth <= 960 ? false : state.sidebarOpen,
       })),
     setActiveProject: (projectId) => {
-      set({ activeProjectId: projectId })
+      if (get().activeProjectId !== projectId) {
+        // 换工作区先清掉旧快照，避免把上一个项目的文件树当成新的。
+        set({ activeProjectId: projectId, files: [], filesLoaded: false, filesError: undefined })
+        void get().refreshFiles()
+      } else {
+        set({ activeProjectId: projectId })
+      }
       const sessions = get().sessions.filter((session) => session.projectId === projectId)
       const latest = sessions.sort((a, b) => b.updatedAt - a.updatedAt)[0]
       // Switching workspaces never creates a session; with no history the chat
@@ -979,12 +1062,17 @@ export const useUIStore = create<UIState>()((set, get) => {
       }
       const session = get().sessions.find((entry) => entry.id === sessionId)
       if (!session) return
+      const projectChanged = get().activeProjectId !== session.projectId
       set({
         activeSessionId: sessionId,
         activeProjectId: session.projectId,
         view: 'chat',
         paletteOpen: false,
       })
+      if (projectChanged) {
+        set({ files: [], filesLoaded: false, filesError: undefined })
+        void get().refreshFiles()
+      }
       set((state) => ({
         sessions: state.sessions.map((entry) =>
           entry.id === sessionId ? { ...entry, unread: false } : entry,
@@ -1184,14 +1272,14 @@ export const useUIStore = create<UIState>()((set, get) => {
       const planCommand = planCommandOf(requested)
       if (planCommand !== undefined) {
         if (planCommand.kind === 'message') {
-          // `/plan <message>`：命令本身不发给模型；先切模式，再把剩余正文按普通
+          // `/plan <message>`：命令本身不发给模型；先切到计划，再把剩余正文按普通
           // 消息提交（附件与 @ 引用照常跟着这条消息走）。
           set({ composerDraft: planCommand.message })
           void (async () => {
             try {
-              await applyPlanMode(session, true)
+              await applyPlanning(session, true)
             } catch (error) {
-              notify(`计划模式没有切换：${error instanceof Error ? error.message : String(error)}`, 'error')
+              notify(`计划没有切换：${error instanceof Error ? error.message : String(error)}`, 'error')
               return
             }
             get().sendMessage()
@@ -1200,8 +1288,8 @@ export const useUIStore = create<UIState>()((set, get) => {
         }
         const attachmentCount = state.composerAttachments.length + state.composerMentions.length
         set({ composerDraft: '' })
-        void applyPlanMode(session, planCommand.kind === 'on').catch((error) => {
-          notify(`计划模式没有切换：${error instanceof Error ? error.message : String(error)}`, 'error')
+        void applyPlanning(session, planCommand.kind === 'on').catch((error) => {
+          notify(`计划没有切换：${error instanceof Error ? error.message : String(error)}`, 'error')
         })
         if (attachmentCount > 0) notify('附件不会随 /plan 发送，已留在输入框', 'info')
         return
@@ -1316,9 +1404,9 @@ export const useUIStore = create<UIState>()((set, get) => {
         const defaultModel = state.models.find((entry) => entry.isDefault) ?? state.models[0]
         const draftModel = state.draftModel || defaultModel?.id || ''
         const draftEffort = state.draftEffort
-        const draftPermission = state.draftPermission
-        const permission: 'ask' | 'workspace' | 'full' =
-          draftPermission === 'full' ? 'full' : draftPermission === 'auto' ? 'workspace' : 'ask'
+        const draftApprovalPolicy = state.draftApprovalPolicy
+        const approvalPolicy: 'ask' | 'workspace' | 'full' =
+          draftApprovalPolicy === 'full' ? 'full' : draftApprovalPolicy === 'auto' ? 'workspace' : 'ask'
         void (async () => {
           try {
             const workspace = await resolveWorkspace(project)
@@ -1344,13 +1432,13 @@ export const useUIStore = create<UIState>()((set, get) => {
                 )
               }
             }
-            // Hero 首条消息：把草稿里的计划模式写成会话状态，再从这一轮起生效。
+            // Hero 首条消息：把草稿里的计划写成会话状态，再从这一轮起生效。
             if (state.draftPlan) {
               try {
-                await setHarnessPlanMode(detail.id, true)
+                await setHarnessPlanning(detail.id, true)
               } catch (error) {
                 notify(
-                  `计划模式没有生效：${error instanceof Error ? error.message : String(error)}`,
+                  `计划没有生效：${error instanceof Error ? error.message : String(error)}`,
                   'error',
                 )
               }
@@ -1368,8 +1456,8 @@ export const useUIStore = create<UIState>()((set, get) => {
               changes: [],
               model: draftModel,
               effort: draftEffort,
-              permission: draftPermission,
-              planMode: state.draftPlan,
+              approvalPolicy: draftApprovalPolicy,
+              planning: state.draftPlan,
               ...(state.draftMode === '' ? {} : { mode: state.draftMode }),
               tokens: { input: 0, output: 0 },
               contextUsed: 0,
@@ -1392,7 +1480,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               baseMessages: [userItem],
               baseTokens: { input: 0, output: 0 },
               baseContextUsed: 0,
-              permission,
+              approvalPolicy,
               effort: draftEffort,
               model: draftModel || undefined,
               attachments,
@@ -1412,8 +1500,8 @@ export const useUIStore = create<UIState>()((set, get) => {
       const baseMessages: ChatItem[] = [...session.messages, userItem]
       const baseTokens = { ...session.tokens }
       const baseContextUsed = session.contextUsed
-      const permission: 'ask' | 'workspace' | 'full' =
-        session.permission === 'full' ? 'full' : session.permission === 'auto' ? 'workspace' : 'ask'
+      const approvalPolicy: 'ask' | 'workspace' | 'full' =
+        session.approvalPolicy === 'full' ? 'full' : session.approvalPolicy === 'auto' ? 'workspace' : 'ask'
       const effort = session.effort
 
       updateSession(session.id, (entry) => ({
@@ -1430,7 +1518,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         baseMessages,
         baseTokens,
         baseContextUsed,
-        permission,
+        approvalPolicy,
         effort,
         attachments,
       })
@@ -1696,6 +1784,34 @@ export const useUIStore = create<UIState>()((set, get) => {
         })
       }
     },
+    refreshFiles: async () => {
+      const request = ++filesRequest
+      const state = get()
+      const project = state.projects.find((entry) => entry.id === state.activeProjectId)
+      const workspace = project ? findProjectWorkspace(project, state.workspaces) : undefined
+      if (!workspace) {
+        // 没有绑定工作区时清空而不是保留旧目录；界面显示空态/未绑定提示。
+        filesAbort?.abort()
+        filesAbort = undefined
+        set({ files: [], filesLoaded: true, filesError: '尚未绑定工作区' })
+        return
+      }
+      filesAbort?.abort()
+      const controller = new AbortController()
+      filesAbort = controller
+      try {
+        const tree = await readWorkspaceFileTree(workspace.id, controller.signal)
+        if (request !== filesRequest) return
+        set({ files: tree, filesLoaded: true, filesError: undefined })
+      } catch (error) {
+        if (request !== filesRequest) return
+        set({
+          files: [],
+          filesLoaded: true,
+          filesError: error instanceof Error ? error.message : String(error),
+        })
+      }
+    },
     killJob: async (id) => {
       const sessionId = get().activeSessionId
       try {
@@ -1820,6 +1936,10 @@ export const useUIStore = create<UIState>()((set, get) => {
 // an in-flight run does not cause a write on every token.
 let saveTimer: number | undefined
 
+// Persist only browser-owned preferences. Projects and notifications are not
+// durable client facts: projects come from the host's `/api/status`, and
+// notifications only accrue from real run events in this tab, so keeping them
+// in localStorage would resurrect stale/seed-era data after a reload.
 function persistWorkspace() {
   const state = useUIStore.getState()
   const snapshot: Persisted = {
@@ -1828,16 +1948,13 @@ function persistWorkspace() {
     accent: state.accent,
     density: state.density,
     motion: state.motion,
-    projects: state.projects,
-    notifications: state.notifications,
-    activeProjectId: state.activeProjectId,
     activeSessionId: state.activeSessionId,
     preferences: state.preferences,
   }
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot))
   } catch {
-    // Quota errors are non-fatal for the demo workspace.
+    // Quota errors are non-fatal for the workspace preferences.
   }
 }
 

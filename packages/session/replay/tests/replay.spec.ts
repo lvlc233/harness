@@ -99,7 +99,7 @@ function twoTurnSession(): RecordEvent[] {
 test('1) 正常两轮：每步请求都重建出来，报告 ok 且 check 顺序固定', () => {
   const report = buildReplay(twoTurnSession(), { sessionId: 'demo' })
   assert.equal(report.sessionId, 'demo')
-  assert.equal(report.mode, 'verify')
+  assert.equal(report.verification, 'verify')
   assert.equal(report.ok, true)
   assert.equal(report.turns.length, 2)
   assert.equal(report.requests.length, 3)
@@ -306,7 +306,7 @@ test('8) verifySession 读真实 JSONL 文件，结果与纯函数一致', async
 test('9) renderReplay 的文本报告：摘要、每步请求、checks 与 degraded', () => {
   const report = buildReplay(twoTurnSession(), { sessionId: 'demo' })
   assert.deepEqual(renderReplay(report).split('\n'), [
-    'replay demo  mode=verify  ok=true  turns=2  requests=3  checks=5',
+    'replay demo  verification=verify  ok=true  turns=2  requests=3  checks=5',
     'turn 1  input="do it"  steps=2  outcome=completed',
     '  step 1  model=deepseek-chat  messages=2  tools=1 [read]  header=yes',
     '  step 2  model=deepseek-chat  messages=4  tools=1 [read]  header=yes',
@@ -326,7 +326,7 @@ test('9) renderReplay 的文本报告：摘要、每步请求、checks 与 degra
     event(0, 'user/message', { content: 'hi' }),
     event(1, 'assistant/message', { content: 'hello' }),
   ], { sessionId: 'old' }))
-  assert.match(legacy, /^replay old {2}mode=verify {2}ok=false/)
+  assert.match(legacy, /^replay old {2}verification=verify {2}ok=false/)
   assert.match(legacy, /turn 1 {2}input="hi"/)
   assert.match(legacy, /FAIL {2}request\/rebuild/)
   assert.match(legacy, /FAIL {2}turn\/closed/)

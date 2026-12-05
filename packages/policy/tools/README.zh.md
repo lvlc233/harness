@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/tool-policy` 为 `ctx.tools.use()` 构建 `ToolGuard`。`createToolPolicy({ allow, deny, fallback })` 先查 deny，再查 allow，最后用 fallback（默认 `deny`）。`readOnlyToolPolicy()` 允许只读工具集，拒绝其它所有工具，包括 MCP 这类未知工具。
+`@new-harness/tool-policy` 为 `ctx.tools.use()` 构建 `ToolGuard`。`createToolPolicy({ allow, deny, fallback })` 先查 deny，再查 allow，最后用 fallback（默认 `deny`）。`readOnlyToolsPolicy()` 允许只读工具集，拒绝其它所有工具，包括 MCP 这类未知工具。
 
 ## Table of Contents
 
@@ -26,16 +26,16 @@ kind: "package-reference"
 ## Use this package
 
 ```text
-import { readOnlyToolPolicy } from '@new-harness/tool-policy'
+import { readOnlyToolsPolicy } from '@new-harness/tool-policy'
 import { createHarness } from '@new-harness/base'
 
-const harness = await createHarness({ guard: readOnlyToolPolicy() })
+const harness = await createHarness({ guard: readOnlyToolsPolicy() })
 ```
 
 CLI：
 
 ```sh
-npm run chat -- --read-only
+npm run chat -- --read-only-tools
 ```
 
 ## Understand the implementation
@@ -65,7 +65,7 @@ npm run chat -- --read-only
 
 - **只看名字。** 不检查路径、参数或命令。
 - **只读列表固定。** 新增只读工具需要手动加入 `READ_ONLY_TOOLS`。
-- **只读模式下 MCP 工具被拒绝。** 预设不认识它们。
+- **只读工具策略下 MCP 工具被拒绝。** 预设不认识它们。
 - **没有按轮策略。** 除非宿主替换，守卫在 harness 生命周期内固定。
 - **不是沙箱。** 被允许的工具仍然可以做它实现里的任何事。
 

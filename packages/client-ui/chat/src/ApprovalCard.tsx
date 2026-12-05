@@ -48,7 +48,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
           <div className="approval-title">{approval.title}</div>
           <div className="approval-sub">
             <span className="chip" data-tone={tone} style={{ height: 18 }}>
-              {isPlan ? '计划模式' : approval.risk === 'high' ? '高风险' : approval.risk === 'medium' ? '需确认' : '低风险'}
+              {isPlan ? '计划' : approval.risk === 'high' ? '高风险' : approval.risk === 'medium' ? '需确认' : '低风险'}
             </span>
             <span className="mono">{isPlan ? 'plan' : approval.toolKind}</span>
             <span>{isPlan ? '批准后才开始执行' : '需要你的批准'}</span>
@@ -78,7 +78,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
               approval.risk === 'high' ? '高' : approval.risk === 'medium' ? '中' : '低'
             } · 范围 本次运行`}
             {'\n'}
-            环境 本地工作区 · 写入与网络遵循当前权限模式
+            环境 本地工作区 · 写入与网络遵循当前审批策略
           </div>
         )}
       </div>

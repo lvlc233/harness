@@ -53,7 +53,7 @@ function providerName(ctx: Context, name: string): string | undefined {
   return service?.constructor.name
 }
 
-test('1) rows 的 sandbox config 压过 --sandbox flag，subprocess 跟着同一个模式', async () => {
+test('1) rows 的 sandbox config 压过 --sandbox flag，subprocess 跟着同一个文件访问级别', async () => {
   const { cwd, dataHome, profile } = await profileDirs([{ id: 'sandbox', config: { enabled: false } }])
   const harness = await createHarness({
     cwd,
@@ -65,7 +65,7 @@ test('1) rows 的 sandbox config 压过 --sandbox flag，subprocess 跟着同一
   try {
     // 行 config 写了 enabled: false：不挂 sandbox provider。
     assert.equal(harness.ctx.get('sandbox'), undefined)
-    // subprocess 行只读入口选项；它必须看到同一个生效模式，否则会起低完整性进程。
+    // subprocess 行只读入口选项；它必须看到同一个生效访问级别，否则会起低完整性进程。
     assert.equal(providerName(harness.ctx, 'subprocess'), 'LocalSubprocessProvider')
   } finally {
     await harness.dispose()
@@ -149,7 +149,7 @@ test('5) 默认 profile 的挂载行集合与顺序是契约', async () => {
     'tool-policy',
     'agent',
     'agent-loop',
-    'plan-mode',
+    'planning',
     'llm-providers',
     'fs-provider',
     'fs-observation',

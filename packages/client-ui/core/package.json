@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/client-ui-core",
-  "description": "Shared UI state, types, formatting, session adapters and demo seeds for the Harness workspace client",
+  "description": "Shared UI state, types, formatting, session adapters and empty-state suggestions for the Harness workspace client",
   "version": "0.0.0",
   "private": true,
   "type": "module",

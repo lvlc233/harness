@@ -231,7 +231,7 @@ export function CommandPalette() {
               <X size={13} />
             </button>
           ) : (
-            <span className="palette-mode mono">{modKey('K')}</span>
+            <span className="palette-key mono">{modKey('K')}</span>
           )}
         </div>
 

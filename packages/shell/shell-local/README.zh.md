@@ -58,7 +58,7 @@ new LocalShellProvider(ctx, { cwd: process.cwd(), timeoutMs: 120_000 })
 ## Known Limitations and Deferred Work
 
 - **没有 OS 隔离。** sandbox seam 是策略门；一旦 provider 放行，命令仍可读写默认 cwd 之外。
-- **必须有 sandbox provider。** 没有挂载时 provider 拒绝执行（`exitCode 126`），没有「不检查」的模式。
+- **必须有 sandbox provider。** 没有挂载时 provider 拒绝执行（`exitCode 126`），没有「不检查」的路径。
 - **没有环境隔离。** 子进程继承宿主环境。
 - **没有 PTY 或 stdin。**
 - **不保证清理进程树。** kill shell 后可能留下孙进程。

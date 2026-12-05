@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/record` 提供 `ctx.records`：一个 `RecordStore` 服务，拥有活跃的 `Record`，以及所有 record 共享的一张 projection 表。一条 record 是只追加的日志，里面的 event 经过校验且不可变，`seq` 连续无洞；每个 event 的负载都会被深拷贝并冻结，所以调用方事后怎么改都改不了已提交的历史。同一条日志通过按类型注册的 projection 派生出模型可见消息，把被替换的区间从派生表面隐藏掉而不删除它们，还能 fork 出一条独立子 record 复制某段前缀。`user/message` 事件也可以带内容块，projection 会保留它们：带图片或文件的一轮用户输入把附件交给派生历史，而不是压成一句说明。图片块存的是 `ImageAttachmentRef`，文件块存的是 `FileAttachmentRef`，都不是 base64 或文件字节：`appendUserMessage()` 在提交 event 之前通过 `ctx.attachments` 把内联图片归一成引用，并校验文件引用（文件没有字节输入形状）。本包只在内存里存东西，不认识 agent、loop 或提供方。挂载服务只注册 `ctx.records`，不创建任何 record。
+`@new-harness/record` 提供 `ctx.records`：一个 `RecordStore` 服务，拥有活跃的 `Record`，以及所有 record 共享的一张 projection 表。一条 record 是只追加的日志，里面的 event 经过校验且不可变，`seq` 连续无洞；每个 event 的负载都会被深拷贝并冻结，所以调用方事后怎么改都改不了已提交的历史。同一条日志通过按类型注册的 projection 派生出模型可见消息，把被替换的区间从派生表面隐藏掉而不删除它们，还能 fork 出一条独立子 record 复制某段前缀。`user/message` 事件也可以带内容块，projection 会保留它们：带图片或文件的一轮用户输入把附件交给派生历史，而不是压成一句说明。图片块存的是 `ImageAttachmentRef`，文件块存的是 `FileAttachmentRef`，都不是 base64 或文件字节：`appendUserMessage()` 只接受已存储的引用，内联图片在提交前即被拒绝；它还会校验文件引用（文件没有字节输入形状）。本包只在内存里存东西，不认识 agent、loop 或提供方。挂载服务只注册 `ctx.records`，不创建任何 record。
 
 ## 目录
 
@@ -88,7 +88,7 @@ const messages: readonly Message[] = record.deriveMessages()
 | `assistant/message`（可选 `usage { inputTokens, outputTokens }` 与 `blocks`） | `{ role: 'assistant', content }`，event 带 `toolCalls` 与 `blocks` 时一并带上 |
 | `tool/result`（可选 `blocks`） | `{ role: 'tool', callId, content }`，event 带 `isError` 时补 `isError: true`，带 `blocks` 时一并带上 |
 
-`user/message` 事件可以在 `content` 旁边带 `blocks`：事件的 `content` 是拼平的文本（标题、检索与旧读取方用它），`blocks` 保留有序的块，让图片与文件能在派生后留下。每块是 `{ type: 'text', text }`、`{ type: 'image', attachment }` 或 `{ type: 'file', attachment }`，`attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef` / `FileAttachmentRef`；日志只存引用，不存 base64 或文件字节。图片没有内联写入路径：先用 `ctx.attachments.put()` 存好字节，再把得到的引用交给 `appendUserMessage()`。文件同样只接受 `ctx.attachments.putFile()` 产出的完整引用，半截引用会被拒绝。
+`user/message` 事件可以在 `content` 旁边带 `blocks`：事件的 `content` 是拼平的文本（标题、检索与旧读取方用它），`blocks` 保留有序的块，让图片与文件能在派生后留下。每块是 `{ type: 'text', text }`、`{ type: 'image', attachment }` 或 `{ type: 'file', attachment }`，`attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef` / `FileAttachmentRef`；事件里存的是引用，不存 base64 或文件字节。图片没有内联写入路径：先用 `ctx.attachments.put()` 存好字节，再把得到的引用交给 `appendUserMessage()`。文件同样只接受 `ctx.attachments.putFile()` 产出的完整引用，半截引用会被拒绝。
 
 `user/message` 还可以带 `source` 标签，记录这条提示词从哪里来：用户直接输入通常省略，排队执行是 `queue`，运行中注入当前轮是 `steer`。`source` 只供历史与审计读取；派生消息和模型请求不受它影响，旧日志没有该字段时形状不变。
 
@@ -107,7 +107,7 @@ await record.appendUserMessage({
 // deriveMessages(): [{ role: 'user', content: '这张图里是什么？', blocks: [...] }]
 ```
 
-把内联图片交给同步 `append()` 会抛错并点名 `appendUserMessage()`；交给 `appendUserMessage()` 会以 `inline base64 is no longer accepted` 拒绝（先存引用）。`tool/result` 与 `assistant/message` 也只接受只带引用的 `blocks`（例如工具返回的图片引用），写内联图片块同样被拒绝。只带引用的块在写入时不需要服务，因此派生历史可以原样写回。内联图片块已不属于事件形状。
+把内联图片交给同步 `append()` 会抛错并点名 `appendUserMessage()`；交给 `appendUserMessage()` 会以 `inline base64 is no longer accepted` 拒绝（先存引用）。`tool/result` 与 `assistant/message` 也只接受只带引用的 `blocks`（例如工具返回的图片引用），写内联图片块同样被拒绝。只带引用的块在写入时不需要服务，因此派生历史可以原样写回。内联图片块已不属于事件形状，本包也不会写入新的内联块；旧版本写下的日志若已带内联块，projection 会原样透传 `blocks`，派生时保持不变。
 
 ### 覆盖 projection
 
@@ -273,7 +273,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 
 ### 模型看到什么
 
-可能是派生的那个数组，而且只能经由调用方。一条派生 `Message` 带 `role` 与 `content`；user 消息还可能带 `blocks`（文本加图片附件引用），assistant 消息可能带 `toolCalls`（`callId`、`name`、`arguments`），tool 消息带 `callId` 与可选的 `isError`。record 不加系统提示词、不加封装、不加编号、不在消息之间加分隔：派生数组就是按 `seq` 顺序投影出来的 event。被 `surface: 'replace'` 隐藏的 event，正是模型看不到的那些。
+可能是派生的那个数组，而且只能经由调用方。一条派生 `Message` 带 `role` 与 `content`；user 消息还可能带 `blocks`（文本加已存储的图片引用；旧日志里的内联块原样透传），assistant 消息可能带 `toolCalls`（`callId`、`name`、`arguments`），tool 消息带 `callId` 与可选的 `isError`。record 不加系统提示词、不加封装、不加编号、不在消息之间加分隔：派生数组就是按 `seq` 顺序投影出来的 event。被 `surface: 'replace'` 隐藏的 event，正是模型看不到的那些。
 
 ### Token 影响
 

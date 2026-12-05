@@ -32,7 +32,7 @@ export interface Terminal {
    */
   write(text: string): void
   /**
-   * 进入全屏交互模式：alternate screen、隐藏光标、raw mode。
+   * 进入全屏交互：alternate screen、隐藏光标、raw mode。
    */
   enter(): void
   /**
@@ -177,7 +177,7 @@ export class RealTerminal implements Terminal {
   }
 
   /**
-   * 进入全屏交互模式；stdin 或 stdout 不是 TTY、或平台不支持 raw mode 时抛出
+   * 进入全屏交互；stdin 或 stdout 不是 TTY、或平台不支持 raw mode 时抛出
    * 明确错误，并把已经写出的全屏转义恢复掉。
    */
   enter(): void {

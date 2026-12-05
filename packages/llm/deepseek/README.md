@@ -204,7 +204,7 @@ The body is built once per call; nothing is cached between calls and no connecti
 
 ### SSE reading
 
-`sseData()` reads the response body through a `TextDecoder` in streaming mode, keeps a buffer, normalizes `\r`, and cuts complete events on a blank line. Within an event it keeps only lines starting with `data:`, slices the five-character prefix, trims the rest, and joins a multi-line data field with newlines. The reader lock is released in a `finally`, so an abandoned or failed read does not leak the stream.
+`sseData()` reads the response body through a `TextDecoder` in streaming reads, keeps a buffer, normalizes `\r`, and cuts complete events on a blank line. Within an event it keeps only lines starting with `data:`, slices the five-character prefix, trims the rest, and joins a multi-line data field with newlines. The reader lock is released in a `finally`, so an abandoned or failed read does not leak the stream.
 
 ### Tool-call assembly
 

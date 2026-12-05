@@ -27,13 +27,13 @@ export type { ModelSelection }
 
 /** 一次计划评审请求：待评审的完整计划文本。 */
 export interface PlanReviewRequest {
-  /** 模型通过 `exit_plan_mode` 交出的计划（markdown）。 */
+  /** 模型通过 `exit_plan` 交出的计划（markdown）。 */
   readonly plan: string
 }
 
 /** 一次计划评审的决定。 */
 export interface PlanReviewDecision {
-  /** 是否批准；批准即离开计划模式。 */
+  /** 是否批准；批准即离开计划。 */
   readonly approved: boolean
   /** 拒绝时附带的修改意见；模型会在下一条消息里看到。 */
   readonly feedback?: string
@@ -42,7 +42,7 @@ export interface PlanReviewDecision {
 /**
  * 计划评审通道：入口（CLI 的终端提问、Web 的审批弹层）提供的唯一人工出口。
  *
- * 没有这个通道时 `exit_plan_mode` 一律失败关闭，不自动通过。
+ * 没有这个通道时 `exit_plan` 一律失败关闭，不自动通过。
  */
 export type PlanReviewer = (request: PlanReviewRequest) => Promise<PlanReviewDecision>
 
@@ -71,11 +71,11 @@ export interface ComposeState {
   /** 会话恢复或显式选项解析出的 preset；没有时为 undefined。 */
   preset?: Preset
   /**
-   * 会话头恢复出来的计划模式状态；`session` 行写入。
+   * 会话头恢复出来的计划状态；`session` 行写入。
    *
-   * 只有 `resume` 到一个进入过计划模式的会话时才为 true。
+   * 只有 `resume` 到一个进入过计划的会话时才为 true。
    */
-  planMode?: boolean
+  planning?: boolean
   /**
    * 会话头恢复出来的 token 预算；`session` 行写入。
    *
@@ -201,7 +201,7 @@ export interface HarnessOptions {
   readonly schedule?: boolean
   /** 是否注册 feedback 工具；默认 true。 */
   readonly feedback?: boolean
-  /** 可选的工具执行前守卫（只读模式等）。 */
+  /** 可选的工具执行前守卫（只读工具等）。 */
   readonly guard?: ToolGuard
   /** 是否启动 <home>/mcp.json 里的 MCP 服务器；默认 true。 */
   readonly mcp?: boolean
@@ -221,10 +221,10 @@ export interface HarnessOptions {
    */
   readonly approve?: ShellApprover
   /**
-   * 计划评审通道；没有时 `exit_plan_mode` 一律失败关闭。
+   * 计划评审通道；没有时 `exit_plan` 一律失败关闭。
    *
-   * 计划模式本身不强制任何工具面，退出只能由人批准或拒绝：CLI 用终端提问，
-   * Web 用审批弹层，测试注入替身。省略时模型仍能进入计划模式，但无法经评审
+   * 计划本身不强制任何工具面，退出只能由人批准或拒绝：CLI 用终端提问，
+   * Web 用审批弹层，测试注入替身。省略时模型仍能进入计划，但无法经评审
    * 退出（只能由用户 `/plan off`）。
    */
   readonly reviewPlan?: PlanReviewer

@@ -64,7 +64,7 @@ interface Fixture {
 
 /**
  * 起一个工作区快照测试夹具。
- * @param options - 审批模式、排除目录与大小上限。
+ * @param options - 审批策略、排除目录与大小上限。
  * @returns 夹具。
  */
 async function boot(options: {
@@ -163,7 +163,7 @@ test('1) create → 修改 → diff → restore：默认保留快照后新增的
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
       schemaVersion: number
       root: string
-      files: { path: string; sha256: string; size: number; mode: number }[]
+      files: { path: string; sha256: string; size: number; permissions: number }[]
     }
     assert.equal(manifest.schemaVersion, 1)
     assert.deepEqual(manifest.files.map((file) => file.path), ['a.txt', 'sub/b.txt'])

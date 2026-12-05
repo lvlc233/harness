@@ -42,7 +42,7 @@ const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Settings2; titl
   { id: 'appearance', label: '外观', icon: Palette, title: '外观', description: '主题、强调色、信息密度与动效。' },
   { id: 'models', label: '模型', icon: Cpu, title: '模型', description: '本地服务提供的模型目录，只读展示。' },
   { id: 'budget', label: '预算', icon: Gauge, title: '会话预算', description: '当前会话的 token 预算与累计用量；只影响活动会话。' },
-  { id: 'modes', label: '模式', icon: Blocks, title: '构成模式', description: '选择或编辑 Agent 的运行骨架；内置模式可被同名文件覆盖。' },
+  { id: 'modes', label: '构成模式', icon: Blocks, title: '构成模式', description: '选择或编辑 Agent 的运行骨架；内置模式可被同名文件覆盖。' },
   { id: 'permissions', label: '权限与沙箱', icon: Shield, title: '权限与沙箱', description: '决定 Harness 可以执行什么，以及何时需要你的批准。' },
   { id: 'shortcuts', label: '快捷键', icon: Keyboard, title: '键盘快捷键', description: '不用离开键盘就能完成的操作。' },
   { id: 'data', label: '数据', icon: Database, title: '数据与存储', description: '服务存储、浏览器本地状态与导出。' },
@@ -250,7 +250,7 @@ function GeneralSection() {
             label="恢复上次会话"
           />
         </SettingRow>
-        <SettingRow title="发送前确认计划" description="开启计划模式时，先审阅计划再开始执行；关闭则生成计划后直接执行。">
+        <SettingRow title="发送前确认计划" description="开启计划时，先审阅计划再开始执行；关闭则生成计划后直接执行。">
           <Switch
             checked={preferences.confirmPlan}
             onChange={(value) => setPreference('confirmPlan', value)}
@@ -369,7 +369,7 @@ function AppearanceSection() {
 
       <section className="settings-card">
         <h3>密度与动效</h3>
-        <SettingRow title="信息密度" description="紧凑模式缩小行高与留白，适合长时间工作。">
+        <SettingRow title="信息密度" description="紧凑布局缩小行高与留白，适合长时间工作。">
           <div className="segmented">
             <button type="button" data-active={density === 'compact'} onClick={() => setDensity('compact')}>
               紧凑
@@ -927,7 +927,7 @@ function PermissionsSection() {
   const preferences = useUIStore((state) => state.preferences)
   const setPreference = useUIStore((state) => state.setPreference)
   const session = sessions.find((entry) => entry.id === activeSessionId)
-  const fullAccess = session?.permission === 'full'
+  const fullAccess = session?.approvalPolicy === 'full'
 
   const options = [
     { id: 'ask' as const, label: '每次询问', desc: '所有命令与写入前都停下来等待批准。最安全，也最慢。', icon: Shield },
@@ -938,7 +938,7 @@ function PermissionsSection() {
   return (
     <div className="settings-stack">
       <section className="settings-card">
-        <h3>当前会话的权限模式</h3>
+        <h3>当前会话的审批策略</h3>
         <div className="permission-options">
           {options.map((option) => {
             const Icon = option.icon
@@ -946,7 +946,7 @@ function PermissionsSection() {
               <div
                 key={option.id}
                 className="permission-option"
-                data-active={session?.permission === option.id}
+                data-active={session?.approvalPolicy === option.id}
                 data-danger={option.id === 'full'}
               >
                 <span className="permission-icon"><Icon size={15} /></span>
@@ -955,7 +955,7 @@ function PermissionsSection() {
                   <span>{option.desc}</span>
                 </span>
                 <span className="permission-check">
-                  {session?.permission === option.id && <Check size={11} />}
+                  {session?.approvalPolicy === option.id && <Check size={11} />}
                 </span>
               </div>
             )
@@ -990,10 +990,10 @@ function PermissionsSection() {
 
       <section className="settings-card">
         <h3>审批规则</h3>
-        {session?.permission === 'full' && (
+        {session?.approvalPolicy === 'full' && (
           <div className="permission-warning">
             <ShieldAlert size={12} />
-            当前是「完全访问」，下列审批规则不会拦截工具调用；切回其他模式后恢复。
+            当前是「完全访问」，下列审批规则不会拦截工具调用；切回其他审批策略后恢复。
           </div>
         )}
         <SettingRow title="工作区外写入" description="写入项目目录之外的路径时强制二次确认。">

@@ -164,7 +164,7 @@ export class LocalSubagentProvider implements SubagentProvider {
             },
           }
         }
-        if (preset?.readOnly === true) {
+        if (preset?.readOnlyTools === true) {
           scoped.restrict({ allow: READ_ONLY_TOOLS })
         }
         if (preset?.tools !== undefined) {

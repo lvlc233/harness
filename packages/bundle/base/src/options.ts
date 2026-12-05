@@ -21,7 +21,7 @@ import type { LlmCallControls } from '@new-harness/llm'
 import { rowsToOptions } from '@new-harness/profile'
 import type { ProfileGeneration, ProfileOptions, ProfileRoute, ResolvedProfile } from '@new-harness/profile'
 import type { SessionBudget } from '@new-harness/session-persistence'
-import { readOnlyToolPolicy } from '@new-harness/tool-policy'
+import { readOnlyToolsPolicy } from '@new-harness/tool-policy'
 
 /**
  * `settings.json` 里参与组装的字段。
@@ -68,8 +68,8 @@ export interface HarnessExplicitLayer {
   readonly retries?: number
   /** 显式 sandbox 实现。 */
   readonly sandbox?: boolean | 'windows-low'
-  /** 只读模式；为真时合成只读工具守卫。 */
-  readonly readOnly?: boolean
+  /** 只读工具；为真时合成只读工具守卫。 */
+  readonly readOnlyTools?: boolean
   /** 是否写本地遥测。 */
   readonly telemetry?: boolean
   /** 会话标题。 */
@@ -245,7 +245,7 @@ export function resolveHarnessOptions(input: HarnessAssemblyInput = {}): Harness
     ...(explicit.sessionId === undefined ? {} : { sessionId: explicit.sessionId }),
     ...(explicit.resume === true ? { resume: true } : {}),
     ...(explicit.budget === undefined ? {} : { budget: explicit.budget }),
-    ...(explicit.readOnly === true ? { guard: readOnlyToolPolicy() } : {}),
+    ...(explicit.readOnlyTools === true ? { guard: readOnlyToolsPolicy() } : {}),
   }
 }
 

@@ -31,13 +31,13 @@ The bundle picks a provider by platform when the profile's `sandbox` row uses `k
 import { LinuxBwrapSandboxProvider, MacosSeatbeltSandboxProvider } from '@new-harness/sandbox-local'
 
 // Linux: read-only or workspace-write
-new LinuxBwrapSandboxProvider(ctx, { root: process.cwd(), mode: 'workspace-write' })
+new LinuxBwrapSandboxProvider(ctx, { root: process.cwd(), access: 'workspace-write' })
 
 // macOS: workspace-write allows the root plus a temp directory
-new MacosSeatbeltSandboxProvider(ctx, { root: process.cwd(), mode: 'workspace-write' })
+new MacosSeatbeltSandboxProvider(ctx, { root: process.cwd(), access: 'workspace-write' })
 ```
 
-`request.mode` on `prepare()` can narrow the deployment default:
+`request.access` on `prepare()` can narrow the deployment default:
 
 - with a `workspace-write` default, a single `read-only` call is allowed and yields a read-only mount/profile;
 - with a `read-only` default, a wider single call throws `SandboxUnavailableError` instead of quietly widening;
@@ -46,7 +46,7 @@ new MacosSeatbeltSandboxProvider(ctx, { root: process.cwd(), mode: 'workspace-wr
 Profile form:
 
 ```json
-{ "rows": [{ "id": "sandbox", "config": { "kind": "os", "mode": "workspace-write" } }] }
+{ "rows": [{ "id": "sandbox", "config": { "kind": "os", "access": "workspace-write" } }] }
 ```
 
 Linux needs bubblewrap (`bwrap` on PATH); macOS uses the system `/usr/bin/sandbox-exec`. When missing, `prepare()` throws `SANDBOX_UNAVAILABLE` and shell/jobs never spawn.
@@ -55,15 +55,15 @@ Linux needs bubblewrap (`bwrap` on PATH); macOS uses the system `/usr/bin/sandbo
 
 ### Linux: bubblewrap
 
-`bwrapArguments(mode, root, cwd, command)` is a pure function: it mounts the host root read-only (`--ro-bind / /`), then `/dev` and `/proc`; `workspace-write` adds `--tmpfs /tmp`, `--bind <root> <root>` and `TMPDIR=/tmp`. `read-only` binds no workspace and mounts no tmpfs, so `/tmp` is read-only too. `prepare()` returns a shell-safe `'bwrap' '--die-with-parent' ... -- /bin/sh -c '<cmd>'` command string; when the runner is missing the error names `bwrap`/Landlock.
+`bwrapArguments(access, root, cwd, command)` is a pure function: it mounts the host root read-only (`--ro-bind / /`), then `/dev` and `/proc`; `workspace-write` adds `--tmpfs /tmp`, `--bind <root> <root>` and `TMPDIR=/tmp`. `read-only` binds no workspace and mounts no tmpfs, so `/tmp` is read-only too. `prepare()` returns a shell-safe `'bwrap' '--die-with-parent' ... -- /bin/sh -c '<cmd>'` command string; when the runner is missing the error names `bwrap`/Landlock.
 
 ### macOS: Seatbelt
 
-`buildSeatbeltProfile(mode, root, tempDir)` builds a `(deny default)` profile that keeps reads, processes and networking open and only allows `file-write-data` to sinks such as `/dev/null`; `workspace-write` adds `file-write*` for the root, `tempDir`, `/tmp` and `/private/tmp`. `prepare()` wraps with `sandbox-exec -p '<profile>' /bin/sh -c '<cmd>'` and fails closed when `sandbox-exec` is not executable.
+`buildSeatbeltProfile(access, root, tempDir)` builds a `(deny default)` profile that keeps reads, processes and networking open and only allows `file-write-data` to sinks such as `/dev/null`; `workspace-write` adds `file-write*` for the root, `tempDir`, `/tmp` and `/private/tmp`. `prepare()` wraps with `sandbox-exec -p '<profile>' /bin/sh -c '<cmd>'` and fails closed when `sandbox-exec` is not executable.
 
 ### full-access and unavailable
 
-`FullAccessSandboxProvider` only accepts `danger-full-access` (and reports `enforcement: 'full'`, because that is exactly what the mode promises); a narrower request throws `SandboxUnavailableError`. `UnavailableSandboxProvider` returns the same fail-closed error on any platform and is the placeholder when the platform is unsupported, avoiding both a missing-provider refusal and a provider that pretends to allow.
+`FullAccessSandboxProvider` only accepts `danger-full-access` (and reports `enforcement: 'full'`, because that is exactly what the access promises); a narrower request throws `SandboxUnavailableError`. `UnavailableSandboxProvider` returns the same fail-closed error on any platform and is the placeholder when the platform is unsupported, avoiding both a missing-provider refusal and a provider that pretends to allow.
 
 ## Further Exploration
 
@@ -90,7 +90,7 @@ None.
 - **Linux implements bwrap only, not a Landlock runner.** The missing-runner error mentions Landlock, but v1 never switches to it automatically; deployments that need a guaranteed boundary should install bwrap. Real bwrap execution only runs on Linux, so CI covers the arguments as pure functions.
 - **The macOS profile limits file writes only.** Reads, networking and processes stay open; `sandbox-exec` is a deprecated API, but still an available system mechanism.
 - **Windows does not use this package.** The ACL/low-integrity implementation lives in `sandbox-windows-low` and its enforcement is `partial`.
-- **No escalation API.** A wider mode requires the upper layer to select another provider/deployment explicitly; a single call cannot widen itself.
+- **No escalation API.** A wider access requires the upper layer to select another provider/deployment explicitly; a single call cannot widen itself.
 - **Temp-area semantics differ by platform.** Linux uses a private tmpfs; macOS allows host temp subpaths. Neither is an absolute "every write is denied" read-only.
 
 ## Dev Note

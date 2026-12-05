@@ -60,17 +60,17 @@ export class WindowsLowSandboxProvider extends SandboxService {
    * @returns 原命令与规范化 cwd。
    */
   async prepare(request: SandboxRequest): Promise<SandboxPrepared> {
-    const mode = request.mode ?? 'workspace-write'
-    if (mode === 'danger-full-access') {
+    const access = request.access ?? 'workspace-write'
+    if (access === 'danger-full-access') {
       throw new SandboxUnavailableError(
-        mode,
+        access,
         'the legacy windows-low backend labels the workspace and runs every command with a low-integrity token; it cannot provide danger-full-access.',
       )
     }
-    if (mode === 'read-only') {
+    if (access === 'read-only') {
       throw new SandboxUnavailableError(
-        mode,
-        'the legacy windows-low backend labels the workspace low-integrity at mount time, so it cannot enforce read-only; use the OS provider with mode "read-only" instead.',
+        access,
+        'the legacy windows-low backend labels the workspace low-integrity at mount time, so it cannot enforce read-only; use the OS provider with access "read-only" instead.',
       )
     }
     const cwd = resolve(request.cwd)
@@ -83,6 +83,6 @@ export class WindowsLowSandboxProvider extends SandboxService {
         throw new SandboxDeniedError(`command denied by sandbox: contains "${pattern}"`)
       }
     }
-    return { command: request.command, cwd, mode: 'workspace-write', enforcement: 'partial' }
+    return { command: request.command, cwd, access: 'workspace-write', enforcement: 'partial' }
   }
 }

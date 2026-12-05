@@ -86,18 +86,18 @@ test('writeFileAtomic replaces the target and creates missing parents without te
     const file = path.join(dir, 'payload.txt')
     await writeFile(file, 'old-content', 'utf8')
 
-    await writeFileAtomic(file, 'new-content', { mode: 0o644 })
+    await writeFileAtomic(file, 'new-content', { permissions: 0o644 })
 
     assert.equal(await readFile(file, 'utf8'), 'new-content')
     assert.deepEqual((await readdir(dir)).sort(), ['payload.txt'], 'the same-directory temp file must be gone after success')
 
     const nested = path.join(dir, 'a', 'b', 'deep.txt')
-    await writeFileAtomic(nested, 'nested-content', { mode: 0o600 })
+    await writeFileAtomic(nested, 'nested-content', { permissions: 0o600 })
     assert.equal(await readFile(nested, 'utf8'), 'nested-content')
     assert.deepEqual((await readdir(dir)).sort(), ['a', 'payload.txt'])
 
-    await assert.rejects(writeFileAtomic(file, 'x', { mode: 0o1000 }), /mode must be an integer between 0 and 0o777/)
-    await assert.rejects(writeFileAtomic(file, 'x', { mode: -1 }), /mode must be an integer between 0 and 0o777/)
+    await assert.rejects(writeFileAtomic(file, 'x', { permissions: 0o1000 }), /permissions must be an integer between 0 and 0o777/)
+    await assert.rejects(writeFileAtomic(file, 'x', { permissions: -1 }), /permissions must be an integer between 0 and 0o777/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -118,7 +118,7 @@ const file = process.env.FILE
 const oldContent = 'A'.repeat(64 * 1024)
 const newContent = 'B'.repeat(64 * 1024)
 for (let i = 0; i < 10; i++) {
-  await writeFileAtomic(file, i % 2 === 0 ? oldContent : newContent, { mode: 0o644 })
+  await writeFileAtomic(file, i % 2 === 0 ? oldContent : newContent, { permissions: 0o644 })
   console.log('write ' + i)
 }
 `,
@@ -166,7 +166,7 @@ test('a symbolic link at the target is replaced, not followed or overwritten', {
     await symlink(victim, target, 'file')
     assert.equal((await lstat(target)).isSymbolicLink(), true)
 
-    await writeFileAtomic(target, 'replacement-content', { mode: 0o644 })
+    await writeFileAtomic(target, 'replacement-content', { permissions: 0o644 })
 
     assert.equal(await readFile(victim, 'utf8'), 'victim-content', 'the symlink target must not be written through')
     assert.equal((await lstat(target)).isSymbolicLink(), false, 'rename must replace the link itself')
@@ -185,7 +185,7 @@ test('a failed write cleans up its temp file and leaves the target untouched', {
     await writeFile(path.join(target, 'keep.txt'), 'keep', 'utf8')
     const before = (await readdir(dir)).sort()
 
-    await assert.rejects(writeFileAtomic(target, 'nope', { mode: 0o644 }))
+    await assert.rejects(writeFileAtomic(target, 'nope', { permissions: 0o644 }))
 
     assert.deepEqual((await readdir(dir)).sort(), before, 'the temp file must be removed after a failed rename')
     assert.equal((await lstat(target)).isDirectory(), true)

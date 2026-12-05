@@ -64,7 +64,7 @@
   color: var(--text-3);
 }
 
-.palette-mode {
+.palette-key {
   color: var(--text-4);
   font-size: 9px;
   letter-spacing: 0.04em;

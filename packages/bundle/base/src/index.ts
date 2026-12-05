@@ -29,7 +29,7 @@ import { getPreset } from '@new-harness/preset'
 import type { Preset } from '@new-harness/preset'
 import { listSessions, readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { join } from 'node:path'
-import { DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, applyRows, loadBundles, profileOverrides, resolveComposeRows, sandboxModeFromConfig } from '@new-harness/profile'
+import { DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, applyRows, loadBundles, profileOverrides, resolveComposeRows, sandboxAccessFromConfig } from '@new-harness/profile'
 import type { ComposeOverride, RowMount } from '@new-harness/profile'
 import type { Record, RecordEvent } from '@new-harness/record'
 import { scopeOf } from '@new-harness/scope'
@@ -127,23 +127,23 @@ export interface Harness {
    */
   selectModel(selection: ModelSelection): Promise<ModelSelection>
   /**
-   * 计划模式当前是否激活。
+   * 会话级计划是否激活。
    *
    * 它和模型选择一样是会话级状态：resume 与 fork 都保留；激活时下一次请求的
    * 系统提示词多一段计划策略（工具目录不变）。
    */
-  readonly planMode: boolean
+  readonly planning: boolean
   /**
-   * 切换本会话的计划模式。
+   * 切换本会话的计划。
    *
    * 先写会话头再改内存状态：写失败时状态保持原样并抛出。切换从**下一次模型
-   * 请求**生效；已经构造好、正在流式执行的请求不受影响。计划模式是软约束：
-   * 它只追加系统提示词段，不改变工具目录；退出只能经人评审（`exit_plan_mode`）
+   * 请求**生效；已经构造好、正在流式执行的请求不受影响。计划是软约束：
+   * 它只追加系统提示词段，不改变工具目录；退出只能经人评审（`exit_plan`）
    * 或再次调用本方法。
    * @param active - 是否激活。
    * @returns 生效后的状态。
    */
-  setPlanMode(active: boolean): Promise<boolean>
+  setPlanning(active: boolean): Promise<boolean>
   /**
    * 生效的会话 token 预算；没有设置时省略。
    *
@@ -268,7 +268,7 @@ function createComposeInput(options: HarnessOptions, cwd: string, home: string):
  *
  * `subprocess` 行排在 `sandbox` 行前面、只读入口选项，行 config 只挂在行上时
  * 会出现“sandbox 策略没装、子进程却按 windows-low 起”。这里按行 config 优先的
- * 同一套语义（`sandboxModeFromConfig`）把生效模式写回选项，两个消费者拿到同一
+ * 同一套语义（`sandboxAccessFromConfig`）把生效文件访问级别写回选项，两个消费者拿到同一
  * 个值；行没写 config 时选项原样返回，flag 照旧生效。
  *
  * @param options - 入口选项。
@@ -278,7 +278,7 @@ function createComposeInput(options: HarnessOptions, cwd: string, home: string):
 function effectiveOptions<R>(options: HarnessOptions, rows: readonly RowMount<R>[]): HarnessOptions {
   const sandboxRow = rows.find((row) => row.id === 'sandbox')
   if (sandboxRow === undefined) return options
-  const sandbox = sandboxModeFromConfig(sandboxRow.config, options.sandbox)
+  const sandbox = sandboxAccessFromConfig(sandboxRow.config, options.sandbox)
   return sandbox === options.sandbox ? options : { ...options, sandbox }
 }
 
@@ -469,10 +469,10 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     ...(budget === undefined ? {} : { limits: budget }),
     used: { inputTokens: recorded.inputTokens, outputTokens: recorded.outputTokens },
   }
-  // 计划模式服务由 core 的 plan-mode 行提供；profile 用 compose 删掉那行时缺席，
-  // 此时 Harness 仍可使用，只是没有计划模式（getter false、setPlanMode 报错）。
-  const planModeService = ctx.get('planMode')
-  planModeService?.attach(opened.sessionId, composed.input.state.planMode === true)
+  // 计划服务由 core 的 planning 行提供；profile 用 compose 删掉那行时缺席，
+  // 此时 Harness 仍可使用，只是没有计划（getter false、setPlanning 报错）。
+  const planningService = ctx.get('planning')
+  planningService?.attach(opened.sessionId, composed.input.state.planning === true)
   // 会话级模型选择：恢复出来的选择优先带推理力度，但显式生成参数在场时以它为准。
   const persisted = composed.input.state.sessionModel
   const persistedEffort = persisted?.reasoningEffort
@@ -555,14 +555,14 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       else selection.reasoningEffort = normalized.reasoningEffort
       return snapshotSelection()
     },
-    get planMode(): boolean {
-      return planModeService?.active === true
+    get planning(): boolean {
+      return planningService?.active === true
     },
-    setPlanMode: async (active: boolean): Promise<boolean> => {
-      if (planModeService === undefined) {
-        throw new Error('plan mode is not available in this harness (the plan-mode row is not mounted)')
+    setPlanning: async (active: boolean): Promise<boolean> => {
+      if (planningService === undefined) {
+        throw new Error('planning is not available in this harness (the planning row is not mounted)')
       }
-      return await planModeService.set(active)
+      return await planningService.set(active)
     },
     get budget(): SessionBudget | undefined {
       return budgetState.limits

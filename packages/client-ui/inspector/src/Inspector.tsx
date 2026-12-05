@@ -1000,6 +1000,17 @@ function FilesTab({ session }: { session: Session }) {
   const openFile = useUIStore((state) => state.openFile)
   const setView = useUIStore((state) => state.setView)
   const files = useUIStore((state) => state.files)
+  const filesLoaded = useUIStore((state) => state.filesLoaded)
+  const filesError = useUIStore((state) => state.filesError)
+  const openFiles = useUIStore((state) => state.openFiles)
+  const fileProjectId = useUIStore((state) => state.fileProjectId)
+  const activeProjectId = useUIStore((state) => state.activeProjectId)
+  // 最近读取只来自真实打开过的文件：openFiles 按打开顺序追加，这里倒序取最近
+  // 四个；切换工作区后旧列表不属于当前工作区，直接不显示。
+  const recent = fileProjectId === activeProjectId ? [...openFiles].reverse().slice(0, 4) : []
+  const root = files[0]
+  // 根目录展示跳过隐藏条目（.git/.codex 等），它们仍在 store 的真实树里。
+  const rootEntries = (root?.children ?? []).filter((node) => !node.name.startsWith('.'))
 
   return (
     <div className="inspector-scroll">
@@ -1037,36 +1048,48 @@ function FilesTab({ session }: { session: Session }) {
           浏览全部 <ArrowUpRight size={10} />
         </button>
       </div>
-      <div className="recent-files">
-        {['AGENTS.md', 'docs/architecture.md', 'src/components/Composer.tsx', 'tests/stream.test.ts'].map((path) => (
-          <button type="button" className="recent-file" key={path} onClick={() => openFile(path)}>
-            <FileText size={12} />
-            <span>{path}</span>
-            <ChevronRight size={11} />
-          </button>
-        ))}
-      </div>
+      {recent.length > 0 ? (
+        <div className="recent-files">
+          {recent.map((path) => (
+            <button type="button" className="recent-file" key={path} onClick={() => openFile(path)}>
+              <FileText size={12} />
+              <span>{path}</span>
+              <ChevronRight size={11} />
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="inspector-empty">还没有打开过文件。</div>
+      )}
 
       <div className="inspector-section-head" style={{ marginTop: 18 }}>
         <span className="eyebrow">工作区根目录</span>
       </div>
 
-      <div className="workspace-mini">
-        {files[0]?.children?.slice(0, 5).map((node) => (
-          <button
-            type="button"
-            className="workspace-mini-row"
-            key={node.id}
-            onClick={() => {
-              if (node.type === 'file') openFile(node.path)
-              else setView('files')
-            }}
-          >
-            <span className="mono">{node.type === 'dir' ? '▸' : '·'}</span>
-            {node.name}
-          </button>
-        ))}
-      </div>
+      {filesError !== undefined ? (
+        <div className="inspector-empty">无法读取工作区文件：{filesError}</div>
+      ) : !filesLoaded ? (
+        <div className="inspector-empty">正在读取工作区…</div>
+      ) : rootEntries.length > 0 ? (
+        <div className="workspace-mini">
+          {rootEntries.slice(0, 5).map((node) => (
+            <button
+              type="button"
+              className="workspace-mini-row"
+              key={node.id}
+              onClick={() => {
+                if (node.type === 'file') openFile(node.path)
+                else setView('files')
+              }}
+            >
+              <span className="mono">{node.type === 'dir' ? '▸' : '·'}</span>
+              {node.name}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="inspector-empty">工作区没有可显示的文件。</div>
+      )}
     </div>
   )
 }
@@ -1137,14 +1160,8 @@ function ChangesTab({ session }: { session: Session }) {
   )
 }
 
-const memoryEntries = [
-  { id: 'mem-1', text: '提交前必须运行 npm run check', source: 'AGENTS.md' },
-  { id: 'mem-2', text: '更新计划时保留旧计划卡片，不改写历史', source: '会话记忆' },
-  { id: 'mem-3', text: '界面文案使用中文，技术名词保留英文', source: '用户偏好' },
-]
-
 /**
- * 子代理面板：列出当前活跃的子 agent、默认子模式，并可停止某个子 agent。
+ * 子代理面板：列出当前活跃的子 agent、默认子代理构成模式，并可停止某个子 agent。
  *
  * 子 agent 在运行中才出现；打开面板后每 3 秒刷新一次，离开即停。
  */
@@ -1189,7 +1206,7 @@ function SubagentsTab() {
     setChildMode(name)
     try {
       await writeChildMode(name === '' ? undefined : name)
-      pushToast(name === '' ? '子代理默认模式已清空' : `子代理默认模式：${name}`, 'success')
+      pushToast(name === '' ? '子代理默认构成模式已清空' : `子代理默认构成模式：${name}`, 'success')
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -1198,7 +1215,7 @@ function SubagentsTab() {
   return (
     <div className="inspector-scroll">
       <div className="inspector-section-head" style={{ marginTop: 0 }}>
-        <span className="eyebrow">DEFAULT CHILD MODE</span>
+        <span className="eyebrow">DEFAULT CHILD PRESET</span>
       </div>
       <select
         value={childMode}
@@ -1255,21 +1272,9 @@ function SubagentsTab() {
 
 function ContextTab({ session }: { session: Session }) {
   const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
-  const [activeMemory, setActiveMemory] = useState<Set<string>>(
-    new Set(memoryEntries.map((entry) => entry.id)),
-  )
   const segments = useMemo(() => contextSegmentsFor(session), [session])
   const percent = Math.min(100, Math.round((session.contextUsed / session.contextWindow) * 100))
   const remaining = session.contextWindow - session.contextUsed
-
-  const toggleMemory = (id: string) => {
-    setActiveMemory((current) => {
-      const next = new Set(current)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }
 
   return (
     <div className="inspector-scroll">
@@ -1313,24 +1318,10 @@ function ContextTab({ session }: { session: Session }) {
           <span>
             <Brain size={12} /> 项目记忆
           </span>
-          <span className="mono">{activeMemory.size} 条注入</span>
+          <span className="mono">0 条注入</span>
         </div>
-        {memoryEntries.map((entry) => {
-          const on = activeMemory.has(entry.id)
-          return (
-            <button
-              type="button"
-              key={entry.id}
-              className="memory-row"
-              data-on={on}
-              onClick={() => toggleMemory(entry.id)}
-            >
-              <span className="memory-check">{on ? <CheckCircle2 size={11} /> : <CircleDashed size={11} />}</span>
-              <span className="memory-text">{entry.text}</span>
-              <span className="memory-source mono">{entry.source}</span>
-            </button>
-          )
-        })}
+        {/* 宿主目前没有项目记忆接口：只显示空态，不伪造条目，也没有假开关。 */}
+        <div className="inspector-empty">当前没有可注入的项目记忆。</div>
       </div>
 
       <div className="context-actions">

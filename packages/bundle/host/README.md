@@ -48,9 +48,9 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 | `system-prompt` | the `harness` context section (preset content, `systemPrompt`, or the built-in default) | always on; text via row `config: { "text": "..." }` |
 | `project-instructions` | the nearest `AGENTS.md` chain as the `project-instructions` section | `instructions: false` or row `config: { "enabled": false }` |
 | `plugins` | `<home>/plugins/*.mjs` modules | `plugins: false` or row `config: { "enabled": false }` |
-| `compaction` | the `compact` function in `state.compact` (`basic` trim or `summary` model call) | always on; mode/budget via `compaction`/`maxHistoryChars` or row `config: { "mode", "maxHistoryChars" }` |
+| `compaction` | the `compact` function in `state.compact` (`basic` trim or `summary` model call) | always on; strategy/budget via `compaction`/`maxHistoryChars` or row `config: { "strategy", "maxHistoryChars" }` |
 
-The config-consuming rows declare a `configSchema`: the boolean rows take `{ "enabled"?: boolean }` (for `telemetry` the default is `false`), `system-prompt` takes `{ "text"?: string }`, and `compaction` takes `{ "mode"?: "basic" | "summary", "maxHistoryChars"?: integer }`. The row config wins over the matching option, and fields it omits fall back to `input.options`, so a profile without a config behaves exactly as before. For `system-prompt` the precedence is preset content → row `config.text` → `options.systemPrompt` → the built-in default.
+The config-consuming rows declare a `configSchema`: the boolean rows take `{ "enabled"?: boolean }` (for `telemetry` the default is `false`), `system-prompt` takes `{ "text"?: string }`, and `compaction` takes `{ "strategy"?: "basic" | "summary", "maxHistoryChars"?: integer }`. The row config wins over the matching option, and fields it omits fall back to `input.options`, so a profile without a config behaves exactly as before. For `system-prompt` the precedence is preset content → row `config.text` → `options.systemPrompt` → the built-in default.
 
 `sessionRows`, in mount order:
 
@@ -67,7 +67,7 @@ The config-consuming rows declare a `configSchema`: the boolean rows take `{ "en
 
 Compared with the old single-function `createHarness`, the order within the host batch is preserved (`environment → subagents → delegate → team → telemetry → system-prompt → project-instructions → plugins → compaction`). The relative position of `environment` (used to mount before the agent service) and `plugins` (used to mount before web/sandbox/shell) changed because the bundles are applied in a fixed core → tools → host order; neither depends on being first.
 
-Compaction is a value, not a mount: the row writes the function to `state.compact` and the entrance passes it as the agent driver's `compact`. `basic` trims with `compactMessages`; `summary` calls `createSummarizingCompactor`, which makes one model request over the old prefix and falls back to trimming on failure. Its row `config` is read the same way as the boolean rows: `config.mode` / `config.maxHistoryChars` take precedence over `options.compaction` / `options.maxHistoryChars`, and a missing field falls back to the option (budget default 24_000).
+Compaction is a value, not a mount: the row writes the function to `state.compact` and the entrance passes it as the agent driver's `compact`. `basic` trims with `compactMessages`; `summary` calls `createSummarizingCompactor`, which makes one model request over the old prefix and falls back to trimming on failure. Its row `config` is read the same way as the boolean rows: `config.strategy` / `config.maxHistoryChars` take precedence over `options.compaction` / `options.maxHistoryChars`, and a missing field falls back to the option (budget default 24_000).
 
 Auto-title is best effort: it listens for the first `user/message` on the record, derives a single-line title, and writes session metadata; an explicit `title` skips the watcher entirely.
 

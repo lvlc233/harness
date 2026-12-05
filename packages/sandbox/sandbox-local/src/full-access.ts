@@ -1,7 +1,7 @@
 /**
  * `danger-full-access` provider：不做隔离，按原命令运行。
  *
- * 它不是「更强的 sandbox」，而是显式选择无限制执行的模式。需要 read-only /
+ * 它不是「更强的 sandbox」，而是显式选择无限制执行的访问级别。需要 read-only /
  * workspace-write 时这里会抛 `SandboxUnavailableError`，不会假装能约束。
  *
  * @module @new-harness/sandbox-local/full-access
@@ -10,7 +10,7 @@
 import { isAbsolute, relative, resolve } from 'node:path'
 import type { Context } from 'cordis'
 import { SandboxDeniedError, SandboxService, SandboxUnavailableError } from '@new-harness/sandbox'
-import type { SandboxMode, SandboxPrepared, SandboxRequest } from '@new-harness/sandbox'
+import type { SandboxAccess, SandboxPrepared, SandboxRequest } from '@new-harness/sandbox'
 
 /** `FullAccessSandboxProvider` 的选项。 */
 export interface FullAccessSandboxOptions {
@@ -41,16 +41,16 @@ export class FullAccessSandboxProvider extends SandboxService {
   }
 
   /**
-   * 放行原命令；窄模式请求失败关闭。
-   * @param request - 命令、目录与可选模式。
-   * @returns 原命令、模式与强制执行强度。
+   * 放行原命令；窄访问级别请求失败关闭。
+   * @param request - 命令、目录与可选访问级别。
+   * @returns 原命令、访问级别与强制执行强度。
    */
   async prepare(request: SandboxRequest): Promise<SandboxPrepared> {
-    const mode = request.mode ?? 'danger-full-access'
-    if (mode !== 'danger-full-access') {
+    const access = request.access ?? 'danger-full-access'
+    if (access !== 'danger-full-access') {
       throw new SandboxUnavailableError(
-        mode,
-        'the configured sandbox backend is danger-full-access and cannot enforce a narrower mode.',
+        access,
+        'the configured sandbox backend is danger-full-access and cannot enforce a narrower access.',
       )
     }
     if (!isInside(this.root, request.cwd)) {
@@ -61,7 +61,7 @@ export class FullAccessSandboxProvider extends SandboxService {
         throw new SandboxDeniedError(`command denied by sandbox: contains "${pattern}"`)
       }
     }
-    return { command: request.command, cwd: resolve(request.cwd), mode, enforcement: 'full' }
+    return { command: request.command, cwd: resolve(request.cwd), access, enforcement: 'full' }
   }
 }
 
@@ -92,16 +92,16 @@ export class UnavailableSandboxProvider extends SandboxService {
 
   /**
    * 总是抛 `SandboxUnavailableError`，绝不 spawn。
-   * @param request - 命令、目录与可选模式。
+   * @param request - 命令、目录与可选访问级别。
    * @returns 不会返回。
    */
   async prepare(request: SandboxRequest): Promise<SandboxPrepared> {
-    throw new SandboxUnavailableError(request.mode ?? 'workspace-write', this.detail)
+    throw new SandboxUnavailableError(request.access ?? 'workspace-write', this.detail)
   }
 }
 
-/** 三个模式的全集，供 provider 校验与文档使用。 */
-export const SANDBOX_MODES: readonly SandboxMode[] = Object.freeze([
+/** 三个访问级别的全集，供 provider 校验与文档使用。 */
+export const SANDBOX_ACCESS_LEVELS: readonly SandboxAccess[] = Object.freeze([
   'read-only',
   'workspace-write',
   'danger-full-access',

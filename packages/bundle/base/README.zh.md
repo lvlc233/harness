@@ -39,9 +39,9 @@ console.log(harness.modelSelection) // { provider, model, reasoningEffort? } 的
 await harness.selectModel({ provider: 'deepseek', model: 'deepseek reasoner', reasoningEffort: 'low' })
 harness.agent.send({ content: 'use the new model' }) // 下一次请求开始用新选择
 
-console.log(harness.planMode) // 计划模式是否激活（会话级状态，resume/fork 保留）
-await harness.setPlanMode(true) // 下一次请求的系统提示词多一段计划策略；工具目录不变
-await harness.setPlanMode(false)
+console.log(harness.planning) // 计划是否激活（会话级状态，resume/fork 保留）
+await harness.setPlanning(true) // 下一次请求的系统提示词多一段计划策略；工具目录不变
+await harness.setPlanning(false)
 
 console.log(harness.budget) // undefined 或 { maxInputTokens?, maxOutputTokens?, maxTotalTokens }
 console.log(harness.budgetUsage) // { inputTokens, outputTokens, totalTokens }，来自已记录 usage
@@ -51,7 +51,7 @@ await harness.setBudget(undefined) // 清除预算
 await harness.dispose()
 ```
 
-计划模式退出要经人评审：`Harness` 本身不弹窗，入口通过 `reviewPlan` 选项提供通道（CLI 用终端提问，Web 用审批弹层）。没有通道时 `exit_plan_mode` 失败关闭。
+计划退出要经人评审：`Harness` 本身不弹窗，入口通过 `reviewPlan` 选项提供通道（CLI 用终端提问，Web 用审批弹层）。没有通道时 `exit_plan` 失败关闭。
 
 选项：
 
@@ -76,7 +76,7 @@ await harness.dispose()
   `lsp`——启动 `<home>/lsp.json` 的语言服务器，默认 `true`；
   `memory`——注册 memory 工具，默认 `true`；
   `sessionTools`——注册 `session_search`/`session_list`，默认 `true`；
-  `guard`——安装在注册表上的 `ToolGuard`（只读模式、allow/deny）；
+  `guard`——安装在注册表上的 `ToolGuard`（只读工具、allow/deny）；
   `maxHistoryChars`——历史压缩预算，默认 `24_000`；
   `budget`——会话 token 预算 `{ maxInputTokens?, maxOutputTokens?, maxTotalTokens }`（`maxTotalTokens` 必填）。会话累计语义：所有已记录的 `assistant/message` / `assistant/attempt` usage 都计入，resume 时按 record 重建累计，只有严格大于上限才失败。显式传入会写回会话头；省略则沿用会话头里的旧预算。越过上限的轮以 `budget exceeded: <分量> <used>/<limit>` 失败，不再发请求或执行工具；
   `compaction`——`basic`（默认）或 `summary`（一次模型调用摘要旧前缀）；
@@ -90,7 +90,7 @@ await harness.dispose()
   `search`——可选 web 搜索后端；没有时不注册 `web_search`；
   `ask`——可选的人工提问实现；没有时不注册 `ask_user`；
   `approve`——审批回调；作为 `ctx.approval` provider 被 shell 与 jobs 使用；
-  `reviewPlan`——计划评审通道 `(request: { plan }) => Promise<{ approved, feedback? }>`；`exit_plan_mode` 只通过它退出计划模式。省略时工具失败关闭。Web 入口把它接到审批弹层，CLI 接到终端提问；
+  `reviewPlan`——计划评审通道 `(request: { plan }) => Promise<{ approved, feedback? }>`；`exit_plan` 只通过它退出计划。省略时工具失败关闭。Web 入口把它接到审批弹层，CLI 接到终端提问；
   `llmFactory`——整体替换 provider 工厂：只注册 `route.provider`，不挂内置 provider，匹配的 `llm.json` 条目仍然 apply（测试、其它后端）。
 
 更底层的入口：
@@ -116,7 +116,7 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 
 恢复已有会话时，会话头里的 provider/model 是可恢复的模型选择：core 的 `session` 行把它解析成路由（入口显式 `route` 在场时以入口为准），`createHarness()` 再把 `{ provider, model, reasoningEffort? }` 这个**可变对象**作为 `selection` 放进 loop 绑定。loop 每次构造请求前重读它，所以 `selectModel()` 原地更新即可让下一次请求换模型；它先写会话头，写失败时不改内存里的选择。正在流式执行的请求已经用启动时的选择构造好请求，不受切换影响；节点级 `provider`/`model` 仍然优先。
 
-计划模式走同一个「组装层持有状态、入口提供能力」的形状：core 的 `plan mode` 行创建 `ctx.planMode`，`createHarness()` 在会话打开后调用 `attach(sessionId, 会话头恢复出的状态)`，把 `reviewPlan` 回调接进服务和 `exit_plan_mode` 工具。`Harness.planMode` / `setPlanMode()` 是它的公开门面；切换先写会话头，再注册/撤销 `plan policy` 段，所以下一次请求就按新状态组装。`profile` 删掉 `plan mode` 行时 `ctx.get('planMode')` 缺席，getter 恒为 false、`setPlanMode()` 明确报错。
+计划走同一个「组装层持有状态、入口提供能力」的形状：core 的 `planning` 行创建 `ctx.planning`，`createHarness()` 在会话打开后调用 `attach(sessionId, 会话头恢复出的状态)`，把 `reviewPlan` 回调接进服务和 `exit_plan` 工具。`Harness.planning` / `setPlanning()` 是它的公开门面；切换先写会话头，再注册/撤销 `plan policy` 段，所以下一次请求就按新状态组装。`profile` 删掉 `planning` 行时 `ctx.get('planning')` 缺席，getter 恒为 false、`setPlanning()` 明确报错。
 
 排队与 steering 是两条不同的路径。`Harness.queueMessage()` 把消息放进 `SessionInbox`（本进程内存里的 FIFO）：当前轮结束后按入队顺序投递，失败或取消不吞队，后面继续跑；失败的那一轮在历史里有自己的 `turn/end` outcome，宿主 stderr 还会补一条投递失败日志。`queuedMessages()` / `removeQueuedMessage()` 供入口列出与删除尚未执行的消息。队列没有 header、没有 record 条目，`dispose()` 时清空，resume 不恢复——消息真正执行时才以 `user/message`（source `queue`）进入记录。`Harness.steerMessage()` 委托 `ctx.agentLoop.steer()`：只注入正在运行的当前轮，没有进行中的轮时返回 false；它不新开轮，消息以 source `steer` 落进当前轮记录。
 
@@ -161,7 +161,7 @@ system section、环境块、指令、对话历史与工具 schema 每一步都�
   **内置 provider 集合固定。** DeepSeek、Anthropic 与一个 OpenAI 兼容 provider；换厂商要 `llmFactory` 或新适配器。
   **provider 配置坏了也不阻断启动。** 所有诊断都是 `llmWarnings` 上的 warning；校验失败的 provider 保持 `configured: false` 直到下次 configure 成功。
   **切换只写会话头，不追加事件。** `selectModel()` 更新会话头的 provider/model/reasoningEffort 并原地改内存选择；切换之前的 `request/header` 保留旧路由，所以日志仍能说明每一步实际用的模型。它不校验 provider 是否已配置或模型是否在目录里——那在调用时由 `ctx.llm` 报错。入口/配置面显式给出 `route` 时，恢复的会话以显式 route 为准，不沿用旧的会话选择。
-  **计划模式是会话级软约束。** `setPlanMode()` 只写会话头的 `plan` 并注册/撤销提示词段，不改变工具目录；`exit_plan_mode` 必须经 `reviewPlan` 通道退出，没有通道就失败关闭。`plan mode` 行被 profile 删掉时 `setPlanMode()` 明确报错而不是静默成功。
+  **计划是会话级软约束。** `setPlanning()` 只写会话头的 `plan` 并注册/撤销提示词段，不改变工具目录；`exit_plan` 必须经 `reviewPlan` 通道退出，没有通道就失败关闭。`planning` 行被 profile 删掉时 `setPlanning()` 明确报错而不是静默成功。
   **预算是用量门，不是请求大小限制器。** 它只统计 provider 报的 `usage`，所以不报 usage 的 provider 无法被约束；它从不截断历史或估算提示词 token。累计恰好等于上限仍放行，只有严格超过才失败。它不考虑成本/货币；`budgetUsage` 从恢复出的前缀开始累计，因此 fork 会继承前缀用量。
   **`setBudget()` 只写会话头。** 正在跑的 step 保留已经构造好的请求；新上限从下一次检查生效，已经超预算的会话在下一 step 就被拒绝。`budgetUsage` 每次读取都是新快照，计数值本身活在 loop 绑定里。
 

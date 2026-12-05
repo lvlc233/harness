@@ -103,7 +103,7 @@ test('7) 只读 / 遥测 / 会话字段按显式层透传', () => {
   const options = resolveHarnessOptions({
     profile: demoProfile(),
     explicit: {
-      readOnly: true,
+      readOnlyTools: true,
       telemetry: true,
       title: 'demo title',
       sessionId: 's-1',

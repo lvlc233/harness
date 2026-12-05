@@ -7,7 +7,7 @@ export interface Preferences {
   askNetwork: boolean
 }
 
-export type ThemeMode = 'dark' | 'light'
+export type Appearance = 'dark' | 'light'
 export type AccentName = 'ember' | 'moss' | 'tide'
 export type Density = 'compact' | 'comfortable'
 export type ViewId = 'chat' | 'files' | 'tasks' | 'insights' | 'extensions'
@@ -21,7 +21,7 @@ export type SettingsTab =
   | 'permissions'
   | 'shortcuts'
   | 'data'
-export type PermissionMode = 'ask' | 'auto' | 'full'
+export type ApprovalPolicy = 'ask' | 'auto' | 'full'
 export type Effort = 'low' | 'medium' | 'high'
 export type SessionStatus = 'idle' | 'running' | 'waiting' | 'error'
 export type ToolKind =
@@ -280,16 +280,16 @@ export interface Session {
   changes: FileChange[]
   model: string
   effort: Effort
-  permission: PermissionMode
+  approvalPolicy: ApprovalPolicy
   /** 创建会话时使用的构成模式名；草稿会话没有。 */
   mode?: string
   /**
-   * 会话是否处于计划模式。
+   * 会话是否处于计划状态。
    *
    * 来自会话头（`/api/sessions` 的 `plan`）；切换经 `POST /api/session/plan`，
    * 从下一次模型请求生效。草稿会话用 store 的 `draftPlan`。
    */
-  planMode?: boolean
+  planning?: boolean
   /** 会话头里的骨架节点快照；省略表示默认 react。 */
   skeleton?: readonly { readonly id?: string; readonly kind?: string }[]
   tokens: { input: number; output: number }

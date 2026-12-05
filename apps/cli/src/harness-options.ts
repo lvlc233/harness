@@ -39,7 +39,7 @@ export interface HarnessFlagArgs {
   /** 是否恢复最近会话。 */
   readonly resume: boolean
   /** 是否只读。 */
-  readonly readOnly: boolean
+  readonly readOnlyTools: boolean
   /** 是否写 telemetry。 */
   readonly telemetry: boolean
   /** provider 重试次数。 */

@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { ToolCall } from '@new-harness/llm'
-import { createToolPolicy, readOnlyToolPolicy } from '../src/index.ts'
+import { createToolPolicy, readOnlyToolsPolicy } from '../src/index.ts'
 
 /** 造一个只有名字的调用。 */
 function call(name: string): ToolCall {
@@ -29,7 +29,7 @@ test('2) 默认 fallback 是 deny', () => {
 })
 
 test('3) 只读预设允许读取，拒绝写入/执行与未知工具', () => {
-  const guard = readOnlyToolPolicy()
+  const guard = readOnlyToolsPolicy()
   const context = { signal: new AbortController().signal }
   assert.equal(guard(call('read_file'), context), undefined)
   assert.equal(guard(call('find_files'), context), undefined)

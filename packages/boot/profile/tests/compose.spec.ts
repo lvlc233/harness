@@ -156,7 +156,7 @@ test('7) applyRows 把 row.config 作为第三个参数交给 mount', async () =
   const rows: readonly RowMount<{ seen: string[] }>[] = [
     {
       id: 'configured',
-      config: { mode: 'summary' },
+      config: { strategy: 'summary' },
       mount: (_ctx, _input, config) => {
         seen.push(['configured', config])
       },
@@ -169,6 +169,6 @@ test('7) applyRows 把 row.config 作为第三个参数交给 mount', async () =
     },
   ]
   await applyRows(ctx, rows, { seen: [] })
-  assert.deepEqual(seen, [['configured', { mode: 'summary' }], ['plain', undefined]])
+  assert.deepEqual(seen, [['configured', { strategy: 'summary' }], ['plain', undefined]])
   await ctx.fiber.dispose()
 })

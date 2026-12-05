@@ -27,7 +27,7 @@ export interface AgentTreeInput {
   readonly name: string
   /** 服务端声明的嵌套深度；根通常为 1（父是主 agent）。 */
   readonly depth: number
-  /** 子 agent 使用的模式名。 */
+  /** 子 agent 使用的构成模式名。 */
   readonly preset?: string
 }
 

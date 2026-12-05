@@ -52,7 +52,7 @@ interface PendingRun {
 
 /**
  * stub provider：每次 start 建一个真实子 agent，结果立即或手动结算。
- * 手动模式用于验证波次：结果未结算前 provider 不会自己推进。
+ * 手动驱动用于验证波次：结果未结算前 provider 不会自己推进。
  */
 class StubProvider implements SubagentProvider {
   readonly name = 'stub'

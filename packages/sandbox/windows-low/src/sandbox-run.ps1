@@ -1,5 +1,5 @@
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('read-only', 'workspace-write')][string]$Mode,
+  [Parameter(Mandatory = $true)][ValidateSet('read-only', 'workspace-write')][string]$Access,
   [Parameter(Mandatory = $true)][string]$Root,
   [Parameter(Mandatory = $true)][string]$Temp,
   [Parameter(Mandatory = $true)][string]$Cwd,
@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $command = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($EncodedCommand))
 $prefix = ''
 
-if ($Mode -eq 'workspace-write') {
+if ($Access -eq 'workspace-write') {
   try {
     New-Item -ItemType Directory -Force -Path $Temp | Out-Null
     & icacls $Root '/setintegritylevel' '(OI)(CI)L' | Out-Null

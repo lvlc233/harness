@@ -518,7 +518,7 @@ async function main(): Promise<void> {
         if (mode.provider !== undefined || mode.model !== undefined) {
           bits.push(`model=${mode.provider ?? '*'}/${mode.model ?? '*'}`)
         }
-        if (mode.readOnly === true) bits.push('readOnly')
+        if (mode.readOnlyTools === true) bits.push('readOnlyTools')
         if (mode.maxSteps !== undefined) bits.push(`steps=${mode.maxSteps}`)
         if (mode.skeleton !== undefined) bits.push(`nodes=${mode.skeleton.length}`)
         if (mode.tools !== undefined) {
@@ -983,7 +983,7 @@ async function main(): Promise<void> {
         harnessOptions: {
           ...harnessOptionsFromProfile({
             resume: parsed.resume,
-            readOnly: false,
+            readOnlyTools: false,
             telemetry: false,
             ...(parsed.cwd === undefined ? {} : { cwd: parsed.cwd }),
             ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
@@ -1094,7 +1094,7 @@ async function main(): Promise<void> {
         return /^y(es)?$/i.test((answer ?? '').trim())
       },
       // 计划评审走同一条终端交互：先打印计划原文，再问批准；拒绝时允许一行
-      // 反馈。输入结束（EOF）时抛错，`exit_plan_mode` 失败关闭，计划模式保持激活。
+      // 反馈。输入结束（EOF）时抛错，`exit_plan` 失败关闭，计划保持激活。
       reviewPlan: async (request) => {
         stdout.write(`\n[plan review]\n${request.plan}\n`)
         if (rl === undefined) throw new Error('no interactive input for plan review')
@@ -1217,7 +1217,7 @@ async function main(): Promise<void> {
   })
 
   stdout.write(`new-harness  session ${harness.sessionId}  ${harness.home}\n`)
-  if (harness.planMode) stdout.write('[plan mode on]\n')
+  if (harness.planning) stdout.write('[planning on]\n')
   stdout.write('Type a message, /exit to quit.\n')
 
   while (!closing) {
@@ -1401,14 +1401,14 @@ async function main(): Promise<void> {
       }
       continue
     }
-    // `/plan` 是内建命令：它切换会话级计划模式，命令本身绝不作为消息发给模型。
-    // `/plan <message>` 先切模式再发一遍剩下的正文，那一轮按计划模式请求。
+    // `/plan` 是内建命令：它切换会话级计划，命令本身绝不作为消息发给模型。
+    // `/plan <message>` 先切到计划再发一遍剩下的正文，那一轮按计划请求。
     const planCommand = parsePlanCommand(text)
     if (planCommand !== undefined) {
       if (planCommand.kind === 'message') {
         try {
-          await harness.setPlanMode(true)
-          stdout.write('[plan mode on]\n')
+          await harness.setPlanning(true)
+          stdout.write('[planning on]\n')
         } catch (error) {
           stdout.write(`[plan] ${describe(error)}\n`)
           continue
@@ -1417,8 +1417,8 @@ async function main(): Promise<void> {
       } else {
         const active = planCommand.kind === 'on'
         try {
-          const state = await harness.setPlanMode(active)
-          stdout.write(`[plan mode ${state ? 'on' : 'off'}]\n`)
+          const state = await harness.setPlanning(active)
+          stdout.write(`[planning ${state ? 'on' : 'off'}]\n`)
         } catch (error) {
           stdout.write(`[plan] ${describe(error)}\n`)
         }

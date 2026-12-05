@@ -54,10 +54,10 @@ test('1) workspace-write：写工作区成功，写外部被拒（真实 spawn�
   const root = await mkdtemp(join(tmpdir(), 'nh-os-ww-'))
   const outside = await mkdtemp(join(tmpdir(), 'nh-os-outside-'))
   markMedium(outside)
-  const provider = new WindowsOsSandboxProvider(ctx, { root, mode: 'workspace-write' })
+  const provider = new WindowsOsSandboxProvider(ctx, { root, access: 'workspace-write' })
   try {
     const inside = await provider.prepare({ command: 'echo INSIDE> inside.txt', cwd: root })
-    assert.equal(inside.mode, 'workspace-write')
+    assert.equal(inside.access, 'workspace-write')
     assert.equal(inside.enforcement, 'partial')
     const insideRun = await run(inside.command, root)
     assert.equal(insideRun.code, 0, `inside stderr: ${insideRun.stderr}`)
@@ -77,10 +77,10 @@ test('1) workspace-write：写工作区成功，写外部被拒（真实 spawn�
 test('2) read-only：写工作区也失败（真实 spawn）', { skip: WINDOWS_ONLY }, async () => {
   const ctx = new Context()
   const root = await mkdtemp(join(tmpdir(), 'nh-os-ro-'))
-  const provider = new WindowsOsSandboxProvider(ctx, { root, mode: 'read-only' })
+  const provider = new WindowsOsSandboxProvider(ctx, { root, access: 'read-only' })
   try {
     const prepared = await provider.prepare({ command: 'echo BLOCKED> inside.txt', cwd: root })
-    assert.equal(prepared.mode, 'read-only')
+    assert.equal(prepared.access, 'read-only')
     assert.equal(prepared.enforcement, 'partial')
     const result = await run(prepared.command, root)
     assert.notEqual(result.code, 0, 'read-only 写工作区必须失败')
@@ -100,7 +100,7 @@ test('2) read-only：写工作区也失败（真实 spawn）', { skip: WINDOWS_O
 test('4) PATH 中没有 PowerShell/icacls 时也失败关闭', { skip: WINDOWS_ONLY }, async () => {
   const ctx = new Context()
   const root = await mkdtemp(join(tmpdir(), 'nh-os-path-'))
-  const provider = new WindowsOsSandboxProvider(ctx, { root, mode: 'workspace-write' })
+  const provider = new WindowsOsSandboxProvider(ctx, { root, access: 'workspace-write' })
   const savedPath = process.env.PATH
   try {
     process.env.PATH = ''
@@ -114,12 +114,12 @@ test('4) PATH 中没有 PowerShell/icacls 时也失败关闭', { skip: WINDOWS_O
   }
 })
 
-test('3) runner 缺失与模式越权都失败关闭，不 spawn', { skip: WINDOWS_ONLY }, async () => {
+test('3) runner 缺失与访问级别越权都失败关闭，不 spawn', { skip: WINDOWS_ONLY }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'nh-os-fail-'))
   const unavailableCtx = new Context()
   const unavailable = new WindowsOsSandboxProvider(unavailableCtx, {
     root,
-    mode: 'workspace-write',
+    access: 'workspace-write',
     powershell: 'definitely-missing-powershell-xyz',
   })
   try {
@@ -132,14 +132,14 @@ test('3) runner 缺失与模式越权都失败关闭，不 spawn', { skip: WINDO
   }
 
   const readOnlyCtx = new Context()
-  const readOnly = new WindowsOsSandboxProvider(readOnlyCtx, { root, mode: 'read-only' })
+  const readOnly = new WindowsOsSandboxProvider(readOnlyCtx, { root, access: 'read-only' })
   try {
     await assert.rejects(
-      () => readOnly.prepare({ command: 'echo nope', cwd: root, mode: 'workspace-write' }),
+      () => readOnly.prepare({ command: 'echo nope', cwd: root, access: 'workspace-write' }),
       /cannot widen a single call/,
     )
     await assert.rejects(
-      () => readOnly.prepare({ command: 'echo nope', cwd: root, mode: 'danger-full-access' }),
+      () => readOnly.prepare({ command: 'echo nope', cwd: root, access: 'danger-full-access' }),
       /no sandbox backend/,
     )
   } finally {

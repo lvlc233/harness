@@ -3,7 +3,7 @@
  *
  * `workspace-write` 由 runner 给工作区打 Low 完整性标签，再用低完整性令牌启动
  * 命令；`read-only` 不打标签，低令牌因此写不了普通文件（包括工作区）。两种
- * 模式都只管辖写：读取、网络与进程可见性不受限，所以 enforcement 是 `partial`。
+ * 访问级别都只管辖写：读取、网络与进程可见性不受限，所以 enforcement 是 `partial`。
  *
  * `danger-full-access` 不在本 provider 内实现——它必须由显式 full-access
  * provider 承担，否则这里会抛 `SandboxUnavailableError`。
@@ -27,8 +27,8 @@ import type { SandboxPrepared, SandboxRequest } from '@new-harness/sandbox'
 export interface WindowsOsSandboxOptions {
   /** 允许写的工作区根（也是 cwd 的边界）。 */
   readonly root: string
-  /** 部署默认模式；默认 `workspace-write`。 */
-  readonly mode?: 'read-only' | 'workspace-write'
+  /** 部署默认访问级别；默认 `workspace-write`。 */
+  readonly access?: 'read-only' | 'workspace-write'
   /** 命中任一字串的命令被拒绝。 */
   readonly deny?: readonly string[]
   /** PowerShell 可执行文件；默认 `powershell.exe`。 */
@@ -54,7 +54,7 @@ function quoteWindows(value: string): string {
 /** Windows OS sandbox provider。 */
 export class WindowsOsSandboxProvider extends SandboxService {
   private readonly root: string
-  private readonly defaultMode: 'read-only' | 'workspace-write'
+  private readonly defaultAccess: 'read-only' | 'workspace-write'
   private readonly deny: readonly string[]
   private readonly powershell: string
   private readonly runnerScript: string
@@ -63,7 +63,7 @@ export class WindowsOsSandboxProvider extends SandboxService {
 
   /**
    * @param ctx - 拥有该 service 的 context。
-   * @param options - 根目录、默认模式、拒绝子串与 runner 配置。
+   * @param options - 根目录、默认访问级别、拒绝子串与 runner 配置。
    */
   constructor(ctx: Context, options: WindowsOsSandboxOptions) {
     super(ctx)
@@ -71,7 +71,7 @@ export class WindowsOsSandboxProvider extends SandboxService {
       throw new Error('Windows OS sandbox provider requires Windows')
     }
     this.root = resolve(options.root)
-    this.defaultMode = options.mode ?? 'workspace-write'
+    this.defaultAccess = options.access ?? 'workspace-write'
     this.deny = options.deny ?? []
     this.powershell = options.powershell ?? 'powershell.exe'
     this.runnerScript = options.runnerScript ?? DEFAULT_RUNNER
@@ -80,20 +80,20 @@ export class WindowsOsSandboxProvider extends SandboxService {
 
   /**
    * 检查 cwd/deny、探测 runner 与根目录完整性状态，返回包好的 runner 命令。
-   * @param request - 命令、目录与可选模式。
-   * @returns 包好的命令、生效模式与 `partial` 强制执行。
+   * @param request - 命令、目录与可选访问级别。
+   * @returns 包好的命令、生效访问级别与 `partial` 强制执行。
    */
   async prepare(request: SandboxRequest): Promise<SandboxPrepared> {
-    const mode = request.mode ?? this.defaultMode
-    if (mode === 'danger-full-access') {
+    const access = request.access ?? this.defaultAccess
+    if (access === 'danger-full-access') {
       throw new SandboxUnavailableError(
-        mode,
+        access,
         'the Windows ACL backend only enforces read-only and workspace-write; select danger-full-access only with the full-access provider.',
       )
     }
-    if (this.defaultMode === 'read-only' && mode === 'workspace-write') {
+    if (this.defaultAccess === 'read-only' && access === 'workspace-write') {
       throw new SandboxUnavailableError(
-        mode,
+        access,
         'the configured Windows sandbox defaults to read-only and cannot widen a single call; deploy a workspace-write backend instead.',
       )
     }
@@ -107,10 +107,10 @@ export class WindowsOsSandboxProvider extends SandboxService {
         throw new SandboxDeniedError(`command denied by sandbox: contains "${pattern}"`)
       }
     }
-    await this.ensureReady(mode)
-    if (mode === 'read-only' && await this.rootIsLowIntegrity()) {
+    await this.ensureReady(access)
+    if (access === 'read-only' && await this.rootIsLowIntegrity()) {
       throw new SandboxUnavailableError(
-        mode,
+        access,
         `workspace "${this.root}" already carries a Low integrity label, so a low-token command could still write it; read-only cannot be enforced after a workspace-write deployment. Use a fresh workspace or deploy workspace-write.`,
       )
     }
@@ -122,8 +122,8 @@ export class WindowsOsSandboxProvider extends SandboxService {
       'Bypass',
       '-File',
       quoteWindows(this.runnerScript),
-      '-Mode',
-      mode,
+      '-Access',
+      access,
       '-Root',
       quoteWindows(this.root),
       '-Temp',
@@ -133,14 +133,14 @@ export class WindowsOsSandboxProvider extends SandboxService {
       '-EncodedCommand',
       quoteWindows(encoded),
     ]
-    return { command: parts.join(' '), cwd, mode, enforcement: 'partial' }
+    return { command: parts.join(' '), cwd, access, enforcement: 'partial' }
   }
 
   /**
    * 探测 PowerShell、icacls 与 runner 脚本；失败时抛 `SandboxUnavailableError`。
-   * @param mode - 失败信息里报告的模式。
+   * @param access - 失败信息里报告的访问级别。
    */
-  private async ensureReady(mode: 'read-only' | 'workspace-write'): Promise<void> {
+  private async ensureReady(access: 'read-only' | 'workspace-write'): Promise<void> {
     this.ready ??= (async () => {
       const run = promisify(execFile)
       // 进程创建在满载时可能瞬时失败；探测最多重试 3 次，仍失败则失败关闭。
@@ -160,18 +160,18 @@ export class WindowsOsSandboxProvider extends SandboxService {
       }
       if (lastError !== undefined) {
         throw new SandboxUnavailableError(
-          mode,
+          access,
           `Windows sandbox runner "${this.powershell}" cannot start (${lastError instanceof Error ? lastError.message : String(lastError)}); ensure PowerShell is available or switch the consumer to danger-full-access.`,
         )
       }
       if (this.runnerScript.length === 0) {
-        throw new SandboxUnavailableError(mode, 'Windows sandbox runner script path is empty.')
+        throw new SandboxUnavailableError(access, 'Windows sandbox runner script path is empty.')
       }
       try {
         await run('icacls', [this.root], { timeout: 10_000, windowsHide: true })
       } catch (error) {
         throw new SandboxUnavailableError(
-          mode,
+          access,
           `icacls cannot inspect "${this.root}" (${error instanceof Error ? error.message : String(error)}); the ACL backend is not usable.`,
         )
       }

@@ -1,8 +1,8 @@
 /**
- * 计划模式（v1）的契约测试：真实 web host + 脚本 provider + 真实 stdio 会话文件。
+ * 计划（v1）的契约测试：真实 web host + 脚本 provider + 真实 stdio 会话文件。
  *
  * 覆盖：`POST /api/session/plan` 切换与报告、计划策略段只在下一次请求生效、
- * 工具目录不随模式变化、`exit_plan_mode` 的批准/拒绝两条路径、resume 与 fork
+ * 工具目录不随计划变化、`exit_plan` 的批准/拒绝两条路径、resume 与 fork
  * 保留状态，以及没有评审通道时失败关闭。
  */
 
@@ -20,7 +20,7 @@ import { makeDistFixture } from './dist-fixture.ts'
 // 测试不构建 apps/client：用夹具产物让 host 有页面可服务。
 process.env.HARNESS_DIST = await makeDistFixture()
 
-/** 计划原文：模型通过 exit_plan_mode 交出的东西。 */
+/** 计划原文：模型通过 exit_plan 交出的东西。 */
 const PLAN_TEXT = '# Plan\n\n1. Read the code.\n2. Change the code.'
 
 /** 一条 SSE 帧。 */
@@ -40,7 +40,7 @@ interface ProviderCalls {
 }
 
 /**
- * 第一次调用请求 `exit_plan_mode`，之后回一段文本；记录每次请求的 system。
+ * 第一次调用请求 `exit_plan`，之后回一段文本；记录每次请求的 system。
  * @returns 工厂与 system 记录。
  */
 function planToolProvider(): ProviderCalls {
@@ -55,7 +55,7 @@ function planToolProvider(): ProviderCalls {
         yield {
           type: 'tool-call',
           callId: 'call-plan',
-          name: 'exit_plan_mode',
+          name: 'exit_plan',
           arguments: JSON.stringify({ plan: PLAN_TEXT }),
         }
         yield { type: 'done', finishReason: 'tool-calls' }
@@ -196,7 +196,7 @@ async function respond(url: string, sessionId: string, id: string, allow: boolea
 }
 
 /**
- * 切换计划模式。
+ * 切换计划。
  * @param url - host 根地址。
  * @param sessionId - 目标会话 id。
  * @param active - 是否激活。
@@ -230,7 +230,7 @@ async function headerTools(url: string): Promise<string[][]> {
   return tools
 }
 
-test('1) 开启计划模式：下一轮 system 含策略段、工具目录不变；批准退出并对下一请求生效', async () => {
+test('1) 开启计划：下一轮 system 含策略段、工具目录不变；批准退出并对下一请求生效', async () => {
   const { cwd, home } = await makeDirs()
   const provider = planToolProvider()
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: provider.factory })
@@ -258,24 +258,24 @@ test('1) 开启计划模式：下一轮 system 含策略段、工具目录不变
     assert.ok(approvalId !== undefined, `没有收到计划评审帧：${frames.map((frame) => frame.event).join(',')}`)
     assert.equal(frames.at(-1)?.event, 'done')
 
-    // 第一段请求在计划模式内（策略段在），批准后同一轮的下一个请求已经退出计划模式。
-    assert.match(provider.systems[0] ?? '', /Plan mode is active/)
-    assert.equal((provider.systems[1] ?? '').includes('Plan mode is active'), false)
+    // 第一段请求在计划内（策略段在），批准后同一轮的下一个请求已经退出计划。
+    assert.match(provider.systems[0] ?? '', /Planning is active/)
+    assert.equal((provider.systems[1] ?? '').includes('Planning is active'), false)
 
-    // 会话头已经退出计划模式。
+    // 会话头已经退出计划。
     assert.equal((await (await fetch(`${host.url}/api/session`)).json() as { plan?: boolean }).plan, false)
 
-    // 工具目录不含计划模式开关：两步的 request/header 都有同一个 exit_plan_mode。
+    // 工具目录不含计划开关：两步的 request/header 都有同一个 exit_plan。
     const steps = await headerTools(host.url)
     assert.equal(steps.length, 2)
-    assert.ok(steps[0]?.includes('exit_plan_mode'), steps[0]?.join(','))
+    assert.ok(steps[0]?.includes('exit_plan'), steps[0]?.join(','))
     assert.deepEqual(steps[0], steps[1])
   } finally {
     await host.close()
   }
 })
 
-test('2) 拒绝计划：工具结果是失败、计划模式保持，下一个请求仍带策略段', async () => {
+test('2) 拒绝计划：工具结果是失败、计划保持，下一个请求仍带策略段', async () => {
   const { cwd, home } = await makeDirs()
   const provider = planToolProvider()
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: provider.factory })
@@ -290,13 +290,13 @@ test('2) 拒绝计划：工具结果是失败、计划模式保持，下一个�
     assert.ok(approvalId !== undefined)
     assert.equal(frames.at(-1)?.event, 'done')
 
-    // 拒绝不退出计划模式，第二个请求仍然带计划策略。
-    assert.match(provider.systems[1] ?? '', /Plan mode is active/)
+    // 拒绝不退出计划，第二个请求仍然带计划策略。
+    assert.match(provider.systems[1] ?? '', /Planning is active/)
     assert.equal((await (await fetch(`${host.url}/api/session`)).json() as { plan?: boolean }).plan, true)
 
     // record 里能看到失败的工具结果。
     const history = await (await fetch(`${host.url}/api/history`)).text()
-    assert.match(history, /exit_plan_mode/)
+    assert.match(history, /exit_plan/)
     assert.match(history, /plan not approved/)
   } finally {
     await host.close()
@@ -321,7 +321,7 @@ test('3) /plan off 之后下一轮不再注入策略段', async () => {
     assert.deepEqual(await off.json(), { sessionId: host.sessionId, plan: false })
     assert.equal((await (await fetch(`${host.url}/api/session`)).json() as { plan?: boolean }).plan, false)
     await chat(host.url, host.sessionId, '普通消息')
-    assert.equal((systems[0] ?? '').includes('Plan mode is active'), false)
+    assert.equal((systems[0] ?? '').includes('Planning is active'), false)
   } finally {
     await host.close()
   }
@@ -355,7 +355,7 @@ test('4) resume 与 fork 保留计划状态', async () => {
     const session = await (await fetch(`${second.url}/api/session`)).json() as { plan?: boolean }
     assert.equal(session.plan, true)
     await chat(second.url, sessionId, '恢复后继续')
-    assert.match(reopenedSystems[0] ?? '', /Plan mode is active/)
+    assert.match(reopenedSystems[0] ?? '', /Planning is active/)
   } finally {
     await second.close()
   }
@@ -378,24 +378,24 @@ test('5) 非法请求与无评审通道时的失败关闭', async () => {
     await host.close()
   }
 
-  // 没有 reviewPlan 的 harness：exit_plan_mode 失败关闭，计划模式保持。
+  // 没有 reviewPlan 的 harness：exit_plan 失败关闭，计划保持。
   const bare = await createHarness({
     cwd: (await makeDirs()).cwd,
     home: (await makeDirs()).home,
     llmFactory: provider.factory,
   })
   try {
-    assert.equal(await bare.setPlanMode(true), true)
+    assert.equal(await bare.setPlanning(true), true)
     const execution = await bare.ctx.tools.execute([
       {
         callId: 'c1',
-        name: 'exit_plan_mode',
+        name: 'exit_plan',
         arguments: JSON.stringify({ plan: PLAN_TEXT }),
       },
     ])
     assert.equal(execution.results[0]?.isError, true)
     assert.match(execution.results[0]?.content ?? '', /no plan review channel/)
-    assert.equal(bare.planMode, true)
+    assert.equal(bare.planning, true)
   } finally {
     await bare.dispose()
   }
@@ -413,7 +413,7 @@ test('6) 拒绝带反馈时，工具结果与模型下一步都能看到反馈�
           yield {
             type: 'tool-call',
             callId: 'call-plan',
-            name: 'exit_plan_mode',
+            name: 'exit_plan',
             arguments: JSON.stringify({ plan: PLAN_TEXT }),
           }
           yield { type: 'done', finishReason: 'tool-calls' }
@@ -439,12 +439,12 @@ test('6) 拒绝带反馈时，工具结果与模型下一步都能看到反馈�
     reviewPlan: async () => ({ approved: false, feedback: '把第 2 步拆成两步' }),
   })
   try {
-    assert.equal(await harness.setPlanMode(true), true)
+    assert.equal(await harness.setPlanning(true), true)
     harness.agent.send({ content: '给个计划' })
     await harness.agent.whenIdle()
     assert.equal(withFeedback.toolMessages.length >= 1, true)
     assert.match(withFeedback.toolMessages[0] ?? '', /plan not approved: 把第 2 步拆成两步/)
-    assert.equal(harness.planMode, true, '拒绝后计划模式保持')
+    assert.equal(harness.planning, true, '拒绝后计划保持')
   } finally {
     await harness.dispose()
   }
@@ -458,7 +458,7 @@ test('6) 拒绝带反馈时，工具结果与模型下一步都能看到反馈�
     reviewPlan: async () => ({ approved: false }),
   })
   try {
-    assert.equal(await plainHarness.setPlanMode(true), true)
+    assert.equal(await plainHarness.setPlanning(true), true)
     plainHarness.agent.send({ content: '给个计划' })
     await plainHarness.agent.whenIdle()
     // 没有反馈也要明确「未批准」，不能给一个空成功结果。

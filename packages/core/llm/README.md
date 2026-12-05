@@ -445,7 +445,7 @@ These are current constraints of the contract, not a task backlog.
 - **One registration slot per provider.** The latest registration wins; there is no priority list and no multi-provider routing.
 - **`has()` ignores the model.** A registered provider answers `has()` for every model name, including ones it would reject.
 - **The display catalog is not a whitelist.** A model that is absent from `models` is still forwarded to the provider unchanged; its call-time treatment depends on the adapter's `resolveModel` hook, and `resolveModel()` returns `undefined` for it.
-- **A configuration failure is provider-level.** One bad `configure()` makes the whole provider unavailable (`has()` false, `stream()` throws `LLM_PROVIDER_CONFIG`); there is no per-model disabling and no degraded mode.
+- **A configuration failure is provider-level.** One bad `configure()` makes the whole provider unavailable (`has()` false, `stream()` throws `LLM_PROVIDER_CONFIG`); there is no per-model disabling and no degraded path.
 - **No key storage or discovery.** Descriptors and configurations carry environment-variable names, never values, and the registry never reads the environment itself.
 - **The display catalog is static.** It changes only through `mountProvider()`/`configure()`; `discoverModels()` returns a fresh list but does not cache it, merge it into the catalog, or refresh it later.
 - **Discovery is metadata only.** It does not feed `prepareCall()` by itself; an adapter that wants discovered facts at call time must return them from its `resolveModel` hook.

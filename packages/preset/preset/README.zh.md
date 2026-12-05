@@ -31,7 +31,7 @@ kind: "package-reference"
 ---
 description: Read-only reviewer
 model: deepseek-chat
-readOnly: true
+readOnlyTools: true
 maxSteps: 4
 sandboxDeny: [" rm ]
 tools:
@@ -96,11 +96,11 @@ npm run chat -- --preset locked
 
 ## Understand the implementation
 
-front matter 用 YAML 解析并校验：`provider`/`model` 是非空字符串，`readOnly` 是布尔，`maxSteps` 是正整数，`tools` 接受 `allow`/`deny` 字符串数组与 `fallback`（`allow` 或 `deny`，默认 `deny`），`approval` 接受命令正则 `allow`/`deny` 数组，`rows` 见上文。`skeleton` 是非空的节点数组：每项可带 `id`（省略时生成 `step1`、`step2`……）、一个节点键，以及可选的公共字段 `next`、`provider`、`model`、`tools: { allow?, deny? }`、`maxSteps`。`think` 的值是非空 prompt；`gate` 的值是 `{ prompt, routes }`，routes 的值必须是非空字符串；`react` 与 `stop` 不接受选项。未知节点键、重复 id、跳到未知或更靠前的节点、不可达节点、非数组或空数组，都在加载时报错并带字段路径。省略 `skeleton` 等价于一个 `react` 节点，纯 prompt 预设行为不变。`rows` 在 base 的 `composeHarness()` 里先于挂行应用：base 先按 profile 覆盖得到行，再把模式 rows 作为后一批 compose 覆盖；reload/恢复会话时用会话头 preset 重新读文件。front matter 之后的正文是 system prompt，不能为空。`base` 组装时使用它的 prompt；没有显式 route 时用它选模型；安装 `readOnlyToolPolicy()` 和/或 `createToolPolicy()`；过滤模型看到的工具 schema；在宿主回调之前安装 preset 审批规则；把 `maxSteps` 与骨架的阶段序列传给 loop。没有 front matter 的预设只贡献 prompt，保持旧契约。loop 每个 turn 按顺序跑阶段；`think` 步不向模型提供工具，并把自己的 prompt 追加到该步 system 文本。
+front matter 用 YAML 解析并校验：`provider`/`model` 是非空字符串，`readOnlyTools` 是布尔，`maxSteps` 是正整数，`tools` 接受 `allow`/`deny` 字符串数组与 `fallback`（`allow` 或 `deny`，默认 `deny`），`approval` 接受命令正则 `allow`/`deny` 数组，`rows` 见上文。`skeleton` 是非空的节点数组：每项可带 `id`（省略时生成 `step1`、`step2`……）、一个节点键，以及可选的公共字段 `next`、`provider`、`model`、`tools: { allow?, deny? }`、`maxSteps`。`think` 的值是非空 prompt；`gate` 的值是 `{ prompt, routes }`，routes 的值必须是非空字符串；`react` 与 `stop` 不接受选项。未知节点键、重复 id、跳到未知或更靠前的节点、不可达节点、非数组或空数组，都在加载时报错并带字段路径。省略 `skeleton` 等价于一个 `react` 节点，纯 prompt 预设行为不变。`rows` 在 base 的 `composeHarness()` 里先于挂行应用：base 先按 profile 覆盖得到行，再把模式 rows 作为后一批 compose 覆盖；reload/恢复会话时用会话头 preset 重新读文件。front matter 之后的正文是 system prompt，不能为空。`base` 组装时使用它的 prompt；没有显式 route 时用它选模型；安装 `readOnlyToolsPolicy()` 和/或 `createToolPolicy()`；过滤模型看到的工具 schema；在宿主回调之前安装 preset 审批规则；把 `maxSteps` 与骨架的阶段序列传给 loop。没有 front matter 的预设只贡献 prompt，保持旧契约。loop 每个 turn 按顺序跑阶段；`think` 步不向模型提供工具，并把自己的 prompt 追加到该步 system 文本。
 
 ## Further Exploration
 
-- [`@new-harness/tool-policy`](../../policy/tools/README.md)——`readOnly` 与 `tools` 使用的守卫。
+- [`@new-harness/tool-policy`](../../policy/tools/README.md)——`readOnlyTools` 与 `tools` 使用的守卫。
 - [`@new-harness/base`](../../bundle/base/README.md)——应用模式。
 - [`@new-harness/cli`](../../../apps/cli/README.md)——`--preset` 选择模式。
 
@@ -108,7 +108,7 @@ front matter 用 YAML 解析并校验：`provider`/`model` 是非空字符串，
 
 ### What the model sees
 
-模式的 system prompt，以及只通过 allow/deny 策略的工具 schema。只读模式仍可调读取类工具；变更类调用返回 `blocked by policy`。
+模式的 system prompt，以及只通过 allow/deny 策略的工具 schema。只读工具仍可调读取类工具；变更类调用返回 `blocked by policy`。
 
 ### Token effect
 

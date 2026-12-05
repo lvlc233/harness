@@ -10,9 +10,9 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { withFileLock } from '../src/index.ts'
 
-const [mode, lockPath, second, third] = process.argv.slice(2)
+const [scenario, lockPath, second, third] = process.argv.slice(2)
 
-if (mode === 'counter') {
+if (scenario === 'counter') {
   if (lockPath === undefined || second === undefined || third === undefined) process.exit(2)
   await withFileLock(lockPath, { waitMs: 10_000 }, async () => {
     const value = Number((await readFile(second, 'utf8').catch(() => '0')).trim() || '0')
@@ -22,7 +22,7 @@ if (mode === 'counter') {
   process.exit(0)
 }
 
-if (mode === 'timeout') {
+if (scenario === 'timeout') {
   if (lockPath === undefined || second === undefined) process.exit(2)
   try {
     await withFileLock(lockPath, { waitMs: Number(second) }, async () => {})

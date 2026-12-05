@@ -94,7 +94,7 @@ None; the parent's cached prefix is unchanged until the tool result is appended.
 ## Known Limitations and Deferred Work
 
 - **`delegate` is one-shot; continuations use the control tools.** `delegate` disposes its activation before returning. `subagent_start` keeps the activation alive and returns `childId`; `subagent_send` / `subagent_stop` operate on that id. Live child ids are per tool instance, so a restart or unmount forgets them.
-- **Blocking results.** `delegate`, `subagent_start`, and `subagent_send` all wait for the child's reply; there is no background activation mode.
+- **Blocking results.** `delegate`, `subagent_start`, and `subagent_send` all wait for the child's reply; there is no background activation.
 - **Text result only.** `outputSchema` and structured results are not exposed.
 - **Provider defaults to the first registered.** There is no per-agent provider preference.
 - **Stop is explicit.** `subagent_stop` disposes one activation by id; a parent that forgets it leaves the child until the runtime disposes it.

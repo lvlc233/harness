@@ -130,7 +130,7 @@ card per `callId`, updated by `tool/result`, results truncated to 6 lines plus
 - `q` quits only at an empty prompt; to send a message that starts with `q`,
   start it with a space (the send path trims it).
 - No web search backend is wired (`TAVILY_API_KEY` / `SEARXNG_URL` are not read),
-  and there is no `--read-only` / `--sandbox` / `--telemetry` flag yet.
+  and there is no `--read-only-tools` / `--sandbox` / `--telemetry` flag yet.
 
 ## Dev Note
 

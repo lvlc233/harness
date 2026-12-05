@@ -81,8 +81,8 @@ export interface SnapshotFile {
   readonly sha256: string
   /** 字节数。 */
   readonly size: number
-  /** 文件权限位（`mode & 0o777`）。 */
-  readonly mode: number
+  /** 文件权限位（POSIX permissions，`stat.mode & 0o777`）。 */
+  readonly permissions: number
 }
 
 /** 创建快照时跳过的一个条目。 */
@@ -178,7 +178,7 @@ interface WalkedFile {
   /** 字节数。 */
   readonly size: number
   /** 权限位。 */
-  readonly mode: number
+  readonly permissions: number
 }
 
 /** 一次工作区遍历的结果。 */
@@ -323,9 +323,9 @@ function readManifestShape(value: unknown, file: string): SnapshotManifest {
       typeof fileEntry.path !== 'string'
       || typeof fileEntry.sha256 !== 'string'
       || typeof fileEntry.size !== 'number'
-      || typeof fileEntry.mode !== 'number'
+      || typeof fileEntry.permissions !== 'number'
     ) {
-      throw new Error(`${file}: files[${index}] must have path/sha256/size/mode`)
+      throw new Error(`${file}: files[${index}] must have path/sha256/size/permissions`)
     }
     // manifest 是本机数据，但 restore 会按它写文件：路径必须是相对 POSIX 且不含 `..`。
     const path = fileEntry.path
@@ -341,7 +341,7 @@ function readManifestShape(value: unknown, file: string): SnapshotManifest {
       path,
       sha256: fileEntry.sha256,
       size: fileEntry.size,
-      mode: fileEntry.mode,
+      permissions: fileEntry.permissions,
     })
   })
   const skipped = record.skipped.map((entry, index) => {
@@ -479,7 +479,7 @@ export class WorkspaceSnapshotService extends Service {
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
         }
-        files.push(Object.freeze({ path: file.path, sha256, size: data.byteLength, mode: file.mode }))
+        files.push(Object.freeze({ path: file.path, sha256, size: data.byteLength, permissions: file.permissions }))
       }
       files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
       const manifest: SnapshotManifest = Object.freeze({
@@ -609,7 +609,7 @@ export class WorkspaceSnapshotService extends Service {
       await mkdir(dirname(target), { recursive: true })
       await writeAtomic(target, data)
       try {
-        await chmod(target, file.mode)
+        await chmod(target, file.permissions)
       } catch (error) {
         warnings.push(`chmod ${file.path}: ${messageOf(error)}`)
       }
@@ -718,7 +718,7 @@ export class WorkspaceSnapshotService extends Service {
           skipped.push(Object.freeze({ path, reason: 'too-large' }))
           continue
         }
-        files.push(Object.freeze({ path, absolute, size: info.size, mode: info.mode & 0o777 }))
+        files.push(Object.freeze({ path, absolute, size: info.size, permissions: info.mode & 0o777 }))
       }
     }
     await visit(this.rootPath)

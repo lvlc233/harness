@@ -42,7 +42,7 @@ mountSearchTools(ctx, { cwd: process.cwd() })
 
 ## Understand the implementation
 
-遍历用 `readdir` 的 `withFileTypes`，跳过符号链接与 vendor 目录，深度上限 12。`find_files` 把 glob 转成正则；不含 `/` 的模式匹配文件名。`search_text` 编译正则（非法直接是错误结果），可选 include glob 过滤，跳过超过 512 KiB 或含 NUL 字节的文件，默认最多 100 条命中。
+遍历用 `readdir` 的 `withFileTypes`，跳过符号链接与 vendor 目录，深度上限 12。`find_files` 把 glob 转成正则；不含 `/` 的 glob 通配匹配文件名。`search_text` 编译正则（非法直接是错误结果），可选 include glob 过滤，跳过超过 512 KiB 或含 NUL 字节的文件，默认最多 100 条命中。
 
 ## Further Exploration
 

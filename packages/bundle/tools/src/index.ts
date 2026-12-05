@@ -28,7 +28,7 @@ import { mountWorkspaceSnapshotTools } from '@new-harness/workspace-snapshot'
 import { mountLspTools } from '@new-harness/lsp'
 import { mountMcpTools } from '@new-harness/mcp'
 import { mountMemoryTools } from '@new-harness/memory'
-import { sandboxDenyFromConfig, sandboxModeFromConfig } from '@new-harness/profile'
+import { sandboxDenyFromConfig, sandboxAccessFromConfig } from '@new-harness/profile'
 import type { ProfileBundle, RowMount } from '@new-harness/profile'
 import {
   FullAccessSandboxProvider,
@@ -66,10 +66,10 @@ const SANDBOX_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
   properties: Object.freeze({
     enabled: Object.freeze({ type: 'boolean', default: true }),
     kind: Object.freeze({ enum: Object.freeze(['local', 'windows-low', 'os']), default: 'local' }),
-    mode: Object.freeze({
+    access: Object.freeze({
       enum: Object.freeze(['read-only', 'workspace-write', 'danger-full-access']),
       default: 'workspace-write',
-      description: 'OS sandbox execution mode; only used when kind is "os".',
+      description: 'OS sandbox execution access; only used when kind is "os".',
     }),
     deny: Object.freeze({
       type: 'array',
@@ -124,19 +124,19 @@ function rowEnabled(
 }
 
 /**
- * 读 `sandbox` 行的模式：行 config 优先，没写时回落到入口选项。
+ * 读 `sandbox` 行的实现选择：行 config 优先，没写时回落到入口选项。
  *
- * 语义在 `@new-harness/profile` 的 `sandboxModeFromConfig()`：组装期要把行 config
+ * 语义在 `@new-harness/profile` 的 `sandboxAccessFromConfig()`：组装期要把行 config
  * 折回入口选项（`subprocess` 行只读选项），两处必须是同一份映射。
  * @param config - 行配置里的 `enabled` / `kind`。
  * @param fallback - 入口选项的 `sandbox`。
  * @returns `false` 关闭、`'windows-low'` 低完整性、`true` 本地策略即入口的缺省。
  */
-function sandboxMode(
+function sandboxAccess(
   config: Readonly<Record<string, unknown>> | undefined,
   fallback: boolean | 'windows-low' | undefined,
 ): boolean | 'windows-low' | undefined {
-  return sandboxModeFromConfig(config, fallback)
+  return sandboxAccessFromConfig(config, fallback)
 }
 
 /**
@@ -153,19 +153,19 @@ function sandboxDeny(
 }
 
 /**
- * 读 `sandbox` 行 config 里的 OS 执行模式。
+ * 读 `sandbox` 行 config 里的 OS 文件访问级别。
  *
  * 缺省 `workspace-write`；只认三个合法值，拼错由 profile 的 schema 校验报错，
  * 直接 compose 写坏时按缺省处理而不是静默放宽。
  * @param config - 行配置。
- * @returns 生效执行模式。
+ * @returns 生效文件访问级别。
  */
-function sandboxExecutionMode(
+function sandboxAccessFromRow(
   config: Readonly<Record<string, unknown>> | undefined,
 ): 'read-only' | 'workspace-write' | 'danger-full-access' {
-  const mode = config?.mode
-  return mode === 'read-only' || mode === 'danger-full-access' || mode === 'workspace-write'
-    ? mode
+  const access = config?.access
+  return access === 'read-only' || access === 'danger-full-access' || access === 'workspace-write'
+    ? access
     : 'workspace-write'
 }
 
@@ -176,28 +176,28 @@ function sandboxExecutionMode(
  * 总是 `SANDBOX_UNAVAILABLE` 的 provider，而不是让 shell 裸跑。
  * @param ctx - 目标 context。
  * @param input - 根目录与拒绝子串。
- * @param mode - 生效执行模式。
+ * @param access - 生效文件访问级别。
  */
 function mountOsSandbox(
   ctx: Context,
   root: string,
-  mode: 'read-only' | 'workspace-write' | 'danger-full-access',
+  access: 'read-only' | 'workspace-write' | 'danger-full-access',
   deny: readonly string[] | undefined,
 ): void {
-  if (mode === 'danger-full-access') {
+  if (access === 'danger-full-access') {
     new FullAccessSandboxProvider(ctx, { root, ...(deny === undefined ? {} : { deny }) })
     return
   }
   if (process.platform === 'win32') {
-    new WindowsOsSandboxProvider(ctx, { root, mode, ...(deny === undefined ? {} : { deny }) })
+    new WindowsOsSandboxProvider(ctx, { root, access, ...(deny === undefined ? {} : { deny }) })
     return
   }
   if (process.platform === 'linux') {
-    new LinuxBwrapSandboxProvider(ctx, { root, mode, ...(deny === undefined ? {} : { deny }) })
+    new LinuxBwrapSandboxProvider(ctx, { root, access, ...(deny === undefined ? {} : { deny }) })
     return
   }
   if (process.platform === 'darwin') {
-    new MacosSeatbeltSandboxProvider(ctx, { root, mode, ...(deny === undefined ? {} : { deny }) })
+    new MacosSeatbeltSandboxProvider(ctx, { root, access, ...(deny === undefined ? {} : { deny }) })
     return
   }
   new UnavailableSandboxProvider(
@@ -368,15 +368,15 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
       if (kind === 'os') {
         // deny 对 OS provider 同语义：行 config 优先，没写时回落到选项，再回落到 preset。
         const deny = sandboxDeny(config, input.options.sandboxDeny) ?? input.state.preset?.sandboxDeny
-        mountOsSandbox(ctx, input.cwd, sandboxExecutionMode(config), deny)
+        mountOsSandbox(ctx, input.cwd, sandboxAccessFromRow(config), deny)
         return
       }
-      const mode = sandboxMode(config, input.options.sandbox)
-      if (mode === false) return
+      const access = sandboxAccess(config, input.options.sandbox)
+      if (access === false) return
       // deny 对两种实现同语义：行 config 优先，没写时回落到选项，再回落到 preset。
       // windows-low 只限制写、不限制命令，护栏不能只在 local 分支生效。
       const deny = sandboxDeny(config, input.options.sandboxDeny) ?? input.state.preset?.sandboxDeny
-      if (mode === 'windows-low') {
+      if (access === 'windows-low') {
         new WindowsLowSandboxProvider(ctx, {
           root: input.cwd,
           labelRoot: true,

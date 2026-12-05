@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-replay` 只回答一个问题：一个已保存会话的每步模型请求能不能从日志重建出来，不能的话为什么。它把 record 事件交给 `replayRequests()`（来自 `@new-harness/loop`）——后者按 `request/header` + `request/snapshot` 把每步拼回一个请求——再在其上叠五类一致性校验：`seq` 严格递增、header/snapshot/step 三方配对、`toolCalls` ↔ `tool/result` 按 `callId` 配对、轮次闭合、JSON 层可读。每条失败 check 的 `detail` 都点名出问题事件的 `seq` 与类型，所以 `ok=false` 从来不是最终答案。这一片只重建与校验，不重发任何模型请求（`mode: 'verify'`）。写入时还没有请求事件的旧会话会退化成一段可读说明，而不是抛异常。
+`@new-harness/session-replay` 只回答一个问题：一个已保存会话的每步模型请求能不能从日志重建出来，不能的话为什么。它把 record 事件交给 `replayRequests()`（来自 `@new-harness/loop`）——后者按 `request/header` + `request/snapshot` 把每步拼回一个请求——再在其上叠五类一致性校验：`seq` 严格递增、header/snapshot/step 三方配对、`toolCalls` ↔ `tool/result` 按 `callId` 配对、轮次闭合、JSON 层可读。每条失败 check 的 `detail` 都点名出问题事件的 `seq` 与类型，所以 `ok=false` 从来不是最终答案。这一片只重建与校验，不重发任何模型请求（`verification: 'verify'`）。写入时还没有请求事件的旧会话会退化成一段可读说明，而不是抛异常。
 
 ## Table of Contents
 
@@ -45,11 +45,11 @@ npm run chat -- replay <id> --json         # 完整报告的 JSON；任一 check
 形状：
 
 ```text
-ReplayReport { sessionId?, mode: 'verify', ok, turns: TurnSummary[],
+ReplayReport { sessionId?, verification: 'verify', ok, turns: TurnSummary[],
                requests: ReplayRequest[], notSent: NotSentStep[],
                checks: ReplayCheck[], errors: string[], degraded: string[] }
 ReplayRequest { turn, step, model?, messageCount, toolCount, tools: string[], hasHeader }
-NotSentStep   { turn, step, outcome: 'failed' | 'cancelled', error?, source: 'recorded' | 'legacy' }
+NotSentStep   { turn, step, outcome: 'failed' | 'cancelled', error? }
 ReplayCheck   { id, ok, detail }
 ```
 
@@ -108,7 +108,7 @@ ReplayCheck   { id, ok, detail }
 
 ## Known Limitations and Deferred Work
 
-- **只做校验。** 报告的 `mode` 恒为 `verify`；不重发请求、不比对回复。真实重放是下一片。
+- **只做校验。** 报告的 `verification` 恒为 `verify`；不重发请求、不比对回复。真实重放是下一片。
 - **`hasHeader` 今天恒为 true。** 缺 header 的步没有可重建的请求，因此不会成为 `ReplayRequest`；`request/rebuild` 会点名它。
 - **工具配对严格按 `callId`。** 没有 `callId` 的 `tool/result` 无法证明它应答哪次调用，因此不算满足（`session-trace` 则按请求顺序兜底）。
 - **自注册的 record 投影不可见。** `replayRequests()` 用 record 的内置投影派生历史，所以历史来自自定义投影的会话无法逐字节重建。

@@ -4,10 +4,10 @@
  * 行顺序等价于拆分前 `@new-harness/base` 单函数里的挂载顺序：
  * records → llm → context → tools → scope → agent-relation → session-persistence
  * → attachments → session → approval → tool-policy → agent → agent-loop →
- * plan-mode → llm-providers。
+ * planning → llm-providers。
  * 拆分前 provider 排在 subagents 之后，subagents 现在归 host 包；provider 只往
- * `ctx.llm` 里放工厂，先于 host 行挂载不影响任何行为。`plan-mode` 排在 context
- * 与 tools 之后：它要注册策略段、声明 `exit_plan_mode`，并在会话打开后被
+ * `ctx.llm` 里放工厂，先于 host 行挂载不影响任何行为。`planning` 排在 context
+ * 与 tools 之后：它要注册策略段、声明 `exit_plan`，并在会话打开后被
  * `createHarness()` 接上。
  *
  * 这些行不产生工具，也不读宿主文件之外的东西：provider 配置读 `<home>/llm.json`
@@ -32,16 +32,16 @@ import RecordStore from '@new-harness/record'
 import { ScopeRegistry } from '@new-harness/scope'
 import { normalizeSessionBudget } from '@new-harness/session-persistence'
 import SessionPersistence, { readSessionMeta } from '@new-harness/session-persistence-jsonl'
-import { readOnlyToolPolicy } from '@new-harness/tool-policy'
+import { readOnlyToolsPolicy } from '@new-harness/tool-policy'
 import ToolRegistry from '@new-harness/tools'
 import { registerProviders } from './providers.ts'
 import type { ProviderMountOptions } from './providers.ts'
-import { PlanModeService } from './plan-mode.ts'
+import { PlanningService } from './planning.ts'
 import type { BaseComposeInput } from './types.ts'
 
 export * from './types.ts'
-export { PLAN_POLICY_SECTION, PlanModeService } from './plan-mode.ts'
-export type { PlanModeOptions } from './plan-mode.ts'
+export { PLAN_POLICY_SECTION, PlanningService } from './planning.ts'
+export type { PlanningOptions } from './planning.ts'
 export { applyProviderConfigs, registerProviders } from './providers.ts'
 export type { ProviderMountOptions, ProviderMountResult, ProviderOptions } from './providers.ts'
 export { loadProviderConfig } from './llm-config.ts'
@@ -122,7 +122,7 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
       const presetName = input.options.preset ?? resumedMeta?.preset
       const preset = presetName === undefined ? undefined : await getPreset(input.home, presetName)
       // 会话头的 `plan` 只接受布尔值：坏值直接报错，不按 false 猜（会话头格式本来
-      // 就是恢复的输入，猜错会让计划模式静默丢失）。
+      // 就是恢复的输入，猜错会让计划静默丢失）。
       if (resumedMeta !== undefined && resumedMeta.plan !== undefined && typeof resumedMeta.plan !== 'boolean') {
         throw new Error(`session "${requestedSession}" header field "plan" must be a boolean`)
       }
@@ -154,8 +154,8 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
       input.state.requestedSession = requestedSession
       input.state.preset = preset
       input.state.route = route
-      // 计划模式是会话级状态：只有恢复出来的会话进入过计划模式时才为 true。
-      input.state.planMode = resumedMeta?.plan === true
+      // 计划是会话级状态：只有恢复出来的会话进入过计划时才为 true。
+      input.state.planning = resumedMeta?.plan === true
       // 预算也是会话级状态；入口显式预算由 createHarness 覆盖并写回会话头。
       if (resumedBudget !== undefined) input.state.budget = resumedBudget
       if (input.options.route === undefined && resumedModel !== undefined) {
@@ -187,7 +187,7 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     id: 'tool-policy',
     mount: (ctx, input) => {
       if (input.options.guard !== undefined) ctx.tools.use(input.options.guard)
-      if (input.state.preset?.readOnly === true) ctx.tools.use(readOnlyToolPolicy())
+      if (input.state.preset?.readOnlyTools === true) ctx.tools.use(readOnlyToolsPolicy())
     },
   },
   {
@@ -203,8 +203,8 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     },
   },
   {
-    id: 'plan-mode',
-    mount: (ctx, input) => new PlanModeService(ctx, {
+    id: 'planning',
+    mount: (ctx, input) => new PlanningService(ctx, {
       ...(input.options.reviewPlan === undefined ? {} : { reviewPlan: input.options.reviewPlan }),
     }),
   },

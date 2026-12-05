@@ -57,7 +57,7 @@ test('1) 带 events 的轮次重建工具卡、助手文本与 usage', () => {
   assert.equal(run.createdAt, 1_000)
   assert.deepEqual(run.usage, { input: 30, output: 8 })
   assert.equal(run.contextUsed, 30)
-  assert.equal(run.permission, undefined)
+  assert.equal(run.approvalPolicy, undefined)
 
   assert.deepEqual(run.items.map((item) => item.kind), ['user', 'tool', 'assistant'])
 

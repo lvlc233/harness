@@ -345,16 +345,16 @@ export async function selectHarnessModel(
 }
 
 /**
- * 切换会话的计划模式：`POST /api/session/plan { active }`。
+ * 切换会话的计划：`POST /api/session/plan { active }`。
  *
  * 后端先写会话头再改内存状态，成功返回表示切换已生效；从下一次模型请求开始
- * 使用新的系统提示词（计划模式只加提示词段，不改工具目录）。会话还没打开时
+ * 使用新的系统提示词（计划只加提示词段，不改工具目录）。会话还没打开时
  * 先用 `/api/session` 打开它。
  * @param sessionId - 目标会话 id。
- * @param active - 是否激活计划模式。
+ * @param active - 是否激活计划。
  * @returns 生效后的状态。
  */
-export async function setHarnessPlanMode(sessionId: string, active: boolean): Promise<boolean> {
+export async function setHarnessPlanning(sessionId: string, active: boolean): Promise<boolean> {
   await ensureSession(sessionId)
   const body = await request<{ plan?: boolean }>('/session/plan', {
     method: 'POST',
@@ -362,7 +362,7 @@ export async function setHarnessPlanMode(sessionId: string, active: boolean): Pr
     body: JSON.stringify({ active }),
   })
   if (typeof body.plan !== 'boolean') {
-    throw new Error('本地 Harness 服务没有返回计划模式状态。')
+    throw new Error('本地 Harness 服务没有返回计划状态。')
   }
   return body.plan
 }
@@ -754,7 +754,7 @@ export async function downloadAttachmentFile(ref: FileAttachmentRef): Promise<vo
 }
 
 export type RunOptions = {
-  permission?: 'ask' | 'workspace' | 'full'
+  approvalPolicy?: 'ask' | 'workspace' | 'full'
   reasoningEffort?: 'low' | 'medium' | 'high'
   sessionId?: string
   /** 仅记入本地运行记录；当前后端按会话选择模型。 */
@@ -781,7 +781,7 @@ export type SessionSummary = {
   skeleton?: readonly { readonly id?: string; readonly kind?: string }[]
   /** 会话当前的模型选择；`/api/sessions` 不报告时省略。 */
   selection?: SessionModelSelection
-  /** 会话是否处于计划模式；`/api/sessions` 不报告时按 false 处理。 */
+  /** 会话是否处于计划状态；`/api/sessions` 不报告时按 false 处理。 */
   plan?: boolean
 }
 
@@ -801,9 +801,9 @@ type RawSession = {
 }
 
 /**
- * 从 `/api/sessions` 的原始条目里取出模式与骨架快照。
+ * 从 `/api/sessions` 的原始条目里取出构成模式名与骨架快照。
  * @param raw - 原始条目。
- * @returns 模式名与骨架；不合法时省略对应字段。
+ * @returns 构成模式名与骨架；不合法时省略对应字段。
  */
 function modeFieldsOf(raw: RawSession): { mode?: string; skeleton?: readonly { id?: string; kind?: string }[] } {
   const mode = typeof raw.preset === 'string' && raw.preset !== '' ? raw.preset : undefined
@@ -1031,7 +1031,7 @@ export interface SubagentSummary {
   readonly name: string
   /** 嵌套深度。 */
   readonly depth: number
-  /** 子 agent 使用的模式名。 */
+  /** 子 agent 使用的构成模式名。 */
   readonly preset?: string
 }
 
@@ -1069,7 +1069,7 @@ export async function stopSubagent(childId: string): Promise<boolean> {
   return body.stopped === true
 }
 
-/** 读取子 agent 的默认模式名。 */
+/** 读取子 agent 的默认构成模式名。 */
 export async function readChildMode(signal?: AbortSignal): Promise<{ defaultPreset?: string }> {
   const body = await request<{ defaultPreset?: unknown }>('/subagents/mode', { signal })
   return typeof body.defaultPreset === 'string' && body.defaultPreset !== ''
@@ -1078,8 +1078,8 @@ export async function readChildMode(signal?: AbortSignal): Promise<{ defaultPres
 }
 
 /**
- * 设置子 agent 的默认模式；传 undefined 表示清空。
- * @param preset - 模式名。
+ * 设置子 agent 的默认构成模式；传 undefined 表示清空。
+ * @param preset - 构成模式名。
  */
 export async function writeChildMode(preset: string | undefined): Promise<void> {
   await request<unknown>('/subagents/mode', {
@@ -1420,7 +1420,7 @@ async function ensureSession(sessionId: string | undefined): Promise<void> {
     : sessionId
 }
 
-function permissionMode(value: RunOptions['permission']): RunView['permission'] {
+function approvalPolicyOf(value: RunOptions['approvalPolicy']): RunView['approvalPolicy'] {
   return value === 'workspace' ? 'auto' : value === 'full' ? 'full' : 'ask'
 }
 
@@ -1629,7 +1629,7 @@ export async function startRun(
     time: Date.now(),
     ...(attachments.length === 0 ? {} : { attachments }),
   })
-  reducer.run.permission = permissionMode(settings.permission)
+  reducer.run.approvalPolicy = approvalPolicyOf(settings.approvalPolicy)
   reducer.run.effort = settings.reasoningEffort ?? 'high'
   const record: RunRecord = {
     view: reducer.run,

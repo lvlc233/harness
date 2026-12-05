@@ -55,7 +55,7 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 | `tool-policy` | 工具注册表上的 `guard`，preset 要求时再加只读策略 |
 | `agent` | `AgentRegistry`（`ctx.agents`） |
 | `agent-loop` | `AgentLoop` |
-| `plan-mode` | `PlanModeService`（`ctx.planMode`）：清除/注册计划策略段、声明 `exit_plan_mode`；会话打开后由 `createHarness()` 接上 |
+| `planning` | `PlanningService`（`ctx.planning`）：清除/注册计划策略段、声明 `exit_plan`；会话打开后由 `createHarness()` 接上 |
 | `llm-providers` | 三个描述符、重试/fallback/限流包装与 `<home>/llm.json`；诊断落到 `state.llmWarnings` |
 
 ## Understand the implementation
@@ -68,21 +68,21 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 
 `state.sessionModel` 是 `session` 行额外填的字段：恢复一个已有会话、且入口/配置面没有显式 `route` 时，会话头里的 provider/model/reasoningEffort 是比 profile/preset 更具体的一层，`@new-harness/base` 用它建 loop 绑定的可变 `selection`（运行时切换的入口）。显式 `route` 在场时这里留空——本次运行的显式意图优先，旧选择不参与。
 
-### 计划模式（`plan-mode` 行）
+### 计划（`planning` 行）
 
-计划模式是会话级状态，`PlanModeService` 把它放在**会话头**（`SessionMeta.plan`）而不是新增 record 事件：
+计划是会话级状态，`PlanningService` 把它放在**会话头**（`SessionMeta.plan`）而不是新增 record 事件：
 
 - resume 与 fork 都靠 header 折叠出状态，不需要事件投影或回放逻辑；fork 复制 header 字段即可。
 - 每一步是否真的生效可以从 `request/snapshot.system` 看到（策略段在不在），所以「下一次请求生效」有日志证据，不必再造一种事件。
 - 切换先写会话头、写成功后再改内存状态；写失败时状态不变，调用方拿到错误意味着「没切换」。
 
-激活时服务用 `ctx.context.registerSection()` 注册 `plan-policy` 段（order 30，排在主 system、项目指令与 MCP 段之后），撤销时摘掉那段；`@new-harness/base` 在打开会话后调用 `attach(sessionId, 恢复出的状态)`。这层是**软约束**：它只改系统提示词，不改工具目录——`exit_plan_mode` 在两种状态下都注册，执行时才检查状态。
+激活时服务用 `ctx.context.registerSection()` 注册 `plan-policy` 段（order 30，排在主 system、项目指令与 MCP 段之后），撤销时摘掉那段；`@new-harness/base` 在打开会话后调用 `attach(sessionId, 恢复出的状态)`。这层是**软约束**：它只改系统提示词，不改工具目录——`exit_plan` 在两种状态下都注册，执行时才检查状态。
 
-退出只能经人评审：`HarnessOptions.reviewPlan` 是唯一通道（CLI 用终端提问，Web 用审批弹层，测试注入替身）；没有通道时工具结果明确写 `this host has no plan review channel` 并失败关闭，通道抛错或用户拒绝时工具返回失败结果并保持计划模式——绝不默认批准。拒绝带反馈时反馈文本进入工具结果，所以模型下一步能看到它。计划模式本身不拦截任何工具，需要强制限制时用沙箱与审批策略。
+退出只能经人评审：`HarnessOptions.reviewPlan` 是唯一通道（CLI 用终端提问，Web 用审批弹层，测试注入替身）；没有通道时工具结果明确写 `this host has no plan review channel` 并失败关闭，通道抛错或用户拒绝时工具返回失败结果并保持计划——绝不默认批准。拒绝带反馈时反馈文本进入工具结果，所以模型下一步能看到它。计划本身不拦截任何工具，需要强制限制时用沙箱与审批策略。
 
-`reviewPlan` 刻意不扩在 approval seam 上：`ctx.approval.decide()` 是命令语义的布尔判定（能不能执行），而计划评审需要计划正文 + 「批准 / 带反馈拒绝」两种结果，且它是产品级交互（一个会话同一时刻只有一个计划模式评审），不是第二个通用审批服务。所以 harness 选项层给一条最小通道，传输仍复用各入口已有的交互（Web 的 approval broker、CLI 的终端），approval seam 不动。
+`reviewPlan` 刻意不扩在 approval seam 上：`ctx.approval.decide()` 是命令语义的布尔判定（能不能执行），而计划评审需要计划正文 + 「批准 / 带反馈拒绝」两种结果，且它是产品级交互（一个会话同一时刻只有一个计划评审），不是第二个通用审批服务。所以 harness 选项层给一条最小通道，传输仍复用各入口已有的交互（Web 的 approval broker、CLI 的终端），approval seam 不动。
 
-会话头的 `plan` 做形状校验：恢复时不是布尔值直接报错（不按 false 猜，避免计划模式静默丢失），`attach()` 与 `set()` 也做运行时布尔校验。
+会话头的 `plan` 做形状校验：恢复时不是布尔值直接报错（不按 false 猜，避免计划静默丢失），`attach()` 与 `set()` 也做运行时布尔校验。
 
 provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件是 `({}, [])`，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目也可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
 
@@ -126,10 +126,10 @@ provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组
 - **fallback 只有一层。** 目标按声明顺序尝试，不会使用目标自己的 fallback 链。
 - **fallback 目标用启动时的配置快照。** 它们由解析后的 `llm.json` 配置构建；主 provider 读注册表当前配置。
 - **对 `@new-harness/base` 有 type-only 依赖。** `BaseComposeInput` 复用 `HarnessOptions`；运行时 import 被擦除，没有运行时环，但两个包互相引用。
-- **计划模式只有一档、且是软约束。** 策略段文本固定在 `PLAN_POLICY_SECTION`（v1 不可配置）；工具目录不变，模型仍可调用任意工具——需要硬限制时配 sandbox 与审批规则。
+- **计划只有一档、且是软约束。** 策略段文本固定在 `PLAN_POLICY_SECTION`（v1 不可配置）；工具目录不变，模型仍可调用任意工具——需要硬限制时配 sandbox 与审批规则。
 - **切换立即生效，没有 pending 状态。** `set()` 写头后马上改内存状态与策略段；已经构造好的请求不受影响，下一次请求（包括同一轮的下一个 step）就按新状态组装。DSH 的「待生效」只用于退出评审，这里用立即退出代替。
-- **评审通道由入口提供。** `reviewPlan` 缺失时 `exit_plan_mode` 失败关闭；Web 没有浏览器连接时挂起到超时并按拒绝处理。
-- **计划模式行可被 profile 删除。** `compose` 删掉 `plan-mode` 行后 harness 仍可用：`Harness.planMode` 恒为 false，`setPlanMode()` 明确报错，没有 `exit_plan_mode`。
+- **评审通道由入口提供。** `reviewPlan` 缺失时 `exit_plan` 失败关闭；Web 没有浏览器连接时挂起到超时并按拒绝处理。
+- **计划行可被 profile 删除。** `compose` 删掉 `planning` 行后 harness 仍可用：`Harness.planning` 恒为 false，`setPlanning()` 明确报错，没有 `exit_plan`。
 
 ## Dev Note
 

@@ -297,7 +297,7 @@ test('8) preset tools.allow 限制子 agent 的 scopedTools：未允许的工具
   await run.child.dispose()
 })
 
-test('9) preset readOnly 只放行只读工具', async (t) => {
+test('9) preset readOnlyTools 只放行只读工具', async (t) => {
   const app = await boot()
   const parent = await app.ctx.agents.create({})
   t.after(cleanup(app, parent))
@@ -313,7 +313,7 @@ test('9) preset readOnly 只放行只读工具', async (t) => {
     parameters: { type: 'object' },
     execute: () => ({ content: 'write' }),
   })
-  await writePreset(app.home, 'locked', '---\nreadOnly: true\n---\nread only child\n')
+  await writePreset(app.home, 'locked', '---\nreadOnlyTools: true\n---\nread only child\n')
 
   const run = await app.provider.start({ parent: parent.agent, prompt: 'hi', depth: 1, preset: 'locked' })
   await run.result

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHarness } from '../src/index.ts'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
-import { readOnlyToolPolicy } from '@new-harness/tool-policy'
+import { readOnlyToolsPolicy } from '@new-harness/tool-policy'
 import type { ChatRequest, LlmContent, ProviderFactory } from '@new-harness/llm'
 
 /** 每次调用固定回一段文本的 provider。 */
@@ -198,13 +198,13 @@ test('10) preset 替换默认 system prompt，缺失时报错', async () => {
 
   await assert.rejects(() => createHarness({ cwd, home, preset: 'missing', llmFactory: factory }), /not found/)
 })
-test('11) guard 在只读模式拦截 write_file，read_file 仍可用', async () => {
+test('11) guard 在只读工具拦截 write_file，read_file 仍可用', async () => {
   const { cwd, home } = await dirs()
   await writeFile(join(cwd, 'a.txt'), 'original', 'utf8')
   const harness = await createHarness({
     cwd,
     home,
-    guard: readOnlyToolPolicy(),
+    guard: readOnlyToolsPolicy(),
     llmFactory: say('ok'),
   })
   const blocked = await harness.ctx.tools.execute([
@@ -253,7 +253,7 @@ test('14) preset 作为 agent 模式：限制工具、只读并覆盖模型', as
   await mkdir(join(home, 'presets'), { recursive: true })
   await writeFile(join(home, 'presets', 'locked.md'), `---
 model: mode-model
-readOnly: true
+readOnlyTools: true
 maxSteps: 2
 tools:
   allow: [read_file]
@@ -333,7 +333,7 @@ test('17) resume 自动恢复会话创建时的模式', async () => {
   const { cwd, home } = await dirs()
   await mkdir(join(home, 'presets'), { recursive: true })
   await writeFile(join(home, 'presets', 'locked.md'), `---
-readOnly: true
+readOnlyTools: true
 tools:
   allow: [read_file]
 ---
@@ -527,7 +527,7 @@ test('29) delegate preset 影响子 agent 的 prompt、模型与工具', async (
   await mkdir(join(home, 'presets'), { recursive: true })
   await writeFile(join(home, 'presets', 'child.md'), `---
 model: child-preset-model
-readOnly: true
+readOnlyTools: true
 tools:
   deny: [run_command]
   fallback: allow

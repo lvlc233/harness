@@ -1,5 +1,5 @@
 ---
-description: "前端共享底座：状态仓库、类型、格式化、平台差异、高亮注册、工作台定义与会话/运行时适配"
+description: "前端共享底座：状态仓库、类型、格式化、平台差异、高亮注册、工作台定义、会话/运行时适配与空态建议"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/client-ui-core` 放所有 UI 包共用的底座：zustand 状态仓库（`useUIStore`）、线上协议类型、格式化函数、平台快捷键文案、highlight.js 注册、工作台定义、会话/运行适配器与演示种子数据。它不渲染任何界面。
+`@new-harness/client-ui-core` 放所有 UI 包共用的底座：zustand 状态仓库（`useUIStore`）、线上协议类型、格式化函数、平台快捷键文案、highlight.js 注册、工作台定义、会话/运行适配器与空态建议卡片（`./seed` 的 `suggestions`）。它不渲染任何界面。
 
 ## Table of Contents
 
@@ -33,15 +33,15 @@ import { modKey } from '@new-harness/client-ui-core/platform'
 const view = useUIStore((state) => state.view)
 ```
 
-子路径：`./store`、`./types`、`./format`、`./platform`、`./highlight`、`./workbench`、`./harness-session`、`./harness-runtime`、`./attachments`、`./seed`；`.` 汇总导出它们。
+子路径：`./store`、`./types`、`./format`、`./platform`、`./highlight`、`./workbench`、`./harness-session`、`./harness-runtime`、`./attachments`、`./seed`；`.` 汇总导出它们。`./seed` 只有空态建议卡片，不含项目、会话、通知或文件的样例数据。
 
 ## Understand the implementation
 
-这些文件从 `apps/client/src/shared` 与 `apps/client/src/demo` 原样搬来，只改了 import 路径。store 持有全部客户端状态，通过 `harness-runtime` / `harness-session` 与宿主通信，这两个模块是 `fetch` 与 SSE 数据上的纯适配器。类型是照着线上协议手写的，服务端载荷变了要先改这里。`attachments` 放 composer 附件与历史 blocks 的纯函数；`harness-runtime` 负责把图片上传到 `POST /api/attachments`，并把内容寻址引用换成缓存的 blob URL 供 `<img>` 使用（图片请求带不上 Bearer 头）。
+store 持有全部客户端状态，通过 `harness-runtime` / `harness-session` 与宿主通信，这两个模块是 `fetch` 与 SSE 数据上的纯适配器。事实数据一律来自宿主、不来自本地种子：项目来自 `/api/status`，会话列表来自 `/api/sessions`，任务来自 `/api/jobs`，文件树来自 `/api/tree`；通知只由本标签页的真实运行事件累积，`./seed` 只放空态建议文案。类型是照着线上协议手写的，服务端载荷变了要先改这里。`attachments` 放 composer 附件与历史 blocks 的纯函数；`harness-runtime` 负责把图片上传到 `POST /api/attachments`，并把内容寻址引用换成缓存的 blob URL 供 `<img>` 使用（图片请求带不上 Bearer 头）。
 
 会话级模型选择也走 `harness-runtime`：`selectHarnessModel(sessionId, { provider, model, reasoningEffort? })` 先确保会话已打开，再 `POST /api/session/model`；`/api/models` 的 `selection` 与 `/api/sessions` 每行的 `provider`/`model`/`reasoningEffort` 是同一份选择。store 的 `setModel()` / `setEffort()` 先本地更新让菜单立刻生效，再发请求，失败时回滚并弹错误提示；hero 首屏没有会话时只记草稿，首条消息建会话后由 store 把草稿写成会话选择。
 
-计划模式同样有客户端一侧的入口：`setHarnessPlanMode(sessionId, active)` 走 `POST /api/session/plan`，`/api/sessions` 的 `plan` 被读成会话的 `planMode`。store 的 `sendMessage()` 在把内容交给运行之前先识别 `/plan` 前缀（`planCommandOf()`）：`/plan` 与 `/plan off` 只切换状态、不产生消息，`/plan <message>` 先切状态再发剩余正文；hero 首屏只记 `draftPlan`，建会话时写进会话头。计划评审与命令审批共用同一个 SSE `approval` 事件，事件带 `plan` 时归约成计划卡（`toolKind === 'plan'`）。
+计划同样有客户端一侧的入口：`setHarnessPlanning(sessionId, active)` 走 `POST /api/session/plan`，`/api/sessions` 的 `plan` 被读成会话的 `planning`。store 的 `sendMessage()` 在把内容交给运行之前先识别 `/plan` 前缀（`planCommandOf()`）：`/plan` 与 `/plan off` 只切换状态、不产生消息，`/plan <message>` 先切状态再发剩余正文；hero 首屏只记 `draftPlan`，建会话时写进会话头。计划评审与命令审批共用同一个 SSE `approval` 事件，事件带 `plan` 时归约成计划卡（`toolKind === 'plan'`）。
 
 会话 token 预算在这个包里是只读类型：会话有预算时 `/api/status` 可能带 `budget`（`{ maxInputTokens?, maxOutputTokens?, maxTotalTokens? }`）与 `usage`（`{ inputTokens, outputTokens, totalTokens }`），`readHarnessServiceStatus()` 把它们作为 connected `ServiceStatus` 的可选字段带出。本包只镜像 wire 类型；设置/清除与执行（`POST /api/session/budget`、`budget exceeded`）都在宿主侧。没有预算的载荷保持旧形状，旧宿主就是两个字段都没有。
 
@@ -75,7 +75,7 @@ const view = useUIStore((state) => state.view)
 
 - 没有 React 组件：这个包只有状态、类型与纯函数。
 - 类型手写对齐线上协议，没有从服务端生成。
-- 只有选中的工作台 id 会持久化（localStorage），仓库其余部分在内存里。
+- 只有浏览器侧偏好会持久化到 `localStorage`（`harness.workspace.v1`：theme、accent、density、motion、preferences、`activeSessionId`），外加选中的工作台 id（`harness.selected-workbench`）。项目、会话列表、通知与文件树不持久化，加载时从宿主重新读取。
 - `ModelInfo` 只带展示用字段，没有模型的 `reasoningEfforts` 元数据；推理强度选项由 `Composer` 固定三档。
 - `/plan` 前缀识别是纯字符串匹配（小写、行首）；`/plan off` 之外的参数都当消息正文，不支持斜杠命令参数解析或补全。
 - 计划评审卡只支持批准/拒绝，没有「继续计划并附反馈」的输入框（v1）；拒绝即拒绝，反馈字段仅命令行入口提供。
@@ -84,4 +84,4 @@ const view = useUIStore((state) => state.view)
 
 ## Dev Note
 
-文件从 `apps/client/src/shared` 与 `apps/client/src/demo/seed.ts` 原样搬来，只改模块说明符；组件代码刻意不动，页面视觉一致才是验收标准。
+本包只保留状态、线上协议类型与纯函数，React 组件在消费它的各 UI 包里。`./seed` 现在只有空态建议文案，其余数据全部从宿主 API 读取，没有本地样例数据可兜底；新增静态文案同样保持克制、只做非事实内容。

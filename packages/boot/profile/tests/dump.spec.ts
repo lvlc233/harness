@@ -173,12 +173,12 @@ test('3) dumpConfigSchema 给每个行 id 一个分支，config 用行自己的 
   assert.equal(sandbox?.properties?.config?.properties?.enabled?.type, 'boolean')
   assert.deepEqual(sandbox?.properties?.config?.properties?.kind?.enum, ['local', 'windows-low', 'os'])
   assert.deepEqual(
-    sandbox?.properties?.config?.properties?.mode?.enum,
+    sandbox?.properties?.config?.properties?.access?.enum,
     ['read-only', 'workspace-write', 'danger-full-access'],
   )
   assert.equal(sandbox?.properties?.config?.properties?.deny?.items?.type, 'string')
   const compaction = branchOf(rows.oneOf, 'compaction')
-  assert.deepEqual(compaction?.properties?.config?.properties?.mode?.enum, ['basic', 'summary'])
+  assert.deepEqual(compaction?.properties?.config?.properties?.strategy?.enum, ['basic', 'summary'])
   assert.equal(compaction?.properties?.config?.properties?.maxHistoryChars?.type, 'integer')
   // route 行的生成参数（含 stop）在 schema 里可写。
   const route = branchOf(rows.oneOf, 'route')

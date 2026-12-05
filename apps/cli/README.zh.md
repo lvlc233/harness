@@ -95,12 +95,12 @@ REPL 内：
 - `/job <id>`——读该任务模型游标之后的新输出（会推进游标），并打印结算说明；
 - `/job kill <id>`——停止并等结算（原因 `cancelled by the user`）；
 - `/help`——列出命令；
-- `/plan`——进入计划模式（会话级状态，写进会话头；下一轮请求的系统提示词多一段计划策略，工具目录不变）；
-- `/plan off`——退出计划模式；
-- `/plan <message>`——进入计划模式并把 `<message>` 当普通消息发送；
+- `/plan`——进入计划（会话级状态，写进会话头；下一轮请求的系统提示词多一段计划策略，工具目录不变）；
+- `/plan off`——退出计划；
+- `/plan <message>`——进入计划并把 `<message>` 当普通消息发送；
 - `Ctrl-C`——取消当前轮；在提示符处则退出。
 
-计划模式激活时模型可以调用 `exit_plan_mode` 提交计划：CLI 先打印计划原文，再问 `approve plan? [y/N]`。回答 `y` 退出计划模式并返回 `{"approved":true}`；回答其它内容会再问一行可选的反馈，计划模式保持、工具结果带反馈。拒绝或没有交互输入时 `exit_plan_mode` 失败关闭。`/plan`、`/plan off` 与评审提示本身都不进模型历史。
+计划激活时模型可以调用 `exit_plan` 提交计划：CLI 先打印计划原文，再问 `approve plan? [y/N]`。回答 `y` 退出计划并返回 `{"approved":true}`；回答其它内容会再问一行可选的反馈，计划保持、工具结果带反馈。拒绝或没有交互输入时 `exit_plan` 失败关闭。`/plan`、`/plan off` 与评审提示本身都不进模型历史。
 
 REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底），所以管道/脚本一次写入多行（`/plan`、消息、`y`）也能按顺序被消费；这在写自动化脚本或端到端冒烟时用得到。轮次运行中依然会读输入：`/queue`、`/steer`、`/jobs`、`/job` 等立即处理，普通文本自动排队；只有会新开轮的命令（自定义命令、`/plan <message>`）会提示改用 `/queue`。
 
@@ -135,7 +135,7 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 | `--dump-profile` | 打印解析后的 profile `{ name, entry, dir, bundles, compose, rows, warnings }` 并以 0 退出（只读清单，不加载 bundle） |
 | `--dump-config` | 加载 profile 的 bundle，打印组合后的行配置 `{ name, dir, bundles, rows, sessionRows, profileWarnings, composeWarnings }` 并以 0 退出；`rows` 保持 `disabled`/`insert` 之后的挂载顺序 |
 | `--dump-config-schema` | 加载 bundle，打印 `profile.json` 的 draft 2020-12 JSON Schema（`entry` 来自 `PROFILE_ENTRIES`；每个能力行与每个已加载 bundle 行各一个 `id` 钉住的分支，`config` 用该行字段级 schema / `configSchema`；未知行/compose id 不匹配任何分支，拼错会被拒绝而不是接受任意对象）并以 0 退出 |
-| `--read-only` | 禁止修改文件或执行命令的工具 |
+| `--read-only-tools` | 禁止修改文件或执行命令的工具 |
 | `--sandbox windows-low` | 用低完整性令牌执行 shell/job 命令；MCP/LSP/插件不受限 |
 | `--telemetry` | 把本地遥测写进 `<home>/telemetry.jsonl` |
 | `--yes` | 把 ask fallback 设为 allow |
@@ -194,7 +194,7 @@ cost  4 USD
 - `rpc` 没有交互审批、也不注册 `ask_user`：不传 `--yes` 时 shell 命令一律拒绝，协议里没有回答审批的通道；改了 `profile.json` 也不会热重载（重启 server）。
 - `browser open` / `browser shot` 需要本机装有 Edge 或 Chrome（`BROWSER_PATH` 可覆盖路径），只读、不能点击输入，等待靠 `--virtual-time-budget` 而不是真实网络静默，加载晚的页面可能被提前截住。
 - 一个进程一个会话；没有会话选择器。
-- 计划模式需要交互评审：`run` 一次性入口与非 TTY 的 `rpc` 没有评审通道，模型调到 `exit_plan_mode` 会失败关闭（计划模式保持）；`chat` 的评审走终端提问。
+- 计划需要交互评审：`run` 一次性入口与非 TTY 的 `rpc` 没有评审通道，模型调到 `exit_plan` 会失败关闭（计划保持）；`chat` 的评审走终端提问。
 - `/plan` 与 `/plan off` 不接受附件（CLI 本身没有附件输入）；`/plan <message>` 只发送文本。
 - 任务只在 chat 进程里可控：`/jobs`、`/job`、`/job kill` 只在 chat REPL 有效；`new-harness jobs` 读历史，`jobs output|kill` 在独立进程里如实报错。进程退出时仍在运行的任务会被取消，但 teardown 的 `job/end` 可能来不及落盘（历史保持 `unknown`）。
 - `plugins` 命令会真实组装并执行已启用插件（与 Web 插件页一致），因此坏插件/插件副作用会在命令里发生；`reload` 重建全部插件而不是单个热替换；`install` 只复制本地目录，没有注册表或版本下载。

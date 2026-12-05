@@ -182,7 +182,7 @@ export async function writeSessionMeta(home: string, sessionId: string, meta: Se
       session: { ...(header.session ?? {}), ...meta },
     }
     lines[0] = JSON.stringify(next)
-    await writeFileAtomic(file, lines.join('\n'), { mode: 0o644 })
+    await writeFileAtomic(file, lines.join('\n'), { permissions: 0o644 })
   })
 }
 
@@ -285,7 +285,7 @@ export async function forkSession(
     },
   }
   await mkdir(join(home, 'sessions'), { recursive: true })
-  await writeFileAtomic(sessionFile(home, id), serializeSession(header, events), { mode: 0o644 })
+  await writeFileAtomic(sessionFile(home, id), serializeSession(header, events), { permissions: 0o644 })
   return id
 }
 
@@ -314,7 +314,7 @@ export interface SessionSummary {
   readonly skeleton?: readonly SessionSkeletonNode[]
   /** 父会话 id；subagent 子会话使用。 */
   readonly parent?: string
-  /** 计划模式是否激活；没有进入过计划模式的会话是 `false`。 */
+  /** 计划是否激活；没有进入过计划的会话是 `false`。 */
   readonly plan: boolean
   /** 第一条 user 消息的单行预览；没有或读不出时省略。 */
   readonly preview?: string
@@ -469,7 +469,7 @@ export class SessionPersistence extends SessionPersistenceService {
         session: { createdAt: Date.now() },
       }
       await mkdir(join(this.home, 'sessions'), { recursive: true })
-      await writeFileAtomic(file, JSON.stringify(header) + '\n', { mode: 0o644 })
+      await writeFileAtomic(file, JSON.stringify(header) + '\n', { permissions: 0o644 })
     }
     const record = this.ctx.records.restore(
       brandString<RecordId>(id),
