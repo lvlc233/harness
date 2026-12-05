@@ -12,7 +12,6 @@ import {
   Moon,
   Palette,
   Play,
-  RotateCcw,
   Settings2,
   Shield,
   ShieldAlert,
@@ -207,8 +206,6 @@ function GeneralSection() {
   const models = useUIStore((state) => state.models)
   const activeProjectId = useUIStore((state) => state.activeProjectId)
   const setActiveProject = useUIStore((state) => state.setActiveProject)
-  const resetDemo = useUIStore((state) => state.resetDemo)
-  const pushToast = useUIStore((state) => state.pushToast)
   const preferences = useUIStore((state) => state.preferences)
   const setPreference = useUIStore((state) => state.setPreference)
 
@@ -269,26 +266,6 @@ function GeneralSection() {
             label="状态栏显示用量"
           />
         </SettingRow>
-      </section>
-
-      <section className="settings-card demo-card">
-        <div className="demo-head">
-          <span className="demo-badge">DEMO</span>
-          <div>
-            <h3>演示数据</h3>
-            <p>任务、洞察、扩展、子代理与用量是只读演示数据，保存在浏览器本地；会话、文件与运行记录来自本地 Harness 服务。</p>
-          </div>
-        </div>
-        <div className="demo-actions">
-          <button type="button" className="btn btn-sm" onClick={() => pushToast('已是最新演示数据', 'info')}>
-            <Check size={12} /> 当前状态正常
-          </button>
-          <button type="button" className="btn btn-sm btn-danger" onClick={() => {
-            if (window.confirm('重置演示数据？当前会话与设置会恢复为初始状态。')) resetDemo()
-          }}>
-            <RotateCcw size={12} /> 重置演示数据
-          </button>
-        </div>
       </section>
     </div>
   )
@@ -704,7 +681,7 @@ function DataSection() {
   const projects = useUIStore((state) => state.projects)
   const notifications = useUIStore((state) => state.notifications)
   const service = useUIStore((state) => state.service)
-  const resetDemo = useUIStore((state) => state.resetDemo)
+  const clearLocalData = useUIStore((state) => state.clearLocalData)
   const pushToast = useUIStore((state) => state.pushToast)
   const messages = sessions.reduce((total, session) => total + session.messages.length, 0)
   const serviceLabel =
@@ -732,7 +709,7 @@ function DataSection() {
         </div>
         <div className="storage-legend">
           <span><i style={{ background: 'var(--accent)' }} /> 服务存储：会话、运行记录与检查点，归本机服务所有</span>
-          <span><i style={{ background: 'var(--violet)' }} /> 浏览器本地：主题、偏好与演示视图数据</span>
+          <span><i style={{ background: 'var(--violet)' }} /> 浏览器本地：主题、偏好与界面缓存</span>
         </div>
       </section>
 
@@ -743,9 +720,9 @@ function DataSection() {
             <Download size={12} /> 导出 JSON
           </button>
         </SettingRow>
-        <SettingRow title="删除所有本地数据" description="浏览器本地保存的设置、演示数据与缓存会被移除；服务运行记录不受影响。">
+        <SettingRow title="清除浏览器本地数据" description="浏览器本地保存的设置、偏好与界面缓存会被移除；服务端会话与运行记录不受影响。">
           <button type="button" className="btn btn-sm btn-danger" onClick={() => {
-            if (window.confirm('删除所有本地数据并恢复初始状态？')) resetDemo()
+            if (window.confirm('清除浏览器本地数据并恢复初始界面？')) clearLocalData()
           }}>
             <Trash2 size={12} /> 删除
           </button>
