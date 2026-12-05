@@ -8,6 +8,7 @@
     ".": "./src/index.ts"
   },
   "peerDependencies": {
+    "@new-harness/atomic-write": "*",
     "@new-harness/brand": "*",
     "@new-harness/home-paths": "*",
     "@new-harness/record": "*",
@@ -15,6 +16,7 @@
     "cordis": "^4.0.0-rc.13"
   },
   "devDependencies": {
+    "@new-harness/atomic-write": "*",
     "@new-harness/brand": "*",
     "@new-harness/home-paths": "*",
     "@new-harness/record": "*",

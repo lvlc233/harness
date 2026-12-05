@@ -62,6 +62,7 @@ Routes:
 - `POST /api/modes/validate` with `{ name, content }` → `{ ok: true, mode }` or `400 { ok: false, error }` when a `validateMode` callback is provided; parsing and field-level errors stay in the preset package;
 - `GET /api/subagents`, `POST /api/subagents/stop` → active child agents and stop;
 - `GET/POST /api/subagents/mode` → read/set the default child preset;
+- `GET /api/sessions` → `{ sessions }` when `listSessions` is provided; `GET /api/sessions/search?q=<text>&limit=<n>` → `{ query, limit?, results }` when `searchSessions` is provided: `q` is required and non-empty, `limit` must be a positive integer; search semantics and malformed-line reporting belong to `@new-harness/session-query`, invalid parameters are `400`;
 - `GET /api/plugins`, `POST /api/plugins/reload|enable|disable` → plugin status and lifecycle actions when callbacks are provided; each row carries optional `version`, `status` (loaded/failed/disabled/blocked), `error`, `kind` (package/legacy), `description` and `dependencies`;
 - `POST /api/plugins/install` with `{ path }` → `{ plugin }` installs a local plugin package when `installPlugin` is provided; `POST /api/plugins/remove` with `{ name }` → `{ removed }` when `removePlugin` is provided. A malformed body is `400`, and plugin-layer manifest/dependency errors come back as a `400` with an `error` message;
 - `GET /api/status` → the host status payload when `status` is provided;

@@ -26,6 +26,7 @@ import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { forkSession, listSessions, readSessionEvents, readSessionMeta, sessionMetaFile } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
+import type { SessionSearchResult } from '@new-harness/session-query'
 import { readTaskJournal } from '@new-harness/tasks'
 import { exportSession } from '@new-harness/session-export'
 import { projectTurns } from '@new-harness/session-projection'
@@ -54,6 +55,33 @@ import type { EntryHosts } from './entry.ts'
 
 /** `browser open` 打到终端的正文字符上限；provider 自己允许更长，终端不合适。 */
 const BROWSER_TEXT_CHARS = 8000
+
+/**
+ * 把会话搜索结果显示成一行一条命中。
+ * @param results - 搜索结果。
+ * @param query - 查询文本（用于无命中提示）。
+ */
+function writeSessionSearch(results: readonly SessionSearchResult[], query: string): void {
+  if (results.length === 0) {
+    stdout.write(`no matches for "${query}"\n`)
+    return
+  }
+  for (const result of results) {
+    const time = result.updatedAt === undefined
+      ? ''
+      : `  ${new Date(result.updatedAt).toISOString().replace('T', ' ').slice(0, 19)}`
+    if (result.error !== undefined) {
+      stdout.write(`${result.sessionId}${time}  error=${result.error}\n`)
+      continue
+    }
+    for (const match of result.matches) {
+      stdout.write(`${result.title ?? result.sessionId}${time}  ${match.type}:${match.seq}  ${match.snippet}\n`)
+    }
+    if (result.skippedLines !== undefined) {
+      stdout.write(`${result.sessionId}${time}  skipped ${result.skippedLines} malformed line(s)\n`)
+    }
+  }
+}
 
 /**
  * 把一段文本压成单行并截断。
@@ -681,22 +709,23 @@ async function main(): Promise<void> {
     return
   }
   if (parsed.command === 'search') {
-    const hits = await searchSessions(dataHome, parsed.query, {
+    const results = await searchSessions(dataHome, parsed.query, {
       regex: parsed.regex,
       ...(parsed.limit === undefined ? {} : { limit: parsed.limit }),
     })
-    if (hits.length === 0) {
-      stdout.write(`no matches in ${dataHome}\n`)
-      return
-    }
-    for (const hit of hits) {
-      const time = new Date(hit.updatedAt).toISOString().replace('T', ' ').slice(0, 19)
-      const place = hit.seq < 0 ? hit.kind : `${hit.kind}:${hit.seq}`
-      stdout.write(`${time}  ${hit.title ?? hit.sessionId}  ${place}  ${hit.excerpt}\n`)
-    }
+    writeSessionSearch(results, parsed.query)
     return
   }
   if (parsed.command === 'sessions') {
+    if (parsed.action === 'search') {
+      const results = await searchSessions(dataHome, parsed.query ?? '', {
+        regex: parsed.regex,
+        ...(parsed.limit === undefined ? {} : { limit: parsed.limit }),
+      })
+      if (parsed.json) stdout.write(JSON.stringify({ query: parsed.query, results }, null, 2) + '\n')
+      else writeSessionSearch(results, parsed.query ?? '')
+      return
+    }
     const sessions = await listSessions(dataHome)
     if (sessions.length === 0) {
       stdout.write(`no sessions in ${dataHome}\n`)

@@ -10,6 +10,9 @@ import { lazy } from 'react'
 export const SettingsModal = lazy(() => import('./SettingsModal').then((module) => ({ default: module.SettingsModal })))
 
 export { ModeEditor } from './ModeEditor.tsx'
+export { BudgetPanel } from './BudgetPanel.tsx'
+export type { BudgetPanelProps } from './BudgetPanel.tsx'
+export * from './budget-view.ts'
 export type { ModeEditorProps } from './ModeEditor.tsx'
 
 /** 全局浮层的 settings 行。 */

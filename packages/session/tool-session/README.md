@@ -36,7 +36,7 @@ mountSessionTools(ctx, { home })
 
 ## Understand the implementation
 
-`session_search` delegates to `searchSessions(home, query, { limit })` and formats each hit as `sessionId  time` plus a whitespace-collapsed excerpt. `session_list` delegates to `listSessions(home)`, slices to the limit, and prints `id  updatedAt  title|preview`. Limits accept positive integers up to 50; anything else falls back to the default. The tools are read-only; they do not touch the current record.
+`session_search` delegates to `searchSessions(home, query, { limit })` and formats each session's `matches` as `sessionId  title  time  type:seq` plus a whitespace-collapsed snippet; results with malformed lines or read failures show `skippedLines`/`error`. `session_list` delegates to `listSessions(home)`, slices to the limit, and prints `id  updatedAt  title|preview`. Limits accept positive integers up to 50; anything else falls back to the default. The tools are read-only; they do not touch the current record.
 
 ## Further Exploration
 

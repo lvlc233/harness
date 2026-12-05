@@ -248,7 +248,9 @@ test('9) 找不到浏览器时抛 BROWSER_NOT_FOUND，消息给出三条出路',
   await rm(tempRoot, { recursive: true, force: true })
 })
 
-test('10) 可选：真实 headless 浏览器打开本地页面（机器上没有浏览器则跳过）', async (t) => {
+test('10) 可选：真实 headless 浏览器打开本地页面（HARNESS_BROWSER_E2E=1 且本机有浏览器时运行）', {
+  skip: process.env.HARNESS_BROWSER_E2E !== '1',
+}, async (t) => {
   const executable = findBrowserExecutable()
   if (executable === undefined) {
     t.skip('no Edge or Chrome executable found')

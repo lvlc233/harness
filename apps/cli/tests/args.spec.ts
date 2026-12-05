@@ -132,3 +132,24 @@ test('5) plugins 命令解析：动作、目标与 --json', () => {
   assert.throws(() => parseArgs(['plugins', 'install']), /plugins install needs a target/)
   assert.throws(() => parseArgs(['plugins', 'list', '--nope']), /unknown option "--nope" for plugins/)
 })
+
+test('6) sessions search 解析：查询、--json、--limit 与缺查询', () => {
+  assert.deepEqual(parseArgs(['sessions']), { command: 'sessions', action: 'list', json: false, regex: false })
+  assert.deepEqual(parseArgs(['sessions', 'search', 'needle']), {
+    command: 'sessions',
+    action: 'search',
+    query: 'needle',
+    json: false,
+    regex: false,
+  })
+  assert.deepEqual(parseArgs(['sessions', 'search', 'needle', '--json', '--limit', '5', '--regex']), {
+    command: 'sessions',
+    action: 'search',
+    query: 'needle',
+    json: true,
+    limit: 5,
+    regex: true,
+  })
+  assert.throws(() => parseArgs(['sessions', 'search']), /sessions search needs a query/)
+  assert.throws(() => parseArgs(['sessions', 'search', 'x', '--limit', '0']), /--limit must be a positive integer/)
+})

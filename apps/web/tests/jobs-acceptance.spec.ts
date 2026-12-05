@@ -275,7 +275,7 @@ test('job_start 走审批、落进 /api/jobs live 行，/output 按偏移读取�
     assert.equal((JSON.parse(modelAgain.content) as { output: string }).output, '', '模型第二次读取不应重复给内容')
   } finally {
     await host.close()
-    await rm(fixture.root, { recursive: true, force: true })
+    await rm(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 })
 
@@ -310,7 +310,7 @@ test('owner 隔离：另一个会话看不到任务，output 与 kill 都是 404
     await waitSettled(api, sessionA, jobId)
   } finally {
     await host.close()
-    await rm(fixture.root, { recursive: true, force: true })
+    await rm(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 })
 
@@ -343,7 +343,7 @@ test('POST /kill 请求停止并等待结算；已结算再 kill 得到 already-
     assert.equal((again.json as { outcome: string }).outcome, 'already-finished')
   } finally {
     await host.close()
-    await rm(fixture.root, { recursive: true, force: true })
+    await rm(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 })
 
@@ -371,7 +371,7 @@ test('输出环上限在 HTTP 上可见：outputBytes 是真实总量，读取�
     assert.match(payload.output, /^x+$/)
   } finally {
     await host.close()
-    await rm(fixture.root, { recursive: true, force: true })
+    await rm(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 })
 
@@ -453,6 +453,6 @@ test('重启同一个 home/cwd 后只剩只读历史：状态/exitCode 正确、
       await second.close()
     }
   } finally {
-    await rm(fixture.root, { recursive: true, force: true })
+    await rm(fixture.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 })

@@ -6,7 +6,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./mode-editor": "./src/ModeEditor.tsx"
+    "./mode-editor": "./src/ModeEditor.tsx",
+    "./budget-panel": "./src/BudgetPanel.tsx",
+    "./budget-view": "./src/budget-view.ts"
   },
   "dependencies": {
     "@new-harness/client-ui-core": "*",

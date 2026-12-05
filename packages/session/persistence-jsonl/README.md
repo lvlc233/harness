@@ -58,6 +58,10 @@ Right after restoring, `open()` calls `repairDanglingToolCalls(record)`: a recor
 
 This backend guarantees "committed work is not lost", not "external side effects happen exactly once"; an unfinished assistant stream may never have become an event, and an interrupted tool call recovers as the unknown result above — no replay, no automatic retry.
 
+### Atomic writes and locks
+
+Session-header updates (`updateMeta` / `setTitle`) are a read-merge-write of the whole JSONL: they take a cross-process write lock on `<home>/sessions/<id>.jsonl.lock`, read the current header under that lock, merge the patch, and replace the file with `writeFileAtomic()` (same-directory temp file + rename). Two processes therefore cannot overwrite each other from a stale header, and readers never see half a JSONL file; a failed write keeps the original and cleans up the temp file. Session event appends remain ordered appends under the single-writer assumption and do **not** take this lock — concurrent appends to one session from multiple processes are outside this backend's guarantee. New session files and forked session files are written atomically too. See [`@new-harness/atomic-write`](../../util/atomic-write/README.md) for the primitives.
+
 ## Further Exploration
 
 - [`@new-harness/session-persistence`](../persistence/README.md) — the service definition this package implements.

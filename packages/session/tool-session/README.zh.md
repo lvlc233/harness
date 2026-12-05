@@ -36,7 +36,7 @@ mountSessionTools(ctx, { home })
 
 ## Understand the implementation
 
-`session_search` 交给 `searchSessions(home, query, { limit })`，把每条命中格式化成 `sessionId  time` 加压成空白的片段。`session_list` 交给 `listSessions(home)`，按 limit 截断，输出 `id  updatedAt  title|preview`。limit 接受 1–50 的整数，其它值用默认。工具只读，不碰当前 record。
+`session_search` 交给 `searchSessions(home, query, { limit })`，把每个会话的 `matches` 格式化成 `sessionId  title  time  type:seq` 加压成空白的 snippet；坏行/读失败的结果也会带 `skippedLines`/`error` 显示。`session_list` 交给 `listSessions(home)`，按 limit 截断，输出 `id  updatedAt  title|preview`。limit 接受 1–50 的整数，其它值用默认。工具只读，不碰当前 record。
 
 ## Further Exploration
 

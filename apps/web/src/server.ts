@@ -28,6 +28,7 @@ import type { FilePayload, TreePayload, UsageModelRow, UsagePayload } from '@new
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { projectTurns } from '@new-harness/session-projection'
+import { searchSessions } from '@new-harness/session-query'
 import { forkSession, listSessions } from '@new-harness/session-persistence-jsonl'
 import { deletePreset, loadPresets, parsePresetText, readPresetFile, writePreset } from '@new-harness/preset'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
@@ -1240,6 +1241,7 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     requireLoopbackHost: loopbackBind,
     authorize: authorized,
     listSessions: () => listSessions(dataHome),
+    searchSessions: async (query, options) => await searchSessions(dataHome, query, options),
     listModes: async () => (await loadPresets(dataHome)).map((preset) => ({
       name: preset.name,
       ...(preset.description === undefined ? {} : { description: preset.description }),

@@ -1,0 +1,10 @@
+{
+  "name": "@new-harness/atomic-write",
+  "description": "Atomic file replacement and a cross-process write lock",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

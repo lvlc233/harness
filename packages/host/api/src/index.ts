@@ -777,6 +777,13 @@ function decodePathSegment(raw: string): string | undefined {
     reasoningEffort?: string
     plan?: boolean
   }[]>
+  /**
+   * 会话全文搜索；提供时启用 `GET /api/sessions/search?q=&limit=`。
+   *
+   * 返回实现定义的 `{ sessionId, title?, matches }` 行数组；路由只负责校验
+   * 查询与 limit，搜索语义在 session-query 包里。
+   */
+  readonly searchSessions?: (query: string, options: { readonly limit?: number }) => Promise<unknown>
   /** 列出 agent 模式；提供时启用 `GET /api/modes`。 */
   readonly listModes?: () => Promise<readonly { name: string; description?: string; builtin?: boolean; nodes?: number }[]>
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
@@ -1741,6 +1748,32 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         if (request.method === 'GET' && url.pathname === '/api/file' && options.file !== undefined) {
           try {
             json(response, 200, await options.file(url.searchParams.get('path') ?? ''))
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/sessions/search' && options.searchSessions !== undefined) {
+          const query = url.searchParams.get('q') ?? ''
+          if (query.trim() === '') {
+            json(response, 400, { error: 'q must be a non-empty string' })
+            return
+          }
+          const rawLimit = url.searchParams.get('limit')
+          let limit: number | undefined
+          if (rawLimit !== null) {
+            limit = Number(rawLimit)
+            if (!Number.isInteger(limit) || limit <= 0) {
+              json(response, 400, { error: 'limit must be a positive integer' })
+              return
+            }
+          }
+          try {
+            json(response, 200, {
+              query,
+              ...(limit === undefined ? {} : { limit }),
+              results: await options.searchSessions(query, limit === undefined ? {} : { limit }),
+            })
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
           }

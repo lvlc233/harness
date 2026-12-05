@@ -13,9 +13,10 @@
  * @module @new-harness/plugin
  */
 
-import { cp, readFile, readdir, writeFile, mkdir, rm, stat } from 'node:fs/promises'
+import { cp, readFile, readdir, mkdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
 import { Service } from 'cordis'
 import type { Context, Fiber } from 'cordis'
 import type { ToolDefinition } from '@new-harness/tools'
@@ -558,10 +559,7 @@ export class PluginHost extends Service {
       throw new Error(`cannot disable plugin "${name}": enabled plugins depend on it: ${dependents.join(', ')}`)
     }
     await this.unload(name)
-    const disabled = await this.readDisabled()
-    disabled.add(name)
-    await this.writeDisabled(disabled)
-    this.disabled = disabled
+    this.disabled = await this.mutateDisabled((disabled) => disabled.add(name))
     this.loaded.set(name, {
       info: {
         ...entry.info,
@@ -597,9 +595,7 @@ export class PluginHost extends Service {
         }
       }
     }
-    disabled.delete(name)
-    await this.writeDisabled(disabled)
-    this.disabled = disabled
+    this.disabled = await this.mutateDisabled((set) => set.delete(name))
     const applied = await applyEntry(this.ctx, { home: this.home }, name, entry.info.path, manifest)
     this.loaded.set(name, {
       info: applied.info,
@@ -623,10 +619,7 @@ export class PluginHost extends Service {
     }
     await mkdir(this.pluginsDir, { recursive: true })
     await cp(sourceDir, destination, { recursive: true })
-    const disabled = await this.readDisabled()
-    disabled.delete(manifest.name)
-    await this.writeDisabled(disabled)
-    this.disabled = disabled
+    this.disabled = await this.mutateDisabled((disabled) => disabled.delete(manifest.name))
     const infos = await this.load()
     const info = infos.find((entry) => entry.name === manifest.name)
     if (info === undefined) throw new Error(`installed plugin "${manifest.name}" was not discovered`)
@@ -646,10 +639,7 @@ export class PluginHost extends Service {
     const destination = join(this.pluginsDir, name)
     if (!(await pathExists(destination))) return false
     await rm(destination, { recursive: true, force: true })
-    const disabled = await this.readDisabled()
-    disabled.delete(name)
-    await this.writeDisabled(disabled)
-    this.disabled = disabled
+    this.disabled = await this.mutateDisabled((disabled) => disabled.delete(name))
     this.manifests.delete(name)
     this.loaded.delete(name)
     await this.load()
@@ -738,12 +728,19 @@ export class PluginHost extends Service {
   }
 
   /**
-   * 写入禁用列表。
-   * @param disabled - 禁用插件名。
+   * 在跨进程锁内读-改-写 `plugins.json` 的禁用列表。
+   * @param mutate - 修改集合的回调。
+   * @returns 写入后的禁用集合。
    */
-  private async writeDisabled(disabled: ReadonlySet<string>): Promise<void> {
+  private async mutateDisabled(mutate: (disabled: Set<string>) => void): Promise<Set<string>> {
     await mkdir(this.home, { recursive: true })
-    await writeFile(join(this.home, 'plugins.json'), JSON.stringify({ disabled: [...disabled].sort() }) + '\n', 'utf8')
+    const file = join(this.home, 'plugins.json')
+    return await withFileLock(file, { waitMs: 2_000 }, async () => {
+      const disabled = await this.readDisabled()
+      mutate(disabled)
+      await writeFileAtomic(file, JSON.stringify({ disabled: [...disabled].sort() }) + '\n', { mode: 0o644 })
+      return disabled
+    })
   }
 }
 

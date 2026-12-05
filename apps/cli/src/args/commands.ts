@@ -153,17 +153,47 @@ export function parseAttachments(rest: readonly string[]): AttachmentsArgs {
 export function parseSessions(rest: readonly string[]): SessionsArgs {
     let home: string | undefined
     let profile: string | undefined
+    let action: SessionsArgs['action'] = 'list'
+    let query: string | undefined
+    let json = false
+    let limit: number | undefined
+    let regex = false
     for (let index = 0; index < rest.length; index += 1) {
       const flag = rest[index]!
-      if (flag !== '--home' && flag !== '--profile') throw new Error(`unknown option "${flag}" for sessions`)
-      const value = rest[index + 1]
-      if (value === undefined) throw new Error(`option "${flag}" needs a value`)
-      if (flag === '--home') home = value
-      else profile = value
-      index += 1
+      if (flag === '--home' || flag === '--profile' || flag === '--limit') {
+        const value = rest[index + 1]
+        if (value === undefined) throw new Error(`option "${flag}" needs a value`)
+        if (flag === '--home') home = value
+        else if (flag === '--profile') profile = value
+        else {
+          limit = Number(value)
+          if (!Number.isInteger(limit) || limit <= 0) throw new Error('--limit must be a positive integer')
+        }
+        index += 1
+      } else if (flag === '--json') {
+        json = true
+      } else if (flag === '--regex') {
+        regex = true
+      } else if (!flag.startsWith('--') && flag === 'search') {
+        action = 'search'
+      } else if (action === 'search' && query === undefined && !flag.startsWith('--')) {
+        query = flag
+      } else if (flag.startsWith('--')) {
+        throw new Error(`unknown option "${flag}" for sessions`)
+      } else {
+        throw new Error(`unexpected argument "${flag}" for sessions; expected "search <query>"`)
+      }
+    }
+    if (action === 'search' && (query === undefined || query.trim() === '')) {
+      throw new Error('sessions search needs a query')
     }
     return {
       command: 'sessions',
+      action,
+      ...(query === undefined ? {} : { query }),
+      json,
+      ...(limit === undefined ? {} : { limit }),
+      regex,
       ...(home === undefined ? {} : { home }),
       ...(profile === undefined ? {} : { profile }),
     }

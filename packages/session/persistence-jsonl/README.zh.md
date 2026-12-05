@@ -58,6 +58,10 @@ restored.record.deriveMessages()
 
 这个后端保证「已提交的工作不丢」，不保证外部副作用恰好一次；未完成的 assistant 流可能根本没有形成事件，而中断的工具调用按上面的 unknown 结果恢复，不重放、不自动重试。
 
+### 原子写与锁
+
+会话头更新（`updateMeta` / `setTitle`）是读-合并-写整条 JSONL：它先在 `<home>/sessions/<id>.jsonl.lock` 上取跨进程写锁，再在锁内读当前 header、合并补丁，并用 `writeFileAtomic()`（同目录临时文件 + rename）替换整个文件。这样两个进程不会各自读到旧 header 后互相覆盖，读取方也不会看到半截 JSONL；写失败会保留原文件并清理临时文件。session 事件追加仍是单写者假设下的顺序 append，**不**走这把锁——跨进程同时 append 同一会话不在本后端保证内。新建会话文件与 fork 出的会话文件同样用原子写。锁/原子写的工具细节见 [`@new-harness/atomic-write`](../../util/atomic-write/README.md)。
+
 ## Further Exploration
 
 - [`@new-harness/session-persistence`](../persistence/README.md)——本包实现的 service definition。

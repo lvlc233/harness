@@ -16,6 +16,7 @@ export type SettingsTab =
   | 'general'
   | 'appearance'
   | 'models'
+  | 'budget'
   | 'modes'
   | 'permissions'
   | 'shortcuts'

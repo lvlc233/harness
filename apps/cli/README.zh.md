@@ -142,7 +142,7 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 
 `new-harness sessions [--home <dir>]` 列出会话及第一条用户消息。
 
-`new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` 跨会话搜索消息与标题。
+`new-harness sessions search <query> [--json] [--limit <n>] [--regex]` 跨会话搜索标题与 user/assistant/tool 文本，返回每个会话的有界 `matches`（`seq`/`type`/`snippet`）；坏行以 `skippedLines` 报告，读不了的文件以 `error` 结果出现。`new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` 是同样的搜索（文本输出）。
 
 `new-harness usage [<id>|--session <id>] [--json]` 统计已保存会话里记录的 token 用量：调用次数、输入/输出总量，以及 profile 的 `<home>/pricing.json` 给这些模型定过价时的分模型成本与总额（币种取价格表声明）。没有价格时命令照样以 0 退出，只报 token 与 `unknownCalls`，不编造金额。输出：
 

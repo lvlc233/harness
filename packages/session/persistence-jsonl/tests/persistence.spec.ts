@@ -4,9 +4,11 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Context } from 'cordis'
 import RecordStore from '@new-harness/record'
 import { brandString } from '@new-harness/brand'
@@ -164,5 +166,30 @@ test('8) 非当前格式版本直接失败，不迁移也不读写旁路元数�
   assert.equal(firstLine.version, 1)
   assert.equal(await readFile(metaFile, 'utf8'), metaText)
   assert.equal(SESSION_FORMAT_VERSION, 2)
+  await ctx.fiber.dispose()
+})
+
+test('8) 两个真实子进程并发更新 header 的不同字段都保留（跨进程锁）', async () => {
+  const { ctx, persistence, home } = await boot()
+  const sessionId = (await persistence.open('concurrent')).sessionId
+  const here = dirname(fileURLToPath(import.meta.url))
+  const repoRoot = resolve(here, '..', '..', '..', '..')
+  const child = join(here, 'meta-child.ts')
+  const tsxCli = join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs')
+  const run = (field: string, value: string): Promise<number> => new Promise((resolveChild, reject) => {
+    const childProcess = spawn(process.execPath, [tsxCli, child, home, sessionId, field, value], {
+      cwd: repoRoot,
+      windowsHide: true,
+      stdio: 'ignore',
+    })
+    childProcess.on('error', reject)
+    childProcess.on('close', (code) => resolveChild(code ?? -1))
+  })
+  const [providerCode, modelCode] = await Promise.all([run('provider', 'p-concurrent'), run('model', 'm-concurrent')])
+  assert.equal(providerCode, 0)
+  assert.equal(modelCode, 0)
+  const meta = await readSessionMeta(home, sessionId)
+  assert.equal(meta.provider, 'p-concurrent')
+  assert.equal(meta.model, 'm-concurrent')
   await ctx.fiber.dispose()
 })

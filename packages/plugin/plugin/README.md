@@ -97,6 +97,8 @@ The `tools` service handed to a plugin is wrapped: every `ctx.tools.declare()` r
 - `remove(name)`: deletes only a plugin package directory; dependents become blocked on the rebuild; legacy files cannot be removed this way;
 - `reload(name)`: v1 rebuilds all plugins in dependency order; there is no single-plugin hot swap.
 
+The disabled list in `plugins.json` is a cross-process read-modify-write: it locks `<home>/plugins.json.lock`, reads the current list, mutates it and atomically replaces the file, so two host processes cannot overwrite each other from a stale list. See [`@new-harness/atomic-write`](../../util/atomic-write/README.md) for the primitives.
+
 ### Differences from DSH
 
 DSH's plugin-manager manages pnpm bundles in a profile, registry installs, HMR and dependency build scripts. This package manages local plugin directories under `<home>`; `install` only copies a local directory, and there is no registry, lockfile, HMR or build-script approval. Dependency/version checks happen at load/enable time and nothing is downloaded.

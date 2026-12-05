@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useReducer, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   Blocks,
@@ -6,6 +6,7 @@ import {
   Cpu,
   Database,
   Download,
+  Gauge,
   HardDrive,
   Keyboard,
   Monitor,
@@ -24,11 +25,13 @@ import {
 } from 'lucide-react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import type { SettingsTab } from '@new-harness/client-ui-core/types'
-import { deleteMode, listModes, readMode, saveMode, validateMode } from '@new-harness/client-ui-core/harness-runtime'
+import { deleteMode, listModes, readMode, readSessionBudget, saveMode, validateMode, writeSessionBudget } from '@new-harness/client-ui-core/harness-runtime'
 import { analyzeModeDraft, createModeDraft, parseModeDraft, serializeModeDraft } from '@new-harness/client-ui-core/mode-editor'
 import type { ModeAnalysis, ModeDraft } from '@new-harness/client-ui-core/mode-editor'
 import { ModeEditor } from './ModeEditor.tsx'
-import type { ModeSummary, ModeValidation } from '@new-harness/client-ui-core/harness-runtime'
+import { BudgetPanel } from './BudgetPanel.tsx'
+import { INITIAL_BUDGET_STATE, budgetReducer } from './budget-view.ts'
+import type { ModeSummary, ModeValidation, SessionBudgetStatus } from '@new-harness/client-ui-core/harness-runtime'
 import { compactNumber, downloadText, formatTokens, statusLabel } from '@new-harness/client-ui-core/format'
 import { altLabel, modKey } from '@new-harness/client-ui-core/platform'
 import { Logo } from '@new-harness/client-ui-kit/Logo'
@@ -38,6 +41,7 @@ const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Settings2; titl
   { id: 'general', label: '常规', icon: Settings2, title: '常规', description: '语言、默认工作区与启动行为。' },
   { id: 'appearance', label: '外观', icon: Palette, title: '外观', description: '主题、强调色、信息密度与动效。' },
   { id: 'models', label: '模型', icon: Cpu, title: '模型', description: '本地服务提供的模型目录，只读展示。' },
+  { id: 'budget', label: '预算', icon: Gauge, title: '会话预算', description: '当前会话的 token 预算与累计用量；只影响活动会话。' },
   { id: 'modes', label: '模式', icon: Blocks, title: '构成模式', description: '选择或编辑 Agent 的运行骨架；内置模式可被同名文件覆盖。' },
   { id: 'permissions', label: '权限与沙箱', icon: Shield, title: '权限与沙箱', description: '决定 Harness 可以执行什么，以及何时需要你的批准。' },
   { id: 'shortcuts', label: '快捷键', icon: Keyboard, title: '键盘快捷键', description: '不用离开键盘就能完成的操作。' },
@@ -180,6 +184,7 @@ export function SettingsModal() {
             {tab === 'general' && <GeneralSection />}
             {tab === 'appearance' && <AppearanceSection />}
             {tab === 'models' && <ModelsSection />}
+            {tab === 'budget' && <BudgetSection />}
             {tab === 'modes' && <ModesSection />}
             {tab === 'permissions' && <PermissionsSection />}
             {tab === 'shortcuts' && <ShortcutsSection />}
@@ -832,6 +837,87 @@ function ModesSection() {
         </div>
       </section>
     </div>
+  )
+}
+/**
+ * 会话预算容器：读当前会话的 budget/usage，处理保存/清除的忙碌态与错误。
+ *
+ * 切换活动会话时重新读取；请求失败只记录错误、不改 reducer 里的旧视图，所以页面
+ * 上的数字不会因为一次失败变成半成品。
+ */
+function BudgetSection() {
+  const sessionId = useUIStore((state) => state.activeSessionId)
+  const pushToast = useUIStore((state) => state.pushToast)
+  const [state, dispatch] = useReducer(budgetReducer, INITIAL_BUDGET_STATE)
+
+  /**
+   * 读取当前会话预算。
+   * @param signal - 组件卸载/会话切换时的取消信号。
+   */
+  const load = async (signal?: AbortSignal): Promise<void> => {
+    dispatch({ type: 'loading' })
+    try {
+      const view = await readSessionBudget(signal)
+      dispatch({ type: 'loaded', view })
+    } catch (err) {
+      if (signal?.aborted === true) return
+      dispatch({ type: 'failed', error: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+    // 只随活动会话变化重新读取；load 每次渲染都是新函数，不进依赖。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId])
+
+  /**
+   * 保存预算。
+   * @param budget - 已通过本地校验的预算。
+   */
+  const save = async (budget: SessionBudgetStatus): Promise<void> => {
+    dispatch({ type: 'saving' })
+    try {
+      const view = await writeSessionBudget(budget)
+      dispatch({ type: 'saved', view })
+      pushToast('预算已保存', 'success')
+    } catch (err) {
+      dispatch({ type: 'failed', error: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+  /**
+   * 清除预算。
+   */
+  const clear = async (): Promise<void> => {
+    dispatch({ type: 'saving' })
+    try {
+      const view = await writeSessionBudget(null)
+      dispatch({ type: 'saved', view })
+      pushToast('预算已清除', 'info')
+    } catch (err) {
+      dispatch({ type: 'failed', error: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+  return (
+    <BudgetPanel
+      view={state.view}
+      loading={state.loading}
+      busy={state.busy}
+      {...(state.error === undefined ? {} : { error: state.error })}
+      onSave={(budget) => {
+        void save(budget)
+      }}
+      onClear={() => {
+        void clear()
+      }}
+      onReload={() => {
+        void load()
+      }}
+    />
   )
 }
 function PermissionsSection() {

@@ -97,6 +97,8 @@ new-harness plugins reload <name>
 - `remove(name)`：只删插件包目录；依赖方在重建时变 blocked；legacy 文件不能通过 remove 删除；
 - `reload(name)`：v1 重建全部插件（依赖顺序），不做单插件热替换。
 
+`plugins.json` 的 disabled 列表是跨进程读-改-写：在 `<home>/plugins.json.lock` 上持锁读当前内容、修改、再用原子写替换，避免两个宿主进程各自用陈旧列表覆盖对方。锁/原子写细节见 [`@new-harness/atomic-write`](../../util/atomic-write/README.zh.md)。
+
 ### 与 DSH 的差异
 
 DSH 的 plugin-manager 管理 profile 的 pnpm 组合包、注册表安装、HMR 与依赖构建脚本；本包管理 `<home>` 下的本地插件目录，`install` 只接受本地目录复制，没有注册表、锁文件、HMR 或构建脚本审批。依赖与版本校验在加载/启用期完成，不下载任何东西。

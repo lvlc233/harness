@@ -142,7 +142,7 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 
 `new-harness sessions [--home <dir>]` lists saved sessions with their first user message.
 
-`new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` searches message text and titles across saved sessions.
+`new-harness sessions search <query> [--json] [--limit <n>] [--regex]` searches titles and user/assistant/tool text across saved sessions and returns bounded `matches` (`seq`/`type`/`snippet`) per session; malformed lines are reported as `skippedLines`, unreadable files appear as `error` results. `new-harness search <query> [--home <dir>] [--regex] [--limit <n>]` is the same search in text form.
 
 `new-harness usage [<id>|--session <id>] [--json]` reports the token usage recorded in a saved session: call count, input/output totals, and — when the profile's `<home>/pricing.json` prices those models — per-model cost and a total in the table's currency. Without a price the command still exits 0 and reports tokens plus `unknownCalls` instead of inventing money. Output:
 

@@ -88,6 +88,16 @@ export interface ChatArgs {
 /** 解析后的 sessions 参数。 */
 export interface SessionsArgs {
   readonly command: 'sessions'
+  /** `list` 列出会话；`search` 全文搜索。 */
+  readonly action: 'list' | 'search'
+  /** search 的查询文本。 */
+  readonly query?: string
+  /** search 是否打印 JSON。 */
+  readonly json: boolean
+  /** search 的总命中上限。 */
+  readonly limit?: number
+  /** search 是否按正则。 */
+  readonly regex: boolean
   readonly home?: string
   readonly profile?: string
 }
@@ -369,6 +379,7 @@ Commands:
                       entry chat (default) | web | headless | sdk; acp is not available in this build
   chat                start a chat session
   sessions            list saved sessions
+  sessions search <query> [--json] [--limit <n>]  search saved session titles and text
   jobs [list] [--session <id>] [--json]  list background jobs recorded in a session log
   jobs output <id> [--offset <n>]  read retained output (live chat session only)
   jobs kill <id>      stop a job (live chat session only)

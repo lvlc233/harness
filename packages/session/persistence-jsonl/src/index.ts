@@ -9,10 +9,11 @@
  * @module @new-harness/session-persistence-jsonl
  */
 
-import { appendFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { brandString } from '@new-harness/brand'
 import { SessionPersistenceService, repairDanglingToolCalls } from '@new-harness/session-persistence'
+import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
 import type { OpenedSession, SessionMeta, SessionSkeletonNode } from '@new-harness/session-persistence'
 import type { Context } from 'cordis'
 import { sessionFile } from '@new-harness/home-paths'
@@ -169,16 +170,20 @@ export async function readSessionMeta(home: string, sessionId: string): Promise<
  */
 export async function writeSessionMeta(home: string, sessionId: string, meta: SessionMeta): Promise<void> {
   const file = sessionFile(home, sessionId)
-  const text = await readFile(file, 'utf8')
-  const lines = text.split('\n')
-  const header = JSON.parse(lines[0] ?? '{}') as SessionHeader
-  assertHeader(file, header)
-  const next: SessionHeader = {
-    ...header,
-    session: { ...(header.session ?? {}), ...meta },
-  }
-  lines[0] = JSON.stringify(next)
-  await writeFile(file, lines.join('\n'), 'utf8')
+  // 读-合并-写整条文件：锁住会话文件，避免两个进程各自读到旧 header 后互相覆盖；
+  // 写用原子替换，崩溃/读方不会看到半截 JSONL。
+  await withFileLock(file, { waitMs: 2_000 }, async () => {
+    const text = await readFile(file, 'utf8')
+    const lines = text.split('\n')
+    const header = JSON.parse(lines[0] ?? '{}') as SessionHeader
+    assertHeader(file, header)
+    const next: SessionHeader = {
+      ...header,
+      session: { ...(header.session ?? {}), ...meta },
+    }
+    lines[0] = JSON.stringify(next)
+    await writeFileAtomic(file, lines.join('\n'), { mode: 0o644 })
+  })
 }
 
 /**
@@ -280,7 +285,7 @@ export async function forkSession(
     },
   }
   await mkdir(join(home, 'sessions'), { recursive: true })
-  await writeFile(sessionFile(home, id), serializeSession(header, events), 'utf8')
+  await writeFileAtomic(sessionFile(home, id), serializeSession(header, events), { mode: 0o644 })
   return id
 }
 
@@ -464,7 +469,7 @@ export class SessionPersistence extends SessionPersistenceService {
         session: { createdAt: Date.now() },
       }
       await mkdir(join(this.home, 'sessions'), { recursive: true })
-      await writeFile(file, JSON.stringify(header) + '\n', 'utf8')
+      await writeFileAtomic(file, JSON.stringify(header) + '\n', { mode: 0o644 })
     }
     const record = this.ctx.records.restore(
       brandString<RecordId>(id),
@@ -506,9 +511,9 @@ export class SessionPersistence extends SessionPersistenceService {
   private async mutateMeta(sessionId: string, patch: Partial<SessionMeta>): Promise<void> {
     const file = sessionFile(this.home, sessionId)
     const previous = this.chains.get(file) ?? Promise.resolve()
+    // 合并发生在 writeSessionMeta 的跨进程锁内，这里不再预读，避免陈旧快照覆盖。
     const next = previous.then(async () => {
-      const meta = await readSessionMeta(this.home, sessionId)
-      await writeSessionMeta(this.home, sessionId, { ...meta, ...patch })
+      await writeSessionMeta(this.home, sessionId, patch)
     })
     this.chains.set(file, next)
     await next

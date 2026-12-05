@@ -120,7 +120,7 @@ Anthropic 适配器把 `reasoningEffort` 翻成 Messages API 的 `thinking.budge
 
 ### durable session
 
-record 里持久化 `turn/start`、`step/start`、`request/header`（provider/model、当步工具名与生效的 `reasoningEffort`/`maxTokens`/`temperature`/`stop`）、`request/snapshot`（record 派生不出来的请求输入：system、注入、压缩结果、工具声明、context；内容未变时只写 hash）、`assistant/attempt`、`tool/result`、`turn/end` 与 usage；JSONL 持久化、轮次投影、fork、resume 都从这些事件派生，`replayRequests()` 用 header + snapshot 逐步重建当时的请求；`/api/history` 的 UI 事件切片不返回 `request/snapshot`。历史回放把 `step/start` 的 `phase`/`node` 转成 assistant 气泡上的阶段标记，构成模式的每一步在对话里可见。
+record 里持久化 `turn/start`、`step/start`、`request/header`（provider/model、当步工具名与生效的 `reasoningEffort`/`maxTokens`/`temperature`/`stop`）、`request/snapshot`（record 派生不出来的请求输入：system、注入、压缩结果、工具声明、context；内容未变时只写 hash）、`assistant/attempt`、`tool/result`、`turn/end` 与 usage；JSONL 持久化、轮次投影、fork、resume 都从这些事件派生，`replayRequests()` 用 header + snapshot 逐步重建当时的请求；`/api/history` 的 UI 事件切片不返回 `request/snapshot`。历史回放把 `step/start` 的 `phase`/`node` 转成 assistant 气泡上的阶段标记，构成模式的每一步在对话里可见。会话头更新与插件 disabled 列表走跨进程文件锁 + 原子替换；`sessions search` 用 `@new-harness/session-query` 跨 JSONL 搜索标题与用户/助手/工具文本，坏行计数不吞。
 
 会话持久化有检查点屏障：模型请求前、顶层工具正文执行前、下一步请求前都先 flush；flush 失败写 `checkpoint/failed` 并让该轮失败——不发模型请求、不执行工具、不开始下一步。恢复时，有 tool call 但没有对应 result 的中断调用会补一条 `TOOL_OUTCOME_UNKNOWN:` 的 `tool/result`（`isError`），不重放副作用、不自动重试。检查点保证“已经写进 record 的工作不丢”，不保证外部副作用恰好一次；未完成的 assistant 流仍是瞬态。
 
@@ -130,7 +130,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`（provider/mo
 
 `apps/client` 是工作台前端（React + Vite）：`npm run build:client` 产出 `apps/client/dist`，`apps/web` 只服务这份产物；产物缺失时启动直接报错（先构建，或用 `HARNESS_DIST` 指向一个带 `index.html` 的目录）。会话、对话、文件、模式、插件、子代理、用量与任务都走当前 `/api`。`/api` 由宿主提供给前端与其它客户端：
 
-- 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划模式）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`GET /api/history`、`GET /api/turns`
+- 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划模式）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`GET /api/sessions/search?q=&limit=`（跨会话全文搜索）、`GET /api/history`、`GET /api/turns`
 - 对话：`POST /api/chat`（SSE：`delta` / `tool` / `tool-result` / `approval` / `error` / `done`）、`POST /api/approval`
 - 工作台：`GET /api/status`（有预算时带 `budget`/`usage`）、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型与构成阶段的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`、`GET/POST /api/tasks`、`POST /api/tasks/<id>/start|retry|cancel`
 - 其余：`/api/modes`、`/api/plugins`、`/api/subagents`
@@ -191,7 +191,7 @@ export default function apply(api) {
 - session 格式：只有一个当前版本（`SESSION_FORMAT_VERSION = 2`），读到其它版本直接报错、不做迁移；没有 v3、格式目录或 sqlite 后端
 - 插件生命周期：有显式 reload/disable，缺清单、权限与文件监听
 - scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；模式还不能声明 scoped 工具
-- 前端工作台：聊天、会话、文件、模式（设置 → 模式：结构化编辑器/图预览/校验/保存/删除/用模式新建会话）、插件（扩展：列出/重载/禁用/启用；安装删除走 API）、子代理（右侧面板：活跃列表/停止/默认子模式）、用量（按模型与构成阶段的 token/成本）、计划模式（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（`/api/jobs`：真实列表/输出/停止，历史任务只保留生命周期事实）、运行中排队与 `/steer` 接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），权限控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
+- 前端工作台：聊天、会话、文件、模式（设置 → 模式：结构化编辑器/图预览/校验/保存/删除/用模式新建会话）、插件（扩展：列出/重载/禁用/启用；安装删除走 API）、子代理（右侧面板：活跃列表/停止/默认子模式）、用量（按模型与构成阶段的 token/成本）、预算（设置 → 预算：设置/清除/已用/剩余/超限提示）、计划模式（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（`/api/jobs`：真实列表/输出/停止，历史任务只保留生命周期事实）、运行中排队与 `/steer` 接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），权限控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
 
 ### 多 agent
 

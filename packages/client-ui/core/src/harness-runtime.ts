@@ -187,6 +187,55 @@ function isStatusUsage(value: unknown): value is SessionUsageStatus {
     && typeof record.totalTokens === 'number'
 }
 
+/**
+ * 当前会话的预算与累计用量；两项都可能缺省（没有预算 / 宿主未报告）。
+ */
+export interface SessionBudgetView {
+  /** 当前会话预算；未设置时省略。 */
+  readonly budget?: SessionBudgetStatus
+  /** 会话累计 token 用量；宿主未报告时省略。 */
+  readonly usage?: SessionUsageStatus
+}
+
+/**
+ * 把响应里的 budget/usage 规整成可展示的视图。
+ * @param body - `/api/session` 或 `/api/session/budget` 的响应。
+ * @returns 预算视图。
+ */
+function budgetViewOf(body: { readonly budget?: unknown; readonly usage?: unknown }): SessionBudgetView {
+  return {
+    ...(isStatusBudget(body.budget) ? { budget: body.budget } : {}),
+    ...(isStatusUsage(body.usage) ? { usage: body.usage } : {}),
+  }
+}
+
+/**
+ * 读当前会话的预算与累计用量（`GET /api/session`）。
+ * @param signal - 取消信号。
+ * @returns 预算视图。
+ */
+export async function readSessionBudget(signal?: AbortSignal): Promise<SessionBudgetView> {
+  const body = await request<{ budget?: unknown; usage?: unknown }>('/session', {
+    ...(signal === undefined ? {} : { signal }),
+  })
+  return budgetViewOf(body)
+}
+
+/**
+ * 设置或清除当前会话预算（`POST /api/session/budget`）。
+ *
+ * 失败时抛错，调用方保留旧视图；`null` 表示清除。
+ * @param budget - 预算对象或 null。
+ * @returns 保存后的预算视图。
+ */
+export async function writeSessionBudget(budget: SessionBudgetStatus | null): Promise<SessionBudgetView> {
+  const body = await request<{ budget?: unknown; usage?: unknown }>('/session/budget', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ budget }),
+  })
+  return budgetViewOf(body)
+}
 export async function bindHarnessWorkspace(id: string, path: string): Promise<Workspace> {
   // 当前后端没有 projects 概念：工作区就是服务进程的 cwd，绑定只保留调用方给的名字。
   return { id, path }

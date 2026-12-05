@@ -41,7 +41,7 @@ export function mountSessionTools(ctx: Context, options: SessionToolOptions): ()
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Literal text to find; regular expressions are not used.' },
-        limit: { type: 'number', description: 'Maximum sessions; default 20, max 50.' },
+        limit: { type: 'number', description: 'Maximum matching snippets; default 20, max 50.' },
       },
       required: ['query'],
       additionalProperties: false,
@@ -52,14 +52,24 @@ export function mountSessionTools(ctx: Context, options: SessionToolOptions): ()
       if (typeof value.query !== 'string' || value.query.trim().length === 0) {
         throw new Error('"query" must be a non-empty string')
       }
-      const hits = await searchSessions(options.home, value.query, { limit: limitOf(value.limit) })
-      if (hits.length === 0) return { content: '(no matching sessions)' }
-      return {
-        content: hits.map((hit) => {
-          const time = new Date(hit.updatedAt).toISOString()
-          return `${hit.sessionId}  ${time}\n  ${hit.excerpt.replace(/\s+/g, ' ').trim()}`
-        }).join('\n'),
+      const results = await searchSessions(options.home, value.query, { limit: limitOf(value.limit) })
+      if (results.length === 0) return { content: '(no matching sessions)' }
+      const lines: string[] = []
+      for (const result of results) {
+        const label = result.title === undefined ? result.sessionId : `${result.sessionId}  ${result.title}`
+        const time = result.updatedAt === undefined ? '' : `  ${new Date(result.updatedAt).toISOString()}`
+        if (result.error !== undefined) {
+          lines.push(`${label}${time}  error=${result.error}`)
+          continue
+        }
+        for (const match of result.matches) {
+          lines.push(`${label}${time}  ${match.type}:${match.seq}\n  ${match.snippet.replace(/\s+/g, ' ').trim()}`)
+        }
+        if (result.skippedLines !== undefined) {
+          lines.push(`${label}${time}  skipped ${result.skippedLines} malformed line(s)`)
+        }
       }
+      return { content: lines.join('\n') }
     },
   }
 
