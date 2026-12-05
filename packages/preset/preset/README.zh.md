@@ -108,7 +108,7 @@ front matter 用 YAML 解析并校验：`provider`/`model` 是非空字符串，
 
 ### What the model sees
 
-模式的 system prompt，以及只通过 allow/deny 策略的工具 schema。只读工具仍可调读取类工具；变更类调用返回 `blocked by policy`。
+构成模式的 system prompt，以及只通过 allow/deny 策略的工具 schema。只读工具仍可调读取类工具；变更类调用返回 `blocked by policy`。
 
 ### Token effect
 

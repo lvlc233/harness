@@ -108,7 +108,7 @@ Front matter is parsed with YAML and validated: `provider`/`model` are non-empty
 
 ### What the model sees
 
-The mode's system prompt and only the tool schemas that survive its allow/deny policy. A read-only mode can still call read tools; mutating calls return `blocked by policy`.
+The composition mode's system prompt and only the tool schemas that survive its allow/deny policy. A read-only tool set can still call read tools; mutating calls return `blocked by policy`.
 
 ### Token effect
 
