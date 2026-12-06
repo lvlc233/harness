@@ -1,5 +1,5 @@
 ---
-description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `AgentHandle`, one delivery queue plus the injection channel, per-agent fiber context, and the  `agent/*` events for code that creates, drives, and observes agents."
+description: "The `AgentRegistry` service behind `ctx.agents`: live registry, `AgentHandle`, one delivery queue plus the injection channel, one scope per agent, and the `agent/*` events for code that creates, drives, and observes agents."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/agent` provides `ctx.agents` — an `AgentRegistry` service that creates live agents, hands back an `AgentHandle` for each one, queues input on one delivery FIFO plus a separate injection channel, tracks lifecycle phase, and publishes the five `agent/*` events. Mount it when a plugin, UI, or orchestrator needs to create agents, deliver input, observe phase and failures, or wait for idle without depending on a loop implementation. The package contains no loop, model calls, tool execution, history storage, or persistence: a driver owns all of that, and this package only queues, tracks, and publishes. Mounting the service starts nothing; until a driver factory is registered, `create()` rejects with `AGENT_NO_DRIVER`.
+`@new-harness/agent` provides `ctx.agents` — an `AgentRegistry` service that creates live agents, hands back an `AgentHandle` for each one, queues input on one delivery FIFO plus a separate injection channel, tracks lifecycle phase, and publishes the five `agent/*` events. Each agent owns a `Scope`: `create({ parent })` mounts that scope under the parent agent's scope and links an ownership edge into the relation graph when that service is mounted, `create({ domain })` mounts it under an existing domain without an edge, and a plain call mounts it under the service context. Mount it when a plugin, UI, or orchestrator needs to create agents, deliver input, observe phase and failures, or wait for idle without depending on a loop implementation. The package contains no loop, model calls, tool execution, history storage, or persistence: a driver owns all of that, and this package only queues, tracks, and publishes. Mounting the service starts nothing; until a driver factory is registered, `create()` rejects with `AGENT_NO_DRIVER`.
 
 ## Table of Contents
 
@@ -49,10 +49,14 @@ unregister()
 
 ```text
 import { brandString } from '@new-harness/brand'
+import { createScope } from '@new-harness/scope'
 import type { AgentId } from './src/index.ts'
+
+const harnessScope = createScope(ctx, 'harness')
 
 const handle = await ctx.agents.create({
   id: brandString<AgentId>('planner'), // omit to let the registry allocate agent-<n>
+  domain: harnessScope,                // mount in an existing domain, no ownership edge
   driver: { model: 'stub' },           // opaque payload forwarded to the factory
   setup(agentCtx, agent) {
     agentCtx.on('agent/inbox', (observed, entry) => {
@@ -61,12 +65,14 @@ const handle = await ctx.agents.create({
   },
 })
 
+const child = await ctx.agents.create({ parent: handle.agent }) // nested domain + ownership edge
+
 ctx.agents.get(handle.agent.id) // Agent | undefined
 ctx.agents.list()               // readonly Agent[], in creation order
 ctx.agents.each((agent) => {})  // existing + future agents; returns a disposer
 ```
 
-`id` is caller-owned but not a bare string: it is a branded `AgentId` from `@new-harness/brand`, so it is not interchangeable with a record id or any other branded id at the type level. Omit it and the registry generates `agent-<n>`. The package never models storage or sessions; binding an agent to a record belongs to the loop. It also does not model relations: no parent, children, tree, or edge query lives here — relation shapes belong to the relation package. `setup(agentCtx, agent)` runs before the agent appears in `list()`; `agentCtx` is `agent.ctx`, the scope context created for this agent (`scopeOf(agent.ctx)` returns it). `driver` is forwarded unchanged to the registered factory, so one factory can serve several agent configurations. If `setup` or the factory throws, `create()` rejects and no agent stays in the registry.
+`id` is caller-owned but not a bare string: it is a branded `AgentId` from `@new-harness/brand`, so it is not interchangeable with a record id or any other branded id at the type level. Omit it and the registry generates `agent-<n>`. The package never models storage or sessions; binding an agent to a record belongs to the loop. Every agent carries its own scope: `agent.scope` is a `Scope` from `@new-harness/scope` whose `ctx` is exactly `agent.ctx`, so `scopeOf(agent.ctx) === agent.scope` and `chainOf(agent.scope)` walks from that agent up through the domains it is mounted in. `parent` mounts the new scope under `parent.scope.ctx` and links one `parent → child` edge into `ctx.agentRelations` when that service is mounted; that edge is owned by the new agent's domain, so it disappears with the agent. `domain` mounts it under the given scope without an edge; neither given mounts it under the service context. The registry answers no relation query — no children, ancestors, depth, or tree; those belong to the relation package. `setup(agentCtx, agent)` runs before the agent appears in `list()`; `agentCtx` is `agent.ctx`, the context of `agent.scope`. `driver` is forwarded unchanged to the registered factory, so one factory can serve several agent configurations. If `setup`, the factory, or the relation graph rejects, `create()` rejects, the scope is rolled back, and no agent stays in the registry.
 
 ### Send input from the handle
 
@@ -113,7 +119,7 @@ for (;;) {
 
 ### Observe events
 
-All five events are published on the service context with the agent as the first argument:
+All five events are dispatched on the service context with the agent as the first argument, and each dispatch is filtered by the emitting agent's scope:
 
 ```text
 ctx.on('agent/created', (agent) => {})
@@ -123,7 +129,7 @@ ctx.on('agent/error', (agent, error) => {})
 ctx.on('agent/disposed', (agent) => {})
 ```
 
-Every listener sees every agent, so filter on `agent`, or register through `agent.ctx` (available in `setup`) so the listener unwinds with that agent's fiber. `agent/phase` fires only on an actual change and carries `previous` and `next`; `agent/error` carries the failure and is never a phase transition — by the time it is emitted the agent is on its way back to `idle`. The lifecycle of an ordinary agent emits `created`, `idle -> running`, one `inbox` per `send()`, `running -> idle`, and finally `disposed`. A cancel from a non-idle phase adds `running -> stopping` and then `stopping -> idle` (or `stopping -> running` with a kept inbox), and a failed activity adds one `error` before the return to `idle`.
+Listeners registered in a domain receive an event when that domain is the emitting agent's domain or an ancestor of it — so a listener on a parent agent's ctx observes that parent and every descendant agent, while a listener on `agent.ctx` observes only that agent's own subtree. A listener on a sibling agent's ctx receives nothing from the dispatch, and a listener on a descendant's ctx does not receive the ancestor's own events. Listeners registered on the app context belong to no domain and therefore see every agent. The `agent.ctx` registration also unwinds with the agent's fiber, so a disposed agent's listeners stop receiving calls. `agent/phase` fires only on an actual change and carries `previous` and `next`; `agent/error` carries the failure and is never a phase transition — by the time it is emitted the agent is on its way back to `idle`. The lifecycle of an ordinary agent emits `created`, `idle -> running`, one `inbox` per `send()`, `running -> idle`, and finally `disposed`. A cancel from a non-idle phase adds `running -> stopping` and then `stopping -> idle` (or `stopping -> running` with a kept inbox), and a failed activity adds one `error` before the return to `idle`.
 
 -----
 
@@ -137,7 +143,7 @@ This section explains how the package realizes the behavior above; the observabl
 
 ### Design concept
 
-The package separates contract from execution. `AgentRegistry` is a Cordis service that owns the registry, the delivery queue, the injection channel, the phase value, the event stream, and one fiber per agent. The driver owns whatever actually happens — turns, steps, joins, model calls, tools, history. Consumers depend on `@new-harness/agent` plus a driver package, never the reverse. Two mechanisms keep the seam narrow: a single factory slot whose newest registration wins, and one fiber per agent so that registrations made through `agent.ctx` die with the agent.
+The package separates contract from execution. `AgentRegistry` is a Cordis service that owns the registry, the delivery queue, the injection channel, the phase value, the event stream, and one scope per agent. The driver owns whatever actually happens — turns, steps, joins, model calls, tools, history. Consumers depend on `@new-harness/agent` plus a driver package, never the reverse. Two mechanisms keep the seam narrow: a single factory slot whose newest registration wins, and one scope per agent so that registrations made through `agent.ctx` die with the agent.
 
 ### Queue and ordering
 
@@ -164,9 +170,9 @@ idle     --cancel(cause)----------------> idle        (no phase event)
 
 Three stages exist: `idle`, `running`, `stopping`. Failure is not one of them: `host.fail()` and a rejected `driver.start()` or `driver.cancel()` promise emit `agent/error`, reject pending `whenIdle()` waiters, and put the agent back in `idle`, so the next `send()` works without any reset step. A phase event is emitted only when the value actually changes. `host.idle()` is a request, not a command: with delivery entries still queued the agent stays `running`, and `whenIdle()` does not settle. A `wake: false` send on an idle agent leaves it `idle`. `cancel()` on an idle agent emits no phase event but still calls the driver's optional `cancel` hook; the `stopping` stage is only observable when the cancel starts from a non-idle phase. A `cancel()` while already `stopping` is ignored.
 
-### Fibers and creation
+### Scopes and creation
 
-`AgentRegistry.create()` allocates `agent-<n>` from a per-registry counter (branded with `brandString<AgentId>`), then creates a fiber with `ctx.use({ name: 'agent:<id>', apply() {} })` and uses `fiber.ctx` as `agent.ctx`. The order is: allocate the fiber, run `setup`, call the factory, add the agent to the registry, emit `agent/created`, and start the driver. A synchronous throw from `setup` or from the factory happens before publication, so rolling the fiber back leaves the registry untouched; a synchronous throw from `driver.start()` happens after publication, so the rollback is a full disposal. A rejected `driver.start()` promise reports `agent/error` instead, leaving the agent `idle`. One registry entry per agent is removed by the disposal callback, and the fiber is disposed last, so effects and listeners registered through `agent.ctx` unwind.
+`AgentRegistry.create()` allocates `agent-<n>` from a per-registry counter (branded with `brandString<AgentId>`), resolves the mount point — `parent.scope.ctx` when `parent` is given, otherwise `domain.ctx`, otherwise the service context — and calls `createScope(mount, 'agent:<id>')` from `@new-harness/scope`. The scope's `fiber.ctx` is `agent.ctx`, and `agent.scope` is that scope. The order is: allocate the scope and its fiber, run `setup`, call the factory, link the `parent → child` edge when `parent` was given, add the agent to the registry, emit `agent/created`, and start the driver. Linking registers the graph's release disposer as an effect on the agent's own scope, so the edge is removed when the agent is disposed or when the creation transaction rolls the scope back. A synchronous throw from `setup`, from the factory, or from the relation graph happens before publication, so rolling the scope back leaves the registry untouched. A rejected `driver.start()` promise reports `agent/error` instead, leaving the agent `idle`. One registry entry per agent is removed by the disposal callback, and the fiber is disposed last, so effects and listeners registered through `agent.ctx` unwind — including the edge release. Every `agent/*` publish passes `scopeTarget(agent.scope)` as the dispatch carrier, so the one global event stream delivers each dispatch only to listeners registered in the emitting domain or its ancestors, plus listeners with no domain; there is no second, per-agent event bus.
 
 ### Cancel semantics
 
@@ -180,10 +186,10 @@ Three stages exist: `idle`, `running`, `stopping`. Failure is not one of them: `
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `AgentRegistry` service: driver registration, creation transaction, registry queries, `ctx.agents` augmentation, default export |
+| [`src/index.ts`](src/index.ts) | `AgentRegistry` service: driver registration, scope mounting and the ownership edge, creation transaction, registry queries, `ctx.agents` augmentation, default export |
 | [`src/types.ts`](src/types.ts) | `AgentId`, `AgentPhase`, `InboxEntry`, `Injection`, `SendOptions`, `CancelCause`, `Agent`, `AgentHandle`, `AgentOptions`, `AgentError` |
 | [`src/runtime-types.ts`](src/runtime-types.ts) | `AgentDriver`, `AgentDriverHost`, and the five `agent/*` event declarations |
-| [`src/internal.ts`](src/internal.ts) | `AgentRuntime`: queue, wake flag, phase machine, driver host, fiber, and disposal |
+| [`src/internal.ts`](src/internal.ts) | `AgentRuntime`: queue, wake flag, phase machine, driver host, scope, and disposal |
 
 </details>
 
@@ -194,8 +200,9 @@ Three stages exist: `idle`, `running`, `stopping`. Failure is not one of them: `
 
 The package-level contract is enough for most consumers; read these when you need the surrounding mechanics or the design this package follows.
 
-- [`src/internal.ts`](src/internal.ts) — the queue, wake gating, phase transitions, and per-agent fiber in one file.
-- [`tests/agent.spec.ts`](tests/agent.spec.ts) — the thirteen behavior contracts: ordering, wake gating, injection, phase events, cancel semantics, failure, and disposal.
+- [`src/internal.ts`](src/internal.ts) — the queue, wake gating, phase transitions, and per-agent scope in one file.
+- [`tests/agent.spec.ts`](tests/agent.spec.ts) — the nineteen behavior contracts: ordering, wake gating, injection, phase events, cancel semantics, failure, disposal, and the scope/ownership options including edge lifetime and creation rollback.
+- [`tests/events.spec.ts`](tests/events.spec.ts) — the event-scope contracts: ancestor visibility, sibling exclusion, the no-domain global view, and listener unwinding with the agent's domain.
 - [DSH reference implementation](../../../../deepseek-harness/packages/core/agent/README.md) — the package layout and README structure this package follows.
 
 -----
@@ -203,27 +210,28 @@ The package-level contract is enough for most consumers; read these when you nee
 <a id="model-experience"></a>
 ## Model Experience
 
-This package produces no model requests. What the model sees is decided by the loop, not by this package.
+This package produces no model requests. What the model sees is decided by the loop, not by this package. Event scope filtering changes which listeners run; it has no model-visible effect.
 
 ### What the model sees
 
-Nothing directly. `send()` hands strings to the driver on the delivery queue; `inject()` hands them over on a separate channel. The package records `content`, optional `source`, optional opaque `metadata`, and `at` for deliveries, and `content`, optional `source`, and `at` for injections; whether an entry becomes history, a system prompt, a tool result, or is dropped is entirely the driver's decision. The package has no message format, no provider, and no model selection.
+No model-visible impact. `send()` hands strings to the driver on the delivery queue; `inject()` hands them over on a separate channel. The package records `content`, optional `source`, optional opaque `metadata`, and `at` for deliveries, and `content`, optional `source`, and `at` for injections; whether an entry becomes history, a system prompt, a tool result, or is dropped is entirely the driver's decision. The package has no message format, no provider, and no model selection.
 
 ### Token effect
 
-None measured or produced here. The package does not count, truncate, or send tokens. Token cost depends on what the driver does with the entries.
+No model-visible impact. None measured or produced here. The package does not count, truncate, or send tokens. Token cost depends on what the driver does with the entries.
 
 ### KV Cache effect
 
-None. This package holds no prompt prefix, no message history, and no cache state. Any cache behavior belongs to the loop and the provider behind it.
+No model-visible impact. This package holds no prompt prefix, no message history, and no cache state. Any cache behavior belongs to the loop and the provider behind it.
 
 <a id="known-limitations"></a>
 ## Known Limitations
 
 These are current constraints of the contract, not a task backlog.
 
-- **Events are service-global.** `agent/*` is emitted on the service context with the agent as a parameter; there is no per-agent event channel. Filter on the agent argument, or register through `agent.ctx`, whose listener lifetime follows that agent's fiber but which still observes the global stream while alive.
-- **Relations are not part of the agent.** `ctx.agents` models identity, lifecycle, and delivery only; there is no parent field, no children, no tree, and no edge query. Relation shapes such as `sub` or `workflow` belong to the relation package, and "roots" is a relation query over those edges.
+- **Events follow one direction along the domain chain.** An `agent/*` dispatch reaches the emitting agent's own domain and its ancestors, plus listeners with no domain; it does not reach sibling domains or descendants. A listener on a child domain therefore cannot observe events dispatched by an ancestor on its own, and there is no per-agent event channel to subscribe to. Events still travel the single global event stream: unfiltered emits reach every listener.
+- **The relation graph is not owned here.** `create({ parent })` links one `parent → child` edge into `ctx.agentRelations` when that service is mounted and releases it with the agent's scope, but this package answers no relation query: no children, ancestors, depth, or tree. With the service absent no edge is recorded, and creation still succeeds.
+- **Disposing a parent does not dispose its children.** Cordis cascades the parent scope's fiber into the child scope's fiber, but the child agent stays in the registry and its driver keeps running until the child is disposed on its own; child-first teardown belongs to whoever owns the children.
 - **One driver factory slot per registry.** The last registered factory wins, and `options.driver` is an opaque payload passed to that factory — not a way to select among drivers.
 - **`cancel()` leaves the injection channel alone.** Only the delivery queue is cleared by default. Injected entries stay in memory until the driver drains them or the agent is disposed.
 - **Failure is only an event.** `agent/error` carries the error and the phase never becomes `failed`. A listener that missed the event cannot read the error back from `Agent`, and there is no retry counter or error history.
@@ -242,6 +250,6 @@ These are current constraints of the contract, not a task backlog.
 - `npm test` — contract tests under `packages/**/tests/*.spec.ts`.
 - `npx tsx tmp/agent-demo.ts` — prints the event timeline and asserts it.
 
-The package is the contract layer of the rebuild. The loop, model calls, tools, and history belong to separate packages planned on top of this contract; this package stays usable without them, and its thirteen contract tests are the reference for the behavior described above.
+The package is the contract layer of the rebuild. The loop, model calls, tools, and history belong to separate packages planned on top of this contract; this package stays usable without them, and its contract tests under `tests/` are the reference for the behavior described above.
 
 </details>

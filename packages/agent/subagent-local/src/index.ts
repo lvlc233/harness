@@ -1,8 +1,9 @@
 /**
- * 本地 subagent provider：为一次委派创建独立 record、子 agent 与父 scope 链。
+ * 本地 subagent provider：为一次委派创建独立 record 与子 agent。
  *
- * 子 agent 与父共享模型 route，但拥有自己的 record 与工具 scope；结果取子
- * record 最后一条 assistant 文本。record 是临时的，child 销毁后从内存移除。
+ * 子 agent 与父共享模型 route，但拥有自己的 record；它的域挂在父 agent 的域
+ * 下面，所以工具面沿域链继承父域与全局层，不需要手工拼链。结果取子 record
+ * 最后一条 assistant 文本。record 是临时的，child 销毁后从内存移除。
  *
  * @module @new-harness/subagent-local
  */
@@ -12,8 +13,6 @@ import type { Context } from 'cordis'
 import type { ModelRoute } from '@new-harness/llm'
 import { DEFAULT_MODE_ID, loadMode } from '@new-harness/mode'
 import type { RecordId } from '@new-harness/record'
-import { ScopedTools } from '@new-harness/tools'
-import { scopeOf } from '@new-harness/scope'
 import type { OpenedSession } from '@new-harness/session-persistence'
 import type {
   SubagentProvider,
@@ -66,13 +65,6 @@ export class LocalSubagentProvider implements SubagentProvider {
     // 时与装配层同一缺省（内置 react）。解析失败直接让这次委派失败。
     const modeId = request.mode ?? this.options.defaultMode ?? DEFAULT_MODE_ID
     const mode = await loadMode(this.options.home, modeId)
-    const parentScope = scopeOf(request.parent.ctx)
-    const parentKeys: string[] = []
-    let cursor = parentScope
-    while (cursor !== undefined) {
-      parentKeys.unshift(cursor.key)
-      cursor = cursor.parent
-    }
     const persistence = (() => {
       try {
         return this.ctx.sessionPersistence
@@ -90,13 +82,9 @@ export class LocalSubagentProvider implements SubagentProvider {
       })
     }
     const record = opened?.record ?? this.ctx.records.spawn([], {})
+    // 父关系同时决定域与归属边：域嵌在父 agent 的域下，归属边创建时连上。
     const child = await this.ctx.agents.create({
-      ...(parentScope === undefined ? {} : { parent: parentScope }),
-      setup: (agentCtx, created) => {
-        const key = scopeOf(agentCtx)?.key ?? String(created.id)
-        const scoped = new ScopedTools(this.ctx.tools, key, parentKeys)
-        ;(created as typeof created & { scopedTools?: ScopedTools }).scopedTools = scoped
-      },
+      parent: request.parent,
       driver: {
         record: record.id,
         // 子 agent 跑在解析出的模式上；模式自己不会选择模型，route 仍然在这里给。
@@ -106,7 +94,6 @@ export class LocalSubagentProvider implements SubagentProvider {
           model: request.route?.model ?? this.options.route.model,
         },
         ...(mode.prompt === undefined ? {} : { systemPrompt: mode.prompt }),
-        scopeParents: parentKeys,
       },
     })
     const readResult = () => {

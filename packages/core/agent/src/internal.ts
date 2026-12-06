@@ -7,6 +7,8 @@
  */
 
 import type { Context, Fiber } from 'cordis'
+import { scopeTarget } from '@new-harness/scope'
+import type { Scope } from '@new-harness/scope'
 import { AgentError } from './types.ts'
 import type {
   Agent,
@@ -37,10 +39,8 @@ interface IdleWaiter {
 export interface AgentRuntimeOptions {
   /** agent 身份，在单个 service 实例内唯一。 */
   readonly id: AgentId
-  /** 该 agent 自己的 fiber context。 */
-  readonly ctx: Context
-  /** 该 agent 拥有的 fiber；随 agent 一起销毁。 */
-  readonly fiber: Fiber
+  /** 该 agent 自己的域；它的 context 与随 agent 一起销毁的 fiber 都由它给出。 */
+  readonly scope: Scope
   /** 发布 event 所用的 context：agents service 的 context。 */
   readonly publisher: Context
   /** 销毁时把该 agent 从 service 注册表中移除。 */
@@ -63,7 +63,9 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 export class AgentRuntime implements Agent {
   /** agent 身份，在单个 service 实例内唯一。 */
   readonly id: AgentId
-  /** 该 agent 自己的 fiber context。 */
+  /** 该 agent 自己的域；销毁由这个域的 fiber 负责。 */
+  readonly scope: Scope
+  /** 该 agent 的 context，等于 `scope.ctx`。 */
   readonly ctx: Context
   /** 交还给创建方调用者的命令面。 */
   readonly handle: AgentHandle
@@ -87,8 +89,9 @@ export class AgentRuntime implements Agent {
 
   constructor(options: AgentRuntimeOptions) {
     this.id = options.id
-    this.ctx = options.ctx
-    this.#fiber = options.fiber
+    this.scope = options.scope
+    this.ctx = options.scope.ctx
+    this.#fiber = options.scope.ctx.fiber
     this.#publisher = options.publisher
     this.#onDispose = options.onDispose
     const self = this
@@ -126,7 +129,7 @@ export class AgentRuntime implements Agent {
    */
   start(driver: AgentDriver): void {
     this.#driver = driver
-    this.#publisher.emit('agent/created', this)
+    this.#publisher.emit(scopeTarget(this.scope), 'agent/created', this)
     const started = driver.start(this, this.#host)
     if (isThenable(started)) {
       started.then(undefined, (error: unknown) => this.#fail(error))
@@ -167,7 +170,7 @@ export class AgentRuntime implements Agent {
       this.#pendingWake = true
       if (this.#phase === 'idle') this.#setPhase('running')
     }
-    this.#publisher.emit('agent/inbox', this, entry)
+    this.#publisher.emit(scopeTarget(this.scope), 'agent/inbox', this, entry)
     this.#flushTakers()
   }
 
@@ -227,7 +230,7 @@ export class AgentRuntime implements Agent {
     if (this.#phase === next) return
     const previous = this.#phase
     this.#phase = next
-    this.#publisher.emit('agent/phase', this, previous, next)
+    this.#publisher.emit(scopeTarget(this.scope), 'agent/phase', this, previous, next)
     // driver 可能通过 setPhase() 直接进入 idle；两条路径都要了结等待者。
     if (next === 'idle') this.#resolveIdleWaiters()
   }
@@ -253,7 +256,7 @@ export class AgentRuntime implements Agent {
   #fail(error: unknown): void {
     if (this.#disposed) return
     this.#busy = false
-    this.#publisher.emit('agent/error', this, error)
+    this.#publisher.emit(scopeTarget(this.scope), 'agent/error', this, error)
     for (const waiter of this.#idleWaiters.splice(0)) waiter.reject(error)
     this.#setPhase('idle')
   }
@@ -332,7 +335,7 @@ export class AgentRuntime implements Agent {
     try {
       await this.#driver?.dispose?.()
     } finally {
-      this.#publisher.emit('agent/disposed', this)
+      this.#publisher.emit(scopeTarget(this.scope), 'agent/disposed', this)
       await this.#fiber.dispose()
     }
   }

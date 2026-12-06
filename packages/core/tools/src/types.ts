@@ -4,12 +4,16 @@
  * 这里只声明形状；注册与执行在 `index.ts`。工具不认识 agent、record 或
  * loop，只接收已解析好的参数并返回文本结果。
  *
+ * 作用域在这里只作为形状出现：`Scope` 的身份与生命周期由 `@new-harness/scope`
+ * 定义，本模块不复制它的规则。
+ *
  * @module @new-harness/tools/types
  */
 
 import type { ToolCall } from '@new-harness/llm'
 import type { Agent } from '@new-harness/agent'
 import type { ImageAttachmentRef } from '@new-harness/attachment'
+import type { Scope } from '@new-harness/scope'
 
 /**
  * 工具结果里的一块内容：一段文本，或一张**已经存在**的图片引用。
@@ -57,7 +61,7 @@ export interface ToolExecutionContext {
 
 /** 一个可被模型调用的工具声明。 */
 export interface ToolDefinition {
-  /** 工具名；与模型回传的 tool-call 对应，同一注册表内唯一。 */
+  /** 工具名；与模型回传的 tool-call 对应，同一层内唯一。 */
   readonly name: string
   /** 给模型看的用途说明。 */
   readonly description: string
@@ -94,18 +98,21 @@ export interface ToolCallResult {
 
 /** 声明一个工具时的选项。 */
 export interface DeclareOptions {
-  /** 作用域 key；省略表示全局。 */
-  readonly scope?: string
+  /**
+   * 声明落到哪个域层；省略时用调用方所在的域（`scopeOf(this.ctx)`），
+   * 调用方不在任何域里就落进全局层。
+   */
+  readonly scope?: Scope
   /**
    * 是否默认不进 `schemas()`；默认 false。
    *
    * 标记为 deferred 的工具仍可执行，但不会出现在模型看到的 schema 表面，
-   * 直到调用 `activate(name)`。标记按工具名记在注册表上，与 scope 无关。
+   * 直到调用 `activate(name)`。标记按工具名记在注册表上，与域无关。
    */
   readonly deferred?: boolean
 }
 
-/** 某个 scope 对全局工具的可见性限制。 */
+/** 某个域对工具的可见性限制。 */
 export interface ToolRestriction {
   /** 只保留这些名字。 */
   readonly allow?: readonly string[]
@@ -119,14 +126,15 @@ export interface ExecuteOptions {
   readonly signal?: AbortSignal
   /** 并发上限；默认 10。 */
   readonly maxParallelToolCalls?: number
-  /** 解析工具时使用的单个 scope key；省略只看全局。 */
-  readonly scope?: string
-  /** 解析工具时使用的 scope 链，从远到近；优先于 scope。 */
-  readonly scopes?: readonly string[]
+  /**
+   * 解析工具时使用的域；省略时用调用方所在的域（`scopeOf(this.ctx)`），
+   * 调用方不在任何域里就只查全局层。
+   */
+  readonly scope?: Scope
   /** 调用方 agent；传给工具执行上下文。 */
   readonly agent?: Agent
   /**
-   * 调用真正开始前的回调：参数 JSON 已解析、scope 校验与 guards 都已通过，
+   * 调用真正开始前的回调：参数 JSON 已解析、域校验与 guards 都已通过，
    * `tool.execute()` 之前 await 它。
    *
    * 未知工具、坏参数、被 guard 拦下的调用不会触发它——这些调用本来就不执行。

@@ -15,7 +15,6 @@ import { CAPABILITY_IDS, assertOrganizationCapabilities, normalizeMode } from '@
 import type { AgentMode } from '@new-harness/mode'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
-import { scopeOf } from '@new-harness/scope'
 import type {
   Agent,
   AgentDriver,
@@ -41,25 +40,6 @@ const DEFAULT_MAX_STEPS = 8
 
 /** 校验过的绑定：模式已解析，`mode` 不再是可选项。 */
 type ResolvedBinding = LoopBinding & { readonly mode: AgentMode }
-
-/**
- * 从 agent 的 scope 链与绑定额外父 key 生成工具 scope keys。
- * @param agent - 当前 agent。
- * @param binding - loop 绑定，可带额外父 key。
- * @returns 从远到近的 key；没有 scope 时退回 agent id。
- */
-function scopeKeysOf(agent: Agent, binding: LoopBinding): readonly string[] {
-  const keys: string[] = []
-  for (const key of binding.scopeParents ?? []) {
-    if (!keys.includes(key)) keys.push(key)
-  }
-  let scope = scopeOf(agent.ctx)
-  while (scope !== undefined) {
-    if (!keys.includes(scope.key)) keys.push(scope.key)
-    scope = scope.parent
-  }
-  return keys.length === 0 ? [String(agent.id)] : keys
-}
 
 /**
  * 从抛出的错误里取稳定失败码。
@@ -344,14 +324,13 @@ function readBinding(payload: unknown): ResolvedBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, scopeParents, systemPrompt, controls, imageBytesBudget, imageTokenBudget, selection, budget, mode } = payload as {
+  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, systemPrompt, controls, imageBytesBudget, imageTokenBudget, selection, budget, mode } = payload as {
     record?: unknown
     route?: unknown
     maxSteps?: unknown
     maxParallelToolCalls?: unknown
     compact?: unknown
     toolFilter?: unknown
-    scopeParents?: unknown
     systemPrompt?: unknown
     controls?: unknown
     imageBytesBudget?: unknown
@@ -390,9 +369,6 @@ function readBinding(payload: unknown): ResolvedBinding {
   if (toolFilter !== undefined && typeof toolFilter !== 'function') {
     throw new Error('agent loop binding.toolFilter must be a function')
   }
-  if (scopeParents !== undefined && (!Array.isArray(scopeParents) || scopeParents.some((key) => typeof key !== 'string'))) {
-    throw new Error('agent loop binding.scopeParents must be a string array')
-  }
   if (systemPrompt !== undefined && typeof systemPrompt !== 'string') {
     throw new Error('agent loop binding.systemPrompt must be a string')
   }
@@ -428,7 +404,6 @@ function readBinding(payload: unknown): ResolvedBinding {
     ...(toolFilter === undefined
       ? {}
       : { toolFilter: toolFilter as LoopBinding['toolFilter'] }),
-    ...(scopeParents === undefined ? {} : { scopeParents: scopeParents as readonly string[] }),
     ...(systemPrompt === undefined ? {} : { systemPrompt: systemPrompt as string }),
     ...(imageBytesBudget === undefined ? {} : { imageBytesBudget: imageBytesBudget as number }),
     ...(imageTokenBudget === undefined ? {} : { imageTokenBudget: imageTokenBudget as number }),
@@ -746,7 +721,7 @@ class LoopDriver implements AgentDriver {
         record,
         binding: stepBinding,
         injected,
-        scopeKeys: scopeKeysOf(agent, binding),
+        scope: agent.scope,
         signal: controller.signal,
         allowTools,
       })
@@ -869,7 +844,7 @@ class LoopDriver implements AgentDriver {
       const execution = await this.#ctx.tools.execute(reply.toolCalls, {
         signal: controller.signal,
         maxParallelToolCalls: binding.maxParallelToolCalls,
-        scopes: scopeKeysOf(agent, binding),
+        scope: agent.scope,
         agent,
         onStart: async (call) => {
           record.append('tool/call', {

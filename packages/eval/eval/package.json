@@ -13,6 +13,7 @@
     "@new-harness/profile": "*",
     "@new-harness/record": "*",
     "@new-harness/session-replay": "*",
+    "@new-harness/scope": "*",
     "@new-harness/tools": "*"
   },
   "devDependencies": {
@@ -21,6 +22,7 @@
     "@new-harness/profile": "*",
     "@new-harness/record": "*",
     "@new-harness/session-replay": "*",
+    "@new-harness/scope": "*",
     "@new-harness/tools": "*"
   }
 }

@@ -22,6 +22,7 @@ import LlmRegistry from '@new-harness/llm'
 import type { ChatRequest, LlmMessage, StreamEvent } from '@new-harness/llm'
 import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
+import { createScope } from '@new-harness/scope'
 import { REACT_MODE } from '@new-harness/mode'
 import AgentLoop from '../src/index.ts'
 import type { LoopBinding } from '../src/index.ts'
@@ -1094,7 +1095,7 @@ test('29) 图片引用在 buildRequest 里解析成内联字节；无附件服�
     record,
     binding: binding(app.recordId),
     injected: [],
-    scopeKeys: ['agent-1'],
+    scope: createScope(app.ctx, 'agent-1'),
     signal: new AbortController().signal,
   }
   await assert.rejects(() => buildRequest(input), /no attachment service is mounted/)
@@ -1250,7 +1251,7 @@ test('30) 图片总预算内：引用全部解析成内联字节，字节与存�
     record,
     binding: { ...binding(app.recordId), imageBytesBudget: 10 },
     injected: [],
-    scopeKeys: ['agent-1'],
+    scope: createScope(app.ctx, 'agent-1'),
     signal: new AbortController().signal,
   })
 
@@ -1283,7 +1284,7 @@ test('31) 超预算：从最后一张开始省略到预算内，只省略必要�
     record,
     binding: { ...binding(app.recordId), imageBytesBudget: 8 },
     injected: [],
-    scopeKeys: ['agent-1'],
+    scope: createScope(app.ctx, 'agent-1'),
     signal: new AbortController().signal,
   })
 
@@ -1389,7 +1390,7 @@ test('34) 有尺寸的图片按 token 预算省略：占位带 tokens，超出�
     // 字节预算故意压到 1：有尺寸的图片只消耗 token 预算，不该受它影响。
     binding: { ...binding(app.recordId), imageTokenBudget: 170, imageBytesBudget: 1 },
     injected: [],
-    scopeKeys: ['agent-1'],
+    scope: createScope(app.ctx, 'agent-1'),
     signal: new AbortController().signal,
   })
 
@@ -1425,7 +1426,7 @@ test('35) 没有尺寸的图片回落到字节预算，两套预算互不占用'
     agentId: brandString<AgentId>('agent-1'),
     record,
     injected: [] as string[],
-    scopeKeys: ['agent-1'],
+    scope: createScope(app.ctx, 'agent-1'),
     signal: new AbortController().signal,
   }
   // token 预算只放得下一张 85 token 的图；无尺寸的 6 字节图片由字节预算放行。
@@ -1540,7 +1541,7 @@ test('37) user 文件块不读字节、不占图片预算，组请求时变成 [
     record,
     binding: binding(app.recordId),
     injected: [],
-    scopeKeys: ['agent-1'],
+    scope: createScope(app.ctx, 'agent-1'),
     signal: new AbortController().signal,
   })
   assert.deepEqual(built.request.messages, [{
@@ -1579,7 +1580,7 @@ test('38) provider-aware 估算：预算按 route.provider 的公式判定，hea
       imageBytesBudget: 1,
     },
     injected: [],
-    scopeKeys: ['agent-1'],
+    scope: createScope(app.ctx, 'agent-1'),
     signal: new AbortController().signal,
   })
 
@@ -1706,7 +1707,7 @@ test('40) 图片/文件请求可从 record 深等重建：预算与保留张数�
     record,
     binding: { ...binding(app.recordId), imageTokenBudget: 85 },
     injected: [],
-    scopeKeys: ['agent-1'],
+    scope: createScope(app.ctx, 'agent-1'),
     signal: new AbortController().signal,
   })
   // 未知 provider 回落 85 tokens/张；预算 85 只留第一张，第二张换成占位。

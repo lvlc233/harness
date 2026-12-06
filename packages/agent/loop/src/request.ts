@@ -26,6 +26,7 @@ import { assistantMessage, filePlaceholderText, systemMessage, toolResultMessage
 import { estimateRequestTokens } from '@new-harness/llm-token-meter'
 import type { TokenEstimate } from '@new-harness/llm-token-meter'
 import type { ResolvedSection } from '@new-harness/context'
+import type { Scope } from '@new-harness/scope'
 import type {
   AssistantToolCall,
   CallId,
@@ -59,8 +60,8 @@ export interface BuildRequestInput {
   readonly binding: LoopBinding
   /** 本轮要注入的文本，按取出顺序。 */
   readonly injected: readonly string[]
-  /** 当步的工具 scope keys，由调用方从 agent 的 scope 链算出。 */
-  readonly scopeKeys: readonly string[]
+  /** 当步的工具解析域：装配层给的工具面按这个 Scope 的域链解析。 */
+  readonly scope: Scope
   /** 当步的取消信号；同时交给 `prepareCall()`，能力查询也能被取消。 */
   readonly signal: AbortSignal
   /**
@@ -744,7 +745,7 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
     recordId: input.record.id,
     messages: compacted ?? derived,
     injected: input.injected,
-    tools: allowTools ? input.ctx.tools.schemas(input.binding.toolFilter, input.scopeKeys) : [],
+    tools: allowTools ? input.ctx.tools.schemas(input.binding.toolFilter, input.scope) : [],
   })
   // 单次推理承诺没有工具面：context 的来源（而不是本步的输入）若仍贡献 schema，
   // 说明这份组装会让模型看到工具，失败关闭好过悄悄丢掉。

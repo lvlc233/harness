@@ -1,5 +1,5 @@
 ---
-description: "The `ctx.tools` registry and bounded-concurrency executor: `declare()`, `schemas()`, and `execute()`, where unknown tools, bad JSON, thrown errors, and `isError` results become per-call states instead of failed batches."
+description: "The `ctx.tools` registry and bounded-concurrency executor: scope-layered `declare()`, `schemas()`, and `execute()`, where unknown tools, bad JSON, thrown errors, and `isError` results become per-call states instead of failed batches."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tools` provides `ctx.tools`, a `ToolRegistry` that declares tools and executes batches of model-issued calls. A declaration carries the name, the description, the JSON Schema parameters the model sees, and an `execute(input, context)` function. `execute(calls, options)` runs those calls with a bounded worker pool — ten at a time by default — and returns one result per call, in input order, each with `callId`, `name`, `content`, `isError`, and optional `blocks` (text or existing image references). A single call's failure never rejects the batch: an unknown tool, unparsable arguments, a thrown error, or a tool that returns `isError: true` all become that call's error result. Three things reject `execute()`: invalid options, an abort signal that stops further calls from being scheduled, and a throwing `onStart` callback. A scope can also `restrict({ allow, deny })` global tools for itself; `scopes` can be a chain and the nearest layer wins. Declarations can carry an optional `scope` key: `schemas(filter, scope)` and `execute(calls, { scope })` merge the global layer with that scope layer, with the scope winning on name collisions. A declaration can also be marked `deferred`, which keeps it out of `schemas()` until `activate(name)` releases it; activation is registry-wide and stack-shaped. The loop passes the agent id as the scope; the package still knows nothing about agents, records, or loops.
+`@new-harness/tools` provides `ctx.tools`, a `ToolRegistry` that declares tools and executes batches of model-issued calls. A declaration carries the name, the description, the JSON Schema parameters the model sees, and an `execute(input, context)` function. `execute(calls, options)` runs those calls with a bounded worker pool — ten at a time by default — and returns one result per call, in input order, each with `callId`, `name`, `content`, `isError`, and optional `blocks` (text or existing image references). A single call's failure never rejects the batch: an unknown tool, unparsable arguments, a thrown error, or a tool that returns `isError: true` all become that call's error result. Three things reject `execute()`: invalid options, an abort signal that stops further calls from being scheduled, and a throwing `onStart` callback. Tools live in layers: one global layer plus one layer per `Scope` from `@new-harness/scope`. A declaration lands in the layer of `DeclareOptions.scope`, or in the layer of the context the method is called through when the option is omitted, and in the global layer when the caller sits in no scope. `schemas(filter, scope)` and `execute(calls, { scope })` resolve along the scope chain with the nearest layer winning on name collisions; an omitted `scope` means the calling context's scope. `restrict(scope, { allow, deny })` narrows what a scope and its descendants can see. A declaration can also be marked `deferred`, which keeps it out of `schemas()` until `activate(name)` releases it; activation is registry-wide and stack-shaped. The package still knows nothing about agents, records, or loops.
 
 ## Table of Contents
 
@@ -27,7 +27,7 @@ English | [中文](README.zh.md)
 
 ### Mount the service and declare tools
 
-`ToolRegistry` extends Cordis `Service` and registers itself as `ctx.tools`; it is also the package default export. `declare()` stores a shallow-frozen copy of the declaration, rejects a duplicate name, and returns a disposer registered on the service fiber.
+`ToolRegistry` extends Cordis `Service` and registers itself as `ctx.tools`; it is also the package default export. `declare()` stores a shallow-frozen copy of the declaration in its target layer, rejects a duplicate name inside that layer, and returns a disposer owned by the calling fiber.
 
 ```text
 import { Context } from 'cordis'
@@ -47,6 +47,67 @@ ctx.tools.declare({
 ```
 
 `execute()` may return a result or a promise of one. Its second argument carries `signal`, an `AbortSignal` the tool may listen to; without a caller-provided signal each call receives a fresh signal that never aborts.
+
+### Declare into a scope
+
+A `Scope` is `{ key, ctx }` from `@new-harness/scope`; its identity is its fiber, and `key` is only a label for logs and errors.
+
+```text
+import { createScope } from '@new-harness/scope'
+
+const agentScope = createScope(ctx, 'agent-1')
+
+ctx.tools.declare({
+  name: 'read_file',
+  description: 'read a text file',
+  parameters: { type: 'object' },
+  execute() {
+    return { content: 'global' }
+  },
+}) // global layer
+
+ctx.tools.declare({
+  name: 'read_file',
+  description: 'read a text file inside agent-1',
+  parameters: { type: 'object' },
+  execute() {
+    return { content: 'agent-1' }
+  },
+}, { scope: agentScope }) // shadows the global tool inside agent-1
+
+ctx.tools.schemas()                      // ['read_file'] — the global one
+ctx.tools.schemas(undefined, agentScope) // ['read_file'] — the agent-1 one
+await ctx.tools.execute([{ callId: 'c1', name: 'read_file', arguments: '{}' }], { scope: agentScope })
+```
+
+Reading resolves the scope chain from the nearest layer outwards and falls back to the global layer; `schemas()` merges far layers first so a nearer layer wins on name collisions. Omitting `scope` resolves the layer from the context the method is called through — call `ctx.tools` from inside a scope and it acts on that scope:
+
+```text
+await agentScope.ctx.inject(['tools'], (scoped) => {
+  scoped.tools.declare({
+    name: 'scoped_only',
+    description: 'only inside agent-1',
+    parameters: { type: 'object' },
+    execute() {
+      return { content: 'ok' }
+    },
+  }) // lands in the agent-1 layer
+  scoped.tools.schemas() // global + agent-1
+})
+```
+
+A declaration belongs to the context that declares it: the declaring fiber's lifetime bounds the declaration, so disposing that fiber removes the tool even while the scope lives. Disposing the scope drops its whole layer, after which the same name resolves to the global layer again.
+
+`restrict(scope, restriction)` narrows what that scope and its descendants can see without touching the declarations:
+
+```text
+const remove = ctx.tools.restrict(agentScope, { allow: ['read_file'] }) // drop every other name
+const dropShell = ctx.tools.restrict(agentScope, { deny: ['shell'] })   // and additionally drop shell
+remove()     // rules are effects on the calling fiber; disposing it also removes them
+dropShell()
+```
+
+A restriction with neither `allow` nor `deny` throws `restrict() needs allow and/or deny`. `restrict()` applies at both `schemas()` and `execute()`: a denied name is absent from the schema surface and a call naming it returns `tool "<name>" is not available in this scope`.
 
 ### Execute a batch of calls
 
@@ -148,9 +209,15 @@ Two things throw out of `execute()`: the abort check a worker performs before sc
 
 `signal` reaches two places: the scheduler's per-call check, and `context.signal` inside each tool. An abort therefore has two independent effects — the pool stops handing out new work, and tools that watch the signal can stop their own work and reject, which the registry then records as that call's `isError` result. If a tool ignores the signal, its result is computed but the batch has already rejected, so the caller never sees it.
 
+### Scope layers
+
+Declarations are stored in a `ScopedLayers<ToolDefinition>` from `@new-harness/scope`: one global map plus a `Map<Scope, Map<name, tool>>`. `insert(scope, owner, name, value)` writes into the target layer as an effect on `owner`, so the entry disappears when that context's fiber dies; `get(scope, name)` and `entries(scope)` walk `chainOf(scope)` from the nearest scope outwards and fall back to the global layer, and `entries()` merges far layers first so a nearer layer wins on collisions. Every method resolves its scope as `options.scope ?? scopeOf(this.ctx)`: `this.ctx` inside a traceable service method is the context the method was called through, so a call made through a scope's context acts on that scope and a call from outside any scope acts on the global layer.
+
+The registry keeps visibility rules in a separate `Map<Scope, ToolRestriction[]>` rather than in the layers, so a restriction never claims to be a tool. `allows()` applies the restrictions of every scope on the chain: any layer that rejects a name rejects it for the whole subtree, and a nearer layer cannot lift a farther restriction. Both maps clean themselves up on scope disposal — the layer deletes its own map, and `restrict()` registers the deletion of its list on `scope.ctx` — so a dead scope leaves no strong reference behind. Duplicate names are checked per layer only, which is why a scope layer may shadow a global tool of the same name.
+
 ### Declarations and schemas
 
-`declare()` rejects a duplicate name with `tool "<name>" is already declared`, stores `Object.freeze({ ...definition })`, and registers the removal as an effect on `ctx.tools`'s context. The returned disposer only removes the entry it created, so a name that was disposed and re-declared is not deleted by the old disposer. `schemas()` returns a frozen array of frozen `{ name, description, parameters }` objects in declaration order; `parameters` is passed through untouched and is not schema-validated or parsed by this package.
+`declare()` rejects a duplicate name inside the target layer with `tool "<name>" is already declared in the global layer` or `tool "<name>" is already declared in scope "<key>"`, stores `Object.freeze({ ...definition })`, and hands the entry to `ScopedLayers.insert()` with the *calling* context as owner. The returned disposer only removes the entry it created, so a name that was disposed and re-declared is not deleted by the old disposer. `schemas()` returns a frozen array of frozen `{ name, description, parameters }` objects in declaration order; `parameters` is passed through untouched and is not schema-validated or parsed by this package.
 
 ### Deferred tools
 
@@ -160,9 +227,9 @@ Two things throw out of `execute()`: the abort check a worker performs before sc
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `ToolRegistry`: `declare()`, `schemas()`, the worker-pool `execute()`, error normalization, `ctx.tools` augmentation |
+| [`src/index.ts`](src/index.ts) | `ToolRegistry`: `declare()`, `schemas()`, the worker-pool `execute()`, scope resolution, restrictions, error normalization, `ctx.tools` augmentation |
 | [`src/types.ts`](src/types.ts) | `ToolDefinition`, `ToolResult`, `ToolResultBlock`, `ToolExecutionContext`, `ToolCallResult`, `DeclareOptions`, `ExecuteOptions`, `ToolExecution` |
-| [`tests/tools.spec.ts`](tests/tools.spec.ts) | the behavior contracts: declaration, schema surface, ordering, error paths, concurrency cap, abort, scopes, guards, and deferred activation |
+| [`tests/tools.spec.ts`](tests/tools.spec.ts) | the behavior contracts: declaration, schema surface, ordering, error paths, concurrency cap, abort, scope layers, restrictions, guards, and deferred activation |
 
 </details>
 
@@ -173,7 +240,7 @@ Two things throw out of `execute()`: the abort check a worker performs before sc
 
 The package-level contract is enough for most consumers; read these when you need the surrounding mechanics or the design this package follows.
 
-- [`src/index.ts`](src/index.ts) — declarations, the worker pool, and the error mapping.
+- [`src/index.ts`](src/index.ts) — declarations, scope layers, restrictions, the worker pool, and the error mapping.
 - [`tests/tools.spec.ts`](tests/tools.spec.ts) — the behavior contracts, including every error string above.
 - [`src/types.ts`](src/types.ts) — what a tool may return, and what an execution result carries back to the caller.
 
@@ -186,7 +253,7 @@ This package shapes both halves of tool calling but never calls a model.
 
 ### What the model sees
 
-`schemas()` is what a request advertises as tools: name, description, and parameters, in declaration order. After the model requests calls, `content` and `isError` are what gets written back as tool results — error text is model-visible on purpose, so the model can correct itself instead of the run failing. A tool may also return `blocks`: `{ type: 'text' }` blocks and/or `{ type: 'image', attachment }` blocks whose attachment already exists in `ctx.attachments`. The registry checks that shape before the blocks reach the record (a missing or malformed reference becomes that call's error result); it never stores or reads image bytes itself.
+`schemas()` is what a request advertises as tools: name, description, and parameters, in declaration order, resolved for the executing scope — the same registry can therefore advertise different tool sets to two agents. After the model requests calls, `content` and `isError` are what gets written back as tool results — error text is model-visible on purpose, so the model can correct itself instead of the run failing. A tool may also return `blocks`: `{ type: 'text' }` blocks and/or `{ type: 'image', attachment }` blocks whose attachment already exists in `ctx.attachments`. The registry checks that shape before the blocks reach the record (a missing or malformed reference becomes that call's error result); it never stores or reads image bytes itself.
 
 ### Token effect
 
@@ -194,7 +261,7 @@ Nothing is counted, truncated, or formatted here. Every schema is part of the re
 
 ### KV Cache effect
 
-None of its own. Tool declarations are part of the request prefix, so a stable declaration order and stable schemas keep that prefix stable; adding or removing a tool changes the prefix.
+None of its own. Tool declarations are part of the request prefix, so a stable declaration order and stable schemas keep that prefix stable; adding or removing a tool changes the prefix. Each scope resolves its own merged set, so two scopes whose layers differ advertise different prefixes.
 
 <a id="known-limitations"></a>
 ## Known Limitations
@@ -205,15 +272,15 @@ These are current constraints of the contract, not a task backlog.
 - **Results are text plus image references.** `ToolResult` holds `content`, `isError`, and an optional `blocks` array of text or image-reference blocks. There is no structured payload, inline image bytes, or streaming result; a tool that wants to return an image must store it through `ctx.attachments` first.
 - **No per-tool timeout or retry.** A hanging tool holds its worker slot until it settles; the registry adds no deadline and no retry policy.
 - **Abort does not cancel tools by itself.** The registry only passes the signal through and stops scheduling; a tool that ignores `context.signal` keeps running after the batch has rejected.
-- **Scoped tools are explicit.** Declarations carry a `scope`; `@new-harness/plugin`'s `api.declareTool(agent, definition)` binds the calling agent automatically, while other callers must pass the scope key — the registry does not infer it from a Cordis child context.
+- **Scope resolution follows the calling context.** `declare()`, `schemas()`, and `execute()` take the explicit `scope`, or the scope of the context they are called through, and fall back to the global layer when that context is in no scope. A caller outside any scope never sees another scope's layer, and there is no per-turn filtering inside one scope.
 - **One shared concurrency cap.** `maxParallelToolCalls` applies to the whole batch, not per tool, and there is no rate limiting or queueing across separate `execute()` calls.
-- **Declarations are global, but visibility can be scope-filtered.** `restrict(scope, ...)` and `ScopedTools` hide tools per agent scope; there is no per-turn filtering.
+- **Visibility can be scope-filtered.** `restrict(scope, ...)` narrows what a scope and its descendants see, and a scope layer shadows a global tool of the same name. There is no per-turn filter and no per-tool permission model beyond allow/deny name lists.
 - **Activation is registry-wide.** A deferred tool is hidden or visible for the whole registry: one `activate()` reaches every scope's `schemas()`, and there is no per-session, per-agent, or per-turn activation. Callers that need isolated activation distinguish tools by name in separate registries.
 - **Deferred has no product-level declare/activate entrypoint.** Only the registry API exposes `deferred` and `activate()`; nothing in the harness declares a deferred tool or toggles activation for the model yet, so a caller that wants either does it by hand with `declare(..., { deferred: true })` and `activate()`.
-- **Deferred is a property of the name, not the scope.** The deferred flag and the activation stack are keyed by name, so a name marked deferred in any layer is hidden everywhere until activated, and two declarations of the same name in different scopes share one activation count. A name that mixes a deferred declaration in one scope with an immediate one in another is therefore hidden as a whole until activated. Disposing the last declaration of a name drops its activation state.
+- **Deferred is a property of the name, not the scope.** The deferred flag and the activation stack are keyed by name, so a name marked deferred in any layer is hidden everywhere until activated, and two declarations of the same name in different layers share one activation count. A name that mixes a deferred declaration in one layer with an immediate one in another is therefore hidden as a whole until activated. Disposing the last declaration of a name drops its activation state.
 - **No permissions or sandbox.** The registry executes whatever was declared; safety is the declaring plugin's responsibility.
 - **No result truncation.** Long tool output is returned in full and will reach the model unless something upstream trims it.
-- **Duplicate names are rejected, not replaced.** Re-declaring requires disposing the old declaration first.
+- **Duplicate names are rejected per layer, not replaced.** Re-declaring inside the same layer requires disposing the old declaration first; a different layer may declare the same name and shadow it.
 
 <a id="dev-note"></a>
 ## Dev Note

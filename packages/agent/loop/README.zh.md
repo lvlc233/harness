@@ -80,7 +80,9 @@ const handle = await ctx.agents.create({
 
 ### 工具可见性
 
-`LoopBinding.toolFilter` 过滤传给 context 组装的 schema，所以调用方可以隐藏工具，而不只是拦截调用。标成 `deferred: true` 的工具在有人调用 `ctx.tools.activate(name)` 之前不出现在 `ctx.tools.schemas()` 里，因此未激活的 deferred 工具既不在组装出的请求里，也不在 `request/header.tools` 里；激活是注册表级的，不是按轮次的（见 `@new-harness/tools`）。
+`LoopBinding.toolFilter` 过滤传给 context 组装的 schema，所以调用方可以隐藏工具，而不只是拦截调用。schema 解析与执行都只认 `agent.scope`：agent 持有的那个 `Scope` 对象，没有另一份 key 列表。声明在 agent 自己域或祖先域里的工具可见，兄弟 agent 的工具不可见，全局层始终可见——域链是唯一的权威。
+
+标成 `deferred: true` 的工具在有人调用 `ctx.tools.activate(name)` 之前不出现在 `ctx.tools.schemas()` 里，因此未激活的 deferred 工具既不在组装出的请求里，也不在 `request/header.tools` 里；激活是注册表级的，不是按轮次的（见 `@new-harness/tools`）。
 
 ### 图片与每请求预算
 
@@ -188,9 +190,10 @@ user input ──> record: user/message
                    │
             each step (up to maxSteps, organization decides how many):
                    ├─ host.takeInjected()     ──> string[]
-                   ├─ buildRequest({ ctx, agentId, record, binding, injected, scopeKeys, signal, allowTools })
+                   ├─ buildRequest({ ctx, agentId, record, binding, injected, scope, signal, allowTools })
                    │    ├─ record.deriveMessages() ──> LlmMessage[]
                    │    ├─ binding.compact（可选）
+                   │    ├─ ctx.tools.schemas(binding.toolFilter, scope) ──> ToolSchema[]
                    │    ├─ ctx.context.assemble({ agentId, recordId, messages, injected, tools })
                    │    ├─ await ctx.llm.prepareCall(route, controls, signal) ──> 本步生效的生成参数
                    │    │    （当步的 AbortController 先建好；取消这一轮
@@ -203,7 +206,7 @@ user input ──> record: user/message
                    ├─ ctx.llm.stream(request, { signal }) ──> events
                    ├─ no tool calls: record: assistant/message; turn ends
                    └─ tool calls:    record: assistant/message with toolCalls
-                                     ctx.tools.execute(...) ──> record: tool/call per call, then tool/result per call
+                                     ctx.tools.execute(calls, { scope: agent.scope }) ──> record: tool/call per call, then tool/result per call
                                      next step
 ```
 

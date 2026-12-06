@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { brandString } from '@new-harness/brand'
-import { scopeOf } from '@new-harness/scope'
+import { chainOf, createScope, scopeOf } from '@new-harness/scope'
 import { Context } from 'cordis'
 import AgentRegistry from '../src/index.ts'
 import { AgentError } from '../src/index.ts'
@@ -20,6 +20,29 @@ import type {
 } from '../src/index.ts'
 
 const agentId = (raw: string): AgentId => brandString<AgentId>(raw)
+
+/** 最小归属图假服务：与真实服务一样，`link()` 返回摘除这条边的幂等 disposer。 */
+class StubRelations {
+  links: Array<[AgentId, AgentId]> = []
+  #parents = new Map<AgentId, AgentId>()
+
+  link(parent: AgentId, child: AgentId): () => void {
+    if (this.#parents.has(child)) throw new Error(`agent "${child}" already has a parent`)
+    this.#parents.set(child, parent)
+    this.links.push([parent, child])
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.#parents.delete(child)
+      this.links = this.links.filter(([, linked]) => linked !== child)
+    }
+  }
+
+  parentOf(child: AgentId): AgentId | undefined {
+    return this.#parents.get(child)
+  }
+}
 
 /** 测试驱动：取输入、可挂起一轮、记录取消与注入。 */
 class StubDriver implements AgentDriver {
@@ -83,8 +106,9 @@ interface Booted {
   unregister(): void
 }
 
-async function boot(): Promise<Booted> {
+async function boot(config: { relations?: StubRelations } = {}): Promise<Booted> {
   const ctx = new Context()
+  if (config.relations !== undefined) ctx.provide('agentRelations', config.relations)
   const events: string[] = []
   ctx.on('agent/created', (agent) => events.push(`created:${agent.id}`))
   ctx.on('agent/phase', (agent, previous, next) => events.push(`phase:${agent.id}:${previous}->${next}`))
@@ -454,6 +478,80 @@ test('13) 异构 driver：同一队列按批次推进，不需要 turn/step', as
   await waitFor('second batch', () => driver.batches.length === 2)
   assert.deepEqual(driver.batches[1], ['c', 'd'])
   await handle.dispose()
+})
+
+test('14) 默认创建：agent 持有自己的域，ctx 就是域的 context', async () => {
+  const app = await boot()
+  const handle = await app.ctx.agents.create({ id: agentId('scoped') })
+  assert.equal(handle.agent.scope.key, 'agent:scoped')
+  assert.equal(handle.agent.scope.ctx, handle.agent.ctx)
+  assert.equal(scopeOf(handle.agent.ctx), handle.agent.scope)
+  assert.deepEqual(chainOf(handle.agent.scope), [handle.agent.scope])
+  await handle.dispose()
+})
+
+test('15) parent：子域嵌在父域下，连归属边，销毁时一并摘除', async () => {
+  const relations = new StubRelations()
+  const app = await boot({ relations })
+  const parent = await app.ctx.agents.create({ id: agentId('p1') })
+  const child = await app.ctx.agents.create({ id: agentId('c1'), parent: parent.agent })
+
+  assert.equal(child.agent.scope.ctx.fiber.parent.fiber, parent.agent.scope.ctx.fiber)
+  const chain = chainOf(child.agent.scope)
+  assert.equal(chain[0], child.agent.scope)
+  assert.equal(chain[1], parent.agent.scope)
+  assert.deepEqual(relations.links, [[parent.agent.id, child.agent.id]])
+  assert.equal(relations.parentOf(child.agent.id), parent.agent.id)
+
+  await child.dispose()
+  assert.equal(relations.parentOf(child.agent.id), undefined)
+  assert.deepEqual(relations.links, [])
+  await parent.dispose()
+})
+
+test('16) domain：只挂域、不连归属边', async () => {
+  const relations = new StubRelations()
+  const app = await boot({ relations })
+  const domain = createScope(app.ctx, 'test-domain')
+  const handle = await app.ctx.agents.create({ id: agentId('d1'), domain })
+
+  const chain = chainOf(handle.agent.scope)
+  assert.equal(chain[0], handle.agent.scope)
+  assert.equal(chain[1], domain)
+  assert.deepEqual(relations.links, [])
+  await handle.dispose()
+})
+
+test('17) 没有归属图服务时 parent 照常创建', async () => {
+  const app = await boot()
+  const parent = await app.ctx.agents.create({ id: agentId('p2') })
+  const child = await app.ctx.agents.create({ id: agentId('c2'), parent: parent.agent })
+
+  assert.ok(chainOf(child.agent.scope).includes(parent.agent.scope))
+  await child.dispose()
+  await parent.dispose()
+})
+
+test('18) 归属图拒绝连边时 create 回滚，注册表里没有半成品', async () => {
+  const relations = new StubRelations()
+  const app = await boot({ relations })
+  const parent = await app.ctx.agents.create({ id: agentId('p3') })
+  // 先占住目标 id 的父边，让它成为重复父边。
+  const release = relations.link(parent.agent.id, agentId('half'))
+
+  await assert.rejects(
+    app.ctx.agents.create({ id: agentId('half'), parent: parent.agent }),
+    /already has a parent/,
+  )
+  assert.deepEqual(app.ctx.agents.list().map((agent) => agent.id), [parent.agent.id])
+  assert.equal(app.ctx.agents.get(agentId('half')), undefined)
+
+  // 回滚把 fiber 也拆了：同一个 id 释放占位后可以重新创建。
+  release()
+  const retry = await app.ctx.agents.create({ id: agentId('half'), parent: parent.agent })
+  assert.equal(retry.agent.id, agentId('half'))
+  await retry.dispose()
+  await parent.dispose()
 })
 
 test('agent.ctx 是独立 scope，each 能看到现有与新建 agent', async () => {

@@ -65,7 +65,7 @@ English | [中文](README.zh.md)
 - `permissions.tools` and `permissions.services` are required (empty arrays are fine). Tool declarations are checked exactly at `ctx.tools.declare()`; service providers are checked at `ctx.provide`/`ctx.accessor`/`ctx.mixin`. A plugin cannot register outside its declaration.
 - Unknown fields fail the manifest: the top level only allows `name`, `version`, `entry`, `description`, `dependencies` and `permissions`; `permissions` only allows `tools` and `services`. A typo fails load/enable/install instead of continuing with empty permissions.
 
-The entry module exports `apply(ctx, api)` (or a default function). `api.declareTool(agent, definition)` registers a scoped tool; calling `ctx.tools.declare()` directly also works — both are counted for permissions and removed on disable/reload.
+The entry module exports `apply(ctx, api)` (or a default function). `api.declareTool(agent, definition)` declares the tool in that agent's domain (`agent.scope`) and returns its disposer; calling `ctx.tools.declare()` directly declares in the caller's own domain. Both are counted for permissions and removed on disable/reload.
 
 ### CLI
 

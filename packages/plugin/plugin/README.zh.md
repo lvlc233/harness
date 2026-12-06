@@ -65,7 +65,7 @@ kind: "package-reference"
 - `permissions.tools` 与 `permissions.services` 必填（空数组合法）。工具在 `ctx.tools.declare()` 处精确检查；服务在 `ctx.provide`/`ctx.accessor`/`ctx.mixin` 处检查。插件不能在声明之外注册。
 - 未知字段直接失败：顶层只允许 `name`、`version`、`entry`、`description`、`dependencies`、`permissions`；`permissions` 只允许 `tools` 与 `services`。拼错字段会在加载/启用/安装时失败，不会带着空权限继续。
 
-入口模块导出 `apply(ctx, api)`（或默认函数）。`api.declareTool(agent, definition)` 注册 scoped 工具；直接调 `ctx.tools.declare()` 也可以，两者都计入权限并在禁用/重载时移除。
+入口模块导出 `apply(ctx, api)`（或默认函数）。`api.declareTool(agent, definition)` 把工具声明在该 agent 的域里（`agent.scope`）并返回 disposer；直接调 `ctx.tools.declare()` 则声明在调用方自己的域里。两者都计入权限并在禁用/重载时移除。
 
 ### CLI
 

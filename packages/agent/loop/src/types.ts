@@ -123,8 +123,6 @@ export interface LoopBinding {
    * 请求或执行工具。
    */
   readonly budget?: LoopBudgetState
-  /** 额外的父 scope key，从远到近；用于子 agent 继承父工具。 */
-  readonly scopeParents?: readonly string[]
   /** 追加到系统消息后的文本；子 agent 的附加 prompt。 */
   readonly systemPrompt?: string
   /**

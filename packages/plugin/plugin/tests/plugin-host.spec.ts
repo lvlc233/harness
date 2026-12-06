@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import ToolRegistry from '@new-harness/tools'
+import AgentRegistry from '@new-harness/agent'
 import { PluginHost } from '../src/index.ts'
 
 /**
@@ -80,11 +81,12 @@ export function apply(ctx) {
   await ctx.fiber.dispose()
 })
 
-test('2) api.declareTool 注册 agent scoped 工具并在卸载时移除', async () => {
+test('2) api.declareTool 声明在 agent 域并在卸载时移除', async () => {
   const home = await makeHome()
   await writePlugin(home, 'scoped', `
-export function apply(ctx, api) {
-  api.declareTool('agent-1', {
+export async function apply(ctx, api) {
+  const { agent } = await ctx.agents.create({})
+  api.declareTool(agent, {
     name: 'scoped_tool',
     description: 'scoped',
     parameters: { type: 'object', properties: {} },
@@ -94,12 +96,16 @@ export function apply(ctx, api) {
 `, ['scoped_tool'])
   const ctx = new Context()
   await ctx.use(ToolRegistry)
+  await ctx.use(AgentRegistry)
+  ctx.agents.registerDriver(() => ({ start() {} }))
   const host = new PluginHost(ctx, { home })
   await host.load()
+  const agent = ctx.agents.list()[0]
+  assert.ok(agent !== undefined)
   assert.equal(ctx.tools.schemas().some((tool) => tool.name === 'scoped_tool'), false)
-  assert.equal(ctx.tools.schemas(undefined, 'agent-1').some((tool) => tool.name === 'scoped_tool'), true)
+  assert.equal(ctx.tools.schemas(undefined, agent.scope).some((tool) => tool.name === 'scoped_tool'), true)
   await host.unload('scoped')
-  assert.equal(ctx.tools.schemas(undefined, 'agent-1').some((tool) => tool.name === 'scoped_tool'), false)
+  assert.equal(ctx.tools.schemas(undefined, agent.scope).some((tool) => tool.name === 'scoped_tool'), false)
   await host.dispose()
   await ctx.fiber.dispose()
 })

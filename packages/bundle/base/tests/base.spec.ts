@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHarness } from '../src/index.ts'
+import { chainOf } from '@new-harness/scope'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { readOnlyToolsPolicy } from '@new-harness/tool-policy'
 import type { ChatRequest, LlmContent, ProviderFactory } from '@new-harness/llm'
@@ -234,40 +235,38 @@ test('13) 没有显式标题时用首条消息自动命名', async () => {
   const sessions = await listSessions(home)
   assert.equal(sessions[0]?.title, 'Explain the build pipeline')
 })
-test('18) agent.ctx.scopedTools 自动带 agent scope', async () => {
+test('18) agent 域工具带 agent scope，全局层看不到', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
-  harness.agent.agent.scopedTools!.declare({
+  const agentScope = harness.agent.agent.scope
+  harness.ctx.tools.declare({
     name: 'agent_local',
     description: 'local',
     parameters: { type: 'object', properties: {} },
     execute: () => ({ content: 'ok' }),
-  })
-  assert.equal(harness.ctx.scopes.has('agent:' + String(harness.agent.agent.id)), true)
+  }, { scope: agentScope })
+  // 无域查询只看全局层：agent 域里的工具不外泄。
   assert.equal(harness.ctx.tools.schemas().some((tool) => tool.name === 'agent_local'), false)
-  assert.equal(
-    harness.ctx.tools.schemas(undefined, 'agent:' + String(harness.agent.agent.id)).some((tool) => tool.name === 'agent_local'),
-    true,
-  )
+  // 用 agent 自己的域解析时能看到它。
+  assert.equal(harness.ctx.tools.schemas(undefined, agentScope).some((tool) => tool.name === 'agent_local'), true)
   await harness.dispose()
 })
-test('19) root scope 工具被 agent scope 继承', async () => {
+test('19) harness 根域工具被 agent 域继承', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
-  const rootKey = harness.ctx.scopes.root().key
+  // agent 域嵌在 harness 根域下，域链的末项就是根域。
+  const harnessScope = chainOf(harness.agent.agent.scope).at(-1)!
   harness.ctx.tools.declare({
     name: 'root_tool',
     description: 'root',
     parameters: { type: 'object', properties: {} },
     execute: () => ({ content: 'ok' }),
-  }, { scope: rootKey })
-  const agentKey = 'agent:' + String(harness.agent.agent.id)
-  assert.equal(harness.ctx.tools.schemas(undefined, agentKey).some((tool) => tool.name === 'root_tool'), false)
+  }, { scope: harnessScope })
+  assert.equal(harness.ctx.tools.schemas(undefined, harnessScope).some((tool) => tool.name === 'root_tool'), true)
   assert.equal(
-    harness.ctx.tools.schemas(undefined, [rootKey, agentKey]).some((tool) => tool.name === 'root_tool'),
+    harness.ctx.tools.schemas(undefined, harness.agent.agent.scope).some((tool) => tool.name === 'root_tool'),
     true,
   )
-  assert.equal(harness.agent.agent.scopedTools!.schemas().some((tool) => tool.name === 'root_tool'), true)
   await harness.dispose()
 })
 test('20) delegate 工具启动本地子 agent 并返回结果', async () => {
@@ -282,7 +281,7 @@ test('20) delegate 工具启动本地子 agent 并返回结果', async () => {
   assert.equal(harness.ctx.agents.list().length, 1)
   await harness.dispose()
 })
-test('21) 子 agent 拥有独立 scopedTools', async () => {
+test('21) 子 agent 拥有独立工具域，并继承父域工具', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('child') })
   const activation = await harness.ctx.subagents.startActivation({
@@ -290,14 +289,24 @@ test('21) 子 agent 拥有独立 scopedTools', async () => {
     prompt: 'run',
   })
   const child = harness.ctx.agents.get(activation.childId)!
-  child.scopedTools!.declare({
+  const parentScope = harness.agent.agent.scope
+  // 父域声明的工具沿域链继承到子域。
+  harness.ctx.tools.declare({
+    name: 'parent_only',
+    description: 'parent',
+    parameters: { type: 'object', properties: {} },
+    execute: () => ({ content: 'ok' }),
+  }, { scope: parentScope })
+  // 子域自己声明的工具只在子域可见。
+  harness.ctx.tools.declare({
     name: 'child_only',
     description: 'child',
     parameters: { type: 'object', properties: {} },
     execute: () => ({ content: 'ok' }),
-  })
-  assert.equal(harness.agent.agent.scopedTools!.schemas().some((tool) => tool.name === 'child_only'), false)
-  assert.equal(child.scopedTools!.schemas().some((tool) => tool.name === 'child_only'), true)
+  }, { scope: child.scope })
+  assert.equal(harness.ctx.tools.schemas(undefined, parentScope).some((tool) => tool.name === 'child_only'), false)
+  assert.equal(harness.ctx.tools.schemas(undefined, child.scope).some((tool) => tool.name === 'child_only'), true)
+  assert.equal(harness.ctx.tools.schemas(undefined, child.scope).some((tool) => tool.name === 'parent_only'), true)
   await activation.result
   await activation.dispose()
   await harness.dispose()

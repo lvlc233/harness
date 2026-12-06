@@ -140,7 +140,6 @@ test('5) 默认 profile 的挂载行集合与顺序是契约', async () => {
     'llm',
     'context',
     'tools',
-    'scope',
     'agent-relation',
     'session-persistence',
     'attachments',

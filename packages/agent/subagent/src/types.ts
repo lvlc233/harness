@@ -2,7 +2,8 @@
  * subagent 层的词汇：activation、结果、provider 请求，以及错误码。
  *
  * 这里只有形状；树、终止顺序与事件在 `index.ts`。subagent 关系不是一条
- * 记录，而是一次执行：provider 准备子 agent，本层持有父子树、投递与释放。
+ * 记录，而是一次执行：provider 准备子 agent，父子边由 agent 注册表在创建时
+ * 连上、由子 agent 的域销毁时摘除，本层持有投递与释放。
  *
  * @module @new-harness/subagent/types
  */

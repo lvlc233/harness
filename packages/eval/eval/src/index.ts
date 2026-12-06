@@ -25,7 +25,8 @@ import type { LlmProvider, ProviderFactory, StreamEvent, ToolCall } from '@new-h
 import { LlmProviderError } from '@new-harness/llm'
 import type { ResolvedProfile } from '@new-harness/profile'
 import type { RecordEvent } from '@new-harness/record'
-import type { ToolDefinition } from '@new-harness/tools'
+import type { ToolDefinition, ToolRegistry } from '@new-harness/tools'
+import type { Scope } from '@new-harness/scope'
 import { buildReplay } from '@new-harness/session-replay'
 
 /**
@@ -324,7 +325,7 @@ export async function runCase(dir: string, options: RunCaseOptions = {}): Promis
       harness.ctx.on('agent/error', (_agent, error) => {
         errors.push(messageOf(error))
       })
-      declareFixtureTools(harness.ctx.tools, harness.agent.agent.scopedTools, plan, counters)
+      declareFixtureTools(harness.ctx.tools, harness.agent.agent.scope, plan, counters)
       for (const input of plan.inputs) {
         harness.agent.send({ content: input })
         try {
@@ -737,17 +738,17 @@ function createScriptedProvider(
 /**
  * 在 harness 上声明夹具里出现的工具，executor 只回放录制结果。
  *
- * 优先声明到 agent 的 scoped 视图（与 loop 解析工具时用的 scope 一致），没有时退回
- * 根注册表。executor 不做任何真实动作：按「工具名 + 解析后的参数」匹配录制里的
- * 调用，命中就返回录制的 `content/isError`；没有录制结果时返回 `isError: true`。
- * @param root - 根工具注册表。
- * @param scoped - agent 的 scoped 工具视图；没有时省略。
+ * 工具声明在 agent 的域层（`scope`），与 loop 解析工具时用的域一致。executor
+ * 不做任何真实动作：按「工具名 + 解析后的参数」匹配录制里的调用，命中就返回
+ * 录制的 `content/isError`；没有录制结果时返回 `isError: true`。
+ * @param tools - 工具注册表。
+ * @param scope - 声明落入的域，即 agent 域。
  * @param plan - 执行计划。
  * @param counters - 共享计数器；executor 每被调用一次加一。
  */
 function declareFixtureTools(
-  root: { declare(definition: ToolDefinition, options?: { scope?: string }): () => void },
-  scoped: { declare(definition: ToolDefinition): () => void } | undefined,
+  tools: ToolRegistry,
+  scope: Scope,
   plan: RecordingPlan,
   counters: Counters,
 ): void {
@@ -773,8 +774,7 @@ function declareFixtureTools(
         return recorded
       },
     }
-    if (scoped !== undefined) scoped.declare(definition)
-    else root.declare(definition)
+    tools.declare(definition, { scope })
   }
 }
 

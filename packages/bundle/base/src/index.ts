@@ -31,11 +31,10 @@ import { join } from 'node:path'
 import { DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, applyRows, loadBundles, profileOverrides, resolveComposeRows, sandboxAccessFromConfig } from '@new-harness/profile'
 import type { RowMount } from '@new-harness/profile'
 import type { Record, RecordEvent } from '@new-harness/record'
-import { scopeOf } from '@new-harness/scope'
+import { createScope } from '@new-harness/scope'
 import { normalizeSessionBudget } from '@new-harness/session-persistence'
 import type { SessionBudget } from '@new-harness/session-persistence'
 import type { Telemetry } from '@new-harness/telemetry'
-import { ScopedTools } from '@new-harness/tools'
 import { SessionInbox } from './inbox.ts'
 import type { QueuedMessage } from './inbox.ts'
 import { assembleHarnessOptions } from './options.ts'
@@ -475,14 +474,11 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     model: selection.model,
     ...(selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort }),
   })
-  const harnessScope = ctx.scopes.root()
+  // harness 根域：所有 agent 的域都挂在它下面，工具按域链从这里继承。
+  // 它只提供挂载点，不连归属边——归属边由 agent 的 parent 决定。
+  const harnessScope = createScope(ctx, 'harness')
   const agent = await ctx.agents.create({
-    parent: harnessScope,
-    setup: (agentCtx, created) => {
-      const scopeKey = scopeOf(agentCtx)?.key ?? String(created.id)
-      const scoped = new ScopedTools(ctx.tools, scopeKey, [harnessScope.key])
-      ;(created as typeof created & { scopedTools?: ScopedTools }).scopedTools = scoped
-    },
+    domain: harnessScope,
     driver: {
       record: opened.record.id,
       mode,
@@ -498,8 +494,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       budget: budgetState,
     },
   })
-  const agentScope = scopeOf(agent.agent.ctx)
-  if (agentScope !== undefined) ctx.scopes.adopt(agentScope)
   ;(agent.agent as typeof agent.agent & { sessionId?: string }).sessionId = opened.sessionId
   await applyRows(ctx, composed.sessionRows, { ...composed.input, opened, agent })
   // 排队是进程内状态：只挂在本次 harness 的内存里，随释放丢弃。

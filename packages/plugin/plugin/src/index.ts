@@ -18,7 +18,6 @@ import { Service } from 'cordis'
 import type { Context, Fiber } from 'cordis'
 import type { ToolDefinition } from '@new-harness/tools'
 import type { Agent } from '@new-harness/agent'
-import { scopeOf } from '@new-harness/scope'
 import { computeContentHash, readArtifact } from './artifact.ts'
 import { readPackageManifest, satisfiesRange } from './manifest.ts'
 import type { PluginManifest, PluginPermissions } from './manifest.ts'
@@ -63,12 +62,12 @@ export interface PluginApi {
   /** harness home。 */
   readonly home: string
   /**
-   * 给指定 agent 注册一个 scoped 工具。
-   * @param agent - agent 或它的 id。
+   * 在指定 agent 的域里声明一个工具。
+   * @param agent - 目标 agent；工具落在它的域层，随 agent 域解析。
    * @param definition - 工具声明。
    * @returns 移除该工具声明的 disposer。
    */
-  declareTool(agent: Agent | string, definition: ToolDefinition): () => void
+  declareTool(agent: Agent, definition: ToolDefinition): () => void
 }
 
 /** 插件清理函数。 */
@@ -288,10 +287,8 @@ async function applyEntry(
     cleanups = scope.toolRemovers
     const api: PluginApi = {
       home: options.home,
-      declareTool: (agent, definition) => {
-        const agentId = typeof agent === 'string' ? agent : (scopeOf(agent.ctx)?.key ?? String(agent.id))
-        return pluginCtx.tools.declare(definition, { scope: agentId })
-      },
+      // 层是 agent 域，撤销仍由插件作用域决定：禁用/重载插件时声明随 cleanups 移除。
+      declareTool: (agent, definition) => pluginCtx.tools.declare(definition, { scope: agent.scope }),
     }
     const result = await (apply as PluginApply)(pluginCtx, api)
     assertToolPermissions(name, manifest, scope.registeredTools)

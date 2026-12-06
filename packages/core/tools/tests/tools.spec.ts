@@ -1,11 +1,15 @@
 /**
- * tools 包的契约测试：声明/查找/schema、重复声明、disposer、批量执行顺序、
- * 未知工具、参数解析失败、工具抛错、并发上限与取消。
+ * tools 包的契约测试：声明/查找/schema、域层覆盖与域链、重名、disposer、
+ * 批量执行顺序、未知工具、参数解析失败、工具抛错、并发上限与取消、
+ * guard、deferred 激活。
+ *
+ * 域一律用真的 `createScope()` 建，注册表里没有字符串键。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
+import { createScope } from '@new-harness/scope'
 import ToolRegistry from '../src/index.ts'
 import type { ToolDefinition } from '../src/index.ts'
 
@@ -28,18 +32,35 @@ function echo(name: string): ToolDefinition {
   }
 }
 
+/** 一个固定返回 `body` 的工具声明，用来分辨同名工具来自哪一层。 */
+function marker(name: string, body: string): ToolDefinition {
+  return {
+    name,
+    description: `${name}:${body}`,
+    parameters: { type: 'object' },
+    execute() {
+      return { content: body }
+    },
+  }
+}
+
 test('declare registers a tool and schemas expose name/description/parameters', async () => {
   const ctx = await boot()
   ctx.tools.declare(echo('echo'))
   assert.deepEqual(ctx.tools.schemas(), [
     { name: 'echo', description: 'echo tool', parameters: { type: 'object' } },
   ])
+  await ctx.fiber.dispose()
 })
 
-test('duplicate tool names are rejected', async () => {
+test('duplicate tool names are rejected within a layer', async () => {
   const ctx = await boot()
+  const scope = createScope(ctx, 'agent-1')
   ctx.tools.declare(echo('echo'))
   assert.throws(() => ctx.tools.declare(echo('echo')), /tool "echo" is already declared/)
+  ctx.tools.declare(echo('echo'), { scope })
+  assert.throws(() => ctx.tools.declare(echo('echo'), { scope }), /tool "echo" is already declared in scope "agent-1"/)
+  await ctx.fiber.dispose()
 })
 
 test('disposing a declaration removes only that tool', async () => {
@@ -53,6 +74,7 @@ test('disposing a declaration removes only that tool', async () => {
   ctx.tools.declare(echo('a'))
   disposeA()
   assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['b', 'a'])
+  await ctx.fiber.dispose()
 })
 
 test('execute runs calls and preserves input order', async () => {
@@ -211,7 +233,7 @@ test('empty call lists resolve to empty results', async () => {
   assert.deepEqual(execution.results, [])
 })
 
-test('11) guard 可以拦截调用，默认 isError', async () => {
+test('guard 可以拦截调用，默认 isError', async () => {
   const ctx = await boot()
   let executed = false
   ctx.tools.declare({
@@ -239,6 +261,20 @@ test('11) guard 可以拦截调用，默认 isError', async () => {
   ])
   assert.equal(allowed.results[0]?.content, 'done')
   assert.equal(executed, true)
+  await ctx.fiber.dispose()
+})
+
+test('guard 抛错也变成 blocked 结果', async () => {
+  const ctx = await boot()
+  ctx.tools.declare(echo('echo'))
+  ctx.tools.use(() => {
+    throw new Error('nope')
+  })
+  const execution = await ctx.tools.execute([
+    { callId: 'c1', name: 'echo', arguments: '{}' },
+  ])
+  assert.equal(execution.results[0]?.isError, true)
+  assert.match(execution.results[0]?.content ?? '', /blocked: nope/)
   await ctx.fiber.dispose()
 })
 
@@ -272,7 +308,7 @@ test('onStart 只在调用真正开始时触发：校验与 guard 通过的调�
     },
   )
 
-  // 只有参数、scope 与 guards 都通过的调用触发了 onStart，且先于 execute。
+  // 只有参数、域与 guards 都通过的调用触发了 onStart，且先于 execute。
   assert.deepEqual(started, ['c-ok'])
   assert.deepEqual(order, ['start', 'execute'])
   assert.equal(execution.results[0]?.isError, false)
@@ -294,47 +330,153 @@ test('onStart 只在调用真正开始时触发：校验与 guard 通过的调�
   await ctx.fiber.dispose()
 })
 
-test('12) guard 抛错也变成 blocked 结果', async () => {
+test('域层声明覆盖全局同名工具，且只在那个域里可见', async () => {
   const ctx = await boot()
-  ctx.tools.declare(echo('echo'))
-  ctx.tools.use(() => {
-    throw new Error('nope')
-  })
-  const execution = await ctx.tools.execute([
-    { callId: 'c1', name: 'echo', arguments: '{}' },
-  ])
-  assert.equal(execution.results[0]?.isError, true)
-  assert.match(execution.results[0]?.content ?? '', /blocked: nope/)
+  const scope = createScope(ctx, 'agent-1')
+  ctx.tools.declare(marker('shared', 'global'))
+  ctx.tools.declare(marker('shared', 'scoped'), { scope })
+
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.description), ['shared:global'])
+  assert.deepEqual(
+    ctx.tools.schemas(undefined, scope).map((tool) => tool.description),
+    ['shared:scoped'],
+  )
+
+  const scoped = await ctx.tools.execute(
+    [{ callId: 'c1', name: 'shared', arguments: '{}' }],
+    { scope },
+  )
+  assert.equal(scoped.results[0]?.content, 'scoped')
+  const global = await ctx.tools.execute([{ callId: 'c2', name: 'shared', arguments: '{}' }])
+  assert.equal(global.results[0]?.content, 'global')
   await ctx.fiber.dispose()
 })
-test('scoped tools 只在对应 scope 可见与可执行', async () => {
+
+test('两层域链近覆盖远，远层独有的工具在内层仍然可见', async () => {
+  const ctx = await boot()
+  const outer = createScope(ctx, 'outer')
+  const inner = createScope(outer.ctx, 'inner')
+  ctx.tools.declare(marker('shared', 'global'))
+  ctx.tools.declare(marker('shared', 'outer'), { scope: outer })
+  ctx.tools.declare(marker('shared', 'inner'), { scope: inner })
+  ctx.tools.declare(marker('outer_only', 'O'), { scope: outer })
+
+  assert.deepEqual(
+    ctx.tools.schemas(undefined, inner).map((tool) => tool.description),
+    ['shared:inner', 'outer_only:O'],
+  )
+  assert.deepEqual(
+    ctx.tools.schemas(undefined, outer).map((tool) => tool.description),
+    ['shared:outer', 'outer_only:O'],
+  )
+
+  const execution = await ctx.tools.execute(
+    [
+      { callId: 'c1', name: 'shared', arguments: '{}' },
+      { callId: 'c2', name: 'outer_only', arguments: '{}' },
+    ],
+    { scope: inner },
+  )
+  assert.deepEqual(execution.results.map((result) => result.content), ['inner', 'O'])
+  await ctx.fiber.dispose()
+})
+
+test('两个兄弟域互不可见', async () => {
+  const ctx = await boot()
+  const first = createScope(ctx, 'first')
+  const second = createScope(ctx, 'second')
+  ctx.tools.declare(marker('only_first', 'F'), { scope: first })
+  ctx.tools.declare(marker('only_second', 'S'), { scope: second })
+
+  assert.deepEqual(ctx.tools.schemas(undefined, first).map((tool) => tool.name), ['only_first'])
+  assert.deepEqual(ctx.tools.schemas(undefined, second).map((tool) => tool.name), ['only_second'])
+
+  const denied = await ctx.tools.execute(
+    [{ callId: 'c1', name: 'only_second', arguments: '{}' }],
+    { scope: first },
+  )
+  assert.equal(denied.results[0]?.isError, true)
+  assert.match(denied.results[0]?.content ?? '', /unknown tool "only_second"/)
+  await ctx.fiber.dispose()
+})
+
+test('省略域时按调用方所在的域解析声明、schema 与执行', async () => {
   const ctx = await boot()
   ctx.tools.declare(echo('global_tool'))
-  ctx.tools.declare(echo('agent_tool'), { scope: 'agent-1' })
-  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['global_tool'])
-  assert.deepEqual(ctx.tools.schemas(undefined, 'agent-1').map((tool) => tool.name), ['global_tool', 'agent_tool'])
+  const scope = createScope(ctx, 'agent-1')
 
-  const hidden = await ctx.tools.execute([{ callId: 'c1', name: 'agent_tool', arguments: '{}' }])
-  assert.equal(hidden.results[0]?.isError, true)
-  const visible = await ctx.tools.execute(
-    [{ callId: 'c2', name: 'agent_tool', arguments: '{}' }],
-    { scope: 'agent-1' },
-  )
-  assert.equal(visible.results[0]?.isError, false)
+  let declared: readonly string[] = []
+  let content = ''
+  const fiber = scope.ctx.inject(['tools'], async (caller) => {
+    caller.tools.declare(echo('agent_tool'))
+    declared = caller.tools.schemas().map((tool) => tool.name)
+    const execution = await caller.tools.execute([
+      { callId: 'c1', name: 'agent_tool', arguments: '{"n":1}' },
+    ])
+    content = execution.results[0]?.content ?? ''
+  })
+  await fiber
+
+  assert.deepEqual(declared, ['global_tool', 'agent_tool'])
+  assert.equal(content, '{"n":1}')
+  // 域外的解析看不到这条声明。
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['global_tool'])
+
+  // 声明归调用方：caller fiber 释放后声明撤回，域本身还活着。
+  await fiber.dispose()
+  assert.deepEqual(ctx.tools.schemas(undefined, scope).map((tool) => tool.name), ['global_tool'])
   await ctx.fiber.dispose()
 })
-test('scope restriction 隐藏并拒绝全局工具', async () => {
+
+test('restrict 按域生效，disposer 撤回后恢复', async () => {
   const ctx = await boot()
+  const scope = createScope(ctx, 'agent-1')
   ctx.tools.declare(echo('a'))
   ctx.tools.declare(echo('b'))
-  const remove = ctx.tools.restrict('agent-1', { allow: ['a'] })
-  assert.deepEqual(ctx.tools.schemas(undefined, 'agent-1').map((tool) => tool.name), ['a'])
-  const denied = await ctx.tools.execute([{ callId: 'c1', name: 'b', arguments: '{}' }], { scope: 'agent-1' })
+  const remove = ctx.tools.restrict(scope, { allow: ['a'] })
+  assert.deepEqual(ctx.tools.schemas(undefined, scope).map((tool) => tool.name), ['a'])
+
+  const denied = await ctx.tools.execute(
+    [{ callId: 'c1', name: 'b', arguments: '{}' }],
+    { scope },
+  )
   assert.equal(denied.results[0]?.isError, true)
+  assert.match(denied.results[0]?.content ?? '', /not available in this scope/)
+
+  // 限制只作用于该域；全局解析不受影响。
+  assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), ['a', 'b'])
+
   remove()
-  assert.deepEqual(ctx.tools.schemas(undefined, 'agent-1').map((tool) => tool.name), ['a', 'b'])
+  assert.deepEqual(ctx.tools.schemas(undefined, scope).map((tool) => tool.name), ['a', 'b'])
   await ctx.fiber.dispose()
 })
+
+test('restrict 的 deny 生效，域销毁后限制随层一起消失', async () => {
+  const ctx = await boot()
+  const scope = createScope(ctx, 'agent-1')
+  ctx.tools.declare(echo('a'))
+  ctx.tools.declare(echo('b'))
+  ctx.tools.restrict(scope, { deny: ['b'] })
+  assert.deepEqual(ctx.tools.schemas(undefined, scope).map((tool) => tool.name), ['a'])
+
+  await scope.ctx.fiber.dispose()
+  // 域销毁后按该域解析只剩全局层，限制不再参与。
+  assert.deepEqual(ctx.tools.schemas(undefined, scope).map((tool) => tool.name), ['a', 'b'])
+  await ctx.fiber.dispose()
+})
+
+test('域销毁后它的层整层消失，同名全局工具重新浮现', async () => {
+  const ctx = await boot()
+  const scope = createScope(ctx, 'agent-1')
+  ctx.tools.declare(marker('shared', 'global'))
+  ctx.tools.declare(marker('shared', 'scoped'), { scope })
+  assert.deepEqual(ctx.tools.schemas(undefined, scope).map((tool) => tool.description), ['shared:scoped'])
+
+  await scope.ctx.fiber.dispose()
+  assert.deepEqual(ctx.tools.schemas(undefined, scope).map((tool) => tool.description), ['shared:global'])
+  await ctx.fiber.dispose()
+})
+
 test('deferred 工具默认不进 schemas，激活后可见，disposer 撤销', async () => {
   const ctx = await boot()
   ctx.tools.declare(echo('plain'))
@@ -352,6 +494,7 @@ test('deferred 工具默认不进 schemas，激活后可见，disposer 撤销', 
   assert.deepEqual(ctx.tools.listDeferred(), ['lazy'])
   await ctx.fiber.dispose()
 })
+
 test('重复 activate 栈式叠加，每个 disposer 只撤一层且可重复调用', async () => {
   const ctx = await boot()
   ctx.tools.declare(echo('lazy'), { deferred: true })
@@ -366,6 +509,7 @@ test('重复 activate 栈式叠加，每个 disposer 只撤一层且可重复调
   assert.deepEqual(ctx.tools.listDeferred(), ['lazy'])
   await ctx.fiber.dispose()
 })
+
 test('listDeferred 按声明顺序，未声明工具 activate 抛错，非 deferred 不在列表里', async () => {
   const ctx = await boot()
   ctx.tools.declare(echo('first'), { deferred: true })
@@ -381,6 +525,7 @@ test('listDeferred 按声明顺序，未声明工具 activate 抛错，非 defer
   assert.deepEqual(ctx.tools.listDeferred(), ['first', 'second'])
   await ctx.fiber.dispose()
 })
+
 test('activate 挂在调用方 fiber 上：子 fiber 释放撤一层，父 context 的激活不受影响', async () => {
   const ctx = await boot()
   ctx.tools.declare(echo('lazy'), { deferred: true })
@@ -412,24 +557,25 @@ test('activate 挂在调用方 fiber 上：子 fiber 释放撤一层，父 conte
   await ctx.fiber.dispose()
 })
 
-test('deferred 与 scope/restrict：激活只影响 schema，执行路径不变', async () => {
+test('deferred 与域/restrict：激活只影响 schema，执行路径不变', async () => {
   const ctx = await boot()
-  ctx.tools.declare(echo('lazy'), { scope: 'agent-1', deferred: true })
+  const scope = createScope(ctx, 'agent-1')
+  ctx.tools.declare(echo('lazy'), { scope, deferred: true })
 
   const executed = await ctx.tools.execute(
     [{ callId: 'c1', name: 'lazy', arguments: '{}' }],
-    { scope: 'agent-1' },
+    { scope },
   )
   assert.equal(executed.results[0]?.isError, false)
-  assert.deepEqual(ctx.tools.schemas(undefined, 'agent-1').map((tool) => tool.name), [])
+  assert.deepEqual(ctx.tools.schemas(undefined, scope).map((tool) => tool.name), [])
 
   const release = ctx.tools.activate('lazy')
-  assert.deepEqual(ctx.tools.schemas(undefined, 'agent-1').map((tool) => tool.name), ['lazy'])
-  // 激活是注册表级的，但仍然只在该工具自己的 scope 里可见。
+  assert.deepEqual(ctx.tools.schemas(undefined, scope).map((tool) => tool.name), ['lazy'])
+  // 激活是注册表级的，但仍然只在该工具自己的域里可见。
   assert.deepEqual(ctx.tools.schemas().map((tool) => tool.name), [])
 
-  ctx.tools.restrict('agent-1', { deny: ['lazy'] })
-  assert.deepEqual(ctx.tools.schemas(undefined, 'agent-1').map((tool) => tool.name), [])
+  ctx.tools.restrict(scope, { deny: ['lazy'] })
+  assert.deepEqual(ctx.tools.schemas(undefined, scope).map((tool) => tool.name), [])
 
   release()
   await ctx.fiber.dispose()

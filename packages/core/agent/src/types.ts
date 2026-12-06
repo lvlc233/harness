@@ -162,8 +162,16 @@ export interface AgentOptions {
    * 抛出异常或返回 rejection 都会回滚这次创建。
    */
   setup?: (agentCtx: Context, agent: Agent) => void | Promise<void>
-  /** 父作用域；省略时挂在 service context 下。 */
-  readonly parent?: Scope
+  /**
+   * 父 agent：新 agent 的域嵌在 `parent.scope.ctx` 下，发布后在同一对身份
+   * 之间连一条归属边。给了它时以父 agent 的域为挂载点。
+   */
+  readonly parent?: Agent
+  /**
+   * 只挂域、不连归属边：新 agent 的域嵌在这个域下。harness 的根域用它。
+   * 与 `parent` 同时给时以 `parent` 的域为挂载点。
+   */
+  readonly domain?: Scope
   /** 转发给已注册 driver 工厂的不透明负载；agent 不解释其形状。 */
   driver?: unknown
 }
@@ -225,7 +233,9 @@ export interface AgentSandbox {
 export interface Agent {
   /** agent 身份，在单个 service 实例内唯一。 */
   readonly id: AgentId
-  /** 每个 agent 各自的 Cordis context：即该 agent 自己 fiber 的 `fiber.ctx`。 */
+  /** 该 agent 自己的域：生命周期就是这个域的 fiber 的生命周期。 */
+  readonly scope: Scope
+  /** 该 agent 自己的 Cordis context，等于 `scope.ctx`：即该 agent 自己 fiber 的 `fiber.ctx`。 */
   readonly ctx: Context
   /** 当前生命周期阶段；与最近一次 `agent/phase` 迁移保持一致。 */
   readonly phase: AgentPhase

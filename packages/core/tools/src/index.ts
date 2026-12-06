@@ -1,8 +1,10 @@
 /**
  * tools service（`ctx.tools`）：工具声明注册表，以及有界并发的执行器。
  *
- * 注册与执行都不认识 agent、record 或 loop：调用方给声明，执行方给调用
- * 列表，结果按原顺序返回。单个工具失败被收成 `isError` 结果，不炸整批。
+ * 声明与查找按域分层：全局层加各域的覆盖层，域链由 `@new-harness/scope`
+ * 给出，近层覆盖远层。注册与撤回都归属调用方的 context——谁声明，谁释放。
+ * 执行不认识 agent、record 或 loop：调用方给调用列表，结果按原顺序返回，
+ * 单个工具失败被收成 `isError` 结果，不炸整批。
  *
  * @module @new-harness/tools
  */
@@ -10,7 +12,8 @@
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import type { ToolCall, ToolSchema } from '@new-harness/llm'
-import { ScopedLayers } from '@new-harness/scope'
+import { ScopedLayers, chainOf, scopeOf } from '@new-harness/scope'
+import type { Scope } from '@new-harness/scope'
 import type {
   DeclareOptions,
   ToolRestriction,
@@ -36,16 +39,6 @@ const DEFAULT_MAX_PARALLEL = 10
  */
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-/**
- * 把单个 scope 或 scope 链规范化为数组。
- * @param scope - 单个 key 或链。
- * @returns 从远到近的 key 数组。
- */
-function scopesOf(scope: string | readonly string[] | undefined): readonly string[] {
-  if (scope === undefined) return []
-  return typeof scope === 'string' ? [scope] : scope
 }
 
 /**
@@ -133,12 +126,17 @@ function resultBlocks(value: unknown): {
 /**
  * 挂载为 `ctx.tools` 的工具声明与执行服务。
  *
+ * 声明落在某个域层：`DeclareOptions.scope` 给了就用它，省略时取调用方所在的
+ * 域，调用方不在任何域里就落进全局层。读取与执行同样按域解析，链上近的层
+ * 覆盖远的层，都没有才落回全局层。
+ *
  * 声明可标记为 deferred：这类工具默认不进 `schemas()`，由 `activate()`
- * 显式放出。deferred 标记与激活都按工具名记在注册表上，跨 scope 生效。
+ * 显式放出。deferred 标记与激活都按工具名记在注册表上，跨域生效。
  */
 export class ToolRegistry extends Service {
   private readonly layers = new ScopedLayers<ToolDefinition>()
-  private readonly restrictions = new Map<string, ToolRestriction[]>()
+  /** 按域记的可见性限制；键是作用域对象本身，没有限制的域不占位。 */
+  private readonly restrictions = new Map<Scope, ToolRestriction[]>()
   private readonly guards: ToolGuard[] = []
   /** 按名字汇总的声明计数：name → 声明数与其中 deferred 的声明数；插入顺序即声明顺序。 */
   private readonly declarations = new Map<string, { count: number; deferred: number }>()
@@ -169,24 +167,30 @@ export class ToolRegistry extends Service {
   }
 
   /**
-   * 声明一个工具；声明随调用方 fiber 释放。
+   * 声明一个工具；声明归调用方所有，调用方释放时随之撤回。
    *
+   * 重名只在同一层内冲突：域层可以声明与全局层同名的工具来覆盖它。
    * `options.deferred` 为 true 时，该工具默认不出现在 `schemas()` 里，
    * 直到有人 `activate()` 它；执行路径不受影响。deferred 标记按工具名
-   * 记在注册表上，与 scope 无关。
+   * 记在注册表上，与域无关。
    * @param definition - 工具名、说明、参数声明与执行函数。
-   * @param options - 可选的 scope key 与 deferred 标记。
-   * @returns 移除该声明的 disposer。
+   * @param options - 可选的域与 deferred 标记。
+   * @returns 移除该声明的 disposer；重复调用只撤一次。
    */
   declare(definition: ToolDefinition, options: DeclareOptions = {}): () => void {
     const name = definition.name
-    const stored = Object.freeze({ ...definition })
-    let remove: () => void
-    try {
-      remove = this.layers.insert(options.scope, name, stored)
-    } catch {
-      throw new Error(`tool "${name}" is already declared`)
+    const scope = options.scope ?? scopeOf(this.ctx)
+    // 同一层内同名才算冲突；域层与全局层同名是覆盖。
+    const taken = scope === undefined
+      ? this.layers.get(undefined, name) !== undefined
+      : this.layers.own(scope)?.has(name) === true
+    if (taken) {
+      const where = scope === undefined ? 'the global layer' : `scope "${scope.key}"`
+      throw new Error(`tool "${name}" is already declared in ${where}`)
     }
+    const stored = Object.freeze({ ...definition })
+    // owner 是调用方 context：声明随调用方 fiber 释放，不随注册表本身。
+    const remove = this.layers.insert(scope, this.ctx, name, stored)
     const entry = this.declarations.get(name) ?? { count: 0, deferred: 0 }
     entry.count += 1
     if (options.deferred === true) entry.deferred += 1
@@ -213,7 +217,7 @@ export class ToolRegistry extends Service {
   /**
    * 激活一个 deferred 工具，让它进入 `schemas()`。
    *
-   * 激活是注册表级的：一次激活对所有 scope 的 `schemas()` 都生效，没有
+   * 激活是注册表级的：一次激活对所有域解析出的 `schemas()` 都生效，没有
    * per-session 或 per-agent 的隔离。每次调用压一层，返回的 disposer 只
    * 撤自己那一层；对同一工具激活两次，撤掉一层后它仍然可见。激活挂在
    * 调用方 fiber 上，fiber 释放时自动撤掉这一层，因此子 context 的激活
@@ -251,37 +255,50 @@ export class ToolRegistry extends Service {
   }
 
   /**
-   * 限制某个 scope 对全局工具的可见性。
-   * @param scope - scope key。
-   * @param restriction - allow/deny 规则。
-   * @returns 移除该限制的 disposer。
+   * 限制某个域对工具的可见性。
+   *
+   * 限制按域存，作用于该域及其后代：解析时沿域链近→远逐层应用，任何一层
+   * 拒绝的名字就不可见，近层不会解除远层的限制。限制挂调用方 fiber，
+   * 调用方释放时自动撤回。
+   * @param scope - 限制生效的域。
+   * @param restriction - allow/deny 规则；两者至少给一个。
+   * @returns 移除该限制的 disposer；重复调用只撤一次。
    */
-  restrict(scope: string, restriction: ToolRestriction): () => void {
+  restrict(scope: Scope, restriction: ToolRestriction): () => void {
     if (restriction.allow === undefined && restriction.deny === undefined) {
       throw new Error('restrict() needs allow and/or deny')
     }
-    const list = this.restrictions.get(scope) ?? []
-    list.push(restriction)
-    this.restrictions.set(scope, list)
-    return () => {
-      const current = this.restrictions.get(scope)
-      if (current === undefined) return
-      const index = current.indexOf(restriction)
-      if (index >= 0) current.splice(index, 1)
-      if (current.length === 0) this.restrictions.delete(scope)
+    const known = this.restrictions.get(scope)
+    const list = known ?? []
+    if (known === undefined) {
+      this.restrictions.set(scope, list)
+      // 域销毁时整条限制一起摘掉，注册表不长期持有已死域的强引用。
+      scope.ctx.effect(() => () => {
+        if (this.restrictions.get(scope) === list) this.restrictions.delete(scope)
+      }, `tools.restrict(${scope.key})`)
     }
+    list.push(restriction)
+    return this.ctx.effect(() => () => {
+      const index = list.indexOf(restriction)
+      if (index >= 0) list.splice(index, 1)
+      if (list.length === 0 && this.restrictions.get(scope) === list) {
+        this.restrictions.delete(scope)
+      }
+    }, 'tools.restrict(restriction)')
   }
 
   /**
-   * 某个 scope 当前是否可见某个工具。
-   * @param scope - scope key；省略表示全局。
+   * 某个域当前是否可见某个工具。
+   * @param scope - 起始域；undefined 表示只查全局层（没有域就没有限制）。
    * @param name - 工具名。
-   * @returns 是否可见。
+   * @returns 域链上每一层限制都放行时为 true。
    */
-  private allows(scopes: readonly string[], name: string): boolean {
-    for (const scope of scopes) for (const restriction of this.restrictions.get(scope) ?? []) {
-      if (restriction.allow !== undefined && !restriction.allow.includes(name)) return false
-      if (restriction.deny?.includes(name) === true) return false
+  private allows(scope: Scope | undefined, name: string): boolean {
+    for (const each of scope === undefined ? [] : chainOf(scope)) {
+      for (const restriction of this.restrictions.get(each) ?? []) {
+        if (restriction.allow !== undefined && !restriction.allow.includes(name)) return false
+        if (restriction.deny?.includes(name) === true) return false
+      }
     }
     return true
   }
@@ -300,16 +317,17 @@ export class ToolRegistry extends Service {
   /**
    * 已声明工具的 schema，按声明顺序；可选过滤器只保留指定 schema。
    *
-   * deferred 且未激活的工具不在结果里；restrict 仍然在可见工具上生效。
+   * 解析域是 `scope`，省略时取调用方所在的域；合并结果里近层覆盖远层。
+   * deferred 且未激活的工具不在结果里；限制仍然在可见工具上生效。
    * @param filter - 返回 false 的工具不进入结果。
-   * @param scope - 解析时使用的 scope key；省略只看全局。
+   * @param scope - 解析时使用的域；省略时用调用方所在的域。
    * @returns 只含 name/description/parameters 的 schema 数组。
    */
-  schemas(filter?: (tool: ToolSchema) => boolean, scope?: string | readonly string[]): readonly ToolSchema[] {
-    const scopes = scopesOf(scope)
-    const schemas = this.layers.entriesFor(scopes)
+  schemas(filter?: (tool: ToolSchema) => boolean, scope?: Scope): readonly ToolSchema[] {
+    const resolved = scope ?? scopeOf(this.ctx)
+    const schemas = this.layers.entries(resolved)
       .filter(([name]) => this.isVisible(name))
-      .filter(([name]) => this.allows(scopes, name))
+      .filter(([name]) => this.allows(resolved, name))
       .map(([, tool]) => Object.freeze({
         name: tool.name,
         description: tool.description,
@@ -321,12 +339,13 @@ export class ToolRegistry extends Service {
   /**
    * 执行一批工具调用，结果与输入顺序一一对应。
    *
-   * 并发上限由 `maxParallelToolCalls` 控制；未知工具、参数 JSON 解析失败、
-   * 工具抛错都会转成 `isError` 结果，整批仍然返回。`onStart` 在每个调用真正
-   * 开始前 await（未知工具、坏参数与被 guard 拦下的调用不算开始），它抛错时
-   * 整批执行失败。
+   * 解析域是 `options.scope`，省略时取调用方所在的域；`layers.get()` 沿域链
+   * 取最近的声明。并发上限由 `maxParallelToolCalls` 控制；未知工具、参数 JSON
+   * 解析失败、工具抛错都会转成 `isError` 结果，整批仍然返回。`onStart` 在每个
+   * 调用真正开始前 await（未知工具、坏参数与被 guard 拦下的调用不算开始），
+   * 它抛错时整批执行失败。
    * @param calls - 模型给出的调用列表。
-   * @param options - 取消信号、并发上限与开始回调。
+   * @param options - 取消信号、并发上限、解析域与开始回调。
    * @returns 按输入顺序排列的结果。
    */
   async execute(calls: readonly ToolCall[], options: ExecuteOptions = {}): Promise<ToolExecution> {
@@ -336,16 +355,16 @@ export class ToolRegistry extends Service {
     }
     const signal = options.signal
     const guards = this.guards
+    const scope = options.scope ?? scopeOf(this.ctx)
     const results: ToolCallResult[] = new Array(calls.length)
     let next = 0
 
     const runOne = async (call: ToolCall): Promise<ToolCallResult> => {
-      const scopes = scopesOf(options.scopes ?? options.scope)
-      const tool = this.layers.getFor(scopes, call.name)
+      const tool = this.layers.get(scope, call.name)
       if (tool === undefined) {
         return { callId: call.callId, name: call.name, content: `unknown tool "${call.name}"`, isError: true }
       }
-      if (!this.allows(scopes, call.name)) {
+      if (!this.allows(scope, call.name)) {
         return { callId: call.callId, name: call.name, content: `tool "${call.name}" is not available in this scope`, isError: true }
       }
       let input: unknown
@@ -360,9 +379,9 @@ export class ToolRegistry extends Service {
         }
       }
       const guardContext = {
-      signal: signal ?? new AbortController().signal,
-      ...(options.agent === undefined ? {} : { agent: options.agent }),
-    }
+        signal: signal ?? new AbortController().signal,
+        ...(options.agent === undefined ? {} : { agent: options.agent }),
+      }
       for (const guard of guards) {
         try {
           const blocked = guard(call, guardContext)
@@ -383,7 +402,7 @@ export class ToolRegistry extends Service {
           }
         }
       }
-      // 到这里调用确实要开始了：参数、scope 与 guards 都已通过。onStart 在
+      // 到这里调用确实要开始了：参数、域与 guards 都已通过。onStart 在
       // tool.execute() 之前 await，回调里的落盘失败或抛错直接让该批执行失败，
       // 不执行这个调用；没有 onStart 时保持原有的同步起跑时序。
       if (options.onStart !== undefined) {
@@ -444,67 +463,3 @@ declare module 'cordis' {
 }
 
 export default ToolRegistry
-
-/**
- * 绑定到固定 scope 的工具视图；挂在 agent.ctx 上，声明/读取/执行都自动带该 scope。
- */
-export class ScopedTools {
-  private readonly root: ToolRegistry
-  private readonly scope: string
-  private readonly parents: readonly string[]
-
-  /**
-   * @param root - 根工具注册表。
-   * @param scope - 固定 scope key，通常是 agent id。
-   * @param parents - 从远到近的父 scope key。
-   */
-  constructor(root: ToolRegistry, scope: string, parents: readonly string[] = []) {
-    this.root = root
-    this.scope = scope
-    this.parents = parents
-  }
-
-  /**
-   * 声明一个 scoped 工具。
-   * @param definition - 工具声明。
-   * @returns 移除该声明的 disposer。
-   */
-  declare(definition: ToolDefinition): () => void {
-    return this.root.declare(definition, { scope: this.scope })
-  }
-
-  /**
-   * 限制该 scope 的全局工具可见性。
-   * @param restriction - allow/deny 规则。
-   * @returns 移除该限制的 disposer。
-   */
-  restrict(restriction: ToolRestriction): () => void {
-    return this.root.restrict(this.scope, restriction)
-  }
-
-  /**
-   * 该 scope 可见的工具 schema。
-   * @param filter - 可选过滤。
-   * @returns schema 数组。
-   */
-  schemas(filter?: (tool: ToolSchema) => boolean): readonly ToolSchema[] {
-    return this.root.schemas(filter, [...this.parents, this.scope])
-  }
-
-  /**
-   * 在该 scope 下执行调用。
-   * @param calls - 工具调用。
-   * @param options - 取消与并发选项。
-   * @returns 执行结果。
-   */
-  execute(calls: readonly ToolCall[], options: ExecuteOptions = {}): Promise<ToolExecution> {
-    return this.root.execute(calls, { ...options, scopes: [...this.parents, this.scope] })
-  }
-}
-
-declare module '@new-harness/agent' {
-  interface Agent {
-    /** agent 的 scoped 工具视图；由 harness setup 挂上。 */
-    readonly scopedTools?: ScopedTools
-  }
-}

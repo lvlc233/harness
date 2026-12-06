@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/scope",
-  "description": "Scoped registration domains backed by Cordis fibers",
+  "description": "Scope identity, fiber-owned lifetime, domain chains, layered registries, and scoped event dispatch",
   "version": "0.0.0",
   "private": true,
   "type": "module",

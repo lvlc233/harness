@@ -1,5 +1,5 @@
 ---
-description: "`ctx.agents` 背后的 `AgentRegistry` 服务：实时注册表、`AgentHandle`、单条投递队列加一条注入通道、每 Agent 一条 fiber，以及供创建、驱动与观察 Agent 的代码使用的 `agent/*` 事件。"
+description: "`ctx.agents` 背后的 `AgentRegistry` 服务：实时注册表、`AgentHandle`、单条投递队列加一条注入通道、每 Agent 一个域，以及供创建、驱动与观察 Agent 的代码使用的 `agent/*` 事件。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/agent` 提供 `ctx.agents`：一个 `AgentRegistry` 服务，用来创建实时 Agent、为每个 Agent 交出 `AgentHandle`、把输入排进单条投递 FIFO 外加一条独立的注入通道、跟踪生命周期阶段，并发布五个 `agent/*` 事件。插件、UI 或编排器需要创建 Agent、投递输入、观察阶段与失败、或等待空闲，又不希望绑定某个循环实现时，挂载这个包。它不含循环、模型调用、工具执行、历史存储与持久化——这些全部归 driver，本包只负责排队、跟踪与发布。挂载服务不会启动任何东西；在注册 driver 工厂之前，`create()` 以 `AGENT_NO_DRIVER` 拒绝。
+`@new-harness/agent` 提供 `ctx.agents`：一个 `AgentRegistry` 服务，用来创建实时 Agent、为每个 Agent 交出 `AgentHandle`、把输入排进单条投递 FIFO 外加一条独立的注入通道、跟踪生命周期阶段，并发布五个 `agent/*` 事件。每个 Agent 拥有一个 `Scope`：`create({ parent })` 把它嵌在父 Agent 的域下，并在归属图服务挂载时连一条归属边；`create({ domain })` 只把它嵌进已有域、不连边；两者都不给时挂在服务上下文下。插件、UI 或编排器需要创建 Agent、投递输入、观察阶段与失败、或等待空闲，又不希望绑定某个循环实现时，挂载这个包。它不含循环、模型调用、工具执行、历史存储与持久化——这些全部归 driver，本包只负责排队、跟踪与发布。挂载服务不会启动任何东西；在注册 driver 工厂之前，`create()` 以 `AGENT_NO_DRIVER` 拒绝。
 
 ## 目录
 
@@ -49,10 +49,14 @@ unregister()
 
 ```text
 import { brandString } from '@new-harness/brand'
+import { createScope } from '@new-harness/scope'
 import type { AgentId } from './src/index.ts'
+
+const harnessScope = createScope(ctx, 'harness')
 
 const handle = await ctx.agents.create({
   id: brandString<AgentId>('planner'), // omit to let the registry allocate agent-<n>
+  domain: harnessScope,                // mount in an existing domain, no ownership edge
   driver: { model: 'stub' },           // opaque payload forwarded to the factory
   setup(agentCtx, agent) {
     agentCtx.on('agent/inbox', (observed, entry) => {
@@ -61,12 +65,14 @@ const handle = await ctx.agents.create({
   },
 })
 
+const child = await ctx.agents.create({ parent: handle.agent }) // nested domain + ownership edge
+
 ctx.agents.get(handle.agent.id) // Agent | undefined
 ctx.agents.list()               // readonly Agent[], in creation order
 ctx.agents.each((agent) => {})  // existing + future agents; returns a disposer
 ```
 
-`id` 归调用方所有，但不是裸字符串：它是来自 `@new-harness/brand` 的 `AgentId` brand，与 record id 或任何其他 branded id 在类型上不可互换。省略它，注册表生成 `agent-<n>`。本包不建模存储或会话；agent 与 record 的绑定由 loop 负责。本包也不建模关系：没有 parent、没有 children、没有树、没有边查询——关系形状归 relation 包。`setup(agentCtx, agent)` 在 Agent 出现在 `list()` 之前执行；`agentCtx` 就是 `agent.ctx`，即为此 Agent 建的那条 fiber 的上下文。`driver` 原样转交给已注册工厂，因此同一个工厂可以服务多种 Agent 配置。`setup` 或工厂抛错时，`create()` 拒绝，注册表里不会留下这个 Agent。
+`id` 归调用方所有，但不是裸字符串：它是来自 `@new-harness/brand` 的 `AgentId` brand，与 record id 或任何其他 branded id 在类型上不可互换。省略它，注册表生成 `agent-<n>`。本包不建模存储或会话；agent 与 record 的绑定由 loop 负责。每个 Agent 都带着自己的域：`agent.scope` 是来自 `@new-harness/scope` 的 `Scope`，它的 `ctx` 就是 `agent.ctx`，所以 `scopeOf(agent.ctx) === agent.scope`，`chainOf(agent.scope)` 从这个 Agent 一路给出它挂载所在的域。`parent` 把新域嵌在 `parent.scope.ctx` 下，并在归属图服务已挂载时连一条 `parent → child` 边；这条边归新 Agent 的域所有，随 Agent 一起消失。`domain` 只把新域嵌进给定域、不连边；两者都不给时嵌在服务上下文下。注册表不回答任何关系查询——没有 children、没有祖先、没有深度、没有树；那些归 relation 包。`setup(agentCtx, agent)` 在 Agent 出现在 `list()` 之前执行；`agentCtx` 就是 `agent.ctx`，即 `agent.scope` 的上下文。`driver` 原样转交给已注册工厂，因此同一个工厂可以服务多种 Agent 配置。`setup`、工厂或归属图拒绝时，`create()` 拒绝、域被回滚，注册表里不会留下这个 Agent。
 
 ### 从 handle 投递输入
 
@@ -113,7 +119,7 @@ for (;;) {
 
 ### 观察事件
 
-五个事件都发在服务上下文上，第一个参数是 Agent：
+五个事件都发在服务上下文上，第一个参数是 Agent；每次派发都按发出事件的 Agent 的域过滤：
 
 ```text
 ctx.on('agent/created', (agent) => {})
@@ -123,7 +129,7 @@ ctx.on('agent/error', (agent, error) => {})
 ctx.on('agent/disposed', (agent) => {})
 ```
 
-每个监听器都会看到所有 Agent，所以按 `agent` 过滤，或者在 `agent.ctx`（`setup` 里拿得到）上注册，让监听器随该 Agent 的 fiber 一起撤销。`agent/phase` 只在值真正变化时发出，并带上 `previous` 与 `next`；`agent/error` 携带失败，从不是阶段迁移——发出它时 Agent 已经在回 `idle` 的路上。一个普通 Agent 的生命周期事件依次是：`created`、`idle -> running`、每次 `send()` 一个 `inbox`、`running -> idle`，最后 `disposed`。从非空闲阶段取消会多出 `running -> stopping`，随后 `stopping -> idle`（保留队列时为 `stopping -> running`）；一次失败则在回到 `idle` 之前多出一个 `error`。
+监听器注册在某个域里时，只有在那个域是派发域的祖先或自身时才收到这次派发：注册在父 Agent 的 ctx 上的监听器能看到父 Agent 与全部后代 Agent 的事件，注册在 `agent.ctx` 上的监听器只看到该 Agent 自己的子树；注册在兄弟 Agent 的 ctx 上的监听器收不到这次派发，注册在后代 ctx 上的监听器也收不到祖先自身的事件。注册在 app 上下文上的监听器不属于任何域，因此看到所有 Agent 的事件。挂在 `agent.ctx` 上的监听器还会随该 Agent 的 fiber 一起撤销，所以 Agent 拆除后监听器不再被调用。`agent/phase` 只在值真正变化时发出，并带上 `previous` 与 `next`；`agent/error` 携带失败，从不是阶段迁移——发出它时 Agent 已经在回 `idle` 的路上。一个普通 Agent 的生命周期事件依次是：`created`、`idle -> running`、每次 `send()` 一个 `inbox`、`running -> idle`，最后 `disposed`。从非空闲阶段取消会多出 `running -> stopping`，随后 `stopping -> idle`（保留队列时为 `stopping -> running`）；一次失败则在回到 `idle` 之前多出一个 `error`。
 
 -----
 
@@ -137,7 +143,7 @@ ctx.on('agent/disposed', (agent) => {})
 
 ### 设计理念
 
-本包把约定与执行分开。`AgentRegistry` 是一个 Cordis 服务，拥有注册表、投递队列、注入通道、阶段值、事件流，以及每个 Agent 一条 fiber；driver 拥有真正发生的事情——轮次、步骤、汇合、模型调用、工具、历史。消费方依赖 `@new-harness/agent` 和某个 driver 包，反过来不成立。让接缝保持窄的是两个机制：一个工厂槽位，最后注册者生效；每个 Agent 一条 fiber，使通过 `agent.ctx` 做的注册随 Agent 一起消失。
+本包把约定与执行分开。`AgentRegistry` 是一个 Cordis 服务，拥有注册表、投递队列、注入通道、阶段值、事件流，以及每个 Agent 一个域；driver 拥有真正发生的事情——轮次、步骤、汇合、模型调用、工具、历史。消费方依赖 `@new-harness/agent` 和某个 driver 包，反过来不成立。让接缝保持窄的是两个机制：一个工厂槽位，最后注册者生效；每个 Agent 一个域，使通过 `agent.ctx` 做的注册随 Agent 一起消失。
 
 ### 队列与顺序
 
@@ -164,9 +170,9 @@ idle     --cancel(cause)----------------> idle        (no phase event)
 
 只有三个阶段：`idle`、`running`、`stopping`。失败不在其中：`host.fail()`，以及被拒绝的 `driver.start()` 或 `driver.cancel()` Promise，都会发出 `agent/error`、拒绝等待中的 `whenIdle()`，然后把 Agent 送回 `idle`，下一次 `send()` 无需任何复位步骤即可工作。阶段值没变就不发事件。`host.idle()` 只是请求，不是命令：投递条目还有排队时 Agent 保持 `running`，`whenIdle()` 不会完成。空闲 Agent 上的 `wake: false` 投递不会改变 `idle`。对空闲 Agent 调 `cancel()` 不发阶段事件，但仍会调用 driver 可选的 `cancel` 钩子；只有从非空闲阶段取消时，`stopping` 才是可观察的。阶段已是 `stopping` 时再调 `cancel()` 会被忽略。
 
-### fiber 与创建
+### 域与创建
 
-`AgentRegistry.create()` 用每个注册表内的计数器生成 `agent-<n>`（用 `brandString<AgentId>` 打上 brand），再用 `ctx.use({ name: 'agent:<id>', apply() {} })` 建一条 fiber，并把 `fiber.ctx` 作为 `agent.ctx`。顺序是：建 fiber、跑 `setup`、调工厂、把 Agent 放进注册表、发 `agent/created`、启动 driver。`setup` 或工厂同步抛错发生在发布之前，回滚 fiber 即可，注册表不受影响；`driver.start()` 同步抛错发生在发布之后，回滚走完整拆除。`driver.start()` 返回的 Promise 被拒绝则发出 `agent/error`，Agent 留在 `idle`。每个 Agent 的注册表条目由拆除回调移除，fiber 最后拆，因此通过 `agent.ctx` 注册的 effect 与监听器会全部撤销。
+`AgentRegistry.create()` 用每个注册表内的计数器生成 `agent-<n>`（用 `brandString<AgentId>` 打上 brand），先定挂载点——给了 `parent` 就用 `parent.scope.ctx`，否则用 `domain.ctx`，都没有就用服务上下文——再调用 `@new-harness/scope` 的 `createScope(mount, 'agent:<id>')`。这个域的 `fiber.ctx` 就是 `agent.ctx`，`agent.scope` 就是这个域。顺序是：建域与它的 fiber、跑 `setup`、调工厂、给了 `parent` 时连那条 `parent → child` 边、把 Agent 放进注册表、发 `agent/created`、启动 driver。连边时把归属图返回的摘除 disposer 注册成 Agent 自己域上的 effect，因此 Agent 销毁或创建事务回滚时，这条边一并摘掉。`setup`、工厂或归属图同步抛错都发生在发布之前，回滚这个域即可，注册表不受影响。`driver.start()` 返回的 Promise 被拒绝则发出 `agent/error`，Agent 留在 `idle`。每个 Agent 的注册表条目由拆除回调移除，fiber 最后拆，因此通过 `agent.ctx` 注册的 effect 与监听器会全部撤销——包括摘除那条归属边。每处 `agent/*` 发布都把 `scopeTarget(agent.scope)` 作为派发载体，因此全局那一条事件流只把该次派发送到注册在发出域及其祖先上的监听器，外加无域监听器；本包不另建按 Agent 的事件总线。
 
 ### 取消语义
 
@@ -180,10 +186,10 @@ idle     --cancel(cause)----------------> idle        (no phase event)
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `AgentRegistry` 服务：driver 注册、创建事务、注册表查询、`ctx.agents` 增强与默认导出 |
+| [`src/index.ts`](src/index.ts) | `AgentRegistry` 服务：driver 注册、域挂载与归属边、创建事务、注册表查询、`ctx.agents` 增强与默认导出 |
 | [`src/types.ts`](src/types.ts) | `AgentId`、`AgentPhase`、`InboxEntry`、`Injection`、`SendOptions`、`CancelCause`、`Agent`、`AgentHandle`、`AgentOptions`、`AgentError` |
 | [`src/runtime-types.ts`](src/runtime-types.ts) | `AgentDriver`、`AgentDriverHost` 与五个 `agent/*` 事件声明 |
-| [`src/internal.ts`](src/internal.ts) | `AgentRuntime`：队列、序号、唤醒标志、阶段迁移、driver host、fiber 与拆除 |
+| [`src/internal.ts`](src/internal.ts) | `AgentRuntime`：队列、序号、唤醒标志、阶段迁移、driver host、域与拆除 |
 
 </details>
 
@@ -194,8 +200,9 @@ idle     --cancel(cause)----------------> idle        (no phase event)
 
 多数消费方看包级约定就够了；需要周边机制或设计出处时再读下面这些。
 
-- [`src/internal.ts`](src/internal.ts)——队列、唤醒把关、阶段迁移与每 Agent 的 fiber 都在一个文件里。
-- [`tests/agent.spec.ts`](tests/agent.spec.ts)——十三条行为契约：顺序、唤醒把关、注入、阶段事件、取消语义、失败与拆除。
+- [`src/internal.ts`](src/internal.ts)——队列、唤醒把关、阶段迁移与每 Agent 的域都在一个文件里。
+- [`tests/agent.spec.ts`](tests/agent.spec.ts)——十九条行为契约：顺序、唤醒把关、注入、阶段事件、取消语义、失败、拆除，以及域与归属选项（含边的生命周期与创建回滚）。
+- [`tests/events.spec.ts`](tests/events.spec.ts)——事件域过滤的契约：祖先可见、兄弟不可见、无域监听者的全局视图，以及监听器随 Agent 的域撤销。
 - [DSH 参考实现](../../../../deepseek-harness/packages/core/agent/README.md)——本包的目录布局与 README 结构参照了它。
 
 -----
@@ -203,27 +210,28 @@ idle     --cancel(cause)----------------> idle        (no phase event)
 <a id="model-experience"></a>
 ## 模型体验
 
-本包不产生模型请求。模型看到什么由循环决定，不由本包决定。
+本包不产生模型请求。模型看到什么由循环决定，不由本包决定。事件的域过滤只决定哪些监听器被执行，对模型没有可见影响。
 
 ### 模型看到什么
 
-没有直接关系。`send()` 通过投递队列把字符串交给 driver；`inject()` 通过一条独立通道交给它。本包为投递记下 `content`、可选的 `source`、可选的不透明 `metadata` 与 `at`，为注入记下 `content`、可选的 `source` 与 `at`；这条输入会变成历史、系统提示词、工具结果还是被丢弃，全由 driver 决定。本包没有消息格式、没有提供方，也没有模型选择。
+无模型可见影响。`send()` 通过投递队列把字符串交给 driver；`inject()` 通过一条独立通道交给它。本包为投递记下 `content`、可选的 `source`、可选的不透明 `metadata` 与 `at`，为注入记下 `content`、可选的 `source` 与 `at`；这条输入会变成历史、系统提示词、工具结果还是被丢弃，全由 driver 决定。本包没有消息格式、没有提供方，也没有模型选择。
 
 ### Token 影响
 
-本包不计量也不产生。它不统计、不截断、不发送 token；token 开销取决于 driver 怎么处理这些条目。
+无模型可见影响。本包不计量也不产生 token；它不统计、不截断、不发送 token，token 开销取决于 driver 怎么处理这些条目。
 
 ### KV Cache 影响
 
-没有。本包不持有提示词前缀、不持有消息历史、不持有缓存阶段。缓存行为属于循环以及它背后的提供方。
+无模型可见影响。本包不持有提示词前缀、不持有消息历史、不持有缓存状态。缓存行为属于循环以及它背后的提供方。
 
 <a id="known-limitations"></a>
 ## 已知限制
 
 这些是当前约定本身的约束，不是任务积压。
 
-- **事件是全局的。** `agent/*` 发在服务上下文上，Agent 作为参数传入，没有按 Agent 隔离的事件通道。按 `agent` 参数过滤，或者在 `agent.ctx` 上注册——后者的监听器随该 Agent 的 fiber 撤销，但只要 Agent 还活着，它看到的仍是全局事件流。
-- **关系不属于 Agent。** `ctx.agents` 只建模身份、生命周期与投递：没有 parent 字段、没有 children、没有树、也没有边查询。`sub`、`workflow` 这类关系形状归 relation 包，"roots" 是对那些边的查询。
+- **事件沿域链单向传递。** `agent/*` 的派发会到达发出事件的 Agent 自己的域与它的祖先，外加不属于任何域的监听器；它不会到达兄弟域与后代域。因此挂在后代子域上的监听器看不到祖先派发的事件，也没有按 Agent 单独订阅的事件通道。事件仍走全局一条事件流：不带过滤载体的派发会到达每一个监听器。
+- **归属图不归本包。** 给了 `parent` 时，`create()` 在归属图服务已挂载的情况下往 `ctx.agentRelations` 连一条 `parent → child` 边，并随 Agent 的域一起摘除，但本包不回答任何关系查询：没有 children、祖先、深度或树。服务缺席时这条边不会被记下，创建照常成功。
+- **拆父不拆子。** Cordis 会把父域的 fiber 级联到子域的 fiber，但子 Agent 仍留在注册表里、driver 继续运行，直到子 Agent 自己被拆除；child-first 拆除归子 Agent 的拥有方。
 - **一个注册表只有一个 driver 工厂槽位。** 最后注册的工厂生效；`options.driver` 是原样转交的载荷，不是挑选 driver 的手段。
 - **`cancel()` 不碰注入通道。** 默认只清投递队列；已注入的条目会留在内存里，直到 driver 取走或 Agent 被拆除。
 - **失败只是一个事件。** `agent/error` 携带错误，阶段永远不会变成 `failed`。错过事件的监听器无法从 `Agent` 把错误读回来，也没有重试计数或错误历史。
@@ -242,6 +250,6 @@ idle     --cancel(cause)----------------> idle        (no phase event)
 - `npm test`——`packages/**/tests/*.spec.ts` 下的契约测试。
 - `npx tsx tmp/agent-demo.ts`——打印事件时间线并断言它。
 
-本包是重建中的契约层。循环、模型调用、工具与历史属于建立在此约定之上的独立包；没有这些包，本包照样能用，上面描述的行为以十三条契约测试为准。
+本包是重建中的契约层。循环、模型调用、工具与历史属于建立在此约定之上的独立包；没有这些包，本包照样能用，上面描述的行为以 `tests/` 下的契约测试为准。
 
 </details>

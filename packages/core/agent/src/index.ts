@@ -21,6 +21,22 @@ export * from './types.ts'
 export * from './runtime-types.ts'
 
 /**
+ * 归属图里本包用到的那一部分：只连边，不查询。
+ *
+ * 归属图属于 `@new-harness/agent-relation`，本包不依赖它：服务缺席时这层
+ * 关系就不存在，创建本身不受影响。
+ */
+interface RelationLinks {
+  /**
+   * 连一条父 → 子的归属边。
+   * @param parent - 父 agent 的身份。
+   * @param child - 子 agent 的身份。
+   * @returns 摘除这条边的幂等 disposer；由子 agent 的域持有。
+   */
+  link(parent: AgentId, child: AgentId): () => void
+}
+
+/**
  * 挂载为 `ctx.agents` 的 agent 注册表。它拥有活跃的 runtime、driver 工厂栈，
  * 以及创建事务（fiber、setup、发布、回滚）。
  *
@@ -57,7 +73,7 @@ export class AgentRegistry extends Service {
   /**
    * 在独立的 fiber 上创建一个 agent，并启动最近的 driver 工厂。
    * setup 在发布之前运行，因此 setup 失败不会改动注册表。
-   * @param options - 身份、父 agent、不透明的 driver 负载，以及可选的 setup。
+   * @param options - 身份、父 agent 或挂载域、不透明的 driver 负载，以及可选的 setup。
    * @returns 拥有这个新 agent 的 handle。
    */
   async create(options: AgentOptions): Promise<AgentHandle> {
@@ -71,17 +87,15 @@ export class AgentRegistry extends Service {
 
     const id = options.id ?? brandString<AgentId>(`agent-${++this.counter}`)
     if (this.agents.has(id)) throw new AgentError('AGENT_DUPLICATE', `agent "${id}" already exists`)
-    // 每个 agent 一个 scope：给了父作用域就嵌在它下面，否则挂在 service context 下。
-    const scope = options.parent === undefined
-      ? createScope(this.ctx, `agent:${id}`)
-      : options.parent.child(`agent:${id}`)
+    // 每个 agent 一个域：有父 agent 就嵌在父域下，其次是调用方给的域，最后才是 service context。
+    const mount = options.parent !== undefined ? options.parent.scope.ctx : options.domain?.ctx ?? this.ctx
+    const scope = createScope(mount, `agent:${id}`)
     const fiber = scope.ctx.fiber
     await fiber
 
     const agent = new AgentRuntime({
       id,
-      ctx: fiber.ctx,
-      fiber,
+      scope,
       publisher: this.ctx,
       onDispose: (disposed) => {
         if (this.agents.get(disposed.id) === disposed) this.agents.delete(disposed.id)
@@ -93,6 +107,8 @@ export class AgentRegistry extends Service {
       // setup 必须完成，agent 才会出现在 list() 中。
       if (options.setup) await options.setup(fiber.ctx, agent)
       const driver = factory(options)
+      // 归属边在发布之前连：归属图拒绝时整笔回滚，注册表里不会出现这个 id。
+      if (options.parent !== undefined) this.linkParent(fiber.ctx, options.parent.id, id)
       this.agents.set(id, agent)
       published = true
       agent.start(driver)
@@ -101,6 +117,22 @@ export class AgentRegistry extends Service {
       await agent.abortCreate(published)
       throw error
     }
+  }
+
+  /**
+   * 在归属图里连一条父 → 子的边，并把摘除权交给子 agent 的域。
+   *
+   * 服务缺席时跳过：这层关系不存在，创建本身不受影响。连边或挂摘除权时
+   * 抛错都由调用方的创建事务回滚，已建的 fiber 连同这条边一起拆掉。
+   * @param owner - 子 agent 的域 context；它的 fiber 销毁时摘除这条边。
+   * @param parent - 父 agent 的身份。
+   * @param child - 子 agent 的身份。
+   */
+  private linkParent(owner: Context, parent: AgentId, child: AgentId): void {
+    const relations = this.ctx.get('agentRelations') as RelationLinks | undefined
+    if (relations === undefined) return
+    const release = relations.link(parent, child)
+    owner.effect(() => release, `agent:${child}:relation`)
   }
 
   /**

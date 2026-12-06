@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/subagent` 提供 `ctx.subagents`。**activation** 是一次子 agent 执行：provider 创建子 agent，运行时负责 activation 节点、投递、取消与 child-first 释放。`startActivation()` 返回 `SubagentActivation` 句柄——`childId`、`name`、`depth`、`result`、`send()`、`interrupt()`、`dispose()`——不是一条关系记录。请求在 `route` 之外还可以带 `mode`（Agent 模式 id）；本包只把它转交给 provider，不解释它——模式解析与执行约束在 provider 与 loop。父子树、任何 agent 的深度与祖先/后代查询由 `@new-harness/agent-relation`（`ctx.agentRelations`）持有：本包在启动时连一条边、在释放时收回，但树不属于本包。
+`@new-harness/subagent` 提供 `ctx.subagents`。**activation** 是一次子 agent 执行：provider 创建子 agent，运行时负责 activation 节点、投递、取消与 child-first 释放。`startActivation()` 返回 `SubagentActivation` 句柄——`childId`、`name`、`depth`、`result`、`send()`、`interrupt()`、`dispose()`——不是一条关系记录。请求在 `route` 之外还可以带 `mode`（Agent 模式 id）；本包只把它转交给 provider，不解释它——模式解析与执行约束在 provider 与 loop。父子树、任何 agent 的深度与祖先/后代查询由 `@new-harness/agent-relation`（`ctx.agentRelations`）持有。边本身由 provider 在 `agents.create({ parent: request.parent })` 里建立，并随子 agent 的域销毁而摘除；本包只读这张图，不建边也不收回边。
 
 ## Table of Contents
 
@@ -27,7 +27,7 @@ kind: "package-reference"
 
 ### 挂载注册表并注册 provider
 
-`SubagentRuntime` 注入 `agents` 与 `agentRelations`，所以两个注册表都要先挂。provider 决定子 agent 怎么创建、结果怎么取。
+`SubagentRuntime` 注入 `agents` 与 `agentRelations`，所以两个注册表都要先挂。provider 决定子 agent 怎么创建、结果怎么取；创建时必须把父传进去，归属边才会存在。
 
 ```text
 import { Context } from 'cordis'
@@ -43,7 +43,8 @@ await ctx.use(SubagentRuntime)
 ctx.subagents.registerProvider({
   name: 'local',
   async start(request) {
-    const child = await ctx.agents.create({ driver: /* ... */ })
+    // parent 决定归属边与子 agent 的域位置；注册表建边，子域销毁时摘边。
+    const child = await ctx.agents.create({ parent: request.parent, driver: /* ... */ })
     child.send({ content: request.prompt, source: 'parent' })
     const result = child.whenIdle().then(() => ({
       childId: child.agent.id,
@@ -85,11 +86,11 @@ await ctx.subagents.disposeDescendants(parent.agent.id)
 
 ### 一次 activation 拥有什么
 
-每次 activation 记录父、子和深度，并在两张表里登记：按 activation id、按子 id。一个子 agent 同时只能有一次 live activation；同一个子再启动会以 `SUBAGENT_DUPLICATE_CHILD` 拒绝。父子边存在 `ctx.agentRelations` 里，元数据是 `{ activation, provider }`，节点持有摘除它的 disposer。深度是派生量：`ctx.agentRelations.depthOf(parent) + 1`，在 provider 启动前按 `maxDepth` 检查。
+每次 activation 记录父、子和深度，并在两张表里登记：按 activation id、按子 id。一个子 agent 同时只能有一次 live activation；同一个子再启动会以 `SUBAGENT_DUPLICATE_CHILD` 拒绝。父子边由 provider 的 `agents.create({ parent: request.parent })` 建立，归子 agent 的域所有：销毁子 agent 时边一起消失，本包不再持有第二份。深度是派生量：`ctx.agentRelations.depthOf(parent) + 1`，在 provider 启动前按 `maxDepth` 检查。
 
 ### 释放顺序
 
-`dispose()` 只释放一次 activation，幂等：先摘边、删两张表的条目，再销毁子 agent 并发出 `subagent/stopped`。父 agent 被销毁会触发 `disposeDescendants`，它向 `ctx.agentRelations` 要全部后代，把 id 映射回本运行时的节点，按深度从深到浅释放。子 agent 被外部销毁时只摘边、删条目，不会重复 dispose。
+`dispose()` 只释放一次 activation，幂等：删两张表的条目，再销毁子 agent 并发出 `subagent/stopped`；边随子 agent 的域一起消失，所以没有手工收回。父 agent 被销毁会触发 `disposeDescendants`，它向 `ctx.agentRelations` 要全部后代，把 id 映射回本运行时的节点，按深度从深到浅释放。子 agent 被外部销毁时只删条目，不会重复 dispose；它的边已经随域消失。
 
 ### Events
 
@@ -97,7 +98,7 @@ await ctx.subagents.disposeDescendants(parent.agent.id)
 
 ## Further Exploration
 
-- [`@new-harness/agent-relation`](../relation/README.md)——本包连进去的归属图：单父校验、派生深度/祖先/后代、连接事件。
+- [`@new-harness/agent-relation`](../relation/README.md)——本包读取的归属图：单父校验、派生深度/祖先/后代、连接事件。
 - [`@new-harness/agent`](../../core/agent/README.md)——身份、inbox、相位与 driver seam。
 - [`@new-harness/loop`](../loop/README.md)——可以驱动子 agent 轮次的 driver。
 
@@ -119,7 +120,7 @@ await ctx.subagents.disposeDescendants(parent.agent.id)
 
 - **这里不声明工具。** 运行时不注册任何工具；`delegate`（以及 team 工具）在 `@new-harness/tool-subagent` 里，从工具上下文拿到调用方 agent 后调用 `ctx.subagents.startActivation()`。宿主想要不同的工具面要自己加适配。
 - **创建归 provider。** 本包不创建 agent、record 或 driver；这些都由 provider 负责。
-- **树不归本包。** 深度与祖先委托给 `ctx.agentRelations`；边一旦被摘除，本运行时就不再能回答那个子。`depthOf()` 对不是本层 live 子的身份返回 `undefined`。
+- **树不归本包。** 深度与祖先委托给 `ctx.agentRelations`，边归子 agent 的域所有；子 agent 一旦销毁，本运行时就不再能回答它。`depthOf()` 对不是本层 live 子的身份返回 `undefined`。
 - **只在内存。** activation 节点与关系图都不持久化；重启后没有 activation。
 - **没有 continuation 协议。** 后续输入只是 `send()`；没有类型化会话或完成后恢复的契约。
 - **没有结果关联。** `result` 何时 settle 由 provider 决定；运行时不会校验它与子 agent、prompt 是否对应。

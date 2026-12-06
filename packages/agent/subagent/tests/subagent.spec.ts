@@ -48,7 +48,8 @@ async function boot() {
   const provider: SubagentProvider = {
     name: 'stub',
     async start(request) {
-      const child = await ctx.agents.create({})
+      // 归属边由创建时的 parent 建立：本层不再手工连边。
+      const child = await ctx.agents.create({ parent: request.parent })
       children.push(child)
       child.send({ content: request.prompt, source: 'parent' })
       const result = child.whenIdle().then(() => ({
@@ -123,8 +124,8 @@ test('3) 重复子 agent 被拒绝', async () => {
   let shared: AgentHandle | undefined
   ctx.subagents.registerProvider({
     name: 'shared',
-    async start() {
-      shared ??= await ctx.agents.create({})
+    async start(request) {
+      shared ??= await ctx.agents.create({ parent: request.parent })
       return { child: shared, result: Promise.resolve({ childId: shared.agent.id, content: 'x' }) }
     },
   })

@@ -201,9 +201,8 @@ test('1) run 正常：ready 先到，收到 tool/tool-result/delta/done 与最�
     harnessOptions: { cwd, home, llmFactory: factory },
     buildHarness: async (options) => {
       const harness = await createHarness(options)
-      const scoped = harness.agent.agent.scopedTools
-      assert.ok(scoped !== undefined, 'createHarness should mount scoped tools')
-      scoped.declare(echoTool())
+      // 工具直接声明进 agent 的域；撤回归 createHarness 的 ctx 所有。
+      harness.ctx.tools.declare(echoTool(), { scope: harness.agent.agent.scope })
       return harness
     },
   })

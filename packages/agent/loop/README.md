@@ -80,7 +80,9 @@ Register the provider before creating agents (`ctx.llm.register('my-provider', m
 
 ### Tool visibility
 
-LoopBinding.toolFilter filters the schemas passed to the context assembler, so a caller can hide tools instead of only blocking calls. Tools declared with `deferred: true` are absent from `ctx.tools.schemas()` until something calls `ctx.tools.activate(name)`, so an unactivated deferred tool is absent from the assembled request and from `request/header.tools`; activation is registry-wide, not per turn (see `@new-harness/tools`).
+LoopBinding.toolFilter filters the schemas passed to the context assembler, so a caller can hide tools instead of only blocking calls. Schema resolution and execution both use `agent.scope`: the same `Scope` object the agent holds, with no separate key list. A tool declared in the agent's own scope or an ancestor scope is visible, a sibling agent's tool is not, and the global layer is always visible — the scope chain is the only authority.
+
+Tools declared with `deferred: true` are absent from `ctx.tools.schemas()` until something calls `ctx.tools.activate(name)`, so an unactivated deferred tool is absent from the assembled request and from `request/header.tools`; activation is registry-wide, not per turn (see `@new-harness/tools`).
 
 ### Images and the per-request budget
 
@@ -188,9 +190,10 @@ user input ──> record: user/message
                    │
             each step (up to maxSteps, organization decides how many):
                    ├─ host.takeInjected()     ──> string[]
-                   ├─ buildRequest({ ctx, agentId, record, binding, injected, scopeKeys, signal, allowTools })
+                   ├─ buildRequest({ ctx, agentId, record, binding, injected, scope, signal, allowTools })
                    │    ├─ record.deriveMessages() ──> LlmMessage[]
                    │    ├─ binding.compact (optional)
+                   │    ├─ ctx.tools.schemas(binding.toolFilter, scope) ──> ToolSchema[]
                    │    ├─ ctx.context.assemble({ agentId, recordId, messages, injected, tools })
                    │    ├─ await ctx.llm.prepareCall(route, controls, signal) ──> effective step controls
                    │    │    (the step's AbortController is created first; cancelling the turn
@@ -203,7 +206,7 @@ user input ──> record: user/message
                    ├─ ctx.llm.stream(request, { signal }) ──> events
                    ├─ no tool calls: record: assistant/message; turn ends
                    └─ tool calls:    record: assistant/message with toolCalls
-                                     ctx.tools.execute(...) ──> record: tool/call per call, then tool/result per call
+                                     ctx.tools.execute(calls, { scope: agent.scope }) ──> record: tool/call per call, then tool/result per call
                                      next step
 ```
 

@@ -3,7 +3,9 @@
  *
  * 本层持有 activation 节点表（activation 身份 → 节点、子 agent 身份 → 节点）、
  * 投递与 child-first 释放；父子树与深度由 `ctx.agentRelations`
- * （`@new-harness/agent-relation`）持有，创建子 agent 与解释结果由 provider 负责。
+ * （`@new-harness/agent-relation`）持有。这条边在创建子 agent 时由 agent
+ * 注册表建立（`agents.create({ parent })`），子 agent 的域销毁时自动摘除，
+ * 本层不再手工建边。创建子 agent 与解释结果由 provider 负责。
  * dispose 一次 activation 只影响这次执行，父被销毁时先释放后代。
  *
  * @module @new-harness/subagent
@@ -12,7 +14,7 @@
 import { brandString } from '@new-harness/brand'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
-import type { Agent, AgentHandle, AgentId } from '@new-harness/agent'
+import type { AgentHandle, AgentId } from '@new-harness/agent'
 import type { ActivationId, StartActivationOptions, SubagentActivation, SubagentProvider } from './types.ts'
 import { SubagentError } from './types.ts'
 
@@ -21,10 +23,7 @@ export * from './types.ts'
 /** 一个已发布的 activation 及其运行时状态。 */
 interface ActivationNode {
   readonly activation: SubagentActivation
-  readonly parent: Agent
   readonly child: AgentHandle
-  /** 从归属图摘掉这条边的 disposer；由节点持有，清理归本层。 */
-  readonly release: () => void
   disposed: boolean
 }
 
@@ -63,9 +62,8 @@ export class SubagentRuntime extends Service {
       const id = String(agent.id)
       const node = byChild.get(id)
       if (node !== undefined) {
-        // 子 agent 被外部销毁：摘边并删记录，不重复 dispose。
+        // 子 agent 被外部销毁：归属边随它的域一起消失，这里只删记录，不重复 dispose。
         node.disposed = true
-        node.release()
         this.nodes.delete(node.activation.id)
         byChild.delete(id)
       }
@@ -139,6 +137,13 @@ export class SubagentRuntime extends Service {
       await run.child.dispose()
       fail('SUBAGENT_DUPLICATE_CHILD', `child agent "${childId}" already has a live activation`)
     }
+    // 子 agent 必须由 provider 用 request.parent 创建；归属边是父子树的唯一来源，
+    // 这里校验而不是替 provider 补边，避免出现"节点在、树不在"的漂移。
+    const relation = this.ctx.agentRelations.parentOf(run.child.agent.id)
+    if (relation === undefined || String(relation) !== String(parent.id)) {
+      await run.child.dispose()
+      fail('SUBAGENT_INVALID', `provider must create child agent "${childId}" under parent "${parent.id}"`)
+    }
 
     this.counter += 1
     const id = brandString<ActivationId>(`activation-${this.counter}`)
@@ -172,19 +177,9 @@ export class SubagentRuntime extends Service {
       },
     })
 
-    // 树在归属图上：本层只记自己的节点，边由本层建立的 disposer 收回。
-    let release: () => void
-    try {
-      release = this.ctx.agentRelations.link(parent.id, child.agent.id, {
-        activation: String(id),
-        provider: provider.name,
-      })
-    } catch (error) {
-      // 建边失败时建立方仍要收尾：本次刚创建的子 agent 归本层清理。
-      await run.child.dispose()
-      throw error
-    }
-    const node: ActivationNode = { activation, parent, child, release, disposed: false }
+    // 归属边在创建子 agent 时已由 agent 注册表连上；本层只记自己的节点，
+    // 边由子 agent 的域销毁时自动摘除。
+    const node: ActivationNode = { activation, child, disposed: false }
     state.nodes.set(id, node)
     state.byChild.set(childId, node)
     state.ctx.emit('subagent/started', activation)
@@ -268,8 +263,7 @@ export class SubagentRuntime extends Service {
     const node = this.nodes.get(id)
     if (node === undefined || node.disposed) return
     node.disposed = true
-    // 先摘边，再从本层表里删，最后才销毁子 agent 并发停止事件。
-    node.release()
+    // 先从本层表里删，再销毁子 agent：销毁时它的域会摘掉归属边。
     this.nodes.delete(id)
     this.byChild.delete(String(node.activation.childId))
     await node.child.dispose()

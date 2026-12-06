@@ -85,7 +85,7 @@ EvalReport { dir, ok, cases: CaseResult[] }
 
 计划：`planRecording()` 抽出用户输入（`turn/start.input`）、每次模型调用要回放的一条回复（`assistant/message.content` + `toolCalls`）、这次调用的 token 用量（取它的 `assistant/attempt`，按调用顺序与回复配对）、按序的工具调用，以及 `callId → tool/result` 映射。
 
-执行：用例会拿到临时 `home` 与 `cwd`（结束后都删除；测试里可用 `RunCaseOptions.home`/`.cwd` 固定它们来断言副作用）。最小 `ResolvedProfile` 只加载 `@new-harness/bundle-core`，所以工具表面初始为空。脚本化 provider 在工厂闭包外累计调用序号，因为注册表每次调用都重新构建 provider：第 N 次调用要么注入声明的故障，要么按录制回复 N 产出 `text-delta` + `tool-call` + `done`；录制不够用时抛错，而不是编一个回复。夹具里的每个工具名都声明在 agent 的 scoped 工具视图上，executor 不做任何真实动作：按「工具名 + 解析后的参数」（稳定 JSON 比较，退回同名第一条未消费调用）匹配录制里的调用，返回录制的 `content`/`isError`；没有录制结果时返回 `isError` 结果。
+执行：用例会拿到临时 `home` 与 `cwd`（结束后都删除；测试里可用 `RunCaseOptions.home`/`.cwd` 固定它们来断言副作用）。最小 `ResolvedProfile` 只加载 `@new-harness/bundle-core`，所以工具表面初始为空。脚本化 provider 在工厂闭包外累计调用序号，因为注册表每次调用都重新构建 provider：第 N 次调用要么注入声明的故障，要么按录制回复 N 产出 `text-delta` + `tool-call` + `done`；录制不够用时抛错，而不是编一个回复。夹具里的每个工具名都声明在 agent 的域上（`agent.scope`），executor 不做任何真实动作：按「工具名 + 解析后的参数」（稳定 JSON 比较，退回同名第一条未消费调用）匹配录制里的调用，返回录制的 `content`/`isError`；没有录制结果时返回 `isError` 结果。
 
 断言：逐轮喂输入期间捕获 `record/append`（只留本次会话的 record）与 `agent/error`。`whenIdle()` 被拒绝就停止喂后续输入，因此故障之后的输入不会被算成成功轮次。`summarizeProduced()` 从新事件推出执行轮数、每轮最终 assistant 文本、按序工具名与 `turn/end` outcome。`expect` 对实际事实逐项比较；没有声明 `fault` 时任何 `agent/error` 都判失败。有 `fault` 时三条证据缺一不可：声明的调用真的发生了、发出了 `agent/error`、最后一轮以该 kind 对应的 outcome 收尾。`runFixtures()` 按名字排序用例子目录（目录本身是单个用例时直接跑它），并跳过两个用例文件都没有的子目录。
 

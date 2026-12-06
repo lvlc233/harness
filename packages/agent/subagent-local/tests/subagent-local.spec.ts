@@ -21,7 +21,7 @@ import AgentRegistry from '@new-harness/agent'
 import type { Agent, AgentDriver, AgentDriverHost, AgentHandle, AgentOptions } from '@new-harness/agent'
 import type { InboxEntry } from '@new-harness/agent'
 import ToolRegistry from '@new-harness/tools'
-import { scopeOf } from '@new-harness/scope'
+import { chainOf } from '@new-harness/scope'
 import SessionPersistence, {
   listSessions,
   readSessionEvents,
@@ -284,14 +284,16 @@ test('7) 子会话 JSONL 收录子 agent 的消息事件', async (t) => {
   await persistence.flush()
 })
 
-test('8) 子 agent 的 scope 父链指向父 agent 的 scope', async (t) => {
+test('8) 子 agent 的域嵌在父 agent 的域下', async (t) => {
   const app = await boot()
   const parent = await app.ctx.agents.create({})
   t.after(cleanup(app, parent))
 
   const run = await app.provider.start({ parent: parent.agent, prompt: 'hi', depth: 1 })
   await run.result
-  // 比较 key 而不是 Scope 实例：断言失败时基本信息可读，不会去 inspect cordis context。
-  assert.equal(scopeOf(run.child.agent.ctx)?.parent?.key, scopeOf(parent.agent.ctx)?.key)
+  // 按 Scope 对象比较身份：near → far 的第二项必须是父 agent 的域。
+  const chain = chainOf(run.child.agent.scope)
+  assert.equal(chain[0], run.child.agent.scope)
+  assert.equal(chain[1], parent.agent.scope)
   await run.child.dispose()
 })
