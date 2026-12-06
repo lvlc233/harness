@@ -107,7 +107,7 @@ Abort stays an `AbortError` so the registry can mark it `ABORTED`; the adapter d
 
 ## Understand the implementation
 
-Messages map to `system`/`user`/`assistant`/`tool` wire messages; a string content stays a string, while a block array maps to content parts (`text` to `text`, `image` to an `image_url` data URL); assistant tool calls use `tool_calls` and tool results carry `tool_call_id`. Tools use the `function` shape. The request always streams with `stream_options.include_usage`, `reasoningEffort` is forwarded as `reasoning_effort` only when the caller set it, and `stop` is forwarded as `stop` only when the caller set it. The SSE loop yields text deltas, accumulates tool-call fragments by index, maps `finish_reason`, then emits ordered `tool-call` events and one `done` with usage. The base URL is stripped of trailing slashes and appended with `/chat/completions`.
+Messages map to `system`/`user`/`assistant`/`tool` wire messages; a string content stays a string, while a block array maps to content parts (`text` to `text`, `image` to an `image_url` data URL); assistant tool calls use `tool_calls` and tool results carry `tool_call_id`. Tools use the `function` shape. The request always streams with `stream_options.include_usage`, `reasoningEffort` is forwarded as `reasoning_effort` only when the caller set it, and `stop` is forwarded as `stop` only when the caller set it. The SSE loop yields text deltas, accumulates tool-call fragments by index, accumulates `delta.reasoning_content` into one complete reasoning block, maps `finish_reason`, then emits ordered `tool-call` events and one `done` carrying usage and, when present, `reasoning`. Assistant `reasoning` blocks from history are dropped, never sent back on the wire. The base URL is stripped of trailing slashes and appended with `/chat/completions`.
 
 `httpFailure(status, detail)` is the single place that turns an HTTP status into a code; the stream path and the probe path share it, and `probeOpenAIModels()` shares nothing else with the chat call — it sends `GET`, has no body, and parses only ids. A chunk that is not valid JSON, a stream that ends without a finish reason, and a response with no body are all `PROVIDER_ERROR` rather than silent skips, because a truncated stream is a failure, not partial success.
 
@@ -123,7 +123,7 @@ Messages map to `system`/`user`/`assistant`/`tool` wire messages; a string conte
 
 ### What the model sees
 
-The same prompts and tool schemas, translated to the compatible wire format. What differs is the endpoint and model name. A user message that carries an image arrives as its text parts plus an `image_url` data URL.
+The same prompts and tool schemas, translated to the compatible wire format. What differs is the endpoint and model name. A user message that carries an image arrives as its text parts plus an `image_url` data URL. Assistant reasoning blocks from history are not replayed: the compatible wire has no reasoning field to send them in.
 
 ### Token effect
 
@@ -140,7 +140,7 @@ No provider-side caching is requested.
 - **Images are user-only.** An image block on `system`, `assistant`, or `tool` is `INVALID_REQUEST` instead of being dropped; tool results stay text.
 - **Discovery reads ids only.** The `/models` response can carry more, but only `data[].id` is kept, and the registry caches that list without turning it into call-time capabilities.
 - **Model discovery times out after 10s by default.** `probeOpenAIModels()` and `probeOpenAIModelsFromConfig()` pass an `AbortSignal.timeout` of 10 000 ms to the `/models` request; `timeoutMs` overrides it. A timeout is `PROVIDER_ERROR`, while an external abort stays an `AbortError`. Streaming chat calls still have no deadline.
-- **`reasoningEffort` is forwarded, not interpreted.** It becomes `reasoning_effort` on the wire when set; whether the endpoint honors it is the endpoint's business. Reasoning or thinking content in a response is still not mapped to any event.
+- **`reasoningEffort` is forwarded, not interpreted.** It becomes `reasoning_effort` on the wire when set; whether the endpoint honors it is the endpoint's business. Response `reasoning_content` is accumulated into `done.reasoning` (one block, no signature), while assistant `reasoning` blocks from history are dropped and never sent back.
 - **No model list and no capability hook.** `openAIDescriptor` declares neither `models` nor `resolveModel`, so `prepareCall()` cannot check `reasoningEffort` against declared efforts or cap `maxTokens`; the catalog is empty until refreshed.
 - **Discovery does not feed the call face.** The discovered list is display metadata cached by the registry; an adapter that wants call-time facts must add its own `resolveModel` hook.
 - **Usage is optional.** A server that omits usage yields `done` without it.

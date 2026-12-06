@@ -137,6 +137,8 @@ authorization: Bearer <api key>
 | `tools` | `[{ type: 'function', function: { name, description, parameters } }]`；列表为空时整个字段不出现 |
 | `maxTokens` / `temperature` / `reasoningEffort` / `stop` | `max_tokens` / `temperature` / `reasoning_effort` / `stop`；未给出时对应字段不出现 |
 
+assistant 历史里的 `reasoning` 块被丢掉：兼容 wire 没有承载它们的字段。响应里的 `delta.reasoning_content` 是反方向，被累积到 `done.reasoning`。
+
 ### 回来的是什么
 
 ```text
@@ -144,11 +146,12 @@ const provider = createDeepSeekProvider() // reads DEEPSEEK_API_KEY
 for await (const event of provider.stream(request, controller.signal)) {
   if (event.type === 'text-delta') process.stdout.write(event.text)
   else if (event.type === 'tool-call') console.log(event.callId, event.name, event.arguments)
-  else console.log(event.finishReason, event.usage)
+  else console.log(event.finishReason, event.usage, event.reasoning)
 }
 ```
 
 - 每个非空的 `choices[0].delta.content` 在其 chunk 到达时立刻产出一条 `text-delta`。
+- `choices[0].delta.reasoning_content` 按到达顺序累积，作为一块 `{ type: 'reasoning', text }`（没有 signature）挂在 `done` 上；它不单独产出事件。
 - 工具调用的分片按 `delta.index` 归组；`id` 与 `function.name` 在首个分片给出，`function.arguments` 跨分片累加。拼好的调用在 SSE 流结束后、`done` 之前，按 index 升序产出。
 - `finish_reason` 把 `tool_calls` 映射为 `tool-calls`、`length` 映射为 `length`，其余一律映射为 `stop`。
 - `usage` 取最后一个带非空 `usage` 的 chunk；缺失的 `prompt_tokens` 或 `completion_tokens` 记为 `0`。
@@ -197,9 +200,9 @@ ChatRequest
   -> toWireMessage() per message, toWireTool() per tool, max_tokens/temperature/reasoning_effort/stop when set
   -> POST {baseUrl}/chat/completions   (stream: true, stream_options.include_usage)
   -> sseData(): split on blank lines, strip \r, keep data: payloads, join multi-line data
-  -> per chunk: usage, content delta, tool_calls deltas keyed by index, finish_reason
+  -> per chunk: usage, content delta, reasoning_content, tool_calls deltas keyed by index, finish_reason
   -> buffered tool-call events, sorted by index
-  -> done { finishReason, usage? }
+  -> done { finishReason, usage?, reasoning? }
 ```
 
 请求体每次调用构建一次；调用之间不缓存任何东西，也不保持连接。
@@ -279,7 +282,7 @@ DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持�
 - **工具调用是缓冲的。** 因为 arguments 要跨分片累加，它们只在最后一条 SSE chunk 之后才产出；UI 无法展示 arguments 的流式到达。
 - **只读一个 choice。** 只读 `choices[0]`，也从不发送 `n`；多出来的 choice 会被忽略。
 - **finish reason 会塌缩。** 只有 `tool_calls` 与 `length` 保留；其他值，包括内容过滤这类厂商自定义值，都变成 `stop`。
-- **不映射推理输出。** `reasoningEffort` 会作为 `reasoning_effort` 发出去，但返回 chunk 里的推理/思考内容不映射到任何事件。
+- **推理输出只映射一个方向。** 响应里的 `reasoning_content` 累积到 `done.reasoning`，但 assistant 的推理块从不回传，所以推理模型重放时只有文本与工具调用。
 - **描述不声明模型事实。** `deepseekDescriptor` 既没有目录也没有 `resolveModel` 钩子，所以 `prepareCall()` 无法校验 `reasoningEffort`、也无法限制 `maxTokens`；端点发现的清单只是展示元数据。
 - **缓存不是白名单。** 不在发现结果里的模型仍原样转发，`resolveModel()` 对它返回 `undefined`。
 - **发现不进调用面。** `probeDeepSeekModelsFromConfig()` 返回端点报的内容，注册表把它缓存起来，但没有钩子把它变成调用时能力；想要这一点，得自己加 `resolveModel` 钩子。

@@ -107,7 +107,7 @@ const models = await ctx.llm.refreshModels('openai')
 
 ## Understand the implementation
 
-消息映射成 `system`/`user`/`assistant`/`tool` wire 消息；字符串正文仍按字符串发，块数组映射成 content parts（`text` 到 `text`，`image` 到 `image_url` data URL）；assistant 工具调用用 `tool_calls`，工具结果带 `tool_call_id`。工具用 `function` 形状。请求总是流式并带 `stream_options.include_usage`，`reasoningEffort` 只在调用方给出时才作为 `reasoning_effort` 转发，`stop` 只在调用方给出时才作为 `stop` 转发。SSE 循环产出文本增量、按 index 累积工具调用分片、映射 `finish_reason`，最后按顺序发 `tool-call` 事件与一个带 usage 的 `done`。base URL 去掉尾部斜杠后拼 `/chat/completions`。
+消息映射成 `system`/`user`/`assistant`/`tool` wire 消息；字符串正文仍按字符串发，块数组映射成 content parts（`text` 到 `text`，`image` 到 `image_url` data URL）；assistant 工具调用用 `tool_calls`，工具结果带 `tool_call_id`。工具用 `function` 形状。请求总是流式并带 `stream_options.include_usage`，`reasoningEffort` 只在调用方给出时才作为 `reasoning_effort` 转发，`stop` 只在调用方给出时才作为 `stop` 转发。SSE 循环产出文本增量、按 index 累积工具调用分片、把 `delta.reasoning_content` 累积成一个完整推理块、映射 `finish_reason`，最后按顺序发 `tool-call` 事件与一个带 usage、并在有推理时带 `reasoning` 的 `done`。assistant 历史里的 `reasoning` 块被丢掉，永不回传 wire。base URL 去掉尾部斜杠后拼 `/chat/completions`。
 
 `httpFailure(status, detail)` 是 HTTP 状态变失败码的唯一位置；流路径与探测路径共用它，而 `probeOpenAIModels()` 除它之外与聊天调用不共享任何东西——它发 `GET`、没有请求体、只解析 id。不是合法 JSON 的分片、没有 finish reason 就结束的流、没有响应体的响应都算 `PROVIDER_ERROR`，而不是被静默跳过：被截断的流是失败，不是部分成功。
 
@@ -123,7 +123,7 @@ const models = await ctx.llm.refreshModels('openai')
 
 ### What the model sees
 
-相同的 prompt 与工具 schema，被翻译成兼容 wire 格式；区别只在端点与模型名。带图片的 user 消息会以文本片段加一个 `image_url` data URL 的形式到达。
+相同的 prompt 与工具 schema，被翻译成兼容 wire 格式；区别只在端点与模型名。带图片的 user 消息会以文本片段加一个 `image_url` data URL 的形式到达。assistant 历史里的推理块不回放：兼容 wire 没有承载它们的字段。
 
 ### Token effect
 
@@ -140,7 +140,7 @@ const models = await ctx.llm.refreshModels('openai')
 - **图片只在 user 消息上。** `system`、`assistant`、`tool` 上的图片块报 `INVALID_REQUEST`，而不是被丢掉；工具结果仍是文本。
 - **发现只读 id。** `/models` 响应可能带更多字段，但只保留 `data[].id`；注册表缓存这份列表，不把它变成调用时能力。
 - **模型探测默认 10 秒超时。** `probeOpenAIModels()` 与 `probeOpenAIModelsFromConfig()` 默认给 `/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
-- **`reasoningEffort` 只转发，不解释。** 给出时会变成 wire 上的 `reasoning_effort`；端点是否认这个字段是端点的事。响应里的推理/思考内容仍然不映射到任何事件。
+- **`reasoningEffort` 只转发，不解释。** 给出时会变成 wire 上的 `reasoning_effort`；端点是否认这个字段是端点的事。响应里的 `reasoning_content` 累积成 `done.reasoning`（一块，没有 signature），而 assistant 历史里的 `reasoning` 块被丢掉、永不回传。
 - **没有模型清单，也没有能力钩子。** `openAIDescriptor` 既不声明 `models` 也不声明 `resolveModel`，所以 `prepareCall()` 无法拿声明的力度校验 `reasoningEffort`，也无法给 `maxTokens` 设上限；目录在刷新前是空的。
 - **发现结果不进调用面。** 发现的列表是注册表缓存的展示元数据；想让调用面拿到事实，适配器得自己加 `resolveModel` 钩子。
 - **usage 可选。** 服务器不返回时 `done` 不带 usage。

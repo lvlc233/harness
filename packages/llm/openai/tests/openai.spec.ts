@@ -617,3 +617,54 @@ test('20) 回复 content parts 的 image_url 发 image 事件；非 data URL 报
     (error: unknown) => error instanceof LlmProviderError && error.code === 'PROVIDER_ERROR',
   )
 })
+
+test('21) reasoning_content 累积成完整推理块并挂在 done 上；assistant 历史里的推理块永不回传 wire', async () => {
+  // 解析：推理正文按到达顺序累积，随 done 交出完整块，没有 signature。
+  const provider = createOpenAICompatibleProvider({
+    apiKey: 'k',
+    baseUrl: 'https://example.test/v1',
+    fetch: (async () => sse([
+      { choices: [{ delta: { reasoning_content: '先' } }] },
+      { choices: [{ delta: { reasoning_content: '想' } }] },
+      { choices: [{ delta: { content: '答案' } }] },
+      { choices: [{ delta: {}, finish_reason: 'stop' }] },
+    ])) as typeof fetch,
+  })
+  const events: unknown[] = []
+  for await (const event of provider.stream(request())) events.push(event)
+  assert.deepEqual(events, [
+    { type: 'text-delta', text: '答案' },
+    {
+      type: 'done',
+      finishReason: 'stop',
+      reasoning: [{ type: 'reasoning', text: '先想' }],
+    },
+  ])
+
+  // 回放：reasoning_content 不回传，assistant 的推理块被丢掉，wire 只剩正文。
+  const captured: Captured = {}
+  await drain(
+    createOpenAICompatibleProvider({
+      apiKey: 'k',
+      baseUrl: 'https://example.test/v1',
+      fetch: capturingFetch(captured),
+    }),
+    {
+      messages: [
+        { role: 'user', content: 'hi' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'reasoning', text: '想' },
+            { type: 'text', text: '答复' },
+          ],
+        },
+      ],
+    },
+  )
+  assert.deepEqual(captured.body?.messages, [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: '答复' },
+  ])
+  assert.equal(JSON.stringify(captured.body).includes('reasoning_content'), false)
+})

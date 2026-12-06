@@ -1,5 +1,5 @@
 ---
-description: "`ctx.llm` 背后的 `LlmRegistry` 服务：按 route 注册 provider、从每个 provider 端点发现并缓存的模型目录、调用面向适配器现场取精确模型能力、调用参数校验、含文本/图片内容块的最小请求校验、深度冻结的请求、按 provider 执行的失败策略引擎（重试分类、fallback 目标、按 attempt 的限流）、每次 attempt 的报告与首事件/总耗时计时、供插件与 SDK 组装请求的不可变消息构造器、必然以恰好一个终止事件结束且带稳定失败码的透传流、回复聚合，以及六个 `LLM_*` 错误码。"
+description: "`ctx.llm` 背后的 `LlmRegistry` 服务：按 route 注册 provider、从每个 provider 端点发现并缓存的模型目录、调用面向适配器现场取精确模型能力、调用参数校验、含文本/推理/图片/文件内容块的最小请求校验、深度冻结的请求、按 provider 执行的失败策略引擎（重试分类、fallback 目标、按 attempt 的限流）、每次 attempt 的报告与首事件/总耗时计时、供插件与 SDK 组装请求的不可变消息构造器、必然以恰好一个终止事件结束且带稳定失败码的透传流、回复聚合，以及六个 `LLM_*` 错误码。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/llm` 提供 `ctx.llm`：一个 `LlmRegistry` 服务，拥有 provider 注册表，按最小契约校验 `ChatRequest`，把请求深拷贝并冻结，按 `route.provider` 构建 provider，然后要么原样转发该 provider 的 `StreamEvent` 流，要么把它聚合成一条 `ChatReply`。`LlmMessage.content` 是 `LlmContent`：纯文本字符串，或非空的内容块数组——本轮有 `text` 块与 `image` 块，图片既可以是附件引用，也可以是兼容的内联 base64 形状。因此一轮用户输入可以把图片交给模型，而纯文本请求的字节一点也不变；引用由 loop 在发出前解析，注册表与适配器看到的仍是内联字节。注册表只校验块的形状，wire 映射由各适配器负责。它转发的每条流都以恰好一个终止事件结束——成功是 `done`，失败是 `error`，取消是 `aborted`；适配器用 `LlmProviderError` 分类失败，因此调用方按稳定码分支，不解析错误文本。按 provider 生效的策略把一次逻辑调用展开成一串有界的 attempt：对可重试失败在同一目标内重试、切换到其它已注册的 fallback 目标、按 per-provider 的并发与每分钟配额给 attempt 排队，并把每次真实 attempt 报给可选的 `onAttempt` 回调。本包不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在它们自己的闭包里。provider 也可以从一份描述挂载——身份、环境变量名，以及可选的 `resolveModel`/`probeModels` 钩子——再叠加可选配置。模型目录只有一个来源：`refreshModels(provider)` 调描述的 `probeModels` 并缓存结果，因此 `listProviders()`、`listModels()` 与 `resolveModel()` 读的是一份从空开始、由 `configure()` 清空的发现缓存。调用面是另一条路：`prepareCall()` await 适配器的 `resolveModel` 钩子，拿该精确模型的能力来校验或物化调用参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`），但不猜默认值；适配器没有钩子或钩子返回 undefined 时按「模型未列出」处理，不做模型级校验。发现只填目录，永远不喂调用面。loop、工具执行器或 UI 需要一种不绑定提供方的模型调用方式时，挂载它。挂载服务不会启动任何东西；在注册 provider 之前，`stream()` 抛 `LLM_NO_PROVIDER`，`call()` 以它拒绝。插件与 SDK 用四个导出的消息构造器——`systemMessage`、`userMessage`、`assistantMessage`、`toolResultMessage`——组装请求：它们校验消息的最小形状，返回深拷贝并冻结的 `LlmMessage`；每条真实 attempt 的报告还带由可注入时钟测得的 `firstTokenMs` 与 `durationMs`。
+`@new-harness/llm` 提供 `ctx.llm`：一个 `LlmRegistry` 服务，拥有 provider 注册表，按最小契约校验 `ChatRequest`，把请求深拷贝并冻结，按 `route.provider` 构建 provider，然后要么原样转发该 provider 的 `StreamEvent` 流，要么把它聚合成一条 `ChatReply`。`LlmMessage.content` 是 `LlmContent`：纯文本字符串，或非空的内容块数组——本轮有 `text`、`reasoning`、`image` 与 `file` 块；`reasoning` 块只属于 assistant 历史，可带 provider 签发的 signature；图片既可以是附件引用，也可以是兼容的内联 base64 形状。因此一轮用户输入可以把图片交给模型，而纯文本请求的字节一点也不变；引用由 loop 在发出前解析，注册表与适配器看到的仍是内联字节。注册表只校验块的形状，wire 映射由各适配器负责。它转发的每条流都以恰好一个终止事件结束——成功是 `done`，失败是 `error`，取消是 `aborted`；适配器用 `LlmProviderError` 分类失败，因此调用方按稳定码分支，不解析错误文本。按 provider 生效的策略把一次逻辑调用展开成一串有界的 attempt：对可重试失败在同一目标内重试、切换到其它已注册的 fallback 目标、按 per-provider 的并发与每分钟配额给 attempt 排队，并把每次真实 attempt 报给可选的 `onAttempt` 回调。本包不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在它们自己的闭包里。provider 也可以从一份描述挂载——身份、环境变量名，以及可选的 `resolveModel`/`probeModels` 钩子——再叠加可选配置。模型目录只有一个来源：`refreshModels(provider)` 调描述的 `probeModels` 并缓存结果，因此 `listProviders()`、`listModels()` 与 `resolveModel()` 读的是一份从空开始、由 `configure()` 清空的发现缓存。调用面是另一条路：`prepareCall()` await 适配器的 `resolveModel` 钩子，拿该精确模型的能力来校验或物化调用参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`），但不猜默认值；适配器没有钩子或钩子返回 undefined 时按「模型未列出」处理，不做模型级校验。发现只填目录，永远不喂调用面。loop、工具执行器或 UI 需要一种不绑定提供方的模型调用方式时，挂载它。挂载服务不会启动任何东西；在注册 provider 之前，`stream()` 抛 `LLM_NO_PROVIDER`，`call()` 以它拒绝。插件与 SDK 用四个导出的消息构造器——`systemMessage`、`userMessage`、`assistantMessage`、`toolResultMessage`——组装请求：它们校验消息的最小形状，返回深拷贝并冻结的 `LlmMessage`；每条真实 attempt 的报告还带由可注入时钟测得的 `firstTokenMs` 与 `durationMs`。
 
 ## 目录
 
@@ -190,7 +190,7 @@ const reply = await ctx.llm.call({
 
 ### 在消息里带图片或文件
 
-`LlmMessage.content` 是纯文本字符串，或非空的内容块数组。有三种块：`{ type: 'text', text }`、`image` 块与 `file` 块。`image` 块有两种形状——`{ type: 'image', attachment }`，其中 `attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef`；以及兼容的内联形状 `{ type: 'image', mediaType, data }`，`data` 是不带 `data:` 前缀的标准 base64。带引用的块是消息/请求的中间形状：`@new-harness/loop` 通过 `ctx.attachments.read()` 解析它，只把内联形状交给适配器。`file` 块是 `{ type: 'file', attachment }`，携带 `FileAttachmentRef`；它从不带字节——`buildRequest()` 与适配器都把它映射成确定性文本 `[file <name|id>]`。字符串仍然是字符串，纯文本请求的 wire 字节不变。
+`LlmMessage.content` 是纯文本字符串，或非空的内容块数组。有四种块：`{ type: 'text', text }`、`reasoning` 块、`image` 块与 `file` 块。`reasoning` 块是 `{ type: 'reasoning', text, signature? }`：只出现在 `assistant` 消息上，保存模型在回复前给出的推理正文——Anthropic 的 thinking 或 OpenAI 兼容的 `reasoning_content`。`signature` 是 provider 签发的回放凭据；没有它的块不能回传给要求签名的协议。适配器把推理作为完整块挂在 `done` 事件上（`done.reasoning`），不是增量事件。`image` 块有两种形状——`{ type: 'image', attachment }`，其中 `attachment` 是 `@new-harness/attachment` 的 `ImageAttachmentRef`；以及兼容的内联形状 `{ type: 'image', mediaType, data }`，`data` 是不带 `data:` 前缀的标准 base64。带引用的块是消息/请求的中间形状：`@new-harness/loop` 通过 `ctx.attachments.read()` 解析它，只把内联形状交给适配器。`file` 块是 `{ type: 'file', attachment }`，携带 `FileAttachmentRef`；它从不带字节——`buildRequest()` 与适配器都把它映射成确定性文本 `[file <name|id>]`。字符串仍然是字符串，纯文本请求的 wire 字节不变。
 
 ```text
 import type { LlmContent } from './src/index.ts'
@@ -204,7 +204,7 @@ const content: LlmContent = [
 await ctx.llm.call({ route, messages: [{ role: 'user', content }] })
 ```
 
-注册表只校验块的形状：数组必须非空，`text` 块要有字符串 `text`，`image` 块要么带非空附件引用，要么带非空 `mediaType` 与非空 base64 `data`，`file` 块要有完整文件引用（id、mediaType、size、sha256、name），未知 `type` 报 `LLM_INVALID_REQUEST`。哪种角色能带图片、块怎么落到 wire 上由适配器决定：OpenAI 兼容适配器把 user 的内联图片块映射成 `image_url` data URL，Anthropic 映射成 base64 `image` source。`tool` 与 `assistant` 消息的 wire 形状只有文本：它们上面的图片块被映射成 `imagePlaceholderText()` 给出的确定性占位——引用是 `[image <附件 id>]`，兼容内联块是 `[image <mediaType>]`——base64 不会到达承载不了它的角色，图片也不会被悄悄丢掉。user 的文件块直接到达适配器时映射成 `filePlaceholderText()` 的 `[file <name>]`（没有展示名时退 `[file <id>]`），不报错。user 消息上未解析的图片引用块到达适配器仍报 `INVALID_REQUEST`；`inlineImageData()` 是适配器共用的守卫。
+注册表只校验块的形状：数组必须非空，`text` 块要有字符串 `text`，`reasoning` 块只在 `assistant` 上被接受、`text` 必须非空且给出 `signature` 时必须非空，`image` 块要么带非空附件引用，要么带非空 `mediaType` 与非空 base64 `data`，`file` 块要有完整文件引用（id、mediaType、size、sha256、name），未知 `type` 报 `LLM_INVALID_REQUEST`。哪种角色能带图片、块怎么落到 wire 上由适配器决定：OpenAI 兼容适配器把 user 的内联图片块映射成 `image_url` data URL，Anthropic 映射成 base64 `image` source。`tool` 与 `assistant` 消息的 wire 形状只有文本：它们上面的图片块被映射成 `imagePlaceholderText()` 给出的确定性占位——引用是 `[image <附件 id>]`，兼容内联块是 `[image <mediaType>]`——base64 不会到达承载不了它的角色，图片也不会被悄悄丢掉。user 的文件块直接到达适配器时映射成 `filePlaceholderText()` 的 `[file <name>]`（没有展示名时退 `[file <id>]`），不报错。user 消息上未解析的图片引用块到达适配器仍报 `INVALID_REQUEST`；`inlineImageData()` 是适配器共用的守卫。
 
 ### 构造不可变消息
 
@@ -232,12 +232,17 @@ for await (const event of ctx.llm.stream(request, { signal: controller.signal })
   if (event.type === 'text-delta') process.stdout.write(event.text)
   else if (event.type === 'tool-call') console.log(event.callId, event.name, event.arguments)
   else if (event.type === 'image') save(event.mediaType, event.data) // 回复里的 base64 图片
-  else if (event.type === 'done') console.log(event.finishReason, event.usage)
+  else if (event.type === 'done') {
+    console.log(event.finishReason, event.usage)
+    if (event.reasoning !== undefined) saveReasoning(event.reasoning) // 完整推理块
+  }
   else console.log(event.type, event.code, event.message) // error | aborted
 }
 ```
 
 除文本与工具调用外，provider 流还可能带 `{ type: 'image', mediaType, data }` 事件：provider 在回复里带回的图片，`data` 是不带 `data:` 前缀的标准 base64。OpenAI 兼容适配器对 URL 是 base64 data URL 的 `image_url` content part 发这个事件（远端 URL 报 `PROVIDER_ERROR`），Anthropic 适配器对带 base64 source 的回复 `image` 块发这个事件。注册表原样转发；`@new-harness/loop` 通过 `ctx.attachments` 存成引用并写进 `assistant/message.blocks`。`call()` 只聚合文本与工具调用，所以需要回复图片的调用方必须消费 `stream()`。
+
+`done` 事件还可能带 `reasoning`：provider 产出的完整推理块，按到达顺序，每块是 `{ type: 'reasoning', text, signature? }`。Anthropic 适配器挂上从 `thinking_delta` / `signature_delta` 累积出的块并带上 signature；OpenAI 兼容适配器把流里累积的 `reasoning_content` 拼成一块，没有 signature。推理不是单独的事件：它随终止事件返回，所以在 `done` 之前失败的流不带推理。`call()` 忽略 `done.reasoning`；需要推理的调用方读流并自己持久化这些块。
 
 `stream()` 按 provider 吐出事件的节奏原样转发，顺序不变、对象不变，并且必然以恰好一个终止事件结束：
 
@@ -278,7 +283,7 @@ const cached = ctx.llm.listModels('deepseek') // 同一份列表，现在到处�
 
 - `route.provider` 与 `route.model` 去掉首尾空白后必须非空。
 - `messages` 必须是非空数组。
-- 每条消息的 `content` 必须是字符串或非空内容块数组：`text` 块要有字符串 `text`，`image` 块要么带非空附件引用，要么带非空 `mediaType` 与非空 base64 `data`，未知块 `type` 直接拒绝。
+- 每条消息的 `content` 必须是字符串或非空内容块数组：`text` 块要有字符串 `text`，`reasoning` 块只在 `assistant` 上被接受、`text` 必须非空且给出 `signature` 时必须非空，`image` 块要么带非空附件引用，要么带非空 `mediaType` 与非空 base64 `data`，未知块 `type` 直接拒绝。
 - `role: 'tool'` 消息必须带非空的 `toolCallId`。
 - `toolCalls` 只能出现在 `assistant` 消息上，必须是数组，每项要有非空 `callId`、非空 `name` 与字符串 `arguments`。
 - 给出 `maxTokens` 时，它必须是正整数。
@@ -299,7 +304,7 @@ const cached = ctx.llm.listModels('deepseek') // 同一份列表，现在到处�
 
 ### 回复与失败
 
-`call()` 把每个 `text-delta` 按到达顺序拼进 `text`，按到达顺序收集 `tool-call`，并从 `done` 终止事件取 `finishReason` 与可选的 `usage`。`error` 终止事件以 `LLM_PROVIDER_FAILED` 拒绝，并带 `failure: { code, message }`；`aborted` 终止事件同样拒绝，`failure.code === 'ABORTED'`。终止事件之前已经吐出的事件已经交付，不会重放。已注册但配置失败的 provider 在请求校验之后、构建 provider 之前就以 `LLM_PROVIDER_CONFIG` 拒绝。整条链都失败时，拒绝消息列出尝试过的 route 链与最后失败码——`llm call failed (tried deepseek/deepseek-chat → openai/gpt-4o): PROVIDER_ERROR: ...`——`failure` 仍是最后一次失败的 `{ code, message }`。
+`call()` 把每个 `text-delta` 按到达顺序拼进 `text`，按到达顺序收集 `tool-call`，并从 `done` 终止事件取 `finishReason` 与可选的 `usage`。`image` 事件被 `call()` 丢掉：`ChatReply` 没有图片字段，需要回复图片的调用方读流并自己持久化字节。`done.reasoning` 同样被丢掉：`ChatReply` 没有推理字段，需要推理的调用方读流并持久化这些块。`error` 终止事件以 `LLM_PROVIDER_FAILED` 拒绝，并带 `failure: { code, message }`；`aborted` 终止事件同样拒绝，`failure.code === 'ABORTED'`。终止事件之前已经吐出的事件已经交付，不会重放。已注册但配置失败的 provider 在请求校验之后、构建 provider 之前就以 `LLM_PROVIDER_CONFIG` 拒绝。整条链都失败时，拒绝消息列出尝试过的 route 链与最后失败码——`llm call failed (tried deepseek/deepseek-chat → openai/gpt-4o): PROVIDER_ERROR: ...`——`failure` 仍是最后一次失败的 `{ code, message }`。
 
 `error` 终止事件可以携带的失败码：
 
@@ -434,13 +439,13 @@ call(request, { signal, onAttempt }):
   for await (event of run(frozen, { signal, onAttempt }, trace)):
     'text-delta' -> parts.push(event.text)
     'tool-call'  -> toolCalls.push({ callId, name, arguments })
-    'done'       -> finishReason = event.finishReason; usage = event.usage
+    'done'       -> finishReason = event.finishReason; usage = event.usage  // 忽略 event.reasoning
     'error'      -> throw LLM_PROVIDER_FAILED('llm call failed (tried <chain>): <code>: <message>', { code, message })
     'aborted'    -> throw LLM_PROVIDER_FAILED('llm call cancelled (tried <chain>): <code>: <message>', { code, message })
   return { text: parts.join(''), toolCalls, finishReason, usage? }
 ```
 
-`call()` 和 `stream()` 一样校验并冻结请求，然后折叠同一条由策略驱动的流；它自己没有重试逻辑。文本直接拼接不加分隔，工具调用按到达顺序保留，最终 `done` 事件没带 `usage` 时回复里就没有该字段。终止保证意味着折叠不会在没有 `done` 也没有抛错的情况下结束。`run()` 里收集的 `trace` 只用于让失败消息列出尝试过的 route 链；`failure` 仍是最后一次失败的码与消息。
+`call()` 和 `stream()` 一样校验并冻结请求，然后折叠同一条由策略驱动的流；它自己没有重试逻辑。文本直接拼接不加分隔，工具调用按到达顺序保留，最终 `done` 事件没带 `usage` 时回复里就没有该字段。终止保证意味着折叠不会在没有 `done` 也没有抛错的情况下结束。`run()` 里收集的 `trace` 只用于让失败消息列出尝试过的 route 链；`failure` 仍是最后一次失败的码与消息。`done` 事件上的推理块不参与折叠：回复形状仍然只有文本、工具调用、结束原因与可选 `usage`。
 
 ### attempt 执行与终止
 
@@ -594,6 +599,7 @@ refreshModels(provider, { signal? }):
 - **图片字节在本包之外解析。** `ImageBlock` 可以携带附件引用，但适配器只接受内联形状；通过 `ctx.attachments.read()` 解析引用是 `@new-harness/loop` 的职责。按请求的图片预算（token 优先、字节兜底）与 offload 也属于 `@new-harness/loop`，不在本包。
 - **文件块从不变成字节。** `FileBlock` 只携带引用；loop 与适配器把它映射成 `[file <name|id>]` 文本。本包不读、不切分、不上传文件字节，也不从文档里抽取文本。
 - **回复图片只走流。** `StreamEvent` 可以带 `image` 事件，但 `ChatReply` 没有图片字段，`call()` 会忽略它们。保存、寻址与回放回复图片属于 `@new-harness/loop`（经 `ctx.attachments`）。provider 给出的非 base64 图片来源报 `PROVIDER_ERROR`，不会静默丢掉。
+- **推理只随终止事件返回。** 在 `done` 之前失败的流不带推理，`ChatReply` 没有推理字段，所以 `call()` 丢掉 `done.reasoning`。把 assistant 推理回放给 provider 由适配器负责：Anthropic 只发带 signature 的块、且只在本次请求开启 thinking 时发；OpenAI 兼容适配器从不回传推理。
 - **只有 user 消息真正发送图片。** 适配器原生发送 user 的 `image` 块；在 `system`、`assistant` 与 `tool` 上换成 `imagePlaceholderText()`（`[image <id>]` / `[image <mediaType>]`），而不是发送 base64。图片从不被悄悄丢掉。
 - **压缩预算只算文本。** 共用压缩包按文本字符计量；图片字节不计入预算，也不会被截断。
 - **发现缓存不是白名单。** 没出现在 `models` 里的模型仍原样转发给 provider；它在调用面受什么校验取决于适配器的 `resolveModel` 钩子，`resolveModel()` 对它返回 `undefined`。
@@ -620,7 +626,7 @@ refreshModels(provider, { signal? }):
 <summary>维护者的工作上下文——点击展开</summary>
 
 - `npm run check`——TypeScript 加导出 JSDoc 门禁（以及 client workspace 检查）；`LlmRegistry`、`LlmError`、`LlmProviderError`、每个导出类型与四个消息构造器都写了 JSDoc，公开方法为每个参数和返回值都写了 `@param`/`@returns`。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包四十四条只用脚本化 provider，没有一条测试需要 key 或网络。策略与计时的用例继承 `LlmRegistry` 注入假时钟与记录式 `wait`，所以没有测试真的睡一次退避、60 秒窗口或一次计时测量。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包四十五条只用脚本化 provider，没有一条测试需要 key 或网络。策略与计时的用例继承 `LlmRegistry` 注入假时钟与记录式 `wait`，所以没有测试真的睡一次退避、60 秒窗口或一次计时测量。
 - `package.json` 只导出 `.` → `src/index.ts`；`cordis` 是唯一的 peer dependency，本包不 import 别的包。
 - 校验被刻意收得很窄：点明失败的那个字段就停，因为一个去猜模型语义的注册表得跟着每个 provider 一起改。发现缓存遵守同一条规则——只查结构，不发明厂商事实；策略校验同样只查结构：次数、延迟、id 与上限。
 - 六个错误码让失败原因可区分：请求笔误是 `LLM_INVALID_REQUEST`，参数/配置/策略值不合法是对应的 config 码，“注册了但没配置成功”的 provider 报 `LLM_PROVIDER_CONFIG`，而没有探测函数的 provider 报 `LLM_DISCOVERY_UNSUPPORTED`，不是笼统失败。

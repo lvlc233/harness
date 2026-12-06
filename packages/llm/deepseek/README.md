@@ -137,6 +137,8 @@ authorization: Bearer <api key>
 | `tools` | `[{ type: 'function', function: { name, description, parameters } }]`; the field is omitted when the list is empty |
 | `maxTokens` / `temperature` / `reasoningEffort` / `stop` | `max_tokens` / `temperature` / `reasoning_effort` / `stop`; each field is omitted when unset |
 
+Assistant `reasoning` blocks from history are dropped: the compatible wire has no reasoning field to replay them in. `delta.reasoning_content` from the response is the reverse direction and is accumulated into `done.reasoning`.
+
 ### What comes back
 
 ```text
@@ -144,11 +146,12 @@ const provider = createDeepSeekProvider() // reads DEEPSEEK_API_KEY
 for await (const event of provider.stream(request, controller.signal)) {
   if (event.type === 'text-delta') process.stdout.write(event.text)
   else if (event.type === 'tool-call') console.log(event.callId, event.name, event.arguments)
-  else console.log(event.finishReason, event.usage)
+  else console.log(event.finishReason, event.usage, event.reasoning)
 }
 ```
 
 - A `text-delta` is yielded for each non-empty `choices[0].delta.content` as soon as its chunk arrives.
+- `choices[0].delta.reasoning_content` is accumulated in arrival order and attached to `done` as one `{ type: 'reasoning', text }` block (no signature); it is not yielded as a separate event.
 - Tool-call fragments are keyed by `delta.index`; `id` and `function.name` arrive on the first fragment and `function.arguments` accumulates across fragments. Every assembled call is yielded after the SSE stream ends, in index order, before `done`.
 - `finish_reason` maps `tool_calls` to `tool-calls`, `length` to `length`, and anything else to `stop`.
 - `usage` is taken from the last chunk that carries a non-null `usage`; a missing `prompt_tokens` or `completion_tokens` counts as `0`.
@@ -197,9 +200,9 @@ ChatRequest
   -> toWireMessage() per message, toWireTool() per tool, max_tokens/temperature/reasoning_effort/stop when set
   -> POST {baseUrl}/chat/completions   (stream: true, stream_options.include_usage)
   -> sseData(): split on blank lines, strip \r, keep data: payloads, join multi-line data
-  -> per chunk: usage, content delta, tool_calls deltas keyed by index, finish_reason
+  -> per chunk: usage, content delta, reasoning_content, tool_calls deltas keyed by index, finish_reason
   -> buffered tool-call events, sorted by index
-  -> done { finishReason, usage? }
+  -> done { finishReason, usage?, reasoning? }
 ```
 
 The body is built once per call; nothing is cached between calls and no connection is held.
@@ -279,7 +282,7 @@ These are current constraints of the adapter, not a task backlog.
 - **Tool calls are buffered.** They are yielded only after the last SSE chunk, because their arguments accumulate across fragments; a UI cannot show arguments streaming in.
 - **One choice only.** `choices[0]` is read and `n` is never sent; extra choices would be ignored.
 - **Finish reasons collapse.** Only `tool_calls` and `length` survive; every other value, including vendor-specific ones such as a content filter, becomes `stop`.
-- **No reasoning output mapping.** `reasoningEffort` is forwarded as `reasoning_effort`, but reasoning or thinking content in a returned chunk is not mapped to any event.
+- **Reasoning output is mapped in one direction only.** Response `reasoning_content` is accumulated into `done.reasoning`, but assistant reasoning blocks are never sent back, so a reasoning model replays only its text and tool calls.
 - **The descriptor declares no model facts.** `deepseekDescriptor` has no catalog and no `resolveModel` hook, so `prepareCall()` cannot validate a `reasoningEffort` or cap `maxTokens`; the endpoint's discovered list is display metadata only.
 - **The cache is not a whitelist.** A model absent from the discovered catalog is still forwarded unchanged, and `resolveModel()` returns `undefined` for it.
 - **Discovery does not feed the call face.** `probeDeepSeekModelsFromConfig()` returns what the endpoint reports and the registry caches it, but there is no hook that turns it into call-time capabilities; an adapter that wants that adds a `resolveModel` hook of its own.

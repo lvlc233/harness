@@ -22,6 +22,7 @@ import type {
   LlmProviderDescriptor,
   LlmRole,
   LlmUsage,
+  ReasoningBlock,
   StreamEvent,
   ToolSchema,
 } from '@new-harness/llm'
@@ -192,6 +193,7 @@ function parseModelList(payload: unknown): readonly LlmModelInfo[] {
 /** Anthropic 的 content block。 */
 type WireBlock =
   | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'thinking'; readonly thinking: string; readonly signature?: string }
   | {
     readonly type: 'image'
     readonly source: { readonly type: 'base64'; readonly media_type: string; readonly data: string }
@@ -217,6 +219,8 @@ interface WireEvent {
     readonly type?: string
     readonly id?: string
     readonly name?: string
+    /** `thinking` 块的起始正文；通常为空，正文由 `thinking_delta` 追加。 */
+    readonly thinking?: string
     /** `image` 块的字节来源；只支持 base64。 */
     readonly source?: {
       readonly type?: string
@@ -227,6 +231,8 @@ interface WireEvent {
   readonly delta?: {
     readonly type?: string
     readonly text?: string
+    readonly thinking?: string
+    readonly signature?: string
     readonly partial_json?: string
     readonly stop_reason?: string | null
   }
@@ -269,6 +275,14 @@ function textContent(content: LlmContent, role: LlmRole): string {
       text += filePlaceholderText(block)
       continue
     }
+    if (block.type === 'reasoning') {
+      // 推理不是正文：assistant 的推理由 toWire() 单独映射成 thinking 块，
+      // 其它角色出现它说明历史拼错了。
+      if (role !== 'assistant') {
+        throw invalidContent(`reasoning content is only valid on role="assistant", got role="${role}"`)
+      }
+      continue
+    }
     throw invalidContent(`${(block as { type: string }).type} content is not supported on role="${role}"`)
   }
   return text
@@ -307,11 +321,36 @@ function toWireBlocks(blocks: readonly ContentBlock[], role: LlmRole): WireBlock
 }
 
 /**
+ * 取出 assistant 正文里可以回放给 Anthropic 的推理块。
+ *
+ * 只有本次请求开启 thinking 时才能回放：API 要求开了 thinking 的对话里，
+ * assistant 的 thinking 块必须带 signature 且排在正文与 tool_use 之前。没有
+ * signature 的块、或本次请求没开 thinking 时一律跳过，避免 API 拒绝。
+ * @param content - assistant 消息正文。
+ * @param includeThinking - 本次请求是否开启了 thinking。
+ * @returns 排在 assistant 消息最前面的 thinking 块。
+ */
+function thinkingBlocksOf(content: LlmContent, includeThinking: boolean): WireBlock[] {
+  if (!includeThinking || typeof content === 'string') return []
+  const blocks: WireBlock[] = []
+  for (const block of content) {
+    if (block.type !== 'reasoning') continue
+    if (block.signature === undefined || block.signature === '') continue
+    blocks.push({ type: 'thinking', thinking: block.text, signature: block.signature })
+  }
+  return blocks
+}
+
+/**
  * 把本地消息转成 Anthropic 的 system 与 messages。
  * @param messages - 本地消息。
+ * @param includeThinking - 本次请求是否开启 thinking；开启时回放带 signature 的推理块。
  * @returns system 文本与 wire 消息。
  */
-function toWire(messages: readonly LlmMessage[]): { system: string; messages: WireMessage[] } {
+function toWire(
+  messages: readonly LlmMessage[],
+  includeThinking: boolean,
+): { system: string; messages: WireMessage[] } {
   const system: string[] = []
   const wire: WireMessage[] = []
   for (const message of messages) {
@@ -336,7 +375,8 @@ function toWire(messages: readonly LlmMessage[]): { system: string; messages: Wi
     }
     if (message.role === 'assistant') {
       const text = textContent(message.content, message.role)
-      const blocks: WireBlock[] = []
+      // 顺序由 API 决定：thinking 块在前，正文其次，tool_use 最后。
+      const blocks: WireBlock[] = thinkingBlocksOf(message.content, includeThinking)
       if (text.length > 0) blocks.push({ type: 'text', text })
       for (const call of message.toolCalls ?? []) {
         let input: unknown = {}
@@ -449,10 +489,11 @@ export class AnthropicProvider implements LlmProvider {
       )
     }
     const doFetch = this.#fetch ?? fetch
-    const { system, messages } = toWire(request.messages)
     const maxTokens = request.maxTokens ?? DEFAULT_MAX_TOKENS
     // reasoningEffort 只在能翻成 thinking budget 时映射；其它力度保持原行为。
     const thinking = thinkingFor(request, maxTokens)
+    // 先算出本次是否开启 thinking：只有这时才回放带 signature 的推理块。
+    const { system, messages } = toWire(request.messages, thinking !== undefined)
     let response: Response
     try {
       response = await doFetch(`${this.#baseUrl}/v1/messages`, {
@@ -497,6 +538,8 @@ export class AnthropicProvider implements LlmProvider {
     }
 
     const calls = new Map<number, { callId: string; name: string; arguments: string }>()
+    // 进行中的 thinking 块：正文与 signature 都按 index 累积，流结束时随 done 整块交出。
+    const thoughts = new Map<number, { text: string; signature?: string }>()
     let finishReason: FinishReason | undefined
     let usage: LlmUsage | undefined
 
@@ -527,6 +570,11 @@ export class AnthropicProvider implements LlmProvider {
             arguments: '',
           })
         }
+        if (event.content_block?.type === 'thinking') {
+          thoughts.set(event.index, {
+            text: typeof event.content_block.thinking === 'string' ? event.content_block.thinking : '',
+          })
+        }
         // 回复里出现 image 块时发 image 事件；只接受 base64 source，url source
         // 需要额外抓取，不属于适配器职责，显式报错而不是静默丢掉图片。
         if (event.content_block?.type === 'image') {
@@ -548,6 +596,18 @@ export class AnthropicProvider implements LlmProvider {
       if (event.type === 'content_block_delta') {
         if (event.delta?.type === 'text_delta' && typeof event.delta.text === 'string' && event.delta.text !== '') {
           yield { type: 'text-delta', text: event.delta.text }
+        }
+        if (event.delta?.type === 'thinking_delta' && event.index !== undefined) {
+          const current = thoughts.get(event.index)
+          if (current !== undefined && typeof event.delta.thinking === 'string') {
+            current.text += event.delta.thinking
+          }
+        }
+        if (event.delta?.type === 'signature_delta' && event.index !== undefined) {
+          const current = thoughts.get(event.index)
+          if (current !== undefined && typeof event.delta.signature === 'string' && event.delta.signature !== '') {
+            current.signature = event.delta.signature
+          }
         }
         if (event.delta?.type === 'input_json_delta' && event.index !== undefined) {
           const current = calls.get(event.index)
@@ -576,7 +636,21 @@ export class AnthropicProvider implements LlmProvider {
     for (const call of [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => call)) {
       yield { type: 'tool-call', callId: call.callId, name: call.name, arguments: call.arguments }
     }
-    yield { type: 'done', finishReason, ...(usage === undefined ? {} : { usage }) }
+    // 推理块按 content block 的 index 顺序作为完整块随 done 交出；空块与正文一样不写。
+    const reasoning: ReasoningBlock[] = [...thoughts.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([, thought]): ReasoningBlock => ({
+        type: 'reasoning',
+        text: thought.text,
+        ...(thought.signature === undefined ? {} : { signature: thought.signature }),
+      }))
+      .filter((block) => block.text !== '')
+    yield {
+      type: 'done',
+      finishReason,
+      ...(usage === undefined ? {} : { usage }),
+      ...(reasoning.length === 0 ? {} : { reasoning }),
+    }
   }
 }
 

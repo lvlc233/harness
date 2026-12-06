@@ -2,7 +2,8 @@
  * LLM 请求正文的形状：附件引用、图片块与文件块的最小结构，取内联图片字节，
  * 以及把图片/文件换成确定性文本占位。
  *
- * 只拦形状，不判语义：哪种角色能带图、某个端点接不接受图片由适配器决定。
+ * 只拦形状，不判语义：哪种角色能带图、某个端点接不接受图片由适配器决定；
+ * 唯一按角色拦的是推理块——它只属于 assistant 历史。
  * 形状词汇在 `types.ts`。
  *
  * @module @new-harness/llm/content
@@ -97,6 +98,17 @@ export function assertValidContent(role: string, content: unknown, resolved = fa
   for (const block of content as readonly Record<string, unknown>[]) {
     if (block?.type === 'text') {
       if (typeof block.text !== 'string') invalid('text blocks require a string text')
+      continue
+    }
+    if (block?.type === 'reasoning') {
+      // 推理块只属于 assistant 历史；其它角色出现它说明调用方拼错了历史。
+      if (role !== 'assistant') {
+        invalid(`reasoning blocks are only valid on role="assistant", got role="${role}"`)
+      }
+      if (!isNonEmptyString(block.text)) invalid('reasoning blocks require a non-empty text')
+      if (block.signature !== undefined && !isNonEmptyString(block.signature)) {
+        invalid('reasoning block signature must be a non-empty string when present')
+      }
       continue
     }
     if (block?.type === 'image') {

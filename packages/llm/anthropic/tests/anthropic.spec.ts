@@ -679,6 +679,80 @@ test('19) descriptor 暴露端点探测；目录只能由发现填充', () => {
   assert.equal(anthropicDescriptor.resolveModel, undefined, '内置适配器不声明能力钩子')
 })
 
+test('24) thinking_delta 与 signature_delta 聚合成完整推理块，随 done 事件返回', async () => {
+  const provider = createAnthropicProvider({
+    apiKey: 'k',
+    fetch: (async () => sse([
+      { type: 'message_start', message: { usage: { input_tokens: 1, output_tokens: 0 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '先看' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: '文件' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig-1' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: '答案' } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+      { type: 'message_stop' },
+    ])) as typeof fetch,
+  })
+  const events = []
+  for await (const event of provider.stream(request([{ role: 'user', content: 'hi' }]))) events.push(event)
+  assert.deepEqual(events.filter((event) => event.type === 'text-delta'), [
+    { type: 'text-delta', text: '答案' },
+  ])
+  assert.deepEqual(events.at(-1), {
+    type: 'done',
+    finishReason: 'stop',
+    usage: { inputTokens: 1, outputTokens: 0 },
+    reasoning: [{ type: 'reasoning', text: '先看文件', signature: 'sig-1' }],
+  })
+})
+
+test('25) 回放 thinking：仅在本次开启 thinking 时按 thinking→text→tool_use 顺序回传，跳过无 signature 的块', async () => {
+  const messages: ChatRequest['messages'] = [
+    { role: 'user', content: 'hi' },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'reasoning', text: '推理', signature: 'sig-1' },
+        { type: 'reasoning', text: '没签名' },
+        { type: 'text', text: '答复' },
+      ],
+      toolCalls: [{ callId: 'c1', name: 'read', arguments: '{"path":"a"}' }],
+    },
+    { role: 'tool', toolCallId: 'c1', content: 'r' },
+  ]
+
+  const thinking: Captured = {}
+  await drain(
+    createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(thinking) }),
+    { messages, reasoningEffort: 'low', maxTokens: 4_096 },
+  )
+  const thinkingWire = thinking.body?.messages as Array<{ role: string; content: unknown }>
+  assert.deepEqual(thinkingWire[1], {
+    role: 'assistant',
+    content: [
+      { type: 'thinking', thinking: '推理', signature: 'sig-1' },
+      { type: 'text', text: '答复' },
+      { type: 'tool_use', id: 'c1', name: 'read', input: { path: 'a' } },
+    ],
+  })
+
+  // 本次请求没有开启 thinking：所有 reasoning 块都不回传，wire 形状回到 text + tool_use。
+  const plain: Captured = {}
+  await drain(
+    createAnthropicProvider({ apiKey: 'k', fetch: capturingFetch(plain) }),
+    { messages },
+  )
+  const plainWire = plain.body?.messages as Array<{ role: string; content: unknown }>
+  assert.deepEqual(plainWire[1], {
+    role: 'assistant',
+    content: [
+      { type: 'text', text: '答复' },
+      { type: 'tool_use', id: 'c1', name: 'read', input: { path: 'a' } },
+    ],
+  })
+})
+
 test('23) 回复里的 image 块发 image 事件；非 base64 source 报 PROVIDER_ERROR', async () => {
   const provider = createAnthropicProvider({
     apiKey: 'k',

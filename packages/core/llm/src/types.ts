@@ -76,11 +76,36 @@ export interface FileBlock {
   readonly attachment: FileAttachmentRef
 }
 
-/** 一条消息里的内容块：文本、图片与文件。 */
-export type ContentBlock = TextBlock | ImageBlock | FileBlock
+/**
+ * 一段模型推理内容（Anthropic thinking / OpenAI reasoning_content）。
+ *
+ * 只属于 assistant 历史：它记录模型在回复前给出的推理，不是给用户的正文。
+ * `signature` 是 provider 为回放签发的凭据（Anthropic 的 signature）；没有它
+ * 的块不能回传给要求签名的协议。
+ */
+export interface ReasoningBlock {
+  /** 块类型判别字段。 */
+  readonly type: 'reasoning'
+  /** 推理正文。 */
+  readonly text: string
+  /** provider 签发的回放凭据；没有时省略。 */
+  readonly signature?: string
+}
 
-/** 解析后的内容块：user 图片已内联；tool/assistant 图片仍可带引用交给适配器映射占位。 */
-export type ResolvedContentBlock = TextBlock | ResolvedImageBlock | AttachmentImageBlock | FileBlock
+/** 一条消息里的内容块：文本、推理、图片与文件。 */
+export type ContentBlock = TextBlock | ReasoningBlock | ImageBlock | FileBlock
+
+/**
+ * 解析后的内容块：user 图片已内联；tool/assistant 图片仍可带引用交给适配器映射占位。
+ *
+ * 推理块只出现在 assistant 历史里，与图片解析无关。
+ */
+export type ResolvedContentBlock =
+  | TextBlock
+  | ReasoningBlock
+  | ResolvedImageBlock
+  | AttachmentImageBlock
+  | FileBlock
 
 /**
  * 消息正文：纯文本字符串，或内容块数组。
@@ -198,7 +223,8 @@ export type LlmProviderFailureCode = Exclude<LlmFailureCode, 'ABORTED'>
  *
  * 每次调用必然以且仅以一个终止事件结束：成功是 `done`，失败是 `error`，
  * 取消是 `aborted`。终止事件之前的 `text-delta` 按到达顺序拼成回复正文，
- * `tool-call` 按到达顺序收集；终止事件之后的事件一律不算数。
+ * `tool-call` 按到达顺序收集；推理内容作为完整块挂在 `done.reasoning` 上。
+ * 终止事件之后的事件一律不算数。
  */
 export type StreamEvent =
   | { readonly type: 'text-delta'; readonly text: string }
@@ -217,7 +243,19 @@ export type StreamEvent =
     /** 标准 base64 字节；不带 `data:` 前缀。 */
     readonly data: string
   }
-  | { readonly type: 'done'; readonly finishReason: FinishReason; readonly usage?: LlmUsage }
+  | {
+    readonly type: 'done'
+    readonly finishReason: FinishReason
+    readonly usage?: LlmUsage
+    /**
+     * provider 在本次回复里带回的完整推理块，按到达顺序；没有推理内容时省略。
+     *
+     * 推理块自带可选 signature，`@new-harness/loop` 消费流时把它写进
+     * `assistant/message.blocks`，下一轮请求再从 assistant 历史回放。`call()`
+     * 的聚合回复不含推理内容，忽略这个字段。
+     */
+    readonly reasoning?: readonly ReasoningBlock[]
+  }
   | {
     readonly type: 'error'
     readonly code: LlmProviderFailureCode

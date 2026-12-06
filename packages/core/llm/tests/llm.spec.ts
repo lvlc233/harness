@@ -1880,3 +1880,53 @@ test('43) 消息构造器：最小形状校验、深拷贝并冻结、可选字�
   assert.throws(() => userMessage([]), /content blocks must not be empty/)
 })
 
+test('44) reasoning 块只允许 assistant 历史；done.reasoning 随终止事件返回，call 忽略它', async () => {
+  const ctx = await boot()
+  const reasoning = [
+    { type: 'reasoning' as const, text: 'think', signature: 'sig' },
+    { type: 'reasoning' as const, text: 'more' },
+  ]
+  const steps: Step[] = [text('answer'), { type: 'done', finishReason: 'stop', reasoning }]
+  ctx.llm.register('stub', () => scripted(steps))
+
+  assert.deepEqual(await collect(ctx.llm.stream(chatRequest())), steps)
+
+  // 聚合回复只有正文与工具调用：done.reasoning 被忽略，不报错也不聚合。
+  assert.deepEqual(await ctx.llm.call(chatRequest()), {
+    text: 'answer',
+    toolCalls: [],
+    finishReason: 'stop',
+  })
+
+  // assistant 历史可以带推理块；signature 可选。
+  const accepted = chatRequest({
+    messages: [
+      { role: 'user', content: 'hi' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'reasoning', text: 'think' },
+          { type: 'text', text: 'answer' },
+        ],
+      },
+    ],
+  })
+  assert.equal((await ctx.llm.call(accepted)).text, 'answer')
+
+  // 其它角色带推理块、推理正文为空、signature 为空串都是 LLM_INVALID_REQUEST。
+  const bad: ChatRequest[] = [
+    chatRequest({ messages: [{ role: 'user', content: [{ type: 'reasoning', text: 'x' }] as never }] }),
+    chatRequest({ messages: [{ role: 'system', content: [{ type: 'reasoning', text: 'x' }] as never }] }),
+    chatRequest({
+      messages: [{ role: 'tool', toolCallId: 'c1', content: [{ type: 'reasoning', text: 'x' }] as never }],
+    }),
+    chatRequest({ messages: [{ role: 'assistant', content: [{ type: 'reasoning', text: '' }] as never }] }),
+    chatRequest({
+      messages: [{ role: 'assistant', content: [{ type: 'reasoning', text: 'x', signature: '' }] as never }],
+    }),
+  ]
+  for (const request of bad) {
+    assert.throws(() => ctx.llm.stream(request), llmError('LLM_INVALID_REQUEST'))
+  }
+})
+

@@ -110,7 +110,7 @@ const models = await ctx.llm.refreshModels('anthropic')
 
 ## Understand the implementation
 
-请求带 `x-api-key` 与 `anthropic-version`，`max_tokens` 默认 4096，工具用 `input_schema`。`stop` 只在调用方给出时作为 `stop_sequences` 转发。SSE 事件逐行读取：`message_start` 给输入 usage，`content_block_delta` 产出文本或累积工具 JSON，`message_delta` 给 `stop_reason` 与输出 usage，流必须以结束原因收尾。结束原因映射 `tool_use`→`tool-calls`、`max_tokens`→`length`、其余→`stop`。`reasoningEffort` 不写成臆造的 `reasoning_effort` 字段，而是翻成 Messages API 的 `thinking` block：`low`/`medium`/`high`/`max` 对应预算 2048/4096/8192/16384，预算会收敛到 `max_tokens` 以下（低于 API 下限 1024 时整个不映射），表里没有的力度（例如 `off`）同样不映射。开启 thinking 时请求体省略 `temperature`，因为开启 thinking 时 API 只接受 1；其余情况 `temperature` 原样透传。`anthropicDescriptor` 与 `createAnthropicProviderFromConfig()` 只解析 base URL 与 key 来源，再调用 `createAnthropicProvider()`，因此按描述挂载与直接构造共用一份 wire 实现。
+请求带 `x-api-key` 与 `anthropic-version`，`max_tokens` 默认 4096，工具用 `input_schema`。`stop` 只在调用方给出时作为 `stop_sequences` 转发。SSE 事件逐行读取：`message_start` 给输入 usage，`content_block_delta` 产出文本或累积工具 JSON，`message_delta` 给 `stop_reason` 与输出 usage，流必须以结束原因收尾。结束原因映射 `tool_use`→`tool-calls`、`max_tokens`→`length`、其余→`stop`。`reasoningEffort` 不写成臆造的 `reasoning_effort` 字段，而是翻成 Messages API 的 `thinking` block：`low`/`medium`/`high`/`max` 对应预算 2048/4096/8192/16384，预算会收敛到 `max_tokens` 以下（低于 API 下限 1024 时整个不映射），表里没有的力度（例如 `off`）同样不映射。thinking 增量按内容块累积——`thinking_delta` 追加正文，`signature_delta` 记录 signature——完成的块挂在 `done` 事件上作为 `reasoning` 返回。回放是反向映射：assistant 历史里的 `reasoning` 块按 `thinking` 块放在文本与 `tool_use` 之前，但只在本次请求开启 thinking、且块带 signature 时回传；没有 signature 的块跳过。开启 thinking 时请求体省略 `temperature`，因为开启 thinking 时 API 只接受 1；其余情况 `temperature` 原样透传。`anthropicDescriptor` 与 `createAnthropicProviderFromConfig()` 只解析 base URL 与 key 来源，再调用 `createAnthropicProvider()`，因此按描述挂载与直接构造共用一份 wire 实现。
 
 `httpFailure(status, detail)` 把 HTTP 状态变成失败码，`streamFailure(type, message)` 分类流内 `error` 事件（`authentication_error`、`rate_limit_error`、`request_too_large`、`invalid_request_error`），认不出的归 `PROVIDER_ERROR`。`probeAnthropicModels()` 只与聊天路径共享分类：它发 `GET /v1/models`、没有请求体、只解析 id 与显示名。
 
@@ -124,7 +124,7 @@ const models = await ctx.llm.refreshModels('anthropic')
 
 ### What the model sees
 
-相同的 prompt 与工具 schema，被翻译成 Anthropic 消息格式。工具结果是 `tool_result` block。
+相同的 prompt 与工具 schema，被翻译成 Anthropic 消息格式。工具结果是 `tool_result` block。历史里的 assistant `reasoning` 块在本次请求开启 thinking 且块带 signature 时，按 `thinking` 块放在文本与 `tool_use` 之前回放。
 
 ### Token effect
 
@@ -137,12 +137,12 @@ const models = await ctx.llm.refreshModels('anthropic')
 ## Known Limitations
 
 - **没有 prompt caching。** 不使用 `cache_control`。
-- **扩展思考只到请求层。** `reasoningEffort` 映射成 `thinking.budget_tokens`（low=2048、medium=4096、high=8192、max=16384，收敛到 `max_tokens` 以下；`off` 等未知力度不映射），但 thinking 增量不暴露成事件。开启 thinking 时不发 `temperature`，因为 API 只接受 1。
+- **扩展思考只在 `done` 上暴露。** `reasoningEffort` 映射成 `thinking.budget_tokens`（low=2048、medium=4096、high=8192、max=16384，收敛到 `max_tokens` 以下；`off` 等未知力度不映射），累积的 thinking 增量作为 `done.reasoning` 返回；回放时只在本次请求开启 thinking 时把带 signature 的块按 `thinking` 块发回。开启 thinking 时不发 `temperature`，因为 API 只接受 1。
 - **没有模型清单，也没有能力钩子。** `anthropicDescriptor` 既不声明 `models` 也不声明 `resolveModel`，所以 `prepareCall()` 无法校验 `reasoningEffort`、也无法限制 `maxTokens`；目录在刷新前是空的。
 - **发现只读 id 与显示名。** `/v1/models` 的其它字段被丢掉，注册表缓存这份列表，不把它变成调用时能力。
 - **发现结果不进调用面。** 想让调用面拿到事实，适配器得自己加 `resolveModel` 钩子。
 - **模型探测默认 10 秒超时。** `probeAnthropicModels()` 与 `probeAnthropicModelsFromConfig()` 默认给 `/v1/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
-- **没有 redacted thinking block。** 扩展思考通过预算请求，但 thinking/redacted block 不暴露。
+- **没有 redacted thinking block。** `redacted_thinking` 内容块不会被累积或回放，因此上一轮的加密推理会丢失。
 - **工具参数错误退化成 `{}`。** 历史里非法 JSON 变成空对象。
 - **图片是内联 base64，且只在 user 消息上。** `image` 块变成请求里的 base64 `image` source——没有上传、没有附件引用、没有请求字节预算——而 `user` 之外的角色带图片报 `INVALID_REQUEST`，不会被丢掉。文档仍然不映射。
 - **不重试、不限流。** `RATE_LIMIT` 只报告情况；要不要重试是调用方的事。

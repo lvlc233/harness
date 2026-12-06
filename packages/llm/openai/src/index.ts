@@ -153,6 +153,8 @@ interface WireChunk {
   readonly choices?: readonly {
     readonly delta?: {
       readonly content?: string | null | readonly WireDeltaPart[]
+      /** 部分兼容端点（DeepSeek 等）把推理正文放在这里；不回传 wire。 */
+      readonly reasoning_content?: string | null
       readonly tool_calls?: readonly {
         readonly index: number
         readonly id?: string
@@ -252,6 +254,14 @@ function textContent(content: LlmContent, role: LlmRole): string {
     }
     if (block.type === 'file') {
       text += filePlaceholderText(block)
+      continue
+    }
+    if (block.type === 'reasoning') {
+      // reasoning_content 不回传给兼容端点：assistant 历史里的推理块在这里丢掉，
+      // 其它角色出现它说明历史拼错了。
+      if (role !== 'assistant') {
+        throw invalidContent(`reasoning content is only valid on role="assistant", got role="${role}"`)
+      }
       continue
     }
     throw invalidContent(`${(block as { type: string }).type} content is not supported on role="${role}"`)
@@ -436,6 +446,8 @@ export class OpenAICompatibleProvider implements LlmProvider {
     }
 
     const calls = new Map<number, { callId: string; name: string; arguments: string }>()
+    // 推理正文按到达顺序累积成块；兼容端点只给文本、没有 signature。
+    let reasoningContent = ''
     let finishReason: FinishReason | undefined
     let usage: LlmUsage | undefined
 
@@ -458,6 +470,9 @@ export class OpenAICompatibleProvider implements LlmProvider {
       }
       const choice = chunk.choices?.[0]
       if (choice === undefined) continue
+      if (typeof choice.delta?.reasoning_content === 'string' && choice.delta.reasoning_content !== '') {
+        reasoningContent += choice.delta.reasoning_content
+      }
       const content = choice.delta?.content
       if (typeof content === 'string' && content !== '') {
         yield { type: 'text-delta', text: content }
@@ -492,7 +507,15 @@ export class OpenAICompatibleProvider implements LlmProvider {
     for (const call of [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => call)) {
       yield { type: 'tool-call', callId: call.callId, name: call.name, arguments: call.arguments }
     }
-    yield { type: 'done', finishReason, ...(usage === undefined ? {} : { usage }) }
+    // 推理内容作为完整块随 done 交出；没有内容时不写空块。
+    yield {
+      type: 'done',
+      finishReason,
+      ...(usage === undefined ? {} : { usage }),
+      ...(reasoningContent === ''
+        ? {}
+        : { reasoning: [{ type: 'reasoning' as const, text: reasoningContent }] }),
+    }
   }
 }
 
