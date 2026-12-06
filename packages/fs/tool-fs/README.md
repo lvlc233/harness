@@ -73,4 +73,4 @@ None.
 
 ## Dev Note
 
-The tools are a plain function, not a service: the bundle decides the working directory and when to unmount. Keeping them out of `agent`/`loop` means the same registry can host other tool sets later.
+The tools are a plain function, not a service: the bundle decides the working directory and when to unmount. Keeping them out of `agent`/`loop` means the same registry can host other tool sets.

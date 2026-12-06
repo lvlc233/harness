@@ -68,7 +68,7 @@ ctx.llm.configure('openai', {
 })
 ```
 
-The descriptor's `models` is empty on purpose: whatever `/chat/completions` endpoint the host points at decides which models exist, so the catalog only grows when the host lists ids through `config.models`. That catalog is the display face. The call face is the descriptor's `resolveModel` hook, which `prepareCall()` awaits for one exact model: it returns the merged entry (config models over the empty descriptor catalog) or `undefined` for a model it does not know. It is the seam to replace with a real listing/probe query later. Resolution order per call:
+The descriptor's `models` is empty on purpose: whatever `/chat/completions` endpoint the host points at decides which models exist, so the catalog only grows when the host lists ids through `config.models`. That catalog is the display face. The call face is the descriptor's `resolveModel` hook, which `prepareCall()` awaits for one exact model: it returns the merged entry (config models over the empty descriptor catalog) or `undefined` for a model it does not know. It is the seam to replace with a real listing/probe query. Resolution order per call:
 
 | Value | Order |
 |---|---|

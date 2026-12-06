@@ -71,7 +71,7 @@ dispose()
 
 **为什么两个存储。** record 是会话审计，天然按会话划分，但只有绑定会话的 agent 才有，无法作为每个 agent id（含子 agent 与假 id）可寻址的 inbox。journal 直接按 agent id 键控，并给出 inbox 需要的精确 offset 语义。代价是消息内容存了两份（journal + record 事件）；这个取舍是刻意的，写在 Known Limitations 里。
 
-**handle 可达性。** `ctx.agents.get(id)` 返回公开的 `Agent` 观察面；现行 runtime 在同一个对象上暴露 `handle`，服务按结构读它。未来 runtime 若隐藏它，注入不可用（`delivered: false`），但持久 inbox 路径照常工作——工具结果会如实告诉调用方走了哪条路径，而不是假装投递成功。
+**handle 可达性。** `ctx.agents.get(id)` 返回公开的 `Agent` 观察面；现行 runtime 在同一个对象上暴露 `handle`，服务按结构读它。若 runtime 隐藏它，注入不可用（`delivered: false`），但持久 inbox 路径照常工作——工具结果会如实告诉调用方走了哪条路径，而不是假装投递成功。
 
 **上限与错误。** 正文按码点计量，超过 `maxTextChars` 直接拒绝（不截断、不发一半）。inbox 单页默认 `inboxLimit`、硬上限 `maxInboxLimit`；offset/limit 必须是非负/正整数。未知目标、给自己发、跨树、广播没有父或没有兄弟、缺少 relation 服务、inbox 坏行，都带明确原因抛出。
 

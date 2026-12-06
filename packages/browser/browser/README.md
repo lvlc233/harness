@@ -75,4 +75,4 @@ None.
 
 ## Dev Note
 
-The seam exists so the tools and the CLI can be tested without a browser, and so a server-side browser provider can replace the local one later without touching either. The interface is deliberately small: only what `browser_open` and `browser_screenshot` need.
+The seam exists so the tools and the CLI can be tested without a browser, and so a server-side browser provider can replace the local one without touching either. The interface is deliberately small: only what `browser_open` and `browser_screenshot` need.

@@ -72,4 +72,4 @@ Changing old content invalidates the cached prefix from the first edited message
 
 ## Dev Note
 
-Compaction is a pure function so the loop and tests can call it without a service. A model-based summarizer can be added later as another function with the same signature.
+Compaction is a pure function so the loop and tests can call it without a service. A model-based summarizer uses the same signature as another function.

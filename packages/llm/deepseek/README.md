@@ -48,7 +48,7 @@ const reply = await ctx.llm.call({
 
 ### Mount it by descriptor
 
-`deepseekDescriptor` describes the provider without any secret: identity, settings key, env variable names, and a model catalog that lists only the two documented ids and their labels. It also carries a `resolveModel` hook: `prepareCall()` awaits it for one exact model and gets the merged answer (descriptor catalog overridden by `config.models`); the hook answers `undefined` for a model it does not know. That hook is the call face and is the seam to swap for a real listing/probe query later; the `models` catalog stays the display face for `/api/models` and UI listings. `createDeepSeekProviderFromConfig()` is the builder the registry calls once per request:
+`deepseekDescriptor` describes the provider without any secret: identity, settings key, env variable names, and a model catalog that lists only the two documented ids and their labels. It also carries a `resolveModel` hook: `prepareCall()` awaits it for one exact model and gets the merged answer (descriptor catalog overridden by `config.models`); the hook answers `undefined` for a model it does not know. That hook is the call face and is the seam to swap for a real listing/probe query; the `models` catalog stays the display face for `/api/models` and UI listings. `createDeepSeekProviderFromConfig()` is the builder the registry calls once per request:
 
 ```text
 import { deepseekDescriptor, createDeepSeekProviderFromConfig } from '@new-harness/llm-deepseek'

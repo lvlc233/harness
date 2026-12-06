@@ -71,4 +71,4 @@ None.
 
 ## Dev Note
 
-This package exists so `tool-fs` can be tested against an in-memory provider and later against a remote one. The interface is intentionally small: only what the current tools need.
+This package exists so `tool-fs` can be tested against an in-memory provider and a remote one. The interface is intentionally small: only what the current tools need.
