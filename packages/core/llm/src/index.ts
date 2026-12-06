@@ -20,9 +20,7 @@ import { LlmError, LlmProviderError } from './types.ts'
 import type {
   ChatReply,
   ChatRequest,
-  FileBlock,
   FinishReason,
-  ImageBlock,
   LlmAttemptReport,
   LlmCallControls,
   LlmCallOptions,
@@ -45,275 +43,15 @@ import type {
   ProviderFactory,
   ProviderId,
   ResolvedChatRequest,
-  ResolvedImageBlock,
   StreamEvent,
   ToolCall,
 } from './types.ts'
+import { isNonEmptyString } from './content.ts'
+import { MISSING_TERMINAL, abortedEvent, failureEvent, isAbort, providerFailure } from './failure.ts'
+import { assertValidControls, assertValidRequest, copyData, freezeData } from './request.ts'
 
 export * from './types.ts'
-
-/**
- * 递归复制普通 JSON 数据（数组与普通对象逐层复制）；遇到 `Date`、`Map`、
- * `Set`、类实例等非普通对象时按路径抛错，而不是把它们复制成 `{}`。
- *
- * @param value - 待复制的值。
- * @param path - 该值在请求中的位置，从 `'request'` 起，用于错误消息。
- * @returns 与输入同形、与输入不共享引用的深拷贝。
- */
-function copyData<T>(value: T, path: string = 'request'): T {
-  if (value === null || typeof value !== 'object') return value
-  if (Array.isArray(value)) {
-    return value.map((item: unknown, index: number) => copyData(item, `${path}[${index}]`)) as T
-  }
-  const prototype = Object.getPrototypeOf(value)
-  if (prototype !== Object.prototype && prototype !== null) {
-    const name: unknown = (prototype as { constructor?: { name?: unknown } }).constructor?.name
-    const label = typeof name === 'string' && name !== '' ? name : 'object'
-    throw new LlmError(
-      'LLM_INVALID_REQUEST',
-      `${path} is a ${label}; ChatRequest must be plain JSON data`,
-    )
-  }
-  const copy: Record<string, unknown> = {}
-  for (const [key, item] of Object.entries(value)) copy[key] = copyData(item, `${path}.${key}`)
-  return copy as T
-}
-
-/** 递归冻结普通数据，返回同一份引用。 */
-function freezeData<T>(value: T): T {
-  if (value === null || typeof value !== 'object') return value
-  for (const item of Object.values(value as Record<string, unknown>)) freezeData(item)
-  return Object.freeze(value as object) as T
-}
-
-/** 抛出一个带说明的 `LLM_INVALID_REQUEST`。 */
-function invalid(reason: string): never {
-  throw new LlmError('LLM_INVALID_REQUEST', `invalid chat request: ${reason}`)
-}
-
-/** 非空字符串（去掉首尾空白后仍非空）。 */
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim() !== ''
-}
-
-/** 停止序列：非空数组，且每个元素都是非空字符串。 */
-function isStopList(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.length > 0 && value.every((entry) => isNonEmptyString(entry))
-}
-
-/**
- * 判断一个附件引用是否具备最小形状；只拦明显笔误，不读存储。
- * @param value - 候选引用。
- * @returns 引用的 id/mediaType/sha256 非空且 size 为非负整数时为 true。
- */
-function isAttachmentRef(value: unknown): boolean {
-  if (value === null || typeof value !== 'object') return false
-  const ref = value as { id?: unknown; mediaType?: unknown; size?: unknown; sha256?: unknown }
-  return isNonEmptyString(ref.id)
-    && isNonEmptyString(ref.mediaType)
-    && isNonEmptyString(ref.sha256)
-    && typeof ref.size === 'number'
-    && Number.isInteger(ref.size)
-    && ref.size >= 0
-}
-
-/**
- * 判断一个文件引用是否具备最小形状；文件比图片多一个必需的非空展示名。
- * @param value - 候选引用。
- * @returns 引用形状完整且 name 为非空字符串时为 true。
- */
-function isFileAttachmentRef(value: unknown): boolean {
-  if (!isAttachmentRef(value)) return false
-  return isNonEmptyString((value as { name?: unknown }).name)
-}
-
-/**
- * 取出一张图片块里的内联字节。
- *
- * 适配器用它把「已解析的图片」和「还没解析的附件引用」在类型上分开：
- * 返回 undefined 表示这块必须由请求组装层先解析，adapter 不应直接发送。
- * @param block - 一条消息里的图片块。
- * @returns MIME 与 base64 字节；块只带附件引用时为 undefined。
- */
-export function inlineImageData(
-  block: ImageBlock | ResolvedImageBlock,
-): { readonly mediaType: string; readonly data: string } | undefined {
-  if (!('data' in block)) return undefined
-  return { mediaType: block.mediaType, data: block.data }
-}
-
-/**
- * 一张图片在不支持图片的角色（`tool`、`assistant` 等）上的确定性占位文本。
- *
- * tool 结果与 assistant 回复的 wire 形状只接受文本，图片不能塞 base64，也不能
- * 被悄悄丢掉：两者都换成同一形状的文本——带附件引用时是 `[image <id>]`，兼容
- * 的内联块没有稳定 id，用 `[image <mediaType>]`。user 消息不走这里，仍按各
- * 适配器的图片块映射发送。
- * @param block - 一条消息里的图片块。
- * @returns 交给模型的占位文本。
- */
-export function imagePlaceholderText(block: ImageBlock | ResolvedImageBlock): string {
-  return 'attachment' in block ? `[image ${block.attachment.id}]` : `[image ${block.mediaType}]`
-}
-
-/**
- * 一份文件块在任意角色上的确定性占位文本。
- *
- * 文件字节不进请求：user 消息由 `buildRequest()` 先换成本函数的文本，其它角色
- * 由适配器换；两处形状一致——带上引用时是 `[file <name>]`，没有展示名时退回
- * `[file <id>]`。这样日志里的引用能重建模型看到的文本。
- * @param block - 一条消息里的文件块。
- * @returns 交给模型的占位文本。
- */
-export function filePlaceholderText(block: FileBlock): string {
-  const label = isNonEmptyString(block.attachment.name) ? block.attachment.name : block.attachment.id
-  return `[file ${label}]`
-}
-
-/**
- * 校验一条消息的正文：字符串直接通过，块数组必须非空且每块形状合法。
- *
- * 只拦形状，不判语义：哪种角色能带图、某个端点接不接受图片由适配器决定。
- * @param role - 该消息的角色，用于错误消息。
- * @param content - 待校验的正文。
- */
-function assertValidContent(role: string, content: unknown, resolved = false): void {
-  if (typeof content === 'string') return
-  if (!Array.isArray(content)) {
-    invalid(`role="${role}" content must be a string or an array of content blocks`)
-  }
-  if (content.length === 0) invalid('content blocks must not be empty')
-  for (const block of content as readonly Record<string, unknown>[]) {
-    if (block?.type === 'text') {
-      if (typeof block.text !== 'string') invalid('text blocks require a string text')
-      continue
-    }
-    if (block?.type === 'image') {
-      if (resolved) {
-        if (isNonEmptyString(block.mediaType) && isNonEmptyString(block.data)) continue
-        if (role !== 'user' && isAttachmentRef(block.attachment)) continue
-        invalid('resolved image blocks require a non-empty mediaType and base64 data')
-      }
-      // 公共请求只接受附件引用；内联字节是组装层交给 provider 的边界形状。
-      if (isAttachmentRef(block.attachment)) continue
-      invalid('image blocks require an attachment reference')
-    }
-    if (block?.type === 'file') {
-      // 文件块只带附件引用；字节永远不进请求，适配器/组装层映射成文本占位。
-      if (isFileAttachmentRef(block.attachment)) continue
-      invalid('file blocks require a stored file attachment reference')
-    }
-    invalid(`unsupported content block type "${String(block?.type)}"`)
-  }
-}
-
-/** 校验请求的最小契约；只拦调用方笔误，不替 provider 判断模型语义。 */
-function assertValidRequest(request: ChatRequest, resolved = false): void {
-  if (!isNonEmptyString(request.route?.provider)) invalid('route.provider must be a non-empty string')
-  if (!isNonEmptyString(request.route?.model)) invalid('route.model must be a non-empty string')
-  if (!Array.isArray(request.messages) || request.messages.length === 0) {
-    invalid('messages must contain at least one message')
-  }
-  for (const message of request.messages) {
-    // 正文必填：字符串或非空内容块数组，形状不对时在到达 provider 前拦下。
-    assertValidContent(message.role, message.content, resolved)
-    // tool 结果必须能对回某次调用，否则 provider 无法把它接进对话。
-    if (message.role === 'tool' && !isNonEmptyString(message.toolCallId)) {
-      invalid('role="tool" messages require a non-empty toolCallId')
-    }
-    if (message.toolCalls !== undefined) {
-      if (message.role !== 'assistant') {
-        invalid('toolCalls are only valid on role="assistant" messages')
-      }
-      if (!Array.isArray(message.toolCalls)) invalid('toolCalls must be an array')
-      for (const call of message.toolCalls) {
-        if (!isNonEmptyString(call?.callId)) invalid('toolCalls[].callId must be a non-empty string')
-        if (!isNonEmptyString(call?.name)) invalid('toolCalls[].name must be a non-empty string')
-        if (typeof call?.arguments !== 'string') invalid('toolCalls[].arguments must be a string')
-      }
-    }
-  }
-  if (request.maxTokens !== undefined) {
-    if (!Number.isInteger(request.maxTokens) || request.maxTokens <= 0) {
-      invalid('maxTokens must be a positive integer')
-    }
-  }
-  if (request.temperature !== undefined) {
-    if (
-      typeof request.temperature !== 'number'
-      || !Number.isFinite(request.temperature)
-      || request.temperature < 0
-      || request.temperature > 2
-    ) {
-      invalid('temperature must be a number within [0,2]')
-    }
-  }
-  if (request.reasoningEffort !== undefined && !isNonEmptyString(request.reasoningEffort)) {
-    invalid('reasoningEffort must be a non-empty string')
-  }
-  if (request.stop !== undefined && !isStopList(request.stop)) {
-    invalid('stop must be a non-empty array of non-empty strings')
-  }
-}
-
-/** 把 provider 抛出的任意错误包成 `LLM_PROVIDER_FAILED`，保留原始说明与失败码。 */
-function providerFailure(route: ModelRoute, error: unknown): LlmError {
-  const detail = error instanceof Error ? error.message : String(error)
-  return new LlmError(
-    'LLM_PROVIDER_FAILED',
-    `provider "${route.provider}" failed: ${detail}`,
-    { code: 'PROVIDER_ERROR', message: detail },
-  )
-}
-
-/** 错误是否来自取消：信号已中止，或错误本身是 AbortError。 */
-function isAbort(error: unknown, signal: AbortSignal | undefined): boolean {
-  if (signal?.aborted === true) return true
-  return error instanceof Error && error.name === 'AbortError'
-}
-
-/** provider 失败时由注册表生成的终止事件形状。 */
-type FailureEvent = Extract<StreamEvent, { readonly type: 'error' | 'aborted' }>
-
-/**
- * 把 provider 抛出的错误翻译成终止事件。
- *
- * `LlmProviderError` 的码原样保留；其它错误归为 `PROVIDER_ERROR`，消息沿用
- * `provider "<id>" failed: <detail>` 的形状；取消优先判断，统一落成 `ABORTED`。
- * @param route - 本次调用的 route，用于消息里的 provider 名。
- * @param error - provider 抛出的错误。
- * @param signal - 调用方给的取消信号；已中止时按取消处理。
- * @returns 一条 `error` 或 `aborted` 终止事件。
- */
-function failureEvent(
-  route: ModelRoute,
-  error: unknown,
-  signal: AbortSignal | undefined,
-): FailureEvent {
-  const detail = error instanceof Error ? error.message : String(error)
-  if (isAbort(error, signal)) {
-    return Object.freeze({
-      type: 'aborted',
-      code: 'ABORTED',
-      message: `provider "${route.provider}" aborted: ${detail}`,
-    })
-  }
-  if (error instanceof LlmProviderError) {
-    return Object.freeze({ type: 'error', code: error.code, message: error.message })
-  }
-  return Object.freeze({
-    type: 'error',
-    code: 'PROVIDER_ERROR',
-    message: `provider "${route.provider}" failed: ${detail}`,
-  })
-}
-
-/** 没有终止事件时补上的合成错误。 */
-const MISSING_TERMINAL: FailureEvent = Object.freeze({
-  type: 'error',
-  code: 'PROVIDER_ERROR',
-  message: 'provider stream ended without a terminal event',
-})
+export { filePlaceholderText, imagePlaceholderText, inlineImageData } from './content.ts'
 
 /** 重试退避的默认基数（毫秒）。 */
 const DEFAULT_RETRY_BASE_DELAY_MS = 250
@@ -371,20 +109,6 @@ type AttemptOutcome =
 interface CallTrace {
   /** 按顺序尝试过的 `provider/model` 标签。 */
   readonly tried: string[]
-}
-
-/**
- * 构造一条取消终止事件。
- * @param route - 当前链位的 route，用于消息里的 provider 名。
- * @param detail - 取消的具体说明。
- * @returns 冻结的 `aborted` 终止事件。
- */
-function abortedEvent(route: ModelRoute, detail: string): StreamEvent {
-  return Object.freeze({
-    type: 'aborted',
-    code: 'ABORTED',
-    message: `provider "${route.provider}" aborted: ${detail}`,
-  })
 }
 
 /**
@@ -930,44 +654,6 @@ function configError(config: LlmProviderConfig): string | undefined {
     if (problem !== undefined) return problem
   }
   return undefined
-}
-
-/** 校验调用参数；失败抛 `LLM_INVALID_CALL_CONFIG`。 */
-function assertValidControls(controls: LlmCallControls | undefined): void {
-  if (controls === undefined) return
-  if (controls.reasoningEffort !== undefined && !isNonEmptyString(controls.reasoningEffort)) {
-    throw new LlmError(
-      'LLM_INVALID_CALL_CONFIG',
-      'invalid call config: reasoningEffort must be a non-empty string',
-    )
-  }
-  if (
-    controls.maxTokens !== undefined
-    && (!Number.isInteger(controls.maxTokens) || controls.maxTokens <= 0)
-  ) {
-    throw new LlmError(
-      'LLM_INVALID_CALL_CONFIG',
-      'invalid call config: maxTokens must be a positive integer',
-    )
-  }
-  if (
-    controls.temperature !== undefined
-    && (typeof controls.temperature !== 'number'
-      || !Number.isFinite(controls.temperature)
-      || controls.temperature < 0
-      || controls.temperature > 2)
-  ) {
-    throw new LlmError(
-      'LLM_INVALID_CALL_CONFIG',
-      'invalid call config: temperature must be a number within [0,2]',
-    )
-  }
-  if (controls.stop !== undefined && !isStopList(controls.stop)) {
-    throw new LlmError(
-      'LLM_INVALID_CALL_CONFIG',
-      'invalid call config: stop must be a non-empty array of non-empty strings',
-    )
-  }
 }
 
 /**
