@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/plugin",
-  "description": "Local plugin platform: content-hashed artifacts, transactional install/upgrade/remove, reproducible lockfile and registration-point tool/service permission checks",
+  "description": "Plugin platform: content-hashed artifacts, npm registry install via npm pack --ignore-scripts, transactional install/upgrade/remove, reproducible lockfile, recursive plugin dependencies and registration-point tool/service permission checks",
   "version": "0.0.0",
   "private": true,
   "type": "module",
