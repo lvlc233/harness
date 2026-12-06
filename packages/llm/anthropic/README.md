@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm-anthropic` implements the harness `LlmProvider` against Anthropic's `/v1/messages` streaming API. It splits system messages into the top-level `system` field, maps user content blocks to `text` and base64 `image` blocks, maps assistant tool calls to `tool_use` blocks, merges consecutive tool results into one user message, and turns `input_json_delta` chunks into complete `tool-call` events. Failures are thrown as `LlmProviderError` with a stable code — `MISSING_CREDENTIAL`, `AUTH`, `RATE_LIMIT`, `CONTEXT_WINDOW`, `INVALID_REQUEST`, or `PROVIDER_ERROR` — so the registry can turn them into a single `error` terminal event. For the registry's descriptor path it also exports `anthropicDescriptor` (identity, `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`, an empty model catalog because the endpoint decides the models, and a `probeModels` that asks `/v1/models`), `createAnthropicProviderFromConfig(input, options)`, and `probeAnthropicModels(options)` / `probeAnthropicModelsFromConfig(input, options)` for model discovery.
+`@new-harness/llm-anthropic` implements the harness `LlmProvider` against Anthropic's `/v1/messages` streaming API. It splits system messages into the top-level `system` field, maps user content blocks to `text` and base64 `image` blocks, maps assistant tool calls to `tool_use` blocks, merges consecutive tool results into one user message, and turns `input_json_delta` chunks into complete `tool-call` events. Failures are thrown as `LlmProviderError` with a stable code — `MISSING_CREDENTIAL`, `AUTH`, `RATE_LIMIT`, `CONTEXT_WINDOW`, `INVALID_REQUEST`, or `PROVIDER_ERROR` — so the registry can turn them into a single `error` terminal event. For the registry's descriptor path it also exports `anthropicDescriptor` (identity, `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`, no model list, and a `probeModels` that asks `/v1/models`), `createAnthropicProviderFromConfig(input, options)`, and `probeAnthropicModels(options)` / `probeAnthropicModelsFromConfig(input, options)` for model discovery.
 
 ## Table of Contents
 
@@ -67,11 +67,11 @@ ctx.llm.mountProvider(anthropicDescriptor, createAnthropicProviderFromConfig)
 ctx.llm.configure('anthropic', {
   baseURL: 'https://gateway.example/anthropic', // wins over ANTHROPIC_BASE_URL and the default
   apiKeyEnv: 'GATEWAY_ANTHROPIC_KEY',           // wins over ANTHROPIC_API_KEY
-  models: [{ id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' }],
 })
+await ctx.llm.refreshModels('anthropic')       // the catalog is empty before this line
 ```
 
-The descriptor's `models` is empty on purpose: the deployed endpoint decides which models exist, so the catalog only grows when the host lists ids through `config.models`. That catalog is the display face. The call face is the descriptor's `resolveModel` hook, which `prepareCall()` awaits for one exact model: it returns the merged entry (config models over the empty descriptor catalog) or `undefined` for a model it does not know, and it is the seam to replace with a real listing/probe query. Resolution order per call:
+The descriptor carries no model list on purpose: the deployed endpoint decides which models exist, and `refreshModels('anthropic')` caches what `probeModels` reports. The call face is separate: the descriptor declares no `resolveModel` hook, so `prepareCall()` passes controls through and provider configuration defaults apply — this adapter makes no vendor capability claims. Resolution order per call:
 
 | Value | Order |
 |---|---|
@@ -81,18 +81,18 @@ The descriptor's `models` is empty on purpose: the deployed endpoint decides whi
 
 `options.apiKey` and `options.fetch` exist so hosts and tests can pin a key or stay offline. `mountProvider()` / `configure()` validate the config; the builder does not repeat that check.
 
-### Discover the endpoint's models
+### Refresh the endpoint's model directory
 
-`anthropicDescriptor.probeModels` makes the provider discoverable through `ctx.llm.discoverModels('anthropic')`; the two exported functions are the same implementation for direct use:
+`anthropicDescriptor.probeModels` makes the provider refreshable through `ctx.llm.refreshModels('anthropic')`; the two exported functions are the same implementation for direct use:
 
 ```text
 import { probeAnthropicModelsFromConfig } from '@new-harness/llm-anthropic'
 
-const models = await ctx.llm.discoverModels('anthropic')
+const models = await ctx.llm.refreshModels('anthropic')
 // or: await probeAnthropicModelsFromConfig({ route: { provider: 'anthropic' }, config })
 ```
 
-The probe sends `GET {baseUrl}/v1/models` with `x-api-key` and `anthropic-version: 2023-06-01`, reads `data[].id`, and uses `display_name` as `label`. Base URL and key resolve exactly as they do for a chat call; failures use the same codes, so `--discover` can report `AUTH` or `MISSING_CREDENTIAL` per provider.
+The probe sends `GET {baseUrl}/v1/models` with `x-api-key` and `anthropic-version: 2023-06-01`, reads `data[].id`, and uses `display_name` as `label`. Base URL and key resolve exactly as they do for a chat call; the registry caches the structure-checked list, failures use the same codes (so `providers --refresh` can report `AUTH` or `MISSING_CREDENTIAL` per provider), and a failed refresh keeps the previous list and records `catalogError`.
 
 ### Failure codes
 
@@ -138,8 +138,9 @@ Anthropic caching is not requested; each turn sends the full prompt.
 
 - **No prompt caching.** No `cache_control` blocks.
 - **Extended thinking is request-only.** `reasoningEffort` maps to `thinking.budget_tokens` (low=2048, medium=4096, high=8192, max=16384, clamped below `max_tokens`; unknown ids such as `off` are not mapped), but thinking deltas are not surfaced as events. Enabling thinking also drops `temperature` from the body, because the API only accepts 1 while thinking is enabled.
-- **The catalog is empty by default.** `anthropicDescriptor.models` is `[]` because the endpoint decides the models; a host that wants `prepareCall()` validation lists ids (with any facts) through `config.models`, which the `resolveModel` hook reads. With no resolved capabilities there is no effort or `maxTokens` validation.
-- **Discovery reads ids and display names only.** Other fields from `/v1/models` are dropped, and discovered entries are returned to the caller rather than merged into the descriptor catalog or the `resolveModel` hook.
+- **No model list and no capability hook.** `anthropicDescriptor` declares neither `models` nor `resolveModel`, so `prepareCall()` cannot validate a `reasoningEffort` or cap `maxTokens`; the catalog is empty until refreshed.
+- **Discovery reads ids and display names only.** Other fields from `/v1/models` are dropped, and the registry caches that list without turning it into call-time capabilities.
+- **Discovery does not feed the call face.** An adapter that wants call-time facts must add its own `resolveModel` hook.
 - **Model discovery times out after 10s by default.** `probeAnthropicModels()` and `probeAnthropicModelsFromConfig()` pass an `AbortSignal.timeout` of 10 000 ms to the `/v1/models` request; `timeoutMs` overrides it. A timeout is `PROVIDER_ERROR`, while an external abort stays an `AbortError`. Streaming chat calls still have no deadline.
 - **No redacted thinking blocks.** Extended thinking is requested through a budget, but thinking/redacted blocks are not surfaced.
 - **Tool argument errors degrade to `{}`.** Invalid JSON from history becomes an empty object.

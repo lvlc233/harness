@@ -285,9 +285,10 @@ export interface LlmReasoningEffort {
 /**
  * 一个模型的元数据。
  *
- * 来源有两处：描述/配置里的展示目录，以及适配器在 `resolveModel` 钩子里
- * 给出的调用能力。所有字段都由声明方给出，注册表只做结构校验，不补数值、
- * 不猜默认；没有声明的东西就是未知，不在调用时替 provider 判断。
+ * 来源有两处：`refreshModels()` 从端点发现并缓存的目录项，以及适配器在
+ * `resolveModel` 钩子里给出的调用能力。所有字段都由声明方给出，注册表只做
+ * 结构校验，不补数值、不猜默认；没有声明的东西就是未知，不在调用时替
+ * provider 判断。
  */
 export interface LlmModelInfo {
   /** provider 理解的模型名，与 `route.model` 对应。 */
@@ -343,7 +344,7 @@ export interface LlmModelResolveInput {
    * 本次调用的取消信号。
    *
    * 适配器做网络查询（listing/探测）时必须监听它：调用方取消或超时后不再
-   * 继续等待，也不应把迟到的结果写回缓存。本地目录实现可以直接忽略。
+   * 继续等待，也不应把迟到的结果当作能力。同步返回能力的实现可以直接忽略。
    */
   readonly signal?: AbortSignal
 }
@@ -362,11 +363,12 @@ export type LlmModelResolver = (
 ) => Promise<LlmModelInfo | undefined>
 
 /**
- * provider 的静态描述：身份、环境变量名、展示用模型目录与能力钩子。
+ * provider 的静态描述：身份、环境变量名与能力/发现钩子。
  *
  * 描述里不含任何密钥，只放环境变量名；它由提供方的插件在挂载时给出。
- * `models` 是展示面（`/api/models` 与 UI 列目录）用的目录；调用面由
- * {@link LlmProviderDescriptor.resolveModel} 现场向适配器取精确能力。
+ * 描述里也没有模型清单：目录只有一个来源——`refreshModels()` 向端点发现后
+ * 缓存在注册表里。{@link LlmProviderDescriptor.resolveModel} 是另一条路径，
+ * 只服务调用面。
  */
 export interface LlmProviderDescriptor {
   /** provider 身份；与 `route.provider` 对应。 */
@@ -381,37 +383,33 @@ export interface LlmProviderDescriptor {
   readonly baseURLEnv?: readonly string[]
   /** 可提供 API key 的环境变量名，按顺序尝试；这里只有名字。 */
   readonly apiKeyEnv?: readonly string[]
-  /** 该 provider 声明的模型目录；只服务展示面，不参与 `prepareCall()` 的模型级校验。 */
-  readonly models?: readonly LlmModelInfo[]
   /**
    * 可选的调用能力钩子：给出某个精确模型时返回它的能力。
    *
    * `prepareCall()` 优先 await 它来决定 `maxTokens` 上限与 `reasoningEfforts`
    * 校验；省略它或它返回 undefined 时，该模型按「未列出」处理，不做模型级校验。
-   * 与 `models` 不同，这条路径属于调用面。
+   * 它不读发现缓存：这两条路径互不依赖。
    */
   readonly resolveModel?: LlmModelResolver
   /**
    * 可选的端点探测：向端点问它实际提供哪些模型。
    *
-   * 省略该字段表示这个 provider 不支持发现，注册表的 `discoverModels()`
+   * 省略该字段表示这个 provider 不支持发现，注册表的 `refreshModels()`
    * 会以 `LLM_DISCOVERY_UNSUPPORTED` 拒绝。
    */
   readonly probeModels?: LlmModelProbe
 }
 
-/** 调用方可覆盖的 provider 配置：端点、密钥来源、模型目录与生成参数默认值；不含密钥本身。 */
+/** 调用方可覆盖的 provider 配置：端点、密钥来源与生成参数默认值；不含密钥本身与模型清单。 */
 export interface LlmProviderConfig {
   /** 覆盖 baseURL；给出时必须以 `http://` 或 `https://` 开头。 */
   readonly baseURL?: string
   /** 覆盖 API key 的环境变量名；给出时必须是非空字符串。 */
   readonly apiKeyEnv?: string
-  /** 覆盖或追加模型目录；与描述里的目录按 `id` 合并。 */
-  readonly models?: readonly LlmModelInfo[]
   /**
    * 该 provider 的默认推理力度；请求未显式给出时由 `prepareCall()` 采用。
    *
-   * 给出时必须是非空字符串；是否可用仍由模型目录的 `reasoningEfforts` 校验。
+   * 给出时必须是非空字符串；是否可用仍由适配器返回的模型能力校验。
    */
   readonly reasoningEffort?: string
   /**
@@ -428,7 +426,7 @@ export interface LlmProviderConfig {
   readonly temperature?: number
 }
 
-/** `listProviders()` 返回的 provider 视图：描述、合并后的目录与配置状态。 */
+/** `listProviders()` 返回的 provider 视图：描述、发现缓存与配置状态。 */
 export interface LlmProviderInfo {
   /** provider 身份。 */
   readonly id: ProviderId
@@ -442,12 +440,18 @@ export interface LlmProviderInfo {
   readonly baseURLEnv?: string[]
   /** 可提供 API key 的环境变量名。 */
   readonly apiKeyEnv?: string[]
-  /** 描述与配置合并后的模型目录。 */
+  /** 最近一次成功发现并缓存的模型目录；没有成功刷新过时为空数组。 */
   readonly models: readonly LlmModelInfo[]
   /** 当前是否可用；配置校验失败时为 false。 */
   readonly configured: boolean
   /** 配置失败的原因；可用时省略。 */
   readonly error?: string
+  /**
+   * 最近一次发现失败的原因；那次失败之前的成功列表仍保留在 `models` 里。
+   *
+   * 没有失败过、或失败后重新刷新成功时省略。
+   */
+  readonly catalogError?: string
 }
 
 /** 一次调用可调的控制参数；由 `prepareCall()` 按 provider 默认值与适配器返回的模型能力校验。 */

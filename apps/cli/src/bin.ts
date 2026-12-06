@@ -111,7 +111,7 @@ async function latestSessionId(home: string): Promise<string | undefined> {
   return (await listSessions(home))[0]?.id
 }
 
-/** `providers` 子命令输出的一条 provider 报告；带 `--discover` 时多出探测结果。 */
+/** `providers` 子命令输出的一条 provider 报告；目录是最近一次发现的缓存。 */
 interface ProviderReport {
   /** provider 身份。 */
   readonly id: string
@@ -125,35 +125,28 @@ interface ProviderReport {
   readonly baseURLEnv?: readonly string[]
   /** 可提供 API key 的环境变量名。 */
   readonly apiKeyEnv?: readonly string[]
-  /** 静态模型目录。 */
-  readonly models: readonly { readonly id: string }[]
+  /** 发现缓存里的模型目录；没有成功刷新过时为空数组。 */
+  readonly models: readonly { readonly id: string; readonly label?: string }[]
   /** 当前配置是否可用。 */
   readonly configured: boolean
   /** 配置失败原因；可用时省略。 */
   readonly error?: string
-  /** `--discover` 成功时端点报告的模型 id。 */
-  readonly discovered?: string[]
-  /** `--discover` 失败时的稳定码与说明。 */
-  readonly discoverError?: { readonly code: string; readonly message: string }
+  /** 最近一次发现失败的原因；成功刷新或没有失败过时省略。 */
+  readonly catalogError?: string
 }
 
 /**
- * 把 `discoverModels()` 的失败压成可打印的 `{ code, message }`。
+ * 把一次目录刷新失败压成展示文本。
  *
- * 优先取 `LlmError.failure.code`（例如 `AUTH`、`MISSING_CREDENTIAL`），
- * 退回 `LlmError.code`（例如 `LLM_DISCOVERY_UNSUPPORTED`）。
- * @param error - 捕获到的错误。
- * @returns 稳定码与说明。
+ * 没有探测函数的 provider 只是不支持发现，不是目录失败，返回 undefined；
+ * 其余错误（配置被拒、端点失败、结果结构非法）都按目录失败展示。
+ * @param error - `refreshModels()` 抛出的错误。
+ * @returns 可打印的失败原因；不支持发现时为 undefined。
  */
-function discoveryErrorOf(error: unknown): { code: string; message: string } {
-  const record = error as { code?: unknown; failure?: { code?: unknown } } | null
-  const failureCode = record?.failure?.code
-  const code = typeof failureCode === 'string'
-    ? failureCode
-    : typeof record?.code === 'string'
-      ? record.code
-      : 'UNKNOWN'
-  return { code, message: describe(error) }
+function catalogFailureOf(error: unknown): string | undefined {
+  const record = error as { code?: unknown } | null
+  if (record?.code === 'LLM_DISCOVERY_UNSUPPORTED') return undefined
+  return describe(error)
 }
 
 /**
@@ -809,21 +802,25 @@ async function main(): Promise<void> {
     // 组装与聊天走同一条路：createHarness 自己按 profile 行补能力开关与 route。
     const harness = await createHarness({ profile: resolvedProfile, home: dataHome })
     try {
-      const listed = harness.ctx.llm.listProviders()
-      const providers: ProviderReport[] = []
-      for (const provider of listed) {
-        if (!parsed.discover) {
-          providers.push({ ...provider })
-          continue
-        }
-        // 一个 provider 的探测失败不能拖住其余 provider：记下错误继续下一个。
-        try {
-          const models = await harness.ctx.llm.discoverModels(provider.id)
-          providers.push({ ...provider, discovered: models.map((model) => model.id) })
-        } catch (error) {
-          providers.push({ ...provider, discoverError: discoveryErrorOf(error) })
+      const llm = harness.ctx.llm
+      // 带 --refresh 时逐个向端点发现；一个 provider 失败不能拖住其余 provider。
+      const failures = new Map<string, string>()
+      if (parsed.refresh) {
+        for (const provider of llm.listProviders()) {
+          try {
+            await llm.refreshModels(provider.id)
+          } catch (error) {
+            const failure = catalogFailureOf(error)
+            if (failure !== undefined) failures.set(provider.id, failure)
+          }
         }
       }
+      const providers: ProviderReport[] = llm.listProviders().map((provider) => ({
+        ...provider,
+        ...(provider.catalogError === undefined && failures.has(provider.id)
+          ? { catalogError: failures.get(provider.id)! }
+          : {}),
+      }))
       if (parsed.json) {
         stdout.write(JSON.stringify({
           profile: profileName,
@@ -844,14 +841,8 @@ async function main(): Promise<void> {
           bits.push(`models: ${models}`)
           stdout.write(bits.join('  ') + '\n')
           if (provider.error !== undefined) stdout.write(`  error: ${provider.error}\n`)
-          if (provider.discovered !== undefined) {
-            const ids = provider.discovered.length === 0 ? '(none)' : provider.discovered.join(', ')
-            stdout.write(`  discovered: ${ids}\n`)
-          }
-          if (provider.discoverError !== undefined) {
-            stdout.write(
-              `  discover error (${provider.discoverError.code}): ${provider.discoverError.message}\n`,
-            )
+          if (provider.catalogError !== undefined) {
+            stdout.write(`  catalog error: ${provider.catalogError}\n`)
           }
         }
         stdout.write(`warnings (${harness.llmWarnings.length}):\n`)

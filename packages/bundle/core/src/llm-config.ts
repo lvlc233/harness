@@ -3,23 +3,20 @@
  *
  * 配置文件坏掉时只收集 warning、不抛错：harness 仍要能启动，用户才能从
  * `Harness.llmWarnings` 看到哪一行写错了。warning 一律以文件名 `llm.json`
- * 开头，后接字段路径，例如 `llm.json: providers.openai.models[0].id ...`。
+ * 开头，后接字段路径，例如 `llm.json: providers.openai.baseURL ...`。
  *
- * 校验只到结构层：字段类型、正整数、枚举取值与重复 id。模型、窗口、力度
- * 这些数值不猜默认值，写错就丢掉对应条目并留一条 warning。
+ * 校验只到结构层：字段类型、取值范围与非空字符串。端点、密钥环境变量名与
+ * 生成参数默认值写错就丢掉该字段并留一条 warning，不猜默认值。
+ *
+ * provider 条目只承载配置，不声明模型目录：目录的唯一来源是
+ * `ctx.llm.refreshModels()` 向端点发现后写入的缓存。
  *
  * @module @new-harness/bundle-core/llm-config
  */
 
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type {
-  LlmInputModality,
-  LlmModelInfo,
-  LlmProviderConfig,
-  LlmReasoningEffort,
-  LlmSystemPromptUpdate,
-} from '@new-harness/llm'
+import type { LlmProviderConfig } from '@new-harness/llm'
 
 /** 配置文件名；相对 harness home。 */
 const CONFIG_FILE = 'llm.json'
@@ -31,25 +28,10 @@ const SCHEMA_VERSION = 1
 const PROVIDER_KEYS = new Set([
   'baseURL',
   'apiKeyEnv',
-  'models',
   'reasoningEffort',
   'maxTokens',
   'temperature',
 ])
-
-/** 模型条目里认识的字段。 */
-const MODEL_KEYS = new Set([
-  'id',
-  'label',
-  'contextWindow',
-  'maxOutputTokens',
-  'reasoningEfforts',
-  'inputModalities',
-  'systemPromptUpdate',
-])
-
-/** 推理力度条目里认识的字段。 */
-const EFFORT_KEYS = new Set(['id', 'label'])
 
 /** 全局限流配置里认识的字段。 */
 const LIMIT_KEYS = new Set(['concurrency', 'requestsPerMinute'])
@@ -149,7 +131,7 @@ function isNotFound(error: unknown): boolean {
 /**
  * 追加一条带文件名与字段路径的 warning。
  * @param state - warning 收集器。
- * @param path - 字段路径，例如 `providers.openai.models[0]`。
+ * @param path - 字段路径，例如 `providers.openai.baseURL`。
  * @param message - 问题说明。
  */
 function warnAt(state: ParseState, path: string, message: string): void {
@@ -157,137 +139,11 @@ function warnAt(state: ParseState, path: string, message: string): void {
 }
 
 /**
- * 校验一个模型条目。
- *
- * 缺失 `id`、数值非正、力度 id 重复、模态非法时整条丢弃；未知字段只忽略
- * 该字段并留 warning，`label` 写坏也只丢 `label`。
- * @param providerId - 所在 provider 的 id，用于 warning 路径。
- * @param index - 该条目在 `models` 数组里的下标。
- * @param raw - 待校验的原始值。
- * @param state - warning 收集器。
- * @returns 合法的模型元数据；整条必须丢弃时为 undefined。
- */
-function parseModel(
-  providerId: string,
-  index: number,
-  raw: unknown,
-  state: ParseState,
-): LlmModelInfo | undefined {
-  const path = `providers.${providerId}.models[${index}]`
-  if (!isRecord(raw)) {
-    warnAt(state, path, 'must be a model object')
-    return undefined
-  }
-  for (const key of Object.keys(raw)) {
-    if (!MODEL_KEYS.has(key)) warnAt(state, `${path}.${key}`, 'is an unknown field and was ignored')
-  }
-  if (!isNonEmptyString(raw.id)) {
-    warnAt(state, `${path}.id`, 'must be a non-empty string')
-    return undefined
-  }
-  let label: string | undefined
-  if (raw.label !== undefined) {
-    if (isNonEmptyString(raw.label)) label = raw.label
-    else warnAt(state, `${path}.label`, 'must be a non-empty string')
-  }
-  let contextWindow: number | undefined
-  if (raw.contextWindow !== undefined) {
-    if (typeof raw.contextWindow !== 'number' || !Number.isInteger(raw.contextWindow) || raw.contextWindow <= 0) {
-      warnAt(state, `${path}.contextWindow`, 'must be a positive integer')
-      return undefined
-    }
-    contextWindow = raw.contextWindow
-  }
-  let maxOutputTokens: number | undefined
-  if (raw.maxOutputTokens !== undefined) {
-    if (typeof raw.maxOutputTokens !== 'number' || !Number.isInteger(raw.maxOutputTokens) || raw.maxOutputTokens <= 0) {
-      warnAt(state, `${path}.maxOutputTokens`, 'must be a positive integer')
-      return undefined
-    }
-    maxOutputTokens = raw.maxOutputTokens
-  }
-  let reasoningEfforts: readonly LlmReasoningEffort[] | undefined
-  if (raw.reasoningEfforts !== undefined) {
-    if (!Array.isArray(raw.reasoningEfforts)) {
-      warnAt(state, `${path}.reasoningEfforts`, 'must be an array')
-      return undefined
-    }
-    const efforts: LlmReasoningEffort[] = []
-    const seen = new Set<string>()
-    for (const [effortIndex, effort] of raw.reasoningEfforts.entries()) {
-      const effortPath = `${path}.reasoningEfforts[${effortIndex}]`
-      if (!isRecord(effort)) {
-        warnAt(state, effortPath, 'must be a reasoning effort object')
-        return undefined
-      }
-      for (const key of Object.keys(effort)) {
-        if (!EFFORT_KEYS.has(key)) {
-          warnAt(state, `${effortPath}.${key}`, 'is an unknown field and was ignored')
-        }
-      }
-      if (!isNonEmptyString(effort.id)) {
-        warnAt(state, `${effortPath}.id`, 'must be a non-empty string')
-        return undefined
-      }
-      if (seen.has(effort.id)) {
-        warnAt(state, `${effortPath}.id`, `"${effort.id}" is duplicated`)
-        return undefined
-      }
-      seen.add(effort.id)
-      let effortLabel: string | undefined
-      if (effort.label !== undefined) {
-        if (isNonEmptyString(effort.label)) effortLabel = effort.label
-        else warnAt(state, `${effortPath}.label`, 'must be a non-empty string')
-      }
-      efforts.push(Object.freeze({
-        id: effort.id,
-        ...(effortLabel === undefined ? {} : { label: effortLabel }),
-      }))
-    }
-    reasoningEfforts = Object.freeze(efforts)
-  }
-  let inputModalities: readonly LlmInputModality[] | undefined
-  if (raw.inputModalities !== undefined) {
-    if (!Array.isArray(raw.inputModalities)) {
-      warnAt(state, `${path}.inputModalities`, 'must be an array')
-      return undefined
-    }
-    const modalities: LlmInputModality[] = []
-    for (const [modalityIndex, modality] of raw.inputModalities.entries()) {
-      if (modality !== 'text' && modality !== 'image') {
-        warnAt(state, `${path}.inputModalities[${modalityIndex}]`, 'may only be "text" or "image"')
-        return undefined
-      }
-      modalities.push(modality)
-    }
-    inputModalities = Object.freeze(modalities)
-  }
-  let systemPromptUpdate: LlmSystemPromptUpdate | undefined
-  if (raw.systemPromptUpdate !== undefined) {
-    if (raw.systemPromptUpdate !== 'in-history' && raw.systemPromptUpdate !== 'leading') {
-      warnAt(state, `${path}.systemPromptUpdate`, 'must be "in-history" or "leading"')
-      return undefined
-    }
-    systemPromptUpdate = raw.systemPromptUpdate
-  }
-  return Object.freeze({
-    id: raw.id,
-    ...(label === undefined ? {} : { label }),
-    ...(contextWindow === undefined ? {} : { contextWindow }),
-    ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
-    ...(reasoningEfforts === undefined ? {} : { reasoningEfforts }),
-    ...(inputModalities === undefined ? {} : { inputModalities }),
-    ...(systemPromptUpdate === undefined ? {} : { systemPromptUpdate }),
-  })
-}
-
-/**
  * 校验一个 provider 的配置对象。
  *
- * 未知字段与非法字段值只丢该字段；模型条目由 {@link parseModel} 逐条过滤。
- * 三个生成参数默认值（`reasoningEffort` / `maxTokens` / `temperature`）写坏
- * 时同样只丢该字段：解析阶段不知道模型目录，力度是否可用留给
- * `prepareCall()` 在调用时对模型校验。
+ * 未知字段与非法字段值只丢该字段。三个生成参数默认值（`reasoningEffort` /
+ * `maxTokens` / `temperature`）写坏时同样只丢该字段：解析阶段不知道模型目录，
+ * 力度是否可用留给 `prepareCall()` 在调用时对适配器返回的模型能力校验。
  * @param id - provider id，用于 warning 路径。
  * @param raw - 待校验的原始值。
  * @param state - warning 收集器。
@@ -312,19 +168,6 @@ function parseProvider(id: string, raw: Record<string, unknown>, state: ParseSta
   if (raw.apiKeyEnv !== undefined) {
     if (isNonEmptyString(raw.apiKeyEnv)) apiKeyEnv = raw.apiKeyEnv
     else warnAt(state, `${path}.apiKeyEnv`, 'must be a non-empty string')
-  }
-  let models: readonly LlmModelInfo[] | undefined
-  if (raw.models !== undefined) {
-    if (!Array.isArray(raw.models)) {
-      warnAt(state, `${path}.models`, 'must be an array')
-    } else {
-      const parsed: LlmModelInfo[] = []
-      for (const [index, model] of raw.models.entries()) {
-        const valid = parseModel(id, index, model, state)
-        if (valid !== undefined) parsed.push(valid)
-      }
-      models = Object.freeze(parsed)
-    }
   }
   let reasoningEffort: string | undefined
   if (raw.reasoningEffort !== undefined) {
@@ -355,7 +198,6 @@ function parseProvider(id: string, raw: Record<string, unknown>, state: ParseSta
   return Object.freeze({
     ...(baseURL === undefined ? {} : { baseURL }),
     ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }),
-    ...(models === undefined ? {} : { models }),
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
     ...(maxTokens === undefined ? {} : { maxTokens }),
     ...(temperature === undefined ? {} : { temperature }),

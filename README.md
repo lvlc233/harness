@@ -29,7 +29,7 @@
 | 3 | profile | `rows` 按 id 覆盖能力行；`compose` 的 `disabled` / `insert` / 整行 `config` 补丁 | 同左 | 同左 |
 | 4 | `settings.json` | 用户默认（provider / model / cwd），覆盖 profile 行 | 不读 | 不读 |
 | 5 | 入口显式输入 | CLI flags（route、sandbox、read-only-tools、approval、retries、生成参数） | host options（`--model`、`--cwd`、`--yes`） | 调用方的 `HarnessOptions` |
-| 6 | `llm.json` | provider 的 baseURL / 密钥环境变量 / 模型元数据；不覆盖显式 route 与生成参数 | 同左 | 同左 |
+| 6 | `llm.json` | provider 的 baseURL / 密钥环境变量 / 生成参数默认值；不声明模型目录，不覆盖显式 route 与生成参数 | 同左 | 同左 |
 | 7 | 生成参数 | 显式 flag > profile `route` 行 > `llm.json` provider 默认 > 模型 `maxOutputTokens` 上限 | 同左 | 同左 |
 
 层 6–7 不是叠在层 5 之上的开关，而是同一组字段内部的规则：`llm.json` 与生成参数的默认在 `ctx.llm.prepareCall()` 里合并。
@@ -68,7 +68,7 @@ Agent 模式是 Agent 运行时的能力组织契约；能力类型、能力实�
 
 ### provider 配置
 
-`llm.json` 决定 LLM provider 的 baseURL、密钥环境变量名与模型元数据，按 profile 数据根隔离：默认 profile 读 `<home>/llm.json`，其它 profile 读 `<home>/profiles/<name>/llm.json`。没有文件时用内置描述符的目录，provider 只在真正发起调用时才构建，配置本身不需要 API key。
+`llm.json` 决定 LLM provider 的 baseURL、密钥环境变量名与生成参数默认值，按 profile 数据根隔离：默认 profile 读 `<home>/llm.json`，其它 profile 读 `<home>/profiles/<name>/llm.json`。provider 只在真正发起调用时才构建，配置本身不需要 API key。模型目录不在配置里声明：它由 `providers --refresh` 或 `GET /api/models` 从端点发现，成功后发现结果缓存在 `ctx.llm`。
 
 ```json
 {
@@ -77,20 +77,15 @@ Agent 模式是 Agent 运行时的能力组织契约；能力类型、能力实�
     "openai": {
       "baseURL": "http://127.0.0.1:11434/v1",
       "maxTokens": 8192,
-      "temperature": 0.2,
-      "models": [
-        {
-          "id": "llama3.2",
-          "contextWindow": 131072,
-          "reasoningEfforts": [{ "id": "high", "label": "High" }]
-        }
-      ]
+      "temperature": 0.2
     }
   }
 }
 ```
 
-坏配置不阻断启动：解析或 apply 的问题变成带文件名与字段路径的 warning（例如 `llm.json: providers.openai.baseURL must start with "http://" or "https://"`、`llm.json: unknown provider "local-proxy"`、`llm.json: providers.openai.models[0].id must be a non-empty string`、`llm.json: providers.openai.temperature must be a number within [0,2]`）；单个 provider 的配置被拒只让该 provider `configured=false` 并带 `error`，其它 provider 照常可用。查看入口：CLI `new-harness providers [--profile <name>] [--json]`，Web `GET /api/models` 的 `providers` 与 `llmWarnings`。
+模型目录来自端点发现：`new-harness providers --refresh` 与 `GET /api/models` 会向各 provider 询问它实际提供哪些模型并写入缓存；不刷新时目录为空，这是正常状态，不是错误。端点的 `models` 列表只展示目录，不参与调用参数校验。
+
+坏配置不阻断启动：解析或 apply 的问题变成带文件名与字段路径的 warning（例如 `llm.json: providers.openai.baseURL must start with "http://" or "https://"`、`llm.json: unknown provider "local-proxy"`、`llm.json: providers.openai.models is an unknown field and was ignored`、`llm.json: providers.openai.temperature must be a number within [0,2]`）；单个 provider 的配置被拒只让该 provider `configured=false` 并带 `error`，其它 provider 照常可用。查看入口：CLI `new-harness providers [--refresh] [--profile <name>] [--json]`，Web `GET /api/models`（每次请求都会向端点发现，单个失败记进该 provider 的 `catalogError`）的 `providers` 与 `llmWarnings`。
 
 同一数据根下的 `pricing.json` 是 `usage` 的唯一价格来源（默认 profile 读 `<home>/pricing.json`，命名 profile 读 `<home>/profiles/<name>/pricing.json`）：按模型 id 声明每百万 token 的输入/输出价，`usage` 用它把会话里已记录的 token 换成金额；文件缺失或没有对应模型时不猜价，只报 token 与 `unknownCalls`。
 
@@ -101,11 +96,11 @@ Agent 模式是 Agent 运行时的能力组织契约；能力类型、能力实�
 1. CLI flag：`--reasoning-effort <id>`、`--max-tokens <n>`、`--temperature <n>`（`chat` 与 `run` 都支持，且逐字段覆盖）；`stop` 没有 CLI flag；
 2. profile 的 `route` 行：`{ "id": "route", "config": { "provider": "...", "model": "...", "reasoningEffort": "high", "maxTokens": 8192, "temperature": 0.2, "stop": ["END"] } }`；
 3. `llm.json` 的 provider 默认值：provider 条目上的 `reasoningEffort` / `maxTokens` / `temperature`；
-4. 模型元数据：`maxTokens` 按「显式 > `models[].maxOutputTokens` > provider 默认」合并——模型声明了上限就用上限，provider 默认的 `maxTokens` 不再参与；`reasoningEffort` 与 `temperature` 没有元数据默认，缺席就保持不设置。
+4. 模型能力：适配器的 `resolveModel` 钩子给出的 `maxOutputTokens` 是硬上限，超过它按 `LLM_INVALID_CALL_CONFIG` 拒绝；内置适配器不提供该钩子，所以这一层在当前部署里不参与合并。
 
 `stop` 只有显式来源：provider 配置与模型元数据都不提供它，CLI 也没有对应 flag，所以它只可能来自 profile 的 `route` 行；给出时必须是非空字符串数组。
 
-合并在每次调用时做：loop 每步用当前 route 和显式 controls `await ctx.llm.prepareCall(route, controls)`，把结果（含物化后的 `maxTokens` 与冻结的 `stop` 副本）放进 `ChatRequest`。因此 `request/header` 里直接记录这一步真正生效的 `reasoningEffort` / `maxTokens` / `temperature` / `stop`，未生效的字段不写。`prepareCall()` 声明为异步，是为将来向适配器取精确模型能力预留调用点；当前仍只是静态目录的同步合并，`await` 不改变结果。`maxTokens` 超过模型的 `maxOutputTokens`、`stop` 不是非空字符串数组，都以 `LLM_INVALID_CALL_CONFIG` 拒绝；配置面里的非法值在解析期进 `llmWarnings` 并只丢弃该字段，不影响其它 provider。
+合并在每次调用时做：loop 每步用当前 route 和显式 controls `await ctx.llm.prepareCall(route, controls)`，把结果（含物化后的 `maxTokens` 与冻结的 `stop` 副本）放进 `ChatRequest`。因此 `request/header` 里直接记录这一步真正生效的 `reasoningEffort` / `maxTokens` / `temperature` / `stop`，未生效的字段不写。`prepareCall()` 声明为异步，因为它要 await 适配器的 `resolveModel` 钩子取精确模型能力；内置适配器没有该钩子，controls 与 provider 默认值原样生效。`maxTokens` 超过模型能力声明的上限、`stop` 不是非空字符串数组，都以 `LLM_INVALID_CALL_CONFIG` 拒绝；配置面里的非法值在解析期进 `llmWarnings` 并只丢弃该字段，不影响其它 provider。
 
 会话恢复：入口或配置面显式解析出 route 时以本次配置为准；没有显式 route 时沿用会话头持久化的模型选择（`provider`/`model`/`reasoningEffort`）。恢复后第一步按当前配置重新解析生成参数，并写一条新的 `request/header`，不沿用旧 header 里的生成参数（对应 DSH 的 request waterfall 语义：header 是当步快照，变化时替换）。
 

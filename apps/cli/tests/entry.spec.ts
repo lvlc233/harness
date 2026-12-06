@@ -131,19 +131,19 @@ test('5) dataHome 对 default profile 回到 base home', async () => {
   assert.equal(calls[0]?.ctx.dataHome, home)
 })
 
-test('6) providers 接受 --profile、--json 与 --discover，缺值报错', () => {
-  const parsed = parseArgs(['providers', '--profile', 'demo', '--home', 'x', '--json', '--discover'])
+test('6) providers 接受 --profile、--json 与 --refresh，缺值报错', () => {
+  const parsed = parseArgs(['providers', '--profile', 'demo', '--home', 'x', '--json', '--refresh'])
   if ('help' in parsed || parsed.command !== 'providers') throw new Error('expected providers args')
   assert.equal(parsed.profile, 'demo')
   assert.equal(parsed.home, 'x')
   assert.equal(parsed.json, true)
-  assert.equal(parsed.discover, true)
+  assert.equal(parsed.refresh, true)
 
   const bare = parseArgs(['providers'])
   if ('help' in bare || bare.command !== 'providers') throw new Error('expected providers args')
   assert.equal(bare.profile, undefined)
   assert.equal(bare.json, false)
-  assert.equal(bare.discover, false)
+  assert.equal(bare.refresh, false)
 
   assert.throws(
     () => parseArgs(['providers', '--profile']),
@@ -152,5 +152,10 @@ test('6) providers 接受 --profile、--json 与 --discover，缺值报错', () 
   assert.throws(
     () => parseArgs(['providers', '--json', '--bogus']),
     /unknown option "--bogus" for providers/,
+  )
+  // 旧的探测开关已删除：拼错或沿用旧名都直接报错。
+  assert.throws(
+    () => parseArgs(['providers', '--discover']),
+    /unknown option "--discover" for providers/,
   )
 })

@@ -1341,22 +1341,38 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       storageHealthy: true,
       plan: sessionHost.active.planning,
     }),
-    models: () => {
-      const providers = sessionHost.active.ctx.llm.listProviders().map((provider) => ({
-        id: provider.id,
-        ...(provider.label === undefined ? {} : { label: provider.label }),
-        configured: provider.configured,
-        ...(provider.error === undefined ? {} : { error: provider.error }),
-        models: provider.models.map((model) => ({
-          id: model.id,
-          ...(model.label === undefined ? {} : { label: model.label }),
-          ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
-          ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }),
-          ...(model.reasoningEfforts === undefined ? {} : { reasoningEfforts: model.reasoningEfforts }),
-          ...(model.inputModalities === undefined ? {} : { inputModalities: model.inputModalities }),
-          ...(model.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: model.systemPromptUpdate }),
-        })),
-      }))
+    models: async () => {
+      const llm = sessionHost.active.ctx.llm
+      // 每次请求都向端点发现：目录没有静态来源，响应里的 models 是这次刷新的缓存。
+      const failures = new Map<string, string>()
+      for (const provider of llm.listProviders()) {
+        try {
+          await llm.refreshModels(provider.id)
+        } catch (error) {
+          // 没有探测函数的 provider 只是不支持发现，不算目录失败。
+          if ((error as { code?: unknown } | null)?.code === 'LLM_DISCOVERY_UNSUPPORTED') continue
+          failures.set(provider.id, error instanceof Error ? error.message : String(error))
+        }
+      }
+      const providers = llm.listProviders().map((provider) => {
+        const catalogError = provider.catalogError ?? failures.get(provider.id)
+        return {
+          id: provider.id,
+          ...(provider.label === undefined ? {} : { label: provider.label }),
+          configured: provider.configured,
+          ...(provider.error === undefined ? {} : { error: provider.error }),
+          models: provider.models.map((model) => ({
+            id: model.id,
+            ...(model.label === undefined ? {} : { label: model.label }),
+            ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+            ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }),
+            ...(model.reasoningEfforts === undefined ? {} : { reasoningEfforts: model.reasoningEfforts }),
+            ...(model.inputModalities === undefined ? {} : { inputModalities: model.inputModalities }),
+            ...(model.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: model.systemPromptUpdate }),
+          })),
+          ...(catalogError === undefined ? {} : { catalogError }),
+        }
+      })
       return {
         schemaVersion: 1,
         default: { model: route.model, provider: route.provider },

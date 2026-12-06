@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm-openai` implements the OpenAI chat-completions streaming protocol once and lets hosts point it at any compatible endpoint: OpenAI, Ollama, vLLM, LM Studio, or a proxy. Base URL, key environment variable, extra headers, and the provider name are configurable. DeepSeek is a thin preset over this class. Failures are thrown as `LlmProviderError` with a stable code — `MISSING_CREDENTIAL`, `AUTH`, `RATE_LIMIT`, `CONTEXT_WINDOW`, `INVALID_REQUEST`, or `PROVIDER_ERROR` — so the registry can turn them into a single `error` terminal event instead of making callers parse messages. For the registry's descriptor path the package also exports `openAIDescriptor` (identity, `OPENAI_BASE_URL` / `OPENAI_API_KEY`, an empty model catalog because the endpoint decides the models, and a `probeModels` that asks the endpoint), `createOpenAIProviderFromConfig(input, options)`, and `probeOpenAIModels(options)` / `probeOpenAIModelsFromConfig(input, options)` for model discovery.
+`@new-harness/llm-openai` implements the OpenAI chat-completions streaming protocol once and lets hosts point it at any compatible endpoint: OpenAI, Ollama, vLLM, LM Studio, or a proxy. Base URL, key environment variable, extra headers, and the provider name are configurable. DeepSeek is a thin preset over this class. Failures are thrown as `LlmProviderError` with a stable code — `MISSING_CREDENTIAL`, `AUTH`, `RATE_LIMIT`, `CONTEXT_WINDOW`, `INVALID_REQUEST`, or `PROVIDER_ERROR` — so the registry can turn them into a single `error` terminal event instead of making callers parse messages. For the registry's descriptor path the package also exports `openAIDescriptor` (identity, `OPENAI_BASE_URL` / `OPENAI_API_KEY`, no model list, and a `probeModels` that asks the endpoint), `createOpenAIProviderFromConfig(input, options)`, and `probeOpenAIModels(options)` / `probeOpenAIModelsFromConfig(input, options)` for model discovery.
 
 ## Table of Contents
 
@@ -64,11 +64,11 @@ ctx.llm.mountProvider(openAIDescriptor, createOpenAIProviderFromConfig)
 ctx.llm.configure('openai', {
   baseURL: 'http://localhost:11434/v1', // wins over OPENAI_BASE_URL and the default
   apiKeyEnv: 'OLLAMA_API_KEY',          // wins over OPENAI_API_KEY
-  models: [{ id: 'qwen2.5:7b', label: 'Qwen2.5 7B' }], // the host names the models it serves
 })
+await ctx.llm.refreshModels('openai')   // the catalog is empty before this line
 ```
 
-The descriptor's `models` is empty on purpose: whatever `/chat/completions` endpoint the host points at decides which models exist, so the catalog only grows when the host lists ids through `config.models`. That catalog is the display face. The call face is the descriptor's `resolveModel` hook, which `prepareCall()` awaits for one exact model: it returns the merged entry (config models over the empty descriptor catalog) or `undefined` for a model it does not know. It is the seam to replace with a real listing/probe query. Resolution order per call:
+The descriptor carries no model list on purpose: whatever `/chat/completions` endpoint the host points at decides which models exist. `ctx.llm.refreshModels('openai')` calls `probeModels` and caches the answer; `listProviders()`, `listModels()`, and `resolveModel()` read that cache. The call face is separate: the descriptor declares no `resolveModel` hook, so `prepareCall()` passes controls through and provider configuration defaults apply — this adapter makes no vendor capability claims. Resolution order per call:
 
 | Value | Order |
 |---|---|
@@ -78,18 +78,18 @@ The descriptor's `models` is empty on purpose: whatever `/chat/completions` endp
 
 `options.apiKey` and `options.fetch` exist so hosts and tests can pin a key or stay offline. `mountProvider()` / `configure()` validate the config; the builder does not repeat that check.
 
-### Discover the endpoint's models
+### Refresh the endpoint's model directory
 
-`openAIDescriptor.probeModels` makes the provider discoverable through `ctx.llm.discoverModels('openai')`; the two exported functions are the same implementation for direct use:
+`openAIDescriptor.probeModels` makes the provider discoverable through `ctx.llm.refreshModels('openai')`; the two exported functions are the same implementation for direct use:
 
 ```text
 import { probeOpenAIModelsFromConfig } from '@new-harness/llm-openai'
 
-const models = await ctx.llm.discoverModels('openai')
+const models = await ctx.llm.refreshModels('openai')
 // or: await probeOpenAIModelsFromConfig({ route: { provider: 'openai' }, config })
 ```
 
-The probe sends `GET {baseUrl}/models` with `Authorization: Bearer <key>` and reads `data[].id`; base URL and key resolve exactly as they do for a chat call. Results are structure-checked by the registry, and a failure is an `LlmProviderError` with the same codes as a chat call, so `--discover` can report `AUTH` or `MISSING_CREDENTIAL` per provider.
+The probe sends `GET {baseUrl}/models` with `Authorization: Bearer <key>` and reads `data[].id`; base URL and key resolve exactly as they do for a chat call. The registry structure-checks the result and caches it, and a failure is an `LlmProviderError` with the same codes as a chat call, so `providers --refresh` can report `AUTH` or `MISSING_CREDENTIAL` per provider. A failed refresh keeps the previous cached list and records `catalogError`.
 
 ### Failure codes
 
@@ -138,12 +138,11 @@ No provider-side caching is requested.
 - **Chat completions only.** No responses API, embeddings, or image generation.
 - **Images travel inline.** Image blocks become `data:` URLs inside the request; there is no upload, attachment reference, or request-byte budget, so a large image makes the request large.
 - **Images are user-only.** An image block on `system`, `assistant`, or `tool` is `INVALID_REQUEST` instead of being dropped; tool results stay text.
-- **Discovery reads ids only.** The `/models` response can carry more, but only `data[].id` is kept, and discovered entries are returned to the caller rather than merged into the registry catalog.
+- **Discovery reads ids only.** The `/models` response can carry more, but only `data[].id` is kept, and the registry caches that list without turning it into call-time capabilities.
 - **Model discovery times out after 10s by default.** `probeOpenAIModels()` and `probeOpenAIModelsFromConfig()` pass an `AbortSignal.timeout` of 10 000 ms to the `/models` request; `timeoutMs` overrides it. A timeout is `PROVIDER_ERROR`, while an external abort stays an `AbortError`. Streaming chat calls still have no deadline.
 - **`reasoningEffort` is forwarded, not interpreted.** It becomes `reasoning_effort` on the wire when set; whether the endpoint honors it is the endpoint's business. Reasoning or thinking content in a response is still not mapped to any event.
-- **The catalog is empty by default.** `openAIDescriptor.models` is `[]` because the endpoint decides the models; a host that wants `prepareCall()` validation lists ids (with any facts) through `config.models`, which the `resolveModel` hook reads.
-- **No catalog means no effort validation.** With no resolved capabilities, `prepareCall()` cannot check `reasoningEffort` against declared efforts or cap `maxTokens`.
-- **Discovery does not feed the call face.** Discovered entries are returned to the caller and are not merged into the descriptor catalog or the `resolveModel` hook.
+- **No model list and no capability hook.** `openAIDescriptor` declares neither `models` nor `resolveModel`, so `prepareCall()` cannot check `reasoningEffort` against declared efforts or cap `maxTokens`; the catalog is empty until refreshed.
+- **Discovery does not feed the call face.** The discovered list is display metadata cached by the registry; an adapter that wants call-time facts must add its own `resolveModel` hook.
 - **Usage is optional.** A server that omits usage yields `done` without it.
 - **Failure messages are truncated.** Error bodies keep their first 500 characters; a malformed SSE chunk fails the stream instead of being skipped.
 - **No retry, timeout, or rate-limit handling on chat calls.** The `RATE_LIMIT` code reports the status; retrying is the caller's decision. Only model discovery has the 10-second deadline above.

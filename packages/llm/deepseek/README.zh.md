@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/llm-deepseek` 为 `@new-harness/llm` 的 `LlmProvider` 提供 DeepSeek 实现，走 OpenAI 兼容的 `POST /chat/completions` 流式接口。`DeepSeekProvider` 把 `ChatRequest` 映射成 wire 请求体，读回 SSE 响应，产出 `text-delta`、`tool-call` 与 `done` 事件；`createDeepSeekProvider()` 以函数形式构造同一个对象。失败以 `LlmProviderError` 加稳定码抛出——`MISSING_CREDENTIAL`、`AUTH`、`RATE_LIMIT`、`CONTEXT_WINDOW`、`INVALID_REQUEST` 或 `PROVIDER_ERROR`——注册表据此把它们变成一条 `error` 终止事件，调用方不必解析消息。为注册表的描述挂载路径，本包还导出 `deepseekDescriptor`（身份、环境变量名、两个有文档依据的模型 id，以及向 `GET {baseUrl}/models` 询问的 `probeModels`）、`createDeepSeekProviderFromConfig(input, options)`，以及模型发现用的 `probeDeepSeekModelsFromConfig(input, options)`。本包只做协议适配：不认识 agent、record、loop、重试、限流或路由，也从不自己注册；用 `ctx.llm.mountProvider(deepseekDescriptor, createDeepSeekProviderFromConfig)` 或 `ctx.llm.register('deepseek', () => createDeepSeekProvider())` 组合它。
+`@new-harness/llm-deepseek` 为 `@new-harness/llm` 的 `LlmProvider` 提供 DeepSeek 实现，走 OpenAI 兼容的 `POST /chat/completions` 流式接口。`DeepSeekProvider` 把 `ChatRequest` 映射成 wire 请求体，读回 SSE 响应，产出 `text-delta`、`tool-call` 与 `done` 事件；`createDeepSeekProvider()` 以函数形式构造同一个对象。失败以 `LlmProviderError` 加稳定码抛出——`MISSING_CREDENTIAL`、`AUTH`、`RATE_LIMIT`、`CONTEXT_WINDOW`、`INVALID_REQUEST` 或 `PROVIDER_ERROR`——注册表据此把它们变成一条 `error` 终止事件，调用方不必解析消息。为注册表的描述挂载路径，本包还导出 `deepseekDescriptor`（身份、环境变量名，以及向 `GET {baseUrl}/models` 询问的 `probeModels`；不带任何模型清单）、`createDeepSeekProviderFromConfig(input, options)`，以及模型发现用的 `probeDeepSeekModelsFromConfig(input, options)`。本包只做协议适配：不认识 agent、record、loop、重试、限流或路由，也从不自己注册；用 `ctx.llm.mountProvider(deepseekDescriptor, createDeepSeekProviderFromConfig)` 或 `ctx.llm.register('deepseek', () => createDeepSeekProvider())` 组合它。
 
 ## 目录
 
@@ -48,7 +48,7 @@ const reply = await ctx.llm.call({
 
 ### 按描述挂载
 
-`deepseekDescriptor` 描述 provider 但没有任何密钥：身份、settings key、环境变量名，以及一个只列两个有文档依据的 id 与显示名的模型目录。它还带一个 `resolveModel` 钩子：`prepareCall()` await 它取某个精确模型的能力，返回的是合并结果（描述目录被 `config.models` 覆盖），不认识的模型返回 undefined。钩子是调用面，也是以后换成真实 listing/探测查询的接缝；`models` 目录仍是供 `/api/models` 与 UI 列目录用的展示面。`createDeepSeekProviderFromConfig()` 是注册表每次请求调用的构建器：
+`deepseekDescriptor` 描述 provider 但没有任何密钥：身份、settings key、环境变量名，以及一个问端点的 `probeModels`。它不带模型清单、也不带能力钩子：目录只有 `ctx.llm.refreshModels('deepseek')` 发现之后才存在，`prepareCall()` 原样透传 controls 并应用 provider 配置默认值。`createDeepSeekProviderFromConfig()` 是注册表每次请求调用的构建器：
 
 ```text
 import { deepseekDescriptor, createDeepSeekProviderFromConfig } from '@new-harness/llm-deepseek'
@@ -60,8 +60,9 @@ ctx.llm.configure('deepseek', {
   apiKeyEnv: 'PROXY_API_KEY',          // 优先于 DEEPSEEK_API_KEY
 })
 
+await ctx.llm.refreshModels('deepseek') // 这行之前目录是空的
 const info = ctx.llm.listProviders()[0]
-// info.models: [{ id: 'deepseek-chat', label: 'DeepSeek Chat' }, { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }]
+// info.models: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }]——与 GET /models 返回的一致
 ```
 
 构建器每次调用的解析顺序：
@@ -74,16 +75,17 @@ const info = ctx.llm.listProviders()[0]
 
 `options.apiKey` 与 `options.fetch` 供宿主与测试固定 key 或保持离线；生产代码通常两者都不传。配置合法性由 `mountProvider()` / `configure()` 校验，不由这个构建器负责，所以非法配置不会走到它这里。
 
-### 发现端点提供哪些模型
+### 刷新端点模型目录
 
-`ctx.llm.discoverModels('deepseek')` 调描述里的 `probeModels`，它复用 OpenAI 兼容的 `GET {baseUrl}/models` 实现，但 base URL 走 DeepSeek 的解析顺序：
+`ctx.llm.refreshModels('deepseek')` 调描述里的 `probeModels`，它复用 OpenAI 兼容的 `GET {baseUrl}/models` 实现，但 base URL 走 DeepSeek 的解析顺序：
 
 ```text
-const models = await ctx.llm.discoverModels('deepseek')
-// 端点报什么就是什么；这里不写死任何清单
+const models = await ctx.llm.refreshModels('deepseek')
+// 端点报什么就是什么；这里不写死任何清单，结果进缓存
+const cached = ctx.llm.listModels('deepseek') // 同一份列表
 ```
 
-探测带 `Authorization: Bearer <key>`，只读 `data[].id`，失败按与聊天调用相同的码分类。直接入口是 `probeDeepSeekModelsFromConfig(input, options)`，`options.fetch` 让测试保持离线。结果返回给调用方，不替换、也不扩充 `deepseekDescriptor.models`。
+探测带 `Authorization: Bearer <key>`，只读 `data[].id`，失败按与聊天调用相同的码分类。直接入口是 `probeDeepSeekModelsFromConfig(input, options)`，`options.fetch` 让测试保持离线。刷新失败保留上一次的缓存列表并记 `catalogError`；`configure()` 会清空缓存。
 
 ### 配置 provider
 
@@ -184,7 +186,7 @@ for await (const event of provider.stream(request, controller.signal)) {
 
 ### 描述与配置构造
 
-`deepseekDescriptor` 基本是数据：它声明 `id: 'deepseek'`、显示名与 settings key、`https://api.deepseek.com`、两个环境变量名、恰好两条的目录——`{ id: 'deepseek-chat', label: 'DeepSeek Chat' }` 与 `{ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }`——一个从这份目录加 `config.models` 回答某个精确模型的 `resolveModel`，以及一个委托给共享 OpenAI 兼容探测的 `probeModels`。它刻意不声明 `contextWindow`、`maxOutputTokens`、`reasoningEfforts` 与模态：这些数值没有随包证据，所以目录写"未知"而不猜。展示面由注册表把这份目录与调用方给的 `config.models` 合并；调用面由 `resolveModel` 做同一次合并。
+`deepseekDescriptor` 基本是数据：它声明 `id: 'deepseek'`、显示名与 settings key、`https://api.deepseek.com`、两个环境变量名，以及一个委托给共享 OpenAI 兼容探测的 `probeModels`。它不声明模型目录，也不声明 `resolveModel` 钩子：注册表的发现缓存是唯一目录，适配器不去声称自己证明不了的厂商事实，`prepareCall()` 把每个模型都当未列出处理。
 
 `createDeepSeekProviderFromConfig(input, options)` 是解析器，不是第二个适配器：它把当前 `config` 与环境合成构造器要的同一份 `DeepSeekOptions`，再调用 `createDeepSeekProvider()`。它不持有状态；注册表每次调用都构建一个 provider，所以改过的 `baseURL` 或轮换过的环境变量对下一次请求就生效。构建器不做配置校验——`mountProvider()` / `configure()` 在任何请求被构建之前就已经拒绝了非法值。
 
@@ -231,7 +233,7 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `deepseekDescriptor`、`resolveDeepSeekModel`、`createDeepSeekProviderFromConfig`、`probeDeepSeekModelsFromConfig`、`DeepSeekProvider`、`createDeepSeekProvider`、wire 消息与工具映射、SSE 读取、工具调用拼装 |
+| [`src/index.ts`](src/index.ts) | `deepseekDescriptor`、`createDeepSeekProviderFromConfig`、`probeDeepSeekModelsFromConfig`、`DeepSeekProvider`、`createDeepSeekProvider`、wire 消息与工具映射、SSE 读取、工具调用拼装 |
 | [`src/types.ts`](src/types.ts) | `DeepSeekOptions` |
 | [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) | 二十一条契约测试，全部注入 `fetch` |
 
@@ -278,9 +280,10 @@ DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持�
 - **只读一个 choice。** 只读 `choices[0]`，也从不发送 `n`；多出来的 choice 会被忽略。
 - **finish reason 会塌缩。** 只有 `tool_calls` 与 `length` 保留；其他值，包括内容过滤这类厂商自定义值，都变成 `stop`。
 - **不映射推理输出。** `reasoningEffort` 会作为 `reasoning_effort` 发出去，但返回 chunk 里的推理/思考内容不映射到任何事件。
-- **目录只有 id 与 label。** `deepseekDescriptor.models` 只列 `deepseek-chat` 与 `deepseek-reasoner`，没有任何数值；`contextWindow`、`maxOutputTokens`、`reasoningEfforts` 与模态都是未知，所以在宿主通过 `config.models` 补上事实之前，`resolveModel` 没有力度可校验、也没有上限可执行。
-- **目录不是白名单。** `prepareCall()` 把 `resolveModel` 钩子回答 undefined 的模型当未知而不是非法；目录之外的模型照样能到达这个适配器。
-- **发现结果不会并进目录。** `probeDeepSeekModelsFromConfig()` 返回端点报的内容，但 `deepseekDescriptor.models` 与 `resolveModel` 都不变；想让发现的模型事实进入调用面，适配器得自己从钩子里返回它们。
+- **描述不声明模型事实。** `deepseekDescriptor` 既没有目录也没有 `resolveModel` 钩子，所以 `prepareCall()` 无法校验 `reasoningEffort`、也无法限制 `maxTokens`；端点发现的清单只是展示元数据。
+- **缓存不是白名单。** 不在发现结果里的模型仍原样转发，`resolveModel()` 对它返回 `undefined`。
+- **发现不进调用面。** `probeDeepSeekModelsFromConfig()` 返回端点报的内容，注册表把它缓存起来，但没有钩子把它变成调用时能力；想要这一点，得自己加 `resolveModel` 钩子。
+- **目录刷新前是空的。** 挂载不添加任何东西；端点不报列表时目录就是空的，`configure()` 又会把它清空。
 - **模型探测默认 10 秒超时。** `probeDeepSeekModelsFromConfig()` 默认给 `/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
 - **构建器信任输入。** `createDeepSeekProviderFromConfig()` 假定注册表已校验过 `config`；直接用非法 `baseURL` 调用它，值会原样透传。
 - **SSE 的 `event:` 字段被忽略。** 只读 `data:` 负载，多行 data 用换行连接；不是合法 JSON 的负载让整条流失败。

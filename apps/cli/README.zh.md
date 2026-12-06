@@ -44,7 +44,7 @@ npm run chat -- settings set model deepseek-chat
 npm run chat -- providers
 npm run chat -- providers --profile coder
 npm run chat -- providers --json
-npm run chat -- providers --discover
+npm run chat -- providers --refresh
 npm run chat -- profile install ./bundle-hello --profile coder
 npm run chat -- profile sync --profile coder
 npm run chat -- profile list --profile coder
@@ -166,9 +166,9 @@ cost  4 USD
 
 所有读写运行时数据的命令（`chat`、`run`、`sessions`、`search`、`export`、`turns`、`usage`、`trace`、`replay`、`fork`、`settings`、`providers`）都接受 `--profile <name>`。`--home` 是 *base* home（`profiles/` 的容器）；`default` 直接用它，其它 profile 读写 `<home>/profiles/<name>`——会话、`settings.json`、commands、`llm.json` 与插件数据都和该 profile 的 `profile.json` 放在一起。
 
-`new-harness providers [--home <dir>] [--profile <name>] [--json] [--discover]` 打印该 profile 已挂载的 provider 目录：每个 provider 的 id、`configured`、baseURL 来源（设置键与描述缺省值）和模型 id 列表，随后是该 profile `llm.json` 的诊断（`Harness.llmWarnings`）。首行给出 profile 名与数据根；`--json` 输出 `{ profile, providers, warnings }`。它按 profile 的行组装 harness，不调用模型；配置被拒或 provider 未挂载时退出码仍为 0。
+`new-harness providers [--home <dir>] [--profile <name>] [--json] [--refresh]` 打印该 profile 已挂载的 provider：每个 provider 的 id、`configured`、baseURL 来源（设置键与描述缺省值）与发现缓存里的模型目录，随后是该 profile `llm.json` 的诊断（`Harness.llmWarnings`）。首行给出 profile 名与数据根；`--json` 输出 `{ profile, providers, warnings }`。不带 `--refresh` 时目录就是上一次成功发现的缓存——通常是空数组，这不是错误。它按 profile 的行组装 harness，不调用模型；配置被拒或 provider 未挂载时退出码仍为 0。
 
-`--discover` 还会向每个 provider 的端点询问它实际提供哪些模型，并在该 provider 下打印 `discovered: <ids>`；没有探测函数的 provider 报 `discover error (LLM_DISCOVERY_UNSUPPORTED)`，其它失败按 provider 打印 `discover error (<code>): <message>` 并继续查询剩下的 provider。发现需要凭证与网络：缺 key 会显示成 `discover error (MISSING_CREDENTIAL)`。配合 `--json` 时，每个 provider 条目多出 `discovered: string[]` 或 `discoverError: { code, message }`。
+`--refresh` 会向每个 provider 的端点询问它实际提供哪些模型，把刷新后的目录打印成 `models: <ids>`，并且某个 provider 失败也以退出码 0 结束：失败原因记成 `catalog error: <message>`（`--json` 里是 `catalogError`），其余 provider 照常刷新；没有探测函数的 provider 直接跳过。发现需要凭证与网络：缺 key 会显示成 catalog error。配合 `--json` 时，每个 provider 条目带 `models` 与可选的 `catalogError`。
 
 `new-harness profile install <spec> | remove <name> | sync | list [--home <dir>] [--profile <name>] [--pm npm|pnpm]` 管理装进 `<home>/profiles/<name>/` 的 bundle 包，profile 缺省 `default`。`install` 在 profile 的 `package.json` 缺失时先写最小清单，在该目录跑 `npm install --no-audit --no-fund --ignore-scripts <spec>`，打印装上的包名/版本/`engines.newHarness`，并把包名追加进 profile 的 `bundles`；声明的 `engines.newHarness` 不接受宿主版本时，安装失败、把包卸掉、以退出码 1 结束并把原因写到 stderr。`sync` 按 profile 的 `package.json` 重装依赖（不带 spec），打印从 profile 目录解析到的 bundle；解析不到的以 `profile:` warning 写 stderr、不让命令失败（丢 `node_modules` 或 profile 换机器后用它）。`remove` 卸载包、从 `bundles` 删掉名字（原本不在清单里时打印 `bundle "x" is not in profile "y"`）、删掉变空的 `node_modules/@scope` 目录，并清掉该包在 `package-lock.json` 里的残留记录，所以本地 `file:` 依赖不会留一条指向源目录的 `extraneous`。`list` 每行打印一个 bundle 名。`--pm pnpm`（或简写 `--pnpm`）只透传、这里没测过；npm 是缺省也是支持路径。
 

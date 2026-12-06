@@ -273,8 +273,8 @@ export interface SettingsArgs {
 export interface ProvidersArgs {
   readonly command: 'providers'
   readonly json: boolean
-  /** 是否向每个 provider 的端点探测它实际提供的模型。 */
-  readonly discover: boolean
+  /** 是否向每个 provider 的端点发现模型并刷新缓存。 */
+  readonly refresh: boolean
   readonly home?: string
   readonly profile?: string
 }
@@ -399,7 +399,7 @@ Commands:
   replay [--session <id>] [--json]  rebuild every step's model request from a saved session and verify the log
   fork <id>           fork a saved session at a turn boundary (--seq: exact prefix)
   settings [set|unset <key> [value]]  show or change persistent defaults
-  providers [--json] [--discover]  list llm providers and their <home>/llm.json diagnostics
+  providers [--json] [--refresh]  list llm providers, their cached model catalog and <home>/llm.json diagnostics
   profile install <spec> | remove <name> | sync | list  manage bundle packages in a profile
   run <prompt>        run one non-interactive turn
   attachments gc      delete attachment files that no session log references
@@ -491,7 +491,7 @@ Providers options:
   --home <dir>        base harness home (default: .harness)
   --profile <name>    profile whose llm.json to diagnose (default: default)
   --json              print { profile, providers, warnings } as JSON
-  --discover          ask each provider endpoint which models it serves
+  --refresh           ask each provider endpoint for its model catalog and update the cache
 
 Profile options:
   --home <dir>        base harness home (default: .harness)

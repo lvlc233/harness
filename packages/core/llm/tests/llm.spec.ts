@@ -1,7 +1,7 @@
 /**
  * llm 包的契约测试：注册与注销、重复注册覆盖、请求校验、事件透传、
  * provider 失败归一、回复聚合、请求冻结、注册随 fiber 销毁，以及
- * 按描述挂载 provider、配置诊断、目录合并与调用参数组装。
+ * 按描述挂载 provider、配置诊断、端点发现缓存与调用参数组装。
  *
  * provider 一律是脚本化的：测试用例决定吐出哪些事件、在哪一步抛错，
  * 不涉及任何真实网络。
@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import LlmRegistry from '../src/index.ts'
-import { LlmError, LlmProviderError, mergeModelCatalog } from '../src/index.ts'
+import { LlmError, LlmProviderError } from '../src/index.ts'
 import type {
   ChatRequest,
   FinishReason,
@@ -32,7 +32,7 @@ import type {
 
 const ROUTE: ModelRoute = { provider: 'stub', model: 'stub-1' }
 
-/** 测试用的静态模型目录：stub-1 声明力度与输出上限，stub-2 只声明 id。 */
+/** 测试用的发现结果：stub-1 声明力度与输出上限，stub-2 只声明 id。 */
 const CATALOG: readonly LlmModelInfo[] = [
   {
     id: 'stub-1',
@@ -55,18 +55,26 @@ function stubDescriptor(patch: Partial<LlmProviderDescriptor> = {}): LlmProvider
     defaultBaseURL: 'https://api.stub.test',
     baseURLEnv: ['STUB_BASE_URL'],
     apiKeyEnv: ['STUB_API_KEY'],
-    models: CATALOG,
     ...patch,
   }
 }
 
 /**
- * 按 CATALOG 与配置覆盖回答的能力钩子，模拟适配器现场解析模型。
- * @param input - 要解析的模型名与当前生效的配置。
+ * 按 CATALOG 回答的能力钩子，模拟适配器现场解析模型。
+ * @param input - 要解析的模型名。
  * @returns 命中的模型能力；未命中时为 undefined。
  */
 async function catalogResolver(input: LlmModelResolveInput): Promise<LlmModelInfo | undefined> {
-  return mergeModelCatalog(CATALOG, input.config.models).find((model) => model.id === input.model)
+  return CATALOG.find((model) => model.id === input.model)
+}
+
+/**
+ * 拼一个返回固定目录的探测函数。
+ * @param models - 每次探测返回的模型列表。
+ * @returns 端点探测函数。
+ */
+function probeOf(models: readonly LlmModelInfo[]) {
+  return async (): Promise<readonly LlmModelInfo[]> => models
 }
 
 /** 事件流里的一个步骤：要么是事件，要么是要抛出的错误。 */
@@ -485,18 +493,18 @@ test('13) 请求里的非普通对象在拷贝阶段被拒绝，错误消息带�
   }
 })
 
-test('14) mountProvider 挂载目录并返回只摘自己的注销函数；builder 收到 route 与配置', async () => {
+test('14) mountProvider 挂载时目录为空，refreshModels 后可见；builder 收到 route 与配置', async () => {
   const ctx = await boot()
   const calls: LlmProviderCreateInput[] = []
   const build: LlmProviderBuilder = (input) => {
     calls.push(input)
     return scripted([text('mounted'), done('stop')])
   }
-  const off = ctx.llm.mountProvider(stubDescriptor(), build)
+  const off = ctx.llm.mountProvider(stubDescriptor({ probeModels: probeOf(CATALOG) }), build)
 
   assert.equal(ctx.llm.has(ROUTE), true)
-  assert.deepEqual(ctx.llm.listModels('stub').map((model) => model.id), ['stub-1', 'stub-2'])
-  assert.equal(ctx.llm.resolveModel(ROUTE)?.label, 'Stub One')
+  assert.deepEqual(ctx.llm.listModels('stub'), [], '挂载本身不填目录')
+  assert.equal(ctx.llm.resolveModel(ROUTE), undefined, '未刷新前模型查不到')
 
   const info = ctx.llm.listProviders()[0]
   assert.equal(info?.id, 'stub')
@@ -505,8 +513,16 @@ test('14) mountProvider 挂载目录并返回只摘自己的注销函数；build
   assert.equal(info?.defaultBaseURL, 'https://api.stub.test')
   assert.deepEqual(info?.baseURLEnv, ['STUB_BASE_URL'])
   assert.deepEqual(info?.apiKeyEnv, ['STUB_API_KEY'])
+  assert.deepEqual(info?.models, [], '视图里的目录也是缓存')
+  assert.equal(info?.catalogError, undefined)
   assert.equal(info?.configured, true)
   assert.equal(info?.error, undefined)
+
+  const discovered = await ctx.llm.refreshModels('stub')
+  assert.deepEqual(discovered.map((model) => model.id), ['stub-1', 'stub-2'])
+  assert.deepEqual(ctx.llm.listModels('stub').map((model) => model.id), ['stub-1', 'stub-2'])
+  assert.deepEqual(ctx.llm.listProviders()[0]?.models.map((model) => model.id), ['stub-1', 'stub-2'])
+  assert.equal(ctx.llm.resolveModel(ROUTE)?.label, 'Stub One')
 
   assert.equal((await ctx.llm.call(chatRequest())).text, 'mounted')
   assert.equal(calls.length, 1)
@@ -523,32 +539,58 @@ test('14) mountProvider 挂载目录并返回只摘自己的注销函数；build
   offOther()
 })
 
-test('15) 模型目录按 id 合并：config 覆盖同 id、追加新 id；configure 替换配置目录', async () => {
+test('15) 目录只有 refreshModels 一个来源：configure 清空缓存，探测失败保留旧列表并写 catalogError', async () => {
   const ctx = await boot()
-  ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]), {
-    baseURL: 'https://proxy.stub.test/v1',
-    apiKeyEnv: 'STUB_PROXY_KEY',
-    models: [
-      { id: 'stub-1', label: 'Stub One (proxy)', maxOutputTokens: 512 },
-      { id: 'stub-3' },
-    ],
+  const seen: LlmProviderConfig[] = []
+  let fail = false
+  ctx.llm.mountProvider(
+    stubDescriptor({
+      probeModels: async (input) => {
+        seen.push(input.config)
+        if (fail) throw new LlmProviderError('RATE_LIMIT', 'slow down')
+        return input.config.baseURL === 'https://proxy.stub.test/v1'
+          ? [{ id: 'proxy-1', label: 'Proxy One' }]
+          : CATALOG
+      },
+    }),
+    () => scripted([done('stop')]),
+    { baseURL: 'https://proxy.stub.test/v1', apiKeyEnv: 'STUB_PROXY_KEY' },
+  )
+
+  // 挂载不填目录；探测拿到当前生效的完整配置。
+  assert.deepEqual(ctx.llm.listProviders()[0]?.models, [])
+  await ctx.llm.refreshModels('stub')
+  assert.deepEqual(seen[0], { baseURL: 'https://proxy.stub.test/v1', apiKeyEnv: 'STUB_PROXY_KEY' })
+  assert.equal(Object.isFrozen(seen[0]), true)
+  assert.deepEqual(ctx.llm.listModels('stub').map((model) => model.id), ['proxy-1'])
+
+  // 探测失败：保留上一次成功的列表，把原因写进 catalogError。
+  fail = true
+  await assert.rejects(ctx.llm.refreshModels('stub'), (error: unknown) => {
+    assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
+    assert.deepEqual((error as LlmError).failure, { code: 'RATE_LIMIT', message: 'slow down' })
+    return true
   })
+  assert.deepEqual(ctx.llm.listModels('stub').map((model) => model.id), ['proxy-1'], '失败不改写目录')
+  assert.match(ctx.llm.listProviders()[0]?.catalogError ?? '', /slow down/)
+  assert.equal(ctx.llm.resolveModel({ provider: 'stub', model: 'proxy-1' })?.label, 'Proxy One')
 
-  assert.deepEqual(ctx.llm.listModels('stub').map((model) => model.id), [
-    'stub-1',
-    'stub-2',
-    'stub-3',
-  ])
-  const overridden = ctx.llm.resolveModel(ROUTE)
-  assert.equal(overridden?.label, 'Stub One (proxy)')
-  assert.equal(overridden?.maxOutputTokens, 512)
-  assert.equal(overridden?.contextWindow, undefined, 'config 覆盖整项，不逐字段合并')
-
-  // configure 用新配置替换上一份配置；描述里的目录仍然在。
-  const info = ctx.llm.configure('stub', { models: [{ id: 'stub-4' }] })
+  // configure 清空缓存与 catalogError：端点可能已经变了。
+  const info = ctx.llm.configure('stub', { baseURL: 'https://other.stub.test/v1' })
   assert.equal(info.configured, true)
-  assert.deepEqual(info.models.map((model) => model.id), ['stub-1', 'stub-2', 'stub-4'])
-  assert.deepEqual(info.models[0], CATALOG[0], '旧配置的覆盖项被移除，回到描述目录')
+  assert.deepEqual(info.models, [])
+  assert.equal(info.catalogError, undefined)
+  assert.equal(ctx.llm.resolveModel(ROUTE), undefined)
+
+  // 换端点后重新探测：新列表替换缓存，catalogError 清掉。
+  fail = false
+  const discovered = await ctx.llm.refreshModels('stub')
+  assert.deepEqual(discovered.map((model) => model.id), ['stub-1', 'stub-2'])
+  assert.equal(Object.isFrozen(discovered), true)
+  assert.deepEqual(ctx.llm.listModels('stub').map((model) => model.id), ['stub-1', 'stub-2'])
+  assert.equal(ctx.llm.listProviders()[0]?.catalogError, undefined)
+  assert.equal(ctx.llm.resolveModel(ROUTE)?.label, 'Stub One')
+  assert.equal(Object.isFrozen(ctx.llm.listModels('stub')), true)
 })
 
 test('16) configure 失败不抛：provider 不可用、其它 provider 不受影响、stream 抛 LLM_PROVIDER_CONFIG', async () => {
@@ -586,38 +628,9 @@ test('17) descriptor 与 config 的结构校验各自点名出错字段', async 
 
   const descriptorCases: Array<[string, LlmProviderDescriptor, RegExp]> = [
     ['空 id', stubDescriptor({ id: '  ' }), /descriptor\.id/],
-    ['模型 id 为空', stubDescriptor({ models: [{ id: '' }] }), /descriptor\.models\[0\]\.id/],
-    [
-      'contextWindow 非正',
-      stubDescriptor({ models: [{ id: 'm', contextWindow: 0 }] }),
-      /contextWindow/,
-    ],
-    [
-      'maxOutputTokens 非整数',
-      stubDescriptor({ models: [{ id: 'm', maxOutputTokens: 1.5 }] }),
-      /maxOutputTokens/,
-    ],
-    [
-      '力度 id 重复',
-      stubDescriptor({ models: [{ id: 'm', reasoningEfforts: [{ id: 'a' }, { id: 'a' }] }] }),
-      /duplicated/,
-    ],
-    [
-      '力度 id 为空白',
-      stubDescriptor({ models: [{ id: 'm', reasoningEfforts: [{ id: ' ' }] }] }),
-      /reasoningEfforts\[0\]\.id/,
-    ],
-    [
-      '未知输入模态',
-      stubDescriptor({ models: [{ id: 'm', inputModalities: ['audio'] as never }] }),
-      /inputModalities/,
-    ],
-    [
-      '未知系统提示词策略',
-      stubDescriptor({ models: [{ id: 'm', systemPromptUpdate: 'append' as never }] }),
-      /systemPromptUpdate/,
-    ],
+    ['label 为空白', stubDescriptor({ label: ' ' }), /descriptor\.label/],
     ['环境变量名不是数组', stubDescriptor({ baseURLEnv: 'STUB' as never }), /baseURLEnv/],
+    ['环境变量名是空白', stubDescriptor({ apiKeyEnv: ['  '] }), /apiKeyEnv/],
   ]
   for (const [label, descriptor, message] of descriptorCases) {
     assert.throws(
@@ -637,11 +650,8 @@ test('17) descriptor 与 config 的结构校验各自点名出错字段', async 
     ['baseURL 协议不对', { baseURL: 'ftp://x' }, /config\.baseURL/],
     ['baseURL 为空白', { baseURL: '   ' }, /config\.baseURL/],
     ['apiKeyEnv 为空白', { apiKeyEnv: ' ' }, /config\.apiKeyEnv/],
-    [
-      'models 非法',
-      { models: [{ id: 'm', maxOutputTokens: -1 }] },
-      /config\.models\[0\]\.maxOutputTokens/,
-    ],
+    ['maxTokens 非正', { maxTokens: 0 }, /config\.maxTokens/],
+    ['temperature 越界', { temperature: 2.5 }, /config\.temperature/],
   ]
   for (const [label, config, message] of configCases) {
     const info = ctx.llm.configure('stub', config)
@@ -650,16 +660,21 @@ test('17) descriptor 与 config 的结构校验各自点名出错字段', async 
   }
 })
 
-test('18) listModels 汇总去重；未注册 provider 抛错；resolveModel 未命中返回 undefined', async () => {
+test('18) listModels 汇总发现缓存并去重；未注册 provider 抛错；resolveModel 只读缓存', async () => {
   const ctx = await boot()
   ctx.llm.mountProvider(
-    stubDescriptor({ id: 'alpha', models: [{ id: 'shared', label: 'Alpha' }, { id: 'a-only' }] }),
+    stubDescriptor({ id: 'alpha', probeModels: probeOf([{ id: 'shared', label: 'Alpha' }, { id: 'a-only' }]) }),
     () => scripted([done('stop')]),
   )
   ctx.llm.mountProvider(
-    stubDescriptor({ id: 'beta', models: [{ id: 'shared', label: 'Beta' }, { id: 'b-only' }] }),
+    stubDescriptor({ id: 'beta', probeModels: probeOf([{ id: 'shared', label: 'Beta' }, { id: 'b-only' }]) }),
     () => scripted([done('stop')]),
   )
+
+  assert.deepEqual(ctx.llm.listModels(), [], '没刷新过的 provider 不贡献目录')
+  await ctx.llm.refreshModels('alpha')
+  assert.deepEqual(ctx.llm.listModels().map((model) => model.id), ['shared', 'a-only'])
+  await ctx.llm.refreshModels('beta')
 
   const all = ctx.llm.listModels()
   assert.deepEqual(all.map((model) => model.id), ['shared', 'a-only', 'b-only'])
@@ -743,7 +758,7 @@ test('20) mountProvider 的初始配置非法时不抛，provider 记为不可�
   assert.equal(info?.configured, false)
   assert.match(info?.error ?? '', /config\.baseURL/)
   assert.throws(() => ctx.llm.stream(chatRequest()), llmError('LLM_PROVIDER_CONFIG'))
-  assert.equal(ctx.llm.listModels('stub').length, CATALOG.length, '目录仍可读')
+  assert.deepEqual(ctx.llm.listModels('stub'), [], '配置失败时目录为空')
 
   off()
   assert.deepEqual(ctx.llm.listProviders(), [])
@@ -873,17 +888,16 @@ test('24) call 遇到 error/aborted 终止事件抛 LLM_PROVIDER_FAILED 并带 f
   })
 })
 
-test('25) discoverModels：未注册、无探测、成功结果与失败分类', async () => {
+test('25) refreshModels：未注册、无探测、成功写缓存、失败分类与取消', async () => {
   const ctx = await boot()
   ctx.llm.register('plain', () => scripted([done('stop')]))
-  await assert.rejects(ctx.llm.discoverModels('plain'), llmError('LLM_DISCOVERY_UNSUPPORTED'))
-  await assert.rejects(ctx.llm.discoverModels('missing'), llmError('LLM_NO_PROVIDER'))
+  await assert.rejects(ctx.llm.refreshModels('plain'), llmError('LLM_DISCOVERY_UNSUPPORTED'))
+  await assert.rejects(ctx.llm.refreshModels('missing'), llmError('LLM_NO_PROVIDER'))
 
   const inputs: Array<{ route: { provider: string }; config: LlmProviderConfig }> = []
   ctx.llm.mountProvider(
     stubDescriptor({
       id: 'probe',
-      models: [],
       probeModels: async (input) => {
         inputs.push(input)
         return [{ id: 'live-1', label: 'Live One' }, { id: 'live-2' }]
@@ -891,15 +905,19 @@ test('25) discoverModels：未注册、无探测、成功结果与失败分类',
     }),
     () => scripted([done('stop')]),
   )
-  const discovered = await ctx.llm.discoverModels('probe')
+  const discovered = await ctx.llm.refreshModels('probe')
   assert.deepEqual(discovered.map((model) => model.id), ['live-1', 'live-2'])
   assert.equal(discovered[0]?.label, 'Live One')
   assert.equal(Object.isFrozen(discovered), true)
   assert.equal(inputs[0]?.route.provider, 'probe')
   assert.deepEqual(inputs[0]?.config, {})
   assert.equal(Object.isFrozen(inputs[0]?.config), true)
+  // 成功刷新把结果写进缓存：目录视图与查询都看得到。
+  assert.deepEqual(ctx.llm.listModels('probe').map((model) => model.id), ['live-1', 'live-2'])
+  assert.equal(ctx.llm.resolveModel({ provider: 'probe', model: 'live-1' })?.label, 'Live One')
+  assert.equal(ctx.llm.listProviders()[0]?.catalogError, undefined)
 
-  // 探测抛 LlmProviderError：分类码进 failure。
+  // 探测抛 LlmProviderError：分类码进 failure，缓存保持空。
   ctx.llm.mountProvider(
     stubDescriptor({
       id: 'bad',
@@ -909,22 +927,28 @@ test('25) discoverModels：未注册、无探测、成功结果与失败分类',
     }),
     () => scripted([done('stop')]),
   )
-  await assert.rejects(ctx.llm.discoverModels('bad'), (error: unknown) => {
+  await assert.rejects(ctx.llm.refreshModels('bad'), (error: unknown) => {
     assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
     assert.deepEqual((error as LlmError).failure, { code: 'AUTH', message: 'bad key' })
     return true
   })
+  assert.deepEqual(ctx.llm.listModels('bad'), [])
+  assert.match(
+    ctx.llm.listProviders().find((provider) => provider.id === 'bad')?.catalogError ?? '',
+    /bad key/,
+  )
 
   // 探测返回非法结构：同样按 provider 失败处理，不做部分采纳。
   ctx.llm.mountProvider(
     stubDescriptor({ id: 'junk', probeModels: async () => [{ id: '' }] }),
     () => scripted([done('stop')]),
   )
-  await assert.rejects(ctx.llm.discoverModels('junk'), (error: unknown) => {
+  await assert.rejects(ctx.llm.refreshModels('junk'), (error: unknown) => {
     assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
     assert.match((error as Error).message, /invalid model catalog/)
     return true
   })
+  assert.deepEqual(ctx.llm.listModels('junk'), [])
 
   // 配置被判失败时不探测。
   ctx.llm.mountProvider(
@@ -932,7 +956,47 @@ test('25) discoverModels：未注册、无探测、成功结果与失败分类',
     () => scripted([done('stop')]),
     { baseURL: 'nope' },
   )
-  await assert.rejects(ctx.llm.discoverModels('broken'), llmError('LLM_PROVIDER_CONFIG'))
+  await assert.rejects(ctx.llm.refreshModels('broken'), llmError('LLM_PROVIDER_CONFIG'))
+  assert.deepEqual(ctx.llm.listModels('broken'), [])
+
+  // 已取消的信号：不调探测，直接 AbortError。
+  let probed = 0
+  ctx.llm.mountProvider(
+    stubDescriptor({
+      id: 'cancelled',
+      probeModels: async () => {
+        probed += 1
+        return []
+      },
+    }),
+    () => scripted([done('stop')]),
+  )
+  const aborted = new AbortController()
+  aborted.abort()
+  await assert.rejects(
+    ctx.llm.refreshModels('cancelled', { signal: aborted.signal }),
+    (error: unknown) => error instanceof Error && error.name === 'AbortError',
+  )
+  assert.equal(probed, 0)
+  assert.equal(ctx.llm.listProviders().find((provider) => provider.id === 'cancelled')?.catalogError, undefined)
+
+  // 探测过程中被取消：缓存的旧列表与 catalogError 都不因这次取消改写。
+  let release: (() => void) | undefined
+  ctx.llm.mountProvider(
+    stubDescriptor({
+      id: 'slow',
+      probeModels: () => new Promise<readonly LlmModelInfo[]>((_resolve, reject) => {
+        release = () => reject(new Error('cancelled mid-flight'))
+      }),
+    }),
+    () => scripted([done('stop')]),
+  )
+  const slow = new AbortController()
+  const pending = ctx.llm.refreshModels('slow', { signal: slow.signal })
+  slow.abort()
+  release?.()
+  await assert.rejects(pending, (error: unknown) => error instanceof Error && error.name === 'AbortError')
+  assert.equal(ctx.llm.listProviders().find((provider) => provider.id === 'slow')?.catalogError, undefined)
 
   // 描述里的 probeModels 必须是函数。
   assert.throws(
@@ -1047,8 +1111,6 @@ test('28) prepareCall 向适配器现场取能力：await 钩子、用于校验�
   const calls: LlmModelResolveInput[] = []
   ctx.llm.mountProvider(
     stubDescriptor({
-      // 展示目录与钩子故意给出不同的上限与力度：校验只能来自钩子。
-      models: [{ id: 'listed-only', maxOutputTokens: 4096, reasoningEfforts: [{ id: 'ultra' }] }],
       resolveModel: async (input) => {
         calls.push(input)
         // 先让出一次微任务：不 await 的调用拿不到这个返回值。
@@ -1061,7 +1123,9 @@ test('28) prepareCall 向适配器现场取能力：await 钩子、用于校验�
     () => scripted([done('stop')]),
   )
 
-  // 钩子被 await：maxTokens 物化为钩子声明的 128，而不是展示目录的 4096。
+  // 目录里有没有这个模型与调用面无关：能力只来自钩子。
+  assert.deepEqual(ctx.llm.listModels('stub'), [], '目录未刷新，调用面照样能解析能力')
+
   const bare = await ctx.llm.prepareCall({ provider: 'stub', model: 'probe-1' })
   assert.equal(bare.maxTokens, 128)
   assert.equal(bare.model?.id, 'probe-1')
@@ -1088,7 +1152,7 @@ test('28) prepareCall 向适配器现场取能力：await 钩子、用于校验�
     llmError('LLM_INVALID_CALL_CONFIG'),
   )
 
-  // 钩子返回 undefined：即使展示目录列了同 id 的 4096 上限，也按未列出处理。
+  // 钩子返回 undefined：模型按「未列出」处理，controls 原样返回。
   const unlisted = await ctx.llm.prepareCall(
     { provider: 'stub', model: 'listed-only' },
     { reasoningEffort: 'nothing', maxTokens: 999_999 },
@@ -1100,12 +1164,12 @@ test('28) prepareCall 向适配器现场取能力：await 钩子、用于校验�
     maxTokens: 999_999,
   })
 
-  // 钩子收到当前生效的配置，能读到调用方后来补的模型覆盖。
+  // 钩子收到当前生效的配置。
   ctx.llm.configure('stub', { maxTokens: 77 })
   await ctx.llm.prepareCall({ provider: 'stub', model: 'probe-1' })
   assert.equal(calls.at(-1)?.config.maxTokens, 77)
 
-  // register 路径没有能力钩子：不读任何静态目录，controls 原样、provider 默认值仍生效。
+  // register 路径没有能力钩子：不读任何缓存，controls 原样、provider 默认值仍生效。
   const plain = await boot()
   plain.llm.register('stub', () => scripted([done('stop')]))
   plain.llm.configure('stub', { maxTokens: 55, reasoningEffort: 'high' })

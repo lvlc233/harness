@@ -186,14 +186,16 @@ test('3) 缺 key 报 MISSING_CREDENTIAL，DeepSeek 复用同一实现', async ()
   assert.equal(createDeepSeekProvider({ apiKey: 'k' }).constructor.name, 'DeepSeekProvider')
 })
 
-test('4) descriptor 声明身份、环境变量名与空模型目录', () => {
+test('4) descriptor 声明身份、环境变量名且不列模型', () => {
   assert.equal(openAIDescriptor.id, 'openai')
   assert.equal(openAIDescriptor.label, 'OpenAI 兼容')
   assert.equal(openAIDescriptor.settingsKey, 'llm.openai')
   assert.equal(openAIDescriptor.defaultBaseURL, 'https://api.openai.com/v1')
   assert.deepEqual(openAIDescriptor.baseURLEnv, ['OPENAI_BASE_URL'])
   assert.deepEqual(openAIDescriptor.apiKeyEnv, ['OPENAI_API_KEY'])
-  assert.deepEqual(openAIDescriptor.models, [])
+  // 目录只有一个来源：端点发现；描述里既不列模型，也不声明能力钩子。
+  assert.equal('models' in openAIDescriptor, false)
+  assert.equal('resolveModel' in openAIDescriptor, false)
 })
 
 test('5) 由配置构造：config.baseURL 覆盖环境变量与默认值', async () => {
@@ -465,19 +467,9 @@ test('15) stop 映射到 stop，未给出时不出现', async () => {
   assert.deepEqual(stopping.body?.stop, ['END', '\n\nUser:'])
 })
 
-test('16) descriptor 的 resolveModel 钩子从空目录与配置覆盖解析调用能力', async () => {
-  const resolveModel = openAIDescriptor.resolveModel
-  assert.ok(resolveModel !== undefined, 'descriptor 必须声明 resolveModel 钩子')
-
-  // 描述目录为空：没有宿主配置时任何模型都未列出。
-  assert.equal(await resolveModel({ model: 'gpt-4.1', config: {} }), undefined)
-
-  const listed = await resolveModel({
-    model: 'qwen2.5:7b',
-    config: { models: [{ id: 'qwen2.5:7b', label: 'Qwen2.5 7B', maxOutputTokens: 2048 }] },
-  })
-  assert.equal(listed?.label, 'Qwen2.5 7B')
-  assert.equal(listed?.maxOutputTokens, 2048)
+test('16) descriptor 暴露端点探测；目录只能由发现填充', () => {
+  assert.equal(typeof openAIDescriptor.probeModels, 'function')
+  assert.equal(openAIDescriptor.resolveModel, undefined, '内置适配器不声明能力钩子')
 })
 
 test('17) 纯文本正文保持字符串形状，带图片的 user 正文映射成 text/image_url parts', async () => {

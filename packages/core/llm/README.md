@@ -1,5 +1,5 @@
 ---
-description: "The `LlmRegistry` service behind `ctx.llm`: provider registration by route, a display model catalog merged with per-provider configuration, adapter-resolved exact model capabilities for call preparation, call-parameter validation, minimal request validation including text/image content blocks, deep-frozen requests, passthrough streaming that always ends in exactly one terminal event with a stable failure code, reply aggregation, endpoint model discovery, and the six `LLM_*` error codes."
+description: "The `LlmRegistry` service behind `ctx.llm`: provider registration by route, a model catalog discovered from each provider endpoint and cached in the registry, adapter-resolved exact model capabilities for call preparation, call-parameter validation, minimal request validation including text/image content blocks, deep-frozen requests, passthrough streaming that always ends in exactly one terminal event with a stable failure code, reply aggregation, and the six `LLM_*` error codes."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm` provides `ctx.llm` — an `LlmRegistry` service that owns a provider registry, validates a `ChatRequest` against a minimal contract, deep-copies and freezes it, builds a provider for `route.provider`, and then either forwards that provider's `StreamEvent` stream untouched or aggregates it into a `ChatReply`. `LlmMessage.content` is `LlmContent`: a plain string, or a non-empty array of content blocks — this slice carries `text` blocks and `image` blocks, where an image is either an attachment reference or the compatible inline base64 form. A user turn can therefore hand the model a picture without changing any text-only request bytes; the loop resolves references before dispatch, while the registry and adapters still see inline bytes. The registry checks only the block structure; each adapter owns the wire mapping. Every stream it forwards ends with exactly one terminal event — `done` on success, `error` on failure, `aborted` on cancellation — and adapters classify their failures through `LlmProviderError`, so callers branch on stable codes instead of parsing messages. It holds no model connection and performs no HTTP: providers are registered from outside and keep their connection details in their own closures. A provider can also be mounted from a descriptor — identity, environment-variable names, a display model catalog, and optional `resolveModel` / `probeModels` hooks — with an optional configuration overlay. The merged catalog is the display face: `listProviders()`, `listModels()`, and `resolveModel()` read it for `/api/models` and UI listings. The call face is separate: `prepareCall()` awaits the adapter's `resolveModel` hook for that exact model's capabilities, validates or materializes call controls (`reasoningEffort`, `maxTokens`, `temperature`, `stop`) against what it returns without inventing defaults, and treats a missing hook or an undefined answer as “model not listed” (no model-level validation). `discoverModels(provider)` asks the endpoint which models it actually serves. Mount it when a loop, a tool executor, or a UI needs one provider-neutral way to call a model. Mounting the service starts nothing; until a provider is registered, `stream()` throws `LLM_NO_PROVIDER` and `call()` rejects with it.
+`@new-harness/llm` provides `ctx.llm` — an `LlmRegistry` service that owns a provider registry, validates a `ChatRequest` against a minimal contract, deep-copies and freezes it, builds a provider for `route.provider`, and then either forwards that provider's `StreamEvent` stream untouched or aggregates it into a `ChatReply`. `LlmMessage.content` is `LlmContent`: a plain string, or a non-empty array of content blocks — this slice carries `text` blocks and `image` blocks, where an image is either an attachment reference or the compatible inline base64 form. A user turn can therefore hand the model a picture without changing any text-only request bytes; the loop resolves references before dispatch, while the registry and adapters still see inline bytes. The registry checks only the block structure; each adapter owns the wire mapping. Every stream it forwards ends with exactly one terminal event — `done` on success, `error` on failure, `aborted` on cancellation — and adapters classify their failures through `LlmProviderError`, so callers branch on stable codes instead of parsing messages. It holds no model connection and performs no HTTP: providers are registered from outside and keep their connection details in their own closures. A provider can also be mounted from a descriptor — identity, environment-variable names, and optional `resolveModel` / `probeModels` hooks — with an optional configuration overlay. The model catalog has exactly one source: `refreshModels(provider)` asks the descriptor's `probeModels` and caches the answer, so `listProviders()`, `listModels()`, and `resolveModel()` read a discovery cache that starts empty and is cleared by `configure()`. The call face is separate: `prepareCall()` awaits the adapter's `resolveModel` hook for that exact model's capabilities, validates or materializes call controls (`reasoningEffort`, `maxTokens`, `temperature`, `stop`) against what it returns without inventing defaults, and treats a missing hook or an undefined answer as “model not listed” (no model-level validation). Discovery only fills the directory; it never feeds the call face. Mount it when a loop, a tool executor, or a UI needs one provider-neutral way to call a model. Mounting the service starts nothing; until a provider is registered, `stream()` throws `LLM_NO_PROVIDER` and `call()` rejects with it.
 
 ## Table of Contents
 
@@ -47,7 +47,7 @@ const off = ctx.llm.register('stub', (route): LlmProvider => ({
 
 ### Mount a provider from a descriptor
 
-When a provider also has a static identity and a model catalog, mount it with `mountProvider(descriptor, build, config?)`. The descriptor is validated synchronously; an invalid one throws `LLM_INVALID_REQUEST` naming the exact field. The builder is called once per `stream()`/`call()` with the frozen route and the currently effective configuration.
+When a provider also has a stable identity and can be asked which models it serves, mount it with `mountProvider(descriptor, build, config?)`. The descriptor is validated synchronously; an invalid one throws `LLM_INVALID_REQUEST` naming the exact field. The builder is called once per `stream()`/`call()` with the frozen route and the currently effective configuration.
 
 ```text
 import type { LlmProviderBuilder } from './src/index.ts'
@@ -67,7 +67,7 @@ const off = ctx.llm.mountProvider(
     defaultBaseURL: 'https://api.stub.test',
     baseURLEnv: ['STUB_BASE_URL'],
     apiKeyEnv: ['STUB_API_KEY'],
-    models: [
+    probeModels: async () => [
       {
         id: 'stub-1',
         label: 'Stub One',
@@ -84,31 +84,30 @@ const off = ctx.llm.mountProvider(
 )
 ```
 
-The catalog lists structure only: every number, effort, and modality is whatever the declaring side put there. The registry never guesses a `contextWindow`, a `maxOutputTokens`, or a default effort, and a descriptor without `models` simply has an empty catalog.
+The descriptor carries no model list. Mounting leaves the catalog empty; `refreshModels('stub')` calls `probeModels` with the provider's current configuration and caches whatever it returns. The catalog lists structure only: every number, effort, and modality is whatever the endpoint put there. The registry never guesses a `contextWindow`, a `maxOutputTokens`, or a default effort, and a provider that is never refreshed simply has an empty catalog.
 
-`models` is the display face: it feeds `listProviders()`, `listModels()`, and `resolveModel()`. The call face is the optional `resolveModel` hook — an async `(input) => LlmModelInfo | undefined` that answers for one exact model from whatever source the adapter trusts (today its local catalog, later an endpoint listing or a real probe). `prepareCall()` awaits it to validate `reasoningEfforts` and cap `maxTokens`. Without the hook, or when it returns `undefined`, the model is treated as unlisted at call time even when it appears in `models`; provider configuration defaults still apply. A hook failure, an invalid capability shape, or a returned id that differs from the requested model rejects with `LLM_PROVIDER_FAILED` rather than silently degrading to “unlisted”.
+The cache is the display face: it feeds `listProviders()`, `listModels()`, and `resolveModel()`, and it is the only thing those three read. The call face is the optional `resolveModel` hook — an async `(input) => LlmModelInfo | undefined` that answers for one exact model from whatever source the adapter trusts. `prepareCall()` awaits it to validate `reasoningEfforts` and cap `maxTokens`. Without the hook, or when it returns `undefined`, the model is treated as unlisted at call time regardless of what the discovery cache holds; provider configuration defaults still apply. A hook that fails, returns an invalid capability shape, or returns an id that differs from the requested model rejects with `LLM_PROVIDER_FAILED` rather than silently degrading to “unlisted”.
 
 ### Inspect and configure providers
 
-`listProviders()` returns one view per registered provider in first-registration order, with the descriptor fields, the merged catalog, and the configuration state. `listModels(provider?)` returns one provider's merged catalog, or every catalog concatenated with duplicate ids kept only on first occurrence. `resolveModel(route)` looks one model up by id and returns `undefined` when the provider or the id is unknown — the catalog is metadata, not a whitelist, and this method is the display face only: `prepareCall()` does not read it. No view ever contains a key, only the environment-variable names that can hold one.
+`listProviders()` returns one view per registered provider in first-registration order, with the descriptor fields, the discovery cache, and the configuration state. `listModels(provider?)` returns one provider's cached catalog, or every catalog concatenated with duplicate ids kept only on first occurrence. `resolveModel(route)` looks one model up by id and returns `undefined` when the provider or the id is unknown — the catalog is metadata, not a whitelist, and this method only reads the cache: `prepareCall()` does not consult it. No view ever contains a key, only the environment-variable names that can hold one.
 
 ```text
 ctx.llm.configure('stub', {
   baseURL: 'https://proxy.stub.test/v2',
   apiKeyEnv: 'STUB_PROXY_KEY',
-  models: [{ id: 'stub-2', maxOutputTokens: 1024 }],
 })
-
-const providers = ctx.llm.listProviders() // [{ id, label, ..., models, configured, error? }]
-const models = ctx.llm.listModels('stub')  // descriptor catalog + config overrides, by id
+await ctx.llm.refreshModels('stub')          // refill the cache for the new endpoint
+const providers = ctx.llm.listProviders()    // [{ id, label, ..., models, configured, error?, catalogError? }]
+const models = ctx.llm.listModels('stub')    // the cached discovery result, empty until refreshed
 const model = ctx.llm.resolveModel({ provider: 'stub', model: 'stub-1' })
 ```
 
-A configuration is validated without throwing: `baseURL` must be a non-empty `http://` or `https://` URL, `apiKeyEnv` a non-empty string, `models` follows the descriptor catalog rules, and the optional provider defaults `reasoningEffort` (non-empty string), `maxTokens` (positive integer), and `temperature` (finite number in `[0, 2]`) follow the same checks as call controls. When it fails, the provider's view gets `configured: false` and an `error` naming the field; the previous good configuration is left untouched, other providers keep working, and calling that provider throws `LLM_PROVIDER_CONFIG`. Configuring an unregistered provider throws `LLM_NO_PROVIDER`. A valid configuration replaces the previous one, clears the error, and re-merges its `models` over the descriptor catalog — same id overrides, new id appends.
+A configuration is validated without throwing: `baseURL` must be a non-empty `http://` or `https://` URL, `apiKeyEnv` a non-empty string, and the optional provider defaults `reasoningEffort` (non-empty string), `maxTokens` (positive integer), and `temperature` (finite number in `[0, 2]`) follow the same checks as call controls. When it fails, the provider's view gets `configured: false` and an `error` naming the field; the previous good configuration is left untouched, other providers keep working, and calling that provider throws `LLM_PROVIDER_CONFIG`. Configuring an unregistered provider throws `LLM_NO_PROVIDER`. A valid configuration replaces the previous one and clears the error. Either way the call clears that provider's discovery cache — `models` becomes an empty array and `catalogError` disappears — because the endpoint may have moved.
 
 ### Prepare call controls
 
-`prepareCall(route, controls?)` is async: it validates the controls, awaits the adapter's `resolveModel` hook for the exact model, and resolves to `{ route, model?, reasoningEffort?, maxTokens?, temperature?, stop? }`, frozen, ready to spread into a request. It never mutates a request and never calls a provider. The model lookup is the call face — the static descriptor catalog is not consulted here; `resolveModel()` remains the display-face lookup for `/api/models` and UI listings.
+`prepareCall(route, controls?)` is async: it validates the controls, awaits the adapter's `resolveModel` hook for the exact model, and resolves to `{ route, model?, reasoningEffort?, maxTokens?, temperature?, stop? }`, frozen, ready to spread into a request. It never mutates a request and never calls a provider. The model lookup is the call face — the discovery cache is not consulted here; `resolveModel()` remains the cache lookup for `/api/models` and UI listings.
 
 ```text
 const prepared = await ctx.llm.prepareCall(
@@ -184,22 +183,26 @@ The registry fills in the ending when a provider does not supply one: a provider
 
 The abort signal is forwarded to the provider unchanged, and the registry itself never aborts.
 
-### Discover the models a provider serves
+### Refresh the model directory
 
-A descriptor may carry `probeModels(input)`, which the provider package implements against its own endpoint. `discoverModels(provider)` calls it with the provider's current configuration and returns a frozen catalog:
+A descriptor may carry `probeModels(input)`, which the provider package implements against its own endpoint. `refreshModels(provider, { signal? })` calls it with the provider's current configuration and writes the result into the cache:
 
 ```text
-const live = await ctx.llm.discoverModels('deepseek')
+const live = await ctx.llm.refreshModels('deepseek')
 // e.g. [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }] — whatever the endpoint reports
+const cached = ctx.llm.listModels('deepseek') // the same list, now visible everywhere
 ```
 
 - An unregistered provider throws `LLM_NO_PROVIDER`.
 - A provider whose descriptor has no `probeModels` throws `LLM_DISCOVERY_UNSUPPORTED`.
 - A provider whose configuration is marked failed throws `LLM_PROVIDER_CONFIG` before probing.
-- A probe that throws becomes `LLM_PROVIDER_FAILED` with the probe's failure code in `failure`.
-- A probe result that fails the catalog structure rules becomes `LLM_PROVIDER_FAILED`; nothing partial is accepted.
+- A probe that throws becomes `LLM_PROVIDER_FAILED` with the probe's failure code in `failure`; the previous list is kept and the message is recorded as `catalogError`.
+- A probe result that fails the catalog structure rules becomes `LLM_PROVIDER_FAILED` with the same retention; nothing partial is accepted.
+- An already-aborted `signal` rejects with `AbortError` before the probe runs, and an abort while probing does the same without touching the cache.
 
-Discovery is a read: it does not change the descriptor catalog, `listModels()`, or `resolveModel()`. Results are metadata the caller can display or feed into `configure({ models })` itself. What `prepareCall()` validates is whatever the adapter's `resolveModel` hook returns, so an adapter that wants discovered facts at call time must return them from that hook.
+A successful refresh replaces the cached list and clears `catalogError`. A provider that has never been refreshed has an empty catalog, and that is not an error: nothing is mounted with a model list. The registry does not call `refreshModels()` on its own and does not merge discovery into anything — the result is the catalog.
+
+Discovery and capability queries are two entries, not one pipeline: the cache is for display and lookup, while `prepareCall()` validates whatever the adapter's `resolveModel` hook returns. An adapter that wants discovered facts at call time must return them from that hook; the three built-in adapters declare no hook, so their call face passes controls through and provider configuration defaults apply.
 
 ### What the registry validates
 
@@ -255,7 +258,7 @@ This section explains how the package realizes the behavior above; the observabl
 
 ### Design concept
 
-The package is a registry plus a marshal, not a client. `LlmRegistry` owns one map from `ProviderId` to a registration record and the operations around it: register, look up, describe the display catalog, prepare a call, forward. The provider contract is a single method, so an adapter can be twenty lines or wrap a vendor SDK, and this package never learns which. Two decisions keep the seam narrow: the request is copied and frozen before it leaves the registry, and every failure is normalized to one of six codes so callers never branch on provider-specific errors. The forwarding layer owns the ending: a stream that reaches the caller always ends with exactly one terminal event, whether the provider supplied one, failed, or was cancelled. Model facts are split the same way: the descriptor catalog serves display, while the adapter answers capability questions for the call face.
+The package is a registry plus a marshal, not a client. `LlmRegistry` owns one map from `ProviderId` to a registration record and the operations around it: register, look up, describe the discovery cache, prepare a call, forward. The provider contract is a single method, so an adapter can be twenty lines or wrap a vendor SDK, and this package never learns which. Two decisions keep the seam narrow: the request is copied and frozen before it leaves the registry, and every failure is normalized to one of six codes so callers never branch on provider-specific errors. The forwarding layer owns the ending: a stream that reaches the caller always ends with exactly one terminal event, whether the provider supplied one, failed, or was cancelled. Model facts are split: the discovery cache serves display and lookup, while the adapter answers capability questions for the call face.
 
 ### Request path
 
@@ -278,20 +281,27 @@ Validation runs first, so a malformed request reports `LLM_INVALID_REQUEST` even
 ```text
 mountProvider(descriptor, build, config?):
   descriptorError(descriptor)                    -> throw LLM_INVALID_REQUEST
-  record = normalize(descriptor) + EMPTY_CONFIG  -> configured
-  if config: configError(config)                 -> record.configError, not configured
-             else config = normalize(config); models = merge(descriptor.models, config.models)
+  record = normalize(descriptor) + EMPTY_CONFIG  -> configured, catalog = EMPTY
 
 configure(provider, config):
   lookup                                          -> throw LLM_NO_PROVIDER
+  catalog = EMPTY                                 // the endpoint may have moved
   configError(config)                            -> record.configError; keep the previous config
-  else replace config, clear error, re-merge models
+  else replace config, clear error
+
+refreshModels(provider, { signal? }):
+  lookup                                          -> throw LLM_NO_PROVIDER
+  descriptor.probeModels                          -> throw LLM_DISCOVERY_UNSUPPORTED
+  configError set                                 -> throw LLM_PROVIDER_CONFIG
+  probe({ route: { provider }, config })          -> keep catalog, set catalogError, throw LLM_PROVIDER_FAILED
+  modelCatalogError(result, 'discovered models')  -> keep catalog, set catalogError, throw LLM_PROVIDER_FAILED
+  else catalog = { models: frozen normalized result }   // clears catalogError
 
 describe(registration):
-  { id, label?, settingsKey?, defaultBaseURL?, baseURLEnv?, apiKeyEnv?, models, configured, error? }
+  { id, label?, settingsKey?, defaultBaseURL?, baseURLEnv?, apiKeyEnv?, models, configured, error?, catalogError? }
 ```
 
-The catalog is pure metadata and the display face: a registration stores the normalized descriptor directory and merges the configuration directory over it by id (same id replaces the whole entry, a new id appends). `listProviders()` reads registrations in map order, which is first-registration order; re-registering the same id replaces the record in place without moving it. `listModels()` without an argument concatenates every registration's catalog and keeps the first occurrence of each id. None of these functions copies keys, because no key is ever stored — only environment-variable names. The call face does not read this catalog; it asks the adapter's `resolveModel` hook, passing the current configuration so a `configure({ models })` overlay still reaches the call path.
+`models` is the discovery cache and the display face: each registration holds exactly the last successful discovery result (empty until the first success), and only `refreshModels()` writes it. `listProviders()` reads registrations in map order, which is first-registration order; re-registering the same id replaces the record in place without moving it. `listModels()` without an argument concatenates every registration's cached catalog and keeps the first occurrence of each id. None of these functions copies keys, because no key is ever stored — only environment-variable names. The call face does not read this catalog; it asks the adapter's `resolveModel` hook, passing the current configuration.
 
 ### Copy and freeze
 
@@ -318,7 +328,7 @@ prepareCall(route, controls?): Promise
   return Object.freeze({ route, model, reasoningEffort?, maxTokens?, temperature?, stop? })
 ```
 
-`prepareCall()` is a pure read: it builds a new frozen object and never writes to the caller's `route` or `controls`. The capability source is the adapter's `resolveModel` hook, not the registry's display catalog; the hook receives the model id and the currently effective configuration (which is how a `configure({ models })` overlay reaches the call face). The registry validates the returned structure with the same catalog rules, requires the returned `id` to equal `route.model`, and normalizes/freezes the result. A hook that throws an `LlmProviderError` becomes `LLM_PROVIDER_FAILED` with that failure code in `failure`; any other throw becomes `LLM_PROVIDER_FAILED` too, and an invalid shape is rejected rather than treated as “unlisted”. The returned route and `stop` array are fresh frozen copies, so a caller can spread the prepared values into a `ChatRequest` without sharing mutable state.
+`prepareCall()` is a pure read: it builds a new frozen object and never writes to the caller's `route` or `controls`. The capability source is the adapter's `resolveModel` hook, not the registry's discovery cache; the hook receives the model id and the currently effective configuration. The registry validates the returned structure with the same catalog rules, requires the returned `id` to equal `route.model`, and normalizes/freezes the result. A hook that throws an `LlmProviderError` becomes `LLM_PROVIDER_FAILED` with that failure code in `failure`; any other throw becomes `LLM_PROVIDER_FAILED` too, and an invalid shape is rejected rather than treated as “unlisted”. The returned route and `stop` array are fresh frozen copies, so a caller can spread the prepared values into a `ChatRequest` without sharing mutable state.
 
 ### Aggregation
 
@@ -354,29 +364,32 @@ forward(provider, request, signal):
 
 `failureEvent()` checks cancellation first (`signal.aborted` or an `AbortError`), then `LlmProviderError` (its own code and message), then everything else (`PROVIDER_ERROR` with `provider "<id>" failed: <detail>`). Once a terminal event has been yielded the provider generator is closed; an exception thrown by that close is swallowed rather than turned into a second terminal event.
 
-### Model discovery
+### Discovery cache
 
 ```text
-discoverModels(provider):
+refreshModels(provider, { signal? }):
   registration                                   -> throw LLM_NO_PROVIDER
   descriptor.probeModels                         -> throw LLM_DISCOVERY_UNSUPPORTED
   registration.configError                       -> throw LLM_PROVIDER_CONFIG
-  probe({ route: { provider }, config })         -> throw LLM_PROVIDER_FAILED (failure = probe code)
-  modelCatalogError(result, 'discovered models') -> throw LLM_PROVIDER_FAILED
-  return Object.freeze(result.map(normalizeModel))
+  signal already aborted                         -> throw AbortError
+  probe({ route: { provider }, config })         -> keep models, set catalogError, throw LLM_PROVIDER_FAILED (failure = probe code)
+  modelCatalogError(result, 'discovered models') -> keep models, set catalogError, throw LLM_PROVIDER_FAILED
+  aborted while probing                          -> throw AbortError, cache untouched
+  models = Object.freeze(result.map(normalizeModel)); clear catalogError
+  return models
 ```
 
-The probe input has no model: discovery asks which models exist, not about one of them. The registry does not cache results, does not merge them into the catalog, and does not validate vendor facts beyond the same structural rules used for `descriptor.models`.
+The probe input has no model: discovery asks which models exist, not about one of them. The registry does not call the probe on its own, does not merge the result into anything else, and does not validate vendor facts beyond the structural rules. A failed refresh is the only writer of `catalogError`, and it never shortens the previous list.
 
 ### Error codes
 
 | Code | Thrown when | Message |
 |---|---|---|
 | `LLM_INVALID_REQUEST` | the request fails the minimal contract, or a descriptor fails its structural rules | `invalid chat request: <the failing rule>`, or `invalid provider descriptor: <the failing field>` |
-| `LLM_INVALID_CALL_CONFIG` | call controls fail validation, a reasoning effort does not match the catalog, or `maxTokens` exceeds the model's `maxOutputTokens` | `invalid call config: <the failing field or limit>` |
-| `LLM_NO_PROVIDER` | no registration exists for `route.provider`, or `discoverModels()` names an unknown provider | `no llm provider registered for "<provider>"` |
+| `LLM_INVALID_CALL_CONFIG` | call controls fail validation, a reasoning effort is not in the adapter's capability answer, or `maxTokens` exceeds its `maxOutputTokens` | `invalid call config: <the failing field or limit>` |
+| `LLM_NO_PROVIDER` | no registration exists for `route.provider`, or `refreshModels()` names an unknown provider | `no llm provider registered for "<provider>"` |
 | `LLM_PROVIDER_CONFIG` | the provider is registered but its configuration is marked failed | `provider "<provider>" is not configured: <recorded error>` |
-| `LLM_PROVIDER_FAILED` | the builder/factory threw, `call()` saw an `error`/`aborted` terminal event, or discovery failed | `provider "<provider>" failed: <original message>`, or the terminal event's message |
+| `LLM_PROVIDER_FAILED` | the builder/factory threw, `call()` saw an `error`/`aborted` terminal event, or a discovery/capability lookup failed | `provider "<provider>" failed: <original message>`, or the terminal event's message |
 | `LLM_DISCOVERY_UNSUPPORTED` | the provider's descriptor has no `probeModels` | `provider "<provider>" does not support model discovery` |
 
 Every rejection from the public surface is an `LlmError` carrying one of these six codes, and each code names the exact failing field in its message. When the error came from a terminal event or a probe, `LlmError.failure` carries the stable `LlmFailureCode` and message, so a caller never has to parse text.
@@ -390,15 +403,15 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 - Every forwarded stream ends with exactly one terminal event: the provider's own, or one the registry synthesized from a throw, a missing ending, or an abort.
 - A terminal event is never duplicated: a provider that emits two terminals only has the first forwarded.
 - Registration identity is per call: unregistering an older registration cannot remove a newer one.
-- The display catalog is metadata only: it feeds `listModels()`/`resolveModel()`, and an id absent from it can still be called. The call face asks the adapter's `resolveModel` hook and never reads that catalog.
-- A failed `configure()` leaves the previous configuration in place and only marks the provider unavailable.
+- The discovery cache is metadata only: it feeds `listModels()`/`resolveModel()`, an id absent from it can still be called, and a provider that was never refreshed contributes an empty list. The call face asks the adapter's `resolveModel` hook and never reads that cache.
+- A failed `configure()` leaves the previous configuration in place and only marks the provider unavailable; every `configure()` call clears that provider's discovery cache first.
 - `prepareCall()` treats a missing hook or an undefined answer as “unlisted”, but a throwing hook or an invalid/mismatched capability is a provider failure, not an unlisted model.
 
 ### Source map
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `mountProvider`, `configure`, `listProviders`, `listModels`, `resolveModel` (display face), `prepareCall` (adapter capability lookup), `discoverModels`, `mergeModelCatalog`, `has`, `stream`, `call`, descriptor/config validation, catalog merging, copy/freeze, terminal-event forwarding, error normalization, the `ctx.llm` augmentation, default export |
+| [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `mountProvider`, `configure`, `listProviders`, `listModels`, `resolveModel` (cache lookup), `refreshModels` (the only catalog writer), `prepareCall` (adapter capability lookup), `has`, `stream`, `call`, descriptor/config validation, cache normalization, copy/freeze, terminal-event forwarding, error normalization, the `ctx.llm` augmentation, default export |
 | [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `TextBlock`, `InlineImageBlock`, `AttachmentImageBlock`, `ImageBlock`, `FileBlock`, `ContentBlock`, `LlmContent`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `LlmFailureCode`, `LlmProviderFailureCode`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmInputModality`, `LlmSystemPromptUpdate`, `LlmReasoningEffort`, `LlmModelInfo`, `LlmProbeRoute`, `LlmModelProbeInput`, `LlmModelProbe`, `LlmModelResolveInput`, `LlmModelResolver`, `LlmProviderDescriptor`, `LlmProviderConfig`, `LlmProviderInfo`, `LlmCallControls`, `LlmPreparedCall`, `LlmProviderCreateInput`, `LlmProviderBuilder`, `LlmErrorCode`, `LlmProviderError`, `LlmError` |
 | [`tests/llm.spec.ts`](tests/llm.spec.ts) | The thirty-one contract tests, all against scripted providers |
 
@@ -411,8 +424,8 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 
 The package-level contract is enough for most callers; read these when you need the mechanics underneath it.
 
-- [`src/types.ts`](src/types.ts) — every shape in the layer and no behavior; the comments explain why `model` is opaque to the registry, why the catalog carries structure without vendor values, why the capability hook takes the model plus the current config, and why discovery input has no model.
-- [`tests/llm.spec.ts`](tests/llm.spec.ts) — thirty-one contracts against scripted providers: registration, descriptor mounting, catalog merging, configuration diagnostics, call preparation through the adapter capability hook, validation including content blocks, terminal-event guarantees, failure-code mapping, passthrough, aggregation, freezing, cancellation, fiber-scoped registration, and model discovery.
+- [`src/types.ts`](src/types.ts) — every shape in the layer and no behavior; the comments explain why `model` is opaque to the registry, why a catalog entry carries structure without vendor values, why the capability hook takes the model plus the current config, and why discovery input has no model.
+- [`tests/llm.spec.ts`](tests/llm.spec.ts) — thirty-one contracts against scripted providers: registration, descriptor mounting, discovery caching and failure retention, configuration diagnostics, call preparation through the adapter capability hook, validation including content blocks, terminal-event guarantees, failure-code mapping, passthrough, aggregation, freezing, cancellation, fiber-scoped registration, and refresh cancellation.
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts) — a provider that fills this contract against a real HTTP API, with an injected `fetch` so it stays testable.
 - [DSH reference implementation](../../../../deepseek-harness/packages/llm/llm/README.md) — the larger provider-neutral service in the reference implementation, for comparison.
 
@@ -444,11 +457,14 @@ These are current constraints of the contract, not a task backlog.
 - **A mid-stream failure loses the aggregate.** `call()` rejects and the partial text is gone; use `stream()` when partial output matters.
 - **One registration slot per provider.** The latest registration wins; there is no priority list and no multi-provider routing.
 - **`has()` ignores the model.** A registered provider answers `has()` for every model name, including ones it would reject.
-- **The display catalog is not a whitelist.** A model that is absent from `models` is still forwarded to the provider unchanged; its call-time treatment depends on the adapter's `resolveModel` hook, and `resolveModel()` returns `undefined` for it.
+- **The discovery cache is not a whitelist.** A model that is absent from `models` is still forwarded to the provider unchanged; its call-time treatment depends on the adapter's `resolveModel` hook, and `resolveModel()` returns `undefined` for it.
 - **A configuration failure is provider-level.** One bad `configure()` makes the whole provider unavailable (`has()` false, `stream()` throws `LLM_PROVIDER_CONFIG`); there is no per-model disabling and no degraded path.
 - **No key storage or discovery.** Descriptors and configurations carry environment-variable names, never values, and the registry never reads the environment itself.
-- **The display catalog is static.** It changes only through `mountProvider()`/`configure()`; `discoverModels()` returns a fresh list but does not cache it, merge it into the catalog, or refresh it later.
-- **Discovery is metadata only.** It does not feed `prepareCall()` by itself; an adapter that wants discovered facts at call time must return them from its `resolveModel` hook.
+- **The directory is only as good as the endpoint.** A provider whose endpoint reports no model list, or a provider that has not been refreshed yet, has an empty catalog; emptiness is not an error and there is no fallback list.
+- **Refresh is caller-driven.** `refreshModels()` is the only writer, and the registry never calls it on its own: stale caches stay stale until someone refreshes, and `configure()` empties the cache instead of refilling it.
+- **A failed refresh is not a failed call.** The previous list survives, `catalogError` records the reason, and `prepareCall()`/`stream()` are unaffected.
+- **Discovery does not feed the call face.** An adapter that wants discovered facts at call time must return them from its `resolveModel` hook; the registry never turns a cached entry into a capability answer.
+- **The built-in adapters declare no vendor capability facts.** DeepSeek, OpenAI-compatible, and Anthropic mount without a `resolveModel` hook, so `prepareCall()` passes controls through and applies provider configuration defaults; `maxOutputTokens` caps and `reasoningEfforts` validation only exist for adapters that add a hook.
 - **The registry validates discovery and capability structure, not vendor facts.** A result that passes the catalog rules is returned as given; a result with a non-string id or a bad optional field is rejected wholesale.
 - **No default invention.** Missing `contextWindow`, `maxOutputTokens`, or `reasoningEfforts` stay absent; `prepareCall()` leaves those values `undefined` instead of guessing.
 - **`prepareCall()` does not mutate requests.** It returns values; putting them into a `ChatRequest` is the caller's spread.
@@ -473,7 +489,7 @@ These are current constraints of the contract, not a task backlog.
 - `npm run check` — TypeScript plus the export JSDoc gate (and the client workspace check); `LlmRegistry`, `LlmError`, `LlmProviderError`, and every exported type carry JSDoc with `@param`/`@returns`, and every public method documents each parameter and its return value.
 - `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's thirty-one use scripted providers only, so no test needs a key or a network.
 - `package.json` exports only `.` → `src/index.ts`; `cordis` is the only peer dependency, and the package imports nothing else.
-- Validation is deliberately conservative: it names the exact failing field and stops there, because a registry that guessed at model semantics would have to be updated with every provider. The descriptor catalog follows the same rule — structure is checked, vendor facts are not invented; the call face asks the adapter for the exact model instead of reading the catalog.
+- Validation is deliberately conservative: it names the exact failing field and stops there, because a registry that guessed at model semantics would have to be updated with every provider. The discovery cache follows the same rule — structure is checked, vendor facts are not invented; the call face asks the adapter for the exact model instead of reading the cache.
 - The six error codes keep failures distinguishable: a request typo is `LLM_INVALID_REQUEST`, a bad control/config value is the matching config code, a usable-looking but unconfigured provider is `LLM_PROVIDER_CONFIG`, and a provider with no probe is `LLM_DISCOVERY_UNSUPPORTED` rather than a generic failure.
 - Termination lives in one place — `forward()` — so adapters can keep throwing `LlmProviderError` and still give every caller the same one-terminal-event contract; the loop and any UI can switch on `event.type` and never need a try/catch around iteration.
 

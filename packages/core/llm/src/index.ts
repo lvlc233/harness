@@ -1,11 +1,12 @@
 /**
- * LLM service（`ctx.llm`）：拥有 provider 工厂注册表与展示用模型目录，按 route
+ * LLM service（`ctx.llm`）：拥有 provider 工厂注册表与端点发现缓存，按 route
  * 选择 provider，校验请求与调用参数后原样转发事件流，或把事件流聚合成一条
  * 完整回复。
  *
- * 模型能力分两面：`listModels()`/`resolveModel()` 读描述与配置合并出的目录，
- * 服务 `/api/models` 与 UI 列目录；`prepareCall()` 不再读这份静态目录，而是
- * await 适配器的 `resolveModel` 钩子，现场取该精确模型的调用能力。
+ * 模型目录只有一个来源：`refreshModels()` 向 provider 端点发现，成功后缓存。
+ * 注册表不在描述或配置里存任何模型清单，未刷新时目录就是空数组；刷新失败
+ * 保留上一次成功的列表并记录 `catalogError`。`prepareCall()` 不读这份缓存：
+ * 调用能力仍由适配器的 `resolveModel` 钩子当场回答。
  *
  * 本模块不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在
  * provider 自己的闭包里。形状词汇在 `types.ts`。
@@ -312,7 +313,7 @@ const MISSING_TERMINAL: StreamEvent = Object.freeze({
 /** 空的 provider 配置；冻结后共享，避免每次构建时新建对象。 */
 const EMPTY_CONFIG: LlmProviderConfig = Object.freeze({})
 
-/** 规范化后的 provider 描述：只保留已声明的字段，模型目录已冻结。 */
+/** 规范化后的 provider 描述：只保留已声明的字段。 */
 interface ProviderDescriptor {
   /** provider 身份。 */
   readonly id: ProviderId
@@ -326,15 +327,28 @@ interface ProviderDescriptor {
   readonly baseURLEnv?: readonly string[]
   /** 可提供 API key 的环境变量名。 */
   readonly apiKeyEnv?: readonly string[]
-  /** 描述里声明的模型目录；只服务展示面。 */
-  readonly models: readonly LlmModelInfo[]
   /** 调用面：向适配器现场取精确模型能力；没有时省略。 */
   readonly resolveModel?: LlmModelResolver
   /** 描述里声明的端点探测；不支持发现时省略。 */
   readonly probeModels?: LlmModelProbe
 }
 
-/** 注册表里一条 provider 记录：工厂或构建器、静态描述与配置结果。 */
+/**
+ * 一个 provider 的端点发现缓存。
+ *
+ * `models` 只由成功刷新写入；失败不改动它，只在 `error` 里留下这次失败的原因。
+ */
+interface ProviderCatalog {
+  /** 最近一次成功发现的模型目录；从未成功刷新过时为空数组。 */
+  readonly models: readonly LlmModelInfo[]
+  /** 最近一次发现失败的原因；成功刷新会清掉它。 */
+  readonly error?: string
+}
+
+/** 空的发现缓存；冻结后共享，避免每次挂载时新建对象。 */
+const EMPTY_CATALOG: ProviderCatalog = Object.freeze({ models: Object.freeze([]) })
+
+/** 注册表里一条 provider 记录：工厂或构建器、静态描述、配置结果与发现缓存。 */
 interface ProviderRegistration {
   /** `register()` 路径的工厂；与 `builder` 恰有一个生效。 */
   factory?: ProviderFactory
@@ -346,8 +360,8 @@ interface ProviderRegistration {
   config: LlmProviderConfig
   /** 配置校验失败的原因；有值时该 provider 不可用。 */
   configError?: string
-  /** 描述目录与配置目录按 id 合并后的结果。 */
-  models: readonly LlmModelInfo[]
+  /** 端点发现缓存；`refreshModels()` 是唯一写入路径。 */
+  catalog: ProviderCatalog
 }
 
 /** 把一个模型的元数据复制成内部对象并冻结；未声明的可选字段不出现。 */
@@ -377,16 +391,13 @@ function normalizeConfig(config: LlmProviderConfig | undefined): LlmProviderConf
   return Object.freeze({
     ...(config.baseURL === undefined ? {} : { baseURL: config.baseURL }),
     ...(config.apiKeyEnv === undefined ? {} : { apiKeyEnv: config.apiKeyEnv }),
-    ...(config.models === undefined
-      ? {}
-      : { models: Object.freeze(config.models.map((model) => normalizeModel(model))) }),
     ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),
     ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),
     ...(config.temperature === undefined ? {} : { temperature: config.temperature }),
   })
 }
 
-/** 复制并冻结一份描述；模型目录逐项规范化。 */
+/** 复制并冻结一份描述。 */
 function normalizeDescriptor(descriptor: LlmProviderDescriptor): ProviderDescriptor {
   return Object.freeze({
     id: descriptor.id,
@@ -401,7 +412,6 @@ function normalizeDescriptor(descriptor: LlmProviderDescriptor): ProviderDescrip
     ...(descriptor.apiKeyEnv === undefined
       ? {}
       : { apiKeyEnv: Object.freeze([...descriptor.apiKeyEnv]) }),
-    models: Object.freeze((descriptor.models ?? []).map((model) => normalizeModel(model))),
     ...(descriptor.resolveModel === undefined
       ? {}
       : { resolveModel: descriptor.resolveModel }),
@@ -412,9 +422,10 @@ function normalizeDescriptor(descriptor: LlmProviderDescriptor): ProviderDescrip
 }
 
 /**
- * 校验模型目录，返回第一个问题；目录合法时返回 undefined。
+ * 校验一份模型目录，返回第一个问题；目录合法时返回 undefined。
  *
  * 只做结构校验：字段类型、正整数、枚举取值、同一模型内力度 id 不重复。
+ * 唯一的使用者是 `refreshModels()`，校验的是端点发现的结果。
  */
 function modelCatalogError(models: unknown, field: string): string | undefined {
   if (!Array.isArray(models)) return `${field} must be an array`
@@ -493,10 +504,6 @@ function descriptorError(descriptor: LlmProviderDescriptor): string | undefined 
       if (!isNonEmptyString(entry)) return `descriptor.${key}[] must be non-empty strings`
     }
   }
-  if (descriptor.models !== undefined) {
-    const issue = modelCatalogError(descriptor.models, 'descriptor.models')
-    if (issue !== undefined) return issue
-  }
   if (descriptor.resolveModel !== undefined && typeof descriptor.resolveModel !== 'function') {
     return 'descriptor.resolveModel must be a function'
   }
@@ -523,10 +530,6 @@ function configError(config: LlmProviderConfig): string | undefined {
   if (config.apiKeyEnv !== undefined && !isNonEmptyString(config.apiKeyEnv)) {
     return 'config.apiKeyEnv must be a non-empty string'
   }
-  if (config.models !== undefined) {
-    const issue = modelCatalogError(config.models, 'config.models')
-    if (issue !== undefined) return issue
-  }
   if (config.reasoningEffort !== undefined && !isNonEmptyString(config.reasoningEffort)) {
     return 'config.reasoningEffort must be a non-empty string'
   }
@@ -546,33 +549,6 @@ function configError(config: LlmProviderConfig): string | undefined {
     return 'config.temperature must be a number within [0,2]'
   }
   return undefined
-}
-
-/**
- * 按 id 合并两份模型目录：同 id 用 `extra` 的整项覆盖，新 id 追加在后。
- *
- * 注册表合并描述目录与配置目录、适配器在自己的 `resolveModel` 钩子里把
- * `config.models` 叠到描述目录上，都走同一套规则，两边看到的目录形状一致。
- * @param base - 先出现的目录，通常来自描述里的 `models`。
- * @param extra - 后出现的目录，通常来自配置里的 `models`；省略时只复制 `base`。
- * @returns 冻结的合并结果；同 id 保留 `extra` 的整项，不逐字段合并。
- */
-export function mergeModelCatalog(
-  base: readonly LlmModelInfo[],
-  extra: readonly LlmModelInfo[] | undefined,
-): readonly LlmModelInfo[] {
-  const merged = [...base]
-  const at = new Map(merged.map((model, index) => [model.id, index]))
-  for (const model of extra ?? []) {
-    const index = at.get(model.id)
-    if (index === undefined) {
-      at.set(model.id, merged.length)
-      merged.push(model)
-    } else {
-      merged[index] = model
-    }
-  }
-  return Object.freeze(merged)
 }
 
 /** 校验调用参数；失败抛 `LLM_INVALID_CALL_CONFIG`。 */
@@ -632,10 +608,11 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 }
 
 /**
- * 挂载为 `ctx.llm` 的 provider 注册表，同时持有静态模型目录与配置状态。
+ * 挂载为 `ctx.llm` 的 provider 注册表，同时持有端点发现缓存与配置状态。
  *
  * provider 由外部注册；同一 provider 后注册者覆盖先注册者。注册绑定在
- * 调用方 fiber 上，fiber 销毁时对应注册一并移除。
+ * 调用方 fiber 上，fiber 销毁时对应注册一并移除。目录只能由 `refreshModels()`
+ * 填充：挂载时为空，`configure()` 清空。
  */
 export class LlmRegistry extends Service {
   private registrations = new Map<ProviderId, ProviderRegistration>()
@@ -662,7 +639,7 @@ export class LlmRegistry extends Service {
     const registration: ProviderRegistration = {
       factory,
       config: EMPTY_CONFIG,
-      models: Object.freeze([]),
+      catalog: EMPTY_CATALOG,
     }
     return this.install(provider, registration)
   }
@@ -673,7 +650,8 @@ export class LlmRegistry extends Service {
    * 描述先做结构校验，非法时同步抛 `LLM_INVALID_REQUEST` 并点名字段；
    * 同一 id 后挂载者覆盖先挂载者。给出 `config` 时按与 `configure()`
    * 相同的规则校验：合法则立即生效，非法只记录 error、不抛错。
-   * @param descriptor - provider 的静态描述（身份、环境变量名、模型目录）。
+   * 发现缓存挂载时为空：需要目录的调用方随后自己调 `refreshModels()`。
+   * @param descriptor - provider 的静态描述（身份、环境变量名、能力与发现钩子）。
    * @param build - 每次调用构建 provider 的构建器。
    * @param config - 可选的初始配置；省略时视为已配置。
    * @returns 注销函数；只摘掉本次挂载，重复调用无副作用。
@@ -698,13 +676,12 @@ export class LlmRegistry extends Service {
       builder: build,
       descriptor: normalized,
       config: EMPTY_CONFIG,
-      models: mergeModelCatalog(normalized.models, undefined),
+      catalog: EMPTY_CATALOG,
     }
     if (config !== undefined) {
       const problem = configError(config)
       if (problem === undefined) {
         registration.config = normalizeConfig(config)
-        registration.models = mergeModelCatalog(normalized.models, registration.config.models)
       } else {
         registration.configError = `invalid provider config: ${problem}`
       }
@@ -717,9 +694,11 @@ export class LlmRegistry extends Service {
    *
    * 配置非法时不抛错，而是把原因记进 `error` 并把 `configured` 置为 false；
    * 该 provider 在重新配置成功前不可用，其它 provider 不受影响。
-   * 合法时替换配置、清掉 error。provider 不存在时抛 `LLM_NO_PROVIDER`。
+   * 合法时替换配置、清掉 error。无论成败，这次调用都清空发现缓存
+   * （`models` 变空数组、`catalogError` 清掉）：端点可能已经换了。
+   * provider 不存在时抛 `LLM_NO_PROVIDER`。
    * @param provider - 已注册的 provider 身份。
-   * @param config - 新配置；只含 baseURL、密钥环境变量名与模型目录覆盖。
+   * @param config - 新配置；只含 baseURL、密钥环境变量名与生成参数默认值。
    * @returns 该 provider 更新后的视图。
    */
   configure(provider: ProviderId, config: LlmProviderConfig): LlmProviderInfo {
@@ -727,6 +706,7 @@ export class LlmRegistry extends Service {
     if (registration === undefined) {
       throw new LlmError('LLM_NO_PROVIDER', `no llm provider registered for "${provider}"`)
     }
+    registration.catalog = EMPTY_CATALOG
     const problem = configError(config)
     if (problem !== undefined) {
       registration.configError = `invalid provider config: ${problem}`
@@ -734,18 +714,14 @@ export class LlmRegistry extends Service {
     }
     registration.config = normalizeConfig(config)
     registration.configError = undefined
-    registration.models = mergeModelCatalog(
-      registration.descriptor?.models ?? [],
-      registration.config.models,
-    )
     return this.describe(provider)
   }
 
   /**
    * 列出全部已注册 provider 的视图，按首次注册顺序。
    *
-   * 每项包含静态描述、描述与配置合并后的模型目录，以及配置状态；
-   * 不含任何密钥，只含密钥所在的环境变量名。
+   * 每项包含静态描述、发现缓存与配置状态；不含任何密钥，只含密钥所在的
+   * 环境变量名。`models` 只有 `refreshModels()` 成功后才非空。
    * @returns 冻结的 provider 视图列表。
    */
   listProviders(): readonly LlmProviderInfo[] {
@@ -755,11 +731,11 @@ export class LlmRegistry extends Service {
   }
 
   /**
-   * 列出模型目录。
+   * 列出发现缓存里的模型目录。
    *
-   * 给定 provider 时返回它自己的合并目录；provider 不存在时抛
-   * `LLM_NO_PROVIDER`。不给定 provider 时按注册顺序串起全部目录，
-   * 同 id 只保留首次出现的那个。
+   * 给定 provider 时返回它自己的缓存；provider 不存在时抛
+   * `LLM_NO_PROVIDER`。不给定 provider 时按注册顺序串起全部缓存，
+   * 同 id 只保留首次出现的那个。没有刷新过的 provider 贡献空列表。
    * @param provider - 可选的 provider 身份。
    * @returns 冻结的模型元数据列表。
    */
@@ -769,12 +745,12 @@ export class LlmRegistry extends Service {
       if (registration === undefined) {
         throw new LlmError('LLM_NO_PROVIDER', `no llm provider registered for "${provider}"`)
       }
-      return registration.models
+      return registration.catalog.models
     }
     const merged: LlmModelInfo[] = []
     const seen = new Set<string>()
     for (const registration of this.registrations.values()) {
-      for (const model of registration.models) {
+      for (const model of registration.catalog.models) {
         if (seen.has(model.id)) continue
         seen.add(model.id)
         merged.push(model)
@@ -784,17 +760,23 @@ export class LlmRegistry extends Service {
   }
 
   /**
-   * 向 provider 端点探测它实际提供哪些模型。
+   * 向 provider 端点刷新模型目录，并写入发现缓存。
    *
-   * 探测由描述里的 `probeModels` 完成：未注册的 provider 抛
-   * `LLM_NO_PROVIDER`，描述里没有探测函数的抛 `LLM_DISCOVERY_UNSUPPORTED`，
-   * 配置已被判为失败时抛 `LLM_PROVIDER_CONFIG`。探测抛出的错误统一转成
-   * `LLM_PROVIDER_FAILED` 并在 `failure` 里带上分类码；探测成功时结果按与
-   * 目录相同的规则做结构校验，校验不过也按 provider 失败处理，不做部分采纳。
-   * @param provider - 要探测的 provider 身份。
+   * 这是目录的唯一来源：探测由描述里的 `probeModels` 完成。未注册的 provider
+   * 抛 `LLM_NO_PROVIDER`，描述里没有探测函数的抛 `LLM_DISCOVERY_UNSUPPORTED`，
+   * 配置已被判为失败时抛 `LLM_PROVIDER_CONFIG`——这三种前置失败不改动缓存。
+   * 探测抛出的错误统一转成 `LLM_PROVIDER_FAILED` 并在 `failure` 里带上分类码；
+   * 结果结构校验不过同样按 provider 失败处理，不做部分采纳。探测失败时缓存
+   * 保留上一次成功的列表，并把原因写进 `catalogError`；成功时替换列表、
+   * 清掉 `catalogError`。
+   * @param provider - 要刷新的 provider 身份。
+   * @param options - 可选的取消信号；已取消时直接抛 `AbortError`，不调用探测。
    * @returns 冻结的模型元数据列表；端点返回空列表时就是空数组。
    */
-  async discoverModels(provider: ProviderId): Promise<readonly LlmModelInfo[]> {
+  async refreshModels(
+    provider: ProviderId,
+    options?: { signal?: AbortSignal },
+  ): Promise<readonly LlmModelInfo[]> {
     const registration = this.registrations.get(provider)
     if (registration === undefined) {
       throw new LlmError('LLM_NO_PROVIDER', `no llm provider registered for "${provider}"`)
@@ -812,43 +794,57 @@ export class LlmRegistry extends Service {
         `provider "${provider}" is not configured: ${registration.configError}`,
       )
     }
+    throwIfAborted(options?.signal)
     let discovered: readonly LlmModelInfo[]
     try {
       discovered = await probe({ route: { provider }, config: registration.config })
     } catch (error) {
-      if (error instanceof LlmProviderError) {
-        throw new LlmError(
+      // 取消不是发现失败：原样抛 AbortError，缓存保持刷新前的样子。
+      if (isAbort(error, options?.signal)) throw abortError()
+      const failure = error instanceof LlmProviderError
+        ? new LlmError(
           'LLM_PROVIDER_FAILED',
           `provider "${provider}" model discovery failed: ${error.message}`,
           { code: error.code, message: error.message },
         )
-      }
-      throw providerFailure({ provider, model: '' }, error)
+        : providerFailure({ provider, model: '' }, error)
+      registration.catalog = Object.freeze({
+        models: registration.catalog.models,
+        error: failure.message,
+      })
+      throw failure
     }
     const issue = modelCatalogError(discovered, 'discovered models')
     if (issue !== undefined) {
-      throw new LlmError(
+      const failure = new LlmError(
         'LLM_PROVIDER_FAILED',
         `provider "${provider}" returned an invalid model catalog: ${issue}`,
         { code: 'PROVIDER_ERROR', message: issue },
       )
+      registration.catalog = Object.freeze({
+        models: registration.catalog.models,
+        error: failure.message,
+      })
+      throw failure
     }
-    return Object.freeze(discovered.map((model) => normalizeModel(model)))
+    throwIfAborted(options?.signal)
+    const models = Object.freeze(discovered.map((model) => normalizeModel(model)))
+    registration.catalog = Object.freeze({ models })
+    return models
   }
 
   /**
-   * 在 route 所属 provider 的合并目录里按模型 id 查找。
+   * 在 route 所属 provider 的发现缓存里按模型 id 查找。
    *
-   * 这是展示面：`/api/models` 与 UI 列目录用它读出描述与配置合并后的目录。
-   * 调用面不走这里——`prepareCall()` 向适配器的 `resolveModel` 钩子现场取
-   * 精确能力。provider 未注册或模型未列入目录时返回 undefined，不抛错：
-   * 目录是元数据，不是白名单。
+   * provider 未注册、从未刷新过、或模型不在缓存里时返回 undefined，不抛错：
+   * 目录是元数据，不是白名单。`prepareCall()` 不走这里——调用能力由适配器的
+   * `resolveModel` 钩子现场回答。
    * @param route - 要解析的 route。
    * @returns 命中的模型元数据，或 undefined。
    */
   resolveModel(route: ModelRoute): LlmModelInfo | undefined {
     const registration = this.registrations.get(route.provider)
-    return registration?.models.find((model) => model.id === route.model)
+    return registration?.catalog.models.find((model) => model.id === route.model)
   }
 
   /**
@@ -914,8 +910,8 @@ export class LlmRegistry extends Service {
    * 必须是非空数组且每个元素非空，否则抛 `LLM_INVALID_CALL_CONFIG`。
    *
    * 模型能力来自适配器：先 `await` 描述里 `resolveModel` 钩子的返回值，
-   * 拿它做 `maxTokens` 上限与 `reasoningEfforts` 校验，不再读注册表里的静态
-   * 展示目录。适配器没有钩子或返回 undefined 时按「模型未列出」处理：controls
+   * 拿它做 `maxTokens` 上限与 `reasoningEfforts` 校验，完全不读发现缓存。
+   * 适配器没有钩子或返回 undefined 时按「模型未列出」处理：controls
    * 原样返回，不做模型级校验；provider 配置默认值仍然生效。
    *
    * 合并顺序：`maxTokens` 是显式 controls > 模型 `maxOutputTokens` > provider
@@ -1115,9 +1111,12 @@ export class LlmRegistry extends Service {
         : { defaultBaseURL: descriptor.defaultBaseURL }),
       ...(descriptor?.baseURLEnv === undefined ? {} : { baseURLEnv: [...descriptor.baseURLEnv] }),
       ...(descriptor?.apiKeyEnv === undefined ? {} : { apiKeyEnv: [...descriptor.apiKeyEnv] }),
-      models: registration.models,
+      models: registration.catalog.models,
       configured: registration.configError === undefined,
       ...(registration.configError === undefined ? {} : { error: registration.configError }),
+      ...(registration.catalog.error === undefined
+        ? {}
+        : { catalogError: registration.catalog.error }),
     })
   }
 

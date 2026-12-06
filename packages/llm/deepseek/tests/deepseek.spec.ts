@@ -349,18 +349,16 @@ test('null usage chunks are ignored', async () => {
   ])
 })
 
-test('the descriptor declares identity, env names and only the two documented models', () => {
+test('the descriptor declares identity, env names and no static model catalog', () => {
   assert.equal(deepseekDescriptor.id, 'deepseek')
   assert.equal(deepseekDescriptor.label, 'DeepSeek')
   assert.equal(deepseekDescriptor.settingsKey, 'llm.deepseek')
   assert.equal(deepseekDescriptor.defaultBaseURL, 'https://api.deepseek.com')
   assert.deepEqual(deepseekDescriptor.baseURLEnv, ['DEEPSEEK_BASE_URL'])
   assert.deepEqual(deepseekDescriptor.apiKeyEnv, ['DEEPSEEK_API_KEY'])
-  // 只列 id 与 label：没有证据的 contextWindow 等数值不声明。
-  assert.deepEqual(deepseekDescriptor.models, [
-    { id: 'deepseek-chat', label: 'DeepSeek Chat' },
-    { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' },
-  ])
+  // 目录只有一个来源：端点发现；描述里既不列模型，也不声明能力钩子。
+  assert.equal('models' in deepseekDescriptor, false)
+  assert.equal('resolveModel' in deepseekDescriptor, false)
 })
 
 test('createDeepSeekProviderFromConfig resolves baseURL from config, env, then the descriptor default', async () => {
@@ -511,29 +509,19 @@ test('probe failures are classified: missing key, HTTP status, network and malfo
   )
 })
 
-test('the descriptor resolves exact model capabilities from its catalog and config overrides', async () => {
-  const resolveModel = deepseekDescriptor.resolveModel
-  assert.ok(resolveModel !== undefined, 'descriptor 必须声明 resolveModel 钩子')
-
-  const chat = await resolveModel({ model: 'deepseek-chat', config: {} })
-  assert.equal(chat?.label, 'DeepSeek Chat')
-  assert.equal(await resolveModel({ model: 'unlisted', config: {} }), undefined)
-
-  // 配置里的同名模型整项覆盖描述目录，不逐字段合并。
-  const overridden = await resolveModel({
-    model: 'deepseek-chat',
-    config: { models: [{ id: 'deepseek-chat', maxOutputTokens: 512 }] },
-  })
-  assert.equal(overridden?.maxOutputTokens, 512)
-  assert.equal(overridden?.label, undefined)
-
-  // 宿主补的模型也能被解析出来。
-  const proxy = await resolveModel({ model: 'private-proxy', config: { models: [{ id: 'private-proxy' }] } })
-  assert.equal(proxy?.id, 'private-proxy')
-})
-
 test('the descriptor exposes a probe for model discovery', () => {
   assert.equal(typeof deepseekDescriptor.probeModels, 'function')
+})
+
+test('any model name reaches the wire: the adapter keeps no model whitelist', async () => {
+  const captured: { url?: string; init?: RequestInit } = {}
+  const provider = createDeepSeekProviderFromConfig(
+    createInput(),
+    { apiKey: 'k', fetch: scriptedFetch(stopChunks(), captured) },
+  )
+  await collect(provider.stream(request({ route: { provider: 'deepseek', model: 'private-proxy-7b' } })))
+  const body = JSON.parse(String(captured.init?.body)) as Record<string, unknown>
+  assert.equal(body.model, 'private-proxy-7b')
 })
 
 test('model discovery times out with PROVIDER_ERROR after timeoutMs', async () => {

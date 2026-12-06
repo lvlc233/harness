@@ -238,14 +238,16 @@ test('4) 缺少 key 报 MISSING_CREDENTIAL', async () => {
   }
 })
 
-test('5) descriptor 声明身份、环境变量名与空模型目录', () => {
+test('5) descriptor 声明身份、环境变量名且不列模型', () => {
   assert.equal(anthropicDescriptor.id, 'anthropic')
   assert.equal(anthropicDescriptor.label, 'Anthropic')
   assert.equal(anthropicDescriptor.settingsKey, 'llm.anthropic')
   assert.equal(anthropicDescriptor.defaultBaseURL, 'https://api.anthropic.com')
   assert.deepEqual(anthropicDescriptor.baseURLEnv, ['ANTHROPIC_BASE_URL'])
   assert.deepEqual(anthropicDescriptor.apiKeyEnv, ['ANTHROPIC_API_KEY'])
-  assert.deepEqual(anthropicDescriptor.models, [])
+  // 目录只有一个来源：端点发现；描述里既不列模型，也不声明能力钩子。
+  assert.equal('models' in anthropicDescriptor, false)
+  assert.equal('resolveModel' in anthropicDescriptor, false)
 })
 
 test('6) 由配置构造：baseURL 与 apiKey 的解析顺序', async () => {
@@ -672,18 +674,9 @@ test('22) 文件块在任何角色上都映射成 [file <name>] 文本占位，�
   ])
 })
 
-test('19) descriptor 的 resolveModel 钩子从空目录与配置覆盖解析调用能力', async () => {
-  const resolveModel = anthropicDescriptor.resolveModel
-  assert.ok(resolveModel !== undefined, 'descriptor 必须声明 resolveModel 钩子')
-
-  // 描述目录为空：没有宿主配置时任何模型都未列出。
-  assert.equal(await resolveModel({ model: 'claude-sonnet-4-5', config: {} }), undefined)
-
-  const listed = await resolveModel({
-    model: 'claude-sonnet-4-5',
-    config: { models: [{ id: 'claude-sonnet-4-5', maxOutputTokens: 8192 }] },
-  })
-  assert.equal(listed?.maxOutputTokens, 8192)
+test('19) descriptor 暴露端点探测；目录只能由发现填充', () => {
+  assert.equal(typeof anthropicDescriptor.probeModels, 'function')
+  assert.equal(anthropicDescriptor.resolveModel, undefined, '内置适配器不声明能力钩子')
 })
 
 test('23) 回复里的 image 块发 image 事件；非 base64 source 报 PROVIDER_ERROR', async () => {

@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/llm-anthropic` 针对 Anthropic `/v1/messages` 流式 API 实现 harness 的 `LlmProvider`。它把 system 消息拆到顶层 `system`，把 user 内容块映射成 `text` 与 base64 `image` block，把 assistant 工具调用映射成 `tool_use` block，把连续 tool 结果合并成一条 user 消息，并把 `input_json_delta` 分片聚合成完整的 `tool-call` 事件。失败以 `LlmProviderError` 加稳定码抛出——`MISSING_CREDENTIAL`、`AUTH`、`RATE_LIMIT`、`CONTEXT_WINDOW`、`INVALID_REQUEST` 或 `PROVIDER_ERROR`——因此注册表能把它们变成一条 `error` 终止事件。为注册表的描述挂载路径，它还导出 `anthropicDescriptor`（身份、`ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`、空模型目录——模型由端点决定——以及向 `/v1/models` 询问的 `probeModels`）、`createAnthropicProviderFromConfig(input, options)`，以及模型发现用的 `probeAnthropicModels(options)` / `probeAnthropicModelsFromConfig(input, options)`。
+`@new-harness/llm-anthropic` 针对 Anthropic `/v1/messages` 流式 API 实现 harness 的 `LlmProvider`。它把 system 消息拆到顶层 `system`，把 user 内容块映射成 `text` 与 base64 `image` block，把 assistant 工具调用映射成 `tool_use` block，把连续 tool 结果合并成一条 user 消息，并把 `input_json_delta` 分片聚合成完整的 `tool-call` 事件。失败以 `LlmProviderError` 加稳定码抛出——`MISSING_CREDENTIAL`、`AUTH`、`RATE_LIMIT`、`CONTEXT_WINDOW`、`INVALID_REQUEST` 或 `PROVIDER_ERROR`——因此注册表能把它们变成一条 `error` 终止事件。为注册表的描述挂载路径，它还导出 `anthropicDescriptor`（身份、`ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`、不带模型清单，以及向 `/v1/models` 询问的 `probeModels`）、`createAnthropicProviderFromConfig(input, options)`，以及模型发现用的 `probeAnthropicModels(options)` / `probeAnthropicModelsFromConfig(input, options)`。
 
 ## Table of Contents
 
@@ -67,11 +67,11 @@ ctx.llm.mountProvider(anthropicDescriptor, createAnthropicProviderFromConfig)
 ctx.llm.configure('anthropic', {
   baseURL: 'https://gateway.example/anthropic', // 优先于 ANTHROPIC_BASE_URL 与默认值
   apiKeyEnv: 'GATEWAY_ANTHROPIC_KEY',           // 优先于 ANTHROPIC_API_KEY
-  models: [{ id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' }],
 })
+await ctx.llm.refreshModels('anthropic')       // 这行之前目录是空的
 ```
 
-描述里的 `models` 故意为空：部署的端点决定有哪些模型，所以目录只在宿主通过 `config.models` 列出 id 时才增长。那份目录是展示面。调用面是描述里的 `resolveModel` 钩子，`prepareCall()` await 它取某个精确模型的能力：返回合并后的条目（配置模型覆盖空的描述目录），不认识的模型返回 undefined，它也是以后换成真实 listing/探测查询的接缝。每次调用的解析顺序：
+描述故意不带模型清单：部署的端点决定有哪些模型，`refreshModels('anthropic')` 把 `probeModels` 报的内容缓存下来。调用面是另一条路：描述不声明 `resolveModel` 钩子，所以 `prepareCall()` 原样透传 controls、只应用 provider 配置默认值——这个适配器不声称任何厂商能力事实。每次调用的解析顺序：
 
 | 值 | 顺序 |
 |---|---|
@@ -81,18 +81,18 @@ ctx.llm.configure('anthropic', {
 
 `options.apiKey` 与 `options.fetch` 供宿主与测试固定 key 或保持离线。配置由 `mountProvider()` / `configure()` 校验；构建器不重复这份校验。
 
-### 发现端点提供哪些模型
+### 刷新端点模型目录
 
-`anthropicDescriptor.probeModels` 让 provider 可以被 `ctx.llm.discoverModels('anthropic')` 发现；两个导出函数就是同一份实现的直接入口：
+`anthropicDescriptor.probeModels` 让 provider 可以被 `ctx.llm.refreshModels('anthropic')` 刷新；两个导出函数就是同一份实现的直接入口：
 
 ```text
 import { probeAnthropicModelsFromConfig } from '@new-harness/llm-anthropic'
 
-const models = await ctx.llm.discoverModels('anthropic')
+const models = await ctx.llm.refreshModels('anthropic')
 // 或：await probeAnthropicModelsFromConfig({ route: { provider: 'anthropic' }, config })
 ```
 
-探测发 `GET {baseUrl}/v1/models`，带 `x-api-key` 与 `anthropic-version: 2023-06-01`，读 `data[].id`，并把 `display_name` 用作 `label`。base URL 与 key 的解析和聊天调用完全一致；失败用同一套码，所以 `--discover` 能按 provider 报出 `AUTH` 或 `MISSING_CREDENTIAL`。
+探测发 `GET {baseUrl}/v1/models`，带 `x-api-key` 与 `anthropic-version: 2023-06-01`，读 `data[].id`，并把 `display_name` 用作 `label`。base URL 与 key 的解析和聊天调用完全一致；注册表缓存结构校验过的列表，失败用同一套码（所以 `providers --refresh` 能按 provider 报出 `AUTH` 或 `MISSING_CREDENTIAL`），刷新失败保留上一次的列表并记 `catalogError`。
 
 ### 失败码
 
@@ -138,8 +138,9 @@ const models = await ctx.llm.discoverModels('anthropic')
 
 - **没有 prompt caching。** 不使用 `cache_control`。
 - **扩展思考只到请求层。** `reasoningEffort` 映射成 `thinking.budget_tokens`（low=2048、medium=4096、high=8192、max=16384，收敛到 `max_tokens` 以下；`off` 等未知力度不映射），但 thinking 增量不暴露成事件。开启 thinking 时不发 `temperature`，因为 API 只接受 1。
-- **目录默认为空。** `anthropicDescriptor.models` 是 `[]`，因为模型由端点决定；想让 `prepareCall()` 做校验的宿主通过 `config.models` 列出 id（连同已知事实），`resolveModel` 钩子会读到它们。没有解析出能力时就没有力度与 `maxTokens` 校验。
-- **发现只读 id 与显示名。** `/v1/models` 的其它字段被丢掉，发现结果返回给调用方，不并进描述目录，也不进 `resolveModel` 钩子。
+- **没有模型清单，也没有能力钩子。** `anthropicDescriptor` 既不声明 `models` 也不声明 `resolveModel`，所以 `prepareCall()` 无法校验 `reasoningEffort`、也无法限制 `maxTokens`；目录在刷新前是空的。
+- **发现只读 id 与显示名。** `/v1/models` 的其它字段被丢掉，注册表缓存这份列表，不把它变成调用时能力。
+- **发现结果不进调用面。** 想让调用面拿到事实，适配器得自己加 `resolveModel` 钩子。
 - **模型探测默认 10 秒超时。** `probeAnthropicModels()` 与 `probeAnthropicModelsFromConfig()` 默认给 `/v1/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
 - **没有 redacted thinking block。** 扩展思考通过预算请求，但 thinking/redacted block 不暴露。
 - **工具参数错误退化成 `{}`。** 历史里非法 JSON 变成空对象。

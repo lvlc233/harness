@@ -83,13 +83,13 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 
 会话头的 `plan` 做形状校验：恢复时不是布尔值直接报错（不按 false 猜，避免计划静默丢失），`attach()` 与 `set()` 也做运行时布尔校验。
 
-provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件是 `({}, [])`，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目也可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
+provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件是 `({}, [])`，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目不带模型目录——目录的唯一来源是 `ctx.llm.refreshModels()` 向端点发现后写入的缓存——可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
 
 `HarnessOptions.generation` 装入口解析出的显式生成参数（CLI flag 覆盖 profile route 行）；`@new-harness/base` 把它作为 `controls` 放进 loop 绑定，loop 每步把它与这里的 provider 默认值合并。
 
 `HarnessOptions.budget` 装可选的会话 token 预算。core 没有预算行：`session` 行用 `normalizeSessionBudget()` 校验恢复出的会话头预算并放进 `state.budget`；`@new-harness/base` 按「显式选项压过会话头」决定生效值、把显式预算写回 `updateMeta()`，再把可变的 limits/used 状态传给 loop。会话头里的坏预算会让恢复直接报错，而不是静默丢掉限制。
 
-`llm.json` 还可以带 `limits`（`{ concurrency?, requestsPerMinute? }`）与 `fallback`（`[{ provider, to, model? }]`），两者都由这里的 `@new-harness/llm-resilience` 应用。`limits` 是全局的：三个内置 provider 共享一份 FIFO 配额，所以 `concurrency: 1` 会串行化跨 provider 的调用，`requestsPerMinute` 满窗时按 60 秒滑动窗口排队、不拒绝。`fallback` 只在主 provider 首事件前失败时切到 `to`；`to` 必须已挂载且与 `provider` 不同，否则整条忽略并留 warning。包装从外到内是「限流 → fallback → 重试 → provider」：一次逻辑调用占一个配额，重试在单次尝试内部进行，重试耗尽后才切换。两个键都可选，不写就不包装。已应用与已忽略的条目都作为 `llmWarnings` 行上报（`llm.json: limits applied (...)`、`llm.json: fallback[0] applied: "deepseek" → "openai"`、`llm.json: fallback[0].to "ghost" is not mounted and was ignored`），因此 `providers [--json]` 不加新字段也能看到它们。
+`llm.json` 还可以带 `limits`（`{ concurrency?, requestsPerMinute? }`）与 `fallback`（`[{ provider, to, model? }]`），两者都由这里的 `@new-harness/llm-resilience` 应用。`limits` 是全局的：三个内置 provider 共享一份 FIFO 配额，所以 `concurrency: 1` 会串行化跨 provider 的调用，`requestsPerMinute` 满窗时按 60 秒滑动窗口排队、不拒绝。`fallback` 只在主 provider 首事件前失败时切到 `to`；`to` 必须已挂载且与 `provider` 不同，否则整条忽略并留 warning。包装从外到内是「限流 → fallback → 重试 → provider」：一次逻辑调用占一个配额，重试在单次尝试内部进行，重试耗尽后才切换。两个键都可选，不写就不包装。已应用与已忽略的条目都作为 `llmWarnings` 行上报（`llm.json: limits applied (...)`、`llm.json: fallback[0] applied: "deepseek" → "openai"`、`llm.json: fallback[0].to "ghost" is not mounted and was ignored`），因此 `providers [--json]` 不加新字段也能在发现缓存旁边看到它们。
 
 ## Further Exploration
 
@@ -97,14 +97,14 @@ provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组
 - [`@new-harness/bundle-tools`](../tools/README.md)——在这些服务之上挂工具的能力行。
 - [`@new-harness/bundle-host`](../host/README.md)——环境、subagent、遥测、prompt、插件、压缩。
 - [`@new-harness/profile`](../../boot/profile/README.md)——`RowMount` 与 `applyRows`。
-- [`@new-harness/llm`](../../core/llm/README.md)——provider 注册表、目录合并与 `configure()` 校验。
+- [`@new-harness/llm`](../../core/llm/README.md)——provider 注册表、发现缓存与 `configure()` 校验。
 - [`@new-harness/session-persistence-jsonl`](../../session/persistence-jsonl/README.md)——会话文件与元数据。
 
 ## Model Experience
 
 ### What the model sees
 
-不直接可见：这些行只装服务、解析配置。provider 选择端点、密钥变量名与目录元数据，都在请求之外。
+不直接可见：这些行只装服务、解析配置。provider 选择端点与密钥变量名，发现出的目录也只是展示元数据，都在请求之外。
 
 ### Token effect
 
@@ -121,7 +121,7 @@ provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组
 - **`session` 行是解析不是打开。** 它做成行，是为了让路由决策留在已经拥有持久化的 bundle 里，但它不挂任何东西；打开发生在 `@new-harness/base`。
 - **一个状态袋。** 行通过写 `ComposeState` 共享结果；在写它的行之前读，只会得到 `undefined` 而不是编译错误。
 - **内置 provider 集合固定。** DeepSeek、Anthropic 与一个 OpenAI 兼容 provider；换厂商要 `llmFactory` 或新适配器，`llm.json` 只能配置已挂载的 id。
-- **目录不是白名单。** 描述符与 `llm.json` 里都没有的模型 id 仍会原样发给 provider。
+- **目录不是白名单。** 发现缓存里没有的模型 id 仍会原样发给 provider。
 - **fallback 只有一层。** 目标按声明顺序尝试，不会使用目标自己的 fallback 链。
 - **fallback 目标用启动时的配置快照。** 它们由解析后的 `llm.json` 配置构建；主 provider 读注册表当前配置。
 - **对 `@new-harness/base` 有 type-only 依赖。** `BaseComposeInput` 复用 `HarnessOptions`；运行时 import 被擦除，没有运行时环，但两个包互相引用。

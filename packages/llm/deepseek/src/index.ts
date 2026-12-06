@@ -8,11 +8,9 @@
  */
 
 import { OpenAICompatibleProvider, probeOpenAIModels } from '@new-harness/llm-openai'
-import { mergeModelCatalog } from '@new-harness/llm'
 import type {
   LlmModelInfo,
   LlmModelProbeInput,
-  LlmModelResolveInput,
   LlmProvider,
   LlmProviderCreateInput,
   LlmProviderDescriptor,
@@ -24,9 +22,9 @@ export * from './types.ts'
 /**
  * DeepSeek provider 的静态描述。
  *
- * 只列官方文档里的两个模型 id 与显示名；上下文窗口、输出上限、推理力度
- * 等数值没有随包证据，因此不声明。`probeModels` 走 OpenAI 兼容的
- * `GET {baseUrl}/models`，让宿主可以问端点实际提供哪些模型。
+ * 不列任何模型：目录由注册表的 `refreshModels()` 向端点发现后缓存。
+ * `probeModels` 走 OpenAI 兼容的 `GET {baseUrl}/models`，让宿主可以问端点
+ * 实际提供哪些模型。
  */
 export const deepseekDescriptor: LlmProviderDescriptor = Object.freeze({
   id: 'deepseek',
@@ -35,35 +33,8 @@ export const deepseekDescriptor: LlmProviderDescriptor = Object.freeze({
   defaultBaseURL: 'https://api.deepseek.com',
   baseURLEnv: Object.freeze(['DEEPSEEK_BASE_URL']),
   apiKeyEnv: Object.freeze(['DEEPSEEK_API_KEY']),
-  models: Object.freeze([
-    Object.freeze({ id: 'deepseek-chat', label: 'DeepSeek Chat' }),
-    Object.freeze({ id: 'deepseek-reasoner', label: 'DeepSeek Reasoner' }),
-  ]),
-  resolveModel: (input: LlmModelResolveInput) => resolveDeepSeekModel(input),
   probeModels: (input: LlmModelProbeInput) => probeDeepSeekModelsFromConfig(input),
 })
-
-/**
- * 向注册表报告某个精确模型的调用能力。
- *
- * 现在读描述目录与配置里的模型覆盖（`config.models`），合并规则与注册表
- * 目录一致；模型未命中时返回 undefined，调用面就按「模型未列出」处理。
- * 以后要换成真实探测或端点 listing 查询时，把这个函数体换成对端点的请求
- * 即可——注册表只消费返回的 `LlmModelInfo`，不关心它来自哪里。
- * @param input - 要解析的模型名与当前生效的配置。
- * @returns 该模型的能力；模型未命中时为 undefined。
- */
-export function resolveDeepSeekModel(
-  input: LlmModelResolveInput,
-): Promise<LlmModelInfo | undefined> {
-  if (input.signal?.aborted === true) {
-    const error = new Error('model lookup cancelled')
-    error.name = 'AbortError'
-    return Promise.reject(error)
-  }
-  const catalog = mergeModelCatalog(deepseekDescriptor.models ?? [], input.config.models)
-  return Promise.resolve(catalog.find((model) => model.id === input.model))
-}
 
 /**
  * 按顺序取第一个已设置且非空的环境变量值。

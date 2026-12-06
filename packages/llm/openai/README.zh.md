@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/llm-openai` 实现一次 OpenAI chat-completions 流式协议，让宿主指向任意兼容端点：OpenAI、Ollama、vLLM、LM Studio 或代理。base URL、key 环境变量、额外请求头与 provider 名都可配置。DeepSeek 只是这个类上的一个薄预设。失败以 `LlmProviderError` 加稳定码抛出——`MISSING_CREDENTIAL`、`AUTH`、`RATE_LIMIT`、`CONTEXT_WINDOW`、`INVALID_REQUEST` 或 `PROVIDER_ERROR`——因此注册表能把它们变成一条 `error` 终止事件，而不必让调用方解析消息。为注册表的描述挂载路径，本包还导出 `openAIDescriptor`（身份、`OPENAI_BASE_URL` / `OPENAI_API_KEY`、空模型目录——模型由端点决定——以及向端点询问的 `probeModels`）、`createOpenAIProviderFromConfig(input, options)`，以及模型发现用的 `probeOpenAIModels(options)` / `probeOpenAIModelsFromConfig(input, options)`。
+`@new-harness/llm-openai` 实现一次 OpenAI chat-completions 流式协议，让宿主指向任意兼容端点：OpenAI、Ollama、vLLM、LM Studio 或代理。base URL、key 环境变量、额外请求头与 provider 名都可配置。DeepSeek 只是这个类上的一个薄预设。失败以 `LlmProviderError` 加稳定码抛出——`MISSING_CREDENTIAL`、`AUTH`、`RATE_LIMIT`、`CONTEXT_WINDOW`、`INVALID_REQUEST` 或 `PROVIDER_ERROR`——因此注册表能把它们变成一条 `error` 终止事件，而不必让调用方解析消息。为注册表的描述挂载路径，本包还导出 `openAIDescriptor`（身份、`OPENAI_BASE_URL` / `OPENAI_API_KEY`、不带模型清单，以及向端点询问的 `probeModels`）、`createOpenAIProviderFromConfig(input, options)`，以及模型发现用的 `probeOpenAIModels(options)` / `probeOpenAIModelsFromConfig(input, options)`。
 
 ## Table of Contents
 
@@ -64,11 +64,11 @@ ctx.llm.mountProvider(openAIDescriptor, createOpenAIProviderFromConfig)
 ctx.llm.configure('openai', {
   baseURL: 'http://localhost:11434/v1', // 优先于 OPENAI_BASE_URL 与默认值
   apiKeyEnv: 'OLLAMA_API_KEY',          // 优先于 OPENAI_API_KEY
-  models: [{ id: 'qwen2.5:7b', label: 'Qwen2.5 7B' }], // 模型由宿主列出
 })
+await ctx.llm.refreshModels('openai')   // 这行之前目录是空的
 ```
 
-描述里的 `models` 故意为空：宿主指向的 `/chat/completions` 端点决定有哪些模型，所以目录只在宿主通过 `config.models` 列出 id 时才增长。那份目录是展示面。调用面是描述里的 `resolveModel` 钩子，`prepareCall()` await 它取某个精确模型的能力：返回合并后的条目（配置模型覆盖空的描述目录），不认识的模型返回 undefined。它也是以后换成真实 listing/探测查询的接缝。每次调用的解析顺序：
+描述故意不带模型清单：宿主指向的 `/chat/completions` 端点决定有哪些模型。`ctx.llm.refreshModels('openai')` 调 `probeModels` 并缓存结果；`listProviders()`、`listModels()` 与 `resolveModel()` 读的就是这份缓存。调用面是另一条路：描述不声明 `resolveModel` 钩子，所以 `prepareCall()` 原样透传 controls、只应用 provider 配置默认值——这个适配器不声称任何厂商能力事实。每次调用的解析顺序：
 
 | 值 | 顺序 |
 |---|---|
@@ -78,18 +78,18 @@ ctx.llm.configure('openai', {
 
 `options.apiKey` 与 `options.fetch` 供宿主与测试固定 key 或保持离线。配置由 `mountProvider()` / `configure()` 校验；构建器不重复这份校验。
 
-### 发现端点提供哪些模型
+### 刷新端点模型目录
 
-`openAIDescriptor.probeModels` 让 provider 可以被 `ctx.llm.discoverModels('openai')` 发现；两个导出函数就是同一份实现的直接入口：
+`openAIDescriptor.probeModels` 让 provider 可以被 `ctx.llm.refreshModels('openai')` 刷新；两个导出函数就是同一份实现的直接入口：
 
 ```text
 import { probeOpenAIModelsFromConfig } from '@new-harness/llm-openai'
 
-const models = await ctx.llm.discoverModels('openai')
+const models = await ctx.llm.refreshModels('openai')
 // 或：await probeOpenAIModelsFromConfig({ route: { provider: 'openai' }, config })
 ```
 
-探测发 `GET {baseUrl}/models`，带 `Authorization: Bearer <key>`，只读 `data[].id`；base URL 与 key 的解析和聊天调用完全一致。结果由注册表做结构校验，失败是按聊天调用同一套码分类的 `LlmProviderError`，所以 `--discover` 能按 provider 报出 `AUTH` 或 `MISSING_CREDENTIAL`。
+探测发 `GET {baseUrl}/models`，带 `Authorization: Bearer <key>`，只读 `data[].id`；base URL 与 key 的解析和聊天调用完全一致。注册表对结果做结构校验并缓存，失败是按聊天调用同一套码分类的 `LlmProviderError`，所以 `providers --refresh` 能按 provider 报出 `AUTH` 或 `MISSING_CREDENTIAL`。刷新失败保留上一次的缓存列表并记 `catalogError`。
 
 ### 失败码
 
@@ -138,12 +138,11 @@ const models = await ctx.llm.discoverModels('openai')
 - **只支持 chat completions。** 没有 responses API、embedding，也没有图片生成。
 - **图片是内联的。** 图片块变成请求里的 `data:` URL；没有上传、没有附件引用、也没有请求字节预算，图片越大请求越大。
 - **图片只在 user 消息上。** `system`、`assistant`、`tool` 上的图片块报 `INVALID_REQUEST`，而不是被丢掉；工具结果仍是文本。
-- **发现只读 id。** `/models` 响应可能带更多字段，但只保留 `data[].id`，而且发现结果返回给调用方，不并进注册表目录。
+- **发现只读 id。** `/models` 响应可能带更多字段，但只保留 `data[].id`；注册表缓存这份列表，不把它变成调用时能力。
 - **模型探测默认 10 秒超时。** `probeOpenAIModels()` 与 `probeOpenAIModelsFromConfig()` 默认给 `/models` 请求挂 `AbortSignal.timeout(10_000)`，可用 `timeoutMs` 覆盖；超时报 `PROVIDER_ERROR`，外部取消仍保持 `AbortError`。流式聊天调用仍然没有截止时间。
 - **`reasoningEffort` 只转发，不解释。** 给出时会变成 wire 上的 `reasoning_effort`；端点是否认这个字段是端点的事。响应里的推理/思考内容仍然不映射到任何事件。
-- **目录默认为空。** `openAIDescriptor.models` 是 `[]`，因为模型由端点决定；想让 `prepareCall()` 做校验的宿主通过 `config.models` 列出 id（连同已知事实），`resolveModel` 钩子会读到它们。
-- **空目录等于没有力度校验。** 没有解析出能力时，`prepareCall()` 无法拿声明的力度校验 `reasoningEffort`，也无法给 `maxTokens` 设上限。
-- **发现结果不进调用面。** 发现条目返回给调用方，不并进描述目录，也不进 `resolveModel` 钩子。
+- **没有模型清单，也没有能力钩子。** `openAIDescriptor` 既不声明 `models` 也不声明 `resolveModel`，所以 `prepareCall()` 无法拿声明的力度校验 `reasoningEffort`，也无法给 `maxTokens` 设上限；目录在刷新前是空的。
+- **发现结果不进调用面。** 发现的列表是注册表缓存的展示元数据；想让调用面拿到事实，适配器得自己加 `resolveModel` 钩子。
 - **usage 可选。** 服务器不返回时 `done` 不带 usage。
 - **错误消息会截断。** 错误正文保留前 500 字符；坏 SSE 分片让整条流失败，而不是被跳过。
 - **聊天调用不重试、不超时、不限流。** `RATE_LIMIT` 只报告状态；要不要重试是调用方的事。只有模型探测有上面的 10 秒截止时间。
