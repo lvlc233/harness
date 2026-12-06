@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -58,7 +58,7 @@ One tool call.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Append-only file.** No deduplication, editing, or deletion.
 - **No analysis.** Nothing aggregates ratings or exports reports.

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -58,7 +58,7 @@ Bounded by limit; each hit is a few lines.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No restore.** The model cannot load another session's full history into context.
 - **Literal search.** No regex, ranking, or semantic search.

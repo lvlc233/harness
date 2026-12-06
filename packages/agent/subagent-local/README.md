@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -64,7 +64,7 @@ One delegated prompt plus the child's full turn is added to usage; the parent on
 
 None; the child has a separate record and request.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Parent link is caller-supplied.** The child session records `parent` only when the request carries `parentSessionId`; `delegate` passes the parent agent's `sessionId`.
 - **Inherited tools only.** Child-specific tools are not registered; `scopedTools` resolves to the parent service.

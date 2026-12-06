@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -65,7 +65,7 @@ mountWebTools(ctx, {
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **不内置搜索 provider。** 必须由宿主提供；没有时 `web_search` 不存在。
 - **没有 SSRF 防护。** 私网地址与 localhost 都允许；审批或沙箱属于别处。

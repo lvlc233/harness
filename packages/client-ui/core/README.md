@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -75,7 +75,7 @@ None.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - No React components: this package is state, types and pure helpers only.
 - Types are hand-written to match the wire format; nothing generates them from the server.

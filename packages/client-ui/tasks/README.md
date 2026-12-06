@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -61,7 +61,7 @@ None.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Polling, not push.** The host has no session-wide push channel, so both lists refresh every 2 seconds; a settlement can appear up to one poll interval late.
 - **No task creation form.** Tasks are created by the model (`task_create`) or the API; this page operates existing rows only.

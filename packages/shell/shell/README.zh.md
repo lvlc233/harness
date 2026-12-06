@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -59,7 +59,7 @@ class FakeShell extends ShellService {
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只有一个方法。** 没有交互式 stdin、PTY、流式或 job control。
 - **不控制环境。** Provider 继承或自选环境变量。

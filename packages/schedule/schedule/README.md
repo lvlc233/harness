@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -58,7 +58,7 @@ One tool call per schedule; the reminder is a normal turn.
 
 The reminder appends to history like any user message.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **In-memory.** A restart loses pending schedules.
 - **One-shot.** No recurrence or cron.

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -96,7 +96,7 @@ Each mounted tool contributes its name, description, and JSON schema to the requ
 
 Removing or adding tools changes the request's tool list and therefore the prompt prefix; a stable tool set keeps the cache warm.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **All-or-nothing conditions.** Each row is on/off from `HarnessOptions`; there is no per-tool filter inside a row. `guard` runs at execute time.
 - **Sandbox off means no command execution.** With no sandbox provider mounted (`enabled: false`, `sandbox: false`, or the row deleted), `run_command` returns `sandbox unavailable: no sandbox provider mounted; command not run` and `job_start` rejects with `job rejected: no sandbox provider mounted` instead of running unconfined. That is deliberate: mount a sandbox provider to execute commands.

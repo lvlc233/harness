@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -59,7 +59,7 @@ Provider 注册为 `ctx.approval`；工具在没有显式 `approve` 时使用它
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只有命令。** 还没有文件写入或网络审批类型。
 - **没有优先级链。** 最后注册的 provider 生效；没有多 provider 瀑布。

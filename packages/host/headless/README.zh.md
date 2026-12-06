@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -62,7 +62,7 @@ npm run chat -- run "explain the build" --json
 
 会话会持久化，之后可用 `--resume` 继续。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **没有交互。** 没有 `ask_user`；shell 审批默认拒绝。
 - **只跑一轮。** 多轮需要 SDK 或再跑一次 `--resume`。

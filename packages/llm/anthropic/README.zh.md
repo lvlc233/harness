@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -134,7 +134,7 @@ const models = await ctx.llm.discoverModels('anthropic')
 
 不请求 Anthropic 缓存；每轮发送完整 prompt。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **没有 prompt caching。** 不使用 `cache_control`。
 - **扩展思考只到请求层。** `reasoningEffort` 映射成 `thinking.budget_tokens`（low=2048、medium=4096、high=8192、max=16384，收敛到 `max_tokens` 以下；`off` 等未知力度不映射），但 thinking 增量不暴露成事件。开启 thinking 时不发 `temperature`，因为 API 只接受 1。

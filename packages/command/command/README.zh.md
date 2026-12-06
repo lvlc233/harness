@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -66,7 +66,7 @@ CLI：`/review src/a.ts`，`/commands` 列出全部。
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只有文本模板。** 不能调用工具、脚本，除 `$ARGUMENTS` 外没有变量。
 - **没有命名空间。** 命令名在每个 home 内全局。

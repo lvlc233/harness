@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -102,7 +102,7 @@ owner 是启动任务的会话 id，工具从 `context.agent.sessionId` 取。�
 
 任务事件不改变请求前缀。`job_output` 的结果按普通工具结果追加，不改写历史。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **任务只在进程里。** 重启后注册表与输出环消失；`job/start` / `job/end` 留在会话记录里，成为只读历史（Web 任务页以 `live: false` 展示）。
 - **teardown 的结算可能来不及落盘。** harness 释放时先 flush 会话文件、再让 fiber 级联卸载；运行中任务在卸载阶段才写 `job/end`，进程随即退出时这条事件可能丢失——缺失结算的记录保持 `unknown`，不推断、不重放。正常的运行时结算（任务先结束、进程后退出）会落盘。

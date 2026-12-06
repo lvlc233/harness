@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -61,7 +61,7 @@ None.
 
 The tool schema list is unchanged; only results differ.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Name-based only.** No path, argument, or command inspection.
 - **Fixed read-only list.** New read-only tools must be added to `READ_ONLY_TOOLS`.

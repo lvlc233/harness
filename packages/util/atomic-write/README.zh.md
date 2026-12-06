@@ -17,7 +17,7 @@ kind: "package-library"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -70,7 +70,7 @@ await withFileLock('/home/u/.harness/plugins.json', { waitMs: 2_000 }, async () 
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **不保证崩溃持久性。** 不对文件或父目录 `fsync`；崩溃后可能看到 rename 被回退。原子性只覆盖可见内容，不覆盖掉电后的持久性。
 - **调用方提供完整内容。** 不支持流式写入；内存要放得下整份数据。

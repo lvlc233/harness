@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -436,7 +436,7 @@ None. The package does not count, estimate, truncate, or cap tokens; `maxTokens`
 None of its own. No cache state is kept between calls, and the messages array is copied, frozen, and forwarded without rewriting, so a provider that caches prompt prefixes sees a content-stable prefix as long as the caller's messages are unchanged. Cache hits, misses, and expiry belong to the provider.
 
 <a id="known-limitations-and-deferred-work"></a>
-## Known Limitations and Deferred Work
+## Known Limitations
 
 These are current constraints of the contract, not a task backlog.
 

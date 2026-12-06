@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -71,7 +71,7 @@ Each `browser_open` costs at most `maxChars` characters (4000 by default) plus t
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Read-only.** No clicking, typing, or following links; a follow-up turn is a new URL.
 - **No image in the result.** `browser_screenshot` returns a path, so the model cannot see what it captured.

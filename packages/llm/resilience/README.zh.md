@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -75,7 +75,7 @@ const chain = fallbackProvider(primary, [
 
 无。后续尝试重发同样的消息，是否复用 provider 自己的缓存由它决定。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只有一层 fallback。** 目标按声明顺序尝试，不会递归使用目标自己的 fallback 链。
 - **切换不区分错误类型。** 任何首事件前失败都会切换，包括别的 provider 也修不好的鉴权错误；`on` 只决定 provider 侧的 `aborted` 算不算失败。

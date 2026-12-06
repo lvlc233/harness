@@ -1,4 +1,4 @@
-﻿---
+---
 description: "`ctx.subagents` 背后的 `SubagentRuntime` 服务：一次 activation 就是一次子 agent 执行，包含 provider seam、activation 节点、深度限制与 child-first 释放；父子树本身在 `@new-harness/agent-relation`。"
 kind: "package-reference"
 ---
@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -115,7 +115,7 @@ await ctx.subagents.disposeDescendants(parent.agent.id)
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **这里不声明工具。** 运行时不注册任何工具；`delegate`（以及 team 工具）在 `@new-harness/tool-subagent` 里，从工具上下文拿到调用方 agent 后调用 `ctx.subagents.startActivation()`。宿主想要不同的工具面要自己加适配。
 - **创建归 provider。** 本包不创建 agent、record 或 driver；这些都由 provider 负责。

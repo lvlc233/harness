@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -59,7 +59,7 @@ An `Access is denied` tool result is ordinary tool output.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Write confinement only.** Low integrity does not stop reads outside the workspace, network access, or running arbitrary programs.
 - **Not AppContainer.** No per-app SID, no capability model, no network isolation.

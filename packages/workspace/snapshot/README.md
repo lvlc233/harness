@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -98,7 +98,7 @@ List/diff/restore outputs are one line per snapshot or per path, bounded by the 
 
 None; nothing is sent to a model provider.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No git history.** Snapshots are plain file copies; branches, commits, reflogs and ignored-file semantics do not exist here.
 - **Only regular files are recorded.** Symlinks are skipped in both directions (never followed, never restored) and listed in `skipped`; empty directories are not recorded or recreated; `deleteExtra` deletes files only, so extra directories remain.

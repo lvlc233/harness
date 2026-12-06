@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -60,7 +60,7 @@ await createHarness({ compaction: 'summary' })
 
 摘要替换掉旧前缀；后续轮次从新前缀开始缓存。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只摘一次。** 超长会话没有迭代/层级摘要。
 - **摘要可能丢细节。** prompt 要求保留决策/路径/任务，但由模型决定。

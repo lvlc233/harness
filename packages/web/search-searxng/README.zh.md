@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -56,7 +56,7 @@ CLI 与 Web 在设置了 `SEARXNG_URL` 且没有 `TAVILY_API_KEY` 时自动接�
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **实例必须允许 JSON。** 很多公共实例关闭了该格式。
 - **没有鉴权。** 不支持 API key 或 basic auth。

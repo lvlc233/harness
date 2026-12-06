@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -119,7 +119,7 @@ server 在读取任何输入之前先发且只发一条 `ready` 通知：
 
 不变：server 只持有同一个会话，按顺序追加轮次。拼接 `delta` 文本是展示，不是第二次请求。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **一次只跑一个 run。** 前一个在飞时第二个 `run` 直接 `-32001`，没有队列。
 - **没有交互审批。** 不注册 `ask_user`，shell 命令缺省拒绝（CLI 用 `--yes` 放行）。协议里没有回答审批的通道。

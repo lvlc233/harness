@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -66,7 +66,7 @@ None at this layer. The tool layer truncates the page text before it enters the 
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Read-only.** No click, type, scroll, evaluate, or form submission — not in this interface, so no provider can silently add them.
 - **Two operations only.** A page as text, or a screenshot. No PDF, no DOM query, no network capture.

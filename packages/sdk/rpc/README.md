@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -119,7 +119,7 @@ Identical to `chat`/`sdk` for the same session and profile.
 
 Unchanged: the server holds one session and appends turns in order. Concatenating `delta` text is presentation, not a second request.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **One run at a time.** A second `run` while one is in flight is rejected with `-32001`; there is no queue.
 - **No interactive approval.** `ask_user` is not registered, and shell commands are denied unless the caller supplies an approver (`--yes` in the CLI). There is no protocol method to answer an approval prompt.

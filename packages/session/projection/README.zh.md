@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -66,7 +66,7 @@ npm run chat -- turns <id>
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只有摘要。** 没有 request header、模型路由、usage 或逐步细节。
 - **事件切片是过滤过的。** `request/snapshot` 被刻意去掉；需要 loop 请求快照的消费方要直接读 record（`@new-harness/loop` 的 `replayRequests()`）。

@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -59,7 +59,7 @@ subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
 
 无；子 agent 有独立 record 与请求。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **父会话链接由调用方给出。** 只有请求带 `parentSessionId` 时子会话 meta 才记录 `parent`；`delegate` 会传父 agent 的 `sessionId`。
 - **只继承工具。** 子 agent 不注册自己的工具；`scopedTools` 解析到父服务。

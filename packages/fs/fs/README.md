@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -62,7 +62,7 @@ None.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Four methods only.** No copy, move, delete, watch, or glob.
 - **Absolute paths.** Consumers resolve before calling; no root-relative API.

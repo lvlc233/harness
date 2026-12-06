@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -61,7 +61,7 @@ npm run chat -- settings set model deepseek-chat
 
 改 `model` 会改变由哪个模型回答。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只有三个键。** 没有工具策略、审批规则、MCP 列表或 UI 偏好。
 - **严格解析。** 拼写错误会让命令失败，而不是被忽略。

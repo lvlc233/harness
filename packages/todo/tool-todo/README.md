@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -63,7 +63,7 @@ The list is returned on every read/write; capped at 50 items.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **In-memory only.** Resuming a session does not restore the list.
 - **Whole-list replacement.** No add/remove/update operations.

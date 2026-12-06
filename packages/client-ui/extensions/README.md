@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -62,7 +62,7 @@ None.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Install copies a local directory only.** No registry, tarball or version selection, and it never overwrites an installed package; upgrading means remove then install.
 - **Permissions are declarations, not a boundary.** Plugins run in the host process with a full context; the manifest is an installation/dependency contract.

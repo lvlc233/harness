@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -63,7 +63,7 @@ const dispose = mountFsTools(ctx, { cwd: process.cwd(), maxFileBytes: 1024 * 102
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只处理文本。** 二进制文件与非 UTF-8 编码不支持。
 - **没有编辑/补丁工具。** 写入会替换整个文件。

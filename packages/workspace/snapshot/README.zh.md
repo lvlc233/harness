@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -98,7 +98,7 @@ list/diff/restore 的输出是每个快照或每条路径一行，规模由变�
 
 无；不向模型 provider 发送任何东西。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **没有 git 历史。** 快照是普通文件拷贝；分支、提交、reflog 与 ignore 语义都不存在。
 - **只记录普通文件。** 符号链接两个方向都跳过（从不跟随、从不恢复），列在 `skipped`；空目录不记录也不重建；`deleteExtra` 只删文件，所以多余目录会留下。

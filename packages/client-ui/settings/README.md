@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -59,7 +59,7 @@ None.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - The budget pane follows the active session only; other sessions are not shown. Usage refreshes when the pane opens, when the active session changes, or when the user presses 刷新 — there is no live push while a turn is running, and the next turn after an over-limit state is rejected by the harness (the pane cannot pre-empt it).
 - Reads and writes settings through the store; no server-side settings route yet.

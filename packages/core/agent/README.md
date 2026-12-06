@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -218,7 +218,7 @@ None measured or produced here. The package does not count, truncate, or send to
 None. This package holds no prompt prefix, no message history, and no cache state. Any cache behavior belongs to the loop and the provider behind it.
 
 <a id="known-limitations-and-deferred-work"></a>
-## Known Limitations and Deferred Work
+## Known Limitations
 
 These are current constraints of the contract, not a task backlog.
 

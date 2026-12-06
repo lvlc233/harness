@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -63,7 +63,7 @@ mountShellTool(ctx, {
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **命令文本不被解析。** `shell-local` 在 spawn 前调用 `ctx.sandbox.prepare()`：没有沙箱 provider 时命令不执行、结果是 `exit 126`（`sandbox unavailable: no sandbox provider mounted`）；挂载了 provider 时，root 外的 `cwd` 或命中的 deny 子串会被拒。命令字符串本身不检查，所以允许的 `cwd` 内的 `cd` 或绝对路径仍归策略层管——`sandbox-local` 是 spawn 前的策略门，不是 OS 隔离。
 - **输出合并。** stdout 与 stderr 混在一起，没有单独通道。

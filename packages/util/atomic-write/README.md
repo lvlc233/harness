@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -70,7 +70,7 @@ None.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No crash durability.** Neither the file nor its parent directory is `fsync`ed, so a crash may roll back the rename. Atomicity covers visible content, not power-loss persistence.
 - **Callers provide the complete content.** No streaming; the whole payload must fit in memory.

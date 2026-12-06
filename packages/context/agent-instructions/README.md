@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -57,7 +57,7 @@ The text is sent on every step; the byte caps bound it.
 
 Stable instructions form part of the cached prefix.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **AGENTS.md only.** No `CLAUDE.md`, `.cursorrules`, or other conventions.
 - **Ancestors only.** Sibling or nested project instructions outside the cwd chain are not read.

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -57,7 +57,7 @@ The error text is small; reading the file may add its content to context.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **In-memory only.** Restarting the harness forgets what was read.
 - **Only `write_file` consults it.** Shell commands can still overwrite blindly; their boundary is the shell tool's approval + sandbox gate, not this policy.

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -62,7 +62,7 @@ One turn, then the harness exits.
 
 The session persists for later `--resume` runs.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No interaction.** `ask_user` is absent; shell approval defaults to deny.
 - **One turn only.** Additional turns need the SDK or another `--resume` run.

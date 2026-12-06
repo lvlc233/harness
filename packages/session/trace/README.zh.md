@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -92,7 +92,7 @@ CLI 文本树每个 span 一行；它没有 node/phase 词汇，因为投影里�
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **是投影，不是 tracer。** span 从日志事件推断；没有 `request/header` 的模型调用直接报错，没有结果的工具调用保持 span 开着。
 - **只认当前日志格式。** 没有 `turn/start`（或某一步没写 `step/start`）的日志以点名事件的错误拒绝；没有合成时间线，也没有 node/phase 元数据。

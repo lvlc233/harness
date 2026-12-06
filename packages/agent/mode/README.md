@@ -19,7 +19,7 @@ The package ships built-in `chat`, `react` and `plan-execute` modes, parses and 
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -134,7 +134,7 @@ Rules enforced by `parseMode()` / `normalizeMode()`:
 
 The model never sees the mode as a structure. It sees the mode's `prompt` appended to the system prompt, the tool surface the organization allows (`single` declares no tools at all; `tool-loop` and the `execute` phase of `plan-execute` do), and — when the `planning` policy is active — the planning policy section. Nothing in the request names a provider or a mode id.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No topology and no graph execution.** `organization` is the semantics; the optional topology projection described in the philosophy is not built here, and no node/edge structure is stored.
 - **Capability availability is checked where a service exists.** The loop checks `model`, `tools`, `attachments`, `approval` and `sandbox` at runtime; `memory`, `skills` and `mcp` are declaration-only because there is no runtime service to query, and the assembly layer only checks the rows/options it can observe.

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -96,7 +96,7 @@ Send/broadcast output is one line per recipient; an inbox page returns at most `
 
 None by itself; injections change the next request's assembled messages in the normal way (the loop adds them before the last user message).
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Two stores, no dedup.** The same text is in the durable inbox journal and in the `agent/message` record event; there is no compaction, retention or per-agent quota, so journals grow until removed manually.
 - **Record mirror depends on a session-bound agent.** A subagent without its own session writes into the nearest ancestor's record; a tree with no session-bound agent records nothing (`recorded: false`) even though the inbox persists.

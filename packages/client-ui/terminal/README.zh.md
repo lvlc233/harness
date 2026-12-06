@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -55,7 +55,7 @@ import { TerminalPanel, manifest } from '@new-harness/client-ui-terminal'
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **没有 shell 通道。** 面板不执行命令，也没有 store 连接；它渲染“终端未接入”的空态。
 - 键盘开关是宿主逻辑，行被禁用后仍然生效。

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -60,7 +60,7 @@ About 100 characters per turn.
 
 The changing time invalidates the system prompt prefix after it; providers with prefix caching lose that tail each turn. Disable with `environment: false` if this matters.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No locale choice.** Formats in English regardless of conversation language.
 - **No clock updates between turns.** Time is sampled at assembly.

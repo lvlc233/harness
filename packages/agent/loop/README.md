@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -346,7 +346,7 @@ Nothing textual is counted, truncated, or summarized. History grows by at least 
 The system message is assembled fresh each step but stays byte-identical while the section registry and variables are unchanged, so the request prefix is cache-friendly within a turn. History is append-only between steps, and injected content is inserted before the last user message rather than at the end, so the earlier prefix is preserved.
 
 <a id="known-limitations-and-deferred-work"></a>
-## Known Limitations and Deferred Work
+## Known Limitations
 
 These are current constraints of the contract, not a task backlog.
 

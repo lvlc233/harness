@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -84,7 +84,7 @@ Bounded: the text is truncated at the provider cap and again at the tool cap (40
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Read-only.** No click, type, scroll, or form submission. The provider only opens URLs.
 - **Requires a local browser.** Edge or Chrome must be installed; there is no bundled engine.

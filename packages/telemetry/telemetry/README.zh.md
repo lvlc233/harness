@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -60,7 +60,7 @@ CLI：`npm run chat -- --telemetry`。
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只追加 JSONL。** 没有轮转、保留策略或大小上限。
 - **只在本地。** 没有 exporter、OTLP 或看板。

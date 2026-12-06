@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -98,7 +98,7 @@ journal 是 append-only 的：每行 `{ type, at, task }`，`task` 是这次转�
 
 无。任务状态不进入提示词前缀，因此不会移动缓存边界。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **v1 只有 `shell` 任务。** `kind` 会校验，但没有其它执行器；调度、依赖、优先级与分发器都不在范围内。
 - **工具启动需要审批 provider。** `task_start` / `task_retry` 在创建 job 之前调 `ctx.approval.decide({ kind: 'command', command: instruction, cwd, tool })`；没有 provider 时失败关闭（`no approval provider mounted; task stays pending`），拒绝时任务保持 `pending`、不创建 job、无副作用。HTTP 的 `start`/`retry` 是用户显式操作，不重复询问，所以把 API 暴露给不可信调用方的部署仍需自己的鉴权。执行走 `ctx.shell`，沙箱始终生效。

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -81,7 +81,7 @@ Tool schemas from every connected server are included in each request. The three
 
 Adding or removing a server changes the tool list, the prompt section and the prefix; a failed connection changes neither the tool surface nor the section. Reading a resource only appends a result to the history and never rewrites earlier content.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Tools and resources, nothing else.** Resources are covered by three shared tools; prompts, sampling, and notifications beyond initialization are not implemented, and there are no resource subscriptions or update notifications — call list or read again for fresh content.
 - **No reconnection.** After a server crashes or fails to start, its tools and resource calls keep failing until the harness restarts; a server that failed to start is absent from the tool surface but still appears in the prompt section and in `server` resolution (calls report the failure reason).

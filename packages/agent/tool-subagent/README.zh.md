@@ -1,4 +1,4 @@
-﻿---
+---
 description: "`ctx.subagentDelegate` 背后的 `delegate, subagent_start, subagent_send, and subagent_stop` 工具：从工具执行上下文解析调用方 agent，启动一次 subagent activation，返回子 agent 的最终回答。"
 kind: "package-reference"
 ---
@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -91,7 +91,7 @@ loop 执行工具批时会自动传入调用方 agent；直接调 `ctx.tools.exe
 
 无；工具结果写回前，父的缓存前缀不变。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **`delegate` 是一次性的，续轮走控制工具。** `delegate` 返回前释放 activation。`subagent_start` 保持 activation 存活并返回 `childId`；`subagent_send` / `subagent_stop` 按这个 id 操作。存活的 child id 只在当前工具实例内有效，重启或卸载后丢失。
 - **结果阻塞。** `delegate`、`subagent_start`、`subagent_send` 都会等子 agent 的回答；没有后台激活方式。

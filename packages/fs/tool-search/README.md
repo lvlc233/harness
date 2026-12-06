@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -63,7 +63,7 @@ Results are line-capped; content is not summarized.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Glob subset only.** No braces, character classes, negation, or escaping of metacharacters.
 - **No ignore files.** `.gitignore` is not read; `node_modules`/`dist` are hard-coded only partly.

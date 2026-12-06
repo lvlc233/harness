@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -58,7 +58,7 @@ mountSessionTools(ctx, { home })
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **不能恢复。** 模型无法把另一个会话的完整历史载入上下文。
 - **字面搜索。** 没有正则、排序或语义搜索。

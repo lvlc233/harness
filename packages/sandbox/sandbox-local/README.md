@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -85,7 +85,7 @@ No extra tokens on success; failure text stays in history until compaction.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Linux implements bwrap only, not a Landlock runner.** The missing-runner error mentions Landlock, but v1 never switches to it automatically; deployments that need a guaranteed boundary should install bwrap. Real bwrap execution only runs on Linux, so CI covers the arguments as pure functions.
 - **The macOS profile limits file writes only.** Reads, networking and processes stay open; `sandbox-exec` is a deprecated API, but still an available system mechanism.

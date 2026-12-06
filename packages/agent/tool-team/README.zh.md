@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -57,7 +57,7 @@ new TeamTools(ctx) // declares team
 
 无；每个子 agent 有独立 record 与请求。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **按波次，而不是全图并行。** `team` 让同一波内所有就绪任务并发，但任务仍要等整波结束。
 - **深度上限由调用方控制。** 工具接受 `maxDepth` 并传给每次 activation；工具内部没有额外上限。

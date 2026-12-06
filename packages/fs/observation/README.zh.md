@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -57,7 +57,7 @@ new FsObservationPolicy(ctx) // provides ctx.fsObservation
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只在内存。** 重启 harness 后忘记读过什么。
 - **只有 `write_file` 遵守。** shell 命令仍可盲写；它们的边界是 shell 工具的审批 + 沙箱门，不是这条策略。

@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -58,7 +58,7 @@ mountScheduleTools(ctx, { agent })
 
 提醒像普通 user 消息一样追加到历史。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只在内存。** 重启丢失待触发计划。
 - **一次性。** 没有重复或 cron。

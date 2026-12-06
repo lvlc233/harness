@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -66,7 +66,7 @@ None.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Turn summaries only.** No per-step detail: each step's route and tool surface live in the raw event slice, not in a per-step structure. Token totals appear only when the log recorded usage.
 - **The event slice is filtered.** `request/snapshot` is dropped on purpose; a consumer that needs the loop's request snapshots must read the record directly (`replayRequests()` in `@new-harness/loop`).

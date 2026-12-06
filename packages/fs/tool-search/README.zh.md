@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -63,7 +63,7 @@ mountSearchTools(ctx, { cwd: process.cwd() })
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只支持 glob 子集。** 没有大括号、字符类、取反或元字符转义。
 - **不读 ignore 文件。** 不解析 `.gitignore`；`node_modules`/`dist` 只是部分硬编码。

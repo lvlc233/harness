@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -148,7 +148,7 @@ None. Branding adds no characters, no wrapper, and no metadata; the string keeps
 None. Nothing here touches a prompt prefix, a message array, or a request.
 
 <a id="known-limitations-and-deferred-work"></a>
-## Known Limitations and Deferred Work
+## Known Limitations
 
 These are current constraints of the type contract, not a task backlog.
 

@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -88,7 +88,7 @@ hover 与诊断由服务器限制；definition/references/工作区符号每个�
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **没有代码操作、签名帮助、格式化与 prepareRename。** 五个广度工具是补全、引用、重命名、文档符号与工作区符号，其余延期。
 - **没有分页或部分结果 token。** 结果整批返回；`CompletionList.isIncomplete` 只作为标记暴露，客户端不会为剩余结果再请求，也不使用 `partialResultToken`。

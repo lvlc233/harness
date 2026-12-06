@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -72,7 +72,7 @@ description: Use when handling PDFs
 
 加载会追加一条 tool 消息；前缀保持稳定。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **不自动选择。** 模型必须自己 `skill_list` + `skill_load`；没有按任务排序。
 - **front matter 很简单。** 只支持扁平 `key: value`，没有嵌套 YAML 或列表。

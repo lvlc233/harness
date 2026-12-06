@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -133,7 +133,7 @@ const models = await ctx.llm.discoverModels('openai')
 
 不请求 provider 侧缓存。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只支持 chat completions。** 没有 responses API、embedding，也没有图片生成。
 - **图片是内联的。** 图片块变成请求里的 `data:` URL；没有上传、没有附件引用、也没有请求字节预算，图片越大请求越大。

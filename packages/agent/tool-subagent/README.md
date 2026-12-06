@@ -1,4 +1,4 @@
-﻿---
+---
 description: "The model-facing `delegate, subagent_start, subagent_send, and subagent_stop` tool behind `ctx.subagentDelegate`: resolves the calling agent from tool execution context, starts one subagent activation, and returns the child's final answer."
 kind: "package-reference"
 ---
@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -91,7 +91,7 @@ One tool call plus the child's final answer; the child's internal turns do not e
 
 None; the parent's cached prefix is unchanged until the tool result is appended.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **`delegate` is one-shot; continuations use the control tools.** `delegate` disposes its activation before returning. `subagent_start` keeps the activation alive and returns `childId`; `subagent_send` / `subagent_stop` operate on that id. Live child ids are per tool instance, so a restart or unmount forgets them.
 - **Blocking results.** `delegate`, `subagent_start`, and `subagent_send` all wait for the child's reply; there is no background activation.

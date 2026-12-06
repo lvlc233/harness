@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -86,7 +86,7 @@ None; the seam adds no prompt content.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No file location in the contract.** Callers that need a path must downcast to their backend's type; the seam keeps path handling out of consumers.
 - **No pagination.** `list()` returns every session id; a store with many sessions decides its own ordering cost.

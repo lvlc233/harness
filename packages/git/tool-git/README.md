@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -60,7 +60,7 @@ Diff output dominates; 128 KiB cap.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Read-only.** No add, commit, checkout, or branch operations.
 - **No pagination.** A large diff is truncated, not split.

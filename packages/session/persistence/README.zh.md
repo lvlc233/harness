@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -86,7 +86,7 @@ class MyStore extends SessionPersistenceService {
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **契约里没有文件位置。** 需要路径的调用方只能下转型到自己的后端类型；seam 把路径处理留在消费方之外。
 - **没有分页。** `list()` 返回全部会话 id；会话很多时排序成本由后端自己决定。

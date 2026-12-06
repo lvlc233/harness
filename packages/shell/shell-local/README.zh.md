@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -55,7 +55,7 @@ new LocalShellProvider(ctx, { cwd: process.cwd(), timeoutMs: 120_000 })
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **没有 OS 隔离。** sandbox seam 是策略门；一旦 provider 放行，命令仍可读写默认 cwd 之外。
 - **必须有 sandbox provider。** 没有挂载时 provider 拒绝执行（`exitCode 126`），没有「不检查」的路径。

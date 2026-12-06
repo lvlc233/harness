@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -57,7 +57,7 @@ import { Logo, Menu, MenuItem } from '@new-harness/client-ui-kit/Logo'
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - 样式在 `apps/client/src/styles`，改外观在那里改，不在这个包。
 - 没有 headless API：调用方拿到的是渲染好的弹窗和回调，不是 render prop。

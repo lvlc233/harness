@@ -19,7 +19,7 @@ PolicyApprovalProvider adapts this policy to ctx.approval; the pure createApprov
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -72,7 +72,7 @@ npm run chat -- --allow "^git (status|diff)" --deny "rm -rf"
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **原始字符串正则。** 不做 shell 解析、引号感知或参数规范化；`node -v` 与 `node   -v` 不同。
 - **没有路径/cwd 范围。** 只匹配整条命令行。

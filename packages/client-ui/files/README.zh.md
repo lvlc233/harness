@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -57,7 +57,7 @@ import { FilesView, manifest } from '@new-harness/client-ui-files'
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - 主区域与侧栏是同一行，不能分别覆盖。
 - 通过 `@new-harness/client-ui-core/harness-runtime` 读文件，没连上 harness 时进空状态。

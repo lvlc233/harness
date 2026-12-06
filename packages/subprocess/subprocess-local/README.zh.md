@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -55,7 +55,7 @@ new LocalSubprocessProvider(ctx)
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **仅本地。** 没有 SSH、容器或沙箱。
 - **没有 PTY。**

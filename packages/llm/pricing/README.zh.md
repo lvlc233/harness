@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -99,7 +99,7 @@ const cost = costOf({ inputTokens: 1200, outputTokens: 300 }, price)
 
 不影响请求。缓存字段只改变已记录输入 token 的计费方式。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **缓存字段是 `inputTokens` 的子集。** 仓库里目前没有任何地方写缓存 token 字段——record 的 `TokenUsage` 与 provider 的 `LlmUsage` 都只有 `inputTokens`/`outputTokens`——所以对现有日志来说缓存分支是休眠的。以后开始上报 provider 缓存明细的适配器必须把缓存 token 作为 `inputTokens` 的子集上报；Anthropic 协议里 `input_tokens` 不含缓存读写，适配器要先把被排除的部分加进 `inputTokens` 再上报。
 - **币种只是标签。** 所有金额都在价格表声明的 `currency` 里，没有汇率换算，也没有多币种表。

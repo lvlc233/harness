@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -84,7 +84,7 @@ new LocalBrowserProvider({
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只读。** 没有 click、type、scroll、表单提交；provider 只打开 URL。
 - **依赖本机浏览器。** 必须装 Edge 或 Chrome，没有内置引擎。

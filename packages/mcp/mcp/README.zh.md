@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -81,7 +81,7 @@ read_mcp_resource({ server: 'fake', uri: 'mem://note' })
 
 增删服务器会改变工具列表、提示词段与前缀；连接失败不改变工具面与提示词段。资源读取只在历史里追加结果，不改写已有内容。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只有 tools 与 resources。** 资源用三个共享工具覆盖；prompts、sampling 与初始化之外的通知没有实现，也没有资源订阅或更新通知——要拿最新内容就再调用一次。
 - **不重连。** 服务器崩溃或启动失败后，它的工具与资源调用会一直失败，直到重启 harness；启动失败的服务器不会出现在工具面上，但仍在提示词段与 `server` 名解析里（调用报失败原因）。

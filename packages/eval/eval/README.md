@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -111,7 +111,7 @@ None. No provider request leaves the process; recorded `usage` is replayed into 
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Assistant text and tool calls only.** Replayed replies carry text, tool calls and usage; images (`blocks`) and file attachments in a recording are not replayed.
 - **Tool results are matched by name + arguments.** The executor gets parsed arguments, not the `callId`, so two recorded calls to the same tool with identical arguments are matched in order. Recorded results that were produced out of order for identical arguments cannot be distinguished.

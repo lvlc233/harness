@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -100,7 +100,7 @@ One turn per request.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No session store.** `harnessFor` and `switchSession` are host callbacks; the API keeps no registry.
 - **A mode is chosen when the session is created.** `POST /api/session { mode }` only works for a new session; a session that is already open with a different mode is rejected with `400` because the core has no runtime `setMode`. The API never claims to switch the mode of a live harness.

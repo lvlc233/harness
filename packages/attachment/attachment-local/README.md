@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -86,7 +86,7 @@ None from storage. The bytes' visual-token cost is the provider's accounting; fi
 
 None. Files are immutable and content-addressed, but nothing in the cache path observes them.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Local disk only.** No object storage, signed URLs, or shared storage between machines.
 - **Reclaim is coarse and log-based.** Both `gc()` and the quota path keep any digest that appears anywhere in a session log, including replaced/hidden events and unrelated 64-hex strings; neither checks whether a live record actually still resolves the reference, and neither runs on a schedule. A quota write can therefore reclaim a just-written attachment whose message is not in a log yet — the log is the only liveness signal this provider has.

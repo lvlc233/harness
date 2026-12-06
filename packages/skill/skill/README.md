@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -72,7 +72,7 @@ Only loaded skills enter the context; the index costs one line per skill.
 
 Loading appends a tool message; the prefix stays stable.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No automatic selection.** The model must call `skill_list` and `skill_load`; nothing ranks skills by task.
 - **Simple front matter.** Only flat `key: value` pairs; no nested YAML or lists.

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -55,7 +55,7 @@ Bounded by the output cap.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No OS isolation.** The sandbox seam is a policy gate; commands can still read and write outside the default cwd once a sandbox provider allows them.
 - **A sandbox provider is required.** With none mounted the provider refuses to run (`exitCode 126`); there is no "unchecked" path.

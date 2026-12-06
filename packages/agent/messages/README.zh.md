@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -96,7 +96,7 @@ send/broadcast 每个收件方一行；inbox 一页最多 `maxInboxLimit` 条、
 
 本身没有；注入按正常方式改变下一步请求组装出的消息（loop 把它加在最后一条 user 消息之前）。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **两个存储、不去重。** 同一段文本同时存在于持久 inbox journal 与 `agent/message` record 事件里；没有压缩、保留策略或逐 agent 配额，journal 会一直长到手动清理。
 - **record 镜像依赖有 session 的 agent。** 没有自己 session 的子 agent 写进最近的祖先 record；整棵树都没有绑定 session 时什么都不记（`recorded: false`），尽管 inbox 仍持久。

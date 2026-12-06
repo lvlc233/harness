@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -60,7 +60,7 @@ mountMemoryTools(ctx, { home })
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **字面搜索。** 没有 embedding、排序或模糊匹配。
 - **只追加。** 不编辑、不删除、不去重。

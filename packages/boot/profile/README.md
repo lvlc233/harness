@@ -23,7 +23,7 @@ It also owns the base-home → data-root mapping: `profileDataHome(baseHome, nam
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -241,7 +241,7 @@ Disabling `memory`, `session-tools`, `subagents`, `team`, `goal`, `schedule`, `f
 
 Changing the `system-prompt` row changes the system prefix, so the cache is cold on the next turn.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Compose cannot add rows.** `compose` can delete, re-configure and reposition existing bundle rows, but it cannot introduce a row a bundle did not export; new rows need a bundle (or a plugin) that exports them.
 - **Not every row reads config.** The capability switch rows do (`sandbox`, `compaction`, the boolean rows, `plugins`, `environment`, `system-prompt`, …), but rows whose option is a function, a credential or an entrance-level value (`ask`, `search`, `approve`, `guard`, API keys, `session`, `route`) stay option-only — a JSON profile cannot express them. A `compose` config on those rows is accepted and ignored.

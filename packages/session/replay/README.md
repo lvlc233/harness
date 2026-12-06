@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -107,7 +107,7 @@ None. This slice never sends a request.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Verify only.** The report's `verification` is always `verify`; no request is re-sent and no reply is compared. Real replay is the next slice.
 - **Current log format only.** A log without `turn/start` fails `turns/projection`; there is no message-grouped fallback.

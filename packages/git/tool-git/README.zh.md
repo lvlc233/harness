@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -60,7 +60,7 @@ diff 输出占主导；上限 128 KiB。
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只读。** 没有 add、commit、checkout 或分支操作。
 - **没有分页。** 大 diff 被截断，不拆分。

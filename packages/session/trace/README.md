@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -92,7 +92,7 @@ None.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Projection, not a tracer.** Spans are inferred from logged events; a model call without `request/header` is an error, and a tool call without a result keeps its span open.
 - **Current log format only.** A log without `turn/start` (or a step that never wrote `step/start`) is rejected with an error naming the event; there is no synthetic timeline and no node/phase metadata.

@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -63,7 +63,7 @@ mountTodoTools(ctx)
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只在内存。** 恢复会话不会带回清单。
 - **整体替换。** 没有新增/删除/更新单条的操作。

@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -53,7 +53,7 @@ import { Rail, StatusBar, ToastStack, TopBar } from '@new-harness/client-ui-shel
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - 不可覆盖：行层只覆盖内容区，骨架不参与。
 - `TopBar` 的工作台控件通过 children 传入；要挪这块 UI 属于宿主改动，不是包选项。

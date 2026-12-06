@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -64,7 +64,7 @@ None.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **The index lives in memory and is not persisted.** Every process rebuilds it after a restart; nothing is shared between processes.
 - **No size bound.** Every parsed session keeps its matched text in memory; a large home grows the heap until the process exits (`clearSessionIndex()` is the escape hatch).

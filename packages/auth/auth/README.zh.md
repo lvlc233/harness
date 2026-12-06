@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -59,7 +59,7 @@ Web host 用 `--token` 或 `HARNESS_WEB_TOKEN` 启用。
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **单一共享 token。** 没有用户、角色、会话或轮换。
 - **URL 里的 token 可见。** `?token=` 可能通过历史、日志或 referrer 泄漏。

@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -55,7 +55,7 @@ import { CommandPalette, manifest } from '@new-harness/client-ui-palette'
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - 行被禁用后 ⌘K 仍会打开宿主状态，只是浮层不渲染，看起来像快捷键失灵。
 - 条目由仓库推导，不能从覆盖文件配置。

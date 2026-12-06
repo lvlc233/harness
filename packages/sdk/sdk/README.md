@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -64,7 +64,7 @@ Identical to the CLI for the same session.
 
 Depends on the chosen model and environment settings, not on the SDK.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **One turn at a time.** `run()` is not safe to call concurrently.
 - **No abort per run.** Use `close()` or extend the client; there is no `cancel()` yet.

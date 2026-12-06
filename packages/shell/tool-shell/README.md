@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -63,7 +63,7 @@ Output is capped at 64 KiB by default; long logs are truncated.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **The command text is not parsed.** `shell-local` calls `ctx.sandbox.prepare()` before spawn: with no sandbox provider mounted the command is not run and the result is `exit 126` (`sandbox unavailable: no sandbox provider mounted`); a mounted provider rejects a `cwd` outside its root or a denied substring. The command string itself is not inspected, so `cd` or absolute paths inside an allowed `cwd` are still the policy's job — `sandbox-local` is a pre-spawn policy gate, not OS isolation.
 - **Combined output.** stdout and stderr interleave; there is no separate channel.

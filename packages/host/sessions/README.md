@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -61,7 +61,7 @@ Each session has its own model history and compaction budget.
 
 Switching changes the system prompt and history, so the prefix changes.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **One active id.** Many harnesses can be open; only one is `active` for the single-active API.
 - **Switching does not cancel turns.** In-flight work must be rejected by the caller; the API's `x-session-id` header selects the harness but does not cancel its runs.

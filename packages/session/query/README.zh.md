@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -64,7 +64,7 @@ const results = await searchSessions(home, 'needle', { limit: 50 })
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **索引只在内存里，不落盘。** 每个进程重启后都要重建；进程之间也不共享。
 - **没有容量上限。** 每个解析过的会话都把可搜索文本留在内存里；大 home 会一直涨到进程退出（用 `clearSessionIndex()` 清掉）。

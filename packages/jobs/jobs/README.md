@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -102,7 +102,7 @@ Each read hands the model only new output; the ring cap bounds how much one read
 
 Job events do not change the request prefix. `job_output` results append like any other tool result and never rewrite history.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Jobs live only in the process.** A restart loses the registry and the output rings; `job/start` / `job/end` remain in the session record as read-only history (the Web tasks page renders it with `live: false`).
 - **Teardown settlement may miss the disk.** Harness disposal flushes the session file before the fiber cascade, while a live job's `job/end` is written during that cascade; if the process exits immediately afterwards the event can be lost — a record without a settlement stays `unknown`, with no inference and no replay. Settlements that happen during normal operation (job ends, process exits later) are persisted.

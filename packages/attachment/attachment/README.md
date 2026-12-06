@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -114,7 +114,7 @@ References add no prompt text of their own; their JSON is metadata. Image bytes 
 
 None. The service holds no prompt state.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Raster images plus opaque files.** Audio/video have no special handling: they upload as files and reach the model as a text placeholder, never as native media. The media type is declared by the caller, not sniffed from the bytes.
 - **Header-only size parsing.** `put()` reads the PNG/GIF/WebP/JPEG header for `width`/`height` and stores them on the reference; it still does not decode pixels, so a broken image with a valid header is accepted, and images without a readable header carry no dimensions.

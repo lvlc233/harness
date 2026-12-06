@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -82,7 +82,7 @@ None; the same events produce the same messages.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **One record per file.** No compaction, indexing, or multi-record bundles.
 - **A crash can leave a partial final line.** The next read ignores that line; committed lines are intact.

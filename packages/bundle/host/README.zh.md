@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -95,7 +95,7 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 
 环境块随时间变化，system prompt 尾部不稳定；`harness` section 与 `AGENTS.md` section 是稳定的，前缀可以继续复用。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **两个列表而不是一个。** `sessionRows` 存在的原因是行契约给每行同一份输入，而这四行需要已打开的会话/agent；并成一个列表就得在行里断言或用懒句柄。
 - **每轮重写环境块。** 时间行让 system prompt 不可能完全稳定；这是 hook 设计的代价（`@new-harness/environment-context` 里有解释）。

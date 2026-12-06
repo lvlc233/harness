@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -95,7 +95,7 @@ Every assembly appends the environment block, so the time line changes per reque
 
 The environment block changes with the current time, so the tail of the system prompt is not cache-stable; the `harness` section and the `AGENTS.md` section are stable and keep their prefix reusable.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Two lists instead of one.** `sessionRows` exists because the row contract hands every row the same input, and those four rows need an opened session/agent. A single list would force assertions or lazy handles inside the rows.
 - **Rewrites the environment block every turn.** The time line prevents a fully stable system prompt; it is a hook by design (`@new-harness/environment-context` explains why).

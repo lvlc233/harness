@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -71,7 +71,7 @@ seam 的错误会变成工具错误结果：provider 没有截图能力是 `brow
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只读。** 不能点击、输入或跟随链接；想深入就再开一个 URL。
 - **结果里没有图片。** `browser_screenshot` 只返回路径，模型看不到截了什么。

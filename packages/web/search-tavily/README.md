@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -58,7 +58,7 @@ Snippets are returned as-is; `limit` bounds the count.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Tavily-specific.** No other search vendors; the shape is the generic `WebSearch` seam.
 - **Key only from env/options.** No OAuth, account, or per-session key.

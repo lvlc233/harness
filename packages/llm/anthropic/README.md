@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -134,7 +134,7 @@ Same inputs/outputs as the harness records; Anthropic's usage is mapped into `in
 
 Anthropic caching is not requested; each turn sends the full prompt.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No prompt caching.** No `cache_control` blocks.
 - **Extended thinking is request-only.** `reasoningEffort` maps to `thinking.budget_tokens` (low=2048, medium=4096, high=8192, max=16384, clamped below `max_tokens`; unknown ids such as `off` are not mapped), but thinking deltas are not surfaced as events. Enabling thinking also drops `temperature` from the body, because the API only accepts 1 while thinking is enabled.

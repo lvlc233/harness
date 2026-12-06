@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -66,7 +66,7 @@ provider 是普通对象：`{ name, fetchPage, screenshot? }`。宿主注册一�
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只读。** 没有 click、type、scroll、evaluate 或表单提交——接口里就没有，provider 也无法偷偷加上。
 - **只有两个操作。** 页面转文本，或一张截图；没有 PDF、DOM 查询、网络抓包。

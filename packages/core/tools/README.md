@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -185,7 +185,7 @@ Nothing is counted, truncated, or formatted here. Every schema is part of the re
 None of its own. Tool declarations are part of the request prefix, so a stable declaration order and stable schemas keep that prefix stable; adding or removing a tool changes the prefix.
 
 <a id="known-limitations-and-deferred-work"></a>
-## Known Limitations and Deferred Work
+## Known Limitations
 
 These are current constraints of the contract, not a task backlog.
 

@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -62,7 +62,7 @@ import { ChatView, manifest } from '@new-harness/client-ui-chat'
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - 视图假定 zustand 仓库已经连上会话；连接与工作台逻辑归宿主。
 - 没有本地演示数据兜底。宿主没有会话或没有数据时显示真实空态；唯一的静态内容是空态建议卡文案。

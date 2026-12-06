@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -62,7 +62,7 @@ import { ExtensionsView, manifest } from '@new-harness/client-ui-extensions'
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **安装只复制本地目录。** 没有 registry、tarball 或版本选择，也不会覆盖已安装包；升级要先删再装。
 - **权限是声明，不是边界。** 插件在宿主进程里以完整 context 运行；清单是安装/依赖契约。

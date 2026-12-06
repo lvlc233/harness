@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -58,7 +58,7 @@ A failed attempt may still bill tokens; the successful attempt is normal.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No mid-stream retry.** Once a delta is visible, failures surface.
 - **No error classification.** Rate limits, auth errors, and transient failures all retry.

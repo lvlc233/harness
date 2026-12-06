@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -61,7 +61,7 @@ import { Inspector, manifest } from '@new-harness/client-ui-inspector'
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - 一个 `inspector` slot 只放一个面板；多行会叠着渲染。
 - 标签 id 固定为现有视图，不开放动态注册。

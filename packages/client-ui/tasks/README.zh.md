@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -61,7 +61,7 @@ import { TasksView, manifest } from '@new-harness/client-ui-tasks'
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **轮询而不是推送。** 宿主没有会话级推送通道，两个列表每 2 秒拉一次；结算最多延迟一个轮询周期才显示。
 - **没有创建任务的表单。** 任务由模型（`task_create`）或 API 创建；本页只操作已有行。

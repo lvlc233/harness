@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -99,7 +99,7 @@ None. It only prices tokens someone else already spent.
 
 None on requests. Cache fields only change how already-recorded input tokens are billed.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Cache fields are a subset of `inputTokens`.** Nothing in the repository writes cache token fields today — record's `TokenUsage` and provider `LlmUsage` both expose only `inputTokens`/`outputTokens` — so the cache branch is dormant for current logs. An adapter that starts surfacing provider cache details must report them as subsets of `inputTokens`; the Anthropic protocol, where `input_tokens` excludes cache reads and writes, needs the excluded tokens added into `inputTokens` before they are reported here.
 - **Currency is a label.** All amounts are in the table's `currency`; there is no FX conversion and no per-currency table.

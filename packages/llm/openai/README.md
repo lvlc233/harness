@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -133,7 +133,7 @@ Determined by the endpoint; usage fields are mapped when present.
 
 No provider-side caching is requested.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Chat completions only.** No responses API, embeddings, or image generation.
 - **Images travel inline.** Image blocks become `data:` URLs inside the request; there is no upload, attachment reference, or request-byte budget, so a large image makes the request large.

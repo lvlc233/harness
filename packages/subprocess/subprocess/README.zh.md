@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -57,7 +57,7 @@ class Remote extends SubprocessService {
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **流是 Node `Readable`。** 不是完全传输中立的进程 API。
 - **没有 PTY 或 stdin 辅助。** 需要时由 consumer 处理。

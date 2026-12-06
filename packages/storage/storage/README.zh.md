@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -58,7 +58,7 @@ await store.update((current) => ({ count: current.count + 1 }))
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **假设单写者。** temp+rename 是原子的，但并发写仍可能丢更新。
 - **没有锁。** 没有文件锁或 compare-and-swap。

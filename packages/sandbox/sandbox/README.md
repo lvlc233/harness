@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -72,7 +72,7 @@ Only error text enters history; successful calls add no tokens.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **File access only.** Network, process, syscall, device and credential limits are not part of the seam vocabulary.
 - **Enforcement is self-reported.** A provider saying `full` is displayed as `full`; there is no cross-provider independent verification, so each OS runner's known gaps belong in its own README.

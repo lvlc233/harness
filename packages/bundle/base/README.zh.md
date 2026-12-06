@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -150,7 +150,7 @@ system section、环境块、指令、对话历史与工具 schema 每一步都�
 
 稳定的 system section 与前缀可以复用 provider 侧缓存；环境时间行与新工具结果追加在尾部。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **一个 harness 一个主 agent。** subagent 与 team 可以在运行时起，但 context 里只有一份主 agent handle。
 - **行顺序由 profile 决定。** 缺省是 core → tools → host；`profile.bundles` 可以重排或整包去掉，`compose` 可以删行、挪行。破坏文档化依赖的重排（provider 挪到消费者之后）会在挂载时失败——只有 `subagents` → `delegate`/`team` 这条级联在代码里强制。

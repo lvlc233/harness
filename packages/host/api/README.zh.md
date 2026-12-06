@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -98,7 +98,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **一个 API 一个会话。** 会话切换由宿主的 `switchSession` 回调（`POST /api/session`）负责；这里只按 `x-session-id` 找已打开的会话。
 - **模型切换不校验可用性。** `POST /api/session/model` 只校验形状；provider 未配置或模型不在目录里由下一次请求的 `ctx.llm` 报错，与「目录名仅供呈现」一致。

@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -72,7 +72,7 @@ class DenyRm extends SandboxService {
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只表达文件访问。** 网络、进程、系统调用、设备与凭据限制不在 seam 词汇里。
 - **enforcement 是自报的。** provider 说 `full` 就按 `full` 展示，没有跨 provider 的独立验证；OS runner 的已知缺口应写进各自 README。

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -98,7 +98,7 @@ One list entry is a short line; one full task is a few hundred bytes plus its in
 
 None. Task state never enters the prompt prefix, so it cannot move a cache boundary.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Only `shell` tasks in v1.** `kind` is validated but no other executor exists; scheduling, dependencies, priorities, and a dispatcher are out of scope.
 - **Tool starts need an approval provider.** `task_start` / `task_retry` call `ctx.approval.decide({ kind: 'command', command: instruction, cwd, tool })` before creating a job; without a provider they fail closed (`no approval provider mounted; task stays pending`), and a rejection leaves the task `pending` with no job and no side effect. The HTTP `start`/`retry` routes are explicit user operations and skip that prompt, so a deployment that exposes the API to untrusted callers still needs its own auth. The sandbox always applies because execution goes through `ctx.shell`.

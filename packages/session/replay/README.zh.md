@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -107,7 +107,7 @@ ReplayCheck   { id, ok, detail }
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只做校验。** 报告的 `verification` 恒为 `verify`；不重发请求、不比对回复。真实重放是下一片。
 - **只认当前日志格式。** 没有 `turn/start` 的日志在 `turns/projection` 失败；没有按消息分组的回退。

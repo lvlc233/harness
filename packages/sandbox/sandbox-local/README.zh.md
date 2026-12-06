@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -85,7 +85,7 @@ Linux/macOS 上命令在 OS 隔离里执行，模型只看到正常 stdout/stder
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Linux 只实现 bwrap，未实现 Landlock runner。** bwrap 不可用时错误提示提到 Landlock，但 v1 不会自动切到 Landlock；需要绝对可用的部署应显式安装 bwrap。真实 bwrap 参数只在 Linux 上执行，CI 用纯函数覆盖参数。
 - **macOS profile 只限制文件写入。** 读取、网络、进程保持放行；`sandbox-exec` 本身是已弃用 API，但仍是可用的系统机制。

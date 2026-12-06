@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -55,7 +55,7 @@ import { InsightsView, manifest } from '@new-harness/client-ui-insights'
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - 数据只来自 active 会话的 `GET /api/usage`，没有跨会话聚合。
 - 图表是 HTML 条块，不是图表库。

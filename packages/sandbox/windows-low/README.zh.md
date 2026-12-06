@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -88,7 +88,7 @@ runner 是 PowerShell 脚本 `sandbox-run.ps1`：它先在宿主侧完成访问�
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **partial 强制执行。** 读、网络、进程不隔离；`read-only` 不是一个单独的写限制令牌。
 - **低完整性不是 AppContainer。** 没有包 SID、能力令牌或每会话临时身份；同一用户下其它低完整性进程共享工作区写权限。

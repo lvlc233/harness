@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -61,7 +61,7 @@ Indirect, through the chosen model.
 
 Changing `model` changes which model answers.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Three keys only.** No tool policy, approval rules, MCP list, or UI preferences.
 - **Strict parsing.** A typo fails the command instead of being ignored.

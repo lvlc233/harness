@@ -19,7 +19,7 @@ PolicyApprovalProvider adapts this policy to ctx.approval; the pure createApprov
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -72,7 +72,7 @@ None.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Raw-string regex.** No shell parsing, quoting awareness, or argument normalization; `node -v` and `node   -v` are different.
 - **No path or cwd scope.** Rules match the whole command line only.

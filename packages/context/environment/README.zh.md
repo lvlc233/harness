@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -60,7 +60,7 @@ hook 以 `order: 50` 运行，返回新的 assembly：原 `system` 后接环境�
 
 时间变化会使 system prompt 尾部的缓存前缀失效；在意前缀缓存时可用 `environment: false` 关闭。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **没有语言选择。** 无论对话语言，格式都是英文。
 - **轮次之间不更新。** 时间在组装时采样。

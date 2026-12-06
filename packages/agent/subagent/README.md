@@ -1,4 +1,4 @@
-﻿---
+---
 description: "The `SubagentRuntime` service behind `ctx.subagents`: each activation is one child-agent execution with a provider seam, activation nodes, depth limits, and child-first disposal; the parent-child tree itself lives in `@new-harness/agent-relation`."
 kind: "package-reference"
 ---
@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -116,7 +116,7 @@ None of its own; tokens belong to the child agent's driver.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No tool declarations here.** The runtime registers no tools; `delegate` (and the team tools) live in `@new-harness/tool-subagent` and call `ctx.subagents.startActivation()` with the calling agent taken from the tool context. A host that wants a different tool surface must add its own adapter.
 - **Provider owns creation.** This package does not create agents, records, or drivers; all of that is the provider's job.

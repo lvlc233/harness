@@ -17,7 +17,7 @@ This package ships two Windows sandbox providers. `WindowsOsSandboxProvider` is 
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -88,7 +88,7 @@ Only failure output/error text enters history.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Partial enforcement.** Reads, networking and processes are not isolated; `read-only` is not a separate write-restricting token.
 - **Low integrity is not AppContainer.** No package SID, capability token or per-session temp identity; other low-integrity processes of the same user share the workspace write permission.

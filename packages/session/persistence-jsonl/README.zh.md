@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -82,7 +82,7 @@ restored.record.deriveMessages()
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **一个文件一条 record。** 没有压缩、索引或多 record 打包。
 - **崩溃可能留下最后半行。** 下次读取忽略那一行；已提交的行完整。

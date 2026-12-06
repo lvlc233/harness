@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -57,7 +57,7 @@ base harness prompt 之后的 system section 里的说明文本。每个文件�
 
 稳定的说明是缓存前缀的一部分。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只认 AGENTS.md。** 不读 `CLAUDE.md`、`.cursorrules` 等约定。
 - **只走祖先链。** 工作目录之外的同级或嵌套项目说明不会被读取。

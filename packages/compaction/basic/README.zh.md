@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -63,7 +63,7 @@ const compacted = compactMessages(messages, {
 
 旧内容一旦被改，从第一条被改消息起的前缀缓存失效。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **没有摘要。** 不调用模型改写；丢掉的内容就是丢了。
 - **字符预算不是 token。** 估算是 provider 无关的近似值。

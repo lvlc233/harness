@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -63,7 +63,7 @@ mountAskUserTool(ctx, {
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **没有超时或取消。** 宿主一直等待会卡住该轮；loop 的 cancel 不会中断 `ask`，除非宿主自己实现。
 - **回答是自由文本。** `options` 只是展示，不做强制。

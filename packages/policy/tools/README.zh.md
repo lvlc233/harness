@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -61,7 +61,7 @@ npm run chat -- --read-only-tools
 
 工具 schema 列表不变；只有结果不同。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只看名字。** 不检查路径、参数或命令。
 - **只读列表固定。** 新增只读工具需要手动加入 `READ_ONLY_TOOLS`。

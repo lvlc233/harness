@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -57,7 +57,7 @@ Every child turn is billed; the parent only receives the formatted text.
 
 None; each child has its own record and request.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Waves, not full-DAG parallelism.** `team` runs every ready task of a wave concurrently, but a task still waits for its whole wave.
 - **Depth cap is caller-controlled.** The tool accepts `maxDepth` and forwards it to every activation; there is no extra cap inside the tool.

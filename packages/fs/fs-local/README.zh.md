@@ -17,7 +17,7 @@ kind: "package-reference">
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -56,7 +56,7 @@ new LocalFsProvider(ctx, { root: process.cwd() })
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **符号链接可能逃出根目录。** 只做 `resolve` 前缀检查，没有 `realpath`。
 - **没有删除/移动/复制。**

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -65,7 +65,7 @@ Responses are capped at 256 KiB before conversion; large pages are truncated.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No search provider built in.** Host must supply one; without it `web_search` is absent.
 - **No SSRF protection.** Private addresses and localhost are allowed; approval or a sandbox belongs elsewhere.

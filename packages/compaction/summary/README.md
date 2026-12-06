@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -60,7 +60,7 @@ Trades old tokens for a bounded summary; the summary call costs one extra model 
 
 The summary replaces the cached prefix; later turns cache from the new prefix.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **One summary call.** No iterative or hierarchical summary across very long sessions.
 - **Summary can lose detail.** The prompt asks for decisions/paths/tasks, but the model decides.

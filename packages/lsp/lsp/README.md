@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -88,7 +88,7 @@ Hover and diagnostics are bounded by the server; definition/references/workspace
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No code actions, signature help, formatting, or prepareRename.** The five broad tools are completion, references, rename, document symbols and workspace symbols; the rest is deferred.
 - **No pagination or partial-result tokens.** Results are returned whole; `CompletionList.isIncomplete` is surfaced as a marker, but the client never re-requests for the remainder, and `partialResultToken` is not used.

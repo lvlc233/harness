@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -75,7 +75,7 @@ A fallback attempt that failed before its first event usually bills little or no
 
 None. Later attempts resend the same messages; the provider may or may not reuse its own cache.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **One fallback level.** Targets are tried in declaration order and are not themselves fallback roots; a chain of chains is not supported.
 - **No failure classification for switching.** Any pre-first-event failure switches, including auth errors that another provider cannot fix. `on` only decides whether a provider-side `aborted` counts.

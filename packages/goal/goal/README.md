@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -60,7 +60,7 @@ The goal is not injected automatically; the model must call `goal_status` to see
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **One goal.** No goal history, queue, or multiple projects.
 - **Not in the system prompt.** The model can forget to check it.

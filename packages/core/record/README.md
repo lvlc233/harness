@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -284,7 +284,7 @@ None produced or measured. The record does not count, estimate, truncate, or sum
 Indirect. `deriveMessages()` recomputes from the log on every call and returns the same sequence for the same log and projection table, so a caller that appends only at the end hands the model a stable prefix. Registering a projection or adding a replacement range changes the prefix from the next call on. The package caches nothing and holds no prompt state.
 
 <a id="known-limitations-and-deferred-work"></a>
-## Known Limitations and Deferred Work
+## Known Limitations
 
 These are current constraints of the contract, not a task backlog.
 

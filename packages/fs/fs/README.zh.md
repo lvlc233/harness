@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -62,7 +62,7 @@ class MemoryFs extends FsService {
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只有四个方法。** 没有复制、移动、删除、watch 或 glob。
 - **绝对路径。** consumer 先解析；没有根相对 API。

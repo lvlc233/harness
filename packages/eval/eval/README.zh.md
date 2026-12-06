@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -111,7 +111,7 @@ EvalReport { dir, ok, cases: CaseResult[] }
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只回放文本与工具调用。** 录制的回复带正文、工具调用与用量；录制里的图片（`blocks`）与文件附件不回放。
 - **工具结果按「名字 + 参数」匹配。** executor 只拿到已解析参数、拿不到 `callId`，所以同一工具、同一参数的两次录制调用按顺序匹配；参数完全相同但结果顺序不同的录制无法区分。

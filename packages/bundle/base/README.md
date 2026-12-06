@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -152,7 +152,7 @@ The system section, environment block, instructions, conversation history, and t
 
 A stable system section and prefix allow provider-side prefix reuse; the environment time line and new tool results append at the end.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **One main agent per harness.** Subagents and teams can be started at runtime, but the context has exactly one primary agent handle.
 - **Bundle order is the profile's.** The default is core → tools → host; `profile.bundles` reorders or drops whole bundles, and `compose` can delete or reposition individual rows. A reorder that breaks a documented dependency (a provider moved behind its consumer) fails at mount time — only the `subagents` → `delegate`/`team` cascade is enforced in code.

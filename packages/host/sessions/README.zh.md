@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -61,7 +61,7 @@ await host.dispose()
 
 切换会改变 system prompt 与历史，前缀随之改变。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只有一个 active id。** 可以同时打开多个 harness，但单 active API 只使用一个。
 - **切换不取消轮次。** 进行中的工作必须由调用方拒绝；API 的 `x-session-id` 头只选择 harness，不取消它的运行。

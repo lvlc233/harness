@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -96,7 +96,7 @@ provider 排在读它的工具前面：`tool-fs` 要 `ctx.fs`，`tool-shell` 要
 
 增删工具会改请求的工具列表，也就是改 prompt 前缀；工具集稳定时缓存才热。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **条件只有整行开关。** 每行由 `HarnessOptions` 整体开关，行内没有按工具过滤；`guard` 在 execute 时生效。
 - **关掉 sandbox 等于不能执行命令。** 没有挂 sandbox provider 时（`enabled: false`、`sandbox: false`、或删掉该行），`run_command` 返回 `sandbox unavailable: no sandbox provider mounted; command not run`，`job_start` 以 `job rejected: no sandbox provider mounted` 拒绝，而不是裸跑。这是刻意的：要执行命令就得挂上 sandbox provider。

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -63,7 +63,7 @@ One question and one answer; no history injection.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **No timeout or cancellation.** A host that waits forever blocks the turn; the loop's cancel does not interrupt `ask` unless the host implements it.
 - **Free-text answer.** `options` are shown but not enforced.

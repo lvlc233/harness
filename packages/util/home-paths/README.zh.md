@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -55,7 +55,7 @@ const file = sessionFile(home, 'session-1')  // <home>/sessions/session-1.jsonl
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **不创建目录。** `sessions/` 由调用方创建。
 - **不清理 id。** 含路径分隔符的 session id 由调用方负责。

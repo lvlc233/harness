@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -114,7 +114,7 @@ None. No tool schema, no prompt section, and no message is produced here.
 
 None. The route selected here decides which model answers, but does not change the prompt text.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Fixed row order.** `rows` is a frozen array; order is the contract. A caller that wants a different order composes its own list.
 - **The `session` row is resolution, not opening.** It is a row so the route decision stays inside the bundle that already owns persistence, but it mounts nothing; opening happens in `@new-harness/base`.

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -66,7 +66,7 @@ The template replaces the typed text; arguments are included once.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Text templates only.** No tool calls, scripts, or variables other than `$ARGUMENTS`.
 - **No namespacing.** Command names are global per home.

@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -59,7 +59,7 @@ import { SettingsModal, manifest } from '@new-harness/client-ui-settings'
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - 只做浮层：绕过宿主条件直接渲染会一直开着。
 - 设置读写走仓库；还没有服务端设置路由。

@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -63,7 +63,7 @@ A read returns the full file; no pagination.
 
 None.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Text only.** Binary files and encodings other than UTF-8 are not handled.
 - **No edit/patch tool.** Writing replaces the whole file.

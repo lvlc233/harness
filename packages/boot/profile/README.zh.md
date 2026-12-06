@@ -23,7 +23,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -241,7 +241,7 @@ await applyRows(ctx, rows, { cwd: process.cwd() })
 
 改 `system-prompt` 行会改变 system 前缀，下一轮缓存是冷的。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **`compose` 不能新增行。** 它能删、能改配置、能重排 bundle 已经导出的行，但不能引入 bundle 没有的行；新行得由 bundle（或导出行的插件）提供。
 - **不是每个行都读 config。** 能力开关行会读（`sandbox`、`compaction`、各布尔行、`plugins`、`environment`、`system-prompt`……），但选项本身是函数、凭证或入口级取值的行（`ask`、`search`、`approve`、`guard`、API key、`session`、`route`）只走选项——JSON profile 表达不了它们。给这些行写 `compose` config 会被接受并忽略。

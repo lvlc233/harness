@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -114,7 +114,7 @@ provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组
 
 没有。这里选出的路由决定由哪个模型回答，但不改 prompt 文本。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **行顺序固定。** `rows` 是冻结数组，顺序就是契约；想换顺序的调用方自己组列表。
 - **预算是会话头状态，不是一行。** 它靠会话头在 resume/fork 后保留，但没有服务拥有它：`createHarness()` 按 record 重建已用量；profile 也不能换一个预算实现。

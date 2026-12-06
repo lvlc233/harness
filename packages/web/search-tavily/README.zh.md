@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -58,7 +58,7 @@ CLI 与 Web host 在 `TAVILY_API_KEY` 存在时自动接上。
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Tavily 专属。** 没有别的搜索厂商；形状是通用的 `WebSearch` seam。
 - **key 只来自 env/options。** 没有 OAuth、账户或按会话 key。

@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -75,7 +75,7 @@ Agent 模式也走同一层运行时适配：`listModes()` 打 `GET /api/modes`�
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - 没有 React 组件：这个包只有状态、类型与纯函数。
 - 类型手写对齐线上协议，没有从服务端生成。

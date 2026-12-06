@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -61,7 +61,7 @@ session id 会按安全字符集校验。文件必须存在；标题来自 `<id>
 
 无。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **只有 Markdown。** 没有 JSON/HTML 导出。
 - **没有附件或图片。** 内容都是文本。

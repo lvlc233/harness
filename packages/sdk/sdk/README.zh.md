@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -64,7 +64,7 @@ await client.close()
 
 取决于选中的模型与环境设置，与 SDK 无关。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **一次一轮。** `run()` 并发不安全。
 - **没有按轮取消。** 目前只能 `close()`；还没有 `cancel()`。
