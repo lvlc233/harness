@@ -8,25 +8,8 @@
  * @module @new-harness/llm/content
  */
 
-import { LlmError } from './types.ts'
 import type { FileBlock, ImageBlock, ResolvedImageBlock } from './types.ts'
-
-/**
- * 抛出一个带说明的 `LLM_INVALID_REQUEST`。
- * @param reason - 说明，拼进错误消息。
- */
-export function invalid(reason: string): never {
-  throw new LlmError('LLM_INVALID_REQUEST', `invalid chat request: ${reason}`)
-}
-
-/**
- * 非空字符串（去掉首尾空白后仍非空）。
- * @param value - 待判定的值。
- * @returns 去掉首尾空白后仍非空的字符串为 true。
- */
-export function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim() !== ''
-}
+import { invalid, isNonEmptyString } from './validate.ts'
 
 /**
  * 判断一个附件引用是否具备最小形状；只拦明显笔误，不读存储。

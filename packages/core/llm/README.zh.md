@@ -1,4 +1,4 @@
-﻿---
+---
 description: "`ctx.llm` 背后的 `LlmRegistry` 服务：按 route 注册 provider、从每个 provider 端点发现并缓存的模型目录、调用面向适配器现场取精确模型能力、调用参数校验、含文本/图片内容块的最小请求校验、深度冻结的请求、按 provider 执行的失败策略引擎（重试分类、fallback 目标、按 attempt 的限流）、每次 attempt 的报告、必然以恰好一个终止事件结束且带稳定失败码的透传流、回复聚合，以及六个 `LLM_*` 错误码。"
 kind: "package-reference"
 ---
@@ -500,7 +500,15 @@ refreshModels(provider, { signal? }):
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `LlmRegistry`：注册、`mountProvider`、`configure`、`listProviders`、`listModels`、`resolveModel`（读缓存）、`refreshModels`（目录唯一写入路径）、`prepareCall`（向适配器取能力）、`has`、`stream`、`streamResolved`、`call`、策略引擎（`run`、`invoke`、`backoff`、`attemptReport`、`notify`）、per-provider 的 `AttemptGate`、描述/配置/策略校验、缓存规范化、拷贝与冻结、终止事件转发、错误归一、可注入的 `now`/`wait` 接缝、`ctx.llm` 增强与默认导出 |
+| [`src/index.ts`](src/index.ts) | `LlmRegistry`：注册、`mountProvider`、`configure`、`listProviders`、`listModels`、`resolveModel`（读缓存）、`refreshModels`（目录唯一写入路径）、`prepareCall`、`has`、`stream`、`streamResolved`、`call`、编排（`run`、`invoke`、`backoff`、`notify`）、可注入的 `now`/`wait` 接缝、`ctx.llm` 增强与默认导出 |
+| [`src/validate.ts`](src/validate.ts) | 通用谓词：`invalid`（`LLM_INVALID_REQUEST`）、`isNonEmptyString`、`isStopList` |
+| [`src/content.ts`](src/content.ts) | 消息正文形状：`isAttachmentRef`、`isFileAttachmentRef`、`assertValidContent`、`inlineImageData`、`imagePlaceholderText`、`filePlaceholderText` |
+| [`src/request.ts`](src/request.ts) | `ChatRequest` 的拷贝/冻结与校验：`copyData`、`freezeData`、`assertValidRequest`、`assertValidControls` |
+| [`src/failure.ts`](src/failure.ts) | provider 失败翻译：`providerFailure`、`isAbort`、`failureEvent`、`MISSING_TERMINAL`、`abortedEvent` |
+| [`src/policy.ts`](src/policy.ts) | 重试/回退/限流机制：`chainOf`、`attemptReport`、`AttemptGate`、`backoffDelayMs`、`abortError`、`throwIfAborted`、重试常量 |
+| [`src/catalog.ts`](src/catalog.ts) | 端点发现缓存：`ProviderCatalog`、`EMPTY_CATALOG`、`normalizeModel`、`modelCatalogError` |
+| [`src/provider.ts`](src/provider.ts) | provider 记录与配置校验：`EMPTY_CONFIG`、`ProviderDescriptor`、`ProviderRegistration`、`normalizeConfig`、`normalizeDescriptor`、`descriptorError`、`configError` |
+| [`src/prepare.ts`](src/prepare.ts) | `prepareCallConfig`：向适配器取能力，以及 controls/配置/模型能力的合并顺序 |
 | [`src/types.ts`](src/types.ts) | `ProviderId`、`ModelRoute`、`LlmRole`、`TextBlock`、`InlineImageBlock`、`AttachmentImageBlock`、`ImageBlock`、`FileBlock`、`ContentBlock`、`LlmContent`、`LlmMessage`、`ToolSchema`、`LlmUsage`、`ChatRequest`、`FinishReason`、`ToolCall`、`LlmAttemptReport`、`LlmCallOptions`、`LlmFailureCode`、`LlmProviderFailureCode`、`StreamEvent`、`ChatReply`、`LlmProvider`、`ProviderFactory`、`LlmInputModality`、`LlmSystemPromptUpdate`、`LlmReasoningEffort`、`LlmModelInfo`、`LlmProbeRoute`、`LlmModelProbeInput`、`LlmModelProbe`、`LlmModelResolveInput`、`LlmModelResolver`、`LlmRetryPolicy`、`LlmFallbackTarget`、`LlmLimitPolicy`、`LlmProviderPolicy`、`LlmProviderDescriptor`、`LlmProviderConfig`、`LlmProviderInfo`、`LlmCallControls`、`LlmPreparedCall`、`LlmProviderCreateInput`、`LlmProviderBuilder`、`LlmErrorCode`、`LlmProviderError`、`LlmError` |
 | [`tests/llm.spec.ts`](tests/llm.spec.ts) | 四十二条契约测试，全部对着脚本化的 provider；策略相关用例用假时钟的注册表子类，不产生真实等待 |
 

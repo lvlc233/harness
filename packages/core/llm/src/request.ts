@@ -10,7 +10,8 @@
 
 import { LlmError } from './types.ts'
 import type { ChatRequest, LlmCallControls } from './types.ts'
-import { assertValidContent, invalid, isNonEmptyString } from './content.ts'
+import { assertValidContent } from './content.ts'
+import { invalid, isNonEmptyString, isStopList } from './validate.ts'
 
 /**
  * 递归复制普通 JSON 数据（数组与普通对象逐层复制）；遇到 `Date`、`Map`、
@@ -48,11 +49,6 @@ export function freezeData<T>(value: T): T {
   if (value === null || typeof value !== 'object') return value
   for (const item of Object.values(value as Record<string, unknown>)) freezeData(item)
   return Object.freeze(value as object) as T
-}
-
-/** 停止序列：非空数组，且每个元素都是非空字符串。 */
-function isStopList(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.length > 0 && value.every((entry) => isNonEmptyString(entry))
 }
 
 /**

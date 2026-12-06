@@ -1,4 +1,4 @@
-﻿---
+---
 description: "The `LlmRegistry` service behind `ctx.llm`: provider registration by route, a model catalog discovered from each provider endpoint and cached in the registry, adapter-resolved exact model capabilities for call preparation, call-parameter validation, minimal request validation including text/image content blocks, deep-frozen requests, a per-provider policy engine (retry classification, fallback targets, per-attempt rate limits), per-attempt reports, passthrough streaming that always ends in exactly one terminal event with a stable failure code, reply aggregation, and the six `LLM_*` error codes."
 kind: "package-reference"
 ---
@@ -500,7 +500,15 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `mountProvider`, `configure`, `listProviders`, `listModels`, `resolveModel` (cache lookup), `refreshModels` (the only catalog writer), `prepareCall` (adapter capability lookup), `has`, `stream`, `streamResolved`, `call`, the policy engine (`run`, `invoke`, `backoff`, `attemptReport`, `notify`), the per-provider `AttemptGate`, descriptor/config/policy validation, cache normalization, copy/freeze, terminal-event forwarding, error normalization, the injectable `now`/`wait` seams, the `ctx.llm` augmentation, default export |
+| [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `mountProvider`, `configure`, `listProviders`, `listModels`, `resolveModel` (cache lookup), `refreshModels` (the only catalog writer), `prepareCall`, `has`, `stream`, `streamResolved`, `call`, the orchestration (`run`, `invoke`, `backoff`, `notify`), the injectable `now`/`wait` seams, the `ctx.llm` augmentation, default export |
+| [`src/validate.ts`](src/validate.ts) | Shared predicates: `invalid` (`LLM_INVALID_REQUEST`), `isNonEmptyString`, `isStopList` |
+| [`src/content.ts`](src/content.ts) | Message content shapes: `isAttachmentRef`, `isFileAttachmentRef`, `assertValidContent`, `inlineImageData`, `imagePlaceholderText`, `filePlaceholderText` |
+| [`src/request.ts`](src/request.ts) | `ChatRequest` copy/freeze and validation: `copyData`, `freezeData`, `assertValidRequest`, `assertValidControls` |
+| [`src/failure.ts`](src/failure.ts) | Provider-failure translation: `providerFailure`, `isAbort`, `failureEvent`, `MISSING_TERMINAL`, `abortedEvent` |
+| [`src/policy.ts`](src/policy.ts) | Retry/fallback/rate-limit machinery: `chainOf`, `attemptReport`, `AttemptGate`, `backoffDelayMs`, `abortError`, `throwIfAborted`, the retry constants |
+| [`src/catalog.ts`](src/catalog.ts) | Discovery cache: `ProviderCatalog`, `EMPTY_CATALOG`, `normalizeModel`, `modelCatalogError` |
+| [`src/provider.ts`](src/provider.ts) | Provider records and config validation: `EMPTY_CONFIG`, `ProviderDescriptor`, `ProviderRegistration`, `normalizeConfig`, `normalizeDescriptor`, `descriptorError`, `configError` |
+| [`src/prepare.ts`](src/prepare.ts) | `prepareCallConfig`: adapter capability lookup and the controls/config/model merge order |
 | [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `TextBlock`, `InlineImageBlock`, `AttachmentImageBlock`, `ImageBlock`, `FileBlock`, `ContentBlock`, `LlmContent`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `LlmAttemptReport`, `LlmCallOptions`, `LlmFailureCode`, `LlmProviderFailureCode`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmInputModality`, `LlmSystemPromptUpdate`, `LlmReasoningEffort`, `LlmModelInfo`, `LlmProbeRoute`, `LlmModelProbeInput`, `LlmModelProbe`, `LlmModelResolveInput`, `LlmModelResolver`, `LlmRetryPolicy`, `LlmFallbackTarget`, `LlmLimitPolicy`, `LlmProviderPolicy`, `LlmProviderDescriptor`, `LlmProviderConfig`, `LlmProviderInfo`, `LlmCallControls`, `LlmPreparedCall`, `LlmProviderCreateInput`, `LlmProviderBuilder`, `LlmErrorCode`, `LlmProviderError`, `LlmError` |
 | [`tests/llm.spec.ts`](tests/llm.spec.ts) | The forty-two contract tests, all against scripted providers; the policy cases use a fake-clock registry subclass instead of real waits |
 
