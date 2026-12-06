@@ -23,6 +23,8 @@ import type { AgentId } from '@new-harness/agent'
 import { estimateImageTokensFor } from '@new-harness/attachment'
 import type { ImageAttachmentRef, StoredImage } from '@new-harness/attachment'
 import { filePlaceholderText } from '@new-harness/llm'
+import { estimateRequestTokens } from '@new-harness/llm-token-meter'
+import type { TokenEstimate } from '@new-harness/llm-token-meter'
 import type { ResolvedSection } from '@new-harness/context'
 import type {
   AssistantToolCall,
@@ -158,16 +160,24 @@ export interface BuiltRequest {
    * 写进 header，回放才能用同一套预算重建占位文本。
    */
   readonly imageBudget?: ImageRequestBudgets
+  /**
+   * `prepareCall()` 解析出的模型上下文窗口；模型能力没有声明时省略。
+   *
+   * 只作为 header 里输入估算的分母，不参与请求构造，也不影响压缩与图片预算。
+   */
+  readonly contextWindow?: number
 }
 
 /**
- * 一步的 `request/header` 负载：这一步的路由、`prepareCall()` 准备值与工具名。
+ * 一步的 `request/header` 负载：这一步的路由、`prepareCall()` 准备值、工具名与
+ * 输入 token 估算。
  *
  * 字段是**准备值**，不是 wire 请求体：适配器发送时可能补 provider 缺省值或丢弃
  * 不兼容参数（见 {@link RequestGeneration}）。`step` / `provider` / `model` /
  * `tools` 与 record 的 event 形状一致；生成参数在这些字段缺席时整项省略，与本包
  * README 记录的形状一致。回放重建请求时，`provider` / `model` 与生成参数都从
- * 这里取。
+ * 这里取。`estimatedInputTokens` / `estimate` / `contextWindow` 只描述这一步的
+ * 输入压力，不被 `replayRequests()` 使用：估算不改变请求内容。
  */
 export interface RequestHeader {
   /** 这一步在当轮里的序号，从 1 开始。 */
@@ -205,6 +215,21 @@ export interface RequestHeader {
   readonly imageBytesBudget?: number
   /** 当步请求里声明的工具名，按 schema 顺序；没有工具时省略。 */
   readonly tools?: readonly string[]
+  /**
+   * 本步请求的输入 token 估算总量。
+   *
+   * 与 {@link estimate.total} 同值；每步都写，它是「上下文还剩多少」的分子。
+   * 本地启发式，不是 provider 回执的精确计费。
+   */
+  readonly estimatedInputTokens: number
+  /**
+   * 估算所用的上下文窗口：`prepareCall()` 解析出的模型能力里的 `contextWindow`。
+   *
+   * 模型能力没有声明窗口时省略——不编分母。
+   */
+  readonly contextWindow?: number
+  /** 估算构成：文本、文件占位、工具声明、图片四类分项与总量。 */
+  readonly estimate: TokenEstimate
 }
 
 /**
@@ -785,6 +810,10 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
     snapshotHash: requestSnapshotHash(snapshot),
     ...(resolved.imageTokens === undefined ? {} : { imageTokens: resolved.imageTokens }),
     ...(resolved.hasImages ? { imageBudget } : {}),
+    // 窗口只来自模型能力：适配器没有能力钩子时不猜，header 里也不写分母。
+    ...(prepared.model?.contextWindow === undefined
+      ? {}
+      : { contextWindow: prepared.model.contextWindow }),
   }
 }
 
@@ -793,10 +822,18 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
  *
  * 字段取自 `buildRequest()` 的产物，是 `prepareCall()` 的**准备值**；适配器可能在
  * wire 上补缺省值或丢不兼容参数，header 不承诺等于请求体。未给出的字段整项省略。
+ *
+ * 输入估算也在这里算：`estimateRequestTokens(request, { imageTokens })` 逐条消息
+ * 累加文本与文件占位，加上工具声明，`imageTokens` 直接作为本次请求全部图片的
+ * 估算总量记进 `images`（不是每张的平均值）。`total` 写进 `estimatedInputTokens`；
+ * 两者同值，一个是总量字段，一个是分项之和。估算只落日志：它不改变请求、压缩
+ * 或步预算。
  * @param request - `buildRequest()` 交出的请求。
  * @param step - 这一步在当轮里的序号，从 1 开始。
- * @param imageTokens - `buildRequest()` 给出的本步图片估算和；没有可估算图片时省略。
+ * @param imageTokens - `buildRequest()` 给出的本步图片估算和（本次请求全部图片的
+ *   总量）；没有可估算图片时省略，此时图片张数只进 `unknownImages`。
  * @param imageBudget - 本步生效的图片预算；没有 user 图片引用时省略。
+ * @param contextWindow - `prepareCall()` 解析出的模型上下文窗口；没有能力时省略。
  * @returns 可交给 `record.append('request/header', …)` 的负载。
  */
 export function requestHeader(
@@ -804,7 +841,9 @@ export function requestHeader(
   step: number,
   imageTokens?: number,
   imageBudget?: ImageRequestBudgets,
+  contextWindow?: number,
 ): RequestHeader {
+  const estimate = estimateRequestTokens(request, { imageTokens })
   return {
     step,
     provider: request.route.provider,
@@ -817,6 +856,9 @@ export function requestHeader(
     ...(request.tools === undefined || request.tools.length === 0
       ? {}
       : { tools: request.tools.map((tool) => tool.name) }),
+    estimatedInputTokens: estimate.total,
+    ...(contextWindow === undefined ? {} : { contextWindow }),
+    estimate,
   }
 }
 

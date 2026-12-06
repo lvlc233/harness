@@ -129,13 +129,40 @@ export interface RecordEventMap {
   'step/start': {
     index: number
   }
-  /** 一步的请求头：这一步用哪条模型路由、模型当步能看到哪些工具。 */
+  /**
+   * 一步的请求头：这一步用哪条模型路由、模型当步能看到哪些工具，以及这一步的
+   * 输入 token 估算。
+   *
+   * 估算由 loop 在写 header 时算好，是本地启发式（`@new-harness/llm-token-meter`
+   * 的字符级口径），不是 provider 回执的精确计费；record 只存数字，不 import
+   * 那个估算包，所以这里写内联形状。三个估算字段都是可选的：没有估算的日志
+   * （或其他写入方写的 header）保持只有路由与工具名的形状。
+   */
   'request/header': {
     step: number
     provider: string
     model: string
     /** 当步请求里声明的工具名，按 schema 顺序；没有工具时省略。 */
     tools?: readonly string[]
+    /** 本步请求的输入 token 估算；loop 写入。 */
+    estimatedInputTokens?: number
+    /** 估算所用的上下文窗口；模型能力没有声明时省略。 */
+    contextWindow?: number
+    /** 估算构成。 */
+    estimate?: {
+      /** 纯文本 token。 */
+      text: number
+      /** 文件块占位文本的 token。 */
+      files: number
+      /** 工具声明序列化后的 token。 */
+      tools: number
+      /** 图片 token：本次请求全部图片的估算总量；没有图片口径时是 0。 */
+      images: number
+      /** 没有计入 `total` 的图片张数。 */
+      unknownImages: number
+      /** 上面各项之和。 */
+      total: number
+    }
   }
   /**
    * 一次失败的模型尝试；`step` 对应它所在的步。

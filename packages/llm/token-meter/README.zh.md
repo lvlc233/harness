@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/llm-token-meter` 估算一次请求已经带了多少输入 token、离上下文窗口还有多远；没有分词器，不访问网络，也不内置任何厂商的 token 数字。`estimateTextTokens(text)` 是底层的字符启发式；`estimateContentTokens(content)` 把消息正文分成文本、确定性文件占位与图片张数；`estimateToolSchemaTokens(tools)` 给序列化后的工具声明算 token；`estimateRequestTokens(request, options?)` 把这三项加起来，并在调用方没有给出每张图片的 `imageTokens` 时把图片记成 `unknownImages`。`contextPressure(estimate, contextWindow?)` 把估算变成比值与剩余额度——没有可信窗口时这两项直接省略，不编分母。`measureContext(events)` 回放一段 record 日志：读写入方放在 `request/header` 上的可选估计字段，返回每一步的压力以及最后一步与峰值步。所有数字都是写明的本地启发式；估不出来的部分一律标 unknown，不写成 0。
+`@new-harness/llm-token-meter` 估算一次请求已经带了多少输入 token、离上下文窗口还有多远；没有分词器，不访问网络，也不内置任何厂商的 token 数字。`estimateTextTokens(text)` 是底层的字符启发式；`estimateContentTokens(content)` 把消息正文分成文本、确定性文件占位与图片张数；`estimateToolSchemaTokens(tools)` 给序列化后的工具声明算 token；`estimateRequestTokens(request, options?)` 把这三项加起来，并在调用方没有给出全部图片的估算总量 `imageTokens` 时把图片记成 `unknownImages`。`contextPressure(estimate, contextWindow?)` 把估算变成比值与剩余额度——没有可信窗口时这两项直接省略，不编分母。`measureContext(events)` 回放一段 record 日志：读写入方放在 `request/header` 上的可选估计字段，返回每一步的压力以及最后一步与峰值步。所有数字都是写明的本地启发式；估不出来的部分一律标 unknown，不写成 0。
 
 ## Table of Contents
 
@@ -52,7 +52,8 @@ estimateToolSchemaTokens(request.tools)      // 没有工具时是 0
 estimateRequestTokens(request)
 // { text, files, tools, images: 0, total, unknownImages: <图片张数> }
 estimateRequestTokens(request, { imageTokens: 85 })
-// { text, files, tools, images: 85 * <图片张数>, total, unknownImages: 0 }
+// { text, files, tools, images: 85, total, unknownImages: 0 }
+// 85 是本次请求全部图片的估算总量，不是每张图的数
 
 const pressure = contextPressure(estimateRequestTokens(request), 128_000)
 // { estimate: { total, breakdown }, contextWindow: 128000,
@@ -81,7 +82,7 @@ session.peak?.estimate.total                 // 总量最大的一步，并列�
 
 `estimateToolSchemaTokens(tools)` 把每份声明序列化成 `JSON.stringify({ name, description, parameters })`——就这个字段顺序、就这三个字段——再走 `estimateTextTokens` 求和。`undefined` 与 `[]` 都是 0，"没有工具"不需要特判。
 
-`estimateRequestTokens(request, options)` 按顺序走 `request.messages`，累加每条正文的文本与文件占位 token，再加上工具总量。`TokenEstimate` 里四个命名字段都是 token 数——`files` 是文件占位的 token 成本，和 `ContentEstimate.files` 的块张数不是一回事——只有 `unknownImages` 数的是图片张数。图片跨所有消息计数：`options.imageTokens` 是有限非负数时，`images` 是该数乘以张数，`unknownImages` 是 0；否则 `images` 是 0，`unknownImages` 是张数，`total = text + files + tools + images` 因此不含它们。负数、`NaN` 或无穷大的 `imageTokens` 视为没给。消息上的 assistant `toolCalls` 不计入，只算正文与工具声明。
+`estimateRequestTokens(request, options)` 按顺序走 `request.messages`，累加每条正文的文本与文件占位 token，再加上工具总量。`TokenEstimate` 里四个命名字段都是 token 数——`files` 是文件占位的 token 成本，和 `ContentEstimate.files` 的块张数不是一回事——只有 `unknownImages` 数的是图片张数。图片跨所有消息计数，但张数只是统计：`options.imageTokens` 是有限非负数时，`images` 就是这个总量、不再乘张数，`unknownImages` 是 0；否则 `images` 是 0，`unknownImages` 是张数，`total = text + files + tools + images` 因此不含它们。这个选项是本次请求全部图片估算之和，不是每张图的费率。负数、`NaN` 或无穷大的 `imageTokens` 视为没给。消息上的 assistant `toolCalls` 不计入，只算正文与工具声明。
 
 `contextPressure(estimate, contextWindow?)` 把估算包成 `{ total, breakdown: estimate }`；`contextWindow` 是大于 0 的有限数时再补上 `contextWindow`、`ratio = total / contextWindow` 与 `remaining = contextWindow - total`。请求超过窗口后 `remaining` 是负数，不夹到 0。没有可信窗口时这三个字段直接缺席，调用方看到的是 `{ estimate, partial }`，没有凭空造的分母。`partial` 是 `estimate.unknownImages > 0`：总量因为没计价的图片而偏低。
 
@@ -93,7 +94,7 @@ record 的事件表只声明了 `request/header` 的路由字段；这些估计�
 
 - [`@new-harness/llm`](../../core/llm/README.md)——`ResolvedChatRequest`、`LlmContent`、`ToolSchema`，以及本包给文件块计价用的 `filePlaceholderText()`。
 - [`@new-harness/record`](../../core/record/README.md)——`measureContext()` 回放的事件日志；它的 `request/header` 带步序号与这些可选估计字段。
-- [`@new-harness/attachment`](../../attachment/attachment/README.md)——`estimateImageTokensFor()` 用附件引用的像素尺寸算出 `imageTokens` 选项要的每张估算。
+- [`@new-harness/attachment`](../../attachment/attachment/README.md)——`estimateImageTokensFor()` 用附件引用的像素尺寸算出单张估算，调用方把它们求和成 `imageTokens` 选项要的总量。
 - [`@new-harness/loop`](../../agent/loop/README.md)——每步写一条 `request/header` 的循环，也是本包度量的请求的发出方。
 
 ## Model Experience
@@ -114,6 +115,7 @@ record 的事件表只声明了 `request/header` 的路由字段；这些估计�
 
 - **没有分词器。** ASCII 按 4 字符 1 token，非 ASCII 每个码位 1 token。中文正文、代码与 JSON 的 token 密度可能高到让这套算法严重偏低；这些数字用于本地预算，不用于计费。
 - **图片永远不猜。** 图片 token 取决于 provider 与像素；调用方没给 `imageTokens` 时，图片只计入 `unknownImages` 并从 `total` 里排除。附件引用的 `width`/`height` 在这里不读。
+- **`imageTokens` 按整请求总量直接采信。** 本包分不清这个数覆盖了请求里的全部图片还是每张图的费率；把每张的数当总量传会静默少算。
 - **assistant 的工具调用参数不计入。** 只有消息正文与工具声明参与，尽管回放的历史请求里确实带着 `toolCalls` 的参数。
 - **工具声明只按三个字段计价。** `name`、`description`、`parameters` 按这个顺序序列化；schema 上的其它东西忽略，JSON 分隔符本身也算进字符数。
 - **不查上下文窗口。** 窗口就是调用方传的或日志记的那个；包里没有模型目录，没有窗口就没有比值与剩余额度。

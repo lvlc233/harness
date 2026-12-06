@@ -60,12 +60,16 @@ const plainRequest: ResolvedChatRequest = {
   tools: [tool],
 }
 
-/** 一个带图片的请求：一张图片块加一行 ASCII 文本。 */
+/** 一个带两张图片的请求：图片块加一行 ASCII 文本；张数只用于统计，不参与乘法。 */
 const imageRequest: ResolvedChatRequest = {
   route: { provider: 'stub', model: 'm' },
   messages: [{
     role: 'user',
-    content: [{ type: 'text', text: 'abcd' }, { type: 'image', attachment: imageRef }],
+    content: [
+      { type: 'text', text: 'abcd' },
+      { type: 'image', attachment: imageRef },
+      { type: 'image', attachment: { ...imageRef, id: 'img-2', sha256: 'j'.repeat(64) } },
+    ],
   }],
 }
 
@@ -166,11 +170,11 @@ test('estimateRequestTokens：没有图片口径时图片记 unknown、不进总
     tools: 0,
     images: 0,
     total: 1,
-    unknownImages: 1,
+    unknownImages: 2,
   })
 })
 
-test('estimateRequestTokens：给出 imageTokens 时按张数计入 images 并从 unknown 排除', () => {
+test('estimateRequestTokens：imageTokens 是全部图片的估算总量，不乘图片张数', () => {
   const result = estimateRequestTokens(imageRequest, { imageTokens: 85 })
   assert.deepEqual({ ...result }, {
     text: 1,
@@ -187,7 +191,7 @@ test('estimateRequestTokens：非法 imageTokens 不采用，图片仍记 unknow
     const result = estimateRequestTokens(imageRequest, { imageTokens })
     assert.equal(result.images, 0)
     assert.equal(result.total, 1)
-    assert.equal(result.unknownImages, 1)
+    assert.equal(result.unknownImages, 2)
   }
 })
 

@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm-token-meter` estimates how many input tokens a request already carries and how close that is to a context window, without a tokenizer, without the network, and without a single vendor number. `estimateTextTokens(text)` is the base character heuristic; `estimateContentTokens(content)` classifies a message body into text, the deterministic file placeholder and image count; `estimateToolSchemaTokens(tools)` prices the serialized tool declarations; `estimateRequestTokens(request, options?)` adds those three up and records images as `unknownImages` unless the caller passes a per-image `imageTokens`. `contextPressure(estimate, contextWindow?)` turns an estimate into a ratio and a remaining budget — and omits both when there is no credible window instead of inventing a denominator. `measureContext(events)` replays a record log: it reads the optional estimate fields a writer puts on `request/header` and returns the pressure of every step plus the latest and peak steps. Every number is a documented local heuristic; anything that cannot be estimated is reported as unknown, never as zero.
+`@new-harness/llm-token-meter` estimates how many input tokens a request already carries and how close that is to a context window, without a tokenizer, without the network, and without a single vendor number. `estimateTextTokens(text)` is the base character heuristic; `estimateContentTokens(content)` classifies a message body into text, the deterministic file placeholder and image count; `estimateToolSchemaTokens(tools)` prices the serialized tool declarations; `estimateRequestTokens(request, options?)` adds those three up and records images as `unknownImages` unless the caller passes the total estimated image tokens as `imageTokens`. `contextPressure(estimate, contextWindow?)` turns an estimate into a ratio and a remaining budget — and omits both when there is no credible window instead of inventing a denominator. `measureContext(events)` replays a record log: it reads the optional estimate fields a writer puts on `request/header` and returns the pressure of every step plus the latest and peak steps. Every number is a documented local heuristic; anything that cannot be estimated is reported as unknown, never as zero.
 
 ## Table of Contents
 
@@ -52,7 +52,8 @@ estimateToolSchemaTokens(request.tools)      // 0 when there are no tools
 estimateRequestTokens(request)
 // { text, files, tools, images: 0, total, unknownImages: <image count> }
 estimateRequestTokens(request, { imageTokens: 85 })
-// { text, files, tools, images: 85 * <image count>, total, unknownImages: 0 }
+// { text, files, tools, images: 85, total, unknownImages: 0 }
+// 85 is the total for every image in the request, not a per-image number
 
 const pressure = contextPressure(estimateRequestTokens(request), 128_000)
 // { estimate: { total, breakdown }, contextWindow: 128000,
@@ -81,7 +82,7 @@ session.peak?.estimate.total                 // largest total, earliest step on 
 
 `estimateToolSchemaTokens(tools)` serializes each declaration as `JSON.stringify({ name, description, parameters })` — that field order, those three fields only — runs it through `estimateTextTokens`, and sums the results. `undefined` and `[]` are both zero, so "no tools" never needs a special case.
 
-`estimateRequestTokens(request, options)` walks `request.messages` in order and adds each body's text and file-placeholder tokens, then adds the tool total. In `TokenEstimate` all four named fields are token counts — `files` is the token cost of file placeholders, unlike `ContentEstimate.files`, which is a block count — and only `unknownImages` counts images. Images are counted across all messages: with a finite, non-negative `options.imageTokens`, `images` is that number times the count and `unknownImages` is 0; otherwise `images` is 0, `unknownImages` is the count, and `total = text + files + tools + images` therefore excludes them. A negative, `NaN` or infinite `imageTokens` is treated as not given. Assistant `toolCalls` on the messages are not counted; only bodies and tool declarations are.
+`estimateRequestTokens(request, options)` walks `request.messages` in order and adds each body's text and file-placeholder tokens, then adds the tool total. In `TokenEstimate` all four named fields are token counts — `files` is the token cost of file placeholders, unlike `ContentEstimate.files`, which is a block count — and only `unknownImages` counts images. Images are counted across all messages, but the count is only a statistic: with a finite, non-negative `options.imageTokens`, `images` is that total as given, never multiplied by the count, and `unknownImages` is 0; otherwise `images` is 0, `unknownImages` is the count, and `total = text + files + tools + images` therefore excludes them. The option is the summed estimate for every image in the request, not a per-image rate. A negative, `NaN` or infinite `imageTokens` is treated as not given. Assistant `toolCalls` on the messages are not counted; only bodies and tool declarations are.
 
 `contextPressure(estimate, contextWindow?)` wraps the estimate as `{ total, breakdown: estimate }` and, when `contextWindow` is a finite number greater than 0, adds `contextWindow`, `ratio = total / contextWindow` and `remaining = contextWindow - total`. `remaining` goes negative once the request is over the window; it is not clamped. Without a credible window those three fields are absent, and the caller sees `{ estimate, partial }` with no invented denominator. `partial` is `estimate.unknownImages > 0`: the recorded total is short by the images that were not priced.
 
@@ -93,7 +94,7 @@ The record event map declares only the routing fields of `request/header`; the e
 
 - [`@new-harness/llm`](../../core/llm/README.md) — `ResolvedChatRequest`, `LlmContent`, `ToolSchema` and `filePlaceholderText()`, which this package prices file blocks with.
 - [`@new-harness/record`](../../core/record/README.md) — the event log `measureContext()` replays; its `request/header` carries the step number and the optional estimate fields.
-- [`@new-harness/attachment`](../../attachment/attachment/README.md) — `estimateImageTokensFor()` produces the per-image number the `imageTokens` option expects, from an attachment reference's pixel size.
+- [`@new-harness/attachment`](../../attachment/attachment/README.md) — `estimateImageTokensFor()` produces a per-image number from an attachment reference's pixel size, which the caller sums into the total the `imageTokens` option expects.
 - [`@new-harness/loop`](../../agent/loop/README.md) — the loop that writes one `request/header` per step and is the sender of the requests this package measures.
 
 ## Model Experience
@@ -114,6 +115,7 @@ None. The package counts input tokens; it has no view of which of them a provide
 
 - **No tokenizer.** ASCII is 4 characters per token and every non-ASCII code point is 1 token. CJK prose, code and JSON can be token-dense enough that this underestimates badly; the numbers are for local budgeting, not for billing.
 - **Images are never priced.** Their token count depends on the provider and the pixels; when the caller passes no `imageTokens`, images are counted in `unknownImages` and left out of `total`. The attachment reference's `width`/`height` are not read here.
+- **`imageTokens` is trusted as a request-wide total.** The package cannot tell whether the number covered every image in the request or was a per-image rate; a per-image number passed as the total silently undercounts.
 - **Assistant tool-call arguments are not counted.** Only message bodies and tool declarations contribute, even though replayed history can carry `toolCalls` arguments in the request.
 - **Tool declarations are priced by three fields.** `name`, `description` and `parameters` are serialized in that order; anything else on the schema is ignored, and the JSON separators are part of the count.
 - **No context window lookup.** The window is whatever the caller passes or the log records. There is no model catalog here, and without a window there is no ratio or remaining budget.

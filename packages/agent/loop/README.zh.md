@@ -113,7 +113,7 @@ const handle = await ctx.agents.create({
 turn/start { input, source? }
 user/message
 step/start { index } // index starts at 1
-request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, imageTokens?, imageTokenBudget?, imageBytesBudget?, tools? }
+request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, imageTokens?, imageTokenBudget?, imageBytesBudget?, tools?, estimatedInputTokens, contextWindow?, estimate }
 request/snapshot { step, hash, snapshot? }
 assistant/message ...
 assistant/attempt { step, outcome, error } // 每条失败/取消的模型流恰好记一条
@@ -121,7 +121,7 @@ step/end { index, toolCalls, outcome?, error? } // 只有请求从未构造出�
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
-使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。`request/header` 在 context 组装之后写，所以它的 `tools` 字段就是这一步实际声明的工具名，按 schema 顺序，包含 context 来源贡献的 schema；这一步没有任何工具时省略该字段。每一步都会重跑 `prepareCall()`，因此 header 同时记录它给出的 `reasoningEffort` / `maxTokens` / `temperature` / `stop` **准备值**（不是 wire 请求体：适配器可能补 provider 缺省值，如 Anthropic 在缺省时补 `max_tokens: 4096`，也可能丢掉 API 不接受的参数，如 thinking 开启时的 `temperature`）；值为空的字段不写，默认配置下事件仍是 `{ step, provider, model }` 形状。这一步至少内联了一张可估算的图片时，header 还会带 `imageTokens`：对真正进入请求的图片逐张 `estimateImageTokensFor(route.provider, ref)` 后求和（被省略的不计；一张都估算不出时整项省略）。它是预算估算，不是 provider 的计费 token 数。`prepareCall()` 是异步的，这里 await 它；当前它只合并静态目录，异步签名是为将来向适配器取精确能力预留调用点。恢复会话时绑定来自当前配置面，会写一条新 header，而不是沿用旧 header（DSH 的 waterfall 替换语义：header 是当步快照）。绑定带 `selection` 时，header 里的 `provider`/`model` 就是这一步生效的会话选择。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；终止事件带的 `usage` 也一并落进 attempt（失败/取消同样花了 token）；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。`buildRequest()` 本身抛出时（context 组装、`prepareCall()` 或附件解析失败）没有模型尝试，这一步用 `step/end { index, toolCalls: 0, outcome: 'failed' | 'cancelled', error: '<CODE>: <message>' }` 收尾；成功步保持旧的 `{ index, toolCalls }` 形状。
+使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。`request/header` 在 context 组装之后写，所以它的 `tools` 字段就是这一步实际声明的工具名，按 schema 顺序，包含 context 来源贡献的 schema；这一步没有任何工具时省略该字段。每一步都会重跑 `prepareCall()`，因此 header 同时记录它给出的 `reasoningEffort` / `maxTokens` / `temperature` / `stop` **准备值**（不是 wire 请求体：适配器可能补 provider 缺省值，如 Anthropic 在缺省时补 `max_tokens: 4096`，也可能丢掉 API 不接受的参数，如 thinking 开启时的 `temperature`）；值为空的字段不写，默认配置下事件仍是 `{ step, provider, model }` 形状。这一步至少内联了一张可估算的图片时，header 还会带 `imageTokens`：对真正进入请求的图片逐张 `estimateImageTokensFor(route.provider, ref)` 后求和（被省略的不计；一张都估算不出时整项省略）。它是预算估算，不是 provider 的计费 token 数。每一步还会把自己的输入估算记进 header：`estimatedInputTokens` 是总量，`estimate` 是 `@new-harness/llm-token-meter` 的分项（`text` + `files` + `tools` + `images`，`unknownImages` 计没有图片估算口径覆盖的张数），`contextWindow` 是 `prepareCall()` 从模型能力解析出的窗口——适配器没有声明时省略。图片预算算出的 `imageTokens` 作为本次请求的图片总量（不是每张的平均）传给这份估算。估算只测量：压缩、截断、步预算与请求内容都不读它，`replayRequests()` 也不用它。`prepareCall()` 是异步的、这里 await 它，因为模型能力（也就包括 `contextWindow`）来自那里。恢复会话时绑定来自当前配置面，会写一条新 header，而不是沿用旧 header（DSH 的 waterfall 替换语义：header 是当步快照）。绑定带 `selection` 时，header 里的 `provider`/`model` 就是这一步生效的会话选择。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；终止事件带的 `usage` 也一并落进 attempt（失败/取消同样花了 token）；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。`buildRequest()` 本身抛出时（context 组装、`prepareCall()` 或附件解析失败）没有模型尝试，这一步用 `step/end { index, toolCalls: 0, outcome: 'failed' | 'cancelled', error: '<CODE>: <message>' }` 收尾；成功步保持旧的 `{ index, toolCalls }` 形状。
 
 ### 请求快照
 
@@ -197,7 +197,7 @@ user input ──> record: user/message
                    │    │      也会取消适配器的能力查询）
                    │    ├─ assembly.system + binding.systemPrompt ──> 首条 system 消息（为空时省略）
                    │    └─ ──> ChatRequest { route, messages, tools?, 生效的生成参数 }
-                   ├─ requestHeader(request) ──> record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, imageTokens?, tools? }
+                   ├─ requestHeader(request) ──> record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, imageTokens?, tools?, estimatedInputTokens, contextWindow?, estimate }
                    ├─ requestSnapshotEvent(record, built) ──> record: request/snapshot { step, hash, snapshot? }
                    │    （snapshot = system、injected、compacted?、tools、context；非派生输入不变时只写 hash）
                    ├─ ctx.llm.stream(request, { signal }) ──> events
@@ -321,6 +321,7 @@ catch:
 - [`tests/loop.spec.ts`](tests/loop.spec.ts)——行为契约，由脚本化 provider 驱动，不联网。
 - [`tests/mode.spec.ts`](tests/mode.spec.ts)——`single`、`tool-loop`、`sequence` 的模式执行契约。
 - [`@new-harness/mode`](../mode/README.zh.md)——本包执行的能力组织契约。
+- [`@new-harness/llm-token-meter`](../../llm/token-meter/README.zh.md)——写进 `request/header` 的本地输入 token 估算，以及把那些 header 回放成上下文压力序列的一侧。
 - [`src/types.ts`](src/types.ts)——绑定的必填与可选字段。
 - [`tmp/loop-demo.ts`](../../../tmp/loop-demo.ts)——一次可运行的 ReAct 轮：脚本化 provider、一个工具、不联网。
 
@@ -337,7 +338,7 @@ catch:
 
 ### Token 影响
 
-文本不统计、不截断、不摘要。每个工具 step 至少让历史增长两条事件，且每一步都整份重发，所以 token 开销随 step 数与 record 长度增长。`maxSteps` 限制的是 step 数，不是任何一次请求的大小。图片是唯一被度量的输入：有尺寸的图片按 provider 口径（`estimateImageTokensFor`）与 `imageTokenBudget` 比较，无尺寸的按字节与 `imageBytesBudget` 比较，哪套超了就去掉最后几张（见[图片与每请求预算](#图片与每请求预算)）。会话 `budget` 不塑形请求：它只累计 provider 报的 `usage`，一旦越过上限就让当前轮失败。
+本包不截断、不摘要文本。每个工具 step 至少让历史增长两条事件，且每一步都整份重发，所以 token 开销随 step 数与 record 长度增长。`maxSteps` 限制的是 step 数，不是任何一次请求的大小。每一步都会把自己的输入估算写进 `request/header`——总量、四类 `estimate` 分项，以及模型能力声明窗口时的 `contextWindow`——这份估算只测量：压缩、截断、步预算与请求内容都不读它。图片是请求本身会按预算约束的输入：有尺寸的图片按 provider 口径（`estimateImageTokensFor`）与 `imageTokenBudget` 比较，无尺寸的按字节与 `imageBytesBudget` 比较，哪套超了就去掉最后几张（见[图片与每请求预算](#图片与每请求预算)）。会话 `budget` 不塑形请求：它只累计 provider 报的 `usage`，一旦越过上限就让当前轮失败。
 
 ### KV Cache 影响
 
@@ -350,7 +351,7 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 
 - **一次一轮，一个 driver。** 每个 agent 串行处理自己的 FIFO；没有跨轮并行、没有子 agent、没有扇出、没有递归。
 - **不重试、不退避、不回退 provider。** 模型调用失败就这一轮失败；用户消息留在 record 里，重试等于再发一次并累积重复。失败码保留在 `assistant/attempt` 与 `LlmError.failure` 里，但 loop 从不重试。
-- **没有请求大小的记账或窗口化。** 每步都发送从 record 派生的完整历史；唯一的界是调用方给的 `LoopBinding.compact`（`@new-harness/compaction-*`），它在组装前运行。`LoopBinding.budget` 是会话用量门，不是请求大小预算：loop 不选预算、不自己摘要、也不估算提示词 token。
+- **没有按请求大小做的窗口化。** 每步都发送从 record 派生的完整历史；唯一的界是调用方给的 `LoopBinding.compact`（`@new-harness/compaction-*`），它在组装前运行。`LoopBinding.budget` 是会话用量门，不是请求大小预算。loop 会把自己的输入估算写进 `request/header`（`estimatedInputTokens`、`estimate`，模型能力声明窗口时再加 `contextWindow`），但没有一处回读它：loop 不选预算、不自己摘要、也不按大小丢内容。
 - **预算状态由调用方持有。** loop 改写 `used`、读取 `limits`，但不持久化它们；resume 的正确性依赖组装层按 record 重建 `used`。不报 `usage` 的 provider 对这道门不可见，`used` 只统计 record 里已有的事实（含失败尝试）。
 - **增量是唯一的流式出口。** 文本增量以 `loop/delta` 发出；工具调用、usage 与终止事件只在 record 和最终的 step 结果里可见。
 - **失败文本是 `<CODE>: <message>`。** `assistant/attempt.error` 是为重放准备的扁平字符串，不是结构化对象；结构化码在抛出的 `LlmError.failure` 里。

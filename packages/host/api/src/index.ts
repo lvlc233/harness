@@ -47,6 +47,22 @@ export interface StatusPayload {
   readonly budget?: SessionBudget
   /** 当前会话累计已用 token；没有设置预算时省略（避免给旧宿主加字段）。 */
   readonly usage?: BudgetUsage
+  /**
+   * 当前会话最近一步的上下文压力；宿主不填时省略。
+   *
+   * 结构性字段：host-api 只声明形状，估算本身由 token-meter 回放 record 得到，
+   * 由宿主投影进载荷。
+   */
+  readonly context?: {
+    /** 最近一步的输入 token 估算总量。 */
+    readonly estimatedInputTokens: number
+    /** 该估算的分母：模型上下文窗口；模型能力没有声明时省略。 */
+    readonly contextWindow?: number
+    /** `estimatedInputTokens / contextWindow`；没有窗口时省略。 */
+    readonly ratio?: number
+    /** 总量是否漏掉了未估算的图片。 */
+    readonly partial: boolean
+  }
 }
 
 /**
@@ -333,8 +349,14 @@ export interface ModelsProviderInfo {
   readonly configured: boolean
   /** 配置失败的原因；可用时省略。 */
   readonly error?: string
-  /** 该 provider 的模型目录。 */
+  /** 该 provider 的模型目录（最近一次成功发现的缓存）；没有成功刷新过时为空数组。 */
   readonly models: readonly ModelsProviderModel[]
+  /**
+   * 最近一次发现失败的原因；那次失败之前的成功列表仍保留在 `models` 里。
+   *
+   * 没有失败过、或失败后重新刷新成功时省略。
+   */
+  readonly catalogError?: string
 }
 
 /** `GET /api/models` 的模型目录。 */
@@ -886,7 +908,7 @@ function decodePathSegment(raw: string): string | undefined {
   /** 当前状态；提供时启用 `GET /api/status`。 */
   readonly status?: () => StatusPayload
   /** 模型目录；提供时启用 `GET /api/models`。 */
-  readonly models?: () => ModelsPayload
+  readonly models?: () => ModelsPayload | Promise<ModelsPayload>
   /** 会话用量；提供时启用 `GET /api/usage`。 */
   readonly usage?: () => UsagePayload
   /**
@@ -1783,7 +1805,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/models' && options.models !== undefined) {
-          json(response, 200, options.models())
+          json(response, 200, await options.models())
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/usage' && options.usage !== undefined) {

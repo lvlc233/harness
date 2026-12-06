@@ -47,7 +47,7 @@ export interface TokenEstimate {
   readonly files: number
   /** 工具声明序列化后的 token。 */
   readonly tools: number
-  /** 图片 token；调用方没给图片口径时是 0。 */
+  /** 图片 token：调用方给出的全部图片估算总量；没给图片口径时是 0。 */
   readonly images: number
   /** 四项之和。 */
   readonly total: number
@@ -58,10 +58,11 @@ export interface TokenEstimate {
 /** `estimateRequestTokens()` 的选项。 */
 export interface RequestEstimateOptions {
   /**
-   * 每张图片的 token 估算。
+   * 本次请求全部图片的估算 token 总量。
    *
-   * 给出时乘以图片张数记进 `images`，并让 `unknownImages` 为 0；省略、负数或
-   * 非有限数时图片全部记为 unknown，不参与 `total`。
+   * 不是每张图的平均值：给出时直接记进 `images`，不再乘图片张数，并让
+   * `unknownImages` 为 0；省略、负数或非有限数时图片全部记为 unknown，不参与
+   * `total`。
    */
   readonly imageTokens?: number
 }
@@ -242,12 +243,12 @@ export function estimateToolSchemaTokens(tools: readonly ToolSchema[] | undefine
 /**
  * 估算一次请求的输入 token。
  *
- * 逐条消息累加正文（文本 + 文件占位文本），加上工具声明；图片按张数计数：
- * 给了 `options.imageTokens` 就按张数乘进 `images`，否则全部落在
- * `unknownImages` 里、不计入 `total`。assistant 消息携带的 `toolCalls` 参数不计
- * 入本次估算，只算正文与工具声明。
+ * 逐条消息累加正文（文本 + 文件占位文本），加上工具声明；图片张数只用于统计：
+ * 给了 `options.imageTokens` 就把它当本次请求全部图片的估算总量记进 `images`，
+ * 不乘张数；否则图片全部落在 `unknownImages` 里、不计入 `total`。assistant 消息
+ * 携带的 `toolCalls` 参数不计入本次估算，只算正文与工具声明。
  * @param request - 已解析的完整请求。
- * @param options - 可选的图片口径。
+ * @param options - 可选的图片口径，给的是全部图片的估算总量。
  * @returns 四类分项、总量与未估算的图片张数。
  */
 export function estimateRequestTokens(
@@ -264,15 +265,15 @@ export function estimateRequestTokens(
     imageCount += parts.imageCount
   }
   const tools = estimateToolSchemaTokens(request.tools)
-  const perImage = countOf(options.imageTokens)
-  const images = perImage === undefined ? 0 : perImage * imageCount
+  const imageTotal = countOf(options.imageTokens)
+  const images = imageTotal ?? 0
   return Object.freeze({
     text,
     files,
     tools,
     images,
     total: text + files + tools + images,
-    unknownImages: perImage === undefined ? imageCount : 0,
+    unknownImages: imageTotal === undefined ? imageCount : 0,
   })
 }
 

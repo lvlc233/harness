@@ -750,9 +750,13 @@ class LoopDriver implements AgentDriver {
         allowTools,
       })
       const { request } = built
-      // header 与快照从同一份请求压出来：header 记 prepareCall() 的准备值，
-      // 快照记非派生输入；快照 hash 与上一条相同则只写 hash。
-      record.append('request/header', requestHeader(request, step, built.imageTokens, built.imageBudget))
+      // header 与快照从同一份请求压出来：header 记 prepareCall() 的准备值与本步
+      // 输入估算（估算只落日志，不改请求），快照记非派生输入；快照 hash 与上一条
+      // 相同则只写 hash。
+      record.append(
+        'request/header',
+        requestHeader(request, step, built.imageTokens, built.imageBudget, built.contextWindow),
+      )
       record.append('request/snapshot', requestSnapshotEvent(record, built, step))
       requestRecorded = true
       // 屏障 1：请求日志已写；必须在模型适配器构造/开始流之前落盘。

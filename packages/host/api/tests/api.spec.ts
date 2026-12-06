@@ -186,7 +186,7 @@ test('4) status、models 与 history 的载荷', async () => {
   }
 })
 
-test('4b) models 的可选 providers 与 llmWarnings 原样透传', async () => {
+test('4b) models 的可选 providers、catalogError 与 llmWarnings 原样透传', async () => {
   const models = {
     schemaVersion: 1,
     default: { model: 'm', provider: 'p' },
@@ -205,6 +205,7 @@ test('4b) models 的可选 providers 与 llmWarnings 原样透传', async () => 
         inputModalities: ['text', 'image'],
         systemPromptUpdate: 'in-history',
       }],
+      catalogError: 'provider "p" model discovery failed: boom',
     }],
     llmWarnings: ['llm.json: unknown provider "ghost"'],
   } as const
@@ -213,6 +214,30 @@ test('4b) models 的可选 providers 与 llmWarnings 原样透传', async () => 
     const response = await fetch(`${host.url}/api/models`)
     assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), models)
+  } finally {
+    await host.close()
+  }
+})
+
+test('4c) models 回调可以是异步函数，路由 await 后再响应', async () => {
+  const host = await boot(undefined, {
+    models: async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 5))
+      return {
+        schemaVersion: 1 as const,
+        default: { model: 'm', provider: 'p' },
+        primaryRoutes: [{ name: 'primary', model: 'm', provider: 'p' }],
+        providers: [{ id: 'p', configured: true, models: [] }],
+      }
+    },
+  })
+  try {
+    const response = await fetch(`${host.url}/api/models`)
+    assert.equal(response.status, 200)
+    const payload = await response.json() as {
+      providers: Array<{ id: string; configured: boolean; models: unknown[] }>
+    }
+    assert.deepEqual(payload.providers, [{ id: 'p', configured: true, models: [] }])
   } finally {
     await host.close()
   }

@@ -579,3 +579,32 @@ test('request/header 可带本步工具名，省略时形状与旧日志一致',
   assert.deepEqual(record.deriveMessages(), [])
   await ctx.fiber.dispose()
 })
+
+test('request/header 可带本步输入估算：三个字段原样往返，不投影进历史', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r20'))
+
+  const header = record.append('request/header', {
+    step: 1,
+    provider: 'p',
+    model: 'm',
+    estimatedInputTokens: 42,
+    contextWindow: 1_000,
+    estimate: { text: 30, files: 2, tools: 8, images: 2, unknownImages: 0, total: 42 },
+  })
+  // 写入即深拷贝：调用方给出的数字按原样进日志。
+  assert.deepEqual(header.data, {
+    step: 1,
+    provider: 'p',
+    model: 'm',
+    estimatedInputTokens: 42,
+    contextWindow: 1_000,
+    estimate: { text: 30, files: 2, tools: 8, images: 2, unknownImages: 0, total: 42 },
+  })
+  // 读出：按 seq 取到的是同一份数字。
+  assert.deepEqual(record.eventAt(0)?.data, header.data)
+
+  // 估算只进日志，不投影进模型历史。
+  assert.deepEqual(record.deriveMessages(), [])
+  await ctx.fiber.dispose()
+})

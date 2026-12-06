@@ -135,6 +135,22 @@ async function boot(): Promise<Booted> {
   return { ctx, recordId: record.id, errors, loopFiber }
 }
 
+/**
+ * 去掉 `request/header` 上的输入估算字段。
+ *
+ * 估算每步都会写（见「输入估算」用例）；只关心路由、工具名与生成参数的断言用
+ * 它保持原有字段比较不变。
+ * @param data - `request/header` 的事件数据。
+ * @returns 不含 `estimatedInputTokens` / `estimate` / `contextWindow` 的副本。
+ */
+function headerWithoutEstimate(data: unknown): Record<string, unknown> {
+  const rest = { ...(data as Record<string, unknown>) }
+  delete rest.estimatedInputTokens
+  delete rest.estimate
+  delete rest.contextWindow
+  return rest
+}
+
 /** 把 record 的 event 日志压成 `类型:正文` 的易读快照。 */
 function turnLog(app: Booted): string[] {
   const record = app.ctx.records.get(app.recordId)
@@ -675,7 +691,7 @@ test('22) request/header 记录当步工具名，没有工具时省略该字段'
   assert.ok(record)
   const headers = (): Array<Record<string, unknown>> => record.events()
     .filter((event) => event.type === 'request/header')
-    .map((event) => event.data as Record<string, unknown>)
+    .map((event) => headerWithoutEstimate(event.data))
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
 
   handle.send({ content: '没有工具' })
@@ -732,7 +748,7 @@ test('23) binding.controls 与 provider 默认值合并进请求，request/heade
   assert.equal(llm.requests[0]?.temperature, 0.2)
   assert.deepEqual(llm.requests[0]?.stop, ['END'])
   const header = record.events().find((event) => event.type === 'request/header')
-  assert.deepEqual(header?.data, {
+  assert.deepEqual(headerWithoutEstimate(header?.data), {
     step: 1,
     provider: ROUTE.provider,
     model: ROUTE.model,
@@ -814,7 +830,7 @@ test('25) 请求形状契约：system 拼接、工具名与 request/header 逐�
   const record = app.ctx.records.get(app.recordId)
   assert.ok(record)
   const header = record.events().find((event) => event.type === 'request/header')
-  assert.deepEqual(header?.data, {
+  assert.deepEqual(headerWithoutEstimate(header?.data), {
     step: 1,
     provider: ROUTE.provider,
     model: ROUTE.model,
@@ -1939,4 +1955,89 @@ test('46) 正常路径：检查点不写额外事件，单轮行为不变', asyn
   assert.equal(events.some((event) => event.type === 'checkpoint/failed'), false)
   assert.equal(events.some((event) => event.type === 'tool/result'), false)
   await handle.dispose()
+})
+
+/** 一步的输入估算：`request/header` 上由 loop 写入的那三个字段。 */
+interface HeaderEstimate {
+  /** 本步输入估算总量。 */
+  readonly estimatedInputTokens: number
+  /** 估算分项。 */
+  readonly estimate: {
+    readonly text: number
+    readonly files: number
+    readonly tools: number
+    readonly images: number
+    readonly unknownImages: number
+    readonly total: number
+  }
+  /** 估算的分母；模型能力没有声明窗口时省略。 */
+  readonly contextWindow?: number
+}
+
+test('47) 每步写输入估算：total 等于分项和，窗口只来自模型能力，图片按本次总量计入', async () => {
+  const app = await boot()
+  installLlm(app.ctx, [say('一'), say('二')])
+
+  /** 读出某个 record 的每步估算字段。 */
+  const estimates = (id: RecordId): HeaderEstimate[] => {
+    const record = app.ctx.records.get(id)
+    assert.ok(record, 'bound record should still be registered')
+    return record.events()
+      .filter((event) => event.type === 'request/header')
+      .map((event) => event.data as unknown as HeaderEstimate)
+  }
+
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+  handle.send({ content: '你好' })
+  await handle.whenIdle()
+
+  const first = estimates(app.recordId)[0]
+  assert.ok(first, '一步正常请求应写出估算')
+  assert.equal(first.estimatedInputTokens, first.estimate.total)
+  assert.equal(
+    first.estimate.total,
+    first.estimate.text + first.estimate.files + first.estimate.tools + first.estimate.images,
+  )
+  assert.ok(first.estimate.text > 0, '正文要计入文本分项')
+  // register 路径没有模型能力：不编分母。
+  assert.equal('contextWindow' in first, false)
+  await handle.dispose()
+
+  // 模型能力声明窗口时，header 用同一个数字作分母。
+  app.ctx.llm.mountProvider(
+    {
+      id: 'cap',
+      resolveModel: async (input) => ({ id: input.model, contextWindow: 8_192 }),
+    },
+    () => ({
+      async *stream() {
+        yield { type: 'text-delta' as const, text: '好' }
+        yield { type: 'done' as const, finishReason: 'stop' as const }
+      },
+    }),
+  )
+  const capped = app.ctx.records.create()
+  const cappedHandle = await app.ctx.agents.create({
+    driver: { ...binding(capped.id), route: { provider: 'cap', model: 'cap-1' } },
+  })
+  cappedHandle.send({ content: '带窗口' })
+  await cappedHandle.whenIdle()
+  const cappedHeader = estimates(capped.id).at(-1)
+  assert.equal(cappedHeader?.contextWindow, 8_192)
+  assert.equal(cappedHeader?.estimatedInputTokens, cappedHeader?.estimate.total)
+  await cappedHandle.dispose()
+
+  // 图片请求：`images` 就是 buildRequest 给出的本步图片估算总量，不是每张。
+  new CountingAttachments(app.ctx)
+  const image = imageRef(4, 'square.png', { width: 512, height: 512 })
+  const imaged = app.ctx.records.create()
+  const imageHandle = await app.ctx.agents.create({ driver: binding(imaged.id) })
+  imageHandle.send({ content: '看图', blocks: [{ type: 'image', attachment: image }] })
+  await imageHandle.whenIdle()
+  const imageHeader = estimates(imaged.id).at(-1)
+  // stub provider 回落到 512 分块口径：512×512 的一张图 = 85。
+  assert.equal(imageHeader?.estimate.images, 85)
+  assert.equal(imageHeader?.estimate.unknownImages, 0)
+  assert.equal(imageHeader?.estimatedInputTokens, imageHeader?.estimate.total)
+  await imageHandle.dispose()
 })
