@@ -31,7 +31,7 @@ async function writeProfile(home: string, name: string, rows: readonly unknown[]
 
 test('1) 重载成功：用新行重建、沿用当前会话，再释放旧 harness', async () => {
   const home = await mkdtemp(join(tmpdir(), 'harness-cli-reload-'))
-  await writeProfile(home, 'demo', [{ id: 'retries', config: { retries: 2 } }])
+  await writeProfile(home, 'demo', [{ id: 'goal', config: { enabled: false } }])
   const current: FakeHarness = { sessionId: 'session-1' }
   const disposed: FakeHarness[] = []
   const builds: Array<{ sessionId: string; rowIds: readonly string[] }> = []
@@ -56,7 +56,7 @@ test('1) 重载成功：用新行重建、沿用当前会话，再释放旧 harn
   // 重建必须拿当前会话 id，热重载不换会话；新行的 config 生效。
   assert.equal(builds.length, 1)
   assert.equal(builds[0]?.sessionId, 'session-1')
-  assert.ok(builds[0]?.rowIds.includes('retries'))
+  assert.ok(builds[0]?.rowIds.includes('goal'))
   assert.equal(result.harness.sessionId, 'session-1')
   assert.equal(result.profile.name, 'demo')
   assert.deepEqual(result.warnings, [])
@@ -90,7 +90,7 @@ test('2) 清单坏了或重建抛错：保留当前 harness，不 dispose', asyn
   assert.deepEqual(disposed, [] as FakeHarness[])
 
   // 清单合法但建 harness 抛错：同样保留旧的。
-  await writeProfile(home, 'demo', [{ id: 'retries', config: { retries: 1 } }])
+  await writeProfile(home, 'demo', [{ id: 'team', config: { enabled: false } }])
   const failedBuild = await reloadProfileHarness<FakeHarness>({
     baseHome: home,
     profileName: 'demo',

@@ -1,12 +1,18 @@
 /**
  * `<home>/llm.json` 的加载与结构校验。
  *
+ * 配置形状只有一个：每个 provider 一条记录，失败策略写在它自己的 `policy` 里
+ * （`retry` / `fallback` / `limits`）。没有顶层策略开关：顶层出现 `limits` 或
+ * `fallback` 时按未知键 warning 并忽略。策略挂在 provider 下，`configure()` 换
+ * 配置时它随之一并生效。
+ *
  * 配置文件坏掉时只收集 warning、不抛错：harness 仍要能启动，用户才能从
  * `Harness.llmWarnings` 看到哪一行写错了。warning 一律以文件名 `llm.json`
  * 开头，后接字段路径，例如 `llm.json: providers.openai.baseURL ...`。
  *
- * 校验只到结构层：字段类型、取值范围与非空字符串。端点、密钥环境变量名与
- * 生成参数默认值写错就丢掉该字段并留一条 warning，不猜默认值。
+ * 校验只到结构层：字段类型、取值范围与非空字符串。端点、密钥环境变量名、
+ * 生成参数默认值与策略写错就丢掉该字段并留一条 warning，不猜默认值。策略里的
+ * `fallback` 只校验形状；目标 provider 是否已挂载由装配阶段判定。
  *
  * provider 条目只承载配置，不声明模型目录：目录的唯一来源是
  * `ctx.llm.refreshModels()` 向端点发现后写入的缓存。
@@ -16,7 +22,13 @@
 
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { LlmProviderConfig } from '@new-harness/llm'
+import type {
+  LlmFallbackTarget,
+  LlmLimitPolicy,
+  LlmProviderConfig,
+  LlmProviderPolicy,
+  LlmRetryPolicy,
+} from '@new-harness/llm'
 
 /** 配置文件名；相对 harness home。 */
 const CONFIG_FILE = 'llm.json'
@@ -31,43 +43,25 @@ const PROVIDER_KEYS = new Set([
   'reasoningEffort',
   'maxTokens',
   'temperature',
+  'policy',
 ])
 
-/** 全局限流配置里认识的字段。 */
+/** 一条 provider 策略里认识的字段。 */
+const POLICY_KEYS = new Set(['retry', 'fallback', 'limits'])
+
+/** 一条重试策略里认识的字段。 */
+const RETRY_KEYS = new Set(['attempts', 'baseDelayMs', 'maxDelayMs'])
+
+/** 一条 fallback 目标里认识的字段。 */
+const FALLBACK_KEYS = new Set(['provider', 'model'])
+
+/** 一条限流策略里认识的字段。 */
 const LIMIT_KEYS = new Set(['concurrency', 'requestsPerMinute'])
-
-/** 一条 fallback 声明里认识的字段。 */
-const FALLBACK_KEYS = new Set(['provider', 'to', 'model'])
-
-/** 没有 fallback 声明时共享的空数组。 */
-const NO_FALLBACK: readonly ProviderFallback[] = Object.freeze([])
-
-/** `<home>/llm.json` 的全局限流配置。 */
-export interface ProviderLimits {
-  /** 同时进行中的调用上限；正整数才生效。 */
-  readonly concurrency?: number
-  /** 每分钟允许开始的调用数上限；正整数才生效。 */
-  readonly requestsPerMinute?: number
-}
-
-/** `<home>/llm.json` 里的一条 fallback 声明。 */
-export interface ProviderFallback {
-  /** 主 provider id；必须是已挂载的 provider。 */
-  readonly provider: string
-  /** 首事件前失败后切到的 provider id；必须已挂载且不同于 `provider`。 */
-  readonly to: string
-  /** 切换后的模型名；省略时沿用请求里的模型名。 */
-  readonly model?: string
-}
 
 /** `loadProviderConfig()` 的结果。 */
 export interface LoadedProviderConfig {
   /** 按 provider id 索引的配置；文件里没出现的 provider 不在这里。 */
   readonly providers: Readonly<Record<string, LlmProviderConfig>>
-  /** 全局限流配置；没有配置时为 undefined。 */
-  readonly limits?: ProviderLimits
-  /** fallback 声明，按文件顺序；没有配置时是空数组。 */
-  readonly fallback: readonly ProviderFallback[]
   /** 解析过程中的诊断；每条都带文件名与字段路径。 */
   readonly warnings: readonly string[]
 }
@@ -94,6 +88,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== ''
+}
+
+/**
+ * 判断值是否为非负整数。
+ * @param value - 待判断的值。
+ * @returns 是大于等于 0 的整数时为 true。
+ */
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
 }
 
 /**
@@ -195,17 +198,119 @@ function parseProvider(id: string, raw: Record<string, unknown>, state: ParseSta
       temperature = raw.temperature
     }
   }
+  const policy = raw.policy === undefined ? undefined : parsePolicy(raw.policy, `${path}.policy`, state)
   return Object.freeze({
     ...(baseURL === undefined ? {} : { baseURL }),
     ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }),
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
     ...(maxTokens === undefined ? {} : { maxTokens }),
     ...(temperature === undefined ? {} : { temperature }),
+    ...(policy === undefined ? {} : { policy }),
   })
 }
 
 /**
- * 解析一个正整数限制值。
+ * 校验 `policy.retry`。
+ *
+ * `attempts` 是重试目标最多发起的尝试次数（含首次）。写 `0` 表示不重试，与
+ * 省略 `retry` 等价：注册表随之只尝试一次。`baseDelayMs` / `maxDelayMs` 是
+ * 非负整数，`maxDelayMs` 小于 `baseDelayMs` 时只丢 `maxDelayMs` 并留 warning。
+ * @param raw - 待校验的原始值。
+ * @param path - 字段路径，用于 warning。
+ * @param state - warning 收集器。
+ * @returns 生效的重试策略；没有可应用的值时为 undefined。
+ */
+function parseRetry(raw: unknown, path: string, state: ParseState): LlmRetryPolicy | undefined {
+  if (!isRecord(raw)) {
+    warnAt(state, path, 'must be an object')
+    return undefined
+  }
+  for (const key of Object.keys(raw)) {
+    if (!RETRY_KEYS.has(key)) warnAt(state, `${path}.${key}`, 'is an unknown field and was ignored')
+  }
+  if (!isNonNegativeInteger(raw.attempts)) {
+    warnAt(state, `${path}.attempts`, 'must be a non-negative integer')
+    return undefined
+  }
+  if (raw.attempts === 0) return undefined
+  let baseDelayMs: number | undefined
+  if (raw.baseDelayMs !== undefined) {
+    if (!isNonNegativeInteger(raw.baseDelayMs)) {
+      warnAt(state, `${path}.baseDelayMs`, 'must be a non-negative integer')
+    } else {
+      baseDelayMs = raw.baseDelayMs
+    }
+  }
+  let maxDelayMs: number | undefined
+  if (raw.maxDelayMs !== undefined) {
+    if (!isNonNegativeInteger(raw.maxDelayMs)) {
+      warnAt(state, `${path}.maxDelayMs`, 'must be a non-negative integer')
+    } else {
+      maxDelayMs = raw.maxDelayMs
+    }
+  }
+  if (baseDelayMs !== undefined && maxDelayMs !== undefined && maxDelayMs < baseDelayMs) {
+    warnAt(state, `${path}.maxDelayMs`, 'must be greater than or equal to baseDelayMs')
+    maxDelayMs = undefined
+  }
+  return Object.freeze({
+    attempts: raw.attempts,
+    ...(baseDelayMs === undefined ? {} : { baseDelayMs }),
+    ...(maxDelayMs === undefined ? {} : { maxDelayMs }),
+  })
+}
+
+/**
+ * 校验 `policy.fallback`。
+ *
+ * 每条目标必须是带非空 `provider` 的对象，`model` 可选且非空；缺字段或写坏的
+ * 整条丢弃并留 warning。目标 provider 是否已挂载在装配阶段判定。
+ * @param raw - 待校验的原始值。
+ * @param path - 字段路径，用于 warning。
+ * @param state - warning 收集器。
+ * @returns 通过校验的目标，按文件顺序；没有可用目标时为 undefined。
+ */
+function parseFallback(
+  raw: unknown,
+  path: string,
+  state: ParseState,
+): readonly LlmFallbackTarget[] | undefined {
+  if (!Array.isArray(raw)) {
+    warnAt(state, path, 'must be an array')
+    return undefined
+  }
+  const targets: LlmFallbackTarget[] = []
+  for (const [index, entry] of raw.entries()) {
+    const at = `${path}[${index}]`
+    if (!isRecord(entry)) {
+      warnAt(state, at, 'must be an object')
+      continue
+    }
+    for (const key of Object.keys(entry)) {
+      if (!FALLBACK_KEYS.has(key)) warnAt(state, `${at}.${key}`, 'is an unknown field and was ignored')
+    }
+    if (!isNonEmptyString(entry.provider)) {
+      warnAt(state, `${at}.provider`, 'must be a non-empty string')
+      continue
+    }
+    let model: string | undefined
+    if (entry.model !== undefined) {
+      if (isNonEmptyString(entry.model)) model = entry.model
+      else {
+        warnAt(state, `${at}.model`, 'must be a non-empty string')
+        continue
+      }
+    }
+    targets.push(Object.freeze({
+      provider: entry.provider,
+      ...(model === undefined ? {} : { model }),
+    }))
+  }
+  return targets.length === 0 ? undefined : Object.freeze(targets)
+}
+
+/**
+ * 解析一个限流上限。
  * @param value - 原始值。
  * @param path - 字段路径，用于 warning。
  * @param state - warning 收集器。
@@ -221,24 +326,25 @@ function parsePositiveLimit(value: unknown, path: string, state: ParseState): nu
 }
 
 /**
- * 校验 `limits` 段。
+ * 校验 `policy.limits`。
  *
- * 未知字段与非法值只丢该字段并留 warning；两档限制都没有可应用的值时返回
- * undefined，调用方据此保持「缺省不包装」。
+ * 未知字段与非法值只丢该字段并留 warning；两档上限都没有可应用的值时返回
+ * undefined，调用方据此保持「不限流」。
  * @param raw - 待校验的原始值。
+ * @param path - 字段路径，用于 warning。
  * @param state - warning 收集器。
- * @returns 生效的限流配置；没有生效字段时为 undefined。
+ * @returns 生效的限流策略；没有生效字段时为 undefined。
  */
-function parseLimits(raw: unknown, state: ParseState): ProviderLimits | undefined {
+function parseLimits(raw: unknown, path: string, state: ParseState): LlmLimitPolicy | undefined {
   if (!isRecord(raw)) {
-    warnAt(state, 'limits', 'must be an object')
+    warnAt(state, path, 'must be an object')
     return undefined
   }
   for (const key of Object.keys(raw)) {
-    if (!LIMIT_KEYS.has(key)) warnAt(state, `limits.${key}`, 'is an unknown field and was ignored')
+    if (!LIMIT_KEYS.has(key)) warnAt(state, `${path}.${key}`, 'is an unknown field and was ignored')
   }
-  const concurrency = parsePositiveLimit(raw.concurrency, 'limits.concurrency', state)
-  const requestsPerMinute = parsePositiveLimit(raw.requestsPerMinute, 'limits.requestsPerMinute', state)
+  const concurrency = parsePositiveLimit(raw.concurrency, `${path}.concurrency`, state)
+  const requestsPerMinute = parsePositiveLimit(raw.requestsPerMinute, `${path}.requestsPerMinute`, state)
   if (concurrency === undefined && requestsPerMinute === undefined) return undefined
   return Object.freeze({
     ...(concurrency === undefined ? {} : { concurrency }),
@@ -247,74 +353,46 @@ function parseLimits(raw: unknown, state: ParseState): ProviderLimits | undefine
 }
 
 /**
- * 校验 `fallback` 段。
+ * 校验 `policy` 段。
  *
- * 每条声明必须是带非空 `provider` 与 `to` 的对象；缺字段或写坏的整条丢弃并
- * 留 warning，其余照常保留。未知字段只丢该字段。
+ * 未知字段只丢该字段；三个子策略都没有可应用的值时返回 undefined，provider
+ * 配置里也就不带 `policy`。
  * @param raw - 待校验的原始值。
+ * @param path - 字段路径，用于 warning。
  * @param state - warning 收集器。
- * @returns 通过校验的 fallback 声明，按文件顺序；没有时是空数组。
+ * @returns 生效的失败策略；没有可应用字段时为 undefined。
  */
-function parseFallback(raw: unknown, state: ParseState): readonly ProviderFallback[] {
-  if (!Array.isArray(raw)) {
-    warnAt(state, 'fallback', 'must be an array')
-    return NO_FALLBACK
+function parsePolicy(raw: unknown, path: string, state: ParseState): LlmProviderPolicy | undefined {
+  if (!isRecord(raw)) {
+    warnAt(state, path, 'must be an object')
+    return undefined
   }
-  const entries: ProviderFallback[] = []
-  for (const [index, entry] of raw.entries()) {
-    const path = `fallback[${index}]`
-    if (!isRecord(entry)) {
-      warnAt(state, path, 'must be an object')
-      continue
-    }
-    for (const key of Object.keys(entry)) {
-      if (!FALLBACK_KEYS.has(key)) {
-        warnAt(state, `${path}.${key}`, 'is an unknown field and was ignored')
-      }
-    }
-    if (!isNonEmptyString(entry.provider)) {
-      warnAt(state, `${path}.provider`, 'must be a non-empty string')
-      continue
-    }
-    if (!isNonEmptyString(entry.to)) {
-      warnAt(state, `${path}.to`, 'must be a non-empty string')
-      continue
-    }
-    let model: string | undefined
-    if (entry.model !== undefined) {
-      if (isNonEmptyString(entry.model)) model = entry.model
-      else {
-        warnAt(state, `${path}.model`, 'must be a non-empty string')
-        continue
-      }
-    }
-    entries.push(Object.freeze({
-      provider: entry.provider,
-      to: entry.to,
-      ...(model === undefined ? {} : { model }),
-    }))
+  for (const key of Object.keys(raw)) {
+    if (!POLICY_KEYS.has(key)) warnAt(state, `${path}.${key}`, 'is an unknown field and was ignored')
   }
-  return Object.freeze(entries)
+  const retry = raw.retry === undefined ? undefined : parseRetry(raw.retry, `${path}.retry`, state)
+  const fallback = raw.fallback === undefined ? undefined : parseFallback(raw.fallback, `${path}.fallback`, state)
+  const limits = raw.limits === undefined ? undefined : parseLimits(raw.limits, `${path}.limits`, state)
+  if (retry === undefined && fallback === undefined && limits === undefined) return undefined
+  return Object.freeze({
+    ...(retry === undefined ? {} : { retry }),
+    ...(fallback === undefined ? {} : { fallback }),
+    ...(limits === undefined ? {} : { limits }),
+  })
 }
 
 /**
  * 冻结并返回加载结果。
  * @param providers - 已解析的 provider 配置。
- * @param limits - 已解析的限流配置；没有时为 undefined。
- * @param fallback - 已解析的 fallback 声明。
  * @param warnings - 已收集的 warning。
  * @returns 冻结后的结果。
  */
 function result(
   providers: Record<string, LlmProviderConfig>,
-  limits: ProviderLimits | undefined,
-  fallback: readonly ProviderFallback[],
   warnings: readonly string[],
 ): LoadedProviderConfig {
   return Object.freeze({
     providers: Object.freeze({ ...providers }),
-    ...(limits === undefined ? {} : { limits }),
-    fallback,
     warnings: Object.freeze([...warnings]),
   })
 }
@@ -334,8 +412,8 @@ export async function loadProviderConfig(home: string): Promise<LoadedProviderCo
   try {
     text = await readFile(file, 'utf8')
   } catch (error) {
-    if (isNotFound(error)) return result({}, undefined, NO_FALLBACK, [])
-    return result({}, undefined, NO_FALLBACK, [
+    if (isNotFound(error)) return result({}, [])
+    return result({}, [
       `${CONFIG_FILE}: cannot read ${file}: ${describeError(error)}`,
     ])
   }
@@ -344,12 +422,12 @@ export async function loadProviderConfig(home: string): Promise<LoadedProviderCo
     // Windows 编辑器可能写入 BOM；JSON.parse 不接受它，先剥掉。
     parsed = JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch (error) {
-    return result({}, undefined, NO_FALLBACK, [
+    return result({}, [
       `${CONFIG_FILE}: invalid JSON: ${describeError(error)}`,
     ])
   }
   if (!isRecord(parsed)) {
-    return result({}, undefined, NO_FALLBACK, [
+    return result({}, [
       `${CONFIG_FILE}: top-level value must be an object`,
     ])
   }
@@ -360,16 +438,14 @@ export async function loadProviderConfig(home: string): Promise<LoadedProviderCo
     )
   }
   for (const key of Object.keys(parsed)) {
-    if (key !== 'schemaVersion' && key !== 'providers' && key !== 'limits' && key !== 'fallback') {
+    if (key !== 'schemaVersion' && key !== 'providers') {
       warnAt(state, key, 'is an unknown top-level key and was ignored')
     }
   }
-  const limits = parsed.limits === undefined ? undefined : parseLimits(parsed.limits, state)
-  const fallback = parsed.fallback === undefined ? NO_FALLBACK : parseFallback(parsed.fallback, state)
-  if (parsed.providers === undefined) return result({}, limits, fallback, state.warnings)
+  if (parsed.providers === undefined) return result({}, state.warnings)
   if (!isRecord(parsed.providers)) {
     warnAt(state, 'providers', 'must be an object')
-    return result({}, limits, fallback, state.warnings)
+    return result({}, state.warnings)
   }
   const providers: Record<string, LlmProviderConfig> = {}
   for (const [id, raw] of Object.entries(parsed.providers)) {
@@ -383,5 +459,5 @@ export async function loadProviderConfig(home: string): Promise<LoadedProviderCo
     }
     providers[id] = parseProvider(id, raw, state)
   }
-  return result(providers, limits, fallback, state.warnings)
+  return result(providers, state.warnings)
 }

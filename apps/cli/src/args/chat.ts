@@ -32,7 +32,6 @@ export function parseChat(rest: readonly string[]): ChatArgs {
   let title: string | undefined
   let readOnlyTools = false
   let telemetry = false
-  let retries: number | undefined
   let sandbox: "windows-low" | undefined
   let profile: string | undefined
   let dumpProfile = false
@@ -115,12 +114,6 @@ export function parseChat(rest: readonly string[]): ChatArgs {
       case '--telemetry':
         telemetry = true
         break
-      case '--retries': {
-        const value = Number(next())
-        if (!Number.isInteger(value) || value < 0) throw new Error('--retries must be a non-negative integer')
-        retries = value
-        break
-      }
       case '--sandbox': {
         const value = next()
         if (value !== 'windows-low') throw new Error('--sandbox only supports windows-low')
@@ -171,7 +164,6 @@ export function parseChat(rest: readonly string[]): ChatArgs {
     ...(title === undefined ? {} : { title }),
     readOnlyTools,
     telemetry,
-    ...(retries === undefined ? {} : { retries }),
     ...(sandbox === undefined ? {} : { sandbox }),
     ...(profile === undefined ? {} : { profile }),
     ...(budget === undefined ? {} : { budget }),

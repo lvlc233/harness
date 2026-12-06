@@ -44,7 +44,7 @@ export type { PlanningOptions } from './planning.ts'
 export { applyProviderConfigs, registerProviders } from './providers.ts'
 export type { ProviderMountOptions, ProviderMountResult, ProviderOptions } from './providers.ts'
 export { loadProviderConfig } from './llm-config.ts'
-export type { LoadedProviderConfig, ProviderFallback, ProviderLimits } from './llm-config.ts'
+export type { LoadedProviderConfig } from './llm-config.ts'
 
 /** 默认模型路由。 */
 export const DEFAULT_ROUTE: ModelRoute = Object.freeze({
@@ -216,7 +216,6 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
         ...(input.options.anthropicApiKey === undefined ? {} : { anthropicApiKey: input.options.anthropicApiKey }),
         ...(input.options.openaiBaseUrl === undefined ? {} : { openaiBaseUrl: input.options.openaiBaseUrl }),
         ...(input.options.openaiApiKey === undefined ? {} : { openaiApiKey: input.options.openaiApiKey }),
-        ...(input.options.retries === undefined ? {} : { retries: input.options.retries }),
       }
       const mounted = await registerProviders(ctx, input.state.route, providerOptions)
       input.state.llmWarnings = mounted.warnings

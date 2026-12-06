@@ -110,9 +110,23 @@ async function writeSession(home: string, id: string, budget?: { maxTotalTokens:
     { seq: 1, time: 2, type: 'user/message', data: { content: 'hi' } },
     { seq: 2, time: 3, type: 'step/start', data: { index: 1 } },
     { seq: 3, time: 4, type: 'request/header', data: { step: 1, provider: 'deepseek', model: 'deepseek-chat' } },
-    { seq: 4, time: 5, type: 'assistant/message', data: { content: 'ok', usage: { inputTokens: 4, outputTokens: 2 } } },
-    { seq: 5, time: 6, type: 'step/end', data: { index: 1, toolCalls: 0 } },
-    { seq: 6, time: 7, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
+    // token 用量属于真实 provider 调用，记在 assistant/attempt；assistant/message 不再带 usage。
+    {
+      seq: 4,
+      time: 5,
+      type: 'assistant/attempt',
+      data: {
+        step: 1,
+        attempt: 1,
+        provider: 'deepseek',
+        model: 'deepseek-chat',
+        outcome: 'completed',
+        usage: { inputTokens: 4, outputTokens: 2 },
+      },
+    },
+    { seq: 5, time: 6, type: 'assistant/message', data: { content: 'ok' } },
+    { seq: 6, time: 7, type: 'step/end', data: { index: 1, toolCalls: 0 } },
+    { seq: 7, time: 8, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
   ]
   const lines = [JSON.stringify(header), ...events.map((event) => JSON.stringify(event))]
   await writeFile(join(home, 'sessions', `${id}.jsonl`), `${lines.join('\n')}\n`, 'utf8')
@@ -135,10 +149,12 @@ test('3) usage 命令：有预算时显示上限、已用与剩余（文本与 J
     )
     assert.equal(json.code, 0, json.stderr)
     const parsed = JSON.parse(json.stdout) as {
+      calls: number
       budget?: { maxTotalTokens: number; maxInputTokens?: number }
       usage: { inputTokens: number; outputTokens: number; totalTokens: number }
       remaining?: number
     }
+    assert.equal(parsed.calls, 1)
     assert.deepEqual(parsed.budget, { maxTotalTokens: 10, maxInputTokens: 8 })
     assert.deepEqual(parsed.usage, { inputTokens: 4, outputTokens: 2, totalTokens: 6 })
     assert.equal(parsed.remaining, 4)

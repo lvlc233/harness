@@ -66,7 +66,6 @@ export const BASE_ROWS: readonly ProfileRow[] = Object.freeze([
   Object.freeze({ id: 'feedback', config: Object.freeze({ enabled: true }) }),
   Object.freeze({ id: 'subagents', config: Object.freeze({ enabled: true }) }),
   Object.freeze({ id: 'team', config: Object.freeze({ enabled: true }) }),
-  Object.freeze({ id: 'retries', config: Object.freeze({ retries: 0 }) }),
 ])
 
 /**
@@ -87,7 +86,6 @@ export const KNOWN_ROW_IDS: readonly string[] = Object.freeze([
   'feedback',
   'subagents',
   'team',
-  'retries',
 ])
 
 /**
@@ -483,11 +481,6 @@ function rowOptions(row: ProfileRow, where: string): Partial<ProfileOptions> {
         ...(sandbox === undefined ? {} : { sandbox }),
         ...(deny === undefined ? {} : { sandboxDeny: deny }),
       }
-    }
-    case 'retries': {
-      assertKeys(config, ['retries'], where)
-      const retries = readInteger(config, 'retries', where)
-      return retries === undefined ? {} : { retries }
     }
     default:
       // 未知 id 由 resolveRows 给出 warning；这里不重复报错。
@@ -908,8 +901,8 @@ function rowPatchesFromRows(rows: readonly ProfileRow[]): readonly ComposeOverri
  * 把 profile 的 `rows[]` 补丁与 `compose[]` 并成一条覆盖链。
  *
  * `rows[]` 的 `config` / `disabled` 只对已加载 bundle 里真实存在的行生效：先按
- * 两批行的 id 过滤，`bundle` 里没有的 id（`route` / `retries`）留在
- * 选项通道，不产生“unknown row” warning。过滤后 `rows[]` 的补丁排在前面，
+ * 两批行的 id 过滤，`bundle` 里没有的 id（`route`）留在选项通道，不产生
+ * “unknown row” warning。过滤后 `rows[]` 的补丁排在前面，
  * `compose[]` 排在后面——后应用的胜，与 {@link resolveComposeRows} 的既有语义一致。
  *
  * 组装期（`composeHarness`）与 `--dump-config` 都走这一个函数，否则打印出来的
@@ -1252,11 +1245,6 @@ const CAPABILITY_CONFIG_SCHEMAS: Readonly<Record<string, Readonly<Record<string,
   feedback: ENABLED_CONFIG_SCHEMA,
   subagents: ENABLED_CONFIG_SCHEMA,
   team: ENABLED_CONFIG_SCHEMA,
-  retries: Object.freeze({
-    type: 'object',
-    properties: Object.freeze({ retries: Object.freeze({ type: 'integer', minimum: 0, default: 0 }) }),
-    additionalProperties: false,
-  }),
 })
 
 /**

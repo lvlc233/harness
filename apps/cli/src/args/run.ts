@@ -18,7 +18,6 @@ export function parseRun(rest: readonly string[]): RunArgs {
     let yes = false
     let readOnlyTools = false
     let telemetry = false
-    let retries: number | undefined
   let sandbox: "windows-low" | undefined
     let profile: string | undefined
     let dumpProfile = false
@@ -52,12 +51,6 @@ export function parseRun(rest: readonly string[]): RunArgs {
         case '--yes': yes = true; break
         case '--read-only-tools': readOnlyTools = true; break
         case '--telemetry': telemetry = true; break
-        case '--retries': {
-          const value = Number(next())
-          if (!Number.isInteger(value) || value < 0) throw new Error('--retries must be a non-negative integer')
-          retries = value
-          break
-        }
         case '--sandbox': {
           const value = next()
           if (value !== 'windows-low') throw new Error('--sandbox only supports windows-low')
@@ -128,7 +121,6 @@ export function parseRun(rest: readonly string[]): RunArgs {
       yes,
       readOnlyTools,
       telemetry,
-      ...(retries === undefined ? {} : { retries }),
       ...(sandbox === undefined ? {} : { sandbox }),
       ...(profile === undefined ? {} : { profile }),
       ...(budget === undefined ? {} : { budget }),

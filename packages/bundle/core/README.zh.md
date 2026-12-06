@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/bundle-core` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，装的是所有其它能力都依赖的服务——`RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`ScopeRegistry`、`AgentRelationRegistry`、`AgentRegistry`、`AgentLoop`、`SessionPersistence` 与 `LocalAttachmentService`（`ctx.attachments`）；随后解析会话 id 与模型路由，装审批与工具策略，再按描述符挂载 DeepSeek、Anthropic 与 OpenAI 兼容三个 provider，并在其上应用 `<home>/llm.json`（含可选的 `limits` 与 `fallback` 韧性包装）。`DEFAULT_ROUTE`、`registerProviders`、`loadProviderConfig`、`applyProviderConfigs` 也在这里。`profileBundle`（`{ id: "@new-harness/bundle-core", rows }`）是同一串行给 `loadBundles()` 用的包装，profile 可以在 `bundles` 里点这个包。它不挂工具、不注册 system prompt section——那些是 `@new-harness/bundle-tools` 与 `@new-harness/bundle-host` 的事。
+`@new-harness/bundle-core` 导出 `rows`：一串有序的 `RowMount<BaseComposeInput>`，装的是所有其它能力都依赖的服务——`RecordStore`、`LlmRegistry`、`ContextRegistry`、`ToolRegistry`、`ScopeRegistry`、`AgentRelationRegistry`、`AgentRegistry`、`AgentLoop`、`SessionPersistence` 与 `LocalAttachmentService`（`ctx.attachments`）；随后解析会话 id 与模型路由，装审批与工具策略，再按描述符挂载 DeepSeek、Anthropic 与 OpenAI 兼容三个 provider，并在其上应用 `<home>/llm.json`（含每个 provider 的 `policy`——重试、fallback 与限流，由注册表的策略引擎执行）。`DEFAULT_ROUTE`、`registerProviders`、`loadProviderConfig`、`applyProviderConfigs` 也在这里。`profileBundle`（`{ id: "@new-harness/bundle-core", rows }`）是同一串行给 `loadBundles()` 用的包装，profile 可以在 `bundles` 里点这个包。它不挂工具、不注册 system prompt section——那些是 `@new-harness/bundle-tools` 与 `@new-harness/bundle-host` 的事。
 
 ## Table of Contents
 
@@ -55,7 +55,7 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 | `agent` | `AgentRegistry`（`ctx.agents`） |
 | `agent-loop` | `AgentLoop` |
 | `planning` | `PlanningService`（`ctx.planning`）：清除/注册计划策略段、声明 `exit_plan`；会话打开后由 `createHarness()` 接上 |
-| `llm-providers` | 三个描述符、重试/fallback/限流包装与 `<home>/llm.json`；诊断落到 `state.llmWarnings` |
+| `llm-providers` | 三个描述符与 `<home>/llm.json`；每个 provider 的 `policy` 经 `configure()` 生效，诊断落到 `state.llmWarnings` |
 
 ## Understand the implementation
 
@@ -83,13 +83,13 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 
 会话头的 `plan` 做形状校验：恢复时不是布尔值直接报错（不按 false 猜，避免计划静默丢失），`attach()` 与 `set()` 也做运行时布尔校验。
 
-provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件是 `({}, [])`，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目不带模型目录——目录的唯一来源是 `ctx.llm.refreshModels()` 向端点发现后写入的缓存——可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
+provider 辅助函数从 `@new-harness/base` 拆到这里。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件时没有 provider 也没有 warning，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目不带模型目录——目录的唯一来源是 `ctx.llm.refreshModels()` 向端点发现后写入的缓存——可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。它还可以带 `policy`（`retry`、`fallback`、`limits`）：这个对象作为 provider 配置的一部分交给 `ctx.llm.configure()`，由注册表的策略引擎按每次 attempt 执行。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
 
 `HarnessOptions.generation` 装入口解析出的显式生成参数（CLI flag 覆盖 profile route 行）；`@new-harness/base` 把它作为 `controls` 放进 loop 绑定，loop 每步把它与这里的 provider 默认值合并。
 
 `HarnessOptions.budget` 装可选的会话 token 预算。core 没有预算行：`session` 行用 `normalizeSessionBudget()` 校验恢复出的会话头预算并放进 `state.budget`；`@new-harness/base` 按「显式选项压过会话头」决定生效值、把显式预算写回 `updateMeta()`，再把可变的 limits/used 状态传给 loop。会话头里的坏预算会让恢复直接报错，而不是静默丢掉限制。
 
-`llm.json` 还可以带 `limits`（`{ concurrency?, requestsPerMinute? }`）与 `fallback`（`[{ provider, to, model? }]`），两者都由这里的 `@new-harness/llm-resilience` 应用。`limits` 是全局的：三个内置 provider 共享一份 FIFO 配额，所以 `concurrency: 1` 会串行化跨 provider 的调用，`requestsPerMinute` 满窗时按 60 秒滑动窗口排队、不拒绝。`fallback` 只在主 provider 首事件前失败时切到 `to`；`to` 必须已挂载且与 `provider` 不同，否则整条忽略并留 warning。包装从外到内是「限流 → fallback → 重试 → provider」：一次逻辑调用占一个配额，重试在单次尝试内部进行，重试耗尽后才切换。两个键都可选，不写就不包装。已应用与已忽略的条目都作为 `llmWarnings` 行上报（`llm.json: limits applied (...)`、`llm.json: fallback[0] applied: "deepseek" → "openai"`、`llm.json: fallback[0].to "ghost" is not mounted and was ignored`），因此 `providers [--json]` 不加新字段也能在发现缓存旁边看到它们。
+provider 的失败策略写在 `providers.<id>.policy` 下：`retry`（`{ attempts, baseDelayMs?, maxDelayMs? }`；`attempts: 0` 表示不重试）、`fallback`（`[{ provider, model? }]`）与 `limits`（`{ concurrency?, requestsPerMinute? }`）。fallback 目标必须已挂载；未挂载的目标被丢弃并留 warning，策略其余部分照常生效。限流按 provider 记账、跨调用共享：`concurrency: 1` 串行化该 provider 的 attempt，`requestsPerMinute` 满窗时按 60 秒滑动窗口排队、不拒绝。已应用的策略产生一条 `llmWarnings`（`llm.json: providers.deepseek.policy applied (retry=2 fallback=openai/gpt-4o limits=2/60)`）；`providers` 以 `policy:` 行展示，`providers --json` 里是 provider 条目的 `policy` 字段。
 
 ## Further Exploration
 
@@ -123,7 +123,7 @@ provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组
 - **内置 provider 集合固定。** DeepSeek、Anthropic 与一个 OpenAI 兼容 provider；换厂商要 `llmFactory` 或新适配器，`llm.json` 只能配置已挂载的 id。
 - **目录不是白名单。** 发现缓存里没有的模型 id 仍会原样发给 provider。
 - **fallback 只有一层。** 目标按声明顺序尝试，不会使用目标自己的 fallback 链。
-- **fallback 目标用启动时的配置快照。** 它们由解析后的 `llm.json` 配置构建；主 provider 读注册表当前配置。
+- **fallback 目标用目标 provider 的当前配置。** 目标只是 provider/model 路由；注册表在调用时用该 provider 当前的配置构建它。
 - **对 `@new-harness/base` 有 type-only 依赖。** `BaseComposeInput` 复用 `HarnessOptions`；运行时 import 被擦除，没有运行时环，但两个包互相引用。
 - **计划只有一档、且是软约束。** 策略段文本固定在 `PLAN_POLICY_SECTION`（不可配置）；工具目录不变，模型仍可调用任意工具——需要硬限制时配 sandbox 与审批规则。
 - **切换立即生效，没有 pending 状态。** `set()` 写头后马上改内存状态与策略段；已经构造好的请求不受影响，下一次请求（包括同一轮的下一个 step）就按新状态组装。DSH 的「待生效」只用于退出评审，这里用立即退出代替。
@@ -132,4 +132,4 @@ provider 辅助函数从 `@new-harness/base` 原样搬来。`llm.json` 每次组
 
 ## Dev Note
 
-拆分组装时，这个包吸收了 `@new-harness/base` 的 `providers.ts` 与 `llm-config.ts`。那个包的 `tests/llm-config.spec.ts` 仍然覆盖配置解析与 apply 语义，`tests/base.spec.ts` 端到端覆盖组装后的行为；本包的 `tests/resilience.spec.ts` 覆盖 `limits`/`fallback` 接线。改行顺序时，同步改上面的表，并复查 `@new-harness/base` 里重复同一串顺序的注释。
+拆分组装时，这个包吸收了 `@new-harness/base` 的 `providers.ts` 与 `llm-config.ts`。本包的 `tests/llm-config.spec.ts` 覆盖配置解析、策略过滤与 apply 语义；`@new-harness/base` 的 `tests/base.spec.ts` 端到端覆盖组装后的行为。改行顺序时，同步改上面的表，并复查 `@new-harness/base` 里重复同一串顺序的注释。

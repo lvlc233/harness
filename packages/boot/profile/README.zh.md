@@ -80,7 +80,8 @@ kind: "package-reference"
 | `feedback` | `{ "enabled": boolean }` | `feedback` |
 | `subagents` | `{ "enabled": boolean }` | `subagents` |
 | `team` | `{ "enabled": boolean }` | `team` |
-| `retries` | `{ "retries": 整数 }` | `retries` |
+
+provider 的重试、fallback 与限流策略不是能力行：它们写在 `llm.json` 每个 provider 的 `policy` 里（`providers.<id>.policy`）。profile 里再写 `retries` 行会按未知行忽略并留 warning。
 
 CLI：
 

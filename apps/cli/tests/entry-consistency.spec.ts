@@ -1,6 +1,6 @@
 /**
  * 跨入口一致性：同一 profile + 同一显式输入，`chat` / `tui` / `web` / `sdk` /
- * `headless` 得到同一份 route / generation / mode / retries / sandbox / cwd。
+ * `headless` 得到同一份 route / generation / mode / sandbox / cwd。
  *
  * 五个入口都是薄壳：`chat` / `tui` 读 `settings.json` 并把 flag 交给
  * `resolveHarnessOptions()`；`web` 把 host options 交给同一个函数；`sdk` /
@@ -31,7 +31,7 @@ const HOME = '/tmp/harness-home'
 const CWD = '/tmp/harness-cwd'
 
 /**
- * 造一个改过 route / retries / sandbox 的 profile。
+ * 造一个改过 route 与 sandbox 的 profile。
  * @returns 解析后的 profile。
  */
 function demoProfile(): ResolvedProfile {
@@ -44,7 +44,6 @@ function demoProfile(): ResolvedProfile {
     rowOverrides: [],
     rows: resolveRows(BASE_ROWS, [
       { id: 'route', config: { provider: 'anthropic', model: 'claude-x', temperature: 0.3, maxTokens: 1024 } },
-      { id: 'retries', config: { retries: 2 } },
       { id: 'sandbox', config: { kind: 'local' } },
     ]).rows,
     warnings: [],
@@ -61,7 +60,6 @@ function priorityOf(options: HarnessOptions): Record<string, unknown> {
     route: options.route,
     generation: options.generation,
     mode: options.mode,
-    retries: options.retries,
     sandbox: options.sandbox,
     cwd: options.cwd,
     home: options.home,
@@ -81,7 +79,6 @@ test('1) 无 settings、无显式输入：五个入口的优先级结果一致',
   assert.deepEqual(priorityOf(sdk), priorityOf(chat))
   assert.deepEqual(priorityOf(headless), priorityOf(chat))
   assert.deepEqual(chat.route, { provider: 'anthropic', model: 'claude-x' })
-  assert.equal(chat.retries, 2)
   assert.equal(chat.sandbox, true)
 })
 
@@ -106,7 +103,7 @@ test('2) settings.json 只对 CLI 系入口生效：chat/tui 移动，web/sdk/he
   assert.equal(web.cwd, CWD)
 })
 
-test('3) 同一显式输入（route / generation / retries / sandbox）四个入口结果一致', () => {
+test('3) 同一显式输入（route / generation / sandbox）四个入口结果一致', () => {
   const profile = demoProfile()
   const chat = harnessOptionsFromProfile(
     parseChat([
@@ -115,7 +112,6 @@ test('3) 同一显式输入（route / generation / retries / sandbox）四个入
       '--reasoning-effort', 'high',
       '--max-tokens', '2048',
       '--temperature', '0.2',
-      '--retries', '5',
       '--sandbox', 'windows-low',
       '--cwd', CWD,
     ]),
@@ -127,7 +123,6 @@ test('3) 同一显式输入（route / generation / retries / sandbox）四个入
   const source: HarnessOptions = {
     route: { provider: 'deepseek', model: 'deepseek-chat' },
     generation: { reasoningEffort: 'high', maxTokens: 2048, temperature: 0.2 },
-    retries: 5,
     sandbox: 'windows-low',
     cwd: CWD,
   }
@@ -140,7 +135,6 @@ test('3) 同一显式输入（route / generation / retries / sandbox）四个入
   assert.deepEqual(priorityOf(headless), priorityOf(chat))
   assert.deepEqual(chat.route, { provider: 'deepseek', model: 'deepseek-chat' })
   assert.deepEqual(chat.generation, { reasoningEffort: 'high', maxTokens: 2048, temperature: 0.2 })
-  assert.equal(chat.retries, 5)
   assert.equal(chat.sandbox, 'windows-low')
 })
 

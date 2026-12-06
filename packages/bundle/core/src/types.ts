@@ -209,8 +209,6 @@ export interface HarnessOptions {
   readonly subagents?: boolean
   /** 是否启用 team/workflow 工具；默认 true。 */
   readonly team?: boolean
-  /** provider 在首个流事件前的重试次数；默认 0。 */
-  readonly retries?: number
   /** 是否写本地 telemetry；默认 false。 */
   readonly telemetry?: boolean
   /** 是否注册定时提醒工具；默认 true。 */

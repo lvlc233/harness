@@ -16,6 +16,7 @@ import { Context } from 'cordis'
 import { createHarness } from '@new-harness/base'
 import { composeHarness } from '@new-harness/base'
 import type { Harness } from '@new-harness/base'
+import type { LlmFallbackTarget, LlmProviderPolicy } from '@new-harness/llm'
 import { BrowserService } from '@new-harness/browser'
 import { LocalBrowserProvider } from '@new-harness/browser-local'
 import { runOnce } from '@new-harness/headless'
@@ -134,6 +135,8 @@ interface ProviderReport {
   readonly error?: string
   /** 最近一次发现失败的原因；成功刷新或没有失败过时省略。 */
   readonly catalogError?: string
+  /** 当前生效的失败策略；没有配置策略时省略。 */
+  readonly policy?: LlmProviderPolicy
 }
 
 /**
@@ -148,6 +151,32 @@ function catalogFailureOf(error: unknown): string | undefined {
   const record = error as { code?: unknown } | null
   if (record?.code === 'LLM_DISCOVERY_UNSUPPORTED') return undefined
   return describe(error)
+}
+
+/**
+ * 把一条 fallback 目标压成展示文本。
+ * @param target - 已生效的目标。
+ * @returns `provider/model`，省略模型时用 `provider/*`。
+ */
+function formatFallbackTarget(target: LlmFallbackTarget): string {
+  return `${target.provider}/${target.model ?? '*'}`
+}
+
+/**
+ * 把 provider 的失败策略压成一行展示文本。
+ * @param policy - 当前生效的策略。
+ * @returns `retry=2 fallback=openai/gpt-4o limits=2/60` 形状的文本。
+ */
+function formatPolicy(policy: LlmProviderPolicy): string {
+  const parts: string[] = []
+  if (policy.retry !== undefined) parts.push(`retry=${policy.retry.attempts}`)
+  if (policy.fallback !== undefined) {
+    parts.push(`fallback=${policy.fallback.map(formatFallbackTarget).join(',')}`)
+  }
+  if (policy.limits !== undefined) {
+    parts.push(`limits=${policy.limits.concurrency ?? '-'}/${policy.limits.requestsPerMinute ?? '-'}`)
+  }
+  return parts.join(' ')
 }
 
 /**
@@ -853,6 +882,9 @@ async function main(): Promise<void> {
             : provider.models.map((model) => model.id).join(', ')
           bits.push(`models: ${models}`)
           stdout.write(bits.join('  ') + '\n')
+          if (provider.policy !== undefined) {
+            stdout.write(`  policy: ${formatPolicy(provider.policy)}\n`)
+          }
           if (provider.error !== undefined) stdout.write(`  error: ${provider.error}\n`)
           if (provider.catalogError !== undefined) {
             stdout.write(`  catalog error: ${provider.catalogError}\n`)

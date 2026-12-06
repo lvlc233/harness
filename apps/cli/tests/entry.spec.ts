@@ -159,3 +159,13 @@ test('6) providers 接受 --profile、--json 与 --refresh，缺值报错', () =
     /unknown option "--discover" for providers/,
   )
 })
+
+test('7) --retries 不再是 CLI 选项：chat/run 都按未知选项报错，帮助文本不再列出', () => {
+  assert.throws(() => parseArgs(['chat', '--retries', '2']), /unknown option "--retries"/)
+  assert.throws(() => parseArgs(['run', 'hi', '--retries', '2']), /unknown option "--retries" for run/)
+  // 纯 flag 走 chat 解析，同样拒绝。
+  assert.throws(() => parseArgs(['--retries', '2']), /unknown option "--retries"/)
+  const help = parseArgs(['--help'])
+  if (!('help' in help)) throw new Error('expected help text')
+  assert.equal(help.text.includes('--retries'), false)
+})

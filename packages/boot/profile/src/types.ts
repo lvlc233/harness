@@ -71,7 +71,7 @@ export interface ResolvedProfile {
    *
    * 和 {@link compose} 同形、同一条覆盖链：`rows[]` 的 `config` / `disabled`
    * 对已加载 bundle 里的同名行生效，`compose` 排在它后面（同 id 时 `compose`
-   * 胜）。`rows[]` 里 `route` / `retries` 这类 bundle 没有的 id
+   * 胜）。`rows[]` 里 `route` 这类 bundle 没有的 id
    * 只走选项通道，不进这里。缺省或空数组表示用户没写行覆盖。
    *
    * 字段可选：其它包（`eval`）和测试会直接写字面量，缺省按空数组处理。
@@ -155,8 +155,6 @@ export interface ProfileOptions {
   readonly subagents?: boolean
   /** 是否启用 team 工具；缺省 true。脚本式 workflow 由 tools bundle 挂载。 */
   readonly team?: boolean
-  /** provider 在首个流事件前的重试次数；缺省 0。 */
-  readonly retries?: number
 }
 
 /** `resolveRows()` 的结果：最终行与被忽略项。 */

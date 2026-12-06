@@ -80,7 +80,8 @@ A capability row id and its config fields (a config replaces the base row as a w
 | `feedback` | `{ "enabled": boolean }` | `feedback` |
 | `subagents` | `{ "enabled": boolean }` | `subagents` |
 | `team` | `{ "enabled": boolean }` | `team` |
-| `retries` | `{ "retries": integer }` | `retries` |
+
+Provider retry, fallback and limit policies are not capability rows: they live in `llm.json` under each provider's `policy` (`providers.<id>.policy`). A profile row named `retries` is an unknown row and is ignored with a warning.
 
 CLI:
 

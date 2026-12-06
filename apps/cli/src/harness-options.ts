@@ -1,7 +1,7 @@
 /**
  * `chat` / `run` 的 flag → `createHarness` 选项。
  *
- * 优先级合并不在这里：route / generation / retries / sandbox / cwd 由
+ * 优先级合并不在这里：route / generation / sandbox / cwd 由
  * `@new-harness/base` 的 `resolveHarnessOptions()` 一处实现，本文件只把 CLI 的
  * flag 与 `<home>/settings.json` 交给它。`settings.json` 只对 CLI 系入口
  * （`chat` / `run` / `tui`）生效。
@@ -42,8 +42,6 @@ export interface HarnessFlagArgs {
   readonly readOnlyTools: boolean
   /** 是否写 telemetry。 */
   readonly telemetry: boolean
-  /** provider 重试次数。 */
-  readonly retries?: number
   /** sandbox 实现。 */
   readonly sandbox?: 'windows-low'
   /**

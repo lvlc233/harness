@@ -60,7 +60,6 @@ const BASE_OPTIONS = {
   feedback: true,
   subagents: true,
   team: true,
-  retries: 0,
 }
 
 test('1) default 没有文件时返回基线行，映射回 createHarness 缺省', async () => {
@@ -92,6 +91,8 @@ test('3) 用户行整行替换、disabled 删除、未知 id 只 warning', async
       { id: 'compaction', config: { strategy: 'summary' } },
       { id: 'memory', disabled: true },
       { id: 'no-such-row', config: { enabled: false } },
+      // 重试策略已移到 llm.json，旧清单里的 retries 行按未知行忽略。
+      { id: 'retries', config: { retries: 2 } },
     ],
   })
   const profile = await loadProfile(home, 'coder')
@@ -105,22 +106,22 @@ test('3) 用户行整行替换、disabled 删除、未知 id 只 warning', async
   // 未知 id 被忽略并写 warning。
   assert.equal(profile.rows.some((row) => row.id === 'no-such-row'), false)
   assert.ok(profile.warnings.some((warning) => warning.includes('unknown row "no-such-row"')))
+  assert.equal(profile.rows.some((row) => row.id === 'retries'), false)
+  assert.ok(profile.warnings.some((warning) => warning.includes('unknown row "retries"')))
 })
 
-test('4) rowsToOptions 映射 sandbox、team/subagents、system-prompt 与 retries', () => {
+test('4) rowsToOptions 映射 sandbox、team/subagents 与 system-prompt', () => {
   const rows: readonly ProfileRow[] = [
     { id: 'sandbox', config: { enabled: false } },
     { id: 'team', config: { enabled: false } },
     { id: 'subagents', config: { enabled: false } },
     { id: 'system-prompt', config: { text: 'You are PROFILE.' } },
-    { id: 'retries', config: { retries: 2 } },
   ]
   assert.deepEqual(rowsToOptions(rows), {
     sandbox: false,
     team: false,
     subagents: false,
     systemPrompt: 'You are PROFILE.',
-    retries: 2,
   })
 
   const windowsLow = rowsToOptions([
@@ -153,13 +154,13 @@ test('5) dumpProfile 稳定：行顺序与对象键顺序不影响输出', async
     rows: [
       { id: 'route', config: { model: 'm', provider: 'p' } },
       { id: 'memory', disabled: true },
-      { id: 'retries', config: { retries: 1 } },
+      { id: 'goal', config: { enabled: false } },
     ],
   })
   await writeProfile(home, 'b', {
     name: 'stable',
     rows: [
-      { id: 'retries', config: { retries: 1 } },
+      { id: 'goal', config: { enabled: false } },
       { id: 'memory', disabled: true },
       { id: 'route', config: { provider: 'p', model: 'm' } },
     ],

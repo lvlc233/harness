@@ -21,6 +21,7 @@
     "@new-harness/eval": "*",
     "@new-harness/headless": "*",
     "@new-harness/home-paths": "*",
+    "@new-harness/llm": "*",
     "@new-harness/llm-pricing": "*",
     "@new-harness/llm-token-meter": "*",
     "@new-harness/search-searxng": "*",

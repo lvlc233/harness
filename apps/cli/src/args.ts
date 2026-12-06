@@ -76,7 +76,6 @@ export interface ChatArgs {
   readonly title?: string
   readonly readOnlyTools: boolean
   readonly telemetry: boolean
-  readonly retries?: number
   readonly sandbox?: "windows-low"
   /** 会话级 token 预算；由 `--max-*-tokens` 合成。 */
   readonly budget?: SessionBudget
@@ -145,7 +144,6 @@ export interface RunArgs {
   readonly yes: boolean
   readonly readOnlyTools: boolean
   readonly telemetry: boolean
-  readonly retries?: number
   readonly sandbox?: "windows-low"
   /** 会话级 token 预算；由 `--max-*-tokens` 合成。 */
   readonly budget?: SessionBudget
@@ -399,7 +397,7 @@ Commands:
   replay [--session <id>] [--json]  rebuild every step's model request from a saved session and verify the log
   fork <id>           fork a saved session at a turn boundary (--seq: exact prefix)
   settings [set|unset <key> [value]]  show or change persistent defaults
-  providers [--json] [--refresh]  list llm providers, their cached model catalog and <home>/llm.json diagnostics
+  providers [--json] [--refresh]  list llm providers, their cached model catalog, active policy and <home>/llm.json diagnostics
   profile install <spec> | remove <name> | sync | list  manage bundle packages in a profile
   run <prompt>        run one non-interactive turn
   attachments gc      delete attachment files that no session log references
@@ -425,7 +423,6 @@ Chat options:
   --title <text>      display title for this session
   --read-only-tools   block tools that modify files or run commands
   --telemetry         append local telemetry to <home>/telemetry.jsonl
-  --retries <n>       retry a provider before its first stream event
   --sandbox <impl>    sandbox implementation: windows-low
   --profile <name>    capability profile from <home>/profiles/<name>/profile.json; a non-default profile keeps its sessions/settings/plugins in that directory (default: default)
   --dump-profile      print the resolved profile as JSON and exit
