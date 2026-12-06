@@ -128,7 +128,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`（provider/mo
 - 工作台：`GET /api/status`（有预算时带 `budget`/`usage`）、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`、`GET/POST /api/tasks`、`POST /api/tasks/<id>/start|retry|cancel`
 - 其余：`/api/plugins`、`/api/subagents`
 
-新工作台仍保留的分支 / 重试 / 改名 / 删除 / 置顶没有后端路由，操作会明确报“当前后端未接入”（resume 没有入口）。旧内联页已删除，`apps/web` 只服务构建产物。本轮已删除压缩、检查点、还原/提交、终端执行、新建 Harness、添加工作区等假成功入口，也删掉了 MCP/技能/钩子演示页；插件、子代理、用量、计划与任务都走真实后端。
+新工作台保留的分支 / 重试 / 改名 / 删除 / 置顶没有后端路由，操作会明确报“当前后端未接入”（resume 没有入口）。旧内联页已删除，`apps/web` 只服务构建产物。已删除压缩、检查点、还原/提交、终端执行、新建 Harness、添加工作区等假成功入口，也删掉了 MCP/技能/钩子演示页；插件、子代理、用量、计划与任务都走真实后端。
 
 UI 按挂载点拆成 `@new-harness/client-ui-*` 包：`core`（store/类型/运行时）、`kit`（弹窗与基础件）、`shell`（骨架）、`chat`、`inspector`、`files`、`tasks`、`insights`、`extensions`、`settings`、`terminal`、`palette`。内容区不是静态 import，而是 **UI 行**：每个包导出 `manifest = { id, slot, component }`，`apps/client/src/ui` 负责装配：
 
@@ -175,16 +175,7 @@ export default function apply(api) {
 
 ### 扩展
 
-`<home>/plugins/<name>/plugin.json`（工件：name/version/entry/dependencies/permissions.tools/services）是内容哈希插件包；安装/升级/降级/删除走 `plan → stage → verify → activate → commit` 事务与 `<home>/plugins/plugins.lock.json`，崩溃可恢复，live 目录不会半安装。`installFromRegistry(spec)` 通过 `npm pack <spec> --ignore-scripts` 获取 npm tarball，解包后递归安装插件依赖，再走同一事务；npm 负责 registry/tag/range/auth/proxy，不执行生命周期脚本。loader 校验内容哈希与依赖拓扑，缺依赖/环/版本不符/权限声明与实际注册不一致都在加载期失败；`permissions.tools` 在 `ctx.tools.declare` 处、`permissions.services` 在 `ctx.provide` 处强制。CLI `new-harness plugins list|install|add|remove|enable|disable|reload`（`add` 装 npm spec）；Web 扩展页提供同样的列表/本地或 registry 安装/删除/启停/重载。仍是宿主进程任意代码、非 OS 沙箱；构建脚本/签名/来源验证未做。另有 `mcp.json`（tools + resources）、`lsp.json`、skills、commands。
-
-### 仍未完成
-
-- Windows 低完整性写隔离覆盖 shell、jobs 与 subagent；读/网络隔离、AppContainer、MCP/LSP/插件隔离仍未做
-- 多用户/账号隔离
-- session 格式：只有一个当前版本（`SESSION_FORMAT_VERSION = 2`），读到其它版本直接报错、不做迁移；没有 v3、格式目录或 sqlite 后端
-- 插件 registry/下载/构建脚本/签名/来源、HMR 未做；当前只有本地目录工件、事务、锁与注册点权限
-- scoped tools：agent.ctx 是 scope，agent.scopedTools 自动带 scope；agent scope 仍是 scoped 工具的归属
-- 前端工作台：聊天、会话、文件、插件（扩展：列表/安装/删除/启停/重载、权限声明）、子代理（右侧面板：Agent 树/停止）、轨迹（右侧面板：turn→step 的耗时/状态与工具 span）、用量（按模型的 token/成本）、预算（设置 → 预算：设置/清除/已用/剩余/超限提示）、计划（composer 的 `/plan`、`/plan off`、计划提示条与评审卡）、任务（持久任务 `/api/tasks` 与后台进程 `/api/jobs` 分开）、运行中排队与 `/steer` 接当前后端；模型与推理强度已接会话级选择（切换从下一次模型请求生效，正在流式的请求保持原选择），审批策略控件仍以 `display:none` 隐藏；compact、checkpoint、workspace 添加与 workbench 实例未接后端，相关入口已删除或隐藏；terminal 不是删除或隐藏，而是渲染“终端未接入：当前版本没有可用的本地 shell 通道”的空态（`packages/client-ui/terminal/src/TerminalPanel.tsx`）
+`<home>/plugins/<name>/plugin.json`（工件：name/version/entry/dependencies/permissions.tools/services）是内容哈希插件包；安装/升级/降级/删除走 `plan → stage → verify → activate → commit` 事务与 `<home>/plugins/plugins.lock.json`，崩溃可恢复，live 目录不会半安装。`installFromRegistry(spec)` 通过 `npm pack <spec> --ignore-scripts` 获取 npm tarball，解包后递归安装插件依赖，再走同一事务；npm 负责 registry/tag/range/auth/proxy，不执行生命周期脚本。loader 校验内容哈希与依赖拓扑，缺依赖/环/版本不符/权限声明与实际注册不一致都在加载期失败；`permissions.tools` 在 `ctx.tools.declare` 处、`permissions.services` 在 `ctx.provide` 处强制。CLI `new-harness plugins list|install|add|remove|enable|disable|reload`（`add` 装 npm spec）；Web 扩展页提供同样的列表/本地或 registry 安装/删除/启停/重载。插件是宿主进程任意代码，不是 OS 沙箱；安装链路不执行包生命周期脚本，也不验证签名/来源。另有 `mcp.json`（tools + resources）、`lsp.json`、skills、commands。
 
 ### 多 agent
 

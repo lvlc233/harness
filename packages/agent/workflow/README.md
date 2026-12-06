@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -110,15 +110,14 @@ Only the final envelope enters the parent's context. Subagent turns are billed i
 
 None directly: the tool adds one schema and its result at the end of the turn; no workflow state is injected into the system prompt.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **The child is not an OS sandbox.** It runs as the same user with inherited environment and normal filesystem/network authority; the vm/context restrictions only block script-language access. Do not treat it as a security boundary.
 - **The script source is the approval unit.** The request uses `kind: 'command'` with the full script text; providers can only permit/deny the whole script, not individual `agent()` calls.
-- **The tool has no user-cancel channel yet.** The engine accepts an `AbortSignal`, but the tool call chain does not expose cancellation; only the overall timeout currently cancels.
-- **Limits are engine defaults, not profile config.** Concurrency/total/item/time caps are options to `runWorkflowScript`/`mountWorkflowTool`, not yet exposed through `bundle/tools` profile config.
-- **No persistence, background runs, nested workflows or reconnect.** A run exists only for one tool call; a restart loses it.
+- **The tool call chain does not expose cancellation.** The engine accepts an `AbortSignal`, but the tool wrapper has no cancel input; the overall timeout cancels the run.
+- **Caps are per-call options with defaults.** Concurrency/total/item/time limits are passed to `runWorkflowScript`/`mountWorkflowTool`; the defaults are documented above.
 - **No OS-level confinement or env scrubbing.** Secrets inherited by the child process are reachable if a script escapes the vm, which the vm does not guarantee against.
 
 ## Dev Note
 
-The host owns orchestration and limits; the child owns only script evaluation and the five RPC calls. OS confinement belongs to a future sandbox integration, not this package.
+The host owns orchestration and limits; the child owns only script evaluation and the five RPC calls.

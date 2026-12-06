@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -137,17 +137,17 @@ DSH 的 plugin-manager 在 profile 里管理 pnpm bundle，包含 registry 安�
 
 取决于插件注册什么；启停插件可能改变后续工具声明。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **任意代码，没有 OS 沙箱。** 插件在宿主进程里运行，拿到 scoped context，但仍可使用动态 import/eval 与宿主进程能力。权限只约束注册点，不约束文件/网络/进程。
 - **不做构建脚本、签名或来源验证。** `npm pack --ignore-scripts` 不执行生命周期脚本；tarball 不做签名验证；registry auth/proxy 来自 npm 配置；插件代码仍是宿主进程任意代码。
 - **权限只覆盖注册点。** 通过 `ctx.use` 传入的组件内部间接注册的服务不会被本包复核；scope 关闭后的异步注册被拒绝而不是补登记。
 - **依赖只指向插件包。** 依赖图只知道 name/version 与文档里的范围子集，不处理 peer 依赖或引擎兼容。
 - **版本范围是子集。** 不支持 `||`、hyphen range、`1.x` 这类通配；预发布后缀可解析但比较时忽略。
-- **没有 HMR 与单插件热替换。** `reload` 卸载并重跑所有已启用插件；文件监听、热替换、撤销插件进程/文件副作用不在范围内。
+- **`reload` 重建所有已启用插件。** 没有单插件热替换；文件监听、热替换、撤销插件进程/文件副作用不提供。
 - **状态优先级。** 同时 disabled 且有依赖错误时显示 `blocked`（依赖原因先于 disabled）。
 - **管理面是宿主级信任。** 能写 `<home>/plugins` 或调用 `/api/plugins/install|remove` 的人拥有宿主级权力；API 的鉴权/loopback 是唯一边界。
 
 ## Dev Note
 
-清单是安装与注册契约，不是安全边界。平台把哈希、锁、事务、依赖错误与权限不一致做成可观察事实，而不是跳过或让宿主启动失败。构建脚本审批、签名/来源、HMR 与 OS 隔离仍是后续工作。
+清单是安装与注册契约，不是安全边界。平台把哈希、锁、事务、依赖错误与权限不一致做成可观察事实，而不是跳过或让宿主启动失败。构建脚本永不执行，tarball 不验证签名，插件代码运行在宿主进程。

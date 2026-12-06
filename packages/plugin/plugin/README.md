@@ -17,7 +17,7 @@ English | [中文](README.zh.md)
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -137,17 +137,17 @@ Depends on what the plugins register; extra tool schemas enter every request.
 
 Depends on what a plugin registers; enabling/disabling plugins can change later tool declarations.
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **Arbitrary code, no OS sandbox.** Plugins run in the host process with a scoped context; they can still use dynamic import/eval and anything the host process can. Permissions constrain registration points, not filesystem/network/process access.
 - **No build scripts, signature or provenance.** `npm pack --ignore-scripts` never executes lifecycle scripts; tarballs are not signature-verified, registry auth/proxy come from npm's own configuration, and plugin code remains host-process arbitrary code.
 - **Permission checks cover registration points.** A service registered indirectly inside a component passed through `ctx.use` is not re-checked by this package; async registration after scope close is rejected rather than reconciled.
 - **Dependencies point to plugin packages only.** The graph knows name/version and its documented range subset, not peer dependencies or engine compatibility.
 - **Version ranges are a subset.** `||`, hyphen ranges and wildcards such as `1.x` are not supported; a pre-release suffix parses but is ignored in comparisons.
-- **No HMR and no single-plugin swap.** `reload` unloads and re-runs every enabled plugin; file watching, hot replacement and undoing process/file side effects are out of scope.
+- **`reload` rebuilds every enabled plugin.** There is no single-plugin hot swap; file watching, hot replacement and undoing process/file side effects are not provided.
 - **Status precedence.** A plugin that is both disabled and has a dependency error shows `blocked` (dependency cause before `disabled`).
 - **Host-level trust for management.** Anyone who can write `<home>/plugins` or call `/api/plugins/install|remove` has host-level power; the API's auth/loopback guard is the only boundary.
 
 ## Dev Note
 
-The manifest is an installation and registration contract, not a security boundary. The platform deliberately makes hashes, lockfile, transactions, dependency errors and permission mismatches observable facts instead of skipping them or failing host startup. Build-script approval, signatures/provenance, HMR and OS-level confinement remain future work.
+The manifest is an installation and registration contract, not a security boundary. The platform deliberately makes hashes, lockfile, transactions, dependency errors and permission mismatches observable facts instead of skipping them or failing host startup. Build scripts are never executed, tarballs are not signature-verified, and plugin code runs in the host process.

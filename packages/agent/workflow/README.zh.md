@@ -17,7 +17,7 @@ kind: "package-reference"
 - [Understand the implementation](#understand-the-implementation)
 - [Further Exploration](#further-exploration)
 - [Model Experience](#model-experience)
-- [Known Limitations and Deferred Work](#known-limitations-and-deferred-work)
+- [Known Limitations](#known-limitations)
 - [Dev Note](#dev-note)
 
 -----
@@ -110,15 +110,14 @@ const outcome = await runWorkflowScript(script, {
 
 无直接影响：工具只加一个 schema 与末尾结果，不把 workflow 状态注入 system prompt。
 
-## Known Limitations and Deferred Work
+## Known Limitations
 
 - **子进程不是 OS 沙箱。** 它以同一用户运行，继承环境变量与正常文件/网络权限；vm/context 只挡脚本语言面，不能当安全边界。
 - **脚本原文是审批单位。** 请求用 `kind:'command'` 携带整段脚本，provider 只能整段放行/拒绝，不能逐个 `agent()` 审阅。
-- **工具层还没有用户取消通道。** 引擎接受 `AbortSignal`，但工具调用链未暴露取消；目前只有整体超时会取消。
-- **上限是引擎默认值，未走 profile 配置。** 并发/总量/item/时间选项属于 `runWorkflowScript`/`mountWorkflowTool`，尚未经 `bundle/tools` 暴露。
-- **没有持久化、后台运行、嵌套 workflow 或重连。** 一次运行只活在一次工具调用里，重启即丢。
+- **工具调用链不暴露取消。** 引擎接受 `AbortSignal`，工具包装没有取消输入；整体超时会取消运行。
+- **上限是每次调用的选项。** 并发/总量/item/时间由 `runWorkflowScript`/`mountWorkflowTool` 传入，默认值见上表。
 - **没有 OS 隔离或环境清理。** 若脚本逃出 vm（vm 不保证挡得住），子进程继承的密钥可达。
 
 ## Dev Note
 
-宿主拥有编排与上限；子进程只负责脚本执行与五个 RPC。OS 隔离属于未来的 sandbox 集成，不在本包。
+宿主拥有编排与上限；子进程只负责脚本执行与五个 RPC。
