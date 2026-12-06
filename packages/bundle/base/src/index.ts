@@ -204,7 +204,7 @@ export interface Harness {
    * provider 配置的加载与 apply 诊断。
    *
    * 每条都带文件名与字段路径（例如
-   * `llm.json: providers.openai.models[0].id must be a non-empty string`）；
+   * `llm.json: providers.openai.baseURL must start with "http://" or "https://"`）；
    * 配置文件缺失时为空数组，配置坏掉时 harness 仍可用。
    */
   readonly llmWarnings: readonly string[]

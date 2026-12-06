@@ -3,8 +3,9 @@
  * 再按声明套上重试、fallback 与限流。
  *
  * 顺序固定为「读取配置 → 挂载描述符 → 逐 provider configure」：挂载只建立
- * 静态目录，配置里的 baseURL、密钥环境变量名与模型覆盖在 configure 时生效，
- * 因此同一个 provider 的目录能带上用户补的元数据。fallback 目标与限流配额在
+ * provider 身份与发现/能力钩子，配置里的 baseURL、密钥环境变量名与默认生成参数
+ * 在 configure 时生效；模型目录不在这里建立，只由 `ctx.llm.refreshModels()` 从
+ * 端点发现后填充。fallback 目标与限流配额在
  * 挂载前就按同一份配置算好：配额只建一次、所有调用共享，fallback 链只建一次、
  * 目标 provider 用同一份解析后的配置构建。
  *
