@@ -1,5 +1,5 @@
 ---
-description: "Local plugin platform: content-hashed artifacts, transactional install/upgrade/remove with a reproducible lockfile, dependency topology, and registration-point tool/service permission checks; bare .mjs files are dev-only."
+description: "Local plugin platform: content-hashed artifacts, npm registry install via npm pack --ignore-scripts, transactional install/upgrade/remove with a reproducible lockfile, recursive plugin dependencies, and registration-point tool/service permission checks."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/plugin` is the local plugin platform behind `ctx.plugins`. A plugin package is a content-hashed artifact: `<home>/plugins/<name>/plugin.json` declares name, version, entry, dependencies and `permissions.tools` / `permissions.services`; the loader verifies the hash, sorts by dependency topology, validates versions and enforces both permission lists at registration time. Installation, upgrade, downgrade and removal run as recoverable transactions (`plan → stage → verify → activate → commit`, with a write-ahead journal), and committed state is recorded in `<home>/plugins/plugins.lock.json`. Missing dependencies, unsatisfied versions, cycles, broken manifests, modified live files and declared-vs-registered mismatches all fail explicitly instead of being skipped. Bare `<home>/plugins/*.mjs` files are dev-only: they load for local development, never enter the lockfile, and cannot be installed or depended on.
+`@new-harness/plugin` is the local plugin platform behind `ctx.plugins`. A plugin package is a content-hashed artifact: `<home>/plugins/<name>/plugin.json` declares name, version, entry, dependencies and `permissions.tools` / `permissions.services`; the loader verifies the hash, sorts by dependency topology, validates versions and enforces both permission lists at registration time. Installation, upgrade, downgrade and removal run as recoverable transactions (`plan → stage → verify → activate → commit`, with a write-ahead journal), and committed state is recorded in `<home>/plugins/plugins.lock.json`. `installFromRegistry(spec)` fetches npm package tarballs through `npm pack --ignore-scripts`, recursively installs missing plugin dependencies, and feeds the same transaction. Missing dependencies, unsatisfied versions, cycles, broken manifests, modified live files and declared-vs-registered mismatches all fail explicitly instead of being skipped.
 
 ## Table of Contents
 
@@ -39,7 +39,6 @@ English | [中文](README.zh.md)
     beta/
       plugin.json
       index.mjs
-    dev-tool.mjs           # dev-only bare file; never installed/locked
   plugins.json             # { "disabled": ["beta"] }
   plugins/plugins.lock.json # committed artifacts + content hashes
 ```
@@ -62,7 +61,7 @@ English | [中文](README.zh.md)
 
 - `name` must equal the installed directory name; `version` is `MAJOR.MINOR.PATCH` (a pre-release suffix is accepted but ignored when comparing);
 - `entry` is a relative path inside the package, must end with `.mjs`/`.js`, and must not escape the package;
-- `dependencies` may only name other **installed plugin packages** (not dev files); supported ranges are `*`, an exact version, `^`, `~`, `>`/`>=`/`<`/`<=`, and space-separated AND; `||` and hyphen ranges are rejected;
+- `dependencies` may only name other **installed plugin packages**; supported ranges are `*`, an exact version, `^`, `~`, `>`/`>=`/`<`/`<=`, and space-separated AND; `||` and hyphen ranges are rejected;
 - `permissions.tools` and `permissions.services` are required (empty arrays are fine). Tool declarations are checked exactly at `ctx.tools.declare()`; service providers are checked at `ctx.provide`/`ctx.accessor`/`ctx.mixin`. A plugin cannot register outside its declaration.
 - Unknown fields fail the manifest: the top level only allows `name`, `version`, `entry`, `description`, `dependencies` and `permissions`; `permissions` only allows `tools` and `services`. A typo fails load/enable/install instead of continuing with empty permissions.
 
@@ -73,17 +72,18 @@ The entry module exports `apply(ctx, api)` (or a default function). `api.declare
 ```text
 new-harness plugins list [--json]
 new-harness plugins install <local-dir>
+new-harness plugins add <npm-spec>
 new-harness plugins remove <name>
 new-harness plugins enable <name>
 new-harness plugins disable <name>
 new-harness plugins reload <name>
 ```
 
-`--home` / `--profile` behave like other commands. The command only mounts rows and never opens a session. `install` runs the install transaction against a local directory: a new name is installed, the same name upgrades/downgrades to that artifact, and the live directory is never left half-written. `remove` runs the remove transaction; dependents become blocked on the rebuild. `enable`/`disable` update `plugins.json.disabled`; `reload` rebuilds every plugin in dependency order.
+`--home` / `--profile` behave like other commands. The command only mounts rows and never opens a session. `install` runs the install transaction against a local directory. `add` fetches an npm package spec through `npm pack <spec> --ignore-scripts`, extracts the tarball, installs missing plugin dependencies recursively, and then runs the same install transaction; npm resolves registry, tags, ranges, auth and proxy. `remove` runs the remove transaction; dependents become blocked on the rebuild. `enable`/`disable` update `plugins.json.disabled`; `reload` rebuilds every plugin in dependency order.
 
 ### API
 
-`GET /api/plugins` returns `{ plugins }` rows with `name`, `version`, `status`, `error`, `kind` (package/legacy), `description`, `dependencies`, `permissions`, `contentHash` and `source` (`installed`/`dev`); a status is one of `loaded`, `failed`, `disabled`, `blocked`. `POST /api/plugins/install { path }`, `POST /api/plugins/remove { name }`, plus the existing `/reload`, `/enable` and `/disable` (body `{ name }`). The Web plugin page exposes the same install/remove/enable/disable/reload actions. Install and remove still require a local directory path; there is no registry download.
+`GET /api/plugins` returns `{ plugins }` rows with `name`, `version`, `status`, `error`, `description`, `dependencies`, `permissions`, `contentHash` and `source` (`installed`/`dev`); a status is one of `loaded`, `failed`, `disabled`, `blocked`. `POST /api/plugins/install` accepts exactly one of `{ path }` (local directory) or `{ spec }` (npm spec); `POST /api/plugins/remove { name }`, plus the existing `/reload`, `/enable` and `/disable` (body `{ name }`). The Web plugin page exposes the same actions and a source selector for local path vs npm spec.
 
 ## Understand the implementation
 
@@ -95,7 +95,7 @@ Installation runs `planInstall()` first (read-only: install/upgrade/downgrade/re
 
 ### Discovery, dependencies and order
 
-The loader scans `plugins/`: a subdirectory with `plugin.json` is a package, a `.mjs`/`.js` file is a dev-only plugin, and other entries are ignored. For installed packages it re-computes the content hash and fails the row if the live files no longer match the lockfile. It collects every valid manifest, then validates dependencies: missing targets, unsatisfied ranges, disabled targets and self-dependencies become errors; a DFS detects cycles and marks every node in a cycle with `dependency cycle`; errors propagate to dependents (`blocked by dependency ...`). Load order is the dependency topology (dependencies first, ties by name), with dev-only files last, sorted by name. Every `load()` unloads the old instances and rebuilds the whole table.
+The loader scans `plugins/`: only a subdirectory with `plugin.json` is a plugin; every other entry is ignored. For installed packages it re-computes the content hash and fails the row if the live files no longer match the lockfile. It collects every valid manifest, then validates dependencies: missing targets, unsatisfied ranges, disabled targets and self-dependencies become errors; a DFS detects cycles and marks every node in a cycle with `dependency cycle`; errors propagate to dependents (`blocked by dependency ...`). Load order is the dependency topology (dependencies first, ties by name). Every `load()` unloads the old instances and rebuilds the whole table.
 
 ### Permissions
 
@@ -107,14 +107,15 @@ The context handed to a plugin is scoped and permission-checked at registration 
 - `enable(name)`: idempotent when already loaded; otherwise checks that dependencies are installed, satisfy their ranges, are not disabled and are loaded, then writes the disabled list and applies;
 - `disable(name)`: refuses when a loaded plugin package depends on it and lists the dependents; otherwise writes the disabled list and unloads;
 - `install(sourceDir)`: read-only plan, then the transaction above; same-name upgrades/downgrades are allowed, no-op for an identical artifact;
-- `remove(name)`: transactional remove of an installed package; dev files and dependents are not cascaded;
+- `installFromRegistry(spec)`: `npm pack spec --ignore-scripts` into a temp directory, extract and reject traversal/symlinks, recursively install missing plugin dependencies (cycle-detected), then run the same transaction; `installed` lists dependencies before the top-level plugin;
+- `remove(name)`: transactional remove of an installed package; dependents are not cascaded;
 - `reload(name)`: rebuilds all plugins in dependency order; there is no single-plugin hot swap.
 
 The disabled list in `plugins.json` and the plugin lockfile are both cross-process read-modify-write files protected by [`@new-harness/atomic-write`](../../util/atomic-write/README.md) locks and atomic replacement.
 
 ### Differences from DSH
 
-DSH's plugin-manager manages pnpm bundles in a profile, registry installs, dependency build scripts, signature/provenance and HMR. This package owns local artifacts under `<home>`: content hashes, a reproducible lockfile, transactional install/upgrade/remove and registration-point permission checks. It does not download from a registry, run package build scripts or sign artifacts.
+DSH's plugin-manager manages pnpm bundles in a profile, registry installs, dependency build scripts, signature/provenance and HMR. This package owns local artifacts under `<home>` and also fetches npm package specs through `npm pack --ignore-scripts`: content hashes, a reproducible lockfile, transactional install/upgrade/remove, recursive plugin dependencies and registration-point permission checks. It does not run package build scripts or verify signatures/provenance.
 
 ## Further Exploration
 
@@ -139,9 +140,9 @@ Depends on what a plugin registers; enabling/disabling plugins can change later 
 ## Known Limitations and Deferred Work
 
 - **Arbitrary code, no OS sandbox.** Plugins run in the host process with a scoped context; they can still use dynamic import/eval and anything the host process can. Permissions constrain registration points, not filesystem/network/process access.
-- **Not a package manager yet.** `install` accepts a local directory only — no registry, download, tarball, git, dependency build script, signature/provenance or transitive package resolution.
+- **No build scripts, signature or provenance.** `npm pack --ignore-scripts` never executes lifecycle scripts; tarballs are not signature-verified, registry auth/proxy come from npm's own configuration, and plugin code remains host-process arbitrary code.
 - **Permission checks cover registration points.** A service registered indirectly inside a component passed through `ctx.use` is not re-checked by this package; async registration after scope close is rejected rather than reconciled.
-- **Dependencies point to plugin packages only.** Dev-only files cannot be depended on; the graph knows name/version and its documented range subset, not peer dependencies or engine compatibility.
+- **Dependencies point to plugin packages only.** The graph knows name/version and its documented range subset, not peer dependencies or engine compatibility.
 - **Version ranges are a subset.** `||`, hyphen ranges and wildcards such as `1.x` are not supported; a pre-release suffix parses but is ignored in comparisons.
 - **No HMR and no single-plugin swap.** `reload` unloads and re-runs every enabled plugin; file watching, hot replacement and undoing process/file side effects are out of scope.
 - **Status precedence.** A plugin that is both disabled and has a dependency error shows `blocked` (dependency cause before `disabled`).
@@ -149,4 +150,4 @@ Depends on what a plugin registers; enabling/disabling plugins can change later 
 
 ## Dev Note
 
-The manifest is an installation and registration contract, not a security boundary. The platform deliberately makes hashes, lockfile, transactions, dependency errors and permission mismatches observable facts instead of skipping them or failing host startup. Registry installs, build-script approval, signatures, HMR and OS-level confinement remain future work.
+The manifest is an installation and registration contract, not a security boundary. The platform deliberately makes hashes, lockfile, transactions, dependency errors and permission mismatches observable facts instead of skipping them or failing host startup. Build-script approval, signatures/provenance, HMR and OS-level confinement remain future work.

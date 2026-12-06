@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/client-ui-extensions` holds `ExtensionsView`: the host's real plugin rows (name, version, kind, status, error, description, dependencies and optional declared tool permissions), plus install from a local directory, remove, reload and enable/disable. Data comes from `GET /api/plugins` through the `client-ui-core` runtime; install/remove call `/api/plugins/install|remove`. Failures are rendered inline and never turned into a success toast. It exports a lazy `ExtensionsView` and the `extensions` stage row.
+`@new-harness/client-ui-extensions` holds `ExtensionsView`: the host's real plugin rows (name, version, status, error, description, dependencies and optional declared tool permissions), plus install from a local directory, remove, reload and enable/disable. Data comes from `GET /api/plugins` through the `client-ui-core` runtime; install/remove call `/api/plugins/install|remove`. Failures are rendered inline and never turned into a success toast. It exports a lazy `ExtensionsView` and the `extensions` stage row.
 
 ## Table of Contents
 
@@ -37,7 +37,7 @@ The page's install field takes an absolute local directory. The host copies it t
 
 The package splits presentation from data: `ExtensionsPanel` takes rows, loading/error state and callbacks as props and owns only the install input and the two-step remove confirmation; `ExtensionsView` calls the `client-ui-core` runtime (`listPlugins`, `installPlugin`, `removePlugin`, `reloadPlugin`, `setPluginEnabled`) and maps each row to `plugin-view.ts`'s `PluginViewRow`. No component speaks HTTP directly, and the package has no demo data.
 
-The list keeps the previous real rows when a refresh fails and shows the read error above them. A row shows its status (`loaded` / `failed` / `disabled` / `blocked`) with the host's error text, its kind (`package` / `legacy`), its dependency ranges and, when the host reports them, the manifest's declared tool names. Legacy bare files have no manifest; the view says so instead of rendering an empty permission list. Only `package` rows get a remove action, because removing a legacy file is not a host operation.
+The list keeps the previous real rows when a refresh fails and shows the read error above them. A row shows its status (`loaded` / `failed` / `disabled` / `blocked`) with the host's error text, its dependency ranges and, when the host reports them, the manifest's declared tool names. Every plugin row is a removable installed package.
 
 `permissions.tools` is an installation-time contract — after `apply()` the host compares the declaration with the tools the plugin actually registered — not a sandbox. The UI labels it “声明（安装契约，不是安全边界）” and never claims the plugin is limited to those tools. When the host does not report permissions, the row says so explicitly rather than guessing.
 

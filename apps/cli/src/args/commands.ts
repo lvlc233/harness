@@ -741,7 +741,7 @@ export function parseTasks(rest: readonly string[]): TasksArgs {
  * @returns plugins 参数。
  */
 export function parsePlugins(rest: readonly string[]): PluginsArgs {
-  const actions = ['list', 'install', 'remove', 'enable', 'disable', 'reload'] as const
+  const actions = ['list', 'install', 'add', 'remove', 'enable', 'disable', 'reload'] as const
   let action: PluginsArgs['action'] = 'list'
   let target: string | undefined
   let json = false

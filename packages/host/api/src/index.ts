@@ -853,7 +853,6 @@ function decodePathSegment(raw: string): string | undefined {
     version?: string
     status?: string
     error?: string
-    kind?: string
     description?: string
     dependencies?: Readonly<Record<string, string>>
     /** 清单声明的工具/服务权限；只是声明，不是安全边界。 */
@@ -861,13 +860,15 @@ function decodePathSegment(raw: string): string | undefined {
       readonly tools: readonly string[]
       readonly services?: readonly string[]
     }
-    /** 已安装工件的内容哈希；dev/legacy 省略。 */
+    /** 已安装工件的内容哈希；dev 省略。 */
     contentHash?: string
-    /** 来源：经事务安装进锁文件，或手工放置的 dev 副本/legacy 文件。 */
+    /** 来源：经事务安装进锁文件，或手工放置的 dev 副本。 */
     source?: 'installed' | 'dev'
   }[]
-  /** 从本地目录安装插件包；提供时启用 `POST /api/plugins/install`。 */
+  /** 从本地目录安装插件包；提供时启用 `POST /api/plugins/install` 的 `path`。 */
   readonly installPlugin?: (path: string) => Promise<unknown>
+  /** 从 npm registry 安装插件 spec；提供时启用 `POST /api/plugins/install` 的 `spec`。 */
+  readonly installPluginSpec?: (spec: string) => Promise<unknown>
   /** 删除一个已安装的插件包；提供时启用 `POST /api/plugins/remove`。 */
   readonly removePlugin?: (name: string) => Promise<unknown>
   /** 按会话 id 取已打开的 harness；提供时启用 `x-session-id` 路由。 */
@@ -1989,14 +1990,40 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           }
           return
         }
-        if (request.method === 'POST' && url.pathname === '/api/plugins/install' && options.installPlugin !== undefined) {
+        if (
+          request.method === 'POST'
+          && url.pathname === '/api/plugins/install'
+          && (options.installPlugin !== undefined || options.installPluginSpec !== undefined)
+        ) {
           try {
-            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { path?: unknown }
-            if (typeof parsed.path !== 'string' || parsed.path.trim() === '') {
-              json(response, 400, { error: 'path must be a non-empty string' })
+            const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { path?: unknown; spec?: unknown }
+            const hasPath = parsed.path !== undefined
+            const hasSpec = parsed.spec !== undefined
+            if (hasPath === hasSpec) {
+              json(response, 400, { error: 'provide exactly one of path or spec' })
               return
             }
-            json(response, 200, { plugin: await options.installPlugin(parsed.path) })
+            if (hasPath) {
+              if (options.installPlugin === undefined) {
+                json(response, 400, { error: 'path install is not available' })
+                return
+              }
+              if (typeof parsed.path !== 'string' || parsed.path.trim() === '') {
+                json(response, 400, { error: 'path must be a non-empty string' })
+                return
+              }
+              json(response, 200, { plugin: await options.installPlugin(parsed.path) })
+              return
+            }
+            if (options.installPluginSpec === undefined) {
+              json(response, 400, { error: 'registry install is not available' })
+              return
+            }
+            if (typeof parsed.spec !== 'string' || parsed.spec.trim() === '') {
+              json(response, 400, { error: 'spec must be a non-empty string' })
+              return
+            }
+            json(response, 200, { plugin: await options.installPluginSpec(parsed.spec) })
           } catch (error) {
             json(response, 400, { error: error instanceof Error ? error.message : String(error) })
           }

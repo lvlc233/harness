@@ -48,8 +48,17 @@ export interface PluginManifest {
 /** 解析后的版本号（忽略预发布后缀）。 */
 export type Semver = readonly [number, number, number]
 
-/** 插件名与目录名的合法形状。 */
-const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+/** 插件名与目录名的合法形状：普通名或 `@scope/name`。 */
+const PLUGIN_NAME_PATTERN = /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/**
+ * 判断一个名字是否是合法的插件名（普通名或 npm 风格的 `@scope/name`）。
+ * @param name - 待判定的名字。
+ * @returns 合法时为 true。
+ */
+export function isPluginName(name: string): boolean {
+  return PLUGIN_NAME_PATTERN.test(name)
+}
 
 /** 入口扩展名。 */
 const ENTRY_EXTENSIONS = ['.mjs', '.js']
@@ -179,8 +188,8 @@ export function validateManifest(raw: unknown, directoryName: string): PluginMan
     }
   }
   const name = record.name
-  if (typeof name !== 'string' || !NAME_PATTERN.test(name)) {
-    throw new Error('plugin.json: "name" must be a non-empty name matching [A-Za-z0-9][A-Za-z0-9._-]*')
+  if (typeof name !== 'string' || !isPluginName(name)) {
+    throw new Error('plugin.json: "name" must be a non-empty name matching [@scope/]name ([A-Za-z0-9][A-Za-z0-9._-]*)')
   }
   if (name !== directoryName) {
     throw new Error(`plugin.json: "name" is "${name}" but the package directory is "${directoryName}"`)
@@ -209,7 +218,7 @@ export function validateManifest(raw: unknown, directoryName: string): PluginMan
       throw new Error('plugin.json: "dependencies" must be an object of plugin name to version range')
     }
     for (const [dependency, range] of Object.entries(record.dependencies as Record<string, unknown>)) {
-      if (!NAME_PATTERN.test(dependency)) {
+      if (!isPluginName(dependency)) {
         throw new Error(`plugin.json: dependency name "${dependency}" is invalid`)
       }
       if (typeof range !== 'string' || !isValidRange(range)) {

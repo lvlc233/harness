@@ -1152,9 +1152,6 @@ export async function stopSubagent(childId: string): Promise<boolean> {
   return body.stopped === true
 }
 
-/** 插件来源：带 `plugin.json` 的包目录，或旧的裸 `.mjs` 文件。 */
-export type PluginKind = 'package' | 'legacy'
-
 /** 插件运行时状态；`blocked` 表示依赖不满足而没有执行。 */
 export type PluginStatus = 'loaded' | 'failed' | 'disabled' | 'blocked'
 
@@ -1176,17 +1173,15 @@ export interface PluginRow {
   readonly status?: PluginStatus
   /** 加载/依赖/权限失败的原因。 */
   readonly error?: string
-  /** 来源：带清单的包或旧裸文件。 */
-  readonly kind?: PluginKind
   /** 清单描述。 */
   readonly description?: string
   /** 依赖声明（name → 版本范围）。 */
   readonly dependencies?: Readonly<Record<string, string>>
   /** 清单的工具/服务权限声明；后端未上报时省略。 */
   readonly permissions?: PluginPermissionDeclaration
-  /** 已安装工件的内容哈希；dev/legacy 省略。 */
+  /** 已安装工件的内容哈希；dev 省略。 */
   readonly contentHash?: string
-  /** 来源：经事务安装进锁文件，或手工放置的 dev 副本/legacy 文件。 */
+  /** 来源：经事务安装进锁文件，或手工放置的 dev 副本。 */
   readonly source?: 'installed' | 'dev'
 }
 
@@ -1217,7 +1212,6 @@ function parsePluginRow(value: unknown): PluginRow {
       ? { status: record.status }
       : {}),
     ...(typeof record.error === 'string' && record.error !== '' ? { error: record.error } : {}),
-    ...(record.kind === 'package' || record.kind === 'legacy' ? { kind: record.kind } : {}),
     ...(typeof record.description === 'string' && record.description !== '' ? { description: record.description } : {}),
     ...(dependencies !== null && typeof dependencies === 'object' && !Array.isArray(dependencies)
       ? { dependencies: dependencies as Record<string, string> }
@@ -1262,6 +1256,16 @@ export async function installPlugin(path: string): Promise<void> {
   const trimmed = path.trim()
   if (trimmed === '') throw new Error('安装插件需要本地目录路径。')
   await pluginAction('install', { path: trimmed })
+}
+
+/**
+ * 从 npm registry 安装插件：`POST /api/plugins/install`（body `{ spec }`）。
+ * @param spec - npm 包名/版本范围，例如 `@scope/plugin@1.2.0`。
+ */
+export async function installPluginSpec(spec: string): Promise<void> {
+  const trimmed = spec.trim()
+  if (trimmed === '') throw new Error('从 registry 安装插件需要 package spec。')
+  await pluginAction('install', { spec: trimmed })
 }
 
 /**
@@ -1546,7 +1550,7 @@ export async function readHarnessSession(id: string, signal?: AbortSignal): Prom
     if (!isHistoryTurn(turn)) throw new Error('本地 Harness 服务返回的轮次形状不完整。')
     return turn
   })
-  const views = runsFromTurns(id, turns, { model: defaultModel })
+  const views = runsFromTurns(id, turns)
 
   for (const view of views) {
     runs.set(view.id, {
@@ -1744,10 +1748,11 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
   }
   if (name === 'tool') {
     state.tools += 1
-    // 后端带上 record 的 callId/参数；老服务端没有时按顺序兜底。
-    const callId = typeof payload.callId === 'string' && payload.callId !== ''
-      ? payload.callId
-      : `call-${state.tools}`
+    // 当前服务端必须带 record 的 callId；缺失是协议错误，不按顺序猜。
+    if (typeof payload.callId !== 'string' || payload.callId === '') {
+      throw new Error('tool event is missing callId')
+    }
+    const callId = payload.callId
     state.openTools.push(callId)
     const toolName = typeof payload.name === 'string' && payload.name !== '' ? payload.name : '工具调用'
     return {
@@ -1758,13 +1763,13 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
     }
   }
   if (name === 'tool-result') {
-    // 有 callId 时直接配对；老服务端没带 id，按发起顺序（FIFO）兜底。
-    const known = typeof payload.callId === 'string' && payload.callId !== ''
-    const callId = known ? payload.callId as string : state.openTools.shift() ?? `call-${++state.tools}`
-    if (known) {
-      const pending = state.openTools.indexOf(callId)
-      if (pending >= 0) state.openTools.splice(pending, 1)
+    // 当前服务端必须带 callId；缺失是协议错误，不按 FIFO 猜。
+    if (typeof payload.callId !== 'string' || payload.callId === '') {
+      throw new Error('tool-result event is missing callId')
     }
+    const callId = payload.callId
+    const pending = state.openTools.indexOf(callId)
+    if (pending >= 0) state.openTools.splice(pending, 1)
     // 工具返回的图片引用：与历史回放用同一个还原函数，卡片据此渲染缩略图。
     const attachments = attachmentsFromBlocks(payload.blocks)
     return {
@@ -1777,7 +1782,7 @@ function pageEventOf(name: string, payload: Record<string, unknown>, state: Stre
   }
   if (name === 'assistant-blocks') {
     // 模型回复里的图片引用：与历史回放用同一个还原函数，挂在当前 assistant
-    // 气泡上；没有可渲染附件时返回 null（老服务端不会发这个事件）。
+    // 气泡上；没有可渲染附件时返回 null。
     const attachments = attachmentsFromBlocks(payload.blocks)
     return attachments.length === 0 ? null : { type: 'assistant-attachments', attachments }
   }

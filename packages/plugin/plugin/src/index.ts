@@ -13,7 +13,8 @@
  * @module @new-harness/plugin
  */
 
-import { readdir, stat } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Service } from 'cordis'
@@ -21,11 +22,13 @@ import type { Context, Fiber } from 'cordis'
 import type { ToolDefinition } from '@new-harness/tools'
 import type { Agent } from '@new-harness/agent'
 import { scopeOf } from '@new-harness/scope'
-import { computeContentHash } from './artifact.ts'
+import { computeContentHash, readArtifact } from './artifact.ts'
 import { readPackageManifest, satisfiesRange } from './manifest.ts'
 import type { PluginManifest, PluginPermissions } from './manifest.ts'
 import { mutateDisabledList, readDisabledList, readPluginLockFile } from './lockfile.ts'
 import type { LockedPlugin } from './lockfile.ts'
+import { extractPluginTarball, fetchRegistryTarball, parseRegistrySpec } from './registry.ts'
+import type { RegistryFetchOptions } from './registry.ts'
 import {
   executeInstall,
   executeRemove,
@@ -38,6 +41,7 @@ export * from './manifest.ts'
 export * from './artifact.ts'
 export * from './lockfile.ts'
 export * from './transaction.ts'
+export * from './registry.ts'
 
 /**
  * 插件作用域里改由 scope fiber 承载的 ctx 成员。
@@ -78,9 +82,6 @@ export type PluginApply = (ctx: Context, api: PluginApi) => void | Promise<void>
 /** 插件状态；`blocked` 表示依赖不满足而没有尝试执行。 */
 export type PluginStatus = 'loaded' | 'failed' | 'disabled' | 'blocked'
 
-/** 插件来源：带清单的包目录，或旧的裸文件。 */
-export type PluginKind = 'package' | 'legacy'
-
 /** 插件工件的管理来源：经事务安装并记入锁文件，或直接放在 live 目录的 dev 副本。 */
 export type PluginSource = 'installed' | 'dev'
 
@@ -90,28 +91,42 @@ export interface PluginInfo {
   readonly name: string
   /** 入口绝对路径。 */
   readonly path: string
-  /** 清单/模块声明的版本。 */
+  /** 清单声明的版本。 */
   readonly version?: string
   /** 当前状态。 */
   readonly status?: PluginStatus
   /** 加载、依赖、权限或完整性失败时的错误信息。 */
   readonly error?: string
-  /** 来源。 */
-  readonly kind?: PluginKind
   /** 清单描述。 */
   readonly description?: string
-  /** 依赖声明（name → 范围）；legacy 插件省略。 */
+  /** 依赖声明（name → 范围）。 */
   readonly dependencies?: Readonly<Record<string, string>>
   /**
-   * 清单 `permissions` 的声明；legacy 插件省略。
+   * 清单 `permissions` 的声明。
    *
    * 只用于展示声明与加载期“声明 vs 实际注册”的比对，不是安全边界。
    */
   readonly permissions?: PluginPermissions
-  /** 已安装工件的内锁文件内容哈希；dev 副本与 legacy 插件省略。 */
+  /** 已安装工件的内锁文件内容哈希；dev 副本省略。 */
   readonly contentHash?: string
-  /** `installed` 表示经安装事务进锁文件，`dev` 表示手工放置的目录或 legacy 文件。 */
+  /** registry 安装时锁文件记录的 npm spec；本地目录安装与 dev 副本省略。 */
+  readonly spec?: string
+  /** `installed` 表示经安装事务进锁文件，`dev` 表示手工放置的目录。 */
   readonly source?: PluginSource
+}
+
+/** `installFromRegistry()` 的选项。 */
+export interface RegistryInstallOptions extends RegistryFetchOptions {
+  /** 覆盖已安装版本；缺省 true，registry 安装按 npm 解析出的版本更新。 */
+  readonly replace?: boolean
+}
+
+/** 一次 registry 安装的结果。 */
+export interface RegistryInstallResult {
+  /** 顶层插件的加载状态。 */
+  readonly plugin: PluginInfo
+  /** 本次实际安装/升级的插件，依赖在前、顶层在后；已满足或同工件 noop 不列入。 */
+  readonly installed: readonly PluginInfo[]
 }
 
 /**
@@ -128,13 +143,13 @@ export interface PluginInfo {
  * 服务只约束“不能多注册”。
  * @param ctx - 宿主 context。
  * @param name - 插件名，用作 fiber 标签。
- * @param permissions - 清单权限声明；legacy 传入 undefined 表示不约束。
+ * @param permissions - 清单权限声明。
  * @returns 作用域 fiber、插件用的 ctx、已注册工具与关闭函数。
  */
 async function createPluginScope(
   ctx: Context,
   name: string,
-  permissions: PluginPermissions | undefined,
+  permissions: PluginPermissions,
 ): Promise<{
   fiber: Fiber
   ctx: Context
@@ -152,14 +167,14 @@ async function createPluginScope(
       get: () => Reflect.get(scope, member, scope),
     })
   }
-  const declaredTools = permissions === undefined ? undefined : new Set(permissions.tools)
-  const declaredServices = permissions === undefined ? undefined : new Set(permissions.services)
+  const declaredTools = new Set(permissions.tools)
+  const declaredServices = new Set(permissions.services)
   let closed = false
   const assertOpen = (): void => {
     if (closed) throw new Error(`plugin "${name}" scope is closed; registration is no longer allowed`)
   }
   const assertToolDeclared = (tool: string): void => {
-    if (declaredTools === undefined || declaredTools.has(tool)) return
+    if (declaredTools.has(tool)) return
     // 注册点就失败；错误文本同时带上“声明了但还没注册”的工具，方便一次看清
     // 声明与实现的全部偏差。抛错前已注册的声明内工具由 catch 统一撤回。
     const missing = [...declaredTools].filter((name) => name !== tool && !registeredTools.has(name)).sort()
@@ -169,7 +184,7 @@ async function createPluginScope(
     throw new Error(`plugin "${name}" tool permissions mismatch (${parts.join('; ')})`)
   }
   const assertServiceDeclared = (service: string): void => {
-    if (declaredServices !== undefined && !declaredServices.has(service)) {
+    if (!declaredServices.has(service)) {
       throw new Error(`plugin "${name}" service permissions mismatch (provided but not declared: ${service})`)
     }
   }
@@ -231,41 +246,13 @@ async function createPluginScope(
   }
 }
 
-/** 插件文件扩展名（legacy 裸文件）。 */
-const EXTENSIONS = ['.mjs', '.js']
-
 /**
- * 加载并执行全部 legacy 裸文件插件（无清单、无依赖/权限校验）。
- * @param ctx - 插件使用的 context。
- * @param options - harness home。
- * @returns 每个插件的加载结果。
- */
-export async function loadPlugins(ctx: Context, options: { home: string }): Promise<readonly PluginInfo[]> {
-  const dir = join(options.home, 'plugins')
-  let names: string[]
-  try {
-    names = await readdir(dir)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Object.freeze([])
-    throw error
-  }
-  const infos: PluginInfo[] = []
-  for (const file of names.sort()) {
-    if (!EXTENSIONS.some((extension) => file.endsWith(extension))) continue
-    const name = file.slice(0, file.lastIndexOf('.'))
-    const applied = await applyEntry(ctx, options, name, join(dir, file), undefined)
-    infos.push(applied.info)
-  }
-  return Object.freeze(infos)
-}
-
-/**
- * 执行一个入口模块。
+ * 执行一个包入口模块。
  * @param ctx - 宿主 context。
  * @param options - harness home。
  * @param name - 插件名。
  * @param path - 入口绝对路径。
- * @param manifest - 包清单；legacy 时 undefined。
+ * @param manifest - 包清单。
  * @returns 加载结果与作用域登记。
  */
 async function applyEntry(
@@ -273,7 +260,7 @@ async function applyEntry(
   options: { home: string },
   name: string,
   path: string,
-  manifest: PluginManifest | undefined,
+  manifest: PluginManifest,
 ): Promise<{
   info: PluginInfo
   fiber?: Fiber
@@ -288,16 +275,14 @@ async function applyEntry(
     const module = await import(pathToFileURL(path).href + `?v=${Date.now()}`) as {
       apply?: unknown
       default?: unknown
-      version?: unknown
     }
-    const version = typeof module.version === 'string' ? module.version : undefined
     const apply = typeof module.apply === 'function'
       ? module.apply
       : typeof module.default === 'function' ? module.default : undefined
     if (apply === undefined) throw new Error('plugin does not export apply()')
     // 每个插件一个作用域 fiber：插件的 ctx.on/ctx.effect/ctx.provide 都挂在它下面，
     // 禁用或重载销毁 fiber 时一起撤回。插件自己 spawn 的进程撤销不了。
-    const scope = await createPluginScope(ctx, name, manifest?.permissions)
+    const scope = await createPluginScope(ctx, name, manifest.permissions)
     fiber = scope.fiber
     close = scope.close
     const pluginCtx = scope.ctx
@@ -312,23 +297,16 @@ async function applyEntry(
       },
     }
     const result = await (apply as PluginApply)(pluginCtx, api)
-    if (manifest !== undefined) {
-      assertToolPermissions(name, manifest, scope.registeredTools)
-      assertServicePermissions(name, manifest, scope.fiber)
-    }
+    assertToolPermissions(name, manifest, scope.registeredTools)
+    assertServicePermissions(name, manifest, scope.fiber)
     const info: PluginInfo = {
       name,
       path,
-      ...(manifest === undefined
-        ? (version === undefined ? {} : { version })
-        : {
-          version: manifest.version,
-          description: manifest.description,
-          dependencies: manifest.dependencies,
-          permissions: manifest.permissions,
-        }),
+      version: manifest.version,
+      description: manifest.description,
+      dependencies: manifest.dependencies,
+      permissions: manifest.permissions,
       status: 'loaded',
-      kind: manifest === undefined ? 'legacy' : 'package',
     }
     return {
       info,
@@ -347,15 +325,10 @@ async function applyEntry(
         path,
         status: 'failed',
         error: error instanceof Error ? error.message : String(error),
-        kind: manifest === undefined ? 'legacy' : 'package',
-        ...(manifest === undefined
-          ? {}
-          : {
-            version: manifest.version,
-            description: manifest.description,
-            dependencies: manifest.dependencies,
-            permissions: manifest.permissions,
-          }),
+        version: manifest.version,
+        description: manifest.description,
+        dependencies: manifest.dependencies,
+        permissions: manifest.permissions,
       },
       cleanups: [],
     }
@@ -427,7 +400,6 @@ interface LoadedPlugin {
 interface DiscoveredPlugin {
   readonly name: string
   readonly path: string
-  readonly kind: PluginKind
   readonly manifest?: PluginManifest
   readonly error?: string
 }
@@ -477,8 +449,7 @@ export class PluginHost extends Service {
     this.disabled = new Set(await readDisabledList(this.home))
     this.locked = new Map(Object.entries((await readPluginLockFile(this.home)).plugins))
     const discovered = await this.discover()
-    const packageEntries = discovered.filter((entry) => entry.kind === 'package')
-    const legacyEntries = discovered.filter((entry) => entry.kind === 'legacy')
+    const packageEntries = discovered
     const byName = new Map<string, DiscoveredPlugin>()
     for (const entry of packageEntries) byName.set(entry.name, entry)
     this.manifests = new Map(
@@ -594,10 +565,13 @@ export class PluginHost extends Service {
           dependencies: manifest.dependencies,
           permissions: manifest.permissions,
         }),
-        kind: 'package',
         ...(record === undefined
           ? { source: 'dev' as PluginSource }
-          : { contentHash: record.contentHash, source: 'installed' as PluginSource }),
+          : {
+            contentHash: record.contentHash,
+            source: 'installed' as PluginSource,
+            ...(record.spec === undefined ? {} : { spec: record.spec }),
+          }),
         ...(error !== undefined
           ? { status: (isBlockedError(error) ? 'blocked' : 'failed') as PluginStatus, error }
           : this.disabled.has(name)
@@ -616,7 +590,12 @@ export class PluginHost extends Service {
       }
       const applied = await applyEntry(this.ctx, { home: this.home }, name, join(entry.path, manifest.entry), manifest)
       this.loaded.set(name, {
-        info: { ...applied.info, source: info.source, ...(info.contentHash === undefined ? {} : { contentHash: info.contentHash }) },
+        info: {
+          ...applied.info,
+          source: info.source,
+          ...(info.contentHash === undefined ? {} : { contentHash: info.contentHash }),
+          ...(info.spec === undefined ? {} : { spec: info.spec }),
+        },
         ...(applied.dispose === undefined ? {} : { dispose: applied.dispose }),
         cleanups: applied.cleanups,
         ...(applied.fiber === undefined ? {} : { fiber: applied.fiber }),
@@ -631,12 +610,17 @@ export class PluginHost extends Service {
         info: {
           name: entry.name,
           path: entry.path,
-          kind: 'package',
           status: 'failed',
           error: entry.error ?? errors.get(entry.name) ?? 'invalid manifest',
           ...(record === undefined
             ? { source: 'dev' as PluginSource }
-            : { version: record.version, contentHash: record.contentHash, dependencies: record.dependencies, source: 'installed' as PluginSource }),
+            : {
+              version: record.version,
+              contentHash: record.contentHash,
+              dependencies: record.dependencies,
+              source: 'installed' as PluginSource,
+              ...(record.spec === undefined ? {} : { spec: record.spec }),
+            }),
         },
       })
     }
@@ -647,7 +631,6 @@ export class PluginHost extends Service {
         info: {
           name,
           path: join(this.pluginsDir, name),
-          kind: 'package',
           status: 'failed',
           error: `plugin "${name}" is recorded in plugins.lock.json but missing from "${this.pluginsDir}"`,
           version: record.version,
@@ -655,32 +638,6 @@ export class PluginHost extends Service {
           contentHash: record.contentHash,
           source: 'installed',
         },
-      })
-    }
-    for (const entry of legacyEntries.sort((left, right) => left.name.localeCompare(right.name))) {
-      if (packageEntries.some((candidate) => candidate.name === entry.name) || this.locked.has(entry.name)) {
-        this.loaded.set(entry.name, {
-          info: {
-            name: entry.name,
-            path: entry.path,
-            kind: 'legacy',
-            status: 'failed',
-            error: `legacy plugin "${entry.name}" collides with a plugin package of the same name; rename or remove one`,
-          },
-        })
-        continue
-      }
-      if (this.disabled.has(entry.name)) {
-        this.loaded.set(entry.name, { info: { name: entry.name, path: entry.path, kind: 'legacy', status: 'disabled' } })
-        continue
-      }
-      const applied = await applyEntry(this.ctx, { home: this.home }, entry.name, entry.path, undefined)
-      this.loaded.set(entry.name, {
-        info: { ...applied.info, source: 'dev' },
-        ...(applied.dispose === undefined ? {} : { dispose: applied.dispose }),
-        cleanups: applied.cleanups,
-        ...(applied.fiber === undefined ? {} : { fiber: applied.fiber }),
-        ...(applied.close === undefined ? {} : { close: applied.close }),
       })
     }
     return this.list()
@@ -769,18 +726,19 @@ export class PluginHost extends Service {
     if (entry.info.status === 'loaded') return entry.info
     const disabled = new Set(await readDisabledList(this.home))
     const manifest = this.manifests.get(name)
-    if (manifest !== undefined) {
-      for (const [dependency, range] of Object.entries(manifest.dependencies)) {
-        const target = this.manifests.get(dependency)
-        if (target === undefined) throw new Error(`cannot enable plugin "${name}": dependency "${dependency}" is not installed`)
-        if (disabled.has(dependency)) throw new Error(`cannot enable plugin "${name}": dependency "${dependency}" is disabled`)
-        if (!satisfiesRange(target.version, range)) {
-          throw new Error(`cannot enable plugin "${name}": requires "${dependency}" ${range}, but ${target.version} is installed`)
-        }
-        const loaded = this.loaded.get(dependency)
-        if (loaded?.info.status !== 'loaded') {
-          throw new Error(`cannot enable plugin "${name}": dependency "${dependency}" is not loaded (${loaded?.info.status ?? 'missing'})`)
-        }
+    if (manifest === undefined) {
+      throw new Error(`cannot enable plugin "${name}": its manifest is not available`)
+    }
+    for (const [dependency, range] of Object.entries(manifest.dependencies)) {
+      const target = this.manifests.get(dependency)
+      if (target === undefined) throw new Error(`cannot enable plugin "${name}": dependency "${dependency}" is not installed`)
+      if (disabled.has(dependency)) throw new Error(`cannot enable plugin "${name}": dependency "${dependency}" is disabled`)
+      if (!satisfiesRange(target.version, range)) {
+        throw new Error(`cannot enable plugin "${name}": requires "${dependency}" ${range}, but ${target.version} is installed`)
+      }
+      const loaded = this.loaded.get(dependency)
+      if (loaded?.info.status !== 'loaded') {
+        throw new Error(`cannot enable plugin "${name}": dependency "${dependency}" is not loaded (${loaded?.info.status ?? 'missing'})`)
       }
     }
     const record = this.locked.get(name)
@@ -853,6 +811,82 @@ export class PluginHost extends Service {
   }
 
   /**
+   * 从 npm registry 安装插件，并递归安装清单里缺失/版本不满足的插件依赖。
+   *
+   * registry、tag、range、auth 与 proxy 都交给 npm（`npm pack <spec>`）；平台只
+   * 解包、校验并复用本地安装事务。同名插件已满足依赖范围时依赖不重装；环会被
+   * 检测并报出路径。跨多个工件的安装不是整体原子事务：每个工件各自回滚，已装
+   * 好的依赖会保留（与 npm 行为一致）。
+   * @param spec - `name`、`name@version`、`name@range` 或 `@scope/name@...`。
+   * @param options - registry 地址、超时与是否覆盖已安装版本。
+   * @returns 顶层插件状态与本次实际安装的插件列表。
+   */
+  async installFromRegistry(spec: string, options: RegistryInstallOptions = {}): Promise<RegistryInstallResult> {
+    const root = parseRegistrySpec(spec)
+    const changed: string[] = []
+    await this.installRegistryNode(spec, options, [], changed)
+    const infos = await this.load()
+    return Object.freeze({
+      plugin: infoOf(infos, root.name),
+      installed: Object.freeze(changed.map((name) => infoOf(infos, name))),
+    })
+  }
+
+  /**
+   * 递归安装 registry 上的一个插件：先装依赖（缺失或版本不满足），再装自己。
+   * @param spec - 当前节点的 registry spec。
+   * @param options - 安装选项。
+   * @param stack - 当前递归链上的插件名，用于环检测。
+   * @param changed - 实际安装/升级的插件名，依赖在前。
+   */
+  private async installRegistryNode(
+    spec: string,
+    options: RegistryInstallOptions,
+    stack: readonly string[],
+    changed: string[],
+  ): Promise<void> {
+    const requested = parseRegistrySpec(spec)
+    if (stack.includes(requested.name)) {
+      throw new Error(`plugin dependency cycle: ${[...stack, requested.name].join(' -> ')}`)
+    }
+    const workDir = await mkdtemp(join(tmpdir(), 'harness-plugin-registry-'))
+    try {
+      const tarball = await fetchRegistryTarball(spec, workDir, options)
+      const sourceDir = await extractPluginTarball(tarball.tarballPath, join(workDir, 'unpacked'))
+      const artifact = await readArtifact(sourceDir)
+      if (artifact.name !== requested.name) {
+        throw new Error(`registry package "${requested.name}" contains plugin "${artifact.name}"`)
+      }
+      for (const [dependency, range] of Object.entries(artifact.dependencies)) {
+        if (dependency === artifact.name) {
+          throw new Error(`plugin dependency cycle: ${[...stack, artifact.name, dependency].join(' -> ')}`)
+        }
+        const installed = await this.liveManifest(dependency)
+        if (installed !== undefined && satisfiesRange(installed.version, range)) continue
+        if (stack.includes(dependency)) {
+          throw new Error(`plugin dependency cycle: ${[...stack, artifact.name, dependency].join(' -> ')}`)
+        }
+        await this.installRegistryNode(`${dependency}@${range}`, options, [...stack, artifact.name], changed)
+      }
+      const plan = await planInstallTransaction(this.home, sourceDir, {
+        replace: options.replace ?? true,
+        upsert: true,
+        provenance: {
+          spec,
+          ...(tarball.integrity === undefined ? {} : { integrity: tarball.integrity }),
+        },
+      })
+      // 同一工件已装好：noop 只复核完整性，不算本次安装。
+      if (plan.action === 'noop') return
+      if (plan.hadLive) await this.unload(artifact.name)
+      await executeInstall(this.home, plan)
+      changed.push(artifact.name)
+    } finally {
+      await rm(workDir, { recursive: true, force: true })
+    }
+  }
+
+  /**
    * 删除一个已安装的插件包；依赖方在随后重建时会明确失败。
    * @param name - 插件名。
    * @returns 是否删除了包。
@@ -891,6 +925,19 @@ export class PluginHost extends Service {
   }
 
   /**
+   * 读一个已安装（或 dev）插件的清单；目录或清单不可用时返回 undefined。
+   * @param name - 插件名。
+   * @returns 清单或 undefined。
+   */
+  private async liveManifest(name: string): Promise<PluginManifest | undefined> {
+    try {
+      return await readPackageManifest(join(this.pluginsDir, name), name)
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
    * 复核一个已安装工件与锁文件一致；不一致时拒绝启用/替换。
    * @param name - 插件名。
    * @param record - 锁文件条目。
@@ -915,7 +962,7 @@ export class PluginHost extends Service {
   }
 
   /**
-   * 发现插件目录中的包与 legacy 文件。
+   * 发现插件目录中的包；scoped 插件落在 `<plugins>/@scope/name/`。
    * @returns 候选列表。
    */
   private async discover(): Promise<DiscoveredPlugin[]> {
@@ -927,28 +974,32 @@ export class PluginHost extends Service {
       throw error
     }
     const discovered: DiscoveredPlugin[] = []
-    for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-      const path = join(this.pluginsDir, entry.name)
-      if (entry.isDirectory()) {
-        if (!(await pathExists(join(path, 'plugin.json')))) continue
-        try {
-          const manifest = await readPackageManifest(path, entry.name)
-          discovered.push({ name: entry.name, path, kind: 'package', manifest })
-        } catch (error) {
-          discovered.push({
-            name: entry.name,
-            path,
-            kind: 'package',
-            error: error instanceof Error ? error.message : String(error),
-          })
-        }
-      } else if (entry.isFile() && EXTENSIONS.some((extension) => entry.name.endsWith(extension))) {
-        discovered.push({
-          name: entry.name.slice(0, entry.name.lastIndexOf('.')),
-          path,
-          kind: 'legacy',
-        })
+    const readPackage = async (path: string, name: string): Promise<void> => {
+      if (!(await pathExists(join(path, 'plugin.json')))) return
+      try {
+        discovered.push({ name, path, manifest: await readPackageManifest(path, name) })
+      } catch (error) {
+        discovered.push({ name, path, error: error instanceof Error ? error.message : String(error) })
       }
+    }
+    for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+      if (!entry.isDirectory()) continue
+      const path = join(this.pluginsDir, entry.name)
+      if (entry.name.startsWith('@')) {
+        let children
+        try {
+          children = await readdir(path, { withFileTypes: true })
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+          throw error
+        }
+        for (const child of children.sort((left, right) => left.name.localeCompare(right.name))) {
+          if (!child.isDirectory()) continue
+          await readPackage(join(path, child.name), `${entry.name}/${child.name}`)
+        }
+        continue
+      }
+      await readPackage(path, entry.name)
     }
     return discovered
   }

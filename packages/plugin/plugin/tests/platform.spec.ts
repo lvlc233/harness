@@ -1,6 +1,6 @@
 /**
  * 插件平台内核契约：工件身份与锁文件复现、安装事务（失败/中断回滚、升级/
- * 降级/卸载）、锁完整性校验、运行时工具/服务权限边界与 legacy dev 隔离。
+ * 降级/卸载）、锁完整性校验、运行时工具/服务权限边界与裸文件隔离。
  *
  * 全部走真实 home 目录与真实入口 import；中断用事务内部注入点模拟进程被杀，
  * 恢复用新的 `load()` 触发，不 mock 文件操作。
@@ -401,32 +401,26 @@ test('6) 运行时权限：未声明的工具/服务不能注册，异步注册�
   }
 })
 
-test('7) legacy 裸 .mjs 只作 dev：可加载、不进安装与锁文件', async () => {
+test('7) 裸 .mjs 不是插件：不加载、不能安装、不进锁文件', async () => {
   const { home, ctx, host } = await boot()
   try {
     await mkdir(join(home, 'plugins'), { recursive: true })
     await writeFile(join(home, 'plugins', 'legacy.mjs'), entrySource(['legacy_tool']), 'utf8')
     await host.load()
-    const legacy = host.list().find((info) => info.name === 'legacy')
-    assert.equal(legacy?.status, 'loaded')
-    assert.equal(legacy?.kind, 'legacy')
-    assert.equal(legacy?.source, 'dev')
-    assert.equal(legacy?.contentHash, undefined)
+    assert.equal(host.list().length, 0)
     assert.equal(existsSync(join(home, 'plugins', 'plugins.lock.json')), false)
 
     await assert.rejects(
       () => host.install(join(home, 'plugins', 'legacy.mjs')),
-      /not a directory.*dev-only/,
+      /is not a directory/,
     )
-    assert.equal(await host.remove('legacy'), false)
     assert.equal(existsSync(join(home, 'plugins', 'legacy.mjs')), true)
 
     const source = join(home, 'src-alpha')
     await writePackage(source, { name: 'alpha' })
     await host.install(source)
     const lock = JSON.parse((await lockText(home))!) as { plugins: Record<string, unknown> }
-    assert.deepEqual(Object.keys(lock.plugins), ['alpha'], 'legacy files never enter the lock')
-    assert.equal(host.list().find((info) => info.name === 'legacy')?.status, 'loaded')
+    assert.deepEqual(Object.keys(lock.plugins), ['alpha'])
   } finally {
     await cleanup(ctx, home)
   }

@@ -31,8 +31,10 @@ export interface PluginInfoLike {
 export interface PluginHostLike {
   /** 列出插件。 */
   list(): readonly PluginInfoLike[]
-  /** 安装插件包。 */
+  /** 安装本地插件包。 */
   install(sourceDir: string): Promise<PluginInfoLike>
+  /** 从 npm registry 安装插件 spec。 */
+  installFromRegistry(spec: string): Promise<{ readonly plugin: PluginInfoLike }>
   /** 删除插件包。 */
   remove(name: string): Promise<boolean>
   /** 启用插件。 */

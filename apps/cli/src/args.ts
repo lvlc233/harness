@@ -204,9 +204,9 @@ export interface JobsArgs {
 /** 解析后的 plugins 参数。 */
 export interface PluginsArgs {
   readonly command: 'plugins'
-  /** 动作：list / install / remove / enable / disable / reload。 */
-  readonly action: 'list' | 'install' | 'remove' | 'enable' | 'disable' | 'reload'
-  /** install 的本地目录；其它动作的插件名。 */
+  /** 动作：list / install / add / remove / enable / disable / reload。 */
+  readonly action: 'list' | 'install' | 'add' | 'remove' | 'enable' | 'disable' | 'reload'
+  /** install 的本地目录 / add 的 registry spec；其它动作的插件名。 */
   readonly target?: string
   /** 打印结构化 JSON。 */
   readonly json: boolean
@@ -388,8 +388,8 @@ Commands:
   jobs [list] [--session <id>] [--json]  list background jobs recorded in a session log
   jobs output <id> [--offset <n>]  read retained output (live chat session only)
   jobs kill <id>      stop a job (live chat session only)
-  plugins [list|install|remove|enable|disable|reload] [target] [--json]
-                      manage local plugin packages in <home>/plugins
+  plugins [list|install|add|remove|enable|disable|reload] [target] [--json]
+                      manage local plugin packages; add installs a registry spec
   tasks [<id>] [--session <id>] [--json]  list durable tasks or one task's history from <home>/tasks
   search <query>      search saved sessions
   export <id>         export a saved session as Markdown

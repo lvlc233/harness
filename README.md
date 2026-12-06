@@ -175,7 +175,7 @@ export default function apply(api) {
 
 ### 扩展
 
-`<home>/plugins/<name>/plugin.json`（工件：name/version/entry/dependencies/permissions.tools/services）是内容哈希插件包；安装/升级/降级/删除走 `plan → stage → verify → activate → commit` 事务与 `<home>/plugins/plugins.lock.json`，崩溃可恢复，live 目录不会半安装。loader 校验内容哈希与依赖拓扑，缺依赖/环/版本不符/权限声明与实际注册不一致都在加载期失败；`permissions.tools` 在 `ctx.tools.declare` 处、`permissions.services` 在 `ctx.provide` 处强制。裸 `<home>/plugins/*.mjs` 仅 dev，不进锁、不能安装/被依赖。CLI `new-harness plugins list|install|remove|enable|disable|reload`；Web 扩展页提供同样的列表/安装/删除/启停/重载。仍是宿主进程任意代码、非 OS 沙箱；registry 下载/构建脚本/签名未做。另有 `mcp.json`（tools + resources）、`lsp.json`、skills、commands。
+`<home>/plugins/<name>/plugin.json`（工件：name/version/entry/dependencies/permissions.tools/services）是内容哈希插件包；安装/升级/降级/删除走 `plan → stage → verify → activate → commit` 事务与 `<home>/plugins/plugins.lock.json`，崩溃可恢复，live 目录不会半安装。`installFromRegistry(spec)` 通过 `npm pack <spec> --ignore-scripts` 获取 npm tarball，解包后递归安装插件依赖，再走同一事务；npm 负责 registry/tag/range/auth/proxy，不执行生命周期脚本。loader 校验内容哈希与依赖拓扑，缺依赖/环/版本不符/权限声明与实际注册不一致都在加载期失败；`permissions.tools` 在 `ctx.tools.declare` 处、`permissions.services` 在 `ctx.provide` 处强制。CLI `new-harness plugins list|install|add|remove|enable|disable|reload`（`add` 装 npm spec）；Web 扩展页提供同样的列表/本地或 registry 安装/删除/启停/重载。仍是宿主进程任意代码、非 OS 沙箱；构建脚本/签名/来源验证未做。另有 `mcp.json`（tools + resources）、`lsp.json`、skills、commands。
 
 ### 仍未完成
 
@@ -188,7 +188,7 @@ export default function apply(api) {
 
 ### 多 agent
 
-subagent 运行时（`ctx.subagents` + delegation provider）、delegate/team/`workflow_steps`（步骤式）与 `workflow`（脚本编排）工具、子会话持久化与 parent 元数据已接；`workflow` 在审批后把脚本放进独立子进程，宿主只通过受限 RPC 提供 `agent()/parallel()/pipeline()/phase()/log()`，并发 8 / 总量 32 / 单次 item 64 / 同步片 5s / 整体 120s 硬上限，超时或取消 SIGKILL 子进程并中断已启动 subagent。子进程不是 OS 沙箱：同用户、继承环境、文件/网络未隔离；审批与宿主上限才是控制。新工作台右侧面板有子代理页（Agent 树、停止）。另有兄弟/广播消息通道：`ctx.agentMessages` 与 `agent_send`/`agent_broadcast`/`agent_inbox`，只允许父子或同父兄弟，消息写入 per-agent 持久 inbox 并镜像 `agent/message` 审计事件，不自动唤醒模型。轨迹页用 `GET /api/trace` 展示 turn→step 的耗时、状态与工具 span。
+subagent 运行时（`ctx.subagents` + delegation provider）、delegate/team 与 `workflow`（脚本编排）工具、子会话持久化与 parent 元数据已接；`workflow` 在审批后把脚本放进独立子进程，宿主只通过受限 RPC 提供 `agent()/parallel()/pipeline()/phase()/log()`，并发 8 / 总量 32 / 单次 item 64 / 同步片 5s / 整体 120s 硬上限，超时或取消 SIGKILL 子进程并中断已启动 subagent。子进程不是 OS 沙箱：同用户、继承环境、文件/网络未隔离；审批与宿主上限才是控制。新工作台右侧面板有子代理页（Agent 树、停止）。另有兄弟/广播消息通道：`ctx.agentMessages` 与 `agent_send`/`agent_broadcast`/`agent_inbox`，只允许父子或同父兄弟，消息写入 per-agent 持久 inbox 并镜像 `agent/message` 审计事件，不自动唤醒模型。轨迹页用 `GET /api/trace` 展示 turn→step 的耗时、状态与工具 span。
 
 ### 目录约定
 

@@ -378,24 +378,6 @@ test('install copies a local directory, refuses duplicates, and remove does not 
   })
 })
 
-test('legacy bare .mjs files load but cannot be managed with remove', async () => {
-  const home = await makeHome()
-  await mkdir(join(home, 'plugins'), { recursive: true })
-  await writeFile(join(home, 'plugins', 'legacy.mjs'), entrySource(['legacy_tool']))
-
-  await withHost(home, async (host, ctx) => {
-    await host.load()
-    const row = rowOf(host, 'legacy')
-    assert.equal(row.kind, 'legacy')
-    assert.equal(row.status, 'loaded')
-    assert.deepEqual(toolNames(ctx), ['legacy_tool'])
-
-    assert.equal(await host.remove('legacy'), false)
-    assert.ok(existsSync(join(home, 'plugins', 'legacy.mjs')), 'remove must not delete a legacy file')
-    assert.equal(rowOf(host, 'legacy').status, 'loaded')
-  })
-})
-
 function runCli(home: string, ...args: string[]) {
   return spawnSync(
     process.execPath,
@@ -411,20 +393,19 @@ test('CLI manages the real home: list, disable, enable, reload', async () => {
 
     const list = runCli(home, 'list')
     assert.equal(list.status, 0)
-    assert.match(list.stdout, /a@1\.0\.0\s+loaded\s+package/)
+    assert.match(list.stdout, /a@1\.0\.0\s+loaded/)
 
     const listJson = runCli(home, 'list', '--json')
     assert.equal(listJson.status, 0)
-    const parsed = JSON.parse(listJson.stdout) as { plugins: Array<{ name: string; status: string; kind: string }> }
+    const parsed = JSON.parse(listJson.stdout) as { plugins: Array<{ name: string; status: string }> }
     assert.equal(parsed.plugins[0]?.name, 'a')
     assert.equal(parsed.plugins[0]?.status, 'loaded')
-    assert.equal(parsed.plugins[0]?.kind, 'package')
 
     const disable = runCli(home, 'disable', 'a')
     assert.equal(disable.status, 0)
     assert.match(disable.stdout, /disabled a/)
     assert.deepEqual(await disabledList(home), ['a'])
-    assert.match(runCli(home, 'list').stdout, /a@1\.0\.0\s+disabled\s+package/)
+    assert.match(runCli(home, 'list').stdout, /a@1\.0\.0\s+disabled/)
 
     const enable = runCli(home, 'enable', 'a')
     assert.equal(enable.status, 0)
@@ -498,7 +479,7 @@ async function withWebHost(home: string, run: (baseUrl: string) => Promise<void>
   }
 }
 
-test('HTTP GET /api/plugins reports kind, description and dependencies of loaded packages', async () => {
+test('HTTP GET /api/plugins reports description and dependencies of loaded packages', async () => {
   const home = await makeHome()
   try {
     await writePlugin(home, 'a', baseManifest('a', { description: 'alpha description' }))
@@ -517,11 +498,9 @@ test('HTTP GET /api/plugins reports kind, description and dependencies of loaded
       const a = plugins.find((plugin) => plugin.name === 'a')
       const b = plugins.find((plugin) => plugin.name === 'b')
       assert.ok(a && b)
-      assert.equal(a.kind, 'package')
       assert.equal(a.description, 'alpha description')
       assert.deepEqual(a.dependencies, {})
       assert.equal(a.status, 'loaded')
-      assert.equal(b.kind, 'package')
       assert.equal(b.description, 'beta description')
       assert.deepEqual(b.dependencies, { a: '^1.0.0' })
     })
@@ -549,7 +528,7 @@ test('HTTP install/remove use real directories and reject malformed bodies', asy
 
       const badInstall = await postJson(`${baseUrl}/api/plugins/install`, {})
       assert.equal(badInstall.status, 400)
-      assert.match(String(badInstall.body.error), /path must be a non-empty string/)
+      assert.match(String(badInstall.body.error), /provide exactly one of path or spec/)
 
       const remove = await postJson(`${baseUrl}/api/plugins/remove`, { name: 'http-installed' })
       assert.equal(remove.status, 200)

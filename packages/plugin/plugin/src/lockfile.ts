@@ -29,6 +29,10 @@ export interface LockedPlugin {
   readonly entry: string
   /** 安装时的依赖声明。 */
   readonly dependencies: Readonly<Record<string, string>>
+  /** registry 安装时使用的 npm spec；本地目录安装省略。 */
+  readonly spec?: string
+  /** registry 安装时 npm 报告的 SRI（`sha512-...`）；拿不到时省略。 */
+  readonly integrity?: string
 }
 
 /** `<home>/plugins/plugins.lock.json` 的内容。 */
@@ -92,11 +96,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 function readLockedPlugin(name: string, raw: unknown): LockedPlugin {
   if (!isRecord(raw)) throw new Error(`plugins.lock.json: plugin "${name}" must be an object`)
-  const known = new Set(['version', 'contentHash', 'entry', 'dependencies'])
+  const known = new Set(['version', 'contentHash', 'entry', 'dependencies', 'spec', 'integrity'])
   for (const key of Object.keys(raw)) {
     if (!known.has(key)) throw new Error(`plugins.lock.json: plugin "${name}" has unknown field "${key}"`)
   }
-  const { version, contentHash, entry, dependencies } = raw
+  const { version, contentHash, entry, dependencies, spec, integrity } = raw
   if (typeof version !== 'string' || version.trim() === '') {
     throw new Error(`plugins.lock.json: plugin "${name}" has an invalid version`)
   }
@@ -105,6 +109,12 @@ function readLockedPlugin(name: string, raw: unknown): LockedPlugin {
   }
   if (typeof entry !== 'string' || entry.trim() === '') {
     throw new Error(`plugins.lock.json: plugin "${name}" has an invalid entry`)
+  }
+  if (spec !== undefined && (typeof spec !== 'string' || spec.trim() === '')) {
+    throw new Error(`plugins.lock.json: plugin "${name}" has an invalid spec`)
+  }
+  if (integrity !== undefined && (typeof integrity !== 'string' || integrity.trim() === '')) {
+    throw new Error(`plugins.lock.json: plugin "${name}" has an invalid integrity`)
   }
   const declaredDependencies: Record<string, string> = {}
   if (!isRecord(dependencies)) {
@@ -121,6 +131,8 @@ function readLockedPlugin(name: string, raw: unknown): LockedPlugin {
     contentHash,
     entry,
     dependencies: Object.freeze(declaredDependencies),
+    ...(spec === undefined ? {} : { spec }),
+    ...(integrity === undefined ? {} : { integrity }),
   })
 }
 
@@ -183,6 +195,8 @@ export function serializePluginLockFile(lock: PluginLockFile): string {
       contentHash: entry.contentHash,
       entry: entry.entry,
       dependencies,
+      ...(entry.spec === undefined ? {} : { spec: entry.spec }),
+      ...(entry.integrity === undefined ? {} : { integrity: entry.integrity }),
     }
   }
   return `${JSON.stringify({ schemaVersion: PLUGIN_LOCK_SCHEMA_VERSION, plugins }, null, 2)}\n`

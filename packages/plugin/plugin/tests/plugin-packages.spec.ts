@@ -1,6 +1,6 @@
 /**
  * 插件包管理契约：依赖拓扑、缺失/版本/禁用/环错误、工具权限比对、
- * install/remove/enable/disable/reload 与 legacy 兼容。
+ * install/remove/enable/disable/reload 与包管理契约。
  */
 
 import { test } from 'node:test'
@@ -209,27 +209,12 @@ test('5) install/remove 真操作 home 目录，删依赖后启用明确失败',
   await ctx.fiber.dispose()
 })
 
-test('6) install 拒绝坏清单且不复制；legacy 裸文件仍加载', async () => {
+test('6) install 拒绝坏清单且不复制', async () => {
   const { ctx, home, host } = await boot()
   const bad = await mkdtemp(join(tmpdir(), 'harness-plugin-bad-'))
   await writeFile(join(bad, 'plugin.json'), '{ not json', 'utf8')
   await assert.rejects(() => host.install(bad), /not valid JSON|JSON/)
   await assert.rejects(() => readFile(join(home, 'plugins', 'bad', 'plugin.json'), 'utf8'))
-
-  await mkdir(join(home, 'plugins'), { recursive: true })
-  await writeFile(join(home, 'plugins', 'legacy.mjs'), `
-export function apply(ctx) {
-  ctx.tools.declare({ name: 'legacy_tool', description: 'x', parameters: { type: 'object', properties: {} }, execute: () => ({ content: 'x' }) })
-}
-`, 'utf8')
-  await host.load()
-  const legacy = infoOf(host, 'legacy')
-  assert.equal(legacy?.status, 'loaded')
-  assert.equal(legacy?.kind, 'legacy')
-  await host.disable('legacy')
-  assert.equal(infoOf(host, 'legacy')?.status, 'disabled')
-  await host.enable('legacy')
-  assert.equal(infoOf(host, 'legacy')?.status, 'loaded')
   await ctx.fiber.dispose()
 })
 

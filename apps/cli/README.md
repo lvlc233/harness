@@ -39,6 +39,7 @@ npm run chat -- eval run tests/fixtures --json
 npm run chat -- fork <id> [--seq <seq>]
 npm run chat -- plugins list --json
 npm run chat -- plugins install ./my-plugin
+npm run chat -- plugins add @scope/plugin@1.2.0
 npm run chat -- settings
 npm run chat -- settings set model deepseek-chat
 npm run chat -- providers
@@ -108,7 +109,7 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 
 ### Plugins
 
-`new-harness plugins <list|install|remove|enable|disable|reload> [target] [--json]` manages local plugin packages under `<home>/plugins/` (`plugin.json` manifests, dependencies and tool permissions). The command only mounts rows and never opens a session: `install` copies a local directory to `<home>/plugins/<name>` and enables it by default; `remove` deletes the package directory (dependents become blocked afterwards); `enable`/`disable` update `plugins.json.disabled`; `reload` rebuilds every plugin in dependency order. Manifest/dependency/permission errors show up in the list as `failed`/`blocked` plus an error string, while the command itself just prints status; `--json` emits a machine-readable shape. Legacy bare `.mjs` files still load but cannot be installed or removed.
+`new-harness plugins <list|install|add|remove|enable|disable|reload> [target] [--json]` manages plugin packages under `<home>/plugins/` (`plugin.json` manifests, dependencies, permissions and a content/lock transaction). The command only mounts rows and never opens a session: `install` runs the transaction against a local directory; `add <npm-spec>` runs `npm pack <spec> --ignore-scripts`, extracts the tarball, recursively installs missing plugin dependencies and runs the same transaction (npm resolves registry/tag/range/auth/proxy; lifecycle scripts never run); `remove` deletes the installed package (dependents become blocked afterwards); `enable`/`disable` update `plugins.json.disabled`; `reload` rebuilds every plugin in dependency order. Manifest/dependency/permission errors show up in the list as `failed`/`blocked` plus an error string, while the command itself just prints status; `--json` emits a machine-readable shape.
 
 ## Options
 

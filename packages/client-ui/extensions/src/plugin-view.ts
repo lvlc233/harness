@@ -7,9 +7,6 @@
  * @module @new-harness/client-ui-extensions/plugin-view
  */
 
-/** 插件来源：带 `plugin.json` 的包目录，或旧的裸 `.mjs` 文件。 */
-export type PluginKind = 'package' | 'legacy'
-
 /** 加载状态；`blocked` 表示依赖不满足而没有执行。 */
 export type PluginStatus = 'loaded' | 'failed' | 'disabled' | 'blocked'
 
@@ -17,7 +14,7 @@ export type PluginStatus = 'loaded' | 'failed' | 'disabled' | 'blocked'
 export interface PluginPermissionDeclaration {
   /** 清单 `permissions.tools` 声明的工具名。 */
   readonly tools: readonly string[]
-  /** 清单 `permissions.services` 声明的服务名；旧行没有时省略。 */
+  /** 清单 `permissions.services` 声明的服务名。 */
   readonly services?: readonly string[]
 }
 
@@ -33,17 +30,15 @@ export interface PluginViewRow {
   readonly status?: PluginStatus
   /** 加载/依赖/权限失败的原因。 */
   readonly error?: string
-  /** 来源。 */
-  readonly kind?: PluginKind
   /** 清单描述。 */
   readonly description?: string
   /** 依赖声明（name → 版本范围）。 */
   readonly dependencies?: Readonly<Record<string, string>>
   /** 清单的工具/服务权限声明；后端未上报时省略。 */
   readonly permissions?: PluginPermissionDeclaration
-  /** 已安装工件的内容哈希；dev/legacy 省略。 */
+  /** 已安装工件的内容哈希；dev 省略。 */
   readonly contentHash?: string
-  /** 来源：经事务安装进锁文件，或手工放置的 dev 副本/legacy 文件。 */
+  /** 来源：经事务安装进锁文件，或手工放置的 dev 副本。 */
   readonly source?: 'installed' | 'dev'
 }
 
@@ -58,17 +53,6 @@ export function pluginStatusLabel(status: PluginStatus | undefined): string {
   if (status === 'disabled') return '已禁用'
   if (status === 'blocked') return '依赖阻塞'
   return '状态未知'
-}
-
-/**
- * 来源的中文标签。
- * @param kind - 来源。
- * @returns 标签。
- */
-export function pluginKindLabel(kind: PluginKind | undefined): string {
-  if (kind === 'package') return '包'
-  if (kind === 'legacy') return '旧裸文件'
-  return '来源未知'
 }
 
 /**
@@ -97,12 +81,11 @@ export function pluginDotStatus(status: PluginStatus | undefined): string {
 }
 
 /**
- * 依赖声明的展示文本；没有清单的 legacy 插件与“包声明了空依赖”要区分开。
+ * 依赖声明的展示文本。
  * @param row - 插件行。
  * @returns 文本。
  */
 export function dependencyText(row: PluginViewRow): string {
-  if (row.kind === 'legacy') return '旧裸文件没有依赖声明'
   const entries = Object.entries(row.dependencies ?? {})
   if (entries.length === 0) return '无依赖'
   return entries.map(([name, range]) => `${name}@${range}`).join('、')
@@ -111,7 +94,6 @@ export function dependencyText(row: PluginViewRow): string {
 /** 权限声明的展示内容；UI 用它决定是列声明还是写明后端未提供。 */
 export type PermissionView =
   | { readonly kind: 'declared'; readonly tools: readonly string[]; readonly services: readonly string[] }
-  | { readonly kind: 'legacy' }
   | { readonly kind: 'missing' }
 
 /**
@@ -123,15 +105,5 @@ export function permissionView(row: PluginViewRow): PermissionView {
   if (row.permissions !== undefined) {
     return { kind: 'declared', tools: row.permissions.tools, services: row.permissions.services ?? [] }
   }
-  if (row.kind === 'legacy') return { kind: 'legacy' }
   return { kind: 'missing' }
-}
-
-/**
- * 是否允许删除：只有带清单的包目录能由 `/api/plugins/remove` 删除，legacy 文件不行。
- * @param row - 插件行。
- * @returns 可删除时为 true。
- */
-export function canRemovePlugin(row: PluginViewRow): boolean {
-  return row.kind === 'package'
 }

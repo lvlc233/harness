@@ -37,7 +37,7 @@ import { ExtensionsView, manifest } from '@new-harness/client-ui-extensions'
 
 包把展示与数据分开：`ExtensionsPanel` 通过 props 接收行、加载/错误状态与回调，只保存安装输入与两段式删除确认；`ExtensionsView` 调 `client-ui-core` 运行时（`listPlugins`、`installPlugin`、`removePlugin`、`reloadPlugin`、`setPluginEnabled`）并把每行映射成 `plugin-view.ts` 的 `PluginViewRow`。组件不直接发 HTTP，包里没有演示数据。
 
-刷新失败时保留上一份真实行并在上方显示读取错误。一行展示状态（`loaded` / `failed` / `disabled` / `blocked`）与宿主的错误原文、来源（`package` / `legacy`）、依赖范围，以及宿主报告时的清单声明工具名。legacy 裸文件没有清单，页面直接说明，不渲染空权限列表。只有 `package` 行有删除动作，因为宿主没有“删除裸文件”的操作。
+刷新失败时保留上一份真实行并在上方显示读取错误。一行展示状态（`loaded` / `failed` / `disabled` / `blocked`）与宿主的错误原文、依赖范围，以及宿主报告时的清单声明工具名。每个插件行都是已安装包，可以删除。
 
 `permissions.tools` 是安装期契约——`apply()` 返回后宿主把声明与实际注册的工具精确比对——不是沙箱。UI 标注为“声明（安装契约，不是安全边界）”，不声称插件只能使用这些工具。宿主没报权限时，行内明确写“后端未提供”，不做猜测。
 
@@ -67,7 +67,7 @@ import { ExtensionsView, manifest } from '@new-harness/client-ui-extensions'
 - **安装只复制本地目录。** 没有 registry、tarball 或版本选择，也不会覆盖已安装包；升级要先删再装。
 - **权限是声明，不是边界。** 插件在宿主进程里以完整 context 运行；清单是安装/依赖契约。
 - **重载会重建全部插件。** 没有单插件热替换或文件监听。
-- **删除不级联。** 依赖方会变成 blocked，需要手动处理；legacy 裸文件只能手工删除。
+- **删除不级联。** 依赖方会变成 blocked，需要手动处理。
 - **禁用不回滚副作用。** 它只阻止后续重载，不撤销已经生效的副作用。
 
 ## Dev Note

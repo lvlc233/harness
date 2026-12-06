@@ -183,7 +183,6 @@ function packagePlugin(overrides: Partial<PluginViewRow> = {}): PluginViewRow {
     name: 'alpha',
     version: '1.2.0',
     status: 'loaded',
-    kind: 'package',
     description: '示例插件',
     dependencies: { beta: '^1.0.0' },
     permissions: { tools: ['alpha_lookup'] },
@@ -191,10 +190,10 @@ function packagePlugin(overrides: Partial<PluginViewRow> = {}): PluginViewRow {
   }
 }
 
-test('1) 列表展示真实字段与权限声明；legacy 不显示删除', async () => {
+test('1) 列表展示真实字段与权限声明', async () => {
   const panel = await mountPanel()
   try {
-    await panel.render({ plugins: [packagePlugin(), { name: 'old', kind: 'legacy', status: 'disabled' }] })
+    await panel.render({ plugins: [packagePlugin(), packagePlugin({ name: 'beta', status: 'disabled' })] })
     const text = document.body.textContent ?? ''
     assert.match(text, /alpha/)
     assert.match(text, /v1\.2\.0/)
@@ -202,13 +201,9 @@ test('1) 列表展示真实字段与权限声明；legacy 不显示删除', asyn
     assert.match(text, /依赖：beta@\^1\.0\.0/)
     assert.match(text, /权限声明（安装契约，不是安全边界）/)
     assert.match(text, /alpha_lookup/)
-    // legacy 来源与权限说明：没有清单就不假装有声明。
-    assert.match(text, /旧裸文件/)
-    assert.match(text, /旧裸文件没有清单，也没有工具权限声明/)
     assert.match(text, /已禁用/)
-    // 只有包目录能删除；alpha 有删除按钮，old 没有。
     assert.ok(document.querySelector('[aria-label="删除插件 alpha"]') !== null)
-    assert.equal(document.querySelector('[aria-label="删除插件 old"]'), null)
+    assert.ok(document.querySelector('[aria-label="删除插件 beta"]') !== null)
     // 禁用行显示「启用」，已加载行显示「禁用」。
     assert.equal(button('禁用').disabled, false)
     assert.equal(button('启用').disabled, false)

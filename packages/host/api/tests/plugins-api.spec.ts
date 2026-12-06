@@ -25,6 +25,7 @@ async function boot(options: {
     dependencies?: Readonly<Record<string, string>>
   }[]
   install: (path: string) => Promise<unknown>
+  installSpec?: (spec: string) => Promise<unknown>
   remove: (name: string) => Promise<unknown>
 }) {
   const harness = await createHarness()
@@ -32,6 +33,7 @@ async function boot(options: {
     harness,
     listPlugins: options.list,
     installPlugin: options.install,
+    installPluginSpec: options.installSpec,
     removePlugin: options.remove,
   })
   const server: Server = createServer((request, response) => { void api.handle(request, response) })
@@ -81,6 +83,10 @@ test('2) install/remove 校验 body 并调用回调', async () => {
       calls.push(`install:${path}`)
       return { name: 'alpha', status: 'loaded' }
     },
+    installSpec: async (spec) => {
+      calls.push(`spec:${spec}`)
+      return { name: 'beta', status: 'loaded' }
+    },
     remove: async (name) => {
       calls.push(`remove:${name}`)
       return true
@@ -101,6 +107,21 @@ test('2) install/remove 校验 body 并调用回调', async () => {
     assert.equal(installed.status, 200)
     assert.deepEqual(await installed.json(), { plugin: { name: 'alpha', status: 'loaded' } })
 
+    const specInstalled = await fetch(`${host.url}/api/plugins/install`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ spec: 'beta@1.2.0' }),
+    })
+    assert.equal(specInstalled.status, 200)
+    assert.deepEqual(await specInstalled.json(), { plugin: { name: 'beta', status: 'loaded' } })
+
+    const both = await fetch(`${host.url}/api/plugins/install`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: 'C:/tmp/alpha', spec: 'beta' }),
+    })
+    assert.equal(both.status, 400)
+
     const removed = await fetch(`${host.url}/api/plugins/remove`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -108,7 +129,7 @@ test('2) install/remove 校验 body 并调用回调', async () => {
     })
     assert.equal(removed.status, 200)
     assert.deepEqual(await removed.json(), { removed: true })
-    assert.deepEqual(calls, ['install:C:/tmp/alpha', 'remove:alpha'])
+    assert.deepEqual(calls, ['install:C:/tmp/alpha', 'spec:beta@1.2.0', 'remove:alpha'])
   } finally {
     await host.close()
   }

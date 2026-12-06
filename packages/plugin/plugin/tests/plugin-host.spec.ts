@@ -11,10 +11,43 @@ import { Context } from 'cordis'
 import ToolRegistry from '@new-harness/tools'
 import { PluginHost } from '../src/index.ts'
 
+/**
+ * 写一个插件包目录。
+ * @param home - harness home。
+ * @param name - 插件名（也是目录名）。
+ * @param body - 入口正文。
+ * @param tools - 声明的工具。
+ * @returns 包目录。
+ */
+async function writePlugin(
+  home: string,
+  name: string,
+  body: string,
+  tools: readonly string[] = [],
+): Promise<string> {
+  const directory = join(home, 'plugins', name)
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, 'plugin.json'), `${JSON.stringify({
+    name,
+    version: '1.0.0',
+    entry: 'index.mjs',
+    permissions: { tools, services: [] },
+  }, null, 2)}\n`)
+  await writeFile(join(directory, 'index.mjs'), body)
+  return directory
+}
+
+/**
+ * 建一个 home。
+ * @returns home 路径。
+ */
+async function makeHome(): Promise<string> {
+  return mkdtemp(join(tmpdir(), 'harness-plugin-host-'))
+}
+
 test('1) load / reload / disable / enable 管理工具生命周期', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'harness-plugin-host-'))
-  await mkdir(join(home, 'plugins'), { recursive: true })
-  await writeFile(join(home, 'plugins', 'lifecycle.mjs'), `
+  const home = await makeHome()
+  await writePlugin(home, 'lifecycle', `
 export function apply(ctx) {
   return ctx.tools.declare({
     name: 'life_tool',
@@ -23,7 +56,7 @@ export function apply(ctx) {
     execute: () => ({ content: 'ok' }),
   })
 }
-`, 'utf8')
+`, ['life_tool'])
 
   const ctx = new Context()
   await ctx.use(ToolRegistry)
@@ -48,9 +81,8 @@ export function apply(ctx) {
 })
 
 test('2) api.declareTool 注册 agent scoped 工具并在卸载时移除', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'harness-plugin-scope-'))
-  await mkdir(join(home, 'plugins'), { recursive: true })
-  await writeFile(join(home, 'plugins', 'scoped.mjs'), `
+  const home = await makeHome()
+  await writePlugin(home, 'scoped', `
 export function apply(ctx, api) {
   api.declareTool('agent-1', {
     name: 'scoped_tool',
@@ -59,7 +91,7 @@ export function apply(ctx, api) {
     execute: () => ({ content: 'ok' }),
   })
 }
-`, 'utf8')
+`, ['scoped_tool'])
   const ctx = new Context()
   await ctx.use(ToolRegistry)
   const host = new PluginHost(ctx, { home })
@@ -73,10 +105,9 @@ export function apply(ctx, api) {
 })
 
 test('3) 插件在独立作用域里执行，disable 撤回监听与 effect', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'harness-plugin-fiber-'))
-  await mkdir(join(home, 'plugins'), { recursive: true })
+  const home = await makeHome()
   // 插件不返回 disposer：撤回必须由它自己那个 fiber 完成。
-  await writeFile(join(home, 'plugins', 'listener.mjs'), `
+  await writePlugin(home, 'listener', `
 const probe = globalThis.__pluginFiberProbe ??= { pings: 0, setup: 0, cleanup: 0 }
 export function apply(ctx) {
   ctx.on('probe/ping', () => { probe.pings += 1 })
@@ -85,7 +116,7 @@ export function apply(ctx) {
     return () => { probe.cleanup += 1 }
   })
 }
-`, 'utf8')
+`)
   const ctx = new Context()
   await ctx.use(ToolRegistry)
   const host = new PluginHost(ctx, { home })

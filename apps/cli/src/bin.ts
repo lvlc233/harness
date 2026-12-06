@@ -691,6 +691,8 @@ async function main(): Promise<void> {
         throw new Error(`plugins ${parsed.action} needs a target`)
       } else if (parsed.action === 'install') {
         printPlugin(await host.install(parsed.target))
+      } else if (parsed.action === 'add') {
+        printPlugin((await host.installFromRegistry(parsed.target)).plugin)
       } else if (parsed.action === 'remove') {
         const removed = await host.remove(parsed.target)
         if (parsed.json) stdout.write(JSON.stringify({ name: parsed.target, removed }, null, 2) + '\n')

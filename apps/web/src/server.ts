@@ -1314,16 +1314,16 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
     disablePlugin: async (name) => { await sessionHost.active.ctx.pluginHost.disable(name); return sessionHost.active.ctx.pluginHost.list().find((plugin) => plugin.name === name) },
     enablePlugin: async (name) => await sessionHost.active.ctx.pluginHost.enable(name),
     installPlugin: async (path) => await sessionHost.active.ctx.pluginHost.install(path),
+    installPluginSpec: async (spec) => (await sessionHost.active.ctx.pluginHost.installFromRegistry(spec)).plugin,
     removePlugin: async (name) => await sessionHost.active.ctx.pluginHost.remove(name),
     listPlugins: () => sessionHost.active.ctx.pluginHost.list().map((plugin) => ({
       name: plugin.name,
       ...(plugin.version === undefined ? {} : { version: plugin.version }),
       ...(plugin.status === undefined ? {} : { status: plugin.status }),
       ...(plugin.error === undefined ? {} : { error: plugin.error }),
-      ...(plugin.kind === undefined ? {} : { kind: plugin.kind }),
       ...(plugin.description === undefined ? {} : { description: plugin.description }),
       ...(plugin.dependencies === undefined ? {} : { dependencies: plugin.dependencies }),
-      // 清单的工具/服务权限只是声明（安装契约），不是安全边界；没清单的 legacy 插件没有它。
+      // 清单的工具/服务权限只是声明（安装契约），不是安全边界。
       ...(plugin.permissions === undefined ? {} : { permissions: plugin.permissions }),
       ...(plugin.contentHash === undefined ? {} : { contentHash: plugin.contentHash }),
       ...(plugin.source === undefined ? {} : { source: plugin.source }),

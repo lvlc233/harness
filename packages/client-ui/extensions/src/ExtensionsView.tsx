@@ -12,6 +12,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import {
   installPlugin,
+  installPluginSpec,
   listPlugins,
   reloadPlugin,
   removePlugin,
@@ -34,7 +35,6 @@ function toViewRow(plugin: CorePluginRow): PluginViewRow {
     ...(plugin.version === undefined ? {} : { version: plugin.version }),
     ...(plugin.status === undefined ? {} : { status: plugin.status }),
     ...(plugin.error === undefined ? {} : { error: plugin.error }),
-    ...(plugin.kind === undefined ? {} : { kind: plugin.kind }),
     ...(plugin.description === undefined ? {} : { description: plugin.description }),
     ...(plugin.dependencies === undefined ? {} : { dependencies: plugin.dependencies }),
     ...(plugin.permissions === undefined
@@ -125,6 +125,7 @@ export function ExtensionsView() {
       )}
       onRemove={(name) => void run(`remove:${name}`, () => removePlugin(name), `插件 ${name} 已删除`)}
       onInstall={(path) => void run('install', () => installPlugin(path), '插件已安装')}
+      onInstallSpec={(spec) => void run('install', () => installPluginSpec(spec), '插件已从 registry 安装')}
     />
   )
 }

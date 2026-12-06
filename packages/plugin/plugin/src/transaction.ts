@@ -18,8 +18,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { cp, mkdir, readFile, rename, rm, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { cp, mkdir, readFile, rename, rm, rmdir, stat } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@new-harness/atomic-write'
 import { compareSemver, parseSemver, readPackageManifest, satisfiesRange } from './manifest.ts'
 import type { PluginManifest } from './manifest.ts'
@@ -59,12 +59,26 @@ export interface InstallPlan {
   readonly hadLive: boolean
   /** 计划时锁文件里的旧条目。 */
   readonly previous?: LockedPlugin
+  /** registry 安装的来源；本地目录安装省略。 */
+  readonly provenance?: InstallProvenance
+}
+
+/** registry 安装的来源信息，写进锁文件。 */
+export interface InstallProvenance {
+  /** npm spec，例如 `alpha@^1.2.0`。 */
+  readonly spec: string
+  /** npm pack 报告的 SRI（`sha512-...`）；拿不到时省略。 */
+  readonly integrity?: string
 }
 
 /** `install()` 的选项。 */
 export interface InstallOptions {
-  /** 覆盖已安装版本（升级/降级/同版本替换走同一个事务）。 */
+  /** 覆盖已安装版本（升级/降级/同版本替换走同一个事务）；未安装时 `install()` 语义报错。 */
   readonly replace?: boolean
+  /** 允许“已安装就替换、未安装就安装”；registry 安装用。 */
+  readonly upsert?: boolean
+  /** registry 来源信息；本地目录安装省略。 */
+  readonly provenance?: InstallProvenance
 }
 
 /** 事务测试注入点。 */
@@ -159,6 +173,31 @@ async function pathExists(path: string): Promise<boolean> {
 }
 
 /**
+ * 把插件名转成临时目录名：scoped 名里的 `/` 不能出现在暂存区/回收站的单层
+ * 目录名里。
+ * @param name - 插件名。
+ * @returns 可安全用作目录名的名字。
+ */
+function safeName(name: string): string {
+  return name.replace(/[\\/]/g, '__')
+}
+
+/**
+ * 删除 scoped 插件留下的空 `@scope` 目录；非空或不存在都保留。
+ * @param home - harness home。
+ * @param name - 插件名。
+ */
+async function pruneScopeDirectory(home: string, name: string): Promise<void> {
+  if (!name.includes('/')) return
+  const { pluginsDir } = pluginPaths(home)
+  try {
+    await rmdir(dirname(join(pluginsDir, name)))
+  } catch {
+    // 还有别的 scoped 插件：保留 scope 目录。
+  }
+}
+
+/**
  * 把锁文件内容换成只读副本，供事务返回与比较。
  * @param plugins - name → 锁条目。
  * @returns 冻结的锁文件。
@@ -170,14 +209,17 @@ function lockOf(plugins: Readonly<Record<string, LockedPlugin>>): PluginLockFile
 /**
  * 从工件身份构造锁条目。
  * @param artifact - 工件身份。
+ * @param provenance - registry 来源；本地目录安装省略。
  * @returns 锁条目。
  */
-function entryOf(artifact: PluginArtifact): LockedPlugin {
+function entryOf(artifact: PluginArtifact, provenance?: InstallProvenance): LockedPlugin {
   return Object.freeze({
     version: artifact.version,
     contentHash: artifact.contentHash,
     entry: artifact.entry,
     dependencies: artifact.dependencies,
+    ...(provenance === undefined ? {} : { spec: provenance.spec }),
+    ...(provenance?.integrity === undefined ? {} : { integrity: provenance.integrity }),
   })
 }
 
@@ -359,6 +401,7 @@ async function rollbackLocked(home: string, journal?: TransactionJournal): Promi
       await rename(backupDir, destination)
     }
     if (stageDir !== '') await rm(stageDir, { recursive: true, force: true })
+    await pruneScopeDirectory(home, current.name)
   } else {
     // 卸载回滚：live 被移走但锁条目还在时，把备份放回去。
     if (!(await pathExists(destination)) && await pathExists(backupDir)) {
@@ -367,6 +410,7 @@ async function rollbackLocked(home: string, journal?: TransactionJournal): Promi
       await rm(backupDir, { recursive: true, force: true })
     }
     if (stageDir !== '') await rm(stageDir, { recursive: true, force: true })
+    await pruneScopeDirectory(home, current.name)
   }
   const lock = await readPluginLockFile(home)
   const currentEntry = lock.plugins[current.name]
@@ -392,6 +436,7 @@ async function finalizeLocked(home: string, journal: TransactionJournal): Promis
   if (journal.action === 'remove') {
     await rm(journal.destination, { recursive: true, force: true })
     await rm(journal.backupDir, { recursive: true, force: true })
+    await pruneScopeDirectory(home, journal.name)
     if (journal.previous !== undefined) {
       const lock = await readPluginLockFile(home)
       const plugins: Record<string, LockedPlugin> = { ...lock.plugins }
@@ -469,10 +514,11 @@ export async function planInstall(
   }
   const installed = previous !== undefined || hadLive
   const replace = options.replace === true
-  if (installed && !replace) {
+  const upsert = options.upsert === true
+  if (installed && !replace && !upsert) {
     throw new Error(`plugin "${artifact.name}" is already installed at "${destination}"`)
   }
-  if (!installed && replace) {
+  if (!installed && replace && !upsert) {
     throw new Error(`plugin "${artifact.name}" is not installed at "${destination}"; use install()`)
   }
   let action: InstallAction = 'install'
@@ -488,6 +534,7 @@ export async function planInstall(
     destination,
     hadLive,
     ...(previous === undefined ? {} : { previous }),
+    ...(options.provenance === undefined ? {} : { provenance: options.provenance }),
   })
 }
 
@@ -587,9 +634,9 @@ async function installLocked(home: string, plan: InstallPlan, options: Transacti
     }
   }
   await verifyDependencies(home, plan.artifact, lockBefore)
-  const stageDir = join(paths.stagingDir, `${name}-${randomUUID()}`)
-  const backupDir = join(paths.trashDir, `${name}-${randomUUID()}`)
-  const newEntry = entryOf(plan.artifact)
+  const stageDir = join(paths.stagingDir, `${safeName(name)}-${randomUUID()}`)
+  const backupDir = join(paths.trashDir, `${safeName(name)}-${randomUUID()}`)
+  const newEntry = entryOf(plan.artifact, plan.provenance)
   const journal: TransactionJournal = {
     schemaVersion: PLUGIN_LOCK_SCHEMA_VERSION,
     action: 'install',
@@ -613,6 +660,8 @@ async function installLocked(home: string, plan: InstallPlan, options: Transacti
   await reachPhase(home, journal, 'verified', options)
   if (plan.hadLive) await rename(plan.destination, backupDir)
   await reachPhase(home, journal, 'backed-up', options)
+  // scoped 插件落到 `<plugins>/@scope/name`；激活前保证 scope 目录存在。
+  await mkdir(dirname(plan.destination), { recursive: true })
   await rename(stageDir, plan.destination)
   await reachPhase(home, journal, 'activated', options)
   await writePluginLockFile(home, lockOf({ ...lockBefore.plugins, [name]: newEntry }))
@@ -629,7 +678,7 @@ async function installLocked(home: string, plan: InstallPlan, options: Transacti
  * @param home - harness home。
  * @param name - 插件名。
  * @param options - 测试注入点。
- * @returns 删掉了已安装包时为 true；legacy 文件与不存在的包返回 false。
+ * @returns 删掉了已安装包时为 true；不存在的包返回 false。
  */
 export async function executeRemove(
   home: string,
@@ -653,7 +702,7 @@ export async function executeRemove(
       phase: 'planned',
       destination,
       stageDir: '',
-      backupDir: join(paths.trashDir, `${name}-${randomUUID()}`),
+      backupDir: join(paths.trashDir, `${safeName(name)}-${randomUUID()}`),
       ...(previous === undefined ? {} : { previous }),
       disabledBefore,
       disabledAfter: disabledBefore.filter((candidate) => candidate !== name),
@@ -673,6 +722,7 @@ export async function executeRemove(
       await reachPhase(home, journal, 'committed', options)
       await mutateDisabledList(home, (disabled) => { disabled.delete(name) })
       await rm(journal.backupDir, { recursive: true, force: true })
+      await pruneScopeDirectory(home, name)
       await rm(paths.journalFile, { force: true })
       await cleanupTransient(home)
       return true

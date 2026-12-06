@@ -96,8 +96,7 @@ export async function computeContentHash(directory: string): Promise<string> {
 /**
  * 读一个安装源目录，校验清单并算出工件身份。
  *
- * 源目录名可以不同于清单 `name`（安装后落到 `<home>/plugins/<name>`）；裸
- * `.mjs` 文件是 legacy dev 模式，不能作为安装源。
+ * 源目录名可以不同于清单 `name`（安装后落到 `<home>/plugins/<name>`）。
  * @param sourceDir - 含 `plugin.json` 的源目录。
  * @returns 冻结的工件身份。
  */
@@ -112,7 +111,7 @@ export async function readArtifact(sourceDir: string): Promise<PluginArtifact> {
     throw error
   }
   if (!info.isDirectory()) {
-    throw new Error(`plugin source "${sourceDir}" is not a directory; legacy .mjs plugins are dev-only and cannot be installed`)
+    throw new Error(`plugin source "${sourceDir}" is not a directory`)
   }
   let raw: unknown
   try {
