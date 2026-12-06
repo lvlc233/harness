@@ -638,14 +638,23 @@ function phaseOfTurn(outcome: HistoryTurn['outcome']): RunView['status'] {
  * assistant 请求的工具调用，然后是配对的 `tool/result`。
  *
  * 不映射的类型（`turn/*`、`user/message`、`request/header`、`step/start`）直接跳过：
- * 输入文本与状态由调用方从摘要取。`assistant/attempt` 只在失败时给一条 error
- * 通知——用户自己取消的尝试不是错误，状态已经由轮次结果表达。
+ * 输入文本与状态由调用方从摘要取。`assistant/attempt` 只在“这一步没有成功调用”
+ * 时给一条 error 通知——重试或 fallback 已经在同一步恢复时，前面失败的 attempt
+ * 不该变成一张错误卡；用户自己取消的尝试也不是错误，状态由轮次结果表达。
  * @param turn - 历史轮次。
  * @returns 页面事件；老会话没有 events 时是空数组。
  */
 export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
+  const events = Array.isArray(turn.events) ? turn.events : []
+  // 先扫一遍：哪些步在重试/fallback 后最终成功。失败 attempt 的错误通知按步抑制。
+  const completedSteps = new Set<number>()
+  for (const event of events) {
+    if (event.type !== 'assistant/attempt') continue
+    const data = dataOf(event)
+    if (data?.outcome === 'completed' && typeof data.step === 'number') completedSteps.add(data.step)
+  }
   const pages: PageEvent[] = []
-  for (const event of Array.isArray(turn.events) ? turn.events : []) {
+  for (const event of events) {
     const at = typeof event.time === 'number' ? event.time : undefined
     const data = dataOf(event)
     /**
@@ -698,6 +707,8 @@ export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
       continue
     }
     if (event.type === 'assistant/attempt' && data?.outcome === 'failed') {
+      // 同一步已经出现过成功调用（重试/fallback 恢复）：这次失败不是最终结果。
+      if (typeof data.step === 'number' && completedSteps.has(data.step)) continue
       emit({
         type: 'error',
         message: typeof data.error === 'string' && data.error !== '' ? data.error : '模型调用失败。',
