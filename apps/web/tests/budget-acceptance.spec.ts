@@ -705,10 +705,13 @@ test('an over-budget chat streams an error, records a failed turn, and sends no 
     const persisted = await readPersistedEvents(web.home, sessionId)
     const ends = persisted.filter((event) => event.type === 'turn/end')
     assert.equal(ends.at(-1)?.data?.outcome, 'failed')
+    // 预算失败是这一步的终态，不是 provider 调用失败：真实 attempt 是 completed，
+    // 原因落在 step/end 上。
     assert.ok(
       persisted.some(
         (event) =>
-          event.type === 'assistant/attempt'
+          event.type === 'step/end'
+          && event.data?.outcome === 'failed'
           && typeof event.data?.error === 'string'
           && event.data.error.includes('budget exceeded'),
       ),

@@ -610,7 +610,7 @@ test('13) 状态、模型与历史端点', async () => {
     // 历史带整轮事件切片：页面重连后能重放文本，而不是只有 input/reply 摘要。
     const historyTypes = (after.turns[0]?.events ?? []).map((event) => event.type)
     assert.deepEqual(historyTypes, ['turn/start', 'user/message', 'step/start', 'request/header',
-      'assistant/message', 'step/end', 'turn/end'])
+      'assistant/attempt', 'assistant/message', 'step/end', 'turn/end'])
   } finally {
     await host.close()
   }

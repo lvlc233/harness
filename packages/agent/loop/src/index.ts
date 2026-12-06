@@ -811,10 +811,14 @@ class LoopDriver implements AgentDriver {
       // 注册表保证流以终止事件结束，因此走到这里一定有 done；保留兜底只为类型收窄。
       if (finishReason === undefined) throw new Error('llm stream ended without a done event')
       // 预算：usage 已在 onAttempt 里按真实调用累加，这里只判断是否超限。超限时
-      // 本轮以预算错误失败：不写 assistant/message、不执行工具、不发下一步请求。
+      // 本轮以预算错误失败：不写 assistant/message、不执行工具、不发下一步请求；
+      // 失败原因落在 step/end 上，turn/end 仍记 failed。
       if (binding.budget !== undefined) {
         const exceeded = budgetFailure(binding.budget)
-        if (exceeded !== undefined) throw new Error(exceeded)
+        if (exceeded !== undefined) {
+          record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error: exceeded })
+          throw new Error(exceeded)
+        }
       }
       const reply = {
         text: parts.join(''),
