@@ -15,6 +15,7 @@ import { LlmError, LlmProviderError } from '../src/index.ts'
 import type {
   ChatRequest,
   FinishReason,
+  LlmAttemptReport,
   LlmErrorCode,
   LlmMessage,
   LlmModelInfo,
@@ -26,6 +27,7 @@ import type {
   LlmProviderDescriptor,
   LlmUsage,
   ModelRoute,
+  ResolvedChatRequest,
   StreamEvent,
   ToolSchema,
 } from '../src/index.ts'
@@ -130,6 +132,55 @@ async function boot(): Promise<Context> {
   const ctx = new Context()
   await ctx.use(LlmRegistry)
   return ctx
+}
+
+/**
+ * 假时钟注册表：`now()` 由测试推进，`wait()` 记录等待并立即推进时间。
+ *
+ * 用它验证退避与每分钟窗口，不产生真实等待。
+ */
+class ClockedRegistry extends LlmRegistry {
+  /** 当前假时间（毫秒）。 */
+  time = 0
+  /** 每次等待的毫秒数，按顺序。 */
+  readonly waits: number[] = []
+
+  protected override now(): number {
+    return this.time
+  }
+
+  protected override async wait(ms: number, signal?: AbortSignal): Promise<void> {
+    this.waits.push(ms)
+    if (signalAborted(signal)) throw abortLikeError()
+    this.time += ms
+    await Promise.resolve()
+    if (signalAborted(signal)) throw abortLikeError()
+  }
+}
+
+/** 判断信号是否已中止；包一层函数避免控制流把 `aborted` 窄化成 false。 */
+function signalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true
+}
+
+/** 构造一个名字为 AbortError 的错误，供假等待模拟取消。 */
+function abortLikeError(): Error {
+  const error = new Error('call cancelled')
+  error.name = 'AbortError'
+  return error
+}
+
+/** 等待两个 0ms 定时器，让排队的 attempt 有机会推进。 */
+async function flush(): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+}
+
+/** 在全新 context 上启动假时钟注册表；`ctx.llm` 是 `ClockedRegistry`。 */
+async function bootClocked(): Promise<Context & { llm: ClockedRegistry }> {
+  const ctx = new Context()
+  await ctx.use(ClockedRegistry)
+  return ctx as Context & { llm: ClockedRegistry }
 }
 
 /** 收齐一条流的事件。 */
@@ -409,7 +460,7 @@ test('10) 取消信号原样转交给 provider', async () => {
   assert.equal(signals[2], undefined)
 })
 
-test('11) 未注册 provider 时 stream 同步抛错、call 拒绝；工厂抛错记为期望失败', async () => {
+test('11) 未注册 provider 时 stream 同步抛错、call 拒绝；工厂抛错以 error 终止事件收尾', async () => {
   const ctx = await boot()
   assert.throws(() => ctx.llm.stream(chatRequest()), llmError('LLM_NO_PROVIDER'))
   await assert.rejects(ctx.llm.call(chatRequest()), llmError('LLM_NO_PROVIDER'))
@@ -421,7 +472,10 @@ test('11) 未注册 provider 时 stream 同步抛错、call 拒绝；工厂抛�
   ctx.llm.register('stub', () => {
     throw new Error('no credentials')
   })
-  assert.throws(() => ctx.llm.stream(chatRequest()), llmError('LLM_PROVIDER_FAILED'))
+  // 构建失败同样是 provider 失败：stream 以终止事件收尾，不抛给调用方。
+  assert.deepEqual(await collect(ctx.llm.stream(chatRequest())), [
+    { type: 'error', code: 'PROVIDER_ERROR', message: 'provider "stub" failed: no credentials' },
+  ])
   await assert.rejects(
     ctx.llm.call(chatRequest()),
     (error: unknown) => {
@@ -856,13 +910,31 @@ test('23) 失败分类：LlmProviderError 的码保留，其它错误归为 PROV
   assert.equal(aborted.at(-1)?.type, 'aborted')
   assert.equal((aborted.at(-1) as { code?: string }).code, 'ABORTED')
 
-  // 信号已中止时，普通错误也落成 aborted。
+  // 信号在 provider 运行中中止：普通错误也落成 aborted，且消息保留原始说明。
   const controller = new AbortController()
-  controller.abort()
-  ctx.llm.register('stub', () => scripted([text('x'), new Error('socket closed')]))
+  ctx.llm.register('stub', () => scripted(
+    [text('x'), new Error('socket closed')],
+    () => controller.abort(),
+  ))
   const events = await collect(ctx.llm.stream(chatRequest(), { signal: controller.signal }))
   assert.equal(events.at(-1)?.type, 'aborted')
   assert.match((events.at(-1) as { message: string }).message, /socket closed/)
+
+  // 调用开始前信号已中止：不发起任何 provider 调用，直接以 aborted 收尾。
+  const preAborted = new AbortController()
+  preAborted.abort()
+  let called = 0
+  ctx.llm.register('stub', () => {
+    called += 1
+    return scripted([done('stop')])
+  })
+  const early = await collect(ctx.llm.stream(chatRequest(), { signal: preAborted.signal }))
+  assert.deepEqual(early, [{
+    type: 'aborted',
+    code: 'ABORTED',
+    message: 'provider "stub" aborted: call cancelled',
+  }])
+  assert.equal(called, 0)
 })
 
 test('24) call 遇到 error/aborted 终止事件抛 LLM_PROVIDER_FAILED 并带 failure', async () => {
@@ -1279,3 +1351,432 @@ test('30) prepareCall 传递取消信号：钩子收到 signal，已取消直接
   )
   assert.equal(called, 0)
 })
+
+test('31) 重试只针对 RATE_LIMIT 与 PROVIDER_ERROR；不可重试失败不重试', async () => {
+  const ctx = await bootClocked()
+  const reports: LlmAttemptReport[] = []
+  let calls = 0
+  ctx.llm.register('stub', () => {
+    calls += 1
+    if (calls === 1) return scripted([new LlmProviderError('RATE_LIMIT', 'slow down')])
+    if (calls === 2) return scripted([new Error('socket closed')])
+    return scripted([text('ok'), done('stop', { inputTokens: 1, outputTokens: 2 })])
+  })
+  ctx.llm.configure('stub', { policy: { retry: { attempts: 4, baseDelayMs: 0 } } })
+
+  const reply = await ctx.llm.call(chatRequest(), { onAttempt: (report) => reports.push(report) })
+  assert.equal(reply.text, 'ok')
+  assert.equal(calls, 3)
+  assert.deepEqual(reports.map((report) => [report.attempt, report.outcome]), [
+    [1, 'failed'],
+    [2, 'failed'],
+    [3, 'completed'],
+  ])
+  assert.deepEqual(reports[0]?.error, { code: 'RATE_LIMIT', message: 'slow down' })
+  assert.deepEqual(reports[1]?.error, {
+    code: 'PROVIDER_ERROR',
+    message: 'provider "stub" failed: socket closed',
+  })
+  assert.deepEqual(reports[2]?.usage, { inputTokens: 1, outputTokens: 2 })
+  assert.deepEqual(ctx.llm.waits, [0, 0], '每次重试都退避一次')
+
+  // AUTH 不在可重试集合里：只调用一次，直接结束。
+  const auth = await bootClocked()
+  let authCalls = 0
+  auth.llm.register('stub', () => {
+    authCalls += 1
+    return scripted([new LlmProviderError('AUTH', 'bad key')])
+  })
+  auth.llm.configure('stub', { policy: { retry: { attempts: 3, baseDelayMs: 0 } } })
+  await assert.rejects(auth.llm.call(chatRequest()), (error: unknown) => {
+    assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
+    assert.deepEqual((error as LlmError).failure, { code: 'AUTH', message: 'bad key' })
+    return true
+  })
+  assert.equal(authCalls, 1)
+  assert.deepEqual(auth.llm.waits, [], '不可重试失败不等待')
+})
+
+test('32) 退避按指数增长并受 maxDelayMs 限制；RATE_LIMIT 的 retryAfterMs 取较大值', async () => {
+  const ctx = await bootClocked()
+  ctx.llm.register('stub', () => scripted([new LlmProviderError('PROVIDER_ERROR', 'boom')]))
+  ctx.llm.configure('stub', {
+    policy: { retry: { attempts: 3, baseDelayMs: 100, maxDelayMs: 150 } },
+  })
+  assert.deepEqual(await collect(ctx.llm.stream(chatRequest())), [{
+    type: 'error',
+    code: 'PROVIDER_ERROR',
+    message: 'boom',
+  }])
+  assert.deepEqual(ctx.llm.waits, [100, 150], '指数退避被 maxDelayMs 截断')
+
+  // retryAfterMs 大于退避：等待取 retryAfterMs，不被 maxDelayMs 截断。
+  const slow = await bootClocked()
+  slow.llm.register('stub', () => scripted([new LlmProviderError('RATE_LIMIT', 'slow down', 400)]))
+  slow.llm.configure('stub', {
+    policy: { retry: { attempts: 3, baseDelayMs: 100, maxDelayMs: 150 } },
+  })
+  await collect(slow.llm.stream(chatRequest()))
+  assert.deepEqual(slow.llm.waits, [400, 400])
+
+  // retryAfterMs 小于退避：保留指数退避。
+  const quick = await bootClocked()
+  quick.llm.register('stub', () => scripted([new LlmProviderError('RATE_LIMIT', 'slow down', 20)]))
+  quick.llm.configure('stub', { policy: { retry: { attempts: 2, baseDelayMs: 100 } } })
+  await collect(quick.llm.stream(chatRequest()))
+  assert.deepEqual(quick.llm.waits, [100])
+})
+
+test('33) fallback 链：失败切到目标、attempt 连续编号、全失败抛最后失败与尝试列表', async () => {
+  const ctx = await bootClocked()
+  const seenRoutes: ModelRoute[] = []
+  ctx.llm.register('stub', () => scripted([new LlmProviderError('AUTH', 'bad key')]))
+  ctx.llm.register('backup', (route) => {
+    seenRoutes.push(route)
+    return scripted([text(`via ${route.model}`), done('stop')])
+  })
+  ctx.llm.configure('stub', { policy: { fallback: [{ provider: 'backup' }] } })
+
+  const reports: LlmAttemptReport[] = []
+  const reply = await ctx.llm.call(chatRequest(), { onAttempt: (report) => reports.push(report) })
+  assert.equal(reply.text, 'via stub-1', 'fallback 未给 model 时沿用请求里的模型')
+  assert.deepEqual(seenRoutes, [{ provider: 'backup', model: 'stub-1' }])
+  assert.deepEqual(
+    reports.map((report) => [report.attempt, report.provider, report.model, report.outcome]),
+    [
+      [1, 'stub', 'stub-1', 'failed'],
+      [2, 'backup', 'stub-1', 'completed'],
+    ],
+  )
+
+  // 显式 model 的 fallback 目标用它自己的模型；编号继续连续。
+  const explicit = await bootClocked()
+  const routes: ModelRoute[] = []
+  explicit.llm.register('stub', () => scripted([new LlmProviderError('PROVIDER_ERROR', 'boom')]))
+  explicit.llm.register('backup', (route) => {
+    routes.push(route)
+    return scripted([done('stop')])
+  })
+  explicit.llm.configure('stub', {
+    policy: {
+      retry: { attempts: 2, baseDelayMs: 0 },
+      fallback: [{ provider: 'backup', model: 'backup-2' }],
+    },
+  })
+  const explicitReports: LlmAttemptReport[] = []
+  await explicit.llm.call(chatRequest(), {
+    onAttempt: (report) => explicitReports.push(report),
+  })
+  assert.deepEqual(routes, [{ provider: 'backup', model: 'backup-2' }])
+  assert.deepEqual(
+    explicitReports.map((report) => [report.attempt, report.model, report.outcome]),
+    [
+      [1, 'stub-1', 'failed'],
+      [2, 'stub-1', 'failed'],
+      [3, 'backup-2', 'completed'],
+    ],
+  )
+
+  // 全部失败：中间未注册的链位也算失败，最终抛最后失败并列出尝试过的 route。
+  const all = await bootClocked()
+  all.llm.register('stub', () => scripted([new LlmProviderError('RATE_LIMIT', 'slow down')]))
+  all.llm.configure('stub', {
+    policy: { fallback: [{ provider: 'missing' }, { provider: 'spare', model: 'spare-2' }] },
+  })
+  await assert.rejects(all.llm.call(chatRequest()), (error: unknown) => {
+    assert.ok(llmError('LLM_PROVIDER_FAILED')(error))
+    assert.deepEqual((error as LlmError).failure, {
+      code: 'PROVIDER_ERROR',
+      message: 'no llm provider registered for "spare"',
+    })
+    assert.match(
+      (error as Error).message,
+      /tried stub\/stub-1 → missing\/stub-1 → spare\/spare-2/,
+    )
+    assert.match((error as Error).message, /PROVIDER_ERROR/)
+    return true
+  })
+})
+
+test('34) concurrency 限流：第二个 attempt 排队，释放后放行', async () => {
+  const ctx = await boot()
+  let started = 0
+  const releases: Array<() => void> = []
+  ctx.llm.register('stub', () => ({
+    async *stream() {
+      started += 1
+      await new Promise<void>((resolve) => releases.push(resolve))
+      yield done('stop')
+    },
+  }))
+  ctx.llm.configure('stub', { policy: { limits: { concurrency: 1 } } })
+
+  const first = ctx.llm.call(chatRequest())
+  const second = ctx.llm.call(chatRequest())
+  await flush()
+  assert.equal(started, 1, '并发上限挡住第二个 attempt')
+
+  releases[0]!()
+  await flush()
+  assert.equal(started, 2, '第一个 attempt 结束后放行第二个')
+  releases[1]!()
+  assert.equal((await first).finishReason, 'stop')
+  assert.equal((await second).finishReason, 'stop')
+})
+
+test('35) requestsPerMinute 按 attempt 计数：重试也要排队到窗口释放', async () => {
+  const ctx = await bootClocked()
+  let calls = 0
+  ctx.llm.register('stub', () => {
+    calls += 1
+    return calls === 1
+      ? scripted([new LlmProviderError('RATE_LIMIT', 'slow down')])
+      : scripted([text('ok'), done('stop')])
+  })
+  ctx.llm.configure('stub', {
+    policy: {
+      retry: { attempts: 2, baseDelayMs: 0 },
+      limits: { requestsPerMinute: 1 },
+    },
+  })
+
+  const reply = await ctx.llm.call(chatRequest())
+  assert.equal(reply.text, 'ok')
+  assert.equal(calls, 2)
+  // 第一次 attempt 在 t=0 放行；重试 attempt 必须等窗口滑出 60 秒。
+  assert.deepEqual(ctx.llm.waits, [0, 60_000])
+  assert.equal(ctx.llm.time, 60_000)
+})
+
+test('36) 排队等配额时可被调用方取消，不发起第二个 attempt', async () => {
+  const ctx = await boot()
+  let release: (() => void) | undefined
+  let started = 0
+  ctx.llm.register('stub', () => ({
+    async *stream() {
+      started += 1
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      yield done('stop')
+    },
+  }))
+  ctx.llm.configure('stub', { policy: { limits: { concurrency: 1 } } })
+
+  const first = ctx.llm.call(chatRequest())
+  await flush()
+  const controller = new AbortController()
+  const second = collect(ctx.llm.stream(chatRequest(), { signal: controller.signal }))
+  await flush()
+  controller.abort()
+  assert.deepEqual(await second, [{
+    type: 'aborted',
+    code: 'ABORTED',
+    message: 'provider "stub" aborted: call cancelled',
+  }])
+  assert.equal(started, 1)
+
+  release!()
+  assert.equal((await first).finishReason, 'stop')
+})
+
+test('37) abort 不重试不 fallback，report outcome=cancelled', async () => {
+  const ctx = await bootClocked()
+  const reports: LlmAttemptReport[] = []
+  const controller = new AbortController()
+  let fallbackCalls = 0
+  ctx.llm.register('stub', () => scripted(
+    [text('partial'), new Error('socket closed')],
+    () => controller.abort(),
+  ))
+  ctx.llm.register('backup', () => {
+    fallbackCalls += 1
+    return scripted([done('stop')])
+  })
+  ctx.llm.configure('stub', {
+    policy: {
+      retry: { attempts: 3, baseDelayMs: 0 },
+      fallback: [{ provider: 'backup' }],
+    },
+  })
+
+  const events = await collect(ctx.llm.stream(chatRequest(), {
+    signal: controller.signal,
+    onAttempt: (report) => reports.push(report),
+  }))
+  assert.deepEqual(events.map((event) => event.type), ['text-delta', 'aborted'])
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0]?.attempt, 1)
+  assert.equal(reports[0]?.outcome, 'cancelled')
+  assert.deepEqual(reports[0]?.error, {
+    code: 'ABORTED',
+    message: 'provider "stub" aborted: socket closed',
+  })
+  assert.equal(fallbackCalls, 0)
+  assert.deepEqual(ctx.llm.waits, [], '取消不进入退避')
+})
+
+test('38) onAttempt 抛错不影响调用；成功 attempt 报告带 usage', async () => {
+  const ctx = await boot()
+  ctx.llm.register('stub', () => scripted([
+    text('ok'),
+    done('stop', { inputTokens: 4, outputTokens: 6 }),
+  ]))
+  const reports: LlmAttemptReport[] = []
+  const reply = await ctx.llm.call(chatRequest(), {
+    onAttempt: (report) => {
+      reports.push(report)
+      throw new Error('observer exploded')
+    },
+  })
+  assert.equal(reply.text, 'ok')
+  assert.deepEqual(reply.usage, { inputTokens: 4, outputTokens: 6 })
+  assert.equal(reports.length, 1)
+  assert.deepEqual(reports[0], {
+    attempt: 1,
+    provider: 'stub',
+    model: 'stub-1',
+    outcome: 'completed',
+    usage: { inputTokens: 4, outputTokens: 6 },
+  })
+})
+
+test('39) policy 配置校验：非法策略记为配置失败并点名字段；视图带上 policy', async () => {
+  const ctx = await boot()
+  ctx.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]))
+
+  const cases: Array<[string, LlmProviderConfig, RegExp]> = [
+    ['attempts 为 0', { policy: { retry: { attempts: 0 } } }, /config\.policy\.retry\.attempts/],
+    ['attempts 非整数', { policy: { retry: { attempts: 1.5 } } }, /attempts/],
+    [
+      'baseDelayMs 为负',
+      { policy: { retry: { attempts: 1, baseDelayMs: -1 } } },
+      /config\.policy\.retry\.baseDelayMs/,
+    ],
+    ['fallback 不是数组', { policy: { fallback: 'x' as never } }, /config\.policy\.fallback/],
+    [
+      'fallback 目标 provider 为空白',
+      { policy: { fallback: [{ provider: '  ' }] } },
+      /fallback\[0\]\.provider/,
+    ],
+    [
+      'fallback 目标 model 为空白',
+      { policy: { fallback: [{ provider: 'other', model: ' ' }] } },
+      /fallback\[0\]\.model/,
+    ],
+    [
+      'concurrency 为 0',
+      { policy: { limits: { concurrency: 0 } } },
+      /limits\.concurrency/,
+    ],
+    [
+      'requestsPerMinute 为负',
+      { policy: { limits: { requestsPerMinute: -5 } } },
+      /limits\.requestsPerMinute/,
+    ],
+  ]
+  for (const [label, config, message] of cases) {
+    const info = ctx.llm.configure('stub', config)
+    assert.equal(info.configured, false, label)
+    assert.match(info.error ?? '', message, label)
+  }
+  assert.equal(ctx.llm.has(ROUTE), false)
+
+  const good = ctx.llm.configure('stub', {
+    policy: {
+      retry: { attempts: 2, maxDelayMs: 10 },
+      fallback: [{ provider: 'other', model: 'm' }],
+      limits: { concurrency: 2 },
+    },
+  })
+  assert.equal(good.configured, true)
+  assert.deepEqual(good.policy, {
+    retry: { attempts: 2, maxDelayMs: 10 },
+    fallback: [{ provider: 'other', model: 'm' }],
+    limits: { concurrency: 2 },
+  })
+  assert.deepEqual(ctx.llm.listProviders()[0]?.policy, good.policy)
+  assert.equal(Object.isFrozen(good.policy), true)
+  assert.equal(Object.isFrozen(good.policy?.retry), true)
+  assert.equal(Object.isFrozen(good.policy?.fallback), true)
+  assert.equal(Object.isFrozen(good.policy?.fallback?.[0]), true)
+  assert.equal(Object.isFrozen(good.policy?.limits), true)
+
+  // 挂载时给出的策略同样生效并出现在视图里。
+  const mounted = await boot()
+  mounted.llm.mountProvider(stubDescriptor(), () => scripted([done('stop')]), {
+    policy: { retry: { attempts: 2 } },
+  })
+  assert.deepEqual(mounted.llm.listProviders()[0]?.policy, { retry: { attempts: 2 } })
+})
+
+test('40) 已经产出事件的失败不重试、不切换 fallback', async () => {
+  const ctx = await bootClocked()
+  let primaryCalls = 0
+  let backupCalls = 0
+  ctx.llm.register('stub', () => {
+    primaryCalls += 1
+    return scripted([text('partial'), new Error('socket closed')])
+  })
+  ctx.llm.register('backup', () => {
+    backupCalls += 1
+    return scripted([text('other'), done('stop')])
+  })
+  ctx.llm.configure('stub', {
+    policy: {
+      retry: { attempts: 3, baseDelayMs: 0 },
+      fallback: [{ provider: 'backup' }],
+    },
+  })
+
+  const reports: LlmAttemptReport[] = []
+  const events = await collect(ctx.llm.stream(chatRequest(), {
+    onAttempt: (report) => reports.push(report),
+  }))
+  assert.deepEqual(events, [
+    text('partial'),
+    { type: 'error', code: 'PROVIDER_ERROR', message: 'provider "stub" failed: socket closed' },
+  ])
+  assert.equal(primaryCalls, 1)
+  assert.equal(backupCalls, 0)
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0]?.outcome, 'failed')
+  assert.deepEqual(ctx.llm.waits, [], '已经产出事件的 attempt 不进入退避')
+})
+
+test('41) streamResolved 转发图片已解析的请求并支持 onAttempt', async () => {
+  const ctx = await boot()
+  const seen: ChatRequest[] = []
+  ctx.llm.register('stub', () => scripted([
+    text('ok'),
+    done('stop', { inputTokens: 2, outputTokens: 3 }),
+  ], (request) => seen.push(request)))
+
+  const resolved: ResolvedChatRequest = {
+    route: ROUTE,
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: 'look' },
+        { type: 'image', mediaType: 'image/png', data: 'AAAA' },
+      ],
+    }],
+  }
+  const reports: LlmAttemptReport[] = []
+  assert.deepEqual(
+    await collect(ctx.llm.streamResolved(resolved, {
+      onAttempt: (report) => reports.push(report),
+    })),
+    [text('ok'), done('stop', { inputTokens: 2, outputTokens: 3 })],
+  )
+  assert.equal(Array.isArray(seen[0]?.messages[0]?.content), true)
+  assert.equal(reports.length, 1)
+  assert.deepEqual(reports[0], {
+    attempt: 1,
+    provider: 'stub',
+    model: 'stub-1',
+    outcome: 'completed',
+    usage: { inputTokens: 2, outputTokens: 3 },
+  })
+})
+

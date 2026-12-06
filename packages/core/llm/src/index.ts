@@ -23,7 +23,11 @@ import type {
   FileBlock,
   FinishReason,
   ImageBlock,
+  LlmAttemptReport,
   LlmCallControls,
+  LlmCallOptions,
+  LlmFailureCode,
+  LlmLimitPolicy,
   LlmModelInfo,
   LlmModelProbe,
   LlmModelResolver,
@@ -32,7 +36,10 @@ import type {
   LlmProviderBuilder,
   LlmProviderConfig,
   LlmProviderDescriptor,
+  LlmProviderFailureCode,
   LlmProviderInfo,
+  LlmProviderPolicy,
+  LlmRetryPolicy,
   LlmUsage,
   ModelRoute,
   ProviderFactory,
@@ -259,16 +266,14 @@ function providerFailure(route: ModelRoute, error: unknown): LlmError {
   )
 }
 
-/** 是否为终止事件：`done`、`error` 或 `aborted`。 */
-function isTerminalEvent(event: StreamEvent): boolean {
-  return event.type === 'done' || event.type === 'error' || event.type === 'aborted'
-}
-
 /** 错误是否来自取消：信号已中止，或错误本身是 AbortError。 */
 function isAbort(error: unknown, signal: AbortSignal | undefined): boolean {
   if (signal?.aborted === true) return true
   return error instanceof Error && error.name === 'AbortError'
 }
+
+/** provider 失败时由注册表生成的终止事件形状。 */
+type FailureEvent = Extract<StreamEvent, { readonly type: 'error' | 'aborted' }>
 
 /**
  * 把 provider 抛出的错误翻译成终止事件。
@@ -284,7 +289,7 @@ function failureEvent(
   route: ModelRoute,
   error: unknown,
   signal: AbortSignal | undefined,
-): StreamEvent {
+): FailureEvent {
   const detail = error instanceof Error ? error.message : String(error)
   if (isAbort(error, signal)) {
     return Object.freeze({
@@ -304,11 +309,287 @@ function failureEvent(
 }
 
 /** 没有终止事件时补上的合成错误。 */
-const MISSING_TERMINAL: StreamEvent = Object.freeze({
+const MISSING_TERMINAL: FailureEvent = Object.freeze({
   type: 'error',
   code: 'PROVIDER_ERROR',
   message: 'provider stream ended without a terminal event',
 })
+
+/** 重试退避的默认基数（毫秒）。 */
+const DEFAULT_RETRY_BASE_DELAY_MS = 250
+
+/** `requestsPerMinute` 的滑动窗口长度（毫秒）。 */
+const RATE_WINDOW_MS = 60_000
+
+/** 会触发同一目标内重试的失败码；其它失败直接进入下一个 fallback 目标。 */
+const RETRYABLE_FAILURES: ReadonlySet<LlmFailureCode> = new Set(['RATE_LIMIT', 'PROVIDER_ERROR'])
+
+/** 调用链上的一个链位：真正的 provider 与模型名。 */
+interface ChainTarget {
+  /** 目标 provider 身份。 */
+  readonly provider: ProviderId
+  /** 目标模型名。 */
+  readonly model: string
+}
+
+/** 一次真实 attempt 的结局；终止事件由调用方决定是否转发。 */
+type AttemptOutcome =
+  | {
+    /** 正常结束。 */
+    readonly outcome: 'completed'
+    /** provider 的 `done` 事件，原样转发。 */
+    readonly terminal: StreamEvent
+    /** 是否已经向调用方转发过非终止事件。 */
+    readonly visible: boolean
+  }
+  | {
+    /** 被取消。 */
+    readonly outcome: 'cancelled'
+    /** 取消终止事件，原样转发。 */
+    readonly terminal: StreamEvent
+    /** 是否已经向调用方转发过非终止事件。 */
+    readonly visible: boolean
+  }
+  | {
+    /** 失败。 */
+    readonly outcome: 'failed'
+    /** 稳定失败码与说明。 */
+    readonly failure: { readonly code: LlmProviderFailureCode; readonly message: string }
+    /** 已翻译好的 `error` 终止事件。 */
+    readonly terminal: StreamEvent
+    /** 是否已经向调用方转发过非终止事件。 */
+    readonly visible: boolean
+    /** 端点要求的等待毫秒；只有抛出的 `LlmProviderError` 会带。 */
+    readonly retryAfterMs?: number
+  }
+
+/**
+ * 一次逻辑调用的链位摘要。
+ *
+ * `stream()` 不保存它；`call()` 用它把「尝试过哪些 route」写进失败消息。
+ */
+interface CallTrace {
+  /** 按顺序尝试过的 `provider/model` 标签。 */
+  readonly tried: string[]
+}
+
+/**
+ * 构造一条取消终止事件。
+ * @param route - 当前链位的 route，用于消息里的 provider 名。
+ * @param detail - 取消的具体说明。
+ * @returns 冻结的 `aborted` 终止事件。
+ */
+function abortedEvent(route: ModelRoute, detail: string): StreamEvent {
+  return Object.freeze({
+    type: 'aborted',
+    code: 'ABORTED',
+    message: `provider "${route.provider}" aborted: ${detail}`,
+  })
+}
+
+/**
+ * 组装一次逻辑调用要走的链：先主 provider，再按主 provider 策略里声明的顺序。
+ * @param route - 请求里的 route，作为主链位与 fallback 的默认模型。
+ * @param policy - 主 provider 当前生效的策略；没有策略时为 undefined。
+ * @returns 有序的链位列表。
+ */
+function chainOf(route: ModelRoute, policy: LlmProviderPolicy | undefined): readonly ChainTarget[] {
+  const primary: ChainTarget = { provider: route.provider, model: route.model }
+  if (policy?.fallback === undefined) return Object.freeze([primary])
+  return Object.freeze([
+    primary,
+    ...policy.fallback.map((target) => ({
+      provider: target.provider,
+      model: target.model ?? route.model,
+    })),
+  ])
+}
+
+/** 一次 attempt 结束后交给 `onAttempt` 的报告；未知字段不出现。 */
+function attemptReport(
+  attempt: number,
+  target: ChainTarget,
+  outcome: AttemptOutcome,
+): LlmAttemptReport {
+  const terminal = outcome.terminal
+  const usage = 'usage' in terminal ? terminal.usage : undefined
+  const base = {
+    attempt,
+    provider: target.provider,
+    model: target.model,
+    ...(usage === undefined ? {} : { usage }),
+  }
+  if (outcome.outcome === 'completed') {
+    return Object.freeze({ ...base, outcome: 'completed' as const })
+  }
+  if (outcome.outcome === 'cancelled') {
+    return Object.freeze({
+      ...base,
+      outcome: 'cancelled' as const,
+      error: Object.freeze({
+        code: 'ABORTED' as const,
+        message: (terminal as Extract<StreamEvent, { readonly type: 'aborted' }>).message,
+      }),
+    })
+  }
+  return Object.freeze({
+    ...base,
+    outcome: 'failed' as const,
+    error: Object.freeze({ code: outcome.failure.code, message: outcome.failure.message }),
+  })
+}
+
+/** 排队等配额的一次 attempt。 */
+interface QuotaWaiter {
+  /** 调用方的取消信号；排队期间被取消时立即出队。 */
+  readonly signal?: AbortSignal
+  /**
+   * 拿到配额。
+   * @param release - 归还配额的函数。
+   */
+  admit(release: () => void): void
+  /**
+   * 结算为失败。
+   * @param error - 抛给 attempt 的错误。
+   */
+  reject(error: unknown): void
+}
+
+/**
+ * 一个 provider 的限流配额：并发上限与每分钟 attempt 上限。
+ *
+ * 配额挂在注册记录上，跨调用共享；按 attempt 取用与归还，不按逻辑调用。
+ * 窗口由可注入的时钟推进，等待由可注入的 `wait` 完成，两者都来自注册表，
+ * 测试可以替换而不真的等 60 秒。
+ */
+class AttemptGate {
+  /** 当前生效的限流策略；`configure()` 成功时替换。 */
+  private limits: LlmLimitPolicy | undefined
+  /** 仍在排队等配额的 attempt，按到达顺序。 */
+  private readonly waiters: QuotaWaiter[] = []
+  /** 滑动窗口内已放行的开始时刻。 */
+  private readonly starts: number[] = []
+  /** 当前进行中的 attempt 数。 */
+  private active = 0
+  /** 是否已有一个 `pump()` 在推进队列。 */
+  private pumping = false
+
+  /**
+   * @param clock - 读取当前时间的函数，驱动滑动窗口。
+   * @param wait - 等待若干毫秒的函数；排队与窗口等待共用它。
+   */
+  constructor(
+    private readonly clock: () => number,
+    private readonly wait: (ms: number, signal?: AbortSignal) => Promise<void>,
+  ) {}
+
+  /**
+   * 替换限流策略并尝试放行排队中的 attempt。
+   * @param limits - 新的限流策略；undefined 表示不限流。
+   */
+  setLimits(limits: LlmLimitPolicy | undefined): void {
+    this.limits = limits
+    void this.pump()
+  }
+
+  /**
+   * 为一个 attempt 取配额；超限时排队直到放行。
+   * @param signal - 调用方的取消信号；排队中被取消时以 AbortError 拒绝。
+   * @returns 归还配额的函数；同一个 attempt 只能归还一次。
+   */
+  async acquire(signal?: AbortSignal): Promise<() => void> {
+    if (signal?.aborted === true) throw abortError()
+    return await new Promise<() => void>((resolve, reject) => {
+      let settled = false
+      const cleanup = (): void => {
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const waiter: QuotaWaiter = {
+        signal,
+        admit: (release) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resolve(release)
+        },
+        reject: (error) => {
+          if (settled) return
+          settled = true
+          cleanup()
+          reject(error)
+        },
+      }
+      /** 排队期间被取消：出队并立即结算。 */
+      const onAbort = (): void => {
+        const index = this.waiters.indexOf(waiter)
+        if (index >= 0) this.waiters.splice(index, 1)
+        waiter.reject(abortError())
+        void this.pump()
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      this.waiters.push(waiter)
+      void this.pump()
+    })
+  }
+
+  /** 归还一个配额并放行队首。 */
+  private release(): void {
+    this.active -= 1
+    void this.pump()
+  }
+
+  /**
+   * 丢掉已经滑出窗口的开始时刻。
+   * @param at - 当前时间。
+   */
+  private prune(at: number): void {
+    while (this.starts.length > 0) {
+      const oldest = this.starts[0]
+      if (oldest === undefined || at - oldest < RATE_WINDOW_MS) return
+      this.starts.shift()
+    }
+  }
+
+  /**
+   * 按 FIFO 放行能进的 attempt；队首等窗口时先等窗口，再继续。
+   *
+   * 同时只有一个 `pump()` 在推进，避免并发 `release()` 重复放行队首。
+   */
+  private async pump(): Promise<void> {
+    if (this.pumping) return
+    this.pumping = true
+    try {
+      while (this.waiters.length > 0) {
+        const limits = this.limits
+        const concurrency = limits?.concurrency
+        const perMinute = limits?.requestsPerMinute
+        if (concurrency !== undefined && this.active >= concurrency) return
+        if (perMinute !== undefined) {
+          const at = this.clock()
+          this.prune(at)
+          if (this.starts.length >= perMinute) {
+            const oldest = this.starts[0]
+            const remaining = oldest === undefined ? 1 : Math.max(1, RATE_WINDOW_MS - (at - oldest))
+            // 只等队首自己的信号：其它排队者还没到窗口判断，不需要各自的等待。
+            try {
+              await this.wait(remaining, this.waiters[0]?.signal)
+            } catch {
+              // 取消由该 waiter 的 abort 监听结算；这里继续推进队列。
+            }
+            continue
+          }
+        }
+        const next = this.waiters.shift()
+        if (next === undefined) return
+        this.active += 1
+        if (perMinute !== undefined) this.starts.push(this.clock())
+        next.admit(() => this.release())
+      }
+    } finally {
+      this.pumping = false
+    }
+  }
+}
 
 /** 空的 provider 配置；冻结后共享，避免每次构建时新建对象。 */
 const EMPTY_CONFIG: LlmProviderConfig = Object.freeze({})
@@ -362,6 +643,8 @@ interface ProviderRegistration {
   configError?: string
   /** 端点发现缓存；`refreshModels()` 是唯一写入路径。 */
   catalog: ProviderCatalog
+  /** 该 provider 的限流配额；跨调用共享，按 attempt 取用。 */
+  readonly gate: AttemptGate
 }
 
 /** 把一个模型的元数据复制成内部对象并冻结；未声明的可选字段不出现。 */
@@ -385,15 +668,57 @@ function normalizeModel(model: LlmModelInfo): LlmModelInfo {
   })
 }
 
+/** 复制并冻结一份策略；未声明的可选字段不出现。 */
+function normalizePolicy(policy: LlmProviderPolicy | undefined): LlmProviderPolicy | undefined {
+  if (policy === undefined) return undefined
+  return Object.freeze({
+    ...(policy.retry === undefined
+      ? {}
+      : {
+        retry: Object.freeze({
+          attempts: policy.retry.attempts,
+          ...(policy.retry.baseDelayMs === undefined
+            ? {}
+            : { baseDelayMs: policy.retry.baseDelayMs }),
+          ...(policy.retry.maxDelayMs === undefined
+            ? {}
+            : { maxDelayMs: policy.retry.maxDelayMs }),
+        }),
+      }),
+    ...(policy.fallback === undefined
+      ? {}
+      : {
+        fallback: Object.freeze(policy.fallback.map((target) => Object.freeze({
+          provider: target.provider,
+          ...(target.model === undefined ? {} : { model: target.model }),
+        }))),
+      }),
+    ...(policy.limits === undefined
+      ? {}
+      : {
+        limits: Object.freeze({
+          ...(policy.limits.concurrency === undefined
+            ? {}
+            : { concurrency: policy.limits.concurrency }),
+          ...(policy.limits.requestsPerMinute === undefined
+            ? {}
+            : { requestsPerMinute: policy.limits.requestsPerMinute }),
+        }),
+      }),
+  })
+}
+
 /** 复制并冻结一份配置；未声明的可选字段不出现。 */
 function normalizeConfig(config: LlmProviderConfig | undefined): LlmProviderConfig {
   if (config === undefined) return EMPTY_CONFIG
+  const policy = normalizePolicy(config.policy)
   return Object.freeze({
     ...(config.baseURL === undefined ? {} : { baseURL: config.baseURL }),
     ...(config.apiKeyEnv === undefined ? {} : { apiKeyEnv: config.apiKeyEnv }),
     ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),
     ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),
     ...(config.temperature === undefined ? {} : { temperature: config.temperature }),
+    ...(policy === undefined ? {} : { policy }),
   })
 }
 
@@ -514,10 +839,62 @@ function descriptorError(descriptor: LlmProviderDescriptor): string | undefined 
 }
 
 /**
+ * 校验一份失败策略，返回第一个问题；合法时返回 undefined。
+ *
+ * 只做结构与取值范围校验：重试次数至少为 1，退避毫秒非负，fallback 目标是
+ * 非空 provider（模型可选且非空），两个限流上限都是正整数。
+ * @param policy - 待校验的策略。
+ * @returns 问题描述；合法时为 undefined。
+ */
+function policyError(policy: LlmProviderPolicy): string | undefined {
+  if (policy === null || typeof policy !== 'object') return 'config.policy must be an object'
+  if (policy.retry !== undefined) {
+    const retry = policy.retry
+    if (retry === null || typeof retry !== 'object') {
+      return 'config.policy.retry must be an object'
+    }
+    if (!Number.isInteger(retry.attempts) || retry.attempts < 1) {
+      return 'config.policy.retry.attempts must be a positive integer'
+    }
+    for (const key of ['baseDelayMs', 'maxDelayMs'] as const) {
+      const value: unknown = retry[key]
+      if (value !== undefined && (!Number.isInteger(value) || (value as number) < 0)) {
+        return `config.policy.retry.${key} must be a non-negative integer`
+      }
+    }
+  }
+  if (policy.fallback !== undefined) {
+    if (!Array.isArray(policy.fallback)) return 'config.policy.fallback must be an array'
+    for (const [index, target] of policy.fallback.entries()) {
+      const at = `config.policy.fallback[${index}]`
+      if (target === null || typeof target !== 'object') return `${at} must be an object`
+      if (!isNonEmptyString(target.provider)) return `${at}.provider must be a non-empty string`
+      if (target.model !== undefined && !isNonEmptyString(target.model)) {
+        return `${at}.model must be a non-empty string`
+      }
+    }
+  }
+  if (policy.limits !== undefined) {
+    const limits = policy.limits
+    if (limits === null || typeof limits !== 'object') {
+      return 'config.policy.limits must be an object'
+    }
+    for (const key of ['concurrency', 'requestsPerMinute'] as const) {
+      const value: unknown = limits[key]
+      if (value !== undefined && (!Number.isInteger(value) || (value as number) < 1)) {
+        return `config.policy.limits.${key} must be a positive integer`
+      }
+    }
+  }
+  return undefined
+}
+
+/**
  * 校验一份 provider 配置，返回第一个问题；合法时返回 undefined。
  *
  * 三个生成参数默认值的校验与 `assertValidControls()` 同口径：力度非空、
- * `maxTokens` 正整数、`temperature` 在 [0,2] 内。
+ * `maxTokens` 正整数、`temperature` 在 [0,2] 内；`policy` 由
+ * {@link policyError} 单独校验。
  */
 function configError(config: LlmProviderConfig): string | undefined {
   if (config === null || typeof config !== 'object') return 'config must be an object'
@@ -547,6 +924,10 @@ function configError(config: LlmProviderConfig): string | undefined {
       || config.temperature > 2)
   ) {
     return 'config.temperature must be a number within [0,2]'
+  }
+  if (config.policy !== undefined) {
+    const problem = policyError(config.policy)
+    if (problem !== undefined) return problem
   }
   return undefined
 }
@@ -640,6 +1021,7 @@ export class LlmRegistry extends Service {
       factory,
       config: EMPTY_CONFIG,
       catalog: EMPTY_CATALOG,
+      gate: this.createGate(),
     }
     return this.install(provider, registration)
   }
@@ -677,11 +1059,13 @@ export class LlmRegistry extends Service {
       descriptor: normalized,
       config: EMPTY_CONFIG,
       catalog: EMPTY_CATALOG,
+      gate: this.createGate(),
     }
     if (config !== undefined) {
       const problem = configError(config)
       if (problem === undefined) {
         registration.config = normalizeConfig(config)
+        registration.gate.setLimits(registration.config.policy?.limits)
       } else {
         registration.configError = `invalid provider config: ${problem}`
       }
@@ -714,6 +1098,7 @@ export class LlmRegistry extends Service {
     }
     registration.config = normalizeConfig(config)
     registration.configError = undefined
+    registration.gate.setLimits(registration.config.policy?.limits)
     return this.describe(provider)
   }
 
@@ -1003,35 +1388,36 @@ export class LlmRegistry extends Service {
   /**
    * 校验并流式调用。
    *
-   * 校验与 provider 查找在调用时同步完成，失败直接抛错（调用方错误）；provider
-   * 已注册但配置失败时抛 `LLM_PROVIDER_CONFIG`（不是 `LLM_NO_PROVIDER`）。
-   * 返回的流一旦开始被迭代，就必然以且仅以一个终止事件结束：
-   * provider 正常结束但没有终止事件时补一条 `error`（`PROVIDER_ERROR`）；
-   * provider 抛 `LlmProviderError` 时按它的码生成 `error`；抛其它错误时归为
-   * `PROVIDER_ERROR`；信号中止或抛 `AbortError` 时生成 `aborted`。终止事件之后
-   * provider 再发的事件一律丢弃。
+   * 校验与主 provider 查找在调用时同步完成，失败直接抛错（调用方错误）；provider
+   * 已注册但配置失败时抛 `LLM_PROVIDER_CONFIG`（不是 `LLM_NO_PROVIDER`）。返回的
+   * 流一旦开始被迭代，就必然以且仅以一个终止事件结束：策略引擎按
+   * `[主 provider, ...fallback]` 依次尝试，同一目标内按重试策略重试，全部失败时
+   * 用最后一次失败收尾。provider 失败不会抛给调用方。
    * @param request - 对话请求；进入 provider 前会被深拷贝并冻结。
-   * @param options - 可选取消信号，原样转交给 provider。
-   * @returns provider 的事件流，以恰好一条终止事件结束。
+   * @param options - 可选的取消信号与每次 attempt 的报告回调。
+   * @returns 事件流，以恰好一条终止事件结束。
    */
-  stream(request: ChatRequest, options?: { signal?: AbortSignal }): AsyncIterable<StreamEvent> {
-    assertValidRequest(request)
-    const frozen = freezeData(copyData(request))
-    return this.forward(this.open(frozen.route), frozen, options?.signal)
+  stream(request: ChatRequest, options?: LlmCallOptions): AsyncIterable<StreamEvent> {
+    return this.run(this.prepareRequest(request), options)
   }
 
   /**
    * 转发一个图片已解析的请求。
    *
-   * 只由请求组装层调用；公共入口 `stream()` 不接受内联图片。
+   * 只由请求组装层调用；公共入口 `stream()` 不接受内联图片。策略、attempt 报告
+   * 与终止事件保证都与 `stream()` 相同。
    * @param request - 图片已解析的请求；进入 provider 前会被深拷贝并冻结。
-   * @param options - 可选取消信号，原样转交给 provider。
-   * @returns provider 的事件流，以恰好一条终止事件结束。
+   * @param options - 可选的取消信号与每次 attempt 的报告回调。
+   * @returns 事件流，以恰好一条终止事件结束。
    */
-  streamResolved(request: ResolvedChatRequest, options?: { signal?: AbortSignal }): AsyncIterable<StreamEvent> {
-    assertValidRequest(request as unknown as ChatRequest, true)
-    const frozen = freezeData(copyData(request))
-    return this.forward(this.open(frozen.route), frozen as unknown as ChatRequest, options?.signal)
+  streamResolved(
+    request: ResolvedChatRequest,
+    options?: LlmCallOptions,
+  ): AsyncIterable<StreamEvent> {
+    return this.run(
+      this.prepareRequest(request as unknown as ChatRequest, true),
+      options,
+    )
   }
 
   /**
@@ -1039,18 +1425,21 @@ export class LlmRegistry extends Service {
    *
    * 正文取全部 `text-delta` 的拼接，工具调用与结束原因取自终止事件；
    * 终止事件是 `error` 或 `aborted` 时抛 `LLM_PROVIDER_FAILED`，并在
-   * `failure` 里带上终止事件的码与说明，上层不需要解析错误文本。
+   * `failure` 里带上终止事件的码与说明；消息同时给出尝试过的 route 链，
+   * 上层不需要解析错误文本。
    * @param request - 对话请求；进入 provider 前会被深拷贝并冻结。
-   * @param options - 可选取消信号，原样转交给 provider。
+   * @param options - 可选的取消信号与每次 attempt 的报告回调。
    * @returns 聚合后的回复。
    */
-  async call(request: ChatRequest, options?: { signal?: AbortSignal }): Promise<ChatReply> {
+  async call(request: ChatRequest, options?: LlmCallOptions): Promise<ChatReply> {
+    const frozen = this.prepareRequest(request)
+    const trace: CallTrace = { tried: [] }
     const parts: string[] = []
     const toolCalls: ToolCall[] = []
     let finishReason: FinishReason | undefined
     let usage: LlmUsage | undefined
 
-    for await (const event of this.stream(request, options)) {
+    for await (const event of this.run(frozen, options, trace)) {
       if (event.type === 'text-delta') parts.push(event.text)
       else if (event.type === 'tool-call') {
         toolCalls.push({ callId: event.callId, name: event.name, arguments: event.arguments })
@@ -1061,16 +1450,16 @@ export class LlmRegistry extends Service {
         finishReason = event.finishReason
         usage = event.usage
       } else {
-        const detail = event.type === 'aborted' ? 'aborted' : 'failed'
+        const detail = event.type === 'aborted' ? 'cancelled' : 'failed'
         throw new LlmError(
           'LLM_PROVIDER_FAILED',
-          `provider "${request.route.provider}" ${detail}: ${event.message}`,
+          `llm call ${detail} (tried ${trace.tried.join(' → ')}): ${event.code}: ${event.message}`,
           { code: event.code, message: event.message },
         )
       }
     }
 
-    // 转发层保证必然有终止事件，因此这里只是类型收窄的兜底。
+    // run() 保证必然以一条终止事件收尾，因此这里只是类型收窄的兜底。
     if (finishReason === undefined) {
       throw new LlmError('LLM_PROVIDER_FAILED', 'provider stream ended without a done event')
     }
@@ -1117,11 +1506,33 @@ export class LlmRegistry extends Service {
       ...(registration.catalog.error === undefined
         ? {}
         : { catalogError: registration.catalog.error }),
+      ...(registration.config.policy === undefined
+        ? {}
+        : { policy: registration.config.policy }),
     })
   }
 
-  /** 按 route 找到构建器或工厂，构建本次调用的 provider。 */
-  private open(route: ModelRoute): LlmProvider {
+  /**
+   * 校验、拷贝并冻结请求，再确认主 provider 可用。
+   *
+   * 调用方错误（请求不合法、主 provider 未注册或配置失败）在这里同步抛出；
+   * provider 运行期的失败不经过这里。
+   * @param request - 待处理的请求。
+   * @param resolved - 是否按「图片已解析」的边界校验。
+   * @returns 冻结后的请求副本。
+   */
+  private prepareRequest(request: ChatRequest, resolved = false): ChatRequest {
+    assertValidRequest(request, resolved)
+    const frozen = freezeData(copyData(request))
+    this.assertCallable(frozen.route)
+    return frozen
+  }
+
+  /**
+   * 确认请求命中的主 provider 存在且配置有效。
+   * @param route - 请求里的 route。
+   */
+  private assertCallable(route: ModelRoute): void {
     const registration = this.registrations.get(route.provider)
     if (registration === undefined) {
       throw new LlmError('LLM_NO_PROVIDER', `no llm provider registered for "${route.provider}"`)
@@ -1132,44 +1543,316 @@ export class LlmRegistry extends Service {
         `provider "${route.provider}" is not configured: ${registration.configError}`,
       )
     }
-    try {
-      if (registration.builder !== undefined) {
-        return registration.builder({ route, config: registration.config })
+  }
+
+  /**
+   * 按链位构建本次 attempt 的 provider。
+   * @param route - 本次 attempt 的 route。
+   * @param registration - 该 provider 的注册记录。
+   * @returns 为这次 attempt 服务的 provider。
+   */
+  private build(route: ModelRoute, registration: ProviderRegistration): LlmProvider {
+    if (registration.builder !== undefined) {
+      return registration.builder({ route, config: registration.config })
+    }
+    // register 路径一定有工厂，mountProvider 路径一定有构建器。
+    return registration.factory!(route)
+  }
+
+  /**
+   * 策略引擎：把一次逻辑调用展开成按链位与重试策略组织的 attempt 序列。
+   *
+   * 链位顺序是先主 provider、再主 provider 策略里声明的 fallback；每个链位用
+   * 自己的重试与限流配置。只有 `RATE_LIMIT` 与 `PROVIDER_ERROR` 重试；已经向
+   * 调用方产出过事件的 attempt 不再重试或切换。取消立即收尾，不重试、不切换。
+   * @param request - 已冻结的请求。
+   * @param options - 可选的取消信号与 attempt 报告回调。
+   * @param trace - 可选的链位摘要；只有 `call()` 传它来组装失败消息。
+   * @returns 事件流，以恰好一条终止事件结束。
+   */
+  private async *run(
+    request: ChatRequest,
+    options?: LlmCallOptions,
+    trace?: CallTrace,
+  ): AsyncGenerator<StreamEvent> {
+    const signal = options?.signal
+    const primary = this.registrations.get(request.route.provider)
+    // prepareRequest() 已确认主 provider 存在；这里只防同步窗口内被注销。
+    if (primary === undefined) {
+      yield MISSING_TERMINAL
+      return
+    }
+    let attempt = 0
+    let last: { readonly code: LlmProviderFailureCode; readonly message: string } | undefined
+    let lastTerminal: StreamEvent | undefined
+
+    for (const target of chainOf(request.route, primary.config.policy)) {
+      const route: ModelRoute = Object.freeze({
+        provider: target.provider,
+        model: target.model,
+      })
+      trace?.tried.push(`${target.provider}/${target.model}`)
+      const registration = this.registrations.get(target.provider)
+      // 未注册或配置失败的链位直接算一次失败，继续下一个目标。
+      if (registration === undefined) {
+        last = {
+          code: 'PROVIDER_ERROR',
+          message: `no llm provider registered for "${target.provider}"`,
+        }
+        lastTerminal = undefined
+        continue
       }
-      // register 路径一定有工厂，mountProvider 路径一定有构建器。
-      return registration.factory!(route)
+      if (registration.configError !== undefined) {
+        last = {
+          code: 'PROVIDER_ERROR',
+          message: `provider "${target.provider}" is not configured: ${registration.configError}`,
+        }
+        lastTerminal = undefined
+        continue
+      }
+      const retry = registration.config.policy?.retry
+      const tries = retry?.attempts ?? 1
+      for (let index = 1; index <= tries; index += 1) {
+        if (signal?.aborted === true) {
+          yield abortedEvent(route, 'call cancelled')
+          return
+        }
+        let release: () => void
+        try {
+          release = await registration.gate.acquire(signal)
+        } catch {
+          // 排队等配额时被取消：这次逻辑调用以 aborted 收尾。
+          yield abortedEvent(route, 'call cancelled')
+          return
+        }
+        let outcome: AttemptOutcome | undefined
+        try {
+          let provider: LlmProvider | undefined
+          try {
+            provider = this.build(route, registration)
+          } catch (error) {
+            // 构建失败没有真实 provider 调用，不产生 attempt 报告。
+            outcome = this.failureOutcome(route, error, signal, false)
+          }
+          if (provider !== undefined) {
+            attempt += 1
+            const targetRequest = route.provider === request.route.provider
+              && route.model === request.route.model
+              ? request
+              : Object.freeze({ ...request, route })
+            const result = yield * this.invoke(provider, targetRequest, route, signal)
+            outcome = result
+            this.notify(options, attemptReport(attempt, target, result))
+          }
+        } finally {
+          release()
+        }
+        if (outcome === undefined) return
+        if (outcome.outcome === 'completed') {
+          yield outcome.terminal
+          return
+        }
+        if (outcome.outcome === 'cancelled') {
+          yield outcome.terminal
+          return
+        }
+        last = outcome.failure
+        lastTerminal = outcome.terminal
+        // 已经产出事件的失败不重试、不切换：重复输出或拼接两条流都会骗到调用方。
+        if (outcome.visible) {
+          yield outcome.terminal
+          return
+        }
+        if (!RETRYABLE_FAILURES.has(outcome.failure.code) || index >= tries) break
+        const waited = await this.backoff(
+          retry,
+          index,
+          outcome.failure.code,
+          outcome.retryAfterMs,
+          signal,
+        )
+        if (!waited) {
+          yield abortedEvent(route, 'call cancelled')
+          return
+        }
+      }
+    }
+    if (last === undefined) {
+      yield MISSING_TERMINAL
+      return
+    }
+    // 保留最后一次失败的原始终止事件（它可能带 usage）；合成的错误没有。
+    yield lastTerminal ?? Object.freeze({
+      type: 'error' as const,
+      code: last.code,
+      message: last.message,
+    })
+  }
+
+  /**
+   * 消费一次真实 provider 调用。
+   *
+   * 非终止事件按到达顺序转发；终止事件只作为返回值交给策略引擎，由它决定
+   * 重试、切换链位还是转发。provider 抛错或缺少终止事件时同样折算成结局。
+   * @param provider - 本次 attempt 的 provider。
+   * @param request - 已冻结、route 已换成目标链位的请求。
+   * @param route - 本次 attempt 的 route。
+   * @param signal - 调用方的取消信号。
+   * @returns 本次 attempt 的结局；终止事件不在这里转发。
+   */
+  private async *invoke(
+    provider: LlmProvider,
+    request: ChatRequest,
+    route: ModelRoute,
+    signal: AbortSignal | undefined,
+  ): AsyncGenerator<StreamEvent, AttemptOutcome> {
+    let visible = false
+    try {
+      for await (const event of provider.stream(request, signal)) {
+        if (event.type === 'done') return { outcome: 'completed', terminal: event, visible }
+        if (event.type === 'error') {
+          return {
+            outcome: 'failed',
+            failure: { code: event.code, message: event.message },
+            terminal: event,
+            visible,
+          }
+        }
+        if (event.type === 'aborted') return { outcome: 'cancelled', terminal: event, visible }
+        visible = true
+        yield event
+      }
     } catch (error) {
-      throw providerFailure(route, error)
+      return this.failureOutcome(route, error, signal, visible)
+    }
+    // provider 正常结束却没有终止事件：按 provider 失败处理，交给策略决定重试。
+    return {
+      outcome: 'failed',
+      failure: { code: 'PROVIDER_ERROR', message: MISSING_TERMINAL.message },
+      terminal: MISSING_TERMINAL,
+      visible,
     }
   }
 
   /**
-   * 转发 provider 的事件流，并保证以恰好一条终止事件收尾。
-   *
-   * 终止事件原样透传后立即停止转发（provider 之后的产出被丢弃，生成器随之
-   * 关闭）；provider 抛错时翻译成一条 `error`/`aborted`；provider 正常结束却没
-   * 有终止事件时补一条合成的 `PROVIDER_ERROR`。
+   * 把一个抛出的错误翻译成 attempt 的取消或失败结局。
+   * @param route - 本次 attempt 的 route，用于消息里的 provider 名。
+   * @param error - provider 或构建器抛出的错误。
+   * @param signal - 调用方的取消信号。
+   * @param visible - 该 attempt 是否已经产出过事件。
+   * @returns 取消或失败结局。
    */
-  private async *forward(
-    provider: LlmProvider,
-    request: ChatRequest,
-    signal?: AbortSignal,
-  ): AsyncGenerator<StreamEvent> {
-    let terminated = false
-    try {
-      for await (const event of provider.stream(request, signal)) {
-        yield event
-        if (isTerminalEvent(event)) {
-          terminated = true
-          return
-        }
-      }
-    } catch (error) {
-      // 终止事件之后关闭 provider 生成器时抛的错同样丢弃，不能产生第二条终止事件。
-      if (!terminated) yield failureEvent(request.route, error, signal)
-      return
+  private failureOutcome(
+    route: ModelRoute,
+    error: unknown,
+    signal: AbortSignal | undefined,
+    visible: boolean,
+  ): AttemptOutcome {
+    const event = failureEvent(route, error, signal)
+    if (event.type === 'aborted') return { outcome: 'cancelled', terminal: event, visible }
+    return {
+      outcome: 'failed',
+      failure: { code: event.code, message: event.message },
+      terminal: event,
+      visible,
+      ...(error instanceof LlmProviderError && error.retryAfterMs !== undefined
+        ? { retryAfterMs: error.retryAfterMs }
+        : {}),
     }
-    if (!terminated) yield MISSING_TERMINAL
+  }
+
+  /**
+   * 计算并等待一次重试退避。
+   *
+   * 指数部分为 `baseDelayMs * 2^(index-1)`，受 `maxDelayMs` 上限约束；
+   * `RATE_LIMIT` 且 provider 给出 `retryAfterMs` 时取两者较大值，退避上限不
+   * 截断这段时限。等待可被调用方的信号取消。
+   * @param policy - 该目标的重试策略。
+   * @param index - 已经失败的尝试序号（从 1 开始）。
+   * @param code - 这次失败的失败码。
+   * @param retryAfterMs - provider 要求的等待毫秒；没有时 undefined。
+   * @param signal - 调用方的取消信号。
+   * @returns 等待完成时为 true；被取消时为 false。
+   */
+  private async backoff(
+    policy: LlmRetryPolicy | undefined,
+    index: number,
+    code: LlmProviderFailureCode,
+    retryAfterMs: number | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
+    const base = policy?.baseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS
+    let delay = base * 2 ** (index - 1)
+    const maxDelayMs = policy?.maxDelayMs
+    if (maxDelayMs !== undefined) delay = Math.min(delay, maxDelayMs)
+    if (code === 'RATE_LIMIT' && retryAfterMs !== undefined) {
+      delay = Math.max(delay, retryAfterMs)
+    }
+    try {
+      await this.wait(delay, signal)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * 交付一条 attempt 报告；回调异常被捕获并忽略，不影响调用。
+   * @param options - 调用选项。
+   * @param report - 本次 attempt 的报告。
+   */
+  private notify(options: LlmCallOptions | undefined, report: LlmAttemptReport): void {
+    const callback = options?.onAttempt
+    if (callback === undefined) return
+    try {
+      callback(report)
+    } catch {
+      // 报告是可观测性，不是调用路径：它的异常不能改变这次调用的结果。
+    }
+  }
+
+  /**
+   * 为一个 provider 创建限流配额；时钟与等待共用本注册表的实现。
+   * @returns 新的配额对象。
+   */
+  private createGate(): AttemptGate {
+    return new AttemptGate(() => this.now(), (ms, signal) => this.wait(ms, signal))
+  }
+
+  /**
+   * 读取当前时间；限流滑动窗口用它推进。
+   *
+   * 测试子类可以覆盖它注入假时钟，不需要真的等满 60 秒。
+   * @returns 当前时间戳（毫秒）。
+   */
+  protected now(): number {
+    return Date.now()
+  }
+
+  /**
+   * 等待若干毫秒；重试退避与限流排队共用。
+   *
+   * 测试子类可以覆盖它避免真实等待；覆盖时仍需遵守信号取消语义。
+   * @param ms - 等待毫秒数。
+   * @param signal - 调用方的取消信号；中止时以 `AbortError` 拒绝。
+   * @returns 等待完成的 Promise。
+   */
+  protected wait(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (signal?.aborted === true) {
+        reject(abortError())
+        return
+      }
+      const onAbort = (): void => {
+        clearTimeout(timer)
+        reject(abortError())
+      }
+      const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, ms)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
   }
 }
 

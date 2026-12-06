@@ -226,6 +226,46 @@ export type StreamEvent =
   }
   | { readonly type: 'aborted'; readonly code: 'ABORTED'; readonly message: string; readonly usage?: LlmUsage }
 
+/**
+ * 一次逻辑调用里的 provider 尝试结果。
+ *
+ * 每次真实 provider 调用产生一条报告，成功也算；`attempt` 从 1 开始，
+ * 跨 fallback 链连续编号。调用方用它做日志、计量与重试观测，注册表不保存
+ * 报告。
+ */
+export interface LlmAttemptReport {
+  /** 本次尝试在整条调用链里的序号；从 1 开始，连续递增。 */
+  readonly attempt: number
+  /** 本次尝试真正调用的 provider 身份。 */
+  readonly provider: ProviderId
+  /** 本次尝试使用的模型名。 */
+  readonly model: string
+  /** 本次尝试的结局。 */
+  readonly outcome: 'completed' | 'failed' | 'cancelled'
+  /** 失败或取消时的分类信息；成功时省略。 */
+  readonly error?: { readonly code: LlmFailureCode; readonly message: string }
+  /** provider 在终止事件里给出的计量；没有时省略。 */
+  readonly usage?: LlmUsage
+}
+
+/**
+ * 一次调用的控制选项。
+ *
+ * `signal` 取消整次逻辑调用（包括排队、退避等待与 provider 调用）；
+ * `onAttempt` 在每次尝试结束时同步收到报告，回调抛出的异常被忽略，不影响调用。
+ */
+export interface LlmCallOptions {
+  /** 取消信号；已中止时不再发起新的尝试。 */
+  readonly signal?: AbortSignal
+  /**
+   * 每次尝试结束时的报告回调。
+   *
+   * 回调同步执行；它抛出的异常被捕获并忽略，调用结果不受影响。
+   * @param report - 本次尝试的结局与计量。
+   */
+  readonly onAttempt?: (report: LlmAttemptReport) => void
+}
+
 /** 把一条流聚合出来的完整回复。 */
 export interface ChatReply {
   /** 所有 `text-delta` 按顺序拼接的正文。 */
@@ -241,7 +281,8 @@ export interface ChatReply {
 /**
  * 一个已注册模型的流式入口。
  *
- * provider 只负责把请求变成事件流；重试、路由、聚合都是调用方的事。
+ * provider 只负责把请求变成事件流；重试、fallback、限流与聚合都由注册表的
+ * 策略引擎执行，provider 不需要知道这些概念。
  */
 export interface LlmProvider {
   /**
@@ -400,6 +441,57 @@ export interface LlmProviderDescriptor {
   readonly probeModels?: LlmModelProbe
 }
 
+/**
+ * 一个 provider 目标内的重试策略。
+ *
+ * `attempts` 是这个目标最多发起的尝试次数，含首次；只有 `RATE_LIMIT` 与
+ * `PROVIDER_ERROR` 会重试，且已经向调用方产出过事件的尝试不再重试。
+ */
+export interface LlmRetryPolicy {
+  /** 这个目标最多尝试几次（含首次）；必须是正整数。 */
+  readonly attempts: number
+  /** 首次退避毫秒，之后按 2 的幂增长；省略时使用默认 250。 */
+  readonly baseDelayMs?: number
+  /** 单次退避上限毫秒；省略时不设上限。 */
+  readonly maxDelayMs?: number
+}
+
+/** 一个 fallback 目标：主 provider 失败后改调谁、用哪个模型。 */
+export interface LlmFallbackTarget {
+  /** 目标 provider 身份；未注册时该链位按失败处理，继续下一个目标。 */
+  readonly provider: ProviderId
+  /** 目标模型名；省略时沿用请求里的 `route.model`。 */
+  readonly model?: string
+}
+
+/**
+ * provider 级限流策略。
+ *
+ * 配额按 provider 记账、跨调用共享，按每次真实 attempt 取用（不是按一次
+ * 逻辑调用）。超限的 attempt 排队等待，不拒绝；排队可被调用方的信号取消。
+ */
+export interface LlmLimitPolicy {
+  /** 同时进行中的 attempt 上限；正整数。 */
+  readonly concurrency?: number
+  /** 60 秒滑动窗口内允许开始的 attempt 数上限；正整数。 */
+  readonly requestsPerMinute?: number
+}
+
+/**
+ * 一个 provider 的失败策略：重试、fallback 与限流。
+ *
+ * 记在 provider 配置里，因此 `configure()` 换配置时一并生效。fallback 链只由
+ * 请求命中的主 provider 声明；每个链位用自己的重试与限流配置。
+ */
+export interface LlmProviderPolicy {
+  /** 同一目标内的重试策略；省略时只尝试一次。 */
+  readonly retry?: LlmRetryPolicy
+  /** 主 provider 失败后依次尝试的目标；省略时不切换。 */
+  readonly fallback?: readonly LlmFallbackTarget[]
+  /** 该 provider 的限流配额；省略时不限流。 */
+  readonly limits?: LlmLimitPolicy
+}
+
 /** 调用方可覆盖的 provider 配置：端点、密钥来源与生成参数默认值；不含密钥本身与模型清单。 */
 export interface LlmProviderConfig {
   /** 覆盖 baseURL；给出时必须以 `http://` 或 `https://` 开头。 */
@@ -424,6 +516,12 @@ export interface LlmProviderConfig {
    * 给出时必须在 [0,2] 内。
    */
   readonly temperature?: number
+  /**
+   * 该 provider 的失败策略：重试、fallback 与限流。
+   *
+   * 非法策略按配置失败处理：provider 记为不可用，`error` 点名字段，不抛错。
+   */
+  readonly policy?: LlmProviderPolicy
 }
 
 /** `listProviders()` 返回的 provider 视图：描述、发现缓存与配置状态。 */
@@ -452,6 +550,8 @@ export interface LlmProviderInfo {
    * 没有失败过、或失败后重新刷新成功时省略。
    */
   readonly catalogError?: string
+  /** 当前生效的失败策略；没有配置策略时省略。 */
+  readonly policy?: LlmProviderPolicy
 }
 
 /** 一次调用可调的控制参数；由 `prepareCall()` 按 provider 默认值与适配器返回的模型能力校验。 */
@@ -528,13 +628,22 @@ export class LlmProviderError extends Error {
   readonly code: LlmProviderFailureCode
 
   /**
+   * 限流失败时端点要求的等待毫秒（例如 429 的 `Retry-After`）。
+   *
+   * 只在 `code` 是 `RATE_LIMIT` 时有意义；注册表重试时取它与指数退避的较大值。
+   */
+  readonly retryAfterMs?: number
+
+  /**
    * @param code - 这次失败的稳定原因。
    * @param message - 人类可读的说明；注册表原样放进 `error` 终止事件。
+   * @param retryAfterMs - 可选的端点要求的等待毫秒，只在 `RATE_LIMIT` 时参与重试退避。
    */
-  constructor(code: LlmProviderFailureCode, message: string) {
+  constructor(code: LlmProviderFailureCode, message: string, retryAfterMs?: number) {
     super(message)
     this.name = 'LlmProviderError'
     this.code = code
+    if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs
   }
 }
 

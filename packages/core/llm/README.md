@@ -1,5 +1,5 @@
----
-description: "The `LlmRegistry` service behind `ctx.llm`: provider registration by route, a model catalog discovered from each provider endpoint and cached in the registry, adapter-resolved exact model capabilities for call preparation, call-parameter validation, minimal request validation including text/image content blocks, deep-frozen requests, passthrough streaming that always ends in exactly one terminal event with a stable failure code, reply aggregation, and the six `LLM_*` error codes."
+﻿---
+description: "The `LlmRegistry` service behind `ctx.llm`: provider registration by route, a model catalog discovered from each provider endpoint and cached in the registry, adapter-resolved exact model capabilities for call preparation, call-parameter validation, minimal request validation including text/image content blocks, deep-frozen requests, a per-provider policy engine (retry classification, fallback targets, per-attempt rate limits), per-attempt reports, passthrough streaming that always ends in exactly one terminal event with a stable failure code, reply aggregation, and the six `LLM_*` error codes."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/llm` provides `ctx.llm` — an `LlmRegistry` service that owns a provider registry, validates a `ChatRequest` against a minimal contract, deep-copies and freezes it, builds a provider for `route.provider`, and then either forwards that provider's `StreamEvent` stream untouched or aggregates it into a `ChatReply`. `LlmMessage.content` is `LlmContent`: a plain string, or a non-empty array of content blocks — this slice carries `text` blocks and `image` blocks, where an image is either an attachment reference or the compatible inline base64 form. A user turn can therefore hand the model a picture without changing any text-only request bytes; the loop resolves references before dispatch, while the registry and adapters still see inline bytes. The registry checks only the block structure; each adapter owns the wire mapping. Every stream it forwards ends with exactly one terminal event — `done` on success, `error` on failure, `aborted` on cancellation — and adapters classify their failures through `LlmProviderError`, so callers branch on stable codes instead of parsing messages. It holds no model connection and performs no HTTP: providers are registered from outside and keep their connection details in their own closures. A provider can also be mounted from a descriptor — identity, environment-variable names, and optional `resolveModel` / `probeModels` hooks — with an optional configuration overlay. The model catalog has exactly one source: `refreshModels(provider)` asks the descriptor's `probeModels` and caches the answer, so `listProviders()`, `listModels()`, and `resolveModel()` read a discovery cache that starts empty and is cleared by `configure()`. The call face is separate: `prepareCall()` awaits the adapter's `resolveModel` hook for that exact model's capabilities, validates or materializes call controls (`reasoningEffort`, `maxTokens`, `temperature`, `stop`) against what it returns without inventing defaults, and treats a missing hook or an undefined answer as “model not listed” (no model-level validation). Discovery only fills the directory; it never feeds the call face. Mount it when a loop, a tool executor, or a UI needs one provider-neutral way to call a model. Mounting the service starts nothing; until a provider is registered, `stream()` throws `LLM_NO_PROVIDER` and `call()` rejects with it.
+`@new-harness/llm` provides `ctx.llm` — an `LlmRegistry` service that owns a provider registry, validates a `ChatRequest` against a minimal contract, deep-copies and freezes it, builds a provider for `route.provider`, and then either forwards that provider's `StreamEvent` stream untouched or aggregates it into a `ChatReply`. `LlmMessage.content` is `LlmContent`: a plain string, or a non-empty array of content blocks — this slice carries `text` blocks and `image` blocks, where an image is either an attachment reference or the compatible inline base64 form. A user turn can therefore hand the model a picture without changing any text-only request bytes; the loop resolves references before dispatch, while the registry and adapters still see inline bytes. The registry checks only the block structure; each adapter owns the wire mapping. Every stream it forwards ends with exactly one terminal event — `done` on success, `error` on failure, `aborted` on cancellation — and adapters classify their failures through `LlmProviderError`, so callers branch on stable codes instead of parsing messages. A per-provider policy turns one logical call into a bounded sequence of attempts: retry retryable failures for the same target, fall back to other registered providers, and queue attempts against per-provider concurrency and per-minute quotas while every real attempt is reported to an optional `onAttempt` callback. It holds no model connection and performs no HTTP: providers are registered from outside and keep their connection details in their own closures. A provider can also be mounted from a descriptor — identity, environment-variable names, and optional `resolveModel` / `probeModels` hooks — with an optional configuration overlay. The model catalog has exactly one source: `refreshModels(provider)` asks the descriptor's `probeModels` and caches the answer, so `listProviders()`, `listModels()`, and `resolveModel()` read a discovery cache that starts empty and is cleared by `configure()`. The call face is separate: `prepareCall()` awaits the adapter's `resolveModel` hook for that exact model's capabilities, validates or materializes call controls (`reasoningEffort`, `maxTokens`, `temperature`, `stop`) against what it returns without inventing defaults, and treats a missing hook or an undefined answer as “model not listed” (no model-level validation). Discovery only fills the directory; it never feeds the call face. Mount it when a loop, a tool executor, or a UI needs one provider-neutral way to call a model. Mounting the service starts nothing; until a provider is registered, `stream()` throws `LLM_NO_PROVIDER` and `call()` rejects with it.
 
 ## Table of Contents
 
@@ -47,7 +47,7 @@ const off = ctx.llm.register('stub', (route): LlmProvider => ({
 
 ### Mount a provider from a descriptor
 
-When a provider also has a stable identity and can be asked which models it serves, mount it with `mountProvider(descriptor, build, config?)`. The descriptor is validated synchronously; an invalid one throws `LLM_INVALID_REQUEST` naming the exact field. The builder is called once per `stream()`/`call()` with the frozen route and the currently effective configuration.
+When a provider also has a stable identity and can be asked which models it serves, mount it with `mountProvider(descriptor, build, config?)`. The descriptor is validated synchronously; an invalid one throws `LLM_INVALID_REQUEST` naming the exact field. The builder is called once per attempt with the frozen route and the currently effective configuration.
 
 ```text
 import type { LlmProviderBuilder } from './src/index.ts'
@@ -98,12 +98,58 @@ ctx.llm.configure('stub', {
   apiKeyEnv: 'STUB_PROXY_KEY',
 })
 await ctx.llm.refreshModels('stub')          // refill the cache for the new endpoint
-const providers = ctx.llm.listProviders()    // [{ id, label, ..., models, configured, error?, catalogError? }]
+const providers = ctx.llm.listProviders()    // [{ id, label, ..., models, configured, error?, catalogError?, policy? }]
 const models = ctx.llm.listModels('stub')    // the cached discovery result, empty until refreshed
 const model = ctx.llm.resolveModel({ provider: 'stub', model: 'stub-1' })
 ```
 
-A configuration is validated without throwing: `baseURL` must be a non-empty `http://` or `https://` URL, `apiKeyEnv` a non-empty string, and the optional provider defaults `reasoningEffort` (non-empty string), `maxTokens` (positive integer), and `temperature` (finite number in `[0, 2]`) follow the same checks as call controls. When it fails, the provider's view gets `configured: false` and an `error` naming the field; the previous good configuration is left untouched, other providers keep working, and calling that provider throws `LLM_PROVIDER_CONFIG`. Configuring an unregistered provider throws `LLM_NO_PROVIDER`. A valid configuration replaces the previous one and clears the error. Either way the call clears that provider's discovery cache — `models` becomes an empty array and `catalogError` disappears — because the endpoint may have moved.
+A configuration is validated without throwing: `baseURL` must be a non-empty `http://` or `https://` URL, `apiKeyEnv` a non-empty string, and the optional provider defaults `reasoningEffort` (non-empty string), `maxTokens` (positive integer), and `temperature` (finite number in `[0, 2]`) follow the same checks as call controls. The optional `policy` is validated structurally too: `retry.attempts` a positive integer, the two backoff values non-negative integers, every fallback target a non-empty provider id with an optional non-empty model, and both `limits` values positive integers. When it fails, the provider's view gets `configured: false` and an `error` naming the field; the previous good configuration is left untouched, other providers keep working, and calling that provider throws `LLM_PROVIDER_CONFIG`. Configuring an unregistered provider throws `LLM_NO_PROVIDER`. A valid configuration replaces the previous one and clears the error. Either way the call clears that provider's discovery cache — `models` becomes an empty array and `catalogError` disappears — because the endpoint may have moved.
+
+### Retry, fallback, and rate limits
+
+A provider configuration may carry `policy`, the failure policy the registry executes on every call that routes to that provider:
+
+```text
+ctx.llm.configure('deepseek', {
+  policy: {
+    retry: { attempts: 3, baseDelayMs: 250, maxDelayMs: 4000 },
+    fallback: [{ provider: 'openai', model: 'gpt-4o' }],
+    limits: { concurrency: 4, requestsPerMinute: 60 },
+  },
+})
+```
+
+`retry.attempts` is the maximum number of calls to that target, including the first; the two delay values are optional. `fallback` lists targets tried in order after the primary provider's retries are exhausted or its failure is not retryable; a target without `model` keeps the request's model, and the chain always starts at the provider the request routes to — only that primary provider's fallback list is used. `limits` caps concurrent attempts (`concurrency`) and attempt starts inside a 60-second sliding window (`requestsPerMinute`); over-limit attempts queue instead of failing, and a queued attempt is cancelled by the caller's signal.
+
+Which failures are retried:
+
+| Failure code | Retried within the target? | After the target gives up |
+|---|---|---|
+| `RATE_LIMIT` | yes | next fallback target, or the call ends failed |
+| `PROVIDER_ERROR` | yes | next fallback target, or the call ends failed |
+| `AUTH`, `MISSING_CREDENTIAL`, `INVALID_REQUEST`, `CONTEXT_WINDOW` | no | next fallback target immediately |
+| `ABORTED` | no | the call ends cancelled; no fallback |
+
+The backoff after a failed retryable attempt is `baseDelayMs * 2^(n-1)` (default `baseDelayMs` 250), capped by `maxDelayMs`. A `RATE_LIMIT` failure whose `LlmProviderError` carries `retryAfterMs` waits `max(backoff, retryAfterMs)`; the cap does not shorten the endpoint's requested wait. Every wait is cancelled by the caller's signal.
+
+Limits are per provider and shared across calls, and they are charged per attempt, not per logical call: a retry and a fallback target each take quota from their own provider. A chain slot whose provider is not registered takes no quota and produces no report; the slot counts as failed and the chain moves on.
+
+### Observe attempts
+
+`stream()`, `streamResolved()`, and `call()` accept `{ signal?, onAttempt? }`. `onAttempt` receives one `LlmAttemptReport` per real provider call — successes included — with a 1-based `attempt` counter that runs continuously across retries and fallback targets:
+
+```text
+await ctx.llm.call(request, {
+  onAttempt: (report) => {
+    // { attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'failed',
+    //   error: { code: 'RATE_LIMIT', message: 'slow down' } }
+    // { attempt: 2, provider: 'openai', model: 'gpt-4o', outcome: 'completed',
+    //   usage: { inputTokens: 120, outputTokens: 40 } }
+  },
+})
+```
+
+`outcome` is `completed`, `failed`, or `cancelled`; failed and cancelled reports carry `error: { code, message }`, completed ones carry `usage` when the provider reported it. The callback is observational: an exception it throws is swallowed and does not change the call's result. Attempts that never reach a provider produce no report — a queued attempt cancelled before admission, a chain slot with no registration, or a provider builder that throws.
 
 ### Prepare call controls
 
@@ -181,6 +227,8 @@ Besides text and tool calls, a provider stream may carry `{ type: 'image', media
 
 The registry fills in the ending when a provider does not supply one: a provider that ends cleanly without a terminal event gets a synthesized `{ type: 'error', code: 'PROVIDER_ERROR', message: 'provider stream ended without a terminal event' }`; a provider that throws `LlmProviderError` gets an `error` with that code; a provider that throws anything else gets `PROVIDER_ERROR`; a throw during an aborted signal gets `aborted`. A terminal event is forwarded as-is and stops the stream: whatever the provider emits after it is dropped, and the generator is closed. `call()` is the same stream aggregated — it returns on `done` and throws `LLM_PROVIDER_FAILED` with `failure: { code, message }` on `error` or `aborted`.
 
+With a policy, a failed attempt whose events never reached the caller is retried or replaced by the next fallback target: its `error` is not forwarded, and only the final attempt's terminal event reaches the caller. Once an attempt has yielded an event, its failure is forwarded as-is and neither retried nor followed by a fallback — switching would splice two streams or duplicate output. An `aborted` outcome always ends the call immediately, with no retry and no fallback.
+
 The abort signal is forwarded to the provider unchanged, and the registry itself never aborts.
 
 ### Refresh the model directory
@@ -225,12 +273,13 @@ Nothing else is checked. Model names, context limits, tool schemas, and the JSON
 - A provider is registered either by factory (`register`) or by descriptor plus builder (`mountProvider`); the most recent registration for an id wins. `has(route)` looks only at `route.provider`, never at `route.model`, and returns false while that provider's configuration is marked failed.
 - The returned disposer removes exactly the registration it installed. Unregistering an already-replaced registration changes nothing, and calling it twice is a no-op.
 - Registration goes through `ctx.effect()`, so a registration made on a child fiber disappears when that fiber is disposed.
-- The factory is called once per `stream()`/`call()`, receives the frozen `ModelRoute`, and may keep connection state in its closure. Switching models under one provider needs no re-registration.
+- The factory is called once per attempt, receives the frozen `ModelRoute` of that attempt, and may keep connection state in its closure. Switching models under one provider needs no re-registration.
 - `mountProvider()` with a descriptor but no `config` counts as configured, with an empty configuration. With an invalid `config` it does not throw: the provider is mounted but marked unusable, exactly as after a failed `configure()`.
+- `register()` registers a provider with an empty configuration; `configure()` can add defaults and a `policy` afterwards, exactly as for a mounted provider.
 
 ### Replies and failures
 
-`call()` joins every `text-delta` in arrival order into `text`, collects `tool-call` events in arrival order, and takes `finishReason` and optional `usage` from the `done` terminal event. `image` events are dropped by `call()`: `ChatReply` has no image field, so consumers that need reply pictures read the stream and persist the bytes themselves. An `error` terminal event rejects with `LLM_PROVIDER_FAILED` carrying `failure: { code, message }`; an `aborted` terminal event rejects the same way with `failure.code === 'ABORTED'`. Events already yielded before the terminal event were delivered and are not replayed. A registered provider whose configuration failed rejects with `LLM_PROVIDER_CONFIG` after the request is validated but before the provider is built.
+`call()` joins every `text-delta` in arrival order into `text`, collects `tool-call` events in arrival order, and takes `finishReason` and optional `usage` from the `done` terminal event. `image` events are dropped by `call()`: `ChatReply` has no image field, so consumers that need reply pictures read the stream and persist the bytes themselves. An `error` terminal event rejects with `LLM_PROVIDER_FAILED` carrying `failure: { code, message }`; an `aborted` terminal event rejects the same way with `failure.code === 'ABORTED'`. Events already yielded before the terminal event were delivered and are not replayed. A registered provider whose configuration failed rejects with `LLM_PROVIDER_CONFIG` after the request is validated but before the provider is built. When the whole chain failed, the rejection message names the tried route chain and the last failure code — `llm call failed (tried deepseek/deepseek-chat → openai/gpt-4o): PROVIDER_ERROR: ...` — while `failure` stays the last failure's `{ code, message }`.
 
 The failure codes a terminal `error` event can carry:
 
@@ -258,23 +307,46 @@ This section explains how the package realizes the behavior above; the observabl
 
 ### Design concept
 
-The package is a registry plus a marshal, not a client. `LlmRegistry` owns one map from `ProviderId` to a registration record and the operations around it: register, look up, describe the discovery cache, prepare a call, forward. The provider contract is a single method, so an adapter can be twenty lines or wrap a vendor SDK, and this package never learns which. Two decisions keep the seam narrow: the request is copied and frozen before it leaves the registry, and every failure is normalized to one of six codes so callers never branch on provider-specific errors. The forwarding layer owns the ending: a stream that reaches the caller always ends with exactly one terminal event, whether the provider supplied one, failed, or was cancelled. Model facts are split: the discovery cache serves display and lookup, while the adapter answers capability questions for the call face.
+The package is a registry plus a marshal, not a client. `LlmRegistry` owns one map from `ProviderId` to a registration record and the operations around it: register, look up, describe the discovery cache, prepare a call, execute a call under policy. The provider contract is a single method, so an adapter can be twenty lines or wrap a vendor SDK, and this package never learns which. Two decisions keep the seam narrow: the request is copied and frozen before it leaves the registry, and every failure is normalized to one of six codes so callers never branch on provider-specific errors. The forwarding layer owns the ending: a stream that reaches the caller always ends with exactly one terminal event, whether the provider supplied one, failed, or was cancelled. The policy engine owns the attempts underneath that ending: a failed attempt the caller never saw can be retried or replaced by a fallback target, and only the final attempt's terminal event is forwarded. Model facts are split: the discovery cache serves display and lookup, while the adapter answers capability questions for the call face.
 
 ### Request path
 
 ```text
-stream(request, { signal }):
+stream(request, { signal, onAttempt }):
   assertValidRequest(request)                    -> throw LLM_INVALID_REQUEST
   frozen = freezeData(copyData(request))
-  registration = registrations[route.provider]   -> throw LLM_NO_PROVIDER
+  primary = registrations[route.provider]        -> throw LLM_NO_PROVIDER
                                                  -> throw LLM_PROVIDER_CONFIG when configError is set
-  provider = registration.builder({ route, config })
-             ?? registration.factory(frozen.route)
-                                                 -> wrap builder/factory errors as LLM_PROVIDER_FAILED
-  return forward(provider, frozen, signal)       -> always exactly one terminal event
+  return run(frozen, { signal, onAttempt })      -> policy engine; always exactly one terminal event
+
+run(request):
+  chain = [ { provider: route.provider, model: route.model },
+            ...primary.policy.fallback.map(t => ({ provider: t.provider,
+                                                   model: t.model ?? route.model })) ]
+  attempt = 0; last = undefined
+  for target of chain:
+    registration = registrations[target.provider]   // missing / config-failed -> slot fails, continue
+    tries = registration.policy.retry.attempts ?? 1
+    for index in 1..tries:
+      if aborted: yield aborted; return
+      release = await gate.acquire(signal)         // per-attempt quota; queues when over limit
+      try:
+        provider = build(route)                    // build error -> outcome failed, no report
+        attempt += 1
+        outcome = yield* invoke(provider, request, route, signal)
+        onAttempt(report(attempt, target, outcome)) // callback errors swallowed
+      finally: release()
+      completed -> yield done; return
+      cancelled -> yield aborted; return
+      failed:
+        last = outcome.failure
+        if outcome.visible: yield error; return    // no retry/fallback after output
+        if !RETRYABLE(code) || index >= tries: break   // next chain target
+        await backoff(...)                         // cancelled -> yield aborted; return
+  yield error(last)                                // all slots failed
 ```
 
-Validation runs first, so a malformed request reports `LLM_INVALID_REQUEST` even when no provider is registered. `stream()` performs validation and the provider construction in its own body, which is why those failures are thrown synchronously rather than on first iteration; once iteration starts, failures arrive as `error`/`aborted` events instead of exceptions.
+Validation runs first, so a malformed request reports `LLM_INVALID_REQUEST` even when no provider is registered. `stream()` performs validation and the primary-provider lookup in its own body, which is why those failures are thrown synchronously rather than on first iteration; once iteration starts, failures arrive as `error`/`aborted` events instead of exceptions. The chain is built from the primary provider's policy only: a fallback target's own `fallback` list is never walked.
 
 ### Catalog and configuration
 
@@ -287,7 +359,7 @@ configure(provider, config):
   lookup                                          -> throw LLM_NO_PROVIDER
   catalog = EMPTY                                 // the endpoint may have moved
   configError(config)                            -> record.configError; keep the previous config
-  else replace config, clear error
+  else replace config, clear error, apply policy.limits to the provider's gate
 
 refreshModels(provider, { signal? }):
   lookup                                          -> throw LLM_NO_PROVIDER
@@ -298,7 +370,7 @@ refreshModels(provider, { signal? }):
   else catalog = { models: frozen normalized result }   // clears catalogError
 
 describe(registration):
-  { id, label?, settingsKey?, defaultBaseURL?, baseURLEnv?, apiKeyEnv?, models, configured, error?, catalogError? }
+  { id, label?, settingsKey?, defaultBaseURL?, baseURLEnv?, apiKeyEnv?, models, configured, error?, catalogError?, policy? }
 ```
 
 `models` is the discovery cache and the display face: each registration holds exactly the last successful discovery result (empty until the first success), and only `refreshModels()` writes it. `listProviders()` reads registrations in map order, which is first-registration order; re-registering the same id replaces the record in place without moving it. `listModels()` without an argument concatenates every registration's cached catalog and keeps the first occurrence of each id. None of these functions copies keys, because no key is ever stored — only environment-variable names. The call face does not read this catalog; it asks the adapter's `resolveModel` hook, passing the current configuration.
@@ -333,36 +405,49 @@ prepareCall(route, controls?): Promise
 ### Aggregation
 
 ```text
-call(request, { signal }):
+call(request, { signal, onAttempt }):
+  frozen = prepareRequest(request)               // same validation/freeze/lookup as stream()
+  trace = { tried: [], attempts: 0 }
   parts = [], toolCalls = [], finishReason = undefined, usage = undefined
-  for await (event of stream(request, { signal })):
+  for await (event of run(frozen, { signal, onAttempt }, trace)):
     'text-delta' -> parts.push(event.text)
     'tool-call'  -> toolCalls.push({ callId, name, arguments })
     'done'       -> finishReason = event.finishReason; usage = event.usage
-    'error'      -> throw LLM_PROVIDER_FAILED({ code, message })
-    'aborted'    -> throw LLM_PROVIDER_FAILED({ code: 'ABORTED', message })
+    'error'      -> throw LLM_PROVIDER_FAILED('llm call failed (tried <chain>): <code>: <message>', { code, message })
+    'aborted'    -> throw LLM_PROVIDER_FAILED('llm call cancelled (tried <chain>): <code>: <message>', { code, message })
   return { text: parts.join(''), toolCalls, finishReason, usage? }
 ```
 
-`call()` adds no validation of its own and never retries; it is `stream()` plus a fold. Text is concatenated with no separator, tool calls are kept in arrival order, and `usage` is omitted from the reply when the provider's `done` event carried none. The terminal guarantee means the fold cannot end without a `done` or a throw.
+`call()` validates and freezes its request the same way `stream()` does, then folds the same policy-driven stream; it has no retry logic of its own. Text is concatenated with no separator, tool calls are kept in arrival order, and `usage` is omitted from the reply when the final `done` event carried none. The terminal guarantee means the fold cannot end without a `done` or a throw. The `trace` collected during `run()` is what makes the failure message name the tried route chain; `failure` still carries the last failure's code and message.
 
-### Forwarding and termination
+### Attempt execution and termination
 
 ```text
-forward(provider, request, signal):
-  terminated = false
+invoke(provider, request, route, signal):
+  visible = false
   try:
     for await (event of provider.stream(request, signal)):
+      done    -> return { outcome: 'completed', terminal: event, visible }
+      error   -> return { outcome: 'failed', failure: { code, message }, terminal: event, visible }
+      aborted -> return { outcome: 'cancelled', terminal: event, visible }
+      visible = true
       yield event
-      if event is done|error|aborted: terminated = true; return   // stop forwarding
   catch error:
-    if !terminated: yield failureEvent(error)                     // error or aborted
-    return
-  if !terminated: yield { type: 'error', code: 'PROVIDER_ERROR',
-                          message: 'provider stream ended without a terminal event' }
+    event = failureEvent(route, error, signal)   // aborted when the signal is aborted or AbortError
+    if aborted: return { outcome: 'cancelled', terminal: event, visible }
+    return { outcome: 'failed', failure: event, terminal: event, visible,
+             retryAfterMs? from a thrown LlmProviderError }
+  return { outcome: 'failed', code: 'PROVIDER_ERROR',
+           message: 'provider stream ended without a terminal event', visible }
 ```
 
-`failureEvent()` checks cancellation first (`signal.aborted` or an `AbortError`), then `LlmProviderError` (its own code and message), then everything else (`PROVIDER_ERROR` with `provider "<id>" failed: <detail>`). Once a terminal event has been yielded the provider generator is closed; an exception thrown by that close is swallowed rather than turned into a second terminal event.
+`failureEvent()` checks cancellation first (`signal.aborted` or an `AbortError`), then `LlmProviderError` (its own code and message), then everything else (`PROVIDER_ERROR` with `provider "<id>" failed: <detail>`).
+
+The terminal event is returned rather than yielded, which is what makes retry safe: the policy engine can drop a failed attempt's terminal event and try again while the caller has seen nothing. `visible` records whether any non-terminal event reached the caller; a visible failure is forwarded immediately and never retried or followed by a fallback. Once the engine forwards a terminal event the provider generator is closed; an exception thrown by that close is swallowed rather than turned into a second terminal event.
+
+`backoff()` computes `min(baseDelayMs * 2^(index-1), maxDelayMs)` — default `baseDelayMs` is 250, no cap when `maxDelayMs` is absent — and takes the larger value against `retryAfterMs` for a `RATE_LIMIT` failure. It cancels through the caller's signal, so a cancelled wait yields an `aborted` terminal event instead of another attempt.
+
+`AttemptGate` is one per `ProviderId` registration and shared by every call to that provider. `acquire(signal)` gives an attempt a permit or queues it FIFO; `release()` returns the permit and pumps the queue. Concurrency is checked before the sliding window, and the window is driven by an injectable clock, so the whole mechanism is testable without real 60-second waits.
 
 ### Discovery cache
 
@@ -388,8 +473,8 @@ The probe input has no model: discovery asks which models exist, not about one o
 | `LLM_INVALID_REQUEST` | the request fails the minimal contract, or a descriptor fails its structural rules | `invalid chat request: <the failing rule>`, or `invalid provider descriptor: <the failing field>` |
 | `LLM_INVALID_CALL_CONFIG` | call controls fail validation, a reasoning effort is not in the adapter's capability answer, or `maxTokens` exceeds its `maxOutputTokens` | `invalid call config: <the failing field or limit>` |
 | `LLM_NO_PROVIDER` | no registration exists for `route.provider`, or `refreshModels()` names an unknown provider | `no llm provider registered for "<provider>"` |
-| `LLM_PROVIDER_CONFIG` | the provider is registered but its configuration is marked failed | `provider "<provider>" is not configured: <recorded error>` |
-| `LLM_PROVIDER_FAILED` | the builder/factory threw, `call()` saw an `error`/`aborted` terminal event, or a discovery/capability lookup failed | `provider "<provider>" failed: <original message>`, or the terminal event's message |
+| `LLM_PROVIDER_CONFIG` | the provider is registered but its configuration is marked failed, including an invalid `policy` | `provider "<provider>" is not configured: <recorded error>` |
+| `LLM_PROVIDER_FAILED` | every attempt in the chain failed, a discovery/capability lookup failed, or `call()` saw a final `error`/`aborted` terminal event | for a call: `llm call failed (tried <routes>): <code>: <message>`, or the terminal event's message |
 | `LLM_DISCOVERY_UNSUPPORTED` | the provider's descriptor has no `probeModels` | `provider "<provider>" does not support model discovery` |
 
 Every rejection from the public surface is an `LlmError` carrying one of these six codes, and each code names the exact failing field in its message. When the error came from a terminal event or a probe, `LlmError.failure` carries the stable `LlmFailureCode` and message, so a caller never has to parse text.
@@ -397,9 +482,13 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 ### Invariants
 
 - Request validation and provider lookup are synchronous; an invalid request never reaches a provider. `prepareCall()` is async because it awaits the adapter's `resolveModel` hook.
-- A provider receives a deep copy that is frozen at every level; it cannot mutate caller data.
-- Exactly one builder or factory call and one provider `stream()` per `stream()`/`call()`.
-- Stream events are forwarded as the same objects, in the provider's order, with nothing inserted, merged, or dropped — until the first terminal event, after which nothing is forwarded.
+- A provider receives a deep copy that is frozen at every level; it cannot mutate caller data. A fallback target sees the same frozen messages with only the route replaced by its own `{ provider, model }`.
+- One provider `stream()` per attempt, one attempt report per real provider call; a logical call is at most one attempt per target while retries remain.
+- Every logical call spends quota per attempt on the provider that attempt targets, and the quota is shared by every call to that provider.
+- A failed retryable attempt is retried only while it has forwarded no event; a visible failure, a non-retryable failure, or an aborted outcome ends the attempt sequence at that point.
+- Only the final attempt of a logical call emits the terminal event: retried or replaced attempts never leak their `error` event to the caller.
+- The abort signal cancels a queued attempt, a backoff wait, and an in-flight provider call; an `aborted` outcome never retries and never falls back.
+- Stream events from the winning attempt are forwarded as the same objects, in the provider's order, with nothing inserted, merged, or dropped — until the terminal event, after which nothing is forwarded.
 - Every forwarded stream ends with exactly one terminal event: the provider's own, or one the registry synthesized from a throw, a missing ending, or an abort.
 - A terminal event is never duplicated: a provider that emits two terminals only has the first forwarded.
 - Registration identity is per call: unregistering an older registration cannot remove a newer one.
@@ -411,9 +500,9 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `mountProvider`, `configure`, `listProviders`, `listModels`, `resolveModel` (cache lookup), `refreshModels` (the only catalog writer), `prepareCall` (adapter capability lookup), `has`, `stream`, `call`, descriptor/config validation, cache normalization, copy/freeze, terminal-event forwarding, error normalization, the `ctx.llm` augmentation, default export |
-| [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `TextBlock`, `InlineImageBlock`, `AttachmentImageBlock`, `ImageBlock`, `FileBlock`, `ContentBlock`, `LlmContent`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `LlmFailureCode`, `LlmProviderFailureCode`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmInputModality`, `LlmSystemPromptUpdate`, `LlmReasoningEffort`, `LlmModelInfo`, `LlmProbeRoute`, `LlmModelProbeInput`, `LlmModelProbe`, `LlmModelResolveInput`, `LlmModelResolver`, `LlmProviderDescriptor`, `LlmProviderConfig`, `LlmProviderInfo`, `LlmCallControls`, `LlmPreparedCall`, `LlmProviderCreateInput`, `LlmProviderBuilder`, `LlmErrorCode`, `LlmProviderError`, `LlmError` |
-| [`tests/llm.spec.ts`](tests/llm.spec.ts) | The thirty-one contract tests, all against scripted providers |
+| [`src/index.ts`](src/index.ts) | `LlmRegistry`: registration, `mountProvider`, `configure`, `listProviders`, `listModels`, `resolveModel` (cache lookup), `refreshModels` (the only catalog writer), `prepareCall` (adapter capability lookup), `has`, `stream`, `streamResolved`, `call`, the policy engine (`run`, `invoke`, `backoff`, `attemptReport`, `notify`), the per-provider `AttemptGate`, descriptor/config/policy validation, cache normalization, copy/freeze, terminal-event forwarding, error normalization, the injectable `now`/`wait` seams, the `ctx.llm` augmentation, default export |
+| [`src/types.ts`](src/types.ts) | `ProviderId`, `ModelRoute`, `LlmRole`, `TextBlock`, `InlineImageBlock`, `AttachmentImageBlock`, `ImageBlock`, `FileBlock`, `ContentBlock`, `LlmContent`, `LlmMessage`, `ToolSchema`, `LlmUsage`, `ChatRequest`, `FinishReason`, `ToolCall`, `LlmAttemptReport`, `LlmCallOptions`, `LlmFailureCode`, `LlmProviderFailureCode`, `StreamEvent`, `ChatReply`, `LlmProvider`, `ProviderFactory`, `LlmInputModality`, `LlmSystemPromptUpdate`, `LlmReasoningEffort`, `LlmModelInfo`, `LlmProbeRoute`, `LlmModelProbeInput`, `LlmModelProbe`, `LlmModelResolveInput`, `LlmModelResolver`, `LlmRetryPolicy`, `LlmFallbackTarget`, `LlmLimitPolicy`, `LlmProviderPolicy`, `LlmProviderDescriptor`, `LlmProviderConfig`, `LlmProviderInfo`, `LlmCallControls`, `LlmPreparedCall`, `LlmProviderCreateInput`, `LlmProviderBuilder`, `LlmErrorCode`, `LlmProviderError`, `LlmError` |
+| [`tests/llm.spec.ts`](tests/llm.spec.ts) | The forty-two contract tests, all against scripted providers; the policy cases use a fake-clock registry subclass instead of real waits |
 
 </details>
 
@@ -425,7 +514,7 @@ Every rejection from the public surface is an `LlmError` carrying one of these s
 The package-level contract is enough for most callers; read these when you need the mechanics underneath it.
 
 - [`src/types.ts`](src/types.ts) — every shape in the layer and no behavior; the comments explain why `model` is opaque to the registry, why a catalog entry carries structure without vendor values, why the capability hook takes the model plus the current config, and why discovery input has no model.
-- [`tests/llm.spec.ts`](tests/llm.spec.ts) — thirty-one contracts against scripted providers: registration, descriptor mounting, discovery caching and failure retention, configuration diagnostics, call preparation through the adapter capability hook, validation including content blocks, terminal-event guarantees, failure-code mapping, passthrough, aggregation, freezing, cancellation, fiber-scoped registration, and refresh cancellation.
+- [`tests/llm.spec.ts`](tests/llm.spec.ts) — forty-two contracts against scripted providers: registration, descriptor mounting, discovery caching and failure retention, configuration diagnostics, call preparation through the adapter capability hook, validation including content blocks, terminal-event guarantees, failure-code mapping, passthrough, aggregation, freezing, cancellation, fiber-scoped registration, refresh cancellation, retry classification and backoff, fallback chains, per-attempt rate limits, attempt reports, resolved-stream forwarding, and policy configuration validation.
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts) — a provider that fills this contract against a real HTTP API, with an injected `fetch` so it stays testable.
 - [DSH reference implementation](../../../../deepseek-harness/packages/llm/llm/README.md) — the larger provider-neutral service in the reference implementation, for comparison.
 
@@ -453,7 +542,12 @@ None of its own. No cache state is kept between calls, and the messages array is
 
 These are current constraints of the contract, not a task backlog.
 
-- **One attempt per call.** No retry, no backoff, no fallback provider, no load balancing; a failure surfaces once and the caller decides what to do.
+- **Retries stop at the first visible event.** An attempt that has already yielded text or a tool call is never retried or followed by a fallback target; only failures before the first event can switch. Preserving one logical stream is the reason, not a retry budget.
+- **The fallback chain is declared by the primary provider only.** Only `route.provider`'s policy is read; a fallback target's own `fallback` list is never walked, so the chain has exactly one level.
+- **Retry-After is only honored from a thrown `LlmProviderError`.** The field lives on the error class, not on `StreamEvent`, so a provider that emits an `error` event with `RATE_LIMIT` waits only the exponential backoff.
+- **No jitter.** Backoff is deterministic; concurrent callers that failed together retry together.
+- **Rate-limit state is in memory and per registry.** `concurrency` and the sliding window reset on restart and are not shared across processes or registry instances.
+- **A failed provider build is not an attempt report.** A builder or factory that throws fails the chain slot, consumes that target's retry budget, and continues; because no provider call happened, `onAttempt` sees nothing for it.
 - **A mid-stream failure loses the aggregate.** `call()` rejects and the partial text is gone; use `stream()` when partial output matters.
 - **One registration slot per provider.** The latest registration wins; there is no priority list and no multi-provider routing.
 - **`has()` ignores the model.** A registered provider answers `has()` for every model name, including ones it would reject.
@@ -474,9 +568,8 @@ These are current constraints of the contract, not a task backlog.
 - **Images are only transmitted on user messages.** The adapters send a user `image` block natively; on `system`, `assistant`, or `tool` they substitute `imagePlaceholderText()` (`[image <id>]` / `[image <mediaType>]`) instead of sending base64. Images are never silently dropped.
 - **Compaction budgets count text only.** The shared compaction packages measure text characters; image bytes do not count toward their budgets and are never truncated.
 - **Request data must be plain JSON.** `Date`, `Map`, `Set`, `Buffer`, and class instances are rejected with `LLM_INVALID_REQUEST` naming the offending path; they are never silently converted, so the caller must serialize such values before building the request.
-- **No cancellation of its own.** The signal is forwarded untouched; the registry neither aborts nor translates it, but a provider that stops because of it produces an `aborted` terminal event.
-- **Provider construction failures are still synchronous.** A factory or builder that throws makes `stream()` throw `LLM_PROVIDER_FAILED` before a stream exists, rather than returning a stream whose only event is an error.
-- **No usage accounting.** `usage` is copied from the terminal `done` event when present; nothing is summed across calls.
+- **No cancellation of its own.** The signal is forwarded untouched; the registry neither aborts nor translates it, but it does use it to stop retries, fallback switching, backoff waits, and queued attempts, and a provider that stops because of it produces an `aborted` terminal event.
+- **No usage accounting across attempts.** `usage` is copied from the winning attempt's terminal event when present; usage spent by failed or retried attempts is not summed into the reply — `onAttempt` reports it per attempt instead.
 - **No tool execution.** `toolCalls` are data; running them belongs to a tool executor.
 - **A missing ending is synthesized, not repaired.** `stream()` guarantees a terminal event by appending a `PROVIDER_ERROR`; it cannot make a broken provider succeed.
 
@@ -487,12 +580,15 @@ These are current constraints of the contract, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate (and the client workspace check); `LlmRegistry`, `LlmError`, `LlmProviderError`, and every exported type carry JSDoc with `@param`/`@returns`, and every public method documents each parameter and its return value.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's thirty-one use scripted providers only, so no test needs a key or a network.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's forty-two use scripted providers only, so no test needs a key or a network. The policy cases subclass `LlmRegistry` to inject a fake clock and a recording `wait`, so no test sleeps for a real backoff or a 60-second window.
 - `package.json` exports only `.` → `src/index.ts`; `cordis` is the only peer dependency, and the package imports nothing else.
-- Validation is deliberately conservative: it names the exact failing field and stops there, because a registry that guessed at model semantics would have to be updated with every provider. The discovery cache follows the same rule — structure is checked, vendor facts are not invented; the call face asks the adapter for the exact model instead of reading the cache.
-- The six error codes keep failures distinguishable: a request typo is `LLM_INVALID_REQUEST`, a bad control/config value is the matching config code, a usable-looking but unconfigured provider is `LLM_PROVIDER_CONFIG`, and a provider with no probe is `LLM_DISCOVERY_UNSUPPORTED` rather than a generic failure.
-- Termination lives in one place — `forward()` — so adapters can keep throwing `LlmProviderError` and still give every caller the same one-terminal-event contract; the loop and any UI can switch on `event.type` and never need a try/catch around iteration.
+- Validation is deliberately conservative: it names the exact failing field and stops there, because a registry that guessed at model semantics would have to be updated with every provider. The discovery cache follows the same rule — structure is checked, vendor facts are not invented; the call face asks the adapter for the exact model instead of reading the cache. Policy validation is structural too: counts, delays, ids, and limits only.
+- The six error codes keep failures distinguishable: a request typo is `LLM_INVALID_REQUEST`, a bad control/config/policy value is the matching config code, a usable-looking but unconfigured provider is `LLM_PROVIDER_CONFIG`, and a provider with no probe is `LLM_DISCOVERY_UNSUPPORTED` rather than a generic failure.
+- Termination and policy live in one place — `run()` decides attempts and `invoke()` owns one attempt — so adapters can keep throwing `LlmProviderError` and still give every caller the same one-terminal-event contract; the loop and any UI can switch on `event.type` and never need a try/catch around iteration. The protected `now()`/`wait()` seams exist so tests can drive the rate window and backoff without real time; they are not part of the caller contract.
 
-The exchange rate here is breadth for depth: one provider method, five error codes, one frozen request shape, and a catalog of declared facts buy every adapter in the repository the same caller contract.
+The exchange rate here is breadth for depth: one provider method, six error codes, one frozen request shape, and a catalog of declared facts buy every adapter in the repository the same caller contract.
 
 </details>
+
+
+
