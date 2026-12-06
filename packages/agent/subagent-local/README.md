@@ -70,7 +70,7 @@ None; the child has a separate record and request.
 - **Inherited tools only.** Child-specific tools are not registered; `scopedTools` resolves to the parent service.
 - **Multi-turn is explicit.** The provider returns `send`; continue with `activation.sendAndWait` or `subagent_send`, and `subagent_stop` releases the activation.
 - **No result streaming.** The parent waits for the final text.
-- **No team/workflow_steps tools here.** `team`/`workflow_steps` live in `@new-harness/tool-team`, and the script `workflow` in `@new-harness/workflow`; this provider only creates, continues, and disposes one child.
+- **No team tool here.** `team` lives in `@new-harness/tool-team`, and the script `workflow` in `@new-harness/workflow`; this provider only creates, continues, and disposes one child.
 
 ## Dev Note
 

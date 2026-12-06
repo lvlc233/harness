@@ -352,17 +352,6 @@ test('23) team 并行启动两个子 agent', async () => {
   await harness.dispose()
 })
 
-test('24) workflow_steps 串行执行步骤', async () => {
-  const { cwd, home } = await dirs()
-  const harness = await createHarness({ cwd, home, llmFactory: say('step-ok') })
-  const execution = await harness.ctx.tools.execute(
-    [{ callId: 'c1', name: 'workflow_steps', arguments: JSON.stringify({ steps: ['one', 'two'] }) }],
-    { agent: harness.agent.agent },
-  )
-  assert.equal(execution.results[0]?.isError, false)
-  assert.match(execution.results[0]?.content ?? '', /\[1\] step-ok[\s\S]*\[2\] step-ok/)
-  await harness.dispose()
-})
 test('25) subagent 子会话持久化到 sessions', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('kid') })
@@ -387,24 +376,6 @@ test('26) team 的 maxDepth 限制生效', async () => {
   await harness.dispose()
 })
 
-test('27) workflow_steps carry 把上一步结果带进下一步', async () => {
-  const { cwd, home } = await dirs()
-  const echo: ProviderFactory = () => ({
-    async *stream(request) {
-      const last = request.messages.at(-1)
-      yield { type: 'text-delta', text: textOf(last?.content) }
-      yield { type: 'done', finishReason: 'stop' }
-    },
-  })
-  const harness = await createHarness({ cwd, home, llmFactory: echo })
-  const execution = await harness.ctx.tools.execute(
-    [{ callId: 'c1', name: 'workflow_steps', arguments: JSON.stringify({ steps: ['one', 'two'], carry: true }) }],
-    { agent: harness.agent.agent },
-  )
-  assert.equal(execution.results[0]?.isError, false)
-  assert.match(execution.results[0]?.content ?? '', /Previous result:\s*one/)
-  await harness.dispose()
-})
 test('28) 子会话记录父会话 id', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('kid') })
@@ -451,53 +422,6 @@ test('32) subagents.list/stop 控制活跃子 agent', async () => {
   assert.equal(harness.ctx.subagents.list().length, 1)
   assert.equal(await harness.ctx.subagents.stop(childId!), true)
   assert.equal(harness.ctx.subagents.list().length, 0)
-  await harness.dispose()
-})
-test('35) workflow_steps dependsOn 把依赖结果带进下一步', async () => {
-  const { cwd, home } = await dirs()
-  const echo: ProviderFactory = () => ({
-    async *stream(request) {
-      yield { type: 'text-delta', text: textOf(request.messages.at(-1)?.content) }
-      yield { type: 'done', finishReason: 'stop' }
-    },
-  })
-  const harness = await createHarness({ cwd, home, llmFactory: echo })
-  const execution = await harness.ctx.tools.execute(
-    [{
-      callId: 'c1',
-      name: 'workflow_steps',
-      arguments: JSON.stringify({
-        steps: [
-          { id: 'a', prompt: 'one' },
-          { id: 'b', prompt: 'two', dependsOn: ['a'] },
-        ],
-      }),
-    }],
-    { agent: harness.agent.agent },
-  )
-  assert.equal(execution.results[0]?.isError, false)
-  assert.match(execution.results[0]?.content ?? '', /\[a\] one/)
-  await harness.dispose()
-})
-
-test('36) workflow_steps 拒绝依赖环', async () => {
-  const { cwd, home } = await dirs()
-  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
-  const execution = await harness.ctx.tools.execute(
-    [{
-      callId: 'c1',
-      name: 'workflow_steps',
-      arguments: JSON.stringify({
-        steps: [
-          { id: 'a', prompt: 'one', dependsOn: ['b'] },
-          { id: 'b', prompt: 'two', dependsOn: ['a'] },
-        ],
-      }),
-    }],
-    { agent: harness.agent.agent },
-  )
-  assert.equal(execution.results[0]?.isError, true)
-  assert.match(execution.results[0]?.content ?? '', /cycle/)
   await harness.dispose()
 })
 test('37) team dependsOn 分波次执行', async () => {

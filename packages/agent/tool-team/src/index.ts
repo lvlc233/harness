@@ -1,5 +1,5 @@
 /**
- * team / workflow_steps 工具：把多次 subagent activation 组合成并行或串行执行。
+ * team 工具：把多次 subagent activation 组合成并行执行。
  *
  * 工具只负责编排；每个子 agent 的创建、继承与释放仍由 `ctx.subagents` 与
  * provider 负责。调用方 agent 从工具执行上下文取得。
@@ -78,73 +78,12 @@ function depthOf(value: unknown): number | undefined {
   return value
 }
 
-/** 一个 workflow 步骤。 */
-interface WorkflowStep {
-  readonly id?: string
-  readonly prompt: string
-  readonly dependsOn: readonly string[]
-}
-
-/**
- * 解析 workflow 输入。
- * @param input - 模型给的值。
- * @returns 步骤与选项；非法时为 undefined。
- */
-function parseWorkflow(input: unknown): { steps: readonly WorkflowStep[]; carry: boolean; maxDepth?: number } | undefined {
-  if (typeof input !== 'object' || input === null) return undefined
-  const value = input as Record<string, unknown>
-  const raw = value.steps
-  if (!Array.isArray(raw) || raw.length === 0) return undefined
-  const steps: WorkflowStep[] = []
-  let withId = 0
-  for (const item of raw) {
-    if (typeof item === 'string' && item.length > 0) {
-      steps.push({ prompt: item, dependsOn: [] })
-      continue
-    }
-    if (typeof item !== 'object' || item === null) return undefined
-    const step = item as Record<string, unknown>
-    if (typeof step.prompt !== 'string' || step.prompt.length === 0) return undefined
-    if (step.id !== undefined) {
-      if (typeof step.id !== 'string' || step.id.length === 0) return undefined
-      withId += 1
-    }
-    if (
-      step.dependsOn !== undefined
-      && (!Array.isArray(step.dependsOn) || step.dependsOn.some((id) => typeof id !== 'string' || id.length === 0))
-    ) return undefined
-    steps.push({
-      ...(step.id === undefined ? {} : { id: step.id as string }),
-      prompt: step.prompt,
-      dependsOn: (step.dependsOn ?? []) as readonly string[],
-    })
-  }
-  if (withId !== 0 && withId !== steps.length) return undefined
-  const ids = new Set<string>()
-  for (const step of steps) {
-    if (step.id === undefined) continue
-    if (ids.has(step.id)) return undefined
-    ids.add(step.id)
-  }
-  for (const step of steps) {
-    if (step.dependsOn.some((id) => !ids.has(id))) return undefined
-  }
-  if (value.carry !== undefined && typeof value.carry !== 'boolean') return undefined
-  const maxDepth = depthOf(value.maxDepth)
-  if (value.maxDepth !== undefined && maxDepth === undefined) return undefined
-  return {
-    steps,
-    carry: value.carry === true,
-    ...(maxDepth === undefined ? {} : { maxDepth }),
-  }
-}
-
 /** 把错误压成一行。 */
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** `team` 与 `workflow_steps` 两个工具。 */
+/** `team` 工具。 */
 export class TeamTools extends Service {
   /** 依赖 subagent 运行时与工具注册表。 */
   static inject = ['subagents', 'tools']
@@ -236,89 +175,12 @@ export class TeamTools extends Service {
         }
       },
     })
-    ctx.tools.declare({
-      name: 'workflow_steps',
-      description: 'Run delegated steps sequentially and return their results (legacy step workflow; the DSH-style script workflow is the separate workflow tool).',
-      parameters: {
-        type: 'object',
-        properties: {
-          steps: {
-            type: 'array',
-            items: {
-              oneOf: [
-                { type: 'string' },
-                {
-                  type: 'object',
-                  properties: {
-                    id: { type: 'string' },
-                    prompt: { type: 'string' },
-                    dependsOn: { type: 'array', items: { type: 'string' } },
-                  },
-                  required: ['prompt'],
-                },
-              ],
-            },
-          },
-          carry: { type: 'boolean', description: 'Append the previous result to the next step.' },
-          maxDepth: { type: 'number', description: 'Maximum subagent depth.' },
-        },
-        required: ['steps'],
-        additionalProperties: false,
-      },
-      execute: async (input, context): Promise<ToolResult> => {
-        const workflow = parseWorkflow(input)
-        if (workflow === undefined) return { content: 'workflow_steps needs valid steps with known dependencies', isError: true }
-        const parent = context.agent
-        if (parent === undefined) return { content: 'workflow_steps has no calling agent', isError: true }
-        const done = new Set<string>()
-        const order: WorkflowStep[] = []
-        while (order.length < workflow.steps.length) {
-          const next = workflow.steps.find((step) => {
-            if (done.has(step.id ?? step.prompt)) return false
-            return step.dependsOn.every((id) => done.has(id))
-          })
-          if (next === undefined) return { content: 'workflow_steps has a dependency cycle', isError: true }
-          done.add(next.id ?? next.prompt)
-          order.push(next)
-        }
-        const byId = new Map<string, string>()
-        const results: string[] = []
-        try {
-          for (const step of order) {
-            const deps = step.dependsOn
-              .map((id) => `[${id}] ${byId.get(id) ?? ''}`)
-              .join('\n')
-            const last = results[results.length - 1]
-            const prompt = deps.length > 0
-              ? `${step.prompt}\n\nDependency results:\n${deps}`
-              : workflow.carry && last !== undefined
-                ? `${step.prompt}\n\nPrevious result:\n${last}`
-                : step.prompt
-            const activation = await ctx.subagents.startActivation({
-              parent,
-              prompt,
-              ...(workflow.maxDepth === undefined ? {} : { maxDepth: workflow.maxDepth }),
-            })
-            try {
-              const content = (await activation.result).content
-              results.push(content)
-              if (step.id !== undefined) byId.set(step.id, content)
-            } finally {
-              await activation.dispose()
-            }
-          }
-          return { content: results.map((result, index) => `[${index + 1}] ${result}`).join('\n') }
-        } catch (error) {
-          return { content: `workflow failed: ${describe(error)}`, isError: true }
-        }
-      },
-    })
   }
 }
 
 declare module 'cordis' {
   interface Context {
-    /** `team` / `workflow` 工具服务。 */
+    /** `team` 工具服务。 */
     teamTools: TeamTools
   }
 }

@@ -767,7 +767,7 @@ class LoopDriver implements AgentDriver {
       // 终止事件已经写过 assistant/attempt 时置位，避免再记第二条。
       let attemptRecorded = false
       try {
-        for await (const event of this.#ctx.llm.stream(request, { signal: controller.signal })) {
+        for await (const event of this.#ctx.llm.streamResolved(request, { signal: controller.signal })) {
           if (event.type === 'text-delta') {
             parts.push(event.text)
             this.#ctx.emit('loop/delta', agent, event.text)

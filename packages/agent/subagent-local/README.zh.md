@@ -1,4 +1,4 @@
-﻿---
+---
 description: "本地 subagent provider：为一次委派创建独立 record、父 scope 与 loop 绑定的子 agent。"
 kind: "package-reference"
 ---
@@ -65,7 +65,7 @@ subagents.registerProvider(new LocalSubagentProvider(ctx, { route }))
 - **只继承工具。** 子 agent 不注册自己的工具；`scopedTools` 解析到父服务。
 - **多轮是显式的。** provider 返回 `send`；用 `activation.sendAndWait` 或 `subagent_send` 继续，`subagent_stop` 释放。
 - **结果不流式。** 父等最终文本。
-- **team/workflow_steps 工具不在这里。** 它们在 `@new-harness/tool-team`；本 provider 只负责创建、续轮与释放一个子 agent。
+- **team 工具不在这里。** 它在 `@new-harness/tool-team`；本 provider 只负责创建、续轮与释放一个子 agent。
 
 ## Dev Note
 

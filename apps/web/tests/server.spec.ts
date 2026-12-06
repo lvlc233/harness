@@ -339,8 +339,14 @@ test('6) 按模式新建会话', async () => {
 test('7) 列出插件加载错误', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  await mkdir(join(home, 'plugins'), { recursive: true })
-  await writeFile(join(home, 'plugins', 'bad.mjs'), 'export function apply() { throw new Error("boom") }\n', 'utf8')
+  await mkdir(join(home, 'plugins', 'bad'), { recursive: true })
+  await writeFile(join(home, 'plugins', 'bad', 'plugin.json'), JSON.stringify({
+    name: 'bad',
+    version: '1.0.0',
+    entry: 'index.mjs',
+    permissions: { tools: [] },
+  }), 'utf8')
+  await writeFile(join(home, 'plugins', 'bad', 'index.mjs'), 'export function apply() { throw new Error("boom") }\n', 'utf8')
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
   try {
     const data = await (await fetch(`${host.url}/api/plugins`)).json() as {
@@ -388,8 +394,14 @@ test('8) x-session-id 路由到对应会话', async () => {
 test('9) 插件重载与状态', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
-  await mkdir(join(home, 'plugins'), { recursive: true })
-  await writeFile(join(home, 'plugins', 'life.mjs'), 'export function apply() { return () => {} }\n', 'utf8')
+  await mkdir(join(home, 'plugins', 'life'), { recursive: true })
+  await writeFile(join(home, 'plugins', 'life', 'plugin.json'), JSON.stringify({
+    name: 'life',
+    version: '1.0.0',
+    entry: 'index.mjs',
+    permissions: { tools: [] },
+  }), 'utf8')
+  await writeFile(join(home, 'plugins', 'life', 'index.mjs'), 'export function apply() { return () => {} }\n', 'utf8')
   const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
   try {
     const reloaded = await fetch(`${host.url}/api/plugins/reload`, {

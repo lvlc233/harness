@@ -36,6 +36,8 @@ import type {
   ModelRoute,
   ProviderFactory,
   ProviderId,
+  ResolvedChatRequest,
+  ResolvedImageBlock,
   StreamEvent,
   ToolCall,
 } from './types.ts'
@@ -126,7 +128,7 @@ function isFileAttachmentRef(value: unknown): boolean {
  * @returns MIME 与 base64 字节；块只带附件引用时为 undefined。
  */
 export function inlineImageData(
-  block: ImageBlock,
+  block: ImageBlock | ResolvedImageBlock,
 ): { readonly mediaType: string; readonly data: string } | undefined {
   if (!('data' in block)) return undefined
   return { mediaType: block.mediaType, data: block.data }
@@ -142,7 +144,7 @@ export function inlineImageData(
  * @param block - 一条消息里的图片块。
  * @returns 交给模型的占位文本。
  */
-export function imagePlaceholderText(block: ImageBlock): string {
+export function imagePlaceholderText(block: ImageBlock | ResolvedImageBlock): string {
   return 'attachment' in block ? `[image ${block.attachment.id}]` : `[image ${block.mediaType}]`
 }
 
@@ -167,7 +169,7 @@ export function filePlaceholderText(block: FileBlock): string {
  * @param role - 该消息的角色，用于错误消息。
  * @param content - 待校验的正文。
  */
-function assertValidContent(role: string, content: unknown): void {
+function assertValidContent(role: string, content: unknown, resolved = false): void {
   if (typeof content === 'string') return
   if (!Array.isArray(content)) {
     invalid(`role="${role}" content must be a string or an array of content blocks`)
@@ -179,11 +181,14 @@ function assertValidContent(role: string, content: unknown): void {
       continue
     }
     if (block?.type === 'image') {
-      // 新形状：只带附件引用；适配器收到前必须由 loop 解析成内联字节。
+      if (resolved) {
+        if (isNonEmptyString(block.mediaType) && isNonEmptyString(block.data)) continue
+        if (role !== 'user' && isAttachmentRef(block.attachment)) continue
+        invalid('resolved image blocks require a non-empty mediaType and base64 data')
+      }
+      // 公共请求只接受附件引用；内联字节是组装层交给 provider 的边界形状。
       if (isAttachmentRef(block.attachment)) continue
-      // 兼容形状：调用方直接给内联 base64。
-      if (isNonEmptyString(block.mediaType) && isNonEmptyString(block.data)) continue
-      invalid('image blocks require either a non-empty mediaType + base64 data, or an attachment reference')
+      invalid('image blocks require an attachment reference')
     }
     if (block?.type === 'file') {
       // 文件块只带附件引用；字节永远不进请求，适配器/组装层映射成文本占位。
@@ -195,7 +200,7 @@ function assertValidContent(role: string, content: unknown): void {
 }
 
 /** 校验请求的最小契约；只拦调用方笔误，不替 provider 判断模型语义。 */
-function assertValidRequest(request: ChatRequest): void {
+function assertValidRequest(request: ChatRequest, resolved = false): void {
   if (!isNonEmptyString(request.route?.provider)) invalid('route.provider must be a non-empty string')
   if (!isNonEmptyString(request.route?.model)) invalid('route.model must be a non-empty string')
   if (!Array.isArray(request.messages) || request.messages.length === 0) {
@@ -203,7 +208,7 @@ function assertValidRequest(request: ChatRequest): void {
   }
   for (const message of request.messages) {
     // 正文必填：字符串或非空内容块数组，形状不对时在到达 provider 前拦下。
-    assertValidContent(message.role, message.content)
+    assertValidContent(message.role, message.content, resolved)
     // tool 结果必须能对回某次调用，否则 provider 无法把它接进对话。
     if (message.role === 'tool' && !isNonEmptyString(message.toolCallId)) {
       invalid('role="tool" messages require a non-empty toolCallId')
@@ -1017,6 +1022,20 @@ export class LlmRegistry extends Service {
     assertValidRequest(request)
     const frozen = freezeData(copyData(request))
     return this.forward(this.open(frozen.route), frozen, options?.signal)
+  }
+
+  /**
+   * 转发一个图片已解析的请求。
+   *
+   * 只由请求组装层调用；公共入口 `stream()` 不接受内联图片。
+   * @param request - 图片已解析的请求；进入 provider 前会被深拷贝并冻结。
+   * @param options - 可选取消信号，原样转交给 provider。
+   * @returns provider 的事件流，以恰好一条终止事件结束。
+   */
+  streamResolved(request: ResolvedChatRequest, options?: { signal?: AbortSignal }): AsyncIterable<StreamEvent> {
+    assertValidRequest(request as unknown as ChatRequest, true)
+    const frozen = freezeData(copyData(request))
+    return this.forward(this.open(frozen.route), frozen as unknown as ChatRequest, options?.signal)
   }
 
   /**

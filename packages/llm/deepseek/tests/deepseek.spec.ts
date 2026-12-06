@@ -216,7 +216,7 @@ test('user content blocks map to image_url parts while plain text keeps the stri
       role: 'user',
       content: [
         { type: 'text', text: '看图' },
-        { type: 'image', mediaType: 'image/jpeg', data: 'BBBB' },
+        { type: 'image', mediaType: 'image/jpeg', data: 'BBBB' } as never,
       ],
     }],
   })))

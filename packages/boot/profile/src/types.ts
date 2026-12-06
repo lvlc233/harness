@@ -153,7 +153,7 @@ export interface ProfileOptions {
   readonly feedback?: boolean
   /** 是否启用 subagent 与 delegate 工具；缺省 true。 */
   readonly subagents?: boolean
-  /** 是否启用 team/workflow_steps 工具；缺省 true。脚本式 workflow 由 tools bundle 挂载。 */
+  /** 是否启用 team 工具；缺省 true。脚本式 workflow 由 tools bundle 挂载。 */
   readonly team?: boolean
   /** provider 在首个流事件前的重试次数；缺省 0。 */
   readonly retries?: number

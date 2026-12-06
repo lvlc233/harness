@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import {
   LiveRunReducer,
   activityFromItems,
+  isHistoryTurn,
   pageEventsFromTurn,
   runsFromTurns,
 } from '@new-harness/client-ui-core/harness-session'
@@ -48,7 +49,7 @@ const toolTurn: HistoryTurn = {
 }
 
 test('1) 带 events 的轮次重建工具卡、助手文本与 usage', () => {
-  const [run] = runsFromTurns('s1', [toolTurn], { model: '默认模型', now: 10_000 })
+  const [run] = runsFromTurns('s1', [toolTurn])
   assert.ok(run !== undefined)
   assert.equal(run.status, 'done')
   // 模型取这一轮 request/header 里实际用的那条。
@@ -139,18 +140,13 @@ test('3) 取消的轮次是 stopped，取消的尝试不出错误通知', () => 
   assert.deepEqual(run.items.map((item) => item.kind), ['user'])
 })
 
-test('4) 老会话没有 events：仍按 input/reply 文本回放', () => {
-  const legacy: HistoryTurn = { turn: 1, input: '旧问题', reply: '旧回答', outcome: 'completed' }
-  assert.deepEqual(pageEventsFromTurn(legacy), [])
-  const [run] = runsFromTurns('s4', [legacy], { model: '默认模型', now: 10_000 })
-  assert.ok(run !== undefined)
-  assert.equal(run.status, 'done')
-  assert.equal(run.model, '默认模型')
-  assert.deepEqual(run.items.map((item) => item.kind), ['user', 'assistant'])
-  const reply = run.items[1]
-  assert.ok(reply !== undefined && reply.kind === 'assistant')
-  assert.equal(reply.text, '旧回答')
-  assert.equal(run.usage, undefined)
+test('4) 没有 events 的轮次不是合法历史：校验拒绝，重放直接报错', () => {
+  const legacy = { turn: 1, input: '旧问题', reply: '旧回答', outcome: 'completed' }
+  assert.equal(isHistoryTurn(legacy), false)
+  assert.throws(
+    () => runsFromTurns('s4', [legacy as unknown as HistoryTurn]),
+    /history turn 1 must include events/,
+  )
 })
 
 /** 工具返回的一张图片引用；宽高由后端写入时解析。 */
@@ -199,7 +195,7 @@ test('5) 历史轮次把工具结果的图片块重建到工具卡附件上', ()
       { seq: 5, time: 7_005, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
     ],
   }
-  const [run] = runsFromTurns('s5', [turn], { now: 10_000 })
+  const [run] = runsFromTurns('s5', [turn])
   assert.ok(run !== undefined)
   const toolItem = run.items.find((item) => item.kind === 'tool')
   assert.ok(toolItem !== undefined && toolItem.kind === 'tool')

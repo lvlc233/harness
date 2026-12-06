@@ -3,9 +3,6 @@
  * 按依赖拓扑加载；生命周期由 `PluginHost` 负责（load/reload/disable/enable/
  * install/remove）。
  *
- * 兼容旧的裸 `<home>/plugins/*.mjs`：没有清单、没有依赖与权限校验，仍然可以
- * enable/disable/reload，但不能 install/remove——它们是手动放置的文件。
- *
  * 插件是任意代码；每个插件在独立作用域 fiber 上执行，`ctx.on`/`ctx.effect`/
  * `ctx.provide` 这些注册在禁用或重载时会随 fiber 级联撤回。清单只是安装与
  * 依赖契约，不是安全沙箱。

@@ -106,7 +106,7 @@ test('4) runsFromTurns 把历史轮次的图片块映射到 user 消息的 attac
       { seq: 3, time: 1_003, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
     ],
   }
-  const [run] = runsFromTurns('s-image', [turn], { now: 10_000 })
+  const [run] = runsFromTurns('s-image', [turn])
   assert.ok(run !== undefined)
   const user = run.items[0]
   assert.ok(user !== undefined && user.kind === 'user')
@@ -191,7 +191,7 @@ test('8) runsFromTurns 把历史轮次的文件块映射到 user 消息的 attac
       { seq: 3, time: 3_003, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
     ],
   }
-  const [run] = runsFromTurns('s-file', [turn], { now: 10_000 })
+  const [run] = runsFromTurns('s-file', [turn])
   assert.ok(run !== undefined)
   const user = run.items[0]
   assert.ok(user !== undefined && user.kind === 'user')
@@ -221,7 +221,7 @@ test('9) 历史 assistant/message 的图片块还原到助手气泡的 attachmen
       { seq: 3, time: 4_003, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
     ],
   }
-  const [run] = runsFromTurns('s-assistant-image', [turn], { now: 10_000 })
+  const [run] = runsFromTurns('s-assistant-image', [turn])
   assert.ok(run !== undefined)
   const assistant = run.items.find((item) => item.kind === 'assistant')
   assert.ok(assistant !== undefined && assistant.kind === 'assistant')

@@ -38,6 +38,9 @@ import type {
   ImageBlock,
   LlmContent,
   LlmMessage,
+  ResolvedChatRequest,
+  ResolvedContentBlock,
+  ResolvedLlmMessage,
   ToolSchema,
 } from '@new-harness/llm'
 import type { LoopBinding } from './types.ts'
@@ -133,8 +136,8 @@ export interface RequestSnapshot {
 
 /** 一步的构造结果：要发出去的请求，以及它的 system 文本与可重建快照。 */
 export interface BuiltRequest {
-  /** 可直接交给 `ctx.llm.stream()` 的请求。 */
-  readonly request: ChatRequest
+  /** 可直接交给 `ctx.llm.streamResolved()` 的请求。 */
+  readonly request: ResolvedChatRequest
   /** 已拼好的 system 文本；为空表示请求不带 system 消息。 */
   readonly system: string
   /** 这一步请求里 record 派生不出来的输入，与 `request` 同源压出。 */
@@ -376,7 +379,7 @@ interface ImageSlot {
 /** 图片解析与预算判定的结果：重写后的消息，以及本步实际内联图片的估算和。 */
 interface ResolvedAttachments {
   /** 图片块都已内联或换成占位文本的消息数组。 */
-  readonly messages: readonly LlmMessage[]
+  readonly messages: readonly ResolvedLlmMessage[]
   /** 本步实际内联图片的估算 token 和；没有可估算的图片时省略。 */
   readonly imageTokens?: number
   /** 本步是否出现过需要解析的 user 图片引用。 */
@@ -410,16 +413,16 @@ function applyImagePlan(
   plan: ImagePlan,
   provider: string,
   read: (ref: ImageAttachmentRef) => StoredImage,
-): { messages: readonly LlmMessage[]; imageTokens?: number } {
-  const resolved: LlmMessage[] = []
+): { messages: readonly ResolvedLlmMessage[]; imageTokens?: number } {
+  const resolved: ResolvedLlmMessage[] = []
   let ordinal = 0
   let imageTokens: number | undefined
   for (const message of messages) {
     if (message.role !== 'user' || typeof message.content === 'string') {
-      resolved.push(message)
+      resolved.push(message as ResolvedLlmMessage)
       continue
     }
-    const blocks: ContentBlock[] = []
+    const blocks: ResolvedContentBlock[] = []
     for (const block of message.content) {
       if (!isAttachmentImage(block)) {
         blocks.push(block)
@@ -482,7 +485,7 @@ async function resolveAttachmentImages(
       })
     }
   }
-  if (slots.length === 0) return { messages, hasImages: false, kept: 0 }
+  if (slots.length === 0) return { messages: messages as unknown as ResolvedLlmMessage[], hasImages: false, kept: 0 }
 
   const attachments = ctx.get('attachments')
   if (attachments === undefined) {
@@ -565,15 +568,15 @@ async function resolveAttachmentImages(
  * @param messages - 已组装、尚未发给适配器的消息。
  * @returns 文件块都已换成文本占位的消息数组。
  */
-function collapseFileBlocks(messages: readonly LlmMessage[]): readonly LlmMessage[] {
-  const hasFile = (message: LlmMessage): boolean =>
+function collapseFileBlocks(messages: readonly ResolvedLlmMessage[]): readonly ResolvedLlmMessage[] {
+  const hasFile = (message: ResolvedLlmMessage): boolean =>
     message.role === 'user'
     && typeof message.content !== 'string'
     && message.content.some((block) => block.type === 'file')
   if (!messages.some(hasFile)) return messages
-  return messages.map((message): LlmMessage => {
+  return messages.map((message): ResolvedLlmMessage => {
     if (!hasFile(message) || typeof message.content === 'string') return message
-    const blocks: ContentBlock[] = message.content.map((block) =>
+    const blocks: ResolvedContentBlock[] = message.content.map((block) =>
       block.type === 'file' ? { type: 'text', text: filePlaceholderText(block) } : block)
     return { ...message, content: blocks }
   })
@@ -753,7 +756,7 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
     input.binding.route.provider,
   )
   const assembledMessages = collapseFileBlocks(resolved.messages)
-  const request: ChatRequest = {
+  const request: ResolvedChatRequest = {
     route: prepared.route,
     messages: system === ''
       ? assembledMessages
@@ -797,7 +800,7 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
  * @returns 可交给 `record.append('request/header', …)` 的负载。
  */
 export function requestHeader(
-  request: ChatRequest,
+  request: ResolvedChatRequest,
   step: number,
   imageTokens?: number,
   imageBudget?: ImageRequestBudgets,
@@ -905,8 +908,8 @@ function rebuildRequest(
     if (last?.role === 'user') messages.splice(messages.length - 1, 0, ...injected)
     else messages.push(...injected)
   }
-  const finalized = images === undefined
-    ? collapseFileBlocks(messages)
+  const finalized = (images === undefined
+    ? collapseFileBlocks(messages as unknown as ResolvedLlmMessage[])
     : collapseFileBlocks(applyImagePlan(
       messages,
       {
@@ -926,7 +929,7 @@ function rebuildRequest(
         }
         return image
       },
-    ).messages)
+    ).messages)) as unknown as readonly LlmMessage[]
   return {
     route: { provider: header.provider, model: header.model },
     messages: snapshot.system === ''

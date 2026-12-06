@@ -156,12 +156,11 @@ test('3) listPlugins 只投影服务端给过的字段，permissions 缺失就�
           name: '@local/hello',
           version: '1.0.0',
           status: 'loaded',
-          kind: 'package',
           description: '打招呼',
           dependencies: { 'left-pad': '^1' },
           permissions: { tools: ['read_file', ''] },
         },
-        { name: 'legacy', status: 'failed', error: 'boom', kind: 'legacy' },
+        { name: 'broken', status: 'failed', error: 'boom' },
       ],
     },
   }))
@@ -172,12 +171,11 @@ test('3) listPlugins 只投影服务端给过的字段，permissions 缺失就�
       name: '@local/hello',
       version: '1.0.0',
       status: 'loaded',
-      kind: 'package',
       description: '打招呼',
       dependencies: { 'left-pad': '^1' },
       permissions: { tools: ['read_file'] },
     })
-    assert.deepEqual(plugins[1], { name: 'legacy', status: 'failed', error: 'boom', kind: 'legacy' })
+    assert.deepEqual(plugins[1], { name: 'broken', status: 'failed', error: 'boom' })
     assert.equal('permissions' in (plugins[1] ?? {}), false)
   } finally {
     listed.restore()

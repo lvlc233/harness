@@ -495,7 +495,7 @@ test('17) 纯文本正文保持字符串形状，带图片的 user 正文映射�
     { type: 'text' as const, text: '看图' },
     { type: 'image' as const, mediaType: 'image/png', data: 'AAAA' },
   ]
-  await drain(provider, { messages: [{ role: 'user', content: blocks }] })
+  await drain(provider, { messages: [{ role: 'user', content: blocks as never }] })
   assert.deepEqual(captured.body?.messages, [{
     role: 'user',
     content: [
@@ -540,7 +540,7 @@ test('18) 空块数组与未知块类型按 INVALID_REQUEST 拒绝；tool/assist
         content: [
           { type: 'text', text: '结果' },
           { type: 'image', mediaType: 'image/png', data: 'AAAA' },
-        ],
+        ] as never,
       },
     ],
   })

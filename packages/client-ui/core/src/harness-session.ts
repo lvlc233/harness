@@ -137,14 +137,16 @@ export type HistoryTurn = {
   outcome?: 'completed' | 'failed' | 'cancelled'
   inputTokens?: number
   outputTokens?: number
-  /** 该轮的原始 record 事件切片；老会话没有，省略。 */
-  events?: readonly HistoryRecordEvent[]
+  /** 该轮的原始 record 事件切片；当前服务端必须提供。 */
+  events: readonly HistoryRecordEvent[]
 }
 
 export function isHistoryTurn(value: unknown): value is HistoryTurn {
   return value !== null && typeof value === 'object' &&
     typeof (value as { turn?: unknown }).turn === 'number' &&
-    typeof (value as { input?: unknown }).input === 'string'
+    typeof (value as { input?: unknown }).input === 'string' &&
+    Array.isArray((value as { events?: unknown }).events) &&
+    (value as { events: unknown[] }).events.length > 0
 }
 
 export type LiveRunOptions = {
@@ -579,13 +581,6 @@ export function sessionFromChain(chain: RunView[]): ChainSession | null {
   }
 }
 
-export type RunChainOptions = {
-  /** 历史轮次没有模型字段；用模型目录里的默认模型补。 */
-  model?: string
-  /** 递推时间戳的基准；缺省为当前时间。 */
-  now?: number
-}
-
 /**
  * 取一条历史事件的 data 对象视图。
  * @param event - 历史事件。
@@ -600,16 +595,15 @@ function dataOf(event: HistoryRecordEvent): Record<string, unknown> | undefined 
 /**
  * 该轮实际使用的模型：取第一条 `request/header` 记录的模型名。
  * @param turn - 历史轮次。
- * @param fallback - 没有 header 时（老会话）用的默认模型。
  * @returns 模型名。
  */
-function modelOfTurn(turn: HistoryTurn, fallback: string): string {
-  for (const event of Array.isArray(turn.events) ? turn.events : []) {
+function modelOfTurn(turn: HistoryTurn): string {
+  for (const event of turn.events) {
     if (event.type !== 'request/header') continue
     const model = dataOf(event)?.model
     if (typeof model === 'string' && model !== '') return model
   }
-  return fallback
+  return ''
 }
 
 /**
@@ -621,7 +615,7 @@ function modelOfTurn(turn: HistoryTurn, fallback: string): string {
  * @returns 图片附件；顺序与原块一致。
  */
 function userAttachmentsOfTurn(turn: HistoryTurn): Attachment[] {
-  for (const event of Array.isArray(turn.events) ? turn.events : []) {
+  for (const event of turn.events) {
     if (event.type !== 'user/message') continue
     return attachmentsFromBlocks(dataOf(event)?.blocks)
   }
@@ -651,7 +645,6 @@ function phaseOfTurn(outcome: HistoryTurn['outcome']): RunView['status'] {
  */
 export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
   const pages: PageEvent[] = []
-  let counter = 0
   for (const event of Array.isArray(turn.events) ? turn.events : []) {
     const at = typeof event.time === 'number' ? event.time : undefined
     const data = dataOf(event)
@@ -671,13 +664,13 @@ export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
       const attachments = attachmentsFromBlocks(data?.blocks)
       if (attachments.length > 0) emit({ type: 'assistant-attachments', attachments })
       for (const call of Array.isArray(data?.toolCalls) ? data.toolCalls : []) {
-        counter += 1
         const fields = call !== null && typeof call === 'object'
           ? call as Record<string, unknown>
           : {}
-        const callId = typeof fields.callId === 'string' && fields.callId !== ''
-          ? fields.callId
-          : `call-${counter}`
+        if (typeof fields.callId !== 'string' || fields.callId === '') {
+          throw new Error('tool call history event is missing callId')
+        }
+        const callId = fields.callId
         const name = typeof fields.name === 'string' && fields.name !== '' ? fields.name : '工具调用'
         emit({
           type: 'tool-start',
@@ -689,8 +682,10 @@ export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
       continue
     }
     if (event.type === 'tool/result') {
-      counter += 1
-      const callId = typeof data?.callId === 'string' && data.callId !== '' ? data.callId : `call-${counter}`
+      if (typeof data?.callId !== 'string' || data.callId === '') {
+        throw new Error('tool result history event is missing callId')
+      }
+      const callId = data.callId
       // 工具结果的图片块还原成与实时相同的附件形状；纯文本结果没有附件。
       const attachments = attachmentsFromBlocks(data?.blocks)
       emit({
@@ -715,76 +710,36 @@ export function pageEventsFromTurn(turn: HistoryTurn): PageEvent[] {
 /**
  * 把 `GET /api/history` 的轮次映射成 RunView。历史数据进入页面模型只在这一处。
  *
- * 轮次带 `events` 时用页面事件重放，工具卡/错误/文本与实时到达时同一套归约；
- * 老会话没有事件，退回只回放 input/reply 文本。审批与运行权限不进 record，
- * 历史里没有对应的卡片与档位；被拒绝的命令以失败的工具卡出现。
+ * 每一轮都必须带 `events`；用与实时到达相同的页面事件归约器重放工具卡、错误与
+ * 文本。审批与运行权限不进 record，历史里没有对应的卡片与档位；被拒绝的命令
+ * 以失败的工具卡出现。
  */
-export function runsFromTurns(sessionId: string, turns: HistoryTurn[], options: RunChainOptions = {}): RunView[] {
-  const now = options.now ?? Date.now()
-  const fallbackModel = options.model ?? ''
-  const total = turns.length
-  return turns.map((turn, index) => {
+export function runsFromTurns(sessionId: string, turns: HistoryTurn[]): RunView[] {
+  return turns.map((turn) => {
+    if (!Array.isArray(turn.events) || turn.events.length === 0) {
+      throw new Error(`history turn ${turn.turn} must include events`)
+    }
     const id = `turn-${sessionId}-${turn.turn}`
-    const model = modelOfTurn(turn, fallbackModel)
+    const model = modelOfTurn(turn)
     const usage = turn.inputTokens !== undefined || turn.outputTokens !== undefined
       ? { input: turn.inputTokens ?? 0, output: turn.outputTokens ?? 0 }
       : undefined
     const pages = pageEventsFromTurn(turn)
     const attachments = userAttachmentsOfTurn(turn)
-    let run: RunView
-    if (pages.length > 0) {
-      // 有原始事件：交给实时那套归约器，产出与实时一致的 items。起点用切片
-      // 第一条事件（turn/start 或 user/message）的时间，链内顺序才有依据。
-      const openedAt = typeof turn.events?.[0]?.time === 'number'
-        ? turn.events[0]!.time
-        : now - (total - index) * 1000
-      const reducer = new LiveRunReducer({
-        scope: id,
-        prompt: turn.input,
-        time: openedAt,
-        active: false,
-        model,
-        ...(attachments.length === 0 ? {} : { attachments }),
-      })
-      reducer.apply(pages)
-      run = reducer.run
-      // 归约器不填 activities（实时运行也一样）：活动列表由 activityFromItems
-      // 从 items 现算，避免同一张工具卡在 Inspector 里出现两次。
-      run.status = phaseOfTurn(turn.outcome)
-    } else {
-      // 老会话只有摘要：按 input/reply 文本回放，时间戳按顺序往过去递推。
-      const time = now - (total - index) * 1000
-      const items: ChatItem[] = [
-        {
-          kind: 'user',
-          id: `${id}:user`,
-          ts: time,
-          text: turn.input,
-          ...(attachments.length === 0 ? {} : { attachments: [...attachments] }),
-        },
-      ]
-      const reply = typeof turn.reply === 'string' ? turn.reply : ''
-      if (reply.trim() !== '') {
-        items.push({
-          kind: 'assistant',
-          id: `${id}:reply`,
-          ts: time + 1,
-          text: reply,
-          streaming: false,
-          model: model || undefined,
-        })
-      }
-      run = {
-        id,
-        prompt: turn.input,
-        model,
-        status: phaseOfTurn(turn.outcome),
-        createdAt: time,
-        updatedAt: time + 500,
-        items,
-        activities: activityFromItems(id, items),
-      }
-    }
+    const openedAt = turn.events[0]!.time
+    const reducer = new LiveRunReducer({
+      scope: id,
+      prompt: turn.input,
+      time: openedAt,
+      active: false,
+      model,
+      ...(attachments.length === 0 ? {} : { attachments }),
+    })
+    reducer.apply(pages)
+    const run = reducer.run
+    // 归约器不填 activities（实时运行也一样）：活动列表由 activityFromItems
+    // 从 items 现算，避免同一张工具卡在 Inspector 里出现两次。
+    run.status = phaseOfTurn(turn.outcome)
     if (usage !== undefined) {
       run.usage = usage
       run.contextUsed = usage.input

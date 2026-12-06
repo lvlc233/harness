@@ -38,27 +38,7 @@ export interface TextBlock {
   readonly text: string
 }
 
-/**
- * 一张内联图片块：base64 字节已经在请求里。
- *
- * 这是适配器唯一认识、也只应该收到的形状。loop 在组请求前把附件引用解析成
- * 它；适配器映射函数不需要认识附件服务。
- */
-export interface InlineImageBlock {
-  /** 块类型判别字段。 */
-  readonly type: 'image'
-  /** 图片 MIME 类型，例如 `'image/png'`；原样进 data URL 与 `media_type`。 */
-  readonly mediaType: string
-  /** base64 编码的图片字节；不带 `data:` 前缀。 */
-  readonly data: string
-}
-
-/**
- * 一张只带附件引用的图片块：字节在 `ctx.attachments` 里，消息与日志只留引用。
- *
- * 这是历史消息与请求组装的中间形状；`buildRequest()` 交给适配器前会把它解析成
- * {@link InlineImageBlock}。直接把它交给 provider 是调用方错误。
- */
+/** 一张只带附件引用的图片块：字节在 `ctx.attachments` 里，消息与日志只留引用。 */
 export interface AttachmentImageBlock {
   /** 块类型判别字段。 */
   readonly type: 'image'
@@ -66,8 +46,22 @@ export interface AttachmentImageBlock {
   readonly attachment: ImageAttachmentRef
 }
 
-/** 一条消息里的图片块：附件引用，或已解析的内联字节（兼容输入）。 */
-export type ImageBlock = InlineImageBlock | AttachmentImageBlock
+/** 一条消息里的图片块：只接受附件引用。 */
+export type ImageBlock = AttachmentImageBlock
+
+/**
+ * 组装层解析后交给适配器的图片块：字节已内联。
+ *
+ * 这是 provider 边界类型，不是调用方输入；公共请求只接受附件引用。
+ */
+export interface ResolvedImageBlock {
+  /** 块类型判别字段。 */
+  readonly type: 'image'
+  /** 图片 MIME 类型，例如 `'image/png'`。 */
+  readonly mediaType: string
+  /** base64 编码的图片字节；不带 `data:` 前缀。 */
+  readonly data: string
+}
 
 /**
  * 一份非图片文件块：只带附件引用，字节留在 `ctx.attachments` 里。
@@ -85,6 +79,9 @@ export interface FileBlock {
 /** 一条消息里的内容块：文本、图片与文件。 */
 export type ContentBlock = TextBlock | ImageBlock | FileBlock
 
+/** 解析后的内容块：user 图片已内联；tool/assistant 图片仍可带引用交给适配器映射占位。 */
+export type ResolvedContentBlock = TextBlock | ResolvedImageBlock | AttachmentImageBlock | FileBlock
+
 /**
  * 消息正文：纯文本字符串，或内容块数组。
  *
@@ -94,11 +91,11 @@ export type ContentBlock = TextBlock | ImageBlock | FileBlock
 export type LlmContent = string | readonly ContentBlock[]
 
 /** 一条发给模型的对话消息。 */
-export interface LlmMessage {
+export interface LlmMessage<C = LlmContent> {
   /** 消息角色。 */
   readonly role: LlmRole
   /** 消息正文；`tool` 消息里是工具结果的文本。 */
-  readonly content: LlmContent
+  readonly content: C
   /** role='tool' 时必填：对应的调用 id。 */
   readonly toolCallId?: string
   /** role='tool' 时可选：工具名。 */
@@ -110,6 +107,9 @@ export interface LlmMessage {
    */
   readonly toolCalls?: readonly ToolCall[]
 }
+
+/** provider 边界的消息：图片已由组装层解析成内联字节。 */
+export type ResolvedLlmMessage = LlmMessage<string | readonly ResolvedContentBlock[]>
 
 /** 暴露给模型的工具声明。 */
 export interface ToolSchema {
@@ -153,6 +153,12 @@ export interface ChatRequest {
    * 注册表不裁剪、不排序、不合并重复项：命中即停的语义属于 provider。
    */
   readonly stop?: readonly string[]
+}
+
+/** provider 边界的完整请求：图片已解析，调用方不得直接构造。 */
+export interface ResolvedChatRequest extends Omit<ChatRequest, 'messages'> {
+  /** 对话消息；图片已由组装层解析成内联字节。 */
+  readonly messages: readonly ResolvedLlmMessage[]
 }
 
 /** 模型结束输出的原因。 */
