@@ -82,7 +82,7 @@ None.
 - Only browser-owned preferences are persisted in `localStorage` (`harness.workspace.v1`: theme, accent, density, motion, preferences, `activeSessionId`), plus the selected workbench id (`harness.selected-workbench`). Projects, the session list, notifications and the file tree are not persisted; they come from the host on load.
 - `ModelInfo` carries presentation fields only, not a model's `reasoningEfforts` metadata; the effort options are the fixed three levels in `Composer`.
 - The `/plan` prefix match is plain text matching (lowercase, start of line); anything other than `off` becomes the message body, and there is no slash-command argument parser or completion.
-- The plan review card only offers approve/reject; there is no "keep planning with feedback" input in v1 — the feedback field only exists on the CLI path.
+- The plan review card only offers approve/reject; there is no "keep planning with feedback" input — the feedback field only exists on the CLI path.
 - The job list polls `/api/jobs` (the tasks page every 2 s); there is no push channel. `jobsLoaded` is only true after a successful fetch, and a failure keeps `jobsError` and shows it on the page.
 - Queueing and steering are API calls only: a queued turn has no SSE stream of its own, so the page sees it on the next history refresh; the queue lives in host memory and the store keeps no cache of it.
 - The mode contract has no topology editor and stores no node/edge structure; `organization` is execution semantics only. `./mode-draft` does not parse mode files and does not import `@new-harness/mode`: the server's `mode` contract is the only draft source, local checks are shape-only, and cross-field semantics are decided by `/api/modes/validate`.

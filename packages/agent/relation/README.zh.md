@@ -156,8 +156,8 @@ children: parent key → AgentRelation[]   // outgoing edges, in link() order
 
 没有。边不影响请求前缀或消息顺序。
 
-<a id="known-limitations-and-deferred-work"></a>
-## 已知限制与延期工作
+<a id="known-limitations"></a>
+## 已知限制
 
 这些是当前约定本身的约束，不是任务积压。
 

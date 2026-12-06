@@ -17,7 +17,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [进一步探索](#further-exploration)
 - [模型体验](#model-experience)
-- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [已知限制](#known-limitations)
 - [开发备注](#dev-note)
 
 -----
@@ -435,8 +435,8 @@ discoverModels(provider):
 
 自身没有。调用之间不保留缓存状态，消息数组被拷贝、冻结后原样转发，因此只要调用方的消息不变，实现前缀缓存的 provider 看到的就是内容稳定的前缀。缓存命中、未命中与过期都归 provider。
 
-<a id="known-limitations-and-deferred-work"></a>
-## 已知限制与延期工作
+<a id="known-limitations"></a>
+## 已知限制
 
 这些是当前约定本身的约束，不是任务积压。
 

@@ -103,7 +103,7 @@ createServer((request, response) => { void api.handle(request, response) }).list
 - **一个 API 一个会话。** 会话切换由宿主的 `switchSession` 回调（`POST /api/session`）负责；这里只按 `x-session-id` 找已打开的会话。
 - **模型切换不校验可用性。** `POST /api/session/model` 只校验形状；provider 未配置或模型不在目录里由下一次请求的 `ctx.llm` 报错，与「目录名仅供呈现」一致。
 - **同一时刻只处理一条 chat。** 第二个 chat 请求得到 409，错误文本会指向 `POST /api/session/queue` 与 `POST /api/session/steer`；模型切换与计划切换不受这条限制。队列本身在 harness 内存里，web 宿主重启后丢失。
-- **计划评审复用审批通道。** broker 用 `askPlan()` 推一条 `kind: 'plan'` 的提示，客户端仍用 `POST /api/approval { id, allow }` 回应；没有 broker 时宿主不提供评审，`exit_plan` 由 harness 层失败关闭。回应体里没有反馈字段（v1 的拒绝就是拒绝）。
+- **计划评审复用审批通道。** broker 用 `askPlan()` 推一条 `kind: 'plan'` 的提示，客户端仍用 `POST /api/approval { id, allow }` 回应；没有 broker 时宿主不提供评审，`exit_plan` 由 harness 层失败关闭。回应体里没有反馈字段（拒绝就是拒绝）。
 - **任务输出只在宿主进程里。** `/api/jobs` 能列出历史任务（从 record 折叠），但 `/output` 对历史行只返回 `unavailable`；进程重启后输出不可恢复。`known` 之外的历史状态保持 `unknown`，不猜完成/失败。
 - **没有 WebSocket 或可恢复流。** 断开即取消，没有恢复游标。
 - **预算执行在 harness，不在 API。** 这些路由只校验、持久化与暴露预算；累加 usage 与让轮次失败的是 loop。已经超预算的会话，下一次 chat 得到 SSE 错误；API 从不截断或改写历史。`usage` 由 harness 按 record 现算，所以不报 usage 的 provider 无法被预算约束。

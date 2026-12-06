@@ -87,7 +87,7 @@ Linux/macOS 上命令在 OS 隔离里执行，模型只看到正常 stdout/stder
 
 ## Known Limitations
 
-- **Linux 只实现 bwrap，未实现 Landlock runner。** bwrap 不可用时错误提示提到 Landlock，但 v1 不会自动切到 Landlock；需要绝对可用的部署应显式安装 bwrap。真实 bwrap 参数只在 Linux 上执行，CI 用纯函数覆盖参数。
+- **Linux 只实现 bwrap，未实现 Landlock runner。** bwrap 不可用时错误提示提到 Landlock，但当前不会自动切到 Landlock；需要绝对可用的部署应显式安装 bwrap。真实 bwrap 参数只在 Linux 上执行，CI 用纯函数覆盖参数。
 - **macOS profile 只限制文件写入。** 读取、网络、进程保持放行；`sandbox-exec` 本身是已弃用 API，但仍是可用的系统机制。
 - **Windows 不走这个包。** ACL/低完整性实现见 `sandbox-windows-low`，enforcement 是 `partial`。
 - **没有升权 API。** 更宽访问级别必须由上层显式选择另一个 provider/部署；单次调用不能越权。

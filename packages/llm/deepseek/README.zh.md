@@ -17,7 +17,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [进一步探索](#further-exploration)
 - [模型体验](#model-experience)
-- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [已知限制](#known-limitations)
 - [开发备注](#dev-note)
 
 -----
@@ -268,8 +268,8 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 
 DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持稳定：消息按调用方顺序发出，不改写、不注入开场白、不重排 tools，所以只在末尾追加的调用方会保住缓存前缀。适配器调用之间不持有任何缓存状态；每次 `stream()` 都发一个新建的请求体。
 
-<a id="known-limitations-and-deferred-work"></a>
-## 已知限制与延期工作
+<a id="known-limitations"></a>
+## 已知限制
 
 这些是当前适配器的约束，不是任务积压。
 

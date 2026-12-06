@@ -17,7 +17,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [进一步探索](#further-exploration)
 - [模型体验](#model-experience)
-- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [已知限制](#known-limitations)
 - [开发备注](#dev-note)
 
 -----
@@ -114,7 +114,7 @@ estimateImageTokensFor('anthropic', ref)     // ceil(640 × 480 / 750) = 410
 
 无。服务不持有提示词状态。
 
-## 已知限制与延期工作
+## 已知限制
 
 - **光栅图与不透明文件。** 音频/视频没有专门处理：作为文件上传，模型只看到文本占位，不会变成原生媒体。媒体类型由调用方声明，不从字节嗅探。
 - **只解析头部尺寸。** `put()` 从 PNG/GIF/WebP/JPEG 头读出 `width`/`height` 记进引用，仍不解码像素：头部合法但内容坏掉的图片会被收下，读不出头部的图片则不带尺寸。

@@ -19,7 +19,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [进一步探索](#further-exploration)
 - [模型体验](#model-experience)
-- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [已知限制](#known-limitations)
 - [开发备注](#dev-note)
 
 -----
@@ -134,7 +134,7 @@ Plan before executing. The first phase is a single reasoning step without tools.
 
 模型看不到模式的结构。它看到的是模式 `prompt` 追加在系统提示词之后、组织方式允许的工具面（`single` 不声明任何工具；`tool-loop` 与 `plan-execute` 的 `execute` 阶段声明工具），以及 `planning` 策略激活时的计划策略段。请求里不出现 provider 名，也不出现模式 id。
 
-## 已知限制与延期工作
+## 已知限制
 
 - **没有拓扑，也不执行图。** `organization` 是推进语义；哲学里的可选拓扑投影没有在这里建，也不存节点/边结构。
 - **能力可用性只检查有 service 的部分。** loop 在运行时检查 `model`、`tools`、`attachments`、`approval`、`sandbox`；`memory`、`skills`、`mcp` 只有声明，因为运行时没有可查询的 service，组装层只核对它能看到的行/选项。

@@ -156,7 +156,7 @@ None. The package holds no prompt text and counts no tokens.
 
 None. Edges do not affect the request prefix or message ordering.
 
-<a id="known-limitations-and-deferred-work"></a>
+<a id="known-limitations"></a>
 ## Known Limitations
 
 These are current constraints of the contract, not a task backlog.

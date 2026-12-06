@@ -17,7 +17,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [进一步探索](#further-exploration)
 - [模型体验](#model-experience)
-- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [已知限制](#known-limitations)
 - [开发备注](#dev-note)
 
 -----
@@ -185,8 +185,8 @@ loop 放进请求的东西都来自 `Assembly`：`system` 成为开头的 system
 
 注入插在最后一条用户消息之前而不是末尾，因此同一轮内各步的 `system` 前缀与更早的历史逐字节不变——这是本包唯一与缓存相关的决定。只要 order 与 name 不变，section 顺序就稳定。
 
-<a id="known-limitations-and-deferred-work"></a>
-## 已知限制与延期工作
+<a id="known-limitations"></a>
+## 已知限制
 
 这些是当前约定本身的约束，不是任务积压。
 

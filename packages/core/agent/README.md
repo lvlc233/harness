@@ -217,7 +217,7 @@ None measured or produced here. The package does not count, truncate, or send to
 
 None. This package holds no prompt prefix, no message history, and no cache state. Any cache behavior belongs to the loop and the provider behind it.
 
-<a id="known-limitations-and-deferred-work"></a>
+<a id="known-limitations"></a>
 ## Known Limitations
 
 These are current constraints of the contract, not a task backlog.

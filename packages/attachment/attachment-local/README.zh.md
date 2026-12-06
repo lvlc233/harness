@@ -17,7 +17,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [进一步探索](#further-exploration)
 - [模型体验](#model-experience)
-- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [已知限制](#known-limitations)
 - [开发备注](#dev-note)
 
 -----
@@ -86,7 +86,7 @@ removed 2 attachment(s), 8192 bytes
 
 无。文件不可变且内容寻址，但缓存路径不观察它们。
 
-## 已知限制与延期工作
+## 已知限制
 
 - **只在本地磁盘。** 没有对象存储、签名 URL，也没有跨机器的共享存储。
 - **回收粗粒度且只看日志。** `gc()` 与配额路径都保留任何在会话日志里出现过 64 位摘要的附件，包括已被替换/隐藏的事件与无关的 64 位十六进制串；都不检查某条活 record 是否真的还能解析该引用，也都没有自动调度。因此配额写入可能回收一条刚写入、消息尚未进日志的附件——日志是这个 provider 唯一的存活信号。

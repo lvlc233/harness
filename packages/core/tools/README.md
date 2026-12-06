@@ -184,7 +184,7 @@ Nothing is counted, truncated, or formatted here. Every schema is part of the re
 
 None of its own. Tool declarations are part of the request prefix, so a stable declaration order and stable schemas keep that prefix stable; adding or removing a tool changes the prefix.
 
-<a id="known-limitations-and-deferred-work"></a>
+<a id="known-limitations"></a>
 ## Known Limitations
 
 These are current constraints of the contract, not a task backlog.

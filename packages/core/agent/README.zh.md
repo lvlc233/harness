@@ -17,7 +17,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [进一步探索](#further-exploration)
 - [模型体验](#model-experience)
-- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [已知限制](#known-limitations)
 - [开发备注](#dev-note)
 
 -----
@@ -217,8 +217,8 @@ idle     --cancel(cause)----------------> idle        (no phase event)
 
 没有。本包不持有提示词前缀、不持有消息历史、不持有缓存阶段。缓存行为属于循环以及它背后的提供方。
 
-<a id="known-limitations-and-deferred-work"></a>
-## 已知限制与延期工作
+<a id="known-limitations"></a>
+## 已知限制
 
 这些是当前约定本身的约束，不是任务积压。
 

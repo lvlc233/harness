@@ -345,7 +345,7 @@ Nothing textual is counted, truncated, or summarized. History grows by at least 
 
 The system message is assembled fresh each step but stays byte-identical while the section registry and variables are unchanged, so the request prefix is cache-friendly within a turn. History is append-only between steps, and injected content is inserted before the last user message rather than at the end, so the earlier prefix is preserved.
 
-<a id="known-limitations-and-deferred-work"></a>
+<a id="known-limitations"></a>
 ## Known Limitations
 
 These are current constraints of the contract, not a task backlog.

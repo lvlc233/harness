@@ -17,7 +17,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [进一步探索](#further-exploration)
 - [模型体验](#model-experience)
-- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [已知限制](#known-limitations)
 - [开发备注](#dev-note)
 
 -----
@@ -343,8 +343,8 @@ catch:
 
 system 消息每步重新组装，但只要 section 注册表与变量不变就逐字节相同，所以同一轮内请求前缀对缓存友好。历史在步与步之间只追加，注入内容插在最后一条用户消息之前而不是末尾，因此更早的前缀保持稳定。
 
-<a id="known-limitations-and-deferred-work"></a>
-## 已知限制与延期工作
+<a id="known-limitations"></a>
+## 已知限制
 
 这些是当前约定本身的约束，不是任务积压。
 

@@ -185,7 +185,7 @@ Nothing is counted, truncated, or estimated here. Every registered section contr
 
 Injection is inserted before the last user message instead of at the end, so the `system` prefix and the earlier history stay byte-identical between steps of the same turn — that is the one cache-relevant decision this package makes. Section order is stable as long as orders and names do not change.
 
-<a id="known-limitations-and-deferred-work"></a>
+<a id="known-limitations"></a>
 ## Known Limitations
 
 These are current constraints of the contract, not a task backlog.

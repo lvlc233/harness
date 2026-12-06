@@ -268,7 +268,7 @@ Nothing is counted or truncated locally. The request carries `max_tokens` when t
 
 DeepSeek caches prompt prefixes server-side, and this adapter keeps that prefix stable: messages go out in caller order with no rewriting, no injected preamble, and no reordering of tools, so a caller that appends only at the end keeps the cached prefix. The adapter holds no cache state between calls; each `stream()` sends a freshly built body.
 
-<a id="known-limitations-and-deferred-work"></a>
+<a id="known-limitations"></a>
 ## Known Limitations
 
 These are current constraints of the adapter, not a task backlog.

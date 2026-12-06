@@ -17,7 +17,7 @@ kind: "package-reference"
 - [理解实现](#understand-the-implementation)
 - [进一步探索](#further-exploration)
 - [模型体验](#model-experience)
-- [已知限制与延期工作](#known-limitations-and-deferred-work)
+- [已知限制](#known-limitations)
 - [开发备注](#dev-note)
 
 -----
@@ -184,8 +184,8 @@ maxParallelToolCalls not a positive integer    -> throws before any call runs
 
 本身没有。工具声明是请求前缀的一部分，稳定的声明顺序与稳定的 schema 让这段前缀保持稳定；增删一个工具就会改变前缀。
 
-<a id="known-limitations-and-deferred-work"></a>
-## 已知限制与延期工作
+<a id="known-limitations"></a>
+## 已知限制
 
 这些是当前约定本身的约束，不是任务积压。
 

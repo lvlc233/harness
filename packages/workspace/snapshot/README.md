@@ -76,7 +76,7 @@ Restore overwrites **every** file recorded in the manifest through a temp file +
 
 **Root identity and ids.** The manifest stores the absolute workspace root; `diff`/`restore` refuse a snapshot created for another root instead of writing files into the wrong tree. Snapshot ids supplied by the model are validated (`[A-Za-z0-9][A-Za-z0-9._-]*`, no `..`) before touching the store, so `../` cannot escape it.
 
-**Why `node:fs` instead of `ctx.fs`.** The snapshot layer needs `lstat` permission bits, atomic `rename`, `unlink`, recursive directory walking, and chmod — more than the fs seam's read/write/list/stat. v1 therefore operates on the real local filesystem; provider-backed (remote or in-memory) workspaces are out of scope.
+**Why `node:fs` instead of `ctx.fs`.** The snapshot layer needs `lstat` permission bits, atomic `rename`, `unlink`, recursive directory walking, and chmod — more than the fs seam's read/write/list/stat. It therefore operates on the real local filesystem; provider-backed (remote or in-memory) workspaces are not supported.
 
 ## Further Exploration
 
@@ -107,7 +107,7 @@ None; nothing is sent to a model provider.
 - **Full re-read on create/diff.** Every covered file is read and hashed on each create and diff; there is no incremental index or mtime shortcut, so very large workspaces are slow.
 - **Size limits are policy, not partial snapshots.** A file over `maxFileBytes` is omitted (recorded); a run over `maxTotalBytes` fails and removes the partial snapshot rather than storing a subset.
 - **Growth past the per-file limit falls out of coverage.** A file that was under `maxFileBytes` at create time but has since grown past it is skipped by the current walk, so diff reports it as deleted (restore still rewrites it from the snapshot); a new file above the limit added after the snapshot is not reported as added. The limit is the snapshot's coverage boundary, not a change detector.
-- **Restore only touches files.** It does not stop running tools or watch the workspace; anything that writes after the restore is not rolled back. No record/job event is emitted in v1.
+- **Restore only touches files.** It does not stop running tools or watch the workspace; anything that writes after the restore is not rolled back. No record/job event is emitted.
 - **Approval is modeled as a command.** The approval seam has only `kind: 'command'`, so restore sends a command-like request with the action in `command` and `tool: 'workspace_snapshot_restore'`; a dedicated workspace-action kind would be a seam change.
 - **Windows permissions are approximate.** `chmod` only maps the write bit there; the recorded `permissions` are restored best-effort and failures become warnings instead of aborting a partially applied restore.
 - **One mount per context.** Mounting twice would register the service twice.

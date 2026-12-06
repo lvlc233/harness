@@ -147,7 +147,7 @@ None. Branding adds no characters, no wrapper, and no metadata; the string keeps
 
 None. Nothing here touches a prompt prefix, a message array, or a request.
 
-<a id="known-limitations-and-deferred-work"></a>
+<a id="known-limitations"></a>
 ## Known Limitations
 
 These are current constraints of the type contract, not a task backlog.

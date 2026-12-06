@@ -76,7 +76,7 @@ restore 会用临时文件 + rename 覆盖 manifest 里记录的**每一个**文
 
 **根身份与 id。** manifest 记录绝对工作区根；`diff`/`restore` 拒绝来自另一个根的快照，而不是把文件写进错误的树。模型给的快照 id 在碰存储之前校验（`[A-Za-z0-9][A-Za-z0-9._-]*`，不含 `..`），所以 `../` 逃不出存储目录。
 
-**为什么用 `node:fs` 而不是 `ctx.fs`。** 快照层需要 `lstat` 的权限位、原子 `rename`、`unlink`、递归遍历与 chmod，超出 fs seam 的 read/write/list/stat。v1 因此直接操作真实本地文件系统；provider 化的（远程或内存）工作区不在范围内。
+**为什么用 `node:fs` 而不是 `ctx.fs`。** 快照层需要 `lstat` 的权限位、原子 `rename`、`unlink`、递归遍历与 chmod，超出 fs seam 的 read/write/list/stat。因此直接操作真实本地文件系统；provider 化的（远程或内存）工作区不提供。
 
 ## Further Exploration
 
@@ -107,7 +107,7 @@ list/diff/restore 的输出是每个快照或每条路径一行，规模由变�
 - **create/diff 全量重读。** 每次 create 与 diff 都读取并哈希所有覆盖文件；没有增量索引或 mtime 捷径，大工作区会慢。
 - **大小上限是策略，不是部分快照。** 超过 `maxFileBytes` 的文件被省略（有记录）；整轮超过 `maxTotalBytes` 直接失败并删掉半成品，而不是存一个子集。
 - **超过单文件上限后落出覆盖范围。** 创建时在上限内、之后长过 `maxFileBytes` 的文件会被当前遍历跳过，所以 diff 把它报成 deleted（restore 仍会按快照重写它）；快照之后新增且超限的文件不会报成 added。上限是快照的覆盖边界，不是变更探测器。
-- **restore 只动文件。** 它不停止正在运行的工具、也不监听工作区；restore 之后写入的东西不会回滚。v1 不发 record/job 事件。
+- **restore 只动文件。** 它不停止正在运行的工具、也不监听工作区；restore 之后写入的东西不会回滚。不发 record/job 事件。
 - **审批被建模成 command。** 审批 seam 只有 `kind: 'command'`，所以 restore 把动作写进 `command`、`tool` 设为 `workspace_snapshot_restore` 再发出去；专用的工作区动作 kind 属于 seam 改动。
 - **Windows 的 permissions 只是近似。** 那里 `chmod` 只映射写位；记录的 `permissions` 是尽力恢复，失败变成 warning 而不是让恢复半途中止。
 - **一个 context 只挂一次。** 挂两次会重复注册服务。

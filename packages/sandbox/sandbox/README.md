@@ -77,7 +77,7 @@ None.
 - **File access only.** Network, process, syscall, device and credential limits are not part of the seam vocabulary.
 - **Enforcement is self-reported.** A provider saying `full` is displayed as `full`; there is no cross-provider independent verification, so each OS runner's known gaps belong in its own README.
 - **Access levels cannot escalate across a call.** When the deployment default is narrower, a call asking for a broader access level must be rejected by the provider; escalation belongs to an explicit approval flow that deploys a new backend, never to a silent widening here.
-- **One execution shape per call.** Consumers still spawn with `shell: true`; precise argv control is out of scope for v1.
+- **One execution shape per call.** Consumers still spawn with `shell: true`; precise argv control is not provided.
 - **No automatic fallback.** A missing runner is fail-closed; there is no riskier fallback.
 
 ## Dev Note

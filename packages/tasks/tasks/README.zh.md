@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/tasks` 提供 `ctx.tasks`：一个持久任务库，存在 `<home>/tasks/tasks.jsonl`。一条任务有 id、kind（v1 只有 `shell`）、一行标题、要执行的指令、状态（`pending` / `running` / `completed` / `failed` / `interrupted` / `cancelled`）、`attempts` 计数、完整的 attempt 历史、owner 会话、时间戳，以及最后的 error / result 摘要。持久 task 是产品对象，job 只是它的一次 attempt，`/api/jobs` 是同一条执行在 attempt 级的视图。创建写入 `pending`；`task_start` 经现有 `ctx.jobs` 执行并记下 job id；job 结算回写 `completed` / `failed`；进程重启把仍为 `running` 的任务标成 `interrupted` 并写明原因，**绝不自动重跑**；只有 `task_retry` 才开新 attempt（`attempts + 1`），旧记录保留。同一个库经五个模型工具、`/api/tasks` HTTP 路由与只读的 CLI `tasks` 命令可达。**工具路径**在 start/retry 之前会走 `ctx.approval`（与 `job_start` 同语义：没有 provider 就是拒绝）；HTTP 的 `start`/`retry` 是用户显式操作，不再重复询问。
+`@new-harness/tasks` 提供 `ctx.tasks`：一个持久任务库，存在 `<home>/tasks/tasks.jsonl`。一条任务有 id、kind（当前只有 `shell`）、一行标题、要执行的指令、状态（`pending` / `running` / `completed` / `failed` / `interrupted` / `cancelled`）、`attempts` 计数、完整的 attempt 历史、owner 会话、时间戳，以及最后的 error / result 摘要。持久 task 是产品对象，job 只是它的一次 attempt，`/api/jobs` 是同一条执行在 attempt 级的视图。创建写入 `pending`；`task_start` 经现有 `ctx.jobs` 执行并记下 job id；job 结算回写 `completed` / `failed`；进程重启把仍为 `running` 的任务标成 `interrupted` 并写明原因，**绝不自动重跑**；只有 `task_retry` 才开新 attempt（`attempts + 1`），旧记录保留。同一个库经五个模型工具、`/api/tasks` HTTP 路由与只读的 CLI `tasks` 命令可达。**工具路径**在 start/retry 之前会走 `ctx.approval`（与 `job_start` 同语义：没有 provider 就是拒绝）；HTTP 的 `start`/`retry` 是用户显式操作，不再重复询问。
 
 ## Table of Contents
 
@@ -100,7 +100,7 @@ journal 是 append-only 的：每行 `{ type, at, task }`，`task` 是这次转�
 
 ## Known Limitations
 
-- **v1 只有 `shell` 任务。** `kind` 会校验，但没有其它执行器；调度、依赖、优先级与分发器都不在范围内。
+- **当前只有 `shell` 任务。** `kind` 会校验，没有其它执行器、调度、依赖、优先级或分发器。
 - **工具启动需要审批 provider。** `task_start` / `task_retry` 在创建 job 之前调 `ctx.approval.decide({ kind: 'command', command: instruction, cwd, tool })`；没有 provider 时失败关闭（`no approval provider mounted; task stays pending`），拒绝时任务保持 `pending`、不创建 job、无副作用。HTTP 的 `start`/`retry` 是用户显式操作，不重复询问，所以把 API 暴露给不可信调用方的部署仍需自己的鉴权。执行走 `ctx.shell`，沙箱始终生效。
 - **跨 harness 取消限同一进程。** 共享 store 能看到任务与同进程任一 harness 的 runner，但 `jobs.kill` 只在那个 harness 活着时有效。属于另一个**进程**的 attempt 在本进程取消不了：`cancel` 明确报 `running in another process`，不改记录。
 - **重启检测按「每个活进程一个存活标记」。** 同 home 没有别的活进程时，`running` 快照被当成崩溃残留改写成 `interrupted`。不检测 PID 复用：残留标记里的 PID 恰好属于一个无关的活进程时，这一趟会推迟。
