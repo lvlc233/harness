@@ -769,6 +769,7 @@ class LoopDriver implements AgentDriver {
       let finishReason: FinishReason | undefined
       // 每次真实 provider 调用都写一条 attempt：成功、失败、取消都记，编号与
       // 真实路由取报告；预算也在这里按真实调用累加，失败尝试同样花了 token。
+      // 计时来自注册表可注入的时钟，原样写进记录；没有事件的尝试只有 durationMs。
       const onAttempt = (report: LlmAttemptReport): void => {
         addBudgetUsage(binding.budget, report.usage)
         record.append('assistant/attempt', {
@@ -779,6 +780,8 @@ class LoopDriver implements AgentDriver {
           outcome: report.outcome,
           ...(report.error === undefined ? {} : { error: `${report.error.code}: ${report.error.message}` }),
           ...(report.usage === undefined ? {} : { usage: report.usage }),
+          ...(report.firstTokenMs === undefined ? {} : { firstTokenMs: report.firstTokenMs }),
+          ...(report.durationMs === undefined ? {} : { durationMs: report.durationMs }),
         })
       }
       for await (const event of this.#ctx.llm.streamResolved(request, { signal: controller.signal, onAttempt })) {

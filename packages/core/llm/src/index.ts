@@ -52,7 +52,7 @@ import {
   chainOf,
   throwIfAborted,
 } from './policy.ts'
-import type { AttemptOutcome, CallTrace } from './policy.ts'
+import type { AttemptOutcome, AttemptTiming, CallTrace } from './policy.ts'
 import { prepareCallConfig } from './prepare.ts'
 import { EMPTY_CONFIG, configError, descriptorError, normalizeConfig, normalizeDescriptor } from './provider.ts'
 import type { ProviderRegistration } from './provider.ts'
@@ -60,6 +60,7 @@ import { assertValidRequest, copyData, freezeData } from './request.ts'
 
 export * from './types.ts'
 export { filePlaceholderText, imagePlaceholderText, inlineImageData } from './content.ts'
+export { assistantMessage, systemMessage, toolResultMessage, userMessage } from './message.ts'
 
 /**
  * 挂载为 `ctx.llm` 的 provider 注册表，同时持有端点发现缓存与配置状态。
@@ -662,6 +663,8 @@ export class LlmRegistry extends Service {
    *
    * 非终止事件按到达顺序转发；终止事件只作为返回值交给策略引擎，由它决定
    * 重试、切换链位还是转发。provider 抛错或缺少终止事件时同样折算成结局。
+   * 计时用注册表可注入的 `now()`：进入本次尝试时记起点，第一个非终止事件与
+   * 终止事件各取一次差值；没有事件的尝试只报 `durationMs`。
    * @param provider - 本次 attempt 的 provider。
    * @param request - 已冻结、route 已换成目标链位的请求。
    * @param route - 本次 attempt 的 route。
@@ -674,24 +677,35 @@ export class LlmRegistry extends Service {
     route: ModelRoute,
     signal: AbortSignal | undefined,
   ): AsyncGenerator<StreamEvent, AttemptOutcome> {
+    const startedAt = this.now()
+    let firstTokenMs: number | undefined
+    /** 读取截至当前的实测耗时；整数毫秒，时钟倒退时夹到 0。 */
+    const timing = (): AttemptTiming => ({
+      durationMs: Math.max(0, Math.round(this.now() - startedAt)),
+      ...(firstTokenMs === undefined ? {} : { firstTokenMs }),
+    })
     let visible = false
     try {
       for await (const event of provider.stream(request, signal)) {
-        if (event.type === 'done') return { outcome: 'completed', terminal: event, visible }
+        if (event.type === 'done') return { outcome: 'completed', terminal: event, visible, timing: timing() }
         if (event.type === 'error') {
           return {
             outcome: 'failed',
             failure: { code: event.code, message: event.message },
             terminal: event,
             visible,
+            timing: timing(),
           }
         }
-        if (event.type === 'aborted') return { outcome: 'cancelled', terminal: event, visible }
+        if (event.type === 'aborted') {
+          return { outcome: 'cancelled', terminal: event, visible, timing: timing() }
+        }
+        if (!visible) firstTokenMs = Math.max(0, Math.round(this.now() - startedAt))
         visible = true
         yield event
       }
     } catch (error) {
-      return this.failureOutcome(route, error, signal, visible)
+      return this.failureOutcome(route, error, signal, visible, timing())
     }
     // provider 正常结束却没有终止事件：按 provider 失败处理，交给策略决定重试。
     return {
@@ -699,6 +713,7 @@ export class LlmRegistry extends Service {
       failure: { code: 'PROVIDER_ERROR', message: MISSING_TERMINAL.message },
       terminal: MISSING_TERMINAL,
       visible,
+      timing: timing(),
     }
   }
 
@@ -708,6 +723,7 @@ export class LlmRegistry extends Service {
    * @param error - provider 或构建器抛出的错误。
    * @param signal - 调用方的取消信号。
    * @param visible - 该 attempt 是否已经产出过事件。
+   * @param timing - 实测耗时；构建 provider 就失败、从未发起真实调用时省略。
    * @returns 取消或失败结局。
    */
   private failureOutcome(
@@ -715,14 +731,19 @@ export class LlmRegistry extends Service {
     error: unknown,
     signal: AbortSignal | undefined,
     visible: boolean,
+    timing?: AttemptTiming,
   ): AttemptOutcome {
     const event = failureEvent(route, error, signal)
-    if (event.type === 'aborted') return { outcome: 'cancelled', terminal: event, visible }
+    const measured = timing === undefined ? {} : { timing }
+    if (event.type === 'aborted') {
+      return { outcome: 'cancelled', terminal: event, visible, ...measured }
+    }
     return {
       outcome: 'failed',
       failure: { code: event.code, message: event.message },
       terminal: event,
       visible,
+      ...measured,
       ...(error instanceof LlmProviderError && error.retryAfterMs !== undefined
         ? { retryAfterMs: error.retryAfterMs }
         : {}),

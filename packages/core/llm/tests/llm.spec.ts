@@ -11,7 +11,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import LlmRegistry from '../src/index.ts'
-import { LlmError, LlmProviderError } from '../src/index.ts'
+import {
+  LlmError,
+  LlmProviderError,
+  assistantMessage,
+  systemMessage,
+  toolResultMessage,
+  userMessage,
+} from '../src/index.ts'
 import type {
   ChatRequest,
   FinishReason,
@@ -1616,8 +1623,8 @@ test('37) abort 不重试不 fallback，report outcome=cancelled', async () => {
   assert.deepEqual(ctx.llm.waits, [], '取消不进入退避')
 })
 
-test('38) onAttempt 抛错不影响调用；成功 attempt 报告带 usage', async () => {
-  const ctx = await boot()
+test('38) onAttempt 抛错不影响调用；成功 attempt 报告带 usage 与计时', async () => {
+  const ctx = await bootClocked()
   ctx.llm.register('stub', () => scripted([
     text('ok'),
     done('stop', { inputTokens: 4, outputTokens: 6 }),
@@ -1632,12 +1639,15 @@ test('38) onAttempt 抛错不影响调用；成功 attempt 报告带 usage', asy
   assert.equal(reply.text, 'ok')
   assert.deepEqual(reply.usage, { inputTokens: 4, outputTokens: 6 })
   assert.equal(reports.length, 1)
+  // 假时钟停在 0：两个时间差都是 0，形状逐字可比。
   assert.deepEqual(reports[0], {
     attempt: 1,
     provider: 'stub',
     model: 'stub-1',
     outcome: 'completed',
     usage: { inputTokens: 4, outputTokens: 6 },
+    durationMs: 0,
+    firstTokenMs: 0,
   })
 })
 
@@ -1745,7 +1755,7 @@ test('40) 已经产出事件的失败不重试、不切换 fallback', async () =
 })
 
 test('41) streamResolved 转发图片已解析的请求并支持 onAttempt', async () => {
-  const ctx = await boot()
+  const ctx = await bootClocked()
   const seen: ChatRequest[] = []
   ctx.llm.register('stub', () => scripted([
     text('ok'),
@@ -1777,6 +1787,96 @@ test('41) streamResolved 转发图片已解析的请求并支持 onAttempt', asy
     model: 'stub-1',
     outcome: 'completed',
     usage: { inputTokens: 2, outputTokens: 3 },
+    durationMs: 0,
+    firstTokenMs: 0,
   })
+})
+
+test('42) attempt 计时：firstTokenMs 取首个非终止事件，durationMs 取终止事件；没有事件时只有 durationMs', async () => {
+  const ctx = await bootClocked()
+  ctx.llm.time = 100
+  const reports: LlmAttemptReport[] = []
+  ctx.llm.register('stub', () => ({
+    async *stream() {
+      // 第一个非终止事件在 t=130，终止事件在 t=175。
+      ctx.llm.time = 130
+      yield text('he')
+      ctx.llm.time = 175
+      yield done('stop')
+    },
+  }))
+  await ctx.llm.call(chatRequest(), { onAttempt: (report) => reports.push(report) })
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0]?.firstTokenMs, 30)
+  assert.equal(reports[0]?.durationMs, 75)
+  assert.equal(Number.isInteger(reports[0]?.durationMs), true)
+  assert.equal(Number.isInteger(reports[0]?.firstTokenMs), true)
+
+  // 一上来就抛错：没有产出任何事件，报告只有 durationMs，没有 firstTokenMs。
+  const failing = await bootClocked()
+  failing.llm.time = 500
+  const failedReports: LlmAttemptReport[] = []
+  failing.llm.register('stub', () => ({
+    async *stream() {
+      failing.llm.time = 540
+      throw new Error('boom')
+    },
+  }))
+  await assert.rejects(
+    failing.llm.call(chatRequest(), { onAttempt: (report) => failedReports.push(report) }),
+    /boom/,
+  )
+  assert.equal(failedReports.length, 1)
+  assert.equal(failedReports[0]?.firstTokenMs, undefined)
+  assert.equal(failedReports[0]?.durationMs, 40)
+  assert.deepEqual(Object.keys(failedReports[0]!).sort(), [
+    'attempt',
+    'durationMs',
+    'error',
+    'model',
+    'outcome',
+    'provider',
+  ])
+})
+
+test('43) 消息构造器：最小形状校验、深拷贝并冻结、可选字段缺省不出现', () => {
+  const blocks = [{ type: 'text' as const, text: 'hi' }]
+  const user = userMessage(blocks)
+  assert.deepEqual(user, { role: 'user', content: [{ type: 'text', text: 'hi' }] })
+  assert.equal(Object.isFrozen(user), true)
+  assert.equal(Object.isFrozen(user.content), true)
+  assert.equal(Object.isFrozen((user.content as readonly unknown[])[0]), true)
+  assert.notEqual(user.content, blocks, '正文数组是深拷贝')
+  blocks[0]!.text = 'changed'
+  assert.equal((user.content as readonly { text: string }[])[0]?.text, 'hi')
+
+  assert.deepEqual(systemMessage('sys'), { role: 'system', content: 'sys' })
+
+  const calls = [{ callId: 'c1', name: 'read', arguments: '{}' }]
+  const assistant = assistantMessage('ok', { toolCalls: calls })
+  assert.deepEqual(assistant, {
+    role: 'assistant',
+    content: 'ok',
+    toolCalls: [{ callId: 'c1', name: 'read', arguments: '{}' }],
+  })
+  assert.equal(Object.isFrozen(assistant.toolCalls), true)
+  assert.equal(Object.isFrozen(assistant.toolCalls?.[0]), true)
+  assert.notEqual(assistant.toolCalls, calls)
+  assert.deepEqual(Object.keys(assistantMessage('ok')), ['role', 'content'])
+
+  assert.deepEqual(toolResultMessage('c1', 'done'), {
+    role: 'tool',
+    content: 'done',
+    toolCallId: 'c1',
+  })
+  assert.deepEqual(Object.keys(toolResultMessage('c1', 'done', { name: 'read' })).sort(), [
+    'content',
+    'name',
+    'role',
+    'toolCallId',
+  ])
+
+  assert.throws(() => toolResultMessage('', 'x'), /toolCallId/)
+  assert.throws(() => userMessage([]), /content blocks must not be empty/)
 })
 

@@ -37,6 +37,14 @@ interface ChainTarget {
   readonly model: string
 }
 
+/** 一次 attempt 的实测耗时（毫秒，整数）。 */
+export interface AttemptTiming {
+  /** 从 attempt 开始到终止事件的耗时。 */
+  readonly durationMs: number
+  /** 从 attempt 开始到第一个非终止事件的耗时；没有产出任何事件时省略。 */
+  readonly firstTokenMs?: number
+}
+
 /** 一次真实 attempt 的结局；终止事件由调用方决定是否转发。 */
 export type AttemptOutcome =
   | {
@@ -46,6 +54,8 @@ export type AttemptOutcome =
     readonly terminal: StreamEvent
     /** 是否已经向调用方转发过非终止事件。 */
     readonly visible: boolean
+    /** 实测耗时；构建 provider 就失败的结局没有它。 */
+    readonly timing?: AttemptTiming
   }
   | {
     /** 被取消。 */
@@ -54,6 +64,8 @@ export type AttemptOutcome =
     readonly terminal: StreamEvent
     /** 是否已经向调用方转发过非终止事件。 */
     readonly visible: boolean
+    /** 实测耗时；构建 provider 就失败的结局没有它。 */
+    readonly timing?: AttemptTiming
   }
   | {
     /** 失败。 */
@@ -66,6 +78,8 @@ export type AttemptOutcome =
     readonly visible: boolean
     /** 端点要求的等待毫秒；只有抛出的 `LlmProviderError` 会带。 */
     readonly retryAfterMs?: number
+    /** 实测耗时；构建 provider 就失败的结局没有它。 */
+    readonly timing?: AttemptTiming
   }
 
 /**
@@ -100,7 +114,7 @@ export function chainOf(route: ModelRoute, policy: LlmProviderPolicy | undefined
  * 一次 attempt 结束后交给 `onAttempt` 的报告；未知字段不出现。
  * @param attempt - 本次 attempt 的序号（从 1 开始）。
  * @param target - 本次 attempt 的链位。
- * @param outcome - attempt 的结局。
+ * @param outcome - attempt 的结局；带实测耗时时一并写进报告。
  * @returns 冻结的报告对象。
  */
 export function attemptReport(
@@ -110,11 +124,20 @@ export function attemptReport(
 ): LlmAttemptReport {
   const terminal = outcome.terminal
   const usage = 'usage' in terminal ? terminal.usage : undefined
+  const timing = outcome.timing === undefined
+    ? {}
+    : {
+      durationMs: outcome.timing.durationMs,
+      ...(outcome.timing.firstTokenMs === undefined
+        ? {}
+        : { firstTokenMs: outcome.timing.firstTokenMs }),
+    }
   const base = {
     attempt,
     provider: target.provider,
     model: target.model,
     ...(usage === undefined ? {} : { usage }),
+    ...timing,
   }
   if (outcome.outcome === 'completed') {
     return Object.freeze({ ...base, outcome: 'completed' as const })

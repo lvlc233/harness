@@ -141,6 +141,30 @@ function eventsOfType(app: App, type: string): readonly RecordEvent[] {
   return events(app).filter((event) => event.type === type)
 }
 
+/**
+ * 摘掉 attempt 上的计时字段，并断言计时契约本身成立。
+ *
+ * 计时来自真实时钟，值不可预知；`durationMs` 必在且是 ≥0 的整数，`firstTokenMs`
+ * 给出时同样是 ≥0 的整数。
+ * @param data - `assistant/attempt` 的事件负载。
+ * @returns 不含 `firstTokenMs` / `durationMs` 的副本。
+ */
+function attemptWithoutTiming(data: Record<string, unknown>): Record<string, unknown> {
+  const rest = { ...data }
+  const firstTokenMs = rest.firstTokenMs
+  const durationMs = rest.durationMs
+  delete rest.firstTokenMs
+  delete rest.durationMs
+  assert.equal(typeof durationMs, 'number', 'attempt 必须记 durationMs')
+  assert.equal(Number.isInteger(durationMs), true)
+  assert.ok((durationMs as number) >= 0)
+  if (firstTokenMs !== undefined) {
+    assert.equal(Number.isInteger(firstTokenMs), true)
+    assert.ok((firstTokenMs as number) >= 0)
+  }
+  return rest
+}
+
 test('1) 会话累计跨 step/跨轮：超限轮 failed、不再请求，已发生 usage 仍记录', async () => {
   const app = await boot()
   const budget = budgetState({ maxTotalTokens: 12 })
@@ -180,7 +204,9 @@ test('1) 会话累计跨 step/跨轮：超限轮 failed、不再请求，已发�
   // assistant/message、不执行工具；预算错误本身由这一轮失败上抛。
   const attempts = eventsOfType(app, 'assistant/attempt')
   assert.equal(attempts.length, 3, '每一步的一次真实调用各一条 attempt')
-  assert.deepEqual(dataOf(attempts.at(-1)), {
+  // 这一段脚本先吐文本再结束：有非终止事件，所以带 firstTokenMs。
+  assert.equal(typeof dataOf(attempts.at(-1)).firstTokenMs, 'number')
+  assert.deepEqual(attemptWithoutTiming(dataOf(attempts.at(-1))), {
     step: 1,
     attempt: 1,
     provider: ROUTE.provider,
@@ -234,8 +260,9 @@ test('3) 分项上限：input 超限时点名 input 与总数', async () => {
   assert.deepEqual(budget.used, { inputTokens: 6, outputTokens: 1 })
   assert.equal(eventsOfType(app, 'assistant/message').length, 0)
   // 调用本身成功，attempt 记 completed 与真实用量；超限是这一轮的组织失败，
-  // 不伪造成 provider 失败。
-  assert.deepEqual(dataOf(eventsOfType(app, 'assistant/attempt')[0]), {
+  // 不伪造成 provider 失败。脚本只有终止事件，所以只记 durationMs。
+  assert.equal(dataOf(eventsOfType(app, 'assistant/attempt')[0]).firstTokenMs, undefined)
+  assert.deepEqual(attemptWithoutTiming(dataOf(eventsOfType(app, 'assistant/attempt')[0])), {
     step: 1,
     attempt: 1,
     provider: ROUTE.provider,

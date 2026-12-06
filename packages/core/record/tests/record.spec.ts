@@ -609,7 +609,7 @@ test('request/header 可带本步输入估算：三个字段原样往返，不�
   await ctx.fiber.dispose()
 })
 
-test('assistant/attempt 记录每次真实调用：带 attempt/provider/model/outcome 与可选 usage/error', async () => {
+test('assistant/attempt 记录每次真实调用：带 attempt/provider/model/outcome 与可选 usage/error/计时', async () => {
   const ctx = await boot()
   const record = ctx.records.create(rid('r21'))
 
@@ -639,6 +639,8 @@ test('assistant/attempt 记录每次真实调用：带 attempt/provider/model/ou
     model: 'gpt-x',
     outcome: 'failed',
     error: 'RATE_LIMIT: 429',
+    firstTokenMs: 12,
+    durationMs: 140,
   })
   assert.deepEqual(failed.data, {
     step: 1,
@@ -647,6 +649,28 @@ test('assistant/attempt 记录每次真实调用：带 attempt/provider/model/ou
     model: 'gpt-x',
     outcome: 'failed',
     error: 'RATE_LIMIT: 429',
+    firstTokenMs: 12,
+    durationMs: 140,
+  })
+
+  // 没有产出任何事件的 attempt 只记 durationMs。
+  const silent = record.append('assistant/attempt', {
+    step: 1,
+    attempt: 3,
+    provider: 'backup',
+    model: 'backup-1',
+    outcome: 'failed',
+    error: 'PROVIDER_ERROR: down',
+    durationMs: 9,
+  })
+  assert.deepEqual(silent.data, {
+    step: 1,
+    attempt: 3,
+    provider: 'backup',
+    model: 'backup-1',
+    outcome: 'failed',
+    error: 'PROVIDER_ERROR: down',
+    durationMs: 9,
   })
 
   // attempt 只进日志，不投影进模型历史。

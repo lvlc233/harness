@@ -22,7 +22,7 @@ import type { Context } from 'cordis'
 import type { AgentId } from '@new-harness/agent'
 import { estimateImageTokensFor } from '@new-harness/attachment'
 import type { ImageAttachmentRef, StoredImage } from '@new-harness/attachment'
-import { filePlaceholderText } from '@new-harness/llm'
+import { assistantMessage, filePlaceholderText, systemMessage, toolResultMessage, userMessage } from '@new-harness/llm'
 import { estimateRequestTokens } from '@new-harness/llm-token-meter'
 import type { TokenEstimate } from '@new-harness/llm-token-meter'
 import type { ResolvedSection } from '@new-harness/context'
@@ -305,30 +305,30 @@ function contentOf(message: Message): LlmContent {
  *
  * 带内容块（目前只可能是图片）时正文改用块数组，其余消息仍用字符串，适配器
  * 因此保持纯文本请求原来的 wire 形状。record 的图片块只带附件引用，解析成
- * 内联字节发生在 `buildRequest()` 的请求组装阶段，不在这一步。
+ * 内联字节发生在 `buildRequest()` 的请求组装阶段，不在这一步。构造出来的消息
+ * 已深拷贝并冻结；可选字段（toolCalls）缺省时不出现，与旧的对象字面量逐字一致。
  * @param message - record 派生的模型消息。
  * @returns 同角色的 llm 消息；tool 结果带上它应答的调用 id，assistant 带回 tool calls。
  */
 function toLlmMessage(message: Message): LlmMessage {
   if (message.role === 'tool') {
-    return { role: 'tool', content: contentOf(message), toolCallId: message.callId }
+    return toolResultMessage(message.callId, contentOf(message))
   }
   if (message.role === 'assistant') {
-    return {
-      role: 'assistant',
-      content: contentOf(message),
-      ...(message.toolCalls === undefined
-        ? {}
+    return assistantMessage(
+      contentOf(message),
+      message.toolCalls === undefined
+        ? undefined
         : {
           toolCalls: message.toolCalls.map((call) => ({
             callId: call.callId,
             name: call.name,
             arguments: call.arguments,
           })),
-        }),
-    }
+        },
+    )
   }
-  return { role: 'user', content: contentOf(message) }
+  return userMessage(contentOf(message))
 }
 
 /** 一块不带内联字节、需要附件服务解析的图片。 */
@@ -785,7 +785,7 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
     route: prepared.route,
     messages: system === ''
       ? assembledMessages
-      : [{ role: 'system', content: system }, ...assembledMessages],
+      : [systemMessage(system), ...assembledMessages],
     // 工具面来自组装结果，而不是重新问注册表：deferred 工具的过滤与 context
     // 层贡献的 schema 都在 assembly.tools 里定型。没有工具时整项省略，与旧
     // 日志形状一致。
@@ -945,7 +945,7 @@ function rebuildRequest(
   }
   const messages: LlmMessage[] = [...(snapshot.compacted ?? derived)]
   if (snapshot.injected.length > 0) {
-    const injected: LlmMessage[] = snapshot.injected.map((content) => ({ role: 'user', content }))
+    const injected: LlmMessage[] = snapshot.injected.map((content) => userMessage(content))
     const last = messages[messages.length - 1]
     if (last?.role === 'user') messages.splice(messages.length - 1, 0, ...injected)
     else messages.push(...injected)
@@ -976,7 +976,7 @@ function rebuildRequest(
     route: { provider: header.provider, model: header.model },
     messages: snapshot.system === ''
       ? finalized
-      : [{ role: 'system', content: snapshot.system }, ...finalized],
+      : [systemMessage(snapshot.system), ...finalized],
     tools: snapshot.tools.length > 0 ? snapshot.tools : undefined,
     ...generationOf(header),
   }

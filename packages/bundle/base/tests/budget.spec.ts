@@ -53,6 +53,30 @@ function dataOf(event: { readonly data: unknown } | undefined): Record<string, u
 }
 
 /**
+ * 摘掉 attempt 上的计时字段，并断言计时契约本身成立。
+ *
+ * 计时来自真实时钟，值不可预知；`durationMs` 必在且是 ≥0 的整数，`firstTokenMs`
+ * 给出时同样是 ≥0 的整数。
+ * @param data - `assistant/attempt` 的事件负载。
+ * @returns 不含 `firstTokenMs` / `durationMs` 的副本。
+ */
+function attemptWithoutTiming(data: Record<string, unknown>): Record<string, unknown> {
+  const rest = { ...data }
+  const firstTokenMs = rest.firstTokenMs
+  const durationMs = rest.durationMs
+  delete rest.firstTokenMs
+  delete rest.durationMs
+  assert.equal(typeof durationMs, 'number', 'attempt 必须记 durationMs')
+  assert.equal(Number.isInteger(durationMs), true)
+  assert.ok((durationMs as number) >= 0)
+  if (firstTokenMs !== undefined) {
+    assert.equal(Number.isInteger(firstTokenMs), true)
+    assert.ok((firstTokenMs as number) >= 0)
+  }
+  return rest
+}
+
+/**
  * 建一个临时 cwd 与 home。
  * @returns 两个目录。
  */
@@ -82,10 +106,12 @@ test('1) 超限：该轮 failed、错误可读、不再请求；已发生 usage 
     await assert.rejects(() => harness.agent.whenIdle(), /budget exceeded: total 6\/5/)
     assert.equal(provider.calls(), 1)
     // 调用本身成功：attempt 记 completed 与真实用量；超限后不写 assistant/message。
+    // 计时来自真实时钟，先摘掉再比形状；正文事件在，所以 firstTokenMs 必在。
     const events = harness.record.events()
     assert.equal(events.some((event) => event.type === 'assistant/message'), false)
     const attempt = events.find((event) => event.type === 'assistant/attempt')
-    assert.deepEqual(attempt?.data, {
+    assert.equal(typeof dataOf(attempt).firstTokenMs, 'number')
+    assert.deepEqual(attemptWithoutTiming(dataOf(attempt)), {
       step: 1,
       attempt: 1,
       provider: 'deepseek',

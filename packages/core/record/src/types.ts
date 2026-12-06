@@ -171,6 +171,7 @@ export interface RecordEventMap {
    * 编号来自调用链。`provider` / `model` 是这次尝试真正落到的地方，fallback 后
    * 与 `request/header` 里的路由不同。`usage` 是 provider 在终止事件里带回的计量；
    * 失败不代表没花 token，带上它 pricing 才能把这次调用计入成本。
+   * `firstTokenMs` / `durationMs` 是 loop 从注册表报告里原样写入的实测耗时。
    */
   'assistant/attempt': {
     step: number
@@ -185,6 +186,14 @@ export interface RecordEventMap {
     error?: string
     /** provider 在终止事件里带回的 token 用量；没带时省略。 */
     usage?: TokenUsage
+    /**
+     * 这次尝试开始到第一个非终止事件的毫秒数（整数）。
+     *
+     * 这个 attempt 没有产出任何事件时省略：只记 `durationMs`。
+     */
+    firstTokenMs?: number
+    /** 这次尝试开始到终止事件的毫秒数（整数）；构建 provider 就失败的 attempt 不记。 */
+    durationMs?: number
   }
   /**
    * 一步结束；记录这一步发出的工具调用数。

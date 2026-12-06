@@ -1,5 +1,5 @@
 ---
-description: "`ctx.llm` 背后的 `LlmRegistry` 服务：按 route 注册 provider、从每个 provider 端点发现并缓存的模型目录、调用面向适配器现场取精确模型能力、调用参数校验、含文本/图片内容块的最小请求校验、深度冻结的请求、按 provider 执行的失败策略引擎（重试分类、fallback 目标、按 attempt 的限流）、每次 attempt 的报告、必然以恰好一个终止事件结束且带稳定失败码的透传流、回复聚合，以及六个 `LLM_*` 错误码。"
+description: "`ctx.llm` 背后的 `LlmRegistry` 服务：按 route 注册 provider、从每个 provider 端点发现并缓存的模型目录、调用面向适配器现场取精确模型能力、调用参数校验、含文本/图片内容块的最小请求校验、深度冻结的请求、按 provider 执行的失败策略引擎（重试分类、fallback 目标、按 attempt 的限流）、每次 attempt 的报告与首事件/总耗时计时、供插件与 SDK 组装请求的不可变消息构造器、必然以恰好一个终止事件结束且带稳定失败码的透传流、回复聚合，以及六个 `LLM_*` 错误码。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/llm` 提供 `ctx.llm`：一个 `LlmRegistry` 服务，拥有 provider 注册表，按最小契约校验 `ChatRequest`，把请求深拷贝并冻结，按 `route.provider` 构建 provider，然后要么原样转发该 provider 的 `StreamEvent` 流，要么把它聚合成一条 `ChatReply`。`LlmMessage.content` 是 `LlmContent`：纯文本字符串，或非空的内容块数组——本轮有 `text` 块与 `image` 块，图片既可以是附件引用，也可以是兼容的内联 base64 形状。因此一轮用户输入可以把图片交给模型，而纯文本请求的字节一点也不变；引用由 loop 在发出前解析，注册表与适配器看到的仍是内联字节。注册表只校验块的形状，wire 映射由各适配器负责。它转发的每条流都以恰好一个终止事件结束——成功是 `done`，失败是 `error`，取消是 `aborted`；适配器用 `LlmProviderError` 分类失败，因此调用方按稳定码分支，不解析错误文本。按 provider 生效的策略把一次逻辑调用展开成一串有界的 attempt：对可重试失败在同一目标内重试、切换到其它已注册的 fallback 目标、按 per-provider 的并发与每分钟配额给 attempt 排队，并把每次真实 attempt 报给可选的 `onAttempt` 回调。本包不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在它们自己的闭包里。provider 也可以从一份描述挂载——身份、环境变量名，以及可选的 `resolveModel`/`probeModels` 钩子——再叠加可选配置。模型目录只有一个来源：`refreshModels(provider)` 调描述的 `probeModels` 并缓存结果，因此 `listProviders()`、`listModels()` 与 `resolveModel()` 读的是一份从空开始、由 `configure()` 清空的发现缓存。调用面是另一条路：`prepareCall()` await 适配器的 `resolveModel` 钩子，拿该精确模型的能力来校验或物化调用参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`），但不猜默认值；适配器没有钩子或钩子返回 undefined 时按「模型未列出」处理，不做模型级校验。发现只填目录，永远不喂调用面。loop、工具执行器或 UI 需要一种不绑定提供方的模型调用方式时，挂载它。挂载服务不会启动任何东西；在注册 provider 之前，`stream()` 抛 `LLM_NO_PROVIDER`，`call()` 以它拒绝。
+`@new-harness/llm` 提供 `ctx.llm`：一个 `LlmRegistry` 服务，拥有 provider 注册表，按最小契约校验 `ChatRequest`，把请求深拷贝并冻结，按 `route.provider` 构建 provider，然后要么原样转发该 provider 的 `StreamEvent` 流，要么把它聚合成一条 `ChatReply`。`LlmMessage.content` 是 `LlmContent`：纯文本字符串，或非空的内容块数组——本轮有 `text` 块与 `image` 块，图片既可以是附件引用，也可以是兼容的内联 base64 形状。因此一轮用户输入可以把图片交给模型，而纯文本请求的字节一点也不变；引用由 loop 在发出前解析，注册表与适配器看到的仍是内联字节。注册表只校验块的形状，wire 映射由各适配器负责。它转发的每条流都以恰好一个终止事件结束——成功是 `done`，失败是 `error`，取消是 `aborted`；适配器用 `LlmProviderError` 分类失败，因此调用方按稳定码分支，不解析错误文本。按 provider 生效的策略把一次逻辑调用展开成一串有界的 attempt：对可重试失败在同一目标内重试、切换到其它已注册的 fallback 目标、按 per-provider 的并发与每分钟配额给 attempt 排队，并把每次真实 attempt 报给可选的 `onAttempt` 回调。本包不持有任何模型连接，也不发 HTTP：provider 由外部注册，连接细节留在它们自己的闭包里。provider 也可以从一份描述挂载——身份、环境变量名，以及可选的 `resolveModel`/`probeModels` 钩子——再叠加可选配置。模型目录只有一个来源：`refreshModels(provider)` 调描述的 `probeModels` 并缓存结果，因此 `listProviders()`、`listModels()` 与 `resolveModel()` 读的是一份从空开始、由 `configure()` 清空的发现缓存。调用面是另一条路：`prepareCall()` await 适配器的 `resolveModel` 钩子，拿该精确模型的能力来校验或物化调用参数（`reasoningEffort`、`maxTokens`、`temperature`、`stop`），但不猜默认值；适配器没有钩子或钩子返回 undefined 时按「模型未列出」处理，不做模型级校验。发现只填目录，永远不喂调用面。loop、工具执行器或 UI 需要一种不绑定提供方的模型调用方式时，挂载它。挂载服务不会启动任何东西；在注册 provider 之前，`stream()` 抛 `LLM_NO_PROVIDER`，`call()` 以它拒绝。插件与 SDK 用四个导出的消息构造器——`systemMessage`、`userMessage`、`assistantMessage`、`toolResultMessage`——组装请求：它们校验消息的最小形状，返回深拷贝并冻结的 `LlmMessage`；每条真实 attempt 的报告还带由可注入时钟测得的 `firstTokenMs` 与 `durationMs`。
 
 ## 目录
 
@@ -142,14 +142,16 @@ ctx.llm.configure('deepseek', {
 await ctx.llm.call(request, {
   onAttempt: (report) => {
     // { attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'failed',
-    //   error: { code: 'RATE_LIMIT', message: 'slow down' } }
+    //   error: { code: 'RATE_LIMIT', message: 'slow down' },
+    //   firstTokenMs: 180, durationMs: 240 }
     // { attempt: 2, provider: 'openai', model: 'gpt-4o', outcome: 'completed',
-    //   usage: { inputTokens: 120, outputTokens: 40 } }
+    //   usage: { inputTokens: 120, outputTokens: 40 },
+    //   firstTokenMs: 320, durationMs: 910 }
   },
 })
 ```
 
-`outcome` 是 `completed`、`failed` 或 `cancelled`；失败与取消的报告带 `error: { code, message }`，成功的报告在 provider 给了 `usage` 时带上它。这个回调是可观测性：它抛出的异常被吞掉，不改变调用结果。没有真正到达 provider 的 attempt 不产生报告——排队中被取消的 attempt、没有注册记录的链位，以及构建 provider 就抛错的链位。
+`outcome` 是 `completed`、`failed` 或 `cancelled`；失败与取消的报告带 `error: { code, message }`，成功的报告在 provider 给了 `usage` 时带上它。`firstTokenMs` 是从 attempt 开始到第一个非终止事件的毫秒整数，`durationMs` 是从开始到终止事件的毫秒整数；两者都用注册表可注入的 `now()` 测量，假时钟测试因此拿到确定值。全程没有产出任何事件的 attempt 只报 `durationMs`，报告里不存在 `firstTokenMs` 这个键。这个回调是可观测性：它抛出的异常被吞掉，不改变调用结果。没有真正到达 provider 的 attempt 不产生报告——排队中被取消的 attempt、没有注册记录的链位，以及构建 provider 就抛错的链位。
 
 ### 组装调用参数
 
@@ -203,6 +205,24 @@ await ctx.llm.call({ route, messages: [{ role: 'user', content }] })
 ```
 
 注册表只校验块的形状：数组必须非空，`text` 块要有字符串 `text`，`image` 块要么带非空附件引用，要么带非空 `mediaType` 与非空 base64 `data`，`file` 块要有完整文件引用（id、mediaType、size、sha256、name），未知 `type` 报 `LLM_INVALID_REQUEST`。哪种角色能带图片、块怎么落到 wire 上由适配器决定：OpenAI 兼容适配器把 user 的内联图片块映射成 `image_url` data URL，Anthropic 映射成 base64 `image` source。`tool` 与 `assistant` 消息的 wire 形状只有文本：它们上面的图片块被映射成 `imagePlaceholderText()` 给出的确定性占位——引用是 `[image <附件 id>]`，兼容内联块是 `[image <mediaType>]`——base64 不会到达承载不了它的角色，图片也不会被悄悄丢掉。user 的文件块直接到达适配器时映射成 `filePlaceholderText()` 的 `[file <name>]`（没有展示名时退 `[file <id>]`），不报错。user 消息上未解析的图片引用块到达适配器仍报 `INVALID_REQUEST`；`inlineImageData()` 是适配器共用的守卫。
+
+### 构造不可变消息
+
+插件与 SDK 组装 `ChatRequest` 时用四个导出的构造器代替对象字面量。每个构造器都校验消息的最小形状，深拷贝正文块与工具调用，并冻结返回值，因此调用方之后修改自己的数组不会改变已经构造好的请求：
+
+```text
+import { assistantMessage, systemMessage, toolResultMessage, userMessage } from './src/index.ts'
+
+const messages = [
+  systemMessage('你是一个简洁的助手。'),
+  userMessage('读一下 package.json'),
+  assistantMessage('', { toolCalls: [{ callId: 'c1', name: 'read', arguments: '{"path":"package.json"}' }] }),
+  toolResultMessage('c1', '{ "name": "pkg" }', { name: 'read' }),
+]
+// 每条消息、它的正文数组、每个内容块以及每次工具调用都被冻结
+```
+
+`systemMessage` 与 `userMessage` 只收正文；`assistantMessage` 接受 `{ toolCalls? }`，其它角色不能携带工具调用；`toolResultMessage(callId, content, { name? })` 要求非空 `callId`，并拒绝空的内容块数组。正文是字符串或非空块数组，用请求校验同一套块规则检查。可选字段整个省略而不是写成 `undefined`，因此构造器产出的普通对象形状与对象字面量完全一致。构造器不做请求级校验：provider/model/messages 的组合仍在 `stream()` 或 `call()` 收到请求时校验。
 
 ### 流式转发事件
 
@@ -379,6 +399,8 @@ describe(registration):
 
 `copyData()` 递归重建数组与普通对象值；遇到 `Date`、`Map`、`Set`、`Buffer` 或类实例时，直接以 `LLM_INVALID_REQUEST` 拒绝并指出到达它的路径，而不是把它压成 `{}`。`freezeData()` 随后自上而下冻结它到达的每个对象。于是 provider 收到一个改不动的结构，与调用方的对象不共享任何东西：给 `request.messages[0].content` 赋值会抛错，而调用方的数组无论如何都不受影响。代价是每次调用多一份请求拷贝，这是故意的——provider 不能改写调用方以为自己发出去的东西。
 
+`src/message.ts` 的消息构造器复用的正是这两个函数：先校验以角色固定的最小形状，再拷贝正文（字符串或块数组）与工具调用，最后冻结返回的消息。继续用对象字面量拼消息的调用方不受影响——构造器产出的普通形状与它一致，可选字段同样整个省略。
+
 ### 调用参数组装
 
 ```text
@@ -424,24 +446,30 @@ call(request, { signal, onAttempt }):
 
 ```text
 invoke(provider, request, route, signal):
+  startedAt = now()
+  firstTokenMs = undefined
+  timing() = { durationMs: max(0, round(now() - startedAt)), firstTokenMs? }
   visible = false
   try:
     for await (event of provider.stream(request, signal)):
-      done    -> return { outcome: 'completed', terminal: event, visible }
-      error   -> return { outcome: 'failed', failure: { code, message }, terminal: event, visible }
-      aborted -> return { outcome: 'cancelled', terminal: event, visible }
+      done    -> return { outcome: 'completed', terminal: event, visible, timing: timing() }
+      error   -> return { outcome: 'failed', failure: { code, message }, terminal: event, visible, timing: timing() }
+      aborted -> return { outcome: 'cancelled', terminal: event, visible, timing: timing() }
+      firstTokenMs ??= max(0, round(now() - startedAt))
       visible = true
       yield event
   catch error:
     event = failureEvent(route, error, signal)   // 信号已中止或是 AbortError 时是 aborted
-    if aborted: return { outcome: 'cancelled', terminal: event, visible }
-    return { outcome: 'failed', failure: event, terminal: event, visible,
+    if aborted: return { outcome: 'cancelled', terminal: event, visible, timing: timing() }
+    return { outcome: 'failed', failure: event, terminal: event, visible, timing: timing(),
              retryAfterMs? 来自抛出的 LlmProviderError }
   return { outcome: 'failed', code: 'PROVIDER_ERROR',
-           message: 'provider stream ended without a terminal event', visible }
+           message: 'provider stream ended without a terminal event', visible, timing: timing() }
 ```
 
 `failureEvent()` 先判取消（`signal.aborted` 或 `AbortError`），再判 `LlmProviderError`（用它自己的码与消息），其余一律 `PROVIDER_ERROR`（消息形状 `provider "<id>" failed: <detail>`）。
+
+计时属于 attempt 结局，而不只是报告：`invoke()` 在 attempt 开始时读一次起点，收到第一个非终止事件时（在 yield 之前）取第一次差值，收到终止事件时取最后一次差值。provider 抛错或没有终止事件就结束的 attempt 仍有 `durationMs`，全程没有任何事件的 attempt 只有它。构建了却从没被调用的 provider 不产结局，也就不产报告。`attemptReport()` 把计时拷进冻结的报告；注册表的 `now()` 是唯一时钟，测试替换它而不是真的睡。
 
 终止事件不是直接 yield，而是作为返回值交给策略引擎——这正是重试安全的原因：引擎可以丢掉一次失败 attempt 的终止事件再试，而调用方什么都还没看到。`visible` 记录是否有非终止事件到达过调用方；已可见的失败立即转发，既不重试也不切 fallback。引擎一旦转发终止事件就关闭 provider 生成器；关闭过程中抛出的异常直接吞掉，不会变成第二条终止事件。
 
@@ -484,6 +512,7 @@ refreshModels(provider, { signal? }):
 - 请求校验与 provider 查找是同步的；格式错误的请求永远到不了 provider。`prepareCall()` 是异步的，因为要 await 适配器的 `resolveModel` 钩子。
 - provider 收到的是每一层都冻结的深拷贝；它改不动调用方的数据。fallback 目标看到的是同一份冻结消息，只有 route 被换成它自己的 `{ provider, model }`。
 - 每次真实 provider 调用只开一条 provider 流，只产一条 attempt 报告；一次逻辑调用在每个目标上最多尝试到重试次数用完。
+- attempt 报告带整数计时，读自注册表可注入的 `now()`：每条被报告的 attempt 都有 `durationMs`，只有收到过至少一个非终止事件的 attempt 才有 `firstTokenMs`。
 - 一次逻辑调用的配额按 attempt 记在它要发往的 provider 上，并被发往该 provider 的所有调用共享。
 - 已产出事件的 attempt 不重试；可重试失败只有在没产出过事件时才继续重试。可见失败、不可重试失败或取消都在那里结束 attempt 序列。
 - 只有一次逻辑调用的最后一个 attempt 产出终止事件：被重试或被替换掉的 attempt 不会把它们的 `error` 漏给调用方。
@@ -500,17 +529,18 @@ refreshModels(provider, { signal? }):
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `LlmRegistry`：注册、`mountProvider`、`configure`、`listProviders`、`listModels`、`resolveModel`（读缓存）、`refreshModels`（目录唯一写入路径）、`prepareCall`、`has`、`stream`、`streamResolved`、`call`、编排（`run`、`invoke`、`backoff`、`notify`）、可注入的 `now`/`wait` 接缝、`ctx.llm` 增强与默认导出 |
+| [`src/index.ts`](src/index.ts) | `LlmRegistry`：注册、`mountProvider`、`configure`、`listProviders`、`listModels`、`resolveModel`（读缓存）、`refreshModels`（目录唯一写入路径）、`prepareCall`、`has`、`stream`、`streamResolved`、`call`、编排（`run`、`invoke`、`backoff`、`notify`）及经 `now()` 测得的 attempt 计时、可注入的 `now`/`wait` 接缝、`ctx.llm` 增强与默认导出 |
 | [`src/validate.ts`](src/validate.ts) | 通用谓词：`invalid`（`LLM_INVALID_REQUEST`）、`isNonEmptyString`、`isStopList` |
 | [`src/content.ts`](src/content.ts) | 消息正文形状：`isAttachmentRef`、`isFileAttachmentRef`、`assertValidContent`、`inlineImageData`、`imagePlaceholderText`、`filePlaceholderText` |
+| [`src/message.ts`](src/message.ts) | 不可变消息构造器：`systemMessage`、`userMessage`、`assistantMessage`、`toolResultMessage` |
 | [`src/request.ts`](src/request.ts) | `ChatRequest` 的拷贝/冻结与校验：`copyData`、`freezeData`、`assertValidRequest`、`assertValidControls` |
 | [`src/failure.ts`](src/failure.ts) | provider 失败翻译：`providerFailure`、`isAbort`、`failureEvent`、`MISSING_TERMINAL`、`abortedEvent` |
-| [`src/policy.ts`](src/policy.ts) | 重试/回退/限流机制：`chainOf`、`attemptReport`、`AttemptGate`、`backoffDelayMs`、`abortError`、`throwIfAborted`、重试常量 |
+| [`src/policy.ts`](src/policy.ts) | 重试/回退/限流机制：`chainOf`、`attemptReport`、`AttemptTiming`、`AttemptOutcome`、`AttemptGate`、`backoffDelayMs`、`abortError`、`throwIfAborted`、重试常量 |
 | [`src/catalog.ts`](src/catalog.ts) | 端点发现缓存：`ProviderCatalog`、`EMPTY_CATALOG`、`normalizeModel`、`modelCatalogError` |
 | [`src/provider.ts`](src/provider.ts) | provider 记录与配置校验：`EMPTY_CONFIG`、`ProviderDescriptor`、`ProviderRegistration`、`normalizeConfig`、`normalizeDescriptor`、`descriptorError`、`configError` |
 | [`src/prepare.ts`](src/prepare.ts) | `prepareCallConfig`：向适配器取能力，以及 controls/配置/模型能力的合并顺序 |
 | [`src/types.ts`](src/types.ts) | `ProviderId`、`ModelRoute`、`LlmRole`、`TextBlock`、`InlineImageBlock`、`AttachmentImageBlock`、`ImageBlock`、`FileBlock`、`ContentBlock`、`LlmContent`、`LlmMessage`、`ToolSchema`、`LlmUsage`、`ChatRequest`、`FinishReason`、`ToolCall`、`LlmAttemptReport`、`LlmCallOptions`、`LlmFailureCode`、`LlmProviderFailureCode`、`StreamEvent`、`ChatReply`、`LlmProvider`、`ProviderFactory`、`LlmInputModality`、`LlmSystemPromptUpdate`、`LlmReasoningEffort`、`LlmModelInfo`、`LlmProbeRoute`、`LlmModelProbeInput`、`LlmModelProbe`、`LlmModelResolveInput`、`LlmModelResolver`、`LlmRetryPolicy`、`LlmFallbackTarget`、`LlmLimitPolicy`、`LlmProviderPolicy`、`LlmProviderDescriptor`、`LlmProviderConfig`、`LlmProviderInfo`、`LlmCallControls`、`LlmPreparedCall`、`LlmProviderCreateInput`、`LlmProviderBuilder`、`LlmErrorCode`、`LlmProviderError`、`LlmError` |
-| [`tests/llm.spec.ts`](tests/llm.spec.ts) | 四十二条契约测试，全部对着脚本化的 provider；策略相关用例用假时钟的注册表子类，不产生真实等待 |
+| [`tests/llm.spec.ts`](tests/llm.spec.ts) | 四十四条契约测试，全部对着脚本化的 provider；策略与计时相关用例用假时钟的注册表子类，不产生真实等待 |
 
 </details>
 
@@ -522,7 +552,8 @@ refreshModels(provider, { signal? }):
 多数调用方看包级约定就够了；需要下面的机制时再读这些。
 
 - [`src/types.ts`](src/types.ts)——这一层的全部形状，没有行为；注释解释了为什么 `model` 对注册表不透明，为什么目录项只承载结构、不承载厂商事实，为什么能力钩子收模型名加当前配置，以及为什么探测输入里没有 model。
-- [`tests/llm.spec.ts`](tests/llm.spec.ts)——对着脚本化 provider 的四十二项契约：注册、描述挂载、发现缓存与失败保留、配置诊断、经适配器能力钩子组装调用参数、含内容块的校验、终止事件保证、失败码映射、透传、聚合、冻结、非普通对象拒绝、取消、fiber 作用域注册、刷新取消、重试分类与退避、fallback 链、按 attempt 的限流、attempt 报告、已解析图片流的转发与策略配置校验。
+- [`tests/llm.spec.ts`](tests/llm.spec.ts)——对着脚本化 provider 的四十四项契约：注册、描述挂载、发现缓存与失败保留、配置诊断、经适配器能力钩子组装调用参数、含内容块的校验、终止事件保证、失败码映射、透传、聚合、冻结、非普通对象拒绝、取消、fiber 作用域注册、刷新取消、重试分类与退避、fallback 链、按 attempt 的限流、attempt 报告与计时、不可变消息构造器、已解析图片流的转发与策略配置校验。
+- [`src/message.ts`](src/message.ts)——四个构造器与它们共用的那一处形状检查：每种角色允许携带哪些字段，以及为什么在构造时就冻结比信任调用方更省事。
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts)——用真实 HTTP API 填这个契约的 provider，`fetch` 可注入，因此仍然可测。
 - [DSH 参考实现](../../../../deepseek-harness/packages/llm/llm/README.md)——参考实现里更大范围的 provider 中立服务，可作对比。
 
@@ -556,6 +587,7 @@ refreshModels(provider, { signal? }):
 - **没有抖动。** 退避是确定性的；同时失败的并发调用会同时重试。
 - **限流状态只在内存里、按注册表。** `concurrency` 与滑动窗口在重启后归零，也不跨进程或跨注册表实例共享。
 - **构建 provider 失败不产 attempt 报告。** 工厂或构建器抛错时该链位算失败、消耗该目标的重试次数并继续；因为没有真正调用 provider，`onAttempt` 看不到它。
+- **attempt 计时包含消费时间。** `durationMs` 从 attempt 开始算到终止事件，而生成器在调用方处理每个被转发事件时是暂停的；慢的消费者会放大测得的耗时，`firstTokenMs` 是第一个被转发事件的时间，不是 provider 吐出第一个字节的时间。
 - **流中途失败会丢掉聚合结果。** `call()` 直接拒绝，已经拿到的文本也没了；在意部分输出就用 `stream()`。
 - **一个 provider 一个注册槽位。** 最后注册的生效；没有优先级列表，也没有多 provider 路由。
 - **`has()` 不看模型。** 注册过的 provider 对任何模型名都答 `has()` 为真，包括它自己会拒绝的那些。
@@ -587,12 +619,12 @@ refreshModels(provider, { signal? }):
 <details>
 <summary>维护者的工作上下文——点击展开</summary>
 
-- `npm run check`——TypeScript 加导出 JSDoc 门禁（以及 client workspace 检查）；`LlmRegistry`、`LlmError`、`LlmProviderError` 与每个导出类型都写了 JSDoc，公开方法为每个参数和返回值都写了 `@param`/`@returns`。
-- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包四十二条只用脚本化 provider，没有一条测试需要 key 或网络。策略用例继承 `LlmRegistry` 注入假时钟与记录式 `wait`，所以没有测试真的睡一次退避或 60 秒窗口。
+- `npm run check`——TypeScript 加导出 JSDoc 门禁（以及 client workspace 检查）；`LlmRegistry`、`LlmError`、`LlmProviderError`、每个导出类型与四个消息构造器都写了 JSDoc，公开方法为每个参数和返回值都写了 `@param`/`@returns`。
+- `npm test`——`packages/**/tests/*.spec.ts` 下的 node:test 契约；本包四十四条只用脚本化 provider，没有一条测试需要 key 或网络。策略与计时的用例继承 `LlmRegistry` 注入假时钟与记录式 `wait`，所以没有测试真的睡一次退避、60 秒窗口或一次计时测量。
 - `package.json` 只导出 `.` → `src/index.ts`；`cordis` 是唯一的 peer dependency，本包不 import 别的包。
 - 校验被刻意收得很窄：点明失败的那个字段就停，因为一个去猜模型语义的注册表得跟着每个 provider 一起改。发现缓存遵守同一条规则——只查结构，不发明厂商事实；策略校验同样只查结构：次数、延迟、id 与上限。
 - 六个错误码让失败原因可区分：请求笔误是 `LLM_INVALID_REQUEST`，参数/配置/策略值不合法是对应的 config 码，“注册了但没配置成功”的 provider 报 `LLM_PROVIDER_CONFIG`，而没有探测函数的 provider 报 `LLM_DISCOVERY_UNSUPPORTED`，不是笼统失败。
-- 终止与策略只有一处——`run()` 决定 attempt，`invoke()` 负责一次 attempt——所以适配器可以继续抛 `LlmProviderError`，同时让每个调用方拿到同一份“恰好一个终止事件”的契约；loop 或 UI 只要按 `event.type` 分支，不必在迭代外面包 try/catch。protected 的 `now()`/`wait()` 接缝只用于让测试驱动限流窗口与退避，不属于调用方契约。
+- 终止与策略只有一处——`run()` 决定 attempt，`invoke()` 负责一次 attempt——所以适配器可以继续抛 `LlmProviderError`，同时让每个调用方拿到同一份“恰好一个终止事件”的契约；loop 或 UI 只要按 `event.type` 分支，不必在迭代外面包 try/catch。protected 的 `now()`/`wait()` 接缝只用于让测试驱动限流窗口与退避，不属于调用方契约；同一个接缝也喂给 attempt 报告里的 `firstTokenMs`/`durationMs`。
 
 这里的交换是拿广度换深度：一个 provider 方法、六个错误码、一种冻结的请求形状，再加一份只含声明事实的目录，换来仓库里每个适配器面对同一套调用方契约。
 

@@ -151,6 +151,31 @@ function headerWithoutEstimate(data: unknown): Record<string, unknown> {
   return rest
 }
 
+/**
+ * 摘掉 `assistant/attempt` 上的计时字段，并断言计时契约本身成立。
+ *
+ * 计时来自注册表的真实时钟，值不可预知；路由、结局与用量仍按原有形状逐字比较，
+ * 计时只在这里守住「`durationMs` 必在且是 ≥0 的整数；`firstTokenMs` 在给出时同样
+ * 是 ≥0 的整数」这几条。
+ * @param data - `assistant/attempt` 的事件数据。
+ * @returns 不含 `firstTokenMs` / `durationMs` 的副本。
+ */
+function attemptWithoutTiming(data: unknown): Record<string, unknown> {
+  const rest = { ...(data as Record<string, unknown>) }
+  const firstTokenMs = rest.firstTokenMs
+  const durationMs = rest.durationMs
+  delete rest.firstTokenMs
+  delete rest.durationMs
+  assert.equal(typeof durationMs, 'number', 'attempt 必须记 durationMs')
+  assert.equal(Number.isInteger(durationMs), true)
+  assert.ok((durationMs as number) >= 0)
+  if (firstTokenMs !== undefined) {
+    assert.equal(Number.isInteger(firstTokenMs), true)
+    assert.ok((firstTokenMs as number) >= 0)
+  }
+  return rest
+}
+
 /** 把 record 的 event 日志压成 `类型:正文` 的易读快照。 */
 function turnLog(app: Booted): string[] {
   const record = app.ctx.records.get(app.recordId)
@@ -630,8 +655,11 @@ test('19) turn/step 生命周期写入 record，步骤与结果可从日志重�
   ])
   assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'completed' })
   assert.deepEqual(events[2]?.data, { index: 1 })
-  // 一次真实调用一条 attempt：成功的调用也记，带真实 provider/model 与序号。
-  assert.deepEqual(events[5]?.data, {
+  // 一次真实调用一条 attempt：成功的调用也记，带真实 provider/model 与序号，
+  // 以及从首个非终止事件起算的计时。
+  const attemptData = events[5]?.data as Record<string, unknown>
+  assert.equal(typeof attemptData.firstTokenMs, 'number', '有文本事件时记 firstTokenMs')
+  assert.deepEqual(attemptWithoutTiming(attemptData), {
     step: 1,
     attempt: 1,
     provider: ROUTE.provider,
@@ -664,7 +692,10 @@ test('20) 模型失败时 attempt 只记一次并带稳定码，turn/end 记录 
     'turn/end',
   ])
   assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'failed' })
-  assert.deepEqual(events[5]?.data, {
+  // provider 一上来就抛错：没有任何事件，只记 durationMs。
+  const attemptData = events[5]?.data as Record<string, unknown>
+  assert.equal(attemptData.firstTokenMs, undefined, '没有事件的尝试只有 durationMs')
+  assert.deepEqual(attemptWithoutTiming(attemptData), {
     step: 1,
     attempt: 1,
     provider: ROUTE.provider,
@@ -689,13 +720,26 @@ test('21) 取消终止：assistant/attempt 只记一次且带 ABORTED 码，turn
   assert.ok(record)
   const attempts = record.events().filter((event) => event.type === 'assistant/attempt')
   assert.equal(attempts.length, 1, '一次取消只记一条 attempt')
-  const data = attempts[0]?.data as { step: number; attempt: number; provider: string; model: string; outcome: string; error: string }
+  const data = attempts[0]?.data as {
+    step: number
+    attempt: number
+    provider: string
+    model: string
+    outcome: string
+    error: string
+    firstTokenMs?: number
+    durationMs?: number
+  }
   assert.equal(data.step, 1)
   assert.equal(data.attempt, 1)
   assert.equal(data.provider, ROUTE.provider)
   assert.equal(data.model, ROUTE.model)
   assert.equal(data.outcome, 'cancelled')
   assert.match(data.error, /^ABORTED: /)
+  // 被挂起后取消：没有任何事件，只记 durationMs。
+  assert.equal(data.firstTokenMs, undefined)
+  assert.equal(Number.isInteger(data.durationMs), true)
+  assert.ok((data.durationMs as number) >= 0)
   assert.deepEqual(record.events().at(-1)?.data, { steps: 1, outcome: 'cancelled' })
   await handle.dispose()
 })
@@ -1832,17 +1876,11 @@ test('44) error/aborted 终止事件带的 usage 落进 assistant/attempt', asyn
   assert.ok(record)
   const attempts = record.events()
     .filter((event) => event.type === 'assistant/attempt')
-    .map((event) => event.data as {
-      step: number
-      attempt: number
-      provider: string
-      model: string
-      outcome: string
-      error?: string
-      usage?: { inputTokens: number; outputTokens: number }
-    })
+    .map((event) => event.data as Record<string, unknown>)
   assert.equal(attempts.length, 2)
-  assert.deepEqual({ ...attempts[0] }, {
+  // 两次都是以终止事件作为唯一事件：没有非终止事件，只记 durationMs。
+  assert.equal(attempts[0]?.firstTokenMs, undefined)
+  assert.deepEqual(attemptWithoutTiming(attempts[0]), {
     step: 1,
     attempt: 1,
     provider: ROUTE.provider,
@@ -1851,7 +1889,8 @@ test('44) error/aborted 终止事件带的 usage 落进 assistant/attempt', asyn
     error: 'PROVIDER_ERROR: boom',
     usage: { inputTokens: 3, outputTokens: 2 },
   })
-  assert.deepEqual({ ...attempts[1] }, {
+  assert.equal(attempts[1]?.firstTokenMs, undefined)
+  assert.deepEqual(attemptWithoutTiming(attempts[1]), {
     step: 1,
     attempt: 1,
     provider: ROUTE.provider,
@@ -1887,17 +1926,13 @@ test('45) fallback 后 attempt 记录真实目标：先主 provider 失败，再
   assert.ok(record)
   const attempts = record.events()
     .filter((event) => event.type === 'assistant/attempt')
-    .map((event) => event.data as {
-      step: number
-      attempt: number
-      provider: string
-      model: string
-      outcome: string
-      error?: string
-      usage?: { inputTokens: number; outputTokens: number }
-    })
+    .map((event) => event.data as Record<string, unknown>)
   assert.equal(attempts.length, 2, '每一次真实调用各一条 attempt')
-  assert.deepEqual({ ...attempts[0] }, {
+  // 主 provider 一上来就抛错：没有事件，只记 durationMs；backup 吐了文本，
+  // 所以它的 attempt 带 firstTokenMs。
+  assert.equal(attempts[0]?.firstTokenMs, undefined)
+  assert.equal(typeof attempts[1]?.firstTokenMs, 'number')
+  assert.deepEqual(attemptWithoutTiming(attempts[0]), {
     step: 1,
     attempt: 1,
     provider: ROUTE.provider,
@@ -1905,7 +1940,7 @@ test('45) fallback 后 attempt 记录真实目标：先主 provider 失败，再
     outcome: 'failed',
     error: 'PROVIDER_ERROR: provider "stub" failed: primary down',
   })
-  assert.deepEqual({ ...attempts[1] }, {
+  assert.deepEqual(attemptWithoutTiming(attempts[1]), {
     step: 1,
     attempt: 2,
     provider: 'backup',

@@ -246,6 +246,14 @@ export interface LlmAttemptReport {
   readonly error?: { readonly code: LlmFailureCode; readonly message: string }
   /** provider 在终止事件里给出的计量；没有时省略。 */
   readonly usage?: LlmUsage
+  /**
+   * 本次尝试开始到第一个非终止事件的毫秒数（整数）。
+   *
+   * 这个 attempt 全程没有产出非终止事件时省略：只报 {@link durationMs}。
+   */
+  readonly firstTokenMs?: number
+  /** 本次尝试开始到终止事件的毫秒数（整数）；构建 provider 就失败的 attempt 不产报告。 */
+  readonly durationMs?: number
 }
 
 /**
