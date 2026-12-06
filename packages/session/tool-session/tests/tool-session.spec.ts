@@ -27,7 +27,6 @@ async function boot() {
     version: 2,
     recordId: 's1',
     meta: {},
-    hidden: [],
     session: { title: 'Alpha session' },
   }
   await writeFile(

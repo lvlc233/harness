@@ -293,7 +293,6 @@ test('8) verifySession 读真实 JSONL 文件，结果与纯函数一致', async
     version: 2,
     recordId: 'replay-demo',
     meta: {},
-    hidden: [],
   }
   const lines = [JSON.stringify(header), ...events.map((item) => JSON.stringify(item))]
   await writeFile(join(home, 'sessions', 'replay-demo.jsonl'), lines.join('\n') + '\n', 'utf8')

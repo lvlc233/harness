@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-persistence` declares `ctx.sessionPersistence`. It is a seam, not a store: the abstract `SessionPersistenceService` fixes the six methods consumers may call — `open`, `setTitle`, `updateMeta`, `latest`, `list`, and `flush` — and a backend package implements it. `OpenedSession` carries the restored `record`, its `sessionId`, and whether this open created it; it deliberately has no file path, because where a session lives is the backend's business. `flush()` is also the durability barrier for the loop's checkpoint policy: before a model request, before top-level tool bodies, and before the next step the loop waits for it. The seam also exports `repairDanglingToolCalls(record)`: on recovery it turns a recorded tool call with no `tool/result` into an explicit `TOOL_OUTCOME_UNKNOWN:` result (`isError: true`), never retrying and never treating it as success.
+`@new-harness/session-persistence` declares `ctx.sessionPersistence`. It is a seam, not a store: the abstract `SessionPersistenceService` fixes the six methods consumers may call — `open`, `setTitle`, `updateMeta`, `latest`, `list`, and `flush` — and a backend package implements it. `OpenedSession` carries the restored `record`, its `sessionId`, and whether this open created it; it deliberately has no file path, because where a session lives is the backend's business. `flush()` is also the durability barrier for the loop's checkpoint policy: before a model request, before top-level tool bodies, and before the next step the loop waits for it. The seam also exports `repairDanglingToolCalls(record)`: on recovery it turns a recorded tool call with no `tool/result` into an explicit `isError: true` result: `TOOL_OUTCOME_UNKNOWN:` when the call had a `tool/call` (it may have run — verify before retrying) and `TOOL_NOT_STARTED:` when it never started (retrying is safe).
 
 ## Table of Contents
 
@@ -62,9 +62,9 @@ The `provider` / `model` / `reasoningEffort` fields on `SessionMeta` are the **s
 
 ### Recovery repair
 
-`repairDanglingToolCalls(record)` scans a record: an `assistant/message.toolCalls` entry with no answering `tool/result` gets a new `tool/result` with the same `callId`, `isError: true`, and content starting with `TOOL_OUTCOME_UNKNOWN:` that says not to retry automatically and to verify side effects first. Calls that already have results are untouched, and repeated scans are idempotent. A backend should call it after `open()` restores the record and flush the repair to disk (the JSONL backend does); the loop also calls it before a new turn so an in-process failure is repaired too.
+`repairDanglingToolCalls(record)` scans a record: an `assistant/message.toolCalls` entry with no answering `tool/result` gets a new `tool/result` with the same `callId` and `isError: true`. The content follows the `tool/call` evidence: with a `tool/call` for that `callId` it starts with `TOOL_OUTCOME_UNKNOWN:` and says not to retry automatically and to verify side effects first; without one it starts with `TOOL_NOT_STARTED:` and says retrying is safe. Calls that already have results are untouched, and repeated scans are idempotent. A backend should call it after `open()` restores the record and flush the repair to disk (the JSONL backend does); the loop also calls it before a new turn so an in-process failure is repaired too.
 
-This is a **record completeness** repair, not exactly-once side effects: the checkpoint only guarantees that work written to the record is not lost; whether a tool really ran, or whether its external effect happened, cannot be proven from the record. That is why an unknown result is neither replayed nor retried.
+This is a **record completeness** repair, not exactly-once side effects: the checkpoint only guarantees that work written to the record is not lost; whether a tool really ran, or whether its external effect happened, cannot be proven from the record. An `outcome-unknown` result is therefore neither replayed nor retried; a `not-started` one never had an effect to replay.
 
 ## Further Exploration
 

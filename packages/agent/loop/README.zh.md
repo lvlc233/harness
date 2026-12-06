@@ -203,7 +203,7 @@ user input ──> record: user/message
                    ├─ ctx.llm.stream(request, { signal }) ──> events
                    ├─ no tool calls: record: assistant/message; turn ends
                    └─ tool calls:    record: assistant/message with toolCalls
-                                     ctx.tools.execute(...) ──> record: tool/result per call
+                                     ctx.tools.execute(...) ──> record: tool/call per call, then tool/result per call
                                      next step
 ```
 
@@ -222,12 +222,12 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 挂了 `ctx.sessionPersistence` 时，loop 在三个屏障先 `flush()` 再继续：
 
 1. **模型请求前**：`request/header` / `request/snapshot` 写完后、`ctx.llm.stream` 构造/开始前；
-2. **顶层工具正文前**：带 `toolCalls` 的 `assistant/message` 写完后、`ctx.tools.execute()` 前（嵌套工具复用外层检查点）；
+2. **每个顶层工具正文前**：`tools.execute()` 在运行一条调用前调用 `onStart`，loop 在那里追加 `tool/call { callId, name }` 并 flush。带 `toolCalls` 的 `assistant/message` 与第一条 `tool/call` 因此一起在同一次 flush 落盘，之后每个工具正文都有自己的 `tool/call` 先落盘（嵌套工具复用外层检查点）；
 3. **下一步前**：每个 step 构造下一个请求之前，先把上一步的响应与结果落盘。
 
 flush 失败是失败关闭：写一条 `checkpoint/failed { barrier, error }`，本轮以失败收场，**不**发模型请求、**不**执行工具、**不**开始下一步。没有挂持久化服务时检查点是 no-op。
 
-检查点保证的是「已经写进 record 的工作不会丢」，不是「外部副作用恰好一次」：工具已经执行、但结果还没落盘时崩溃，恢复会看到一条有 call 无 result 的记录。开始新一轮前（以及持久化后端 `open()` 时）`repairDanglingToolCalls()` 会追加一条 `TOOL_OUTCOME_UNKNOWN:` 的 `tool/result`（`isError: true`）：派生历史不把调用当成功、replay 不重放副作用、也不会自动重试；已有结果的调用不动。未完成的 assistant 流是瞬态，不在检查点范围内。
+检查点保证的是「已经写进 record 的工作不会丢」，不是「外部副作用恰好一次」。因为 `tool/call` 在正文运行前落盘，恢复能分清两种情况：有 `tool/call` 的中断调用可能已经执行，`repairDanglingToolCalls()` 会追加一条 `TOOL_OUTCOME_UNKNOWN:` 的 `tool/result`（`isError: true`：派生历史不把调用当成功、replay 不重放副作用、也不会自动重试，重试前要核实副作用）；没有 `tool/call` 的调用从未开始，修复结果以 `TOOL_NOT_STARTED:` 开头，可以安全重试。开始新一轮前（以及持久化后端 `open()` 时）loop 会做这次修复；已有结果的调用不动。未完成的 assistant 流是瞬态，不在检查点范围内。
 
 ### 流式输出
 
@@ -255,7 +255,7 @@ attempt 只由报告回调写，所以 record 里每次真实 provider 调用恰
 
 ### 工具失败补偿
 
-`ctx.tools.execute()` 拒绝时——取消让整批 abort，或执行器自身抛错——record 里已经有一条请求了这些调用的 assistant 消息。留着不答会让下一次请求非法，所以 loop 为每个被请求的调用补一条 `tool/result`，`content` 为 `"tool execution failed: <detail>"`、`isError: true`，然后再把错误抛出。这一轮仍然失败——错误会走到 `host.fail()`——但日志保持可重放。
+`ctx.tools.execute()` 拒绝时——取消让整批 abort，或执行器自身抛错——record 里已经有一条请求了这些调用的 assistant 消息。留着不答会让下一次请求非法，所以 loop 为每个被请求的调用补一条 `tool/result`，`content` 为 `"tool execution failed: <detail>"`、`isError: true`，然后再把错误抛出。这一轮仍然失败——错误会走到 `host.fail()`——但日志保持可重放。`tool` 屏障失败是例外：工具没有执行，loop 不写合成结果，直接把 `CheckpointFailure` 抛出去；调用保持悬空，直到下一轮修复把它们记成 `TOOL_OUTCOME_UNKNOWN`（这是准确的，因为它们的 `tool/call` 已经落盘）。
 
 工具自身的失败不走这条路径：`execute()` 已经把它转成普通的 `isError` 结果，写回后这一轮继续。
 
@@ -290,9 +290,10 @@ attempt 只由报告回调写，所以 record 里每次真实 provider 调用恰
 #0  user/message       'read README.md'
 #1  assistant/attempt  { step: 1, attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'completed', usage: { inputTokens: 12, outputTokens: 4 }, firstTokenMs: 210, durationMs: 640 }
 #2  assistant/message  '' with toolCalls [{ callId: 'c1', name: 'read_file', arguments: '{"path":"README.md"}' }]
-#3  tool/result        'read:README.md'
-#4  assistant/attempt  { step: 2, attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'completed', usage: { inputTokens: 21, outputTokens: 6 }, firstTokenMs: 180, durationMs: 520 }
-#5  assistant/message  'It documents the package.'
+#3  tool/call          { callId: 'c1', name: 'read_file' }
+#4  tool/result        'read:README.md'
+#5  assistant/attempt  { step: 2, attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'completed', usage: { inputTokens: 21, outputTokens: 6 }, firstTokenMs: 180, durationMs: 520 }
+#6  assistant/message  'It documents the package.'
 ```
 
 这一轮里的每次请求都从这份日志重建，日志也是一轮唯一的持久产物。
@@ -363,13 +364,13 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - **会话级选择只在绑定带 `selection` 时生效。** 不带它时 `route` 固定；带它时每次请求前重读一次，所以同一轮里跨 step 的切换从下一个 step 生效。`selection` 不校验 provider 是否已注册、模型是否在目录里——那是调用时 `ctx.llm` 报的错误。
 - **driver 自己没有状态。** 没写进 record 的东西——包括还没被取走的注入——都找不回来；绑定同一条 record 的新 agent 从日志继续，但旧 agent 的内存上下文随之消失。
 - **`request/header.tools` 只记名字。** 它保存这一步的工具名与 schema 顺序，不保存 schema 本身；这一步完整的 schema 在 `request/snapshot.tools` 里（非派生输入变化时才写）。调用参数在请求它们的 assistant 消息里。
-- **快照不存消息。** 重建一步请求需要「截至这一步的 record 派生历史」，之后改历史事件会改变重建结果。重建还假设没有 `surface: 'replace'` 隐藏区间、没有用 `registerProjection()` 覆盖投影，并且镜像 `ctx.context.assemble()` 的注入插入位置——某个 hook 或 context 改动改写了消息，重建出的请求就会与发出去的不同。
+- **快照不存消息。** 重建一步请求需要「截至这一步的 record 派生历史」，之后改历史事件会改变重建结果。重建还假设没有用 `registerProjection()` 覆盖投影，并且镜像 `ctx.context.assemble()` 的注入插入位置——某个 hook 或 context 改动改写了消息，重建出的请求就会与发出去的不同。
 - **重放只从调用方提供的字节还原图片。** `replayRequests()` 是纯函数、不做 I/O。给了 `{ images }` 时按快照里的 `imageKept` 重放，能给出这一步真正的 wire 消息；不给时重建请求保留 `ImageAttachmentRef` 块，`verifySession()` 因此不读盘。保留的图片在映射里缺失会报错，而不是静默退回引用。`imageKept` 与 header 预算出现之前的旧日志，回放会内联所有图片并退回缺省预算，它们的省略判定可能与原请求不同。
 - **图片预算按请求、按步生效。** `LoopBinding.imageTokenBudget`（缺省 `DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET`，4096 估算 token）约束有尺寸的 user 图片，`LoopBinding.imageBytesBudget`（缺省 `DEFAULT_IMAGE_REQUEST_BYTES_BUDGET`，8 MiB 解码后字节）是无尺寸图片的兜底；超出部分从最后一张开始换成 `[image omitted: <name 或 id>, ~<tokens> tokens, budget <budget> tokens]` 或 `[image omitted: <name 或 id>, <size> bytes, budget <budget>]`。token 估算按 provider 选口径（`openai`/`deepseek` 的 low/high、`anthropic` 的 pixels/750、其余 512 分块兜底），但仍是本地预算启发式，不是 provider 的计费 token 数；`request/header.imageTokens` 记的是同一套启发式。record 只留引用；`request/snapshot.imageKept` 与 header 的生效预算记下判定结果，回放拿到字节后能重建同样的内联/省略划分。被省略的图片仍留在派生历史里；tool/assistant 的图片引用从不内联，也不进预算。
 - **文件是标签，不是内容。** user 文件块在发出去的请求里变成 `[file <name|id>]` 文本，loop 从不读它的字节；没有任何东西抽取、摘要或按预算统计文档内容。模型看到的只有这个标签，每一步都会从引用重新推出同一个标签。
 - **压缩只在真正改写时存输出。** 只有压缩器确实改了输入，`request/snapshot.compacted` 才写；内建压缩器在预算内原样返回入参数组，所以默认工具轮只存一份快照、其余只写 hash。一旦压缩器改写，它的有界输出（不超过压缩器预算）仍会每步写一次，因为没有任何东西能从 record 派生它。
 - **header 记的是准备值，不是 wire 请求体。** 适配器可能补 provider 缺省值（Anthropic 的 `max_tokens: 4096`）或丢掉不兼容参数（thinking 开启时的 `temperature`）；重放 header 得到的是交给适配器的 `ChatRequest`，不保证逐字节等于 wire。
-- **补偿结果是合成的。** 工具批被 abort 时，`tool/result` 的文本是 `tool execution failed: <detail>`；真正的原因只在 `agent/error` 里可见，不在日志里。
+- **补偿结果是合成的。** 工具批被 abort 时，`tool/result` 的文本是 `tool execution failed: <detail>`；真正的原因只在 `agent/error` 里可见，不在日志里。`tool` 屏障失败是例外：它不写任何合成结果，调用在下一轮开始时被修复成 `TOOL_OUTCOME_UNKNOWN`。
 - **没有持久化。** record 活在内存里的 `ctx.records`；loop 除这个服务外不写也不读别处。
 - **最后注册的 driver 生效。** 如果别的包在 loop 之后注册了 driver 工厂，`create()` 会用那一个；loop 不检测也不报告这种冲突。
 

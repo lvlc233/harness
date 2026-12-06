@@ -26,7 +26,6 @@ async function home() {
     version: 2,
     recordId: 's1',
     meta: {},
-    hidden: [],
     session: { title: 'Demo Session' },
   }
   await writeFile(

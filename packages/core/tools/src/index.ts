@@ -322,9 +322,11 @@ export class ToolRegistry extends Service {
    * 执行一批工具调用，结果与输入顺序一一对应。
    *
    * 并发上限由 `maxParallelToolCalls` 控制；未知工具、参数 JSON 解析失败、
-   * 工具抛错都会转成 `isError` 结果，整批仍然返回。
+   * 工具抛错都会转成 `isError` 结果，整批仍然返回。`onStart` 在每个调用真正
+   * 开始前 await（未知工具、坏参数与被 guard 拦下的调用不算开始），它抛错时
+   * 整批执行失败。
    * @param calls - 模型给出的调用列表。
-   * @param options - 取消信号与并发上限。
+   * @param options - 取消信号、并发上限与开始回调。
    * @returns 按输入顺序排列的结果。
    */
   async execute(calls: readonly ToolCall[], options: ExecuteOptions = {}): Promise<ToolExecution> {
@@ -380,6 +382,14 @@ export class ToolRegistry extends Service {
             isError: true,
           }
         }
+      }
+      // 到这里调用确实要开始了：参数、scope 与 guards 都已通过。onStart 在
+      // tool.execute() 之前 await，回调里的落盘失败或抛错直接让该批执行失败，
+      // 不执行这个调用；没有 onStart 时保持原有的同步起跑时序。
+      if (options.onStart !== undefined) {
+        await options.onStart(call)
+        // 回调期间可能被取消：此时工具还没开始，不再执行它。
+        if (signal?.aborted === true) throw signal.reason ?? new Error('tool execution aborted')
       }
       try {
         const result = await tool.execute(input, guardContext)

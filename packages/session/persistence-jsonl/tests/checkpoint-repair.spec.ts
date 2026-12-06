@@ -31,7 +31,6 @@ async function writeSession(home: string, id: string, events: readonly RawEvent[
     version: SESSION_FORMAT_VERSION,
     recordId: id,
     meta: {},
-    hidden: [],
     session: { createdAt: Date.now(), title: 'checkpoint fixture' },
   }
   const lines = [JSON.stringify(header)]
@@ -49,7 +48,7 @@ async function tempHome(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'harness-checkpoint-'))
 }
 
-test('1) 恢复悬空 tool call：追加 unknown 结果，已有结果不动', async () => {
+test('1) 有 tool/call 的悬空调用：追加 TOOL_OUTCOME_UNKNOWN 结果，已有结果不动', async () => {
   const root = await tempHome()
   await writeSession(root, 'session-cut', [
     { type: 'turn/start', data: { input: 'first' } },
@@ -67,6 +66,8 @@ test('1) 恢复悬空 tool call：追加 unknown 结果，已有结果不动', a
       type: 'assistant/message',
       data: { content: '', toolCalls: [{ callId: 'call-dangling', name: 'write_file', arguments: '{}' }] },
     },
+    // 调用已经开始：tool/call 在中断前落盘，所以结果只能记为未知。
+    { type: 'tool/call', data: { callId: 'call-dangling', name: 'write_file' } },
     { type: 'step/end', data: { index: 1, toolCalls: 1 } },
     { type: 'turn/end', data: { steps: 1, outcome: 'failed' } },
   ])
@@ -77,15 +78,15 @@ test('1) 恢复悬空 tool call：追加 unknown 结果，已有结果不动', a
   try {
     const opened = await persistence.open('session-cut')
     const events = opened.record.events()
-    assert.equal(events.length, 12)
-    const repair = events[11]!
+    assert.equal(events.length, 13)
+    const repair = events[12]!
     assert.equal(repair.type, 'tool/result')
     const data = repair.data as { callId: string; content: string; isError?: boolean }
     assert.equal(data.callId, 'call-dangling')
     assert.equal(data.isError, true)
     assert.match(data.content, /^TOOL_OUTCOME_UNKNOWN:/)
     assert.match(data.content, /write_file/)
-    assert.match(data.content, /do not retry automatically/)
+    assert.match(data.content, /verify the side effects before retrying/)
 
     const messages = opened.record.deriveMessages()
     const repaired = messages.at(-1)!
@@ -99,7 +100,7 @@ test('1) 恢复悬空 tool call：追加 unknown 结果，已有结果不动', a
     assert.equal(done.length, 1)
     assert.equal((done[0] as { content: string }).content, 'already done')
     // open 自己会把修复 flush 到文件。
-    assert.equal((await readSessionEvents(root, 'session-cut')).length, 12)
+    assert.equal((await readSessionEvents(root, 'session-cut')).length, 13)
   } finally {
     await first.fiber.dispose()
   }
@@ -110,7 +111,7 @@ test('1) 恢复悬空 tool call：追加 unknown 结果，已有结果不动', a
   const again = new SessionPersistence(second, { home: root })
   try {
     const opened = await again.open('session-cut')
-    assert.equal(opened.record.events().length, 12)
+    assert.equal(opened.record.events().length, 13)
     assert.equal(
       opened.record.events().filter((event) => event.type === 'tool/result').length,
       2,

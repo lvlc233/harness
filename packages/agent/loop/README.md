@@ -203,7 +203,7 @@ user input ──> record: user/message
                    ├─ ctx.llm.stream(request, { signal }) ──> events
                    ├─ no tool calls: record: assistant/message; turn ends
                    └─ tool calls:    record: assistant/message with toolCalls
-                                     ctx.tools.execute(...) ──> record: tool/result per call
+                                     ctx.tools.execute(...) ──> record: tool/call per call, then tool/result per call
                                      next step
 ```
 
@@ -222,12 +222,12 @@ The turn writes `user/message` through `record.appendUserMessage()`, not the syn
 When `ctx.sessionPersistence` is mounted, the loop calls `flush()` before three barriers:
 
 1. **Before the model request**: after `request/header` / `request/snapshot` are written and before `ctx.llm.stream` is constructed/started;
-2. **Before top-level tool bodies**: after the `assistant/message` carrying `toolCalls` is written and before `ctx.tools.execute()` (nested tools reuse the outer checkpoint);
+2. **Before every top-level tool body**: `tools.execute()` calls `onStart` right before running a call, and the loop appends `tool/call { callId, name }` there and flushes. The `assistant/message` carrying `toolCalls` and the first `tool/call` therefore land in the same flush, and every later tool body gets its own `tool/call` flushed before it runs (nested tools reuse the outer checkpoint);
 3. **Before the next step**: each step flushes the previous response/results before building the next request.
 
 A failed flush fails closed: the loop writes `checkpoint/failed { barrier, error }`, the turn fails, and **no** model request is sent, **no** tool body runs, and **no** next step starts. Without a persistence service the checkpoint is a no-op.
 
-A checkpoint guarantees "work already written to the record is not lost", not "external side effects happen exactly once": if a tool ran but its result had not been persisted when the process crashed, recovery sees a call without a result. Before a new turn (and in the persistence backend's `open()`) `repairDanglingToolCalls()` appends a `tool/result` whose content starts with `TOOL_OUTCOME_UNKNOWN:` and sets `isError: true`: derived history never treats the call as success, replay never re-runs the side effect, and nothing retries automatically; calls that already have results are untouched. An unfinished assistant stream is transient and outside the checkpoint.
+A checkpoint guarantees "work already written to the record is not lost", not "external side effects happen exactly once". Recovery can tell the two cases apart because `tool/call` is written before the body runs: an interrupted call that has a `tool/call` may have executed, so `repairDanglingToolCalls()` appends a `tool/result` whose content starts with `TOOL_OUTCOME_UNKNOWN:` and `isError: true` (derived history never treats it as success, replay never re-runs the side effect, and nothing retries automatically; verify the side effects before retrying). A call with no `tool/call` never started, so its repaired result starts with `TOOL_NOT_STARTED:` and retrying it is safe. Before a new turn (and in the persistence backend's `open()`) the loop runs the repair; calls that already have results are untouched. An unfinished assistant stream is transient and outside the checkpoint.
 
 ### Streaming
 
@@ -255,7 +255,7 @@ The report callback is the only place attempts are written, so the record holds 
 
 ### Tool failure compensation
 
-If `ctx.tools.execute()` rejects — a cancel aborts the batch, or the executor itself throws — the record already contains an assistant message that requested those calls. Leaving it unanswered would make the next request illegal, so the loop appends one `tool/result` per requested call with `content: "tool execution failed: <detail>"` and `isError: true`, then rethrows. The turn still fails — the error reaches `host.fail()` — but the log stays replayable.
+If `ctx.tools.execute()` rejects — a cancel aborts the batch, or the executor itself throws — the record already contains an assistant message that requested those calls. Leaving it unanswered would make the next request illegal, so the loop appends one `tool/result` per requested call with `content: "tool execution failed: <detail>"` and `isError: true`, then rethrows. The turn still fails — the error reaches `host.fail()` — but the log stays replayable. A failed `tool` checkpoint is the exception: the tools did not run, so the loop writes no synthetic results and rethrows the `CheckpointFailure`; the calls stay dangling until the next turn's repair marks them `TOOL_OUTCOME_UNKNOWN` (which is accurate, since a `tool/call` for them was already flushed).
 
 A tool's own failure does not take that path: `execute()` already converts it into a normal `isError` result, which is written back and the turn continues.
 
@@ -292,9 +292,10 @@ A completed tool turn is journaled in the only shape the loop ever writes:
 #0  user/message       'read README.md'
 #1  assistant/attempt  { step: 1, attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'completed', usage: { inputTokens: 12, outputTokens: 4 }, firstTokenMs: 210, durationMs: 640 }
 #2  assistant/message  '' with toolCalls [{ callId: 'c1', name: 'read_file', arguments: '{"path":"README.md"}' }]
-#3  tool/result        'read:README.md'
-#4  assistant/attempt  { step: 2, attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'completed', usage: { inputTokens: 21, outputTokens: 6 }, firstTokenMs: 180, durationMs: 520 }
-#5  assistant/message  'It documents the package.'
+#3  tool/call          { callId: 'c1', name: 'read_file' }
+#4  tool/result        'read:README.md'
+#5  assistant/attempt  { step: 2, attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'completed', usage: { inputTokens: 21, outputTokens: 6 }, firstTokenMs: 180, durationMs: 520 }
+#6  assistant/message  'It documents the package.'
 ```
 
 Every request in the turn is rebuilt from this log, and the log is the only durable product of a turn.
@@ -371,7 +372,7 @@ These are current constraints of the contract, not a task backlog.
 - **Files are labels, not content.** A user file block becomes `[file <name|id>]` text in the outgoing request and the loop never reads its bytes; nothing extracts a document's text, summarizes it, or counts it against a budget. The label is all the model sees, and the same label is re-derived from the reference at every step.
 - **Compaction stores only its rewrites.** `request/snapshot.compacted` is written only when the compactor actually changed the input; the built-in compactors return the input array unchanged while under budget, so a default tool turn stores one snapshot and then hashes. Once a compactor does rewrite, its bounded output (at most the compactor's budget) is stored again each step because nothing can derive it from the record.
 - **The header holds prepared values, not the wire body.** Adapters may add a provider default (Anthropic's `max_tokens: 4096`) or omit an unsupported parameter (Anthropic's `temperature` under thinking); replaying the header reproduces the `ChatRequest` handed to the adapter, not necessarily the bytes on the wire.
-- **Compensation results are synthetic.** When a tool batch is aborted, the `tool/result` entries read `tool execution failed: <detail>`; the original cause is only visible in the `agent/error`, not in the log.
+- **Compensation results are synthetic.** When a tool batch is aborted, the `tool/result` entries read `tool execution failed: <detail>`; the original cause is only visible in the `agent/error`, not in the log. A failed `tool` checkpoint is the exception: it writes no synthetic results at all, and the calls are repaired as `TOOL_OUTCOME_UNKNOWN` at the start of the next turn.
 - **No persistence.** Records live in `ctx.records` in memory; the loop neither writes nor reads anything beyond that service.
 - **The newest registered driver wins.** If another package registers a driver factory after the loop, `create()` uses that one; the loop does not detect or report the conflict.
 

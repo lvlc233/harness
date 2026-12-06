@@ -99,7 +99,6 @@ async function writeSession(home: string, id: string, budget?: { maxTotalTokens:
     version: 2,
     recordId: id,
     meta: {},
-    hidden: [],
     session: {
       createdAt: Date.now(),
       ...(budget === undefined ? {} : { budget }),

@@ -125,6 +125,14 @@ export interface ExecuteOptions {
   readonly scopes?: readonly string[]
   /** 调用方 agent；传给工具执行上下文。 */
   readonly agent?: Agent
+  /**
+   * 调用真正开始前的回调：参数 JSON 已解析、scope 校验与 guards 都已通过，
+   * `tool.execute()` 之前 await 它。
+   *
+   * 未知工具、坏参数、被 guard 拦下的调用不会触发它——这些调用本来就不执行。
+   * 回调抛错时该批执行直接失败，不再执行这个调用。
+   */
+  readonly onStart?: (call: ToolCall) => Promise<void> | void
 }
 
 /** 一次批量执行的结果。 */

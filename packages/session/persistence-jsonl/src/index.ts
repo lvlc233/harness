@@ -2,7 +2,7 @@
  * JSONL 会话持久化：把 record 的每个 event 追加到
  * `<home>/sessions/<recordId>.jsonl`，启动时按文件恢复 record。
  *
- * 文件第一行是 header（格式版本、record id、meta、隐藏区间），之后一行一个
+ * 文件第一行是 header（格式版本、record id、meta、会话元数据），之后一行一个
  * event。恢复用 `records.restore()`，保留原 seq、time 与 data；写完的每一行
  * 都是完整 JSON，崩溃留下的最后半行在读取时被忽略。
  *
@@ -18,7 +18,6 @@ import type { OpenedSession, OpenSessionOptions, SessionMeta } from '@new-harnes
 import type { Context } from 'cordis'
 import { sessionFile } from '@new-harness/home-paths'
 import type {
-  HiddenRange,
   RecordEvent,
   RecordId,
   RecordMeta,
@@ -48,7 +47,6 @@ interface SessionHeader {
   readonly version: typeof SESSION_FORMAT_VERSION
   readonly recordId: string
   readonly meta: RecordMeta
-  readonly hidden: readonly HiddenRange[]
   /** 会话元数据；当前版本直接写在 header 里。 */
   readonly session?: SessionMeta
 }
@@ -243,8 +241,6 @@ export async function forkSession(
   // 会话状态就在刚读出的 header 里，不再二次读文件：源文件在两次读之间消失
   // 不能让 fork 丢掉 mode/plan/budget 后仍然成功。
   const meta: SessionMeta = source.header.session ?? {}
-  // 只保留完全落在前缀里的 hidden 区间；指向切点之后的替换不能带进子会话。
-  const hidden = source.header.hidden.filter((range) => range.at < cutoff && range.endSeq < cutoff)
   const header: SessionHeader = {
     format: 'new-harness.session',
     version: SESSION_FORMAT_VERSION,
@@ -253,7 +249,6 @@ export async function forkSession(
       forkedFrom: source.header.recordId as RecordId,
       inheritedEventCount: cutoff,
     },
-    hidden,
     session: {
       createdAt: Date.now(),
       title: meta.title === undefined ? `Fork of ${sessionId}` : `${meta.title} (fork)`,
@@ -474,7 +469,6 @@ export class SessionPersistence extends SessionPersistenceService {
         version: SESSION_FORMAT_VERSION,
         recordId: id,
         meta: {},
-        hidden: [],
         session: { createdAt: Date.now() },
       }
       await mkdir(join(this.home, 'sessions'), { recursive: true })
@@ -489,11 +483,11 @@ export class SessionPersistence extends SessionPersistenceService {
       brandString<RecordId>(id),
       events,
       header.meta,
-      header.hidden,
     )
     this.files.set(id, file)
-    // 恢复时先补悬空工具调用的未知结果，再 flush：修复本身必须落盘，否则下次
-    // 恢复会重复修复；flush 失败则 open 失败，不把一个只修在内存里的会话交出去。
+    // 恢复时先补悬空工具调用的明确结果（未开始 / 结果未知），再 flush：修复本身
+    // 必须落盘，否则下次恢复会重复修复；flush 失败则 open 失败，不把一个只修在
+    // 内存里的会话交出去。
     const repaired = repairDanglingToolCalls(record)
     if (repaired.length > 0) await this.flush()
     return { record, sessionId: id, created }

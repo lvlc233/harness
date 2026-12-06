@@ -1,5 +1,5 @@
 /**
- * record 包的契约测试：提交校验、派生历史、表面替换、fork，以及 store service。
+ * record 包的契约测试：提交校验、派生历史、悬空调用修复、fork，以及 store service。
  */
 
 import { test } from 'node:test'
@@ -8,7 +8,7 @@ import { brandString } from '@new-harness/brand'
 import { AttachmentService } from '@new-harness/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
 import { Context } from 'cordis'
-import RecordStore from '../src/index.ts'
+import RecordStore, { repairDanglingToolCalls } from '../src/index.ts'
 import type { CallId, Message, RecordEvent, RecordId } from '../src/index.ts'
 
 const rid = (raw: string): RecordId => brandString<RecordId>(raw)
@@ -294,40 +294,6 @@ test('undeclared-projection events stay in the log and out of history', async ()
   assert.deepEqual(record.deriveMessages(), [{ role: 'assistant', content: 'memo' }])
 })
 
-test('surface replace hides a committed range without deleting it', async () => {
-  const ctx = await boot()
-  const record = ctx.records.create(rid('r7'))
-  record.append('user/message', { content: 'one' })
-  record.append('assistant/message', { content: 'two' })
-  record.append('user/message', { content: 'three' })
-  record.append('assistant/message', { content: 'summary' }, { surface: 'replace', startSeq: 0, endSeq: 1 })
-
-  assert.deepEqual(record.deriveMessages(), [
-    { role: 'user', content: 'three' },
-    { role: 'assistant', content: 'summary' },
-  ])
-  assert.equal(record.events().length, 4, 'replaced events remain in the log')
-})
-
-test('surface replace validates its range', async () => {
-  const ctx = await boot()
-  const record = ctx.records.create(rid('r8'))
-  record.append('user/message', { content: 'only' })
-
-  assert.throws(
-    () => record.append('assistant/message', { content: 'x' }, { surface: 'replace', startSeq: 0, endSeq: 1 }),
-    /outside the committed log/,
-  )
-  assert.throws(
-    () => record.append('assistant/message', { content: 'x' }, { surface: 'replace', startSeq: 0 }),
-    /needs both/,
-  )
-  assert.throws(
-    () => record.append('assistant/message', { content: 'x' }, { surface: 'replace', startSeq: 1, endSeq: 0 }),
-    /outside the committed log/,
-  )
-})
-
 test('fork copies the prefix and leaves the parent untouched', async () => {
   const ctx = await boot()
   const parent = ctx.records.create(rid('r9'))
@@ -496,32 +462,47 @@ void eventCheck
 const messageCheck: Message | undefined = undefined
 void messageCheck
 
-test('fork inherits hidden replace ranges that were already active at the boundary', async () => {
+test('repairDanglingToolCalls 给未开始的调用补 TOOL_NOT_STARTED，给开始过的补 TOOL_OUTCOME_UNKNOWN', async () => {
   const ctx = await boot()
   const record = ctx.records.create(rid('r17'))
-  record.append('user/message', { content: 'a' })
-  record.append('assistant/message', { content: 'b' })
-  record.append('user/message', { content: 'c' })
-  record.append('user/message', { content: 'summary' }, {
-    surface: 'replace',
-    startSeq: 0,
-    endSeq: 1,
+  const startedCall = cid('call-started')
+  const neverStarted = cid('call-never-started')
+  record.append('assistant/message', {
+    content: '',
+    toolCalls: [
+      { callId: startedCall, name: 'write_file', arguments: '{}' },
+      { callId: neverStarted, name: 'run_command', arguments: '{}' },
+    ],
   })
+  // startedCall 写出了 tool/call（开始落盘），随后进程中断；neverStarted 没有。
+  record.append('tool/call', { callId: startedCall, name: 'write_file' })
 
-  assert.deepEqual(record.deriveMessages(), [
-    { role: 'user', content: 'c' },
-    { role: 'user', content: 'summary' },
+  const repaired = repairDanglingToolCalls(record)
+  assert.deepEqual(repaired, [
+    { callId: 'call-started', toolName: 'write_file', status: 'outcome-unknown' },
+    { callId: 'call-never-started', toolName: 'run_command', status: 'not-started' },
   ])
-  assert.deepEqual(record.fork().deriveMessages(), [
-    { role: 'user', content: 'c' },
-    { role: 'user', content: 'summary' },
-  ])
-  // 在替换 event 之前 fork：替换尚未发生，原始历史应当可见。
-  assert.deepEqual(record.fork(2).deriveMessages(), [
-    { role: 'user', content: 'a' },
-    { role: 'assistant', content: 'b' },
-    { role: 'user', content: 'c' },
-  ])
+
+  const messages = record.deriveMessages()
+  const started = messages.find(
+    (message) => message.role === 'tool' && message.callId === startedCall,
+  ) as { content: string; isError?: boolean } | undefined
+  assert.ok(started)
+  assert.equal(started.isError, true)
+  assert.match(started.content, /^TOOL_OUTCOME_UNKNOWN: /)
+  assert.match(started.content, /verify the side effects before retrying/)
+
+  const notStarted = messages.find(
+    (message) => message.role === 'tool' && message.callId === neverStarted,
+  ) as { content: string; isError?: boolean } | undefined
+  assert.ok(notStarted)
+  assert.equal(notStarted.isError, true)
+  assert.match(notStarted.content, /^TOOL_NOT_STARTED: /)
+  assert.match(notStarted.content, /never started/)
+
+  // 已经有结果的调用不再补；重复修复幂等。
+  assert.deepEqual(repairDanglingToolCalls(record), [])
+  assert.equal(record.events().filter((event) => event.type === 'tool/result').length, 2)
 })
 
 test('fork skips auto ids that were explicitly created', async () => {

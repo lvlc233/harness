@@ -230,6 +230,15 @@ export interface RecordEventMap {
     /** 回复的内容块；目前只有图片引用会走这条路径，纯文本回复省略。 */
     blocks?: readonly MessageBlock[]
   }
+  /**
+   * 一次工具调用真正开始执行：参数解析、scope 校验与 guards 都已通过，
+   * `tool.execute()` 即将被调用。
+   *
+   * 恢复时用它区分两种悬空调用：有 `tool/call` 而没有 `tool/result` 说明调用
+   * 可能已经执行过，副作用未知；两者都没有说明调用从未开始，可以安全重试。
+   * 它只进日志，不投影进模型历史。
+   */
+  'tool/call': { callId: CallId; name: string }
   /** 一条 tool 结果，绑定到它所应答的调用；`isError` 区分失败与正常文本。 */
   'tool/result': {
     callId: CallId
@@ -316,16 +325,11 @@ export interface RepairedToolCall {
   readonly callId: string
   /** 调用的工具名。 */
   readonly toolName: string
-}
-
-/** 追加时对派生模型历史的表面可见性控制。 */
-export interface AppendOptions {
-  /** `replace` 在派生历史中隐藏 `startSeq..endSeq`，但不删除它们。 */
-  readonly surface?: 'append' | 'replace'
-  /** 被隐藏的首个 event（含）；使用 `replace` 时必填。 */
-  readonly startSeq?: RecordSeq
-  /** 被隐藏的最后一个 event（含）；使用 `replace` 时必填。 */
-  readonly endSeq?: RecordSeq
+  /**
+   * 恢复时能确定的事实：`not-started` 表示没有 `tool/call`，调用从未开始；
+   * `outcome-unknown` 表示有 `tool/call`、没有结果，可能已经执行。
+   */
+  readonly status: 'not-started' | 'outcome-unknown'
 }
 
 /** fork 出来的 record 携带的来源信息。 */
@@ -334,14 +338,4 @@ export interface RecordMeta {
   readonly forkedFrom?: RecordId
   /** 从来源继承的已复制 event 数量。 */
   readonly inheritedEventCount?: number
-}
-
-/** 一段被 `surface:'replace'` 隐藏的区间；`at` 是产生它的替换 event 的 seq。 */
-export interface HiddenRange {
-  /** 隐藏区间起点（含）。 */
-  readonly startSeq: RecordSeq
-  /** 隐藏区间终点（含）。 */
-  readonly endSeq: RecordSeq
-  /** 产生隐藏的替换 event 的 seq。 */
-  readonly at: RecordSeq
 }

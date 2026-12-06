@@ -314,8 +314,7 @@ function dataOf<T extends RecordEventType>(event: RecordEvent, type: T): RecordE
  * 样本只来自 `assistant/attempt`：每次真实 provider 调用一条，成功、失败、取消
  * 都算。`provider` / `model` 取 attempt 记录的真实路由，因此 fallback 到别的
  * 模型时金额归到真正被调用的模型，后一条 `request/header` 不参与归属。没有
- * `usage` 的 attempt 不产生样本（不按 0 计一次调用）；`surface:'replace'` 隐藏
- * 的区间仍然计入：token 已经花掉，隐藏不退还成本。
+ * `usage` 的 attempt 不产生样本（不按 0 计一次调用）。
  * @param events - 按 seq 递增的 record 事件。
  * @returns 按事件顺序排列的样本；没有用量的事件不产生样本。
  */

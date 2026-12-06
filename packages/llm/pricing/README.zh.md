@@ -74,7 +74,7 @@ const cost = costOf({ inputTokens: 1200, outputTokens: 300 }, price)
 
 `costOf(usage, price)` 是纯算术。token 数先收敛成非负有限数。缓存字段按 **`inputTokens` 的子集**解释（Known Limitations 里会再写一遍这个假设）：缓存读/缓存写的 token 从 `inputTokens` 里扣出来——`inputTokens - cacheReadTokens - cacheWriteTokens` 按 `inputPerMTok` 计价，缓存部分按各自的缓存价，缓存价缺失时回退到输入价。缓存数超过输入总量时按先读后写的顺序夹进输入总量。输出直接按 `outputPerMTok` 计价。四项各自四舍五入到 6 位小数，`total` 是这四个已取整分项之和再取整，所以打印出来的分项加起来一定等于打印出来的总额。没有价格就没有数字：`costOf` 返回 `undefined`，从不补一个默认值。
 
-`samplesFromEvents(events)` 按 `seq` 顺序走事件，从每条带 `usage` 的 `assistant/attempt` 取一条 `{ provider, model, usage }` 样本：每次 attempt 是一次真实 provider 调用，所以 fallback 到别的模型时按那个模型计价，归属不再依赖 `request/header`。完成、失败、取消的尝试都算：失败/取消的流也可能已经消耗 token，按普通调用计价。没有 `usage` 的 attempt 不产生样本（不按 0 token 计一次调用），因此也不会进 `unknownCalls`。被 `surface: 'replace'` 隐藏的区间照样计入：那些 token 已经花掉。
+`samplesFromEvents(events)` 按 `seq` 顺序走事件，从每条带 `usage` 的 `assistant/attempt` 取一条 `{ provider, model, usage }` 样本：每次 attempt 是一次真实 provider 调用，所以 fallback 到别的模型时按那个模型计价，归属不再依赖 `request/header`。完成、失败、取消的尝试都算：失败/取消的流也可能已经消耗 token，按普通调用计价。没有 `usage` 的 attempt 不产生样本（不按 0 token 计一次调用），因此也不会进 `unknownCalls`。
 
 `summarizeCost(samples, pricing)` 按模型 id 分组，累加 token 数（与 `costOf` 用同一套夹取规则）和四项单次成本，然后按 id 排序模型与未知模型，保证输出稳定。有价格的模型进 `models`；没价格的进 `unknownModels` 并带调用次数，`total` 只含有价格的模型。`currency` 原样来自价格表；这里不做任何币种换算。
 

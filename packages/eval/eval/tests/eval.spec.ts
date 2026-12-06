@@ -60,7 +60,6 @@ async function makeCase(options: {
       version: 2,
       recordId: 'fixture',
       meta: {},
-      hidden: [],
     })}\n${options.session}`
     : options.session
   await writeFile(join(dir, 'session.jsonl'), text, 'utf8')

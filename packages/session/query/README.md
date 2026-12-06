@@ -1,5 +1,5 @@
 ---
-description: "Cross-session search over saved JSONL: case-insensitive literal (or regex) matches in titles and user/assistant/tool text, with bounded hits and malformed-line reporting."
+description: "Cross-session search over saved JSONL: stream each session file line by line and case-insensitively (or by regex) match the title and user/assistant/tool text, with bounded hits and malformed-line reporting."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/session-query` exports `searchSessions(home, query, options)`. It parses `sessions/*.jsonl` into a per-home, in-memory, lazily built index, matches the session header title and user/assistant/tool result text, and returns `{ sessionId, title?, matches: [{ seq, type, snippet }], updatedAt?, skippedLines?, error? }`. The index is invalidated per file by `mtime + size`, so a repeated query only stats files and re-parses the ones that changed. It creates no context or record, and the index is never written to disk.
+`@new-harness/session-query` exports `searchSessions(home, query, options)`. The session files `sessions/*.jsonl` are the only source: each search streams every candidate file line by line, parses only the `user/message`, `assistant/message` and `tool/result` text events (plus the header title), and matches their text. It returns `{ sessionId, title?, matches: [{ seq, type, snippet }], updatedAt?, skippedLines?, error? }` and builds no index or cache — nothing is written to disk and nothing survives the call.
 
 ## Table of Contents
 
@@ -34,15 +34,13 @@ const results = await searchSessions(home, 'needle', { limit: 50 })
 
 Options: `limit` (total matches across sessions, default 50), `perSession` (per-session cap, default 5), `snippetLength` (default 160, clamped to 40–1000), `regex` (literal by default; regex is case-insensitive). Empty queries, invalid `limit` values and invalid regexes throw.
 
-Two diagnostics helpers expose the index: `sessionIndexStats(home)` returns `{ home, sessions, parses, reuses }` (how many files were parsed vs. served from cache), and `clearSessionIndex(home?)` drops one home's index or all of them.
-
 ## Understand the implementation
 
-The index is built lazily, one file at a time, in the same newest-mtime-first order the query needs. A query does one `readdir` plus one `stat` per `sessions/*.jsonl` (needed for ordering and for invalidation), then matches against the cached text entries. Only files whose `mtime`/`size` pair changed are re-read and re-parsed; the rest reuse the cache. Sessions that disappeared from the directory are dropped from the index, and a query stops building beyond the point where `limit` is reached — so a `limit`-bounded query never parses unvisited files.
+Sessions are ordered by file `mtime` newest first. For each session the scanner opens a read stream and walks lines with `readline`: the first line is the header and only `session.title` is taken; every other non-empty line is inspected by its `"type"` prefix (which sits in the first 80 characters of the event line). Only the three message events are parsed with `JSON.parse`. `request/header`, `request/snapshot`, `assistant/attempt`, `turn/start`, `step/*` and every other lifecycle line are skipped without parsing once their type prefix and closing brace show a complete event.
 
-Titles come from the session header's `session.title` only. The legacy `<id>.meta.json` title sidecar is not read and there is no fallback to it.
+The scan stops being lazy at `limit`: sessions are scanned newest first, and once the total hit count reaches `limit` the remaining files are not opened. Within a session the title hit comes first (`seq: -1`), then event hits in file order (ascending seq), and both share the `perSession` cap.
 
-Malformed JSONL lines never abort the search: they are skipped and counted in that session's `skippedLines`. If the whole file cannot be read, the session still appears as `{ matches: [], error }` instead of silently disappearing, and that error record is cached under the same `mtime`/`size` key (a changed file gets retried). Matching is case-insensitive literal substring matching; `regex: true` compiles the query with `i`.
+Titles come from the session header's `session.title` only; there is no metadata sidecar. Malformed JSONL lines never abort the search: they are skipped and counted in that session's `skippedLines`. If the whole session file cannot be read, the session still appears as `{ matches: [], error }` instead of silently disappearing. Matching is case-insensitive literal substring matching; `regex: true` compiles the query with `i`.
 
 ## Further Exploration
 
@@ -66,9 +64,9 @@ None.
 
 ## Known Limitations
 
-- **The index lives in memory and is not persisted.** Every process rebuilds it after a restart; nothing is shared between processes.
-- **No size bound.** Every parsed session keeps its matched text in memory; a large home grows the heap until the process exits (`clearSessionIndex()` is the escape hatch).
-- **`mtime + size` can miss same-size rewrites within the filesystem's timestamp granularity.** Call `clearSessionIndex(home)` to force a rebuild when that matters.
+- **Every search re-reads every scanned session file.** There is no index or cache: cost is the extracted text of the files visited, and the visited set is bounded only by `limit` and file order.
+- **A lifecycle line is still read into memory as one line.** It is not parsed; only the header and the three message events become objects.
+- **A corrupt lifecycle line that still ends with `}` is skipped without being counted.** Truncated and non-event lines are parsed once and counted in `skippedLines`.
 - **No relevance ranking.** Results follow session time and seq, not relevance.
 - **Text fields only.** IDs, timestamps, metadata and image/attachment references are not searched.
 - **Approximate snippets.** Complex regexes can shift the window; snippets are single-line and hard-capped.
@@ -77,4 +75,4 @@ None.
 
 ## Dev Note
 
-The package reads the on-disk format instead of restoring a record because search should be cheap and side-effect free. Malformed logs choose "skip and report" instead of throwing: one bad line should not make the whole home unsearchable, but it must not silently disappear either.
+The search is a read-only projection of the session files: it keeps no derived state between calls, so a session edited or deleted between two searches is simply seen as it is. Skipping lifecycle lines by their type prefix keeps large `request/snapshot` payloads out of `JSON.parse` without changing which text is searchable; malformed logs choose "skip and report" instead of throwing, because one bad line should not make the whole home unsearchable, but it must not silently disappear either.

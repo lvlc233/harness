@@ -6,11 +6,9 @@
  * @module @new-harness/record
  */
 
-import type { HiddenRange } from './types.ts'
 import type { RecordStore } from './index.ts'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
 import type {
-  AppendOptions,
   Message,
   MessageBlock,
   MessageProjection,
@@ -316,7 +314,6 @@ export class Record {
 
   private readonly store: RecordStore
   private readonly log: RecordEvent[] = []
-  private readonly hidden: HiddenRange[] = []
   private detached = false
 
   /**
@@ -325,20 +322,17 @@ export class Record {
    * @param id - 稳定标识。
    * @param seed - 待接管的、已校验的 event，按 seq 顺序。
    * @param meta - record 来自 fork 时的来源信息。
-   * @param hidden - 随前缀一起继承的隐藏区间。
    */
   constructor(
     store: RecordStore,
     id: RecordId,
     seed: readonly RecordEvent[] = [],
     meta: RecordMeta = {},
-    hidden: readonly HiddenRange[] = [],
   ) {
     this.store = store
     this.id = id
     this.meta = Object.freeze({ ...meta })
     for (const event of seed) this.log.push(event)
-    for (const range of hidden) this.hidden.push({ ...range })
   }
 
   /** 已提交 event 的数量，同时也是下一个 seq。 */
@@ -367,10 +361,9 @@ export class Record {
    * 校验负载后提交一个 event。
    * @param type - 声明的 event 类型。
    * @param data - 负载，必须可无损往返 JSON。
-   * @param options - 可选的派生历史表面替换。
    * @returns 已提交的 event。
    */
-  append<T extends RecordEventType>(type: T, data: RecordEventMap[T], options: AppendOptions = {}): RecordEvent<T> {
+  append<T extends RecordEventType>(type: T, data: RecordEventMap[T]): RecordEvent<T> {
     if (this.detached) {
       throw new Error(`record "${this.id}" has been removed from its store`)
     }
@@ -383,20 +376,6 @@ export class Record {
           + '(user messages: record.appendUserMessage(); tool results: ctx.attachments.put()); '
           + 'the log only stores attachment references',
       )
-    }
-    if (options.surface === 'replace') {
-      const { startSeq, endSeq } = options
-      if (startSeq === undefined || endSeq === undefined) {
-        throw new Error('replace needs both startSeq and endSeq')
-      }
-      if (!Number.isInteger(startSeq) || !Number.isInteger(endSeq)) {
-        throw new Error('replace bounds must be integers')
-      }
-      if (startSeq < 0 || endSeq < startSeq || endSeq >= this.log.length) {
-        throw new Error(`replace range ${startSeq}..${endSeq} is outside the committed log`)
-      }
-      // `at` 记下产生隐藏的替换 event 的 seq，fork 只继承 boundary 以内的区间。
-      this.hidden.push({ startSeq, endSeq, at: this.log.length })
     }
     // JSON 无损校验先做：它决定负载能不能进日志；消息事件的形状校验只接受
     // 当前格式，放在深拷贝之后，错误信息才指向真正的原因。
@@ -419,19 +398,17 @@ export class Record {
    * 本层不读也不写 `ctx.attachments`：字节在调用前由附件 provider 存好。已经
    * 带引用的块原样保留，因此从日志派生的消息可以再次写回。
    * @param input - 扁平文本与可选内容块。
-   * @param options - 可选的派生历史表面替换。
    * @returns 已提交的 `user/message` event。
    */
   async appendUserMessage(
     input: UserMessageInput,
-    options: AppendOptions = {},
   ): Promise<RecordEvent<'user/message'>> {
     const blocks = this.normalizeBlocks(input.blocks)
     return this.append('user/message', {
       content: input.content,
       ...(blocks === undefined ? {} : { blocks }),
       ...(input.source === undefined ? {} : { source: input.source }),
-    }, options)
+    })
   }
 
   /**
@@ -470,12 +447,11 @@ export class Record {
 
   /**
    * 从日志与 store 的 projection 表派生出模型历史。
-   * @returns 按 seq 顺序的不可变消息，被替换的区间已隐藏。
+   * @returns 按 seq 顺序的不可变消息。
    */
   deriveMessages(): readonly Message[] {
     const messages: Message[] = []
     for (const event of this.log) {
-      if (this.isHidden(event.seq)) continue
       const projection: MessageProjection | undefined =
         this.store.projectionFor(event.type) ?? builtinMessage
       const message = projection(event)
@@ -494,20 +470,13 @@ export class Record {
       if (boundary !== -1 && boundary !== 0) {
         throw new Error(`fork boundary ${boundary} is outside the committed log`)
       }
-      return this.store.spawn([], { forkedFrom: this.id, inheritedEventCount: 0 }, [])
+      return this.store.spawn([], { forkedFrom: this.id, inheritedEventCount: 0 })
     }
     if (!Number.isInteger(boundary) || boundary < 0 || boundary >= this.log.length) {
       throw new Error(`fork boundary ${boundary} is outside the committed log`)
     }
     const prefix = this.log.slice(0, boundary + 1)
-    // 只继承 boundary 以内已经生效的隐藏区间；替换 event 在边界之后的，子 record
-    // 应当看到替换前的原始历史。
-    const hidden = this.hidden.filter((range) => range.at <= boundary)
-    return this.store.spawn(
-      prefix,
-      { forkedFrom: this.id, inheritedEventCount: prefix.length },
-      hidden,
-    )
+    return this.store.spawn(prefix, { forkedFrom: this.id, inheritedEventCount: prefix.length })
   }
 
   /**
@@ -518,21 +487,21 @@ export class Record {
   detach(): void {
     this.detached = true
   }
-
-  /** 某个 seq 是否落在被替换的区间内。 */
-  private isHidden(seq: RecordSeq): boolean {
-    return this.hidden.some((range) => seq >= range.startSeq && seq <= range.endSeq)
-  }
 }
 
 /**
- * 给恢复出来的 record 补上悬空工具调用的未知结果。
+ * 给恢复出来的 record 补上悬空工具调用的明确结果。
  *
  * 记录里出现 `assistant/message.toolCalls`、却没有对应 `tool/result` 的调用，
- * 说明进程在工具执行期间中断：外部副作用是否发生无法证明。这里追加一条
- * `tool/result`（`isError: true`，内容以 `TOOL_OUTCOME_UNKNOWN:` 开头）平衡
- * transcript，让派生历史不把调用当成功，也不自动重试。已有结果的调用不动；
- * 重复调用是幂等的（修复后的结果会被下一次扫描看到）。
+ * 说明进程在工具执行期间中断。`tool/call` 事件给出能确定的事实：
+ *
+ * - 有 `tool/call`：调用开始时已经落盘，可能执行过，外部副作用无法证明；
+ *   追加一条 `TOOL_OUTCOME_UNKNOWN:` 开头的 `isError` 结果，不当作成功，
+ *   也不自动重试。
+ * - 没有 `tool/call`：调用从未开始，没有副作用，可以安全重试；追加一条
+ *   `TOOL_NOT_STARTED:` 开头的 `isError` 结果。
+ *
+ * 已有结果的调用不动；重复调用是幂等的（修复后的结果会被下一次扫描看到）。
  * @param record - 要修复的 record。
  * @returns 本次追加的修复记录；没有悬空调用时为空数组。
  */
@@ -543,6 +512,12 @@ export function repairDanglingToolCalls(record: Record): readonly RepairedToolCa
     if (event.type !== 'tool/result') continue
     const callId = (event.data as { callId?: unknown }).callId
     if (typeof callId === 'string') withResults.add(callId)
+  }
+  const started = new Set<string>()
+  for (const event of events) {
+    if (event.type !== 'tool/call') continue
+    const callId = (event.data as { callId?: unknown }).callId
+    if (typeof callId === 'string') started.add(callId)
   }
   const dangling = new Map<string, string>()
   for (const event of events) {
@@ -557,14 +532,18 @@ export function repairDanglingToolCalls(record: Record): readonly RepairedToolCa
   for (const [callId, toolName] of dangling) {
     if (withResults.has(callId)) continue
     withResults.add(callId)
+    const status = started.has(callId) ? 'outcome-unknown' : 'not-started'
     record.append('tool/result', {
       callId: callId as CallId,
       isError: true,
-      content: `TOOL_OUTCOME_UNKNOWN: the tool call "${toolName}" was recorded but no result was persisted `
-        + '(the process may have crashed or been interrupted). Do not treat it as success, do not retry automatically, '
-        + 'and verify the side effects before retrying.',
+      content: status === 'outcome-unknown'
+        ? `TOOL_OUTCOME_UNKNOWN: the tool call "${toolName}" started but no result was persisted `
+          + '(the process may have crashed or been interrupted). Do not treat it as success, '
+          + 'and verify the side effects before retrying.'
+        : `TOOL_NOT_STARTED: the tool call "${toolName}" was requested but never started, `
+          + 'so it had no side effects. Retrying it is safe.',
     })
-    repaired.push({ callId, toolName })
+    repaired.push({ callId, toolName, status })
   }
   return repaired
 }

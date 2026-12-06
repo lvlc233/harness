@@ -242,6 +242,58 @@ test('11) guard 可以拦截调用，默认 isError', async () => {
   await ctx.fiber.dispose()
 })
 
+test('onStart 只在调用真正开始时触发：校验与 guard 通过的调用，先于 execute', async () => {
+  const ctx = await boot()
+  const order: string[] = []
+  ctx.tools.declare({
+    name: 'run',
+    description: 'run',
+    parameters: { type: 'object' },
+    execute: () => {
+      order.push('execute')
+      return { content: 'done' }
+    },
+  })
+  ctx.tools.use((call) => (call.name === 'run' && call.callId === 'c-blocked' ? { content: 'blocked' } : undefined))
+
+  const started: string[] = []
+  const execution = await ctx.tools.execute(
+    [
+      { callId: 'c-ok', name: 'run', arguments: '{}' },
+      { callId: 'c-unknown', name: 'missing', arguments: '{}' },
+      { callId: 'c-bad-json', name: 'run', arguments: '{oops' },
+      { callId: 'c-blocked', name: 'run', arguments: '{}' },
+    ],
+    {
+      onStart: (call) => {
+        started.push(call.callId)
+        order.push('start')
+      },
+    },
+  )
+
+  // 只有参数、scope 与 guards 都通过的调用触发了 onStart，且先于 execute。
+  assert.deepEqual(started, ['c-ok'])
+  assert.deepEqual(order, ['start', 'execute'])
+  assert.equal(execution.results[0]?.isError, false)
+  assert.equal(execution.results[1]?.isError, true)
+  assert.equal(execution.results[2]?.isError, true)
+  assert.equal(execution.results[3]?.isError, true)
+
+  // onStart 抛错时该批执行失败，工具不执行。
+  order.length = 0
+  await assert.rejects(
+    ctx.tools.execute([{ callId: 'c-fail', name: 'run', arguments: '{}' }], {
+      onStart: () => {
+        throw new Error('checkpoint failed')
+      },
+    }),
+    /checkpoint failed/,
+  )
+  assert.deepEqual(order, [])
+  await ctx.fiber.dispose()
+})
+
 test('12) guard 抛错也变成 blocked 结果', async () => {
   const ctx = await boot()
   ctx.tools.declare(echo('echo'))

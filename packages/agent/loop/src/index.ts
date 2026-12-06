@@ -629,9 +629,10 @@ class LoopDriver implements AgentDriver {
     this.#turnSteps = 0
     this.#turnClosed = false
     this.#turnRecord = record
-    // 上一轮若在工具检查点后中断，record 里会留下悬空调用；开始新轮前先补明确
-    // 的 unknown 结果，保证派生历史始终有配对的 tool 消息。恢复路径（open）
-    // 也会做同一件事，这里覆盖「同进程失败后继续」的情况。
+    // 上一轮若在工具执行期间中断，record 里会留下悬空调用；开始新轮前先补明确
+    // 结果：有 tool/call 的记 TOOL_OUTCOME_UNKNOWN（可能已执行），没有的记
+    // TOOL_NOT_STARTED（从未开始、可安全重试）。恢复路径（open）会做同一件事，
+    // 这里覆盖「同进程失败后继续」的情况。
     repairDanglingToolCalls(record)
     record.append('turn/start', {
       input: entry.content,
@@ -862,18 +863,30 @@ class LoopDriver implements AgentDriver {
         toolCalls,
         ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
       })
-      // 屏障 2：带 tool calls 的 assistant 已记录；必须在任何顶层工具正文运行
-      // 之前把调用落盘。flush 失败时不执行工具，本轮按检查点失败收场。
-      await this.checkpoint(record, 'tool')
+      // 屏障 2：带 tool calls 的 assistant 已记录；每个调用真正开始前由 onStart
+      // 同步写 tool/call 并 flush，因此 assistant/message 与第一条 tool/call 会
+      // 在同一次 flush 里一起落盘，工具正文之前的落盘保证仍然成立。
       const execution = await this.#ctx.tools.execute(reply.toolCalls, {
         signal: controller.signal,
         maxParallelToolCalls: binding.maxParallelToolCalls,
         scopes: scopeKeysOf(agent, binding),
         agent,
+        onStart: async (call) => {
+          record.append('tool/call', {
+            callId: brandString<CallId>(call.callId),
+            name: call.name,
+          })
+          await this.checkpoint(record, 'tool')
+        },
       }).catch((error: unknown) => {
-        // 工具批执行失败（取消/内部异常）时，record 里已经有一条带 tool calls
-        // 的 assistant；必须为每个调用补一条 isError 结果，否则下一轮请求会
-        // 拿到「assistant 要调工具、后面却没有结果」的非法历史。
+        // 工具屏障失败是 fail-closed：工具没有执行，也不写合成结果。已有
+        // tool/call 的调用由下一轮开始前（或恢复时）的 repairDanglingToolCalls
+        // 补成 TOOL_OUTCOME_UNKNOWN，没有 tool/call 的补成 TOOL_NOT_STARTED，
+        // 因此派生历史仍能配对。
+        if (error instanceof CheckpointFailure) throw error
+        // 其它批执行失败（取消/内部异常）：record 里已经有一条带 tool calls 的
+        // assistant，必须为每个调用补一条 isError 结果，否则下一轮请求会拿到
+        // 「assistant 要调工具、后面却没有结果」的非法历史。
         const detail = error instanceof Error ? error.message : String(error)
         for (const call of reply.toolCalls) {
           record.append('tool/result', {

@@ -12,7 +12,6 @@ import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import { Record, assertRestoredEventData } from './record.ts'
 import type {
-  HiddenRange,
   MessageProjection,
   RecordEvent,
   RecordEventType,
@@ -118,20 +117,18 @@ export class RecordStore extends Service {
    * @param id - 要恢复的 record id。
    * @param events - 待接管的事件，按 seq 顺序。
    * @param meta - 恢复出的 record 元信息。
-   * @param hidden - 已隐藏的区间。
    * @returns 恢复出的 record。
    */
   restore(
     id: RecordId,
     events: readonly RecordEvent[],
     meta: RecordMeta = {},
-    hidden: readonly HiddenRange[] = [],
   ): Record {
     if (this.records.has(id)) {
       throw new Error(`record "${id}" already exists`)
     }
     assertRestoredEventData(events)
-    const record = new Record(this, id, events, meta, hidden)
+    const record = new Record(this, id, events, meta)
     this.records.set(id, record)
     return record
   }
@@ -142,20 +139,15 @@ export class RecordStore extends Service {
    * id 由计数器生成，跳过已被显式创建占用的编号，避免静默覆盖。
    * @param seed - 要复制的、已校验的前缀。
    * @param meta - fork 来源信息。
-   * @param hidden - 随前缀继承的隐藏区间。
    * @returns 被接管的 record。
    */
-  spawn(
-    seed: readonly RecordEvent[],
-    meta: RecordMeta,
-    hidden: readonly HiddenRange[] = [],
-  ): Record {
+  spawn(seed: readonly RecordEvent[], meta: RecordMeta): Record {
     let id: RecordId
     do {
       this.counter += 1
       id = brandString<RecordId>(`record-${this.counter}`)
     } while (this.records.has(id))
-    const record = new Record(this, id, seed, meta, hidden)
+    const record = new Record(this, id, seed, meta)
     this.records.set(id, record)
     return record
   }

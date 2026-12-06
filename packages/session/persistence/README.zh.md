@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/session-persistence` 声明 `ctx.sessionPersistence`。它是 seam，不是存储：抽象类 `SessionPersistenceService` 固定了消费方可以调用的六个方法——`open`、`setTitle`、`updateMeta`、`latest`、`list`、`flush`——由后端包实现。`OpenedSession` 带恢复出来的 `record`、它的 `sessionId` 以及这次打开是不是新建的；它故意没有文件路径，会话存在哪里是后端的事。`flush()` 同时是 loop 检查点策略的落盘屏障：模型请求前、顶层工具正文前、下一步前都会等待它。seam 还导出 `repairDanglingToolCalls(record)`：恢复时把「有 tool call、没有 tool/result」的调用补成明确的 `TOOL_OUTCOME_UNKNOWN:` 结果（`isError: true`），不重试、不当作成功。
+`@new-harness/session-persistence` 声明 `ctx.sessionPersistence`。它是 seam，不是存储：抽象类 `SessionPersistenceService` 固定了消费方可以调用的六个方法——`open`、`setTitle`、`updateMeta`、`latest`、`list`、`flush`——由后端包实现。`OpenedSession` 带恢复出来的 `record`、它的 `sessionId` 以及这次打开是不是新建的；它故意没有文件路径，会话存在哪里是后端的事。`flush()` 同时是 loop 检查点策略的落盘屏障：模型请求前、顶层工具正文前、下一步前都会等待它。seam 还导出 `repairDanglingToolCalls(record)`：恢复时把「有 tool call、没有 tool/result」的调用补成明确的 `isError: true` 结果：有 `tool/call` 的记 `TOOL_OUTCOME_UNKNOWN:`（可能执行过，重试前要核实副作用），没有 `tool/call` 的记 `TOOL_NOT_STARTED:`（从未开始，可以安全重试）。
 
 ## Table of Contents
 
@@ -62,9 +62,9 @@ class MyStore extends SessionPersistenceService {
 
 ### 恢复修复
 
-`repairDanglingToolCalls(record)` 扫描 record：一条 `assistant/message.toolCalls` 如果没有任何 `tool/result` 应答，就追加一条 `tool/result`，`callId` 不变、`isError: true`、内容以 `TOOL_OUTCOME_UNKNOWN:` 开头并说明不要自动重试/先验证副作用。已有结果的调用不受影响；重复扫描是幂等的。后端应该在 `open()` 恢复出 record 后调用它并把修复 flush 落盘（JSONL 后端就是这么做的）；loop 在新一轮开始前也会调用一次，覆盖同进程失败后继续的情况。
+`repairDanglingToolCalls(record)` 扫描 record：一条 `assistant/message.toolCalls` 如果没有任何 `tool/result` 应答，就追加一条 `tool/result`，`callId` 不变、`isError: true`。内容按 `tool/call` 证据分两种：有 `tool/call` 的以 `TOOL_OUTCOME_UNKNOWN:` 开头，说明不要自动重试、先验证副作用；没有 `tool/call` 的以 `TOOL_NOT_STARTED:` 开头，说明从未开始、可以安全重试。已有结果的调用不受影响；重复扫描是幂等的。后端应该在 `open()` 恢复出 record 后调用它并把修复 flush 落盘（JSONL 后端就是这么做的）；loop 在新一轮开始前也会调用一次，覆盖同进程失败后继续的情况。
 
-这是**记录的完整性**修复，不是副作用的恰好一次：检查点只保证已写进 record 的工作不丢；工具是否真的执行过、外部副作用是否发生，记录本身无法证明，所以未知结果既不重放也不重试。
+这是**记录的完整性**修复，不是副作用的恰好一次：检查点只保证已写进 record 的工作不丢；工具是否真的执行过、外部副作用是否发生，记录本身无法证明，所以 `outcome-unknown` 结果既不重放也不重试；`not-started` 的调用本来就没有副作用可重放。
 
 ## Further Exploration
 

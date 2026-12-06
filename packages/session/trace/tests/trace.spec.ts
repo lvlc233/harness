@@ -385,7 +385,6 @@ test('10) readTrace 从会话文件读出同一棵树，CLI 文本树按层缩�
     version: 2,
     recordId: 'trace-demo',
     meta: {},
-    hidden: [],
   }
   const lines = [JSON.stringify(header), ...TWO_STEP_TURN.map((item) => JSON.stringify(item))]
   await writeFile(join(home, 'sessions', 'trace-demo.jsonl'), lines.join('\n') + '\n', 'utf8')

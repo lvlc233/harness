@@ -310,7 +310,6 @@ test('旧日志没有完整生命周期事件时报错，不合成 implicit/synt
       version: 2,
       recordId: id,
       meta: {},
-      hidden: [],
       session: { createdAt: Date.now() - 1000, provider: 'scripted', model: 'legacy-model', title: 'legacy' },
     }
     const lines = [

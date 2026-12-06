@@ -1,24 +1,25 @@
 /**
- * 跨会话搜索：按 home 懒加载的内存索引 + 有界匹配。
+ * 跨会话搜索：唯一数据源是 `sessions/*.jsonl`，每次查询流式逐行扫描。
  *
- * 索引只在第一次查询该 home 时按需构建：`sessions/*.jsonl` 解析成「可搜索文本
- * 条目」，之后每次查询只 `stat` 文件元数据；`mtime + size` 变了才重新解析那一个
- * 文件。搜索从不重读未变化文件的内容。
+ * 扫描器按行读会话文件：第一行 header 取 `session.title`；之后只对
+ * `user/message`、`assistant/message`、`tool/result` 这三类文本事件行做
+ * JSON.parse，`request/header`、`request/snapshot`、`assistant/attempt` 等
+ * 生命周期行按行首的 `"type"` 前缀直接跳过，不解析、不建索引。
  *
- * 大小写不敏感的字面匹配（可选 `regex`），搜索会话 header 的标题与
- * user/assistant/tool 的文本；每条命中带 `{ seq, type, snippet }`，会话内和全局
- * 条数都有界。坏 JSONL 行不中断搜索：跳过并在结果里报告 `skippedLines`；整个
- * 会话文件读不了时返回一条带 `error` 的空结果，而不是静默消失。
+ * 大小写不敏感的字面匹配（可选 `regex`），搜索会话标题与消息文本；每条命中带
+ * `{ seq, type, snippet }`，会话内和全局条数都有界。坏 JSONL 行不中断搜索：
+ * 跳过并在结果里报告 `skippedLines`；整个会话文件读不了时返回一条带 `error`
+ * 的空结果，而不是静默消失。
  *
- * 索引只在内存里（不落盘，进程退出即丢），按 home 的绝对路径分桶。`mtime +
- * size` 的粒度意味着同一毫秒内被改成同样大小的文件理论上可能漏判，可调用
- * `clearSessionIndex()` 强制重建。
+ * 不落盘也不在内存里缓存派生状态：每次查询都从会话文件本身算。
  *
  * @module @new-harness/session-query
  */
 
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { readdir, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 
 /** 一条命中。 */
 export interface SessionSearchMatch {
@@ -58,18 +59,6 @@ export interface SearchSessionsOptions {
   readonly regex?: boolean
 }
 
-/** 一个 home 的内存搜索索引统计；测试与诊断用。 */
-export interface SessionIndexStats {
-  /** 索引对应的绝对 home 路径。 */
-  readonly home: string
-  /** 索引里缓存了多少个会话文件。 */
-  readonly sessions: number
-  /** 累计解析文件的次数（首次构建与失效重建都算）。 */
-  readonly parses: number
-  /** 累计复用缓存条目的次数（文件的 mtime/size 没变）。 */
-  readonly reuses: number
-}
-
 /** 默认总命中上限。 */
 const DEFAULT_LIMIT = 50
 
@@ -79,6 +68,9 @@ const DEFAULT_PER_SESSION = 5
 /** 默认 snippet 长度。 */
 const DEFAULT_SNIPPET_LENGTH = 160
 
+/** 识别事件类型时只看行首这么多字符；`{"seq":…,"time":…,"type":"…"}` 一定落在其中。 */
+const TYPE_PREFIX_LENGTH = 80
+
 /** 文件里的最小事件形状。 */
 interface StoredEvent {
   readonly seq?: unknown
@@ -86,8 +78,8 @@ interface StoredEvent {
   readonly data?: unknown
 }
 
-/** 索引里一条可搜索的事件文本。 */
-interface IndexedEntry {
+/** 扫描出的一条可搜索文本。 */
+interface ScannedEntry {
   /** 事件 seq。 */
   readonly seq: number
   /** 命中来源标签。 */
@@ -96,32 +88,17 @@ interface IndexedEntry {
   readonly text: string
 }
 
-/** 索引里一个会话文件的解析结果。 */
-interface IndexedSession {
-  /** 失效键：会话文件的 `mtime:size`。 */
-  readonly key: string
+/** 一个会话文件的扫描结果。 */
+interface ScannedSession {
   /** 会话标题；没有时为 undefined。 */
   readonly title?: string
   /** 事件文本条目，按文件顺序（seq 升序）。 */
-  readonly entries: readonly IndexedEntry[]
+  readonly entries: readonly ScannedEntry[]
   /** 坏行计数。 */
   readonly skippedLines: number
-  /** 文件读不了时的原因；此时 `entries` 为空。 */
+  /** 文件读不了时的原因；此时没有条目。 */
   readonly error?: string
 }
-
-/** 一个 home 的索引。 */
-interface HomeIndex {
-  /** 会话 id → 解析结果。 */
-  readonly sessions: Map<string, IndexedSession>
-  /** 累计解析文件次数。 */
-  parses: number
-  /** 累计复用缓存次数。 */
-  reuses: number
-}
-
-/** 进程内索引表；key 是 home 的绝对路径。 */
-const indexes = new Map<string, HomeIndex>()
 
 /**
  * 构造匹配函数。
@@ -172,89 +149,100 @@ function snippetOf(text: string, query: string, regex: boolean, maxLength: numbe
 }
 
 /**
- * 取一个 home 的索引；没有就建一个。
- * @param home - home 的绝对路径。
- * @returns 索引。
+ * 把事件类型映射成命中来源；只认三条消息事件。
+ * @param value - 事件类型。
+ * @returns 命中来源；不是消息事件时为 undefined。
  */
-function indexFor(home: string): HomeIndex {
-  const existing = indexes.get(home)
-  if (existing !== undefined) return existing
-  const created: HomeIndex = { sessions: new Map(), parses: 0, reuses: 0 }
-  indexes.set(home, created)
-  return created
-}
-
-/**
- * 读会话标题：只认会话 header 的 `session.title`。
- *
- * `<id>.meta.json` 旁路标题属于旧格式，不再读取、也不回落；标题的唯一来源是
- * 会话文件本身。
- * @param text - 会话文件全文（已读到）。
- * @returns 标题；没有时为 undefined。
- */
-function titleOf(text: string): string | undefined {
-  try {
-    const first = text.split('\n')[0]
-    const header = JSON.parse(first ?? '{}') as { session?: { title?: unknown } }
-    if (typeof header.session?.title === 'string' && header.session.title.trim() !== '') return header.session.title
-  } catch {
-    // 坏 header 由调用方的读取错误路径报告。
-  }
+function messageType(value: unknown): ScannedEntry['type'] | undefined {
+  if (value === 'user/message') return 'user'
+  if (value === 'assistant/message') return 'assistant'
+  if (value === 'tool/result') return 'tool'
   return undefined
 }
 
 /**
- * 把一个会话文件解析成索引条目。
- *
- * 这里是唯一读取会话正文的地方：文件读不了时只记 `error`；坏行只计数，不让
- * 整个 home 的搜索失败。
- * @param home - harness home。
- * @param sessionId - 会话 id。
- * @param key - 失效键（mtime/size）。
- * @returns 索引条目。
+ * 从行首前缀取事件类型，不解析整行。
+ * @param line - 一行 JSONL。
+ * @returns 类型名；前缀里没有完整类型名时为 undefined。
  */
-async function buildSession(home: string, sessionId: string, key: string): Promise<IndexedSession> {
-  const file = join(home, 'sessions', `${sessionId}.jsonl`)
-  let text: string
+function typeFromPrefix(line: string): string | undefined {
+  const prefix = line.length <= TYPE_PREFIX_LENGTH ? line : line.slice(0, TYPE_PREFIX_LENGTH)
+  const anchor = prefix.indexOf('"type":"')
+  if (anchor < 0) return undefined
+  const start = anchor + '"type":"'.length
+  const end = prefix.indexOf('"', start)
+  if (end < 0) return undefined
+  return prefix.slice(start, end)
+}
+
+/**
+ * 判断一行是否可以跳过解析。
+ *
+ * 类型前缀不是三条消息事件之一、且整行以 `}` 收尾（完整事件行）时返回 true；
+ * 前缀不认识或行看起来被截断时返回 false，交给 JSON.parse 决定是否计入坏行。
+ * @param line - 一行 JSONL。
+ * @returns 是否跳过解析。
+ */
+function skippableEventLine(line: string): boolean {
+  const type = typeFromPrefix(line)
+  if (type === undefined || messageType(type) !== undefined) return false
+  return line.endsWith('}')
+}
+
+/**
+ * 流式扫描一个会话文件。
+ *
+ * 第一行是 header，只取 `session.title`；之后每一行先按前缀判断，三条消息事件
+ * 才 JSON.parse，其余生命周期行直接跳过。空行不计坏行，解析失败的非空行计入
+ * `skippedLines` 并继续。文件读不了时丢弃已读条目，返回只带 `error` 的结果。
+ * @param file - 会话 JSONL 文件。
+ * @returns 标题、条目与坏行计数（或读取错误）。
+ */
+async function scanSession(file: string): Promise<ScannedSession> {
+  const entries: ScannedEntry[] = []
+  let title: string | undefined
+  let skippedLines = 0
+  let lineIndex = 0
+  const reader = createInterface({
+    input: createReadStream(file, { encoding: 'utf8' }),
+    crlfDelay: Infinity,
+  })
   try {
-    text = await readFile(file, 'utf8')
+    for await (const line of reader) {
+      const isHeader = lineIndex === 0
+      lineIndex += 1
+      if (line.trim().length === 0) continue
+      if (!isHeader && skippableEventLine(line)) continue
+      let event: StoredEvent
+      try {
+        event = JSON.parse(line) as StoredEvent
+      } catch {
+        // 坏 header 也按坏行计一次；事件行继续尝试。
+        skippedLines += 1
+        continue
+      }
+      if (isHeader) {
+        const header = event as { session?: { title?: unknown } }
+        if (typeof header.session?.title === 'string' && header.session.title.trim() !== '') {
+          title = header.session.title
+        }
+        continue
+      }
+      if (typeof event.type !== 'string' || typeof event.seq !== 'number') continue
+      const data = event.data as { content?: unknown } | undefined
+      if (data === undefined || typeof data.content !== 'string') continue
+      const type = messageType(event.type)
+      if (type === undefined) continue
+      entries.push({ seq: event.seq, type, text: data.content })
+    }
   } catch (error) {
     return Object.freeze({
-      key,
       entries: Object.freeze([]),
       skippedLines: 0,
       error: `cannot read session file: ${error instanceof Error ? error.message : String(error)}`,
     })
   }
-  const title = titleOf(text)
-  const entries: IndexedEntry[] = []
-  let skippedLines = 0
-  const lines = text.split('\n')
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]!
-    if (line.trim().length === 0) continue
-    let event: StoredEvent
-    try {
-      event = JSON.parse(line) as StoredEvent
-    } catch {
-      skippedLines += 1
-      continue
-    }
-    // 第一行是 header；坏 header 仍然算一行坏行，但事件行继续尝试。
-    if (index === 0) continue
-    if (typeof event.type !== 'string' || typeof event.seq !== 'number') continue
-    const data = event.data as { content?: unknown } | undefined
-    if (data === undefined || typeof data.content !== 'string') continue
-    const type = event.type === 'user/message'
-      ? 'user'
-      : event.type === 'assistant/message'
-        ? 'assistant'
-        : event.type === 'tool/result' ? 'tool' : undefined
-    if (type === undefined) continue
-    entries.push(Object.freeze({ seq: event.seq, type, text: data.content }))
-  }
   return Object.freeze({
-    key,
     ...(title === undefined ? {} : { title }),
     entries: Object.freeze(entries),
     skippedLines,
@@ -262,36 +250,10 @@ async function buildSession(home: string, sessionId: string, key: string): Promi
 }
 
 /**
- * 取（必要时重建）一个会话的索引条目。
- * @param index - home 索引。
- * @param home - harness home。
- * @param sessionId - 会话 id。
- * @param key - 当前的失效键。
- * @returns 索引条目。
- */
-async function indexedSession(
-  index: HomeIndex,
-  home: string,
-  sessionId: string,
-  key: string,
-): Promise<IndexedSession> {
-  const cached = index.sessions.get(sessionId)
-  if (cached !== undefined && cached.key === key) {
-    index.reuses += 1
-    return cached
-  }
-  const built = await buildSession(home, sessionId, key)
-  index.sessions.set(sessionId, built)
-  index.parses += 1
-  return built
-}
-
-/**
  * 搜索一个 home 下的全部会话。
  *
  * 会话按文件修改时间从新到旧；每个会话内标题命中排在事件命中之前，事件按
- * seq 升序。`limit` 是跨会话总命中上限，达到后停止扫描（也就不会再为后面的
- * 文件建索引）。索引按 `mtime + size` 失效，未变化的文件不会重新解析。
+ * seq 升序。`limit` 是跨会话总命中上限，达到后停止扫描（后面的文件不再读）。
  * @param home - harness home。
  * @param query - 非空查询文本。
  * @param options - 上限、单会话上限、snippet 长度与正则开关。
@@ -310,60 +272,48 @@ export async function searchSessions(
   if (!Number.isInteger(limit) || limit <= 0) throw new Error('search limit must be a positive integer')
   if (!Number.isInteger(perSession) || perSession <= 0) throw new Error('perSession must be a positive integer')
   const matches = matcher(query, regex)
-  const dir = join(home, 'sessions')
-  const root = resolve(home)
+  const dir = join(resolve(home), 'sessions')
   let names: string[]
   try {
     names = await readdir(dir)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      indexes.delete(root)
-      return Object.freeze([])
-    }
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return Object.freeze([])
     throw error
   }
-  const index = indexFor(root)
-  // 只做元数据扫描：判断哪些文件需要解析；正文只在失效时读。
-  const sessions: Array<{ id: string; updatedAt: number; key: string }> = []
-  const present = new Set<string>()
+  // 只做元数据扫描：排序与早停需要 mtime；正文由扫描器按需逐行读。
+  const sessions: Array<{ id: string; updatedAt: number }> = []
   for (const name of names) {
     if (!name.endsWith('.jsonl')) continue
     const id = name.slice(0, -'.jsonl'.length)
     try {
       const info = await stat(join(dir, name))
-      present.add(id)
-      const key = `${info.mtimeMs}:${info.size}`
-      sessions.push({ id, updatedAt: info.mtimeMs, key })
+      sessions.push({ id, updatedAt: info.mtimeMs })
     } catch {
       // 扫描期间被删除：跳过这一条即可。
     }
-  }
-  // 已经从目录消失的会话不再占内存。
-  for (const id of [...index.sessions.keys()]) {
-    if (!present.has(id)) index.sessions.delete(id)
   }
   sessions.sort((left, right) => right.updatedAt - left.updatedAt)
   const results: SessionSearchResult[] = []
   let total = 0
   for (const session of sessions) {
     if (total >= limit) break
-    const cached = await indexedSession(index, home, session.id, session.key)
-    if (cached.error !== undefined) {
+    const scanned = await scanSession(join(dir, `${session.id}.jsonl`))
+    if (scanned.error !== undefined) {
       results.push({
         sessionId: session.id,
         matches: [],
         updatedAt: session.updatedAt,
-        error: cached.error,
+        error: scanned.error,
       })
       continue
     }
-    const title = cached.title
+    const title = scanned.title
     const sessionMatches: SessionSearchMatch[] = []
-    const skippedLines = cached.skippedLines
+    const skippedLines = scanned.skippedLines
     if (title !== undefined && matches(title) && sessionMatches.length < perSession) {
       sessionMatches.push({ seq: -1, type: 'title', snippet: snippetOf(title, query, regex, snippetLength) })
     }
-    for (const entry of cached.entries) {
+    for (const entry of scanned.entries) {
       if (!matches(entry.text)) continue
       if (sessionMatches.length >= perSession || total + sessionMatches.length >= limit) break
       sessionMatches.push({ seq: entry.seq, type: entry.type, snippet: snippetOf(entry.text, query, regex, snippetLength) })
@@ -379,32 +329,4 @@ export async function searchSessions(
     })
   }
   return Object.freeze(results)
-}
-
-/**
- * 读一个 home 的内存索引统计。
- * @param home - harness home。
- * @returns 统计；没有索引时会话数为 0、计数为 0。
- */
-export function sessionIndexStats(home: string): SessionIndexStats {
-  const root = resolve(home)
-  const index = indexes.get(root)
-  return Object.freeze({
-    home: root,
-    sessions: index?.sessions.size ?? 0,
-    parses: index?.parses ?? 0,
-    reuses: index?.reuses ?? 0,
-  })
-}
-
-/**
- * 丢掉一个 home 的内存索引；省略 home 时清空全部。
- * @param home - 要清掉的 home；省略表示全部。
- */
-export function clearSessionIndex(home?: string): void {
-  if (home === undefined) {
-    indexes.clear()
-    return
-  }
-  indexes.delete(resolve(home))
 }

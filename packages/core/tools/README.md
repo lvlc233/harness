@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/tools` provides `ctx.tools`, a `ToolRegistry` that declares tools and executes batches of model-issued calls. A declaration carries the name, the description, the JSON Schema parameters the model sees, and an `execute(input, context)` function. `execute(calls, options)` runs those calls with a bounded worker pool — ten at a time by default — and returns one result per call, in input order, each with `callId`, `name`, `content`, `isError`, and optional `blocks` (text or existing image references). A single call's failure never rejects the batch: an unknown tool, unparsable arguments, a thrown error, or a tool that returns `isError: true` all become that call's error result. Only two things reject `execute()`: invalid options, and an abort signal that stops further calls from being scheduled. A scope can also `restrict({ allow, deny })` global tools for itself; `scopes` can be a chain and the nearest layer wins. Declarations can carry an optional `scope` key: `schemas(filter, scope)` and `execute(calls, { scope })` merge the global layer with that scope layer, with the scope winning on name collisions. A declaration can also be marked `deferred`, which keeps it out of `schemas()` until `activate(name)` releases it; activation is registry-wide and stack-shaped. The loop passes the agent id as the scope; the package still knows nothing about agents, records, or loops.
+`@new-harness/tools` provides `ctx.tools`, a `ToolRegistry` that declares tools and executes batches of model-issued calls. A declaration carries the name, the description, the JSON Schema parameters the model sees, and an `execute(input, context)` function. `execute(calls, options)` runs those calls with a bounded worker pool — ten at a time by default — and returns one result per call, in input order, each with `callId`, `name`, `content`, `isError`, and optional `blocks` (text or existing image references). A single call's failure never rejects the batch: an unknown tool, unparsable arguments, a thrown error, or a tool that returns `isError: true` all become that call's error result. Three things reject `execute()`: invalid options, an abort signal that stops further calls from being scheduled, and a throwing `onStart` callback. A scope can also `restrict({ allow, deny })` global tools for itself; `scopes` can be a chain and the nearest layer wins. Declarations can carry an optional `scope` key: `schemas(filter, scope)` and `execute(calls, { scope })` merge the global layer with that scope layer, with the scope winning on name collisions. A declaration can also be marked `deferred`, which keeps it out of `schemas()` until `activate(name)` releases it; activation is registry-wide and stack-shaped. The loop passes the agent id as the scope; the package still knows nothing about agents, records, or loops.
 
 ## Table of Contents
 
@@ -100,6 +100,17 @@ controller.abort() // pending rejects; calls already running decide for themselv
 ```
 
 Abort stops the pool from starting further calls and rejects the pending `execute()`. A tool that is already running is not interrupted by the registry — it only sees the same `signal` on `context.signal`, so a tool that wants to stop must listen to it. `maxParallelToolCalls` must be a positive integer; anything else throws before a single call runs.
+### Observe when a call starts
+
+```text
+await ctx.tools.execute(calls, {
+  onStart: (call) => {
+    // call: { callId, name, arguments } — the call is about to execute
+  },
+})
+```
+
+`onStart` runs after the arguments parsed, after scope resolution and after every guard passed, and immediately before `tool.execute()`; its return value is awaited. A call that names an unknown tool, whose arguments are not valid JSON, or that a guard blocks never triggers it, because such a call does not run. Throwing (or rejecting) from `onStart` fails the batch without executing that call; the loop uses this to flush the `tool/call` record event before tool bodies run.
 
 -----
 
@@ -127,10 +138,11 @@ invalid JSON arguments for tool "<name>": ...  -> isError, the batch continues
 tool "<name>" failed: <message>                -> isError, the batch continues
 tool returned { isError: true }                -> isError, the batch continues
 signal aborted while scheduling                -> execute() rejects
+onStart throws                                 -> execute() rejects, that call never runs
 maxParallelToolCalls not a positive integer    -> throws before any call runs
 ```
 
-There is exactly one path from a call to a thrown `execute()`: the abort check a worker performs before scheduling its next call, which throws `signal.reason` or `new Error('tool execution aborted')` when the signal has no reason. A tool's own rejection, a JSON parse failure, and a missing name are all normal data.
+Two things throw out of `execute()`: the abort check a worker performs before scheduling its next call (which throws `signal.reason` or `new Error('tool execution aborted')` when the signal has no reason), and a throwing `onStart`. A tool's own rejection, a JSON parse failure, and a missing name are all normal data.
 
 ### Cancellation
 

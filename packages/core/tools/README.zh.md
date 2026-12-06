@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/tools` 提供 `ctx.tools`：一个声明工具、并执行模型给出的一批调用的 `ToolRegistry`。一条声明包含名字、说明、模型看到的 JSON Schema 参数，以及 `execute(input, context)` 函数。`execute(calls, options)` 用有界 worker 池跑这些调用——默认同时十条——按输入顺序为每条调用返回一条结果，各带 `callId`、`name`、`content`、`isError` 与可选的 `blocks`（文本或已存在的图片引用）。单条调用失败从不拒绝整批：未知工具、参数无法解析、工具抛错，或工具返回 `isError: true`，都变成那一条的错误结果。只有两种情况会拒绝 `execute()`：选项不合法，以及取消信号让后续调用不再被调度。某个 scope 还可以用 `restrict({ allow, deny })` 为自己限制全局工具；`scopes` 可以是链，离得最近的层生效。声明可以带可选的 `scope` key：`schemas(filter, scope)` 与 `execute(calls, { scope })` 把全局层与该 scope 层合并，重名时 scope 层生效。声明还可以标成 `deferred`，让它默认不进 `schemas()`，直到 `activate(name)` 放出；激活是注册表级、栈式的。loop 把 agent id 当作 scope；本包仍然不认识 agent、record 或 loop。
+`@new-harness/tools` 提供 `ctx.tools`：一个声明工具、并执行模型给出的一批调用的 `ToolRegistry`。一条声明包含名字、说明、模型看到的 JSON Schema 参数，以及 `execute(input, context)` 函数。`execute(calls, options)` 用有界 worker 池跑这些调用——默认同时十条——按输入顺序为每条调用返回一条结果，各带 `callId`、`name`、`content`、`isError` 与可选的 `blocks`（文本或已存在的图片引用）。单条调用失败从不拒绝整批：未知工具、参数无法解析、工具抛错，或工具返回 `isError: true`，都变成那一条的错误结果。有三种情况会拒绝 `execute()`：选项不合法、取消信号让后续调用不再被调度，以及 `onStart` 回调抛错。某个 scope 还可以用 `restrict({ allow, deny })` 为自己限制全局工具；`scopes` 可以是链，离得最近的层生效。声明可以带可选的 `scope` key：`schemas(filter, scope)` 与 `execute(calls, { scope })` 把全局层与该 scope 层合并，重名时 scope 层生效。声明还可以标成 `deferred`，让它默认不进 `schemas()`，直到 `activate(name)` 放出；激活是注册表级、栈式的。loop 把 agent id 当作 scope；本包仍然不认识 agent、record 或 loop。
 
 ## 目录
 
@@ -100,6 +100,17 @@ controller.abort() // pending rejects; calls already running decide for themselv
 ```
 
 abort 让池不再启动后续调用，并以拒绝结束挂起的 `execute()`。已经在跑的工具不会被注册表打断——它只在 `context.signal` 上看到同一个信号，想停下来的工具必须自己监听。`maxParallelToolCalls` 必须是正整数，其他值在第一条调用开跑之前就抛错。
+### 观察一次调用开始
+
+```text
+await ctx.tools.execute(calls, {
+  onStart: (call) => {
+    // call: { callId, name, arguments } —— 这条调用即将执行
+  },
+})
+```
+
+`onStart` 在参数解析之后、scope 判定之后、所有 guard 都通过之后，紧挨着 `tool.execute()` 之前运行，返回值会被 await。未知工具、参数不是合法 JSON、被 guard 拦下的调用都不会触发它——这些调用本来就不执行。`onStart` 抛错（或拒绝）会让整批失败且不执行该调用；loop 用它把 `tool/call` 记录在工具正文运行之前落盘。
 
 -----
 
@@ -127,10 +138,11 @@ invalid JSON arguments for tool "<name>": ...  -> isError, the batch continues
 tool "<name>" failed: <message>                -> isError, the batch continues
 tool returned { isError: true }                -> isError, the batch continues
 signal aborted while scheduling                -> execute() rejects
+onStart throws                                 -> execute() rejects, that call never runs
 maxParallelToolCalls not a positive integer    -> throws before any call runs
 ```
 
-从一次调用到 `execute()` 抛错只有一条路径：worker 在调度下一条调用之前的 abort 检查，信号有 reason 就抛 `signal.reason`，否则抛 `new Error('tool execution aborted')`。工具自身的拒绝、JSON 解析失败与工具名缺失都只是普通数据。
+`execute()` 只有两条抛出路径：worker 在调度下一条调用之前的 abort 检查（信号有 reason 就抛 `signal.reason`，否则抛 `new Error('tool execution aborted')`），以及 `onStart` 抛错。工具自身的拒绝、JSON 解析失败与工具名缺失都只是普通数据。
 
 ### 取消
 
@@ -150,7 +162,7 @@ maxParallelToolCalls not a positive integer    -> throws before any call runs
 |---|---|
 | [`src/index.ts`](src/index.ts) | `ToolRegistry`：`declare()`、`schemas()`、worker 池版 `execute()`、错误归一化，以及 `ctx.tools` 增强 |
 | [`src/types.ts`](src/types.ts) | `ToolDefinition`、`ToolResult`、`ToolResultBlock`、`ToolExecutionContext`、`ToolCallResult`、`DeclareOptions`、`ExecuteOptions`、`ToolExecution` |
-| [`tests/tools.spec.ts`](tests/tools.spec.ts) | 行为契约：声明、schema 表面、顺序、错误路径、并发上限、abort、scope、guard 与 deferred 激活 |
+| [`tests/tools.spec.ts`](tests/tools.spec.ts) | 行为契约：声明、schema 表面、顺序、错误路径、并发上限、abort、onStart、scope、guard 与 deferred 激活 |
 
 </details>
 

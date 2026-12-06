@@ -71,7 +71,6 @@ async function writeSessionFile(
     version: 2,
     recordId: sessionId,
     meta: {},
-    hidden: [],
     session: {
       createdAt: Date.now(),
       provider: 'deepseek',
@@ -93,7 +92,7 @@ function sideEffectCommand(file: string): string {
   return `node -e "require('fs').writeFileSync('${file}','x')"`
 }
 
-test('恢复时把悬空的工具调用补成 TOOL_OUTCOME_UNKNOWN 结果，且不执行工具、不重复追加', async () => {
+test('恢复按 tool/call 区分悬空调用：有 tool/call 记 TOOL_OUTCOME_UNKNOWN，没有记 TOOL_NOT_STARTED', async () => {
   const home = await mkdtemp(join(tmpdir(), 'harness-checkpoint-home-'))
   const cwd = await mkdtemp(join(tmpdir(), 'harness-checkpoint-cwd-'))
   const sessionId = 'session-checkpoint-dangling'
@@ -105,11 +104,14 @@ test('恢复时把悬空的工具调用补成 TOOL_OUTCOME_UNKNOWN 结果，且�
           content: '',
           toolCalls: [
             { callId: 'call-done', name: 'run_command', arguments: JSON.stringify({ command: sideEffectCommand('done-side-effect.txt') }) },
-            { callId: 'call-dangling', name: 'run_command', arguments: JSON.stringify({ command: sideEffectCommand('dangling-side-effect.txt') }) },
+            { callId: 'call-started', name: 'run_command', arguments: JSON.stringify({ command: sideEffectCommand('started-side-effect.txt') }) },
+            { callId: 'call-not-started', name: 'run_command', arguments: JSON.stringify({ command: sideEffectCommand('not-started-side-effect.txt') }) },
           ],
         },
       },
       { type: 'tool/result', data: { callId: 'call-done', content: 'exit 0', isError: false } },
+      // call-started 已经开始（tool/call 落盘），但没有结果；call-not-started 连开始都没有。
+      { type: 'tool/call', data: { callId: 'call-started', name: 'run_command' } },
     ])
 
     const first = await createHarness({ cwd, home, sessionId, ...LIGHT_OPTIONS })
@@ -118,24 +120,37 @@ test('恢复时把悬空的工具调用补成 TOOL_OUTCOME_UNKNOWN 结果，且�
     try {
       const events = first.record.events()
       eventCountAfterFirstOpen = events.length
-      const repairs = toolResults(events).filter((result) => result.callId === 'call-dangling')
-      assert.equal(repairs.length, 1, '悬空调用应当恰好补一条 tool/result')
-      assert.equal(repairs[0].isError, true)
-      assert.ok(repairs[0].content.startsWith('TOOL_OUTCOME_UNKNOWN:'), '修复结果必须以 TOOL_OUTCOME_UNKNOWN: 开头')
+      const started = toolResults(events).filter((result) => result.callId === 'call-started')
+      assert.equal(started.length, 1, '已开始的调用应当恰好补一条 tool/result')
+      assert.equal(started[0].isError, true)
+      assert.ok(started[0].content.startsWith('TOOL_OUTCOME_UNKNOWN:'), '已开始的调用必须以 TOOL_OUTCOME_UNKNOWN: 开头')
+
+      const notStarted = toolResults(events).filter((result) => result.callId === 'call-not-started')
+      assert.equal(notStarted.length, 1, '未开始的调用应当恰好补一条 tool/result')
+      assert.equal(notStarted[0].isError, true)
+      assert.ok(notStarted[0].content.startsWith('TOOL_NOT_STARTED:'), '未开始的调用必须以 TOOL_NOT_STARTED: 开头')
 
       const completed = toolResults(events).filter((result) => result.callId === 'call-done')
       assert.equal(completed.length, 1, '已有结果的调用不能被追加第二条结果')
 
       const messages = first.record.deriveMessages()
-      const last = messages.at(-1) as Message | undefined
-      assert.ok(last, 'deriveMessages 不应为空')
-      assert.equal(last.role, 'tool')
-      if (last.role !== 'tool') throw new Error('unreachable')
-      assert.equal(last.callId, 'call-dangling')
-      assert.ok(last.content.startsWith('TOOL_OUTCOME_UNKNOWN:'))
-      assert.equal(last.isError, true)
+      const startedMessage = messages.find(
+        (message) => message.role === 'tool' && message.callId === 'call-started',
+      ) as Message | undefined
+      assert.ok(startedMessage, 'deriveMessages 必须包含已开始调用的修复结果')
+      if (startedMessage?.role !== 'tool') throw new Error('unreachable')
+      assert.ok(startedMessage.content.startsWith('TOOL_OUTCOME_UNKNOWN:'))
+      assert.equal(startedMessage.isError, true)
+      const notStartedMessage = messages.find(
+        (message) => message.role === 'tool' && message.callId === 'call-not-started',
+      ) as Message | undefined
+      assert.ok(notStartedMessage, 'deriveMessages 必须包含未开始调用的修复结果')
+      if (notStartedMessage?.role !== 'tool') throw new Error('unreachable')
+      assert.ok(notStartedMessage.content.startsWith('TOOL_NOT_STARTED:'))
+      assert.equal(notStartedMessage.isError, true)
 
-      assert.equal(existsSync(join(cwd, 'dangling-side-effect.txt')), false, '恢复不能执行悬空工具')
+      assert.equal(existsSync(join(cwd, 'started-side-effect.txt')), false, '恢复不能执行已开始的工具')
+      assert.equal(existsSync(join(cwd, 'not-started-side-effect.txt')), false, '恢复不能执行未开始的工具')
       assert.equal(existsSync(join(cwd, 'done-side-effect.txt')), false, '恢复不能重放已完成工具')
     } finally {
       await first.dispose()
@@ -145,16 +160,22 @@ test('恢复时把悬空的工具调用补成 TOOL_OUTCOME_UNKNOWN 结果，且�
     const diskRepairs = diskAfterFirstOpen
       .filter((line) => line.type === 'tool/result')
       .map((line) => line.data as ToolResultData)
-      .filter((result) => result.callId === 'call-dangling')
-    assert.equal(diskRepairs.length, 1, '修复必须落盘')
-    assert.ok(diskRepairs[0].content.startsWith('TOOL_OUTCOME_UNKNOWN:'))
+    assert.equal(diskRepairs.filter((result) => result.callId === 'call-started').length, 1, '已开始的修复必须落盘')
+    assert.ok(
+      diskRepairs.find((result) => result.callId === 'call-started')?.content.startsWith('TOOL_OUTCOME_UNKNOWN:'),
+    )
+    assert.equal(diskRepairs.filter((result) => result.callId === 'call-not-started').length, 1, '未开始的修复必须落盘')
+    assert.ok(
+      diskRepairs.find((result) => result.callId === 'call-not-started')?.content.startsWith('TOOL_NOT_STARTED:'),
+    )
     assert.equal(diskAfterFirstOpen.length, eventCountAfterFirstOpen + 1, '文件应当是 header + 全部事件')
 
     const second = await createHarness({ cwd, home, sessionId, ...LIGHT_OPTIONS })
     try {
       const events = second.record.events()
       assert.equal(events.length, eventCountAfterFirstOpen, '再次打开不允许重复追加修复事件')
-      assert.equal(toolResults(events).filter((result) => result.callId === 'call-dangling').length, 1)
+      assert.equal(toolResults(events).filter((result) => result.callId === 'call-started').length, 1)
+      assert.equal(toolResults(events).filter((result) => result.callId === 'call-not-started').length, 1)
       assert.equal(toolResults(events).filter((result) => result.callId === 'call-done').length, 1)
     } finally {
       await second.dispose()
@@ -275,6 +296,7 @@ test('正常工具轮没有 checkpoint/failed、没有额外 tool/result，事�
           'request/snapshot',
           'assistant/attempt',
           'assistant/message',
+          'tool/call',
           'tool/result',
           'step/end',
           'step/start',

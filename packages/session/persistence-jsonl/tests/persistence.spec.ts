@@ -151,7 +151,7 @@ test('7) fork 复制到轮次边界并写新标题', async () => {
 test('8) 非当前格式版本直接失败，不迁移也不读旧旁路文件', async () => {
   const home = await mkdtemp(join(tmpdir(), 'harness-version-'))
   await mkdir(join(home, 'sessions'), { recursive: true })
-  const header = { format: 'new-harness.session', version: 1, recordId: 'legacy', meta: {}, hidden: [] }
+  const header = { format: 'new-harness.session', version: 1, recordId: 'legacy', meta: {} }
   const event = { seq: 0, time: Date.now(), type: 'user/message', data: { content: 'old' } }
   const metaFile = join(home, 'sessions', 'legacy.meta.json')
   const metaText = JSON.stringify({ title: 'Legacy', preset: 'locked' })
