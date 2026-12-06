@@ -63,7 +63,6 @@ await harness.dispose()
 - `generation`——显式 `{ reasoningEffort?, maxTokens?, temperature?, stop? }`，作为 loop 的 `controls` 传下去；`prepareCall()` 把它垫在 `llm.json` provider 默认与模型元数据之上。`stop` 没有默认层，只有调用方设了才传；
 - `apiKey`——传给 DeepSeek，默认读 `DEEPSEEK_API_KEY`；
 - `openaiApiKey`、`openaiBaseUrl`、`anthropicApiKey`——内置 provider 的显式密钥与端点；优先于环境变量和 `llm.json`；
-- `retries`——首个流事件前的重试次数，默认 `0`；
 - `sessionId`——打开该会话（不存在时新建，除非同时设了 `resume`）；
 - `resume`——没有 `sessionId` 时恢复最近会话；
 - `systemPrompt`——替换默认 system section；
@@ -78,7 +77,7 @@ await harness.dispose()
 - `sessionTools`——注册 `session_search`/`session_list`，默认 `true`；
 - `guard`——安装在注册表上的 `ToolGuard`（只读工具、allow/deny）；
 - `maxHistoryChars`——历史压缩预算，默认 `24_000`；
-- `budget`——会话 token 预算 `{ maxInputTokens?, maxOutputTokens?, maxTotalTokens }`（`maxTotalTokens` 必填）。会话累计语义：所有已记录的 `assistant/message` / `assistant/attempt` usage 都计入，resume 时按 record 重建累计，只有严格大于上限才失败。显式传入会写回会话头；省略则沿用会话头里的旧预算。越过上限的轮以 `budget exceeded: <分量> <used>/<limit>` 失败，不再发请求或执行工具；
+- `budget`——会话 token 预算 `{ maxInputTokens?, maxOutputTokens?, maxTotalTokens }`（`maxTotalTokens` 必填）。会话累计语义：所有已记录的 `assistant/attempt` usage 都计入（成功、失败、取消的尝试一样算），resume 时按 record 重建累计，只有严格大于上限才失败。显式传入会写回会话头；省略则沿用会话头里的旧预算。越过上限的轮以 `budget exceeded: <分量> <used>/<limit>` 失败，不再发请求或执行工具；
 - `compaction`——`basic`（默认）或 `summary`（一次模型调用摘要旧前缀）；
 - `telemetry`——把本地遥测追加到 `<home>/telemetry.jsonl`，默认 `false`；
 - `subagents`——挂 `delegate` 与 subagent 运行时，默认 `true`；

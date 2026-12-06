@@ -15,7 +15,8 @@ import type { RecordId } from '@new-harness/record'
  * 会话 token 预算上限；形状与会话头里的 `SessionBudget` 一致。
  *
  * `maxTotalTokens` 必填；分项上限省略表示不单独限制。判断语义是会话累计：
- * 从会话开头所有已记录 usage 累加（包括失败尝试带的 usage）。
+ * 从会话开头所有已记录的 `assistant/attempt.usage` 累加（失败与取消的尝试同样
+ * 计入）。
  */
 export interface LoopBudgetLimits {
   /** 输入 token 上限。 */
@@ -29,9 +30,9 @@ export interface LoopBudgetLimits {
 /**
  * loop 运行期的预算状态：上限 + 已用累计。
  *
- * 组装层创建并持有同一个对象，循环每轮重读；loop 在每次模型调用拿到 usage 后
- * 原地累加 `used`。`used` 由组装层在 resume 时按 record 里已记录的 usage 重建，
- * 所以重启后累计不会丢。
+ * 组装层创建并持有同一个对象，循环每轮重读；loop 在每次真实 provider 调用结束
+ * 时按 `assistant/attempt.usage` 原地累加 `used`。`used` 由组装层在 resume 时按
+ * record 里已记录的 attempt usage 重建，所以重启后累计不会丢。
  */
 export interface LoopBudgetState {
   /** 生效的上限；未设置预算时省略。 */
@@ -117,8 +118,9 @@ export interface LoopBinding {
    * 会话级 token 预算状态；省略表示不设预算（行为与旧版一致）。
    *
    * 组装层持有该对象：`limits` 可被运行时更新（下一条检查生效），`used` 由 loop
-   * 累加。loop 在每步请求前检查一次，并在每次模型调用拿到 usage 后累加再检查；
-   * 超限时当前轮以 `budget exceeded: …` 失败，不再发下一步请求或执行工具。
+   * 累加。loop 在每步请求前检查一次，并在每次真实 provider 调用结束后按 attempt
+   * 的 usage 累加再检查；超限时当前轮以 `budget exceeded: …` 失败，不再发下一步
+   * 请求或执行工具。
    */
   readonly budget?: LoopBudgetState
   /** 额外的父 scope key，从远到近；用于子 agent 继承父工具。 */

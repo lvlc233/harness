@@ -83,7 +83,7 @@ EvalReport { dir, ok, cases: CaseResult[] }
 
 校验：对录制事件跑 `buildReplay()`。除一项外，任何失败的 check 都变成 `structure: <check id>: <detail>` 失败项，用例到此为止——不组 harness、不调用模型。录制带 `request/header` + `request/snapshot` 时，`request/rebuild` 必须通过；手写夹具通常两者都没有，这时跳过 `request/rebuild`——它是会话回放的契约，不是用例结构的前提；seq、工具配对、轮次闭合与可读性仍然生效。
 
-计划：`planRecording()` 抽出用户输入（`turn/start.input`）、每次模型调用要回放的一条回复（`assistant/message.content` + `toolCalls`，含 `usage`）、按序的工具调用，以及 `callId → tool/result` 映射。
+计划：`planRecording()` 抽出用户输入（`turn/start.input`）、每次模型调用要回放的一条回复（`assistant/message.content` + `toolCalls`）、这次调用的 token 用量（取它的 `assistant/attempt`，按调用顺序与回复配对）、按序的工具调用，以及 `callId → tool/result` 映射。
 
 执行：用例会拿到临时 `home` 与 `cwd`（结束后都删除；测试里可用 `RunCaseOptions.home`/`.cwd` 固定它们来断言副作用）。最小 `ResolvedProfile` 只加载 `@new-harness/bundle-core`，所以工具表面初始为空。脚本化 provider 在工厂闭包外累计调用序号，因为注册表每次调用都重新构建 provider：第 N 次调用要么注入声明的故障，要么按录制回复 N 产出 `text-delta` + `tool-call` + `done`；录制不够用时抛错，而不是编一个回复。夹具里的每个工具名都声明在 agent 的 scoped 工具视图上，executor 不做任何真实动作：按「工具名 + 解析后的参数」（稳定 JSON 比较，退回同名第一条未消费调用）匹配录制里的调用，返回录制的 `content`/`isError`；没有录制结果时返回 `isError` 结果。
 
@@ -94,7 +94,7 @@ EvalReport { dir, ok, cases: CaseResult[] }
 - [`@new-harness/session-replay`](../../session/replay/README.zh.md) —— `buildReplay()`，本包复用的结构校验。
 - [`@new-harness/base`](../../bundle/base/README.zh.md) —— `createHarness()` 与 `llmFactory` 注入点。
 - [`@new-harness/bundle-core`](../../bundle/core/README.zh.md) —— 评测用例唯一加载的 bundle。
-- [`@new-harness/loop`](../../agent/loop/README.zh.md) —— provider 失败时写 `assistant/attempt` 与 `turn/end`；故障断言依赖这条路径。
+- [`@new-harness/loop`](../../agent/loop/README.zh.md) —— 每次真实 provider 调用写一条 `assistant/attempt`，并写 `turn/end`；故障断言与录制用量都依赖它。
 - [`@new-harness/cli`](../../../apps/cli/README.zh.md) —— `eval run` 命令。
 
 ## Model Experience

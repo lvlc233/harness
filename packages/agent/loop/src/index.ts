@@ -29,7 +29,7 @@ import type { ImageAttachmentRef } from '@new-harness/attachment'
 import type { CallId, Record as RecordLog, RecordId } from '@new-harness/record'
 import { repairDanglingToolCalls } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
-import type { FinishReason, LlmCallControls, LlmFailureCode, LlmUsage } from '@new-harness/llm'
+import type { FinishReason, LlmAttemptReport, LlmCallControls, LlmFailureCode } from '@new-harness/llm'
 import { buildRequest, requestHeader, requestSnapshotEvent } from './request.ts'
 import type { LoopBinding, LoopBudgetState, ModelSelection } from './types.ts'
 
@@ -84,7 +84,7 @@ function isAbort(error: unknown): boolean {
 }
 
 /**
- * 把捕获的错误压成与 `assistant/attempt.error` 同形的单行文本。
+ * 把捕获的错误压成与 `step/end.error` 同形的单行文本。
  * @param error - 捕获到的错误。
  * @returns 有稳定码时是 `<CODE>: <message>`，否则是原始说明。
  */
@@ -261,9 +261,9 @@ function budgetFailure(state: LoopBudgetState): string | undefined {
 }
 
 /**
- * 把一次模型调用的 usage 累加进预算状态；没有 usage 时什么都不做（不猜）。
+ * 把一次真实 provider 调用的 usage 累加进预算状态；没有 usage 时什么都不做（不猜）。
  * @param state - 预算状态。
- * @param usage - provider 返回的用量；可能缺失。
+ * @param usage - 这次尝试的用量；可能缺失。
  */
 function addBudgetUsage(state: LoopBudgetState | undefined, usage: { inputTokens: number; outputTokens: number } | undefined): void {
   if (state === undefined || usage === undefined) return
@@ -767,81 +767,59 @@ class LoopDriver implements AgentDriver {
       // blocks 写进日志；字节不进 record。
       const images: ImageAttachmentRef[] = []
       let finishReason: FinishReason | undefined
-      let usage: LlmUsage | undefined
-      // 终止事件已经写过 assistant/attempt 时置位，避免再记第二条。
-      let attemptRecorded = false
-      try {
-        for await (const event of this.#ctx.llm.streamResolved(request, { signal: controller.signal })) {
-          if (event.type === 'text-delta') {
-            parts.push(event.text)
-            this.#ctx.emit('loop/delta', agent, event.text)
-          } else if (event.type === 'tool-call') {
-            requested.push({ callId: event.callId, name: event.name, arguments: event.arguments })
-          } else if (event.type === 'image') {
-            const attachments = this.#ctx.get('attachments')
-            if (attachments === undefined) {
-              throw new Error(
-                'assistant message contains an image but no attachment service is mounted (ctx.attachments); '
-                  + 'mount an attachment provider such as @new-harness/attachment-local',
-              )
-            }
-            images.push(await attachments.put({ mediaType: event.mediaType, data: event.data }))
-          } else if (event.type === 'done') {
-            finishReason = event.finishReason
-            usage = event.usage
-          } else {
-            // 终止事件是 error 或 aborted：先把它记进 record，再用带 failure
-            // 的 LlmError 交给外层收尾。终止事件带的 usage 一并落盘——失败
-            // 不代表没花 token，pricing 要靠它计入这次调用；预算也照样累加。
-            const outcome = event.type === 'aborted' ? 'cancelled' : 'failed'
-            addBudgetUsage(binding.budget, event.usage)
-            record.append('assistant/attempt', {
-              step,
-              outcome,
-              error: `${event.code}: ${event.message}`,
-              ...(event.usage === undefined ? {} : { usage: event.usage }),
-            })
-            attemptRecorded = true
-            throw new LlmError(
-              'LLM_PROVIDER_FAILED',
-              `llm provider "${binding.route.provider}" ended with ${event.type}: ${event.message}`,
-              { code: event.code, message: event.message },
+      // 每次真实 provider 调用都写一条 attempt：成功、失败、取消都记，编号与
+      // 真实路由取报告；预算也在这里按真实调用累加，失败尝试同样花了 token。
+      const onAttempt = (report: LlmAttemptReport): void => {
+        addBudgetUsage(binding.budget, report.usage)
+        record.append('assistant/attempt', {
+          step,
+          attempt: report.attempt,
+          provider: report.provider,
+          model: report.model,
+          outcome: report.outcome,
+          ...(report.error === undefined ? {} : { error: `${report.error.code}: ${report.error.message}` }),
+          ...(report.usage === undefined ? {} : { usage: report.usage }),
+        })
+      }
+      for await (const event of this.#ctx.llm.streamResolved(request, { signal: controller.signal, onAttempt })) {
+        if (event.type === 'text-delta') {
+          parts.push(event.text)
+          this.#ctx.emit('loop/delta', agent, event.text)
+        } else if (event.type === 'tool-call') {
+          requested.push({ callId: event.callId, name: event.name, arguments: event.arguments })
+        } else if (event.type === 'image') {
+          const attachments = this.#ctx.get('attachments')
+          if (attachments === undefined) {
+            throw new Error(
+              'assistant message contains an image but no attachment service is mounted (ctx.attachments); '
+                + 'mount an attachment provider such as @new-harness/attachment-local',
             )
           }
+          images.push(await attachments.put({ mediaType: event.mediaType, data: event.data }))
+        } else if (event.type === 'done') {
+          finishReason = event.finishReason
+        } else {
+          // 终止事件是 error 或 aborted：attempt 已由 onAttempt 记过（一次真实
+          // 调用只记一条），这里只用带 failure 的 LlmError 交给外层收尾。
+          throw new LlmError(
+            'LLM_PROVIDER_FAILED',
+            `llm provider "${binding.route.provider}" ended with ${event.type}: ${event.message}`,
+            { code: event.code, message: event.message },
+          )
         }
-      } catch (error) {
-        if (!attemptRecorded) {
-          record.append('assistant/attempt', {
-            step,
-            outcome: isAbort(error) ? 'cancelled' : 'failed',
-            error: failureTextOf(error),
-          })
-        }
-        throw error
       }
       // 注册表保证流以终止事件结束，因此走到这里一定有 done；保留兜底只为类型收窄。
       if (finishReason === undefined) throw new Error('llm stream ended without a done event')
-      // 预算：先累加这次调用的 usage（没有 usage 就不猜），再判断是否超限。
-      // 超限时把这次调用记成失败的 assistant/attempt（usage 照样落盘），并让本轮
-      // 以预算错误失败：不写 assistant/message、不执行工具、不发下一步请求。
+      // 预算：usage 已在 onAttempt 里按真实调用累加，这里只判断是否超限。超限时
+      // 本轮以预算错误失败：不写 assistant/message、不执行工具、不发下一步请求。
       if (binding.budget !== undefined) {
-        addBudgetUsage(binding.budget, usage)
         const exceeded = budgetFailure(binding.budget)
-        if (exceeded !== undefined) {
-          record.append('assistant/attempt', {
-            step,
-            outcome: 'failed',
-            error: exceeded,
-            ...(usage === undefined ? {} : { usage }),
-          })
-          throw new Error(exceeded)
-        }
+        if (exceeded !== undefined) throw new Error(exceeded)
       }
       const reply = {
         text: parts.join(''),
         toolCalls: requested,
         finishReason,
-        ...(usage === undefined ? {} : { usage }),
       }
       // assistant 的 blocks 与 tool/result 同形：文本块（有正文时）+ 图片引用。
       // 后续请求里适配器把 assistant 图片块映射成 `[image <id>]` 占位。
@@ -854,22 +832,16 @@ class LoopDriver implements AgentDriver {
       if (reply.toolCalls.length === 0) {
         record.append('assistant/message', {
           content: reply.text,
-          ...(usage === undefined ? {} : { usage }),
           ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
         })
         record.append('step/end', { index: step, toolCalls: 0 })
         return true
       }
       // 单次推理不声明工具面：模型仍然请求工具时失败关闭，不执行工具，也不写
-      // 一条没有配对结果的 assistant/message（否则下一轮历史非法）。
+      // 一条没有配对结果的 assistant/message（否则下一轮历史非法）。这次失败的
+      // 是这一步的组织方式，不是 provider 调用——attempt 已由 onAttempt 记过。
       if (!allowTools) {
         const error = `agent mode "${binding.mode.id}" organization single does not allow tool calls`
-        record.append('assistant/attempt', {
-          step,
-          outcome: 'failed',
-          error,
-          ...(usage === undefined ? {} : { usage }),
-        })
         record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error })
         throw new Error(error)
       }
@@ -881,7 +853,6 @@ class LoopDriver implements AgentDriver {
       record.append('assistant/message', {
         content: reply.text,
         toolCalls,
-        ...(usage === undefined ? {} : { usage }),
         ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
       })
       // 屏障 2：带 tool calls 的 assistant 已记录；必须在任何顶层工具正文运行
@@ -918,10 +889,10 @@ class LoopDriver implements AgentDriver {
       record.append('step/end', { index: step, toolCalls: reply.toolCalls.length })
       return false
     } catch (error) {
-      // 请求构造阶段的失败没有模型尝试：补一条失败终态再上抛；已经写出
-      // header/snapshot 的失败由 assistant/attempt 记录，不在这里重复。
-      // 检查点失败是例外：request/header 可能已写，但没有模型尝试，也要补
-      // step/end（屏障 2 时 assistant/message 已写，同样需要失败终态）。
+      // 请求构造阶段的失败没有真实 provider 调用，因此没有 attempt：补一条
+      // step/end 失败终态再上抛。模型调用自身的失败已由 onAttempt 记过，不在
+      // 这里重复；检查点失败是例外，request/header 可能已写但没有模型尝试，
+      // 也要补 step/end（屏障 2 时 assistant/message 已写，同样需要失败终态）。
       if (!requestRecorded || error instanceof CheckpointFailure) {
         record.append('step/end', {
           index: step,

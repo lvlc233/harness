@@ -1,5 +1,5 @@
 ---
-description: "`ctx.agentLoop` 驱动工厂：把绑定的 Agent 模式组织方式（single / tool-loop / sequence）执行进绑定 record——section 组装、每步一次模型调用、工具执行、为未应答调用补 `isError` 结果、每条失败或取消的模型流只记一条 `assistant/attempt`，以及每步一条让模型可见请求可从日志重建的 `request/snapshot`。"
+description: "`ctx.agentLoop` 驱动工厂：把绑定的 Agent 模式组织方式（single / tool-loop / sequence）执行进绑定 record——section 组装、每步一次模型调用、工具执行、为未应答调用补 `isError` 结果、每次真实 provider 调用一条 `assistant/attempt`（成功也记），以及每步一条让模型可见请求可从日志重建的 `request/snapshot`。"
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后按模式的组织方式推进——`single` 只发一次不声明工具面的模型请求；`tool-loop` 组装材料、调模型，回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型；`sequence` 按声明的阶段顺序组合这两者。`single` 下模型仍然请求工具就失败关闭；超过 `maxSteps`（默认 8）还没结束则以失败收场。模型流按事件消费：`text-delta` 与 `tool-call` 拼出回复，`done` 完成这一步，`error`/`aborted` 终止它——loop 只写一条带稳定码的 `assistant/attempt`（例如 `PROVIDER_ERROR: …` 或 `ABORTED: …`），再抛出保留 `failure` 的 `LlmError`。每一步的请求只在一个地方构造（`src/request.ts`）：从 record 派生历史、可选压缩、context 组装、`prepareCall()`，最后拼 system 消息。从这同一份请求压出两个同源事件：`request/header` 带模型路由、生效的生成参数与这一步实际声明的工具名；`request/snapshot` 只带 record 派生不出来的输入——最终 system 文本、本步注入、配置了压缩时的压缩器输出、完整工具 schema，以及组装出的 sections/variables——加上这些内容的 canonical sha1。历史消息不进快照：它们每步都由 record 重新派生。`replayRequests()` 把一条 record 的事件读回成每步一条 `{ step, hash, snapshot, request }`：用 record 派生的历史、快照输入，以及 header 里的路由与生成参数把请求重建出来，所以「模型看到什么」可以拿日志核对，而不是只能信。llm 层保持纯粹：它只收 `ChatRequest`，不知道 session 的存在。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包只负责执行一种组织方式、并按模式反应——不递归、没有子 agent、不重试——压缩策略由绑定提供——要改变能力怎么组织就写另一个模式，而不是另写一个 driver。绑定还可以带一个可变的 `selection`（provider / 模型 / 会话级推理力度）：loop 在**每次请求**构造前重读它，所以切换从下一次请求生效，正在流式执行的请求保持启动时的选择。
+`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后按模式的组织方式推进——`single` 只发一次不声明工具面的模型请求；`tool-loop` 组装材料、调模型，回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型；`sequence` 按声明的阶段顺序组合这两者。`single` 下模型仍然请求工具就失败关闭；超过 `maxSteps`（默认 8）还没结束则以失败收场。模型流按事件消费：`text-delta` 与 `tool-call` 拼出回复，`done` 完成这一步，`error`/`aborted` 终止它——每次真实 provider 尝试（成功、失败或取消）写一条带真实路由、结局与 usage 的 `assistant/attempt`，失败的逻辑调用再抛出保留 `failure`（含稳定码，例如 `PROVIDER_ERROR: …` 或 `ABORTED: …`）的 `LlmError`。每一步的请求只在一个地方构造（`src/request.ts`）：从 record 派生历史、可选压缩、context 组装、`prepareCall()`，最后拼 system 消息。从这同一份请求压出两个同源事件：`request/header` 带模型路由、生效的生成参数与这一步实际声明的工具名；`request/snapshot` 只带 record 派生不出来的输入——最终 system 文本、本步注入、配置了压缩时的压缩器输出、完整工具 schema，以及组装出的 sections/variables——加上这些内容的 canonical sha1。历史消息不进快照：它们每步都由 record 重新派生。`replayRequests()` 把一条 record 的事件读回成每步一条 `{ step, hash, snapshot, request }`：用 record 派生的历史、快照输入，以及 header 里的路由与生成参数把请求重建出来，所以「模型看到什么」可以拿日志核对，而不是只能信。llm 层保持纯粹：它只收 `ChatRequest`，不知道 session 的存在。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包只负责执行一种组织方式、并按模式反应——不递归、没有子 agent、不重试——压缩策略由绑定提供——要改变能力怎么组织就写另一个模式，而不是另写一个 driver。绑定还可以带一个可变的 `selection`（provider / 模型 / 会话级推理力度）：loop 在**每次请求**构造前重读它，所以切换从下一次请求生效，正在流式执行的请求保持启动时的选择。
 
 ## 目录
 
@@ -101,9 +101,9 @@ const handle = await ctx.agents.create({
 
 `LoopBinding.budget` 是可选的、由调用方持有的状态对象：`{ limits?: { maxInputTokens?, maxOutputTokens?, maxTotalTokens }, used: { inputTokens, outputTokens } }`。loop 不创建也不持久化它；组装层持有它、在 resume 时按 record 重建 `used`，并可在运行时改 `limits`（两步之间的 `setBudget()` 从下一次检查生效）。
 
-检查发生在两处。每一步入口（写完 `step/start`、构造请求之前）比较 `used` 与 `limits`；任一上限已超就带着 `budget exceeded: …` 失败，不构造请求、不调模型。模型流成功结束后，loop 累加这次调用的 `usage` 再检查；超限时把这次调用记成失败的 `assistant/attempt`（带 `usage` 与预算错误），本轮失败——不写 `assistant/message`、不执行工具、不再发下一步请求。带 `usage` 的失败流（provider error/aborted）也计入 `used`，但该轮的失败原因仍是原始 provider 错误。
+检查发生在两处。每一步入口（写完 `step/start`、构造请求之前）比较 `used` 与 `limits`；任一上限已超就带着 `budget exceeded: …` 失败，不构造请求、不调模型。每次真实 provider 尝试一结束就把它的 `usage` 计入（成功、失败、取消都算，重试与 fallback 的每一跳各算一次），调用结束后再检查；超限时本轮失败——不写 `assistant/message`、不执行工具、不再发下一步请求——但那条 `assistant/attempt` 仍是 `completed` 并带 usage，因为这次调用确实发生了。
 
-语义：预算是**会话累计**（所有已记录的 `assistant/message` 与 `assistant/attempt` usage，含失败尝试），比较是严格的——累计恰好等于上限放行，只有 `>` 才失败。缺失 `usage` 从不猜：那次调用不计入，因此从不报 usage 的 provider 无法被预算约束。`maxInputTokens`/`maxOutputTokens` 是可选的单侧门；`maxTotalTokens` 必填。错误点名每个超限分量，例如 `budget exceeded: total 1200/1000` 或 `budget exceeded: input 800/700, total 1200/1000`。resume 会在第一次请求前重新检查重建的累计，所以已经超预算的会话会直接拒绝运行。
+语义：预算是**会话累计**（所有已记录的 `assistant/attempt` usage，含失败与取消的尝试），比较是严格的——累计恰好等于上限放行，只有 `>` 才失败。缺失 `usage` 从不猜：那次尝试不计入，因此从不报 usage 的 provider 无法被预算约束。`maxInputTokens`/`maxOutputTokens` 是可选的单侧门；`maxTotalTokens` 必填。错误点名每个超限分量，例如 `budget exceeded: total 1200/1000` 或 `budget exceeded: input 800/700, total 1200/1000`。resume 会在第一次请求前重新检查重建的累计，所以已经超预算的会话会直接拒绝运行。
 
 ### 可重放的 turn/step 边界
 
@@ -115,8 +115,8 @@ user/message
 step/start { index } // index starts at 1
 request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, imageTokens?, imageTokenBudget?, imageBytesBudget?, tools?, estimatedInputTokens, contextWindow?, estimate }
 request/snapshot { step, hash, snapshot? }
-assistant/message ...
-assistant/attempt { step, outcome, error } // 每条失败/取消的模型流恰好记一条
+assistant/attempt { step, attempt, provider, model, outcome, error?, usage? } // 每次真实 provider 调用一条，成功也记
+assistant/message { content, toolCalls?, blocks? }
 step/end { index, toolCalls, outcome?, error? } // 只有请求从未构造出来时才带 outcome/error
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
@@ -231,23 +231,23 @@ flush 失败是失败关闭：写一条 `checkpoint/failed { barrier, error }`�
 
 ### 流式输出
 
-每一步消费 `ctx.llm.stream`，不再等完整回复。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。`tool-call` 与 `done` 终止事件同样从流里收集；`error` 或 `aborted` 终止事件写一条带码的 `assistant/attempt` 并让该 step 失败。流里的 `image` 事件经 `ctx.attachments.put()` 存成引用，引用写进该 `assistant/message.blocks`（与文本块并列）；没有挂附件服务时这一步显式失败，而不是把图片丢掉。这些引用就是下一请求交给适配器、由适配器映射成 `[image <id>]` 占位的东西。注册表保证流一定以终止事件结束，所以这一步不会等一个永远不来的结尾。record 与持久化格式不变。
+每一步消费 `ctx.llm.streamResolved`，不再等完整回复，并传入 attempt 报告回调。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。`tool-call` 与 `done` 终止事件同样从流里收集；`error` 或 `aborted` 终止事件让该 step 失败。流里的 `image` 事件经 `ctx.attachments.put()` 存成引用，引用写进该 `assistant/message.blocks`（与文本块并列）；没有挂附件服务时这一步显式失败，而不是把图片丢掉。这些引用就是下一请求交给适配器、由适配器映射成 `[image <id>]` 占位的东西。注册表保证流一定以终止事件结束，所以这一步不会等一个永远不来的结尾。record 与持久化格式不变。
 
 ### 失败记账
 
 ```text
-for await (event of llm.stream(...)):
+onAttempt(report):                       // 每次真实 provider 调用触发一次
+  追加 assistant/attempt { step, attempt, provider, model, outcome, error?, usage? }
+  把 report.usage 计入预算
+for await (event of llm.streamResolved(...)):
   text-delta -> 追加 text；emit loop/delta
   tool-call  -> 收集
-  done       -> finishReason、usage
-  error      -> 记 assistant/attempt { outcome: 'failed',    error: '<CODE>: <message>' }；抛 LlmError(failure)
-  aborted    -> 记 assistant/attempt { outcome: 'cancelled', error: 'ABORTED: <message>' }；抛 LlmError(failure)
-catch:
-  若还没记过 attempt：从抛出的错误里记一条
-  重新抛出
+  done       -> finishReason
+  error      -> 抛 LlmError(failure)
+  aborted    -> 抛 LlmError(failure)
 ```
 
-抑制重复的那面标记保证每条失败的流在 record 里恰好一条 attempt。工厂在流存在之前抛错时，从抛出的 `LlmError` 记一条，两条路径留下的形状相同。
+attempt 只由报告回调写，所以 record 里每次真实 provider 调用恰好一条 `assistant/attempt`，失败终止事件不会再补第二条。同一个计数也让重试与 fallback 可见：第 N 次 attempt 是一次真实调用，它的 `provider`/`model` 就是那次真正落到的地方。没有走到 provider 的调用（请求构造失败、排队时被取消）不记 attempt；失败仍以 `step/end` / `turn/end` 与错误文本呈现。`LlmError.failure` 保留稳定码，供调用方分支。
 
 ### 压缩
 
@@ -280,7 +280,7 @@ catch:
 
 ### 取消与拆除
 
-`cancel(cause, keepInbox)` 忽略参数，只 abort 进行中的 `AbortController`。中止落在模型调用上时，流以 `aborted` 终止事件结束，loop 记一条 `outcome: 'cancelled'`、`error` 为 `ABORTED: …` 的 `assistant/attempt`，抛出后变成 `agent/error`；落在工具批上时，`ctx.tools.execute()` 拒绝，loop 为未应答的调用补 `isError` 结果，错误同样变成 `agent/error`。`dispose()` 关掉 driver 并同样 abort；loop 随后在下一次 `take()` 拒绝时退出。两个方法都不直接动 record。
+`cancel(cause, keepInbox)` 忽略参数，只 abort 进行中的 `AbortController`。中止落在模型调用上时，流以 `aborted` 终止事件结束，attempt 报告记成 `outcome: 'cancelled'`、`error` 为 `ABORTED: …`，抛出后变成 `agent/error`；落在工具批上时，`ctx.tools.execute()` 拒绝，loop 为未应答的调用补 `isError` 结果，错误同样变成 `agent/error`。`dispose()` 关掉 driver 并同样 abort；loop 随后在下一次 `take()` 拒绝时退出。两个方法都不直接动 record。
 
 ### record 里有什么
 
@@ -288,9 +288,11 @@ catch:
 
 ```text
 #0  user/message       'read README.md'
-#1  assistant/message  '' with toolCalls [{ callId: 'c1', name: 'read_file', arguments: '{"path":"README.md"}' }]
-#2  tool/result        'read:README.md'
-#3  assistant/message  'It documents the package.'
+#1  assistant/attempt  { step: 1, attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'completed', usage: { inputTokens: 12, outputTokens: 4 } }
+#2  assistant/message  '' with toolCalls [{ callId: 'c1', name: 'read_file', arguments: '{"path":"README.md"}' }]
+#3  tool/result        'read:README.md'
+#4  assistant/attempt  { step: 2, attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'completed', usage: { inputTokens: 21, outputTokens: 6 } }
+#5  assistant/message  'It documents the package.'
 ```
 
 这一轮里的每次请求都从这份日志重建，日志也是一轮唯一的持久产物。
@@ -350,9 +352,9 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 这些是当前约定本身的约束，不是任务积压。
 
 - **一次一轮，一个 driver。** 每个 agent 串行处理自己的 FIFO；没有跨轮并行、没有子 agent、没有扇出、没有递归。
-- **不重试、不退避、不回退 provider。** 模型调用失败就这一轮失败；用户消息留在 record 里，重试等于再发一次并累积重复。失败码保留在 `assistant/attempt` 与 `LlmError.failure` 里，但 loop 从不重试。
+- **重试、退避与 provider fallback 在 `ctx.llm`，不在本包。** loop 每步只发一次逻辑调用：provider 策略决定重试、退避等待与 fallback 目标，并把每次真实尝试报告回来；loop 把这些报告写成 `assistant/attempt`（真实路由、结局、usage），自己从不重试。重试与 fallback 用尽后调用失败，这一轮失败；失败码保留在 `assistant/attempt` 与 `LlmError.failure` 里。
 - **没有按请求大小做的窗口化。** 每步都发送从 record 派生的完整历史；唯一的界是调用方给的 `LoopBinding.compact`（`@new-harness/compaction-*`），它在组装前运行。`LoopBinding.budget` 是会话用量门，不是请求大小预算。loop 会把自己的输入估算写进 `request/header`（`estimatedInputTokens`、`estimate`，模型能力声明窗口时再加 `contextWindow`），但没有一处回读它：loop 不选预算、不自己摘要、也不按大小丢内容。
-- **预算状态由调用方持有。** loop 改写 `used`、读取 `limits`，但不持久化它们；resume 的正确性依赖组装层按 record 重建 `used`。不报 `usage` 的 provider 对这道门不可见，`used` 只统计 record 里已有的事实（含失败尝试）。
+- **预算状态由调用方持有。** loop 改写 `used`、读取 `limits`，但不持久化它们；resume 的正确性依赖组装层按 record 重建 `used`。不报 `usage` 的 provider 对这道门不可见，`used` 只统计 record 里已有的事实（`assistant/attempt.usage`，含失败与取消的尝试）。
 - **增量是唯一的流式出口。** 文本增量以 `loop/delta` 发出；工具调用、usage 与终止事件只在 record 和最终的 step 结果里可见。
 - **失败文本是 `<CODE>: <message>`。** `assistant/attempt.error` 是为重放准备的扁平字符串，不是结构化对象；结构化码在抛出的 `LlmError.failure` 里。
 - **`maxSteps` 以错误结束这一轮。** 一直请求工具的模型会撞上 `agent loop exceeded maxSteps (N) without finishing the turn`；已经写下的部分历史会保留。

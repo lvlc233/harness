@@ -623,13 +623,23 @@ test('19) turn/step 生命周期写入 record，步骤与结果可从日志重�
     'step/start',
     'request/header',
     'request/snapshot',
+    'assistant/attempt',
     'assistant/message',
     'step/end',
     'turn/end',
   ])
   assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'completed' })
   assert.deepEqual(events[2]?.data, { index: 1 })
-  assert.deepEqual(events[6]?.data, { index: 1, toolCalls: 0 })
+  // 一次真实调用一条 attempt：成功的调用也记，带真实 provider/model 与序号。
+  assert.deepEqual(events[5]?.data, {
+    step: 1,
+    attempt: 1,
+    provider: ROUTE.provider,
+    model: ROUTE.model,
+    outcome: 'completed',
+  })
+  assert.deepEqual(events[6]?.data, { content: '完成' })
+  assert.deepEqual(events[7]?.data, { index: 1, toolCalls: 0 })
   await handle.dispose()
 })
 
@@ -656,6 +666,9 @@ test('20) 模型失败时 attempt 只记一次并带稳定码，turn/end 记录 
   assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'failed' })
   assert.deepEqual(events[5]?.data, {
     step: 1,
+    attempt: 1,
+    provider: ROUTE.provider,
+    model: ROUTE.model,
     outcome: 'failed',
     error: 'PROVIDER_ERROR: provider "stub" failed: boom',
   })
@@ -676,8 +689,11 @@ test('21) 取消终止：assistant/attempt 只记一次且带 ABORTED 码，turn
   assert.ok(record)
   const attempts = record.events().filter((event) => event.type === 'assistant/attempt')
   assert.equal(attempts.length, 1, '一次取消只记一条 attempt')
-  const data = attempts[0]?.data as { step: number; outcome: string; error: string }
+  const data = attempts[0]?.data as { step: number; attempt: number; provider: string; model: string; outcome: string; error: string }
   assert.equal(data.step, 1)
+  assert.equal(data.attempt, 1)
+  assert.equal(data.provider, ROUTE.provider)
+  assert.equal(data.model, ROUTE.model)
   assert.equal(data.outcome, 'cancelled')
   assert.match(data.error, /^ABORTED: /)
   assert.deepEqual(record.events().at(-1)?.data, { steps: 1, outcome: 'cancelled' })
@@ -1817,14 +1833,87 @@ test('44) error/aborted 终止事件带的 usage 落进 assistant/attempt', asyn
   const attempts = record.events()
     .filter((event) => event.type === 'assistant/attempt')
     .map((event) => event.data as {
+      step: number
+      attempt: number
+      provider: string
+      model: string
       outcome: string
+      error?: string
       usage?: { inputTokens: number; outputTokens: number }
     })
   assert.equal(attempts.length, 2)
-  assert.equal(attempts[0]?.outcome, 'failed')
-  assert.deepEqual(attempts[0]?.usage, { inputTokens: 3, outputTokens: 2 })
-  assert.equal(attempts[1]?.outcome, 'cancelled')
-  assert.deepEqual(attempts[1]?.usage, { inputTokens: 5, outputTokens: 1 })
+  assert.deepEqual({ ...attempts[0] }, {
+    step: 1,
+    attempt: 1,
+    provider: ROUTE.provider,
+    model: ROUTE.model,
+    outcome: 'failed',
+    error: 'PROVIDER_ERROR: boom',
+    usage: { inputTokens: 3, outputTokens: 2 },
+  })
+  assert.deepEqual({ ...attempts[1] }, {
+    step: 1,
+    attempt: 1,
+    provider: ROUTE.provider,
+    model: ROUTE.model,
+    outcome: 'cancelled',
+    error: 'ABORTED: stop',
+    usage: { inputTokens: 5, outputTokens: 1 },
+  })
+  await handle.dispose()
+})
+
+test('45) fallback 后 attempt 记录真实目标：先主 provider 失败，再记 backup 的模型与用量', async () => {
+  const app = await boot()
+  // 主 provider 每次都以可重试的 PROVIDER_ERROR 失败；backup 成功并带回 usage。
+  app.ctx.llm.register(ROUTE.provider, () => ({
+    async *stream(): AsyncGenerator<StreamEvent> {
+      throw new Error('primary down')
+    },
+  }))
+  app.ctx.llm.register('backup', () => ({
+    async *stream(): AsyncGenerator<StreamEvent> {
+      yield { type: 'text-delta', text: '备用回了' }
+      yield { type: 'done', finishReason: 'stop', usage: { inputTokens: 7, outputTokens: 2 } }
+    },
+  }))
+  app.ctx.llm.configure(ROUTE.provider, { policy: { fallback: [{ provider: 'backup', model: 'backup-1' }] } })
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '走 fallback' })
+  await handle.whenIdle()
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const attempts = record.events()
+    .filter((event) => event.type === 'assistant/attempt')
+    .map((event) => event.data as {
+      step: number
+      attempt: number
+      provider: string
+      model: string
+      outcome: string
+      error?: string
+      usage?: { inputTokens: number; outputTokens: number }
+    })
+  assert.equal(attempts.length, 2, '每一次真实调用各一条 attempt')
+  assert.deepEqual({ ...attempts[0] }, {
+    step: 1,
+    attempt: 1,
+    provider: ROUTE.provider,
+    model: ROUTE.model,
+    outcome: 'failed',
+    error: 'PROVIDER_ERROR: provider "stub" failed: primary down',
+  })
+  assert.deepEqual({ ...attempts[1] }, {
+    step: 1,
+    attempt: 2,
+    provider: 'backup',
+    model: 'backup-1',
+    outcome: 'completed',
+    usage: { inputTokens: 7, outputTokens: 2 },
+  })
+  assert.deepEqual(turnLog(app), ['user/message:走 fallback', 'assistant/message:备用回了'])
   await handle.dispose()
 })
 /**

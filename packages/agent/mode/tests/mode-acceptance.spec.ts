@@ -274,9 +274,12 @@ test('chat mode fails closed when the model still requests a tool', async () => 
     const events = eventsOf(harness)
     assert.equal(events.some((event) => event.type === 'assistant/message'), false)
     assert.equal(events.some((event) => event.type === 'tool/result'), false, 'no tool may run under single')
+    // provider 调用本身成功，attempt 记 completed；失败的是这一步的组织方式。
     const attempt = events.find((event) => event.type === 'assistant/attempt')
-    assert.equal(attempt?.data.outcome, 'failed')
-    assert.match(String(attempt?.data.error), /organization single does not allow tool calls/)
+    assert.equal(attempt?.data.outcome, 'completed')
+    const stepEnd = events.find((event) => event.type === 'step/end')
+    assert.equal(stepEnd?.data.outcome, 'failed')
+    assert.match(String(stepEnd?.data.error), /organization single does not allow tool calls/)
     assert.equal(events.find((event) => event.type === 'turn/end')?.data.outcome, 'failed')
   } finally {
     if (harness) await harness.dispose()

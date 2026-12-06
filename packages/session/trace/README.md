@@ -58,12 +58,12 @@ ToolSpan   { kind:'tool', …span fields…, callId? }
 |---|---|
 | turn | `input` (single line, truncated at 120 chars), `source` |
 | step | `step` |
-| model | `step`, `provider`, `model`, `toolCount`, `contentLength`, `inputTokens`, `outputTokens`, `error` |
+| model | `step`, `provider`, `model`, `attempt`, `toolCount`, `contentLength`, `inputTokens`, `outputTokens`, `error` |
 | tool | `callId`, `arguments`, `isError`, `contentLength` |
 
 ## Understand the implementation
 
-Lifecycle path: `turn/start` opens a turn, `step/start` opens a step, `request/header` opens a model span named `provider/model`, `assistant/message` closes it with `ok` and opens one tool span per `toolCalls[]` entry, `assistant/attempt` closes the open model span with `error`/`cancelled`, `tool/result` closes the tool span whose `callId` matches, `step/end` closes the step, and `turn/end` closes the turn plus anything still open under it. Record has no `tool/call` event: the call is the `toolCalls` entry on the assistant message, and the result is what closes it. Every step and every model call must be announced: a `request/header` without an open `step/start`, an assistant event without a preceding `request/header`, a `tool/result` without `callId`, or a tree event outside a turn is an error naming the event seq — nothing is synthesized.
+Lifecycle path: `turn/start` opens a turn, `step/start` opens a step, `request/header` opens a model span named `provider/model`, each `assistant/attempt` closes the open model span with `ok` / `error` / `cancelled` and records its real route, attempt number and token usage (`assistant/message` then only adds `contentLength` to the latest model span and opens one tool span per `toolCalls[]` entry), `tool/result` closes the tool span whose `callId` matches, `step/end` closes the step, and `turn/end` closes the turn plus anything still open under it. A retry or fallback hop that finds no open span opens its own model span at the attempt event, so every real provider call is one model span in order. Record has no `tool/call` event: the call is the `toolCalls` entry on the assistant message, and the result is what closes it. Every step and every model call must be announced: a `request/header` without an open `step/start`, an attempt or assistant event with no `request/header` in its step, a `tool/result` without `callId`, or a tree event outside a turn is an error naming the event seq — nothing is synthesized.
 
 Unclosed spans: a new `turn/start`/`step/start` first closes whatever is still open at the previous event, and at the end of the log every open span is closed at the last event's time. Those spans keep `endSeq` absent and get `running`, so "opened but never closed" stays visible instead of being silently trimmed. A span closed by its parent's explicit `turn/end` inherits the turn's terminal status (`ok`/`error`/`cancelled`); spans closed at a boundary or at the log tail get `running`.
 
@@ -98,9 +98,9 @@ None.
 - **Current log format only.** A log without `turn/start` (or a step that never wrote `step/start`) is rejected with an error naming the event; there is no synthetic timeline and no node/phase metadata.
 - **No `tool/call` event.** A tool span starts when the assistant message requesting it is written, not when the tool actually begins executing.
 - **Orphan results become their own span.** A `tool/result` whose `callId` matches no request is surfaced as a one-event tool span named `tool` instead of being dropped.
-- **No retry tree.** Multiple failed attempts before a successful model call are not grouped; each `assistant/attempt` closes the span that `request/header` opened.
+- **Model spans are attempts, not logical calls.** Each `assistant/attempt` closes (or, for a retried hop, opens) one model span, so a step with retries or fallback shows several model spans with their real routes; they are ordered, not grouped into a retry tree.
 - **Linear scan, no caching.** Every call re-reads and re-projects the whole log.
 
 ## Dev Note
 
-This is the read-side companion to `session-projection`: where that package answers "what happened per turn", this one answers "where did the time go". The tolerance rules were written from the loop's real event order (`step/start` → `request/header` → `assistant/message` → `tool/result` → `step/end`), so a cancelled or max-steps turn still produces a tree with visible open ends instead of a half-built one.
+This is the read-side companion to `session-projection`: where that package answers "what happened per turn", this one answers "where did the time go". The tolerance rules were written from the loop's real event order (`step/start` → `request/header` → `assistant/attempt` → `assistant/message` → `tool/result` → `step/end`), so a cancelled or max-steps turn still produces a tree with visible open ends instead of a half-built one.

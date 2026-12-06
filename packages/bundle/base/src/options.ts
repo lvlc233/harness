@@ -1,5 +1,5 @@
 /**
- * 入口选项的唯一合成点：route / generation / retries / sandbox / cwd 的
+ * 入口选项的唯一合成点：route / generation / sandbox / cwd 的
  * 优先级只在 `resolveHarnessOptions()` 里实现一次。
  *
  * 三个来源，从低到高：profile 的 `rows`（能力行）、`settings.json`、入口显式输入
@@ -64,8 +64,6 @@ export interface HarnessExplicitLayer {
   readonly temperature?: number
   /** 显式停止序列。 */
   readonly stop?: readonly string[]
-  /** 显式重试次数。 */
-  readonly retries?: number
   /** 显式 sandbox 实现。 */
   readonly sandbox?: boolean | 'windows-low'
   /** 只读工具；为真时合成只读工具守卫。 */
@@ -185,7 +183,6 @@ function harnessExplicit(options: HarnessOptions): HarnessExplicitLayer {
     ...(generation?.maxTokens === undefined ? {} : { maxTokens: generation.maxTokens }),
     ...(generation?.temperature === undefined ? {} : { temperature: generation.temperature }),
     ...(generation?.stop === undefined ? {} : { stop: generation.stop }),
-    ...(options.retries === undefined ? {} : { retries: options.retries }),
     ...(options.sandbox === undefined ? {} : { sandbox: options.sandbox }),
     ...(options.telemetry === true ? { telemetry: true } : {}),
     ...(options.title === undefined ? {} : { title: options.title }),
@@ -221,7 +218,6 @@ export function resolveHarnessOptions(input: HarnessAssemblyInput = {}): Harness
   )
   const generation = resolveGeneration(explicit, profileGeneration)
   const cwd = explicit.cwd ?? settings?.cwd
-  const retries = explicit.retries ?? capabilityOptions.retries
   const sandbox = explicit.sandbox ?? capabilityOptions.sandbox
   return {
     ...(input.profile === undefined ? {} : { profile: input.profile }),
@@ -231,7 +227,6 @@ export function resolveHarnessOptions(input: HarnessAssemblyInput = {}): Harness
     ...(generation === undefined ? {} : { generation }),
     ...(cwd === undefined ? {} : { cwd }),
     ...(explicit.home === undefined ? {} : { home: explicit.home }),
-    ...(retries === undefined ? {} : { retries }),
     ...(sandbox === undefined ? {} : { sandbox }),
     ...(explicit.telemetry === true ? { telemetry: true } : {}),
     ...(explicit.title === undefined ? {} : { title: explicit.title }),
@@ -248,7 +243,6 @@ const RESOLVED_KEYS: ReadonlySet<string> = new Set([
   'generation',
   'mode',
   'cwd',
-  'retries',
   'sandbox',
   'home',
   'budget',
@@ -261,7 +255,7 @@ const RESOLVED_KEYS: ReadonlySet<string> = new Set([
  * 的选项既可能是已经解析过的入口结果，也可能只有 `{ profile }`。前者幂等
  * （重算得到同一份值），后者补上 profile 行的能力开关与 route/generation。
  *
- * `route` / `generation` / `cwd` / `retries` / `sandbox` / `home` 由
+ * `route` / `generation` / `cwd` / `sandbox` / `home` 由
  * {@link resolveHarnessOptions} 负责（显式层 → profile 的逐字段回落），不在这里
  * 用原始值覆盖，否则 `generation` 只写一个字段时会把 profile 的其余字段盖掉。
  * 其余键（approve / ask / search / guard / llmFactory / 能力开关）原样保留。

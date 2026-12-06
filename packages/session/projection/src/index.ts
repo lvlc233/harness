@@ -27,11 +27,11 @@ export interface TurnSummary {
   readonly outcome?: 'completed' | 'failed' | 'cancelled'
   /** 这一轮请求的工具调用总数；老会话省略。 */
   readonly toolCalls?: number
-  /** 这一轮失败的模型尝试数；老会话省略。 */
+  /** 这一轮的真实模型尝试数（成功、失败、取消都算）；老会话省略。 */
   readonly attempts?: number
-  /** 这一轮输入 token 总数；没有任何 usage 时省略。 */
+  /** 这一轮输入 token 总数：来自各 attempt 的 usage；一次都没有时省略。 */
   readonly inputTokens?: number
-  /** 这一轮输出 token 总数；没有任何 usage 时省略。 */
+  /** 这一轮输出 token 总数：来自各 attempt 的 usage；一次都没有时省略。 */
   readonly outputTokens?: number
   /** 这一轮最后一条 assistant 文本；没有时省略。 */
   readonly reply?: string
@@ -172,28 +172,29 @@ function projectLifecycle(events: readonly RecordEvent[]): readonly TurnSummary[
         throw new Error(`session projection: step/end at seq ${event.seq} has no numeric toolCalls`)
       }
       current.toolCalls += data.toolCalls
-    } else if (event.type === 'assistant/attempt') current.attempts += 1
-    else if (event.type === 'assistant/message') {
+    } else if (event.type === 'assistant/attempt') {
+      // 每次真实 provider 调用一条 attempt；token 用量只在 attempt 上。
       const data = event.data as {
-        content?: unknown
         usage?: { inputTokens?: unknown; outputTokens?: unknown }
       }
-      if (typeof data.content !== 'string') {
-        throw new Error(`session projection: assistant/message at seq ${event.seq} has no content`)
-      }
-      current.reply = data.content
+      current.attempts += 1
       if (data.usage !== undefined) {
         const inputTokens = data.usage.inputTokens ?? 0
         const outputTokens = data.usage.outputTokens ?? 0
         if (!isFiniteNumber(inputTokens) || !isFiniteNumber(outputTokens)) {
-          throw new Error(`session projection: assistant/message at seq ${event.seq} has non-numeric usage`)
+          throw new Error(`session projection: assistant/attempt at seq ${event.seq} has non-numeric usage`)
         }
         current.usageSeen = true
         current.inputTokens += inputTokens
         current.outputTokens += outputTokens
       }
-    }
-    else if (event.type === 'turn/end') {
+    } else if (event.type === 'assistant/message') {
+      const data = event.data as { content?: unknown }
+      if (typeof data.content !== 'string') {
+        throw new Error(`session projection: assistant/message at seq ${event.seq} has no content`)
+      }
+      current.reply = data.content
+    } else if (event.type === 'turn/end') {
       const data = event.data as { steps?: unknown; outcome?: unknown }
       if (!isFiniteNumber(data.steps)) {
         throw new Error(`session projection: turn/end at seq ${event.seq} has no numeric steps`)

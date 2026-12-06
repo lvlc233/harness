@@ -81,14 +81,16 @@ test('1) 超限：该轮 failed、错误可读、不再请求；已发生 usage 
     harness.agent.send({ content: 'first' })
     await assert.rejects(() => harness.agent.whenIdle(), /budget exceeded: total 6\/5/)
     assert.equal(provider.calls(), 1)
-    // 超限的调用写进 assistant/attempt（带 usage），不写 assistant/message。
+    // 调用本身成功：attempt 记 completed 与真实用量；超限后不写 assistant/message。
     const events = harness.record.events()
     assert.equal(events.some((event) => event.type === 'assistant/message'), false)
     const attempt = events.find((event) => event.type === 'assistant/attempt')
     assert.deepEqual(attempt?.data, {
       step: 1,
-      outcome: 'failed',
-      error: 'budget exceeded: total 6/5',
+      attempt: 1,
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      outcome: 'completed',
       usage: { inputTokens: 3, outputTokens: 3 },
     })
     assert.equal(

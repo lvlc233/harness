@@ -2,8 +2,9 @@
  * 评测执行：把一个夹具目录（`<case>/session.jsonl` + 可选 `case.json`）当作一个
  * 可复现用例。先用 `@new-harness/session-replay` 的 `buildReplay()` 校验录制结构，
  * 再在只装 `@new-harness/bundle-core` 的最小 harness 上按录制逐轮喂输入：脚本化
- * provider 按调用序号回放录制的 `assistant/message`，夹具里出现的工具用录制好的
- * `tool/result` 应答，executor 只返回录制内容，不碰文件、不跑命令、不访问网络。
+ * provider 按调用序号回放录制的 `assistant/message`（token 用量取自录制的
+ * `assistant/attempt`），夹具里出现的工具用录制好的 `tool/result` 应答，executor
+ * 只返回录制内容，不碰文件、不跑命令、不访问网络。
  *
  * 断言按轮次给出「哪一轮 / 哪个断言 / 期望 vs 实际」：`expect.turns` 比执行出的
  * 轮数，`expect.tools` 比按顺序请求过的工具名，`expect.replies` 比每轮最终
@@ -178,7 +179,7 @@ interface RecordedReply {
   readonly content: string
   /** 本次调用请求的工具。 */
   readonly toolCalls: readonly ToolCall[]
-  /** 录制里的 token 用量。 */
+  /** 录制里这次真实调用的 token 用量；取自 `assistant/attempt`，没录到时省略。 */
   readonly usage?: { readonly inputTokens: number; readonly outputTokens: number }
 }
 
@@ -600,8 +601,10 @@ function readStringArray(value: unknown, label: string): readonly string[] | und
  * 从录制事件抽出执行计划。
  *
  * `turn/start` 给输入，`assistant/message` 给每次调用的回复，`tool/result` 按
- * `callId` 给工具结果。事件形状已在结构校验里过了一遍；这里对缺字段做宽松兜底，
- * 让缺字段的录制表现为「没有回复」而不是崩溃。
+ * `callId` 给工具结果；token 用量只从 `assistant/attempt` 取——每次真实 provider
+ * 调用一条，成功的那条对应随后的一条回复，按调用顺序配对。事件形状已在结构校验里
+ * 过了一遍；这里对缺字段做宽松兜底，让缺字段的录制表现为「没有回复/没有用量」而
+ * 不是崩溃。
  * @param events - 已通过结构校验的录制事件。
  * @returns 执行计划。
  */
@@ -611,17 +614,35 @@ function planRecording(events: readonly RecordEvent[]): RecordingPlan {
   const calls: RecordedCall[] = []
   const results = new Map<string, RecordedResult>()
   const toolNames: string[] = []
+  /** 已录制、尚未配对的成功调用用量，按出现顺序；值是这次调用的 usage 或 undefined。 */
+  const attemptUsages: Array<RecordedReply['usage']> = []
   for (const event of events) {
     if (event.type === 'turn/start') {
       const data = event.data as { input?: unknown }
       inputs.push(typeof data.input === 'string' ? data.input : '')
       continue
     }
+    if (event.type === 'assistant/attempt') {
+      const data = event.data as {
+        outcome?: unknown
+        usage?: { inputTokens?: unknown; outputTokens?: unknown }
+      }
+      // 失败/取消的尝试也花了 token，但它们没有对应的回复可回放；这里只为成功
+      // 的调用配对用量。
+      if (data.outcome !== 'completed') continue
+      const usage = data.usage
+      const usable = usage !== undefined
+        && typeof usage.inputTokens === 'number'
+        && typeof usage.outputTokens === 'number'
+      attemptUsages.push(usable && usage !== undefined
+        ? { inputTokens: usage.inputTokens as number, outputTokens: usage.outputTokens as number }
+        : undefined)
+      continue
+    }
     if (event.type === 'assistant/message') {
       const data = event.data as {
         content?: unknown
         toolCalls?: readonly { callId?: unknown; name?: unknown; arguments?: unknown }[]
-        usage?: { inputTokens?: unknown; outputTokens?: unknown }
       }
       const toolCalls: ToolCall[] = []
       for (const call of data.toolCalls ?? []) {
@@ -634,16 +655,11 @@ function planRecording(events: readonly RecordEvent[]): RecordingPlan {
         toolCalls.push({ callId, name, arguments: args })
         if (!toolNames.includes(name)) toolNames.push(name)
       }
-      const usage = data.usage
-      const usageOk = usage !== undefined
-        && typeof usage.inputTokens === 'number'
-        && typeof usage.outputTokens === 'number'
+      const usage = attemptUsages.shift()
       replies.push({
         content: typeof data.content === 'string' ? data.content : '',
         toolCalls,
-        ...(usageOk && usage !== undefined
-          ? { usage: { inputTokens: usage.inputTokens as number, outputTokens: usage.outputTokens as number } }
-          : {}),
+        ...(usage === undefined ? {} : { usage }),
       })
       continue
     }

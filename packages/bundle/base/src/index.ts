@@ -77,8 +77,8 @@ export interface BudgetUsage {
 /**
  * 从 record 事件里累计已记录的 token 用量。
  *
- * 只认 `assistant/message` 与 `assistant/attempt` 的 `usage`；失败尝试也花了 token，
- * 所以计入。没有 usage 的事件跳过——不猜、不补零以外的值。
+ * 只认 `assistant/attempt.usage`：用量属于真实 provider 调用，成功、失败、取消
+ * 的尝试都花了 token，所以都计入。没有 usage 的事件跳过——不猜、不补零以外的值。
  * @param events - record 事件，按顺序。
  * @returns 输入/输出累计。
  */
@@ -86,7 +86,7 @@ function recordedUsage(events: readonly RecordEvent[]): { readonly inputTokens: 
   let inputTokens = 0
   let outputTokens = 0
   for (const event of events) {
-    if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') continue
+    if (event.type !== 'assistant/attempt') continue
     const usage = (event.data as { usage?: { inputTokens?: unknown; outputTokens?: unknown } }).usage
     if (usage === undefined) continue
     if (typeof usage.inputTokens === 'number' && Number.isFinite(usage.inputTokens)) {
@@ -154,7 +154,8 @@ export interface Harness {
   /**
    * 生效的会话 token 预算；没有设置时省略。
    *
-   * 预算是会话累计语义：已用量来自 record 里已记录的 usage，恢复会话后仍然算数。
+   * 预算是会话累计语义：已用量来自 record 里 `assistant/attempt` 记录的 usage，
+   * 恢复会话后仍然算数。
    */
   readonly budget?: SessionBudget
   /**

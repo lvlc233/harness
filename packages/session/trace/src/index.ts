@@ -394,10 +394,12 @@ function findOpenTool(turn: TurnDraft | undefined, callId: string): ToolDraft | 
  * 用生命周期事件投影。
  *
  * 规则：`turn/start` 开轮、`turn/end` 收轮；`step/start` 开步与 `step/end` 收步；
- * `request/header` 开一次模型 span，`assistant/message` 或
- * `assistant/attempt` 收它；工具 span 从带 `toolCalls` 的 assistant 消息开始，
- * 由配对的 `tool/result` 结束。重复的开轮/开步先给旧 span 收尾；到日志末尾仍
- * 开着的 span 以最后一条事件的时间收尾并标 `running`，`endSeq` 留空。
+ * `request/header` 开一次模型 span，`assistant/attempt` 收它（每次真实 provider
+ * 调用一条，成功也收；重试的下一跳没有开着的 span 时按自己的真实路由另开一个），
+ * `assistant/message` 只给最近的模型 span 补回复事实；工具 span 从带 `toolCalls`
+ * 的 assistant 消息开始，由配对的 `tool/result` 结束。重复的开轮/开步先给旧 span
+ * 收尾；到日志末尾仍开着的 span 以最后一条事件的时间收尾并标 `running`，
+ * `endSeq` 留空。
  * @param events - 已按 seq 排序的事件。
  * @param times - 与事件等长的时间。
  * @returns 轮次树。
@@ -646,7 +648,8 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
         ...(modelName === undefined ? {} : { model: modelName }),
         ...(Array.isArray(data.tools) ? { toolCount: data.tools.length } : {}),
       }
-      // 同一 step 的重复 header（重放/恢复）不再新开 span，只补事实。
+      // 同一 step 的重复 header（重放/恢复）在模型 span 还没被 attempt 收尾时
+      // 不再新开 span，只补事实。
       if (model === undefined) openModel(owner, seq, at, name, attributes)
       else Object.assign(model.attributes, attributes)
       continue
@@ -657,15 +660,16 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
       const data = event.data as {
         content?: unknown
         toolCalls?: readonly { callId?: unknown; name?: unknown; arguments?: unknown }[]
-        usage?: { inputTokens?: unknown; outputTokens?: unknown }
       }
-      if (model === undefined) {
+      // attempt 已经给这一步开过模型 span；没有 header 的回复仍然按日志不完整
+      // 报错，不给它编一个模型 span。
+      if (owner.models.length === 0) {
         throw new Error(`session trace: assistant/message at seq ${seq} has no preceding request/header`)
       }
-      closeModel(seq, at, 'ok', {
+      // token 用量属于 attempt；回复只补正文长度到它那条 span 的事实上。
+      const lastModel = owner.models[owner.models.length - 1]!
+      Object.assign(lastModel.attributes, {
         ...(typeof data.content === 'string' ? { contentLength: data.content.length } : {}),
-        ...(isFiniteNumber(data.usage?.inputTokens) ? { inputTokens: data.usage.inputTokens } : {}),
-        ...(isFiniteNumber(data.usage?.outputTokens) ? { outputTokens: data.usage.outputTokens } : {}),
       })
       for (const call of Array.isArray(data.toolCalls) ? data.toolCalls : []) {
         toolSequence += 1
@@ -692,13 +696,47 @@ function projectLifecycle(events: readonly RecordEvent[], times: readonly number
     }
 
     if (event.type === 'assistant/attempt') {
-      requireStep(seq, event.type)
-      const data = event.data as { outcome?: unknown; error?: unknown }
-      if (model === undefined) {
-        throw new Error(`session trace: assistant/attempt at seq ${seq} has no preceding request/header`)
+      const owner = requireStep(seq, event.type)
+      const data = event.data as {
+        attempt?: unknown
+        provider?: unknown
+        model?: unknown
+        outcome?: unknown
+        error?: unknown
+        usage?: { inputTokens?: unknown; outputTokens?: unknown }
       }
-      closeModel(seq, at, data.outcome === 'cancelled' ? 'cancelled' : 'error', {
+      const provider = typeof data.provider === 'string' ? data.provider : undefined
+      const modelName = typeof data.model === 'string' ? data.model : undefined
+      // 这一次尝试没有开着的 span：重试/fallback 的下一跳。这一跳由它自己的
+      // 真实路由开 span（起点是这条 attempt），不借用上一次尝试的起点。
+      if (model === undefined) {
+        if (owner.models.length === 0) {
+          throw new Error(`session trace: assistant/attempt at seq ${seq} has no preceding request/header`)
+        }
+        openModel(
+          owner,
+          seq,
+          at,
+          provider !== undefined && modelName !== undefined ? `${provider}/${modelName}` : 'model',
+          {
+            ...(provider === undefined ? {} : { provider }),
+            ...(modelName === undefined ? {} : { model: modelName }),
+          },
+        )
+      }
+      if (model === undefined) continue
+      // 真实路由可能与 header 不同（fallback）：span 名字跟着真实路由走。
+      if (provider !== undefined && modelName !== undefined) model.name = `${provider}/${modelName}`
+      const status: SpanStatus = data.outcome === 'completed'
+        ? 'ok'
+        : data.outcome === 'cancelled' ? 'cancelled' : 'error'
+      closeModel(seq, at, status, {
+        ...(provider === undefined ? {} : { provider }),
+        ...(modelName === undefined ? {} : { model: modelName }),
+        ...(isFiniteNumber(data.attempt) ? { attempt: data.attempt } : {}),
         ...(typeof data.error === 'string' ? { error: data.error } : {}),
+        ...(isFiniteNumber(data.usage?.inputTokens) ? { inputTokens: data.usage.inputTokens } : {}),
+        ...(isFiniteNumber(data.usage?.outputTokens) ? { outputTokens: data.usage.outputTokens } : {}),
       })
       continue
     }

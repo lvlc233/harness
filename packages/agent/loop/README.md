@@ -1,5 +1,5 @@
 ---
-description: "The `ctx.agentLoop` driver factory: executes the bound Agent mode's organization (single / tool-loop / sequence) into a bound record — section assembly, one model call per step, tool execution, `isError` results for unanswered calls, one `assistant/attempt` line per failed or cancelled model stream, and a per-step `request/snapshot` that makes the model-visible request rebuildable from the log."
+description: "The `ctx.agentLoop` driver factory: executes the bound Agent mode's organization (single / tool-loop / sequence) into a bound record — section assembly, one model call per step, tool execution, `isError` results for unanswered calls, one `assistant/attempt` line per real provider call (successes included), and a per-step `request/snapshot` that makes the model-visible request rebuildable from the log."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/loop` provides `ctx.agentLoop`, an `AgentLoop` service that registers a driver factory with `ctx.agents`. Every agent created with a loop binding runs turns: one user input becomes one record entry, then the mode's organization advances the turn — `single` makes exactly one model call with no tool surface, `tool-loop` assembles material, calls the model, and if the reply requests tools, writes the assistant's `toolCalls`, executes the tools, writes their results, and calls the model again, and `sequence` runs declared phases of those two in order. A `single` step that still requests tools fails closed; a turn that does not finish within `maxSteps` (default 8) ends as a failure. Model streams are consumed as events: `text-delta` and `tool-call` build the reply, `done` completes the step, and `error`/`aborted` terminate it — the loop writes exactly one `assistant/attempt` line carrying the stable code (for example `PROVIDER_ERROR: …` or `ABORTED: …`) and rethrows an `LlmError` that keeps `failure`. Each step's request is built in one place (`src/request.ts`): history derived from the record, optional compaction, context assembly, `prepareCall()`, then the system message. From that one request the loop writes two same-source events: `request/header` with the route, the effective generation values and the tool names that step advertised, and `request/snapshot` with only the inputs the record cannot re-derive — the final system text, this step's injections, the compactor's output when compaction is configured, the full tool schemas and the assembled sections/variables — plus a canonical SHA-1 of that content. History messages are not stored: they are re-derived from the record at every step. `replayRequests()` reads a record's events back into one `{ step, hash, snapshot, request }` entry per step, rebuilding each request from the record-derived history plus the snapshot inputs and the header's route and generation values, so "what the model saw" is checkable against the log instead of being trusted. The `llm` layer stays pure: it receives a `ChatRequest` and knows nothing about sessions. Everything the agent knows lives in the bound record: history is re-derived from it at every step, so nothing is cached in the driver. The package is deliberately one path only — no recursion, no sub-agents, no retries, no compaction policy of its own — and a different organization is a different driver, not a change here. A binding may also carry a mutable `selection` (provider / model / session-level reasoning effort): the loop re-reads it before **every request**, so a switch applies from the next request while a request already streaming keeps the selection it started with.
+`@new-harness/loop` provides `ctx.agentLoop`, an `AgentLoop` service that registers a driver factory with `ctx.agents`. Every agent created with a loop binding runs turns: one user input becomes one record entry, then the mode's organization advances the turn — `single` makes exactly one model call with no tool surface, `tool-loop` assembles material, calls the model, and if the reply requests tools, writes the assistant's `toolCalls`, executes the tools, writes their results, and calls the model again, and `sequence` runs declared phases of those two in order. A `single` step that still requests tools fails closed; a turn that does not finish within `maxSteps` (default 8) ends as a failure. Model streams are consumed as events: `text-delta` and `tool-call` build the reply, `done` completes the step, and `error`/`aborted` terminate it — every real provider attempt (successful, failed or cancelled) writes one `assistant/attempt` line with its real route, outcome and usage, and a failed logical call rethrows an `LlmError` that keeps `failure` with the stable code (for example `PROVIDER_ERROR: …` or `ABORTED: …`). Each step's request is built in one place (`src/request.ts`): history derived from the record, optional compaction, context assembly, `prepareCall()`, then the system message. From that one request the loop writes two same-source events: `request/header` with the route, the effective generation values and the tool names that step advertised, and `request/snapshot` with only the inputs the record cannot re-derive — the final system text, this step's injections, the compactor's output when compaction is configured, the full tool schemas and the assembled sections/variables — plus a canonical SHA-1 of that content. History messages are not stored: they are re-derived from the record at every step. `replayRequests()` reads a record's events back into one `{ step, hash, snapshot, request }` entry per step, rebuilding each request from the record-derived history plus the snapshot inputs and the header's route and generation values, so "what the model saw" is checkable against the log instead of being trusted. The `llm` layer stays pure: it receives a `ChatRequest` and knows nothing about sessions. Everything the agent knows lives in the bound record: history is re-derived from it at every step, so nothing is cached in the driver. The package is deliberately one path only — no recursion, no sub-agents, no retries, no compaction policy of its own — and a different organization is a different driver, not a change here. A binding may also carry a mutable `selection` (provider / model / session-level reasoning effort): the loop re-reads it before **every request**, so a switch applies from the next request while a request already streaming keeps the selection it started with.
 
 ## Table of Contents
 
@@ -101,9 +101,9 @@ File blocks are handled separately and never touch the image budgets. Before the
 
 `LoopBinding.budget` is an optional, caller-owned state object: `{ limits?: { maxInputTokens?, maxOutputTokens?, maxTotalTokens }, used: { inputTokens, outputTokens } }`. The loop never creates or persists it; the assembler owns it, rebuilds `used` from the record on resume, and may change `limits` at runtime (a `setBudget()` between steps applies to the next check).
 
-Enforcement happens at two points. At the start of every step (after `step/start`, before the request is built) the loop compares `used` with `limits`; if any limit is already exceeded the step fails with `budget exceeded: …` without building a request or calling a model. After a successful stream the loop adds that call's `usage` and checks again; an over-budget call is recorded as a failed `assistant/attempt` carrying the `usage` and the budget error, and the turn fails — no `assistant/message`, no tool execution, no further step request. A failed stream that carries `usage` (provider error/aborted) is also added to `used`, but the original provider error remains the turn's failure.
+Enforcement happens at two points. At the start of every step (after `step/start`, before the request is built) the loop compares `used` with `limits`; if any limit is already exceeded the step fails with `budget exceeded: …` without building a request or calling a model. Every real provider attempt adds its `usage` as soon as it ends (successes, failures and cancellations alike, including every retry and fallback hop), and after the call the loop checks again; an over-budget call fails the turn — no `assistant/message`, no tool execution, no further step request — while its `assistant/attempt` line stays `completed` with its usage, because the call itself did happen.
 
-Semantics: the budget is **session-cumulative** (all recorded `assistant/message` and `assistant/attempt` usage, including failed attempts), and the comparison is strict — a total exactly equal to a limit is allowed, only `>` fails. Missing `usage` is never guessed: that call contributes nothing, so a provider that never reports usage cannot be budgeted. `maxInputTokens`/`maxOutputTokens` are optional per-side gates; `maxTotalTokens` is required. The error names every exceeded component, for example `budget exceeded: total 1200/1000` or `budget exceeded: input 800/700, total 1200/1000`. Resume re-checks the rebuilt usage before the first request, so a session that is already over budget refuses to run.
+Semantics: the budget is **session-cumulative** (all recorded `assistant/attempt` usage, including failed and cancelled attempts), and the comparison is strict — a total exactly equal to a limit is allowed, only `>` fails. Missing `usage` is never guessed: that attempt contributes nothing, so a provider that never reports usage cannot be budgeted. `maxInputTokens`/`maxOutputTokens` are optional per-side gates; `maxTotalTokens` is required. The error names every exceeded component, for example `budget exceeded: total 1200/1000` or `budget exceeded: input 800/700, total 1200/1000`. Resume re-checks the rebuilt usage before the first request, so a session that is already over budget refuses to run.
 
 ### Durable turn and step boundaries
 
@@ -115,8 +115,8 @@ user/message
 step/start { index } // index starts at 1
 request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, imageTokens?, imageTokenBudget?, imageBytesBudget?, tools?, estimatedInputTokens, contextWindow?, estimate }
 request/snapshot { step, hash, snapshot? }
-assistant/message ...
-assistant/attempt { step, outcome, error } // failed/cancelled tries, exactly one per failed or cancelled stream
+assistant/attempt { step, attempt, provider, model, outcome, error?, usage? } // one per real provider call, successes included
+assistant/message { content, toolCalls?, blocks? }
 step/end { index, toolCalls, outcome?, error? } // outcome/error only when the request was never built
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
@@ -231,23 +231,23 @@ A checkpoint guarantees "work already written to the record is not lost", not "e
 
 ### Streaming
 
-Each step consumes `ctx.llm.stream` instead of waiting for a whole reply. `text-delta` events are re-emitted as `loop/delta(agent, text)` for incremental UIs, and the same events are aggregated into one `assistant/message` record entry. `tool-call` events and the `done` terminal event are collected the same way; an `error` or `aborted` terminal event writes one `assistant/attempt` line with its code and fails the step. An `image` event from the stream is stored through `ctx.attachments.put()` and the resulting reference is written into that `assistant/message.blocks` next to the text block (with no attachment service the step fails explicitly instead of dropping the picture); those references are what the next request hands to the adapter as `[image <id>]` placeholders. The registry guarantees the stream ends in a terminal event, so the step never waits for an ending that will not come. Record and persistence formats do not change.
+Each step consumes `ctx.llm.streamResolved` instead of waiting for a whole reply, passing an `onAttempt` report handler. `text-delta` events are re-emitted as `loop/delta(agent, text)` for incremental UIs, and the same events are aggregated into one `assistant/message` record entry. `tool-call` events and the `done` terminal event are collected the same way; an `error` or `aborted` terminal event fails the step. An `image` event from the stream is stored through `ctx.attachments.put()` and the resulting reference is written into that `assistant/message.blocks` next to the text block (with no attachment service the step fails explicitly instead of dropping the picture); those references are what the next request hands to the adapter as `[image <id>]` placeholders. The registry guarantees the stream ends in a terminal event, so the step never waits for an ending that will not come. Record and persistence formats do not change.
 
 ### Failure accounting
 
 ```text
-for await (event of llm.stream(...)):
+onAttempt(report):                       // fires once per real provider call
+  append assistant/attempt { step, attempt, provider, model, outcome, error?, usage? }
+  add report.usage to the budget
+for await (event of llm.streamResolved(...)):
   text-delta -> append to text; emit loop/delta
   tool-call  -> collect
-  done       -> finishReason, usage
-  error      -> record assistant/attempt { outcome: 'failed',    error: '<CODE>: <message>' }; throw LlmError(failure)
-  aborted    -> record assistant/attempt { outcome: 'cancelled', error: 'ABORTED: <message>' }; throw LlmError(failure)
-catch:
-  if no attempt was recorded: record one from the thrown error
-  rethrow
+  done       -> finishReason
+  error      -> throw LlmError(failure)
+  aborted    -> throw LlmError(failure)
 ```
 
-The flag that suppresses the catch-all keeps the record at exactly one attempt per failed stream. A factory failure that throws before a stream exists is recorded from the thrown `LlmError` instead, so both paths leave the same shape.
+The report callback is the only place attempts are written, so the record holds exactly one `assistant/attempt` per real provider call and a failed terminal event never adds a second line. The same counter keeps retries and fallback hops visible: attempt N is a real call, and its `provider`/`model` are where that call actually went. A call that never reaches a provider (a request that fails to build, a cancelled queue wait) records no attempt; the failure still surfaces as `step/end` / `turn/end` with the error text. `LlmError.failure` keeps the stable code for callers that branch on it.
 
 ### Compaction
 
@@ -282,7 +282,7 @@ Because validation happens before the user message is appended, a turn rejected 
 
 ### Cancel and dispose
 
-`cancel(cause, keepInbox)` ignores its arguments and aborts the in-flight `AbortController`. If the abort lands during a model call, the stream ends with an `aborted` terminal event, the loop records one `assistant/attempt` with `outcome: 'cancelled'` and an `ABORTED: …` error, and the throw becomes an `agent/error`; if it lands during a tool batch, `ctx.tools.execute()` rejects, the loop writes `isError` results for the unanswered calls, and the error still becomes an `agent/error`. `dispose()` closes the driver and aborts as well; the loop then exits on the next `take()` rejection. Neither method touches the record directly.
+`cancel(cause, keepInbox)` ignores its arguments and aborts the in-flight `AbortController`. If the abort lands during a model call, the stream ends with an `aborted` terminal event, the attempt report records it with `outcome: 'cancelled'` and an `ABORTED: …` error, and the throw becomes an `agent/error`; if it lands during a tool batch, `ctx.tools.execute()` rejects, the loop writes `isError` results for the unanswered calls, and the error still becomes an `agent/error`. `dispose()` closes the driver and aborts as well; the loop then exits on the next `take()` rejection. Neither method touches the record directly.
 
 ### What the record holds
 
@@ -290,9 +290,11 @@ A completed tool turn is journaled in the only shape the loop ever writes:
 
 ```text
 #0  user/message       'read README.md'
-#1  assistant/message  '' with toolCalls [{ callId: 'c1', name: 'read_file', arguments: '{"path":"README.md"}' }]
-#2  tool/result        'read:README.md'
-#3  assistant/message  'It documents the package.'
+#1  assistant/attempt  { step: 1, attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'completed', usage: { inputTokens: 12, outputTokens: 4 } }
+#2  assistant/message  '' with toolCalls [{ callId: 'c1', name: 'read_file', arguments: '{"path":"README.md"}' }]
+#3  tool/result        'read:README.md'
+#4  assistant/attempt  { step: 2, attempt: 1, provider: 'deepseek', model: 'deepseek-chat', outcome: 'completed', usage: { inputTokens: 21, outputTokens: 6 } }
+#5  assistant/message  'It documents the package.'
 ```
 
 Every request in the turn is rebuilt from this log, and the log is the only durable product of a turn.
@@ -352,10 +354,10 @@ The system message is assembled fresh each step but stays byte-identical while t
 These are current constraints of the contract, not a task backlog.
 
 - **One turn at a time, one driver.** Each agent processes its FIFO serially; there is no parallelism across turns, no sub-agents, no fan-out, and no recursion.
-- **No retry, backoff, or provider fallback.** A failed model call fails the turn; the user message stays in the record, so retrying means sending it again and accumulating duplicates. The failure code is preserved in `assistant/attempt` and in `LlmError.failure`, but the loop never retries.
+- **Retry, backoff and fallback live in `ctx.llm`, not here.** The loop makes one logical call per step: the registry's provider policy decides retries, backoff waits and fallback targets, and reports each real attempt back to the loop. The loop writes those reports as `assistant/attempt` lines (real route, outcome, usage) and never retries on its own; a call whose retries and fallbacks are exhausted fails the turn, with the failure code preserved in `assistant/attempt` and in `LlmError.failure`.
 - **No windowing by request size.** Every step sends the full derived history; the only bound is the caller-supplied `LoopBinding.compact` (`@new-harness/compaction-*`), which runs before assembly. `LoopBinding.budget` is a session-usage gate, not a request-size budget. The loop does write its own input estimate into `request/header` (`estimatedInputTokens`, `estimate`, and `contextWindow` when the model capability declares one), but nothing reads it back: the loop does not choose a budget, summarize on its own, or drop content by size.
-- **Budget state is caller-owned.** The loop mutates `used` and reads `limits`, but does not persist them; resume correctness depends on the assembler rebuilding `used` from the record. A provider that reports no `usage` is invisible to the gate, and `used` only counts what the record holds (failed attempts included).
-- **Deltas are the only streaming surface.** Text deltas are emitted as `loop/delta`; tool calls, usage, and the terminal event are only visible in the record and in the final step result.
+- **Budget state is caller-owned.** The loop mutates `used` and reads `limits`, but does not persist them; resume correctness depends on the assembler rebuilding `used` from the record. A provider that reports no `usage` is invisible to the gate, and `used` only counts what the record holds (`assistant/attempt.usage`, failed and cancelled attempts included).
+- **Deltas are the only streaming surface.** Text deltas are emitted as `loop/delta`; tool calls, usage and the terminal event are only visible in the record and in the final step result.
 - **Failure text is `<CODE>: <message>`.** `assistant/attempt.error` is a flat string for replay, not a structured object; the structured code lives in the thrown `LlmError.failure`.
 - **`maxSteps` ends the turn with an error.** A model that keeps requesting tools hits `agent loop exceeded maxSteps (N) without finishing the turn`; the partial history stays.
 - **Binding validation is per turn, not per create.** A bad binding is reported as `agent/error` on every input instead of failing `create()`.

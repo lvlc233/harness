@@ -176,13 +176,16 @@ test('1) 会话累计跨 step/跨轮：超限轮 failed、不再请求，已发�
   await assert.rejects(() => handle.whenIdle(), /budget exceeded: total 14\/12/)
   assert.equal(requests.length, 3)
   assert.deepEqual(budget.used, { inputTokens: 9, outputTokens: 5 })
-  // 超限这一步只记失败的 attempt（带 usage），不写 assistant/message、不执行工具。
+  // 超限这一步的成功调用照常记一条 completed attempt（带 usage），但不写
+  // assistant/message、不执行工具；预算错误本身由这一轮失败上抛。
   const attempts = eventsOfType(app, 'assistant/attempt')
-  assert.equal(attempts.length, 1)
-  assert.deepEqual(attempts[0]?.data, {
+  assert.equal(attempts.length, 3, '每一步的一次真实调用各一条 attempt')
+  assert.deepEqual(dataOf(attempts.at(-1)), {
     step: 1,
-    outcome: 'failed',
-    error: 'budget exceeded: total 14/12',
+    attempt: 1,
+    provider: ROUTE.provider,
+    model: ROUTE.model,
+    outcome: 'completed',
     usage: { inputTokens: 3, outputTokens: 1 },
   })
   assert.equal(eventsOfType(app, 'assistant/message').length, 2)
@@ -228,9 +231,19 @@ test('3) 分项上限：input 超限时点名 input 与总数', async () => {
   const handle = await app.ctx.agents.create({ driver: binding(app.recordId, budget) })
   handle.send({ content: '超输入' })
   await assert.rejects(() => handle.whenIdle(), /budget exceeded: input 6\/5/)
+  assert.deepEqual(budget.used, { inputTokens: 6, outputTokens: 1 })
   assert.equal(eventsOfType(app, 'assistant/message').length, 0)
-  const attempt = eventsOfType(app, 'assistant/attempt')[0]
-  assert.equal(dataOf(attempt).error, 'budget exceeded: input 6/5')
+  // 调用本身成功，attempt 记 completed 与真实用量；超限是这一轮的组织失败，
+  // 不伪造成 provider 失败。
+  assert.deepEqual(dataOf(eventsOfType(app, 'assistant/attempt')[0]), {
+    step: 1,
+    attempt: 1,
+    provider: ROUTE.provider,
+    model: ROUTE.model,
+    outcome: 'completed',
+    usage: { inputTokens: 6, outputTokens: 1 },
+  })
+  assert.equal(dataOf(eventsOfType(app, 'turn/end').at(-1)).outcome, 'failed')
   await handle.dispose()
   await app.ctx.fiber.dispose()
 })

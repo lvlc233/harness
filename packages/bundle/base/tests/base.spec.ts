@@ -234,24 +234,6 @@ test('13) 没有显式标题时用首条消息自动命名', async () => {
   const sessions = await listSessions(home)
   assert.equal(sessions[0]?.title, 'Explain the build pipeline')
 })
-test('16) retries 在首个事件前重试 provider', async () => {
-  const { cwd, home } = await dirs()
-  let calls = 0
-  const factory: ProviderFactory = () => ({
-    async *stream() {
-      calls += 1
-      if (calls === 1) throw new Error('transient')
-      yield { type: 'text-delta', text: 'recovered' }
-      yield { type: 'done', finishReason: 'stop' }
-    },
-  })
-  const harness = await createHarness({ cwd, home, llmFactory: factory, retries: 1 })
-  harness.agent.send({ content: 'hi' })
-  await harness.agent.whenIdle()
-  assert.equal(calls, 2)
-  assert.match(harness.record.deriveMessages().at(-1)?.content ?? '', /recovered/)
-  await harness.dispose()
-})
 test('18) agent.ctx.scopedTools 自动带 agent scope', async () => {
   const { cwd, home } = await dirs()
   const harness = await createHarness({ cwd, home, llmFactory: say('ok') })

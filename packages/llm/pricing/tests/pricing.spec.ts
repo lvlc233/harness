@@ -25,31 +25,43 @@ function homeWith(content: string | undefined): string {
   return home
 }
 
-/** 构造一条 request/header 事件。 */
+/** 构造一条 request/header 事件；它不再参与用量归属。 */
 function header(seq: number, model: string): RecordEvent<'request/header'> {
   return { seq, time: seq, type: 'request/header', data: { step: 1, provider: 'stub', model } }
 }
 
-/** 构造一条 assistant/message 事件；省略 usage 时是没带回计量的回复。 */
-function reply(seq: number, usage?: UsageTokens): RecordEvent<'assistant/message'> {
-  return {
-    seq,
-    time: seq,
-    type: 'assistant/message',
-    data: { content: 'ok', ...(usage === undefined ? {} : { usage }) },
-  }
+/** 构造一条 assistant/message 事件；回复上不再有 usage。 */
+function reply(seq: number): RecordEvent<'assistant/message'> {
+  return { seq, time: seq, type: 'assistant/message', data: { content: 'ok' } }
 }
 
-/** 构造一条 assistant/attempt 事件；带 usage 表示失败/取消也带回了计量。 */
-function attempt(seq: number, usage?: UsageTokens): RecordEvent<'assistant/attempt'> {
+/**
+ * 构造一条 assistant/attempt 事件：一次真实 provider 调用一条。
+ * @param seq - 序号。
+ * @param usage - 这次调用带回的计量；省略表示没带回。
+ * @param model - 这次真实落到的模型；默认 `m-a`。
+ * @param provider - 这次真实落到的 provider；默认 `stub`。
+ * @param outcome - 这次调用的结局。
+ * @returns attempt 事件。
+ */
+function attempt(
+  seq: number,
+  usage?: UsageTokens,
+  model = 'm-a',
+  provider = 'stub',
+  outcome: 'completed' | 'failed' | 'cancelled' = 'completed',
+): RecordEvent<'assistant/attempt'> {
   return {
     seq,
     time: seq,
     type: 'assistant/attempt',
     data: {
       step: 1,
-      outcome: 'failed',
-      error: 'boom',
+      attempt: 1,
+      provider,
+      model,
+      outcome,
+      ...(outcome === 'completed' ? {} : { error: 'PROVIDER_ERROR: boom' }),
       ...(usage === undefined ? {} : { usage }),
     },
   }
@@ -219,49 +231,48 @@ test('costOf 把成本保留 6 位小数', () => {
   })
 })
 
-test('samplesFromEvents 按 request/header 归属模型并跳过无用量事件', () => {
+test('samplesFromEvents 只从 attempt 取样，模型与 provider 取真实路由', () => {
   const samples = samplesFromEvents([
-    reply(0, { inputTokens: 9, outputTokens: 9 }),
-    header(1, 'm-a'),
-    reply(2),
-    reply(3, { inputTokens: 10, outputTokens: 5 }),
-    header(4, 'm-b'),
-    reply(5, { inputTokens: 20, outputTokens: 7 }),
+    header(0, 'm-ignored'),
+    reply(1),
+    attempt(2, { inputTokens: 10, outputTokens: 5 }),
+    header(3, 'm-ignored-too'),
+    attempt(4, { inputTokens: 20, outputTokens: 7 }, 'm-b', 'other'),
   ])
   assert.deepEqual(samples, [
-    { model: 'm-a', usage: { inputTokens: 10, outputTokens: 5 } },
-    { model: 'm-b', usage: { inputTokens: 20, outputTokens: 7 } },
+    { provider: 'stub', model: 'm-a', usage: { inputTokens: 10, outputTokens: 5 } },
+    { provider: 'other', model: 'm-b', usage: { inputTokens: 20, outputTokens: 7 } },
   ] satisfies UsageSample[])
 })
 
-test('samplesFromEvents 也收集带 usage 的失败/取消尝试，没有 usage 的尝试不计', () => {
+test('samplesFromEvents 收集失败/取消尝试的 usage，没有 usage 的 attempt 不计', () => {
   const samples = samplesFromEvents([
     header(0, 'm-a'),
-    attempt(1, { inputTokens: 3, outputTokens: 2 }),
-    reply(2, { inputTokens: 10, outputTokens: 5 }),
-    attempt(3),
-    header(4, 'm-b'),
-    attempt(5, { inputTokens: 7, outputTokens: 1 }),
+    attempt(1, { inputTokens: 3, outputTokens: 2 }, 'm-a', 'stub', 'failed'),
+    attempt(2), // 没带回计量：不产生样本
+    attempt(3, { inputTokens: 7, outputTokens: 1 }, 'm-b', 'backup', 'cancelled'),
   ])
   assert.deepEqual(samples, [
-    { model: 'm-a', usage: { inputTokens: 3, outputTokens: 2 } },
-    { model: 'm-a', usage: { inputTokens: 10, outputTokens: 5 } },
-    { model: 'm-b', usage: { inputTokens: 7, outputTokens: 1 } },
+    { provider: 'stub', model: 'm-a', usage: { inputTokens: 3, outputTokens: 2 } },
+    { provider: 'backup', model: 'm-b', usage: { inputTokens: 7, outputTokens: 1 } },
   ] satisfies UsageSample[])
 })
 
-test('已带 usage 的失败调用按正常调用计价，不落进 unknownCalls', () => {
+test('fallback 后金额归真实模型；带 usage 的失败调用按正常调用计价', () => {
   const pricing: PricingTable = {
     currency: 'USD',
     models: { 'm-a': { inputPerMTok: 1, outputPerMTok: 2 } },
   }
   const summary = summarizeCost(samplesFromEvents([
     header(0, 'm-a'),
-    attempt(1, { inputTokens: 1_000_000, outputTokens: 0 }),
+    attempt(1, { inputTokens: 1_000_000, outputTokens: 0 }, 'm-a', 'primary', 'failed'),
+    attempt(2, { inputTokens: 1_000_000, outputTokens: 0 }, 'm-a', 'backup', 'completed'),
+    attempt(3, { inputTokens: 1_000_000, outputTokens: 0 }, 'm-c', 'backup', 'completed'),
   ]), pricing)
-  assert.equal(summary.models[0]?.calls, 1)
-  assert.equal(summary.models[0]?.total, 1)
-  assert.equal(summary.unknownCalls, 0)
+  assert.equal(summary.models[0]?.calls, 2)
+  assert.equal(summary.models[0]?.total, 2)
+  assert.equal(summary.unknownModels[0]?.model, 'm-c')
+  assert.equal(summary.unknownCalls, 1)
 })
 
 test('summarizeCost 按模型聚合调用数、token 与分项', () => {
@@ -270,10 +281,10 @@ test('summarizeCost 按模型聚合调用数、token 与分项', () => {
     models: { 'm-a': { inputPerMTok: 1, outputPerMTok: 2 } },
   }
   const summary = summarizeCost([
-    { model: 'm-a', usage: { inputTokens: 1_000_000, outputTokens: 1_000_000 } },
-    { model: 'm-a', usage: { inputTokens: 0, outputTokens: 1_000_000 } },
-    { model: 'm-c', usage: { inputTokens: 10, outputTokens: 10 } },
-    { model: 'm-c', usage: { inputTokens: 10, outputTokens: 10 } },
+    { provider: 'p', model: 'm-a', usage: { inputTokens: 1_000_000, outputTokens: 1_000_000 } },
+    { provider: 'p', model: 'm-a', usage: { inputTokens: 0, outputTokens: 1_000_000 } },
+    { provider: 'p', model: 'm-c', usage: { inputTokens: 10, outputTokens: 10 } },
+    { provider: 'p', model: 'm-c', usage: { inputTokens: 10, outputTokens: 10 } },
   ], pricing)
   assert.deepEqual({ ...summary }, {
     currency: 'USD',
@@ -298,7 +309,7 @@ test('summarizeCost 按模型聚合调用数、token 与分项', () => {
 
 test('summarizeCost 在空表上只剩未知模型计数', () => {
   const summary = summarizeCost([
-    { model: 'm-a', usage: { inputTokens: 1_000, outputTokens: 1_000 } },
+    { provider: 'p', model: 'm-a', usage: { inputTokens: 1_000, outputTokens: 1_000 } },
   ], loadPricing(homeWith(undefined)))
   assert.deepEqual({ ...summary }, {
     currency: 'USD',

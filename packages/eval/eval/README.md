@@ -83,7 +83,7 @@ Load: `loadCase()` reads `session.jsonl` (a missing or unreadable file is a `loa
 
 Verify: `buildReplay()` runs on the recorded events. Every failing check except one becomes a `structure: <check id>: <detail>` failure and the case stops there — no harness, no model call. A recording may carry `request/header` + `request/snapshot`; when it does, `request/rebuild` must pass. Hand-written fixtures usually carry neither, and for those the `request/rebuild` check is skipped — it is a session-replay contract, not a case-structure prerequisite; seq order, tool pairing, turn closure and readability still apply.
 
-Plan: `planRecording()` extracts the user inputs (`turn/start.input`), one reply per model call (`assistant/message.content` + `toolCalls`, with `usage`), the ordered tool calls, and a `callId → tool/result` map.
+Plan: `planRecording()` extracts the user inputs (`turn/start.input`), one reply per model call (`assistant/message.content` + `toolCalls`), that call's token usage from its `assistant/attempt` (the completed attempt is paired with the reply in call order), the ordered tool calls, and a `callId → tool/result` map.
 
 Execute: the case gets a temporary `home` and `cwd` (both removed afterwards; `RunCaseOptions.home`/`.cwd` pin them for tests that assert side effects). A minimal `ResolvedProfile` loads only `@new-harness/bundle-core`, so the tool surface starts empty; the harness runs the case's `mode` when one is given. The scripted provider counts calls in a closure outside the factory, because the registry builds a fresh provider for every call: call N either injects the declared fault or yields `text-delta` + `tool-call` + `done` for recorded reply N; running out of replies throws rather than inventing an answer. Each tool name in the fixture is declared on the agent's scoped tool view, and its executor does no work: it matches the recorded call by name and parsed arguments (stable-JSON comparison, falling back to the first unconsumed call of that name), returns the recorded `content`/`isError`, and returns an `isError` result when nothing was recorded.
 
@@ -94,7 +94,7 @@ Assert: `record/append` (filtered to this session's record) and `agent/error` ar
 - [`@new-harness/session-replay`](../../session/replay/README.md) — `buildReplay()`, the structural check this package composes.
 - [`@new-harness/base`](../../bundle/base/README.md) — `createHarness()` and the `llmFactory` injection point.
 - [`@new-harness/bundle-core`](../../bundle/core/README.md) — the only bundle an eval case mounts.
-- [`@new-harness/loop`](../../agent/loop/README.md) — writes `assistant/attempt` and `turn/end` on provider failure; the fault assertions rely on that.
+- [`@new-harness/loop`](../../agent/loop/README.md) — writes one `assistant/attempt` per real provider call and `turn/end`; the fault assertions and the recorded usage rely on that.
 - [`@new-harness/cli`](../../../apps/cli/README.md) — the `eval run` command.
 
 ## Model Experience

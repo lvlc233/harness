@@ -72,32 +72,73 @@ test('3) 没有 turn/start 的旧日志：显式报错，不按 user 消息分�
   )
 })
 
-test('4) 失败的模型尝试计入 attempts', () => {
+test('4) 每次真实尝试都计入 attempts（成功也算）', () => {
   const events = [
     event(0, 'turn/start', { input: 'x' }),
     event(1, 'step/start', { index: 1 }),
     event(2, 'request/header', { step: 1, provider: 'p', model: 'm' }),
-    event(3, 'assistant/attempt', { step: 1, outcome: 'failed', error: 'boom' }),
-    event(4, 'turn/end', { steps: 1, outcome: 'failed' }),
+    event(3, 'assistant/attempt', {
+      step: 1,
+      attempt: 1,
+      provider: 'p',
+      model: 'm',
+      outcome: 'failed',
+      error: 'PROVIDER_ERROR: boom',
+    }),
+    event(4, 'assistant/attempt', {
+      step: 1,
+      attempt: 2,
+      provider: 'p',
+      model: 'm',
+      outcome: 'completed',
+    }),
+    event(5, 'assistant/message', { content: 'ok' }),
+    event(6, 'turn/end', { steps: 1, outcome: 'completed' }),
   ]
   const turns = projectTurns(events)
-  assert.equal(turns[0]?.attempts, 1)
-  assert.equal(turns[0]?.outcome, 'failed')
+  assert.equal(turns[0]?.attempts, 2)
+  assert.equal(turns[0]?.outcome, 'completed')
+  assert.equal(turns[0]?.reply, 'ok')
 })
-test('5) 汇总一轮内多个 assistant 消息的 usage', () => {
+test('5) 汇总一轮内各 attempt 的 usage', () => {
   const events = [
     event(0, 'turn/start', { input: 'x' }),
     event(1, 'step/start', { index: 1 }),
-    event(2, 'assistant/message', { content: 'a', usage: { inputTokens: 10, outputTokens: 2 } }),
-    event(3, 'step/end', { index: 1, toolCalls: 1 }),
-    event(4, 'step/start', { index: 2 }),
-    event(5, 'assistant/message', { content: 'b', usage: { inputTokens: 5, outputTokens: 1 } }),
-    event(6, 'step/end', { index: 2, toolCalls: 0 }),
-    event(7, 'turn/end', { steps: 2, outcome: 'completed' }),
+    event(2, 'assistant/attempt', {
+      step: 1,
+      attempt: 1,
+      provider: 'p',
+      model: 'm',
+      outcome: 'completed',
+      usage: { inputTokens: 10, outputTokens: 2 },
+    }),
+    event(3, 'assistant/message', { content: 'a' }),
+    event(4, 'step/end', { index: 1, toolCalls: 1 }),
+    event(5, 'step/start', { index: 2 }),
+    event(6, 'assistant/attempt', {
+      step: 2,
+      attempt: 1,
+      provider: 'p',
+      model: 'm',
+      outcome: 'failed',
+      error: 'PROVIDER_ERROR: boom',
+      usage: { inputTokens: 5, outputTokens: 1 },
+    }),
+    event(7, 'assistant/attempt', {
+      step: 2,
+      attempt: 2,
+      provider: 'p',
+      model: 'm',
+      outcome: 'completed',
+      usage: { inputTokens: 2, outputTokens: 1 },
+    }),
+    event(8, 'assistant/message', { content: 'b' }),
+    event(9, 'step/end', { index: 2, toolCalls: 0 }),
+    event(10, 'turn/end', { steps: 2, outcome: 'completed' }),
   ]
   const turns = projectTurns(events)
-  assert.equal(turns[0]?.inputTokens, 15)
-  assert.equal(turns[0]?.outputTokens, 3)
+  assert.equal(turns[0]?.inputTokens, 17)
+  assert.equal(turns[0]?.outputTokens, 4)
 })
 
 test('6) 每轮事件切片按 turn 边界，含工具调用与结果', () => {
@@ -105,26 +146,47 @@ test('6) 每轮事件切片按 turn 边界，含工具调用与结果', () => {
     event(0, 'turn/start', { input: '读文件' }),
     event(1, 'user/message', { content: '读文件' }),
     event(2, 'step/start', { index: 1 }),
-    event(3, 'assistant/message', {
-      content: '',
-      toolCalls: [{ callId: 'c1', name: 'read', arguments: '{"path":"a.ts"}' }],
+    event(3, 'assistant/attempt', {
+      step: 1,
+      attempt: 1,
+      provider: 'p',
+      model: 'm',
+      outcome: 'completed',
       usage: { inputTokens: 11, outputTokens: 3 },
     }),
-    event(4, 'tool/result', { callId: 'c1', content: 'hello' }),
-    event(5, 'step/end', { index: 1, toolCalls: 1 }),
-    event(6, 'step/start', { index: 2 }),
-    event(7, 'assistant/message', { content: '看完了' }),
-    event(8, 'step/end', { index: 2, toolCalls: 0 }),
-    event(9, 'turn/end', { steps: 2, outcome: 'completed' }),
-    event(10, 'turn/start', { input: '下一轮' }),
-    event(11, 'user/message', { content: '下一轮' }),
-    event(12, 'assistant/attempt', { step: 1, outcome: 'failed', error: 'boom' }),
-    event(13, 'turn/end', { steps: 1, outcome: 'failed' }),
+    event(4, 'assistant/message', {
+      content: '',
+      toolCalls: [{ callId: 'c1', name: 'read', arguments: '{"path":"a.ts"}' }],
+    }),
+    event(5, 'tool/result', { callId: 'c1', content: 'hello' }),
+    event(6, 'step/end', { index: 1, toolCalls: 1 }),
+    event(7, 'step/start', { index: 2 }),
+    event(8, 'assistant/attempt', {
+      step: 2,
+      attempt: 1,
+      provider: 'p',
+      model: 'm',
+      outcome: 'completed',
+    }),
+    event(9, 'assistant/message', { content: '看完了' }),
+    event(10, 'step/end', { index: 2, toolCalls: 0 }),
+    event(11, 'turn/end', { steps: 2, outcome: 'completed' }),
+    event(12, 'turn/start', { input: '下一轮' }),
+    event(13, 'user/message', { content: '下一轮' }),
+    event(14, 'assistant/attempt', {
+      step: 1,
+      attempt: 1,
+      provider: 'p',
+      model: 'm',
+      outcome: 'failed',
+      error: 'PROVIDER_ERROR: boom',
+    }),
+    event(15, 'turn/end', { steps: 1, outcome: 'failed' }),
   ]
   const turns = projectTurns(events)
   assert.equal(turns.length, 2)
-  assert.deepEqual(turns[0]?.events.map((item) => item.seq), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
-  assert.deepEqual(turns[1]?.events.map((item) => item.seq), [10, 11, 12, 13])
+  assert.deepEqual(turns[0]?.events.map((item) => item.seq), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+  assert.deepEqual(turns[1]?.events.map((item) => item.seq), [12, 13, 14, 15])
   // 工具调用与结果都在切片里：客户端靠它重放工具卡，而不是只看摘要。
   const slice = turns[0]?.events ?? []
   const call = slice.find((item) => item.type === 'assistant/message')
@@ -135,7 +197,14 @@ test('6) 每轮事件切片按 turn 边界，含工具调用与结果', () => {
   // 失败尝试与它的错误在下一轮的切片里。
   assert.deepEqual(
     (turns[1]?.events ?? []).find((item) => item.type === 'assistant/attempt')?.data,
-    { step: 1, outcome: 'failed', error: 'boom' },
+    {
+      step: 1,
+      attempt: 1,
+      provider: 'p',
+      model: 'm',
+      outcome: 'failed',
+      error: 'PROVIDER_ERROR: boom',
+    },
   )
   assert.equal(Object.isFrozen(slice), true)
 })

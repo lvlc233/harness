@@ -58,12 +58,12 @@ ToolSpan   { kind:'tool', …span 公共字段…, callId? }
 |---|---|
 | turn | `input`（单行，截断到 120 字符）、`source` |
 | step | `step` |
-| model | `step`、`provider`、`model`、`toolCount`、`contentLength`、`inputTokens`、`outputTokens`、`error` |
+| model | `step`、`provider`、`model`、`attempt`、`toolCount`、`contentLength`、`inputTokens`、`outputTokens`、`error` |
 | tool | `callId`、`arguments`、`isError`、`contentLength` |
 
 ## Understand the implementation
 
-生命周期路径：`turn/start` 开轮，`step/start` 开步，`request/header` 开一次模型 span（名为 `provider/model`），`assistant/message` 以 `ok` 关它并按 `toolCalls[]` 开工具 span，`assistant/attempt` 以 `error`/`cancelled` 关当前模型 span，`tool/result` 关闭 `callId` 匹配的工具 span，`step/end` 关步，`turn/end` 关轮并收掉它下面还开着的 span。record 没有 `tool/call` 事件：调用就是 assistant 消息里的 `toolCalls` 条目，结果负责关它。每一步、每次模型调用都必须有宣告：没有打开的 `step/start` 的 `request/header`、没有前置 `request/header` 的 assistant 事件、缺 `callId` 的 `tool/result`、或出现在轮外的树相关事件都直接报错并点名事件 seq——不合成任何东西。
+生命周期路径：`turn/start` 开轮，`step/start` 开步，`request/header` 开一次模型 span（名为 `provider/model`），每条 `assistant/attempt` 以 `ok` / `error` / `cancelled` 关掉当前模型 span 并记下真实路由、attempt 序号与 token 用量（`assistant/message` 随后只给最近的模型 span 补 `contentLength`，并按 `toolCalls[]` 开工具 span），`tool/result` 关闭 `callId` 匹配的工具 span，`step/end` 关步，`turn/end` 关轮并收掉它下面还开着的 span。重试或 fallback 的下一跳没有开着的 span 时，在那条 attempt 事件上按自己的真实路由另开一个模型 span，所以每次真实 provider 调用都是按顺序的一个模型 span。record 没有 `tool/call` 事件：调用就是 assistant 消息里的 `toolCalls` 条目，结果负责关它。每一步、每次模型调用都必须有宣告：没有打开的 `step/start` 的 `request/header`、所在步没有 `request/header` 的 attempt 或 assistant 事件、缺 `callId` 的 `tool/result`、或出现在轮外的树相关事件都直接报错并点名事件 seq——不合成任何东西。
 
 未闭合 span：新的 `turn/start`/`step/start` 先把上一条事件处仍开着的东西收尾；日志结束时，所有还开着的 span 以最后一条事件的时间收尾。这些 span 不写 `endSeq`、状态为 `running`，所以“开了没关”是看得见的，而不是被悄悄裁掉。被父 span 的显式 `turn/end` 收掉的 span 继承轮的终态（`ok`/`error`/`cancelled`）；在边界或日志末尾收尾的 span 得到 `running`。
 
@@ -98,9 +98,9 @@ CLI 文本树每个 span 一行；它没有 node/phase 词汇，因为投影里�
 - **只认当前日志格式。** 没有 `turn/start`（或某一步没写 `step/start`）的日志以点名事件的错误拒绝；没有合成时间线，也没有 node/phase 元数据。
 - **没有 `tool/call` 事件。** 工具 span 从“请求它的 assistant 消息写入时”开始，不是工具真正开始执行时。
 - **孤立结果单独成 span。** `callId` 配不上任何请求的 `tool/result` 以一条单事件、名为 `tool` 的 span 暴露，而不是丢掉。
-- **没有重试树。** 成功调用前多次失败尝试不会分组；每条 `assistant/attempt` 关掉 `request/header` 开的那个 span。
+- **模型 span 是 attempt，不是逻辑调用。** 每条 `assistant/attempt` 关掉（重试的下一跳则新开）一个模型 span，所以带重试或 fallback 的 step 会看到多个带真实路由的模型 span；它们按顺序排列，不再分组成重试树。
 - **线性扫描、不缓存。** 每次调用都重读并重投影整份日志。
 
 ## Dev Note
 
-这是 `session-projection` 的读侧搭档：那个回答“每轮发生了什么”，这个回答“时间花在哪”。容错规则是按 loop 真实的事件顺序（`step/start` → `request/header` → `assistant/message` → `tool/result` → `step/end`）写的，所以取消或限步失败的轮仍能得到一棵带可见开口的树，而不是建到一半的树。
+这是 `session-projection` 的读侧搭档：那个回答“每轮发生了什么”，这个回答“时间花在哪”。容错规则是按 loop 真实的事件顺序（`step/start` → `request/header` → `assistant/attempt` → `assistant/message` → `tool/result` → `step/end`）写的，所以取消或限步失败的轮仍能得到一棵带可见开口的树，而不是建到一半的树。

@@ -165,16 +165,25 @@ export interface RecordEventMap {
     }
   }
   /**
-   * 一次失败的模型尝试；`step` 对应它所在的步。
+   * 一次真实 provider 调用；`step` 对应它所在的步。
    *
-   * `usage` 是 provider 在 `error` / `aborted` 终止事件里带回的计量；失败不代表
-   * 没花 token，带上它 pricing 才能把这次调用计入成本。
+   * 每次真实调用一条，成功也算：重试与 fallback 的每一跳各写一条，`attempt`
+   * 编号来自调用链。`provider` / `model` 是这次尝试真正落到的地方，fallback 后
+   * 与 `request/header` 里的路由不同。`usage` 是 provider 在终止事件里带回的计量；
+   * 失败不代表没花 token，带上它 pricing 才能把这次调用计入成本。
    */
   'assistant/attempt': {
     step: number
-    outcome: 'failed' | 'cancelled'
+    /** 这次尝试在整条调用链里的序号；从 1 开始。 */
+    attempt: number
+    /** 这次尝试真正调用的 provider。 */
+    provider: string
+    /** 这次尝试使用的模型。 */
+    model: string
+    outcome: 'completed' | 'failed' | 'cancelled'
+    /** 失败或取消的分类文本，形如 `<CODE>: <message>`；成功时省略。 */
     error?: string
-    /** provider 在失败/取消终止事件里带回的 token 用量；没带时省略。 */
+    /** provider 在终止事件里带回的 token 用量；没带时省略。 */
     usage?: TokenUsage
   }
   /**
@@ -201,11 +210,14 @@ export interface RecordEventMap {
    * `source` 只记录来源（例如 `queue`、`steer`），派生消息与模型请求不受它影响。
    */
   'user/message': { content: string; blocks?: readonly MessageBlock[]; source?: string }
-  /** 一条 assistant 回复；可携带它请求的工具调用与本次模型调用的 token 用量。 */
+  /**
+   * 一条 assistant 回复；可携带它请求的工具调用。
+   *
+   * token 用量不在这里：它属于那次真实 provider 调用，记在 `assistant/attempt`。
+   */
   'assistant/message': {
     content: string
     toolCalls?: readonly AssistantToolCall[]
-    usage?: TokenUsage
     /** 回复的内容块；目前只有图片引用会走这条路径，纯文本回复省略。 */
     blocks?: readonly MessageBlock[]
   }

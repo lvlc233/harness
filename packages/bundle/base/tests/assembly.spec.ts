@@ -13,7 +13,7 @@ import type { ResolvedProfile } from '@new-harness/profile'
 import { assembleHarnessOptions, resolveHarnessOptions } from '../src/index.ts'
 
 /**
- * 造一个改过 route / retries / sandbox 的 profile。
+ * 造一个改过 route / sandbox 的 profile。
  * @returns 解析后的 profile。
  */
 function demoProfile(): ResolvedProfile {
@@ -26,7 +26,6 @@ function demoProfile(): ResolvedProfile {
     rowOverrides: [],
     rows: resolveRows(BASE_ROWS, [
       { id: 'route', config: { provider: 'anthropic', model: 'claude-x', temperature: 0.3, maxTokens: 1024 } },
-      { id: 'retries', config: { retries: 2 } },
       { id: 'sandbox', config: { kind: 'local' } },
     ]).rows,
     warnings: [],
@@ -38,11 +37,10 @@ test('1) 没有 profile / settings / 显式输入时得到空选项，createHarn
   assert.deepEqual(resolveHarnessOptions({ explicit: {} }), {})
 })
 
-test('2) profile 行是底层：route / generation / retries / sandbox 都从 rows 来', () => {
+test('2) profile 行是底层：route / generation / sandbox 都从 rows 来', () => {
   const options = resolveHarnessOptions({ profile: demoProfile() })
   assert.deepEqual(options.route, { provider: 'anthropic', model: 'claude-x' })
   assert.deepEqual(options.generation, { temperature: 0.3, maxTokens: 1024 })
-  assert.equal(options.retries, 2)
   assert.equal(options.sandbox, true)
   assert.equal(options.profile?.name, 'demo')
 })
@@ -56,7 +54,7 @@ test('3) settings 压过 profile：provider / model / cwd', () => {
   assert.equal(options.cwd, '/settings/cwd')
 })
 
-test('4) 显式输入压过 settings 与 profile：route / generation 逐字段 / retries / sandbox / cwd', () => {
+test('4) 显式输入压过 settings 与 profile：route / generation 逐字段 / sandbox / cwd', () => {
   const options = resolveHarnessOptions({
     profile: demoProfile(),
     settings: { provider: 'openai', model: 'gpt-y', cwd: '/settings/cwd' },
@@ -64,7 +62,6 @@ test('4) 显式输入压过 settings 与 profile：route / generation 逐字段 
       provider: 'deepseek',
       reasoningEffort: 'high',
       maxTokens: 2048,
-      retries: 5,
       sandbox: 'windows-low',
       cwd: '/flag/cwd',
     },
@@ -73,7 +70,6 @@ test('4) 显式输入压过 settings 与 profile：route / generation 逐字段 
   assert.deepEqual(options.route, { provider: 'deepseek', model: 'gpt-y' })
   // 只给 maxTokens 时，温度仍来自 profile route 行。
   assert.deepEqual(options.generation, { reasoningEffort: 'high', maxTokens: 2048, temperature: 0.3 })
-  assert.equal(options.retries, 5)
   assert.equal(options.sandbox, 'windows-low')
   assert.equal(options.cwd, '/flag/cwd')
 })
@@ -117,7 +113,6 @@ test('8) assembleHarnessOptions：只有 { profile } 时补上能力开关与 ro
   assert.deepEqual(options.route, { provider: 'anthropic', model: 'claude-x' })
   assert.equal(options.environment, true)
   assert.equal(options.memory, true)
-  assert.equal(options.retries, 2)
   assert.equal(options.home, '/tmp/home')
 })
 
@@ -134,11 +129,9 @@ test('9) assembleHarnessOptions 幂等，且保留 approve / ask 这类非优先
 test('10) assembleHarnessOptions 的显式字段仍然压过 profile 行', () => {
   const options = assembleHarnessOptions({
     profile: demoProfile(),
-    retries: 0,
     sandbox: false,
     generation: { temperature: 1 },
   })
-  assert.equal(options.retries, 0)
   assert.equal(options.sandbox, false)
   assert.deepEqual(options.generation, { temperature: 1, maxTokens: 1024 })
 })

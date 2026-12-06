@@ -608,3 +608,58 @@ test('request/header 可带本步输入估算：三个字段原样往返，不�
   assert.deepEqual(record.deriveMessages(), [])
   await ctx.fiber.dispose()
 })
+
+test('assistant/attempt 记录每次真实调用：带 attempt/provider/model/outcome 与可选 usage/error', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r21'))
+
+  // 成功的调用也有一条 attempt，带真实路由与计量。
+  const completed = record.append('assistant/attempt', {
+    step: 1,
+    attempt: 1,
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    outcome: 'completed',
+    usage: { inputTokens: 10, outputTokens: 3 },
+  })
+  assert.deepEqual(completed.data, {
+    step: 1,
+    attempt: 1,
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    outcome: 'completed',
+    usage: { inputTokens: 10, outputTokens: 3 },
+  })
+
+  // fallback 的下一跳记自己的真实 route 与稳定失败码文本。
+  const failed = record.append('assistant/attempt', {
+    step: 1,
+    attempt: 2,
+    provider: 'openai',
+    model: 'gpt-x',
+    outcome: 'failed',
+    error: 'RATE_LIMIT: 429',
+  })
+  assert.deepEqual(failed.data, {
+    step: 1,
+    attempt: 2,
+    provider: 'openai',
+    model: 'gpt-x',
+    outcome: 'failed',
+    error: 'RATE_LIMIT: 429',
+  })
+
+  // attempt 只进日志，不投影进模型历史。
+  assert.deepEqual(record.deriveMessages(), [])
+  await ctx.fiber.dispose()
+})
+
+test('assistant/message 不带 usage：用量只属于 attempt', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r22'))
+
+  const message = record.append('assistant/message', { content: 'ok' })
+  assert.deepEqual(message.data, { content: 'ok' })
+  assert.deepEqual(record.deriveMessages(), [{ role: 'assistant', content: 'ok' }])
+  await ctx.fiber.dispose()
+})

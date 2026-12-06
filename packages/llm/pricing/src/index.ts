@@ -59,9 +59,11 @@ export interface CostBreakdown {
   readonly total: number
 }
 
-/** 一次模型调用的用量样本：模型 id 加这次调用的 token 用量。 */
+/** 一次模型调用的用量样本：真实路由（provider + model）加这次调用的 token 用量。 */
 export interface UsageSample {
-  /** 模型 id，与价格表的键对应。 */
+  /** 这次调用真正落到的 provider；fallback 后与请求里的主 provider 不同。 */
+  readonly provider: string
+  /** 这次调用真正使用的模型，与价格表的键对应。 */
   readonly model: string
   /** 这次调用的 token 用量。 */
   readonly usage: UsageTokens
@@ -309,33 +311,24 @@ function dataOf<T extends RecordEventType>(event: RecordEvent, type: T): RecordE
 /**
  * 把 record 事件序列压成用量样本。
  *
- * `request/header` 记住当步的模型；之后带 `usage` 的 `assistant/message`
- * 与失败/取消的 `assistant/attempt` 都归到这个模型。失败调用同样花了 token，
- * 不能因为没有成功回复就不计成本。没有前置 `request/header` 的用量无法归属，
- * 直接跳过；没有 `usage` 的 attempt 不产生样本（不按 0 计一次调用）。
- * `surface:'replace'` 隐藏的区间仍然计入：token 已经花掉，隐藏不退还成本。
+ * 样本只来自 `assistant/attempt`：每次真实 provider 调用一条，成功、失败、取消
+ * 都算。`provider` / `model` 取 attempt 记录的真实路由，因此 fallback 到别的
+ * 模型时金额归到真正被调用的模型，后一条 `request/header` 不参与归属。没有
+ * `usage` 的 attempt 不产生样本（不按 0 计一次调用）；`surface:'replace'` 隐藏
+ * 的区间仍然计入：token 已经花掉，隐藏不退还成本。
  * @param events - 按 seq 递增的 record 事件。
  * @returns 按事件顺序排列的样本；没有用量的事件不产生样本。
  */
 export function samplesFromEvents(events: readonly RecordEvent[]): UsageSample[] {
   const samples: UsageSample[] = []
-  let model: string | undefined
   for (const event of events) {
-    const header = dataOf(event, 'request/header')
-    if (header !== undefined) {
-      model = header.model
-      continue
-    }
-    const message = dataOf(event, 'assistant/message')
-    if (message !== undefined) {
-      if (message.usage !== undefined && model !== undefined) {
-        samples.push(Object.freeze({ model, usage: message.usage }))
-      }
-      continue
-    }
     const attempt = dataOf(event, 'assistant/attempt')
-    if (attempt === undefined || attempt.usage === undefined || model === undefined) continue
-    samples.push(Object.freeze({ model, usage: attempt.usage }))
+    if (attempt === undefined || attempt.usage === undefined) continue
+    samples.push(Object.freeze({
+      provider: attempt.provider,
+      model: attempt.model,
+      usage: attempt.usage,
+    }))
   }
   return samples
 }
