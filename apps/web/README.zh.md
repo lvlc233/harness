@@ -51,9 +51,9 @@ npm run web -- --profile coder
 - `GET /api/jobs`、`GET /api/jobs/<id>/output?offset=`、`POST /api/jobs/<id>/kill`——当前会话可见的后台任务列表（实时 + 记录折叠出的历史）、按偏移读保留输出（不消耗模型游标）、代用户停止。owner 校验由任务注册表按 `x-session-id` 执行；历史任务没有输出环，输出接口返回 `unavailable`。任务页轮询 `/api/jobs`（2 秒）观察状态，因为宿主没有会话级推送通道；
 - `GET /api/subagents`、`POST /api/subagents/stop`——活跃子 agent、停止；
 - `GET /api/plugins`、`POST /api/plugins/reload|disable|enable|install|remove`——插件列表（含版本/状态/kind/依赖/描述）与生命周期；`install` body `{ path }` 从本地目录安装插件包，`remove` body `{ name }` 删除；页面保留列表与启停/重载，安装/删除目前走 API；
-- `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；`status.model`/`status.provider` 报告当前会话的模型选择（切换过之后不再是配置面默认值），`status.plan` 报告计划；
+- `GET /api/status`、`GET /api/history`——宿主状态与投影后的轮次；`status.model`/`status.provider` 报告当前会话的模型选择（切换过之后不再是配置面默认值），`status.plan` 报告计划，`status.context` 在会话有估算时给出最近一步的上下文压力（`estimatedInputTokens`、`contextWindow?`、`ratio?`、`partial`）；
 - `GET /api/models`——`{ schemaVersion, default, primaryRoutes, selection, providers, llmWarnings }`。`selection` 是 active 会话当前的模型选择；每次请求都会向每个已挂载 provider 的端点刷新目录，`providers` 由刷新后的 `ctx.llm.listProviders()` 投影：`[{ id, label?, configured, error?, models: [{ id, label?, contextWindow?, maxOutputTokens?, reasoningEfforts?, inputModalities?, systemPromptUpdate? }], catalogError? }]`。`models` 是最近一次成功发现的目录（刷新成功前为空数组）；某个 provider 刷新失败只记成它的 `catalogError`，不影响其它 provider。`llmWarnings` 是 active 会话的 `llm.json` 诊断（`Harness.llmWarnings`，无诊断时为空数组），客户端据此列出已挂载 provider、配置状态与模型元数据；`default`/`primaryRoutes` 仍是宿主路由；
-- `GET /api/usage`——active 会话的用量：总量与按模型（token + `<home>/pricing.json` 成本）；没有价格的模型计进 `unknownCalls`，不猜金额。用量只按模型汇总——按构成节点的行已随 preset 设计一起删除；
+- `GET /api/usage`——active 会话的用量：总量与按模型（token + `<home>/pricing.json` 成本）；没有价格的模型计进 `unknownCalls`，不猜金额；会话有估算时 `context` 重复 `/api/status` 的上下文压力。用量只按模型汇总——按构成节点的行已随 preset 设计一起删除；
 - `POST /api/session/queue`、`GET /api/session/queue`、`DELETE /api/session/queue/<id>`——运行中排队：入队、列出未执行消息、删除尚未执行的消息；当前轮结束后按序自动执行。队列只在宿主进程内，刷新页面后从 `/api/session/queue` 重新读，宿主重启即消失；
 - `POST /api/session/steer`，body `{ message }`——把消息注入正在运行的当前轮下一步，不新开一轮；没有运行中的轮时返回 `409`；
 - `POST /api/session/fork`，body `{ sessionId, atSeq? }`——按事件前缀分叉；`atSeq` 含切点、可落在开放轮次中间，省略时到最近的轮次边界；

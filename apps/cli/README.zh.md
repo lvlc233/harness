@@ -143,16 +143,17 @@ REPL 的输入读取是按行排队的（不是 `rl.question` 一路读到底）
 
 `new-harness modes [list] [--json]` 列出内置模式与 `<home>/modes/*.md`，一行一个（`id (builtin)  组织方式  描述`）；`--json` 输出 `{ modes: [{ id, description?, builtin }] }`。`modes show <id> [--json]` 打印模式文件原文（内置模式没有文件时是规范化文本）；`--json` 输出 `{ mode, builtin, content }`，其中 `mode` 是 `{ id, description?, prompt?, capabilities, organization, policies? }`——模式不带模型、工具名或拓扑。`modes validate <id> [--file <path>|-] [--json]` 校验已存模式或候选文件（`-` 读标准输入），不写任何东西；不合法时打印 `invalid: <原因>` 并以退出码 1 结束。`modes use <id>` 校验后把它记为本 profile **新会话**的缺省模式（一行 `<home>/mode` 文件，`chat` / `run` / `tui` 与 web 入口都会读）；入口上的 `--mode` 仍然压过它，已打开的会话保持自己的模式，因为核心没有运行时 `setMode`。
 
-`new-harness usage [<id>|--session <id>] [--json]` 统计已保存会话里记录的 token 用量：调用次数、输入/输出总量，以及 profile 的 `<home>/pricing.json` 给这些模型定过价时的分模型成本与总额（币种取价格表声明）。没有价格时命令照样以 0 退出，只报 token 与 `unknownCalls`，不编造金额。输出：
+`new-harness usage [<id>|--session <id>] [--json]` 统计已保存会话里记录的 token 用量：调用次数、输入/输出总量，以及 profile 的 `<home>/pricing.json` 给这些模型定过价时的分模型成本与总额（币种取价格表声明）。没有价格时命令照样以 0 退出，只报 token 与 `unknownCalls`，不编造金额。它同时读 `request/header` 上的估算字段给出最近一步的上下文压力：有模型上下文窗口时打印 `window`/`ratio`/`remaining`，估算漏掉图片时标 `partial`；没有估算的会话打印 `context  unknown`。输出：
 
 ```text
 usage  session-mx7497ut-di727a  calls=2  input=3000000  output=500000
+context  total=12000  window=200000  ratio=0.0600  remaining=188000
 budget  total=5000000  used-input=3000000  used-output=500000  used-total=3500000  remaining=1500000
   stub-1  calls=2  input=3000000  output=500000  cost=4
 cost  4 USD
 ```
 
-`--json` 输出 `{ session, calls, inputTokens, outputTokens, currency, models, total, unknownModels, unknownCalls }`。会话里的模型调用没有 usage 时打印 `no usage recorded in this session`。
+`--json` 输出 `{ session, calls, inputTokens, outputTokens, usage, budget?, remaining?, context?, currency, models, total, unknownModels, unknownCalls }`；`context` 与 token-meter 的 `ContextPressure` 同形。会话里的模型调用没有 usage 时打印 `no usage recorded in this session`。
 
 `new-harness trace [<id>|--session <id>] [--json]` 打印已保存会话的 turn → step → model/tool span 树，每个 span 带时长与状态（`ok`、`error`、`cancelled`、`running`）；不给 id 时读最近更新的会话，`--json` 输出结构化的 `TurnTrace[]`。
 

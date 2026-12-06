@@ -23,7 +23,9 @@
     "@new-harness/session-trace": "*",
     "@new-harness/profile": "*",
     "@new-harness/mode": "*",
-    "@new-harness/subagent-local": "*"
+    "@new-harness/subagent-local": "*",
+    "@new-harness/llm-pricing": "*",
+    "@new-harness/llm-token-meter": "*"
   },
   "devDependencies": {
     "@new-harness/llm": "*"

@@ -25,7 +25,7 @@ import { resolveHarnessHome } from '@new-harness/home-paths'
 import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
 import type { ResolvedProfile } from '@new-harness/profile'
 import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackHostHeader } from '@new-harness/host-api'
-import type { FilePayload, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
+import type { ContextPressurePayload, FilePayload, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { projectTurns } from '@new-harness/session-projection'
@@ -33,6 +33,7 @@ import { searchSessions } from '@new-harness/session-query'
 import { forkSession, listSessions, readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
+import { measureContext } from '@new-harness/llm-token-meter'
 import type { RecordEvent } from '@new-harness/record'
 
 /**
@@ -1002,6 +1003,25 @@ function describeError(error: unknown): string {
 }
 
 /**
+ * 把会话最近一步的上下文压力投影成 API 载荷。
+ *
+ * 压力来自 record 的 `request/header` 估算字段；没有可读估算时返回 undefined，
+ * 不补 0、不猜窗口。
+ * @param events - 会话 record 事件。
+ * @returns 有估算时的载荷；没有估算时 undefined。
+ */
+function contextOf(events: readonly RecordEvent[]): ContextPressurePayload | undefined {
+  const latest = measureContext(events).latest
+  if (latest === undefined) return undefined
+  return {
+    estimatedInputTokens: latest.estimate.total,
+    ...(latest.contextWindow === undefined ? {} : { contextWindow: latest.contextWindow }),
+    ...(latest.ratio === undefined ? {} : { ratio: latest.ratio }),
+    partial: latest.partial,
+  }
+}
+
+/**
  * 汇总一个会话的模型用量与成本。
  *
  * 模型调用来自 `samplesFromEvents()`；价格表缺失时不猜金额，只给 token 与
@@ -1037,6 +1057,7 @@ function usageOf(events: readonly RecordEvent[], dataHome: string, sessionId: st
 
   // 节点归属随旧模式设计一起删除：会话只按模型汇总用量，不再按 step 的
   // node/phase 归属（record 的 step/start 也不再带这两个字段）。
+  const context = contextOf(events)
   return {
     schemaVersion: 1,
     sessionId,
@@ -1046,6 +1067,7 @@ function usageOf(events: readonly RecordEvent[], dataHome: string, sessionId: st
     ...(summary.models.length === 0 ? {} : { currency: summary.currency, total: summary.total }),
     models,
     unknownCalls: summary.unknownCalls,
+    ...(context === undefined ? {} : { context }),
   }
 }
 
@@ -1328,19 +1350,23 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       ...(plugin.contentHash === undefined ? {} : { contentHash: plugin.contentHash }),
       ...(plugin.source === undefined ? {} : { source: plugin.source }),
     })),
-    status: () => ({
-      schemaVersion: 1,
-      sessionId: sessionHost.active.sessionId,
-      home: dataHome,
-      cwd,
-      // 状态面报告会话当前选择（切换过之后与配置面默认路由不同）。
-      model: sessionHost.active.modelSelection.model,
-      provider: sessionHost.active.modelSelection.provider,
-      accepting: true,
-      closing: false,
-      storageHealthy: true,
-      plan: sessionHost.active.planning,
-    }),
+    status: () => {
+      const context = contextOf(sessionHost.active.record.events())
+      return {
+        schemaVersion: 1,
+        sessionId: sessionHost.active.sessionId,
+        home: dataHome,
+        cwd,
+        // 状态面报告会话当前选择（切换过之后与配置面默认路由不同）。
+        model: sessionHost.active.modelSelection.model,
+        provider: sessionHost.active.modelSelection.provider,
+        accepting: true,
+        closing: false,
+        storageHealthy: true,
+        plan: sessionHost.active.planning,
+        ...(context === undefined ? {} : { context }),
+      }
+    },
     models: async () => {
       const llm = sessionHost.active.ctx.llm
       // 每次请求都向端点发现：目录没有静态来源，响应里的 models 是这次刷新的缓存。

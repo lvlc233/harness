@@ -21,6 +21,23 @@ import { isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod } from
 export * from './approval.ts'
 export * from './origin.ts'
 
+/**
+ * 会话最近一步的上下文压力。
+ *
+ * 结构性字段：host-api 只声明形状，估算本身由 token-meter 回放 record 得到，
+ * 由宿主投影进载荷。
+ */
+export interface ContextPressurePayload {
+  /** 最近一步的输入 token 估算总量。 */
+  readonly estimatedInputTokens: number
+  /** 该估算的分母：模型上下文窗口；模型能力没有声明时省略。 */
+  readonly contextWindow?: number
+  /** `estimatedInputTokens / contextWindow`；没有窗口时省略。 */
+  readonly ratio?: number
+  /** 总量是否漏掉了未估算的图片。 */
+  readonly partial: boolean
+}
+
 /** `GET /api/status` 的状态载荷。 */
 export interface StatusPayload {
   /** 载荷版本；当前为 1。 */
@@ -49,20 +66,8 @@ export interface StatusPayload {
   readonly usage?: BudgetUsage
   /**
    * 当前会话最近一步的上下文压力；宿主不填时省略。
-   *
-   * 结构性字段：host-api 只声明形状，估算本身由 token-meter 回放 record 得到，
-   * 由宿主投影进载荷。
    */
-  readonly context?: {
-    /** 最近一步的输入 token 估算总量。 */
-    readonly estimatedInputTokens: number
-    /** 该估算的分母：模型上下文窗口；模型能力没有声明时省略。 */
-    readonly contextWindow?: number
-    /** `estimatedInputTokens / contextWindow`；没有窗口时省略。 */
-    readonly ratio?: number
-    /** 总量是否漏掉了未估算的图片。 */
-    readonly partial: boolean
-  }
+  readonly context?: ContextPressurePayload
 }
 
 /**
@@ -609,6 +614,8 @@ export interface UsagePayload {
   readonly models: readonly UsageModelRow[]
   /** 查不到价格的调用数。 */
   readonly unknownCalls: number
+  /** 当前会话最近一步的上下文压力；宿主不填时省略。 */
+  readonly context?: ContextPressurePayload
 }
 
 /** 任务注册表返回的一份投影（与 `@new-harness/jobs` 的 `JobView` 结构一致）。 */

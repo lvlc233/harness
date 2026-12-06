@@ -24,6 +24,7 @@ import type { ApprovalPolicy } from '@new-harness/approval-policy'
 import { LocalAttachmentService } from '@new-harness/attachment-local'
 import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
+import { measureContext } from '@new-harness/llm-token-meter'
 import { forkSession, listSessions, readSessionEvents, readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '@new-harness/session-query'
 import type { SessionSearchResult } from '@new-harness/session-query'
@@ -450,6 +451,7 @@ async function main(): Promise<void> {
       return
     }
     const events = await readSessionEvents(dataHome, sessionId)
+    const context = measureContext(events).latest
     const samples = samplesFromEvents(events)
     const summary = summarizeCost(samples, loadPricing(dataHome))
     let inputTokens = 0
@@ -475,10 +477,21 @@ async function main(): Promise<void> {
         total: summary.total,
         unknownModels: summary.unknownModels,
         unknownCalls: summary.unknownCalls,
+        ...(context === undefined ? {} : { context }),
       }, null, 2) + '\n')
       return
     }
     stdout.write(`usage  ${sessionId}  calls=${samples.length}  input=${inputTokens}  output=${outputTokens}\n`)
+    if (context === undefined) {
+      stdout.write('context  unknown\n')
+    } else {
+      const sides = [`total=${context.estimate.total}`]
+      if (context.contextWindow !== undefined) sides.push(`window=${context.contextWindow}`)
+      if (context.ratio !== undefined) sides.push(`ratio=${context.ratio.toFixed(4)}`)
+      if (context.remaining !== undefined) sides.push(`remaining=${context.remaining}`)
+      if (context.partial) sides.push('partial')
+      stdout.write(`context  ${sides.join('  ')}\n`)
+    }
     if (budget === undefined) {
       stdout.write('budget  none\n')
     } else {

@@ -22,6 +22,7 @@
     "@new-harness/headless": "*",
     "@new-harness/home-paths": "*",
     "@new-harness/llm-pricing": "*",
+    "@new-harness/llm-token-meter": "*",
     "@new-harness/search-searxng": "*",
     "@new-harness/search-tavily": "*",
     "@new-harness/session-export": "*",

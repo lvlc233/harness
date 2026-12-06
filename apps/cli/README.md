@@ -144,16 +144,17 @@ The REPL reads input through a line queue instead of nested `rl.question` calls,
 
 `new-harness modes [list] [--json]` lists the built-in modes plus `<home>/modes/*.md`, one line per mode (`id (builtin)  organization  description`); `--json` prints `{ modes: [{ id, description?, builtin }] }`. `modes show <id> [--json]` prints the mode file text (the normalized text for a builtin mode with no file); `--json` prints `{ mode, builtin, content }` where `mode` is `{ id, description?, prompt?, capabilities, organization, policies? }` — a mode never carries a model, tool name or topology. `modes validate <id> [--file <path>|-] [--json]` validates the stored mode, or a candidate file (`-` reads stdin) without writing anything; a bad mode prints `invalid: <reason>` and exits 1. `modes use <id>` validates the mode and records it as the default for **new sessions** of this profile (a one-line `<home>/mode` file read by `chat` / `run` / `tui` and the web entry); `--mode` on an entrance wins for that run, and an already-open session keeps its mode because the core has no runtime `setMode`.
 
-`new-harness usage [<id>|--session <id>] [--json]` reports the token usage recorded in a saved session: call count, input/output totals, and — when the profile's `<home>/pricing.json` prices those models — per-model cost and a total in the table's currency. Without a price the command still exits 0 and reports tokens plus `unknownCalls` instead of inventing money. Output:
+`new-harness usage [<id>|--session <id>] [--json]` reports the token usage recorded in a saved session: call count, input/output totals, and — when the profile's `<home>/pricing.json` prices those models — per-model cost and a total in the table's currency. Without a price the command still exits 0 and reports tokens plus `unknownCalls` instead of inventing money. It also reads the estimate fields on `request/header` to report the latest step's context pressure: `window`/`ratio`/`remaining` when the model declares a context window, and a `partial` marker when images were not estimated. Sessions without an estimate print `context  unknown`. Output:
 
 ```text
 usage  session-mx7497ut-di727a  calls=2  input=3000000  output=500000
+context  total=12000  window=200000  ratio=0.0600  remaining=188000
 budget  total=5000000  used-input=3000000  used-output=500000  used-total=3500000  remaining=1500000
   stub-1  calls=2  input=3000000  output=500000  cost=4
 cost  4 USD
 ```
 
-`--json` prints `{ session, calls, inputTokens, outputTokens, usage, budget?, remaining?, currency, models, total, unknownModels, unknownCalls }`; `budget`/`remaining` appear only when the session header has a budget. The text output always adds a `budget` line: `budget  none` without one, or `budget  total=1000 … used-input=… used-output=… used-total=… remaining=…`. Sessions whose model calls carry no usage report `no usage recorded in this session`.
+`--json` prints `{ session, calls, inputTokens, outputTokens, usage, budget?, remaining?, context?, currency, models, total, unknownModels, unknownCalls }`; `context` has the same shape as token-meter's `ContextPressure`. The text output always adds a `budget` line: `budget  none` without one, or `budget  total=1000 … used-input=… used-output=… used-total=… remaining=…`. Sessions whose model calls carry no usage report `no usage recorded in this session`.
 
 `new-harness trace [<id>|--session <id>] [--json]` prints the turn → step → model/tool span tree of a saved session with each span's duration and status (`ok`, `error`, `cancelled`, `running`); without an id it reads the most recently updated session, and `--json` prints the same tree as structured `TurnTrace[]`.
 
