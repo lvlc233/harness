@@ -136,8 +136,10 @@ export function compactMessages(
     total -= sizeOf(result[drop]!)
     drop += 1
   }
-  // 不把孤立的 tool 消息留在开头。
-  while (drop < cutoff && result[drop]?.role === 'tool') {
+  // 不把孤立的 tool 消息留在开头。它前面的 assistant tool_calls 已经在前缀里
+  // 被丢掉；即使这条 tool 落在“最近窗口”里，也必须一起丢，否则 provider 会以
+  // “tool 消息必须回应前面的 tool_calls”拒绝整个请求。
+  while (drop < result.length && result[drop]?.role === 'tool') {
     total -= sizeOf(result[drop]!)
     drop += 1
   }

@@ -73,3 +73,26 @@ test('4) 极小预算下丢弃最旧前缀并插入省略标记，开头不是�
   assert.notEqual(compacted[1]?.role, 'tool')
   assert.equal(compacted.at(-1)!.content, 'latest')
 })
+
+test('5) 前缀切点落在最近窗口内的 tool 时也丢掉孤立 tool，留下合法历史', () => {
+  // keepRecent=3 → cutoff=2，切点正好落在 tool 消息上；旧实现只看
+  // drop < cutoff，会把这条 tool 留在开头，provider 会拒绝“tool 没有前置
+  // tool_calls”的请求。
+  const messages: LlmMessage[] = [
+    text('user', 'old'),
+    { role: 'assistant', content: '', toolCalls: [{ callId: 'c1', name: 'read_file', arguments: '{}' }] },
+    { role: 'tool', toolCallId: 'c1', content: 'a'.repeat(400) },
+    text('user', 'latest'),
+    text('assistant', 'answer'),
+  ]
+  const compacted = compactMessages(messages, { maxChars: 50, keepRecentMessages: 3, truncateTo: 10 })
+  assert.match(textOf(compacted[0]!.content), /^\[Earlier conversation omitted: \d+ messages\]$/)
+  assert.equal(compacted[1]!.role, 'user')
+  assert.equal(compacted[1]!.content, 'latest')
+  assert.equal(compacted.at(-1)!.content, 'answer')
+  for (let index = 0; index < compacted.length; index += 1) {
+    if (compacted[index]!.role !== 'tool') continue
+    const previous = compacted[index - 1]
+    assert.ok(previous?.role === 'assistant' && previous.toolCalls !== undefined)
+  }
+})
