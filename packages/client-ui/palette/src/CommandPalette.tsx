@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  AlertTriangle,
   ArrowRight,
   Blocks,
   Camera,
@@ -164,6 +165,17 @@ export function CommandPalette() {
       }))
 
     const all = [...actions, ...sessions, ...files]
+    if (state.filesTruncated) {
+      all.push({
+        id: 'files-truncated',
+        group: '文件',
+        title: '文件索引已截断',
+        subtitle: '只索引了前 20000 个节点；部分文件不在搜索结果里',
+        icon: AlertTriangle,
+        keywords: 'truncated partial files 截断 部分',
+        action: () => useUIStore.getState().setView('files'),
+      })
+    }
     const needle = query.trim().toLowerCase()
     if (!needle) return all.slice(0, 18)
     return all
@@ -174,7 +186,7 @@ export function CommandPalette() {
       .filter((entry) => entry.index >= 0)
       .slice(0, 22)
       .map((entry) => entry.item)
-  }, [query, state.theme, state.terminalOpen, state.sessions, state.projects, state.files])
+  }, [query, state.theme, state.terminalOpen, state.sessions, state.projects, state.files, state.filesTruncated])
 
   useEffect(() => {
     setActive(0)

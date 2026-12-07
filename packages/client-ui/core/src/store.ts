@@ -135,6 +135,8 @@ interface UIState {
   files: FileNode[]
   /** 至少完成过一次工作区目录拉取（成功或失败）；失败原因看 `filesError`。 */
   filesLoaded: boolean
+  /** 文件树快照达到节点上限；palette 只覆盖了部分文件。 */
+  filesTruncated: boolean
   /** 最近一次工作区目录读取失败的原因；成功后清空。 */
   filesError?: string
   openFiles: string[]
@@ -378,8 +380,7 @@ function projectForWorkspace(workspace: Workspace, projects: Project[]): Project
  * 截断；完整目录仍由 FilesView 逐层读 `/api/tree`。数量上限同时限制请求数
  * 与内存（本仓库在跳过生成目录后约 1.2k 节点）。
  */
-const FILE_TREE_MAX_DEPTH = 4
-const FILE_TREE_MAX_NODES = 2000
+const FILE_TREE_MAX_NODES = 20_000
 
 /** 不进入的目录：隐藏目录、依赖/构建产物与临时目录，避免把快照撑爆。 */
 const FILE_TREE_SKIPPED_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', 'vendor', 'tmp'])
@@ -397,13 +398,17 @@ function skipFileTreeDirectory(name: string) {
  * @param signal - 取消信号。
  * @returns 真实目录树；空目录返回 `children: []`。
  */
-async function readWorkspaceFileTree(workspaceId: string, signal: AbortSignal): Promise<FileNode[]> {
+async function readWorkspaceFileTree(workspaceId: string, signal: AbortSignal): Promise<{ nodes: FileNode[]; truncated: boolean }> {
   let count = 0
-  const walk = async (dir: string, depth: number): Promise<FileNode[]> => {
+  let truncated = false
+  const walk = async (dir: string): Promise<FileNode[]> => {
     const listing = await readHarnessDirectory(workspaceId, dir, signal)
     const children: FileNode[] = []
     for (const entry of listing.entries) {
-      if (count >= FILE_TREE_MAX_NODES) break
+      if (count >= FILE_TREE_MAX_NODES) {
+        truncated = true
+        break
+      }
       count += 1
       const node: FileNode = {
         id: entry.path,
@@ -411,14 +416,15 @@ async function readWorkspaceFileTree(workspaceId: string, signal: AbortSignal): 
         path: entry.path,
         type: entry.directory ? 'dir' : 'file',
       }
-      if (entry.directory && !entry.link && depth < FILE_TREE_MAX_DEPTH && !skipFileTreeDirectory(entry.name)) {
-        node.children = await walk(entry.path, depth + 1)
+      if (entry.directory && !entry.link && !skipFileTreeDirectory(entry.name)) {
+        node.children = await walk(entry.path)
       }
       children.push(node)
     }
     return children
   }
-  return [{ id: '', name: '工作区', path: '', type: 'dir', children: await walk('', 0) }]
+  const nodes: FileNode[] = [{ id: '', name: '工作区', path: '', type: 'dir', children: await walk('') }]
+  return { nodes, truncated }
 }
 
 /** provider 目录里展开出来的模型；`name` 已经算好，重复 id 先到先得。 */
@@ -653,7 +659,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       ),
     }))
     if (projectChanged) {
-      set({ files: [], filesLoaded: false, filesError: undefined })
+      set({ files: [], filesLoaded: false, filesTruncated: false, filesError: undefined })
       void get().refreshFiles()
     }
   }
@@ -1056,6 +1062,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     // 文件树由 `refreshFiles` 从 `/api/tree` 读取；初始空数组 = 空态。
     files: [],
     filesLoaded: false,
+    filesTruncated: false,
     openFiles: [],
     activeFile: null,
     fileProjectId: null,
@@ -1236,7 +1243,7 @@ export const useUIStore = create<UIState>()((set, get) => {
     setActiveProject: (projectId) => {
       if (get().activeProjectId !== projectId) {
         // 换工作区先清掉旧快照，避免把上一个项目的文件树当成新的。
-        set({ activeProjectId: projectId, files: [], filesLoaded: false, filesError: undefined })
+        set({ activeProjectId: projectId, files: [], filesLoaded: false, filesTruncated: false, filesError: undefined })
         void get().refreshFiles()
       } else {
         set({ activeProjectId: projectId })
@@ -1951,7 +1958,7 @@ export const useUIStore = create<UIState>()((set, get) => {
         // 没有绑定工作区时清空而不是保留旧目录；界面显示空态/未绑定提示。
         filesAbort?.abort()
         filesAbort = undefined
-        set({ files: [], filesLoaded: true, filesError: '尚未绑定工作区' })
+        set({ files: [], filesLoaded: true, filesTruncated: false, filesError: '尚未绑定工作区' })
         return
       }
       filesAbort?.abort()
@@ -1960,12 +1967,13 @@ export const useUIStore = create<UIState>()((set, get) => {
       try {
         const tree = await readWorkspaceFileTree(workspace.id, controller.signal)
         if (request !== filesRequest) return
-        set({ files: tree, filesLoaded: true, filesError: undefined })
+        set({ files: tree.nodes, filesLoaded: true, filesTruncated: tree.truncated, filesError: undefined })
       } catch (error) {
         if (request !== filesRequest) return
         set({
           files: [],
           filesLoaded: true,
+          filesTruncated: false,
           filesError: error instanceof Error ? error.message : String(error),
         })
       }
