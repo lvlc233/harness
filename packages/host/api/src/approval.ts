@@ -90,6 +90,14 @@ export interface ApprovalBroker {
    * @returns 是否找到了挂起项并解决；会话不符时不解决、返回 false。
    */
   resolve(id: string, allow: boolean, sessionId?: string): boolean
+  /**
+   * 当前仍在等待回应的提示。
+   *
+   * 提示只在发起时广播一次，刷新页面或换一个客户端就会错过；重连方用这里拿
+   * 完整清单，按 `sessionId` 过滤出自己的那几条。
+   * @returns 挂起中的提示，按发起顺序。
+   */
+  pending(): readonly (ApprovalPrompt | PlanApprovalPrompt)[]
   /** 拒绝所有挂起项。 */
   denyAll(): void
 }
@@ -104,6 +112,8 @@ export interface ApprovalBrokerOptions {
 interface PendingApproval {
   /** 挂起项绑定的会话；回应必须来自同一会话。 */
   readonly sessionId?: string
+  /** 推给客户端的提示原文，重连方按它重建界面。 */
+  readonly prompt: ApprovalPrompt | PlanApprovalPrompt
   readonly resolve: (allow: boolean) => void
   readonly timer: NodeJS.Timeout
 }
@@ -123,12 +133,14 @@ export function createApprovalBroker(options: ApprovalBrokerOptions = {}): Appro
    * 登记一个挂起项并广播提示。
    * @param id - 挂起项 id。
    * @param sessionId - 绑定的会话。
+   * @param prompt - 推给客户端的提示。
    * @param broadcast - 把提示推给监听器。
    * @returns 等待回应；超时按拒绝解决。
    */
   const enqueue = (
     id: string,
     sessionId: string | undefined,
+    prompt: ApprovalPrompt | PlanApprovalPrompt,
     broadcast: () => void,
   ): Promise<boolean> => new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => {
@@ -137,6 +149,7 @@ export function createApprovalBroker(options: ApprovalBrokerOptions = {}): Appro
     }, timeoutMs)
     pending.set(id, {
       ...(sessionId === undefined ? {} : { sessionId }),
+      prompt,
       resolve,
       timer,
     })
@@ -146,13 +159,13 @@ export function createApprovalBroker(options: ApprovalBrokerOptions = {}): Appro
   return {
     ask(request: ApprovalAsk): Promise<boolean> {
       const id = randomUUID()
-      return enqueue(id, request.sessionId, () => {
-        const prompt: ApprovalPrompt = {
-          id,
-          command: request.command,
-          cwd: request.cwd,
-          ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
-        }
+      const prompt: ApprovalPrompt = {
+        id,
+        command: request.command,
+        cwd: request.cwd,
+        ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
+      }
+      return enqueue(id, request.sessionId, prompt, () => {
         for (const listener of listeners) {
           try {
             listener(prompt)
@@ -164,13 +177,13 @@ export function createApprovalBroker(options: ApprovalBrokerOptions = {}): Appro
     },
     askPlan(request: PlanAsk): Promise<boolean> {
       const id = randomUUID()
-      return enqueue(id, request.sessionId, () => {
-        const prompt: PlanApprovalPrompt = {
-          id,
-          kind: 'plan',
-          plan: request.plan,
-          ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
-        }
+      const prompt: PlanApprovalPrompt = {
+        id,
+        kind: 'plan',
+        plan: request.plan,
+        ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }),
+      }
+      return enqueue(id, request.sessionId, prompt, () => {
         for (const listener of planListeners) {
           try {
             listener(prompt)
@@ -197,6 +210,9 @@ export function createApprovalBroker(options: ApprovalBrokerOptions = {}): Appro
       clearTimeout(entry.timer)
       entry.resolve(allow)
       return true
+    },
+    pending(): readonly (ApprovalPrompt | PlanApprovalPrompt)[] {
+      return [...pending.values()].map((entry) => entry.prompt)
     },
     denyAll(): void {
       for (const [id, entry] of pending) {

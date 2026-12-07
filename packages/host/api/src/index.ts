@@ -2383,6 +2383,15 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           json(response, 200, outcome)
           return
         }
+        if (request.method === 'GET' && url.pathname === '/api/approvals' && options.approvalBroker !== undefined) {
+          // 提示只在发起时推一次；刷新或换客户端后靠这里补齐，否则那一轮会一直
+          // 卡在等审批，直到两分钟超时被拒。
+          const sessionId = requestedSession(request, url)
+          const approvals = options.approvalBroker.pending().filter((prompt) =>
+            prompt.sessionId === undefined || prompt.sessionId === sessionId)
+          json(response, 200, { approvals })
+          return
+        }
         if (request.method === 'POST' && url.pathname === '/api/approval' && options.approvalBroker !== undefined) {
           try {
             const parsed = JSON.parse(await bodyOf(request, maxBodyBytes)) as { id?: unknown; allow?: unknown }
