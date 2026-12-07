@@ -4,7 +4,7 @@
  * 只实现当前产品需要的一条主路径：user principal、单动作、read/write-state；
  * 没有 confirmation 流程、没有服务组合、没有旧语义。
  */
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from 'cordis'
 import { systemMessage, userMessage } from '@new-harness/llm'
@@ -121,8 +121,13 @@ class StateStore {
   }
 
   async read(capabilityId: string, scope: 'global' | 'session', sessionId: string): Promise<{ version: number; value: unknown }> {
-    const text = await readFile(this.path(capabilityId, scope, sessionId), 'utf8').catch(() => undefined)
-    if (text === undefined) return { version: 0, value: undefined }
+    let text: string
+    try {
+      text = await readFile(this.path(capabilityId, scope, sessionId), 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 0, value: undefined }
+      throw error
+    }
     const parsed = JSON.parse(text) as { version?: unknown; value?: unknown }
     return { version: typeof parsed.version === 'number' ? parsed.version : 0, value: parsed.value }
   }
@@ -130,12 +135,47 @@ class StateStore {
   async write(capabilityId: string, scope: 'global' | 'session', sessionId: string, value: unknown, version: number): Promise<number> {
     const next = version + 1
     await mkdir(this.root, { recursive: true })
-    await writeFile(this.path(capabilityId, scope, sessionId), JSON.stringify({ version: next, value }), 'utf8')
+    const target = this.path(capabilityId, scope, sessionId)
+    const temp = `${target}.tmp`
+    await writeFile(temp, JSON.stringify({ version: next, value }), 'utf8')
+    await rename(temp, target)
     return next
   }
 }
 
-/** 读取并校验一个 manifest 的最小形状。 */
+/** 校验 manifest 的最小安全不变式；非法整包拒绝。 */
+function validManifest(manifest: CapabilityManifest): boolean {
+  if (manifest.capabilityApi !== 1) return false
+  if (!Array.isArray(manifest.actions) || manifest.actions.length === 0) return false
+  if (manifest.state !== undefined) {
+    if (manifest.state.scope !== 'global' && manifest.state.scope !== 'session') return false
+    if (typeof manifest.state.onUninstall !== 'string') return false
+    if (manifest.state.scope === 'session' && manifest.state.onSessionDelete === undefined) return false
+  }
+  const actionIds = new Set(manifest.actions.map((action) => action.id))
+  for (const action of manifest.actions) {
+    if (!action.id.startsWith(`${manifest.id}.`)) return false
+    if (!Array.isArray(action.effects) || action.effects.length === 0) return false
+    if (!Array.isArray(action.authority) || action.authority.length === 0) return false
+    if (!['none', 'required', 'typed'].includes(action.confirmation)) return false
+    if (action.effects.includes('destructive') || action.effects.includes('external')) {
+      if (action.authority.length !== 1 || action.authority[0] !== 'user') return false
+      if (action.confirmation === 'none') return false
+    }
+    if (action.effects.includes('write-state')) {
+      if (action.authority.length !== 1 || action.authority[0] !== 'user') return false
+      if (manifest.state === undefined || action.stateWrite === undefined) return false
+      if (action.confirmation === 'none' && action.undo === undefined) return false
+    }
+    if (action.visibleToModel === true && !action.effects.includes('read')) return false
+    if (action.projection !== undefined && (action.projection.surfaceId === '' || !['onSuccess', 'onChange', 'onDemand'].includes(action.projection.trigger))) return false
+  }
+  for (const surface of manifest.surfaces ?? []) {
+    if (surface.id === '' || surface.title === '') return false
+    if (surface.actions.some((id) => !actionIds.has(id))) return false
+  }
+  return true
+}
 async function readManifest(dir: string): Promise<CapabilityManifest | undefined> {
   const text = await readFile(join(dir, 'manifest.json'), 'utf8').catch(() => undefined)
   if (text === undefined) return undefined
@@ -146,6 +186,7 @@ async function readManifest(dir: string): Promise<CapabilityManifest | undefined
   if (typeof manifest.id !== 'string' || !/^[a-z0-9]+\.[a-z0-9-]+$/.test(manifest.id)) return undefined
   if (manifest.capabilityApi !== 1) return undefined
   if (!Array.isArray(manifest.actions) || manifest.actions.length === 0) return undefined
+  if (!validManifest(manifest as CapabilityManifest)) return undefined
   return manifest as CapabilityManifest
 }
 
@@ -180,7 +221,30 @@ export async function loadCapabilities(root: string): Promise<LoadedCapability[]
   return loaded
 }
 
-/** 从消息里解析动作。 */
+/** 从路径取值；只用于 projection.params 的白名单映射。 */
+function readPath(source: Record<string, unknown>, path: string): unknown {
+  let current: unknown = source
+  for (const segment of path.split('.')) {
+    if (typeof current !== 'object' || current === null) return undefined
+    current = (current as Record<string, unknown>)[segment]
+  }
+  return current
+}
+
+/** 生成投影参数；未命中的键省略。 */
+function projectionParams(
+  params: Readonly<Record<string, string>>,
+  args: Record<string, unknown>,
+  result: unknown,
+  state: unknown,
+): Record<string, unknown> {
+  const output: Record<string, unknown> = {}
+  for (const [key, path] of Object.entries(params)) {
+    const value = readPath({ args, result, state }, path)
+    if (value !== undefined) output[key] = value
+  }
+  return output
+}
 async function resolveIntent(
   harness: CapabilityRuntimeOptions['harness'],
   capabilities: readonly LoadedCapability[],
@@ -207,19 +271,41 @@ async function resolveIntent(
     '只输出一行 JSON：{"kind":"act","action":"...","args":{...}} 或 {"kind":"pass"} 或 {"kind":"clarify","question":"..."} 或 {"kind":"unsupported","closest":["..."]}。',
   ].join('\n')
   const content = context === undefined ? `新消息：${message}` : `最近对话：\n${context}\n\n新消息：${message}`
-  const reply = await selected.ctx.llm.call({
-    route: { provider: selected.modelSelection.provider, model: selected.modelSelection.model },
-    messages: [systemMessage(system), userMessage(content)],
-    maxTokens: 220,
-    temperature: 0,
-  })
-  const raw = reply.text.trim()
-  const match = raw.match(/\{[\s\S]*\}/)
-  if (match === null) return { kind: 'pass' }
-  let parsed: Record<string, unknown>
-  try { parsed = JSON.parse(match[0]) as Record<string, unknown> } catch { return { kind: 'pass' } }
+  const ask = async (prompt: string): Promise<string> => {
+    const reply = await selected.ctx.llm.call({
+      route: { provider: selected.modelSelection.provider, model: selected.modelSelection.model },
+      messages: [systemMessage(prompt), userMessage(content)],
+      maxTokens: 240,
+      temperature: 0,
+    })
+    return reply.text.trim()
+  }
+  const parse = (raw: string): Record<string, unknown> | undefined => {
+    const match = raw.match(/\{[\s\S]*\}/)
+    if (match === null) return undefined
+    try {
+      const value = JSON.parse(match[0]) as unknown
+      return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const normalize = (text: string): string => text.replace(/[\s，。！？、,.!?]/g, '')
+  const looksLikeAction = actions.some((action) => action.examples.some((example) => {
+    const a = normalize(message)
+    const b = normalize(example)
+    return a === b || a.includes(b) || b.includes(a)
+  }))
+  let parsed = parse(await ask(system))
+  if (parsed?.kind === 'pass' && looksLikeAction) {
+    // 示例级命中时不允许静默落 chat：再问一次，强制在动作里选。
+    parsed = parse(await ask(`${system}\n用户消息与上面某个动作的示例高度相似。不能返回 pass；必须在动作里选一个；缺少参数则返回 clarify。`))
+  }
+  if (parsed === undefined) {
+    return { kind: 'unsupported', closest: actions.slice(0, 2).map((entry) => entry.id) }
+  }
   if (parsed.kind === 'act' && typeof parsed.action === 'string') {
-    const action = capabilities.flatMap((c) => c.manifest.actions).find((entry) => entry.id === parsed.action)
+    const action = capabilities.flatMap((c) => c.manifest.actions).find((entry) => entry.id === parsed?.action)
     if (action === undefined) return { kind: 'unsupported', closest: actions.slice(0, 2).map((entry) => entry.id) }
     const args = typeof parsed.args === 'object' && parsed.args !== null ? parsed.args as Record<string, unknown> : {}
     for (const key of action.input.required ?? []) {
@@ -230,8 +316,14 @@ async function resolveIntent(
     return { kind: 'act', action: action.id, args }
   }
   if (parsed.kind === 'clarify' && typeof parsed.question === 'string') return { kind: 'clarify', question: parsed.question }
-  if (parsed.kind === 'unsupported') return { kind: 'unsupported', closest: Array.isArray(parsed.closest) ? parsed.closest.filter((id): id is string => typeof id === 'string').slice(0, 2) : [] }
-  return { kind: 'pass' }
+  if (parsed.kind === 'unsupported') {
+    return {
+      kind: 'unsupported',
+      closest: Array.isArray(parsed.closest) ? parsed.closest.filter((id): id is string => typeof id === 'string').slice(0, 2) : [],
+    }
+  }
+  if (parsed.kind === 'pass' && !looksLikeAction) return { kind: 'pass' }
+  return { kind: 'unsupported', closest: actions.slice(0, 2).map((entry) => entry.id) }
 }
 
 /**
@@ -272,7 +364,10 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
       }, args)
       const projection = action.projection === undefined
         ? undefined
-        : { surfaceId: `${capability.manifest.id}.${action.projection.surfaceId}`, params: {} }
+        : {
+            surfaceId: `${capability.manifest.id}.${action.projection.surfaceId}`,
+            params: projectionParams(action.projection.params, args, result.result, result.state ?? current.value),
+          }
       if (result.state !== undefined) {
         if (!action.effects.includes('write-state') || action.stateWrite === undefined || capability.manifest.state === undefined) {
           return { status: 'failed', error: { code: 'state-not-allowed', message: '动作返回了状态，但没有声明 write-state' } }

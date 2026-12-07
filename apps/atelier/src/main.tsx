@@ -37,6 +37,7 @@ interface OpenSurface {
   readonly title: string
   readonly component: SurfaceComponent
   readonly state?: Record<string, unknown>
+  readonly params: Record<string, unknown>
 }
 
 /** catalog 里的能力。 */
@@ -111,7 +112,6 @@ function App() {
   const [error, setError] = useState<string>()
   const [sessions, setSessions] = useState<SessionRow[]>([])
   const [showSessions, setShowSessions] = useState(false)
-  const [confirmClear, setConfirmClear] = useState(false)
   const [profile, setProfile] = useState<Profile>()
   const [showProfile, setShowProfile] = useState(false)
   const [pendingConfirm, setPendingConfirm] = useState<{ token: string; message: string }>()
@@ -119,11 +119,20 @@ function App() {
   const [surface, setSurface] = useState<OpenSurface>()
   const composer = useRef<HTMLTextAreaElement>(null)
 
+  const loadSessions = async (): Promise<void> => {
+    const receipt = await json<{ status: string; result?: { sessions?: SessionRow[] }; error?: { message: string } }>('/api/atelier/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ actionId: 'harness.session.list', args: {} }),
+    })
+    if (receipt.status !== 'done') throw new Error(receipt.error?.message ?? '会话列表读取失败')
+    setSessions(receipt.result?.sessions ?? [])
+  }
+
   const refresh = async (): Promise<void> => {
     const status = await json<{ sessionId: string }>('/api/status')
     setSessionId(status.sessionId)
-    const list = await json<{ sessions: SessionRow[] }>('/api/sessions')
-    setSessions(list.sessions)
+    await loadSessions()
     const catalogBody = await json<{ capabilities: CapabilityMeta[] }>('/api/atelier/catalog')
     setCatalog(catalogBody.capabilities)
   }
@@ -134,7 +143,7 @@ function App() {
     })
   }, [])
 
-  const openSurface = async (capabilityId: string, fullSurfaceId: string, state: Record<string, unknown> | undefined): Promise<void> => {
+  const openSurface = async (capabilityId: string, fullSurfaceId: string, state: Record<string, unknown> | undefined, params: Record<string, unknown>): Promise<void> => {
     const meta = catalog.find((entry) => entry.id === capabilityId)
     if (meta?.clientUrl === undefined) return
     const module = await import(/* @vite-ignore */ meta.clientUrl) as {
@@ -144,7 +153,7 @@ function App() {
     const factory = module.surfaces?.[localId]
     if (factory === undefined) return
     const component = factory({ React, h: React.createElement })
-    setSurface({ title: meta.title, component, state })
+    setSurface({ title: meta.title, component, state, params })
   }
 
   const send = async (): Promise<void> => {
@@ -217,7 +226,7 @@ function App() {
         ))
         if (receipt.projection !== undefined) {
           const capabilityId = intent.action.split('.').slice(0, 2).join('.')
-          await openSurface(capabilityId, receipt.projection.surfaceId, receipt.result as Record<string, unknown> | undefined)
+          await openSurface(capabilityId, receipt.projection.surfaceId, receipt.result as Record<string, unknown> | undefined, receipt.projection.params)
         }
         if (receipt.result?.sessions !== undefined) setSessions([...receipt.result.sessions])
         return
@@ -270,11 +279,9 @@ function App() {
   }
 
   const openSessions = async (): Promise<void> => {
-    setConfirmClear(false)
     setShowSessions(true)
     try {
-      const list = await json<{ sessions: SessionRow[] }>('/api/sessions')
-      setSessions(list.sessions)
+      await loadSessions()
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
     }
@@ -282,24 +289,46 @@ function App() {
 
   const openProfile = async (): Promise<void> => {
     try {
-      const body = await json<{ profile: Profile; planning: boolean }>('/api/atelier/profile')
-      setProfile({ ...body.profile, planning: body.planning })
+      const receipt = await json<{
+        status: string
+        result?: { profile?: Profile; planning?: boolean }
+        error?: { message: string }
+      }>('/api/atelier/action', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ actionId: 'harness.inspect.profile', args: {} }),
+      })
+      if (receipt.status !== 'done' || receipt.result?.profile === undefined) {
+        throw new Error(receipt.error?.message ?? '当前方式读取失败')
+      }
+      setProfile({ ...receipt.result.profile, planning: receipt.result.planning })
       setShowProfile(true)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
     }
   }
 
-  const clear = async (): Promise<void> => {
+  const requestClear = async (): Promise<void> => {
     try {
-      const result = await json<{ removed: number; sessionId: string }>('/api/sessions', { method: 'DELETE' })
+      const receipt = await json<{
+        status: string
+        receipt?: string
+        error?: { message: string }
+        confirmation?: { token: string; message: string }
+      }>('/api/atelier/action', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ actionId: 'harness.session.clear', args: {} }),
+      })
+      if (receipt.status === 'confirmation_required') {
+        setPendingConfirm({ token: receipt.confirmation?.token ?? '', message: receipt.confirmation?.message ?? '将删除全部会话，不可恢复。' })
+        return
+      }
+      if (receipt.status !== 'done') throw new Error(receipt.error?.message ?? '清空没有完成')
       setMessages([])
-      setConfirmClear(false)
       setShowSessions(false)
-      setSessionId(result.sessionId)
       await refresh()
-      setError(undefined)
-      setMessages([{ id: nextId++, role: 'note', text: `已清空 ${result.removed} 个会话` }])
+      setMessages([{ id: nextId++, role: 'note', text: receipt.receipt ?? '已清空' }])
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
     }
@@ -409,7 +438,7 @@ function App() {
               <h2>{surface.title}</h2>
               <button type="button" className="quiet" onClick={() => setSurface(undefined)}>关闭</button>
             </header>
-            {React.createElement(SurfaceView!, { state: surface.state, params: {}, invoke: invokeSurface })}
+            {React.createElement(SurfaceView!, { state: surface.state, params: surface.params, invoke: invokeSurface })}
           </section>
         </div>
       )}
@@ -447,17 +476,7 @@ function App() {
                 </div>
               ))}
             </div>
-            {confirmClear ? (
-              <div className="confirm">
-                <p>将删除全部 {sessions.length} 个会话，不可恢复。</p>
-                <div>
-                  <button type="button" className="quiet" onClick={() => setConfirmClear(false)}>保留</button>
-                  <button type="button" className="danger" onClick={() => void clear()}>清空</button>
-                </div>
-              </div>
-            ) : (
-              <button type="button" className="danger-link" onClick={() => setConfirmClear(true)}>清空全部会话</button>
-            )}
+            <button type="button" className="danger-link" onClick={() => void requestClear()}>清空全部会话</button>
           </section>
         </div>
       ) : null}

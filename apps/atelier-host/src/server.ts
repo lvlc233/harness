@@ -8,7 +8,13 @@ import { createServer } from 'node:http'
 import { readFile, stat, unlink } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
 import { createHarness, type Harness } from '@new-harness/base'
-import { createApprovalBroker, createHarnessApi } from '@new-harness/host-api'
+import {
+  createApprovalBroker,
+  createHarnessApi,
+  isLoopbackHostHeader,
+  isSameOriginRequest,
+  isStateChangingMethod,
+} from '@new-harness/host-api'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { createCapabilityRuntime, type LoadedCapability } from '@new-harness/capability-runtime'
 
@@ -214,30 +220,26 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
   const api = createHarnessApi({
     harness: () => harness,
     approvalBroker,
+    requireLoopbackHost: true,
     status,
-    listSessions: () => listSessions(home),
-    switchSession: async (target) => {
-      if (target.sessionId === undefined || target.sessionId === '') {
-        throw new Error('switchSession requires sessionId')
-      }
-      const next = await createHarness({
-        home,
-        cwd,
-        sessionId: target.sessionId,
-        resume: true,
-        ...(target.mode === undefined ? {} : { mode: target.mode }),
-      })
-      const previous = harness
-      harness = next
-      await previous.dispose()
-      return { sessionId: next.sessionId }
-    },
-    clearSessions: clearAll,
   })
 
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     try {
+      // loopback 部署的 Host allowlist：挡 DNS rebinding；浏览器跨站写再挡 Origin。
+      if (!isLoopbackHostHeader(request.headers.host)) {
+        sendJson(response, 403, { error: 'forbidden host' })
+        return
+      }
+      if (isStateChangingMethod(request.method) && !isSameOriginRequest(request)) {
+        sendJson(response, 403, { error: 'cross-site request rejected' })
+        return
+      }
+      if (isStateChangingMethod(request.method) && request.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
+        sendJson(response, 415, { error: 'content-type must be application/json' })
+        return
+      }
       if (url.pathname === '/api/atelier/catalog') {
         sendJson(response, 200, {
           capabilities: capabilities.catalog.map((entry) => ({
@@ -278,20 +280,6 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
           return
         }
         sendJson(response, 200, await capabilities.confirm(body.token, 'user'))
-        return
-      }
-      if (url.pathname === '/api/atelier/profile') {
-        response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        response.end(JSON.stringify({
-          sessionId: harness.sessionId,
-          profile: {
-            id: harness.mode.id,
-            title: harness.mode.id,
-            description: harness.mode.description ?? '',
-            organization: harness.mode.organization.kind,
-          },
-          planning: harness.planning,
-        }))
         return
       }
       if (url.pathname.startsWith('/atelier/capabilities/') && url.pathname.endsWith('/client.mjs')) {
