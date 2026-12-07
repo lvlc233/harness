@@ -11,7 +11,7 @@ import { Context } from 'cordis'
 import ToolRegistry from '@new-harness/tools'
 import { ShellService } from '@new-harness/shell'
 import { ApprovalService } from '@new-harness/approval'
-import type { ShellResult } from '@new-harness/shell'
+import type { ShellRequest, ShellResult } from '@new-harness/shell'
 import { LocalShellProvider } from '@new-harness/shell-local'
 import { LocalSandboxProvider } from '@new-harness/sandbox-local'
 import { LocalSubprocessProvider } from '@new-harness/subprocess-local'
@@ -76,7 +76,10 @@ test('4) 非法输入返回 isError', async () => {
 })
 
 class FakeShell extends ShellService {
-  async run(): Promise<ShellResult> {
+  readonly requests: ShellRequest[] = []
+
+  async run(request: ShellRequest): Promise<ShellResult> {
+    this.requests.push(request)
     return { exitCode: 0, signal: null, output: 'virtual output', truncated: false, timedOut: false }
   }
 }
@@ -144,5 +147,23 @@ test('8) 审批通过但没有 sandbox 时拒绝执行', async () => {
   ])
   assert.equal(execution.results[0]?.isError, true)
   assert.match(execution.results[0]?.content ?? '', /no sandbox provider mounted/)
+  await ctx.fiber.dispose()
+})
+
+test('9) 显式 timeoutMs 可以超过默认 120 秒，不被静默收窄', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-shell-timeout-'))
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  const shell = new FakeShell(ctx)
+  mountShellTool(ctx, { cwd, approve: () => true, shell })
+  const execution = await ctx.tools.execute([
+    {
+      callId: 'c1',
+      name: 'run_command',
+      arguments: JSON.stringify({ command: 'anything', timeoutMs: 300_000 }),
+    },
+  ])
+  assert.equal(execution.results[0]?.isError, false)
+  assert.equal(shell.requests[0]?.timeoutMs, 300_000)
   await ctx.fiber.dispose()
 })

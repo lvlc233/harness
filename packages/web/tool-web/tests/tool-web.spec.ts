@@ -66,16 +66,19 @@ test('2) 非 http(s) 协议被拒绝', async () => {
   await ctx.fiber.dispose()
 })
 
-test('3) 提供 search 时注册 web_search 并格式化结果', async () => {
+test('3) 提供 search 时注册 web_search 并格式化结果，limit 不被静默压缩', async () => {
+  const limits: number[] = []
   const { ctx, run } = await boot({
-    search: async (query, limit) => [
-      { title: `result for ${query}`, url: `https://example.com/${limit}`, snippet: 'snippet' },
-    ],
+    search: async (query, limit) => {
+      limits.push(limit)
+      return [{ title: `result for ${query}`, url: `https://example.com/${limit}`, snippet: 'snippet' }]
+    },
   })
-  const result = await run('web_search', { query: 'harness', limit: 3 })
+  const result = await run('web_search', { query: 'harness', limit: 20 })
   assert.equal(result.isError, false)
   assert.match(result.content, /result for harness/)
-  assert.match(result.content, /https:\/\/example.com\/3/)
+  assert.match(result.content, /https:\/\/example.com\/20/)
+  assert.deepEqual(limits, [20])
   await ctx.fiber.dispose()
 })
 

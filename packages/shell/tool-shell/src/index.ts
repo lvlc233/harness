@@ -85,7 +85,7 @@ export function mountShellTool(ctx: Context, options: ShellToolOptions): () => v
       const command = value.command.trim()
       const requestedTimeout = value.timeoutMs
       const limit = typeof requestedTimeout === 'number' && Number.isFinite(requestedTimeout) && requestedTimeout > 0
-        ? Math.min(requestedTimeout, timeoutMs)
+        ? requestedTimeout
         : timeoutMs
 
       // 审批串行，避免并行工具调用同时抢终端。

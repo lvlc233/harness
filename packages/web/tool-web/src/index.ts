@@ -185,7 +185,7 @@ export function mountWebTools(ctx: Context, options: WebToolOptions = {}): () =>
         }
         const requested = value.limit
         const limit = typeof requested === 'number' && Number.isInteger(requested) && requested > 0
-          ? Math.min(requested, 10)
+          ? requested
           : 5
         const results = await search(value.query.trim(), limit)
         if (results.length === 0) return { content: '(no results)' }
