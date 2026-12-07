@@ -11,6 +11,7 @@ import {
   TEXT_CHARS_PER_TOKEN,
   contextPressure,
   estimateContentTokens,
+  estimateMessagesTokens,
   estimateRequestTokens,
   estimateTextTokens,
   estimateToolSchemaTokens,
@@ -147,6 +148,27 @@ test('estimateToolSchemaTokens：只序列化声明的三个字段，其余键�
     secret: 'x'.repeat(100),
   } as unknown as ToolSchema
   assert.equal(estimateToolSchemaTokens([withExtra]), estimateToolSchemaTokens([tool]))
+})
+
+test('estimateMessagesTokens：assistant 的 toolCalls 名称与参数计入 text，请求路径同一口径', () => {
+  const call = { callId: 'call-1', name: 'lookup', arguments: '{"q":"abcd"}' }
+  const messages = [
+    { role: 'assistant', content: '', toolCalls: [call] },
+    { role: 'tool', content: 'ok', toolCallId: call.callId },
+  ] as const
+  const callTokens = estimateTextTokens(call.name) + estimateTextTokens(call.arguments)
+  const history = estimateMessagesTokens(messages)
+  assert.deepEqual({ ...history }, {
+    text: callTokens + 1,
+    files: 0,
+    tools: 0,
+    images: 0,
+    total: callTokens + 1,
+    unknownImages: 0,
+  })
+  const request = estimateRequestTokens({ route: { provider: 'stub', model: 'm' }, messages, tools: [tool] })
+  assert.equal(request.text, history.text)
+  assert.equal(request.total, history.total + estimateToolSchemaTokens([tool]))
 })
 
 test('estimateRequestTokens：累加正文、文件占位与工具声明，没有图片时全部已知', () => {

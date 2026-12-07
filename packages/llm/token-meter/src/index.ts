@@ -16,6 +16,7 @@ import type {
   LlmContent,
   ResolvedChatRequest,
   ResolvedContentBlock,
+  ToolCall,
   ToolSchema,
 } from '@new-harness/llm'
 import type { RecordEvent } from '@new-harness/record'
@@ -241,12 +242,52 @@ export function estimateToolSchemaTokens(tools: readonly ToolSchema[] | undefine
 }
 
 /**
+ * 估算一段消息历史的输入 token。
+ *
+ * 逐条消息累加正文（文本 + 文件占位文本），并把 assistant 消息里每个工具调用的
+ * 名称与参数文本计入 `text`。图片只记张数，不猜 token。工具声明不在本函数里，
+ * 需要整份请求时用 {@link estimateRequestTokens}。
+ * @param messages - 按时间顺序的模型消息。
+ * @returns 四类分项、总量与未估算的图片张数。
+ */
+export function estimateMessagesTokens(
+  messages: readonly {
+    readonly role: string
+    readonly content: EstimableContent
+    readonly toolCalls?: readonly ToolCall[]
+  }[],
+): TokenEstimate {
+  let text = 0
+  let files = 0
+  let imageCount = 0
+  for (const message of messages) {
+    const parts = contentParts(message.content)
+    text += parts.textTokens
+    files += parts.fileTokens
+    imageCount += parts.imageCount
+    if (message.role === 'assistant' && message.toolCalls !== undefined) {
+      for (const call of message.toolCalls) {
+        text += estimateTextTokens(call.name) + estimateTextTokens(call.arguments)
+      }
+    }
+  }
+  return Object.freeze({
+    text,
+    files,
+    tools: 0,
+    images: 0,
+    total: text + files,
+    unknownImages: imageCount,
+  })
+}
+
+/**
  * 估算一次请求的输入 token。
  *
- * 逐条消息累加正文（文本 + 文件占位文本），加上工具声明；图片张数只用于统计：
+ * 消息历史走 {@link estimateMessagesTokens}，再加上工具声明；图片张数只用于统计：
  * 给了 `options.imageTokens` 就把它当本次请求全部图片的估算总量记进 `images`，
  * 不乘张数；否则图片全部落在 `unknownImages` 里、不计入 `total`。assistant 消息
- * 携带的 `toolCalls` 参数不计入本次估算，只算正文与工具声明。
+ * 携带的 `toolCalls` 参数计入 `text`。
  * @param request - 已解析的完整请求。
  * @param options - 可选的图片口径，给的是全部图片的估算总量。
  * @returns 四类分项、总量与未估算的图片张数。
@@ -255,25 +296,17 @@ export function estimateRequestTokens(
   request: ResolvedChatRequest,
   options: RequestEstimateOptions = {},
 ): TokenEstimate {
-  let text = 0
-  let files = 0
-  let imageCount = 0
-  for (const message of request.messages) {
-    const parts = contentParts(message.content)
-    text += parts.textTokens
-    files += parts.fileTokens
-    imageCount += parts.imageCount
-  }
+  const messages = estimateMessagesTokens(request.messages)
   const tools = estimateToolSchemaTokens(request.tools)
   const imageTotal = countOf(options.imageTokens)
   const images = imageTotal ?? 0
   return Object.freeze({
-    text,
-    files,
+    text: messages.text,
+    files: messages.files,
     tools,
     images,
-    total: text + files + tools + images,
-    unknownImages: imageTotal === undefined ? imageCount : 0,
+    total: messages.text + messages.files + tools + images,
+    unknownImages: imageTotal === undefined ? messages.unknownImages : 0,
   })
 }
 

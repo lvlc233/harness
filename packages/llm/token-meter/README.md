@@ -29,6 +29,7 @@ English | [中文](README.zh.md)
 import {
   contextPressure,
   estimateContentTokens,
+  estimateMessagesTokens,
   estimateRequestTokens,
   estimateTextTokens,
   estimateToolSchemaTokens,
@@ -49,6 +50,8 @@ estimateContentTokens([
 // { tokens: 1 + 4, images: 1, files: 1, unknownImages: 1 }
 
 estimateToolSchemaTokens(request.tools)      // 0 when there are no tools
+estimateMessagesTokens(request.messages)
+// history messages only: bodies + assistant toolCalls names and arguments; no tool declarations
 estimateRequestTokens(request)
 // { text, files, tools, images: 0, total, unknownImages: <image count> }
 estimateRequestTokens(request, { imageTokens: 85 })
@@ -82,7 +85,9 @@ session.peak?.estimate.total                 // largest total, earliest step on 
 
 `estimateToolSchemaTokens(tools)` serializes each declaration as `JSON.stringify({ name, description, parameters })` — that field order, those three fields only — runs it through `estimateTextTokens`, and sums the results. `undefined` and `[]` are both zero, so "no tools" never needs a special case.
 
-`estimateRequestTokens(request, options)` walks `request.messages` in order and adds each body's text and file-placeholder tokens, then adds the tool total. In `TokenEstimate` all four named fields are token counts — `files` is the token cost of file placeholders, unlike `ContentEstimate.files`, which is a block count — and only `unknownImages` counts images. Images are counted across all messages, but the count is only a statistic: with a finite, non-negative `options.imageTokens`, `images` is that total as given, never multiplied by the count, and `unknownImages` is 0; otherwise `images` is 0, `unknownImages` is the count, and `total = text + files + tools + images` therefore excludes them. The option is the summed estimate for every image in the request, not a per-image rate. A negative, `NaN` or infinite `imageTokens` is treated as not given. Assistant `toolCalls` on the messages are not counted; only bodies and tool declarations are.
+`estimateMessagesTokens(messages)` adds each message body's text and file-placeholder tokens; for an assistant message it also adds every `toolCalls` entry's `name` and `arguments` text to `text` — `callId` is not priced because it never reaches wire content. Images only raise `unknownImages`, and `tools`/`images` stay 0: a history has no tool declarations and no image rate.
+
+`estimateRequestTokens(request, options)` runs `estimateMessagesTokens()` over `request.messages` and adds the tool total, so both paths report the same `text` for the same messages. In `TokenEstimate` all four named fields are token counts — `files` is the token cost of file placeholders, unlike `ContentEstimate.files`, which is a block count — and only `unknownImages` counts images. Images are counted across all messages, but the count is only a statistic: with a finite, non-negative `options.imageTokens`, `images` is that total as given, never multiplied by the count, and `unknownImages` is 0; otherwise `images` is 0, `unknownImages` is the count, and `total = text + files + tools + images` therefore excludes them. The option is the summed estimate for every image in the request, not a per-image rate. A negative, `NaN` or infinite `imageTokens` is treated as not given.
 
 `contextPressure(estimate, contextWindow?)` wraps the estimate as `{ total, breakdown: estimate }` and, when `contextWindow` is a finite number greater than 0, adds `contextWindow`, `ratio = total / contextWindow` and `remaining = contextWindow - total`. `remaining` goes negative once the request is over the window; it is not clamped. Without a credible window those three fields are absent, and the caller sees `{ estimate, partial }` with no invented denominator. `partial` is `estimate.unknownImages > 0`: the recorded total is short by the images that were not priced.
 
@@ -116,7 +121,7 @@ None. The package counts input tokens; it has no view of which of them a provide
 - **No tokenizer.** ASCII is 4 characters per token and every non-ASCII code point is 1 token. CJK prose, code and JSON can be token-dense enough that this underestimates badly; the numbers are for local budgeting, not for billing.
 - **Images are never priced.** Their token count depends on the provider and the pixels; when the caller passes no `imageTokens`, images are counted in `unknownImages` and left out of `total`. The attachment reference's `width`/`height` are not read here.
 - **`imageTokens` is trusted as a request-wide total.** The package cannot tell whether the number covered every image in the request or was a per-image rate; a per-image number passed as the total silently undercounts.
-- **Assistant tool-call arguments are not counted.** Only message bodies and tool declarations contribute, even though replayed history can carry `toolCalls` arguments in the request.
+- **Tool calls are priced as text.** `toolCalls` contribute only the `name` and `arguments` text; `callId`, the wire `type` field and JSON structure overhead are not counted.
 - **Tool declarations are priced by three fields.** `name`, `description` and `parameters` are serialized in that order; anything else on the schema is ignored, and the JSON separators are part of the count.
 - **No context window lookup.** The window is whatever the caller passes or the log records. There is no model catalog here, and without a window there is no ratio or remaining budget.
 - **A total-only log record has no split.** `measureContext()` reports `{ total }` for a header that recorded only `estimatedInputTokens`; it does not spread the total over text/files/tools/images.
