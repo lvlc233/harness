@@ -210,7 +210,7 @@ class LspClient {
   private buffer = Buffer.alloc(0)
   private readonly pending = new Map<number, Pending>()
   private readonly diagnostics = new Map<string, readonly Diagnostic[]>()
-  private readonly opened = new Set<string>()
+  private readonly opened = new Map<string, { version: number; text: string }>()
   /** `initialize` 返回的服务器能力；键是 LSP 的 capability 名。 */
   private capabilities: Readonly<Record<string, unknown>> = Object.freeze({})
 
@@ -280,16 +280,28 @@ class LspClient {
   }
 
   /**
-   * 打开文件并发送 didOpen（只发一次）。
+   * 打开或更新文件：首次发 didOpen，内容变化后发全量 didChange。
    * @param path - 文件绝对路径。
    * @param languageId - 语言标识。
    * @param text - 文件内容。
    */
   open(path: string, languageId: string, text: string): void {
-    if (this.opened.has(path)) return
-    this.opened.add(path)
-    this.notify('textDocument/didOpen', {
-      textDocument: { uri: pathToFileURL(path).href, languageId, version: 1, text },
+    const previous = this.opened.get(path)
+    if (previous === undefined) {
+      this.opened.set(path, { version: 1, text })
+      this.notify('textDocument/didOpen', {
+        textDocument: { uri: pathToFileURL(path).href, languageId, version: 1, text },
+      })
+      return
+    }
+    if (previous.text === text) return
+    // 旧诊断属于旧文本，不能让它冒充新文本的诊断。
+    this.diagnostics.delete(pathToFileURL(path).href)
+    const version = previous.version + 1
+    this.opened.set(path, { version, text })
+    this.notify('textDocument/didChange', {
+      textDocument: { uri: pathToFileURL(path).href, version },
+      contentChanges: [{ text }],
     })
   }
 
@@ -412,7 +424,12 @@ class LspClient {
     while (!this.diagnostics.has(uri) && Date.now() < deadline) {
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 20))
     }
-    return this.diagnostics.get(uri) ?? []
+    const diagnostics = this.diagnostics.get(uri)
+    if (diagnostics === undefined) {
+      // 服务器没有在等待窗口内发布诊断：这是“还没算完/没收到”，不是“没有诊断”。
+      throw new Error(`lsp server "${this.config.name}" did not publish diagnostics for ${path} within ${DIAGNOSTICS_WAIT_MS}ms`)
+    }
+    return diagnostics
   }
 
   /** 关闭连接。 */

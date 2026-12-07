@@ -325,17 +325,29 @@ test('10) 配额超限先自动清理未被引用的附件；清理后仍不够�
   await ctx.fiber.dispose()
 })
 
-test('11) 启动时清理未被引用的附件；首次写入等清理结束，不误删刚写入的文件', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'harness-attachment-startup-'))
-  await mkdir(join(home, 'attachments'), { recursive: true })
-  await mkdir(join(home, 'sessions'), { recursive: true })
+test('11) 启动默认不 GC；显式 gcOnStart 才清理未被引用的附件', async () => {
   const shaOf = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex')
   const keptBytes = Buffer.from('kept-at-startup')
   const orphanBytes = Buffer.from('orphan-at-startup')
-  await writeFile(join(home, 'attachments', `${shaOf(keptBytes)}.png`), keptBytes)
+
+  // 默认：不自动删除任何文件。
+  const home = await mkdtemp(join(tmpdir(), 'harness-attachment-startup-'))
+  await mkdir(join(home, 'attachments'), { recursive: true })
   await writeFile(join(home, 'attachments', `${shaOf(orphanBytes)}.png`), orphanBytes)
+  const off = await boot(home)
+  await off.service.put({ mediaType: 'image/png', data: PNG.toString('base64') })
+  const offNames = await readdir(join(home, 'attachments'))
+  assert.ok(offNames.includes(`${shaOf(orphanBytes)}.png`), '默认不应删除未被引用的附件')
+  await off.ctx.fiber.dispose()
+
+  // 显式开启：引用保留、孤儿删除，启动后写入的新文件不被误删。
+  const explicitHome = await mkdtemp(join(tmpdir(), 'harness-attachment-startup-on-'))
+  await mkdir(join(explicitHome, 'attachments'), { recursive: true })
+  await mkdir(join(explicitHome, 'sessions'), { recursive: true })
+  await writeFile(join(explicitHome, 'attachments', `${shaOf(keptBytes)}.png`), keptBytes)
+  await writeFile(join(explicitHome, 'attachments', `${shaOf(orphanBytes)}.png`), orphanBytes)
   await writeFile(
-    join(home, 'sessions', 's1.jsonl'),
+    join(explicitHome, 'sessions', 's1.jsonl'),
     JSON.stringify({
       events: [{
         type: 'user/message',
@@ -344,22 +356,11 @@ test('11) 启动时清理未被引用的附件；首次写入等清理结束，�
     }),
     'utf8',
   )
-
-  const { ctx, service } = await boot(home)
-  // 首次写入会等启动 GC 结束，避免把还没被日志引用的新文件删掉。
-  const fresh = await service.put({ mediaType: 'image/png', data: PNG.toString('base64') })
-  const names = await readdir(join(home, 'attachments'))
+  const on = await boot(explicitHome, { gcOnStart: true })
+  const fresh = await on.service.put({ mediaType: 'image/png', data: PNG.toString('base64') })
+  const names = await readdir(join(explicitHome, 'attachments'))
   assert.ok(names.includes(`${shaOf(keptBytes)}.png`), '被引用的附件必须保留')
-  assert.equal(names.includes(`${shaOf(orphanBytes)}.png`), false, '未被引用的附件应在启动时清理')
+  assert.equal(names.includes(`${shaOf(orphanBytes)}.png`), false, '显式 GC 应清理未被引用的附件')
   assert.ok(names.includes(`${fresh.sha256}.png`), '启动后写入的文件不能被清理误删')
-  await ctx.fiber.dispose()
-
-  // gcOnStart: false 时不清理，孤儿仍在。
-  const disabledHome = await mkdtemp(join(tmpdir(), 'harness-attachment-startup-off-'))
-  await mkdir(join(disabledHome, 'attachments'), { recursive: true })
-  await writeFile(join(disabledHome, 'attachments', `${shaOf(orphanBytes)}.png`), orphanBytes)
-  const off = await boot(disabledHome, { gcOnStart: false })
-  await off.service.put({ mediaType: 'image/png', data: PNG.toString('base64') })
-  assert.ok((await readdir(join(disabledHome, 'attachments'))).includes(`${shaOf(orphanBytes)}.png`))
-  await off.ctx.fiber.dispose()
+  await on.ctx.fiber.dispose()
 })

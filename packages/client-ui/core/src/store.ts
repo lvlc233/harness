@@ -196,7 +196,7 @@ interface UIState {
   sendMessage: (text?: string) => void
   retryRun: (sessionId?: string) => void
   stopRun: (sessionId?: string) => void
-  respondApproval: (approvalId: string, decision: 'approved' | 'denied' | 'always') => void
+  respondApproval: (approvalId: string, decision: 'approved' | 'denied' | 'always') => Promise<void>
   answerQuestion: (questionId: string, answers: string[]) => void
   /** 拉取当前会话可见的后台任务（`/api/jobs`）。 */
   refreshJobs: () => Promise<void>
@@ -1808,7 +1808,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       })
       get().pushToast('运行已停止', 'info')
     },
-    respondApproval: (approvalId, decision) => {
+    respondApproval: async (approvalId, decision) => {
       const state = get()
       let sessionId: string | undefined
       let runId: string | undefined
@@ -1826,18 +1826,22 @@ export const useUIStore = create<UIState>()((set, get) => {
       if (!sessionId || !runId) return
       // The service only grants one-shot approval; "always" stays a local card state.
       const localStatus = decision === 'always' ? 'approved' : decision
-      // 运行记录里的审批卡也要一起改；否则下一次快照会把卡片改回等待。
-      resolveRunApproval(runId, approvalId, localStatus)
-      void respondToHarnessRequest(
-        runId,
-        approvalId,
-        decision === 'denied' ? { decision: 'deny' } : { decision: 'allow-once' },
-      ).catch((error) => {
+      try {
+        await respondToHarnessRequest(
+          runId,
+          approvalId,
+          decision === 'denied' ? { decision: 'deny' } : { decision: 'allow-once' },
+        )
+      } catch (error) {
+        // 服务端没接受就不能把卡片改成已批准；保持 pending，让用户看到真相。
         get().pushToast(
           `无法响应请求：${error instanceof Error ? error.message : String(error)}`,
           'error',
         )
-      })
+        return
+      }
+      // 运行记录里的审批卡也要一起改；否则下一次快照会把卡片改回等待。
+      resolveRunApproval(runId, approvalId, localStatus)
       const now = Date.now()
       updateSession(sessionId, (session) => ({
         ...session,

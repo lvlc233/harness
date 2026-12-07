@@ -55,10 +55,10 @@ export interface LocalAttachmentOptions {
   /** 附件目录的总量上限；缺省 1 GiB。 */
   readonly maxTotalBytes?: number
   /**
-   * 启动时先清理一次未被任何会话引用的附件；缺省 true。
+   * 是否在启动时先清理一次未被任何会话引用的附件；缺省 false。
    *
-   * 首次写入会等这次清理结束再落盘，避免把刚写入、但会话日志还没引用到的
-   * 附件误删；清理失败不阻止服务启动。
+   * 自动删除是破坏性动作，不能作为挂载的隐式副作用；需要时显式开启，或调用
+   * `gc()` / CLI 入口。开启时首次写入会等这次清理结束再落盘。
    */
   readonly gcOnStart?: boolean
 }
@@ -92,9 +92,9 @@ export class LocalAttachmentService extends AttachmentService {
     this.home = options.home
     this.directory = join(this.home, 'attachments')
     this.maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_ATTACHMENT_BYTES
-    this.startupGc = options.gcOnStart === false
-      ? undefined
-      : this.gc().then(() => undefined).catch(() => undefined)
+    this.startupGc = options.gcOnStart === true
+      ? this.gc().then(() => undefined).catch(() => undefined)
+      : undefined
   }
 
   /**

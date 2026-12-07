@@ -720,12 +720,9 @@ export interface JobToolOptions extends JobsOptions {
   readonly subprocess?: SubprocessService
   /** 显式 sandbox；缺省按 agent.scopedSandbox → `ctx.sandbox` 解析，都没有时拒绝启动。 */
   readonly sandbox?: SandboxService
-  /** 任务最长运行时间；默认 10 分钟。 */
+  /** 任务最长运行时间；省略表示不设内建上限，由调用方显式提供。 */
   readonly timeoutMs?: number
 }
-
-/** 默认任务超时：10 分钟。 */
-const DEFAULT_TIMEOUT_MS = 10 * 60_000
 
 /**
  * 终止一个任务进程。
@@ -775,7 +772,7 @@ interface JobSandbox {
 export function mountJobTools(ctx: Context, options: JobToolOptions): () => void {
   const cwd = options.cwd
   const approval = options.approval ?? ctx.approval
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const timeoutMs = options.timeoutMs
   const jobs = ctx.get('jobs') ?? new JobsService(ctx, options)
   const disposers: Array<() => void> = []
 
@@ -814,10 +811,12 @@ export function mountJobTools(ctx: Context, options: JobToolOptions): () => void
       run: async (handle) => {
         const child = subprocess.spawn({ command: preparedCommand, cwd: preparedCwd, shell: true })
         let timedOut = false
-        const timer = setTimeout(() => {
-          timedOut = true
-          terminate(child)
-        }, timeoutMs)
+        const timer = timeoutMs === undefined
+          ? undefined
+          : setTimeout(() => {
+            timedOut = true
+            terminate(child)
+          }, timeoutMs)
         handle.onCancel(() => {
           terminate(child)
         })
@@ -828,7 +827,7 @@ export function mountJobTools(ctx: Context, options: JobToolOptions): () => void
           handle.append('stderr', chunk.toString('utf8'))
         })
         const exit = await child.exited
-        clearTimeout(timer)
+        if (timer !== undefined) clearTimeout(timer)
         if (timedOut) {
           return { status: 'killed', exitCode: exit.code, detail: `timed out after ${timeoutMs}ms` }
         }

@@ -315,6 +315,27 @@ test('12) didOpen：同一个文件跨多个工具只发一次', async () => {
   assert.equal(document.text, 'const x = 1\n')
 })
 
+test('12b) 文件内容变化后发 didChange，版本递增', async () => {
+  const { ctx, dispose, run, log, cwd } = await boot()
+  try {
+    await run('lsp_hover', { path: 'a.ts', line: 1, character: 1 })
+    await writeFile(join(cwd, 'a.ts'), 'const x = 2\n', 'utf8')
+    await run('lsp_hover', { path: 'a.ts', line: 1, character: 1 })
+  } finally {
+    dispose()
+    await ctx.fiber.dispose()
+  }
+
+  const changes = (await log()).filter((entry) => entry.method === 'textDocument/didChange')
+  assert.equal(changes.length, 1)
+  const change = changes[0]?.params as {
+    textDocument?: { version?: unknown }
+    contentChanges?: Array<{ text?: unknown }>
+  }
+  assert.equal(change.textDocument?.version, 2)
+  assert.equal(change.contentChanges?.[0]?.text, 'const x = 2\n')
+})
+
 test('13) 新工具的错误路径：路径逃逸与非法参数都不发请求', async () => {
   const { ctx, dispose, run, log } = await boot()
   try {
