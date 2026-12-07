@@ -1,5 +1,5 @@
 ---
-description: "`ctx.records` 背后的 `RecordStore` 服务：活跃的只追加 record 日志、经校验的无损 JSON 事件、按 event 类型注册且保留用户内容块的模型消息 projection，以及 fork。"
+description: "`ctx.records` 背后的 `RecordStore` 服务：活跃的只追加 record 日志、经校验的无损 JSON 事件、按 event 类型注册且保留内容块（文本、assistant 推理、图片/文件引用）的模型消息 projection，以及 fork。"
 kind: "package-reference"
 ---
 
@@ -108,6 +108,8 @@ await record.appendUserMessage({
 ```
 
 把内联图片交给同步 `append()` 会抛错并点名 `appendUserMessage()`；交给 `appendUserMessage()` 会以 `inline base64 is no longer accepted` 拒绝（先存引用）。`tool/result` 与 `assistant/message` 也只接受只带引用的 `blocks`（例如工具返回的图片引用），写内联图片块、缺 `content` 或 `tool/result` 缺 `callId` 同样被拒绝。每条消息事件的负载在 `append()` 与 `restore()` 两处都按当前形状校验：只带引用的块在写入时不需要服务，因此派生历史可以原样写回；仍带内联块的旧日志直接报错，不会被派生。
+
+`assistant/message` 还可以在 `blocks` 里带推理块：`{ type: 'reasoning', text, signature? }` 保存模型在回复前给出的推理正文（Anthropic thinking 或 OpenAI 兼容的 `reasoning_content`）。推理块只在 `assistant/message` 上合法；`user/message` 与 `tool/result` 都拒绝它，`text` 必须非空，给出 `signature` 时也必须非空。派生按事件顺序保留它们，因此 assistant 历史可以回放推理块。
 
 ### 覆盖 projection
 
@@ -253,7 +255,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 
 ### 模型看到什么
 
-可能是派生的那个数组，而且只能经由调用方。一条派生 `Message` 带 `role` 与 `content`；user 消息还可能带 `blocks`（文本加已存储的图片引用），assistant 消息可能带 `toolCalls`（`callId`、`name`、`arguments`），tool 消息带 `callId` 与可选的 `isError`。record 不加系统提示词、不加封装、不加编号、不在消息之间加分隔：派生数组就是按 `seq` 顺序投影出来的 event。没有 projection 的 event，正是模型看不到的那些。
+可能是派生的那个数组，而且只能经由调用方。一条派生 `Message` 带 `role` 与 `content`；user 消息还可能带 `blocks`（文本加已存储的图片/文件引用），assistant 消息可能带 `toolCalls`（`callId`、`name`、`arguments`）与 `blocks`（推理块加图片引用），tool 消息带 `callId` 与可选的 `isError`。record 不加系统提示词、不加封装、不加编号、不在消息之间加分隔：派生数组就是按 `seq` 顺序投影出来的 event。没有 projection 的 event，正是模型看不到的那些。
 
 ### Token 影响
 
@@ -276,7 +278,7 @@ JSON 路径之后的 `<reason>` 是 `non-finite number`、`unsupported bigint`�
 - **错误不带 code。** 调用方必须匹配消息文本，文本是稳定的但不可机器识别。
 - **`time` 是挂钟时间。** 同一毫秒提交的两条 event 共享时间戳；`seq` 是唯一的顺序依据。
 - **图片块是附件引用。** 事件里不存图片字节；内联 base64 完全不被接受（先用 `ctx.attachments.put()` 存字节），要读回字节需要附件 provider。
-- **只写引用块。** `user/message`、`assistant/message` 与 `tool/result` 都可以带 `blocks`，但三者上的内联图片都会被拒绝；图片必须先进附件 provider。loop 自己写的 assistant 回复仍是文本（流里没有图片事件），工具返回的图片引用会原样透传。
+- **只写引用块与 assistant 推理块。** `user/message`、`assistant/message` 与 `tool/result` 都可以带 `blocks`，但三者上的内联图片都会被拒绝，推理块只在 `assistant/message` 上被接受。loop 写 assistant 块时按推理、文本、图片引用的顺序排，工具返回的图片引用原样透传。
 - **文件块只是引用。** 文件没有内联字节形状，record 里也没有归一上传路径：`appendUserMessage()` 只校验引用形状并拒绝半截引用，存字节仍是调用方的事（`ctx.attachments.putFile()`）。派生历史保留文件块，不碰存储。
 - **没有容量上限。** 日志长度、record 数量、store 占用的内存都没有边界。
 

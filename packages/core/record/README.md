@@ -1,5 +1,5 @@
 ---
-description: "The `RecordStore` service behind `ctx.records`: live append-only record logs, validated lossless-JSON events, per-type model-message projections that keep user content blocks, plus forks."
+description: "The `RecordStore` service behind `ctx.records`: live append-only record logs, validated lossless-JSON events, per-type model-message projections that keep content blocks (text, assistant reasoning, image/file references), plus forks."
 kind: "package-reference"
 ---
 
@@ -108,6 +108,8 @@ await record.appendUserMessage({
 ```
 
 Passing an inline image to the synchronous `append()` throws and names `appendUserMessage()`; passing one to `appendUserMessage()` is rejected with `inline base64 is no longer accepted` (store it first). `tool/result` and `assistant/message` also accept reference-only `blocks` (for example an image a tool returned) and reject an inline image, a missing `content` or a missing `callId` the same way. Every message-event payload is validated against the current shape both on append and on `restore()`: a reference-only block needs no service at write time, so derived history can be written back unchanged, while a log that still holds an inline block is rejected instead of being derived.
+
+An `assistant/message` may also carry reasoning blocks in `blocks`: `{ type: 'reasoning', text, signature? }` holds the reasoning text a model produced before its reply (Anthropic thinking / OpenAI-compatible `reasoning_content`). Reasoning blocks are valid only on `assistant/message`; `user/message` and `tool/result` reject them, `text` must be non-empty, and `signature`, when present, must be non-empty. Derivation keeps them in event order so assistant history can replay them.
 
 ### Override a projection
 
@@ -253,7 +255,7 @@ This package sits directly upstream of a model request but never builds one. `de
 
 ### What the model sees
 
-Potentially the derived array, and only through a caller. A derived `Message` carries `role` and `content`; a user message can also carry `blocks` (text plus stored image references), an assistant message can carry `toolCalls` (`callId`, `name`, `arguments`), and a tool message carries `callId` plus an optional `isError`. The record adds no system prompt, no framing, no numbering, and no separator between messages: the derived array is exactly the projected events in `seq` order. Events without a projection are precisely the events a model cannot see.
+Potentially the derived array, and only through a caller. A derived `Message` carries `role` and `content`; a user message can also carry `blocks` (text plus stored image/file references), an assistant message can carry `toolCalls` (`callId`, `name`, `arguments`) and `blocks` (reasoning blocks plus image references), and a tool message carries `callId` plus an optional `isError`. The record adds no system prompt, no framing, no numbering, and no separator between messages: the derived array is exactly the projected events in `seq` order. Events without a projection are precisely the events a model cannot see.
 
 ### Token effect
 
@@ -277,7 +279,7 @@ These are current constraints of the contract, not a task backlog.
 - **`time` is wall-clock.** Two events committed in the same millisecond share a timestamp; `seq` is the only ordering authority.
 - **Image blocks are attachment references.** The event stores no image bytes; inline base64 is not accepted at all (store the bytes through `ctx.attachments.put()` first), and reading them back needs an attachment provider.
 - **File blocks are references only.** There is no inline byte form for files and no normalizing upload path inside the record: `appendUserMessage()` validates the reference shape and rejects half-filled ones; storing the bytes stays the caller's job (`ctx.attachments.putFile()`). Derivation keeps the file block without touching storage.
-- **Only reference blocks are written.** `user/message`, `assistant/message`, and `tool/result` may all carry `blocks`, but an inline image on any of them is refused; images must be stored through an attachment provider first. The loop itself writes text-only assistant replies (the stream has no image events) and passes through the image references a tool returned.
+- **Only reference blocks and assistant reasoning blocks are written.** `user/message`, `assistant/message`, and `tool/result` may all carry `blocks`, but an inline image on any of them is refused, and reasoning blocks are accepted on `assistant/message` only. The loop writes assistant blocks in the order reasoning, text, and image references, and passes through the image references a tool returned.
 - **No size limit.** Nothing bounds the log length, the number of records, or the memory a store holds.
 
 <a id="dev-note"></a>

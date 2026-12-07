@@ -119,7 +119,7 @@ request/header { step, provider, model, reasoningEffort?, maxTokens?, temperatur
 request/snapshot { step, hash, snapshot? }
 assistant/attempt { step, attempt, provider, model, outcome, error?, usage?, firstTokenMs?, durationMs? } // one per real provider call, successes included
 assistant/message { content, toolCalls?, blocks? }
-step/end { index, toolCalls, outcome?, error? } // outcome/error only when the request was never built
+step/end { index, toolCalls, outcome?, error? } // outcome/error on request-build failure or a truncated tool call
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
@@ -234,7 +234,7 @@ A checkpoint guarantees "work already written to the record is not lost", not "e
 
 ### Streaming
 
-Each step consumes `ctx.llm.streamResolved` instead of waiting for a whole reply, passing an `onAttempt` report handler. `text-delta` events are re-emitted as `loop/delta(agent, text)` for incremental UIs, and the same events are aggregated into one `assistant/message` record entry. `tool-call` events and the `done` terminal event are collected the same way; an `error` or `aborted` terminal event fails the step. An `image` event from the stream is stored through `ctx.attachments.put()` and the resulting reference is written into that `assistant/message.blocks` next to the text block (with no attachment service the step fails explicitly instead of dropping the picture); those references are what the next request hands to the adapter as `[image <id>]` placeholders. The registry guarantees the stream ends in a terminal event, so the step never waits for an ending that will not come. Record and persistence formats do not change.
+Each step consumes `ctx.llm.streamResolved` instead of waiting for a whole reply, passing an `onAttempt` report handler. `text-delta` events are re-emitted as `loop/delta(agent, text)` for incremental UIs, and the same events are aggregated into one `assistant/message` record entry. `tool-call` events and the `done` terminal event are collected the same way; an `error` or `aborted` terminal event fails the step. An `image` event from the stream is stored through `ctx.attachments.put()` and the resulting reference is written into that `assistant/message.blocks` next to the text block (with no attachment service the step fails explicitly instead of dropping the picture); those references are what the next request hands to the adapter as `[image <id>]` placeholders. `done.reasoning`, when present, is collected in arrival order and written into the same `assistant/message.blocks` ahead of the text and image blocks; the loop passes the blocks through unchanged so a later request can replay them. A `done` with `finishReason: 'length'` while tool calls were collected is a truncated tool call: the step writes the assistant content produced so far without `toolCalls`, writes a failed `step/end`, and fails the turn without executing any tool. The registry guarantees the stream ends in a terminal event, so the step never waits for an ending that will not come. Record and persistence formats do not change.
 
 ### Failure accounting
 
@@ -245,12 +245,14 @@ onAttempt(report):                       // fires once per real provider call
 for await (event of llm.streamResolved(...)):
   text-delta -> append to text; emit loop/delta
   tool-call  -> collect
-  done       -> finishReason
+  done       -> finishReason; collect reasoning
   error      -> throw LlmError(failure)
   aborted    -> throw LlmError(failure)
 ```
 
 The report callback is the only place attempts are written, so the record holds exactly one `assistant/attempt` per real provider call and a failed terminal event never adds a second line. The same counter keeps retries and fallback hops visible: attempt N is a real call, and its `provider`/`model` are where that call actually went. `firstTokenMs` and `durationMs` are copied verbatim from the registry report — integers measured with the registry's injectable clock — so an attempt without any event records only `durationMs`; the loop never measures time itself. A call that never reaches a provider (a request that fails to build, a cancelled queue wait) records no attempt; the failure still surfaces as `step/end` / `turn/end` with the error text. `LlmError.failure` keeps the stable code for callers that branch on it.
+
+A `done` event whose `finishReason` is `length` while the step collected tool calls is a truncated tool call. The loop writes the assistant content produced so far — text and reasoning/image blocks, never `toolCalls` — appends `step/end { index, toolCalls: 0, outcome: 'failed', error: 'model output truncated (finishReason=length) before tool calls completed' }`, and rethrows, so the turn ends `failed` and no tool executes.
 
 ### Compaction
 
@@ -305,6 +307,8 @@ Every request in the turn is rebuilt from this log, and the log is the only dura
 
 A tool that returns images writes `tool/result.blocks` next to `content` (the same `{ type: 'text' }` / `{ type: 'image', attachment }` blocks a user message uses). The loop accepts only existing attachment references from the tools service; the record keeps the reference and the next request hands it to the adapter, which maps it to a deterministic `[image <id>]` text placeholder for the text-only `tool` role.
 
+An assistant reply that carried reasoning writes it as `assistant/message.blocks` in the order reasoning, text, and image references; the blocks are derived back into the next request unchanged, so an adapter that can replay signed reasoning receives it from the assistant history. A truncated tool call (`finishReason: 'length'` with collected calls) writes only those content blocks, never `toolCalls`.
+
 ### Source map
 
 | File | Role |
@@ -342,7 +346,7 @@ This package makes every model request a turn needs; the request shape is the ob
 
 ### What the model sees
 
-One request per step: a leading system message built from the context sections (omitted when `assembly.system` is empty), the history derived from the record, injected text as user messages placed before the last user message, and the tool declarations from the context assembly. Tool calls are written back as `tool/result` messages with their `callId`, and the assistant message that requested them is replayed with `toolCalls` intact, so the model sees its own plan on the next step. Each step also writes the non-derivable half of that request into `request/snapshot`, so the exact request can be rebuilt from the record and compared with what was sent.
+One request per step: a leading system message built from the context sections (omitted when `assembly.system` is empty), the history derived from the record, injected text as user messages placed before the last user message, and the tool declarations from the context assembly. Tool calls are written back as `tool/result` messages with their `callId`, and the assistant message that requested them is replayed with `toolCalls` intact, so the model sees its own plan on the next step. Assistant reasoning blocks from earlier replies are replayed to the adapter with their signatures intact. Each step also writes the non-derivable half of that request into `request/snapshot`, so the exact request can be rebuilt from the record and compared with what was sent.
 
 ### Token effect
 
@@ -364,6 +368,7 @@ These are current constraints of the contract, not a task backlog.
 - **Deltas are the only streaming surface.** Text deltas are emitted as `loop/delta`; tool calls, usage and the terminal event are only visible in the record and in the final step result.
 - **Failure text is `<CODE>: <message>`.** `assistant/attempt.error` is a flat string for replay, not a structured object; the structured code lives in the thrown `LlmError.failure`.
 - **`maxSteps` ends the turn with an error.** A model that keeps requesting tools hits `agent loop exceeded maxSteps (N) without finishing the turn`; the partial history stays.
+- **A truncated tool call fails the step.** When the provider ends with `finishReason: 'length'` after collecting tool calls, the calls are incomplete: the loop executes nothing, writes the assistant text/reasoning blocks without `toolCalls`, records a failed `step/end`, and fails the turn. The partial reply cannot be continued automatically.
 - **Binding validation is per turn, not per create.** A bad binding is reported as `agent/error` on every input instead of failing `create()`.
 - **Mode capability checks cover what the loop can observe.** The organization requirements (`model`, and `tools` for `tool-loop`) and the runtime `required` services (`model`, `tools`, `attachments`, `approval`, `sandbox`) are enforced here; `memory`, `skills` and `mcp` are declarations without a runtime service to query, so their availability is the assembly layer's check. `sequence` runs its phases in order with no per-phase policies, retries or rollback.
 - **The session-level selection only applies when the binding carries `selection`.** Without it `route` is fixed; with it the loop re-reads the object before every request, so a switch between steps of the same turn applies from the next step. `selection` does not check that the provider is registered or the model is in any catalog — `ctx.llm` reports that at call time.

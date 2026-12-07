@@ -25,10 +25,16 @@ import type {
   InboxEntry,
 } from '@new-harness/agent'
 import type { ImageAttachmentRef } from '@new-harness/attachment'
-import type { CallId, Record as RecordLog, RecordId } from '@new-harness/record'
+import type { CallId, MessageBlock, Record as RecordLog, RecordId } from '@new-harness/record'
 import { repairDanglingToolCalls } from '@new-harness/record'
 import { LlmError } from '@new-harness/llm'
-import type { FinishReason, LlmAttemptReport, LlmCallControls, LlmFailureCode } from '@new-harness/llm'
+import type {
+  FinishReason,
+  LlmAttemptReport,
+  LlmCallControls,
+  LlmFailureCode,
+  ReasoningBlock,
+} from '@new-harness/llm'
 import { buildRequest, requestHeader, requestSnapshotEvent } from './request.ts'
 import type { LoopBinding, LoopBudgetState, ModelSelection } from './types.ts'
 
@@ -742,6 +748,9 @@ class LoopDriver implements AgentDriver {
       // provider 在回复流里带回的图片：先存成附件引用，随 assistant/message 的
       // blocks 写进日志；字节不进 record。
       const images: ImageAttachmentRef[] = []
+      // provider 在 done.reasoning 上带回的完整推理块：按到达顺序存进 assistant
+      // 历史，下一轮请求从历史回放。
+      const reasoning: ReasoningBlock[] = []
       let finishReason: FinishReason | undefined
       // 每次真实 provider 调用都写一条 attempt：成功、失败、取消都记，编号与
       // 真实路由取报告；预算也在这里按真实调用累加，失败尝试同样花了 token。
@@ -777,6 +786,7 @@ class LoopDriver implements AgentDriver {
           images.push(await attachments.put({ mediaType: event.mediaType, data: event.data }))
         } else if (event.type === 'done') {
           finishReason = event.finishReason
+          if (event.reasoning !== undefined) reasoning.push(...event.reasoning)
         } else {
           // 终止事件是 error 或 aborted：attempt 已由 onAttempt 记过（一次真实
           // 调用只记一条），这里只用带 failure 的 LlmError 交给外层收尾。
@@ -804,14 +814,35 @@ class LoopDriver implements AgentDriver {
         toolCalls: requested,
         finishReason,
       }
-      // assistant 的 blocks 与 tool/result 同形：文本块（有正文时）+ 图片引用。
-      // 后续请求里适配器把 assistant 图片块映射成 `[image <id>]` 占位。
-      const assistantBlocks = images.length === 0
-        ? undefined
-        : [
-          ...(reply.text === '' ? [] : [{ type: 'text' as const, text: reply.text }]),
-          ...images.map((attachment) => ({ type: 'image' as const, attachment })),
-        ]
+      // assistant 的 blocks 顺序固定：推理块在前、文本其次、图片最后。推理块带
+      // signature 时原样保留，下一轮请求由适配器决定是否回放。三者都没有且文本
+      // 为空时不写 blocks，纯文本回复保持旧形状。
+      const assistantBlocks: MessageBlock[] | undefined =
+        reasoning.length === 0 && images.length === 0
+          ? undefined
+          : [
+            ...reasoning.map((block) => ({
+              type: 'reasoning' as const,
+              text: block.text,
+              ...(block.signature === undefined ? {} : { signature: block.signature }),
+            })),
+            ...(reply.text === '' ? [] : [{ type: 'text' as const, text: reply.text }]),
+            ...images.map((attachment) => ({ type: 'image' as const, attachment })),
+          ]
+      // 截断守卫：finishReason='length' 说明输出在工具调用中途被截断，收到的
+      // tool calls 不是完整调用。此时不执行工具、不写带 toolCalls 的 assistant；
+      // 已经产出的推理/文本/图片仍写回历史，然后以失败收尾让 turn/end 记 failed。
+      if (finishReason === 'length' && reply.toolCalls.length > 0) {
+        const error = 'model output truncated (finishReason=length) before tool calls completed'
+        if (assistantBlocks !== undefined || reply.text !== '') {
+          record.append('assistant/message', {
+            content: reply.text,
+            ...(assistantBlocks === undefined ? {} : { blocks: assistantBlocks }),
+          })
+        }
+        record.append('step/end', { index: step, toolCalls: 0, outcome: 'failed', error })
+        throw new Error(error)
+      }
       if (reply.toolCalls.length === 0) {
         record.append('assistant/message', {
           content: reply.text,

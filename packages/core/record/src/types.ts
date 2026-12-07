@@ -54,9 +54,25 @@ export interface MessageFileBlock {
   readonly attachment: FileAttachmentRef
 }
 
-/** 日志里一条用户消息的内容块。 */
+/**
+ * assistant 回复里的一段推理内容：Anthropic thinking / OpenAI reasoning_content。
+ *
+ * 只属于 assistant 历史：`tool/result` 与 `user/message` 的 blocks 都不接受它。
+ * `signature` 是 provider 为回放签发的凭据，没有时省略。
+ */
+export interface MessageReasoningBlock {
+  /** 块类型判别字段。 */
+  readonly type: 'reasoning'
+  /** 推理正文。 */
+  readonly text: string
+  /** provider 签发的回放凭据；没有时省略。 */
+  readonly signature?: string
+}
+
+/** 日志里一条消息的内容块。 */
 export type MessageBlock =
   | { readonly type: 'text'; readonly text: string }
+  | MessageReasoningBlock
   | MessageImageBlock
   | MessageFileBlock
 
@@ -98,7 +114,7 @@ export type Message =
     readonly role: 'assistant'
     readonly content: string
     readonly toolCalls?: readonly AssistantToolCall[]
-    /** 带块时的内容块（图片引用等）；纯文本回复没有这个字段。 */
+    /** 带块时的内容块（推理块、图片引用等）；纯文本回复没有这个字段。 */
     readonly blocks?: readonly MessageBlock[]
   }
   | {
@@ -198,17 +214,18 @@ export interface RecordEventMap {
   /**
    * 一步结束；记录这一步发出的工具调用数。
    *
-   * 成功步只写 `{ index, toolCalls }`，形状与旧日志一致。请求构造阶段就失败、
-   * 从未写出 `request/header` / `request/snapshot` 的步再带 `outcome` 与
-   * `error`：这是这一步的失败终态，回放据此把该步记成「未发出请求」，
-   * 而不是当成缺了请求证据的坏日志。
+   * 成功步只写 `{ index, toolCalls }`，形状与旧日志一致。两种失败再带
+   * `outcome` 与 `error`：请求构造阶段就失败、从未写出 `request/header` /
+   * `request/snapshot` 的步，以及请求已发出但模型输出被截断
+   * （`finishReason='length'`）的步。前者回放据「没有请求证据」记成未发出请求；
+   * 后者已写 header/snapshot，回放仍按发出去的请求重建。
    */
   'step/end': {
     /** 这一步在当轮里的序号，从 1 开始。 */
     index: number
-    /** 这一步发出的工具调用数；请求没发出时为 0。 */
+    /** 这一步发出的工具调用数；截断或请求没发出时为 0。 */
     toolCalls: number
-    /** 请求构造阶段失败的终态；成功步省略。 */
+    /** 失败终态（请求构造失败或模型截断）；成功步省略。 */
     outcome?: 'failed' | 'cancelled'
     /** 失败说明，形状 `<CODE>: <message>` 或原始错误文本；成功步省略。 */
     error?: string
@@ -227,7 +244,7 @@ export interface RecordEventMap {
   'assistant/message': {
     content: string
     toolCalls?: readonly AssistantToolCall[]
-    /** 回复的内容块；目前只有图片引用会走这条路径，纯文本回复省略。 */
+    /** 回复的内容块：推理块与图片引用走这条路径，纯文本回复省略。 */
     blocks?: readonly MessageBlock[]
   }
   /**

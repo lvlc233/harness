@@ -2166,3 +2166,118 @@ test('47) 每步写输入估算：total 等于分项和，窗口只来自模型�
   assert.equal(imageHeader?.estimatedInputTokens, imageHeader?.estimate.total)
   await imageHandle.dispose()
 })
+
+test('48) done.reasoning 落进 assistant/message.blocks，下一步请求从历史回放推理块', async () => {
+  const app = await boot()
+  const llm = installLlm(app.ctx, [
+    [
+      { type: 'text-delta', text: '答案' },
+      {
+        type: 'done',
+        finishReason: 'stop',
+        reasoning: [
+          { type: 'reasoning', text: '先想', signature: 'sig-1' },
+          { type: 'reasoning', text: '再想' },
+        ],
+      },
+    ],
+    say('收到'),
+  ])
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '问题' })
+  await handle.whenIdle()
+
+  const assistant = record.events().find((event) => event.type === 'assistant/message')
+  assert.deepEqual((assistant?.data as { blocks?: unknown }).blocks, [
+    { type: 'reasoning', text: '先想', signature: 'sig-1' },
+    { type: 'reasoning', text: '再想' },
+    { type: 'text', text: '答案' },
+  ])
+
+  // 第二轮请求从 record 重新派生历史：assistant 消息按块数组回放这些推理块。
+  handle.send({ content: '继续' })
+  await handle.whenIdle()
+  const second = llm.requests[1]?.messages ?? []
+  assert.deepEqual(second[1], {
+    role: 'assistant',
+    content: [
+      { type: 'reasoning', text: '先想', signature: 'sig-1' },
+      { type: 'reasoning', text: '再想' },
+      { type: 'text', text: '答案' },
+    ],
+  })
+  await handle.dispose()
+})
+
+test('49) finishReason=length 且带 tool calls 时不执行工具、不写 toolCalls，step/end 失败并收 failed', async () => {
+  const app = await boot()
+  let executed = 0
+  app.ctx.tools.declare({
+    name: 'read',
+    description: 'read a path',
+    parameters: { type: 'object' },
+    execute() {
+      executed += 1
+      return { content: 'ok' }
+    },
+  })
+  installLlm(app.ctx, [[
+    { type: 'text-delta', text: '想读文件' },
+    { type: 'tool-call', callId: 'c1', name: 'read', arguments: '{}' },
+    { type: 'done', finishReason: 'length' },
+  ]])
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '读' })
+  await assert.rejects(handle.whenIdle(), /truncated \(finishReason=length\)/)
+
+  const events = record.events()
+  assert.equal(executed, 0, '被截断的工具调用不执行')
+  assert.equal(events.some((event) => event.type === 'tool/result'), false)
+  // 已产出的文本保留在一条不带 toolCalls 的 assistant 里；纯文本回复不写 blocks。
+  const assistants = events.filter((event) => event.type === 'assistant/message')
+  assert.equal(assistants.length, 1)
+  assert.equal((assistants[0]?.data as { toolCalls?: unknown }).toolCalls, undefined)
+  assert.equal((assistants[0]?.data as { content?: unknown }).content, '想读文件')
+  assert.equal((assistants[0]?.data as { blocks?: unknown }).blocks, undefined)
+  const stepEnd = events.find((event) => event.type === 'step/end')
+  assert.deepEqual(stepEnd?.data, {
+    index: 1,
+    toolCalls: 0,
+    outcome: 'failed',
+    error: 'model output truncated (finishReason=length) before tool calls completed',
+  })
+  const turnEnd = events.find((event) => event.type === 'turn/end')
+  assert.equal((turnEnd?.data as { outcome?: string }).outcome, 'failed')
+  await handle.dispose()
+})
+
+test('50) finishReason=length 但没有工具调用时正常结束', async () => {
+  const app = await boot()
+  installLlm(app.ctx, [[
+    { type: 'text-delta', text: '被截断的正文' },
+    { type: 'done', finishReason: 'length' },
+  ]])
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '写长文' })
+  await handle.whenIdle()
+
+  assert.deepEqual(turnLog(app), [
+    'user/message:写长文',
+    'assistant/message:被截断的正文',
+  ])
+  const stepEnd = record.events().find((event) => event.type === 'step/end')
+  assert.deepEqual(stepEnd?.data, { index: 1, toolCalls: 0 })
+  const turnEnd = record.events().find((event) => event.type === 'turn/end')
+  assert.deepEqual(turnEnd?.data, { steps: 1, outcome: 'completed' })
+  await handle.dispose()
+})
+

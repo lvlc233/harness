@@ -456,7 +456,64 @@ test('tool/result 与 assistant/message 的图片块派生到消息上；纯文�
     } as never),
     /attachment provider first/,
   )
-})// 让编译器仍然使用导出的 event 类型。
+})
+
+test('assistant/message 可以写推理块并派生；tool/result 与 user/message 拒绝推理块', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('r-reasoning'))
+  record.append('assistant/message', {
+    content: '答案',
+    blocks: [
+      { type: 'reasoning', text: '先想', signature: 'sig-1' },
+      { type: 'reasoning', text: '再想' },
+      { type: 'text', text: '答案' },
+    ],
+  })
+
+  assert.deepEqual(record.deriveMessages(), [{
+    role: 'assistant',
+    content: '答案',
+    blocks: [
+      { type: 'reasoning', text: '先想', signature: 'sig-1' },
+      { type: 'reasoning', text: '再想' },
+      { type: 'text', text: '答案' },
+    ],
+  }])
+
+  // 推理块只属于 assistant 历史：工具结果与用户消息都不是推理内容。
+  assert.throws(
+    () => record.append('tool/result', {
+      callId: cid('call-reasoning'),
+      content: 'x',
+      blocks: [{ type: 'reasoning', text: 'x' }],
+    }),
+    /only valid on assistant\/message/,
+  )
+  assert.throws(
+    () => record.append('user/message', {
+      content: 'x',
+      blocks: [{ type: 'reasoning', text: 'x' }],
+    }),
+    /only valid on assistant\/message/,
+  )
+  // 正文必须非空；给出 signature 时也必须非空。
+  assert.throws(
+    () => record.append('assistant/message', {
+      content: '',
+      blocks: [{ type: 'reasoning', text: '  ' }],
+    }),
+    /non-empty text/,
+  )
+  assert.throws(
+    () => record.append('assistant/message', {
+      content: '',
+      blocks: [{ type: 'reasoning', text: 'x', signature: '' }],
+    }),
+    /signature must be a non-empty string/,
+  )
+})
+
+// 让编译器仍然使用导出的 event 类型。
 const eventCheck: RecordEvent | undefined = undefined
 void eventCheck
 const messageCheck: Message | undefined = undefined

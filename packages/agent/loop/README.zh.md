@@ -119,7 +119,7 @@ request/header { step, provider, model, reasoningEffort?, maxTokens?, temperatur
 request/snapshot { step, hash, snapshot? }
 assistant/attempt { step, attempt, provider, model, outcome, error?, usage?, firstTokenMs?, durationMs? } // 每次真实 provider 调用一条，成功也记
 assistant/message { content, toolCalls?, blocks? }
-step/end { index, toolCalls, outcome?, error? } // 只有请求从未构造出来时才带 outcome/error
+step/end { index, toolCalls, outcome?, error? } // 请求构造失败或被模型截断时带 outcome/error
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
@@ -234,7 +234,7 @@ flush 失败是失败关闭：写一条 `checkpoint/failed { barrier, error }`�
 
 ### 流式输出
 
-每一步消费 `ctx.llm.streamResolved`，不再等完整回复，并传入 attempt 报告回调。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。`tool-call` 与 `done` 终止事件同样从流里收集；`error` 或 `aborted` 终止事件让该 step 失败。流里的 `image` 事件经 `ctx.attachments.put()` 存成引用，引用写进该 `assistant/message.blocks`（与文本块并列）；没有挂附件服务时这一步显式失败，而不是把图片丢掉。这些引用就是下一请求交给适配器、由适配器映射成 `[image <id>]` 占位的东西。注册表保证流一定以终止事件结束，所以这一步不会等一个永远不来的结尾。record 与持久化格式不变。
+每一步消费 `ctx.llm.streamResolved`，不再等完整回复，并传入 attempt 报告回调。`text-delta` 会以 `loop/delta(agent, text)` 事件转发给增量 UI，同一批事件再聚合为一条 `assistant/message` 记录。`tool-call` 与 `done` 终止事件同样从流里收集；`error` 或 `aborted` 终止事件让该 step 失败。流里的 `image` 事件经 `ctx.attachments.put()` 存成引用，引用写进该 `assistant/message.blocks`（与文本块并列）；没有挂附件服务时这一步显式失败，而不是把图片丢掉。这些引用就是下一请求交给适配器、由适配器映射成 `[image <id>]` 占位的东西。`done.reasoning` 存在时按到达顺序收集，写进同一份 `assistant/message.blocks`，排在文本与图片块之前；loop 原样透传这些块，让后续请求可以回放。`done` 的 `finishReason` 是 `'length'` 且这一步已经收集到工具调用时，说明工具调用被截断：loop 只写已经产出的 assistant 内容（不带 `toolCalls`），写失败的 `step/end`，不执行任何工具并让这一轮失败。注册表保证流一定以终止事件结束，所以这一步不会等一个永远不来的结尾。record 与持久化格式不变。
 
 ### 失败记账
 
@@ -245,12 +245,14 @@ onAttempt(report):                       // 每次真实 provider 调用触发�
 for await (event of llm.streamResolved(...)):
   text-delta -> 追加 text；emit loop/delta
   tool-call  -> 收集
-  done       -> finishReason
+  done       -> finishReason；收集 reasoning
   error      -> 抛 LlmError(failure)
   aborted    -> 抛 LlmError(failure)
 ```
 
 attempt 只由报告回调写，所以 record 里每次真实 provider 调用恰好一条 `assistant/attempt`，失败终止事件不会再补第二条。同一个计数也让重试与 fallback 可见：第 N 次 attempt 是一次真实调用，它的 `provider`/`model` 就是那次真正落到的地方。`firstTokenMs` 与 `durationMs` 原样拷自注册表报告——用注册表可注入时钟测得的整数——所以全程没有事件的 attempt 只记 `durationMs`；loop 自己从不计时。没有走到 provider 的调用（请求构造失败、排队时被取消）不记 attempt；失败仍以 `step/end` / `turn/end` 与错误文本呈现。`LlmError.failure` 保留稳定码，供调用方分支。
+
+`done` 的 `finishReason` 是 `length` 且这一步收集到工具调用时，这些调用是被截断的工具调用。loop 只写已经产出的 assistant 内容——文本与推理/图片块，绝不写 `toolCalls`——补一条 `step/end { index, toolCalls: 0, outcome: 'failed', error: 'model output truncated (finishReason=length) before tool calls completed' }` 再抛出，因此这一轮以 `failed` 收尾，没有任何工具执行。
 
 ### 压缩
 
@@ -303,6 +305,8 @@ attempt 只由报告回调写，所以 record 里每次真实 provider 调用恰
 
 工具返回图片时，`tool/result` 在 `content` 旁边带 `blocks`（与 user 消息相同的 `{ type: 'text' }` / `{ type: 'image', attachment }` 块）。loop 只接受 tools 服务给出的、已存在的附件引用；record 保留引用，下一步请求把它交给适配器，由适配器映射成纯文本 `tool` 角色的确定性占位 `[image <id>]`。
 
+assistant 回复带推理时，它按 `assistant/message.blocks` 写入，顺序是推理、文本、图片引用；这些块在下一步请求里原样派生回去，所以能回放带 signature 推理的适配器会从 assistant 历史里拿到它。被截断的工具调用（`finishReason: 'length'` 且已收集调用）只写这些内容块，绝不写 `toolCalls`。
+
 ### 源码地图
 
 | 文件 | 职责 |
@@ -340,7 +344,7 @@ attempt 只由报告回调写，所以 record 里每次真实 provider 调用恰
 
 ### 模型看到什么
 
-每步一次请求：由 context section 拼出的首条 system 消息（`assembly.system` 为空时省略）、从 record 派生的历史、插在最后一条用户消息之前的注入文本，以及来自 context 组装的工具声明。工具调用以带 `callId` 的 `tool/result` 消息写回，请求它们的 assistant 消息带着 `toolCalls` 原样重放，所以模型下一步看得到自己上一步的计划。每一步还把这份请求里重建不出来的那一半写进 `request/snapshot`，所以可以从日志把这次请求重建出来，与真正发出去的那份对照。
+每步一次请求：由 context section 拼出的首条 system 消息（`assembly.system` 为空时省略）、从 record 派生的历史、插在最后一条用户消息之前的注入文本，以及来自 context 组装的工具声明。工具调用以带 `callId` 的 `tool/result` 消息写回，请求它们的 assistant 消息带着 `toolCalls` 原样重放，所以模型下一步看得到自己上一步的计划。之前回复里的 assistant 推理块带着 signature 原样回放给适配器。每一步还把这份请求里重建不出来的那一半写进 `request/snapshot`，所以可以从日志把这次请求重建出来，与真正发出去的那份对照。
 
 ### Token 影响
 
@@ -362,6 +366,7 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - **增量是唯一的流式出口。** 文本增量以 `loop/delta` 发出；工具调用、usage 与终止事件只在 record 和最终的 step 结果里可见。
 - **失败文本是 `<CODE>: <message>`。** `assistant/attempt.error` 是为重放准备的扁平字符串，不是结构化对象；结构化码在抛出的 `LlmError.failure` 里。
 - **`maxSteps` 以错误结束这一轮。** 一直请求工具的模型会撞上 `agent loop exceeded maxSteps (N) without finishing the turn`；已经写下的部分历史会保留。
+- **被截断的工具调用让这一步失败。** provider 在收集到工具调用后以 `finishReason: 'length'` 结束时，这些调用是不完整的：loop 不执行任何工具，只写 assistant 的文本/推理块（不带 `toolCalls`），记一条失败的 `step/end`，并让这一轮失败。这段部分回复不会被自动续写。
 - **绑定校验是每轮做的，不是创建时。** 坏绑定在每条输入上都报 `agent/error`，而不是让 `create()` 失败。
 - **模式能力检查覆盖 loop 能看到的部分。** 组织方式要求的能力（`model`，`tool-loop` 另有 `tools`）与运行期 `required` 的 service（`model`、`tools`、`attachments`、`approval`、`sandbox`）在这里执行；`memory`、`skills`、`mcp` 没有可查询的运行时 service，只有声明，由组装层核对。`sequence` 按阶段顺序执行，没有阶段级策略、重试或回滚。
 - **会话级选择只在绑定带 `selection` 时生效。** 不带它时 `route` 固定；带它时每次请求前重读一次，所以同一轮里跨 step 的切换从下一个 step 生效。`selection` 不校验 provider 是否已注册、模型是否在目录里——那是调用时 `ctx.llm` 报的错误。

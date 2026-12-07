@@ -275,7 +275,7 @@ type GenerationSource = Pick<ChatRequest, 'reasoningEffort' | 'maxTokens' | 'tem
 /**
  * 把一个 record 内容块翻译成 llm 的内容块。
  *
- * 日志里只有文本、图片引用与文件引用三种形状，没有内联 base64；图片字节由
+ * 日志里只有文本、推理、图片引用与文件引用四种形状，没有内联 base64；图片字节由
  * `resolveAttachmentImages()` 在组请求时解析。文件块在这一步仍然只带引用，
  * 换成文本占位是 `buildRequest()` 的事。
  * @param block - record 派生消息里的内容块。
@@ -283,6 +283,13 @@ type GenerationSource = Pick<ChatRequest, 'reasoningEffort' | 'maxTokens' | 'tem
  */
 function toLlmBlock(block: MessageBlock): ContentBlock {
   if (block.type === 'text') return { type: 'text', text: block.text }
+  if (block.type === 'reasoning') {
+    return {
+      type: 'reasoning',
+      text: block.text,
+      ...(block.signature === undefined ? {} : { signature: block.signature }),
+    }
+  }
   if (block.type === 'file') return { type: 'file', attachment: block.attachment }
   return { type: 'image', attachment: block.attachment }
 }

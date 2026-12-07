@@ -74,9 +74,9 @@ function assertAttachmentRef(ref: unknown, kind: string, where: string): void {
 }
 
 /**
- * 校验消息事件的内容块；只接受文本块与引用块。
+ * 校验消息事件的内容块；文本、引用块，以及 assistant 消息上的推理块。
  * @param blocks - 事件负载里的 `blocks`。
- * @param where - 事件类型，只用于错误信息。
+ * @param where - 事件类型，既用于错误信息，也决定推理块是否合法。
  */
 function assertMessageBlocks(blocks: unknown, where: string): void {
   if (blocks === undefined) return
@@ -90,8 +90,24 @@ function assertMessageBlocks(blocks: unknown, where: string): void {
       if (typeof value.text !== 'string') throw new Error(`${where} text block needs a string text`)
       continue
     }
+    if (value.type === 'reasoning') {
+      // 推理块只属于 assistant 历史；工具结果与用户消息都不是推理内容。
+      if (where !== 'assistant/message') {
+        throw new Error(`${where} reasoning blocks are only valid on assistant/message`)
+      }
+      if (typeof value.text !== 'string' || value.text.trim() === '') {
+        throw new Error(`${where} reasoning block needs a non-empty text`)
+      }
+      if (
+        value.signature !== undefined
+        && (typeof value.signature !== 'string' || value.signature.trim() === '')
+      ) {
+        throw new Error(`${where} reasoning block signature must be a non-empty string when present`)
+      }
+      continue
+    }
     if (value.type !== 'image' && value.type !== 'file') {
-      throw new Error(`${where} block type must be "text", "image" or "file"`)
+      throw new Error(`${where} block type must be "text", "reasoning", "image" or "file"`)
     }
     if (value.data !== undefined) {
       throw new Error(`${where} ${value.type} block carries inline data; the log only stores attachment references`)
