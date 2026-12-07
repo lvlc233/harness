@@ -69,24 +69,26 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
   const approvalBroker = createApprovalBroker()
   let harness: Harness = await createHarness({ home, cwd })
 
-  /** 清空全部会话并启动新会话；返回值与 host-api 的 clearSessions 一致。 */
-  const clearAll = async (): Promise<{ removed: number; sessionId: string }> => {
+  /** 清空全部会话并启动新会话；单个文件删除失败不静默吞掉。 */
+  const clearAll = async (): Promise<{ removed: number; sessionId: string; failed: number }> => {
     const rows = await listSessions(home)
     const fresh = await createHarness({ home, cwd })
     const previous = harness
     harness = fresh
     await previous.dispose()
     let removed = 0
+    let failed = 0
     for (const row of rows) {
       if (row.id === fresh.sessionId) continue
       try {
         await unlink(join(home, 'sessions', `${row.id}.jsonl`))
         removed += 1
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        failed += 1
       }
     }
-    return { removed, sessionId: fresh.sessionId }
+    return { removed, sessionId: fresh.sessionId, failed }
   }
 
   /** 内置第一方能力：会话与当前方式。 */
@@ -135,7 +137,12 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
         },
         'harness.session.clear': async () => {
           const result = await clearAll()
-          return { receipt: `已清空 ${result.removed} 个会话`, result }
+          return {
+            receipt: result.failed === 0
+              ? `已清空 ${result.removed} 个会话`
+              : `已清空 ${result.removed} 个会话，${result.failed} 个文件删除失败`,
+            result,
+          }
         },
       },
     },
@@ -270,7 +277,10 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
           return
         }
         const args = typeof body.args === 'object' && body.args !== null ? body.args as Record<string, unknown> : {}
-        sendJson(response, 200, await capabilities.invoke(body.actionId, args, 'user', harness.sessionId))
+        const expectedVersion = typeof body.expectedVersion === 'number' && Number.isInteger(body.expectedVersion)
+          ? body.expectedVersion
+          : undefined
+        sendJson(response, 200, await capabilities.invoke(body.actionId, args, 'user', harness.sessionId, expectedVersion))
         return
       }
       if (url.pathname === '/api/atelier/confirm' && request.method === 'POST') {

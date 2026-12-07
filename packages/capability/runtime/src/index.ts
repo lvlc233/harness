@@ -108,7 +108,7 @@ export interface CapabilityRuntimeOptions {
 export interface CapabilityRuntime {
   readonly catalog: readonly LoadedCapability[]
   resolve(message: string, context?: string): Promise<IntentResult>
-  invoke(actionId: string, args: Record<string, unknown>, principal: string, sessionId: string): Promise<ActionReceipt>
+  invoke(actionId: string, args: Record<string, unknown>, principal: string, sessionId: string, expectedVersion?: number): Promise<ActionReceipt>
   confirm(token: string, principal: string): Promise<ActionReceipt>
 }
 
@@ -341,6 +341,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
     readonly args: Record<string, unknown>
     readonly principal: string
     readonly sessionId: string
+    readonly expectedVersion?: number
     readonly expiresAt: number
   }>()
 
@@ -350,9 +351,13 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
     args: Record<string, unknown>,
     principal: string,
     sessionId: string,
+    expectedVersion?: number,
   ): Promise<ActionReceipt> => {
     const scope = capability.manifest.state?.scope ?? 'global'
     const current = await store.read(capability.manifest.id, scope, sessionId)
+    if (expectedVersion !== undefined && current.version !== expectedVersion) {
+      return { status: 'failed', error: { code: 'conflict', message: '状态已被更新，请刷新后重试' } }
+    }
     const handler = capability.actions[action.id]
     try {
       const result = await handler({
@@ -397,7 +402,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
   return {
     catalog: capabilities,
     resolve: (message, context) => resolveIntent(options.harness, capabilities, message, context),
-    invoke: async (actionId, args, principal, sessionId) => {
+    invoke: async (actionId, args, principal, sessionId, expectedVersion) => {
       const capability = capabilities.find((entry) => entry.manifest.actions.some((action) => action.id === actionId))
       const action = capability?.manifest.actions.find((entry) => entry.id === actionId)
       if (capability === undefined || action === undefined) {
@@ -414,7 +419,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
       if (action.confirmation !== 'none') {
         const token = crypto.randomUUID()
         const expiresAt = Date.now() + 120_000
-        pending.set(token, { capability, action, args, principal, sessionId, expiresAt })
+        pending.set(token, { capability, action, args, principal, sessionId, ...(expectedVersion === undefined ? {} : { expectedVersion }), expiresAt })
         return {
           status: 'confirmation_required',
           confirmation: {
@@ -424,7 +429,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
           },
         }
       }
-      return await execute(capability, action, args, principal, sessionId)
+      return await execute(capability, action, args, principal, sessionId, expectedVersion)
     },
     confirm: async (token, principal) => {
       const entry = pending.get(token)
@@ -438,7 +443,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
       if (entry.principal !== principal) {
         return { status: 'denied', error: { code: 'unauthorized', message: '确认主体不匹配' } }
       }
-      return await execute(entry.capability, entry.action, entry.args, entry.principal, entry.sessionId)
+      return await execute(entry.capability, entry.action, entry.args, entry.principal, entry.sessionId, entry.expectedVersion)
     },
   }
 }
