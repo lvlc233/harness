@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
-import { readMode, request } from '@new-harness/client-ui-core/harness-runtime'
-import type { ModeDetail } from '@new-harness/client-ui-core/types'
+import { listModes, readMode, request } from '@new-harness/client-ui-core/harness-runtime'
+import type { ModeDetail, ModeSummary } from '@new-harness/client-ui-core/types'
 import { useSurfaces, type SurfaceRenderProps } from '../../runtime/surfaces'
+import { switchToMode } from '../../runtime/router'
 import { hasToolLoop, phasesOf } from '../../runtime/mode'
 import { modeDisplayName } from '../../conversation/mode-name'
 import {
@@ -157,6 +158,8 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
   const pushToast = useUIStore((state) => state.pushToast)
   const detailState = useModeDetail(hasSession ? modeId : undefined)
   const status = useAsync((signal) => request<HostStatusPayload>('/status', { signal }))
+  const modes = useAsync<readonly ModeSummary[]>((signal) => listModes(signal))
+  const [switching, setSwitching] = useState<string>()
 
   if (!hasSession) {
     return (
@@ -222,6 +225,23 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
     )
   }
 
+  /**
+   * 在当前会话上换一种方式；这是显式入口，不依赖路由器猜。
+   */
+  const changeMode = async (id: string): Promise<void> => {
+    setSwitching(id)
+    try {
+      await switchToMode(id)
+      pushToast(`已换成${modeDisplayName(id)}`, 'success')
+    } catch (error) {
+      pushToast(`没换成：${errorText(error)}`, 'error')
+    } finally {
+      setSwitching(undefined)
+    }
+  }
+
+  const alternatives = (modes.data ?? []).filter((entry) => entry.id !== modeId)
+
   return (
     <div className="sf-root sf-mode-info">
       <header className="sf-mode-head">
@@ -234,6 +254,28 @@ export function ModeInfoSurface({ close }: SurfaceRenderProps) {
       {detailState.loading && detail === undefined ? <Loading rows={3} label="正在读取当前方式" /> : null}
 
       {behavior === undefined ? null : <p className="sf-mode-behavior">{behavior}</p>}
+
+      <Section title="换一种方式">
+        {modes.loading && modes.data === undefined ? <p className="sf-note">正在读取可用方式…</p> : null}
+        {modes.error === undefined ? null : <Failure message={modes.error} onRetry={modes.reload} />}
+        {modes.data === undefined || modes.error !== undefined ? null : alternatives.length === 0 ? (
+          <p className="sf-note">宿主只注册了当前这一种方式。</p>
+        ) : (
+          <div className="sf-mode-actions">
+            {alternatives.map((entry) => (
+              <Action
+                key={entry.id}
+                label={`换成${modeDisplayName(entry.id)}`}
+                busy={switching === entry.id}
+                disabled={switching !== undefined}
+                onClick={() => void changeMode(entry.id)}
+              >
+                {modeDisplayName(entry.id)}
+              </Action>
+            ))}
+          </div>
+        )}
+      </Section>
 
       {detail === undefined ? null : (
         <>

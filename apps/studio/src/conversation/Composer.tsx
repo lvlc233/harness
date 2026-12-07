@@ -11,7 +11,7 @@ import { modKey } from '@new-harness/client-ui-core/platform'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useStudioMode, hasToolLoop, useModeContract } from '../runtime/mode'
 import { useSurfaces } from '../runtime/surfaces'
-import { routeMessage, routerContextOf, switchToMode } from '../runtime/router'
+import { routeMessage, routerContextOf } from '../runtime/router'
 import { Icon } from '../ui/icons'
 import { ImageThumb } from './AttachmentView'
 import { ClearConfirmRow } from './ClearConfirmRow'
@@ -177,12 +177,10 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const [composing, setComposing] = useState(false)
   const [routing, setRouting] = useState(false)
   const [routeError, setRouteError] = useState<string | undefined>(undefined)
-  const [modeNotice, setModeNotice] = useState(false)
   const [clearPending, setClearPending] = useState(false)
 
   const composingRef = useRef(false)
   const routingRef = useRef(false)
-  const noticeTimer = useRef<number | undefined>(undefined)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -238,22 +236,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     }
     window.addEventListener('studio:focus-composer', onFocus)
     return () => window.removeEventListener('studio:focus-composer', onFocus)
-  }, [])
-
-  useEffect(() => () => {
-    if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
-  }, [])
-
-  /**
-   * 换了一种做法给一次知会：不写模式名，点开才是「当前方式」。
-   */
-  const showModeNotice = useCallback(() => {
-    setModeNotice(true)
-    if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
-    noticeTimer.current = window.setTimeout(() => {
-      noticeTimer.current = undefined
-      setModeNotice(false)
-    }, 3200)
   }, [])
 
   const handleFiles = useCallback(async (files: readonly File[]) => {
@@ -379,16 +361,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         current.setDraftMode(route.mode)
         current.sendMessage(text)
       } else {
-        const target = current.sessions.find((entry) => entry.id === sessionId)
-        if (target !== undefined && target.mode !== route.mode) {
-          try {
-            await switchToMode(route.mode)
-          } catch (failure) {
-            setRouteError(`没换成另一种做法：${failure instanceof Error ? failure.message : String(failure)}`)
-            return
-          }
-          showModeNotice()
-        }
+        // 已有会话不再按每条消息重选模式：当前方式由用户显式切换，消息不偷偷换掉它。
         useUIStore.getState().sendMessage(text)
       }
       onSend?.()
@@ -398,7 +371,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       routingRef.current = false
       setRouting(false)
     }
-  }, [draft, onSend, showModeNotice, surfaces])
+  }, [draft, onSend, surfaces])
 
   const submit = useCallback(() => {
     if (routingRef.current || awaitingApproval) return
@@ -480,18 +453,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   return (
     <div className="composer-shell" data-variant={variant}>
       {docked ? <ServiceNotice variant="strip" /> : null}
-
-      {modeNotice ? (
-        <button
-          type="button"
-          className="dock-note dock-note-action"
-          title="查看现在的方式"
-          onClick={() => surfaces.open('mode-info')}
-        >
-          <span>已换一种方式继续。</span>
-          <span className="dock-note-link">查看当前方式</span>
-        </button>
-      ) : null}
 
       {clearPending ? (
         <ClearConfirmRow

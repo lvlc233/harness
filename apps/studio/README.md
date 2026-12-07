@@ -31,12 +31,12 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173
 
 `HARNESS_DIST` must point at a directory with `index.html`.
 
-## Routing: input chooses the mode
+## Routing: the first message chooses the mode
 
 The dialog is the only permanent interface. On every idle send the composer calls `POST /api/session/route` with the message, a short slice of recent conversation, and the list of summonable surfaces. The host runs a real model call and returns `{ mode, reason?, ui? }`. The UI then:
 
 - **UI intent**: for “看会话 / 打开文件 / 看任务 / 看用量 / 打开设置” the router returns `ui.open-surface` and the composer opens that surface instead of sending a message; “清空会话” returns `ui.clear-sessions`, which renders an inline two-word confirmation above the composer (no sheet); “新建会话” returns `ui.new-session`; “现在是什么模式” returns `ui.inspect-mode` and opens the 当前方式 card.
-- **Mode**: with no open session it records the routed mode as the draft mode; with an open session whose mode differs it calls `POST /api/session/mode`; the host releases the harness and resumes the same session id under the new mode, so history and record continue while capabilities change. The mode is not persistent UI: no badge, no mode label, no mode-specific placeholder. A change gets one natural-language notice; the current mode is verifiable on demand by asking or pressing `⌘I`, which shows behavior, capabilities, source and, for file modes, the mode file path.
+- **Mode**: with no open session it records the routed mode as the draft mode; an open session keeps its current mode and is not re-routed per message. Switching is explicit only: the session-bar mode button or `⌘I` opens the 当前方式 card, where “换一种方式” calls `POST /api/session/mode`; the host releases the harness and resumes the same session id under the new mode, so history and record continue while capabilities change. The mode is not a permanent label: no badge, no mode-specific placeholder; verify on demand or press `⌘I`.
 
 A routing failure is shown as the host's own error with a retry; the message is not sent and no mode is silently assumed. While a run is active, `Enter` still queues (`POST /api/session/queue`), `⌘↵`/`Ctrl ↵` injects into the current turn (`POST /api/session/steer`), and the stop control cancels the run. Clearing sessions is destructive: `DELETE /api/sessions` removes every saved session in the current home and starts a fresh one; it requires idle and the inline confirmation.
 

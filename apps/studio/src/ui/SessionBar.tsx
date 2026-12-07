@@ -26,6 +26,15 @@ export function SessionBar() {
         <button
           type="button"
           className="icon-button"
+          title="当前方式与切换（⌘I）"
+          aria-label="当前方式与切换"
+          onClick={() => surfaces.open('mode-info')}
+        >
+          <Icon name="info" size={17} />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
           title="新建会话"
           aria-label="新建会话"
           onClick={() => {
