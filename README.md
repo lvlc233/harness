@@ -122,7 +122,7 @@ record 里持久化 `turn/start`、`step/start`、`request/header`（provider/mo
 
 `apps/client` 是工作台前端（React + Vite）：`npm run build:client` 产出 `apps/client/dist`，`apps/web` 只服务这份产物；产物缺失时启动直接报错（先构建，或用 `HARNESS_DIST` 指向一个带 `index.html` 的目录）。会话、对话、文件、插件、子代理、用量与任务都走当前 `/api`。`/api` 由宿主提供给前端与其它客户端：
 
-- 会话：`GET/POST /api/session`、`POST /api/session/route`（模型判定一条消息该用哪个模式）、`POST /api/session/mode`（空闲时在同一会话上换模式）、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`GET /api/sessions/search?q=&limit=`（跨会话全文搜索）、`GET /api/trace?sessionId=`（执行轨迹 span 树）、`GET /api/history`、`GET /api/turns`
+- 会话：`GET/POST /api/session`、`POST /api/session/route`（模型判定一条消息该用哪个模式，或该执行哪个界面动作）、`POST /api/session/mode`（空闲时在同一会话上换模式）、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`DELETE /api/sessions`（清空全部会话，空闲时）、`GET /api/sessions/search?q=&limit=`（跨会话全文搜索）、`GET /api/trace?sessionId=`（执行轨迹 span 树）、`GET /api/history`、`GET /api/turns`
 - 对话：`POST /api/chat`（SSE：`delta` / `tool` / `tool-result` / `approval` / `error` / `done`）、`POST /api/approval`
 - 工作台：`GET /api/status`（有预算时带 `budget`/`usage`）、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`、`GET/POST /api/tasks`、`POST /api/tasks/<id>/start|retry|cancel`
 - 其余：`/api/plugins`、`/api/subagents`

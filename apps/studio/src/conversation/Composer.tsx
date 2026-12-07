@@ -10,6 +10,7 @@ import {
 import { modKey } from '@new-harness/client-ui-core/platform'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useStudioMode, hasToolLoop, useModeContract } from '../runtime/mode'
+import { useSurfaces } from '../runtime/surfaces'
 import { routeMessage, routerContextOf, switchToMode } from '../runtime/router'
 import { Icon } from '../ui/icons'
 import { ImageThumb } from './AttachmentView'
@@ -152,6 +153,7 @@ function PlanToggle() {
  */
 export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const docked = variant === 'docked'
+  const surfaces = useSurfaces()
 
   const draft = useUIStore((state) => state.composerDraft)
   const attachments = useUIStore((state) => state.composerAttachments)
@@ -361,8 +363,24 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     const before = useUIStore.getState()
     const session = before.sessions.find((entry) => entry.id === before.activeSessionId)
     const sessionId = session?.id
+    const surfaceChoices = surfaces.defs
+      .filter((def) => def.hidden !== true)
+      .map((def) => ({ id: def.id, title: def.title }))
     try {
-      const route = await routeMessage(text, routerContextOf(session?.messages ?? []))
+      const route = await routeMessage(text, routerContextOf(session?.messages ?? []), surfaceChoices)
+      if (route.ui !== undefined) {
+        // 界面请求不交给 agent；清空会话先弹确认，运行中由确认页拦住。
+        useUIStore.getState().setComposerDraft('')
+        if (route.ui.kind === 'open-surface') {
+          surfaces.open(route.ui.surface)
+        } else if (route.ui.kind === 'clear-sessions') {
+          surfaces.open('clear-sessions')
+        } else {
+          useUIStore.getState().createSession()
+          window.dispatchEvent(new CustomEvent('studio:focus-composer'))
+        }
+        return
+      }
       const current = useUIStore.getState()
       const stillHere = current.sessions.find((entry) => entry.id === current.activeSessionId)?.id
       // 路由期间切了会话：不把这条消息发到另一条会话里，输入保留。
@@ -390,7 +408,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       routingRef.current = false
       setRouting(false)
     }
-  }, [draft, onSend, showModeNotice])
+  }, [draft, onSend, showModeNotice, surfaces])
 
   const submit = useCallback(() => {
     if (routingRef.current || awaitingApproval) return

@@ -25,7 +25,7 @@ import { resolveHarnessHome } from '@new-harness/home-paths'
 import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
 import type { ResolvedProfile } from '@new-harness/profile'
 import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackHostHeader } from '@new-harness/host-api'
-import type { ContextPressurePayload, FilePayload, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
+import type { ContextPressurePayload, FilePayload, ModeRouteResult, ModeRouteUi, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { searchSessions } from '@new-harness/session-query'
@@ -1081,22 +1081,33 @@ function usageOf(events: readonly RecordEvent[], dataHome: string, sessionId: st
  * @param home - 数据根，模式文件所在目录。
  * @param message - 用户的新消息。
  * @param context - 客户端给的最近对话摘要；没有时只看新消息。
- * @returns 选中的模式与模型给的理由。
+ * @param surfaces - 客户端当前可召唤的表面（id + 标题），用于“看会话”这类界面请求。
+ * @returns 选中的模式、理由，以及可选的界面动作。
  */
 async function routeModeIntent(
   harness: Harness,
   home: string,
   message: string,
   context?: string,
-): Promise<{ mode: string; reason?: string }> {
+  surfaces?: readonly { readonly id: string; readonly title: string }[],
+): Promise<ModeRouteResult> {
   const modes = await loadModes(home)
   if (modes.length === 0) throw new Error('没有可路由的 Agent 模式')
   const list = modes.map((mode) => `- ${mode.id}${mode.description === undefined ? '' : `：${mode.description}`}`).join('\n')
+  const surfaceList = surfaces === undefined || surfaces.length === 0
+    ? ''
+    : surfaces.map((surface) => `- ${surface.id}：${surface.title}`).join('\n')
   const system = [
-    '你是 Harness 的模式路由器。只根据用户的新消息与最近对话，从下面的 Agent 模式中选一个最合适的：',
+    '你是 Harness 的路由器。根据用户的新消息与最近对话，判断这句话要交给哪个 Agent 模式，或者单纯是一次界面操作。',
+    '可用 Agent 模式：',
     list,
-    '规则：普通聊天、问答、解释 → chat；需要读文件、改工作区、执行命令或调用工具 → react；需要先给出计划再执行 → plan-execute；用户明确要求某个自定义模式，或意图与某模式的描述相符 → 对应模式；不确定时选 chat。',
-    '只输出一行 JSON，不要 markdown、不要代码块：{"mode":"<id>","reason":"<30 字以内中文理由>"}',
+    ...(surfaceList === '' ? [] : ['可召唤的界面表面：', surfaceList]),
+    '规则：',
+    '- 如果用户想“看/打开/显示”某个界面（例如看会话、打开文件、显示任务、看用量、看轨迹、打开设置、看扩展、看子代理），返回 ui 动作 open-surface，surface 用上面列出的 id；mode 用 chat。',
+    '- 如果用户要“清空会话/删除所有会话/清除会话记录”，返回 ui 动作 clear-sessions；mode 用 chat。',
+    '- 如果用户要“新开会话/新建会话”，返回 ui 动作 new-session；mode 用 chat。',
+    '- 只有不是界面操作时，才按任务选模式：普通聊天/问答/解释 → chat；需要读文件、改工作区、执行命令或调用工具 → react；需要先给出计划再执行 → plan-execute；用户明确要求某个自定义模式，或意图与某模式描述相符 → 对应模式；不确定时选 chat。',
+    '只输出一行 JSON，不要 markdown、不要代码块。界面操作形如：{"mode":"chat","ui":{"kind":"open-surface","surface":"sessions"},"reason":"..."} 或 {"mode":"chat","ui":{"kind":"clear-sessions"},"reason":"..."}；普通路由形如 {"mode":"react","reason":"..."}。',
   ].join('\n')
   const content = context === undefined
     ? `新消息：${message}`
@@ -1105,23 +1116,34 @@ async function routeModeIntent(
   const reply = await harness.ctx.llm.call({
     route: { provider: selection.provider, model: selection.model },
     messages: [systemMessage(system), userMessage(content)],
-    maxTokens: 200,
+    maxTokens: 240,
     temperature: 0,
   })
   const text = reply.text.trim()
   const ids = modes.map((mode) => mode.id)
+  const surfaceIds = new Set((surfaces ?? []).map((surface) => surface.id))
   const json = text.match(/\{[\s\S]*\}/)
   let selected: string | undefined
   let reason: string | undefined
+  let ui: ModeRouteUi | undefined
   if (json !== null) {
     try {
-      const parsed = JSON.parse(json[0]) as { mode?: unknown; reason?: unknown }
+      const parsed = JSON.parse(json[0]) as { mode?: unknown; reason?: unknown; ui?: unknown }
       if (typeof parsed.mode === 'string' && ids.includes(parsed.mode)) selected = parsed.mode
       if (typeof parsed.reason === 'string' && parsed.reason.trim() !== '') reason = parsed.reason.trim()
+      if (typeof parsed.ui === 'object' && parsed.ui !== null) {
+        const action = parsed.ui as { kind?: unknown; surface?: unknown }
+        if (action.kind === 'open-surface' && typeof action.surface === 'string' && surfaceIds.has(action.surface)) {
+          ui = { kind: 'open-surface', surface: action.surface }
+        } else if (action.kind === 'clear-sessions' || action.kind === 'new-session') {
+          ui = { kind: action.kind }
+        }
+      }
     } catch {
       // JSON 坏掉时退回到“回复里出现已知模式 id”的解析；仍找不到就报错。
     }
   }
+  if (selected === undefined && ui !== undefined) selected = 'chat'
   if (selected === undefined) {
     // 最长优先：避免 "react" 抢先匹配到更长的自定义模式 id。
     selected = [...ids]
@@ -1131,7 +1153,11 @@ async function routeModeIntent(
   if (selected === undefined) {
     throw new Error(`模式路由没有给出已知模式（模型回复：${text.slice(0, 120)}）`)
   }
-  return { mode: selected, ...(reason === undefined ? {} : { reason }) }
+  return {
+    mode: selected,
+    ...(reason === undefined ? {} : { reason }),
+    ...(ui === undefined ? {} : { ui }),
+  }
 }
 
 /**
@@ -1387,7 +1413,30 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       const next = await sessionHost.switchMode(sessionHost.active.sessionId, mode)
       return { sessionId: next.sessionId, mode: next.mode.id }
     },
-    routeMode: async (message, context) => await routeModeIntent(sessionHost.active, dataHome, message, context),
+    routeMode: async (message, context, surfaces) => await routeModeIntent(sessionHost.active, dataHome, message, context, surfaces),
+    clearSessions: async () => {
+      // 先建好新的空会话，再释放旧 host 与删除旧记录；新会话不在待删列表里。
+      const rows = await listSessions(dataHome)
+      const fresh = await build({})
+      const previous = sessionHost
+      sessionHost = new SessionHost({ initial: fresh, create: async (target) => build(target) })
+      try {
+        await previous.dispose()
+      } catch {
+        // 旧 host 释放失败不阻止清理；文件仍在，下一次启动还能恢复。
+      }
+      let removed = 0
+      for (const row of rows) {
+        if (row.id === fresh.sessionId) continue
+        try {
+          await unlink(join(dataHome, 'sessions', `${row.id}.jsonl`))
+          removed += 1
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+      }
+      return { removed, sessionId: fresh.sessionId }
+    },
     forkSession: async (input) => await forkSession(dataHome, input.sessionId, {
       ...(input.atSeq === undefined ? {} : { atSeq: input.atSeq }),
     }),

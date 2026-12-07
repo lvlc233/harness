@@ -39,6 +39,8 @@ export interface SurfaceDef {
   keywords?: readonly string[]
   /** 只在带工具面的模式里提供（例如任务、子代理）。 */
   requires?: 'tools'
+  /** 不在命令中心列出；只能由代码/路由打开（例如破坏性操作的确认页）。 */
+  hidden?: boolean
   /** 表面内容。 */
   component: ComponentType<SurfaceRenderProps>
 }

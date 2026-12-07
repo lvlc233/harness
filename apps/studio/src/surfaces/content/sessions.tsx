@@ -9,7 +9,7 @@ import {
 import type { SessionStatus } from '@new-harness/client-ui-core/types'
 import { relativeTime } from '@new-harness/client-ui-core/format'
 import { Icon } from '../../ui/icons'
-import type { SurfaceRenderProps } from '../../runtime/surfaces'
+import { useSurfaces, type SurfaceRenderProps } from '../../runtime/surfaces'
 import { Action, Chip, Empty, Failure, Loading, Section, errorText } from './shared'
 
 /** `/api/sessions/search` 的一条命中片段。 */
@@ -88,6 +88,7 @@ function searchResultOf(value: unknown): SearchResult | undefined {
  * 打开只走 `store.setActiveSession`（它会先打开会话再读历史），不在本地假装切换。
  */
 export function SessionsSurface({ close }: SurfaceRenderProps) {
+  const surfaces = useSurfaces()
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const modes = useUIStore((state) => state.modes)
@@ -308,6 +309,12 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
           )}
         </label>
         <Action icon="refresh" label="刷新会话列表" busy={listLoading} onClick={() => setReloadToken((value) => value + 1)} />
+        <Action
+          icon="trash"
+          tone="danger"
+          label="清空全部会话"
+          onClick={() => surfaces.open('clear-sessions')}
+        />
       </div>
 
       <div className="sf-create">
@@ -406,7 +413,7 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
       </Section>
 
       <p className="sf-footnote">
-        会话由宿主持久化：这里没有改名、置顶或删除——后端不提供这些写入。
+        会话由宿主持久化：这里没有改名或置顶；右上角的清空会删除这台 home 下的全部会话记录。
       </p>
     </div>
   )

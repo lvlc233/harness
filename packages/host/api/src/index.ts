@@ -794,6 +794,22 @@ function decodePathSegment(raw: string): string | undefined {
   }
 }
 
+/** 模式路由可以顺带执行的一个界面动作。 */
+export type ModeRouteUi =
+  | { readonly kind: 'open-surface'; readonly surface: string }
+  | { readonly kind: 'clear-sessions' }
+  | { readonly kind: 'new-session' }
+
+/** 模式路由的结果：选中模式，以及可选的界面动作。 */
+export interface ModeRouteResult {
+  /** 选中的 Agent 模式 id。 */
+  readonly mode: string
+  /** 模型给的一句话理由。 */
+  readonly reason?: string
+  /** 这条消息同时要求的一个界面动作（看会话、清空会话等）。 */
+  readonly ui?: ModeRouteUi
+}
+
 /** `createHarnessApi()` 的选项。 */export interface HarnessApiOptions {
   /** 当前 harness，或返回当前 harness 的函数（多会话宿主）。 */
   readonly harness: Harness | (() => Harness)
@@ -855,8 +871,21 @@ function decodePathSegment(raw: string): string | undefined {
    *
    * 路由是模型判定，不是关键词分配。`context` 是客户端给的一小段最近对话，
    * 让“开启辩论模式”这类依赖上下文的意图能被理解；没有上下文时只看这条消息。
+   * `surfaces` 是客户端当前能召唤的表面清单（id + 标题），让“我想看会话”这类
+   * 请求可以返回 `ui: { kind: 'open-surface', surface }`。
    */
-  readonly routeMode?: (message: string, context?: string) => Promise<{ mode: string; reason?: string }>
+  readonly routeMode?: (
+    message: string,
+    context?: string,
+    surfaces?: readonly { readonly id: string; readonly title: string }[],
+  ) => Promise<ModeRouteResult>
+  /**
+   * 清空全部已保存会话；提供时启用 `DELETE /api/sessions`。
+   *
+   * 调用方保证当前没有在跑的一轮。实现负责释放旧 harness、删除会话文件并
+   * 启动一个全新的空会话；返回删除数量与新会话 id。
+   */
+  readonly clearSessions?: () => Promise<{ removed: number; sessionId: string }>
   /**
    * 列出 Agent 模式；提供时启用 `GET /api/modes`。
    *
@@ -1480,13 +1509,14 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           }
           let message: string
           let context: string | undefined
+          let surfaces: { id: string; title: string }[] | undefined
           try {
             const text = (await bodyOf(request, maxBodyBytes)).trim()
             if (text === '') {
               json(response, 400, { error: 'body must be { "message": "<text>" }' })
               return
             }
-            const parsed = JSON.parse(text) as { message?: unknown; context?: unknown }
+            const parsed = JSON.parse(text) as { message?: unknown; context?: unknown; surfaces?: unknown }
             if (typeof parsed.message !== 'string' || parsed.message.trim() === '') {
               json(response, 400, { error: 'message must be a non-empty string' })
               return
@@ -1494,6 +1524,27 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             if (parsed.context !== undefined && typeof parsed.context !== 'string') {
               json(response, 400, { error: 'context must be a string or omitted' })
               return
+            }
+            if (parsed.surfaces !== undefined) {
+              if (!Array.isArray(parsed.surfaces)) {
+                json(response, 400, { error: 'surfaces must be an array or omitted' })
+                return
+              }
+              surfaces = []
+              for (const item of parsed.surfaces.slice(0, 32)) {
+                const record = typeof item === 'object' && item !== null ? item as Record<string, unknown> : undefined
+                if (
+                  record === undefined
+                  || typeof record.id !== 'string'
+                  || record.id === ''
+                  || typeof record.title !== 'string'
+                  || record.title === ''
+                ) {
+                  json(response, 400, { error: 'each surface must be { id, title } with non-empty strings' })
+                  return
+                }
+                surfaces.push({ id: record.id, title: record.title })
+              }
             }
             message = parsed.message.trim()
             context = typeof parsed.context === 'string' && parsed.context.trim() !== ''
@@ -1504,14 +1555,36 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
             return
           }
           try {
-            const routed = await options.routeMode(message, context)
+            const routed = await options.routeMode(message, context, surfaces)
             if (typeof routed.mode !== 'string' || routed.mode.trim() === '') {
               json(response, 500, { error: 'mode router returned an empty mode' })
               return
             }
+            let ui: ModeRouteUi | undefined
+            if (routed.ui !== undefined) {
+              if (routed.ui.kind === 'open-surface') {
+                if (typeof routed.ui.surface !== 'string' || routed.ui.surface === '') {
+                  json(response, 500, { error: 'mode router returned an empty surface' })
+                  return
+                }
+                const surfaceId = routed.ui.surface
+                if (surfaces !== undefined && !surfaces.some((surface) => surface.id === surfaceId)) {
+                  // 防止模型开出客户端不存在的表面；是否过滤由客户端决定，但这里先拒掉明显的坏值。
+                  json(response, 500, { error: `mode router returned unknown surface "${surfaceId}"` })
+                  return
+                }
+                ui = { kind: 'open-surface', surface: surfaceId }
+              } else if (routed.ui.kind === 'clear-sessions' || routed.ui.kind === 'new-session') {
+                ui = { kind: routed.ui.kind }
+              } else {
+                json(response, 500, { error: 'mode router returned an unknown ui action' })
+                return
+              }
+            }
             json(response, 200, {
               mode: routed.mode,
               ...(typeof routed.reason === 'string' && routed.reason !== '' ? { reason: routed.reason } : {}),
+              ...(ui === undefined ? {} : { ui }),
             })
           } catch (error) {
             json(response, 500, { error: error instanceof Error ? error.message : String(error) })
@@ -1980,6 +2053,19 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         if (request.method === 'GET' && url.pathname === '/api/sessions' && options.listSessions !== undefined) {
           json(response, 200, { sessions: await options.listSessions() })
+          return
+        }
+        if (request.method === 'DELETE' && url.pathname === '/api/sessions' && options.clearSessions !== undefined) {
+          // 清空是破坏性操作：有正在跑的一轮时拒绝，避免删掉正在写的记录。
+          if (busySessions.has(getHarness().sessionId)) {
+            json(response, 409, { error: 'agent is busy; stop the current turn before clearing sessions' })
+            return
+          }
+          try {
+            json(response, 200, await options.clearSessions())
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/modes' && options.listModes !== undefined) {

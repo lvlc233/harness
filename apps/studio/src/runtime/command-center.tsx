@@ -147,7 +147,7 @@ function CommandCenter({ close }: { close: () => void }) {
     }
 
     for (const def of surfaces.defs) {
-      if (def.id === 'command-center') continue
+      if (def.id === 'command-center' || def.hidden === true) continue
       if (def.requires === 'tools' && !studioMode.tools) continue
       list.push({
         key: `surface:${def.id}`,

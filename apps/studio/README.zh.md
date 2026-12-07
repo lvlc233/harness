@@ -33,13 +33,13 @@ HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173
 
 ## 路由：输入决定模式
 
-对话是唯一常驻界面。每次空闲发送时，输入区把消息与一小段最近对话发给 `POST /api/session/route`；宿主用一次真实模型调用在可用模式里判定，返回 `{ mode, reason }`。随后：
+对话是唯一常驻界面。每次空闲发送时，输入区把消息、一小段最近对话与可召唤表面清单发给 `POST /api/session/route`；宿主用一次真实模型调用返回 `{ mode, reason?, ui? }`。随后：
 
-- 还没有打开的会话：把判定结果记成草稿模式，首条消息用它创建会话；
-- 已有会话且模式不同：调 `POST /api/session/mode`；宿主释放 harness、用同一个 sessionId 和新模式恢复，历史与记录继续，能力组织改变；
+- **界面意图**：用户说“看会话 / 打开文件 / 看任务 / 看用量 / 打开设置”时返回 `ui.open-surface`，输入区直接打开对应表面而不是发消息；“清空会话”返回 `ui.clear-sessions`，打开确认纸页；“新建会话”返回 `ui.new-session`。
+- **模式**：还没有打开的会话时把判定结果记成草稿模式；已有会话且模式不同时调 `POST /api/session/mode`；宿主释放 harness、用同一个 sessionId 和新模式恢复，历史与记录继续，能力组织改变；
 - 界面用一条轻提示展示切换，并同步模式标签、输入区 placeholder、计划入口与模式契约决定的控件。
 
-路由失败时显示宿主原文并提供重试，消息不发送、模式不默默回落。运行中 `Enter` 仍然排队（`POST /api/session/queue`），`⌘↵`/`Ctrl ↵` 注入当前轮（`POST /api/session/steer`），停止按钮取消本轮。
+路由失败时显示宿主原文并提供重试，消息不发送、模式不默默回落。运行中 `Enter` 仍然排队（`POST /api/session/queue`），`⌘↵`/`Ctrl ↵` 注入当前轮（`POST /api/session/steer`），停止按钮取消本轮。清空是破坏性操作：`DELETE /api/sessions` 删除当前 home 下全部已保存会话并启动一个全新会话；只在空闲时可用，且必须确认。
 
 ## 表面
 
