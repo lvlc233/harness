@@ -474,7 +474,8 @@ async function readUiPluginManifests(root: string): Promise<{ plugins: UiPluginM
     let manifest: unknown
     try {
       manifest = JSON.parse(packageText)
-    } catch {
+    } catch (error) {
+      warnings.push(`${dirent.name}：package.json 不是合法 JSON，已跳过（${error instanceof Error ? error.message : String(error)}）`)
       continue
     }
     if (!isRecord(manifest)) continue

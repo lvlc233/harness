@@ -844,6 +844,22 @@ test('17c) 模式路由不按回复里的关键词猜模式', async () => {
   }
 })
 
+test('17d) 坏 package.json 留下 warning，不静默消失', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const broken = join(home, 'ui-plugins', 'broken')
+  await mkdir(broken, { recursive: true })
+  await writeFile(join(broken, 'package.json'), '{ bad json', 'utf8')
+  await writeFile(join(broken, 'client.js'), 'export default {}\n', 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const boot = await (await fetch(`${host.url}/ui-plugins/boot.json`)).json() as BootBody
+    assert.ok(boot.warnings.some((warning) => warning.includes('broken') && warning.includes('JSON')))
+  } finally {
+    await host.close()
+  }
+})
+
 test('18) UI 插件静态服务路径安全', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
   const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
