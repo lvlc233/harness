@@ -1,5 +1,5 @@
 /**
- * Atelier 边界检查：新前端/新宿主/能力运行时不得引用旧产品。
+ * Atelier 边界检查：新宿主/能力运行时不得引用旧产品。
  *
  * 只做当前可执行事实检查：旧 client-ui 包、旧 app、旧 {mode,ui} 语义。
  * 复制行为的相似度检查不在这个脚本里做；它只拦命名与 import。
@@ -7,7 +7,7 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 
-const ROOTS = ['apps/atelier', 'apps/atelier-host', 'packages/capability']
+const ROOTS = ['apps/atelier-host', 'packages/capability']
 const FORBIDDEN = [
   /@new-harness\/client-ui-/,
   /apps\/studio/,

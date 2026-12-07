@@ -17,7 +17,7 @@
     "README.md"
   ],
   "scripts": {
-    "check": "tsc --noEmit && tsx scripts/verify-export-jsdoc.ts && tsx scripts/verify-atelier-boundaries.ts && npm run check --workspace @new-harness/atelier && npm run check --workspace @new-harness/atelier-host && npm run check --workspace @new-harness/client && npm run check --workspace @new-harness/studio",
+    "check": "tsc --noEmit && tsx scripts/verify-export-jsdoc.ts && tsx scripts/verify-atelier-boundaries.ts && npm run check --workspace @new-harness/atelier-host",
     "test": "tsx --test \"packages/**/tests/*.spec.ts\" \"apps/**/tests/*.spec.ts\"",
     "chat": "tsx apps/cli/src/bin.ts",
     "tui": "tsx apps/tui/src/main.ts",

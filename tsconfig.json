@@ -26,7 +26,6 @@
   "exclude": [
     "apps/client",
     "apps/studio",
-    "apps/atelier",
     "packages/client-ui"
   ]
 }
