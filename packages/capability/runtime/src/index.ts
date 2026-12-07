@@ -51,6 +51,8 @@ export interface CapabilityManifest {
 /** 已加载的能力。 */
 export interface LoadedCapability {
   readonly manifest: CapabilityManifest
+  readonly dir: string
+  readonly hasClient: boolean
   readonly actions: Readonly<Record<string, (ctx: HandlerContext, args: Record<string, unknown>) => Promise<HandlerResult>>>
 }
 
@@ -79,6 +81,7 @@ export interface ActionReceipt {
   readonly stateVersion?: number
   readonly error?: { readonly code: string; readonly message: string }
   readonly confirmation?: { readonly token: string; readonly message: string; readonly expiresAt: number }
+  readonly projection?: { readonly surfaceId: string; readonly params: Record<string, unknown> }
   readonly undo?: { readonly action: string; readonly args: Record<string, unknown> }
 }
 
@@ -163,6 +166,7 @@ export async function loadCapabilities(root: string): Promise<LoadedCapability[]
     const module = await import(`file://${join(dir, 'server.mjs')}?t=${Date.now()}`).catch(() => undefined)
     const actions = (module as { actions?: unknown } | undefined)?.actions
     if (typeof actions !== 'object' || actions === null) continue
+    const client = await readFile(join(dir, 'client.mjs'), 'utf8').catch(() => undefined)
     const table: Record<string, (ctx: HandlerContext, args: Record<string, unknown>) => Promise<HandlerResult>> = {}
     let valid = true
     for (const action of manifest.actions) {
@@ -171,7 +175,7 @@ export async function loadCapabilities(root: string): Promise<LoadedCapability[]
       table[action.id] = handler as (ctx: HandlerContext, args: Record<string, unknown>) => Promise<HandlerResult>
     }
     if (!valid) continue
-    loaded.push({ manifest, actions: table })
+    loaded.push({ manifest, dir: dirent.name, hasClient: client !== undefined, actions: table })
   }
   return loaded
 }
@@ -266,6 +270,9 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
         state: { read: () => current.value },
         log: (level, message) => console.log(`[capability:${level}] ${capability.manifest.id}: ${message}`),
       }, args)
+      const projection = action.projection === undefined
+        ? undefined
+        : { surfaceId: `${capability.manifest.id}.${action.projection.surfaceId}`, params: {} }
       if (result.state !== undefined) {
         if (!action.effects.includes('write-state') || action.stateWrite === undefined || capability.manifest.state === undefined) {
           return { status: 'failed', error: { code: 'state-not-allowed', message: '动作返回了状态，但没有声明 write-state' } }
@@ -276,6 +283,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
           receipt: result.receipt,
           ...(result.result === undefined ? {} : { result: result.result }),
           stateVersion: version,
+          ...(projection === undefined ? {} : { projection }),
           ...(action.undo === undefined ? {} : { undo: { action: action.undo.action, args: result.undoArgs ?? {} } }),
         }
       }
@@ -283,6 +291,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
         status: 'done',
         receipt: result.receipt,
         ...(result.result === undefined ? {} : { result: result.result }),
+        ...(projection === undefined ? {} : { projection }),
         ...(action.undo === undefined ? {} : { undo: { action: action.undo.action, args: result.undoArgs ?? {} } }),
       }
     } catch (error) {

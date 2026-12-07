@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
 
@@ -23,6 +23,28 @@ interface Profile {
   readonly description?: string
   readonly organization?: string
   readonly planning?: boolean
+}
+
+/** 插件投影组件。 */
+type SurfaceComponent = ComponentType<{
+  readonly state?: Record<string, unknown>
+  readonly params: Record<string, unknown>
+  readonly invoke: (actionId: string, args: Record<string, unknown>) => Promise<void>
+}>
+
+/** 当前打开的插件表面。 */
+interface OpenSurface {
+  readonly title: string
+  readonly component: SurfaceComponent
+  readonly state?: Record<string, unknown>
+}
+
+/** catalog 里的能力。 */
+interface CapabilityMeta {
+  readonly id: string
+  readonly title: string
+  readonly clientUrl?: string
+  readonly surfaces?: readonly { readonly id: string; readonly title: string }[]
 }
 
 let nextId = 1
@@ -93,6 +115,8 @@ function App() {
   const [profile, setProfile] = useState<Profile>()
   const [showProfile, setShowProfile] = useState(false)
   const [pendingConfirm, setPendingConfirm] = useState<{ token: string; message: string }>()
+  const [catalog, setCatalog] = useState<readonly CapabilityMeta[]>([])
+  const [surface, setSurface] = useState<OpenSurface>()
   const composer = useRef<HTMLTextAreaElement>(null)
 
   const refresh = async (): Promise<void> => {
@@ -100,6 +124,8 @@ function App() {
     setSessionId(status.sessionId)
     const list = await json<{ sessions: SessionRow[] }>('/api/sessions')
     setSessions(list.sessions)
+    const catalogBody = await json<{ capabilities: CapabilityMeta[] }>('/api/atelier/catalog')
+    setCatalog(catalogBody.capabilities)
   }
 
   useEffect(() => {
@@ -107,6 +133,19 @@ function App() {
       setError(failure instanceof Error ? failure.message : String(failure))
     })
   }, [])
+
+  const openSurface = async (capabilityId: string, fullSurfaceId: string, state: Record<string, unknown> | undefined): Promise<void> => {
+    const meta = catalog.find((entry) => entry.id === capabilityId)
+    if (meta?.clientUrl === undefined) return
+    const module = await import(/* @vite-ignore */ meta.clientUrl) as {
+      surfaces?: Record<string, (host: { React: typeof import('react'); h: typeof import('react').createElement }) => SurfaceComponent>
+    }
+    const localId = fullSurfaceId.startsWith(`${capabilityId}.`) ? fullSurfaceId.slice(capabilityId.length + 1) : fullSurfaceId
+    const factory = module.surfaces?.[localId]
+    if (factory === undefined) return
+    const component = factory({ React, h: React.createElement })
+    setSurface({ title: meta.title, component, state })
+  }
 
   const send = async (): Promise<void> => {
     const text = draft.trim()
@@ -150,6 +189,7 @@ function App() {
           }
           error?: { message: string }
           confirmation?: { token: string; message: string }
+          projection?: { surfaceId: string; params: Record<string, unknown> }
         }>('/api/atelier/action', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -175,6 +215,10 @@ function App() {
         setMessages((current) => current.map((message) =>
           message.id === assistantId ? { ...message, text: lines.join('\n') } : message,
         ))
+        if (receipt.projection !== undefined) {
+          const capabilityId = intent.action.split('.').slice(0, 2).join('.')
+          await openSurface(capabilityId, receipt.projection.surfaceId, receipt.result as Record<string, unknown> | undefined)
+        }
         if (receipt.result?.sessions !== undefined) setSessions([...receipt.result.sessions])
         return
       }
@@ -281,6 +325,23 @@ function App() {
     }
   }
 
+  const invokeSurface = async (actionId: string, args: Record<string, unknown>): Promise<void> => {
+    const receipt = await json<{ status: string; error?: { message: string }; result?: Record<string, unknown> }>('/api/atelier/action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ actionId, args }),
+    })
+    if (receipt.status !== 'done') {
+      setError(receipt.error?.message ?? '动作没有完成')
+      return
+    }
+    if (receipt.result !== undefined && surface !== undefined) {
+      setSurface({ ...surface, state: receipt.result })
+    }
+  }
+
+  const SurfaceView = surface?.component
+
   return (
     <div className="atelier">
       <header className="bar">
@@ -340,6 +401,18 @@ function App() {
           发送
         </button>
       </footer>
+
+      {surface === undefined ? null : (
+        <div className="sheet-backdrop" onClick={() => setSurface(undefined)}>
+          <section className="sheet" onClick={(event) => event.stopPropagation()}>
+            <header>
+              <h2>{surface.title}</h2>
+              <button type="button" className="quiet" onClick={() => setSurface(undefined)}>关闭</button>
+            </header>
+            {React.createElement(SurfaceView!, { state: surface.state, params: {}, invoke: invokeSurface })}
+          </section>
+        </div>
+      )}
 
       {showProfile ? (
         <div className="sheet-backdrop" onClick={() => setShowProfile(false)}>

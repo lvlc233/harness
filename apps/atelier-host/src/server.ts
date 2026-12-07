@@ -86,6 +86,8 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
   /** 内置第一方能力：会话与当前方式。 */
   const builtins: LoadedCapability[] = [
     {
+      dir: '',
+      hasClient: false,
       manifest: {
         id: 'harness.session',
         version: '1.0.0',
@@ -132,6 +134,8 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
       },
     },
     {
+      dir: '',
+      hasClient: false,
       manifest: {
         id: 'harness.inspect',
         version: '1.0.0',
@@ -240,6 +244,7 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
             id: entry.manifest.id,
             title: entry.manifest.title,
             description: entry.manifest.description,
+            ...(entry.hasClient ? { clientUrl: `/atelier/capabilities/${encodeURIComponent(entry.dir)}/client.mjs` } : {}),
             actions: entry.manifest.actions.map((action) => ({ id: action.id, title: action.title, description: action.description })),
             surfaces: entry.manifest.surfaces ?? [],
           })),
@@ -287,6 +292,23 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
           },
           planning: harness.planning,
         }))
+        return
+      }
+      if (url.pathname.startsWith('/atelier/capabilities/') && url.pathname.endsWith('/client.mjs')) {
+        const segments = url.pathname.split('/')
+        const dir = segments[3]
+        if (dir === undefined || dir === '' || dir.includes('..')) {
+          sendJson(response, 400, { error: 'bad capability directory' })
+          return
+        }
+        const file = join(home, 'capabilities', decodeURIComponent(dir), 'client.mjs')
+        const body = await readFile(file).catch(() => undefined)
+        if (body === undefined) {
+          sendJson(response, 404, { error: 'client module not found' })
+          return
+        }
+        response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' })
+        response.end(body)
         return
       }
       if (url.pathname.startsWith('/api/')) {
