@@ -53,7 +53,6 @@ async function createHarnessSession(home: string, cwd: string, title: string, us
     schedule: false,
     feedback: false,
     goal: false,
-    compaction: 'basic',
   })
   try {
     harness.ctx.tools.declare({

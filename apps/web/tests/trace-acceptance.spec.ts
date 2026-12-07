@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startWebHost } from '@new-harness/web'
 import type { StreamEvent } from '@new-harness/llm'
+import { SESSION_FORMAT_VERSION } from '@new-harness/session-persistence-jsonl'
 import {
   defaultSelection,
   flattenTrace,
@@ -307,7 +308,7 @@ test('旧日志没有完整生命周期事件时报错，不合成 implicit/synt
     await mkdir(join(fixture.home, 'sessions'), { recursive: true })
     const header = {
       format: 'new-harness.session',
-      version: 2,
+      version: SESSION_FORMAT_VERSION,
       recordId: id,
       meta: {},
       session: { createdAt: Date.now() - 1000, provider: 'scripted', model: 'legacy-model', title: 'legacy' },
