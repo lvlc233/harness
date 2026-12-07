@@ -1157,10 +1157,13 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     const onClose = (): void => {
       if (finished) return
       finished = true
+      // 客户端走了：挂起的审批立刻拒绝，这一轮按取消收尾。用 response 的 close
+      // 而不是 request 的：POST 的请求体读完之后 request 侧不会再有事件，SSE
+      // 断开只体现在响应连接上。
       options.approvalBroker?.denyAll()
       harness.agent.cancel({ kind: 'user' })
     }
-    request.on('close', onClose)
+    response.on('close', onClose)
     const offApproval = options.approvalBroker?.onPrompt((prompt) => {
       if (!finished && (prompt.sessionId === undefined || prompt.sessionId === harness.sessionId)) {
         sse(response, 'approval', prompt)
@@ -1222,7 +1225,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     }
     finished = true
     for (const dispose of disposers.splice(0)) dispose()
-    request.off('close', onClose)
+    response.off('close', onClose)
     options.approvalBroker?.denyAll()
     sse(response, 'done', { sessionId: harness.sessionId })
     response.end()

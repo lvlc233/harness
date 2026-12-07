@@ -764,6 +764,8 @@ class LoopDriver implements AgentDriver {
     // 本步是否已经写出请求日志；请求构造阶段失败时没有，回放据此把该步记成
     // 「未发出请求」，而不是缺了请求证据的坏日志。
     const ledger: StepLedger = { recorded: false }
+    /** 本步请求过的工具调用数；失败终态要如实带上这个数。 */
+    let requestedToolCalls = 0
     // 本步只做一次溢出重试；重试标记按 step 局部持有，下一步自然清空。
     let overflowRetried = false
     // 本步已记录的真实尝试数：跨溢出重试连续编号（第二次 streamResolved 的
@@ -885,6 +887,7 @@ class LoopDriver implements AgentDriver {
         name: call.name,
         arguments: call.arguments,
       }))
+      requestedToolCalls = toolCalls.length
       record.append('assistant/message', {
         content: reply.text,
         toolCalls,
@@ -959,6 +962,15 @@ class LoopDriver implements AgentDriver {
           index: step,
           toolCalls: 0,
           outcome: isAbort(error) ? 'cancelled' : 'failed',
+          error: failureTextOf(error),
+        })
+      } else if (isAbort(error)) {
+        // 工具批被取消：请求已经发出、assistant 与部分结果已经写进 record，
+        // 这一步必须有失败终态，否则记录停在 tool/call 上，谁都不知道它结束了。
+        record.append('step/end', {
+          index: step,
+          toolCalls: requestedToolCalls,
+          outcome: 'cancelled',
           error: failureTextOf(error),
         })
       }
