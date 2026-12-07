@@ -918,10 +918,15 @@ class LoopDriver implements AgentDriver {
         // assistant，必须为每个调用补一条 isError 结果，否则下一轮请求会拿到
         // 「assistant 要调工具、后面却没有结果」的非法历史。
         const detail = error instanceof Error ? error.message : String(error)
+        // 取消不是工具失败：给模型一句能读懂的结果，别把运行时的 aborted 文案
+        // 当成工具报错写进历史。
+        const content = isAbort(error)
+          ? 'tool execution cancelled: the turn was stopped before a result was available'
+          : `tool execution failed: ${detail}`
         for (const call of reply.toolCalls) {
           record.append('tool/result', {
             callId: brandString<CallId>(call.callId),
-            content: `tool execution failed: ${detail}`,
+            content,
             isError: true,
           })
         }
