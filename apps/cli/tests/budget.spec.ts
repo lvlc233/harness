@@ -13,6 +13,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { SESSION_FORMAT_VERSION } from '@new-harness/session-persistence-jsonl'
 import { parseArgs } from '../src/args.ts'
 
 /**
@@ -96,7 +97,7 @@ async function writeSession(home: string, id: string, budget?: { maxTotalTokens:
   await mkdir(join(home, 'sessions'), { recursive: true })
   const header = {
     format: 'new-harness.session',
-    version: 2,
+    version: SESSION_FORMAT_VERSION,
     recordId: id,
     meta: {},
     session: {

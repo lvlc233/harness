@@ -1,0 +1,22 @@
+{
+  "name": "@new-harness/compaction",
+  "description": "Generative history compaction: token-budget trigger, tool-result pruning, checkpoint summaries, and manual compaction over the record log",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/llm": "*",
+    "@new-harness/llm-token-meter": "*",
+    "@new-harness/record": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/llm": "*",
+    "@new-harness/llm-token-meter": "*",
+    "@new-harness/record": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}

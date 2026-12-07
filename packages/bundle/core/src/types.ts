@@ -10,7 +10,7 @@
  */
 
 import type { AgentHandle } from '@new-harness/agent'
-import type { LlmCallControls, LlmMessage, ModelRoute, ProviderFactory } from '@new-harness/llm'
+import type { LlmCallControls, ModelRoute, ProviderFactory } from '@new-harness/llm'
 import type { ModelSelection } from '@new-harness/loop'
 import type { AgentMode } from '@new-harness/mode'
 import type { ToolGuard } from '@new-harness/tools'
@@ -45,11 +45,6 @@ export interface PlanReviewDecision {
  * 没有这个通道时 `exit_plan` 一律失败关闭，不自动通过。
  */
 export type PlanReviewer = (request: PlanReviewRequest) => Promise<PlanReviewDecision>
-
-/** 历史压缩函数；同步裁剪与模型摘要两种实现都满足它。 */
-export type HistoryCompactor = (
-  messages: readonly LlmMessage[],
-) => readonly LlmMessage[] | Promise<readonly LlmMessage[]>
 
 /**
  * 行之间传递的组装状态。
@@ -109,8 +104,6 @@ export interface ComposeState {
    * 依赖它的工具行也会自动退出，而不是挂上调用不到服务的工具。
    */
   subagents?: boolean
-  /** 历史压缩函数；`compaction` 行写入。 */
-  compact?: HistoryCompactor
 }
 
 /** 一次组装的输入：入口选项加解析后的目录，以及行间状态。 */
@@ -185,10 +178,6 @@ export interface HarnessOptions {
   readonly systemPrompt?: string
   /** 可选的会话显示标题。 */
   readonly title?: string
-  /** 历史压缩方式；默认 `basic`（纯裁剪），`summary` 会调用模型摘要。 */
-  readonly compaction?: 'basic' | 'summary'
-  /** 历史压缩的字符预算；缺省 24_000。 */
-  readonly maxHistoryChars?: number
   /** 是否注入时间/目录/平台等环境信息；默认 true。 */
   readonly environment?: boolean
   /** 是否加载 `<home>/plugins/*.mjs`；默认 true。 */

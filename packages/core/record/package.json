@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/record",
-  "description": "Event-sourced record log with model-message projections and forks",
+  "description": "Event-sourced record log with model-history derivation by replacement spans and forks",
   "version": "0.0.0",
   "private": true,
   "type": "module",

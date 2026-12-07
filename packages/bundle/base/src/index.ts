@@ -20,7 +20,8 @@
 import { Context } from 'cordis'
 import type { AgentHandle } from '@new-harness/agent'
 import { DEFAULT_ROUTE } from '@new-harness/bundle-core'
-import type { BaseComposeInput, HistoryCompactor, ModelSelection, SessionComposeInput } from '@new-harness/bundle-core'
+import type { BaseComposeInput, ModelSelection, SessionComposeInput } from '@new-harness/bundle-core'
+import type { CompactionOutcome } from '@new-harness/compaction'
 import { resolveHarnessHome } from '@new-harness/home-paths'
 import type { ModelRoute } from '@new-harness/llm'
 import { assertModeCapabilities } from '@new-harness/loop'
@@ -214,10 +215,28 @@ export interface Harness {
   readonly telemetry?: Telemetry
   /** 插件加载结果。 */
   readonly plugins: readonly PluginInfo[]
+  /**
+   * 立即压缩本会话历史一次（手动入口）。
+   *
+   * 只在 agent 空闲时执行：`running` / `stopping` 直接返回
+   * `{ outcome: 'busy', reason: 'agent-not-idle' }`，不排队、不等空闲。手动入口
+   * 不受 token 阈值门约束：低于阈值也会压，只要存在可安全替换的跨度；没有可压
+   * 跨度时返回 `{ outcome: 'nothing', reason: 'nothing-to-compact' }`。压缩本身由
+   * `ctx.compaction.compactNow()` 完成：record 里还有未闭合的轮、或摘要等待期间
+   * 日志变了，同样返回 busy；写入检查点后 flush 失败时抛 `FLUSH_FAILED`，调用方
+   * 不得当成已持久化。
+   * @param signal - 取消信号；取消时压缩以 `CANCELLED` 失败。
+   * @returns 压缩结果。
+   */
+  compactNow(signal?: AbortSignal): Promise<CompactNowOutcome>
   /** 释放 agent、flush 持久化并销毁 context。 */
   dispose(): Promise<void>
 }
 
+/** {@link Harness.compactNow} 的结果：服务的三种收尾，加上装配层的空闲门。 */
+export type CompactNowOutcome =
+  | CompactionOutcome
+  | { readonly outcome: 'busy'; readonly reason: 'agent-not-idle' }
 /** {@link composeHarness} 的结果：行已挂好，会话与 agent 还没建。 */
 export interface ComposedHarness {
   /** 行共享的输入与行间状态。 */
@@ -244,8 +263,6 @@ export interface ComposedHarness {
   readonly telemetry?: Telemetry
   /** 插件加载结果。 */
   readonly plugins: readonly PluginInfo[]
-  /** 历史压缩函数；没有 `compaction` 行时省略，driver 自行处理。 */
-  readonly compact?: HistoryCompactor
 }
 
 /**
@@ -296,8 +313,8 @@ function effectiveOptions<R>(options: HarnessOptions, rows: readonly RowMount<R>
  *
  * profile 的覆盖链由 `profileOverrides()` 给出：`rows[]` 的 `config` / `disabled`
  * 先打，`compose` 后打（同 id 时 `compose` 胜），因此 `disabled` 能删掉任意
- * bundle 的行，`insert` 能跨 bundle 重排。没有 `compaction` 行时 `compact` 为
- * undefined：只装 core 的 profile 也能跑，driver 不传压缩函数即可。
+ * bundle 的行，`insert` 能跨 bundle 重排。没有 `compaction` 行时 `ctx.compaction`
+ * 缺席：只装 core 的 profile 也能跑，手动压缩与自动压缩都不发生。
  *
  * 传进来的选项先过 {@link assembleHarnessOptions}：`{ profile }` 与已解析好的
  * 入口结果都接受，前者补上 profile 行的能力开关与 route/generation。
@@ -339,7 +356,6 @@ export async function composeHarness(
     composeWarnings,
     ...(input.state.telemetry === undefined ? {} : { telemetry: input.state.telemetry }),
     plugins: input.state.plugins,
-    ...(input.state.compact === undefined ? {} : { compact: input.state.compact }),
   }
 }
 
@@ -489,7 +505,6 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       ...(composed.input.options.generation === undefined
         ? {}
         : { controls: composed.input.options.generation }),
-      ...(composed.compact === undefined ? {} : { compact: composed.compact }),
       // loop 每步读这个对象：limits 可被 setBudget 更新，used 由 loop 累加。
       budget: budgetState,
     },
@@ -573,6 +588,19 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     composeWarnings: composed.composeWarnings,
     ...(composed.telemetry === undefined ? {} : { telemetry: composed.telemetry }),
     plugins: composed.plugins,
+    compactNow: async (signal?: AbortSignal): Promise<CompactNowOutcome> => {
+      // 空闲门在这里：压缩服务只管 record 的互斥与写前再验，agent 的生命周期由装配层判。
+      if (agent.agent.phase !== 'idle') return { outcome: 'busy', reason: 'agent-not-idle' }
+      const compaction = ctx.get('compaction')
+      if (compaction === undefined) {
+        throw new Error(
+          'compaction is not available in this harness (the compaction row is not mounted)',
+        )
+      }
+      return await compaction.compactNow(opened.record, {
+        ...(signal === undefined ? {} : { signal }),
+      })
+    },
     dispose: async (): Promise<void> => {
       if (disposed) return
       disposed = true

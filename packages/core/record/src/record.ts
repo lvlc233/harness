@@ -8,10 +8,10 @@
 
 import type { RecordStore } from './index.ts'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
+import { REPLACEMENT_EVENT_TYPES } from './types.ts'
 import type {
   Message,
   MessageBlock,
-  MessageProjection,
   RecordEvent,
   RecordEventMap,
   RecordEventType,
@@ -117,6 +117,31 @@ function assertMessageBlocks(blocks: unknown, where: string): void {
 }
 
 /**
+ * 校验 assistant 消息的 toolCalls 数组；替换消息与 `assistant/message` 共用。
+ * @param toolCalls - 事件负载里的 `toolCalls`。
+ * @param where - 事件类型或替换来源，只用于错误信息。
+ */
+function assertToolCalls(toolCalls: unknown, where: string): void {
+  if (toolCalls === undefined) return
+  if (!Array.isArray(toolCalls)) throw new Error(`${where} toolCalls must be an array`)
+  for (const call of toolCalls) {
+    if (call === null || typeof call !== 'object') {
+      throw new Error(`${where} toolCalls entries must be objects`)
+    }
+    const entry = call as { [key: string]: unknown }
+    if (typeof entry.callId !== 'string' || entry.callId === '') {
+      throw new Error(`${where} toolCalls entry needs a non-empty callId`)
+    }
+    if (typeof entry.name !== 'string' || entry.name === '') {
+      throw new Error(`${where} toolCalls entry needs a non-empty name`)
+    }
+    if (typeof entry.arguments !== 'string') {
+      throw new Error(`${where} toolCalls entry needs a string arguments`)
+    }
+  }
+}
+
+/**
  * 校验一条消息事件的负载形状（当前格式的唯一形状）。
  *
  * 持久化恢复与写入共用这一份：缺字段、字段类型不对、或旧的内联块都直接报错，
@@ -148,22 +173,7 @@ export function assertMessageEventData(type: string, data: unknown): void {
     return
   }
   if (value.toolCalls === undefined) return
-  if (!Array.isArray(value.toolCalls)) throw new Error('assistant/message toolCalls must be an array')
-  for (const call of value.toolCalls) {
-    if (call === null || typeof call !== 'object') {
-      throw new Error('assistant/message toolCalls entries must be objects')
-    }
-    const entry = call as { [key: string]: unknown }
-    if (typeof entry.callId !== 'string' || entry.callId === '') {
-      throw new Error('assistant/message toolCalls entry needs a non-empty callId')
-    }
-    if (typeof entry.name !== 'string' || entry.name === '') {
-      throw new Error('assistant/message toolCalls entry needs a non-empty name')
-    }
-    if (typeof entry.arguments !== 'string') {
-      throw new Error('assistant/message toolCalls entry needs a string arguments')
-    }
-  }
+  assertToolCalls(value.toolCalls, 'assistant/message')
 }
 
 /**
@@ -321,6 +331,238 @@ function builtinMessage(event: RecordEvent): Message | undefined {
   }
 }
 
+/** 一条替换事件解析出的跨度与替换消息。 */
+interface Replacement {
+  /** 替换事件自身的 seq；吸收判定按它排序，错误信息也点名它。 */
+  readonly eventSeq: RecordSeq
+  /** 被改写的第一个事件 seq。 */
+  readonly startSeq: RecordSeq
+  /** 被改写的最后一个事件 seq。 */
+  readonly endSeq: RecordSeq
+  /** 跨度内全部可见历史被替换成的那条消息。 */
+  readonly message: Message
+}
+
+/**
+ * 判断一个事件类型是否允许携带 `replace`。
+ * @param type - 事件类型字符串。
+ * @returns 在 {@link REPLACEMENT_EVENT_TYPES} 里时为 true。
+ */
+function isReplacementType(type: string): boolean {
+  return (REPLACEMENT_EVENT_TYPES as readonly string[]).includes(type)
+}
+
+/**
+ * 校验替换消息的形状：必须是 `Message` 三种角色之一，且不夹带别的角色的字段。
+ * @param message - 事件负载里的 `replace.message`。
+ * @param where - 事件类型，只用于错误信息。
+ */
+function assertReplacementMessage(message: unknown, where: string): asserts message is Message {
+  if (message === null || typeof message !== 'object' || Array.isArray(message)) {
+    throw new Error(`${where} replace.message must be a message object`)
+  }
+  const value = message as { [key: string]: unknown }
+  if (typeof value.content !== 'string') {
+    throw new Error(`${where} replace.message needs a string content`)
+  }
+  if (value.role === 'user') {
+    if (value.toolCalls !== undefined) {
+      throw new Error(`${where} replace.message cannot be a user message with toolCalls`)
+    }
+    if (value.callId !== undefined || value.isError !== undefined) {
+      throw new Error(`${where} replace.message user role does not accept callId or isError`)
+    }
+    assertMessageBlocks(value.blocks, 'user/message')
+    return
+  }
+  if (value.role === 'assistant') {
+    if (value.callId !== undefined || value.isError !== undefined) {
+      throw new Error(`${where} replace.message assistant role does not accept callId or isError`)
+    }
+    assertToolCalls(value.toolCalls, `${where} replace.message`)
+    assertMessageBlocks(value.blocks, 'assistant/message')
+    return
+  }
+  if (value.role === 'tool') {
+    if (typeof value.callId !== 'string' || value.callId === '') {
+      throw new Error(`${where} replace.message tool role needs a non-empty callId`)
+    }
+    if (value.isError !== undefined && typeof value.isError !== 'boolean') {
+      throw new Error(`${where} replace.message isError must be a boolean when present`)
+    }
+    if (value.toolCalls !== undefined) {
+      throw new Error(`${where} replace.message cannot be a tool message with toolCalls`)
+    }
+    assertMessageBlocks(value.blocks, 'tool/result')
+    return
+  }
+  throw new Error(`${where} replace.message role must be "user", "assistant" or "tool"`)
+}
+
+/**
+ * 把一个事件解析成替换跨度；不携带 `replace` 的事件返回 undefined。
+ *
+ * 校验在这里一次做完：白名单、范围、消息形状。`append()` 与折叠共用它，所以
+ * 「恰好有 replace 字段的事件」无论从哪条路径进来都不能改写历史。
+ * @param type - 事件类型。
+ * @param data - 事件负载。
+ * @param eventSeq - 替换事件自身的位置（append 时是即将提交的 seq）。
+ * @returns 解析出的替换；该事件不替换历史时为 undefined。
+ */
+function replacementOf(type: string, data: unknown, eventSeq: RecordSeq): Replacement | undefined {
+  const value = data !== null && typeof data === 'object' && !Array.isArray(data)
+    ? data as { [key: string]: unknown }
+    : undefined
+  if (!isReplacementType(type)) {
+    if (value !== undefined && Object.hasOwn(value, 'replace')) {
+      throw new Error(
+        `record event type "${type}" must not carry replace; only ${REPLACEMENT_EVENT_TYPES.join(', ')} may rewrite history`,
+      )
+    }
+    return undefined
+  }
+  const where = `record ${type}`
+  const replace = value?.replace
+  if (replace === null || typeof replace !== 'object' || Array.isArray(replace)) {
+    throw new Error(`${where} event needs a replace object with startSeq, endSeq and message`)
+  }
+  const raw = replace as { [key: string]: unknown }
+  const startSeq = raw.startSeq
+  const endSeq = raw.endSeq
+  if (typeof startSeq !== 'number' || !Number.isInteger(startSeq) || startSeq < 0) {
+    throw new Error(`${where} replace.startSeq must be a non-negative integer`)
+  }
+  if (typeof endSeq !== 'number' || !Number.isInteger(endSeq) || endSeq < 0) {
+    throw new Error(`${where} replace.endSeq must be a non-negative integer`)
+  }
+  if (startSeq > endSeq) {
+    throw new Error(`${where} replace.startSeq ${startSeq} must not be greater than replace.endSeq ${endSeq}`)
+  }
+  if (endSeq >= eventSeq) {
+    throw new Error(`${where} replace.endSeq ${endSeq} must be less than the replacement event seq ${eventSeq}`)
+  }
+  const message = raw.message
+  assertReplacementMessage(message, where)
+  return { eventSeq, startSeq, endSeq, message }
+}
+
+/**
+ * 判断两条跨度是否相交（含端点）。
+ * @param left - 一条跨度。
+ * @param right - 另一条跨度。
+ * @returns 有公共 seq 时为 true。
+ */
+function spansOverlap(left: Replacement, right: Replacement): boolean {
+  return left.startSeq <= right.endSeq && right.startSeq <= left.endSeq
+}
+
+/**
+ * 判断 `outer` 是否包含 `inner` 的跨度（含相等）。
+ * @param outer - 候选外层跨度。
+ * @param inner - 候选内层跨度。
+ * @returns 完全覆盖时为 true。
+ */
+function spanContains(outer: Replacement, inner: Replacement): boolean {
+  return outer.startSeq <= inner.startSeq && inner.endSeq <= outer.endSeq
+}
+
+/**
+ * 求出真正生效的替换：只认一个方向的吸收——后一条替换的跨度包含前一条的跨度时，
+ * 前一条不输出。反向（早的宽、晚的窄）不构成吸收，两条都生效，由调用方按相交报错。
+ * @param replacements - 已校验的替换，按日志顺序。
+ * @returns 生效替换；跨度两两不重叠。
+ */
+function effectiveReplacements(replacements: readonly Replacement[]): readonly Replacement[] {
+  const effective: Replacement[] = []
+  for (let index = 0; index < replacements.length; index += 1) {
+    const candidate = replacements[index]!
+    const absorbed = replacements.some((later, laterIndex) =>
+      laterIndex > index && spanContains(later, candidate))
+    if (!absorbed) effective.push(candidate)
+  }
+  return effective
+}
+
+/**
+ * 校验生效替换跨度互不重合并返回它们；部分相交是格式损坏，直接报错点名两个 seq。
+ * @param replacements - 已校验的替换，按日志顺序。
+ * @returns 生效替换。
+ */
+function assertReplacementSpans(replacements: readonly Replacement[]): readonly Replacement[] {
+  const effective = effectiveReplacements(replacements)
+  for (let index = 0; index < effective.length; index += 1) {
+    const left = effective[index]!
+    for (let other = index + 1; other < effective.length; other += 1) {
+      const right = effective[other]!
+      if (!spansOverlap(left, right)) continue
+      throw new Error(
+        `replacement events at seq ${left.eventSeq} and seq ${right.eventSeq} have intersecting spans `
+          + `[${left.startSeq}..${left.endSeq}] and [${right.startSeq}..${right.endSeq}]`,
+      )
+    }
+  }
+  return effective
+}
+
+/**
+ * 从事件日志折叠出模型可见历史，并保留每条消息的位置。
+ *
+ * 纯函数：只看传入的事件，不读 store、不缓存。契约：
+ * 1. 输入必须是 `seq` 从 0 开始、密排的前缀，否则抛错；
+ * 2. 替换消息输出在跨度起点（`replace.startSeq`），不是替换事件自身的位置；
+ * 3. 跨度内的事件不投影；后一条替换的跨度包含前一条时，前一条不输出（吸收），
+ *    反向包含不构成吸收；
+ * 4. 生效替换的跨度必须互不重叠；相交是格式损坏，抛错并点名两个替换事件的 seq；
+ * 5. `replace.endSeq` 必须小于替换事件自身的 seq；
+ * 6. 只有内置的三种消息事件投影进历史；折叠不做调用/结果的配对校验，配对是
+ *    写入端的不变量。
+ * @param events - 按 seq 顺序的一段 record 事件，必须是密排前缀。
+ * @returns 冻结的消息条目数组，按位置升序；替换消息带跨度起点。
+ */
+export function deriveMessageEntries(
+  events: readonly RecordEvent[],
+): readonly { readonly message: Message; readonly seq: RecordSeq }[] {
+  const replacements: Replacement[] = []
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]!
+    if (event.seq !== index) {
+      throw new Error(
+        `deriveMessageEntries needs events that form a dense prefix starting at seq 0; `
+          + `events[${index}] has seq ${event.seq}`,
+      )
+    }
+    const replacement = replacementOf(event.type, event.data, event.seq)
+    if (replacement !== undefined) replacements.push(replacement)
+  }
+  const effective = assertReplacementSpans(replacements)
+  const starts = new Map<RecordSeq, Replacement>()
+  for (const replacement of effective) starts.set(replacement.startSeq, replacement)
+  const entries: Array<{ readonly message: Message; readonly seq: RecordSeq }> = []
+  let index = 0
+  while (index < events.length) {
+    const replacement = starts.get(index)
+    if (replacement !== undefined) {
+      entries.push(Object.freeze({ seq: replacement.startSeq, message: Object.freeze(replacement.message) }))
+      // 跨度内的事件全部被这一条替换吸收。
+      index = replacement.endSeq + 1
+      continue
+    }
+    const message = builtinMessage(events[index]!)
+    if (message !== undefined) entries.push(Object.freeze({ seq: index, message: Object.freeze(message) }))
+    index += 1
+  }
+  return Object.freeze(entries)
+}
+
+/**
+ * 从事件日志折叠出模型可见历史的消息数组。
+ * @param events - 按 seq 顺序的一段 record 事件，必须是密排前缀。
+ * @returns 冻结的消息数组，顺序与 {@link deriveMessageEntries} 一致。
+ */
+export function deriveMessagesFromEvents(events: readonly RecordEvent[]): readonly Message[] {
+  return Object.freeze(deriveMessageEntries(events).map((entry) => entry.message))
+}
+
 /** 一条只追加的、已验证 event 的日志，归属单个 {@link RecordStore}。 */
 export class Record {
   /** 该 record 的稳定标识。 */
@@ -334,7 +576,7 @@ export class Record {
 
   /**
    * 用一段种子前缀构建 record。
-   * @param store - 拥有该 record 及其 projection 的 store。
+   * @param store - 拥有该 record 的 store。
    * @param id - 稳定标识。
    * @param seed - 待接管的、已校验的 event，按 seq 顺序。
    * @param meta - record 来自 fork 时的来源信息。
@@ -397,6 +639,9 @@ export class Record {
     // 当前格式，放在深拷贝之后，错误信息才指向真正的原因。
     const payload = snapshot(data, 'data', new Set()) as RecordEventMap[T]
     assertMessageEventData(type, payload)
+    // 替换事件只能出现在白名单里；跨度与消息形状在这里一次校验，非法跨度不写进
+    // 日志。生效区间是否相交属于折叠契约，写入端不预判。
+    replacementOf(type, payload, this.log.length)
     const event = Object.freeze({
       seq: this.log.length,
       time: Date.now(),
@@ -462,18 +707,11 @@ export class Record {
   }
 
   /**
-   * 从日志与 store 的 projection 表派生出模型历史。
+   * 从日志折叠出模型可见历史。
    * @returns 按 seq 顺序的不可变消息。
    */
   deriveMessages(): readonly Message[] {
-    const messages: Message[] = []
-    for (const event of this.log) {
-      const projection: MessageProjection | undefined =
-        this.store.projectionFor(event.type) ?? builtinMessage
-      const message = projection(event)
-      if (message !== undefined) messages.push(Object.freeze(message))
-    }
-    return Object.freeze(messages)
+    return deriveMessagesFromEvents(this.log)
   }
 
   /**

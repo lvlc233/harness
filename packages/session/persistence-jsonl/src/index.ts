@@ -29,11 +29,11 @@ export type { OpenedSession, SessionMeta }
 /**
  * 当前会话文件格式版本。
  *
- * 开发期只保留一个版本：读到别的版本立即失败，不写迁移。版本号只在真正发布、
- * 且存在必须保留的旧数据之后才 bump；那时再同时引入迁移，而不是提前为不存在的
- * 旧文件维护迁移代码。
+ * 3 对应「历史由替换折叠派生」：`compaction/prune` / `compaction/checkpoint`
+ * 事件带 `replace` 区间，fold 按区间输出替换消息。旧版本文件在 `open()` 处
+ * 直接失败，不迁移、不猜。
  */
-export const SESSION_FORMAT_VERSION = 2
+export const SESSION_FORMAT_VERSION = 3
 
 /** 持久化选项。 */
 export interface SessionPersistenceOptions {

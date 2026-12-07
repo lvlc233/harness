@@ -16,7 +16,7 @@ import AgentRegistry from '@new-harness/agent'
 import RecordStore from '@new-harness/record'
 import type { RecordId } from '@new-harness/record'
 import LlmRegistry from '@new-harness/llm'
-import type { ChatRequest, LlmMessage, StreamEvent } from '@new-harness/llm'
+import type { ChatRequest, StreamEvent } from '@new-harness/llm'
 import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
 import { AgentLoop } from '@new-harness/loop'
@@ -124,8 +124,6 @@ test('10 步工具轮：request/snapshot 总字节 <= 4096', async () => {
       record: app.recordId,
       route: { provider: ROUTE.provider, model: ROUTE.model },
       mode: REACT_MODE,
-      // 默认配置的压缩器在预算内原样返回入参；用同一契约模拟。
-      compact: (messages: readonly LlmMessage[]) => messages,
     }
     const handle = await app.ctx.agents.create({ driver: binding })
     try {
@@ -169,7 +167,6 @@ test('20 轮长会话：snapshot 占 JSONL 总字节 < 30%', async () => {
       record: app.recordId,
       route: { provider: ROUTE.provider, model: ROUTE.model },
       mode: REACT_MODE,
-      compact: (messages: readonly LlmMessage[]) => messages,
     }
     const handle = await app.ctx.agents.create({ driver: binding })
     try {

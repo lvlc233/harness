@@ -1,7 +1,6 @@
 /**
- * Record service（`ctx.records`）：拥有活跃 record 与共享的 projection 表。
- * 单条 record 的日志行为在 `record.ts`；本模块提供查找、创建、fork
- * 与 event 发布。
+ * Record service（`ctx.records`）：拥有活跃 record。单条 record 的日志行为在
+ * `record.ts`；本模块提供查找、创建、fork 与 event 发布。
  *
  * @module @new-harness/record
  */
@@ -12,20 +11,24 @@ import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import { Record, assertRestoredEventData } from './record.ts'
 import type {
-  MessageProjection,
   RecordEvent,
-  RecordEventType,
   RecordId,
   RecordMeta,
 } from './types.ts'
 
 export * from './types.ts'
-export { Record, assertMessageEventData, assertRestoredEventData, repairDanglingToolCalls } from './record.ts'
+export {
+  Record,
+  assertMessageEventData,
+  assertRestoredEventData,
+  deriveMessageEntries,
+  deriveMessagesFromEvents,
+  repairDanglingToolCalls,
+} from './record.ts'
 
-/** 活跃 record 的注册表，以及所有 record 共享的 projection。 */
+/** 活跃 record 的注册表。 */
 export class RecordStore extends Service {
   private records = new Map<RecordId, Record>()
-  private projections = new Map<RecordEventType, MessageProjection>()
   private counter = 0
 
   /**
@@ -82,22 +85,6 @@ export class RecordStore extends Service {
   }
 
   /**
-   * 为某个 event 类型注册要使用的 projection。
-   * @param type - 声明的 event 类型。
-   * @param projection - 把一个 event 映射为模型消息或 undefined。
-   * @returns 恢复先前 projection 的 disposer。
-   */
-  registerProjection(type: RecordEventType, projection: MessageProjection): () => void {
-    const previous = this.projections.get(type)
-    this.projections.set(type, projection)
-    return () => {
-      if (this.projections.get(type) !== projection) return
-      if (previous === undefined) this.projections.delete(type)
-      else this.projections.set(type, previous)
-    }
-  }
-
-  /**
    * 读取当前挂载的附件服务；没有 provider 时返回 undefined。
    *
    * 用 `ctx.get()` 而不是 `static inject`：附件是可选能力，纯文本会话不需要
@@ -150,15 +137,6 @@ export class RecordStore extends Service {
     const record = new Record(this, id, seed, meta)
     this.records.set(id, record)
     return record
-  }
-
-  /**
-   * 查找某个 event 类型注册的 projection。
-   * @param type - 声明的 event 类型。
-   * @returns 该 projection；该类型没有覆盖时为 undefined。
-   */
-  projectionFor(type: RecordEventType): MessageProjection | undefined {
-    return this.projections.get(type)
   }
 
   /**

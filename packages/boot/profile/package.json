@@ -8,12 +8,14 @@
     ".": "./src/index.ts"
   },
   "peerDependencies": {
+    "@new-harness/compaction": "*",
     "cordis": "^4.0.0-rc.13"
   },
   "dependencies": {
     "semver": "^6.3.1"
   },
   "devDependencies": {
+    "@new-harness/compaction": "*",
     "cordis": "^4.0.0-rc.13"
   }
 }

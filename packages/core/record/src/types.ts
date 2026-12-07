@@ -1,6 +1,6 @@
 /**
  * record 层的公共词汇：标识、可合并扩展的 event 表、模型消息，
- * 以及 projection 契约。这里只有形状；行为在 `record.ts`，service 在
+ * 以及替换跨度契约。这里只有形状；行为在 `record.ts`，service 在
  * `index.ts`。
  *
  * @module @new-harness/record/types
@@ -200,6 +200,14 @@ export interface RecordEventMap {
     outcome: 'completed' | 'failed' | 'cancelled'
     /** 失败或取消的分类文本，形如 `<CODE>: <message>`；成功时省略。 */
     error?: string
+    /**
+     * 失败分类的原文，只进日志（log-only）。
+     *
+     * 用户面只读 {@link RecordEventMap['assistant/attempt'].error}；provider 的
+     * 原文写在这里，客户端不读、不渲染。上下文窗口失败时 `error` 是稳定文本
+     * `<CODE>: <TEXT>`，原文只落在这个字段。
+     */
+    errorDetail?: string
     /** provider 在终止事件里带回的 token 用量；没带时省略。 */
     usage?: TokenUsage
     /**
@@ -333,8 +341,33 @@ export interface RecordEvent<T extends RecordEventType = RecordEventType> {
   readonly data: RecordEventMap[T]
 }
 
-/** 把一个 event 映射到它的模型消息；返回 `undefined` 则不进历史。 */
-export type MessageProjection = (event: RecordEvent) => Message | undefined
+/**
+ * 一条替换事件改写的可见历史：`[startSeq, endSeq]` 跨度内的消息不再参与派生，
+ * 由 {@link ReplacementData.message} 在跨度起点（`startSeq`）输出。
+ *
+ * record 只认形状，不认压缩词汇；事件类型由声明方通过 `RecordEventMap` 的模块
+ * 合并加进来，`replace` 字段只允许出现在 {@link REPLACEMENT_EVENT_TYPES} 列出的
+ * 类型上。
+ */
+export interface ReplacementData {
+  /** 被改写的第一个事件 seq；替换消息也输出在这个位置。 */
+  readonly startSeq: RecordSeq
+  /** 被改写的最后一个事件 seq；必须小于替换事件自身的 seq。 */
+  readonly endSeq: RecordSeq
+  /** 替换跨度内全部可见历史的模型消息。 */
+  readonly message: Message
+}
+
+/**
+ * 允许携带 `replace` 的封闭事件类型表；新增替换类型必须改这里。
+ *
+ * 折叠只按这张表认替换：其余类型即使恰好带一个 `replace` 字段也不能改写历史，
+ * `append()` 与 `deriveMessageEntries()` 都直接拒绝。
+ */
+export const REPLACEMENT_EVENT_TYPES = Object.freeze([
+  'compaction/prune',
+  'compaction/checkpoint',
+] as const)
 
 /** 一次悬空工具调用的修复记录。 */
 export interface RepairedToolCall {

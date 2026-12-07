@@ -1,11 +1,10 @@
 /**
  * host 行 bundle 的契约测试：行集合与顺序、行 `config` 的开关与覆盖、环境 hook
- * 与 system prompt 的 section 注册、压缩函数选择、插件默认关闭/禁用，以及
- * sessionRows 的禁用路径。
+ * 与 system prompt 的 section 注册、压缩服务的挂载与 loop 事件桥接、插件默认
+ * 关闭/禁用，以及 sessionRows 的禁用路径。
  *
- * 不启真实 harness、不调模型：Context 用只记 section/hook 的最小替身，目录用
- * mkdtemp 建、用完删；需要的 provider 级行为（插件目录为空、AGENTS.md）走真实
- * 文件系统。
+ * 不启真实 harness、不调模型：Context 用只记 section/hook 的最小替身，压缩行用
+ * 真实 Context（它要注册服务与事件监听）；目录用 mkdtemp 建、用完删。
  */
 
 import { test } from 'node:test'
@@ -20,6 +19,9 @@ import type {
   HarnessOptions,
   SessionComposeInput,
 } from '@new-harness/bundle-core'
+import { COMPACTION_CONFIG_SCHEMA, DEFAULT_HISTORY_BUDGET_TOKENS } from '@new-harness/compaction'
+import RecordStore from '@new-harness/record'
+import type { CallId, RecordId } from '@new-harness/record'
 import { profileBundle, rows, sessionRows } from '../src/index.ts'
 
 /** 一条被替身记下的 section 注册。 */
@@ -137,11 +139,18 @@ function sessionRow(id: string) {
   return found
 }
 
-/** 一组长历史；每条 100 字符，超过裁剪预算时足以触发前缀丢弃。 */
-const HISTORY = Array.from({ length: 12 }, (_value, index) => ({
-  role: 'user' as const,
-  content: `${index}:`.padEnd(100, 'x'),
-}))
+/**
+ * 造一份不读目录的组装输入；压缩行只挂服务与事件，不读 cwd/home。
+ * @returns 行共享的输入。
+ */
+function compactionInput(): BaseComposeInput {
+  return {
+    options: {},
+    cwd: process.cwd(),
+    home: process.cwd(),
+    state: { route: DEFAULT_ROUTE, llmWarnings: [], plugins: [] },
+  }
+}
 
 test('1) 两批行的集合、顺序与 profileBundle 声明', () => {
   assert.deepEqual(rows.map((entry) => entry.id), [
@@ -221,32 +230,89 @@ test('3) system-prompt 行：默认文案、config.text 覆盖与选项回落', 
   }
 })
 
-test('4) compaction 行：config 选摘要器并传字符预算', async () => {
-  const cwd = await tempDir()
-  const home = await tempDir()
+test('4) compaction 行：挂 ctx.compaction、schema 来自新包、loop 溢出事件桥接到服务', async () => {
+  const ctx = new Context()
+  await ctx.use(RecordStore)
+  ctx.provide('llm', {
+    async prepareCall(route: { provider: string; model: string }) {
+      return { route }
+    },
+  } as never)
   try {
-    // 默认是同步裁剪：预算足够时不改历史。
-    const plain = input(cwd, home)
-    await row('compaction').mount(stubContext().ctx, plain)
-    assert.equal(typeof plain.state.compact, 'function')
-    assert.deepEqual(plain.state.compact!(HISTORY), HISTORY)
+    const input = compactionInput()
+    await row('compaction').mount(ctx, input)
+    const service = ctx.get('compaction')
+    assert.notEqual(service, undefined, 'compaction 行应挂 ctx.compaction')
+    assert.equal(typeof service!.compactNow, 'function')
+    // configSchema 与缺省预算都直接引用新包导出的那一份，不在这里复制字段/数值。
+    assert.equal(row('compaction').configSchema, COMPACTION_CONFIG_SCHEMA)
+    assert.deepEqual(row('compaction').config, {
+      historyBudgetTokens: DEFAULT_HISTORY_BUDGET_TOKENS,
+    })
 
-    // 行 config 的 maxHistoryChars 覆盖选项缺省：预算变小，旧前缀被丢成占位。
-    const tight = input(cwd, home, { maxHistoryChars: 100_000 })
-    await row('compaction').mount(stubContext().ctx, tight, { maxHistoryChars: 100 })
-    const compacted = tight.state.compact!(HISTORY)
-    assert.equal(Array.isArray(compacted), true)
-    assert.match((compacted as readonly { content: string }[])[0]!.content, /^\[Earlier conversation omitted:/)
-
-    // config.strategy=summary 换成异步摘要器。
-    const summarized = input(cwd, home)
-    await row('compaction').mount(stubContext({ llm: {} }).ctx, summarized, { strategy: 'summary' })
-    const result = summarized.state.compact!([])
-    assert.equal(typeof (result as { then?: unknown }).then, 'function')
-    await (result as Promise<unknown>)
+    const record = ctx.records.create('row-compaction-test' as RecordId)
+    record.append('turn/start', { input: 'go' })
+    record.append('user/message', { content: 'u'.repeat(200) })
+    record.append('user/message', { content: 'tail' })
+    record.append('turn/end', { steps: 1, outcome: 'completed' })
+    // 没有窗口也没有预算：溢出恢复照样给一次机会，服务以 NO_CAPACITY 稳定失败，
+    // 监听方返回 false 让 loop 走稳定文本（`serial` 只把 true 当作已恢复）。
+    const applied = await ctx.serial('loop/context-overflow', {
+      record,
+      step: 1,
+      turn: 1,
+      route: DEFAULT_ROUTE,
+      signal: new AbortController().signal,
+      failure: { code: 'CONTEXT_WINDOW', message: 'too long' },
+    })
+    assert.notEqual(applied, true)
+    const failed = record.events().filter((event) => event.type === 'compaction/failed')
+    assert.equal(failed.length, 1)
+    assert.equal((failed[0]!.data as { reason: string }).reason, 'NO_CAPACITY')
+    assert.equal(record.events().some((event) => event.type === 'compaction/checkpoint'), false)
   } finally {
-    await rm(cwd, { recursive: true, force: true })
-    await rm(home, { recursive: true, force: true })
+    await ctx.fiber.dispose()
+  }
+})
+
+test('4b) 溢出监听方：修剪已释放空间（nothing/pruned-enough）也返回 true 让 loop 重试', async () => {
+  const ctx = new Context()
+  await ctx.use(RecordStore)
+  ctx.provide('llm', {
+    async prepareCall(route: { provider: string; model: string }) {
+      return { route }
+    },
+  } as never)
+  try {
+    await row('compaction').mount(ctx, compactionInput(), {
+      historyBudgetTokens: 6000,
+      retainTokens: 100,
+      pruneTokens: 100,
+    })
+    const record = ctx.records.create('row-prune-test' as RecordId)
+    record.append('turn/start', { input: 'go' })
+    record.append('user/message', { content: 'u'.repeat(200) })
+    record.append('assistant/message', {
+      content: '',
+      toolCalls: [{ callId: 'c1' as CallId, name: 'read', arguments: '{}' }],
+    })
+    record.append('tool/result', { callId: 'c1' as CallId, content: 'x'.repeat(4000) })
+    record.append('turn/end', { steps: 1, outcome: 'completed' })
+
+    const applied = await ctx.serial('loop/context-overflow', {
+      record,
+      step: 1,
+      turn: 1,
+      route: DEFAULT_ROUTE,
+      signal: new AbortController().signal,
+      failure: { code: 'CONTEXT_WINDOW', message: 'too long' },
+    })
+    // 只修剪了大 tool 结果、压力已回落到阈值下：没有检查点，但 loop 必须重试。
+    assert.equal(applied, true)
+    assert.equal(record.events().filter((event) => event.type === 'compaction/prune').length, 1)
+    assert.equal(record.events().some((event) => event.type === 'compaction/checkpoint'), false)
+  } finally {
+    await ctx.fiber.dispose()
   }
 })
 

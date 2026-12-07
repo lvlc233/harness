@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/bundle-host` exports two ordered row lists. `rows` mounts host integration that does not need an open session: the environment hook (`Current time`, `Working directory`, platform), `SubagentRuntime` with the local provider, the `delegate` tool, the `team` tool, local telemetry, the `harness` system-prompt section (explicit `systemPrompt` or the built-in default), the nearest `AGENTS.md` chain as a second section, the `<home>/plugins` package host, and the history compactor for the agent driver. `sessionRows` mounts what only exists after the entrance opened a session and created the agent: the session title (explicit or auto-derived) and the `feedback`, `schedule_create`, and goal tools. `profileBundle` (`{ id: "@new-harness/bundle-host", rows, sessionRows }`) wraps both lists for `loadBundles()`.
+`@new-harness/bundle-host` exports two ordered row lists. `rows` mounts host integration that does not need an open session: the environment hook (`Current time`, `Working directory`, platform), `SubagentRuntime` with the local provider, the `delegate` tool, the `team` tool, local telemetry, the `harness` system-prompt section (explicit `systemPrompt` or the built-in default), the nearest `AGENTS.md` chain as a second section, the `<home>/plugins` package host, and the `ctx.compaction` service. `sessionRows` mounts what only exists after the entrance opened a session and created the agent: the session title (explicit or auto-derived) and the `feedback`, `schedule_create`, and goal tools. `profileBundle` (`{ id: "@new-harness/bundle-host", rows, sessionRows }`) wraps both lists for `loadBundles()`.
 
 ## Table of Contents
 
@@ -48,9 +48,9 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 | `system-prompt` | the `harness` context section (`systemPrompt` or the built-in default) | always on; text via row `config: { "text": "..." }` |
 | `project-instructions` | the nearest `AGENTS.md` chain as the `project-instructions` section | `instructions: false` or row `config: { "enabled": false }` |
 | `plugins` | `<home>/plugins/*.mjs` modules | `plugins: false` or row `config: { "enabled": false }` |
-| `compaction` | the `compact` function in `state.compact` (`basic` trim or `summary` model call) | always on; strategy/budget via `compaction`/`maxHistoryChars` or row `config: { "strategy", "maxHistoryChars" }` |
+| `compaction` | the `ctx.compaction` service, bridged to `loop/before-step` (pressure) and `loop/context-overflow` (one recovery attempt) | always on; config via row `config` (default `DEFAULT_HISTORY_BUDGET_TOKENS`) |
 
-The config-consuming rows declare a `configSchema`: the boolean rows take `{ "enabled"?: boolean }` (for `telemetry` the default is `false`), `system-prompt` takes `{ "text"?: string }`, and `compaction` takes `{ "strategy"?: "basic" | "summary", "maxHistoryChars"?: integer }`. The row config wins over the matching option, and fields it omits fall back to `input.options`, so a profile without a config behaves exactly as before. For `system-prompt` the precedence is row `config.text` → `options.systemPrompt` → the built-in default.
+The config-consuming rows declare a `configSchema`: the boolean rows take `{ "enabled"?: boolean }` (for `telemetry` the default is `false`), `system-prompt` takes `{ "text"?: string }`, and `compaction` takes the schema exported by `@new-harness/compaction` (`COMPACTION_CONFIG_SCHEMA`), the same object `boot/profile` uses for its catalog. The row config wins over the matching option, and fields it omits fall back to `input.options`, so a profile without a config behaves as before. For `system-prompt` the precedence is row `config.text` → `options.systemPrompt` → the built-in default.
 
 `sessionRows`, in mount order:
 
@@ -67,7 +67,7 @@ The config-consuming rows declare a `configSchema`: the boolean rows take `{ "en
 
 Compared with the old single-function `createHarness`, the order within the host batch is preserved (`environment → subagents → delegate → team → telemetry → system-prompt → project-instructions → plugins → compaction`). The relative position of `environment` (used to mount before the agent service) and `plugins` (used to mount before web/sandbox/shell) changed because the bundles are applied in a fixed core → tools → host order; neither depends on being first.
 
-Compaction is a value, not a mount: the row writes the function to `state.compact` and the entrance passes it as the agent driver's `compact`. `basic` trims with `compactMessages`; `summary` calls `createSummarizingCompactor`, which makes one model request over the old prefix and falls back to trimming on failure. Its row `config` is read the same way as the boolean rows: `config.strategy` / `config.maxHistoryChars` take precedence over `options.compaction` / `options.maxHistoryChars`, and a missing field falls back to the option (budget default 24_000).
+Compaction is a service mount: the row constructs `new Compaction(ctx, config, { deriveEntries: deriveMessageEntries, renderMessage: toLlmMessage })`, so request assembly, replay and the service share one fold and one renderer. Automatic compaction is driven by two loop events the row subscribes to: `loop/before-step` calls `compact()` with `trigger: 'pressure'`, and `loop/context-overflow` calls it with `trigger: 'overflow'`. The overflow listener returns `true` — meaning "space was freed, retry the step" — for both outcomes that free space: a written checkpoint (`applied`) and a prune-only run whose pressure fell back under the threshold (`nothing` / `pruned-enough`). Every other outcome returns `false` and the loop ends the turn with the stable context-window text. The row's own config defaults to `DEFAULT_HISTORY_BUDGET_TOKENS` (`32_000`, exported by `@new-harness/compaction`; `boot/profile`'s base row mirrors the same constant); `compose` replaces it wholesale, and an empty `{}` therefore leaves the service without a budget or window (`NO_CAPACITY` on manual/overflow compaction).
 
 Auto-title is best effort: it listens for the first `user/message` on the record, derives a single-line title, and writes session metadata; an explicit `title` skips the watcher entirely.
 
@@ -79,7 +79,7 @@ Auto-title is best effort: it listens for the first `user/message` on the record
 - [`@new-harness/subagent`](../../agent/subagent/README.md), [`@new-harness/tool-subagent`](../../agent/tool-subagent/README.md), [`@new-harness/tool-team`](../../agent/tool-team/README.md) — the delegation layer.
 - [`@new-harness/plugin`](../../plugin/plugin/README.md) — plugin discovery and lifecycle.
 - [`@new-harness/session-title`](../../session/title/README.md) — auto-title derivation.
-- [`@new-harness/compaction-basic`](../../compaction/basic/README.md) and [`@new-harness/compaction-summary`](../../compaction/summary/README.md) — the two compaction strategies.
+- [`@new-harness/compaction`](../../compaction/compaction/README.md) — the `ctx.compaction` service, the checkpoint/prune events, and the config schema.
 
 ## Model Experience
 
@@ -106,4 +106,4 @@ The environment block changes with the current time, so the tail of the system p
 
 ## Dev Note
 
-Rows were lifted from `@new-harness/base` one branch at a time; the compact/default prompt logic moved with them, so base no longer owns prompt text or compression policy. `state.compact` is the one row output that is not a mount, which is why `composeHarness()` checks it is present before creating an agent.
+Rows were lifted from `@new-harness/base` one branch at a time, so base no longer owns prompt text or the compaction row. The compaction row is the only row that both mounts a service and subscribes to loop events; keeping that bridge here rather than inside the loop preserves the one-way dependency (loop never imports compaction).

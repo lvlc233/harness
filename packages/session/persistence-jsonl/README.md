@@ -87,7 +87,7 @@ None.
 - **One record per file.** No compaction, indexing, or multi-record bundles.
 - **A crash can leave a partial final line.** The next read ignores that line; committed lines are intact.
 - **The header carries no history state.** A restored record sees exactly the events in the file; the header holds the format version, the record id, the fork meta and the session metadata.
-- **One format version, no migration.** `SESSION_FORMAT_VERSION` is `2`; a file with any other version is rejected with `session format version N; this build reads version 2 and does not migrate`. There is no sidecar metadata path: titles and every other meta field live in the header. The version is bumped only when a real format change ships with data worth preserving; at that point migration is added with the bump.
+- **One format version, no migration.** `SESSION_FORMAT_VERSION` is `3`, the version whose history is folded from replacement events (`compaction/prune`, `compaction/checkpoint`). A file with any other version is rejected with `session format version N; this build reads version 3 and does not migrate`, so upgrading to this build starts new sessions. There is no sidecar metadata path: titles and every other meta field live in the header.
 - **Concurrent writers share one lock.** Header rewrites and event appends serialize on `<id>.jsonl.lock`; a lock timeout fails the write rather than proceeding unlocked.
 
 ## Dev Note

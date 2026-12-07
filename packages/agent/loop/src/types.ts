@@ -7,9 +7,9 @@
  * @module @new-harness/loop/types
  */
 
-import type { LlmCallControls, LlmMessage, ModelRoute, ToolSchema } from '@new-harness/llm'
+import type { LlmCallControls, ModelRoute, ToolSchema } from '@new-harness/llm'
 import type { AgentMode } from '@new-harness/mode'
-import type { RecordId } from '@new-harness/record'
+import type { Record as RecordLog, RecordId } from '@new-harness/record'
 
 /**
  * 会话 token 预算上限；形状与会话头里的 `SessionBudget` 一致。
@@ -101,15 +101,6 @@ export interface LoopBinding {
   readonly controls?: LlmCallControls
   /** 同一步内工具调用的并发上限；缺省由 tools 服务决定。 */
   readonly maxParallelToolCalls?: number
-  /**
-   * 组装前压缩历史的可选函数；缺省不压缩。
-   *
-   * 契约：没有改写输入时必须返回**同一个数组引用**（内建压缩器在预算内就是
-   * 原样返回）。loop 用引用比较判断是否改写：改写后的输出会写进
-   * `request/snapshot.compacted` 以便回放；未改写则回放从 record 重新派生。
-   * 返回内容相同的新数组会被当成改写（日志多存一份，但结果仍正确）。
-   */
-  readonly compact?: (messages: readonly LlmMessage[]) => readonly LlmMessage[] | Promise<readonly LlmMessage[]>
   /** 本次组装可见工具 schema 的过滤器；缺省可见全部。 */
   readonly toolFilter?: (tool: ToolSchema) => boolean
   /**
@@ -144,4 +135,60 @@ export interface LoopBinding {
    * 重放仍然只有附件引用。
    */
   readonly imageBytesBudget?: number
+}
+
+/**
+ * `loop/before-step` 的负载：一步真正发出请求之前的全部材料。
+ *
+ * 发出时机固定在预算门之后、`checkpoint('step')` 之前：日志里已经有
+ * `step/start`，但还没有这一步的 `request/header`。loop 等所有监听方完成，
+ * 监听方因此能在请求组装之前写入自己的日志（例如压缩检查点）。
+ */
+export interface LoopBeforeStepEvent {
+  /** 这一步写入的 record。 */
+  readonly record: RecordLog
+  /** 这一步在当轮里的序号，从 1 开始；与 `step/start.index` 同值。 */
+  readonly step: number
+  /** 这一轮在 record 里的序号（`turn/start` 条数，从 1 开始）。 */
+  readonly turn: number
+  /** 这一步实际要用的模型路由（已应用会话级选择）。 */
+  readonly route: ModelRoute
+  /** 这一步生效的显式生成参数；绑定与会话选择都没给时省略。 */
+  readonly controls?: LlmCallControls
+  /** 这一步的取消信号；监听方把它传给自己的模型调用。 */
+  readonly signal: AbortSignal
+}
+
+/**
+ * `loop/context-overflow` 的负载：一次上下文窗口溢出的恢复机会。
+ *
+ * 只在流的终止事件是 `CONTEXT_WINDOW`、且本 step 还没有重试过时发出。监听方
+ * 返回 `true` 表示已经做了恢复（例如写入压缩检查点），loop 因此重试本步请求
+ * 一次；返回其它值或没有监听方都表示救不回，loop 用稳定文本结束这一轮。
+ */
+export interface LoopContextOverflowEvent extends LoopBeforeStepEvent {
+  /** provider 的溢出分类与原文；原文只给日志与恢复用，不上用户面。 */
+  readonly failure: {
+    /** 稳定失败码；恒为 `CONTEXT_WINDOW`。 */
+    readonly code: 'CONTEXT_WINDOW'
+    /** provider 终止事件里的原文。 */
+    readonly message: string
+  }
+}
+
+declare module 'cordis' {
+  interface Events {
+    /**
+     * 一步的请求发出之前广播；监听方在这一步真正组装请求之前完成自己的工作。
+     *
+     * 不需要返回值：loop 等所有监听方完成后才继续。
+     */
+    'loop/before-step'(payload: LoopBeforeStepEvent): void | Promise<void>
+    /**
+     * 上下文窗口溢出、且本 step 还没有重试过时广播。
+     *
+     * 监听方返回 `true` 才重试本步请求一次；其它返回值表示不重试。
+     */
+    'loop/context-overflow'(payload: LoopContextOverflowEvent): boolean | Promise<boolean> | void
+  }
 }

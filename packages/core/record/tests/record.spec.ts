@@ -1,5 +1,6 @@
 /**
- * record 包的契约测试：提交校验、派生历史、悬空调用修复、fork，以及 store service。
+ * record 包的契约测试：提交校验、派生历史（含替换折叠与 C1-C7/C4b/C5）、悬空调用修复、
+ * fork，以及 store service。
  */
 
 import { test } from 'node:test'
@@ -8,8 +9,19 @@ import { brandString } from '@new-harness/brand'
 import { AttachmentService } from '@new-harness/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@new-harness/attachment'
 import { Context } from 'cordis'
-import RecordStore, { repairDanglingToolCalls } from '../src/index.ts'
-import type { CallId, Message, RecordEvent, RecordId } from '../src/index.ts'
+import RecordStore, {
+  REPLACEMENT_EVENT_TYPES,
+  deriveMessageEntries,
+  deriveMessagesFromEvents,
+  repairDanglingToolCalls,
+} from '../src/index.ts'
+import type {
+  CallId,
+  Message,
+  RecordEvent,
+  RecordEventMap,
+  RecordId,
+} from '../src/index.ts'
 
 const rid = (raw: string): RecordId => brandString<RecordId>(raw)
 const cid = (raw: string): CallId => brandString<CallId>(raw)
@@ -17,6 +29,55 @@ const cid = (raw: string): CallId => brandString<CallId>(raw)
 declare module '@new-harness/record/types' {
   interface RecordEventMap {
     'test/note': { text: string }
+  }
+}
+
+/**
+ * 一条检查点事件的完整负载。
+ *
+ * `compaction/checkpoint` 的类型由压缩包通过模块合并声明进 `RecordEventMap`，record
+ * 只认 `REPLACEMENT_EVENT_TYPES` 里的类型字符串与 `replace` 形状；这里按声明形状给
+ * 全量字段，缺字段会被 tsc 拒绝。
+ * @param startSeq - 跨度起点。
+ * @param endSeq - 跨度终点。
+ * @param message - 替换消息。
+ * @returns 可交给 `append()` 的检查点负载。
+ */
+function checkpointData(
+  startSeq: number,
+  endSeq: number,
+  message: Message,
+): RecordEventMap['compaction/checkpoint'] {
+  return {
+    replace: { startSeq, endSeq, message },
+    trigger: 'pressure',
+    turn: 1,
+    step: 1,
+    provider: 'summary',
+    model: 'summary-1',
+    historyBeforeTokens: 0,
+    historyAfterTokens: 0,
+  }
+}
+
+/**
+ * 一条修剪事件的完整负载。
+ * @param startSeq - 跨度起点。
+ * @param endSeq - 跨度终点。
+ * @param message - 替换消息。
+ * @returns 可交给 `append()` 的修剪负载。
+ */
+function pruneData(
+  startSeq: number,
+  endSeq: number,
+  message: Message,
+): RecordEventMap['compaction/prune'] {
+  return {
+    replace: { startSeq, endSeq, message },
+    historyBeforeTokens: 0,
+    historyAfterTokens: 0,
+    turn: 1,
+    step: 1,
   }
 }
 
@@ -85,7 +146,7 @@ test('the log copies payloads, so caller mutation cannot rewrite history', async
   assert.equal(snapshot.length, 1, 'earlier snapshots stay stable')
 })
 
-test('deriveMessages applies the built-in projections in seq order', async () => {
+test('deriveMessages 按 seq 顺序派生三种内置消息事件', async () => {
   const ctx = await boot()
   const record = ctx.records.create(rid('r4'))
   record.append('user/message', { content: 'q' })
@@ -269,29 +330,241 @@ class StubAttachments extends AttachmentService {
   }
 }
 
-test('custom projections override built-ins and can be unregistered', async () => {
+test('C1) 替换输出在跨度起点：跨度内事件不投影，跨度后事件保持原序', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r5'))
-  record.append('user/message', { content: 'hidden by policy' })
+  const record = ctx.records.create(rid('c1'))
+  record.append('user/message', { content: 'q' })
+  record.append('assistant/message', {
+    content: '',
+    toolCalls: [{ callId: cid('call-1'), name: 'read', arguments: '{}' }],
+  })
+  record.append('tool/result', { callId: cid('call-1'), content: 'ok' })
+  record.append('assistant/message', { content: 'a' })
+  const checkpoint = record.append(
+    'compaction/checkpoint',
+    checkpointData(0, 3, { role: 'user', content: '[checkpoint]' }),
+  )
+  record.append('user/message', { content: 'next' })
 
-  const off = ctx.records.registerProjection('user/message', () => undefined)
-  assert.deepEqual(record.deriveMessages(), [])
-  off()
-  assert.deepEqual(record.deriveMessages(), [{ role: 'user', content: 'hidden by policy' }])
+  const entries = deriveMessageEntries(record.events())
+  assert.deepEqual(entries.map((entry) => entry.seq), [0, checkpoint.seq + 1])
+  assert.deepEqual(entries[0]?.message, { role: 'user', content: '[checkpoint]' })
+  assert.deepEqual(entries[1]?.message, { role: 'user', content: 'next' })
+  // 派生消息与条目同源：跨度内的事件与两条替换事件自身都不进历史。
+  assert.deepEqual(record.deriveMessages(), [
+    { role: 'user', content: '[checkpoint]' },
+    { role: 'user', content: 'next' },
+  ])
 })
 
-test('undeclared-projection events stay in the log and out of history', async () => {
+test('C2) 后一条替换覆盖前一条跨度时，前一条不输出（吸收）', async () => {
   const ctx = await boot()
-  const record = ctx.records.create(rid('r6'))
-  record.append('test/note', { text: 'memo' })
-  assert.equal(record.seq, 1)
-  assert.deepEqual(record.deriveMessages(), [])
+  const record = ctx.records.create(rid('c2'))
+  record.append('user/message', { content: 'q' })
+  record.append('assistant/message', { content: 'a' })
+  record.append(
+    'compaction/checkpoint',
+    checkpointData(0, 1, { role: 'user', content: '[first]' }),
+  )
+  record.append('user/message', { content: 'q2' })
+  record.append('assistant/message', { content: 'a2' })
+  const second = record.append(
+    'compaction/checkpoint',
+    checkpointData(0, 4, { role: 'user', content: '[second]' }),
+  )
 
-  ctx.records.registerProjection('test/note', (event) => ({
-    role: 'assistant',
-    content: (event.data as { text: string }).text,
-  }))
-  assert.deepEqual(record.deriveMessages(), [{ role: 'assistant', content: 'memo' }])
+  const entries = deriveMessageEntries(record.events())
+  assert.equal(entries.length, 1)
+  assert.deepEqual(entries[0], { seq: 0, message: { role: 'user', content: '[second]' } })
+  assert.equal(entries[0]?.seq, 0)
+  // 第二条替换事件自身仍在日志里，只是不投影。
+  assert.equal(record.eventAt(second.seq)?.type, 'compaction/checkpoint')
+})
+
+test('C3) 生效替换跨度相交：折叠抛错并点名两个替换事件的 seq（反向包含不算吸收）', async () => {
+  const time = Date.now()
+  const events: RecordEvent[] = [
+    { seq: 0, time, type: 'user/message', data: { content: 'q' } },
+    { seq: 1, time, type: 'assistant/message', data: { content: 'a' } },
+    { seq: 2, time, type: 'user/message', data: { content: 'q2' } },
+    { seq: 3, time, type: 'assistant/message', data: { content: 'a2' } },
+    {
+      seq: 4,
+      time,
+      type: 'compaction/checkpoint',
+      data: checkpointData(0, 2, { role: 'user', content: '[first]' }),
+    },
+    { seq: 5, time, type: 'user/message', data: { content: 'q3' } },
+    {
+      seq: 6,
+      time,
+      type: 'compaction/checkpoint',
+      data: checkpointData(2, 5, { role: 'user', content: '[second]' }),
+    },
+  ]
+
+  assert.throws(
+    () => deriveMessageEntries(events),
+    (error: unknown) => {
+      const text = error instanceof Error ? error.message : String(error)
+      assert.match(text, /intersecting spans/)
+      assert.match(text, /seq 4/)
+      assert.match(text, /seq 6/)
+      return true
+    },
+  )
+
+  // 吸收只认「后一条包含前一条」；早的宽跨度不吸收晚的窄跨度，两条都生效。
+  const reverse: RecordEvent[] = [
+    { seq: 0, time, type: 'user/message', data: { content: 'q' } },
+    { seq: 1, time, type: 'user/message', data: { content: 'q2' } },
+    { seq: 2, time, type: 'user/message', data: { content: 'q3' } },
+    {
+      seq: 3,
+      time,
+      type: 'compaction/checkpoint',
+      data: checkpointData(0, 2, { role: 'user', content: '[wide]' }),
+    },
+    {
+      seq: 4,
+      time,
+      type: 'compaction/checkpoint',
+      data: checkpointData(1, 1, { role: 'user', content: '[inner]' }),
+    },
+  ]
+  assert.throws(() => deriveMessageEntries(reverse), /seq 3 and seq 4/)
+})
+
+test('C4) append 拒绝越界、倒置与不早于自身的替换跨度', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('c4'))
+  record.append('user/message', { content: 'q' })
+  record.append('assistant/message', { content: 'a' })
+
+  const cases: Array<[string, { startSeq: number; endSeq: number; message: Message }, RegExp]> = [
+    ['endSeq 不小于替换事件 seq', { startSeq: 0, endSeq: 2, message: { role: 'user', content: '[x]' } }, /must be less than the replacement event seq 2/],
+    ['startSeq 大于 endSeq', { startSeq: 2, endSeq: 1, message: { role: 'user', content: '[x]' } }, /must not be greater than replace\.endSeq/],
+    ['startSeq 为负', { startSeq: -1, endSeq: 1, message: { role: 'user', content: '[x]' } }, /replace\.startSeq must be a non-negative integer/],
+    ['endSeq 为负', { startSeq: 0, endSeq: -1, message: { role: 'user', content: '[x]' } }, /replace\.endSeq must be a non-negative integer/],
+    ['startSeq 不是整数', { startSeq: 0.5, endSeq: 1, message: { role: 'user', content: '[x]' } }, /replace\.startSeq must be a non-negative integer/],
+  ]
+  for (const [label, replace, expected] of cases) {
+    assert.throws(
+      () => record.append(
+        'compaction/checkpoint',
+        checkpointData(replace.startSeq, replace.endSeq, replace.message),
+      ),
+      expected,
+      label,
+    )
+  }
+  assert.equal(record.seq, 2, '被拒绝的替换不产生 event')
+})
+
+test('C4b) replace 出现在 REPLACEMENT_EVENT_TYPES 之外的事件类型上被拒绝', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('c4b'))
+  record.append('user/message', { content: 'q' })
+
+  assert.throws(
+    () => record.append('test/note', {
+      text: 'memo',
+      replace: { startSeq: 0, endSeq: 0, message: { role: 'user', content: '[x]' } },
+    } as never),
+    /must not carry replace/,
+  )
+  assert.equal(record.seq, 1)
+  // 白名单本身是封闭表：只有压缩的两个事件类型。
+  assert.deepEqual([...REPLACEMENT_EVENT_TYPES], ['compaction/prune', 'compaction/checkpoint'])
+})
+
+test('C5) 替换消息按 Message 联合校验：tool 必须带 callId，user 不得带 toolCalls', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('c5'))
+  record.append('user/message', { content: 'q' })
+  record.append('assistant/message', { content: 'a' })
+
+  assert.throws(
+    () => record.append(
+      'compaction/checkpoint',
+      checkpointData(0, 1, { role: 'tool', content: 'ok' } as never),
+    ),
+    /tool role needs a non-empty callId/,
+  )
+  assert.throws(
+    () => record.append(
+      'compaction/checkpoint',
+      checkpointData(0, 1, {
+        role: 'user',
+        content: '[x]',
+        toolCalls: [{ callId: cid('c1'), name: 'read', arguments: '{}' }],
+      } as never),
+    ),
+    /cannot be a user message with toolCalls/,
+  )
+  // 合法的 tool 替换消息可以写进日志并参与折叠。
+  const prune = record.append(
+    'compaction/prune',
+    pruneData(0, 0, { role: 'tool', callId: cid('c1'), content: 'trimmed' }),
+  )
+  assert.equal(record.eventAt(prune.seq)?.type, 'compaction/prune')
+  assert.deepEqual(record.deriveMessages(), [
+    { role: 'tool', callId: cid('c1'), content: 'trimmed' },
+    { role: 'assistant', content: 'a' },
+  ])
+})
+
+test('C6) deriveMessages() 委托折叠；切片不从 seq 0 开始直接抛错', async () => {
+  const ctx = await boot()
+  const record = ctx.records.create(rid('c6'))
+  record.append('user/message', { content: 'q' })
+  record.append('assistant/message', { content: 'a' })
+  record.append(
+    'compaction/checkpoint',
+    checkpointData(0, 1, { role: 'user', content: '[checkpoint]' }),
+  )
+
+  assert.deepEqual(deriveMessagesFromEvents(record.events()), record.deriveMessages())
+  assert.deepEqual(deriveMessagesFromEvents(record.events()), [{ role: 'user', content: '[checkpoint]' }])
+  assert.throws(
+    () => deriveMessagesFromEvents(record.events().slice(1)),
+    /dense prefix starting at seq 0/,
+  )
+  assert.throws(
+    () => deriveMessageEntries(record.events().slice(2)),
+    /dense prefix starting at seq 0/,
+  )
+})
+
+test('C7) fork 在替换事件之前/之后：前缀分别给出未压缩历史与检查点视图，seq 不重编号', async () => {
+  const ctx = await boot()
+  const parent = ctx.records.create(rid('c7'))
+  parent.append('user/message', { content: 'q' })
+  parent.append('assistant/message', { content: 'a' })
+  const checkpoint = parent.append(
+    'compaction/checkpoint',
+    checkpointData(0, 1, { role: 'user', content: '[checkpoint]' }),
+  )
+  parent.append('user/message', { content: 'next' })
+
+  // 边界 < 替换事件 seq：前缀里没有检查点，读到的是原始历史。
+  const before = parent.fork(checkpoint.seq - 1)
+  assert.deepEqual(before.deriveMessages(), [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: 'a' },
+  ])
+
+  // 边界 = 替换事件 seq：检查点视图，条目位置仍是跨度起点。
+  const at = parent.fork(checkpoint.seq)
+  assert.deepEqual(at.deriveMessages(), [{ role: 'user', content: '[checkpoint]' }])
+  assert.deepEqual(deriveMessageEntries(at.events()).map((entry) => entry.seq), [0])
+
+  // 边界在替换之后：检查点视图加上后续消息。
+  const after = parent.fork()
+  assert.deepEqual(after.deriveMessages(), [
+    { role: 'user', content: '[checkpoint]' },
+    { role: 'user', content: 'next' },
+  ])
 })
 
 test('fork copies the prefix and leaves the parent untouched', async () => {
@@ -374,7 +647,7 @@ test('derived messages are detached snapshots', async () => {
 })
 
 
-test('assistant tool calls round-trip through the projection', async () => {
+test('assistant tool calls round-trip through derivation', async () => {
   const ctx = await boot()
   const record = ctx.records.create(rid('r15'))
   const callId = cid('call-1')
@@ -390,7 +663,7 @@ test('assistant tool calls round-trip through the projection', async () => {
   }])
 })
 
-test('tool results preserve isError in the projection', async () => {
+test('tool results preserve isError in derivation', async () => {
   const ctx = await boot()
   const record = ctx.records.create(rid('r16'))
   const callId = cid('call-err')

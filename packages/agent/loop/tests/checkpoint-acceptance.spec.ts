@@ -68,7 +68,8 @@ async function writeSessionFile(
 ): Promise<string> {
   const header = {
     format: 'new-harness.session',
-    version: 2,
+    // 当前格式版本；旧版本在 open 时由 persistence 的严格门拒绝。
+    version: 3,
     recordId: sessionId,
     meta: {},
     session: {

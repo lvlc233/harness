@@ -65,32 +65,39 @@ test('1) compose 的 sandbox config 关掉 sandbox provider', async () => {
   }
 })
 
-test('2) compose 的 compaction config 让 state.compact 换成摘要器', async () => {
+test('2) compose 的 compaction config 交给压缩服务；旧键在挂载期拒绝', async () => {
   const { cwd, home, profile } = await dirs()
-  const basicCtx = new Context()
-  const basic = await composeHarness(basicCtx, { cwd, home, llmFactory: say('ok') })
-  try {
-    assert.equal(typeof basic.compact, 'function')
-    // 纯裁剪是同步函数：空历史直接返回数组。
-    assert.equal(Array.isArray(basic.compact!([])), true)
-  } finally {
-    await basicCtx.fiber.dispose()
-  }
-
-  const summaryCtx = new Context()
-  const summary = await composeHarness(summaryCtx, {
+  const ctx = new Context()
+  const composed = await composeHarness(ctx, {
     cwd,
     home,
     llmFactory: say('ok'),
-    profile: withProfile(profile, { compose: [{ id: 'compaction', config: { strategy: 'summary' } }] }),
+    profile: withProfile(profile, {
+      compose: [{ id: 'compaction', config: { historyBudgetTokens: 1000, auto: false } }],
+    }),
   })
   try {
-    assert.equal(typeof summary.compact, 'function')
-    // 摘要器是异步的：即使没超预算也先返回 Promise。
-    assert.equal(typeof (summary.compact!([]) as unknown as { then?: unknown }).then, 'function')
+    // 行把 config 原样交给 `new Compaction()`：有效配置挂上服务，坏配置由服务的
+    // 挂载期校验当场失败，不会留到第一次压缩才报。
+    assert.notEqual(ctx.get('compaction'), undefined)
+    assert.deepEqual(composed.composeWarnings, [])
   } finally {
-    await summaryCtx.fiber.dispose()
+    await ctx.fiber.dispose()
   }
+
+  const badCtx = new Context()
+  await assert.rejects(
+    () => composeHarness(badCtx, {
+      cwd,
+      home,
+      llmFactory: say('ok'),
+      profile: withProfile(profile, {
+        compose: [{ id: 'compaction', config: { strategy: 'summary' } }],
+      }),
+    }),
+    /unknown key "strategy"/,
+  )
+  await badCtx.fiber.dispose()
 })
 
 test('3) 布尔行的 config 关掉对应能力，sessionRows 也吃 config', async () => {

@@ -21,6 +21,7 @@
     "@new-harness/llm": "*",
     "@new-harness/profile": "*",
     "@new-harness/record": "*",
+    "@new-harness/session-persistence-jsonl": "*",
     "@new-harness/session-replay": "*",
     "@new-harness/scope": "*",
     "@new-harness/tools": "*"

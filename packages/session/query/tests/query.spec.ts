@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { SESSION_FORMAT_VERSION } from '@new-harness/session-persistence-jsonl'
 import { searchSessions } from '../src/index.ts'
 
 /** 直读扫描出的一条文本。 */
@@ -100,7 +101,7 @@ async function corpus() {
   await mkdir(dir)
   const header = (recordId: string, title: string) => ({
     format: 'new-harness.session',
-    version: 2,
+    version: SESSION_FORMAT_VERSION,
     recordId,
     meta: {},
     session: { title },
@@ -176,7 +177,7 @@ test('6) 坏 JSONL 行跳过并在结果里报告，不影响其它命中', asyn
   await mkdir(dir)
   const header = {
     format: 'new-harness.session',
-    version: 2,
+    version: SESSION_FORMAT_VERSION,
     recordId: 'bad',
     meta: {},
     session: { title: 'Bad session' },
@@ -203,7 +204,7 @@ test('7) 流式扫描结果与逐行全量 JSON.parse 的直读结果一致', as
   const file = join(dir, 'mixed.jsonl')
   const big = 'x'.repeat(5_000)
   const rows = [
-    { format: 'new-harness.session', version: 2, recordId: 'mixed', meta: {}, session: { title: 'Mixed needle' } },
+    { format: 'new-harness.session', version: SESSION_FORMAT_VERSION, recordId: 'mixed', meta: {}, session: { title: 'Mixed needle' } },
     { seq: 0, type: 'turn/start', data: { input: 'turn only needle' } },
     { seq: 1, type: 'user/message', data: { content: 'alpha needle user' } },
     { seq: 2, type: 'request/header', data: { step: 1, provider: 'p', model: 'm', content: `header needle ${big}` } },
@@ -230,7 +231,7 @@ test('8) 坏行与截断行计入 skippedLines，完整生命周期大行不计'
   await mkdir(dir)
   const big = 'y'.repeat(5_000)
   const text = [
-    JSON.stringify({ format: 'new-harness.session', version: 2, recordId: 'lines', meta: {}, session: { title: 'Lines' } }),
+    JSON.stringify({ format: 'new-harness.session', version: SESSION_FORMAT_VERSION, recordId: 'lines', meta: {}, session: { title: 'Lines' } }),
     JSON.stringify({ seq: 0, type: 'turn/start', data: { input: 'ok' } }),
     '{"broken":',
     '{"seq":5,"time":1,"type":"user/message","data":{"content":"x"',

@@ -17,14 +17,14 @@ import type { Fiber } from 'cordis'
 import AgentRegistry from '@new-harness/agent'
 import type { AgentId } from '@new-harness/agent'
 import RecordStore from '@new-harness/record'
-import type { CallId, RecordId } from '@new-harness/record'
+import type { CallId, RecordEvent, RecordId } from '@new-harness/record'
 import LlmRegistry from '@new-harness/llm'
-import type { ChatRequest, LlmMessage, StreamEvent } from '@new-harness/llm'
+import type { ChatRequest, StreamEvent } from '@new-harness/llm'
 import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
 import { createScope } from '@new-harness/scope'
 import { REACT_MODE } from '@new-harness/mode'
-import AgentLoop from '../src/index.ts'
+import AgentLoop, { CONTEXT_WINDOW_FAILURE_CODE, CONTEXT_WINDOW_FAILURE_TEXT } from '../src/index.ts'
 import type { LoopBinding } from '../src/index.ts'
 import {
   buildRequest,
@@ -760,6 +760,50 @@ test('21) 取消终止：assistant/attempt 只记一次且带 ABORTED 码，turn
   assert.equal(Number.isInteger(data.durationMs), true)
   assert.ok((data.durationMs as number) >= 0)
   assert.deepEqual(record.events().at(-1)?.data, { steps: 1, outcome: 'cancelled' })
+  await handle.dispose()
+})
+
+test('21b) 工具执行期间取消：结果照写、本步 cancelled、不再进入下一步', async () => {
+  const app = await boot()
+  let release: (() => void) | undefined
+  let started = false
+  app.ctx.tools.declare({
+    name: 'slow',
+    description: 'waits until released',
+    parameters: { type: 'object' },
+    async execute() {
+      started = true
+      await new Promise<void>((resolve) => { release = resolve })
+      return { content: 'slow done' }
+    },
+  })
+  const llm = installLlm(app.ctx, [
+    [
+      { type: 'tool-call', callId: 'c1', name: 'slow', arguments: '{}' },
+      { type: 'done', finishReason: 'tool-calls' },
+    ],
+    say('不该走到这里'),
+  ])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '跑慢工具' })
+  await waitFor('tool in flight', () => started)
+  handle.cancel({ kind: 'user' })
+  release?.()
+  await waitFor('agent settled idle', () => handle.agent.phase === 'idle')
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const events = record.events()
+  const stepEnd = events.at(-2)?.data as { index: number; toolCalls: number; outcome?: string }
+  assert.equal(events.at(-2)?.type, 'step/end')
+  assert.equal(stepEnd.outcome, 'cancelled')
+  assert.equal(stepEnd.toolCalls, 1)
+  // 工具结果照写：assistant 的 toolCalls 必须有配对结果。
+  assert.equal(events.filter((event) => event.type === 'tool/result').length, 1)
+  assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'cancelled' })
+  // 取消后不再发第二步请求。
+  assert.equal(llm.requests.length, 1)
   await handle.dispose()
 })
 
@@ -1792,7 +1836,7 @@ test('41) 请求构造失败：失败步写 step/end 终态，成功步形状不
   await handle.dispose()
 })
 
-test('42) 压缩器未改写时不写 compacted：10 步工具轮的快照总字节有硬上限', async () => {
+test('42) 快照只存非派生输入：10 步工具轮的快照总字节有硬上限', async () => {
   const app = await boot()
   app.ctx.tools.declare({
     name: 'read',
@@ -1808,13 +1852,7 @@ test('42) 压缩器未改写时不写 compacted：10 步工具轮的快照总字
   ])
   scripts.push(say('完成'))
   installLlm(app.ctx, scripts)
-  const handle = await app.ctx.agents.create({
-    driver: {
-      ...binding(app.recordId),
-      // 内建压缩器在预算内原样返回入参；这里用同一个契约模拟默认配置。
-      compact: (messages: readonly LlmMessage[]) => messages,
-    },
-  })
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
 
   handle.send({ content: '跑十步' })
   await handle.whenIdle()
@@ -1833,37 +1871,6 @@ test('42) 压缩器未改写时不写 compacted：10 步工具轮的快照总字
   )
   // 夹具标定上限：一份非派生输入 + 9 条 hash 约 1.5 KiB；退回「每步复制历史」会远超 4 KiB。
   assert.ok(bytes <= 4 * 1024, `request/snapshot total bytes ${bytes} exceeds 4096`)
-  await handle.dispose()
-})
-
-test('43) 压缩器改写时仍写 compacted，回放用压缩后的历史重建', async () => {
-  const app = await boot()
-  installLlm(app.ctx, [say('好')])
-  const handle = await app.ctx.agents.create({
-    driver: {
-      ...binding(app.recordId),
-      compact: (messages: readonly LlmMessage[]) => [
-        { role: 'user' as const, content: '[summary]' },
-        ...messages.slice(-1),
-      ],
-    },
-  })
-
-  handle.send({ content: '压缩我' })
-  await handle.whenIdle()
-
-  const record = app.ctx.records.get(app.recordId)
-  assert.ok(record)
-  const snapshot = record.events()
-    .filter((event) => event.type === 'request/snapshot')
-    .at(-1)?.data as RequestSnapshotEvent | undefined
-  assert.ok(snapshot?.snapshot?.compacted, '改写过就必须写 compacted')
-  const replayed = replayRequests(record.events())
-  assert.equal(replayed.length, 1)
-  assert.deepEqual(replayed[0]?.request.messages, [
-    { role: 'user', content: '[summary]' },
-    { role: 'user', content: '压缩我' },
-  ])
   await handle.dispose()
 })
 
@@ -2295,6 +2302,224 @@ test('50) finishReason=length 但没有工具调用时正常结束', async () =>
   assert.deepEqual(stepEnd?.data, { index: 1, toolCalls: 0 })
   const turnEnd = record.events().find((event) => event.type === 'turn/end')
   assert.deepEqual(turnEnd?.data, { steps: 1, outcome: 'completed' })
+  await handle.dispose()
+})
+
+/** provider 的上下文窗口终止事件原文；只应出现在 log-only 字段里。 */
+const CONTEXT_WINDOW_RAW = 'prompt is too long: 210000 tokens > 200000 tokens'
+
+test('C15) 溢出重试的 loop 侧形态：监听方返回 true 时重试一次，注入与信号复用，重放逐字段相等', async () => {
+  const app = await boot()
+  const llm = installLlm(app.ctx, [
+    [{ type: 'error', code: 'CONTEXT_WINDOW', message: CONTEXT_WINDOW_RAW }],
+    say('救回来了'),
+  ])
+  let beforeStep: unknown
+  app.ctx.on('loop/before-step', (payload) => {
+    beforeStep = payload
+  })
+  const overflows: Array<{ readonly step: number; readonly turn: number; readonly code: string; readonly message: string }> = []
+  app.ctx.on('loop/context-overflow', (payload) => {
+    overflows.push({
+      step: payload.step,
+      turn: payload.turn,
+      code: payload.failure.code,
+      message: payload.failure.message,
+    })
+    // 监听方只返回 true、不写任何事件：这里断言 loop 侧的重试契约，真实压缩的
+    // 端到端由 integration 测试覆盖，loop 测试不 import 压缩包。
+    return true
+  })
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.inject({ content: '工作区备注' })
+  handle.send({ content: '撑爆一次' })
+  await handle.whenIdle()
+
+  // before-step 带本步材料，一次 step 只发一次。
+  assert.equal(record.events().filter((event) => event.type === 'request/header').length, 2)
+  const payload = beforeStep as {
+    record: { id: string }
+    step: number
+    turn: number
+    route: { provider: string; model: string }
+    signal: AbortSignal
+  }
+  assert.equal(String(payload.record.id), String(app.recordId))
+  assert.equal(payload.step, 1)
+  assert.equal(payload.turn, 1)
+  assert.deepEqual(payload.route, { provider: ROUTE.provider, model: ROUTE.model })
+  assert.equal(typeof payload.signal.aborted, 'boolean')
+
+  // 溢出事件只发一次，带稳定码与 provider 原文（日志/恢复用，不上用户面）。
+  assert.deepEqual(overflows, [{
+    step: 1,
+    turn: 1,
+    code: 'CONTEXT_WINDOW',
+    message: CONTEXT_WINDOW_RAW,
+  }])
+  assert.deepEqual(app.errors, [])
+
+  // 日志形态：一次 step 里两条 header/snapshot/attempt，attempt 号递增。
+  const events = record.events()
+  assert.deepEqual(events.map((event) => event.type), [
+    'turn/start',
+    'user/message',
+    'step/start',
+    'request/header',
+    'request/snapshot',
+    'assistant/attempt',
+    'request/header',
+    'request/snapshot',
+    'assistant/attempt',
+    'assistant/message',
+    'step/end',
+    'turn/end',
+  ])
+  const attempts = events
+    .filter((event) => event.type === 'assistant/attempt')
+    .map((event) => event.data as Record<string, unknown>)
+  assert.equal(
+    events.some((event) => event.type === 'compaction/checkpoint'),
+    false,
+    '监听方只返回 true，不写检查点；检查点行为由 integration 测试覆盖',
+  )
+  assert.deepEqual(attempts.map((attempt) => attempt.attempt), [1, 2])
+  assert.equal(attempts[0]?.outcome, 'failed')
+  assert.equal(attempts[1]?.outcome, 'completed')
+  assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'completed' })
+
+  // 注入只取一次、controller 复用：两次真实调用的信号是同一个对象，注入都在。
+  assert.equal(llm.requests.length, 2)
+  assert.equal(llm.signals.length, 2)
+  assert.equal(llm.signals[0], llm.signals[1])
+  assert.deepEqual(llm.requests[0]?.messages, llm.requests[1]?.messages)
+  assert.equal(
+    llm.requests[1]?.messages.filter((message) => message.content === '工作区备注').length,
+    1,
+    '重试不再次 takeInjected()',
+  )
+  // 每一步都能从 record 逐字段重建。
+  const replayed = replayRequests(record.events())
+  assert.equal(replayed.length, 2)
+  assert.deepEqual(replayed[0]?.request, llm.requests[0])
+  assert.deepEqual(replayed[1]?.request, llm.requests[1])
+  await handle.dispose()
+})
+
+test('C16) 溢出救不回的 loop 侧契约：false/无监听方不重试，true 只重试一次，用户面稳定文本', async () => {
+  const rawFirst = `${CONTEXT_WINDOW_RAW} (first)`
+  const rawSecond = `${CONTEXT_WINDOW_RAW} (second)`
+  const scenarios: Array<{
+    readonly label: string
+    readonly listener?: () => boolean
+    readonly requests: number
+  }> = [
+    { label: '没有监听方', requests: 1 },
+    { label: '监听方返回 false', listener: () => false, requests: 1 },
+    { label: '监听方每次返回 true', listener: () => true, requests: 2 },
+  ]
+  for (const scenario of scenarios) {
+    const app = await boot()
+    const llm = installLlm(app.ctx, [
+      [{ type: 'error', code: 'CONTEXT_WINDOW', message: rawFirst }],
+      [{ type: 'error', code: 'CONTEXT_WINDOW', message: rawSecond }],
+    ])
+    let overflowCalls = 0
+    if (scenario.listener !== undefined) {
+      const listener = scenario.listener
+      app.ctx.on('loop/context-overflow', () => {
+        overflowCalls += 1
+        return listener()
+      })
+    }
+    const record = app.ctx.records.get(app.recordId)
+    assert.ok(record)
+    const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+    handle.send({ content: '撑爆两次' })
+    await assert.rejects(handle.whenIdle(), (error: unknown) => {
+      assert.equal(
+        error instanceof Error ? error.message : String(error),
+        CONTEXT_WINDOW_FAILURE_TEXT,
+        scenario.label,
+      )
+      return true
+    }, scenario.label)
+
+    // 只有监听方返回 true 才重试一次；false 与没有监听方都不重试。
+    assert.equal(llm.requests.length, scenario.requests, scenario.label)
+    // 同一 step 只发一次溢出事件：第二次失败不再问监听方。
+    assert.equal(overflowCalls, scenario.listener === undefined ? 0 : 1, scenario.label)
+
+    const events = record.events()
+    const attempts = events
+      .filter((event) => event.type === 'assistant/attempt')
+      .map((event) => event.data as Record<string, unknown>)
+    assert.equal(attempts.length, scenario.requests, scenario.label)
+    for (const [index, attempt] of attempts.entries()) {
+      assert.equal(attempt.outcome, 'failed', scenario.label)
+      assert.equal(attempt.error, `${CONTEXT_WINDOW_FAILURE_CODE}: ${CONTEXT_WINDOW_FAILURE_TEXT}`, scenario.label)
+      assert.equal(attempt.errorDetail, index === 0 ? rawFirst : rawSecond, scenario.label)
+    }
+    // step/end 只写一次，且与 attempt.error 同形；provider 原文不在这两处。
+    const stepEnds = events.filter((event) => event.type === 'step/end')
+    assert.equal(stepEnds.length, 1, scenario.label)
+    assert.deepEqual(stepEnds[0]?.data, {
+      index: 1,
+      toolCalls: 0,
+      outcome: 'failed',
+      error: `${CONTEXT_WINDOW_FAILURE_CODE}: ${CONTEXT_WINDOW_FAILURE_TEXT}`,
+    }, scenario.label)
+    assert.equal(events.at(-1)?.type, 'turn/end')
+    assert.equal((events.at(-1)?.data as { outcome?: string }).outcome, 'failed')
+    // 实时用户面（host 透传 agent/error 的 message）只有稳定文本。
+    assert.deepEqual(app.errors, [CONTEXT_WINDOW_FAILURE_TEXT], scenario.label)
+    assert.equal(app.errors.join('\n').includes('prompt is too long'), false, scenario.label)
+    await handle.dispose()
+  }
+})
+
+/**
+ * 给一条快照事件塞进已删除的嵌套字段，模拟旧格式日志。
+ * @param events - 当前格式的事件。
+ * @returns 带 `snapshot.compacted` 的副本。
+ */
+function withLegacyCompacted(events: readonly RecordEvent[]): RecordEvent[] {
+  return events.map((event) => {
+    if (event.type !== 'request/snapshot') return event
+    const data = event.data as RequestSnapshotEvent
+    if (data.snapshot === undefined) return event
+    return {
+      ...event,
+      data: {
+        ...data,
+        snapshot: { ...data.snapshot, compacted: [{ role: 'user', content: '[old snapshot]' }] },
+      },
+    } as unknown as RecordEvent
+  })
+}
+
+test('C40) replayRequests 入口拒绝旧快照的嵌套 snapshot.compacted（内存 record 与 fork 前缀同样）', async () => {
+  const app = await boot()
+  installLlm(app.ctx, [say('好')])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '一条普通请求' })
+  await handle.whenIdle()
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const events = record.events()
+  // 当前格式正常回放。
+  assert.equal(replayRequests(events).length, 1)
+  // 内存 record 来源：旧字段在入口报错，不忽略、不重放。
+  assert.throws(() => replayRequests(withLegacyCompacted(events)), /snapshot\.compacted/)
+  // fork 前缀（seq 不重编号）同样经过入口检查。
+  const child = record.fork()
+  assert.throws(() => replayRequests(withLegacyCompacted(child.events())), /snapshot\.compacted/)
   await handle.dispose()
 })
 

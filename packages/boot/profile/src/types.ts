@@ -127,10 +127,6 @@ export interface ProfileOptions {
   readonly generation?: ProfileGeneration
   /** 覆盖默认 system prompt。 */
   readonly systemPrompt?: string
-  /** 历史压缩方式；缺省 `basic`。 */
-  readonly compaction?: 'basic' | 'summary'
-  /** 历史压缩的字符预算；缺省 24_000。 */
-  readonly maxHistoryChars?: number
   /** 是否注入时间/目录/平台等环境信息；缺省 true。 */
   readonly environment?: boolean
   /** 是否加载 `<home>/plugins/*.mjs`；缺省 true。 */

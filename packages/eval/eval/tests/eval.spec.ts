@@ -14,6 +14,7 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { SESSION_FORMAT_VERSION } from '@new-harness/session-persistence-jsonl'
 import { loadCase, renderEvalReport, runCase, runFixtures } from '../src/index.ts'
 
 /**
@@ -57,7 +58,7 @@ async function makeCase(options: {
   const text = options.header === true
     ? `${JSON.stringify({
       format: 'new-harness.session',
-      version: 2,
+      version: SESSION_FORMAT_VERSION,
       recordId: 'fixture',
       meta: {},
     })}\n${options.session}`

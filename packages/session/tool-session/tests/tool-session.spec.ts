@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
 import ToolRegistry from '@new-harness/tools'
+import { SESSION_FORMAT_VERSION } from '@new-harness/session-persistence-jsonl'
 import { mountSessionTools } from '../src/index.ts'
 
 /**
@@ -24,7 +25,7 @@ async function boot() {
   ]
   const header = {
     format: 'new-harness.session',
-    version: 2,
+    version: SESSION_FORMAT_VERSION,
     recordId: 's1',
     meta: {},
     session: { title: 'Alpha session' },

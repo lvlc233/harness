@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from 'cordis'
+import { DEFAULT_HISTORY_BUDGET_TOKENS } from '@new-harness/compaction'
 import {
   BASE_ROWS,
   DEFAULT_BUNDLE_NAMES,
@@ -47,8 +48,6 @@ async function writeProfile(home: string, name: string, content: unknown): Promi
 
 const BASE_OPTIONS = {
   route: { provider: 'deepseek', model: 'deepseek-chat' },
-  compaction: 'basic',
-  maxHistoryChars: 24_000,
   environment: true,
   plugins: true,
   memory: true,
@@ -71,6 +70,11 @@ test('1) default 没有文件时返回基线行，映射回 createHarness 缺省
   assert.deepEqual(profile.bundles, DEFAULT_BUNDLE_NAMES)
   assert.deepEqual(profile.compose, [])
   assert.deepEqual(rowsToOptions(profile.rows), BASE_OPTIONS)
+  // 缺省 compaction 预算与 bundle 行同源：两边都引用压缩包导出的常量。
+  assert.deepEqual(
+    BASE_ROWS.find((row) => row.id === 'compaction')?.config,
+    { historyBudgetTokens: DEFAULT_HISTORY_BUDGET_TOKENS },
+  )
 })
 
 test('2) 非 default 缺失报错并指出文件路径', async () => {
@@ -88,7 +92,7 @@ test('3) 用户行整行替换、disabled 删除、未知 id 只 warning', async
   const home = await tempHome()
   await writeProfile(home, 'coder', {
     rows: [
-      { id: 'compaction', config: { strategy: 'summary' } },
+      { id: 'compaction', config: { historyBudgetTokens: 12_000 } },
       { id: 'memory', disabled: true },
       { id: 'no-such-row', config: { enabled: false } },
       // 重试策略已移到 llm.json，旧清单里的 retries 行按未知行忽略。
@@ -97,9 +101,14 @@ test('3) 用户行整行替换、disabled 删除、未知 id 只 warning', async
   })
   const profile = await loadProfile(home, 'coder')
   const options = rowsToOptions(profile.rows)
-  // 整行替换：没有深合并，maxHistoryChars 回落到 createHarness 缺省。
-  assert.equal(options.compaction, 'summary')
+  // compaction 行不再贡献 `createHarness` 选项：config 整行替换后随覆盖链交给
+  // bundle 的 compaction 行。
+  assert.equal('compaction' in options, false)
   assert.equal('maxHistoryChars' in options, false)
+  assert.deepEqual(
+    profile.rowOverrides?.find((override) => override.id === 'compaction')?.config,
+    { historyBudgetTokens: 12_000 },
+  )
   // disabled 删除：最终行里没有 memory，也不会贡献选项。
   assert.equal(profile.rows.some((row) => row.id === 'memory'), false)
   assert.equal('memory' in options, false)
@@ -108,6 +117,19 @@ test('3) 用户行整行替换、disabled 删除、未知 id 只 warning', async
   assert.ok(profile.warnings.some((warning) => warning.includes('unknown row "no-such-row"')))
   assert.equal(profile.rows.some((row) => row.id === 'retries'), false)
   assert.ok(profile.warnings.some((warning) => warning.includes('unknown row "retries"')))
+})
+
+test('3c) compaction 的旧键在解析期拒绝，错误点名文件与行号', async () => {
+  const home = await tempHome()
+  const file = await writeProfile(home, 'coder', {
+    rows: [{ id: 'compaction', config: { strategy: 'summary', maxHistoryChars: 24_000 } }],
+  })
+  await assert.rejects(() => loadProfile(home, 'coder'), (error: unknown) => {
+    assert.ok(error instanceof Error)
+    assert.match(error.message, /unknown key "strategy"/)
+    assert.ok(error.message.includes(file), error.message)
+    return true
+  })
 })
 
 test('3b) compose 的已知行 config 拼错键直接报错', async () => {

@@ -1,5 +1,5 @@
 /**
- * 模型请求的唯一构造点：把一个 agent 绑定的一步材料（record 派生历史、压缩、
+ * 模型请求的唯一构造点：把一个 agent 绑定的一步材料（record 派生历史、
  * context 组装、system prompt、生成参数）收敛成一次 `ChatRequest`，并把它压成
  * 同一步的 `request/header` 与 `request/snapshot`。
  *
@@ -7,11 +7,11 @@
  * 它只收 `ChatRequest`，不知道 session 的存在；把「模型这一步看到什么」写进
  * record、并保证日志能重建它，是本模块的职责。
  *
- * 快照只记 **record 派生不出来的输入**：system 文本、本步注入、压缩器输出、
- * 图片保留张数（预算判定的结果）、工具声明与 context 组装结果。历史消息每步都
- * 从 record 重新派生，不进快照，所以多步轮的日志不会把整段历史复制一遍。
- * 生成参数只留在 `request/header`，回放时把「按 record 派生的历史 + 快照输入 +
- * header 参数」拼回一次请求。
+ * 快照只记 **record 派生不出来的输入**：system 文本、本步注入、图片保留张数
+ * （预算判定的结果）、工具声明与 context 组装结果。历史消息每步都从 record
+ * 重新派生，不进快照，所以多步轮的日志不会把整段历史复制一遍；压缩写入的替换
+ * 事件也在 record 里，由同一个折叠参与派生。生成参数只留在 `request/header`，
+ * 回放时把「按 record 派生的历史 + 快照输入 + header 参数」拼回一次请求。
  *
  * @module @new-harness/loop/request
  */
@@ -27,9 +27,8 @@ import { estimateRequestTokens } from '@new-harness/llm-token-meter'
 import type { TokenEstimate } from '@new-harness/llm-token-meter'
 import type { ResolvedSection } from '@new-harness/context'
 import type { Scope } from '@new-harness/scope'
+import { deriveMessagesFromEvents } from '@new-harness/record'
 import type {
-  AssistantToolCall,
-  CallId,
   Message,
   MessageBlock,
   Record as RecordLog,
@@ -56,7 +55,7 @@ export interface BuildRequestInput {
   readonly agentId: AgentId
   /** 历史与请求头的归属 record。 */
   readonly record: RecordLog
-  /** 本 agent 的 loop 绑定：route、controls、compact、toolFilter、systemPrompt。 */
+  /** 本 agent 的 loop 绑定：route、controls、toolFilter、systemPrompt。 */
   readonly binding: LoopBinding
   /** 本轮要注入的文本，按取出顺序。 */
   readonly injected: readonly string[]
@@ -109,20 +108,15 @@ export interface RequestContextSnapshot {
  * 一步请求里 record 派生不出来的输入。
  *
  * 这些是「模型看到的东西」中唯一无法从历史事件推回的部分：system 由 context
- * 注册表在当步拼出，注入与压缩是 loop 当步的选择，工具声明来自注册表快照，
- * 而历史消息本身每步都由 record 重新派生。合起来它就是重放一步请求所需的
- * 全部增量；生成参数与路由在 `request/header` 里记一份。
+ * 注册表在当步拼出，注入是 loop 当步的选择，工具声明来自注册表快照，而历史
+ * 消息本身每步都由 record 重新派生（含压缩写入的替换事件）。合起来它就是重放
+ * 一步请求所需的全部增量；生成参数与路由在 `request/header` 里记一份。
  */
 export interface RequestSnapshot {
   /** 最终 system 文本：`assembly.system` 与 `binding.systemPrompt` 拼好的结果。 */
   readonly system: string
   /** 本步注入的文本，按 `host.takeInjected()` 给出的顺序；没有注入时为空数组。 */
   readonly injected: readonly string[]
-  /**
-   * 压缩器**改写**后的历史；没配置 `binding.compact`、或压缩器原样返回输入时
-   * 省略（回放从 record 重新派生同样的历史）。
-   */
-  readonly compacted?: readonly LlmMessage[]
   /**
    * 本步实际内联的 user 图片张数；没有 user 图片引用时省略。
    *
@@ -164,7 +158,7 @@ export interface BuiltRequest {
   /**
    * `prepareCall()` 解析出的模型上下文窗口；模型能力没有声明时省略。
    *
-   * 只作为 header 里输入估算的分母，不参与请求构造，也不影响压缩与图片预算。
+   * 只作为 header 里输入估算的分母，不参与请求构造，也不影响替换事件与图片预算。
    */
   readonly contextWindow?: number
 }
@@ -238,8 +232,7 @@ export interface RequestHeader {
  *
  * 去重的粒度是「这条 record 里上一条 `request/snapshot`」：hash 相同就只写
  * hash，重放时沿用上一条的 `snapshot`。hash 只覆盖 record 派生不出来的输入，
- * 所以历史增长本身不会让 hash 变；只有压缩器**改写**历史时，改写结果作为
- * 非派生输入才让 hash 变化。
+ * 所以历史增长本身不会让 hash 变。
  */
 export interface RequestSnapshotEvent {
   /** 这一步在当轮里的序号，从 1 开始。 */
@@ -314,11 +307,14 @@ function contentOf(message: Message): LlmContent {
  * 带内容块（目前只可能是图片）时正文改用块数组，其余消息仍用字符串，适配器
  * 因此保持纯文本请求原来的 wire 形状。record 的图片块只带附件引用，解析成
  * 内联字节发生在 `buildRequest()` 的请求组装阶段，不在这一步。构造出来的消息
- * 已深拷贝并冻结；可选字段（toolCalls）缺省时不出现，与旧的对象字面量逐字一致。
+ * 已冻结；可选字段（toolCalls）缺省时不出现，与旧的对象字面量逐字一致。
+ *
+ * 导出给压缩服务：摘要请求的输入就是同一份 record 派生历史，渲染规则必须只有
+ * 这一个实现入口。
  * @param message - record 派生的模型消息。
  * @returns 同角色的 llm 消息；tool 结果带上它应答的调用 id，assistant 带回 tool calls。
  */
-function toLlmMessage(message: Message): LlmMessage {
+export function toLlmMessage(message: Message): LlmMessage {
   if (message.role === 'tool') {
     return toolResultMessage(message.callId, contentOf(message))
   }
@@ -616,58 +612,6 @@ function collapseFileBlocks(messages: readonly ResolvedLlmMessage[]): readonly R
 }
 
 /**
- * 把一条 record 事件投影成模型消息。
- *
- * 规则与 record 的内置投影一致（`user/message`、`assistant/message`、
- * `tool/result` 三类进历史，其余不进）。回放只拿得到事件切片、拿不到 store 的
- * projection 表，所以自注册的 projection 在回放里不生效——见 README 的已知限制。
- * @param event - 一条已提交的 record 事件。
- * @returns 对应的模型消息；不进历史的事件为 undefined。
- */
-function builtinMessageOf(event: RecordEvent): Message | undefined {
-  switch (event.type) {
-    case 'user/message': {
-      const data = event.data as { content: string; blocks?: readonly MessageBlock[] }
-      return {
-        role: 'user',
-        content: String(data.content),
-        ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
-      }
-    }
-    case 'assistant/message': {
-      const data = event.data as {
-        content: string
-        toolCalls?: readonly AssistantToolCall[]
-        blocks?: readonly MessageBlock[]
-      }
-      return {
-        role: 'assistant',
-        content: String(data.content),
-        ...(data.toolCalls === undefined ? {} : { toolCalls: data.toolCalls }),
-        ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
-      }
-    }
-    case 'tool/result': {
-      const data = event.data as {
-        callId: CallId
-        content: string
-        isError?: boolean
-        blocks?: readonly MessageBlock[]
-      }
-      return {
-        role: 'tool',
-        callId: data.callId,
-        content: String(data.content),
-        ...(data.isError === true ? { isError: true } : {}),
-        ...(data.blocks === undefined ? {} : { blocks: data.blocks }),
-      }
-    }
-    default:
-      return undefined
-  }
-}
-
-/**
  * 把快照序列化成键排序的规范文本。
  *
  * 同一内容（与键的插入顺序无关）得到同一文本，这是快照 hash 只依赖内容的前提。
@@ -731,26 +675,20 @@ function generationOf(request: GenerationSource): RequestGeneration {
 /**
  * 构造一步要发出去的模型请求。
  *
- * 顺序固定：`deriveMessages()` → 可选压缩 → `context.assemble()`（含注入与
- * 工具 schema）→ `prepareCall()` 合并生成参数 → 拼 system 首条消息。任何一步
- * 抛出都不写 `request/header` / `request/snapshot`，让这一轮以失败收场。
+ * 顺序固定：`deriveMessages()` → `context.assemble()`（含注入与工具 schema）→
+ * `prepareCall()` 合并生成参数 → 拼 system 首条消息。任何一步抛出都不写
+ * `request/header` / `request/snapshot`，让这一轮以失败收场。压缩不在这一层：
+ * 它通过 `loop/before-step` 把替换事件写进 record，派生历史随之改变。
  * @param input - 这一步的材料来源。
  * @returns 请求本体、它的 system 文本，以及从同一份请求压出的快照与 hash。
  */
 export async function buildRequest(input: BuildRequestInput): Promise<BuiltRequest> {
   const derived = input.record.deriveMessages().map(toLlmMessage)
-  const compacted = input.binding.compact === undefined
-    ? undefined
-    : await input.binding.compact(derived)
-  // 压缩器没改写时约定返回入参数组本身（内建 basic/summary 在预算内都是原样
-  // 返回），所以这里是 O(1) 判等。只有真改写了才把输出存进快照；否则回放每步
-  // 从 record 重新派生，默认配置下同一轮不会把整段历史复制进日志。
-  const compactionChanged = compacted !== undefined && compacted !== derived
   const allowTools = input.allowTools !== false
   const assembly = input.ctx.context.assemble({
     agentId: input.agentId,
     recordId: input.record.id,
-    messages: compacted ?? derived,
+    messages: derived,
     injected: input.injected,
     tools: allowTools ? input.ctx.tools.schemas(input.binding.toolFilter, input.scope) : [],
   })
@@ -773,7 +711,7 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
   const system = [assembly.system, input.binding.systemPrompt ?? '']
     .filter((part) => part.length > 0)
     .join('\n\n')
-  // 附件引用在 context 组装之后、交给适配器之前解析：压缩与快照都只看到引用，
+  // 附件引用在 context 组装之后、交给适配器之前解析：替换事件与快照都只看到引用，
   // 内联字节不会写进日志；没有图片引用时这一步不碰 ctx.attachments。预算 token
   // 优先（有尺寸的图片，按 route 的 provider 口径估算），没有尺寸的图片回落到
   // 字节预算；占位只出现在发出去的请求里，tool/assistant 的图片留给适配器映射
@@ -800,13 +738,12 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
     tools: assembly.tools.length > 0 ? assembly.tools : undefined,
     ...generationOf(prepared),
   }
-  // 快照只留 record 派生不出来的输入：历史消息由 record 每步重新派生，不重复
-  // 存；system 文本与工具声明各取请求里的同一份事实，header 与快照不会各写
-  // 一份而漂移。
+  // 快照只留 record 派生不出来的输入：历史消息由 record 每步重新派生（含压缩
+  // 写入的替换事件），不重复存；system 文本与工具声明各取请求里的同一份事实，
+  // header 与快照不会各写一份而漂移。
   const snapshot: RequestSnapshot = {
     system,
     injected: [...input.injected],
-    ...(compactionChanged && compacted !== undefined ? { compacted } : {}),
     ...(resolved.hasImages ? { imageKept: resolved.kept } : {}),
     tools: request.tools ?? [],
     context: { sections: assembly.sections, variables: assembly.variables },
@@ -834,8 +771,7 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
  * 输入估算也在这里算：`estimateRequestTokens(request, { imageTokens })` 逐条消息
  * 累加文本与文件占位，加上工具声明，`imageTokens` 直接作为本次请求全部图片的
  * 估算总量记进 `images`（不是每张的平均值）。`total` 写进 `estimatedInputTokens`；
- * 两者同值，一个是总量字段，一个是分项之和。估算只落日志：它不改变请求、压缩
- * 或步预算。
+ * 两者同值，一个是总量字段，一个是分项之和。估算只落日志：它不改变请求或步预算。
  * @param request - `buildRequest()` 交出的请求。
  * @param step - 这一步在当轮里的序号，从 1 开始。
  * @param imageTokens - `buildRequest()` 给出的本步图片估算和（本次请求全部图片的
@@ -892,7 +828,7 @@ function lastSnapshotHash(record: RecordLog): string | undefined {
  *
  * 去重规则：hash 与上一条快照相同就省略 `snapshot`，只写 hash；`hash` 每步都写。
  * hash 只覆盖 record 派生不出来的输入，所以同一轮的后续步骤在 system、注入、
- * 压缩器改写结果、工具声明与 context 都没变时不会重复存快照，历史增长不影响它。
+ * 工具声明与 context 都没变时不会重复存快照，历史增长不影响它。
  * @param record - 这一步要写入的 record，用来读上一条快照的 hash。
  * @param built - `buildRequest()` 的结果。
  * @param step - 这一步在当轮里的序号，从 1 开始。
@@ -927,15 +863,15 @@ export interface ReplayRequestOptions {
 /**
  * 用一步之前的 record 事件与快照输入重建这一次请求。
  *
- * 历史按 record 的内置投影线性派生；压缩器交出的历史优先（它就是 loop 当时用
- * 的那份）。注入内容按 `ctx.context.assemble()` 的规则插在最后一条 user 消息
- * 之前——这里是同一套规则的纯函数版本，`assemble()` 改了插入策略就要跟着改。
- * user 文件块总换成确定性文本占位；user 图片只有给了 `images` 才按快照里的
- * `imageKept` 与 header 预算还原成内联字节/占位文本。
+ * 历史与每一处派生共用同一个折叠（`deriveMessagesFromEvents`），压缩写入的替换
+ * 事件因此与当时的请求同源。注入内容按 `ctx.context.assemble()` 的规则插在最后
+ * 一条 user 消息之前——这里是同一套规则的纯函数版本，`assemble()` 改了插入策略
+ * 就要跟着改。user 文件块总换成确定性文本占位；user 图片只有给了 `images` 才按
+ * 快照里的 `imageKept` 与 header 预算还原成内联字节/占位文本。
  * @param header - 同一步的 `request/header`，提供路由与 `prepareCall()` 结果。
- * @param snapshot - 同一步的快照，提供 system、注入、压缩器改写历史、工具与 context。
- * @param events - 这一步之前的 record 事件，按 seq 顺序。
- * @param end - 前缀终点（不含）；事件切片不复制数组。
+ * @param snapshot - 同一步的快照，提供 system、注入、工具与 context。
+ * @param events - 这一步之前的 record 事件，按 seq 顺序，必须是密排前缀。
+ * @param end - 前缀终点（不含）：seq 小于它的历史参与重建。
  * @param images - 图片引用 id → 已读字节；undefined 表示保留引用。
  * @returns 重建出的请求。
  */
@@ -946,12 +882,8 @@ function rebuildRequest(
   end: number,
   images: ReadonlyMap<string, StoredImage> | undefined,
 ): ChatRequest {
-  const derived: LlmMessage[] = []
-  for (let index = 0; index < end; index += 1) {
-    const message = builtinMessageOf(events[index]!)
-    if (message !== undefined) derived.push(toLlmMessage(message))
-  }
-  const messages: LlmMessage[] = [...(snapshot.compacted ?? derived)]
+  const derived = deriveMessagesFromEvents(events.filter((event) => event.seq < end))
+  const messages: LlmMessage[] = derived.map(toLlmMessage)
   if (snapshot.injected.length > 0) {
     const injected: LlmMessage[] = snapshot.injected.map((content) => userMessage(content))
     const last = messages[messages.length - 1]
@@ -991,12 +923,35 @@ function rebuildRequest(
 }
 
 /**
+ * 校验一段日志里没有已删除的旧快照字段。
+ *
+ * 旧格式把压缩后的历史写在 `request/snapshot` 的嵌套字段 `snapshot.compacted`
+ * 上；当前格式从 record 折叠历史，这个字段不再存在。它只作为回放的入口检查：
+ * 非持久化来源（内存 record、fork 前缀、导出后回放）也走 `replayRequests()`，
+ * 命中就报错，不忽略、不迁移。持久化层的格式版本门由 session 包负责。
+ * @param events - 要回放的事件。
+ */
+export function assertSnapshotFormat(events: readonly RecordEvent[]): void {
+  for (const event of events) {
+    if (event.type !== 'request/snapshot') continue
+    const snapshot = (event.data as { snapshot?: unknown }).snapshot
+    if (snapshot === null || typeof snapshot !== 'object' || Array.isArray(snapshot)) continue
+    if (!Object.hasOwn(snapshot, 'compacted')) continue
+    throw new Error(
+      `request/snapshot at seq ${event.seq} carries the removed snapshot.compacted field; `
+        + 'this build derives history from the record and does not replay the old snapshot shape',
+    )
+  }
+}
+
+/**
  * 从 record 事件里重建每一步的请求。
  *
- * 按事件顺序扫一遍：`request/snapshot` 写了内容的就用它，并核对它与 hash 一致；
- * 省略内容的沿用上一条快照，并核对 hash 与上一条相同；`request/header` 提供
- * 每一步的路由与生成参数。任一核对失败说明日志被改过或写入端与重放端不是同一
- * 套 canonical 规则，直接报错而不是给出可疑请求。
+ * 入口先做 {@link assertSnapshotFormat}：旧快照形状直接报错。之后按事件顺序扫
+ * 一遍：`request/snapshot` 写了内容的就用它，并核对它与 hash 一致；省略内容的
+ * 沿用上一条快照，并核对 hash 与上一条相同；`request/header` 提供每一步的路由
+ * 与生成参数；历史由 `deriveMessagesFromEvents` 折叠。任一核对失败说明日志被
+ * 改过或写入端与重放端不是同一套 canonical 规则，直接报错而不是给出可疑请求。
  * @param events - 一段 record 事件，按 seq 顺序；通常来自 `record.events()`。
  * @param options - 可选的图片字节映射；给出时把 user 图片还原成实发内容。
  * @returns 每一步的步号、hash、快照与重建出的请求，顺序与日志一致。
@@ -1005,6 +960,7 @@ export function replayRequests(
   events: readonly RecordEvent[],
   options: ReplayRequestOptions = {},
 ): readonly ReplayedRequest[] {
+  assertSnapshotFormat(events)
   const replayed: ReplayedRequest[] = []
   let header: RequestHeader | undefined
   let previous: { readonly hash: string; readonly snapshot: RequestSnapshot } | undefined
@@ -1048,7 +1004,7 @@ export function replayRequests(
       step: data.step,
       hash: data.hash,
       snapshot,
-      request: rebuildRequest(header, snapshot, events, index, options.images),
+      request: rebuildRequest(header, snapshot, events, event.seq, options.images),
     })
   }
   return replayed

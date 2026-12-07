@@ -18,9 +18,9 @@ import { join } from 'node:path'
 import { Context } from 'cordis'
 import AgentRegistry from '@new-harness/agent'
 import RecordStore from '@new-harness/record'
-import type { RecordId } from '@new-harness/record'
+import type { Record as RecordLog, RecordId } from '@new-harness/record'
 import LlmRegistry from '@new-harness/llm'
-import type { ChatRequest, LlmMessage, StreamEvent } from '@new-harness/llm'
+import type { ChatRequest, StreamEvent } from '@new-harness/llm'
 import ContextRegistry from '@new-harness/context'
 import ToolRegistry from '@new-harness/tools'
 import { AgentLoop, replayRequests } from '@new-harness/loop'
@@ -152,7 +152,33 @@ function scenarioOf(seed: number): Scenario {
     else turns.push({ kind: 'text', text: `长文本 ${seed}-${index} `.repeat(4) })
   }
   if (seed % 2 === 0) turns.push({ kind: 'failBuild' })
+  // 压缩形态要够两轮：替换事件写在第一轮结束之后，第二轮请求才会折叠到它。
+  if (seed % 3 === 0 && turns.length < 2) turns.push({ kind: 'text', text: `after compact ${seed}` })
   return { seed, turns, compact: seed % 3 === 0 }
+}
+
+/**
+ * 把已有可见历史写成一条检查点替换事件。
+ *
+ * 真实会话里压缩包写的就是这种事件（`replace` 覆盖从 seq 0 到上一条已闭合轮的
+ * 末尾）；这里直接写进 record，用来验证请求组装与 `replayRequests()` 折叠到同
+ * 一个替换视图。
+ * @param record - 目标 record。
+ * @param route - 摘要路由，只写进事件身份。
+ */
+function appendCheckpoint(record: RecordLog, route: { readonly provider: string; readonly model: string }): void {
+  const events = record.events()
+  const endSeq = events.at(-1)!.seq
+  record.append('compaction/checkpoint', {
+    replace: { startSeq: 0, endSeq, message: { role: 'user', content: '[上下文检查点] 早前历史已压缩' } },
+    trigger: 'pressure',
+    turn: 1,
+    step: 1,
+    provider: route.provider,
+    model: route.model,
+    historyBeforeTokens: 0,
+    historyAfterTokens: 0,
+  })
 }
 
 /** 一条会话用到的图片引用。 */
@@ -253,15 +279,6 @@ test('replay 性质：30 条随机会话的请求可深等重建，失败步只�
         record: app.recordId,
         route: { provider: ROUTE.provider, model: ROUTE.model },
         mode: REACT_MODE,
-        ...(scenario.compact
-          ? {
-            compact: (messages: readonly LlmMessage[]) => messages.map((message, index) =>
-              index < messages.length - 2 && typeof message.content === 'string'
-                ? { ...message, content: `[old ${index}]` }
-                : message,
-            ),
-          }
-          : {}),
       }
       const handle = await app.ctx.agents.create({ driver: binding })
       try {
@@ -277,6 +294,14 @@ test('replay 性质：30 条随机会话的请求可深等重建，失败步只�
             handle.send({ content: input.content })
             await assert.rejects(handle.whenIdle(), /duplicate tool schema/, `seed ${seed}`)
             continue
+          }
+          // 压缩形态：第一卷结束后写一条替换事件，把已有可见历史压成一条检查点。
+          // 真实压缩包写的就是这种事件；之后的请求与回放都必须折叠到同一个视图。
+          if (scenario.compact && index === 1) {
+            const record = app.ctx.records.get(app.recordId)
+            assert.ok(record !== undefined)
+            appendCheckpoint(record, ROUTE)
+            sawCompact = true
           }
           sawImage ||= turns[index]!.sawImage
           sawFile ||= turns[index]!.sawFile
@@ -303,7 +328,6 @@ test('replay 性质：30 条随机会话的请求可深等重建，失败步只�
       const hasFail = scenario.turns.some((turn) => turn.kind === 'failBuild')
       if (hasFail) assert.equal(report.notSent.length, 1, `seed ${seed}: notSent`)
       else assert.equal(report.notSent.length, 0, `seed ${seed}: unexpected notSent`)
-      sawCompact ||= scenario.compact
     } finally {
       await app.ctx.fiber.dispose()
       await rm(app.home, { recursive: true, force: true })

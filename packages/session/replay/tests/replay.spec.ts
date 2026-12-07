@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import type { RecordEvent } from '@new-harness/record'
 import { requestSnapshotHash } from '@new-harness/loop'
 import type { RequestSnapshot } from '@new-harness/loop'
+import { SESSION_FORMAT_VERSION } from '@new-harness/session-persistence-jsonl'
 import { buildReplay, renderReplay, verifySession } from '../src/index.ts'
 
 /**
@@ -290,7 +291,7 @@ test('8) verifySession 读真实 JSONL 文件，结果与纯函数一致', async
   const events = twoTurnSession()
   const header = {
     format: 'new-harness.session',
-    version: 2,
+    version: SESSION_FORMAT_VERSION,
     recordId: 'replay-demo',
     meta: {},
   }

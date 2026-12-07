@@ -12,20 +12,23 @@
  * feedback 要 sessionId，schedule 要已创建的 agent，goal 要 home；因此它们由
  * `createHarness` 在开会话、建 agent 之后单独挂。
  *
- * 压缩是“值”不是挂载：`compaction` 行把算好的函数放进 `state.compact`，入口在
- * 建 agent 时作为 driver 的 `compact` 传下去。
+ * 压缩是服务：`compaction` 行挂 `ctx.compaction`，把历史折叠与消息渲染注入成
+ * record 的 `deriveMessageEntries()` 与 loop 的 `toLlmMessage()`，再把 loop 的
+ * 两个请求前事件桥接到 `compact()`；自动压缩因此只在一步真正发请求前发生。
  *
  * @module @new-harness/bundle-host
  */
 
 import type { BaseComposeInput, SessionComposeInput } from '@new-harness/bundle-core'
-import { compactMessages } from '@new-harness/compaction-basic'
-import { createSummarizingCompactor } from '@new-harness/compaction-summary'
+import { COMPACTION_CONFIG_SCHEMA, Compaction, DEFAULT_HISTORY_BUDGET_TOKENS } from '@new-harness/compaction'
+import type { CompactionConfig } from '@new-harness/compaction'
 import { formatInstructions, loadInstructions } from '@new-harness/agent-instructions'
 import { mountEnvironmentContext } from '@new-harness/environment-context'
 import { mountFeedbackTool } from '@new-harness/feedback'
 import { mountGoalTools } from '@new-harness/goal'
+import { toLlmMessage } from '@new-harness/loop'
 import { PluginHost } from '@new-harness/plugin'
+import { deriveMessageEntries } from '@new-harness/record'
 import type { ProfileBundle, RowMount } from '@new-harness/profile'
 import { mountScheduleTools } from '@new-harness/schedule'
 import { watchAutoTitle } from '@new-harness/session-title'
@@ -38,7 +41,6 @@ import { TeamTools } from '@new-harness/tool-team'
 /** 默认 system prompt；显式选项缺席时使用。 */
 const DEFAULT_SYSTEM_PROMPT = [
   'You are a coding agent running inside new-harness.',
-  'Use the provided tools to inspect and edit files.',
   'Keep answers short; show what you changed and any command output that matters.',
 ].join(' ')
 
@@ -60,16 +62,6 @@ const TELEMETRY_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze
 const SYSTEM_PROMPT_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
   type: 'object',
   properties: Object.freeze({ text: Object.freeze({ type: 'string', minLength: 1 }) }),
-  additionalProperties: false,
-})
-
-/** `compaction` 行的 config schema；与 `profile` 能力行的同名配置同形。 */
-const COMPACTION_CONFIG_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
-  type: 'object',
-  properties: Object.freeze({
-    strategy: Object.freeze({ enum: Object.freeze(['basic', 'summary']) }),
-    maxHistoryChars: Object.freeze({ type: 'integer', minimum: 0 }),
-  }),
   additionalProperties: false,
 })
 
@@ -101,35 +93,6 @@ function rowText(
   const text = config?.text
   if (typeof text === 'string' && text !== '') return text
   return fallback
-}
-
-/**
- * 读 `compaction` 行的策略：行 config 优先，没写时回落到入口选项。
- * @param config - 行配置里的 `strategy`。
- * @param fallback - 入口选项的 `compaction`。
- * @returns `'basic'` / `'summary'`；都没指定时为 undefined（驱动用缺省）。
- */
-function rowStrategy(
-  config: Readonly<Record<string, unknown>> | undefined,
-  fallback: 'basic' | 'summary' | undefined,
-): 'basic' | 'summary' | undefined {
-  const strategy = config?.strategy
-  return strategy === 'basic' || strategy === 'summary' ? strategy : fallback
-}
-
-/**
- * 读 `compaction` 行的字符预算：行 config 优先，没写时回落到入口选项。
- * @param config - 行配置里的 `maxHistoryChars`。
- * @param fallback - 入口选项的 `maxHistoryChars`。
- * @returns 非负整数预算；都没指定时为缺省 24_000。
- */
-function rowBudget(
-  config: Readonly<Record<string, unknown>> | undefined,
-  fallback: number | undefined,
-): number {
-  const budget = config?.maxHistoryChars
-  if (typeof budget === 'number' && Number.isInteger(budget) && budget >= 0) return budget
-  return fallback ?? 24_000
 }
 
 /**
@@ -229,16 +192,46 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
   },
   {
     id: 'compaction',
+    // 行自己的缺省配置来自压缩包导出的那一个常量：profile 的缺省行镜像同一个
+    // 常量，只用于展示与 `rows[]` 文档，真正挂进服务的是这一份。`compose` 的
+    // config 整行替换，所以只写 `contextWindow` 的部署会失去这条预算缺省——那时
+    // 按窗口公式走。
+    config: Object.freeze({ historyBudgetTokens: DEFAULT_HISTORY_BUDGET_TOKENS }),
     configSchema: COMPACTION_CONFIG_SCHEMA,
-    mount: (ctx, input, config) => {
-      const maxHistoryChars = rowBudget(config, input.options.maxHistoryChars)
-      input.state.compact = rowStrategy(config, input.options.compaction) === 'summary'
-        ? createSummarizingCompactor({
-          llm: ctx.llm,
-          route: input.state.route,
-          maxChars: maxHistoryChars,
+    mount: (ctx, _input, config) => {
+      const compaction = new Compaction(ctx, config as CompactionConfig | undefined, {
+        deriveEntries: deriveMessageEntries,
+        renderMessage: toLlmMessage,
+      })
+      // 自动路径只有两个入口，都在一步真正组装请求之前：
+      // - `loop/before-step`：按 token 预算判断压力，必要时写检查点；
+      // - `loop/context-overflow`：溢出时再救一次，返回 true 表示已释放空间，
+      //   loop 才会重建请求重试。
+      ctx.on('loop/before-step', async (payload) => {
+        await compaction.compact(payload.record, {
+          trigger: 'pressure',
+          route: payload.route,
+          ...(payload.controls === undefined ? {} : { controls: payload.controls }),
+          turn: payload.turn,
+          step: payload.step,
+          signal: payload.signal,
         })
-        : (messages) => compactMessages(messages, { maxChars: maxHistoryChars })
+      })
+      ctx.on('loop/context-overflow', async (payload) => {
+        const outcome = await compaction.compact(payload.record, {
+          trigger: 'overflow',
+          route: payload.route,
+          ...(payload.controls === undefined ? {} : { controls: payload.controls }),
+          turn: payload.turn,
+          step: payload.step,
+          signal: payload.signal,
+        })
+        // 两种结果都算「已经释放空间」：写了检查点；或者只修剪了大 tool 结果、
+        // 压力已回落到阈值以下（服务因此不再付费摘要）。其余结果返回 false，让
+        // loop 走稳定文本收尾。
+        return outcome.outcome === 'applied'
+          || (outcome.outcome === 'nothing' && outcome.reason === 'pruned-enough')
+      })
     },
   },
 ])

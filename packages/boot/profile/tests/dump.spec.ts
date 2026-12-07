@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { KNOWN_ROW_IDS, PROFILE_ENTRIES, dumpConfig, dumpConfigSchema, loadProfile, resolveComposeRows } from '../src/index.ts'
 import type { ProfileBundle, ResolvedProfile, RowMount } from '../src/index.ts'
+import { COMPACTION_CONFIG_SCHEMA } from '@new-harness/compaction'
 
 /**
  * 造一个只关心 id 与 config 的假行。
@@ -178,8 +179,9 @@ test('3) dumpConfigSchema 给每个行 id 一个分支，config 用行自己的 
   )
   assert.equal(sandbox?.properties?.config?.properties?.deny?.items?.type, 'string')
   const compaction = branchOf(rows.oneOf, 'compaction')
-  assert.deepEqual(compaction?.properties?.config?.properties?.strategy?.enum, ['basic', 'summary'])
-  assert.equal(compaction?.properties?.config?.properties?.maxHistoryChars?.type, 'integer')
+  // catalog 直接用压缩包导出的那一份 schema：与 bundle/host 的 `configSchema`
+  // 是同一个对象来源，字段不会两处漂移。
+  assert.deepEqual(compaction?.properties?.config, COMPACTION_CONFIG_SCHEMA)
   // route 行的生成参数（含 stop）在 schema 里可写。
   const route = branchOf(rows.oneOf, 'route')
   assert.equal(route?.properties?.config?.properties?.stop?.type, 'array')

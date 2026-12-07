@@ -1,5 +1,5 @@
 ---
-description: "The `RecordStore` service behind `ctx.records`: live append-only record logs, validated lossless-JSON events, per-type model-message projections that keep content blocks (text, assistant reasoning, image/file references), plus forks."
+description: "The `RecordStore` service behind `ctx.records`: live append-only record logs, validated lossless-JSON events, model-history derivation that folds replacement spans and keeps content blocks (text, assistant reasoning, image/file references), plus forks."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/record` provides `ctx.records` — a `RecordStore` service that owns live `Record`s and one projection table shared by all of them. A record is an append-only log of validated, immutable events with dense `seq`; each event's payload is deep-copied and frozen, so nothing a caller does afterwards can rewrite committed history. The same log derives model-visible messages through per-type projections and forks into an independent child that copies a prefix. A `user/message` event may also carry content blocks, which the projection keeps: a user turn that includes an image or a file hands that attachment to derived history instead of a flattened caption. Image blocks store an `ImageAttachmentRef` and file blocks a `FileAttachmentRef`, never base64 or file bytes: `appendUserMessage()` accepts only an already-stored reference (an inline image is rejected before anything is committed) and validates file references (there is no file byte form). The package stores nothing outside memory and knows nothing about agents, loops, or providers. Mounting the service registers `ctx.records` and creates no record.
+`@new-harness/record` provides `ctx.records` — a `RecordStore` service that owns live `Record`s. A record is an append-only log of validated, immutable events with dense `seq`; each event's payload is deep-copied and frozen, so nothing a caller does afterwards can rewrite committed history. The same log derives model-visible messages by folding replacement spans: a `compaction/prune` or `compaction/checkpoint` event replaces a `[startSeq, endSeq]` span with one message, which is the only way events leave derived history while staying in the log. A record also forks into an independent child that copies a prefix. A `user/message` event may also carry content blocks, which derivation keeps: a user turn that includes an image or a file hands that attachment to derived history instead of a flattened caption. Image blocks store an `ImageAttachmentRef` and file blocks a `FileAttachmentRef`, never base64 or file bytes: `appendUserMessage()` accepts only an already-stored reference (an inline image is rejected before anything is committed) and validates file references (there is no file byte form). The package stores nothing outside memory and knows nothing about agents, loops, or providers. Mounting the service registers `ctx.records` and creates no record.
 
 ## Table of Contents
 
@@ -63,7 +63,7 @@ record.events()     // readonly RecordEvent[], frozen, in seq order
 
 `append()` returns the committed `RecordEvent` and assigns `seq` densely from 0, plus one `time` epoch-millisecond timestamp. The payload must round-trip through JSON losslessly: `bigint`, functions, symbols, `undefined` values, non-finite numbers, cycles, sparse array holes, and non-plain objects (`Date`, `Map`, class instances) are rejected with `record event data is not lossless JSON at <path>: <reason>`, and a rejected payload commits nothing.
 
-Besides the three message events, the loop writes durable lifecycle events: `turn/start { input, source? }`, `turn/end { steps, outcome }`, `step/start { index }`, `step/end { index, toolCalls }`, `tool/call { callId, name }`, `request/header { step, provider, model, tools?, estimatedInputTokens?, contextWindow?, estimate? }`, and `assistant/attempt { step, attempt, provider, model, outcome, error?, usage?, firstTokenMs?, durationMs? }`. One `assistant/attempt` event is written per **real provider call** — successes included — and `provider` / `model` are the route that attempt actually hit, so after a fallback they differ from the step's `request/header`; `attempt` is the 1-based position in the whole call chain, `outcome` is `completed` / `failed` / `cancelled`, `usage` is what the provider reported, and `error` is the flat `<CODE>: <message>` text for failed or cancelled attempts. `durationMs` is the integer number of milliseconds from the start of that attempt to its terminal event; `firstTokenMs` is the integer number of milliseconds from that start to the first non-terminal event and is omitted when the attempt produced no event at all. An attempt whose provider was never built writes no event. That attempt event is the only place token usage is recorded: `assistant/message` carries content, tool calls and blocks, never `usage`. `request/header.tools` lists the tool names that step advertised to the model, in schema order, and is omitted when the step sent no tools. The header also carries that step's input estimate: `estimatedInputTokens` is its total, `estimate` splits it into `text` / `files` / `tools` / `images` / `unknownImages` / `total` (the four counted parts sum to `total`, and `unknownImages` counts images no image estimate covered), and `contextWindow` is the window the estimate is measured against — written only when the model capability declares one. All three are optional and the record stores them as plain numbers: a header appended without them keeps its old shape, and none of them change what the model sees. Lifecycle events carry the step index only — there is no composition `phase` or `node` field; extra fields in an old log are not read. These events are logged but not projected into model history, so replay can reconstruct turn/step boundaries and each step's model route and tool surface without changing what the model sees.
+Besides the three message events, the loop writes durable lifecycle events: `turn/start { input, source? }`, `turn/end { steps, outcome }`, `step/start { index }`, `step/end { index, toolCalls }`, `tool/call { callId, name }`, `request/header { step, provider, model, tools?, estimatedInputTokens?, contextWindow?, estimate? }`, and `assistant/attempt { step, attempt, provider, model, outcome, error?, errorDetail?, usage?, firstTokenMs?, durationMs? }`. One `assistant/attempt` event is written per **real provider call** — successes included — and `provider` / `model` are the route that attempt actually hit, so after a fallback they differ from the step's `request/header`; `attempt` is the 1-based position in the whole call chain, `outcome` is `completed` / `failed` / `cancelled`, `usage` is what the provider reported, `error` is the flat `<CODE>: <message>` text for failed or cancelled attempts, and `errorDetail` is the provider's original text. `errorDetail` is log-only: it is not projected, not estimated, and a client reads `error` only, so a terminal `CONTEXT_WINDOW` failure keeps the stable `CODE: TEXT` in `error` and the raw provider text in `errorDetail`. `durationMs` is the integer number of milliseconds from the start of that attempt to its terminal event; `firstTokenMs` is the integer number of milliseconds from that start to the first non-terminal event and is omitted when the attempt produced no event at all. An attempt whose provider was never built writes no event. That attempt event is the only place token usage is recorded: `assistant/message` carries content, tool calls and blocks, never `usage`. `request/header.tools` lists the tool names that step advertised to the model, in schema order, and is omitted when the step sent no tools. The header also carries that step's input estimate: `estimatedInputTokens` is its total, `estimate` splits it into `text` / `files` / `tools` / `images` / `unknownImages` / `total` (the four counted parts sum to `total`, and `unknownImages` counts images no image estimate covered), and `contextWindow` is the window the estimate is measured against — written only when the model capability declares one. All three are optional and the record stores them as plain numbers: a header appended without them keeps its old shape, and none of them change what the model sees. Lifecycle events carry the step index only — there is no composition `phase` or `node` field; extra fields in an old log are not read. These events are logged but not projected into model history, so replay can reconstruct turn/step boundaries and each step's model route and tool surface without changing what the model sees.
 
 The job registry writes two background-task lifecycle events: `job/start { id, kind, label, startedAt, tool? }` and `job/end { id, status, exitCode?, endedAt, detail? }`, where `status` is `completed`, `killed` or `failed`. A start without a matching end means the settlement was never recorded (the process exited before the job finished): readers must keep that interval as **incomplete history**, not infer completion or failure and never replay it. Per-chunk output never enters the record — the output ring lives only in the host process.
 
@@ -80,13 +80,31 @@ const messages: readonly Message[] = record.deriveMessages()
 //  { role: 'tool', callId: 'call-1', content: 'ok' }]
 ```
 
-Three event types have a built-in projection; every other type stays in the log and out of history until a projection is registered for it.
+Three event types derive a message; every other type stays in the log and out of history. A replacement event is the one other way the visible history changes: it hides a span and puts its own message at the span start.
 
 | Event type | Derived message |
 |---|---|
 | `user/message` (with optional `blocks`) | `{ role: 'user', content }`, plus `blocks` when the event carries any |
 | `assistant/message` (with optional `blocks`) | `{ role: 'assistant', content }`, plus `toolCalls` and `blocks` when the event carries them |
 | `tool/result` (with optional `blocks`) | `{ role: 'tool', callId, content }`, plus `isError: true` and `blocks` when the event has them |
+
+Derivation and replay share one fold: `deriveMessagesFromEvents(events)` returns the `Message[]`, and `deriveMessageEntries(events)` returns `{ message, seq }` pairs where `seq` is the position the message anchors to — the event's own seq for a message event, the span start for a replacement. `Record.deriveMessages()` delegates to the same function.
+
+The fold takes a **seq-dense prefix starting at 0**: `events[i].seq === i` for every event, otherwise it throws `deriveMessageEntries needs events that form a dense prefix starting at seq 0; events[i] has seq n`. A slice that does not start at seq 0 is rejected instead of being renumbered, because a replacement's `endSeq` only means something in the original numbering.
+
+A replacement is an ordinary event whose payload carries `replace: { startSeq, endSeq, message }`, and `replace` is only legal on the event types in `REPLACEMENT_EVENT_TYPES` (`compaction/prune` and `compaction/checkpoint`; the compaction package declares their payloads). The fold guarantees replacement spans are honest:
+
+| Rule | Behavior |
+|---|---|
+| Output position | The replacement message appears at `startSeq`, and its entry's `seq` is `startSeq`; the event at that position derives no message of its own. |
+| Hidden span | Events with `startSeq < seq <= endSeq` derive no message. |
+| Absorption | When a later replacement's `[startSeq, endSeq]` contains an earlier replacement's span, the earlier one does not appear. The reverse direction (an earlier wide span containing a later narrow one) is not absorption. |
+| Disjointness | Effective spans must not intersect; an intersection throws `replacement events at seq A and seq B have intersecting spans [a..b] and [c..d]`. |
+| Span bounds | `startSeq <= endSeq` and `endSeq < the replacement event's own seq`. |
+| Message shape | Checked against the `Message` union: a `tool` message needs `callId`, a `user` message must not carry `toolCalls`, an `assistant` message may carry `toolCalls`. |
+| No pairing check | The fold never pairs tool calls with results; pairing is a writer invariant, and the fold only keeps spans honest. |
+
+`append()` enforces the whitelist and the span/message shape before writing, so a replacement that fails them never enters the log. Intersecting effective spans are a fold error, not an append error: two honest replacements can still contradict each other, and the fold reports that instead of guessing which one wins.
 
 A `user/message` event may carry `blocks` next to `content`: the event's `content` is the flattened text (what titles, search, and old readers use), and `blocks` keeps the ordered pieces so an image or a file survives derivation. Each block is `{ type: 'text', text }`, `{ type: 'image', attachment }`, or `{ type: 'file', attachment }`, where `attachment` is an `ImageAttachmentRef` / `FileAttachmentRef` from `@new-harness/attachment`; the event stores a reference, never base64 or file bytes. Images have no inline write path: store the bytes with `ctx.attachments.put()` first and pass the resulting reference to `appendUserMessage()`. Files likewise accept only a complete reference produced by `ctx.attachments.putFile()`, never a half-filled one:
 
@@ -111,15 +129,7 @@ Passing an inline image to the synchronous `append()` throws and names `appendUs
 
 An `assistant/message` may also carry reasoning blocks in `blocks`: `{ type: 'reasoning', text, signature? }` holds the reasoning text a model produced before its reply (Anthropic thinking / OpenAI-compatible `reasoning_content`). Reasoning blocks are valid only on `assistant/message`; `user/message` and `tool/result` reject them, `text` must be non-empty, and `signature`, when present, must be non-empty. Derivation keeps them in event order so assistant history can replay them.
 
-### Override a projection
-
-```text
-const off = ctx.records.registerProjection('user/message', () => undefined)
-record.deriveMessages() // the user event no longer reaches history
-off()                   // restores the previous projection
-```
-
-`registerProjection()` stores the projection on the store, so the override applies to every record of that store, including events committed before the call. Returning `undefined` drops the event from history; returning a `Message` replaces the built-in shape. The returned disposer restores the previous projection only if the current registration is still the one it installed.
+### Declare an event type
 
 A new event type is added by declaration merging against `@new-harness/record/types`, the exported subpath that owns `RecordEventMap`; `tests/record.spec.ts` does exactly this for `test/note`:
 
@@ -131,7 +141,24 @@ declare module '@new-harness/record/types' {
 }
 ```
 
-Once declared, the type works with `append()`, `events()`, and `registerProjection()`; it still needs a projection to reach derived history.
+Once declared, the type works with `append()` and `events()`. It derives no message unless it is one of the three message events; a replacement-carrying type must also appear in `REPLACEMENT_EVENT_TYPES`. The compaction package declares `compaction/prune`, `compaction/checkpoint` and `compaction/failed` this way, and only the first two are on the whitelist.
+
+### Replace a span of history
+
+A replacement event is an ordinary log event whose payload carries `replace`. Appending one does not delete anything: the events inside the span stay in `events()` and in the persisted log, and only the derived history changes.
+
+```text
+record.append('compaction/checkpoint', {
+  replace: { startSeq: 0, endSeq: 9, message: { role: 'user', content: '<checkpoint>' } },
+  trigger: 'pressure', turn: 1, step: 3, provider: 'p', model: 'm',
+  historyBeforeTokens: 4200, historyAfterTokens: 300,
+})
+
+deriveMessageEntries(record.events())[0]  // { message: <checkpoint>, seq: 0 }
+record.eventAt(5)                         // the replaced event is still in the log
+```
+
+Derivation recomputes the visible history from the whole log on every call, so a fork, a restart, or a re-read derives the same view from the same events. A later replacement that covers the whole earlier span absorbs it; one that only partially intersects it makes the fold throw instead of silently choosing a prefix.
 
 ### Fork a record
 
@@ -176,13 +203,15 @@ This section explains how the package realizes the behavior above; the observabl
 
 ### Design concept
 
-Three files, three jobs: the store owns the registry and the single projection table, a record owns one append-only log, and `types.ts` owns the vocabulary. The split follows the two things that must stay uncoupled — what is committed (immutable, densely numbered) and what a model may see (derived, overridable). Deriving is a pure read over committed state: the package never builds a request and never contacts a provider.
+Three files, three jobs: the store owns the registry, a record owns one append-only log, and `types.ts` owns the vocabulary. The split follows the two things that must stay uncoupled — what is committed (immutable, densely numbered) and what a model may see (derived by folding replacement spans). Deriving is a pure read over committed state: the package never builds a request and never contacts a provider.
 
 ### Commit path
 
 ```text
 append(type, data)
   -> snapshot(data): deep copy + freeze + reject anything JSON cannot round-trip
+  -> assertMessageEventData(type, data): the three message events' current shape
+  -> replacementOf(type, data, log.length): whitelist + span bounds + message shape
   -> push Object.freeze({ seq: log.length, time: Date.now(), type, data })
   -> store.publishAppend(record, event)  ->  ctx.emit('record/append', record, event)
   -> return the frozen event
@@ -194,13 +223,18 @@ Every rejection happens before the push, so a failed append leaves `seq` untouch
 
 ```text
 deriveMessages()
-  -> for each committed event in seq order:
-       projection = store.projectionFor(event.type) ?? builtinMessage
-       push projection(event) when it returns a message
-  -> return Object.freeze(messages)
+  -> deriveMessagesFromEvents(this.log)
+       -> require events[i].seq === i (a dense prefix from 0), otherwise throw
+       -> read every replace on REPLACEMENT_EVENT_TYPES:
+            drop a replacement whose span a later replacement contains (absorption)
+            throw when two effective spans intersect
+       -> walk seq 0..n-1:
+            a replacement's startSeq emits its message and skips to endSeq + 1
+            otherwise the three message events emit their built-in message
+       -> freeze entries / messages
 ```
 
-Projections are resolved at derivation time and are not captured per event, so registering, replacing, or removing one changes how every existing event of that type derives. The log always stays a complete record of what happened.
+The fold is the only derivation path: `Record.deriveMessages()`, `deriveMessagesFromEvents()` and `deriveMessageEntries()` all read the same function, so replay and a forward request can never diverge on which events are visible. The log always stays a complete record of what happened.
 
 ### Invariants
 
@@ -209,7 +243,7 @@ Projections are resolved at derivation time and are not captured per event, so r
 - A rejected payload never commits and never publishes.
 - Every returned collection is a fresh frozen array; an earlier `events()` or `deriveMessages()` snapshot does not change when the log grows.
 - A fork copies the log array; it never shares it, so appending to a child cannot reach the parent.
-- The projection table is per store, shared by every record of that store.
+- A visible replacement span is honest: `startSeq <= endSeq < the event's own seq`, message shape is a `Message`, and effective spans never intersect.
 
 ### Errors and messages
 
@@ -220,6 +254,10 @@ The package declares no error codes. Every rejection is a plain `Error` with a f
 | payload is not lossless JSON | `record event data is not lossless JSON at <path>: <reason>` |
 | `fork()` with a boundary outside the committed log | `fork boundary <boundary> is outside the committed log` |
 | `create()` with an id already in the registry | `record "<id>" already exists` |
+| `replace` on a type outside the whitelist | `record event type "<type>" must not carry replace; only compaction/prune, compaction/checkpoint may rewrite history` |
+| replacement span out of contract | `record <type> replace.endSeq <n> must be less than the replacement event seq <seq>`, plus the `replace.startSeq`/`replace.endSeq` integer and ordering variants |
+| fold input is not a dense prefix from 0 | `deriveMessageEntries needs events that form a dense prefix starting at seq 0; events[<i>] has seq <n>` |
+| effective replacement spans intersect | `replacement events at seq A and seq B have intersecting spans [a..b] and [c..d]` |
 
 The `<reason>` after the JSON path is one of `non-finite number`, `unsupported bigint`, `unsupported function`, `unsupported symbol`, `cycle`, `sparse array hole`, `non-plain object`, or `undefined value`. The path is a dotted path rooted at `data`, such as `data.toolCalls[0].arguments`.
 
@@ -227,10 +265,10 @@ The `<reason>` after the JSON path is one of `non-finite number`, `unsupported b
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | `RecordStore` service: `create`, `get`, `list`, `remove`, the projection table, `spawn` for forks, the optional `attachments()` accessor, `publishAppend`, the `ctx.records` augmentation, default export |
-| [`src/record.ts`](src/record.ts) | `Record`: append validation (inline-image refusal), `appendUserMessage()` normalization, derived history, `fork`, and the `record/append` event declaration |
-| [`src/types.ts`](src/types.ts) | `RecordId`, `RecordSeq`, `CallId`, `AssistantToolCall`, `MessageImageBlock`, `MessageFileBlock`, `MessageBlock`, `UserMessageImageInput`, `UserMessageFileInput`, `UserMessageBlockInput`, `UserMessageInput`, `Message`, `RecordEventMap`, `RecordEventType`, `RecordEvent`, `MessageProjection`, `RecordMeta` |
-| [`tests/record.spec.ts`](tests/record.spec.ts) | The behavior contracts: commit, rejection, detachment, derivation (including attachment-backed user content blocks), overrides, dangling-tool-call repair, forks, registry, events, and the lifecycle header |
+| [`src/index.ts`](src/index.ts) | `RecordStore` service: `create`, `get`, `list`, `remove`, `spawn` for forks, the optional `attachments()` accessor, `publishAppend`, the `ctx.records` augmentation, default export |
+| [`src/record.ts`](src/record.ts) | `Record`: append validation (inline-image refusal, replacement whitelist/span/message shape), `appendUserMessage()` normalization, `deriveMessageEntries` / `deriveMessagesFromEvents`, `fork`, and the `record/append` event declaration |
+| [`src/types.ts`](src/types.ts) | `RecordId`, `RecordSeq`, `CallId`, `AssistantToolCall`, `MessageImageBlock`, `MessageFileBlock`, `MessageBlock`, `UserMessageImageInput`, `UserMessageFileInput`, `UserMessageBlockInput`, `UserMessageInput`, `Message`, `RecordEventMap`, `RecordEventType`, `RecordEvent`, `ReplacementData`, `REPLACEMENT_EVENT_TYPES`, `RecordMeta` |
+| [`tests/record.spec.ts`](tests/record.spec.ts) | The behavior contracts: commit, rejection, detachment, derivation (including attachment-backed user content blocks), the replacement fold (C1-C7, C4b, C5), dangling-tool-call repair, forks, registry, events, and the lifecycle header |
 
 </details>
 
@@ -241,8 +279,8 @@ The `<reason>` after the JSON path is one of `non-finite number`, `unsupported b
 
 The package-level contract is enough for most consumers; read these when you need the mechanics underneath it.
 
-- [`src/record.ts`](src/record.ts) — the lossless-JSON snapshot validator, the three built-in projections, dangling-tool-call repair, and fork, in one file.
-- [`src/types.ts`](src/types.ts) — the vocabulary, including the extensible `RecordEventMap`.
+- [`src/record.ts`](src/record.ts) — the lossless-JSON snapshot validator, the replacement fold, the three built-in message shapes, dangling-tool-call repair, and fork, in one file.
+- [`src/types.ts`](src/types.ts) — the vocabulary, including the extensible `RecordEventMap` and the `REPLACEMENT_EVENT_TYPES` whitelist.
 - [`tests/record.spec.ts`](tests/record.spec.ts) — the behavior contracts; its `test/note` augmentation is the worked example of adding an event type.
 - [`../../agent/loop/src/index.ts`](../../agent/loop/src/index.ts) — the caller that maps derived messages onto `@new-harness/llm`'s message shape.
 
@@ -255,15 +293,15 @@ This package sits directly upstream of a model request but never builds one. `de
 
 ### What the model sees
 
-Potentially the derived array, and only through a caller. A derived `Message` carries `role` and `content`; a user message can also carry `blocks` (text plus stored image/file references), an assistant message can carry `toolCalls` (`callId`, `name`, `arguments`) and `blocks` (reasoning blocks plus image references), and a tool message carries `callId` plus an optional `isError`. The record adds no system prompt, no framing, no numbering, and no separator between messages: the derived array is exactly the projected events in `seq` order. Events without a projection are precisely the events a model cannot see.
+Potentially the derived array, and only through a caller. A derived `Message` carries `role` and `content`; a user message can also carry `blocks` (text plus stored image/file references), an assistant message can carry `toolCalls` (`callId`, `name`, `arguments`) and `blocks` (reasoning blocks plus image references), and a tool message carries `callId` plus an optional `isError`. The record adds no system prompt, no framing, no numbering, and no separator between messages: the derived array is exactly the folded events in `seq` order. An event with no built-in message shape is invisible to the model, and so is every event inside an effective replacement span.
 
 ### Token effect
 
-None produced or measured. The record does not count, estimate, truncate, or summarize; every committed event stays in memory, and every event with a projection reaches the derived array however long it is. The text that reaches the model is exactly the text that was committed.
+None produced or measured. The record does not count, estimate, truncate, or summarize; every committed event stays in memory, and every visible event reaches the derived array however long it is. The text that reaches the model is exactly the text that was committed or written by a replacement message.
 
 ### KV Cache effect
 
-Indirect. `deriveMessages()` recomputes from the log on every call and returns the same sequence for the same log and projection table, so a caller that appends only at the end hands the model a stable prefix. Registering or replacing a projection changes the prefix from the next call on. The package caches nothing and holds no prompt state.
+Indirect. `deriveMessages()` recomputes from the log on every call and returns the same sequence for the same log, so a caller that appends only at the end hands the model a stable prefix. Appending a replacement that covers a prefix changes the visible prefix from the next call on. The package caches nothing and holds no prompt state.
 
 <a id="known-limitations"></a>
 ## Known Limitations
@@ -271,10 +309,11 @@ Indirect. `deriveMessages()` recomputes from the log on every call and returns t
 These are current constraints of the contract, not a task backlog.
 
 - **In memory only.** No persistence, no file, no replay after a restart: a record lives as long as the store and the process.
-- **Validation is structural, not semantic.** Any plain object with the declared keys is accepted; a `tool/result` naming an unknown `callId` commits fine, and calls are never paired with results.
-- **No deletion.** Append-only: events stay in the log and in `events()`, and the log never shrinks.
-- **No per-record projections.** One table per store; a record cannot opt out of an override.
-- **New event types must be declared through the `/types` subpath.** `RecordEventMap` is declared in `src/types.ts`, which is exported as `@new-harness/record/types`; a declaration merge against the package root does not reach it, because the root only re-exports the interface.
+- **Validation is structural, not semantic.** Any plain object with the declared keys is accepted; a `tool/result` naming an unknown `callId` commits fine, and the fold never pairs calls with results. Pairing is a writer invariant.
+- **No deletion.** Append-only: events stay in the log and in `events()`, and the log never shrinks. A replacement only hides its span from derived history.
+- **A replacement span is checked when it folds.** `append()` rejects a bad span or message shape, but two honest replacements can still intersect; the fold then throws and names both event seqs instead of choosing a prefix.
+- **The fold needs the whole prefix from seq 0.** `deriveMessagesFromEvents()` rejects a slice that does not start at seq 0, because a replacement's `endSeq` is only meaningful in the original numbering.
+- **New event types must be declared through the `/types` subpath.** `RecordEventMap` is declared in `src/types.ts`, which is exported as `@new-harness/record/types`; a declaration merge against the package root does not reach it, because the root only re-exports the interface. A type that carries `replace` must also be listed in `REPLACEMENT_EVENT_TYPES`.
 - **Errors carry no code.** Callers must match message text, which is stable but not machine-readable.
 - **`time` is wall-clock.** Two events committed in the same millisecond share a timestamp; `seq` is the only ordering authority.
 - **Image blocks are attachment references.** The event stores no image bytes; inline base64 is not accepted at all (store the bytes through `ctx.attachments.put()` first), and reading them back needs an attachment provider.
@@ -289,10 +328,10 @@ These are current constraints of the contract, not a task backlog.
 <summary>Working context for maintainers — click to expand</summary>
 
 - `npm run check` — TypeScript plus the export JSDoc gate; `RecordStore`, `Record`, and every exported type carry JSDoc.
-- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's contracts cover commit, rejection, detachment, derivation, overrides, dangling-tool-call repair, forks, registry, events, and the lifecycle header.
+- `npm test` — node:test contracts under `packages/**/tests/*.spec.ts`; this package's contracts cover commit, rejection, detachment, derivation, the replacement fold (C1-C7, C4b, C5), dangling-tool-call repair, forks, registry, events, and the lifecycle header.
 - `package.json` exports `.` → `src/index.ts` and `./types` → `src/types.ts`; the root re-exports all types and the `Record` class, while the subpath is the declaration-merging target for `RecordEventMap`. `cordis`, `@new-harness/brand`, and `@new-harness/attachment` are peer dependencies.
 - The record is the repository's source of truth for model history: `@new-harness/llm` accepts an already-built `LlmMessage[]`, and the loop maps `deriveMessages()` output onto it. This package never imports the LLM package.
 
-The interesting design pressure here is that "what happened" and "what the model sees" are different questions. Keeping them in one log with a derived surface is what makes forks and projection overrides possible without rewriting committed history.
+The interesting design pressure here is that "what happened" and "what the model sees" are different questions. Keeping them in one log with a derived surface is what makes forks and replacement spans possible without rewriting committed history.
 
 </details>

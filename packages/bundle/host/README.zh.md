@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## Summary
 
-`@new-harness/bundle-host` 导出两串有序行。`rows` 挂不需要已打开会话的宿主集成：环境 hook（`Current time`、`Working directory`、平台）、`SubagentRuntime` 与本地 provider、`delegate` 工具、`team` 工具、本地遥测、`harness` system prompt section（显式 `systemPrompt` 或内置默认）、最近一层 `AGENTS.md` 链组成的第二个 section、`<home>/plugins` 插件包宿主，以及给 agent driver 用的历史压缩函数。`sessionRows` 挂只有入口开完会话、建完 agent 之后才存在的东西：会话标题（显式或自动派生）与 `feedback`、`schedule_create`、goal 工具。`profileBundle`（`{ id: "@new-harness/bundle-host", rows, sessionRows }`）把两串行一起包给 `loadBundles()`。
+`@new-harness/bundle-host` 导出两串有序行。`rows` 挂不需要已打开会话的宿主集成：环境 hook（`Current time`、`Working directory`、平台）、`SubagentRuntime` 与本地 provider、`delegate` 工具、`team` 工具、本地遥测、`harness` system prompt section（显式 `systemPrompt` 或内置默认）、最近一层 `AGENTS.md` 链组成的第二个 section、`<home>/plugins` 插件包宿主，以及 `ctx.compaction` 压缩服务。`sessionRows` 挂只有入口开完会话、建完 agent 之后才存在的东西：会话标题（显式或自动派生）与 `feedback`、`schedule_create`、goal 工具。`profileBundle`（`{ id: "@new-harness/bundle-host", rows, sessionRows }`）把两串行一起包给 `loadBundles()`。
 
 ## Table of Contents
 
@@ -48,9 +48,9 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 | `system-prompt` | `harness` context section（`systemPrompt` 或内置默认） | 总是开；正文走行 `config: { "text": "..." }` |
 | `project-instructions` | 最近一层 `AGENTS.md` 链作为 `project-instructions` section | `instructions: false` 或行 `config: { "enabled": false }` |
 | `plugins` | `<home>/plugins/*.mjs` 模块 | `plugins: false` 或行 `config: { "enabled": false }` |
-| `compaction` | `state.compact` 里的压缩函数（`basic` 裁剪或 `summary` 模型调用） | 总是开；压缩策略/预算走 `compaction`/`maxHistoryChars` 或行 `config: { "strategy", "maxHistoryChars" }` |
+| `compaction` | `ctx.compaction` 服务，接到 `loop/before-step`（压力）与 `loop/context-overflow`（一次恢复机会） | 总是开；配置走行 `config`（缺省 `DEFAULT_HISTORY_BUDGET_TOKENS`） |
 
-读 config 的行都声明了 `configSchema`：布尔行收 `{ "enabled"?: boolean }`（`telemetry` 的缺省是 `false`），`system-prompt` 收 `{ "text"?: string }`，`compaction` 收 `{ "strategy"?: "basic" | "summary", "maxHistoryChars"?: 整数 }`。行 config 压过对应选项，没写的字段回落到 `input.options`，所以不写 config 的 profile 行为与之前完全一致。`system-prompt` 的优先级是行 `config.text` → `options.systemPrompt` → 内置默认。
+读 config 的行都声明了 `configSchema`：布尔行收 `{ "enabled"?: boolean }`（`telemetry` 的缺省是 `false`），`system-prompt` 收 `{ "text"?: string }`，`compaction` 收 `@new-harness/compaction` 导出的 `COMPACTION_CONFIG_SCHEMA`（`boot/profile` 的 catalog 用同一个对象）。行 config 压过对应选项，没写的字段回落到 `input.options`，所以不写 config 的 profile 行为与之前一致。`system-prompt` 的优先级是行 `config.text` → `options.systemPrompt` → 内置默认。
 
 `sessionRows`、挂载顺序：
 
@@ -67,7 +67,7 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 
 与旧的单函数 `createHarness` 相比，host 批内顺序保留（`environment → subagents → delegate → team → telemetry → system-prompt → project-instructions → plugins → compaction`）。`environment`（旧位置在 agent 服务之前）与 `plugins`（旧位置在 web/sandbox/shell 之前）的相对位置变了，因为 bundle 固定按 core → tools → host 应用；这两行都不依赖先挂。
 
-压缩是“值”不是挂载：行把函数写进 `state.compact`，入口在建 agent 时作为 driver 的 `compact` 传下去。`basic` 用 `compactMessages` 裁剪；`summary` 用 `createSummarizingCompactor`，对旧前缀发一次模型请求，失败时回落到裁剪。它的行 config 与布尔行同一读法：`config.strategy` / `config.maxHistoryChars` 压过 `options.compaction` / `options.maxHistoryChars`，缺字段回落选项（预算缺省 24_000）。
+压缩是服务挂载：行构造 `new Compaction(ctx, config, { deriveEntries: deriveMessageEntries, renderMessage: toLlmMessage })`，请求组装、回放与服务共用一份折叠和一份渲染。自动压缩由行订阅的两个 loop 事件驱动：`loop/before-step` 以 `trigger: 'pressure'` 调 `compact()`；`loop/context-overflow` 以 `trigger: 'overflow'` 调一次。溢出监听方在两种「已释放空间」的结果下都返回 `true` 让 loop 重试本步：写了检查点（`applied`），以及只修剪了大 tool 结果、压力已回落到阈值以下（`nothing` / `pruned-enough`）。其余结果返回 `false`，loop 以稳定的上下文窗口文本结束本轮。行自带 config 缺省 `DEFAULT_HISTORY_BUDGET_TOKENS`（`32_000`，由 `@new-harness/compaction` 导出；`boot/profile` 的基线行镜像同一个常量）；`compose` 整行替换，所以写空 `{}` 等于让服务既无预算也无窗口（手动/溢出压缩以 `NO_CAPACITY` 失败）。
 
 自动标题尽力而为：监听 record 上第一条 `user/message`，派生单行标题并写会话元数据；显式给了 `title` 就完全跳过监听。
 
@@ -79,7 +79,7 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 - [`@new-harness/subagent`](../../agent/subagent/README.md)、[`@new-harness/tool-subagent`](../../agent/tool-subagent/README.md)、[`@new-harness/tool-team`](../../agent/tool-team/README.md)——委派层。
 - [`@new-harness/plugin`](../../plugin/plugin/README.md)——插件发现与生命周期。
 - [`@new-harness/session-title`](../../session/title/README.md)——自动标题派生。
-- [`@new-harness/compaction-basic`](../../compaction/basic/README.md) 与 [`@new-harness/compaction-summary`](../../compaction/summary/README.md)——两种压缩策略。
+- [`@new-harness/compaction`](../../compaction/compaction/README.md)——`ctx.compaction` 服务、检查点/修剪事件与配置 schema。
 
 ## Model Experience
 
@@ -106,4 +106,4 @@ await applyRows(ctx, sessionRows, { ...input, opened, agent })
 
 ## Dev Note
 
-行是按旧 `@new-harness/base` 的分支逐个搬出来的，压缩与默认 prompt 的文本随行一起搬走，base 不再持有 prompt 文本或压缩策略。`state.compact` 是唯一不是挂载的行产出，所以 `composeHarness()` 在建 agent 前会检查它在。
+行是按旧 `@new-harness/base` 的分支逐个搬出来的，base 不再持有 prompt 文本或压缩行。压缩行是唯一既挂服务又订阅 loop 事件的行；把这个桥放在这里而不是 loop 里，保住单向依赖（loop 从不 import compaction）。

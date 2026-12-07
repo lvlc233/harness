@@ -99,7 +99,7 @@ test('4) 写入的每行都是完整 JSON，header 带 record id', async () => {
   const header = JSON.parse(lines[0]!)
   assert.equal(header.format, 'new-harness.session')
   assert.equal(header.recordId, 's1')
-  assert.equal(header.version, 2)
+  assert.equal(header.version, 3)
   assert.equal(typeof header.session.createdAt, 'number')
   const event = JSON.parse(lines[1]!)
   assert.equal(event.type, 'user/message')
@@ -163,21 +163,24 @@ test('7) fork 复制到轮次边界并写新标题', async () => {
 test('8) 非当前格式版本直接失败，不迁移也不读旧旁路文件', async () => {
   const home = await mkdtemp(join(tmpdir(), 'harness-version-'))
   await mkdir(join(home, 'sessions'), { recursive: true })
-  const header = { format: 'new-harness.session', version: 1, recordId: 'legacy', meta: {} }
   const event = { seq: 0, time: Date.now(), type: 'user/message', data: { content: 'old' } }
+  for (const [id, version] of [['legacy', 1], ['previous', 2]] as const) {
+    const header = { format: 'new-harness.session', version, recordId: id, meta: {} }
+    await writeFile(join(home, 'sessions', `${id}.jsonl`), JSON.stringify(header) + '\n' + JSON.stringify(event) + '\n', 'utf8')
+  }
   const metaFile = join(home, 'sessions', 'legacy.meta.json')
   const metaText = JSON.stringify({ title: 'Legacy', preset: 'locked' })
-  await writeFile(join(home, 'sessions', 'legacy.jsonl'), JSON.stringify(header) + '\n' + JSON.stringify(event) + '\n', 'utf8')
   await writeFile(metaFile, metaText, 'utf8')
 
   const { ctx, persistence } = await boot(home)
   await assert.rejects(() => persistence.open('legacy'), /session format version 1/)
+  await assert.rejects(() => persistence.open('previous'), /session format version 2/)
   await assert.rejects(() => readSessionMeta(home, 'legacy'), /session format version 1/)
   // 文件没有被改写，旧旁路文件也没有被读取或删除。
   const firstLine = JSON.parse((await readFile(join(home, 'sessions', 'legacy.jsonl'), 'utf8')).split('\n')[0]!)
   assert.equal(firstLine.version, 1)
   assert.equal(await readFile(metaFile, 'utf8'), metaText)
-  assert.equal(SESSION_FORMAT_VERSION, 2)
+  assert.equal(SESSION_FORMAT_VERSION, 3)
   await ctx.fiber.dispose()
 })
 

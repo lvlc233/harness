@@ -87,7 +87,7 @@ restored.record.deriveMessages()
 - **一个文件一条 record。** 没有压缩、索引或多 record 打包。
 - **崩溃可能留下最后半行。** 下次读取忽略那一行；已提交的行完整。
 - **header 不携带历史状态。** 恢复出的 record 只看到文件里的事件；header 只放格式版本、record id、fork 元信息与会话元数据。
-- **只有一个格式版本，不做迁移。** `SESSION_FORMAT_VERSION` 是 `2`；读到其它版本直接报 `session format version N; this build reads version 2 and does not migrate`。没有旁路元数据文件：标题与其它 meta 字段都在 header 里。版本号只在真正发布、且有值得保留的旧数据时才 bump，那时再同时引入迁移。
+- **只有一个格式版本，不做迁移。** `SESSION_FORMAT_VERSION` 是 `3`：历史由替换事件（`compaction/prune`、`compaction/checkpoint`）折叠派生。读到其它版本直接报 `session format version N; this build reads version 3 and does not migrate`，所以升级到本构建等于开新会话。没有旁路元数据文件：标题与其它 meta 字段都在 header 里。
 - **并发写共用一把锁。** header 改写与事件追加在 `<id>.jsonl.lock` 上串行；锁超时让写入失败，不会无锁继续。
 
 ## Dev Note

@@ -108,26 +108,60 @@ test('4) loop 在轮次中发出文本增量', async () => {
   assert.deepEqual(deltas.join(''), 'hello')
   await harness.dispose()
 })
-test('5) maxHistoryChars 让旧历史在请求前被压缩', async () => {
+test('5) compactNow 只在空闲时执行；没有可压跨度时返回 nothing-to-compact', async () => {
   const { cwd, home } = await dirs()
-  const requests: ChatRequest[] = []
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
   const factory: ProviderFactory = () => ({
-    async *stream(request) {
-      requests.push(request)
+    async *stream() {
+      await gate
       yield { type: 'text-delta', text: 'ok' }
       yield { type: 'done', finishReason: 'stop' }
     },
   })
-  const harness = await createHarness({ cwd, home, maxHistoryChars: 50, llmFactory: factory })
-  for (let index = 0; index < 12; index += 1) {
-    harness.agent.send({ content: `message number ${index}` })
+  const harness = await createHarness({ cwd, home, llmFactory: factory })
+  try {
+    harness.agent.send({ content: 'hi' })
+    // 轮在跑：手动入口不排队、不等空闲，直接报 busy。
+    assert.deepEqual(await harness.compactNow(), { outcome: 'busy', reason: 'agent-not-idle' })
+    release()
     await harness.agent.whenIdle()
+    // 手动入口不受阈值门约束，但只有一条轮的历史撑不起保留量，没有可安全替换的
+    // 跨度：返回 nothing-to-compact（不是 below-threshold），不写压缩事件。
+    assert.deepEqual(await harness.compactNow(), { outcome: 'nothing', reason: 'nothing-to-compact' })
+    assert.equal(harness.record.events().some((event) => event.type.startsWith('compaction/')), false)
+  } finally {
+    await harness.dispose()
   }
-  const last = requests.at(-1)!
-  assert.ok(last.messages.some((message) => (
-    message.role === 'user' && textOf(message.content).startsWith('[Earlier conversation omitted:')
-  )))
-  await harness.dispose()
+})
+
+test('5b) compactNow 低于阈值也执行，写入检查点', async () => {
+  const { cwd, home } = await dirs()
+  // 不写 profile：行自带缺省预算（DEFAULT_HISTORY_BUDGET_TOKENS）。三轮长消息
+  // 的历史低于阈值、但高于保留量，所以自动压缩不会在播种子时触发，手动入口照样压。
+  const harness = await createHarness({ cwd, home, llmFactory: say('ok') })
+  try {
+    for (let index = 0; index < 3; index += 1) {
+      harness.agent.send({ content: `message ${index} ${'x'.repeat(20_000)}` })
+      await harness.agent.whenIdle()
+    }
+    // 种子里没有自动压缩：历史还在阈值以下。
+    assert.equal(
+      harness.record.events().some((event) => event.type === 'compaction/checkpoint'),
+      false,
+    )
+    const outcome = await harness.compactNow()
+    assert.equal(outcome.outcome, 'applied')
+    assert.ok(outcome.outcome === 'applied' && outcome.historyAfterTokens < outcome.historyBeforeTokens)
+    // 检查点写进日志：派生历史的第一条变成检查点消息。
+    const checkpoints = harness.record.events().filter((event) => event.type === 'compaction/checkpoint')
+    assert.equal(checkpoints.length, 1)
+    assert.match(String(harness.record.deriveMessages()[0]?.content), /上下文检查点/)
+  } finally {
+    await harness.dispose()
+  }
 })
 test('6) title 选项写入会话元数据', async () => {
   const { cwd, home } = await dirs()

@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RecordEvent } from '@new-harness/record'
+import { SESSION_FORMAT_VERSION } from '@new-harness/session-persistence-jsonl'
 import { buildTrace, readTrace, renderTrace } from '../src/index.ts'
 
 /**
@@ -382,7 +383,7 @@ test('10) readTrace 从会话文件读出同一棵树，CLI 文本树按层缩�
   await mkdir(join(home, 'sessions'), { recursive: true })
   const header = {
     format: 'new-harness.session',
-    version: 2,
+    version: SESSION_FORMAT_VERSION,
     recordId: 'trace-demo',
     meta: {},
   }

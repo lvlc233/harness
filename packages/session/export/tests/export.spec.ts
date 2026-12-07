@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { SESSION_FORMAT_VERSION } from '@new-harness/session-persistence-jsonl'
 import { exportSession } from '../src/index.ts'
 
 /**
@@ -23,7 +24,7 @@ async function home() {
   ]
   const header = {
     format: 'new-harness.session',
-    version: 2,
+    version: SESSION_FORMAT_VERSION,
     recordId: 's1',
     meta: {},
     session: { title: 'Demo Session' },

@@ -26,6 +26,8 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Service } from 'cordis'
 import type { Context } from 'cordis'
+import { COMPACTION_CONFIG_SCHEMA, DEFAULT_HISTORY_BUDGET_TOKENS, normalizeCompactionConfig } from '@new-harness/compaction'
+import type { CompactionConfig } from '@new-harness/compaction'
 import { checkBundleEngines, locateBundleManifest, resolveHostVersion } from './install.ts'
 import { assertProfileName, DEFAULT_BUNDLE_NAMES, DEFAULT_PROFILE_NAME, stripBom } from './shared.ts'
 import type {
@@ -49,12 +51,15 @@ export * from './install.ts'
  * 当前 `createHarness` 缺省值的行集合。
  *
  * 每行只写它有意义的字段；`system-prompt` 行没有 config，因为缺省 prompt 由
- * `createHarness` 自己持有，profile 不复制它，避免两份文案漂移。
+ * `createHarness` 自己持有，profile 不复制它，避免两份文案漂移。`compaction`
+ * 的 config 引用压缩包导出的 `DEFAULT_HISTORY_BUDGET_TOKENS`，与 bundle 行自带
+ * 的缺省值同源，只用于展示与 `rows[]` 的覆盖；真正挂进服务的是 bundle 行上的
+ * 那一份。
  */
 export const BASE_ROWS: readonly ProfileRow[] = Object.freeze([
   Object.freeze({ id: 'system-prompt', config: Object.freeze({}) }),
   Object.freeze({ id: 'route', config: Object.freeze({ provider: 'deepseek', model: 'deepseek-chat' }) }),
-  Object.freeze({ id: 'compaction', config: Object.freeze({ strategy: 'basic', maxHistoryChars: 24_000 }) }),
+  Object.freeze({ id: 'compaction', config: Object.freeze({ historyBudgetTokens: DEFAULT_HISTORY_BUDGET_TOKENS }) }),
   Object.freeze({ id: 'environment', config: Object.freeze({ enabled: true }) }),
   Object.freeze({ id: 'plugins', config: Object.freeze({ enabled: true }) }),
   Object.freeze({ id: 'memory', config: Object.freeze({ enabled: true }) }),
@@ -226,26 +231,6 @@ function readEnabled(
 ): boolean | undefined {
   assertKeys(config, ['enabled'], where)
   return readBoolean(config, 'enabled', where)
-}
-
-/**
- * 读一个可选非负整数字段。
- * @param config - 行配置。
- * @param key - 字段名。
- * @param where - 报错定位前缀。
- * @returns 字段值；字段不存在时为 undefined。
- */
-function readInteger(
-  config: Readonly<Record<string, unknown>>,
-  key: string,
-  where: string,
-): number | undefined {
-  const value = config[key]
-  if (value === undefined) return undefined
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-    throw new Error(`${where}: config.${key} must be a non-negative integer, got ${describeValue(value)}`)
-  }
-  return value
 }
 
 /**
@@ -455,16 +440,15 @@ function rowOptions(row: ProfileRow, where: string): Partial<ProfileOptions> {
       }
     }
     case 'compaction': {
-      assertKeys(config, ['strategy', 'maxHistoryChars'], where)
-      const strategy = readString(config, 'strategy', where)
-      if (strategy !== undefined && strategy !== 'basic' && strategy !== 'summary') {
-        throw new Error(`${where}: config.strategy must be "basic" or "summary", got ${describeValue(strategy)}`)
+      // 形状校验只有 compaction 包一处实现：这里用它的挂载期校验，把错误挂上
+      // 文件与行位置；config 本身不改写成选项——它随 rows[]/compose 的覆盖链
+      // 直接交给 bundle 的 compaction 行。
+      try {
+        normalizeCompactionConfig(config as CompactionConfig)
+      } catch (error) {
+        throw new Error(`${where}: ${error instanceof Error ? error.message : String(error)}`)
       }
-      const maxHistoryChars = readInteger(config, 'maxHistoryChars', where)
-      return {
-        ...(strategy === undefined ? {} : { compaction: strategy }),
-        ...(maxHistoryChars === undefined ? {} : { maxHistoryChars }),
-      }
+      return {}
     }
     case 'sandbox': {
       assertKeys(config, ['enabled', 'kind', 'access', 'deny'], where)
@@ -1216,14 +1200,7 @@ const CAPABILITY_CONFIG_SCHEMAS: Readonly<Record<string, Readonly<Record<string,
     required: Object.freeze(['provider', 'model']),
     additionalProperties: false,
   }),
-  compaction: Object.freeze({
-    type: 'object',
-    properties: Object.freeze({
-      strategy: Object.freeze({ enum: Object.freeze(['basic', 'summary']) }),
-      maxHistoryChars: Object.freeze({ type: 'integer', minimum: 0 }),
-    }),
-    additionalProperties: false,
-  }),
+  compaction: COMPACTION_CONFIG_SCHEMA,
   environment: ENABLED_CONFIG_SCHEMA,
   plugins: ENABLED_CONFIG_SCHEMA,
   memory: ENABLED_CONFIG_SCHEMA,
