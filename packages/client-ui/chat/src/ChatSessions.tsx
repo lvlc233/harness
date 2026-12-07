@@ -346,6 +346,12 @@ export function ChatSessions() {
                     ) : (
                       <>
                         <span className="session-title">{session.title}</span>
+                        {/* 打开失败的原因落在这一行：红点旁边给出可读原因，悬停看全文。 */}
+                        {session.loadError !== undefined && (
+                          <span className="session-error" title={session.loadError}>
+                            {session.loadError}
+                          </span>
+                        )}
                         {session.mode !== undefined && (
                           <span
                             className="chip mono"

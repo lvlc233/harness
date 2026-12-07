@@ -1,0 +1,15 @@
+{
+  "name": "@new-harness/client-ui-plugin-host",
+  "description": "Browser-side UI plugin host: composes /ui-plugins/boot.json into lazily loaded React rows with Cordis fibers and hot replacement",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "cordis": "^4.0.0-rc.13",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}

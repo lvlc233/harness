@@ -11,12 +11,8 @@ import {
   FileImage,
   FolderOpen,
   ListChecks,
-  ListTree,
   Paperclip,
-  Shield,
   ShieldAlert,
-  ShieldCheck,
-  Slash,
   Square,
   Workflow,
   X,
@@ -26,11 +22,12 @@ import { useUIStore } from '@new-harness/client-ui-core/store'
 import { cn, compactNumber, flattenFiles } from '@new-harness/client-ui-core/format'
 import { formatAttachmentBytes } from '@new-harness/client-ui-core/attachments'
 import { uploadFileAttachment, uploadImageAttachment } from '@new-harness/client-ui-core/harness-runtime'
-import type { ApprovalPolicy, Effort, Mention } from '@new-harness/client-ui-core/types'
+import type { Effort, Mention } from '@new-harness/client-ui-core/types'
+import type { WorkbenchProjection } from '@new-harness/client-ui-core/workbench'
 import { Menu, MenuItem } from '@new-harness/client-ui-kit/Logo'
 import { AttachmentThumb } from './AttachmentImage'
 
-type MenuName = 'attach' | 'mention' | 'slash' | 'model' | 'effort' | 'approval' | 'mode' | null
+type MenuName = 'attach' | 'mention' | 'model' | 'effort' | 'mode' | null
 
 const effortOptions: Array<{ id: Effort; label: string; desc: string }> = [
   { id: 'low', label: '低', desc: '快速回复，少思考' },
@@ -38,50 +35,16 @@ const effortOptions: Array<{ id: Effort; label: string; desc: string }> = [
   { id: 'high', label: '高', desc: '更多推理，适合复杂改动' },
 ]
 
-const approvalPolicyOptions: Array<{
-  id: ApprovalPolicy
-  label: string
-  desc: string
-  risk?: string
-  icon: typeof Shield
-}> = [
-  { id: 'ask', label: '每次询问', desc: '执行命令前停下来确认', icon: Shield },
-  { id: 'auto', label: '仅风险操作', desc: '只读工具自动放行，写入与网络仍需批准', icon: ShieldCheck },
-  {
-    id: 'full',
-    label: '完全访问',
-    desc: '不再询问，直接执行',
-    risk: '跳过所有确认，仅在你信任任务时使用',
-    icon: ShieldAlert,
-  },
-]
-
 // 无会话（hero 首屏）时还没有 session 承载运行配置；store 用 draft* 记住这些
 // 选择，并在首条消息创建会话时写进服务端运行，所以这里按草稿值展示且可编辑。
-const slashCommands = [
-  { command: '/review', label: '审查变更', desc: '按风险等级检查当前 diff 与缺失的测试' },
-  { command: '/test', label: '运行测试', desc: '执行相关测试并附上失败用例' },
-  { command: '/init', label: '初始化项目', desc: '生成 AGENTS.md 与项目级规则' },
-  { command: '/export', label: '导出会话', desc: '把当前会话导出为 Markdown' },
-]
-
-// 审批策略菜单底部的说明行共用一套排版，只按能力/运行状态换颜色和文案。
-const approvalNoteStyle = {
-  display: 'flex',
-  gap: 6,
-  alignItems: 'flex-start',
-  margin: '4px 2px 0',
-  padding: '6px 8px 2px',
-  textAlign: 'left',
-  fontFamily: 'var(--font-sans)',
-  fontSize: 9.5,
-  lineHeight: 1.55,
-} satisfies CSSProperties
 
 export function Composer({
+  workbench,
   showJump = false,
   onJump,
 }: {
+  /** 工作台投影；直接挂载（测试）时不传，输入器只保留模型与发送这类宿主级配置。 */
+  workbench?: WorkbenchProjection
   showJump?: boolean
   onJump?: () => void
 } = {}) {
@@ -98,7 +61,6 @@ export function Composer({
   const mentions = useUIStore((state) => state.composerMentions)
   const draftModel = useUIStore((state) => state.draftModel)
   const draftEffort = useUIStore((state) => state.draftEffort)
-  const draftApprovalPolicy = useUIStore((state) => state.draftApprovalPolicy)
   const draftMode = useUIStore((state) => state.draftMode)
   const draftPlan = useUIStore((state) => state.draftPlan)
   const setDraft = useUIStore((state) => state.setComposerDraft)
@@ -220,11 +182,11 @@ export function Composer({
       ?? models.find((entry) => entry.isDefault)
       ?? models[0])
   const effort: Effort = session?.effort ?? draftEffort
-  const approvalPolicy: ApprovalPolicy = session?.approvalPolicy ?? draftApprovalPolicy
   const running = session?.status === 'running'
   const waiting = session?.status === 'waiting'
-  // 有活跃运行（进行中或等待）时切换审批策略只影响下一次运行：服务端在创建运行时固定审批策略。
-  const liveRun = Boolean(session?.runId) && (running || waiting)
+  // 输入器控件全部来自工作台投影：这里不再自己判断组织方式。
+  const controls = workbench?.composer
+  const mode = session?.mode ?? workbench?.mode
   const pendingQuestion = session?.messages.some(
     (item) => item.kind === 'question' && item.question.status === 'pending',
   ) ?? false
@@ -370,9 +332,9 @@ export function Composer({
       setMenu(null)
       return
     }
-    if ((menu === 'slash' || menu === 'mention') && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    if (menu === 'mention' && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault()
-      const length = menu === 'slash' ? slashCommands.length : mentionFiles.length
+      const length = mentionFiles.length
       if (length === 0) return
       setMenuIndex((current) => (current + (event.key === 'ArrowDown' ? 1 : -1) + length) % length)
       return
@@ -380,11 +342,6 @@ export function Composer({
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       if (running) return
-      if (menu === 'slash') {
-        const command = slashCommands[menuIndex]
-        if (command) insertSlash(command.command)
-        return
-      }
       if (menu === 'mention') {
         const file = mentionFiles[menuIndex]
         if (file) quoteMention(file.path)
@@ -397,25 +354,6 @@ export function Composer({
       }
       submit()
     }
-  }
-
-  const insertSlash = (command: string) => {
-    setDraft(`${command} `)
-    setMenu(null)
-    focusInput('end')
-  }
-
-  const addWorkspaceFile = (path: string) => {
-    const node = flattenFiles(files).find((entry) => entry.path === path)
-    if (!node) return
-    addAttachment({
-      id: `att-${Math.random().toString(36).slice(2, 8)}`,
-      name: node.name,
-      kind: 'file',
-      path: node.path,
-      size: `${Math.max(1, Math.round((node.content?.length ?? 0) / 1024))} KB`,
-    })
-    setMenu(null)
   }
 
   const quoteMention = (path: string) => {
@@ -432,33 +370,29 @@ export function Composer({
     focusInput('end')
   }
 
-  const chooseApprovalPolicy = (next: ApprovalPolicy) => {
-    // 审批策略当前不随 /api/chat 发送；控件已删除，保留函数只为兼容旧调用。
-    void next
-    setMenu(null)
-  }
-
   return (
     <div className="composer-dock" data-waiting={waiting}>
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        style={{ display: 'none' }}
-        onChange={(event) => {
-          void handleFiles(event.target.files)
-          event.target.value = ''
-        }}
-      />
+      {controls?.attach === true && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          style={{ display: 'none' }}
+          onChange={(event) => {
+            void handleFiles(event.target.files)
+            event.target.value = ''
+          }}
+        />
+      )}
 
       <div className="composer-wrap">
-        {(session?.planning === true || (!session && draftPlan)) && (
+        {controls?.plan === true && (session?.planning === true || (!session && draftPlan)) && (
           <div className="composer-alert" role="status" data-plan="true">
             <ListChecks size={13} />
             <span>计划：先计划，经批准后再执行（输入 /plan off 关闭）</span>
           </div>
         )}
-        {waiting && (
+        {controls?.approvals === true && waiting && (
           <div className="composer-alert" role="status">
             <ShieldAlert size={13} />
             <span>Harness 正在等待你的批准或选择</span>
@@ -477,11 +411,13 @@ export function Composer({
         <div
           className={cn('composer', dragging && 'dragging')}
           onDragOver={(event) => {
+            if (controls?.attach !== true) return
             event.preventDefault()
             setDragging(true)
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={(event) => {
+            if (controls?.attach !== true) return
             event.preventDefault()
             setDragging(false)
             void handleFiles(event.dataTransfer.files)
@@ -555,10 +491,11 @@ export function Composer({
                 event.currentTarget.scrollLeft = 0
               }}
               onChange={(event) => {
-                const value = event.target.value
-                setDraft(value)
-                if (value === '/') setMenu('slash')
-                if (value.endsWith('@') && !value.includes('@ ', value.length - 2)) setMenu('mention')
+                setDraft(event.target.value)
+                if (controls?.mention === true && event.target.value.endsWith('@')
+                  && !event.target.value.includes('@ ', event.target.value.length - 2)) {
+                  setMenu('mention')
+                }
               }}
               onCompositionStart={() => {
                 composingRef.current = true
@@ -575,7 +512,7 @@ export function Composer({
 
           <div className="composer-bar">
             <div className="composer-tools">
-              <div className="menu-anchor">
+              {controls?.attach === true && <div className="menu-anchor">
                 <button
                   type="button"
                   className="composer-tool"
@@ -591,19 +528,10 @@ export function Composer({
                   <MenuItem icon={<FolderOpen size={14} />} onClick={() => fileInputRef.current?.click()}>
                     浏览本地文件…
                   </MenuItem>
-                  {(session?.changes ?? []).slice(0, 3).map((change) => (
-                    <MenuItem
-                      key={change.path}
-                      icon={<FileIcon size={14} />}
-                      onClick={() => addWorkspaceFile(change.path)}
-                    >
-                      {change.path.split('/').pop()}
-                    </MenuItem>
-                  ))}
                 </Menu>
-              </div>
+              </div>}
 
-              <div className="menu-anchor">
+              {controls?.mention === true && <div className="menu-anchor">
                 <button
                   type="button"
                   className="composer-tool"
@@ -646,49 +574,13 @@ export function Composer({
                   </MenuItem>
                   <div className="menu-foot">{mentionFiles.length === 0 ? '↵ 浏览文件 · esc 关闭' : '↑↓ 选择 · ↵ 打开 · esc 关闭'}</div>
                 </Menu>
-              </div>
-
-              <div className="menu-anchor">
-                <button
-                  type="button"
-                  className="composer-tool"
-                  data-active={menu === 'slash'}
-                  onClick={() => setMenu(menu === 'slash' ? null : 'slash')}
-                  aria-label="斜杠命令"
-                >
-                  <Slash size={14} />
-                </button>
-                <Menu
-                  open={menu === 'slash'}
-                  onClose={() => setMenu(null)}
-                  align="left"
-                  up
-                  width={300}
-                  className="composer-menu slash-menu"
-                >
-                  <div className="menu-label">命令</div>
-                  {slashCommands.map((command, index) => (
-                    <button
-                      type="button"
-                      className="menu-item command-item"
-                      key={command.command}
-                      data-active={index === menuIndex}
-                      onClick={() => insertSlash(command.command)}
-                    >
-                      <span className="command-name mono">{command.command}</span>
-                      <span className="command-desc">{command.desc}</span>
-                    </button>
-                  ))}
-                  <div className="menu-foot">↑↓ 选择 · ↵ 打开 · esc 关闭</div>
-                </Menu>
-              </div>
+              </div>}
 
               </div>
 
             <div className="composer-run">
               {/* 模型 / 强度接的是会话级选择（`POST /api/session/model`）：切换
-                  写进会话头，从下一次模型请求生效。审批策略仍未接入后端，单独
-                  隐藏，避免看起来能改。 */}
+                  写进会话头，从下一次模型请求生效。 */}
               <div
                 className="composer-config"
                 style={{
@@ -699,7 +591,7 @@ export function Composer({
                   borderRight: '1px solid var(--line-soft)',
                 }}
               >
-                {(hero || session?.mode !== undefined) && (
+                {(hero || mode !== undefined) && (
                 <div className="menu-anchor">
                   {hero ? (
                     <>
@@ -710,18 +602,20 @@ export function Composer({
                         aria-label="选择新会话的模式"
                         aria-haspopup="menu"
                         aria-expanded={menu === 'mode'}
-                        title="首条消息会按这个模式创建会话"
+                        title="首条消息会按这个模式创建会话；默认模式在会话来建后确定"
                         onClick={() => setMenu(menu === 'mode' ? null : 'mode')}
                       >
                         <Workflow size={12} />
-                        {draftMode === '' ? <span>默认模式</span> : <span>{draftMode}</span>}
+                        {draftMode === ''
+                          ? <span>默认模式（建会话后确定）</span>
+                          : <span>{draftMode}</span>}
                         <ChevronDown size={10} />
                       </button>
                       <Menu open={menu === 'mode'} onClose={() => setMenu(null)} align="right" up width={280}>
                         <div className="menu-label">模式</div>
                         <MenuItem
                           icon={<Workflow size={14} />}
-                          hint="服务端默认"
+                          hint="建会话后确定"
                           active={draftMode === ''}
                           onClick={() => {
                             setDraftMode('')
@@ -764,15 +658,15 @@ export function Composer({
                         )}
                       </Menu>
                     </>
-                  ) : session?.mode !== undefined ? (
+                  ) : mode !== undefined ? (
                     // 模式在创建会话时确定，运行中没有切换路由：这里只展示，不放开关。
                     <span
                       className="composer-pill"
-                      aria-label={`会话模式 ${session.mode}，在创建会话时确定，会话内不可切换`}
-                      title={`模式在创建会话时确定，会话内不可切换：${session.mode}`}
+                      aria-label={`会话模式 ${mode}，在创建会话时确定，会话内不可切换`}
+                      title={`模式在创建会话时确定，会话内不可切换：${mode}`}
                     >
                       <Workflow size={12} />
-                      {session.mode}
+                      {mode}
                     </span>
                   ) : null}
                 </div>
@@ -882,91 +776,6 @@ export function Composer({
                   </Menu>
                 </div>
 
-                <div className="menu-anchor" aria-hidden="true" style={{ display: 'none' }}>
-                  <button
-                    type="button"
-                    className={cn('composer-pill', approvalPolicy === 'full' && 'danger')}
-                    disabled={waiting}
-                    title="审批策略"
-                    onClick={() => setMenu(menu === 'approval' ? null : 'approval')}
-                  >
-                    {approvalPolicy === 'ask' ? (
-                      <Shield size={12} />
-                    ) : approvalPolicy === 'auto' ? (
-                      <ShieldCheck size={12} />
-                    ) : (
-                      <ShieldAlert size={12} />
-                    )}
-                    {approvalPolicyOptions.find((option) => option.id === approvalPolicy)?.label}
-                    <ChevronDown size={10} />
-                  </button>
-                  <Menu
-                    open={menu === 'approval'}
-                    onClose={() => setMenu(null)}
-                    align="right"
-                    up
-                    width={284}
-                    className="permission-menu"
-                  >
-                    <div className="menu-label">审批策略</div>
-                    {approvalPolicyOptions.map((option) => {
-                      const Icon = option.icon
-                      const current = approvalPolicy === option.id
-                      return (
-                        <button
-                          type="button"
-                          className="menu-item setting-item"
-                          key={option.id}
-                          data-tone={option.risk ? 'danger' : undefined}
-                          onClick={() => chooseApprovalPolicy(option.id)}
-                        >
-                          <Icon
-                            size={14}
-                            style={option.risk ? { color: 'var(--danger)' } : undefined}
-                          />
-                          <span className="setting-text">
-                            <b>{option.label}</b>
-                            <span>{option.desc}</span>
-                            {option.risk && (
-                              <span style={{ color: 'var(--danger)', fontSize: 9, lineHeight: 1.5 }}>
-                                {option.risk}
-                              </span>
-                            )}
-                          </span>
-                          {current && <Check size={13} className="menu-check" />}
-                        </button>
-                      )
-                    })}
-                    {hero && (
-                      <div
-                        className="menu-foot"
-                        role="note"
-                        style={{ ...approvalNoteStyle, color: 'var(--text-3)' }}
-                      >
-                        <ShieldCheck size={11} style={{ flex: 'none', marginTop: 1 }} />
-                        <span>首条消息会按这里的选择创建运行。</span>
-                      </div>
-                    )}
-                    {session && !liveRun && (
-                      <div
-                        className="menu-foot"
-                        role="note"
-                        style={{ ...approvalNoteStyle, color: 'var(--text-3)' }}
-                      >
-                        <ShieldCheck size={11} style={{ flex: 'none', marginTop: 1 }} />
-                        <span>切换后对下次运行生效。</span>
-                      </div>
-                    )}
-                    <div
-                      className="menu-foot"
-                      role="note"
-                      style={{ ...approvalNoteStyle, color: 'var(--text-3)' }}
-                    >
-                      <ShieldAlert size={11} style={{ flex: 'none', marginTop: 1, color: 'var(--warning)' }} />
-                      <span>命令以当前系统用户权限运行，无 OS 沙箱隔离。</span>
-                    </div>
-                  </Menu>
-                </div>
               </div>
 
               <button

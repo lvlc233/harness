@@ -1,0 +1,89 @@
+import { Suspense } from 'react'
+import { Icon } from '../ui/icons'
+import { ErrorBoundary } from '../ui/ErrorBoundary'
+import type { SurfaceDef, SurfaceRenderProps } from '../runtime/surfaces'
+
+export interface SurfaceFrameProps {
+  def: SurfaceDef
+  params: Record<string, unknown>
+  closing: boolean
+  close: () => void
+}
+
+/**
+ * 表面的外壳：面板、纸页、舞台共用同一套头与内容槽；命令中心没有头，内容
+ * 自己负责搜索框与键盘导航。退场动画由 `is-closing` 触发，卸载由 provider 计时。
+ */
+export function SurfaceFrame({ def, params, closing, close }: SurfaceFrameProps) {
+  const Body = def.component
+  const bodyProps: SurfaceRenderProps = { close, params }
+  const className = `surface ${def.kind}${closing ? ' is-closing' : ''}`
+
+  if (def.kind === 'command') {
+    return (
+      <div
+        className={className}
+        role="dialog"
+        aria-modal="true"
+        aria-label={def.title}
+        data-surface-root
+        tabIndex={-1}
+      >
+        <Body {...bodyProps} />
+      </div>
+    )
+  }
+
+  const content = (
+    <>
+      <header className="surface-head">
+        {def.icon === undefined ? null : (
+          <span className="surface-icon">
+            <Icon name={def.icon} size={16} />
+          </span>
+        )}
+        <h2 className="surface-title">{def.title}</h2>
+        <button type="button" className="icon-button surface-close" onClick={close} aria-label="关闭">
+          <Icon name="close" size={16} />
+        </button>
+      </header>
+      <div className={`surface-body${def.kind === 'stage' ? ' bleed' : ''}`}>
+        <ErrorBoundary>
+          <Suspense fallback={<div className="surface-loading" role="status">载入中…</div>}>
+            <Body {...bodyProps} />
+          </Suspense>
+        </ErrorBoundary>
+      </div>
+    </>
+  )
+
+  if (def.kind === 'panel') {
+    return (
+      <aside
+        className={className}
+        role="dialog"
+        aria-label={def.title}
+        data-surface-root
+        tabIndex={-1}
+      >
+        {content}
+      </aside>
+    )
+  }
+
+  return (
+    <>
+      <div className={`surface-backdrop${closing ? ' is-closing' : ''}`} aria-hidden="true" onClick={close} />
+      <section
+        className={className}
+        role="dialog"
+        aria-modal="true"
+        aria-label={def.title}
+        data-surface-root
+        tabIndex={-1}
+      >
+        {content}
+      </section>
+    </>
+  )
+}

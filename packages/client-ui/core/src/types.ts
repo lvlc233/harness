@@ -156,7 +156,7 @@ export interface Plan {
   steps: PlanStep[]
 }
 
-export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'always'
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'always' | 'cancelled'
 export interface Approval {
   id: string
   title: string
@@ -306,6 +306,13 @@ export interface Session {
   autoApproved?: string[]
   /** 会话创建时使用的模式 id；服务端没报告时省略。 */
   mode?: string
+  /**
+   * 打开这一行会话失败的原因（切会话或读历史的服务端原文）。
+   *
+   * 只在打开失败时存在；打开成功即清除。这一行不会因此被选中，主区停在原来
+   * 的会话上，所以 `status: 'error'` 配合它只表示“这一行打不开”，不是运行失败。
+   */
+  loadError?: string
   /** Latest Harness run bound to this session; absent for a draft session. */
   runId?: string
   /** Run ids from the session's first run to runId; events live in each run. */

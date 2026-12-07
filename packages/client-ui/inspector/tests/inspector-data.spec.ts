@@ -12,6 +12,18 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 import type { Session } from '@new-harness/client-ui-core/types'
+import type { WorkbenchProjection } from '@new-harness/client-ui-core/workbench'
+
+/** Inspector 的页签集合来自工作台投影；这里按工具循环模式给全部页签。 */
+const WORKBENCH: WorkbenchProjection = {
+  mode: 'react',
+  views: ['chat', 'files', 'tasks', 'insights', 'extensions'],
+  inspectorTabs: ['activity', 'trace', 'files', 'changes', 'context', 'subagents'],
+  composer: { attach: true, mention: true, plan: true, approvals: true },
+  shortcuts: ['palette', 'newSession', 'sidebar', 'search', 'settings', 'latest', 'stopRun', 'inspectorTabs'],
+  phases: [],
+  tools: true,
+}
 
 /** 需要在 jsdom 上挂到 globalThis 的 DOM 名字。 */
 const DOM_GLOBALS = [
@@ -119,7 +131,7 @@ async function mountInspector(): Promise<InspectorFixture> {
           activeSessionId: session.id,
           ...state,
         })
-        root.render(createElement(Inspector))
+        root.render(createElement(Inspector, { workbench: WORKBENCH }))
       })
     },
     unmount: async () => {

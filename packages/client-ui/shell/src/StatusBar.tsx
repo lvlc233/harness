@@ -2,8 +2,9 @@ import { Cpu, ShieldAlert } from 'lucide-react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { compactNumber } from '@new-harness/client-ui-core/format'
 import { displayModelName } from '@new-harness/client-ui-core/harness-session'
+import type { WorkbenchProjection } from '@new-harness/client-ui-core/workbench'
 
-export function StatusBar({ showDefaultViews }: { showDefaultViews: boolean }) {
+export function StatusBar({ projection }: { projection: WorkbenchProjection }) {
   const projects = useUIStore((state) => state.projects)
   const activeProjectId = useUIStore((state) => state.activeProjectId)
   const sessions = useUIStore((state) => state.sessions)
@@ -61,7 +62,7 @@ export function StatusBar({ showDefaultViews }: { showDefaultViews: boolean }) {
 
       <span className="status-spacer" />
 
-      {showDefaultViews && <button type="button" className="status-seg" onClick={() => setView('tasks')}>
+      {projection.views.includes('tasks') && <button type="button" className="status-seg" onClick={() => setView('tasks')}>
         <span className={running > 0 ? 'live run' : 'live'} />
         {running > 0 ? `${running} 个后台任务` : '后台空闲'}
       </button>}
@@ -84,7 +85,7 @@ export function StatusBar({ showDefaultViews }: { showDefaultViews: boolean }) {
         {modelName || '模型'}
       </button>
 
-      {showUsage && showDefaultViews && (
+      {showUsage && (
         <button
           type="button"
           className="status-seg"

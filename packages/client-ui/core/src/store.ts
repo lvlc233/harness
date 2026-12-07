@@ -42,6 +42,7 @@ import {
   readHarnessJobOutput,
   readHarnessServiceStatus,
   readHarnessSession,
+  readHarnessSessionHeader,
   readRun,
   resolveRunApproval,
   respondToHarnessRequest,
@@ -214,6 +215,11 @@ interface UIState {
   setEffort: (effort: Effort) => void
   /** 选首条消息建会话时用的模式；空串表示服务端默认。 */
   setDraftMode: (mode: string) => void
+  /**
+   * 切换计划：有活跃会话时走 `POST /api/session/plan` 并同步会话头，没有会话
+   * 时只记草稿。失败抛错，由调用方显示。
+   */
+  setPlanning: (active: boolean) => Promise<void>
   /** 重新读取模式列表（`GET /api/modes`）；失败时保留旧列表。 */
   refreshModes: () => Promise<void>
   openFile: (path: string, navigate?: boolean) => void
@@ -226,6 +232,8 @@ interface UIState {
 }
 
 const notifiedRequests = new Set<string>()
+/** 被用户停止的运行；最终 flush 与 finalize 后再收尾一次，防止快照把停止状态盖回去。 */
+const stoppedRuns = new Set<string>()
 
 // The hero state has no session yet; a second Enter while the first message is
 // still creating one must not boot a second server session.
@@ -635,8 +643,136 @@ export const useUIStore = create<UIState>()((set, get) => {
     }))
   }
 
-  const finalizeRun = async (sessionId: string, runId: string) => {
-    const session = get().sessions.find((entry) => entry.id === sessionId)
+  /**
+   * 把一条会话设为当前打开的会话（选中、切到 chat 视图、切项目）。
+   * @param session - 目标会话。
+   */
+  const activateSession = (session: Session) => {
+    const projectChanged = get().activeProjectId !== session.projectId
+    set((state) => ({
+      activeSessionId: session.id,
+      activeProjectId: session.projectId,
+      view: 'chat',
+      paletteOpen: false,
+      sessions: state.sessions.map((entry) =>
+        entry.id === session.id ? { ...entry, unread: false } : entry,
+      ),
+    }))
+    if (projectChanged) {
+      set({ files: [], filesLoaded: false, filesError: undefined })
+      void get().refreshFiles()
+    }
+  }
+
+  /**
+   * 打开一个会话并读它的轮次历史。
+   *
+   * 这是读历史的唯一入口：首屏只拿 `/api/sessions` 的摘要，用户点开某条会话
+   * （或刷新后恢复上次会话）时才按 id 读一次。切会话与读历史都钉在同一个 id
+   * 上，读到的永远是这一条会话的轮次。
+   *
+   * 失败只落在这一行：写入 `loadError` 与 `status: 'error'`，不改当前会话、
+   * 不把视图带到空页；用户还能再点一次（成功会清掉 `loadError`）。
+   * @param session - 要打开的会话（store 里已存在的行）。
+   * @param activate - 读成功后是否把视图切到这条会话。
+   */
+  const loadSessionHistory = async (session: Session, activate: boolean): Promise<void> => {
+    try {
+      const detail = await readHarnessSession(session.id)
+      const row = get().sessions.find((entry) => entry.id === session.id) ?? session
+      const base = { ...row }
+      // 打开成功就清掉上一次的失败原因，标签不再是错误态。
+      delete base.loadError
+      const loaded = await loadRunChain({ ...base, runChain: detail.runIds })
+      if (loaded !== null) applyLoadedChain(loaded.session, loaded.activities)
+      if (!activate) return
+      const current = get().sessions.find((entry) => entry.id === session.id)
+      if (current !== undefined) activateSession(current)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      // 只标记这一行：不动 activeSessionId、不动视图，也不改 updatedAt 的排序。
+      set((state) => ({
+        sessions: state.sessions.map((entry) =>
+          entry.id === session.id ? { ...entry, status: 'error', loadError: message } : entry,
+        ),
+      }))
+      notify(`会话打开失败：${message}`, 'error')
+    }
+  }
+
+  /**
+   * 停止后的消息收尾：仍 running 的工具标 stopped，pending 审批标 cancelled，
+   * 流式消息收口，并保证只有一条“运行已停止”说明。
+   * @param items - 当前会话消息。
+   * @param now - 收尾时间戳。
+   * @returns 收尾后的消息；不改入参。
+   */
+  const stoppedItems = (items: readonly ChatItem[], now: number): ChatItem[] => {
+    const settled = items.map((item): ChatItem => {
+      if (item.kind === 'assistant' && item.streaming) return { ...item, streaming: false }
+      if (item.kind === 'tool' && item.tool.status === 'running') {
+        return { ...item, tool: { ...item.tool, status: 'stopped', meta: '已停止' } }
+      }
+      if (item.kind === 'approval' && item.approval.status === 'pending') {
+        return { ...item, approval: { ...item.approval, status: 'cancelled', resolvedAt: now } }
+      }
+      if (item.kind === 'reasoning' && item.durationSec === undefined && item.stopped !== true) {
+        return { ...item, stopped: true }
+      }
+      if (item.kind === 'plan') {
+        return {
+          ...item,
+          plan: {
+            ...item.plan,
+            stopped: true,
+            steps: item.plan.steps.map((step) =>
+              step.status === 'active' ? { ...step, status: 'pending' as const } : step,
+            ),
+          },
+        }
+      }
+      return item
+    })
+    if (settled.some((item) => item.kind === 'notice' && item.text === '运行已停止')) return settled
+    return [
+      ...settled,
+      { kind: 'notice', id: uid('msg'), ts: now, text: '运行已停止', tone: 'warning' },
+    ]
+  }
+
+  /**
+   * 把一次运行在本地收成“已停止”。
+   *
+   * 只作用于仍是该 run 的会话，避免排队消息已经开始下一轮时被旧收尾覆盖。
+   * @param sessionId - 会话 id。
+   * @param runId - 被停止的运行 id。
+   */
+  const settleStoppedRun = (sessionId: string, runId: string): void => {
+    const now = Date.now()
+    set((current) => ({
+      sessions: current.sessions.map((session) => {
+        if (session.id !== sessionId || session.runId !== runId) return session
+        return {
+          ...session,
+          status: 'idle' as const,
+          runStartedAt: undefined,
+          lastEvent: '已停止',
+          plan: session.plan === undefined
+            ? undefined
+            : {
+                ...session.plan,
+                stopped: true,
+                steps: session.plan.steps.map((step) =>
+                  step.status === 'active' ? { ...step, status: 'pending' as const } : step,
+                ),
+              },
+          messages: stoppedItems(session.messages, now),
+        }
+      }),
+    }))
+  }
+
+  const finalizeRun = async (sessionId: string, runId: string) => {    const session = get().sessions.find((entry) => entry.id === sessionId)
     if (!session) return
     let record: RunView | undefined
     try {
@@ -679,7 +815,9 @@ export const useUIStore = create<UIState>()((set, get) => {
     const controller = new AbortController()
     // 运行时已经按页面事件归约好 RunView；这里只把它贴到会话状态上。
     const applyView = (view: RunView) => {
-      const items = [...baseMessages, ...view.items]
+      if (view.status === 'stopped') stoppedRuns.add(runId)
+      const rawItems = [...baseMessages, ...view.items]
+      const items = view.status === 'stopped' ? stoppedItems(rawItems, Date.now()) : rawItems
       const waiting = items.some(
         (item) =>
           (item.kind === 'approval' && item.approval.status === 'pending') ||
@@ -769,6 +907,8 @@ export const useUIStore = create<UIState>()((set, get) => {
     } finally {
       flushPending()
       await finalizeRun(sessionId, runId)
+      // 最终快照与 runChain 重放都可能把本地停止收尾盖回去；再收一次。
+      if (stoppedRuns.delete(runId)) settleStoppedRun(sessionId, runId)
     }
   }
 
@@ -1001,9 +1141,13 @@ export const useUIStore = create<UIState>()((set, get) => {
       // 真实工作区一到就补文件树快照；失败只记 filesError，界面显示空态。
       void get().refreshFiles()
 
-      const loaded: Array<{ session: Session; activities: ActivityEvent[] }> = []
+      // 首屏只拿摘要：历史在打开某个会话时才读（loadSessionHistory）。以前这里
+      // 对每条会话并行「切会话 + 读历史」，几百条会话互相踩宿主的当前会话，
+      // 结果就是列表出现了、每条会话的内容却读成了空的。
+      const loaded: Session[] = []
       const failures: string[] = []
       if (workspacesError !== undefined) failures.push(`无法读取工作区：${workspacesError}`)
+      const fallbackModel = get().models.find((entry) => entry.isDefault) ?? get().models[0]
       for (const workspace of workspaces) {
         const project = get().projects.find((entry) => entry.id === workspace.id) ??
           get().projects.find((entry) => normalizePath(entry.path) === normalizePath(workspace.path))
@@ -1015,86 +1159,61 @@ export const useUIStore = create<UIState>()((set, get) => {
           failures.push(error instanceof Error ? error.message : String(error))
           continue
         }
-        const workspaceSessions = await Promise.all(
-          summaries.map(async (summary) => {
-            let runIds: string[] = []
-            let records: RunView[] = []
-            try {
-              const detail = await readHarnessSession(summary.id)
-              runIds = detail.runIds
-              records = await Promise.all(runIds.map((runId) => readRun(runId)))
-            } catch (error) {
-              // 摘要仍然可用；记住失败原因，界面能显示“历史没有读到”，打开会话会重试。
-              failures.push(`${summary.id}：${error instanceof Error ? error.message : String(error)}`)
-            }
-            const chain = records.length > 0 ? sessionFromChain(records) : null
-            const fallbackModel = get().models.find((entry) => entry.isDefault) ?? get().models[0]
-            const session: Session = {
-              id: summary.id,
-              projectId: project.id,
-              title: summary.title || chain?.title || '新会话',
-              ...(summary.createdAt === undefined ? {} : { createdAt: summary.createdAt }),
-              updatedAt: summary.updatedAt,
-              pinned: summary.pinned,
-              archived: summary.archived,
-              status: chain?.status ?? (summary.active ? 'running' : 'idle'),
-              messages: chain?.messages ?? [],
-              changes: [],
-              // 会话头记录的模型选择优先：刷新后显示的是切换过的模型，而不是
-              // 上一次运行留下的历史 header。
-              model: summary.selection?.model ?? chain?.model ?? fallbackModel?.id ?? '',
-              effort: effortOf(summary.selection?.reasoningEffort) ?? chain?.effort ?? 'high',
-              approvalPolicy: chain?.approvalPolicy ?? 'ask',
-              planning: summary.plan === true,
-              ...(summary.mode === undefined ? {} : { mode: summary.mode }),
-              tokens: chain?.tokens ?? { input: 0, output: 0 },
-              contextUsed: chain?.contextUsed ?? 0,
-              contextWindow: CONTEXT_WINDOW,
-              lastEvent: chain?.lastEvent ?? '尚无运行',
-              runChain: chain?.runChain ?? runIds,
-              runId: summary.latestRunId ?? runIds[runIds.length - 1],
-              runStartedAt: chain?.status === 'running' ? summary.updatedAt : undefined,
-            }
-            return {
-              session,
-              activities: mergeActivities(
-                activityFromItems(session.id, session.messages),
-                chain?.activities ?? [],
-              ),
-            }
-          }),
-        )
-        loaded.push(...workspaceSessions)
+        for (const summary of summaries) {
+          loaded.push({
+            id: summary.id,
+            projectId: project.id,
+            title: summary.title,
+            ...(summary.createdAt === undefined ? {} : { createdAt: summary.createdAt }),
+            updatedAt: summary.updatedAt,
+            pinned: summary.pinned,
+            archived: summary.archived,
+            // `/api/sessions` 不报告运行状态：这里是“没有在运行”，不是猜出来的。
+            status: 'idle',
+            messages: [],
+            changes: [],
+            model: summary.selection?.model ?? fallbackModel?.id ?? '',
+            effort: effortOf(summary.selection?.reasoningEffort) ?? 'high',
+            approvalPolicy: 'ask',
+            planning: summary.plan === true,
+            ...(summary.mode === undefined ? {} : { mode: summary.mode }),
+            tokens: { input: 0, output: 0 },
+            contextUsed: 0,
+            contextWindow: CONTEXT_WINDOW,
+            lastEvent: '尚无运行',
+            runChain: [],
+          })
+        }
       }
 
-      loaded.sort((a, b) => b.session.updatedAt - a.session.updatedAt)
+      loaded.sort((a, b) => b.updatedAt - a.updatedAt)
       const current = get().sessions
       const drafts = current.filter((session) => !session.runId && session.id === get().activeSessionId)
       const merged: Session[] = [
         ...drafts,
-        ...loaded
-          .map((entry) => entry.session)
-          .filter((session) => !drafts.some((draft) => draft.id === session.id)),
+        ...loaded.filter((session) => !drafts.some((draft) => draft.id === session.id)),
       ]
-      const activitiesById = new Map(loaded.map((entry) => [entry.session.id, entry.activities]))
-      // Restore only the session this browser last had open. An empty selection
-      // is a real state (the hero page); do not silently pick the first session.
+      // 恢复上次打开的会话；但只恢复摘要里记了模式的会话。没有模式的旧会话进不了
+      // activeSessionId：工作台按模式投影，选中它会整页装配失败，刷新后还会回到
+      // 同一状态（浏览器档案锁死）。这种会话只在那一行写明原因，界面回到 hero。
       const restoredSessionId = get().activeSessionId
-      const activeSessionId = merged.some((session) => session.id === restoredSessionId)
-        ? restoredSessionId
-        : ''
+      const restoredRow = merged.find((session) => session.id === restoredSessionId)
+      const restorable = restoredRow !== undefined && restoredRow.mode !== undefined
+      const activeSessionId = restorable ? restoredSessionId : ''
+      const sessions = restoredRow !== undefined && !restorable
+        ? merged.map((session) => session.id === restoredRow.id
+          ? { ...session, status: 'error' as const, loadError: '旧会话没有记录模式，无法打开' }
+          : session)
+        : merged
       set({
-        sessions: merged,
+        sessions,
         sessionsLoaded: true,
         sessionsError: failures.length === 0 ? undefined : failures.join('；'),
         activeSessionId,
         activeProjectId:
-          merged.find((session) => session.id === activeSessionId)?.projectId ?? get().activeProjectId,
+          sessions.find((session) => session.id === activeSessionId)?.projectId ?? get().activeProjectId,
         activityBySession: Object.fromEntries(
-          merged.map((session) => [
-            session.id,
-            activitiesById.get(session.id) ?? activityFromItems(session.id, session.messages),
-          ]),
+          sessions.map((session) => [session.id, activityFromItems(session.id, session.messages)]),
         ),
         service: {
           status: 'connected',
@@ -1102,6 +1221,9 @@ export const useUIStore = create<UIState>()((set, get) => {
         },
       })
       resetDraftSettings()
+      // 恢复出来的会话内容同样按需读一次：摘要里没有轮次（失败只标记那一行）。
+      const restored = sessions.find((session) => session.id === activeSessionId)
+      if (restored !== undefined) void loadSessionHistory(restored, false)
     },
 
     setTheme: (theme) => set({ theme }),
@@ -1130,7 +1252,15 @@ export const useUIStore = create<UIState>()((set, get) => {
       const latest = sessions.sort((a, b) => b.updatedAt - a.updatedAt)[0]
       // Switching workspaces never creates a session; with no history the chat
       // shows the hero page and the first message creates the session.
-      set({ activeSessionId: latest?.id ?? '', view: 'chat' })
+      set({ view: 'chat' })
+      if (latest === undefined) {
+        set({ activeSessionId: '' })
+      } else if (latest.messages.length > 0) {
+        set({ activeSessionId: latest.id })
+      } else {
+        // 摘要里没有轮次：读成功才把这个会话设为当前，读失败只标记那一行。
+        void loadSessionHistory(latest, true)
+      }
       resetDraftSettings()
     },
     setActiveSession: (sessionId) => {
@@ -1141,27 +1271,13 @@ export const useUIStore = create<UIState>()((set, get) => {
       }
       const session = get().sessions.find((entry) => entry.id === sessionId)
       if (!session) return
-      const projectChanged = get().activeProjectId !== session.projectId
-      set({
-        activeSessionId: sessionId,
-        activeProjectId: session.projectId,
-        view: 'chat',
-        paletteOpen: false,
-      })
-      if (projectChanged) {
-        set({ files: [], filesLoaded: false, filesError: undefined })
-        void get().refreshFiles()
+      // 内容按需读：已有消息的会话直接切过去；还没读过的先读历史，读成功才切，
+      // 打不开的会话不会把用户带到空页（失败只落在那一行）。
+      if (session.messages.length === 0) {
+        void loadSessionHistory(session, true)
+        return
       }
-      set((state) => ({
-        sessions: state.sessions.map((entry) =>
-          entry.id === sessionId ? { ...entry, unread: false } : entry,
-        ),
-      }))
-      if (session.runChain?.length && session.messages.length === 0) {
-        void loadRunChain(session).then((loaded) => {
-          if (loaded) applyLoadedChain(loaded.session, loaded.activities)
-        })
-      }
+      activateSession(session)
     },
     setSidebarOpen: (open) => set({ sidebarOpen: open }),
     toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
@@ -1495,6 +1611,17 @@ export const useUIStore = create<UIState>()((set, get) => {
               undefined,
               draftMode === '' ? undefined : draftMode,
             )
+            // 没显式选模式时服务端用自己的默认模式；读会话头把真实 mode 补回来，
+            // 不猜默认值，读不到就保留“未记录”。
+            let sessionMode = draftMode
+            if (sessionMode === '') {
+              try {
+                const header = await readHarnessSessionHeader()
+                if (header.mode !== undefined) sessionMode = header.mode
+              } catch {
+                // 会话头读不到：模式留空，界面显示“未记录”，不拿 react 顶替。
+              }
+            }
             // Hero 首条消息：服务端刚建的会话用的是配置面默认模型，草稿里的
             // 模型/强度在这里写成会话选择，再从这一轮起生效。
             const draftEntry = state.models.find((entry) => entry.id === draftModel)
@@ -1538,7 +1665,7 @@ export const useUIStore = create<UIState>()((set, get) => {
               effort: draftEffort,
               approvalPolicy: draftApprovalPolicy,
               planning: state.draftPlan,
-              ...(draftMode === '' ? {} : { mode: draftMode }),
+              ...(sessionMode === '' ? {} : { mode: sessionMode }),
               tokens: { input: 0, output: 0 },
               contextUsed: 0,
               contextWindow: CONTEXT_WINDOW,
@@ -1664,59 +1791,14 @@ export const useUIStore = create<UIState>()((set, get) => {
       const id = sessionId ?? state.activeSessionId
       const target = state.sessions.find((entry) => entry.id === id)
       if (!target || !target.runId) return
-      void cancelRun(target.runId).catch(() => {
+      const runId = target.runId
+      // 记下这次运行被用户停止：最终 flush/finalize 之后再收一次尾，避免被快照盖回。
+      stoppedRuns.add(runId)
+      void cancelRun(runId).catch(() => {
         get().pushToast('无法停止该运行', 'error')
       })
       const now = Date.now()
-      set((current) => ({
-        sessions: current.sessions.map((session) => {
-          if (session.id !== id) return session
-          return {
-            ...session,
-            status: 'idle',
-            runStartedAt: undefined,
-            lastEvent: '已停止',
-            plan: session.plan
-              ? {
-                  ...session.plan,
-                  stopped: true,
-                  steps: session.plan.steps.map((step) =>
-                    step.status === 'active' ? { ...step, status: 'pending' as const } : step,
-                  ),
-                }
-              : undefined,
-            messages: [
-              ...session.messages.map((item) =>
-                item.kind === 'assistant' && item.streaming
-                  ? { ...item, streaming: false }
-                  : item.kind === 'tool' && item.tool.status === 'running'
-                    ? { ...item, tool: { ...item.tool, status: 'stopped' as const, meta: '已停止' } }
-                    : item.kind === 'reasoning' && item.durationSec == null
-                      ? { ...item, stopped: true }
-                    : item.kind === 'plan'
-                      ? {
-                          ...item,
-                          plan: {
-                            ...item.plan,
-                            stopped: true,
-                            steps: item.plan.steps.map((step) =>
-                              step.status === 'active' ? { ...step, status: 'pending' as const } : step,
-                            ),
-                          },
-                        }
-                      : item,
-              ),
-              {
-                kind: 'notice',
-                id: uid('msg'),
-                ts: now,
-                text: '运行已停止',
-                tone: 'warning',
-              },
-            ],
-          }
-        }),
-      }))
+      settleStoppedRun(id, runId)
       addActivity(id, {
         id: uid('ev'),
         ts: now,
@@ -1960,6 +2042,11 @@ export const useUIStore = create<UIState>()((set, get) => {
       })
     },
     setDraftMode: (mode) => set({ draftMode: mode }),
+    setPlanning: async (active) => {
+      const state = get()
+      const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
+      await applyPlanning(session, active)
+    },
     refreshModes: async () => {
       try {
         set({ modes: await listModes(), modesLoaded: true, modesError: undefined })

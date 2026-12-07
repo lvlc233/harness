@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 浏览器侧 UI 插件运行时：宿主把各插件包清单合成为启动图
  * （`/ui-plugins/boot.json`），本模块校验启动图、把插件的行做成按需加载的
  * React 组件，并在插件制品（`entry.rev`）变化时原地热替换——整页重载只在
@@ -12,7 +12,7 @@
  * 固定模块表 `modules`、Cordis `ctx`，以及代理到 ctx 的 `provide` / `get` /
  * `effect`。任何一步失败都只告警并让该行渲染 `null`，不影响其余行。
  *
- * @module apps/client/src/ui/plugins
+ * @module @new-harness/client-ui-plugin-host
  */
 import * as React from 'react'
 import type { ComponentType, ReactNode } from 'react'
@@ -20,8 +20,28 @@ import * as ReactDOM from 'react-dom'
 import * as ReactDOMClient from 'react-dom/client'
 import { Context } from 'cordis'
 import type { Fiber } from 'cordis'
-import type { UiRow, UiSlot } from './rows'
 
+/** 插件行允许的挂载点。 */
+export type UiPluginSlot = 'stage' | 'overlay' | 'inspector'
+
+/**
+ * 插件运行时产出的一行。
+ *
+ * 与旧工作台的 UiRow 同形：slot 由插件清单声明，component 是惰性组件，首次
+ * 渲染时才加载插件模块；`title`/`order` 供宿主排序与展示。
+ */
+export interface UiPluginRow {
+  /** slot 内唯一的行标识。 */
+  readonly id: string
+  /** 行所属挂载点。 */
+  readonly slot: UiPluginSlot
+  /** 行组件；首次渲染时才 `import()` 插件。 */
+  readonly component: ComponentType<any>
+  /** 人类可读的名字。 */
+  readonly title?: string
+  /** 同 slot 内的排序值，缺省为 0。 */
+  readonly order?: number
+}
 /** 启动图端点的位置。 */
 const BOOT_URL = '/ui-plugins/boot.json'
 
@@ -29,7 +49,7 @@ const BOOT_URL = '/ui-plugins/boot.json'
 const EVENTS_URL = '/ui-plugins/events'
 
 /** 合法挂载点，用于运行时校验插件声明。 */
-const SLOT_NAMES: ReadonlySet<string> = new Set<UiSlot>(['stage', 'overlay', 'inspector'])
+const SLOT_NAMES: ReadonlySet<string> = new Set<UiPluginSlot>(['stage', 'overlay', 'inspector'])
 
 /**
  * 固定模块表：插件不允许自己打包 React，只能从宿主这里取。
@@ -80,7 +100,7 @@ export interface UiPluginRowDef {
   /** slot 内唯一的行标识；与内建行同 id 时覆盖它。 */
   readonly id: string
   /** 行所属挂载点，以清单声明为准。 */
-  readonly slot: UiSlot
+  readonly slot: UiPluginSlot
   /** 人类可读的名字，只用于说明与调试。 */
   readonly title?: string
   /** 同 slot 内的排序值，缺省为 0。 */
@@ -185,7 +205,7 @@ function parseRowDef(value: unknown): UiPluginRowDef | undefined {
   if (typeof item.slot !== 'string' || !SLOT_NAMES.has(item.slot)) return undefined
   const def: { -readonly [K in keyof UiPluginRowDef]: UiPluginRowDef[K] } = {
     id: item.id,
-    slot: item.slot as UiSlot,
+    slot: item.slot as UiPluginSlot,
   }
   if (typeof item.title === 'string') def.title = item.title
   if (typeof item.order === 'number' && Number.isFinite(item.order)) def.order = item.order
@@ -317,7 +337,7 @@ export interface PluginRuntimeOptions {
 /** 启动图对应的运行时：可订阅的行、热替换入口与清理。 */
 export interface PluginRuntime {
   /** 当前启动图对应的行；每次 sync 后重新读取。 */
-  rows(): readonly UiRow[]
+  rows(): readonly UiPluginRow[]
   /**
    * 确保某个插件已加载并应用；重复调用复用同一实例。
    *
@@ -521,7 +541,7 @@ export function createPluginRuntime(
   let entries = new Map(boot.entries.map((entry) => [entry.id, entry] as const))
   /** 全部插件 fiber 的根 Context；运行时被 dispose 后不再使用。 */
   const root = new Context()
-  const rowGroups = new Map<string, UiRow[]>()
+  const rowGroups = new Map<string, UiPluginRow[]>()
   const applied = new Map<string, AppliedPlugin>()
   const loading = new Map<string, Promise<PluginInstance | undefined>>()
   const moduleCache = new Map<string, Promise<unknown>>()
@@ -762,7 +782,7 @@ export function createPluginRuntime(
    * @param entry - 行所属插件。
    * @returns 行数组，组件首次渲染时才加载插件。
    */
-  function buildGroup(entry: PluginBootEntry): UiRow[] {
+  function buildGroup(entry: PluginBootEntry): UiPluginRow[] {
     return entry.rows.map((def) => {
       const component = lazy(async () => {
         const instance = await ensure(entry)
@@ -799,7 +819,7 @@ export function createPluginRuntime(
 
   return {
     rows: () => {
-      const list: UiRow[] = []
+      const list: UiPluginRow[] = []
       for (const entry of current.entries) {
         const group = rowGroups.get(entry.id)
         if (group !== undefined) list.push(...group)
@@ -880,12 +900,12 @@ export function createPluginRuntime(
  * @returns 合并后的行数组，可直接交给 `resolveRows()` 分组排序。
  */
 export function mergePluginRows(
-  defaults: readonly UiRow[],
-  pluginRows: readonly UiRow[],
-): UiRow[] {
-  const rows: UiRow[] = defaults.map((row) => ({ ...row }))
+  defaults: readonly UiPluginRow[],
+  pluginRows: readonly UiPluginRow[],
+): UiPluginRow[] {
+  const rows: UiPluginRow[] = defaults.map((row) => ({ ...row }))
   for (const def of pluginRows) {
-    const row: UiRow = { ...def }
+    const row: UiPluginRow = { ...def }
     const index = rows.findIndex((entry) => entry.id === def.id)
     if (index < 0) rows.push(row)
     else rows[index] = row
@@ -961,3 +981,4 @@ export function watchPluginRevision(
   })
   return () => source?.close()
 }
+

@@ -51,7 +51,7 @@ async function boot() {
   const provider: SubagentProvider = {
     name: 'stub',
     async start(request) {
-      const child = await ctx.agents.create({})
+      const child = await ctx.agents.create({ parent: request.parent })
       child.send({ content: request.prompt, source: 'parent' })
       const result = child.whenIdle().then(() => ({
         childId: child.agent.id,
@@ -112,8 +112,8 @@ test('4) 子执行失败时返回 isError', async () => {
   const ctx = await boot()
   ctx.subagents.registerProvider({
     name: 'broken',
-    async start() {
-      const child = await ctx.agents.create({})
+    async start(request) {
+      const child = await ctx.agents.create({ parent: request.parent })
       return { child, result: Promise.reject(new Error('boom')) }
     },
   })
@@ -134,7 +134,7 @@ test('5) delegate 的 mode 参数透传给 subagent 层；非字符串被拒绝'
     name: 'capture',
     async start(request) {
       seen.push(request.mode)
-      const child = await ctx.agents.create({})
+      const child = await ctx.agents.create({ parent: request.parent })
       child.send({ content: request.prompt, source: 'parent' })
       return {
         child,

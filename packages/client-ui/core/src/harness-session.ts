@@ -245,11 +245,34 @@ export class LiveRunReducer {
     }
   }
 
-  /** 运行被中止时由运行时收尾。 */
+  /**
+   * 运行被中止时由运行时收尾。
+   *
+   * 不只改 run 状态：还没拿到结果的工具、还没回应的审批也在这里落成终态，
+   * 否则 runChain 重放（sessionFromChain）会把它们当成仍在运行/等待。
+   */
   markStopped(): void {
     this.closeAssistant()
     this.active = false
     this.run.status = 'stopped'
+    const now = Date.now()
+    for (const item of this.run.items) {
+      if (item.kind === 'tool' && item.tool.status === 'running') {
+        item.tool.status = 'stopped'
+        item.tool.endedAt = now
+        item.tool.meta = '已停止'
+      } else if (item.kind === 'approval' && item.approval.status === 'pending') {
+        item.approval.status = 'cancelled'
+        item.approval.resolvedAt = now
+      } else if (item.kind === 'question' && item.question.status === 'pending') {
+        item.question.status = 'answered'
+      } else if (item.kind === 'plan') {
+        item.plan.stopped = true
+        for (const step of item.plan.steps) {
+          if (step.status === 'active') step.status = 'pending'
+        }
+      }
+    }
   }
 
   private closeAssistant(): void {
@@ -556,6 +579,17 @@ export function sessionFromChain(chain: RunView[]): ChainSession | null {
 
   for (const run of ordered) {
     messages.push(...run.items)
+    // 停止是页面事实（不是 record 里的事件）：重放时补一条说明，保证 next run
+    // 收尾后提示不会消失。id 按 run 固定，重建多次也只有一条。
+    if (run.status === 'stopped') {
+      messages.push({
+        kind: 'notice',
+        id: `${run.id}:stopped`,
+        ts: run.updatedAt,
+        text: '运行已停止',
+        tone: 'warning',
+      })
+    }
     activities.push(...run.activities)
     tokens.input += run.usage?.input ?? 0
     tokens.output += run.usage?.output ?? 0

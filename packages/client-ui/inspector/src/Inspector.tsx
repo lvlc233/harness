@@ -38,6 +38,7 @@ import {
   totalDiff,
 } from '@new-harness/client-ui-core/format'
 import type { ActivityEvent, Session } from '@new-harness/client-ui-core/types'
+import type { WorkbenchProjection } from '@new-harness/client-ui-core/workbench'
 import {
   listSubagents,
   readHarnessTrace,
@@ -56,13 +57,15 @@ const tabDefs = [
   { id: 'subagents' as const, label: '子代理', icon: Bot },
 ]
 
-export function Inspector() {
-  const tab = useUIStore((state) => state.inspectorTab)
+export function Inspector({ workbench }: { workbench: WorkbenchProjection }) {
+  const storedTab = useUIStore((state) => state.inspectorTab)
   const setTab = useUIStore((state) => state.setInspectorTab)
   const setOpen = useUIStore((state) => state.setInspectorOpen)
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const session = sessions.find((entry) => entry.id === activeSessionId)
+  // 页签集合由工作台投影决定：切换会话后旧页签可能已不成立，落回第一个可用页签。
+  const tab = workbench.inspectorTabs.includes(storedTab) ? storedTab : workbench.inspectorTabs[0]
 
   useEffect(() => {
     if (window.innerWidth > 1240) return
@@ -81,7 +84,7 @@ export function Inspector() {
     <aside className="inspector" aria-label="运行观测">
       <header className="inspector-head">
         <nav className="inspector-tabs" role="tablist">
-          {tabDefs.map((def) => {
+          {tabDefs.filter((def) => workbench.inspectorTabs.includes(def.id)).map((def) => {
             const Icon = def.icon
             return (
               <button
@@ -201,13 +204,17 @@ function deriveActivity(session: Session): ActivityEvent[] {
         label:
           item.approval.status === 'pending'
             ? `等待批准 · ${item.approval.command}`
-            : `${item.approval.status === 'denied' ? '拒绝' : '批准'} · ${item.approval.command}`,
+            : item.approval.status === 'cancelled'
+              ? `停止 · ${item.approval.command}`
+              : `${item.approval.status === 'denied' ? '拒绝' : '批准'} · ${item.approval.command}`,
         status:
           item.approval.status === 'pending'
             ? 'waiting'
-            : item.approval.status === 'denied'
-              ? 'error'
-              : 'done',
+            : item.approval.status === 'cancelled'
+              ? 'done'
+              : item.approval.status === 'denied'
+                ? 'error'
+                : 'done',
       })
     } else if (item.kind === 'plan') {
       events.push({ id: `${item.id}-plan`, ts: item.ts, kind: 'plan', label: `生成计划 · ${item.plan.title}`, status: 'done' })

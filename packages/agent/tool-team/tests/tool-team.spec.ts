@@ -78,7 +78,7 @@ class StubProvider implements SubagentProvider {
    * @returns 子 agent 句柄与结果。
    */
   async start(request: SubagentProviderRequest): Promise<SubagentProviderRun> {
-    const child = await this.ctx.agents.create({})
+    const child = await this.ctx.agents.create({ parent: request.parent })
     this.prompts.push(request.prompt)
     this.#notifyStarts()
     if (this.instant !== undefined) {

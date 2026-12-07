@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, RotateCcw } from 'lucide-react'
+import { AlertTriangle, RotateCcw, Workflow } from 'lucide-react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { clockTime } from '@new-harness/client-ui-core/format'
 import type { ChatItem } from '@new-harness/client-ui-core/types'
+import type { WorkbenchProjection } from '@new-harness/client-ui-core/workbench'
 import { ChatSessions } from './ChatSessions'
 import { MessageItem } from './MessageItem'
 import { Composer } from './Composer'
@@ -21,7 +22,7 @@ function dayLabel(ts: number) {
   return `${prefix} · ${clockTime(ts)}`
 }
 
-export function ChatView() {
+export function ChatView({ workbench }: { workbench: WorkbenchProjection }) {
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
   const projects = useUIStore((state) => state.projects)
@@ -104,6 +105,23 @@ export function ChatView() {
       <div className="chat-layout">
         <ChatSessions />
         <div className="chat-main">
+          {/* 顺序组织的阶段条：工具面只在带工具的阶段成立；当前阶段没有宿主事件，
+              这里只标出哪些阶段带工具，不假装知道此刻在哪个阶段。 */}
+          {workbench.phases.length > 0 && (
+            <div className="mode-phases" role="status" aria-label="模式阶段">
+              <span className="mode-phases-label">
+                <Workflow size={11} />
+                {workbench.mode}
+              </span>
+              {workbench.phases.map((phase, index) => (
+                <span className="mode-phase" key={phase.id} data-tools={phase.tools}>
+                  {index > 0 && <span className="mode-phase-arrow" aria-hidden="true">→</span>}
+                  <span className="mode-phase-name">{phase.id}</span>
+                  {phase.tools && <span className="mode-phase-tools">工具</span>}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
             {session && session.messages.length > 0 ? (
               <div className="chat-inner">
@@ -117,7 +135,7 @@ export function ChatView() {
                   {session.checkpoint && <span className="chat-checkpoint mono">{session.checkpoint}</span>}
                 </div>
                 {session.messages.map((item) => (
-                  <MessageItem key={item.id} item={item} sessionStatus={session.status} />
+                  <MessageItem key={item.id} item={item} sessionStatus={session.status} tools={workbench.tools} />
                 ))}
                 {session.status === 'error' && (
                   <div className="run-error" role="alert">
@@ -141,11 +159,11 @@ export function ChatView() {
               </div>
             ) : (
               // 没有选中会话（或会话还没有消息）时显示 hero：标题、建议卡、工作区选择与输入框。
-              <EmptyState project={project} hero={!session} />
+              <EmptyState project={project} hero={!session} workbench={workbench} />
             )}
           </div>
 
-          <Composer showJump={showJump} onJump={() => scrollToBottom('smooth')} />
+          <Composer workbench={workbench} showJump={showJump} onJump={() => scrollToBottom('smooth')} />
         </div>
       </div>
     </div>

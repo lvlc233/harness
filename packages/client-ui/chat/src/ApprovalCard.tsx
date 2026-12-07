@@ -16,21 +16,26 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
     approval.risk === 'high' ? 'danger' : approval.risk === 'medium' ? 'warning' : 'info'
 
   if (!pending) {
-    const approved = approval.status !== 'denied'
-    const Icon = approved ? ShieldCheck : X
+    const cancelled = approval.status === 'cancelled'
+    const approved = approval.status === 'approved' || approval.status === 'always'
+    const Icon = cancelled ? ShieldAlert : approved ? ShieldCheck : X
     return (
       <div className="approval-card resolved" data-approved={approved}>
         <span className="approval-resolved-icon">
           <Icon size={13} />
         </span>
         <span className="approval-resolved-title">
-          {isPlan
-            ? approved
-              ? '计划已批准，开始执行'
-              : '计划未执行'
-            : approved
-              ? '已允许本次操作'
-              : '已拒绝该操作'}
+          {cancelled
+            ? isPlan
+              ? '计划评审随本轮停止'
+              : '审批请求随本轮停止'
+            : isPlan
+              ? approved
+                ? '计划已批准，开始执行'
+                : '计划未执行'
+              : approved
+                ? '已允许本次操作'
+                : '已拒绝该操作'}
           {approval.command && <span className="mono">{approval.command}</span>}
         </span>
         <span className="approval-time">{approval.resolvedAt ? clockTime(approval.resolvedAt) : ''}</span>

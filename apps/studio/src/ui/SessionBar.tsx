@@ -1,0 +1,54 @@
+import { useUIStore } from '@new-harness/client-ui-core/store'
+import { useSurfaces } from '../runtime/surfaces'
+import { useStudioMode } from '../runtime/mode'
+import { modeDisplayName } from '../conversation/mode-name'
+import { Icon } from './icons'
+
+/**
+ * 会话条：有会话才出现的一条 58px 渐隐带。
+ *
+ * 它不承担导航——只有标题、模式/计划状态与两个入口（新会话、命令中心）。
+ */
+export function SessionBar() {
+  const sessions = useUIStore((state) => state.sessions)
+  const activeSessionId = useUIStore((state) => state.activeSessionId)
+  const session = sessions.find((entry) => entry.id === activeSessionId)
+  const mode = useStudioMode()
+  const surfaces = useSurfaces()
+
+  if (session === undefined) return null
+
+  return (
+    <header className="session-bar" aria-label="会话">
+      <span className="session-bar-title">{session.title === '' ? '未命名会话' : session.title}</span>
+      <span className="session-bar-mode" data-plan={session.planning === true}>
+        {session.status === 'running' ? <span className="dot" aria-hidden="true" /> : null}
+        {modeDisplayName(mode.label)}
+        {session.planning === true ? ' · 计划' : ''}
+      </span>
+      <div className="session-bar-actions">
+        <button
+          type="button"
+          className="icon-button"
+          title="新建会话"
+          aria-label="新建会话"
+          onClick={() => {
+            useUIStore.getState().createSession()
+            window.dispatchEvent(new CustomEvent('studio:focus-composer'))
+          }}
+        >
+          <Icon name="plus" size={17} />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          title="命令中心（⌘K）"
+          aria-label="打开命令中心"
+          onClick={() => surfaces.open('command-center')}
+        >
+          <Icon name="search" size={17} />
+        </button>
+      </div>
+    </header>
+  )
+}

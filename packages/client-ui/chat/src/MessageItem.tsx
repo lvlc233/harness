@@ -386,10 +386,17 @@ function Reasoning({ item }: { item: Extract<ChatItem, { kind: 'reasoning' }> })
 export function MessageItem({
   item,
   sessionStatus,
+  tools,
 }: {
   item: ChatItem
   sessionStatus: string
+  tools: boolean
 }) {
+  // 工具面由工作台投影决定：没有工具面的模式不渲染工具、审批与计划卡。
+  if (!tools && (item.kind === 'tool' || item.kind === 'approval' || item.kind === 'plan')) {
+    return null
+  }
+
   if (item.kind === 'user') {
     return <UserMessage item={item} />
   }

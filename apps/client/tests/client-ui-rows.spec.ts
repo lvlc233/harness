@@ -26,8 +26,8 @@ scope.localStorage ??= { getItem: () => null, setItem: () => {}, removeItem: () 
 const { DEFAULT_ROWS } = await import('../src/ui/defaults.ts')
 const { resolveRows } = await import('../src/ui/rows.ts')
 
-/** 不导出行的 client-ui 包：共享运行时（core）、基础件（kit）与骨架（shell）。 */
-const SHARED_PACKAGES = ['core', 'kit', 'shell'] as const
+/** 不导出行的 client-ui 包：共享运行时（core）、基础件（kit）与骨架（shell）、插件宿主（plugin-host）。 */
+const SHARED_PACKAGES = ['core', 'kit', 'plugin-host', 'shell'] as const
 
 /** 从 `<packages/client-ui>/<name>/src/index.ts` 里读出的 manifest 摘要。 */
 interface ClientUiManifest {

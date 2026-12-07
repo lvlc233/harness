@@ -164,8 +164,12 @@ test('2) ErrorBoundary：一行抛错不影响其它行', async () => {
     const react = await import('react')
     const view = await mount(react.createElement(UiSlot, { name: 'stage', rows }))
     try {
-      assert.equal(view.container.textContent, 'good-row')
-      assert.equal(view.container.textContent?.includes('boom'), false)
+      const text = view.container.textContent ?? ''
+      // 正常行照常渲染；崩掉的行显示可见错误，不静默吞掉。
+      assert.match(text, /good-row/)
+      assert.match(text, /这一块渲染失败/)
+      assert.match(text, /row boom/)
+      assert.equal(view.container.querySelectorAll('[role="alert"]').length, 1)
     } finally {
       await view.unmount()
     }

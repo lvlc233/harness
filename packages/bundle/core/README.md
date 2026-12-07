@@ -1,5 +1,5 @@
 ---
-description: "Core composition rows for the harness: record/LLM/context/tools/scope/agent services, JSONL session persistence, session resolution, approval policy, tool policy, and the built-in LLM providers with `<home>/llm.json` applied."
+description: "Core composition rows for the harness: record/LLM/context/tools/agent services, JSONL session persistence, session resolution, approval policy, tool policy, and the built-in LLM providers with `<home>/llm.json` applied."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`@new-harness/bundle-core` exports `rows`, an ordered list of `RowMount<BaseComposeInput>` that mounts the services everything else depends on: `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `ScopeRegistry`, `AgentRelationRegistry`, `AgentRegistry`, `AgentLoop`, `SessionPersistence`, and `LocalAttachmentService` (`ctx.attachments`); it then resolves the session id and model route, installs approval and tool policy, and mounts the DeepSeek, Anthropic, and OpenAI-compatible providers from their descriptors with `<home>/llm.json` applied on top, including each provider's `policy` (retry / fallback / limits) executed by the registry's policy engine. `DEFAULT_ROUTE`, `registerProviders`, `loadProviderConfig`, and `applyProviderConfigs` live here too. `profileBundle` (`{ id: "@new-harness/bundle-core", rows }`) is the same list wrapped for `loadBundles()`, so a profile can name this package in its `bundles`. The package mounts no tools and registers no system-prompt sections; those are `@new-harness/bundle-tools` and `@new-harness/bundle-host`.
+`@new-harness/bundle-core` exports `rows`, an ordered list of `RowMount<BaseComposeInput>` that mounts the services everything else depends on: `RecordStore`, `LlmRegistry`, `ContextRegistry`, `ToolRegistry`, `AgentRelationRegistry`, `AgentRegistry`, `AgentLoop`, `SessionPersistence`, and `LocalAttachmentService` (`ctx.attachments`); it then resolves the session id and model route, installs approval and tool policy, and mounts the DeepSeek, Anthropic, and OpenAI-compatible providers from their descriptors with `<home>/llm.json` applied on top, including each provider's `policy` (retry / fallback / limits) executed by the registry's policy engine. `DEFAULT_ROUTE`, `registerProviders`, `loadProviderConfig`, and `applyProviderConfigs` live here too. `profileBundle` (`{ id: "@new-harness/bundle-core", rows }`) is the same list wrapped for `loadBundles()`, so a profile can name this package in its `bundles`. The package mounts no tools and registers no system-prompt sections; those are `@new-harness/bundle-tools` and `@new-harness/bundle-host`.
 
 ## Table of Contents
 
@@ -45,7 +45,6 @@ Rows, in mount order:
 | `llm` | `LlmRegistry` (`ctx.llm`) |
 | `context` | `ContextRegistry` (`ctx.context`) |
 | `tools` | `ToolRegistry` (`ctx.tools`) |
-| `scope` | `ScopeRegistry` (`ctx.scopes`) |
 | `agent-relation` | `AgentRelationRegistry` |
 | `session-persistence` | `SessionPersistence` reading and writing `<home>/sessions/` |
 | `attachments` | `LocalAttachmentService` storing images under `<home>/attachments/<sha256>.<ext>` |

@@ -10,6 +10,7 @@ import {
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { modKey } from '@new-harness/client-ui-core/platform'
 import type { ViewId } from '@new-harness/client-ui-core/types'
+import type { WorkbenchProjection } from '@new-harness/client-ui-core/workbench'
 import { Logo } from '@new-harness/client-ui-kit/Logo'
 
 const navItems: Array<{ id: ViewId; label: string; icon: typeof MessageSquare }> = [
@@ -20,7 +21,7 @@ const navItems: Array<{ id: ViewId; label: string; icon: typeof MessageSquare }>
   { id: 'extensions', label: '扩展', icon: Blocks },
 ]
 
-export function Rail({ showDefaultViews }: { showDefaultViews: boolean }) {
+export function Rail({ projection }: { projection: WorkbenchProjection }) {
   const view = useUIStore((state) => state.view)
   const setView = useUIStore((state) => state.setView)
   const setPaletteOpen = useUIStore((state) => state.setPaletteOpen)
@@ -39,7 +40,7 @@ export function Rail({ showDefaultViews }: { showDefaultViews: boolean }) {
       </button>
 
       <div className="rail-nav">
-        {navItems.filter((item) => showDefaultViews || item.id === 'chat').map((item) => {
+        {navItems.filter((item) => projection.views.includes(item.id)).map((item) => {
           const Icon = item.icon
           return (
             <button
@@ -63,7 +64,7 @@ export function Rail({ showDefaultViews }: { showDefaultViews: boolean }) {
       </div>
 
       <div className="rail-bottom">
-        {showDefaultViews && <button
+        {projection.shortcuts.includes('palette') && <button
           type="button"
           className="rail-item"
           onClick={() => setPaletteOpen(true)}

@@ -14,10 +14,9 @@ import type { Record as RecordLog } from '@new-harness/record'
 /**
  * 会话级 token 预算。
  *
- * 预算是**会话累计**语义：从会话开头的所有模型调用用量（`assistant/message` 与
- * `assistant/attempt` 里的 `usage`）累加，超过任一上限即让当前轮失败。只给
- * `maxTotalTokens` 时按输入+输出合计判断；给了分项上限就逐项判断，任一项超限都
- * 算超预算。
+ * 预算是**会话累计**语义：从会话开头的所有真实调用用量（`assistant/attempt` 里的
+ * `usage`）累加，超过任一上限即让当前轮失败。只给 `maxTotalTokens` 时按输入+输出
+ * 合计判断；给了分项上限就逐项判断，任一项超限都算超预算。
  */
 export interface SessionBudget {
   /** 输入 token 上限；省略表示不单独限制输入。 */

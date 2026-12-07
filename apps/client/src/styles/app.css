@@ -605,6 +605,18 @@
   font-weight: 450;
 }
 
+/* 会话行打开失败的原因；字体/字号沿用 session-time，只换成危险色。 */
+.session-error {
+  flex: none;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
 .session-row[data-active='true'] .session-title {
   font-weight: 500;
 }
@@ -1495,3 +1507,62 @@ button.status-seg:hover {
     width: auto;
   }
 }
+
+/* ------------------------------------------------------- workbench error */
+
+.app-error {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  max-width: 720px;
+  margin: 48px auto;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+
+.app-error b {
+  color: var(--text);
+  font-size: var(--text-base);
+}
+
+.app-error-detail {
+  max-width: 100%;
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.app-error-hint {
+  color: var(--text-3);
+}
+
+.app-error-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* 单个 UI 行崩掉时的可见降级：把错误消息露出来，不静默吞掉。 */
+.row-error {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger-line, var(--line));
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--text-2);
+  font-size: var(--text-xs);
+}
+
+.row-error b {
+  color: var(--danger, var(--text));
+}
+

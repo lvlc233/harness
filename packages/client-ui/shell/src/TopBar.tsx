@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Check,
   Download,
@@ -9,11 +9,10 @@ import {
   Pin,
   Settings2,
   Share2,
-  Terminal,
   Trash2,
 } from 'lucide-react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
-import { modKey } from '@new-harness/client-ui-core/platform'
+import type { WorkbenchProjection } from '@new-harness/client-ui-core/workbench'
 import { Menu, MenuItem } from '@new-harness/client-ui-kit/Logo'
 import { ConfirmDialog } from '@new-harness/client-ui-kit/ConfirmDialog'
 import { Modal } from '@new-harness/client-ui-kit/Modal'
@@ -27,12 +26,7 @@ const viewLabels: Record<string, string> = {
   extensions: '扩展',
 }
 
-export function TopBar({ children, showDefaultViews, sidePanel, showTerminal }: {
-  children?: ReactNode
-  showDefaultViews: boolean
-  sidePanel?: 'inspector' | 'files'
-  showTerminal: boolean
-}) {
+export function TopBar({ projection }: { projection: WorkbenchProjection }) {
   const view = useUIStore((state) => state.view)
   const projects = useUIStore((state) => state.projects)
   const activeProjectId = useUIStore((state) => state.activeProjectId)
@@ -47,8 +41,6 @@ export function TopBar({ children, showDefaultViews, sidePanel, showTerminal }: 
   const toggleInspector = useUIStore((state) => state.toggleInspector)
   const inspectorOpen = useUIStore((state) => state.inspectorOpen)
   const setView = useUIStore((state) => state.setView)
-  const setTerminalOpen = useUIStore((state) => state.setTerminalOpen)
-  const terminalOpen = useUIStore((state) => state.terminalOpen)
   const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
   const pushToast = useUIStore((state) => state.pushToast)
   const createSession = useUIStore((state) => state.createSession)
@@ -153,8 +145,7 @@ export function TopBar({ children, showDefaultViews, sidePanel, showTerminal }: 
       </div>
 
       <div className="topbar-right">
-        {children}
-        {showDefaultViews && <button
+        {projection.views.includes('tasks') && <button
           type="button"
           className="tasks-pill"
           onClick={() => setView('tasks')}
@@ -171,7 +162,7 @@ export function TopBar({ children, showDefaultViews, sidePanel, showTerminal }: 
             <button type="button" className="icon-btn share-btn" onClick={share} aria-label="复制会话链接">
               <Share2 size={15} />
             </button>
-            {sidePanel === 'inspector' && <button
+            <button
               type="button"
               className="icon-btn inspector-btn"
               data-active={inspectorOpen}
@@ -179,21 +170,8 @@ export function TopBar({ children, showDefaultViews, sidePanel, showTerminal }: 
               aria-label="切换运行面板"
             >
               <PanelRight size={16} />
-            </button>}
+            </button>
           </>
-        )}
-        {sidePanel === 'files' && (
-          <button
-            type="button"
-            className="icon-btn"
-            data-active={inspectorOpen}
-            aria-expanded={inspectorOpen}
-            onClick={toggleInspector}
-            aria-label="切换文件面板"
-            title="切换文件面板"
-          >
-            <PanelRight size={16} />
-          </button>
         )}
         <div className="menu-anchor">
           <button type="button" className="icon-btn" onClick={() => setMoreOpen((open) => !open)} aria-label="更多操作">
@@ -214,20 +192,14 @@ export function TopBar({ children, showDefaultViews, sidePanel, showTerminal }: 
                 }}>
                   复制会话链接
                 </MenuItem>
-                {sidePanel === 'inspector' && <MenuItem icon={<PanelRight size={14} />} onClick={() => {
+                <MenuItem icon={<PanelRight size={14} />} onClick={() => {
                   toggleInspector()
                   setMoreOpen(false)
                 }}>
                   {inspectorOpen ? '关闭运行面板' : '打开运行面板'}
-                </MenuItem>}
+                </MenuItem>
               </>
             )}
-            {showTerminal && <MenuItem icon={<Terminal size={14} />} hint={modKey('`')} onClick={() => {
-              setTerminalOpen(!terminalOpen)
-              setMoreOpen(false)
-            }}>
-              {terminalOpen ? '关闭终端' : '打开终端'}
-            </MenuItem>}
             {session && (
               <>
                 <div className="menu-sep" />

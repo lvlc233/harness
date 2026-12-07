@@ -14,7 +14,6 @@ import type { AgentMode, BudgetUsage, Harness, ModelSelection } from '@new-harne
 import { normalizeSessionBudget } from '@new-harness/base'
 import type { SessionBudget } from '@new-harness/base'
 import { projectTurns } from '@new-harness/session-projection'
-import type { TurnSummary } from '@new-harness/session-projection'
 import type { ApprovalBroker } from './approval.ts'
 import { isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod } from './origin.ts'
 
@@ -845,6 +844,20 @@ function decodePathSegment(raw: string): string | undefined {
   /** 新建/切换会话；提供时启用 `POST /api/session`。 */
   readonly switchSession?: (target: { sessionId?: string; mode?: string }) => Promise<{ sessionId: string }>
   /**
+   * 在已达成的同一会话上切换 Agent 模式；提供时启用 `POST /api/session/mode`。
+   *
+   * 调用方保证当前没有在跑的一轮。实现负责释放旧 harness 并用同一个会话恢复新
+   * 模式；会话数据不丢。
+   */
+  readonly switchMode?: (mode: string) => Promise<{ sessionId: string; mode: string }>
+  /**
+   * 判定一条用户消息应该由哪个 Agent 模式接；提供时启用 `POST /api/session/route`。
+   *
+   * 路由是模型判定，不是关键词分配。`context` 是客户端给的一小段最近对话，
+   * 让“开启辩论模式”这类依赖上下文的意图能被理解；没有上下文时只看这条消息。
+   */
+  readonly routeMode?: (message: string, context?: string) => Promise<{ mode: string; reason?: string }>
+  /**
    * 列出 Agent 模式；提供时启用 `GET /api/modes`。
    *
    * 列表只有 id / 描述 / 是否内置；能力、组织与策略走 `readMode`。
@@ -918,13 +931,6 @@ function decodePathSegment(raw: string): string | undefined {
   readonly models?: () => ModelsPayload | Promise<ModelsPayload>
   /** 会话用量；提供时启用 `GET /api/usage`。 */
   readonly usage?: () => UsagePayload
-  /**
-   * 会话轮次；提供时启用 `GET /api/history`。
-   *
-   * 每一轮都带 `events`（该轮的原始 record 事件切片），客户端靠它重放工具卡、
-   * 错误与 usage，而不是只按摘要文本回放。
-   */
-  readonly history?: () => readonly TurnSummary[]
   /** 列一层目录（path 相对 cwd）；提供时启用 `GET /api/tree`。 */
   readonly tree?: (path: string) => Promise<TreePayload>
   /** 读一个文本文件（path 相对 cwd）；提供时启用 `GET /api/file`。 */
@@ -1024,14 +1030,19 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
 
   /**
    * 解析请求目标 harness。
+   *
+   * 单会话宿主（没有 `harnessFor`）只能服务当前会话：请求带的 id 必须与它一致，
+   * 一致才返回，否则是 undefined（404）——这是身份核对，不拿当前会话冒充别人。
    * @param request - 请求。
    * @param url - 已解析 URL。
-   * @returns harness；指定了未知会话时为 undefined。
+   * @returns harness；指定了别的会话时为 undefined。
    */
   const harnessForRequest = (request: IncomingMessage, url: URL): Harness | undefined => {
     const sessionId = requestedSession(request, url)
-    if (sessionId === undefined || options.harnessFor === undefined) return getHarness()
-    return options.harnessFor(sessionId)
+    if (sessionId === undefined) return getHarness()
+    if (options.harnessFor !== undefined) return options.harnessFor(sessionId)
+    const current = getHarness()
+    return current.sessionId === sessionId ? current : undefined
   }
 
   const chat = async (request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> => {
@@ -1432,6 +1443,81 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           }
           return
         }
+        if (request.method === 'POST' && url.pathname === '/api/session/mode' && options.switchMode !== undefined) {
+          // 模式切换要重建 harness；有正在跑的一轮时拒绝，避免把执行中的上下文换掉。
+          if (busySessions.has(getHarness().sessionId)) {
+            json(response, 409, { error: 'agent is busy; wait for the current turn to finish before switching mode' })
+            return
+          }
+          let mode: string
+          try {
+            const text = (await bodyOf(request, maxBodyBytes)).trim()
+            if (text === '') {
+              json(response, 400, { error: 'body must be { "mode": "<id>" }' })
+              return
+            }
+            const parsed = JSON.parse(text) as { mode?: unknown }
+            if (typeof parsed.mode !== 'string' || parsed.mode.trim() === '') {
+              json(response, 400, { error: 'mode must be a non-empty string' })
+              return
+            }
+            mode = parsed.mode.trim()
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          try {
+            json(response, 200, await options.switchMode(mode))
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/session/route' && options.routeMode !== undefined) {
+          if (busySessions.has(getHarness().sessionId)) {
+            json(response, 409, { error: 'agent is busy; wait for the current turn to finish before routing' })
+            return
+          }
+          let message: string
+          let context: string | undefined
+          try {
+            const text = (await bodyOf(request, maxBodyBytes)).trim()
+            if (text === '') {
+              json(response, 400, { error: 'body must be { "message": "<text>" }' })
+              return
+            }
+            const parsed = JSON.parse(text) as { message?: unknown; context?: unknown }
+            if (typeof parsed.message !== 'string' || parsed.message.trim() === '') {
+              json(response, 400, { error: 'message must be a non-empty string' })
+              return
+            }
+            if (parsed.context !== undefined && typeof parsed.context !== 'string') {
+              json(response, 400, { error: 'context must be a string or omitted' })
+              return
+            }
+            message = parsed.message.trim()
+            context = typeof parsed.context === 'string' && parsed.context.trim() !== ''
+              ? parsed.context.slice(0, 8000)
+              : undefined
+          } catch (error) {
+            json(response, 400, { error: error instanceof Error ? error.message : String(error) })
+            return
+          }
+          try {
+            const routed = await options.routeMode(message, context)
+            if (typeof routed.mode !== 'string' || routed.mode.trim() === '') {
+              json(response, 500, { error: 'mode router returned an empty mode' })
+              return
+            }
+            json(response, 200, {
+              mode: routed.mode,
+              ...(typeof routed.reason === 'string' && routed.reason !== '' ? { reason: routed.reason } : {}),
+            })
+          } catch (error) {
+            json(response, 500, { error: error instanceof Error ? error.message : String(error) })
+          }
+          return
+        }
         if (request.method === 'POST' && url.pathname === '/api/session/budget') {
           const harness = harnessForRequest(request, url)
           if (harness === undefined) {
@@ -1819,8 +1905,16 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
           json(response, 200, options.usage())
           return
         }
-        if (request.method === 'GET' && url.pathname === '/api/history' && options.history !== undefined) {
-          json(response, 200, { turns: options.history() })
+        if (request.method === 'GET' && url.pathname === '/api/history') {
+          // 轮次按会话寻址：带 `x-session-id` / `?sessionId` 时只读那个已打开的
+          // 会话，没指定时读当前会话。每轮带 `events`（该轮的原始 record 事件
+          // 切片），客户端靠它重放工具卡、错误与 usage。
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          json(response, 200, { turns: projectTurns(harness.record.events()) })
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/tree' && options.tree !== undefined) {
@@ -2087,7 +2181,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
                 json(response, 400, { error: 'sessionId must be a string' })
                 return
               }
-              // 模式只在创建/恢复时选择：核心没有运行时 setMode，打开后再改会失败关闭。
+              // `POST /api/session` 的 mode 仍只用于创建/恢复；给已打开的会话换模式走 `/api/session/mode`。
               if (parsed.mode !== undefined && (typeof parsed.mode !== 'string' || parsed.mode.trim() === '')) {
                 json(response, 400, { error: 'mode must be a non-empty string' })
                 return

@@ -26,7 +26,7 @@ const factory: ProviderFactory = () => ({
 /**
  * 启动 harness 与 API server。
  * @param authorize - 可选鉴权。
- * @param extra - 额外 API 选项（status/models/history/tree/file 等）。
+ * @param extra - 额外 API 选项（status/models/tree/file 等）。
  * @returns 地址、harness 与关闭函数。
  */
 async function boot(
@@ -131,28 +131,9 @@ test('4) status、models 与 history 的载荷', async () => {
     default: { model: 'm', provider: 'p' },
     primaryRoutes: [{ name: 'primary', model: 'm', provider: 'p' }],
   } as const
-  const turns = [{
-    turn: 1,
-    startSeq: 0,
-    endSeq: 3,
-    input: 'hi',
-    steps: 1,
-    outcome: 'completed' as const,
-    toolCalls: 0,
-    attempts: 0,
-    reply: 'ok',
-    // 每轮带原始事件切片：客户端靠它重放工具卡/错误/usage。
-    events: [
-      { seq: 0, time: 1, type: 'turn/start' as const, data: { input: 'hi' } },
-      { seq: 1, time: 2, type: 'user/message' as const, data: { content: 'hi' } },
-      { seq: 2, time: 3, type: 'assistant/message' as const, data: { content: 'ok' } },
-      { seq: 3, time: 4, type: 'turn/end' as const, data: { steps: 1, outcome: 'completed' as const } },
-    ],
-  }]
   const host = await boot(undefined, {
     status: () => status,
     models: () => models,
-    history: () => turns,
   })
   try {
     const statusResponse = await fetch(`${host.url}/api/status`)
@@ -165,22 +146,29 @@ test('4) status、models 与 history 的载荷', async () => {
     assert.match(modelsResponse.headers.get('content-type') ?? '', /application\/json/)
     assert.deepEqual(await modelsResponse.json(), models)
 
-    const history = await (await fetch(`${host.url}/api/history`)).json() as {
-      turns: Array<{ turn: number; events: Array<{ type: string; data: unknown }> }>
-    }
-    assert.deepEqual(history, {
-      turns: [
-        {
-          ...turns[0],
-          events: [
-            { seq: 0, time: 1, type: 'turn/start', data: { input: 'hi' } },
-            { seq: 1, time: 2, type: 'user/message', data: { content: 'hi' } },
-            { seq: 2, time: 3, type: 'assistant/message', data: { content: 'ok' } },
-            { seq: 3, time: 4, type: 'turn/end', data: { steps: 1, outcome: 'completed' } },
-          ],
-        },
-      ],
+    // history 直接投影宿主里这个会话的轮次：chat 打一轮，再读回来。
+    const chat = await fetch(`${host.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'hi' }),
     })
+    await chat.text()
+    const history = await (await fetch(`${host.url}/api/history`)).json() as {
+      turns: Array<{ turn: number; input: string; outcome: string; events: Array<{ type: string; data: unknown }> }>
+    }
+    assert.equal(history.turns.length, 1)
+    assert.equal(history.turns[0]?.turn, 1)
+    assert.equal(history.turns[0]?.input, 'hi')
+    assert.equal(history.turns[0]?.outcome, 'completed')
+    // 每轮带原始 record 事件切片：首尾是轮次边界，中间有模型回复。
+    const types = history.turns[0]?.events.map((event) => event.type) ?? []
+    assert.equal(types[0], 'turn/start')
+    assert.equal(types[types.length - 1], 'turn/end')
+    assert.ok(types.includes('assistant/message'))
+
+    // 按 id 寻址：没打开的会话是 404，不拿当前会话的轮次冒充。
+    const missing = await fetch(`${host.url}/api/history?sessionId=session-not-open`)
+    assert.equal(missing.status, 404)
   } finally {
     await host.close()
   }
@@ -295,9 +283,12 @@ test('5) tree 与 file 的路径参数与错误映射', async () => {
 test('6) 未提供回调时不注册新路由', async () => {
   const host = await boot()
   try {
-    for (const path of ['/api/status', '/api/models', '/api/history', '/api/tree', '/api/file']) {
+    for (const path of ['/api/status', '/api/models', '/api/tree', '/api/file']) {
       assert.equal((await fetch(`${host.url}${path}`)).status, 404, path)
     }
+    // history 不在宿主回调之列：它投影 harness 自己的轮次，没会话历史时就是空数组。
+    const history = await (await fetch(`${host.url}/api/history`)).json() as { turns: unknown[] }
+    assert.deepEqual(history, { turns: [] })
   } finally {
     await host.close()
   }

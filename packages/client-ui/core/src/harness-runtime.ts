@@ -1068,6 +1068,36 @@ export async function listHarnessSessions(
  * @param mode - 模式 id；省略时用服务端默认。
  * @returns 新会话详情。
  */
+/**
+ * 读当前打开会话的头：`GET /api/session`。
+ *
+ * 会话创建时如果没显式给 mode，服务端用的是自己的默认模式；客户端不猜这个
+ * 默认值，建会话后用它把真实 mode / plan 补回本地会话。缺字段就是缺字段，
+ * 调用方按需回落。
+ * @returns 会话头里客户端关心的字段。
+ */
+export interface HarnessSessionHeader {
+  /** 服务端报告的当前会话 id。 */
+  readonly sessionId?: string
+  /** 会话头里的模式 id。 */
+  readonly mode?: string
+  /** 会话头里的计划状态。 */
+  readonly plan?: boolean
+}
+
+/**
+ * 读当前会话头。
+ * @returns 会话头里的 sessionId / mode / plan；任一项缺失时省略该字段。
+ */
+export async function readHarnessSessionHeader(): Promise<HarnessSessionHeader> {
+  const body = await request<{ sessionId?: unknown; mode?: unknown; plan?: unknown }>('/session')
+  return {
+    ...(typeof body.sessionId === 'string' && body.sessionId !== '' ? { sessionId: body.sessionId } : {}),
+    ...(typeof body.mode === 'string' && body.mode !== '' ? { mode: body.mode } : {}),
+    ...(typeof body.plan === 'boolean' ? { plan: body.plan } : {}),
+  }
+}
+
 export async function createHarnessSession(
   workspaceId: string,
   title?: string,
@@ -1529,10 +1559,26 @@ export async function readUsage(signal?: AbortSignal): Promise<UsagePayload> {
 }
 
 /**
- * 打开一个已保存会话并读取它的轮次历史。历史路由读服务端当前会话，所以先
- * `/api/session` 切换；轮次 → RunView 的映射只在 harness-session 里做。
+ * 打开一个已保存会话并读取它的轮次历史。
+ *
+ * 会话先进宿主内存（`POST /api/session`），历史再按 id 读（`x-session-id`）：
+ * 两步都钉在同一个会话上，不会因为别处切了当前会话而读到别人的轮次。轮次 →
+ * RunView 的映射只在 harness-session 里做。
+ *
+ * 宿主只有一个“当前会话”，所以「打开 + 读 history」必须成对串行：同时点开
+ * 两个会话时，后来的那次会等在队列上，而不是被宿主的 opening 折叠成同一个。
  */
-export async function readHarnessSession(id: string, signal?: AbortSignal): Promise<SessionDetail> {
+export function readHarnessSession(id: string, signal?: AbortSignal): Promise<SessionDetail> {
+  const next = sessionOpenQueue.then(() => openHarnessSession(id, signal))
+  // 队列自身不因一次失败断掉；失败照常抛给调用方。
+  sessionOpenQueue = next.then(() => undefined, () => undefined)
+  return next
+}
+
+/** 「打开会话 + 读历史」的串行队列；见 {@link readHarnessSession}。 */
+let sessionOpenQueue: Promise<unknown> = Promise.resolve()
+
+async function openHarnessSession(id: string, signal?: AbortSignal): Promise<SessionDetail> {
   if (id !== currentSessionId) {
     const switched = await request<{ sessionId?: string }>('/session', {
       method: 'POST',
@@ -1540,11 +1586,15 @@ export async function readHarnessSession(id: string, signal?: AbortSignal): Prom
       body: JSON.stringify({ sessionId: id }),
       signal,
     })
-    currentSessionId = typeof switched.sessionId === 'string' && switched.sessionId !== ''
-      ? switched.sessionId
-      : id
+    if (typeof switched.sessionId === 'string' && switched.sessionId !== '' && switched.sessionId !== id) {
+      throw new Error(`本地 Harness 服务打开的是会话 ${switched.sessionId}，不是请求的 ${id}。`)
+    }
+    currentSessionId = id
   }
-  const body = await request<{ turns?: unknown }>('/history', { signal })
+  const body = await request<{ turns?: unknown }>('/history', {
+    headers: { 'x-session-id': id },
+    ...(signal === undefined ? {} : { signal }),
+  })
   if (!Array.isArray(body.turns)) throw new Error('本地 Harness 服务没有返回轮次历史。')
   const turns = body.turns.map((turn) => {
     if (!isHistoryTurn(turn)) throw new Error('本地 Harness 服务返回的轮次形状不完整。')

@@ -20,6 +20,7 @@
     "@new-harness/client-ui-insights": "*",
     "@new-harness/client-ui-inspector": "*",
     "@new-harness/client-ui-kit": "*",
+    "@new-harness/client-ui-plugin-host": "*",
     "@new-harness/client-ui-palette": "*",
     "@new-harness/client-ui-settings": "*",
     "@new-harness/client-ui-shell": "*",

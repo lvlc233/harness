@@ -48,6 +48,8 @@ Agent 模式是 Agent 运行时的能力组织契约；能力类型、能力实�
 
 模式由 `@new-harness/mode` 定义与读取：内置 `chat`（单次推理、无工具）、`react`（工具循环，缺省）与 `plan-execute`（单次计划 → 工具循环执行），`<home>/modes/<id>.md` 同名文件覆盖内置。`HarnessOptions.mode` 按 id 选择（缺省 `react`），`SessionMeta.mode` 持久化并在 resume 时恢复；`mode.prompt` 进入 system prompt。模式只声明能力类型、组织方式（`single` / `tool-loop` / `sequence`）与默认策略，不出现 provider、模型名或工具名；loop 按组织方式执行，能力缺失失败关闭，`single` 不声明工具面、也不允许工具调用。
 
+会话打开后可以在空闲时换模式：`POST /api/session/mode` 让宿主释放当前 harness、用同一个 sessionId 和新模式重建——会话数据继续，能力组织随之改变；有正在跑的一轮时拒绝。`POST /api/session/route` 是一次真实的模型调用，把一条用户消息（可带最近对话上下文）判给某个已定义模式，供前端实现“输入即路由”。
+
 ### capability seam
 
 每个 seam 都是 definition + provider + consumer，换 provider 不改工具：
@@ -116,9 +118,11 @@ record 里持久化 `turn/start`、`step/start`、`request/header`（provider/mo
 
 `@new-harness/host-api` 拥有 `/api/*` 与 SSE，`@new-harness/host-sessions` 管理当前 harness；`apps/web` 组装、端口、静态服务。
 
+`apps/studio` 是对话根界面的客户端（React + Vite）：静止时只有一个对话框，文件、会话、任务、用量、轨迹、扩展与设置都是按需召唤的表面。`npm run studio` 起 dev server（把 `/api` 与 `/ui-plugins` 代理到宿主），`npm run build:studio` 产 `apps/studio/dist`，再由 `HARNESS_DIST=apps/studio/dist` 交给宿主伺服。
+
 `apps/client` 是工作台前端（React + Vite）：`npm run build:client` 产出 `apps/client/dist`，`apps/web` 只服务这份产物；产物缺失时启动直接报错（先构建，或用 `HARNESS_DIST` 指向一个带 `index.html` 的目录）。会话、对话、文件、插件、子代理、用量与任务都走当前 `/api`。`/api` 由宿主提供给前端与其它客户端：
 
-- 会话：`GET/POST /api/session`、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`GET /api/sessions/search?q=&limit=`（跨会话全文搜索）、`GET /api/trace?sessionId=`（执行轨迹 span 树）、`GET /api/history`、`GET /api/turns`
+- 会话：`GET/POST /api/session`、`POST /api/session/route`（模型判定一条消息该用哪个模式）、`POST /api/session/mode`（空闲时在同一会话上换模式）、`POST /api/session/model`（切换会话模型/推理强度，下一次请求生效）、`POST /api/session/plan`（切换计划）、`POST /api/session/queue`、`POST /api/session/steer`、`POST /api/session/fork`（`atSeq` 前缀分支）、`POST /api/session/budget`（设置/清除会话 token 预算）、`GET /api/sessions`、`GET /api/sessions/search?q=&limit=`（跨会话全文搜索）、`GET /api/trace?sessionId=`（执行轨迹 span 树）、`GET /api/history`、`GET /api/turns`
 - 对话：`POST /api/chat`（SSE：`delta` / `tool` / `tool-result` / `approval` / `error` / `done`）、`POST /api/approval`
 - 工作台：`GET /api/status`（有预算时带 `budget`/`usage`）、`GET /api/models`、`GET /api/tree`、`GET /api/file`、`GET /api/usage`（按模型的 token/成本）、`GET /api/jobs`、`GET /api/jobs/<id>/output`、`POST /api/jobs/<id>/kill`、`GET/POST /api/tasks`、`POST /api/tasks/<id>/start|retry|cancel`
 - 其余：`/api/plugins`、`/api/subagents`
@@ -157,7 +161,7 @@ export default function apply(api) {
 
 宿主扫描目录合成启动图 `GET /ui-plugins/boot.json`：`{ release, revision, entries: [{ id, url, inject, rows, rev, external, styles }], warnings }`。条目按 `inject` 拓扑排序，缺失/成环/被禁用的条目剔除并写 `warnings`；`release = { version, commit }` 是宿主身份，`entry.rev` 是该插件制品（清单 + client.js + styles）的 sha1，制品变化只影响自己的 rev。
 
-页面读图后按行懒加载 `client.js`（首次渲染才 `import()`，URL 带 `?rev=` 破缓存），`apply(api)` 每个插件只调一次：
+页面读图后按行懒加载 `client.js`（首次渲染才 `import()`，URL 带 `?rev=` 破缓存），`apply(api)` 每个插件只调一次。浏览器侧运行时由 `@new-harness/client-ui-plugin-host` 提供，`apps/client` 与 `apps/studio` 共用：
 
 - `api = { React, h, Fragment, modules, ctx, provide, get, effect }`。每个插件是一个真正的 Cordis fiber：`provide/get/effect` 代理到该 fiber 的 `ctx.provide/ctx.get/ctx.effect`，卸载时由 Cordis 级联撤回服务、执行 effect cleanup；`api.ctx` 就是插件自己的 Cordis Context，服务级依赖可以自行 `ctx.inject([...], cb)`。`modules` 是固定模块表（`react` / `react-dom` / `react-dom/client`），插件在清单 `external` 里声明依赖的外部模块，缺一个就不应用该插件；`inject` 的插件先应用（拓扑顺序由宿主给）。
 - `apply` 返回 `{ render: { [rowId]: (props) => ReactNode }, dispose? }`；`styles` 里的相对路径会注入 `<link data-ui-plugin>`，移除时删掉。
@@ -222,6 +226,8 @@ npm run web:serve      # 跳过前端构建，直接用已有 dist 启动
 ```
 
 打开打印出的地址；`--port`、`--cwd`、`--home`、`--profile` 与 CLI 同名选项一致；带非默认 profile 时数据根同样是 `<home>/profiles/<name>`。默认只绑定 `127.0.0.1`，shell 命令默认拒绝，`--yes` 才允许。前端单独构建用 `npm run build:client`。
+
+`scripts/start-web.ps1` 是等价的本地启动器：从仓库根 `env` 读 `DEEPSEEK_API_KEY`，`apps/client/dist` 缺失或比前端源码旧时先跑 `build:client`，起在 `-Port`（缺省 4173）并在端口就绪后打开浏览器；该端口已有服务时只开浏览器，不重复起。桌面的「启动 New Harness Web」快捷方式就是它。
 
 
 

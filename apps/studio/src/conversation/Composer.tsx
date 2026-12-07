@@ -1,0 +1,695 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ClipboardEvent, DragEvent, KeyboardEvent } from 'react'
+import { formatAttachmentBytes } from '@new-harness/client-ui-core/attachments'
+import {
+  queueHarnessMessage,
+  steerHarnessMessage,
+  uploadFileAttachment,
+  uploadImageAttachment,
+} from '@new-harness/client-ui-core/harness-runtime'
+import { modKey } from '@new-harness/client-ui-core/platform'
+import { useUIStore } from '@new-harness/client-ui-core/store'
+import { useStudioMode, hasToolLoop, useModeContract } from '../runtime/mode'
+import { routeMessage, routerContextOf, switchToMode } from '../runtime/router'
+import { Icon } from '../ui/icons'
+import { ImageThumb } from './AttachmentView'
+import { modeDisplayName } from './mode-name'
+import { ServiceNotice } from './ServiceNotice'
+import { useQueue } from './useQueue'
+
+/** 一张正在上传的附件（还没有拿到服务端引用）。 */
+interface Uploading {
+  readonly id: string
+  readonly name: string
+  readonly kind: 'image' | 'file'
+}
+
+/** 输入区属性。 */
+export interface ComposerProps {
+  /** 摆放位置：空态居中用 `hero`，会话底部用 `docked`。 */
+  readonly variant?: 'hero' | 'docked'
+  /** 发出消息后的回调（会话用它把时间线贴回底部）。 */
+  readonly onSend?: () => void
+}
+
+/** 各模式的输入提示；自定义模式回落到一句通用文案。 */
+const PLACEHOLDERS: Record<string, string> = {
+  chat: '随便聊聊…',
+  react: '描述任务，或问一个问题…',
+  debate: '给出一个辩题…',
+  'plan-execute': '描述任务，先计划后执行…',
+}
+
+/**
+ * 按模式选输入框提示。
+ * @param hasSession - 是否已经有会话（空态还没有模式）。
+ * @param modeId - 会话的模式 id。
+ * @returns 输入提示。
+ */
+function placeholderOf(hasSession: boolean, modeId: string | undefined): string {
+  if (!hasSession) return '有什么想做的？'
+  if (modeId === undefined || modeId === '') return '描述你想做的事…'
+  return PLACEHOLDERS[modeId] ?? '描述你想做的事…'
+}
+
+/**
+ * 把文件读成标准 base64（不带 `data:` 前缀）；附件接口只收这个形状。
+ * @param file - 浏览器选中的文件。
+ * @returns base64 文本。
+ */
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : ''
+      const comma = result.indexOf(',')
+      if (comma < 0) {
+        reject(new Error('读取文件失败'))
+        return
+      }
+      resolve(result.slice(comma + 1))
+    }
+    reader.readAsDataURL(file)
+  })
+}
+
+/**
+ * 取图片文件的 MIME；只认附件服务白名单里的四种光栅图。
+ * @param file - 浏览器选中的文件。
+ * @returns 后端认识的图片 MIME；不是图片时为空串。
+ */
+function imageMediaTypeOf(file: File): string {
+  const supported = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+  if (supported.includes(file.type)) return file.type
+  const extension = file.name.split('.').pop()?.toLowerCase()
+  if (extension === 'png') return 'image/png'
+  if (extension === 'jpg' || extension === 'jpeg') return 'image/jpeg'
+  if (extension === 'webp') return 'image/webp'
+  if (extension === 'gif') return 'image/gif'
+  return ''
+}
+
+/**
+ * 取非图片文件的 MIME；浏览器没给 `type` 时退回二进制流。
+ * @param file - 浏览器选中的文件。
+ * @returns 交给附件接口的 mediaType。
+ */
+function fileMediaTypeOf(file: File): string {
+  const mediaType = file.type.trim().toLowerCase()
+  if (/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(mediaType)) return mediaType
+  return 'application/octet-stream'
+}
+
+/**
+ * 计划开关：只在当前模式有工具循环、且宿主挂了 `planning` 行时出现。
+ *
+ * 状态来自服务端回读；草稿态只记在 `draftPlan`，建会话时由 store 带上。
+ * @returns 开关按钮；当前模式不支持计划时为 null。
+ */
+function PlanToggle() {
+  const plan = useStudioMode().plan
+  const hasSession = useUIStore((state) => state.sessions.some((entry) => entry.id === state.activeSessionId))
+  const sessionPlanning = useUIStore(
+    (state) => state.sessions.find((entry) => entry.id === state.activeSessionId)?.planning,
+  )
+  const draftPlan = useUIStore((state) => state.draftPlan)
+  const setPlanning = useUIStore((state) => state.setPlanning)
+  const pushToast = useUIStore((state) => state.pushToast)
+
+  if (!plan) return null
+
+  const active = hasSession ? sessionPlanning === true : draftPlan
+
+  return (
+    <button
+      type="button"
+      className="chip"
+      data-active={active ? 'true' : undefined}
+      aria-pressed={active}
+      title="计划：先给出计划，经你批准后再执行"
+      onClick={() => {
+        void setPlanning(!active).catch((failure: unknown) => {
+          pushToast(`计划没有切换：${failure instanceof Error ? failure.message : String(failure)}`, 'error')
+        })
+      }}
+    >
+      <Icon name="plan" size={13} />
+      <span>计划</span>
+    </button>
+  )
+}
+
+/**
+ * 对话输入区：输入即路由，运行中排队/注入，附件与停止都在这里。
+ *
+ * 发送时先让宿主路由模型判定模式（`POST /api/session/route`），空态把模式写进
+ * 草稿再建会话，已有会话模式不同则在同一会话上切换（`POST /api/session/mode`）
+ * 后发送；路由失败显示原文与重试，不发送、不回落。运行中 Enter 排队、⌘↵ 注入，
+ * 这两条不再经过路由。
+ * @param props - 摆放位置与发送后回调。
+ * @returns 输入区。
+ */
+export function Composer({ variant = 'docked', onSend }: ComposerProps) {
+  const docked = variant === 'docked'
+
+  const draft = useUIStore((state) => state.composerDraft)
+  const attachments = useUIStore((state) => state.composerAttachments)
+  const activeSessionId = useUIStore((state) => state.activeSessionId)
+  const hasSession = useUIStore((state) => state.sessions.some((entry) => entry.id === state.activeSessionId))
+  const sessionMode = useUIStore(
+    (state) => state.sessions.find((entry) => entry.id === state.activeSessionId)?.mode,
+  )
+  const modeState = useModeContract(hasSession ? sessionMode : undefined)
+  const status = useUIStore(
+    (state) => state.sessions.find((entry) => entry.id === state.activeSessionId)?.status,
+  )
+  const sessionPlanning = useUIStore(
+    (state) => state.sessions.find((entry) => entry.id === state.activeSessionId)?.planning,
+  )
+  const draftPlan = useUIStore((state) => state.draftPlan)
+  const awaitingApproval = useUIStore((state) => {
+    const session = state.sessions.find((entry) => entry.id === state.activeSessionId)
+    if (session === undefined || session.status !== 'waiting') return false
+    return !session.messages.some(
+      (item) => item.kind === 'question' && item.question.status === 'pending',
+    )
+  })
+  const setComposerDraft = useUIStore((state) => state.setComposerDraft)
+  const addAttachment = useUIStore((state) => state.addAttachment)
+  const removeAttachment = useUIStore((state) => state.removeAttachment)
+  const sendMessage = useUIStore((state) => state.sendMessage)
+  const stopRun = useUIStore((state) => state.stopRun)
+  const pushToast = useUIStore((state) => state.pushToast)
+
+  const queue = useQueue(
+    docked && hasSession ? activeSessionId : undefined,
+    status === 'running' || status === 'waiting',
+  )
+
+  const [uploads, setUploads] = useState<readonly Uploading[]>([])
+  const [dragging, setDragging] = useState(false)
+  const [composing, setComposing] = useState(false)
+  const [routing, setRouting] = useState(false)
+  const [routeError, setRouteError] = useState<string | undefined>(undefined)
+  const [modeNotice, setModeNotice] = useState<string | undefined>(undefined)
+
+  const composingRef = useRef(false)
+  const routingRef = useRef(false)
+  const noticeTimer = useRef<number | undefined>(undefined)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const running = status === 'running'
+  const waiting = status === 'waiting'
+  // 附件只在“模式能用得上它们”时出现：工具循环模式能读文件，或者模式契约自己
+  // 声明了 attachments 能力。single 模式（chat / debate）既没有工具也没有声明，
+  // 给按钮只会让人以为传了有用。
+  const modeUsesAttachments = modeState.contract !== undefined
+    && (hasToolLoop(modeState.contract.organization)
+      || modeState.contract.capabilities.attachments !== undefined)
+  const attachmentsShown = docked && modeUsesAttachments
+  const canAttach = attachmentsShown && !running && !waiting
+  const canSend = draft.trim() !== '' || attachments.length > 0
+  const planning = hasSession ? sessionPlanning === true : draftPlan
+  const placeholder = placeholderOf(hasSession, sessionMode)
+
+  const measure = useCallback(() => {
+    const element = textareaRef.current
+    if (element === null) return
+    if (element.value === '') {
+      element.style.height = ''
+      return
+    }
+    const { scrollTop, selectionStart, value } = element
+    const atEnd = document.activeElement === element && selectionStart === value.length
+    element.style.height = '0px'
+    element.style.height = `${Math.min(216, Math.max(52, element.scrollHeight))}px`
+    // 光标在末尾时贴到底部，避免插入点跑到可见区域外。
+    element.scrollTop = atEnd ? element.scrollHeight : scrollTop
+  }, [])
+
+  // 输入法组合期间不量高：强制重排会把组合串与候选框一起抖一下。
+  useEffect(() => {
+    if (composingRef.current) return
+    measure()
+  }, [draft, measure])
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      textareaRef.current?.focus({ preventScroll: true })
+      measure()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [measure])
+
+  useEffect(() => {
+    const onFocus = () => {
+      const element = textareaRef.current
+      if (element === null) return
+      element.focus({ preventScroll: true })
+      const at = element.value.length
+      element.setSelectionRange(at, at)
+    }
+    window.addEventListener('studio:focus-composer', onFocus)
+    return () => window.removeEventListener('studio:focus-composer', onFocus)
+  }, [])
+
+  useEffect(() => () => {
+    if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
+  }, [])
+
+  const showModeNotice = useCallback((mode: string) => {
+    setModeNotice(`已切换到 ${modeDisplayName(mode)} 模式`)
+    if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
+    noticeTimer.current = window.setTimeout(() => {
+      noticeTimer.current = undefined
+      setModeNotice(undefined)
+    }, 3200)
+  }, [])
+
+  const handleFiles = useCallback(async (files: readonly File[]) => {
+    for (const file of files) {
+      const imageType = imageMediaTypeOf(file)
+      const entry: Uploading = {
+        id: `up-${Math.random().toString(36).slice(2, 9)}`,
+        name: file.name,
+        kind: imageType === '' ? 'file' : 'image',
+      }
+      setUploads((current) => [...current, entry])
+      try {
+        const data = await readBase64(file)
+        if (imageType !== '') {
+          const ref = await uploadImageAttachment({ mediaType: imageType, data, name: file.name })
+          addAttachment({
+            id: ref.id,
+            name: file.name,
+            kind: 'image',
+            size: formatAttachmentBytes(ref.size),
+            ref,
+          })
+        } else {
+          const ref = await uploadFileAttachment({
+            mediaType: fileMediaTypeOf(file),
+            data,
+            name: file.name,
+          })
+          addAttachment({
+            id: ref.id,
+            name: file.name,
+            kind: 'file',
+            size: formatAttachmentBytes(ref.size),
+            fileRef: ref,
+          })
+        }
+      } catch (failure) {
+        pushToast(
+          `上传 ${file.name} 失败：${failure instanceof Error ? failure.message : String(failure)}`,
+          'error',
+        )
+      } finally {
+        setUploads((current) => current.filter((item) => item.id !== entry.id))
+      }
+    }
+  }, [addAttachment, pushToast])
+
+  const queueCurrent = useCallback(() => {
+    const text = draft.trim()
+    if (text === '') {
+      pushToast('排队需要一段文字', 'info')
+      return
+    }
+    const hadAttachments = attachments.length > 0
+    void queueHarnessMessage(activeSessionId, text).then(
+      () => {
+        setComposerDraft('')
+        if (hadAttachments) pushToast('排队只发送文本，附件留在输入框', 'info')
+        void queue.refresh()
+      },
+      (failure: unknown) => {
+        pushToast(`排队失败：${failure instanceof Error ? failure.message : String(failure)}`, 'error')
+      },
+    )
+  }, [draft, attachments.length, activeSessionId, setComposerDraft, pushToast, queue])
+
+  const steerCurrent = useCallback(() => {
+    const text = draft.trim()
+    if (text === '') return
+    void steerHarnessMessage(activeSessionId, text).then(
+      () => {
+        setComposerDraft('')
+        pushToast('已注入当前轮，下一步请求会看到它', 'success')
+      },
+      (failure: unknown) => {
+        pushToast(
+          `注入失败：${failure instanceof Error ? failure.message : String(failure)}；可以改用 Enter 排队`,
+          'error',
+        )
+      },
+    )
+  }, [draft, activeSessionId, setComposerDraft, pushToast])
+
+  /**
+   * 让宿主路由这条消息，再按需要建会话/切模式，最后交给 store 发送。
+   */
+  const startRoute = useCallback(async () => {
+    const text = draft.trim()
+    if (text === '' || routingRef.current) return
+    routingRef.current = true
+    setRouting(true)
+    setRouteError(undefined)
+    const before = useUIStore.getState()
+    const session = before.sessions.find((entry) => entry.id === before.activeSessionId)
+    const sessionId = session?.id
+    try {
+      const route = await routeMessage(text, routerContextOf(session?.messages ?? []))
+      const current = useUIStore.getState()
+      const stillHere = current.sessions.find((entry) => entry.id === current.activeSessionId)?.id
+      // 路由期间切了会话：不把这条消息发到另一条会话里，输入保留。
+      if (stillHere !== sessionId) return
+      if (sessionId === undefined) {
+        current.setDraftMode(route.mode)
+        current.sendMessage(text)
+      } else {
+        const target = current.sessions.find((entry) => entry.id === sessionId)
+        if (target !== undefined && target.mode !== route.mode) {
+          try {
+            await switchToMode(route.mode)
+          } catch (failure) {
+            setRouteError(`切换模式失败：${failure instanceof Error ? failure.message : String(failure)}`)
+            return
+          }
+          showModeNotice(route.mode)
+        }
+        useUIStore.getState().sendMessage(text)
+      }
+      onSend?.()
+    } catch (failure) {
+      setRouteError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      routingRef.current = false
+      setRouting(false)
+    }
+  }, [draft, onSend, showModeNotice])
+
+  const submit = useCallback(() => {
+    if (routingRef.current || awaitingApproval) return
+    if (running) {
+      queueCurrent()
+      return
+    }
+    if (waiting) {
+      sendMessage()
+      return
+    }
+    if (draft.trim() === '') {
+      // 只有附件：没有可路由的文字，按原样发送。
+      if (attachments.length > 0) {
+        sendMessage()
+        onSend?.()
+      }
+      return
+    }
+    void startRoute()
+  }, [routingRef, awaitingApproval, running, waiting, draft, attachments.length, queueCurrent, sendMessage, onSend, startRoute])
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== 'Enter') return
+    // 输入法正在组合时 Enter 属于候选词确认，不是发送。
+    if (event.nativeEvent.isComposing) return
+    const mod = event.metaKey || event.ctrlKey
+    if (!mod && event.shiftKey) return
+    event.preventDefault()
+    if (routingRef.current) return
+    if (running) {
+      if (mod) steerCurrent()
+      else queueCurrent()
+      return
+    }
+    submit()
+  }
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!canAttach) return
+    const files: File[] = []
+    for (let index = 0; index < event.clipboardData.items.length; index += 1) {
+      const item = event.clipboardData.items[index]
+      if (item.kind !== 'file') continue
+      const file = item.getAsFile()
+      if (file !== null) files.push(file)
+    }
+    if (files.length === 0) return
+    event.preventDefault()
+    void handleFiles(files)
+  }
+
+  const onDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!canAttach) return
+    event.preventDefault()
+    setDragging(true)
+  }
+
+  const onDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+    setDragging(false)
+  }
+
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (!canAttach) return
+    event.preventDefault()
+    setDragging(false)
+    const files = Array.from(event.dataTransfer.files)
+    if (files.length > 0) void handleFiles(files)
+  }
+
+  const sendHint = awaitingApproval
+    ? '先在对话里处理待批准的请求，或停止本轮…'
+    : running
+      ? `运行中：Enter 排队，${modKey('↵')} 注入当前轮`
+      : placeholder
+  const showPlaceholder = draft.length === 0 && !composing
+
+  return (
+    <div className="composer-shell" data-variant={variant}>
+      {docked ? <ServiceNotice variant="strip" /> : null}
+
+      {docked && modeNotice !== undefined ? (
+        <p className="dock-note" role="status">{modeNotice}</p>
+      ) : null}
+
+      {routing ? (
+        <p className="dock-line" role="status">
+          <span className="pulse-dot" aria-hidden="true" />
+          正在理解这条消息…
+        </p>
+      ) : null}
+
+      {routeError === undefined ? null : (
+        <div className="dock-error" role="alert">
+          <Icon name="alert" size={13} />
+          <span className="dock-error-text">模式路由失败：{routeError}</span>
+          <button
+            type="button"
+            className="menu-link"
+            onClick={() => {
+              setRouteError(undefined)
+              void startRoute()
+            }}
+          >
+            重试
+          </button>
+        </div>
+      )}
+
+      {docked && (queue.entries.length > 0 || queue.error !== undefined) ? (
+        <div className="queue" aria-label="排队中的消息">
+          {queue.entries.length > 0 ? (
+            <>
+              <div className="queue-head">
+                <Icon name="clock" size={12} />
+                <span>{queue.entries.length} 条消息排队中</span>
+                <span className="queue-hint">当前轮结束后按顺序执行</span>
+              </div>
+              <ol className="queue-list">
+                {queue.entries.map((entry) => (
+                  <li className="queue-item" key={entry.id}>
+                    <span className="queue-text">{entry.content}</span>
+                    <button
+                      type="button"
+                      className="chip-remove"
+                      onClick={() => void queue.remove(entry.id)}
+                      aria-label="移除这条排队消息"
+                      title="移除"
+                    >
+                      <Icon name="close" size={11} />
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            </>
+          ) : null}
+          {queue.error === undefined ? null : (
+            <div className="queue-error">
+              <span>读取排队列表失败：{queue.error}</span>
+              <button type="button" className="menu-link" onClick={() => void queue.refresh()}>
+                重试
+              </button>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      <div
+        className="composer"
+        data-variant={variant}
+        data-dragging={dragging ? 'true' : undefined}
+        data-routing={routing ? 'true' : undefined}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+      >
+        {docked && attachmentsShown ? (
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="composer-file-input"
+            onChange={(event) => {
+              const files = Array.from(event.target.files ?? [])
+              event.target.value = ''
+              void handleFiles(files)
+            }}
+          />
+        ) : null}
+
+        {docked && (attachments.length > 0 || uploads.length > 0) ? (
+          <div className="composer-attachments">
+            {attachments.map((attachment) => (
+              <span className="composer-attachment" key={attachment.id}>
+                {attachment.kind === 'image' && attachment.ref !== undefined ? (
+                  <ImageThumb
+                    attachment={attachment}
+                    imageRef={attachment.ref}
+                    className="composer-thumb"
+                  />
+                ) : (
+                  <Icon name="file" size={13} />
+                )}
+                <span className="composer-attachment-name">{attachment.name}</span>
+                {attachment.size === undefined ? null : (
+                  <span className="composer-attachment-size mono">{attachment.size}</span>
+                )}
+                <button
+                  type="button"
+                  className="chip-remove"
+                  onClick={() => removeAttachment(attachment.id)}
+                  aria-label={`移除 ${attachment.name}`}
+                  title="移除"
+                >
+                  <Icon name="close" size={11} />
+                </button>
+              </span>
+            ))}
+            {uploads.map((upload) => (
+              <span className="composer-attachment is-uploading" key={upload.id}>
+                <Icon name={upload.kind === 'image' ? 'image' : 'file'} size={13} />
+                <span className="composer-attachment-name">{upload.name}</span>
+                <span className="composer-attachment-size">上传中…</span>
+              </span>
+            ))}
+          </div>
+        ) : null}
+
+        {docked && planning ? (
+          <div className="composer-plan" role="status">
+            <Icon name="plan" size={12} />
+            <span>计划：先给出计划，经你批准后再执行</span>
+          </div>
+        ) : null}
+
+        <div className="composer-field">
+          <textarea
+            ref={textareaRef}
+            className="composer-input"
+            value={draft}
+            rows={1}
+            aria-label="消息"
+            aria-placeholder={sendHint}
+            aria-busy={routing}
+            spellCheck={false}
+            readOnly={routing}
+            disabled={awaitingApproval}
+            onChange={(event) => setComposerDraft(event.target.value)}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+            onCompositionStart={() => {
+              composingRef.current = true
+              setComposing(true)
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false
+              setComposing(false)
+              measure()
+            }}
+          />
+          {showPlaceholder ? (
+            <div className="composer-placeholder" key={sendHint} aria-hidden="true">
+              {sendHint}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="composer-bar">
+          {docked && attachmentsShown ? (
+            <div className="composer-tools">
+              <button
+                type="button"
+                className="icon-button quiet"
+                aria-label="添加附件"
+                title={canAttach ? '添加图片或文件（也可以粘贴、拖入）' : '运行中只能发送文本'}
+                disabled={!canAttach}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Icon name="paperclip" size={16} />
+              </button>
+            </div>
+          ) : (
+            <span className="composer-bar-spacer" aria-hidden="true" />
+          )}
+          <div className="composer-actions">
+            {docked ? <PlanToggle /> : null}
+            {running || waiting ? (
+              <button
+                type="button"
+                className="send-button is-stop"
+                aria-label="停止运行"
+                title="停止运行"
+                onClick={() => stopRun()}
+              >
+                <Icon name="stop" size={14} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="send-button"
+                aria-label="发送消息"
+                title="发送（Enter）"
+                disabled={!canSend || awaitingApproval || routing}
+                onClick={submit}
+              >
+                <Icon name="send" size={15} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {dragging ? (
+          <div className="composer-drop" aria-hidden="true">
+            <Icon name="paperclip" size={15} />
+            <span>松开以添加附件</span>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}

@@ -117,6 +117,33 @@ export class SessionHost {
     }
   }
 
+  /**
+   * 在同一个会话上切换 Agent 模式。
+   *
+   * 会话数据属于会话，不属于模式：模式切换时释放旧 harness、用同一个 sessionId
+   * 和新模式重新 resume，消息与记录留在原会话里。调用方负责保证当前没有在跑的
+   * 一轮；这里不做空闲判断。
+   *
+   * @param sessionId - 已打开的会话 id。
+   * @param mode - 目标模式 id。
+   * @returns 新模式下的 harness。
+   */
+  async switchMode(sessionId: string, mode: string): Promise<Harness> {
+    const existing = this.sessions.get(sessionId)
+    if (existing === undefined) throw new Error(`session "${sessionId}" is not open`)
+    if (existing.mode.id === mode) {
+      this.activeId = sessionId
+      return existing
+    }
+    // 先释放旧 harness（落盘、停止监听），再按新模式恢复同一个会话。
+    this.sessions.delete(sessionId)
+    await existing.dispose()
+    const next = await this.create({ sessionId, mode })
+    this.sessions.set(next.sessionId, next)
+    this.activeId = next.sessionId
+    return next
+  }
+
   /** 释放全部已打开的 harness。 */
   async dispose(): Promise<void> {
     const harnesses = [...this.sessions.values()]

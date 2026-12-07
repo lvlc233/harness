@@ -7,7 +7,7 @@ import {
   mergePluginRows,
   watchPluginRevision,
   type PluginRuntime,
-} from './plugins'
+} from '@new-harness/client-ui-plugin-host'
 import { resolveRows, type ResolvedRows, type UiRowOverride } from './rows'
 
 /**

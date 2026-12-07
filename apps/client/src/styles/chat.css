@@ -3573,3 +3573,49 @@
     bottom: 168px;
   }
 }
+
+/* --------------------------------------------------------- mode phases */
+
+.mode-phases {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--chat-bg, var(--bg-panel));
+  color: var(--text-3);
+  font-size: var(--chat-fs-meta);
+}
+
+.mode-phases-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+}
+
+.mode-phase {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mode-phase-arrow {
+  color: var(--text-3);
+}
+
+.mode-phase[data-tools='true'] .mode-phase-name {
+  color: var(--text);
+}
+
+.mode-phase-tools {
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  color: var(--text-3);
+  font-size: var(--text-2xs);
+}
+

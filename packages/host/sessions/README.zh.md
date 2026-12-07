@@ -39,7 +39,7 @@ await host.dispose()
 
 ## Understand the implementation
 
-`switch` 用 `opening` promise 串行化并发调用。目标会话已打开时只切换 active id；否则 await `create`、存入 map 并设为 active。create 失败时保留之前的 active。目标的 `mode` 是创建时的选择，不是热切换：对已打开的会话请求一个不同的模式会抛错，因为核心没有运行时的 `setMode`。`get(id)` 返回已打开会话但不改变 active。没有打开时 `active` 抛错。宿主不自己列会话或恢复；`sessionId` 如何映射到存储由宿主的工厂决定。
+`switch` 用 `opening` promise 串行化并发调用。目标会话已打开时只切换 active id；否则 await `create`、存入 map 并设为 active。create 失败时保留之前的 active。`switch` 目标上的 `mode` 仍是创建时的选择，不是热切换：对已打开的会话传不同模式会抛错。运行中换模式走 `switchMode(sessionId, mode)`：释放已打开的 harness，用同一个 sessionId 和新模式重新创建，会话数据继续，能力组织改变。调用方负责保证当前没有在跑的一轮。`get(id)` 返回已打开会话但不改变 active。没有打开时 `active` 抛错。宿主不自己列会话或恢复；`sessionId` 如何映射到存储由宿主的工厂决定。
 
 ## Further Exploration
 

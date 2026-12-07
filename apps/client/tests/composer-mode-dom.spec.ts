@@ -196,11 +196,11 @@ test('1) 首屏可选新会话模式：菜单列出服务端模式，选中后�
     modesLoaded: true,
   })
   try {
-    assert.equal(view.labelled('选择新会话的模式')?.textContent, '默认模式')
+    assert.equal(view.labelled('选择新会话的模式')?.textContent, '默认模式（建会话后确定）')
     await view.click(view.labelled('选择新会话的模式'))
     const items = Array.from(view.container.querySelectorAll('[role="menuitem"]'))
     assert.deepEqual(items.map((item) => item.textContent?.replace('内置', '').replace('✓', '').trim()), [
-      '默认模式服务端默认',
+      '默认模式建会话后确定',
       'react',
       'review',
     ])

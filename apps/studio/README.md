@@ -1,0 +1,72 @@
+# @new-harness/studio
+
+A conversation-first Harness workspace: at rest there is one input and nothing else. On the first message a routing model decides which Agent mode should answer; when the conversation asks for another mode the host switches the same session and the UI reshapes. Files, sessions, tasks, usage, trace, extensions, settings and plugin surfaces are summoned when the conversation needs them. React 19 + Vite.
+
+Served by `apps/web` like `apps/client`; the build output is `apps/studio/dist`.
+
+## Layout
+
+- `src/conversation`: the persistent layer — bare empty state, timeline, markdown, tool activity, approvals, plan review, attachments, composer, run state.
+- `src/surfaces`: summoned surfaces. `frame.tsx` is the shared panel/sheet/stage/command shell; `content/` holds the built-in surfaces; `content/index.ts` exports the registry entries.
+- `src/runtime`: surface stack (`surfaces.tsx`), mode routing helpers (`router.ts`), mode projection (`mode.ts`), Studio appearance (`appearance.ts`), command center, and the UI-plugin bridge (`plugin-surfaces.ts`).
+- `src/ui`: icons, session bar, toasts, error boundary.
+- `src/styles`: paper-white/neutral tokens, base, frame shell, conversation and surface styles.
+
+## Run
+
+```sh
+# host on 4173; the studio dev server proxies /api and /ui-plugins to it
+npm run web:serve -- --port 4173
+npm run studio            # Vite on 5173
+```
+
+The proxy strips `Origin` because the host rejects cross-origin writes and sends no CORS headers; the browser must always see a same-origin request.
+
+For a built deployment:
+
+```sh
+npm run build:studio
+HARNESS_DIST=apps/studio/dist npm run web:serve -- --port 4173
+```
+
+`HARNESS_DIST` must point at a directory with `index.html`.
+
+## Routing: input chooses the mode
+
+The dialog is the only permanent interface. On every idle send the composer calls `POST /api/session/route` with the message plus a short slice of recent conversation; the host runs a real model call over the available modes and returns `{ mode, reason }`. The UI then:
+
+- with no open session: records the routed mode as the draft mode, and the first message creates the session with it;
+- with an open session whose mode differs: calls `POST /api/session/mode`; the host releases the harness and resumes the same session id under the new mode, so history and record continue while capabilities change;
+- shows the switch as a quiet notice and reshapes the controls, composer placeholder, plan availability and mode label.
+
+A routing failure is shown as the host's own error with a retry; the message is not sent and no mode is silently assumed. While a run is active, `Enter` still queues (`POST /api/session/queue`), `⌘↵`/`Ctrl ↵` injects into the current turn (`POST /api/session/steer`), and the stop control cancels the run.
+
+## Surfaces
+
+Everything except the dialog is a `SurfaceDef`:
+
+- `panel` — right-side surface (files, tasks, usage, trace, subagents)
+- `sheet` — centered surface (sessions, extensions, settings)
+- `stage` — full-canvas surface (plugin `stage` rows)
+- `command` — the command center; the door into the rest when idle
+
+`⌘K` opens the command center, `⌘,` settings, `esc` closes the top surface.
+
+UI plugins are the second supply line: each row in `GET /ui-plugins/boot.json` becomes a surface (`plugin:<rowId>`): `stage` → stage, `overlay` → sheet, `inspector` → panel. Plugins are loaded lazily through the shared Cordis host (`@new-harness/client-ui-plugin-host`) and hot-swap by `entry.rev`; a release change reloads the page.
+
+## Appearance
+
+The Studio keeps its own appearance (`harness.studio.appearance`): paper-white by default, neutral dark as the alternative, no blue glow or gradient. `src/runtime/appearance.ts` is the single writer of `data-theme` / `data-motion`; surfaces and the command center read it rather than the legacy workbench theme.
+
+## Data honesty
+
+Surfaces only render what the host reports: sessions, modes, models, files, tasks, jobs, usage, trace, subagents, plugins and the profile rows. Operations the backend does not expose (settings write, terminal, session rename/delete, turn retry, free-text approval answers) have no UI. Errors show the server's own message; empty states say what is missing instead of inventing data.
+
+## Checks
+
+```sh
+npm run check --workspace @new-harness/studio
+npm run build --workspace @new-harness/studio
+```
+
+The visual contract is verified in the browser against a real host; `apps/client`'s model-row tests and the plugin-host contract tests cover the shared pieces.

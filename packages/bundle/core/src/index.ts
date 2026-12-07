@@ -29,7 +29,6 @@ import AgentLoop from '@new-harness/loop'
 import { DEFAULT_MODE_ID, loadMode } from '@new-harness/mode'
 import type { ProfileBundle, RowMount } from '@new-harness/profile'
 import RecordStore from '@new-harness/record'
-import { ScopeRegistry } from '@new-harness/scope'
 import { normalizeSessionBudget } from '@new-harness/session-persistence'
 import SessionPersistence, { readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import ToolRegistry from '@new-harness/tools'
@@ -81,12 +80,6 @@ export const rows: readonly RowMount<BaseComposeInput>[] = Object.freeze([
     id: 'tools',
     mount: async (ctx) => {
       await ctx.use(ToolRegistry)
-    },
-  },
-  {
-    id: 'scope',
-    mount: (ctx) => {
-      new ScopeRegistry(ctx)
     },
   },
   {

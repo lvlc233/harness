@@ -20,7 +20,7 @@ import {
   type PluginBootRelease,
   type UiPluginApi,
   type UiPluginRowDef,
-} from '../src/ui/plugins.ts'
+} from '@new-harness/client-ui-plugin-host'
 import type { UiRow } from '../src/ui/rows.ts'
 
 /** 占位组件；行解析只比较组件引用，不渲染。 */

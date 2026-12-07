@@ -1,15 +1,19 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 
 /** 单个 UI 行的错误边界：一行崩了只丢这一行，其它行照常渲染。 */
-export class RowErrorBoundary extends Component<{ readonly children: ReactNode }, { readonly failed: boolean }> {
-  state = { failed: false }
+export class RowErrorBoundary extends Component<
+  { readonly children: ReactNode },
+  { readonly failed: boolean; readonly message?: string }
+> {
+  state: { readonly failed: boolean; readonly message?: string } = { failed: false }
 
   /**
-   * 渲染抛错后切到降级状态。
+   * 渲染抛错后切到降级状态，并记住错误消息。
+   * @param error - 抛出的错误。
    * @returns 下一次渲染的 state。
    */
-  static getDerivedStateFromError(): { readonly failed: boolean } {
-    return { failed: true }
+  static getDerivedStateFromError(error: unknown): { readonly failed: boolean; readonly message: string } {
+    return { failed: true, message: error instanceof Error ? error.message : String(error) }
   }
 
   /**
@@ -23,10 +27,16 @@ export class RowErrorBoundary extends Component<{ readonly children: ReactNode }
   }
 
   /**
-   * 正常时渲染子节点，出错后渲染空。
-   * @returns 子节点或 null。
+   * 正常时渲染子节点，出错后显示可见的错误，不静默吞掉这一行。
+   * @returns 子节点或错误提示。
    */
   render(): ReactNode {
-    return this.state.failed ? null : this.props.children
+    if (!this.state.failed) return this.props.children
+    return (
+      <div className="row-error" role="alert">
+        <b>这一块渲染失败</b>
+        <span>{this.state.message ?? '未知错误'}</span>
+      </div>
+    )
   }
 }

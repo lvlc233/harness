@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-motion="full">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f5f2" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111112" />
+    <link rel="icon" href="/studio.svg" type="image/svg+xml" />
+    <title>Harness Studio</title>
+    <meta name="description" content="输入一句话，模式由模型决定。" />
+    <script>
+      // 在首帧之前恢复 Studio 的外观；缺省纸白，避免闪色。
+      try {
+        const raw = localStorage.getItem('harness.studio.appearance')
+        const saved = raw ? JSON.parse(raw) : null
+        document.documentElement.dataset.theme = saved && saved.theme === 'dark' ? 'dark' : 'light'
+        if (saved && saved.motion === false) document.documentElement.dataset.motion = 'reduced'
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

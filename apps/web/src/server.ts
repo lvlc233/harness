@@ -28,12 +28,12 @@ import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackH
 import type { ContextPressurePayload, FilePayload, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
-import { projectTurns } from '@new-harness/session-projection'
 import { searchSessions } from '@new-harness/session-query'
 import { forkSession, listSessions, readSessionMeta } from '@new-harness/session-persistence-jsonl'
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { measureContext } from '@new-harness/llm-token-meter'
+import { systemMessage, userMessage } from '@new-harness/llm'
 import type { RecordEvent } from '@new-harness/record'
 
 /**
@@ -1072,6 +1072,69 @@ function usageOf(events: readonly RecordEvent[], dataHome: string, sessionId: st
 }
 
 /**
+ * 用当前会话的模型做一次模式路由：把一条用户消息（连同可选的最近对话）判给
+ * 某个已定义的模式。
+ *
+ * 路由是一次真实的模型调用，不是关键词匹配；它不写会话记录，也不产生助手
+ * 消息。模型回复里找不到已知模式时直接报错，不默默回落。
+ * @param harness - 提供 LLM 与当前模型选择的 harness。
+ * @param home - 数据根，模式文件所在目录。
+ * @param message - 用户的新消息。
+ * @param context - 客户端给的最近对话摘要；没有时只看新消息。
+ * @returns 选中的模式与模型给的理由。
+ */
+async function routeModeIntent(
+  harness: Harness,
+  home: string,
+  message: string,
+  context?: string,
+): Promise<{ mode: string; reason?: string }> {
+  const modes = await loadModes(home)
+  if (modes.length === 0) throw new Error('没有可路由的 Agent 模式')
+  const list = modes.map((mode) => `- ${mode.id}${mode.description === undefined ? '' : `：${mode.description}`}`).join('\n')
+  const system = [
+    '你是 Harness 的模式路由器。只根据用户的新消息与最近对话，从下面的 Agent 模式中选一个最合适的：',
+    list,
+    '规则：普通聊天、问答、解释 → chat；需要读文件、改工作区、执行命令或调用工具 → react；需要先给出计划再执行 → plan-execute；用户明确要求某个自定义模式，或意图与某模式的描述相符 → 对应模式；不确定时选 chat。',
+    '只输出一行 JSON，不要 markdown、不要代码块：{"mode":"<id>","reason":"<30 字以内中文理由>"}',
+  ].join('\n')
+  const content = context === undefined
+    ? `新消息：${message}`
+    : `最近对话：\n${context}\n\n新消息：${message}`
+  const selection = harness.modelSelection
+  const reply = await harness.ctx.llm.call({
+    route: { provider: selection.provider, model: selection.model },
+    messages: [systemMessage(system), userMessage(content)],
+    maxTokens: 200,
+    temperature: 0,
+  })
+  const text = reply.text.trim()
+  const ids = modes.map((mode) => mode.id)
+  const json = text.match(/\{[\s\S]*\}/)
+  let selected: string | undefined
+  let reason: string | undefined
+  if (json !== null) {
+    try {
+      const parsed = JSON.parse(json[0]) as { mode?: unknown; reason?: unknown }
+      if (typeof parsed.mode === 'string' && ids.includes(parsed.mode)) selected = parsed.mode
+      if (typeof parsed.reason === 'string' && parsed.reason.trim() !== '') reason = parsed.reason.trim()
+    } catch {
+      // JSON 坏掉时退回到“回复里出现已知模式 id”的解析；仍找不到就报错。
+    }
+  }
+  if (selected === undefined) {
+    // 最长优先：避免 "react" 抢先匹配到更长的自定义模式 id。
+    selected = [...ids]
+      .sort((left, right) => right.length - left.length)
+      .find((id) => new RegExp(`(^|[^a-z0-9-])${id}([^a-z0-9-]|$)`).test(text))
+  }
+  if (selected === undefined) {
+    throw new Error(`模式路由没有给出已知模式（模型回复：${text.slice(0, 120)}）`)
+  }
+  return { mode: selected, ...(reason === undefined ? {} : { reason }) }
+}
+
+/**
  * 启动 Web host：组装 harness、挂载 API、服务单页。
  * @param options - 端口、目录、模型与会话选项。
  * @returns 地址与关闭函数。
@@ -1320,6 +1383,11 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       const next = await sessionHost.switch(target)
       return { sessionId: next.sessionId }
     },
+    switchMode: async (mode) => {
+      const next = await sessionHost.switchMode(sessionHost.active.sessionId, mode)
+      return { sessionId: next.sessionId, mode: next.mode.id }
+    },
+    routeMode: async (message, context) => await routeModeIntent(sessionHost.active, dataHome, message, context),
     forkSession: async (input) => await forkSession(dataHome, input.sessionId, {
       ...(input.atSeq === undefined ? {} : { atSeq: input.atSeq }),
     }),
@@ -1409,7 +1477,6 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
       }
     },
     usage: () => usageOf(sessionHost.active.record.events(), dataHome, sessionHost.active.sessionId),
-    history: () => projectTurns(sessionHost.active.record.events()),
     tree: (path) => listDirectory(cwd, path),
     file: (path) => readTextFile(cwd, path),
   })
