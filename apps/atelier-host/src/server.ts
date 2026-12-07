@@ -301,6 +301,20 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
         })
         return
       }
+      if (url.pathname === '/api/atelier/activations/history' && request.method === 'GET') {
+        const scope = url.searchParams.get('scope')
+        if (scope !== null && scope !== 'conversation' && scope !== 'home' && scope !== 'application') {
+          sendJson(response, 400, { error: 'scope must be conversation, home or application' })
+          return
+        }
+        const target = url.searchParams.get('target') ?? undefined
+        const history = await activations.history()
+        sendJson(response, 200, {
+          activations: history.filter((record) => (scope === null || record.scope === scope)
+            && (target === undefined || record.target === target)),
+        })
+        return
+      }
       if (url.pathname === '/api/atelier/activations' && request.method === 'GET') {
         const scope = url.searchParams.get('scope')
         if (scope !== null && scope !== 'conversation' && scope !== 'home' && scope !== 'application') {
@@ -392,6 +406,10 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
         }
         if (action === 'remove') {
           sendJson(response, 200, { activation: await activations.remove(id) })
+          return
+        }
+        if (action === 'rollback') {
+          sendJson(response, 200, { activation: await activations.rollback(id) })
           return
         }
         sendJson(response, 404, { error: 'activation action not found' })

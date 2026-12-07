@@ -392,6 +392,30 @@ export class ActivationStore {
   }
 
   /**
+   * 回滚一次 active activation：当前转 inactive，previous 恢复 active。
+   * @param id - 当前 active 记录 id。
+   * @returns 恢复后的记录。
+   */
+  async rollback(id: string): Promise<ActivationRecord> {
+    return await this.serialize(async () => {
+      await this.ready
+      const index = this.records.findIndex((record) => record.id === id)
+      if (index === -1) throw new Error(`activation ${id} not found`)
+      const current = this.records[index]!
+      if (current.status !== 'active') throw new Error(`activation ${id} is not active`)
+      if (current.previousId === undefined) throw new Error(`activation ${id} has no previous activation to roll back to`)
+      const previousIndex = this.records.findIndex((record) => record.id === current.previousId)
+      if (previousIndex === -1) throw new Error(`previous activation ${current.previousId} not found`)
+      const previous = this.records[previousIndex]!
+      this.records[index] = { ...current, status: 'inactive' }
+      const restored: ActivationRecord = { ...previous, status: 'active' }
+      this.records[previousIndex] = restored
+      await this.persist()
+      return clone(restored)
+    })
+  }
+
+  /**
    * 把来源会话的 active conversation 激活复制到目标会话；已有同 key 的跳过。
    * @param fromSession - 来源会话 id。
    * @param toSession - 目标会话 id。

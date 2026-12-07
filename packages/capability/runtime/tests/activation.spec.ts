@@ -144,6 +144,23 @@ test('deleteConversation deactivates its activations and keeps them in history',
   }
 })
 
+test('rollback restores the previous active record and keeps the current in history', async () => {
+  const root = await makeRoot()
+  try {
+    const store = new ActivationStore({ root })
+    const first = await store.activate(conversationInput('acme.focus', 's1'))
+    const preview = await store.preview({ ...conversationInput('acme.focus', 's1'), packageHash: 'hash-v2' })
+    await store.promote(preview.id)
+    const restored = await store.rollback(preview.id)
+    assert.equal(restored.id, first.id)
+    assert.equal(restored.status, 'active')
+    assert.deepEqual((await store.list({ status: 'active' })).map((entry) => entry.id), [first.id])
+    assert.equal((await store.history()).find((entry) => entry.id === preview.id)?.status, 'inactive')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('corrupt activation file fails instead of being treated as empty', async () => {
   const root = await makeRoot()
   try {

@@ -66,14 +66,18 @@ test('activation API gates actions by conversation scope and keeps history', asy
     assert.equal(promoted.status, 200)
     assert.equal((promoted.value as { activation: { previousId?: string } }).activation.previousId, activation.id)
 
-    const removed = await jsonRequest(`${host.url}/api/atelier/activations/${previewId}/remove`, 'POST', {})
+    const rolledBack = await jsonRequest(`${host.url}/api/atelier/activations/${previewId}/rollback`, 'POST', {})
+    assert.equal(rolledBack.status, 200)
+    assert.equal((rolledBack.value as { activation: { id: string } }).activation.id, activation.id)
+
+    const removed = await jsonRequest(`${host.url}/api/atelier/activations/${activation.id}/remove`, 'POST', {})
     assert.equal(removed.status, 200)
     assert.equal((removed.value as { activation: { status: string } }).activation.status, 'inactive')
 
     const blocked = await jsonRequest(`${host.url}/api/atelier/action`, 'POST', action)
     assert.equal(blocked.status, 403)
 
-    const history = await jsonRequest(`${host.url}/api/atelier/activations?scope=conversation`, 'GET')
+    const history = await jsonRequest(`${host.url}/api/atelier/activations/history?scope=conversation`, 'GET')
     assert.equal(history.status, 200)
     assert.equal((history.value as { activations: readonly unknown[] }).activations.length, 2)
   } finally {
