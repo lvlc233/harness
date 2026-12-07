@@ -1,12 +1,17 @@
+import '@fontsource-variable/inter'
+import '@fontsource/jetbrains-mono/400.css'
+import '@fontsource/jetbrains-mono/500.css'
 import React, { useEffect, useRef, useState, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
+import './styles/tokens.css'
 import './styles.css'
 
 /** 一条时间线消息。 */
 interface Message {
   readonly id: number
-  readonly role: 'user' | 'assistant' | 'note'
+  readonly role: 'user' | 'assistant' | 'note' | 'action'
   readonly text: string
+  readonly title?: string
 }
 
 /** 会话摘要。 */
@@ -222,7 +227,14 @@ function App() {
           if (receipt.result.profile.description !== undefined && receipt.result.profile.description !== '') lines.push(receipt.result.profile.description as string)
         }
         setMessages((current) => current.map((message) =>
-          message.id === assistantId ? { ...message, text: lines.join('\n') } : message,
+          message.id === assistantId
+            ? {
+                ...message,
+                role: 'action',
+                title: catalog.find((entry) => entry.id === intent.action?.split('.').slice(0, 2).join('.'))?.title ?? intent.action,
+                text: lines.join('\n'),
+              }
+            : message,
         ))
         if (receipt.projection !== undefined) {
           const capabilityId = intent.action.split('.').slice(0, 2).join('.')
@@ -387,11 +399,15 @@ function App() {
           <div className="empty">
             <h1>说说你要做什么</h1>
             <p>一个输入框。系统自己判断是聊天、做事，还是打开一个界面。</p>
+            {catalog.length === 0 ? null : (
+              <p className="empty-capabilities">现在能调用：{catalog.map((entry) => entry.title).join('、')}</p>
+            )}
           </div>
         ) : (
           <ol className="timeline">
             {messages.map((message) => (
               <li key={message.id} className={`message ${message.role}`}>
+                {message.role === 'action' && message.title !== undefined ? <span className="action-mark">{message.title}</span> : null}
                 {message.text === '' && message.role === 'assistant' ? <span className="thinking">…</span> : message.text}
               </li>
             ))}

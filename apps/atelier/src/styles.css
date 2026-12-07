@@ -1,14 +1,7 @@
 :root {
-  --bg: #f6f5f2;
-  --surface: #fffefb;
-  --text: #1b1b1d;
-  --text-2: #57575a;
-  --text-3: #8b8a86;
-  --line: rgba(27, 27, 29, 0.1);
-  --accent: #2c5bd8;
-  --danger: #b3261e;
-  --font: "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --surface: var(--surface-solid);
+  --font: var(--font-sans);
+  --mono: var(--font-mono);
 }
 
 * { box-sizing: border-box; }
@@ -29,16 +22,16 @@ button, textarea { font: inherit; color: inherit; }
   display: flex;
   flex-direction: column;
   min-height: 100%;
-  max-width: 860px;
+  max-width: 700px;
   margin: 0 auto;
-  padding: 0 28px;
+  padding: 0 32px;
 }
 
 .bar {
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 64px;
+  height: 60px;
   flex: none;
 }
 
@@ -83,23 +76,24 @@ button, textarea { font: inherit; color: inherit; }
 
 .empty {
   margin: auto;
-  max-width: 420px;
+  max-width: 440px;
   text-align: left;
-  padding-bottom: 10vh;
+  padding-bottom: 12vh;
 }
 
 .empty h1 {
-  margin: 0 0 10px;
-  font-size: 30px;
-  font-weight: 600;
-  letter-spacing: -0.035em;
+  margin: 0 0 12px;
+  font-size: var(--t-display);
+  font-weight: 560;
+  letter-spacing: -0.045em;
+  line-height: 1.05;
 }
 
 .empty p {
   margin: 0;
   color: var(--text-2);
-  font-size: 14px;
-  line-height: 1.65;
+  font-size: var(--t-sub);
+  line-height: 1.7;
 }
 
 .timeline {
@@ -130,11 +124,41 @@ button, textarea { font: inherit; color: inherit; }
 
 .message.assistant { color: var(--text); }
 
+.empty-capabilities {
+  margin-top: 22px !important;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3) !important;
+  font-size: var(--t-caption) !important;
+}
+
 .message.note {
   align-self: flex-start;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--t-caption);
   font-family: var(--mono);
+}
+
+.message.action {
+  align-self: stretch;
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  border-radius: var(--r-md);
+  padding: 12px 14px;
+  color: var(--text-2);
+  font-size: var(--t-sub);
+  line-height: 1.65;
+  box-shadow: var(--shadow-control);
+  white-space: pre-wrap;
+}
+
+.action-mark {
+  display: inline-block;
+  margin-bottom: 6px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: var(--t-micro);
+  letter-spacing: 0.02em;
 }
 
 .thinking { color: var(--text-3); }
