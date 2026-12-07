@@ -1,0 +1,19 @@
+{
+  "name": "@new-harness/atelier-host",
+  "description": "Capability-first host for the atelier frontend: one harness, capability API, no legacy UI",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "new-harness-atelier": "src/bin.ts"
+  },
+  "dependencies": {
+    "@new-harness/base": "*",
+    "@new-harness/host-api": "*",
+    "@new-harness/session-persistence-jsonl": "*"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
