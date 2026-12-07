@@ -101,9 +101,10 @@ test('1) 抓取参数、标题、正文与最终地址', async () => {
   await rm(tempRoot, { recursive: true, force: true })
 })
 
-test('2) 正文按字符上限截断', async () => {
+test('2) 正文按字符上限截断，并标记被省略的字符数', async () => {
   const capped = await boot({ result: { stdout: PAGE_HTML }, maxTextChars: 5 })
-  assert.equal((await capped.provider.fetchPage('https://example.com/')).text, 'Hello')
+  const page = await capped.provider.fetchPage('https://example.com/')
+  assert.match(page.text, /^Hello\n\[truncated: \d+ chars omitted\]$/)
   const full = await boot({ result: { stdout: PAGE_HTML } })
   assert.equal((await full.provider.fetchPage('https://example.com/')).text, 'Hello\nLine one')
   await rm(capped.tempRoot, { recursive: true, force: true })

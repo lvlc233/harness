@@ -345,7 +345,8 @@ function readFinalUrl(html: string, requested: URL): string {
  * @returns 截断后的文本。
  */
 function truncate(text: string, maxChars: number): string {
-  return text.length <= maxChars ? text : text.slice(0, maxChars)
+  if (text.length <= maxChars) return text
+  return `${text.slice(0, maxChars)}\n[truncated: ${text.length - maxChars} chars omitted]`
 }
 
 /** 本地 headless Edge/Chrome provider。 */
