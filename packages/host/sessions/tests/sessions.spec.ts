@@ -86,3 +86,19 @@ test('3) 切换目标可以携带 mode，已打开的会话不允许换模式', 
   assert.equal(again.mode.id, 'chat')
   await host.dispose()
 })
+
+test('4) 并发切换不同会话：各自拿到自己请求的 harness', async () => {
+  const disposed: string[] = []
+  const host = new SessionHost({
+    async create(target) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      return fake(target.sessionId ?? 'new', disposed)
+    },
+  })
+
+  const [first, second] = await Promise.all([host.switch('a'), host.switch('b')])
+  assert.equal(first.sessionId, 'a')
+  assert.equal(second.sessionId, 'b')
+  assert.equal(host.active.sessionId, 'b')
+  await host.dispose()
+})

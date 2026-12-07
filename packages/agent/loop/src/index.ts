@@ -62,8 +62,8 @@ function failureCodeOf(error: unknown): LlmFailureCode | undefined {
  * @returns 是取消时为 true。
  */
 function isAbort(error: unknown): boolean {
-  return error instanceof Error
-    && (error.name === 'AbortError' || /abort/i.test(error.message))
+  if (!(error instanceof Error)) return false
+  return error.name === 'AbortError' || failureCodeOf(error) === 'ABORTED'
 }
 
 /**

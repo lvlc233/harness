@@ -95,7 +95,7 @@ function assertHeader(file: string, header: SessionHeader): void {
  * @param file - JSONL 文件。
  * @returns header 与事件。
  */
-async function readSession(file: string): Promise<{ header: SessionHeader; events: RecordEvent[] }> {
+async function readSession(file: string): Promise<{ header: SessionHeader; events: RecordEvent[]; truncated: boolean }> {
   const text = await readFile(file, 'utf8')
   const lines = text.split('\n').filter((line) => line.trim().length > 0)
   const first = lines.shift()
@@ -103,12 +103,17 @@ async function readSession(file: string): Promise<{ header: SessionHeader; event
   const header = JSON.parse(first) as SessionHeader
   assertHeader(file, header)
   const events: RecordEvent[] = []
+  let truncated = false
   for (const [index, line] of lines.entries()) {
     try {
       events.push(JSON.parse(line) as RecordEvent)
     } catch (error) {
-      // 只忽略文件末尾的半行；中间损坏直接报错。
-      if (index === lines.length - 1) break
+      // 只忽略文件末尾的半行；中间损坏直接报错。调用方会把它从文件里截掉，
+      // 否则下一次追加会把半行挤到中间，之后的 open 必失败。
+      if (index === lines.length - 1) {
+        truncated = true
+        break
+      }
       throw new Error(`session file "${file}" is corrupt at event ${index}: ${String(error)}`)
     }
   }
@@ -117,7 +122,7 @@ async function readSession(file: string): Promise<{ header: SessionHeader; event
       throw new Error(`session file "${file}" has an invalid event at seq ${index}`)
     }
   }
-  return { header, events }
+  return { header, events, truncated }
 }
 
 /**
@@ -449,11 +454,13 @@ export class SessionPersistence extends SessionPersistenceService {
     const file = sessionFile(this.home, id)
     let header: SessionHeader | undefined
     let events: RecordEvent[] = []
+    let truncated = false
     let created = false
     try {
       const loaded = await readSession(file)
       events = loaded.events
       header = loaded.header
+      truncated = loaded.truncated
     } catch (error) {
       if (!(error instanceof Error) || !('code' in error) || (error as NodeJS.ErrnoException).code !== 'ENOENT') {
         throw error
@@ -473,6 +480,11 @@ export class SessionPersistence extends SessionPersistenceService {
       }
       await mkdir(join(this.home, 'sessions'), { recursive: true })
       await writeFileAtomic(file, serializeSession(header, []), { permissions: 0o644 })
+    }
+    // 末尾半行已经被忽略；如果还留在文件里，下一次追加会把它挤到中间。
+    // 在恢复前原子重写为「header + 已校验事件」，截断只做一次。
+    if (truncated) {
+      await writeFileAtomic(file, serializeSession(header, events), { permissions: 0o644 })
     }
     // header 里的 recordId 是文件自述的身份；复制/改名后的文件不能按新文件名
     // 静默恢复成另一条 record。

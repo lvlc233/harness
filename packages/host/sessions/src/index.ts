@@ -48,7 +48,7 @@ export class SessionHost {
   private readonly create: (target: SessionTarget) => Promise<Harness>
   private readonly sessions = new Map<string, Harness>()
   private activeId: string | undefined
-  private opening: Promise<Harness> | undefined
+  private queue: Promise<unknown> = Promise.resolve()
 
   /**
    * @param options - 创建函数与可选初始 harness。
@@ -88,33 +88,38 @@ export class SessionHost {
    * @returns 新的 active harness。
    */
   async switch(target?: string | SessionTarget): Promise<Harness> {
-    if (this.opening !== undefined) return await this.opening
-    this.opening = (async () => {
-      const normalized = normalize(target)
-      if (normalized.sessionId !== undefined) {
-        const existing = this.sessions.get(normalized.sessionId)
-        if (existing !== undefined) {
-          // 模式不可热切换：同一个会话要换模式只能换一个新会话。
-          if (normalized.mode !== undefined && normalized.mode !== existing.mode.id) {
-            throw new Error(
-              `session "${normalized.sessionId}" is already open with mode "${existing.mode.id}"; `
-              + `mode "${normalized.mode}" needs a new session`,
-            )
-          }
-          this.activeId = normalized.sessionId
-          return existing
+    // 不同 target 不能合并：两个标签页同时切换不同会话时，后来者必须拿到
+    // 自己请求的 harness，不能静默复用前一个 opening。
+    const run = this.queue.then(async () => await this.switchNow(target))
+    this.queue = run.catch(() => undefined)
+    return await run
+  }
+
+  /**
+   * 串行执行一次切换。
+   * @param target - 目标会话 id；缺省新建。
+   * @returns 新的 active harness。
+   */
+  private async switchNow(target?: string | SessionTarget): Promise<Harness> {
+    const normalized = normalize(target)
+    if (normalized.sessionId !== undefined) {
+      const existing = this.sessions.get(normalized.sessionId)
+      if (existing !== undefined) {
+        // 模式不可热切换：同一个会话要换模式只能换一个新会话。
+        if (normalized.mode !== undefined && normalized.mode !== existing.mode.id) {
+          throw new Error(
+            `session "${normalized.sessionId}" is already open with mode "${existing.mode.id}"; `
+            + `mode "${normalized.mode}" needs a new session`,
+          )
         }
+        this.activeId = normalized.sessionId
+        return existing
       }
-      const harness = await this.create(normalized)
-      this.sessions.set(harness.sessionId, harness)
-      this.activeId = harness.sessionId
-      return harness
-    })()
-    try {
-      return await this.opening
-    } finally {
-      this.opening = undefined
     }
+    const harness = await this.create(normalized)
+    this.sessions.set(harness.sessionId, harness)
+    this.activeId = harness.sessionId
+    return harness
   }
 
   /**

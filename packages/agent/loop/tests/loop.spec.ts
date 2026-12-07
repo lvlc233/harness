@@ -707,6 +707,24 @@ test('20) 模型失败时 attempt 只记一次并带稳定码，turn/end 记录 
   await handle.dispose()
 })
 
+test('20b) provider 错误文本含 abort 时仍记 failed，不冒充用户取消', async () => {
+  const app = await boot()
+  installLlm(app.ctx, [[new Error('upstream abort while reading')]])
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '失败的一轮' })
+  await assert.rejects(handle.whenIdle(), /upstream abort/)
+
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const events = record.events()
+  assert.deepEqual(events.at(-1)?.data, { steps: 1, outcome: 'failed' })
+  const attemptData = events.find((event) => event.type === 'assistant/attempt')?.data as Record<string, unknown>
+  assert.equal(attemptData.outcome, 'failed')
+  assert.match(String(attemptData.error), /^PROVIDER_ERROR: /)
+  await handle.dispose()
+})
+
 test('21) 取消终止：assistant/attempt 只记一次且带 ABORTED 码，turn/end 记 cancelled', async () => {
   const app = await boot()
   const llm = installLlm(app.ctx, [[{ hold: true }]])

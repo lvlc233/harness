@@ -47,8 +47,17 @@ function git(args: readonly string[], cwd: string, timeoutMs: number): Promise<{
         reject(new Error('git is not installed'))
         return
       }
-      const code = error !== null && typeof error.code === 'number' ? error.code : 0
-      resolvePromise({ code, output: `${stdout}${stderr}` })
+      if (error === null) {
+        resolvePromise({ code: 0, output: `${stdout}${stderr}` })
+        return
+      }
+      if (typeof error.code === 'number') {
+        resolvePromise({ code: error.code, output: `${stdout}${stderr}` })
+        return
+      }
+      // 超时与 maxBuffer 溢出没有数字退出码；不能猜成 0，否则会把半截输出
+      // 当成成功交给调用方。
+      reject(error)
     })
   })
 }

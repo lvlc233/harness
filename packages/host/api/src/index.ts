@@ -1113,6 +1113,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     }
 
     busySessions.add(harness.sessionId)
+    try {
     response.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-cache',
@@ -1192,7 +1193,10 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
     options.approvalBroker?.denyAll()
     sse(response, 'done', { sessionId: harness.sessionId })
     response.end()
-    busySessions.delete(harness.sessionId)
+    } finally {
+      // 任何提前 return / send 抛错 / 写 SSE 失败都不能把会话永久留在 busy 里。
+      busySessions.delete(harness.sessionId)
+    }
   }
 
   /**

@@ -61,7 +61,7 @@ test('2) latest 与 list 按修改时间排序', async () => {
   await ctx.fiber.dispose()
 })
 
-test('3) 文件末尾的半行被忽略，前面的 event 仍可恢复', async () => {
+test('3) 文件末尾的半行被忽略，前面的 event 仍可恢复，且半行会被截掉', async () => {
   const first = await boot()
   const opened = await first.persistence.open('crash')
   opened.record.append('user/message', { content: 'kept' })
@@ -73,7 +73,19 @@ test('3) 文件末尾的半行被忽略，前面的 event 仍可恢复', async (
   const restored = await second.persistence.open('crash')
   assert.equal(restored.record.seq, 1)
   assert.deepEqual(restored.record.deriveMessages(), [{ role: 'user', content: 'kept' }])
+  restored.record.append('user/message', { content: 'after' })
+  await second.persistence.flush()
   await second.ctx.fiber.dispose()
+
+  // 旧实现只忽略半行、不截断文件；追加后半行到了中间，第三次 open 必报 corrupt。
+  const third = await boot(first.home)
+  const reopened = await third.persistence.open('crash')
+  assert.equal(reopened.record.seq, 2)
+  assert.deepEqual(reopened.record.deriveMessages(), [
+    { role: 'user', content: 'kept' },
+    { role: 'user', content: 'after' },
+  ])
+  await third.ctx.fiber.dispose()
 })
 
 test('4) 写入的每行都是完整 JSON，header 带 record id', async () => {

@@ -78,3 +78,19 @@ test('3) diff 路径逃出工作目录被拒绝', async () => {
   assert.match(diff.content, /escapes the working directory/)
   await ctx.fiber.dispose()
 })
+
+test('4) 输出超过 maxBuffer 时报错，不伪装成 exit 0', async () => {
+  const cwd = await repo()
+  // 2 MiB 的 diff 超过 execFile 的 1 MiB maxBuffer；旧实现会把它折成 exit 0。
+  const huge = 'x'.repeat(2 * 1024 * 1024)
+  await writeFile(join(cwd, 'huge.txt'), huge, 'utf8')
+  execFileSync('git', ['add', 'huge.txt'], { cwd, stdio: 'ignore' })
+  execFileSync('git', ['commit', '-m', 'huge'], { cwd, stdio: 'ignore' })
+  await writeFile(join(cwd, 'huge.txt'), `${huge}y`, 'utf8')
+
+  const { ctx, run } = await boot(cwd)
+  const diff = await run('git_diff')
+  assert.equal(diff.isError, true)
+  assert.doesNotMatch(diff.content, /^exit 0/)
+  await ctx.fiber.dispose()
+})
