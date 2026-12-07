@@ -296,7 +296,7 @@ async function resolveIntent(
     input: action.input,
   })))
   const system = [
-    '你是 Atelier 的能力路由器。不要回答问题，只判断用户这句话是不是要调用下面某个能力动作。',
+    '你是 Harness 的能力路由器。不要回答问题，只判断用户这句话是不是要调用下面某个能力动作。',
     '可用动作：',
     ...actions.map((action) => `- ${action.id}：${action.description}；示例：${action.examples.join(' / ')}；参数：${JSON.stringify(action.input)}`),
     '规则：',
