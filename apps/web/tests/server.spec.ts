@@ -554,7 +554,6 @@ test('13) 状态、模型与历史端点', async () => {
       provider: string
       accepting: boolean
       closing: boolean
-      storageHealthy: boolean
     }
     assert.deepEqual(status, {
       schemaVersion: 1,
@@ -565,7 +564,6 @@ test('13) 状态、模型与历史端点', async () => {
       provider: 'deepseek',
       accepting: true,
       closing: false,
-      storageHealthy: true,
       plan: false,
     })
 
@@ -803,6 +801,44 @@ test('17) UI 插件依赖：缺失、被禁用与成环只影响相关条目', a
     assert.ok(boot.warnings.some((warning) => warning.includes('@local/ui-uses-off') && warning.includes('禁用')))
     assert.ok(boot.warnings.some((warning) => warning.includes('@local/ui-cycle-a') && warning.includes('成环')))
     assert.ok(boot.warnings.some((warning) => warning.includes('@local/ui-cycle-b') && warning.includes('成环')))
+  } finally {
+    await host.close()
+  }
+})
+
+test('17b) 坏 config.json 失败关闭，不当成没有禁用', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  await writePlugin(home, 'alpha', { name: '@local/ui-alpha' })
+  await writeFile(join(home, 'ui-plugins', 'config.json'), '{ bad json', 'utf8')
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: factory })
+  try {
+    const response = await fetch(`${host.url}/ui-plugins/boot.json`)
+    assert.equal(response.status, 500)
+  } finally {
+    await host.close()
+  }
+})
+
+test('17c) 模式路由不按回复里的关键词猜模式', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-web-cwd-'))
+  const home = await mkdtemp(join(tmpdir(), 'harness-web-home-'))
+  const prose: ProviderFactory = () => ({
+    async *stream() {
+      yield { type: 'text-delta', text: '这条听起来应该走 react 模式' }
+      yield { type: 'done', finishReason: 'stop' }
+    },
+  })
+  const host = await startWebHost({ port: 0, cwd, home, llmFactory: prose })
+  try {
+    const response = await fetch(`${host.url}/api/session/route`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: '帮我看看' }),
+    })
+    assert.equal(response.status, 500)
+    const body = await response.json() as { error?: string }
+    assert.match(String(body.error), /没有给出已知模式/)
   } finally {
     await host.close()
   }

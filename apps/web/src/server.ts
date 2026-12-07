@@ -532,21 +532,28 @@ async function readUiPluginManifests(root: string): Promise<{ plugins: UiPluginM
 
 /**
  * 读取插件根目录下的可选 config.json，取 `disabled` 列表。
- * 文件缺失、坏 JSON 或形状不对时当作“没有禁用”，不阻塞启动图。
+ * 文件缺失表示没有禁用；文件存在但 JSON/形状非法时直接报错，不能把
+ * “配置坏了”解释成“什么都没禁用”。
  * @param root - 插件根目录的绝对路径。
  * @returns 被禁用的插件 id。
  */
 async function readUiPluginDisabled(root: string): Promise<string[]> {
-  const text = await readFile(join(root, 'config.json'), 'utf8').catch(() => undefined)
+  const file = join(root, 'config.json')
+  const text = await readFile(file, 'utf8').catch(() => undefined)
   if (text === undefined) return []
   let config: unknown
   try {
     config = JSON.parse(text)
-  } catch {
-    return []
+  } catch (error) {
+    throw new Error(`ui plugin config "${file}" is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
   }
-  if (!isRecord(config)) return []
-  if (!Array.isArray(config.disabled)) return []
+  if (!isRecord(config)) {
+    throw new Error(`ui plugin config "${file}" must be an object`)
+  }
+  if (config.disabled === undefined) return []
+  if (!Array.isArray(config.disabled)) {
+    throw new Error(`ui plugin config "${file}".disabled must be an array`)
+  }
   return config.disabled.filter((id): id is string => typeof id === 'string' && id !== '')
 }
 
@@ -1143,13 +1150,6 @@ async function routeModeIntent(
       // JSON 坏掉时退回到“回复里出现已知模式 id”的解析；仍找不到就报错。
     }
   }
-  if (selected === undefined && ui !== undefined) selected = 'chat'
-  if (selected === undefined) {
-    // 最长优先：避免 "react" 抢先匹配到更长的自定义模式 id。
-    selected = [...ids]
-      .sort((left, right) => right.length - left.length)
-      .find((id) => new RegExp(`(^|[^a-z0-9-])${id}([^a-z0-9-]|$)`).test(text))
-  }
   if (selected === undefined) {
     throw new Error(`模式路由没有给出已知模式（模型回复：${text.slice(0, 120)}）`)
   }
@@ -1477,9 +1477,10 @@ export async function startWebHost(options: WebHostOptions = {}): Promise<WebHos
         // 状态面报告会话当前选择（切换过之后与配置面默认路由不同）。
         model: sessionHost.active.modelSelection.model,
         provider: sessionHost.active.modelSelection.provider,
-        accepting: true,
-        closing: false,
-        storageHealthy: true,
+        // 状态面只报告宿主真的知道的事实：关闭过程中 accepting 为 false。
+        // 存储健康没有独立探测，不在这里伪造。
+        accepting: !closing,
+        closing,
         plan: sessionHost.active.planning,
         ...(context === undefined ? {} : { context }),
       }

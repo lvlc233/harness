@@ -128,7 +128,8 @@ export type ServiceStatus =
       provider: string
       accepting: boolean
       closing: boolean
-      storageHealthy: boolean
+      /** 宿主没有探测存储健康时省略；不要用常量冒充。 */
+      storageHealthy?: boolean
       /** 当前会话预算；宿主没有设置预算时省略。 */
       budget?: SessionBudgetStatus
       /** 当前会话累计用量；宿主没有设置预算时省略。 */
@@ -151,8 +152,7 @@ export async function readHarnessServiceStatus(signal: AbortSignal): Promise<Ser
   }
   const body = (await response.json().catch(() => null)) as StatusPayload | null
   if (body?.schemaVersion !== 1 || typeof body.model !== 'string' ||
-      typeof body.accepting !== 'boolean' || typeof body.closing !== 'boolean' ||
-      typeof body.storageHealthy !== 'boolean') {
+      typeof body.accepting !== 'boolean' || typeof body.closing !== 'boolean') {
     return { kind: 'invalid' }
   }
   if (typeof body.sessionId === 'string' && body.sessionId !== '') currentSessionId = body.sessionId
@@ -165,7 +165,7 @@ export async function readHarnessServiceStatus(signal: AbortSignal): Promise<Ser
     provider: typeof body.provider === 'string' ? body.provider : '',
     accepting: body.accepting,
     closing: body.closing,
-    storageHealthy: body.storageHealthy,
+    ...(typeof body.storageHealthy === 'boolean' ? { storageHealthy: body.storageHealthy } : {}),
     ...(isStatusBudget(body.budget) ? { budget: body.budget } : {}),
     ...(isStatusUsage(body.usage) ? { usage: body.usage } : {}),
   }

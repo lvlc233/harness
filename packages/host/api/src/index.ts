@@ -55,8 +55,8 @@ export interface StatusPayload {
   readonly accepting: boolean
   /** 是否正在关闭。 */
   readonly closing: boolean
-  /** 会话存储是否健康。 */
-  readonly storageHealthy: boolean
+  /** 会话存储是否健康；宿主没有独立探测时省略，不要用常量冒充。 */
+  readonly storageHealthy?: boolean
   /** 当前会话是否处于计划；宿主不报告时省略。 */
   readonly plan?: boolean
   /** 当前会话的 token 预算；没有设置预算时省略。 */

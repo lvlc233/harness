@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from 'cordis'
 import AgentRegistry from '@new-harness/agent'
-import type { Agent, AgentDriver, AgentDriverHost } from '@new-harness/agent'
+import type { Agent, AgentDriver, AgentDriverHost, AgentHandle } from '@new-harness/agent'
 import ToolRegistry from '@new-harness/tools'
 import { mountScheduleTools } from '../src/index.ts'
 
@@ -96,5 +96,29 @@ test('3) 非法延迟与未知 id 报错', async () => {
   const { ctx, run } = await boot()
   assert.equal((await run('schedule_create', { prompt: 'x', afterSeconds: 0 })).isError, true)
   assert.equal((await run('schedule_cancel', { id: 'missing' })).isError, true)
+  await ctx.fiber.dispose()
+})
+
+test('4) 投递失败不静默消失，schedule_list 能看到错误', async () => {
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  const agent = {
+    send() {
+      throw new Error('agent disposed')
+    },
+  } as unknown as AgentHandle
+  mountScheduleTools(ctx, { agent })
+  const run = async (name: string, input: unknown) => {
+    const execution = await ctx.tools.execute([
+      { callId: 'c1', name, arguments: JSON.stringify(input) },
+    ])
+    return execution.results[0]!
+  }
+
+  await run('schedule_create', { prompt: 'LOST', afterSeconds: 0.1 })
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  const list = await run('schedule_list', {})
+  assert.match(list.content, /LOST/)
+  assert.match(list.content, /agent disposed/)
   await ctx.fiber.dispose()
 })

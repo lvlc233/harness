@@ -44,6 +44,7 @@ const MAX_DELAY_SECONDS = 86_400
 export function mountScheduleTools(ctx: Context, options: ScheduleToolOptions): () => void {
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const pending = new Map<string, ScheduleInfo>()
+  const failed = new Map<string, ScheduleInfo & { readonly error: string }>()
   let counter = 0
   const disposers: Array<() => void> = []
 
@@ -84,11 +85,16 @@ export function mountScheduleTools(ctx: Context, options: ScheduleToolOptions): 
       const agent = options.agent
       const timer = setTimeout(() => {
         timers.delete(id)
-        pending.delete(id)
         try {
           agent.send({ content: info.prompt, source: 'schedule' })
-        } catch {
-          // agent 已释放时静默丢弃。
+          pending.delete(id)
+        } catch (error) {
+          // 投递失败不能静默消失：把这条留在 failed 里，schedule_list 能读到。
+          pending.delete(id)
+          failed.set(id, {
+            ...info,
+            error: error instanceof Error ? error.message : String(error),
+          })
         }
       }, delay)
       timers.set(id, timer)
@@ -99,11 +105,14 @@ export function mountScheduleTools(ctx: Context, options: ScheduleToolOptions): 
 
   const listTool: ToolDefinition = {
     name: 'schedule_list',
-    description: 'List pending scheduled prompts.',
+    description: 'List pending scheduled prompts and failed deliveries.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
-    execute: (): ToolResult => ({
-      content: pending.size === 0 ? '(no pending schedules)' : JSON.stringify([...pending.values()], null, 2),
-    }),
+    execute: (): ToolResult => {
+      const entries = [...pending.values(), ...failed.values()]
+      return {
+        content: entries.length === 0 ? '(no pending schedules)' : JSON.stringify(entries, null, 2),
+      }
+    },
   }
 
   const cancelTool: ToolDefinition = {
@@ -120,11 +129,16 @@ export function mountScheduleTools(ctx: Context, options: ScheduleToolOptions): 
       const id = (input as Record<string, unknown>).id
       if (typeof id !== 'string') throw new Error('"id" must be a string')
       const timer = timers.get(id)
-      if (timer === undefined) throw new Error(`unknown schedule "${id}"`)
-      clearTimeout(timer)
-      timers.delete(id)
-      pending.delete(id)
-      return { content: `schedule "${id}" cancelled` }
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timers.delete(id)
+        pending.delete(id)
+        return { content: `schedule "${id}" cancelled` }
+      }
+      if (failed.delete(id)) {
+        return { content: `schedule "${id}" failed delivery cleared` }
+      }
+      throw new Error(`unknown schedule "${id}"`)
     },
   }
 
@@ -134,5 +148,6 @@ export function mountScheduleTools(ctx: Context, options: ScheduleToolOptions): 
     for (const timer of timers.values()) clearTimeout(timer)
     timers.clear()
     pending.clear()
+    failed.clear()
   }
 }
