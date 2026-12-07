@@ -838,7 +838,9 @@ test('17c) 模式路由不按回复里的关键词猜模式', async () => {
     })
     assert.equal(response.status, 500)
     const body = await response.json() as { error?: string }
-    assert.match(String(body.error), /没有给出已知模式/)
+    // 回复不是约定的 JSON（没有 ui 字段）就报错：不从正文里挑模式名。
+    assert.match(String(body.error), /没有给出 ui 字段/)
+    assert.match(String(body.error), /react/)
   } finally {
     await host.close()
   }
