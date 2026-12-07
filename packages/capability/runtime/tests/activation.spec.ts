@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -156,6 +156,38 @@ test('rollback restores the previous active record and keeps the current in hist
     assert.equal(restored.status, 'active')
     assert.deepEqual((await store.list({ status: 'active' })).map((entry) => entry.id), [first.id])
     assert.equal((await store.history()).find((entry) => entry.id === preview.id)?.status, 'inactive')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('persist failure leaves memory unchanged', async () => {
+  const root = await makeRoot()
+  try {
+    const store = new ActivationStore({ root })
+    await store.ready()
+    await mkdir(join(root, 'activations.json.tmp'), { recursive: true })
+    await assert.rejects(() => store.activate(conversationInput('acme.focus', 's1')))
+    assert.deepEqual(await store.list(), [])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('fork does not copy previousId across conversations', async () => {
+  const root = await makeRoot()
+  try {
+    const store = new ActivationStore({ root })
+    const first = await store.activate(conversationInput('acme.focus', 's1'))
+    const preview = await store.preview({ ...conversationInput('acme.focus', 's1'), packageHash: 'hash-v2' })
+    await store.promote(preview.id)
+    const copied = await store.forkConversation('s1', 's2')
+    assert.equal(copied.length, 1)
+    assert.equal(copied[0]?.previousId, undefined)
+    await assert.rejects(() => store.rollback(copied[0]!.id), /no previous activation/)
+    const active = await store.list({ scope: 'conversation', status: 'active' })
+    assert.equal(active.filter((entry) => entry.scope === 'conversation' && entry.target === 's1' && entry.capabilityId === 'acme.focus').length, 1)
+    assert.equal((await store.get(first.id))?.status, 'inactive')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

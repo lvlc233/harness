@@ -156,7 +156,7 @@ function parseRecord(value: unknown): ActivationRecord {
  */
 export class ActivationStore {
   private readonly file: string
-  private readonly ready: Promise<void>
+  private readonly loading: Promise<void>
   private records: ActivationRecord[] = []
   private chain: Promise<unknown> = Promise.resolve()
 
@@ -165,7 +165,7 @@ export class ActivationStore {
    */
   constructor(options: ActivationStoreOptions) {
     this.file = join(options.root, 'activations.json')
-    this.ready = this.load()
+    this.loading = this.load()
   }
 
   /**
@@ -221,6 +221,29 @@ export class ActivationStore {
   }
 
   /**
+   * 等待初始加载完成；坏文件在这里明确失败。
+   * @returns 加载完成。
+   */
+  async ready(): Promise<void> {
+    await this.loading
+  }
+
+  /**
+   * 先把下一份记录落盘，成功后才提交到内存；写失败保持旧内存状态。
+   * @param next - 下一份记录。
+   */
+  private async commit(next: ActivationRecord[]): Promise<void> {
+    const previous = this.records
+    this.records = next
+    try {
+      await this.persist()
+    } catch (error) {
+      this.records = previous
+      throw error
+    }
+  }
+
+  /**
    * 校验输入范围与目标。
    * @param input - 激活输入。
    */
@@ -264,7 +287,7 @@ export class ActivationStore {
    * @returns 记录副本。
    */
   async list(filter: ActivationFilter = {}): Promise<ActivationRecord[]> {
-    await this.ready
+    await this.loading
     return this.records
       .filter((record) => (filter.scope === undefined || record.scope === filter.scope)
         && (filter.target === undefined || record.target === filter.target)
@@ -274,11 +297,22 @@ export class ActivationStore {
   }
 
   /**
+   * 按 id 取一条记录。
+   * @param id - 记录 id。
+   * @returns 记录或 undefined。
+   */
+  async get(id: string): Promise<ActivationRecord | undefined> {
+    await this.loading
+    const record = this.records.find((candidate) => candidate.id === id)
+    return record === undefined ? undefined : clone(record)
+  }
+
+  /**
    * 列全部历史，按创建时间升序。
    * @returns 记录副本。
    */
   async history(): Promise<ActivationRecord[]> {
-    await this.ready
+    await this.loading
     return [...this.records].sort((left, right) => left.createdAt - right.createdAt).map(clone)
   }
 
@@ -289,7 +323,7 @@ export class ActivationStore {
    */
   async activate(input: ActivationInput): Promise<ActivationRecord> {
     return await this.serialize(async () => {
-      await this.ready
+      await this.loading
       this.validateInput(input)
       if (this.activeFor(input.scope, input.target, input.capabilityId) !== undefined) {
         throw new Error(`capability ${input.capabilityId} is already active for ${input.scope}:${input.target}`)
@@ -305,8 +339,7 @@ export class ActivationStore {
         createdBy: input.createdBy,
         status: 'active',
       }
-      this.records.push(record)
-      await this.persist()
+      await this.commit([...this.records, record])
       return clone(record)
     })
   }
@@ -318,7 +351,7 @@ export class ActivationStore {
    */
   async preview(input: ActivationInput): Promise<ActivationRecord> {
     return await this.serialize(async () => {
-      await this.ready
+      await this.loading
       this.validateInput(input)
       const duplicate = this.records.find((record) => record.status === 'preview'
         && record.scope === input.scope
@@ -338,9 +371,12 @@ export class ActivationStore {
         createdBy: input.createdBy,
         status: 'preview',
       }
-      this.records.push(record)
-      await this.persist()
-      return clone(record)
+      const preview: ActivationRecord = {
+        ...record,
+        stateNamespace: `${input.capabilityId}@preview:${record.id}`,
+      }
+      await this.commit([...this.records, preview])
+      return clone(preview)
     })
   }
 
@@ -351,23 +387,26 @@ export class ActivationStore {
    */
   async promote(id: string): Promise<ActivationRecord> {
     return await this.serialize(async () => {
-      await this.ready
+      await this.loading
       const index = this.records.findIndex((record) => record.id === id)
       if (index === -1) throw new Error(`activation ${id} not found`)
       const record = this.records[index]!
       if (record.status !== 'preview') throw new Error(`activation ${id} is not a preview`)
       const previous = this.activeFor(record.scope, record.target, record.capabilityId)
-      if (previous !== undefined) {
-        const previousIndex = this.records.findIndex((entry) => entry.id === previous.id)
-        this.records[previousIndex] = { ...previous, status: 'inactive' }
-      }
-      const promoted: ActivationRecord = {
-        ...record,
-        status: 'active',
-        ...(previous === undefined ? {} : { previousId: previous.id }),
-      }
-      this.records[index] = promoted
-      await this.persist()
+      const next = this.records.map((entry) => {
+        if (previous !== undefined && entry.id === previous.id) return { ...entry, status: 'inactive' as const }
+        if (entry.id === id) {
+          return {
+            ...entry,
+            status: 'active' as const,
+            stateNamespace: this.namespaceOf(entry.scope, entry.target, entry.capabilityId),
+            ...(previous === undefined ? {} : { previousId: previous.id }),
+          }
+        }
+        return entry
+      })
+      const promoted = next.find((entry) => entry.id === id)!
+      await this.commit(next)
       return clone(promoted)
     })
   }
@@ -379,14 +418,14 @@ export class ActivationStore {
    */
   async remove(id: string): Promise<ActivationRecord> {
     return await this.serialize(async () => {
-      await this.ready
+      await this.loading
       const index = this.records.findIndex((record) => record.id === id)
       if (index === -1) throw new Error(`activation ${id} not found`)
       const record = this.records[index]!
       if (record.status === 'inactive') return clone(record)
       const inactive: ActivationRecord = { ...record, status: 'inactive' }
-      this.records[index] = inactive
-      await this.persist()
+      const next = this.records.map((entry) => entry.id === id ? inactive : entry)
+      await this.commit(next)
       return clone(inactive)
     })
   }
@@ -398,7 +437,7 @@ export class ActivationStore {
    */
   async rollback(id: string): Promise<ActivationRecord> {
     return await this.serialize(async () => {
-      await this.ready
+      await this.loading
       const index = this.records.findIndex((record) => record.id === id)
       if (index === -1) throw new Error(`activation ${id} not found`)
       const current = this.records[index]!
@@ -407,10 +446,13 @@ export class ActivationStore {
       const previousIndex = this.records.findIndex((record) => record.id === current.previousId)
       if (previousIndex === -1) throw new Error(`previous activation ${current.previousId} not found`)
       const previous = this.records[previousIndex]!
-      this.records[index] = { ...current, status: 'inactive' }
       const restored: ActivationRecord = { ...previous, status: 'active' }
-      this.records[previousIndex] = restored
-      await this.persist()
+      const next = this.records.map((entry) => {
+        if (entry.id === id) return { ...entry, status: 'inactive' as const }
+        if (entry.id === previous.id) return restored
+        return entry
+      })
+      await this.commit(next)
       return clone(restored)
     })
   }
@@ -423,7 +465,7 @@ export class ActivationStore {
    */
   async forkConversation(fromSession: string, toSession: string): Promise<ActivationRecord[]> {
     return await this.serialize(async () => {
-      await this.ready
+      await this.loading
       if (!nonEmpty(fromSession) || !nonEmpty(toSession)) throw new Error('forkConversation needs two non-empty session ids')
       if (fromSession === toSession) throw new Error('forkConversation source and target must differ')
       const source = this.records.filter((record) => record.status === 'active'
@@ -433,16 +475,19 @@ export class ActivationStore {
       for (const record of source) {
         if (this.activeFor('conversation', toSession, record.capabilityId) !== undefined) continue
         const copy: ActivationRecord = {
-          ...record,
           id: randomUUID(),
+          capabilityId: record.capabilityId,
+          packageHash: record.packageHash,
+          scope: 'conversation',
           target: toSession,
           stateNamespace: this.namespaceOf('conversation', toSession, record.capabilityId),
           createdAt: Date.now(),
+          createdBy: record.createdBy,
+          status: 'active',
         }
-        this.records.push(copy)
         created.push(copy)
       }
-      if (created.length > 0) await this.persist()
+      if (created.length > 0) await this.commit([...this.records, ...created])
       return created.map(clone)
     })
   }
@@ -454,17 +499,16 @@ export class ActivationStore {
    */
   async deleteConversation(sessionId: string): Promise<ActivationRecord[]> {
     return await this.serialize(async () => {
-      await this.ready
+      await this.loading
       if (!nonEmpty(sessionId)) throw new Error('deleteConversation needs a non-empty session id')
       const changed: ActivationRecord[] = []
-      for (let index = 0; index < this.records.length; index += 1) {
-        const record = this.records[index]!
-        if (record.scope !== 'conversation' || record.target !== sessionId || record.status === 'inactive') continue
+      const next = this.records.map((record) => {
+        if (record.scope !== 'conversation' || record.target !== sessionId || record.status === 'inactive') return record
         const inactive: ActivationRecord = { ...record, status: 'inactive' }
-        this.records[index] = inactive
         changed.push(inactive)
-      }
-      if (changed.length > 0) await this.persist()
+        return inactive
+      })
+      if (changed.length > 0) await this.commit(next)
       return changed.map(clone)
     })
   }

@@ -119,22 +119,46 @@ export interface CapabilityRuntimeOptions {
 export interface CapabilityRuntime {
   readonly catalog: readonly LoadedCapability[]
   resolve(message: string, context?: string): Promise<IntentResult>
-  invoke(actionId: string, args: Record<string, unknown>, principal: string, sessionId: string, expectedVersion?: number): Promise<ActionReceipt>
-  confirm(token: string, principal: string): Promise<ActionReceipt>
+  invoke(actionId: string, args: Record<string, unknown>, principal: string, sessionId: string, expectedVersion?: number, options?: InvokeOptions): Promise<ActionReceipt>
+  confirm(token: string, principal: string, validate?: (context: ConfirmContext) => Promise<boolean>): Promise<ActionReceipt>
+}
+
+/** 一次调用的状态/预览选项。 */
+export interface InvokeOptions {
+  /** 状态命名空间覆盖；preview 用它隔离写，不碰 live。 */
+  readonly stateNamespace?: string
+  /** 预览：拒绝 external/destructive 副作用，写只进预览命名空间。 */
+  readonly preview?: boolean
+  /** 本次动作所属的 activation id；确认时必须复核它仍然有效。 */
+  readonly activationId?: string
+}
+
+/** 确认前复核的上下文。 */
+export interface ConfirmContext {
+  /** 动作所属能力 id。 */
+  readonly capabilityId: string
+  /** 动作所属会话 id。 */
+  readonly sessionId: string
+  /** 动作所属 activation id；没有时为 undefined。 */
+  readonly activationId?: string
 }
 
 /** 简单的 JSON 文件状态。 */
 class StateStore {
   constructor(private readonly root: string) {}
 
-  private path(capabilityId: string, scope: 'global' | 'session', sessionId: string): string {
+  private path(capabilityId: string, scope: 'global' | 'session', sessionId: string, namespace?: string): string {
+    if (namespace !== undefined) {
+      const safe = namespace.replace(/[^a-zA-Z0-9._-]/g, '_')
+      return join(this.root, `${capabilityId}.${safe}.json`)
+    }
     return join(this.root, scope === 'session' ? `${capabilityId}.${sessionId}.json` : `${capabilityId}.json`)
   }
 
-  async read(capabilityId: string, scope: 'global' | 'session', sessionId: string): Promise<{ version: number; value: unknown }> {
+  async read(capabilityId: string, scope: 'global' | 'session', sessionId: string, namespace?: string): Promise<{ version: number; value: unknown }> {
     let text: string
     try {
-      text = await readFile(this.path(capabilityId, scope, sessionId), 'utf8')
+      text = await readFile(this.path(capabilityId, scope, sessionId, namespace), 'utf8')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 0, value: undefined }
       throw error
@@ -143,10 +167,10 @@ class StateStore {
     return { version: typeof parsed.version === 'number' ? parsed.version : 0, value: parsed.value }
   }
 
-  async write(capabilityId: string, scope: 'global' | 'session', sessionId: string, value: unknown, version: number): Promise<number> {
+  async write(capabilityId: string, scope: 'global' | 'session', sessionId: string, value: unknown, version: number, namespace?: string): Promise<number> {
     const next = version + 1
     await mkdir(this.root, { recursive: true })
-    const target = this.path(capabilityId, scope, sessionId)
+    const target = this.path(capabilityId, scope, sessionId, namespace)
     const temp = `${target}.tmp`
     await writeFile(temp, JSON.stringify({ version: next, value }), 'utf8')
     await rename(temp, target)
@@ -373,6 +397,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
     readonly principal: string
     readonly sessionId: string
     readonly expectedVersion?: number
+    readonly invokeOptions?: InvokeOptions
     readonly expiresAt: number
   }>()
 
@@ -384,27 +409,44 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
     principal: string,
     sessionId: string,
     expectedVersion?: number,
+    invokeOptions?: InvokeOptions,
   ): Promise<ActionReceipt> => {
     const scope = capability.manifest.state?.scope ?? 'global'
+    if (invokeOptions?.preview === true && action.effects.some((effect) => effect === 'external' || effect === 'destructive')) {
+      return { status: 'failed', error: { code: 'preview-forbidden-effect', message: '试用里不能执行会留下痕迹的外部/破坏性动作' } }
+    }
     if (action.preconditions?.some((precondition) => precondition.kind === 'idle')) {
       const phase = (options.harness() as { agent?: { agent?: { phase?: string } } }).agent?.agent?.phase
       if (phase !== 'idle') {
         return { status: 'failed', error: { code: 'not-idle', message: '当前会话还在运行，先等它结束' } }
       }
     }
-    const current = await store.read(capability.manifest.id, scope, sessionId)
+    const current = await store.read(capability.manifest.id, scope, sessionId, invokeOptions?.stateNamespace)
     if (expectedVersion !== undefined && current.version !== expectedVersion) {
       return { status: 'failed', error: { code: 'conflict', message: '状态已被更新，请刷新后重试' } }
     }
     const handler = capability.actions[action.id]
     try {
-      const result = await handler({
+      const timeoutMs = action.timeoutMs
+      const timedOut = Symbol('timeout')
+      const run = handler({
         capabilityId: capability.manifest.id,
         principal,
         sessionId,
         state: { read: () => current.value },
         log: (level, message) => console.log(`[capability:${level}] ${capability.manifest.id}: ${message}`),
       }, args)
+      const result = timeoutMs === undefined || timeoutMs <= 0
+        ? await run
+        : await Promise.race([
+            run,
+            new Promise<typeof timedOut>((resolvePromise) => {
+              setTimeout(() => resolvePromise(timedOut), timeoutMs)
+            }),
+          ])
+      if (typeof result === 'symbol') {
+        return { status: 'failed', error: { code: 'timeout', message: `动作超过 ${timeoutMs}ms 未完成` } }
+      }
       const projection = action.projection === undefined
         ? undefined
         : {
@@ -415,7 +457,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
         if (!action.effects.includes('write-state') || action.stateWrite === undefined || capability.manifest.state === undefined) {
           return { status: 'failed', error: { code: 'state-not-allowed', message: '动作返回了状态，但没有声明 write-state' } }
         }
-        const version = await store.write(capability.manifest.id, scope, sessionId, result.state, current.version)
+        const version = await store.write(capability.manifest.id, scope, sessionId, result.state, current.version, invokeOptions?.stateNamespace)
         return {
           status: 'done',
           receipt: result.receipt,
@@ -447,12 +489,13 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
     principal: string,
     sessionId: string,
     expectedVersion?: number,
+    invokeOptions?: InvokeOptions,
   ): Promise<ActionReceipt> => {
-    const key = `${capability.manifest.id}:${capability.manifest.state?.scope ?? 'global'}:${sessionId}`
+    const key = `${capability.manifest.id}:${capability.manifest.state?.scope ?? 'global'}:${sessionId}:${invokeOptions?.stateNamespace ?? 'live'}`
     const previous = locks.get(key) ?? Promise.resolve()
     const next = previous.then(
-      () => executeUnlocked(capability, action, args, principal, sessionId, expectedVersion),
-      () => executeUnlocked(capability, action, args, principal, sessionId, expectedVersion),
+      () => executeUnlocked(capability, action, args, principal, sessionId, expectedVersion, invokeOptions),
+      () => executeUnlocked(capability, action, args, principal, sessionId, expectedVersion, invokeOptions),
     )
     locks.set(key, next.catch(() => undefined))
     return await next
@@ -461,7 +504,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
   return {
     catalog: capabilities,
     resolve: (message, context) => resolveIntent(options.harness, capabilities, message, context),
-    invoke: async (actionId, args, principal, sessionId, expectedVersion) => {
+    invoke: async (actionId, args, principal, sessionId, expectedVersion, invokeOptions) => {
       const capability = capabilities.find((entry) => entry.manifest.actions.some((action) => action.id === actionId))
       const action = capability?.manifest.actions.find((entry) => entry.id === actionId)
       if (capability === undefined || action === undefined) {
@@ -474,10 +517,13 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
       if (validation !== undefined) {
         return { status: 'failed', error: { code: 'invalid-args', message: validation } }
       }
+      if (invokeOptions?.preview === true && action.effects.some((effect) => effect === 'external' || effect === 'destructive')) {
+        return { status: 'failed', error: { code: 'preview-forbidden-effect', message: '试用里不能执行会留下痕迹的外部/破坏性动作' } }
+      }
       if (action.confirmation !== 'none') {
         const token = crypto.randomUUID()
         const expiresAt = Date.now() + 120_000
-        pending.set(token, { capability, action, args, principal, sessionId, ...(expectedVersion === undefined ? {} : { expectedVersion }), expiresAt })
+        pending.set(token, { capability, action, args, principal, sessionId, ...(expectedVersion === undefined ? {} : { expectedVersion }), ...(invokeOptions === undefined ? {} : { invokeOptions }), expiresAt })
         return {
           status: 'confirmation_required',
           confirmation: {
@@ -487,9 +533,9 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
           },
         }
       }
-      return await execute(capability, action, args, principal, sessionId, expectedVersion)
+      return await execute(capability, action, args, principal, sessionId, expectedVersion, invokeOptions)
     },
-    confirm: async (token, principal) => {
+    confirm: async (token, principal, validate) => {
       const entry = pending.get(token)
       if (entry === undefined) {
         return { status: 'failed', error: { code: 'unknown-confirmation', message: '确认已失效，请重试' } }
@@ -501,7 +547,17 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
       if (entry.principal !== principal) {
         return { status: 'denied', error: { code: 'unauthorized', message: '确认主体不匹配' } }
       }
-      return await execute(entry.capability, entry.action, entry.args, entry.principal, entry.sessionId, entry.expectedVersion)
+      if (entry.invokeOptions?.activationId !== undefined && validate !== undefined) {
+        const valid = await validate({
+          capabilityId: entry.capability.manifest.id,
+          sessionId: entry.sessionId,
+          activationId: entry.invokeOptions.activationId,
+        })
+        if (!valid) {
+          return { status: 'failed', error: { code: 'activation-inactive', message: '这个动作所属的激活已失效' } }
+        }
+      }
+      return await execute(entry.capability, entry.action, entry.args, entry.principal, entry.sessionId, entry.expectedVersion, entry.invokeOptions)
     },
   }
 }

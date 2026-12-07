@@ -79,6 +79,7 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
     let failed = 0
     for (const row of rows) {
       if (row.id === fresh.sessionId) continue
+      await activations.deleteConversation(row.id)
       try {
         await unlink(join(home, 'sessions', `${row.id}.jsonl`))
         removed += 1
@@ -194,6 +195,14 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
     builtins,
   })
   const activations = new ActivationStore({ root: join(home, 'capability-activations') })
+  await activations.ready()
+
+  const activeActivationFor = async (capabilityId: string, sessionId: string): Promise<Awaited<ReturnType<ActivationStore['list']>>[number] | undefined> => {
+    const live = await activations.list({ capabilityId, status: 'active' })
+    return live.find((record) => (record.scope === 'conversation' && record.target === sessionId)
+      || (record.scope === 'home' && record.target === 'local')
+      || (record.scope === 'application' && record.target === 'application'))
+  }
 
   /**
    * 能力在某个会话是否被激活：会话级精确匹配，home/application 作为更宽的范围。
@@ -201,12 +210,8 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
    * @param sessionId - 当前会话 id。
    * @returns 是否可用于这个会话。
    */
-  const isActivated = async (capabilityId: string, sessionId: string): Promise<boolean> => {
-    const live = await activations.list({ capabilityId, status: 'active' })
-    return live.some((record) => (record.scope === 'conversation' && record.target === sessionId)
-      || (record.scope === 'home' && record.target === 'local')
-      || (record.scope === 'application' && record.target === 'application'))
-  }
+  const isActivated = async (capabilityId: string, sessionId: string): Promise<boolean> =>
+    (await activeActivationFor(capabilityId, sessionId)) !== undefined
 
   /**
    * 找某动作所属的能力；找不到时 undefined。
@@ -354,6 +359,10 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
             : scope === 'home'
               ? 'local'
               : 'application'
+        if (scope !== 'conversation' && target !== (scope === 'home' ? 'local' : 'application')) {
+          sendJson(response, 400, { error: `${scope} activation target must be "${scope === 'home' ? 'local' : 'application'}"` })
+          return
+        }
         const entry = capabilityOf(body.capabilityId.trim())
         const activationScope = scope as 'conversation' | 'home' | 'application'
         const input = {
@@ -454,14 +463,56 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
           sendJson(response, 404, { error: `action "${body.actionId}" is not loaded` })
           return
         }
-        if (!(await isActivated(capability.manifest.id, harness.sessionId))) {
+        let invokeOptions: { stateNamespace?: string; preview?: boolean; activationId?: string } | undefined
+        if (typeof body.activationId === 'string' && body.activationId !== '') {
+          const activation = await activations.get(body.activationId)
+          if (activation === undefined) {
+            sendJson(response, 404, { error: `activation "${body.activationId}" not found` })
+            return
+          }
+          if (activation.capabilityId !== capability.manifest.id) {
+            sendJson(response, 409, { error: 'activation does not belong to this capability' })
+            return
+          }
+          if (activation.scope === 'conversation' && activation.target !== harness.sessionId) {
+            sendJson(response, 409, { error: 'activation belongs to another conversation' })
+            return
+          }
+          if (activation.scope === 'home' && activation.target !== 'local') {
+            sendJson(response, 409, { error: 'home activation target is invalid' })
+            return
+          }
+          if (activation.scope === 'application' && activation.target !== 'application') {
+            sendJson(response, 409, { error: 'application activation target is invalid' })
+            return
+          }
+          if (activation.packageHash !== await capabilityHash(capability)) {
+            sendJson(response, 409, { error: 'activation package content no longer matches the loaded capability' })
+            return
+          }
+          if (activation.status === 'inactive') {
+            sendJson(response, 409, { error: 'activation is not active' })
+            return
+          }
+          if (activation.status === 'preview') {
+            invokeOptions = { preview: true, stateNamespace: activation.stateNamespace, activationId: activation.id }
+          } else {
+            invokeOptions = { activationId: activation.id }
+          }
+        } else if (!(await isActivated(capability.manifest.id, harness.sessionId))) {
           sendJson(response, 403, { error: `capability "${capability.manifest.id}" is not active for this session` })
           return
+        } else {
+          const active = await activeActivationFor(capability.manifest.id, harness.sessionId)
+          if (active !== undefined && active.packageHash !== await capabilityHash(capability)) {
+            sendJson(response, 409, { error: 'active capability content no longer matches its activation' })
+            return
+          }
         }
         const expectedVersion = typeof body.expectedVersion === 'number' && Number.isInteger(body.expectedVersion)
           ? body.expectedVersion
           : undefined
-        sendJson(response, 200, await capabilities.invoke(body.actionId, args, 'user', harness.sessionId, expectedVersion))
+        sendJson(response, 200, await capabilities.invoke(body.actionId, args, 'user', harness.sessionId, expectedVersion, invokeOptions))
         return
       }
       if (url.pathname === '/api/atelier/confirm' && request.method === 'POST') {
@@ -470,7 +521,16 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
           sendJson(response, 400, { error: 'token must be a non-empty string' })
           return
         }
-        sendJson(response, 200, await capabilities.confirm(body.token, 'user'))
+        const confirmation = await capabilities.confirm(body.token, 'user', async (pending) => {
+          if (pending.activationId === undefined) return true
+          const activation = await activations.get(pending.activationId)
+          if (activation === undefined) return false
+          if (activation.capabilityId !== pending.capabilityId) return false
+          if (activation.status !== 'active' && activation.status !== 'preview') return false
+          if (activation.scope === 'conversation' && activation.target !== harness.sessionId) return false
+          return true
+        })
+        sendJson(response, 200, confirmation)
         return
       }
       if (url.pathname.startsWith('/atelier/capabilities/') && url.pathname.endsWith('/client.mjs')) {
