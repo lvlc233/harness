@@ -1329,6 +1329,39 @@ test('30) 图片总预算内：引用全部解析成内联字节，字节与存�
   }])
 })
 
+test('30b) 没有显式图片预算时全部内联，不按默认上限静默省略', async () => {
+  const app = await boot()
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  const attachments = new CountingAttachments(app.ctx)
+  const big = imageRef(8 * 1024 * 1024 + 1)
+  const small = imageRef(4)
+  record.append('user/message', {
+    content: '大图和小图',
+    blocks: [
+      { type: 'image', attachment: big },
+      { type: 'image', attachment: small },
+    ],
+  })
+
+  const built = await buildRequest({
+    ctx: app.ctx,
+    agentId: brandString<AgentId>('agent-1'),
+    record,
+    binding: binding(app.recordId),
+    injected: [],
+    scope: createScope(app.ctx, 'agent-1'),
+    signal: new AbortController().signal,
+  })
+
+  assert.deepEqual(attachments.reads, [big.id, small.id])
+  const [message] = built.request.messages
+  assert.ok(message)
+  assert.ok(Array.isArray(message.content))
+  assert.equal(message.content.length, 2)
+  assert.equal(message.content.every((block) => block.type === 'image'), true)
+})
+
 test('31) 超预算：从最后一张开始省略到预算内，只省略必要张数、占位形状固定', async () => {
   const app = await boot()
   const record = app.ctx.records.get(app.recordId)

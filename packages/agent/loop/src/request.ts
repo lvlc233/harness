@@ -421,8 +421,8 @@ interface ResolvedAttachments {
 interface ImagePlan {
   /** 实际内联的张数；其余按出现顺序换成占位文本。 */
   readonly kept: number
-  /** 本步生效的两条预算，占位文本里要写出。 */
-  readonly budgets: ImageRequestBudgets
+  /** 本步生效的两条预算；未设置预算时省略，全部内联。 */
+  readonly budgets?: ImageRequestBudgets
 }
 
 /**
@@ -465,6 +465,9 @@ function applyImagePlan(
         blocks.push({ type: 'image', mediaType: image.mediaType, data: image.data })
         if (tokens !== undefined) imageTokens = (imageTokens ?? 0) + tokens
       } else {
+        if (plan.budgets === undefined) {
+          throw new Error(`image attachment "${block.attachment.id}" was omitted without a budget`)
+        }
         blocks.push({ type: 'text', text: imageOmittedText(block.attachment, plan.budgets, tokens) })
       }
     }
@@ -499,7 +502,7 @@ function applyImagePlan(
 async function resolveAttachmentImages(
   ctx: Context,
   messages: readonly LlmMessage[],
-  budgets: ImageRequestBudgets,
+  budgets: ImageRequestBudgets | undefined,
   provider: string,
 ): Promise<ResolvedAttachments> {
   const slots: ImageSlot[] = []
@@ -524,47 +527,51 @@ async function resolveAttachmentImages(
     )
   }
 
-  // 第一遍：增量判定，累计第一次超预算就停，后面的图片不再读字节。
-  let stop = slots.length
-  let tokens = 0
-  let bytes = 0
-  for (let index = 0; index < slots.length; index += 1) {
-    const slot = slots[index]!
-    if (slot.tokens !== undefined) {
-      tokens += slot.tokens
-      if (tokens > budgets.tokens) {
+  // 没有显式预算时全部内联；只有调用方显式设了预算才做省略。
+  let kept = slots.length
+  if (budgets !== undefined) {
+    // 第一遍：增量判定，累计第一次超预算就停，后面的图片不再读字节。
+    let stop = slots.length
+    let tokens = 0
+    let bytes = 0
+    for (let index = 0; index < slots.length; index += 1) {
+      const slot = slots[index]!
+      if (slot.tokens !== undefined) {
+        tokens += slot.tokens
+        if (tokens > budgets.tokens) {
+          stop = index
+          break
+        }
+        continue
+      }
+      const stored = await attachments.read(slot.ref)
+      const size = Buffer.byteLength(stored.data, 'base64')
+      slot.image = stored
+      slot.size = size
+      bytes += size
+      if (bytes > budgets.bytes) {
         stop = index
         break
       }
-      continue
     }
-    const stored = await attachments.read(slot.ref)
-    const size = Buffer.byteLength(stored.data, 'base64')
-    slot.image = stored
-    slot.size = size
-    bytes += size
-    if (bytes > budgets.bytes) {
-      stop = index
-      break
-    }
-  }
 
-  // 第二遍：求最大可保留前缀。第一遍停在第一个超额处，前缀一定落在判定范围内。
-  const limit = Math.min(stop + 1, slots.length)
-  let kept = 0
-  let keptTokens = 0
-  let keptBytes = 0
-  for (let index = 0; index < limit; index += 1) {
-    const slot = slots[index]!
-    if (slot.tokens !== undefined) {
-      if (keptTokens + slot.tokens > budgets.tokens) break
-      keptTokens += slot.tokens
-    } else {
-      const size = slot.size ?? 0
-      if (keptBytes + size > budgets.bytes) break
-      keptBytes += size
+    // 第二遍：求最大可保留前缀。第一遍停在第一个超额处，前缀一定落在判定范围内。
+    const limit = Math.min(stop + 1, slots.length)
+    kept = 0
+    let keptTokens = 0
+    let keptBytes = 0
+    for (let index = 0; index < limit; index += 1) {
+      const slot = slots[index]!
+      if (slot.tokens !== undefined) {
+        if (keptTokens + slot.tokens > budgets.tokens) break
+        keptTokens += slot.tokens
+      } else {
+        const size = slot.size ?? 0
+        if (keptBytes + size > budgets.bytes) break
+        keptBytes += size
+      }
+      kept += 1
     }
-    kept += 1
   }
 
   // 第三遍：保留下来的图片先异步读完，再交给与回放共用的同步重写逻辑。
@@ -573,13 +580,18 @@ async function resolveAttachmentImages(
     const slot = slots[index]!
     images.set(slot.ref.id, slot.image ?? await attachments.read(slot.ref))
   }
-  const applied = applyImagePlan(messages, { kept, budgets }, provider, (ref) => {
-    const image = images.get(ref.id)
-    if (image === undefined) {
-      throw new Error(`image attachment "${ref.id}" was not read for this request`)
-    }
-    return image
-  })
+  const applied = applyImagePlan(
+    messages,
+    { kept, ...(budgets === undefined ? {} : { budgets }) },
+    provider,
+    (ref) => {
+      const image = images.get(ref.id)
+      if (image === undefined) {
+        throw new Error(`image attachment "${ref.id}" was not read for this request`)
+      }
+      return image
+    },
+  )
   return {
     messages: applied.messages,
     ...(applied.imageTokens === undefined ? {} : { imageTokens: applied.imageTokens }),
@@ -711,15 +723,15 @@ export async function buildRequest(input: BuildRequestInput): Promise<BuiltReque
   const system = [assembly.system, input.binding.systemPrompt ?? '']
     .filter((part) => part.length > 0)
     .join('\n\n')
-  // 附件引用在 context 组装之后、交给适配器之前解析：替换事件与快照都只看到引用，
-  // 内联字节不会写进日志；没有图片引用时这一步不碰 ctx.attachments。预算 token
-  // 优先（有尺寸的图片，按 route 的 provider 口径估算），没有尺寸的图片回落到
-  // 字节预算；占位只出现在发出去的请求里，tool/assistant 的图片留给适配器映射
-  // 成文本占位。user 的文件块不读字节、不占预算，直接换成 `[file <name>]` 文本。
-  const imageBudget: ImageRequestBudgets = {
-    tokens: input.binding.imageTokenBudget ?? DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET,
-    bytes: input.binding.imageBytesBudget ?? DEFAULT_IMAGE_REQUEST_BYTES_BUDGET,
-  }
+  // 只有调用方显式设置预算时才做省略；没有预算就全部内联，不能默认替用户
+  // 丢掉图片。DSH 对超限图片是显式报错/拒绝，而不是静默换占位。
+  const imageBudget: ImageRequestBudgets | undefined =
+    input.binding.imageTokenBudget === undefined && input.binding.imageBytesBudget === undefined
+      ? undefined
+      : {
+        tokens: input.binding.imageTokenBudget ?? DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET,
+        bytes: input.binding.imageBytesBudget ?? DEFAULT_IMAGE_REQUEST_BYTES_BUDGET,
+      }
   const resolved = await resolveAttachmentImages(
     input.ctx,
     assembly.messages,
@@ -890,16 +902,22 @@ function rebuildRequest(
     if (last?.role === 'user') messages.splice(messages.length - 1, 0, ...injected)
     else messages.push(...injected)
   }
+  const replayBudgets: ImageRequestBudgets | undefined =
+    header.imageTokenBudget === undefined && header.imageBytesBudget === undefined
+      ? undefined
+      : {
+        tokens: header.imageTokenBudget ?? DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET,
+        bytes: header.imageBytesBudget ?? DEFAULT_IMAGE_REQUEST_BYTES_BUDGET,
+      }
   const finalized = (images === undefined
     ? collapseFileBlocks(messages as unknown as ResolvedLlmMessage[])
     : collapseFileBlocks(applyImagePlan(
       messages,
       {
-        kept: snapshot.imageKept ?? Number.POSITIVE_INFINITY,
-        budgets: {
-          tokens: header.imageTokenBudget ?? DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET,
-          bytes: header.imageBytesBudget ?? DEFAULT_IMAGE_REQUEST_BYTES_BUDGET,
-        },
+        kept: replayBudgets === undefined
+          ? Number.POSITIVE_INFINITY
+          : snapshot.imageKept ?? Number.POSITIVE_INFINITY,
+        ...(replayBudgets === undefined ? {} : { budgets: replayBudgets }),
       },
       header.provider,
       (ref) => {
