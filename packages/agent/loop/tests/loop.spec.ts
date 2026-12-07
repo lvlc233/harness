@@ -566,6 +566,36 @@ test('16) maxSteps 超限时以 agent/error 收场，不无限循环', async () 
   await handle.dispose()
 })
 
+test('16b) 未给 maxSteps 时不按旧默认 8 截断，长工具循环跑到模型结束', async () => {
+  const app = await boot()
+  app.ctx.tools.declare({
+    name: 'loop',
+    description: 'loop',
+    parameters: { type: 'object' },
+    execute() {
+      return { content: 'again' }
+    },
+  })
+  const scripts: Step[][] = []
+  for (let index = 0; index < 10; index += 1) {
+    scripts.push([
+      { type: 'tool-call', callId: `c${index}`, name: 'loop', arguments: '{}' },
+      { type: 'done', finishReason: 'tool-calls' },
+    ])
+  }
+  scripts.push(say('done'))
+  installLlm(app.ctx, scripts)
+  const handle = await app.ctx.agents.create({ driver: binding(app.recordId) })
+
+  handle.send({ content: '长循环' })
+  await handle.whenIdle()
+
+  assert.deepEqual(app.errors, [])
+  assert.equal(turnLog(app).filter((entry) => entry.startsWith('tool/result:')).length, 10)
+  assert.ok(turnLog(app).includes('assistant/message:done'))
+  await handle.dispose()
+})
+
 test('17) ctx.tools 的 schema 进入请求', async () => {
   const app = await boot()
   app.ctx.tools.declare({

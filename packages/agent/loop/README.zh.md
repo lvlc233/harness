@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后按模式的组织方式推进——`single` 只发一次不声明工具面的模型请求；`tool-loop` 组装材料、调模型，回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型；`sequence` 按声明的阶段顺序组合这两者。`single` 下模型仍然请求工具就失败关闭；超过 `maxSteps`（默认 8）还没结束则以失败收场。模型流按事件消费：`text-delta` 与 `tool-call` 拼出回复，`done` 完成这一步，`error`/`aborted` 终止它——每次真实 provider 尝试（成功、失败或取消）写一条带真实路由、结局、usage 与注册表测得的整数计时 `firstTokenMs` / `durationMs` 的 `assistant/attempt`，失败的逻辑调用再抛出保留 `failure`（含稳定码，例如 `PROVIDER_ERROR: …` 或 `ABORTED: …`）的 `LlmError`。每一步的请求只在一个地方构造（`src/request.ts`）：从 record 派生历史、可选压缩、context 组装、`prepareCall()`，最后拼 system 消息。从这同一份请求压出两个同源事件：`request/header` 带模型路由、生效的生成参数与这一步实际声明的工具名；`request/snapshot` 只带 record 派生不出来的输入——最终 system 文本、本步注入、配置了压缩时的压缩器输出、完整工具 schema，以及组装出的 sections/variables——加上这些内容的 canonical sha1。历史消息不进快照：它们每步都由 record 重新派生。`replayRequests()` 把一条 record 的事件读回成每步一条 `{ step, hash, snapshot, request }`：用 record 派生的历史、快照输入，以及 header 里的路由与生成参数把请求重建出来，所以「模型看到什么」可以拿日志核对，而不是只能信。llm 层保持纯粹：它只收 `ChatRequest`，不知道 session 的存在。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包只负责执行一种组织方式、并按模式反应——不递归、没有子 agent、不重试——压缩策略由绑定提供——要改变能力怎么组织就写另一个模式，而不是另写一个 driver。绑定还可以带一个可变的 `selection`（provider / 模型 / 会话级推理力度）：loop 在**每次请求**构造前重读它，所以切换从下一次请求生效，正在流式执行的请求保持启动时的选择。
+`@new-harness/loop` 提供 `ctx.agentLoop`：一个 `AgentLoop` 服务，把 driver 工厂注册进 `ctx.agents`。带上 loop 绑定创建的每个 agent 都跑“轮”：一条用户输入变成 record 里的一条记录，然后按模式的组织方式推进——`single` 只发一次不声明工具面的模型请求；`tool-loop` 组装材料、调模型，回复若请求工具，就写下 assistant 的 `toolCalls`、执行工具、把结果写回，再调一次模型；`sequence` 按声明的阶段顺序组合这两者。`single` 下模型仍然请求工具就失败关闭；显式给出 `maxSteps` 且超过时以失败收场；省略 `maxSteps` 时没有 step 上限，由模型与工具循环决定这一轮何时结束。模型流按事件消费：`text-delta` 与 `tool-call` 拼出回复，`done` 完成这一步，`error`/`aborted` 终止它——每次真实 provider 尝试（成功、失败或取消）写一条带真实路由、结局、usage 与注册表测得的整数计时 `firstTokenMs` / `durationMs` 的 `assistant/attempt`，失败的逻辑调用再抛出保留 `failure`（含稳定码，例如 `PROVIDER_ERROR: …` 或 `ABORTED: …`）的 `LlmError`。每一步的请求只在一个地方构造（`src/request.ts`）：从 record 派生历史、可选压缩、context 组装、`prepareCall()`，最后拼 system 消息。从这同一份请求压出两个同源事件：`request/header` 带模型路由、生效的生成参数与这一步实际声明的工具名；`request/snapshot` 只带 record 派生不出来的输入——最终 system 文本、本步注入、配置了压缩时的压缩器输出、完整工具 schema，以及组装出的 sections/variables——加上这些内容的 canonical sha1。历史消息不进快照：它们每步都由 record 重新派生。`replayRequests()` 把一条 record 的事件读回成每步一条 `{ step, hash, snapshot, request }`：用 record 派生的历史、快照输入，以及 header 里的路由与生成参数把请求重建出来，所以「模型看到什么」可以拿日志核对，而不是只能信。llm 层保持纯粹：它只收 `ChatRequest`，不知道 session 的存在。agent 知道的一切都在绑定的 record 里：历史每步都从它重新派生，driver 里不缓存任何东西。本包只负责执行一种组织方式、并按模式反应——不递归、没有子 agent、不重试——压缩策略由绑定提供——要改变能力怎么组织就写另一个模式，而不是另写一个 driver。绑定还可以带一个可变的 `selection`（provider / 模型 / 会话级推理力度）：loop 在**每次请求**构造前重读它，所以切换从下一次请求生效，正在流式执行的请求保持启动时的选择。
 
 ## 目录
 
@@ -62,7 +62,7 @@ const handle = await ctx.agents.create({
     route: { provider: 'my-provider', model: 'my-model' },
     mode: await loadMode(home, 'react'), // 必填：由调用方显式解析
     controls: { reasoningEffort: 'high', maxTokens: 8192, temperature: 0.2, stop: ['END'] }, // 可选
-    maxSteps: 8,             // optional; default 8
+    maxSteps: 40,            // optional; omitting it leaves the turn without a step cap
     maxParallelToolCalls: 4, // optional; default is the tools service default (10)
     imageTokenBudget: 4096,  // optional; default DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET (4096 tokens)
     imageBytesBudget: 8 * 1024 * 1024, // optional byte fallback; default DEFAULT_IMAGE_REQUEST_BYTES_BUDGET (8 MiB)
@@ -70,7 +70,7 @@ const handle = await ctx.agents.create({
 })
 ```
 
-`mode` 是必填的 `@new-harness/mode` 契约，不是 preset 或 skeleton：它声明能力类型、一种组织方式与默认策略，从不出现 provider、模型名或工具名。调用方按 home 解析后显式传入（组装层 `@new-harness/base`、子 agent provider）；绑定不带 `mode` 时当轮以 `agent/error` 失败——loop 不替调用方选缺省模式。loop 每轮校验模式并调用 `assertOrganizationCapabilities()`：`tool-loop` 模式没声明 `tools` 能力、或 `single` 模式把 `tools` 声明为必需，都会在任何模型调用之前失败。声明为 `required: true` 的能力还会对照已挂载的 service 检查（`model`、`tools`、`attachments`、`approval`、`sandbox`）；缺一个就失败关闭，而不是带着缺口跑。`sequence` 的各个阶段共用同一份 `maxSteps` 预算与同一条 record。
+`mode` 是必填的 `@new-harness/mode` 契约，不是 preset 或 skeleton：它声明能力类型、一种组织方式与默认策略，从不出现 provider、模型名或工具名。调用方按 home 解析后显式传入（组装层 `@new-harness/base`、子 agent provider）；绑定不带 `mode` 时当轮以 `agent/error` 失败——loop 不替调用方选缺省模式。loop 每轮校验模式并调用 `assertOrganizationCapabilities()`：`tool-loop` 模式没声明 `tools` 能力、或 `single` 模式把 `tools` 声明为必需，都会在任何模型调用之前失败。声明为 `required: true` 的能力还会对照已挂载的 service 检查（`model`、`tools`、`attachments`、`approval`、`sandbox`）；缺一个就失败关闭，而不是带着缺口跑。`sequence` 的各个阶段共用同一份 record；显式给 `maxSteps` 时也共用同一份 step 预算。
 
 创建 agent 之前先注册 provider（`ctx.llm.register('my-provider', makeProvider)`），或者挂载某个 provider 包。绑定在每一轮开始时读取并校验，而不是在 `create()` 时，所以 record 缺失或 route 畸形只让当轮以 `agent/error` 失败，driver 继续等下一条输入。`controls` 只放配置面显式给出的生成参数；每一步会 await `ctx.llm.prepareCall(route, controls)`，由后者在下面补上 provider 配置默认值与模型 `maxOutputTokens`。`stop` 是例外：它没有 provider / 模型默认层，只有调用方写进 `controls` 时才出现（loop 会把它校验为非空字符串数组）。调用方没设的字段不出现在 `controls` 里。
 
@@ -183,12 +183,12 @@ loop 是 driver，不是调度器。它由 agent 运行时启动，只通过 `ct
 
 ### 轮与 step 循环
 
-一轮开始时读绑定与模式。`binding.mode.organization` 决定 step 序列：`single` 只跑一个不声明工具面的 step；`tool-loop` 重复 step 直到模型不再请求工具；`sequence` 按声明的阶段顺序执行，共用这一轮的 `maxSteps` 预算与 record。每个 step 都走同一条路径：
+一轮开始时读绑定与模式。`binding.mode.organization` 决定 step 序列：`single` 只跑一个不声明工具面的 step；`tool-loop` 重复 step 直到模型不再请求工具；`sequence` 按声明的阶段顺序执行，共用同一条 record，显式给 `maxSteps` 时共用这一轮的 step 预算。每个 step 都走同一条路径：
 
 ```text
 user input ──> record: user/message
                    │
-            each step (up to maxSteps, organization decides how many):
+            each step (up to maxSteps when set; organization decides how many):
                    ├─ host.takeInjected()     ──> string[]
                    ├─ buildRequest({ ctx, agentId, record, binding, injected, scope, signal, allowTools })
                    │    ├─ record.deriveMessages() ──> LlmMessage[]
@@ -348,7 +348,7 @@ assistant 回复带推理时，它按 `assistant/message.blocks` 写入，顺序
 
 ### Token 影响
 
-本包不截断、不摘要文本。每个工具 step 至少让历史增长两条事件，且每一步都整份重发，所以 token 开销随 step 数与 record 长度增长。`maxSteps` 限制的是 step 数，不是任何一次请求的大小。每一步都会把自己的输入估算写进 `request/header`——总量、四类 `estimate` 分项，以及模型能力声明窗口时的 `contextWindow`——这份估算只测量：压缩、截断、步预算与请求内容都不读它。图片是请求本身会按预算约束的输入：有尺寸的图片按 provider 口径（`estimateImageTokensFor`）与 `imageTokenBudget` 比较，无尺寸的按字节与 `imageBytesBudget` 比较，哪套超了就去掉最后几张（见[图片与每请求预算](#图片与每请求预算)）。会话 `budget` 不塑形请求：它只累计 provider 报的 `usage`，一旦越过上限就让当前轮失败。
+本包不截断、不摘要文本。每个工具 step 至少让历史增长两条事件，且每一步都整份重发，所以 token 开销随 step 数与 record 长度增长。显式给的 `maxSteps` 限制的是 step 数，不是任何一次请求的大小。每一步都会把自己的输入估算写进 `request/header`——总量、四类 `estimate` 分项，以及模型能力声明窗口时的 `contextWindow`——这份估算只测量：压缩、截断、步预算与请求内容都不读它。图片是请求本身会按预算约束的输入：有尺寸的图片按 provider 口径（`estimateImageTokensFor`）与 `imageTokenBudget` 比较，无尺寸的按字节与 `imageBytesBudget` 比较，哪套超了就去掉最后几张（见[图片与每请求预算](#图片与每请求预算)）。会话 `budget` 不塑形请求：它只累计 provider 报的 `usage`，一旦越过上限就让当前轮失败。
 
 ### KV Cache 影响
 
@@ -365,7 +365,7 @@ system 消息每步重新组装，但只要 section 注册表与变量不变就�
 - **预算状态由调用方持有。** loop 改写 `used`、读取 `limits`，但不持久化它们；resume 的正确性依赖组装层按 record 重建 `used`。不报 `usage` 的 provider 对这道门不可见，`used` 只统计 record 里已有的事实（`assistant/attempt.usage`，含失败与取消的尝试）。
 - **增量是唯一的流式出口。** 文本增量以 `loop/delta` 发出；工具调用、usage 与终止事件只在 record 和最终的 step 结果里可见。
 - **失败文本是 `<CODE>: <message>`。** `assistant/attempt.error` 是为重放准备的扁平字符串，不是结构化对象；结构化码在抛出的 `LlmError.failure` 里。
-- **`maxSteps` 以错误结束这一轮。** 一直请求工具的模型会撞上 `agent loop exceeded maxSteps (N) without finishing the turn`；已经写下的部分历史会保留。
+- **显式 `maxSteps` 以错误结束这一轮。** 省略时没有 step 上限；一直请求工具的模型会让这一轮持续下去，直到模型自己停止、被用户取消，或会话预算/压缩策略让它失败。给出 `maxSteps` 时，超限会撞上 `agent loop exceeded maxSteps (N) without finishing the turn`；已经写下的部分历史会保留。
 - **被截断的工具调用让这一步失败。** provider 在收集到工具调用后以 `finishReason: 'length'` 结束时，这些调用是不完整的：loop 不执行任何工具，只写 assistant 的文本/推理块（不带 `toolCalls`），记一条失败的 `step/end`，并让这一轮失败。这段部分回复不会被自动续写。
 - **绑定校验是每轮做的，不是创建时。** 坏绑定在每条输入上都报 `agent/error`，而不是让 `create()` 失败。
 - **模式能力检查覆盖 loop 能看到的部分。** 组织方式要求的能力（`model`，`tool-loop` 另有 `tools`）与运行期 `required` 的 service（`model`、`tools`、`attachments`、`approval`、`sandbox`）在这里执行；`memory`、`skills`、`mcp` 没有可查询的运行时 service，只有声明，由组装层核对。`sequence` 按阶段顺序执行，没有阶段级策略、重试或回滚。

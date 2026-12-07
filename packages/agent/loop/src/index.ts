@@ -41,9 +41,6 @@ import type { LoopBinding, LoopBudgetState, ModelSelection } from './types.ts'
 export * from './types.ts'
 export * from './request.ts'
 
-/** 一轮里允许的最大 step 数；防止工具调用死循环。 */
-const DEFAULT_MAX_STEPS = 8
-
 /** 校验过的绑定：模式已解析，`mode` 不再是可选项。 */
 type ResolvedBinding = LoopBinding & { readonly mode: AgentMode }
 
@@ -626,10 +623,10 @@ class LoopDriver implements AgentDriver {
       ...(entry.blocks === undefined ? {} : { blocks: entry.blocks }),
       ...(entry.source === undefined ? {} : { source: entry.source }),
     })
-    const maxSteps = binding.maxSteps ?? DEFAULT_MAX_STEPS
-    /** 领一个 step 号；超出预算时把这一轮按失败收尾并抛错。 */
+    const maxSteps = binding.maxSteps
+    /** 领一个 step 号；显式设了上限且超出时把这一轮按失败收尾并抛错。 */
     const nextStep = (): number => {
-      if (this.#turnSteps >= maxSteps) {
+      if (maxSteps !== undefined && this.#turnSteps >= maxSteps) {
         this.#finishTurn(record, 'failed')
         throw new Error(`agent loop exceeded maxSteps (${maxSteps}) without finishing the turn`)
       }
