@@ -110,6 +110,14 @@ test('3) 用户行整行替换、disabled 删除、未知 id 只 warning', async
   assert.ok(profile.warnings.some((warning) => warning.includes('unknown row "retries"')))
 })
 
+test('3b) compose 的已知行 config 拼错键直接报错', async () => {
+  const home = await tempHome()
+  await writeProfile(home, 'coder', {
+    compose: [{ id: 'sandbox', config: { aces: 'read-only' } }],
+  })
+  await assert.rejects(() => loadProfile(home, 'coder'), /aces|unknown/)
+})
+
 test('4) rowsToOptions 映射 sandbox、team/subagents 与 system-prompt', () => {
   const rows: readonly ProfileRow[] = [
     { id: 'sandbox', config: { enabled: false } },

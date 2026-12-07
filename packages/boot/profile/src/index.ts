@@ -533,6 +533,11 @@ function parseComposeOverride(value: unknown, where: string): ComposeOverride {
   if (value.config !== undefined && !isRecord(value.config)) {
     throw new Error(`${where}.config must be an object, got ${describeValue(value.config)}`)
   }
+  // 已知能力行的 compose config 与 rows[] 共用一套校验；拼错的键不能静默
+  // 落到行自己的宽容默认值（尤其是 sandbox.access/deny）。
+  if (value.config !== undefined && CAPABILITY_CONFIG_SCHEMAS[id] !== undefined) {
+    rowOptions({ id, config: value.config as Readonly<Record<string, unknown>> }, where)
+  }
   let insert: { before?: string; after?: string } | undefined
   if (value.insert !== undefined) {
     if (!isRecord(value.insert)) {
