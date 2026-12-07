@@ -1,0 +1,16 @@
+{
+  "name": "@new-harness/capability-runtime",
+  "description": "Capability manifest loader, catalog, intent resolver, executor and host-side state",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@new-harness/llm": "*"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

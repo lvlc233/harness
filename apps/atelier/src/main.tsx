@@ -121,6 +121,56 @@ function App() {
       { id: assistantId, role: 'assistant', text: '' },
     ])
     try {
+      const context = messages
+        .filter((message) => message.role !== 'note')
+        .slice(-6)
+        .map((message) => `${message.role === 'user' ? '用户' : '助手'}：${message.text}`)
+        .join('\n')
+      const intent = await json<{
+        kind: 'act' | 'pass' | 'clarify' | 'unsupported'
+        action?: string
+        args?: Record<string, unknown>
+        question?: string
+        closest?: string[]
+      }>('/api/atelier/intent', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: text, ...(context === '' ? {} : { context }) }),
+      })
+      if (intent.kind === 'act' && intent.action !== undefined) {
+        const receipt = await json<{
+          status: string
+          receipt?: string
+          result?: { notes?: readonly { id: string; text: string }[] }
+          error?: { message: string }
+        }>('/api/atelier/action', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ actionId: intent.action, args: intent.args ?? {} }),
+        })
+        if (receipt.status !== 'done') {
+          throw new Error(receipt.error?.message ?? `动作没有完成：${receipt.status}`)
+        }
+        const lines = [receipt.receipt ?? '已完成']
+        for (const note of receipt.result?.notes ?? []) lines.push(`· ${note.text}`)
+        setMessages((current) => current.map((message) =>
+          message.id === assistantId ? { ...message, text: lines.join('\n') } : message,
+        ))
+        return
+      }
+      if (intent.kind === 'clarify') {
+        setMessages((current) => current.map((message) =>
+          message.id === assistantId ? { ...message, text: intent.question ?? '能再说具体一点吗？' } : message,
+        ))
+        return
+      }
+      if (intent.kind === 'unsupported') {
+        const closest = intent.closest === undefined || intent.closest.length === 0 ? '' : `\n最接近：${intent.closest.join(' / ')}`
+        setMessages((current) => current.map((message) =>
+          message.id === assistantId ? { ...message, text: `没有这个动作。${closest}` } : message,
+        ))
+        return
+      }
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },

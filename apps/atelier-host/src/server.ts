@@ -10,6 +10,7 @@ import { extname, join, resolve } from 'node:path'
 import { createHarness, type Harness } from '@new-harness/base'
 import { createApprovalBroker, createHarnessApi } from '@new-harness/host-api'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
+import { createCapabilityRuntime } from '@new-harness/capability-runtime'
 
 /** host 选项。 */
 export interface AtelierHostOptions {
@@ -61,6 +62,28 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
   const dist = resolve(options.dist ?? 'apps/atelier/dist')
   const approvalBroker = createApprovalBroker()
   let harness: Harness = await createHarness({ home, cwd })
+  const capabilities = await createCapabilityRuntime({
+    root: join(home, 'capabilities'),
+    stateRoot: join(home, 'capability-state'),
+    harness: () => harness,
+  })
+
+  /** 读 JSON 请求体。 */
+  const readJson = async (request: import('node:http').IncomingMessage): Promise<Record<string, unknown>> => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    const text = Buffer.concat(chunks).toString('utf8')
+    if (text === '') return {}
+    const value = JSON.parse(text) as unknown
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('body must be an object')
+    return value as Record<string, unknown>
+  }
+
+  /** 写 JSON。 */
+  const sendJson = (response: import('node:http').ServerResponse, statusCode: number, value: unknown): void => {
+    response.writeHead(statusCode, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+    response.end(JSON.stringify(value))
+  }
 
   const status = () => ({
     schemaVersion: 1 as const,
@@ -118,6 +141,38 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     try {
+      if (url.pathname === '/api/atelier/catalog') {
+        sendJson(response, 200, {
+          capabilities: capabilities.catalog.map((entry) => ({
+            id: entry.manifest.id,
+            title: entry.manifest.title,
+            description: entry.manifest.description,
+            actions: entry.manifest.actions.map((action) => ({ id: action.id, title: action.title, description: action.description })),
+            surfaces: entry.manifest.surfaces ?? [],
+          })),
+        })
+        return
+      }
+      if (url.pathname === '/api/atelier/intent' && request.method === 'POST') {
+        const body = await readJson(request)
+        if (typeof body.message !== 'string' || body.message.trim() === '') {
+          sendJson(response, 400, { error: 'message must be a non-empty string' })
+          return
+        }
+        const context = typeof body.context === 'string' && body.context !== '' ? body.context : undefined
+        sendJson(response, 200, await capabilities.resolve(body.message.trim(), context))
+        return
+      }
+      if (url.pathname === '/api/atelier/action' && request.method === 'POST') {
+        const body = await readJson(request)
+        if (typeof body.actionId !== 'string' || body.actionId === '') {
+          sendJson(response, 400, { error: 'actionId must be a non-empty string' })
+          return
+        }
+        const args = typeof body.args === 'object' && body.args !== null ? body.args as Record<string, unknown> : {}
+        sendJson(response, 200, await capabilities.invoke(body.actionId, args, 'user', harness.sessionId))
+        return
+      }
       if (url.pathname === '/api/atelier/profile') {
         response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
         response.end(JSON.stringify({

@@ -1,0 +1,291 @@
+/**
+ * 最小 capability runtime：manifest 加载、目录、解析、执行、宿主侧状态。
+ *
+ * 只实现当前产品需要的一条主路径：user principal、单动作、read/write-state；
+ * 没有 confirmation 流程、没有服务组合、没有旧语义。
+ */
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { Context } from 'cordis'
+import { systemMessage, userMessage } from '@new-harness/llm'
+
+/** 一个 action 的 manifest 形状。 */
+export interface ActionDescriptor {
+  readonly id: string
+  readonly title: string
+  readonly description: string
+  readonly examples: readonly string[]
+  readonly input: { readonly type: 'object'; readonly properties: Record<string, unknown>; readonly required?: readonly string[]; readonly additionalProperties?: false }
+  readonly output?: { readonly result?: Record<string, unknown> }
+  readonly preconditions?: readonly { readonly kind: string }[]
+  readonly authority: readonly string[]
+  readonly confirmation: 'none' | 'required' | 'typed'
+  readonly effects: readonly string[]
+  readonly idempotency?: 'none' | 'key'
+  readonly timeoutMs?: number
+  readonly undo?: { readonly action: string }
+  readonly projection?: { readonly surfaceId: string; readonly params: Record<string, string>; readonly trigger: string }
+  readonly stateWrite?: { readonly mode: 'replace' }
+  readonly visibleToModel?: boolean
+}
+
+/** 一个能力包的 manifest。 */
+export interface CapabilityManifest {
+  readonly id: string
+  readonly version: string
+  readonly capabilityApi: number
+  readonly title: string
+  readonly description: string
+  readonly permissions: readonly string[]
+  readonly actions: readonly ActionDescriptor[]
+  readonly state?: {
+    readonly schema: Record<string, unknown>
+    readonly scope: 'global' | 'session'
+    readonly onUninstall: string
+    readonly onSessionDelete?: string
+  }
+  readonly surfaces?: readonly { readonly id: string; readonly title: string; readonly kind: string; readonly actions: readonly string[]; readonly entry: Record<string, unknown> }[]
+}
+
+/** 已加载的能力。 */
+export interface LoadedCapability {
+  readonly manifest: CapabilityManifest
+  readonly actions: Readonly<Record<string, (ctx: HandlerContext, args: Record<string, unknown>) => Promise<HandlerResult>>>
+}
+
+/** handler 返回。 */
+export interface HandlerResult {
+  readonly receipt: string
+  readonly result?: unknown
+  readonly state?: unknown
+  readonly undoArgs?: Record<string, unknown>
+}
+
+/** handler 的宿主绑定。 */
+export interface HandlerContext {
+  readonly capabilityId: string
+  readonly principal: string
+  readonly sessionId: string
+  readonly state: { read(): unknown }
+  readonly log: (level: string, message: string) => void
+}
+
+/** 动作回执。 */
+export interface ActionReceipt {
+  readonly status: 'done' | 'denied' | 'failed' | 'confirmation_required'
+  readonly receipt?: string
+  readonly result?: unknown
+  readonly stateVersion?: number
+  readonly error?: { readonly code: string; readonly message: string }
+  readonly undo?: { readonly action: string; readonly args: Record<string, unknown> }
+}
+
+/** 解析结果。 */
+export type IntentResult =
+  | { readonly kind: 'act'; readonly action: string; readonly args: Record<string, unknown> }
+  | { readonly kind: 'pass' }
+  | { readonly kind: 'clarify'; readonly question: string }
+  | { readonly kind: 'unsupported'; readonly closest: readonly string[] }
+
+/** runtime 选项。 */
+export interface CapabilityRuntimeOptions {
+  /** capability 根目录。 */
+  readonly root: string
+  /** 状态根目录。 */
+  readonly stateRoot: string
+  /** 当前 harness（用于 LLM 与 session id）。 */
+  readonly harness: () => { readonly ctx: Context; readonly sessionId: string; readonly modelSelection: { readonly provider: string; readonly model: string } }
+}
+
+/** runtime。 */
+export interface CapabilityRuntime {
+  readonly catalog: readonly LoadedCapability[]
+  resolve(message: string, context?: string): Promise<IntentResult>
+  invoke(actionId: string, args: Record<string, unknown>, principal: string, sessionId: string): Promise<ActionReceipt>
+}
+
+/** 简单的 JSON 文件状态。 */
+class StateStore {
+  constructor(private readonly root: string) {}
+
+  private path(capabilityId: string, scope: 'global' | 'session', sessionId: string): string {
+    return join(this.root, scope === 'session' ? `${capabilityId}.${sessionId}.json` : `${capabilityId}.json`)
+  }
+
+  async read(capabilityId: string, scope: 'global' | 'session', sessionId: string): Promise<{ version: number; value: unknown }> {
+    const text = await readFile(this.path(capabilityId, scope, sessionId), 'utf8').catch(() => undefined)
+    if (text === undefined) return { version: 0, value: undefined }
+    const parsed = JSON.parse(text) as { version?: unknown; value?: unknown }
+    return { version: typeof parsed.version === 'number' ? parsed.version : 0, value: parsed.value }
+  }
+
+  async write(capabilityId: string, scope: 'global' | 'session', sessionId: string, value: unknown, version: number): Promise<number> {
+    const next = version + 1
+    await mkdir(this.root, { recursive: true })
+    await writeFile(this.path(capabilityId, scope, sessionId), JSON.stringify({ version: next, value }), 'utf8')
+    return next
+  }
+}
+
+/** 读取并校验一个 manifest 的最小形状。 */
+async function readManifest(dir: string): Promise<CapabilityManifest | undefined> {
+  const text = await readFile(join(dir, 'manifest.json'), 'utf8').catch(() => undefined)
+  if (text === undefined) return undefined
+  let value: unknown
+  try { value = JSON.parse(text) } catch { return undefined }
+  if (typeof value !== 'object' || value === null) return undefined
+  const manifest = value as Partial<CapabilityManifest>
+  if (typeof manifest.id !== 'string' || !/^[a-z0-9]+\.[a-z0-9-]+$/.test(manifest.id)) return undefined
+  if (manifest.capabilityApi !== 1) return undefined
+  if (!Array.isArray(manifest.actions) || manifest.actions.length === 0) return undefined
+  return manifest as CapabilityManifest
+}
+
+/**
+ * 加载 capability 根目录。
+ * @param root - 根目录。
+ * @returns 已加载能力。
+ */
+export async function loadCapabilities(root: string): Promise<LoadedCapability[]> {
+  const dirs = await readdir(root, { withFileTypes: true }).catch(() => undefined)
+  if (dirs === undefined) return []
+  const loaded: LoadedCapability[] = []
+  for (const dirent of dirs) {
+    if (!dirent.isDirectory()) continue
+    const dir = join(root, dirent.name)
+    const manifest = await readManifest(dir)
+    if (manifest === undefined) continue
+    const module = await import(`file://${join(dir, 'server.mjs')}?t=${Date.now()}`).catch(() => undefined)
+    const actions = (module as { actions?: unknown } | undefined)?.actions
+    if (typeof actions !== 'object' || actions === null) continue
+    const table: Record<string, (ctx: HandlerContext, args: Record<string, unknown>) => Promise<HandlerResult>> = {}
+    let valid = true
+    for (const action of manifest.actions) {
+      const handler = (actions as Record<string, unknown>)[action.id]
+      if (typeof handler !== 'function') { valid = false; break }
+      table[action.id] = handler as (ctx: HandlerContext, args: Record<string, unknown>) => Promise<HandlerResult>
+    }
+    if (!valid) continue
+    loaded.push({ manifest, actions: table })
+  }
+  return loaded
+}
+
+/** 从消息里解析动作。 */
+async function resolveIntent(
+  harness: CapabilityRuntimeOptions['harness'],
+  capabilities: readonly LoadedCapability[],
+  message: string,
+  context: string | undefined,
+): Promise<IntentResult> {
+  const selected = harness()
+  const actions = capabilities.flatMap((capability) => capability.manifest.actions.map((action) => ({
+    id: action.id,
+    title: action.title,
+    description: action.description,
+    examples: action.examples,
+    input: action.input,
+  })))
+  const system = [
+    '你是 Atelier 的能力路由器。不要回答问题，只判断用户这句话是不是要调用下面某个能力动作。',
+    '可用动作：',
+    ...actions.map((action) => `- ${action.id}：${action.description}；示例：${action.examples.join(' / ')}；参数：${JSON.stringify(action.input)}`),
+    '规则：',
+    '- 明确要求记录/搜索笔记 → 选对应动作，并给出参数。',
+    '- 普通聊天、解释、问答、需要 agent 做事 → pass。',
+    '- 动作存在但缺少必要参数 → clarify。',
+    '- 没有对应动作 → unsupported，并给最接近的 0–2 个 id。',
+    '只输出一行 JSON：{"kind":"act","action":"...","args":{...}} 或 {"kind":"pass"} 或 {"kind":"clarify","question":"..."} 或 {"kind":"unsupported","closest":["..."]}。',
+  ].join('\n')
+  const content = context === undefined ? `新消息：${message}` : `最近对话：\n${context}\n\n新消息：${message}`
+  const reply = await selected.ctx.llm.call({
+    route: { provider: selected.modelSelection.provider, model: selected.modelSelection.model },
+    messages: [systemMessage(system), userMessage(content)],
+    maxTokens: 220,
+    temperature: 0,
+  })
+  const raw = reply.text.trim()
+  const match = raw.match(/\{[\s\S]*\}/)
+  if (match === null) return { kind: 'pass' }
+  let parsed: Record<string, unknown>
+  try { parsed = JSON.parse(match[0]) as Record<string, unknown> } catch { return { kind: 'pass' } }
+  if (parsed.kind === 'act' && typeof parsed.action === 'string') {
+    const action = capabilities.flatMap((c) => c.manifest.actions).find((entry) => entry.id === parsed.action)
+    if (action === undefined) return { kind: 'unsupported', closest: actions.slice(0, 2).map((entry) => entry.id) }
+    const args = typeof parsed.args === 'object' && parsed.args !== null ? parsed.args as Record<string, unknown> : {}
+    for (const key of action.input.required ?? []) {
+      if (typeof args[key] !== 'string' || (args[key] as string).trim() === '') {
+        return { kind: 'clarify', question: '要记/找的内容是什么？' }
+      }
+    }
+    return { kind: 'act', action: action.id, args }
+  }
+  if (parsed.kind === 'clarify' && typeof parsed.question === 'string') return { kind: 'clarify', question: parsed.question }
+  if (parsed.kind === 'unsupported') return { kind: 'unsupported', closest: Array.isArray(parsed.closest) ? parsed.closest.filter((id): id is string => typeof id === 'string').slice(0, 2) : [] }
+  return { kind: 'pass' }
+}
+
+/**
+ * 创建 capability runtime。
+ * @param options - root/stateRoot/harness。
+ * @returns runtime。
+ */
+export async function createCapabilityRuntime(options: CapabilityRuntimeOptions): Promise<CapabilityRuntime> {
+  const capabilities = await loadCapabilities(options.root)
+  const store = new StateStore(options.stateRoot)
+  return {
+    catalog: capabilities,
+    resolve: (message, context) => resolveIntent(options.harness, capabilities, message, context),
+    invoke: async (actionId, args, principal, sessionId) => {
+      const capability = capabilities.find((entry) => entry.manifest.actions.some((action) => action.id === actionId))
+      const action = capability?.manifest.actions.find((entry) => entry.id === actionId)
+      if (capability === undefined || action === undefined) {
+        return { status: 'failed', error: { code: 'unknown-action', message: `没有 ${actionId} 这个动作` } }
+      }
+      if (!action.authority.includes(principal)) {
+        return { status: 'denied', error: { code: 'unauthorized', message: '这个动作不能由当前主体执行' } }
+      }
+      if (action.confirmation !== 'none') {
+        return { status: 'confirmation_required', error: { code: 'confirmation', message: '这个动作需要确认；当前宿主还没有确认通道' } }
+      }
+      for (const key of action.input.required ?? []) {
+        if (typeof args[key] !== 'string' || (args[key] as string).trim() === '') {
+          return { status: 'failed', error: { code: 'invalid-args', message: `缺少参数 ${key}` } }
+        }
+      }
+      const scope = capability.manifest.state?.scope ?? 'global'
+      const current = await store.read(capability.manifest.id, scope, sessionId)
+      const handler = capability.actions[actionId]
+      try {
+        const result = await handler({
+          capabilityId: capability.manifest.id,
+          principal,
+          sessionId,
+          state: { read: () => current.value },
+          log: (level, message) => console.log(`[capability:${level}] ${capability.manifest.id}: ${message}`),
+        }, args)
+        if (result.state !== undefined) {
+          if (!action.effects.includes('write-state') || action.stateWrite === undefined || capability.manifest.state === undefined) {
+            return { status: 'failed', error: { code: 'state-not-allowed', message: '动作返回了状态，但没有声明 write-state' } }
+          }
+          const version = await store.write(capability.manifest.id, scope, sessionId, result.state, current.version)
+          return {
+            status: 'done',
+            receipt: result.receipt,
+            ...(result.result === undefined ? {} : { result: result.result }),
+            stateVersion: version,
+            ...(action.undo === undefined ? {} : { undo: { action: action.undo.action, args: result.undoArgs ?? {} } }),
+          }
+        }
+        return {
+          status: 'done',
+          receipt: result.receipt,
+          ...(result.result === undefined ? {} : { result: result.result }),
+          ...(action.undo === undefined ? {} : { undo: { action: action.undo.action, args: result.undoArgs ?? {} } }),
+        }
+      } catch (error) {
+        return { status: 'failed', error: { code: 'handler-failed', message: error instanceof Error ? error.message : String(error) } }
+      }
+    },
+  }
+}

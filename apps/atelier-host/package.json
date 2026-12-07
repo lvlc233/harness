@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@new-harness/base": "*",
+    "@new-harness/capability-runtime": "*",
     "@new-harness/host-api": "*",
     "@new-harness/session-persistence-jsonl": "*"
   },
