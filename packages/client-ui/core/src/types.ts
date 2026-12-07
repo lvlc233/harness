@@ -416,6 +416,8 @@ export interface ModeIssue {
 export interface ModeValidation {
   /** 是否通过。 */
   ok: boolean
+  /** 服务不可达/超时，结论未知；不是“校验未通过”。 */
+  unavailable?: boolean
   /** 通过时服务端解析出的模式；失败时省略。 */
   mode?: ModeContract
   /** 字段级问题；失败时至少一条。 */

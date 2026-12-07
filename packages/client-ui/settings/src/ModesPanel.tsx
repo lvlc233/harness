@@ -109,6 +109,10 @@ export function ModesPanel() {
     dispatch({ type: 'busy', busy: true })
     const validation = await validateMode(state.draft.id, content)
     dispatch({ type: 'validated', validation })
+    if (validation.unavailable === true) {
+      pushToast('无法连接模式校验服务。', 'error')
+      return false
+    }
     if (!validation.ok) {
       pushToast('服务端校验未通过。', 'error')
       return false
@@ -132,6 +136,10 @@ export function ModesPanel() {
     dispatch({ type: 'busy', busy: true })
     const validation = await validateMode(id, content)
     dispatch({ type: 'validated', validation })
+    if (validation.unavailable === true) {
+      pushToast('无法连接模式校验服务，没有保存。', 'error')
+      return
+    }
     if (!validation.ok) {
       pushToast('服务端校验未通过，没有保存。', 'error')
       return

@@ -546,6 +546,7 @@ export async function validateMode(id: string, content: string): Promise<ModeVal
   } catch (error) {
     return {
       ok: false,
+      unavailable: true,
       issues: [{ field: '', message: error instanceof Error ? error.message : String(error) }],
     }
   }

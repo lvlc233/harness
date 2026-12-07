@@ -89,7 +89,7 @@ export async function routeMessage(
       signal: AbortSignal.timeout(20_000),
     })
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') {
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
       throw new Error('模式路由超时，请重试')
     }
     throw error

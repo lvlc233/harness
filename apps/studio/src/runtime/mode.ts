@@ -120,28 +120,22 @@ interface HostRowsState {
 }
 
 let hostRows: readonly string[] | undefined
-let hostRowsError: string | undefined
-let hostRowsPromise: Promise<void> | undefined
+let hostRowsPromise: Promise<string | undefined> | undefined
 
 /**
- * 读一次 `/api/profile` 的挂载行（进程内缓存）。
- * @returns 行 id 与读取失败原因。
+ * 读一次 `/api/profile` 的挂载行；成功才缓存，失败下次重试。
+ * @returns 失败原因；成功时为 undefined。
  */
-function loadHostRows(): Promise<void> {
-  if (hostRows !== undefined || hostRowsError !== undefined) return Promise.resolve()
+function loadHostRows(): Promise<string | undefined> {
+  if (hostRows !== undefined) return Promise.resolve(undefined)
   if (hostRowsPromise === undefined) {
-    hostRowsPromise = request<{ rows?: unknown }>('/profile').then(
-      (payload) => {
-        if (Array.isArray(payload.rows)) {
-          hostRows = payload.rows.filter((row): row is string => typeof row === 'string')
-        } else {
-          hostRowsError = '/api/profile 没有返回 rows。'
-        }
-      },
-      (error: unknown) => {
-        hostRowsError = error instanceof Error ? error.message : String(error)
-      },
-    ).finally(() => {
+    hostRowsPromise = request<{ rows?: unknown }>('/profile').then((payload) => {
+      if (!Array.isArray(payload.rows)) throw new Error('/api/profile 没有返回 rows。')
+      hostRows = payload.rows.filter((row): row is string => typeof row === 'string')
+      return undefined
+    }).catch((error: unknown) => (
+      error instanceof Error ? error.message : String(error)
+    )).finally(() => {
       hostRowsPromise = undefined
     })
   }
@@ -152,17 +146,16 @@ function loadHostRows(): Promise<void> {
 export function useHostRows(): HostRowsState {
   const [state, setState] = useState<HostRowsState>(() => ({
     ...(hostRows === undefined ? {} : { rows: hostRows }),
-    ...(hostRowsError === undefined ? {} : { error: hostRowsError }),
   }))
 
   useEffect(() => {
-    if (hostRows !== undefined || hostRowsError !== undefined) return
+    if (hostRows !== undefined) return
     let alive = true
-    void loadHostRows().then(() => {
+    void loadHostRows().then((error) => {
       if (!alive) return
       setState({
         ...(hostRows === undefined ? {} : { rows: hostRows }),
-        ...(hostRowsError === undefined ? {} : { error: hostRowsError }),
+        ...(error === undefined ? {} : { error }),
       })
     })
     return () => {
