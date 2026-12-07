@@ -44,6 +44,7 @@ interface WalkState {
   readonly maxDepth: number
   readonly provider: FsService
   files: number
+  depthLimited: boolean
 }
 
 /**
@@ -82,7 +83,10 @@ function globToRegExp(pattern: string): RegExp {
  * @returns 相对路径数组。
  */
 async function collect(state: WalkState, dir: string, depth: number): Promise<string[]> {
-  if (depth > state.maxDepth) return []
+  if (depth > state.maxDepth) {
+    state.depthLimited = true
+    return []
+  }
   const entries = await state.provider.list(dir)
   const files: string[] = []
   for (const entry of entries) {
@@ -164,14 +168,17 @@ export function mountSearchTools(ctx: Context, options: SearchToolOptions): () =
       const limit = typeof requested === 'number' && Number.isInteger(requested) && requested > 0
         ? Math.min(requested, maxResults)
         : maxResults
-      const state: WalkState = { root, maxDepth, provider, files: 0 }
+      const state: WalkState = { root, maxDepth, provider, files: 0, depthLimited: false }
       const files = await collect(state, root, 0)
       const matched = files
         .filter((file) => matcher.test(byPath ? file : file.slice(file.lastIndexOf('/') + 1)))
         .sort()
       const shown = matched.slice(0, limit)
-      const suffix = matched.length > shown.length ? `\n[+${matched.length - shown.length} more]` : ''
-      return { content: shown.length === 0 ? '(no matches)' : shown.join('\n') + suffix }
+      const notes: string[] = []
+      if (matched.length > shown.length) notes.push(`[+${matched.length - shown.length} more]`)
+      if (state.depthLimited) notes.push(`[depth limit ${maxDepth} reached; results may be incomplete]`)
+      const suffix = notes.length === 0 ? '' : `\n${notes.join('\n')}`
+      return { content: shown.length === 0 ? `(no matches)${suffix}` : shown.join('\n') + suffix }
     },
   }
 
@@ -204,7 +211,7 @@ export function mountSearchTools(ctx: Context, options: SearchToolOptions): () =
       const limit = typeof requested === 'number' && Number.isInteger(requested) && requested > 0
         ? Math.min(requested, maxResults)
         : maxResults
-      const state: WalkState = { root, maxDepth, provider, files: 0 }
+      const state: WalkState = { root, maxDepth, provider, files: 0, depthLimited: false }
       const files = await collect(state, root, 0)
       const hits: string[] = []
       for (const file of files.sort()) {
@@ -223,7 +230,11 @@ export function mountSearchTools(ctx: Context, options: SearchToolOptions): () =
           hits.push(`${file}:${index + 1}: ${display}`)
         }
       }
-      return { content: hits.length === 0 ? '(no matches)' : hits.join('\n') }
+      const notes: string[] = []
+      if (hits.length >= limit) notes.push(`[result limit ${limit} reached; more matches may exist]`)
+      if (state.depthLimited) notes.push(`[depth limit ${maxDepth} reached; results may be incomplete]`)
+      const suffix = notes.length === 0 ? '' : `\n${notes.join('\n')}`
+      return { content: hits.length === 0 ? `(no matches)${suffix}` : hits.join('\n') + suffix }
     },
   }
 

@@ -117,3 +117,26 @@ test('6) 同一检索工具可以跑在内存 provider 上', async () => {
   assert.match(execution.results[0]?.content ?? '', /virtual\.txt:1/)
   await ctx.fiber.dispose()
 })
+
+test('7) 深度上限与结果上限都会在输出里标记，不静默丢结果', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'harness-search-limits-'))
+  await mkdir(join(cwd, 'one', 'two'), { recursive: true })
+  await writeFile(join(cwd, 'one', 'two', 'deep.ts'), 'needle\n', 'utf8')
+  await writeFile(join(cwd, 'top.ts'), 'needle\n', 'utf8')
+  const ctx = new Context()
+  await ctx.use(ToolRegistry)
+  new LocalFsProvider(ctx, { root: cwd })
+  mountSearchTools(ctx, { cwd, maxDepth: 1, maxResults: 1 })
+  const run = async (name: string, input: unknown) => {
+    const execution = await ctx.tools.execute([
+      { callId: 'c1', name, arguments: JSON.stringify(input) },
+    ])
+    return execution.results[0]!
+  }
+
+  const find = await run('find_files', { pattern: '*.ts' })
+  assert.match(find.content, /depth limit 1 reached/)
+  const search = await run('search_text', { pattern: 'needle' })
+  assert.match(search.content, /result limit 1 reached/)
+  await ctx.fiber.dispose()
+})
