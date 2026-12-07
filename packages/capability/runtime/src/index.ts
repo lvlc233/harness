@@ -20,6 +20,7 @@ export interface ActionDescriptor {
   readonly preconditions?: readonly { readonly kind: string }[]
   readonly authority: readonly string[]
   readonly confirmation: 'none' | 'required' | 'typed'
+  readonly confirmationMessage?: string
   readonly effects: readonly string[]
   readonly idempotency?: 'none' | 'key'
   readonly timeoutMs?: number
@@ -77,6 +78,7 @@ export interface ActionReceipt {
   readonly result?: unknown
   readonly stateVersion?: number
   readonly error?: { readonly code: string; readonly message: string }
+  readonly confirmation?: { readonly token: string; readonly message: string; readonly expiresAt: number }
   readonly undo?: { readonly action: string; readonly args: Record<string, unknown> }
 }
 
@@ -95,6 +97,8 @@ export interface CapabilityRuntimeOptions {
   readonly stateRoot: string
   /** 当前 harness（用于 LLM 与 session id）。 */
   readonly harness: () => { readonly ctx: Context; readonly sessionId: string; readonly modelSelection: { readonly provider: string; readonly model: string } }
+  /** 内置能力（与目录能力同一形状）。 */
+  readonly builtins?: readonly LoadedCapability[]
 }
 
 /** runtime。 */
@@ -102,6 +106,7 @@ export interface CapabilityRuntime {
   readonly catalog: readonly LoadedCapability[]
   resolve(message: string, context?: string): Promise<IntentResult>
   invoke(actionId: string, args: Record<string, unknown>, principal: string, sessionId: string): Promise<ActionReceipt>
+  confirm(token: string, principal: string): Promise<ActionReceipt>
 }
 
 /** 简单的 JSON 文件状态。 */
@@ -231,8 +236,60 @@ async function resolveIntent(
  * @returns runtime。
  */
 export async function createCapabilityRuntime(options: CapabilityRuntimeOptions): Promise<CapabilityRuntime> {
-  const capabilities = await loadCapabilities(options.root)
+  const loaded = await loadCapabilities(options.root)
+  const capabilities = [...(options.builtins ?? []), ...loaded]
   const store = new StateStore(options.stateRoot)
+  const pending = new Map<string, {
+    readonly capability: LoadedCapability
+    readonly action: ActionDescriptor
+    readonly args: Record<string, unknown>
+    readonly principal: string
+    readonly sessionId: string
+    readonly expiresAt: number
+  }>()
+
+  const execute = async (
+    capability: LoadedCapability,
+    action: ActionDescriptor,
+    args: Record<string, unknown>,
+    principal: string,
+    sessionId: string,
+  ): Promise<ActionReceipt> => {
+    const scope = capability.manifest.state?.scope ?? 'global'
+    const current = await store.read(capability.manifest.id, scope, sessionId)
+    const handler = capability.actions[action.id]
+    try {
+      const result = await handler({
+        capabilityId: capability.manifest.id,
+        principal,
+        sessionId,
+        state: { read: () => current.value },
+        log: (level, message) => console.log(`[capability:${level}] ${capability.manifest.id}: ${message}`),
+      }, args)
+      if (result.state !== undefined) {
+        if (!action.effects.includes('write-state') || action.stateWrite === undefined || capability.manifest.state === undefined) {
+          return { status: 'failed', error: { code: 'state-not-allowed', message: '动作返回了状态，但没有声明 write-state' } }
+        }
+        const version = await store.write(capability.manifest.id, scope, sessionId, result.state, current.version)
+        return {
+          status: 'done',
+          receipt: result.receipt,
+          ...(result.result === undefined ? {} : { result: result.result }),
+          stateVersion: version,
+          ...(action.undo === undefined ? {} : { undo: { action: action.undo.action, args: result.undoArgs ?? {} } }),
+        }
+      }
+      return {
+        status: 'done',
+        receipt: result.receipt,
+        ...(result.result === undefined ? {} : { result: result.result }),
+        ...(action.undo === undefined ? {} : { undo: { action: action.undo.action, args: result.undoArgs ?? {} } }),
+      }
+    } catch (error) {
+      return { status: 'failed', error: { code: 'handler-failed', message: error instanceof Error ? error.message : String(error) } }
+    }
+  }
+
   return {
     catalog: capabilities,
     resolve: (message, context) => resolveIntent(options.harness, capabilities, message, context),
@@ -245,47 +302,39 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
       if (!action.authority.includes(principal)) {
         return { status: 'denied', error: { code: 'unauthorized', message: '这个动作不能由当前主体执行' } }
       }
-      if (action.confirmation !== 'none') {
-        return { status: 'confirmation_required', error: { code: 'confirmation', message: '这个动作需要确认；当前宿主还没有确认通道' } }
-      }
       for (const key of action.input.required ?? []) {
         if (typeof args[key] !== 'string' || (args[key] as string).trim() === '') {
           return { status: 'failed', error: { code: 'invalid-args', message: `缺少参数 ${key}` } }
         }
       }
-      const scope = capability.manifest.state?.scope ?? 'global'
-      const current = await store.read(capability.manifest.id, scope, sessionId)
-      const handler = capability.actions[actionId]
-      try {
-        const result = await handler({
-          capabilityId: capability.manifest.id,
-          principal,
-          sessionId,
-          state: { read: () => current.value },
-          log: (level, message) => console.log(`[capability:${level}] ${capability.manifest.id}: ${message}`),
-        }, args)
-        if (result.state !== undefined) {
-          if (!action.effects.includes('write-state') || action.stateWrite === undefined || capability.manifest.state === undefined) {
-            return { status: 'failed', error: { code: 'state-not-allowed', message: '动作返回了状态，但没有声明 write-state' } }
-          }
-          const version = await store.write(capability.manifest.id, scope, sessionId, result.state, current.version)
-          return {
-            status: 'done',
-            receipt: result.receipt,
-            ...(result.result === undefined ? {} : { result: result.result }),
-            stateVersion: version,
-            ...(action.undo === undefined ? {} : { undo: { action: action.undo.action, args: result.undoArgs ?? {} } }),
-          }
-        }
+      if (action.confirmation !== 'none') {
+        const token = crypto.randomUUID()
+        const expiresAt = Date.now() + 120_000
+        pending.set(token, { capability, action, args, principal, sessionId, expiresAt })
         return {
-          status: 'done',
-          receipt: result.receipt,
-          ...(result.result === undefined ? {} : { result: result.result }),
-          ...(action.undo === undefined ? {} : { undo: { action: action.undo.action, args: result.undoArgs ?? {} } }),
+          status: 'confirmation_required',
+          confirmation: {
+            token,
+            message: action.confirmationMessage ?? action.title,
+            expiresAt,
+          },
         }
-      } catch (error) {
-        return { status: 'failed', error: { code: 'handler-failed', message: error instanceof Error ? error.message : String(error) } }
       }
+      return await execute(capability, action, args, principal, sessionId)
+    },
+    confirm: async (token, principal) => {
+      const entry = pending.get(token)
+      if (entry === undefined) {
+        return { status: 'failed', error: { code: 'unknown-confirmation', message: '确认已失效，请重试' } }
+      }
+      pending.delete(token)
+      if (entry.expiresAt < Date.now()) {
+        return { status: 'failed', error: { code: 'confirmation-expired', message: '确认已过期，请重试' } }
+      }
+      if (entry.principal !== principal) {
+        return { status: 'denied', error: { code: 'unauthorized', message: '确认主体不匹配' } }
+      }
+      return await execute(entry.capability, entry.action, entry.args, entry.principal, entry.sessionId)
     },
   }
 }

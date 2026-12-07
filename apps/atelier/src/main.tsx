@@ -92,6 +92,7 @@ function App() {
   const [confirmClear, setConfirmClear] = useState(false)
   const [profile, setProfile] = useState<Profile>()
   const [showProfile, setShowProfile] = useState(false)
+  const [pendingConfirm, setPendingConfirm] = useState<{ token: string; message: string }>()
   const composer = useRef<HTMLTextAreaElement>(null)
 
   const refresh = async (): Promise<void> => {
@@ -141,21 +142,40 @@ function App() {
         const receipt = await json<{
           status: string
           receipt?: string
-          result?: { notes?: readonly { id: string; text: string }[] }
+          result?: {
+            notes?: readonly { id: string; text: string }[]
+            sessions?: readonly SessionRow[]
+            profile?: Profile
+            planning?: boolean
+          }
           error?: { message: string }
+          confirmation?: { token: string; message: string }
         }>('/api/atelier/action', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ actionId: intent.action, args: intent.args ?? {} }),
         })
+        if (receipt.status === 'confirmation_required') {
+          setPendingConfirm({ token: receipt.confirmation?.token ?? '', message: receipt.confirmation?.message ?? '这个动作需要确认。' })
+          setMessages((current) => current.map((message) =>
+            message.id === assistantId ? { ...message, text: receipt.confirmation?.message ?? '这个动作需要确认。' } : message,
+          ))
+          return
+        }
         if (receipt.status !== 'done') {
           throw new Error(receipt.error?.message ?? `动作没有完成：${receipt.status}`)
         }
         const lines = [receipt.receipt ?? '已完成']
         for (const note of receipt.result?.notes ?? []) lines.push(`· ${note.text}`)
+        for (const session of receipt.result?.sessions ?? []) lines.push(`· ${session.title === '' || session.title === undefined ? '未命名会话' : session.title}`)
+        if (receipt.result?.profile !== undefined) {
+          lines.push(`方式：${receipt.result.profile.title ?? receipt.result.profile.id}`)
+          if (receipt.result.profile.description !== undefined && receipt.result.profile.description !== '') lines.push(receipt.result.profile.description as string)
+        }
         setMessages((current) => current.map((message) =>
           message.id === assistantId ? { ...message, text: lines.join('\n') } : message,
         ))
+        if (receipt.result?.sessions !== undefined) setSessions([...receipt.result.sessions])
         return
       }
       if (intent.kind === 'clarify') {
@@ -241,6 +261,26 @@ function App() {
     }
   }
 
+  const confirmPending = async (): Promise<void> => {
+    if (pendingConfirm === undefined) return
+    try {
+      const receipt = await json<{ status: string; receipt?: string; error?: { message: string }; result?: { removed?: number } }>(
+        '/api/atelier/confirm',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ token: pendingConfirm.token }),
+        },
+      )
+      if (receipt.status !== 'done') throw new Error(receipt.error?.message ?? '确认没有完成')
+      setPendingConfirm(undefined)
+      setMessages((current) => [...current, { id: nextId++, role: 'note', text: receipt.receipt ?? '已完成' }])
+      await refresh()
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure))
+    }
+  }
+
   return (
     <div className="atelier">
       <header className="bar">
@@ -270,6 +310,16 @@ function App() {
       </main>
 
       {error === undefined ? null : <p className="error" role="alert">{error}</p>}
+
+      {pendingConfirm === undefined ? null : (
+        <div className="confirm-bar" role="group" aria-label="动作确认">
+          <span>{pendingConfirm.message}</span>
+          <div>
+            <button type="button" className="quiet" onClick={() => setPendingConfirm(undefined)}>保留</button>
+            <button type="button" className="danger" onClick={() => void confirmPending()}>确认</button>
+          </div>
+        </div>
+      )}
 
       <footer className="composer">
         <textarea

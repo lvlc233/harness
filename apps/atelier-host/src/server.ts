@@ -10,7 +10,7 @@ import { extname, join, resolve } from 'node:path'
 import { createHarness, type Harness } from '@new-harness/base'
 import { createApprovalBroker, createHarnessApi } from '@new-harness/host-api'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
-import { createCapabilityRuntime } from '@new-harness/capability-runtime'
+import { createCapabilityRuntime, type LoadedCapability } from '@new-harness/capability-runtime'
 
 /** host 选项。 */
 export interface AtelierHostOptions {
@@ -62,10 +62,120 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
   const dist = resolve(options.dist ?? 'apps/atelier/dist')
   const approvalBroker = createApprovalBroker()
   let harness: Harness = await createHarness({ home, cwd })
+
+  /** 清空全部会话并启动新会话；返回值与 host-api 的 clearSessions 一致。 */
+  const clearAll = async (): Promise<{ removed: number; sessionId: string }> => {
+    const rows = await listSessions(home)
+    const fresh = await createHarness({ home, cwd })
+    const previous = harness
+    harness = fresh
+    await previous.dispose()
+    let removed = 0
+    for (const row of rows) {
+      if (row.id === fresh.sessionId) continue
+      try {
+        await unlink(join(home, 'sessions', `${row.id}.jsonl`))
+        removed += 1
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
+    return { removed, sessionId: fresh.sessionId }
+  }
+
+  /** 内置第一方能力：会话与当前方式。 */
+  const builtins: LoadedCapability[] = [
+    {
+      manifest: {
+        id: 'harness.session',
+        version: '1.0.0',
+        capabilityApi: 1,
+        title: '会话',
+        description: '查看、清空会话',
+        permissions: [],
+        actions: [
+          {
+            id: 'harness.session.list',
+            title: '查看会话',
+            description: '列出宿主保存的会话',
+            examples: ['我想看会话', '有哪些会话'],
+            input: { type: 'object', properties: {}, required: [], additionalProperties: false },
+            authority: ['user'],
+            confirmation: 'none',
+            effects: ['read'],
+            timeoutMs: 5000,
+            visibleToModel: true,
+          },
+          {
+            id: 'harness.session.clear',
+            title: '清空全部会话',
+            description: '删除全部会话并开始一个新会话',
+            examples: ['清空会话', '把所有会话删掉'],
+            input: { type: 'object', properties: {}, required: [], additionalProperties: false },
+            authority: ['user'],
+            confirmation: 'required',
+            confirmationMessage: '将删除全部会话，不可恢复。',
+            effects: ['destructive'],
+            timeoutMs: 10000,
+          },
+        ],
+      },
+      actions: {
+        'harness.session.list': async () => {
+          const rows = await listSessions(home)
+          return { receipt: `${rows.length} 个会话`, result: { sessions: rows } }
+        },
+        'harness.session.clear': async () => {
+          const result = await clearAll()
+          return { receipt: `已清空 ${result.removed} 个会话`, result }
+        },
+      },
+    },
+    {
+      manifest: {
+        id: 'harness.inspect',
+        version: '1.0.0',
+        capabilityApi: 1,
+        title: '当前方式',
+        description: '查看当前 agent profile',
+        permissions: [],
+        actions: [
+          {
+            id: 'harness.inspect.profile',
+            title: '查看当前方式',
+            description: '查看当前会话使用的 agent profile',
+            examples: ['现在是什么模式', '当前用什么方式'],
+            input: { type: 'object', properties: {}, required: [], additionalProperties: false },
+            authority: ['user'],
+            confirmation: 'none',
+            effects: ['read'],
+            timeoutMs: 5000,
+            visibleToModel: true,
+          },
+        ],
+      },
+      actions: {
+        'harness.inspect.profile': async () => ({
+          receipt: harness.mode.id,
+          result: {
+            profile: {
+              id: harness.mode.id,
+              title: harness.mode.id,
+              description: harness.mode.description ?? '',
+              organization: harness.mode.organization.kind,
+            },
+            planning: harness.planning,
+          },
+        }),
+      },
+    },
+  ]
+
   const capabilities = await createCapabilityRuntime({
     root: join(home, 'capabilities'),
     stateRoot: join(home, 'capability-state'),
     harness: () => harness,
+    builtins,
   })
 
   /** 读 JSON 请求体。 */
@@ -118,24 +228,7 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
       await previous.dispose()
       return { sessionId: next.sessionId }
     },
-    clearSessions: async () => {
-      const rows = await listSessions(home)
-      const fresh = await createHarness({ home, cwd })
-      const previous = harness
-      harness = fresh
-      await previous.dispose()
-      let removed = 0
-      for (const row of rows) {
-        if (row.id === fresh.sessionId) continue
-        try {
-          await unlink(join(home, 'sessions', `${row.id}.jsonl`))
-          removed += 1
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-        }
-      }
-      return { removed, sessionId: fresh.sessionId }
-    },
+    clearSessions: clearAll,
   })
 
   const server = createServer(async (request, response) => {
@@ -171,6 +264,15 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
         }
         const args = typeof body.args === 'object' && body.args !== null ? body.args as Record<string, unknown> : {}
         sendJson(response, 200, await capabilities.invoke(body.actionId, args, 'user', harness.sessionId))
+        return
+      }
+      if (url.pathname === '/api/atelier/confirm' && request.method === 'POST') {
+        const body = await readJson(request)
+        if (typeof body.token !== 'string' || body.token === '') {
+          sendJson(response, 400, { error: 'token must be a non-empty string' })
+          return
+        }
+        sendJson(response, 200, await capabilities.confirm(body.token, 'user'))
         return
       }
       if (url.pathname === '/api/atelier/profile') {

@@ -150,6 +150,22 @@ button, textarea { font: inherit; color: inherit; }
   line-height: 1.5;
 }
 
+.confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 20%, var(--line));
+  background: color-mix(in srgb, var(--danger) 4%, var(--surface));
+  border-radius: 14px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.confirm-bar div { display: flex; gap: 6px; flex: none; }
+
 .composer {
   flex: none;
   display: flex;
