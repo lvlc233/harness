@@ -10,9 +10,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { IMAGE_MEDIA_TYPES } from '@new-harness/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef, ImageMediaType } from '@new-harness/attachment'
-import type { AgentMode, BudgetUsage, Harness, ModelSelection } from '@new-harness/base'
+import type { AgentMode, BudgetUsage, CompactNowOutcome, Harness, ModelSelection } from '@new-harness/base'
 import { normalizeSessionBudget } from '@new-harness/base'
 import type { SessionBudget } from '@new-harness/base'
+import { CompactionError } from '@new-harness/compaction'
+import type { CompactionErrorCode } from '@new-harness/compaction'
 import { projectTurns } from '@new-harness/session-projection'
 import type { ApprovalBroker } from './approval.ts'
 import { isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod } from './origin.ts'
@@ -799,6 +801,7 @@ export type ModeRouteUi =
   | { readonly kind: 'open-surface'; readonly surface: string }
   | { readonly kind: 'clear-sessions' }
   | { readonly kind: 'new-session' }
+  | { readonly kind: 'inspect-mode' }
 
 /** 模式路由的结果：选中模式，以及可选的界面动作。 */
 export interface ModeRouteResult {
@@ -991,6 +994,36 @@ export interface HarnessApi {
  */
 function sse(response: ServerResponse, event: string, data: unknown): void {
   response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+}
+
+/**
+ * 把手动压缩的稳定错误码映射成 HTTP 状态码。
+ *
+ * 配置与输入问题（没有容量、窗口装不下摘要输入、配置自相矛盾）是调用方能修的，
+ * 回 400；取消是调用方主动中止，回 409；检查点写不进日志是存储/持久化失败，回
+ * 500；摘要模型自己失败或输出不可用是上游问题，回 502。响应体带 `code`，调用方
+ * 不需要解析错误文本。
+ * @param code - `CompactionError.code`。
+ * @returns HTTP 状态码。
+ */
+function compactionStatusOf(code: CompactionErrorCode): number {
+  switch (code) {
+    case 'CONFIG_INVALID':
+    case 'CAPACITY_TOO_SMALL':
+    case 'NO_CAPACITY':
+    case 'SUMMARY_INPUT_OVER_BUDGET':
+      return 400
+    case 'CANCELLED':
+      return 409
+    case 'FLUSH_FAILED':
+    case 'PRUNE_WRITE_FAILED':
+      return 500
+    case 'SUMMARY_TOOLS_UNKNOWN':
+    case 'SUMMARY_FAILED':
+    case 'SUMMARY_EMPTY':
+    case 'SUMMARY_NOT_SMALLER':
+      return 502
+  }
 }
 
 /**
@@ -1578,7 +1611,7 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
                   return
                 }
                 ui = { kind: 'open-surface', surface: surfaceId }
-              } else if (routed.ui.kind === 'clear-sessions' || routed.ui.kind === 'new-session') {
+              } else if (routed.ui.kind === 'clear-sessions' || routed.ui.kind === 'new-session' || routed.ui.kind === 'inspect-mode') {
                 ui = { kind: routed.ui.kind }
               } else {
                 json(response, 500, { error: 'mode router returned an unknown ui action' })
@@ -2316,6 +2349,38 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         if (request.method === 'GET' && url.pathname === '/api/health') {
           json(response, 200, { ok: true })
+          return
+        }
+        if (request.method === 'POST' && url.pathname === '/api/compact') {
+          const harness = harnessForRequest(request, url)
+          if (harness === undefined) {
+            json(response, 404, { error: 'session not open' })
+            return
+          }
+          // 一轮正在经 SSE 流式执行时也不接手动压缩：agent 不是空闲态，压缩服务
+          // 自己也会判 busy；这里先挡掉，免得与正在发送的轮抢同一份 record。
+          if (busySessions.has(harness.sessionId)) {
+            json(response, 409, { outcome: 'busy', reason: 'agent-not-idle' })
+            return
+          }
+          let outcome: CompactNowOutcome
+          try {
+            outcome = await harness.compactNow()
+          } catch (error) {
+            if (error instanceof CompactionError) {
+              json(response, compactionStatusOf(error.code), {
+                error: error.message,
+                code: error.code,
+              })
+              return
+            }
+            throw error
+          }
+          if (outcome.outcome === 'busy') {
+            json(response, 409, outcome)
+            return
+          }
+          json(response, 200, outcome)
           return
         }
         if (request.method === 'POST' && url.pathname === '/api/approval' && options.approvalBroker !== undefined) {

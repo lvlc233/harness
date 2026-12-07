@@ -14,7 +14,7 @@ import { useSurfaces } from '../runtime/surfaces'
 import { routeMessage, routerContextOf, switchToMode } from '../runtime/router'
 import { Icon } from '../ui/icons'
 import { ImageThumb } from './AttachmentView'
-import { modeDisplayName } from './mode-name'
+import { ClearConfirmRow } from './ClearConfirmRow'
 import { ServiceNotice } from './ServiceNotice'
 import { useQueue } from './useQueue'
 
@@ -33,25 +33,8 @@ export interface ComposerProps {
   readonly onSend?: () => void
 }
 
-/** 各模式的输入提示；自定义模式回落到一句通用文案。 */
-const PLACEHOLDERS: Record<string, string> = {
-  chat: '随便聊聊…',
-  react: '描述任务，或问一个问题…',
-  debate: '给出一个辩题…',
-  'plan-execute': '描述任务，先计划后执行…',
-}
-
-/**
- * 按模式选输入框提示。
- * @param hasSession - 是否已经有会话（空态还没有模式）。
- * @param modeId - 会话的模式 id。
- * @returns 输入提示。
- */
-function placeholderOf(hasSession: boolean, modeId: string | undefined): string {
-  if (!hasSession) return '有什么想做的？'
-  if (modeId === undefined || modeId === '') return '描述你想做的事…'
-  return PLACEHOLDERS[modeId] ?? '描述你想做的事…'
-}
+/** 输入框的唯一提示：不按模式改写，也不承诺“比这更具体的”意思。 */
+const PLACEHOLDER = '有什么想做的？'
 
 /**
  * 把文件读成标准 base64（不带 `data:` 前缀）；附件接口只收这个形状。
@@ -194,7 +177,8 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const [composing, setComposing] = useState(false)
   const [routing, setRouting] = useState(false)
   const [routeError, setRouteError] = useState<string | undefined>(undefined)
-  const [modeNotice, setModeNotice] = useState<string | undefined>(undefined)
+  const [modeNotice, setModeNotice] = useState(false)
+  const [clearPending, setClearPending] = useState(false)
 
   const composingRef = useRef(false)
   const routingRef = useRef(false)
@@ -214,7 +198,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const canAttach = attachmentsShown && !running && !waiting
   const canSend = draft.trim() !== '' || attachments.length > 0
   const planning = hasSession ? sessionPlanning === true : draftPlan
-  const placeholder = placeholderOf(hasSession, sessionMode)
 
   const measure = useCallback(() => {
     const element = textareaRef.current
@@ -261,12 +244,15 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
   }, [])
 
-  const showModeNotice = useCallback((mode: string) => {
-    setModeNotice(`已切换到 ${modeDisplayName(mode)} 模式`)
+  /**
+   * 换了一种做法给一次知会：不写模式名，点开才是「当前方式」。
+   */
+  const showModeNotice = useCallback(() => {
+    setModeNotice(true)
     if (noticeTimer.current !== undefined) window.clearTimeout(noticeTimer.current)
     noticeTimer.current = window.setTimeout(() => {
       noticeTimer.current = undefined
-      setModeNotice(undefined)
+      setModeNotice(false)
     }, 3200)
   }, [])
 
@@ -369,12 +355,16 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     try {
       const route = await routeMessage(text, routerContextOf(session?.messages ?? []), surfaceChoices)
       if (route.ui !== undefined) {
-        // 界面请求不交给 agent；清空会话先弹确认，运行中由确认页拦住。
+        // 界面请求不交给 agent。清空会话在输入区上方问一次，输入保留到用户回答。
+        if (route.ui.kind === 'clear-sessions') {
+          setClearPending(true)
+          return
+        }
         useUIStore.getState().setComposerDraft('')
         if (route.ui.kind === 'open-surface') {
           surfaces.open(route.ui.surface)
-        } else if (route.ui.kind === 'clear-sessions') {
-          surfaces.open('clear-sessions')
+        } else if (route.ui.kind === 'inspect-mode') {
+          surfaces.open('mode-info')
         } else {
           useUIStore.getState().createSession()
           window.dispatchEvent(new CustomEvent('studio:focus-composer'))
@@ -394,10 +384,10 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
           try {
             await switchToMode(route.mode)
           } catch (failure) {
-            setRouteError(`切换模式失败：${failure instanceof Error ? failure.message : String(failure)}`)
+            setRouteError(`没换成另一种做法：${failure instanceof Error ? failure.message : String(failure)}`)
             return
           }
-          showModeNotice(route.mode)
+          showModeNotice()
         }
         useUIStore.getState().sendMessage(text)
       }
@@ -484,28 +474,41 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     ? '先在对话里处理待批准的请求，或停止本轮…'
     : running
       ? `运行中：Enter 排队，${modKey('↵')} 注入当前轮`
-      : placeholder
+      : PLACEHOLDER
   const showPlaceholder = draft.length === 0 && !composing
 
   return (
     <div className="composer-shell" data-variant={variant}>
       {docked ? <ServiceNotice variant="strip" /> : null}
 
-      {docked && modeNotice !== undefined ? (
-        <p className="dock-note" role="status">{modeNotice}</p>
+      {modeNotice ? (
+        <button
+          type="button"
+          className="dock-note dock-note-action"
+          title="查看现在的方式"
+          onClick={() => surfaces.open('mode-info')}
+        >
+          <span>已换一种方式继续。</span>
+          <span className="dock-note-link">查看当前方式</span>
+        </button>
       ) : null}
 
-      {routing ? (
-        <p className="dock-line" role="status">
-          <span className="pulse-dot" aria-hidden="true" />
-          正在理解这条消息…
-        </p>
+      {clearPending ? (
+        <ClearConfirmRow
+          onKeep={() => {
+            setClearPending(false)
+            textareaRef.current?.focus({ preventScroll: true })
+          }}
+        />
       ) : null}
 
       {routeError === undefined ? null : (
         <div className="dock-error" role="alert">
           <Icon name="alert" size={13} />
-          <span className="dock-error-text">模式路由失败：{routeError}</span>
+          <span className="dock-error-text">
+            没听懂这句，换个说法试试。
+            <span className="dock-error-detail">{routeError}</span>
+          </span>
           <button
             type="button"
             className="menu-link"
@@ -514,7 +517,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
               void startRoute()
             }}
           >
-            重试
+            再试一次
           </button>
         </div>
       )}

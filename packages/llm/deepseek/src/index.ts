@@ -60,6 +60,8 @@ export class DeepSeekProvider extends OpenAICompatibleProvider {
       apiKeyEnv: options.apiKeyEnv ?? 'DEEPSEEK_API_KEY',
       baseUrl: options.baseUrl ?? 'https://api.deepseek.com',
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      // 思考模式要求把上一轮的 reasoning_content 原样带回，否则下一步直接 400。
+      replayReasoning: true,
       name: 'deepseek',
     })
   }

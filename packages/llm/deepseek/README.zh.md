@@ -137,7 +137,7 @@ authorization: Bearer <api key>
 | `tools` | `[{ type: 'function', function: { name, description, parameters } }]`；列表为空时整个字段不出现 |
 | `maxTokens` / `temperature` / `reasoningEffort` / `stop` | `max_tokens` / `temperature` / `reasoning_effort` / `stop`；未给出时对应字段不出现 |
 
-assistant 历史里的 `reasoning` 块被丢掉：兼容 wire 没有承载它们的字段。响应里的 `delta.reasoning_content` 是反方向，被累积到 `done.reasoning`。
+assistant 历史里的 `reasoning` 块作为 `reasoning_content` 回传：思考模式要求上一轮的推理正文原样带回，缺了会直接 400。响应里的 `delta.reasoning_content` 是反方向，被累积到 `done.reasoning`。
 
 ### 回来的是什么
 
@@ -282,7 +282,7 @@ DeepSeek 在服务端缓存提示词前缀，本适配器让这个前缀保持�
 - **工具调用是缓冲的。** 因为 arguments 要跨分片累加，它们只在最后一条 SSE chunk 之后才产出；UI 无法展示 arguments 的流式到达。
 - **只读一个 choice。** 只读 `choices[0]`，也从不发送 `n`；多出来的 choice 会被忽略。
 - **finish reason 会塌缩。** 只有 `tool_calls` 与 `length` 保留；其他值，包括内容过滤这类厂商自定义值，都变成 `stop`。
-- **推理输出只映射一个方向。** 响应里的 `reasoning_content` 累积到 `done.reasoning`，但 assistant 的推理块从不回传，所以推理模型重放时只有文本与工具调用。
+- **推理输出双向映射。** 响应里的 `reasoning_content` 累积到 `done.reasoning`；assistant 历史里的推理块再作为 `reasoning_content` 回传，思考模式因此能接着上一轮继续。
 - **描述不声明模型事实。** `deepseekDescriptor` 既没有目录也没有 `resolveModel` 钩子，所以 `prepareCall()` 无法校验 `reasoningEffort`、也无法限制 `maxTokens`；端点发现的清单只是展示元数据。
 - **缓存不是白名单。** 不在发现结果里的模型仍原样转发，`resolveModel()` 对它返回 `undefined`。
 - **发现不进调用面。** `probeDeepSeekModelsFromConfig()` 返回端点报的内容，注册表把它缓存起来，但没有钩子把它变成调用时能力；想要这一点，得自己加 `resolveModel` 钩子。

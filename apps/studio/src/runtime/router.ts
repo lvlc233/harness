@@ -7,6 +7,7 @@ export type ModeRouteUi =
   | { readonly kind: 'open-surface'; readonly surface: string }
   | { readonly kind: 'clear-sessions' }
   | { readonly kind: 'new-session' }
+  | { readonly kind: 'inspect-mode' }
 
 /** 模式路由的一次判定。 */
 export interface ModeRoute {
@@ -57,6 +58,7 @@ function uiOf(value: unknown): ModeRouteUi | undefined {
   }
   if (record.kind === 'clear-sessions') return { kind: 'clear-sessions' }
   if (record.kind === 'new-session') return { kind: 'new-session' }
+  if (record.kind === 'inspect-mode') return { kind: 'inspect-mode' }
   return undefined
 }
 

@@ -133,6 +133,8 @@ type WireContentPart =
 interface WireMessage {
   readonly role: 'system' | 'user' | 'assistant' | 'tool'
   readonly content: string | null | readonly WireContentPart[]
+  /** 思考模式要求回传的推理正文；只有打开 `replayReasoning` 的 provider 才写。 */
+  readonly reasoning_content?: string
   readonly tool_calls?: readonly {
     readonly id: string
     readonly type: 'function'
@@ -257,8 +259,8 @@ function textContent(content: LlmContent, role: LlmRole): string {
       continue
     }
     if (block.type === 'reasoning') {
-      // reasoning_content 不回传给兼容端点：assistant 历史里的推理块在这里丢掉，
-      // 其它角色出现它说明历史拼错了。
+      // 推理正文不混进 content：需要的 provider 由 reasoningText() 单独取成
+      // reasoning_content，其它角色出现它说明历史拼错了。
       if (role !== 'assistant') {
         throw invalidContent(`reasoning content is only valid on role="assistant", got role="${role}"`)
       }
@@ -270,11 +272,33 @@ function textContent(content: LlmContent, role: LlmRole): string {
 }
 
 /**
+ * 取出一段正文里的推理文本。
+ *
+ * 只有 assistant 消息能带推理块；字符串正文没有推理文本，返回空串。块数组按
+ * 原顺序拼接，不做裁剪——思考模式要求回传的就是当时产出的那份文本。
+ * @param content - 消息正文。
+ * @returns 推理文本；没有推理块时是空串。
+ */
+function reasoningText(content: LlmContent): string {
+  if (typeof content === 'string') return ''
+  let text = ''
+  for (const block of content) {
+    if (block.type === 'reasoning') text += block.text
+  }
+  return text
+}
+
+/**
  * 把一条 llm 消息映射成 wire 消息。
  * @param message - 本地消息。
+ * @param replayReasoning - 是否把 assistant 的推理块作为 `reasoning_content` 回传。
  * @returns wire 消息。
  */
-function toWireMessage(message: LlmMessage): WireMessage {
+function toWireMessage(message: LlmMessage, replayReasoning: boolean): WireMessage {
+  const reasoning = replayReasoning && message.role === 'assistant'
+    ? reasoningText(message.content)
+    : ''
+  const reasoningField = reasoning === '' ? {} : { reasoning_content: reasoning }
   if (message.role === 'tool') {
     return {
       role: 'tool',
@@ -287,6 +311,7 @@ function toWireMessage(message: LlmMessage): WireMessage {
     return {
       role: 'assistant',
       content: text === '' ? null : text,
+      ...reasoningField,
       tool_calls: message.toolCalls.map((call) => ({
         id: call.callId,
         type: 'function',
@@ -302,7 +327,7 @@ function toWireMessage(message: LlmMessage): WireMessage {
         : toWireContentParts(message.content, message.role),
     }
   }
-  return { role: message.role, content: textContent(message.content, message.role) }
+  return { role: message.role, content: textContent(message.content, message.role), ...reasoningField }
 }
 
 /**
@@ -374,6 +399,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
   readonly #fetch: typeof fetch | undefined
   readonly #headers: Readonly<Record<string, string>>
   readonly #name: string
+  readonly #replayReasoning: boolean
 
   /**
    * @param options - key、base URL、请求头与可注入的 fetch。
@@ -385,6 +411,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
     this.#fetch = options.fetch
     this.#headers = options.headers ?? {}
     this.#name = options.name ?? 'openai-compatible'
+    this.#replayReasoning = options.replayReasoning === true
   }
 
   /**
@@ -404,7 +431,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
     const doFetch = this.#fetch ?? fetch
     // 消息映射放在 fetch 之前：非法内容块要以 INVALID_REQUEST 报出来，
     // 不能被下面的网络错误分支改成 PROVIDER_ERROR。
-    const messages = request.messages.map(toWireMessage)
+    const messages = request.messages.map((message) => toWireMessage(message, this.#replayReasoning))
     let response: Response
     try {
       response = await doFetch(`${this.#baseUrl}/chat/completions`, {

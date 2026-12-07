@@ -618,7 +618,7 @@ test('20) 回复 content parts 的 image_url 发 image 事件；非 data URL 报
   )
 })
 
-test('21) reasoning_content 累积成完整推理块并挂在 done 上；assistant 历史里的推理块永不回传 wire', async () => {
+test('21) reasoning_content 累积成完整推理块并挂在 done 上；默认不回传 wire', async () => {
   // 解析：推理正文按到达顺序累积，随 done 交出完整块，没有 signature。
   const provider = createOpenAICompatibleProvider({
     apiKey: 'k',
@@ -667,4 +667,47 @@ test('21) reasoning_content 累积成完整推理块并挂在 done 上；assista
     { role: 'assistant', content: '答复' },
   ])
   assert.equal(JSON.stringify(captured.body).includes('reasoning_content'), false)
+})
+
+test('22) replayReasoning 打开时 assistant 的推理块作为 reasoning_content 回传，其它角色不带', async () => {
+  const captured: Captured = {}
+  await drain(
+    createOpenAICompatibleProvider({
+      apiKey: 'k',
+      baseUrl: 'https://example.test/v1',
+      replayReasoning: true,
+      fetch: capturingFetch(captured),
+    }),
+    {
+      messages: [
+        { role: 'user', content: 'hi' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'reasoning', text: '想' },
+            { type: 'text', text: '答复' },
+          ],
+        },
+        { role: 'assistant', content: '纯文本' },
+        {
+          role: 'assistant',
+          content: [{ type: 'reasoning', text: '先想' }],
+          toolCalls: [{ callId: 'c1', name: 'lookup', arguments: '{}' }],
+        },
+        { role: 'tool', content: 'ok', toolCallId: 'c1' },
+      ],
+    },
+  )
+  assert.deepEqual(captured.body?.messages, [
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: '答复', reasoning_content: '想' },
+    { role: 'assistant', content: '纯文本' },
+    {
+      role: 'assistant',
+      content: null,
+      reasoning_content: '先想',
+      tool_calls: [{ id: 'c1', type: 'function', function: { name: 'lookup', arguments: '{}' } }],
+    },
+    { role: 'tool', content: 'ok', tool_call_id: 'c1' },
+  ])
 })

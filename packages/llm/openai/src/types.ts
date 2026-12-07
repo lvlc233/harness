@@ -16,6 +16,14 @@ export interface OpenAICompatibleOptions {
   readonly headers?: Readonly<Record<string, string>>
   /** 错误信息里的 provider 名；默认 `openai-compatible`。 */
   readonly name?: string
+  /**
+   * 是否把 assistant 历史里的推理块作为 `reasoning_content` 回传。
+   *
+   * 思考模式要求把上一轮的推理正文原样带回，缺了就直接拒绝请求（DeepSeek 的
+   * `deepseek-chat` + `reasoning_effort` 即如此）。多数 OpenAI 兼容端点不接受
+   * 这个字段，所以默认关闭，由需要的 provider 显式打开。
+   */
+  readonly replayReasoning?: boolean
   /** 可注入的 fetch；测试用。 */
   readonly fetch?: typeof globalThis.fetch
 }

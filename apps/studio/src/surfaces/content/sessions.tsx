@@ -33,10 +33,6 @@ interface Row {
   readonly id: string
   readonly title: string
   readonly updatedAt: number
-  readonly mode?: string
-  readonly plan: boolean
-  readonly model?: string
-  readonly provider?: string
   readonly status?: SessionStatus
   readonly loadError?: string
   readonly current: boolean
@@ -91,8 +87,6 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
   const surfaces = useSurfaces()
   const sessions = useUIStore((state) => state.sessions)
   const activeSessionId = useUIStore((state) => state.activeSessionId)
-  const modes = useUIStore((state) => state.modes)
-  const modesError = useUIStore((state) => state.modesError)
   const sessionsError = useUIStore((state) => state.sessionsError)
 
   const [summaries, setSummaries] = useState<readonly SessionSummary[]>()
@@ -100,7 +94,6 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
   const [listLoading, setListLoading] = useState(true)
   const [reloadToken, setReloadToken] = useState(0)
   const [query, setQuery] = useState('')
-  const [createMode, setCreateMode] = useState('')
   const [busy, setBusy] = useState<string>()
   const [notice, setNotice] = useState<{ tone: 'info' | 'warning' | 'error'; text: string }>()
 
@@ -176,14 +169,11 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
           id: session.id,
           title: session.title,
           updatedAt: session.updatedAt,
-          ...(session.mode === undefined ? {} : { mode: session.mode }),
-          plan: session.planning === true,
-          ...(session.model === '' ? {} : { model: session.model }),
           status: session.status,
           ...(session.loadError === undefined ? {} : { loadError: session.loadError }),
           current: session.id === activeSessionId,
         }))
-        .filter((row) => needle === '' || row.title.toLowerCase().includes(needle) || row.id.toLowerCase().includes(needle) || (row.mode ?? '').toLowerCase().includes(needle))
+        .filter((row) => needle === '' || row.title.toLowerCase().includes(needle) || row.id.toLowerCase().includes(needle))
     }
     return summaries
       .map((summary) => {
@@ -192,15 +182,12 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
           id: summary.id,
           title: summary.title,
           updatedAt: summary.updatedAt,
-          ...(summary.mode === undefined ? {} : { mode: summary.mode }),
-          plan: summary.plan === true,
-          ...(summary.selection === undefined ? {} : { model: summary.selection.model, provider: summary.selection.provider }),
           ...(local === undefined ? {} : { status: local.status }),
           ...(local?.loadError === undefined ? {} : { loadError: local.loadError }),
           current: summary.id === activeSessionId,
         }
       })
-      .filter((row) => needle === '' || row.title.toLowerCase().includes(needle) || row.id.toLowerCase().includes(needle) || (row.mode ?? '').toLowerCase().includes(needle))
+      .filter((row) => needle === '' || row.title.toLowerCase().includes(needle) || row.id.toLowerCase().includes(needle))
   }, [summaries, sessions, activeSessionId, needle])
 
   const openSession = (id: string) => {
@@ -220,7 +207,7 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
       setNotice({ tone: 'warning', text: '宿主还没有报告工作区，无法新建会话。' })
       return
     }
-    store.createSession(undefined, createMode === '' ? undefined : createMode)
+    store.createSession()
     window.dispatchEvent(new CustomEvent('studio:focus-composer'))
     close()
   }
@@ -265,9 +252,6 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
             <span className="sf-row-body">
               <span className="sf-row-title">{row.title === '' ? '未命名会话' : row.title}</span>
               <span className="sf-row-meta">
-                {row.mode === undefined ? <Chip tone="warning">模式未记录</Chip> : <Chip>{row.mode}</Chip>}
-                {row.plan ? <Chip tone="accent">计划</Chip> : null}
-                {row.model === undefined ? null : <span className="sf-meta-text">{row.model}</span>}
                 <span className="sf-meta-text">{relativeTime(row.updatedAt)}</span>
               </span>
               {row.loadError === undefined ? null : <span className="sf-row-error">{row.loadError}</span>}
@@ -297,7 +281,7 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="筛选标题与模式，或搜索全部历史"
+            placeholder="筛选标题，或搜索全部历史"
             aria-label="筛选或搜索会话"
             spellCheck={false}
             autoFocus
@@ -309,33 +293,10 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
           )}
         </label>
         <Action icon="refresh" label="刷新会话列表" busy={listLoading} onClick={() => setReloadToken((value) => value + 1)} />
-        <Action
-          icon="trash"
-          tone="danger"
-          label="清空全部会话"
-          onClick={() => surfaces.open('clear-sessions')}
-        />
       </div>
 
       <div className="sf-create">
-        <label className="sf-select-label">
-          <span>新模式</span>
-          <select
-            className="sf-select"
-            value={createMode}
-            onChange={(event) => setCreateMode(event.target.value)}
-            aria-label="新建会话使用的模式"
-            disabled={modes.length === 0}
-          >
-            <option value="">服务端默认</option>
-            {modes.map((mode) => (
-              <option key={mode.id} value={mode.id}>{mode.id}</option>
-            ))}
-          </select>
-        </label>
-        {modes.length === 0 ? (
-          <span className="sf-note">{modesError === undefined ? '模式列表还没有读到。' : `模式列表读取失败：${modesError}`}</span>
-        ) : null}
+        <span className="sf-note">第一句话会决定怎么开始。</span>
         <Action tone="primary" icon="plus" onClick={createSession}>新建会话</Action>
       </div>
 
@@ -413,7 +374,7 @@ export function SessionsSurface({ close }: SurfaceRenderProps) {
       </Section>
 
       <p className="sf-footnote">
-        会话由宿主持久化：这里没有改名或置顶；右上角的清空会删除这台 home 下的全部会话记录。
+        会话由宿主持久化：这里没有改名或置顶；要清空全部会话，在对话里说一句“清空会话”。
       </p>
     </div>
   )

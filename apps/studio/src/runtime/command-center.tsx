@@ -103,6 +103,18 @@ function CommandCenter({ close }: { close: () => void }) {
     })
 
     list.push({
+      key: 'action:mode-info',
+      group: '操作',
+      label: '查看当前方式',
+      hint: '⌘I',
+      icon: 'info',
+      keywords: 'mode 模式 方式 当前 运行 inspect',
+      run: () => {
+        surfaces.open('mode-info')
+      },
+    })
+
+    list.push({
       key: 'action:settings',
       group: '操作',
       label: '设置',
@@ -136,7 +148,7 @@ function CommandCenter({ close }: { close: () => void }) {
         key: `session:${session.id}`,
         group: '会话',
         label: session.title === '' ? '未命名会话' : session.title,
-        hint: `${session.mode ?? '模式未记录'} · ${timeAgo(session.updatedAt)}`,
+        hint: timeAgo(session.updatedAt),
         icon: 'sessions',
         keywords: `session 会话 ${session.id}`,
         run: () => {

@@ -114,25 +114,8 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--text-2);
+  color: var(--text-3);
   font-size: var(--t-caption);
-}
-
-.hero-hint-sep {
-  color: var(--text-4);
-}
-
-.hero-hint-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-2);
-  font-size: var(--t-caption);
-  transition: color var(--dur-1) var(--ease-out);
-}
-
-.hero-hint-link:hover {
-  color: var(--text);
 }
 
 .hero-status {
@@ -1062,16 +1045,6 @@
 
 /* ---- 输入区上方的一行状态 ---- */
 
-.dock-line {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 2px;
-  color: var(--text-2);
-  font-size: var(--t-caption);
-  animation: dock-in var(--dur-3) var(--ease-out);
-}
-
 .dock-note {
   align-self: flex-start;
   display: inline-flex;
@@ -1084,6 +1057,103 @@
   color: var(--text-2);
   font-size: var(--t-caption);
   animation: dock-in var(--dur-3) var(--ease-out), dock-out var(--dur-3) var(--ease-out) 2.8s forwards;
+}
+
+.dock-note-action {
+  text-align: left;
+  transition: color var(--dur-1) var(--ease-out);
+}
+
+.dock-note-action:hover {
+  color: var(--text);
+}
+
+.dock-note-link {
+  color: var(--text-3);
+  transition: color var(--dur-1) var(--ease-out);
+}
+
+.dock-note-action:hover .dock-note-link {
+  color: var(--text-2);
+}
+
+/* 破坏性确认：在输入区上方一行，写清数量与不可恢复，只给两个词。 */
+.dock-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-solid);
+  font-size: var(--t-caption);
+  animation: dock-in var(--dur-3) var(--ease-out);
+}
+
+.dock-confirm-text {
+  flex: 1 1 auto;
+  margin: 0;
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.dock-confirm-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--t-micro);
+}
+
+.dock-confirm-note[data-tone='warning'] {
+  color: var(--warning);
+}
+
+.dock-confirm-error {
+  flex: 1 1 100%;
+  margin: 0;
+  color: var(--danger);
+  line-height: 1.5;
+}
+
+.dock-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.dock-confirm-btn {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface-solid);
+  color: var(--text-2);
+  font-size: var(--t-caption);
+  font-weight: 500;
+  transition: color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+}
+
+.dock-confirm-btn:hover {
+  color: var(--text);
+}
+
+.dock-confirm-btn.is-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+}
+
+.dock-confirm-btn.is-danger:hover {
+  background: var(--danger-soft);
+}
+
+.dock-confirm-btn:disabled {
+  color: var(--text-3);
+  border-color: var(--line);
+  cursor: default;
 }
 
 @keyframes dock-in {
@@ -1112,6 +1182,12 @@
 .dock-error-text {
   flex: 1 1 auto;
   overflow-wrap: anywhere;
+}
+
+.dock-error-detail {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-3);
 }
 
 .pulse-dot {

@@ -1,4 +1,4 @@
-﻿/* 内容表面的样式（会话、文件、任务/作业、用量、轨迹、扩展、子代理、设置）。
+/* 内容表面的样式（会话、文件、任务/作业、用量、轨迹、扩展、子代理、设置）。
    类名统一 `sf-` 前缀；所有颜色、间距、字体都取 tokens.css 的变量。 */
 
 .sf-root {
@@ -1581,6 +1581,78 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+/* ---- 当前方式 ---- */
+
+.sf-mode-info {
+  width: 100%;
+  max-width: 640px;
+}
+
+.sf-mode-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sf-mode-name {
+  font-size: var(--t-headline);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.sf-mode-behavior {
+  max-width: 58ch;
+  font-size: var(--t-callout);
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+.sf-mode-phases {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sf-mode-phase {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--text) 2%, transparent);
+  font-size: var(--t-caption);
+  color: var(--text-2);
+}
+
+.sf-mode-phase-index {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--t-micro);
+  color: var(--text-3);
+}
+
+.sf-mode-phase-kind {
+  margin-left: auto;
+  color: var(--text-2);
+}
+
+.sf-mode-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.sf-mode-actions .sf-action:last-child {
+  margin-left: auto;
 }
 
 /* ---- 窄屏 ---- */

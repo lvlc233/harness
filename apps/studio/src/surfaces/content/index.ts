@@ -7,6 +7,7 @@ import { TraceSurface } from './trace'
 import { ExtensionsSurface } from './extensions'
 import { SubagentsSurface } from './subagents'
 import { SettingsSurface } from './settings'
+import { ModeInfoSurface } from './mode-info'
 
 /**
  * 内容表面：命令中心之外、用户按需召唤的界面。
@@ -87,5 +88,16 @@ export const contentSurfaceDefs: readonly SurfaceDef[] = [
     icon: 'settings',
     keywords: ['设置', '外观', '主题', '模型', '宿主', 'settings', 'preferences', 'model'],
     component: SettingsSurface,
+  },
+  {
+    id: 'mode-info',
+    title: '当前方式',
+    kind: 'sheet',
+    group: '系统',
+    icon: 'info',
+    keywords: ['方式', '模式', '当前方式', 'mode', 'modes', 'mode-info', 'capabilities', 'organization'],
+    // 只由对话路由、命令中心外的手动入口与切换提示打开，不占命令中心列表。
+    hidden: true,
+    component: ModeInfoSurface,
   },
 ]

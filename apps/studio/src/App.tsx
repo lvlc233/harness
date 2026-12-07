@@ -10,7 +10,7 @@ import { SessionBar } from './ui/SessionBar'
 import { ToastStack } from './ui/ToastStack'
 
 /**
- * 全局快捷键：⌘K 命令中心，⌘, 设置。
+ * 全局快捷键：⌘K 命令中心，⌘, 设置，⌘I 查看当前方式。
  *
  * 不设 ⌘N：新建会话会清空当前草稿，只从命令中心或会话条进入。
  */
@@ -30,6 +30,11 @@ function useStudioShortcuts(): void {
       if (key === ',') {
         event.preventDefault()
         surfaces.open('settings')
+        return
+      }
+      if (key === 'i') {
+        event.preventDefault()
+        surfaces.open('mode-info')
       }
     }
     window.addEventListener('keydown', onKeyDown)

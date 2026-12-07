@@ -1,14 +1,14 @@
 /**
  * 内置模式的展示名。
  *
- * 契约 id 是给设置/扩展里的模式编辑用的；对话与输入区只显示人能读的名字。自
- * 定义模式没有固定写法，把 kebab-case id 排成人话（debate → Debate），不猜意
- * 义、不改写契约 id。
+ * 只在“当前方式”卡里用；对话区不显示模式名。契约 id 是给设置/扩展里的模式编辑
+ * 用的，卡片上显示人能读的名字。自定义模式没有固定写法，把 kebab-case id 排成
+ * 人话（debate → Debate），不猜意义、不改写契约 id。
  */
 const MODE_NAMES: Record<string, string> = {
-  chat: 'Chat',
-  react: 'ReAct',
-  'plan-execute': 'Plan · Execute',
+  chat: '对话',
+  react: '边做边用工具',
+  'plan-execute': '先计划后执行',
 }
 
 /**

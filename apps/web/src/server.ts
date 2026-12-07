@@ -33,7 +33,7 @@ import { forkSession, listSessions, readSessionMeta } from '@new-harness/session
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { measureContext } from '@new-harness/llm-token-meter'
-import { systemMessage, userMessage } from '@new-harness/llm'
+import { assistantMessage, systemMessage, userMessage } from '@new-harness/llm'
 import type { RecordEvent } from '@new-harness/record'
 
 /**
@@ -1106,58 +1106,104 @@ async function routeModeIntent(
     ? ''
     : surfaces.map((surface) => `- ${surface.id}：${surface.title}`).join('\n')
   const system = [
-    '你是 Harness 的路由器。根据用户的新消息与最近对话，判断这句话要交给哪个 Agent 模式，或者单纯是一次界面操作。',
-    '可用 Agent 模式：',
+    '你是 Harness 的路由器。每条消息先判两类之一：界面动作，或 Agent 任务。',
+    '界面动作是用户要系统对应用自身做事：看/打开/显示某个表面、清空全部会话、新建会话、查看当前方式。',
+    ...(surfaceList === '' ? [] : ['可召唤的表面：', surfaceList]),
+    '可路由的 Agent 模式：',
     list,
-    ...(surfaceList === '' ? [] : ['可召唤的界面表面：', surfaceList]),
-    '规则：',
-    '- 如果用户想“看/打开/显示”某个界面（例如看会话、打开文件、显示任务、看用量、看轨迹、打开设置、看扩展、看子代理），返回 ui 动作 open-surface，surface 用上面列出的 id；mode 用 chat。',
-    '- 如果用户要“清空会话/删除所有会话/清除会话记录”，返回 ui 动作 clear-sessions；mode 用 chat。',
-    '- 如果用户要“新开会话/新建会话”，返回 ui 动作 new-session；mode 用 chat。',
-    '- 只有不是界面操作时，才按任务选模式：普通聊天/问答/解释 → chat；需要读文件、改工作区、执行命令或调用工具 → react；需要先给出计划再执行 → plan-execute；用户明确要求某个自定义模式，或意图与某模式描述相符 → 对应模式；不确定时选 chat。',
-    '只输出一行 JSON，不要 markdown、不要代码块。界面操作形如：{"mode":"chat","ui":{"kind":"open-surface","surface":"sessions"},"reason":"..."} 或 {"mode":"chat","ui":{"kind":"clear-sessions"},"reason":"..."}；普通路由形如 {"mode":"react","reason":"..."}。',
+    '界面动作表：',
+    '- 看/打开/显示某个表面 → ui={"kind":"open-surface","surface":"<上面的 id>"}',
+    '- 清空全部会话/删除全部会话 → ui={"kind":"clear-sessions"}',
+    '- 新开会话/新建会话 → ui={"kind":"new-session"}',
+    '- 询问现在是什么模式/方式/当前运行方式 → ui={"kind":"inspect-mode"}',
+    '硬规则：',
+    '1. 只要消息属于上面任一界面动作，JSON 必须带 ui；只给 mode、不带 ui 视为错误。',
+    '2. 不是界面动作时，ui 必须是 null，不能省略。',
+    '3. 不是界面动作才按任务选 mode：普通聊天/问答/解释 → chat；需要读文件、改工作区、执行命令或调用工具 → react；需要先给计划再执行 → plan-execute；用户明确要求某个自定义模式，或意图与某模式描述相符 → 对应模式；不确定时选 chat。',
+    '4. 只能输出一行 JSON，字段固定为 mode、ui、reason；不要 markdown、不要解释。',
+    '示例：',
+    '{"mode":"chat","ui":{"kind":"open-surface","surface":"sessions"},"reason":"看会话"}',
+    '{"mode":"chat","ui":{"kind":"inspect-mode"},"reason":"核对当前方式"}',
+    '{"mode":"chat","ui":null,"reason":"普通问候"}',
+    '{"mode":"react","ui":null,"reason":"需要读文件"}',
   ].join('\n')
   const content = context === undefined
     ? `新消息：${message}`
     : `最近对话：\n${context}\n\n新消息：${message}`
   const selection = harness.modelSelection
-  const reply = await harness.ctx.llm.call({
-    route: { provider: selection.provider, model: selection.model },
-    messages: [systemMessage(system), userMessage(content)],
-    maxTokens: 240,
-    temperature: 0,
-  })
-  const text = reply.text.trim()
+  const call = async (messages: Parameters<typeof harness.ctx.llm.call>[0]['messages']): Promise<string> => {
+    const reply = await harness.ctx.llm.call({
+      route: { provider: selection.provider, model: selection.model },
+      messages,
+      maxTokens: 260,
+      temperature: 0,
+    })
+    return reply.text.trim()
+  }
   const ids = modes.map((mode) => mode.id)
   const surfaceIds = new Set((surfaces ?? []).map((surface) => surface.id))
-  const json = text.match(/\{[\s\S]*\}/)
-  let selected: string | undefined
-  let reason: string | undefined
-  let ui: ModeRouteUi | undefined
-  if (json !== null) {
+
+  /**
+   * 解析一行 JSON；没有 ui 字段时 hasUi 为 false，交给修复轮，不在本地默默补 null。
+   */
+  const parseRoute = (raw: string): { selected?: string; reason?: string; ui?: ModeRouteUi; hasUi: boolean } => {
+    const json = raw.match(/\{[\s\S]*\}/)
+    if (json === null) return { hasUi: false }
+    let parsed: Record<string, unknown>
     try {
-      const parsed = JSON.parse(json[0]) as { mode?: unknown; reason?: unknown; ui?: unknown }
-      if (typeof parsed.mode === 'string' && ids.includes(parsed.mode)) selected = parsed.mode
-      if (typeof parsed.reason === 'string' && parsed.reason.trim() !== '') reason = parsed.reason.trim()
-      if (typeof parsed.ui === 'object' && parsed.ui !== null) {
-        const action = parsed.ui as { kind?: unknown; surface?: unknown }
-        if (action.kind === 'open-surface' && typeof action.surface === 'string' && surfaceIds.has(action.surface)) {
-          ui = { kind: 'open-surface', surface: action.surface }
-        } else if (action.kind === 'clear-sessions' || action.kind === 'new-session') {
-          ui = { kind: action.kind }
-        }
-      }
+      parsed = JSON.parse(json[0]) as Record<string, unknown>
     } catch {
-      // JSON 坏掉时退回到“回复里出现已知模式 id”的解析；仍找不到就报错。
+      return { hasUi: false }
     }
+    const hasUi = Object.prototype.hasOwnProperty.call(parsed, 'ui')
+    const selected = typeof parsed.mode === 'string' && ids.includes(parsed.mode) ? parsed.mode : undefined
+    const reason = typeof parsed.reason === 'string' && parsed.reason.trim() !== ''
+      ? parsed.reason.trim()
+      : undefined
+    let ui: ModeRouteUi | undefined
+    if (hasUi && parsed.ui !== null) {
+      if (typeof parsed.ui !== 'object') {
+        throw new Error(`模式路由的 ui 不是对象（模型回复：${raw.slice(0, 120)}）`)
+      }
+      const action = parsed.ui as { kind?: unknown; surface?: unknown }
+      if (action.kind === 'open-surface') {
+        if (typeof action.surface !== 'string' || !surfaceIds.has(action.surface)) {
+          throw new Error(`模式路由给出了不存在的表面（模型回复：${raw.slice(0, 120)}）`)
+        }
+        ui = { kind: 'open-surface', surface: action.surface }
+      } else if (action.kind === 'clear-sessions' || action.kind === 'new-session' || action.kind === 'inspect-mode') {
+        ui = { kind: action.kind }
+      } else {
+        throw new Error(`模式路由给出了未知的 ui 动作（模型回复：${raw.slice(0, 120)}）`)
+      }
+    }
+    return { selected, reason, ui, hasUi }
   }
-  if (selected === undefined) {
+
+  let text = await call([systemMessage(system), userMessage(content)])
+  let routed = parseRoute(text)
+  if (!routed.hasUi) {
+    // 模型漏了 ui 字段：只修一次，不把“没给动作”当成“没有动作”。
+    text = await call([
+      systemMessage(system),
+      userMessage(content),
+      assistantMessage(text),
+      userMessage('上一条输出缺少 ui 字段。严格按固定 schema 重写一次：有界面动作就给 ui；没有就写 "ui": null。不要解释，只输出一行 JSON。'),
+    ])
+    routed = parseRoute(text)
+  }
+  if (!routed.hasUi) {
+    throw new Error(`模式路由没有给出 ui 字段（模型回复：${text.slice(0, 120)}）`)
+  }
+  if (routed.ui !== undefined) {
+    return { mode: routed.selected ?? 'chat', ...(routed.reason === undefined ? {} : { reason: routed.reason }), ui: routed.ui }
+  }
+  if (routed.selected === undefined) {
     throw new Error(`模式路由没有给出已知模式（模型回复：${text.slice(0, 120)}）`)
   }
   return {
-    mode: selected,
-    ...(reason === undefined ? {} : { reason }),
-    ...(ui === undefined ? {} : { ui }),
+    mode: routed.selected,
+    ...(routed.reason === undefined ? {} : { reason: routed.reason }),
   }
 }
 
