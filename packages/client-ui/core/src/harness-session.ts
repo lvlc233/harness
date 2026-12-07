@@ -354,19 +354,24 @@ export class LiveRunReducer {
         ? [...event.attachments]
         : undefined
       if (item !== undefined) {
-        item.tool.status = event.isError ? 'error' : 'done'
+        // 取消不是失败：loop 用固定前缀写出取消结果，这里照它标成「已停止」，
+        // 不把用户主动停止显示成工具报错。
+        const cancelled = event.content.startsWith('tool execution cancelled:')
+        item.tool.status = cancelled ? 'stopped' : event.isError ? 'error' : 'done'
         item.tool.output = event.content
         item.tool.endedAt = at
-        if (event.isError) item.tool.meta = '失败'
+        if (cancelled) item.tool.meta = '已停止'
+        else if (event.isError) item.tool.meta = '失败'
         // 工具返回的图片：卡片里渲染缩略图；没有附件时形状与以前一致。
         if (attachments !== undefined) item.tool.attachments = attachments
       } else {
         // 没有对应的发起事件时仍把结果显示出来，不丢内容。
+        const cancelled = event.content.startsWith('tool execution cancelled:')
         const tool: ToolRun = {
           id: event.callId,
           kind: 'mcp',
           label: '工具结果',
-          status: event.isError ? 'error' : 'done',
+          status: cancelled ? 'stopped' : event.isError ? 'error' : 'done',
           startedAt: at,
           endedAt: at,
           output: event.content,
