@@ -14,8 +14,6 @@ import type {
 } from './types'
 import { attachmentsFromBlocks } from './attachments'
 
-export const CONTEXT_WINDOW = 128000
-
 const toolKinds: Record<string, ToolKind> = {
   list: 'read',
   stat: 'read',
@@ -553,7 +551,7 @@ export type ChainSession = {
   model: string
   tokens: { input: number; output: number }
   contextUsed: number
-  contextWindow: number
+  contextWindow?: number
   createdAt: number
   updatedAt: number
   lastEvent: string
@@ -610,7 +608,6 @@ export function sessionFromChain(chain: RunView[]): ChainSession | null {
     model: latest.model || ordered[0].model,
     tokens,
     contextUsed,
-    contextWindow: CONTEXT_WINDOW,
     createdAt: ordered[0].createdAt,
     updatedAt: latest.updatedAt,
     lastEvent: statusLabel(latest.status),

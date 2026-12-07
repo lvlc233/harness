@@ -58,7 +58,6 @@ import {
   type Workspace,
 } from './harness-runtime'
 import {
-  CONTEXT_WINDOW,
   activityFromItems,
   displayModelName,
   lastEventOf,
@@ -464,9 +463,6 @@ export function modelsFromCatalog(
       id: entry.model,
       name: displayModelName(entry.model),
       provider: entry.provider ?? '',
-      context: CONTEXT_WINDOW,
-      priceIn: 0,
-      priceOut: 0,
       enabled: true,
       isDefault: entry === catalog.default,
     })
@@ -478,9 +474,7 @@ export function modelsFromCatalog(
       id,
       name: entry.name,
       provider: entry.provider,
-      context: entry.contextWindow ?? CONTEXT_WINDOW,
-      priceIn: 0,
-      priceOut: 0,
+      ...(entry.contextWindow === undefined ? {} : { context: entry.contextWindow }),
       enabled: true,
     })
   }
@@ -1179,7 +1173,6 @@ export const useUIStore = create<UIState>()((set, get) => {
             ...(summary.mode === undefined ? {} : { mode: summary.mode }),
             tokens: { input: 0, output: 0 },
             contextUsed: 0,
-            contextWindow: CONTEXT_WINDOW,
             lastEvent: '尚无运行',
             runChain: [],
           })
@@ -1668,7 +1661,6 @@ export const useUIStore = create<UIState>()((set, get) => {
               ...(sessionMode === '' ? {} : { mode: sessionMode }),
               tokens: { input: 0, output: 0 },
               contextUsed: 0,
-              contextWindow: CONTEXT_WINDOW,
               lastEvent: '正在分析请求',
               runStartedAt: Date.now(),
               runChain: [],
@@ -2011,7 +2003,7 @@ export const useUIStore = create<UIState>()((set, get) => {
       const previous = { model: session.model, contextWindow: session.contextWindow }
       patchSession(activeSessionId, {
         model: modelId,
-        contextWindow: model.context ?? session.contextWindow,
+        ...(model.context === undefined ? {} : { contextWindow: model.context }),
       })
       // 后端从下一次模型请求生效；失败时回滚本地显示并报出真实原因。
       void selectHarnessModel(session.id, {

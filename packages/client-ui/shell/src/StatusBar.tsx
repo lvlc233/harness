@@ -35,7 +35,9 @@ export function StatusBar({ projection }: { projection: WorkbenchProjection }) {
     : service.status === 'offline'
       ? service.error || '本地 Harness 服务未启动或无法访问。'
       : '正在检查本地 Harness 服务。'
-  const contextPercent = session ? Math.round((session.contextUsed / session.contextWindow) * 100) : 0
+  const contextPercent = session?.contextWindow === undefined
+    ? undefined
+    : Math.round((session.contextUsed / session.contextWindow) * 100)
   const tokens = session ? session.tokens.input + session.tokens.output : 0
 
   return (
@@ -78,7 +80,7 @@ export function StatusBar({ projection }: { projection: WorkbenchProjection }) {
       <button
         type="button"
         className="status-seg status-hide-sm"
-        title={model ? `${model.provider} · ${compactNumber(model.context)} 上下文` : '模型'}
+        title={model ? `${model.provider}${model.context === undefined ? '' : ` · ${compactNumber(model.context)} 上下文`}` : '模型'}
         onClick={() => setSettingsOpen(true, 'models')}
       >
         <Cpu size={10} />
@@ -94,7 +96,7 @@ export function StatusBar({ projection }: { projection: WorkbenchProjection }) {
             setInspectorTab('context')
           }}
         >
-          ctx <b>{contextPercent}%</b>
+          ctx <b>{contextPercent === undefined ? '未知' : `${contextPercent}%`}</b>
         </button>
       )}
 

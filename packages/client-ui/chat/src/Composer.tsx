@@ -718,7 +718,10 @@ export function Composer({
                         <span className="model-text">
                           <span className="model-name">{entry.name}</span>
                           <span className="model-meta mono">
-                            {compactNumber(entry.context)} ctx · ${entry.priceIn}/${entry.priceOut}
+                            {entry.context === undefined ? 'ctx 未知' : `${compactNumber(entry.context)} ctx`}
+                            {entry.priceIn === undefined || entry.priceOut === undefined
+                              ? ''
+                              : ` · $${entry.priceIn}/${entry.priceOut}`}
                           </span>
                         </span>
                         {entry.id === model?.id ? (

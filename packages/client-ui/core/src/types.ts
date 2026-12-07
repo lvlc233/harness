@@ -298,7 +298,7 @@ export interface Session {
   planning?: boolean
   tokens: { input: number; output: number }
   contextUsed: number
-  contextWindow: number
+  contextWindow?: number
   checkpoint?: string
   lastEvent?: string
   runStartedAt?: number
@@ -445,9 +445,9 @@ export interface ModelInfo {
   id: string
   name: string
   provider: string
-  context: number
-  priceIn: number
-  priceOut: number
+  context?: number
+  priceIn?: number
+  priceOut?: number
   enabled: boolean
   isDefault?: boolean
   latency?: string

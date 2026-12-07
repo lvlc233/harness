@@ -413,7 +413,7 @@ function ModelsSection() {
                   {model.isDefault && <span className="chip" data-tone="accent" style={{ height: 16 }}>默认</span>}
                 </div>
                 <div className="model-info-meta">
-                  <span className="mono">{compactNumber(model.context)} ctx</span>
+                  <span className="mono">{model.context === undefined ? 'ctx 未知' : `${compactNumber(model.context)} ctx`}</span>
                 </div>
               </div>
             </div>

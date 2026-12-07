@@ -134,7 +134,7 @@ export function SettingsSurface(_props: SurfaceRenderProps) {
                     <span className="sf-row-meta">
                       <span className="sf-mono">{model.id}</span>
                       <span className="sf-meta-text">{model.provider === '' ? 'provider 未知' : model.provider}</span>
-                      <span className="sf-meta-text">上下文 {formatTokens(model.context)}</span>
+                      <span className="sf-meta-text">{model.context === undefined ? '上下文未知' : `上下文 ${formatTokens(model.context)}`}</span>
                     </span>
                   </span>
                   {model.isDefault === true ? <Chip tone="accent">默认</Chip> : null}

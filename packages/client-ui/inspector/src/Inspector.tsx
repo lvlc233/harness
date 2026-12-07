@@ -1275,22 +1275,30 @@ function SubagentsTab() {
 function ContextTab({ session }: { session: Session }) {
   const setSettingsOpen = useUIStore((state) => state.setSettingsOpen)
   const segments = useMemo(() => contextSegmentsFor(session), [session])
-  const percent = Math.min(100, Math.round((session.contextUsed / session.contextWindow) * 100))
-  const remaining = session.contextWindow - session.contextUsed
+  const percent = session.contextWindow === undefined
+    ? 0
+    : Math.min(100, Math.round((session.contextUsed / session.contextWindow) * 100))
+  const remaining = session.contextWindow === undefined
+    ? undefined
+    : session.contextWindow - session.contextUsed
 
   return (
     <div className="inspector-scroll">
       <div className="context-hero">
         <div className="context-ring" style={{ background: `conic-gradient(var(--accent) ${percent}%, var(--bg-active) 0)` }}>
           <div className="context-ring-inner">
-            <b>{percent}%</b>
-            <span>已用</span>
+            <b>{session.contextWindow === undefined ? '未知' : `${percent}%`}</b>
+            <span>{session.contextWindow === undefined ? '上下文窗口' : '已用'}</span>
           </div>
         </div>
         <div className="context-numbers">
           <div className="context-big mono">{formatTokens(session.contextUsed)}</div>
-          <div className="context-sub mono">/ {formatTokens(session.contextWindow)} tokens</div>
-          <div className="context-remain">剩余 {formatTokens(remaining)}</div>
+          <div className="context-sub mono">
+            {session.contextWindow === undefined ? '/ 未知 tokens' : `/ ${formatTokens(session.contextWindow)} tokens`}
+          </div>
+          <div className="context-remain">
+            {remaining === undefined ? '宿主未报告上下文窗口' : `剩余 ${formatTokens(remaining)}`}
+          </div>
           <div className="context-round mono">
             本轮输入 / 输出 {compactNumber(session.tokens.input + session.tokens.output)} tok
           </div>
