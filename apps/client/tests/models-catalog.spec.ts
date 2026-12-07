@@ -46,6 +46,10 @@ test('/api/models 的 providers 展开进 models 且按 id 去重', () => {
   // default/primaryRoutes 的现有行为：default 排第一，且只有它带 isDefault。
   assert.equal(models[0].isDefault, true)
   assert.equal(models.filter((model) => model.isDefault).length, 1)
+  // 宿主没报告上下文窗口/价格时保持未知，不用 128000/$0 冒充。
+  assert.equal(models[0].context, undefined)
+  assert.equal(models[0].priceIn, undefined)
+  assert.equal(models[0].priceOut, undefined)
 
   // providers 里新增的模型带 provider 身份、provider label + model label 的展示名与上下文档位。
   const reasoner = models.find((model) => model.id === 'deepseek-reasoner')
