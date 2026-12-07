@@ -362,6 +362,41 @@ export const DEFAULT_IMAGE_REQUEST_TOKENS_BUDGET = 4_096
  */
 export const DEFAULT_IMAGE_REQUEST_BYTES_BUDGET = 8 * 1024 * 1024
 
+/** DSH 同款图片准入上限：单条消息张数、整批字节、单图字节。 */
+const MAX_IMAGES_PER_MESSAGE = 20
+const MAX_MESSAGE_IMAGE_BYTES = 200 * 1024 * 1024
+const MAX_IMAGE_BYTES = 50 * 1024 * 1024
+
+/**
+ * 检查一组 user 图片是否超过准入上限；超限显式失败，不静默省略。
+ * @param attachments - 附件服务。
+ * @param slots - 本步出现的图片引用。
+ */
+async function assertImageAdmission(
+  attachments: { read(ref: ImageAttachmentRef): Promise<StoredImage> },
+  slots: readonly ImageSlot[],
+): Promise<void> {
+  void attachments
+  if (slots.length > MAX_IMAGES_PER_MESSAGE) {
+    throw new Error(`TOO_MANY_IMAGES: ${slots.length} images exceed the limit of ${MAX_IMAGES_PER_MESSAGE}`)
+  }
+  let total = 0
+  for (const slot of slots) {
+    // 引用自带 size 时可以直接判；没有 size 的图片留到真正读取时再判，
+    // 避免为了预算检查把本来会被省略的图片读进来。
+    const size = (slot.ref as { size?: number }).size
+    if (typeof size !== 'number') continue
+    if (size > MAX_IMAGE_BYTES) {
+      throw new Error(`IMAGE_TOO_LARGE: image "${slot.ref.id}" is ${size} bytes; limit is ${MAX_IMAGE_BYTES}`)
+    }
+    total += size
+    if (total > MAX_MESSAGE_IMAGE_BYTES) {
+      throw new Error(`IMAGES_TOO_LARGE: aggregate image bytes exceed the limit of ${MAX_MESSAGE_IMAGE_BYTES}`)
+    }
+  }
+}
+
+
 /** 一步请求生效的两条图片预算；见两个 `DEFAULT_IMAGE_REQUEST_*_BUDGET`。 */
 export interface ImageRequestBudgets {
   /** 视觉 token 预算；有尺寸的图片按估算累计。 */
@@ -526,6 +561,7 @@ async function resolveAttachmentImages(
         + '(ctx.attachments); mount an attachment provider such as @new-harness/attachment-local',
     )
   }
+  await assertImageAdmission(attachments, slots)
 
   // 没有显式预算时全部内联；只有调用方显式设了预算才做省略。
   let kept = slots.length

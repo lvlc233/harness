@@ -1362,6 +1362,31 @@ test('30b) 没有显式图片预算时全部内联，不按默认上限静默省
   assert.equal(message.content.every((block) => block.type === 'image'), true)
 })
 
+test('30c) 单条消息超过 20 张图片时显式拒绝，不静默省略', async () => {
+  const app = await boot()
+  const record = app.ctx.records.get(app.recordId)
+  assert.ok(record)
+  new CountingAttachments(app.ctx)
+  const refs = Array.from({ length: 21 }, () => imageRef(4))
+  record.append('user/message', {
+    content: '太多图',
+    blocks: refs.map((ref) => ({ type: 'image' as const, attachment: ref })),
+  })
+
+  await assert.rejects(
+    () => buildRequest({
+      ctx: app.ctx,
+      agentId: brandString<AgentId>('agent-1'),
+      record,
+      binding: binding(app.recordId),
+      injected: [],
+      scope: createScope(app.ctx, 'agent-1'),
+      signal: new AbortController().signal,
+    }),
+    /TOO_MANY_IMAGES/,
+  )
+})
+
 test('31) 超预算：从最后一张开始省略到预算内，只省略必要张数、占位形状固定', async () => {
   const app = await boot()
   const record = app.ctx.records.get(app.recordId)
