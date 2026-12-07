@@ -99,11 +99,6 @@ export interface LoopBinding {
    * `stop` 没有默认层、写了才生效，因此这里保持为空就是“全部走默认”。
    */
   readonly controls?: LlmCallControls
-  /**
-   * 一轮里允许的最大 step 数；省略时不设上限，由模型与工具循环决定这一轮何时
-   * 结束。给出时必须是正整数，超限以失败收尾。
-   */
-  readonly maxSteps?: number
   /** 同一步内工具调用的并发上限；缺省由 tools 服务决定。 */
   readonly maxParallelToolCalls?: number
   /**

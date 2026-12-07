@@ -536,37 +536,7 @@ test('15) 工具失败写成 isError 文本，回合继续', async () => {
   await handle.dispose()
 })
 
-test('16) maxSteps 超限时以 agent/error 收场，不无限循环', async () => {
-  const app = await boot()
-  app.ctx.tools.declare({
-    name: 'loop',
-    description: 'loop',
-    parameters: { type: 'object' },
-    execute() {
-      return { content: 'again' }
-    },
-  })
-  const round = (id: string): Step[] => [
-    { type: 'tool-call', callId: id, name: 'loop', arguments: '{}' },
-    { type: 'done', finishReason: 'tool-calls' },
-  ]
-  installLlm(app.ctx, [round('c1'), round('c2'), round('c3')])
-  const handle = await app.ctx.agents.create({
-    driver: { ...binding(app.recordId), maxSteps: 2 },
-  })
-
-  handle.send({ content: '死循环' })
-  await assert.rejects(handle.whenIdle(), /exceeded maxSteps/)
-
-  assert.ok(app.errors.some((error) => /exceeded maxSteps/.test(error)))
-  assert.deepEqual(
-    turnLog(app).filter((entry) => entry.startsWith('tool/result:')),
-    ['tool/result:again', 'tool/result:again'],
-  )
-  await handle.dispose()
-})
-
-test('16b) 未给 maxSteps 时不按旧默认 8 截断，长工具循环跑到模型结束', async () => {
+test('16) 长工具循环跑到模型结束，没有 step 上限', async () => {
   const app = await boot()
   app.ctx.tools.declare({
     name: 'loop',
@@ -1823,7 +1793,6 @@ test('42) 压缩器未改写时不写 compacted：10 步工具轮的快照总字
   const handle = await app.ctx.agents.create({
     driver: {
       ...binding(app.recordId),
-      maxSteps: 10,
       // 内建压缩器在预算内原样返回入参；这里用同一个契约模拟默认配置。
       compact: (messages: readonly LlmMessage[]) => messages,
     },

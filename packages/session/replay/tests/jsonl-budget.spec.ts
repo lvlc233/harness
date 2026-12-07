@@ -124,7 +124,6 @@ test('10 步工具轮：request/snapshot 总字节 <= 4096', async () => {
       record: app.recordId,
       route: { provider: ROUTE.provider, model: ROUTE.model },
       mode: REACT_MODE,
-      maxSteps: 10,
       // 默认配置的压缩器在预算内原样返回入参；用同一契约模拟。
       compact: (messages: readonly LlmMessage[]) => messages,
     }

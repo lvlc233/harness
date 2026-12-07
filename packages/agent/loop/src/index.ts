@@ -327,10 +327,9 @@ function readBinding(payload: unknown): ResolvedBinding {
   if (payload === null || typeof payload !== 'object') {
     throw new Error('agent loop driver payload must be an object with { record, route }')
   }
-  const { record, route, maxSteps, maxParallelToolCalls, compact, toolFilter, systemPrompt, controls, imageBytesBudget, imageTokenBudget, selection, budget, mode } = payload as {
+  const { record, route, maxParallelToolCalls, compact, toolFilter, systemPrompt, controls, imageBytesBudget, imageTokenBudget, selection, budget, mode } = payload as {
     record?: unknown
     route?: unknown
-    maxSteps?: unknown
     maxParallelToolCalls?: unknown
     compact?: unknown
     toolFilter?: unknown
@@ -356,9 +355,6 @@ function readBinding(payload: unknown): ResolvedBinding {
     || model.trim() === ''
   ) {
     throw new Error('agent loop binding.route must contain non-empty provider and model strings')
-  }
-  if (maxSteps !== undefined && (!Number.isInteger(maxSteps) || (maxSteps as number) <= 0)) {
-    throw new Error('agent loop binding.maxSteps must be a positive integer')
   }
   if (
     maxParallelToolCalls !== undefined
@@ -397,7 +393,6 @@ function readBinding(payload: unknown): ResolvedBinding {
     ...(parsedSelection === undefined ? {} : { selection: parsedSelection }),
     ...(parsedControls === undefined ? {} : { controls: parsedControls }),
     ...(parsedBudget === undefined ? {} : { budget: parsedBudget }),
-    ...(maxSteps === undefined ? {} : { maxSteps: maxSteps as number }),
     ...(maxParallelToolCalls === undefined
       ? {}
       : { maxParallelToolCalls: maxParallelToolCalls as number }),
@@ -589,12 +584,12 @@ class LoopDriver implements AgentDriver {
    *
    * 组织方式只有三种：`single` 恰好一次推理、不声明工具面；`tool-loop` 反复
    * 推理/执行工具直到模型不再请求工具；`sequence` 按阶段顺序组合前两者。所有
-   * 阶段共用同一个 `maxSteps` 预算与同一份 record，steering 注入的下一 step
-   * 请求同样对所有组织方式生效。
+   * 阶段共用同一份 record，steering 注入的下一 step 请求同样对所有组织方式生效。
+   * 没有 step 上限：这一轮一直推进，直到模型停止请求工具、被取消或失败。
    * @param agent - 只读的 agent 视图，作为上下文身份。
    * @param host - 取注入内容与上报状态。
    * @param record - 绑定的 record。
-   * @param binding - 模型路由、显式生成参数、模式与步数/并发策略。
+   * @param binding - 模型路由、显式生成参数、模式与并发策略。
    * @param entry - 本轮的用户输入。
    */
   async #turn(
@@ -623,13 +618,8 @@ class LoopDriver implements AgentDriver {
       ...(entry.blocks === undefined ? {} : { blocks: entry.blocks }),
       ...(entry.source === undefined ? {} : { source: entry.source }),
     })
-    const maxSteps = binding.maxSteps
-    /** 领一个 step 号；显式设了上限且超出时把这一轮按失败收尾并抛错。 */
+    /** 领下一个 step 号；只记账，不设上限。 */
     const nextStep = (): number => {
-      if (maxSteps !== undefined && this.#turnSteps >= maxSteps) {
-        this.#finishTurn(record, 'failed')
-        throw new Error(`agent loop exceeded maxSteps (${maxSteps}) without finishing the turn`)
-      }
       this.#turnSteps += 1
       return this.#turnSteps
     }
