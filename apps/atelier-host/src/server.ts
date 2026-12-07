@@ -5,6 +5,7 @@
  * apps/web 或旧 client-ui；静态产物来自 apps/atelier/dist。
  */
 import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
 import { readFile, stat, unlink } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
 import { createHarness, type Harness } from '@new-harness/base'
@@ -14,7 +15,7 @@ import {
 } from '@new-harness/host-api'
 import { guardRequest } from './guard.ts'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
-import { createCapabilityRuntime, type LoadedCapability } from '@new-harness/capability-runtime'
+import { ActivationStore, createCapabilityRuntime, type LoadedCapability } from '@new-harness/capability-runtime'
 
 /** host 选项。 */
 export interface AtelierHostOptions {
@@ -192,6 +193,56 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
     harness: () => harness,
     builtins,
   })
+  const activations = new ActivationStore({ root: join(home, 'capability-activations') })
+
+  /**
+   * 能力在某个会话是否被激活：会话级精确匹配，home/application 作为更宽的范围。
+   * @param capabilityId - 能力 id。
+   * @param sessionId - 当前会话 id。
+   * @returns 是否可用于这个会话。
+   */
+  const isActivated = async (capabilityId: string, sessionId: string): Promise<boolean> => {
+    const live = await activations.list({ capabilityId, status: 'active' })
+    return live.some((record) => (record.scope === 'conversation' && record.target === sessionId)
+      || (record.scope === 'home' && record.target === 'local')
+      || (record.scope === 'application' && record.target === 'application'))
+  }
+
+  /**
+   * 找某动作所属的能力；找不到时 undefined。
+   * @param actionId - 动作 id。
+   * @returns 能力。
+   */
+  const capabilityOfAction = (actionId: string): LoadedCapability | undefined =>
+    capabilities.catalog.find((entry) => entry.manifest.actions.some((action) => action.id === actionId))
+
+  /**
+   * 计算一个已加载能力的内容身份：manifest + server + client 的 sha256。
+   * 内置能力没有目录，用稳定的 builtin 身份，不伪装成内容哈希。
+   * @param entry - 已加载能力。
+   * @returns 内容身份。
+   */
+  const capabilityHash = async (entry: LoadedCapability): Promise<string> => {
+    if (entry.dir === '') return `builtin:${entry.manifest.id}:${entry.manifest.version}`
+    const hasher = createHash('sha256')
+    for (const name of ['manifest.json', 'server.mjs', 'client.mjs']) {
+      const body = await readFile(join(home, 'capabilities', entry.dir, name)).catch(() => undefined)
+      hasher.update(name)
+      if (body !== undefined) hasher.update(body)
+    }
+    return hasher.digest('hex')
+  }
+
+  /**
+   * 按 id 找能力；找不到时给出明确错误。
+   * @param id - 能力 id。
+   * @returns 已加载能力。
+   */
+  const capabilityOf = (id: string): LoadedCapability => {
+    const entry = capabilities.catalog.find((candidate) => candidate.manifest.id === id)
+    if (entry === undefined) throw new Error(`capability "${id}" is not loaded`)
+    return entry
+  }
 
   /** 读 JSON 请求体。 */
   const readJson = async (request: import('node:http').IncomingMessage): Promise<Record<string, unknown>> => {
@@ -250,6 +301,102 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
         })
         return
       }
+      if (url.pathname === '/api/atelier/activations' && request.method === 'GET') {
+        const scope = url.searchParams.get('scope')
+        if (scope !== null && scope !== 'conversation' && scope !== 'home' && scope !== 'application') {
+          sendJson(response, 400, { error: 'scope must be conversation, home or application' })
+          return
+        }
+        const status = url.searchParams.get('status')
+        if (status !== null && status !== 'preview' && status !== 'active' && status !== 'inactive') {
+          sendJson(response, 400, { error: 'status must be preview, active or inactive' })
+          return
+        }
+        const target = url.searchParams.get('target') ?? undefined
+        sendJson(response, 200, {
+          activations: await activations.list({
+            ...(scope === null ? {} : { scope }),
+            ...(status === null ? {} : { status }),
+            ...(target === undefined ? {} : { target }),
+          }),
+        })
+        return
+      }
+      if (url.pathname === '/api/atelier/activations' && request.method === 'POST') {
+        const body = await readJson(request)
+        if (typeof body.capabilityId !== 'string' || body.capabilityId.trim() === '') {
+          sendJson(response, 400, { error: 'capabilityId must be a non-empty string' })
+          return
+        }
+        const scope = body.scope
+        if (scope !== 'conversation' && scope !== 'home' && scope !== 'application') {
+          sendJson(response, 400, { error: 'scope must be conversation, home or application' })
+          return
+        }
+        const target = typeof body.target === 'string' && body.target.trim() !== ''
+          ? body.target.trim()
+          : scope === 'conversation'
+            ? harness.sessionId
+            : scope === 'home'
+              ? 'local'
+              : 'application'
+        const entry = capabilityOf(body.capabilityId.trim())
+        const activationScope = scope as 'conversation' | 'home' | 'application'
+        const input = {
+          capabilityId: entry.manifest.id,
+          packageHash: await capabilityHash(entry),
+          scope: activationScope,
+          target,
+          createdBy: 'user' as const,
+        }
+        const record = body.preview === true
+          ? await activations.preview(input)
+          : await activations.activate(input)
+        sendJson(response, 200, { activation: record })
+        return
+      }
+      if (url.pathname === '/api/atelier/activations/fork' && request.method === 'POST') {
+        const body = await readJson(request)
+        if (typeof body.from !== 'string' || body.from === '' || typeof body.to !== 'string' || body.to === '') {
+          sendJson(response, 400, { error: 'from and to must be non-empty session ids' })
+          return
+        }
+        sendJson(response, 200, { activations: await activations.forkConversation(body.from, body.to) })
+        return
+      }
+      if (url.pathname === '/api/atelier/activations/delete-conversation' && request.method === 'POST') {
+        const body = await readJson(request)
+        if (typeof body.sessionId !== 'string' || body.sessionId === '') {
+          sendJson(response, 400, { error: 'sessionId must be a non-empty string' })
+          return
+        }
+        sendJson(response, 200, { activations: await activations.deleteConversation(body.sessionId) })
+        return
+      }
+      if (url.pathname.startsWith('/api/atelier/activations/') && request.method === 'POST') {
+        const rest = url.pathname.slice('/api/atelier/activations/'.length)
+        const slash = rest.indexOf('/')
+        if (slash === -1) {
+          sendJson(response, 404, { error: 'activation action not found' })
+          return
+        }
+        const id = decodeURIComponent(rest.slice(0, slash))
+        const action = rest.slice(slash + 1)
+        if (id === '') {
+          sendJson(response, 400, { error: 'activation id must be non-empty' })
+          return
+        }
+        if (action === 'promote') {
+          sendJson(response, 200, { activation: await activations.promote(id) })
+          return
+        }
+        if (action === 'remove') {
+          sendJson(response, 200, { activation: await activations.remove(id) })
+          return
+        }
+        sendJson(response, 404, { error: 'activation action not found' })
+        return
+      }
       if (url.pathname === '/api/atelier/intent' && request.method === 'POST') {
         const body = await readJson(request)
         if (typeof body.message !== 'string' || body.message.trim() === '') {
@@ -257,7 +404,24 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
           return
         }
         const context = typeof body.context === 'string' && body.context !== '' ? body.context : undefined
-        sendJson(response, 200, await capabilities.resolve(body.message.trim(), context))
+        const resolved = await capabilities.resolve(body.message.trim(), context)
+        if (resolved.kind === 'act') {
+          const capability = capabilityOfAction(resolved.action)
+          if (capability === undefined || !(await isActivated(capability.manifest.id, harness.sessionId))) {
+            const live = await activations.list({ status: 'active' })
+            const activeIds = new Set(live
+              .filter((record) => (record.scope === 'conversation' && record.target === harness.sessionId)
+                || (record.scope === 'home' && record.target === 'local')
+                || (record.scope === 'application' && record.target === 'application'))
+              .map((record) => record.capabilityId))
+            sendJson(response, 200, {
+              kind: 'unsupported',
+              closest: [...activeIds].slice(0, 2),
+            })
+            return
+          }
+        }
+        sendJson(response, 200, resolved)
         return
       }
       if (url.pathname === '/api/atelier/action' && request.method === 'POST') {
@@ -267,6 +431,15 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
           return
         }
         const args = typeof body.args === 'object' && body.args !== null ? body.args as Record<string, unknown> : {}
+        const capability = capabilityOfAction(body.actionId)
+        if (capability === undefined) {
+          sendJson(response, 404, { error: `action "${body.actionId}" is not loaded` })
+          return
+        }
+        if (!(await isActivated(capability.manifest.id, harness.sessionId))) {
+          sendJson(response, 403, { error: `capability "${capability.manifest.id}" is not active for this session` })
+          return
+        }
         const expectedVersion = typeof body.expectedVersion === 'number' && Number.isInteger(body.expectedVersion)
           ? body.expectedVersion
           : undefined

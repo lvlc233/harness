@@ -9,6 +9,17 @@ import { join } from 'node:path'
 import type { Context } from 'cordis'
 import { systemMessage, userMessage } from '@new-harness/llm'
 
+export { ActivationStore } from './activation.ts'
+export type {
+  ActivationActor,
+  ActivationFilter,
+  ActivationInput,
+  ActivationRecord,
+  ActivationScope,
+  ActivationStatus,
+  ActivationStoreOptions,
+} from './activation.ts'
+
 /** 一个 action 的 manifest 形状。 */
 export interface ActionDescriptor {
   readonly id: string
