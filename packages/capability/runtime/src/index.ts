@@ -151,6 +151,7 @@ function validManifest(manifest: CapabilityManifest): boolean {
     if (manifest.state.scope !== 'global' && manifest.state.scope !== 'session') return false
     if (typeof manifest.state.onUninstall !== 'string') return false
     if (manifest.state.scope === 'session' && manifest.state.onSessionDelete === undefined) return false
+    if (!manifest.permissions.includes(`state:${manifest.state.scope}`)) return false
   }
   const actionIds = new Set(manifest.actions.map((action) => action.id))
   for (const action of manifest.actions) {
@@ -326,6 +327,25 @@ async function resolveIntent(
   return { kind: 'unsupported', closest: actions.slice(0, 2).map((entry) => entry.id) }
 }
 
+/** 校验 action 参数的最小子集；返回错误文本或 undefined。 */
+function validateArgs(action: ActionDescriptor, args: Record<string, unknown>): string | undefined {
+  const properties = action.input.properties as Record<string, { type?: string }>
+  for (const key of Object.keys(args)) {
+    if (properties[key] === undefined) return `未知参数 ${key}`
+  }
+  for (const key of action.input.required ?? []) {
+    const value = args[key]
+    if (value === undefined) return `缺少参数 ${key}`
+    const type = properties[key]?.type
+    if (type === 'string' && (typeof value !== 'string' || value.trim() === '')) return `参数 ${key} 必须是非空字符串`
+    if (type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) return `参数 ${key} 必须是数字`
+    if (type === 'boolean' && typeof value !== 'boolean') return `参数 ${key} 必须是布尔值`
+    if (type === 'array' && !Array.isArray(value)) return `参数 ${key} 必须是数组`
+    if (type === 'object' && (typeof value !== 'object' || value === null || Array.isArray(value))) return `参数 ${key} 必须是对象`
+  }
+  return undefined
+}
+
 /**
  * 创建 capability runtime。
  * @param options - root/stateRoot/harness。
@@ -345,7 +365,8 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
     readonly expiresAt: number
   }>()
 
-  const execute = async (
+  const locks = new Map<string, Promise<unknown>>()
+  const executeUnlocked = async (
     capability: LoadedCapability,
     action: ActionDescriptor,
     args: Record<string, unknown>,
@@ -354,6 +375,12 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
     expectedVersion?: number,
   ): Promise<ActionReceipt> => {
     const scope = capability.manifest.state?.scope ?? 'global'
+    if (action.preconditions?.some((precondition) => precondition.kind === 'idle')) {
+      const phase = (options.harness() as { agent?: { agent?: { phase?: string } } }).agent?.agent?.phase
+      if (phase !== 'idle') {
+        return { status: 'failed', error: { code: 'not-idle', message: '当前会话还在运行，先等它结束' } }
+      }
+    }
     const current = await store.read(capability.manifest.id, scope, sessionId)
     if (expectedVersion !== undefined && current.version !== expectedVersion) {
       return { status: 'failed', error: { code: 'conflict', message: '状态已被更新，请刷新后重试' } }
@@ -399,6 +426,27 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
     }
   }
 
+  /**
+   * 同一能力、同一 scope、同一会话串行执行；expectedVersion 检查与写入不会被并发穿插。
+   */
+  const execute = async (
+    capability: LoadedCapability,
+    action: ActionDescriptor,
+    args: Record<string, unknown>,
+    principal: string,
+    sessionId: string,
+    expectedVersion?: number,
+  ): Promise<ActionReceipt> => {
+    const key = `${capability.manifest.id}:${capability.manifest.state?.scope ?? 'global'}:${sessionId}`
+    const previous = locks.get(key) ?? Promise.resolve()
+    const next = previous.then(
+      () => executeUnlocked(capability, action, args, principal, sessionId, expectedVersion),
+      () => executeUnlocked(capability, action, args, principal, sessionId, expectedVersion),
+    )
+    locks.set(key, next.catch(() => undefined))
+    return await next
+  }
+
   return {
     catalog: capabilities,
     resolve: (message, context) => resolveIntent(options.harness, capabilities, message, context),
@@ -411,10 +459,9 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
       if (!action.authority.includes(principal)) {
         return { status: 'denied', error: { code: 'unauthorized', message: '这个动作不能由当前主体执行' } }
       }
-      for (const key of action.input.required ?? []) {
-        if (typeof args[key] !== 'string' || (args[key] as string).trim() === '') {
-          return { status: 'failed', error: { code: 'invalid-args', message: `缺少参数 ${key}` } }
-        }
+      const validation = validateArgs(action, args)
+      if (validation !== undefined) {
+        return { status: 'failed', error: { code: 'invalid-args', message: validation } }
       }
       if (action.confirmation !== 'none') {
         const token = crypto.randomUUID()

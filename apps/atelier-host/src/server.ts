@@ -11,10 +11,8 @@ import { createHarness, type Harness } from '@new-harness/base'
 import {
   createApprovalBroker,
   createHarnessApi,
-  isLoopbackHostHeader,
-  isSameOriginRequest,
-  isStateChangingMethod,
 } from '@new-harness/host-api'
+import { guardRequest } from './guard.ts'
 import { listSessions } from '@new-harness/session-persistence-jsonl'
 import { createCapabilityRuntime, type LoadedCapability } from '@new-harness/capability-runtime'
 
@@ -234,17 +232,9 @@ export async function startAtelierHost(options: AtelierHostOptions = {}): Promis
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1')
     try {
-      // loopback 部署的 Host allowlist：挡 DNS rebinding；浏览器跨站写再挡 Origin。
-      if (!isLoopbackHostHeader(request.headers.host)) {
-        sendJson(response, 403, { error: 'forbidden host' })
-        return
-      }
-      if (isStateChangingMethod(request.method) && !isSameOriginRequest(request)) {
-        sendJson(response, 403, { error: 'cross-site request rejected' })
-        return
-      }
-      if (isStateChangingMethod(request.method) && request.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
-        sendJson(response, 415, { error: 'content-type must be application/json' })
+      const guarded = guardRequest(request)
+      if (!guarded.ok) {
+        sendJson(response, guarded.status, { error: guarded.error })
         return
       }
       if (url.pathname === '/api/atelier/catalog') {

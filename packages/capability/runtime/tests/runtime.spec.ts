@@ -154,3 +154,27 @@ test('unknown action and unauthorized principal fail explicitly', async () => {
     await rm(stateRoot, { recursive: true, force: true })
   }
 })
+
+test('concurrent expectedVersion calls serialize and only one wins', async () => {
+  const root = await makeRoot()
+  const stateRoot = await mkdtemp(join(tmpdir(), 'capability-state-'))
+  try {
+    await makeCapability(root, 'test', addManifest('acme.test'), serverSource)
+    const runtime = await createCapabilityRuntime({
+      root,
+      stateRoot,
+      harness: () => ({ ctx: {}, sessionId: 's1', modelSelection: { provider: 'p', model: 'm' } }) as never,
+    })
+    const [left, right] = await Promise.all([
+      runtime.invoke('acme.test.add', { text: 'one' }, 'user', 's1', 0),
+      runtime.invoke('acme.test.add', { text: 'two' }, 'user', 's1', 0),
+    ])
+    const statuses = [left.status, right.status].sort()
+    assert.deepEqual(statuses, ['done', 'failed'])
+    assert.equal([left, right].find((entry) => entry.status === 'done')?.stateVersion, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(stateRoot, { recursive: true, force: true })
+  }
+})
+
