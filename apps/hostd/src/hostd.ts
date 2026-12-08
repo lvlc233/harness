@@ -24,6 +24,7 @@ import type { AgentMode } from '@new-harness/mode'
 import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
 import type { ResolvedProfile } from '@new-harness/profile'
+import { SelfModifyTool } from '@new-harness/tool-self-modify'
 import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod } from '@new-harness/host-api'
 import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabilityRuntime, createGestureStore, foldCapabilityEvents, loadCapabilities, publishCapabilityDaemon, unpublishCapabilityDaemon } from '@new-harness/capability-runtime'
 import type { CapabilityRuntime, GestureStore } from '@new-harness/capability-runtime'
@@ -1229,6 +1230,15 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       reviewPlan,
     })
     for (const warning of harness.composeWarnings) process.stderr.write(`profile: ${warning}\n`)
+    if (process.env.HARNESS_SUPERVISOR_URL !== undefined && process.env.HARNESS_SUPERVISOR_URL !== '') {
+      // 只有 supervisor 托管的 hostd 才向模型声明 self_modify；独立 hostd 没有
+      // 控制面，不挂这个入口。挂载失败要可见，不静默吞掉。
+      try {
+        new SelfModifyTool(harness.ctx)
+      } catch (error) {
+        process.stderr.write(`self_modify: failed to mount: ${error instanceof Error ? error.message : String(error)}\n`)
+      }
+    }
     sessionId = harness.sessionId
     return harness
   }

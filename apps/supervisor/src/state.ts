@@ -31,6 +31,11 @@ export type SupervisorErrorCode =
   | 'candidate-unhealthy'
   | 'candidate-identity-changed'
   | 'shell-candidate-invalid'
+  | 'self-modify-failed'
+  | 'self-modify-timeout'
+  | 'self-modify-no-change'
+  | 'self-modify-mixed-change'
+  | 'self-modify-unsupported-change'
   | 'schema-mismatch'
   | 'home-busy'
   | 'freeze-failed'
@@ -96,7 +101,7 @@ export interface JournalEntry {
   /** 发生时间（毫秒）。 */
   readonly at: number
   /** 动作。 */
-  readonly action: 'bootstrap' | 'boot' | 'fallback' | 'rollback' | 'hostd-exit' | 'candidate' | 'cancel' | 'keep' | 'discard' | 'build'
+  readonly action: 'bootstrap' | 'boot' | 'fallback' | 'rollback' | 'hostd-exit' | 'candidate' | 'cancel' | 'keep' | 'discard' | 'build' | 'self-modify'
   /** 结果。 */
   readonly outcome: 'switched' | 'failed'
   /** 换下的 release id；首启与无来源时省略。 */
@@ -267,7 +272,7 @@ export async function readSupervisorState(home: string): Promise<SupervisorState
   if (!Array.isArray(rawJournal)) {
     throw new SupervisorError('state-invalid', 'state.json.journal must be an array')
   }
-  const actions = ['bootstrap', 'boot', 'fallback', 'rollback', 'hostd-exit', 'candidate', 'cancel', 'keep', 'discard', 'build']
+  const actions = ['bootstrap', 'boot', 'fallback', 'rollback', 'hostd-exit', 'candidate', 'cancel', 'keep', 'discard', 'build', 'self-modify']
   const journal: JournalEntry[] = rawJournal.map((entry, index) => {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
       throw new SupervisorError('state-invalid', `state.json.journal[${index}] must be an object`)

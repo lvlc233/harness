@@ -24,7 +24,8 @@
     "@new-harness/session-projection": "*",
     "@new-harness/session-query": "*",
     "@new-harness/session-trace": "*",
-    "@new-harness/subagent-local": "*"
+    "@new-harness/subagent-local": "*",
+    "@new-harness/tool-self-modify": "*"
   },
   "devDependencies": {
     "@new-harness/llm": "*"

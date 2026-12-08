@@ -17,9 +17,10 @@
  * @module @new-harness/supervisor
  */
 
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { promisify } from 'node:util'
 import { copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createServer } from 'node:http'
@@ -33,7 +34,7 @@ import type { ReleaseRef, ReleaseRootScan } from './release.ts'
 import { startPreviewShell } from './preview-shell.ts'
 import type { PreviewShell } from './preview-shell.ts'
 import { createWorktree, listWorktrees, removeWorktree, WorktreeError } from './worktree.ts'
-import { buildShellArtifact, buildWorldArtifact, BuildError, defaultBuildCommand, DEFAULT_BUILD_OUTPUT, DEFAULT_BUILD_TIMEOUT_MS } from './build.ts'
+import { buildShellArtifact, buildWorldArtifact, BuildError, defaultBuildCommand, DEFAULT_BUILD_OUTPUT, DEFAULT_BUILD_TIMEOUT_MS, runChildProcess } from './build.ts'
 import type { BuildArtifactResult } from './build.ts'
 import { readReleaseIdentity } from '../../../packages/release/src/index.ts'
 
@@ -94,6 +95,10 @@ export interface SupervisorOptions {
   readonly buildCommand?: readonly string[]
   /** world 构建前检查命令 argv；缺省用稳定 tsx 装载 hostd 入口。 */
   readonly hostdCheckCommand?: readonly string[]
+  /** 子 agent 命令模板；缺省用 apps/cli run --cwd {{worktree}} --sandbox windows-low。 */
+  readonly selfModifyCommand?: readonly string[]
+  /** 子 agent + 构建的超时（毫秒）；缺省 20 分钟。 */
+  readonly selfModifyTimeoutMs?: number
   /** 构建产物目录（相对 worktree）；缺省 apps/studio/dist。 */
   readonly buildOutput?: string
   /** 构建超时（毫秒）；缺省 180 秒。 */
@@ -191,6 +196,13 @@ export interface Supervisor {
   createShellCandidate(request: CandidateRequest): Promise<CandidateRef>
   /** 从候选 worktree 构建 artifact；kind 缺省 shell。 */
   buildFromWorktree(selector: string, kind?: 'shell' | 'world'): Promise<BuildArtifactResult>
+  /** agent 自动自我修改：worktree → 子 agent → build → candidate。 */
+  selfModify(request: { readonly instruction: string; readonly label?: string }): Promise<{
+    worktree: { id: string; branch: string; path: string }
+    kind: 'shell' | 'world'
+    build: BuildArtifactResult
+    candidate: CandidateRef
+  }>
   /** 保留候选：切到候选整对并启动新 current。 */
   keepCandidate(): Promise<{ readonly current: WorldRef; readonly previous: WorldRef | null }>
   /** 取消候选：停候选、删候选 home、解冻 live。 */
@@ -364,6 +376,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     ...process.env,
     HARNESS_SUPERVISOR: '1',
     HARNESS_HOME_ID: state.homeId,
+    HARNESS_SUPERVISOR_URL: controlUrl,
     ...options.env,
   }
   let runtime: HostdRuntime | null = null
@@ -821,6 +834,14 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
    * @returns HTTP 状态与错误体。
    */
   const errorPayload = (error: unknown): { status: number; body: unknown } => {
+    if (error instanceof SupervisorError
+      && (error.code === 'self-modify-failed' || error.code === 'self-modify-no-change'
+        || error.code === 'self-modify-mixed-change' || error.code === 'self-modify-unsupported-change')) {
+      return { status: 500, body: { error: { code: error.code, message: error.message } } }
+    }
+    if (error instanceof SupervisorError && error.code === 'self-modify-timeout') {
+      return { status: 503, body: { error: { code: error.code, message: error.message } } }
+    }
     if (error instanceof BuildError) {
       const status = error.code === 'worktree-not-found'
         ? 404
@@ -887,6 +908,126 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     const info = await stat(candidate).then((value) => value.isDirectory()).catch(() => false)
     if (!info) throw new BuildError('worktree-not-found', `build source ${candidate} does not exist`)
     return candidate
+  }
+
+  /**
+   * 变更分类：只有 apps/studio 是 shell，apps/hostd 与 packages 是 world。
+   * @param worktree - 候选 worktree。
+   * @returns 分类后的变更路径。
+   */
+  const changedPaths = async (worktree: string): Promise<{ shell: string[]; world: string[]; other: string[] }> => {
+    const { stdout } = await promisify(execFile)('git', ['-C', worktree, 'status', '--porcelain'])
+    const shell: string[] = []
+    const world: string[] = []
+    const other: string[] = []
+    for (const line of stdout.split(/\r?\n/)) {
+      if (line.trim() === '') continue
+      const tail = line.slice(3).trim()
+      const path = (tail.includes(' -> ') ? tail.split(' -> ').pop()! : tail).replaceAll('\\', '/')
+      if (path.startsWith('apps/studio/')) shell.push(path)
+      else if (path.startsWith('apps/hostd/') || path.startsWith('packages/')) world.push(path)
+      else other.push(path)
+    }
+    return { shell, world, other }
+  }
+
+  /**
+   * 起子 agent：在候选 worktree 里跑模型循环，沙箱固定 windows-low。
+   * @param entry - 候选 worktree。
+   * @param instruction - 任务描述。
+   * @returns 子进程输出与退出。
+   */
+  const runChildAgent = async (
+    entry: { readonly id: string; readonly path: string },
+    instruction: string,
+  ): Promise<{ code: number | null; output: string; timedOut: boolean }> => {
+    const template = options.selfModifyCommand ?? [
+      nodeExecutable,
+      join(nodeModulesSource, 'tsx', 'dist', 'cli.mjs'),
+      join(repo, 'apps', 'cli', 'src', 'bin.ts'),
+      'run',
+      '{{instruction}}',
+      '--cwd',
+      '{{worktree}}',
+      '--sandbox',
+      'windows-low',
+      '--home',
+      '{{home}}',
+      '--yes',
+    ]
+    const command = template.map((token) => token
+      .replaceAll('{{worktree}}', entry.path)
+      .replaceAll('{{instruction}}', instruction)
+      .replaceAll('{{home}}', home)
+      .replaceAll('{{repo}}', repo)
+      .replaceAll('{{id}}', entry.id))
+    return await runChildProcess(entry.path, command, options.selfModifyTimeoutMs ?? 20 * 60_000, {
+      ...process.env,
+      HARNESS_SUPERVISOR_URL: controlUrl,
+      SELF_MODIFY_WORKTREE: entry.path,
+      SELF_MODIFY_INSTRUCTION: instruction,
+      SELF_MODIFY_HOME: home,
+      SELF_MODIFY_REPO: repo,
+      SELF_MODIFY_ID: entry.id,
+    })
+  }
+
+  /**
+   * agent 自动自我修改入口：建 worktree → 子 agent → build → candidate。
+   * @param request - instruction 与可选 label。
+   * @returns worktree、构建与候选。
+   */
+  const selfModify = async (request: { readonly instruction: string; readonly label?: string }): Promise<{
+    worktree: { id: string; branch: string; path: string }
+    kind: 'shell' | 'world'
+    build: BuildArtifactResult
+    candidate: CandidateRef
+  }> => {
+    if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
+    if (state.candidate !== undefined) {
+      throw new SupervisorError('candidate-exists', `candidate ${state.candidate.id} is already preparing; keep or cancel it first`)
+    }
+    if (state.current === null) throw new SupervisorError('no-current', 'supervisor has no current world')
+    const id = `self-${randomUUID().slice(0, 8)}`
+    const entry = await createWorktree({ home, repo, id })
+    const child = await runChildAgent(entry, request.instruction)
+    if (child.timedOut) {
+      await journal({ at: Date.now(), action: 'self-modify', outcome: 'failed', error: `self-modify-timeout: worktree ${entry.id}` })
+      throw new SupervisorError(
+        'self-modify-timeout',
+        `child agent for worktree ${entry.id} did not finish in time; last output: ${child.output.split(/\r?\n/).filter((line) => line.trim() !== '').slice(-8).join(' | ')}`,
+      )
+    }
+    if (child.code !== 0) {
+      await journal({ at: Date.now(), action: 'self-modify', outcome: 'failed', error: `self-modify-failed: worktree ${entry.id}` })
+      throw new SupervisorError(
+        'self-modify-failed',
+        `child agent for worktree ${entry.id} failed with exit ${String(child.code)}; last output: ${child.output.split(/\r?\n/).filter((line) => line.trim() !== '').slice(-10).join(' | ')}`,
+      )
+    }
+    const changes = await changedPaths(entry.path)
+    if (changes.other.length > 0) {
+      throw new SupervisorError(
+        'self-modify-unsupported-change',
+        `child agent changed paths that are neither shell nor world: ${changes.other.slice(0, 8).join(', ')}; worktree ${entry.id}`,
+      )
+    }
+    if (changes.shell.length === 0 && changes.world.length === 0) {
+      throw new SupervisorError('self-modify-no-change', `child agent made no file changes; worktree ${entry.id}`)
+    }
+    if (changes.shell.length > 0 && changes.world.length > 0) {
+      throw new SupervisorError(
+        'self-modify-mixed-change',
+        `child agent changed both shell and world files; split into two self_modify calls; worktree ${entry.id}`,
+      )
+    }
+    const kind: 'shell' | 'world' = changes.world.length > 0 ? 'world' : 'shell'
+    const built = await (kind === 'world' ? buildFromWorktree(entry.id, 'world') : buildFromWorktree(entry.id, 'shell'))
+    const candidate = kind === 'world'
+      ? await createCandidate({ from: built.artifactDir })
+      : await createShellCandidate({ from: built.artifactDir })
+    await journal({ at: Date.now(), action: 'self-modify', outcome: 'switched', to: `${kind}:${candidate.id}` })
+    return { worktree: entry, kind, build: built, candidate }
   }
 
   /**
@@ -1296,6 +1437,22 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         sendJson(response, 200, { candidate: await createCandidate({ from, ...(timeoutMs === undefined ? {} : { timeoutMs }) }) })
         return
       }
+      if (path === '/self-modify' && method === 'POST') {
+        const body = await readBody(request)
+        const instruction = body.instruction
+        if (typeof instruction !== 'string' || instruction.trim() === '') {
+          throw new SupervisorError('invalid-request', 'self-modify needs a non-empty instruction')
+        }
+        const label = typeof body.label === 'string' && body.label !== '' ? body.label : undefined
+        const result = await selfModify({ instruction: instruction.trim(), ...(label === undefined ? {} : { label }) })
+        sendJson(response, 200, {
+          worktree: { id: result.worktree.id, branch: result.worktree.branch, path: result.worktree.path },
+          kind: result.kind,
+          build: result.build,
+          candidate: result.candidate,
+        })
+        return
+      }
       if (path === '/build' && method === 'POST') {
         const body = await readBody(request)
         const fromWorktree = body.fromWorktree
@@ -1442,6 +1599,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     createCandidate,
     createShellCandidate,
     buildFromWorktree,
+    selfModify,
     keepCandidate,
     cancelCandidate,
     rollback,

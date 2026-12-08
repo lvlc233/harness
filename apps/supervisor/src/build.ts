@@ -172,7 +172,7 @@ function tailOf(text: string, lines = 30): string[] {
  * @param env - 环境变量。
  * @returns 输出与退出码。
  */
-async function runBuild(
+export async function runChildProcess(
   worktree: string,
   command: readonly string[],
   timeoutMs: number,
@@ -396,7 +396,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig)
     await linkArtifactDependencies(artifactDir, stableModules, join(artifactDir, 'hostd', 'packages'))
     // 在组装好的 artifact 上装载候选 hostd 入口做检查：候选 packages 的语法/入口
     // 错误在这里失败，不会生成可 keep 的候选，也不会回落 live 包。
-    const check = await runBuild(
+    const check = await runChildProcess(
       artifactDir,
       request.checkCommand ?? [
         process.execPath,
@@ -503,7 +503,7 @@ export async function buildShellArtifact(request: BuildArtifactRequest): Promise
   const output = request.output ?? DEFAULT_BUILD_OUTPUT
   const timeoutMs = request.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS
   const command = request.command ?? defaultBuildCommand()
-  const build = await runBuild(worktree, command, timeoutMs, { ...process.env, ...request.env })
+  const build = await runChildProcess(worktree, command, timeoutMs, { ...process.env, ...request.env })
   if (build.timedOut) {
     throw new BuildError(
       'build-timeout',

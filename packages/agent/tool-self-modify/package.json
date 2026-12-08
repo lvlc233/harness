@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/tool-self-modify",
+  "description": "Model-facing self-modify tools: create a candidate worktree through the supervisor, run a child agent there, build a candidate, and keep/cancel it",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  },
+  "devDependencies": {
+    "@new-harness/tools": "*",
+    "cordis": "^4.0.0-rc.13"
+  }
+}
