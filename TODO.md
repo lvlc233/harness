@@ -121,5 +121,33 @@ Agent 工具（模型可调用）与应用动作（打开表面、清空会话�
 - 现在不定的原因：动态投影的空间记忆与可学习性取决于表面类型与使用频率，项目内还没有使用数据；先按表面类型分，不预设统一策略。
 - 判定依据：高频表面是否需要稳定入口；破坏性/设置类表面是否必须从固定位置进入；是否能用可预测的唤起来替代常驻。
 
+---
+
+# 启动方式（待决策）
+
+当前存在几种启动方式，能力不一致，容易让同一个 Studio 看起来一样但行为不同。这里只记录事实与建议，不排期。
+
+| 启动方式 | 谁拥有 hostd/home | self_modify | release/回滚 | 当前用途 |
+| --- | --- | --- | --- | --- |
+| `apps/web` 内嵌 hostd | web 进程自己起 hostd | 没有 | 没有 | 开发、测试、快速看 UI |
+| 独立 `apps/hostd` + web 代理 | hostd 独立进程 | 没有（无 supervisor） | 没有 | 多壳开发、能力调试 |
+| supervisor 托管 | supervisor 管 current release + home，起 hostd | 有 | 有 A/B 候选、keep/rollback | 正式产品、自我修改 |
+| Vite dev | 代理到某个 hostd | 取决于宿主 | 取决于宿主 | 前端开发 |
+| TUI/CLI | 自己进程内 harness（TUI 半客户端） | 没有 | 没有 | 终端使用 |
+
+核心区别不是 UI，而是“谁拥有 home/current、谁负责启动 hostd”：
+
+- 内嵌 hostd：一个进程，最简单；没有 supervisor，所以没有 `self_modify`，没有 release 指针/回滚。
+- 独立 hostd：多壳能连；仍是裸宿主，没有 supervisor/self_modify。
+- supervisor：唯一拥有 current 指针；按 release artifact 启动 hostd；注入 `HARNESS_SUPERVISOR_URL`，才挂 `self_modify`；候选/build/keep/rollback 在这里。
+- TUI/CLI 目前不是 supervisor 客户端，自迭代能力不在它们上面。
+
+建议（待定）：
+
+- 正式产品默认只认 supervisor 托管。
+- 内嵌 hostd / 独立 hostd 明确标成 dev/test，不承诺 `self_modify`/release。
+- 不要让“没有 supervisor 的 Studio”和正式版共用无标识入口。
+- 若要保留旧启动方式，必须命名区分，不能当作同一产品模式。
+
 
 
