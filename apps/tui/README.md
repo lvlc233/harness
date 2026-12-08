@@ -154,7 +154,10 @@ card per `callId`, updated by `tool/result`, results truncated to 6 lines plus
   starting, and a running Web host does not re-read records another process wrote
   (the activation store is single-writer by contract).
 - No markdown rendering, syntax highlighting, images or mouse support; ANSI is
-  limited to bold/dim/colour for whole lines.
+  limited to bold/dim/foreground colour applied per segment: labels and
+  prefixes dim, tool names and the brand bold, and a small status palette
+  (green ready/ok, yellow working/running/approve, red error, cyan input and
+  mode). No background blocks.
 - Width is counted in code points, not display cells, so CJK double-width
   characters make lines wrap earlier than the terminal edge. On a narrow
   terminal the footer keeps the progress segment before the key hints, so the
