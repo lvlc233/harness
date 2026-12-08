@@ -1234,7 +1234,12 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       // 只有 supervisor 托管的 hostd 才向模型声明 self_modify；独立 hostd 没有
       // 控制面，不挂这个入口。挂载失败要可见，不静默吞掉。
       try {
-        new SelfModifyTool(harness.ctx)
+        new SelfModifyTool(harness.ctx, {
+          selection: {
+            provider: harness.modelSelection.provider,
+            model: harness.modelSelection.model,
+          },
+        })
       } catch (error) {
         process.stderr.write(`self_modify: failed to mount: ${error instanceof Error ? error.message : String(error)}\n`)
       }

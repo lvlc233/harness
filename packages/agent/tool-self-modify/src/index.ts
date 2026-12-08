@@ -16,12 +16,30 @@ import { Service } from 'cordis'
 import type { Context } from 'cordis'
 import type { ToolResult } from '@new-harness/tools'
 
+/** 父 agent 当前的模型选择；只用来给子 agent 当默认值。 */
+export interface SelfModifySelection {
+  /** provider id；省略时子 agent 按 profile 默认。 */
+  readonly provider?: string
+  /** model id；省略时子 agent 按 profile 默认。 */
+  readonly model?: string
+}
+
 /** self_modify 的输入。 */
 interface SelfModifyInput {
   /** 给子 agent 的任务描述。 */
   readonly instruction: string
   /** 可选的短标签。 */
   readonly label?: string
+  /** 显式覆盖父 agent 的 provider。 */
+  readonly provider?: string
+  /** 显式覆盖父 agent 的 model。 */
+  readonly model?: string
+}
+
+/** {@link SelfModifyTool} 的选项。 */
+export interface SelfModifyToolOptions {
+  /** 父 agent 的当前 selection；默认继承给子 agent。 */
+  readonly selection?: SelfModifySelection
 }
 
 /** 调 supervisor 控制面的超时：子 agent + 构建可能很久。 */
@@ -55,9 +73,13 @@ function parseInput(input: unknown): SelfModifyInput | undefined {
   const value = input as Record<string, unknown>
   if (typeof value.instruction !== 'string' || value.instruction.trim() === '') return undefined
   if (value.label !== undefined && typeof value.label !== 'string') return undefined
+  if (value.provider !== undefined && (typeof value.provider !== 'string' || value.provider === '')) return undefined
+  if (value.model !== undefined && (typeof value.model !== 'string' || value.model === '')) return undefined
   return {
     instruction: value.instruction.trim(),
     ...(value.label === undefined ? {} : { label: value.label }),
+    ...(value.provider === undefined ? {} : { provider: value.provider }),
+    ...(value.model === undefined ? {} : { model: value.model }),
   }
 }
 
@@ -68,9 +90,11 @@ export class SelfModifyTool extends Service {
 
   /**
    * @param ctx - 拥有工具注册表的 context。
+   * @param options - 父 agent 的默认 selection。
    */
-  constructor(ctx: Context) {
+  constructor(ctx: Context, options: SelfModifyToolOptions = {}) {
     super(ctx, 'selfModify')
+    const defaults: SelfModifySelection = options.selection ?? {}
     const url = supervisorUrl()
     if (url === undefined) return
 
@@ -113,6 +137,8 @@ export class SelfModifyTool extends Service {
         properties: {
           instruction: { type: 'string', description: 'What the child agent should change in the candidate worktree.' },
           label: { type: 'string', description: 'Optional short label for this candidate.' },
+          provider: { type: 'string', description: 'Optional provider override for the child agent; defaults to the parent selection.' },
+          model: { type: 'string', description: 'Optional model override for the child agent; defaults to the parent selection.' },
         },
         required: ['instruction'],
         additionalProperties: false,
@@ -123,9 +149,13 @@ export class SelfModifyTool extends Service {
           return { content: 'self_modify requires a non-empty string instruction', isError: true }
         }
         try {
+          const provider = parsed.provider ?? defaults.provider
+          const model = parsed.model ?? defaults.model
           const result = await call('/self-modify', {
             instruction: parsed.instruction,
             ...(parsed.label === undefined ? {} : { label: parsed.label }),
+            ...(provider === undefined ? {} : { provider }),
+            ...(model === undefined ? {} : { model }),
           }) as {
             worktree?: { id?: string; path?: string }
             kind?: string
@@ -143,6 +173,7 @@ export class SelfModifyTool extends Service {
               hostdUrl: result.kind === 'world' ? candidate?.url : undefined,
               releaseId: result.build?.releaseId,
               buildMs: result.build?.durationMs,
+              selection: { provider, model },
               next: 'Inspect previewUrl/hostdUrl, then call self_modify_keep to switch the whole world/shell or self_modify_cancel to discard the candidate.',
             }, null, 2),
           }

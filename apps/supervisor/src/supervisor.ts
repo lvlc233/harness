@@ -197,11 +197,17 @@ export interface Supervisor {
   /** 从候选 worktree 构建 artifact；kind 缺省 shell。 */
   buildFromWorktree(selector: string, kind?: 'shell' | 'world'): Promise<BuildArtifactResult>
   /** agent 自动自我修改：worktree → 子 agent → build → candidate。 */
-  selfModify(request: { readonly instruction: string; readonly label?: string }): Promise<{
+  selfModify(request: {
+    readonly instruction: string
+    readonly label?: string
+    readonly provider?: string
+    readonly model?: string
+  }): Promise<{
     worktree: { id: string; branch: string; path: string }
     kind: 'shell' | 'world'
     build: BuildArtifactResult
     candidate: CandidateRef
+    selection: { provider?: string; model?: string }
   }>
   /** 保留候选：切到候选整对并启动新 current。 */
   keepCandidate(): Promise<{ readonly current: WorldRef; readonly previous: WorldRef | null }>
@@ -940,6 +946,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
   const runChildAgent = async (
     entry: { readonly id: string; readonly path: string },
     instruction: string,
+    selection: { readonly provider?: string; readonly model?: string },
   ): Promise<{ code: number | null; output: string; timedOut: boolean }> => {
     const template = options.selfModifyCommand ?? [
       nodeExecutable,
@@ -953,15 +960,30 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
       'windows-low',
       '--home',
       '{{home}}',
+      '{{provider-args}}',
+      '{{model-args}}',
       '--yes',
     ]
     const childInstruction = `${instruction}\n\nRules: edit only files under the candidate worktree. Do not run build, test, npm or git commands; the supervisor builds after you exit. Do not write live.`
-    const command = template.map((token) => token
-      .replaceAll('{{worktree}}', entry.path)
-      .replaceAll('{{instruction}}', childInstruction)
-      .replaceAll('{{home}}', home)
-      .replaceAll('{{repo}}', repo)
-      .replaceAll('{{id}}', entry.id))
+    const command: string[] = []
+    for (const token of template) {
+      if (token === '{{provider-args}}') {
+        if (selection.provider !== undefined) command.push('--provider', selection.provider)
+        continue
+      }
+      if (token === '{{model-args}}') {
+        if (selection.model !== undefined) command.push('--model', selection.model)
+        continue
+      }
+      command.push(token
+        .replaceAll('{{worktree}}', entry.path)
+        .replaceAll('{{instruction}}', childInstruction)
+        .replaceAll('{{home}}', home)
+        .replaceAll('{{repo}}', repo)
+        .replaceAll('{{id}}', entry.id)
+        .replaceAll('{{provider}}', selection.provider ?? '')
+        .replaceAll('{{model}}', selection.model ?? ''))
+    }
     return await runChildProcess(entry.path, command, options.selfModifyTimeoutMs ?? 20 * 60_000, {
       ...process.env,
       HARNESS_SUPERVISOR_URL: controlUrl,
@@ -978,11 +1000,17 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
    * @param request - instruction 与可选 label。
    * @returns worktree、构建与候选。
    */
-  const selfModify = async (request: { readonly instruction: string; readonly label?: string }): Promise<{
+  const selfModify = async (request: {
+    readonly instruction: string
+    readonly label?: string
+    readonly provider?: string
+    readonly model?: string
+  }): Promise<{
     worktree: { id: string; branch: string; path: string }
     kind: 'shell' | 'world'
     build: BuildArtifactResult
     candidate: CandidateRef
+    selection: { provider?: string; model?: string }
   }> => {
     if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
     if (state.candidate !== undefined) {
@@ -991,7 +1019,11 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     if (state.current === null) throw new SupervisorError('no-current', 'supervisor has no current world')
     const id = `self-${randomUUID().slice(0, 8)}`
     const entry = await createWorktree({ home, repo, id })
-    const child = await runChildAgent(entry, request.instruction)
+    const selection = {
+      ...(request.provider === undefined ? {} : { provider: request.provider }),
+      ...(request.model === undefined ? {} : { model: request.model }),
+    }
+    const child = await runChildAgent(entry, request.instruction, selection)
     if (child.timedOut) {
       await journal({ at: Date.now(), action: 'self-modify', outcome: 'failed', error: `self-modify-timeout: worktree ${entry.id}` })
       throw new SupervisorError(
@@ -1028,7 +1060,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
       ? await createCandidate({ from: built.artifactDir })
       : await createShellCandidate({ from: built.artifactDir })
     await journal({ at: Date.now(), action: 'self-modify', outcome: 'switched', to: `${kind}:${candidate.id}` })
-    return { worktree: entry, kind, build: built, candidate }
+    return { worktree: entry, kind, build: built, candidate, selection }
   }
 
   /**
@@ -1445,12 +1477,20 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
           throw new SupervisorError('invalid-request', 'self-modify needs a non-empty instruction')
         }
         const label = typeof body.label === 'string' && body.label !== '' ? body.label : undefined
-        const result = await selfModify({ instruction: instruction.trim(), ...(label === undefined ? {} : { label }) })
+        const provider = typeof body.provider === 'string' && body.provider !== '' ? body.provider : undefined
+        const model = typeof body.model === 'string' && body.model !== '' ? body.model : undefined
+        const result = await selfModify({
+          instruction: instruction.trim(),
+          ...(label === undefined ? {} : { label }),
+          ...(provider === undefined ? {} : { provider }),
+          ...(model === undefined ? {} : { model }),
+        })
         sendJson(response, 200, {
           worktree: { id: result.worktree.id, branch: result.worktree.branch, path: result.worktree.path },
           kind: result.kind,
           build: result.build,
           candidate: result.candidate,
+          selection: result.selection,
         })
         return
       }

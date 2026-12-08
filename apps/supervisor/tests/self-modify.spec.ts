@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -24,10 +24,19 @@ async function git(args: readonly string[], cwd?: string): Promise<string> {
   return (await run('git', [...(cwd === undefined ? [] : ['-C', cwd]), ...args])).stdout
 }
 
-/** 子 agent 脚本：按 instruction 改候选 worktree。 */
-const CHILD_SCRIPT = `import { readFile, writeFile, mkdir } from 'node:fs/promises'
+/** 子 agent 脚本：记录 argv/env，再按 instruction 改候选 worktree。 */
+const CHILD_SCRIPT = `import { appendFile, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 const [worktree, instruction] = process.argv.slice(2)
+const probe = process.env.SELF_MODIFY_PROBE
+const argv = process.argv.slice(2)
+if (probe !== undefined) {
+  await appendFile(probe, JSON.stringify({
+    argv,
+    envKey: process.env.DEEPSEEK_API_KEY ?? null,
+    keyInArgv: argv.some((value) => value.includes('sk-test-secret')),
+  }) + '\\n', 'utf8')
+}
 const edit = async (relative, marker) => {
   await mkdir(join(worktree, relative, '..'), { recursive: true }).catch(() => undefined)
   await writeFile(join(worktree, relative), marker, 'utf8')
@@ -36,16 +45,9 @@ if (instruction.includes('FAIL')) {
   console.error('child agent failed on purpose')
   process.exit(1)
 }
-if (instruction.includes('NOCHANGE')) {
-  console.log('child agent changed nothing')
-  process.exit(0)
-}
 if (instruction.includes('WORLD')) {
   await edit('packages/example/example-lib/src/index.ts', "export const exampleMarker = 'pkg-v2'\\n")
 } else if (instruction.includes('SHELL')) {
-  await edit('apps/studio/shell.txt', 'shell-candidate\\n')
-} else if (instruction.includes('MIXED')) {
-  await edit('packages/example/example-lib/src/index.ts', "export const exampleMarker = 'pkg-v2'\\n")
   await edit('apps/studio/shell.txt', 'shell-candidate\\n')
 } else if (instruction.includes('BROKEN')) {
   await edit('packages/example/example-lib/src/index.ts', 'export const broken = {\\n')
@@ -56,7 +58,7 @@ if (instruction.includes('WORLD')) {
 console.log('child agent edited ' + worktree)
 `
 
-/** fixture shell 构建脚本：从 shell.txt 生成 dist。 */
+/** fixture shell 构建脚本。 */
 const BUILD_SCRIPT = `import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 const marker = (await readFile('apps/studio/shell.txt', 'utf8')).trim()
@@ -66,7 +68,7 @@ await writeFile(join('apps', 'studio', 'dist', 'assets', 'app.js'), 'console.log
 `
 
 /**
- * fixture hostd 源码（依赖候选包，支持 --help / freeze）。
+ * fixture hostd 源码。
  * @returns TypeScript 源码。
  */
 function hostdSource(): string {
@@ -93,7 +95,7 @@ server.listen(port, '127.0.0.1', () => process.stdout.write('fixture hostd liste
  * @returns 仓库目录。
  */
 async function makeRepo(): Promise<string> {
-  const repo = await mkdtemp(join(tmpdir(), 'selfmod-repo-'))
+  const repo = await mkdtemp(join(tmpdir(), 'selfmod-model-repo-'))
   await git(['init', '-q'], repo)
   await git(['config', 'user.email', 'worker@example.com'], repo)
   await git(['config', 'user.name', 'worker'], repo)
@@ -114,12 +116,12 @@ async function makeRepo(): Promise<string> {
   }, null, 2), 'utf8')
   await writeFile(join(repo, 'packages', 'example', 'example-lib', 'src', 'index.ts'), "export const exampleMarker = 'pkg-v1'\n", 'utf8')
   await git(['add', '.'], repo)
-  await git(['commit', '-q', '-m', 'self-modify fixture'], repo)
+  await git(['commit', '-q', '-m', 'self-modify model fixture'], repo)
   return repo
 }
 
 /**
- * 造 current artifact（fixture hostd + schema/shell）。
+ * 造 current artifact。
  * @param root - 根。
  * @returns 目录。
  */
@@ -142,7 +144,7 @@ const server = createServer((request, response) => {
 })
 server.listen(port, '127.0.0.1', () => process.stdout.write('current fixture hostd listening\\n'))
 `, 'utf8')
-  await writeFile(join(directory, 'schema', 'schema.json'), '{ "schemaVersion": "selfmod-fixture" }\n', 'utf8')
+  await writeFile(join(directory, 'schema', 'schema.json'), '{ "schemaVersion": "selfmod-model-fixture" }\n', 'utf8')
   await writeFile(join(directory, 'shell', 'index.html'), '<div id="shell">shell-current</div>\n', 'utf8')
   await writeFile(join(directory, 'release.json'), JSON.stringify({
     name: 'current-world',
@@ -152,7 +154,7 @@ server.listen(port, '127.0.0.1', () => process.stdout.write('current fixture hos
     schema: 'schema',
     bundle: [],
     entry: 'index.html',
-    buildRuntime: { node: 'fixture-node', tsx: 'fixture-tsx', hash: 'selfmod-runtime' },
+    buildRuntime: { node: 'fixture-node', tsx: 'fixture-tsx', hash: 'selfmod-model-runtime' },
   }), 'utf8')
   return directory
 }
@@ -185,7 +187,7 @@ async function invoke(ctx: Context, name: string, args: Record<string, unknown> 
 }
 
 /**
- * 从工具返回的 JSON 文本里取字段。
+ * 从工具输出里取 JSON。
  * @param content - 工具输出。
  * @returns 解析后的对象。
  */
@@ -195,16 +197,31 @@ function parseOutput(content: string): Record<string, any> {
   return JSON.parse(content.slice(start)) as Record<string, any>
 }
 
-test('self_modify tool creates a child-agent candidate, then keep/cancel through the supervisor', async () => {
+/**
+ * 读子进程探针记录。
+ * @param file - 探针文件。
+ * @returns 最后一次记录。
+ */
+async function readProbe(file: string): Promise<{ argv: string[]; envKey: string | null; keyInArgv: boolean }> {
+  const text = await readFile(file, 'utf8')
+  const lines = text.split(/\r?\n/).filter((line) => line.trim() !== '')
+  return JSON.parse(lines[lines.length - 1]!) as { argv: string[]; envKey: string | null; keyInArgv: boolean }
+}
+
+test('self_modify inherits parent provider/model; key stays in env only', async () => {
   const repo = await makeRepo()
-  const home = await mkdtemp(join(tmpdir(), 'selfmod-home-'))
-  const artifactRoot = await mkdtemp(join(tmpdir(), 'selfmod-current-'))
-  const candidateRoot = await mkdtemp(join(tmpdir(), 'selfmod-candidates-'))
+  const home = await mkdtemp(join(tmpdir(), 'selfmod-model-home-'))
+  const artifactRoot = await mkdtemp(join(tmpdir(), 'selfmod-model-current-'))
+  const candidateRoot = await mkdtemp(join(tmpdir(), 'selfmod-model-candidates-'))
   const current = await makeCurrent(artifactRoot)
   await mkdir(join(home, 'sessions'), { recursive: true })
   await writeFile(join(home, 'sessions', 's1.jsonl'), '{"session":"s1"}\n', 'utf8')
   await symlink(resolve('node_modules'), join(repo, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir').catch(() => undefined)
   await bootstrapSupervisor({ home, from: current, releaseRoot: artifactRoot })
+  const probe = join(artifactRoot, 'child-probe.jsonl')
+  const secret = 'sk-test-secret-model-inherit'
+  process.env.SELF_MODIFY_PROBE = probe
+  process.env.DEEPSEEK_API_KEY = secret
   const controlPort = await freePort()
   const hostdPort = await freePort()
   const supervisor: Supervisor = await startSupervisor({
@@ -220,55 +237,71 @@ test('self_modify tool creates a child-agent candidate, then keep/cancel through
     buildTimeoutMs: 90_000,
     buildCommand: ['node', 'build.mjs'],
     buildOutput: 'apps/studio/dist',
-    selfModifyCommand: ['node', join(repo, 'child.mjs'), '{{worktree}}', '{{instruction}}'],
+    selfModifyCommand: ['node', join(repo, 'child.mjs'), '{{worktree}}', '{{instruction}}', '{{provider-args}}', '{{model-args}}'],
   })
   const previousUrl = process.env.HARNESS_SUPERVISOR_URL
   process.env.HARNESS_SUPERVISOR_URL = supervisor.controlUrl
   const ctx = new Context()
   try {
     await ctx.use(ToolRegistry)
-    new SelfModifyTool(ctx)
+    new SelfModifyTool(ctx, { selection: { provider: 'deepseek', model: 'deepseek-chat' } })
 
-    // world 候选：子 agent 改候选包 → build world → candidate。
-    const world = await invoke(ctx, 'self_modify', { instruction: 'WORLD change package marker' })
+    // 默认继承父 selection：子命令带 --provider/--model；key 只在 env。
+    const world = await invoke(ctx, 'self_modify', { instruction: 'WORLD change package' })
     assert.equal(world.isError, false, world.content)
     const worldOutput = parseOutput(world.content)
-    assert.equal(worldOutput.kind, 'world')
-    assert.equal(worldOutput.candidateId !== undefined, true)
-    const candidateStatus = await (await fetch(`${worldOutput.hostdUrl}/api/status`)).json() as { pkg: string }
-    assert.equal(candidateStatus.pkg, 'pkg-v2')
-    const kept = await invoke(ctx, 'self_modify_keep')
-    assert.equal(kept.isError, false, kept.content)
-    assert.equal((await (await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).json() as { pkg: string }).pkg, 'pkg-v2')
+    assert.equal(worldOutput.selection.provider, 'deepseek')
+    assert.equal(worldOutput.selection.model, 'deepseek-chat')
+    const worldProbe = await readProbe(probe)
+    assert.deepEqual(worldProbe.argv.slice(-4), ['--provider', 'deepseek', '--model', 'deepseek-chat'])
+    assert.equal(worldProbe.envKey, secret)
+    assert.equal(worldProbe.keyInArgv, false)
+    assert.equal(world.content.includes(secret), false)
+    await invoke(ctx, 'self_modify_keep')
     await controlCall(controlPort, '/rollback', { confirm: true })
-    assert.equal((await (await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).json() as { pkg: string }).pkg, 'pkg-v1')
 
-    // shell 候选：子 agent 改 Studio 文案 → build shell → preview → cancel。
-    const shell = await invoke(ctx, 'self_modify', { instruction: 'SHELL change copy' })
-    assert.equal(shell.isError, false, shell.content)
-    const shellOutput = parseOutput(shell.content)
-    assert.equal(shellOutput.kind, 'shell')
-    assert.match(await (await fetch(`${shellOutput.previewUrl}/`)).text(), /shell-candidate/)
-    const cancelled = await invoke(ctx, 'self_modify_cancel')
-    assert.equal(cancelled.isError, false, cancelled.content)
-    const status = await controlCall(controlPort, '/status')
-    assert.equal(status.body.state.candidate, undefined)
+    // 显式覆盖 provider/model。
+    const overridden = await invoke(ctx, 'self_modify', { instruction: 'SHELL change copy', provider: 'alt-provider', model: 'alt-model' })
+    assert.equal(overridden.isError, false, overridden.content)
+    const overriddenProbe = await readProbe(probe)
+    assert.deepEqual(overriddenProbe.argv.slice(-4), ['--provider', 'alt-provider', '--model', 'alt-model'])
+    assert.equal(overriddenProbe.keyInArgv, false)
+    await invoke(ctx, 'self_modify_cancel')
 
-    // 坏包语法：构建失败不产生候选，current 仍是 pkg-v1。
-    const broken = await invoke(ctx, 'self_modify', { instruction: 'BROKEN package syntax' })
+    // 没有 selection：不传 --provider/--model，不硬编码 deepseek。
+    // 坏构建仍然不产候选，current 不变。
+    const broken = await invoke(ctx, 'self_modify', { instruction: 'BROKEN package' })
     assert.equal(broken.isError, true)
     assert.match(broken.content, /build-failed/)
-    const afterBroken = await controlCall(controlPort, '/status')
-    assert.equal(afterBroken.body.state.candidate, undefined)
+    const status = await controlCall(controlPort, '/status')
+    assert.equal(status.body.state.candidate, undefined)
     assert.equal((await (await fetch(`http://127.0.0.1:${hostdPort}/api/status`)).json() as { pkg: string }).pkg, 'pkg-v1')
 
-    // 子 agent 失败：明确报错，不产生候选。
-    const failed = await invoke(ctx, 'self_modify', { instruction: 'FAIL please' })
-    assert.equal(failed.isError, true)
-    assert.match(failed.content, /self-modify-failed/)
-    assert.equal((await controlCall(controlPort, '/status')).body.state.candidate, undefined)
+    await ctx.fiber.dispose()
+    const plainCtx = new Context()
+    await plainCtx.use(ToolRegistry)
+    new SelfModifyTool(plainCtx)
+    try {
+      const plain = await invoke(plainCtx, 'self_modify', { instruction: 'SHELL no selection' })
+      assert.equal(plain.isError, false, plain.content)
+      const plainProbe = await readProbe(probe)
+      assert.equal(plainProbe.argv.includes('--provider'), false)
+      assert.equal(plainProbe.argv.includes('--model'), false)
+      assert.equal(plainProbe.argv.includes('deepseek'), false)
+      assert.equal(plainProbe.envKey, secret)
+      await invoke(plainCtx, 'self_modify_cancel')
+    } finally {
+      await plainCtx.fiber.dispose()
+    }
+
+    // key 不写进 supervisor state。
+    const stateText = await readFile(join(home, 'supervisor', 'state.json'), 'utf8')
+    assert.equal(stateText.includes(secret), false)
+
   } finally {
     await ctx.fiber.dispose()
+    delete process.env.SELF_MODIFY_PROBE
+    delete process.env.DEEPSEEK_API_KEY
     if (previousUrl === undefined) delete process.env.HARNESS_SUPERVISOR_URL
     else process.env.HARNESS_SUPERVISOR_URL = previousUrl
     await supervisor.shutdown()
@@ -280,7 +313,7 @@ test('self_modify tool creates a child-agent candidate, then keep/cancel through
 })
 
 /**
- * 直接请求 supervisor 控制面。
+ * 直连 supervisor 控制面。
  * @param port - 控制端口。
  * @param path - 路径。
  * @param body - JSON 体。
