@@ -252,7 +252,6 @@ The adapter is one file; these are the places to read next.
 - [`src/index.ts`](src/index.ts) — the whole translation, including the descriptor, the builder, the probe, the SSE reader and the tool-call accumulator.
 - [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts) — twenty-one contracts; `scriptedFetch` and `data()` show how to script an SSE stream without a network, `expectFailure()`/`expectProbeFailure()` pin the failure codes, and `withEnv()` shows how the config-construction tests restore `process.env`.
 - [`../../core/llm/src/index.ts`](../../core/llm/src/index.ts) — the registry this provider is called through, including the error normalization a caller actually sees.
-- [DSH reference implementation](../../../../deepseek-harness/packages/llm/llm-deepseek/README.md) — the DeepSeek adapter in the reference implementation, for comparison.
 
 -----
 

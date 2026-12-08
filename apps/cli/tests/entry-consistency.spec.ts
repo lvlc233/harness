@@ -186,7 +186,8 @@ test('6) 入口文件不再各写一份 route 合并', async () => {
   const files = [
     fileURLToPath(new URL('../src/harness-options.ts', import.meta.url)),
     fileURLToPath(new URL('../../tui/src/main.ts', import.meta.url)),
-    fileURLToPath(new URL('../../web/src/server.ts', import.meta.url)),
+    // 入口选项合成已经从 Web 壳搬到 hostd：Web 只做静态+代理，不再合成 harness 选项。
+    fileURLToPath(new URL('../../hostd/src/hostd.ts', import.meta.url)),
   ]
   for (const file of files) {
     const text = await readFile(file, 'utf8')

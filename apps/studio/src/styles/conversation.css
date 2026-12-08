@@ -1190,6 +1190,73 @@
   color: var(--text-3);
 }
 
+.capability-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+  font-size: var(--t-caption);
+  line-height: 1.55;
+}
+
+.capability-notice[data-tone='trial'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.capability-notice[data-tone='done'] {
+  border-color: color-mix(in srgb, var(--success) 26%, transparent);
+  background: var(--success-soft);
+}
+
+.capability-notice[data-tone='error'] {
+  border-color: color-mix(in srgb, var(--danger) 24%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.capability-notice > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--text-2);
+}
+
+.capability-notice[data-tone='trial'] > svg {
+  color: var(--accent);
+}
+
+.capability-notice[data-tone='done'] > svg {
+  color: var(--success);
+}
+
+.capability-notice[data-tone='error'] > svg {
+  color: var(--danger);
+}
+
+.capability-notice-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.capability-notice-title {
+  color: var(--text);
+}
+
+.capability-notice[data-tone='error'] .capability-notice-title {
+  color: var(--danger);
+}
+
+.capability-notice-detail {
+  color: var(--text-3);
+}
+
 .pulse-dot {
   flex: 0 0 auto;
   width: 6px;

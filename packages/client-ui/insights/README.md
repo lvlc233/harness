@@ -62,4 +62,4 @@ None.
 
 ## Dev Note
 
-Moved verbatim from `apps/client/src/features/insights`; import paths changed and the lazy entry lives in `src/index.ts` now.
+The lazy entry lives in `src/index.ts`.

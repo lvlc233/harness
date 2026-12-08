@@ -108,7 +108,7 @@ import { composeHarness } from '@new-harness/base'
 const ctx = new Context()
 const composed = await composeHarness(ctx, { cwd, home })
 // 行已挂好，但还没打开会话
-console.log(composed.route, composed.llmWarnings, composed.compact)
+console.log(composed.route, composed.llmWarnings, composed.plugins)
 console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 ```
 
@@ -124,7 +124,7 @@ console.log(composed.sessionRows) // 已经过 profile.compose 打补丁
 
 排队与 steering 是两条不同的路径。`Harness.queueMessage()` 把消息放进 `SessionInbox`（本进程内存里的 FIFO）：当前轮结束后按入队顺序投递，失败或取消不吞队，后面继续跑；失败的那一轮在历史里有自己的 `turn/end` outcome，宿主 stderr 还会补一条投递失败日志。`queuedMessages()` / `removeQueuedMessage()` 供入口列出与删除尚未执行的消息。队列没有 header、没有 record 条目，`dispose()` 时清空，resume 不恢复——消息真正执行时才以 `user/message`（source `queue`）进入记录。`Harness.steerMessage()` 委托 `ctx.agentLoop.steer()`：只注入正在运行的当前轮，没有进行中的轮时返回 false；它不新开轮，消息以 source `steer` 落进当前轮记录。
 
-`dispose()` 先销毁 agent，再 `ctx.fiber.dispose()`。行清理、服务拆除与 JSONL 持久化 flush 都走这条级联，按挂载逆序执行；promise resolve 时会话文件已经完整。排队在销毁 agent 之前清空，队列里的消息不会在 shutdown 时被补发。
+`dispose()` 先销毁 agent，再显式 `await ctx.sessionPersistence.flush()`，最后 `ctx.fiber.dispose()`。行清理与服务拆除走这条 fiber 级联，按挂载逆序执行；持久化 flush 在级联之前落盘，promise resolve 时会话文件已经完整。排队在销毁 agent 之前清空，队列里的消息不会在 shutdown 时被补发。
 
 持久化后端的 `flush()` 同时是 loop 的检查点屏障：模型请求前、顶层工具正文前、下一步前都会等它落盘，失败即失败关闭；恢复时后端会补悬空工具调用的未知结果。这些行为由 loop 与 persistence 包实现，`createHarness()` 只负责把两者挂在一起。
 

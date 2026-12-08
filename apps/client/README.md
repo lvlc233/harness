@@ -5,7 +5,7 @@ The workspace UI: React 19 + Vite. The build output (`dist/`) is served by `apps
 ## Layout
 
 - `src/app`: host entry (`main.tsx`, `App.tsx`); layout, state, and content-area assembly only.
-- `src/ui`: UI row assembly. `rows.ts` (row types and `resolveRows`), `defaults.ts` (default rows), `UiSlot.tsx` (renders a slot, one ErrorBoundary per row), `overrides.ts` (`/ui.rows.json`), `plugins.ts` (runtime plugins from `/ui-plugins/`).
+- `src/ui`: UI row assembly. `rows.ts` (row types and `resolveRows`), `defaults.ts` (default rows), `UiSlot.tsx` (renders a slot, one ErrorBoundary per row), `overrides.ts` (`/ui.rows.json`), `useUiRows.ts` (assembles default rows → plugin rows → `/ui.rows.json` overrides).
 - `src/styles`: global styles, imported once by `main.tsx`.
 - `public/ui.rows.example.json`: row override example; only takes effect when renamed to `ui.rows.json`.
 

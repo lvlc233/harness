@@ -560,7 +560,6 @@ refreshModels(provider, { signal? }):
 - [`tests/llm.spec.ts`](tests/llm.spec.ts)——对着脚本化 provider 的四十四项契约：注册、描述挂载、发现缓存与失败保留、配置诊断、经适配器能力钩子组装调用参数、含内容块的校验、终止事件保证、失败码映射、透传、聚合、冻结、非普通对象拒绝、取消、fiber 作用域注册、刷新取消、重试分类与退避、fallback 链、按 attempt 的限流、attempt 报告与计时、不可变消息构造器、已解析图片流的转发与策略配置校验。
 - [`src/message.ts`](src/message.ts)——四个构造器与它们共用的那一处形状检查：每种角色允许携带哪些字段，以及为什么在构造时就冻结比信任调用方更省事。
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts)——用真实 HTTP API 填这个契约的 provider，`fetch` 可注入，因此仍然可测。
-- [DSH 参考实现](../../../../deepseek-harness/packages/llm/llm/README.md)——参考实现里更大范围的 provider 中立服务，可作对比。
 
 -----
 

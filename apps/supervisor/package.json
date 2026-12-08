@@ -1,0 +1,17 @@
+{
+  "name": "@new-harness/supervisor",
+  "description": "Independent supervisor process: home pid lock, release pointer state, spawn hostd per release with boot timeout, health check, fallback to previous and rollback",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/supervisor.ts"
+  },
+  "bin": {
+    "new-harness-supervisor": "src/bin.ts"
+  },
+  "dependencies": {
+    "@new-harness/atomic-write": "*",
+    "@new-harness/release": "*"
+  }
+}

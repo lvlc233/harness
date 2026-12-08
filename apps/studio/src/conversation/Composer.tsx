@@ -12,7 +12,14 @@ import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useStudioMode, hasToolLoop, useModeContract } from '../runtime/mode'
 import { useSurfaces } from '../runtime/surfaces'
 import { routeMessage, routerContextOf } from '../runtime/router'
+import { useCapabilityHost } from '../runtime/capability-host'
+import type { CapabilityHostFacts } from '../runtime/capability-host'
+import { activationIn } from '../runtime/capability-host'
+import { capabilityErrorText } from '../runtime/capability'
+import type { CapabilityIntent } from '../runtime/capability'
 import { Icon } from '../ui/icons'
+import { CapabilityNotice } from './CapabilityNotice'
+import type { CapabilityNoticeModel } from './CapabilityNotice'
 import { ImageThumb } from './AttachmentView'
 import { ClearConfirmRow } from './ClearConfirmRow'
 import { ServiceNotice } from './ServiceNotice'
@@ -35,6 +42,18 @@ export interface ComposerProps {
 
 /** 输入框的唯一提示：不按模式改写，也不承诺“比这更具体的”意思。 */
 const PLACEHOLDER = '有什么想做的？'
+
+/**
+ * 找提供这个动作的能力；catalog 是宿主事实，不按动作 id 猜归属。
+ * @param host - 能力宿主事实。
+ * @param actionId - 动作 id。
+ * @returns 能力 id；宿主目录里没有时 undefined。
+ */
+function capabilityOfAction(host: CapabilityHostFacts, actionId: string): string | undefined {
+  return host.state?.catalog
+    .find((capability) => capability.actions.some((action) => action.id === actionId))
+    ?.id
+}
 
 /**
  * 把文件读成标准 base64（不带 `data:` 前缀）；附件接口只收这个形状。
@@ -137,6 +156,7 @@ function PlanToggle() {
 export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const docked = variant === 'docked'
   const surfaces = useSurfaces()
+  const capabilityHost = useCapabilityHost()
 
   const draft = useUIStore((state) => state.composerDraft)
   const attachments = useUIStore((state) => state.composerAttachments)
@@ -177,6 +197,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   const [composing, setComposing] = useState(false)
   const [routing, setRouting] = useState(false)
   const [routeError, setRouteError] = useState<string | undefined>(undefined)
+  const [capabilityNotice, setCapabilityNotice] = useState<CapabilityNoticeModel>()
   const [clearPending, setClearPending] = useState(false)
 
   const composingRef = useRef(false)
@@ -320,7 +341,75 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   }, [draft, activeSessionId, setComposerDraft, pushToast])
 
   /**
-   * 让宿主路由这条消息，再按需要建会话/切模式，最后交给 store 发送。
+   * 在对话里执行一个能力动作。
+   *
+   * 没有激活时先请宿主发一条试用租约，再把动作放进那条激活里跑；已有激活就用它。
+   * 结果挂到输入区的提示上，同时打开能力表面；动作失败保留输入，方便重试。
+   *
+   * @param intent - 宿主判定的动作与参数。
+   */
+  const runCapabilityAction = useCallback(async (
+    intent: Extract<CapabilityIntent, { kind: 'act' }>,
+  ): Promise<void> => {
+    const capabilityId = capabilityOfAction(capabilityHost, intent.action)
+    if (capabilityId === undefined) {
+      setCapabilityNotice({
+        tone: 'error',
+        title: '宿主目录里没有这个动作，这条消息没有发出去。',
+        detail: intent.action,
+      })
+      return
+    }
+    try {
+      // 先读一次最新快照：本地轮询可能比“另一个壳刚结束试用”慢一拍。
+      const fresh = await capabilityHost.readNow()
+      let record = activationIn(fresh.state, capabilityHost.holderId, fresh.session, capabilityId)
+      if (record === undefined) record = await capabilityHost.preview(capabilityId)
+      const receipt = await capabilityHost.invoke(record.id, intent.action, intent.args)
+      if (receipt.status === 'confirmation_required') {
+        // 破坏性动作只拿到凭据：确认行在表面里，确认才执行；取消不发执行请求。
+        const title = capabilityHost.state?.catalog.find((entry) => entry.id === capabilityId)?.title ?? '能力'
+        setCapabilityNotice({
+          tone: 'question',
+          title: receipt.confirmation?.message ?? '这个动作需要确认。',
+          detail: `在打开的「${title}」里确认后才执行；取消不会执行。`,
+          surfaceId: `capability:${capabilityId}`,
+          openLabel: '打开',
+        })
+        useUIStore.getState().setComposerDraft('')
+        surfaces.open(`capability:${capabilityId}`)
+        return
+      }
+      if (receipt.status !== 'done') {
+        setCapabilityNotice({
+          tone: 'error',
+          title: `没有做成：${receipt.error?.message ?? `回执状态是 ${receipt.status}。`}`,
+        })
+        return
+      }
+      const trial = record.status === 'preview'
+      setCapabilityNotice({
+        tone: trial ? 'trial' : 'done',
+        title: receipt.receipt ?? '做完了',
+        ...(trial ? { detail: '这次操作只进了试用，没有保存。' } : {}),
+        surfaceId: `capability:${capabilityId}`,
+        openLabel: '打开',
+      })
+      useUIStore.getState().setComposerDraft('')
+      surfaces.open(`capability:${capabilityId}`)
+    } catch (failure) {
+      setCapabilityNotice({
+        tone: 'error',
+        title: '没有做成。',
+        detail: capabilityErrorText(failure),
+      })
+    }
+  }, [capabilityHost, surfaces])
+
+  /**
+   * 先让宿主判定这句话是不是能力动作；不是才交给模式路由。
+   *
+   * 能力路由失败保留输入并显示原文，不把失败当成普通对话悄悄发出去。
    */
   const startRoute = useCallback(async () => {
     const text = draft.trim()
@@ -328,14 +417,36 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     routingRef.current = true
     setRouting(true)
     setRouteError(undefined)
+    setCapabilityNotice(undefined)
     const before = useUIStore.getState()
     const session = before.sessions.find((entry) => entry.id === before.activeSessionId)
     const sessionId = session?.id
+    const context = routerContextOf(session?.messages ?? [])
     const surfaceChoices = surfaces.defs
       .filter((def) => def.hidden !== true)
       .map((def) => ({ id: def.id, title: def.title }))
     try {
-      const route = await routeMessage(text, routerContextOf(session?.messages ?? []), surfaceChoices)
+      let intent: CapabilityIntent
+      try {
+        intent = await capabilityHost.resolve(text, context)
+      } catch (failure) {
+        setCapabilityNotice({
+          tone: 'error',
+          title: '能力路由没有完成，这条消息没有发出去。',
+          detail: capabilityErrorText(failure),
+        })
+        return
+      }
+      if (intent.kind === 'clarify') {
+        setCapabilityNotice({ tone: 'question', title: intent.question })
+        return
+      }
+      if (intent.kind === 'act') {
+        await runCapabilityAction(intent)
+        return
+      }
+      // pass / unsupported 都不是能力动作，继续按原来的模式路由发送。
+      const route = await routeMessage(text, context, surfaceChoices)
       if (route.ui !== undefined) {
         // 界面请求不交给 agent。清空会话在输入区上方问一次，输入保留到用户回答。
         if (route.ui.kind === 'clear-sessions') {
@@ -371,7 +482,7 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       routingRef.current = false
       setRouting(false)
     }
-  }, [draft, onSend, surfaces])
+  }, [draft, onSend, surfaces, capabilityHost, runCapabilityAction])
 
   const submit = useCallback(() => {
     if (routingRef.current || awaitingApproval) return
@@ -462,6 +573,16 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
           }}
         />
       ) : null}
+
+      {capabilityNotice === undefined ? null : (
+        <CapabilityNotice
+          notice={capabilityNotice}
+          onOpen={() => {
+            if (capabilityNotice.surfaceId !== undefined) surfaces.open(capabilityNotice.surfaceId)
+          }}
+          onDismiss={() => setCapabilityNotice(undefined)}
+        />
+      )}
 
       {routeError === undefined ? null : (
         <div className="dock-error" role="alert">

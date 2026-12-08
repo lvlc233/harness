@@ -62,4 +62,4 @@ import { InsightsView, manifest } from '@new-harness/client-ui-insights'
 
 ## Dev Note
 
-文件从 `apps/client/src/features/insights` 原样搬来，改 import 路径，lazy 入口现在在 `src/index.ts`。
+lazy 入口在 `src/index.ts`。

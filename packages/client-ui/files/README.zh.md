@@ -64,4 +64,4 @@ import { FilesView, manifest } from '@new-harness/client-ui-files'
 
 ## Dev Note
 
-文件从 `apps/client/src/features/files` 原样搬来，改 import 路径，并把 lazy 入口从 `App.tsx` 挪进这个包的 `src/index.ts`。
+lazy 入口在这个包的 `src/index.ts`。

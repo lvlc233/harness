@@ -65,4 +65,4 @@ import { Logo, Menu, MenuItem } from '@new-harness/client-ui-kit/Logo'
 
 ## Dev Note
 
-文件从 `apps/client/src/shared/ui` 原样搬来，只改 import 路径。
+基础件从 `src/index.ts` 导出；它们不是装配行，所以这个包没有 manifest。

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@new-harness/base": "*",
+    "@new-harness/capability-runtime": "*",
     "@new-harness/home-paths": "*",
     "@new-harness/profile": "*",
     "@new-harness/settings": "*"

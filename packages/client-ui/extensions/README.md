@@ -72,4 +72,4 @@ None.
 
 ## Dev Note
 
-Was a three-tab demo (MCP/skills/hooks); those demo tabs and their seed state were deleted. The remaining view is the real plugin surface. F3 split it into a props-driven panel plus a core-backed container so the component contract can be tested without a network, and added local install/remove to match the host routes that previously had no UI.
+The view is the real plugin surface, split into a props-driven panel plus a core-backed container so the component contract can be tested without a network; it covers local install/remove for the host plugin routes.

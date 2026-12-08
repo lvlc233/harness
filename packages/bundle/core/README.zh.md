@@ -125,7 +125,7 @@ provider 的失败策略写在 `providers.<id>.policy` 下：`retry`（`{ attemp
 - **fallback 目标用目标 provider 的当前配置。** 目标只是 provider/model 路由；注册表在调用时用该 provider 当前的配置构建它。
 - **对 `@new-harness/base` 有 type-only 依赖。** `BaseComposeInput` 复用 `HarnessOptions`；运行时 import 被擦除，没有运行时环，但两个包互相引用。
 - **计划只有一档、且是软约束。** 策略段文本固定在 `PLAN_POLICY_SECTION`（不可配置）；工具目录不变，模型仍可调用任意工具——需要硬限制时配 sandbox 与审批规则。
-- **切换立即生效，没有 pending 状态。** `set()` 写头后马上改内存状态与策略段；已经构造好的请求不受影响，下一次请求（包括同一轮的下一个 step）就按新状态组装。DSH 的「待生效」只用于退出评审，这里用立即退出代替。
+- **切换立即生效，没有 pending 状态。** `set()` 写头后马上改内存状态与策略段；已经构造好的请求不受影响，下一次请求（包括同一轮的下一个 step）就按新状态组装。这里没有「待生效」状态，退出是立即的。
 - **评审通道由入口提供。** `reviewPlan` 缺失时 `exit_plan` 失败关闭；Web 没有浏览器连接时挂起到超时并按拒绝处理。
 - **计划行可被 profile 删除。** `compose` 删掉 `planning` 行后 harness 仍可用：`Harness.planning` 恒为 false，`setPlanning()` 明确报错，没有 `exit_plan`。
 

@@ -53,6 +53,7 @@ import { reloadProfileHarness } from './profile-reload.ts'
 import { parsePlanCommand } from './plan.ts'
 import { entryArg, entryBaseHome, entryPositional, launchProfile } from './entry.ts'
 import type { EntryHosts } from './entry.ts'
+import { openCliWriterLease } from './lease.ts'
 
 /** `browser open` 打到终端的正文字符上限；provider 自己允许更长，终端不合适。 */
 const BROWSER_TEXT_CHARS = 8000
@@ -258,16 +259,28 @@ function createEntryHosts(): EntryHosts {
       const { runOnce: runHeadless } = await import('@new-harness/headless')
       const prompt = entryPositional(ctx.args).join(' ').trim()
       if (prompt === '') {
-        throw new Error('headless entry needs a prompt, e.g. dsh <profile> "explain the build"')
+        throw new Error('headless entry needs a prompt, e.g. new-harness <profile> "explain the build"')
       }
       const mode = entryArg(ctx.args, '--mode') ?? await readDefaultMode(ctx.dataHome)
-      const result = await runHeadless(prompt, {
-        home: ctx.dataHome,
-        cwd: ctx.cwd,
-        profile: ctx.profile,
-        ...(mode === undefined ? {} : { mode }),
-      })
-      if (result.text.length > 0) stdout.write(result.text + '\n')
+      // headless 建 harness、跑一轮、dispose 都在包内完成：CLI 在调用边界登记一次
+      // 写租约，覆盖整段 home 写；没有 hostd 的 home 返回 unregistered 并警告。
+      const lease = await openCliWriterLease({ home: ctx.dataHome })
+      lease.onPause = (text) => process.stderr.write(`[lease] ${text}\n`)
+      try {
+        const acquisition = await lease.acquire()
+        if (acquisition === 'unregistered') {
+          process.stderr.write(`[lease] no record daemon for ${ctx.dataHome}; writing without a writer lease\n`)
+        }
+        const result = await runHeadless(prompt, {
+          home: ctx.dataHome,
+          cwd: ctx.cwd,
+          profile: ctx.profile,
+          ...(mode === undefined ? {} : { mode }),
+        })
+        if (result.text.length > 0) stdout.write(result.text + '\n')
+      } finally {
+        await lease.close()
+      }
     },
     sdk: async (ctx) => {
       // 非 TTY（管道、CI）没有交互可言：直接退出，脚本应改用 headless。
@@ -316,7 +329,7 @@ function createEntryHosts(): EntryHosts {
 async function main(): Promise<void> {
   let argv = process.argv.slice(2)
   const first = argv[0]
-  // `dsh <profile>`：首参既不是子命令、也不以 '-' 开头时，它是 profile 名；
+  // `new-harness <profile>`：首参既不是子命令、也不以 '-' 开头时，它是 profile 名；
   // 由 profile 的 `entry` 决定启动哪个入口（缺省 chat）。
   if (first !== undefined && !first.startsWith('-') && !KNOWN_COMMANDS.has(first)) {
     const rest = argv.slice(1)
@@ -943,8 +956,31 @@ async function main(): Promise<void> {
   const withDefaultMode = <T extends { readonly mode?: string }>(value: T): T =>
     defaultMode === undefined || value.mode !== undefined ? value : { ...value, mode: defaultMode }
   const baseOptions = harnessOptionsFromProfile(withDefaultMode(parsed), dataHome, settings, profile)
+  // home 写租约：chat / run 每次写 home（建 harness、每轮、dispose）前在 hostd 登记，
+  // 写完释放；没有 hostd 的 home 返回 unregistered，CLI 照旧可写并打一行警告。
+  const lease = await openCliWriterLease({ home: dataHome })
+  lease.onPause = (text) => process.stderr.write(`[lease] ${text}\n`)
+  let leaseWarned = false
+  /**
+   * 在写租约里执行一次 home 写：register → 写 → release。
+   * @param task - 真正的写动作。
+   * @param recordId - 正在写的会话 id（已知时）。
+   * @returns 写动作结果。
+   */
+  const withWrite = async <T>(task: () => Promise<T>, recordId?: string): Promise<T> => {
+    const acquisition = await lease.acquire(recordId)
+    if (acquisition === 'unregistered' && !leaseWarned) {
+      leaseWarned = true
+      process.stderr.write(`[lease] no record daemon for ${dataHome}; writing without a writer lease\n`)
+    }
+    try {
+      return await task()
+    } finally {
+      await lease.release()
+    }
+  }
   if (parsed.command === 'run') {
-    const result = await runOnce(parsed.prompt, {
+    const result = await withWrite(async () => await runOnce(parsed.prompt, {
       ...baseOptions,
       approve: async () => parsed.yes,
       ...(process.env.TAVILY_API_KEY !== undefined
@@ -952,7 +988,8 @@ async function main(): Promise<void> {
         : process.env.SEARXNG_URL !== undefined
           ? { search: createSearxngSearch() }
           : {}),
-    })
+    }))
+    await lease.close()
     if (parsed.json) {
       stdout.write(JSON.stringify(result, null, 2) + '\n')
     } else if (result.text.length > 0) {
@@ -1010,7 +1047,7 @@ async function main(): Promise<void> {
    * @returns 造好的 harness。
    */
   const createChatHarness = async (resolved: ResolvedProfile, sessionId?: string): Promise<Harness> =>
-    await createHarness({
+    await withWrite(async () => await createHarness({
       ...harnessOptionsFromProfile(withDefaultMode(chatArgs), dataHome, settings, resolved),
       ...(process.env.TAVILY_API_KEY === undefined ? {} : { search: createTavilySearch() }),
       ...(sessionId === undefined ? {} : { sessionId }),
@@ -1043,7 +1080,7 @@ async function main(): Promise<void> {
         const trimmed = feedback.trim()
         return { approved: false, ...(trimmed === '' ? {} : { feedback: trimmed }) }
       },
-    })
+    }), sessionId)
 
   let running = false
   let closing = false
@@ -1113,12 +1150,22 @@ async function main(): Promise<void> {
   const startTurn = (content: string): void => {
     running = true
     turnDelta = false
-    harness.agent.send({ content })
-    void settleTurns().finally(() => {
-      running = false
-      if (turnDelta) stdout.write('\n')
-      turnDelta = false
-    })
+    void (async () => {
+      try {
+        // 一轮里的 record 追加都落在 home：整轮（含排队 pump 的后续轮）持有租约；
+        // 冻结期间先显示暂停写、等解冻再登记，消息不丢。
+        await withWrite(async () => {
+          harness.agent.send({ content })
+          await settleTurns()
+        }, harness.sessionId)
+      } catch (error) {
+        stdout.write(`\n[turn failed] ${describe(error)}\n`)
+      } finally {
+        running = false
+        if (turnDelta) stdout.write('\n')
+        turnDelta = false
+      }
+    })()
   }
   reportHarness(harness)
   bindHarnessEvents(harness)
@@ -1169,7 +1216,8 @@ async function main(): Promise<void> {
         sessionId: harness.sessionId,
         build: (next, sessionId) => createChatHarness(next, sessionId),
         dispose: async (previous) => {
-          await previous.dispose()
+          // 换 harness 前旧 harness 要 flush 会话尾部：同样是 home 写。
+          await withWrite(async () => await previous.dispose(), previous.sessionId)
         },
       })
       if (reloaded.status === 'reloaded') {
@@ -1345,7 +1393,7 @@ async function main(): Promise<void> {
     if (planCommand !== undefined) {
       if (planCommand.kind === 'message') {
         try {
-          await harness.setPlanning(true)
+          await withWrite(async () => await harness.setPlanning(true), harness.sessionId)
           stdout.write('[planning on]\n')
         } catch (error) {
           stdout.write(`[plan] ${describe(error)}\n`)
@@ -1355,7 +1403,7 @@ async function main(): Promise<void> {
       } else {
         const active = planCommand.kind === 'on'
         try {
-          const state = await harness.setPlanning(active)
+          const state = await withWrite(async () => await harness.setPlanning(active), harness.sessionId)
           stdout.write(`[planning ${state ? 'on' : 'off'}]\n`)
         } catch (error) {
           stdout.write(`[plan] ${describe(error)}\n`)
@@ -1379,7 +1427,9 @@ async function main(): Promise<void> {
   if (running) await settleTurns()
   rl.close()
   stopProfileWatch?.()
-  await harness.dispose()
+  // dispose 会 flush 会话尾部：登记后写完就释放；退出再把租约收干净。
+  await withWrite(async () => await harness.dispose(), harness.sessionId)
+  await lease.close()
 }
 
 try {

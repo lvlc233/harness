@@ -65,4 +65,4 @@ None.
 
 ## Dev Note
 
-Moved verbatim from `apps/client/src/shared/ui`; only import paths changed.
+The primitives are exported from `src/index.ts`; the package has no manifest because it is not an assembler row.

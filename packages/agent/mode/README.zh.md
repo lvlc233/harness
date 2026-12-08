@@ -36,7 +36,7 @@ const mode = await loadMode(home, 'react')
 // { id: 'react', capabilities: {...}, organization: { kind: 'tool-loop' }, ... }
 ```
 
-`loadMode(home, id)` 在 `<home>/modes/<id>.md` 存在时读文件（覆盖同 id 的内置模式），否则回落到内置模式。既不是内置、也没有文件的 id 直接报错——这里没有静默缺省；未指定模式时回落到 `react` 是组装层（`@new-harness/base`）的职责。
+`loadMode(home, id)` 在 `<home>/modes/<id>.md` 存在时读文件（覆盖同 id 的内置模式），否则回落到内置模式。既不是内置、也没有文件的 id 直接报错——这里没有静默缺省；未指定模式时回落到 `react` 由 core bundle 的 `session` 行给出（`DEFAULT_MODE_ID`），组装层（`@new-harness/base`）只在恢复一个会话头没有 `mode` 的会话时报错。
 
 ### 写入与列出模式
 
@@ -112,7 +112,7 @@ Plan before executing. The first phase is a single reasoning step without tools.
 - front matter 的键只能是 `id`、`description`、`capabilities`、`organization`、`policies`；正文才是 `prompt`（front matter 里写 `prompt:` 会被拒绝）；
 - `id` 是小写 kebab-case，且必须与文件名一致；
 - 能力键只能是上述八种类型，值是 `{ required: boolean }`——具体模型名或工具名会被当成未知能力/未知字段而失败；
-- `organization` 是字符串（`single` / `tool-loop`）或 `{ kind: 'sequence', phases: [...] }`；sequence 阶段本身是字符串或 `{ kind }`，只能组合 `single` / `tool-loop`；
+- `organization` 是字符串（`single` / `tool-loop`）或 `{ kind: 'sequence', phases: [...] }`；sequence 阶段是 `{ id, organization }`，其中 `organization` 只能是 `single` / `tool-loop`；
 - `policies` 目前只接受 `planning: boolean`；它是会话策略而不是内置模式的默认值，组装层会拒绝在没有任何 `tool-loop` 阶段的模式上开启它，因为 `exit_plan` 根本调不到。
 
 ### 内置模式

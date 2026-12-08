@@ -70,4 +70,4 @@ import { Inspector, manifest } from '@new-harness/client-ui-inspector'
 
 ## Dev Note
 
-文件从 `apps/client/src/features/inspector` 原样搬来，只改 import 路径。
+组件与 `manifest` 都在 `src/index.ts`。

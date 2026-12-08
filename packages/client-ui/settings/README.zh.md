@@ -68,4 +68,4 @@ import { SettingsModal, manifest } from '@new-harness/client-ui-settings'
 
 ## Dev Note
 
-文件从 `apps/client/src/shell/overlays/SettingsModal.tsx` 原样搬来，改 import 路径，lazy 入口现在在 `src/index.ts`。模式页拆成 `mode-view.ts`（纯 reducer）、`ModeEditor.tsx`（受控字段）与 `ModesPanel.tsx`（请求与提示）；请求流程不要塞回编辑器组件。文件格式由 client-ui-core 的 `mode-draft.ts` 独占。
+lazy 入口在 `src/index.ts`。模式页拆成 `mode-view.ts`（纯 reducer）、`ModeEditor.tsx`（受控字段）与 `ModesPanel.tsx`（请求与提示）；请求流程不要塞回编辑器组件。文件格式由 client-ui-core 的 `mode-draft.ts` 独占。

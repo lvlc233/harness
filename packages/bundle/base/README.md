@@ -108,7 +108,7 @@ import { composeHarness } from '@new-harness/base'
 const ctx = new Context()
 const composed = await composeHarness(ctx, { cwd, home })
 // rows are mounted; nothing is opened yet
-console.log(composed.route, composed.llmWarnings, composed.compact)
+console.log(composed.route, composed.llmWarnings, composed.plugins)
 console.log(composed.sessionRows) // already patched by profile.compose
 ```
 
@@ -126,7 +126,7 @@ Session token budget uses the same owned-by-assembly pattern. `createHarness()` 
 
 Queueing and steering are two different paths. `Harness.queueMessage()` puts a message into the in-process `SessionInbox` FIFO: after the current turn ends it is sent in enqueue order, and a failure or cancellation never swallows the rest of the queue — the failed turn keeps its own `turn/end` outcome in history, and the host writes one delivery-failure line to stderr; `queuedMessages()` / `removeQueuedMessage()` let an entrance list and delete messages that have not started yet. The queue has no header and no record entry, is cleared on `dispose()`, and is not restored by resume — a message enters the record as `user/message` (source `queue`) only when it actually runs. `Harness.steerMessage()` delegates to `ctx.agentLoop.steer()`: it injects only into a running turn and returns false when none is in progress; it never opens a turn, and the message lands in the current turn's record with source `steer`.
 
-`dispose()` disposes the agent first, then `ctx.fiber.dispose()`. Row cleanups, service teardown, and the JSONL persistence flush all run through that cascade, in reverse mount order; the session file is complete when the promise resolves. The queue is cleared before the agent is disposed, so queued messages are never flushed during shutdown.
+`dispose()` disposes the agent, then explicitly awaits `ctx.sessionPersistence.flush()`, then calls `ctx.fiber.dispose()`. Row cleanups and service teardown run through that fiber cascade, in reverse mount order; the persistence flush lands before the cascade, so the session file is complete when the promise resolves. The queue is cleared before the agent is disposed, so queued messages are never flushed during shutdown.
 
 The persistence backend's `flush()` doubles as the loop's checkpoint barrier: before a model request, before top-level tool bodies, and before the next step the loop waits for durability and fails closed if it fails; on resume the backend repairs dangling tool calls with an explicit unknown result. Those behaviors live in the loop and persistence packages — `createHarness()` only mounts both.
 

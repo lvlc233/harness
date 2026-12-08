@@ -64,4 +64,4 @@ None.
 
 ## Dev Note
 
-Moved verbatim from `apps/client/src/features/files`; import paths changed and the lazy entry moved from `App.tsx` into this package's `src/index.ts`.
+The lazy entry lives in this package's `src/index.ts`.

@@ -71,4 +71,4 @@ import { ChatView, manifest } from '@new-harness/client-ui-chat'
 
 ## Dev Note
 
-文件从 `apps/client/src/features/chat` 原样搬来，只改 import 路径，另加新的 `src/index.ts` manifest；内部代码为视觉一致保持不动。
+包的 `manifest` 在 `src/index.ts`。

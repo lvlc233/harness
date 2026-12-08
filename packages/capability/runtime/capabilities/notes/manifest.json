@@ -1,0 +1,115 @@
+{
+  "id": "harness.notes",
+  "version": "1.0.0",
+  "capabilityApi": 1,
+  "title": "笔记",
+  "description": "记一条笔记，搜索、列出或删除已经记下的内容",
+  "permissions": ["state:global"],
+  "actions": [
+    {
+      "id": "harness.notes.add",
+      "title": "记一条笔记",
+      "description": "把用户说的一句话记到笔记里",
+      "examples": ["记一下明天要交设计稿", "帮我记住这句话"],
+      "input": {
+        "type": "object",
+        "properties": { "text": { "type": "string" } },
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "authority": ["user"],
+      "confirmation": "none",
+      "effects": ["write-state"],
+      "idempotency": "none",
+      "timeoutMs": 5000,
+      "undo": { "action": "harness.notes.remove" },
+      "stateWrite": { "mode": "replace" }
+    },
+    {
+      "id": "harness.notes.remove",
+      "title": "删一条笔记",
+      "description": "按 id 删除一条笔记",
+      "examples": ["删掉那条笔记"],
+      "input": {
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "authority": ["user"],
+      "confirmation": "required",
+      "confirmationMessage": "删除后不能恢复，确认删除这条笔记？",
+      "effects": ["write-state"],
+      "timeoutMs": 5000,
+      "stateWrite": { "mode": "replace" }
+    },
+    {
+      "id": "harness.notes.search",
+      "title": "搜索笔记",
+      "description": "在已经记下的笔记里搜索一段文字",
+      "examples": ["找我关于设计稿的笔记", "搜一下笔记里有没有明天"],
+      "input": {
+        "type": "object",
+        "properties": { "query": { "type": "string" } },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "authority": ["user", "model"],
+      "confirmation": "none",
+      "effects": ["read"],
+      "timeoutMs": 5000,
+      "visibleToModel": true,
+      "projection": { "surfaceId": "panel", "params": { "query": "args.query" }, "trigger": "onDemand" }
+    },
+    {
+      "id": "harness.notes.list",
+      "title": "列出笔记",
+      "description": "列出全部笔记，并打开笔记表面",
+      "examples": ["看看我的笔记", "打开笔记"],
+      "input": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "authority": ["user"],
+      "confirmation": "none",
+      "effects": ["read"],
+      "timeoutMs": 5000,
+      "projection": { "surfaceId": "panel", "params": {}, "trigger": "onDemand" }
+    }
+  ],
+  "surfaces": [
+    {
+      "id": "panel",
+      "title": "笔记",
+      "kind": "panel",
+      "actions": ["harness.notes.add", "harness.notes.remove", "harness.notes.search", "harness.notes.list"],
+      "entry": { "stable": true, "origin": "user" }
+    }
+  ],
+  "state": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "text": { "type": "string" },
+              "at": { "type": "number" }
+            },
+            "required": ["id", "text", "at"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["notes"],
+      "additionalProperties": false
+    },
+    "scope": "global",
+    "onUninstall": "keep"
+  }
+}

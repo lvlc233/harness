@@ -36,7 +36,7 @@ const mode = await loadMode(home, 'react')
 // { id: 'react', capabilities: {...}, organization: { kind: 'tool-loop' }, ... }
 ```
 
-`loadMode(home, id)` reads `<home>/modes/<id>.md` when it exists (overriding the built-in mode with the same id) and falls back to the built-in mode otherwise. An id that is neither a built-in nor a file is an error — there is no silent default here. The assembly layer (`@new-harness/base`) owns the `react` fallback when no mode is requested.
+`loadMode(home, id)` reads `<home>/modes/<id>.md` when it exists (overriding the built-in mode with the same id) and falls back to the built-in mode otherwise. An id that is neither a built-in nor a file is an error — there is no silent default here. The `react` fallback when no mode is requested is applied by the core bundle's `session` row (`DEFAULT_MODE_ID`); the assembly layer (`@new-harness/base`) fails closed only when it resumes an existing session whose header carries no `mode`.
 
 ### Write and list modes
 
@@ -112,7 +112,7 @@ Rules enforced by `parseMode()` / `normalizeMode()`:
 - front matter keys are exactly `id`, `description`, `capabilities`, `organization`, `policies`; the body is the `prompt` (a `prompt:` key in front matter is rejected);
 - `id` is lower-case kebab-case and must match the file name;
 - capability keys are the eight types above; each value is `{ required: boolean }` — a concrete model or tool name is an unknown capability or unknown field and fails;
-- `organization` is a string (`single` / `tool-loop`) or `{ kind: 'sequence', phases: [...] }`; a sequence phase is a string or `{ kind }` and only composes `single` / `tool-loop`;
+- `organization` is a string (`single` / `tool-loop`) or `{ kind: 'sequence', phases: [...] }`; a sequence phase is `{ id, organization }`, where `organization` is limited to `single` / `tool-loop`;
 - `policies` currently accepts `planning: boolean` only; it is a session policy, not a built-in mode default, and the assembly layer rejects it on a mode with no `tool-loop` phase because `exit_plan` would be uncallable.
 
 ### Built-in modes

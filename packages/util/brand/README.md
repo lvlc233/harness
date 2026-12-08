@@ -126,7 +126,6 @@ The public surface is four exports; read these when the contract above is not en
 
 - [`src/index.ts`](src/index.ts) — 35 lines, no imports; the whole package is the type declaration and the two casts.
 - [`tests/brand.spec.ts`](tests/brand.spec.ts) — the runtime assertions plus the two `@ts-expect-error` lines that guard nominal separation. The type errors are enforced by `npm run check`, not by the test run.
-- [DSH reference implementation](../../../../deepseek-harness/packages/util/brand/README.md) — the equivalent package in the reference implementation.
 
 -----
 

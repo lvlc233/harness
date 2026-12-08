@@ -126,7 +126,6 @@ brandNumber<T>(value) { return value as T }
 
 - [`src/index.ts`](src/index.ts)——35 行，没有 import；整个包就是类型声明加两次断言。
 - [`tests/brand.spec.ts`](tests/brand.spec.ts)——运行时断言，加上两行守住名义区分的 `@ts-expect-error`。类型错误由 `npm run check` 把关，不是测试运行时报的。
-- [DSH 参考实现](../../../../deepseek-harness/packages/util/brand/README.md)——参考实现里的对应包。
 
 -----
 

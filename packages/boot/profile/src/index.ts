@@ -96,7 +96,7 @@ export const KNOWN_ROW_IDS: readonly string[] = Object.freeze([
 /**
  * 能识别的 profile 入口，顺序与错误信息的枚举一致。
  *
- * 与 {@link ProfileEntry} 同源；解析清单时用它校验，`dsh <profile>` 的启动器
+ * 与 {@link ProfileEntry} 同源；解析清单时用它校验，`new-harness <profile>` 的启动器
  * 也按它汇报合法值。`acp` 在这里是合法值：清单可以声明它，但当前构建的启动器
  * 会明确报“不可用”，这样入口切换不需要改 profile 格式。
  */

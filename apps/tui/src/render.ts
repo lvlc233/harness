@@ -8,7 +8,8 @@
  * @module @new-harness/tui/render
  */
 
-import type { Entry, TuiState } from './app.ts'
+import { capabilityExpiry, capabilityLabel } from './app.ts'
+import type { CapabilityView, Entry, TuiState } from './app.ts'
 
 /** 工具卡最多展示的结果行；多出的行折成一行计数。 */
 export const TOOL_RESULT_LINES = 6
@@ -151,6 +152,10 @@ function entryLines(entry: Entry, cols: number): Line[] {
   if (entry.kind === 'notice') {
     return foldPrefixed('[notice] ', entry.text, cols).map((text) => ({ text, tone: 'dim' }))
   }
+  if (entry.kind === 'capability') {
+    const tone: Tone = entry.severity === 'error' ? 'red' : 'cyan'
+    return foldPrefixed('[cap] ', entry.text, cols).map((text) => ({ text, tone }))
+  }
   return toolLines(entry, cols)
 }
 
@@ -220,6 +225,29 @@ function progressText(state: TuiState): string {
 }
 
 /**
+ * 渲染常驻能力行：正在生效的激活、仍活着的 preview 租约与结算条数。
+ *
+ * 它常驻在 header 下，所以用户离开 preview 命令之后仍能看到“还有一个试用在
+ * 跑、几点到期”。这一行只投影 host 事实；没有能力记录时也显示计数 0。
+ * @param view - 最近一次从 host 读到的能力快照。
+ * @param cols - 目标列数。
+ * @returns 一行。
+ */
+function capabilityLine(view: CapabilityView, cols: number): Line {
+  const active = view.active.length === 0
+    ? 'active 0'
+    : `active ${view.active.length}: ${view.active.map(capabilityLabel).join(', ')}`
+  const preview = view.previews.length === 0
+    ? 'preview 0'
+    : `preview ${view.previews.length}: ${view.previews.map((row) => `${capabilityLabel(row)}${capabilityExpiry(row)}`).join(', ')}`
+  const settled = view.settlements.length === 0 ? '' : `  ·  settled ${view.settlements.length}`
+  return {
+    text: clampLine(`cap  ${active}  ·  ${preview}${settled}  ·  /cap`, cols),
+    tone: 'cyan',
+  }
+}
+
+/**
  * 渲染 footer：运行状态 + 步数进度 + 按键提示 + 滚动位置。
  * @param state - 当前状态。
  * @param cols - 目标列数。
@@ -242,8 +270,8 @@ function footerLine(state: TuiState, cols: number): Line {
 /**
  * 渲染整帧。
  *
- * 布局自上而下：header、分隔线、对话区、审批行、输入行、footer（运行状态、
- * 步数进度、按键提示）。对话区按
+ * 布局自上而下：header、能力行（接了 host 时）、分隔线、对话区、审批行、输入行、
+ * footer（运行状态、步数进度、按键提示）。对话区按
  * `follow`/`scroll` 取窗口，短帧用空行补足，保证返回值正好 `rows` 行、每行
  * 正好 `cols` 个码点（含 ANSI 时可见宽度不变）。
  * @param state - 要渲染的状态。
@@ -263,6 +291,10 @@ export function renderFrame(state: TuiState, size: FrameSize): string {
     ),
     tone: 'bold',
   }
+  // 接了 capability host 时，header 多一行常驻能力事实；没接时整行省略。
+  const headers: Line[] = state.capability === undefined
+    ? [header]
+    : [header, capabilityLine(state.capability, cols)]
   const separator: Line = { text: '─'.repeat(cols), tone: 'dim' }
 
   const body: Line[] = []
@@ -274,7 +306,7 @@ export function renderFrame(state: TuiState, size: FrameSize): string {
   const approval = state.approval === undefined ? [] : approvalLines(state.approval.command, cols)
   const input = inputLines(state.input, cols)
   const footer = footerLine(state, cols)
-  const chrome = 2 + approval.length + input.length + 1
+  const chrome = headers.length + 1 + approval.length + input.length + 1
   const bodyRows = Math.max(1, rows - chrome)
 
   const maxScroll = Math.max(0, body.length - bodyRows)
@@ -283,7 +315,7 @@ export function renderFrame(state: TuiState, size: FrameSize): string {
   const visible = body.slice(start, start + bodyRows)
   while (visible.length < bodyRows) visible.push({ text: '', tone: 'default' })
 
-  const lines = [header, separator, ...visible, ...approval, ...input, footer]
+  const lines = [...headers, separator, ...visible, ...approval, ...input, footer]
   return lines
     .slice(0, rows)
     .map((line) => paint(line, cols, color))

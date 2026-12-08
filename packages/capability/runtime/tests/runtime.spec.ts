@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createCapabilityRuntime, loadCapabilities } from '../src/index.ts'
+import { createCapabilityDaemon, createCapabilityRuntime, loadCapabilities } from '../src/index.ts'
 
 /** 造一个能力包目录。 */
 async function makeCapability(
@@ -92,12 +92,13 @@ test('loadCapabilities requires every action handler', async () => {
 
 test('invoke writes state and confirm token is single use', async () => {
   const root = await makeRoot()
-  const stateRoot = await mkdtemp(join(tmpdir(), 'capability-state-'))
+  const home = await mkdtemp(join(tmpdir(), 'capability-home-'))
+  const daemon = await createCapabilityDaemon({ home, identity: () => undefined })
   try {
     await makeCapability(root, 'test', addManifest('acme.test'), serverSource)
     const runtime = await createCapabilityRuntime({
       root,
-      stateRoot,
+      state: daemon.states,
       harness: () => ({ ctx: {}, sessionId: 's1', modelSelection: { provider: 'p', model: 'm' } }) as never,
     })
     const first = await runtime.invoke('acme.test.add', { text: 'one' }, 'user', 's1')
@@ -108,19 +109,21 @@ test('invoke writes state and confirm token is single use', async () => {
     assert.equal(second.status, 'done')
     assert.equal(second.stateVersion, 2)
   } finally {
+    await daemon.close()
     await rm(root, { recursive: true, force: true })
-    await rm(stateRoot, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true })
   }
 })
 
 test('confirmation_required returns a token; confirm executes once', async () => {
   const root = await makeRoot()
-  const stateRoot = await mkdtemp(join(tmpdir(), 'capability-state-'))
+  const home = await mkdtemp(join(tmpdir(), 'capability-home-'))
+  const daemon = await createCapabilityDaemon({ home, identity: () => undefined })
   try {
     await makeCapability(root, 'test', addManifest('acme.test', 'required'), serverSource)
     const runtime = await createCapabilityRuntime({
       root,
-      stateRoot,
+      state: daemon.states,
       harness: () => ({ ctx: {}, sessionId: 's1', modelSelection: { provider: 'p', model: 'm' } }) as never,
     })
     const pending = await runtime.invoke('acme.test.add', { text: 'one' }, 'user', 's1')
@@ -132,37 +135,41 @@ test('confirmation_required returns a token; confirm executes once', async () =>
     assert.equal(again.status, 'failed')
     assert.equal(again.error?.code, 'unknown-confirmation')
   } finally {
+    await daemon.close()
     await rm(root, { recursive: true, force: true })
-    await rm(stateRoot, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true })
   }
 })
 
 test('unknown action and unauthorized principal fail explicitly', async () => {
   const root = await makeRoot()
-  const stateRoot = await mkdtemp(join(tmpdir(), 'capability-state-'))
+  const home = await mkdtemp(join(tmpdir(), 'capability-home-'))
+  const daemon = await createCapabilityDaemon({ home, identity: () => undefined })
   try {
     await makeCapability(root, 'test', addManifest('acme.test'), serverSource)
     const runtime = await createCapabilityRuntime({
       root,
-      stateRoot,
+      state: daemon.states,
       harness: () => ({ ctx: {}, sessionId: 's1', modelSelection: { provider: 'p', model: 'm' } }) as never,
     })
     assert.equal((await runtime.invoke('acme.nope.add', {}, 'user', 's1')).status, 'failed')
     assert.equal((await runtime.invoke('acme.test.add', { text: 'one' }, 'model', 's1')).status, 'denied')
   } finally {
+    await daemon.close()
     await rm(root, { recursive: true, force: true })
-    await rm(stateRoot, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true })
   }
 })
 
 test('concurrent expectedVersion calls serialize and only one wins', async () => {
   const root = await makeRoot()
-  const stateRoot = await mkdtemp(join(tmpdir(), 'capability-state-'))
+  const home = await mkdtemp(join(tmpdir(), 'capability-home-'))
+  const daemon = await createCapabilityDaemon({ home, identity: () => undefined })
   try {
     await makeCapability(root, 'test', addManifest('acme.test'), serverSource)
     const runtime = await createCapabilityRuntime({
       root,
-      stateRoot,
+      state: daemon.states,
       harness: () => ({ ctx: {}, sessionId: 's1', modelSelection: { provider: 'p', model: 'm' } }) as never,
     })
     const [left, right] = await Promise.all([
@@ -173,8 +180,9 @@ test('concurrent expectedVersion calls serialize and only one wins', async () =>
     assert.deepEqual(statuses, ['done', 'failed'])
     assert.equal([left, right].find((entry) => entry.status === 'done')?.stateVersion, 1)
   } finally {
+    await daemon.close()
     await rm(root, { recursive: true, force: true })
-    await rm(stateRoot, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true })
   }
 })
 

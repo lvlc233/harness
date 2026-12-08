@@ -15,7 +15,7 @@
 
 - 长期文档放 `docs/`：`Philosophy.md`（定义）、`项目工程架构开发.md`（方向）、`待决策.md`（未定的架构选择）、本文件（边界）。
 - 每个包必须有 `README.md` 与 `README.zh.md`，按九段结构镜像；架构、边界、用法、错误路径写 README，注释只解释代码本身。
-- `packages/client-ui/*` 例外：它是浏览器组件包，导出是 React 组件而非包 API，不参与根仓的导出 JSDoc 门禁，由 `apps/client` 的 `tsc` 与页面验收覆盖。组件不写逐组件单测：9 个导出行 manifest 的包由 `apps/client/tests/client-ui-rows.spec.ts` 钉住「manifest → `DEFAULT_ROWS` → `resolveRows`」的装配契约，core/kit/shell 是共享运行时与骨架、不参与行装配。
+- `packages/client-ui/*` 例外：它是浏览器组件包，导出是 React 组件而非包 API，不参与根仓的导出 JSDoc 门禁，由 `apps/client` 的 `tsc` 与页面验收覆盖。组件不写逐组件单测：9 个导出行 manifest 的包由 `apps/client/tests/client-ui-rows.spec.ts` 钉住「manifest → `DEFAULT_ROWS` → `resolveRows`」的装配契约，core/kit/shell/plugin-host 是共享运行时、骨架与插件宿主，不参与行装配。
 
 ## 过程与运行时
 

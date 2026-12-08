@@ -60,4 +60,4 @@ import { Rail, StatusBar, ToastStack, TopBar } from '@new-harness/client-ui-shel
 
 ## Dev Note
 
-文件从 `apps/client/src/shell` 原样搬来，只改 import 路径；这些组件从不作为装配行，所以没有 manifest。
+这个包没有 manifest，因为这些组件从不作为装配行。

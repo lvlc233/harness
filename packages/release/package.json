@@ -1,0 +1,18 @@
+{
+  "name": "@new-harness/release",
+  "description": "Content-addressed release store and shell-candidate supervisor: shell/schema/bundle identity, candidate copies, health checks, atomic current pointer, schema-gated data snapshots and checksummed rollback",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "peerDependencies": {
+    "@new-harness/atomic-write": "*",
+    "@new-harness/plugin": "*"
+  },
+  "devDependencies": {
+    "@new-harness/atomic-write": "*",
+    "@new-harness/plugin": "*"
+  }
+}

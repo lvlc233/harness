@@ -560,7 +560,6 @@ The package-level contract is enough for most callers; read these when you need 
 - [`tests/llm.spec.ts`](tests/llm.spec.ts) — forty-four contracts against scripted providers: registration, descriptor mounting, discovery caching and failure retention, configuration diagnostics, call preparation through the adapter capability hook, validation including content blocks, terminal-event guarantees, failure-code mapping, passthrough, aggregation, freezing, cancellation, fiber-scoped registration, refresh cancellation, retry classification and backoff, fallback chains, per-attempt rate limits, attempt reports and their timings, immutable message constructors, resolved-stream forwarding, and policy configuration validation.
 - [`src/message.ts`](src/message.ts) — the four constructors and the single shared shape check they rely on: which fields each role may carry, and why freezing at construction is cheaper than trusting callers.
 - [`../../llm/deepseek/src/index.ts`](../../llm/deepseek/src/index.ts) — a provider that fills this contract against a real HTTP API, with an injected `fetch` so it stays testable.
-- [DSH reference implementation](../../../../deepseek-harness/packages/llm/llm/README.md) — the larger provider-neutral service in the reference implementation, for comparison.
 
 -----
 

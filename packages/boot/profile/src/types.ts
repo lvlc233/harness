@@ -22,7 +22,7 @@ export interface ProfileRow {
 }
 
 /**
- * profile 的入口种类：`dsh <profile>` 按它决定启动哪个宿主。
+ * profile 的入口种类：`new-harness <profile>` 按它决定启动哪个宿主。
  *
  * `chat` 是缺省，在终端开一个 REPL；`web` 起 HTTP 宿主；`headless` 跑一轮就
  * 退出；`sdk` 用程序化客户端开 REPL；`acp` 预留给将来的 ACP 入口，这个构建

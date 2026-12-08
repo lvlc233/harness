@@ -5,7 +5,7 @@
 ## 结构
 
 - `src/app`：宿主入口（`main.tsx`、`App.tsx`），只有布局、状态与内容区装配。
-- `src/ui`：UI 行装配。`rows.ts`（行类型与 `resolveRows`）、`defaults.ts`（默认行）、`UiSlot.tsx`（按 slot 渲染，每行独立 ErrorBoundary）、`overrides.ts`（`/ui.rows.json`）、`plugins.ts`（`/ui-plugins/` 运行时插件）。
+- `src/ui`：UI 行装配。`rows.ts`（行类型与 `resolveRows`）、`defaults.ts`（默认行）、`UiSlot.tsx`（按 slot 渲染，每行独立 ErrorBoundary）、`overrides.ts`（`/ui.rows.json`）、`useUiRows.ts`（按默认行 → 插件行 → `/ui.rows.json` 覆盖装配）。
 - `src/styles`：全局样式，`main.tsx` 统一引入。
 - `public/ui.rows.example.json`：行覆盖示例，改名 `ui.rows.json` 才生效。
 

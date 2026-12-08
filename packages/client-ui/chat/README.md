@@ -71,4 +71,4 @@ None.
 
 ## Dev Note
 
-Moved verbatim from `apps/client/src/features/chat`; only import paths changed, plus the new `src/index.ts` manifest. Internals stay untouched for visual parity.
+The package's `manifest` lives in `src/index.ts`.

@@ -1,6 +1,6 @@
 {
   "name": "@new-harness/capability-runtime",
-  "description": "Capability manifest loader, catalog, intent resolver, executor and host-side state",
+  "description": "Capability manifest loader, catalog, intent resolver, executor, record-first activation daemon and client",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -8,7 +8,10 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@new-harness/llm": "*"
+    "@new-harness/atomic-write": "*",
+    "@new-harness/brand": "*",
+    "@new-harness/llm": "*",
+    "@new-harness/record": "*"
   },
   "peerDependencies": {
     "cordis": "^4.0.0-rc.13"

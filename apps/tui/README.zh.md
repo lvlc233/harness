@@ -1,4 +1,4 @@
-﻿# @new-harness/tui
+# @new-harness/tui
 
 [English](README.md) | 中文
 
@@ -8,14 +8,15 @@
 每次工具调用一张卡片，输入行上方的 `y/N` 审批行，以及状态行里的步数进度
 （step 计数）。组装仍然是
 `@new-harness/base` 的 `createHarness`，这个 app 只负责屏幕。为了不依赖真实
-终端就能测试，它拆成三层：
+终端就能测试，它拆成四层：
 
 | 文件 | 职责 | 依赖 |
 |---|---|---|
-| `src/app.ts` | `initialState()` 与纯函数 `reduce(state, action)`；副作用以 `TuiEffect` 返回 | 无（纯） |
+| `src/app.ts` | `initialState()` 与纯函数 `reduce(state, action)`；`/cap` 文本解析；副作用以 `TuiEffect` 返回 | 无（纯） |
 | `src/render.ts` | `renderFrame(state, { cols, rows })`，纯函数，产出正好 `rows` 行 | 状态类型 |
 | `src/terminal.ts` | `Terminal` 接口、`RealTerminal`（raw mode、alternate screen、按键解析）、测试用 `FakeTerminal` | `node:process` |
-| `src/main.ts` | 选项解析、profile/settings 优先级、组装 harness、事件绑定、审批 gate、退出路径 | 以上全部 |
+| `src/capability.ts` | 同进程打开 capability host、接入本壳，把 `preview`/`keep`/`cancel`/`settled` 翻成 host 调用与文本 | `@new-harness/capability-runtime` |
+| `src/main.ts` | 选项解析、profile/settings 优先级、组装 harness、事件绑定、审批 gate、能力命令执行、退出路径 | 以上全部 |
 
 CLI（`@new-harness/cli`）仍然是管道/REPL 入口；没有真实终端时 TUI 直接报错退出，
 不会等一个永远不来的按键。
@@ -54,7 +55,32 @@ stdin 或 stdout 不是 TTY（CI、管道、重定向）时，进程打印
 审批在轮次被阻塞时显示为输入行上方的 `approve? <command>  [y/N]`。并发工具各自
 需要审批时按到达顺序排队，一次只显示一个；应答后下一个接手。`--yes` 对所有
 审批直接放行、不显示这一行。`Ctrl-C` 会先把未决审批全部拒掉再取消轮次，用户
-喊停后工具不会继续等应答。
+喊停后工具不会继续等应答。`--yes` 只作用于 shell 审批，不会把能力 preview
+变成 active。
+
+## Capability commands
+
+TUI 和 Web 壳消费同一套 capability host 事实。host 在本进程里创建，壳用
+`tui:<pid>` 作为 holder 接入；preview 租约、到期、结算与历史都是 host 状态，
+屏幕只显示 host 的答案。header 下面常驻一行
+`active N · preview N (expires HH:MM) · settled N`；状态在启动时和每条命令后
+重新读取，壳不自己倒计时。
+
+在输入行输入 `/cap` 命令（它是壳命令，不会变成给模型的对话消息）：
+
+| 命令 | host 调用 |
+|---|---|
+| `/cap` 或 `/cap list` | 能力目录 + active + 活着的 preview + 结算计数 + 已接入的壳 |
+| `/cap preview <capabilityId>` | 为本会话 `conversation:<sessionId>` 发起 preview |
+| `/cap keep [activationId]` | `keep`，`actor: user, origin: explicit`；省略 id 时用本会话唯一一条 preview |
+| `/cap cancel [activationId]` | `cancel`，`actor: user` |
+| `/cap settled` | 结算结果，最新在前：`expired`、`cancelled`、`detached`、`kept` |
+| `/cap help` | 命令列表 |
+
+失败保留 host 错误码（`keep-not-preview: …`、`unknown-capability: …`），以
+`[cap]` 行显示，不会变成成功，也不会退出界面。启动时 host 结算上一个进程留下
+的 preview（`host-restart`），结果在首帧前打印成 `startup:` 行；退出时壳先
+detach（自己的 preview 结算为 `holder-detached`），再关闭 host。
 
 ## Options
 
@@ -75,12 +101,14 @@ stdin 或 stdout 不是 TTY（CI、管道、重定向）时，进程打印
 ## Understand
 
 所有输入——按键、流式增量、record 事件、尺寸变化——都变成 `TuiAction`。
-`reduce()` 返回新状态和可选的 effect（`send`、`cancel`、`exit`、`approval`），
-由 `main.ts` 执行。`record/append` 事件会被翻译：`step/start` 变成
+`reduce()` 返回新状态和可选的 effect（`send`、`cancel`、`exit`、`approval`、
+`capability`），由 `main.ts` 执行。`/cap …` 回车由 `parseCapabilityInput()`
+解析，不交给模型；对应的 effect 是一条能力命令，`capability.ts` 用一次 host
+调用加一份新的 host 快照回答。`record/append` 事件会被翻译：`step/start` 变成
 `{ type: 'step-start', index }`，`assistant/message` 变成一条
 `message`，`tool/result` 更新对应卡片。`renderFrame()` 再把状态变成一帧：
-header（session / provider+model / mode id）、分隔线、对话区、审批行、输入行、
-footer。每行补齐到 `cols`，整帧正好 `rows` 行，所以整帧覆盖写就能擦掉上一帧；
+header（session / provider+model / mode id）、可选的常驻能力行、分隔线、对话区、
+审批行、输入行、footer。每行补齐到 `cols`，整帧正好 `rows` 行，所以整帧覆盖写就能擦掉上一帧；
 alternate screen 与光标定位留在 `RealTerminal` 里。
 
 header 显示会话的 Agent 模式 id（`mode react`，取自 harness）；footer 的状态行带步数进度：`step N`，由最近一条 `step/start` 的 1-based `index`
@@ -89,7 +117,8 @@ header 显示会话的 Agent 模式 id（`mode react`，取自 harness）；foot
 
 对话区条目按发生顺序放在同一个 `entries` 数组里：`user`、`assistant`（录制消息到达
 前是流式）、`tool`（每个 `callId` 一张卡，由 `tool/result` 更新，结果最多 6 行再加
-`… (+N lines)`）、`error` 与 `notice`（组装诊断）。
+`… (+N lines)`）、`error`、`notice`（组装诊断）与 `capability`（能力命令的
+`[cap]` 输出）。
 
 ## Known Limitations
 
@@ -103,6 +132,13 @@ header 显示会话的 Agent 模式 id（`mode react`，取自 harness）；foot
   footer 先保进度段、再保按键提示，所以被截断的是提示；帧本身仍然正好
   `cols × rows`。
 - 进度依赖 `step/start`：`step N` 是该事件里的每轮序号（下一轮从 1 重新开始，不是会话累计总数）。
+- 能力没有计时器：TUI 只在状态变化时重绘，所以快到期的 preview 一直显示绝对
+  时间 `expires HH:MM`（不显示倒计时），`expired` 结算要等下一次能力命令或下一次
+  启动才可见，空闲屏幕不会自己改口。
+- TUI 与 Web 壳共用同一个 profile 数据根，所以保留后的 activation 在两个壳里是
+  同一条记录。每个进程有自己的 host 实例：一个进程里的 live preview 会被另一个
+  进程启动时的 `host-restart` 结算；运行中的 Web host 不会重新读取另一个进程写入
+  的记录（activation store 的契约是单写者）。
 - 每次变化都整帧重绘，没有 diff 或节流。
 - 没有回滚缓冲区：退出后终端恢复，对话区内容消失（会话 JSONL 里仍有内容）。
 - `q` 只在输入行为空时退出；要以 `q` 开头的消息，先输入一个空格（发送时会被 trim）。

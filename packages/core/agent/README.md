@@ -203,7 +203,6 @@ The package-level contract is enough for most consumers; read these when you nee
 - [`src/internal.ts`](src/internal.ts) — the queue, wake gating, phase transitions, and per-agent scope in one file.
 - [`tests/agent.spec.ts`](tests/agent.spec.ts) — the nineteen behavior contracts: ordering, wake gating, injection, phase events, cancel semantics, failure, disposal, and the scope/ownership options including edge lifetime and creation rollback.
 - [`tests/events.spec.ts`](tests/events.spec.ts) — the event-scope contracts: ancestor visibility, sibling exclusion, the no-domain global view, and listener unwinding with the agent's domain.
-- [DSH reference implementation](../../../../deepseek-harness/packages/core/agent/README.md) — the package layout and README structure this package follows.
 
 -----
 

@@ -68,4 +68,4 @@ None.
 
 ## Dev Note
 
-Moved verbatim from `apps/client/src/shell/overlays/SettingsModal.tsx`; import paths changed and the lazy entry lives in `src/index.ts` now. The modes pane is split into `mode-view.ts` (pure reducer), `ModeEditor.tsx` (controlled fields) and `ModesPanel.tsx` (requests and toasts); keep request flow out of the editor component. `mode-draft.ts` in client-ui-core owns the file format.
+The lazy entry lives in `src/index.ts`. The modes pane is split into `mode-view.ts` (pure reducer), `ModeEditor.tsx` (controlled fields) and `ModesPanel.tsx` (requests and toasts); keep request flow out of the editor component. `mode-draft.ts` in client-ui-core owns the file format.

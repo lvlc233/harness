@@ -72,4 +72,4 @@ import { ExtensionsView, manifest } from '@new-harness/client-ui-extensions'
 
 ## Dev Note
 
-原先是 MCP/技能/钩子三个 tab 的演示页；这些 tab 与对应 seed 状态已删除，剩下的是真实插件面。F3 把它拆成 props 驱动的面板 + core 容器，让组件契约可以在不联网的情况下测试，并补上了宿主已有路由却一直没有 UI 的本地安装/删除。
+这个页面是真实的插件面，拆成 props 驱动的面板 + core 容器，让组件契约可以在不联网的情况下测试；它覆盖宿主插件路由的本地安装/删除。

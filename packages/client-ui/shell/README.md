@@ -60,4 +60,4 @@ None.
 
 ## Dev Note
 
-Moved verbatim from `apps/client/src/shell`; only import paths changed, and no manifest was added because these components are never assembler rows.
+The package has no manifest because these components are never assembler rows.

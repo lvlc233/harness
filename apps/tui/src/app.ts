@@ -52,6 +52,148 @@ export interface ToolCallInfo {
   readonly arguments: string
 }
 
+/** 一条租约结束事实的文本投影；字段照着 host 记录抄，不在这里下判断。 */
+export interface CapabilityLeaseEndLine {
+  /** 结束方式：kept / cancelled / expired / detached。 */
+  readonly outcome: string
+  /** 结束时间（毫秒）。 */
+  readonly at: number
+  /** 谁让它结束的：user / agent / host。 */
+  readonly actor: string
+  /** 结束原因，host 写的原文。 */
+  readonly reason: string
+}
+
+/** 一条激活记录在 TUI 里的投影。 */
+export interface CapabilityActivationLine {
+  /** 激活 id；keep/cancel 的显式请求要用它。 */
+  readonly id: string
+  /** 能力包 id。 */
+  readonly capabilityId: string
+  /** 能力标题；能力目录里没有这个 id 时省略。 */
+  readonly title?: string
+  /** 状态：正在生效，或仍活着的 preview 租约。 */
+  readonly status: 'active' | 'preview'
+  /** 生效范围。 */
+  readonly scope: string
+  /** 范围目标。 */
+  readonly target: string
+  /** preview 的绝对到期时刻（毫秒）；active 记录没有。 */
+  readonly expiresAt?: number
+  /** 租约结束事实；active 记录带 keep 的归属。 */
+  readonly leaseEnd?: CapabilityLeaseEndLine
+}
+
+/** 一条结算结果在 TUI 里的投影。 */
+export interface CapabilitySettlementLine extends CapabilityLeaseEndLine {
+  /** 激活 id。 */
+  readonly activationId: string
+  /** 能力包 id。 */
+  readonly capabilityId: string
+  /** 能力标题；找不到时省略。 */
+  readonly title?: string
+}
+
+/** 能力目录在 TUI 里的一行。 */
+export interface CapabilityCatalogLine {
+  /** 能力包 id；`/cap preview` 的参数。 */
+  readonly id: string
+  /** 能力标题，来自 manifest。 */
+  readonly title: string
+  /** 能力描述，来自 manifest。 */
+  readonly description: string
+  /** 声明过的动作 id 与标题。 */
+  readonly actions: readonly { readonly id: string; readonly title: string }[]
+}
+
+/**
+ * 一帧要显示的能力事实快照。
+ *
+ * 它由 `main.ts` 每次向 host 查询后整体替换，壳只读不写：状态、到期、结算都是
+ * host 的答案，TUI 不缓存权威状态，也不自己计时。
+ */
+export interface CapabilityView {
+  /** host 时间（毫秒）；租约到期显示按它对齐。 */
+  readonly serverTime: number
+  /** host 的默认 preview 租期（毫秒）。 */
+  readonly leaseMs: number
+  /** 当前接入 host 的壳。 */
+  readonly attached: readonly string[]
+  /** 能力目录。 */
+  readonly catalog: readonly CapabilityCatalogLine[]
+  /** 正在生效的激活。 */
+  readonly active: readonly CapabilityActivationLine[]
+  /** 仍活着的 preview 租约。 */
+  readonly previews: readonly CapabilityActivationLine[]
+  /** 全部结算结果。 */
+  readonly settlements: readonly CapabilitySettlementLine[]
+}
+
+/** 一条能力命令输出；成功路径是 info，host 拒绝或请求形状错误是 error。 */
+export interface CapabilityNote {
+  /** 输出正文。 */
+  readonly text: string
+  /** 输出分类。 */
+  readonly severity: 'info' | 'error'
+}
+
+/** 输入行里的一条能力命令；解析在 {@link parseCapabilityInput}。 */
+export type CapabilityCommand =
+  | {
+    /** 列出能力目录与当前激活/租约/结算。 */
+    readonly kind: 'list'
+  }
+  | {
+    /** 在会话范围发起一条 preview 租约。 */
+    readonly kind: 'preview'
+    /** 能力包 id。 */
+    readonly capabilityId: string
+  }
+  | {
+    /** 显式保留一条 live preview。 */
+    readonly kind: 'keep'
+    /** 激活 id；省略时用当前会话里唯一的一条 preview。 */
+    readonly activationId?: string
+  }
+  | {
+    /** 取消一条 live preview。 */
+    readonly kind: 'cancel'
+    /** 激活 id；省略时用当前会话里唯一的一条 preview。 */
+    readonly activationId?: string
+  }
+  | {
+    /** 列出结算结果（含到期结束）。 */
+    readonly kind: 'settled'
+  }
+  | {
+    /** 打印命令用法。 */
+    readonly kind: 'help'
+  }
+
+/** {@link parseCapabilityInput} 的结果：要么是一条命令，要么是形状错误。 */
+export type CapabilityInput =
+  | {
+    /** 解析出的命令。 */
+    readonly kind: 'command'
+    /** 命令。 */
+    readonly command: CapabilityCommand
+  }
+  | {
+    /** 请求形状不对。 */
+    readonly kind: 'invalid'
+    /** 给人读的说明。 */
+    readonly message: string
+  }
+
+/** 能力命令的用法正文；错误提示与 `/cap help` 共用。 */
+export const CAPABILITY_USAGE: readonly string[] = Object.freeze([
+  '/cap                 list catalog, active activations, live previews and settlements',
+  '/cap preview <id>    start a preview lease for this conversation',
+  '/cap keep [id]       keep the live preview of this conversation',
+  '/cap cancel [id]     cancel the live preview of this conversation',
+  '/cap settled         list settled leases (expired / cancelled / detached / kept)',
+])
+
 /** 对话区的一条；工具卡按 `callId` 更新同一条。 */
 export type Entry =
   | {
@@ -104,6 +246,16 @@ export type Entry =
     /** 正文。 */
     readonly text: string
   }
+  | {
+    /** 一条能力命令的输出。 */
+    readonly kind: 'capability'
+    /** 稳定序号。 */
+    readonly id: number
+    /** 正文。 */
+    readonly text: string
+    /** 成功路径是 info，拒绝/失败是 error。 */
+    readonly severity: 'info' | 'error'
+  }
 
 /** 一帧需要展示的全部状态；`main.ts` 从 harness 与会话信息建出初始值。 */
 export interface TuiState {
@@ -129,6 +281,10 @@ export interface TuiState {
   readonly busy: boolean
   /** 正在等待应答的审批；没有时省略。 */
   readonly approval?: ApprovalPrompt
+  /** 最近一次从 host 读到的能力事实；没有接 host 时省略。 */
+  readonly capability?: CapabilityView
+  /** 有一条能力命令还没等到 host 回答。 */
+  readonly capabilityBusy: boolean
   /** 对话区是否贴底跟随新内容。 */
   readonly follow: boolean
   /** 用户上滚的行数；`follow` 为 true 时忽略。 */
@@ -252,6 +408,20 @@ export type TuiAction =
     /** 提示正文。 */
     readonly text: string
   }
+  | {
+    /** host 回答了一次能力查询/写入；整体替换能力快照。 */
+    readonly type: 'capability-view'
+    /** 新的能力事实快照。 */
+    readonly view: CapabilityView
+    /** 这次查询/写入要追加的输出行。 */
+    readonly notes?: readonly CapabilityNote[]
+  }
+  | {
+    /** 能力命令失败，没有新快照可换。 */
+    readonly type: 'capability-error'
+    /** 失败说明。 */
+    readonly message: string
+  }
 
 /** 状态机要求调用方执行的一次副作用。 */
 export type TuiEffect =
@@ -276,6 +446,12 @@ export type TuiEffect =
     readonly id: string
     /** 是否放行。 */
     readonly allow: boolean
+  }
+  | {
+    /** 向 capability host 发一条文本命令。 */
+    readonly type: 'capability'
+    /** 已解析的命令。 */
+    readonly command: CapabilityCommand
   }
 
 /** {@link reduce} 的结果：新状态与需要执行的副作用。 */
@@ -303,6 +479,7 @@ export function initialState(identity: TuiIdentity): TuiState {
     entries: [],
     input: '',
     busy: false,
+    capabilityBusy: false,
     follow: true,
     scroll: 0,
     cols: identity.cols,
@@ -331,6 +508,88 @@ function push(state: TuiState, build: (id: number) => Entry): TuiState {
  */
 function withNotice(state: TuiState, text: string): TuiState {
   return push(state, (id) => ({ kind: 'notice', id, text }))
+}
+
+/**
+ * 追加一条能力命令输出；能力输出与对话分开，不改变 busy。
+ * @param state - 当前状态。
+ * @param text - 输出正文。
+ * @param severity - 成功路径还是失败路径。
+ * @returns 新状态。
+ */
+function withCapabilityNote(state: TuiState, text: string, severity: 'info' | 'error'): TuiState {
+  return push(state, (id) => ({ kind: 'capability', id, text, severity }))
+}
+
+/**
+ * 把毫秒时间点压成 `HH:MM`。
+ *
+ * 只显示绝对时间，不显示倒计时：TUI 没有按秒重绘，倒计时会冻成一个假事实。
+ * @param ms - 毫秒时间戳。
+ * @returns 本地时钟的 `HH:MM`。
+ */
+export function clockText(ms: number): string {
+  const date = new Date(ms)
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/**
+ * 一条激活在能力行里的标签：能力 id，加上目录给出的标题。
+ * @param row - 至少带 capabilityId 的投影；标题可缺。
+ * @returns 例如 `harness.notes (笔记)`。
+ */
+export function capabilityLabel(row: { readonly capabilityId: string; readonly title?: string }): string {
+  return row.title === undefined ? row.capabilityId : `${row.capabilityId} (${row.title})`
+}
+
+/**
+ * preview 的到期片段；host 记录没有给到期时刻时整段省略，不编造时间。
+ * @param row - 带可选 expiresAt 的投影。
+ * @returns 例如 ` expires 15:04`，或空串。
+ */
+export function capabilityExpiry(row: { readonly expiresAt?: number }): string {
+  return row.expiresAt === undefined ? '' : ` expires ${clockText(row.expiresAt)}`
+}
+
+/**
+ * 把输入行解析成能力命令。
+ *
+ * 只在文本等于 `/cap` 或以 `/cap ` 开头时接管；其余文本原样交回对话。命令形状
+ * 不合法时返回说明，不猜用户的意图。
+ * @param text - 已 trim 的输入行正文。
+ * @returns 命令、形状错误，或 undefined（不是能力命令）。
+ */
+export function parseCapabilityInput(text: string): CapabilityInput | undefined {
+  if (text !== '/cap' && !text.startsWith('/cap ')) return undefined
+  const parts = text.split(/\s+/).filter((part) => part !== '')
+  const [, verb, argument, ...extra] = parts
+  if (verb === undefined) return { kind: 'command', command: { kind: 'list' } }
+  if (extra.length > 0) {
+    return { kind: 'invalid', message: `too many arguments for /cap ${verb}; try /cap help` }
+  }
+  if (verb === 'list') return { kind: 'command', command: { kind: 'list' } }
+  if (verb === 'help') return { kind: 'command', command: { kind: 'help' } }
+  if (verb === 'settled') return { kind: 'command', command: { kind: 'settled' } }
+  if (verb === 'preview') {
+    if (argument === undefined) {
+      return { kind: 'invalid', message: '/cap preview needs a capability id; try /cap list' }
+    }
+    return { kind: 'command', command: { kind: 'preview', capabilityId: argument } }
+  }
+  if (verb === 'keep') {
+    return {
+      kind: 'command',
+      command: argument === undefined ? { kind: 'keep' } : { kind: 'keep', activationId: argument },
+    }
+  }
+  if (verb === 'cancel') {
+    return {
+      kind: 'command',
+      command: argument === undefined ? { kind: 'cancel' } : { kind: 'cancel', activationId: argument },
+    }
+  }
+  return { kind: 'invalid', message: `unknown command "/cap ${verb}"; try /cap help` }
 }
 
 /**
@@ -446,6 +705,20 @@ function reduceKey(state: TuiState, key: KeyPress): ReduceResult {
       }
       const text = state.input.trim()
       if (text === '') return { state }
+      // `/cap` 是壳的文本命令：它直接问 host，不变成给模型看的用户消息。
+      const parsed = parseCapabilityInput(text)
+      if (parsed !== undefined) {
+        if (state.capabilityBusy) {
+          return { state: withNotice(state, 'a capability request is still running; wait for it') }
+        }
+        if (parsed.kind === 'invalid') {
+          return { state: withCapabilityNote({ ...state, input: '' }, parsed.message, 'error') }
+        }
+        return {
+          state: { ...state, input: '', capabilityBusy: true },
+          effect: { type: 'capability', command: parsed.command },
+        }
+      }
       const next = push({ ...withoutStepProgress(state), input: '', busy: true }, (id) => ({ kind: 'user', id, text }))
       return { state: next, effect: { type: 'send', text } }
     }
@@ -595,6 +868,18 @@ export function reduce(state: TuiState, action: TuiAction): ReduceResult {
     }
     case 'notice': {
       return { state: withNotice(state, action.text) }
+    }
+    case 'capability-view': {
+      let next = state
+      for (const note of action.notes ?? []) {
+        next = withCapabilityNote(next, note.text, note.severity)
+      }
+      return { state: { ...next, capability: action.view, capabilityBusy: false } }
+    }
+    case 'capability-error': {
+      return {
+        state: withCapabilityNote({ ...state, capabilityBusy: false }, action.message, 'error'),
+      }
     }
   }
 }

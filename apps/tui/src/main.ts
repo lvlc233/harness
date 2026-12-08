@@ -28,7 +28,11 @@ import type { ResolvedProfile } from '@new-harness/profile'
 import { loadSettings } from '@new-harness/settings'
 import type { Settings } from '@new-harness/settings'
 import { initialState, reduce } from './app.ts'
-import type { ApprovalPrompt, TuiAction, TuiEffect, TuiState } from './app.ts'
+import type { ApprovalPrompt, CapabilityCommand, TuiAction, TuiEffect, TuiState } from './app.ts'
+import { openTuiCapability } from './capability.ts'
+import type { TuiCapability } from './capability.ts'
+import { openTuiWriterLease, waitForWritable } from './lease.ts'
+import type { TuiWriterLease } from './lease.ts'
 import { renderFrame } from './render.ts'
 import { RealTerminal } from './terminal.ts'
 import type { Terminal } from './terminal.ts'
@@ -78,6 +82,7 @@ const USAGE = `new-harness-tui [options]
 
 The TUI needs an interactive terminal (raw mode). For pipes and CI use \`npm run chat\`.
 Keys: Enter send · PgUp/PgDn scroll · Ctrl-C cancel/quit · q quit · y/n answer approvals.
+Capability lines: /cap list · /cap preview <id> · /cap keep [id] · /cap cancel [id] · /cap settled.
 `
 
 /**
@@ -259,6 +264,20 @@ export interface TuiRunOptions {
   readonly yes: boolean
   /** 是否输出 ANSI 样式；默认 true。 */
   readonly color?: boolean
+  /**
+   * 打开本壳的 capability host；省略时界面不接能力事实（测试与 `--help` 路径）。
+   *
+   * 真入口传 {@link openTuiCapability}：host 与壳同进程，启动时收敛上一个进程
+   * 残留的 preview。工厂抛错＝宿主起不来，`runTui` 不进入全屏直接失败。
+   */
+  readonly openCapability?: (harness: Harness) => Promise<TuiCapability>
+  /**
+   * home 写租约；省略时不登记（测试与 `--help` 路径）。
+   *
+   * 真入口传 {@link openTuiWriterLease}：组装 harness、跑每一轮、dispose 前登记，
+   * 写完立刻释放；hostd 冻结期间等解冻后继续，不丢输入。
+   */
+  readonly lease?: TuiWriterLease
 }
 
 /** 一次已登记、尚未应答的审批；按到达顺序排队，界面只显示队首。 */
@@ -287,6 +306,7 @@ export async function runTui(options: TuiRunOptions): Promise<number> {
 
   let state: TuiState | undefined
   let harness: Harness | undefined
+  let capability: TuiCapability | undefined
   let entered = false
   let finished = false
   let approvalSeq = 0
@@ -350,6 +370,10 @@ export async function runTui(options: TuiRunOptions): Promise<number> {
       harness?.agent.cancel({ kind: 'user' })
       return
     }
+    if (effect.type === 'capability') {
+      void runCapabilityCommand(effect.command)
+      return
+    }
     void runTurn(effect.text)
   }
 
@@ -362,16 +386,73 @@ export async function runTui(options: TuiRunOptions): Promise<number> {
     if (changed) draw()
   }
 
+  /**
+   * 把“升级中，暂停写”写到能看见的地方：界面已建好时用 notice 行，否则走 stderr。
+   * @param text - 提示正文。
+   */
+  function notifyPaused(text: string): void {
+    if (state !== undefined && !finished) update({ type: 'notice', text })
+    else stderr.write(`new-harness-tui: ${text}\n`)
+  }
+
+  if (options.lease !== undefined) options.lease.onPause = notifyPaused
+
+  /**
+   * 在 home 写租约里跑一次写：先 register，写完（无论成败）release。
+   *
+   * 没有租约时直接执行；有租约但 hostd 冻结时 acquire 会先等解冻再登记。
+   * @param task - 真正写 home 的动作。
+   * @returns 动作结果。
+   */
+  async function withWrite<T>(task: () => Promise<T>): Promise<T> {
+    const lease = options.lease
+    if (lease === undefined) return await task()
+    await lease.acquire(state?.sessionId ?? harness?.sessionId)
+    try {
+      return await task()
+    } finally {
+      await lease.release()
+    }
+  }
+
   async function runTurn(text: string): Promise<void> {
     const target = harness
     if (target === undefined) return
     try {
-      target.agent.send({ content: text })
-      await target.agent.whenIdle()
+      // 一轮里 loop 持续把 record 追加到 home：整轮持有写租约，结束（含失败/取消）释放。
+      await withWrite(async () => {
+        target.agent.send({ content: text })
+        await target.agent.whenIdle()
+      })
     } catch (error) {
       update({ type: 'error', message: describe(error) })
     } finally {
       update({ type: 'done' })
+    }
+  }
+
+  /**
+   * 执行一条文本能力命令，把 host 的答案写回状态。
+   *
+   * host 拒绝（例如 keep 的不是 preview）也走正常输出：`[cap]` 行带错误码，
+   * 不吞成成功，也不退出界面。宿主已关闭时查询会失败，那条失败同样以错误行出现。
+   * @param command - 已解析的能力命令。
+   */
+  async function runCapabilityCommand(command: CapabilityCommand): Promise<void> {
+    const target = capability
+    if (target === undefined) {
+      update({ type: 'capability-error', message: 'capability host is not available in this shell' })
+      return
+    }
+    try {
+      // 能力命令会让宿主写 record；home 冻结时先等解冻，界面立刻显示暂停写。
+      if (options.lease !== undefined && harness !== undefined) {
+        await waitForWritable(harness.home, { onPause: notifyPaused })
+      }
+      const result = await target.execute(command)
+      update({ type: 'capability-view', view: result.view, notes: result.notes })
+    } catch (error) {
+      update({ type: 'capability-error', message: describe(error) })
     }
   }
 
@@ -458,10 +539,16 @@ export async function runTui(options: TuiRunOptions): Promise<number> {
   process.once('SIGTERM', onSignal)
 
   try {
-    const created = await options.createHarness(approve)
+    // 建 harness 会写会话头/元数据：这也是一次 home 写，同样先登记租约。
+    const created = await withWrite(async () => await options.createHarness(approve))
     harness = created
     // 组装期间已经收到退出请求：不进入全屏，直接交给 finally 恢复/释放。
     if (finished) return 0
+    if (options.openCapability !== undefined) {
+      capability = await options.openCapability(created)
+    }
+    // 启动收敛的结果在首帧之前拿到：坏记录直接让启动失败，不让用户先看到半个屏幕。
+    const capabilityView = capability === undefined ? undefined : await capability.view()
     terminal.enter()
     entered = true
     state = initialState({
@@ -474,6 +561,9 @@ export async function runTui(options: TuiRunOptions): Promise<number> {
       cols: terminal.size().cols,
       rows: terminal.size().rows,
     })
+    if (capability !== undefined && capabilityView !== undefined) {
+      state = reduce(state, { type: 'capability-view', view: capabilityView, notes: capability.openedNotes }).state
+    }
     bindHarness(created)
     for (const warning of created.llmWarnings) update({ type: 'notice', text: warning })
     for (const warning of created.composeWarnings) update({ type: 'notice', text: warning })
@@ -481,6 +571,16 @@ export async function runTui(options: TuiRunOptions): Promise<number> {
       if (plugin.error !== undefined) update({ type: 'notice', text: `plugin ${plugin.name}: ${plugin.error}` })
     }
     draw()
+    if (capability !== undefined) {
+      capability.onEvent(() => {
+        void capability?.view().then((view) => {
+          const current = state
+          if (current === undefined) return
+          state = reduce(current, { type: 'capability-view', view, notes: [] }).state
+          draw()
+        }).catch(() => undefined)
+      })
+    }
     await exited
     return 0
   } finally {
@@ -490,8 +590,20 @@ export async function runTui(options: TuiRunOptions): Promise<number> {
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
     denyPending()
+    // 壳退出时按 holder 结算本壳的 preview，再关闭宿主；关闭失败要看得见。
+    let capabilityError: unknown
+    if (capability !== undefined) {
+      try {
+        await capability.close()
+      } catch (error) {
+        capabilityError = error
+      }
+    }
     if (entered) terminal.exit()
-    if (harness !== undefined) await harness.dispose()
+    // dispose 会 flush 会话尾部：仍然是 home 写，登记后写完就释放。
+    const closing = harness
+    if (closing !== undefined) await withWrite(async () => await closing.dispose())
+    if (capabilityError !== undefined) throw capabilityError
   }
 }
 
@@ -528,16 +640,23 @@ async function main(): Promise<void> {
   )
   const route = await displayedRoute(options.route)
   const terminal = new RealTerminal()
-  const code = await runTui({
-    terminal,
-    createHarness: async (approve) => await createHarness({ ...options, approve }),
-    cwd: options.cwd ?? process.cwd(),
-    provider: route.provider,
-    model: route.model,
-    yes: args.yes,
-    color: process.env.NO_COLOR === undefined,
-  })
-  process.exitCode = code
+  const lease = await openTuiWriterLease({ home: dataHome })
+  try {
+    const code = await runTui({
+      terminal,
+      createHarness: async (approve) => await createHarness({ ...options, approve }),
+      openCapability: async (created) => await openTuiCapability(created),
+      lease,
+      cwd: options.cwd ?? process.cwd(),
+      provider: route.provider,
+      model: route.model,
+      yes: args.yes,
+      color: process.env.NO_COLOR === undefined,
+    })
+    process.exitCode = code
+  } finally {
+    await lease.close()
+  }
 }
 
 // 只有被当成脚本执行时才启动；测试 import 这个文件不会建 harness。

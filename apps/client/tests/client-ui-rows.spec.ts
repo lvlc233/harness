@@ -2,10 +2,10 @@
  * `packages/client-ui/*` 的覆盖口径：不写逐组件单测，由这一条把“行装配契约”
  * 钉住，其余浏览器行为由 `apps/client` 的 tsc 与页面验收覆盖。
  *
- * 12 个 client-ui 包里，9 个导出 `manifest` 行（chat/files/tasks/insights/
+ * 13 个 client-ui 包里，9 个导出 `manifest` 行（chat/files/tasks/insights/
  * extensions/settings/terminal/palette/inspector），它们由 `apps/client/src/ui/
  * defaults.ts` 收集成 `DEFAULT_ROWS`，再交给 `resolveRows()` 按 slot 分组；
- * core/kit/shell 是共享运行时与骨架，不是行，不参与装配。
+ * core/kit/shell 是共享运行时与骨架，plugin-host 是插件宿主；都不是行，不参与装配。
  *
  * 这里只导入 `DEFAULT_ROWS` 与 `resolveRows`，真实渲染留给浏览器：组件是
  * React 组件，逐组件断言等于重复测 React 与样式。
@@ -85,7 +85,7 @@ test('1) 行包的 manifest 全部装配进 DEFAULT_ROWS，槽位与顺序固定
   }
 })
 
-test('2) 每个导出 manifest 的 client-ui 包都在行装配里；只有 core/kit/shell 豁免', async () => {
+test('2) 每个导出 manifest 的 client-ui 包都在行装配里；只有 core/kit/shell/plugin-host 豁免', async () => {
   const { withManifest, withoutManifest } = await scanManifests()
   assert.equal(withManifest.length, 9)
   assert.deepEqual(withoutManifest, [...SHARED_PACKAGES])

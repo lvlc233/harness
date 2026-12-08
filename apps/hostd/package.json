@@ -1,0 +1,32 @@
+{
+  "name": "@new-harness/hostd",
+  "description": "Per-home host daemon: record store, session host and capability daemon over local HTTP/SSE",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/hostd.ts"
+  },
+  "bin": {
+    "new-harness-hostd": "src/bin.ts"
+  },
+  "dependencies": {
+    "@new-harness/auth": "*",
+    "@new-harness/base": "*",
+    "@new-harness/capability-runtime": "*",
+    "@new-harness/host-api": "*",
+    "@new-harness/host-sessions": "*",
+    "@new-harness/llm-pricing": "*",
+    "@new-harness/llm-token-meter": "*",
+    "@new-harness/mode": "*",
+    "@new-harness/profile": "*",
+    "@new-harness/session-persistence-jsonl": "*",
+    "@new-harness/session-projection": "*",
+    "@new-harness/session-query": "*",
+    "@new-harness/session-trace": "*",
+    "@new-harness/subagent-local": "*"
+  },
+  "devDependencies": {
+    "@new-harness/llm": "*"
+  }
+}

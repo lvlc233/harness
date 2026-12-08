@@ -11,7 +11,7 @@ kind: "package-reference"
 
 `@new-harness/profile` 是 profile 文件与 `createHarness` 之间的数据层，分三条线。能力线：`BASE_ROWS` 把当前 `createHarness` 的缺省按能力各写一行；`<home>/profiles/<name>/profile.json` 里的用户 profile 按 id 覆盖行、用 `"disabled": true` 删除行、未知 id 得到 warning；`rowsToOptions()` 把最终行映射成 `HarnessOptions` 的能力子集。装配线：`bundles` 选择要加载哪些 bundle 包（`loadBundles()`），`compose` 在挂载前用 `disabled` / 整行 `config` 替换 / `insert` 重排给这些行打补丁（`resolveComposeRows()`），最后 `applyRows()` 挂载，并把每行的 `config` 作为 `mount()` 的第三个参数传下去——三个 bundle 会读它，所以 `compose` 的 config 真的能关掉一行的能力或改它的行为，config 没写的字段回落到 `input.options`。安装线：`installBundle()` / `removeBundle()` / `syncProfile()` / `listProfileBundles()` 在 `<home>/profiles/<name>/` 里跑 npm，按 `engines.newHarness` 检查每个包与宿主的兼容性，不兼容就回滚，把包名维护在清单的 `bundles` 里，并在 `sync` 时按清单重装依赖（`node_modules` 丢失后恢复），解析不到的 bundle 只记 warning。`dumpProfile()` 为两条数据线输出同一份稳定 JSON，给 `--dump-profile` 用；`dumpConfig()` 输出真正会挂载的行（打过 `compose`、按挂载顺序），给 `--dump-config` 用；`dumpConfigSchema()` 输出 `profile.json` 的 draft 2020-12 JSON Schema，给 `--dump-config-schema` 用，每个能力行 / 已加载 bundle 行一个钉住 `id` 的分支，`rows[].config` 与 `compose[].config` 都用该行自己的 `configSchema`。`watchProfile()` 把 `profile.json` 的修改报成内容 sha1 revision，Web 宿主靠它做运行中热重载，CLI 用来在两次输入之间重建 harness。
 
-清单里可选的 `entry` 决定 `dsh <profile>` 启动什么：`chat`（缺省，终端 REPL）、`web`（HTTP 宿主）、`headless`（一条 prompt、一次回答、退出）、`sdk`（程序化客户端的 REPL）、`acp`（保留值，本构建报不可用）。这个包只负责保存与校验它（`profile.entry`，按 `PROFILE_ENTRIES` 检查）；真正分派在 CLI 启动器里。
+清单里可选的 `entry` 决定 `new-harness <profile>` 启动什么：`chat`（缺省，终端 REPL）、`web`（HTTP 宿主）、`headless`（一条 prompt、一次回答、退出）、`sdk`（程序化客户端的 REPL）、`acp`（保留值，本构建报不可用）。这个包只负责保存与校验它（`profile.entry`，按 `PROFILE_ENTRIES` 检查）；真正分派在 CLI 启动器里。
 
 这个包不组装 harness，也不 import `@new-harness/base`；它只产出选项对象与行清单。bundle 包按名字在运行期动态加载，所以它对 bundle 没有静态依赖。它还拥有行挂载契约：`RowMount<T>` 是一行，`mount(ctx, input, config)` 把自己的能力装进去；`applyRows(ctx, rows, input)` 按顺序跑一串行，把 `row.config` 作为第三个参数传进去，把返回的清理函数登记到 `ctx.effect`，同一 id 的后一行覆盖前一行。行还可以声明 `configSchema`——它自己 `config` 的 JSON Schema——`dumpConfigSchema()` 会把它用作该行 id 在 `compose[].config` 上的分支。
 
@@ -60,7 +60,7 @@ kind: "package-reference"
 
 `compose` 条目的 `config` 是真的会被读的：三个 bundle 把它当作 `mount()` 的第三个参数，并让它压过 `HarnessOptions`，所以 `{ "id": "sandbox", "config": { "enabled": false } }` 不挂 sandbox provider，`{ "id": "compaction", "config": { "historyBudgetTokens": 4000 } }` 把该预算交给压缩服务，`{ "id": "memory", "config": { "enabled": false } }` 去掉 memory 工具。config 没写的字段回落到 `input.options`；不写 `config` 的行行为与“行配置还没被消费”时完全一致——profile 不需要把要覆盖的选项再抄一遍。哪些行读 config、有哪些字段，写在各 bundle 的 README 里；选项本身是函数或凭证的行（`ask`、`search`、`approve`、`guard`、`llmFactory`、API key）以及 core 的 session/route 行刻意只走选项，因为 JSON config 带不了它们。
 
-`entry`（上面的 `"chat"`）决定入口：`dsh coder` 不再总是开 chat REPL，而是按它启动。`chat`（缺省）开终端 REPL；`web` 起 HTTP 宿主；`headless` 把剩余位置参数当 prompt 跑一轮后退出；`sdk` 开程序化客户端的 REPL；`acp` 预留给将来的 ACP 入口，本构建报 `profile entry "acp" is not available in this build`。未知值在加载时报错并列出五个合法值。入口自己的选项（`web` 的 `--port`、`--token`、`--yes`、`--model`、`--title`；`headless` 的 `--yes`）留在命令行上由启动器透传，不写进 profile。
+`entry`（上面的 `"chat"`）决定入口：`new-harness coder` 不再总是开 chat REPL，而是按它启动。`chat`（缺省）开终端 REPL；`web` 起 HTTP 宿主；`headless` 把剩余位置参数当 prompt 跑一轮后退出；`sdk` 开程序化客户端的 REPL；`acp` 预留给将来的 ACP 入口，本构建报 `profile entry "acp" is not available in this build`。未知值在加载时报错并列出五个合法值。入口自己的选项（`web` 的 `--port`、`--token`、`--yes`、`--model`、`--title`；`headless` 的 `--yes`）留在命令行上由启动器透传，不写进 profile。
 
 能力行 id 与配置字段（config 整行替换，不做深合并）：
 

@@ -71,7 +71,7 @@ npm run chat -- browser shot https://example.com/ --out example.png
 | `sdk` | `@new-harness/sdk` 的 `createClient()` 加一行式 REPL：流式打印 delta，`/exit` 退出；stdin 不是 TTY 时直接退出 | — |
 | `acp` | 什么都不起：以退出码 1 报 `profile entry "acp" is not available in this build` | — |
 
-入口没消费的选项只由该入口自己解析；`dsh <profile> --dump-profile`（以及 `--dump-config` / `--dump-config-schema`）先检查 profile 再退出，不启动任何入口。headless 没有位置参数时报 `headless entry needs a prompt`。Web 入口的数据根是 `<home>/profiles/<name>`，并继续监听 `profile.json` 做热重载，与 `new-harness-web --profile <name>` 一致。
+入口没消费的选项只由该入口自己解析；`new-harness <profile> --dump-profile`（以及 `--dump-config` / `--dump-config-schema`）先检查 profile 再退出，不启动任何入口。headless 没有位置参数时报 `headless entry needs a prompt`。Web 入口的数据根是 `<home>/profiles/<name>`，并继续监听 `profile.json` 做热重载，与 `new-harness-web --profile <name>` 一致。
 
 CLI 在两次输入之间按 profile 变化重建 harness。REPL 启动时若 `profile.json` 存在，CLI 会监听它（去抖）；变化后在下一个提示符前用新行重建，沿用当前 session id，打印 `[profile reloaded] <name>  session <id>`，再释放旧 harness。重建失败打印 `profile: reload failed: …; keeping the current harness` 并继续用旧的。没有文件的 `default` profile 不监听。Web 宿主用同一套“先建新的、再放旧的”顺序，只是它立即替换。
 

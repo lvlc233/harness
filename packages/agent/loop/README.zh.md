@@ -122,7 +122,7 @@ step/end { index, toolCalls, outcome?, error? } // 请求构造失败或被模�
 turn/end { steps, outcome } // completed | failed | cancelled
 ```
 
-使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。`request/header` 在 context 组装之后写，所以它的 `tools` 字段就是这一步实际声明的工具名，按 schema 顺序，包含 context 来源贡献的 schema；这一步没有任何工具时省略该字段。每一步都会重跑 `prepareCall()`，因此 header 同时记录它给出的 `reasoningEffort` / `maxTokens` / `temperature` / `stop` **准备值**（不是 wire 请求体：适配器可能补 provider 缺省值，如 Anthropic 在缺省时补 `max_tokens: 4096`，也可能丢掉 API 不接受的参数，如 thinking 开启时的 `temperature`）；值为空的字段不写，默认配置下事件仍是 `{ step, provider, model }` 形状。这一步至少内联了一张可估算的图片时，header 还会带 `imageTokens`：对真正进入请求的图片逐张 `estimateImageTokensFor(route.provider, ref)` 后求和（被省略的不计；一张都估算不出时整项省略）。它是预算估算，不是 provider 的计费 token 数。每一步还会把自己的输入估算记进 header：`estimatedInputTokens` 是总量，`estimate` 是 `@new-harness/llm-token-meter` 的分项（`text` + `files` + `tools` + `images`，`unknownImages` 计没有图片估算口径覆盖的张数），`contextWindow` 是 `prepareCall()` 从模型能力解析出的窗口——适配器没有声明时省略。图片预算算出的 `imageTokens` 作为本次请求的图片总量（不是每张的平均）传给这份估算。估算只测量：截断与请求内容都不读它；压缩监听方可以把 header 里的估算当作压力输入。`prepareCall()` 是异步的、这里 await 它，因为模型能力（也就包括 `contextWindow`）来自那里。恢复会话时绑定来自当前配置面，会写一条新 header，而不是沿用旧 header（DSH 的 waterfall 替换语义：header 是当步快照）。绑定带 `selection` 时，header 里的 `provider`/`model` 就是这一步生效的会话选择。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；终止事件带的 `usage` 也一并落进 attempt（失败/取消同样花了 token）；`firstTokenMs` 与 `durationMs` 原样拷自注册表报告，全程没有事件的 attempt 只有 `durationMs`；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。`buildRequest()` 本身抛出时（context 组装、`prepareCall()` 或附件解析失败）没有模型尝试，这一步用 `step/end { index, toolCalls: 0, outcome: 'failed' | 'cancelled', error: '<CODE>: <message>' }` 收尾；成功步保持旧的 `{ index, toolCalls }` 形状。
+使用工具的一轮会在每次模型请求与工具批次前后重复 `step/start` / `step/end`。`request/header` 在 context 组装之后写，所以它的 `tools` 字段就是这一步实际声明的工具名，按 schema 顺序，包含 context 来源贡献的 schema；这一步没有任何工具时省略该字段。每一步都会重跑 `prepareCall()`，因此 header 同时记录它给出的 `reasoningEffort` / `maxTokens` / `temperature` / `stop` **准备值**（不是 wire 请求体：适配器可能补 provider 缺省值，如 Anthropic 在缺省时补 `max_tokens: 4096`，也可能丢掉 API 不接受的参数，如 thinking 开启时的 `temperature`）；值为空的字段不写，默认配置下事件仍是 `{ step, provider, model }` 形状。这一步至少内联了一张可估算的图片时，header 还会带 `imageTokens`：对真正进入请求的图片逐张 `estimateImageTokensFor(route.provider, ref)` 后求和（被省略的不计；一张都估算不出时整项省略）。它是预算估算，不是 provider 的计费 token 数。每一步还会把自己的输入估算记进 header：`estimatedInputTokens` 是总量，`estimate` 是 `@new-harness/llm-token-meter` 的分项（`text` + `files` + `tools` + `images`，`unknownImages` 计没有图片估算口径覆盖的张数），`contextWindow` 是 `prepareCall()` 从模型能力解析出的窗口——适配器没有声明时省略。图片预算算出的 `imageTokens` 作为本次请求的图片总量（不是每张的平均）传给这份估算。估算只测量：截断与请求内容都不读它；压缩监听方可以把 header 里的估算当作压力输入。`prepareCall()` 是异步的、这里 await 它，因为模型能力（也就包括 `contextWindow`）来自那里。恢复会话时绑定来自当前配置面，会写一条新 header，而不是沿用旧 header（header 是当步快照，配置重解析后替换）。绑定带 `selection` 时，header 里的 `provider`/`model` 就是这一步生效的会话选择。模型、工具或取消失败时仍会写 `turn/end`，结果为 `failed` 或 `cancelled`，所以重放能区分“未结束的一轮”和“已完成的一轮”。模型流本身以 `error` 或 `aborted` 结束时，loop 只写一条 `assistant/attempt`，`outcome` 为 `'failed' | 'cancelled'`，`error` 是 `<CODE>: <message>` 形状；终止事件带的 `usage` 也一并落进 attempt（失败/取消同样花了 token）；`firstTokenMs` 与 `durationMs` 原样拷自注册表报告，全程没有事件的 attempt 只有 `durationMs`；随后的抛出在 `LlmError.failure` 里带同一个码，外层轮处理不再补第二条 attempt。这些事件只进日志，不投影进模型历史。`buildRequest()` 本身抛出时（context 组装、`prepareCall()` 或附件解析失败）没有模型尝试，这一步用 `step/end { index, toolCalls: 0, outcome: 'failed' | 'cancelled', error: '<CODE>: <message>' }` 收尾；成功步保持旧的 `{ index, toolCalls }` 形状。
 
 ### 请求前事件与溢出事件
 
@@ -213,7 +213,7 @@ user input ──> record: user/message
                    ├─ requestHeader(request) ──> record: request/header { step, provider, model, reasoningEffort?, maxTokens?, temperature?, stop?, imageTokens?, tools?, estimatedInputTokens, contextWindow?, estimate }
                    ├─ requestSnapshotEvent(record, built) ──> record: request/snapshot { step, hash, snapshot? }
                    │    （snapshot = system、injected、imageKept?、tools、context；非派生输入不变时只写 hash）
-                   ├─ ctx.llm.stream(request, { signal }) ──> events
+                   ├─ ctx.llm.streamResolved(request, { signal, onAttempt }) ──> events
                    │    （终止事件是 CONTEXT_WINDOW ⇒ ctx.serial('loop/context-overflow')；
                    │      监听方返回 true ⇒ 重建请求重试一次，否则以稳定文本失败）
                    ├─ no tool calls: record: assistant/message; turn ends
@@ -236,7 +236,7 @@ driver 不持有对话状态：`record.deriveMessages()` 是历史的唯一来�
 
 挂了 `ctx.sessionPersistence` 时，loop 在三个屏障先 `flush()` 再继续：
 
-1. **模型请求前**：`request/header` / `request/snapshot` 写完后、`ctx.llm.stream` 构造/开始前；
+1. **模型请求前**：`request/header` / `request/snapshot` 写完后、`ctx.llm.streamResolved` 被调用前；
 2. **每个顶层工具正文前**：`tools.execute()` 在运行一条调用前调用 `onStart`，loop 在那里追加 `tool/call { callId, name }` 并 flush。带 `toolCalls` 的 `assistant/message` 与第一条 `tool/call` 因此一起在同一次 flush 落盘，之后每个工具正文都有自己的 `tool/call` 先落盘（嵌套工具复用外层检查点）；
 3. **下一步前**：每个 step 构造下一个请求之前，先把上一步的响应与结果落盘。
 
@@ -278,17 +278,22 @@ loop 不压缩历史，也没有压缩策略。压缩是 `loop/before-step` 的�
 
 ### 绑定校验
 
-`readBinding()` 只接受 `{ record, route, mode?, selection?, maxParallelToolCalls?, imageBytesBudget?, imageTokenBudget?, budget? }`：record id 非空、route 对象的 `provider` 与 `model` 非空、`mode` 能规范化为合法契约、`selection` 存在时同样必须带非空 provider/model（`reasoningEffort` 给了就必须非空）、并发上限与两套图片预算为正整数、`budget` 的 limits 为正整数且 `used` 为非负数字。校验在每轮的 `try` 里运行，所以下面每条错误都会变成 `agent/error` 并让 agent 回到 `idle`，loop 本身继续取输入。
+`readBinding()` 只接受 `{ record, route, mode, selection?, controls?, maxParallelToolCalls?, toolFilter?, systemPrompt?, imageBytesBudget?, imageTokenBudget?, budget? }`：record id 非空、route 对象的 `provider` 与 `model` 非空、`mode` 必填且能规范化为合法契约、`selection` 存在时同样必须带非空 provider/model（`reasoningEffort` 给了就必须非空）、`toolFilter` 必须是函数、`systemPrompt` 必须是字符串、并发上限与两套图片预算为正整数、`budget` 的 limits 为正整数且 `used` 为非负数字。校验在每轮的 `try` 里运行，所以下面每条错误都会变成 `agent/error` 并让 agent 回到 `idle`，loop 本身继续取输入。
 
 - `agent loop driver payload must be an object with { record, route }`
 - `agent loop binding.record must be a non-empty record id`
 - `agent loop binding.route must be an object with { provider, model }`
 - `agent loop binding.route must contain non-empty provider and model strings`
+- `agent loop binding.mode is required; resolve a mode and pass it to the driver`
 - `agent loop binding.selection must be an object with { provider, model }`
 - `agent loop binding.selection must contain non-empty provider and model strings`
 - `agent loop binding.selection.reasoningEffort must be a non-empty string`
 - `agent loop binding.route must contain non-empty provider and model strings`
 - `agent loop binding.maxParallelToolCalls must be a positive integer`
+- `agent loop binding.toolFilter must be a function`
+- `agent loop binding.systemPrompt must be a string`
+- `agent loop binding.budget.limits.maxTotalTokens is required`
+- `agent loop binding.budget.used.inputTokens/outputTokens must be non-negative numbers`
 - `agent loop binding.imageBytesBudget must be a positive integer`
 - `agent loop binding.imageTokenBudget must be a positive integer`
 - `agent loop record "<id>" is not registered in ctx.records`

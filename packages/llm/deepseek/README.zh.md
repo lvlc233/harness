@@ -252,7 +252,6 @@ yield:   { type: 'tool-call', callId: 'call-1', name: 'read', arguments: '{"path
 - [`src/index.ts`](src/index.ts)——全部翻译逻辑，包括描述、构建器、探测、SSE 读取与工具调用累加器。
 - [`tests/deepseek.spec.ts`](tests/deepseek.spec.ts)——二十一条契约；`scriptedFetch` 与 `data()` 演示了不联网怎么脚本化一条 SSE 流，`expectFailure()`/`expectProbeFailure()` 把失败码钉住，`withEnv()` 演示配置构造相关的测试如何恢复 `process.env`。
 - [`../../core/llm/src/index.ts`](../../core/llm/src/index.ts)——调用这个 provider 的注册表，包括调用方实际看到的错误归一。
-- [DSH 参考实现](../../../../deepseek-harness/packages/llm/llm-deepseek/README.md)——参考实现里的 DeepSeek 适配器，可作对比。
 
 -----
 

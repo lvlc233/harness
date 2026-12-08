@@ -62,4 +62,4 @@ import { CommandPalette, manifest } from '@new-harness/client-ui-palette'
 
 ## Dev Note
 
-文件从 `apps/client/src/shell/overlays/CommandPalette.tsx` 原样搬来，改 import 路径，lazy 入口现在在 `src/index.ts`。
+lazy 入口在 `src/index.ts`。

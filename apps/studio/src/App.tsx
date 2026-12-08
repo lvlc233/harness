@@ -1,10 +1,11 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { SurfaceProvider, useSurfaces } from './runtime/surfaces'
 import { surfaceDefs } from './surfaces/registry'
 import { usePluginSurfaces } from './runtime/plugin-surfaces'
 import { useStudioTheme } from './runtime/theme'
-import { useMemo } from 'react'
+import { CapabilityHostProvider, useCapabilityHost } from './runtime/capability-host'
+import { capabilitySurfaceDefsOf } from './surfaces/content/capability'
 import { Conversation } from './conversation/Conversation'
 import { SessionBar } from './ui/SessionBar'
 import { ToastStack } from './ui/ToastStack'
@@ -56,20 +57,45 @@ function StudioShell() {
 }
 
 /**
- * 应用根：先连接宿主，再把内置表面与插件表面合成一套注册表交给表面栈。
+ * 表面注册表：内置表面 + 插件表面 + 宿主目录里的每个能力。
+ *
+ * 能力表面按宿主报告的 catalog 生成，新增能力只改 manifest/projection，不需要
+ * 改这里。catalog 每 2 秒随状态快照重读，只在内容身份变化时重算表面定义，
+ * 避免轮询把已打开表面的焦点与实例换掉。
+ */
+function StudioSurfaces() {
+  const capability = useCapabilityHost()
+  const plugins = usePluginSurfaces()
+  const catalog = capability.state?.catalog
+  const catalogSignature = catalog === undefined
+    ? ''
+    : catalog.map((entry) => `${entry.id}@${entry.packageHash}`).join('|')
+  const stableCatalog = useMemo(() => catalog ?? [], [catalogSignature])
+  const defs = useMemo(
+    () => [...surfaceDefs, ...plugins.defs, ...capabilitySurfaceDefsOf(stableCatalog)],
+    [plugins.defs, stableCatalog],
+  )
+
+  return (
+    <SurfaceProvider defs={defs}>
+      <StudioShell />
+    </SurfaceProvider>
+  )
+}
+
+/**
+ * 应用根：先连接宿主，再接入能力宿主，最后把三层表面合成一套注册表交给表面栈。
  */
 export function App() {
   useStudioTheme()
-  const plugins = usePluginSurfaces()
-  const defs = useMemo(() => [...surfaceDefs, ...plugins.defs], [plugins.defs])
 
   useEffect(() => {
     void useUIStore.getState().connectHarness()
   }, [])
 
   return (
-    <SurfaceProvider defs={defs}>
-      <StudioShell />
-    </SurfaceProvider>
+    <CapabilityHostProvider>
+      <StudioSurfaces />
+    </CapabilityHostProvider>
   )
 }

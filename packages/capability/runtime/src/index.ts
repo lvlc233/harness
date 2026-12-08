@@ -4,21 +4,86 @@
  * 只实现当前产品需要的一条主路径：user principal、单动作、read/write-state；
  * 没有 confirmation 流程、没有服务组合、没有旧语义。
  */
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { readFile, readdir } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { Context } from 'cordis'
 import { systemMessage, userMessage } from '@new-harness/llm'
+import { HandlerRunError, runHandler } from './executor.ts'
+import type { CapabilityStateBackend } from './daemon.ts'
+import { argsHashOf } from './gesture.ts'
 
-export { ActivationStore } from './activation.ts'
+export { CapabilityHostError } from './errors.ts'
+export type { HostErrorCode } from './errors.ts'
+export { CAPABILITY_EVENT_TYPES, isCapabilityEventType } from './events.ts'
 export type {
+  ActionEventData,
   ActivationActor,
   ActivationFilter,
-  ActivationInput,
   ActivationRecord,
   ActivationScope,
   ActivationStatus,
-  ActivationStoreOptions,
-} from './activation.ts'
+  CancelEventData,
+  CapabilityAction,
+  DetachEventData,
+  ExpireEventData,
+  KeepEventData,
+  LeaseActor,
+  LeaseEnd,
+  LeaseOutcome,
+  PreviewEventData,
+  SettlementFilter,
+  SettlementRow,
+  StateEventData,
+} from './events.ts'
+export { foldCapabilityEvents } from './fold.ts'
+export type { CapabilityFold, FoldedState } from './fold.ts'
+export { CAPABILITY_LOG_VERSION, CAPABILITY_RECORD_ID, CapabilityRecordLog } from './log.ts'
+export type { CapabilityRecordLogOptions } from './log.ts'
+export {
+  DEFAULT_LEASE_MS,
+  createCapabilityDaemon,
+  discoverCapabilityDaemon,
+  publishCapabilityDaemon,
+  unpublishCapabilityDaemon,
+} from './daemon.ts'
+export type {
+  AttachRequest,
+  AttachResult,
+  CancelRequest,
+  CapabilityDaemon,
+  CapabilityDaemonDiscovery,
+  CapabilityDaemonOptions,
+  CapabilityDaemonState,
+  CapabilityStateBackend,
+  DetachRequest,
+  DetachResult,
+  KeepOrigin,
+  KeepRequest,
+  PreviewRequest,
+} from './daemon.ts'
+export { argsHashOf, canonicalJson, createGestureStore, DEFAULT_GESTURE_TTL_MS } from './gesture.ts'
+export type {
+  GestureBinding,
+  GestureExpectation,
+  GestureKind,
+  GestureStore,
+  GestureStoreOptions,
+  GestureToken,
+} from './gesture.ts'
+export { connectCapabilityDaemon } from './client.ts'
+export type {
+  CapabilityActionReceipt,
+  CapabilityCatalogAction,
+  CapabilityCatalogEntry,
+  CapabilityClientOptions,
+  CapabilityClientState,
+  CapabilityDaemonClient,
+  CapabilityIntent,
+  DaemonInfo,
+  GestureRequest,
+} from './client.ts'
 
 /** 一个 action 的 manifest 形状。 */
 export interface ActionDescriptor {
@@ -62,7 +127,11 @@ export interface CapabilityManifest {
 /** 已加载的能力。 */
 export interface LoadedCapability {
   readonly manifest: CapabilityManifest
+  /** 内容身份：manifest.json + server.mjs + client.mjs 的 sha256；激活记录用它区分同 id 不同内容。 */
+  readonly packageHash: string
   readonly dir: string
+  /** 能力包绝对目录；执行边界用它定位 server.mjs。 */
+  readonly sourceDir?: string
   readonly hasClient: boolean
   readonly actions: Readonly<Record<string, (ctx: HandlerContext, args: Record<string, unknown>) => Promise<HandlerResult>>>
 }
@@ -87,6 +156,8 @@ export interface HandlerContext {
 /** 动作回执。 */
 export interface ActionReceipt {
   readonly status: 'done' | 'denied' | 'failed' | 'confirmation_required'
+  /** 这次回执对应的动作 id；done 时一定带，确认回执不带。 */
+  readonly actionId?: string
   readonly receipt?: string
   readonly result?: unknown
   readonly stateVersion?: number
@@ -107,8 +178,8 @@ export type IntentResult =
 export interface CapabilityRuntimeOptions {
   /** capability 根目录。 */
   readonly root: string
-  /** 状态根目录。 */
-  readonly stateRoot: string
+  /** 状态读写通道；状态是 record 事实，由 capability daemon 提供。 */
+  readonly state: CapabilityStateBackend
   /** 当前 harness（用于 LLM 与 session id）。 */
   readonly harness: () => { readonly ctx: Context; readonly sessionId: string; readonly modelSelection: { readonly provider: string; readonly model: string } }
   /** 内置能力（与目录能力同一形状）。 */
@@ -121,6 +192,28 @@ export interface CapabilityRuntime {
   resolve(message: string, context?: string): Promise<IntentResult>
   invoke(actionId: string, args: Record<string, unknown>, principal: string, sessionId: string, expectedVersion?: number, options?: InvokeOptions): Promise<ActionReceipt>
   confirm(token: string, principal: string, validate?: (context: ConfirmContext) => Promise<boolean>): Promise<ActionReceipt>
+  /**
+   * 读一个 pending 确认的绑定事实，不消费；未知 token 返回 undefined。
+   * @param token - 运行时签发的确认 token。
+   * @returns 绑定；token 未知时为 undefined。
+   */
+  describeConfirmation(token: string): Promise<PendingConfirmation | undefined>
+}
+
+/** 一个 pending 确认的绑定事实；外部只用于核对手势绑定，不执行。 */
+export interface PendingConfirmation {
+  /** 动作所属能力 id。 */
+  readonly capabilityId: string
+  /** 动作所属会话 id。 */
+  readonly sessionId: string
+  /** 动作 id。 */
+  readonly actionId: string
+  /** 动作参数的 canonical 哈希。 */
+  readonly argsHash: string
+  /** 动作所属激活 id；没有绑定时为 undefined。 */
+  readonly activationId?: string
+  /** 过期时间（毫秒）。 */
+  readonly expiresAt: number
 }
 
 /** 一次调用的状态/预览选项。 */
@@ -141,41 +234,6 @@ export interface ConfirmContext {
   readonly sessionId: string
   /** 动作所属 activation id；没有时为 undefined。 */
   readonly activationId?: string
-}
-
-/** 简单的 JSON 文件状态。 */
-class StateStore {
-  constructor(private readonly root: string) {}
-
-  private path(capabilityId: string, scope: 'global' | 'session', sessionId: string, namespace?: string): string {
-    if (namespace !== undefined) {
-      const safe = namespace.replace(/[^a-zA-Z0-9._-]/g, '_')
-      return join(this.root, `${capabilityId}.${safe}.json`)
-    }
-    return join(this.root, scope === 'session' ? `${capabilityId}.${sessionId}.json` : `${capabilityId}.json`)
-  }
-
-  async read(capabilityId: string, scope: 'global' | 'session', sessionId: string, namespace?: string): Promise<{ version: number; value: unknown }> {
-    let text: string
-    try {
-      text = await readFile(this.path(capabilityId, scope, sessionId, namespace), 'utf8')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 0, value: undefined }
-      throw error
-    }
-    const parsed = JSON.parse(text) as { version?: unknown; value?: unknown }
-    return { version: typeof parsed.version === 'number' ? parsed.version : 0, value: parsed.value }
-  }
-
-  async write(capabilityId: string, scope: 'global' | 'session', sessionId: string, value: unknown, version: number, namespace?: string): Promise<number> {
-    const next = version + 1
-    await mkdir(this.root, { recursive: true })
-    const target = this.path(capabilityId, scope, sessionId, namespace)
-    const temp = `${target}.tmp`
-    await writeFile(temp, JSON.stringify({ version: next, value }), 'utf8')
-    await rename(temp, target)
-    return next
-  }
 }
 
 /** 校验 manifest 的最小安全不变式；非法整包拒绝。 */
@@ -212,9 +270,12 @@ function validManifest(manifest: CapabilityManifest): boolean {
   }
   return true
 }
-async function readManifest(dir: string): Promise<CapabilityManifest | undefined> {
-  const text = await readFile(join(dir, 'manifest.json'), 'utf8').catch(() => undefined)
-  if (text === undefined) return undefined
+/**
+ * 解析一份 manifest 文本；形状不对返回 undefined。
+ * @param text - manifest.json 原文。
+ * @returns 收窄后的 manifest。
+ */
+function parseManifest(text: string): CapabilityManifest | undefined {
   let value: unknown
   try { value = JSON.parse(text) } catch { return undefined }
   if (typeof value !== 'object' || value === null) return undefined
@@ -227,20 +288,40 @@ async function readManifest(dir: string): Promise<CapabilityManifest | undefined
 }
 
 /**
+ * 算一份能力包的内容身份：manifest、server、client 三段原文一起哈希。
+ * @param manifest - manifest.json 原文。
+ * @param server - server.mjs 原文。
+ * @param client - client.mjs 原文；没有这个文件时为空串。
+ * @returns sha256 十六进制。
+ */
+function packageHashOf(manifest: string, server: string, client: string): string {
+  return createHash('sha256')
+    .update('manifest\0').update(manifest)
+    .update('\0server\0').update(server)
+    .update('\0client\0').update(client)
+    .digest('hex')
+}
+
+/**
  * 加载 capability 根目录。
  * @param root - 根目录。
  * @returns 已加载能力。
  */
 export async function loadCapabilities(root: string): Promise<LoadedCapability[]> {
-  const dirs = await readdir(root, { withFileTypes: true }).catch(() => undefined)
+  const base = resolve(root)
+  const dirs = await readdir(base, { withFileTypes: true }).catch(() => undefined)
   if (dirs === undefined) return []
   const loaded: LoadedCapability[] = []
   for (const dirent of dirs) {
     if (!dirent.isDirectory()) continue
-    const dir = join(root, dirent.name)
-    const manifest = await readManifest(dir)
+    const dir = join(base, dirent.name)
+    const manifestText = await readFile(join(dir, 'manifest.json'), 'utf8').catch(() => undefined)
+    if (manifestText === undefined) continue
+    const manifest = parseManifest(manifestText)
     if (manifest === undefined) continue
-    const module = await import(`file://${join(dir, 'server.mjs')}?t=${Date.now()}`).catch(() => undefined)
+    const serverText = await readFile(join(dir, 'server.mjs'), 'utf8').catch(() => undefined)
+    if (serverText === undefined) continue
+    const module = await import(`${pathToFileURL(join(dir, 'server.mjs')).href}?t=${Date.now()}`).catch(() => undefined)
     const actions = (module as { actions?: unknown } | undefined)?.actions
     if (typeof actions !== 'object' || actions === null) continue
     const client = await readFile(join(dir, 'client.mjs'), 'utf8').catch(() => undefined)
@@ -252,7 +333,14 @@ export async function loadCapabilities(root: string): Promise<LoadedCapability[]
       table[action.id] = handler as (ctx: HandlerContext, args: Record<string, unknown>) => Promise<HandlerResult>
     }
     if (!valid) continue
-    loaded.push({ manifest, dir: dirent.name, hasClient: client !== undefined, actions: table })
+    loaded.push({
+      manifest,
+      packageHash: packageHashOf(manifestText, serverText, client ?? ''),
+      dir: dirent.name,
+      sourceDir: dir,
+      hasClient: client !== undefined,
+      actions: table,
+    })
   }
   return loaded
 }
@@ -383,13 +471,13 @@ function validateArgs(action: ActionDescriptor, args: Record<string, unknown>): 
 
 /**
  * 创建 capability runtime。
- * @param options - root/stateRoot/harness。
+ * @param options - root/state/harness。
  * @returns runtime。
  */
 export async function createCapabilityRuntime(options: CapabilityRuntimeOptions): Promise<CapabilityRuntime> {
   const loaded = await loadCapabilities(options.root)
   const capabilities = [...(options.builtins ?? []), ...loaded]
-  const store = new StateStore(options.stateRoot)
+  const store = options.state
   const pending = new Map<string, {
     readonly capability: LoadedCapability
     readonly action: ActionDescriptor
@@ -427,26 +515,22 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
     }
     const handler = capability.actions[action.id]
     try {
-      const timeoutMs = action.timeoutMs
-      const timedOut = Symbol('timeout')
-      const run = handler({
-        capabilityId: capability.manifest.id,
-        principal,
-        sessionId,
-        state: { read: () => current.value },
-        log: (level, message) => console.log(`[capability:${level}] ${capability.manifest.id}: ${message}`),
-      }, args)
-      const result = timeoutMs === undefined || timeoutMs <= 0
-        ? await run
-        : await Promise.race([
-            run,
-            new Promise<typeof timedOut>((resolvePromise) => {
-              setTimeout(() => resolvePromise(timedOut), timeoutMs)
-            }),
-          ])
-      if (typeof result === 'symbol') {
-        return { status: 'failed', error: { code: 'timeout', message: `动作超过 ${timeoutMs}ms 未完成` } }
-      }
+      const timeoutMs = action.timeoutMs ?? 30_000
+      const result = capability.dir === ''
+        ? await handler({
+            capabilityId: capability.manifest.id,
+            principal,
+            sessionId,
+            state: { read: () => current.value },
+            log: (level, message) => console.log(`[capability:${level}] ${capability.manifest.id}: ${message}`),
+          }, args)
+        : await runHandler({
+            dir: capability.sourceDir ?? join(resolve(options.root), capability.dir),
+            actionId: action.id,
+            args,
+            state: current.value,
+            timeoutMs,
+          })
       const projection = action.projection === undefined
         ? undefined
         : {
@@ -460,6 +544,7 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
         const version = await store.write(capability.manifest.id, scope, sessionId, result.state, current.version, invokeOptions?.stateNamespace)
         return {
           status: 'done',
+          actionId: action.id,
           receipt: result.receipt,
           ...(result.result === undefined ? {} : { result: result.result }),
           stateVersion: version,
@@ -469,12 +554,16 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
       }
       return {
         status: 'done',
+        actionId: action.id,
         receipt: result.receipt,
         ...(result.result === undefined ? {} : { result: result.result }),
         ...(projection === undefined ? {} : { projection }),
         ...(action.undo === undefined ? {} : { undo: { action: action.undo.action, args: result.undoArgs ?? {} } }),
       }
     } catch (error) {
+      if (error instanceof HandlerRunError) {
+        return { status: 'failed', error: { code: error.code, message: error.message } }
+      }
       return { status: 'failed', error: { code: 'handler-failed', message: error instanceof Error ? error.message : String(error) } }
     }
   }
@@ -534,6 +623,18 @@ export async function createCapabilityRuntime(options: CapabilityRuntimeOptions)
         }
       }
       return await execute(capability, action, args, principal, sessionId, expectedVersion, invokeOptions)
+    },
+    describeConfirmation: async (token) => {
+      const entry = pending.get(token)
+      if (entry === undefined || entry.expiresAt < Date.now()) return undefined
+      return {
+        capabilityId: entry.capability.manifest.id,
+        sessionId: entry.sessionId,
+        actionId: entry.action.id,
+        argsHash: argsHashOf(entry.args),
+        ...(entry.invokeOptions?.activationId === undefined ? {} : { activationId: entry.invokeOptions.activationId }),
+        expiresAt: entry.expiresAt,
+      }
     },
     confirm: async (token, principal, validate) => {
       const entry = pending.get(token)

@@ -1655,6 +1655,40 @@
   margin-left: auto;
 }
 
+/* ---- 能力表面 ---- */
+
+.cap-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.cap-inputs .sf-field {
+  flex: 1 1 160px;
+  min-width: 120px;
+}
+
+.cap-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cap-result-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cap-receipt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+}
+
 /* ---- 窄屏 ---- */
 
 @media (max-width: 640px) {

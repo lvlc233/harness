@@ -70,4 +70,4 @@ None.
 
 ## Dev Note
 
-Moved verbatim from `apps/client/src/features/inspector`; only import paths changed.
+The component and its `manifest` live in `src/index.ts`.

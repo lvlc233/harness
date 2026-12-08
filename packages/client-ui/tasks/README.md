@@ -65,10 +65,10 @@ None.
 
 - **Polling, not push.** The host has no session-wide push channel, so both lists refresh every 2 seconds; a settlement can appear up to one poll interval late.
 - **No task creation form.** Tasks are created by the model (`task_create`) or the API; this page operates existing rows only.
-- **v1 tasks are shell only.** The page renders `kind` as reported; no other executor exists.
+- **Tasks are shell only.** The page renders `kind` as reported; no other executor exists.
 - **History jobs have no output.** A restart loses the output rings, so the dialog reports `unavailable`; only lifecycle facts remain in the session record.
 - **Kill is best effort for a foreign harness.** Stopping a job owned by a disposed harness ends as `interrupted`, not `cancelled`.
 
 ## Dev Note
 
-The files were moved from `apps/client/src/features/tasks` earlier. F3 renamed the page's object model: the old single “jobs” list became a durable-task tab plus a background-process tab, because calling both “任务” hid the fact that only one of them survives a restart. The presentational panel was extracted so the two-object contract is testable without the store or the network.
+The page's object model is a durable-task tab plus a background-process tab, because calling both “任务” hides the fact that only one of them survives a restart. The presentational panel is split out so the two-object contract is testable without the store or the network.

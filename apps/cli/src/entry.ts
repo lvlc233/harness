@@ -1,5 +1,5 @@
 /**
- * profile 入口分派：`dsh <profile>` 按清单的 `entry` 决定启动哪个宿主。
+ * profile 入口分派：`new-harness <profile>` 按清单的 `entry` 决定启动哪个宿主。
  *
  * 五个入口里 `chat` 是缺省，直接交回调用方走现有 chat 流程；`web` / `headless`
  * / `sdk` 由注入的 `EntryHosts` 执行——真实实现在 `bin.ts` 里动态 import 各入口
@@ -88,7 +88,7 @@ export function entryArg(argv: readonly string[], flag: string): string | undefi
 /**
  * 取入口的位置参数，跳过选项及其值。
  *
- * 用于 headless：`dsh <profile> "explain the build" --home dir` 里的 prompt 是
+ * 用于 headless：`new-harness <profile> "explain the build" --home dir` 里的 prompt 是
  * 唯一的非选项词。
  *
  * @param argv - profile 名之后的原始参数。

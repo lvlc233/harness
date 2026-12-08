@@ -203,7 +203,6 @@ idle     --cancel(cause)----------------> idle        (no phase event)
 - [`src/internal.ts`](src/internal.ts)——队列、唤醒把关、阶段迁移与每 Agent 的域都在一个文件里。
 - [`tests/agent.spec.ts`](tests/agent.spec.ts)——十九条行为契约：顺序、唤醒把关、注入、阶段事件、取消语义、失败、拆除，以及域与归属选项（含边的生命周期与创建回滚）。
 - [`tests/events.spec.ts`](tests/events.spec.ts)——事件域过滤的契约：祖先可见、兄弟不可见、无域监听者的全局视图，以及监听器随 Agent 的域撤销。
-- [DSH 参考实现](../../../../deepseek-harness/packages/core/agent/README.md)——本包的目录布局与 README 结构参照了它。
 
 -----
 

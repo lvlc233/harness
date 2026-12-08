@@ -1,0 +1,51 @@
+---
+description: "独立本地 hostd：一个 home 的 record log、session 视图与 capability daemon 的唯一写者；Web/TUI 是客户端。"
+kind: "application-reference"
+---
+
+# @new-harness/hostd
+
+[English](README.md) | 中文
+
+## 摘要
+
+`hostd` 是一个 harness home 的长期宿主进程。它拥有 append-only record log、session 视图与 capability daemon；浏览器壳与终端壳连接它，不各自创建第二个宿主。
+
+## 目录
+
+- [使用](#使用)
+- [实现](#实现)
+- [失败路径](#失败路径)
+- [已知限制](#已知限制)
+
+<a id="使用"></a>
+## 使用
+
+```text
+npx tsx apps/hostd/src/bin.ts --home <home> --port 4391
+```
+
+启动后写 `<home>/records/daemon.json`；同一 home 已有活着的 hostd 时拒绝启动。
+
+<a id="实现"></a>
+## 实现
+
+- 一个 home 一个单写者：启动取 pid 锁；活进程占用时明确拒绝。
+- 启动 fold `records/capabilities.jsonl`；坏 record 启动失败；末尾半行原子修复。
+- preview/keep/cancel/confirm/state/action 都是 record 事件；session 是视图，不是存储单位。
+- Web（`apps/web`）是静态壳与代理；TUI 直连。发现来源是 `<home>/records/daemon.json`。
+- keep/confirm 必须带一次性手势 token，绑定 record/activation/action/args；`--yes` 不能生成。
+
+<a id="失败路径"></a>
+## 失败路径
+
+- 另一个活 hostd：启动拒绝并报占用 pid。
+- 坏 record：启动拒绝并报 record 路径与事件位置。
+- hostd 不在：Web API 返回 503；TUI 报 `daemon-unavailable`；都不偷偷起第二个写者。
+- 手势 token 过期：403；重放或换绑定失败。
+
+<a id="已知限制"></a>
+## 已知限制
+
+- 只有 Windows 的 handler 有 OS 级网络隔离；其它平台限制读写/spawn，但无法在 OS 层阻断网络。
+- app 壳不存在。

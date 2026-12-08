@@ -43,7 +43,7 @@ export const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
 /**
  * 首参既是子命令、又有同名 profile 时的提示。
  *
- * `dsh chat` 永远进 chat 子命令；如果 `<home>/profiles/chat/profile.json` 也
+ * `new-harness chat` 永远进 chat 子命令；如果 `<home>/profiles/chat/profile.json` 也
  * 存在，用户很可能想进那个 profile。这里只提示，不改变优先级：命令解析已经
  * 固定，静默走子命令才是坑。
  *
