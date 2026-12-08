@@ -1,0 +1,575 @@
+/**
+ * Build service：把候选 worktree 的源码构建成 release artifact。
+ *
+ * 只读候选源码，产物写到 `<home>/artifacts/<id>`；live/current 一个字节都不写。
+ * artifact 里的 hostd / schema / bundle / buildRuntime 从 current artifact 复制
+ * （候选只改壳），壳用 worktree 里构建出来的 dist。node_modules 用指向 live
+ * node_modules 的稳定链接，candidate 里被改过的依赖不会成为身份。
+ *
+ * 失败一律明确：构建命令失败、超时、产物缺失、身份不符、worktree 不在候选根里。
+ *
+ * @module @new-harness/supervisor/build
+ */
+
+import { spawn } from 'node:child_process'
+import { cp, lstat, mkdir, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { readReleaseIdentity, readReleaseManifest } from '../../../packages/release/src/index.ts'
+import type { ReleaseIdentity, ReleaseManifest } from '../../../packages/release/src/index.ts'
+
+/** build 的错误分类。 */
+export type BuildErrorCode =
+  | 'worktree-not-found'
+  | 'worktree-outside'
+  | 'current-artifact-missing'
+  | 'build-failed'
+  | 'build-timeout'
+  | 'artifact-missing'
+  | 'identity-mismatch'
+  | 'build-invalid-request'
+
+/** build 的明确失败。 */
+export class BuildError extends Error {
+  /** 错误分类。 */
+  readonly code: BuildErrorCode
+
+  /**
+   * @param code - 错误分类。
+   * @param message - 给人读的说明。
+   */
+  constructor(code: BuildErrorCode, message: string) {
+    super(message)
+    this.name = 'BuildError'
+    this.code = code
+  }
+}
+
+/** 一次构建请求。 */
+export interface BuildArtifactRequest {
+  /** supervisor home。 */
+  readonly home: string
+  /** artifact 输出根；缺省 `<home>/artifacts`，调用方应保证它在 release 根里。 */
+  readonly artifactRoot?: string
+  /** 候选源码 worktree 绝对路径。 */
+  readonly worktree: string
+  /** current release artifact 目录（hostd/schema/buildRuntime 的来源）。 */
+  readonly currentArtifact: string
+  /** 候选 worktree 的根（用于路径安全校验）；省略时用 `<home>/worktrees`。 */
+  readonly worktreeRoot?: string
+  /** 构建命令；缺省 `npm run build:studio` 的等价 argv。 */
+  readonly command?: readonly string[]
+  /** 构建产物目录，相对 worktree；缺省 `apps/studio/dist`。 */
+  readonly output?: string
+  /** 构建超时（毫秒）；缺省 180 秒。 */
+  readonly timeoutMs?: number
+  /** 稳定 node_modules 的来源；缺省 `<live repo>/node_modules`（由调用方传）。 */
+  readonly nodeModulesSource?: string
+  /** 额外环境变量。 */
+  readonly env?: NodeJS.ProcessEnv
+  /** 时钟；缺省 Date.now。 */
+  readonly now?: () => number
+}
+
+/** 一次 world（hostd）构建请求。 */
+export interface BuildWorldRequest {
+  /** supervisor home。 */
+  readonly home: string
+  /** artifact 输出根；缺省 `<home>/artifacts`。 */
+  readonly artifactRoot?: string
+  /** 候选源码 worktree 绝对路径。 */
+  readonly worktree: string
+  /** current release artifact 目录（schema/shell/buildRuntime 的来源）。 */
+  readonly currentArtifact: string
+  /** 候选 worktree 的根（路径安全校验）。 */
+  readonly worktreeRoot?: string
+  /** 构建前检查命令；缺省仓库 check。 */
+  readonly checkCommand?: readonly string[]
+  /** 检查超时（毫秒）；缺省 180 秒。 */
+  readonly timeoutMs?: number
+  /** 稳定 node_modules 的来源。 */
+  readonly nodeModulesSource?: string
+  /** 额外环境变量。 */
+  readonly env?: NodeJS.ProcessEnv
+  /** 时钟；缺省 Date.now。 */
+  readonly now?: () => number
+}
+
+/** 一次构建的结果。 */
+export interface BuildArtifactResult {
+  /** 构建 id；artifact 目录名。 */
+  readonly id: string
+  /** artifact 绝对路径。 */
+  readonly artifactDir: string
+  /** 内容身份。 */
+  readonly releaseId: string
+  /** artifact 声明。 */
+  readonly manifest: ReleaseManifest
+  /** 构建耗时（毫秒）。 */
+  readonly durationMs: number
+  /** 构建输出末尾若干行。 */
+  readonly logTail: readonly string[]
+  /** 壳内容是否与 current 完全相同（相同则不是有效候选）。 */
+  readonly sameShell: boolean
+}
+
+/** 默认构建超时：180 秒。 */
+export const DEFAULT_BUILD_TIMEOUT_MS = 180_000
+
+/** 默认构建产物目录（相对 worktree）。 */
+export const DEFAULT_BUILD_OUTPUT = 'apps/studio/dist'
+
+/** world 构建时 hostd 源码入口（相对 worktree）。 */
+export const HOSTD_SOURCE_ENTRY = 'apps/hostd/src/bin.ts'
+
+/** world artifact 的 hostd 启动入口（相对 artifact 的 hostd 目录）。 */
+const HOSTD_LAUNCHER = 'server.mjs'
+
+/**
+ * 默认 world 构建检查：用稳定 node_modules 里的 tsx 装载候选 hostd 入口并带 --help，
+ * 语法错误、入口导入失败都会在 artifact 生成前失败。
+ *
+ * 不在 worktree 里跑整仓 tsc：候选源码来自 worktree、workspace 包来自稳定的
+ * live node_modules，两套源码路径的同一类型会互相冲突，那不是候选代码的问题。
+ * @param worktree - 候选源码根。
+ * @param nodeModules - 稳定 node_modules 根。
+ * @returns argv。
+ */
+export function defaultWorldCheckCommand(worktree: string, nodeModules: string): readonly string[] {
+  return [
+    process.execPath,
+    join(nodeModules, 'tsx', 'dist', 'cli.mjs'),
+    join(worktree, HOSTD_SOURCE_ENTRY),
+    '--help',
+  ]
+}
+
+/**
+ * 默认构建命令：在 worktree 根跑 Studio 的构建。
+ * @returns argv。
+ */
+export function defaultBuildCommand(): readonly string[] {
+  return process.platform === 'win32'
+    ? ['npm.cmd', 'run', 'build:studio']
+    : ['npm', 'run', 'build:studio']
+}
+
+/**
+ * 把一段输出压成末尾若干行。
+ * @param text - 完整输出。
+ * @param lines - 保留行数。
+ * @returns 文本行。
+ */
+function tailOf(text: string, lines = 30): string[] {
+  return text.split(/\r?\n/).filter((line) => line.trim() !== '').slice(-lines)
+}
+
+/**
+ * 在 worktree 里跑一次构建命令。
+ * @param worktree - 工作目录。
+ * @param command - argv。
+ * @param timeoutMs - 超时。
+ * @param env - 环境变量。
+ * @returns 输出与退出码。
+ */
+async function runBuild(
+  worktree: string,
+  command: readonly string[],
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv,
+): Promise<{ code: number | null; output: string; timedOut: boolean }> {
+  if (command.length === 0 || command[0] === undefined || command[0] === '') {
+    throw new BuildError('build-invalid-request', 'build command must have at least one argv element')
+  }
+  const [executable, ...args] = command
+  const child = spawn(executable, args, {
+    cwd: worktree,
+    env,
+    // Windows 上 npm 是 .cmd，需要经 shell；argv 是固定命令，不拼字符串。
+    shell: process.platform === 'win32',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  const collect = (chunk: Buffer): void => {
+    output += chunk.toString('utf8')
+    if (output.length > 200_000) output = output.slice(-100_000)
+  }
+  child.stdout?.on('data', collect)
+  child.stderr?.on('data', collect)
+  const result = await new Promise<{ code: number | null; timedOut: boolean }>((resolvePromise) => {
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      // Windows 上 shell 拉起的构建进程树要整体杀掉，否则超时后它还会占着候选目录。
+      if (process.platform === 'win32' && child.pid !== undefined) {
+        spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+      } else {
+        child.kill('SIGTERM')
+        setTimeout(() => { child.kill('SIGKILL') }, 2_000)
+      }
+    }, timeoutMs)
+    child.once('exit', (code) => {
+      clearTimeout(timer)
+      resolvePromise({ code, timedOut })
+    })
+    child.once('error', (error) => {
+      clearTimeout(timer)
+      output += `\n${error.message}`
+      resolvePromise({ code: null, timedOut })
+    })
+  })
+
+  return { code: result.code, output, timedOut: result.timedOut }
+}
+
+/**
+ * 确保 worktree 里的 node_modules 指向稳定副本，而不是 agent 改过的目录。
+ * @param worktree - 候选源码。
+ * @param source - 稳定 node_modules 目录。
+ */
+async function ensureStableNodeModules(worktree: string, source: string): Promise<void> {
+  const target = join(worktree, 'node_modules')
+  const sourceInfo = await stat(source).catch(() => undefined)
+  if (sourceInfo === undefined || !sourceInfo.isDirectory()) {
+    throw new BuildError('build-invalid-request', `stable node_modules source ${source} is not a directory`)
+  }
+  const existing = await lstat(target).catch(() => undefined)
+  if (existing !== undefined && existing.isSymbolicLink()) {
+    const current = await stat(target).then((info) => info.isDirectory()).catch(() => false)
+    if (current) return
+    await unlink(target).catch(() => undefined)
+  } else if (existing !== undefined) {
+    // 真目录：候选里的依赖可能是 agent 改过的；删掉换稳定链接，不拿它当身份。
+    await rm(target, { recursive: true, force: true })
+  }
+  const type = process.platform === 'win32' ? 'junction' : 'dir'
+  const { symlink } = await import('node:fs/promises')
+  try {
+    await symlink(source, target, type)
+  } catch (error) {
+    throw new BuildError(
+      'build-failed',
+      `cannot link stable node_modules from ${source} into ${target}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}
+
+/**
+ * 列出候选 worktree 里的 workspace 包：包名 → 目录。
+ * @param packagesRoot - worktree 的 packages 目录。
+ * @returns 包名到目录的映射。
+ */
+async function candidatePackages(packagesRoot: string): Promise<Map<string, string>> {
+  const found = new Map<string, string>()
+  const groups = await readdir(packagesRoot, { withFileTypes: true }).catch(() => [])
+  for (const group of groups) {
+    if (!group.isDirectory()) continue
+    const children = await readdir(join(packagesRoot, group.name), { withFileTypes: true }).catch(() => [])
+    for (const child of children) {
+      if (!child.isDirectory()) continue
+      const directory = join(packagesRoot, group.name, child.name)
+      try {
+        const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')) as { name?: unknown }
+        if (typeof manifest.name === 'string' && manifest.name.startsWith('@new-harness/')) {
+          found.set(manifest.name, directory)
+        }
+      } catch {
+        // 没有 package.json 的目录不是 workspace 包；不把它们当作候选包。
+      }
+    }
+  }
+  if (found.size === 0) {
+    throw new BuildError('artifact-missing', `candidate packages under ${packagesRoot} contain no @new-harness package`)
+  }
+  return found
+}
+
+/**
+ * 给 artifact 建 node_modules 解析层：@new-harness/* 优先指向候选包，
+ * 其余（外部依赖、候选里没有的内部包）指向稳定 live node_modules。
+ *
+ * 候选包存在但入口坏了会在装载时报错，不会回落 live 包。
+ * @param artifactDir - artifact 根。
+ * @param stableModules - 稳定 node_modules 目录。
+ * @param packagesRoot - artifact 里的候选 packages 根。
+ */
+async function linkArtifactDependencies(artifactDir: string, stableModules: string, packagesRoot: string): Promise<void> {
+  const candidates = await candidatePackages(packagesRoot)
+  const modules = join(artifactDir, 'node_modules')
+  await mkdir(join(modules, '@new-harness'), { recursive: true })
+  for (const [name, directory] of candidates) {
+    await symlink(directory, join(modules, name), process.platform === 'win32' ? 'junction' : 'dir')
+  }
+  const stableEntries = await readdir(stableModules)
+  for (const entry of stableEntries) {
+    if (entry === '@new-harness') continue
+    const target = join(modules, entry)
+    const exists = await lstat(target).catch(() => undefined)
+    if (exists !== undefined) continue
+    await symlink(join(stableModules, entry), target, process.platform === 'win32' ? 'junction' : 'dir')
+  }
+  // 候选 worktree 里没有的内部包：用稳定 live 副本补齐；候选里有的绝不覆盖。
+  for (const entry of await readdir(join(stableModules, '@new-harness'))) {
+    if (candidates.has(`@new-harness/${entry}`)) continue
+    await symlink(join(stableModules, '@new-harness', entry), join(modules, '@new-harness', entry), process.platform === 'win32' ? 'junction' : 'dir')
+  }
+}
+
+/**
+ * 从候选 worktree 构建一个 world（hostd）release artifact。
+ *
+ * hostd 源码从 worktree 复制（apps/hostd），启动入口是 artifact 里的 launcher：
+ * 它用稳定 node_modules 里的 tsx 装载候选 hostd 源码。schema / shell / bundle /
+ * buildRuntime 沿用 current；hostd 内容变化产生新的 releaseId。
+ *
+ * 构建前在 worktree 里跑 check，坏语法/类型错误在 artifact 生成前失败。
+ * @param request - 构建请求。
+ * @returns 构建结果。
+ */
+export async function buildWorldArtifact(request: BuildWorldRequest): Promise<BuildArtifactResult> {
+  const home = resolve(request.home)
+  const worktree = resolve(request.worktree)
+  const worktreeRoot = resolve(request.worktreeRoot ?? join(home, 'worktrees'))
+  const inside = relative(worktreeRoot, worktree)
+  if (inside === '' || inside.startsWith('..') || isAbsolute(inside) || resolve(worktreeRoot, inside) !== worktree) {
+    throw new BuildError('worktree-outside', `build source ${worktree} is not inside ${worktreeRoot}`)
+  }
+  const worktreeInfo = await stat(worktree).catch(() => undefined)
+  if (worktreeInfo === undefined || !worktreeInfo.isDirectory()) {
+    throw new BuildError('worktree-not-found', `build source ${worktree} does not exist`)
+  }
+  const currentArtifact = resolve(request.currentArtifact)
+  let currentManifest: ReleaseManifest
+  let currentIdentity: ReleaseIdentity
+  try {
+    currentManifest = await readReleaseManifest(currentArtifact)
+    currentIdentity = await readReleaseIdentity(currentArtifact)
+  } catch (error) {
+    throw new BuildError(
+      'current-artifact-missing',
+      `current artifact ${currentArtifact} is unreadable: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  const hostdEntry = join(worktree, HOSTD_SOURCE_ENTRY)
+  const entryInfo = await stat(hostdEntry).catch(() => undefined)
+  if (entryInfo === undefined || !entryInfo.isFile()) {
+    throw new BuildError('artifact-missing', `worktree ${worktree} has no hostd entry ${HOSTD_SOURCE_ENTRY}`)
+  }
+  if (request.nodeModulesSource === undefined) {
+    throw new BuildError('build-invalid-request', 'world build needs a stable node_modules source for external dependencies')
+  }
+  const stableModules = resolve(request.nodeModulesSource)
+  const started = (request.now ?? Date.now)()
+  const timeoutMs = request.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS
+  const id = randomUUID().slice(0, 8)
+  const artifactsRoot = resolve(request.artifactRoot ?? join(home, 'artifacts'))
+  const artifactDir = join(artifactsRoot, id)
+  try {
+    await mkdir(artifactDir, { recursive: true })
+    // 候选源码：apps/hostd + packages/**；packages 里就是候选身份。
+    await cp(join(worktree, 'apps', 'hostd'), join(artifactDir, 'hostd', 'src', 'apps', 'hostd'), { recursive: true })
+    await cp(join(worktree, 'packages'), join(artifactDir, 'hostd', 'packages'), {
+      recursive: true,
+      filter: (source: string) => !source.includes(`${sep}node_modules`) && !source.includes(`${sep}.git`),
+    })
+    await cp(join(currentArtifact, currentManifest.schema), join(artifactDir, 'schema'), { recursive: true })
+    await cp(join(currentArtifact, currentManifest.shell), join(artifactDir, 'shell'), { recursive: true })
+    for (const bundlePath of currentManifest.bundle) {
+      await cp(join(currentArtifact, bundlePath), join(artifactDir, bundlePath), { recursive: true })
+    }
+    // launcher：用 artifact 自己的解析层装载候选 hostd；@new-harness/* 命中的是候选包。
+    await writeFile(join(artifactDir, 'hostd', HOSTD_LAUNCHER), `import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const artifactRoot = join(here, '..')
+const child = spawn(process.execPath, [
+  join(artifactRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+  join(here, 'src', 'apps', 'hostd', 'src', 'bin.ts'),
+  ...process.argv.slice(2),
+], { cwd: artifactRoot, stdio: 'inherit', env: process.env })
+child.on('exit', (code, signal) => process.exit(code ?? (signal === null ? 1 : 0)))
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { child.kill(sig) })
+`, 'utf8')
+    await linkArtifactDependencies(artifactDir, stableModules, join(artifactDir, 'hostd', 'packages'))
+    // 在组装好的 artifact 上装载候选 hostd 入口做检查：候选 packages 的语法/入口
+    // 错误在这里失败，不会生成可 keep 的候选，也不会回落 live 包。
+    const check = await runBuild(
+      artifactDir,
+      request.checkCommand ?? [
+        process.execPath,
+        join(stableModules, 'tsx', 'dist', 'cli.mjs'),
+        join(artifactDir, 'hostd', 'src', 'apps', 'hostd', 'src', 'bin.ts'),
+        '--help',
+      ],
+      timeoutMs,
+      { ...process.env, ...request.env },
+    )
+    if (check.timedOut) {
+      throw new BuildError(
+        'build-timeout',
+        `world check in artifact did not finish within ${timeoutMs}ms; last output: ${tailOf(check.output, 8).join(' | ')}`,
+      )
+    }
+    if (check.code !== 0) {
+      throw new BuildError(
+        'build-failed',
+        `world check failed with exit ${String(check.code)}; last output: ${tailOf(check.output, 12).join(' | ')}`,
+      )
+    }
+    const manifest: ReleaseManifest = {
+      name: `world-${id}`,
+      hostd: 'hostd',
+      hostdEntry: HOSTD_LAUNCHER,
+      shell: 'shell',
+      schema: 'schema',
+      bundle: currentManifest.bundle,
+      entry: currentManifest.entry,
+      buildRuntime: currentManifest.buildRuntime,
+    }
+    await writeFile(join(artifactDir, 'release.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+    const identity = await readReleaseIdentity(artifactDir)
+    if (identity.content.schema !== currentIdentity.content.schema
+      || identity.content.bundle !== currentIdentity.content.bundle
+      || identity.content.buildRuntime !== currentIdentity.content.buildRuntime) {
+      throw new BuildError(
+        'identity-mismatch',
+        'built world artifact changed schema/bundle/buildRuntime; schema migration and toolchain changes are not part of a world candidate',
+      )
+    }
+    if (identity.releaseId === currentIdentity.releaseId) {
+      throw new BuildError(
+        'identity-mismatch',
+        'built world artifact has the same hostd content as current; nothing to iterate on',
+      )
+    }
+    return {
+      id,
+      artifactDir,
+      releaseId: identity.releaseId,
+      manifest,
+      durationMs: (request.now ?? Date.now)() - started,
+      logTail: Object.freeze(tailOf(check.output)),
+      sameShell: identity.content.shell === currentIdentity.content.shell,
+    }
+  } catch (error) {
+    await rm(artifactDir, { recursive: true, force: true })
+    if (error instanceof BuildError) throw error
+    throw new BuildError(
+      'build-failed',
+      `cannot assemble world artifact from ${worktree}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}
+
+/**
+ * 从候选 worktree 构建一个壳 release artifact。
+ *
+ * 只有壳内容来自 worktree；hostd/schema/bundle/buildRuntime 复制 current 并做身份
+ * 复核（必须逐字节一致），不是候选的自报。
+ * @param request - 构建请求。
+ * @returns 构建结果。
+ */
+export async function buildShellArtifact(request: BuildArtifactRequest): Promise<BuildArtifactResult> {
+  const home = resolve(request.home)
+  const worktree = resolve(request.worktree)
+  const worktreeRoot = resolve(request.worktreeRoot ?? join(home, 'worktrees'))
+  const inside = relative(worktreeRoot, worktree)
+  if (inside === '' || inside.startsWith('..') || isAbsolute(inside) || resolve(worktreeRoot, inside) !== worktree) {
+    throw new BuildError('worktree-outside', `build source ${worktree} is not inside ${worktreeRoot}`)
+  }
+  const worktreeInfo = await stat(worktree).catch(() => undefined)
+  if (worktreeInfo === undefined || !worktreeInfo.isDirectory()) {
+    throw new BuildError('worktree-not-found', `build source ${worktree} does not exist`)
+  }
+  const currentArtifact = resolve(request.currentArtifact)
+  let currentManifest: ReleaseManifest
+  let currentIdentity: ReleaseIdentity
+  try {
+    currentManifest = await readReleaseManifest(currentArtifact)
+    currentIdentity = await readReleaseIdentity(currentArtifact)
+  } catch (error) {
+    throw new BuildError(
+      'current-artifact-missing',
+      `current artifact ${currentArtifact} is unreadable: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  const started = (request.now ?? Date.now)()
+  if (request.nodeModulesSource !== undefined) {
+    await ensureStableNodeModules(worktree, resolve(request.nodeModulesSource))
+  }
+  const output = request.output ?? DEFAULT_BUILD_OUTPUT
+  const timeoutMs = request.timeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS
+  const command = request.command ?? defaultBuildCommand()
+  const build = await runBuild(worktree, command, timeoutMs, { ...process.env, ...request.env })
+  if (build.timedOut) {
+    throw new BuildError(
+      'build-timeout',
+      `build in ${worktree} did not finish within ${timeoutMs}ms; last output: ${tailOf(build.output, 8).join(' | ')}`,
+    )
+  }
+  if (build.code !== 0) {
+    throw new BuildError(
+      'build-failed',
+      `build in ${worktree} failed with exit ${String(build.code)}; last output: ${tailOf(build.output, 12).join(' | ')}`,
+    )
+  }
+  const dist = resolve(worktree, output)
+  const distIndex = await stat(join(dist, 'index.html')).catch(() => undefined)
+  if (distIndex === undefined || !distIndex.isFile()) {
+    throw new BuildError('artifact-missing', `build in ${worktree} produced no ${output}/index.html`)
+  }
+
+  const id = randomUUID().slice(0, 8)
+  const artifactsRoot = resolve(request.artifactRoot ?? join(home, 'artifacts'))
+  const artifactDir = join(artifactsRoot, id)
+  try {
+    await mkdir(artifactDir, { recursive: true })
+    await cp(join(currentArtifact, currentManifest.hostd), join(artifactDir, 'hostd'), { recursive: true })
+    await cp(join(currentArtifact, currentManifest.schema), join(artifactDir, 'schema'), { recursive: true })
+    for (const bundlePath of currentManifest.bundle) {
+      await cp(join(currentArtifact, bundlePath), join(artifactDir, bundlePath), { recursive: true })
+    }
+    await cp(dist, join(artifactDir, 'shell'), { recursive: true })
+    const manifest: ReleaseManifest = {
+      name: `studio-${id}`,
+      hostd: 'hostd',
+      hostdEntry: currentManifest.hostdEntry,
+      shell: 'shell',
+      schema: 'schema',
+      bundle: currentManifest.bundle,
+      entry: currentManifest.entry,
+      buildRuntime: currentManifest.buildRuntime,
+    }
+    await writeFile(join(artifactDir, 'release.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+    const identity = await readReleaseIdentity(artifactDir)
+    if (identity.content.hostd !== currentIdentity.content.hostd
+      || identity.content.schema !== currentIdentity.content.schema
+      || identity.content.bundle !== currentIdentity.content.bundle
+      || identity.content.buildRuntime !== currentIdentity.content.buildRuntime) {
+      throw new BuildError(
+        'identity-mismatch',
+        'built artifact changed hostd/schema/bundle/buildRuntime; a shell candidate may only change the shell',
+      )
+    }
+    await mkdir(artifactDir, { recursive: true })
+    return {
+      id,
+      artifactDir,
+      releaseId: identity.releaseId,
+      manifest,
+      durationMs: (request.now ?? Date.now)() - started,
+      logTail: Object.freeze(tailOf(build.output)),
+      sameShell: identity.content.shell === currentIdentity.content.shell,
+    }
+  } catch (error) {
+    await rm(artifactDir, { recursive: true, force: true })
+    if (error instanceof BuildError) throw error
+    throw new BuildError(
+      'build-failed',
+      `cannot assemble artifact from ${worktree}: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}

@@ -21,7 +21,7 @@ import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { SupervisorError, appendJournal, readSupervisorState, writeSupervisorState } from './state.ts'
@@ -32,6 +32,9 @@ import { describeRelease, scanReleaseRoot, shellDistOf } from './release.ts'
 import type { ReleaseRef, ReleaseRootScan } from './release.ts'
 import { startPreviewShell } from './preview-shell.ts'
 import type { PreviewShell } from './preview-shell.ts'
+import { createWorktree, listWorktrees, removeWorktree, WorktreeError } from './worktree.ts'
+import { buildShellArtifact, buildWorldArtifact, BuildError, defaultBuildCommand, DEFAULT_BUILD_OUTPUT, DEFAULT_BUILD_TIMEOUT_MS } from './build.ts'
+import type { BuildArtifactResult } from './build.ts'
 import { readReleaseIdentity } from '../../../packages/release/src/index.ts'
 
 /** 默认 boot 超时：30 秒。 */
@@ -85,6 +88,16 @@ export interface SupervisorOptions {
   readonly home: string
   /** release artifact 根目录。 */
   readonly releaseRoot: string
+  /** live 源码仓库（git 工作树）；候选 worktree 从它当前 commit 建出来。 */
+  readonly repo?: string
+  /** 构建命令 argv；缺省 npm run build:studio。 */
+  readonly buildCommand?: readonly string[]
+  /** world 构建前检查命令 argv；缺省用稳定 tsx 装载 hostd 入口。 */
+  readonly hostdCheckCommand?: readonly string[]
+  /** 构建产物目录（相对 worktree）；缺省 apps/studio/dist。 */
+  readonly buildOutput?: string
+  /** 构建超时（毫秒）；缺省 180 秒。 */
+  readonly buildTimeoutMs?: number
   /** 当前 hostd 端口。 */
   readonly hostdPort?: number
   /** 候选 hostd 端口；缺省 hostd 端口 + 1。 */
@@ -114,6 +127,7 @@ export interface SupervisorStatus {
     readonly pid: number
     readonly home: string
     readonly releaseRoot: string
+    readonly repo: string
     readonly candidateRoot: string
     readonly startedAt: number
     readonly bootTimeoutMs: number
@@ -175,6 +189,8 @@ export interface Supervisor {
   createCandidate(request: CandidateRequest): Promise<CandidateRef>
   /** 创建一个 Studio 壳候选（B：home 不变，preview-shell 只读代理 current hostd）。 */
   createShellCandidate(request: CandidateRequest): Promise<CandidateRef>
+  /** 从候选 worktree 构建 artifact；kind 缺省 shell。 */
+  buildFromWorktree(selector: string, kind?: 'shell' | 'world'): Promise<BuildArtifactResult>
   /** 保留候选：切到候选整对并启动新 current。 */
   keepCandidate(): Promise<{ readonly current: WorldRef; readonly previous: WorldRef | null }>
   /** 取消候选：停候选、删候选 home、解冻 live。 */
@@ -210,6 +226,23 @@ async function verifyRelease(ref: ReleaseRef): Promise<ReleaseRef> {
  */
 async function stopChild(child: ChildProcess, signal: NodeJS.Signals, waitMs: number): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) return true
+  // Windows 上 child.kill 只杀直接子进程；artifact 的 launcher 还会拉起 tsx/hostd，
+  // 必须按进程树杀，否则旧 hostd 会继续占着端口和 home。
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    child.kill(signal)
+    const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+    return await new Promise<boolean>((resolvePromise) => {
+      const timer = setTimeout(() => resolvePromise(false), waitMs)
+      killer.once('exit', () => {
+        clearTimeout(timer)
+        resolvePromise(true)
+      })
+      killer.once('error', () => {
+        clearTimeout(timer)
+        resolvePromise(false)
+      })
+    })
+  }
   child.kill(signal)
   return await new Promise<boolean>((resolvePromise) => {
     const timer = setTimeout(() => resolvePromise(false), waitMs)
@@ -221,7 +254,7 @@ async function stopChild(child: ChildProcess, signal: NodeJS.Signals, waitMs: nu
 }
 
 /** 复制 home 时跳过的根级条目：supervisor 自己是外部目录，锁与写者租约不属于数据。 */
-const COPY_SKIP_ROOT = new Set(['supervisor', 'writers', 'home.lock'])
+const COPY_SKIP_ROOT = new Set(['supervisor', 'worktrees', 'writers', 'home.lock'])
 
 /**
  * 把 live home 复制成候选 home。
@@ -282,6 +315,12 @@ async function copyHome(from: string, to: string): Promise<number> {
 export async function startSupervisor(options: SupervisorOptions): Promise<Supervisor> {
   const home = resolve(options.home)
   const releaseRoot = resolve(options.releaseRoot)
+  const repo = resolve(options.repo ?? process.cwd())
+  const buildCommand = options.buildCommand ?? defaultBuildCommand()
+  const hostdCheckCommand = options.hostdCheckCommand
+  const buildOutput = options.buildOutput ?? DEFAULT_BUILD_OUTPUT
+  const buildTimeoutMs = options.buildTimeoutMs ?? DEFAULT_BUILD_TIMEOUT_MS
+  const nodeModulesSource = join(repo, 'node_modules')
   const hostdPort = options.hostdPort ?? DEFAULT_HOSTD_PORT
   const candidatePort = options.candidatePort ?? hostdPort + 1
   const previewPort = options.previewPort ?? candidatePort + 1
@@ -782,6 +821,28 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
    * @returns HTTP 状态与错误体。
    */
   const errorPayload = (error: unknown): { status: number; body: unknown } => {
+    if (error instanceof BuildError) {
+      const status = error.code === 'worktree-not-found'
+        ? 404
+        : error.code === 'build-timeout'
+          ? 503
+          : error.code === 'worktree-outside' || error.code === 'build-invalid-request'
+            ? 400
+            : 500
+      return { status, body: { error: { code: error.code, message: error.message } } }
+    }
+    if (error instanceof WorktreeError) {
+      const status = error.code === 'worktree-unknown'
+        ? 404
+        : error.code === 'invalid-id'
+          ? 400
+          : error.code === 'worktree-conflict'
+            ? 409
+            : error.code === 'worktree-create-failed' || error.code === 'worktree-remove-failed'
+              ? 500
+              : 400
+      return { status, body: { error: { code: error.code, message: error.message } } }
+    }
     if (error instanceof SupervisorError) {
       const httpStatus = error.code === 'no-previous' || error.code === 'no-current' || error.code === 'no-candidate'
         || error.code === 'candidate-exists' || error.code === 'candidate-incomplete'
@@ -803,6 +864,73 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     }
     return { status: 500, body: { error: { code: 'internal', message: error instanceof Error ? error.message : String(error) } } }
   }
+
+  /**
+   * 从 worktree 选择器（id 或候选根内路径）解析绝对路径。
+   * @param selector - worktree id 或路径。
+   * @returns 绝对路径。
+   */
+  const resolveWorktree = async (selector: string): Promise<string> => {
+    if (selector === '') throw new BuildError('build-invalid-request', 'worktree selector must be non-empty')
+    const entries = await listWorktrees(home)
+    const byId = entries.find((entry) => entry.id === selector)
+    if (byId !== undefined) {
+      if (!byId.present) throw new BuildError('worktree-not-found', `worktree ${selector} is registered but its directory is missing`)
+      return byId.path
+    }
+    const candidate = resolve(selector)
+    const root = join(home, 'worktrees')
+    const rel = relative(root, candidate)
+    if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || resolve(root, rel) !== candidate) {
+      throw new BuildError('worktree-outside', `build source ${candidate} is not a registered worktree under ${root}`)
+    }
+    const info = await stat(candidate).then((value) => value.isDirectory()).catch(() => false)
+    if (!info) throw new BuildError('worktree-not-found', `build source ${candidate} does not exist`)
+    return candidate
+  }
+
+  /**
+   * 在候选 worktree 里构建 artifact。
+   * @param selector - worktree id 或路径。
+   * @param kind - 'shell' 构建 Studio 壳；'world' 构建 hostd 源码 artifact。
+   * @returns 构建结果。
+   */
+  const buildFromWorktree = async (selector: string, kind: 'shell' | 'world' = 'shell'): Promise<BuildArtifactResult> => await run(async () => {
+    if (closed) throw new SupervisorError('shutting-down', 'supervisor is shutting down')
+    const currentWorld = state.current
+    if (currentWorld === null) throw new SupervisorError('no-current', 'supervisor has no current world to compare against')
+    const worktree = await resolveWorktree(selector)
+    let built: BuildArtifactResult
+    try {
+      built = kind === 'world'
+        ? await buildWorldArtifact({
+          home,
+          worktree,
+          currentArtifact: currentWorld.directory,
+          artifactRoot: releaseRoot,
+          ...(hostdCheckCommand === undefined ? {} : { checkCommand: hostdCheckCommand }),
+          timeoutMs: buildTimeoutMs,
+          nodeModulesSource,
+        })
+        : await buildShellArtifact({
+          home,
+          worktree,
+          currentArtifact: currentWorld.directory,
+          artifactRoot: releaseRoot,
+          command: buildCommand,
+          output: buildOutput,
+          timeoutMs: buildTimeoutMs,
+          nodeModulesSource,
+        })
+    } catch (error) {
+      if (error instanceof BuildError) {
+        await journal({ at: Date.now(), action: 'build', outcome: 'failed', error: `${error.code}: ${error.message}` })
+      }
+      throw error
+    }
+    await journal({ at: Date.now(), action: 'build', outcome: 'switched', to: built.releaseId })
+    return built
+  })
 
   /**
    * 创建一个候选 world。
@@ -1094,6 +1222,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
         pid: process.pid,
         home,
         releaseRoot,
+        repo,
         candidateRoot,
         startedAt,
         bootTimeoutMs,
@@ -1149,19 +1278,74 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
       }
       if (path === '/candidate' && method === 'POST') {
         const body = await readBody(request)
+        const fromWorktree = body.fromWorktree
         const from = body.from
+        if (typeof fromWorktree === 'string' && fromWorktree !== '') {
+          const built = await buildFromWorktree(fromWorktree, 'world')
+          const timeoutMs = typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined
+          sendJson(response, 200, {
+            build: built,
+            candidate: await createCandidate({ from: built.artifactDir, ...(timeoutMs === undefined ? {} : { timeoutMs }) }),
+          })
+          return
+        }
         if (typeof from !== 'string' || from === '') {
-          throw new SupervisorError('invalid-request', 'candidate needs from: <artifact-dir>')
+          throw new SupervisorError('invalid-request', 'candidate needs from: <artifact-dir> or fromWorktree: <id|path>')
         }
         const timeoutMs = typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined
         sendJson(response, 200, { candidate: await createCandidate({ from, ...(timeoutMs === undefined ? {} : { timeoutMs }) }) })
         return
       }
+      if (path === '/build' && method === 'POST') {
+        const body = await readBody(request)
+        const fromWorktree = body.fromWorktree
+        if (typeof fromWorktree !== 'string' || fromWorktree === '') {
+          throw new BuildError('build-invalid-request', 'build needs fromWorktree: <id|path>')
+        }
+        const kind = body.kind === 'world' ? 'world' : 'shell'
+        sendJson(response, 200, { build: await buildFromWorktree(fromWorktree, kind) })
+        return
+      }
+      if (path === '/worktree' && method === 'GET') {
+        sendJson(response, 200, { worktrees: await listWorktrees(home) })
+        return
+      }
+      if (path === '/worktree' && method === 'POST') {
+        const body = await readBody(request)
+        const id = typeof body.id === 'string' && body.id !== '' ? body.id : undefined
+        const entry = await createWorktree({ home, repo, ...(id === undefined ? {} : { id }) })
+        sendJson(response, 200, {
+          worktree: entry,
+          session: {
+            cwd: entry.path,
+            sandbox: 'windows-low',
+            // 自我修改会话：cwd 在候选 worktree；低完整性沙箱让它只能写候选，
+            // live 文件写入在 OS 层被拒绝。
+            command: `npx tsx apps/cli/src/bin.ts chat --cwd "${entry.path}" --sandbox windows-low`,
+          },
+        })
+        return
+      }
+      if (path === '/worktree/remove' && method === 'POST') {
+        const body = await readBody(request)
+        const id = body.id
+        if (typeof id !== 'string' || id === '') {
+          throw new SupervisorError('invalid-request', 'worktree remove needs id')
+        }
+        sendJson(response, 200, { removed: await removeWorktree({ home, repo, id }) })
+        return
+      }
       if (path === '/candidate-shell' && method === 'POST') {
         const body = await readBody(request)
+        const fromWorktree = body.fromWorktree
+        if (typeof fromWorktree === 'string' && fromWorktree !== '') {
+          const built = await buildFromWorktree(fromWorktree, 'shell')
+          sendJson(response, 200, { build: built, candidate: await createShellCandidate({ from: built.artifactDir }) })
+          return
+        }
         const from = body.from
         if (typeof from !== 'string' || from === '') {
-          throw new SupervisorError('invalid-request', 'candidate-shell needs from: <artifact-dir>')
+          throw new SupervisorError('invalid-request', 'candidate-shell needs from: <artifact-dir> or fromWorktree: <id|path>')
         }
         sendJson(response, 200, { candidate: await createShellCandidate({ from }) })
         return
@@ -1257,6 +1441,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     },
     createCandidate,
     createShellCandidate,
+    buildFromWorktree,
     keepCandidate,
     cancelCandidate,
     rollback,

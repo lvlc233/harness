@@ -96,7 +96,7 @@ export interface JournalEntry {
   /** 发生时间（毫秒）。 */
   readonly at: number
   /** 动作。 */
-  readonly action: 'bootstrap' | 'boot' | 'fallback' | 'rollback' | 'hostd-exit' | 'candidate' | 'cancel' | 'keep' | 'discard'
+  readonly action: 'bootstrap' | 'boot' | 'fallback' | 'rollback' | 'hostd-exit' | 'candidate' | 'cancel' | 'keep' | 'discard' | 'build'
   /** 结果。 */
   readonly outcome: 'switched' | 'failed'
   /** 换下的 release id；首启与无来源时省略。 */
@@ -267,7 +267,7 @@ export async function readSupervisorState(home: string): Promise<SupervisorState
   if (!Array.isArray(rawJournal)) {
     throw new SupervisorError('state-invalid', 'state.json.journal must be an array')
   }
-  const actions = ['bootstrap', 'boot', 'fallback', 'rollback', 'hostd-exit', 'candidate', 'cancel', 'keep', 'discard']
+  const actions = ['bootstrap', 'boot', 'fallback', 'rollback', 'hostd-exit', 'candidate', 'cancel', 'keep', 'discard', 'build']
   const journal: JournalEntry[] = rawJournal.map((entry, index) => {
     if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
       throw new SupervisorError('state-invalid', `state.json.journal[${index}] must be an object`)

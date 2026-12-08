@@ -85,14 +85,17 @@ async function main(): Promise<void> {
   if (command === undefined || command === '--help' || command === '-h') {
     process.stdout.write(`new-harness-supervisor <command> [options]
 
-  serve      --home <dir> --release-root <dir> [--port 4175] [--candidate-port 4176]
+  serve      --home <dir> --release-root <dir> [--repo <live-repo>] [--port 4175] [--candidate-port 4176]
              [--preview-port 4177] [--candidate-root <dir>] [--control-port 4178] [--boot-timeout 30000] [--freeze-timeout 5000]
   bootstrap  --home <dir> --from <artifact-dir> [--release-root <dir>]
-  candidate  --from <artifact-dir> [--timeout 5000] [--control-port 4178]
-  candidate-shell --from <artifact-dir> [--control-port 4178]
+  candidate  --from <artifact-dir> | --from-worktree <id> [--timeout 5000] [--control-port 4178]
+  candidate-shell --from <artifact-dir> | --from-worktree <id> [--control-port 4178]
+  build --from-worktree <id> [--kind shell|world] [--control-port 4178]
   keep|cancel [--control-port 4178]
   rollback   --confirm [--control-port 4178]
   status|current|previous|candidate|stop  [--control-port 4178]
+  worktree create [--id <id>] [--control-port 4178]
+  worktree list | remove --id <id>       [--control-port 4178]
 `)
     return
   }
@@ -101,10 +104,56 @@ async function main(): Promise<void> {
     print(await control(controlPort, `/${command}`))
     return
   }
-  if (command === 'candidate-shell') {
+  if (command === 'worktree') {
+    const sub = args[0]
+    if (sub === 'create') {
+      const id = valueOf(args.slice(1), '--id')
+      print(await control(controlPort, '/worktree', 'POST', id === undefined ? {} : { id }))
+      return
+    }
+    if (sub === 'list') {
+      print(await control(controlPort, '/worktree'))
+      return
+    }
+    if (sub === 'remove') {
+      const id = valueOf(args.slice(1), '--id')
+      if (id === undefined) throw new Error('worktree remove needs --id <id>')
+      print(await control(controlPort, '/worktree/remove', 'POST', { id }))
+      return
+    }
+    throw new Error('worktree needs create|list|remove')
+  }
+  if (command === 'build') {
+    const fromWorktree = valueOf(args, '--from-worktree')
+    if (fromWorktree === undefined) throw new Error('build needs --from-worktree <id>')
+    const kind = valueOf(args, '--kind')
+    if (kind !== undefined && kind !== 'shell' && kind !== 'world') throw new Error('--kind must be shell or world')
+    print(await control(controlPort, '/build', 'POST', { fromWorktree, ...(kind === undefined ? {} : { kind }) }))
+    return
+  }
+  if (command === 'candidate') {
+    const fromWorktree = valueOf(args, '--from-worktree')
     const from = valueOf(args, '--from')
-    if (from === undefined) throw new Error('candidate-shell needs --from <artifact-dir>')
-    print(await control(controlPort, '/candidate-shell', 'POST', { from }))
+    if (fromWorktree === undefined && from === undefined) {
+      throw new Error('candidate needs --from <artifact-dir> or --from-worktree <id>')
+    }
+    print(await control(controlPort, '/candidate', 'POST', {
+      ...(fromWorktree === undefined ? {} : { fromWorktree }),
+      ...(from === undefined ? {} : { from }),
+      ...(numberOf(args, '--timeout') === undefined ? {} : { timeoutMs: numberOf(args, '--timeout') }),
+    }))
+    return
+  }
+  if (command === 'candidate-shell') {
+    const fromWorktree = valueOf(args, '--from-worktree')
+    const from = valueOf(args, '--from')
+    if (fromWorktree === undefined && from === undefined) {
+      throw new Error('candidate-shell needs --from <artifact-dir> or --from-worktree <id>')
+    }
+    print(await control(controlPort, '/candidate-shell', 'POST', {
+      ...(fromWorktree === undefined ? {} : { fromWorktree }),
+      ...(from === undefined ? {} : { from }),
+    }))
     return
   }
   if (command === 'keep') {
@@ -143,6 +192,7 @@ async function main(): Promise<void> {
     const bootTimeout = numberOf(args, '--boot-timeout')
     const freezeTimeout = numberOf(args, '--freeze-timeout')
     const candidateRoot = valueOf(args, '--candidate-root')
+    const repo = valueOf(args, '--repo')
     const supervisor = await startSupervisor({
       home,
       releaseRoot,
@@ -151,6 +201,7 @@ async function main(): Promise<void> {
       ...(candidatePort === undefined ? {} : { candidatePort }),
       ...(previewPort === undefined ? {} : { previewPort }),
       ...(candidateRoot === undefined ? {} : { candidateRoot }),
+      ...(repo === undefined ? {} : { repo }),
       ...(bootTimeout === undefined ? {} : { bootTimeoutMs: bootTimeout }),
       ...(freezeTimeout === undefined ? {} : { freezeTimeoutMs: freezeTimeout }),
     })
