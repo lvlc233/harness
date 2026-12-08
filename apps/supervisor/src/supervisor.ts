@@ -955,9 +955,10 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
       '{{home}}',
       '--yes',
     ]
+    const childInstruction = `${instruction}\n\nRules: edit only files under the candidate worktree. Do not run build, test, npm or git commands; the supervisor builds after you exit. Do not write live.`
     const command = template.map((token) => token
       .replaceAll('{{worktree}}', entry.path)
-      .replaceAll('{{instruction}}', instruction)
+      .replaceAll('{{instruction}}', childInstruction)
       .replaceAll('{{home}}', home)
       .replaceAll('{{repo}}', repo)
       .replaceAll('{{id}}', entry.id))
@@ -969,7 +970,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
       SELF_MODIFY_HOME: home,
       SELF_MODIFY_REPO: repo,
       SELF_MODIFY_ID: entry.id,
-    })
+    }, { shell: false })
   }
 
   /**

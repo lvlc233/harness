@@ -170,6 +170,7 @@ function tailOf(text: string, lines = 30): string[] {
  * @param command - argv。
  * @param timeoutMs - 超时。
  * @param env - 环境变量。
+ * @param options - 是否经平台 shell；默认 Windows 为 true（npm/.cmd），子 agent 用 false 保留带空格的 instruction。
  * @returns 输出与退出码。
  */
 export async function runChildProcess(
@@ -177,6 +178,7 @@ export async function runChildProcess(
   command: readonly string[],
   timeoutMs: number,
   env: NodeJS.ProcessEnv,
+  options?: { readonly shell?: boolean },
 ): Promise<{ code: number | null; output: string; timedOut: boolean }> {
   if (command.length === 0 || command[0] === undefined || command[0] === '') {
     throw new BuildError('build-invalid-request', 'build command must have at least one argv element')
@@ -185,8 +187,8 @@ export async function runChildProcess(
   const child = spawn(executable, args, {
     cwd: worktree,
     env,
-    // Windows 上 npm 是 .cmd，需要经 shell；argv 是固定命令，不拼字符串。
-    shell: process.platform === 'win32',
+    // Windows 上 npm 是 .cmd，需要经 shell；子 agent 的 instruction 必须按 argv 传，不能经 shell 拆分。
+    shell: options?.shell ?? process.platform === 'win32',
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
