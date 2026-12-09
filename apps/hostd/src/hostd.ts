@@ -1792,10 +1792,13 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
           })
         },
       })
+      // 响应里的 pin 以会话头为准：`/api/session` 读的是同一个来源，两个入口
+      // （mode 带 pin / `/api/session/pin`）因此不会各说一套。同模式 pin 也走这里。
+      const meta = await readSessionMeta(dataHome, sessionId)
       return {
         sessionId: next.sessionId,
         mode: next.mode.id,
-        ...(switchOptions.pin ? { pinnedMode: next.mode.id } : {}),
+        ...(meta.pinnedMode === undefined ? {} : { pinnedMode: meta.pinnedMode }),
       }
     },
     routeMode: async (sessionId, message, context, surfaces) => {

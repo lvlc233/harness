@@ -140,6 +140,10 @@ export class SessionHost {
    * 4. 释放旧 harness；释放失败不回滚切换，新 harness 已经能服务同一个会话，
    *    失败作为可观察结果抛给调用方。
    *
+   * 目标模式就是当前模式时不需要 staging（没有 harness 要重建），但 `commit`
+   * 仍然要跑：pin 是独立于模式的事实，不能因为模式没变就把「用户固定了这个
+   * 方式」丢掉。这一步只写会话头，失败如实抛给调用方，active 不变。
+   *
    * 调用方负责在会话锁里保证当前没有在跑的一轮；这里不做空闲判断。
    *
    * @param sessionId - 已打开的会话 id。
@@ -160,6 +164,8 @@ export class SessionHost {
     if (existing === undefined) throw new Error(`session "${sessionId}" is not open`)
     if (existing.mode.id === mode) {
       this.activeId = sessionId
+      // 同模式也要提交元数据：pin 可能变了，模式没变不代表没有事要落盘。
+      await options.commit?.(existing)
       return existing
     }
     // 阶段 1：只建 staging，不进入 sessions、不成为 active；staging 不写 mode 头。

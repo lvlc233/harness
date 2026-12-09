@@ -93,7 +93,7 @@ test('commit 阶段旧 harness 仍 active；激活后 dispose 失败不影响切
   assert.deepEqual(events, ['commit', 'dispose:s1'])
 })
 
-test('同模式切换直接复用，不 create、不 commit、不 dispose', async () => {
+test('同模式切换复用 harness，但仍提交元数据（pin 落盘）', async () => {
   const events: string[] = []
   const existing = fakeHarness('s1', 'chat', events)
   let created = false
@@ -104,8 +104,22 @@ test('同模式切换直接复用，不 create、不 commit、不 dispose', asyn
       return existing
     },
   })
-  const next = await host.switchMode('s1', 'chat', { commit: async () => { events.push('commit') } })
+  const next = await host.switchMode('s1', 'chat', { commit: async (candidate) => { events.push(`commit:${candidate === existing ? 'existing' : 'other'}`) } })
   assert.equal(next, existing)
-  assert.equal(created, false)
-  assert.deepEqual(events, [])
+  assert.equal(created, false, '同模式不重建 harness')
+  assert.equal(host.active, existing)
+  assert.deepEqual(events, ['commit:existing'], '同模式也要跑 commit，否则 pin 永远不落盘')
+})
+
+test('同模式 commit 失败：错误抛出、active 不变、不 dispose 任何 harness', async () => {
+  const events: string[] = []
+  const existing = fakeHarness('s1', 'chat', events)
+  const host = new SessionHost({ initial: existing, create: async () => existing })
+  await assert.rejects(
+    () => host.switchMode('s1', 'chat', { commit: async () => { throw new Error('pin write failed') } }),
+    /pin write failed/,
+  )
+  assert.equal(host.active, existing)
+  assert.equal(host.get('s1'), existing)
+  assert.deepEqual(events, [], '同模式没有 staging 可释放，也不碰旧 harness')
 })

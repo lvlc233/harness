@@ -13,7 +13,7 @@ import { modKey } from '@new-harness/client-ui-core/platform'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import { useStudioMode, hasToolLoop, useModeContract } from '../runtime/mode'
 import { useSurfaces } from '../runtime/surfaces'
-import { switchToMode, routeMessage, routerContextOf } from '../runtime/router'
+import { switchToMode, routeMessage, routerContextOf, type ModeRoute } from '../runtime/router'
 import { modeDisplayName } from './mode-name'
 import { useCapabilityHost } from '../runtime/capability-host'
 import type { CapabilityHostFacts } from '../runtime/capability-host'
@@ -411,9 +411,15 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
   }, [capabilityHost, surfaces])
 
   /**
-   * 先让宿主判定这句话是不是能力动作；不是才交给模式路由。
+   * 能力路由与模式路由一起判断，谁先给出结果都不会白等。
    *
-   * 能力路由失败保留输入并显示原文，不把失败当成普通对话悄悄发出去。
+   * 能力路由是第一次模型调用，立刻发出；读 pin / 候选集的快速 HTTP 同时在跑。
+   * 只要真的会路由（没有 pin、候选集非空），模式路由紧接着与能力路由并行发起，
+   * 发送前只等较慢的那条。能力路由给出 act/clarify 时模式路由的结果作废，挂一个
+   * 空 catch 避免未处理的拒绝。
+   *
+   * 失败语义不变：能力路由失败保留输入并显示原文，不把失败当成普通对话悄悄发
+   * 出去；模式路由失败同样不发送、保留输入。
    */
   const startRoute = useCallback(async () => {
     const text = draft.trim()
@@ -429,37 +435,27 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     const surfaceChoices = surfaces.defs
       .filter((def) => def.hidden !== true)
       .map((def) => ({ id: def.id, title: def.title }))
-    try {
-      let intent: CapabilityIntent
-      try {
-        intent = await capabilityHost.resolve(text, context)
-      } catch (failure) {
-        setCapabilityNotice({
-          tone: 'error',
-          title: '能力路由没有完成，这条消息没有发出去。',
-          detail: capabilityErrorText(failure),
-        })
-        return
-      }
-      if (intent.kind === 'clarify') {
-        setCapabilityNotice({ tone: 'question', title: intent.question })
-        return
-      }
-      if (intent.kind === 'act') {
-        await runCapabilityAction(intent)
-        return
-      }
-      // pass / unsupported 都不是能力动作，继续按模式策略决定：pin / 候选集 / 路由。
-      const beforeSend = useUIStore.getState()
-      if (beforeSend.modesError !== undefined) {
-        // 模式列表读失败过：这次发送先重读一次，仍失败就按“判断失败”处理，不悄悄发。
-        await beforeSend.refreshModes()
-      }
+
+    // 第一次模型调用：能力判定。不等任何 HTTP 就发出去。
+    const capabilityPromise = capabilityHost.resolve(text, context)
+    // 能力路由可能先返回 act/clarify，或读取会话头时提前失败；那之后模式路由的结果
+    // 不再使用（见下面的空 catch），这里先挂住避免未处理的拒绝。真正要用的失败
+    // 仍然由下面的 await 抛出。
+    void capabilityPromise.catch(() => {})
+
+    /** 模式路由的候选集与当前方式；pin / 空候选集时不会发模式路由。 */
+    let routePromise: Promise<ModeRoute> | undefined
+    const prepare = (async (): Promise<{ candidateIds: readonly string[]; hostMode?: string }> => {
       const modesState = useUIStore.getState()
       if (modesState.modesError !== undefined) {
-        throw new Error(`读不到可用方式，这条消息没有发出去：${modesState.modesError}`)
+        // 模式列表读失败过：这次发送先重读一次，仍失败就按“判断失败”处理，不悄悄发。
+        await modesState.refreshModes()
       }
-      const routable = modesState.modes.filter((mode) => mode.routable)
+      const refreshed = useUIStore.getState()
+      if (refreshed.modesError !== undefined) {
+        throw new Error(`读不到可用方式，这条消息没有发出去：${refreshed.modesError}`)
+      }
+      const routable = refreshed.modes.filter((mode) => mode.routable)
       // 固定方式与当前方式都读宿主会话事实（GET /api/session），不读本地会话缓存：
       // 另一个客户端刚设的 pin、刷新前留下的 pin 都必须在这里生效。
       let hostMode: string | undefined
@@ -478,14 +474,47 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         hostMode = header.mode
         pinnedMode = header.pinnedMode
       }
-      if (pinnedMode !== undefined || routable.length === 0) {
-        // pin 存在时路由次数为 0；候选集为空是“没有选择”，不是判断失败，也不调路由器。
+      const candidateIds = routable.map((mode) => mode.id)
+      // pin 存在时路由次数为 0，候选集为空是“没有选择”，也不调路由器。
+      if (pinnedMode === undefined && candidateIds.length > 0) {
+        routePromise = routeMessage(text, context, surfaceChoices, sessionId)
+        void routePromise.catch(() => {})
+      }
+      return { candidateIds, ...(hostMode === undefined ? {} : { hostMode }) }
+    })()
+    // 能力路由先给出 act/clarify 时不再等 prepare，它的失败也就不再有人看。
+    void prepare.catch(() => {})
+
+    try {
+      let intent: CapabilityIntent
+      try {
+        intent = await capabilityPromise
+      } catch (failure) {
+        setCapabilityNotice({
+          tone: 'error',
+          title: '能力路由没有完成，这条消息没有发出去。',
+          detail: capabilityErrorText(failure),
+        })
+        return
+      }
+      if (intent.kind === 'clarify') {
+        setCapabilityNotice({ tone: 'question', title: intent.question })
+        return
+      }
+      if (intent.kind === 'act') {
+        await runCapabilityAction(intent)
+        return
+      }
+      // pass / unsupported 都不是能力动作，继续按模式策略决定：pin / 候选集 / 路由。
+      const { candidateIds, hostMode } = await prepare
+      if (routePromise === undefined) {
+        // 固定了方式或候选集为空：不路由，按会话当前方式直接发送。
         const current = useUIStore.getState()
         current.sendMessage(text)
         onSend?.()
         return
       }
-      const route = await routeMessage(text, context, surfaceChoices, sessionId)
+      const route = await routePromise
       if (route.ui !== undefined) {
         // 界面请求不交给 agent。清空会话在输入区上方问一次，输入保留到用户回答。
         if (route.ui.kind === 'clear-sessions') {
@@ -503,7 +532,6 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
         }
         return
       }
-      const candidateIds = routable.map((mode) => mode.id)
       if (!candidateIds.includes(route.mode)) {
         // 路由器给了候选集之外的方式：按路由失败处理，不切、不发。
         throw new Error(`模式路由给出了候选集之外的方式：${route.mode}`)
