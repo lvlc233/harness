@@ -35,6 +35,7 @@ The process writes `<home>/records/daemon.json` for discovery and refuses to sta
 - Capability preview/keep/cancel/confirm/state/action are record events; `session` is a view, not the storage unit.
 - Web (`apps/web`) is a static shell and proxy; TUI connects directly. Discovery is `<home>/records/daemon.json`.
 - Keep and confirm require a one-time gesture token bound to record/activation/action/args; `--yes` cannot create it.
+- Model configuration is one provider at a time over `GET /api/llm` (providers, effective endpoint, masked key, catalog) and `PUT /api/llm`. A save validates the entry with the registry's own rules, writes `<home>/llm.json` atomically at mode `0600`, applies it through `ctx.llm.configure()`, and refreshes the catalog so the new endpoint's models appear in the same response. A key is stored under `apiKey` and excludes `apiKeyEnv`; only the mask ever leaves the process.
 
 <a id="failure-paths"></a>
 ## Failure paths
@@ -43,6 +44,7 @@ The process writes `<home>/records/daemon.json` for discovery and refuses to sta
 - Corrupt record: startup refuses with the record path and event position.
 - Host down: Web API returns 503; TUI reports `daemon-unavailable`; neither starts a second writer.
 - Stale gesture token: 403; replay or changed binding fails.
+- `PUT /api/llm` with an unknown provider, a non-`http(s)` `baseURL`, or both `apiKey` and `apiKeyEnv`: 400 and the file is untouched. A `llm.json` that is not valid JSON is 500 and never overwritten, so a hand-edited file cannot be silently replaced.
 
 <a id="known-limitations"></a>
 ## Known Limitations

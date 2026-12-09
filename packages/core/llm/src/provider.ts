@@ -113,6 +113,7 @@ export function normalizeConfig(config: LlmProviderConfig | undefined): LlmProvi
   const policy = normalizePolicy(config.policy)
   return Object.freeze({
     ...(config.baseURL === undefined ? {} : { baseURL: config.baseURL }),
+    ...(config.apiKey === undefined ? {} : { apiKey: config.apiKey }),
     ...(config.apiKeyEnv === undefined ? {} : { apiKeyEnv: config.apiKeyEnv }),
     ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),
     ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),
@@ -248,8 +249,14 @@ export function configError(config: LlmProviderConfig): string | undefined {
       return 'config.baseURL must start with "http://" or "https://"'
     }
   }
+  if (config.apiKey !== undefined && !isNonEmptyString(config.apiKey)) {
+    return 'config.apiKey must be a non-empty string'
+  }
   if (config.apiKeyEnv !== undefined && !isNonEmptyString(config.apiKeyEnv)) {
     return 'config.apiKeyEnv must be a non-empty string'
+  }
+  if (config.apiKey !== undefined && config.apiKeyEnv !== undefined) {
+    return 'config.apiKey and config.apiKeyEnv are mutually exclusive'
   }
   if (config.reasoningEffort !== undefined && !isNonEmptyString(config.reasoningEffort)) {
     return 'config.reasoningEffort must be a non-empty string'

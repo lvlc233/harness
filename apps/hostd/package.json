@@ -12,10 +12,13 @@
   },
   "dependencies": {
     "@new-harness/auth": "*",
+    "@new-harness/atomic-write": "*",
     "@new-harness/base": "*",
+    "@new-harness/bundle-core": "*",
     "@new-harness/capability-runtime": "*",
     "@new-harness/host-api": "*",
     "@new-harness/host-sessions": "*",
+    "@new-harness/llm": "*",
     "@new-harness/llm-pricing": "*",
     "@new-harness/llm-token-meter": "*",
     "@new-harness/loop": "*",
@@ -27,8 +30,5 @@
     "@new-harness/session-trace": "*",
     "@new-harness/subagent-local": "*",
     "@new-harness/tool-self-modify": "*"
-  },
-  "devDependencies": {
-    "@new-harness/llm": "*"
   }
 }

@@ -1,5 +1,15 @@
+import { useEffect, useRef, useState } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
-import { request, type ModelCatalog, type ModelProvider } from '@new-harness/client-ui-core/harness-runtime'
+import {
+  request,
+  readLlmConfig,
+  writeLlmConfig,
+  type LlmConfigSnapshot,
+  type LlmProviderConfig,
+  type LlmProviderUpdate,
+  type ModelCatalog,
+  type ModelProvider,
+} from '@new-harness/client-ui-core/harness-runtime'
 import { formatTokens } from '@new-harness/client-ui-core/format'
 import { useStudioAppearance } from '../../runtime/appearance'
 import { Icon } from '../../ui/icons'
@@ -29,12 +39,25 @@ type ModelsPayload = Omit<ModelCatalog, 'providers'> & {
 }
 
 /**
- * 设置表面：本机外观偏好、只读的模型目录与宿主信息。
+ * 设置表面：本机外观偏好、模型目录、可写的 provider 配置与宿主信息。
  *
- * 宿主没有设置写入接口（没有 `/api/settings`）：这里只改这台浏览器的主题与动效；
- * 模型、工作目录、挂载的行都只读展示，不提供假开关。
+ * 外观只存这台浏览器；模型目录来自 `/api/models`（只读事实）；模型的 baseURL、
+ * key 与 key 环境变量来自 `/api/llm`，经 `PUT /api/llm` 写进宿主 home 的
+ * `llm.json`。宿主没有设置写入接口（没有 `/api/settings`），工作目录、挂载的行
+ * 仍然只读。
+ *
+ * `params.tab === 'models'` 时把模型一区滚进视野：hero 的模型状态与「打开设置」
+ * 都从这里进来。
  */
-export function SettingsSurface(_props: SurfaceRenderProps) {
+export function SettingsSurface({ params }: SurfaceRenderProps) {
+  const modelsRef = useRef<HTMLDivElement>(null)
+  const modelFocus = params.tab === 'models'
+
+  useEffect(() => {
+    if (!modelFocus) return
+    modelsRef.current?.scrollIntoView({ block: 'start' })
+  }, [modelFocus])
+
   const appearance = useStudioAppearance()
   const theme = appearance.theme
   const motion = appearance.motion
@@ -101,6 +124,8 @@ export function SettingsSurface(_props: SurfaceRenderProps) {
 
       <Section
         title="模型目录"
+        rootRef={modelsRef}
+        focus={modelFocus}
         hint={<ReadOnly />}
         actions={(
           <Action
@@ -206,7 +231,7 @@ export function SettingsSurface(_props: SurfaceRenderProps) {
                     </div>
                     {provider.models.length === 0 ? (
                       provider.catalogError === undefined
-                        ? <p className="sf-meta-text">这个 provider 没有报告模型。</p>
+                        ? <p className="sf-meta-text">该 provider 没有返回模型。</p>
                         : null
                     ) : (
                       <ul className="sf-model-list">
@@ -246,6 +271,8 @@ export function SettingsSurface(_props: SurfaceRenderProps) {
           </>
         )}
       </Section>
+
+      <LlmConfigSection onSaved={catalog.reload} />
 
       <Section
         title="宿主"
@@ -348,8 +375,207 @@ export function SettingsSurface(_props: SurfaceRenderProps) {
       </Section>
 
       <p className="sf-footnote">
-        宿主没有设置写入接口：本页只有外观偏好会保存。目录、模型、挂载的行都是宿主报告的只读事实。
+        外观偏好只存在这台浏览器；模型的 baseURL、key 与环境变量名写在宿主 home 的 llm.json（0600），
+        其余字段（目录、工作目录、挂载的行）都是宿主报告的只读事实。
       </p>
+    </div>
+  )
+}
+
+/**
+ * 模型配置：读 `GET /api/llm` 的写法事实，逐 provider 提供增量表单。
+ *
+ * provider 的 configured / catalogError 由上面的模型目录展示；这一节只回答
+ * 「文件与环境里现在是什么」。保存走 `PUT /api/llm`：宿主阻塞到目录刷新完成，
+ * 返回的快照直接替换这里的状态，不再补一次 GET（每次 GET 都会刷所有 provider
+ * 的目录）；失败原样显示宿主原文，不做本地乐观更新。
+ */
+function LlmConfigSection({ onSaved }: { onSaved: () => void }) {
+  const llm = useAsync<LlmConfigSnapshot>((signal) => readLlmConfig(signal))
+  const [savedSnapshot, setSavedSnapshot] = useState<LlmConfigSnapshot>()
+  const snapshot = savedSnapshot ?? llm.data
+  const reload = () => {
+    setSavedSnapshot(undefined)
+    llm.reload()
+  }
+
+  return (
+    <Section
+      title="模型配置"
+      hint="写入宿主 home 的 llm.json（0600）"
+      actions={<Action icon="refresh" label="重新读取模型配置" busy={llm.loading} onClick={reload} />}
+    >
+      {llm.error === undefined ? null : <Failure message={`读取模型配置失败：${llm.error}`} onRetry={reload} />}
+      {llm.loading && snapshot === undefined ? <Loading rows={3} label="正在读取模型配置" /> : null}
+      {snapshot === undefined ? null : (
+        <>
+          {snapshot.home === undefined ? null : (
+            <p className="sf-note">
+              配置文件：<span className="sf-mono">{`${snapshot.home}${snapshot.home.includes('\\') ? '\\' : '/'}llm.json`}</span>
+            </p>
+          )}
+          {snapshot.providers.length === 0 ? (
+            <p className="sf-note">宿主没有报告任何 provider。</p>
+          ) : (
+            <div className="sf-card">
+              {snapshot.providers.map((provider) => (
+                <ProviderConfigRow
+                  key={provider.id}
+                  provider={provider}
+                  onSaved={(next) => {
+                    setSavedSnapshot(next)
+                    onSaved()
+                  }}
+                />
+              ))}
+            </div>
+          )}
+          {snapshot.warnings === undefined || snapshot.warnings.length === 0 ? null : (
+            <div className="sf-warnings">
+              {snapshot.warnings.map((warning) => (
+                <p className="sf-note" data-tone="warning" key={warning}>
+                  <Icon name="alert" size={13} /> {warning}
+                </p>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </Section>
+  )
+}
+
+/** 一个 provider 的配置行：当前生效值 + 三字段增量表单。 */
+function ProviderConfigRow({
+  provider,
+  onSaved,
+}: {
+  provider: LlmProviderConfig
+  /** 保存成功时拿到宿主返回的新快照。 */
+  onSaved: (snapshot: LlmConfigSnapshot) => void
+}) {
+  const [baseURL, setBaseURL] = useState('')
+  const [apiKey, setApiKey] = useState('')
+  const [apiKeyEnv, setApiKeyEnv] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const [notice, setNotice] = useState<string>()
+
+  const dirty = baseURL.trim() !== '' || apiKey.trim() !== '' || apiKeyEnv.trim() !== ''
+
+  const send = async (update: LlmProviderUpdate, done: string): Promise<void> => {
+    setBusy(true)
+    setError(undefined)
+    setNotice(undefined)
+    try {
+      const next = await writeLlmConfig(update)
+      setBaseURL('')
+      setApiKey('')
+      setApiKeyEnv('')
+      setNotice(done)
+      onSaved(next)
+    } catch (failure) {
+      setError(errorText(failure))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const save = () => {
+    const update: LlmProviderUpdate = { provider: provider.id }
+    if (baseURL.trim() !== '') update.baseURL = baseURL.trim()
+    if (apiKey.trim() !== '') update.apiKey = apiKey.trim()
+    if (apiKeyEnv.trim() !== '') update.apiKeyEnv = apiKeyEnv.trim()
+    void send(update, '已保存')
+  }
+
+  return (
+    <div className="sf-row sf-row-block">
+      <div className="sf-row-head">
+        <span className="sf-row-body">
+          <span className="sf-row-title">
+            {provider.label === undefined ? provider.id : `${provider.label} · ${provider.id}`}
+          </span>
+          <span className="sf-row-meta">
+            <Chip tone={provider.configured ? 'success' : 'warning'}>
+              {provider.configured ? '已配置' : '未配置'}
+            </Chip>
+            {provider.baseURL === undefined ? null : <span className="sf-mono">{provider.baseURL}</span>}
+            {provider.apiKeyMasked === undefined ? null : (
+              <span className="sf-meta-text">文件里的 key：<span className="sf-mono">{provider.apiKeyMasked}</span></span>
+            )}
+            {provider.apiKeyEnv === undefined ? null : (
+              <span className="sf-meta-text">
+                {provider.apiKeyEnv}
+                {provider.apiKeyEnvSet === true ? '（环境变量已设置）' : '（环境变量未设置）'}
+              </span>
+            )}
+          </span>
+          {provider.error === undefined ? null : <span className="sf-row-error">{provider.error}</span>}
+          {provider.catalogError === undefined ? null : (
+            <span className="sf-row-error">目录发现失败：{provider.catalogError}</span>
+          )}
+        </span>
+      </div>
+
+      <div className="sf-form">
+        <div className="sf-config-fields">
+          <label className="sf-field">
+            <span>baseURL</span>
+            <input
+              className="sf-input sf-mono"
+              value={baseURL}
+              onChange={(event) => setBaseURL(event.target.value)}
+              placeholder={provider.baseURL ?? provider.defaultBaseURL ?? '例如 https://api.example.com'}
+              spellCheck={false}
+              disabled={busy}
+            />
+          </label>
+          <label className="sf-field">
+            <span>API key（写入 llm.json，不回显）</span>
+            <input
+              className="sf-input sf-mono"
+              type="password"
+              value={apiKey}
+              onChange={(event) => setApiKey(event.target.value)}
+              placeholder={provider.apiKeyMasked === undefined ? '留空 = 不修改' : `已存 ${provider.apiKeyMasked}，留空 = 不修改`}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={busy}
+            />
+          </label>
+          <label className="sf-field">
+            <span>key 环境变量名</span>
+            <input
+              className="sf-input sf-mono"
+              value={apiKeyEnv}
+              onChange={(event) => setApiKeyEnv(event.target.value)}
+              placeholder={provider.apiKeyEnv ?? '例如 DEEPSEEK_API_KEY'}
+              spellCheck={false}
+              disabled={busy}
+            />
+          </label>
+        </div>
+        <div className="sf-form-foot">
+          <Action tone="primary" busy={busy} disabled={!dirty} onClick={save}>保存</Action>
+          {provider.apiKeyMasked === undefined ? null : (
+            <Action tone="danger" disabled={busy} onClick={() => void send({ provider: provider.id, apiKey: null }, '已清除文件里的 key')}>
+              清除文件 key
+            </Action>
+          )}
+          {provider.baseURL === undefined || provider.baseURL === provider.defaultBaseURL ? null : (
+            <Action
+              disabled={busy}
+              onClick={() => void send({ provider: provider.id, baseURL: null }, '已清除 baseURL 覆盖，回落到默认值')}
+            >
+              恢复默认 baseURL
+            </Action>
+          )}
+          <span className="sf-meta-text">留空 = 不修改；key 与环境变量名互斥，同一次填两个会被宿主拒绝。</span>
+        </div>
+        {error === undefined ? null : <span className="sf-field-error" role="alert">{error}</span>}
+        {notice === undefined ? null : <p className="sf-note" data-tone="success" role="status">{notice}</p>}
+      </div>
     </div>
   )
 }

@@ -162,6 +162,89 @@
   color: var(--text-3);
 }
 
+/* 空态入口：输入框下一条安静的一行，不是导航栏。 */
+
+.hero-model-issue {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--t-caption);
+}
+
+.hero-model-issue > svg {
+  flex: none;
+  color: var(--warning);
+}
+
+.hero-model-issue-text {
+  min-width: 0;
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero-link {
+  flex: none;
+  color: var(--accent);
+  font-size: var(--t-caption);
+}
+
+.hero-link:hover {
+  text-decoration: underline;
+}
+
+.hero-entries {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.hero-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 320px;
+  padding: 5px 9px;
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: var(--t-caption);
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.hero-entry:hover {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text);
+}
+
+.hero-entry.is-icon {
+  padding: 5px 7px;
+}
+
+.hero-entry-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero-entry-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.hero-entry-dot[data-tone='error'] {
+  background: var(--danger);
+}
+
 /* ---- 时间线 ---- */
 
 .timeline {

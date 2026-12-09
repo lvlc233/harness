@@ -73,7 +73,7 @@ The descriptor carries no model list on purpose: whatever `/chat/completions` en
 | Value | Order |
 |---|---|
 | base URL | `config.baseURL` → `OPENAI_BASE_URL` → `https://api.openai.com/v1` |
-| API key | `options.apiKey` → the variable named by `config.apiKeyEnv` → `OPENAI_API_KEY` |
+| API key | `options.apiKey` → `config.apiKey` (a key stored by the host) → the variable named by `config.apiKeyEnv` → `OPENAI_API_KEY` |
 | key variable name | `config.apiKeyEnv` → `OPENAI_API_KEY` (also used in the missing-key message) |
 
 `options.apiKey` and `options.fetch` exist so hosts and tests can pin a key or stay offline. `mountProvider()` / `configure()` validate the config; the builder does not repeat that check.

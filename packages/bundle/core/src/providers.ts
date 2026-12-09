@@ -195,6 +195,7 @@ export function applyProviderConfigs(
       : reachablePolicy(id, config.policy, mounted, warnings)
     const applied: LlmProviderConfig = {
       ...(config.baseURL === undefined ? {} : { baseURL: config.baseURL }),
+      ...(config.apiKey === undefined ? {} : { apiKey: config.apiKey }),
       ...(config.apiKeyEnv === undefined ? {} : { apiKeyEnv: config.apiKeyEnv }),
       ...(config.reasoningEffort === undefined ? {} : { reasoningEffort: config.reasoningEffort }),
       ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }),

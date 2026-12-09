@@ -70,7 +70,7 @@ const info = ctx.llm.listProviders()[0]
 | 值 | 顺序 |
 |---|---|
 | base URL | `config.baseURL` → `DEEPSEEK_BASE_URL` → `https://api.deepseek.com` |
-| API key | `options.apiKey` → `config.apiKeyEnv` 指定的变量 → `DEEPSEEK_API_KEY` |
+| API key | `options.apiKey` → `config.apiKey`（宿主存下来的密钥）→ `config.apiKeyEnv` 指定的变量 → `DEEPSEEK_API_KEY` |
 | key 变量名 | `config.apiKeyEnv` → `DEEPSEEK_API_KEY`（缺 key 的报错文本也用它） |
 
 `options.apiKey` 与 `options.fetch` 供宿主与测试固定 key 或保持离线；生产代码通常两者都不传。配置合法性由 `mountProvider()` / `configure()` 校验，不由这个构建器负责，所以非法配置不会走到它这里。

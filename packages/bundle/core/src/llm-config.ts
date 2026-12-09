@@ -39,6 +39,7 @@ const SCHEMA_VERSION = 1
 /** provider 配置里认识的字段。 */
 const PROVIDER_KEYS = new Set([
   'baseURL',
+  'apiKey',
   'apiKeyEnv',
   'reasoningEffort',
   'maxTokens',
@@ -172,6 +173,17 @@ function parseProvider(id: string, raw: Record<string, unknown>, state: ParseSta
     if (isNonEmptyString(raw.apiKeyEnv)) apiKeyEnv = raw.apiKeyEnv
     else warnAt(state, `${path}.apiKeyEnv`, 'must be a non-empty string')
   }
+  let apiKey: string | undefined
+  if (raw.apiKey !== undefined) {
+    if (isNonEmptyString(raw.apiKey)) apiKey = raw.apiKey
+    else warnAt(state, `${path}.apiKey`, 'must be a non-empty string')
+  }
+  // 凭据只有一个来源：同时写了 key 与环境变量名是自相矛盾的配置，整条 provider
+  // 配置作废（不留半个），让写错的人从 warning 里看到，而不是挑一个悄悄用。
+  if (apiKey !== undefined && apiKeyEnv !== undefined) {
+    warnAt(state, path, 'must not set both apiKey and apiKeyEnv; the whole provider entry was ignored')
+    return Object.freeze({})
+  }
   let reasoningEffort: string | undefined
   if (raw.reasoningEffort !== undefined) {
     if (isNonEmptyString(raw.reasoningEffort)) reasoningEffort = raw.reasoningEffort
@@ -201,6 +213,7 @@ function parseProvider(id: string, raw: Record<string, unknown>, state: ParseSta
   const policy = raw.policy === undefined ? undefined : parsePolicy(raw.policy, `${path}.policy`, state)
   return Object.freeze({
     ...(baseURL === undefined ? {} : { baseURL }),
+    ...(apiKey === undefined ? {} : { apiKey }),
     ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }),
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
     ...(maxTokens === undefined ? {} : { maxTokens }),

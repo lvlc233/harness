@@ -70,7 +70,7 @@ Resolution order inside the builder, per call:
 | Value | Order |
 |---|---|
 | base URL | `config.baseURL` → `DEEPSEEK_BASE_URL` → `https://api.deepseek.com` |
-| API key | `options.apiKey` → the variable named by `config.apiKeyEnv` → `DEEPSEEK_API_KEY` |
+| API key | `options.apiKey` → `config.apiKey` (a key stored by the host) → the variable named by `config.apiKeyEnv` → `DEEPSEEK_API_KEY` |
 | key variable name | `config.apiKeyEnv` → `DEEPSEEK_API_KEY` (also used in the missing-key message) |
 
 `options.apiKey` and `options.fetch` exist so hosts and tests can pin a key or stay offline; production code normally omits both. Config validity is checked by `mountProvider()` / `configure()`, not by this builder, so an invalid config never reaches it.

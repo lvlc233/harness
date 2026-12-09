@@ -1,4 +1,4 @@
-﻿/**
+/**
  * harness HTTP API：只处理 `/api/*`，不拥有页面、端口或 harness 组装。
  *
  * 客户端（Web/桌面/SDK）可以复用这些路由；鉴权、并发与 SSE 生命周期都在
@@ -388,6 +388,124 @@ export interface ModelsPayload {
    * 与 `Harness.llmWarnings` 同源；没有诊断时是空数组，宿主不提供时省略。
    */
   readonly llmWarnings?: readonly string[]
+}
+
+/**
+ * `GET /api/llm` 里一个 provider 的配置视图。
+ *
+ * 形状是注册表 `LlmProviderInfo` 加上配置面的事实：生效 baseURL、密钥来源与
+ * 掩码。任何字段都不携带密钥明文：`apiKeyMasked` 只是给人看的掩码，原始 key
+ * 永远不出现在 API 响应里。
+ */
+export interface LlmConfigProvider {
+  /** provider 身份。 */
+  readonly id: string
+  /** 给用户看的名称。 */
+  readonly label?: string
+  /** 当前生效的 baseURL（文件覆盖 ?? 环境变量 ?? 描述默认值）。 */
+  readonly baseURL?: string
+  /** 描述里的默认 baseURL；表单可用作占位。 */
+  readonly defaultBaseURL?: string
+  /** 当前生效的密钥环境变量名；这里只有名字，没有密钥。 */
+  readonly apiKeyEnv?: string
+  /** 该环境变量在当前进程里是否有非空值。 */
+  readonly apiKeyEnvSet: boolean
+  /**
+   * 已存进 `<home>/llm.json` 的密钥掩码。
+   *
+   * 只有文件里真的存了 key 时才出现；没有该字段表示配置面没存 key。掩码规则由
+   * 宿主决定，不能还原成明文。
+   */
+  readonly apiKeyMasked?: string
+  /** 当前是否可用；配置校验失败时为 false。 */
+  readonly configured: boolean
+  /** 配置失败的原因；可用时省略。 */
+  readonly error?: string
+  /** 最近一次发现失败的原因；成功后省略。 */
+  readonly catalogError?: string
+  /** 模型目录（最近一次成功发现的缓存）；没有成功刷新过时为空数组。 */
+  readonly models: readonly ModelsProviderModel[]
+}
+
+/** `GET /api/llm` 的响应体：模型配置页读它，`PUT` 成功后原样返回同一形状。 */
+export interface LlmConfigPayload {
+  /** 载荷版本；当前为 1。 */
+  readonly schemaVersion: 1
+  /** 配置文件的 harness home；`llm.json` 就在它下面。 */
+  readonly home: string
+  /** 配置面默认路由。 */
+  readonly default: { readonly model: string; readonly provider: string }
+  /** 当前会话的模型选择；宿主不提供时省略。 */
+  readonly selection?: ModelSelection
+  /** 已挂载的 provider 与各自的配置视图。 */
+  readonly providers: readonly LlmConfigProvider[]
+  /** 解析 `llm.json` 的 warning；没有诊断时为空数组。 */
+  readonly warnings: readonly string[]
+}
+
+/** `PUT /api/llm` 的请求体：单个 provider 的增量更新。 */
+export interface LlmConfigUpdate {
+  /** 要改的 provider id。 */
+  readonly provider: string
+  /** 新 baseURL；`null` 清除覆盖，省略表示不改。 */
+  readonly baseURL?: string | null
+  /** 新密钥；`null` 清除已存的密钥，省略表示不改。 */
+  readonly apiKey?: string | null
+  /** 新的密钥环境变量名；`null` 清除覆盖，省略表示不改。 */
+  readonly apiKeyEnv?: string | null
+}
+
+/** `PUT /api/llm` 的失败：`status` 是宿主给出的 HTTP 码，路由原样使用。 */
+export class LlmConfigError extends Error {
+  /** 要回的 HTTP 状态码：调用方能修的问题 400，存储失败 500。 */
+  readonly status: number
+
+  /**
+   * @param status - HTTP 状态码。
+   * @param message - 给调用方看的原因；不得包含密钥。
+   */
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'LlmConfigError'
+    this.status = status
+  }
+}
+
+/**
+ * 校验并规范化 `PUT /api/llm` 的请求体。
+ *
+ * 字段规则：`provider` 必填；`baseURL` / `apiKey` / `apiKeyEnv` 至少要出现一个，
+ * `< 非空字符串 | null >`，`null` 表示清除该覆盖。空串不当成清除：写错的请求
+ * 直接 400，不猜意图。`apiKey` 与 `apiKeyEnv` 同时给非 null 值即自相矛盾，400。
+ * @param raw - 解析后的请求体。
+ * @returns 规范化后的更新。
+ */
+function parseLlmConfigUpdate(raw: unknown): LlmConfigUpdate {
+  if (!isRecord(raw)) throw new LlmConfigError(400, 'body must be a JSON object')
+  if (typeof raw.provider !== 'string' || raw.provider.trim() === '') {
+    throw new LlmConfigError(400, 'provider must be a non-empty string')
+  }
+  const fields = ['baseURL', 'apiKey', 'apiKeyEnv'] as const
+  const present = fields.filter((field) => raw[field] !== undefined)
+  if (present.length === 0) {
+    throw new LlmConfigError(400, 'PUT /api/llm requires at least one of baseURL, apiKey, apiKeyEnv')
+  }
+  const update: { -readonly [K in keyof LlmConfigUpdate]: LlmConfigUpdate[K] } = { provider: raw.provider }
+  for (const field of present) {
+    const value = raw[field]
+    if (value === null) {
+      update[field] = null
+      continue
+    }
+    if (typeof value !== 'string' || value === '') {
+      throw new LlmConfigError(400, `${field} must be a non-empty string or null`)
+    }
+    update[field] = value
+  }
+  if (typeof update.apiKey === 'string' && typeof update.apiKeyEnv === 'string') {
+    throw new LlmConfigError(400, 'apiKey and apiKeyEnv are mutually exclusive; set exactly one')
+  }
+  return update
 }
 
 /** 目录树里的一个条目。 */
@@ -984,6 +1102,16 @@ export interface ModeRouteResult {
   readonly status?: () => StatusPayload
   /** 模型目录；提供时启用 `GET /api/models`。 */
   readonly models?: () => ModelsPayload | Promise<ModelsPayload>
+  /** 读模型配置与目录；提供时启用 `GET /api/llm`。 */
+  readonly readLlmConfig?: () => LlmConfigPayload | Promise<LlmConfigPayload>
+  /**
+   * 保存一个 provider 的模型配置；提供时启用 `PUT /api/llm`。
+   *
+   * 实现负责校验、落盘 `<home>/llm.json`、让 `ctx.llm` 立即生效并刷新模型目录；
+   * 校验或落盘失败时抛 {@link LlmConfigError}，且不得改动已有文件。成功时返回
+   * 与 `GET /api/llm` 同形状的新快照。
+   */
+  readonly saveLlmConfig?: (update: LlmConfigUpdate) => Promise<LlmConfigPayload>
   /** 会话用量；提供时启用 `GET /api/usage`。 */
   readonly usage?: () => UsagePayload
   /** 列一层目录（path 相对 cwd）；提供时启用 `GET /api/tree`。 */
@@ -2158,6 +2286,30 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
         }
         if (request.method === 'GET' && url.pathname === '/api/models' && options.models !== undefined) {
           json(response, 200, await options.models())
+          return
+        }
+        if (request.method === 'GET' && url.pathname === '/api/llm' && options.readLlmConfig !== undefined) {
+          json(response, 200, await options.readLlmConfig())
+          return
+        }
+        if (request.method === 'PUT' && url.pathname === '/api/llm' && options.saveLlmConfig !== undefined) {
+          let update: LlmConfigUpdate
+          try {
+            update = parseLlmConfigUpdate(JSON.parse(await bodyOf(request, maxBodyBytes)) as unknown)
+          } catch (error) {
+            json(response, error instanceof LlmConfigError ? error.status : 400, {
+              error: error instanceof Error ? error.message : String(error),
+            })
+            return
+          }
+          try {
+            json(response, 200, await options.saveLlmConfig(update))
+          } catch (error) {
+            // 宿主抛 LlmConfigError 时用它给的状态码；其它异常是没料到的内部失败。
+            json(response, error instanceof LlmConfigError ? error.status : 500, {
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
           return
         }
         if (request.method === 'GET' && url.pathname === '/api/usage' && options.usage !== undefined) {

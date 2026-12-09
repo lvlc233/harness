@@ -93,7 +93,7 @@ export function createDeepSeekProviderFromConfig(
   options: { apiKey?: string; fetch?: typeof fetch } = {},
 ): LlmProvider {
   const apiKeyEnv = input.config.apiKeyEnv ?? deepseekDescriptor.apiKeyEnv?.[0] ?? 'DEEPSEEK_API_KEY'
-  const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  const apiKey = options.apiKey ?? input.config.apiKey ?? firstEnv([apiKeyEnv])
   const opencodeSession = process.env.OPENCODE_SESSION_ID ?? process.env.DEEPSEEK_SESSION_ID
   return createDeepSeekProvider({
     apiKeyEnv,
@@ -123,7 +123,7 @@ export function probeDeepSeekModelsFromConfig(
   options: DeepSeekModelProbeOptions = {},
 ): Promise<readonly LlmModelInfo[]> {
   const apiKeyEnv = input.config.apiKeyEnv ?? deepseekDescriptor.apiKeyEnv?.[0] ?? 'DEEPSEEK_API_KEY'
-  const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  const apiKey = options.apiKey ?? input.config.apiKey ?? firstEnv([apiKeyEnv])
   return probeOpenAIModels({
     apiKeyEnv,
     baseUrl: input.config.baseURL

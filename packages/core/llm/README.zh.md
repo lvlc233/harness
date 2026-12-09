@@ -90,20 +90,22 @@ const off = ctx.llm.mountProvider(
 
 ### 查看与配置 provider
 
-`listProviders()` 按首次注册顺序为每个 provider 返回一份视图，含描述字段、发现缓存与配置状态。`listModels(provider?)` 返回某个 provider 的缓存目录；不给 provider 时把全部缓存串起来，同 id 只保留首次出现。`resolveModel(route)` 按 id 查一个模型，provider 或 id 未知时返回 `undefined`——目录是元数据，不是白名单，而且这个方法只读缓存：`prepareCall()` 不读它。任何视图都不含密钥，只有能存放密钥的环境变量名。
+`listProviders()` 按首次注册顺序为每个 provider 返回一份视图，含描述字段、发现缓存与配置状态。`listModels(provider?)` 返回某个 provider 的缓存目录；不给 provider 时把全部缓存串起来，同 id 只保留首次出现。`resolveModel(route)` 按 id 查一个模型，provider 或 id 未知时返回 `undefined`——目录是元数据，不是白名单，而且这个方法只读缓存：`prepareCall()` 不读它。任何视图都不含密钥——`config.apiKey` 与环境变量的值都不出现，只有能存放密钥的环境变量名。
 
 ```text
 ctx.llm.configure('stub', {
   baseURL: 'https://proxy.stub.test/v2',
-  apiKeyEnv: 'STUB_PROXY_KEY',
+  apiKeyEnv: 'STUB_PROXY_KEY',        // 环境变量名
 })
+// 也可以直接把密钥交给注册表；两者互斥
+ctx.llm.configure('stub', { apiKey: 'sk-from-config-store' })
 await ctx.llm.refreshModels('stub')          // 给新端点重新填缓存
 const providers = ctx.llm.listProviders()    // [{ id, label, ..., models, configured, error?, catalogError?, policy? }]
 const models = ctx.llm.listModels('stub')    // 缓存里的发现结果，刷新前为空
 const model = ctx.llm.resolveModel({ provider: 'stub', model: 'stub-1' })
 ```
 
-配置校验不抛错：`baseURL` 必须是非空的 `http://` 或 `https://` 地址，`apiKeyEnv` 必须是非空字符串；可选的 provider 默认值 `reasoningEffort`（非空字符串）、`maxTokens`（正整数）、`temperature`（`[0,2]` 内有限数）与调用控制参数同口径校验。可选的 `policy` 也只做结构校验：`retry.attempts` 是正整数，两个退避毫秒数是非负整数，每个 fallback 目标是非空 provider（模型可选且非空），两个 `limits` 上限都是正整数。校验失败时，该 provider 的视图变成 `configured: false`，`error` 点名字段；上一份合法配置保持不动，其它 provider 照常可用，调用该 provider 抛 `LLM_PROVIDER_CONFIG`。配置未注册的 provider 抛 `LLM_NO_PROVIDER`。合法配置替换上一份配置并清掉 error。无论成败，这次调用都先清空该 provider 的发现缓存——`models` 变成空数组、`catalogError` 消失——因为端点可能已经换了。
+配置校验不抛错：`baseURL` 必须是非空的 `http://` 或 `https://` 地址，`apiKeyEnv` 必须是非空字符串，`apiKey` 是非空字符串且不得与 `apiKeyEnv` 同时出现（凭据只有一个来源）；可选的 provider 默认值 `reasoningEffort`（非空字符串）、`maxTokens`（正整数）、`temperature`（`[0,2]` 内有限数）与调用控制参数同口径校验。可选的 `policy` 也只做结构校验：`retry.attempts` 是正整数，两个退避毫秒数是非负整数，每个 fallback 目标是非空 provider（模型可选且非空），两个 `limits` 上限都是正整数。校验失败时，该 provider 的视图变成 `configured: false`，`error` 点名字段；上一份合法配置保持不动，其它 provider 照常可用，调用该 provider 抛 `LLM_PROVIDER_CONFIG`。配置未注册的 provider 抛 `LLM_NO_PROVIDER`。合法配置替换上一份配置并清掉 error。无论成败，这次调用都先清空该 provider 的发现缓存——`models` 变成空数组、`catalogError` 消失——因为端点可能已经换了。`configError(config)` 也从包里导出，给必须在落盘前校验配置的宿主用：返回第一个问题或 `undefined`。
 
 ### 重试、fallback 与限流
 

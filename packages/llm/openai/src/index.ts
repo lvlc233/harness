@@ -559,9 +559,11 @@ export function createOpenAICompatibleProvider(options: OpenAICompatibleOptions)
  * 由描述与调用方配置构造一个 OpenAI 兼容 provider。
  *
  * 解析顺序：baseURL 取 `config.baseURL`、`OPENAI_BASE_URL`、描述里的默认值；
- * apiKey 取 `options.apiKey`、`config.apiKeyEnv` 指定的环境变量、描述里的第一个
- * 密钥环境变量；密钥环境变量名同时传给 provider，用于缺 key 时的报错文本。
- * 配置合法性由 registry 的 `mountProvider()`/`configure()` 负责，这里不再重复校验。
+ * apiKey 取 `options.apiKey`（宿主入口显式传入）、`config.apiKey`（配置面存下的
+ * 凭据）、`config.apiKeyEnv` 指定的环境变量、描述里的第一个密钥环境变量。
+ * `apiKeyEnv` 只当环境变量名用；密钥环境变量名同时传给 provider，用于缺 key 时
+ * 的报错文本。配置合法性由 registry 的 `mountProvider()`/`configure()` 负责，
+ * 这里不再重复校验。
  * @param input - 本次调用的 route 与当前生效的配置。
  * @param options - 显式 apiKey 与可注入的 fetch（测试用）。
  * @returns 为这次调用服务的 provider。
@@ -571,7 +573,7 @@ export function createOpenAIProviderFromConfig(
   options: { apiKey?: string; fetch?: typeof fetch } = {},
 ): LlmProvider {
   const apiKeyEnv = input.config.apiKeyEnv ?? openAIDescriptor.apiKeyEnv?.[0] ?? 'OPENAI_API_KEY'
-  const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  const apiKey = options.apiKey ?? input.config.apiKey ?? firstEnv([apiKeyEnv])
   return createOpenAICompatibleProvider({
     apiKeyEnv,
     baseUrl: input.config.baseURL
@@ -663,7 +665,7 @@ export function probeOpenAIModelsFromConfig(
   options: { apiKey?: string; fetch?: typeof fetch; timeoutMs?: number } = {},
 ): Promise<readonly LlmModelInfo[]> {
   const apiKeyEnv = input.config.apiKeyEnv ?? openAIDescriptor.apiKeyEnv?.[0] ?? 'OPENAI_API_KEY'
-  const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  const apiKey = options.apiKey ?? input.config.apiKey ?? firstEnv([apiKeyEnv])
   return probeOpenAIModels({
     apiKeyEnv,
     baseUrl: input.config.baseURL

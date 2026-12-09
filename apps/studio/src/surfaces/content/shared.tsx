@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { useUIStore } from '@new-harness/client-ui-core/store'
 import type { SessionBudgetStatus } from '@new-harness/client-ui-core/harness-runtime'
 import { Icon, type IconName } from '../../ui/icons'
@@ -242,15 +242,26 @@ export function Section({
   actions,
   children,
   id,
+  rootRef,
+  focus = false,
 }: {
   title: string
   hint?: ReactNode
   actions?: ReactNode
   children: ReactNode
   id?: string
+  /** 节根节点；用于把某一节滚进视野。 */
+  rootRef?: Ref<HTMLElement>
+  /** 被从别处点名打开的那一节：加一条强调边，用户一眼看到落点。 */
+  focus?: boolean
 }) {
   return (
-    <section className="sf-section" aria-label={title}>
+    <section
+      className="sf-section"
+      aria-label={title}
+      ref={rootRef}
+      data-focus={focus ? 'true' : undefined}
+    >
       <header className="sf-section-head">
         <h3 className="sf-section-title" id={id}>{title}</h3>
         {hint === undefined ? null : <span className="sf-section-hint">{hint}</span>}

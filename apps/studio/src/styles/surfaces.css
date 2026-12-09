@@ -251,6 +251,14 @@
   min-width: 0;
 }
 
+/* 被从别处点名打开的那一节（例如 hero 的模型状态）：一条安静的强调边。 */
+
+.sf-section[data-focus='true'] {
+  border-left: 2px solid var(--accent);
+  padding-left: 10px;
+  margin-left: -12px;
+}
+
 .sf-section-head {
   display: flex;
   align-items: center;
@@ -776,6 +784,14 @@
 .sf-field-error {
   font-size: var(--t-micro);
   color: var(--danger);
+}
+
+/* provider 配置表单：三行字段，窄屏也不挤成一排。 */
+
+.sf-config-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .sf-budget-view {

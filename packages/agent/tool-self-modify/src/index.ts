@@ -9,6 +9,10 @@
  * supervisor 地址来自宿主注入的 `HARNESS_SUPERVISOR_URL`；没有这个环境说明
  * 当前 hostd 不由 supervisor 托管，工具不挂载（不会伪造 supervisor）。
  *
+ * 控制面的网络失败按有限次数重试：supervisor 短暂重启时，`self_modify` /
+ * `keep` / `cancel` 不会因为一次连接被拒就让整轮失败。已经拿到 HTTP 应答的
+ * 拒绝（包括 4xx/5xx）是最终结果，不重试；重试用尽后原因原文交回模型。
+ *
  * @module @new-harness/tool-self-modify
  */
 
@@ -45,6 +49,33 @@ export interface SelfModifyToolOptions {
 /** 调 supervisor 控制面的超时：子 agent + 构建可能很久。 */
 const CONTROL_TIMEOUT_MS = 20 * 60_000
 
+/** 控制面网络失败时的最多尝试次数（含首次）；supervisor 短暂重启不该让本轮直接失败。 */
+const CONTROL_ATTEMPTS = 3
+
+/** 首次退避毫秒；之后按 2 的幂增长。 */
+const CONTROL_RETRY_BASE_MS = 200
+
+/**
+ * 控制面连不上（没有拿到任何 HTTP 响应）。
+ *
+ * `retryable` 由失败原因决定：连接被拒、连接被重置这类「端点暂时不在」值得重试；
+ * 超时不重试——20 分钟后超时说明请求早已发出，重发可能再建一个候选。
+ */
+class ControlUnreachableError extends Error {
+  /** 这次失败是否值得重试。 */
+  readonly retryable: boolean
+
+  /**
+   * @param message - 完整原因文本。
+   * @param retryable - 是否值得重试。
+   */
+  constructor(message: string, retryable: boolean) {
+    super(message)
+    this.name = 'ControlUnreachableError'
+    this.retryable = retryable
+  }
+}
+
 /**
  * 把错误压成一行。
  * @param error - 捕获到的错误。
@@ -53,6 +84,29 @@ const CONTROL_TIMEOUT_MS = 20 * 60_000
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+
+/**
+ * 判断一次 fetch 失败是否代表「端点暂时不在」。
+ *
+ * 超时与外部取消不重试：请求可能已经送达，重发会重复副作用。
+ * @param error - fetch 抛出的错误。
+ * @returns 值得重试时为 true。
+ */
+function isRetryableFailure(error: unknown): boolean {
+  if (!(error instanceof Error)) return true
+  if (error.name === 'TimeoutError' || error.name === 'AbortError') return false
+  return true
+}
+
+/**
+ * 等一段时间。
+ * @param ms - 毫秒。
+ * @returns 到点后 resolve。
+ */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 
 /**
  * 读 supervisor 控制面地址。
@@ -99,12 +153,42 @@ export class SelfModifyTool extends Service {
     if (url === undefined) return
 
     /**
-     * 调一次 supervisor 控制面。
+     * 调一次 supervisor 控制面；网络错误按有限次数重试。
+     *
+     * 只有「没拿到响应」的网络失败重试：supervisor 短暂重启时工具不该让本轮直接
+     * 失败。supervisor 已经给出 HTTP 应答（包括 4xx/5xx 拒绝）就是最终结果，不重试。
+     * 重试次数用尽后仍把最后一次原因原文交出，不吞成空结果。
      * @param path - 路径。
      * @param body - JSON 体。
      * @returns 成功响应体。
      */
     const call = async (path: string, body: unknown): Promise<unknown> => {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await callOnce(path, body)
+        } catch (error) {
+          if (
+            !(error instanceof ControlUnreachableError)
+            || !error.retryable
+            || attempt >= CONTROL_ATTEMPTS
+          ) {
+            if (error instanceof ControlUnreachableError) {
+              throw new Error(`cannot reach supervisor at ${url} after ${attempt} attempt(s): ${error.message}`)
+            }
+            throw error
+          }
+          await sleep(CONTROL_RETRY_BASE_MS * 2 ** (attempt - 1))
+        }
+      }
+    }
+
+    /**
+     * 发一次控制面请求，不发重试。
+     * @param path - 路径。
+     * @param body - JSON 体。
+     * @returns 成功响应体。
+     */
+    const callOnce = async (path: string, body: unknown): Promise<unknown> => {
       let response: Response
       try {
         response = await fetch(`${url}${path}`, {
@@ -114,7 +198,7 @@ export class SelfModifyTool extends Service {
           signal: AbortSignal.timeout(CONTROL_TIMEOUT_MS),
         })
       } catch (error) {
-        throw new Error(`cannot reach supervisor at ${url}: ${describe(error)}`)
+        throw new ControlUnreachableError(describe(error), isRetryableFailure(error))
       }
       const text = await response.text()
       const parsed = text === '' ? undefined : JSON.parse(text) as unknown

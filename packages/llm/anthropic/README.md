@@ -76,7 +76,7 @@ The descriptor carries no model list on purpose: the deployed endpoint decides w
 | Value | Order |
 |---|---|
 | base URL | `config.baseURL` → `ANTHROPIC_BASE_URL` → `https://api.anthropic.com` |
-| API key | `options.apiKey` → the variable named by `config.apiKeyEnv` → `ANTHROPIC_API_KEY` |
+| API key | `options.apiKey` → `config.apiKey` (a key stored by the host) → the variable named by `config.apiKeyEnv` → `ANTHROPIC_API_KEY` |
 | key variable name | `config.apiKeyEnv` → `ANTHROPIC_API_KEY` (also used in the missing-key message) |
 
 `options.apiKey` and `options.fetch` exist so hosts and tests can pin a key or stay offline. `mountProvider()` / `configure()` validate the config; the builder does not repeat that check.

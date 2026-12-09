@@ -82,7 +82,7 @@ console.log(ctx.sessionPersistence)  // 已挂的服务；open() 由入口调用
 
 会话头的 `plan` 做形状校验：恢复时不是布尔值直接报错（不按 false 猜，避免计划静默丢失），`attach()` 与 `set()` 也做运行时布尔校验。
 
-provider 辅助函数从 `@new-harness/base` 拆到这里。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件时没有 provider 也没有 warning，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目不带模型目录——目录的唯一来源是 `ctx.llm.refreshModels()` 向端点发现后写入的缓存——可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。它还可以带 `policy`（`retry`、`fallback`、`limits`）：这个对象作为 provider 配置的一部分交给 `ctx.llm.configure()`，由注册表的策略引擎按每次 attempt 执行。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
+provider 辅助函数从 `@new-harness/base` 拆到这里。`llm.json` 每次组装只读一次，从不阻断启动，所有问题都是 warning：缺文件时没有 provider 也没有 warning，语法错误一条 warning，结构合法但字段写错时保留能用的部分并逐字段 warning。provider 条目不带模型目录——目录的唯一来源是 `ctx.llm.refreshModels()` 向端点发现后写入的缓存——可以带生成参数默认值（`reasoningEffort`、`maxTokens`、`temperature`）；写坏一个值只丢该字段并留 warning，`prepareCall()` 会把这些默认值垫在显式调用参数下面。provider 条目也可以带凭据来源，只能有一个：`apiKeyEnv`（环境变量名）或 `apiKey`（密钥本身，给把 key 存进 `llm.json` 的宿主用）；两个都写是自相矛盾的，整条 provider 条目作废并留 warning，警告文本里不会出现密钥本身。它还可以带 `policy`（`retry`、`fallback`、`limits`）：这个对象作为 provider 配置的一部分交给 `ctx.llm.configure()`，由注册表的策略引擎按每次 attempt 执行。provider 配置被拒只记 warning，该 provider 保持 `configured: false`，其余照常工作。
 
 `HarnessOptions.generation` 装入口解析出的显式生成参数（CLI flag 覆盖 profile route 行）；`@new-harness/base` 把它作为 `controls` 放进 loop 绑定，loop 每步把它与这里的 provider 默认值合并。
 

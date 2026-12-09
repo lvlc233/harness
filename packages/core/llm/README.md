@@ -90,20 +90,22 @@ The cache is the display face: it feeds `listProviders()`, `listModels()`, and `
 
 ### Inspect and configure providers
 
-`listProviders()` returns one view per registered provider in first-registration order, with the descriptor fields, the discovery cache, and the configuration state. `listModels(provider?)` returns one provider's cached catalog, or every catalog concatenated with duplicate ids kept only on first occurrence. `resolveModel(route)` looks one model up by id and returns `undefined` when the provider or the id is unknown — the catalog is metadata, not a whitelist, and this method only reads the cache: `prepareCall()` does not consult it. No view ever contains a key, only the environment-variable names that can hold one.
+`listProviders()` returns one view per registered provider in first-registration order, with the descriptor fields, the discovery cache, and the configuration state. `listModels(provider?)` returns one provider's cached catalog, or every catalog concatenated with duplicate ids kept only on first occurrence. `resolveModel(route)` looks one model up by id and returns `undefined` when the provider or the id is unknown — the catalog is metadata, not a whitelist, and this method only reads the cache: `prepareCall()` does not consult it. No view ever contains a key — neither a `config.apiKey` nor an environment value — only the environment-variable names that can hold one.
 
 ```text
 ctx.llm.configure('stub', {
   baseURL: 'https://proxy.stub.test/v2',
-  apiKeyEnv: 'STUB_PROXY_KEY',
+  apiKeyEnv: 'STUB_PROXY_KEY',        // an environment-variable name
 })
+// or hand the registry the key itself; the two are mutually exclusive
+ctx.llm.configure('stub', { apiKey: 'sk-from-config-store' })
 await ctx.llm.refreshModels('stub')          // refill the cache for the new endpoint
 const providers = ctx.llm.listProviders()    // [{ id, label, ..., models, configured, error?, catalogError?, policy? }]
 const models = ctx.llm.listModels('stub')    // the cached discovery result, empty until refreshed
 const model = ctx.llm.resolveModel({ provider: 'stub', model: 'stub-1' })
 ```
 
-A configuration is validated without throwing: `baseURL` must be a non-empty `http://` or `https://` URL, `apiKeyEnv` a non-empty string, and the optional provider defaults `reasoningEffort` (non-empty string), `maxTokens` (positive integer), and `temperature` (finite number in `[0, 2]`) follow the same checks as call controls. The optional `policy` is validated structurally too: `retry.attempts` a positive integer, the two backoff values non-negative integers, every fallback target a non-empty provider id with an optional non-empty model, and both `limits` values positive integers. When it fails, the provider's view gets `configured: false` and an `error` naming the field; the previous good configuration is left untouched, other providers keep working, and calling that provider throws `LLM_PROVIDER_CONFIG`. Configuring an unregistered provider throws `LLM_NO_PROVIDER`. A valid configuration replaces the previous one and clears the error. Either way the call clears that provider's discovery cache — `models` becomes an empty array and `catalogError` disappears — because the endpoint may have moved.
+A configuration is validated without throwing: `baseURL` must be a non-empty `http://` or `https://` URL, `apiKeyEnv` a non-empty string, `apiKey` a non-empty string that must not be combined with `apiKeyEnv` (a credential has exactly one source), and the optional provider defaults `reasoningEffort` (non-empty string), `maxTokens` (positive integer), and `temperature` (finite number in `[0, 2]`) follow the same checks as call controls. The optional `policy` is validated structurally too: `retry.attempts` a positive integer, the two backoff values non-negative integers, every fallback target a non-empty provider id with an optional non-empty model, and both `limits` values positive integers. When it fails, the provider's view gets `configured: false` and an `error` naming the field; the previous good configuration is left untouched, other providers keep working, and calling that provider throws `LLM_PROVIDER_CONFIG`. Configuring an unregistered provider throws `LLM_NO_PROVIDER`. A valid configuration replaces the previous one and clears the error. Either way the call clears that provider's discovery cache — `models` becomes an empty array and `catalogError` disappears — because the endpoint may have moved. `configError(config)` is exported for hosts that must validate a configuration before persisting it: it returns the first problem or `undefined`, and a host that writes `apiKey` to disk can call it before touching the file.
 
 ### Retry, fallback, and rate limits
 

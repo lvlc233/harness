@@ -61,6 +61,7 @@ import { assertValidRequest, copyData, freezeData } from './request.ts'
 export * from './types.ts'
 export { filePlaceholderText, imagePlaceholderText, inlineImageData } from './content.ts'
 export { assistantMessage, systemMessage, toolResultMessage, userMessage } from './message.ts'
+export { configError } from './provider.ts'
 
 /**
  * 挂载为 `ctx.llm` 的 provider 注册表，同时持有端点发现缓存与配置状态。

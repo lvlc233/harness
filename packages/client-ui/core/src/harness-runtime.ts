@@ -328,6 +328,79 @@ export async function listHarnessModels(signal?: AbortSignal): Promise<ModelCata
 }
 
 /**
+ * `GET /api/llm` 里的一个 provider 配置：生效值 + 文件覆盖后的真实状态。
+ *
+ * key 只有掩码，没有明文字段；`apiKeyMasked` 缺省表示文件里没存 key（不是空串）。
+ */
+export type LlmProviderConfig = {
+  id: string
+  label?: string
+  /** 生效的 baseURL（文件覆盖 ?? 环境变量 ?? provider 描述里的默认值）。 */
+  baseURL?: string
+  /** provider 描述里的默认 baseURL；表单占位用它。 */
+  defaultBaseURL?: string
+  /** 生效的环境变量名，不是 key。 */
+  apiKeyEnv?: string
+  /** 该环境变量在当前进程里是否有非空值。 */
+  apiKeyEnvSet?: boolean
+  /** 文件里存的 key 的掩码；缺省表示文件里没有 key。 */
+  apiKeyMasked?: string
+  configured: boolean
+  /** 未配置的原因。 */
+  error?: string
+  /** 最近一次模型目录发现失败的原因。 */
+  catalogError?: string
+  /** 与 `/api/models` 同源的模型目录；发现失败时是上一次成功的列表。 */
+  models: ModelProviderModel[]
+}
+
+/** `GET /api/llm` 的配置快照。 */
+export type LlmConfigSnapshot = {
+  schemaVersion: number
+  home?: string
+  default?: { model: string; provider: string }
+  selection?: SessionModelSelection
+  providers: LlmProviderConfig[]
+  warnings?: string[]
+}
+
+/**
+ * 单 provider 的增量更新：省略字段表示不改，`null` 表示清除（清除后回落到
+ * 环境变量或默认值），空串由宿主拒绝。
+ */
+export type LlmProviderUpdate = {
+  provider: string
+  baseURL?: string | null
+  apiKey?: string | null
+  apiKeyEnv?: string | null
+}
+
+/**
+ * 读宿主模型配置：`GET /api/llm`。
+ * @param signal - 取消信号。
+ * @returns 配置快照（key 只有掩码）。
+ */
+export async function readLlmConfig(signal?: AbortSignal): Promise<LlmConfigSnapshot> {
+  return await request<LlmConfigSnapshot>('/llm', { signal })
+}
+
+/**
+ * 写一个 provider 的配置：`PUT /api/llm`。
+ *
+ * 成功时宿主返回与 GET 相同的快照，直接拿它替换页面状态；失败由宿主返回原文，
+ * 这里不折算成成功。
+ * @param update - 要改的字段；省略的字段保持不变。
+ * @returns 写入后的配置快照。
+ */
+export async function writeLlmConfig(update: LlmProviderUpdate): Promise<LlmConfigSnapshot> {
+  return await request<LlmConfigSnapshot>('/llm', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(update),
+  })
+}
+
+/**
  * 切换既有会话的模型选择：`POST /api/session/model`。
  *
  * 后端先写会话头再改内存里的选择，所以成功返回表示切换已生效；从下一次模型

@@ -538,11 +538,23 @@ export interface LlmProviderPolicy {
   readonly limits?: LlmLimitPolicy
 }
 
-/** 调用方可覆盖的 provider 配置：端点、密钥来源与生成参数默认值；不含密钥本身与模型清单。 */
+/**
+ * 调用方可覆盖的 provider 配置：端点、密钥与生成参数默认值；不含模型清单。
+ *
+ * `apiKey` 与 `apiKeyEnv` 互斥：前者是密钥本身（宿主从 `<home>/llm.json` 读出
+ * 后注入），后者只是环境变量名。适配器解析顺序是显式构造选项、`config.apiKey`、
+ * `apiKeyEnv` 指向的环境变量；`apiKey` 只活在进程内存里，不进日志、会话或错误文本。
+ */
 export interface LlmProviderConfig {
   /** 覆盖 baseURL；给出时必须以 `http://` 或 `https://` 开头。 */
   readonly baseURL?: string
-  /** 覆盖 API key 的环境变量名；给出时必须是非空字符串。 */
+  /**
+   * API key 本身；给出时必须是非空字符串，且不与 {@link apiKeyEnv} 同时出现。
+   *
+   * 它是配置面存下来的凭据，不是环境变量名：适配器直接用它，不再去读环境。
+   */
+  readonly apiKey?: string
+  /** 覆盖 API key 的环境变量名；给出时必须是非空字符串，且不与 {@link apiKey} 同时出现。 */
   readonly apiKeyEnv?: string
   /**
    * 该 provider 的默认推理力度；请求未显式给出时由 `prepareCall()` 采用。

@@ -35,6 +35,7 @@ npx tsx apps/hostd/src/bin.ts --home <home> --port 4391
 - preview/keep/cancel/confirm/state/action 都是 record 事件；session 是视图，不是存储单位。
 - Web（`apps/web`）是静态壳与代理；TUI 直连。发现来源是 `<home>/records/daemon.json`。
 - keep/confirm 必须带一次性手势 token，绑定 record/activation/action/args；`--yes` 不能生成。
+- 模型配置按单个 provider 走 `GET /api/llm`（provider 列表、生效端点、掩码 key、目录）与 `PUT /api/llm`。保存时先用注册表同一套规则校验，再原子写 `<home>/llm.json`（权限 0600），经 `ctx.llm.configure()` 立即生效并刷新目录，新端点的模型因此出现在同一次响应里。key 存在 `apiKey` 下且与 `apiKeyEnv` 互斥；离开进程的只有掩码。
 
 <a id="失败路径"></a>
 ## 失败路径
@@ -43,6 +44,7 @@ npx tsx apps/hostd/src/bin.ts --home <home> --port 4391
 - 坏 record：启动拒绝并报 record 路径与事件位置。
 - hostd 不在：Web API 返回 503；TUI 报 `daemon-unavailable`；都不偷偷起第二个写者。
 - 手势 token 过期：403；重放或换绑定失败。
+- `PUT /api/llm` 的 provider 未知、`baseURL` 不是 `http(s)`、或同时给了 `apiKey` 与 `apiKeyEnv`：400，文件不动。`llm.json` 不是合法 JSON 时 500 且不覆盖，手写的文件不会被悄悄替换。
 
 <a id="已知限制"></a>
 ## 已知限制

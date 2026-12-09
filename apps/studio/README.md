@@ -1,6 +1,6 @@
 # @new-harness/studio
 
-A conversation-first Harness workspace: at rest there is one input and nothing else. On each idle message a routing model decides which Agent mode should answer (unless the session pins one); when the decision differs from the current mode the host rebuilds the same session under the new mode and the UI reshapes. Files, sessions, tasks, usage, trace, extensions, settings and plugin surfaces are summoned when the conversation needs them. React 19 + Vite.
+A conversation-first Harness workspace: at rest there is one input and one quiet entry row — current model, command center, settings — with no navigation rail. On each idle message a routing model decides which Agent mode should answer (unless the session pins one); when the decision differs from the current mode the host rebuilds the same session under the new mode and the UI reshapes. Files, sessions, tasks, usage, trace, extensions, settings and plugin surfaces are summoned when the conversation needs them. React 19 + Vite.
 
 Served by `apps/web` like `apps/client`; the build output is `apps/studio/dist`.
 
@@ -49,7 +49,7 @@ Everything except the dialog is a `SurfaceDef`:
 - `stage` — full-canvas surface (plugin `stage` rows)
 - `command` — the command center; an action search, not the primary door
 
-The first screen is the composer and a weak Enter hint; `⌘K` still opens the command center as a shortcut, but it is not taught on the empty state. `⌘,` opens settings, `⌘I` opens 当前方式, `esc` closes the top surface.
+The first screen is the composer, a weak Enter hint and one quiet entry row: the current `<provider> / <model>` (opens settings→模型), the command center (`⌘K`), and the settings gear. The model entry carries a state dot and, when the model catalog cannot be read or has no rows, a line under the composer shows the host's own reason plus 打开设置 — the same entry is not shown on a normal catalog. `⌘,` opens settings, `⌘I` opens 当前方式, `esc` closes the top surface.
 
 UI plugins are the second supply line: each row in `GET /ui-plugins/boot.json` becomes a surface (`plugin:<rowId>`): `stage` → stage, `overlay` → sheet, `inspector` → panel. Plugins are loaded lazily through the shared Cordis host (`@new-harness/client-ui-plugin-host`) and hot-swap by `entry.rev`; a release change reloads the page.
 
@@ -59,7 +59,7 @@ The Studio keeps its own appearance (`harness.studio.appearance`): paper-white b
 
 ## Data honesty
 
-Surfaces only render what the host reports: sessions, modes, models, files, tasks, jobs, usage, trace, subagents, plugins and the profile rows. Operations the backend does not expose (settings write, terminal, single-session rename/delete, turn retry, free-text approval answers) have no UI; clearing every session is available through the inline confirmation. Errors show the server's own message; empty states say what is missing instead of inventing data.
+Surfaces only render what the host reports: sessions, modes, models, provider configuration, files, tasks, jobs, usage, trace, subagents, plugins and the profile rows. Model configuration is the one write surface: settings→模型 lists every provider's `configured` flag and `catalogError` verbatim (a provider that returned no models and no error says 该 provider 没有返回模型), and its 模型配置 section edits `baseURL`, `apiKey` and `apiKeyEnv` through `PUT /api/llm` into `<home>/llm.json` (0600). The host answers with the new snapshot; a rejected request — both `apiKey` and `apiKeyEnv`, an empty string, an unknown provider — is shown verbatim and no local state is written. Keys only ever appear as the host's mask. Operations the backend does not expose (terminal, single-session rename/delete, turn retry, free-text approval answers) have no UI; clearing every session is available through the inline confirmation. Errors show the server's own message; empty states say what is missing instead of inventing data.
 
 ## Checks
 

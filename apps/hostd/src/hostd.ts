@@ -26,12 +26,12 @@ import { resolveHarnessHome, sessionFile } from '@new-harness/home-paths'
 import { DEFAULT_PROFILE_NAME, loadBundles, loadProfile, profileDataHome, profileOverrides, resolveComposeRows, watchProfile } from '@new-harness/profile'
 import type { ResolvedProfile } from '@new-harness/profile'
 import { SelfModifyTool } from '@new-harness/tool-self-modify'
-import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod } from '@new-harness/host-api'
+import { createApprovalBroker, createHarnessApi, isLoopbackBindHost, isLoopbackHostHeader, isSameOriginRequest, isStateChangingMethod, LlmConfigError } from '@new-harness/host-api'
 import { CapabilityHostError, argsHashOf, createCapabilityDaemon, createCapabilityRuntime, createGestureStore, foldCapabilityEvents, loadCapabilities, publishCapabilityDaemon, unpublishCapabilityDaemon } from '@new-harness/capability-runtime'
 import type { CapabilityRuntime, GestureStore } from '@new-harness/capability-runtime'
 import { LeaseError, openHomeLease } from './lease.ts'
 import type { HomeLease } from './lease.ts'
-import type { ContextPressurePayload, FilePayload, ModeRouteResult, ModeRouteUi, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
+import type { ContextPressurePayload, FilePayload, LlmConfigPayload, LlmConfigProvider, LlmConfigUpdate, ModeRouteResult, ModeRouteUi, ModelsProviderModel, TreePayload, UsageModelRow, UsagePayload } from '@new-harness/host-api'
 import { createTokenAuth, tokenFromUrl } from '@new-harness/auth'
 import { SessionHost } from '@new-harness/host-sessions'
 import { searchSessions } from '@new-harness/session-query'
@@ -39,7 +39,10 @@ import { forkSession, listSessions, readSessionMeta, writeSessionMeta } from '@n
 import { readTrace } from '@new-harness/session-trace'
 import { loadPricing, samplesFromEvents, summarizeCost } from '@new-harness/llm-pricing'
 import { measureContext } from '@new-harness/llm-token-meter'
-import { assistantMessage, systemMessage, userMessage } from '@new-harness/llm'
+import { assistantMessage, configError, systemMessage, userMessage } from '@new-harness/llm'
+import type { LlmModelInfo, LlmProviderConfig } from '@new-harness/llm'
+import { loadProviderConfig } from '@new-harness/bundle-core'
+import { writeFileAtomic } from '@new-harness/atomic-write'
 import type { RecordEvent } from '@new-harness/record'
 
 /**
@@ -861,7 +864,6 @@ export function webHarnessOptions(
     ...(target.mode === undefined ? {} : { mode: target.mode }),
     cwd: base.cwd,
     home: base.home,
-    systemPrompt: [source.systemPrompt, SELF_ITERATION_CONTEXT].filter((part): part is string => typeof part === 'string' && part !== '').join('\n\n'),
   })
 }
 
@@ -1050,6 +1052,257 @@ function canMountMode(harness: Harness, mode: AgentMode): boolean {
   } catch {
     return false
   }
+}
+
+/** 宿主用到的 LLM 注册表类型。 */
+type LlmService = Harness['ctx']['llm']
+
+/** `<home>/llm.json` 的当前格式：一条 provider 一个条目，条目里是已校验的字段。 */
+interface LlmConfigDocument {
+  /** 格式版本；写回时固定为当前版本。 */
+  readonly schemaVersion: 1
+  /** 按 provider id 索引的配置。 */
+  readonly providers: Record<string, LlmProviderConfig>
+}
+
+/** 读一个 provider 当前生效的端点；只用于配置页展示，不参与调用。 */
+interface ProviderEndpoint {
+  /** 生效 baseURL。 */
+  readonly baseURL?: string
+  /** 生效的密钥环境变量名。 */
+  readonly apiKeyEnv?: string
+}
+
+/**
+ * 把已存的密钥压成掩码。
+ * @param key - 明文密钥。
+ * @returns 前 3 位 + 四个圆点 + 后 4 位；短于 8 位的整串掩掉。
+ */
+function maskApiKey(key: string): string {
+  return key.length < 8 ? '••••' : `${key.slice(0, 3)}••••${key.slice(-4)}`
+}
+
+/**
+ * 算一个 provider 当前生效的端点。
+ *
+ * 解析顺序与三个适配器里的 `create*ProviderFromConfig()` 一致：`llm.json` 的
+ * 覆盖、环境变量、描述默认值。这里只做展示，调用路径仍由适配器自己解析。
+ * @param provider - 注册表给出的 provider 视图。
+ * @param stored - `llm.json` 里该 provider 的已校验配置。
+ * @returns 生效的 baseURL 与密钥环境变量名。
+ */
+function endpointOf(
+  provider: { readonly defaultBaseURL?: string; readonly baseURLEnv?: readonly string[]; readonly apiKeyEnv?: readonly string[] },
+  stored: { readonly baseURL?: string; readonly apiKeyEnv?: string } | undefined,
+): ProviderEndpoint {
+  const baseURL = stored?.baseURL
+    ?? provider.baseURLEnv?.map((name) => process.env[name]).find((value) => value !== undefined && value.trim() !== '')
+    ?? provider.defaultBaseURL
+  const apiKeyEnv = stored?.apiKeyEnv ?? provider.apiKeyEnv?.[0]
+  return {
+    ...(baseURL === undefined ? {} : { baseURL }),
+    ...(apiKeyEnv === undefined ? {} : { apiKeyEnv }),
+  }
+}
+
+/**
+ * 把注册表的模型目录投影成 `/api/models` 与 `/api/llm` 共用的模型行。
+ * @param models - 注册表缓存的模型元数据。
+ * @returns JSON 形状的模型行，未声明的字段不出现。
+ */
+function providerModelsOf(models: readonly LlmModelInfo[]): ModelsProviderModel[] {
+  return models.map((model) => ({
+    id: model.id,
+    ...(model.label === undefined ? {} : { label: model.label }),
+    ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+    ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }),
+    ...(model.reasoningEfforts === undefined ? {} : { reasoningEfforts: model.reasoningEfforts }),
+    ...(model.inputModalities === undefined ? {} : { inputModalities: model.inputModalities }),
+    ...(model.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: model.systemPromptUpdate }),
+  }))
+}
+
+/**
+ * 向每个已挂载 provider 的端点刷新模型目录。
+ *
+ * 不支持发现的 provider 只是没有目录，不算失败；其余失败记下原因，让调用方把它
+ * 放进 `catalogError`。这个函数不抛错：一次目录刷新失败不该让整个设置页失败。
+ * @param llm - 注册表。
+ * @returns 失败 provider 到原因文本的映射。
+ */
+async function refreshProviderCatalogs(llm: LlmService): Promise<ReadonlyMap<string, string>> {
+  const failures = new Map<string, string>()
+  for (const provider of llm.listProviders()) {
+    try {
+      await llm.refreshModels(provider.id)
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'LLM_DISCOVERY_UNSUPPORTED') continue
+      failures.set(provider.id, describeError(error))
+    }
+  }
+  return failures
+}
+
+/**
+ * 拼一份 `/api/llm` 快照。
+ *
+ * 密钥只以掩码出现在结果里；`llm.json` 里的明文留在这一步的局部变量里，不进
+ * 返回值，也不进错误文本。
+ * @param llm - 注册表。
+ * @param home - harness home，`llm.json` 所在目录。
+ * @param dflt - 配置面默认路由。
+ * @param selection - 当前会话的模型选择。
+ * @param refresh - 是否先刷新模型目录；保存链路已经刷新过时传 false。
+ * @returns 与 `GET /api/llm` 同形状的载荷。
+ */
+async function llmConfigSnapshot(input: {
+  readonly llm: LlmService
+  readonly home: string
+  readonly dflt: { readonly provider: string; readonly model: string }
+  readonly selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
+  readonly refresh: boolean
+}): Promise<LlmConfigPayload> {
+  const loaded = await loadProviderConfig(input.home)
+  const failures = input.refresh ? await refreshProviderCatalogs(input.llm) : new Map<string, string>()
+  const providers: LlmConfigProvider[] = input.llm.listProviders().map((provider) => {
+    const stored = loaded.providers[provider.id]
+    const endpoint = endpointOf(provider, stored)
+    const catalogError = provider.catalogError ?? failures.get(provider.id)
+    return {
+      id: provider.id,
+      ...(provider.label === undefined ? {} : { label: provider.label }),
+      ...(endpoint.baseURL === undefined ? {} : { baseURL: endpoint.baseURL }),
+      ...(provider.defaultBaseURL === undefined ? {} : { defaultBaseURL: provider.defaultBaseURL }),
+      ...(endpoint.apiKeyEnv === undefined ? {} : { apiKeyEnv: endpoint.apiKeyEnv }),
+      apiKeyEnvSet: endpoint.apiKeyEnv !== undefined
+        && (process.env[endpoint.apiKeyEnv] ?? '').trim() !== '',
+      // 明文只在这里被读一次、换成掩码；它不会出现在返回值的其它字段里。
+      ...(stored?.apiKey === undefined ? {} : { apiKeyMasked: maskApiKey(stored.apiKey) }),
+      configured: provider.configured,
+      ...(provider.error === undefined ? {} : { error: provider.error }),
+      ...(catalogError === undefined ? {} : { catalogError }),
+      models: providerModelsOf(provider.models),
+    }
+  })
+  return {
+    schemaVersion: 1,
+    home: input.home,
+    default: { provider: input.dflt.provider, model: input.dflt.model },
+    ...(input.selection.reasoningEffort === undefined
+      ? { selection: { provider: input.selection.provider, model: input.selection.model } }
+      : { selection: {
+        provider: input.selection.provider,
+        model: input.selection.model,
+        reasoningEffort: input.selection.reasoningEffort,
+      } }),
+    providers,
+    warnings: loaded.warnings,
+  }
+}
+
+/** `llm.json` 文件名；落在 harness home 下。 */
+const LLM_CONFIG_FILE = 'llm.json'
+
+/**
+ * 读 `<home>/llm.json` 的当前文档；文件不存在时给出空文档。
+ *
+ * 文件存在却解析不了（坏 JSON、顶层不是对象、读失败）时直接失败：保存流程不能
+ * 把一份坏文件悄悄覆盖掉，那等于丢掉用户原文件。
+ * @param home - harness home。
+ * @returns 当前格式的文档。
+ */
+async function readLlmConfigDocument(home: string): Promise<LlmConfigDocument> {
+  const loaded = await loadProviderConfig(home)
+  const broken = loaded.warnings.find((warning) => /invalid JSON|top-level value must be an object|cannot read/.test(warning))
+  if (broken !== undefined) throw new LlmConfigError(500, broken)
+  return {
+    schemaVersion: 1,
+    providers: Object.fromEntries(
+      Object.entries(loaded.providers).map(([id, config]) => [id, { ...config }]),
+    ),
+  }
+}
+
+/**
+ * 原子写入 `<home>/llm.json`，新文件权限 0600。
+ *
+ * 复用 `@new-harness/atomic-write` 的 `writeFileAtomic`：同目录临时文件 + rename，
+ * 读取方只会看到旧内容或完整的新内容；密钥文件的权限位在这里显式给出。
+ * @param home - harness home。
+ * @param document - 要写的完整文档。
+ */
+async function writeLlmConfigDocument(home: string, document: LlmConfigDocument): Promise<void> {
+  await writeFileAtomic(join(home, LLM_CONFIG_FILE), `${JSON.stringify(document, null, 2)}\n`, {
+    permissions: 0o600,
+  })
+}
+
+/**
+ * 保存一个 provider 的模型配置：校验、落盘、让当前会话立即生效并刷新目录。
+ *
+ * 顺序是先校验后落盘：任何校验失败都不动文件。`apiKey` 与 `apiKeyEnv` 互斥——
+ * 写 key 会清掉已存的 `apiKeyEnv`，写环境变量名会清掉已存的 key，不给凭据留
+ * 第二个来源。落盘成功后 `ctx.llm.configure()` 立即生效，再刷新模型目录；目录
+ * 刷新失败不影响保存结果，原因进返回快照的 `catalogError`。
+ * @param input - 注册表、home、当前 provider 视图与请求体。
+ * @returns 保存后的快照（与 GET 同形状）。
+ */
+async function saveLlmConfig(input: {
+  readonly llm: LlmService
+  readonly home: string
+  readonly dflt: { readonly provider: string; readonly model: string }
+  readonly selection: { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
+  readonly update: LlmConfigUpdate
+}): Promise<LlmConfigPayload> {
+  const provider = input.llm.listProviders().find((entry) => entry.id === input.update.provider)
+  if (provider === undefined) {
+    throw new LlmConfigError(400, `unknown llm provider "${input.update.provider}"`)
+  }
+  const document = await readLlmConfigDocument(input.home)
+  const current = document.providers[provider.id] ?? {}
+  const next: { -readonly [K in keyof LlmProviderConfig]: LlmProviderConfig[K] } = { ...current }
+  if (input.update.baseURL !== undefined) {
+    if (input.update.baseURL === null) delete next.baseURL
+    else next.baseURL = input.update.baseURL
+  }
+  if (input.update.apiKey !== undefined) {
+    if (input.update.apiKey === null) {
+      delete next.apiKey
+    } else {
+      next.apiKey = input.update.apiKey
+      // 凭据只有一个来源：写下 key 同时清掉环境变量名覆盖。
+      delete next.apiKeyEnv
+    }
+  }
+  if (input.update.apiKeyEnv !== undefined) {
+    if (input.update.apiKeyEnv === null) {
+      delete next.apiKeyEnv
+    } else {
+      next.apiKeyEnv = input.update.apiKeyEnv
+      delete next.apiKey
+    }
+  }
+  // 用注册表同一套校验判断这份配置能否生效；失败时文件保持不变。
+  const problem = configError(next)
+  if (problem !== undefined) throw new LlmConfigError(400, problem)
+  await writeLlmConfigDocument(input.home, {
+    schemaVersion: 1,
+    providers: { ...document.providers, [provider.id]: next },
+  })
+  const applied = input.llm.configure(provider.id, next)
+  if (!applied.configured) {
+    // 校验已经通过，走到这里说明注册表与本地校验规则不一致：这是真错误，报出去。
+    throw new LlmConfigError(500, applied.error ?? `provider "${provider.id}" refused the saved config`)
+  }
+  // 目录随配置清空；这里立刻重新发现，让保存后的响应带上新目录。失败进 catalogError。
+  await refreshProviderCatalogs(input.llm)
+  return await llmConfigSnapshot({
+    llm: input.llm,
+    home: input.home,
+    dflt: input.dflt,
+    selection: input.selection,
+    refresh: false,
+  })
 }
 
 /**
@@ -1265,8 +1518,12 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         ...(sessionId === undefined ? {} : { sessionId }),
       }),
     }))
+    const harnessOptions = webHarnessOptions(resolvedProfile, source, target, { cwd, home: dataHome })
     const harness = await createHarness({
-      ...webHarnessOptions(resolvedProfile, source, target, { cwd, home: dataHome }),
+      ...harnessOptions,
+      systemPrompt: [harnessOptions.systemPrompt, SELF_ITERATION_CONTEXT]
+        .filter((part): part is string => typeof part === 'string' && part !== '')
+        .join('\n\n'),
       approve,
       reviewPlan,
       ...(target.deferModeMeta === true ? { deferModeMeta: true } : {}),
@@ -1623,16 +1880,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     models: async () => {
       const llm = sessionHost.active.ctx.llm
       // 每次请求都向端点发现：目录没有静态来源，响应里的 models 是这次刷新的缓存。
-      const failures = new Map<string, string>()
-      for (const provider of llm.listProviders()) {
-        try {
-          await llm.refreshModels(provider.id)
-        } catch (error) {
-          // 没有探测函数的 provider 只是不支持发现，不算目录失败。
-          if ((error as { code?: unknown } | null)?.code === 'LLM_DISCOVERY_UNSUPPORTED') continue
-          failures.set(provider.id, error instanceof Error ? error.message : String(error))
-        }
-      }
+      const failures = await refreshProviderCatalogs(llm)
       const providers = llm.listProviders().map((provider) => {
         const catalogError = provider.catalogError ?? failures.get(provider.id)
         return {
@@ -1640,15 +1888,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
           ...(provider.label === undefined ? {} : { label: provider.label }),
           configured: provider.configured,
           ...(provider.error === undefined ? {} : { error: provider.error }),
-          models: provider.models.map((model) => ({
-            id: model.id,
-            ...(model.label === undefined ? {} : { label: model.label }),
-            ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
-            ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }),
-            ...(model.reasoningEfforts === undefined ? {} : { reasoningEfforts: model.reasoningEfforts }),
-            ...(model.inputModalities === undefined ? {} : { inputModalities: model.inputModalities }),
-            ...(model.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: model.systemPromptUpdate }),
-          })),
+          models: providerModelsOf(provider.models),
           ...(catalogError === undefined ? {} : { catalogError }),
         }
       })
@@ -1661,6 +1901,20 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
         llmWarnings: sessionHost.active.llmWarnings,
       }
     },
+    readLlmConfig: () => llmConfigSnapshot({
+      llm: sessionHost.active.ctx.llm,
+      home: dataHome,
+      dflt: route,
+      selection: sessionHost.active.modelSelection,
+      refresh: true,
+    }),
+    saveLlmConfig: (update) => saveLlmConfig({
+      llm: sessionHost.active.ctx.llm,
+      home: dataHome,
+      dflt: route,
+      selection: sessionHost.active.modelSelection,
+      update,
+    }),
     usage: () => usageOf(sessionHost.active.record.events(), dataHome, sessionHost.active.sessionId),
     tree: (path) => listDirectory(cwd, path),
     file: (path) => readTextFile(cwd, path),
