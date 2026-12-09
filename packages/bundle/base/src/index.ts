@@ -401,12 +401,23 @@ function normalizeSelection(next: ModelSelection): ModelSelection {
   }
 }
 
+/** `createHarness` 的入口选项：在 `HarnessOptions` 之上增加内部的 staging 开关。 */
+export interface CreateHarnessOptions extends HarnessOptions {
+  /**
+   * 只建 harness、不把模式写进会话头。
+   *
+   * 模式切换的 staging 阶段用它：元数据由宿主在两阶段提交里原子写；普通创建
+   * 不能设置这个字段。
+   */
+  readonly deferModeMeta?: boolean
+}
+
 /**
  * 组装并启动一个 harness。
- * @param options - 目录、模型、会话与 prompt 选项。
+ * @param options - 目录、模型、会话与 prompt 选项，以及可选的 staging 开关。
  * @returns 装好的 harness。
  */
-export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
+export async function createHarness(options: CreateHarnessOptions = {}): Promise<Harness> {
   // 入口与 `{ profile }` 两种输入都先合成一遍：profile 行的能力开关、route 与
   // generation 在这里补上，入口不再各算一份。
   const resolvedOptions = assembleHarnessOptions(options)
@@ -435,13 +446,16 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       `session "${opened.sessionId}" header has no mode; cannot resume a session without a recorded mode`,
     )
   }
+  const deferModeMeta = options.deferModeMeta === true
   if (opened.created) {
-    await persistence.updateMeta(opened.sessionId, {
-      provider: composed.route.provider,
-      model: composed.route.model,
-      mode: mode.id,
-    })
-  } else if (resolvedOptions.mode !== undefined) {
+    if (!deferModeMeta) {
+      await persistence.updateMeta(opened.sessionId, {
+        provider: composed.route.provider,
+        model: composed.route.model,
+        mode: mode.id,
+      })
+    }
+  } else if (resolvedOptions.mode !== undefined && !deferModeMeta) {
     // 入口显式选了模式：把它写回会话头，下一次 resume 才能沿用本次选择。
     await persistence.updateMeta(opened.sessionId, { mode: mode.id })
   }

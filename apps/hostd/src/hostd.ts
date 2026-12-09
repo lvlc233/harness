@@ -1230,7 +1230,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
   }
   applyProfile(resolvedProfile)
   const build = async (
-    target: { sessionId?: string; mode?: string },
+    target: { sessionId?: string; mode?: string; deferModeMeta?: boolean },
     source: HarnessOptions = baseOptions,
   ): Promise<Harness> => {
     let sessionId: string | undefined
@@ -1255,6 +1255,7 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       ...webHarnessOptions(resolvedProfile, source, target, { cwd, home: dataHome }),
       approve,
       reviewPlan,
+      ...(target.deferModeMeta === true ? { deferModeMeta: true } : {}),
     })
     for (const warning of harness.composeWarnings) process.stderr.write(`profile: ${warning}\n`)
     if (process.env.HARNESS_SUPERVISOR_URL !== undefined && process.env.HARNESS_SUPERVISOR_URL !== '') {
@@ -1516,6 +1517,9 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
       // 两阶段提交：staging harness 建好后才原子写 mode/pin 元数据，再激活并释放旧
       // harness；commit 失败时 staging 被释放，旧会话仍可用。
       const next = await sessionHost.switchMode(sessionId, mode, {
+        onDisposeError: (error) => {
+          process.stderr.write(`mode switch: old harness dispose failed for ${sessionId}: ${error instanceof Error ? error.message : String(error)}\n`)
+        },
         commit: async (staged) => {
           // 只有用户显式换方式才写 pin（“我定的方式”）；路由器自动切不写。
           // mode 与 pin 在同一次 writeSessionMeta 里落盘，重载后不会只生效一半。

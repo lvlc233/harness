@@ -1245,6 +1245,8 @@ export function createHarnessApi(options: HarnessApiOptions): HarnessApi {
       'cache-control': 'no-cache',
       connection: 'keep-alive',
     })
+    // SSE 头先发出去：客户端在首块输出前就知道这一轮已被接受，而不是等模型。
+    response.flushHeaders()
     response.flushHeaders()
     const disposers: Array<() => void> = []
     let finished = false

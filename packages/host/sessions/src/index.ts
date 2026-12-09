@@ -20,6 +20,12 @@ export interface SessionTarget {
    * 模式，这里不假装能换。给已打开的会话传一个不同的模式会抛错。
    */
   readonly mode?: string
+  /**
+   * 只建 harness，不写会话 mode 头（模式切换的 staging 阶段）。
+   *
+   * 普通会话创建不能设置它：模式头是会话事实，不是 staging 的中间状态。
+   */
+  readonly deferModeMeta?: boolean
 }
 
 /** `SessionHost` 的选项。 */
@@ -144,7 +150,11 @@ export class SessionHost {
   async switchMode(
     sessionId: string,
     mode: string,
-    options: { readonly commit?: (next: Harness) => Promise<void> } = {},
+    options: {
+      readonly commit?: (next: Harness) => Promise<void>
+      /** 旧 harness 清理失败时的可观察回调；清理失败不影响切换结果。 */
+      readonly onDisposeError?: (error: unknown) => void
+    } = {},
   ): Promise<Harness> {
     const existing = this.sessions.get(sessionId)
     if (existing === undefined) throw new Error(`session "${sessionId}" is not open`)
@@ -152,8 +162,8 @@ export class SessionHost {
       this.activeId = sessionId
       return existing
     }
-    // 阶段 1：只建 staging，不进入 sessions、不成为 active。
-    const next = await this.create({ sessionId, mode })
+    // 阶段 1：只建 staging，不进入 sessions、不成为 active；staging 不写 mode 头。
+    const next = await this.create({ sessionId, mode, deferModeMeta: true })
     try {
       // 阶段 2：原子写模式/pin 元数据；失败释放 staging，旧会话仍可用。
       await options.commit?.(next)
@@ -169,11 +179,12 @@ export class SessionHost {
     // 阶段 3：激活。
     this.sessions.set(sessionId, next)
     this.activeId = sessionId
-    // 阶段 4：释放旧 harness；失败不回滚。
+    // 阶段 4：释放旧 harness。已经在 active 的新 harness 不受清理失败影响；
+    // 清理失败只作为可观察事件交给宿主，不让 API 把已完成的切换报成失败。
     try {
       await existing.dispose()
     } catch (error) {
-      throw error
+      options.onDisposeError?.(error)
     }
     return next
   }
