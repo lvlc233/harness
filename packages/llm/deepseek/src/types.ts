@@ -17,6 +17,8 @@ export interface DeepSeekOptions {
   readonly baseUrl?: string
   /** 注入 fetch 实现，测试用；默认使用全局 fetch。 */
   readonly fetch?: typeof fetch
+  /** 额外请求头；用于 OpenCode Go 的 `x-opencode-session` 等网关要求。 */
+  readonly headers?: Readonly<Record<string, string>>
 }
 
 /** 模型探测的选项：显式 key、可注入 fetch 与超时。 */

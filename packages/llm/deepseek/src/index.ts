@@ -60,6 +60,7 @@ export class DeepSeekProvider extends OpenAICompatibleProvider {
       apiKeyEnv: options.apiKeyEnv ?? 'DEEPSEEK_API_KEY',
       baseUrl: options.baseUrl ?? 'https://api.deepseek.com',
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      ...(options.headers === undefined ? {} : { headers: options.headers }),
       // 思考模式要求把上一轮的 reasoning_content 原样带回，否则下一步直接 400。
       replayReasoning: true,
       name: 'deepseek',
@@ -93,6 +94,7 @@ export function createDeepSeekProviderFromConfig(
 ): LlmProvider {
   const apiKeyEnv = input.config.apiKeyEnv ?? deepseekDescriptor.apiKeyEnv?.[0] ?? 'DEEPSEEK_API_KEY'
   const apiKey = options.apiKey ?? firstEnv([apiKeyEnv])
+  const opencodeSession = process.env.OPENCODE_SESSION_ID ?? process.env.DEEPSEEK_SESSION_ID
   return createDeepSeekProvider({
     apiKeyEnv,
     baseUrl: input.config.baseURL
@@ -101,6 +103,7 @@ export function createDeepSeekProviderFromConfig(
       ?? 'https://api.deepseek.com',
     ...(apiKey === undefined ? {} : { apiKey }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(opencodeSession === undefined ? {} : { headers: { 'x-opencode-session': opencodeSession } }),
   })
 }
 
