@@ -1075,6 +1075,12 @@ async function routeModeIntent(
 ): Promise<ModeRouteResult> {
   const modes = (await loadModes(home)).filter((mode) => canMountMode(harness, mode))
   if (modes.length === 0) throw new Error('没有可路由的 Agent 模式')
+  // 产品自我迭代/改产品自己是明确需要工具面的动作；不让一次软路由把它判成闲聊。
+  // 只命中明确词，不把普通“自我介绍/优化解释”等误判成修改。
+  const selfIterationIntent = /自我修改|自我迭代|自我优化|改自己|改产品|改这个产品|改\s*harness\s*自己|改.*(标题|文案|界面)/i.test(message)
+  if (selfIterationIntent && modes.some((mode) => mode.id === 'react')) {
+    return { mode: 'react', reason: '自我迭代/改产品需要工具面；进入 react 后再决定候选与 keep' }
+  }
   const list = modes.map((mode) => `- ${mode.id}${mode.description === undefined ? '' : `：${mode.description}`}`).join('\n')
   const surfaceList = surfaces === undefined || surfaces.length === 0
     ? ''
