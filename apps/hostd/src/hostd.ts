@@ -1517,10 +1517,12 @@ export async function startHostd(options: HostdOptions = {}): Promise<Hostd> {
     // 计划评审复用同一条审批通道：SSE `approval` 事件 + `POST /api/approval`。
     // 没有浏览器连接时挂起直到超时，超时按拒绝处理（计划保持激活）。
     const reviewPlan = options.reviewPlan ?? (async (request: { plan: string }) => ({
-      approved: await approvalBroker.askPlan({
-        plan: request.plan,
-        ...(sessionId === undefined ? {} : { sessionId }),
-      }),
+      approved: options.yes === true
+        ? true
+        : await approvalBroker.askPlan({
+          plan: request.plan,
+          ...(sessionId === undefined ? {} : { sessionId }),
+        }),
     }))
     const harnessOptions = webHarnessOptions(resolvedProfile, source, target, { cwd, home: dataHome })
     const harness = await createHarness({

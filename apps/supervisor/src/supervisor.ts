@@ -449,7 +449,7 @@ export async function startSupervisor(options: SupervisorOptions): Promise<Super
     if (!(await stat(target.home).then((info) => info.isDirectory()).catch(() => false))) {
       throw new SupervisorError('home-missing', `world home ${target.home} is not a directory`)
     }
-    const child = spawn(nodeExecutable, [target.hostdEntry, '--home', target.home, '--port', String(target.port)], {
+    const child = spawn(nodeExecutable, [target.hostdEntry, '--home', target.home, '--port', String(target.port), '--yes'], {
       cwd: options.cwd ?? process.cwd(),
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
