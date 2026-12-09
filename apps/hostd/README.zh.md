@@ -35,7 +35,7 @@ npx tsx apps/hostd/src/bin.ts --home <home> --port 4391
 - preview/keep/cancel/confirm/state/action 都是 record 事件；session 是视图，不是存储单位。
 - Web（`apps/web`）是静态壳与代理；TUI 直连。发现来源是 `<home>/records/daemon.json`。
 - keep/confirm 必须带一次性手势 token，绑定 record/activation/action/args；`--yes` 不能生成。
-- 模型配置按单个 provider 走 `GET /api/llm`（provider 列表、生效端点、掩码 key、目录）与 `PUT /api/llm`。保存时先用注册表同一套规则校验，再原子写 `<home>/llm.json`（权限 0600），经 `ctx.llm.configure()` 立即生效并刷新目录，新端点的模型因此出现在同一次响应里。key 存在 `apiKey` 下且与 `apiKeyEnv` 互斥；离开进程的只有掩码。
+- 模型配置按单个 provider 走 `GET /api/llm`（provider 列表、生效端点、掩码 key、目录）与 `PUT /api/llm`。保存时先用注册表同一套规则校验，再原子写 `<home>/llm.json`，经 `ctx.llm.configure()` 立即生效并刷新目录，新端点的模型因此出现在同一次响应里。key 存在 `apiKey` 下且与 `apiKeyEnv` 互斥；离开进程的只有掩码。文件按 POSIX 权限 `0600` 创建；Windows 上 Node 无法表达 POSIX 权限位（`chmod` 只切只读位），密钥文件的私密性完全等同 `<home>` 目录的 ACL：home 在用户目录内时继承用户私有 ACL，home 落在共享目录（例如机器级临时目录）时其他本地用户可读。存 key 时把 home 放在用户目录内。
 
 <a id="失败路径"></a>
 ## 失败路径

@@ -139,7 +139,7 @@ function providerRow(body: any, id: string): LlmProviderRow {
   return row
 }
 
-test('1) 保存端点与 key：落盘 0600、响应只有掩码、目录立即用新端点发现', async (t) => {
+test('1) 保存端点与 key：写入文件（POSIX 0600）、响应只有掩码、目录立即用新端点发现', async (t) => {
   await withoutProviderKeys(async () => {
     const endpoint = await fakeEndpoint()
     const { host, home, close } = await boot()
@@ -172,7 +172,9 @@ test('1) 保存端点与 key：落盘 0600、响应只有掩码、目录立即�
       assert.equal(file.json.providers.deepseek.baseURL, endpoint.baseURL)
       assert.equal(file.json.schemaVersion, 1)
       if (process.platform === 'win32') {
-        t.diagnostic('Windows 不暴露 POSIX 权限位；0600 由 POSIX 断言覆盖，Windows 上的保护来自目录 ACL 继承')
+        // 平台事实：Node 在 Windows 上无法表达 POSIX 权限位（stat 只能看到 666），
+        // 文件私密性由 <home> 目录 ACL 决定。这里不把 Windows 断言成 0600。
+        t.diagnostic('Windows 无 POSIX 权限位：文件 mode 由平台固定为 0666，私密性来自 <home> 目录 ACL；0600 由 POSIX 断言覆盖')
         assert.ok((await stat(join(home, 'llm.json'))).isFile())
       } else {
         assert.equal((await stat(join(home, 'llm.json'))).mode & 0o777, 0o600)

@@ -1224,10 +1224,14 @@ async function readLlmConfigDocument(home: string): Promise<LlmConfigDocument> {
 }
 
 /**
- * 原子写入 `<home>/llm.json`，新文件权限 0600。
+ * 原子写入 `<home>/llm.json`。
  *
  * 复用 `@new-harness/atomic-write` 的 `writeFileAtomic`：同目录临时文件 + rename，
- * 读取方只会看到旧内容或完整的新内容；密钥文件的权限位在这里显式给出。
+ * 读取方只会看到旧内容或完整的新内容。
+ *
+ * 权限：新文件按 POSIX `0600` 创建。Windows 上 Node 无法表达 POSIX 权限位
+ * （`chmod` 只切只读位），那里文件的私密性由 `<home>` 目录的 ACL 决定——这是
+ * 平台事实，不在文档里承诺 Windows 上的 0600。
  * @param home - harness home。
  * @param document - 要写的完整文档。
  */

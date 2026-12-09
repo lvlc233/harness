@@ -37,11 +37,23 @@ new SelfModifyTool(ctx, { selection: { provider: 'deepseek', model: 'deepseek-ch
 
 ## Understand the implementation
 
-All three tools go through one `call()` that POSTs JSON to `${HARNESS_SUPERVISOR_URL}${path}` with a 20-minute timeout, because a candidate build can take that long.
+All three tools go through one `call()` that POSTs JSON to `${HARNESS_SUPERVISOR_URL}${path}` with a 30-minute timeout. That number is a budget, not a guess: the supervisor allows 20 minutes for the child agent, 3 minutes for the build, plus candidate freeze, boot and preview-health steps. A shorter timeout would cut a legitimate long build short, and a timeout is never “fixed” by retrying.
 
-A failure that produced no HTTP response is retried: up to three attempts with a 200 ms then 400 ms backoff. This is what keeps a supervisor restart from failing the turn on the first refused connection. A `TimeoutError` or an `AbortError` is not retried — after 20 minutes the request was already delivered, and repeating `self-modify` could create a second candidate. Once the supervisor answers at all, the answer is final: a 4xx/5xx is turned into `supervisor refused (<code>): <message>` and never retried, so a `409 busy` reaches the model as a refusal instead of a retry storm. When the retries run out, the tool reports `cannot reach supervisor at <url> after N attempt(s): <cause>`; the cause is never swallowed into an empty result.
+A failure that produced no HTTP response at all is retried: up to three attempts with a 200 ms then 400 ms backoff. That covers only a brief connection blip. It does **not** make a supervisor restart safe: on startup the supervisor discards `state.candidate` (it removes the candidate home and journals a `discard`), so after a restart the tool reads `/candidate` as empty and reports that — it never claims a candidate survived.
 
-The supervisor's error body is read as `{ error: { code, message } }`; without that shape the HTTP status becomes the code (`http-<status>`). A response with an empty body parses to `undefined`, which the `keep` path surfaces as `current: undefined` rather than inventing a value.
+A `TimeoutError` or an `AbortError` is not retried: after 30 minutes the request was already delivered, and repeating `self-modify` could create a second candidate.
+
+When the supervisor does answer, the answer is final in the sense that the tool never re-sends the mutation on its own:
+
+- `200` is returned to the model as-is (`candidate-ready`, `kept`, `cancelled`).
+- `409` means “this may already have happened, the response was lost”. The tool does not retry and does not report a plain failure: it reads `GET /status` and `GET /candidate` and answers with an `outcome` plus the real state:
+  - `candidate-exists` — `/candidate` shows a candidate; the earlier `self_modify` was processed;
+  - `applied` — `keep`: no candidate remains and `current.releaseId` is the release this tool created; `cancel`: no candidate remains and this tool had created one;
+  - `not-applied` — the candidate is still there, so the keep/cancel did not run;
+  - `unknown` — the state read itself failed (`stateError` carries why) or nothing proves either way. Only `unknown` is reported as a tool error.
+- Any other 4xx/5xx is a plain refusal: `supervisor refused (<code>): <message>`, never retried, never read back.
+
+When the retries run out, the tool reports `cannot reach supervisor at <url> after N attempt(s): <cause>`; the cause is never swallowed into an empty result. The supervisor's error body is read as `{ error: { code, message } }`; without that shape the HTTP status becomes the code (`http-<status>`).
 
 ## Further Exploration
 
@@ -66,10 +78,12 @@ None on the child side: the child runs in its own session in the candidate workt
 ## Known Limitations
 
 - **The supervisor is the only backend.** There is no local fallback: without `HARNESS_SUPERVISOR_URL` there are no tools.
-- **Retries are bounded and blind.** A network failure is retried even for `self-modify`, so a supervisor that accepted the request but failed to answer within the timeout is not retried, while a connection refused before the request was delivered is. A retried `self-modify` that the supervisor had already accepted can leave an unreferenced candidate; `self_modify_cancel` cancels the newest candidate only.
+- **A restart loses the candidate.** The supervisor discards `state.candidate` on startup, so a candidate prepared before a restart is gone; the tools report the empty state instead of pretending it survived.
+- **A retry can start a second child agent.** If a `self-modify` request is still running when its response is lost, the retried request starts another worktree/child agent. Both eventually try to create a candidate and the supervisor keeps exactly one (`candidate-exists` rejects the loser), but the loser's worktree is orphaned. The control plane has no request id to deduplicate on, so this is a real cost of automatic retry, not something the tool hides.
+- **No retry or timeout overrides.** The retry count, backoff and control timeout are module constants; a host cannot configure different numbers.
 - **No streaming.** The call returns when the candidate is built or fails.
-- **No cancellation from the model.** The 20-minute timeout is the only bound; the model cannot abort a running build.
+- **No cancellation from the model.** The 30-minute timeout is the only bound; the model cannot abort a running build.
 
 ## Dev Note
 
-The retry lives in one place (`call()`), so `keep` and `cancel` inherit it; there is no per-tool retry switch. The retryable decision is `ControlUnreachableError.retryable`, set where the fetch failure is caught, and it is the only place that knows which errors mean "the endpoint was not there".
+The retry, the 409 read-back and the payload shape live in one place (`call()` plus `conflictResult()`), so `keep` and `cancel` inherit them; there is no per-tool retry switch. The retryable decision is `ControlUnreachableError.retryable`, set where the fetch failure is caught, and it is the only place that knows which errors mean "the endpoint was not there". The 409 read-back is deliberately limited to 409: a 400/5xx has an unambiguous meaning and is surfaced verbatim instead of being wrapped in a state snapshot.

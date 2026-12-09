@@ -1,12 +1,14 @@
 /**
- * `self_modify` 控制通道的重试契约。
+ * `self_modify` 控制通道的契约：网络重试、409 冲突读回、超时与真实状态。
  *
- * supervisor 短暂不在（连接被拒）时重试到成功；对端已经给出 HTTP 应答时不重试；
- * 重试用尽后把尝试次数与最后一次原因原文交回。`keep` / `cancel` 走同一条通道。
+ * 三类结局各有用例：
+ * - 连接被拒（真实网络错误）：有限重试，用尽后原文交回；
+ * - 服务端已处理但响应丢失：重试拿到 409，读 `/status` + `/candidate` 给出
+ *   `candidate-exists` / `applied`，并且**不再发第二次写请求**；
+ * - 超时：不重试，错误原文交回（重发可能重复建候选）。
  *
  * 「连接被拒」用真实的 fetch 失败对象：先对一个刚关掉的端口发一次请求，捕获它
- * 抛出的错误，再让桩 fetch 在头几次直接抛出同一个错误，之后转给真实 fetch。
- * 这样重试判定面对的是真实的网络错误，不是自己编的字符串。
+ * 抛出的错误，再让桩 fetch 抛出同一个错误。这样判定面对的是真实网络错误。
  */
 
 import { test } from 'node:test'
@@ -15,14 +17,28 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { Context } from 'cordis'
 import ToolRegistry from '@new-harness/tools'
-import { SelfModifyTool } from '../src/index.ts'
+import { CONTROL_TIMEOUT_MS, SelfModifyTool } from '../src/index.ts'
 
 /** 一次控制面请求的记录。 */
 interface RecordedCall {
+  /** HTTP 方法。 */
+  readonly method: string
   /** 请求路径。 */
   readonly path: string
   /** 解析后的 JSON 体。 */
   readonly body: unknown
+}
+
+/** 假 supervisor 里的状态；与真 supervisor 同形的关键字段。 */
+interface FakeState {
+  current: { name: string; releaseId: string }
+  candidate?: {
+    id: string
+    kind: 'world'
+    url: string
+    previewUrl: string
+    release: { releaseId: string }
+  }
 }
 
 /**
@@ -46,25 +62,87 @@ async function refusalError(): Promise<Error> {
 }
 
 /**
- * 启动一个假 supervisor 控制面。
- * @param status - 应答的 HTTP 状态码。
- * @param body - 应答的 JSON 体。
- * @returns 地址、收到的请求与关闭函数。
+ * 启动一个假 supervisor 控制面，带真实的冲突语义。
+ *
+ * `/self-modify` 在已有候选时回 409 `candidate-exists`；keep/cancel 在没有候选时
+ * 回 409 `no-candidate`。`/status` 与 `/candidate` 读回当前状态。
+ * @param initial - 初始状态。
+ * @returns 地址、状态、收到的请求与关闭函数。
  */
-async function fakeSupervisor(status: number, body: unknown): Promise<{
+async function fakeSupervisor(initial: FakeState): Promise<{
   url: string
+  state: FakeState
   calls: RecordedCall[]
   close: () => Promise<void>
 }> {
+  const state: FakeState = { ...initial }
   const calls: RecordedCall[] = []
+  const send = (response: ServerResponse, status: number, body: unknown): void => {
+    response.writeHead(status, { 'content-type': 'application/json', connection: 'close' })
+    response.end(JSON.stringify(body))
+  }
   const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const chunks: Buffer[] = []
     request.on('data', (chunk: Buffer) => chunks.push(chunk))
     request.on('end', () => {
       const text = Buffer.concat(chunks).toString('utf8')
-      calls.push({ path: request.url ?? '', body: text === '' ? undefined : JSON.parse(text) as unknown })
-      response.writeHead(status, { 'content-type': 'application/json', connection: 'close' })
-      response.end(JSON.stringify(body))
+      const path = request.url ?? '/'
+      const method = request.method ?? 'GET'
+      calls.push({ method, path, body: text === '' ? undefined : JSON.parse(text) as unknown })
+      if (method === 'GET' && path === '/status') {
+        send(response, 200, {
+          state: {
+            current: state.current,
+            previous: null,
+            ...(state.candidate === undefined ? {} : { candidate: state.candidate }),
+          },
+        })
+        return
+      }
+      if (method === 'GET' && path === '/candidate') {
+        send(response, 200, { candidate: state.candidate ?? null })
+        return
+      }
+      if (method === 'POST' && path === '/self-modify') {
+        if (state.candidate !== undefined) {
+          send(response, 409, { error: { code: 'candidate-exists', message: `candidate ${state.candidate.id} is already preparing` } })
+          return
+        }
+        state.candidate = {
+          id: 'cand-1',
+          kind: 'world',
+          url: 'http://127.0.0.1:9/hostd',
+          previewUrl: 'http://127.0.0.1:9/preview',
+          release: { releaseId: 'rel-1' },
+        }
+        send(response, 200, {
+          worktree: { id: 'wt-1' },
+          kind: 'world',
+          build: { releaseId: 'rel-1', durationMs: 12 },
+          candidate: state.candidate,
+        })
+        return
+      }
+      if (method === 'POST' && path === '/candidate/keep') {
+        if (state.candidate === undefined) {
+          send(response, 409, { error: { code: 'no-candidate', message: 'no candidate is preparing' } })
+          return
+        }
+        state.current = { name: 'candidate-world', releaseId: state.candidate.release.releaseId }
+        state.candidate = undefined
+        send(response, 200, { current: state.current })
+        return
+      }
+      if (method === 'POST' && path === '/candidate/cancel') {
+        if (state.candidate === undefined) {
+          send(response, 409, { error: { code: 'no-candidate', message: 'no candidate is preparing' } })
+          return
+        }
+        state.candidate = undefined
+        send(response, 200, { cancelled: true })
+        return
+      }
+      send(response, 400, { error: { code: 'invalid-request', message: `no route for ${method} ${path}` } })
     })
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
@@ -72,6 +150,7 @@ async function fakeSupervisor(status: number, body: unknown): Promise<{
   const port = typeof address === 'object' && address !== null ? address.port : 0
   return {
     url: `http://127.0.0.1:${port}`,
+    state,
     calls,
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -80,19 +159,30 @@ async function fakeSupervisor(status: number, body: unknown): Promise<{
 }
 
 /**
- * 在指定的 supervisor 地址上挂载工具，可选地让前几次 fetch 直接失败。
+ * 在指定的 supervisor 地址上挂载工具，并可选注入 fetch 故障。
+ *
+ * `plan` 按「下一次 fetch」消费：`refuse` 直接抛出真实连接被拒错误；`lose` 先把
+ * 请求真的发到 supervisor，再抛出同一个错误——这就是“服务端已处理、响应丢了”。
  * @param url - supervisor 控制面地址。
- * @param failures - 头几次 fetch 抛出的错误；给空数组时不替换 fetch。
- * @returns 执行器、剩余桩失败次数与清理函数。
+ * @param plan - 依次对 fetch 施加的故障。
+ * @returns 执行器、剩余故障数、fetch 次数与清理函数。
  */
-async function boot(url: string, failures: readonly Error[] = []) {
+async function boot(url: string, plan: readonly ('refuse' | 'lose')[] = []) {
   const previousUrl = process.env.HARNESS_SUPERVISOR_URL
   const originalFetch = globalThis.fetch
-  const pending = [...failures]
-  if (failures.length > 0) {
+  const pending = [...plan]
+  let fetches = 0
+  if (plan.length > 0) {
+    const refused = await refusalError()
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const failure = pending.shift()
-      if (failure !== undefined) throw failure
+      fetches += 1
+      const action = pending.shift()
+      if (action === 'refuse') throw refused
+      if (action === 'lose') {
+        // 真发出去（服务端会处理并改变状态），然后丢掉响应。
+        await originalFetch(input, init)
+        throw refused
+      }
       return await originalFetch(input, init)
     }) as typeof fetch
   }
@@ -110,28 +200,34 @@ async function boot(url: string, failures: readonly Error[] = []) {
     else process.env.HARNESS_SUPERVISOR_URL = previousUrl
     await ctx.fiber.dispose()
   }
-  return { run, remainingFailures: () => pending.length, dispose }
+  return { run, remainingFailures: () => pending.length, fetches: () => fetches, dispose }
 }
 
-/** 候选就绪的应答体。 */
-const CANDIDATE = {
-  worktree: { id: 'wt-1' },
-  kind: 'world',
-  build: { releaseId: 'rel-1', durationMs: 12 },
-  candidate: { id: 'cand-1', previewUrl: 'http://127.0.0.1:1/preview' },
+/** 初始状态：有一个 current world，没有候选。 */
+function emptyState(): FakeState {
+  return { current: { name: 'world-a', releaseId: 'rel-0' } }
+}
+
+/**
+ * 解析工具返回的 JSON。
+ * @param content - 工具内容。
+ * @returns 解析结果。
+ */
+function payload(content: string): any {
+  return JSON.parse(content) as any
 }
 
 test('1) 连接被拒两次后重试到成功，指令原样重发', async () => {
-  const supervisor = await fakeSupervisor(200, CANDIDATE)
-  const refused = await refusalError()
-  const { run, remainingFailures, dispose } = await boot(supervisor.url, [refused, refused])
+  const supervisor = await fakeSupervisor(emptyState())
+  const { run, remainingFailures, dispose } = await boot(supervisor.url, ['refuse', 'refuse'])
   try {
     const result = await run('self_modify', { instruction: 'rename the title' })
     assert.equal(result.isError, false)
     assert.equal(remainingFailures(), 0)
-    assert.equal(supervisor.calls.length, 1)
-    assert.equal(supervisor.calls[0]?.path, '/self-modify')
-    assert.deepEqual(supervisor.calls[0]?.body, { instruction: 'rename the title' })
+    assert.equal(supervisor.calls.filter((call) => call.path === '/self-modify').length, 1)
+    assert.deepEqual(supervisor.calls.find((call) => call.path === '/self-modify')?.body, {
+      instruction: 'rename the title',
+    })
     assert.match(result.content, /cand-1/)
   } finally {
     await dispose()
@@ -139,75 +235,199 @@ test('1) 连接被拒两次后重试到成功，指令原样重发', async () =>
   }
 })
 
-test('2) 网络失败重试一次后拿到 HTTP 拒绝，拒绝本身不再重试', async () => {
-  const supervisor = await fakeSupervisor(409, { error: { code: 'busy', message: 'a candidate is already building' } })
-  const refused = await refusalError()
-  const { run, dispose } = await boot(supervisor.url, [refused])
+test('2) 响应丢失：重试拿到 409 后读状态返回 candidate-exists，不重复建候选', async () => {
+  const supervisor = await fakeSupervisor(emptyState())
+  // 第一次 /self-modify 已被 supervisor 处理（候选建好），但响应丢了。
+  const { run, dispose } = await boot(supervisor.url, ['lose'])
   try {
-    const result = await run('self_modify', { instruction: 'x' })
-    assert.equal(result.isError, true)
-    // 第一次网络失败重试，第二次到达 supervisor 并拿到 409；409 不再重试。
-    assert.equal(supervisor.calls.length, 1)
-    assert.match(result.content, /supervisor refused \(busy\): a candidate is already building/)
+    const result = await run('self_modify', { instruction: 'change the hero copy' })
+    const body = payload(result.content)
+    assert.equal(result.isError, false)
+    assert.equal(body.outcome, 'candidate-exists')
+    assert.equal(body.candidate.candidateId, 'cand-1')
+    assert.equal(body.candidate.releaseId, 'rel-1')
+    assert.equal(body.conflict.status, 409)
+    assert.equal(body.conflict.code, 'candidate-exists')
+    // 只有第一次真正创建了候选；重试的第二发被 supervisor 的 candidate-exists 拒绝，
+    // 409 之后不再发写请求，所以状态里始终只有一个候选。
+    assert.equal(supervisor.calls.filter((call) => call.path === '/self-modify').length, 2)
+    assert.equal(supervisor.state.candidate?.id, 'cand-1')
+    assert.equal(supervisor.state.current.releaseId, 'rel-0')
   } finally {
     await dispose()
     await supervisor.close()
   }
 })
 
-test('3) 控制面明确拒绝时不重试，错误原文交回模型', async () => {
-  const supervisor = await fakeSupervisor(409, { error: { code: 'busy', message: 'a candidate is already building' } })
+test('3) keep 响应丢失：重试 409 后读状态证明已生效（current 就是该候选）', async () => {
+  const supervisor = await fakeSupervisor(emptyState())
   const { run, dispose } = await boot(supervisor.url)
   try {
-    const result = await run('self_modify', { instruction: 'x' })
-    assert.equal(result.isError, true)
-    assert.equal(supervisor.calls.length, 1)
-    assert.match(result.content, /supervisor refused \(busy\): a candidate is already building/)
+    const created = await run('self_modify', { instruction: 'x' })
+    assert.equal(created.isError, false)
+    // 安装“keep 已处理但响应丢失”：只影响下一次 POST。
+    const originalFetch = globalThis.fetch
+    const refused = await refusalError()
+    let lost = false
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (!lost && init?.method === 'POST') {
+        lost = true
+        await originalFetch(input, init)
+        throw refused
+      }
+      return await originalFetch(input, init)
+    }) as typeof fetch
+    try {
+      const kept = await run('self_modify_keep')
+      const body = payload(kept.content)
+      assert.equal(kept.isError, false)
+      assert.equal(body.outcome, 'applied')
+      assert.equal(body.conflict.code, 'no-candidate')
+      assert.equal(supervisor.state.current.releaseId, 'rel-1')
+      assert.equal(supervisor.state.candidate, undefined)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   } finally {
     await dispose()
     await supervisor.close()
   }
 })
 
-test('4) 重试用尽报出尝试次数与最后一次原因，不吞成成功', async () => {
-  const supervisor = await fakeSupervisor(200, CANDIDATE)
-  const refused = await refusalError()
-  const { run, remainingFailures, dispose } = await boot(supervisor.url, [refused, refused, refused, refused])
+test('4) cancel 响应丢失：重试 409 后读状态返回 applied', async () => {
+  const supervisor = await fakeSupervisor(emptyState())
+  const { run, dispose } = await boot(supervisor.url)
+  try {
+    assert.equal((await run('self_modify', { instruction: 'x' })).isError, false)
+    const originalFetch = globalThis.fetch
+    const refused = await refusalError()
+    let lost = false
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (!lost && init?.method === 'POST') {
+        lost = true
+        await originalFetch(input, init)
+        throw refused
+      }
+      return await originalFetch(input, init)
+    }) as typeof fetch
+    try {
+      const cancelled = await run('self_modify_cancel')
+      const body = payload(cancelled.content)
+      assert.equal(cancelled.isError, false)
+      assert.equal(body.outcome, 'applied')
+      assert.equal(supervisor.state.candidate, undefined)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  } finally {
+    await dispose()
+    await supervisor.close()
+  }
+})
+
+test('5) 409 但读回来没有候选：outcome unknown，不重发写请求', async () => {
+  const supervisor = await fakeSupervisor(emptyState())
+  const { run, dispose } = await boot(supervisor.url)
+  try {
+    // 没有候选却调 keep：supervisor 回 409 no-candidate，状态读回也没有候选。
+    const result = await run('self_modify_keep')
+    const body = payload(result.content)
+    assert.equal(result.isError, true)
+    assert.equal(body.outcome, 'unknown')
+    assert.equal(body.candidate, null)
+    assert.equal(body.conflict.code, 'no-candidate')
+    assert.equal(supervisor.calls.filter((call) => call.path === '/candidate/keep').length, 1)
+  } finally {
+    await dispose()
+    await supervisor.close()
+  }
+})
+
+test('6) 400 拒绝：网络失败重试后按 refusal 原文报出，不当成“已发生”', async () => {
+  const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
+    request.on('data', () => undefined)
+    request.on('end', () => {
+      response.writeHead(400, { 'content-type': 'application/json', connection: 'close' })
+      response.end(JSON.stringify({ error: { code: 'invalid-request', message: 'self-modify needs a non-empty instruction' } }))
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const address = server.address()
+  const port = typeof address === 'object' && address !== null ? address.port : 0
+  const { run, dispose } = await boot(`http://127.0.0.1:${port}`, ['refuse'])
   try {
     const result = await run('self_modify', { instruction: 'x' })
     assert.equal(result.isError, true)
-    // 三次尝试都用掉了；第四次不应发生。
-    assert.equal(remainingFailures(), 1)
-    assert.equal(supervisor.calls.length, 0)
-    assert.match(result.content, /cannot reach supervisor at .* after 3 attempt\(s\)/)
+    assert.match(result.content, /supervisor refused \(invalid-request\): self-modify needs a non-empty instruction/)
   } finally {
     await dispose()
-    await supervisor.close()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
   }
 })
 
-test('5) keep / cancel 同样重试，路径各自正确', async () => {
-  const supervisor = await fakeSupervisor(200, { current: { name: 'world-a', releaseId: 'rel-1' } })
-  const refused = await refusalError()
-  const { run, dispose } = await boot(supervisor.url, [refused, refused])
+test('7) 超时不重试：一次尝试后把原因原文交回', async () => {
+  const supervisor = await fakeSupervisor(emptyState())
+  const { run, dispose } = await boot(supervisor.url)
+  const realFetch = globalThis.fetch
+  let attempts = 0
+  // TimeoutError 是 AbortSignal.timeout() 抛出后的真实形状；这里直接注入同样的对象。
+  const timeout = new Error('The operation was aborted due to timeout')
+  timeout.name = 'TimeoutError'
+  globalThis.fetch = (async () => {
+    attempts += 1
+    throw timeout
+  }) as typeof fetch
   try {
-    const kept = await run('self_modify_keep')
-    assert.equal(kept.isError, false)
-    assert.equal(supervisor.calls.length, 1)
-    assert.equal(supervisor.calls[0]?.path, '/candidate/keep')
-
-    const cancelled = await run('self_modify_cancel')
-    assert.equal(cancelled.isError, false)
-    assert.equal(supervisor.calls.length, 2)
-    assert.equal(supervisor.calls[1]?.path, '/candidate/cancel')
+    const result = await run('self_modify', { instruction: 'x' })
+    assert.equal(result.isError, true)
+    assert.equal(attempts, 1)
+    assert.match(result.content, /cannot reach supervisor at .* after 1 attempt\(s\)/)
+    assert.match(result.content, /aborted due to timeout/)
   } finally {
+    globalThis.fetch = realFetch
     await dispose()
     await supervisor.close()
   }
 })
 
-test('6) supervisor 完全不在时对真实连接失败有限重试后失败', async () => {
-  const supervisor = await fakeSupervisor(200, CANDIDATE)
+test('8) 控制面读状态失败时 outcome unknown 且带上读取错误', async () => {
+  const supervisor = await fakeSupervisor(emptyState())
+  const { run, dispose } = await boot(supervisor.url)
+  const realFetch = globalThis.fetch
+  const refused = await refusalError()
+  let phase = 0
+  globalThis.fetch = (async () => {
+    phase += 1
+    // 第一次（POST keep）拿到 409；随后的 GET /status 读不到。
+    if (phase === 1) {
+      return new Response(JSON.stringify({ error: { code: 'no-candidate', message: 'no candidate' } }), { status: 409 })
+    }
+    throw refused
+  }) as typeof fetch
+  try {
+    const result = await run('self_modify_keep')
+    const body = payload(result.content)
+    assert.equal(result.isError, true)
+    assert.equal(body.outcome, 'unknown')
+    assert.ok(typeof body.stateError === 'string' && body.stateError !== '')
+  } finally {
+    globalThis.fetch = realFetch
+    await dispose()
+    await supervisor.close()
+  }
+})
+
+test('9) 控制超时覆盖 supervisor 最坏耗时（20min 子 agent + 3min 构建）', () => {
+  const childAgentMs = 20 * 60_000
+  const buildMs = 3 * 60_000
+  assert.ok(
+    CONTROL_TIMEOUT_MS >= childAgentMs + buildMs,
+    `CONTROL_TIMEOUT_MS ${CONTROL_TIMEOUT_MS} must cover child agent ${childAgentMs} + build ${buildMs}`,
+  )
+})
+
+test('10) 完全连不上时有限重试后失败', async () => {
+  const supervisor = await fakeSupervisor(emptyState())
   const url = supervisor.url
   await supervisor.close()
   const { run, dispose } = await boot(url)
