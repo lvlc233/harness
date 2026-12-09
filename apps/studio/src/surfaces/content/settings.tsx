@@ -375,9 +375,7 @@ export function SettingsSurface({ params }: SurfaceRenderProps) {
       </Section>
 
       <p className="sf-footnote">
-        外观偏好只存在这台浏览器；模型的 baseURL、key 与环境变量名保存在宿主 home 的 llm.json
-        （POSIX 0600；Windows 没有 POSIX 权限位，私密性等同 {'<home>'} 目录的 ACL——home 不在用户目录内时，
-        同机其他本地用户是否可读取决于该目录 ACL），其余字段（目录、工作目录、挂载的行）都是宿主报告的只读事实。
+        {`外观偏好只存在这台浏览器；模型的 baseURL、key 与环境变量名保存在宿主 home 的 llm.json（POSIX 0600；Windows 没有 POSIX 权限位，私密性等同 <home> 目录的 ACL——home 不在用户目录内时，同机其他本地用户是否可读取决于该目录 ACL），其余字段（目录、工作目录、挂载的行）都是宿主报告的只读事实。`}
       </p>
     </div>
   )
