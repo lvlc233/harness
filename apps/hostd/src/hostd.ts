@@ -834,6 +834,19 @@ function createUiPluginEvents(root: string): UiPluginEvents {
  * @param base - 已解析的 cwd 与数据根 home。
  * @returns 交给 createHarness 的选项。
  */
+/**
+ * 产品级 system 上下文：解释“自我修改/自我迭代”在本产品里的真实含义。
+ *
+ * 这不是某个审批或发布实现；它只防止 agent 把“改产品自己”误解成直接编辑
+ * 当前运行源码，或把“没有热更新”误解成“不支持自我迭代”。
+ */
+const SELF_ITERATION_CONTEXT = [
+  '你是 Harness 产品里的 agent。',
+  '在本产品里，“自我修改/自我迭代/自我优化/改产品自己”不是直接修改当前正在运行的源码，也不是热更新当前进程。',
+  '它的真实路径是：用 self_modify 工具创建候选 worktree；子 agent 只能在候选里改；构建 candidate；用户 preview 后 keep 或 cancel。当前进程继续使用已加载的版本，直到 supervisor 切换 release。',
+  '如果 self_modify 不可用（例如 chat 模式没有工具面），要明确说明当前模式没有工具，并建议切到 react；不要把“自我修改”等同于编辑仓库源码。',
+].join('\n')
+
 export function webHarnessOptions(
   profile: ResolvedProfile,
   source: HarnessOptions,
@@ -848,6 +861,7 @@ export function webHarnessOptions(
     ...(target.mode === undefined ? {} : { mode: target.mode }),
     cwd: base.cwd,
     home: base.home,
+    systemPrompt: [source.systemPrompt, SELF_ITERATION_CONTEXT].filter((part): part is string => typeof part === 'string' && part !== '').join('\n\n'),
   })
 }
 
@@ -1080,7 +1094,8 @@ async function routeModeIntent(
     '1. 只要消息属于上面任一界面动作，JSON 必须带 ui；只给 mode、不带 ui 视为错误。',
     '2. 不是界面动作时，ui 必须是 null，不能省略。',
     '3. 不是界面动作才按任务选 mode：普通聊天/问答/解释 → chat；需要读文件、改工作区、执行命令或调用工具 → react；需要先给计划再执行 → plan-execute；用户明确要求某个自定义模式，或意图与某模式描述相符 → 对应模式；不确定时选 chat。',
-    '4. 只能输出一行 JSON，字段固定为 mode、ui、reason；不要 markdown、不要解释。',
+    '4. 只要消息在问或要求“自我修改/自我迭代/自我优化/改产品自己/改这个产品/harness 自己”，且 react 可用，就选 react；这是产品自我迭代入口，不要按普通聊天处理。',
+    '5. 只能输出一行 JSON，字段固定为 mode、ui、reason；不要 markdown、不要解释。',
     '示例：',
     '{"mode":"chat","ui":{"kind":"open-surface","surface":"sessions"},"reason":"看会话"}',
     '{"mode":"chat","ui":{"kind":"inspect-mode"},"reason":"核对当前方式"}',
