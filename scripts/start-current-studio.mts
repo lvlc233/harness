@@ -1,10 +1,10 @@
-import { join, resolve } from 'node:path'
+﻿import { join, resolve } from 'node:path'
 import { startSupervisor } from '../apps/supervisor/src/supervisor.ts'
 import { startWebHost } from '../apps/web/src/server.ts'
 
 const repo = resolve('.')
-const home = join(repo, 'tmp', 'studio-opencode6', 'home')
-const releaseRoot = join(repo, 'tmp', 'studio-opencode6', 'releases')
+const home = join(repo, 'tmp', 'studio-opencode7', 'home')
+const releaseRoot = join(repo, 'tmp', 'studio-opencode7', 'releases')
 
 const supervisor = await startSupervisor({
   home,
@@ -22,3 +22,4 @@ const web = await startWebHost({ port: 4173, home, cwd: home })
 console.log('studio', web.url)
 console.log('READY')
 setInterval(() => undefined, 1 << 30)
+
