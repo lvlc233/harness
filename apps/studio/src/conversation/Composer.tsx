@@ -47,6 +47,19 @@ export interface ComposerProps {
 const PLACEHOLDER = '有什么想做的？'
 
 /**
+ * 新会话还没有宿主会话，不能拿宿主 active 会话做模式路由，否则旧会话的
+ * busy 状态会挡住新会话。首条消息只按明确的改产品/自我迭代意图选 react，
+ * 其余按 chat；从第二条消息起才走宿主路由。
+ * @param text - 用户消息。
+ * @returns 草稿模式。
+ */
+function draftModeFor(text: string): 'chat' | 'react' {
+  return /自我修改|自我迭代|自我优化|改自己|改产品|改这个产品|改\s*harness\s*自己|改.*(标题|文案|界面)/i.test(text)
+    ? 'react'
+    : 'chat'
+}
+
+/**
  * 找提供这个动作的能力；catalog 是宿主事实，不按动作 id 猜归属。
  * @param host - 能力宿主事实。
  * @param actionId - 动作 id。
@@ -443,9 +456,13 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
     // 仍然由下面的 await 抛出。
     void capabilityPromise.catch(() => {})
 
-    /** 模式路由的候选集与当前方式；pin / 空候选集时不会发模式路由。 */
+    /** 模式路由的候选集与当前方式；pin / 空候选集 / 新会话时不会发模式路由。 */
     let routePromise: Promise<ModeRoute> | undefined
     const prepare = (async (): Promise<{ candidateIds: readonly string[]; hostMode?: string }> => {
+      if (sessionId === undefined) {
+        // 新会话还没有宿主会话；拿宿主 active 旧会话读模式或路由会被旧轮 busy 挡住。
+        return { candidateIds: [] }
+      }
       const modesState = useUIStore.getState()
       if (modesState.modesError !== undefined) {
         // 模式列表读失败过：这次发送先重读一次，仍失败就按“判断失败”处理，不悄悄发。
@@ -503,6 +520,15 @@ export function Composer({ variant = 'docked', onSend }: ComposerProps) {
       }
       if (intent.kind === 'act') {
         await runCapabilityAction(intent)
+        return
+      }
+      if (sessionId === undefined) {
+        // 新会话的第一条消息不拿旧 active 会话做路由；先按明确意图落草稿模式，
+        // sendMessage 再建新宿主会话。第二条起才走真实路由。
+        const current = useUIStore.getState()
+        current.setDraftMode(draftModeFor(text))
+        current.sendMessage(text)
+        onSend?.()
         return
       }
       // pass / unsupported 都不是能力动作，继续按模式策略决定：pin / 候选集 / 路由。
